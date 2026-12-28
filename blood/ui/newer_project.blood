@@ -1,0 +1,22 @@
+/// A project a newer Nuzky saved: why it doesn't open to edit here, and the ways to go on that leave it as it is.
+namespace nz.ui.newer_project
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.opening.newer is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(n) = e.screens.opening.newer else { return }
+    let title = "Open “${n.name}” to look at?"
+    u.dialog("newer", title, .Some(nz.ui.opening.me(.Newer { choice: .Cancel })), nz.ui.kit.DialogSpec { w: 480.0, focus: "newer-look" }) { mut u =>
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, fit: .Wrap)
+        u.col("newer-why", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 20.0 }) { mut u => u.label("${n.why} A copy leaves those things out. This project stays as it is either way.", line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        u.row("newer-ways", w: .Fill, gap: 8.0, justify: .End) { mut u =>
+            u.button("newer-cancel", "Cancel", nz.ui.opening.me(.Newer { choice: .Cancel }), look: .Ghost, pill: true)
+            u.button("newer-copy", "Edit a copy", nz.ui.opening.me(.Newer { choice: .Copy }), pill: true)
+            u.button("newer-look", "Open to look at", nz.ui.opening.me(.Newer { choice: .Look }), look: .Primary, pill: true)
+        }
+    }
+}

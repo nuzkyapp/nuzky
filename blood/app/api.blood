@@ -164,6 +164,10 @@ namespace nz.app.api
 /// A picture ready for `ui.Window.upload_image`, decoded off the window's thread: straight RGBA.
 @derive(Eq) pub struct Picture { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
 
+/// The picture of a project's card. `provisional`: a cover drawn before all of it was ready, to be asked for again at the next
+/// list.
+@derive(Eq) pub struct ProjectPicture { pub picture: Picture, pub provisional: bool }
+
 @derive(Eq) pub struct FilmstripPicture {
     pub picture: Picture
     pub frame_width: u32
@@ -695,7 +699,7 @@ namespace nz.app.api
     ImportTemplate(nz.mcp.templates.TemplateInfo)
     RenameTemplate(nz.mcp.templates.TemplateInfo)
     Library(nz.app.library.Listing)
-    ProjectPoster(Option<Picture>)
+    ProjectPoster(Option<ProjectPicture>)
     ExportPicture(Option<Picture>)
     SearchSaid(nz.app.library.Said)
     DuplicateProject(str)

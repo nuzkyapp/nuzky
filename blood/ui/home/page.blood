@@ -1,0 +1,156 @@
+/// The projects right of the sidebar: the title with what can be started, the cards in their groups, what a search finds, and
+/// what shows while there is nothing.
+namespace nz.ui.home.page
+
+/// What stands on one line of the page: a group's title or a row of cards.
+enum Row { Title { text: str, first: bool }, Cards { group: u64, from: u64 } }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let drafts = e.screens.projects.page is .Drafts
+    let first = nz.ui.home.first_run(e)
+    head(e, mut u, first)
+    let room = if u.place_of("home-list") is .Some(r) { r.w } else { u.size().0 - 240.0 }
+    let w = room - nz.ui.home.LEFT - nz.ui.home.RIGHT - u.gutter("home-list")
+    let list: Vec<Row> = []
+    let groups = if drafts || first { [] } else { nz.ui.home.groups(e) }
+    let (cols, card_w) = nz.ui.home.columns(u, w)
+    if !drafts && cols != e.screens.home.per_row { u.tell(nz.ui.home.me(.PerRow { cards: cols })) }
+    for g in 0..groups.len() {
+        if groups[g].items.is_empty() { continue }
+        if groups[g].title != "" { list.push(.Title { text: groups[g].title.clone(), first: list.is_empty() }) }
+        let rows = (groups[g].items.len() + cols - 1) / cols
+        for r in 0..rows { list.push(.Cards { group: g, from: r * cols }) }
+    }
+    let heights: Vec<f32> = []
+    for i in 0..list.len() { heights.push(match list[i] { .Title { first, .. } => 16.0 + 12.0 + (if first { 0.0 } else { 8.0 }), .Cards { .. } => nz.ui.home.card.height(card_w) + 20.0 }) }
+    u.scroll("home-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: nz.ui.home.LEFT, right: nz.ui.home.RIGHT, bottom: 96.0 } }, true) { mut u =>
+        if drafts { nz.ui.home.drafts_list.page(e, mut u, w); return }
+        if first { nz.ui.home.first.draw(e, mut u, w); return }
+        if e.screens.projects.projects is .None { waiting(e, mut u, cols, card_w); return }
+        let stop = tab_stop(e, groups)
+        if list.len() > 0 {
+            u.long_list("cards", heights, 0.0) { mut u, i =>
+                match list[i] {
+                    .Title { text, first } => u.col("title-$i", w: .Fill, h: .Px(heights[i]), pad: nz.ui.kit.Edges { top: if first { 0.0 } else { 8.0 } }) { mut u => u.label(text, line: 16.0, weight: .Semibold, heading: true) }
+                    .Cards { group, from } => u.row("row-$i", w: .Fill, h: .Px(heights[i]), gap: nz.ui.home.GAP) { mut u =>
+                        for k in from..std.num.min<u64>(from + cols, groups[group].items.len()) {
+                            let p: view nz.app.library.Entry = groups[group].items[k]
+                            let menu = u.has_menu("home") && e.screens.home.menu is .Some(m) && m is .Card { path } && path == p.path
+                            nz.ui.home.card.draw(e, mut u, p, nz.ui.home.card.Look { w: card_w, selected: e.screens.projects.selection.contains(p.path), menu, selecting: !e.screens.projects.selection.is_empty(), home: p.path == stop })
+                        }
+                    }
+                }
+            }
+        }
+        after(e, mut u, groups)
+    }
+}
+
+/// Where Tab lands among the cards: the one the keyboard was on, else the open project's, else the first.
+priv fn tab_stop(e: nz.ui.Editor, groups: Vec<nz.ui.home.Group>) -> str {
+    let open = if e.snap is .Some(s) { s.path.clone() } else { "" }
+    let (kept, here) = (false, false)
+    let first: str = ""
+    for g in groups { for p in g.items {
+        if first == "" { first = p.path.clone() }
+        if e.screens.home.stop == .Some(p.path.clone()) { kept = true }
+        if p.path == open { here = true }
+    } }
+    if kept { "${e.screens.home.stop ?? ""}" } else if here { open.clone() } else { first.clone() }
+}
+
+priv fn count(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+
+priv fn head(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, first: bool) {
+    let drafts = e.screens.projects.page is .Drafts
+    let searching = nz.ui.home.searching(e)
+    let place = nz.ui.projects.collection_name(e, e.screens.projects.filter) ?? "Projects"
+    let title = if drafts { "CapCut drafts" } else if searching { "Results for “${std.text.trim(e.screens.home.query)}”" } else { place }
+    let n: u64 = if e.screens.drafts.drafts is .Some(all) { all.len() } else { 0 }
+    let detail = if drafts { if n > 0 { "${count(n, "draft")} on this computer" } else { "" } } else if e.screens.projects.projects is .Some(_) && !first && !searching { count(nz.ui.home.in_view(e).len(), "project") } else { "" }
+    header(mut u, title, detail, searching && !drafts) { mut u =>
+        if drafts {
+            if n > 0 { nz.ui.home.capsule(mut u, "add-drafts", "Add a draft folder…", "", nz.ui.icons.FOLDER_PLUS, nz.ui.drafts.me(.AddFolder)) }
+            return
+        }
+        if !first {
+            let at = u.where_is("sort")
+            let (x, y): (f32, f32) = if at is .Some(s) { (s.x + s.w, s.y + s.h + 6.0) } else { (0.0, 0.0) }
+            nz.ui.home.capsule(mut u, "sort", if nz.ui.projects.by_name(e) { "Name" } else { "Last edited" }, "Sort projects", nz.ui.icons.ARROW_DOWN_WIDE_NARROW, nz.ui.home.me(.OpenMenu { menu: .Sort, x, y, end: true, above: false }), true)
+        }
+        nz.ui.home.capsule(mut u, "open-file", "Open…", "Open a project file (${nz.ui.keys.system_key("Ctrl+O")})", nz.ui.icons.FOLDER_OPEN, nz.ui.opening.me(.Pick { what: .File }))
+        let at = u.where_is("new-project")
+        let (x, y): (f32, f32) = if at is .Some(s) { (s.x + s.w, s.y + s.h + 6.0) } else { (0.0, 0.0) }
+        u.button("new-project", "New project", nz.ui.home.me(.OpenMenu { menu: .New, x, y, end: true, above: false }), look: if first { .Secondary } else { .Primary }, pill: true, h: 34.0, gap: 7.0, icon: .Some(nz.ui.icons.PLUS), tip: "New project (${nz.ui.keys.system_key("Ctrl+N")})")
+    }
+}
+
+/// The large title of a page of the home screen, what it holds under it and its actions at the right.
+@inline
+pub fn header(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, detail: str, clears: bool, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.row("page-head", w: .Fill, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { top: 24.0, right: nz.ui.home.RIGHT, bottom: 20.0, left: nz.ui.home.LEFT }) { mut u =>
+        u.col("page-words", w: .Fill, gap: 4.0) { mut u =>
+            u.row("page-title", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+                u.label(title, size: 26.0, line: 31.0, weight: .Bold, heading: true, max_w: std.num.max<f32>(120.0, u.room() - 36.0))
+                if clears { u.icon_button("clear-search", "Clear search (Esc)", nz.ui.icons.X, nz.ui.home.me(.ClearSearch), round: true, box: 28.0, size: 15.0) }
+            }
+            if detail != "" { u.label(detail, line: 16.0, ink: nz.ui.kit.MUTED, tabular: true) }
+        }
+        actions(mut u)
+    }
+}
+
+/// Until the first list: the shapes of cards, so nothing jumps, or why the projects could not be listed.
+priv fn waiting(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cols: u64, w: f32) {
+    if e.screens.projects.load_error is .Some(why) {
+        nothing(mut u, "load-error", nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, "Your projects couldn't be listed", why) { mut u => u.button("list-again", "Try again", nz.ui.projects.me(.Refresh), pill: true) }
+        return
+    }
+    u.col("loading", w: .Fill, gap: 20.0) { mut u =>
+        u.says("Loading projects")
+        for r in 0..(6 + cols - 1) / cols {
+            u.row("wait-$r", w: .Fill, gap: nz.ui.home.GAP) { mut u =>
+                for i in r * cols..std.num.min<u64>(6, r * cols + cols) {
+                    u.col("wait-$i", w: .Px(w), h: .Px(nz.ui.home.card.height(w))) { mut u =>
+                        u.shape("box", w: .Px(w), h: .Px(w / nz.ui.home.card.BOX), radius: 10.0, fill: nz.ui.kit.white(0.04))
+                        u.at("name-at", 0.0, 14.0) { mut u => u.shape("name", w: .Px(w * 0.6), h: .Px(12.0), radius: 4.0, fill: nz.ui.kit.white(0.05)) }
+                        u.at("when-at", 0.0, 10.0) { mut u => u.shape("when", w: .Px(w * 0.4), h: .Px(10.0), radius: 4.0, fill: nz.ui.kit.white(0.04)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@inline
+pub fn nothing(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, icon: nz.ui.kit.Icon, ink: nz.ui.kit.Ink, title: str, says: str, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col(key, w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 96.0 }) { mut u =>
+        u.icon(icon, size: 28.0, ink: ink)
+        u.label(title, size: 15.0, weight: .Semibold)
+        u.col("nothing-says", w: .Px(360.0), align: .Center) { mut u =>
+            u.label(says, ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center)
+            u.row("nothing-does", w: .Hug, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => actions(mut u) }
+        }
+    }
+}
+
+/// Under the cards: what was said, an empty collection, or that nothing matches.
+priv fn after(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, groups: Vec<nz.ui.home.Group>) {
+    let some = false
+    for g in groups { some = some || !g.items.is_empty() }
+    let place = nz.ui.projects.collection_name(e, e.screens.projects.filter)
+    if nz.ui.home.searching(e) {
+        nz.ui.home.results.draw(e, mut u, !some)
+        let (query, s): (str, view nz.ui.said.Search) = (e.screens.home.query.clone(), e.screens.said.home)
+        if !some && nz.ui.home.results.hits(e, .Home, query).is_empty() && !s.searching && s.query == query {
+            u.col("no-match", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 64.0 }) { mut u =>
+                u.label("Nothing matches “${std.text.trim(query)}”${if place is .Some(p) { " in $p" } else { "" }}.", ink: nz.ui.kit.MUTED)
+                u.button("clear-results", "Clear search", nz.ui.home.me(.ClearSearch), look: .Ghost, ink: .Some(nz.ui.kit.ACCENT))
+            }
+        }
+        return
+    }
+    if !some && place is .Some(p) {
+        nothing(mut u, "empty-collection", nz.ui.icons.FOLDER, nz.ui.kit.MUTED, "No projects in $p yet", "Drag projects onto it from All projects, or start a new one here.") { mut u => u.button("show-all", "Show all projects", nz.ui.projects.me(.Filter { id: .None }), pill: true) }
+    }
+}

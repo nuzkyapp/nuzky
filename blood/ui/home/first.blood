@@ -1,0 +1,41 @@
+/// No projects yet: a video or the sample to start with, AI to cut it, and the formats to start empty.
+namespace nz.ui.home.first
+
+priv const MOST: f32 = 748.0
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let w = std.num.min<f32>(room, MOST)
+    u.col("first-at", w: .Fill, align: .Center) { mut u =>
+        u.col("first", w: .Px(w), align: .Center, pad: nz.ui.kit.Edges { top: 80.0 }) { mut u => ways(mut u) }
+        if nz.ui.screens.any(.FirstRun, e) { u.col("first-templates", w: .Px(w), pad: nz.ui.kit.Edges { top: 48.0 }) { mut u => nz.ui.screens.hang(.FirstRun, e, mut u) } }
+        u.col("first-drafts", w: .Px(w)) { mut u => nz.ui.home.drafts_list.section(e, mut u, "Continue a CapCut draft", w) }
+    }
+}
+
+priv const LINK: nz.ui.kit.LinkSpec = nz.ui.kit.LinkSpec { size: 13.0, weight: .Regular }
+
+priv fn ways(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.label("Start your first video", size: 17.0, weight: .Semibold, heading: true)
+    u.row("first-ways", w: .Hug, gap: 8.0, pad: nz.ui.kit.Edges { top: 16.0, bottom: 24.0 }) { mut u =>
+        u.button("open-video", "Open a video…", nz.ui.opening.me(.Pick { what: .Videos }), look: .Primary, pill: true, h: 34.0, side: .Some(16.0), icon: .Some(nz.ui.icons.FILM), icon_size: 16.0)
+        u.button("try-sample", "Try the sample video", nz.ui.home.me(.Tour), pill: true, h: 34.0, side: .Some(16.0))
+    }
+    let words = nz.ui.kit.Type { ink: nz.ui.kit.MUTED }
+    u.row("first-ai", w: .Hug, h: .Px(20.0), align: .Center) { mut u =>
+        u.label("Want AI to do the cutting?", words)
+        u.link("get-set-up", "Get set up", .Do(.GetSetUp { step: "" }), LINK)
+        u.label("or", words)
+        u.link("connect-agent", "connect an agent", .Do(.OpenSettings { pane: .Some(.Ai), target: .Some("agents") }), LINK)
+    }
+    u.row("first-empty", w: .Hug, gap: 4.0, align: .Center, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u =>
+        u.label("Or start empty:", words)
+        for f in nz.ui.presets.FORMATS {
+            let key = "empty-${f.label}"
+            let ink = if u.is_over(key) { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
+            u.press(key, f.label, nz.ui.kit.Lay { h: .Px(28.0), radius: 8.0, gap: 6.0, align: .Center, justify: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if u.is_over(key) { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: f.hint.clone() }, nz.ui.opening.me(.New { width: f.width, height: f.height })) { mut u =>
+                u.format_shape(f.width, f.height, 12.0, ink)
+                u.label(f.label, size: 12.0, weight: .Medium, tabular: true, ink: ink)
+            }
+        }
+    }
+}

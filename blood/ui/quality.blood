@@ -1,0 +1,147 @@
+/// The video's quality in the top bar, as the export starts from it: its resolution and frame rate ("FHD 30"). Its popover
+/// changes the project's canvas and frame rate in one undo step, which the preview plays and the export writes from then on,
+/// and estimates the file of the whole timeline.
+namespace nz.ui.quality
+
+pub const PLACE: nz.ui.Place = .Over
+
+pub struct State {
+    pub open: bool = false
+    /// What this computer can write at the size, resolution and frame rate `of`.
+    offers: Vec<nz.engine.encoder.FormatOffer> = []
+    of: str = ""
+}
+
+pub enum Msg { Open { open: bool }, Resolution { short: u32 }, Rate { fps: u32 }, Offers { of: str } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Quality(m)) }
+
+/// What an export of the open project starts from; None without one.
+pub fn options(e: nz.ui.Editor) -> Option<nz.app.export.ExportRequest> {
+    let .Some(p) = e.project() else { return .None }
+    let saved = nz.ui.export_options.saved(e.stored)
+    .Some(nz.ui.export_options.with_saved_format(nz.ui.export_options.start_options(p.canvas, saved, .None), saved))
+}
+
+priv fn key_of(c: nz.model.Canvas, o: nz.app.export.ExportRequest) -> str { "${c.width}x${c.height},${o.resolution},${o.fps},${o.hdr}" }
+
+/// Asks which formats this computer writes at what is chosen now.
+priv fn ask(mut e: nz.ui.Editor) {
+    if !e.screens.quality.open { return }
+    let .Some(o) = options(e) else { return }
+    let of = if e.project() is .Some(p) { key_of(p.canvas, o) } else { "" }
+    if of == e.screens.quality.of { return }
+    e.screens.quality.of = of.clone()
+    e.screens.quality.offers = []
+    e.ask_for(.ExportFormats { options: o }, me(.Offers { of }))
+}
+
+priv fn choose(mut e: nz.ui.Editor, short: u32, fps: u32) {
+    let .Some(o) = options(e) else { return }
+    if short == o.resolution && fps == o.fps { return }
+    if short != o.resolution { e.edit_from(me(.Resolution { short }), nz.ui.Edit {}) } else { e.edit_from(me(.Rate { fps }), nz.ui.Edit {}) }
+}
+
+/// The size comes from the latest confirmed canvas, so a Ratio change made a moment ago is kept.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(o) = options(e) else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    let (short, fps) = match m { .Resolution { short } => (short, o.fps), .Rate { fps } => (o.resolution, fps), _ => return .Nothing }
+    let (width, height) = nz.ui.presets.canvas_size(p.canvas.width, p.canvas.height, short)
+    .Edit([.SetCanvas { width, height, background: .None, background_blur: .None, fps: .Some(fps) }])
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Open { open } => {
+            if open && e.lock() is .Some(_) { return }
+            e.screens.quality.open = open
+            e.screens.quality.of = ""
+            if !open { e.hand_keyboard("quality") }
+            ask(mut e)
+        }
+        .Resolution { short } => if options(e) is .Some(o) { choose(mut e, short, o.fps) }
+        .Rate { fps } => if options(e) is .Some(o) { choose(mut e, o.resolution, fps) }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) { if about is .Offers { of } { if of == e.screens.quality.of { if move answer is .ExportFormats(all) { e.screens.quality.offers = all } } } }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Revised => ask(mut e)
+        .RunBegan | .Opened | .WentHome => e.screens.quality.open = false
+        .Command { id } => if id == "quality" { e.cmds.focus("quality"); update(mut e, .Open { open: true }) }
+        _ => ()
+    }
+}
+
+/// The chip before Export.
+pub fn chip(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(o) = options(e) else { return }
+    let .Some(p) = e.project() else { return }
+    let (w, h) = nz.ui.export_options.output_size(p.canvas, o.resolution)
+    let name = nz.ui.export_options.resolution_name(o.resolution)
+    let open = e.screens.quality.open
+    nz.ui.top.capsule(mut u, "quality", "Quality: $name, ${o.fps} fps", nz.ui.kit.pad(14.0, 0.0), nz.ui.kit.Hit<nz.ui.Msg> { off: e.lock(), tip: "Exports at $w × $h, ${o.fps} fps", value: if open { "expanded" } else { "" } }, open, me(.Open { open: !open })) { mut u =>
+        u.label("$name ${o.fps}", weight: .Medium, tabular: true)
+        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: nz.ui.kit.MUTED)
+    }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.quality.open && e.page is .Editor && e.snap is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(o) = options(e) else { return }
+    let .Some(p) = e.project() else { return }
+    let canvas = p.canvas.clone()
+    let length = e.duration_us()
+    let offer: Option<nz.engine.encoder.FormatOffer> = .None
+    for x in e.screens.quality.offers { if x.codec == nz.ui.export_options.codec_of(o) { offer = .Some(x.clone()) } }
+    let made = o
+    if offer is .Some(x) && x.unavailable is .Some(_) { made.codec = .H264; made.encoder = .Software }
+    let (w, h) = nz.ui.export_options.output_size(canvas, o.resolution)
+    u.popover("quality-popover", "Quality", "quality", me(.Open { open: false }), nz.ui.kit.PopoverSpec { w: 288.0, end: true, gap: 8.0, solid: true, focus: if e.by_keyboard { "resolution/${o.resolution}" } else { "" } }) { mut u =>
+        u.locked("quality-in", e.lock(), nz.ui.kit.Lay { w: .Fill, gap: 8.0 }) { mut u =>
+            u.row("size", w: .Fill, h: .Px(15.0), align: .Center, justify: .Between) { mut u =>
+                u.label("Resolution", size: 12.0, ink: nz.ui.kit.MUTED)
+                u.label("$w × $h", size: 12.0, tabular: true, ink: nz.ui.kit.MUTED)
+            }
+            let shorts: Vec<nz.ui.kit.Opt> = []
+            for (short, label) in nz.ui.export_options.RESOLUTIONS {
+                let (sw, sh) = nz.ui.export_options.output_size(canvas, short)
+                shorts.push(nz.ui.kit.Opt { tip: "$label: $sw × $sh${would(canvas, made, short, o.fps, length, offer)}", ..nz.ui.kit.opt("$short", nz.ui.export_options.resolution_name(short)) })
+            }
+            u.segments("resolution", "Resolution", "${o.resolution}", shorts) { id => me(.Resolution { short: number(id) }) }
+            u.row("rate-words", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.label("Frame rate", size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED) }
+            let rates: Vec<nz.ui.kit.Opt> = []
+            for fps in nz.ui.export_options.FRAME_RATES { rates.push(nz.ui.kit.Opt { tip: "$fps fps${would(canvas, made, o.resolution, fps, length, offer)}", ..nz.ui.kit.opt("$fps", "$fps") }) }
+            u.segments("rate", "Frame rate", "${o.fps}", rates) { id => me(.Rate { fps: number(id) }) }
+        }
+        u.col("estimate-at", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+            u.shape("estimate-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.08))
+            u.row("estimate", w: .Fill, h: .Px(29.0), align: .End, justify: .Between) { mut u =>
+                if length <= 0 { u.label("Add a clip to see the file size", size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED); return }
+                u.label("${nz.ui.time.format_length(length)} of video", size: 12.0, line: 17.0, tabular: true, ink: nz.ui.kit.MUTED)
+                u.row("about", w: .Hug, h: .Px(17.0), gap: 3.5, align: .Center) { mut u =>
+                    u.label("about", size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED)
+                    u.label(bytes(canvas, made, o.resolution, o.fps, length, offer), line: 17.0, weight: .Semibold, tabular: true)
+                }
+            }
+            let by_hand = nz.ui.export_options.bitrate_for(o.codec, o.bitrate)
+            if length > 0 { u.tip(if by_hand is .Some(b) { "Estimate at ${nz.ui.numbers.short(b.to_f64() / 1.0e6, 2)} Mbps" } else { "Estimate at ${nz.ui.export_options.quality_label(o.quality)} quality; scenes with a lot of motion come out larger" }) }
+        }
+    }
+}
+
+priv fn number(id: str) -> u32 { (std.num.parse_f64(id) catch { std.Malformed { .. } => 0.0 }).to_u32() }
+
+/// The size of the file at another resolution or frame rate.
+priv fn bytes(c: nz.model.Canvas, o: nz.app.export.ExportRequest, short: u32, fps: u32, length: i64, offer: Option<nz.engine.encoder.FormatOffer>) -> str {
+    let (w, h) = nz.ui.export_options.output_size(c, short)
+    nz.ui.export_options.format_bytes(nz.ui.export_options.estimate_bytes(w, h, nz.app.export.ExportRequest { fps, ..o }, length, offer))
+}
+
+/// What a tooltip says a choice would make, so trying one is not needed to compare them.
+priv fn would(c: nz.model.Canvas, o: nz.app.export.ExportRequest, short: u32, fps: u32, length: i64, offer: Option<nz.engine.encoder.FormatOffer>) -> str { if length > 0 { ", about ${bytes(c, o, short, fps, length, offer)}" } else { "" } }

@@ -3,8 +3,9 @@ namespace nz.shell
 
 fn App.current_path(a: App) -> str { a.open.with_mutex({ mut p => p.path.clone() }) }
 
-fn App.poster(a: App, path: str) -> Option<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
-    if a.library.poster(path)? is .Some(made) { picture_of(made.url) } else { .None }
+fn App.poster(a: App, path: str) -> Option<nz.app.api.ProjectPicture> needs { Working } fails { nz.model.Error } {
+    let .Some(made) = a.library.poster(path)? else { return .None }
+    if picture_of(made.url) is .Some(picture) { .Some(nz.app.api.ProjectPicture { picture, provisional: made.provisional }) } else { .None }
 }
 
 /// The frame a card of the timeline would show, as it is now; none when it cannot be drawn.

@@ -1,0 +1,33 @@
+/// What happens to the agent's changes when another project opens during its run. The choice is made here, because the open
+/// project's undo history stays behind when it closes. The launcher holds the same question in itself.
+namespace nz.ui.switching
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.opening.question is .Some(_) && !e.launcher_open }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(ask) = e.screens.opening.question else { return }
+    u.dialog("switch", "Stop the AI edit and ${ask.what}?", .Some(nz.ui.opening.me(.Switch { choice: .Cancel })), nz.ui.kit.DialogSpec { w: 500.0, focus: "switch-keep" }) { mut u => choice(e, mut u, ask, true) }
+}
+
+/// The question and its three answers; `dialog`: titled like a dialog rather than a panel.
+pub fn choice(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, ask: nz.ui.opening.Ask, dialog: bool) {
+    let name = if e.snap is .Some(s) { s.project.name.clone() } else { "this project" }
+    let verb = if ask.starts { "start" } else { "open" }
+    let size: f32 = if dialog { 17.0 } else { 13.0 }
+    u.col("switch-in", w: .Fill, gap: 8.0) { mut u =>
+        u.row("switch-title", w: .Fill, gap: 8.0) { mut u =>
+            u.icon(nz.ui.icons.SPARKLES, size: if dialog { 17.0 } else { 14.0 }, ink: nz.ui.kit.ACCENT)
+            u.label("Stop the AI edit and ${ask.what}?", size: size, weight: .Semibold, heading: true, fit: .Wrap)
+        }
+        u.label("AI is editing “$name”. Choose what happens to its changes; after you switch they can't be undone. Your agent will need to reconnect to Nuzky.", line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        u.row("switch-ways", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+            u.button("switch-cancel", "Cancel", nz.ui.opening.me(.Switch { choice: .Cancel }), look: .Ghost, pill: true)
+            u.button("switch-undo", "Undo changes and $verb", nz.ui.opening.me(.Switch { choice: .Undo }), look: .Danger, pill: true)
+            u.button("switch-keep", "Keep changes and $verb", nz.ui.opening.me(.Switch { choice: .Keep }), look: .Primary, pill: true)
+        }
+    }
+}
