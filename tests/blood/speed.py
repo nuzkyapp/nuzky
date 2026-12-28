@@ -1,7 +1,7 @@
 """How fast the built app is for the person who edits: prints numbers and judges none, as a busy computer is slower.
 
     scripts/blood-app.sh nz.nuzky_dev <folder>/Nuzky.app --release
-    python3 tests/blood/speed.py <folder>/Nuzky.app                  all of it, in about a minute and a half
+    python3 tests/blood/speed.py <folder>/Nuzky.app                  all of it, in little over a minute
     python3 tests/blood/speed.py <folder>/Nuzky.app typing playing   some of it
     python3 tests/blood/speed.py --list
 
@@ -296,7 +296,7 @@ def typing(app):
     app.click("parts/text")
     app.key("End")
     app.ask("turns")
-    words = "The words of a title as somebody types them in " * int(os.environ.get("NZ_TIMES", "1"))
+    words = "The words of a title as somebody types them in "
     with Timed(app, "typing in a title", len(words)):
         app.type(words)
     app.until("the words in the project", lambda s: any(words.strip() in c["content"].get("text", "") for c in clips(s)))
@@ -394,7 +394,7 @@ def exporting(_):
         opens(app)
         app.at_work(app.state())
         began, used = time.monotonic(), usage(app)[1]
-        file = app.export("minute.mp4", resolution=1080, quality="medium", range=[0, 60 * SECOND])
+        file = app.export("minute.mp4", resolution=1080, quality="recommended", range=[0, 60 * SECOND])
         took = time.monotonic() - began
         said("export of a minute of 1080p", f"{took:.1f} s, {probe(file)[0] / took:.1f} times as fast as it plays, {(usage(app)[1] - used) / took:.1f} cores")
     finally:
