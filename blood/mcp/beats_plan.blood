@@ -48,11 +48,12 @@ priv fn time_of(frame: i64, fps: u32) -> i64 { nz.engine.export.frame_time_us(st
 /// From which beat on the picture changes how often, and whether it changes at that beat too.
 @derive(Copy) priv struct Rhythm { from: u64, every: Every, cut: bool }
 
+/// The usual rhythm is bars from where the beat is steady and beats from the first drop after that; a drop where the beat comes in only ends
+/// the intro. A change asked for holds until the next one, so the steady rhythm then only leads up to the first.
 priv fn rhythm_of(beats: nz.analysis.Beats, options: Options, steady: u64) -> Vec<Rhythm> fails { nz.model.Error } {
     let all: Vec<Rhythm> = [Rhythm { from: 0, every: .None, cut: false }]
     if options.every is .None && options.changes.is_empty() {
         all.push(Rhythm { from: steady, every: .Bar, cut: true })
-        // A drop where the beat comes in only ends the intro.
         for drop in beats.drops {
             if drop.beat < steady + 4 { continue }
             all.push(Rhythm { from: drop.beat, every: .Beat, cut: true })
@@ -73,7 +74,6 @@ priv fn rhythm_of(beats: nz.analysis.Beats, options: Options, steady: u64) -> Ve
             }
             changes.push(Rhythm { from: beat, every: change.every, cut: true })
         }
-        // A change holds until the next one, so the rhythm from where the beat is steady only leads up to the first.
         if changes.all({ c => c.from > steady }) { all.push(Rhythm { from: steady, every: options.every ?? Every.Bar, cut: true }) }
         for change in changes { all.push(change) }
     }

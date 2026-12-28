@@ -12,10 +12,8 @@ test "a short song goes on in bars until the video ends" {
     let looped = pieces(song, .Some(beats(120.0, song)), length)
     assert looped[0].start_us == 0 && looped[0].source_us == 0 && looped[looped.len() - 1].end_us() == length
     for i in 1..looped.len() { assert looped[i - 1].end_us() == looped[i].start_us && looped[i - 1].lane == looped[i].lane }
-    // Each piece starts on the bar the one before would have played next: four bars of 2 s apart.
     let end = looped[0].length_us
     assert (end - looped[1].source_us) % 8_000_000 == 0 && end <= song - ENDING_US
-    // Without a beat the song fades into its beginning on the other lane.
     let faded = pieces(song, .None, length)
     assert faded[faded.len() - 1].end_us() == length
     for i in 1..faded.len() {

@@ -48,7 +48,8 @@ priv fn bucket(g: Grid, i: i64) -> (i64, i64) { (g.start + i * g.step, if i + 1 
 /// The biggest jump between consecutive looks in each step and when it showed, and how much each step moves.
 priv struct Seen { change: Vec<(f32, i64)>, motion: Vec<f32> }
 
-/// Curves of picture change, motion and loudness in `points` steps of `range`, with their peaks.
+/// Curves of picture change, motion and loudness in `points` steps of `range`, with their peaks. Backgrounds behind a person are left out:
+/// they do not change where the picture changes and would need the person's outline.
 fn activity(
     project: nz.model.Project, cache: str, range: (i64, i64), points: u64, cancelled: () -> bool, progress: (f32) -> (),
 ) -> nz.serde.Value needs { nz.engine.render.Rendering } fails { nz.model.Error } {
@@ -57,7 +58,6 @@ fn activity(
     let step = (end - start) / n
     let per_step = std.num.max(std.num.min(step / LOOK_EVERY_US, std.num.max(MAX_LOOKS / n, 1)), 1)
     let grid = Grid { start, end, n, step, per_step, every: step / per_step }
-    // Where the picture changes does not depend on what is behind a person, which would need their outline made.
     let plain = nz.engine.matte.without_backgrounds(project)
     let l = looker(plain)?
     let watched = try watch(mut l, plain, grid, cancelled, progress)

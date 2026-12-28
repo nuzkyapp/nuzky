@@ -172,6 +172,8 @@ priv fn is_framed(project: nz.model.Project, clip: nz.model.Clip) -> bool {
     own || !nz.model.layout.stack_copies(project, [clip.id.clone()]).is_empty()
 }
 
+/// The sound is prepared before the run opens, which would otherwise be kept on its own after two quiet minutes of a long file. The cut is kept
+/// by the time the export starts, so an export that cannot start is said beside it.
 fn run(b: nz.mcp.Backend, args: nz.mcp.params.RoughCut, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     if state.read_only { fail nz.mcp.failed("READ_ONLY: restart with --allow-write") }
@@ -184,8 +186,6 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.RoughCut, state: nz.session.Sessio
         nz.mcp.transcript.check_key(state.project, derived, args.transcript_key)?
         let _ = nz.mcp.transcript.plan_correction(state.project, derived, nz.mcp.tools.correct_words.fixes(derived, args.corrections))?
     }
-    // The cut's hesitations and the check of its cuts read the sound; prepared before the run, which would otherwise be kept on its own after
-    // two quiet minutes of a long file.
     let project = b.media_project(state.project)
     let heard = nz.mcp.transcript.heard_assets(project)
     for asset in project.assets { if heard.contains(asset.id) && nz.model.audio.has_audio(asset) { prepare(b, asset)? } }
@@ -210,7 +210,6 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.RoughCut, state: nz.session.Sessio
         if why is .Some(why) {
             nz.mcp.json.set(mut answer, "export_error", nz.mcp.json.text(why))
         } else {
-            // The cut is kept by now, so a failed start of the export comes back beside it rather than instead of it.
             match try export(b, path, args, mut turn) {
                 .Ok(job) => nz.mcp.json.set(mut answer, "export", job.clone())
                 .Err(why) => nz.mcp.json.set(mut answer, "export_error", nz.mcp.json.text(why.full()))
@@ -234,12 +233,12 @@ priv fn prepare(b: nz.mcp.Backend, asset: nz.model.Asset) needs { nz.mcp.Host } 
     }
 }
 
-/// Does all of the cut in the open run `run`.
+/// Does all of the cut in the open run `run`. The canvas is widened first, as pauses, captions and the look of the cuts go by its shape. The cut
+/// is good without its mix and without hidden jumps, so what fails there is said in the answer.
 priv fn cut(b: nz.mcp.Backend, run: str, args: nz.mcp.params.RoughCut, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let before = b.host.session.state()?
     let format: Option<str> = if args.format == .Some(WIDE.clone()) { .None } else { args.format.clone() }
-    // The length of the pauses, the captions and the look of the cuts go by the shape of the finished video.
     if args.format.is_some() && format is .None {
         let (width, height) = wide(before.project.canvas)
         if width != before.project.canvas.width || height != before.project.canvas.height {
@@ -256,7 +255,6 @@ priv fn cut(b: nz.mcp.Backend, run: str, args: nz.mcp.params.RoughCut, mut turn:
         key = (done.text("transcript_key") ?? "").to_owned()
         let words = if done.get("words") is .Some(.List(words)) { words.len() } else { 0 }
         nz.mcp.json.set(mut corrected, "words_corrected", nz.mcp.json.count(words))
-        // Captions made anew show every correction.
         if args.captions == .Some(false) && nz.mcp.json.has(done, "captions_kept") {
             nz.mcp.json.set(mut corrected, "captions_kept", nz.mcp.json.copy(done, "captions_kept"))
             nz.mcp.json.set(mut corrected, "note", nz.mcp.json.copy(done, "note"))
@@ -269,7 +267,6 @@ priv fn cut(b: nz.mcp.Backend, run: str, args: nz.mcp.params.RoughCut, mut turn:
         run_id: .Some(run.clone()), request_id: .None, transcript_key: key, delete, keep: .None, delete_hesitations: hesitations, pace: args.pace,
         shorten_pauses_us: .None, speed_up_pauses: .None, keep_before_word_us: .None, keep_after_word_us: .None, reel: format.is_some(),
     }
-    // How the cuts look is foreseen once the picture is reframed.
     let planned = nz.mcp.tools.edit_transcript.plan(b, ask, before, false)?
     let spoken = b.apply_new(nz.mcp.PlannedEdit { request: nz.model.edit.Ids.new_id(), ..planned })?
     let reframed = if format is .Some(shape) { reframe(b, run, shape, mut turn)? } else { nz.serde.Value.Null }
@@ -287,7 +284,6 @@ priv fn cut(b: nz.mcp.Backend, run: str, args: nz.mcp.params.RoughCut, mut turn:
         b.going()?
         let music: Option<str> = if asked == "voice" { .None } else { .Some(asked.clone()) }
         let mix = nz.mcp.params.MixSound { run_id: .Some(run.clone()), music, ..std.Default.default<nz.mcp.params.MixSound>() }
-        // The cut is good without its sound, so a mix that failed or waits for a job is said beside it.
         sound = match try nz.mcp.tools.mix_sound.run(b, mix, b.host.session.state()?, mut turn) {
             .Ok(mixed) => mixed.clone()
             .Err(why) => nz.mcp.json.object([("error", nz.mcp.json.text(why.full()))])
@@ -301,7 +297,6 @@ priv fn cut(b: nz.mcp.Backend, run: str, args: nz.mcp.params.RoughCut, mut turn:
     match hidden {
         .Ok(0) => {}
         .Ok(count) => nz.mcp.json.set(mut cuts, "jumps_hidden", nz.mcp.json.count(count))
-        // The cut is good without it, so it is kept and the answer says what is missing.
         .Err(why) => nz.mcp.json.set(mut cuts, "picture_skipped", nz.mcp.json.text(why.full()))
     }
     b.going()?

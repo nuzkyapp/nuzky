@@ -207,7 +207,8 @@ priv fn repeat(song: i64, beats: nz.analysis.Beats) -> Option<(i64, i64)> {
     if to - from >= SONG_US / 2 { .Some((from, to)) } else { .None }
 }
 
-/// `span` is how long the video is and until when somebody speaks in it.
+/// `span` is how long the video is and until when somebody speaks in it. The level follows the song's loud passages, so a chorus is no louder
+/// under the voice than a verse.
 priv fn place_music(
     mut trial: Trial, song: Song, ask: nz.mcp.params.MixSound, span: (i64, i64), voiced: Option<Voiced>, cache: str, mut g: Going,
 ) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
@@ -216,7 +217,6 @@ priv fn place_music(
     if !(from >= 0 && from < to && to <= length) { fail nz.mcp.failed("INVALID_RANGE: music_range_us must lie inside 0..$length") }
     let whole = blocks(prepared_pcm(cache, asset, mut g)?, mut g)?
     whole.truncate(std.num.min(whole.len(), ((to - from) / 10_000).to_u64()))
-    // By its loud passages rather than its average, so a chorus is no louder under the voice than a verse.
     let loud = loud_passages(whole) ?? ALONE_LUFS
     let full = if voiced is .Some(v) { v.lufs } else { ALONE_LUFS }
     let (usual_under, usual_duck): (f64, f32) = if voiced is .Some(v) { v.music() } else { (0.0, 0.0) }
