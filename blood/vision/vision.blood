@@ -1,0 +1,61 @@
+/// Local face and subject analysis of the rendered timeline, for covers and thumbnails (which frames are worth one and
+/// where the person is), for reframing clips to follow a face and for following what the user boxed in a clip (no model).
+/// Runs ONNX models with ONNX Runtime, on the processor; the models are downloaded by the app or the CLI, never here.
+/// Every failure is an `nz.engine.Error`.
+namespace nz.vision
+
+/// All that the package asks of the computer.
+pub bundle Host = { nz.engine.render.Rendering, nz.vision.native.Onnx, nz.vision.native.Data, Kept }
+
+/// What `main` and tests provide for `Host`, beside a layer of `std.Log` and `std.tasks.PoolTasks`.
+pub bundle Live = { nz.engine.render.Live, nz.vision.native.Onnx, nz.vision.native.Data, Kept.Live }
+
+/// What the package keeps for as long as the process runs. A part that needs more adds a field with a default.
+struct State {
+    /// How loading ONNX Runtime went, once it was tried: why not, or nothing.
+    runtime: Option<Option<str>> = .None,
+    /// A subject mask is being made; one at a time, since each takes a lot of memory.
+    segmenting: bool = false,
+}
+
+/// A hold on the state, which goes to a thread that provides `Kept.Over` with it.
+pub linear struct Handle { priv at: std.sync.Shared<std.sync.Mutex<State>> }
+
+pub fn Handle.release(move h: Handle) {
+    let Handle { at } = move h
+    let_go(move at)
+}
+
+/// What was kept in statics in Rust. `main` and each test provide one `Kept.Live`; a thread provides it again over a handle
+/// (`nz.engine.Kept`).
+pub shareable service Kept default Kept.Live {
+    fn share() -> Handle from {}
+}
+
+pub layer Kept.Live: Kept {
+    let at: std.sync.Shared<std.sync.Mutex<State>> = started()
+    defer let_go(move at)
+    fn share() -> Handle { Handle { at: at.share() } }
+}
+
+pub layer Kept.Over(move handle: Handle): Kept {
+    let at: std.sync.Shared<std.sync.Mutex<State>> = held(move handle)
+    defer let_go(move at)
+    fn share() -> Handle { Handle { at: at.share() } }
+}
+
+priv fn started() -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex(State {}) }
+
+priv fn let_go(move at: std.sync.Shared<std.sync.Mutex<State>>) { std.sync.Shared.release_mutex(move at) }
+
+priv fn held(move h: Handle) -> std.sync.Shared<std.sync.Mutex<State>> {
+    let Handle { at } = move h
+    at
+}
+
+/// Runs `use` on the state while no other thread can.
+fn kept<R>(use: (mut State) -> R from { use } fails E) -> R needs { Kept } fails E {
+    let h = Kept.share()
+    defer Handle.release(move h)
+    std.sync.Shared.with_mutex(h.at, use)?
+}

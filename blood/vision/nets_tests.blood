@@ -1,0 +1,65 @@
+namespace nz.vision.nets
+
+@tag("models") @timeout(ms: 240000)
+test "the_subject_model_finds_the_same_in_less_memory" {
+    provide { nz.vision.qa.Tools } {
+        let dir = nz.vision.qa.MODELS
+        assert nz.vision.lean.lean(std.sys.Fs.read(nz.vision.models.BIREFNET.path(dir))?, BIREFNET_SIDE).is_some()
+        let (frame, cancel) = (nz.vision.qa.still("face-open.png"), std.sync.Atomic.new<bool>(false))
+        let plain = BiRefNet.plain(dir)?
+        let expected = plain.segment(frame, cancel)
+        BiRefNet.close(move plain)
+        let lean = BiRefNet.load(dir)?
+        let found = lean.segment(frame, cancel)
+        BiRefNet.close(move lean)
+        let (expected, found) = (expected?, found?)
+        let apart: f32 = 0.0
+        for i in 0..expected.len() { apart = std.f32.max(apart, (expected[i] - found[i]).abs()) }
+        std.test.assert_msg(found.len() == expected.len() && apart < 0.002, "$apart")
+    }
+}
+
+priv fn blink(yunet: Yunet, mesh: FaceMesh, blend: Blendshapes, name: str) -> f32 needs { nz.vision.Host, std.test.Asserts } fails { nz.engine.Error } {
+    let cancel = std.sync.Atomic.new<bool>(false)
+    let frame = nz.vision.qa.still(name)
+    let small = frame.fit(640)
+    let faces = yunet.detect(small, cancel)?
+    std.test.assert_msg(faces.len() == 1, name)
+    let landmarks = mesh.landmarks(frame, faces[0].scaled(frame.width.to_f32() / small.width.to_f32()), cancel)?
+    let .Some(found) = landmarks else { fail nz.engine.Error.new("no face in $name") }
+    blend.expression(found, cancel)?.blink
+}
+
+/// The face models on two stills, without the renderer.
+@tag("models") @timeout(ms: 120000)
+test "the_face_models_tell_open_eyes_from_a_blink" {
+    provide { nz.vision.qa.Tools } {
+        let dir = nz.vision.qa.MODELS
+        let yunet = Yunet.load(dir)?
+        defer Yunet.close(move yunet)
+        let mesh = FaceMesh.load(dir)?
+        defer FaceMesh.close(move mesh)
+        let blend = Blendshapes.load(dir)?
+        defer Blendshapes.close(move blend)
+        let (open, shut) = (blink(yunet, mesh, blend, "face-open.png")?, blink(yunet, mesh, blend, "face-blink.png")?)
+        std.test.assert_msg(open < 0.3 && shut > 0.5, "open $open, blink $shut")
+    }
+}
+
+/// The matting model carries its state on, forgets it at a new stretch and finds the person.
+@tag("models") @timeout(ms: 120000)
+test "a person's outline holds from frame to frame" {
+    provide { nz.vision.qa.Tools } {
+        let cancel = std.sync.Atomic.new<bool>(false)
+        let frame = nz.vision.qa.still("face-open.png").resized(270, 480)
+        let matting = Matting.load(nz.vision.qa.MODELS)?
+        defer Matting.close(move matting)
+        let first = matting.alpha(frame.rgba, (270, 480), true, cancel)?
+        let second = matting.alpha(frame.rgba, (270, 480), false, cancel)?
+        assert matting.alpha(frame.rgba, (270, 480), true, cancel)? == first
+        assert first != second
+        // Her face is in the middle, the wall in the upper left corner.
+        assert second[200 * 270 + 135] > 0.95 && second[5 * 270 + 5] < 0.05
+        assert (try matting.alpha(frame.rgba, (270, 481), true, cancel)) is .Err(_)
+    }
+}

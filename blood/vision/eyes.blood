@@ -1,0 +1,43 @@
+/// The eyes of clips with eye contact (`nz.engine.eyes`), measured with YuNet and Face Mesh: the engine decodes, filters and
+/// stores them, this runs the models.
+namespace nz.vision.eyes
+
+/// The longer side of the copy YuNet looks for the face in.
+priv const DETECT_SIDE: u32 = 640
+/// The side of Face Mesh's crop in pixels; a wider face is averaged over more points per pixel.
+priv const MESH_SIDE: f32 = 256.0
+/// Face Mesh crops 1.5 times the face's box.
+priv const MESH_SCALE: f32 = 1.5
+
+/// Measures the `chunks` of one file's eyes, as `nz.engine.eyes.needed` names them; `nz.vision.matte.prepare` measures every
+/// file a project needs. Fails with `MODEL_MISSING` before any work when the face models are not installed.
+pub fn prepare_file(
+    asset: nz.model.Asset, chunks: [i64], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.eyes(), models_dir)?
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    let mesh = nz.vision.nets.FaceMesh.load(models_dir)?
+    defer nz.vision.nets.FaceMesh.close(move mesh)
+    nz.engine.eyes.prepare(
+        cache_dir, asset, chunks, { rgba, size => measured(yunet, mesh, rgba, size, cancel)? },
+        { p =>
+            nz.vision.net.check_cancel(cancel)?
+            progress(p)
+        },
+    )?
+}
+
+priv fn measured(
+    yunet: nz.vision.nets.Yunet, mesh: nz.vision.nets.FaceMesh, rgba: [u8], size: (u32, u32), cancel: std.sync.Atomic<bool>,
+) -> Option<Vec<[f32; 3]>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let frame = nz.vision.frame.Frame { width: size.0, height: size.1, rgba: rgba.to_vec() }
+    let small = frame.fit(DETECT_SIDE)
+    let k = size.0.to_f32() / small.width.to_f32()
+    // The speaker is the largest face.
+    let .Some(found) = nz.vision.nets.largest(yunet.detect(small, cancel)?) else { return .None }
+    let face = found.scaled(k)
+    let taps = std.f32.max(std.f32.ceil(std.f32.max(face.rect.w, face.rect.h) * MESH_SCALE / MESH_SIDE), 1.0).to_u64()
+    let .Some(landmarks) = mesh.landmarks_sampled(frame, face, taps, cancel)? else { return .None }
+    .Some(std.mem.replace(mut landmarks.points, []))
+}

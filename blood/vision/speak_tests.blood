@@ -1,0 +1,15 @@
+namespace nz.vision.speak
+
+test "every voice has its sample and what makes it" {
+    provide { nz.vision.native.Data } {
+        assert voices().len() == 13
+        for v in voices() {
+            std.test.assert_msg(v.sample().starts_with(b"OggS"), v.id)
+            if v.natural() { std.test.assert_msg(v.codes().len() > 3000, v.id) }
+            if v.engine is .Zonos { assert v.numbers().len() == 768 }
+            assert voice_of(v.models()) is .Some(_) && voice(v.id) is .Some(same) && same == v
+        }
+        let own = Voice.own("own-1", "Me", .{ numbers: [], clip: "/x" })
+        assert own.is_own() && own.sample().is_empty() && own.models() == [MING.clone()]
+    }
+}

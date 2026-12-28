@@ -1,0 +1,341 @@
+/// The models on faces and people, each with its own input layout and output decoding.
+namespace nz.vision.nets
+
+/// One face found by YuNet, in the pixels of the frame it looked at.
+@derive(Copy)
+struct Detection {
+    rect: nz.vision.frame.Box
+    score: f32
+    /// Right eye, left eye, nose tip, right and left mouth corner (the person's sides).
+    points: [[f32; 2]; 5]
+}
+
+fn Detection.scaled(d: Detection, k: f32) -> Detection {
+    let points = d.points
+    for i in 0..5u64 { points[i] = [points[i][0] * k, points[i][1] * k] }
+    Detection { rect: d.rect.scaled(k), score: d.score, points }
+}
+
+fn largest_first(mut faces: Vec<Detection>) {
+    faces.sort_by({ (a: Detection, b: Detection) -> Ordering => b.rect.area().cmp(a.rect.area()) })
+}
+
+fn largest(faces: [Detection]) -> Option<Detection> {
+    let best: Option<Detection> = .None
+    for face in faces {
+        if best is .Some(b) && b.rect.area() > face.rect.area() { continue }
+        best = .Some(face)
+    }
+    best
+}
+
+priv fn open(model: nz.vision.models.Model, dir: str, threads: u64) -> nz.vision.net.Net needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.net.Net.open(model.path(dir), .{ threads })?
+}
+
+fn sigmoid(v: f32) -> f32 { 1.0 / (1.0 + std.f32.exp(-v)) }
+
+/// YuNet (OpenCV Zoo): BGR 0..255 in, padded to a multiple of 32; decoding follows OpenCV's `FaceDetectorYN`.
+linear struct Yunet { priv net: nz.vision.net.Net }
+
+priv const YUNET_STRIDES: [u64; 3] = [8, 16, 32]
+priv const YUNET_MIN_SCORE: f32 = 0.6
+priv const YUNET_NMS: f32 = 0.3
+
+fn Yunet.load(dir: str) -> Yunet needs { nz.vision.Host } fails { nz.engine.Error } { Yunet { net: open(nz.vision.models.YUNET, dir, 1)? } }
+
+fn Yunet.close(move y: Yunet) needs { nz.vision.native.Onnx } {
+    let Yunet { net } = move y
+    nz.vision.net.Net.close(move net)
+}
+
+fn Yunet.detect(y: Yunet, frame: nz.vision.frame.Frame, cancel: std.sync.Atomic<bool>) -> Vec<Detection> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let (w, h) = (frame.width.to_u64(), frame.height.to_u64())
+    let (pw, ph) = ((w + 31) / 32 * 32, (h + 31) / 32 * 32)
+    let input = std.Vec.filled<f32>(3 * pw * ph, 0.0)
+    for row in 0..h {
+        let pixels: [u8] = frame.rgba.view_of()[row * w * 4..(row + 1) * w * 4]
+        for plane in 0..3u64 {
+            let at = plane * pw * ph + row * pw
+            let to = input.slice_mut(at, at + w)
+            for x in 0..w { to[x] = pixels[x * 4 + 2 - plane].to_f32() }
+        }
+    }
+    let outputs = y.net.run([1, 3, ph.to_i64(), pw.to_i64()], input, cancel)?
+    if outputs.len() != 12 { fail nz.engine.Error.new("Unexpected face detector outputs") }
+    let found: Vec<Detection> = []
+    for i in 0..3u64 {
+        let stride = YUNET_STRIDES[i]
+        let (cls, obj): ([f32], [f32]) = (outputs[i].data.view_of(), outputs[i + 3].data.view_of())
+        let (bbox, kps): ([f32], [f32]) = (outputs[i + 6].data.view_of(), outputs[i + 9].data.view_of())
+        let cols = pw / stride
+        let s = stride.to_f32()
+        for k in 0..std.num.min(cls.len(), obj.len()) {
+            let score = std.f32.sqrt(cls[k].clamp(0.0, 1.0) * obj[k].clamp(0.0, 1.0))
+            if score < YUNET_MIN_SCORE { continue }
+            let (c, r) = ((k % cols).to_f32(), (k / cols).to_f32())
+            let (cx, cy) = ((c + bbox[k * 4]) * s, (r + bbox[k * 4 + 1]) * s)
+            let (bw, bh) = (std.f32.exp(bbox[k * 4 + 2]) * s, std.f32.exp(bbox[k * 4 + 3]) * s)
+            let points: [[f32; 2]; 5] = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+            for n in 0..5u64 { points[n] = [(kps[k * 10 + 2 * n] + c) * s, (kps[k * 10 + 2 * n + 1] + r) * s] }
+            found.push(Detection { rect: .{ x: cx - bw / 2.0, y: cy - bh / 2.0, w: bw, h: bh }, score, points })
+        }
+    }
+    found.sort_by({ (a: Detection, b: Detection) -> Ordering => b.score.cmp(a.score) })
+    let kept: Vec<Detection> = []
+    for face in found {
+        let alone = true
+        for k in kept { if !(iou(k.rect, face.rect) <= YUNET_NMS) { alone = false } }
+        if alone { kept.push(face) }
+    }
+    kept
+}
+
+fn iou(a: nz.vision.frame.Box, b: nz.vision.frame.Box) -> f32 {
+    let w = std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x)
+    let h = std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y)
+    let both = std.f32.max(w, 0.0) * std.f32.max(h, 0.0)
+    let either = a.area() + b.area() - both
+    if either <= 0.0 { 0.0 } else { both / either }
+}
+
+priv const MEAN: [f32; 3] = [0.485, 0.456, 0.406]
+priv const STD: [f32; 3] = [0.229, 0.224, 0.225]
+
+/// RGBA pixels as the planes of red, green and blue that models trained on ImageNet read.
+fn normalised(rgba: [u8]) -> Vec<f32> {
+    let n = rgba.len() / 4
+    let planes = std.Vec.filled<f32>(3 * n, 0.0)
+    for c in 0..3u64 {
+        let table = std.Vec.filled<f32>(256, 0.0)
+        for v in 0..256u64 { table[v] = (v.to_f32() / 255.0 - MEAN[c]) / STD[c] }
+        let to = planes.slice_mut(c * n, (c + 1) * n)
+        for i in 0..n { to[i] = table[rgba[i * 4 + c].to_u64()] }
+    }
+    planes
+}
+
+/// BiRefNet_lite: the whole frame squeezed to 1024², ImageNet normalisation, one logit per pixel.
+linear struct BiRefNet { priv net: nz.vision.net.Net }
+
+const BIREFNET_SIDE: u64 = 1024
+
+/// Without ONNX Runtime's memory arena and preplanned buffers, and with its hungriest steps taken in parts
+/// (`nz.vision.lean`), it needs about 1.25 GB at once instead of 2.1 GB; it runs inside the app.
+fn BiRefNet.load(dir: str) -> BiRefNet needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.runtime.require()?
+    let path = nz.vision.models.BIREFNET.path(dir)
+    match try leaned(path) {
+        .Ok(net) => BiRefNet { net: move net }
+        .Err(e) => fail e.clone().within("Loading $path")
+    }
+}
+
+priv fn leaned(path: str) -> nz.vision.net.Net needs { nz.vision.Host } fails { nz.engine.Error } {
+    let file = std.sys.Fs.read(path) catch { e => fail nz.engine.Error.from_io(e) }
+    if nz.vision.lean.lean(file, BIREFNET_SIDE) is .Some(model) { return nz.vision.net.Net.of(model, .{ lean: true })? }
+    nz.vision.net.Net.of(file, .{ lean: true })?
+}
+
+/// The model as it was downloaded, for the test that compares both.
+fn BiRefNet.plain(dir: str) -> BiRefNet needs { nz.vision.Host } fails { nz.engine.Error } { BiRefNet { net: open(nz.vision.models.BIREFNET, dir, 0)? } }
+
+fn BiRefNet.close(move b: BiRefNet) needs { nz.vision.native.Onnx } {
+    let BiRefNet { net } = move b
+    nz.vision.net.Net.close(move net)
+}
+
+/// Foreground probability per pixel of a 1024×1024 grid over the frame.
+fn BiRefNet.segment(b: BiRefNet, frame: nz.vision.frame.Frame, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let n = BIREFNET_SIDE
+    let input = normalised(frame.resized(n.to_u32(), n.to_u32()).rgba)
+    let outputs = b.net.run([1, 3, n.to_i64(), n.to_i64()], input, cancel)?
+    if outputs.is_empty() { fail nz.engine.Error.new("Subject mask model gave no output") }
+    if outputs[0].data.len() != n * n { fail nz.engine.Error.new("Unexpected subject mask size ${outputs[0].shape}") }
+    [sigmoid(v) for v in outputs[0].data]
+}
+
+/// 478 face landmarks in the pixels of the frame, and the square crop the model saw.
+struct Landmarks {
+    points: Vec<[f32; 3]>
+    crop: nz.vision.frame.Frame
+    /// Angle of the eye line in the frame, radians.
+    roll: f32
+}
+
+/// Head turn: the nose tip's offset from between the outer eye corners along the eye line, in eye widths; 0 faces the camera.
+fn Landmarks.yaw(l: Landmarks) -> f32 {
+    let (cos, sin) = (std.f32.cos(l.roll), std.f32.sin(l.roll))
+    let nose = l.points[1][0] * cos + l.points[1][1] * sin
+    let right = l.points[33][0] * cos + l.points[33][1] * sin
+    let left = l.points[263][0] * cos + l.points[263][1] * sin
+    (nose - (left + right) / 2.0) / std.f32.max((left - right).abs(), 1e-3)
+}
+
+/// MediaPipe Face Mesh V2 on a square crop around the face, turned so the eyes are level and 1.5 times the face box, as
+/// MediaPipe's face landmarker crops.
+linear struct FaceMesh { priv net: nz.vision.net.Net }
+
+priv const MESH_SIDE: u64 = 256
+priv const MESH_SCALE: f32 = 1.5
+priv const MESH_MIN_PRESENCE: f32 = 0.5
+
+fn FaceMesh.load(dir: str) -> FaceMesh needs { nz.vision.Host } fails { nz.engine.Error } { FaceMesh { net: open(nz.vision.models.FACE_MESH, dir, 1)? } }
+
+fn FaceMesh.close(move m: FaceMesh) needs { nz.vision.native.Onnx } {
+    let FaceMesh { net } = move m
+    nz.vision.net.Net.close(move net)
+}
+
+/// The square of the frame that Face Mesh sees.
+@derive(Copy) priv struct Square { cx: f32, cy: f32, side: f32, cos: f32, sin: f32 }
+
+/// Where a point of the crop lies in the frame.
+priv fn Square.to_frame(q: Square, u: f32, v: f32) -> (f32, f32) {
+    let n = MESH_SIDE.to_f32()
+    let (dx, dy) = ((u / n - 0.5) * q.side, (v / n - 0.5) * q.side)
+    (q.cx + q.cos * dx - q.sin * dy, q.cy + q.sin * dx + q.cos * dy)
+}
+
+/// `.None` when the model does not see a face in the crop after all.
+fn FaceMesh.landmarks(m: FaceMesh, frame: nz.vision.frame.Frame, face: Detection, cancel: std.sync.Atomic<bool>) -> Option<Landmarks> needs { nz.vision.Host } fails { nz.engine.Error } {
+    m.landmarks_sampled(frame, face, 1, cancel)?
+}
+
+/// As `landmarks`, averaging `taps` × `taps` points of the frame for each pixel of the crop, so a face much larger than the
+/// crop does not alias into it.
+fn FaceMesh.landmarks_sampled(
+    m: FaceMesh, frame: nz.vision.frame.Frame, face: Detection, taps: u64, cancel: std.sync.Atomic<bool>,
+) -> Option<Landmarks> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let (right_eye, left_eye) = (face.points[0], face.points[1])
+    let roll = std.f32.atan2(left_eye[1] - right_eye[1], left_eye[0] - right_eye[0])
+    let centre = face.rect.centre()
+    let side = std.f32.max(face.rect.w, face.rect.h) * MESH_SCALE
+    let seen = Square { cx: centre.x, cy: centre.y, side, cos: std.f32.cos(roll), sin: std.f32.sin(roll) }
+    let input = Vec.with_capacity<f32>(MESH_SIDE * MESH_SIDE * 3)
+    let rgba = Vec.with_capacity<u8>(MESH_SIDE * MESH_SIDE * 4)
+    let tapped = std.num.max(taps, 1)
+    let share = (tapped * tapped).to_f32()
+    for v in 0..MESH_SIDE {
+        for u in 0..MESH_SIDE {
+            let (r, g, b): (f32, f32, f32) = (0.0, 0.0, 0.0)
+            for j in 0..tapped {
+                for i in 0..tapped {
+                    let (du, dv) = ((i.to_f32() + 0.5) / tapped.to_f32(), (j.to_f32() + 0.5) / tapped.to_f32())
+                    let (x, y) = seen.to_frame(u.to_f32() + du, v.to_f32() + dv)
+                    let q = frame.sample(x, y)
+                    r += q[0] / share
+                    g += q[1] / share
+                    b += q[2] / share
+                }
+            }
+            for c in [r, g, b] {
+                input.push(c)
+                rgba.push(std.f32.round(c * 255.0).to_u8())
+            }
+            rgba.push(255)
+        }
+    }
+    let edge = MESH_SIDE.to_i64()
+    let outputs = m.net.run([1, edge, edge, 3], input, cancel)?
+    // Outputs: landmarks (x, y, z in crop pixels), presence logit, tongue out.
+    if outputs.len() < 2 || outputs[1].data.is_empty() { fail nz.engine.Error.new("Unexpected face landmark outputs") }
+    let found: [f32] = outputs[0].data.view_of()
+    if found.len() != 478 * 3 { fail nz.engine.Error.new("Unexpected face landmark count ${found.len()}") }
+    if sigmoid(outputs[1].data[0]) < MESH_MIN_PRESENCE { return .None }
+    let points = Vec.with_capacity<[f32; 3]>(478)
+    for i in 0..478u64 {
+        let (x, y) = seen.to_frame(found[i * 3], found[i * 3 + 1])
+        points.push([x, y, found[i * 3 + 2] * side / MESH_SIDE.to_f32()])
+    }
+    .Some(Landmarks { points, crop: .{ width: MESH_SIDE.to_u32(), height: MESH_SIDE.to_u32(), rgba }, roll })
+}
+
+/// What a cover cares about in a face, from MediaPipe's blendshapes, each 0..1 except `yaw`.
+@derive(Copy, Show)
+struct Expression {
+    /// The more closed eye.
+    blink: f32
+    /// Mouth corners up. Some faces read as smiling at rest, so compare it with the same face.
+    smile: f32
+    /// Gap between the inner lips over the mouth's inner width; about 0 when closed.
+    lips_apart: f32
+    /// Lips pushed forward, as for an o or a u.
+    purse: f32
+    /// Brows down, nose wrinkled, upper lip raised or mouth corners down.
+    frown: f32
+    /// The eyes' strongest look away from straight ahead.
+    look_away: f32
+    /// Head turn, `Landmarks.yaw`.
+    yaw: f32
+}
+
+/// MediaPipe Blendshape V2: 146 of the landmarks as (x, y) in image pixels, 52 scores out.
+linear struct Blendshapes { priv net: nz.vision.net.Net }
+
+fn Blendshapes.load(dir: str) -> Blendshapes needs { nz.vision.Host } fails { nz.engine.Error } { Blendshapes { net: open(nz.vision.models.BLENDSHAPES, dir, 1)? } }
+
+fn Blendshapes.close(move b: Blendshapes) needs { nz.vision.native.Onnx } {
+    let Blendshapes { net } = move b
+    nz.vision.net.Net.close(move net)
+}
+
+fn Blendshapes.expression(b: Blendshapes, landmarks: Landmarks, cancel: std.sync.Atomic<bool>) -> Expression needs { nz.vision.Host } fails { nz.engine.Error } {
+    let input = Vec.with_capacity<f32>(BLENDSHAPE_LANDMARKS.len() * 2)
+    for i in BLENDSHAPE_LANDMARKS {
+        input.push(landmarks.points[i][0])
+        input.push(landmarks.points[i][1])
+    }
+    let outputs = b.net.run([1, BLENDSHAPE_LANDMARKS.len().to_i64(), 2], input, cancel)?
+    if outputs.is_empty() { fail nz.engine.Error.new("Expression model gave no output") }
+    let s: [f32] = outputs[0].data.view_of()
+    if s.len() != 52 { fail nz.engine.Error.new("Unexpected expression output size ${s.len()}") }
+    let p: [[f32; 3]] = landmarks.points.view_of()
+    let (look_away, frown): (f32, f32) = (0.0, 0.0)
+    for i in [EYE_LOOK_DOWN_LEFT, EYE_LOOK_IN_LEFT, EYE_LOOK_OUT_LEFT, EYE_LOOK_UP_LEFT] { look_away = std.f32.max(std.f32.max(look_away, s[i]), s[i + 1]) }
+    for i in [BROW_DOWN_LEFT, MOUTH_FROWN_LEFT, MOUTH_UPPER_UP_LEFT, NOSE_SNEER_LEFT] { frown = std.f32.max(frown, (s[i] + s[i + 1]) / 2.0) }
+    Expression {
+        blink: std.f32.max(s[EYE_BLINK_LEFT], s[EYE_BLINK_RIGHT]),
+        smile: (s[MOUTH_SMILE_LEFT] + s[MOUTH_SMILE_RIGHT]) / 2.0,
+        lips_apart: apart(p, UPPER_LIP_INNER, LOWER_LIP_INNER) / std.f32.max(apart(p, MOUTH_INNER_RIGHT, MOUTH_INNER_LEFT), 1e-3),
+        purse: std.f32.max(s[MOUTH_FUNNEL], s[MOUTH_PUCKER]),
+        frown,
+        look_away,
+        yaw: landmarks.yaw(),
+    }
+}
+
+/// How far two landmarks are from each other across the picture.
+fn apart(points: [[f32; 3]], a: u64, b: u64) -> f32 { std.f32.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1]) }
+
+/// Face Mesh landmarks of the inner lips: the middle of each and the mouth's inner corners.
+priv const UPPER_LIP_INNER: u64 = 13
+priv const LOWER_LIP_INNER: u64 = 14
+priv const MOUTH_INNER_RIGHT: u64 = 78
+priv const MOUTH_INNER_LEFT: u64 = 308
+
+/// Indices into MediaPipe's 52 blendshape categories; a left one is followed by its right twin.
+priv const BROW_DOWN_LEFT: u64 = 1
+priv const EYE_BLINK_LEFT: u64 = 9
+priv const EYE_BLINK_RIGHT: u64 = 10
+priv const EYE_LOOK_DOWN_LEFT: u64 = 11
+priv const EYE_LOOK_IN_LEFT: u64 = 13
+priv const EYE_LOOK_OUT_LEFT: u64 = 15
+priv const EYE_LOOK_UP_LEFT: u64 = 17
+priv const MOUTH_FUNNEL: u64 = 32
+priv const MOUTH_PUCKER: u64 = 38
+priv const MOUTH_SMILE_LEFT: u64 = 44
+priv const MOUTH_SMILE_RIGHT: u64 = 45
+priv const MOUTH_FROWN_LEFT: u64 = 30
+priv const MOUTH_UPPER_UP_LEFT: u64 = 48
+priv const NOSE_SNEER_LEFT: u64 = 50
+
+/// The landmarks MediaPipe feeds the blendshape model, in its order (`kLandmarksSubsetIdxs` in
+/// mediapipe/tasks/cc/vision/face_landmarker/face_blendshapes_graph.cc).
+priv const BLENDSHAPE_LANDMARKS: [u64; 146] = [
+    0, 1, 4, 5, 6, 7, 8, 10, 13, 14, 17, 21, 33, 37, 39, 40, 46, 52, 53, 54, 55, 58, 61, 63, 65, 66, 67, 70, 78, 80, 81, 82, 84, 87, 88, 91, 93,
+    95, 103, 105, 107, 109, 127, 132, 133, 136, 144, 145, 146, 148, 149, 150, 152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163, 168, 172,
+    173, 176, 178, 181, 185, 191, 195, 197, 234, 246, 249, 251, 263, 267, 269, 270, 276, 282, 283, 284, 285, 288, 291, 293, 295, 296, 297, 300,
+    308, 310, 311, 312, 314, 317, 318, 321, 323, 324, 332, 334, 336, 338, 356, 361, 362, 365, 373, 374, 375, 377, 378, 379, 380, 381, 382, 384,
+    385, 386, 387, 388, 389, 390, 397, 398, 400, 402, 405, 409, 415, 454, 466, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477,
+]

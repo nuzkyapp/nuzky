@@ -1,0 +1,451 @@
+/// What each file of a project shows, looked at every half second or so and kept beside the file's other caches: the faces,
+/// where a person is, how light and sharp the picture is and what moves in it, and what the scene model says about a few of
+/// those moments. Everything is in the file's own time and in fractions of its upright picture, so cutting, speeding up or
+/// reframing a clip never makes a look wrong; the video map of `nz.mcp` places them on the timeline.
+namespace nz.vision.looks
+
+/// Raised whenever a look changes what it holds, so looks taken before are taken again.
+priv const VERSION: str = "v1"
+/// A file is looked at this often, further apart when it would take more than `MAX_LOOKS`.
+pub const EVERY_US: i64 = 500_000
+priv const MAX_LOOKS: i64 = 1_200
+/// Long side of a look; YuNet finds faces down to about 10 px there.
+priv const LOOK_SIDE: u32 = 640
+/// How long after a look the picture is compared with, to see what moves.
+priv const MOTION_US: i64 = 120_000
+/// Cells across and down a look's grids.
+pub const GRID: u64 = 16
+priv const FACES: u64 = 4
+/// Faces smaller than this many pixels of a look have no readable expression.
+priv const EXPRESSION_PX: f32 = 40.0
+/// Looks saved at a time, so work that is stopped goes on from there.
+priv const BATCH: u64 = 48
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Mood {
+    pub smile: f32
+    pub lips_apart: f32
+    /// Head turn, 0 towards the camera.
+    pub yaw: f32
+    pub look_away: f32
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Face {
+    /// In fractions of the picture.
+    pub rect: nz.vision.frame.Box
+    @nz.serde.Serde(skip: true, default: true)
+    pub expression: Option<Mood> = .None
+}
+
+@derive(Eq, Show)
+pub struct Look {
+    /// Largest first. `.None` when the face detector was not there to look.
+    pub faces: Option<Vec<Face>> = .None,
+    /// The cells a person covers, for each of the `GRID` rows its bits, the leftmost cell the lowest one. `.None` without the
+    /// person model.
+    pub person: Option<Vec<u16>> = .None,
+    /// Mean red, green and blue of each cell, row by row.
+    pub cells: Vec<u8> = [],
+    /// Thousandths of the picture in each of `TINTS` colours. Unlike the cells it stays about the same while a camera moves
+    /// over one scene.
+    pub tints: Vec<u16> = [],
+    /// How much half of the cells or more change within `MOTION_US`, in luma steps: the still parts of a held picture move
+    /// only when the camera does.
+    pub drift: u8 = 0,
+    /// Mean luma, 0 to 1.
+    pub light: f32 = 0.0,
+    /// Share of the picture that is nearly black.
+    pub dark: f32 = 0.0,
+    /// Share of the picture that is nearly white.
+    pub bright: f32 = 0.0,
+    /// How crisp the crispest parts of the picture are, whatever they show: under 0.05 out of focus, 0.1 to 10 in focus.
+    pub sharp: f32 = 0.0,
+}
+
+/// A `Look` as its JSON has it: `cells` as one string of two hex digits a byte.
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Written {
+    faces: Option<Vec<Face>>
+    person: Option<Vec<u16>>
+    cells: str
+    tints: Vec<u16>
+    drift: u8
+    light: f32
+    dark: f32
+    bright: f32
+    sharp: f32
+}
+
+impl std.Json for Look {
+    fn to_json(l: Self, mut out: [u8], mut at: u64) {
+        let written = Written {
+            faces: l.faces.clone(), person: l.person.clone(), cells: nz.vision.mask.hex(l.cells), tints: l.tints.clone(), drift: l.drift,
+            light: l.light, dark: l.dark, bright: l.bright, sharp: l.sharp,
+        }
+        std.Json.to_json(written, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let Written { faces, person, cells, tints, drift, light, dark, bright, sharp } = std.Json.from_json_at<Written>(bytes, mut at, depth)?
+        if person is .Some(rows) && rows.len() != GRID { fail std.json.Bad { at: start, field: .None, expected: "$GRID rows", found: .Open } }
+        let .Some(cells) = unhexed(cells) else { fail std.json.Bad { at: start, field: .None, expected: "hexadecimal digits", found: .Open } }
+        Look { faces, person, cells, tints, drift, light, dark, bright, sharp }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Look") }
+}
+
+priv fn unhexed(text: str) -> Option<Vec<u8>> {
+    let digits = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    for i in 0..digits.len() / 2 { out.push(digit(digits[i * 2])? << 4 | digit(digits[i * 2 + 1])?) }
+    .Some(out)
+}
+
+priv fn digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    let small = b | 0x20
+    if small >= 'a' && small <= 'f' { .Some(small - 'a' + 10) } else { .None }
+}
+
+pub fn Look.person_at(l: Look, column: u64, row: u64) -> bool { l.person is .Some(rows) && rows[row] >> column.to_u16() & 1 == 1 }
+
+priv fn Look.complete(l: Look, eyes: Eyes) -> bool { (l.faces.is_some() || !eyes.faces) && (l.person.is_some() || !eyes.person) }
+
+/// Which models a look can use now.
+@derive(Copy, Eq, Show)
+pub struct Eyes { pub faces: bool = false, pub mood: bool = false, pub person: bool = false, pub words: bool = false }
+
+/// What is installed; nothing here downloads or asks for a model.
+pub fn Eyes.installed(dir: str) -> Eyes needs { nz.vision.Host } {
+    if (try nz.vision.runtime.require()) is .Err(_) { return Eyes {} }
+    let faces = nz.vision.models.YUNET.installed(dir)
+    Eyes {
+        faces,
+        mood: faces && nz.vision.models.FACE_MESH.installed(dir) && nz.vision.models.BLENDSHAPES.installed(dir),
+        person: nz.vision.models.SELFIE.installed(dir),
+        words: nz.vision.models.missing(nz.vision.models.scene(), dir).is_empty(),
+    }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Said {
+    pub about: str
+    /// The writing in the picture, each line with its place in fractions of the picture.
+    pub texts: Vec<nz.vision.frame.Spot>
+    /// What somebody holds, and where.
+    @nz.serde.Serde(skip: true, default: true)
+    pub held: Option<nz.vision.frame.Spot> = .None
+}
+
+/// The looks taken at one file so far, by the time in the file.
+@derive(Eq)
+pub struct Looks {
+    pub looks: std.BTreeMap<i64, Look> = std.BTreeMap.new<i64, Look>(),
+    /// What the scene model says about the picture at a time of the file.
+    pub said: std.BTreeMap<i64, Said> = std.BTreeMap.new<i64, Said>(),
+}
+
+@derive(nz.serde.Serde)
+priv struct WrittenLooks { looks: Map<str, Look>, said: Map<str, Said> }
+
+impl std.Json for Looks {
+    fn to_json(l: Self, mut out: [u8], mut at: u64) {
+        let written = WrittenLooks { looks: std.Map.new<str, Look>(), said: std.Map.new<str, Said>() }
+        l.looks.for_each({ t, look => written.looks.insert("$t", look.clone()) })
+        l.said.for_each({ t, said => written.said.insert("$t", said.clone()) })
+        std.Json.to_json(written, mut out, mut at)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let written = std.Json.from_json_at<WrittenLooks>(bytes, mut at, depth)?
+        let WrittenLooks { looks, said } = move written
+        let out = Looks {}
+        for t in looks.keys() { if looks.get_view(t) is .Some(look) { out.looks.insert(time(t, start)?, look.to_owned()) } }
+        for t in said.keys() { if said.get_view(t) is .Some(words) { out.said.insert(time(t, start)?, words.to_owned()) } }
+        out
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Looks") }
+}
+
+priv fn time(text: str, at: u64) -> i64 fails { std.json.Bad } {
+    std.num.parse_i64(text) catch { _ => fail std.json.Bad { at, field: .None, expected: "a time", found: .Str } }
+}
+
+/// How far apart the looks at a file are.
+pub fn every(asset: nz.model.Asset) -> i64 { (std.num.max(EVERY_US, asset.duration_us / MAX_LOOKS) + 99_999) / 100_000 * 100_000 }
+
+/// The times of `asset` looked at from `start` to `end` of the file, at least one, on the file's own steps.
+pub fn times(asset: nz.model.Asset, start: i64, end: i64) -> Vec<i64> {
+    if asset.kind is .Image { return [0] }
+    let every = every(asset)
+    let from_ = std.num.max(start, 0)
+    let out: Vec<i64> = []
+    let t = (from_ + every - 1) / every * every
+    while t < std.num.min(end, asset.duration_us) {
+        out.push(t)
+        t += every
+    }
+    if out.is_empty() { [from_ / every * every] } else { out }
+}
+
+priv fn path(cache_dir: str, asset: nz.model.Asset) -> str needs { std.sys.Fs } {
+    nz.engine.files.join(nz.engine.files.join(cache_dir, "looks"), "${nz.engine.media.file_key(asset.path)}.$VERSION.json")
+}
+
+/// What is known about `asset`; nothing when it was never looked at or its file changed since.
+pub fn read(cache_dir: str, asset: nz.model.Asset) -> Looks needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path(cache_dir, asset)) else { return Looks {} }
+    let .Ok(known) = try std.json.decode_bytes<Looks>(bytes) else { return Looks {} }
+    known.clone()
+}
+
+/// Adds `found` to what the file holds, so two projects looking at one file keep each other's looks.
+fn save(cache_dir: str, asset: nz.model.Asset, found: Looks) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let path = path(cache_dir, asset)
+    let all = read(cache_dir, asset)
+    found.looks.for_each({ t, look => all.looks.insert(t, look.clone()) })
+    found.said.for_each({ t, said => all.said.insert(t, said.clone()) })
+    std.sys.Fs.make_dir_all(nz.engine.files.parent(path)) catch { e => fail nz.engine.Error.from_io(e).within("CACHE_UNAVAILABLE: creating the looks cache") }
+    nz.engine.replace.write_whole(path, std.bytes.of_str(std.json.encode(all))) catch { e => fail e.clone().within("CACHE_UNAVAILABLE: saving looks") }
+}
+
+/// Those of `times` not looked at yet with what `eyes` can see.
+pub fn missing(looks: Looks, times: [i64], eyes: Eyes) -> Vec<i64> {
+    [t for t in times if !(looks.looks.get_view(t) is .Some(look) && look.complete(eyes))]
+}
+
+/// Looks at `asset` at each of `times`, in the order given, and saves as it goes.
+pub fn look(
+    asset: nz.model.Asset, times: [i64], cache_dir: str, models_dir: str, eyes: Eyes, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let done: u64 = 0
+    while done < times.len() {
+        let batch = times[done..std.num.min(done + BATCH, times.len())].to_vec()
+        batch.sort()
+        let found = batch_of(asset, batch, models_dir, eyes, cancel, { share =>
+            progress((done.to_f32() + share * batch.len().to_f32()) / times.len().to_f32())
+        })?
+        let taken = Looks {}
+        for i in 0..batch.len() { taken.looks.insert(batch[i], found[i].clone()) }
+        save(cache_dir, asset, taken)?
+        done += batch.len()
+    }
+}
+
+priv fn batch_of(
+    asset: nz.model.Asset, times: [i64], models_dir: str, eyes: Eyes, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let w = nz.vision.parallel.Workers.new(times.len())
+    let parts = scope {
+        let working = fork {
+            w.finish(std.tasks.run_workers<Result<Vec<Look>, nz.engine.Error>>(w.parts, { k => w.note(try run(w, k, asset, times, models_dir, eyes, cancel)) }))
+        }
+        w.watch({ share => progress(share) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn run(
+    w: nz.vision.parallel.Workers, k: u64, asset: nz.model.Asset, times: [i64], models_dir: str, eyes: Eyes, cancel: std.sync.Atomic<bool>,
+) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let source = nz.vision.source.Source.new(asset, LOOK_SIDE)?
+    defer nz.vision.source.Source.close(move source)
+    let models = Models.load(models_dir, eyes)?
+    defer Models.close(move models)
+    let out: Vec<Look> = []
+    let (from_, to) = w.range(k)
+    for t in times[from_..to] {
+        w.go_on(cancel)?
+        let frame = source.frame(t)?
+        let next: Option<nz.vision.frame.Frame> = if asset.kind is .Image { .None } else { .Some(source.frame(t + MOTION_US)?) }
+        out.push(see(frame, next, models, cancel)?)
+        w.did_one()
+    }
+    out
+}
+
+/// Each list holds the model once, or is empty without it.
+priv linear struct Models {
+    yunet: Vec<nz.vision.nets.Yunet>
+    mesh: Vec<nz.vision.nets.FaceMesh>
+    blend: Vec<nz.vision.nets.Blendshapes>
+    selfie: Vec<nz.vision.nets.Selfie>
+}
+
+priv fn Models.load(dir: str, eyes: Eyes) -> Models needs { nz.vision.Host } fails { nz.engine.Error } {
+    let m = Models {
+        yunet: std.Vec.new_linear<nz.vision.nets.Yunet>(), mesh: std.Vec.new_linear<nz.vision.nets.FaceMesh>(),
+        blend: std.Vec.new_linear<nz.vision.nets.Blendshapes>(), selfie: std.Vec.new_linear<nz.vision.nets.Selfie>(),
+    }
+    match try m.fill(dir, eyes) {
+        .Ok(_) => move m
+        .Err(e) => {
+            Models.close(move m)
+            fail e.clone()
+        }
+    }
+}
+
+priv fn Models.fill(mut m: Models, dir: str, eyes: Eyes) needs { nz.vision.Host } fails { nz.engine.Error } {
+    if eyes.faces { m.yunet.push_linear(nz.vision.nets.Yunet.load(dir)?) }
+    if eyes.mood {
+        m.mesh.push_linear(nz.vision.nets.FaceMesh.load(dir)?)
+        m.blend.push_linear(nz.vision.nets.Blendshapes.load(dir)?)
+    }
+    if eyes.person { m.selfie.push_linear(nz.vision.nets.Selfie.load(dir)?) }
+}
+
+priv fn Models.close(move m: Models) needs { nz.vision.native.Onnx } {
+    let Models { yunet, mesh, blend, selfie } = move m
+    std.Vec.drain_with(move yunet) { move n => nz.vision.nets.Yunet.close(move n) }
+    std.Vec.drain_with(move mesh) { move n => nz.vision.nets.FaceMesh.close(move n) }
+    std.Vec.drain_with(move blend) { move n => nz.vision.nets.Blendshapes.close(move n) }
+    std.Vec.drain_with(move selfie) { move n => nz.vision.nets.Selfie.close(move n) }
+}
+
+priv fn see(frame: nz.vision.frame.Frame, next: Option<nz.vision.frame.Frame>, models: Models, cancel: std.sync.Atomic<bool>) -> Look needs { nz.vision.Host } fails { nz.engine.Error } {
+    let luma = frame.luma()
+    let faces: Option<Vec<Face>> = .None
+    if models.yunet.len_linear() > 0 { faces = .Some(faces_in(frame, models, cancel)?) }
+    let person: Option<Vec<u16>> = .None
+    if models.selfie.len_linear() > 0 {
+        let side = nz.vision.nets.SELFIE_SIDE.to_u32()
+        person = .Some(person_cells(models.selfie.view_linear()[0].probabilities(frame.resized(side, side).rgba, cancel)?))
+    }
+    let (sum, dark, bright): (f32, u64, u64) = (0.0, 0, 0)
+    for v in luma {
+        sum += v
+        if v < 0.06 { dark += 1 }
+        if v > 0.97 { bright += 1 }
+    }
+    let count = luma.len().to_f32()
+    Look {
+        faces,
+        person,
+        cells: cells(frame),
+        tints: tints(frame),
+        drift: if next is .Some(after) { drift(frame, after) } else { 0 },
+        light: sum / count,
+        dark: dark.to_f32() / count,
+        bright: bright.to_f32() / count,
+        sharp: crispness(luma, frame.width, frame.height),
+    }
+}
+
+priv fn faces_in(frame: nz.vision.frame.Frame, models: Models, cancel: std.sync.Atomic<bool>) -> Vec<Face> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let found = models.yunet.view_linear()[0].detect(frame, cancel)?
+    nz.vision.nets.largest_first(mut found)
+    found.truncate(FACES)
+    let (w, h) = (frame.width.to_f32(), frame.height.to_f32())
+    let out: Vec<Face> = []
+    for i in 0..found.len() {
+        let face = found[i]
+        let expression: Option<Mood> = .None
+        if models.mesh.len_linear() > 0 && i < 2 && face.rect.h >= EXPRESSION_PX {
+            if models.mesh.view_linear()[0].landmarks(frame, face, cancel)? is .Some(landmarks) {
+                let e = models.blend.view_linear()[0].expression(landmarks, cancel)?
+                expression = .Some(Mood { smile: e.smile, lips_apart: e.lips_apart, yaw: e.yaw, look_away: e.look_away })
+            }
+        }
+        out.push(Face { rect: .{ x: face.rect.x / w, y: face.rect.y / h, w: face.rect.w / w, h: face.rect.h / h }, expression })
+    }
+    out
+}
+
+priv fn cells(frame: nz.vision.frame.Frame) -> Vec<u8> {
+    let small = frame.resized(GRID.to_u32(), GRID.to_u32())
+    let out: Vec<u8> = []
+    for i in 0..GRID * GRID { for c in 0..3u64 { out.push(small.rgba[i * 4 + c]) } }
+    out
+}
+
+/// Four steps of each of red, green and blue.
+const TINTS: u64 = 64
+
+priv fn tints(frame: nz.vision.frame.Frame) -> Vec<u16> {
+    let small = frame.resized(160, 90)
+    let counts = std.Vec.filled<u32>(TINTS, 0)
+    let pixels = small.rgba.len() / 4
+    for i in 0..pixels {
+        let tint = (small.rgba[i * 4] / 64).to_u64() * 16 + (small.rgba[i * 4 + 1] / 64).to_u64() * 4 + (small.rgba[i * 4 + 2] / 64).to_u64()
+        counts[tint] += 1
+    }
+    [std.f32.round(n.to_f32() * 1000.0 / pixels.to_f32()).to_u16() for n in counts]
+}
+
+priv const FINE: u64 = 4
+
+/// Compared on a grid finer than the cells, so what crosses one cell counts although the cell's mean stays.
+priv fn drift(before: nz.vision.frame.Frame, after: nz.vision.frame.Frame) -> u8 {
+    let side = GRID * FINE
+    let (a, b) = (before.resized(side.to_u32(), side.to_u32()).luma(), after.resized(side.to_u32(), side.to_u32()).luma())
+    let moved: Vec<f32> = []
+    for i in 0..GRID * GRID {
+        let (row, column) = (i / GRID * FINE, i % GRID * FINE)
+        let sum: f32 = 0.0
+        for k in 0..FINE * FINE {
+            let at = (row + k / FINE) * side + column + k % FINE
+            sum += (a[at] - b[at]).abs()
+        }
+        moved.push(sum / (FINE * FINE).to_f32() * 255.0)
+    }
+    moved.sort()
+    std.f32.round(moved[moved.len() / 2]).to_u8()
+}
+
+/// Share of a cell a person covers for the cell to count as theirs.
+priv const COVERED: f32 = 0.25
+
+priv fn person_cells(mask: [f32]) -> Vec<u16> {
+    let side = nz.vision.nets.SELFIE_SIDE
+    let n = side / GRID
+    let out: Vec<u16> = []
+    for row in 0..GRID {
+        let bits: u16 = 0
+        for column in 0..GRID {
+            let inside: u64 = 0
+            for k in 0..n * n { if mask[(row * n + k / n) * side + column * n + k % n] >= 0.5 { inside += 1 } }
+            if inside.to_f32() >= COVERED * (n * n).to_f32() { bits = bits | 1u16 << column.to_u16() }
+        }
+        out.push(bits)
+    }
+    out
+}
+
+/// Tiles across and down the sharpness is measured in, and the least contrast of one that says anything.
+priv const TILES: u64 = 12
+priv const TILE_CONTRAST: f32 = 6.0
+
+/// The Laplacian's variance over the luma's own in each tile with something in it, at the crispest tenth. Dividing by the
+/// contrast makes a crisp face in flat light and a crisp shelf of goods read alike, and a shallow focus counts as crisp when
+/// anything in the frame is.
+priv fn crispness(luma: [f32], width: u32, height: u32) -> f32 {
+    let (tw, th) = (width.to_f32() / TILES.to_f32(), height.to_f32() / TILES.to_f32())
+    let found: Vec<f32> = []
+    for i in 0..TILES * TILES {
+        let rect = nz.vision.frame.Box { x: (i % TILES).to_f32() * tw, y: (i / TILES).to_f32() * th, w: tw, h: th }
+        let (sum, squares, n): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        for y in rect.y.to_u64()..(rect.y + th).to_u64() {
+            for x in rect.x.to_u64()..(rect.x + tw).to_u64() {
+                let v = luma[y * width.to_u64() + x] * 255.0
+                sum += v
+                squares += v * v
+                n += 1.0
+            }
+        }
+        let mean = sum / n
+        let variance = std.f32.max(squares / n - mean * mean, 0.0)
+        if std.f32.sqrt(variance) >= TILE_CONTRAST { found.push(nz.vision.frame.sharpness(luma, width, height, rect) / variance) }
+    }
+    found.sort()
+    if found.is_empty() { 0.0 } else { found[found.len() * 9 / 10] }
+}
