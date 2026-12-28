@@ -15,6 +15,8 @@ pub struct Hit<M> {
     pub keys: Vec<Key<M>> = []
     /// What the second click of a double click does, after the first did what a click does.
     pub twice: Option<M> = .None
+    /// The second click of a double click does nothing, for one that takes the place of another once that was pressed.
+    pub once: bool = false
     /// What the wheel over it says, for a control with `twice` or a `hold` that lies on something the wheel moves: the wheel
     /// reaches only the first of those under the pointer.
     pub wheel: Option<fn(move Touch) -> M> = .None
@@ -75,7 +77,7 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
 }
 
 fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
-    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, pass, menu, free: _, twice, wheel, focused, pointed, left, ring, ring_radius, bare, size, axis: _ } = move how
+    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, pass, menu, free: _, twice, once, wheel, focused, pointed, left, ring, ring_radius, bare, size, axis: _ } = move how
     let outside = u.place()
     let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
         if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
@@ -115,12 +117,13 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
                 u.v.on_key(key, ui.Mods {}, .Own { own: .Cell { grid: group, to } })
             }
         }
-        if twice is .Some(_) || menu {
+        if twice is .Some(_) || menu || once {
             let id = s.hit
             u.v.on_input { move e => match e.kind {
                 .Down { button, clicks, .. } => {
                     if button == .Right && menu { return ui.Reply<Act<M>>.Send(.Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: e.rect.x + e.x, y: e.rect.y + e.y } } }) }
                     if button == .Left && clicks == 2 { if twice is .Some(m) { return .Send(.Say { msg: m.clone() }) } }
+                    if once && clicks >= 2 { return .Take }
                     .Pass
                 }
                 .Wheel { dx, dy, precise } => if wheel is .Some(say) { .Send(.Say { msg: say(touch_of(e, .Wheel { dx, dy, precise })) }) } else { .Pass }
@@ -331,6 +334,8 @@ pub struct ButtonSpec {
     pub gap: f32 = 6.0
     /// The corners: 8, or a capsule in a pill.
     pub radius: Option<f32> = .None
+    /// As `Hit.once`.
+    pub once: bool = false
 }
 
 @derive(Copy) struct Skin { lay: Lay, ink: Ink, weight: Weight }
@@ -369,7 +374,7 @@ pub fn Ui.opener<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str
 }
 
 fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move act: Act<M>, spec: ButtonSpec, held: bool) {
-    let how = u.under_lock(Hit<M> { off: spec.off.clone(), tip: spec.tip.clone() })
+    let how = u.under_lock(Hit<M> { off: spec.off.clone(), tip: spec.tip.clone(), once: spec.once })
     let off = how.off is .Some(_)
     let s = u.stand(key, off)
     let skin = spec.look.skin(s.over || held, off)

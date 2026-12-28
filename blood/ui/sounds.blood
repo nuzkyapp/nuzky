@@ -106,6 +106,10 @@ pub enum Msg {
     Installed { finish: bool, url: str, error: Option<str> }
     Make { kind: nz.mcp.sounds.Kind, description: str, seconds: f64 }
     Made { kind: nz.mcp.sounds.Kind, description: str }
+    /// The keyboard goes to the search, where a sound for ChatGPT is described.
+    Describe
+    /// Another second passed while ChatGPT makes a sound.
+    Tick
     Credits
 }
 
@@ -206,8 +210,11 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             if e.screens.sounds.making is .Some(_) { return }
             e.screens.sounds.making = .Some(Making { kind, description: description.clone(), started_ms: e.now_ms })
             e.screens.sounds.not_made = .None
+            e.cmds.after(1000, me(.Tick))
             e.ask_app(.SoundMake { description: description.clone(), kind, seconds }, me(.Made { kind, description }))
         }
+        .Describe => e.cmds.focus(nz.ui.panel.sound_library.SEARCH)
+        .Tick => if e.screens.sounds.making is .Some(_) { e.cmds.after(1000, me(.Tick)) }
         .Credits => e.ask_for(.SoundCredits { expected_epoch: e.epoch() }, me(.Credits))
         _ => ()
     }
@@ -233,6 +240,7 @@ priv fn leave(mut e: nz.ui.Editor) {
     if e.screens.sounds.shown is .None { return }
     e.screens.sounds.shown = .None
     e.screens.sounds.typed += 1
+    e.screens.panel_audio = nz.ui.panel.audio.State {}
     nz.ui.sound_preview.stop(mut e)
 }
 

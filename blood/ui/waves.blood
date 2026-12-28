@@ -43,6 +43,9 @@ priv fn Waves.shows(w: Waves, key: str, block: u64) -> bool {
     false
 }
 
+/// The sounds whose waveforms a part of the window shows.
+pub fn Waves.shown_by(w: Waves, by: str) -> Vec<str> { for p in w.parts { if p.by == by { return [v.key.clone() for v in p.views] } }; [] }
+
 /// A run of blocks to ask for.
 @derive(Eq, Show) struct Run { key: str, first: u64, last: u64, generation: u64 }
 
