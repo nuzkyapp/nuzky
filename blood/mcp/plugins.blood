@@ -45,7 +45,7 @@ fn read(path: str, max: u64) -> str needs { std.sys.Fs } fails { nz.model.Error 
     if !(about.kind is .File) { fail nz.mcp.failed("not a plain file") }
     if about.len > max { fail nz.mcp.failed("larger than ${max >> 10} KB") }
     try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { path, kind } => fail nz.mcp.io(std.sys.IoError { path, kind }).context("unreadable")
+        std.sys.IoError { path: at, kind } => fail nz.mcp.io(std.sys.IoError { path: at, kind }).context("unreadable")
         std.Malformed { .. } => fail nz.mcp.failed("stream did not contain valid UTF-8").context("unreadable")
     }
 }
@@ -95,7 +95,7 @@ fn effect_problem(file: str, kind: nz.engine.plugin_effects.EffectKind, source: 
 }
 
 priv fn effect_statuses(id: str, manifest: Manifest) -> Vec<EffectStatus> needs { nz.engine.plugin_effects.Judge, nz.sys.Machine } {
-    let dir: Option<str> = try { .Some(dir()?) } catch { _ => .None }
+    let dir: Option<str> = match try dir() { .Ok(at) => .Some(at.clone()), .Err(_) => .None }
     let all: Vec<EffectStatus> = []
     for effect in manifest.effects {
         let missing = "effects/${effect.id}.wgsl: missing"
@@ -119,7 +119,7 @@ pub bundle Listing = {
 
 fn entry(folder: str) -> Plugin needs { Listing } {
     let id = nz.mcp.file_name(folder) ?? ""
-    let readme: Option<str> = try { .Some(read(nz.mcp.join(folder, "README.md"), MAX_TEXT_BYTES)?) } catch { _ => .None }
+    let readme: Option<str> = match try read(nz.mcp.join(folder, "README.md"), MAX_TEXT_BYTES) { .Ok(text) => .Some(text.clone()), .Err(_) => .None }
     match try open(folder) {
         .Ok(opened) => Plugin {
             effects: effect_statuses(id, opened.manifest),
@@ -168,13 +168,13 @@ priv struct Copy { name: str, from: str, staged: Option<nz.mcp.plugin_files.Stag
 /// manifest lists to a file the agent has, checked as the plugin's own files are when it runs, and `effects` an effect's id to
 /// its WGSL, the replaced one kept as effects/<effect>.prev.wgsl. A script or effect left out keeps the plugin's own.
 pub fn save_with_files(
-    manifest: nz.serde.Value,
+    given: nz.serde.Value,
     script: Option<str>,
     readme: Option<str>,
     files: nz.serde.Sorted<str>,
     effects: nz.serde.Sorted<str>,
 ) -> Plugin needs { Saving } fails { nz.model.Error } {
-    let manifest = nz.mcp.plugins.manifest(manifest)?
+    let manifest = manifest(given)?
     if script is .Some(source) && source.len() > MAX_SCRIPT_BYTES { fail nz.mcp.failed("PLUGIN_BROKEN: plugin.js is larger than 1 MB") }
     if readme is .Some(text) && text.len() > MAX_TEXT_BYTES { fail nz.mcp.failed("PLUGIN_BROKEN: README.md is larger than 64 KB") }
     let folder = nz.mcp.join(dir()?, manifest.id)
@@ -184,7 +184,6 @@ pub fn save_with_files(
     }
     check_given(manifest, folder, effects)?
     if script is .Some(source) { check_script(source)? }
-    // A plugin folder from someone else may hold links; writing through one would overwrite the file it points at.
     if !is_free_or_folder(folder) { fail nz.mcp.failed("PLUGIN_BROKEN: plugins/${manifest.id} is not a folder") }
     let copies: Vec<Copy> = []
     let done = try {

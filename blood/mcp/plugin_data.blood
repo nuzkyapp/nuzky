@@ -173,6 +173,7 @@ priv fn prepare_sound(asset: nz.model.Asset, cache: str, cancel: std.sync.Atomic
     }
 }
 
+@derive(Copy)
 priv struct Stopped {}
 
 priv fn stopped() -> nz.model.Error { nz.mcp.failed("CANCELLED: job cancelled") }
@@ -218,7 +219,6 @@ priv fn Place.silences(p: Place, ranges: Vec<nz.analysis.Range>) -> Vec<nz.serde
 
 /// Windows of the file from where the clip starts playing it, each the mean power of the steps it plays.
 priv fn Place.loudness(p: Place, window_us: i64, step_us: i64, dbfs: Vec<f32>) -> nz.serde.Value {
-    // The analysis measures whole samples, so a step of a long file is a little shorter than `step_us`.
     let step = std.num.max(nz.engine.audio.us_to_samples(step_us), 1)
     let windows: Vec<(i64, f32)> = []
     let start = p.source_in
@@ -229,7 +229,6 @@ priv fn Place.loudness(p: Place, window_us: i64, step_us: i64, dbfs: Vec<f32>) -
         if last <= first { break }
         let power = 0.0f64
         for i in first..last { power += std.f64.pow(10.0, dbfs[i].to_f64() / 10.0) }
-        // Played backwards, a window starts on the timeline where it ends in the file.
         let level = std.f64.max(10.0 * std.f64.log10(power / (last - first).to_f64()), -120.0)
         windows.push((std.num.min(p.at(start), p.at(end)), level.to_f32()))
         start = end
@@ -263,7 +262,6 @@ priv fn Place.beats(p: Place, beats: nz.analysis.Beats) -> nz.serde.Value {
     for drop in beats.drops {
         if p.holds(drop.at_us) { drops.push(nz.mcp.json.object([("at_us", nz.mcp.json.int(p.at(drop.at_us))), ("rise_db", nz.serde.Value.from_f64(drop.rise_db))])) }
     }
-    // The section already playing where the clip starts counts from there.
     let playing: Option<u64> = .None
     for i in 0..beats.sections.len() { if beats.sections[i].at_us <= p.source_in { playing = .Some(i) } }
     let sections: Vec<nz.serde.Value> = []

@@ -176,7 +176,7 @@ priv fn list(path: str) -> nz.mcp.script.Reply needs { std.sys.Fs } {
 }
 
 priv fn stat(path: str) -> nz.mcp.script.Reply needs { std.sys.Fs } {
-    let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return .Give(.Null) }
+    let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .Give(.Null) }
     let modified = std.num.max(about.modified.ns, 0) / 1_000_000
     .Give(.Object([
         ("isDir", .Bool(about.kind is .Dir)), ("isFile", .Bool(about.kind is .File)), ("size", .Float(about.len.to_f64())),

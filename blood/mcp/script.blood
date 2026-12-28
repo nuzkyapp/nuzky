@@ -44,6 +44,7 @@ enum Ended {
 }
 
 /// What a script may take.
+@derive(Copy)
 struct Limits {
     time: std.time.Duration
     memory: u64 = 268_435_456

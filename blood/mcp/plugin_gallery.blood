@@ -218,7 +218,6 @@ priv fn check(listed: Listed) -> Result<nz.mcp.plugins.Manifest, Refusal> {
             return .Err(Refusal { error, file: .None })
         }
     }
-    // The id names the plugin's folder, which Windows could not create under a device's name.
     if nz.mcp.plugin_files.is_device(m.id) { return refuse(m.id, "a name Windows keeps") }
     if listed.files.len() > MAX_FILES { return refuse(m.id, "more than $MAX_FILES files") }
     let (paths, total) = (Set.new<str>(), 0u64)
@@ -235,7 +234,6 @@ priv fn check(listed: Listed) -> Result<nz.mcp.plugins.Manifest, Refusal> {
         total += file.size
     }
     if total > MAX_TOTAL_BYTES { return refuse(m.id, "more than ${MAX_TOTAL_BYTES >> 20} MB in all") }
-    // As in the plugins folder, a plugin that only adds effects may leave out its script.
     let needed: Vec<str> = ["plugin.json"]
     if paths.contains(SCRIPT) || m.effects.is_empty() { needed.push("plugin.js") }
     for name in m.files { needed.push(name.clone()) }
@@ -520,7 +518,6 @@ priv fn entry(listed: Listed, id: str, plugins: str, record: nz.serde.Sorted<Pro
             only_looks = !has(listed, SCRIPT)
             for e in m.effects { looks.push(Look { id: e.id.clone(), name: line(e.name, 40), kind: e.kind, preview: has(listed, preview_file(e.id)) }) }
             state = state_of(plugins, record, id, listed.files)
-            // Replacing a copy installed from the gallery says what the new version can do that it couldn't.
             let had: Option<Vec<Fact>> = if state is .Update | .Changed { .Some(installed_facts(folder)) } else { .None }
             lines = summary(m, listed.files, had)
         }

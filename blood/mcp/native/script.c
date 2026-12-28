@@ -361,13 +361,8 @@ static void put_end(JSContext *c, Buffer *b, JSValue v) {
   start(b);
   if (!JS_IsException(v)) {
     put_tag(b, YES);
-    int bad = put_value(c, b, v, 0) < 0;
-    if (!bad && !b->full) return;
+    if (put_value(c, b, v, 0) == 0) return;
     start(b);
-    if (!bad) {
-      put_tag(b, NIL);
-      return;
-    }
   }
   JSValue error = JS_GetException(c);
   if (JS_IsNull(error)) {
@@ -401,6 +396,10 @@ static void *work(void *given) {
     JS_SetContextOpaque(c, s);
     JSValue v = played(c, s);
     put_end(c, &s->said, v);
+    if (s->said.full) {
+      start(&s->said);
+      put_tag(&s->said, NIL);
+    }
     JS_FreeValue(c, v);
     JS_FreeContext(c);
   } else {

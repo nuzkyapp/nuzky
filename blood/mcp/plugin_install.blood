@@ -125,7 +125,6 @@ priv fn download(gallery: Gallery, listed: Listed, id: str, staging: str, cancel
     let total = 0u64
     for file in listed.files { total += file.size }
     total = std.num.max(total, 1)
-    // The files share the line, so each may take as long as all of them.
     let how = nz.sys.HttpOptions { body_ms: BODY_GRACE_MS + total / SLOWEST * 1000, ..options(gallery.repo) }
     let urls: Vec<str> = [address(gallery, id, file.path) for file in listed.files]
     let shared = Shared.new()
@@ -239,11 +238,9 @@ priv fn swap(gallery: Gallery, listed: Listed, id: str, plugins: str, staging: s
         if trash(folder) is .Err(why) { fail nz.mcp.failed("STORE_WRITE_FAILED: Couldn't move your version to the Trash: ${why.full()}") }
     }
     std.sys.Fs.rename(staging, folder) catch { e => fail nz.mcp.io(e).context(FAILED) }
-    // The plugin is in place, so the install succeeded; without the record the gallery only asks before replacing it.
     let files = nz.serde.Sorted.new<str>()
     for file in listed.files { files.insert(file.path.clone(), file.sha256.clone()) }
     record.insert(id.clone(), Provenance { commit: gallery.commit.clone(), files })
-    // Written over, a record that cannot be read would lose where the other plugins came from.
     let kept: Result<(), nz.model.Error> = if readable is .Err(why) { .Err(why.clone()) } else { try save_record(plugins, record) }
     if kept is .Err(why) { std.Log.warn("The gallery's record doesn't name $id: ${why.full()}") }
 }

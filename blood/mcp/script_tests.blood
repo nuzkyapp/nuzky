@@ -50,6 +50,10 @@ test "a script is held to its time, memory and stack and cannot say more than it
             ("function run() { return ctx.missing }", "ReferenceError: ctx is not defined"),
             ("let x = 1", "TypeError: plugin.js defines no function run(ctx)"),
             ("function run() { throw null }", "null"),
+            ("function run() { const e = new Error('a'); e.stack = 'x'.repeat(2000000); throw e }", "null"),
+            ("function run() { return 'x'.repeat(2000000) }", "null"),
+            ("function run() { while (true) nuzky.log('x') }", "InternalError: interrupted"),
+            ("function run() { const e = new Error('a'); Object.defineProperty(e, 'message', {get() { while (true) {} }}); throw e }", "Error: "),
             ("function run() { throw {a: 1} }", "threw {\"a\":1}"),
             ("function run() { return import('fs') }", "{}"),
         ] {

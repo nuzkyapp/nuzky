@@ -38,7 +38,6 @@ priv fn Prepared.stock(mut p: Prepared, cancel: std.sync.Atomic<bool>) needs { n
         let (asset, staged) = nz.mcp.plugin_files.stock(nz.mcp.join(p.folder, name), name, true, { => cancel.load(.Relaxed) }) catch { e =>
             fail nz.mcp.failed(if cancel.load(.Relaxed) { "CANCELLED: job cancelled" } else { "PLUGIN_BROKEN: $name: ${e.full()}" })
         }
-        // Run again, the plugin places the copy the project has.
         if p.media.assets.find_index({ a => a.path == asset.path }) is .Some(at) {
             asset = p.media.assets[at].clone()
             if staged is .Some(copy) { copy.discard() }
@@ -160,10 +159,8 @@ priv fn dry(checked: Checked, files: Vec<nz.model.Asset>) -> nz.serde.Value {
 priv fn apply(session: nz.session.ProjectSession, run_id: str, expect: nz.session.Expect, checked: Checked, prepared: Prepared, cancel: std.sync.Atomic<bool>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     if checked.after is .Err(why) { fail nz.mcp.failed(why) }
-    // A cancelled job reports no result, so its edits must not land either.
     if cancel.load(.Relaxed) { fail nz.mcp.failed("CANCELLED: job cancelled") }
     let output = checked.output
-    // The sandbox refuses them too; only files Nuzky copied itself may join the project.
     if output.edits.any({ edit => edit is .AddAssets { .. } | .ReplaceSpeech { .. } | .UseTemplate { .. } }) {
         fail nz.mcp.failed("PLUGIN_FORBIDDEN_EDIT: a plugin cannot add files to the project")
     }
@@ -179,7 +176,6 @@ priv fn apply(session: nz.session.ProjectSession, run_id: str, expect: nz.sessio
         for edit in output.edits { edits.push(edit.clone()) }
         for edit in output.planned { edits.push(edit.clone()) }
         let _ = session.apply_edits(run_id, nz.model.edit.Ids.new_id(), edits, expect)?
-        // Edits that leave the project as it was make no undo step.
         changed = session.state()?.project != before
     }
     nz.mcp.json.object([
@@ -278,11 +274,15 @@ priv fn worked(session: nz.session.ProjectSession, work: Work, cancel: std.sync.
     prepared.discard()
     if work.mode == .App {
         if result is .Ok(_) { let _ = session.end_run(work.run_id, .Keep)? } else {
-            // Stop has already ended the run.
-            let _ = try session.end_run(work.run_id, .Discard)
+            discard_run(session, work.run_id)
         }
     }
     result?
+}
+
+/// Ends the run without its edits, unless Stop has ended it already.
+priv fn discard_run(session: nz.session.ProjectSession, run_id: str) needs { nz.session.Editing } {
+    if (try session.end_run(run_id, .Discard)) is .Err(why) { std.Log.info("The run of a plugin was over: ${why.full()}") }
 }
 
 /// Runs the plugin from the app's UI in a run of its own labelled after it, so the AI lock and Stop apply and its edits are one
@@ -292,9 +292,8 @@ pub fn run_in_app(host: nz.session.host.Host, asked: Asked, file: Option<str>) -
     let state = host.session.state()?
     let prepared = prepare(host, state, asked, .App { file: file.clone() })?
     let run = host.session.begin_run("Plugin: ${prepared.manifest.name}")?
-    // Edits the user made since `state` was read fail the batch with STALE_REVISION.
     let started = try start(host, "app", .Some(run.run_id.clone()), .App, prepared, state)
-    if started is .Err(_) { let _ = try host.session.end_run(run.run_id, .Discard) }
+    if started is .Err(_) { discard_run(host.session, run.run_id) }
     started?
 }
 
@@ -306,7 +305,6 @@ pub fn dry_run_in_app(host: nz.session.host.Host, asked: Asked, cancel: std.sync
     let prepared = prepare(host, state, asked, .Preview)?
     let checked = try {
         prepared.stock(cancel)?
-        // The app prepares every file's sound in a job of its own, which the user sees; a preview never decodes.
         prepared.gather(host.cache_dir, false, cancel, { _ => })?
         isolated(prepared, state.project, cancel, { _, _ => }, .None)?
     }

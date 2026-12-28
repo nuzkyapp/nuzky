@@ -315,15 +315,12 @@ fn manifest(value: nz.serde.Value) -> Manifest fails { nz.model.Error } {
     if api > API { fail nz.mcp.failed("PLUGIN_API_NEWER: This plugin needs a newer Nuzky. Update Nuzky.") }
     if api < 1 { fail nz.mcp.failed("PLUGIN_API_OLD: This plugin was made for an older Nuzky. Ask its author for a new version.") }
     let m = match nz.mcp.params.decoded<Manifest>(value) { .Ok(m) => m, .Err(why) => fail broken(why.replace(NO_OPTIONS, "options must be a list of {value, label} or \"dynamic\": ")) }
-    // So a Nuzky that does not know these needs says it is too old instead of calling plugin.json broken.
     if api < 2 && m.needs.any({ need => need != .Words }) { fail broken("needs silences, loudness or beats only with nuzkyPlugin 2") }
-    // Nuzky before version 2 would refuse `files` only as an unknown field, so the plugin says it needs 2.
     if api < 2 && !m.files.is_empty() { fail broken("files needs nuzkyPlugin 2") }
     if m.files.len() > nz.mcp.plugin_files.MAX_FILES { fail broken("at most ${nz.mcp.plugin_files.MAX_FILES} files") }
     let names = Set.new<str>()
     for name in m.files {
         let _ = nz.mcp.plugin_files.kind(name) catch { e => fail broken("files: ${e.message}") }
-        // macOS and Windows keep LOGO.PNG and logo.png as one file.
         if !names.insert(std.text.ascii_lower_str(name)) { fail broken("files names $name twice") }
     }
     check_tools(api, m)?
@@ -392,8 +389,8 @@ priv fn check_inputs(m: Manifest) fails { nz.model.Error } {
     }
 }
 
-priv fn check_options(id: str, options: Options, starts_empty: bool) fails { nz.model.Error } {
-    match options {
+priv fn check_options(id: str, all: Options, starts_empty: bool) fails { nz.model.Error } {
+    match all {
         .Fixed(options) => {
             let (values, fits) = (Set.new<str>(), options.len() >= 1 && options.len() <= 20)
             for o in options {
@@ -457,7 +454,6 @@ priv fn panel(api: u64, mut m: Manifest) fails { nz.model.Error } {
     for at in 0..m.inputs.len() {
         let .Some(when) = m.inputs[at].when() else { continue }
         let id = m.inputs[at].id()
-        // Only an earlier input, so no two inputs can hide each other.
         let .Some(other) = m.inputs.find_index({ i => i.id() == when.input }) else {
             fail broken("when of input $id names ${nz.unicode.quoted(when.input)}, which is not an input before it")
         }
@@ -524,7 +520,6 @@ fn rows(m: Manifest, values: nz.serde.Value, items: nz.serde.Sorted<Vec<Choice>>
         }
         for one in given {
             let there = if items.get(id) is .Some(rows) { offers(rows.view_of(), one) } else { false }
-            // Named by its label, as the user reads it in the panel; the row's value is an id they never see.
             if !there { fail nz.mcp.failed("INVALID_INPUT: \"${input.label()}\": the one you chose is gone. Choose another.") }
         }
     }

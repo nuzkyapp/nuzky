@@ -7,7 +7,7 @@ pub bundle Checking = { std.sys.Fs, nz.sys.Machine, nz.foreign.Native, nz.engine
 
 priv fn text_of(path: str, missing: str) -> str needs { std.sys.Fs } fails { nz.model.Error } {
     try { std.sys.Fs.read_text(path)? } catch {
-        std.sys.IoError { path, kind } => fail nz.mcp.io(std.sys.IoError { path, kind }).context(missing)
+        std.sys.IoError { path: at, kind } => fail nz.mcp.io(std.sys.IoError { path: at, kind }).context(missing)
         std.Malformed { .. } => fail nz.mcp.failed("stream did not contain valid UTF-8").context(missing)
     }
 }
@@ -37,7 +37,6 @@ fn listed(folder: str) -> nz.mcp.plugin_gallery.Listed needs { Checking } fails 
     let files: Vec<nz.mcp.plugin_gallery.Listing> = []
     for i in 0..found.len() {
         let path = found.keys[i].clone()
-        // What save_plugin keeps of the version before; the Gallery takes none of it.
         if path.starts_with("plugin.prev.") || path.ends_with(".prev.wgsl") { continue }
         let .Some(sum) = nz.mcp.plugin_gallery.sha256(found.values[i]) else { fail nz.mcp.failed("$path can't be read") }
         let about = std.sys.Fs.lstat(found.values[i]) catch { e => fail nz.mcp.io(e) }
@@ -57,6 +56,156 @@ fn listed(folder: str) -> nz.mcp.plugin_gallery.Listed needs { Checking } fails 
         }
     }
     one
+}
+
+/// What drawing the pictures of looks needs.
+pub bundle Drawing = { nz.engine.render.Rendering, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+/// Draws the picture of each look over `pictures`, or over two drawn landscapes, and checks the folder as the Gallery does. Returns
+/// what it wrote.
+pub fn prepare(folder: str, pictures: Vec<str>) -> Vec<str> needs { Drawing } fails { nz.model.Error } {
+    let home = nz.sys.Machine.real_path(folder) catch { e => fail nz.mcp.io(e).context("$folder is not a folder") }
+    let (manifest, _) = described(home)?
+    for effect in manifest.effects { check_look(home, effect)? }
+    let made: Vec<str> = []
+    if !manifest.effects.is_empty() {
+        let temp = std.path.temp_base_of_in(std.path.host_flavor(), nz.sys.Vars.var("TMPDIR") ?? "")
+        let work = nz.mcp.join(temp, "nuzky-gallery-${nz.model.edit.Ids.new_id()}")
+        std.sys.Fs.make_dir_all(work) catch { e => fail nz.mcp.io(e) }
+        let drawn = try previews(home, manifest, pictures, work)
+        std.sys.Fs.remove_tree(work) ?? ()
+        for one in drawn? {
+            nz.mcp.sounds.publish_bytes(nz.mcp.join(home, one.0), one.1) catch { e => fail e.context(one.0) }
+            made.push(one.0.clone())
+        }
+    }
+    let _ = listed(home)?
+    made
+}
+
+/// The canvas of a preview's project, and how long the preview of an effect plays.
+priv const CANVAS: (u32, u32) = (1280, 720)
+priv const LENGTH_US: i64 = 2_000_000
+
+priv fn previews(folder: str, manifest: nz.mcp.plugins.Manifest, pictures: Vec<str>, work: str) -> Vec<(str, Vec<u8>)> needs { Drawing } fails { nz.model.Error } {
+    let assets: Vec<nz.model.Asset> = []
+    for i in 0..2u64 {
+        let picture = nz.mcp.join(work, "scene-$i.jpg")
+        if pictures.is_empty() {
+            let drawn = nz.engine.thumbnail.jpeg(landscape(i), CANVAS.0, CANVAS.1, 2) catch { e => fail e.to_model() }
+            std.sys.Fs.write(picture, drawn) catch { e => fail nz.mcp.io(e) }
+        } else {
+            picture = pictures[std.num.min(i, pictures.len() - 1)].clone()
+        }
+        let asset = nz.engine.media.probe(picture, nz.model.edit.Ids.new_id()) catch { e => fail e.to_model() }
+        asset.path = nz.sys.Machine.real_path(picture) catch { e => fail nz.mcp.io(e) }
+        assets.push(asset)
+    }
+    let renderer = nz.engine.render.Renderer.new() catch { e => fail e.to_model() }
+    defer nz.engine.render.Renderer.close(move renderer)
+    renderer.use_plugins(nz.mcp.parent(folder))
+    let out: Vec<(str, Vec<u8>)> = []
+    for def in manifest.effects { out.push((nz.mcp.plugin_gallery.preview_file(def.id), preview(mut renderer, folder, manifest, def, assets)?)) }
+    out
+}
+
+/// The frames of one look under one another, as sharp a JPEG as the size allows.
+priv fn preview(
+    mut renderer: nz.engine.render.Renderer, folder: str, manifest: nz.mcp.plugins.Manifest, def: nz.engine.plugin_effects.EffectDef, assets: Vec<nz.model.Asset>,
+) -> Vec<u8> needs { Drawing } fails { nz.model.Error } {
+    let (project, from, length) = scene(manifest, def, assets)?
+    let color = def.kind == .Color
+    let count: u32 = if color { 2 } else { nz.mcp.plugin_gallery.MAX_PREVIEW_FRAMES }
+    let plain = project.clone()
+    plain.tracks[0].clips[0].effects = []
+    let (wide, high) = nz.mcp.plugin_gallery.PREVIEW
+    let frames: Vec<u8> = []
+    for frame in 0..count {
+        let at = from + length * frame.to_i64() / count.to_i64()
+        let shown = if color && frame == 0 { try renderer.render(plain, at, wide, high, .Exact, false) } else { try renderer.render(project, at, wide, high, .Exact, false) }
+        match move shown { .Ok(drawn) => frames.append_move(drawn), .Err(why) => fail why.to_model() }
+        let skipped = renderer.skipped_effects()
+        if !skipped.is_empty() {
+            let issues = nz.engine.plugin_effects.issues_in(project, nz.mcp.parent(folder))
+            fail nz.mcp.failed("${skipped[0]} did not draw: ${if issues.is_empty() { "" } else { issues[0].sentence() }}")
+        }
+    }
+    for quality in [3i32, 6, 10, 16, 24] {
+        let bytes = nz.engine.thumbnail.jpeg(frames, wide, high * count, quality) catch { e => fail e.to_model() }
+        if bytes.len() <= nz.mcp.plugin_gallery.MAX_PREVIEW_BYTES { return bytes }
+    }
+    fail nz.mcp.failed("the picture of ${def.name} stays over ${nz.mcp.plugin_gallery.MAX_PREVIEW_BYTES >> 10} KB")
+}
+
+/// A look with its defaults on a picture, or between two, with the time its preview starts and how long it plays.
+priv fn scene(manifest: nz.mcp.plugins.Manifest, def: nz.engine.plugin_effects.EffectDef, assets: Vec<nz.model.Asset>) -> (nz.model.Project, i64, i64)
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let project = nz.model.Project.new("Preview")
+    project.canvas.width = CANVAS.0
+    project.canvas.height = CANVAS.1
+    let look = nz.model.Effect {
+        plugin: manifest.id.clone(), effect: def.id.clone(), name: def.name.clone(), version: manifest.version.clone(),
+        params: nz.serde.Sorted.new<nz.model.EffectValue>(),
+    }
+    let _ = project.apply(.AddAssets { assets: assets.clone() })?
+    let clips: Vec<str> = []
+    for asset in assets { for id in project.apply(.AddClip { asset_id: asset.id.clone(), start_us: .None, track_id: .None })?.select { clips.push(id.clone()) } }
+    if def.kind != .Transition {
+        let _ = project.apply(.SetEffects { clip_id: clips[0].clone(), effects: [look] })?
+        return (project, 0, LENGTH_US)
+    }
+    let transition = nz.model.Transition { look: .Some(look), ..nz.model.Transition.new(.Dissolve, 1_000_000) }
+    let _ = project.apply(.SetTransition { clip_id: clips[1].clone(), transition: .Some(transition) })?
+    let .Some((start, end)) = nz.model.effects.transition_window(project.tracks[0].clips[1]) else { fail nz.mcp.failed("the transition has no time") }
+    (project, start - 100_000, end - start + 200_000)
+}
+
+/// The colours of a landscape and where its sun stands.
+priv struct Sky { top: [f32; 3], low: [f32; 3], sun: [f32; 3], near: [f32; 3], far: [f32; 3], centre: (f32, f32) }
+
+priv const EVENING: Sky = Sky {
+    top: [38.0, 44.0, 92.0], low: [255.0, 158.0, 94.0], sun: [255.0, 236.0, 190.0], near: [24.0, 22.0, 40.0], far: [150.0, 84.0, 98.0], centre: (0.68, 0.5),
+}
+priv const MORNING: Sky = Sky {
+    top: [72.0, 150.0, 214.0], low: [214.0, 236.0, 240.0], sun: [255.0, 255.0, 246.0], near: [22.0, 74.0, 58.0], far: [132.0, 178.0, 176.0],
+    centre: (0.27, 0.24),
+}
+
+priv fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] }
+
+priv fn unit(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+
+/// Hills under an evening sky, or under a morning one, so a preview needs nobody's photo.
+priv fn landscape(index: u64) -> Vec<u8> {
+    let sky = if index == 0 { EVENING } else { MORNING }
+    let (w, h) = (CANVAS.0.to_f32(), CANVAS.1.to_f32())
+    let out: Vec<u8> = Vec.with_capacity((CANVAS.0 * CANVAS.1 * 4).to_u64())
+    for y in 0..CANVAS.1 {
+        for x in 0..CANVAS.0 {
+            let c = shade(sky, index, x.to_f32() / w, y.to_f32() / h)
+            for i in 0..3u64 { out.push(std.f32.clamp(std.f32.round(c[i]), 0.0, 255.0).to_u8()) }
+            out.push(255)
+        }
+    }
+    out
+}
+
+priv fn shade(sky: Sky, index: u64, u: f32, v: f32) -> [f32; 3] {
+    let (w, h) = (CANVAS.0.to_f32(), CANVAS.1.to_f32())
+    let (dx, dy) = ((u - sky.centre.0) * w / h, v - sky.centre.1)
+    let away = std.f32.sqrt(dx * dx + dy * dy)
+    let c = mix(sky.top, sky.low, std.f32.pow(unit(v / 0.68), 1.3))
+    c = mix(c, sky.sun, std.f32.max(0.55 * std.f32.exp(-away * 5.0), unit((0.075 - away) * 260.0)))
+    for ridge in 0..5u64 {
+        let depth = ridge.to_f32() / 4.0
+        let phase = (index * 7 + ridge * 5).to_f32()
+        let wave = std.f32.sin(u * (3.1 + depth * 2.3) + phase) * 0.055 + std.f32.sin(u * (8.3 - depth) + phase * 1.7) * 0.022
+            + std.f32.sin(u * 31.0 + phase * 2.9) * 0.005 * (1.0 + depth)
+        let edge = 0.52 + depth * 0.32 + wave
+        let haze = mix(mix(sky.far, sky.near, std.f32.pow(depth, 0.8)), sky.low, 0.35 * (1.0 - depth) * unit(1.0 - (v - edge) * 3.0))
+        c = mix(c, haze, unit((v - edge) * h))
+    }
+    c
 }
 
 /// Checks every plugin of the gallery's repository at `repo` and returns its index.json, whose files Nuzky takes from `commit`. A
