@@ -193,7 +193,8 @@ fn Built.pushed(b: Built, given: Aim, beam: bool, shown: [f32; 4], at: [f32; 3],
     let reach = (aim.cover[3] - aim.head[1]) / std.f32.max(shown[3] - at[1], 1.0)
     let filled = std.f32.min(std.f32.max(need[0] / w, need[1] / h), LARGEST)
     let least = std.f32.max(filled, std.f32.min(reach, 1.0))
-    let scale = if faceless { filled } else { std.f32.clamp(aim.height / at[2], least, std.f32.max(least, 1.0)) }
+    let wanted = if at[2] == 0.0 { std.f32.INFINITY } else { aim.height / at[2] }
+    let scale = if faceless { filled } else { std.f32.clamp(wanted, least, std.f32.max(least, 1.0)) }
     if faceless {
         aim.head = [(aim.cover[0] + aim.cover[2]) / 2.0, (aim.cover[1] + aim.cover[3] - h * scale) / 2.0]
     } else if !beam {

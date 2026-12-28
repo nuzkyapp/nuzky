@@ -178,7 +178,7 @@ priv fn points_of(
     let count = std.num.clamp(asked ?? 1000, 1, MAX_COUNT)
     let shapes: Vec<Vec<Vec<[f32; 2]>>> = []
     if spec.text is .Some(text) && spec.d.is_none() {
-        let style = style_of(if spec.font is .Some(f) { f.clone() } else { on.theme.font.clone() }, "center", fonts)?
+        let style = style_of(if spec.font is .Some(f) { f.clone() } else { on.theme.font.clone() }, "center")?
         let run = nz.graphics.text.Run { text: text.clone(), color: [1.0, 1.0, 1.0, 1.0], weight: spec.weight ?? 800 }
         let laid = nz.graphics.text.lay_out(mut fonts, [run], style, std.f32.MAX / 4.0, .None)
         let k = (spec.size ?? 3.0) / EM
@@ -350,7 +350,7 @@ priv fn lettering(
     for _ in text.chars() { chars += 1 }
     if chars > 200 { fail bad("a 3D text has at most 200 characters") }
     let align = if spec.align is .Some(a) { a.clone() } else { "center" }
-    let style = style_of(if spec.font is .Some(f) { f.clone() } else { on.theme.font.clone() }, align, fonts)?
+    let style = style_of(if spec.font is .Some(f) { f.clone() } else { on.theme.font.clone() }, align)?
     style.tnum = value.is_some()
     style.tracking = std.f32.clamp(spec.tracking ?? 0.0, -0.5, 2.0)
     style.line_height = std.f32.clamp(spec.line_height ?? 1.05, 0.5, 4.0)

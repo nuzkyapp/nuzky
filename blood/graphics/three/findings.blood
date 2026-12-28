@@ -94,16 +94,16 @@ fn Captions.over(c: Captions, t: f64, r: [f32; 4]) -> bool {
     false
 }
 
-priv struct Shown { name: str, person: bool, at: [f32; 4] }
+priv struct OnView { name: str, person: bool, at: [f32; 4] }
 
 /// The words and the person that show at `t`, with their boxes on the view.
-fn Built.shown(b: Built, t: f64, aspect: f32, mut fonts: nz.text.Fonts, mut k: Kit) -> Vec<Shown> needs { nz.graphics.Libraries } {
+fn Built.shown(b: Built, t: f64, aspect: f32, mut fonts: nz.text.Fonts, mut k: Kit) -> Vec<OnView> needs { nz.graphics.Libraries } {
     let frame = b.frame(t, mut fonts, mut k)
     let seen = projection(frame, aspect)
-    let out: Vec<Shown> = []
+    let out: Vec<OnView> = []
     for m in frame.marks {
         if m.corners.is_empty() || !(m.opacity > 0.5) { continue }
-        if boxed_in(m.corners, seen) is .Some(at) { out.push(Shown { name: m.name.clone(), person: m.person, at }) }
+        if boxed_in(m.corners, seen) is .Some(at) { out.push(OnView { name: m.name.clone(), person: m.person, at }) }
     }
     Frame.close(move frame)
     out
@@ -173,7 +173,7 @@ fn Built.findings(
 }
 
 /// Only what rests is judged: on its way in or out it may be anywhere.
-priv fn still_there(s: Shown, soon: Vec<Shown>) -> bool {
+priv fn still_there(s: OnView, soon: Vec<OnView>) -> bool {
     for later in soon {
         if later.name != s.name { continue }
         let rests = true
