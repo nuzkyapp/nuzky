@@ -131,7 +131,14 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     }
 }
 
-pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .WentHome && shows(e) { nz.ui.style.load(mut e) } }
+/// The person comes to the page: a file opened as text before and left as it was closes, since the style may have changed.
+pub fn enter(mut e: nz.ui.Editor) {
+    e.screens.style_page.editing = .None
+    if e.screens.style_page.text is .Some(t) && t.text == t.opened { e.screens.style_page.text = .None }
+    nz.ui.style.load(mut e)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .WentHome && shows(e) { enter(mut e) } }
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.style_page
@@ -465,7 +472,7 @@ priv fn as_text(mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Text) {
         u.col("text-at", w: .Fill, h: .Fill) { mut u =>
             let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_cmd<nz.ui.Msg>(.Char { ch: 115 }, me(.SaveText))]
             if !changed { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.CloseText))) }
-            u.text_area("edit-md", "EDIT.md", t.text, nz.ui.kit.AreaLook { size: 12.5, line: 19.375, mono: true, h: std.num.max<f32>(u.tall(), 60.0), radius: 12.0, pad: nz.ui.kit.Edges { top: 16.0, right: 16.0, bottom: 16.0, left: 16.0 }, fill: nz.ui.kit.black(0.25) }, move keys) { text => me(.Text { text: text.clone() }) }
+            u.text_area("edit-md", "EDIT.md", t.text, nz.ui.kit.AreaLook { size: 12.5, line: 19.375, mono: true, from_start: true, h: std.num.max<f32>(u.tall(), 60.0), radius: 12.0, pad: nz.ui.kit.Edges { top: 16.0, right: 16.0, bottom: 16.0, left: 16.0 }, fill: nz.ui.kit.black(0.25) }, move keys) { text => me(.Text { text: text.clone() }) }
         }
         u.row("text-foot", w: .Fill, gap: 8.0, align: .Center) { mut u =>
             u.label("The AI reads this file as it is. Learning leaves the rules you change here alone.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)

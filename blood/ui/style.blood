@@ -75,8 +75,7 @@ pub fn take(mut e: nz.ui.Editor, move view: nz.mcp.style.StyleView) {
 }
 
 pub fn open(mut e: nz.ui.Editor) {
-    e.screens.projects.page = .Style
-    e.screens.projects.selection = []
+    nz.ui.projects.update(mut e, .Show { page: .Style })
     e.go_home()
 }
 
