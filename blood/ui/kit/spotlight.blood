@@ -12,7 +12,7 @@ priv const FAR_OUT: f32 = 6000.0
 pub fn Ui.spotlight<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, light: Option<Light>, dim: f32, stops: Vec<Spot>) {
     let (w, h) = (u.mem.w, u.mem.h)
     u.stack(key, w: .Fill, h: .Fill) { mut u =>
-        let dark = black(dim).through(0.2)
+        let dark = black(dim)
         let holes: Vec<Spot> = []
         if light is .Some(l) {
             let s = l.at

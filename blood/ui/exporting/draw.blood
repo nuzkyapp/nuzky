@@ -433,7 +433,7 @@ priv fn told(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, waits: bool) {
         else if files.len() > 1 { let names: Vec<str> = [nz.ui.export_folder.file_name(f.clone()) for f in files]; nz.ui.export_timeline.told_saved(mut u, "Saved to ${nz.ui.export_folder.folder_of(files[0])}", std.text.join(names, " · ")) }
     }
     if !several(e) && !(s.what is .Audio) && !waits { if unfilled(e) is .Some(why) { u.notice("unfilled", why) { mut u => u.row("show-at", w: .Hug) { mut u => u.button("show-empty", "Show the first", me(.ShowEmpty), h: 28.0, size: 12.0, side: .Some(10.0)) } } } }
-    if asks is .Some((names, many)) { u.notice("in-the-way", "$names ${if many { "already exist. Replace them?" } else { "already exists. Replace it?" }}") { mut u => u.space() } }
+    if asks is .Some((names, many)) { u.notice("in-the-way", "$names ${if many { "already exist. Replace them?" } else { "already exists. Replace it?" }}") { mut u => () } }
     if failed(e) is .Some(why) { failure(mut u, "Export failed: ${nz.ui.plain.text(why)}", elsewhere(e) ?? "", true) }
 }
 

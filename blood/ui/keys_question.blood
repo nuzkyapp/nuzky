@@ -37,7 +37,13 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 u.press(key, p.name(), nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: if u.is_over(key) { nz.ui.kit.white(0.06) } else if u.has_focus(key) { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { on: if p == e.keys.preset { .Some(true) } else { .None }, keys }, .Do(.AnswerKeys { preset: .Some(p) })) { mut u =>
                     u.row("sign", w: .Px(16.0), justify: .Center) { mut u => if p == e.keys.preset { u.tick(14.0, 2.5, nz.ui.kit.ACCENT) } }
                     u.label(p.name(), weight: .Medium, fit: .Cut)
-                    if split.len() > 0 { u.key_caps(nz.ui.keys.system_key(split[0])); u.label("splits", size: 12.0, ink: nz.ui.kit.MUTED) }
+                    if split.len() > 0 {
+                        for part in nz.ui.kit.chord_parts(nz.ui.keys.system_key(split[0])) {
+                            let look = nz.ui.kit.Type { size: if part is "`" | "'" | "," | "." | ";" { 15.0 } else { 12.0 }, weight: .Medium, ink: nz.ui.kit.FG.fade(0.9) }
+                            u.row("cap-$part", w: .Px(std.num.max<f32>(22.0, std.f32.ceil(u.width_of(part, look)) + 12.0)), h: .Px(22.0), radius: 5.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.08)) { mut u => u.label(part, look) }
+                        }
+                        u.label("splits", size: 12.0, ink: nz.ui.kit.MUTED)
+                    }
                 }
             }
         }
