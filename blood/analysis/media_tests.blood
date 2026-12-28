@@ -106,12 +106,12 @@ test "a_click_track_gives_its_tempo_beats_bars_and_drop" {
 }
 
 @tag("models") test "cancelling_speech_recognition_half_way_reports_a_cancellation" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
         let temp = std.r#test.TempDir.with_prefix("nuzky-speech-cancel")?
         defer temp.close_quiet()
         let asset = nz.engine.media.probe("tmp-test/speech.wav", "speech")?
         let (model, vad) = ("$MODELS/ggml-small.bin", "$MODELS/${nz.analysis.VAD_MODEL}")
-        // The sound is there before the runs, so both ask equally often.
+        // The sound is there before the runs, so the stop falls into the recognition.
         let _ = nz.analysis.silences_cancellable(asset, temp.path(), nz.analysis.SilenceParams {}, { => false })?
         let total: u64 = 0
         // A fixed language skips detection, whose encoder pass whisper.cpp cannot stop.
@@ -124,15 +124,17 @@ test "a_click_track_gives_its_tempo_beats_bars_and_drop" {
             { _ => () }, { _, _ => () },
         )?
         assert whole.words.len() > 5
+        assert total > 12
         let polls: u64 = 0
         let stopped = try nz.analysis.transcribe_by_region<nz.engine.Error>(
             .Asset { asset, cache: temp.path() }, model, vad, "en", .None, { _ => () }, [],
             { =>
                 polls += 1
-                polls > total / 3
+                polls > 8
             },
             { _ => () }, { _, _ => () },
         )
         assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+        assert polls < total
     }
 }

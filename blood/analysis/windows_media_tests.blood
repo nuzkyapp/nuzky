@@ -93,7 +93,7 @@ priv fn hear(
 }
 
 @tag("models") @timeout(ms: 300000) test "phrases_in_one_window_are_heard_each_in_its_place" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
         let temp = std.r#test.TempDir.with_prefix("nuzky-windows")?
         defer temp.close_quiet()
         let dir = temp.path().clone()

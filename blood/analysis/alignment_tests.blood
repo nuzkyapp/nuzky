@@ -115,7 +115,7 @@ priv fn match_words(reference: [str], words: [nz.model.speech.Word]) -> Vec<Opti
 }
 
 @tag("models") @timeout(ms: 300000) test "connected_czech_speech_is_timed_to_its_word_boundaries" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
         let temp = std.r#test.TempDir.with_prefix("nuzky-alignment")?
         defer temp.close_quiet()
         let cache = temp.path().clone()
@@ -172,7 +172,7 @@ priv fn match_words(reference: [str], words: [nz.model.speech.Word]) -> Vec<Opti
 
 /// Stop during word timing ends it within a second or two, with nothing half done to keep.
 @tag("models") @timeout(ms: 300000) test "a_stop_ends_word_timing_within_seconds" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
         let temp = std.r#test.TempDir.with_prefix("nuzky-stop")?
         defer temp.close_quiet()
         let aligner = nz.analysis.Aligner.load("$MODELS/${nz.analysis.align_models()[0].file}")?

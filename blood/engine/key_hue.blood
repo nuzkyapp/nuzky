@@ -1,24 +1,8 @@
 namespace nz.engine.key
 
-priv const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722]
-/// The least colour difference a screen colour needs: below it, grey, black and white have no hue to take out.
-priv const MIN_CHROMA: f32 = 0.04
-
 /// Whether a chroma key takes anything out: not without one, nor for a colour without a hue.
 fn takes_out(key: nz.model.ChromaKey) -> bool {
     let .Color { color, .. } = key else { return false }
     let c = nz.model.parse_color(color)
     has_hue([c[0], c[1], c[2]])
-}
-
-/// Whether a colour has a hue the key can take out.
-pub fn has_hue(rgb: [f32; 3]) -> bool {
-    let c = chroma(rgb)
-    std.f32.hypot(c[0], c[1]) >= MIN_CHROMA
-}
-
-/// BT.709 colour difference, -0.5..0.5 each.
-priv fn chroma(rgb: [f32; 3]) -> [f32; 2] {
-    let y = LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2]
-    [(rgb[2] - y) / 1.8556, (rgb[0] - y) / 1.5748]
 }
