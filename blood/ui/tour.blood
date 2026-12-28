@@ -188,7 +188,9 @@ priv fn follow_undo(mut e: nz.ui.Editor) {
     let .Some(run) = e.screens.tour.edited.clone() else { return }
     let .Some(s) = e.snap else { return }
     let (undone, back) = (s.redo_run == .Some(run.clone()), s.undo_run == .Some(run))
-    if undone { e.screens.tour.undone = true } else if back { e.screens.tour.undone = false }
+    if !undone && !back || e.screens.tour.undone == undone { return }
+    e.screens.tour.undone = undone
+    take_keyboard(mut e)
 }
 
 pub fn end(mut e: nz.ui.Editor) {
