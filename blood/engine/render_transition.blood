@@ -1,0 +1,157 @@
+namespace nz.engine.render
+
+/// Blur of a cross zoom or a whip at the cut, as a share of the picture's longer side.
+priv const TRANSITION_BLUR: f32 = 0.012
+
+/// What one side of a transition shows: its corners, opacity, the part of the frame it takes and the shape it opens in.
+@derive(Eq) struct Turned { corners: [[f32; 2]; 4], opacity: f32, clip: Option<[f32; 4]>, reveal: Option<nz.engine.gpu.Reveal> }
+
+/// A clip's part in a transition.
+@derive(Copy, Eq, Show) struct Role { kind: nz.model.TransitionKind, progress: f32, incoming: bool }
+
+/// How much a zoom transition enlarges the clip, at most twice; 1 for the other kinds.
+fn transition_zoom(role: Role) -> f32 {
+    match role.kind {
+        .ZoomIn => if role.incoming { 1.0 } else { 1.0 + role.progress }
+        .ZoomOut => if role.incoming { 2.0 - role.progress } else { 1.0 }
+        .CrossZoom => if role.incoming { 2.0 - role.progress } else { 1.0 + role.progress }
+        _ => 1.0
+    }
+}
+
+/// A whip moves as a slide does, slowly at both ends and fast through the cut.
+priv fn whipped(p: f32) -> f32 {
+    let q = 1.0 - p
+    if p < 0.5 { 4.0 * (p * p * p) } else { 1.0 - 4.0 * (q * q * q) }
+}
+
+fn transition_geometry(at: [[f32; 2]; 4], opacity: f32, role: Role, width: u32, height: u32) -> Turned {
+    let incoming = role.incoming
+    let p = if role.kind is .WhipLeft | .WhipRight | .WhipUp | .WhipDown { whipped(role.progress) } else { role.progress }
+    let weight = if incoming { p } else { 1.0 - p }
+    let (w, h) = (width.to_f32(), height.to_f32())
+    let (x, y, turn, alpha): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 1.0)
+    let scale = transition_zoom(Role { progress: p, ..role })
+    match role.kind {
+        .Dissolve | .Blur | .ZoomIn | .ZoomOut => { alpha = weight }
+        .FadeBlack | .FadeWhite => { alpha = std.f32.max(weight * 2.0 - 1.0, 0.0) }
+        .SlideLeft | .WhipLeft => { x = if incoming { 1.0 - p } else { -p } }
+        .SlideRight | .WhipRight => { x = if incoming { p - 1.0 } else { p } }
+        .SlideUp | .WhipUp => { y = if incoming { 1.0 - p } else { -p } }
+        .SlideDown | .WhipDown => { y = if incoming { p - 1.0 } else { p } }
+        .Spin => {
+            alpha = nz.engine.clamped((weight - 0.5) * 4.0 + 0.5, 0.0, 1.0)
+            turn = std.f32.PI * (if incoming { p - 1.0 } else { p })
+            scale = 1.0 - 0.3 * std.f32.sin(std.f32.PI * p)
+        }
+        .CrossZoom => { alpha = nz.engine.clamped((weight - 0.5) * 4.0 + 0.5, 0.0, 1.0) }
+        .Glitch => { alpha = if incoming == (p >= 0.5) { 1.0 } else { 0.0 } }
+        .Mosaic | .FilmBurn => { alpha = nz.engine.clamped((weight - 0.5) * 5.0 + 0.5, 0.0, 1.0) }
+        .Circle | .Split => { alpha = if incoming || p < 1.0 { 1.0 } else { 0.0 } }
+        .WipeLeft | .WipeRight | .WipeUp | .WipeDown => {}
+    }
+    let corners = at
+    let cx = (corners[0][0] + corners[2][0]) / 2.0
+    let cy = (corners[0][1] + corners[2][1]) / 2.0
+    let (sin, cos) = turn.sin_cos()
+    for i in 0..4u64 {
+        let (dx, dy) = ((corners[i][0] - cx) * scale, (corners[i][1] - cy) * scale)
+        corners[i] = [dx * cos - dy * sin + cx + x * w, dx * sin + dy * cos + cy + y * h]
+    }
+    let out = Turned { corners, opacity: opacity * alpha, clip: .None, reveal: .None }
+    match role.kind {
+        .WipeLeft | .SlideLeft | .WhipLeft => { out.clip = .Some(split(w * (1.0 - p), w, h, true, !incoming)) }
+        .WipeRight | .SlideRight | .WhipRight => { out.clip = .Some(split(w * p, w, h, true, incoming)) }
+        .WipeUp | .SlideUp | .WhipUp => { out.clip = .Some(split(h * (1.0 - p), w, h, false, !incoming)) }
+        .WipeDown | .SlideDown | .WhipDown => { out.clip = .Some(split(h * p, w, h, false, incoming)) }
+        .Circle | .Split => {
+            let band = role.kind is .Split
+            let centre: [f32; 2] = [w / 2.0, h / 2.0]
+            let reach = if band { w / 2.0 } else { std.f32.hypot(w, h) / 2.0 }
+            let radius = p * (reach + 1.0) - 0.5
+            out.reveal = .Some(nz.engine.gpu.Reveal { centre, radius, band, outside: !incoming })
+            let edge = radius + 0.5
+            let (top, bottom): (f32, f32) = if band { (0.0, h) } else { (centre[1] - edge, centre[1] + edge) }
+            if incoming { out.clip = .Some([centre[0] - edge, top, centre[0] + edge, bottom]) }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The part of the frame on one side of `edge`: the incoming clip takes the side it enters from.
+priv fn split(edge: f32, w: f32, h: f32, along_x: bool, low: bool) -> [f32; 4] {
+    if along_x {
+        if low { [0.0, 0.0, edge, h] } else { [edge, 0.0, w, h] }
+    } else if low {
+        [0.0, 0.0, w, edge]
+    } else {
+        [0.0, edge, w, h]
+    }
+}
+
+fn apply_transition(mut layer: nz.engine.gpu.Layer, role: Role, w: u32, h: u32) {
+    let shown = transition_geometry(layer.corners, layer.opacity, role, w, h)
+    layer.corners = shown.corners
+    layer.opacity = shown.opacity
+    layer.clip = shown.clip
+    layer.reveal = shown.reveal
+    if role.kind is .CrossZoom | .WhipLeft | .WhipRight {
+        let s = std.f32.sin(std.f32.PI * role.progress)
+        layer.blur = s * s * TRANSITION_BLUR * long_side(layer)
+    }
+}
+
+/// The longer side of the layer's picture as it is blurred, in its texels.
+fn long_side(layer: nz.engine.gpu.Layer) -> f32 {
+    let (width, height) = layer.texture_size()
+    std.num.max(width, height).to_f32()
+}
+
+/// Nuzky's own Glitch effect, which a Glitch transition draws over both clips, strongest at the cut.
+fn transition_glitch(role: Role) -> Option<nz.model.Effect> {
+    let amount = 1.0 - (2.0 * role.progress - 1.0).abs()
+    if role.kind is .Glitch && amount > 0.0 { .Some(own_effect("glitch-cut", "Glitch", amount)) } else { .None }
+}
+
+/// What a transition that changes the picture as one draws over the whole frame, whatever the size and place of its clips.
+fn over_transition(kind: nz.model.TransitionKind, progress: f32) -> Option<nz.model.Effect> {
+    match kind {
+        .Mosaic => .Some(own_effect("mosaic", "Mosaic", progress))
+        .FilmBurn => .Some(own_effect("film-burn", "Film burn", progress))
+        .WhipUp | .WhipDown => .Some(own_effect("whip", "Whip", progress))
+        _ => .None
+    }
+}
+
+priv fn own_effect(id: str, name: str, progress: f32) -> nz.model.Effect {
+    let params = nz.serde.Sorted.new<nz.model.EffectValue>()
+    params.insert("progress", .Number(progress.to_f64()))
+    nz.model.Effect { plugin: nz.engine.plugin_effects.BUILT_IN.clone(), effect: id.clone(), name: name.clone(), version: "", params }
+}
+
+/// The frame without the effects that failed, and a plugin's transition among them as a dissolve of what its two sides show.
+fn without_effects(move draws: Vec<nz.engine.gpu.Draw>, w: u32, h: u32) -> Vec<nz.engine.gpu.Draw> {
+    let out: Vec<nz.engine.gpu.Draw> = []
+    for draw in move draws {
+        out.push(match move draw {
+            .Layer(l) => .Layer(plain(l))
+            .Adjustment(l) => .Adjustment(plain(l))
+            .Transition { from_, to } => .Transition { from_: plain(from_), to: plain(to) }
+            .Look { from_, to, pass } => .Transition { from_: faded(from_, false, pass.progress, w, h), to: faded(to, true, pass.progress, w, h) }
+        })
+    }
+    out
+}
+
+priv fn plain(move layer: nz.engine.gpu.Layer) -> nz.engine.gpu.Layer {
+    layer.effects = []
+    layer
+}
+
+priv fn faded(side: Vec<nz.engine.gpu.Layer>, incoming: bool, progress: f32, w: u32, h: u32) -> nz.engine.gpu.Layer {
+    let layer = if side.is_empty() { solid(.None, w, h) } else { side[side.len() - 1].clone() }
+    layer.effects = []
+    apply_transition(mut layer, Role { kind: .Dissolve, progress, incoming }, w, h)
+    layer
+}
