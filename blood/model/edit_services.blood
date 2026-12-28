@@ -10,8 +10,9 @@ pub shareable service Ids {
 
 /// What an edit asks of the text and graphics engines, which stand above this package.
 pub shareable service Drawing {
-    /// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
-    fn text_height(text: str, style: nz.model.TextStyle, max_width: f32) -> f32
+    /// How tall `text` draws in `style` with key words as its `words` have them, wrapped at `max_width`, in canvas pixels
+    /// at scale 1.
+    fn text_height(text: str, words: [nz.model.CaptionWord], style: nz.model.TextStyle, max_width: f32) -> f32
     /// Why the graphic `clip` cannot be drawn on `project`; none when it can.
     fn check_graphic(project: nz.model.Project, clip: nz.model.Clip) -> Option<str>
     /// What an agent should fix in the graphic `clip` as it plays on `project`.
@@ -37,7 +38,7 @@ pub layer Ids.Counting(move next: std.sync.Atomic<u64>): Ids {
 }
 
 pub layer Drawing.None: Drawing {
-    fn text_height(_text: str, style: nz.model.TextStyle, _max_width: f32) -> f32 { style.font_size }
+    fn text_height(_text: str, _words: [nz.model.CaptionWord], style: nz.model.TextStyle, _max_width: f32) -> f32 { style.font_size }
     fn check_graphic(_project: nz.model.Project, _clip: nz.model.Clip) -> Option<str> { .None }
     fn findings(_project: nz.model.Project, _clip: nz.model.Clip) -> Vec<Finding> { [] }
 }

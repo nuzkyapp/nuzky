@@ -734,6 +734,8 @@ pub struct TextStylePatch {
     pub max_lines: Option<Option<u8>>
     @nz.serde.Serde(skip: true)
     pub even_lines: Option<bool>
+    @nz.serde.Serde(skip: true, present: true)
+    pub arrive_from: Option<Option<str>>
 }
 
 /// The `Transform` fields to change.

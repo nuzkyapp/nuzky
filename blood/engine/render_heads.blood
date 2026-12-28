@@ -49,16 +49,23 @@ pub fn on_heads(project: nz.model.Project, cache_dir: str, times: [i64]) -> Vec<
                 let into = r[3] + near - head[1]
                 if !stays(soon.words, word) || across < 0.1 * (head[2] - head[0]) || into <= 0.0 || r[1] > head[3] { continue }
                 if out.find_index({ o => o.clip_id == clip.id && o.node == word.0 }) is .Some(_) { continue }
-                let units = std.text.fmt_f32_fixed_ties_even(into * ch / std.f32.min(cw, ch) * 10.0, 1)
-                out.push(OnHead {
-                    clip_id: clip.id.clone(), node: word.0.clone(), time_us: t_us,
-                    message: "touches the speaker's head: move it and what it stands on up by $units, or make the speaker smaller",
-                })
+                let message = "touches the speaker's head: move it and what it stands on up by ${tenths(into * ch / std.f32.min(cw, ch) * 10.0)}, or make the speaker smaller"
+                if nz.model.scene.behind_person(clip) {
+                    let covered = r[3] - head[1] - (r[3] - r[1]) * BEHIND_HEAD
+                    if covered <= 0.0 { continue }
+                    message = "stands so far behind the speaker's head that it is hard to read: move it up by ${tenths(covered * ch / std.f32.min(cw, ch) * 10.0)}, or the speaker down by ${std.text.fmt_f32_fixed_ties_even(covered, 2)} of the frame's height"
+                }
+                out.push(OnHead { clip_id: clip.id.clone(), node: word.0.clone(), time_us: t_us, message })
             }
         }
     }
     out
 }
+
+/// How much of the height of a word behind the speaker their head may cover: it still reads by its upper part.
+priv const BEHIND_HEAD: f32 = 0.45
+
+priv fn tenths(units: f32) -> str { std.text.fmt_f32_fixed_ties_even(units, 1) }
 
 /// Whether a word is at the same place among `words`.
 priv fn stays(words: Vec<(str, [f32; 4])>, word: (str, [f32; 4])) -> bool {

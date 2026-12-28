@@ -59,7 +59,7 @@ priv fn layer_uniform(l: Layer, log: Option<[[f32; 3]; 3]>, look: Look) -> Vec<f
     for v in edges { put(mut out, v) }
     put_matte(mut out, l, if as_recorded { 0.0 } else { transfer }, hdr)
     let strength = if l.color.lut is .Some(lut) { nz.engine.clamped(lut.1, 0.0, 1.0) } else { 0.0 }
-    put(mut out, [on(log is .Some(_)), strength, on(l.color.lut is .Some(_)), 0.0])
+    put(mut out, [on(log is .Some(_)), strength, on(l.color.lut is .Some(_)), if l.matte is .Some(m) { m.falloff } else { 0.0 }])
     let rows: [[f32; 3]; 3] = log ?? [[0.0; 3]; 3]
     for row in rows { put(mut out, [row[0], row[1], row[2], 0.0]) }
     put(mut out, [std.num.min(l.shape_masks.list.len(), nz.model.MAX_MASKS).to_f32(), size[0], size[1], 0.0])

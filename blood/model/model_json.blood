@@ -181,6 +181,8 @@ pub struct Keywords {
     /// Which words are key besides those marked by hand; `null` only those (Manual). Left out, Emphasis, as
     /// projects saved before there was a choice have it.
     pub pick: Option<KeywordPick>
+    /// Key words on a line of their own.
+    pub line: Option<KeyLine> = .None
 }
 
 impl std.Json for Keywords {
@@ -190,6 +192,10 @@ impl std.Json for Keywords {
         std.Json.to_json(k.color, mut out, mut at)
         nz.serde.key(mut out, mut at, opened, "pick")
         std.Json.to_json(k.pick, mut out, mut at)
+        if k.line is .Some(line) {
+            nz.serde.key(mut out, mut at, opened, "line")
+            std.Json.to_json(line, mut out, mut at)
+        }
         std.json.put(mut out, mut at, "}")
     }
     fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
@@ -198,6 +204,7 @@ impl std.Json for Keywords {
         Keywords {
             color: nz.serde.required<str>(f, bytes, "color", depth)?,
             pick: nz.serde.usual<Option<KeywordPick>>(f, bytes, "pick", depth, .Some(.Emphasis))?,
+            line: nz.serde.usual<Option<KeyLine>>(f, bytes, "line", depth, .None)?,
         }
     }
     fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Keywords") }

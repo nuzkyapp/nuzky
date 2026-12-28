@@ -228,7 +228,7 @@ priv fn edit_and_analyse(h: Host, gate: nz.session.jobs.Gate)
 
 /// Draws with something only the thread that provides it can reach, as `nz.graphics.Draws` does.
 priv layer Held(move asked: std.sync.Mutex<Vec<str>>): nz.model.edit.Drawing {
-    fn text_height(text: str, style: nz.model.TextStyle, _max_width: f32) -> f32 {
+    fn text_height(text: str, _words: [nz.model.CaptionWord], style: nz.model.TextStyle, _max_width: f32) -> f32 {
         asked.with({ mut all => all.push(text.clone()) })
         style.font_size
     }

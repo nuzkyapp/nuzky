@@ -68,6 +68,45 @@ pub fn key_words(text: str, words: [CaptionWord], pick: Option<KeywordPick>) -> 
     out
 }
 
+/// Bytes of a text, and whether they are key words.
+@derive(Copy, Eq, Show)
+pub struct KeyPart { pub key: bool, pub from: u64, pub to: u64 }
+
+/// `text` in runs of key words and of the words between them, without the spaces around each; key words with only spaces
+/// between them are one run.
+pub fn key_parts(text: str, keys: [ByteRange]) -> Vec<KeyPart> {
+    let out: Vec<KeyPart> = []
+    let at: u64 = 0
+    for key in keys {
+        push_between(mut out, text, at, std.num.max(key.from, at))
+        let last = out.len()
+        if last > 0 && out[last - 1].key { out[last - 1].to = key.to } else { out.push(KeyPart { key: true, from: key.from, to: key.to }) }
+        at = key.to
+    }
+    push_between(mut out, text, at, text.len())
+    out
+}
+
+priv fn push_between(mut out: Vec<KeyPart>, text: str, start: u64, end: u64) {
+    let (from, to) = (start, start)
+    let at = start
+    while at < end {
+        let next = std.text.decode_char(text, at)
+        at += next.len
+        if std.text.is_whitespace(next.c) { continue }
+        if from == to { from = at - next.len }
+        to = at
+    }
+    if from < to { out.push(KeyPart { key: false, from, to }) }
+}
+
+/// How many lines at least `text` takes when its key words stand on lines of their own.
+pub fn key_line_parts(text: str, words: [CaptionWord], style: TextStyle) -> u64 {
+    let .Some(keywords) = style.keywords else { return 1 }
+    if keywords.line is .None { return 1 }
+    key_parts(text, key_words(text, words, keywords.pick)).len()
+}
+
 priv fn letters(w: CaptionWord) -> u64 {
     let n: u64 = 0
     for c in w.text.chars() { if std.text.is_alphanumeric(c) { n += 1 } }

@@ -285,6 +285,43 @@ test "the spoken word repaints a kept layout and equal texts share a picture" {
     }
 }
 
+priv fn ink(image: TextImage) -> u64 {
+    let sum: u64 = 0
+    for i in 0..image.data.len() / 4 { sum += image.data[i * 4 + 3].to_u64() }
+    sum
+}
+
+priv fn drawn_at(mut r: TextRenderer, text: str, words: [nz.model.CaptionWord], look: nz.model.TextStyle, t_us: i64) -> TextImage needs { Type } {
+    let keys = [Range { start: 4, end: 7 }]
+    let d = if letter_ages(text, words, t_us) is .Some(ages) {
+        r.render_arriving(text, look, 1.0, 900.0, .None, keys, ages)
+    } else {
+        r.render_spoken(text, look, 1.0, 900.0, .None, keys)
+    }
+    let .Some(image) = r.picture(d) else { return TextImage { width: 0, height: 0, data: [], scale: 0.0 } }
+    image.to_owned()
+}
+
+test "letters come in with their word and end as the settled caption" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let look = styled("Inter")
+        look.arrive_from = .Some("#e8152e")
+        look.keywords = .Some(nz.model.Keywords { color: "#ffffff", pick: .None, line: .Some(nz.model.KeyLine { size: 2.0, weight: .Some(900), upper: true }) })
+        let text = "the big one"
+        let words = [nz.model.CaptionWord { text: w.0.clone(), start_us: w.1, end_us: w.1 + 400_000, key: false, marked: .None } for w in [("the", 0i64), ("big", 1_000_000), ("one", 2_000_000)]]
+        let (first, second, whole) = (drawn_at(mut r, text, words, look, 900_000), drawn_at(mut r, text, words, look, 1_900_000), drawn_at(mut r, text, words, look, 3_000_000))
+        assert (first.width, first.height) == (whole.width, whole.height)
+        assert ink(first) * 3 < ink(second)
+        assert ink(second) < ink(whole)
+        assert letter_ages(text, words, 3_000_000) is .None
+        let d = r.render_arriving(text, look, 1.0, 900.0, .None, [Range { start: 4, end: 7 }], Vec.filled<f32>(11, 10.0))
+        assert r.take(d) == .Some(whole.data.clone())
+        assert r.take(d) is .None
+    }
+}
+
 @derive(std.Json) priv struct CaptionCase {
     expected: str, text: str, style: nz.model.TextStyle, scale: f32, width: f32, spoken: Vec<u64>, keys: Vec<Vec<u64>>
 }

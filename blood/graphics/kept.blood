@@ -95,14 +95,14 @@ priv fn started() -> Handle needs { nz.text.Type } {
     }
 }
 
-/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1. The first call reads the
-/// installed fonts.
-pub fn text_height(text: str, style: nz.model.TextStyle, max_width: f32) -> f32 needs { Kept, nz.text.Type, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+/// How tall `text` draws in `style` with key words as its `words` have them, wrapped at `max_width`, in canvas pixels at
+/// scale 1. The first call reads the installed fonts.
+pub fn text_height(text: str, words: [nz.model.CaptionWord], style: nz.model.TextStyle, max_width: f32) -> f32 needs { Kept, nz.text.Type, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
     let h = Kept.share()
     defer Handle.release(move h)
     h.measure.with_mutex() { mut m =>
         if m.renderer.is_empty_linear() { m.renderer.push_linear(nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? "en-US")) }
-        m.renderer[0].text_height(text, style, max_width)
+        m.renderer[0].text_height(text, words, style, max_width)
     }
 }
 

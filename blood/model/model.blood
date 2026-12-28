@@ -1071,7 +1071,15 @@ pub enum Background {
     @std.Default(default)
     None
     /// The clip's own picture blurred behind the person, 0 (lightest) to 1 (strongest).
-    Blur { strength: f32 }
+    Blur {
+        strength: f32
+        /// How far the room's light is turned down, 0 to 1.
+        @nz.serde.Serde(skip: true)
+        dim: f32 = 0.0
+        /// `#rrggbb` of the light left in it.
+        @nz.serde.Serde(skip: true)
+        tint: Option<str> = .None
+    }
     /// `#rrggbb` behind the person.
     Color { color: str }
     /// An image of the project behind the person, covering the clip's picture.
@@ -1259,6 +1267,19 @@ pub struct TextStyle {
     /// made with it.
     @nz.serde.Serde(skip: true)
     pub even_lines: bool = false
+    /// `#rrggbb` the letters sharpen out of one by one, each word as it is said.
+    @nz.serde.Serde(skip: true)
+    pub arrive_from: Option<str> = .None
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct KeyLine {
+    /// Times the font size, 1 to 4.
+    pub size: f32
+    @nz.serde.Serde(skip: true)
+    pub weight: Option<u16> = .None
+    @nz.serde.Serde(skip: true)
+    pub upper: bool = false
 }
 
 /// Where the lines of a text line up.

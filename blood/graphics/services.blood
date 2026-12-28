@@ -35,7 +35,9 @@ pub shareable service Stage {
 /// priv fn job(move kept: nz.graphics.Handle) needs { .. } { provide { nz.graphics.Kept.Over(move kept), nz.graphics.Draws } { work() } }
 /// ```
 pub layer Draws: nz.model.edit.Drawing needs { Kept, Stage, Libraries, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
-    fn text_height(text: str, style: nz.model.TextStyle, max_width: f32) -> f32 { nz.graphics.text_height(text, style, max_width) }
+    fn text_height(text: str, words: [nz.model.CaptionWord], style: nz.model.TextStyle, max_width: f32) -> f32 {
+        nz.graphics.text_height(text, words, style, max_width)
+    }
     fn check_graphic(project: nz.model.Project, clip: nz.model.Clip) -> Option<str> {
         match try check(project, clip) { .Ok(_) => .None, .Err(e) => .Some(e.message.clone()) }
     }
