@@ -116,5 +116,67 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.TranslateCaptions, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("translate_captions") }
+/// The text of each of `count` sentences, all of them translated once.
+priv fn texts_of(translations: Vec<nz.mcp.params.Translation>, count: u64) -> Vec<str> fails { nz.model.Error } {
+    let texts = Vec.filled<Option<str>>(count, .None)
+    for t in translations {
+        if t.i >= count { fail nz.mcp.failed("INVALID_ARGUMENTS: there is no sentence ${t.i}") }
+        if texts[t.i] is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: sentence ${t.i} is translated twice") }
+        texts[t.i] = .Some(t.text.clone())
+    }
+    let (missing, all): (Vec<str>, Vec<str>) = ([], [])
+    for i in 0..count { if texts[i] is .Some(text) { all.push(text.clone()) } else { missing.push("$i") } }
+    if !missing.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: translate every sentence; missing [${std.text.join(missing, ", ")}]") }
+    all
+}
+
+priv fn track_id(project: nz.model.Project, language: str) -> nz.serde.Value {
+    if nz.mcp.translate.translation_track(project, language) is .Some(t) { nz.mcp.json.text(project.tracks[t].id) } else { nz.serde.Value.Null }
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.TranslateCaptions, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let source = nz.mcp.translate.source_track(state.project, args.track_id)?
+    let sentences = nz.mcp.translate.sentences(state.project.tracks[source])
+    let key = nz.mcp.translate.key(sentences)
+    let .Some(translations) = args.translations else {
+        nz.mcp.translate.check_language(args.language)?
+        let listed: Vec<nz.serde.Value> = []
+        for i in 0..sentences.len() {
+            let s = sentences[i]
+            listed.push(nz.mcp.json.object([
+                ("i", nz.mcp.json.count(i)), ("start_us", nz.mcp.json.int(s.start_us)), ("end_us", nz.mcp.json.int(s.end_us)), ("text", nz.mcp.json.text(s.text)),
+            ]))
+        }
+        return nz.mcp.json.object([
+            ("language", nz.mcp.json.text(args.language)),
+            ("key", nz.mcp.json.text(key)),
+            ("source_track_id", nz.mcp.json.text(state.project.tracks[source].id)),
+            ("translation_track_id", track_id(state.project, args.language)),
+            ("sentences", .List(listed)),
+        ])
+    }
+    let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: translations need run_id") }
+    nz.mcp.owns_run(state, run)?
+    if args.key != .Some(key) {
+        fail nz.mcp.failed("CAPTIONS_CHANGED: the speech captions changed since they were read; call translate_captions without translations again")
+    }
+    let texts = texts_of(translations, sentences.len())?
+    let usual = nz.mcp.translate.TRANSLATION_GROUPING
+    let grouping = nz.analysis.CaptionGrouping { max_words: args.max_words ?? usual.max_words, max_chars: args.max_chars ?? usual.max_chars, ..usual }
+    if grouping.max_words == 0 || grouping.max_chars == 0 { fail nz.mcp.failed("INVALID_GROUPING: caption limits must be positive") }
+    let frame_us = std.f64.ceil(state.project.frame_duration_us()).to_i64()
+    let segments = nz.mcp.translate.translated_segments(sentences, texts, grouping, frame_us)
+    let look = nz.mcp.translate.asked_look(args.style, args.style_preset, state.project.canvas)?
+    let edit = nz.mcp.translate.translation_edit(state.project, args.language, segments, look, args.transform, state.project.tracks[source])?
+    let warnings = nz.mcp.fonts.warnings(nz.mcp.fonts.edit_families(edit))
+    let result = b.host.session.apply_edits(run, nz.model.edit.Ids.new_id(), [edit], state.unchanged())?
+    let answer = nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(result.stamp.revision)),
+        ("track_id", track_id(b.host.session.state()?.project, args.language)),
+        ("caption_count", nz.mcp.json.count(result.outcome.created.len())),
+        ("created", nz.mcp.json.texts(result.outcome.created)),
+        ("removed", nz.mcp.json.texts(result.outcome.removed)),
+    ])
+    nz.mcp.with_warnings(answer, warnings)
+}

@@ -1,0 +1,258 @@
+/// The captions of the finished cuts: how many words each holds, where they sit and how they are drawn.
+namespace nz.analysis.style.learn
+
+/// Words on screen per caption, from when the burned-in captions change. Sizes move a little from video to video, so only a
+/// real change of size or outline is a new choice.
+fn captions(sources: [nz.analysis.style.Source], names: [str]) -> Option<nz.analysis.style.Rule> {
+    let (counts, chars, centres) = (std.Vec.new<i64>(), std.Vec.new<i64>(), std.Vec.new<i64>())
+    let examples: Vec<nz.analysis.style.Moment> = []
+    let length = 0.0
+    for index in 0..sources.len {
+        let source = sources[index]
+        let .Some(band) = source.picture.caption_band else { continue }
+        centres.push(((band.top + band.bottom) / 2.0 * 1000.0).to_i64())
+        length += minutes(source.alignment.cut_duration_us)
+        let shown = source.picture.captions.view_of()
+        let texts = caption_texts(shown, source.cut_words)
+        for i in 0..shown.len {
+            counts.push(shown[i].words.to_i64())
+            let (first, end) = texts[i]
+            if first == end { continue }
+            let text = nz.analysis.style.joined(source.cut_words, first, end)
+            chars.push(std.text.char_count(text).to_i64())
+            examples.push(nz.analysis.style.Moment { source: index, time_us: shown[i].start_us, line: "\"$text\" in the cut" })
+        }
+    }
+    if examples.len() < MIN_EXAMPLES { return .None }
+    let total = counts.len()
+    let most = for_most(counts)
+    let max_chars = percentile(chars, 0.95)
+    let centre = percentile(centres, 0.5).to_f32() / 1000.0
+    let more: u64 = 0
+    for c in counts { if c > 3 { more += 1 } }
+    let (one, two, three) = (counted(counts, 1), counted(counts, 2), counted(counts, 3))
+    let rate = nz.analysis.style.fixed(total.to_f64() / std.f64.max(length, 1e-9), 0)
+    let height = "${nz.analysis.style.fixed32(centre * 100.0, 0)}% of the height"
+    let settings: Vec<nz.analysis.style.Setting> = [
+        nz.analysis.style.Setting.new("build_captions max_words", "$most"),
+        nz.analysis.style.Setting.new("build_captions max_chars", "$max_chars"),
+    ]
+    let choices: Vec<nz.analysis.style.Choice> = [
+        nz.analysis.style.Choice.numeric("Words per caption", "$most", most.to_f64(), 0.0),
+        nz.analysis.style.Choice.numeric("Characters per caption", "$max_chars", max_chars.to_f64(), 2.0),
+        nz.analysis.style.Choice.numeric("Position", height, centre.to_f64(), 0.03),
+    ]
+    let drawn = ""
+    if look(sources) is .Some(look) {
+        let said = Drawn.of(look)
+        drawn = "They are drawn in ${said.whole(look)}, on a frame 1080 pixels across its shorter side. "
+        settings.push(nz.analysis.style.Setting.new("build_captions style", std.json.encode(style_of(look))))
+        let size = "${nz.analysis.style.plain_number(look.size)} pixels"
+        choices.push(nz.analysis.style.Choice.numeric("Caption size", size, look.size.to_f64(), 2.0))
+        let (outline, width) = if look.outline is .Some(o) {
+            ("${nz.analysis.style.plain_number(o.width)} pixels", o.width.to_f64())
+        } else {
+            ("none", 0.0f64)
+        }
+        choices.push(nz.analysis.style.Choice.numeric("Outline", outline, width, 1.0))
+        choices.push(nz.analysis.style.Choice.text("Look", said.look(look)))
+    }
+    let place = "They sit with their middle at ${nz.analysis.style.fixed32(centre * 100.0, 0)}% of the frame height (transform y ${nz.analysis.style.fixed32(centre - 0.5, 2)})."
+    let text = "## Captions\n\n$total captions, $rate per minute. One word: ${percent(one, total)}, two: ${percent(two, total)}, three: ${percent(three, total)}, more: ${percent(more, total)}. 95% of captions have at most $max_chars characters. $place ${drawn}Times in the examples are in the finished cut.\n\n${say(names, examples)}\n"
+    .Some(nz.analysis.style.Rule {
+        title: "Captions", summary: "$most words at most, $max_chars characters at most, middle at $height", text, settings,
+        choices, moments: examples,
+    })
+}
+
+/// How most captions are drawn over every cut whose timeline says, by how many captions each has.
+priv fn look(sources: [nz.analysis.style.Source]) -> Option<nz.analysis.style.CaptionLook> {
+    let looks: Vec<nz.analysis.style.CaptionLook> = []
+    let counts: Vec<u64> = []
+    for s in sources {
+        if s.picture.caption_band is .None { continue }
+        if s.picture.look is .Some(look) {
+            looks.push(look.clone())
+            counts.push(s.picture.captions.len())
+        }
+    }
+    nz.analysis.style.picture.most_common(looks, counts)
+}
+
+/// Read as written: 0.41, not the 0.4099999964 a single-precision number turns into.
+priv fn hundredths(v: f32) -> f64 { std.f64.round(v.to_f64() * 100.0) / 100.0 }
+
+priv const WEIGHTS: [str; 9] = ["thin", "extra light", "light", "regular", "medium", "semibold", "bold", "extra bold", "black"]
+
+/// The parts of a sentence that says how captions are drawn.
+priv struct Drawn { font: str, outline: str, wide: str, effects: str }
+
+priv fn Drawn.of(look: nz.analysis.style.CaptionLook) -> Drawn {
+    let font = look.font.clone() ?? "the editor's default font"
+    if look.weight is .Some(weight) {
+        font.push(" ${WEIGHTS[std.num.clamp(weight / 100, 1, 9).to_u64() - 1]}")
+    } else if look.bold {
+        font.push(" bold")
+    }
+    font.push(match look.letter_case {
+        .None => "",
+        .Upper => " in capitals",
+        .Lower => " in small letters",
+        .Title => " with each word capitalised",
+    })
+    font.push(match look.align { .Left => " lined up left", .Center => "", .Right => " lined up right" })
+    let (outline, wide) = if look.outline is .Some(o) {
+        (" with a ${o.color} outline", " ${nz.analysis.style.plain_number(o.width)} pixels wide")
+    } else {
+        ("", "")
+    }
+    Drawn { font, outline, wide, effects: effects_of(look) }
+}
+
+/// Shadow, box, highlight, key words and spacing.
+priv fn effects_of(look: nz.analysis.style.CaptionLook) -> str {
+    let out = ""
+    if look.shadow is .Some(s) {
+        let (opacity, blur) = (nz.analysis.style.fixed32(s.opacity * 100.0, 0), nz.analysis.style.fixed32(s.blur, 0))
+        let (distance, angle) = (nz.analysis.style.fixed32(s.distance, 0), nz.analysis.style.fixed32(s.angle, 0))
+        out.push(", a ${s.color} shadow at $opacity %, blur $blur %, distance $distance, at $angle°")
+    }
+    if look.background is .Some(color) {
+        out.push(", on a $color box")
+        if look.box_radius != nz.model.BOX_RADIUS {
+            out.push(" with corners ${nz.analysis.style.fixed(hundredths(look.box_radius) * 100.0, 0)} % of the size")
+        }
+    }
+    if look.highlight is .Some(color) { out.push(", the word being said in $color") }
+    if look.keywords is .Some(k) {
+        let which = if k.pick is .Some(pick) {
+            match pick {
+                .Emphasis => "numbers and names",
+                .First => "first word",
+                .Last => "last word",
+                .Longest => "longest word",
+            }
+        } else {
+            "words marked by hand"
+        }
+        out.push(", the $which in ${k.color}")
+    }
+    for (what, v) in [("letter", look.letter_spacing), ("line", look.line_spacing)] {
+        let share = hundredths(v)
+        if share != 0.0 { out.push(", $what spacing ${nz.analysis.style.fixed(share * 100.0, 0)} % of the size") }
+    }
+    out
+}
+
+/// All of it, with the size and the width of the outline.
+priv fn Drawn.whole(d: Drawn, look: nz.analysis.style.CaptionLook) -> str {
+    let size = nz.analysis.style.plain_number(look.size)
+    "${d.font}, $size pixels, ${look.color}${d.outline}${d.wide}${d.effects}"
+}
+
+/// What makes it another look, whatever its size.
+priv fn Drawn.look(d: Drawn, look: nz.analysis.style.CaptionLook) -> str {
+    "${d.font}, ${look.color}${d.outline}${d.effects}"
+}
+
+priv fn written<T: std.Json>(x: T) -> nz.serde.Value { nz.serde.parse(std.json.encode(x)) ?? nz.serde.Value.Null }
+
+/// The look as the style `build_captions` takes.
+priv fn style_of(look: nz.analysis.style.CaptionLook) -> nz.serde.Value {
+    let m = nz.serde.Sorted.new<nz.serde.Value>()
+    m.insert("fontSize", nz.serde.Value.from_f64(look.size.to_f64()))
+    m.insert("color", nz.serde.Value.Text(look.color.clone()))
+    m.insert("bold", nz.serde.Value.Bool(look.bold))
+    if look.weight is .Some(weight) { m.insert("fontWeight", nz.serde.Value.Unsigned(weight.to_u64())) }
+    if look.font is .Some(font) { m.insert("fontFamily", nz.serde.Value.Text(font.clone())) }
+    if look.outline is .Some(o) {
+        m.insert("strokeWidth", nz.serde.Value.from_f64(o.width.to_f64()))
+        m.insert("strokeColor", nz.serde.Value.Text(o.color.clone()))
+    } else {
+        m.insert("strokeWidth", nz.serde.Value.Unsigned(0))
+    }
+    if look.shadow is .Some(s) {
+        let shadow = nz.serde.Sorted.new<nz.serde.Value>()
+        shadow.insert("color", nz.serde.Value.Text(s.color.clone()))
+        for (key, v) in [("opacity", s.opacity), ("blur", s.blur), ("distance", s.distance), ("angle", s.angle)] {
+            shadow.insert("$key", nz.serde.Value.from_f64(hundredths(v)))
+        }
+        m.insert("shadow", nz.serde.Value.Object(shadow))
+    }
+    for (key, v) in [("letterSpacing", look.letter_spacing), ("lineSpacing", look.line_spacing)] {
+        if v != 0.0 { m.insert("$key", nz.serde.Value.from_f64(hundredths(v))) }
+    }
+    if look.background is .Some(color) { m.insert("background", nz.serde.Value.Text(color.clone())) }
+    if look.highlight is .Some(color) { m.insert("highlight", nz.serde.Value.Text(color.clone())) }
+    if look.keywords is .Some(k) { m.insert("keywords", written(k)) }
+    if !(look.letter_case is .None) { m.insert("letterCase", written(look.letter_case)) }
+    if !(look.align is .Center) { m.insert("align", written(look.align)) }
+    if look.background is .Some(_) && look.box_radius != nz.model.BOX_RADIUS {
+        m.insert("boxRadius", nz.serde.Value.from_f64(hundredths(look.box_radius)))
+    }
+    nz.serde.Value.Object(m)
+}
+
+/// Cost of a word in no caption, and of each word a caption has more or fewer than it shows.
+priv const SKIP: f64 = 0.4
+priv const WRONG_COUNT: f64 = 0.5
+
+/// Seconds the middle of the word is away from the caption.
+@overflow(wrap)
+priv fn away(w: nz.model.speech.Word, c: nz.analysis.style.Caption) -> f64 {
+    let middle = (w.start_us + w.end_us) / 2
+    std.num.max(std.num.max(c.start_us - middle, middle - c.end_us), 0).to_f64() / 1e6
+}
+
+/// The cut's recognised words of each caption, in order: the first and the one after the last. Each caption takes about as
+/// many words as it shows, as close as possible to when it is on screen: recognition times are a little off, so placing
+/// every word on its own would split captions wrongly.
+fn caption_texts(captions: [nz.analysis.style.Caption], words: [nz.model.speech.Word]) -> Vec<(u64, u64)> {
+    let (m, n) = (captions.len, words.len)
+    let width = n + 1
+    let cost: Vec<f64> = Vec.filled<f64>((m + 1) * width, std.f64.INFINITY)
+    let taken: Vec<u32> = Vec.filled<u32>((m + 1) * width, 0)
+    cost[0] = 0.0
+    for j in 0..=m {
+        for i in 0..=n {
+            let at = j * width + i
+            if i > 0 && cost[at - 1] + SKIP < cost[at] {
+                cost[at] = cost[at - 1] + SKIP
+                taken[at] = SKIPPED
+            }
+            if j == 0 { continue }
+            let shown = captions[j - 1].words
+            let least = cost[at - width] + WRONG_COUNT * shown.to_f64()
+            if least < cost[at] {
+                cost[at] = least
+                taken[at] = 0
+            }
+            let fewest = std.num.max(if shown > 1 { shown - 1 } else { 0u64 }, 1)
+            for take in fewest..=std.num.min(shown + 1, i) {
+                let apart = 0.0
+                for k in i - take..i { apart += away(words[k], captions[j - 1]) }
+                let wrong = if take > shown { take - shown } else { shown - take }
+                let c = cost[at - width - take] + apart + WRONG_COUNT * wrong.to_f64()
+                if c < cost[at] {
+                    cost[at] = c
+                    taken[at] = take.to_u32()
+                }
+            }
+        }
+    }
+    let out: Vec<(u64, u64)> = Vec.filled<(u64, u64)>(m, (0, 0))
+    let (j, i) = (m, n)
+    while j > 0 || i > 0 {
+        let step = taken[j * width + i]
+        if step == SKIPPED {
+            i -= 1
+        } else {
+            out[j - 1] = (i - step.to_u64(), i)
+            i -= step.to_u64()
+            j -= 1
+        }
+    }
+    out
+}
+
+priv const SKIPPED: u32 = 0xffffffff

@@ -1,0 +1,65 @@
+/// How close a cut is to the creator's own, word by word of the recording.
+namespace nz.analysis.style
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Score {
+    /// Words recognised in the recording.
+    pub words: u64
+    /// Words the creator kept, the cut being scored kept, and both kept.
+    pub creator_kept: u64
+    pub cut_kept: u64
+    pub both_kept: u64
+    /// Share of the creator's words the cut kept.
+    pub recall: f64
+    /// Share of the cut's words the creator kept too.
+    pub precision: f64
+    /// Passages the creator kept and the cut dropped, then the other way round.
+    pub missed: Vec<Passage>
+    pub extra: Vec<Passage>
+}
+
+/// Consecutive recording words, timed in the recording.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Passage {
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+}
+
+/// `creator` and `cut` say of each word whether it was kept.
+pub fn score(words: [nz.model.speech.Word], creator: [bool], cut: [bool]) -> Score {
+    let (creator_kept, cut_kept, both_kept) = (0u64, 0u64, 0u64)
+    for i in 0..words.len {
+        if creator[i] { creator_kept += 1 }
+        if cut[i] { cut_kept += 1 }
+        if creator[i] && cut[i] { both_kept += 1 }
+    }
+    Score {
+        words: words.len, creator_kept, cut_kept, both_kept,
+        recall: nz.analysis.style.score.share(both_kept, creator_kept),
+        precision: nz.analysis.style.score.share(both_kept, cut_kept),
+        missed: nz.analysis.style.score.passages(words, creator, cut),
+        extra: nz.analysis.style.score.passages(words, cut, creator),
+    }
+}
+
+namespace nz.analysis.style.score
+
+fn share(part: u64, whole: u64) -> f64 { if whole == 0 { 0.0 } else { part.to_f64() / whole.to_f64() } }
+
+/// Runs of consecutive words that are in `these` and not in `those`.
+fn passages(words: [nz.model.speech.Word], these: [bool], those: [bool]) -> Vec<nz.analysis.style.Passage> {
+    let out: Vec<nz.analysis.style.Passage> = []
+    let start: u64 = 0
+    for i in 0..=words.len {
+        if i < words.len && these[i] && !those[i] { continue }
+        if i > start {
+            let text = nz.analysis.style.joined(words, start, i)
+            out.push(nz.analysis.style.Passage { start_us: words[start].start_us, end_us: words[i - 1].end_us, text })
+        }
+        start = i + 1
+    }
+    out
+}

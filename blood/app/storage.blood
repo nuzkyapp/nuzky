@@ -1,0 +1,17 @@
+/// What Nuzky keeps on the disk.
+namespace nz.app.storage
+
+@derive(Copy, Eq, Show) pub enum StorageGroupId { Sound, Pictures, Youtube, Enhanced, Models, Data }
+
+@derive(Eq) pub struct StorageGroup {
+    pub id: StorageGroupId
+    pub bytes: u64
+    /// Part of `bytes` that Clear keeps, as the open project uses it.
+    pub kept_bytes: u64
+    /// Why Clear cannot run now, as a sentence that says what to do.
+    pub blocked: Option<str>
+    /// The folder, for Show in folder: the data folder and the models.
+    pub path: Option<str>
+}
+
+@derive(Eq) pub struct StorageUsage { pub groups: Vec<StorageGroup> }

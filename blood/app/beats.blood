@@ -1,0 +1,88 @@
+/// Cutting to the beat of a song.
+namespace nz.app.beats
+
+@derive(Copy, Eq, Show) pub enum Rhythm {
+    /// A cut on every bar after the intro.
+    Calm
+    /// The planner's default: every bar, then every beat from the first drop.
+    Builds
+    /// A cut on every beat after the intro.
+    Fast
+}
+
+/// The beat of the song's file, for the ticks on its clip: source microseconds, mapped through the clip by the UI.
+@derive(Eq) pub struct SongBeats {
+    /// Every beat heard, from where the beat is steady.
+    pub beats_us: Vec<i64>
+    /// Index into `beats_us` of the first beat that starts a bar; every fourth after it does too.
+    pub first_bar: u64
+    pub drops: Vec<SongDrop>
+}
+
+@derive(Copy, Eq) pub struct SongDrop {
+    pub at_us: i64
+    /// The drop is where the beat comes in, so it only ends the intro.
+    pub beat_starts: bool
+}
+
+@derive(Eq) pub struct RhythmPlan {
+    pub rhythm: Rhythm
+    /// Main-track clips after the cut.
+    pub clips: u64
+    /// Where each new main-track clip starts on the timeline, the first at 0.
+    pub cut_us: Vec<i64>
+    /// Where the cut main track ends.
+    pub end_us: i64
+    /// Where the video ends after the cut: later than `end_us` while titles or overlays run past it.
+    pub project_end_us: i64
+    pub past_end: PastEnd
+    /// Clips that show footage shown before, because the videos ran out.
+    pub repeated: u64
+    /// Cuts that do not show, because no other video was long enough and the shot before goes on across them.
+    pub continued: u64
+    /// The beat comes in only after the cut ends, so nothing is cut to it.
+    pub beat_after_end: bool
+    pub captions_removed: u64
+    /// The intro before the beat is cut on bar lines, because no video is as long as it.
+    pub intro_cut: bool
+    /// An earlier rhythm whose cuts are the same.
+    pub same_as: Option<Rhythm>
+    /// Why this rhythm cannot cut, in words for the user.
+    pub error: Option<str>
+}
+
+/// Clips other than the song that still run after the cut main track ends, keeping the video going.
+@derive(Copy, Eq) pub struct PastEnd { pub titles: u64, pub captions: u64, pub overlays: u64 }
+
+@derive(Copy, Eq) pub struct CurrentCut {
+    pub rhythm: Rhythm
+    /// The cut is the newest step, so picking a rhythm replaces it.
+    pub newest: bool
+}
+
+/// What each rhythm would do to the project as it is, or as it was before the cut it would replace.
+@derive(Eq) pub struct BeatPlans {
+    pub clip_id: str
+    pub song: SongBeats
+    /// False when the song has no steady beat to cut to; then there are no rhythms.
+    pub steady: bool
+    /// On the timeline, at the clip's speed.
+    pub bpm: f64
+    /// Where the beat comes in on the timeline; null when that is before the clip starts in the song.
+    pub beat_from_us: Option<i64>
+    /// The drop Builds to the drop turns faster at, on the timeline; null when the song has none after its intro.
+    pub builds_drop_us: Option<i64>
+    /// Distinct videos and pictures on the main track.
+    pub videos: u64
+    pub pictures: u64
+    /// Where the main track ends now, before cutting.
+    pub footage_end_us: i64
+    pub song_end_us: i64
+    pub rhythms: Vec<RhythmPlan>
+    pub current: Option<CurrentCut>
+    /// The cover shows a frame of the timeline, which will show other footage.
+    pub cover_frame: bool
+}
+
+/// What a cut made: main-track clips after it, the ones that repeat footage and the captions it removed.
+@derive(Copy, Eq) pub struct BeatCut { pub clips: u64, pub repeated: u64, pub captions_removed: u64 }

@@ -1,0 +1,42 @@
+/// Voices that read text aloud.
+namespace nz.app.read_aloud
+
+/// A voice as the panel lists it.
+@derive(Eq) pub struct VoiceInfo {
+    pub id: str
+    pub name: str
+    /// The language and accent as people read them.
+    pub speaks: str
+    /// "Woman" or "Man".
+    pub sounds: str
+    /// It sounds like a person, from a model only some computers run.
+    pub natural: bool
+    /// The memory it takes while it reads.
+    pub memory_mb: u32
+    /// Why it cannot speak on this computer.
+    pub not_here: Option<str>
+    /// It is downloaded only once the person said yes, not as it first reads.
+    pub optional: bool
+    /// What to expect of a voice that is not as good as the others.
+    pub caution: Option<str>
+    /// What the person agrees to before it is downloaded.
+    pub terms: Option<VoiceTerms>
+    pub size_mb: u32
+    /// What is left to download; 0 once it is here.
+    pub download_mb: u32
+    /// A download of it stopped partway, so it goes on without another question.
+    pub started: bool
+    /// The voices with the same one share a model and are removed together, but for a person's own.
+    pub model: str
+    /// The person made it from a recording of themselves.
+    pub own: bool
+}
+
+@derive(Eq) pub struct VoiceTerms {
+    pub name: str
+    /// What the person has to do.
+    pub duty: str
+    /// What the voice must not be used for.
+    pub forbidden: Vec<str>
+    pub agreed: bool
+}

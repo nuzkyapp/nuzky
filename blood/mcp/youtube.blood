@@ -1,0 +1,360 @@
+/// Music from a YouTube or YouTube Music link, through yt-dlp: the one the user installed, or one Nuzky downloads from
+/// yt-dlp's own releases when the user asks (`nz.mcp.youtube.install`); Nuzky does not ship it. yt-dlp only ever gets a
+/// watch address Nuzky built from the video's id, or on stdin what it printed for that address a moment before, so nothing
+/// else in a pasted link reaches it, and it ignores the user's yt-dlp configuration.
+namespace nz.mcp.youtube
+
+/// The sound of a video: AAC in MP4 when YouTube has it, as it nearly always does.
+pub const SOUND: str = "bestaudio[ext=m4a]/bestaudio"
+/// The picture of a video without its sound, which Nuzky joins itself, as users have no ffmpeg program for yt-dlp to merge
+/// them: at most 1080p, H.264 when YouTube has it, as every computer decodes it.
+pub const PICTURE: str = "bestvideo[height<=1080][vcodec^=avc1]/bestvideo[height<=1080]"
+priv const MAX_JSON_BYTES: u64 = 16_777_216
+priv const MAX_ERROR_BYTES: u64 = 65_536
+priv const RESOLVE_TIMEOUT_NS: u64 = 30_000_000_000
+priv const PROGRESS: str = "download:nuzky %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s"
+/// How long yt-dlp's output is waited for once it has ended, when something it started still holds it.
+priv const LEFTOVER_NS: u64 = 1_000_000_000
+
+/// What running yt-dlp and keeping it up to date needs.
+pub bundle Running = { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.mcp.Kept }
+
+fn valid_id(id: str) -> bool { id.len() == 11 && nz.mcp.sounds.all_ascii(id, { b => std.text.is_ascii_alnum(b) || b == '-' || b == '_' }) }
+
+/// Whether the text is meant as a web address rather than words to search for.
+pub fn is_link(given: str) -> bool {
+    let text = std.text.ascii_lower_str(nz.unicode.trim(given).to_owned())
+    for c in text.chars() { if nz.unicode.char.is_whitespace(c) { return false } }
+    text.starts_with("http://") || text.starts_with("https://") || text.contains("youtube.com/") || text.contains("youtu.be/")
+}
+
+/// `text` before and after the first `mark`; all of it and nothing without one.
+priv fn cut(text: str, mark: str) -> (str, str) {
+    let at = text.find(mark) catch { std.NotFound { .. } => return (text.clone(), "") }
+    (text[0..at].clone(), text[at + mark.len()..text.len()].clone())
+}
+
+/// The id of the one video a youtube.com, music.youtube.com or youtu.be link points at.
+pub fn video_id(address: str) -> str fails { nz.model.Error } {
+    let link = nz.unicode.trim(address).to_owned()
+    let plain: Option<str> = try std.text.strip_prefix(link, "https://")
+    let (host, rest) = cut(if plain is .Some(rest) { rest.clone() } else { std.text.strip_prefix(link, "http://") ?? link.clone() }, "/")
+    let (path, query) = cut(rest, "?")
+    let path = cut(path, "#").0
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let (folder, name) = cut(path, "/")
+    let id = match std.text.ascii_lower_str(host) {
+        "youtu.be" | "www.youtu.be" => path.clone()
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "music.youtube.com" => {
+            if path == "playlist" { fail nz.mcp.failed("PLAYLIST: that is a link to a playlist. Open one song and copy its link instead") }
+            if path == "watch" { param(cut(query, "#").0, "v") } else if folder is "shorts" | "live" | "embed" { name.clone() } else { "" }
+        }
+        _ => ""
+    }
+    if !valid_id(id) { fail nz.mcp.failed("INVALID_LINK: that is not a link to a YouTube or YouTube Music video") }
+    id
+}
+
+priv fn param(query: str, name: str) -> str {
+    for pair in query.split("&") { if pair.starts_with("$name=") { return pair[name.len() + 1..pair.len()].clone() } }
+    ""
+}
+
+/// The only address yt-dlp is given.
+pub fn watch_url(id: str) -> str { "https://www.youtube.com/watch?v=$id" }
+
+/// Where installers put yt-dlp when the app was started without the user's shell `PATH`, as from the Dock, Finder or a
+/// desktop launcher.
+priv fn known_dirs() -> Vec<str> needs { nz.sys.Vars } {
+    let dirs: Vec<str> = []
+    let home = nz.agent.home_dir()
+    // pipx puts yt-dlp in ~/.local/bin on every system; deno's own installer, in ~/.deno/bin.
+    if home is .Some(home) { for dir in [".local", ".deno"] { dirs.push(nz.mcp.join(nz.mcp.join(home, dir), "bin")) } }
+    if std.os.target() is .Windows {
+        if nz.sys.Vars.var("LOCALAPPDATA") is .Some(data) { dirs.push("$data\\Microsoft\\WinGet\\Links") }
+        if home is .Some(home) { dirs.push("$home\\scoop\\shims") }
+        return dirs
+    }
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/snap/bin"] { dirs.push(dir.clone()) }
+    dirs
+}
+
+/// The app's PATH, then the folders installers use.
+priv fn search_dirs() -> Vec<str> needs { nz.sys.Vars, std.sys.Fs } {
+    let dirs: Vec<str> = if nz.agent.user_var("PATH") is .Some(path) { nz.agent.split_path(path) } else { [] }
+    dirs.append_move(known_dirs())
+    dirs
+}
+
+priv fn program_name() -> str { if std.os.target() is .Windows { "yt-dlp.exe" } else { "yt-dlp" } }
+
+/// The first yt-dlp in `dirs`.
+priv fn locate(dirs: [str]) -> Option<str> needs { std.sys.Fs } {
+    for dir in dirs {
+        let path = nz.agent.join(dir, program_name())
+        if nz.agent.executable(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// Nuzky's own yt-dlp first, as Nuzky keeps it up to date, then the one the user installed. `NUZKY_YTDLP` stands in for the
+/// user's, such as the tests' fake one.
+pub fn find() -> Option<str> needs { nz.sys.Vars, std.sys.Fs } {
+    if own() is .Some(own) { return .Some(own.clone()) }
+    if nz.sys.Vars.var("NUZKY_YTDLP") is .Some(path) { return if nz.agent.executable(path) { .Some(path.clone()) } else { .None } }
+    locate(search_dirs())
+}
+
+priv fn missing() -> nz.model.Error {
+    if release_file().is_none() { return nz.mcp.failed(UNSUPPORTED) }
+    nz.mcp.failed("YTDLP_MISSING: Nuzky gets music from YouTube with yt-dlp, a free tool that is not on this computer yet. The user can paste the link in the Music tab of Nuzky's sound library and click Download yt-dlp under it.")
+}
+
+/// Who runs yt-dlp now: the macOS build reads its own files while it runs, so it fails when its folder is swapped for a
+/// newer version under it.
+@derive(Copy)
+struct Runs {
+    running: u64 = 0
+    swapping: bool = false
+    /// When bringing it up to date was last tried.
+    tried: Option<u64> = .None
+}
+
+/// Held while a yt-dlp runs.
+linear struct Hold { runs: std.sync.Shared<std.sync.Mutex<Runs>> }
+
+/// The process's `Runs`, to give to a thread.
+fn runs() -> std.sync.Shared<std.sync.Mutex<Runs>> needs { nz.mcp.Kept } { nz.mcp.remembered({ mut m => m.ytdlp.share() }) }
+
+fn Hold.new() -> Hold needs { nz.mcp.Kept, std.sys.Clock } {
+    let runs = runs()
+    while !runs.with_mutex({ mut r => { if !r.swapping { r.running += 1 }; !r.swapping } }) { std.sys.Clock.sleep(std.time.millis(20)) }
+    Hold { runs: move runs }
+}
+
+fn Hold.release(move h: Hold) {
+    let Hold { runs } = move h
+    runs.with_mutex { mut r => r.running -= 1 }
+    std.sync.Shared.release_mutex(move runs)
+}
+
+/// yt-dlp with what every use of it has in common.
+priv fn command(format: str, args: [str]) -> nz.agent.Command needs { nz.sys.Vars, std.sys.Fs } fails { nz.model.Error } {
+    let program = find() ?? fail missing()
+    // yt-dlp runs deno and ffmpeg from its PATH, which an app started from the Dock lacks.
+    let mark = if std.os.target() is .Windows { ";" } else { ":" }
+    let dirs: Vec<str> = [nz.mcp.parent(program) ?? ""]
+    dirs.append_move(search_dirs())
+    if dirs.any({ dir => dir.contains(mark) }) { fail nz.mcp.failed("path segment contains separator `$mark`") }
+    let command = nz.agent.user_command(program)
+    command.add(["--ignore-config", "--no-playlist", "--encoding", "utf-8", "--socket-timeout", "20", "-f", format.clone()])
+    command.add(args)
+    command.set("PATH", std.text.join(dirs, mark))
+    command
+}
+
+/// What yt-dlp printed, and how it ended.
+priv struct Ended { done: bool, out: std.bytes.Bytes, err: str }
+
+/// Runs `command` to its end, giving it `input`, and tells `line` each whole line it prints. With `keep`, what it printed
+/// comes back too. `why` says at every look, at most 50 ms apart, whether to stop it with what it started: its standalone
+/// builds run Python as a child, and fixing a file runs ffmpeg.
+priv fn run(command: nz.agent.Command, input: Option<[u8]>, keep: bool, why: () -> Option<nz.model.Error>, line: (str) -> ()) -> Ended
+    needs { nz.sys.Vars, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { nz.model.Error } {
+    let child = nz.agent.Piped.start(command, input.is_some()) catch { e => fail nz.mcp.failed("YTDLP_FAILED: yt-dlp could not start (${nz.mcp.io(e).message})") }
+    if input is .Some(bytes) { child.send(bytes) }
+    child.end_input()
+    let (out, err, lines) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), nz.agent.Lines.new())
+    let (exit, last): (Option<std.sys.Exit>, u64) = (.None, 0)
+    loop {
+        if exit.is_none() {
+            exit = child.exit()
+            last = std.sys.Clock.now() + LEFTOVER_NS
+        }
+        if exit.is_some() && (!child.output && !child.errors || std.sys.Clock.now() >= last) { break }
+        let refused = if exit.is_some() { Option<nz.model.Error>.None } else if out.len() > MAX_JSON_BYTES { Option.Some(nz.mcp.failed("SOURCE_FAILED: yt-dlp sent something unexpected. Updating yt-dlp often helps.")) } else { why() }
+        if refused is .Some(error) {
+            child.kill()
+            fail error.clone()
+        }
+        child.read(mut out, mut err, 25)
+        if !keep {
+            lines.bytes.push_bytes(out.view_of())
+            out.clear()
+            for said in lines.take(false) { line(said) }
+        }
+        if err.len() > MAX_ERROR_BYTES { err.truncate(MAX_ERROR_BYTES) }
+        continue()
+    }
+    child.close()
+    if !keep { for said in lines.take(true) { line(said) } }
+    Ended { done: if exit is .Some(status) { nz.agent.succeeded(status) } else { false }, out, err: std.text.from_utf8_lossy(err.view_of()) }
+}
+
+priv const GONE: [str; 5] = ["video unavailable", "is unavailable", "removed", "does not exist", "available in your country"]
+priv const OFFLINE: [str; 7] = ["unable to download webpage", "resolve", "getaddrinfo", "timed out", "unreachable", "connection", "network"]
+
+priv fn says_any(said: str, texts: [str]) -> bool {
+    for text in texts { if said.contains(text) { return true } }
+    false
+}
+
+/// The plain error for what yt-dlp printed when it failed. `installed` is a yt-dlp the user installed, which Nuzky can't
+/// update, so a failure it can't name offers Nuzky's own copy instead.
+priv fn failure(stderr: str, installed: bool) -> nz.model.Error {
+    let error = ""
+    for line in stderr.lines() { if line.starts_with("ERROR:") { error = line.clone() } }
+    let said = nz.unicode.to_lowercase(error)
+    let what = error.clone()
+    while what.starts_with("ERROR:") { what = what[6..what.len()].clone() }
+    let what = nz.unicode.trim(what).to_owned()
+    nz.mcp.failed(if said.contains("private video") {
+        "SOUND_UNAVAILABLE: This video is private. Only videos anyone can watch can be added."
+    } else if said.contains("not a bot") {
+        "SOURCE_REFUSED: YouTube refused the download. Try again later, or update yt-dlp."
+    } else if says_any(said, ["confirm your age", "members-only", "join this channel"]) {
+        "SOUND_UNAVAILABLE: YouTube wants you to sign in to play this video, so Nuzky can't add it."
+    } else if says_any(said, GONE) {
+        "SOUND_UNAVAILABLE: This video is unavailable. It may be removed or blocked in your country."
+    } else if says_any(said, ["http error 429", "too many requests"]) {
+        "RATE_LIMITED: YouTube gets too many requests from this network. Try again in a few minutes."
+    } else if says_any(said, OFFLINE) {
+        "OFFLINE: Can't reach YouTube. Check your internet connection. (${nz.unicode.trim(error)})"
+    } else if installed {
+        "YTDLP_OUTDATED: The yt-dlp installed on this computer could not get this video, most likely because it is out of date. The user can paste the link in the Music tab of Nuzky's sound library and click Download yt-dlp under it; Nuzky keeps its own copy up to date. ($what)"
+    } else {
+        "SOURCE_FAILED: yt-dlp could not get this video. Updating yt-dlp often helps. ($what)"
+    })
+}
+
+/// What yt-dlp says about a video, as much as the library shows.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Video {
+    pub id: str
+    pub title: Option<str>
+    /// YouTube Music's own field for a song.
+    pub artist: Option<str>
+    pub channel: Option<str>
+    pub uploader: Option<str>
+    /// Seconds.
+    pub duration: Option<f64>
+    /// The extension of the sound yt-dlp would download.
+    pub ext: Option<str>
+    filesize: Option<u64>
+    filesize_approx: Option<u64>
+    live_status: Option<str>
+    webpage_url: Option<str>
+    /// All yt-dlp printed, which `download` can start from instead of looking the video up again; empty when it names another
+    /// page than the watch address, which yt-dlp would go back to after a failed download.
+    @nz.serde.Serde(ignore: true)
+    pub info: Vec<u8>
+}
+
+/// Looks up one video and the size of its `format` without downloading it: a few seconds, and at most half a minute.
+/// `stopped` ends yt-dlp within 50 ms.
+pub fn video(id: str, format: str, max_bytes: u64, stopped: () -> bool) -> Video needs { Running } fails { nz.model.Error } {
+    if !valid_id(id) { fail bad_id(id) }
+    let command = command(format, ["--skip-download", "--dump-single-json", "--no-warnings", "--", watch_url(id)])?
+    let until = std.sys.Clock.now() + RESOLVE_TIMEOUT_NS
+    let hold = Hold.new()
+    let ran = try run(command, .None, true, { => stop_of(std.sys.Clock.now() > until, stopped()) }, { _ => })
+    Hold.release(move hold)
+    let ended = ran?
+    refresh()
+    if !ended.done { fail failure(ended.err, own().is_none()) }
+    let video = match nz.session.decoded<Video>(ended.out.view_of()) {
+        .Ok(video) => video
+        .Err(why) => fail nz.mcp.failed("SOURCE_FAILED: yt-dlp sent something unexpected. Updating yt-dlp often helps. ($why)")
+    }
+    if video.id != id { fail nz.mcp.failed("SOURCE_FAILED: yt-dlp answered about another video") }
+    if video.live_status is .Some(status) && status is "is_live" | "is_upcoming" | "post_live" {
+        fail nz.mcp.failed("SOUND_UNAVAILABLE: Live streams can't be added. Try again once the stream is over and processed.")
+    }
+    let size: Option<u64> = if video.filesize.is_some() { video.filesize } else { video.filesize_approx }
+    if size is .Some(size) && size > max_bytes { fail too_long() }
+    if video.webpage_url == .Some(watch_url(id)) { video.info = ended.out.into_vec() }
+    video
+}
+
+priv fn stop_of(late: bool, stopped: bool) -> Option<nz.model.Error> {
+    if late { return .Some(nz.mcp.failed("OFFLINE: YouTube did not answer within half a minute. Check your internet connection.")) }
+    if stopped { .Some(nz.mcp.failed("CANCELLED: the lookup stopped")) } else { .None }
+}
+
+priv fn bad_id(id: str) -> nz.model.Error { nz.mcp.failed("INVALID_LINK: ${nz.unicode.quoted(id)} is not a YouTube video id") }
+
+priv fn too_long() -> nz.model.Error { nz.mcp.failed("SOUND_UNAVAILABLE: this video is too long to download") }
+
+/// Downloads the `format` of the video to `path` through a temporary file beside it. `info` is what `video` printed for it a
+/// moment ago, given to yt-dlp on stdin, which saves it looking the video up again, a second or two; when its addresses no
+/// longer work, the video is looked up anew. `stopped` ends it within 100 ms and leaves nothing behind.
+pub fn download(id: str, format: str, path: str, info: Option<Vec<u8>>, max_bytes: u64, stopped: () -> bool, progress: (f32) -> ())
+    needs { Running } fails { nz.model.Error } {
+    if !valid_id(id) { fail bad_id(id) }
+    if info is .Some(bytes) && !bytes.is_empty() {
+        let done = try download_from(["--load-info-json", "-"], .Some(bytes), format, path, max_bytes, stopped, progress)
+        if done is .Err(why) && !stopped() {
+            std.Log.warn("Downloading from the looked-up video failed, looking it up again: ${why.full()}")
+        } else {
+            return done?
+        }
+    }
+    download_from(["--", watch_url(id)], .None, format, path, max_bytes, stopped, progress)?
+}
+
+priv fn download_from(source: [str], input: Option<[u8]>, format: str, path: str, max_bytes: u64, stopped: () -> bool, progress: (f32) -> ())
+    needs { Running } fails { nz.model.Error } {
+    let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("The download needs a directory") }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
+    let name = ".nuzky-part-${nz.model.edit.Ids.new_id()}"
+    let done = try download_part(source, input, format, nz.mcp.join(folder, name), path, max_bytes, stopped, progress)
+    if done.is_err() {
+        // A download in fragments also leaves files named after the part, such as its .ytdl state.
+        let left: Vec<std.sys.DirEntry> = std.sys.Fs.list(folder) ?? []
+        for entry in left { if entry.name.starts_with(name) { nz.mcp.discard(nz.mcp.join(folder, entry.name)) } }
+    }
+    done?
+}
+
+priv fn download_part(source: [str], input: Option<[u8]>, format: str, part: str, path: str, max_bytes: u64, stopped: () -> bool, progress: (f32) -> ())
+    needs { Running } fails { nz.model.Error } {
+    // yt-dlp reads -o as a template, where % starts a field.
+    let args: Vec<str> = [
+        "--quiet", "--progress", "--newline", "--progress-template", PROGRESS, "--no-part", "--no-mtime",
+        "--abort-on-unavailable-fragments", "--max-filesize", "$max_bytes", "-o", part.replace("%", "%%"),
+    ]
+    for arg in source { args.push(arg.clone()) }
+    let command = command(format, args)?
+    let hold = Hold.new()
+    let ran = try run(command, input, false,
+        { => if stopped() { Option.Some(nz.mcp.sounds.stopped_download()) } else { Option<nz.model.Error>.None } },
+        { line => if fraction(line) is .Some(done) { progress(done) } })
+    Hold.release(move hold)
+    let ended = ran?
+    refresh()
+    if !ended.done { fail failure(ended.err, own().is_none()) }
+    // Over --max-filesize yt-dlp skips the download and still succeeds.
+    let size = if (try std.sys.Fs.stat(part)) is .Ok(about) { about.len } else { 0 }
+    if size == 0 || size > max_bytes { fail too_long() }
+    let file = std.sys.Fs.open(part, .WriteOnly) catch { e => fail nz.mcp.io(e) }
+    let synced = try std.sys.Fs.sync(file, .Stable)
+    std.sys.Fs.close_quiet(move file)
+    if synced is .Err(e) { fail nz.mcp.io(e) }
+    std.sys.Fs.rename(part, path) catch { e => fail nz.mcp.io(e).context("Saving the download") }
+}
+
+/// How far a download is, from yt-dlp's "nuzky downloaded total estimate" line; NA where it does not know.
+priv fn fraction(line: str) -> Option<f32> {
+    let numbers = nz.unicode.split_whitespace(std.text.strip_prefix(line, "nuzky ") ?? return .None)
+    let done = number(numbers, 0)?
+    let known = number(numbers, 1)
+    let total = if known is .Some(total) { total } else { number(numbers, 2)? }
+    if total > 0.0 { .Some(std.f64.clamp(done / total, 0.0, 1.0).to_f32()) } else { .None }
+}
+
+priv fn number(numbers: [view str], at: u64) -> Option<f64> {
+    if at >= numbers.len() { return .None }
+    let read: Option<f64> = try std.num.parse_f64(numbers[at])
+    read
+}

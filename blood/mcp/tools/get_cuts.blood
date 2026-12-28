@@ -43,5 +43,55 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.GetCuts, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_cuts") }
+/// A page of cuts takes about this many characters.
+priv const MAX_CHARS: u64 = 45_000
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.GetCuts, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.path is .Some(_) && args.cursor is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: path writes every cut; leave out cursor") }
+    let derived = b.said_in(state.project)
+    let cuts = nz.mcp.cuts.list(state.project, derived.words, args.clip_ids)?
+    let result = nz.mcp.json.object([
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words))),
+        ("count", nz.mcp.json.count(cuts.len())),
+        ("untranscribed", nz.mcp.json.texts(derived.untranscribed)),
+    ])
+    if args.path is .Some(path) { return written(b, path, state, cuts, result)? }
+    let key = nz.mcp.cuts.fingerprint(cuts)
+    let from = if args.cursor is .Some(cursor) { cut_of(cursor, key, cuts.len())? } else { 0 }
+    let to = from + nz.mcp.cuts.page(cuts, from, MAX_CHARS, mut result)
+    let next: Option<str> = if to < cuts.len() { .Some("$to.$key") } else { .None }
+    nz.mcp.json.set(mut result, "next_cursor", nz.mcp.json.or_null(next))
+    result
+}
+
+/// The cut a cursor goes on from.
+priv fn cut_of(cursor: str, key: str, count: u64) -> u64 fails { nz.model.Error } {
+    let dot: Option<u64> = try cursor.find(".")
+    if dot is .Some(at) && nz.mcp.json.whole_number(nz.engine.owned(cursor[0..at])) is .Some(from) && from < count {
+        if cursor[at + 1..cursor.len()] == key { return from }
+        fail nz.mcp.failed("CUTS_CHANGED: the timeline or its words changed since this cursor; start again without cursor")
+    }
+    fail nz.mcp.failed("INVALID_ARGUMENTS: cursor is not a next_cursor from get_cuts")
+}
+
+/// Writes every cut, by name, to a new file of the user's.
+priv fn written(b: nz.mcp.Backend, path: str, state: nz.session.SessionState, cuts: Vec<nz.serde.Value>, about: nz.serde.Value) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if state.read_only { fail nz.mcp.failed("READ_ONLY: --allow-write is required to write a file") }
+    let asked = nz.mcp.join(b.project_dir, path)
+    if !is_json(nz.mcp.file_name(asked) ?? "") { fail nz.mcp.failed("INVALID_ARGUMENTS: the path must end in .json") }
+    let out = nz.mcp.export_file(asked) catch { why => fail why.context("INVALID_ARGUMENTS: nothing can be written at path") }
+    if out.starts_with("${b.project_path}.") { fail nz.mcp.failed("INVALID_ARGUMENTS: the project's own files keep that name; choose another path") }
+    let file = about.clone()
+    nz.mcp.json.set(mut file, "project", nz.mcp.json.text(state.project.name))
+    nz.mcp.json.set(mut file, "cuts", .List(cuts.clone()))
+    let bytes = std.json.encode_pretty_with(file, std.json.PrettyOptions { max_output: std.u64.MAX })
+    nz.mcp.write_new(out, bytes)?
+    let result = about.clone()
+    nz.mcp.json.set(mut result, "path", nz.mcp.json.text(out))
+    nz.mcp.json.set(mut result, "bytes", nz.mcp.json.count(bytes.len()))
+    result
+}
+
+priv fn is_json(name: str) -> bool { name.len() > 5 && nz.unicode.to_lowercase(name).ends_with(".json") }

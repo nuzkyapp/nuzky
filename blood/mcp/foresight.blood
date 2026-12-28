@@ -1,0 +1,440 @@
+/// How each cut of a plan will look and sound, before it is made: only the cuts with a problem, each in a line of text with what
+/// fixes it, and the punch-ins that hide the jumps of a speaker cut in one shot.
+namespace nz.mcp.foresight
+
+/// How much closer a punch-in is: enough to read as another framing rather than a jump.
+pub const PUNCH: f64 = 1.15
+/// A stretch between two changes of framing shorter than this would flicker.
+priv const SHORTEST_PUNCH_US: i64 = 900_000
+/// After this long closer up, the next cut goes back to the clip's own framing, though it shows nothing itself.
+priv const LONGEST_PUNCH_US: i64 = 8_000_000
+/// With no cut to go back at for this long, the jump stays: half a minute closer up is another video.
+priv const NO_RETURN_US: i64 = 25_000_000
+
+/// The head jumps this share of the picture's width. Set with the limits of [[look]] on 108 pairs of frames that an editor's eye
+/// judged without seeing the numbers (docs/AI-ARCHITECTURE.md).
+priv const HEAD: f32 = 0.0175
+/// How much two pictures differ when something in one shot moved, and when they are two shots.
+priv const MOVED: f32 = 0.13
+priv const OTHER_PICTURE: f32 = 0.6
+
+/// The picture right before and right after a cut: where the speaker's face is after it, how far it moved in shares of the
+/// picture's width, how many times larger it got, how far it turned and how much of the picture changed.
+@derive(Copy, Show)
+pub struct Join {
+    pub t_us: i64
+    pub at: Option<(f32, f32)>
+    pub moves: Option<f32>
+    pub grows: Option<f32>
+    pub turn: Option<f32>
+    pub changed: f32
+}
+
+/// What a cut does to the picture.
+@derive(Copy, Eq, Show)
+pub enum Look {
+    /// Nothing a viewer notices.
+    Smooth
+    /// The same shot with the speaker elsewhere.
+    Jump
+    /// Another picture.
+    Shot
+}
+
+pub fn look(join: Join) -> Look {
+    if join.changed >= OTHER_PICTURE { return .Shot }
+    let grows = if join.grows is .Some(g) { std.f32.abs(std.f32.ln(g)) } else { 0.0 }
+    if (join.moves ?? 0.0) >= HEAD || grows >= 0.12 || (join.turn ?? 0.0) >= 0.15 || join.changed >= MOVED { .Jump } else { .Smooth }
+}
+
+priv fn main_track(project: nz.model.Project) -> Option<u64> { project.tracks.find_index({ t => t.id == nz.model.edit.MAIN_TRACK }) }
+
+/// Whether the picture can jump where `a` meets `b`: two pieces of footage of which the second does not play on.
+priv fn is_picture_cut(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    a.content is .Media(_) && b.content is .Media(_) && a.end_us() == b.start_us && b.transition_in is .None && !nz.mcp.waveform.plays_on(a, b)
+}
+
+/// The cuts of the main track between two pieces of footage, where the picture can jump.
+pub fn picture_cuts(project: nz.model.Project) -> Vec<i64> {
+    let times: Vec<i64> = []
+    let main = main_track(project) ?? return times
+    let clips = project.tracks[main].clips.view_of()
+    for i in 1..std.num.max(clips.len, 1) { if is_picture_cut(clips[i - 1], clips[i]) { times.push(clips[i].start_us) } }
+    times
+}
+
+/// The file a clip plays and where in it.
+@derive(Eq)
+priv struct Plays { asset: str, at: i64 }
+
+/// The file a clip plays and where in it the clip starts or, `at_end`, stops.
+priv fn plays(clip: nz.model.Clip, at_end: bool) -> Option<Plays> {
+    let .Media(m) = clip.content else { return .None }
+    let played: i64 = if at_end { std.f64.round(clip.duration_us.to_f64() * m.speed.to_f64()).to_i64() } else { 0 }
+    .Some(Plays { asset: m.asset_id.clone(), at: m.source_in_us + played })
+}
+
+/// A cut by what plays on its two sides.
+priv struct Sides { t_us: i64, out: Plays, into: Plays }
+
+priv fn sides(project: nz.model.Project) -> Vec<Sides> {
+    let all: Vec<Sides> = []
+    let main = main_track(project) ?? return all
+    let clips = project.tracks[main].clips.view_of()
+    for i in 1..std.num.max(clips.len, 1) {
+        if !is_picture_cut(clips[i - 1], clips[i]) { continue }
+        if plays(clips[i - 1], true) is .Some(out) && plays(clips[i], false) is .Some(into) { all.push(Sides { t_us: clips[i].start_us, out: out.clone(), into: into.clone() }) }
+    }
+    all
+}
+
+/// The times of `after`'s picture cuts that `before` does not have, told by what plays on their two sides: the user's own cuts
+/// are not the plan's to change.
+pub fn new_cuts(before: nz.model.Project, after: nz.model.Project) -> Vec<i64> {
+    let known = sides(before)
+    // Splitting a clip that plays at another speed rounds where it stops.
+    let frame = 1_000_000 / std.num.max(after.canvas.fps, 1).to_i64()
+    let times: Vec<i64> = []
+    for cut in sides(after) { if !known.any({ k => is_near(k.out, cut.out, frame) && is_near(k.into, cut.into, frame) }) { times.push(cut.t_us) } }
+    times
+}
+
+priv fn is_near(a: Plays, b: Plays, frame: i64) -> bool { a.asset == b.asset && std.num.max(a.at - b.at, b.at - a.at) <= frame }
+
+priv fn scale_of(clip: nz.model.Clip) -> f32 { if clip.content is .Media(m) { m.transform.scale } else { 1.0 } }
+
+/// What a cut does to the picture, where only the `new` ones may change the framing. Two clips already drawn at another size are
+/// a change of framing someone made, so it stands as another shot does.
+priv fn planned(project: nz.model.Project, join: Join, new: Vec<i64>) -> Look {
+    if main_track(project) is .Some(main) {
+        let clips = project.tracks[main].clips.view_of()
+        for i in 1..std.num.max(clips.len, 1) {
+            let zoomed = std.f32.abs(scale_of(clips[i - 1]) / std.f32.max(scale_of(clips[i]), 1e-3) - 1.0) > 0.01
+            if clips[i].start_us == join.t_us && zoomed { return .Shot }
+        }
+    }
+    let seen = look(join)
+    if seen is .Jump && !new.contains(join.t_us) { .Smooth } else { seen }
+}
+
+/// A stretch of the timeline shown closer up, around the face at `at`.
+@derive(Copy, Eq, Show)
+priv struct Punched { start: i64, end: i64, at: (f32, f32) }
+
+/// Where a punch-in hides the jumps among `joins`: at each jump the framing changes between the clips' own and one closer up, and
+/// stays until the next. A cut that shows nothing keeps the framing, unless it has been closer up for 8 s, and another shot starts
+/// in its own.
+priv fn punched(project: nz.model.Project, joins: [Join], new: Vec<i64>) -> Vec<Punched> {
+    let end = if main_track(project) is .Some(main) && !project.tracks[main].clips.is_empty() {
+        project.tracks[main].clips[project.tracks[main].clips.len() - 1].end_us()
+    } else { 0 }
+    let looks: Vec<Look> = []
+    for join in joins { looks.push(planned(project, join, new)) }
+    let (close, since): (Option<(f32, f32)>, i64) = (.None, 0)
+    let stretches: Vec<Punched> = []
+    for i in 0..joins.len {
+        let t = joins[i].t_us
+        let (changes, back) = (end, end)
+        for k in i + 1..joins.len { if !(looks[k] is .Smooth) { changes = joins[k].t_us; break } }
+        for k in i + 1..joins.len { if !(looks[k] is .Smooth) || joins[k].t_us - t >= LONGEST_PUNCH_US { back = joins[k].t_us; break } }
+        let turned: Option<(f32, f32)> = match looks[i] {
+            .Shot => .None
+            .Smooth => if t - since < LONGEST_PUNCH_US { close } else { .None }
+            .Jump => if t - since < SHORTEST_PUNCH_US || changes - t < SHORTEST_PUNCH_US {
+                close
+            } else if close is .Some(_) || back - t > NO_RETURN_US {
+                .None
+            } else {
+                joins[i].at
+            }
+        }
+        if turned != close { since = t }
+        close = turned
+        let .Some(at) = close else { continue }
+        let next = if i + 1 < joins.len { joins[i + 1].t_us } else { end }
+        let last = stretches.len()
+        if last > 0 && stretches[last - 1].end == t && stretches[last - 1].at == at { stretches[last - 1].end = next } else { stretches.push(Punched { start: t, end: next, at }) }
+    }
+    stretches
+}
+
+/// The edits that hide the jumps among `joins`, on whole clips and around the speaker's face.
+pub fn hide_jumps(project: nz.model.Project, joins: [Join], new: Vec<i64>, scale: f64) -> Vec<nz.model.edit.EditCmd> {
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    let main = main_track(project) ?? return edits
+    let stretches = punched(project, joins, new)
+    for clip in project.tracks[main].clips {
+        let .Some(i) = stretches.find_index({ s => s.start <= clip.start_us && clip.end_us() <= s.end }) else { continue }
+        edits.append_move(closer(clip, stretches[i].at, scale.to_f32()))
+    }
+    edits
+}
+
+/// `t` drawn `scale` times larger around the point `at` of the canvas, an offset from its centre as a transform's.
+priv fn zoomed(t: nz.model.Transform, at: (f32, f32), scale: f32) -> nz.model.Transform {
+    nz.model.Transform { x: at.0 + (t.x - at.0) * scale, y: at.1 + (t.y - at.1) * scale, scale: t.scale * scale, ..t.clone() }
+}
+
+priv fn closer(clip: nz.model.Clip, at: (f32, f32), scale: f32) -> Vec<nz.model.edit.EditCmd> {
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    let .Media(m) = clip.content else { return edits }
+    let update = nz.mcp.json.object([
+        ("type", nz.mcp.json.text("updateClip")),
+        ("clipId", nz.mcp.json.text(clip.id)),
+        ("transform", nz.mcp.json.of(zoomed(m.transform, at, scale))),
+    ])
+    let edit: Option<nz.model.edit.EditCmd> = try std.json.decode<nz.model.edit.EditCmd>(std.json.encode(update))
+    if edit is .Some(edit) { edits.push(edit.clone()) }
+    if !clip.keyframes.is_empty() {
+        let keyframes = clip.keyframes.clone()
+        for key in mut keyframes { key.transform = zoomed(key.transform, at, scale) }
+        edits.push(.SetKeyframes { clip_id: clip.id.clone(), keyframes })
+    }
+    edits
+}
+
+priv fn seconds(t: i64) -> str { std.text.fmt_f64_fixed_ties_even(t.to_f64() / 1e6, 2) }
+
+/// What an agent reads about the cuts of a plan: how many there are and only those with a problem. `words` are the planned
+/// timeline's, which `hide_jumps` counts by; it offers those zooms at `punch`, or none for a style that never zooms.
+pub fn forecast(
+    project: nz.model.Project, sound: [Heard], joins: [Join], new: Vec<i64>, words: [nz.model.speech.TimelineWord], punch: Option<f64>,
+) -> nz.serde.Value {
+    let (problems, running, together): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for h in sound {
+        match h.wrong {
+            .Split(fix) => problems.push("${seconds(h.t_us)} s $fix")
+            .Voice => running.push(seconds(h.t_us))
+            .RunTogether => together.push(seconds(h.t_us))
+        }
+    }
+    if !running.is_empty() { problems.push("sound runs through the cut at ${std.text.join(running, ", ")} s; hear it") }
+    let jumps: Vec<str> = []
+    for join in joins { if planned(project, join, new) is .Jump { jumps.push(seconds(join.t_us)) } }
+    let answer = nz.mcp.json.object([("count", nz.mcp.json.count(new.len()))])
+    if !together.is_empty() {
+        nz.mcp.json.set(mut answer, "run_together", nz.mcp.json.text("at ${std.text.join(together, ", ")} s the speaker runs the words on both sides of the cut into each other, so no quieter place leaves the same words; each kept word plays whole, so these cuts are done"))
+    }
+    if joins.len > 0 && joins.len < picture_cuts(project).len() { nz.mcp.json.set(mut answer, "looked_at_first", nz.mcp.json.count(joins.len)) }
+    if !jumps.is_empty() {
+        problems.push("the speaker jumps at ${std.text.join(jumps, ", ")} s")
+        let zooms: Vec<nz.serde.Value> = []
+        for s in punched(project, joins, new) {
+            let scale = punch ?? break
+            let (from, to): (Option<u64>, u64) = (.None, 0)
+            for i in 0..words.len {
+                let middle = (words[i].start_us + words[i].end_us) / 2
+                if middle < s.start || middle >= s.end { continue }
+                if from is .None { from = .Some(i) }
+                to = i
+            }
+            if from is .Some(first) {
+                zooms.push(nz.mcp.json.object([("from", nz.mcp.json.count(first)), ("to", nz.mcp.json.count(to)), ("scale", nz.serde.Value.from_f64(scale))]))
+            }
+        }
+        if !zooms.is_empty() { nz.mcp.json.set(mut answer, "hide_jumps", .List(zooms)) }
+    }
+    if !problems.is_empty() { nz.mcp.json.set(mut answer, "problems", nz.mcp.json.texts(problems)) }
+    answer
+}
+
+/// What is wrong with the sound of a cut.
+@derive(Eq, Show)
+pub enum Wrong {
+    /// It takes part of a word; what fixes it.
+    Split(str)
+    /// A voice runs through it that no word accounts for, such as an "uh" recognition did not write.
+    Voice
+    /// Its voice is two words said without a pause, cut between them.
+    RunTogether
+}
+
+/// A cut whose sound has something wrong.
+@derive(Eq, Show)
+pub struct Heard { pub t_us: i64, pub wrong: Wrong }
+
+/// Two words this close were said without a pause.
+priv const NO_PAUSE_US: i64 = 50_000
+
+priv fn apart(a: i64, b: i64) -> i64 { std.num.max(a - b, b - a) }
+
+/// Whether the file moment `at` of `asset` lies between two words said without a pause.
+priv fn is_joined(sources: Map<str, Vec<nz.model.speech.Word>>, at: Plays) -> bool {
+    let .Some(said) = sources.get_view(at.asset) else { return false }
+    for i in 1..std.num.max(said.len(), 1) {
+        let (end, start) = (said[i - 1].end_us, said[i].start_us)
+        if start - end <= NO_PAUSE_US && std.num.min(apart(at.at, end), apart(at.at, start)) <= NO_PAUSE_US { return true }
+    }
+    false
+}
+
+/// Whether the clips that meet at `t` stop and start between two words said without a pause; only the sides that are loud,
+/// before and after the cut, count.
+priv fn between_joined_words(project: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, t: i64, loud: (bool, bool)) -> bool {
+    for track in project.tracks {
+        for clip in track.clips {
+            let (ends, starts) = (loud.0 && clip.end_us() == t, loud.1 && clip.start_us == t)
+            if !(ends || starts) || !nz.model.speech.is_heard(project, track, clip) { continue }
+            if nz.model.retime.is_retimed(clip) { return false }
+            if ends && !(plays(clip, true) is .Some(at) && is_joined(sources, at)) { return false }
+            if starts && !(plays(clip, false) is .Some(at) && is_joined(sources, at)) { return false }
+        }
+    }
+    true
+}
+
+priv fn listed(words: Vec<str>) -> str {
+    let quoted: Vec<str> = words.map({ w => "\"$w\"" })
+    std.text.join(quoted, ", ")
+}
+
+/// The cuts of `project` that take part of a word or have a voice running through them. `estimated` word times do not say where
+/// one word stops and the next begins.
+pub fn sound(
+    project: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, words: [nz.model.speech.TimelineWord], cache: str, estimated: bool,
+) -> Vec<Heard> needs { nz.engine.audio.Mixing } {
+    let (ready, duration) = (sound_ready(project, cache), project.duration_us())
+    let all: Vec<Heard> = []
+    let speech = nz.mcp.inputs.Speech.of(project, cache)
+    for cut in nz.mcp.waveform.split_words(project, sources, words) {
+        let t = cut.t_us
+        if !cut.split_words.is_empty() {
+            let fix = if cut.kept_words.is_empty() { "trim it away" } else { "keep ${listed(cut.kept_words)} whole" }
+            all.push(Heard { t_us: t, wrong: .Split("takes part of ${listed(cut.split_words)}; $fix") })
+            continue
+        }
+        // Nothing is joined where the video starts or ends.
+        if t <= 0 || t >= duration || !ready { continue }
+        let from = std.num.max(t - 300_000, 0)
+        let power: Option<Vec<f64>> = try speech.power(from, std.num.min(t + 300_000, duration))
+        let .Some(power) = power else { continue }
+        let levels = nz.mcp.inputs.levels(power)
+        if levels.is_empty() { continue }
+        let here = std.num.min(((t - from) / nz.mcp.inputs.LEVEL_BLOCK_US).to_u64(), levels.len() - 1)
+        if !in_voice(levels[here], levels) { continue }
+        let after = here + 2 < levels.len() && in_voice(levels[here + 2], levels)
+        let loud = (in_voice(levels[if here < 2 { 0 } else { here - 2 }], levels), after)
+        let joined = !estimated && (loud.0 || loud.1) && between_joined_words(project, sources, t, loud)
+        all.push(Heard { t_us: t, wrong: if joined { .RunTogether } else { .Voice } })
+    }
+    nz.mcp.inputs.Speech.close(move speech)
+    all
+}
+
+/// The heard clips on both sides of each of `cuts`, in the fields a trimClip of them takes.
+pub fn beside(project: nz.model.Project, cuts: Vec<i64>) -> nz.serde.Value {
+    let all: Vec<nz.serde.Value> = []
+    for track in project.tracks {
+        for clip in track.clips {
+            if !cuts.contains(clip.start_us) && !cuts.contains(clip.end_us()) || !nz.model.speech.is_heard(project, track, clip) { continue }
+            all.push(nz.mcp.json.object([
+                ("clipId", nz.mcp.json.text(clip.id)),
+                ("startUs", nz.mcp.json.int(clip.start_us)),
+                ("durationUs", nz.mcp.json.int(clip.duration_us)),
+                ("sourceInUs", if plays(clip, false) is .Some(p) { nz.mcp.json.int(p.at) } else { nz.serde.Value.Null }),
+            ]))
+        }
+    }
+    .List(all)
+}
+
+/// The cuts that take part of a word.
+priv fn split(project: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, words: [nz.model.speech.TimelineWord]) -> Vec<i64> {
+    let times: Vec<i64> = []
+    for cut in nz.mcp.waveform.split_words(project, sources, words) { if !cut.split_words.is_empty() { times.push(cut.t_us) } }
+    times
+}
+
+priv fn says_the_same(a: [nz.model.speech.TimelineWord], b: [nz.model.speech.TimelineWord]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if a[i].source_start_us != b[i].source_start_us || a[i].asset_id != b[i].asset_id { return false } }
+    true
+}
+
+/// The trims after which none of the cuts at `times` takes part of a word: a word among `words` plays whole and any other goes, so
+/// the words and their captions stay as they are. In the order to apply them; a cut no trim mends has none.
+pub fn mend(
+    project: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, words: [nz.model.speech.TimelineWord], times: Vec<i64>,
+) -> Vec<nz.model.edit.EditCmd> needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    if times.is_empty() { return edits }
+    let mended = project.clone()
+    let left = split(project, sources, words)
+    let wanted: Vec<i64> = left.filter({ t => times.contains(t) })
+    wanted.reverse()
+    // From the last, so a trim moves none of the cuts still to mend.
+    for t in wanted {
+        let trims = whole_words(mended, sources, words, t)
+        if trims.is_empty() { continue }
+        let tried = mended.clone()
+        let applied = true
+        for trim in trims { if applied && (try tried.apply(trim.clone())) is .Err(_) { applied = false } }
+        if !applied { continue }
+        let after = nz.model.speech.map_words(tried, sources)
+        let still = split(tried, sources, after)
+        if says_the_same(after, words) && still.len() < left.len() {
+            mended = tried
+            left = still
+            edits.append_move(trims)
+        }
+    }
+    edits
+}
+
+/// The trims that move the edges at `t` out of the words they lie in, with the silence a cut keeps beside a word.
+priv fn whole_words(
+    project: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, words: [nz.model.speech.TimelineWord], t: i64,
+) -> Vec<nz.model.edit.EditCmd> {
+    let trims: Vec<nz.model.edit.EditCmd> = []
+    for track in project.tracks {
+        for clip in track.clips {
+            if clip.start_us != t && clip.end_us() != t { continue }
+            let .Media(m) = clip.content else { continue }
+            if nz.model.retime.is_retimed(clip) || !nz.model.speech.is_heard(project, track, clip) { continue }
+            let .Some(said) = sources.get_view(m.asset_id) else { continue }
+            let kept = Set.new<i64>()
+            for w in words { if w.clip_id == clip.id && w.asset_id == m.asset_id { let _ = kept.insert(w.source_start_us) } }
+            let speed = m.speed.to_f64()
+            let out = m.source_in_us + std.f64.round(clip.duration_us.to_f64() * speed).to_i64()
+            if clip.start_us == t && crossed(said, m.source_in_us) is .Some(i) {
+                let first = if kept.contains(said[i].start_us) { i } else { i + 1 }
+                if first >= said.len() || said[first].start_us >= out { continue }
+                let (before, start): (i64, i64) = (if first > 0 { said[first - 1].end_us } else { 0 }, said[first].start_us)
+                let from = std.num.min(std.num.max(start - nz.mcp.transcript.BEFORE_WORD_US, before), start)
+                let later = std.f64.round((from - m.source_in_us).to_f64() / speed).to_i64()
+                let trim: nz.model.edit.EditCmd = .TrimClip { clip_id: clip.id.clone(), start_us: t + later, duration_us: clip.duration_us - later, source_in_us: .Some(from) }
+                trims.insert(0, trim) ?? ()
+            }
+            if clip.end_us() == t && crossed(said, out) is .Some(i) {
+                let keeps = kept.contains(said[i].start_us)
+                if !keeps && i == 0 { continue }
+                let last = if keeps { i } else { i - 1 }
+                let after = if last + 1 < said.len() { said[last + 1].start_us } else { std.i64.MAX }
+                let to = std.num.max(std.num.min(said[last].end_us + nz.mcp.transcript.AFTER_WORD_US, after), said[last].end_us)
+                let longer = std.f64.round((to - out).to_f64() / speed).to_i64()
+                trims.push(.TrimClip { clip_id: clip.id.clone(), start_us: clip.start_us, duration_us: clip.duration_us + longer, source_in_us: .None })
+            }
+        }
+    }
+    trims
+}
+
+/// The word the file moment `at` lies in.
+priv fn crossed(said: Vec<nz.model.speech.Word>, at: i64) -> Option<u64> { said.find_index({ w => w.start_us < at && at < w.end_us }) }
+
+/// The picture of at most this many cuts is looked at, about 20 s of work, so a client never gives up on an hour's cut.
+pub const MOST_PICTURES: u64 = 240
+
+/// The files of the face models that looking at the cuts takes, with their sizes.
+priv const EYES: [(str, u64); 2] = [("yunet-2026may.onnx", 229_738), ("face-landmarks-v2.onnx", 4_831_591)]
+
+/// How the first cuts of the main track look, which needs the face models.
+pub fn picture(project: nz.model.Project) -> Vec<Join> needs { std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
+    if picture_cuts(project).is_empty() { return [] }
+    let dir = nz.analysis.models_dir()
+    for i in 0..EYES.len() {
+        let there = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(nz.mcp.join(dir, EYES[i].0))) { .Ok(about) => about.kind is .File && about.len == EYES[i].1, .Err(_) => false }
+        if !there { fail nz.mcp.failed("the face models are not on this device, so nobody looked at the picture of the cuts") }
+    }
+    fail nz.mcp.failed("NOT_PORTED: looking at the picture of the cuts does not work in this Nuzky yet")
+}

@@ -1,0 +1,204 @@
+/// The sounds the library keeps beside what a project uses: songs from YouTube links, and those ChatGPT made on the user's
+/// plan.
+namespace nz.mcp.sounds
+
+priv const YOUTUBE: str = "YouTube"
+const MADE: str = "openai"
+/// What OpenAI's Sound makes in one go, in seconds.
+pub const MADE_SECONDS: (f64, f64) = (0.5, 180.0)
+priv const MAX_DESCRIPTION_CHARS: u64 = 1000
+/// OpenAI keeps the files its tools make on hosts under this one.
+priv const MADE_HOST: str = ".oaiusercontent.com"
+/// Of ten 3 s effects made on 27 Dec 2026, two of the four asked for in a few words came out silent and none of the six with
+/// this after the same words.
+priv const AUDIBLE: str = "Clearly audible throughout, at a normal recording level."
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Downloaded {
+    title: str
+    author: str
+    duration_us: i64
+    file: str
+    /// Music when it is not said, as every song from YouTube is.
+    kind: Option<Kind>
+}
+
+priv fn details_of(source: str, id: str) -> Option<Downloaded> needs { std.sys.Fs, nz.sys.Vars } {
+    let bytes = std.sys.Fs.read(nz.mcp.join(library_dir(), "$source-$id.json")) catch { std.sys.IoError { .. } => return .None }
+    match nz.session.decoded<Downloaded>(bytes) { .Ok(details) => .Some(details), .Err(_) => .None }
+}
+
+/// `sound` when its file is the one its details name and is there.
+priv fn if_kept(sound: Sound, details: Downloaded) -> Option<Sound> needs { std.sys.Fs, nz.sys.Vars } {
+    if file_name(sound) != details.file || !nz.mcp.is_file(nz.mcp.join(library_dir(), details.file)) { return .None }
+    .Some(sound.clone())
+}
+
+priv fn from_youtube(id: str, title: str, author: str, duration_us: i64, filetype: Option<str>) -> Sound {
+    Sound {
+        id: "youtube:$id",
+        kind: .Music,
+        title: title.clone(),
+        author: author.clone(),
+        duration_us,
+        license: .None,
+        license_version: "",
+        license_url: "",
+        url: nz.mcp.youtube.watch_url(id),
+        provider: YOUTUBE,
+        category: .None,
+        mood: .None,
+        file: nz.mcp.youtube.watch_url(id),
+        filetype: filetype.clone(),
+    }
+}
+
+priv fn saved_youtube(id: str) -> Option<Sound> needs { std.sys.Fs, nz.sys.Vars } {
+    if !nz.mcp.youtube.valid_id(id) { return .None }
+    let details = details_of("youtube", id)?
+    let dot = details.file.rfind(".") ?? 0
+    let filetype: Option<str> = if dot > 0 { .Some("${details.file[dot + 1..details.file.len()]}") } else { .None }
+    if_kept(from_youtube(id, line(.Some(details.title.clone()), 300), line(.Some(details.author.clone()), 300), details.duration_us, filetype), details)
+}
+
+/// Songs added from YouTube in any project and the sounds ChatGPT made, newest first, without a network lookup.
+pub fn downloaded() -> Vec<Sound> needs { std.sys.Fs, nz.sys.Vars, nz.mcp.Kept } {
+    let library = library_dir()
+    let entries = std.sys.Fs.list(library) catch { std.sys.IoError { .. } => return [] }
+    let found: Vec<(i64, Sound)> = []
+    for entry in entries {
+        let name = std.text.strip_suffix(entry.name, ".json") ?? continue
+        let at = name.find("-") catch { std.NotFound { .. } => continue }
+        let (source, id) = (name[0..at].clone(), name[at + 1..name.len()].clone())
+        let kept: Option<Sound> = if source == "youtube" { saved_youtube(id) } else if source == MADE { saved_made(id) } else { .None }
+        let .Some(sound) = kept else { continue }
+        let about = std.sys.Fs.stat(nz.mcp.join(library, entry.name)) catch { std.sys.IoError { .. } => continue }
+        found.push((about.modified.ns, sound))
+    }
+    found.sort_by({ (a: (i64, Sound), b: (i64, Sound)) -> Ordering => b.0.cmp(a.0) })
+    let sounds: Vec<Sound> = [one.1.clone() for one in found]
+    remember(sounds)
+    sounds
+}
+
+/// The video a YouTube or YouTube Music link points at, as a sound to preview and add.
+pub fn link(url: str) -> Sound needs { Library } fails { nz.model.Error } { youtube_sound(nz.mcp.youtube.video_id(url)?, { => false })? }
+
+fn youtube_sound(id: str, stopped: () -> bool) -> Sound needs { Library } fails { nz.model.Error } {
+    let known = saved_youtube(id)
+    let sound = if known is .Some(sound) { sound.clone() } else {
+        let video = nz.mcp.youtube.video(id, nz.mcp.youtube.SOUND, MAX_FILE_BYTES, stopped)?
+        nz.mcp.videos.keep_info(id, video.info)
+        let author = if video.artist.is_some() { video.artist.clone() } else if video.channel.is_some() { video.channel.clone() } else { video.uploader.clone() }
+        from_youtube(id, text_or(line(video.title, 300), "Untitled"), text_or(line(author, 300), "Unknown"), micros(video.duration), video.ext)
+    }
+    remember([sound.clone()])
+    sound
+}
+
+priv fn made(id: str, title: str, kind: Kind, duration_us: i64, file: str) -> Sound {
+    Sound {
+        id: "$MADE:$id",
+        kind,
+        title: title.clone(),
+        author: "Made by AI",
+        duration_us,
+        license: .None,
+        license_version: "",
+        license_url: "",
+        url: "",
+        provider: "ChatGPT",
+        category: .None,
+        mood: .None,
+        file: file.clone(),
+        filetype: .Some("wav"),
+    }
+}
+
+fn saved_made(id: str) -> Option<Sound> needs { std.sys.Fs, nz.sys.Vars } {
+    if id.is_empty() || !all_ascii(id, { b => std.text.is_ascii_alnum(b) }) { return .None }
+    let details = details_of(MADE, id)?
+    if_kept(made(id, line(.Some(details.title.clone()), 300), details.kind ?? .Effect, details.duration_us, ""), details)
+}
+
+priv fn from_openai(url: str, testing: bool) -> bool {
+    let rest = std.text.strip_prefix(url, "https://") ?? ""
+    let host = rest.split("/")[0].split("?")[0].split("#")[0].clone()
+    let theirs = host.ends_with(MADE_HOST) && all_ascii(host, { b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' })
+    fetchable(url, testing) && (testing || theirs)
+}
+
+/// Whether a 16-bit WAV, as Sound makes them, holds nothing above -60 dBFS. Now and then one comes out silent, while the
+/// same description makes a normal sound the next time.
+priv fn silent(wav: [u8]) -> bool {
+    let at = 0u64
+    while at < 4096 && at + 4 <= wav.len() && !std.bytes.eq(wav[at..at + 4], "data") { at += 1 }
+    if at == 4096 || at + 4 > wav.len() || wav.len() < 36 || wav[34] != 16 || wav[35] != 0 { return false }
+    let i = at + 8
+    while i + 2 <= wav.len() {
+        let sample = (wav[i].to_u16() | wav[i + 1].to_u16() << 8u16).to_i16().to_i32()
+        if sample >= HEARD || sample <= -HEARD { return false }
+        i += 2
+    }
+    true
+}
+
+priv const HEARD: i32 = 33
+
+/// Has ChatGPT make the sound `asked_for` describes on the user's plan, through their Codex, and keeps it in the library, as
+/// it cost them some of that plan. Codex gets only the description and the length, and sends the user's global AGENTS.md
+/// with them, which no setting turns off.
+pub fn make(asked_for: str, kind: Kind, seconds: f64, cancelled: () -> bool) -> Sound
+    needs { Library, nz.agent.Kept, nz.ff.Ff } fails { nz.model.Error } {
+    let description = nz.unicode.trim(asked_for).to_owned()
+    if description.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: describe the sound to make") }
+    if std.text.char_count(description) > MAX_DESCRIPTION_CHARS {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: describe the sound in at most $MAX_DESCRIPTION_CHARS characters")
+    }
+    if !(seconds >= MADE_SECONDS.0 && seconds <= MADE_SECONDS.1) { fail nz.mcp.failed("INVALID_ARGUMENTS: seconds must be 0.5 to 180") }
+    let what = if kind is .Music { "Instrumental music: " } else { "" }
+    let asked = "$what${nz.unicode.trim_end_matches(description, { c => c == '.' })}. $AUDIBLE"
+    let url = nz.agent.make_sound(asked, std.f64.round(seconds * 10.0) / 10.0, { => cancelled() })?
+    if !from_openai(url, testing()) { fail nz.mcp.failed("SOUND_FAILED: ChatGPT answered with an address Nuzky does not download from") }
+    let sound = made(nz.model.edit.Ids.new_id(), line(.Some(description), 80), kind, 0, url)
+    let path = nz.mcp.join(library_dir(), file_name(sound))
+    download(sound, path, cancelled, { _ => })?
+    match try checked(path) {
+        .Ok(duration_us) => { sound.duration_us = duration_us }
+        .Err(why) => {
+            nz.mcp.discard(path)
+            fail why.clone()
+        }
+    }
+    if (try save_details(sound, path)) is .Err(why) {
+        nz.mcp.discard(path)
+        fail why.clone()
+    }
+    sound.file = ""
+    remember([sound.clone()])
+    sound
+}
+
+/// How long the sound in the file ChatGPT sent is.
+priv fn checked(path: str) -> i64 needs { std.sys.Fs, nz.sys.Machine, nz.model.edit.Ids, nz.ff.Ff } fails { nz.model.Error } {
+    let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { e => fail unplayable(e.full()) }
+    if !(asset.kind is .Audio) { fail unplayable("not a sound") }
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.mcp.io(e) }
+    if silent(bytes) { fail nz.mcp.failed("SOUND_SILENT: ChatGPT sent a silent sound. Try again.") }
+    asset.duration_us
+}
+
+priv fn unplayable(why: str) -> nz.model.Error { nz.mcp.failed("SOUND_FAILED: ChatGPT sent a file Nuzky can't play ($why)") }
+
+/// Keeps beside the file at `path` what the library shows of it.
+fn save_details(sound: Sound, path: str) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let details = Downloaded {
+        title: sound.title.clone(),
+        author: sound.author.clone(),
+        duration_us: sound.duration_us,
+        file: file_name(sound),
+        kind: .Some(sound.kind),
+    }
+    publish_bytes(nz.mcp.with_extension(path, "json"), std.json.encode(details))?
+}

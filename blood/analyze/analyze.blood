@@ -1,0 +1,188 @@
+namespace nz.analyze
+
+const USAGE: str = "nuzky-analyze <media> <loudness|silences|scenes|still|beats|words|fillers> [--lang auto|cs|en] [--model path] [--vad-model path] [--cache path] [--names \"Nůžky, Claude Code\"]"
+
+@derive(Copy) enum Command { Loudness, Silences, Scenes, Still, Beats, Words, Fillers }
+
+struct Options {
+    media: str
+    command: Command
+    language: str = "auto"
+    model: Option<str> = .None
+    vad: Option<str> = .None
+    cache: Option<str> = .None
+    names: Vec<str> = []
+}
+
+fn command_of(name: str) -> Option<Command> {
+    match name {
+        "loudness" => .Some(.Loudness),
+        "silences" => .Some(.Silences),
+        "scenes" => .Some(.Scenes),
+        "still" => .Some(.Still),
+        "beats" => .Some(.Beats),
+        "words" => .Some(.Words),
+        "fillers" => .Some(.Fillers),
+        _ => .None,
+    }
+}
+
+fn Options.parse(args: [str]) -> Options fails { nz.engine.Error } {
+    if args.len < 2 { fail nz.engine.Error.new(USAGE) }
+    let .Some(command) = command_of(args[1]) else { fail nz.engine.Error.new(USAGE) }
+    let o = Options { media: args[0].clone(), command }
+    let i: u64 = 2
+    while i < args.len {
+        let arg: view str = args[i]
+        if i + 1 == args.len { fail nz.engine.Error.new("Missing value for $arg") }
+        let value = args[i + 1].clone()
+        match arg {
+            "--lang" => o.language = value
+            "--model" => o.model = .Some(value)
+            "--vad-model" => o.vad = .Some(value)
+            "--cache" => o.cache = .Some(value)
+            "--names" => {
+                o.names = []
+                for name in std.text.split(value, ",") {
+                    let bare = nz.unicode.trim(name)
+                    if !bare.is_empty() { o.names.push(bare.to_owned()) }
+                }
+            }
+            _ => fail nz.engine.Error.new("Unknown argument: $arg\n$USAGE")
+        }
+        i += 2
+    }
+    o
+}
+
+fn existing(path: str) -> Option<str> needs { std.sys.Fs } { if nz.engine.files.is_file(path) { .Some(path.clone()) } else { .None } }
+
+fn find_model(name: str) -> Option<str> needs { std.sys.Fs, nz.sys.Vars } {
+    if existing(nz.engine.files.join(nz.analysis.models_dir(), name)) is .Some(path) { return .Some(path) }
+    existing("tmp-test/xdg/data/nuzky/models/$name")
+}
+
+fn vad_beside(model: str) -> Option<str> needs { std.sys.Fs } {
+    let folder = nz.engine.owned(std.path.parent_view(model) ?? "")
+    existing(nz.engine.files.join(folder, nz.analysis.VAD_MODEL))
+}
+
+fn cache_id(path: str) -> str needs { std.sys.Fs, nz.sys.Machine } fails { nz.engine.Error } {
+    let real = nz.engine.media.real_path(path) catch {
+        e => fail nz.engine.Error.new(nz.engine.files.system_text(e.kind)).within("Resolving media path")
+    }
+    let hash = nz.analysis.file_hash(real) catch {
+        e => fail nz.engine.Error.new(nz.engine.files.system_text(e.kind)).within("Reading media metadata")
+    }
+    let out = "analysis-"
+    std.text.push_hex_u64(mut out, hash, 16)
+    out
+}
+
+fn value_of<T: std.Json>(x: T) -> nz.serde.Value fails { nz.engine.Error } {
+    nz.serde.parse(std.json.encode(x)) catch { _ => fail nz.engine.Error.new("Writing JSON") }
+}
+
+/// A 32-bit number with all the digits it has in 64 bits, as `serde_json::Value` holds it.
+fn wide(x: f32) -> nz.serde.Value { nz.serde.Value.from_f64(x.to_f64()) }
+
+fn object(move fields: Vec<(str, nz.serde.Value)>) -> nz.serde.Value {
+    let out = nz.serde.Value.new_object()
+    let _ = out.edit_object { mut m => for (key, value) in fields { m.insert(key.clone(), value.clone()) } }
+    out
+}
+
+fn loudness(asset: nz.model.Asset, cache: str) -> nz.serde.Value needs { nz.analysis.Host } fails { nz.engine.Error } {
+    let program = nz.analysis.program_loudness_cancellable(asset, cache, { => false })?
+    let levels = nz.analysis.loudness_cancellable(asset, cache, 100000, { => false })?
+    object([
+        ("window_us", nz.serde.Value.Unsigned(100000)),
+        ("rms_dbfs", nz.serde.Value.List(levels.map { l => wide(l) })),
+        ("integrated_lufs", if program.integrated_lufs is .Some(lufs) { wide(lufs) } else { nz.serde.Value.Null }),
+        ("true_peak_dbtp", wide(program.true_peak_dbtp)),
+    ])
+}
+
+fn scenes(asset: nz.model.Asset) -> nz.serde.Value needs { nz.analysis.Host } fails { nz.engine.Error } {
+    let cuts = nz.analysis.scene_cuts(asset, nz.analysis.SceneParams {})?
+    nz.serde.Value.List(cuts.map { c => object([("time_us", nz.serde.Value.Unsigned(c.time_us.to_u64())), ("score", wide(c.score))]) })
+}
+
+fn transcript(asset: nz.model.Asset, cache: str, o: Options) -> nz.analysis.Transcript needs { nz.analysis.Host } fails { nz.engine.Error } {
+    let model: Option<str> = if o.model is .Some(_) { o.model.clone() } else { find_model("ggml-small.bin") }
+    let .Some(model) = model else { fail nz.engine.Error.new("Pass --model with a local Whisper model path") }
+    let vad: Option<str> = if o.vad is .Some(_) { o.vad.clone() } else { vad_beside(model) }
+    if vad is .None { vad = find_model(nz.analysis.VAD_MODEL) }
+    let .Some(vad) = vad else { fail nz.engine.Error.new("Pass --vad-model with a local Silero model path") }
+    let (heard, _) = nz.analysis.transcribe_by_region<nz.engine.Error>(
+        .Asset { asset, cache }, model, vad, o.language, .None, { _ => () }, o.names, { => false }, { _ => () },
+        { _, _ => () },
+    )?
+    heard
+}
+
+fn words(heard: nz.analysis.Transcript) -> nz.serde.Value fails { nz.engine.Error } {
+    let out = value_of(heard)?
+    let _ = out.edit("words") { mut list =>
+        let _ = list.edit_list { mut items =>
+            for i in 0..items.len() {
+                let _ = items[i].edit_object { mut word => word.insert("probability", wide(heard.words[i].probability)) }
+            }
+        }
+    }
+    out
+}
+
+fn answer(args: [str]) -> nz.serde.Value needs { nz.analysis.Host } fails { nz.engine.Error } {
+    let o = Options.parse(args)?
+    let id = cache_id(o.media)?
+    let asset = nz.engine.media.probe(o.media, id) catch { e => fail e.within("Probing media") }
+    let cache = if o.cache is .Some(path) {
+        path.clone()
+    } else {
+        nz.engine.files.join(nz.sys.Vars.var("TMPDIR") ?? "/tmp", "nuzky-analysis")
+    }
+    match o.command {
+        .Loudness => loudness(asset, cache)?
+        .Silences => value_of(nz.analysis.silences_cancellable(asset, cache, nz.analysis.SilenceParams {}, { => false })?)?
+        .Scenes => scenes(asset)?
+        .Still => value_of(nz.analysis.still_ranges_cancellable(asset, { => false }, { _ => () })?)?
+        .Beats => value_of(nz.analysis.beats_cancellable(asset, cache, { => false })?)?
+        .Words => words(transcript(asset, cache, o)?)?
+        .Fillers => value_of(nz.analysis.filler_words(transcript(asset, cache, o)?, o.language))?
+    }
+}
+
+/// A failure as anyhow prints one that ends `main`.
+fn told(e: nz.engine.Error) -> str {
+    let out = "Error: ${e.message}"
+    if e.causes.is_empty() { return out }
+    out.push("\n\nCaused by:")
+    for i in 0..e.causes.len() {
+        out.push(if e.causes.len() == 1 { "\n    " } else if i < 10 { "\n    $i: " } else { "\n   $i: " })
+        out.push(std.text.replace(e.causes[i], "\n", "\n       "))
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu,
+        nz.foreign.Native, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech,
+    } {
+        nz.analysis.keep_vulkan_fp32()
+        try {
+            std.sys.Stdio.write_out("${std.json.encode(answer(std.os.args())?)}\n")?
+            0
+        } catch {
+            nz.engine.Error { kind, message, causes } => {
+                std.sys.Stdio.eprintln(told(nz.engine.Error { kind, message, causes }))
+                1
+            }
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("Error: Writing JSON\n\nCaused by:\n    ${nz.engine.files.system_text(kind)}")
+                1
+            }
+        }
+    }
+}

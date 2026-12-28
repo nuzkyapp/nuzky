@@ -1,0 +1,251 @@
+/// Text, stickers and graphics over a face: where a caption, title, sticker or motion graphic hides the speaker's eyes or
+/// mouth, and the nearest place where it would not, inside what Reels and TikTok leave free on a vertical video. It only
+/// reports; moving is an ordinary edit that the user or the agent chooses.
+namespace nz.vision.covered
+
+/// Looks at each text, sticker or graphic, at least one, further apart when there would be more than `MAX_LOOKS` in all.
+priv const LOOK_EVERY_US: i64 = 500_000
+priv const MAX_LOOKS: i64 = 1_200
+/// Long side of a look; YuNet finds faces down to about 10 px there.
+priv const LOOK_SIDE: u32 = 512
+/// Steps a suggested place is searched in, in canvas pixels on 1080 × 1920.
+priv const STEP: f32 = 20.0 / 1080.0
+/// Room kept between a moved layer and the face, as a share of the canvas height.
+const GAP: f32 = 0.02
+
+/// A text, sticker or graphic that hides a face for part of its time.
+@derive(Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Covered {
+    pub clip_id: str
+    /// `caption`, `text`, `sticker` or `graphic`.
+    pub kind: str
+    /// The text, the sticker's file name or the graphic's scene name.
+    pub label: str
+    /// Timeline range where it covers the face.
+    pub start_us: i64
+    pub end_us: i64
+    /// When it was seen over the face first, clear of its entry animation: the frame to show the user.
+    pub time_us: i64
+    /// Eyes to mouth of the face, and the layer then (for a graphic, the box around what it draws), in canvas pixels.
+    pub face: nz.vision.frame.Whole
+    pub layer: nz.vision.frame.Whole
+    /// The nearest place free of the face for its whole time; none when there is no such place.
+    pub suggestion: Option<Suggestion>
+}
+
+@derive(Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Suggestion {
+    /// The layer there, where it covered the face first.
+    pub layer: nz.vision.frame.Whole
+    /// Moves it there, keyframes included, as one step.
+    pub edits: Vec<nz.model.edit.EditCmd>
+}
+
+/// What a layer covers at a time, the faces then, and what the other texts, stickers and graphics cover, which a moved layer
+/// must not cover either.
+struct Sample { t: i64, parts: Vec<Part>, faces: Vec<nz.vision.frame.Box>, others: Vec<nz.vision.frame.Box> }
+
+/// Every text, sticker and graphic on the timeline that hides a face, in timeline order.
+pub fn covered_faces(project: nz.model.Project, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Vec<Covered> needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.reframe(), models_dir)?
+    let text = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move text)
+    let layers = layers(project, mut text)
+    // The picture under them, where the face is looked for.
+    let picture = nz.engine.matte.without_backgrounds(project)
+    picture.tracks.retain({ t => !(t.kind is .Text) })
+    let over: Vec<str> = [l.clip(project).id.clone() for l in layers]
+    for track in mut picture.tracks { track.clips.retain({ c => !over.contains(c.id) }) }
+    let total: i64 = 0
+    for l in layers { total += l.clip(project).duration_us }
+    let every = std.num.max(LOOK_EVERY_US, total / MAX_LOOKS)
+    let looks: Vec<Vec<i64>> = [times(l.clip(project), every) for l in layers]
+    let all: Vec<i64> = []
+    for list in looks { for t in list { all.push(t) } }
+    all.sort()
+    all.dedup()
+    let faces = faces_at(picture, all, project.canvas.width, models_dir, cancel, { p => progress(p) })?
+    let area = free_area(project)
+    let out: Vec<Covered> = []
+    // Where the layers already given a place go, so two moved ones never land on each other.
+    let shifts = std.Vec.filled<[f32; 2]>(layers.len(), [0.0, 0.0])
+    // Stickers and graphics first: larger, they have fewer places to go.
+    for rank in 0..3u64 {
+        for i in 0..layers.len() {
+            let layer = layers[i]
+            let turn: u64 = if layer.kind == STICKER { 0 } else if layer.kind == GRAPHIC { 1 } else { 2 }
+            if turn != rank { continue }
+            let samples: Vec<Sample> = []
+            for t in looks[i] {
+                let bounds = nz.engine.render.layer_bounds(project, t, mut text)
+                let parts = covers(project, layer, t, bounds)
+                if parts.is_empty() { continue }
+                let others: Vec<nz.vision.frame.Box> = []
+                for k in 0..layers.len() { if k != i { for p in covers(project, layers[k], t, bounds) { others.push(shifted(p.rect, shifts[k])) } } }
+                let seen = all.find_index({ other => other == t }) ?? 0
+                samples.push(Sample { t, parts, faces: faces[seen].clone(), others })
+            }
+            let .Some(found) = hidden(project, layer, samples, area, every) else { continue }
+            if found.1 is .Some(d) { shifts[i] = d }
+            out.push(found.0.clone())
+        }
+    }
+    out.sort_by({ (a: Covered, b: Covered) -> Ordering => a.start_us.cmp(b.start_us) })
+    out
+}
+
+/// The faces, eyes to mouth in canvas pixels, at each of `times`.
+priv fn faces_at(
+    picture: nz.model.Project, times: [i64], canvas_width: u32, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<Vec<nz.vision.frame.Box>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let size = nz.vision.timeline.size(picture, LOOK_SIDE)
+    let to_canvas = canvas_width.to_f32() / size.0.to_f32()
+    let w = nz.vision.parallel.Workers.new(times.len())
+    let parts = scope {
+        let working = fork {
+            w.finish(std.tasks.run_workers<Result<Vec<Vec<nz.vision.frame.Box>>, nz.engine.Error>>(w.parts, { k => w.note(try looked(w, k, picture, times, size, to_canvas, models_dir, cancel)) }))
+        }
+        w.watch({ share => progress(share) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn looked(
+    w: nz.vision.parallel.Workers, k: u64, picture: nz.model.Project, times: [i64], size: (u32, u32), to_canvas: f32, models_dir: str, cancel: std.sync.Atomic<bool>,
+) -> Vec<Vec<nz.vision.frame.Box>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    let out: Vec<Vec<nz.vision.frame.Box>> = []
+    let (from_, to) = w.range(k)
+    for t in times[from_..to] {
+        w.go_on(cancel)?
+        let frame = nz.vision.timeline.drawn(mut renderer, picture, t, size, cancel, "Rendering a frame")?
+        out.push([eyes_to_mouth(d.scaled(to_canvas)) for d in yunet.detect(frame, cancel)?])
+        w.did_one()
+    }
+    out
+}
+
+/// Where a layer hides a face, and how far it is suggested to move; `.None` when it hides none.
+priv fn hidden(project: nz.model.Project, layer: Layer, samples: Vec<Sample>, area: nz.vision.frame.Box, every: i64) -> Option<(Covered, Option<[f32; 2]>)> {
+    let hit: Vec<(u64, nz.vision.frame.Box)> = []
+    let (rests, shown): (bool, Option<u64>) = (false, .None)
+    for i in 0..samples.len() {
+        let still = true
+        for p in samples[i].parts { if p.moving { still = false } else { rests = true } }
+        let .Some(face) = first_hidden(samples[i]) else { continue }
+        // The frame to show: the first where the graphic has come to rest over the face, else the first at all.
+        if still && shown is .None { shown = .Some(hit.len()) }
+        hit.push((i, face))
+    }
+    if hit.is_empty() { return .None }
+    let clip = layer.clip(project)
+    let (at, face) = hit[shown ?? 0]
+    let lies = around([p.rect for p in samples[at].parts])
+    let moved_by: Option<[f32; 2]> = if rests { place(samples, area, layer.kind != STICKER, project) } else { .None }
+    let suggestion: Option<Suggestion> = .None
+    if moved_by is .Some(d) {
+        suggestion = .Some(Suggestion {
+            layer: shifted(lies, d).whole(), edits: moved(clip, [d[0] / project.canvas.width.to_f32(), d[1] / project.canvas.height.to_f32()]),
+        })
+    }
+    .Some((Covered {
+        clip_id: clip.id.clone(), kind: layer.kind.clone(), label: layer.label.clone(),
+        start_us: std.num.max(samples[hit[0].0].t - every / 2, clip.start_us),
+        end_us: std.num.min(samples[hit[hit.len() - 1].0].t + every / 2, clip.start_us + clip.duration_us),
+        time_us: samples[at].t, face: face.whole(), layer: lies.whole(), suggestion,
+    }, moved_by))
+}
+
+priv fn first_hidden(s: Sample) -> Option<nz.vision.frame.Box> {
+    for f in s.faces { for p in s.parts { if overlap(p.rect, f) { return .Some(f) } } }
+    .None
+}
+
+/// Times to look at a clip, away from its entry and exit animations, which move and scale it.
+priv fn times(clip: nz.model.Clip, every: i64) -> Vec<i64> {
+    let (start, end) = (clip.start_us, clip.start_us + clip.duration_us)
+    let from_ = start + (if clip.anim_in is .Some(a) { a.duration_us } else { 0 })
+    let to = end - (if clip.anim_out is .Some(a) { a.duration_us } else { 0 })
+    if from_ >= to {
+        from_ = start
+        to = end
+    }
+    let n = std.num.max((to - from_) / every, 1)
+    [from_ + (2 * i + 1) * (to - from_) / (2 * n) for i in 0..n]
+}
+
+/// Eyebrows to lower lip, across both eyes: the part of a face a caption must not hide, measured from the eyes and mouth so
+/// it fits a face of any size. A chin or forehead behind text is how captions on reels usually sit.
+fn eyes_to_mouth(face: nz.vision.nets.Detection) -> nz.vision.frame.Box {
+    let p = face.points
+    let (eyes, mouth) = ((p[0][1] + p[1][1]) / 2.0, (p[3][1] + p[4][1]) / 2.0)
+    let d = std.f32.max((mouth - eyes).abs(), 1.0)
+    let (left, right): (f32, f32) = (std.f32.INFINITY, -std.f32.INFINITY)
+    for at in p {
+        left = std.f32.min(left, at[0])
+        right = std.f32.max(right, at[0])
+    }
+    left -= 0.3 * d
+    right += 0.3 * d
+    let (top, bottom) = (std.f32.min(eyes, mouth) - 0.4 * d, std.f32.max(eyes, mouth) + 0.3 * d)
+    .{ x: left, y: top, w: right - left, h: bottom - top }
+}
+
+/// Where a layer may go: what Reels and TikTok leave free on a vertical canvas, else the canvas.
+fn free_area(project: nz.model.Project) -> nz.vision.frame.Box {
+    if project.canvas.safe_area() is .Some(a) { return .{ x: a.left, y: a.top, w: a.right - a.left, h: a.bottom - a.top } }
+    .{ x: 0.0, y: 0.0, w: project.canvas.width.to_f32(), h: project.canvas.height.to_f32() }
+}
+
+/// The nearest shift, in canvas pixels, that keeps the layer clear of every face and other layer at every look and wholly
+/// inside `area` wherever it rests. Text moves only up or down when it can, as captions are centred.
+fn place(samples: Vec<Sample>, area: nz.vision.frame.Box, upright_first: bool, project: nz.model.Project) -> Option<[f32; 2]> {
+    let (w, h) = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    let gap = GAP * h
+    let step = STEP * std.f32.min(w, h)
+    let (across, down) = ((w / step).to_i64(), (h / step).to_i64())
+    let best: Option<([f32; 2], f32)> = .None
+    if upright_first {
+        for i in -down..=down { nearer(mut best, [0.0, i.to_f32() * step], samples, area, gap) }
+        if best is .Some(b) { return .Some(b.0) }
+    }
+    for i in -across..=across { for k in -down..=down { nearer(mut best, [i.to_f32() * step, k.to_f32() * step], samples, area, gap) } }
+    if best is .Some(b) { .Some(b.0) } else { .None }
+}
+
+/// Takes `d` for the best when it is nearer and free.
+priv fn nearer(mut best: Option<([f32; 2], f32)>, d: [f32; 2], samples: Vec<Sample>, area: nz.vision.frame.Box, gap: f32) {
+    let far = std.f32.hypot(d[0], d[1])
+    if best is .Some(b) && far >= b.1 { return }
+    if is_free(d, samples, area, gap) { best = .Some((d, far)) }
+}
+
+priv fn is_free(d: [f32; 2], samples: Vec<Sample>, area: nz.vision.frame.Box, gap: f32) -> bool {
+    for s in samples {
+        for p in s.parts {
+            let r = shifted(p.rect, d)
+            if !p.moving && !(r.x >= area.x && r.x + r.w <= area.x + area.w && r.y >= area.y && r.y + r.h <= area.y + area.h) { return false }
+            for f in s.faces { if overlap(r, .{ x: f.x - gap, y: f.y - gap, w: f.w + 2.0 * gap, h: f.h + 2.0 * gap }) { return false } }
+            for o in s.others { if overlap(r, o) { return false } }
+        }
+    }
+    true
+}
+
+/// The edits that shift a clip by `d`, in fractions of the canvas: its transform, or every keyframe, which replace it.
+fn moved(clip: nz.model.Clip, d: [f32; 2]) -> Vec<nz.model.edit.EditCmd> {
+    if clip.keyframes.is_empty() {
+        let transform = match clip.content { .Media(m) => m.transform.clone(), .Text(t) => t.transform.clone(), .Graphic(g) => g.transform.clone(), _ => return [] }
+        return [nz.vision.reframe.update(clip.id, by(transform, d))]
+    }
+    [.SetKeyframes { clip_id: clip.id.clone(), keyframes: [nz.model.Keyframe { t_us: k.t_us, transform: by(k.transform, d), ease: k.ease } for k in clip.keyframes] }]
+}
+
+priv fn by(t: nz.model.Transform, d: [f32; 2]) -> nz.model.Transform { nz.model.Transform { x: t.x + d[0], y: t.y + d[1], ..t.clone() } }

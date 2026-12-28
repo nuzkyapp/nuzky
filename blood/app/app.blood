@@ -1,0 +1,93 @@
+/// What the desktop app does with a project for the person editing it. The shell turns the requests of the interface into
+/// these functions and carries their answers and events back.
+namespace nz.app
+
+/// The package's own C code. Threads use it as it stands.
+pub shareable extern service Native {
+    fn wake_open(@ptr mut ends: [i32]) -> i32 = "nz_app_wake_open"
+    fn wake(end: i32) = "nz_app_wake"
+    fn wake_clear(end: i32) = "nz_app_wake_clear"
+    fn wake_close(end: i32) = "nz_app_wake_close"
+
+    fn keep(state: u64) = "nz_app_keep"
+    fn kept() -> u64 = "nz_app_kept"
+    fn kept_done() = "nz_app_kept_done"
+
+    fn crash_install(marker: i32) = "nz_app_crash_install"
+    @c_symbol("nz_app_crash_note") fn crash_note() -> std.ffi.CFn<fn(std.ffi.CStr) -> ()>
+    fn crash_trap(said: std.ffi.CStr) = "nz_app_crash_trap"
+
+    fn arm64() -> i32 = "nz_app_arm64"
+    fn touch(file: i32) = "nz_app_touch"
+
+    fn thread_name() -> u64 = "nz_app_thread_name"
+    fn thread_watch(thread: u64) = "nz_app_thread_watch"
+    fn thread_said(thread: u64, mut out: [u8]) -> u64 = "nz_app_thread_said"
+    fn joined(thread: u64) -> i32 = "nz_app_joined"
+}
+
+/// The end the window's loop watches is 0, the end that wakes it 1.
+@derive(Copy) struct Pipe { ends: [i32; 2] }
+
+/// Where any thread sends what the window has to know. `share` gives another handle, as for a thread; each is released.
+pub struct Events {
+    priv sink: std.sync.Sink<nz.app.api.Event>
+    priv pipe: std.sync.Shared<Pipe>
+    /// A wake-up is on its way, so a burst of events writes one byte.
+    priv waking: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+pub fn Events.share(e: Events) -> Events {
+    Events { sink: e.sink.share(), pipe: e.pipe.share(), waking: e.waking.share() }
+}
+
+/// Never waits: the queue has no limit. What is sent once the window is gone goes nowhere.
+pub fn Events.emit(e: Events, move event: nz.app.api.Event) needs { Native } {
+    let _ = e.sink.send(move event)
+    if !e.waking.with({ w => w.swap(true, .AcqRel) }) { Native.wake(e.pipe.with({ p => p.ends[1] })) }
+}
+
+pub fn Events.release(move e: Events) needs { Native } {
+    let Events { sink, pipe, waking } = move e
+    std.sync.Sink.release(move sink)
+    close(move pipe)
+    std.sync.Shared.release_atomic(move waking)
+}
+
+/// The end of the window's loop, which takes what every `Events` of it sent, in order.
+pub linear struct Inbox {
+    priv queue: std.sync.Channel<nz.app.api.Event>
+    priv pipe: std.sync.Shared<Pipe>
+    priv waking: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+pub fn Inbox.new() -> Inbox needs { Native } fails { nz.model.Error } {
+    let ends: [i32; 2] = [-1, -1]
+    if Native.wake_open(mut ends) != 0 { fail nz.model.Error.new("Nuzky has too many files open") }
+    Inbox { queue: std.sync.Channel.unbounded<nz.app.api.Event>(), pipe: std.sync.Shared.new(Pipe { ends }), waking: std.sync.Shared.new_atomic(false) }
+}
+
+pub fn Inbox.events(i: Inbox) -> Events { Events { sink: i.queue.sink(), pipe: i.pipe.share(), waking: i.waking.share() } }
+
+/// The file descriptor that can be read once something waits (`Shell.fd` of `ui.app`).
+pub fn Inbox.fd(i: Inbox) -> i32 { i.pipe.with({ p => p.ends[0] }) }
+
+/// All that waits, oldest first.
+pub fn Inbox.take(i: Inbox) -> Vec<nz.app.api.Event> needs { Native } {
+    Native.wake_clear(i.fd())
+    i.waking.with({ w => w.store(false, .Release) })
+    let all: Vec<nz.app.api.Event> = []
+    let _ = i.queue.drain(mut all)
+    all
+}
+
+pub fn Inbox.release(move i: Inbox) needs { Native } {
+    let Inbox { queue, pipe, waking } = move i
+    std.sync.Channel.release(move queue)
+    close(move pipe)
+    std.sync.Shared.release_atomic(move waking)
+}
+
+priv fn close(move pipe: std.sync.Shared<Pipe>) needs { Native } {
+    std.sync.Shared.release_with(move pipe) { move p => for end in p.ends { Native.wake_close(end) } }
+}

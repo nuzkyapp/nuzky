@@ -1,0 +1,88 @@
+/// Words speech recognition gets wrong, as the creator corrected them.
+namespace nz.analysis.style.learn
+
+priv struct Fix { heard: str, text: str, example: nz.analysis.style.Moment }
+
+/// How often each word is left in the cuts as it was heard. A corrected word reads its correction in the cut, which is not
+/// the word left as heard.
+priv fn left(sources: [nz.analysis.style.Source], fixes: [Fix]) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new<str, u64>()
+    for s in sources {
+        for w in s.cut_words {
+            let word = nz.unicode.to_lowercase(nz.analysis.style.form.bare(w.text))
+            let n = out.get(word) ?? 0
+            out.insert(word, n + 1)
+        }
+    }
+    for fix in fixes {
+        let word = nz.unicode.to_lowercase(fix.text)
+        let n = out.get(word) ?? 0
+        if n > 0 { out.insert(word, n - 1) }
+    }
+    out
+}
+
+/// The rule corrects a word wherever it is heard, so it takes only words misheard: corrected to the same word every time,
+/// more than once and more often than left as heard. A word corrected for its sentence, deleted or only capitalised would
+/// spoil every other sentence it is in.
+priv fn misheard(fix: Fix, fixes: [Fix], left: Map<str, u64>) -> bool {
+    let text = nz.unicode.to_lowercase(fix.text)
+    if nz.analysis.style.visible(fix.text).is_empty() || text == fix.heard { return false }
+    let times: u64 = 0
+    for other in fixes {
+        if other.heard != fix.heard { continue }
+        if nz.unicode.to_lowercase(other.text) != text { return false }
+        times += 1
+    }
+    times > std.num.max(left.get(fix.heard) ?? 0, nz.analysis.style.form.MIN_CORRECTIONS - 1)
+}
+
+priv struct Row { cells: Vec<str>, times: u64 }
+
+fn spelling(sources: [nz.analysis.style.Source], names: [str]) -> Option<nz.analysis.style.Rule> {
+    let fixes: Vec<Fix> = []
+    for index in 0..sources.len {
+        for c in sources[index].corrections {
+            let line = "\"${nz.unicode.trim(c.heard)}\" corrected to \"${nz.unicode.trim(c.text)}\""
+            fixes.push(Fix {
+                heard: nz.unicode.to_lowercase(nz.analysis.style.form.bare(c.heard)), text: nz.analysis.style.form.bare(c.text),
+                example: nz.analysis.style.Moment { source: index, time_us: c.time_us, line },
+            })
+        }
+    }
+    let left = left(sources, fixes)
+    let examples: Vec<nz.analysis.style.Moment> = []
+    let rows: Vec<Row> = []
+    for fix in fixes {
+        if !misheard(fix, fixes, left) { continue }
+        examples.push(fix.example.clone())
+        if rows.find_index({ r => r.cells[0] == fix.heard }) is .Some(at) {
+            rows[at].times += 1
+        } else {
+            rows.push(Row { cells: [fix.heard.clone(), fix.text.clone()], times: 1 })
+        }
+    }
+    if examples.len() < MIN_EXAMPLES { return .None }
+    rows.sort_by { a, b =>
+        if a.times != b.times {
+            b.times.cmp(a.times)
+        } else if a.cells[0] != b.cells[0] {
+            a.cells[0].cmp(b.cells[0])
+        } else {
+            a.cells[1].cmp(b.cells[1])
+        }
+    }
+    let out = "## Spelling\n\nWords speech recognition gets wrong, as the creator corrected them. After transcribing, correct them with correct_words wherever they are heard. Times in the examples are in the finished cut.\n\n| Recognised | Should read | Times |\n|---|---|---|\n"
+    let pairs: Vec<str> = []
+    for r in rows {
+        out.push("| ${r.cells[0]} | ${r.cells[1]} | ${r.times} |\n")
+        if pairs.len() < 3 { pairs.push("\"${r.cells[0]}\" as \"${r.cells[1]}\"") }
+    }
+    out.push("\n${say(names, examples)}\n")
+    let summary = "Write ${std.text.join(pairs, ", ")}"
+    if rows.len() > 3 { summary.push(" and ${rows.len() - 3} more") }
+    .Some(nz.analysis.style.Rule {
+        title: "Spelling", summary, text: out,
+        choices: nz.analysis.style.form.spelled(rows.map { r => r.cells.clone() }), moments: examples,
+    })
+}

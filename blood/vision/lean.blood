@@ -1,0 +1,232 @@
+/// The subject model with the same result in less memory: its two hungriest steps, taken in parts and added up, which is what
+/// they compute anyway. Works on the ONNX file's bytes, so the model that is downloaded stays as it is.
+namespace nz.vision.lean
+
+/// A field of a protobuf message: its number, and where its bytes with the tag and its content lie.
+@derive(Copy) priv struct Field { number: u64, start: u64, body: u64, end: u64 }
+
+priv fn varint(bytes: [u8], mut at: u64) -> Option<u64> {
+    let value: u64 = 0
+    for k in 0..10u64 {
+        if at >= bytes.len() { return .None }
+        let byte = bytes[at]
+        at += 1
+        value = value | (byte & 0x7f).to_u64() << (k * 7).to_u32()
+        if byte < 0x80 { return .Some(value) }
+    }
+    .None
+}
+
+/// The fields between `from_` and `end`.
+priv fn fields(bytes: [u8], from_: u64, end: u64) -> Option<Vec<Field>> {
+    let within: [u8] = bytes[0..end]
+    let (at, out): (u64, Vec<Field>) = (from_, [])
+    while at < end {
+        let start = at
+        let tag = varint(within, mut at)?
+        let body = at
+        match tag & 7 {
+            0 => { let _ = varint(within, mut at)? }
+            2 => {
+                let length = varint(within, mut at)?
+                body = at
+                if length > end - at { return .None }
+                at += length
+            }
+            _ => return .None
+        }
+        out.push(Field { number: tag >> 3, start, body, end: at })
+    }
+    .Some(out)
+}
+
+fn put_varint(mut out: Vec<u8>, value: u64) {
+    let left = value
+    while left >= 0x80 {
+        out.push((left & 0x7f).to_u8() | 0x80)
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+fn put(mut out: Vec<u8>, number: u64, body: [u8]) {
+    put_varint(mut out, number << 3 | 2)
+    put_varint(mut out, body.len())
+    out.push_bytes(body)
+}
+
+priv fn put_text(mut out: Vec<u8>, number: u64, text: str) { put(mut out, number, std.bytes.of_str(text)) }
+
+priv const GRAPH: u64 = 7
+priv const NODE: u64 = 1
+priv const INITIALIZER: u64 = 5
+priv const OUTPUT: u64 = 12
+
+/// `at` is the node's place among the fields of the graph, `attributes` their bytes with their tags.
+priv struct Node { at: u64, inputs: Vec<str>, output: str, name: str, kind: str, attributes: Vec<u8> }
+
+priv fn text_of(bytes: [u8], field: Field) -> Option<str> {
+    if (try std.text.from_utf8_slice(bytes[field.body..field.end])) is .Ok(text) { .Some(text.clone()) } else { .None }
+}
+
+priv fn node_of(bytes: [u8], at: u64, field: Field) -> Option<Node> {
+    let node = Node { at, inputs: [], output: "", name: "", kind: "", attributes: [] }
+    for part in fields(bytes, field.body, field.end)? {
+        match part.number {
+            1 => node.inputs.push(text_of(bytes, part)?)
+            2 => if node.output.is_empty() { node.output = text_of(bytes, part)? }
+            3 => { node.name = text_of(bytes, part)? }
+            4 => { node.kind = text_of(bytes, part)? }
+            5 => node.attributes.push_bytes(bytes[part.start..part.end])
+            _ => {}
+        }
+    }
+    .Some(node)
+}
+
+/// The parts of the graph that take the place of what is left out.
+priv struct Added { bytes: Vec<u8> = [] }
+
+priv fn Added.node(mut a: Added, kind: str, inputs: [str], output: str, attributes: [u8]) {
+    let body: Vec<u8> = []
+    for input in inputs { put_text(mut body, 1, input) }
+    put_text(mut body, 2, output)
+    put_text(mut body, 3, output)
+    put_text(mut body, 4, kind)
+    body.push_bytes(attributes)
+    put(mut a.bytes, NODE, body)
+}
+
+priv const INT64: u8 = 7
+
+priv fn Added.numbers(mut a: Added, name: str, values: [i64]) {
+    let body: Vec<u8> = [1 << 3]
+    put_varint(mut body, values.len())
+    body.push(2 << 3)
+    body.push(INT64)
+    put_text(mut body, 8, name)
+    let data: Vec<u8> = []
+    for v in values { data.push_u64_le(v.to_u64()) }
+    put(mut body, 9, data)
+    put(mut a.bytes, INITIALIZER, body)
+}
+
+/// The channels `from_..to` of `input`, its second dimension.
+priv fn Added.channels(mut a: Added, input: str, from_: i64, to: i64, output: str) {
+    a.numbers("$output/start", [from_])
+    a.numbers("$output/end", [to])
+    a.numbers("$output/axis", [1])
+    a.node("Slice", [input.clone(), "$output/start", "$output/end", "$output/axis"], output, [])
+}
+
+/// How many parts a deformable convolution over 7 × 7 points is taken in: each needs room for every point it reads.
+priv const PARTS: i64 = 8
+
+priv fn making(nodes: Vec<Node>, output: str) -> Option<view Node> from { nodes } {
+    let i = nodes.find_index({ n => n.output == output })?
+    .Some(nodes[i])
+}
+
+priv struct Graph { fields: Vec<Field>, nodes: Vec<Node>, shapes: Map<str, Vec<i64>>, result: str }
+
+priv fn graph_of(bytes: [u8], whole: Field) -> Option<Graph> {
+    let g = Graph { fields: fields(bytes, whole.body, whole.end)?, nodes: [], shapes: std.Map.new<str, Vec<i64>>(), result: "" }
+    for k in 0..g.fields.len() {
+        let field = g.fields[k]
+        match field.number {
+            NODE => g.nodes.push(node_of(bytes, k, field)?)
+            INITIALIZER => {
+                let (dims, name): (Vec<i64>, str) = ([], "")
+                for part in fields(bytes, field.body, field.end)? {
+                    if part.number == 1 {
+                        let at = part.body
+                        while at < part.end { dims.push(varint(bytes[0..part.end], mut at)?.to_i64()) }
+                    } else if part.number == 8 {
+                        name = text_of(bytes, part)?
+                    }
+                }
+                g.shapes.insert(name, dims)
+            }
+            OUTPUT => {
+                let named = fields(bytes, field.body, field.end)?
+                let i = named.find_index({ f => f.number == 1 })?
+                g.result = text_of(bytes, named[i])?
+            }
+            _ => {}
+        }
+    }
+    .Some(g)
+}
+
+/// The model in `bytes` changed so, or none when it is not built as expected.
+fn lean(bytes: [u8], side: u64) -> Option<Vec<u8>> {
+    let model = fields(bytes, 0, bytes.len())?
+    let whole = model[model.find_index({ f => f.number == GRAPH })?]
+    let graph = graph_of(bytes, whole)?
+    let left_out: Vec<u64> = []
+    let added = Added {}
+    without_enlarged_layers(graph, side, mut added, mut left_out)?
+    in_parts(graph, mut added, mut left_out)?
+    let changed = Vec.with_capacity<u8>(bytes.len() + added.bytes.len())
+    for k in 0..graph.fields.len() {
+        if !left_out.contains(k) { changed.push_bytes(bytes[graph.fields[k].start..graph.fields[k].end]) }
+    }
+    changed.push_bytes(added.bytes)
+    let out = Vec.with_capacity<u8>(changed.len() + 1024)
+    for field in model {
+        if field.number == GRAPH { put(mut out, GRAPH, changed) } else { out.push_bytes(bytes[field.start..field.end]) }
+    }
+    .Some(out)
+}
+
+/// The last step weighs 120 full-size layers into one: the 96 enlarged ones are weighed before they are enlarged.
+priv fn without_enlarged_layers(g: Graph, side: u64, mut added: Added, mut left_out: Vec<u64>) -> Option<()> {
+    let last = making(g.nodes, g.result)?
+    let join = making(g.nodes, last.inputs.get_view(0)?)?
+    let enlarge = making(g.nodes, join.inputs.get_view(0)?)?
+    if last.kind != "Conv" || join.kind != "Concat" || enlarge.kind != "Resize" || last.inputs.len() != 3 { return .None }
+    let weight = last.inputs[1]
+    let layers = g.shapes.get_view(weight)?.get_cloned(1)?
+    let own_input = join.inputs.get_view(1)?
+    let own = g.shapes.get_view(making(g.nodes, own_input)?.inputs.get_view(1)?)?.get_cloned(0)?
+    let enlarged = enlarge.inputs.get_view(0)?
+    added.channels(weight, 0, layers - own, "lean/enlarged/weight")
+    added.node("Conv", [enlarged.to_owned(), "lean/enlarged/weight", last.inputs[2].clone()], "lean/small", last.attributes)
+    added.numbers("lean/size", [1, 1, side.to_i64(), side.to_i64()])
+    added.node("Resize", ["lean/small", "", "", "lean/size"], "lean/enlarged", enlarge.attributes)
+    added.channels(weight, layers - own, layers, "lean/own/weight")
+    added.node("Conv", [own_input.to_owned(), "lean/own/weight"], "lean/own", last.attributes)
+    added.node("Add", ["lean/own", "lean/enlarged"], g.result, [])
+    left_out.push(last.at)
+    left_out.push(join.at)
+    left_out.push(enlarge.at)
+    .Some(())
+}
+
+priv fn in_parts(g: Graph, mut added: Added, mut left_out: Vec<u64>) -> Option<()> {
+    for node in g.nodes {
+        if node.kind != "DeformConv" { continue }
+        let shape = g.shapes.get_view(node.inputs.get_view(1)?)?
+        if shape.len() < 3 || shape[2] != 7 || shape[1] % PARTS != 0 { continue }
+        let step = shape[1] / PARTS
+        let sum = ""
+        for part in 0..PARTS {
+            let output = "${node.name}/$part"
+            added.channels(node.inputs[0], part * step, (part + 1) * step, "$output/layers")
+            added.channels(node.inputs[1], part * step, (part + 1) * step, "$output/weight")
+            let inputs = node.inputs.clone()
+            inputs[0] = "$output/layers"
+            inputs[1] = "$output/weight"
+            added.node("DeformConv", inputs, output, node.attributes)
+            if part == 0 {
+                sum = output
+                continue
+            }
+            let next = if part == PARTS - 1 { node.output.clone() } else { "$output/sum" }
+            added.node("Add", [sum.clone(), output.clone()], next, [])
+            sum = next
+        }
+        left_out.push(node.at)
+    }
+    .Some(())
+}

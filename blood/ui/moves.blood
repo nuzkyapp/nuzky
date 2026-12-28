@@ -1,0 +1,265 @@
+/// Where clips go when they are moved and trimmed on the timeline, as the engine will put them: the timeline draws a drag
+/// with these and sends the edits they make.
+namespace nz.ui.moves
+
+/// Where a drag takes its clips.
+@derive(Eq, Show) pub enum Onto {
+    /// Along their own track.
+    Same
+    /// A new track of their kind.
+    New
+    Track { id: str }
+    /// A new track right below that one.
+    Below { id: str }
+}
+
+/// Clips being moved along the timeline, by id.
+pub struct Moving {
+    pub clip_id: str
+    pub track_id: str
+    pub dx_us: i64
+    pub target: Onto = .Same
+    /// Set when a selected clip moves the selection: the selected clips on the other tracks off the main track, which it
+    /// takes along by the same time on their tracks. Grabbed off the main track, selected main-track clips stay, as they
+    /// sit back to back.
+    pub group: Vec<str> = []
+    /// Set when a selected clip moves the selection: the selected clips of its track in their order, the grabbed one among
+    /// them. They go onto `target` together keeping the time between them; along the main track they go in together where
+    /// the first of them lands, and along another track they move like `group`.
+    pub block: Vec<str> = []
+}
+
+/// Where the engine puts a clip moved or added to the magnetic main track: before the first other clip whose middle is
+/// later.
+pub fn main_insert_index(others: [view nz.model.Clip], start_us: i64) -> u64 {
+    for i in 0..others.len() { if others[i].start_us.to_f64() + others[i].duration_us.to_f64() / 2.0 > start_us.to_f64() { return i } }
+    others.len()
+}
+
+/// Where main-track clips moved to a time go in: before `others[at]`, the clips that stay, from `slot_us` on.
+@derive(Eq, Show) pub struct Slot { pub others: Vec<str>, pub at: u64, pub slot_us: i64 }
+
+pub fn main_slot(p: nz.model.Project, moving: [str], start_us: i64, from_us: i64 = 0) -> Slot {
+    let others: Vec<view nz.model.Clip> = []
+    let clips = nz.ui.project.main_clips(p)
+    for i in 0..clips.len() {
+        let c: view nz.model.Clip = clips[i]
+        if !nz.ui.project.has(moving, c.id) { others.push(c) }
+    }
+    let at = main_insert_index(others.view_of(), start_us)
+    let slot_us: i64 = 0
+    for i in 0..at { slot_us += others[i].duration_us }
+    while slot_us < from_us && at < others.len() { slot_us += others[at].duration_us; at += 1 }
+    Slot { others: [c.id.clone() for c in others], at, slot_us }
+}
+
+/// Whether a drag of several clips puts the selected main-track clips back in together where the first of them lands.
+pub fn Moving.packs(d: Moving) -> bool { d.block.len() > 0 && d.target is .Same && d.track_id == nz.model.edit.MAIN_TRACK }
+
+priv fn start_of(p: nz.model.Project, id: str) -> i64 { if p.clip(id) is .Some(c) { c.start_us } else { 0 } }
+
+/// How early the selected main-track clips may go in so the selected clips that follow them stop at the start no sooner.
+pub fn block_floor(p: nz.model.Project, d: Moving) -> i64 {
+    if d.group.len() == 0 { return 0 }
+    let first = start_of(p, d.group[0])
+    for id in d.group { first = std.num.min(first, start_of(p, id)) }
+    start_of(p, d.block[0]) - first
+}
+
+pub fn block_length(p: nz.model.Project, block: [str]) -> i64 {
+    let n: i64 = 0
+    for id in block { if p.clip(id) is .Some(c) { n += c.duration_us } }
+    n
+}
+
+/// From the start of the first of the clips to the end of the last, as they keep the time between them.
+pub fn block_span(p: nz.model.Project, block: [str]) -> i64 {
+    let end = if p.clip(block[block.len() - 1]) is .Some(c) { c.end_us() } else { 0 }
+    end - start_of(p, block[0])
+}
+
+/// Where the selected main-track clips would start put back to back around the grabbed one, which stays in place.
+pub fn block_lead(p: nz.model.Project, block: [str], grabbed: str) -> i64 {
+    let before: i64 = 0
+    for id in block {
+        if id == grabbed { return start_of(p, grabbed) - before }
+        if p.clip(id) is .Some(c) { before += c.duration_us }
+    }
+    start_of(p, grabbed)
+}
+
+/// Where a drag of several main-track clips has the first of them, back to back with the others.
+pub fn block_start(p: nz.model.Project, d: Moving) -> i64 { std.num.max(0, block_lead(p, d.block, d.clip_id) + d.dx_us) }
+
+@derive(Copy) struct Placed { index: u64, start_us: i64 }
+
+/// The edits that put the main-track clips `ids` together, in their order, right before the main-track clip `before` (at
+/// the end without one), and move the clips `along` off the main track by the time the first of them moves. The engine puts
+/// each moved clip before the first other clip whose middle is later and packs the track after every move, so each clip
+/// goes in at the start `before` has by then. Every move also shortens transitions to the clips before them for the moment,
+/// so the transitions are set again once the clips are in place; the first clip cannot take one, so clips at the start that
+/// are already in place do not move. None when nothing would change.
+pub fn move_block(p: nz.model.Project, ids: [str], before: Option<str>, along: [str]) -> Option<Vec<nz.model.edit.EditCmd>> {
+    let clips = nz.ui.project.main_clips(p)
+    let (order, block, rest): (Vec<Placed>, Vec<u64>, Vec<u64>) = ([], [], [])
+    for i in 0..clips.len() {
+        order.push(Placed { index: i, start_us: clips[i].start_us })
+        if nz.ui.project.has(ids, clips[i].id) { block.push(i) } else { rest.push(i) }
+    }
+    if block.len() == 0 { return .None }
+    let target: Option<u64> = .None
+    let at = rest.len()
+    if before is .Some(id) {
+        for k in 0..rest.len() { if clips[rest[k]].id == id { target = .Some(rest[k]); at = k } }
+        if target is .None { return .None }
+    }
+    let placed: Vec<u64> = []
+    for k in 0..at { placed.push(rest[k]) }
+    for i in block { placed.push(i) }
+    for k in at..rest.len() { placed.push(rest[k]) }
+    let kept: u64 = 0
+    while kept < placed.len() && placed[kept] == kept { kept += 1 }
+    if kept == placed.len() { return .None }
+    let shift = -clips[block[0]].start_us
+    for k in 0..at { shift += clips[rest[k]].duration_us }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for i in block {
+        let stays = false
+        for k in 0..kept { if placed[k] == i { stays = true } }
+        if stays { continue }
+        let start_us: i64 = 0
+        for o in order {
+            if target is .Some(t) { if o.index == t { start_us = o.start_us } } else { start_us = std.num.max(start_us, o.start_us + clips[o.index].duration_us) }
+        }
+        out.push(.MoveClip { clip_id: clips[i].id.clone(), track_id: .Some(nz.model.edit.MAIN_TRACK), start_us, new_track: .None })
+        let next: Vec<u64> = []
+        for o in order {
+            if o.index == i { continue }
+            if target == .Some(o.index) { next.push(i) }
+            next.push(o.index)
+        }
+        if target is .None { next.push(i) }
+        let t: i64 = 0
+        order.clear()
+        for n in next { order.push(Placed { index: n, start_us: t }); t += clips[n].duration_us }
+    }
+    for k in 1..order.len() {
+        let c = clips[order[k].index].clone()
+        if c.transition_in is .Some(_) { out.push(.SetTransition { clip_id: c.id.clone(), transition: c.transition_in.clone() }) }
+    }
+    let others: Vec<str> = []
+    for id in along { if nz.ui.project.find(p, id) is .Some(f) && f.track.id != nz.model.edit.MAIN_TRACK { others.push(id.clone()) } }
+    if others.len() > 0 && shift != 0 { out.push(.MoveClips { clip_ids: others, offset_us: shift, track_id: .None, new_track: .None }) }
+    .Some(out)
+}
+
+/// The edits that take the clips `ids` of the track `from` onto `target` by `offset_us`, keeping the time between them, and
+/// move the clips `along` on other tracks by the same time.
+pub fn lift_block(p: nz.model.Project, from: nz.model.Track, ids: [str], along: [str], offset_us: i64, target: Onto) -> Vec<nz.model.edit.EditCmd> {
+    let (track_id, new_track): (str, Option<nz.model.edit.TrackSide>) = (from.id.clone(), .Some(.Above))
+    match target {
+        .Same => new_track = .None
+        .Track { id } => { track_id = id.clone(); new_track = .None }
+        .Below { id } => { track_id = id.clone(); new_track = .Some(.Below) }
+        .New => if !(from.kind is .Video) {
+            let audio = from.kind is .Audio
+            for t in p.tracks { if t.kind is .Audio == audio { track_id = t.id.clone() } }
+            if audio { new_track = .Some(.Below) }
+        }
+    }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    if along.len() > 0 && offset_us != 0 { out.push(.MoveClips { clip_ids: along.to_vec(), offset_us, track_id: .None, new_track: .None }) }
+    out.push(.MoveClips { clip_ids: ids.to_vec(), offset_us, track_id: .Some(track_id), new_track })
+    out
+}
+
+/// How far a trim can go.
+@derive(Copy, Eq, Show) pub struct TrimLimits {
+    pub max_dur_us: Option<i64>
+    /// How far left of its start the left edge may go, for a clip played backwards or on a ramp.
+    pub min_left_us: Option<i64>
+    /// Where the clip before it on its track ends and the one after it starts, which a trim stops at.
+    pub floor_us: i64
+    pub ceil_us: Option<i64>
+    pub source_in_us: Option<i64>
+    pub speed: f64
+}
+
+priv fn whole(v: f64) -> i64 { v.to_i64() }
+
+/// Played backwards or on a ramp, the edges stop where the clip's way through its file reaches the file's ends, and the
+/// engine works out the source start from the edge's time. A freeze frame pushes what follows it.
+pub fn trim_limits(p: nz.model.Project, track: nz.model.Track, clip: nz.model.Clip) -> TrimLimits {
+    let out = TrimLimits { max_dur_us: .None, min_left_us: .None, floor_us: 0, ceil_us: .None, source_in_us: .None, speed: 1.0 }
+    let pushes = false
+    if clip.content is .Media(m) {
+        out.speed = m.speed.to_f64()
+        pushes = m.speed == 0.0
+        if p.asset(m.asset_id) is .Some(asset) && !(asset.kind is .Image) && !pushes {
+            if nz.model.retime.is_retimed(clip) {
+                if nz.model.retime.Retime.of(clip) is .Some(map) {
+                    let (a, b) = (map.offset_of(0.0), map.offset_of(asset.duration_us.to_f64()))
+                    out.max_dur_us = .Some(whole(std.f64.floor(std.f64.max(a, b))))
+                    out.min_left_us = .Some(whole(std.f64.ceil(std.f64.min(a, b))))
+                }
+            } else {
+                out.source_in_us = .Some(m.source_in_us)
+                out.max_dur_us = .Some(whole(std.f64.floor((asset.duration_us - m.source_in_us).to_f64() / out.speed)))
+            }
+        }
+    }
+    if track.id == nz.model.edit.MAIN_TRACK { return out }
+    for c in track.clips {
+        if c.id == clip.id { continue }
+        if c.start_us < clip.start_us { out.floor_us = std.num.max(out.floor_us, c.end_us()) }
+        if c.start_us > clip.start_us && !pushes { out.ceil_us = .Some(std.num.min(out.ceil_us ?? c.start_us, c.start_us)) }
+    }
+    out
+}
+
+@derive(Copy, Eq, Show) pub struct Trimmed { pub start_us: i64, pub duration_us: i64, pub source_in_us: Option<i64> }
+
+/// Rounds half away from zero, as Rust's `f64::round` in the engine, which keeps a clip's speed as an `f32`.
+priv fn round_away(v: f64) -> i64 { std.f64.round(v).to_i64() }
+
+/// The clip with one side moved by `dx_us`, every value rounded towards the inside of the source the same way the engine
+/// clamps a trim.
+pub fn trim_result(clip: nz.model.Clip, limits: TrimLimits, side: nz.ui.project.Side, dx_us: i64, min_us: i64) -> Trimmed {
+    if side is .Right {
+        let to = clip.duration_us + dx_us
+        if limits.max_dur_us is .Some(most) { to = std.num.min(to, most) }
+        if limits.ceil_us is .Some(ceil) { to = std.num.min(to, ceil - clip.start_us) }
+        return Trimmed { start_us: clip.start_us, duration_us: std.num.max(min_us, to), source_in_us: .None }
+    }
+    let lower = -clip.start_us
+    if limits.min_left_us is .Some(least) { lower = least } else if limits.source_in_us is .Some(from) { lower = whole(std.f64.ceil(-from.to_f64() / limits.speed)) }
+    let delta = std.num.min(std.num.max(dx_us, std.num.max(lower, limits.floor_us - clip.start_us)), clip.duration_us - min_us)
+    let source: Option<i64> = .None
+    if limits.source_in_us is .Some(from) {
+        let shift = nz.ui.time.round(delta.to_f64() * limits.speed)
+        if limits.floor_us > 0 && clip.start_us + round_away(shift.to_f64() / limits.speed) < limits.floor_us { shift = whole(std.f64.ceil(delta.to_f64() * limits.speed)) }
+        source = .Some(std.num.max(0, from + shift))
+    }
+    Trimmed { start_us: clip.start_us + delta, duration_us: clip.duration_us - delta, source_in_us: source }
+}
+
+pub fn trim_edit(clip: nz.model.Clip, r: Trimmed) -> nz.model.edit.EditCmd { .TrimClip { clip_id: clip.id.clone(), start_us: r.start_us, duration_us: r.duration_us, source_in_us: r.source_in_us } }
+
+/// Where the preview shows a trim's edge: the clip's first frame, where the main track packs it or where the engine puts
+/// the start from the new source start, or its last frame.
+pub fn trim_edge(clip: nz.model.Clip, limits: TrimLimits, side: nz.ui.project.Side, on_main: bool, r: Trimmed, fps: u32) -> i64 {
+    if side is .Right { return std.num.max(r.start_us, nz.ui.time.step_frame(r.start_us + r.duration_us, .Back, fps.to_f64())) }
+    if on_main { return clip.start_us }
+    if limits.source_in_us is .Some(from) { if r.source_in_us is .Some(to) { return std.num.max(0, clip.start_us + round_away((to - from).to_f64() / limits.speed)) } }
+    r.start_us
+}
+
+/// The candidate nearest `value` within `thr`, or None.
+pub fn snap(value: i64, candidates: [i64], thr: i64) -> Option<i64> {
+    let best: Option<i64> = .None
+    for c in candidates {
+        let d = (c - value).abs()
+        if d <= thr && d < (if best is .Some(b) { (b - value).abs() } else { std.i64.MAX }) { best = .Some(c) }
+    }
+    best
+}

@@ -5,6 +5,17 @@ namespace nz.mcp
 pub shareable extern service Native {
     fn file_size(name: [u8]) -> i64 = "nz_mcp_file_size"
     fn file_read(name: [u8], mut out: [u8]) = "nz_mcp_file_read"
+    fn script_start(source: [u8], input: [u8], has_input: i32, names: [u8], limit_ns: u64, memory: i64, stack: i64, most: u64) -> u64 = "nz_mcp_script_start"
+    fn script_next(script: u64) -> i32 = "nz_mcp_script_next"
+    fn script_said_len(script: u64) -> i64 = "nz_mcp_script_said_len"
+    fn script_said(script: u64, mut out: [u8]) = "nz_mcp_script_said"
+    fn script_late(script: u64) -> i32 = "nz_mcp_script_late"
+    fn script_answer(script: u64, answer: [u8]) = "nz_mcp_script_answer"
+    fn script_close(script: u64) = "nz_mcp_script_close"
+    fn limit_memory(bytes: u64) = "nz_mcp_limit_memory"
+    fn end_after(seconds: u32) = "nz_mcp_end_after"
+    fn library_size(name: [u8]) -> i64 = "nz_mcp_library_size"
+    fn library_read(name: [u8], from_: u64, mut out: [u8]) = "nz_mcp_library_read"
 }
 
 /// What Rust keeps in statics, for as long as the process runs. A unit that needs more adds a field with its start here.
@@ -15,18 +26,63 @@ struct Remembered {
     models: Vec<nz.mcp.model_download.Whole> = []
     /// The tools that work in a run.
     in_a_run: Vec<str> = []
+    /// What plugins' needs found in the sound.
+    found: Vec<nz.mcp.plugin_data.Known> = []
+    /// The program that runs plugins, when it is not this one.
+    sandbox: Option<str> = .None
+    /// Where a transcription asks for the speech model it lacks; none where nobody can be asked.
+    ask_for_model: Option<std.sync.Sink<nz.mcp.transcript.ModelAsk>> = .None
+    /// Sounds that a search or a lookup found, so previewing and adding one needs no second request.
+    sounds: Vec<nz.mcp.sounds.Sound> = []
+    /// What yt-dlp printed for the latest video looked up.
+    lookup: Option<nz.mcp.videos.Lookup> = .None
+    /// The stickers, read once.
+    stickers: Option<std.sync.Shared<nz.mcp.stickers.StickerCatalog>> = .None
+    /// Who runs yt-dlp, which every thread that does has to know.
+    ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>
+    /// The thread that brings Nuzky's own yt-dlp up to date.
+    updating: Option<nz.mcp.youtube.Updating> = .None
+    /// Pictures still being drawn that nobody waits for any more.
+    drawings: nz.mcp.web_image.Drawings
+}
+
+priv fn Remembered.new(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Remembered {
+    Remembered { ytdlp: move ytdlp, drawings: nz.mcp.web_image.Drawings.new() }
+}
+
+priv fn Remembered.end(move r: Remembered) {
+    let Remembered { stickers, ytdlp, updating, drawings, ask_for_model, .. } = move r
+    if move ask_for_model is .Some(ask) { std.sync.Sink.release(move ask) }
+    if move stickers is .Some(catalog) { std.sync.Shared.release(move catalog) }
+    if move updating is .Some(update) { nz.mcp.youtube.Updating.end(move update) }
+    nz.mcp.web_image.Drawings.end(move drawings)
+    std.sync.Shared.release_mutex(move ytdlp)
 }
 
 /// One for the process, made in `main` and in each test. `share` gives another handle; each is released.
 pub struct Memory { priv held: std.sync.Shared<std.sync.Mutex<Remembered>> }
 
-pub fn Memory.new() -> Memory { Memory { held: std.sync.Shared.new_mutex(Remembered {}) } }
+pub fn Memory.new() -> Memory { Memory.beside(std.sync.Shared.new_mutex(nz.mcp.youtube.Runs {})) }
+
+/// A memory of its own for work that outlasts its caller, which knows only who runs yt-dlp.
+fn Memory.beside(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Memory {
+    Memory { held: std.sync.Shared.new_mutex(Remembered.new(move ytdlp)) }
+}
 
 pub fn Memory.share(m: Memory) -> Memory { Memory { held: m.held.share() } }
 
 pub fn Memory.release(move m: Memory) {
     let Memory { held } = move m
-    std.sync.Shared.release_mutex(move held)
+    std.sync.Shared.release_mutex_with(move held, { move r => Remembered.end(move r) })
+}
+
+fn Memory.ask_for_model_with(m: Memory, move ask: std.sync.Sink<nz.mcp.transcript.ModelAsk>) {
+    let before = m.held.with_mutex({ mut remembered => remembered.ask_with(move ask) })
+    if move before is .Some(old) { std.sync.Sink.release(move old) }
+}
+
+priv fn Remembered.ask_with(mut r: Remembered, move ask: std.sync.Sink<nz.mcp.transcript.ModelAsk>) -> Option<std.sync.Sink<nz.mcp.transcript.ModelAsk>> {
+    std.mem.replace(mut r.ask_for_model, .Some(move ask))
 }
 
 /// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with what it is started with, and
@@ -54,8 +110,8 @@ pub bundle Host = { Around, Remembering }
 
 /// The part of `Host` that is the same for every thread.
 pub bundle Around = {
-    nz.sys.Host, std.Log, nz.model.edit.Ids, nz.model.edit.Drawing, nz.session.Migrations, nz.engine.media.Reading, nz.text.Type,
-    nz.mcp.style.Creator, Native, std.os.Libc,
+    nz.sys.Host, std.Log, nz.model.edit.Ids, nz.session.Migrations, nz.engine.media.Reading, nz.text.Type,
+    nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.Tasks, nz.mcp.style.Creator, Native, std.os.Libc,
 }
 
 /// The part of `Host` with state, which a thread provides again for itself over what `Memories` holds:
@@ -64,27 +120,39 @@ pub bundle Around = {
 /// Thread.spawn(Job { .., memories: Memories.take() }, .{}, { move job => run(move job) })
 ///
 /// priv fn run(move job: Job) needs { nz.mcp.Around } {
-///     let Job { .., memories: Memories { session, agent, mcp, fonts } } = move job
-///     provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } { .. }
+///     let Job { .., memories: Memories { session, agent, engine, graphics, mcp, fonts } } = move job
+///     provide {
+///         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+///         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+///     } { .. }
 /// }
 /// ```
-pub bundle Remembering = { nz.session.Kept, nz.agent.Kept, Kept, nz.mcp.fonts.Installed }
+pub bundle Remembering = {
+    nz.session.Kept, nz.agent.Kept, nz.engine.Kept, nz.graphics.Kept, nz.graphics.Stage, nz.model.edit.Drawing, Kept, nz.mcp.fonts.Installed,
+}
 
 struct Memories {
     session: nz.session.Memory
     agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    engine: nz.engine.Handle
+    graphics: nz.graphics.Handle
     mcp: Memory
     fonts: nz.mcp.fonts.Fonts
 }
 
 fn Memories.take() -> Memories needs { Remembering } {
-    Memories { session: nz.session.Kept.memory(), agent: nz.agent.Kept.memory(), mcp: Kept.memory(), fonts: nz.mcp.fonts.Installed.fonts() }
+    Memories {
+        session: nz.session.Kept.memory(), agent: nz.agent.Kept.memory(), engine: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share(),
+        mcp: Kept.memory(), fonts: nz.mcp.fonts.Installed.fonts(),
+    }
 }
 
 fn Memories.release(move m: Memories) needs { nz.text.Type } {
-    let Memories { session, agent, mcp, fonts } = move m
+    let Memories { session, agent, engine, graphics, mcp, fonts } = move m
     nz.session.Memory.release(move session)
     std.sync.Shared.release_mutex(move agent)
+    nz.engine.Handle.release(move engine)
+    nz.graphics.Handle.release(move graphics)
     Memory.release(move mcp)
     nz.mcp.fonts.Fonts.release(move fonts)
 }
@@ -169,5 +237,9 @@ pub fn ToolResult.from_json(v: nz.serde.Value) -> Option<ToolResult> {
     .Some(ToolResult { content, structured, is_error: nz.mcp.json.yes(v, "isError") })
 }
 
-/// What `main` provides for `Host` besides `std.Log`, `nz.model.edit.Drawing`, `nz.mcp.style.Creator` and `Remembering`.
-pub bundle Live = { nz.session.Live, nz.ff.Ff, nz.text.Type, Native, std.os.Libc }
+/// What `main` provides for `Host` besides `std.Log`, `nz.mcp.style.Creator` and `Remembering`, whose graphics are
+/// `nz.graphics.Kept.Live`, `nz.engine.render.Captions` and `nz.graphics.Draws`.
+pub bundle Live = {
+    nz.session.Live, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, Native,
+    std.os.Libc,
+}

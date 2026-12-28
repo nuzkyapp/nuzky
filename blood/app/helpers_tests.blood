@@ -1,0 +1,58 @@
+/// What the tests of the package share.
+namespace nz.app
+
+/// A folder of this test's own: each test runs in a process of its own.
+fn own_folder() -> str needs { std.sys.Process } { "/private/tmp/nz-app-${std.sys.Process.pid()}" }
+
+/// Nuzky's data, the socket and the agents away from the user's, and nothing else of the environment. The agents are what a test
+/// puts there, never an installed one.
+layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
+    fn var(name: str) -> Option<str> {
+        let own = own_folder()
+        match name {
+            "NUZKY_DATA_DIR" => .Some("$own/data")
+            "TMPDIR" => .Some("$own/tmp")
+            "NUZKY_AGENT_CLAUDE" => .Some("$own/claude")
+            "NUZKY_AGENT_CODEX" => .Some("$own/codex")
+            "NUZKY_MODEL_URL" => .Some("http://127.0.0.1:9")
+            "PATH" => .Some("/usr/bin:/bin")
+            _ => .None
+        }
+    }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+/// The layers a test provides besides [[nz.mcp.Remembering]].
+bundle Bench = {
+    std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio,
+    std.sys.Threads.Live, std.sys.SystemEnv, std.os.Libc, nz.sys.Sys, nz.sys.Http.Live, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.sys.Keychain.Live,
+    nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.style.Creator.WithoutStyle,
+    nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, nz.engine.Kept.Live, nz.mcp.Native, Native, Vars.Apart,
+}
+
+/// The folder of this test, empty.
+fn make_folder() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let own = own_folder()
+    let _ = try std.sys.Fs.remove_tree(own)
+    std.sys.Fs.make_dir_all("$own/tmp")?
+    own
+}
+
+fn remove_folder() needs { std.sys.Fs, std.sys.Process } { let _ = try std.sys.Fs.remove_tree(own_folder()) }
+
+/// Whether `ready` came true within `ms`.
+fn within(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        if ready() { break true }
+        if std.sys.Clock.now() >= until { break false }
+        std.sys.Clock.sleep(std.time.millis(5))
+        continue()
+    }
+}
+
+/// Why something failed; empty when it did not.
+fn why_of<T: ?Discard>(result: Result<T, nz.model.Error>) -> str { if result is .Err(why) { why.full() } else { "" } }
+
+fn agent_memory() -> std.sync.Shared<std.sync.Mutex<nz.agent.Memory>> { std.sync.Shared.new_mutex(nz.agent.Memory.new()) }
+fn bundled_fonts() -> nz.mcp.fonts.Fonts needs { nz.text.Type } { nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled()) }

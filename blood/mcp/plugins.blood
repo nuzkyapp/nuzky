@@ -1,0 +1,279 @@
+/// Lists and saves the plugins in Nuzky's data folder.
+namespace nz.mcp.plugins
+
+const MAX_SCRIPT_BYTES: u64 = 1_048_576
+const MAX_TEXT_BYTES: u64 = 65_536
+/// Saving runs the script's top level once, to report syntax errors and a missing `run`.
+priv const SAVE_LIMIT: std.time.Duration = std.time.Duration { ns: 5_000_000_000 }
+
+/// An installed plugin as the app and list_plugins show it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Plugin {
+    /// The folder's name.
+    pub id: str
+    /// "ok", or "broken" with `error` saying why.
+    pub status: str
+    pub error: Option<str>
+    pub manifest: Option<Manifest>
+    pub readme: Option<str>
+    /// Whether it has a plugin.js to run; a plugin may only add effects.
+    pub runs: bool
+    pub effects: Vec<EffectStatus>
+    /// For a plugin with full access, the version the user allows, and whether they allowed it.
+    pub access_key: Option<str>
+    pub allowed: bool
+}
+
+/// One of a plugin's effects as this computer draws it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct EffectStatus {
+    pub id: str
+    /// "ok", or "broken" with `error` saying why, naming the file and line.
+    pub status: str
+    pub error: Option<str>
+}
+
+/// The folder that holds every plugin, one folder each; it survives updates.
+pub fn dir() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let .Some(data) = nz.session.store.known_data_dir() else { fail nz.mcp.failed("STORE_UNAVAILABLE: no data directory for plugins") }
+    nz.mcp.join(data, "plugins")
+}
+
+/// A plugin's own file; a link is refused, since a folder from someone else could point it at the user's files.
+fn read(path: str, max: u64) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    let about = std.sys.Fs.lstat(path) catch { e => fail nz.mcp.io(e).context("missing") }
+    if !(about.kind is .File) { fail nz.mcp.failed("not a plain file") }
+    if about.len > max { fail nz.mcp.failed("larger than ${max >> 10} KB") }
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path: at, kind } => fail nz.mcp.io(std.sys.IoError { path: at, kind }).context("unreadable")
+        std.Malformed { .. } => fail nz.mcp.failed("stream did not contain valid UTF-8").context("unreadable")
+    }
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(about) && about.kind is .Dir }
+
+/// Whether nothing is there or a folder that is no link.
+fn is_free_or_folder(path: str) -> bool needs { std.sys.Fs } { !nz.mcp.stands(path) || is_folder(path) }
+
+/// A JSON file's text as a value, with serde_json's words for what is wrong.
+fn parsed(text: str) -> nz.serde.Value fails { nz.model.Error } {
+    nz.serde.parse(text) catch { e => fail nz.mcp.failed(nz.serde.syntax_error(text) ?? nz.serde.message(e, text)) }
+}
+
+/// A plugin's folder as read: plugin.js, which a plugin that only adds effects may leave out, and for a plugin with full
+/// access the key of this version, which the user allows.
+struct Opened {
+    manifest: Manifest
+    script: Option<str>
+    key: Option<str>
+}
+
+fn open(folder: str) -> Opened needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    if !is_folder(folder) { fail nz.mcp.failed("PLUGIN_BROKEN: the plugin is a link, not a folder") }
+    let text = read(nz.mcp.join(folder, "plugin.json"), MAX_TEXT_BYTES) catch { e => fail broken(e.full()) }
+    let value = parsed(text) catch { e => fail broken(e.message) }
+    let manifest = manifest(value)?
+    if (nz.mcp.file_name(folder) ?? "") != manifest.id { fail broken("id ${nz.unicode.quoted(manifest.id)} differs from its folder's name") }
+    let at = nz.mcp.join(folder, "plugin.js")
+    let script: Option<str> = .None
+    match try read(at, MAX_SCRIPT_BYTES) {
+        .Ok(source) => script = .Some(source.clone())
+        .Err(why) => if manifest.effects.is_empty() || nz.mcp.exists(at) { fail nz.mcp.failed("PLUGIN_BROKEN: plugin.js: ${why.full()}") }
+    }
+    if script is .None { only_effects(manifest)? }
+    for name in manifest.files { nz.mcp.plugin_files.present(folder, name) catch { e => fail nz.mcp.failed("PLUGIN_BROKEN: $name: ${e.full()}") } }
+    let key: Option<str> = if manifest.full_access { .Some(nz.mcp.plugin_system.key(text, script ?? "")) } else { .None }
+    Opened { manifest, script, key }
+}
+
+/// What is wrong with an effect's WGSL as the renderer checks it, starting with its file and, when it has one, the line and
+/// column. It only reads the source; nothing runs.
+fn effect_problem(file: str, kind: nz.engine.plugin_effects.EffectKind, source: str) -> Option<str> needs { nz.foreign.Native, nz.engine.Kept } {
+    let .Err(why) = nz.engine.plugin_effects.check(kind, source) else { return .None }
+    let placed = !why.is_empty() && std.text.is_ascii_digit(why.byte(0))
+    .Some("$file${if placed { ":" } else { ": " }}$why")
+}
+
+priv fn effect_statuses(id: str, manifest: Manifest) -> Vec<EffectStatus> needs { nz.engine.plugin_effects.Judge, nz.sys.Machine } {
+    let dir: Option<str> = match try dir() { .Ok(at) => .Some(at.clone()), .Err(_) => .None }
+    let all: Vec<EffectStatus> = []
+    for effect in manifest.effects {
+        let missing = "effects/${effect.id}.wgsl: missing"
+        let error: Option<str> = match dir {
+            .Some(at) => match nz.engine.plugin_effects.lookup(at, id, effect.id) {
+                .Ready(_) | .Slow { .. } => .None
+                .Broken(why) => .Some(why.clone())
+                .Missing => .Some(missing)
+            }
+            .None => .Some(missing)
+        }
+        all.push(EffectStatus { id: effect.id.clone(), status: if error.is_some() { "broken" } else { "ok" }, error })
+    }
+    all
+}
+
+/// What reading the installed plugins needs.
+pub bundle Listing = {
+    std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.sys.Notices, std.Log, nz.model.edit.Ids, nz.foreign.Native, nz.engine.Kept,
+}
+
+fn entry(folder: str) -> Plugin needs { Listing } {
+    let id = nz.mcp.file_name(folder) ?? ""
+    let readme: Option<str> = match try read(nz.mcp.join(folder, "README.md"), MAX_TEXT_BYTES) { .Ok(text) => .Some(text.clone()), .Err(_) => .None }
+    match try open(folder) {
+        .Ok(opened) => Plugin {
+            effects: effect_statuses(id, opened.manifest),
+            allowed: if opened.key is .Some(key) { nz.mcp.plugin_system.allowed(id, key) } else { false },
+            access_key: opened.key.clone(),
+            id,
+            status: "ok",
+            error: .None,
+            manifest: .Some(opened.manifest.clone()),
+            readme,
+            runs: opened.script.is_some(),
+        }
+        .Err(why) => Plugin {
+            id, status: "broken", error: .Some(why.full()), manifest: .None, readme, runs: false, effects: [], access_key: .None, allowed: false,
+        }
+    }
+}
+
+pub fn list() -> Vec<Plugin> needs { Listing } fails { nz.model.Error } {
+    let dir = dir()?
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(entries) => entries.clone()
+        .Err(e) => {
+            if e.kind is .NotFound { return [] }
+            fail nz.mcp.io(e.clone()).context("STORE_UNREADABLE: cannot read the plugins folder")
+        }
+    }
+    let plugins: Vec<Plugin> = []
+    for one in entries { if one.kind is .Dir { plugins.push(entry(nz.mcp.join(dir, one.name))) } }
+    plugins.sort_by({ (a: Plugin, b: Plugin) -> Ordering => a.id.cmp(b.id) })
+    plugins
+}
+
+/// What saving a plugin needs.
+pub bundle Saving = { Listing, nz.mcp.plugin_files.Stocking, nz.mcp.Native }
+
+/// Writes the plugin under plugins/<id>/, keeping the files it replaces as plugin.prev.json and plugin.prev.js.
+pub fn save(manifest: nz.serde.Value, script: str, readme: Option<str>) -> Plugin needs { Saving } fails { nz.model.Error } {
+    save_with_files(manifest, .Some(script.clone()), readme, nz.serde.Sorted.new<str>(), nz.serde.Sorted.new<str>())?
+}
+
+/// A picture or sound to put into the plugin's folder: its name there, where it is, and the checked copy it is taken from.
+priv struct Copy { name: str, from: str, staged: Option<nz.mcp.plugin_files.Staged> }
+
+/// `save` that also copies pictures and sounds into the plugin's folder and writes its effects: `files` maps a name the
+/// manifest lists to a file the agent has, checked as the plugin's own files are when it runs, and `effects` an effect's id to
+/// its WGSL, the replaced one kept as effects/<effect>.prev.wgsl. A script or effect left out keeps the plugin's own.
+pub fn save_with_files(
+    given: nz.serde.Value,
+    script: Option<str>,
+    readme: Option<str>,
+    files: nz.serde.Sorted<str>,
+    effects: nz.serde.Sorted<str>,
+) -> Plugin needs { Saving } fails { nz.model.Error } {
+    let manifest = manifest(given)?
+    if script is .Some(source) && source.len() > MAX_SCRIPT_BYTES { fail nz.mcp.failed("PLUGIN_BROKEN: plugin.js is larger than 1 MB") }
+    if readme is .Some(text) && text.len() > MAX_TEXT_BYTES { fail nz.mcp.failed("PLUGIN_BROKEN: README.md is larger than 64 KB") }
+    let folder = nz.mcp.join(dir()?, manifest.id)
+    if script is .None && !nz.mcp.is_file(nz.mcp.join(folder, "plugin.js")) {
+        if manifest.effects.is_empty() { fail nz.mcp.failed("PLUGIN_BROKEN: plugin.js: a plugin needs a script, effects or both") }
+        only_effects(manifest)?
+    }
+    check_given(manifest, folder, effects)?
+    if script is .Some(source) { check_script(source)? }
+    if !is_free_or_folder(folder) { fail nz.mcp.failed("PLUGIN_BROKEN: plugins/${manifest.id} is not a folder") }
+    let copies: Vec<Copy> = []
+    let done = try {
+        stock_given(manifest, folder, files, mut copies)?
+        write_all(manifest, folder, script, readme, copies, effects)?
+    }
+    for copy in copies { if copy.staged is .Some(staged) { staged.discard() } }
+    done?
+    entry(folder)
+}
+
+/// Checks the WGSL of every effect, given or already there.
+priv fn check_given(manifest: Manifest, folder: str, effects: nz.serde.Sorted<str>) needs { std.sys.Fs, nz.foreign.Native, nz.engine.Kept } fails { nz.model.Error } {
+    for id in effects.keys {
+        if !manifest.effects.any({ e => e.id == id }) {
+            fail nz.mcp.failed("PLUGIN_BROKEN: effects/$id.wgsl: plugin.json has no effect ${nz.unicode.quoted(id)}")
+        }
+    }
+    for effect in manifest.effects {
+        let file = "effects/${effect.id}.wgsl"
+        let source = if effects.get(effect.id) is .Some(given) { given.to_owned() } else {
+            read(nz.mcp.join(folder, file), nz.engine.plugin_effects.MAX_SOURCE_BYTES) catch { e =>
+                fail nz.mcp.failed("PLUGIN_BROKEN: $file: ${e.full()}; give its WGSL in effects")
+            }
+        }
+        if effect_problem(file, effect.kind, source) is .Some(why) { fail nz.mcp.failed("PLUGIN_BROKEN: $why") }
+    }
+}
+
+priv fn check_script(source: str) needs { nz.mcp.Native } fails { nz.model.Error } {
+    let limits = nz.mcp.script.Limits { time: SAVE_LIMIT, call: SAVE_CALL_BYTES }
+    let ended = nz.mcp.script.play(source, .None, host_functions(.Preview), limits, { name, args => preview_answer(name, args) })
+    let _ = answer_of(ended, "PLUGIN_BROKEN", SAVE_LIMIT)?
+}
+
+/// What a script may say at once while Nuzky itself runs its top level.
+priv const SAVE_CALL_BYTES: u64 = 67_108_864
+
+/// Checks the files the agent gives and that the folder has the others.
+priv fn stock_given(manifest: Manifest, folder: str, files: nz.serde.Sorted<str>, mut copies: Vec<Copy>) needs { nz.mcp.plugin_files.Stocking } fails { nz.model.Error } {
+    for i in 0..files.len() {
+        let (name, path) = (files.keys[i].clone(), files.values[i].clone())
+        if !manifest.files.contains(name) { fail nz.mcp.failed("PLUGIN_BROKEN: files: $name is not one of plugin.json's files") }
+        if !nz.mcp.plugin_files.local(path) {
+            fail nz.mcp.failed("PLUGIN_BROKEN: files: $name: give the absolute path of a file on this computer")
+        }
+        let (asset, staged) = nz.mcp.plugin_files.stock(path, name, false, { => false }) catch { e => fail nz.mcp.failed("PLUGIN_BROKEN: files: $name: ${e.full()}") }
+        copies.push(Copy { name, from: if staged is .Some(copy) { copy.at.clone() } else { asset.path.clone() }, staged })
+    }
+    for name in manifest.files {
+        if files.get(name).is_some() { continue }
+        nz.mcp.plugin_files.present(folder, name) catch { e => fail broken("files: $name: ${e.full()}; give it in files") }
+    }
+}
+
+/// Puts a file in place; replacing a link in the folder replaces the link, never the file it points at.
+priv fn put(path: str, bytes: [u8]) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    nz.mcp.sounds.publish_bytes(path, bytes) catch { e => fail e.context(NOT_SAVED) }
+}
+
+priv const NOT_SAVED: str = "STORE_WRITE_FAILED: cannot save the plugin"
+
+priv fn write_all(
+    manifest: Manifest,
+    folder: str,
+    script: Option<str>,
+    readme: Option<str>,
+    copies: Vec<Copy>,
+    effects: nz.serde.Sorted<str>,
+) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e).context(NOT_SAVED) }
+    for copy in copies {
+        let bytes = std.sys.Fs.read(copy.from) catch { e => fail nz.mcp.io(e).context(NOT_SAVED) }
+        put(nz.mcp.join(folder, copy.name), bytes)?
+    }
+    let previous: Vec<(str, str)> = [("plugin.json", "plugin.prev.json"), ("plugin.js", "plugin.prev.js")]
+    if effects.len() > 0 {
+        let own = nz.mcp.join(folder, "effects")
+        if !is_free_or_folder(own) { fail nz.mcp.failed("PLUGIN_BROKEN: plugins/${manifest.id}/effects is not a folder") }
+        std.sys.Fs.make_dir_all(own) catch { e => fail nz.mcp.io(e).context(NOT_SAVED) }
+        for id in effects.keys { previous.push(("effects/$id.wgsl", "effects/$id.prev.wgsl")) }
+    }
+    for (file, kept) in previous {
+        if (try read(nz.mcp.join(folder, file), MAX_SCRIPT_BYTES)) is .Ok(old) { put(nz.mcp.join(folder, kept), old)? }
+    }
+    for i in 0..effects.len() { put(nz.mcp.join(folder, "effects/${effects.keys[i]}.wgsl"), effects.values[i])? }
+    if script is .Some(source) { put(nz.mcp.join(folder, "plugin.js"), source)? }
+    if readme is .Some(text) { put(nz.mcp.join(folder, "README.md"), text)? }
+    put(nz.mcp.join(folder, "plugin.json"), pretty(manifest))?
+}
+
+/// As serde_json's `to_string_pretty` writes it.
+fn pretty<T: std.Json>(value: T) -> str { std.json.encode_pretty_with(value, std.json.PrettyOptions { max_output: std.u64.MAX }) }

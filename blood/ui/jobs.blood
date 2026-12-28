@@ -1,0 +1,180 @@
+/// Work in the background: what of it runs, and what a person hears about how it ended.
+namespace nz.ui
+
+pub fn Editor.job(e: Editor, id: str) -> Option<view nz.app.api.JobEvent> from { e } {
+    for i in 0..e.jobs.len() { if e.jobs[i].id == id { return .Some(e.jobs[i]) } }
+    .None
+}
+
+/// How the job ended when it has already, as one that fails at once can end before its id comes back.
+pub fn Editor.ended(e: Editor, id: str) -> Option<nz.app.api.JobEvent> { if e.job(id) is .Some(j) && j.status != "running" { .Some(j.to_owned()) } else { .None } }
+
+/// What the jobs of several files come to.
+@derive(Eq, Show) pub enum Work { Running { progress: f32 }, Failed { message: str } }
+
+/// The jobs `kind:key` of these keys, such as finding the person in files for their clips' backgrounds (`matte`) or
+/// preparing their sound (`voice`, `dereverb`, `level`): how far the least done running one is, or why one failed; None when
+/// nothing is left to do.
+pub fn Editor.work(e: Editor, kind: str, keys: Vec<str>) -> Option<Work> {
+    let least: Option<f32> = .None
+    let failed: Option<str> = .None
+    for k in keys {
+        let .Some(j) = e.job("$kind:$k") else { continue }
+        if j.status == "running" { least = .Some(std.num.min<f32>(least ?? j.progress, j.progress)) }
+        if j.status == "failed" && failed is .None { failed = .Some((j.message ?? "").clone()) }
+    }
+    if least is .Some(progress) { return .Some(.Running { progress }) }
+    if failed is .Some(message) { .Some(.Failed { message: message.clone() }) } else { .None }
+}
+
+priv fn writes_export(j: nz.app.api.JobEvent) -> bool { j.kind == "export" || j.id.starts_with("cover-export:") }
+
+/// The exports and cover exports running now, the dialog's first.
+pub fn Editor.running_exports(e: Editor) -> Vec<nz.app.api.JobEvent> {
+    let out: Vec<nz.app.api.JobEvent> = []
+    let first = e.exports.job ?? ""
+    for own in [true, false] { for j in e.jobs { if j.status == "running" && writes_export(j) && (j.id == first) == own { out.push(j.clone()) } } }
+    out
+}
+
+/// "8 s left" or "3 min left" from how far a job got since it started; None until that says something.
+pub fn export_eta(progress: f64, started_ms: i64, now_ms: i64) -> Option<str> {
+    if started_ms <= 0 || progress < 0.03 || progress >= 1.0 { return .None }
+    let left = (now_ms - started_ms).to_f64() / 1000.0 / progress * (1.0 - progress)
+    if left < 60.0 { .Some("${std.num.max(1, std.f64.ceil(left).to_i64())} s left") } else { .Some("${std.f64.ceil(left / 60.0).to_i64()} min left") }
+}
+
+/// Export, also its key: while an export runs its popover opens, where it can be followed or cancelled; else the dialog.
+pub fn Editor.open_export(mut e: Editor) {
+    if !e.running_exports().is_empty() { e.exports.popover = true } else if e.duration_us() > 0 { e.exports.open = true }
+}
+
+/// The project and the timeline that are open, for an export asked for now.
+pub fn Editor.origin(e: Editor) -> Origin {
+    let .Some(s) = e.snap else { return Origin { path: "", project: "", timeline_id: "", timeline: "" } }
+    let id = nz.ui.timeline_views.open_id(s)
+    Origin { path: s.path.clone(), project: s.project.name.clone(), timeline: e.timeline_name(id), timeline_id: id }
+}
+
+/// Why an export of `origin` cannot be tried again with the project open now, None when it can: Retry and Replace write over
+/// the file agreed to for that export, where nothing else may go. `any_timeline`: the export names its timelines itself.
+pub fn Editor.opened_else(e: Editor, origin: Origin, any_timeline: bool = false) -> Option<str> {
+    let now = e.origin()
+    if origin.path != now.path { return .Some("This was an export of “${origin.project}”. Open that project to export it again.") }
+    if !any_timeline && origin.timeline_id != now.timeline_id { return .Some("This was an export of the timeline “${origin.timeline}”. Open it to export it again.") }
+    .None
+}
+
+/// Keeps the frame from saying how this job ended: the screen that hears of it says so itself.
+pub fn Editor.tell_itself(mut e: Editor, job_id: str) { e.told.push(job_id.clone()) }
+
+/// Takes every clip of these files on the open timeline off what is being made for them, then stops making it. What is made
+/// stays, and a closed timeline that needs it goes on once it opens.
+pub fn Editor.stop_preparing(mut e: Editor, kind: str, paths: Vec<str>) {
+    let ids: Vec<str> = []
+    if e.snap is .Some(s) {
+        for t in s.project.tracks { for c in t.clips {
+            let .Media(m) = c.content else { continue }
+            let of = s.project.asset(m.asset_id) is .Some(a) && paths.contains(a.path)
+            if of && (if kind == "enhance" { m.enhance } else { !(m.stabilize is .None) }) { ids.push(c.id.clone()) }
+        } }
+    }
+    let to = if kind == "enhance" { nz.ui.changed.Changed { enhance: .Some(false) } } else { nz.ui.changed.Changed { stabilize: .Some(.None) } }
+    e.change_clips(ids, .Media(Box.new(move to)))
+    for p in paths { e.when_idle(.Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: "$kind:$p" }) })) }
+}
+
+/// Work of the project open before still sends events as it stops, which no project here shows.
+priv fn Editor.left_behind(mut e: Editor, j: nz.app.api.JobEvent) -> bool {
+    if !e.stopping.contains(j.id) { return false }
+    if j.status != "running" { e.stopping.retain { id => id != j.id } }
+    true
+}
+
+fn Editor.on_job(mut e: Editor, move j: nz.app.api.JobEvent) {
+    if e.left_behind(j) { return }
+    let at: Option<u64> = e.jobs.find_index({ old => old.id == j.id })
+    if at is .Some(i) { e.jobs[i] = j.clone() } else { e.jobs.push(j.clone()) }
+    if j.id.starts_with("split:") && j.status == "done" { e.reload_wave("${j.id[6..j.id.len()]}") }
+    e.told.clear()
+    e.tell(.Job(j.clone()))
+    if !e.told.contains(j.id) { e.say_job(j) }
+    if writes_export(j) { e.end_export(j) }
+    if j.kind == "export" && e.exports.job == .Some(j.id.clone()) { e.say_export(j) }
+}
+
+/// What a person has to know about a job that ended, unless the screen it belongs to says it.
+priv fn Editor.say_job(mut e: Editor, j: nz.app.api.JobEvent) {
+    let why = nz.ui.plain.text(j.message ?? "")
+    let failed = "${j.label} failed: $why"
+    if j.status == "done" {
+        let made: str = (j.output ?? (if j.kind == "captions" { "captions" } else { "words" })).clone()
+        if j.kind == "captions" { e.say_speech("Added $made") }
+        if j.kind == "transcript" { e.say_speech("Transcript ready: $made") }
+        if j.kind == "matte" && j.output == .Some("nobody") { e.news("No person was found in ${j.label.replace("Finding the person in ", "")}, so it shows and exports as recorded.") }
+        if writes_export(j) && j.message is .Some(text) { e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Warning }) }
+        return
+    }
+    if j.status != "failed" { return }
+    match j.kind {
+        "captions" => e.error("Captions failed: $why")
+        "transcript" => e.error("Transcript failed: $why")
+        "beats" => e.error("The beat could not be found: $why")
+        "audio" | "separation-model" | "enhance-model" | "object-model" => e.error(failed)
+        "speech-model" => e.error(why)
+        "scene-model" => e.error("Scene model failed: $why")
+        "proxy" => e.error("$failed. The preview plays the original file, which can stutter.")
+        "matte" => e.error("$failed. The clip shows as recorded; choose None for its background to export it.")
+        "eyes" => e.error("$failed. The clip shows as recorded; turn Eye contact off to export it.")
+        "stabilize" => e.error("$failed. The clip shows as recorded; turn Stabilization off to export it.")
+        "enhance" => e.error("$failed. The clip shows the original; turn Enhance off to export it.")
+        "object" => e.error("$failed. The rest of the clip shows as recorded; try again or clear Cut out object to export it.")
+        "vision-models" => match j.label {
+            "Person model" => e.error_with(failed, "Try again", .Do(.DownloadModels { set: "background" }))
+            "Person models" => e.error_with(failed, "Try again", .Do(.DownloadModels { set: "person" }))
+            "Face models" => e.error_with(failed, "Try again", .Do(.DownloadModels { set: "eyes" }))
+            "Face model" => e.error_with(failed, "Try again", .Do(.DownloadModels { set: "face" }))
+            "Cover models" | "Face and person models" => e.error_with("Face and person models failed: $why", "Get set up", .Do(.GetSetUp { step: "vision" }))
+            "Voice separation model" | "Enhancing model" | "Object model" => e.error(failed)
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// What a speech job made. A sentence after the count says what to do next, so its toast waits to be read, until the next
+/// one.
+priv fn Editor.say_speech(mut e: Editor, text: str) {
+    e.cmds.retract("speech")
+    e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Success, sticky: text.contains(". "), tag: "speech" })
+}
+
+/// The dialog closes once an export starts, so a toast reports the result; a failure the open dialog shows itself.
+priv fn Editor.say_export(mut e: Editor, j: nz.app.api.JobEvent) {
+    if j.status == "done" {
+        let action: Option<(str, Msg)> = if j.output is .Some(path) { .Some(("Show in folder", .Do(.ShowInFolder { path: path.clone() }))) } else { .None }
+        e.cmds.toast("Export finished", nz.ui.kit.ToastSpec<Msg> { kind: .Success, action })
+    }
+    if j.status == "done" || j.status == "cancelled" { e.exports.job = .None }
+    if j.status == "failed" && !e.exports.open { e.error_with("Export failed: ${nz.ui.plain.text(j.message ?? "")}", "Details", .Do(.ShowExport)) }
+}
+
+priv fn Editor.end_export(mut e: Editor, j: nz.app.api.JobEvent) {
+    if j.status == "running" { return }
+    if j.status != "done" && e.running_exports().is_empty() { e.exports.popover = false }
+    let started: Option<Export> = .None
+    for s in e.exports.started { if s.0 == j.id { started = .Some(s.1.clone()) } }
+    if j.status != "failed" { e.exports.started.retain { s => s.0 != j.id } }
+    if j.status != "done" { return }
+    let .Some(path) = j.output else { return }
+    let slash: Option<u64> = .None
+    for i in 0..path.len() { if path.byte(i) == 47u8 || path.byte(i) == 92u8 { slash = .Some(i) } }
+    let folder = if slash is .Some(i) { "${path[0..i]}" } else { path.clone() }
+    let file = if slash is .Some(i) { "${path[i + 1..path.len()]}" } else { path.clone() }
+    let made = if started is .Some(s) { s.clone() } else { Export { path: path.clone(), name: file.clone(), folder: folder.clone(), started_ms: e.now_ms } }
+    if made.files is .None { made.name = file }
+    made.path = path.clone()
+    made.folder = folder
+    e.exports.last = .Some(Exported { export: made, finished_ms: e.now_ms })
+    e.ask_app(.ExportDestination { path: path.clone() }, .Inner(.Bytes { path: path.clone() }))
+}

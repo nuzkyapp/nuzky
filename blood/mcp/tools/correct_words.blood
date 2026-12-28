@@ -52,5 +52,50 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.CorrectWords, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("correct_words") }
+/// The words the fixes mean. One numbered by its sentence, whose first word shows something else than expected, means the only
+/// word of that sentence that reads so.
+priv fn fixes(derived: nz.mcp.transcript.Derived, corrections: Vec<nz.mcp.params.WordFix>) -> Vec<nz.mcp.transcript.Fix> {
+    let sentences = nz.mcp.transcript.sentences(derived.words)
+    let all: Vec<nz.mcp.transcript.Fix> = []
+    for c in corrections { all.push(nz.mcp.transcript.Fix { i: meant(derived, sentences, c) ?? c.i, text: c.text.clone(), expected: c.expected.clone() }) }
+    all
+}
+
+priv fn meant(derived: nz.mcp.transcript.Derived, sentences: Vec<nz.analysis.Between>, fix: nz.mcp.params.WordFix) -> Option<u64> {
+    let expected = nz.unicode.trim(fix.expected?).to_owned()
+    let at = sentences.find_index({ s => s.from == fix.i })?
+    let found: Option<u64> = .None
+    for i in sentences[at].from..=sentences[at].to {
+        if nz.unicode.trim(derived.words[i].text) != expected { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(i)
+    }
+    found
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.CorrectWords, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("correct_words", nz.mcp.json.of(args))])
+    if b.apply_again(args.run_id, request, arguments, "transcript arguments")? is .Some(answer) { return answer.clone() }
+    let derived = b.said_in(state.project)
+    nz.mcp.transcript.check_word_key(state.project, derived, args.transcript_key)?
+    let plan = nz.mcp.transcript.plan_correction(state.project, derived, fixes(derived, args.corrections))?
+    let preview = b.media_project(state.project)
+    for edit in plan.edits { let _ = preview.apply(edit.clone()) catch { why => fail why.context("EDIT_REJECTED: preview failed") } }
+    nz.session.validate(preview)?
+    let after = nz.mcp.transcript.derive(preview, b.host.transcripts)
+    let words: Vec<nz.serde.Value> = []
+    for w in plan.words { words.push(nz.mcp.json.object([("i", nz.mcp.json.count(w.i)), ("before", nz.mcp.json.text(w.from)), ("after", nz.mcp.json.text(w.to))])) }
+    let response = nz.mcp.json.object([
+        ("words", .List(words)),
+        ("captions_changed", nz.mcp.json.texts(plan.captions)),
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(preview, after.words))),
+    ])
+    if !plan.captions_kept.is_empty() {
+        nz.mcp.json.set(mut response, "captions_kept", nz.mcp.json.texts(plan.captions_kept))
+        nz.mcp.json.set(mut response, "note", nz.mcp.json.text("captions_kept show a part of a corrected word whose other part was deleted, moved or edited by hand, so they were left as they are; build_captions makes them again from the corrected words"))
+    }
+    b.apply_new(nz.mcp.PlannedEdit { run: args.run_id.clone(), request, arguments, edits: plan.edits, expect: state.unchanged(), response })?
+}

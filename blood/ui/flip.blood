@@ -1,0 +1,11 @@
+/// Mirrored pictures. The rest is `Clip.flips`, `Crop.flipped`, `Mask.flipped` and `Transform.flipped` of `nz.model`.
+namespace nz.ui.flip
+
+@derive(Copy, Eq, Show) pub enum Axis { Horizontal, Vertical }
+
+/// The corners of a clip's box in the order the picture as recorded has them, from its top left clockwise, so a point along
+/// them is the point of the recorded picture that shows there.
+pub fn recorded_frame(q: nz.ui.hit.Quad, flips: nz.model.Flips) -> nz.ui.hit.Quad {
+    let across = if flips.horizontal { nz.ui.hit.Quad { a: q.b, b: q.a, c: q.d, d: q.c } } else { q }
+    if flips.vertical { nz.ui.hit.Quad { a: across.d, b: across.c, c: across.b, d: across.a } } else { across }
+}

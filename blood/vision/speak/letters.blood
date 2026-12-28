@@ -1,0 +1,349 @@
+/// Text for the voices that read letters, as it is said: numbers, dates, amounts and abbreviations in words, with which
+/// written word each spoken one belongs to, so captions show the text as it is written.
+namespace nz.vision.speak.letters
+
+/// What the rules for Czech do not know or read wrong.
+priv const OWN: [(str, str); 13] = [
+    ("s.r.o.", "es er ó"),
+    ("s. r. o.", "es er ó"),
+    ("a.s.", "á es"),
+    ("a. s.", "á es"),
+    ("v ul.", "v ulici"),
+    ("na ul.", "na ulici"),
+    ("tel.", "telefon"),
+    ("tzv.", "takzvaně"),
+    ("mj.", "mimo jiné"),
+    ("popř.", "popřípadě"),
+    ("příp.", "případně"),
+    ("resp.", "respektive"),
+    ("vč.", "včetně"),
+]
+
+/// How the letters of an abbreviation are said.
+priv const LETTERS: [(u32, str); 25] = [
+    ('B', "bé"), ('C', "cé"), ('Č', "čé"), ('D', "dé"), ('Ď', "ďé"), ('F', "ef"), ('G', "gé"), ('H', "há"), ('J', "jé"), ('K', "ká"),
+    ('L', "el"), ('M', "em"), ('N', "en"), ('P', "pé"), ('Q', "kvé"), ('R', "er"), ('Ř', "eř"), ('S', "es"), ('Š', "eš"), ('T', "té"),
+    ('V', "vé"), ('W', "dvojité vé"), ('X', "iks"), ('Z', "zet"), ('Ž', "žet"),
+]
+/// Those that are also words of their own, as they start a sentence.
+priv const PREPOSITIONS: str = "V K S Z"
+/// What may follow the short form of seconds; before another word an s means "with".
+priv const AFTER_SECONDS: str = "a i nebo až"
+
+/// A text of fewer letters is said after a sentence that is cut off then: alone, one network babbles on after it, and the
+/// other lost "Dobrou chuť!" four times of four.
+priv const SHORT: u64 = 40
+
+priv fn lead(language: str) -> Option<str> {
+    match language { "cs" => .Some("Tak dobře, poslouchejte, prosím, tohle."), "en" => .Some("All right, please listen to this now."), _ => .None }
+}
+
+/// A run of words or of bytes, without its end.
+@derive(Copy, Eq, Show)
+struct Range { start: u64, end: u64 }
+
+/// A text as a voice says it.
+@derive(Eq, Show)
+struct Said {
+    /// The words, parted by single spaces.
+    text: str
+    /// As they are written.
+    written: Vec<str>
+    /// The spoken words of each written one; none for what is not said.
+    words: Vec<Range>
+}
+
+/// The same text, after a sentence in `language` when it is too short to say alone.
+fn Said.long_enough(move s: Said, language: str) -> Said {
+    let letters: u64 = 0
+    for c in s.text.chars() { if nz.unicode.char.is_alphanumeric(c) { letters += 1 } }
+    if letters == 0 || letters >= SHORT { return s }
+    match lead(language) { .Some(lead) => Said.after(move s, lead), .None => s }
+}
+
+/// The same text said after `lead`, whose words belong to none of the written ones.
+fn Said.after(move s: Said, lead: str) -> Said {
+    let first = words(lead).len()
+    Said { text: "$lead ${s.text}", written: s.written.clone(), words: [Range { start: range.start + first, end: range.end + first } for range in s.words] }
+}
+
+/// Where each spoken word lies in the text, without the marks around it.
+fn Said.places(s: Said) -> Vec<Range> {
+    let places: Vec<Range> = []
+    for word in words(s.text) {
+        let own = letters_of(s.text[word.start..word.end])
+        places.push(Range { start: word.start + own.start, end: word.start + std.num.max(own.end, own.start) })
+    }
+    places
+}
+
+/// From the first letter or digit of a word to its last one; the whole word when it has none.
+priv fn letters_of(word: str) -> Range {
+    let (at, first, last): (u64, Option<u64>, u64) = (0, .None, word.len())
+    while at < word.len() {
+        let next = word.decode_char(at)
+        at += next.len
+        if nz.unicode.char.is_alphanumeric(next.c) {
+            if first.is_none() { first = .Some(at - next.len) }
+            last = at
+        }
+    }
+    Range { start: first ?? 0, end: last }
+}
+
+/// Where the words of a text are, without what is only marks.
+fn words(text: str) -> Vec<Range> {
+    let words: Vec<Range> = []
+    let (at, start, letters): (u64, u64, bool) = (0, 0, false)
+    while at < text.len() {
+        let next = text.decode_char(at)
+        if nz.unicode.char.is_whitespace(next.c) {
+            if letters { words.push(Range { start, end: at }) }
+            start = at + next.len
+            letters = false
+        } else if nz.unicode.char.is_alphanumeric(next.c) {
+            letters = true
+        }
+        at += next.len
+    }
+    if letters { words.push(Range { start, end: text.len() }) }
+    words
+}
+
+/// Reads texts in one language. Give it back with `close`.
+linear struct Letters { priv rules: nz.foreign.textnorm.Normalizer, priv language: str }
+
+/// Reads texts in `language`, "cs" or "en".
+fn Letters.new(language: str) -> Letters needs { nz.foreign.Native } {
+    Letters { rules: nz.foreign.textnorm.Normalizer.new(), language: language.clone() }
+}
+
+fn Letters.close(move l: Letters) needs { nz.foreign.Native } {
+    let Letters { rules, .. } = move l
+    nz.foreign.textnorm.Normalizer.close(move rules)
+}
+
+priv fn Letters.normalized(l: Letters, text: str) -> str needs { nz.foreign.Native } fails { nz.engine.Error } {
+    l.rules.normalize(text, l.language) catch { e => fail nz.engine.Error.new(e.message) }
+}
+
+priv fn Letters.spoken(l: Letters, text: str) -> str needs { nz.foreign.Native } fails { nz.engine.Error } {
+    if l.language == "cs" { l.czech(text)? } else { l.plain(text)? }
+}
+
+priv fn Letters.plain(l: Letters, text: str) -> str needs { nz.foreign.Native } fails { nz.engine.Error } {
+    let said = l.normalized(without_pictures(text).replace("https://", "").replace("http://", ""))?
+    std.text.join([word.to_owned() for word in nz.unicode.split_whitespace(said)], " ")
+}
+
+priv fn Letters.czech(l: Letters, text: str) -> str needs { nz.foreign.Native } fails { nz.engine.Error } {
+    let whole = " ${without_pictures(text)} "
+    for (short, long) in OWN {
+        // Only whole words, whatever follows them.
+        for before in [" ", "("] {
+            whole = whole.replace("$before$short", "$before$long")
+            whole = whole.replace("$before${capital(short)}", "$before${capital(long)}")
+        }
+    }
+    let said = l.normalized(l.with_units(whole.replace("https://", "").replace("http://", ""))?)?
+    // A text all in capitals has no abbreviations to tell apart.
+    let spells = nz.vision.speak.words.any(said, { c => nz.unicode.char.is_lowercase(c) })
+    let out: Vec<str> = []
+    for word in nz.unicode.split_whitespace(said) { out.push(if spells { spelled(word.to_owned()) } else { word.to_owned() }) }
+    std.text.join(out, " ")
+}
+
+/// 90 s in seconds, 2x as twice and min. as at least where it is not minutes, which the rules do not tell.
+priv fn Letters.with_units(l: Letters, text: str) -> str needs { nz.foreign.Native } fails { nz.engine.Error } {
+    let words = nz.unicode.split_whitespace(text)
+    let said: Vec<str> = []
+    for i in 0..words.len() {
+        let word: view str = words[i]
+        let bare: view str = nz.unicode.trim_end_matches(word, { c => !nz.unicode.char.is_alphanumeric(c) && c != '×' })
+        let marks: view str = word[bare.len()..word.len()]
+        let last = i + 1 >= words.len()
+        if times(bare) is .Some(count) {
+            said.push(if count == 1 { "jednou$marks" } else { "${l.normalized("$count")?}krát$marks" })
+            continue
+        }
+        let before: Option<u64> = if i > 0 { number(after_last_mark(words[i - 1])) } else { .None }
+        if before is .Some(count) {
+            let ends = !marks.is_empty() || last || nz.vision.speak.words.among(AFTER_SECONDS, words[i + 1])
+            if bare == "s" && ends {
+                let seconds = if count == 1 { "sekunda" } else if count >= 2 && count <= 4 { "sekundy" } else { "sekund" }
+                said.push("$seconds$marks")
+                continue
+            }
+        } else {
+            // Max. at the end of a sentence is a phone or a person, and before "min." some words count as a number does.
+            let few = i > 0 && (words[i - 1] == "pár" || words[i - 1] == "několik" || words[i - 1] == "půl")
+            if !few && !last && !(word.contains("M") && !starts_with_digit(words[i + 1])) {
+                let long: Option<str> = match without_bracket(word) { "min." => .Some("minimálně"), "max." => .Some("maximálně"), "Min." => .Some("Minimálně"), "Max." => .Some("Maximálně"), _ => .None }
+                if long is .Some(long) {
+                    said.push(nz.engine.owned(word.to_owned().replace(without_bracket(word).to_owned(), long)))
+                    continue
+                }
+            }
+        }
+        said.push(word.to_owned())
+    }
+    std.text.join(said, " ")
+}
+
+/// How many times 2x says.
+priv fn times(bare: str) -> Option<u64> {
+    let mark: u64 = if bare.ends_with("x") { 1 } else if bare.ends_with("×") { 2 } else { return .None }
+    number(bare[0..bare.len() - mark])
+}
+
+priv fn without_bracket(word: str) -> view str from { word } { nz.unicode.trim_start_matches(word, { c => c == '(' }) }
+
+priv fn starts_with_digit(word: str) -> bool {
+    if nz.vision.speak.words.first_char(without_bracket(word)) is .Some(c) { c >= '0' && c <= '9' } else { false }
+}
+
+/// What follows the last comma or dash of a word, such as the 4 of 2–4.
+priv fn after_last_mark(word: str) -> view str from { word } {
+    let (at, from_): (u64, u64) = (0, 0)
+    while at < word.len() {
+        let next = word.decode_char(at)
+        at += next.len
+        if next.c == ',' || next.c == '-' || next.c == '–' { from_ = at }
+    }
+    word[from_..word.len()]
+}
+
+/// A whole number of 32 bits, as Rust reads one.
+priv fn number(word: str) -> Option<u64> {
+    let digits: view str = without_bracket(word)
+    let start: u64 = if digits.starts_with("+") { 1 } else { 0 }
+    if start == digits.len() { return .None }
+    let value: u64 = 0
+    for b in std.bytes.of_str(digits)[start..digits.len()] {
+        if b < '0' || b > '9' { return .None }
+        value = value * 10 + (b - '0').to_u64()
+        if value > 0xffff_ffff { return .None }
+    }
+    .Some(value)
+}
+
+fn Letters.read(l: Letters, text: str) -> Said needs { nz.foreign.Native } fails { nz.engine.Error } {
+    let said = l.spoken(text)?
+    // The rules may take the last dot with an abbreviation, and the voices need it to end the sentence.
+    let ends = false
+    for mark in [".", "!", "?", "…", ":", ";", ","] { ends = ends || said.ends_with(mark) }
+    if !ends {
+        let end = nz.vision.speak.words.last_char(nz.unicode.trim_end(text))
+        std.text.push_scalar(mut said, if end == '!' || end == '?' || end == '…' { end } else { '.' })
+    }
+    let written: Vec<str> = []
+    for word in nz.unicode.split_whitespace(text) { written.push(word.to_owned()) }
+    let spoken: Vec<str> = []
+    for word in words(said) { spoken.push(plain(said[word.start..word.end])) }
+    let same = in_common([plain(word) for word in written], spoken)
+    same.push((written.len(), spoken.len()))
+    let ranges: Vec<Range> = []
+    let (from_, heard): (u64, u64) = (0, 0)
+    for (at, other) in same {
+        l.share(written.view_of()[from_..at], spoken.view_of()[heard..other], heard, mut ranges)?
+        if at < written.len() { ranges.push(Range { start: other, end: other + 1 }) }
+        from_ = at + 1
+        heard = other + 1
+    }
+    Said { text: said, written, words: ranges }
+}
+
+/// Gives the words of `spoken`, the first of which is number `first`, to those of `written` they are said for, by how much
+/// each takes when it is read alone: 24. 12. as four words and two.
+priv fn Letters.share(l: Letters, written: [str], spoken: [str], first: u64, mut ranges: Vec<Range>) needs { nz.foreign.Native } fails { nz.engine.Error } {
+    let sizes: Vec<u64> = []
+    for word in written {
+        let size: u64 = 0
+        for c in l.spoken(word)?.chars() { if nz.unicode.char.is_alphanumeric(c) { size += 1 } }
+        sizes.push(size)
+    }
+    let (total, letters): (u64, u64) = (0, 0)
+    for size in sizes { total += size }
+    for word in spoken { letters += nz.vision.speak.words.count_chars(word) }
+    let (at, said, wanted): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..sizes.len() {
+        wanted += sizes[i]
+        let from_ = at
+        // Every word that is said gets at least one, and the last of them what is left.
+        let after: u64 = 0
+        for size in sizes.view_of()[i + 1..sizes.len()] { if size > 0 { after += 1 } }
+        while sizes[i] > 0 && at < spoken.len() {
+            let next = nz.vision.speak.words.count_chars(spoken[at])
+            let enough = (said + next / 2) * total > wanted * letters || spoken.len() - at <= after
+            if after > 0 && at > from_ && enough { break }
+            said += next
+            at += 1
+        }
+        ranges.push(Range { start: first + from_, end: first + at })
+    }
+}
+
+/// `text` with spaces in place of emoji and what joins them, which are seen and not said.
+priv fn without_pictures(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let picture = c >= 0x2600 && c <= 0x27bf || c >= 0x2b00 && c <= 0x2bff || c >= 0x1f000 && c <= 0x1faff || c == 0xfe0f || c == 0x200d || c == 0x20e3
+        std.text.push_scalar(mut out, if picture { ' ' } else { c })
+    }
+    out
+}
+
+/// The word as it starts a sentence.
+priv fn capital(word: str) -> str from {} {
+    if word.is_empty() { return "" }
+    let first = word.decode_char(0)
+    "${nz.unicode.char.to_uppercase(first.c)}${word[first.len..word.len()]}"
+}
+
+/// An abbreviation that cannot be read as a word, such as ČR or DPH, by its letters.
+priv fn spelled(word: str) -> str from {} {
+    let own = letters_of(word)
+    let letters: view str = word[own.start..own.end]
+    if letters.is_empty() || nz.vision.speak.words.among(PREPOSITIONS, letters) { return word.clone() }
+    let names: Vec<str> = []
+    for c in letters.chars() {
+        let known: Option<str> = .None
+        for (letter, name) in LETTERS { if letter == c { known = .Some(name.clone()) } }
+        names.push(known ?? return word.clone())
+    }
+    "${word[0..own.start]}${std.text.join(names, " ")}${word[own.end..word.len()]}"
+}
+
+priv fn plain(word: str) -> str {
+    let out = ""
+    for c in word.chars() { if nz.unicode.char.is_alphanumeric(c) { nz.unicode.char.push_lowercase(mut out, c) } }
+    out
+}
+
+/// The places of the longest run of words two texts have in common, in order.
+priv fn in_common(a: [str], b: [str]) -> Vec<(u64, u64)> {
+    let row = b.len() + 1
+    let most = std.Vec.filled<u16>((a.len() + 1) * row, 0)
+    for down in 0..a.len() {
+        let i = a.len() - 1 - down
+        for back in 0..b.len() {
+            let j = b.len() - 1 - back
+            let at = i * row + j
+            most[at] = if a[i] == b[j] && !a[i].is_empty() { most[at + row + 1] + 1 } else { std.num.max(most[at + row], most[at + 1]) }
+        }
+    }
+    let (i, j): (u64, u64) = (0, 0)
+    let common: Vec<(u64, u64)> = []
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] && !a[i].is_empty() {
+            common.push((i, j))
+            i += 1
+            j += 1
+        } else if most[(i + 1) * row + j] >= most[i * row + j + 1] {
+            i += 1
+        } else {
+            j += 1
+        }
+    }
+    common
+}

@@ -1,0 +1,639 @@
+/// Keeps Your style and My caption styles the same on every computer signed in to the same Nuzky account. A computer sends its
+/// change to the account a few seconds after it, and looks for the others' changes when Nuzky starts, when its window comes to
+/// the front, when Settings › Account shows and every five minutes. When both changed the style meanwhile the newer change
+/// wins, and the older one stays in Versions on the computer it was made on. Caption styles merge by name: one added, changed
+/// or deleted on either side stays so, and when both changed the same style this computer's wins. The account keeps every
+/// revision with the computer it came from, which the History dialog lists and restores.
+namespace nz.app.sync
+
+/// What Settings › Account shows of syncing.
+@derive(Default, Eq, Show) pub struct SyncStatus {
+    pub syncing: bool
+    /// When this computer and the account last agreed, in milliseconds since 1970.
+    pub synced_ms: Option<u64>
+    /// Why the last sync failed, in plain words.
+    pub error: Option<str>
+}
+
+/// What restoring a revision does to one caption style.
+@derive(Copy, Eq, Show) pub enum CaptionChange {
+    /// Not in My styles now; restoring brings it back.
+    Back
+    /// Only in My styles now; restoring deletes it.
+    Goes
+    /// Restoring changes how it looks.
+    Changes
+    Same
+}
+
+/// A revision as the History dialog previews it.
+@derive(Eq) pub struct RevisionView {
+    /// For Your style: EDIT.md in that revision and now; none without a style.
+    pub text: Option<str>
+    pub now_text: Option<str>
+    /// For caption styles: every style in that revision or now, by name.
+    pub caption_styles: Vec<(str, CaptionChange)>
+    /// Restoring it would change nothing.
+    pub same: bool
+    /// Stands for the style or caption styles as this preview compared with, so Restore never replaces a change that came
+    /// after it.
+    pub seen: str
+}
+
+/// How often a computer looks for the others' changes while nothing else asks it to.
+priv const EVERY_NS: u64 = 300_000_000_000
+/// A change waits this long for the next one, so a burst of them is sent once.
+priv const SETTLE_NS: u64 = 2_000_000_000
+/// The window coming to the front looks for changes at most this often.
+priv const FRONT_EVERY_NS: u64 = 60_000_000_000
+/// How soon a change is noticed.
+priv const LOOK_NS: u64 = 250_000_000
+/// Times a document is read again when someone stored another revision while this one was sent.
+priv const ATTEMPTS: u64 = 3
+
+priv const STYLE: str = "style"
+priv const CAPTIONS: str = "caption-styles"
+
+/// Syncs soon, a few seconds after the last call.
+pub fn nudge(state: nz.app.State) { state.nudged.with_mutex({ mut nudged => { nudged = true } }) }
+
+/// Nuzky's window came to the front, where the user may have come from another computer.
+pub fn came_to_front(state: nz.app.State) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let looks = state.front.with_mutex({ mut last =>
+        let due = if last is .Some(at) { now - std.num.min(at, now) >= FRONT_EVERY_NS } else { true }
+        if due { last = .Some(now) }
+        due
+    })
+    if looks { nudge(state) }
+}
+
+pub fn status(state: nz.app.State) -> SyncStatus { state.syncing.with_mutex({ mut status => status.clone() }) }
+
+/// Whether the account is still to say what the other computers did to the style since Nuzky started.
+fn waits_for_account(state: nz.app.State) -> bool needs { nz.account.oauth.Host } {
+    let account = try nz.app.account.status(state, false)
+    if !(account is .Ok(.SignedIn { .. })) { return false }
+    let now = status(state)
+    now.syncing || now.synced_ms.is_none()
+}
+
+/// What the Undo of the last restore puts back: the style's version before it, or My caption styles as they were.
+enum Before {
+    Style(u64)
+    Captions(Vec<nz.model.edit.CaptionPreset>)
+}
+
+/// The last restore's number and what it replaced; an Undo names the restore it belongs to.
+@derive(Default)
+struct Restores { count: u64 = 0, last: Option<(u64, Before)> = .None }
+
+/// What the History dialog and the Undo of a restore take.
+pub bundle Restoring = { nz.account.oauth.Host, nz.model.edit.Ids, nz.app.awaited.Styles }
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// The same text for the same content.
+priv fn fingerprint(json: str) -> str {
+    let hash = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut hash, json)
+    std.text.fmt_hex_u64(hash, 16)
+}
+
+/// The style's fingerprint, whenever and by whom it changed.
+priv fn style_fingerprint(style: nz.app.awaited.Shared) -> str {
+    fingerprint(std.json.encode(nz.app.awaited.Shared { at_ms: 0, label: "", ..style.clone() }))
+}
+
+priv fn check(kind: str) fails { nz.model.Error } {
+    if kind != STYLE && kind != CAPTIONS { fail failed("INVALID_ARGUMENTS: no synced $kind") }
+}
+
+/// `value` as a `T`, or why not after `context`.
+priv fn read<T: std.Json>(value: nz.serde.Value, context: str) -> T fails { nz.model.Error } {
+    let json = std.json.encode(value)
+    match try std.json.decode<T>(json) {
+        .Ok(read) => read
+        .Err(bad) => fail failed(nz.serde.message(bad, json)).context(context)
+    }
+}
+
+/// The revisions of Your style (`style`) or My caption styles (`caption-styles`) the account keeps.
+pub fn history(state: nz.app.State, kind: str) -> Vec<nz.account.Revision> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    check(kind)?
+    let .Some(all) = nz.app.account.account(state).history(kind)? else { fail failed("SIGNED_OUT: sign in to see the history") }
+    all
+}
+
+/// A revision the account still keeps, with its body.
+priv fn kept(state: nz.app.State, kind: str, revision: u64) -> (nz.account.Revision, nz.serde.Value) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let .Some(found) = nz.app.account.account(state).revision(kind, revision)? else { fail failed("NOT_KEPT: the account no longer keeps that version") }
+    found
+}
+
+/// A revision as the History dialog previews it.
+pub fn revision(state: nz.app.State, kind: str, revision: u64) -> RevisionView needs { Restoring } fails { nz.model.Error } {
+    check(kind)?
+    let (_, body) = kept(state, kind, revision)?
+    if kind == STYLE {
+        let then = read<nz.app.awaited.Shared>(body, "NEWER_NUZKY: reading that version")?
+        let now = nz.app.awaited.Styles.shared()?
+        return RevisionView {
+            text: then.text.clone(), now_text: now.text.clone(), caption_styles: [], same: then.same(now), seen: style_fingerprint(now),
+        }
+    }
+    let then = restorable(body)
+    let now = nz.mcp.caption_styles.list()?
+    let changes = caption_changes(then, now)
+    let same = changes.all({ change => change.1 is .Same })
+    RevisionView { text: .None, now_text: .None, caption_styles: changes, same, seen: fingerprint(std.json.encode(now)) }
+}
+
+priv fn place(styles: [nz.model.edit.CaptionPreset], name: str) -> Option<u64> {
+    let wanted = nz.mcp.caption_styles.normalized(name)
+    for i in 0..styles.len() { if nz.mcp.caption_styles.normalized(styles[i].name) == wanted { return .Some(i) } }
+    .None
+}
+
+/// Every style of `then` or `now`, by name, with what going back to `then` does to it.
+fn caption_changes(then: [nz.model.edit.CaptionPreset], now: [nz.model.edit.CaptionPreset]) -> Vec<(str, CaptionChange)> {
+    let changes: Vec<(str, CaptionChange)> = []
+    for style in then {
+        let change = match place(now, style.name) {
+            .None => CaptionChange.Back
+            .Some(i) => if now[i] != style { CaptionChange.Changes } else { CaptionChange.Same }
+        }
+        changes.push((style.name.clone(), change))
+    }
+    for style in now { if place(then, style.name) is .None { changes.push((style.name.clone(), .Goes)) } }
+    changes
+}
+
+/// Makes a revision the style or My caption styles again, as a change of this computer's, which then syncs to the others.
+/// Answers the restore's number, which its Undo names; `captions_changed` hears when My caption styles changed.
+pub fn restore(state: nz.app.State, kind: str, revision: u64, seen: str, captions_changed: () -> ()) -> u64 needs { Restoring } fails { nz.model.Error } {
+    check(kind)?
+    let (shown, body) = kept(state, kind, revision)?
+    let before = if kind == STYLE {
+        let then = read<nz.app.awaited.Shared>(body, "NEWER_NUZKY: reading that version")?.chosen()
+        let label = "Restored: ${if shown.label.is_empty() { "an earlier version" } else { shown.label.clone() }}"
+        let now = nz.app.awaited.Styles.shared()?
+        if style_fingerprint(now) != seen { fail failed("RESTORE_CHANGED: your style changed meanwhile") }
+        let version = nz.app.awaited.Styles.view()?.version
+        if !nz.app.awaited.Styles.take_shared(then, now, label)? { fail failed("RESTORE_CHANGED: your style changed meanwhile") }
+        Before.Style(version)
+    } else {
+        let now = nz.mcp.caption_styles.list()?
+        let current = fingerprint(std.json.encode(now)) == seen
+        if !current || !nz.mcp.caption_styles.replace(now, restorable(body))? { fail failed("RESTORE_CHANGED: your caption styles changed meanwhile") }
+        captions_changed()
+        Before.Captions(now)
+    }
+    let number = state.restores.with_mutex({ mut restores =>
+        let number = restores.count
+        restores.count += 1
+        restores.last = .Some((number, before))
+        number
+    })
+    nudge(state)
+    number
+}
+
+/// Puts back what restore `number` replaced on this computer, also what had not synced yet, while it is the last restore.
+/// `captions_changed` hears when My caption styles changed.
+pub fn undo_restore(state: nz.app.State, number: u64, captions_changed: () -> ()) needs { Restoring } fails { nz.model.Error } {
+    let before: Option<Before> = state.restores.with_mutex({ mut restores =>
+        if restores.last is .Some(last) && last.0 == number {
+            let taken = std.mem.replace(mut restores.last, .None)
+            if taken is .Some(one) { .Some(one.1.clone()) } else { .None }
+        } else {
+            .None
+        }
+    })
+    let .Some(before) = before else { fail failed("NOTHING_TO_UNDO: a later restore replaced this one; restore from History instead") }
+    match before {
+        .Style(index) => { let _ = nz.app.awaited.Styles.act(.Restore { index })? }
+        .Captions(styles) => {
+            let now = nz.mcp.caption_styles.list()?
+            if !nz.mcp.caption_styles.replace(now, styles.clone())? { fail failed("RESTORE_CHANGED: your caption styles changed meanwhile") }
+            captions_changed()
+        }
+    }
+    nudge(state)
+}
+
+/// The caption styles of a revision this version can read and use, in their order.
+priv fn restorable(body: nz.serde.Value) -> Vec<nz.model.edit.CaptionPreset> {
+    let styles: Vec<nz.model.edit.CaptionPreset> = []
+    if nz.mcp.json.copy(body, "styles") is .List(all) { for one in all { join(mut styles, one) } }
+    styles
+}
+
+/// Adds `style` when this version can read and use it.
+priv fn join(mut styles: Vec<nz.model.edit.CaptionPreset>, style: nz.serde.Value) {
+    let known: Option<nz.model.edit.CaptionPreset> = try std.json.decode<nz.model.edit.CaptionPreset>(std.json.encode(style))
+    if known is .Some(preset) && (try nz.mcp.caption_styles.check(preset, styles)) is .Ok(_) { styles.push(preset) }
+}
+
+/// What syncing takes.
+pub bundle Syncing = { nz.app.diagnostics.Logging, Restoring, nz.app.Native }
+
+priv struct Work { state: nz.app.State, events: nz.app.Events }
+
+priv fn Work.release(move w: Work) needs { std.sys.Fs, nz.app.Native } {
+    let Work { state, events } = move w
+    nz.app.State.release(move state)
+    nz.app.Events.release(move events)
+}
+
+/// Syncs on a thread of its own from now on, first at once, until `State.end`. Tells `events` when syncing starts, ends or
+/// fails and when it changed My caption styles.
+pub fn start(state: nz.app.State, events: nz.app.Events) -> Option<std.sys.Thread<()>> needs { Syncing } {
+    match move std.sys.Thread.spawn(Work { state: state.share(), events: events.share() }, .{ name: .Some("account-sync") }, { move work => go_on(move work) }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            Work.release(move arg)
+            std.Log.error("Syncing with the Nuzky account could not start: ${nz.session.files.io(error).message}")
+            .None
+        }
+    }
+}
+
+/// A bug ends syncing until Nuzky starts again, as what it held then stays held.
+priv fn go_on(move w: Work) needs { Syncing } {
+    nudge(w.state)
+    while wait(w.state) && w.state.goes_on(SETTLE_NS) {
+        nz.app.rest.wait(w.state)
+        w.state.nudged.with_mutex({ mut nudged => { nudged = false } })
+        let given = Work { state: w.state.share(), events: w.events.share() }
+        let done = nz.app.jobs.catching<Work, ()>(w.state, "account-sync", move given, { move thread => thread.answer({ move given => sync_now(move given) }) })
+        if done.is_err() { break }
+    }
+    Work.release(move w)
+}
+
+/// Until something changed, or it is time to look for the others' changes; false when syncing is to end.
+priv fn wait(state: nz.app.State) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + EVERY_NS
+    loop {
+        if state.nudged.with_mutex({ mut nudged => std.mem.replace(mut nudged, false) }) || std.sys.Clock.now() >= until { break true }
+        if !state.goes_on(LOOK_NS) { break false }
+        continue()
+    }
+}
+
+priv fn sync_now(move w: Work) needs { Syncing } {
+    run(w.state, w.events)
+    Work.release(move w)
+}
+
+priv fn set(state: nz.app.State, events: nz.app.Events, change: (SyncStatus) -> SyncStatus) needs { nz.app.Native } {
+    let status = state.syncing.with_mutex({ mut status =>
+        status = change(status)
+        status.clone()
+    })
+    events.emit(.SyncChanged { status })
+}
+
+/// One sync with the account, now.
+fn run(state: nz.app.State, events: nz.app.Events) needs { Syncing } {
+    let dir = nz.session.store.data_dir()
+    let lock = match move try lock(dir) {
+        .Ok(lock) => move lock
+        .Err(why) => {
+            std.Log.warn("Not syncing with the Nuzky account: ${nz.session.files.io(why).message}")
+            return
+        }
+    }
+    set(state, events, { status => SyncStatus { syncing: true, ..status.clone() } })
+    match try once(state, dir) {
+        .Ok(.None) => set(state, events, { _ => std.Default.default<SyncStatus>() })
+        .Ok(.Some(captions_changed)) => {
+            if captions_changed { events.emit(.CaptionStylesChanged) }
+            let now = wall_ms()
+            set(state, events, { _ => SyncStatus { syncing: false, synced_ms: .Some(now), error: .None } })
+        }
+        .Err(why) => {
+            std.Log.warn("Syncing with the Nuzky account failed: ${why.full()}")
+            let error = words(why.full())
+            set(state, events, { status => SyncStatus { syncing: false, error: .Some(error.clone()), ..status.clone() } })
+        }
+    }
+    std.sys.Fs.close_quiet(move lock)
+}
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64() }
+
+/// Another Nuzky with the same data folder syncs it meanwhile: this one waits.
+priv fn lock(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(nz.session.files.join(dir, "account-sync.lock")), .ReadWriteCreate, 0o644)?
+    if (try std.sys.Fs.lock(file, .Exclusive)) is .Err(why) {
+        std.sys.Fs.close_quiet(move file)
+        fail why
+    }
+    move file
+}
+
+/// What failed, in words that say what to do next.
+fn words(error: str) -> str {
+    let parted: Option<std.text.Pair> = try error.split_once(": ")
+    let (code, rest) = if parted is .Some(pair) { (pair.before.clone(), pair.after.clone()) } else { ("", error.clone()) }
+    match code {
+        "NEWER_NUZKY" => "Another device synced with a newer Nuzky. Update Nuzky to keep syncing."
+        "TOO_LARGE" => "Your style is larger than the 256 KB your account keeps. Shorten EDIT.md to sync it."
+        "STORE_UNREADABLE" => "Nuzky can't read the file with your caption styles, so it doesn't sync them. Save a caption style to replace the file."
+        "SYNC_FAILED" | "SIGNED_OUT" => "Nuzky couldn't reach your account. It tries again in a few minutes."
+        _ => "Syncing stopped: ${if code.is_empty() { rest } else { error.clone() }}. Nuzky tries again in a few minutes."
+    }
+}
+
+/// The style as this computer and the account both had it at `revision`.
+@derive(nz.serde.Serde)
+struct KeptStyle { revision: u64, content: nz.app.awaited.Shared }
+
+@derive(nz.serde.Serde)
+struct KeptCaptions { revision: u64, content: Vec<nz.serde.Value> }
+
+/// What this computer kept of the account, to tell its own changes from the others'.
+@derive(nz.serde.Serde, Default)
+struct Known {
+    /// The account it is of; another account starts afresh.
+    @nz.serde.Serde(default: true) subject: str
+    style: Option<KeptStyle>
+    caption_styles: Option<KeptCaptions>
+}
+
+priv fn known_path(dir: str) -> str { nz.session.files.join(dir, "account-sync.json") }
+
+priv fn Known.load(dir: str) -> Known needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(known_path(dir)) catch { std.sys.IoError { .. } => return std.Default.default<Known>() }
+    let read: Option<Known> = try std.json.decode<Known>(std.text.from_utf8_lossy(bytes.view_of()))
+    read ?? std.Default.default<Known>()
+}
+
+priv fn Known.save(k: Known, dir: str) needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    nz.session.write_json_atomic(known_path(dir), k) catch { why => fail why.context("Saving what was synced") }
+}
+
+priv fn Known.revisions(k: Known) -> Vec<(str, u64)> {
+    let all: Vec<(str, u64)> = []
+    if k.style is .Some(style) { all.push((STYLE.clone(), style.revision)) }
+    if k.caption_styles is .Some(styles) { all.push((CAPTIONS.clone(), styles.revision)) }
+    all
+}
+
+/// One sync of both documents, and whether it changed My caption styles; none when signed out.
+priv fn once(state: nz.app.State, dir: str) -> Option<bool> needs { Restoring } fails { nz.model.Error } {
+    let account = nz.app.account.account(state)
+    let known = Known.load(dir)
+    let .Some(documents) = account.documents(known.revisions())? else { return .None }
+    if documents.subject != known.subject {
+        let asked = !known.revisions().is_empty()
+        known = Known { subject: documents.subject.clone(), style: .None, caption_styles: .None }
+        if asked {
+            let .Some(fresh) = account.documents([])? else { return .None }
+            documents = fresh
+        }
+    }
+    let computer = computer(state)
+    let desk = Desk { account, subject: documents.subject.clone(), computer }
+    let style = try desk.sync_style(mut known.style, remote(documents, STYLE))
+    known.save(dir)?
+    let captions = try desk.sync_captions(mut known.caption_styles, remote(documents, CAPTIONS))
+    known.save(dir)?
+    style?
+    .Some(captions?)
+}
+
+priv fn remote(documents: nz.account.Documents, kind: str) -> nz.account.Remote {
+    if documents.kinds.get(kind) is .Some(found) { found.to_owned() } else { nz.account.Remote { revision: 0, body: .None } }
+}
+
+/// The document as this computer reads it.
+priv enum Theirs<T> {
+    Nothing
+    Read(T)
+    /// The one it kept, as the revision is the same.
+    Kept
+}
+
+priv fn body<T: std.Json>(remote: nz.account.Remote, kept: Option<u64>) -> Theirs<T> fails { nz.model.Error } {
+    if remote.body is .Some(value) && !(value.is_null() && remote.revision == 0) {
+        return .Read(read<T>(value, "NEWER_NUZKY: reading the account's document")?)
+    }
+    if remote.revision == 0 { return .Nothing }
+    if kept == .Some(remote.revision) { return .Kept }
+    fail failed("SYNC_FAILED: the account left out a document this computer doesn't have")
+}
+
+/// The account a sync works with.
+priv struct Desk { account: nz.account.Account, subject: str, computer: str }
+
+priv fn Desk.store(d: Desk, kind: str, revision: u64, body: nz.serde.Value, label: str) -> nz.account.Stored needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let .Some(stored) = d.account.store(d.subject, kind, revision, body, d.computer, label)? else {
+        fail failed("SIGNED_OUT: signed out or into another account while syncing")
+    }
+    stored
+}
+
+/// This computer's name as the user sees it, which the history shows beside each change.
+priv fn computer(state: nz.app.State) -> str needs { nz.sys.Host } {
+    let known = state.computer.with_mutex({ mut name => name.clone() })
+    if known is .Some(name) { return name }
+    let said: Option<str> = match std.os.target() {
+        .MacOs => {
+            let asked = nz.agent.Command.new("/usr/sbin/scutil")
+            asked.add(["--get", "ComputerName"])
+            let ran: Option<std.sys.Output> = try std.sys.Process.run(asked.system())
+            if ran is .Some(output) && nz.agent.succeeded(output.status) { .Some(output.stdout.clone()) } else { .None }
+        }
+        .Windows => nz.sys.Vars.var("COMPUTERNAME")
+        _ => try { .Some(std.sys.Fs.read_text("/etc/hostname")?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    }
+    let name = nz.unicode.trim(said ?? "").to_owned()
+    if name.is_empty() { name = "A computer" }
+    state.computer.with_mutex({ mut held => { held = .Some(name.clone()) } })
+    name
+}
+
+/// Syncs the style, `kept` being what both had last. A `kept` newer than the account's is forgotten, as after the account was
+/// restored. Once the account has all the creator changed here and only Nuzky rewrote the style since, it counts as old as the
+/// change it rewrites, so any later change of the creator's, on whatever computer, is newer.
+priv fn Desk.sync_style(d: Desk, mut kept: Option<KeptStyle>, move remote: nz.account.Remote) needs { Restoring } fails { nz.model.Error } {
+    for _ in 0..ATTEMPTS {
+        if kept is .Some(k) && k.revision > remote.revision { kept = .None }
+        let local = nz.app.awaited.Styles.shared()?
+        let (sent, base) = (false, 0u64)
+        let mine_changed = !local.is_default()
+        if kept is .Some(k) {
+            base = k.revision
+            sent = nz.app.awaited.Styles.only_rewritten_since(k.content)?
+            if sent { local.at_ms = k.content.at_ms.saturating_add(1) }
+            mine_changed = !local.same(k.content)
+        }
+        let theirs: Option<nz.app.awaited.Shared> = match body<nz.app.awaited.Shared>(remote, if base > 0 { .Some(base) } else { .None })? {
+            .Read(style) => .Some(style.clone())
+            .Kept => if kept is .Some(k) { .Some(k.content.clone()) } else { .None }
+            .Nothing => .None
+        }
+        let theirs_changed = remote.revision != base
+        if !mine_changed && !theirs_changed { return }
+        if theirs is .Some(style) && theirs_changed {
+            if style.same(local) {
+                kept = .Some(KeptStyle { revision: remote.revision, content: style.clone() })
+                return
+            }
+            if !mine_changed || newer(style, local, sent) {
+                if nz.app.awaited.Styles.take_shared(style, local, "From another device")? {
+                    kept = .Some(KeptStyle { revision: remote.revision, content: style.clone() })
+                    return
+                }
+                continue
+            }
+        }
+        match d.store(STYLE, remote.revision, nz.mcp.json.of(local), local.label)? {
+            .Revision(revision) => {
+                kept = .Some(KeptStyle { revision, content: local })
+                return
+            }
+            .Conflict(now) => remote = now.clone()
+        }
+    }
+    fail failed("SYNC_FAILED: your style kept changing while it synced")
+}
+
+/// Whether the account's style wins over this computer's when both changed: the newer change does. Nuzky rewriting an older
+/// style by itself is no change of the creator's, so once theirs are `sent` what the account has wins over it, unless there
+/// it is the same style with less of it rewritten, which is as old as this one.
+fn newer(theirs: nz.app.awaited.Shared, local: nz.app.awaited.Shared, sent: bool) -> bool {
+    if sent { return !theirs.only_rewritten() || theirs.in_form() || !local.in_form() || theirs.at_ms > local.at_ms }
+    theirs.at_ms > local.at_ms
+}
+
+@derive(nz.serde.Serde)
+priv struct Body { styles: Vec<nz.serde.Value> }
+
+priv fn values(styles: [nz.model.edit.CaptionPreset]) -> Vec<nz.serde.Value> {
+    let all: Vec<nz.serde.Value> = []
+    for style in styles { all.push(nz.mcp.json.of(style)) }
+    all
+}
+
+/// Syncs My caption styles and says whether they changed here. When they started anew, as after a damaged file was kept aside,
+/// nothing the account has is taken as deleted here. When they change while the merge is sent, the next attempt merges what the
+/// account then has against the list this computer had, so a style renamed or deleted meanwhile stays so.
+priv fn Desk.sync_captions(d: Desk, mut kept: Option<KeptCaptions>, move remote: nz.account.Remote) -> bool needs { Restoring } fails { nz.model.Error } {
+    let base: Option<Vec<nz.serde.Value>> = .None
+    for _ in 0..ATTEMPTS {
+        if kept is .Some(k) && k.revision > remote.revision { kept = .None }
+        let local = nz.mcp.caption_styles.list()?
+        let fresh = nz.mcp.caption_styles.started_anew()?
+        let (had, held): (Option<u64>, Vec<nz.serde.Value>) = if kept is .Some(k) { (.Some(k.revision), k.content.clone()) } else { (.None, []) }
+        let theirs: Vec<nz.serde.Value> = if remote.body is .Some(value) && remote.revision > 0 {
+            read<Body>(value, "NEWER_NUZKY: reading the account's caption styles")?.styles
+        } else {
+            match body<Vec<nz.serde.Value>>(remote, had)? { .Read(all) => all.clone(), .Kept => held.clone(), .Nothing => [] }
+        }
+        let agreed = base ?? if fresh { [] } else { held }
+        let (merged, mine) = merge(agreed, local, theirs)
+        if merged != theirs {
+            let whole = nz.mcp.json.object([("styles", .List(merged.clone()))])
+            match d.store(CAPTIONS, remote.revision, whole, described(theirs, merged))? {
+                .Revision(revision) => remote = nz.account.Remote { revision, body: .Some(whole) }
+                .Conflict(now) => {
+                    remote = now.clone()
+                    continue
+                }
+            }
+        }
+        let changes = mine != local
+        if !changes || nz.mcp.caption_styles.replace(local, mine)? {
+            kept = .Some(KeptCaptions { revision: remote.revision, content: merged })
+            nz.mcp.caption_styles.synced()?
+            return changes
+        }
+        base = .Some(values(local))
+        remote = nz.account.Remote { revision: remote.revision, body: .Some(nz.mcp.json.object([("styles", .List(merged))])) }
+    }
+    fail failed("SYNC_FAILED: your caption styles kept changing while they synced")
+}
+
+/// The style's name as names compare; none for something without one.
+priv fn key(style: nz.serde.Value) -> Option<str> {
+    if style.text("name") is .Some(name) { .Some(nz.mcp.caption_styles.normalized(name.to_owned())) } else { .None }
+}
+
+/// As this version reads a style, so fields it doesn't know never count as a change.
+priv fn as_read(style: nz.serde.Value) -> Option<nz.serde.Value> {
+    let known: Option<nz.model.edit.CaptionPreset> = try std.json.decode<nz.model.edit.CaptionPreset>(std.json.encode(style))
+    .Some(nz.mcp.json.of(known?))
+}
+
+/// The caption styles of the account and of this computer after merging `local` and `remote`, both changed from `base` by
+/// name. A style this version cannot read stays in the account as it is.
+fn merge(base: [nz.serde.Value], local: [nz.model.edit.CaptionPreset], remote: [nz.serde.Value]) -> (Vec<nz.serde.Value>, Vec<nz.model.edit.CaptionPreset>) {
+    let known = Map.new<str, Option<nz.serde.Value>>()
+    for style in base { if key(style) is .Some(name) { let _ = known.insert(name, as_read(style)) } }
+    let here = Map.new<str, nz.serde.Value>()
+    let names: Vec<str> = []
+    for style in local {
+        let name = nz.mcp.caption_styles.normalized(style.name)
+        names.push(name.clone())
+        if !here.contains(name) { let _ = here.insert(name, nz.mcp.json.of(style)) }
+    }
+    let merged: Vec<nz.serde.Value> = []
+    let seen = Set.new<str>()
+    for style in remote {
+        let .Some(name) = key(style) else {
+            merged.push(style.clone())
+            continue
+        }
+        if !seen.insert(name.clone()) { continue }
+        let before = known.get(name) ?? .None
+        let mine: Option<nz.serde.Value> = try here.get(name)
+        if mine != before && mine != as_read(style) {
+            if mine is .Some(changed) { merged.push(changed) }
+        } else {
+            merged.push(style.clone())
+        }
+    }
+    for i in 0..names.len() {
+        let style = nz.mcp.json.of(local[i])
+        let there: Option<Option<nz.serde.Value>> = try known.get(names[i])
+        let deleted_there = there is .Some(before) && before == .Some(style.clone())
+        if seen.insert(names[i].clone()) && !deleted_there { merged.push(style) }
+    }
+    let mine: Vec<nz.model.edit.CaptionPreset> = []
+    for style in merged { join(mut mine, style) }
+    (merged, mine)
+}
+
+priv fn name_of(style: nz.serde.Value) -> str { if style.text("name") is .Some(name) { name.to_owned() } else { "" } }
+
+priv fn find(list: [nz.serde.Value], name: str) -> Option<nz.serde.Value> {
+    let wanted = nz.mcp.caption_styles.normalized(name)
+    for style in list { if nz.mcp.caption_styles.normalized(name_of(style)) == wanted { return .Some(style.clone()) } }
+    .None
+}
+
+/// What changed between two lists of caption styles: "Added Team yellow", "Deleted Mine, changed Bold pop".
+fn described(before: [nz.serde.Value], after: [nz.serde.Value]) -> str {
+    let (added, deleted, changed): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for style in after {
+        let name = name_of(style)
+        match find(before, name) {
+            .None => added.push(name)
+            .Some(was) => if was != style { changed.push(name) }
+        }
+    }
+    for style in before { if find(after, name_of(style)) is .None { deleted.push(name_of(style)) } }
+    let parts: Vec<str> = []
+    for (verb, names) in [("added", added), ("deleted", deleted), ("changed", changed)] {
+        if !names.is_empty() { parts.push("$verb ${std.text.join(names, ", ")}") }
+    }
+    if parts.is_empty() { return "Caption styles" }
+    let text = std.text.join(parts, "; ")
+    "${std.text.ascii_upper_str(text[0..1].clone())}${text[1..text.len()]}"
+}

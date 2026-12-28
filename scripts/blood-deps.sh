@@ -128,10 +128,10 @@ build_onnxruntime() {
 }
 
 # eSpeak NG only to turn text into phonemes: no sound output, no other synthesizers, and callbacks on the calling
-# thread. Of its data what English reads.
+# thread. Of its data what English reads. The commit is the one the Rust app's espeak-ng crate has its data from.
 build_espeak() {
-  source_of https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz \
-    bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23 espeak
+  source_of https://github.com/espeak-ng/espeak-ng/archive/ee9fa7cc4704d683020526f47a9655f14c8d5f4c.tar.gz \
+    b51ff07f2f41bfd25617bbb7c205578d6e28731ef6b7a0bd462edc0d2ddec3dc espeak # 1.53.0-dev
   # A SONIC_LIB that is set keeps CMake from cloning one.
   cmake -S espeak -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DUSE_LIBPCAUDIO=OFF -DUSE_MBROLA=OFF -DUSE_ASYNC=OFF -DUSE_KLATT=OFF -DUSE_SPEECHPLAYER=OFF -DUSE_LIBSONIC=OFF \
@@ -182,6 +182,21 @@ build_freetype() {
   cp -R freetype/include/ft2build.h freetype/include/freetype "$OUT/include/"
   cp freetype/src/truetype/{ttobjs,ttinterp}.h "$OUT/include/internal/"
   cp freetype/docs/FTL.TXT "$OUT/licenses/freetype.txt"
+}
+
+# QuickJS-ng from the crate the Rust app builds it from, whose checksum Cargo.lock holds too.
+build_quickjs() {
+  source_of https://static.crates.io/crates/rquickjs-sys/rquickjs-sys-0.15.0.crate \
+    a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940 crate # 0.18.0
+  local file
+  mkdir objects
+  for file in quickjs libregexp libunicode dtoa; do
+    clang -c -O2 -fPIC -fvisibility=hidden -std=gnu11 -funsigned-char -w -D_GNU_SOURCE "crate/quickjs/$file.c" -o "objects/$file.o"
+  done
+  mkdir -p "$OUT/lib" "$OUT/include" "$OUT/licenses"
+  libtool -static -o "$OUT/lib/libnzquickjs.a" objects/*.o
+  cp crate/quickjs/quickjs.h "$OUT/include/"
+  cp crate/quickjs/LICENSE "$OUT/licenses/quickjs.txt"
 }
 
 # What a library is made of: its recipe here and the files it takes from this repository.
@@ -250,6 +265,7 @@ place_foreign() {
 }
 place_text() { cp -c "$2"/lib/*.a "$3"/lib/*.a "$1/"; }
 place_analysis() { cp -c "$2"/lib/*.a "$1/"; }
+place_mcp() { cp -c "$2"/lib/*.a "$1/"; }
 place_vision() { cp -c "$2"/lib/*.dylib "$3"/lib/*.a "$1/"; }
 
 if [ "${1:-}" = --build ]; then
@@ -262,7 +278,7 @@ fi
 mkdir -p "$DEPS"
 exec 9> "$DEPS/.lock"
 lockf -s 9
-[ $# -gt 0 ] || set -- ff gpu foreign text analysis vision
+[ $# -gt 0 ] || set -- ff gpu foreign text analysis vision mcp
 for package in "$@"; do
   case $package in
     ff) vendor ff ffmpeg ;;
@@ -271,6 +287,7 @@ for package in "$@"; do
     text) vendor text harfbuzz freetype ;;
     analysis) vendor analysis whisper ;;
     vision) vendor vision onnxruntime espeak ;;
-    *) echo "no package $package takes a library: ff, gpu, foreign, text, analysis, vision" >&2; exit 1 ;;
+    mcp) vendor mcp quickjs ;;
+    *) echo "no package $package takes a library: ff, gpu, foreign, text, analysis, vision, mcp" >&2; exit 1 ;;
   esac
 done

@@ -1,0 +1,39 @@
+/// What the cover editor shows and asks.
+namespace nz.app.cover
+
+/// What the cover canvas shows besides its pixels.
+@derive(Eq) pub struct CoverView {
+    pub width: u32
+    pub height: u32
+    pub time_us: i64
+    /// Each text's corners in thumbnail pixels (top-left, top-right, bottom-right, bottom-left); null for a text that is
+    /// not drawn.
+    pub bounds: Vec<Option<[[f32; 2]; 4]>>
+    /// The share of each text the person covers, 0..1.
+    pub hidden: Vec<f32>
+    /// Where the frame is drawn, as for a clip: the corners of its visible part and of the whole frame.
+    pub frame: [[[f32; 2]; 4]; 2]
+    /// The same for each image on the cover; null for one that is not drawn.
+    pub overlays: Vec<Option<[[[f32; 2]; 4]; 2]>>
+    /// The cover cuts the person out of the frame and their mask is not made yet, so it is drawn without: text behind the
+    /// person in front of them and no outline.
+    pub mask_missing: bool
+    /// What the picture is: the frame's time, or the image with its file's version, so the editor cuts the person out once
+    /// per picture.
+    pub source: str
+}
+
+/// One frame worth a cover, for the filmstrip of the cover editor.
+@derive(Eq) pub struct CoverCandidate {
+    pub time_us: i64
+    pub score: f32
+    /// Each 0..1, higher is better: sharpness and exposure, and with a face eyes_open, mouth, facing, smile, framing_9x16
+    /// and framing_16x9.
+    pub parts: std.BTreeMap<str, f32>
+    pub face: bool
+    /// A JPEG data URL of the frame, about 240 pixels on its long side.
+    pub still: str
+}
+
+/// What Pick for me found, as the `output` of its job: candidates best first.
+@derive(Eq) pub struct CoverPick { pub format: nz.model.ThumbnailFormat, pub candidates: Vec<CoverCandidate> }

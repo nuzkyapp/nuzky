@@ -1,0 +1,48 @@
+namespace nz.vision.speak
+
+/// Prices, sizes and years are short on paper and long when said: the end of such a text was left out, while its captions
+/// stayed.
+test "an English voice says a text full of numbers to its end" {
+    provide { std.sys.Host, nz.vision.native.Data, nz.vision.native.Espeak } {
+        let folder = nz.vision.qa.folder("numbers")?
+        defer std.r#test.TempDir.close(move folder)?
+        let reader = nz.vision.speak.words.Reader.new("en-us", folder.path())?
+        let text = "In 1987 it cost $$1,299.99, in 1994 $$2,349.50 and in 2026 $$3,899.95. ".repeat(6)
+        let whole = nz.vision.speak.words.pieces(text, "en", .{ fill: 400, longest: 400 })
+        let longest: u64 = 0
+        for piece in whole { longest = std.num.max(longest, nz.vision.speak.kokoro.length(reader.read(piece.text)?.1, "en-us")) }
+        assert longest > nz.vision.speak.kokoro.LONGEST
+        let fit = fitting(whole, "en", reader, "en-us")?
+        let words: Vec<str> = []
+        for piece in fit {
+            assert nz.vision.speak.kokoro.length(reader.read(piece.text)?.1, "en-us") <= nz.vision.speak.kokoro.LONGEST
+            for word in nz.unicode.split_whitespace(piece.text) { words.push(word.to_owned()) }
+        }
+        let same: Vec<str> = [word.to_owned() for word in nz.unicode.split_whitespace(text)]
+        assert words == same
+        assert fit[fit.len() - 1].ends_paragraph
+        assert !nz.vision.speak.words.Reader.new("en-gb", folder.path())?.read("Hello there.")?.1.is_empty()
+    }
+}
+
+/// Captions of a text read aloud follow these times: words said as one, a number and dashes that are not said included.
+@tag("models")
+test "a sentence is read aloud with the time of each word" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
+        let folder = nz.vision.qa.folder("read-aloud")?
+        defer std.r#test.TempDir.close(move folder)?
+        let .Some(heart) = voice("en-heart") else { return std.test.fail_msg("no voice") }
+        let last: f32 = 0.0
+        let spoken = speak(
+            "One of the shops, open since 1925 – finally – was ready.", heart, nz.vision.qa.MODELS, folder.path(), { _, _ => .Ok([]) },
+            std.sync.Atomic.new<bool>(false), { p => last = p },
+        )?
+        let words: Vec<str> = ["${w.text} ${w.start_us / 1000}-${w.end_us / 1000}" for w in spoken.words]
+        std.test.assert_eq("words", std.text.join(words, ", "),
+            "One 40-140, of 165-235, the 235-340, shops, 440-1065, open 1240-1590, since 1640-1815, 1925 – 1890-3240, finally – 3365-3790, was 3840-3990, ready. 4040-4665")
+        assert spoken.rate == 24_000 && last == 1.0
+        let loud: f32 = 0.0
+        for s in spoken.samples { loud = std.f32.max(loud, s.abs()) }
+        assert loud > 0.3 && loud <= 1.0
+    }
+}

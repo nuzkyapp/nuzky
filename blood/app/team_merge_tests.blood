@@ -1,0 +1,99 @@
+namespace nz.app.team.merge
+
+const SECOND: i64 = 1_000_000
+
+priv fn title(id: str, start_s: i64, secs: i64, text: str) -> str {
+    let style = std.json.encode(nz.model.edit.caption_presets()[0].style)
+    "{\"id\":\"$id\",\"startUs\":${start_s * SECOND},\"durationUs\":${secs * SECOND},\"content\":{\"type\":\"text\",\"text\":\"$text\",\"style\":$style}}"
+}
+
+/// `more` goes among the fields of the content.
+priv fn media(id: str, asset: str, times: [i64; 3], more: str) -> str {
+    "{\"id\":\"$id\",\"startUs\":${times[0] * SECOND},\"durationUs\":${times[1] * SECOND},\"content\":{\"type\":\"media\",\"assetId\":\"$asset\",\"sourceInUs\":${times[2] * SECOND}$more}}"
+}
+
+priv fn asset(id: str, kind: str, path: str) -> str {
+    let shape = if kind == "audio" { "\"width\":0,\"height\":0,\"fps\":0.0" } else { "\"width\":1080,\"height\":1920,\"fps\":30.0" }
+    "{\"id\":\"$id\",\"name\":\"$id\",\"path\":\"$path\",\"kind\":\"$kind\",\"durationUs\":${100 * SECOND},$shape,\"hasAudio\":true}"
+}
+
+priv fn track(id: str, kind: str, clips: [str]) -> str {
+    let name = if id == "captions" { ",\"name\":\"Captions\"" } else { "" }
+    "{\"id\":\"$id\",\"kind\":\"$kind\"$name,\"clips\":[${std.text.join(clips.to_vec(), ",")}]}"
+}
+
+priv fn project(assets: [str], tracks: [str]) -> nz.model.Project fails { std.json.Bad, nz.model.Error } {
+    let made = nz.model.Project.new("t")
+    let more = ""
+    for one in assets { more.push(",$one") }
+    made.assets = std.json.decode<Vec<nz.model.Asset>>("[${asset("talk", "video", "/talk.mp4")}$more]")?
+    made.tracks = std.json.decode<Vec<nz.model.Track>>("[${std.text.join(tracks.to_vec(), ",")}]")?
+    made.version = made.format()
+    nz.session.validate(made)?
+    made
+}
+
+priv fn main_track(more: str) -> str { track("main", "video", [media("a", "talk", [0, 20, 0], ""), media("b", "talk", [20, 20, 30], more)]) }
+
+priv fn captions(first: str, second: str) -> str {
+    track("captions", "text", [title("c1", 0, 5, first), title("c2", 25, 5, second)])
+}
+
+priv fn part(name: str, range: Option<(i64, i64)>, project: nz.model.Project) -> Part {
+    let own: Option<nz.model.edit.TimeRange> = if range is .Some(r) { .Some(.{ start_us: r.0 * SECOND, end_us: r.1 * SECOND }) } else { .None }
+    Part { name: name.clone(), range: own, project: project.clone() }
+}
+
+priv fn ids(project: nz.model.Project, track: str) -> str {
+    for t in project.tracks {
+        if t.id == track { return std.text.join(t.clips.map({ c => c.id.clone() }), " ") }
+    }
+    "no track"
+}
+
+test "two halves and the sound come together on as few tracks as one author would use" {
+    provide { std.sys.Random.Live, nz.session.RandomIds, std.Log.Null } {
+        let plain = captions("c1", "c2")
+        let base = project([], [main_track(""), plain.clone()])?
+        let zoom = ",\"transform\":{\"x\":0.0,\"y\":0.0,\"scale\":1.3,\"rotation\":0.0,\"opacity\":1.0}"
+        let zoomed = track("main", "video", [media("a", "talk", [0, 8, 0], ""), media("a2", "talk", [8, 12, 8], zoom), media("b", "talk", [20, 20, 30], "")])
+        let first = project([asset("w1", "audio", "/whoosh.wav")], [
+            zoomed, plain.clone(), track("g1", "text", [title("t1", 3, 4, "t1")]), track("fx1", "audio", [media("s1", "w1", [3, 1, 0], "")]),
+        ])?
+        let second = project([asset("w2", "audio", "/whoosh.wav")], [
+            main_track(",\"stabilize\":{\"type\":\"tripod\"}"), captions("c1", "moved"),
+            track("g2", "text", [title("t2", 30, 4, "t2")]), track("fx2", "audio", [media("s2", "w2", [30, 1, 0], "")]),
+        ])?
+        let sound = project([asset("m", "audio", "/music.mp3")], [main_track(""), plain.clone(), track("music", "audio", [media("song", "m", [0, 40, 0], "")])])?
+        let merged = merge(base, [part("One", .Some((0, 20)), first), part("Two", .Some((20, 40)), second), part("Sound", .None, sound)])
+        std.test.assert_eq("left out", std.text.join(merged.left_out, "\n"), "")
+        let made = merged.project
+        std.test.assert_eq("main", ids(made, "main"), "a a2 b")
+        std.test.assert_eq("titles share a track", ids(made, "g1"), "t1 t2")
+        std.test.assert_eq("so do sound effects", ids(made, "fx1"), "s1 s2")
+        std.test.assert_eq("music", ids(made, "music"), "song")
+        std.test.assert_eq("tracks", made.tracks.len(), 5)
+        std.test.assert_eq("the same whoosh is one asset", made.assets.len(), 3)
+        assert made.tracks[1].id == "captions" && made.tracks[1].clips[1].content is .Text(t) && t.text == "moved"
+        assert made.tracks[0].clips[2].content is .Media(m) && std.json.encode(m.stabilize) == "{\"type\":\"tripod\"}"
+    }
+}
+
+test "nobody cuts the video, leaves its part or writes over another" {
+    provide { std.sys.Random.Live, nz.session.RandomIds, std.Log.Null } {
+        let plain = captions("c1", "c2")
+        let base = project([], [main_track(""), plain.clone()])?
+        let shorter = project([asset("m", "audio", "/music.mp3")], [
+            track("main", "video", [media("a", "talk", [0, 15, 0], ""), media("b", "talk", [15, 20, 30], "")]), plain.clone(),
+            track("g", "text", [title("mine", 2, 2, "mine"), title("theirs", 30, 2, "theirs")]),
+            track("m", "audio", [media("song", "m", [0, 30, 0], "")]),
+        ])?
+        let other = project([], [main_track(""), captions("not mine", "c2")])?
+        let merged = merge(base, [part("One", .Some((0, 20)), shorter), part("Two", .Some((20, 40)), other), part("Sound", .None, base)])
+        assert cut(merged.project) == cut(base)
+        std.test.assert_eq("titles", ids(merged.project, "g"), "mine")
+        assert merged.project.tracks[1] == base.tracks[1]
+        std.test.assert_eq("music", ids(merged.project, "m"), "no track")
+        std.test.assert_eq("left out", merged.left_out.len(), 4)
+    }
+}

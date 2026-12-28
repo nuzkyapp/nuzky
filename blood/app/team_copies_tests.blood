@@ -1,0 +1,21 @@
+namespace nz.app.team.copies
+
+test "copies go with their team, and a crashed team's at the next start" {
+    provide { std.sys.Host, std.Log.Null } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let parent = "${temp.path()}/deeper/agent-copies"
+        let Copies { path: left, lock } = within(parent)?
+        std.sys.Fs.close_quiet(move lock)
+        std.sys.write_text("$left/1.nuzky", "{}")?
+        std.sys.Fs.create_dir("$parent/mine")?
+        let live = within(parent)?
+        let kept = live.path.clone()
+        sweep_in(parent)
+        let both = nz.session.files.stands(kept) && !nz.session.files.stands(left) && nz.session.files.stands("$parent/mine")
+        let mode = if (try std.sys.Fs.lstat(kept)) is .Ok(meta) { meta.mode & 0o777 } else { 0 }
+        Copies.close(move live)
+        assert both && !std.sys.Fs.exists(kept)?
+        std.test.assert_eq("only the user gets in", mode, 0o700)
+    }
+}

@@ -1,0 +1,717 @@
+/// EDIT.md in blocks. A block starts at a heading Nuzky writes and runs to the next one, so one rule can be added, replaced
+/// or removed while everything else stays as the creator left it. Text before the first such heading is the preamble; other
+/// headings, such as the creator's own sections or a rule's subsections, belong to the block above them. A section of the
+/// creator's own stays when the block above it is written again or removed.
+///
+/// The file reads from the top: the creator's own rules, the learned rules as instructions, the values Nuzky fills in by
+/// itself, and at the end the evidence the learned rules come from. Older versions of Nuzky read the same headings, and see
+/// the evidence as sections of the creator's own, which they keep.
+namespace nz.analysis.style.doc
+
+pub const OWN: str = "## Your rules"
+pub const SETTINGS_HEADING: str = "## Settings"
+pub const OVERVIEW: str = "## What gets cut"
+pub const RARE: str = "## Seen too rarely for a rule"
+/// Where the learned rules come from, at the end of the file.
+pub const EVIDENCE: str = "## Evidence"
+/// How a style starts.
+pub const PREAMBLE: str = "# Editing style\n\nHow this creator edits. Your rules win over everything below, and what is below wins over Nuzky's general guide, which covers the rest. The evidence at the end only shows where the learned rules come from. Change this file by hand to change the style; delete it to go back to the defaults.\n\n"
+/// How older versions started a style with only the creator's own rules, and a learned one.
+priv const OLD_PREAMBLE: str = "# Editing style\n\nAn agent editing through Nuzky follows the rules here instead of the general defaults in nuzky://guide, and keeps the defaults for anything this file does not cover.\n\n"
+priv const OLD_LEARNED: str = "# Editing style\n\nNuzky measured how these recordings became their finished cuts."
+priv const OWN_INTRO: str = "The creator's own instructions. A rule holds for every video unless it starts with what it is only for."
+priv const OLD_OWN_INTRO: str = "The creator's own instructions. They win over every rule below and over the guide."
+/// What stands under "Settings" above its table.
+pub const SETTINGS_INTRO: str = "Values Nuzky's tools fill in by themselves when they are left out. Lengths ending in _us are in microseconds: 190000 is 190 ms."
+/// What stands under "What gets cut" above its rules.
+pub const OVERVIEW_TEXT: str = "How much of the recording stays is what these rules lead to, never a goal: do not cut a sentence only to get shorter."
+/// Subheadings a rule writes itself.
+priv const SUBHEADINGS: [str; 3] = ["### Zoom ins", "### Zoom outs", "### Slow moves"]
+
+/// The lines of a text, each with its line end.
+fn whole_lines(text: view str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let end = (nz.analysis.style.form.place(text, "\n", start) ?? (text.len() - 1)) + 1
+        let line: view str = text[start..end]
+        out.push(line)
+        start = end
+    }
+    out
+}
+
+/// Where the creator's own sections start in a block: the first heading after its first line that Nuzky does not write.
+priv fn foreign(text: str) -> u64 {
+    let at: u64 = 0
+    for line in whole_lines(text) {
+        if at > 0 && line.starts_with("#") {
+            let bare = nz.unicode.trim_end(line)
+            if !std.slice.any(SUBHEADINGS, { known => known == bare }) { return at }
+        }
+        at += line.len()
+    }
+    text.len()
+}
+
+/// The heading of what the rule named `title`, or "What gets cut", was learned from.
+priv fn evidence_heading(title: str) -> Option<str> {
+    let known = title == title_of(OVERVIEW) || rule_heading(title) is .Some(_)
+    if known { .Some("### ${evidence_name(title)}") } else { .None }
+}
+
+priv fn title_of(heading: str) -> str { nz.engine.owned(title(heading)) }
+
+/// Every heading that starts a block, in the order blocks are written.
+priv fn headings() -> Vec<str> {
+    let out: Vec<str> = ["$OWN", "$OVERVIEW"]
+    for rule in nz.analysis.style.RULES { out.push("$rule") }
+    for heading in [SETTINGS_HEADING, EVIDENCE] { out.push("$heading") }
+    out.push("### ${evidence_name(title(OVERVIEW))}")
+    for rule in nz.analysis.style.RULES { out.push("### ${evidence_name(title(rule))}") }
+    out.push("$RARE")
+    out
+}
+
+/// What `edited` calls the evidence of the rule named `title`.
+pub fn evidence_name(title: str) -> str { "Evidence: $title" }
+
+/// Whether the block only shows where rules come from.
+priv fn is_evidence(heading: str) -> bool { heading == EVIDENCE || heading == RARE || heading.starts_with("### Evidence: ") }
+
+/// Where a block goes: the preamble first, then in the order of `headings`.
+priv fn rank(known: [str], heading: Option<str>) -> u64 {
+    let .Some(name) = heading else { return 0 }
+    1 + (std.slice.find_index(known, { h => h == name }) ?? known.len)
+}
+
+/// The heading of the rule named `title`.
+pub fn rule_heading(name: str) -> Option<str> {
+    for rule in nz.analysis.style.RULES { if title(rule) == name { return .Some("$rule") } }
+    .None
+}
+
+/// The name of a rule from its heading.
+pub fn title(heading: str) -> view str from { heading } {
+    nz.unicode.trim_start(nz.unicode.trim_start_matches(heading, { c => c == '#' }))
+}
+
+@derive(Eq, Show)
+pub struct Block {
+    /// None for the preamble.
+    pub heading: Option<str> = .None
+    pub text: str
+}
+
+@derive(Eq, Show)
+pub struct Doc {
+    /// The preamble first, then the rest in file order.
+    pub blocks: Vec<Block>
+}
+
+pub fn Doc.parse(text: str) -> Doc {
+    let known = headings()
+    let blocks: Vec<Block> = [Block { text: "" }]
+    for line in whole_lines(text) {
+        let bare = nz.unicode.trim_end(line)
+        let starts = bare.starts_with("#") && known.find_index { h => h == bare } is .Some(_)
+            && blocks.find_index { b => b.heading is .Some(h) && h == bare } is .None
+        if starts { blocks.push(Block { heading: .Some("$bare"), text: "$line" }) } else { blocks[blocks.len() - 1].text.push(line) }
+    }
+    Doc { blocks }
+}
+
+pub fn Doc.text(d: Doc) -> str {
+    let out = ""
+    for block in d.blocks { out.push(block.text) }
+    out
+}
+
+priv fn block_at(d: Doc, heading: str) -> Option<u64> { d.blocks.find_index { b => b.heading is .Some(h) && h == heading } }
+
+pub fn Doc.get(d: Doc, heading: str) -> Option<view str> from { d } {
+    let at = block_at(d, heading)?
+    .Some(d.blocks[at].text)
+}
+
+/// The block, or nothing where there is none.
+priv fn own_text(d: Doc, heading: str) -> str {
+    if block_at(d, heading) is .Some(at) { d.blocks[at].text.clone() } else { "" }
+}
+
+pub fn Doc.preamble(d: Doc) -> view str from { d } { d.blocks[0].text }
+
+/// The preamble is one Nuzky wrote, so learning may write it again.
+pub fn Doc.preamble_is_ours(d: Doc) -> bool {
+    let preamble = d.preamble()
+    nz.unicode.trim(preamble).is_empty() || preamble == PREAMBLE || preamble == OLD_PREAMBLE || preamble.starts_with(OLD_LEARNED)
+}
+
+/// The table of recordings in a preamble an older Nuzky wrote; any other table there is the creator's.
+priv fn recordings(d: Doc) -> str {
+    let out = ""
+    let inside = false
+    for line in whole_lines(d.preamble()) {
+        if !inside && line.starts_with("| Recording | Language | Length |") { inside = true }
+        if !inside { continue }
+        if !line.starts_with("|") { break }
+        out.push(line)
+    }
+    out
+}
+
+/// What the creator added to a preamble Nuzky wrote, with an empty line after it.
+priv fn added_to_preamble(d: Doc) -> str {
+    let table = recordings(d)
+    let added = ""
+    for line in whole_lines(d.preamble()) {
+        let ours = line.starts_with("|") && table.contains(line)
+        for text in [PREAMBLE, OLD_PREAMBLE, OLD_LEARNED] {
+            for known in std.text.lines_views(text) { if !known.is_empty() && line.starts_with(known) { ours = true } }
+        }
+        if !ours { added.push(line) }
+    }
+    let bare = nz.unicode.trim(added)
+    if bare.is_empty() { "" } else { "$bare\n\n" }
+}
+
+/// `text` before the creator's own sections of `old`.
+priv fn keeping(text: str, old: str) -> str { "$text${old[foreign(old)..old.len()]}" }
+
+/// Writes the preamble again, keeping the creator's own sections in it.
+pub fn Doc.set_preamble(mut d: Doc, text: str) { d.blocks[0].text = keeping(text, d.blocks[0].text) }
+
+/// Writes the block again, keeping the creator's own sections in it, or puts it where its heading belongs.
+pub fn Doc.set(mut d: Doc, heading: str, text: str) {
+    if block_at(d, heading) is .Some(at) {
+        d.blocks[at].text = keeping(text[0..foreign(text)], d.blocks[at].text)
+        return
+    }
+    let known = headings()
+    let own = rank(known, .Some("$heading"))
+    let at = d.blocks.len()
+    while at > 0 && rank(known, d.blocks[at - 1].heading) > own { at -= 1 }
+    d.blocks.insert(at, Block { heading: .Some("$heading"), text: "$text" }) ?? ()
+}
+
+/// Removes the block; the creator's own sections in it join the block above.
+pub fn Doc.remove(mut d: Doc, heading: str) {
+    let .Some(at) = block_at(d, heading) else { return }
+    let .Some(block) = d.blocks.try_remove(at) else { return }
+    d.blocks[at - 1].text.push(block.text[foreign(block.text)..block.text.len()])
+}
+
+/// Writes a learned rule, its settings and what it was learned from, unless `ours` says that the creator wrote there
+/// themselves.
+pub fn Doc.set_rule(mut d: Doc, rule: nz.analysis.style.Rule, ours: (str) -> bool) {
+    let .Some(heading) = rule_heading(rule.title) else { return }
+    d.set(heading, rule.text)
+    if ours(evidence_name(rule.title)) { d.set_evidence(rule.title, rule.evidence) }
+    d.rebuild_settings(.Some(rule.title.clone()), rule.settings)
+}
+
+/// Writes what the rule named `title` was learned from, or removes it.
+pub fn Doc.set_evidence(mut d: Doc, title: str, evidence: Option<str>) {
+    let .Some(heading) = evidence_heading(title) else { return }
+    if evidence is .Some(text) {
+        if block_at(d, EVIDENCE) is .None { d.set(EVIDENCE, evidence_block("")) }
+        d.set(heading, "$heading\n\n${nz.unicode.trim(text)}\n\n")
+    } else {
+        d.remove(heading)
+    }
+}
+
+/// Removes a rule with its settings and what it was learned from, unless `ours` says that the creator wrote there.
+pub fn Doc.remove_rule(mut d: Doc, title: str, ours: (str) -> bool) {
+    let .Some(heading) = rule_heading(title) else { return }
+    d.rebuild_settings(.Some("$title"), [])
+    d.remove(heading)
+    if ours(evidence_name(title)) { d.set_evidence(title, .None) }
+}
+
+/// Removes all that only goes with learned rules, but what `ours` says the creator wrote; their own sections in it stay.
+pub fn Doc.remove_evidence(mut d: Doc, ours: (str) -> bool) {
+    for heading in block_headings(d) {
+        if is_evidence(heading) && heading != RARE && ours(title_of(heading)) { d.remove(heading) }
+    }
+}
+
+priv fn block_headings(d: Doc) -> Vec<str> {
+    let out: Vec<str> = []
+    for block in d.blocks { if block.heading is .Some(h) { out.push(h.clone()) } }
+    out
+}
+
+priv fn arrange_blocks(mut d: Doc) {
+    let known = headings()
+    d.blocks.sort_by_key { block => rank(known, block.heading) }
+}
+
+/// Sets the rules `learned` says learning wrote apart from their evidence and puts every block where it belongs. Answers
+/// what that changed of the choices of a rule: none left when the rule went. The same text always gives the same text, and
+/// a text in this form stays as it is.
+pub fn Doc.arrange(mut d: Doc, learned: (str) -> bool) -> Vec<(str, Option<Vec<nz.analysis.style.Choice>>)> {
+    let changed: Vec<(str, Option<Vec<nz.analysis.style.Choice>>)> = []
+    for title in d.rules() {
+        if !learned(title) { continue }
+        let .Some(heading) = rule_heading(title) else { continue }
+        let settings = settings_of(d, title)
+        let .Some(apart) = nz.analysis.style.form.split(title, body_of(d, heading), settings) else { continue }
+        if apart.does is .Some(does) {
+            d.set(heading, "$heading\n\n$does\n\n")
+            d.set_evidence(title, .Some(apart.evidence.clone()))
+            d.rebuild_settings(.Some(title.clone()), apart.settings)
+            if apart.choices is .Some(_) { changed.push((title.clone(), apart.choices.clone())) }
+        } else {
+            d.remove_rule(title, { _ => true })
+            changed.push((title.clone(), .None))
+        }
+    }
+    arrange_blocks(mut d)
+    changed
+}
+
+/// The block without its heading and the creator's own sections.
+priv fn body_of(d: Doc, heading: str) -> str {
+    let text = own_text(d, heading)
+    let end = nz.unicode.trim_end(text[0..foreign(text)]).len()
+    nz.engine.owned(text[std.num.min(heading.len(), end)..end])
+}
+
+/// Which text around the rules is Nuzky's to write: how the file starts, and "What gets cut".
+@derive(Copy, Eq, Show) pub struct Around { pub header: bool, pub overview: bool }
+
+/// Brings what an older Nuzky wrote around the rules into this form: how the file starts with the table of recordings, and
+/// how much the cuts kept.
+pub fn Doc.arrange_around(mut d: Doc, ours: Around) {
+    if ours.header && d.preamble_is_ours() && d.preamble() != PREAMBLE {
+        let table = recordings(d)
+        d.blocks[0].text = "$PREAMBLE${added_to_preamble(d)}"
+        if !table.is_empty() { d.set(EVIDENCE, evidence_block(table)) }
+    }
+    if block_at(d, OWN) is .Some(at) { d.blocks[at].text = replace_first(d.blocks[at].text, OLD_OWN_INTRO, OWN_INTRO) }
+    if block_at(d, SETTINGS_HEADING) is .Some(at) && !d.blocks[at].text.contains(SETTINGS_INTRO) {
+        let table = "$SETTINGS_HEADING\n\n|"
+        d.blocks[at].text = replace_first(d.blocks[at].text, table, "$SETTINGS_HEADING\n\n$SETTINGS_INTRO\n\n|")
+    }
+    if ours.overview && block_at(d, OVERVIEW) is .Some(_) {
+        let old = "${nz.unicode.trim(body_of(d, OVERVIEW))}"
+        if old.starts_with("The finished cuts kept") {
+            d.set(OVERVIEW, overview_block())
+            d.set_evidence(title(OVERVIEW), .Some(old))
+        }
+    }
+    arrange_blocks(mut d)
+}
+
+priv fn replace_first(text: str, old: str, new: str) -> str {
+    let .Some(at) = nz.analysis.style.form.place(text, old, 0) else { return text.clone() }
+    "${text[0..at]}$new${text[at + old.len()..text.len()]}"
+}
+
+/// Sets one row of Settings, or removes it.
+pub fn Doc.set_value(mut d: Doc, name: str, value: Option<str>) {
+    let rows = d.settings()
+    let at = rows.find_index { row => row.name == name }
+    if value is .Some(text) {
+        if at is .Some(i) { rows[i].value = text.clone() } else { rows.push(nz.analysis.style.Setting.new(name, text)) }
+    } else if at is .Some(i) {
+        let _ = rows.try_remove(i)
+    }
+    write_settings(mut d, rows)
+    begin_with_preamble(mut d)
+}
+
+priv fn begin_with_preamble(mut d: Doc) { if nz.unicode.trim(d.preamble()).is_empty() { d.set_preamble(PREAMBLE) } }
+
+/// The title of the rule that writes the setting.
+priv fn owner(name: str) -> Option<str> {
+    for (known, rule) in nz.analysis.style.SETTINGS { if known == name { return .Some("$rule") } }
+    .None
+}
+
+priv fn settings_of(d: Doc, title: str) -> Vec<nz.analysis.style.Setting> {
+    let rows = d.settings()
+    rows.retain { row => owner(row.name) is .Some(rule) && rule == title }
+    rows
+}
+
+/// The rules in the file, by title, in file order.
+pub fn Doc.rules(d: Doc) -> Vec<str> {
+    let out: Vec<str> = []
+    for heading in block_headings(d) {
+        if std.slice.any(nz.analysis.style.RULES, { rule => rule == heading }) { out.push("${title(heading)}") }
+    }
+    out
+}
+
+/// The rows of the Settings table.
+pub fn Doc.settings(d: Doc) -> Vec<nz.analysis.style.Setting> {
+    let out: Vec<nz.analysis.style.Setting> = []
+    let text = own_text(d, SETTINGS_HEADING)
+    let rows: u64 = 0
+    for line in std.text.lines_views(text) {
+        if !is_row(line) { continue }
+        rows += 1
+        if rows <= 2 { continue }
+        let cells = nz.analysis.style.form.cells(line)
+        if cells.len() == 2 { out.push(nz.analysis.style.Setting.new(cells[0], cells[1])) }
+    }
+    out
+}
+
+priv fn is_row(line: str) -> bool { nz.unicode.trim_start(line).starts_with("|") }
+
+/// Writes the Settings table again: each rule's rows in rule order, `rows` for `title`, then rows no rule writes. Other
+/// text in the Settings section stays; without rows or other text there is no section.
+pub fn Doc.rebuild_settings(mut d: Doc, title: Option<str>, rows: [nz.analysis.style.Setting]) {
+    let old = d.settings()
+    let rules = d.rules()
+    let all: Vec<nz.analysis.style.Setting> = []
+    for rule in rules {
+        if title is .Some(t) && t == rule {
+            for row in rows { all.push(row.clone()) }
+        } else {
+            for row in old { if owner(row.name) is .Some(o) && o == rule { all.push(row.clone()) } }
+        }
+    }
+    for row in old {
+        let kept = owner(row.name) is .Some(o) && rules.contains(o)
+        if !kept { all.push(row.clone()) }
+    }
+    write_settings(mut d, all)
+}
+
+priv fn write_settings(mut d: Doc, rows: [nz.analysis.style.Setting]) {
+    let .Some(at) = block_at(d, SETTINGS_HEADING) else {
+        if rows.len > 0 { d.set(SETTINGS_HEADING, nz.analysis.style.settings_block(rows)) }
+        return
+    }
+    let table = ""
+    if rows.len > 0 {
+        let whole = nz.analysis.style.settings_block(rows)
+        table = whole[(nz.analysis.style.form.place(whole, "|", 0) ?? 0)..whole.len() - 1].clone()
+    }
+    let text = with_table(d.blocks[at].text, table)
+    if rows.len == 0 && says_nothing(text) { d.remove(SETTINGS_HEADING) } else { d.blocks[at].text = text }
+}
+
+/// The Settings section with `table` in place of the one it has, or after its heading.
+priv fn with_table(section: str, table: str) -> str {
+    let lines = whole_lines(section)
+    let first = lines.find_index { line => is_row(line) }
+    let out = ""
+    let begin = first ?? 1
+    for i in 0..begin { out.push(lines[i]) }
+    if first is .None { out.push("\n") }
+    out.push(table)
+    let next = begin
+    if first is .Some(_) { while next < lines.len() && is_row(lines[next]) { next += 1 } }
+    for i in next..lines.len() { out.push(lines[i]) }
+    out
+}
+
+priv fn says_nothing(section: str) -> bool {
+    let lines = std.text.lines_views(section)
+    for i in 1..lines.len() {
+        let bare = nz.unicode.trim(lines[i])
+        if !bare.is_empty() && bare != SETTINGS_INTRO { return false }
+    }
+    true
+}
+
+/// The creator's own rules: the list items of their block.
+pub fn Doc.own(d: Doc) -> Vec<str> {
+    let out: Vec<str> = []
+    let block = own_text(d, OWN)
+    for line in std.text.lines_views(block) { if line.starts_with("- ") { out.push(nz.engine.owned(line[2..line.len()])) } }
+    out
+}
+
+/// Adds, changes (an index and a text) or removes (an index and none) one of the creator's rules, leaving any other text in
+/// their block as it is. A new rule goes after the last one that reads before it: what always holds first, by topic, then
+/// what is only for something.
+pub fn Doc.set_own(mut d: Doc, index: Option<u64>, text: Option<str>) {
+    let block = if block_at(d, OWN) is .Some(_) { own_text(d, OWN) } else { "$OWN\n\n$OWN_INTRO\n\n\n" }
+    let lines: Vec<str> = []
+    let items: Vec<u64> = []
+    for line in whole_lines(block) {
+        if line.starts_with("- ") { items.push(lines.len()) }
+        lines.push("$line")
+    }
+    let known: Option<u64> = if index is .Some(i) && i < items.len() { .Some(items[i]) } else { .None }
+    if text is .Some(rule) {
+        let line = "- $rule\n"
+        if known is .Some(at) {
+            lines[at] = line
+        } else {
+            let at = if items.is_empty() { std.num.max(lines.len(), 1) - 1 } else { items[0] }
+            for i in items { if placed_no_later(lines[i], line) { at = i + 1 } }
+            lines.insert(at, line) ?? ()
+        }
+    } else if known is .Some(at) {
+        let _ = lines.try_remove(at)
+    }
+    write_own(mut d, std.text.join(lines, ""))
+}
+
+priv fn line_place(line: str) -> (u64, str, u64) {
+    let start: u64 = 0
+    while line[start..line.len()].starts_with("- ") { start += 2 }
+    Label.of("${nz.unicode.trim_end(line[start..line.len()])}").0.place()
+}
+
+priv fn placed_no_later(a: str, b: str) -> bool { line_place(a) <= line_place(b) }
+
+/// Where the creator's rules end in their block and their own sections, under headings as large, start.
+priv fn own_end(block: str) -> u64 {
+    let at: u64 = 0
+    for line in whole_lines(block) {
+        if at > 0 && (line.starts_with("# ") || line.starts_with("## ")) { return at }
+        at += line.len()
+    }
+    block.len()
+}
+
+priv fn is_intro(line: str) -> bool { line == OWN_INTRO || line == OLD_OWN_INTRO }
+
+/// Everything the creator wrote as their rules, each whole on one line: also lines a rule goes on to, paragraphs, and rules
+/// under a smaller heading, which then says so.
+pub fn Doc.own_whole(d: Doc) -> Vec<str> {
+    let rules: Vec<str> = []
+    let block = own_text(d, OWN)
+    let text = nz.engine.owned(block[0..own_end(block)])
+    let (heading, open, first) = ("", false, true)
+    for line in std.text.lines_views(text) {
+        if first {
+            first = false
+            continue
+        }
+        let bare = nz.unicode.trim(line)
+        if bare.is_empty() || is_intro(bare) {
+            open = false
+            continue
+        }
+        if bare.starts_with("#") {
+            heading = "${nz.unicode.trim(nz.unicode.trim_start_matches(bare, { c => c == '#' }))}"
+            open = false
+            continue
+        }
+        let item = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
+        let n = rules.len()
+        if open && !item && n > 0 {
+            rules[n - 1].push(" $bare")
+        } else {
+            let said = if item { "${nz.unicode.trim(line[2..line.len()])}" } else { "$bare" }
+            rules.push(if heading.is_empty() { said } else { "($heading) $said" })
+        }
+        open = true
+    }
+    rules
+}
+
+/// Writes `rules` in place of everything `own_whole` gives, in the order they read best.
+pub fn Doc.set_all_own(mut d: Doc, rules: [str]) {
+    let ordered = rules.to_vec()
+    ordered.sort_by_key { rule => Label.of(rule).0.place() }
+    let block = own_text(d, OWN)
+    let sections = nz.engine.owned(block[own_end(block)..block.len()])
+    let list = ""
+    for rule in ordered { list.push("- $rule\n") }
+    write_own(mut d, "$OWN\n\n$OWN_INTRO\n\n$list\n$sections")
+}
+
+/// What the rule named `title` was learned from, without the heading.
+pub fn Doc.evidence(d: Doc, title: str) -> Option<str> {
+    let heading = evidence_heading(title)?
+    let _ = block_at(d, heading)?
+    .Some("${nz.unicode.trim(body_of(d, heading))}")
+}
+
+/// Writes the creator's rules whole, with those under headings of their own.
+priv fn write_own(mut d: Doc, block: str) {
+    let bare = nz.unicode.trim(block)
+    if bare == "$OWN\n\n$OWN_INTRO" || bare == "$OWN\n\n$OLD_OWN_INTRO" {
+        d.remove(OWN)
+    } else if block_at(d, OWN) is .Some(at) {
+        d.blocks[at].text = block.clone()
+    } else {
+        d.set(OWN, block)
+    }
+    begin_with_preamble(mut d)
+}
+
+/// The style as an agent reads it, in parts.
+@derive(Eq, Show)
+pub struct ForAgent {
+    /// The creator's own rules, but those only for covers.
+    pub own: str = ""
+    /// The creator's own rules for covers, which matter only while making one.
+    pub covers: str = ""
+    /// The learned rules, Settings and the creator's own sections.
+    pub learned: str = ""
+}
+
+/// What an agent follows, without the evidence but where `written` says that the creator wrote there themselves.
+pub fn Doc.for_agent(d: Doc, written: (str) -> bool) -> ForAgent {
+    let out = ForAgent {}
+    let learned = added_to_preamble(d)
+    for block in d.blocks {
+        let .Some(heading) = block.heading else { continue }
+        if heading == OWN {
+            own_for_agent(block.text, mut out)
+        } else if is_evidence(heading) && !(heading == RARE && written("rare")) && !written(title_of(heading)) {
+            learned.push(block.text[foreign(block.text)..block.text.len()])
+        } else {
+            learned.push(block.text)
+        }
+    }
+    ForAgent {
+        own: "${nz.unicode.trim(out.own)}", covers: "${nz.unicode.trim(out.covers)}", learned: "${nz.unicode.trim(learned)}",
+    }
+}
+
+/// Sets the creator's rules for covers apart from the others.
+priv fn own_for_agent(block: str, mut out: ForAgent) {
+    let (covers, first) = (false, true)
+    for line in whole_lines(block) {
+        if first {
+            first = false
+            continue
+        }
+        if is_intro(nz.unicode.trim(line)) { continue }
+        if line.starts_with("- ") {
+            covers = Label.of("${nz.unicode.trim_end(line[2..line.len()])}").0.topic is .Covers
+        } else if nz.unicode.trim_start(line).len() == line.len() {
+            covers = false
+        }
+        if covers { out.covers.push(line) } else { out.own.push(line) }
+    }
+}
+
+/// Nothing an agent could follow: no rules of either kind and only Nuzky's own preamble.
+pub fn Doc.is_empty(d: Doc) -> bool {
+    let preamble = nz.unicode.trim(d.preamble())
+    d.blocks.len() == 1 &&
+        (preamble.is_empty() || preamble == nz.unicode.trim(PREAMBLE) || preamble == nz.unicode.trim(OLD_PREAMBLE))
+}
+
+/// What one of the creator's rules is about, in the order rules are written.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Topic {
+    /// Several of the others, or none.
+    General
+    /// What is cut and kept, pauses and pace.
+    Cuts
+    Captions
+    /// Framing, zoom, titles, graphics, B-roll, transitions and colour.
+    Picture
+    /// Voice, music and sound effects.
+    Sound
+    /// Covers and thumbnails.
+    Covers
+    Export
+}
+
+impl std.Default for Topic { fn default() -> Self { .General } }
+
+priv const TOPICS: [(str, Topic); 6] = [
+    ("Cuts", .Cuts), ("Captions", .Captions), ("Picture", .Picture), ("Sound", .Sound), ("Covers", .Covers), ("Export", .Export),
+]
+
+/// Where the topic stands among the others.
+fn Topic.order(t: Topic) -> u64 {
+    match t { .General => 0, .Cuts => 1, .Captions => 2, .Picture => 3, .Sound => 4, .Covers => 5, .Export => 6 }
+}
+
+/// How one of the creator's rules starts: "**Covers, only for Northwind:** ". A rule without one always holds.
+@derive(Eq, Show)
+pub struct Label {
+    pub topic: Topic = .General
+    pub only_for: Option<str> = .None
+}
+
+/// The label of a rule and what follows it.
+pub fn Label.of(rule: str) -> (Label, str) { labelled(rule) ?? (Label {}, rule.clone()) }
+
+priv const ONLY_FOR: str = "only for "
+
+priv fn labelled(rule: str) -> Option<(Label, str)> {
+    if !rule.starts_with("**") { return .None }
+    let end = nz.analysis.style.form.place(rule, ":**", 2)?
+    let label = rule[2..end]
+    let (named, scope) = ("${nz.unicode.trim(label)}", "")
+    let scoped = false
+    if nz.analysis.style.form.place(label, ",", 0) is .Some(comma) {
+        named = "${nz.unicode.trim(label[0..comma])}"
+        scope = "${nz.unicode.trim(label[comma + 1..label.len()])}"
+        scoped = true
+    } else if nz.unicode.to_lowercase(label).starts_with(ONLY_FOR) {
+        scope = named
+        named = ""
+        scoped = true
+    }
+    let out = Label {}
+    if !named.is_empty() {
+        let at = std.slice.find_index(TOPICS, { t => std.text.eq_ignore_ascii_case(t.0, named) })?
+        out.topic = TOPICS[at].1
+    }
+    if scoped {
+        let n = ONLY_FOR.len()
+        if scope.len() < n || !scope.is_char_boundary(n) || !std.text.eq_ignore_ascii_case(scope[0..n], ONLY_FOR) { return .None }
+        out.only_for = .Some("${nz.unicode.trim(scope[n..scope.len()])}")
+    }
+    .Some((out, "${nz.unicode.trim_start(rule[end + 3..rule.len()])}"))
+}
+
+/// `text` as a rule with this label.
+pub fn Label.on(l: Label, text: str) -> str {
+    let topic = ""
+    for (name, known) in TOPICS { if known == l.topic { topic = "$name" } }
+    if l.only_for is .Some(only) {
+        if topic.is_empty() { "**Only for $only:** $text" } else { "**$topic, only for $only:** $text" }
+    } else if topic.is_empty() {
+        text.clone()
+    } else {
+        "**$topic:** $text"
+    }
+}
+
+/// Where a rule goes: what always holds first, then what is only for the same thing together.
+fn Label.place(l: Label) -> (u64, str, u64) {
+    if l.only_for is .Some(only) { (1, nz.unicode.to_lowercase(only), l.topic.order()) } else { (0, "", l.topic.order()) }
+}
+
+/// "What gets cut" above its rules.
+pub fn overview_block() -> str { "$OVERVIEW\n\n$OVERVIEW_TEXT\n\n" }
+
+/// The start of the evidence with the table of recordings.
+pub fn evidence_block(table: str) -> str {
+    let bare = nz.unicode.trim(table)
+    let rows = if bare.is_empty() { "" } else { "$bare\n\n" }
+    "$EVIDENCE\n\nWhere the learned rules come from. Nothing below is an instruction.\n\n$rows"
+}
+
+/// What the creator changed between two texts of the style, as the names learning must leave alone: rules whose section or
+/// settings changed, "header", "overview" or "rare".
+pub fn edited(old: Doc, new: Doc) -> std.BTreeSet<str> {
+    let out = std.BTreeSet.new<str>()
+    if old.preamble() != new.preamble() { let _ = out.insert("header") }
+    for heading in headings() {
+        if heading == OWN || heading == SETTINGS_HEADING || same_block(old, new, heading) { continue }
+        let name = if heading == OVERVIEW { "overview" } else if heading == RARE { "rare" } else { title_of(heading) }
+        let _ = out.insert(name)
+    }
+    for (_, owner) in nz.analysis.style.SETTINGS {
+        if settings_of(old, owner) != settings_of(new, owner) { let _ = out.insert("$owner") }
+    }
+    out
+}
+
+priv fn same_block(old: Doc, new: Doc, heading: str) -> bool {
+    match (block_at(old, heading), block_at(new, heading)) {
+        (.Some(a), .Some(b)) => old.blocks[a].text == new.blocks[b].text
+        (.None, .None) => true
+        _ => false
+    }
+}

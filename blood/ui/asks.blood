@@ -1,0 +1,201 @@
+/// Requests to the backend, their answers, and the queue in which the project's edits run one at a time.
+namespace nz.ui
+
+/// Asks the shell and lets the answer go; a failure is written into the log.
+pub fn Editor.ask(mut e: Editor, move request: nz.app.api.Request) { let _ = e.send(move request, .None, false) }
+
+/// Asks the shell about the open project. The answer comes with `about` to the `answered` of the screen whose message it is,
+/// as `Answer.Failed` when it went wrong, and is dropped once another project is open.
+pub fn Editor.ask_for(mut e: Editor, move request: nz.app.api.Request, move about: Msg) { let _ = e.send(move request, .Some(move about), true) }
+
+/// The same for what is not about the open project: settings, accounts, the list of projects. Its answer always comes.
+pub fn Editor.ask_app(mut e: Editor, move request: nz.app.api.Request, move about: Msg) { let _ = e.send(move request, .Some(move about), false) }
+
+priv fn Editor.send(mut e: Editor, move request: nz.app.api.Request, move about: Option<Msg>, here: bool) -> u64 {
+    let id = e.next
+    e.next += 1
+    let logs = !(request is .LogUiError { .. })
+    let epoch: Option<str> = if here { .Some(e.epoch() ?? "") } else { .None }
+    if about is .Some(_) || logs { e.waiting.push(Waiting { id, about: move about, epoch }) }
+    e.asked.push(Asked { id, request: move request })
+    id
+}
+
+/// The requests made since the last call, in order, for the shell to run; each is answered with `Event.Answered`.
+pub fn Editor.take_asked(mut e: Editor) -> Vec<Asked> { std.mem.take(mut e.asked) }
+
+/// Whether requests wait for the shell to take them.
+pub fn Editor.is_asking(e: Editor) -> bool { !e.asked.is_empty() }
+
+/// Whether `about` still waits for its answer, by the test `same`.
+pub fn Editor.waits(e: Editor, same: (Msg) -> bool) -> bool {
+    for w in e.waiting { if w.about is .Some(m) { if same(m) { return true } } }
+    for q in e.queue { for m in q.then { if same(m) { return true } } }
+    if e.running is .Some(r) { for m in r.then { if same(m) { return true } } }
+    false
+}
+
+/// How an edit is queued.
+pub struct Edit {
+    /// Edits with the same key within one gesture, a drag or the stay in one field, are one undo step, and one not sent yet
+    /// makes room for the next.
+    pub coalesce: str = ""
+    /// Comes to its screen's `answered` once the edit is in the project (`Answer.Done`) or is not (`Answer.Failed`, whose
+    /// text was told already and is empty when there was nothing to do).
+    pub then: Option<Msg> = .None
+    /// The timeline the work began on, where it lands also once another one is open.
+    pub on: Option<str> = .None
+}
+
+/// Changes the open project, as one undo step, all or nothing, after the edits made before.
+pub fn Editor.edit(mut e: Editor, move cmds: Vec<nz.model.edit.EditCmd>, move how: Edit) { e.queue_edit(.Edit(move cmds), move how) }
+
+/// The same, worked out by the `due` of the screen whose message it is, right before it is sent: from the project as the
+/// edits before left it, so quick ones build on each other instead of overwriting each other.
+pub fn Editor.edit_from(mut e: Editor, move what: Msg, move how: Edit) { e.queue_edit(.From(move what), move how) }
+
+fn Editor.queue_edit(mut e: Editor, move what: What, move how: Edit) {
+    let Edit { coalesce, then, on } = move how
+    let after: Vec<Msg> = []
+    if move then is .Some(m) { after.push(move m) }
+    if e.locked() { e.tell_failed(move after, ""); return }
+    let key: Option<str> = if coalesce == "" { .None } else { .Some("$coalesce#${e.gesture}") }
+    e.put(Queued { what: move what, key, epoch: e.epoch(), on, then: move after })
+}
+
+/// Runs a command that changes the project in its turn, such as one of the transcript: the `due` of the message's screen
+/// answers it as `Due.Ask`, and `answered` gets the answer once its snapshot is in the editor.
+pub fn Editor.run_in_turn(mut e: Editor, move what: Msg) {
+    let after = what.clone()
+    e.put(Queued { what: .From(move what), key: .None, epoch: e.epoch(), then: [after] })
+}
+
+/// Handles `then` once every edit made before it is in the project or was refused.
+pub fn Editor.when_idle(mut e: Editor, move then: Msg) { e.put(Queued { what: .Rest, key: .None, epoch: e.epoch(), then: [move then] }) }
+
+/// Whether an edit is on its way.
+pub fn Editor.editing(e: Editor) -> bool { e.running is .Some(_) || e.queue.len() > 0 }
+
+/// Keeps what is typed into a field, or the value a slider or a drag is at, until the project has it: give it right before
+/// the edit with the same `coalesce`, and draw `typed` or `dragged` in place of the project's own value. So a control never
+/// waits for the backend, and one that was refused shows the project again.
+pub fn Editor.type_into(mut e: Editor, coalesce: str, text: str) { e.keep_draft(Draft { key: coalesce.clone(), text: text.clone(), number: 0.0 }) }
+pub fn Editor.drag_to(mut e: Editor, coalesce: str, value: f64) { e.keep_draft(Draft { key: coalesce.clone(), text: "", number: value }) }
+
+/// What a field shows: what was typed and is not in the project yet, or `value`.
+pub fn Editor.typed(e: Editor, coalesce: str, value: str) -> str {
+    for d in e.drafts { if d.key == coalesce { return d.text.clone() } }
+    value.clone()
+}
+
+/// The same for a number.
+pub fn Editor.dragged(e: Editor, coalesce: str, value: f64) -> f64 {
+    for d in e.drafts { if d.key == coalesce { return d.number } }
+    value
+}
+
+priv fn Editor.keep_draft(mut e: Editor, move d: Draft) {
+    e.drafts.retain { old => old.key != d.key }
+    e.drafts.push(move d)
+}
+
+/// Lets go of the drafts whose edits are all in the project or were refused.
+fn Editor.settle_drafts(mut e: Editor) {
+    if e.drafts.is_empty() { return }
+    let waiting: Vec<str> = []
+    for q in e.queue { if q.key is .Some(k) { waiting.push(k.clone()) } }
+    if e.running is .Some(r) { if r.key is .Some(k) { waiting.push(k.clone()) } }
+    let drafts = std.mem.take(mut e.drafts)
+    for d in move drafts {
+        let start = "${d.key}#"
+        let waits = false
+        for k in waiting { if k.starts_with(start) { waits = true } }
+        if waits { e.drafts.push(move d) }
+    }
+}
+
+/// Queues a change of the editor's own.
+fn Editor.plan(mut e: Editor, move p: Plan) { e.put(Queued { what: .Plan(move p), key: .None, epoch: e.epoch(), then: [] }) }
+
+fn Editor.put(mut e: Editor, move q: Queued) {
+    let last = e.queue.len()
+    if q.key is .Some(_) && last > 0 && e.queue[last - 1].key == q.key && e.queue[last - 1].epoch == q.epoch {
+        if e.queue.try_pop() is .Some(old) {
+            let then = old.then.clone()
+            then.append_move(std.mem.take(mut q.then))
+            q.then = move then
+        }
+    }
+    e.queue.push(move q)
+}
+
+priv fn Editor.tell_failed(mut e: Editor, move then: Vec<Msg>, message: str) { for about in move then { e.inbox.push_back(.Answer { about: move about, answer: .Failed { message: message.clone() } }) } }
+
+/// Starts the next edit of the queue; whether there was anything to do.
+fn Editor.pump(mut e: Editor) -> bool {
+    if e.running is .Some(_) { return false }
+    let .Some(next) = e.queue.try_remove(0) else { return false }
+    let Queued { what, key, epoch, on, then } = move next
+    let open = if e.snap is .Some(s) { nz.ui.timeline_views.open_id(s) } else { "" }
+    let elsewhere: Option<str> = if on is .Some(id) && id != open { .Some(id.clone()) } else { .None }
+    let plan: Option<Plan> = .None
+    let sent = key.clone()
+    let due: Due = match move what {
+        .Rest => { for m in move then { e.inbox.push_back(.Say(move m)) }; return true }
+        .Edit(cmds) => .Edit(move cmds)
+        .From(m) => if elsewhere is .Some(_) { Due.Nothing } else { e.due(m, epoch) }
+        .Plan(p) => {
+            let asked = e.plan_due(mut p, epoch)
+            plan = .Some(move p)
+            move asked
+        }
+    }
+    let request: Option<nz.app.api.Request> = match move due {
+        .Nothing => .None
+        .Ask(r) => .Some(move r)
+        .Edit(cmds) => if cmds.is_empty() { .None } else {
+            .Some(.ApplyEdits { cmds: move cmds, coalesce: key, expected_revision: .None, expected_speech_layout_key: .None, timeline_id: elsewhere, expected_epoch: epoch })
+        }
+    }
+    match move request {
+        .None => e.tell_failed(move then, "")
+        .Some(r) => {
+            let id = e.next
+            e.next += 1
+            e.asked.push(Asked { id, request: move r })
+            e.running = .Some(Running { id, then: move then, plan: move plan, key: sent })
+        }
+    }
+    true
+}
+
+priv fn Editor.due(e: Editor, m: Msg, epoch: Option<str>) -> Due { if m is .To(s) { nz.ui.screens.due(e, s, epoch) } else { .Nothing } }
+
+/// Takes the shell's answer to request `id`.
+fn Editor.take_answer(mut e: Editor, id: u64, move answer: nz.app.api.Answer) {
+    let queued = if e.running is .Some(r) { r.id == id } else { false }
+    if queued { e.edited(move answer); return }
+    let at: Option<u64> = e.waiting.find_index({ w => w.id == id })
+    let .Some(i) = at else { return }
+    let .Some(w) = e.waiting.try_remove(i) else { return }
+    let Waiting { about, epoch, .. } = move w
+    if epoch is .Some(was) && was != (e.epoch() ?? "") { return }
+    match move about {
+        .Some(m) => e.inbox.push_back(.Answer { about: move m, answer: move answer })
+        .None => if answer is .Failed { message } { e.ask(.LogUiError { message: message.clone() }) }
+    }
+}
+
+priv fn Editor.edited(mut e: Editor, move answer: nz.app.api.Answer) {
+    let .Some(r) = std.mem.take(mut e.running) else { return }
+    let Running { then, plan, .. } = move r
+    if answer is .Failed { message } {
+        if message.starts_with("RUN_ACTIVE") { e.notice_run() } else if !message.starts_with("EPOCH_CHANGED") { e.error(message) }
+        e.tell_failed(move then, message)
+        return
+    }
+    let (snap, rest) = nz.ui.snapshots.taken(move answer)
+    if move snap is .Some(s) { e.set_snap(move s, .Kept) }
+    if move plan is .Some(p) { e.planned(p, rest) }
+    for about in move then { e.inbox.push_back(.Answer { about: move about, answer: rest.clone() }) }
+}

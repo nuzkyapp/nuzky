@@ -1,0 +1,433 @@
+/// The voices of nuzky-speaker, a program of its own (packaging/speaker): the natural ones by MOSS-TTS Local, a model of 4.5
+/// billion parameters, and a person's own by Ming 3.0 (`person`). Each speaks with what it is given of a voice, so the voice
+/// stays the same from one sentence to the next. Each time it says a text a little differently, and now and then it skips a
+/// word, says something else or stops for seconds; so everything it says is listened to, said again when words are missing or
+/// it no longer sounds like the person, and its long pauses are shortened.
+namespace nz.vision.speak.natural
+
+/// The memory a computer needs for the natural voices, in bytes: they take 7 GB while they read, and the system, the app and
+/// a browser want theirs.
+priv const NATURAL_NEEDS: u64 = 16_000_000_000
+
+/// The same for a person's own voice, which takes 2 GB: every Mac it runs on has it.
+priv const OWN_NEEDS: u64 = 8_000_000_000
+/// What listens takes sound of this rate.
+const HEARD_AT: u32 = 16_000
+/// How many times it says a piece until every word is there.
+priv const TRIES: u32 = 4
+/// Of the words of a piece, the share that may still be missing after that. With more it is no longer the text.
+priv const MISSING: f32 = 0.34
+/// The longest pause that stays, in seconds, and what a longer one becomes: after a sentence, after another mark, and between
+/// words with none.
+priv const PAUSES: [(f64, f64); 3] = [(0.75, 0.5), (0.5, 0.3), (0.35, 0.15)]
+/// Quieter than this share of the voice is a pause.
+priv const QUIET: f32 = 0.06
+
+/// Why the natural voices, or a person's `own`, do not run on this computer; nothing is downloaded for them then.
+fn unavailable(own: bool) -> Option<str> needs { nz.vision.Host } {
+    let (what, needs, least): (str, u64, u64) = if own { ("A voice of your own", OWN_NEEDS, 8) } else { ("The natural voices", NATURAL_NEEDS, 16) }
+    let s = if own { "s" } else { "" }
+    if !(std.os.target() is .MacOs) || !(std.os.host_cpu() is .Aarch64) { return .Some("$what run$s only on a Mac with Apple silicon so far.") }
+    let memory = nz.sys.Machine.memory() ?? 0
+    if memory < needs {
+        let gb = (memory + (1 << 30) - 1) / (1 << 30)
+        return .Some("$what need$s a Mac with $least GB of memory. This one has $gb GB.")
+    }
+    if (try program()) is .Err(e) {
+        std.Log.error("nuzky-speaker cannot run: ${e.full()}")
+        return .Some("The part of Nuzky that runs this voice is missing. Install Nuzky again to get it back.")
+    }
+    .None
+}
+
+/// nuzky-speaker: the installed app's own copy, and for a development build the one scripts/build-speaker.mjs keeps.
+priv fn program() -> str needs { nz.vision.Host } fails { nz.engine.Error } {
+    if nz.sys.Vars.var("NUZKY_SPEAKER") is .Some(path) { return path.clone() }
+    let folder = nz.engine.files.parent(nz.vision.runtime.program()?)
+    let places: Vec<str> = [nz.engine.files.join(folder, "../Frameworks/nuzky-speaker")]
+    if nz.vision.runtime.in_development() {
+        let deps: Option<str> = match nz.sys.Vars.var("NUZKY_DEPS") {
+            .Some(deps) => .Some(deps.clone())
+            .None => if nz.sys.Vars.var("HOME") is .Some(home) { .Some(nz.engine.files.join(home, ".cache/nuzky/deps")) } else { .None }
+        }
+        if deps is .Some(deps) { places.push(nz.engine.files.join(deps, "speaker/nuzky-speaker")) }
+    }
+    for path in places { if nz.engine.files.is_file(path) { return path.clone() } }
+    fail nz.engine.Error.new("nuzky-speaker is missing; a debug build finds it after `node scripts/build-speaker.mjs`")
+}
+
+/// Mono sound at `rate`.
+struct Sound { samples: Vec<f32>, rate: u32 }
+
+/// What nuzky-speaker answered: the sound, and with it what was asked of it as text.
+struct Answered { sound: Sound, text: str }
+
+/// nuzky-speaker with the model in memory, which `close` gives back.
+linear struct Speaker { priv child: std.sys.IoChild, priv heard: std.bytes.Bytes }
+
+const STOPPED: str = "VOICE_STOPPED: The voice stopped before it was done. It needs more free memory: close what you do not need and try again."
+
+/// How long it waits for an answer before it asks whether to stop.
+priv const ASK_EVERY_NS: u64 = 100_000_000
+
+/// `model` of `family`, as audio.cpp calls it, for the `task` "tts" or "clon".
+fn Speaker.start(family: str, model: str, task: str, cancel: std.sync.Atomic<bool>) -> Speaker needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+    let command = std.sys.command(program()?)
+    command.args = [family.clone(), model.clone(), task.clone()]
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    let child = std.sys.spawn_io(command, options) catch { e => fail nz.engine.Error.from_io(e).within("Starting the voice") }
+    let speaker = Speaker { child: move child, heard: std.bytes.Bytes.new() }
+    errdefer Speaker.close(move speaker)
+    // It says when the model is loaded, without a sound.
+    let _ = speaker.answer(cancel)?
+    speaker
+}
+
+fn Speaker.close(move s: Speaker) needs { std.sys.Process } {
+    let Speaker { child, .. } = move s
+    std.sys.IoChild.abort(move child)
+}
+
+/// A line of JSON, and behind it the sound it tells the size of.
+priv struct Answer { text: str, rate: u32, channels: u64, frames: u64 }
+
+priv fn Answer.of(line: [u8]) -> Answer fails { nz.engine.Error } {
+    let answer = nz.serde.parse(line) catch { e => fail nz.engine.Error.new(nz.serde.syntax_error(line) ?? nz.serde.explained(e, line)).within("The voice answered something else than sound") }
+    if answer.get("error") is .Some(error) { if error.as_str() is .Some(error) { fail nz.engine.Error.new("The voice could not speak: $error") } }
+    Answer {
+        text: if answer.get("text") is .Some(text) { (text.as_str() ?? "").to_owned() } else { "" }, rate: number(answer, "rate").to_u32(),
+        channels: number(answer, "channels"), frames: number(answer, "frames"),
+    }
+}
+
+priv fn number(answer: nz.serde.Value, name: str) -> u64 { if answer.get(name) is .Some(value) { value.as_u64() ?? 0 } else { 0 } }
+
+priv fn Speaker.answer(mut s: Speaker, cancel: std.sync.Atomic<bool>) -> Answered fails { nz.engine.Error } {
+    let line: Option<(Answer, u64)> = .None
+    while true {
+        nz.vision.net.check_cancel(cancel)?
+        if line is .None {
+            if s.heard.view_of().find_index({ b => b == '\n' }) is .Some(end) { line = .Some((Answer.of(s.heard.view_of()[0..end])?, end + 1)) }
+        }
+        if line is .Some((answer, from_)) {
+            let end = from_ + answer.frames * answer.channels * 4
+            if s.heard.len() >= end {
+                let sound = Sound { samples: mono(nz.vision.speak.floats(s.heard.view_of()[from_..end]), answer.channels), rate: answer.rate }
+                let answered = Answered { sound, text: answer.text.clone() }
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(s.heard.view_of()[end..s.heard.len()])
+                s.heard = rest
+                return answered
+            }
+        }
+        match try s.child.read_stdout_within(mut s.heard, ASK_EVERY_NS) {
+            .Ok(count) => if count == 0 { fail nz.engine.Error.new(STOPPED) }
+            .Err(e) => if !(e.kind is .TimedOut) { fail nz.engine.Error.new(STOPPED) }
+        }
+    }
+    fail nz.engine.Error.new(STOPPED)
+}
+
+priv fn mono(samples: Vec<f32>, channels: u64) -> Vec<f32> {
+    let each = std.num.max(channels, 1)
+    [nz.vision.speak.follow.sum(samples.view_of()[i * each..(i + 1) * each]) / each.to_f32() for i in 0..samples.len() / each]
+}
+
+/// Has it say `text` with `options`, going on from the sound `after` when there is one.
+fn Speaker.say(mut s: Speaker, text: str, language: str, options: [(str, str)], after: Option<Sound>, cancel: std.sync.Atomic<bool>) -> Answered needs { nz.vision.Host } fails { nz.engine.Error } {
+    let asked = nz.serde.Sorted.new<nz.serde.Value>()
+    for (name, value) in options { asked.insert(name.clone(), .Text(value.clone())) }
+    let request = nz.serde.Sorted.new<nz.serde.Value>()
+    request.insert("text", .Text(text.clone()))
+    request.insert("language", .Text(language.clone()))
+    request.insert("options", .Object(asked))
+    if after is .Some(sound) {
+        let voice = nz.serde.Sorted.new<nz.serde.Value>()
+        voice.insert("rate", .Unsigned(sound.rate.to_u64()))
+        voice.insert("frames", .Unsigned(sound.samples.len()))
+        request.insert("voice", .Object(voice))
+    }
+    let sent: Vec<u8> = []
+    sent.push_str("${nz.serde.Value.Object(request)}\n")
+    if after is .Some(sound) { for sample in sound.samples { sent.push_u32_le(sample.to_bits()) } }
+    s.child.write_all(sent) catch { _ => fail nz.engine.Error.new(STOPPED) }
+    s.answer(cancel)?
+}
+
+/// What speaks in the voice.
+priv enum Speaks { Natural { codes: str }, Own(nz.vision.speak.person.Kept) }
+
+/// Says `text` once, and whether it no longer sounds like the voice.
+priv fn Speaks.say(s: Speaks, mut speaker: Speaker, text: str, language: str, seed: u32, cancel: std.sync.Atomic<bool>) -> (Sound, bool) needs { nz.vision.Host } fails { nz.engine.Error } {
+    match s {
+        .Natural { codes } => {
+            // 12.5 frames a second, for a text said slowly and with pauses; it babbles on past that.
+            let frames = nz.vision.speak.words.count_chars(text) * 3 / 2 + 50
+            let answered = speaker.say(text, language, [("reference_codes", codes.clone()), ("seed", "$seed"), ("max_tokens", "$frames")], .None, cancel)?
+            (answered.sound, false)
+        }
+        .Own(kept) => kept.say(mut speaker, text, language, "$seed", cancel)?
+    }
+}
+
+/// Something it said, with where its words are.
+priv struct Take {
+    sound: Sound
+    words: Vec<nz.vision.speak.Heard>
+    lost: u64
+    /// It does not sound like the person.
+    unlike: bool
+}
+
+/// The pieces as `voice` says them, and the rate of their sound.
+fn read(
+    pieces: [nz.vision.speak.words.Piece], voice: nz.vision.speak.Voice, models: str,
+    listen: ([str], [f32]) -> Result<Vec<nz.vision.speak.Heard>, nz.engine.Error>, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> (u32, Vec<Option<nz.vision.speak.Said>>) needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+    let (speaks, family, model, task): (Speaks, str, str, str) = match voice.engine {
+        .Moss { .. } => (.Natural { codes: voice.codes() }, "moss_tts_local", nz.vision.speak.MOSS.path(models), "tts")
+        .Ming(person) => (.Own(nz.vision.speak.person.Kept.open(person)?), nz.vision.speak.person.FAMILY, nz.vision.speak.MING.path(models), nz.vision.speak.person.TASK)
+        _ => fail nz.engine.Error.new("${voice.id} is no voice of nuzky-speaker")
+    }
+    let texts = texts_of(pieces, voice)?
+    // Loading the model takes a while, and nothing says how far it is.
+    let share = nz.vision.speak.Share.new(pieces, 0.05, 1.0)
+    let speaker = Speaker.start(family, model, task, cancel)?
+    defer Speaker.close(move speaker)
+    let said: Vec<Option<nz.vision.speak.Said>> = []
+    let rate: u32 = 0
+    for i in 0..texts.len() {
+        let text: view nz.vision.speak.letters.Said = texts[i]
+        let places = text.places()
+        if places.is_empty() {
+            said.push(.None)
+            continue
+        }
+        let words: Vec<str> = [text.text[place.start..place.end].clone() for place in places]
+        // Whether the words of a sentence before the text were said does not matter.
+        let first = if text.words.find_index({ range => range.end > range.start }) is .Some(k) { text.words[k].start } else { 0 }
+        let best: Option<Take> = .None
+        for seed in 1..=TRIES {
+            let (sound, unlike) = speaks.say(mut speaker, text.text, voice.language, seed, cancel)?
+            rate = sound.rate
+            let heard = listen(words, resampled_by(sound.samples, sound.rate, HEARD_AT))?
+            let own = heard.view_of()[std.num.min(first, heard.len())..heard.len()]
+            let lost = more(sound, own)
+            for word in own { if word is .Lost { lost += 1 } }
+            let better = if best is .Some(best) { lost < best.lost || lost == best.lost && !unlike && best.unlike } else { true }
+            if better { best = .Some(Take { sound, words: heard, lost, unlike }) }
+            if lost == 0 && !unlike { break }
+            std.Log.info("The voice lost $lost of ${words.len()} words, unlike itself: $unlike; it says them again")
+        }
+        let .Some(take) = best else { fail nz.engine.Error.new("The voice said nothing") }
+        if take.lost.to_f32() > (words.len() - first).to_f32() * MISSING {
+            fail nz.engine.Error.new("VOICE_LOST: The voice could not say “${first_chars(pieces[i].text, 80)}”. Write it in other words, or pick another voice.")
+        }
+        let ends: Vec<u32> = [mark_after(text.text[place.end..text.text.len()]) for place in places]
+        let (samples, spans) = finished(move take, ends)
+        said.push(.Some(.{ spans: nz.vision.speak.written_spans(text, spans), samples, written: text.written.clone() }))
+        progress(share.at(i, 1.0))
+    }
+    (rate, said)
+}
+
+priv fn texts_of(pieces: [nz.vision.speak.words.Piece], voice: nz.vision.speak.Voice) -> Vec<nz.vision.speak.letters.Said> needs { nz.foreign.Native } fails { nz.engine.Error } {
+    let reader = nz.vision.speak.letters.Letters.new(voice.language)
+    defer nz.vision.speak.letters.Letters.close(move reader)
+    let texts: Vec<nz.vision.speak.letters.Said> = []
+    for piece in pieces {
+        let text = reader.read(piece.text)?
+        // A person's own voice says a word alone too.
+        texts.push(if voice.natural() { nz.vision.speak.letters.Said.long_enough(move text, voice.language) } else { text })
+    }
+    texts
+}
+
+priv fn first_chars(text: str, most: u64) -> str {
+    let (out, n): (str, u64) = ("", 0)
+    for c in text.chars() {
+        if n == most { break }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out
+}
+
+/// Shorter than this it is the end of a word or a breath, in steps.
+priv const LONG: u64 = 35
+
+/// How many times the voice said something between two words of the text that is not in it.
+priv fn more(sound: Sound, words: [nz.vision.speak.Heard]) -> u64 {
+    let loud = loudness(sound)
+    let voice = loudest(loud)
+    let times: u64 = 0
+    for i in 1..std.num.max(words.len(), 1) {
+        if words[i - 1] is .At(_, from_) {
+            if words[i] is .At(to, _) {
+                let (a, b) = ((from_ * 100.0).to_u64(), (to * 100.0).to_u64())
+                if a > b || b > loud.len() { continue }
+                let count: u64 = 0
+                for level in loud.view_of()[a..b] { if level > voice * QUIET * 2.0 { count += 1 } }
+                if count > LONG { times += 1 }
+            }
+        }
+    }
+    times
+}
+
+/// The mark between a word and the next one, or a space.
+priv fn mark_after(rest: str) -> u32 {
+    for c in rest.chars() {
+        if nz.unicode.char.is_alphanumeric(c) { break }
+        if !nz.unicode.char.is_whitespace(c) { return c }
+    }
+    ' '
+}
+
+/// The sound of `take` at the level of the other pieces with its long pauses shortened, and where each word is in it. `marks`
+/// are those after each word.
+priv fn finished(move take: Take, marks: [u32]) -> (Vec<f32>, Vec<nz.vision.speak.follow.Span>) {
+    let Take { sound: taken, words, .. } = move take
+    level(mut taken)
+    let (rate, step) = (taken.rate.to_f64(), step(taken.rate))
+    let spans = placed(words, taken)
+    let loud = loudness(taken)
+    let quiet = loudest(loud) * QUIET
+    let heard = taken.samples.view_of()
+    // What hears the words lets the last sound of one go early, so each lasts until the voice falls silent.
+    for word in 0..spans.len() {
+        let next = if word + 1 < spans.len() { spans[word + 1].start } else { heard.len() }
+        let reach = std.num.min(spans[word].end + (0.3 * rate).to_u64(), next)
+        while spans[word].end + step <= reach {
+            let at = spans[word].end / step
+            if at >= loud.len() || loud[at] < quiet { break }
+            spans[word].end += step
+        }
+    }
+    let cuts: Vec<nz.vision.speak.follow.Span> = []
+    for word in 1..std.num.max(spans.len(), 1) {
+        let (from_, to) = (spans[word - 1].end, spans[word].start)
+        let mark = marks[word - 1]
+        let (most, stays) = if mark == '.' || mark == '!' || mark == '?' || mark == '…' { PAUSES[0] } else if mark == ' ' { PAUSES[2] } else { PAUSES[1] }
+        if to > from_ && to - from_ > (most * rate).to_u64() {
+            let half = (stays * rate).to_u64() / 2
+            cuts.push(.{ start: from_ + half, end: to - half })
+        }
+    }
+    let sound = std.Vec.with_capacity<f32>(heard.len())
+    let at: u64 = 0
+    for cut in cuts {
+        sound.append_copy(heard[at..cut.start].to_vec())
+        // Both sides are quiet, and a short crossing keeps even their hiss from clicking.
+        let cross = std.num.min(std.num.min((0.01 * rate).to_u64(), sound.len()), cut.start - at)
+        let start = sound.len() - cross
+        for i in 0..cross {
+            let share = i.to_f32() / cross.to_f32()
+            sound[start + i] = sound[start + i] * (1.0 - share) + heard[cut.end - cross + i] * share
+        }
+        at = cut.end
+    }
+    sound.append_copy(heard[at..heard.len()].to_vec())
+    (sound, [.{ start: moved(span.start, cuts), end: moved(span.end, cuts) } for span in spans])
+}
+
+/// Where the sample `at` is once `cuts` are out.
+priv fn moved(at: u64, cuts: [nz.vision.speak.follow.Span]) -> u64 {
+    let out: u64 = 0
+    for cut in cuts { if cut.end <= at { out += cut.end - cut.start } }
+    at - out
+}
+
+/// Every word's place: those not heard share what lies between the ones that were.
+priv fn placed(words: [nz.vision.speak.Heard], sound: Sound) -> Vec<nz.vision.speak.follow.Span> {
+    let (length, rate) = (sound.samples.len(), sound.rate.to_f64())
+    let spans: Vec<nz.vision.speak.follow.Span> = []
+    let word: u64 = 0
+    while word < words.len() {
+        if words[word] is .At(from_, to) {
+            spans.push(.{ start: std.num.min((from_ * rate).to_u64(), length), end: std.num.min((to * rate).to_u64(), length) })
+            word += 1
+            continue
+        }
+        let end = word
+        while end < words.len() && !(words[end] is .At(_, _)) { end += 1 }
+        let from_ = if spans.is_empty() { 0 } else { spans[spans.len() - 1].end }
+        let next = if end < words.len() && words[end] is .At(start, _) { std.num.min((start * rate).to_u64(), length) } else { length }
+        let (room, count) = (std.num.max(next, from_) - from_, end - word)
+        for i in 0..count { spans.push(.{ start: from_ + room * i / count, end: from_ + room * (i + 1) / count }) }
+        word = end
+    }
+    spans
+}
+
+/// Loudness is measured over this many samples, 10 ms.
+priv fn step(rate: u32) -> u64 { rate.to_u64() / 100 }
+
+priv fn loudness(sound: Sound) -> Vec<f32> {
+    let each = std.num.max(step(sound.rate), 1)
+    let samples = sound.samples.view_of()
+    let loud: Vec<f32> = []
+    let at: u64 = 0
+    while at < samples.len() {
+        let part = samples[at..std.num.min(at + each, samples.len())]
+        let sum: f32 = 0.0
+        for s in part { sum += s * s }
+        loud.push((sum / part.len().to_f32()).sqrt())
+        at += each
+    }
+    loud
+}
+
+priv fn loudest(levels: [f32]) -> f32 {
+    let most: f32 = 0.0
+    for level in levels { most = std.f32.max(most, level.abs()) }
+    most
+}
+
+/// Brings the voice to `LEVEL`, as each time it speaks it is a little louder or quieter.
+priv fn level(mut sound: Sound) {
+    let loud = loudness(sound)
+    let voice = loudest(loud)
+    let peak = loudest(sound.samples)
+    let (sum, count): (f32, u64) = (0.0, 0)
+    for level in loud {
+        if level > voice * QUIET {
+            sum += level * level
+            count += 1
+        }
+    }
+    if count == 0 || peak == 0.0 { return }
+    let gain = std.f32.min(nz.vision.speak.LEVEL / (sum / count.to_f32()).sqrt(), nz.vision.speak.PEAK / peak)
+    for sample in mut sound.samples { sample *= gain }
+}
+
+priv const REACH: f64 = 16.0
+
+/// The windowed sinc `away` from its middle, `wide` times as wide as for a rate that is not lower.
+@inline priv fn filter(away: f64, wide: f64) -> f64 needs { nz.vision.native.Maths } {
+    let x = away / wide * 0.95
+    let sinc = if x.abs() < 0.000_000_001 { 1.0 } else { nz.vision.native.Maths.sin_f64(std.f64.PI * x) / (std.f64.PI * x) }
+    sinc * (0.5 + 0.5 * nz.vision.native.Maths.cos_f64(std.f64.PI * x / (REACH * 0.95)))
+}
+
+/// `sound` of the rate `from_` at the rate `to`, through a windowed sinc that takes out what a slower rate cannot hold.
+fn resampled_by(sound: [f32], from_: u32, to: u32) -> Vec<f32> needs { nz.vision.native.Maths } {
+    if from_ == to || sound.is_empty() { return sound.to_vec() }
+    let step = from_.to_f64() / to.to_f64()
+    let wide = std.f64.max(step, 1.0)
+    let out: Vec<f32> = []
+    for i in 0..(sound.len().to_f64() / step).to_u64() {
+        let at = i.to_f64() * step
+        let first = std.f64.max((at - REACH * wide).ceil(), 0.0).to_u64()
+        let last = std.num.min((at + REACH * wide).to_u64(), sound.len() - 1)
+        let (sum, weight) = (0.0f64, 0.0f64)
+        for k in first..=last {
+            let share = filter(k.to_f64() - at, wide)
+            sum += share * sound[k].to_f64()
+            weight += share
+        }
+        out.push((sum / weight).to_f32())
+    }
+    out
+}

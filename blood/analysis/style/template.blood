@@ -1,0 +1,184 @@
+/// What a finished video teaches without the recording it was cut from: how often its picture changes and how, its pauses,
+/// captions, zooms, cutaways, transitions, music, format and opening. Only what the video itself shows is measured, and it
+/// is kept as numbers alone: nothing of its picture, sound or words, so a style taken from someone else's video takes how it
+/// is edited and never what is in it.
+namespace nz.analysis.style
+
+/// What a finished video teaches, as rules EDIT.md can hold.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Template {
+    /// The video's file name, without its folder.
+    pub name: str
+    pub duration_us: i64
+    /// How much of it was measured: all of it, or its first five minutes.
+    pub measured_us: i64
+    /// As the video shows, turned upright.
+    pub width: u32
+    pub height: u32
+    pub numbers: Numbers
+    /// In the order EDIT.md holds them.
+    pub rules: Vec<TemplateRule>
+    pub unmeasured: Vec<Unmeasured>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct TemplateRule {
+    /// Its heading without the hashes, as in `RULES`.
+    pub title: str
+    pub summary: str
+    /// The section as EDIT.md holds it.
+    pub text: str
+    pub settings: Vec<Setting>
+    pub choices: Vec<Choice>
+}
+
+/// Something the video did not let Nuzky measure, and why.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Unmeasured {
+    pub title: str
+    pub why: str
+}
+
+/// The measurements the rules are written from.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Numbers {
+    pub shots: u64
+    pub cuts_per_minute: f64
+    pub median_shot_us: i64
+    pub mean_shot_us: i64
+    /// To another picture.
+    pub hard_cuts: u64
+    /// Within the same picture.
+    pub jump_cuts: u64
+    pub dissolves: u64
+    pub zoom_ins: u64
+    pub zoom_outs: u64
+    /// How much an instant zoom in enlarges the picture, the median.
+    pub zoom_in_scale: Option<f64> = .None
+    pub slow_zooms: u64
+    /// The share of the time away from the main picture, in short shots.
+    pub cutaway_share: Option<f64> = .None
+    pub cutaways: u64
+    pub median_cutaway_us: Option<i64> = .None
+    /// Other pictures on screen long enough to be another camera.
+    pub angles: u64
+    pub pauses: u64
+    pub median_pause_us: Option<i64> = .None
+    pub p90_pause_us: Option<i64> = .None
+    pub longest_pause_us: Option<i64> = .None
+    pub speech_share: Option<f64> = .None
+    pub words_per_minute: Option<f64> = .None
+    pub captions: u64
+    pub caption_words: Option<u64> = .None
+    pub caption_chars: Option<i64> = .None
+    /// The middle of the captions, a share of the height from the top.
+    pub caption_middle: Option<f64> = .None
+    /// How much quieter than the voice the sound under it is.
+    pub under_voice_db: Option<f64> = .None
+    pub bpm: Option<f64> = .None
+    pub first_word_us: Option<i64> = .None
+    pub first_change_us: Option<i64> = .None
+}
+
+/// The rules left after leaving out those named in `leave_out`.
+pub fn Template.kept(t: Template, leave_out: [str]) -> Vec<TemplateRule> {
+    let out: Vec<TemplateRule> = []
+    for r in t.rules { if !std.slice.any(leave_out, { title => title == r.title }) { out.push(r.clone()) } }
+    out
+}
+
+/// The kept rules as rules of the style.
+pub fn Template.style_rules(t: Template, leave_out: [str]) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for r in t.kept(leave_out) {
+        if nz.analysis.style.doc.rule_heading(r.title) is .None { continue }
+        out.push(Rule {
+            title: r.title.clone(), summary: r.summary.clone(), text: r.text.clone(), settings: r.settings.clone(),
+            choices: r.choices.clone(),
+        })
+    }
+    out
+}
+
+/// The kept rules for one project, as an agent reads them: what the template is, its Settings, then its rules.
+pub fn Template.project_text(t: Template, leave_out: [str]) -> str {
+    let out = "# Template: ${t.name}\n\nThis project is cut like ${t.name}, a finished video the user chose. For this project, follow these rules and numbers instead of the creator's style wherever both cover the same thing; the creator's own rules (Your rules) still win. Take only how it is edited: nothing of that video's picture, sound or words goes into this one.\n\n"
+    let rows: Vec<Setting> = []
+    let rules = ""
+    for r in t.kept(leave_out) {
+        for row in r.settings { rows.push(row.clone()) }
+        rules.push(r.text)
+    }
+    if !rows.is_empty() { out.push(settings_block(rows)) }
+    out.push(rules)
+    out
+}
+
+/// What measuring a video needs.
+pub bundle Measuring = { nz.engine.audio.Caching, std.tasks.Tasks }
+
+/// Measures the finished video `asset`, whose recognised words are `words` (none without speech). `progress` goes from 0 to 1
+/// over the picture, the slow part. `cancel` stops it soon after it is set.
+pub fn template(
+    asset: nz.model.Asset, words: [nz.model.speech.Word], cache: str, progress: (f32) -> (), cancel: std.sync.Atomic<bool>,
+) -> Template needs { Measuring } fails { nz.engine.Error } {
+    if !(asset.kind is .Video) {
+        fail nz.engine.Error.new("NO_PICTURE: ${asset.name} has no picture: choose a finished video")
+    }
+    let measured_us = std.num.min(asset.duration_us, nz.analysis.style.picture.MAX_CUT_US)
+    let frames = nz.analysis.style.picture.decode_cut(asset, measured_us, { p => progress(p) }, { => cancel.load(.Relaxed) })?
+    if frames.times.is_empty() { fail nz.engine.Error.new("NO_PICTURE: no frame of ${asset.name} could be read") }
+    let said: Vec<nz.model.speech.Word> = []
+    for w in words { if w.start_us < measured_us { said.push(w.clone()) } }
+    let sound: Option<nz.analysis.style.template.Sound> = .None
+    if nz.model.audio.has_audio(asset) {
+        sound = .Some(nz.analysis.style.template.heard(asset, cache, measured_us, cancel)?)
+    }
+    let picture = nz.analysis.style.template.measure_picture(frames, measured_us, cancel)?
+    nz.analysis.style.template.write(nz.analysis.style.template.Facts {
+        name: asset.name.clone(), duration_us: asset.duration_us, measured_us, width: asset.width, height: asset.height,
+        picture, words: said, sound,
+    })
+}
+
+namespace nz.analysis.style.template
+
+const LOUDNESS_WINDOW_US: i64 = 50000
+
+struct Sound {
+    /// dBFS of every `LOUDNESS_WINDOW_US`.
+    levels: Vec<f32>
+    /// Tempo and how sure it is.
+    beats: Option<(f64, f64)>
+}
+
+/// What was measured of a video. A probed asset is upright already.
+struct Facts {
+    name: str
+    duration_us: i64
+    measured_us: i64
+    width: u32
+    height: u32
+    picture: PictureFacts
+    words: Vec<nz.model.speech.Word>
+    sound: Option<Sound>
+}
+
+fn stopped() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: measuring the video stopped") }
+
+/// The sound of the part measured only; a tempo only when that is the whole video, as it is found over all of it.
+fn heard(
+    asset: nz.model.Asset, cache: str, measured_us: i64, cancel: std.sync.Atomic<bool>,
+) -> Sound needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let levels = nz.analysis.loudness_cancellable(asset, cache, LOUDNESS_WINDOW_US, { => cancel.load(.Relaxed) })?
+    levels.truncate(((measured_us + LOUDNESS_WINDOW_US - 1) / LOUDNESS_WINDOW_US).to_u64())
+    let beats: Option<(f64, f64)> = .None
+    if measured_us >= asset.duration_us {
+        let found = try nz.analysis.beats_cancellable(asset, cache, { => cancel.load(.Relaxed) })
+        if found is .Ok(b) { beats = .Some((b.bpm, b.confidence)) }
+    }
+    if cancel.load(.Relaxed) { fail stopped() }
+    Sound { levels, beats }
+}

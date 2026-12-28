@@ -1,0 +1,48 @@
+namespace nz.mcp.web_image
+
+/// Why getting the picture at `address` failed when it was stopped after 300 ms, and how long that took.
+priv fn stopped_early(folder: str, address: str) -> (str, u64) needs { Getting } {
+    provide { nz.mcp.Vars.Of("$folder/data", address.clone()), nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let began = std.sys.Clock.now()
+        let got = try fetch_into("$address/logo.png", "$folder/pictures", { => std.sys.Clock.now() - began > 300_000_000 })
+        (nz.mcp.why_of(got), std.sys.Clock.now() - began)
+    }
+}
+
+/// A server that accepts and then says nothing never holds up a stop, and nothing is left behind.
+test "a silent server never holds up a stop" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "web-stop")?
+        defer temp.close_quiet()
+        let site = nz.mcp.Site.new()?
+        defer nz.mcp.Site.close(move site)
+        let (why, took) = stopped_early("${temp.path()}", site.address)
+        std.test.assert_msg(why.starts_with("CANCELLED") && took < 1_000_000_000, "$why after $took")
+        assert !nz.mcp.stands("${temp.path()}/pictures")
+    } }
+}
+
+priv fn drawn(inside: str, attributes: str = "xmlns='http://www.w3.org/2000/svg'", before: str = "") -> str needs { nz.foreign.Native } {
+    nz.mcp.why_of(try png_of("$before<svg $attributes width='4' height='2'>$inside</svg>"))
+}
+
+/// Letters would be missing without a word, so a picture with text is refused however it writes it, and one nested without
+/// end fails instead of ending the program.
+test "a picture with text or without an end is refused" {
+    let red = "<rect width='4' height='2' fill='#f00'/>"
+    provide { nz.foreign.Native } {
+        assert drawn(red) == ""
+        for (inside, attributes, before) in [
+            ("$red<text>a</text>", "xmlns='http://www.w3.org/2000/svg'", ""),
+            ("$red<s:text>a</s:text>", "xmlns='http://www.w3.org/2000/svg' xmlns:s='http://www.w3.org/2000/svg'", ""),
+            ("$red&t;", "xmlns='http://www.w3.org/2000/svg'", "<!DOCTYPE svg [<!ENTITY t '<g><text>a</text></g>'>]>"),
+            ("$red<s:text>a</s:text>", "xmlns='&ns;' xmlns:s='&ns;'", "<!DOCTYPE svg [<!ENTITY ns 'http://www.w3.org/2000/svg'>]>"),
+        ] {
+            std.test.assert_msg(drawn(inside, attributes, before).contains("has text"), "$before$inside")
+        }
+        let other = "xmlns='http://www.w3.org/2000/svg' xmlns:o='urn:other'"
+        std.test.assert_eq("not SVG's", drawn("$red<o:text>a</o:text><!-- <text> --><desc><![CDATA[<text>]]></desc>", other), "")
+        assert drawn("${std.text.repeat("<g>", 50_000)}$red${std.text.repeat("</g>", 50_000)}").contains("cannot draw")
+        assert drawn("<image href='data:image/png;base64,AAAA' width='4' height='2'/>").contains("draws nothing")
+    }
+}

@@ -1,0 +1,130 @@
+/// Hard cuts of a video, proposed from how much its picture changes from one frame to the next.
+namespace nz.analysis
+
+@derive(Copy, Eq, Show)
+pub struct SceneParams {
+    /// Minimum normalized RGB absolute difference, 0..=1.
+    pub threshold: f32 = 0.18
+    pub min_gap_us: i64 = 300000
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct SceneCut {
+    pub time_us: i64
+    pub score: f32
+}
+
+/// Hard-cut proposals with real decoder PTS. Uses 64x36 RGB differences (colour distinguishes equal-luma cuts), requiring
+/// an abrupt rise above recent motion. Rotation is invariant: both compared frames retain the same source orientation.
+/// Fades are intentionally excluded; flashes and abrupt camera motion can trigger.
+pub fn scene_cuts(
+    asset: nz.model.Asset, params: SceneParams,
+) -> Vec<SceneCut> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    scene_cuts_cancellable(asset, params, { => false })?
+}
+
+/// `scene_cuts` that stops at the next decoded frame once `cancelled` returns true.
+pub fn scene_cuts_cancellable(
+    asset: nz.model.Asset, params: SceneParams, cancelled: () -> bool,
+) -> Vec<SceneCut> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.analysis.scenes.open(asset, params)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let detector = nz.analysis.scenes.Detector { params }
+    while move nz.analysis.scenes.next(mut decoder)? is .Some(picture) {
+        defer nz.engine.media.Picture.close(move picture)
+        if cancelled() { fail nz.analysis.scenes.cancelled_error() }
+        detector.look(picture.t_us, nz.analysis.scenes.small(mut decoder, picture)?)
+    }
+    detector.cuts
+}
+
+/// The cuts of `scene_cuts` inside `windows`, half-open ranges of the video's own time, reading only around them: from the
+/// keyframe a second before each window, or on from the last one when it is close behind.
+@overflow(wrap)
+pub fn scene_cuts_in(
+    asset: nz.model.Asset, windows: [Range], params: SceneParams, cancelled: () -> bool,
+) -> Vec<SceneCut> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.analysis.scenes.open(asset, params)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let detector = nz.analysis.scenes.Detector { params }
+    let ordered = windows.to_vec()
+    ordered.sort_by_key { w => w.start_us }
+    for window in ordered {
+        let near = detector.last_time is .Some(t) && window.start_us - t <= nz.analysis.scenes.READ_ON_US
+        if !near {
+            nz.engine.media.VideoDecoder.seek(mut decoder, window.start_us - nz.analysis.scenes.LEAD_US) catch {
+                e => fail e.within("Seeking scene video")
+            }
+            detector.previous = .None
+            detector.motion = 0.0
+        }
+        while !(detector.last_time is .Some(t) && t >= window.end_us) {
+            let .Some(picture) = nz.analysis.scenes.next(mut decoder)? else { break }
+            defer nz.engine.media.Picture.close(move picture)
+            if cancelled() { fail nz.analysis.scenes.cancelled_error() }
+            if detector.last_time is .Some(t) && picture.t_us <= t { continue }
+            detector.look(picture.t_us, nz.analysis.scenes.small(mut decoder, picture)?)
+        }
+    }
+    detector.cuts.retain { cut => std.slice.any(ordered, { w => w.start_us <= cut.time_us && cut.time_us < w.end_us }) }
+    detector.cuts
+}
+
+namespace nz.analysis.scenes
+
+const LEAD_US: i64 = 1000000
+const READ_ON_US: i64 = 3000000
+
+fn cancelled_error() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: scene analysis cancelled") }
+
+fn open(
+    asset: nz.model.Asset, params: nz.analysis.SceneParams,
+) -> nz.engine.media.VideoDecoder needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if !(asset.kind is .Video) { fail nz.engine.Error.new("Scene analysis requires video") }
+    if !(params.threshold > 0.0 && params.threshold <= 1.0) {
+        fail nz.engine.Error.new("Scene threshold must be in (0, 1]")
+    }
+    if params.min_gap_us < 0 { fail nz.engine.Error.new("Scene gap must be nonnegative") }
+    nz.engine.media.VideoDecoder.open(asset.path) catch { e => fail e.within("Opening scene video") }
+}
+
+fn next(
+    mut decoder: nz.engine.media.VideoDecoder,
+) -> Option<nz.engine.media.Picture> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    decoder.next_frame() catch { e => fail e.within("Decoding scene frame") }
+}
+
+fn small(
+    mut decoder: nz.engine.media.VideoDecoder, picture: nz.engine.media.Picture,
+) -> Vec<u8> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let frame = decoder.convert(picture, 64, 36) catch { e => fail e.within("Downscaling scene frame") }
+    frame.image.data
+}
+
+/// Compares each frame of a video with the one before it.
+struct Detector {
+    params: nz.analysis.SceneParams
+    previous: Option<Vec<u8>> = .None
+    motion: f32 = 0.0
+    last_time: Option<i64> = .None
+    cuts: Vec<nz.analysis.SceneCut> = []
+}
+
+/// Takes the next frame, at `time_us`, downscaled to 64x36 RGBA.
+fn Detector.look(mut d: Detector, time_us: i64, move rgba: Vec<u8>) {
+    if d.previous is .Some(old) {
+        let score = nz.engine.check.picture_difference(old, rgba)
+        let increasing = !(d.last_time is .Some(last) && time_us <= last)
+        let separated = d.cuts.is_empty() ||
+            std.i64.saturating_sub(time_us, d.cuts[d.cuts.len() - 1].time_us) >= d.params.min_gap_us
+        let abrupt = score >= std.f32.max(d.params.threshold, d.motion * 3.0 + 0.02)
+        if increasing && time_us >= 0 && separated && abrupt {
+            d.cuts.push(nz.analysis.SceneCut { time_us, score })
+        } else {
+            d.motion = 0.8 * d.motion + 0.2 * score
+        }
+    }
+    d.last_time = .Some(time_us)
+    d.previous = .Some(rgba)
+}

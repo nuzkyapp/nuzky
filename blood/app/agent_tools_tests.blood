@@ -1,0 +1,114 @@
+namespace nz.app.agent_panel
+
+priv fn opened(own: str) -> nz.session.host.Host needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.session.write_json_atomic("$own/p.nuzky", nz.model.Project.new("in the app"))?
+    nz.session.host.Host.new(nz.session.ProjectSession.open("$own/p.nuzky", .Write, .None)?, "$own/cache")?
+}
+
+priv fn put(asks: std.sync.Sink<nz.agent.ToolAsk>, move ask: nz.agent.ToolAsk) {
+    if move asks.send(move ask) is .Err(refused) {
+        match move refused { .Full { item } => item.release(), .Closed { item } => item.release() }
+    }
+}
+
+/// What the tool answers a turn that runs in the app.
+priv fn called(asks: std.sync.Sink<nz.agent.ToolAsk>, name: str, arguments: str) -> nz.serde.Value {
+    let answers = std.sync.Channel.new<nz.serde.Value>(1)
+    put(asks, nz.agent.ToolAsk.call(name, nz.mcp.json.read(arguments), answers.sink()))
+    let answer = answers.recv() ?? .Null
+    std.sync.Channel.release(move answers)
+    answer
+}
+
+test "an agent in the app works on the project, and its run is kept when the turn ends" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = opened(own)?
+        defer nz.session.host.Host.release(move host)
+        let tools = for_claude(move in_app_tools(host, "$own/p.nuzky", "owner")?)
+        let asks = tools.sink()
+        let state = called(asks, "get_state", "{}")
+        let begun = called(asks, "begin_run", "{\"label\":\"By hand\"}")
+        let working = try host.session.state()
+        let answers = std.sync.Channel.new<Result<(), nz.model.Error>>(1)
+        put(asks, nz.agent.ToolAsk.end(answers.sink()))
+        let ended = answers.recv() ?? .Err(nz.model.Error.new("no answer"))
+        std.sync.Channel.release(move answers)
+        let late = called(asks, "get_state", "{}")
+        std.sync.Sink.release(move asks)
+        Tools.close(move tools)
+        assert std.json.encode(state).contains("in the app") && !nz.mcp.json.yes(begun, "isError") && working is .Ok(then) && then.open_run.is_some()
+        assert ended.is_ok() && host.session.state()?.open_run is .None
+        assert nz.mcp.json.yes(late, "isError") && std.json.encode(late).contains("CLIENT_CLOSED")
+    } }
+}
+
+test "a chat is saved without its pictures, listed and opened again" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = opened(own)?
+        defer nz.session.host.Host.release(move host)
+        let path = "$own/p.nuzky"
+        let panel = AgentPanel.new()
+        defer AgentPanel.release(move panel)
+        let talk = panel.conversation(host, path, "one", .ChatGpt, .Some("a"), true)
+        talk.history.with_mutex({ mut history =>
+            history.push(nz.mcp.json.read("{\"type\":\"reasoning\"}"))
+            history.push(nz.mcp.json.read("{\"type\":\"input_image\",\"image_url\":\"data:private\"}"))
+        })
+        Conversation.release(move talk)
+        Conversation.release(move panel.conversation(host, path, "one", .ChatGpt, .Some("b"), true))
+        panel.save_chat("one", "Cut it", nz.mcp.json.read("[1]"))?
+        let saved = std.sys.Fs.read_text("${chats_dir(path)}/one.json")?
+        assert !saved.contains("private") && !saved.contains("reasoning") && saved.contains(GONE)
+        std.test.assert_eq("only the user reads it", std.sys.Fs.lstat(chats_dir(path))?.mode & 0o777, 0o700)
+        std.sys.write_text("${chats_dir(path)}/broken.json", "{")?
+        let listed = list_chats(path)?
+        assert listed.len() == 1 && listed[0].id == "one" && listed[0].title == "Cut it" && listed[0].agent == .ChatGpt
+
+        let later = AgentPanel.new()
+        defer AgentPanel.release(move later)
+        let opened = later.open_chat(path, "one")?
+        assert opened.remembered && opened.items == nz.mcp.json.read("[1]") && opened.agent == .ChatGpt
+        assert nz.app.why_of(try later.open_chat(path, "two")) == "CHAT_GONE: This chat is no longer saved."
+        forget_saved([chats_dir(path)], .ChatGpt) ?? ()
+        std.sys.Fs.remove("${chats_dir(path)}/broken.json")?
+        let other = AgentPanel.new()
+        defer AgentPanel.release(move other)
+        assert !other.open_chat(path, "one")?.remembered
+        assert later.end({ agent => agent == .ChatGpt }) && !later.end({ _ => true })
+    } }
+}
+
+test "a picture goes with the message as a JPEG made once" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        std.sys.Fs.write("$own/wide.png", nz.engine.enhance.png(std.Vec.filled<u8>(2000 * 400 * 4, 200), 2000, 400)?)?
+        let context = PromptContext {
+            attachments: [.{ path: "$own/wide.png", kind: .Image, name: "wide.png", preview: .None }], ..std.Default.default<PromptContext>()
+        }
+        let reader = Reader.new()
+        defer Reader.release(move reader)
+        let project = nz.model.Project.new("t")
+        let first = message("$own/cache", "Use it", context, project, reader)?
+        assert first.images.len() == 1 && first.text.contains("The user attached the picture $own/wide.png")
+        let made = nz.engine.media.probe(first.images[0], "")?
+        assert made.width == 1568 && made.height == 314
+        let before = std.sys.Fs.lstat(first.images[0])?.modified
+        assert message("$own/cache", "Again", context, project, reader)?.images == first.images && std.sys.Fs.lstat(first.images[0])?.modified == before
+        let gone = PromptContext { attachments: [.{ path: "$own/gone.png", kind: .Image, name: "gone.png", preview: .None }], ..std.Default.default<PromptContext>() }
+        assert nz.app.why_of(try message("$own/cache", "", gone, project, reader)) == "Nuzky couldn't read the picture gone.png. Attach it again."
+    } }
+}

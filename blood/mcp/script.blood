@@ -1,0 +1,233 @@
+/// Runs a plugin's script in QuickJS: no modules, files, network, timers or processes, only the functions the caller gives
+/// it as `nuzky`.
+namespace nz.mcp.script
+
+/// A JavaScript value as it goes in or out of a script.
+@derive(Eq, Show)
+enum Js {
+    Undefined
+    Null
+    Bool(bool)
+    Int(f64)
+    Float(f64)
+    Text(str)
+    /// A text with half of a UTF-16 pair at this byte, which no other program reads.
+    Torn(u64)
+    /// A Uint8Array or an ArrayBuffer.
+    Bytes(Vec<u8>)
+    /// A list up to its first item that is no text.
+    List(Vec<Js>)
+    Object(Vec<(str, Js)>)
+    /// Anything else, by what QuickJS calls it.
+    Other(str)
+}
+
+/// What a function of `nuzky` does with its caller.
+@derive(Eq, Show)
+enum Reply {
+    Give(Js)
+    /// Throws an Error with this message.
+    Throw(str)
+    ThrowType(str)
+}
+
+/// How a script ended.
+@derive(Eq, Show)
+enum Ended {
+    /// What `run` returned as JSON; none when that has none, as a function, and when it was only checked.
+    Returned(Option<str>)
+    Threw { name: Option<str>, message: Option<str>, stack: Option<str> }
+    ThrewNull
+    /// It threw a value that is no Error, here as JSON.
+    ThrewOther(Option<str>)
+    /// It threw because, or after, its time was over.
+    TooLate
+    NoEngine
+}
+
+/// What a script may take.
+@derive(Copy)
+struct Limits {
+    time: std.time.Duration
+    memory: u64 = 268_435_456
+    stack: u64 = 1_048_576
+    /// The bytes it may say in one call.
+    call: u64 = 805_306_368
+}
+
+/// Evaluates `source` and, with an `input`, calls its `run` with that JSON. Each of `names` is a function of `nuzky`; one
+/// with a dot belongs to an object of its own there, and one that starts with `=` gets what it is called with as JSON texts.
+/// `call` answers them by their names without the `=`.
+fn play(source: str, input: Option<str>, names: [str], limits: Limits, call: (str, Vec<Js>) -> Reply) -> Ended needs { nz.mcp.Native } {
+    let listed = std.text.join(names.to_vec(), "\n")
+    let started = nz.mcp.Native.script_start(
+        source, input ?? "", if input.is_some() { 1 } else { 0 }, listed, limits.time.ns.to_u64(), limits.memory.to_i64(), limits.stack.to_i64(), limits.call,
+    )
+    if started == 0 { return .NoEngine }
+    while nz.mcp.Native.script_next(started) != 0 {
+        let said = said_by(started)
+        let at = 4u64
+        let which = std.bytes.load_u32_le(said.view_of(), 0)
+        let reply = call(std.text.strip_prefix(names[which.to_u64()], "=") ?? names[which.to_u64()], items(said.view_of(), mut at))
+        let out = std.bytes.Bytes.new()
+        match reply {
+            .Give(value) => push(mut out, value)
+            .Throw(why) => push_sized(mut out, THROW, why)
+            .ThrowType(why) => push_sized(mut out, THROW_TYPE, why)
+        }
+        nz.mcp.Native.script_answer(started, out.view_of())
+    }
+    let (said, late) = (said_by(started), nz.mcp.Native.script_late(started) != 0)
+    nz.mcp.Native.script_close(started)
+    let end = ended(said.view_of())
+    if late && !(end is .Returned(_) | .NoEngine) { .TooLate } else { end }
+}
+
+priv fn said_by(script: u64) -> std.bytes.Bytes needs { nz.mcp.Native } {
+    let len = nz.mcp.Native.script_said_len(script).to_u64()
+    let said = Vec.filled<u8>(len, 0)
+    nz.mcp.Native.script_said(script, mut said.slice_mut(0, len))
+    std.bytes.Bytes.from_vec(said)
+}
+
+priv fn ended(said: [u8]) -> Ended {
+    let at = 1u64
+    match said[0] {
+        YES => .Returned(text_at(said, mut at))
+        NIL => .ThrewNull
+        EXCEPTION => {
+            let name = text_at(said, mut at)
+            let message = text_at(said, mut at)
+            .Threw { name, message, stack: text_at(said, mut at) }
+        }
+        NO => .NoEngine
+        _ => .ThrewOther(text_at(said, mut at))
+    }
+}
+
+priv fn text_at(said: [u8], mut at: u64) -> Option<str> { if value(said, mut at) is .Text(text) { .Some(text.clone()) } else { .None } }
+
+/// The tags of `native/script.c`.
+priv const UNDEFINED: u8 = 0
+priv const NIL: u8 = 1
+priv const NO: u8 = 2
+priv const YES: u8 = 3
+priv const INT: u8 = 4
+priv const FLOAT: u8 = 5
+priv const TEXT: u8 = 6
+priv const BYTES: u8 = 7
+priv const LIST: u8 = 8
+priv const OBJECT: u8 = 9
+priv const OTHERS: [str; 10] = ["symbol", "constructor", "function", "promise", "exception", "proxy", "module", "big_int", "uninitialized", "Unknown type"]
+priv const EXCEPTION: u8 = 14
+priv const END: u8 = 20
+priv const THROW: u8 = 21
+priv const THROW_TYPE: u8 = 22
+
+priv fn items(said: [u8], mut at: u64) -> Vec<Js> {
+    let all: Vec<Js> = []
+    while said[at] != END { all.push(value(said, mut at)) }
+    at += 1
+    all
+}
+
+priv fn sized(said: [u8], mut at: u64) -> [u8] from { said } {
+    let len = std.bytes.load_u64_le(said, at)
+    let from = at + 8
+    at = from + len
+    said[from..at]
+}
+
+priv fn value(said: [u8], mut at: u64) -> Js {
+    let tag = said[at]
+    at += 1
+    match tag {
+        UNDEFINED => .Undefined
+        NIL => .Null
+        NO => .Bool(false)
+        YES => .Bool(true)
+        INT | FLOAT => {
+            let x = std.f64.from_bits(std.bytes.load_u64_le(said, at))
+            at += 8
+            if tag == INT { .Int(x) } else { .Float(x) }
+        }
+        TEXT => {
+            let bytes = sized(said, mut at)
+            match try std.text.from_utf8_slice(bytes) { .Ok(text) => .Text(text.clone()), .Err(_) => .Torn(torn_at(bytes)) }
+        }
+        BYTES => .Bytes(sized(said, mut at).to_vec())
+        LIST => .List(items(said, mut at))
+        OBJECT => {
+            let fields: Vec<(str, Js)> = []
+            while said[at] != END {
+                at += 1
+                let name = std.text.from_utf8_lossy(sized(said, mut at))
+                fields.push((name, value(said, mut at)))
+            }
+            at += 1
+            .Object(fields)
+        }
+        _ => .Other(OTHERS[(tag - OBJECT - 1).to_u64()].clone())
+    }
+}
+
+priv fn push_sized(mut out: std.bytes.Bytes, tag: u8, bytes: [u8]) {
+    out.push_byte(tag)
+    out.push_u64_le(bytes.len())
+    out.push_bytes(bytes)
+}
+
+priv fn push(mut out: std.bytes.Bytes, value: Js) {
+    match value {
+        .Null => out.push_byte(NIL)
+        .Bool(yes) => out.push_byte(if yes { YES } else { NO })
+        .Int(x) => push_number(mut out, x)
+        .Float(x) => push_number(mut out, x)
+        .Text(text) => push_sized(mut out, TEXT, text)
+        .Bytes(bytes) => push_sized(mut out, BYTES, bytes.view_of())
+        .List(items) => {
+            out.push_byte(LIST)
+            for item in items { push(mut out, item) }
+            out.push_byte(END)
+        }
+        .Object(fields) => {
+            out.push_byte(OBJECT)
+            for field in fields {
+                push_sized(mut out, TEXT, field.0)
+                push(mut out, field.1)
+            }
+            out.push_byte(END)
+        }
+        .Undefined | .Torn(_) | .Other(_) => out.push_byte(UNDEFINED)
+    }
+}
+
+priv fn push_number(mut out: std.bytes.Bytes, x: f64) {
+    out.push_byte(FLOAT)
+    out.push_u64_le(std.f64.to_bits(x))
+}
+
+/// What QuickJS calls the kind of a value.
+fn Js.kind(v: Js) -> str {
+    match v {
+        .Undefined => "undefined"
+        .Null => "null"
+        .Bool(_) => "bool"
+        .Int(_) => "int"
+        .Float(_) => "float"
+        .Text(_) | .Torn(_) => "string"
+        .List(_) => "array"
+        .Bytes(_) | .Object(_) => "object"
+        .Other(kind) => kind.clone()
+    }
+}
+
+/// Where the first half of a UTF-16 pair stands, which QuickJS writes as three bytes.
+priv fn torn_at(bytes: [u8]) -> u64 {
+    let i = 0u64
+    while i + 1 < bytes.len() && !(bytes[i] == 0xed && bytes[i + 1] >= 0xa0) { i += 1 }
+    i
+}
+
+/// The words of a TypeError for a text that is not whole.
+fn torn(at: u64) -> str { "Conversion from string failed: invalid utf-8 sequence of 1 bytes from index $at" }

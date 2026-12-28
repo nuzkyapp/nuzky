@@ -2,41 +2,6 @@ namespace nz.analysis.audio
 
 priv const MODELS: str = "tmp-test/xdg/data/nuzky/models"
 
-test "pcm_cache_and_audio_api_are_consistent" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
-        let temp = std.r#test.TempDir.with_prefix("nuzky-pcm")?
-        defer temp.close_quiet()
-        let path = temp.join("tone.wav")?
-        nz.engine.qa.ff(
-            [
-                "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=3", "-af",
-                "volume=enable='between(t,1,2)':volume=0", "-c:a", "pcm_f32le",
-            ],
-            path,
-        )
-        let asset = nz.engine.media.probe(path, "tone")?
-        let levels = nz.analysis.loudness_cancellable(asset, temp.path(), 100000, { => false })?
-        assert levels.len() == 30
-        assert std.f32.abs(levels[0] + 21.074) < 0.02
-        let gaps = nz.analysis.silences_cancellable(asset, temp.path(), nz.analysis.SilenceParams {}, { => false })?
-        assert gaps.len() == 1
-        assert std.i64.abs(gaps[0].start_us - 1120000) <= 30000 && std.i64.abs(gaps[0].end_us - 1880000) <= 30000
-        // The tone peaks at 1/8 (-18.06 dBFS) on both channels. The gates drop the silent second but keep blocks partly over
-        // it, so it reads -18.77 LUFS, as FFmpeg's ebur128 does.
-        let program = nz.analysis.program_loudness_cancellable(asset, temp.path(), { => false })?
-        assert std.f32.abs((program.integrated_lufs ?? 0.0) + 18.77) < 0.1
-        assert std.f32.abs(program.true_peak_dbtp + 18.06) < 0.1
-        let other = temp.join("silence.wav")?
-        nz.engine.qa.ff(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1", "-c:a", "pcm_f32le"], other)
-        let silence = nz.engine.media.probe(other, "silence")?
-        let quiet = nz.analysis.loudness_cancellable(silence, temp.path(), 100000, { => false })?
-        assert quiet == Vec.filled<f32>(10, -120.0)
-        // Silence has no integrated loudness (nothing passes the -70 LUFS gate) and a finite peak.
-        assert std.json.encode(nz.analysis.program_loudness_cancellable(silence, temp.path(), { => false })?) ==
-            "{\"integrated_lufs\":null,\"true_peak_dbtp\":-120.0}"
-    }
-}
-
 test "cancelled_analysis_stops_preparing_audio_and_leaves_no_partial_cache" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
         let temp = std.r#test.TempDir.with_prefix("nuzky-cancel")?

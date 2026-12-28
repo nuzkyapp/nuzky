@@ -1,0 +1,470 @@
+/// The rules of a template, written from what was measured.
+namespace nz.analysis.style.template
+
+/// Pauses this long carry what is under the voice.
+priv const QUIET_PAUSE_US: i64 = 300000
+/// Under this in the pauses, nothing plays under the voice.
+priv const QUIET_DBFS: f64 = -50.0
+/// Under this, the beat is too irregular to name a tempo.
+priv const BEAT_CONFIDENCE: f64 = 0.3
+priv const MIN_PAUSES: u64 = 3
+/// Loudness windows without speech needed to hear what plays under it: a third of a second.
+priv const MIN_QUIET: u64 = 6
+
+/// What is written so far.
+priv struct Draft {
+    numbers: nz.analysis.style.Numbers
+    rules: Vec<nz.analysis.style.TemplateRule> = []
+    unmeasured: Vec<nz.analysis.style.Unmeasured> = []
+}
+
+priv fn Draft.missing(mut d: Draft, title: str, why: str) {
+    d.unmeasured.push(nz.analysis.style.Unmeasured { title: "$title", why: "$why" })
+}
+
+priv fn Draft.rule(
+    mut d: Draft, title: str, summary: str, text: str, settings: [nz.analysis.style.Setting],
+    choices: [nz.analysis.style.Choice],
+) {
+    let heading = nz.analysis.style.doc.rule_heading(title) ?? "## $title"
+    d.rules.push(nz.analysis.style.TemplateRule {
+        title: "$title", summary: "$summary", text: "$heading\n\n$text\n\n", settings: settings.to_vec(),
+        choices: choices.to_vec(),
+    })
+}
+
+fn per_minute(count: u64, us: i64) -> f64 { count.to_f64() / (std.num.max(us, 1).to_f64() / 60e6) }
+
+priv fn fixed(x: f64, digits: u64) -> str { nz.analysis.style.fixed(x, digits) }
+
+/// The length measured, when that is not the whole video.
+priv fn measured(f: Facts) -> str {
+    if f.measured_us < f.duration_us { " over its first ${nz.analysis.style.learn.clock(f.measured_us)}" } else { "" }
+}
+
+priv fn ratio(width: u32, height: u32) -> str {
+    let aspect = std.num.max(width, 1).to_f64() / std.num.max(height, 1).to_f64()
+    for (w, h) in [
+        (9u32, 16u32), (16u32, 9u32), (1u32, 1u32), (4u32, 5u32), (3u32, 4u32), (4u32, 3u32), (21u32, 9u32),
+    ] {
+        if std.f64.abs(aspect / (w.to_f64() / h.to_f64()) - 1.0) < 0.02 { return "$w:$h" }
+    }
+    "${width}x$height"
+}
+
+fn write(f: Facts) -> nz.analysis.style.Template {
+    let d = Draft { numbers: counted_changes(f) }
+    d.cuts(f)
+    d.pauses(f)
+    d.opening(f)
+    d.captions(f)
+    d.zoom(f)
+    d.cutaways(f)
+    d.transitions(f)
+    d.music(f)
+    d.format(f)
+    d.missing(
+        "Overlays, colour and sound effects",
+        "Stickers, titles, filters and sound effects are not told apart from the picture and sound yet.",
+    )
+    d.rules.sort_by_key { r => order(r.title) }
+    nz.analysis.style.Template {
+        name: f.name.clone(), duration_us: f.duration_us, measured_us: f.measured_us, width: f.width, height: f.height,
+        numbers: d.numbers, rules: d.rules, unmeasured: d.unmeasured,
+    }
+}
+
+/// Where EDIT.md has the rule.
+priv fn order(title: str) -> u64 {
+    for i in 0..nz.analysis.style.RULES.len() {
+        if nz.analysis.style.doc.title(nz.analysis.style.RULES[i]) == title { return i }
+    }
+    0
+}
+
+priv fn counted_changes(f: Facts) -> nz.analysis.style.Numbers {
+    let (hard, jumps, dissolves, ins, outs) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    for c in f.picture.changes {
+        match c.kind {
+            .Cut => hard += 1
+            .Jump => jumps += 1
+            .Dissolve => dissolves += 1
+            .Zoom(s) => if s > 1.0 { ins += 1 } else if s < 1.0 { outs += 1 }
+        }
+    }
+    let shots = f.picture.shots.view_of()
+    let total: i64 = 0
+    for s in shots { total += s }
+    let first: Option<i64> = if f.picture.changes.is_empty() { .None } else { .Some(f.picture.changes[0].time_us) }
+    nz.analysis.style.Numbers {
+        shots: shots.len, cuts_per_minute: per_minute(f.picture.changes.len(), f.measured_us),
+        median_shot_us: nz.analysis.style.learn.percentile(shots, 0.5),
+        mean_shot_us: total / std.num.max(shots.len, 1).to_i64(), hard_cuts: hard, jump_cuts: jumps, dissolves,
+        zoom_ins: ins, zoom_outs: outs, slow_zooms: f.picture.slow_zooms.len(), cutaways: 0, angles: 0, pauses: 0,
+        captions: 0, first_change_us: first,
+    }
+}
+
+priv fn Draft.cuts(mut d: Draft, f: Facts) {
+    let n = d.numbers.clone()
+    let rate = fixed(n.cuts_per_minute, 1)
+    let (median, whole) = (nz.analysis.style.learn.seconds(n.median_shot_us), nz.analysis.style.learn.seconds(f.measured_us))
+    let summary = "One shot, no cuts"
+    let text = "The picture never cuts${measured(f)}: one shot of $whole. Keep cuts to what the speech needs."
+    if !f.picture.changes.is_empty() {
+        let kinds: Vec<str> = []
+        for (count, one, many) in [
+            (n.hard_cuts, "cut to another picture", "cuts to another picture"),
+            (n.jump_cuts, "jump cut within the same picture", "jump cuts within the same picture"),
+            (n.zoom_ins + n.zoom_outs, "zoom change", "zoom changes"), (n.dissolves, "dissolve", "dissolves"),
+        ] {
+            if count > 0 { kinds.push("$count ${if count == 1 { one } else { many }}") }
+        }
+        let angles = match f.picture.angles {
+            0 => "",
+            1 => " It switches between its main picture and one other camera angle.",
+            more => " It switches between its main picture and $more other camera angles.",
+        }
+        summary = "The picture changes every $median"
+        text = "The picture changes ${f.picture.changes.len()} times${measured(f)}, $rate a minute: ${std.text.join(kinds, ", ")}. A shot lasts a median of $median and ${nz.analysis.style.learn.seconds(n.mean_shot_us)} on average.$angles Cut the speech so the picture changes about as often: shorten pauses and cut restarts. Zoom changes and cutaways count only as this style's Zoom and Cutaways rules allow them."
+    }
+    d.rule(
+        "Cuts", summary, text, [nz.analysis.style.Setting.new("Cuts per minute", rate)],
+        [nz.analysis.style.Choice.numeric("Cuts per minute", rate, n.cuts_per_minute, 0.5)],
+    )
+}
+
+/// Pauses and how much is spoken.
+@overflow(wrap)
+priv fn Draft.pauses(mut d: Draft, f: Facts) {
+    let words = f.words.view_of()
+    if words.len >= 2 {
+        let talk: i64 = 0
+        for i in 0..words.len {
+            talk += words[i].end_us - words[i].start_us
+            if i == 0 { continue }
+            let gap = words[i].start_us - words[i - 1].end_us
+            if gap >= 0 && gap < nz.analysis.style.MIN_PAUSE_US { talk += gap }
+        }
+        d.numbers.speech_share = .Some(talk.to_f64() / std.num.max(f.measured_us, 1).to_f64())
+        d.numbers.words_per_minute = .Some(words.len.to_f64() / (std.num.max(talk, 1).to_f64() / 60e6))
+        d.numbers.first_word_us = .Some(words[0].start_us)
+    }
+    let pauses = nz.analysis.style.pauses_between(words).map { p => p.end_us - p.start_us }
+    if words.len == 0 {
+        d.missing("Pauses", "No speech heard, so there are no pauses between words to measure.")
+        return
+    }
+    if pauses.len() < MIN_PAUSES {
+        d.missing("Pauses", "Too few pauses between words to measure.")
+        return
+    }
+    let (p50, p90) = (nz.analysis.style.learn.percentile(pauses, 0.5), nz.analysis.style.learn.percentile(pauses, 0.9))
+    let longest = nz.analysis.style.learn.percentile(pauses, 1.0)
+    d.numbers.pauses = pauses.len()
+    d.numbers.median_pause_us = .Some(p50)
+    d.numbers.p90_pause_us = .Some(p90)
+    d.numbers.longest_pause_us = .Some(longest)
+    let cap = std.num.clamp(nz.analysis.style.learn.round_to(p90, 10000), 100000, 1000000)
+    let most = nz.analysis.style.learn.millis(cap)
+    let share = fixed((d.numbers.speech_share ?? 0.0) * 100.0, 0)
+    let speed = fixed(d.numbers.words_per_minute ?? 0.0, 0)
+    let text = "Silences between words: ${fixed(per_minute(pauses.len(), f.measured_us), 0)} a minute, a median of ${nz.analysis.style.learn.millis(p50)}, 90% at most ${nz.analysis.style.learn.millis(p90)} and the longest ${nz.analysis.style.learn.millis(longest)}. Speech fills $share% of the video at $speed words a minute. Shorten every pause longer than $most to that length."
+    d.rule(
+        "Pauses", "Pauses at most $most", text, [nz.analysis.style.Setting.new("edit_transcript shorten_pauses_us", "$cap")],
+        [nz.analysis.style.Choice.numeric("Longest pause", most, cap.to_f64(), 20000.0)],
+    )
+}
+
+priv fn Draft.opening(mut d: Draft, f: Facts) {
+    let (word, change) = (d.numbers.first_word_us, d.numbers.first_change_us)
+    if word is .None && change is .None {
+        d.missing("Opening", "No speech and no cut to time the opening by.")
+        return
+    }
+    let (said, summary, advice) = (std.Vec.new<str>(), std.Vec.new<str>(), std.Vec.new<str>())
+    let choices: Vec<nz.analysis.style.Choice> = []
+    if word is .Some(us) {
+        let at = nz.analysis.style.learn.seconds(us)
+        said.push("Speech starts at $at")
+        summary.push(if us <= 300000 { "talks at once" } else { "talks from $at" })
+        choices.push(nz.analysis.style.Choice.numeric("Speech starts", at, us.to_f64() / 1e6, 0.3))
+        advice.push(if us <= 500000 {
+            "start on the first word, with nothing before it"
+        } else {
+            "leave the lead-in before the first word about as long"
+        })
+    }
+    if change is .Some(us) {
+        let early: u64 = 0
+        for c in f.picture.changes { if c.time_us < 3000000 { early += 1 } }
+        let at = nz.analysis.style.learn.seconds(us)
+        said.push("the picture first changes at $at, $early times in the first 3 s")
+        summary.push("first cut at $at")
+        choices.push(nz.analysis.style.Choice.numeric("First cut", at, us.to_f64() / 1e6, 0.5))
+        advice.push("cut or zoom by $at")
+    }
+    let short = nz.analysis.style.learn.begun(std.text.join(summary, ", "))
+    let text = "${std.text.join(said, "; ")}. ${nz.analysis.style.learn.begun(std.text.join(advice, ", and "))}."
+    d.rule("Opening", short, text, [], choices)
+}
+
+/// How many words each caption holds. Captions show what is said as it is said, so the words heard while one shows are how
+/// many it holds, more surely than the gaps in its picture, which a caption on two lines blurs.
+priv fn words_shown(f: Facts) -> Vec<i64> {
+    let heard: Vec<i64> = []
+    let spoken: u64 = 0
+    for c in f.picture.captions {
+        let n: i64 = 0
+        for w in f.words {
+            let middle = (w.start_us + w.end_us) / 2
+            if c.start_us <= middle && middle < c.end_us { n += 1 }
+        }
+        if n > 0 { spoken += 1 }
+        heard.push(n)
+    }
+    if spoken * 10 < heard.len() * 7 { return f.picture.captions.map { c => c.words.to_i64() } }
+    heard.retain { n => n > 0 }
+    heard
+}
+
+/// The characters of the words said in each caption, where some are.
+priv fn characters(f: Facts) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for (first, end) in nz.analysis.style.learn.caption_texts(f.picture.captions, f.words) {
+        if first < end { out.push(std.text.char_count(nz.analysis.style.joined(f.words, first, end)).to_i64()) }
+    }
+    out
+}
+
+priv fn Draft.captions(mut d: Draft, f: Facts) {
+    if f.picture.captions.len() < 3 {
+        d.missing(
+            "Captions",
+            "None found. Nuzky sees light captions with a dark outline or box; coloured ones it cannot tell from the picture yet.",
+        )
+        return
+    }
+    let counts = words_shown(f)
+    let total = counts.len()
+    let most = nz.analysis.style.learn.for_most(counts)
+    let band = f.picture.caption_band ?? nz.analysis.style.Band { top: 0.0, bottom: 1.0 }
+    let middle = ((band.top + band.bottom) / 2.0).to_f64()
+    let more: u64 = 0
+    for c in counts { if c > 3 { more += 1 } }
+    d.numbers.captions = total
+    d.numbers.caption_words = .Some(most.to_u64())
+    d.numbers.caption_middle = .Some(middle)
+    let (place, y) = (fixed(middle * 100.0, 0), fixed(middle - 0.5, 2))
+    let settings: Vec<nz.analysis.style.Setting> = [
+        nz.analysis.style.Setting.new("build_captions max_words", "$most"), nz.analysis.style.Setting.new("build_captions y", y),
+    ]
+    let choices: Vec<nz.analysis.style.Choice> = [nz.analysis.style.Choice.numeric("Words per caption", "$most", most.to_f64(), 0.0)]
+    let shares: Vec<str> = []
+    for n in [nz.analysis.style.learn.counted(counts, 1), nz.analysis.style.learn.counted(counts, 2),
+        nz.analysis.style.learn.counted(counts, 3), more] {
+        shares.push(nz.analysis.style.learn.percent(n, total))
+    }
+    let rate = fixed(per_minute(total, f.measured_us), 0)
+    let text = "$total burned-in captions, $rate a minute. One word: ${shares[0]}, two: ${shares[1]}, three: ${shares[2]}, more: ${shares[3]}; 90% show at most $most. Their middle sits at $place% of the frame height (transform y $y)."
+    let chars = characters(f)
+    if chars.len() >= 3 {
+        let max_chars = nz.analysis.style.learn.percentile(chars, 0.95)
+        d.numbers.caption_chars = .Some(max_chars)
+        settings.push(nz.analysis.style.Setting.new("build_captions max_chars", "$max_chars"))
+        choices.push(nz.analysis.style.Choice.numeric("Characters per caption", "$max_chars", max_chars.to_f64(), 2.0))
+        text.push(" 95% have at most $max_chars characters.")
+    }
+    choices.push(nz.analysis.style.Choice.numeric("Position", "$place% of the height", middle, 0.03))
+    text.push(" Only where they sit and how much they show was measured, not their font or colour.")
+    let words_said = if most == 1 { "1 word" } else { "Up to $most words" }
+    d.rule("Captions", "$words_said at a time, middle at $place% of the height", text, settings, choices)
+}
+
+priv fn Draft.zoom(mut d: Draft, f: Facts) {
+    let n = d.numbers.clone()
+    let zooms = n.zoom_ins + n.zoom_outs + n.slow_zooms
+    if zooms == 0 {
+        d.rule(
+            "Zoom", "Never zooms", "The picture never zooms${measured(f)}. Do not zoom unless the user asks.",
+            [nz.analysis.style.Setting.new("Punch in", "none")], [nz.analysis.style.Choice.text("Zoom unasked", "no")],
+        )
+        return
+    }
+    let scales: Vec<i64> = []
+    for c in f.picture.changes { if c.kind is .Zoom(s) && s > 1.0 { scales.push(std.f32.round(s * 1000.0).to_i64()) } }
+    let every = per_minute(zooms, f.measured_us)
+    let parts: Vec<str> = []
+    let settings: Vec<nz.analysis.style.Setting> = []
+    let choices: Vec<nz.analysis.style.Choice> = [nz.analysis.style.Choice.text("Zoom unasked", "yes")]
+    let advice = "."
+    let summary = "Zooms about ${fixed(every, 0)} times a minute"
+    if !scales.is_empty() {
+        let scale = nz.analysis.style.learn.percentile(scales, 0.5).to_f64() / 1000.0
+        d.numbers.zoom_in_scale = .Some(scale)
+        let rate = per_minute(n.zoom_ins, f.measured_us)
+        let (to, often) = (fixed(scale, 2), fixed(rate, 1))
+        parts.push(" ${n.zoom_ins} instant zoom ins, each to a median of ${to}x the shot before")
+        advice = ": punch in to ${to}x on about $often sentences a minute."
+        settings.push(nz.analysis.style.Setting.new("Punch in", "${to}x, $often per minute"))
+        choices.push(nz.analysis.style.Choice.numeric("Punch in to", "${to}x", scale, 0.03))
+        choices.push(nz.analysis.style.Choice.numeric("Punch-ins per minute", often, rate, 0.5))
+        summary = "Punches in to ${to}x, about ${fixed(rate, 0)} times a minute"
+    }
+    if n.zoom_outs > 0 { parts.push(" ${n.zoom_outs} instant zoom outs") }
+    if n.slow_zooms > 0 { parts.push(" ${n.slow_zooms} slow zooms over a whole shot") }
+    let text = "The zoom changes $zooms times${measured(f)}, ${fixed(every, 1)} a minute:${std.text.join(parts, ",")}. Zoom even when the user does not ask for it$advice"
+    d.rule("Zoom", summary, text, settings, choices)
+}
+
+priv fn Draft.cutaways(mut d: Draft, f: Facts) {
+    let known: Option<f64> = if f.picture.shots.len() < 3 { .None } else { f.picture.cutaway_share }
+    let .Some(share) = known else {
+        d.missing("Cutaways", "Too few shots to tell a main picture from cutaways.")
+        return
+    }
+    let lengths = f.picture.cutaways.map { c => c.1 }
+    d.numbers.cutaways = lengths.len()
+    d.numbers.cutaway_share = .Some(share)
+    d.numbers.angles = f.picture.angles
+    if lengths.is_empty() {
+        d.rule(
+            "Cutaways", "Stays on its main picture",
+            "The video never cuts away from its main picture to something else. Add B-roll or overlays only when the user asks.",
+            [], [nz.analysis.style.Choice.text("Cutaways", "none")],
+        )
+        return
+    }
+    let length = nz.analysis.style.learn.percentile(lengths, 0.5)
+    d.numbers.median_cutaway_us = .Some(length)
+    let rate = per_minute(lengths.len(), f.measured_us)
+    let (often, each) = (fixed(rate, 1), nz.analysis.style.learn.seconds(length))
+    let time = fixed(share * 100.0, 0)
+    let text = "The video cuts away from its main picture ${lengths.len()} times, $often a minute, for a median of $each: $time% of the time. Cover the voice that often with the user's own B-roll or overlays (find_broll suggests them), never with anything from the template."
+    d.rule(
+        "Cutaways", "Cuts away $time% of the time, $each each", text, [],
+        [
+            nz.analysis.style.Choice.numeric("Cutaways per minute", often, rate, 0.5),
+            nz.analysis.style.Choice.numeric("Cutaway length", each, length.to_f64() / 1e6, 0.3),
+        ],
+    )
+}
+
+priv fn Draft.transitions(mut d: Draft, f: Facts) {
+    let (all, dissolves) = (f.picture.changes.len(), d.numbers.dissolves)
+    if all == 0 { return }
+    if dissolves == 0 {
+        d.rule(
+            "Transitions between shots", "Hard cuts only",
+            "All $all changes of the picture are hard cuts. Do not add transitions.", [],
+            [nz.analysis.style.Choice.text("Transitions", "none")],
+        )
+        return
+    }
+    let length = nz.analysis.style.learn.seconds(nz.analysis.style.learn.percentile(f.picture.dissolve_us, 0.5))
+    let text = "$dissolves of the $all changes of the picture are dissolves of about $length; the rest are hard cuts. Join shots of different pictures with a dissolve that long."
+    d.rule(
+        "Transitions between shots", "Dissolves of $length between shots", text, [],
+        [nz.analysis.style.Choice.text("Transitions", "dissolve $length")],
+    )
+}
+
+/// The level at `t` in tenths of a decibel.
+priv fn level_at(levels: [f32], t: i64) -> Option<i64> {
+    let at = (t / LOUDNESS_WINDOW_US).to_u64()
+    if at < levels.len { .Some(tenths(levels[at])) } else { .None }
+}
+
+priv fn tenths(level: f32) -> i64 { std.f64.round(level.to_f64() * 10.0).to_i64() }
+
+/// The levels where only what is under the voice plays: between sentences, and before the first word and after the last.
+@overflow(wrap)
+priv fn under_voice(levels: [f32], words: [nz.model.speech.Word]) -> Vec<i64> {
+    let gaps = nz.analysis.style.pauses_between(words)
+    gaps.retain { p => p.end_us - p.start_us >= QUIET_PAUSE_US }
+    if words.len > 0 {
+        gaps.push(nz.analysis.Range { start_us: 0, end_us: words[0].start_us })
+        let end_us = levels.len.to_i64() * LOUDNESS_WINDOW_US
+        gaps.push(nz.analysis.Range { start_us: words[words.len - 1].end_us, end_us })
+    }
+    let out: Vec<i64> = []
+    for gap in gaps {
+        let t = gap.start_us + 100000
+        while t + LOUDNESS_WINDOW_US <= gap.end_us - 100000 {
+            if level_at(levels, t) is .Some(level) { out.push(level) }
+            t += LOUDNESS_WINDOW_US
+        }
+    }
+    out
+}
+
+priv const MUSIC: str = "Music under the voice"
+
+/// What plays under the voice.
+@overflow(wrap)
+priv fn Draft.music(mut d: Draft, f: Facts) {
+    let .Some(sound) = f.sound else {
+        d.missing(MUSIC, "The video has no sound.")
+        return
+    }
+    let beat: Option<f64> = .None
+    if sound.beats is .Some(b) && b.1 >= BEAT_CONFIDENCE { beat = .Some(std.f64.round(b.0)) }
+    let tempo = if beat is .Some(bpm) { "with a steady beat at ${fixed(bpm, 0)} BPM" } else { "" }
+    if f.words.is_empty() {
+        let level = nz.analysis.style.learn.percentile(sound.levels.map { v => tenths(v) }, 0.5).to_f64() / 10.0
+        if level < QUIET_DBFS {
+            d.missing(MUSIC, "No speech and almost no sound.")
+            return
+        }
+        d.numbers.bpm = beat
+        let after = if tempo.is_empty() { "" } else { " $tempo" }
+        d.rule(
+            MUSIC, "Music throughout, no speech",
+            "No speech: sound plays throughout$after. Choose music the user has the rights to, never the template's.", [],
+            [nz.analysis.style.Choice.text("Music", "throughout")],
+        )
+        return
+    }
+    let voice: Vec<i64> = []
+    for w in f.words { if level_at(sound.levels, (w.start_us + w.end_us) / 2) is .Some(level) { voice.push(level) } }
+    let quiet = under_voice(sound.levels, f.words)
+    if quiet.len() < MIN_QUIET || voice.is_empty() {
+        d.missing(MUSIC, "The speech hardly pauses, so what plays under it cannot be heard on its own.")
+        return
+    }
+    let voice_db = nz.analysis.style.learn.percentile(voice, 0.5).to_f64() / 10.0
+    let quiet_db = nz.analysis.style.learn.percentile(quiet, 0.5).to_f64() / 10.0
+    if quiet_db < QUIET_DBFS {
+        d.rule(
+            MUSIC, "No music",
+            "Nothing plays under the voice: between sentences it is quiet (${fixed(quiet_db, 0)} dBFS). Do not add music unless the user asks.",
+            [], [nz.analysis.style.Choice.text("Music", "none")],
+        )
+        return
+    }
+    let under = std.f64.round(std.f64.max(voice_db - quiet_db, 0.0))
+    d.numbers.under_voice_db = .Some(under)
+    d.numbers.bpm = beat
+    let what = if tempo.is_empty() { "A steady sound, such as music without a beat," } else { "Music" }
+    let (after, quieter) = (if tempo.is_empty() { "" } else { ", $tempo" }, fixed(under, 0))
+    let text = "$what plays under the speech about $quieter dB quieter than the voice$after. Put music the user has the rights to under the speech at that level (mix_sound, music_under_db $quieter and duck_db 0), never the template's."
+    d.rule(
+        MUSIC, "Music under the voice, $quieter dB quieter", text, [],
+        [
+            nz.analysis.style.Choice.text("Music", "yes"),
+            nz.analysis.style.Choice.numeric("Under the voice", "$quieter dB", under, 3.0),
+        ],
+    )
+}
+
+priv fn Draft.format(mut d: Draft, f: Facts) {
+    let (shape, length) = (ratio(f.width, f.height), nz.analysis.style.learn.clock(f.duration_us))
+    let text = "$shape (${f.width}x${f.height}), $length long. Make the video $shape and cut it to about that length when the recording allows; never pad it."
+    d.rule(
+        "Format and length", "$shape, $length", text, [],
+        [
+            nz.analysis.style.Choice.text("Format", shape),
+            nz.analysis.style.Choice.numeric("Length", length, f.duration_us.to_f64() / 1e6, 5.0),
+        ],
+    )
+}

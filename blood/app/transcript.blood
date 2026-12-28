@@ -1,0 +1,50 @@
+/// The transcript as the panel shows it.
+namespace nz.app.transcript
+
+/// A word where it is heard on the timeline; `i` numbers it for cuts.
+@derive(Eq) pub struct Word {
+    pub i: u64
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+    /// What recognition wrote, when the user corrected the word.
+    pub original: Option<str>
+}
+
+/// The timeline's speech as it is now, from the transcripts of its media files.
+@derive(Eq) pub struct TranscriptView {
+    /// Sent back with a cut, which is refused once the speech moved or was recognised again.
+    pub key: str
+    pub words: Vec<Word>
+    pub pauses: Vec<nz.app.awaited.Pause>
+    /// Pauses that play faster instead of being cut.
+    pub sped: Vec<nz.app.awaited.SpedPause>
+    /// Voice between words that recognition did not write, such as an "eee".
+    pub hesitations: Vec<nz.app.awaited.Hesitation>
+    /// Heard media without a transcript yet, those of `unavailable` included.
+    pub untranscribed: Vec<str>
+    /// Heard media whose words cannot show now, with why.
+    pub unavailable: Vec<nz.app.awaited.UnavailableTranscript>
+    /// Earlier attempts of restarted sentences, unfinished ones included, and filler words: what removing retakes cuts
+    /// besides the pauses and hesitations.
+    pub retakes: u64
+    pub fillers: u64
+    /// What cuts made from the transcript took out, where they lie now, in timeline order.
+    pub cuts: Vec<nz.app.awaited.CutView>
+    /// Sentences said more than once, with every take, the cut ones too, and the one Remove retakes and pauses keeps.
+    pub takes: Vec<nz.app.awaited.TakeGroup>
+    /// Sent back with a choice of take, which is refused once the takes changed.
+    pub takes_key: str
+    /// The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
+    pub level: u8
+    pub tightness: nz.app.awaited.Tightness
+    /// How many times faster pauses play instead of being cut, which Remove retakes and pauses below is counted for.
+    pub pause_speed: Option<f32>
+    /// What Remove retakes and pauses would do: how many cuts, how many pauses it speeds up instead with `speed`, and the
+    /// time the video loses, as the edit reports them.
+    pub rough_cuts: u64
+    pub rough_pauses: u64
+    pub rough_cut_us: i64
+    /// Why it cannot cut, such as speech overlapping other speech.
+    pub rough_cut_error: Option<str>
+}

@@ -1,0 +1,288 @@
+/// What the first agent hands over to the others. It works in the open project as the panel's agent always does, makes what
+/// all of them share, and ends its reply with a plan in a fenced block, which the panel never shows.
+namespace nz.app.team.plan
+
+priv const FENCE: str = "```nuzky-plan"
+pub const MOST_AGENTS: u64 = 5
+
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum Mode {
+    /// The agents share one video.
+    Split
+    /// Each agent makes its own version of it.
+    Looks
+}
+
+/// What the user chose beside the message.
+@derive(nz.serde.Serde, Copy, Eq, Show) pub struct Ask { pub agents: u64, pub mode: Mode }
+
+/// One agent's share: a look, or a part of the work.
+@derive(Eq, Show)
+pub struct Share {
+    pub name: str
+    /// What sets a look apart, in a few words for the user to choose by.
+    pub about: str
+    pub task: str
+    /// The part of the timeline that is its to change; none is all of it.
+    pub range: Option<nz.model.edit.TimeRange>
+}
+
+@derive(Eq, Show)
+pub struct Plan {
+    /// What makes the parts look like one author's work.
+    pub style: str
+    pub shares: Vec<Share>
+}
+
+/// The shares go by any one of three names.
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Written {
+    @nz.serde.Serde(default: true) style: str
+    shares: Option<Vec<WrittenShare>>
+    looks: Option<Vec<WrittenShare>>
+    parts: Option<Vec<WrittenShare>>
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct WrittenShare {
+    @nz.serde.Serde(default: true) name: str
+    @nz.serde.Serde(default: true) about: str
+    task: Option<str>
+    direction: Option<str>
+    from_us: Option<i64>
+    to_us: Option<i64>
+}
+
+/// Takes the plan out of the words an agent streams.
+@derive(Default)
+pub struct Reader {
+    priv held: str
+    priv plan: Option<str>
+    priv inside: bool
+}
+
+pub fn Reader.new() -> Reader { std.Default.default<Reader>() }
+
+/// The part of `text` the user reads; the end of it may wait for what follows.
+pub fn Reader.read(mut r: Reader, text: str) -> str {
+    r.held.push(text)
+    let shown = ""
+    loop {
+        let at: Option<u64> = try r.held.find(if r.inside { "\n```" } else { FENCE })
+        if at is .Some(found) {
+            let before = r.held[0..found].clone()
+            let taken = found + if r.inside { 4 } else { FENCE.len() }
+            r.held = r.held[taken..r.held.len()].clone()
+            if r.inside { r.plan = .Some(before) } else { shown.push(before) }
+            r.inside = !r.inside
+        } else {
+            if r.inside { break shown }
+            let kept: u64 = 0
+            for n in 1..FENCE.len() { if r.held.ends_with(FENCE[0..n]) { kept = n } }
+            let end = r.held.len() - kept
+            shown.push(r.held[0..end])
+            r.held = r.held[end..r.held.len()].clone()
+            break shown
+        }
+        continue()
+    }
+}
+
+/// What was held back at the end of the reply, and the plan. One cut short of its closing fence still counts.
+pub fn Reader.finish(mut r: Reader) -> (str, Option<str>) {
+    let held = std.mem.take(mut r.held)
+    if std.mem.replace(mut r.inside, false) { return ("", .Some(held)) }
+    (held, std.mem.replace(mut r.plan, .None))
+}
+
+priv fn short(text: str, most: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for word in nz.unicode.split_whitespace(text) {
+        if n >= most { break }
+        if n > 0 { out.push(" "); n += 1 }
+        for c in word.to_owned().chars() {
+            if n >= most { break }
+            out.push_char(c)
+            n += 1
+        }
+    }
+    out
+}
+
+/// Looks far enough apart to tell at a glance, for a first agent that wrote no plan.
+priv const LOOKS: [(str, str, str); 5] = [
+    ("Bold headline", "Huge capitals, hard cuts", "Huge condensed capitals, one strong accent colour taken from the footage, hard cuts and quick, snappy motion."),
+    ("Quiet editorial", "Calm magazine page, slow moves", "A calm magazine page: a serif face, plenty of empty space, thin lines, two muted colours and slow, soft moves."),
+    ("Paper cut-out", "Torn paper, bright colours", "Flat shapes with torn edges, bright contrasting colours, slightly turned labels and stepped, handmade motion."),
+    ("Clean diagram", "Charts and icons on a grid", "Explains with simple charts, icons and labels in a rounded sans serif on solid plates, everything aligned to one grid."),
+    ("Dark cinema", "Warm light in the dark", "Deep dark plates with warm light, large thin type behind or beside the speaker and long, smooth camera-like moves."),
+]
+
+/// None with why in the log when the agent wrote something else.
+priv fn written_in(text: str) -> Option<Written> needs { std.Log } {
+    let start: Option<u64> = try text.find("{")
+    let end: Option<u64> = try text.rfind("}")
+    let (from_, to) = (start?, end?)
+    if to < from_ { return .None }
+    let json = text[from_..to + 1].clone()
+    match try std.json.decode<Written>(json) {
+        .Ok(written) => {
+            let named: u64 = 0
+            for one in [written.shares.is_some(), written.looks.is_some(), written.parts.is_some()] { if one { named += 1 } }
+            let twice = named > 1 || written.all().any({ share => share.task.is_some() && share.direction.is_some() })
+            if !twice { return .Some(written) }
+            std.Log.warn("The first agent's plan does not read: duplicate field")
+        }
+        .Err(bad) => std.Log.warn("The first agent's plan does not read: ${nz.serde.syntax_error(json) ?? nz.serde.explained(bad, json)}")
+    }
+    .None
+}
+
+priv fn Written.all(w: Written) -> Vec<WrittenShare> {
+    if w.shares is .Some(shares) { return shares.clone() }
+    if w.looks is .Some(looks) { return looks.clone() }
+    if w.parts is .Some(parts) { parts.clone() } else { [] }
+}
+
+/// The plan `written` holds, made to fit the video and the number of agents, so a sloppy or missing one still works.
+pub fn plan(written: Option<str>, ask: Ask, project: nz.model.Project) -> Plan needs { std.Log } {
+    let read: Option<Written> = if written is .Some(text) { written_in(text) } else { .None }
+    let (style, shares) = ("", Vec.new<Share>())
+    if read is .Some(plan) {
+        style = short(plan.style, 2000)
+        for one in plan.all() {
+            let task = one.task ?? (one.direction ?? "")
+            if nz.unicode.trim(task).is_empty() || shares.len() >= ask.agents { continue }
+            let range: Option<nz.model.edit.TimeRange> = match (one.from_us, one.to_us) {
+                (.Some(start_us), .Some(end_us)) => if ask.mode is .Split && end_us > start_us { .Some(.{ start_us, end_us }) } else { .None }
+                _ => .None
+            }
+            shares.push(Share { name: short(one.name, 40), about: short(one.about, 90), task: short(task, 1200), range })
+        }
+    }
+    match ask.mode {
+        .Looks => for (name, about, task) in LOOKS {
+            if shares.len() < ask.agents && !shares.any({ share => share.name == name }) {
+                shares.push(Share { name: name.clone(), about: about.clone(), task: task.clone(), range: .None })
+            }
+        }
+        .Split => parts(mut shares, ask.agents, project)
+    }
+    for i in 0..shares.len() {
+        if shares[i].name.is_empty() { shares[i].name = if ask.mode is .Looks { "Look ${i + 1}" } else { "Part ${i + 1}" } }
+    }
+    Plan { style, shares }
+}
+
+/// Makes the parts cover the whole video once: in order, end to end, and starting at a cut where one is near, so no clip
+/// belongs to two agents.
+priv fn parts(mut shares: Vec<Share>, agents: u64, project: nz.model.Project) {
+    let duration = project.duration_us()
+    let timed = shares.count({ share => share.range.is_some() })
+    let whole = shares.find_index({ share => share.range.is_none() })
+    let kept: Vec<Share> = []
+    for i in 0..shares.len() { if shares[i].range.is_some() || whole == .Some(i) { kept.push(shares[i].clone()) } }
+    shares = kept
+    if timed == 0 || shares.len() < agents {
+        let sound = shares.find({ share => share.range.is_none() }) ?? Share {
+            name: "Captions, music",
+            about: "",
+            task: "A look for all captions that fits the style, and music under the whole video. No graphics.",
+            range: .None,
+        }
+        let pictures = std.num.max(if agents > 2 { agents - 1 } else { agents }, 1).to_i64()
+        shares.clear()
+        for i in 0..pictures {
+            shares.push(Share {
+                name: "",
+                about: "",
+                task: "The graphics, titles and zooms of your part of the video, with the sound effects that go with them.",
+                range: .Some(.{ start_us: duration * i / pictures, end_us: duration * (i + 1) / pictures }),
+            })
+        }
+        if agents > 2 { shares.push(sound) }
+    }
+    let cuts: Vec<i64> = []
+    for track in project.tracks { if track.id == nz.model.edit.MAIN_TRACK { for clip in track.clips { cuts.push(clip.start_us) } } }
+    shares.sort_by_key({ share => if share.range is .Some(range) { range.start_us } else { std.i64.MAX } })
+    let last = shares.count({ share => share.range.is_some() })
+    let from_: i64 = 0
+    for i in 0..last {
+        let .Some(range) = shares[i].range else { continue }
+        let wanted = std.num.clamp(range.end_us, from_, duration)
+        let reach = std.num.min((wanted - from_) / 4, 3_000_000)
+        let near: Option<i64> = .None
+        for cut in cuts {
+            if cut > from_ && (near is .None || std.i64.abs(cut - wanted) < std.i64.abs((near ?? cut) - wanted)) { near = .Some(cut) }
+        }
+        let end = wanted
+        if i + 1 == last { end = duration } else if near is .Some(cut) && std.i64.abs(cut - wanted) <= reach { end = cut }
+        shares[i].range = .Some(.{ start_us: from_, end_us: end })
+        if shares[i].name.is_empty() { shares[i].name = "Graphics ${clock(from_)}–${clock(end)}" }
+        from_ = end
+    }
+    shares.retain({ share => if share.range is .Some(range) { range.end_us > range.start_us } else { true } })
+}
+
+priv fn clock(us: i64) -> str {
+    let seconds = us / 1_000_000 % 60
+    "${us / 60_000_000}:${if seconds < 10 { "0" } else { "" }}$seconds"
+}
+
+priv const SHARED: str = "Make now only what they all build on: the transcript, the cut, the format and plain captions, as far as the user's message asks for them, in the project as usual. Leave graphics, titles, zooms, effects, music and sound effects to them, change nothing when there is nothing to share, and do not export. Read the guide's topics they will need, such as motion-graphics, in the same step as yours, as they know what you read. When you must ask the user first, use suggest_options and write no plan."
+
+/// Added to the user's message for the first agent.
+pub fn first_prompt(ask: Ask) -> str {
+    let n = ask.agents
+    match ask.mode {
+        .Looks => "[Nuzky] The user wants $n versions of this video to choose from, each with a look of its own. When you finish, $n agents go on from this conversation at the same time, one for each version, each on its own copy. $SHARED Then say in one sentence what is ready, and end your reply with the looks:\n$FENCE\n{\"looks\":[{\"name\":\"one or two short words\",\"about\":\"what sets it apart, at most six words, for someone who knows no design terms\",\"direction\":\"typeface, colours as hex, what the graphics are and where they sit, how they move, the captions' look, the music's mood\"}]}\n```\nExactly $n looks, all right for what the user asked and for this video, and as far apart as you can make them: no two share a typeface, a palette, a kind of motion or an idea."
+        .Split => "[Nuzky] The user wants $n agents to share the work on this one video. When you finish, $n agents go on from this conversation at the same time, each on its own copy with one part of the work, and Nuzky puts their work together. $SHARED Then say in one sentence what is ready, and end your reply with the plan:\n$FENCE\n{\"style\":\"one look for all: typeface, colours as hex, where graphics sit and how large, how they move and how fast\",\"parts\":[{\"name\":\"one or two short words\",\"task\":\"what to make at which words\",\"from_us\":0,\"to_us\":0}]}\n```\nExactly $n parts. Parts with pictures get a time range each, from_us and to_us on the timeline as it is now; together they cover the video, never overlap and meet at a cut between two thoughts. One part has no range: the look of all captions and the music under the whole video, as far as the user asked for them. Name in each task the exact ideas to show, so nothing comes twice."
+    }
+}
+
+priv const COPY: str = "You now work alone on your own copy of the project as it is now; run ids, revisions and jobs from before are gone; its state is at the end. The user does not see your copy and cannot answer. The cut stays: never cut, move, speed up or reorder the main track, nor change the format. Do not export. The user's message above still says what the video is for. The others search for sounds at the same moment: when search_sounds says RATE_LIMITED, take one of the sounds built into Nuzky rather than ask again."
+
+/// The message that sends an agent off on its copy.
+pub fn share_prompt(ask: Ask, plan: Plan, index: u64) -> str {
+    let share: view Share = plan.shares[index]
+    let others: Vec<str> = []
+    for i in 0..plan.shares.len() { if i != index { others.push("- ${plan.shares[i].name}: ${short(plan.shares[i].task, 300)}") } }
+    let rest = std.text.join(others, "\n")
+    if ask.mode is .Looks {
+        return "[Nuzky] You are agent ${index + 1} of ${plan.shares.len()} and make the version \"${share.name}\". $COPY\n\nYour look: ${share.task}\n\nThe other versions, which yours must not resemble:\n$rest\n\nFinish the video in your look: captions, graphics, zooms, effects, music, whatever the user asked for. Check it with inspect_frames, end the run with keep and say in one sentence what makes this version different."
+    }
+    let place = if share.range is .Some(range) {
+        "Your part is [${range.start_us}, ${range.end_us}) µs of the timeline. Add and change things only inside it, graphics and their exit animations too; Nuzky drops the rest. Another agent sets the captions' look, so only move one that is in the way. Bring sound effects for your own graphics, with voice: [] when you use mix_sound, and no music."
+    } else {
+        "Your part goes over the whole video: the captions' look and the music. Set the voice and lay the music in one mix_sound, as the music's level follows the voice, and leave the effects to the others. Restyle captions in place with restyleTrack rather than build them again, as the others may move single ones, and leave the picture and the titles alone."
+    }
+    let style = if plan.style.is_empty() { "" } else { "\n\nThe look all agents keep to exactly, so the video reads as one author's: ${plan.style}" }
+    "[Nuzky] You are agent ${index + 1} of ${plan.shares.len()}, with the part \"${share.name}\". $COPY $place\n\nYour task: ${share.task}$style\n\nWhat the others make meanwhile, which you must not do too:\n$rest\n\nCheck your part with inspect_frames, end the run with keep and say in one sentence what you made."
+}
+
+/// The message that has the first agent look over what the others made together.
+pub fn last_prompt(done: [(str, str)], left_out: [str], state: str, told: [nz.agent.Message]) -> nz.agent.Message {
+    let work: Vec<str> = []
+    for (name, what) in done { work.push("- $name: ${short(what, 300)}") }
+    let out = "[Nuzky] The agents are done and their work is in the open project together; revisions and run ids changed; its state is below. What they made:\n${std.text.join(work, "\n")}"
+    if left_out.len() > 0 {
+        let shown: Vec<str> = []
+        for i in 0..std.num.min(left_out.len(), 12) { shown.push("- ${left_out[i]}") }
+        out.push("\n\nNuzky left out, as it did not fit:\n${std.text.join(shown, "\n")}")
+    }
+    out.push("\n\nLook over the whole video once, with inspect_frames where two parts meet and at each graphic. Fix only what shows it had several authors: things over each other, said twice, in another typeface or colour, a gap where something is missing. When the user wants music, effects or better sound, then call mix_sound once more in your run, which now hears everything: it brings the voice of every clip in line, leaves the music and effects that are there and says whether each word is clear. Then do what is left of the user's message, such as the export. Tell the user in two or three sentences what the video has now, as one piece of work, not as agents' parts.\n\n")
+    out.push(state)
+    let prompt = nz.agent.Message.new(out)
+    add_told(mut prompt, told)
+    prompt
+}
+
+/// Adds what the user wrote while other agents worked, which this one has not heard.
+pub fn add_told(mut prompt: nz.agent.Message, told: [nz.agent.Message]) {
+    for message in told {
+        prompt.text.push("\n\n[Nuzky] While the agents worked, the user also wrote to all of them:\n${message.text}")
+        for image in message.images { prompt.images.push(image.clone()) }
+    }
+}

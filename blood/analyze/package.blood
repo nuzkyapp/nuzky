@@ -1,0 +1,19 @@
+/// `nuzky-analyze`: what the analysis finds in a media file, as JSON. `blood build nz.analyze.main -o nuzky-analyze`, with
+/// the libraries of `scripts/blood-deps.sh`.
+Package {
+    name: "nz.analyze"
+    version: "0.1.0"
+    entry: "nz.analyze.main"
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "nz.analysis", allow_ffi: true },
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.foreign", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+    ]
+}

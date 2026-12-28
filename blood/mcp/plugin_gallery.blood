@@ -1,0 +1,644 @@
+/// Plugins other people wrote, listed in github.com/nuzkyapp/nuzky-plugins, which the maintainer curates through pull requests.
+/// Nuzky reads the list only from one fixed address, and a plugin's files only from that repository at the commit the list names,
+/// by addresses Nuzky builds itself. Every name is checked before any request, every file against the size and SHA-256 the list
+/// gives, and installing writes files only: it runs none of the plugin's code.
+namespace nz.mcp.plugin_gallery
+
+priv const REPO: str = "https://raw.githubusercontent.com/nuzkyapp/nuzky-plugins"
+priv const LOOPBACK: str = "http://127.0.0.1:"
+priv const VERSION: u64 = 1
+priv const MAX_INDEX_BYTES: u64 = 1_048_576
+priv const INDEX_MS: u64 = 15_000
+priv const MAX_FILE_BYTES: u64 = 20_971_520
+priv const MAX_TOTAL_BYTES: u64 = 52_428_800
+priv const MAX_FILES: u64 = 32
+/// Which installed plugins came from the gallery and what their files were, beside the plugins folder, so a plugin never sees it
+/// as one of its files.
+priv const RECORD: str = "plugin-gallery.json"
+/// The picture of a look beside its shader: frames of this size one under another.
+pub const PREVIEW: (u32, u32) = (320, 180)
+pub const MAX_PREVIEW_FRAMES: u32 = 16
+const MAX_PREVIEW_BYTES: u64 = 262_144
+pub const REFUSED: str = "GALLERY_REFUSED: Nuzky won't install this plugin. It includes files plugins aren't allowed to have."
+/// The one name a plugin's folder holds outside the lowercase pattern: the README the app shows.
+priv const README: str = "README.md"
+priv const SCRIPT: str = "plugin.js"
+const CORRUPT: str = "GALLERY_CORRUPT: A file didn't arrive as the gallery lists it, so nothing was installed. Try again."
+
+/// The gallery as Nuzky last read it.
+@derive(Eq, Show)
+pub struct Gallery {
+    repo: str
+    commit: str
+    plugins: Vec<Listed>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+priv struct Index {
+    commit: str
+    plugins: Vec<Listed>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+struct Listed {
+    author: str
+    manifest: nz.serde.Value
+    files: Vec<Listing>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+struct Listing {
+    path: str
+    size: u64
+    sha256: str
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum State {
+    Available
+    Installed
+    /// Installed from the gallery and unchanged, and the gallery has other files for it.
+    Update
+    /// Installed from the gallery, then changed by the user or their AI.
+    Changed
+    /// The user's own plugin has the same id.
+    Clash
+    /// Made for a newer Nuzky.
+    Newer
+    /// Lists files Nuzky won't install.
+    Refused
+}
+
+/// A plugin of the gallery as the app shows it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Entry {
+    pub id: str
+    /// What the user is shown of it; installing it needs the same, so it never installs what another list describes.
+    pub key: str
+    pub name: str
+    pub description: str
+    pub version: str
+    pub author: str
+    /// The licence its author gives it, empty when they name none.
+    pub license: str
+    /// What it adds to clips and cuts.
+    pub looks: Vec<Look>
+    /// It has no script and adds only looks, so one click installs it.
+    pub only_looks: bool
+    /// What it reads and does, in Nuzky's words from its manifest; the author's own words are only `description`.
+    pub summary: Vec<Line>
+    pub files: Vec<Shown>
+    pub size: u64
+    pub state: State
+    pub installed_version: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Look {
+    pub id: str
+    pub name: str
+    pub kind: nz.engine.plugin_effects.EffectKind
+    /// Its picture can be read with `preview`.
+    pub preview: bool
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Shown {
+    pub path: str
+    pub size: u64
+    /// The file is why Nuzky won't install the plugin.
+    pub refused: bool
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Line {
+    pub text: str
+    /// The installed version could not do this, so agreeing to it then does not cover it now.
+    pub new: bool
+}
+
+/// Why Nuzky won't install a listed plugin, with the listed file that is the reason when there is one.
+priv struct Refusal { error: nz.model.Error, file: Option<str> }
+
+/// The gallery's address, or that of a server on this computer that `NUZKY_GALLERY_URL` names, for tests.
+priv fn repo() -> str needs { nz.sys.Vars } {
+    let url = nz.sys.Vars.var("NUZKY_GALLERY_URL") ?? ""
+    if url.starts_with(LOOPBACK) { url } else { REPO }
+}
+
+/// How the gallery is asked; nothing follows a redirect: the files come from this address or not at all.
+fn options(repo: str) -> nz.sys.HttpOptions {
+    nz.sys.HttpOptions {
+        https_only: repo.starts_with("https:"), user_agent: "Nuzky/${nz.model.format.NUZKY_VERSION}", connect_ms: 2 * INDEX_MS, head_ms: INDEX_MS,
+    }
+}
+
+fn request_error(error: nz.sys.HttpError) -> nz.model.Error {
+    nz.mcp.failed(if error.offline() {
+        "OFFLINE: Can't reach the gallery. Check your internet connection."
+    } else {
+        "GALLERY_FAILED: The gallery answered with an error ($error)."
+    })
+}
+
+/// Fails unless the gallery answered with what was asked.
+fn check_status(status: u32) fails { nz.model.Error } {
+    if status == 200 { return }
+    if status == 403 || status == 429 || status >= 500 { fail nz.mcp.failed("GALLERY_BUSY: GitHub is busy right now. Try again in a few minutes.") }
+    fail nz.mcp.failed("GALLERY_FAILED: The gallery answered with an error (${if status >= 400 { "http status: " } else { "" }}$status).")
+}
+
+/// Reads the gallery's list. Only while the user has the Gallery open or asked for its looks, there, of an agent or on the command
+/// line.
+pub fn fetch() -> Gallery needs { nz.sys.Vars, nz.sys.Http } fails { nz.model.Error } { fetch_from(repo())? }
+
+fn fetch_from(repo: str) -> Gallery needs { nz.sys.Http } fails { nz.model.Error } {
+    let how = nz.sys.HttpOptions { total_ms: INDEX_MS, ..options(repo) }
+    let answer = nz.sys.open(how, nz.sys.Request { url: "$repo/main/index.json" }) catch { e => fail request_error(e) }
+    defer nz.sys.Http.close(move answer)
+    check_status(nz.sys.Http.head(answer).status)?
+    let body = nz.sys.read_all(mut answer, MAX_INDEX_BYTES) catch { _ => fail nz.mcp.failed(HALF_LIST) }
+    parse(repo, std.text.from_utf8_slice(body) catch { _ => fail nz.mcp.failed(HALF_LIST) })?
+}
+
+priv const HALF_LIST: str = "GALLERY_CORRUPT: The gallery's list didn't arrive whole. Try again."
+priv const UNREADABLE: str = "GALLERY_CORRUPT: The gallery's list isn't one Nuzky can read. Try again later."
+
+fn parse(repo: str, text: str) -> Gallery fails { nz.model.Error } {
+    let value = nz.serde.parse(text) catch { _ => fail nz.mcp.failed(UNREADABLE) }
+    let version: Option<u64> = if value.get("nuzkyGallery") is .Some(v) { v.as_u64() } else { .None }
+    if version is .None { fail nz.mcp.failed(UNREADABLE) }
+    if (version ?? 0) > VERSION { fail nz.mcp.failed("GALLERY_NEWER: Update Nuzky to see this gallery.") }
+    let Index { commit, plugins } = std.json.decode<Index>(std.json.encode(value)) catch { _ => fail nz.mcp.failed(UNREADABLE) }
+    if !is_hex(commit, 40) { fail nz.mcp.failed(UNREADABLE) }
+    Gallery { repo: repo.clone(), commit, plugins }
+}
+
+fn is_hex(text: str, len: u64) -> bool {
+    if text.len() != len { return false }
+    for i in 0..len { if !(std.text.is_ascii_digit(text.byte(i)) || text.byte(i) >= 'a' && text.byte(i) <= 'f') { return false } }
+    true
+}
+
+/// `^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?$`, no device names and no name Windows would shorten.
+priv fn plain_path(path: str) -> bool {
+    let parts = path.split("/")
+    parts.len() <= 2 && !parts.any({ part => !plain_part(part) })
+}
+
+priv fn plain_part(part: str) -> bool {
+    if part.is_empty() || part.len() > 64 || part.ends_with(".") || nz.mcp.plugin_files.is_device(part) { return false }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        let word = std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c)
+        if !(word || i > 0 && (c == '.' || c == '_' || c == '-')) { return false }
+    }
+    true
+}
+
+fn effect_file(id: str) -> str { "effects/$id.wgsl" }
+
+fn preview_file(id: str) -> str { "effects/$id.jpg" }
+
+/// The entry's manifest and whether Nuzky would install its files: only what a plugin's folder holds as its own, each within the
+/// size Nuzky reads.
+fn checked(listed: Listed) -> nz.mcp.plugins.Manifest fails { nz.model.Error } {
+    match check(listed) { .Ok(manifest) => manifest, .Err(refusal) => fail refusal.error.clone() }
+}
+
+priv fn refuse(id: str, why: str, file: Option<str> = .None) -> Result<nz.mcp.plugins.Manifest, Refusal> {
+    .Err(Refusal { error: nz.mcp.failed("$REFUSED ($id: $why)"), file: file.clone() })
+}
+
+priv fn check(listed: Listed) -> Result<nz.mcp.plugins.Manifest, Refusal> {
+    let m = match try nz.mcp.plugins.manifest(listed.manifest) {
+        .Ok(m) => m
+        .Err(why) => {
+            let error = if why.message.starts_with("PLUGIN_API_NEWER") { why.clone() } else { nz.mcp.failed("$REFUSED (${why.message})") }
+            return .Err(Refusal { error, file: .None })
+        }
+    }
+    if nz.mcp.plugin_files.is_device(m.id) { return refuse(m.id, "a name Windows keeps") }
+    if listed.files.len() > MAX_FILES { return refuse(m.id, "more than $MAX_FILES files") }
+    let (paths, total) = (Set.new<str>(), 0u64)
+    for file in listed.files {
+        let path = file.path.clone()
+        let this: Option<str> = .Some(path.clone())
+        if !(path == README || plain_path(path)) || path.starts_with("plugin.prev.") {
+            return refuse(m.id, "${nz.unicode.quoted(path)} is not a name Nuzky installs", this)
+        }
+        if !paths.insert(path.clone()) { return refuse(m.id, "$path is listed twice", this) }
+        let .Some(max) = most_bytes(m, path) else { return refuse(m.id, "$path is not one of the plugin's files", this) }
+        if file.size > std.num.min(max, MAX_FILE_BYTES) { return refuse(m.id, "$path is larger than Nuzky takes", this) }
+        if !is_hex(file.sha256, 64) { return refuse(m.id, "$path has no SHA-256", this) }
+        total += file.size
+    }
+    if total > MAX_TOTAL_BYTES { return refuse(m.id, "more than ${MAX_TOTAL_BYTES >> 20} MB in all") }
+    let needed: Vec<str> = ["plugin.json"]
+    if paths.contains(SCRIPT) || m.effects.is_empty() { needed.push("plugin.js") }
+    for name in m.files { needed.push(name.clone()) }
+    for effect in m.effects { needed.push(effect_file(effect.id)) }
+    for path in needed { if !paths.contains(path) { return refuse(m.id, "$path is missing") } }
+    if !paths.contains(SCRIPT) && (try nz.mcp.plugins.only_effects(m)) is .Err(why) { return refuse(m.id, why.full()) }
+    .Ok(m)
+}
+
+/// How large the plugin's file `path` may be; none when it is not one of its files.
+priv fn most_bytes(m: nz.mcp.plugins.Manifest, path: str) -> Option<u64> {
+    if path == SCRIPT { return .Some(nz.mcp.plugins.MAX_SCRIPT_BYTES) }
+    if path == "plugin.json" || path == README { return .Some(nz.mcp.plugins.MAX_TEXT_BYTES) }
+    if m.files.contains(path) { return .Some(nz.mcp.plugin_files.MAX_BYTES) }
+    if m.effects.any({ e => effect_file(e.id) == path }) { return .Some(nz.engine.plugin_effects.MAX_SOURCE_BYTES) }
+    if m.effects.any({ e => preview_file(e.id) == path }) { .Some(MAX_PREVIEW_BYTES) } else { .None }
+}
+
+/// The listed plugin as the user is shown it: its author, manifest and files.
+fn fingerprint(listed: Listed) -> str needs { nz.sys.Machine } {
+    nz.sys.sha256("[${std.json.encode(listed.author)},${std.json.encode(listed.manifest)},${std.json.encode(listed.files)}]")
+}
+
+/// The width and height a JPEG says it has; none when the bytes are no JPEG.
+priv fn jpeg_size(bytes: [u8]) -> Option<(u64, u64)> {
+    if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 || bytes[2] != 0xff { return .None }
+    let at = 2u64
+    while at + 9 < bytes.len() {
+        if bytes[at] != 0xff { return .None }
+        let marker = bytes[at + 1]
+        if marker == 0xff {
+            at += 1
+            continue
+        }
+        if marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc {
+            return .Some((std.bytes.load_u16_be(bytes, at + 7).to_u64(), std.bytes.load_u16_be(bytes, at + 5).to_u64()))
+        }
+        at += 2 + std.bytes.load_u16_be(bytes, at + 2).to_u64()
+    }
+    .None
+}
+
+/// Whether the bytes are a preview Nuzky shows: a JPEG of whole frames, few enough to play. A colour look has two, the picture
+/// without it and with it.
+fn is_preview(kind: nz.engine.plugin_effects.EffectKind, bytes: [u8]) -> bool {
+    let .Some((width, height)) = jpeg_size(bytes) else { return false }
+    let (one, frames) = (PREVIEW.1.to_u64(), height / PREVIEW.1.to_u64())
+    let fits = if kind == .Color { frames == 2 } else { frames >= 1 && frames <= MAX_PREVIEW_FRAMES.to_u64() }
+    width == PREVIEW.0.to_u64() && height % one == 0 && fits
+}
+
+/// As the app writes a file's size.
+priv fn size_said(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    if bytes < 1_048_576 { return "${std.f64.round(bytes.to_f64() / 1024.0).to_u64()} KB" }
+    "${std.text.fmt_f64_fixed_ties_even(bytes.to_f64() / 1_048_576.0, 1)} MB"
+}
+
+priv fn counted(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// One thing a plugin can do, compared between versions without the sizes of its files.
+@derive(Eq, Show)
+enum Fact {
+    Changes
+    Adds { pictures: u64, sounds: u64 }
+    /// The names of the looks it adds to clips.
+    Looks(Vec<str>)
+    /// The names of the transitions it adds to cuts.
+    Transitions(Vec<str>)
+    /// One of Nuzky's own tools it calls after its edits.
+    Uses(nz.mcp.plugin_tools.Tool)
+    Reads(nz.mcp.plugins.Need)
+    Sealed
+    /// Its script may reach the user's files, the internet and other programs, once the user allows it.
+    FullAccess
+    /// Opening it runs its script for a preview that changes nothing.
+    Preview
+    OnPress
+    /// It has no script, so only the looks the user puts on clips do anything.
+    OnClips
+}
+
+/// In the order the detail says them: what it changes, what it brings, what it reads, then its limits. `runs`: it has a script.
+fn facts(m: nz.mcp.plugins.Manifest, runs: bool) -> Vec<Fact> {
+    let all: Vec<Fact> = if runs { [.Changes] } else { [] }
+    let (pictures, sounds) = (0u64, 0u64)
+    for name in m.files {
+        match try nz.mcp.plugin_files.kind(name) { .Ok(kind) => if kind == .Image { pictures += 1 } else { sounds += 1 }, .Err(_) => {} }
+    }
+    if pictures + sounds > 0 { all.push(.Adds { pictures, sounds }) }
+    let (looks, cuts): (Vec<str>, Vec<str>) = ([], [])
+    for effect in m.effects { if effect.kind == .Transition { cuts.push(effect.name.clone()) } else { looks.push(effect.name.clone()) } }
+    if !looks.is_empty() { all.push(.Looks(looks)) }
+    if !cuts.is_empty() { all.push(.Transitions(cuts)) }
+    for name in m.tools { if nz.mcp.plugin_tools.Tool.named(name) is .Some(tool) { all.push(.Uses(tool)) } }
+    for need in m.needs { all.push(.Reads(need)) }
+    all.push(if m.full_access { .FullAccess } else { .Sealed })
+    if runs {
+        all.push(.Preview)
+        all.push(.OnPress)
+    } else {
+        all.push(.OnClips)
+    }
+    all
+}
+
+priv fn sentence(fact: Fact, m: nz.mcp.plugins.Manifest, files: Vec<Listing>) -> str {
+    match fact {
+        .Changes => "Can change anything in this project, as one step you can undo."
+        .Adds { pictures, sounds } => {
+            let what = if sounds == 0 { counted(pictures, "picture") } else if pictures == 0 { counted(sounds, "sound") } else {
+                "${counted(pictures, "picture")} and ${counted(sounds, "sound")}"
+            }
+            let bytes = 0u64
+            for name in m.files { if files.find_index({ f => f.path == name }) is .Some(at) { bytes += files[at].size } }
+            "Adds $what of its own to your video and Media (${size_said(bytes)})."
+        }
+        .Looks(names) => if names.len() == 1 { "Adds a look you can put on clips: ${names[0]}." } else {
+            "Adds ${names.len()} looks you can put on clips: ${nz.engine.plugin_effects.listed(names)}."
+        }
+        .Transitions(names) => if names.len() == 1 { "Adds a transition you can put on cuts: ${names[0]}." } else {
+            "Adds ${names.len()} transitions you can put on cuts: ${nz.engine.plugin_effects.listed(names)}."
+        }
+        .Uses(tool) => match tool {
+            .BuildCaptions => "Adds captions to your video."
+            .ApplyZooms => "Adds zooms to your video."
+            .ApplyMotion => "Adds motion to your video."
+        }
+        .Reads(need) => match need {
+            .Words => "Reads the words said in the video."
+            .Silences => "Reads where the sound goes quiet."
+            .Loudness => "Reads how loud the sound is."
+            .Beats => "Reads the beats of the music."
+        }
+        .Sealed => "Can't reach the internet, your files or other apps."
+        .FullAccess => "Has full access to your computer: it can read, change and delete your files, use the internet and run other apps. Nuzky asks you before it first runs, and again after it changes."
+        .Preview => if m.full_access {
+            "Installing runs nothing. Opening it shows a preview: its script runs without changing your project or reaching your files, the internet or other apps."
+        } else {
+            "Installing runs nothing. Opening it shows a preview: its script runs without changing your project."
+        }
+        .OnPress => "It changes your project only when you press ${if m.actions.len() > 1 { "one of its buttons" } else { "its button" }}, or by itself after import or before export if you turn that on."
+        .OnClips => "Installing changes no project. Its looks show only where you put them."
+    }
+}
+
+/// What the plugin reads and does, in fixed sentences Nuzky builds from its manifest and files. With `had`, what the installed
+/// version could do, each line it could not do is new.
+fn summary(m: nz.mcp.plugins.Manifest, files: Vec<Listing>, had: Option<Vec<Fact>>) -> Vec<Line> {
+    let all: Vec<Line> = []
+    for fact in facts(m, files.any({ f => f.path == SCRIPT })) {
+        let known = if had is .Some(before) { before.contains(fact) } else { true }
+        all.push(Line { text: sentence(fact, m, files), new: !known })
+    }
+    all
+}
+
+/// What the installed copy can do; nothing when its manifest no longer reads.
+priv fn installed_facts(folder: str) -> Vec<Fact> needs { std.sys.Fs } {
+    let manifest = try {
+        let text = std.sys.Fs.read_text(nz.mcp.join(folder, "plugin.json")) catch { _ => fail nz.mcp.failed("unreadable") }
+        nz.mcp.plugins.manifest(nz.mcp.plugins.parsed(text)?)?
+    }
+    match manifest { .Ok(m) => facts(m, nz.mcp.is_file(nz.mcp.join(folder, SCRIPT))), .Err(_) => [] }
+}
+
+/// Where a plugin came from and each file's SHA-256, by its path in the plugin's folder.
+@derive(nz.serde.Serde, Eq, Show)
+struct Provenance {
+    commit: str
+    files: nz.serde.Sorted<str>
+}
+
+priv fn root(plugins: str) -> str fails { nz.model.Error } {
+    let .Some(root) = nz.mcp.parent(plugins) else { fail nz.mcp.failed("STORE_UNAVAILABLE: the plugins folder has no parent") }
+    root
+}
+
+/// The record, before it is written again: one that is not valid is kept aside, one that cannot be read is an error.
+priv fn stored(plugins: str) -> nz.serde.Sorted<Provenance> needs { nz.mcp.plugin_system.Store } fails { nz.model.Error } {
+    nz.session.read_settings<nz.serde.Sorted<Provenance>>(nz.mcp.join(root(plugins)?, RECORD), "Where your plugins from the Gallery came from")?
+}
+
+/// An unreadable record counts as none, so a plugin it named needs the user's consent to replace.
+fn record(plugins: str) -> nz.serde.Sorted<Provenance> needs { nz.mcp.plugin_system.Store } { stored(plugins) ?? nz.serde.Sorted.new<Provenance>() }
+
+priv fn save_record(plugins: str, record: nz.serde.Sorted<Provenance>) needs { nz.mcp.plugin_system.Store } fails { nz.model.Error } {
+    nz.mcp.sounds.publish_bytes(nz.mcp.join(root(plugins)?, RECORD), nz.mcp.plugins.pretty(record))?
+}
+
+/// Forgets that the plugin came from the gallery, once it is gone.
+pub fn forget(plugins: str, id: str) needs { nz.mcp.plugin_system.Store } fails { nz.model.Error } {
+    let record = stored(plugins)?
+    if record.remove(id).is_some() { save_record(plugins, record)? }
+}
+
+fn sha256(path: str) -> Option<str> needs { std.sys.Fs, nz.sys.Machine } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(nz.sys.sha256(bytes))
+}
+
+/// The folder's files by path, at most `depth` folders deep; false when it holds anything else, a link included.
+fn files_in(folder: str, prefix: str, depth: u64, mut found: nz.serde.Sorted<str>) -> bool needs { std.sys.Fs } {
+    let listing = std.sys.Fs.list_lossless(folder) catch { std.sys.IoError { .. } => return false }
+    if !listing.invalid.is_empty() { return false }
+    for entry in listing.entries {
+        let (name, path) = ("$prefix${entry.name}", nz.mcp.join(folder, entry.name))
+        match entry.kind {
+            .File => found.insert(name, path)
+            .Dir if depth > 0 => if !files_in(path, "$name/", depth - 1, mut found) { return false }
+            _ => return false
+        }
+    }
+    true
+}
+
+/// Files that Finder and Windows Explorer leave in a folder someone only looked at.
+priv const LEFT_BY_FILE_MANAGERS: [str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"]
+
+/// Whether the folder holds exactly the files Nuzky installed there.
+priv fn unchanged(folder: str, had: Provenance) -> bool needs { std.sys.Fs, nz.sys.Machine } {
+    let (found, count) = (nz.serde.Sorted.new<str>(), 0u64)
+    if !files_in(folder, "", 1, mut found) { return false }
+    for i in 0..found.len() {
+        if nz.mcp.rules.is_in(LEFT_BY_FILE_MANAGERS, nz.mcp.file_name(found.values[i]) ?? "") { continue }
+        let .Some(sum) = had.files.get(found.keys[i]) else { return false }
+        if sha256(found.values[i]) != .Some(sum.to_owned()) { return false }
+        count += 1
+    }
+    count == had.files.len()
+}
+
+priv fn same_files(had: Provenance, files: Vec<Listing>) -> bool {
+    had.files.len() == files.len() && !files.any({ f => if had.files.get(f.path) is .Some(sum) { sum != f.sha256 } else { true } })
+}
+
+priv fn state_of(plugins: str, record: nz.serde.Sorted<Provenance>, id: str, files: Vec<Listing>) -> State needs { std.sys.Fs, nz.sys.Machine } {
+    let folder = nz.mcp.join(plugins, id)
+    match try std.sys.Fs.lstat(folder) {
+        .Ok(about) => if !(about.kind is .Dir) { return .Clash }
+        .Err(e) => return if e.kind is .NotFound { .Available } else { .Clash }
+    }
+    let .Some(had) = record.get(id) else { return .Clash }
+    if !unchanged(folder, had) { return .Changed }
+    if same_files(had, files) { .Installed } else { .Update }
+}
+
+priv fn installed_version(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(nz.mcp.join(folder, "plugin.json")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let value = nz.serde.parse(text) catch { std.json.Bad { .. } => return .None }
+    let version = value.text("version")?
+    .Some(nz.mcp.plugins.first_chars(version.to_owned(), 20))
+}
+
+/// One line of the author's text, as the list shows it.
+priv fn line(text: str, max: u64) -> str {
+    let plain = ""
+    for c in text.chars() { if nz.mcp.plugins.is_control(c) { plain.push(" ") } else { plain.push_scalar(c) } }
+    nz.mcp.plugins.first_chars(nz.mcp.json.in_one_line(plain), max)
+}
+
+/// What looking at the plugins folder needs.
+pub bundle Looking = { nz.mcp.plugin_system.Store }
+
+/// Every plugin of the gallery, with what installing it would do to the plugins folder.
+pub fn entries(gallery: Gallery, plugins: str) -> Vec<Entry> needs { Looking } {
+    let (record, seen, all) = (record(plugins), Set.new<str>(), std.Vec.new<Entry>())
+    for listed in gallery.plugins {
+        let .Some(named) = listed.manifest.text("id") else { continue }
+        let id = named.to_owned()
+        if nz.engine.plugin_effects.is_id(id) && seen.insert(id.clone()) { all.push(entry(listed, id, plugins, record)) }
+    }
+    all
+}
+
+priv fn entry(listed: Listed, id: str, plugins: str, record: nz.serde.Sorted<Provenance>) -> Entry needs { Looking } {
+    let folder = nz.mcp.join(plugins, id)
+    let (looks, only_looks): (Vec<Look>, bool) = ([], false)
+    let (state, lines, refused): (State, Vec<Line>, Option<str>) = (.Refused, [], .None)
+    match check(listed) {
+        .Ok(m) => {
+            only_looks = !has(listed, SCRIPT)
+            for e in m.effects { looks.push(Look { id: e.id.clone(), name: line(e.name, 40), kind: e.kind, preview: has(listed, preview_file(e.id)) }) }
+            state = state_of(plugins, record, id, listed.files)
+            let had: Option<Vec<Fact>> = if state is .Update | .Changed { .Some(installed_facts(folder)) } else { .None }
+            lines = summary(m, listed.files, had)
+        }
+        .Err(refusal) => if refusal.error.message.starts_with("PLUGIN_API_NEWER") { state = .Newer } else {
+            std.Log.warn("Gallery plugin $id refused: ${refusal.error.full()}")
+            refused = refusal.file.clone()
+        }
+    }
+    let name = said(listed, "name", 40)
+    let (files, size): (Vec<Shown>, u64) = ([], 0)
+    for f in listed.files {
+        files.push(Shown { path: line(f.path, 130), size: f.size, refused: refused == .Some(f.path.clone()) })
+        size = size.saturating_add(f.size)
+    }
+    Entry {
+        key: fingerprint(listed),
+        name: if name.is_empty() { id.clone() } else { name },
+        id: id.clone(),
+        description: said(listed, "description", 300),
+        version: said(listed, "version", 20),
+        author: line(listed.author, 60),
+        license: said(listed, "license", 60),
+        looks,
+        only_looks,
+        summary: lines,
+        files,
+        size,
+        state,
+        installed_version: if state != .Available { installed_version(folder) } else { .None },
+    }
+}
+
+priv fn has(listed: Listed, path: str) -> bool { listed.files.any({ f => f.path == path }) }
+
+/// A text of the manifest as the list shows it.
+priv fn said(listed: Listed, field: str, max: u64) -> str { if listed.manifest.text(field) is .Some(text) { line(text.to_owned(), max) } else { "" } }
+
+fn find(gallery: Gallery, id: str) -> Listed fails { nz.model.Error } {
+    let .Some(at) = gallery.plugins.find_index({ l => nz.mcp.json.says(l.manifest, "id", id) }) else {
+        fail nz.mcp.failed("GALLERY_GONE: The gallery no longer lists this plugin.")
+    }
+    gallery.plugins[at].clone()
+}
+
+fn address(gallery: Gallery, id: str, path: str) -> str { "${gallery.repo}/${gallery.commit}/plugins/$id/$path" }
+
+/// The picture of one of a plugin's looks as the gallery lists it, checked like every other file.
+pub fn preview(gallery: Gallery, id: str, look: str) -> Vec<u8> needs { nz.sys.Http, nz.sys.Machine } fails { nz.model.Error } {
+    let listed = find(gallery, id)?
+    let effects = checked(listed)?.effects
+    let .Some(which) = effects.find_index({ e => e.id == look }) else { fail nz.mcp.failed("GALLERY_GONE: no such look") }
+    let path = preview_file(look)
+    let .Some(at) = listed.files.find_index({ f => f.path == path }) else { fail nz.mcp.failed("GALLERY_GONE: no preview") }
+    let file = listed.files[at].clone()
+    let how = nz.sys.HttpOptions { body_ms: INDEX_MS, ..options(gallery.repo) }
+    let answer = nz.sys.open(how, nz.sys.Request { url: address(gallery, id, path) }) catch { e => fail request_error(e) }
+    defer nz.sys.Http.close(move answer)
+    check_file_status(nz.sys.Http.head(answer).status)?
+    let bytes = nz.sys.read_all(mut answer, file.size) catch { _ => fail nz.mcp.failed(CORRUPT) }
+    if bytes.len() != file.size || nz.sys.sha256(bytes) != file.sha256 || !is_preview(effects[which].kind, bytes) { fail nz.mcp.failed(CORRUPT) }
+    bytes
+}
+
+/// A file the list names has to be there.
+fn check_file_status(status: u32) fails { nz.model.Error } {
+    check_status(status) catch { e => fail if e.message.starts_with("GALLERY_FAILED") { nz.mcp.failed(CORRUPT) } else { e } }
+}
+
+/// How each of its looks is put on a clip or a cut, for an agent.
+pub fn Entry.uses(e: Entry) -> Vec<nz.serde.Value> {
+    let all: Vec<nz.serde.Value> = []
+    for look in e.looks {
+        let named = nz.mcp.json.object([
+            ("plugin", nz.mcp.json.text(e.id)), ("effect", nz.mcp.json.text(look.id)), ("name", nz.mcp.json.text(look.name)),
+            ("version", nz.mcp.json.text(e.version)),
+        ])
+        all.push(nz.mcp.json.object([(if look.kind == .Transition { "look" } else { "effect" }, named)]))
+    }
+    all
+}
+
+/// An entry as an agent and the command line see it.
+pub fn brief(entry: Entry) -> nz.serde.Value {
+    let looks: Vec<nz.serde.Value> = []
+    for l in entry.looks { looks.push(nz.mcp.json.object([("id", nz.mcp.json.text(l.id)), ("name", nz.mcp.json.text(l.name)), ("kind", nz.mcp.json.of(l.kind))])) }
+    nz.mcp.json.object([
+        ("id", nz.mcp.json.text(entry.id)), ("name", nz.mcp.json.text(entry.name)), ("description", nz.mcp.json.text(entry.description)),
+        ("version", nz.mcp.json.text(entry.version)), ("author", nz.mcp.json.text(entry.author)), ("license", nz.mcp.json.text(entry.license)),
+        ("size", nz.mcp.json.count(entry.size)), ("state", nz.mcp.json.of(entry.state)), ("looks", nz.serde.Value.List(looks)),
+    ])
+}
+
+/// The gallery's plugins that add looks, for an agent and the command line, with those this Nuzky cannot read.
+pub fn looks(gallery: Gallery, plugins: str) -> Vec<nz.serde.Value> needs { Looking } {
+    [brief(e) for e in entries(gallery, plugins) if !e.looks.is_empty() || e.state is .Newer | .Refused]
+}
+
+priv fn entry_of(gallery: Gallery, id: str, plugins: str) -> Entry needs { Looking } fails { nz.model.Error } {
+    let all = entries(gallery, plugins)
+    let .Some(at) = all.find_index({ e => e.id == id }) else { fail nz.mcp.failed("GALLERY_GONE: The gallery lists no plugin with this id.") }
+    all[at].clone()
+}
+
+/// What an agent and the command line install: a plugin that only adds looks and is not on this computer yet. The app shows what a
+/// script does before the user installs it, and what an update changes, so both stay with the user.
+pub fn install_looks(gallery: Gallery, id: str, plugins: str, cancelled: () -> bool) -> Entry needs { Installing } fails { nz.model.Error } {
+    let found = entry_of(gallery, id, plugins)?
+    let name = found.name.clone()
+    match found.state {
+        .Available => {}
+        .Installed => return found
+        .Newer => fail nz.mcp.failed("PLUGIN_API_NEWER: $name needs a newer Nuzky.")
+        .Refused => {
+            let _ = checked(find(gallery, id)?)?
+            fail nz.mcp.failed(REFUSED)
+        }
+        .Update | .Changed | .Clash => fail nz.mcp.failed("GALLERY_ASK_USER: $name is on this computer in another version, which projects may use. Only the user replaces it, in Plugins, Gallery.")
+    }
+    if !found.only_looks {
+        fail nz.mcp.failed("GALLERY_ASK_USER: $name has a script. Only the user installs it, in Plugins, Gallery, where Nuzky shows what it does.")
+    }
+    install(gallery, id, found.key, .None, plugins, { _ => .Err(nz.mcp.failed("nothing is replaced")) }, { => cancelled() }, { _ => })?
+    entry_of(gallery, id, plugins)?
+}

@@ -1,0 +1,50 @@
+/// The commands with many settings, of which a control changes one or two: `updateClip` and `restyleTrack`.
+namespace nz.ui.changed
+
+/// What `updateClip` changes; what is left out stays as it is.
+pub struct Changed {
+    pub transform: Option<nz.model.Transform> = .None
+    pub volume: Option<f32> = .None
+    pub text: Option<str> = .None
+    pub style: Option<nz.model.TextStyle> = .None
+    pub speed: Option<f32> = .None
+    pub keep_pitch: Option<bool> = .None
+    pub reverse: Option<bool> = .None
+    pub ramp: Option<Vec<nz.model.SpeedPoint>> = .None
+    pub adjust: Option<nz.model.Adjust> = .None
+    pub fade_in_us: Option<i64> = .None
+    pub fade_out_us: Option<i64> = .None
+    pub clean_voice: Option<bool> = .None
+    pub dereverb: Option<f32> = .None
+    pub normalize: Option<bool> = .None
+    pub leveler: Option<f32> = .None
+    pub shape: Option<nz.model.Shape> = .None
+    pub duck_db: Option<f32> = .None
+    pub voice_effect: Option<nz.model.VoiceEffect> = .None
+    pub equalizer: Option<nz.model.Equalizer> = .None
+    pub room: Option<nz.model.Room> = .None
+    pub mono: Option<nz.model.Mono> = .None
+    pub background: Option<nz.model.Background> = .None
+    pub eye_contact: Option<bool> = .None
+    pub stabilize: Option<nz.model.Stabilize> = .None
+    pub enhance: Option<bool> = .None
+    pub log: Option<nz.model.LogProfile> = .None
+    pub lut: Option<nz.model.Lut> = .None
+    pub chroma_key: Option<nz.model.ChromaKey> = .None
+    pub cutout: Option<nz.model.Cutout> = .None
+    pub shape_style: Option<nz.model.ShapeStyle> = .None
+    pub flip_horizontal: Option<bool> = .None
+    pub flip_vertical: Option<bool> = .None
+}
+
+/// `clip(id, volume: .Some(0.5))`: the edit that changes this of the clip and nothing else.
+pub fn clip(id: str, move to: Changed) -> nz.model.edit.EditCmd {
+    let Changed {
+        transform, volume, text, style, speed, keep_pitch, reverse, ramp, adjust, fade_in_us, fade_out_us, clean_voice, dereverb, normalize, leveler, shape, duck_db,
+        voice_effect, equalizer, room, mono, background, eye_contact, stabilize, enhance, log, lut, chroma_key, cutout, shape_style, flip_horizontal, flip_vertical,
+    } = move to
+    .UpdateClip {
+        clip_id: id.clone(), transform, volume, text, style, speed, keep_pitch, reverse, ramp, adjust, fade_in_us, fade_out_us, clean_voice, dereverb, normalize, leveler, shape, duck_db,
+        voice_effect, equalizer, room, mono, background, eye_contact, stabilize, enhance, log, lut, chroma_key, cutout, shape_style, flip_horizontal, flip_vertical,
+    }
+}

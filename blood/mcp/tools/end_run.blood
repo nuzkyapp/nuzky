@@ -36,7 +36,12 @@ const SCHEMA: str = r##"{
 
 fn run(b: nz.mcp.Backend, args: nz.mcp.params.End, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
-    nz.mcp.json.of(if args.action is .Keep { b.keep_run(args.run_id)? } else { b.host.session.end_run(args.run_id, .Discard)? })
+    if args.action is .Discard { return nz.mcp.json.of(b.host.session.end_run(args.run_id, .Discard)?) }
+    let result = nz.mcp.json.of(b.keep_run(args.run_id)?)
+    let through = b.cuts_through_words()
+    b.heard_of(through)
+    if !through.is_empty() { nz.mcp.json.set(mut result, "cuts_through_words", nz.mcp.json.of(through)) }
+    result
 }
 
 /// What the panel's agent hears that ends a run while none is open.

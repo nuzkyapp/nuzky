@@ -1,0 +1,138 @@
+/// The captions build_captions makes. It never transcribes and never waits for sound: it reads only the stored transcripts, the
+/// prepared sound, the creator's style and the saved caption styles, so a plugin may ask for them too.
+namespace nz.mcp.caption_plan
+
+/// The edit from the stored words of `project` (`media` is the same with full paths), and the creator's style it read.
+fn of(
+    args: nz.mcp.params.Captions, project: nz.model.Project, media: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, cache: str,
+) -> (nz.model.edit.EditCmd, nz.mcp.style.Defaults) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let scope: Option<Vec<nz.model.edit.TimeRange>> = if args.clip_ids is .Some(ids) { .Some(nz.mcp.transcript.clip_ranges(project, ids)?) } else { .None }
+    let derived = nz.mcp.transcript.derive(media, transcripts)
+    if !derived.untranscribed.is_empty() {
+        let needed = if scope is .Some(ranges) { nz.mcp.transcript.heard_assets_in(project, ranges) } else { nz.mcp.transcript.heard_assets(project) }
+        if scope is .None || derived.untranscribed.any({ id => needed.contains(id) }) {
+            fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe all heard assets before captions")
+        }
+    }
+    from_words(args, project, media, derived, derived.caption_words(), scope, cache)?
+}
+
+/// As [[of]], from the words `derived` has that start in `scope`, whatever else is heard there. `shown` are the same words as
+/// captions show them, which depends on what is said before them.
+fn from_words(
+    args: nz.mcp.params.Captions, project: nz.model.Project, media: nz.model.Project, derived: nz.mcp.transcript.Derived,
+    move shown: Vec<nz.model.speech.TimelineWord>, move scope: Option<Vec<nz.model.edit.TimeRange>>, cache: str,
+) -> (nz.model.edit.EditCmd, nz.mcp.style.Defaults) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let from = nz.mcp.style.Defaults.read(project.template)
+    let making = nz.mcp.caption_choices.choose(args, project, mut from)?
+    let energy = nz.analysis.prepared_word_energy(media, derived.words, derived.sources, cache) catch { why => fail why.to_model() }
+    let keys = nz.analysis.key_words(derived.words, energy)
+    let (edit, _) = nz.mcp.transcript.caption_edit(nz.mcp.transcript.Captioned { words: shown, keys, scope }, project, making)?
+    (edit, from)
+}
+
+/// Captions without a height of their own go where they hide no face, no text in the picture and none of the project's titles;
+/// those `asked` for a place are moved into the title safe area when they reach out of it, which it answers. Looking is a help,
+/// not a condition: when it fails or takes too long, they go to the usual place.
+fn keep_clear(mut edit: nz.model.edit.EditCmd, project: nz.model.Project, asked: bool) -> bool needs { nz.mcp.Host } {
+    let was = placed(edit)
+    if was.y is .None {
+        std.Log.warn("captions go to the usual place: NOT_PORTED: looking for a clear place does not work in this Nuzky yet")
+        return false
+    }
+    if !asked { return false }
+    let found: Option<Option<(f32, f32)>> = try inside(project, edit)
+    let .Some(.Some(at)) = found else { return false }
+    put(mut edit, nz.model.edit.TransformPatch { x: .Some(at.0), y: .Some(at.1), ..was })
+    true
+}
+
+priv fn placed(edit: nz.model.edit.EditCmd) -> nz.model.edit.TransformPatch {
+    let given: Option<nz.model.edit.TransformPatch> = match edit {
+        .AddCaptions { transform, .. } => transform
+        .ReplaceCaptions { transform, .. } => transform
+        _ => .None
+    }
+    given ?? nz.mcp.transcript.NOWHERE
+}
+
+priv fn put(mut edit: nz.model.edit.EditCmd, place: nz.model.edit.TransformPatch) {
+    edit = match move edit {
+        .AddCaptions { segments, style, anim_in, anim_out, translation, .. } =>
+            nz.model.edit.EditCmd.AddCaptions { segments, style, anim_in, anim_out, transform: .Some(place), translation }
+        .ReplaceCaptions { track_id, segments, style, anim_in, anim_out, ranges, .. } =>
+            nz.model.edit.EditCmd.ReplaceCaptions { track_id, segments, style, anim_in, anim_out, transform: .Some(place), ranges }
+        other => other
+    }
+}
+
+/// Captions measured to find how far all of them reach.
+priv const LONGEST: u64 = 40
+
+/// The nearest place, as a transform's x and y, that keeps every caption `edit` makes inside the title safe area; none when the one
+/// it has does. Captions larger than the area are centred in it.
+priv fn inside(project: nz.model.Project, edit: nz.model.edit.EditCmd) -> Option<(f32, f32)> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let captioned = project.clone()
+    let _ = captioned.apply(edit.clone())?
+    let ranges: Option<Vec<nz.model.edit.TimeRange>> = if edit is .ReplaceCaptions { ranges, .. } { ranges.clone() } else { .None }
+    let made: Vec<nz.model.Clip> = []
+    for track in captioned.tracks {
+        if !track.is_speech_captions() { continue }
+        for clip in track.clips {
+            let new = if ranges is .Some(all) { all.any({ r => r.start_us <= clip.start_us && clip.start_us < r.end_us }) } else { true }
+            if new { made.push(clip.clone()) }
+        }
+    }
+    if made.is_empty() { return .None }
+    let .Text(first) = made[0].content else { return .None }
+    let (x, y, room) = (first.transform.x, first.transform.y, shadow_room(first.style, first.transform.scale))
+    made.sort_by_key({ c => std.u64.MAX - (if c.content is .Text(t) { std.text.char_count(t.text) } else { 0 }) })
+    made.truncate(LONGEST)
+    let reach = reached(captioned, made, room)
+    if reach.left > reach.right { return .None }
+    let (safe, w, h) = (project.canvas.title_safe(), project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    let (dx, dy) = (shift(reach.left, reach.right, safe.left, safe.right), shift(reach.top, reach.bottom, safe.top, safe.bottom))
+    if std.f32.max(std.f32.abs(dx), std.f32.abs(dy)) >= 1.0 { .Some((x + dx / w, y + dy / h)) } else { .None }
+}
+
+/// How far all of `clips` reach together, without the `room` their shadows take.
+priv fn reached(project: nz.model.Project, clips: Vec<nz.model.Clip>, room: f32) -> nz.model.SafeArea needs { nz.mcp.Host } {
+    let all = nz.model.SafeArea { left: std.f32.MAX, top: std.f32.MAX, right: -std.f32.MAX, bottom: -std.f32.MAX }
+    let texts = nz.engine.render.text_renderer()
+    for clip in clips {
+        for b in nz.engine.render.layer_bounds(project, clip.start_us + clip.duration_us / 2, mut texts) {
+            if b.clip_id != clip.id { continue }
+            let (x, y) = (extent(b.shown, 0, room), extent(b.shown, 1, room))
+            all.left = std.f32.min(all.left, x.0)
+            all.top = std.f32.min(all.top, y.0)
+            all.right = std.f32.max(all.right, x.0 + x.1)
+            all.bottom = std.f32.max(all.bottom, y.0 + y.1)
+            break
+        }
+    }
+    nz.text.TextRenderer.close(move texts)
+    all
+}
+
+/// Where the corners start along the `axis` and how long they reach there, `room` less on both ends.
+priv fn extent(corners: [[f32; 2]; 4], axis: u64, room: f32) -> (f32, f32) {
+    let (low, high) = (corners[0][axis], corners[0][axis])
+    for corner in corners {
+        low = std.f32.min(low, corner[axis])
+        high = std.f32.max(high, corner[axis])
+    }
+    (low + room, high - low - 2.0 * room)
+}
+
+/// How far to move what lies from `low` to `high` so it lies from `from` to `to`.
+priv fn shift(low: f32, high: f32, from: f32, to: f32) -> f32 {
+    if high - low > to - from { (from + to - low - high) / 2.0 } else { std.f32.max(from - low, 0.0) + std.f32.min(to - high, 0.0) }
+}
+
+/// How far the shadow of a text drawn `scale` times as large reaches past it, which its layer makes room for on every side and which
+/// may fall outside a safe area.
+priv fn shadow_room(style: nz.model.TextStyle, scale: f32) -> f32 {
+    let .Some(shadow) = style.shadow else { return 0.0 }
+    let (away, blur) = shadow.in_pixels(style.font_size)
+    (std.f32.max(std.f32.abs(away.0), std.f32.abs(away.1)) + blur) * scale
+}

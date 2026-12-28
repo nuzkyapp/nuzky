@@ -1,0 +1,47 @@
+namespace nz.analysis.style.align
+
+priv fn at(start_us: i64, text: str) -> nz.model.speech.Word {
+    nz.model.speech.Word { start_us, end_us: start_us + 300000, text: "$text", probability: 1.0 }
+}
+
+test "words_said_elsewhere_do_not_match" {
+    let alignment = nz.analysis.style.Alignment {
+        pieces: [nz.analysis.style.Piece { start_us: 0, end_us: 2000000, offset_us: 5000000 }],
+        matched: 1.0, cut_duration_us: 2000000, cut_pauses: [], recording_pauses: [],
+    }
+    let recording: Vec<nz.model.speech.Word> = [at(5000000, "So"), at(5400000, "today,"), at(9000000, "cat")]
+    let cut: Vec<nz.model.speech.Word> = [at(0, "so"), at(400000, "today"), at(800000, "cat")]
+    let two_thirds: f32 = 2.0 / 3.0
+    std.test.assert_eq("cat is said 3 s from where the sound put it", alignment.words_found(recording, cut), .Some(two_thirds))
+    let other: Vec<nz.model.speech.Word> = [at(0, "Dnes"), at(400000, "natáčím")]
+    assert alignment.words_found(recording, other) == .Some(0.0)
+    assert alignment.words_found([], cut) == .None
+}
+
+/// Each symbol is a distinct "syllable" of 15 frames; 0 is silence.
+priv fn tone_frames(pattern: [u8]) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    for s in pattern {
+        let frame = Frame { shape: [0.0; 8], loud: if s == 0 { -3.0 } else { 0.0 } }
+        if s != 0 {
+            for b in 0..8u64 { frame.shape[b] = std.f32.rem_euclid(b.to_f32() + s.to_f32() * 3.0, 7.0) / 4.0 }
+        }
+        for _ in 0..15 { out.push(frame) }
+    }
+    out
+}
+
+test "finds_kept_takes_in_a_retake_heavy_recording" {
+    // Take 1 of a sentence, a pause, take 2 of it, a pause, the next sentence.
+    let source = tone_frames([1, 2, 3, 0, 0, 1, 2, 4, 5, 0, 0, 0, 6, 7, 8, 9, 0])
+    // The cut keeps take 2 and the next sentence, with a short pause between.
+    let target = tone_frames([1, 2, 4, 5, 0, 6, 7, 8, 9])
+    let offsets = candidates(source, target, { => false })?
+    let used: Vec<i64> = []
+    let path = viterbi(source, target, offsets)
+    for state in path { if state is .Some(k) { used.push(offsets[k]) } }
+    // Take 2 starts at symbol 5 in the recording and symbol 0 in the cut: 75 frames later.
+    assert used[0] == 75
+    std.test.assert_eq("the next sentence comes after a 3-symbol pause, cut to one", used[100], 75 + 30)
+    assert used.len() == path.len()
+}

@@ -61,6 +61,7 @@ priv fn Backend.in_a_run_of_its_own(b: Backend, mut alone: nz.mcp.alone.Alone, n
             if of == first && b.host.session.run_stopped(run) { fail failed("RUN_STOPPED: run was stopped by the user") }
         }
     }
+    b.before_a_change()
     let run = b.host.session.begin_run_after(nz.mcp.panel.label(name), first)?.run_id
     b.runs.with_mutex({ mut runs => { let _ = runs.insert(run.clone()) } })
     alone.first.insert(run.clone(), first ?? run.clone())
@@ -86,5 +87,11 @@ priv fn Backend.kept_alone(b: Backend, name: str, sent: nz.serde.Value, run: str
     let whole = answer.clone()
     nz.mcp.json.set(mut whole, "run_id", nz.mcp.json.text(run))
     nz.mcp.json.set(mut whole, "revision", nz.mcp.json.count(b.host.session.stamp().revision))
+    let through = b.unheard_cuts_through_words()
+    if !through.is_empty() {
+        nz.mcp.json.set(mut whole, "cuts_through_words", nz.mcp.json.of(through))
+        let mend = b.mends(b.cut_since(through))
+        if !mend.is_empty() { nz.mcp.json.set(mut whole, "mend", nz.mcp.json.of(mend)) }
+    }
     ToolResult.data(whole)
 }

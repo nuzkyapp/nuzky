@@ -1,0 +1,66 @@
+namespace nz.mcp.script
+
+priv fn played(source: str, time_ms: i64) -> (Ended, Vec<str>) needs { nz.mcp.Native } {
+    let heard: Vec<str> = []
+    let limits = Limits { time: std.time.millis(time_ms), call: 1_000_000 }
+    let ended = play(source, .Some("{\"a\":[1.5,\"ř\"]}"), ["=log", "tell", "fs.read"], limits, { name, args =>
+        heard.push("$name ${[a.kind() for a in args]}")
+        match name {
+            "tell" => .Give(.Object([("list", .List([.Text("x"), .Int(2.0)])), ("bytes", .Bytes([1, 2, 255]))]))
+            "fs.read" => .Throw("no file")
+            _ => .Give(.Undefined)
+        }
+    })
+    (ended, heard)
+}
+
+priv fn why(ended: Ended) -> str {
+    match ended {
+        .Returned(json) => json.clone() ?? "nothing"
+        .Threw { name, message, .. } => "${name ?? ""}: ${message ?? ""}"
+        .ThrewNull => "null"
+        .ThrewOther(json) => "threw ${json ?? "nothing"}"
+        .TooLate => "too late"
+        .NoEngine => "no engine"
+    }
+}
+
+test "a script answers, calls out and is told what it threw" {
+    provide { nz.mcp.Native } {
+        let (ended, heard) = played(r#"const run = (ctx) => {
+  nuzky.log("a", {b: 1}, undefined, () => 1);
+  const t = nuzky.tell("hi", 1, 0.5, null, true, undefined, [1, 2], ["p", "q", 3, "r"], {k: {m: {n: "deep"}}}, new Uint8Array([7, 8]), Symbol("s"), run, new Array(4294967295));
+  let caught = "";
+  try { nuzky.fs.read("x") } catch (e) { caught = e.message + (e instanceof Error) }
+  return {sum: t.list[1] + t.bytes[2], caught, given: ctx.a[1], big: 2 ** 53}
+}"#, 5_000)
+        same(why(ended), r#"{"sum":257,"caught":"no filetrue","given":"ř","big":9007199254740992}"#)
+        same(heard[0], "log [string, string, undefined, undefined]")
+        same(heard[1], "tell [string, int, float, null, bool, undefined, array, array, object, object, symbol, function, array]")
+    }
+}
+
+test "a script is held to its time, memory and stack and cannot say more than it may" {
+    provide { nz.mcp.Native } {
+        for (source, wanted) in [
+            ("function run() { while (true) {} }", "too late"),
+            ("while (true) {}", "too late"),
+            ("function run() { const a = []; while (true) a.push(new Array(100000).fill(1)) }", "InternalError: out of memory"),
+            ("function run() { return run() + 1 }", "RangeError: Maximum call stack size exceeded"),
+            ("function run() { nuzky.tell('x'.repeat(2000000)) }", "InternalError: out of memory"),
+            ("function run() { return ctx.missing }", "ReferenceError: ctx is not defined"),
+            ("let x = 1", "TypeError: plugin.js defines no function run(ctx)"),
+            ("function run() { throw null }", "null"),
+            ("function run() { const e = new Error('a'); e.stack = 'x'.repeat(2000000); throw e }", "null"),
+            ("function run() { return 'x'.repeat(2000000) }", "null"),
+            ("function run() { while (true) nuzky.log('x') }", "too late"),
+            ("function run() { const e = new Error('a'); Object.defineProperty(e, 'message', {get() { while (true) {} }}); throw e }", "Error: "),
+            ("function run() { throw {a: 1} }", "threw {\"a\":1}"),
+            ("function run() { return import('fs') }", "{}"),
+        ] {
+            same(why(played(source, 400).0), wanted)
+        }
+    }
+}
+
+priv fn same(got: str, wanted: str) needs { std.test.Asserts } { std.test.assert_msg(got == wanted, "got $got") }

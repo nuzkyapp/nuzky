@@ -1,0 +1,51 @@
+namespace nz.app.style_form
+
+/// Answers as Claude Code does, with what the file beside it holds, and keeps what it was asked.
+priv const CLAUDE: str = r##"#!/bin/bash
+own="${0%/*}"
+if [ "$1" = "--version" ]; then echo 2.1.292; exit 0; fi
+cat > "$own/asked"
+cat "$own/answer"
+"##
+
+priv fn answer(own: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let said = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}"
+    std.sys.write_text("$own/answer", "$said\n{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}\n")?
+}
+
+priv fn let_go(move who: Option<nz.agent.Asked>) { if move who is .Some(ai) { ai.release() } }
+
+test "an old style is rewritten once by the AI the user edits with" {
+    provide { nz.app.Bench, nz.app.awaited.Styles.InFile, nz.agent.Kept.Over(nz.app.agent_memory()) } {
+        let folder = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/claude"), .Truncate, 0o700)?
+        let written = try std.sys.Fs.write_all(file, CLAUDE)
+        std.sys.Fs.close_quiet(move file)
+        written?
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let who: Option<nz.agent.Asked> = .Some(nz.agent.Asked.installed(.Claude, .None, "$folder/asking"))
+        defer let_go(move who)
+        assert rewrite(state, who)? is .Nothing
+
+        let good = r#"{"rules":[{"from":[0],"topic":"captions","only_for":null,"text":"Keep captions on one line, except in podcasts."}]}"#
+        nz.app.awaited.add_version(nz.app.awaited.written("- Captions always on one line, except in podcasts.", 5, "Edited by hand"))
+        answer(folder, good)?
+        assert rewrite(state, who)? is .NeedsAi && !std.sys.Fs.exists("$folder/asked")?
+
+        nz.app.awaited.add_version(nz.app.awaited.written("- Captions always on one line, except in podcasts.", 5, "Edited by hand"))
+        std.sys.Fs.make_dir_all("$folder/data/chats/0123")?
+        answer(folder, "I would rather not")?
+        assert nz.app.why_of(try rewrite(state, who)).starts_with("REWRITE_REFUSED")
+        answer(folder, good)?
+        assert rewrite(state, who)? is .NeedsAi && std.sys.Fs.exists("$folder/data/tried")?
+
+        let restarted = nz.app.State.new()
+        defer nz.app.State.release(move restarted)
+        assert rewrite(restarted, who)? is .Rewritten
+        let made = nz.app.awaited.Styles.shared()?
+        assert made.in_form() && made.text == .Some("**Captions:** Keep captions on one line, except in podcasts.") && made.at_ms == 5
+        assert std.sys.Fs.read_text("$folder/asked")?.contains("Captions always on one line") && rewrite(restarted, who)? is .Nothing
+    }
+}

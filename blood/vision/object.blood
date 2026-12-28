@@ -1,0 +1,398 @@
+/// Follows an object marked in a clip through its frames (`nz.engine.object`) with EdgeTAM, and shows what a mark selects
+/// while it is painted.
+namespace nz.vision.object
+
+/// Cores for each of the two halves of the work, which run beside each other; more make neither faster.
+priv fn threads() -> u64 needs { nz.ff.Ff } { std.num.clamp(nz.ff.processors().to_u64() / 3, 2, 4) }
+
+/// The model in its two halves.
+linear struct Halves { encoder: Encoder, follower: Follower }
+
+fn Halves.load(dir: str) -> Halves needs { nz.vision.Host } fails { nz.engine.Error } {
+    let encoder = Encoder.load(dir, threads())?
+    match move (try Follower.load(dir, threads())) {
+        .Ok(follower) => Halves { encoder: move encoder, follower: move follower }
+        .Err(e) => {
+            Encoder.close(move encoder)
+            fail e
+        }
+    }
+}
+
+fn Halves.close(move h: Halves) needs { nz.vision.native.Onnx } {
+    let Halves { encoder, follower } = move h
+    Encoder.close(move encoder)
+    Follower.close(move follower)
+}
+
+/// Follows the object along each of `tracks` of a file, as `nz.engine.object.missing` names them.
+pub fn prepare_file(
+    asset: nz.model.Asset, tracks: [nz.engine.object.Track], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.object(), models_dir)?
+    let turn = nz.engine.object.lock(cache_dir, asset, { _ => nz.vision.net.check_cancel(cancel)? })?
+    defer std.sys.Fs.close_quiet(move turn)
+    let all = nz.engine.object.chunks_left(cache_dir, asset, tracks).to_f32()
+    if all == 0.0 { return }
+    let halves = std.Vec.new_linear<Halves>()
+    defer std.Vec.drain_with(move halves) { move h => Halves.close(move h) }
+    // A brush just put away leaves its model, which takes a second or two to load.
+    halves.push_linear(match move left_by_brush(models_dir) { .Some(left) => move left, .None => Halves.load(models_dir)? })
+    let done: f32 = 0.0
+    for i in 0..tracks.len() {
+        let left = nz.engine.object.chunks_left(cache_dir, asset, [tracks[i].clone()]).to_f32()
+        follow(asset, tracks[i], cache_dir, mut halves, cancel, { p => progress((done + p * left) / all) })?
+        done += left
+    }
+}
+
+/// The model with the frame marked last, so each stroke of the brush shows at once.
+linear struct Looking {
+    /// The file as it is, and the time in it.
+    priv key: str
+    priv at_us: i64
+    priv models_dir: str
+    priv halves: Halves
+    priv seen: Features
+    priv square: Vec<u8>
+    priv upright: (u32, u32)
+    priv used: u64
+    /// The brush was closed: whoever follows an object next may have the model.
+    priv put_away: bool
+}
+
+fn Looking.close(move l: Looking) needs { nz.vision.native.Onnx } {
+    let Looking { halves, .. } = move l
+    Halves.close(move halves)
+}
+
+/// Lets go of it at the end of the process, when ONNX Runtime is no longer told.
+fn Looking.forget(move l: Looking) {
+    let Looking { halves, .. } = move l
+    let Halves { encoder, follower } = move halves
+    Encoder.forget(move encoder)
+    Follower.forget(move follower)
+}
+
+/// How long the model waits for whoever follows an object next once the brush was closed.
+priv const KEPT_NS: u64 = 15_000_000_000
+/// How often it looks whether that is still so.
+priv const LOOK_EVERY_NS: u64 = 100_000_000
+
+/// Waits until nobody else has the model kept for the brush in hand; `end_turn` gives it on.
+priv fn take_turn() needs { nz.vision.Kept, std.sys.Clock } {
+    while !free() { std.sys.Clock.sleep(std.time.millis(5)) }
+}
+
+priv fn free() -> bool needs { nz.vision.Kept } {
+    nz.vision.kept { mut s =>
+        let free = !s.marking
+        s.marking = true
+        free
+    }
+}
+
+priv fn end_turn() needs { nz.vision.Kept } { nz.vision.kept { mut s => s.marking = false } }
+
+/// Whether the model kept shows the frame `at_us` of the file `key`.
+priv fn shows(key: str, at_us: i64) -> bool needs { nz.vision.Kept } {
+    nz.vision.kept { mut s => s.looking.len_linear() > 0 && s.looking.view_linear()[0].key == key && s.looking.view_linear()[0].at_us == at_us }
+}
+
+/// Takes the model kept for the brush out, all of it.
+priv fn taken() -> Vec<Looking> needs { nz.vision.Kept } { nz.vision.kept { mut s => std.mem.replace(mut s.looking, std.Vec.new_linear<Looking>()) } }
+
+priv fn keep(move looking: Looking) needs { nz.vision.Kept, nz.vision.native.Onnx } {
+    let waiting: Option<Looking> = .Some(move looking)
+    nz.vision.kept { mut s => if move std.mem.take(mut waiting) is .Some(l) { s.looking.push_linear(move l) } }
+    if move waiting is .Some(l) { Looking.close(move l) }
+}
+
+/// The model a closed brush left behind; one of another folder is let go of.
+priv fn left_by_brush(models_dir: str) -> Option<Halves> needs { nz.vision.Host } {
+    take_turn()
+    defer end_turn()
+    let put_away = nz.vision.kept { mut s => s.looking.len_linear() > 0 && s.looking.view_linear()[0].put_away }
+    if !put_away { return .None }
+    halves_of(taken(), models_dir)
+}
+
+/// The model of a look when it is that of the folder `models_dir`.
+priv fn halves_of(move looks: Vec<Looking>, models_dir: str) -> Option<Halves> needs { nz.vision.native.Onnx } {
+    let out: Option<Halves> = .None
+    std.Vec.drain_with(move looks) { move l =>
+        let Looking { halves, models_dir: own, .. } = move l
+        let spare: Option<Halves> = if own == models_dir { std.mem.replace(mut out, .Some(move halves)) } else { .Some(move halves) }
+        if move spare is .Some(h) { Halves.close(move h) }
+    }
+    move out
+}
+
+/// Leaves the model kept for the brush to following what it marked, and lets go of it when nothing does.
+pub fn stop_looking() needs { nz.vision.Host } {
+    take_turn()
+    let used: Option<u64> = nz.vision.kept { mut s =>
+        if s.looking.len_linear() == 0 { .None } else {
+            s.looking[0].put_away = true
+            .Some(s.looking.view_linear()[0].used)
+        }
+    }
+    end_turn()
+    let .Some(since) = used else { return }
+    match move std.sys.Thread.spawn(move Timer { kept: nz.vision.Kept.share(), used: since }, .{ name: .Some("brush") }, { move timer => wait_and_drop(move timer) }) {
+        .Ok(thread) => join_ended(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            let Timer { kept, .. } = move arg
+            nz.vision.Handle.release(move kept)
+            drop_unused(since)
+        }
+    }
+}
+
+/// Keeps a timer's thread for the end of the process and joins those that ended.
+priv fn join_ended(move thread: std.sys.Thread<()>) needs { nz.vision.Kept } {
+    let waiting: Option<std.sys.Thread<()>> = .Some(move thread)
+    let ended = nz.vision.kept { mut s =>
+        let before = std.mem.replace(mut s.timers, std.Vec.new_linear<std.sys.Thread<()>>())
+        let ended = std.Vec.new_linear<std.sys.Thread<()>>()
+        std.Vec.drain_with(move before) { move t => if std.sys.Thread.is_finished(t) { ended.push_linear(move t) } else { s.timers.push_linear(move t) } }
+        if move std.mem.take(mut waiting) is .Some(t) { s.timers.push_linear(move t) }
+        move ended
+    }
+    std.Vec.drain_with(move ended) { move t => std.sys.Thread.join(move t) }
+    if move waiting is .Some(t) { std.sys.Thread.join(move t) }
+}
+
+priv linear struct Timer { kept: nz.vision.Handle, used: u64 }
+
+priv fn wait_and_drop(move timer: Timer) needs { std.sys.Clock, nz.vision.native.Onnx } {
+    let Timer { kept, used } = move timer
+    provide { nz.vision.Kept.Over(move kept) } { drop_later(used) }
+}
+
+priv fn drop_later(used: u64) needs { nz.vision.Kept, nz.vision.native.Onnx, std.sys.Clock } {
+    let until = std.sys.Clock.now() + KEPT_NS
+    while std.sys.Clock.now() < until {
+        if !unused(used) { return }
+        std.sys.Clock.sleep(std.time.nanos(LOOK_EVERY_NS))
+    }
+    drop_unused(used)
+}
+
+/// Whether the model still waits as it was put away, and the process goes on.
+priv fn unused(used: u64) -> bool needs { nz.vision.Kept } {
+    nz.vision.kept { mut s => !s.ending && s.looking.len_linear() > 0 && s.looking.view_linear()[0].put_away && s.looking.view_linear()[0].used == used }
+}
+
+priv fn drop_unused(used: u64) needs { nz.vision.Kept, nz.vision.native.Onnx, std.sys.Clock } {
+    take_turn()
+    defer end_turn()
+    if unused(used) { std.Vec.drain_with(taken()) { move l => Looking.close(move l) } }
+}
+
+/// What a mark selects in its frame.
+pub struct Look {
+    pub width: u32
+    pub height: u32
+    /// The outline over the upright picture.
+    pub alpha: Vec<u8>
+    pub sure: bool
+    /// Share of the picture the object covers.
+    pub share: f32
+}
+
+priv fn share_of(alpha: [u8]) -> f32 {
+    let n: u64 = 0
+    for a in alpha { if a > 127 { n += 1 } }
+    n.to_f32() / std.num.max(alpha.len(), 1).to_f32()
+}
+
+/// What `mark` selects in the picture of `asset`, as following it starts from. The first look at a frame takes longer than
+/// the next ones.
+pub fn look(asset: nz.model.Asset, mark: nz.model.CutoutMark, models_dir: str, cancel: std.sync.Atomic<bool>) -> Look needs { nz.vision.Host } fails { nz.engine.Error } {
+    take_turn()
+    defer end_turn()
+    let looking = looked_at(asset, mark.at_us, models_dir, cancel)?
+    let found = try looking.halves.follower.marked(looking.seen, mark, cancel)
+    let look: Result<Look, nz.engine.Error> = match found { .Ok(f) => .Ok(looking.shown(f)), .Err(e) => .Err(e.clone()) }
+    keep(move looking)
+    look?
+}
+
+priv fn Looking.shown(l: Looking, found: Found) -> Look {
+    let alpha = nz.engine.object.outline(found.grid, GRID, picture(l.square, l.upright), l.upright)
+    Look { width: l.upright.0, height: l.upright.1, share: share_of(alpha), sure: found.seen() is .Sure, alpha }
+}
+
+/// Reads the frame and the model before the first stroke of the brush.
+pub fn warm(asset: nz.model.Asset, at_us: i64, models_dir: str, cancel: std.sync.Atomic<bool>) needs { nz.vision.Host } fails { nz.engine.Error } {
+    take_turn()
+    defer end_turn()
+    keep(looked_at(asset, at_us, models_dir, cancel)?)
+}
+
+/// The model with the frame `at_us` of a file, which whoever has the turn puts back with `keep`.
+priv fn looked_at(asset: nz.model.Asset, at_us: i64, models_dir: str, cancel: std.sync.Atomic<bool>) -> Looking needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.object(), models_dir)?
+    nz.vision.net.check_cancel(cancel)?
+    let key = nz.engine.media.file_key(asset.path)
+    if shows(key, at_us) {
+        let before = taken()
+        if move (try std.Vec.pop_linear(mut before)) is .Ok(l) {
+            std.Vec.drain_with(move before) { move other => Looking.close(move other) }
+            l.used = std.sys.Clock.now()
+            l.put_away = false
+            return move l
+        }
+        std.Vec.drain_with(move before) { move other => Looking.close(move other) }
+    }
+    let (square, upright) = marked_frame(asset, at_us)?
+    let halves = match move halves_of(taken(), models_dir) { .Some(before) => move before, .None => Halves.load(models_dir)? }
+    match try halves.encoder.look(square, cancel) {
+        .Ok(seen) => Looking { key, at_us, models_dir: models_dir.clone(), halves: move halves, seen, square, upright, used: std.sys.Clock.now(), put_away: false }
+        .Err(e) => {
+            Halves.close(move halves)
+            fail e
+        }
+    }
+}
+
+/// The frame of a file at `at_us` as the model looks at it, and the size of its outlines.
+priv fn marked_frame(asset: nz.model.Asset, at_us: i64) -> (Vec<u8>, (u32, u32)) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let frames = nz.engine.object.Frames.open(asset, SIDE.to_u32())?
+    defer nz.engine.object.Frames.close(move frames)
+    frames.start(.Mark { at_us }, false)?
+    let .Some(frame) = frames.next_frame()? else { fail nz.engine.Error.new("The clip has no picture here") }
+    (frame.1, frames.sizes()[1])
+}
+
+/// An upright square as the picture of its outline.
+fn picture(square: [u8], size: (u32, u32)) -> Vec<u8> {
+    let frame = nz.vision.frame.Frame { width: SIDE.to_u32(), height: SIDE.to_u32(), rgba: square.to_vec() }
+    frame.resized(size.0, size.1).rgba
+}
+
+/// The upright picture of `asset` at its time `at_us`, as RGBA of `size`.
+pub fn picture_at(asset: nz.model.Asset, at_us: i64, size: (u32, u32)) -> Vec<u8> needs { nz.engine.media.Reading } fails { nz.engine.Error } { picture(marked_frame(asset, at_us)?.0, size) }
+
+/// The outline a clip's object was given at the file's time `at_us` by following it, over the upright picture, when it is
+/// made.
+pub fn followed(asset: nz.model.Asset, marks: [nz.model.CutoutMark], at_us: i64, cache_dir: str) -> Option<Look> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let objects = nz.engine.object.Objects.new(cache_dir)
+    defer nz.engine.object.Objects.close(move objects)
+    let .Some(stored) = move objects.outline(asset, marks, at_us) else { return .None }
+    defer nz.engine.pictures.Held.close(move stored)
+    let frames = nz.engine.object.Frames.open(asset, SIDE.to_u32())?
+    defer nz.engine.object.Frames.close(move frames)
+    let (width, height) = frames.sizes()[1]
+    let turned: Option<Vec<u8>> = stored.with({ image => frames.turned(image) })
+    let .Some(alpha) = turned else { return .None }
+    let share = share_of(alpha)
+    if share > 0.0 { .Some(Look { width, height, alpha, sure: true, share }) } else { .None }
+}
+
+/// Points deep inside an outline and away from each other, which select it again: a correction in another frame starts from
+/// them, so it says what is wrong and not again what the object is.
+pub fn points_of(look: Look) -> Vec<nz.vision.frame.Point> needs { nz.vision.native.Maths } {
+    let (most, w, h): (u64, u64, u64) = (6, look.width.to_u64(), look.height.to_u64())
+    let deep = depths(look.alpha, w, h)
+    let points: Vec<nz.vision.frame.Point> = []
+    let deepest: f32 = 0.0
+    while points.len() < most {
+        // Each next point is the one deepest inside and farthest from those before.
+        let best: Option<(u64, f32)> = .None
+        for i in 0..w * h {
+            if !(deep[i] > 0.0) { continue }
+            let (x, y) = ((i % w).to_f32(), (i / w).to_f32())
+            let apart = std.f32.MAX
+            for p in points { apart = std.f32.min(apart, nz.vision.native.Maths.hypot(p.x * w.to_f32() - x, p.y * h.to_f32() - y)) }
+            let worth = std.f32.min(std.f32.min(deep[i], nz.engine.matte.LONG_SIDE.to_f32()), apart / 3.0)
+            let better = match best { .None => true, .Some(b) => worth >= b.1 }
+            if better { best = .Some((i, worth)) }
+        }
+        let .Some((i, value)) = best else { break }
+        if points.is_empty() { deepest = value } else if value < std.f32.max(deepest * 0.35, 2.0) { break }
+        points.push(.{ x: ((i % w).to_f32() + 0.5) / w.to_f32(), y: ((i / w).to_f32() + 0.5) / h.to_f32() })
+    }
+    points
+}
+
+/// How far each pixel is from the outside, in two passes; the picture's edge does not count as outside.
+priv fn depths(alpha: [u8], w: u64, h: u64) -> Vec<f32> {
+    let deep: Vec<f32> = [if a > 127 { std.f32.MAX } else { 0.0 } for a in alpha]
+    for y in 0..h {
+        for x in 0..w {
+            let (at, d) = (y * w + x, deep[y * w + x])
+            if x > 0 { d = std.f32.min(d, deep[at - 1] + 1.0) }
+            if y > 0 { d = std.f32.min(d, deep[at - w] + 1.0) }
+            deep[at] = d
+        }
+    }
+    for up in 1..=h {
+        for back in 1..=w {
+            let (x, y) = (w - back, h - up)
+            let (at, d) = (y * w + x, deep[y * w + x])
+            if x + 1 < w { d = std.f32.min(d, deep[at + 1] + 1.0) }
+            if y + 1 < h { d = std.f32.min(d, deep[at + w] + 1.0) }
+            deep[at] = d
+        }
+    }
+    deep
+}
+
+/// A mark of a clip's frame at `t_us` of the timeline, as agents and the command line give one: points on the object and
+/// points that are not it, over the clip's whole upright picture. With only the latter it corrects what following the object
+/// gave the frame; with neither the object is not in the picture there.
+pub fn mark_at(
+    clip: nz.model.Clip, asset: nz.model.Asset, t_us: i64, add: [nz.vision.frame.Point], not: [nz.vision.frame.Point], cache_dir: str,
+) -> nz.model.CutoutMark needs { nz.engine.media.Reading, nz.vision.native.Maths } fails { nz.engine.Error } {
+    if !clip.contains(t_us) { fail nz.engine.Error.new("INVALID_RANGE: the clip shows from ${clip.start_us} to ${clip.end_us()} us") }
+    if !all_inside(add) || !all_inside(not) { fail nz.engine.Error.new("INVALID_ARGUMENTS: points are [x, y] from 0 to 1 of the clip's picture") }
+    let at_us = nz.engine.object.shown_at(clip, asset, t_us)
+    let gone = add.is_empty() && not.is_empty()
+    let on: Vec<nz.vision.frame.Point> = add.to_vec()
+    if add.is_empty() && !gone {
+        on = points_before(clip, asset, at_us, cache_dir)?
+        // A point the user takes away was part of the object only by mistake.
+        on.retain({ p => clear_of(p, not) })
+        if on.is_empty() { fail nz.engine.Error.new("NO_OBJECT: nothing is cut out in this frame yet; give points on the object too") }
+    }
+    .{ at_us, add: [pair(p) for p in on], remove: if gone { [nz.model.XY { x: 0.5, y: 0.5 }] } else { [pair(p) for p in not] } }
+}
+
+priv fn pair(p: nz.vision.frame.Point) -> nz.model.XY { .{ x: p.x, y: p.y } }
+
+priv fn all_inside(points: [nz.vision.frame.Point]) -> bool {
+    for p in points { if !(p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0) { return false } }
+    true
+}
+
+priv fn clear_of(p: nz.vision.frame.Point, not: [nz.vision.frame.Point]) -> bool needs { nz.vision.native.Maths } {
+    for n in not { if !(nz.vision.native.Maths.hypot(p.x - n.x, p.y - n.y) > 0.02) { return false } }
+    true
+}
+
+/// The points of the frame's own mark, or some that select what following the object gave it.
+priv fn points_before(clip: nz.model.Clip, asset: nz.model.Asset, at_us: i64, cache_dir: str) -> Vec<nz.vision.frame.Point> needs { nz.engine.media.Reading, nz.vision.native.Maths } fails { nz.engine.Error } {
+    let .Some(marks) = nz.engine.object.marks_of(clip) else { return [] }
+    let near = nz.engine.object.near_us(asset)
+    for m in marks { if std.i64.abs(m.at_us - at_us) <= near { return [nz.vision.frame.Point { x: p.x, y: p.y } for p in m.add] } }
+    if followed(asset, marks, at_us, cache_dir)? is .Some(look) { points_of(look) } else { [] }
+}
+
+/// The clip with its file, for the tools and windows that mark an object in it.
+pub fn clip_of(project: nz.model.Project, clip_id: str) -> (nz.model.Clip, nz.model.Asset) fails { nz.engine.Error } {
+    for track in project.tracks {
+        if !(track.kind is .Video) { continue }
+        for clip in track.clips {
+            if clip.id != clip_id { continue }
+            let .Some(asset) = project.clip_asset(clip) else { fail nz.engine.Error.new(NO_PICTURE) }
+            if asset.kind is .Audio { fail nz.engine.Error.new(NO_PICTURE) }
+            return (clip.clone(), asset.to_owned())
+        }
+    }
+    fail nz.engine.Error.new("Unknown clip")
+}
+
+priv const NO_PICTURE: str = "Only video and image clips have an object to cut out"

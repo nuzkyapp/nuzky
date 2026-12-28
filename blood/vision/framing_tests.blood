@@ -1,0 +1,19 @@
+namespace nz.vision.framing
+
+priv fn canvas(width: u32, height: u32) -> nz.model.Canvas {
+    let canvas = nz.model.Project.new("framing").canvas.clone()
+    canvas.width = width
+    canvas.height = height
+    canvas
+}
+
+test "crops_keep_the_face_and_stay_on_the_canvas" {
+    let tall = canvas(1080, 1920)
+    assert crop(tall, .Vertical, .{ x: 540.0, y: 600.0 }) == .{ x: 0.0, y: 0.0, w: 1080.0, h: 1920.0 }
+    // 1080 × 607.5 around a face at 600 px, 40 % from its top.
+    assert crop(tall, .Wide, .{ x: 540.0, y: 600.0 }) == .{ x: 0.0, y: 357.0, w: 1080.0, h: 607.5 }
+    // A face at the very top: the crop stops at the edge.
+    assert crop(tall, .Wide, .{ x: 540.0, y: 50.0 }).y == 0.0
+    let wide = canvas(1920, 1080)
+    assert crop(wide, .Vertical, .{ x: 1800.0, y: 400.0 }) == .{ x: 1312.5, y: 0.0, w: 607.5, h: 1080.0 }
+}

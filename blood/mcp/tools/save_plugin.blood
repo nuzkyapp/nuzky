@@ -59,5 +59,8 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.SavePlugin, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("save_plugin") }
+fn run(_b: nz.mcp.Backend, args: nz.mcp.params.SavePlugin, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let saved = nz.mcp.plugins.save_with_files(args.manifest, args.script, args.readme, args.files, args.effects)?
+    nz.mcp.json.object([("plugin", nz.mcp.json.of(saved))])
+}

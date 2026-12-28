@@ -9,3 +9,20 @@ fn text(name: str) -> str needs { nz.mcp.Native } {
     nz.mcp.Native.file_read(name, mut bytes.slice_mut(0, size.to_u64()))
     std.text.from_utf8(bytes) ?? ""
 }
+
+/// How many bytes the file `name` of `native/library.c` has; none when it is not one of them.
+fn size(name: str) -> Option<u64> needs { nz.mcp.Native } {
+    let size = nz.mcp.Native.library_size(name)
+    if size < 0 { .None } else { .Some(size.to_u64()) }
+}
+
+/// `len` bytes from `from_` on of the file `name` of `native/library.c`; none when it has no such range.
+fn part(name: str, from_: u64, len: u64) -> Option<Vec<u8>> needs { nz.mcp.Native } {
+    let size = size(name)?
+    if from_ > size || len > size - from_ { return .None }
+    let bytes = Vec.filled<u8>(len, 0)
+    nz.mcp.Native.library_read(name, from_, mut bytes.slice_mut(0, len))
+    .Some(bytes)
+}
+
+fn whole(name: str) -> Option<Vec<u8>> needs { nz.mcp.Native } { part(name, 0, size(name)?) }

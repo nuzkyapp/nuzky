@@ -1,0 +1,264 @@
+/// The frames of a finished cut, small, and the captions burned into them.
+namespace nz.analysis.style.picture
+
+/// Captions are found on frames this wide; their outline is still a pixel or two here.
+const MASK_WIDTH: u64 = 270
+/// Numbers of 64 bits that hold a row of such a frame.
+const WORDS: u64 = 5
+/// Framing is compared on frames this wide.
+const SMALL_WIDTH: u64 = 72
+/// Pictures of longer cuts are not analysed: every frame is kept in memory, about 25 kB each. The reason `picture` gives says
+/// this length too.
+const MAX_CUT_US: i64 = 300000000
+/// Thirty pictures a second are enough to time captions; faster footage keeps memory bounded.
+priv const MIN_FRAME_US: i64 = 30000
+
+/// Every frame of the cut: where caption-like pixels are, and a small grey picture.
+struct CutFrames {
+    times: Vec<i64> = []
+    /// White pixels next to black ones, one bit each, `WORDS` numbers for each row.
+    masks: Vec<Vec<u64>> = []
+    mask_height: u64
+    /// Grey pictures `SMALL_WIDTH` wide.
+    small: Vec<Vec<u8>> = []
+    small_height: u64
+}
+
+/// Grey pixels, 0..=255.
+struct Gray { w: u64, h: u64, px: Vec<f32> }
+
+fn CutFrames.gray(f: CutFrames, at: u64) -> Gray {
+    Gray { w: SMALL_WIDTH, h: f.small_height, px: f.small[at].map { v => v.to_f32() } }
+}
+
+priv fn height_of(width: u64, asset: nz.model.Asset) -> u64 {
+    std.num.max(width * asset.height.to_u64() / std.num.max(asset.width, 1).to_u64(), 2)
+}
+
+/// A frame `width` by `height` as it shows, in RGBA.
+priv fn upright(
+    mut decoder: nz.engine.media.VideoDecoder, picture: nz.engine.media.Picture, width: u64, height: u64,
+    asset: nz.model.Asset,
+) -> Vec<u8> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let (w, h) = if asset.rotation % 180 == 90 { (height.to_u32(), width.to_u32()) } else { (width.to_u32(), height.to_u32()) }
+    let frame = decoder.convert(picture, w, h)?
+    if asset.rotation == 0 && !asset.mirror { return frame.image.data }
+    nz.engine.media.orient(frame.image.data, w, h, asset).0
+}
+
+/// Every frame of `cut` up to `until_us`, `progress` saying how far into that it is.
+fn decode_cut(
+    cut: nz.model.Asset, until_us: i64, progress: (f32) -> (), cancelled: () -> bool,
+) -> CutFrames needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let out = CutFrames { mask_height: height_of(MASK_WIDTH, cut), small_height: height_of(SMALL_WIDTH, cut) }
+    let decoder = nz.engine.media.VideoDecoder.open(cut.path) catch { e => fail e.within("Opening the cut") }
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let length = std.num.max(std.num.min(until_us, cut.duration_us), 1).to_f32()
+    while move next(mut decoder)? is .Some(picture) {
+        defer nz.engine.media.Picture.close(move picture)
+        if cancelled() { fail nz.analysis.style.align.stopped() }
+        let t = picture.t_us
+        if t >= until_us { break }
+        let n = out.times.len()
+        if n > 0 && t < out.times[n - 1] + MIN_FRAME_US { continue }
+        let rgba = upright(mut decoder, picture, MASK_WIDTH, out.mask_height, cut)?
+        out.masks.push(caption_mask(rgba, out.mask_height))
+        let small = shrink(rgba, MASK_WIDTH, out.mask_height, SMALL_WIDTH, out.small_height)
+        out.small.push(small.px.map { v => std.f32.round(v).to_u8() })
+        out.times.push(t)
+        progress(std.f32.min(t.to_f32() / length, 1.0))
+    }
+    out
+}
+
+priv fn next(
+    mut decoder: nz.engine.media.VideoDecoder,
+) -> Option<nz.engine.media.Picture> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    decoder.next_frame() catch { e => fail e.within("Decoding the cut") }
+}
+
+/// Averages RGBA into a smaller grey picture.
+fn shrink(rgba: [u8], w: u64, h: u64, to_w: u64, to_h: u64) -> Gray {
+    let sum: Vec<f32> = Vec.filled<f32>(to_w * to_h, 0.0)
+    let count: Vec<f32> = Vec.filled<f32>(to_w * to_h, 0.0)
+    let columns: Vec<u64> = Vec.from_fn<u64>(w, { x => x * to_w / w })
+    for y in 0..rgba.len / 4 / w {
+        let row = y * to_h / h * to_w
+        let pixels = rgba[y * w * 4..(y + 1) * w * 4]
+        for x in 0..w {
+            let p = x * 4
+            let at = row + columns[x]
+            sum[at] += 0.299 * pixels[p].to_f32() + 0.587 * pixels[p + 1].to_f32() + 0.114 * pixels[p + 2].to_f32()
+            count[at] += 1.0
+        }
+    }
+    for i in 0..sum.len() { sum[i] /= std.f32.max(count[i], 1.0) }
+    Gray { w: to_w, h: to_h, px: sum }
+}
+
+/// Bright pixels within two pixels of dark ones: white text with a black outline, or black text on a white box.
+fn caption_mask(rgba: [u8], height: u64) -> Vec<u64> {
+    let white: Vec<u64> = Vec.filled<u64>(WORDS * height, 0)
+    let dark = white.clone()
+    for y in 0..height {
+        let row = rgba[y * MASK_WIDTH * 4..(y + 1) * MASK_WIDTH * 4]
+        for x in 0..MASK_WIDTH {
+            let (r, g, b) = (row[x * 4], row[x * 4 + 1], row[x * 4 + 2])
+            if r >= 200 && g >= 200 && b >= 200 {
+                white[y * WORDS + x / 64] |= 1u64 << (x % 64)
+            } else if r <= 70 && g <= 70 && b <= 70 {
+                dark[y * WORDS + x / 64] |= 1u64 << (x % 64)
+            }
+        }
+    }
+    let wide = dark.clone()
+    for y in 0..height {
+        for k in 0..WORDS {
+            let i = y * WORDS + k
+            let v = dark[i]
+            v |= dark[i] << 1 | dark[i] >> 1 | dark[i] << 2 | dark[i] >> 2
+            if k > 0 { v |= dark[i - 1] >> 63 | dark[i - 1] >> 62 }
+            if k + 1 < WORDS { v |= dark[i + 1] << 63 | dark[i + 1] << 62 }
+            wide[i] = v
+        }
+    }
+    for y in 0..height {
+        for k in 0..WORDS {
+            let near: u64 = 0
+            for r in (if y > 2 { y - 2 } else { 0u64 })..=std.num.min(y + 2, height - 1) { near |= wide[r * WORDS + k] }
+            white[y * WORDS + k] &= near
+        }
+    }
+    white
+}
+
+priv fn ones(bits: [u64]) -> u64 {
+    let n: u64 = 0
+    for w in bits { n += std.u64.popcount(w) }
+    n
+}
+
+/// The rows where caption-like pixels are by far the most common: the first and the last.
+priv fn caption_rows(frames: CutFrames) -> Option<(u64, u64)> {
+    let height = frames.mask_height
+    let rows: Vec<u64> = Vec.filled<u64>(height, 0)
+    for mask in frames.masks { for y in 0..height { rows[y] += ones(mask.view_of()[y * WORDS..(y + 1) * WORDS]) } }
+    let peak: u64 = 0
+    for y in 0..height { if rows[y] > rows[peak] { peak = y } }
+    let most = rows[peak]
+    if most < 20 * frames.masks.len() / 4 { return .None }
+    let (top, bottom) = (peak, peak)
+    while top > 0 && rows[top - 1] * 20 >= most { top -= 1 }
+    while bottom + 1 < height && rows[bottom + 1] * 20 >= most { bottom += 1 }
+    .Some((if top > 2 { top - 2 } else { 0u64 }, std.num.min(bottom + 2, height - 1)))
+}
+
+/// Shown captions as frame ranges: a caption changes when most of its pixels change.
+priv fn shown_at(frames: CutFrames, top: u64, bottom: u64) -> Vec<(u64, u64)> {
+    let (start, end) = (top * WORDS, (bottom + 1) * WORDS)
+    let counts: Vec<u64> = frames.masks.map { m => ones(m.view_of()[start..end]) }
+    let sorted = counts.clone()
+    sorted.sort_unstable()
+    let shown = std.f32.max(sorted[sorted.len() * 9 / 10].to_f32() * 0.15, 20.0).to_u64()
+    let out: Vec<(u64, u64)> = []
+    let open: Option<u64> = .None
+    for i in 0..counts.len() {
+        let visible = counts[i] >= shown
+        if open is .Some(first) {
+            if visible && !changed(frames.masks[i - 1], frames.masks[i], start, end) { continue }
+            out.push((first, i))
+        }
+        open = if visible { .Some(i) } else { .None }
+    }
+    if open is .Some(first) { out.push((first, frames.times.len())) }
+    out
+}
+
+priv fn changed(before: [u64], now: [u64], start: u64, end: u64) -> bool {
+    let (both, either) = (0u64, 0u64)
+    for i in start..end {
+        both += std.u64.popcount(before[i] & now[i])
+        either += std.u64.popcount(before[i] | now[i])
+    }
+    both * 2 < either
+}
+
+/// Captions sit in one band of the frame and change all at once; the band is where caption-like pixels are by far the most
+/// common. Letters of a word nearly touch, words are several pixels apart: where one kind of gap ends is found over all
+/// captions at once, and is never under a third of the text height.
+fn captions(frames: CutFrames) -> (Vec<nz.analysis.style.Caption>, Option<nz.analysis.style.Band>) {
+    let out: Vec<nz.analysis.style.Caption> = []
+    if frames.masks.is_empty() { return (out, .None) }
+    let .Some((top, bottom)) = caption_rows(frames) else { return (out, .None) }
+    let shown = shown_at(frames, top, bottom)
+    let shapes: Vec<Vec<u64>> = []
+    let (heights, all) = (std.Vec.new<u64>(), std.Vec.new<u64>())
+    for (first, end) in shown {
+        let (gaps, height) = gaps(frames.masks[(first + end - 1) / 2].view_of()[top * WORDS..(bottom + 1) * WORDS])
+        if height > 0 { heights.push(height) }
+        for g in gaps { all.push(g) }
+        shapes.push(gaps)
+    }
+    heights.sort_unstable()
+    let least = if heights.is_empty() { 0u64 } else { (heights[heights.len() / 2] + 2) / 3 }
+    let split = std.num.max(std.num.max(otsu(all), least), 2)
+    for i in 0..shown.len() {
+        let (first, end) = shown[i]
+        let words: u64 = 1
+        for g in shapes[i] { if g >= split { words += 1 } }
+        let end_us = if end < frames.times.len() { frames.times[end] } else { frames.times[end - 1] + 33333 }
+        out.push(nz.analysis.style.Caption { start_us: frames.times[first], end_us, words })
+    }
+    let height = frames.mask_height.to_f32()
+    (out, .Some(nz.analysis.style.Band { top: top.to_f32() / height, bottom: (bottom + 1).to_f32() / height }))
+}
+
+/// Widths of the empty column runs inside a caption's text, and how many rows the text spans.
+priv fn gaps(band: [u64]) -> (Vec<u64>, u64) {
+    let filled: [u64; 5] = [0; 5]
+    let height: u64 = 0
+    for r in 0..band.len / WORDS {
+        let any: u64 = 0
+        for k in 0..WORDS {
+            any |= band[r * WORDS + k]
+            filled[k] |= band[r * WORDS + k]
+        }
+        if any != 0 { height += 1 }
+    }
+    let out: Vec<u64> = []
+    let last: Option<u64> = .None
+    for x in 0..MASK_WIDTH {
+        if filled[x / 64] >> (x % 64) & 1 == 0 { continue }
+        if last is .Some(before) && x > before + 1 { out.push(x - before - 1) }
+        last = .Some(x)
+    }
+    (out, height)
+}
+
+/// The value that best splits `values` into a small and a large group (Otsu's method).
+priv fn otsu(values: [u64]) -> u64 {
+    let (most, sum) = (0u64, 0.0f64)
+    for v in values {
+        most = std.num.max(most, v)
+        sum += v.to_f64()
+    }
+    let total = values.len.to_f64()
+    let (best, split) = (0.0f64, 0u64)
+    for t in 1..=most {
+        let (n, s) = (0.0f64, 0.0f64)
+        for v in values {
+            if v < t {
+                n += 1.0
+                s += v.to_f64()
+            }
+        }
+        if n == 0.0 || n == total { continue }
+        let apart = s / n - (sum - s) / (total - n)
+        let between = n * (total - n) * (apart * apart)
+        if between > best {
+            best = between
+            split = t
+        }
+    }
+    split
+}

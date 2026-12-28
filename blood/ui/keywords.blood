@@ -1,0 +1,101 @@
+/// The key words of captions.
+namespace nz.ui.keywords
+
+/// Whether the engine colours this caption's words: only while its text is them joined by single spaces or line breaks,
+/// with any around them.
+pub fn words_shown(text: str, words: [nz.model.CaptionWord]) -> bool { words.len() > 0 && nz.model.word_ranges(text, words) is .Some(_) }
+
+/// A word of a caption: whether it is key, whether the pick alone would make it so, and the key word colour.
+@derive(Eq, Show) pub struct WordRef { pub clip_id: str, pub word: u64, pub key: bool, pub picked: bool, pub color: str }
+
+pub fn key_color(style: nz.model.TextStyle) -> str { if style.keywords is .Some(k) { k.color.clone() } else { nz.model.KEYWORD_COLOR } }
+
+/// The words of a caption, in its own order, or None when it colours none of them.
+pub fn caption_keys(clip: nz.model.Clip) -> Option<Vec<WordRef>> {
+    let .Text(t) = clip.content else { return .None }
+    if !words_shown(t.text, t.words) { return .None }
+    let pick: Option<nz.model.KeywordPick> = if t.style.keywords is .Some(k) { k.pick } else { .None }
+    let color = key_color(t.style)
+    let one = nz.model.picked(t.words, pick)
+    let out: Vec<WordRef> = []
+    for i in 0..t.words.len() {
+        let picked = if pick is .Some(.Emphasis) { t.words[i].key } else { one == .Some(i) }
+        out.push(WordRef { clip_id: clip.id.clone(), word: i, key: t.words[i].marked ?? picked, picked, color: color.clone() })
+    }
+    .Some(out)
+}
+
+/// A stretch of the timeline.
+@derive(Copy, Eq, Show) pub struct Span { pub start_us: i64, pub end_us: i64 }
+
+struct Heard { word: WordRef, at_us: f64 }
+
+/// For each span of the timeline, the caption words said in it, each where its middle is. Only the caption a word is heard
+/// in counts, as a split leaves every word in both halves; the engine keeps marks the same way.
+pub fn caption_words_in(tracks: [nz.model.Track], spans: [Span]) -> Vec<Vec<WordRef>> {
+    let all: Vec<Heard> = []
+    for t in tracks {
+        if !(t.kind is .Text) { continue }
+        for c in t.clips {
+            let .Some(refs) = caption_keys(c) else { continue }
+            let .Text(text) = c.content else { continue }
+            for i in 0..refs.len() {
+                let middle = (text.words[i].start_us + text.words[i].end_us).to_f64() / 2.0
+                if middle >= 0.0 && middle < c.duration_us.to_f64() { all.push(Heard { word: refs[i].clone(), at_us: c.start_us.to_f64() + middle }) }
+            }
+        }
+    }
+    all.sort_by { (a: Heard, b: Heard) -> Ordering => a.at_us.cmp(b.at_us) }
+    let out: Vec<Vec<WordRef>> = []
+    for s in spans {
+        let (lo, hi) = (0u64, all.len())
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if all[mid].at_us < s.start_us.to_f64() { lo = mid + 1 } else { hi = mid }
+        }
+        let said: Vec<WordRef> = []
+        while lo < all.len() && all[lo].at_us < s.end_us.to_f64() { said.push(all[lo].word.clone()); lo += 1 }
+        out.push(said)
+    }
+    out
+}
+
+/// The edits that make the words key, or plain. A word set to what its captions' pick gives anyway follows the pick again,
+/// so trying a word and taking it back leaves nothing behind; otherwise the mark stays whatever the pick.
+pub fn key_word_edits(words: [WordRef], key: bool) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for w in words { out.push(.MarkKeyWord { clip_id: w.clip_id.clone(), word: w.word, marked: if key == w.picked { .None } else { .Some(key) } }) }
+    out
+}
+
+/// Relative luminance of a `#rgb`, `#rrggbb` or `#rrggbbaa` colour, its alpha left out.
+priv fn luminance(color: str) -> f64 {
+    let full = color.clone()
+    if color.len() == 4 { full = "#"; for i in 1u64..4 { full.push(color[i..i + 1]); full.push(color[i..i + 1]) } }
+    let parts: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..3 {
+        let c = (hex(full, 1 + i * 2) * 16 + hex(full, 2 + i * 2)).to_f64() / 255.0
+        parts[i] = if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+    }
+    0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+}
+
+fn hex(s: str, at: u64) -> i64 {
+    if at >= s.len() { return 0 }
+    let b = std.text.ascii_lower(s.byte(at)).to_i64()
+    if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else { 0 }
+}
+
+priv const PANEL: str = "#18181b"
+
+priv fn contrast_on_panel(l: f64) -> f64 { (l + 0.05) / (luminance(PANEL) + 0.05) }
+
+/// Whether a key word colour can carry text on the panes: 4.5:1 on `panel` and apart from the white of plain text. A key
+/// word in white, as Neon has, or in a dark colour then shows by a line under it instead.
+pub fn key_as_text(color: str) -> bool { let l = luminance(color); contrast_on_panel(l) >= 4.5 && l < 0.8 }
+
+/// The key word colour for a line on the panes, or None for the text's own colour when it is too dark to see there.
+pub fn key_line(color: str) -> Option<str> { if contrast_on_panel(luminance(color)) >= 3.0 { .Some(color.clone()) } else { .None } }
+
+/// Whether black reads on the key word colour, rather than white.
+pub fn black_on_key(color: str) -> bool { luminance(color) > 0.18 }

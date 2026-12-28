@@ -1,0 +1,368 @@
+/// The caption models as Settings, agents and the command line show them: how many words each gets wrong, how quick it is, what
+/// it takes, which one suits this computer and the spoken language, and the one the user picked.
+namespace nz.mcp.speech_models
+
+priv const FAST: str = "base"
+priv const BALANCED: str = "small"
+priv const MOST_ACCURATE: str = "large-v3-turbo-q5_0"
+
+/// Words out of 100 that Fast, Balanced and Most accurate get wrong in each language the app offers, as Nuzky itself recognises
+/// them: docs/research/2026-12-23-caption-models.md.
+priv const WORDS_WRONG: [(str, [f64; 3]); 9] = [
+    ("cs", [74.9, 46.4, 14.5]),
+    ("sk", [68.6, 42.9, 12.1]),
+    ("en", [8.8, 6.4, 5.1]),
+    ("de", [25.2, 11.3, 5.9]),
+    ("pl", [38.8, 20.4, 8.6]),
+    ("es", [12.9, 6.8, 3.3]),
+    ("fr", [52.6, 15.3, 6.8]),
+    ("it", [18.2, 6.8, 2.2]),
+    ("uk", [44.3, 19.7, 7.9]),
+]
+
+/// How many times quicker than Most accurate each model is, on the graphics card and on the processor, measured there.
+priv const QUICKER: [(str, u8, u8); 2] = [("base", 3, 6), ("small", 2, 3)]
+
+/// A model with fewer words out of 100 wrong than this counts as good in a language.
+priv const GOOD: f64 = 15.0
+/// A model with at least this many words out of 100 wrong writes nonsense.
+priv const POOR: f64 = 33.0
+
+/// The models of the natural voices and of the user's own, which are listened to for their words with the word timing models.
+priv const LISTENED: [str; 2] = ["moss-tts-local-v1.5-q8_0.gguf", "ming-3.0-tts-0.5b-q8_0.gguf"]
+
+/// What asking for the graphics card and the models on this computer needs.
+pub bundle Looking = { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.analysis.native.Speech }
+
+/// What reading and keeping the user's pick needs besides.
+pub bundle Choosing = { Looking, std.sys.Clock, std.Log, nz.sys.Notices, nz.model.edit.Ids }
+
+/// Where `model` stands among the models.
+fn place(model: str) -> Option<u64> {
+    for i in 0..nz.mcp.transcript.MODELS.len() { if nz.mcp.transcript.MODELS[i].id == model { return .Some(i) } }
+    .None
+}
+
+/// Whether recognition runs on the graphics card. With `NUZKY_TEST_SPEECH_CPU` it says the processor, so the UI flows check a
+/// computer without a graphics card on any machine; recognition itself does not change.
+pub fn on_gpu() -> bool needs { Looking } { nz.sys.Vars.var("NUZKY_TEST_SPEECH_CPU") is .None && nz.analysis.use_gpu() }
+
+/// The model for this computer and `language`: on a graphics card with enough memory the most accurate one is quick enough;
+/// elsewhere a smaller one, the quickest where it is good in the language.
+pub fn recommended(language: str) -> str needs { Looking } { recommend(likely(language), on_gpu() && !nz.analysis.small_card()) }
+
+priv fn recommend(language: str, strong_card: bool) -> str {
+    if strong_card { return MOST_ACCURATE }
+    if (words_wrong(FAST, language) ?? GOOD) < GOOD { FAST } else { BALANCED }
+}
+
+/// The language of this computer when Whisper knows it: what speech is taken for when it is not clear what is spoken.
+pub fn computer_language() -> Option<str> needs { nz.sys.Machine, nz.analysis.native.Speech } {
+    let locale = nz.sys.Machine.locale()?
+    let end: u64 = 0
+    while end < locale.len() && !(locale.byte(end) == '-' || locale.byte(end) == '_' || locale.byte(end) == '.') { end += 1 }
+    let language = nz.unicode.to_lowercase(locale[0..end])
+    if language != "auto" && (try nz.analysis.check_language(language)).is_ok() { .Some(language) } else { .None }
+}
+
+/// The language to get ready for: `language`, and for "auto" the computer's when the app offers it.
+pub fn likely(language: str) -> str needs { nz.sys.Machine, nz.analysis.native.Speech } {
+    if language == "auto" && computer_language() is .Some(code) && nz.model.language_name(code) is .Some(_) { return code.clone() }
+    language.clone()
+}
+
+/// Whether `model` writes nonsense in `language`.
+pub fn poor(model: str, language: str) -> bool { (words_wrong(model, language) ?? 0.0) >= POOR }
+
+/// Fails with `MODEL_WEAK` when `model` writes nonsense in `language` and Nuzky recommends a better one for it here.
+fn suits(model: str, language: str) needs { Looking } fails { nz.model.Error } {
+    if !poor(model, language) { return }
+    let wrong = words_wrong(model, language) ?? 0.0
+    if (words_wrong(recommended(language), language) ?? 0.0) >= wrong { return }
+    let better = trusted(language)
+    let spoken = nz.model.language_name(language) ?? language.clone()
+    fail nz.mcp.failed("MODEL_WEAK: The speech is in $spoken, where ${name(model)} ($model) gets about ${whole(wrong)} of 100 words wrong and ${name(better)} ($better) ${whole(words_wrong(better, language) ?? 0.0)}. This file was not transcribed.")
+}
+
+priv fn whole(x: f64) -> i64 { std.f64.round(x).to_i64() }
+
+/// What the app calls `model`.
+pub fn name(model: str) -> str { if place(model) is .Some(i) { nz.mcp.transcript.MODELS[i].name.clone() } else { model.clone() } }
+
+/// Words out of 100 `model` gets wrong in `language`, where that was measured.
+pub fn words_wrong(model: str, language: str) -> Option<f64> {
+    let at = place(model)?
+    for i in 0..WORDS_WRONG.len() { if WORDS_WRONG[i].0 == language { return .Some(WORDS_WRONG[i].1[at]) } }
+    .None
+}
+
+/// How many times quicker than the most accurate model `model` is on this computer; none for that model.
+pub fn quicker(model: str) -> Option<u8> needs { Looking } {
+    for i in 0..QUICKER.len() { if QUICKER[i].0 == model { return .Some(if on_gpu() { QUICKER[i].1 } else { QUICKER[i].2 }) } }
+    .None
+}
+
+/// The languages `model` is good in.
+pub fn good_in(model: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for i in 0..WORDS_WRONG.len() {
+        let language = WORDS_WRONG[i].0.clone()
+        if words_wrong(model, language) is .Some(wrong) && wrong < GOOD { all.push(language) }
+    }
+    all
+}
+
+/// Bytes in MB, never 0 while bytes are left, so Download stays offered for the last half MB.
+pub fn mb(bytes: u64) -> u32 { if bytes == 0 { 0 } else { std.num.max(std.f64.round(bytes.to_f64() / 1_048_576.0).to_u32(), 1) } }
+
+/// What is left to download of model `id`'s own file.
+pub fn missing(id: str) -> u64 needs { std.sys.Fs, nz.sys.Vars } {
+    let at = place(id) ?? return 0
+    nz.mcp.transcript.missing_model_bytes(nz.mcp.transcript.model_path(id), nz.mcp.transcript.MODELS[at].file.size)
+}
+
+/// The ids of the models that `good` accepts, most accurate first.
+priv fn most_accurate_downloaded(language: Option<str>) -> Option<str> needs { std.sys.Fs, nz.sys.Vars } {
+    let i = nz.mcp.transcript.MODELS.len()
+    while i > 0 {
+        i -= 1
+        let id = nz.mcp.transcript.MODELS[i].id.clone()
+        if language is .Some(spoken) && (words_wrong(id, spoken) ?? GOOD) >= GOOD { continue }
+        if missing(id) == 0 { return .Some(id) }
+    }
+    .None
+}
+
+/// The model captions use until the user picks one: the most accurate already downloaded, else the recommended one.
+pub fn automatic(language: str) -> str needs { Looking } { most_accurate_downloaded(.None) ?? recommended(language) }
+
+/// The model that checks what somebody said in `language`: the most accurate downloaded of those good in it, else the most
+/// accurate, still to be downloaded. The smallest heard 5 of 16 Czech refusals as a consent.
+pub fn trusted(language: str) -> str needs { std.sys.Fs, nz.sys.Vars } { most_accurate_downloaded(.Some(language.clone())) ?? MOST_ACCURATE.clone() }
+
+/// The model an agent or the command line recognises with when none is named: the one the user picked, unless it is not
+/// downloaded, else the most accurate downloaded; none when no model is.
+pub fn ready() -> Option<str> needs { Choosing } {
+    if picked() is .Some(id) && missing(id) == 0 { .Some(id.clone()) } else { most_accurate_downloaded(.None) }
+}
+
+@derive(nz.serde.Serde, Default, Eq, Show)
+priv struct Saved {
+    @nz.serde.Serde(default: true)
+    model: Option<str> = .None
+    @nz.serde.Serde(default: true, skip: true)
+    language: Option<str> = .None
+}
+
+priv fn saved() -> Saved needs { Choosing } {
+    let path = choice_path() ?? return Saved {}
+    nz.session.read_settings<Saved>(path, "The captions model") ?? Saved {}
+}
+
+priv fn choice_path() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    nz.mcp.data_file("speech-model.json", "SPEECH_MODEL_UNWRITABLE: this computer has no folder for Nuzky's data")?
+}
+
+/// The model the user picked for captions and transcripts; none while Nuzky chooses.
+pub fn picked() -> Option<str> needs { Choosing } {
+    let model = saved().model?
+    if place(model) is .Some(_) { .Some(model) } else { .None }
+}
+
+/// The spoken language the user picked, "auto" too; none until they picked one.
+pub fn picked_language() -> Option<str> needs { Choosing } {
+    let language = saved().language?
+    if (try nz.analysis.check_language(language)).is_ok() { .Some(language) } else { .None }
+}
+
+/// Fails unless Whisper knows `language`.
+priv fn known_language(language: str) needs { nz.analysis.native.Speech } fails { nz.model.Error } {
+    nz.analysis.check_language(language) catch { why => fail why.to_model() }
+}
+
+/// Keeps the spoken language the user picked, which agents and the command line recognise in too.
+pub fn pick_language(language: str) needs { Choosing } fails { nz.model.Error } {
+    known_language(language)?
+    keep(Saved { language: .Some(language.clone()), ..saved() })?
+}
+
+/// Keeps the user's pick for captions and transcripts. Picking the model Nuzky would use for `language` lets Nuzky choose
+/// again, so the choice goes on following the language and what is downloaded.
+pub fn pick(model: str, language: str) needs { Choosing } fails { nz.model.Error } {
+    let id = nz.mcp.transcript.MODELS[known(model)?].id.clone()
+    keep_model(if id == automatic(language) { .None } else { .Some(id) })?
+}
+
+priv fn keep_model(move model: Option<str>) needs { Choosing } fails { nz.model.Error } {
+    if model == picked() { return }
+    keep(Saved { model, ..saved() })?
+}
+
+priv fn keep(choice: Saved) needs { Choosing } fails { nz.model.Error } {
+    let path = choice_path()?
+    if choice == saved() { return }
+    let unsaved = "SPEECH_MODEL_UNWRITABLE: the captions model could not be saved"
+    nz.mcp.make_folder_of(path) catch { why => fail why.context(unsaved) }
+    nz.session.write_json_atomic(path, choice) catch { why => fail why.context(unsaved) }
+}
+
+priv fn ids() -> Vec<str> {
+    let all: Vec<str> = []
+    for i in 0..nz.mcp.transcript.MODELS.len() { all.push(nz.mcp.transcript.MODELS[i].id.clone()) }
+    all
+}
+
+priv fn known(id: str) -> u64 fails { nz.model.Error } {
+    let .Some(at) = place(id) else { fail nz.mcp.failed("UNKNOWN_MODEL: there is no caption model $id. The models are ${std.text.join(ids(), ", ")}.") }
+    at
+}
+
+/// Every caption model as Settings shows it for `language`, for agents and the command line.
+pub fn list(language: str) -> nz.serde.Value needs { Choosing } fails { nz.model.Error } {
+    known_language(language)?
+    let best = recommended(language)
+    let models: Vec<nz.serde.Value> = []
+    for i in 0..nz.mcp.transcript.MODELS.len() {
+        let model = nz.mcp.transcript.MODELS[i]
+        let wrong: Vec<(str, nz.serde.Value)> = []
+        for k in 0..WORDS_WRONG.len() { wrong.push((WORDS_WRONG[k].0.clone(), nz.serde.Value.from_f64(WORDS_WRONG[k].1[i]))) }
+        let left = missing(model.id)
+        models.push(nz.mcp.json.object([
+            ("id", nz.mcp.json.text(model.id)),
+            ("name", nz.mcp.json.text(model.name)),
+            ("size_mb", nz.mcp.json.count(mb(model.file.size).to_u64())),
+            ("download_mb", nz.mcp.json.count(mb(left).to_u64())),
+            ("downloaded", nz.mcp.json.flag(left == 0)),
+            ("recommended", nz.mcp.json.flag(model.id == best)),
+            ("words_wrong_percent", nz.mcp.json.object(wrong)),
+            ("good_in", nz.mcp.json.texts(good_in(model.id))),
+            ("times_quicker_than_most_accurate", nz.mcp.json.of(quicker(model.id))),
+        ]))
+    }
+    nz.mcp.json.object([
+        ("language", nz.mcp.json.text(language)),
+        ("recognises_on", nz.mcp.json.text(if on_gpu() { "graphics card" } else { "processor" })),
+        ("picked_by_user", nz.mcp.json.or_null(picked())),
+        ("used_without_model", nz.mcp.json.or_null(ready())),
+        ("models", nz.serde.Value.List(models)),
+    ])
+}
+
+priv fn missing_with_helpers(id: str, language: str) -> u64 needs { std.sys.Fs, nz.sys.Vars } {
+    let dir = nz.analysis.models_dir()
+    let all = missing(id) + nz.mcp.transcript.missing_model_bytes(nz.mcp.join(dir, nz.analysis.VAD_MODEL), nz.mcp.transcript.VAD_INTEGRITY.size)
+    if nz.analysis.align_model(language) is .Some(model) { all += nz.mcp.transcript.missing_model_bytes(nz.mcp.join(dir, model.file), model.size) }
+    all
+}
+
+/// Checks that speech model `model` and what recognising `language` needs beside it can be downloaded and fit; answers the size
+/// of the model's own file.
+pub fn check_setup(model: str, language: str) -> u64 needs { Looking } fails { nz.model.Error } {
+    let at = known(model)?
+    known_language(language)?
+    nz.mcp.model_download.check_room(missing_with_helpers(model, language))?
+    nz.mcp.transcript.MODELS[at].file.size
+}
+
+/// Downloads speech model `model` of `speech_size` bytes (`check_setup`), the voice detector and the word timing model of
+/// `language`, as one job reports them.
+pub fn download_setup(model: str, speech_size: u64, language: str, cancel: std.sync.Atomic<bool>, report: (f32, Option<str>) -> ())
+    needs { nz.mcp.model_download.Downloading, nz.sys.Vars } fails { nz.model.Error } {
+    let align = nz.analysis.align_model(language)
+    let detector = nz.mcp.transcript.VAD_INTEGRITY.size
+    let timing: u64 = if align is .Some(helper) { helper.size } else { 0 }
+    let total = (speech_size + detector + timing).to_f32()
+    let _ = nz.mcp.transcript.download_speech(model, cancel, { value, phase =>
+        report(share(value, phase == "Downloading speech model", speech_size, detector, total), .Some(phase.clone()))
+    })?
+    let .Some(helper) = align else { return }
+    let url = nz.mcp.model_download.huggingface(helper.url)
+    let integrity = nz.mcp.model_download.Integrity { size: helper.size, sha256: helper.sha256.clone() }
+    let to = nz.mcp.join(nz.analysis.models_dir(), helper.file)
+    let _ = nz.mcp.model_download.download(url, to, integrity, cancel, { value =>
+        report(((speech_size + detector).to_f32() + value * timing.to_f32()) / total, .Some("Downloading word timing model"))
+    }) catch { why => fail nz.mcp.transcript.download_failed(why, "word timing model") }
+}
+
+priv fn share(value: f32, of_speech: bool, speech: u64, detector: u64, total: f32) -> f32 {
+    let (offset, size) = if of_speech { (0u64, speech) } else { (speech, detector) }
+    (offset.to_f32() + value * size.to_f32()) / total
+}
+
+/// Deletes speech model `id`, and what was downloaded of it, to free its space; the next transcript with it downloads it again.
+/// When the user had picked it, Nuzky chooses again. Refused while speech is recognised or a speech model downloads anywhere on
+/// this computer.
+pub fn remove(id: str) needs { Choosing } fails { nz.model.Error } {
+    let _ = known(id)?
+    let dir = nz.analysis.models_dir()
+    let locks = std.Vec.new_linear<std.os.Fd>()
+    let done = try remove_locked(dir, id, mut locks)
+    std.Vec.drain_with(move locks, { move lock => std.sys.Fs.close_quiet(move lock) })
+    done?
+}
+
+priv fn remove_locked(dir: str, id: str, mut locks: Vec<std.os.Fd>) needs { Choosing } fails { nz.model.Error } {
+    hold(nz.mcp.join(dir, ".recognition.lock"), "MODEL_IN_USE: Wait for speech recognition to finish, then remove the model.", mut locks)?
+    // Any download of the setup, as the helpers go with the last model while another one may be on its way.
+    let files: Vec<str> = []
+    for model in ids() { files.push("ggml-$model.bin") }
+    for model in nz.analysis.align_models() { files.push(model.file.clone()) }
+    files.push(nz.analysis.VAD_MODEL.clone())
+    for file in files {
+        hold(nz.mcp.join(dir, "$file.lock"), "MODEL_IN_USE: Wait for the speech model download to finish, then remove the model.", mut locks)?
+    }
+    remove_files(dir, id) catch { e => fail nz.mcp.io(e) }
+    if picked() == .Some(id.clone()) { keep_model(.None)? }
+}
+
+/// The lock file at `path`, held until it is closed, or an error with `busy` while another process holds it. A lock that cannot
+/// be opened, as before anything was downloaded, holds nothing up.
+fn held(path: str, busy: str) -> Option<std.os.Fd> needs { std.sys.Fs } fails { nz.model.Error } {
+    let lock = match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644) {
+        .Ok(lock) => (move lock)
+        .Err(_) => return .None
+    }
+    let locked = try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)
+    if locked.is_ok() { return .Some(move lock) }
+    std.sys.Fs.close_quiet(move lock)
+    if locked is .Err(e) && e.kind is .WouldBlock { fail nz.mcp.failed(busy) }
+    .None
+}
+
+priv fn hold(path: str, busy: str, mut locks: Vec<std.os.Fd>) needs { std.sys.Fs } fails { nz.model.Error } {
+    let lock = held(path, busy)?
+    if move lock is .Some(lock) { locks.push_linear(move lock) }
+}
+
+/// Removes speech model `id` and its partial downloads from `dir`. Once no speech model is left, the voice detector and the word
+/// timing models go too: recognition downloads them again when needed.
+priv fn remove_files(dir: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_folder(dir) { return }
+    remove_file(dir, "ggml-$id.bin")?
+    if !any_speech(dir) { remove_file(dir, nz.analysis.VAD_MODEL)? }
+    remove_unneeded_timing(dir)?
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .Dir, .Err(_) => false }
+}
+
+priv fn any_speech(dir: str) -> bool needs { std.sys.Fs } {
+    for id in ids() { if nz.mcp.exists(nz.mcp.join(dir, "ggml-$id.bin")) { return true } }
+    false
+}
+
+/// Removes the word timing models once neither recognition nor a voice of nuzky-speaker has a model that uses them.
+pub fn remove_unneeded_timing(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if any_speech(dir) { return }
+    for i in 0..LISTENED.len() { if nz.mcp.exists(nz.mcp.join(dir, LISTENED[i])) { return } }
+    for model in nz.analysis.align_models() { remove_file(dir, model.file)? }
+}
+
+/// Removes `file` from `dir` with what was downloaded of it.
+priv fn remove_file(dir: str, file: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let ours = entry.name == file || entry.name.starts_with("$file.") && entry.name.ends_with(".part")
+        if ours && entry.kind is .File { std.sys.Fs.remove(nz.mcp.join(dir, entry.name))? }
+    }
+}

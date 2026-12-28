@@ -1,0 +1,8 @@
+/// Colour looks from files.
+namespace nz.app.luts
+
+/// A LUT of the library and the name it was imported under.
+@derive(Eq) pub struct LutInfo { pub id: str, pub name: str }
+
+/// A look a Filters tile shows: a log profile, then a LUT of the library at a strength.
+@derive(Eq) pub struct Look { pub log: nz.model.LogProfile, pub lut: Option<str>, pub strength: f32 }

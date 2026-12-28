@@ -1,0 +1,208 @@
+/// Videos from YouTube links, through the same yt-dlp as music (`nz.mcp.youtube`). The whole video downloads into the cache,
+/// picture and sound apart, for the user to watch and choose a part. Adding it joins the two into one file in Nuzky's own
+/// folder, keeping only the part and up to 3 s around it, which a clip's edge can reveal later.
+namespace nz.mcp.videos
+
+/// About an hour of 1080p.
+priv const MAX_BYTES: u64 = 4_294_967_296
+/// The share of a download the picture takes; the sound is the rest.
+priv const PICTURE_SHARE: f32 = 0.9
+/// How long a lookup's addresses are used to download; YouTube keeps them working for hours.
+priv const INFO_LIFETIME_NS: u64 = 1_800_000_000_000
+
+/// What yt-dlp printed for the latest video looked up, so its download need not ask YouTube again. It stays in memory:
+/// yt-dlp gets it on stdin, never from a file someone else could change.
+struct Lookup {
+    id: str
+    at: u64
+    info: Vec<u8>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Video {
+    pub id: str
+    pub title: str
+    pub channel: str
+    pub duration_us: i64
+}
+
+/// The video a YouTube link points at. `cancel` stops the lookup.
+pub fn link(url: str, cancel: std.sync.Atomic<bool>) -> Video needs { nz.mcp.youtube.Running } fails { nz.model.Error } {
+    let id = nz.mcp.youtube.video_id(url)?
+    let video = nz.mcp.youtube.video(id, nz.mcp.youtube.PICTURE, MAX_BYTES, { => cancel.load(.Relaxed) })?
+    keep_info(id, video.info)
+    let channel = ""
+    for name in [video.channel.clone(), video.uploader.clone(), video.artist.clone()] {
+        if channel.is_empty() { channel = nz.mcp.json.in_one_line(name ?? "") }
+    }
+    Video {
+        id,
+        title: nz.mcp.sounds.text_or(nz.mcp.json.in_one_line(video.title ?? ""), "Untitled"),
+        channel: nz.mcp.sounds.text_or(channel, "Unknown"),
+        duration_us: nz.mcp.sounds.micros(video.duration),
+    }
+}
+
+/// The picture and the sound of a downloaded video.
+@derive(Eq, Show)
+pub struct Download {
+    pub picture: str
+    pub sound: str
+}
+
+priv fn cache(cache_dir: str) -> str { nz.mcp.join(cache_dir, "youtube") }
+
+/// Keeps what yt-dlp printed for a video just looked up, for the download that may follow.
+fn keep_info(id: str, info: [u8]) needs { nz.mcp.Kept, std.sys.Clock } {
+    if info.is_empty() { return }
+    let lookup = Lookup { id: id.clone(), at: std.sys.Clock.now(), info: info.to_vec() }
+    nz.mcp.remembered({ mut m => { m.lookup = .Some(lookup.clone()) } })
+}
+
+/// What the last lookup found for the video, while its addresses still work.
+fn fresh_info(id: str) -> Option<Vec<u8>> needs { nz.mcp.Kept, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    nz.mcp.remembered({ mut m =>
+        if m.lookup is .Some(known) && known.id == id && now.saturating_sub(known.at) < INFO_LIFETIME_NS { Option.Some(known.info.clone()) } else { Option<Vec<u8>>.None }
+    })
+}
+
+/// Deletes the downloaded videos, as the next app start does.
+pub fn forget(cache_dir: str) needs { nz.mcp.Kept, std.sys.Fs } {
+    nz.mcp.remembered({ mut m => { m.lookup = .None } })
+    std.sys.Fs.remove_tree(cache(cache_dir)) ?? ()
+}
+
+/// One of the two files, downloaded on a thread of its own.
+priv struct Half {
+    id: str
+    format: str
+    path: str
+    info: Option<Vec<u8>>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    /// Thousandths of it that are here.
+    done: std.sync.Shared<std.sync.Atomic<u32>>
+    memory: nz.mcp.Memory
+}
+
+/// Either failing stops the other, so its error is the one told.
+priv fn get(move h: Half) -> Result<(), nz.model.Error> needs { nz.sys.Host, std.Log, nz.model.edit.Ids } {
+    let Half { id, format, path, info, stop, done, memory } = move h
+    let result: Result<(), nz.model.Error> = .Ok(())
+    if !nz.mcp.is_file(path) {
+        result = provide { nz.mcp.Kept.Over(move memory) } {
+            try nz.mcp.youtube.download(id, format, path, info, MAX_BYTES, { => stop.with({ s => s.load(.Relaxed) }) }, { p => done.with({ d => d.store((p * 1000.0).to_u32(), .Relaxed) }) })
+        }
+        if result.is_err() { stop.with({ s => s.store(true, .Relaxed) }) }
+    } else {
+        nz.mcp.Memory.release(move memory)
+    }
+    if result.is_ok() { done.with({ d => d.store(1000, .Relaxed) }) }
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_atomic(move done)
+    result
+}
+
+priv fn start(move half: Half) -> std.sys.Thread<Result<(), nz.model.Error>> needs { nz.sys.Host, std.Log, nz.model.edit.Ids } fails { nz.model.Error } {
+    match move std.sys.Thread.spawn(move half, .{ name: .Some("youtube-video-half") }, { move h => get(move h) }) {
+        .Ok(thread) => move thread
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Half { stop, done, memory, .. } = move arg
+            std.sync.Shared.release_atomic(move stop)
+            std.sync.Shared.release_atomic(move done)
+            nz.mcp.Memory.release(move memory)
+            fail nz.mcp.io(error)
+        }
+    }
+}
+
+priv fn share_of(done: std.sync.Shared<std.sync.Atomic<u32>>) -> f32 { done.with({ d => d.load(.Relaxed) }).to_f32() / 1000.0 }
+
+/// Downloads the whole video into the cache, or finds it there, picture and sound at once. Only the latest video stays: a
+/// long one takes gigabytes. `cancel` stops it within about 100 ms and leaves nothing behind.
+pub fn fetch(id: str, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Download needs { nz.mcp.youtube.Running } fails { nz.model.Error } {
+    if !nz.mcp.sounds.settings().youtube_rights {
+        fail nz.mcp.failed("RIGHTS_UNCONFIRMED: before the first video or song from a YouTube link, the user must agree that they are responsible for the rights to it and for following YouTube's terms")
+    }
+    let dir = cache(cache_dir)
+    let there: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for entry in there { if !entry.name.starts_with("$id.") { nz.mcp.discard(nz.mcp.join(dir, entry.name)) } }
+    let download = Download { picture: nz.mcp.join(dir, "$id.picture"), sound: nz.mcp.join(dir, "$id.sound") }
+    let info = fresh_info(id)
+    let (stop, picture, sound) = (std.sync.Shared.new_atomic(false), std.sync.Shared.new_atomic(0u32), std.sync.Shared.new_atomic(0u32))
+    defer std.sync.Shared.release_atomic(move stop)
+    defer std.sync.Shared.release_atomic(move picture)
+    defer std.sync.Shared.release_atomic(move sound)
+    let first = start(Half {
+        id: id.clone(), format: nz.mcp.youtube.PICTURE, path: download.picture.clone(), info: info.clone(),
+        stop: stop.share(), done: picture.share(), memory: nz.mcp.Kept.memory(),
+    })?
+    let other = Half {
+        id: id.clone(), format: nz.mcp.youtube.SOUND, path: download.sound.clone(), info,
+        stop: stop.share(), done: sound.share(), memory: nz.mcp.Kept.memory(),
+    }
+    let second = match move try start(move other) {
+        .Ok(thread) => move thread
+        .Err(why) => {
+            stop.with({ s => s.store(true, .Relaxed) })
+            let _ = std.sys.Thread.join(move first)
+            fail move why
+        }
+    }
+    let told: f32 = 0.0
+    loop {
+        let ended = std.sys.Thread.is_finished(first) && std.sys.Thread.is_finished(second)
+        let share = share_of(picture) * PICTURE_SHARE + share_of(sound) * (1.0 - PICTURE_SHARE)
+        if share != told {
+            told = share
+            progress(share)
+        }
+        if ended { break }
+        if cancel.load(.Relaxed) { stop.with({ s => s.store(true, .Relaxed) }) }
+        std.sys.Clock.sleep(std.time.millis(20))
+        continue()
+    }
+    let results = [std.sys.Thread.join(move first), std.sys.Thread.join(move second)]
+    if cancel.load(.Relaxed) { fail nz.mcp.sounds.stopped_download() }
+    let failed: Option<nz.model.Error> = .None
+    for result in results {
+        if result is .Err(why) && (failed.is_none() || !why.message.starts_with("CANCELLED")) {
+            if failed is .Some(told) && !told.message.starts_with("CANCELLED") { continue }
+            failed = .Some(why.clone())
+        }
+    }
+    if failed is .Some(why) { fail why.clone() }
+    download
+}
+
+/// The video as a project asset: its `part`, or all of it, joined into a new file in Nuzky's own folder, since a cache may be
+/// emptied while the project still needs the file.
+pub fn asset(video: Video, part: Option<nz.model.Part>, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> nz.model.Asset
+    needs { nz.mcp.youtube.Running, nz.ff.Ff } fails { nz.model.Error } {
+    if part is .Some(chosen) && !(0 <= chosen.start_us && chosen.start_us < chosen.end_us && chosen.start_us < video.duration_us) {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: the part must start before it ends, inside the video's ${video.duration_us / 1_000_000} s")
+    }
+    let download = fetch(video.id, cache_dir, cancel, progress)?
+    let folder = nz.mcp.join(nz.mcp.sounds.data_dir(), "videos")
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
+    let path = nz.mcp.join(folder, "youtube-${video.id}-${nz.model.edit.Ids.new_id()}.mp4")
+    let kept = nz.engine.join.join(download.picture, .Some(download.sound), path, part, cancel) catch { e => fail of_engine(e) }
+    match try playable(video, path) {
+        .Ok(asset) => nz.model.Asset { name: video.title.clone(), part: kept, ..asset }
+        .Err(why) => {
+            nz.mcp.discard(path)
+            fail why.clone()
+        }
+    }
+}
+
+priv fn playable(video: Video, path: str) -> nz.model.Asset needs { nz.engine.media.Probing, nz.model.edit.Ids } fails { nz.model.Error } {
+    let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch {
+        e => fail nz.mcp.failed("SOUND_UNAVAILABLE: ${video.title} is not a video Nuzky can play (${e.full()})")
+    }
+    if !(asset.kind is .Video) { fail nz.mcp.failed("SOUND_UNAVAILABLE: ${video.title} has no picture") }
+    asset
+}
+
+fn of_engine(e: nz.engine.Error) -> nz.model.Error { nz.model.Error { message: e.message.clone(), causes: e.causes.clone() } }

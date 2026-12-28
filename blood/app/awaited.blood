@@ -1,0 +1,612 @@
+/// Types of packages that are not ported yet, with their fields as in Rust. Each group moves to the package it names once that
+/// package is there, and what is declared here goes.
+namespace nz.app.awaited
+
+/// For nz.engine.encoder. What one format offers for a video of one size, for the export dialog.
+@derive(Eq) pub struct FormatOffer {
+    pub codec: nz.engine.encoder.VideoCodec
+    pub hardware: bool
+    pub software: bool
+    /// Why this computer cannot write it, as a sentence for the user; absent when it can.
+    pub unavailable: Option<str>
+}
+
+/// For nz.preview.
+@derive(Copy, Eq) pub struct Transport {
+    pub playing: bool
+    pub t_us: i64
+    /// The speed it plays at, below zero backwards; 1 when paused.
+    pub rate: f64
+    /// Counts the changes of playing and position; frames carry it, so a frame drawn before a change can be told.
+    pub generation: u32
+}
+
+/// For nz.mcp.transcript. How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the silence a
+/// pause after a sentence keeps, and the silence kept before and after a word next to a cut.
+@derive(Copy, Eq) pub struct Tightness {
+    pub pause_us: i64
+    pub sentence_pause_us: i64
+    pub before_word_us: i64
+    pub after_word_us: i64
+}
+
+/// Why the words of a heard file do not show.
+@derive(Copy, Eq, Show) pub enum UnavailableKind {
+    /// The file is gone from where the project has it; relinking it brings its words back.
+    Missing
+    /// The file or its stored transcript is there but cannot be read.
+    Unreadable
+    /// The project corrected words of the file, but no transcript on this computer matches the file as it is now: it
+    /// changed since it was transcribed, or the project comes from another computer.
+    Changed
+}
+
+/// A heard file whose words do not show. Its stored transcript and the project's corrections of it stay, and show again
+/// once the file reads as it did when it was transcribed.
+@derive(Eq) pub struct UnavailableTranscript {
+    pub asset_id: str
+    pub kind: UnavailableKind
+    /// What happened, in one sentence for the person.
+    pub reason: str
+}
+
+/// A transcript cut as the transcript shows it: where it lies now, why it was made, how long it was and the words it took,
+/// as the project's corrections read them.
+@derive(Eq) pub struct CutView {
+    pub id: str
+    pub kind: nz.model.CutKind
+    pub at_us: i64
+    pub duration_us: i64
+    pub words: Vec<str>
+}
+
+/// A silence in speech longer than the pause length; shortening it cuts `start_us..end_us` out of the whole `gap_us`.
+@derive(Copy, Eq) pub struct Pause {
+    pub start_us: i64
+    pub end_us: i64
+    pub gap_us: i64
+    /// How much of it Remove pauses takes out; 0 when a voice fills it, as it then stays unless the user picks it.
+    pub removes_us: i64
+}
+
+/// A pause that plays faster instead of being cut (`EditCmd::SpeedUpRanges`): a heard clip without words that plays on from
+/// a clip with words right before or after it on its track, the same file at a higher speed.
+@derive(Copy, Eq) pub struct SpedPause {
+    pub start_us: i64
+    pub end_us: i64
+    /// How many times faster it plays than the speech it plays on from.
+    pub speed: f32
+    /// How long it took before it was sped up.
+    pub was_us: i64
+}
+
+/// Voice between two words of one clip that recognition did not write, such as an "eee": after word `after_word`, at
+/// `start_us..end_us` on the timeline (`nuzky_analysis::hesitations`).
+@derive(Copy, Eq) pub struct Hesitation { pub after_word: u64, pub start_us: i64, pub end_us: i64 }
+
+/// For nz.mcp.takes. Where the words of a take are now: live on the timeline, numbered as the transcript numbers them, or in a transcript
+/// cut, by its place among the words that cut took (`CutView::words`). Both inclusive.
+@derive(Eq) pub enum TakePart {
+    Live {
+        from: u64
+        to: u64
+    }
+    Cut {
+        cut_id: str
+        from: u64
+        to: u64
+    }
+}
+
+/// One attempt at a sentence said more than once.
+@derive(Eq) pub struct Take {
+    pub text: str
+    /// Where it starts on the timeline now; for words a cut took, where that cut lies.
+    pub at_us: i64
+    /// How long it was said, from its first word to its last.
+    pub said_us: i64
+    pub parts: Vec<TakePart>
+    /// No other take goes on past where it stops.
+    pub complete: bool
+    pub fillers: u64
+    pub stutters: u64
+    pub pauses: u64
+}
+
+/// The takes of one sentence, in the order they were said.
+@derive(Eq) pub struct TakeGroup {
+    pub takes: Vec<Take>
+    /// The take Remove retakes and pauses keeps, and why in a few words (`nuzky_analysis::best`).
+    pub best: u64
+    pub why: str
+    /// The take that stays: the only one on the timeline, while transcript cuts took all the others.
+    pub kept: Option<u64>
+}
+
+/// For nz.mcp.cut_level. Where the step in use comes from.
+@derive(Copy, Eq, Show) pub enum CutLevelSource {
+    /// The creator moved the slider, or an agent set it for them.
+    Chosen
+    /// Closest to the pauses and margins of the creator's style.
+    Style
+    Default
+}
+
+/// The step in use, 1 (Natural) to 5 (Aggressive), and what it cuts.
+@derive(Copy, Eq) pub struct CutLevel { pub level: u8, pub source: CutLevelSource, pub tightness: Tightness }
+
+/// For nz.mcp.editors. What a timeline export wrote, or would write.
+@derive(Eq) pub struct EditorsExported {
+    pub path: str
+    /// The captions beside it, one file per language.
+    pub captions: Vec<str>
+    /// What the other editor does not get, once per kind with how often; missing media first.
+    pub left_out: Vec<str>
+}
+
+/// For nz.mcp.read_aloud. Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
+@derive(Eq) pub struct NoVoice {
+    pub why: str
+    /// The voices that speak the text's language, or may when it is not known.
+    pub instead: Vec<str>
+}
+
+/// For nz.mcp.sounds. A sound the library offers.
+@derive(Eq) pub struct Sound {
+    /// `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>` or `openai:<id>`
+    /// for one made by ChatGPT.
+    pub id: str
+    pub kind: nz.mcp.sounds.Kind
+    pub title: str
+    pub author: str
+    /// 0 when the source does not say.
+    pub duration_us: i64
+    /// None for music from a YouTube link, whose rights are the user's to check, and for a sound ChatGPT made.
+    pub license: Option<nz.model.License>
+    pub license_version: str
+    pub license_url: str
+    /// The sound's page at its source, where its licence can be checked; empty for built-in sounds.
+    pub url: str
+    /// "Built in", "Jamendo", "Freesound", "Wikimedia Commons"…
+    pub provider: str
+    /// The group of a built-in sound, such as "Whoosh".
+    pub category: Option<str>
+    /// What a built-in song feels like, such as "calm".
+    pub mood: Option<str>
+}
+
+/// One page of online results.
+@derive(Eq) pub struct SoundPage {
+    pub sounds: Vec<Sound>
+    pub more: bool
+    /// "Openverse" or "Freesound": the service the results come from, which the library names.
+    pub service: str
+}
+
+/// For nz.mcp.stickers.
+@derive(Eq) pub struct StickerCatalog { pub groups: Vec<StickerGroup> }
+
+@derive(Eq) pub struct StickerGroup { pub name: str, pub items: Vec<StickerItem> }
+
+@derive(Eq) pub struct StickerItem {
+    pub key: str
+    pub emoji: Option<str>
+    pub name: str
+    pub tones: Option<Vec<str>>
+}
+
+/// For nz.mcp.videos.
+@derive(Eq) pub struct YoutubeVideo { pub id: str, pub title: str, pub channel: str, pub duration_us: i64 }
+
+/// For nz.mcp.templates. A template as the app, the agents and the CLI list it.
+@derive(Eq) pub struct TemplateInfo {
+    pub id: str
+    pub name: str
+    /// Made by Nuzky, so it cannot be renamed or removed.
+    pub built_in: bool
+    /// The empty shots in the order they play.
+    pub shots: Vec<TemplateShot>
+    pub duration_us: i64
+    pub width: u32
+    pub height: u32
+    /// The song it plays, by name.
+    pub music: Option<str>
+    /// What this computer lacks, one line each, and what happens without it.
+    pub missing: Vec<str>
+    /// Why it cannot be used, for a file that does not open.
+    pub error: Option<str>
+    pub modified_ms: u64
+}
+
+@derive(Eq) pub struct TemplateShot { pub name: str, pub start_us: i64, pub duration_us: i64 }
+
+/// What saving a project as a template would keep, for the user to change before it is saved.
+@derive(Eq) pub struct TemplatePlan {
+    pub clips: Vec<PlannedClip>
+    /// What stays, in words: "3 texts", "Dancing".
+    pub stays: Vec<str>
+    /// What does not go into the template, in words.
+    pub left_out: Vec<str>
+}
+
+/// A video or picture of the project: an empty shot of the template, or part of it.
+@derive(Eq) pub struct PlannedClip {
+    /// The clip, and the pieces of the same take and copies over it that go with it.
+    pub clip_ids: Vec<str>
+    pub asset_id: str
+    pub name: str
+    pub start_us: i64
+    pub duration_us: i64
+    /// What belongs there, for a shot that is still empty.
+    pub shot_name: Option<str>
+    /// Suggested as an empty shot: footage is, a picture laid over the video, such as a logo, stays.
+    pub empty: bool
+}
+
+/// For nz.mcp.plugins.
+@derive(Eq) pub struct PluginManifest {
+    pub nuzky_plugin: u64
+    pub id: str
+    pub name: str
+    pub description: str
+    pub version: str
+    /// Who wrote it and the SPDX id of its licence, such as MIT, from API 4 on; the Gallery lists no plugin without.
+    pub author: Option<str>
+    pub license: Option<str>
+    /// The verb on the plugin's button; with `actions`, the first one's label.
+    pub action: str
+    /// The plugin's buttons, the first the primary one, from API 2 on; `ctx.action` says which was pressed.
+    pub actions: Vec<PluginAction>
+    pub needs: Vec<PluginNeed>
+    pub inputs: Vec<PluginInput>
+    /// Headed groups of inputs in the panel, from API 2 on; inputs in none come first, without a heading.
+    pub sections: Vec<PluginSection>
+    /// Pictures and sounds in the plugin's folder, by file name, that its edits may add to the project.
+    pub files: Vec<str>
+    /// Looks it adds, each one WGSL function in effects/<id>.wgsl (`nuzky_engine::plugin_effects`).
+    pub effects: Vec<nz.engine.plugin_effects.EffectDef>
+    /// Nuzky's tools its `run` may ask for after its edits, so Nuzky can say what the plugin does before it runs.
+    pub tools: Vec<str>
+    /// From API 3 on: its script may read and write any file, use the internet and run programs (`nuzky.fs`, `nuzky.fetch`,
+    /// `nuzky.exec`), only in a run the user started from the app after allowing this version of it (`allow_access`). A
+    /// preview reaches none of them, and an agent cannot run it.
+    pub full_access: bool
+}
+
+@derive(Copy, Eq, Show) pub enum PluginNeed {
+    Words
+    /// From API 2 on, found in the sound by `plugin_data`.
+    Silences
+    Loudness
+    Beats
+}
+
+@derive(Eq) pub struct PluginAction {
+    pub id: str
+    pub label: str
+    /// A file or folder the app asks the user for when the button is pressed, given to the run as `ctx.file`.
+    pub ask: Option<PluginAsk>
+}
+
+@derive(Eq) pub struct PluginAsk {
+    pub kind: PluginAskKind
+    /// What the dialog offers, such as `["xml"]`; any file when empty.
+    pub extensions: Vec<str>
+    /// The file name a save dialog suggests; `{project}` stands for the project's name.
+    pub name: Option<str>
+}
+
+@derive(Copy, Eq, Show) pub enum PluginAskKind { Save, Open, Folder }
+
+@derive(Eq) pub struct PluginSection { pub label: str, pub inputs: Vec<str> }
+
+/// Shows an input only while an earlier toggle or choice has this value, or one of these values.
+@derive(Eq) pub struct PluginWhen { pub input: str, pub equals: nz.serde.Value }
+
+@derive(Eq) pub enum PluginInput {
+    Number {
+        id: str
+        label: str
+        min: f64
+        max: f64
+        step: f64
+        default: f64
+        unit: Option<str>
+        when: Option<PluginWhen>
+    }
+    Toggle {
+        id: str
+        label: str
+        default: bool
+        when: Option<PluginWhen>
+    }
+    Choice {
+        id: str
+        label: str
+        options: PluginOptions
+        /// A dynamic choice starts with none chosen, "".
+        default: str
+        when: Option<PluginWhen>
+    }
+    /// Checkboxes, from API 2 on; its value is the list of values checked.
+    Multi {
+        id: str
+        label: str
+        options: PluginOptions
+        default: Vec<str>
+        when: Option<PluginWhen>
+    }
+    Text {
+        id: str
+        label: str
+        default: str
+        when: Option<PluginWhen>
+    }
+    Color {
+        id: str
+        label: str
+        default: str
+        when: Option<PluginWhen>
+    }
+}
+
+@derive(Eq) pub struct PluginChoice { pub value: str, pub label: str }
+
+/// A choice's options: listed in the manifest, or `"dynamic"`, the rows the plugin's `run` returns in `items`.
+@derive(Eq) pub enum PluginOptions {
+    Fixed(Vec<PluginChoice>)
+    Dynamic
+}
+
+/// An installed plugin as the app and list_plugins show it.
+@derive(Eq) pub struct Plugin {
+    /// The folder's name.
+    pub id: str
+    /// "ok", or "broken" with `error` saying why.
+    pub status: str
+    pub error: Option<str>
+    pub manifest: Option<PluginManifest>
+    pub readme: Option<str>
+    /// Whether it has a plugin.js to run; a plugin may only add effects.
+    pub runs: bool
+    pub effects: Vec<EffectStatus>
+    /// For a plugin with full access, the version the user allows, and whether they allowed it.
+    pub access_key: Option<str>
+    pub allowed: bool
+}
+
+/// One of a plugin's effects as this computer draws it.
+@derive(Eq) pub struct EffectStatus {
+    pub id: str
+    /// "ok", or "broken" with `error` saying why, naming the file and line.
+    pub status: str
+    pub error: Option<str>
+}
+
+/// For nz.mcp.plugin_gallery.
+@derive(Copy, Eq, Show) pub enum GalleryPluginState {
+    Available
+    Installed
+    /// Installed from the gallery and unchanged, and the gallery has other files for it.
+    Update
+    /// Installed from the gallery, then changed by the user or their AI.
+    Changed
+    /// The user's own plugin has the same id.
+    Clash
+    /// Made for a newer Nuzky.
+    Newer
+    /// Lists files Nuzky won't install.
+    Refused
+}
+
+/// A plugin of the gallery as the app shows it.
+@derive(Eq) pub struct GalleryEntry {
+    pub id: str
+    /// What the user is shown of it; installing it needs the same, so it never installs what another list describes.
+    pub key: str
+    pub name: str
+    pub description: str
+    pub version: str
+    pub author: str
+    /// The licence its author gives it, empty when they name none.
+    pub license: str
+    /// What it adds to clips and cuts.
+    pub looks: Vec<GalleryLook>
+    /// It has no script and adds only looks, so one click installs it.
+    pub only_looks: bool
+    /// What it reads and does, in Nuzky's words from its manifest; the author's own words are only `description`.
+    pub summary: Vec<GalleryLine>
+    pub files: Vec<GalleryFile>
+    pub size: u64
+    pub state: GalleryPluginState
+    pub installed_version: Option<str>
+}
+
+@derive(Eq) pub struct GalleryLook {
+    pub id: str
+    pub name: str
+    pub kind: nz.engine.plugin_effects.EffectKind
+    /// Its picture can be read with `preview`.
+    pub preview: bool
+}
+
+@derive(Eq) pub struct GalleryFile {
+    pub path: str
+    pub size: u64
+    /// The file is why Nuzky won't install the plugin.
+    pub refused: bool
+}
+
+@derive(Eq) pub struct GalleryLine {
+    pub text: str
+    /// The installed version could not do this, so agreeing to it then does not cover it now.
+    pub new: bool
+}
+
+/// For nz.mcp.style. Why learning leaves a rule alone.
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum Frozen {
+    Rejected
+    Removed
+    Reverted
+    /// The creator changed it by hand.
+    Edited
+}
+
+@derive(Copy, Eq, Show) pub enum EvidenceKind {
+    /// A recording and the finished video the creator cut from it.
+    Pair
+    /// A project the creator exported or cut after the AI.
+    Project
+    /// A recording in a timeline the creator cut in another editor.
+    Timeline
+}
+
+/// The style as the app shows it.
+@derive(Eq) pub struct StyleView {
+    /// The version shown; saving the text checks it is still the newest.
+    pub version: u64
+    /// EDIT.md, none without a style.
+    pub text: Option<str>
+    /// The creator's own rules.
+    pub own: Vec<str>
+    /// Learned rules in the style, in file order.
+    pub rules: Vec<ActiveRule>
+    pub suggestions: Vec<Suggestion>
+    pub not_learned: Vec<NotLearned>
+    /// Newest first.
+    pub sources: Vec<LearnedFrom>
+    /// Newest first.
+    pub versions: Vec<StyleVersion>
+    /// The version Nuzky rewrote into a new form by itself, while the style builds on it.
+    pub rewritten: Option<Rewritten>
+}
+
+/// A style Nuzky rewrote into a new form by itself, once after an update.
+@derive(Copy, Eq) pub struct Rewritten {
+    pub version: u64
+    /// The version as it was before, which restoring puts back.
+    pub before: u64
+}
+
+@derive(Eq) pub struct ActiveRule {
+    pub title: str
+    pub summary: str
+    /// The creator changed it by hand, so learning leaves it alone.
+    pub by_you: bool
+    /// How well the videos learned from now back it; none when they no longer make its choices.
+    pub confidence: Option<Confidence>
+    pub state: RuleState
+    /// The finished video it was taken from, for a rule added from a template.
+    pub template: Option<str>
+}
+
+/// What learning finds now for a rule of the style.
+@derive(Copy, Eq, Show) pub enum RuleState {
+    /// The same choices, as sure as the confidence says.
+    Backed
+    /// Other choices, which a suggestion would change the rule to.
+    ChangeSuggested
+    /// Other choices, but the creator kept the rule: they rejected the change, reverted the rule or changed it by hand.
+    Kept
+    /// Nothing of it.
+    NotSeen
+    /// Taken from a template, which the creator's own videos have not shown yet.
+    FromTemplate
+}
+
+@derive(Eq) pub struct Suggestion {
+    pub title: str
+    pub summary: str
+    /// The style already has this rule and learning would change it.
+    pub update: bool
+    pub changes: Vec<StyleChange>
+    pub confidence: Confidence
+    pub moments: Vec<StyleMoment>
+    /// The rule as EDIT.md would hold it.
+    pub text: str
+}
+
+@derive(Eq) pub struct StyleChange { pub name: str, pub from: Option<str>, pub to: Option<str> }
+
+@derive(Copy, Eq) pub struct Confidence {
+    /// High in 3 or more videos or at 10 or more moments, medium in 2 videos or at 3 or more moments, low otherwise.
+    pub level: ConfidenceLevel
+    pub videos: u64
+    /// Videos learned from in all.
+    pub of: u64
+    pub moments: u64
+}
+
+@derive(Copy, Eq, Show) pub enum ConfidenceLevel { High, Medium, Low }
+
+@derive(Eq) pub struct StyleMoment {
+    pub video: str
+    /// In the recording, or in the finished cut where the rule says so.
+    pub time_us: i64
+    pub line: str
+}
+
+@derive(Eq) pub struct NotLearned { pub title: str, pub reason: Frozen }
+
+@derive(Eq) pub struct LearnedFrom {
+    pub title: str
+    pub kind: EvidenceKind
+    pub at_ms: u64
+    pub matched: Option<f32>
+}
+
+/// What adding a template would make the style.
+@derive(Eq) pub struct TemplatePreview {
+    /// EDIT.md as it would be.
+    pub text: str
+    /// The version it would go over; adding checks it is still the newest.
+    pub version: u64
+    /// The template's rules that replace one the style has, by title.
+    pub replaces: Vec<str>
+}
+
+/// A template as the app shows it: what it teaches, each in a line, and what it could not measure.
+@derive(Eq) pub struct TemplateView {
+    pub name: str
+    pub duration_us: i64
+    pub measured_us: i64
+    pub rules: Vec<TemplateLesson>
+    pub unmeasured: Vec<TemplateGap>
+}
+
+@derive(Eq) pub struct TemplateLesson { pub title: str, pub summary: str }
+
+@derive(Eq) pub struct TemplateGap { pub title: str, pub why: str }
+
+@derive(Eq) pub struct StyleVersion { pub index: u64, pub label: str, pub at_ms: u64 }
+
+/// Kept in `style/settings.json`, where the app, the CLI and agents' MCP servers all read it.
+@derive(Copy, Eq) pub struct StyleSettings {
+    /// Learn from every export and from edits of a kept AI cut. Off, the style learns only when asked to.
+    pub learn_from_edits: bool
+}
+
+/// What an imported timeline offers to learn from, read at once: the recordings it hears and what is missing or not read.
+/// Recognising their speech is left to learning.
+@derive(Eq) pub struct TimelinePlan {
+    pub path: str
+    /// The timeline's name, or its file's.
+    pub name: str
+    pub duration_us: i64
+    pub recordings: Vec<PlannedRecording>
+    /// Captions and titles on it.
+    pub texts: u64
+    /// What the file holds that is not read, in plain words.
+    pub unread: Vec<str>
+    /// Why nothing can be read from it.
+    pub error: Option<str>
+}
+
+@derive(Eq) pub struct PlannedRecording {
+    pub path: str
+    pub name: str
+    /// How many of its clips are heard.
+    pub clips: u64
+    /// Why it cannot be learned from, such as "not on this computer".
+    pub missing: Option<str>
+}

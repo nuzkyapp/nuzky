@@ -13,6 +13,12 @@ pub struct Client {
 struct Held {
     /// The edits of the last batch that was refused, so its `fix` need not send them again.
     rejected: Option<nz.serde.Value> = .None
+    /// The edits of the transcript planned for the requests of a run, so a retry applies what was planned then.
+    planned: Vec<nz.mcp.PlannedEdit> = []
+    /// Why this agent cannot have a speech model: the user said not now, stopped the download or it failed.
+    model_refused: Option<str> = .None
+    /// What calls that bring media into the open run prepared.
+    prepared: Vec<Prepared> = []
 }
 
 /// `share` gives another handle, as for a thread; each is released.

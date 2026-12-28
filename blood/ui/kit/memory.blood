@@ -128,6 +128,7 @@ pub struct Frame<M> {
     seen_toasts: Vec<(u64, ui.Id)> = []
     layers: Vec<ui.Id> = []
     pictures: Vec<str> = []
+    shown: Vec<str> = []
     films: Vec<str> = []
     plays: Vec<u64> = []
     labels: Vec<(ui.Id, f32)> = []

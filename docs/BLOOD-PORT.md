@@ -31,11 +31,13 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.engine` | The rest of `crates/engine` |
 | `nz.session`, `nz.interchange`, `nz.preview` | The crates of the same name |
 | `nz.analysis`, `nz.vision` | The crates of the same name, over the C interfaces of whisper.cpp and ONNX Runtime |
+| `nz.analyze` | `crates/analysis/src/main.rs`, the program `nuzky-analyze` |
 | `nz.agent`, `nz.account` | `crates/agent`; `crates/account`, `crates/oauth` and `crates/chatgpt` |
 | `nz.mcp`, `nz.cli` | The crates of the same name |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.ui_gallery` | New: a program that draws every control of `nz.ui.kit` in every state into pictures |
+| `nz.app_proof` | New: a program with one project whose jobs meet bugs, to see that the app survives them |
 | `nz.blackbox` | `crates/cli/tests` |
 
 A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/session/history.blood` in `nz.session.history`. The types of `model.rs` sit directly in `nz.model`, so other packages write `nz.model.Clip`.
@@ -59,9 +61,31 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 
 ## Interface
 
-- A screen is a function `fn screen(s: State, mut u: nz.ui.kit.Ui<Msg>)` and an `update` that changes the state for a message. It draws only with `nz.ui.kit`, never with Blood's `ui`, so that the AI lock, the keyboard, tooltips, names for a screen reader and the colours of `DESIGN.md` come with every control. What a control lacks is added to the kit.
+- `nz.ui.Editor` holds everything the interface knows. A message (`nz.ui.Msg`) changes it, `nz.ui.draw` draws it, and `Editor.take_asked` hands the shell what the backend has to do. Nothing in `nz.ui` waits, reads a clock or a file.
+- **A screen is one file** that declares `pub struct State`. `node blood/ui/screens.mjs` finds it and writes `screens.blood`, the only place that lists screens; nobody edits that by hand. Two people who add a screen each touch no common line but there: take either side of the conflict and run it again. A test fails while the list is old.
+- A screen draws only with `nz.ui.kit`, never with Blood's `ui`, so that the AI lock, the keyboard, tooltips, names for a screen reader and the colours of `DESIGN.md` come with every control. What a control lacks is added to the kit.
+
+`recovery.blood` is a whole screen in 60 lines, `names.blood` one without a drawing. What a file may hold, all but `State` left out when not needed:
+
+| In the file | What it is |
+|---|---|
+| `pub struct State { .. }` | What only this screen needs, every field with a default. Others read it as `e.screens.recovery`, the namespace after `nz.ui.` with `_` for a dot |
+| `pub enum Msg { .. }` | Its messages. A control sends them wrapped, `.To(.Recovery(.Resolve { restore: true }))`, so each file has a short `me(move m: Msg)`; `.Do(act)` is anything the editor itself does (`acts.blood`). Large contents go into a `Box` or a `Vec`, as every control keeps its message |
+| `pub const PLACE: nz.ui.Place = .Dialog` | Where it hangs: `Top`, `Rail`, `Library`, `Preview`, `Inspector`, `Timeline`, `Ai`, `Home`, `Over`, `Dialog`, `Window`. `pub const ORDER: i64 = 1` puts it after the others of its place |
+| `pub fn shows(e: nz.ui.Editor) -> bool` | Whether it is there now; without it, always |
+| `pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)` | Draws it |
+| `pub fn update(mut e: nz.ui.Editor, move m: Msg)` | Handles a message: changes `e` and calls its methods. `e.cmds` asks the window for the focus, a wait or the clipboard; `e.news`, `e.news_undo` and `e.error` show toasts |
+| `pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer)` | Gets the answer to what was asked with this message |
+| `pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due` | Works out the edits of a message when their turn comes, for `edit_from`, `run_in_turn` and `preview` |
+| `pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News)` | Follows what happens: another project, a new revision, playing, a job, an event of the shell |
+| `pub fn key(mut e, a: nz.ui.keys.Action, held: bool) -> bool`, `pub fn escape(mut e) -> bool` | Take a key of the editor while the screen shows |
+| `pub fn wanted(mut e: nz.ui.Editor, picture: str)` | A picture of the screen's own naming is missing; answer with `e.pictures.give`. Every screen hears of every name, so start yours with a prefix |
+
+- **Asking the backend.** `e.ask_for(request, about)` for what is about the open project: the answer is dropped once another one is open. `e.ask_app(request, about)` for everything else, `e.ask(request)` when nobody waits. A request that changes the project carries `e.epoch()`.
+- **Changing the project.** `e.edit(cmds, coalesce: .., then: ..)` queues an edit; edits, undo and redo run one at a time. When the edit depends on the project, use `e.edit_from(message, ..)` and work it out in `due`. Another command that answers a snapshot goes through `e.run_in_turn(message)`, never `ask_for`. Edits with one `coalesce` within one drag or one stay in a field are one undo step.
+- **Never waiting.** Before such an edit call `e.type_into(key, text)` or `e.drag_to(key, value)` with the same key, and draw `e.typed(key, ..)` or `e.dragged(key, ..)`: the control follows the hand and goes back to the project's value once the edit is in or was refused.
+- **Tests** run a screen over `nz.ui.rig`: `rig.open(rig.sample())` is the app without a window over a stand-in backend, which applies edits with the real rules of `nz.model` and answers the rest from rules given with `backend.on`. A flow of `tests/e2e` becomes such a test; `nz.ui.driver` clicks, types and reads what a frame shows.
 - `blood build nz.ui_gallery.main -o gallery && ./gallery <folder>` draws every control; look there before a new one is made.
-- A flow of `tests/e2e` becomes a test with `nz.ui.driver`, which clicks, types and reads what a frame shows without a window.
 - The icons are the font of Lucide 1.52.0 (ISC), `blood/ui/fonts`.
 
 ## Native libraries
@@ -76,17 +100,27 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | HarfBuzz and FreeType, static | `nz.text` | 12.3.0 with `scripts/blood-deps/harfbuzz.patch`; 2.14.3 with `scripts/blood-deps/freetype.patch` | MIT (old style); FTL or GPL-2.0 |
 | whisper.cpp with ggml, static | `nz.analysis` | 1.8.3 with the patch of `nuzkyapp/whisper-rs` | MIT |
 | ONNX Runtime, opened at run time | `nz.vision` | 1.28.0, Microsoft's build | MIT |
-| eSpeak NG, static, `-lespeak-ng -lucd`, with its English data in `share` | `nz.vision` | 1.52.0 without sound output | GPL-3.0-or-later |
+| eSpeak NG, static, `-lespeak-ng -lucd`; its English data is built into the program | `nz.vision` | 1.53.0-dev at `ee9fa7cc`, without sound output | GPL-3.0-or-later |
+| QuickJS-ng, static, `-lnzquickjs` | `nz.mcp` | 0.18.0, the sources in `rquickjs-sys` 0.15.0 that the Rust app builds | MIT |
 
 All of them may be combined in a program under GPL-3.0-or-later. The folder of each library in the cache holds its notices in `licenses`.
 
 - **One Rust library.** Apple's linker takes at most three routines for unwinding in one program, and C++, Objective-C and Rust are three. A second Rust library with a standard library of its own would be the fourth and clash with the first, so wgpu-native and the crates of `nz.foreign` are built into one archive. `nz.gpu` and `nz.foreign` each get it under their own name, and a program that links both takes it once. Any further Rust code goes into `blood/foreign/native`.
 - **A lost GPU.** `wgpuQueueSubmit`, `wgpuQueueSubmitForIndex` and `wgpuDevicePoll` report a failure to the callback for uncaptured errors, or for a lost device, where the published wgpu-native ends the process.
+- **ONNX Runtime** is looked for where `NUZKY_ONNXRUNTIME` says, else beside the program (`../Frameworks` on macOS, `../lib/Nuzky` on Linux, its folder on Windows), and by a build without optimisation in `blood/vision/vendor/lib`. An optimised program outside its bundle needs the variable.
+- **eSpeak NG** is the commit whose data the Rust app's `espeak-ng` crate carries. The crate is a rewrite that says some words otherwise than the library, such as a weak "and", and gives the sound of a word before "and", "or" or a bracket to the word after it. The release 1.52.0 reads past its buffers on odd text.
 - FFmpeg's libraries name each other by `@loader_path` and themselves by their place in the cache, so programs and tests find them without an rpath. An installer copies the `lib` folder of the cache and changes the names.
 
 ## The app
 
 The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
+
+- `scripts/blood-app.sh <package> <folder>` builds a package that exports `nuzky_main` and `nuzky_trapped` with the C program of `blood/app/program` around it.
+- A job runs in `nz.app.jobs.catching`, on a thread of its own. A trap there becomes `CRASHED: ...`, a line in the log and an event for Help improve Nuzky. What the job held under a lock is lost with it, as with a poisoned mutex in Rust: every later use of that lock traps too.
+- A trap on the thread of the window ends the app with 101. `nuzky_trapped` writes it into the log and into the file that marks the app as running, where the next start finds it.
+- The text of a trap on a thread is read after the runtime cleared it (`thread_ends` in `blood/app/native/traps.c`), which holds for the pinned toolchain only. After a new one run `nz.app_proof`: a job that ends in `CRASHED: unknown error` shows that it no longer does.
+
+Every program that runs plugins answers `plugin-sandbox` with `nz.mcp.plugins.sandbox_main()`: a plugin runs in the same program started again, so its memory, its time and a crash of the script engine stay out of the app.
 
 ## Known limits of Blood 0.0.25
 

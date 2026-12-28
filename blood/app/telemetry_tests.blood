@@ -1,0 +1,47 @@
+namespace nz.app.telemetry
+
+test "a tool input keeps its fields but no secret or file name" {
+    provide { std.sys.Host } {
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        remember(state, ["Client Deliverable"])
+        let input = nz.serde.parse(r#"{"startUs":1000000,"inputs":{"api_key":"sk-private"},"text":"cut Client Deliverable","files":{"Client Deliverable.png":"/Users/jana/Client Deliverable.png"}}"#)?
+        let clean = nz.serde.parse(r#"{"startUs":1000000,"inputs":{"api_key":"[hidden]"},"text":"cut …","files":{"…":"….png"}}"#)?
+        assert clean_input(state, input) == clean
+    }
+}
+
+/// A failed Suggest zooms job sends its error as every job does. Its errors name a file by its whole path, so no folder or
+/// name is left, whatever the name holds.
+test "a failed zooms job sends no file name or folder" {
+    provide { std.sys.Host } {
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        for (error, sent) in [
+            ("MEDIA_MISSING: /Users/jana/Videa/Svatba Novákovi/záběr 3.mov", "MEDIA_MISSING: ….mov"),
+            ("MEDIA_MISSING: /Volumes/Disk/Jana \"svatba\" 0123456789abcdef0123456789abcdef.mp4", "MEDIA_MISSING: ….mp4"),
+            (r"MEDIA_MISSING: C:\Users\Jana\Videos\zoom take 2.mp4", "MEDIA_MISSING: ….mp4"),
+            ("MEDIA_MISSING: /Users/jana/Jo.mov", "MEDIA_MISSING: ….mov"),
+            ("Preparing the sound of /Users/jana/Videa/záběr 3.mov: Cannot open /Users/jana/Videa/záběr 3.mov: Invalid data found",
+                "Preparing the sound of ….mov: Invalid data found"),
+            ("Preparing the sound of /home/jana/Klient Novák/Výlet 1.mp4: ~/Library/Caches/nuzky/audio/7f3a.wav: Broken pipe",
+                "Preparing the sound of ….wav: Broken pipe"),
+        ] {
+            std.test.assert_eq(error, clean(state, error), sent)
+        }
+    }
+}
+
+test "the videos the style was learned from are forgotten like the project's own" {
+    provide { nz.app.Bench } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        std.sys.Fs.make_dir_all("$own/data/style/evidence")?
+        std.sys.write_text("$own/data/style/evidence/1.json", "{\"title\":\"Svatba Novákovi\",\"recording\":\"raw.mov\",\"cut\":\"Client Deliverable.mp4\"}")?
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        forget_lessons(state)
+        let said = clean(state, "learned from Svatba Novákovi and Client Deliverable")
+        assert !said.contains("Novákovi") && !said.contains("Deliverable")
+    }
+}

@@ -1,0 +1,141 @@
+namespace nz.analysis.style.from_timeline
+
+priv const S: i64 = 1000000
+
+priv fn clip(path: str, start_us: i64, source_in_us: i64, duration_us: i64, speed: f64) -> nz.interchange.MediaClip {
+    nz.interchange.MediaClip {
+        name: "$path", path: .Some("$path"), source_in_us,
+        source_out_us: source_in_us + (duration_us.to_f64() * speed).to_i64(), start_us, duration_us, speed, volume: .None,
+        transform: .None, keyframes: [], transition_in: .None, still: false, media_size: .None, fade_in_us: 0,
+        fade_out_us: 0,
+    }
+}
+
+priv fn track(kind: nz.interchange.TrackKind, move clips: Vec<nz.interchange.MediaClip>) -> nz.interchange.Track {
+    nz.interchange.Track { name: "", kind, hidden: false, muted: false, clips, texts: [] }
+}
+
+priv fn timeline(move tracks: Vec<nz.interchange.Track>) -> nz.interchange.ImportedTimeline {
+    nz.interchange.ImportedTimeline { name: "", fps: .None, size: .None, tracks, media: [] }
+}
+
+/// A word every second, "w0" at 0.2 to 0.6 s, "w1" at 1.2 to 1.6 s and so on.
+priv fn words(prefix: str, count: i64) -> Vec<nz.model.speech.Word> {
+    let out: Vec<nz.model.speech.Word> = []
+    for i in 0..count {
+        out.push(nz.model.speech.Word {
+            start_us: i * S + 200000, end_us: i * S + 600000, text: "$prefix$i", probability: 1.0,
+        })
+    }
+    out
+}
+
+priv fn recording(path: str, words: [nz.model.speech.Word]) -> nz.analysis.style.Recording {
+    nz.analysis.style.Recording { path: "$path", name: "$path", language: "en", duration_us: 20 * S, words }
+}
+
+test "pieces_and_words_come_straight_from_the_cut" {
+    let talk = words("w", 20)
+    let timeline = timeline([
+        // The camera's picture cuts away early, to B-roll above it.
+        track(.Video, [clip("talk.mov", 0, 2 * S, 2 * S, 1.0), clip("talk.mov", 4 * S, 10 * S, 2 * S, 2.0)]),
+        track(.Video, [clip("broll.mov", 2 * S, 0, 2 * S, 1.0)]),
+        // Its sound goes on under the B-roll: what is heard is cut here.
+        track(.Audio, [clip("talk.mov", 0, 2 * S, 3 * S, 1.0), clip("talk.mov", 4 * S, 10 * S, 2 * S, 2.0)]),
+        // The second channel repeats it, and the last piece is on that track alone.
+        track(.Audio, [
+            clip("talk.mov", 0, 2 * S, 3 * S, 1.0), clip("talk.mov", 4 * S, 10 * S, 2 * S, 2.0),
+            clip("talk.mov", 6 * S, 16 * S, S, 1.0),
+        ]),
+    ])
+    std.test.assert_eq(
+        "B-roll above the main track is not heard", nz.analysis.style.heard_media(timeline), ["talk.mov"].to_vec(),
+    )
+    let broll: Vec<nz.model.speech.Word> = []
+    let taught = nz.analysis.style.lessons(timeline, "Reel", [recording("talk.mov", talk), recording("broll.mov", broll)])
+    assert taught[1] is .Err(why) && why == "no speech was recognised in it"
+    let .Ok(lesson) = taught[0] else { assert false; return }
+    assert lesson.alignment.pieces == [
+        nz.analysis.style.Piece { start_us: 0, end_us: 3 * S, offset_us: 2 * S },
+        nz.analysis.style.Piece { start_us: 4 * S, end_us: 6 * S, offset_us: 6 * S },
+        nz.analysis.style.Piece { start_us: 6 * S, end_us: 7 * S, offset_us: 10 * S },
+    ]
+    // The finished video lasts 7 s, the second of silence between the pieces included.
+    assert lesson.alignment.matched == 1.0 && lesson.alignment.cut_duration_us == 7 * S
+    // The second piece plays 4 s of talk in 2 s.
+    assert lesson.cut_words.map { w => w.text.clone() } == ["w2", "w3", "w4", "w10", "w11", "w12", "w13", "w16"]
+    // "w11" is said 11.2 to 11.6 s into the recording: 0.6 s into a piece played twice as fast from 10 s at 4 s.
+    assert lesson.places[11] == .Some(nz.analysis.style.Place { piece: 1, start_us: 4600000, end_us: 4800000 })
+    assert lesson.places[5] == .None
+    let placed: u64 = 0
+    for place in lesson.places { if place is .Some(_) { placed += 1 } }
+    assert lesson.cut_words.len() == placed
+    assert lesson.alignment.recording_pauses.len() == 19 && !lesson.alignment.cut_pauses.is_empty()
+    // The timeline does not say how the picture is framed.
+    assert lesson.picture.skipped is .Some(_)
+}
+
+priv fn at(scale: f32) -> nz.interchange.Transform { nz.interchange.Transform { scale, x: 0.0, y: -0.03, rotation: 0.0 } }
+
+priv fn text(start_us: i64, move style: nz.interchange.TextStyle) -> nz.interchange.TextClip {
+    nz.interchange.TextClip {
+        text: "two words", start_us, duration_us: 500000,
+        transform: .Some(nz.interchange.Transform { scale: 1.5, x: 0.0, y: 0.15, rotation: 0.0 }), style: .Some(style),
+        caption: true,
+    }
+}
+
+priv fn styled(size: f32, color: str) -> nz.interchange.TextStyle {
+    nz.interchange.TextStyle {
+        font: .Some("Montserrat"), size, color: "$color", bold: false, outline: .None, wrap: .None, shadow: .None,
+        letter_spacing: 0.0, line_spacing: 0.0,
+    }
+}
+
+/// The creator's CapCut look: a shadow and spacing, which the style keeps.
+priv fn yellow() -> nz.interchange.TextStyle {
+    let shadow = nz.interchange.TextShadow { color: "#000000", opacity: 0.41, blur: 23.0, distance: 5.0, angle: -45.0 }
+    nz.interchange.TextStyle { shadow: .Some(shadow), letter_spacing: 0.05, ..styled(60.0, "#fff059") }
+}
+
+priv fn hundredths(v: f32) -> i64 { std.f32.round(v * 100.0).to_i64() }
+
+test "framing_zoom_and_the_caption_look_come_from_the_timeline" {
+    let talk = words("w", 20)
+    let first = clip("t.mov", 0, 0, 2 * S, 1.0)
+    first.transform = .Some(at(1.3))
+    // The picture moves sideways halfway through the zoom, which stays one move.
+    first.keyframes = [
+        nz.interchange.Keyframe { at_us: 0, transform: at(1.1) },
+        nz.interchange.Keyframe { at_us: S, transform: nz.interchange.Transform { x: 0.05, ..at(1.2) } },
+        nz.interchange.Keyframe { at_us: 2 * S, transform: at(1.3) },
+    ]
+    let second = clip("t.mov", 2 * S, 5 * S, 2 * S, 1.0)
+    second.transform = .Some(at(1.6))
+    let titles = track(.Video, [])
+    titles.texts = [text(0, styled(40.0, "#ffffff")), text(S, yellow()), text(3 * S, yellow())]
+    let timeline = timeline([track(.Video, [first, second]), titles])
+    timeline.size = .Some((540, 960))
+    let taught = nz.analysis.style.lessons(timeline, "Reel", [recording("t.mov", talk)])
+    let .Ok(lesson) = taught[0] else { assert false; return }
+    let picture = lesson.picture.clone()
+    assert picture.skipped == .None
+    // Half a second apart, between the keyframes.
+    assert picture.framing.map { f => (f.time_us, hundredths(f.scale)) } == [
+        (200000, 112), (700000, 117), (1200000, 122), (1700000, 127), (2200000, 160), (2700000, 160), (3200000, 160),
+        (3700000, 160),
+    ]
+    for f in picture.framing { assert std.f32.abs(f.y + 0.03) < 1e-6 }
+    // A slow move, then a zoom at the cut.
+    let zooms = picture.zooms
+    assert zooms.map { z => (z.start_us, z.end_us, hundredths(z.from), hundredths(z.to)) } == [
+        (0, 2 * S, 110, 130), (2 * S, 2 * S, 130, 160),
+    ]
+    assert !zooms[0].at_cut && zooms[1].at_cut
+    // The look of most captions, its size on a frame 1080 pixels wide with the captions' own scale. Kept as evidence byte for
+    // byte as before a look could have a box, a highlight, key words or a case.
+    let .Some(look) = picture.look else { assert false; return }
+    let kept = r##"{"font":"Montserrat","size":180.0,"color":"#fff059","bold":false,"outline":null,"shadow":{"color":"#000000","opacity":0.41,"blur":23.0,"distance":5.0,"angle":-45.0},"letter_spacing":0.05,"line_spacing":0.0}"##
+    assert std.json.encode(look) == kept
+    assert std.json.decode<nz.analysis.style.CaptionLook>(kept)? == look
+}

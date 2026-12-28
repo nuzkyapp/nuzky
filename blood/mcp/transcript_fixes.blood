@@ -1,0 +1,370 @@
+/// Correcting words recognition misheard, in the transcript and in the captions that show them.
+namespace nz.mcp.transcript
+
+/// A word at `i` of the transcript corrected to `text`. One that shows something else than `expected` refuses the whole batch,
+/// so a shifted index cannot correct the wrong word.
+@derive(Eq, Show)
+pub struct Fix { pub i: u64, pub text: str, pub expected: Option<str> }
+
+/// A word corrected, for every place it is heard.
+@derive(Eq, Show)
+pub struct Fixed { pub i: u64, pub from: str, pub to: str }
+
+/// What correcting words does, as one atomic batch.
+pub struct Correction {
+    /// The corrections first, then the caption clips that show the words.
+    pub edits: Vec<nz.model.edit.EditCmd>
+    pub words: Vec<Fixed>
+    /// Caption clips whose text changes.
+    pub captions: Vec<str>
+    /// Caption clips showing a part of a corrected word that were left as they are, because another part of it was deleted,
+    /// moved off its time or edited by hand.
+    pub captions_kept: Vec<str>
+}
+
+/// One line of text, as a recognised word is.
+pub fn check_correction(text: str) -> str fails { nz.model.Error } {
+    let line = nz.unicode.trim(text).to_owned()
+    let length = std.text.char_count(line)
+    let printed = true
+    for c in line.chars() { if nz.unicode.char.is_control(c) { printed = false } }
+    if length == 0 || length > nz.model.MAX_CORRECTION_CHARS || !printed {
+        fail nz.mcp.failed("INVALID_CORRECTION: a word must be one line of 1 to ${nz.model.MAX_CORRECTION_CHARS} characters, not ${nz.unicode.quoted(line)}")
+    }
+    line
+}
+
+priv fn is_same(a: nz.model.WordCorrection, b: nz.model.WordCorrection) -> bool {
+    a.source_start_us == b.source_start_us && a.asset_id == b.asset_id && a.original == b.original
+}
+
+/// Corrects the words at the indices of `derived` the `fixes` name. A word heard twice, such as in a duplicated clip, is one
+/// recognised word: correcting it corrects every place it is heard.
+pub fn plan_correction(project: nz.model.Project, derived: Derived, fixes: [Fix]) -> Correction fails { nz.model.Error } {
+    if fixes.len == 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: give at least one correction") }
+    let corrections: Vec<(u64, nz.model.WordCorrection)> = []
+    for fix in fixes {
+        let i = fix.i
+        if i >= derived.words.len() { fail nz.mcp.failed("INVALID_WORD_INDEX: no word $i in the transcript") }
+        let word = derived.words[i]
+        if fix.expected is .Some(expected) {
+            let (reads, wanted) = (nz.unicode.trim(word.text).to_owned(), nz.unicode.trim(expected).to_owned())
+            if reads != wanted {
+                fail nz.mcp.failed("WORD_MISMATCH: word $i reads ${nz.unicode.quoted(reads)}, expected ${nz.unicode.quoted(wanted)}; read get_transcript again")
+            }
+        }
+        let text = check_correction(fix.text)?
+        let correction = nz.model.WordCorrection {
+            asset_id: word.asset_id.clone(),
+            source_start_us: word.source_start_us,
+            original: derived.recognised(word),
+            text,
+        }
+        if corrections.find_index({ c => is_same(c.1, correction) }) is .Some(k) {
+            if corrections[k].1.text != correction.text {
+                fail nz.mcp.failed("INVALID_CORRECTION: words ${corrections[k].0} and $i are the same recognised word; give it one text")
+            }
+        } else if correction.text != word.text {
+            corrections.push((i, correction))
+        }
+    }
+    let words = everywhere(derived, corrections)
+    let (captions, captions_kept) = caption_corrections(project, derived, words)
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    let changed: Vec<str> = []
+    for c in captions { changed.push(c.id.clone()) }
+    if !corrections.is_empty() {
+        let all: Vec<nz.model.WordCorrection> = []
+        for c in corrections { all.push(c.1.clone()) }
+        edits.push(.CorrectWords { corrections: all })
+    }
+    edits.append_move(caption_edits(captions))
+    edits.append_move(corrections_elsewhere(project, derived, words)?)
+    Correction { edits, words, captions: changed, captions_kept }
+}
+
+/// What recognition wrote for `word`.
+fn Derived.recognised(d: Derived, word: nz.model.speech.TimelineWord) -> str {
+    d.original(word) ?? word.text.clone()
+}
+
+/// Every place a corrected word is heard, with the text it shows now and the new text.
+priv fn everywhere(derived: Derived, corrections: [(u64, nz.model.WordCorrection)]) -> Vec<Fixed> {
+    let words: Vec<Fixed> = []
+    for i in 0..derived.words.len() {
+        let word = derived.words[i]
+        for (_, c) in corrections {
+            if c.source_start_us != word.source_start_us || c.asset_id != word.asset_id || c.original != derived.recognised(word) { continue }
+            words.push(Fixed { i, from: word.text.clone(), to: c.text.clone() })
+            break
+        }
+    }
+    words
+}
+
+/// The new text of a caption clip.
+@derive(Eq, Show)
+pub struct Rewritten { pub id: str, pub text: str }
+
+/// The edits that give captions their new texts; one with nothing left to show goes.
+priv fn caption_edits(captions: [Rewritten]) -> Vec<nz.model.edit.EditCmd> {
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    let emptied: Vec<str> = []
+    for c in captions { if c.text.is_empty() { emptied.push(c.id.clone()) } }
+    if !emptied.is_empty() { edits.push(.DeleteClips { clip_ids: emptied }) }
+    for c in captions { if !c.text.is_empty() { edits.push(retold(c)) } }
+    edits
+}
+
+priv fn retold(c: Rewritten) -> nz.model.edit.EditCmd {
+    .UpdateClip {
+        clip_id: c.id.clone(), text: .Some(c.text.clone()), transform: .None, volume: .None, style: .None, speed: .None, keep_pitch: .None,
+        reverse: .None, ramp: .None, adjust: .None, fade_in_us: .None, fade_out_us: .None, clean_voice: .None, dereverb: .None,
+        normalize: .None, leveler: .None, shape: .None, duck_db: .None, voice_effect: .None, equalizer: .None, room: .None, mono: .None,
+        background: .None, eye_contact: .None, flip_horizontal: .None, flip_vertical: .None, stabilize: .None, enhance: .None,
+        log: .None, lut: .None, chroma_key: .None, cutout: .None, shape_style: .None,
+    }
+}
+
+/// The edits that correct the captions of the project's other timelines, as a corrected word reads so in all of them. They
+/// leave the open timeline open.
+priv fn corrections_elsewhere(project: nz.model.Project, derived: Derived, corrected: [Fixed]) -> Vec<nz.model.edit.EditCmd> fails { nz.model.Error } {
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    for timeline in project.closed() {
+        let there = project.viewing(timeline.id)?
+        let heard = Derived {
+            sources: derived.sources.clone(),
+            originals: derived.originals.clone(),
+            words: nz.model.speech.map_words(there, derived.sources),
+            ..std.Default.default<Derived>()
+        }
+        let changes: Vec<Fixed> = []
+        for i in 0..heard.words.len() {
+            let word = heard.words[i]
+            for fix in corrected {
+                let same = derived.words[fix.i]
+                if same.source_start_us != word.source_start_us || same.asset_id != word.asset_id || same.text != word.text { continue }
+                changes.push(Fixed { i, from: word.text.clone(), to: fix.to.clone() })
+                break
+            }
+        }
+        let (captions, _) = caption_corrections(there, heard, changes)
+        if captions.is_empty() { continue }
+        edits.push(.OpenTimeline { timeline_id: timeline.id.clone() })
+        edits.append_move(caption_edits(captions))
+    }
+    if !edits.is_empty() { edits.push(.OpenTimeline { timeline_id: project.open_timeline().0 }) }
+    edits
+}
+
+priv fn is_edge(c: u32) -> bool { !nz.unicode.char.is_alphanumeric(c) }
+
+/// Text compared without case, the punctuation around it and how wide its spaces are.
+priv fn comparable(text: str) -> str { nz.unicode.to_lowercase(nz.unicode.trim_matches(nz.mcp.json.in_one_line(text), { c => is_edge(c) })) }
+
+/// A stretch of a caption's text and the new one for it.
+priv struct Replacement { start: u64, end: u64, text: str }
+
+/// What changes in one caption: the stretches lie in the text it had before any change.
+priv struct Planned { id: str, shown: str, all: Vec<Replacement> }
+
+priv fn middle(w: nz.model.speech.TimelineWord) -> i64 { w.start_us + (w.end_us - w.start_us) / 2 }
+
+/// A word of a caption's text and where it starts there.
+@derive(Eq, Show)
+priv struct Token { at: u64, text: str }
+
+priv fn tokens(text: str) -> Vec<Token> {
+    let all: Vec<Token> = []
+    let from: Option<u64> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        if nz.unicode.char.is_whitespace(next.c) {
+            if from is .Some(start) { all.push(Token { at: start, text: text[start..at].clone() }) }
+            from = .None
+        } else if from is .None {
+            from = .Some(at)
+        }
+        at += next.len
+    }
+    if from is .Some(start) { all.push(Token { at: start, text: text[start..text.len()].clone() }) }
+    all
+}
+
+/// The new text of caption clips that show corrected words: on the Captions track, a clip whose time holds the middle of the
+/// word and whose text has the word, compared without case and the punctuation around it, gets that word replaced. Its style
+/// and timing stay. A word twice in one caption is told apart by the words heard before it there. A word shown in parts over
+/// several captions changes in each of them; an empty text means the clip has nothing left to show. Also returns the captions
+/// left as they are because a part of a word there no longer reads as Nuzky made it.
+pub fn caption_corrections(project: nz.model.Project, derived: Derived, changes: [Fixed]) -> (Vec<Rewritten>, Vec<str>) {
+    let captions: Vec<view nz.model.Clip> = []
+    for t in 0..project.tracks.len() {
+        if !project.tracks[t].is_speech_captions() { continue }
+        for c in 0..project.tracks[t].clips.len() {
+            let clip: view nz.model.Clip = project.tracks[t].clips[c]
+            captions.push(clip)
+        }
+    }
+    let planned: Vec<Planned> = []
+    let kept: Vec<str> = []
+    if changes.len == 0 || captions.is_empty() { return ([], []) }
+    let made = derived.caption_words()
+    for change in changes {
+        if change.i >= derived.words.len() { continue }
+        let word = derived.words[change.i]
+        let wanted = comparable(word.text)
+        if wanted.is_empty() { continue }
+        let found = false
+        for clip in captions {
+            if !clip.contains(middle(word)) { continue }
+            let .Text(t) = clip.content else { continue }
+            let .Some(at) = place_in(derived, change.i, wanted, clip, t) else { continue }
+            found = true
+            let new = replaced(t.text[at.from..at.to].clone(), word.text, made[change.i].text, change.to)
+            plan(mut planned, clip.id, t.text, Replacement { start: at.from, end: at.to, text: new })
+        }
+        if !found { kept.append_move(split_correction(mut planned, captions, word, change.to)) }
+    }
+    kept.sort()
+    kept.dedup()
+    (rewritten(mut planned), kept)
+}
+
+/// Where the text of the caption `clip` says word `i` of `derived`, `wanted` as [[comparable]] has it.
+priv fn place_in(derived: Derived, i: u64, wanted: str, clip: nz.model.Clip, t: nz.model.TextClip) -> Option<nz.model.ByteRange> {
+    // A corrected word may hold a space, so it may span several words of a caption.
+    let length = nz.unicode.split_whitespace(derived.words[i].text).len()
+    let words = tokens(t.text)
+    let matching: Vec<nz.model.ByteRange> = []
+    for k in 0..words.len() {
+        if k + length > words.len() { break }
+        let last = words[k + length - 1]
+        let range = nz.model.ByteRange { from: words[k].at, to: last.at + last.text.len() }
+        if comparable(t.text[range.from..range.to]) == wanted { matching.push(range) }
+    }
+    if matching.is_empty() { return .None }
+    // A karaoke caption knows when each of its words is said, which also holds after its start was trimmed off; other captions
+    // count the word's earlier repeats inside them.
+    if nz.model.spoken_word(t.text, t.words, middle(derived.words[i]) - clip.start_us) is .Some(said) {
+        for m in matching { if m.from == said.from { return .Some(m) } }
+    }
+    let before: u64 = 0
+    for k in 0..i { if clip.contains(middle(derived.words[k])) && comparable(derived.words[k].text) == wanted { before += 1 } }
+    .Some(matching[std.num.min(before, matching.len() - 1)])
+}
+
+priv fn rewritten(mut planned: Vec<Planned>) -> Vec<Rewritten> {
+    let changed: Vec<Rewritten> = []
+    for p in mut planned { p.all.sort_by_key({ r => r.start }) }
+    for p in planned {
+        let (out, last) = ("", 0u64)
+        for r in p.all {
+            out.push(p.shown[last..r.start])
+            out.push(r.text)
+            last = r.end
+        }
+        out.push(p.shown[last..p.shown.len()])
+        if out != p.shown { changed.push(Rewritten { id: p.id.clone(), text: out }) }
+    }
+    changed
+}
+
+priv fn plan(mut planned: Vec<Planned>, id: str, shown: str, move new: Replacement) {
+    let at = planned.find_index({ p => p.id == id }) ?? planned.len()
+    if at == planned.len() { planned.push(Planned { id: id.clone(), shown: shown.clone(), all: [] }) }
+    for r in planned[at].all { if new.end > r.start && new.start < r.end { return } }
+    planned[at].all.push(new)
+}
+
+/// A word of the captions a corrected word is shown in: which clip, and the word there.
+priv struct Shown { clip: u64, token: Token }
+
+/// The words `said` of a caption, how many of them and where they are.
+@derive(Copy)
+priv struct PartOf { clip: u64, start: u64, end: u64, size: u64 }
+
+/// A word with more words than fit a caption was shown in parts over consecutive captions (`nz.analysis.group_words`), and a
+/// shorter correction may have left fewer parts than its time. Its parts are found in the captions its time overlaps, exactly
+/// as Nuzky wrote them, and each gets its share of the new text: as many words as it had, the last part the rest. A part left
+/// without a word goes, and so does a caption left empty. When a part was deleted, moved off the word's time or edited by hand,
+/// no part changes, since the new text could overwrite what the user wrote; the captions that still show some of the word are
+/// returned instead.
+priv fn split_correction(mut planned: Vec<Planned>, captions: [view nz.model.Clip], word: nz.model.speech.TimelineWord, text: str) -> Vec<str> {
+    let near: Vec<u64> = []
+    for i in 0..captions.len { if captions[i].start_us < word.end_us && captions[i].end_us() > word.start_us { near.push(i) } }
+    near.sort_by_key({ i => captions[i].start_us })
+    let shown: Vec<Shown> = []
+    for i in near { if captions[i].content is .Text(t) { for token in tokens(t.text) { shown.push(Shown { clip: i, token: token.clone() }) } } }
+    let said = tokens(word.text)
+    let .Some(from) = run_of(shown, said) else {
+        let left: Vec<str> = []
+        for w in shown {
+            let read = comparable(w.token.text)
+            if said.any({ s => comparable(s.text) == read }) { left.push(captions[w.clip].id.clone()) }
+        }
+        left.dedup()
+        return left
+    }
+    let parts: Vec<PartOf> = []
+    for k in from..from + said.len() {
+        let (clip, start) = (shown[k].clip, shown[k].token.at)
+        let end = start + shown[k].token.text.len()
+        let n = parts.len()
+        if n > 0 && parts[n - 1].clip == clip {
+            parts[n - 1] = PartOf { end, size: parts[n - 1].size + 1, ..parts[n - 1] }
+        } else {
+            parts.push(PartOf { clip, start, end, size: 1 })
+        }
+    }
+    let new = tokens(text)
+    let used: u64 = 0
+    for i in 0..parts.len() {
+        let (part, left, later) = (parts[i], new.len() - used, parts.len() - 1 - i)
+        // Every later part keeps a word while there are enough.
+        let wanted = if later == 0 { left } else { std.num.max(std.num.min(part.size, if left > later { left - later } else { 0 }), 1) }
+        let take = std.num.min(wanted, left)
+        let mine: Vec<str> = []
+        for k in used..used + take { mine.push(new[k].text.clone()) }
+        used += take
+        let .Text(t) = captions[part.clip].content else { continue }
+        let (start, end) = if mine.is_empty() { with_a_space(t.text, part.start, part.end) } else { (part.start, part.end) }
+        plan(mut planned, captions[part.clip].id, t.text, Replacement { start, end, text: std.text.join(mine, " ") })
+    }
+    []
+}
+
+/// Where `said` stands word for word among `shown`.
+priv fn run_of(shown: [Shown], said: [Token]) -> Option<u64> {
+    for from in 0..shown.len {
+        if from + said.len > shown.len { break }
+        let same = true
+        for k in 0..said.len { if shown[from + k].token.text != said[k].text { same = false } }
+        if same { return .Some(from) }
+    }
+    .None
+}
+
+/// The stretch with a space beside it, so the words left are still one space apart.
+priv fn with_a_space(shown: str, start: u64, end: u64) -> (u64, u64) {
+    let rest = shown[end..shown.len()]
+    let after = rest.len() - nz.unicode.trim_start(rest).len()
+    if end + after < shown.len() { return (start, end + after) }
+    (nz.unicode.trim_end(shown[0..start]).len(), end)
+}
+
+/// A caption word that reads as Nuzky made it, as `recognised` or with the capital of a sentence, `opening`, takes the
+/// correction as it is. One edited by hand keeps its own punctuation around the corrected word and its capital first letter.
+priv fn replaced(token: str, recognised: str, opening: str, text: str) -> str {
+    if token == recognised || token == opening { return text.clone() }
+    let bare = nz.unicode.trim_start_matches(token, { c => is_edge(c) })
+    let lead = token[0..token.len() - bare.len()]
+    let core = nz.unicode.trim_matches(token, { c => is_edge(c) })
+    let trail = token[lead.len() + core.len()..token.len()]
+    let new = nz.unicode.trim_matches(text, { c => is_edge(c) }).to_owned()
+    if !core.is_empty() && !new.is_empty() && nz.unicode.char.is_uppercase(std.text.decode_char(core, 0).c) {
+        let first = std.text.decode_char(new, 0)
+        if nz.unicode.char.is_lowercase(first.c) { new = "${nz.unicode.char.to_uppercase(first.c)}${new[first.len..new.len()]}" }
+    }
+    "$lead$new$trail"
+}

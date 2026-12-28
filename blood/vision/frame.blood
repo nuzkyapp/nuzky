@@ -1,0 +1,269 @@
+/// Rendered RGBA frames and the few measures and resamplings the models need.
+namespace nz.vision.frame
+
+/// A place in pixels or in fractions of a picture; the JSON is a list of the four.
+@derive(Copy, Eq, Show) pub struct Box { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+@derive(Copy, Eq, Show) pub struct Point { pub x: f32, pub y: f32 }
+
+/// A `Box` in whole pixels.
+@derive(Copy, Eq, Show) pub struct Whole { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+
+/// A text and where it is; the JSON is `[text, [x, y, w, h]]`.
+@derive(Eq, Show) pub struct Spot { pub text: str, pub at: Box }
+
+fn Box.scaled(b: Box, k: f32) -> Box { Box { x: b.x * k, y: b.y * k, w: b.w * k, h: b.h * k } }
+
+fn Box.area(b: Box) -> f32 { b.w * b.h }
+
+fn Box.centre(b: Box) -> Point { Point { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 } }
+
+fn Box.whole(b: Box) -> Whole { Whole { x: std.f32.round(b.x).to_i64(), y: std.f32.round(b.y).to_i64(), w: std.f32.round(b.w).to_i64(), h: std.f32.round(b.h).to_i64() } }
+
+fn Point.pair(p: Point) -> [f32; 2] { [p.x, p.y] }
+
+fn Point.of(at: [f32; 2]) -> Point { Point { x: at[0], y: at[1] } }
+
+/// Straight RGBA, as the renderer returns it.
+pub struct Frame { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
+
+/// Rec. 709 luma in 0..1, one value per pixel.
+pub fn Frame.luma(f: Frame) -> Vec<f32> {
+    let rgba = f.rgba.view_of()
+    let n = rgba.len() / 4
+    let out = std.Vec.filled<f32>(n, 0.0)
+    let to = out.view_of_mut()
+    for i in 0..n {
+        let at = i * 4
+        to[i] = (0.2126 * rgba[at].to_f32() + 0.7152 * rgba[at + 1].to_f32() + 0.0722 * rgba[at + 2].to_f32()) / 255.0
+    }
+    out
+}
+
+/// Bilinear RGB in 0..1 at a point in pixel coordinates; outside the frame is black.
+pub fn Frame.sample(f: Frame, x: f32, y: f32) -> [f32; 3] {
+    let (w, h) = (f.width.to_i64(), f.height.to_i64())
+    let (px, py) = (x - 0.5, y - 0.5)
+    let (left, top) = (std.f32.floor(px), std.f32.floor(py))
+    let (fx, fy) = (px - left, py - top)
+    let (x0, y0) = (left.to_i64(), top.to_i64())
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    if x0 < -1 || y0 < -1 || x0 >= w || y0 >= h { return out }
+    for dy in 0..2i64 {
+        let wy = if dy == 0 { 1.0 - fy } else { fy }
+        for dx in 0..2i64 {
+            let wx = if dx == 0 { 1.0 - fx } else { fx }
+            let (cx, cy) = (x0 + dx, y0 + dy)
+            if cx < 0 || cy < 0 || cx >= w || cy >= h { continue }
+            let i = ((cy * w + cx) * 4).to_u64()
+            let weight = wx * wy / 255.0
+            out[0] += f.rgba[i].to_f32() * weight
+            out[1] += f.rgba[i + 1].to_f32() * weight
+            out[2] += f.rgba[i + 2].to_f32() * weight
+        }
+    }
+    out
+}
+
+/// The run of source pixels one output pixel covers: where it starts, and where its weights lie in a list of all.
+@derive(Copy) priv struct Span { first: u64, from: u64, to: u64 }
+
+priv fn spans(count: u32, scale: f32, most: u32) -> (Vec<Span>, Vec<f32>) {
+    let (out, weights): (Vec<Span>, Vec<f32>) = ([], [])
+    for o in 0..count {
+        let (a, b) = (o.to_f32() * scale, std.f32.min((o + 1).to_f32() * scale, most.to_f32()))
+        let (first, end) = (std.f32.floor(a).to_u64(), std.f32.ceil(b).to_u64())
+        let from_ = weights.len()
+        let total: f32 = 0.0
+        for i in first..std.num.max(end, first) {
+            let weight = std.f32.min((i + 1).to_f32(), b) - std.f32.max(i.to_f32(), a)
+            total += weight
+            weights.push(weight)
+        }
+        for i in from_..weights.len() { weights[i] = weights[i] / total }
+        out.push(Span { first, from: from_, to: weights.len() })
+    }
+    (out, weights)
+}
+
+/// Area-averaged copy at `width`×`height`: shrinking averages every source pixel it covers, so a small copy does not alias
+/// the way point sampling would.
+pub fn Frame.resized(f: Frame, width: u32, height: u32) -> Frame {
+    if width == f.width && height == f.height { return Frame { width, height, rgba: f.rgba.clone() } }
+    let (sx, sy) = (f.width.to_f32() / width.to_f32(), f.height.to_f32() / height.to_f32())
+    if sx <= 1.0 && sy <= 1.0 { return enlarged(f, width, height, sx, sy) }
+    let (cols, col_weights) = spans(width, sx, f.width)
+    let (rows, row_weights) = spans(height, sy, f.height)
+    let stride = f.width.to_u64() * 4
+    let rgba = std.Vec.filled<u8>(width.to_u64() * height.to_u64() * 4, 255)
+    let line = std.Vec.filled<f32>(stride, 0.0)
+    for y in 0..rows.len() {
+        for x in 0..line.len() { line[x] = 0.0 }
+        let row = rows[y]
+        for r in row.from..row.to {
+            let start = (row.first + r - row.from) * stride
+            weigh(f.rgba.view_of()[start..start + stride], row_weights[r], mut line.view_of_mut())
+        }
+        let out = y * width.to_u64() * 4
+        across(line, cols, col_weights, mut rgba.slice_mut(out, out + width.to_u64() * 4))
+    }
+    Frame { width, height, rgba }
+}
+
+/// Adds a row of pixels, `weight` times, to `line`.
+priv fn weigh(row: [u8], weight: f32, mut line: [f32]) {
+    assert row.len() == line.len()
+    for i in 0..row.len() { line[i] += row[i].to_f32() * weight }
+}
+
+priv fn across(line: [f32], cols: [Span], weights: [f32], mut out: [u8]) {
+    for x in 0..cols.len() {
+        let col = cols[x]
+        let (r, g, b): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        let at = col.first * 4
+        for i in col.from..col.to {
+            let weight = weights[i]
+            r += line[at] * weight
+            g += line[at + 1] * weight
+            b += line[at + 2] * weight
+            at += 4
+        }
+        out[x * 4] = std.f32.round(r).to_u8()
+        out[x * 4 + 1] = std.f32.round(g).to_u8()
+        out[x * 4 + 2] = std.f32.round(b).to_u8()
+    }
+}
+
+priv fn enlarged(f: Frame, width: u32, height: u32, sx: f32, sy: f32) -> Frame {
+    let rgba = Vec.with_capacity<u8>(width.to_u64() * height.to_u64() * 4)
+    for y in 0..height {
+        for x in 0..width {
+            let p = f.sample((x.to_f32() + 0.5) * sx, (y.to_f32() + 0.5) * sy)
+            for v in p { rgba.push(std.f32.round(v * 255.0).to_u8()) }
+            rgba.push(255)
+        }
+    }
+    Frame { width, height, rgba }
+}
+
+/// A copy whose long side is at most `side`.
+pub fn Frame.fit(f: Frame, side: u32) -> Frame {
+    let long = std.num.max(f.width, f.height)
+    if long <= side { return f.resized(f.width, f.height) }
+    let k = side.to_f32() / long.to_f32()
+    f.resized(std.num.max(std.f32.round(f.width.to_f32() * k).to_u32(), 1), std.num.max(std.f32.round(f.height.to_f32() * k).to_u32(), 1))
+}
+
+/// Variance of the 3×3 Laplacian of luma inside `rect`, the usual focus measure: a sharp picture has strong local contrast,
+/// a blurred or shaken one has little. Scaled to 8-bit luma steps.
+fn sharpness(luma: [f32], width: u32, height: u32, rect: Box) -> f32 {
+    let (w, h) = (width.to_i64(), height.to_i64())
+    let (x0, y0) = (bounded(std.f32.floor(rect.x), w), bounded(std.f32.floor(rect.y), h))
+    let (x1, y1) = (bounded(std.f32.ceil(rect.x + rect.w), w), bounded(std.f32.ceil(rect.y + rect.h), h))
+    let (sum, squares): (f64, f64) = (0.0, 0.0)
+    let step = width.to_u64()
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * w + x).to_u64()
+            let v = (4.0 * luma[i] - luma[i - 1] - luma[i + 1] - luma[i - step] - luma[i + step]).to_f64() * 255.0
+            sum += v
+            squares += v * v
+        }
+    }
+    let n = (std.num.max(y1 - y0, 0) * std.num.max(x1 - x0, 0)).to_f64()
+    if n < 1.0 { return 0.0 }
+    let mean = sum / n
+    std.f64.max(squares / n - mean * mean, 0.0).to_f32()
+}
+
+/// `v` as a pixel that has neighbours on both sides.
+priv fn bounded(v: f32, side: i64) -> i64 { std.num.max(std.num.min(v.to_i64(), side - 1), 1) }
+
+/// 1 for a well exposed picture, less as it gets dark or bright on average or loses detail to crushed shadows and blown
+/// highlights.
+fn exposure(luma: [f32]) -> f32 {
+    if luma.is_empty() { return 0.0 }
+    let count = luma.len().to_f32()
+    let (sum, clipped): (f32, u64) = (0.0, 0)
+    for v in luma {
+        sum += v
+        if !(v >= 0.02 && v <= 0.98) { clipped += 1 }
+    }
+    let off = (sum / count - 0.5).abs() * 2.0
+    let level = 1.0 - off * off
+    (level * (1.0 - 2.0 * (clipped.to_f32() / count))).clamp(0.0, 1.0)
+}
+
+/// Share of `inner` that lies inside `outer`.
+fn inside(inner: Box, outer: Box) -> f32 {
+    let area = inner.area()
+    if area <= 0.0 { return 0.0 }
+    let w = std.f32.min(inner.x + inner.w, outer.x + outer.w) - std.f32.max(inner.x, outer.x)
+    let h = std.f32.min(inner.y + inner.h, outer.y + outer.h) - std.f32.max(inner.y, outer.y)
+    (std.f32.max(w, 0.0) * std.f32.max(h, 0.0) / area).clamp(0.0, 1.0)
+}
+
+priv fn floats(bytes: [u8], mut at: u64, depth: u64, count: u64) -> Vec<f32> fails { std.json.Bad } {
+    let start = at
+    let list = std.Json.from_json_at<Vec<f32>>(bytes, mut at, depth)?
+    if list.len() != count { fail std.json.Bad { at: start, field: .None, expected: "a list of $count numbers", found: .Open } }
+    list
+}
+
+impl std.Json for Box {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) { std.Json.to_json([b.x, b.y, b.w, b.h].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let v = floats(bytes, mut at, depth, 4)?
+        Box { x: v[0], y: v[1], w: v[2], h: v[3] }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Box") }
+}
+
+impl std.Json for Point {
+    fn to_json(p: Self, mut out: [u8], mut at: u64) { std.Json.to_json([p.x, p.y].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let v = floats(bytes, mut at, depth, 2)?
+        Point { x: v[0], y: v[1] }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Point") }
+}
+
+impl std.Json for Whole {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) { std.Json.to_json([b.x, b.y, b.w, b.h].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let v = std.Json.from_json_at<Vec<i64>>(bytes, mut at, depth)?
+        if v.len() != 4 { fail std.json.Bad { at: start, field: .None, expected: "a list of 4 numbers", found: .Open } }
+        Whole { x: v[0], y: v[1], w: v[2], h: v[3] }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Whole") }
+}
+
+impl std.Json for Spot {
+    fn to_json(s: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(s.text, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(s.at, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        step(bytes, mut at, '[')?
+        let text = std.Json.from_json_at<str>(bytes, mut at, depth + 1)?
+        step(bytes, mut at, ',')?
+        let place = std.Json.from_json_at<Box>(bytes, mut at, depth + 1)?
+        step(bytes, mut at, ']')?
+        Spot { text, at: place }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Spot") }
+}
+
+priv fn step(bytes: [u8], mut at: u64, mark: u8) fails { std.json.Bad } {
+    let here = std.json.skip_ws(bytes, at)
+    if here >= bytes.len() || bytes[here] != mark { fail std.json.Bad { at: here, field: .None, expected: "a list of a text and its place", found: .Other } }
+    at = here + 1
+}

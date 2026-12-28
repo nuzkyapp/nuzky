@@ -1,0 +1,352 @@
+/// What a person can send when Nuzky misbehaves: a log of what went wrong and what they did in the `logs` folder of Nuzky's
+/// data folder, and a report that adds the version, system, graphics, the project's shape and the format of its files.
+/// Nothing is sent anywhere; the person attaches the report to an issue they submit themselves.
+///
+/// The log keeps no one's work or identity. Text between double quotes, curly quotes or backticks, where captions, project
+/// names and other typed text appear in error messages, is left out, a path keeps only its file's extension, the names of the
+/// projects opened since starting or drawn on Home and of their files go, and tokens and keys are hidden. Debug and trace
+/// records stay in the terminal.
+namespace nz.app.diagnostics
+
+/// How much of the log a report includes.
+priv const TAIL_LINES: u64 = 300
+priv const REPORT_ACTIONS: u64 = 100
+/// A project's files a report describes; past this many, more do not tell more.
+priv const MAX_FILES: u64 = 30
+/// What of a report goes into the issue form's address, which GitHub limits in length.
+priv const SUMMARY_FILES: u64 = 5
+priv const SUMMARY_ACTIONS: u64 = 15
+priv const SUMMARY_ERRORS: u64 = 3
+priv const REPORT: str = "nuzky-report-"
+priv const REPORTS_KEPT: u64 = 5
+priv const RUNNING: str = "running-"
+/// A marker while it is being locked, before it is published under `RUNNING`.
+priv const STARTING: str = "starting-"
+priv const MARKER_BYTES: u64 = 64 * 1024
+
+/// The file this app holds locked while it runs and removes when it quits.
+struct Marker { path: str, file: std.os.Fd }
+
+priv fn Marker.release(move m: Marker) needs { std.sys.Fs } {
+    let Marker { file, .. } = move m
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// What Rust keeps in statics.
+struct Known {
+    log: Option<nz.app.diagnostics.LogFile> = .None
+    /// What the terminal hears; none without one.
+    terminal: Option<nz.app.diagnostics.Filter> = .None
+    /// Where the Nuzky before this one crashed, when it could note it.
+    last_crash: Option<nz.app.crash.Crash> = .None
+    marker: Option<Marker> = .None
+    graphics: Option<str> = .None
+}
+
+fn Known.release(move k: Known) needs { std.sys.Fs } {
+    let Known { marker, .. } = move k
+    if move marker is .Some(m) { Marker.release(move m) }
+}
+
+pub fn logs_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.session.files.join(nz.session.store.data_dir(), "logs") }
+
+/// Whether a Nuzky that ran before this one ended without quitting: it crashed, hung and was killed, or the computer lost
+/// power.
+pub fn crashed_before(state: nz.app.State) -> bool { state.crashed.with({ c => c.load(.Relaxed) }) }
+
+/// The app found out itself that the Nuzky before this one crashed or did not start.
+pub fn ended_unexpectedly(state: nz.app.State) { state.crashed.with({ c => c.store(true, .Relaxed) }) }
+
+/// What the report says of how the Nuzky before this one ended.
+fn how_it_ended(state: nz.app.State) -> str {
+    let crash = last_crash(state)
+    if crash is .Some(c) { return c.sentence() }
+    "No crash was noted: something outside Nuzky ended it, such as Task Manager or a shutdown, the computer stopped, or the crash ended it before Nuzky could note it."
+}
+
+priv fn last_crash(state: nz.app.State) -> Option<nz.app.crash.Crash> { state.known({ mut k => k.last_crash.clone() }) ?? .None }
+
+/// The Nuzky before this one restarted to update.
+pub fn ended_for_update(state: nz.app.State) {
+    state.crashed.with({ c => c.store(false, .Relaxed) })
+    let _ = state.known({ mut k => { k.last_crash = .None } })
+}
+
+/// What `watch_for_crashes` and `quit` need.
+pub bundle Marking = { std.sys.Fs, std.sys.Process, nz.app.Native, nz.analysis.native.Speech }
+
+/// Every running Nuzky holds a lock on a file of its own in `dir`. A file nobody holds was left by one that never quit;
+/// files another open Nuzky window holds stay. A file shows under `RUNNING` only once it is locked, so a Nuzky starting at
+/// the same moment never takes it for a crash. A crash writes where it happened into the file. Answers the file's path, which
+/// quitting removes.
+pub fn watch_for_crashes(state: nz.app.State, dir: str) -> str needs { Marking } fails { nz.model.Error } {
+    try { watch(state, dir)? } catch { std.sys.IoError { kind, .. } => fail nz.model.Error.new(nz.engine.files.system_text(kind)) }
+}
+
+priv fn watch(state: nz.app.State, dir: str) -> str needs { Marking } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let newest: Option<(i64, nz.app.crash.Crash)> = .None
+    for entry in std.sys.Fs.list(dir)? {
+        let running = entry.name.starts_with(RUNNING)
+        if !running && !entry.name.starts_with(STARTING) { continue }
+        let path = nz.session.files.join(dir, entry.name)
+        let .Some((at, text)) = left_behind(path) else { continue }
+        if running {
+            ended_unexpectedly(state)
+            let later = if newest is .Some(n) { at > n.0 } else { true }
+            if later && nz.app.crash.Crash.read(text) is .Some(crash) { newest = .Some((at, crash.clone())) }
+        }
+        nz.engine.files.discard(path)
+    }
+    let crash: Option<nz.app.crash.Crash> = if newest is .Some(n) { .Some(n.1.clone()) } else { .None }
+    let pid = std.sys.Process.pid()
+    let starting = nz.session.files.join(dir, "$STARTING$pid")
+    let path = nz.session.files.join(dir, "$RUNNING$pid")
+    let file: std.os.Fd = std.sys.Fs.open(starting, .Truncate)?
+    if (try hold(file, starting, path)) is .Err(e) {
+        std.sys.Fs.close_quiet(move file)
+        fail e
+    }
+    nz.app.crash.install(file)
+    let marker = Marker { path: path.clone(), file: move file }
+    let before: Option<Marker> = state.known.with_mutex({ mut k =>
+        k.last_crash = crash
+        std.mem.replace(mut k.marker, .Some(move marker))
+    })
+    if move before is .Some(old) { Marker.release(move old) }
+    path
+}
+
+priv fn hold(file: std.os.Fd, starting: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.lock(file, .Exclusive)?
+    std.sys.Fs.rename(starting, path)?
+}
+
+/// When a marker nobody holds was written and what it says.
+priv fn left_behind(path: str) -> Option<(i64, str)> needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move file)
+    if (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)).is_err() { return .None }
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(file, 0, MARKER_BYTES, mut bytes) ?? 0
+    let at: i64 = if (try std.sys.Fs.stat_fd(file)) is .Ok(stat) { stat.modified.ns } else { 0 }
+    .Some((at, bytes.to_str() ?? ""))
+}
+
+/// Quitting normally is not a crash.
+pub fn quit(state: nz.app.State) needs { std.sys.Fs } {
+    let path = state.known({ mut k => if k.marker is .Some(m) { m.path.clone() } else { "" } }) ?? ""
+    if !path.is_empty() { nz.engine.files.discard(path) }
+}
+
+/// The GPU and graphics backend the preview draws with.
+pub fn set_graphics(state: nz.app.State, adapter: str) { let _ = state.known({ mut k => { k.graphics = .Some(adapter.clone()) } }) }
+
+priv fn graphics(state: nz.app.State) -> Option<str> { state.known({ mut k => k.graphics.clone() }) ?? .None }
+
+pub fn graphics_known(state: nz.app.State) -> bool { graphics(state).is_some() }
+
+/// What the app knows of the computer that Nuzky does not read itself.
+@derive(Default, Eq, Show)
+pub struct Computer {
+    pub memory_gb: Option<u64>
+    /// The ids of the speech models downloaded.
+    pub speech_models: Vec<str>
+    /// The face and subject models are installed.
+    pub face_models: bool = false
+}
+
+/// Where Help improve Nuzky asks for them, before each round. The shell has the layer, which holds no state.
+pub shareable service AskComputer { fn computer() -> Computer from {} }
+
+/// The computer and this Nuzky, a fact a line.
+pub fn about(state: nz.app.State, version: str, computer: Computer) -> Vec<str> needs { std.sys.Fs, nz.app.Native } {
+    let lines: Vec<str> = [
+        "Nuzky $version",
+        "System: ${nz.app.feedback.system()}",
+        "Graphics: ${graphics(state) ?? "the preview has not started"}",
+    ]
+    if computer.memory_gb is .Some(gb) { lines.push("Memory: $gb GB") }
+    let speech = if computer.speech_models.is_empty() { "none" } else { std.text.join(computer.speech_models, ", ") }
+    lines.push("Speech models: $speech")
+    lines.push("Face and subject models: ${if computer.face_models { "installed" } else { "not installed" }}")
+    if crashed_before(state) {
+        lines.push("The Nuzky before this one closed unexpectedly.")
+        lines.push(how_it_ended(state))
+    }
+    lines
+}
+
+/// What `about` says of the computer, for Help improve Nuzky.
+pub fn facts(state: nz.app.State, computer: Computer) -> nz.serde.Value {
+    let facts = nz.serde.Sorted.new<nz.serde.Value>()
+    facts.insert("graphics", said(graphics(state)))
+    facts.insert("memoryGb", if computer.memory_gb is .Some(gb) { nz.serde.Value.Unsigned(gb) } else { .Null })
+    facts.insert("speechModels", texts(computer.speech_models))
+    facts.insert("faceModels", .Bool(computer.face_models))
+    facts.insert("crashedBefore", .Bool(crashed_before(state)))
+    facts.insert("crash", if last_crash(state) is .Some(crash) { crash_value(crash) } else { nz.serde.Value.Null })
+    .Object(facts)
+}
+
+priv fn crash_value(crash: nz.app.crash.Crash) -> nz.serde.Value { nz.serde.parse(std.json.encode(crash)) ?? .Null }
+
+fn said(text: Option<str>) -> nz.serde.Value { if text is .Some(t) { .Text(t.clone()) } else { .Null } }
+
+fn texts(all: [str]) -> nz.serde.Value {
+    let out: Vec<nz.serde.Value> = []
+    for text in all { out.push(.Text(text.clone())) }
+    .List(out)
+}
+
+/// The open project's shape, then a line for each of its files: what they are, never what they are called.
+pub fn project_lines(project: nz.model.Project, ai_editing: bool, jobs: u64, describe: (nz.model.Asset) -> str) -> Vec<str> {
+    let (video, audio, texts, clips) = (0u64, 0u64, 0u64, 0u64)
+    let captions = false
+    for track in project.tracks {
+        match track.kind { .Video => video += 1, .Audio => audio += 1, .Text => texts += 1 }
+        clips += track.clips.len()
+        if track.is_captions() { captions = true }
+    }
+    let seconds = std.text.fmt_f64_fixed_ties_even(project.duration_us().to_f64() / 1000000.0, 1)
+    let line = "Project: ${project.canvas.width}×${project.canvas.height} ${project.canvas.fps} fps · $seconds s · $video video, $audio audio, $texts text tracks"
+    if captions { line.push(" with captions") }
+    line.push(" · $clips clips · ${project.assets.len()} files")
+    if project.has_timelines() { line.push(" · the open one of ${project.timelines.len()} timelines") }
+    if ai_editing { line.push(" · an AI edit is running") }
+    if jobs > 0 { line.push(" · $jobs jobs running") }
+    let lines: Vec<str> = [line]
+    for i in 0..std.num.min(project.assets.len(), MAX_FILES) {
+        let kind = match project.assets[i].kind { .Video => "video", .Audio => "audio", .Image => "image" }
+        lines.push("File ${i + 1} ($kind, ${uses(project, project.assets[i].id)} clips): ${describe(project.assets[i])}")
+    }
+    lines
+}
+
+/// How many clips show or play a file, on every timeline.
+priv fn uses(project: nz.model.Project, id: str) -> u64 {
+    let count: u64 = 0
+    for track in project.all_tracks() {
+        for clip in track.clips {
+            let shown = match clip.content {
+                .Media(m) => m.asset_id == id
+                .Graphic(g) => nz.model.scene.images(g.scene).contains(id)
+                _ => false
+            }
+            if shown { count += 1 }
+        }
+    }
+    count
+}
+
+/// The newest `n` of them.
+priv fn newest(items: Vec<str>, n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in std.num.max(items.len(), n) - n..items.len() { out.push(items[i].clone()) }
+    out
+}
+
+pub struct Report {
+    /// The file the person attaches to the issue.
+    pub full: str
+    /// What fits into the issue form's address, a line each.
+    pub summary: Vec<str>
+}
+
+/// Everything that can help reproduce a bug: this Nuzky and the computer, the project and its files, what the person and the
+/// AI did, and the end of the log. The log, and with it the actions, was cleaned when written.
+pub fn report(about: Vec<str>, project: Vec<str>, dir: str) -> Report needs { std.sys.Fs } {
+    let log = nz.app.diagnostics.log_lines(dir)
+    let (actions, sources): (Vec<str>, Vec<str>) = ([], [])
+    let (errors, warnings) = (0u64, 0u64)
+    for line in log {
+        if cut(line, " INFO action: ") is .Some((at, what)) { actions.push("$at $what") }
+        if line.contains(" WARN ") { warnings += 1 }
+        if cut(line, " ERROR ") is .Some((_, rest)) {
+            errors += 1
+            sources.push(if cut(rest, ": ") is .Some((target, _)) { target.clone() } else { "" })
+        }
+    }
+    let recent = newest(actions, REPORT_ACTIONS)
+    let tail = newest(log, TAIL_LINES)
+    let full = "${std.text.join(about, "\n")}\n${std.text.join(project, "\n")}\n\n"
+    full.push(listed("Last ${recent.len()} actions", recent, "No actions recorded yet."))
+    full.push("\n${listed("Last ${tail.len()} lines of the log", tail, "The log is empty.")}")
+
+    let summary = about.clone()
+    for i in 0..std.num.min(project.len(), SUMMARY_FILES + 1) { summary.push(project[i].clone()) }
+    if project.len() > SUMMARY_FILES + 1 { summary.push("…and ${project.len() - SUMMARY_FILES - 1} more files") }
+    summary.push("Last actions:")
+    for action in newest(actions, SUMMARY_ACTIONS) { summary.push("  $action") }
+    summary.push("Log: $errors errors, $warnings warnings${named(newest(sources, SUMMARY_ERRORS))}")
+    Report { full, summary }
+}
+
+/// The summary fills the public issue form by itself, so it names where the newest errors came from, never what they said,
+/// which can name a file; the report the person reads before attaching it has them whole.
+priv fn named(sources: Vec<str>) -> str {
+    let once: Vec<str> = []
+    for source in sources { if !source.is_empty() && !once.contains(source) { once.push(source.clone()) } }
+    if once.is_empty() { "" } else { "; the newest errors from ${std.text.join(once, ", ")}" }
+}
+
+priv fn listed(title: str, lines: Vec<str>, empty: str) -> str {
+    if lines.is_empty() { "$empty\n" } else { "$title:\n  ${std.text.join(lines, "\n  ")}\n" }
+}
+
+/// A file's line in a report never names it, not even in the error FFmpeg gives when it cannot be read.
+pub fn describe(asset: nz.model.Asset) -> str needs { nz.ff.Ff } {
+    match try nz.engine.media.describe(asset.path) {
+        .Ok(line) => line
+        .Err(why) => {
+            let error = scrub(why.full())
+            let names: Vec<str> = ["${nz.engine.files.file_name(asset.path) ?? ""}", asset.name.clone()]
+            for name in names { if !name.is_empty() { error = error.replace(name, "the file") } }
+            "cannot read it: $error"
+        }
+    }
+}
+
+/// The report as saved for an issue, after what the person said happened.
+pub fn report_text(description: str, full: str) -> str {
+    let said = nz.unicode.trim(description)
+    if said.is_empty() { full.clone() } else { "What happened:\n$said\n\n$full" }
+}
+
+/// Saves the report under a name of its own, then removes all but the newest few, so a failed save loses none.
+pub fn save_report(dir: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { nz.model.Error } {
+    try { saved(dir, text)? } catch { std.sys.IoError { kind, .. } => fail nz.model.Error.new(nz.engine.files.system_text(kind)) }
+}
+
+priv fn saved(dir: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let stamp = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%d-%H%M%S")
+    let path = written(dir, stamp, text)?
+    let reports: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? { if entry.name.starts_with(REPORT) { reports.push(entry.name.clone()) } }
+    reports.sort()
+    for i in 0..std.num.max(reports.len(), REPORTS_KEPT) - REPORTS_KEPT { nz.engine.files.discard(nz.session.files.join(dir, reports[i])) }
+    path
+}
+
+/// A second report in the same second sorts after the first, so the oldest are the first by name.
+priv fn written(dir: str, stamp: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 1
+    loop {
+        let again = if n == 1 { "" } else if n < 10 { "_0$n" } else { "_$n" }
+        let path = nz.session.files.join(dir, "$REPORT$stamp$again.txt")
+        match try nz.session.files.write_new(path, text) {
+            .Ok(_) => break path
+            .Err(e) => {
+                if !(e.kind is .Exists) {
+                    nz.engine.files.discard(path)
+                    fail e
+                }
+            }
+        }
+        n += 1
+    }
+}
+
+/// An error in the interface, which only the log hears about.
+pub fn ui_error(message: str) needs { std.Log } { std.Log.log(.Error, "ui", nz.app.telemetry.capped(message, 4000)) }

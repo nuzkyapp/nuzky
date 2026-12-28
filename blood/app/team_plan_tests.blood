@@ -1,0 +1,58 @@
+namespace nz.app.team.plan
+
+const S: i64 = 1_000_000
+
+priv fn video(cuts: [i64], end: i64) -> nz.model.Project fails { std.json.Bad } {
+    let clips: Vec<str> = []
+    for i in 0..cuts.len() {
+        let until = if i + 1 < cuts.len() { cuts[i + 1] } else { end }
+        clips.push("{\"id\":\"c${cuts[i]}\",\"startUs\":${cuts[i]},\"durationUs\":${until - cuts[i]},\"content\":{\"type\":\"media\",\"assetId\":\"a\",\"sourceInUs\":${cuts[i]}}}")
+    }
+    let project = nz.model.Project.new("t")
+    project.tracks = std.json.decode<Vec<nz.model.Track>>("[{\"id\":\"main\",\"kind\":\"video\",\"clips\":[${std.text.join(clips, ",")}]}]")?
+    project
+}
+
+priv fn ranges(plan: Plan) -> str {
+    let shown: Vec<str> = []
+    for share in plan.shares { shown.push(if share.range is .Some(r) { "${r.start_us / S}-${r.end_us / S}" } else { "all" }) }
+    std.text.join(shown, " ")
+}
+
+test "parts cover the video once and meet at cuts" {
+    provide { std.Log.Null } {
+        let project = video([0, 9 * S, 21 * S, 40 * S], 60 * S)?
+        let written = "{\"style\": \"Anton\", \"parts\": [{\"name\": \"End\", \"task\": \"b\", \"from_us\": ${19 * S}, \"to_us\": ${70 * S}}, {\"name\": \"Start\", \"task\": \"a\", \"from_us\": 0, \"to_us\": ${20 * S}}, {\"name\": \"Sound\", \"task\": \"music\"}]}"
+        let made = plan(.Some(written), Ask { agents: 3, mode: .Split }, project)
+        std.test.assert_eq("ranges", ranges(made), "0-21 21-60 all")
+        assert made.shares[0].name == "Start" && made.style == "Anton"
+        for agents in 2..=5u64 {
+            let made = plan(.None, Ask { agents, mode: .Split }, project)
+            let from_: i64 = 0
+            for share in made.shares {
+                assert !share.name.is_empty()
+                if share.range is .Some(range) {
+                    std.test.assert_eq("$agents: start", range.start_us, from_)
+                    from_ = range.end_us
+                }
+            }
+            std.test.assert_eq("$agents: end", from_, 60 * S)
+        }
+    }
+}
+
+test "the plan never shows, however the words come" {
+    let said = "Ready.\n```nuzky-plan\n{\"looks\":[]}\n```\nBye ```nuz"
+    for size in 1..40u64 {
+        let reader = Reader.new()
+        let (shown, at) = ("", 0u64)
+        while at < said.len() {
+            let end = std.num.min(at + size, said.len())
+            shown.push(reader.read(said[at..end].clone()))
+            at = end
+        }
+        let (held, plan) = reader.finish()
+        std.test.assert_eq("$size", "$shown$held", "Ready.\n\nBye ```nuz")
+        assert plan == .Some("\n{\"looks\":[]}")
+    }
+}

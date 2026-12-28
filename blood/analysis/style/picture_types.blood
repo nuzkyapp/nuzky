@@ -1,0 +1,143 @@
+namespace nz.analysis.style
+
+/// One caption on screen, in cut time.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Caption {
+    pub start_us: i64
+    pub end_us: i64
+    /// Words on screen, counted from the gaps between them.
+    pub words: u64
+}
+
+/// How a moment of the recording is framed in the cut, in Nuzky transform terms: scale 1 fits the recording inside the
+/// frame, x and y move its centre by fractions of the frame.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Framing {
+    pub time_us: i64
+    pub scale: f32
+    pub x: f32
+    pub y: f32
+}
+
+/// A change of zoom: instant when `start_us == end_us`, otherwise a gradual move.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct ZoomChange {
+    pub start_us: i64
+    pub end_us: i64
+    pub from: f32
+    pub to: f32
+    /// It happens where the cut joins two pieces of the recording.
+    pub at_cut: bool
+}
+
+/// Top and bottom of the caption area, as fractions of the frame height. Its JSON is `[top, bottom]`.
+@derive(Copy, Eq, Show) pub struct Band { pub top: f32, pub bottom: f32 }
+
+impl std.Json for Band {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) { std.Json.to_json([b.top, b.bottom].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let top: f32 = item(bytes, mut at, depth, 0, 2)?
+        let bottom: f32 = item(bytes, mut at, depth, 1, 2)?
+        Band { top, bottom }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Band") }
+}
+
+/// The colour and width of an outline. Its JSON is `[color, width]`.
+@derive(Eq, Show) pub struct Outline { pub color: str, pub width: f32 }
+
+impl std.Json for Outline {
+    fn to_json(o: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(o.color, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(o.width, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let color: str = item(bytes, mut at, depth, 0, 2)?
+        let width: f32 = item(bytes, mut at, depth, 1, 2)?
+        Outline { color, width }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Outline") }
+}
+
+/// How captions are drawn, as Nuzky draws text: sizes are pixels of a frame 1080 pixels across its shorter side, as a
+/// Reel is.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct CaptionLook {
+    /// None for the editor's default font.
+    pub font: Option<str>
+    pub size: f32
+    /// `#rrggbb`
+    pub color: str
+    pub bold: bool
+    @nz.serde.Serde(skip: true)
+    pub weight: Option<u16> = .None
+    pub outline: Option<Outline>
+    pub shadow: Option<nz.model.TextShadow>
+    /// Shares of the size, as a text style has them.
+    pub letter_spacing: f32 = 0.0
+    pub line_spacing: f32 = 0.0
+    /// `#rrggbbaa` box behind the text.
+    @nz.serde.Serde(skip: true)
+    pub background: Option<str> = .None
+    /// `#rrggbb` fill of the word being spoken.
+    @nz.serde.Serde(skip: true)
+    pub highlight: Option<str> = .None
+    @nz.serde.Serde(skip: true)
+    pub keywords: Option<nz.model.Keywords> = .None
+    @nz.serde.Serde(skip: true, default: true)
+    pub letter_case: nz.model.LetterCase = .None
+    @nz.serde.Serde(skip: true, default: true)
+    pub align: nz.model.TextAlign = .Center
+    /// Corner radius of the box, a share of the size.
+    @nz.serde.Serde(skip: true)
+    pub box_radius: f32 = 0.25
+}
+
+/// The look most of `looks` are; the first seen wins a tie.
+pub fn CaptionLook.most_common(looks: [CaptionLook]) -> Option<CaptionLook> {
+    let counts: Vec<u64> = Vec.filled<u64>(looks.len, 1)
+    nz.analysis.style.picture.most_common(looks, counts)
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Picture {
+    /// Why the picture was not analysed, if it was not.
+    pub skipped: Option<str> = .None
+    pub captions: Vec<Caption> = []
+    pub caption_band: Option<Band> = .None
+    pub framing: Vec<Framing> = []
+    pub zooms: Vec<ZoomChange> = []
+    /// How most captions are drawn, when a timeline says; never seen in pixels.
+    pub look: Option<CaptionLook> = .None
+}
+
+namespace nz.analysis.style.picture
+
+/// Framing is measured about this often within a piece, and this far from its ends.
+const SAMPLE_US: i64 = 500000
+const EDGE_US: i64 = 200000
+/// A zoom change smaller than this in total is not a zoom.
+const MIN_ZOOM: f32 = 0.03
+
+/// The look with the most of `counts`, the first seen on a tie.
+fn most_common(looks: [nz.analysis.style.CaptionLook], counts: [u64]) -> Option<nz.analysis.style.CaptionLook> {
+    let seen: Vec<(u64, u64)> = []
+    for i in 0..looks.len {
+        let known = seen.find_index { s => looks[s.0] == looks[i] }
+        if known is .Some(k) { seen[k].1 += counts[i] } else { seen.push((i, counts[i])) }
+    }
+    let best: Option<(u64, u64)> = .None
+    for s in seen { if !(best is .Some(b) && b.1 >= s.1) { best = .Some(s) } }
+    let (at, _) = best?
+    .Some(looks[at].clone())
+}

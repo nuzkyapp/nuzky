@@ -1,0 +1,70 @@
+/// Learns how a creator edits from their recordings and finished cuts, writes it down as EDIT.md, and scores any cut of a
+/// recording against the creator's own.
+namespace nz.analysis.style
+
+/// Pauses shorter than this are gaps inside speech, as when sound is compared.
+const MIN_PAUSE_US: i64 = 80000
+
+/// Where the creator's style lives. MCP serves it as nuzky://style when it exists.
+pub fn style_path() -> str needs { nz.sys.Vars } { nz.engine.files.join(nz.engine.data_dir() ?? "/tmp/nuzky", "EDIT.md") }
+
+/// Lowercase letters and digits only, so "Opus," and "opus" are the same word.
+fn token(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if nz.unicode.char.is_alphanumeric(c) { nz.unicode.char.push_lowercase(mut out, c) } }
+    out
+}
+
+fn trimmed(word: nz.model.speech.Word) -> view str from { word } { nz.unicode.trim(word.text) }
+
+/// The words from `from_` up to `to`, one space between them.
+fn joined(words: [nz.model.speech.Word], from_: u64, to: u64) -> str {
+    let out = ""
+    for i in from_..to {
+        if i > from_ { out.push(" ") }
+        out.push(trimmed(words[i]))
+    }
+    out
+}
+
+/// The silences between words, where a timeline says exactly when each is heard.
+@overflow(wrap)
+pub fn pauses_between(words: [nz.model.speech.Word]) -> Vec<nz.analysis.Range> {
+    let out: Vec<nz.analysis.Range> = []
+    for i in 1..words.len {
+        if words[i].start_us - words[i - 1].end_us >= MIN_PAUSE_US {
+            out.push(nz.analysis.Range { start_us: words[i - 1].end_us, end_us: words[i].start_us })
+        }
+    }
+    out
+}
+
+/// The value at `index` of a JSON list of `count` values of different kinds, with the bracket or comma before it and the
+/// bracket after the last.
+fn item<T: std.Json>(bytes: [u8], mut at: u64, depth: u64, index: u64, count: u64) -> T fails { std.json.Bad } {
+    mark(bytes, mut at, if index == 0 { '[' } else { ',' }, count)?
+    let value: T = std.Json.from_json_at(bytes, mut at, depth + 1)?
+    if index + 1 == count { mark(bytes, mut at, ']', count)? }
+    value
+}
+
+priv fn mark(bytes: [u8], mut at: u64, wanted: u8, count: u64) fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len || bytes[start] != wanted {
+        let end = start
+        let found = std.json.lex(bytes, mut end)
+        fail std.json.Bad { at: start, field: .None, expected: "an array of length $count", found }
+    }
+    at = start + 1
+}
+
+/// `x` with as many digits after the point as `digits`, rounded as Rust does.
+fn fixed(x: f64, digits: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, digits) }
+
+fn fixed32(x: f32, digits: u64) -> str { std.text.fmt_f32_fixed_ties_even(x, digits) }
+
+/// A number as Rust writes it: a whole one without a point.
+fn plain_number(x: f32) -> str {
+    let shown = "$x"
+    if shown.ends_with(".0") { shown[0..shown.len() - 2].clone() } else { shown }
+}

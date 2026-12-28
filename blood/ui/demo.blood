@@ -1,0 +1,15 @@
+/// The AI turn of the tour, on the sample video: no agent runs, Nuzky itself makes the edit as one real run.
+namespace nz.ui.demo
+
+pub const REQUEST: str = "Cut the long pauses, then add captions."
+
+/// The reply, from what the edit really did; it names only what it cut.
+pub fn reply(r: nz.app.sample.SampleRun) -> str {
+    let cut: Vec<str> = []
+    if r.retakes > 0 { cut.push(nz.ui.usage.counted(r.retakes, "retake")) }
+    if r.pauses > 0 { cut.push(nz.ui.usage.counted(r.pauses, "long pause")) }
+    let captions = if r.captions > 0 { "added ${nz.ui.usage.counted(r.captions, "caption")}" } else { "" }
+    if cut.is_empty() { return if captions == "" { "Done. I found nothing to cut." } else { "Done. I found nothing to cut and $captions." } }
+    let shorter = nz.ui.numbers.fixed((r.before_us - r.after_us).to_f64() / 1_000_000.0, 1)
+    "Done. I cut ${std.text.join(cut, " and ")}, so the video is $shorter\u{a0}s shorter${if captions == "" { "" } else { ", and $captions" }}."
+}

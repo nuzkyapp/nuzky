@@ -1,0 +1,61 @@
+namespace nz.vision.enhance
+
+/// Networks whose layers pass nothing on draw the original enlarged: the model built here is one ONNX Runtime reads, and parts
+/// of a picture meet without a seam.
+@timeout(ms: 120000)
+test "empty_networks_give_the_picture_back_enlarged" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
+        let zeros: Vec<Vec<f32>> = []
+        for shape in shapes() {
+            let count: u64 = 1
+            for n in shape.1 { count *= n }
+            zeros.push(std.Vec.filled<f32>(count, 0.0))
+        }
+        nz.vision.runtime.require()?
+        let networks = Networks { net: session(networks([zeros.clone(), zeros], (16, 60)))?, part: (16, 60) }
+        defer Networks.close(move networks)
+        let picture = Plane { w: 16, h: 100, layers: 3, data: [(i * 7 % 256).to_f32() for i in 0..4800u64] }
+        let out = networks.run(picture, std.sync.Atomic.new<bool>(false))?
+        assert (out.w, out.h, out.layers) == (32, 200, 6)
+        for c in 0..6u64 {
+            for y in 0..200u64 {
+                let (made, own) = (out.row(c, y), picture.row(c % 3, y / 2))
+                for x in 0..32u64 { std.test.assert_msg((made[x] - own[x / 2]).abs() < 0.6, "${made[x]} for ${own[x / 2]} at $x, $y of $c") }
+            }
+        }
+        assert half(0x3c00) == 1.0 && half(0xc000) == -2.0 && half(0x3555) == 0.33325195 && half(0x0001) == 0.000000059604645
+    }
+}
+
+priv fn turned(rotation: u32, mirror: bool) -> nz.model.Asset {
+    nz.model.Asset { id: "a", name: "a", path: "a", kind: .Video, duration_us: 1, width: 3, height: 2, fps: 30.0, rotation, mirror, ..std.Default.default() }
+}
+
+test "a_pixel_is_found_where_turning_the_picture_puts_it" {
+    let picture: Vec<u8> = []
+    for i in 0..6u8 { for v in [i, 0u8, 0u8, 255u8] { picture.push(v) } }
+    for rotation in [0u32, 90, 180, 270] {
+        for mirror in [false, true] {
+            let (shown, w, _) = nz.engine.media.orient(picture, 3, 2, turned(rotation, mirror))
+            for i in 0..6u64 {
+                let (x, y) = upright(rotation, mirror, (3, 2), ((i % 3).to_f32(), (i / 3).to_f32()))
+                std.test.assert_msg(shown[(y.to_u64() * w.to_u64() + x.to_u64()) * 4].to_u64() == i, "$rotation $mirror")
+            }
+        }
+    }
+}
+
+test "enhancing_waits_only_for_an_export_that_needs_less_than_it_makes" {
+    provide { std.sys.Host, nz.vision.Kept.Live } {
+        let (asset, cache) = (nz.model.Asset { path: "/nonexistent/way.mp4", ..turned(0, false) }, "/nonexistent")
+        assert !gives_way(asset, [0, 1, 2], cache)
+        let whole = await_copies([.{ asset: asset.clone(), chunks: [0, 1, 2] }])
+        std.test.assert_msg(!gives_way(asset, [0, 1, 2], cache), "the export needs all of it")
+        stop_awaiting(whole)
+        let part = await_copies([.{ asset: asset.clone(), chunks: [2] }])
+        assert gives_way(asset, [0, 1, 2], cache)
+        std.test.assert_msg(!gives_way(asset, [2], cache), "what is left is what the export needs")
+        stop_awaiting(part)
+        std.test.assert_msg(!gives_way(asset, [0, 1, 2], cache), "it goes on after the export has its part")
+    }
+}

@@ -1,0 +1,39 @@
+/// Local models on pictures and sound: faces and subjects of the rendered timeline for covers, for reframing and for what
+/// each file shows, and voices that read text aloud. Never downloads a model. The headers and libraries are in `vendor/`,
+/// outside git, which `scripts/blood-deps.sh vision` fetches; ONNX Runtime is opened at run time and not linked. eSpeak NG is
+/// linked, and its data for English is built in.
+///
+/// Tests that need models are tagged `models` and read them from `tmp-test/xdg/data/nuzky/models`, where
+/// `scripts/fixtures.sh` puts them: `blood test blood/vision --tag models`. A build without optimisation finds ONNX Runtime
+/// in `vendor/` by itself; with `--release` set `NUZKY_ONNXRUNTIME` to that file.
+Package {
+    name: "nz.vision"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "image", source: .Blood },
+        Dep { name: "nz.analysis", allow_ffi: true },
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.foreign", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.graphics", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+        Dep { name: "gguf", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: ["nz_ort_*", "nz_vision_*", "nz_espeak_*", "sinf", "cosf", "atan2f", "expf", "hypotf", "logf", "log1pf", "powf", "tanhf", "sin", "cos"]
+        common: Link {
+            c_sources: ["native/ort.c", "native/files.c", "native/espeak.c", "native/maths.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["espeak-ng", "ucd"]
+            lib_dirs: ["vendor/lib"]
+        }
+    }
+}
