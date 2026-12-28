@@ -57,6 +57,21 @@ pub fn Sorted.insert<T>(mut m: Sorted<T>, move key: str, move value: T) {
     }
 }
 
+/// The map of `entries` in any order; the last of several with one key counts.
+priv fn gathered<T>(move entries: Vec<(str, T)>) -> Sorted<T> {
+    entries.sort_by({ (a: (str, T), b: (str, T)) -> Ordering => a.0.cmp(b.0) })
+    let m = Sorted.new<T>()
+    for entry in move entries {
+        let (key, value) = move entry
+        let n = m.keys.len()
+        if n > 0 && m.keys[n - 1] == key { m.values[n - 1] = move value } else {
+            m.keys.push(key)
+            m.values.push(value)
+        }
+    }
+    m
+}
+
 pub fn Sorted.get<T>(m: Sorted<T>, key: str) -> Option<view T> {
     let (i, there) = place(m.keys, key)
     if there { m.values.get_view(i) } else { .None }
@@ -81,12 +96,12 @@ impl<T: std.Json> std.Json for Sorted<T> {
     fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
         let f = scan(bytes, mut at, depth, "a map")?
-        let m = Sorted.new<T>()
+        let entries: Vec<(str, T)> = []
         for i in 0..f.names.len() {
             let from = f.starts[i]
-            m.insert(f.names[i].clone(), std.Json.from_json_at<T>(bytes, mut from, depth + 1)?)
+            entries.push((f.names[i].clone(), std.Json.from_json_at<T>(bytes, mut from, depth + 1)?))
         }
-        m
+        gathered(move entries)
     }
     fn absent() -> Self fails { std.json.Bad } { Sorted.new<T>() }
 }
@@ -212,12 +227,12 @@ priv fn value_at(bytes: [u8], mut at: u64, depth: u64, exact: bool) -> Value fai
             if depth + 1 >= std.json.MAX_DEPTH { fail bad(start, "recursion limit exceeded") }
             at = start
             let f = scan(bytes, mut at, depth, "a map")?
-            let m = Sorted.new<Value>()
+            let entries: Vec<(str, Value)> = []
             for i in 0..f.names.len() {
                 let from = f.starts[i]
-                m.insert(f.names[i].clone(), value_at(bytes, mut from, depth + 1, exact)?)
+                entries.push((f.names[i].clone(), value_at(bytes, mut from, depth + 1, exact)?))
             }
-            Value.Object(m)
+            Value.Object(gathered(move entries))
         }
         found => fail std.json.Bad { at: start, field: .None, expected: "expected value", found }
     }

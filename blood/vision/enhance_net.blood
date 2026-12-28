@@ -1,0 +1,259 @@
+namespace nz.vision.enhance
+
+/// How much the networks enlarge.
+priv const NET: u64 = nz.engine.enhance.ENLARGED.to_u64()
+priv const CHANNELS: u64 = 64
+priv const LAYERS: u64 = 16
+/// How far a pixel looks around itself, a pixel per layer, so parts of a picture join without a seam.
+priv const REACH: u64 = LAYERS + 2
+/// The most pixels the network sees at once, about 1.5 GB of memory.
+priv const PART_PIXELS: u64 = 1_000_000
+
+/// Both networks in one, ready for parts of pictures of one size.
+linear struct Networks { net: nz.vision.net.Net, part: (u64, u64) }
+
+fn Networks.load(models_dir: str, size: (u32, u32)) -> Networks needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.runtime.require()?
+    let (w, h) = (size.0.to_u64(), size.1.to_u64())
+    let count = (w * h + PART_PIXELS - 1) / PART_PIXELS
+    let rows = if count <= 1 { h } else { std.num.min((h + count - 1) / count + 2 * REACH, h) }
+    let (enlarger, restorer) = (numbers_of(nz.vision.models.ENLARGER, models_dir)?, numbers_of(nz.vision.models.RESTORER, models_dir)?)
+    Networks { net: session(networks([enlarger, restorer], (w, rows)))?, part: (w, rows) }
+}
+
+fn Networks.close(move n: Networks) needs { nz.vision.native.Onnx } {
+    let Networks { net, .. } = move n
+    nz.vision.net.Net.close(move net)
+}
+
+priv fn numbers_of(model: nz.vision.models.Model, dir: str) -> Vec<Vec<f32>> needs { std.sys.Fs } fails { nz.engine.Error } {
+    let path = model.path(dir)
+    let file = std.sys.Fs.read(path) catch { e => fail nz.engine.Error.from_io(e).within("Loading $path") }
+    let .Some(numbers) = weights(file) else { fail nz.engine.Error.new("$path is not the model it should be") }
+    numbers
+}
+
+/// The picture as each network draws it, enlarged: the colours of the first one, then those of the second.
+fn Networks.run(n: Networks, source: Plane, cancel: std.sync.Atomic<bool>) -> Plane needs { nz.vision.Host } fails { nz.engine.Error } {
+    let (w, seen) = n.part
+    if w != source.w || seen > source.h { fail nz.engine.Error.new("The picture changed its size") }
+    let out = Plane.new(source.w * NET, source.h * NET, 6)
+    let kept = if seen == source.h { source.h } else { seen - 2 * REACH }
+    let (width, tall) = (w * NET, seen * NET)
+    let top: u64 = 0
+    while top < source.h {
+        let bottom = std.num.min(top + kept, source.h)
+        // Every part is as tall, so the last one starts further up.
+        let from_ = std.num.min(std.num.max(top, REACH) - REACH, source.h - seen)
+        let input = std.Vec.filled<f32>(3 * w * seen, 0.0)
+        for c in 0..3u64 {
+            let at = (c * source.h + from_) * w
+            shares(source.data.view_of()[at..at + w * seen], mut input.slice_mut(c * w * seen, (c + 1) * w * seen))
+        }
+        let drawn = n.net.run([1, 3, seen.to_i64(), w.to_i64()], input, cancel)?
+        if drawn.is_empty() { fail nz.engine.Error.new("The enlarging model gave no picture") }
+        if drawn[0].data.len() != 6 * width * tall { fail nz.engine.Error.new("Unexpected size of the enlarged picture") }
+        for c in 0..6u64 {
+            let at = (c * tall + (top - from_) * NET) * width
+            let rows = (bottom - top) * NET
+            let to = (c * out.h + top * NET) * width
+            levels(drawn[0].data.view_of()[at..at + rows * width], mut out.data.slice_mut(to, to + rows * width))
+        }
+        top = bottom
+    }
+    out
+}
+
+/// Colours from 0 to 255 as shares.
+priv fn shares(row: [f32], mut out: [f32]) { for i in 0..out.len() { out[i] = row[i] / 255.0 } }
+
+/// Shares as colours from 0 to 255.
+priv fn levels(row: [f32], mut out: [f32]) { for i in 0..out.len() { out[i] = std.f32.min(std.f32.max(row[i], 0.0), 1.0) * 255.0 } }
+
+/// On a Mac the graphics chip runs the network, about seven times as fast as the processor; elsewhere, or where it cannot,
+/// the processor does, with a few cores left to the editor.
+fn session(model: [u8]) -> nz.vision.net.Net needs { nz.vision.Host } fails { nz.engine.Error } {
+    if std.os.target() is .MacOs {
+        match move (try nz.vision.net.Net.of(model, .{ chip: true })) {
+            .Ok(net) => return move net
+            .Err(e) => std.Log.warn("Enlarging on the processor: ${e.full()}")
+        }
+    }
+    nz.vision.net.Net.of(model, .{ threads: std.num.max(nz.ff.processors().to_u64() * 3 / 4, 1), optimised: true })?
+}
+
+/// The published weights of a network in their order with their shapes: a convolution's weights and offsets, then the slopes
+/// of its activation, which the last one has not.
+fn shapes() -> Vec<(str, Vec<u64>)> {
+    let out: Vec<(str, Vec<u64>)> = []
+    for layer in 0..LAYERS + 2 {
+        let from_: u64 = if layer == 0 { 3 } else { CHANNELS }
+        let to: u64 = if layer == LAYERS + 1 { 3 * NET * NET } else { CHANNELS }
+        out.push(("body.${layer * 2}.weight", [to, from_, 3, 3]))
+        out.push(("body.${layer * 2}.bias", [to]))
+        if layer <= LAYERS { out.push(("body.${layer * 2 + 1}.weight", [to])) }
+    }
+    out
+}
+
+priv fn u64_at(bytes: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v = v | bytes[at + i].to_u64() << (i * 8) }
+    v
+}
+
+/// The numbers in a safetensors file, of 16 or 32 bits each, in the order of `shapes`; none when they are not those.
+fn weights(file: [u8]) -> Option<Vec<Vec<f32>>> {
+    if file.len() < 8 { return .None }
+    let length = u64_at(file, 0)
+    if length > file.len() - 8 { return .None }
+    let .Ok(header) = try nz.serde.parse(file[8..8 + length]) else { return .None }
+    let out: Vec<Vec<f32>> = []
+    for one in shapes() { out.push(tensor(header, one.0, one.1, file[8 + length..file.len()])?) }
+    .Some(out)
+}
+
+priv fn tensor(header: nz.serde.Value, name: str, shape: [u64], numbers: [u8]) -> Option<Vec<f32>> {
+    let found = header.get(name)?
+    let (own, places) = (whole(found, "shape")?, whole(found, "data_offsets")?)
+    if places.len() < 2 || places[0] > places[1] || places[1] > numbers.len() { return .None }
+    let bytes = numbers[places[0]..places[1]]
+    let values: Vec<f32> = match found.text("dtype")?.to_owned() {
+        "F32" => [std.f32.from_bits(bytes[i * 4].to_u32() | bytes[i * 4 + 1].to_u32() << 8 | bytes[i * 4 + 2].to_u32() << 16 | bytes[i * 4 + 3].to_u32() << 24) for i in 0..bytes.len() / 4]
+        "F16" => [half(bytes[i * 2].to_u32() | bytes[i * 2 + 1].to_u32() << 8) for i in 0..bytes.len() / 2]
+        _ => return .None
+    }
+    let count: u64 = 1
+    for n in shape { count *= n }
+    if own.view_of() == shape && values.len() == count { .Some(values) } else { .None }
+}
+
+/// The list of whole numbers under `key`.
+priv fn whole(v: nz.serde.Value, key: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for n in v.get(key)?.as_list()? { out.push(n.as_u64()?) }
+    .Some(out)
+}
+
+/// A 16-bit float as 32 bits.
+fn half(bits: u32) -> f32 {
+    let sign: f32 = if bits >> 15 == 1 { -1.0 } else { 1.0 }
+    let (exponent, fraction) = (bits >> 10 & 31, (bits & 1023).to_f32() / 1024.0)
+    if exponent == 0 { return sign * fraction * power(-14) }
+    sign * (1.0 + fraction) * power(exponent.to_i32() - 15)
+}
+
+/// 2 to the power `n`.
+priv fn power(n: i32) -> f32 { std.f32.from_bits((n + 127).to_u32() << 23) }
+
+/// Messages of ONNX's protobuf.
+priv fn number(mut out: Vec<u8>, field: u64, value: u64) {
+    nz.vision.lean.put_varint(mut out, field << 3)
+    nz.vision.lean.put_varint(mut out, value)
+}
+
+priv fn put_text(mut out: Vec<u8>, field: u64, text: str) { nz.vision.lean.put(mut out, field, std.bytes.of_str(text)) }
+
+priv fn whole_attribute(name: str, value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_text(mut out, 1, name)
+    number(mut out, 3, value)
+    number(mut out, 20, 2)
+    out
+}
+
+priv fn list_attribute(name: str, values: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_text(mut out, 1, name)
+    for v in values { number(mut out, 8, v) }
+    number(mut out, 20, 7)
+    out
+}
+
+priv fn text_attribute(name: str, value: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    put_text(mut out, 1, name)
+    put_text(mut out, 4, value)
+    number(mut out, 20, 3)
+    out
+}
+
+priv const FLOAT: u64 = 1
+
+priv fn put_tensor(mut graph: Vec<u8>, name: str, shape: [u64], values: [f32]) {
+    let data = Vec.with_capacity<u8>(values.len() * 4)
+    for v in values { data.push_u32_le(v.to_bits()) }
+    let body = Vec.with_capacity<u8>(data.len() + 256)
+    for n in shape { number(mut body, 1, n) }
+    number(mut body, 2, FLOAT)
+    put_text(mut body, 8, name)
+    nz.vision.lean.put(mut body, 9, data)
+    nz.vision.lean.put(mut graph, 5, body)
+}
+
+priv fn put_node(mut graph: Vec<u8>, kind: str, inputs: [str], output: str, attributes: Vec<Vec<u8>>) {
+    let body: Vec<u8> = []
+    for input in inputs { put_text(mut body, 1, input) }
+    put_text(mut body, 2, output)
+    put_text(mut body, 3, output)
+    put_text(mut body, 4, kind)
+    for attribute in attributes { nz.vision.lean.put(mut body, 5, attribute) }
+    nz.vision.lean.put(mut graph, 1, body)
+}
+
+/// Both networks as one ONNX model for pictures of the size `size`, whose output is the picture of the first and then of the
+/// second: every size fixed, which the graphics chip needs to be fast.
+fn networks(weights: Vec<Vec<Vec<f32>>>, size: (u64, u64)) -> Vec<u8> {
+    let graph: Vec<u8> = []
+    // Every pixel as a square of its own, to which a network adds what it draws.
+    put_tensor(mut graph, "scales", [4], [1.0, 1.0, NET.to_f32(), NET.to_f32()])
+    let nearest = [text_attribute("mode", "nearest"), text_attribute("nearest_mode", "floor"), text_attribute("coordinate_transformation_mode", "asymmetric")]
+    put_node(mut graph, "Resize", ["in", "", "scales"], "large", nearest.to_vec())
+    let shapes = shapes()
+    for n in 0..weights.len() {
+        let last: str = "in"
+        for i in 0..(weights[n].len() + 2) / 3 {
+            let (weight, offset, slope) = ("$n/$i/weight", "$n/$i/offset", "$n/$i/slope")
+            put_tensor(mut graph, weight, shapes[i * 3].1, weights[n][i * 3])
+            put_tensor(mut graph, offset, shapes[i * 3 + 1].1, weights[n][i * 3 + 1])
+            let conv = "$n/$i/conv"
+            put_node(mut graph, "Conv", [last.clone(), weight, offset], conv, [list_attribute("kernel_shape", [3, 3]), list_attribute("pads", [1, 1, 1, 1])])
+            last = conv
+            if i * 3 + 2 < weights[n].len() {
+                put_tensor(mut graph, slope, [CHANNELS, 1, 1], weights[n][i * 3 + 2])
+                let active = "$n/$i/active"
+                put_node(mut graph, "PRelu", [last.clone(), slope], active, [])
+                last = active
+            }
+        }
+        put_node(mut graph, "DepthToSpace", [last], "$n/drawn", [whole_attribute("blocksize", NET), text_attribute("mode", "CRD")])
+        put_node(mut graph, "Add", ["$n/drawn", "large"], "$n/picture", [])
+    }
+    put_node(mut graph, "Concat", ["0/picture", "1/picture"], "out", [whole_attribute("axis", 1)])
+    put_text(mut graph, 2, "enlarge")
+    put_picture(mut graph, 11, "in", [1, 3, size.1, size.0])
+    put_picture(mut graph, 12, "out", [1, 6, size.1 * NET, size.0 * NET])
+    let (version, out): (Vec<u8>, Vec<u8>) = ([], Vec.with_capacity<u8>(graph.len() + 64))
+    number(mut version, 2, 17)
+    number(mut out, 1, 8)
+    nz.vision.lean.put(mut out, 8, version)
+    nz.vision.lean.put(mut out, 7, graph)
+    out
+}
+
+/// What goes in or comes out of the model, by its shape.
+priv fn put_picture(mut graph: Vec<u8>, field: u64, name: str, sides: [u64]) {
+    let shape: Vec<u8> = []
+    for n in sides {
+        let side: Vec<u8> = []
+        number(mut side, 1, n)
+        nz.vision.lean.put(mut shape, 1, side)
+    }
+    let (kind, wrapped, body): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    number(mut kind, 1, FLOAT)
+    nz.vision.lean.put(mut kind, 2, shape)
+    nz.vision.lean.put(mut wrapped, 1, kind)
+    put_text(mut body, 1, name)
+    nz.vision.lean.put(mut body, 2, wrapped)
+    nz.vision.lean.put(mut graph, field, body)
+}

@@ -1,0 +1,209 @@
+/// Finds the voice in a recording with a Mel-Band RoFormer, for splitting its sound into voice and background
+/// (`nz.engine.stems`). The model hears 11 s of sound at 44.1 kHz at once, as a short-time Fourier transform, and answers a
+/// complex mask per band and moment; the masked sound is the voice. Windows overlap by 3 s and fade into each other.
+namespace nz.vision.separate
+
+priv const FFT: u64 = 2048
+priv const HOP: u64 = 441
+priv const BINS: u64 = FFT / 2 + 1
+priv const FRAMES: u64 = 1100
+priv const CHANNELS: u64 = 2
+/// A window at the model's 44.1 kHz and at the caches' 48 kHz: the same 10.99 s exactly.
+priv const WINDOW: u64 = (FRAMES - 1) * HOP
+priv const WINDOW_48K: u64 = WINDOW / 147 * 160
+/// Windows start every 8 s.
+priv const STEP: u64 = 384_000
+/// Quieter than -80 dBFS throughout is silence, which has no voice.
+priv const SILENT: f32 = 0.0001
+priv const ASK_EVERY_NS: u64 = 50_000_000
+
+/// Where the models of this program are.
+pub shareable service Models { fn dir() -> str }
+
+/// What the separator asks of the computer: nothing the process keeps, as it runs on a thread of its own.
+pub bundle Splitting = {
+    nz.vision.runtime.Finding, nz.vision.native.Maths, std.sys.Threads, std.sys.Clock, Models,
+}
+
+/// Lets everything that prepares sound split it: whoever does provides this in place of `Separator.Missing`, with a layer of
+/// `Models` that keeps no state.
+pub layer Live: nz.engine.stems.Separator needs { Splitting } {
+    fn separate(input: nz.engine.audio.Samples, out: std.sync.Sink<nz.engine.stems.Separated>) -> () fails { nz.engine.Error } { voice(Models.dir(), input, out)? }
+}
+
+/// Hands the voice in interleaved 48 kHz stereo `input` to `out` in order, as long as the input, and the share done many times
+/// a second. Once `out` is closed the model stops within a moment.
+fn voice(models: str, input: nz.engine.audio.Samples, out: std.sync.Sink<nz.engine.stems.Separated>) needs { nz.vision.runtime.Finding, nz.vision.native.Maths, std.sys.Threads, std.sys.Clock } fails { nz.engine.Error } {
+    nz.vision.runtime.find()?
+    nz.vision.models.installed(nz.vision.models.separation(), models)?
+    if out.send(.Done(0.0)) is .Err(_) { return }
+    let model = Model.load(models)?
+    defer Model.close(move model)
+    let transform = Transform.new()
+    let frames = nz.engine.audio.Sound.count(input) / CHANNELS
+    let fade: Vec<f32> = []
+    for i in 0..WINDOW_48K {
+        let s = nz.vision.native.Maths.sin(std.f32.PI * (i.to_f32() + 0.5) / WINDOW_48K.to_f32())
+        fade.push(s * s)
+    }
+    // The first window starts before the sound, so every moment of it is heard with sound around it.
+    let lead = WINDOW_48K - STEP
+    let windows = (frames + lead + STEP - 1) / STEP
+    let sum = std.Vec.filled<f32>(WINDOW_48K * CHANNELS, 0.0)
+    let weight = std.Vec.filled<f32>(WINDOW_48K, 0.0)
+    let window = std.Vec.filled<f32>(WINDOW_48K * CHANNELS, 0.0)
+    for index in 0..windows {
+        let start = (index * STEP).to_i64() - lead.to_i64()
+        let from_ = std.num.max(start, 0).to_u64()
+        let to = std.num.min((start + WINDOW_48K.to_i64()).to_u64(), frames)
+        let at = (from_.to_i64() - start).to_u64()
+        if hear(input, from_, to, at, mut window.view_of_mut()) {
+            let spectrum = transform.forward(window)
+            let mask = model.mask(spectrum, { part => !(out.send(.Done((index.to_f32() + part) / windows.to_f32())) is .Err(_)) })?
+            if mask.is_empty() { return }
+            let found = transform.inverse(spectrum, mask)
+            for i in 0..WINDOW_48K {
+                sum[i * 2] += found[i * 2] * fade[i]
+                sum[i * 2 + 1] += found[i * 2 + 1] * fade[i]
+            }
+        }
+        for i in 0..WINDOW_48K { weight[i] += fade[i] }
+        // What the next window no longer reaches is done.
+        let done = if index + 1 == windows { WINDOW_48K } else { STEP }
+        let end = std.num.min(std.num.max(start + done.to_i64(), 0).to_u64(), frames)
+        if end > from_ {
+            let ready = Vec.with_capacity<f32>((end - from_) * CHANNELS)
+            for i in at..at + end - from_ {
+                ready.push(sum[i * 2] / weight[i])
+                ready.push(sum[i * 2 + 1] / weight[i])
+            }
+            if out.send(.Voice(move ready)) is .Err(_) { return }
+        }
+        move_down(mut sum.view_of_mut(), STEP * CHANNELS)
+        move_down(mut weight.view_of_mut(), STEP)
+        if out.send(.Done((index + 1).to_f32() / windows.to_f32())) is .Err(_) { return }
+    }
+}
+
+/// Fills a window with the frames `from_` to `to` of the sound, from its frame `at` on; whether there is anything to hear.
+priv fn hear(input: nz.engine.audio.Samples, from_: u64, to: u64, at: u64, mut window: [f32]) -> bool {
+    std.slice.fill(mut window, 0.0)
+    let heard = false
+    for i in 0..(std.num.max(to, from_) - from_) * CHANNELS {
+        let v = nz.engine.audio.Sound.at(input, from_ * CHANNELS + i)
+        if !v.is_finite() { continue }
+        window[at * CHANNELS + i] = v
+        if v.abs() > SILENT { heard = true }
+    }
+    heard
+}
+
+/// Drops the first `count` values and fills up with nothing.
+priv fn move_down(mut values: [f32], count: u64) {
+    let (all, left) = (values.len(), values.len() - count)
+    std.slice.copy_within<f32>(mut values, 0, count, left)
+    std.slice.fill(mut values[left..all], 0.0)
+}
+
+/// `took_ns` is how long the last window took, for progress within the next one.
+priv linear struct Model { net: nz.vision.net.Net, took_ns: u64 = 8_000_000_000 }
+
+/// Without ONNX Runtime's memory arena and preplanned buffers it needs about 3 GB at once instead of 4.4 GB.
+priv fn Model.load(models: str) -> Model needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    Model { net: nz.vision.net.Net.opened(nz.vision.models.SEPARATOR.path(models), .{ lean: true, calm: true })? }
+}
+
+priv fn Model.close(move m: Model) needs { nz.vision.native.Onnx } {
+    let Model { net, .. } = move m
+    nz.vision.net.Net.close(move net)
+}
+
+/// The mask of `spectrum`, laid out as the spectrum is; empty once `tell`, which hears how far it is, says no.
+priv fn Model.mask(mut m: Model, spectrum: [f32], tell: (f32) -> bool) -> Vec<f32> needs { nz.vision.net.Running, std.sys.Clock } fails { nz.engine.Error } {
+    let (began, refused, took) = (std.sys.Clock.now(), false, m.took_ns)
+    let shape: [i64; 4] = [1, (BINS * CHANNELS).to_i64(), FRAMES.to_i64(), 2]
+    let found = try m.net.run_while(shape, spectrum, ASK_EVERY_NS, { =>
+        let part = std.f32.min((std.sys.Clock.now() - began).to_f32() / took.to_f32(), 0.95)
+        if !tell(part) { refused = true }
+        !refused
+    })
+    if refused { return [] }
+    m.took_ns = std.num.max(std.sys.Clock.now() - began, 1)
+    let outputs = found?
+    if outputs.is_empty() { fail nz.engine.Error.new("The voice separation model gave no output") }
+    if outputs[0].data.len() != spectrum.len() { fail nz.engine.Error.new("Unexpected voice mask size ${outputs[0].shape}") }
+    std.mem.replace(mut outputs[0].data, [])
+}
+
+/// Between a window of 48 kHz sound and the spectrum the model reads: `[bin and channel][frame][real, imaginary]`.
+struct Transform {
+    /// The whole window at each rate, to resample it without a delay: a window plays the same bands at both rates.
+    priv whole_48k: Whole
+    priv whole: Whole
+    priv frame: nz.engine.fft.Fft
+    priv hann: Vec<f32>
+}
+
+fn Transform.new() -> Transform needs { nz.vision.native.Maths } {
+    let hann: Vec<f32> = []
+    for i in 0..FFT { hann.push(0.5 - 0.5 * nz.vision.native.Maths.cos(std.f32.TAU * i.to_f32() / FFT.to_f32())) }
+    Transform { whole_48k: Whole.new(WINDOW_48K), whole: Whole.new(WINDOW), frame: nz.engine.fft.Fft.new(FFT), hann }
+}
+
+fn Transform.forward(mut t: Transform, window: [f32]) -> Vec<f32> {
+    let sound = Pair.parted(window)
+    resample(mut sound, mut t.whole_48k, mut t.whole)
+    let spectrum = std.Vec.filled<f32>(BINS * CHANNELS * FRAMES * 2, 0.0)
+    let bins = nz.engine.fft.Spectrum.new(BINS)
+    let part = std.Vec.filled<f32>(FFT, 0.0)
+    for channel in 0..CHANNELS {
+        let samples: [f32] = if channel == 0 { sound.a.view_of() } else { sound.b.view_of() }
+        for frame in 0..FRAMES {
+            let first = (frame * HOP).to_i64() - (FFT / 2).to_i64()
+            for i in 0..FFT { part[i] = samples[reflected(first + i.to_i64())] * t.hann[i] }
+            t.frame.forward(part, mut bins)
+            for bin in 0..BINS {
+                let at = ((bin * CHANNELS + channel) * FRAMES + frame) * 2
+                spectrum[at] = bins.re[bin]
+                spectrum[at + 1] = bins.im[bin]
+            }
+        }
+    }
+    spectrum
+}
+
+/// A window is reflected past its ends, so the first and the last frame are centred on them.
+priv fn reflected(i: i64) -> u64 {
+    let (at, last) = (i.abs(), WINDOW.to_i64() - 1)
+    (if at > last { 2 * last - at } else { at }).to_u64()
+}
+
+fn Transform.inverse(mut t: Transform, spectrum: [f32], mask: [f32]) -> Vec<f32> {
+    let sound = Pair { a: [], b: [] }
+    let bins = nz.engine.fft.Spectrum.new(BINS)
+    let part = std.Vec.filled<f32>(FFT, 0.0)
+    for channel in 0..CHANNELS {
+        let (samples, weight) = (std.Vec.filled<f32>(WINDOW + FFT, 0.0), std.Vec.filled<f32>(WINDOW + FFT, 0.0))
+        for frame in 0..FRAMES {
+            for bin in 0..BINS {
+                let at = ((bin * CHANNELS + channel) * FRAMES + frame) * 2
+                bins.re[bin] = spectrum[at] * mask[at] - spectrum[at + 1] * mask[at + 1]
+                bins.im[bin] = spectrum[at] * mask[at + 1] + spectrum[at + 1] * mask[at]
+            }
+            t.frame.inverse(bins, mut part.view_of_mut())
+            for i in 0..FFT {
+                samples[frame * HOP + i] += part[i] / FFT.to_f32() * t.hann[i]
+                weight[frame * HOP + i] += t.hann[i] * t.hann[i]
+            }
+        }
+        let own: Vec<f32> = [samples[i] / std.f32.max(weight[i], 0.00000001) for i in FFT / 2..FFT / 2 + WINDOW]
+        if channel == 0 { sound.a = own } else { sound.b = own }
+    }
+    resample(mut sound, mut t.whole, mut t.whole_48k)
+    let out = Vec.with_capacity<f32>(WINDOW_48K * CHANNELS)
+    for i in 0..WINDOW_48K {
+        out.push(sound.a[i])
+        out.push(sound.b[i])
+    }
+    out
+}

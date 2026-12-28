@@ -119,7 +119,10 @@ test "missing_models_fail_with_a_code_before_any_work" {
         assert covers is .Err(e) && e.full().starts_with("MODEL_MISSING: face detector (yunet-2026may.onnx), face landmarks")
         let mask = try segment_subject(project, 0, empty, empty, go, { _ => () })
         assert mask is .Err(e) && e.full().contains("subject mask (birefnet-lite.onnx)")
-        let eyes = try nz.vision.eyes.prepare_file(nz.model.Asset { id: "a", name: "a.mp4", path: "$empty/a.mp4", ..std.Default.default() }, [0], empty, empty, go, { _ => () })
+        let asset = nz.model.Asset { id: "a", name: "a.mp4", path: "$empty/a.mp4", duration_us: 1_000_000, width: 1080, height: 1920, fps: 30.0, ..std.Default.default() }
+        let person = try nz.vision.matte.prepare_file(asset, [0], empty, empty, go, { _ => () })
+        assert person is .Err(e) && e.full().contains("person outline (rvm-mobilenetv3.onnx)")
+        let eyes = try nz.vision.eyes.prepare_file(asset, [0], empty, empty, go, { _ => () })
         assert eyes is .Err(e) && e.full().ends_with("Install them (6 MB) with `nuzky vision-models`; tools never download models.")
     }
 }
@@ -152,5 +155,120 @@ test "captions_where_reels_put_them_cover_a_close_selfie_and_the_suggested_place
         std.test.assert_msg(after.is_empty(), "the moved captions are clear of her face: $after")
         // Without the face model the check does not run, and says what to install.
         assert (try nz.vision.covered.covered_faces(project, "/nowhere/nuzky-no-models", go, { _ => () })) is .Err(e) && e.full().starts_with("MODEL_MISSING")
+    }
+}
+
+/// A renderer that draws `project` strictly, its first clip over green, after finding the person with the real model.
+priv fn over_green(mut project: nz.model.Project, cache: str) -> nz.engine.render.Renderer needs { Host, std.test.Asserts } fails { nz.engine.Error } {
+    project.tracks[0].clips[0].edit_media { mut m => m.background = .Color { color: "#00ff00" } }
+    nz.vision.matte.prepare(project, cache, nz.vision.qa.MODELS, std.sync.Atomic.new<bool>(false), { _ => () })?
+    assert nz.engine.matte.missing(cache, project).is_empty()
+    let renderer = nz.engine.render.Renderer.new()?
+    renderer.use_mattes(cache, .Fail)
+    renderer
+}
+
+/// Pure green is what shows behind the person.
+priv fn is_green(p: [u8], i: u64) -> bool { p[i * 4 + 1] > 200 && p[i * 4] < 80 && p[i * 4 + 2] < 80 }
+
+/// How much of each pixel of the frame at `t`, 270 by 480 over green, is the person, 0 to 255.
+priv fn cover(mut r: nz.engine.render.Renderer, project: nz.model.Project, t: i64) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let p = r.render(project, t, 270, 480, .Exact, false)?
+    [255 - (std.num.max(p[i * 4 + 1], std.num.max(p[i * 4], p[i * 4 + 2])) - std.num.max(p[i * 4], p[i * 4 + 2])) for i in 0..p.len() / 4]
+}
+
+priv fn apart(a: u8, b: u8) -> u8 { std.num.max(a, b) - std.num.min(a, b) }
+
+@tag("models") @timeout(ms: 280000)
+test "a_background_goes_behind_the_person_along_their_outline_and_holds_still" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let folder = nz.vision.qa.folder("matte")?
+        defer folder.close_quiet()
+        // face-thumb.mp4 from 6 s on is face-open.png held still: the outline drawn by hand on it is the reference.
+        let project = nz.vision.qa.timeline([("face-thumb.mp4", 6_000_000, 12_000_000)])?
+        let renderer = over_green(mut project, folder.path())?
+        defer nz.engine.render.Renderer.close(move renderer)
+        let frame = renderer.render(project, 1_500_000, 1080, 1920, .Exact, false)?
+        let person = reference(1080, 1920)
+        let (both, either): (u64, u64) = (0, 0)
+        for i in 0..person.len() {
+            let shown = !is_green(frame, i)
+            if shown && person[i] { both += 1 }
+            if shown || person[i] { either += 1 }
+        }
+        let iou = both.to_f32() / either.to_f32()
+        std.test.assert_msg(iou > 0.99, "IoU $iou against the hand-drawn outline")
+        // The same picture frame after frame: no pixel of the outline changes visibly, by a quarter of its cover.
+        let first = cover(mut renderer, project, 300_000)?
+        for n in 1..15i64 {
+            let (now, changed): (Vec<u8>, u64) = (cover(mut renderer, project, n * 333_333)?, 0)
+            for i in 0..now.len() { if apart(now[i], first[i]) > 64 { changed += 1 } }
+            std.test.assert_msg(changed <= 20, "$changed pixels of the outline moved at ${n * 333_333} us on a still picture")
+        }
+    }
+}
+
+/// A phone video of the person talking, stored sideways: the outline follows them without flicker. Flicker is the outline
+/// changing where the picture did not.
+@tag("models") @timeout(ms: 280000)
+test "the outline of a talking person does not flicker" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let folder = nz.vision.qa.folder("talking")?
+        defer folder.close_quiet()
+        let project = nz.vision.qa.timeline([("talking-head.mov", 0, 8_000_000)])?
+        let renderer = over_green(mut project, folder.path())?
+        defer nz.engine.render.Renderer.close(move renderer)
+        let source = nz.engine.matte.without_backgrounds(project)
+        let plain = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move plain)
+        let (changed, band): (f64, u64) = (0.0, 0)
+        let (last_alpha, last_picture): (Vec<u8>, Vec<u8>) = ([], [])
+        for i in 0..240i64 {
+            let t = i * 33_333 + 16_000
+            let alpha = cover(mut renderer, project, t)?
+            let p = plain.render(source, t, 270, 480, .Exact, false)?
+            let picture: Vec<u8> = [((p[k * 4].to_u32() * 2 + p[k * 4 + 1].to_u32() * 7 + p[k * 4 + 2].to_u32()) / 10).to_u8() for k in 0..p.len() / 4]
+            for k in 0..last_alpha.len() {
+                let edge = (alpha[k] >= 16 && alpha[k] < 240) || (last_alpha[k] >= 16 && last_alpha[k] < 240)
+                if edge && apart(picture[k], last_picture[k]) < 4 {
+                    changed += apart(alpha[k], last_alpha[k]).to_f64() / 255.0
+                    band += 1
+                }
+            }
+            last_alpha = alpha
+            last_picture = picture
+        }
+        let flicker = changed / std.num.max(band, 1).to_f64()
+        std.test.assert_msg(band > 10_000 && flicker < 0.03, "edge flicker $flicker over $band samples")
+    }
+}
+
+@tag("models") @timeout(ms: 280000)
+test "a_wide_shot_keeps_none_of_the_room_beside_the_person" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let folder = nz.vision.qa.folder("wide")?
+        defer folder.close_quiet()
+        let project = nz.vision.qa.timeline([("wide-head.mp4", 0, 10_000_000)])?
+        project.canvas.width = 1920
+        project.canvas.height = 1080
+        let renderer = over_green(mut project, folder.path())?
+        defer nz.engine.render.Renderer.close(move renderer)
+        let (w, h): (u64, u64) = (960, 540)
+        // She sits a third of the way across for 5 s, slides to two thirds and stays: the wall and the NASA logo to her right,
+        // the top 45 % of the picture past 55 % of its width and then past 86 %, are room in every frame.
+        for n in 0..20i64 {
+            let t = n * 500_000
+            if t >= 5_000_000 && t < 6_500_000 { continue }
+            let frame = renderer.render(project, t + 16_000, 960, 540, .Exact, false)?
+            let from_ = if t < 5_000_000 { w * 55 / 100 } else { w * 86 / 100 }
+            let (kept, room): (u64, u64) = (0, 0)
+            for y in 0..h * 45 / 100 {
+                for x in from_..w {
+                    room += 1
+                    if !is_green(frame, y * w + x) { kept += 1 }
+                }
+            }
+            std.test.assert_msg(kept * 500 < room, "$kept of $room pixels of the room beside her kept at $t us")
+        }
     }
 }

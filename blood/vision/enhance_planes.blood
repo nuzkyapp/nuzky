@@ -1,0 +1,307 @@
+/// Pictures as planes of floats, and what the enhancer does to them. Every step runs row by row on all processor cores.
+namespace nz.vision.enhance
+
+/// `layers` planes of `w` × `h` values one after another: a colour's from 0 to 255, or a share.
+struct Plane { w: u64, h: u64, layers: u64, data: Vec<f32> }
+
+fn Plane.new(w: u64, h: u64, layers: u64) -> Plane { Plane { w, h, layers, data: std.Vec.filled<f32>(w * h * layers, 0.0) } }
+
+/// Row `y` of the plane `layer`.
+fn Plane.row(p: Plane, layer: u64, y: u64) -> [f32] from { p } {
+    let at = (layer * p.h + y) * p.w
+    p.data.view_of()[at..at + p.w]
+}
+
+/// Row `y` of the plane `layer`, the nearest one for a place outside it.
+priv fn Plane.near(p: Plane, layer: u64, y: i64) -> [f32] from { p } { p.row(layer, std.num.clamp(y, 0, p.h.to_i64() - 1).to_u64()) }
+
+/// How many rows one task takes, so that every core has a few turns.
+fn turn(rows: u64) -> u64 needs { nz.ff.Ff } { std.num.max(rows / (nz.ff.processors().to_u64() * 3), 1) }
+
+priv const LANES: u64 = 8
+
+/// Adds `row`, times `weight` and over `sum`, to `out`.
+priv fn add(mut out: [f32], row: [f32], weight: f32, sum: f32) {
+    let n = std.num.min(out.len(), row.len())
+    let (by, over): (simd<f32, 8>, simd<f32, 8>) = (std.simd.f32x8.splat(weight), std.simd.f32x8.splat(sum))
+    let x: u64 = 0
+    while x + LANES <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(out, x) + std.simd.f32x8.load_slice(row, x) * by / over, mut out, x)
+        x += LANES
+    }
+    while x < n {
+        out[x] += row[x] * weight / sum
+        x += 1
+    }
+}
+
+/// The larger, or the smaller, of `out` and `row` in every place.
+priv fn pick(mut out: [f32], row: [f32], largest: bool) {
+    let n = std.num.min(out.len(), row.len())
+    let x: u64 = 0
+    while x + LANES <= n {
+        let (a, b) = (std.simd.f32x8.load_slice(out, x), std.simd.f32x8.load_slice(row, x))
+        std.simd.f32x8.store_slice(if largest { std.simd.f32x8.max(a, b) } else { std.simd.f32x8.min(a, b) }, mut out, x)
+        x += LANES
+    }
+    while x < n {
+        if (row[x] > out[x]) == largest { out[x] = row[x] }
+        x += 1
+    }
+}
+
+/// `row` as seen `by` places further on, its ends held.
+priv fn moved(row: [f32], by: i64, mut line: [f32]) {
+    let n = row.len()
+    let far = std.num.min(by.abs().to_u64(), n)
+    if by >= 0 {
+        let _ = std.slice.copy_from(mut line[0..n - far], row[far..n])
+        std.slice.fill(mut line[n - far..n], row[n - 1])
+    } else {
+        let _ = std.slice.copy_from(mut line[far..n], row[0..n - far])
+        std.slice.fill(mut line[0..far], row[0])
+    }
+}
+
+/// Keys' cubic, as FFmpeg and OpenCV enlarge.
+priv fn cubic(at: f32) -> f32 {
+    let (a, x): (f32, f32) = (-0.75, at.abs())
+    if x <= 1.0 { ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0 } else if x < 2.0 { ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a } else { 0.0 }
+}
+
+/// Enlarged `k` times without a model, as a clip that is not enhanced is drawn: bicubic.
+fn Plane.enlarge(p: Plane, k: u64) -> Plane needs { nz.vision.Host } {
+    let weights: Vec<[f32; 4]> = [taps(i, k) for i in 0..k]
+    let wide = Plane.new(p.w * k, p.h, p.layers)
+    let (rows, w) = (turn(p.h * p.layers), p.w * k)
+    std.tasks.par_for_chunks_mut<f32>(mut wide.data.view_of_mut(), rows * w, { index, mut part =>
+        for i in 0..part.len() / w {
+            let r = index * rows + i
+            widened(p.data.view_of()[r * p.w..(r + 1) * p.w], weights, mut part[i * w..(i + 1) * w])
+        }
+    })
+    let out = Plane.new(p.w * k, p.h * k, p.layers)
+    let tall = turn(p.h * k * p.layers)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), tall * w, { index, mut part =>
+        for i in 0..part.len() / w {
+            let r = index * tall + i
+            let (layer, y) = (r / (p.h * k), r % (p.h * k))
+            let first = first_of(y, k)
+            mixed(
+                wide.near(layer, first), wide.near(layer, first + 1), wide.near(layer, first + 2), wide.near(layer, first + 3), weights[y % k],
+                mut part[i * w..(i + 1) * w],
+            )
+        }
+    })
+    out
+}
+
+/// The weights of the four pixels around the enlarged one at place `i` of its pixel.
+priv fn taps(i: u64, k: u64) -> [f32; 4] {
+    let t = (i.to_f32() + 0.5) / k.to_f32() - 0.5
+    if t < 0.0 { t += 1.0 }
+    [cubic(-1.0 - t), cubic(0.0 - t), cubic(1.0 - t), cubic(2.0 - t)]
+}
+
+/// The first of the four pixels around an enlarged one, whose weights are those of its place in the pixel.
+priv fn first_of(i: u64, k: u64) -> i64 { (i / k).to_i64() - (if i % k * 2 + 1 < k { 2 } else { 1 }) }
+
+priv fn widened(row: [f32], weights: [[f32; 4]], mut out: [f32]) {
+    let (k, last) = (weights.len(), row.len() - 1)
+    for i in 0..row.len() {
+        let near: [f32; 5] = [row[std.num.max(i, 2) - 2], row[std.num.max(i, 1) - 1], row[i], row[std.num.min(i + 1, last)], row[std.num.min(i + 2, last)]]
+        for place in 0..k {
+            let (w, from_): ([f32; 4], u64) = (weights[place], if place * 2 + 1 < k { 0 } else { 1 })
+            out[i * k + place] = w[0] * near[from_] + w[1] * near[from_ + 1] + w[2] * near[from_ + 2] + w[3] * near[from_ + 3]
+        }
+    }
+}
+
+priv fn mixed(a: [f32], b: [f32], c: [f32], d: [f32], w: [f32; 4], mut out: [f32]) {
+    let n = out.len()
+    let (wa, wb): (simd<f32, 8>, simd<f32, 8>) = (std.simd.f32x8.splat(w[0]), std.simd.f32x8.splat(w[1]))
+    let (wc, wd): (simd<f32, 8>, simd<f32, 8>) = (std.simd.f32x8.splat(w[2]), std.simd.f32x8.splat(w[3]))
+    let x: u64 = 0
+    while x + LANES <= n {
+        let sum = wa * std.simd.f32x8.load_slice(a, x) + wb * std.simd.f32x8.load_slice(b, x)
+        std.simd.f32x8.store_slice(sum + wc * std.simd.f32x8.load_slice(c, x) + wd * std.simd.f32x8.load_slice(d, x), mut out, x)
+        x += LANES
+    }
+    while x < n {
+        out[x] = w[0] * a[x] + w[1] * b[x] + w[2] * c[x] + w[3] * d[x]
+        x += 1
+    }
+}
+
+/// Each `k` × `k` pixels averaged into one.
+fn Plane.shrink(p: Plane, k: u64) -> Plane needs { nz.vision.Host } {
+    let out = Plane.new(p.w / k, p.h / k, p.layers)
+    let (w, h, share) = (out.w, out.h, 1.0 / (k * k).to_f32())
+    let rows = turn(h * p.layers)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows * w, { index, mut part =>
+        for i in 0..part.len() / w {
+            let r = index * rows + i
+            for dy in 0..k {
+                let from_ = p.row(r / h, r % h * k + dy)
+                for x in 0..w { for dx in 0..k { part[i * w + x] += from_[x * k + dx] * share } }
+            }
+        }
+    })
+    out
+}
+
+fn Plane.blur(p: Plane, sigma: f32) -> Plane needs { nz.vision.Host } {
+    let reach = std.f32.ceil(sigma * 3.0).to_i64()
+    let bell: Vec<f32> = []
+    for i in -reach..=reach { bell.push(nz.vision.native.Maths.exp((0 - i * i).to_f32() / (2.0 * sigma * sigma))) }
+    let sum: f32 = 0.0
+    for b in bell { sum += b }
+    let across = Plane.new(p.w, p.h, p.layers)
+    let rows = turn(p.h * p.layers)
+    std.tasks.par_for_chunks_mut<f32>(mut across.data.view_of_mut(), rows * p.w, { index, mut part =>
+        let line = std.Vec.filled<f32>(p.w, 0.0)
+        for i in 0..part.len() / p.w {
+            let r = index * rows + i
+            for k in 0..bell.len() {
+                moved(p.data.view_of()[r * p.w..(r + 1) * p.w], k.to_i64() - reach, mut line.view_of_mut())
+                add(mut part[i * p.w..(i + 1) * p.w], line, bell[k], sum)
+            }
+        }
+    })
+    let out = Plane.new(p.w, p.h, p.layers)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows * p.w, { index, mut part =>
+        for i in 0..part.len() / p.w {
+            let r = index * rows + i
+            for k in 0..bell.len() { add(mut part[i * p.w..(i + 1) * p.w], across.near(r / p.h, (r % p.h).to_i64() + k.to_i64() - reach), bell[k], sum) }
+        }
+    })
+    out
+}
+
+/// The largest value within `reach` pixels, or the smallest.
+fn Plane.spread(p: Plane, reach: i64, largest: bool) -> Plane needs { nz.vision.Host } {
+    let across = Plane.new(p.w, p.h, p.layers)
+    let rows = turn(p.h * p.layers)
+    std.tasks.par_for_chunks_mut<f32>(mut across.data.view_of_mut(), rows * p.w, { index, mut part =>
+        let line = std.Vec.filled<f32>(p.w, 0.0)
+        for i in 0..part.len() / p.w {
+            let r = index * rows + i
+            let row = p.data.view_of()[r * p.w..(r + 1) * p.w]
+            let _ = std.slice.copy_from(mut part[i * p.w..(i + 1) * p.w], row)
+            for by in -reach..=reach {
+                if by == 0 { continue }
+                moved(row, by, mut line.view_of_mut())
+                pick(mut part[i * p.w..(i + 1) * p.w], line, largest)
+            }
+        }
+    })
+    let out = Plane.new(p.w, p.h, p.layers)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows * p.w, { index, mut part =>
+        for i in 0..part.len() / p.w {
+            let r = index * rows + i
+            let _ = std.slice.copy_from(mut part[i * p.w..(i + 1) * p.w], across.row(r / p.h, r % p.h))
+            for by in -reach..=reach { if by != 0 { pick(mut part[i * p.w..(i + 1) * p.w], across.near(r / p.h, (r % p.h).to_i64() + by), largest) } }
+        }
+    })
+    out
+}
+
+fn colours(rgba: [u8], size: (u32, u32)) -> Plane {
+    let (w, h) = (size.0.to_u64(), size.1.to_u64())
+    let out = Plane.new(w, h, 3)
+    for c in 0..3u64 {
+        let to = out.data.slice_mut(c * w * h, (c + 1) * w * h)
+        for i in 0..w * h { to[i] = rgba[i * 4 + c].to_f32() }
+    }
+    out
+}
+
+priv fn byte(v: f32) -> u8 { std.f32.min(std.f32.max(v + 0.5, 0.0), 255.0).to_u8() }
+
+fn pixels(colours: Plane, alpha: Option<Plane>) -> Vec<u8> needs { nz.vision.Host } {
+    let (w, h) = (colours.w, colours.h)
+    let out = std.Vec.filled<u8>(w * h * 4, 255)
+    let rows = turn(h)
+    std.tasks.par_for_chunks_mut<u8>(mut out.view_of_mut(), rows * w * 4, { index, mut part =>
+        for i in 0..part.len() / (w * 4) {
+            let y = index * rows + i
+            for c in 0..3u64 { put_layer(colours.row(c, y), c, mut part[i * w * 4..(i + 1) * w * 4]) }
+            if alpha is .Some(a) { put_layer(a.row(0, y), 3, mut part[i * w * 4..(i + 1) * w * 4]) }
+        }
+    })
+    out
+}
+
+priv fn put_layer(row: [f32], c: u64, mut line: [u8]) { for x in 0..row.len() { line[x * 4 + c] = byte(row[x]) } }
+
+/// The transparency of a picture that has any, enlarged `k` times.
+fn transparency(rgba: [u8], size: (u32, u32), k: u64) -> Option<Plane> needs { nz.vision.Host } {
+    let any = false
+    for i in 0..rgba.len() / 4 { if rgba[i * 4 + 3] < 255 { any = true } }
+    if !any { return .None }
+    let alpha = Plane { w: size.0.to_u64(), h: size.1.to_u64(), layers: 1, data: [rgba[i * 4 + 3].to_f32() for i in 0..rgba.len() / 4] }
+    .Some(alpha.enlarge(k))
+}
+
+/// How steep the picture is around each pixel.
+priv fn steep(p: Plane) -> Plane needs { nz.vision.Host } {
+    let (w, h) = (p.w, p.h)
+    let grey = Plane.new(w, h, 1)
+    let rows = turn(h)
+    std.tasks.par_for_chunks_mut<f32>(mut grey.data.view_of_mut(), rows * w, { index, mut part =>
+        for i in 0..part.len() / w {
+            let y = index * rows + i
+            let (r, g, b): ([f32], [f32], [f32]) = (p.row(0, y), p.row(1, y), p.row(2, y))
+            for x in 0..w { part[i * w + x] = 0.299 * r[x] + 0.587 * g[x] + 0.114 * b[x] }
+        }
+    })
+    let slopes = Plane.new(w, h, 1)
+    std.tasks.par_for_chunks_mut<f32>(mut slopes.data.view_of_mut(), rows * w, { index, mut part =>
+        for i in 0..part.len() / w {
+            let y = (index * rows + i).to_i64()
+            let (above, here, below): ([f32], [f32], [f32]) = (grey.near(0, y - 1), grey.near(0, y), grey.near(0, y + 1))
+            for x in 0..w {
+                let (l, r) = (std.num.max(x, 1) - 1, std.num.min(x + 1, w - 1))
+                let gx = above[r] - above[l] + 2.0 * (here[r] - here[l]) + (below[r] - below[l])
+                let gy = below[l] - above[l] + 2.0 * (below[x] - above[x]) + (below[r] - above[r])
+                part[i * w + x] = nz.vision.native.Maths.hypot(gx, gy) / 8.0
+            }
+        }
+    })
+    slopes.spread(2, true)
+}
+
+/// The value that has `k` smaller ones, or as large ones, in order before it.
+fn nth(mut v: [f32], k: u64) -> f32 {
+    let (low, high): (u64, u64) = (0, v.len() - 1)
+    while low < high {
+        let middle = v[(low + high) / 2]
+        let (i, j) = (low, high)
+        loop {
+            while v[i] < middle { i += 1 }
+            while v[j] > middle { j -= 1 }
+            if i <= j {
+                std.slice.swap(mut v, i, j)
+                i += 1
+                if j == 0 { break }
+                j -= 1
+            }
+            if i > j { break }
+        }
+        if k <= j && j < high { high = j } else if k >= i { low = i } else { return v[k] }
+    }
+    v[k]
+}
+
+/// How many times steeper the strongest edges of `after` are than those of `before`, both twice the original's size.
+fn gain(before: Plane, after: Plane) -> f32 needs { nz.vision.Host } {
+    let (was, is_now) = (steep(before), steep(after))
+    let sorted = was.data.clone()
+    let strong = sorted.len() * 85 / 100
+    let limit = std.f32.max(nth(mut sorted.view_of_mut(), strong), 4.0)
+    let ratios: Vec<f32> = []
+    for i in 0..was.data.len() { if was.data[i] > limit { ratios.push(is_now.data[i] / was.data[i]) } }
+    if ratios.is_empty() { return 1.0 }
+    let middle = ratios.len() / 2
+    nth(mut ratios.view_of_mut(), middle)
+}

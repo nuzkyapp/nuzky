@@ -1,0 +1,346 @@
+/// Florence-2 base, fine-tuned (`nz.vision.models.scene`): it describes a picture in words, finds the region words name and
+/// names what a region shows. One look at a picture (its encoder, about half a second on a laptop's processor) serves every
+/// question about it; each answer is a few hundred milliseconds of the text encoder and decoder.
+///
+/// The model answers greedily, as transformers' Florence-2 does with one beam, and never repeats three tokens in a row, as its
+/// generation config asks. Prompts are the model's own task prompts (its `processing_florence2.py`).
+namespace nz.vision.florence
+
+/// The picture side the model was trained on; any picture is squeezed to it.
+priv const SIDE: u32 = 768
+/// The values of one token.
+priv const WIDTH: u64 = 768
+priv const LAYERS: u64 = 6
+priv const HEADS: i64 = 12
+priv const HEAD_SIZE: i64 = 64
+priv const BOS: i64 = 0
+priv const EOS: i64 = 2
+/// The decoder starts from EOS and is made to say BOS first.
+priv const DECODER_START: i64 = EOS
+/// `<loc_0>` to `<loc_999>`: a coordinate in thousandths of the picture.
+const FIRST_LOC: i64 = 50_269
+const LOCS: i64 = 1000
+/// Tokens added after the vocabulary, such as `<od>` or `<and>`, that are not coordinates.
+const FIRST_ADDED: i64 = 50_265
+priv const NO_REPEAT: u64 = 3
+/// The longest words to follow, in characters.
+pub const MAX_WORDS: u64 = 120
+
+/// "Describe in detail what is shown in the image.", the `<DETAILED_CAPTION>` task.
+priv const DESCRIBE: [i64; 13] = [BOS, 47066, 21700, 11, 4617, 99, 16, 2343, 11, 5, 2274, 4, EOS]
+/// The `<MORE_DETAILED_CAPTION>` task.
+priv const TELL: str = "Describe with a paragraph what is shown in the image."
+/// The `<OCR_WITH_REGION>` task.
+priv const TEXTS: str = "What is the text in the image, with regions?"
+/// "What is the region " and "?", around the four coordinates of `<REGION_TO_CATEGORY>`.
+priv const REGION: [i64; 6] = [BOS, 2264, 16, 5, 976, 1437]
+priv const REGION_END: [i64; 2] = [116, EOS]
+
+linear struct Florence {
+    /// The picture encoder, the token embeddings, the text encoder and the decoder.
+    priv nets: Vec<nz.vision.net.Net>
+    priv tokens: Tokenizer
+}
+
+priv const VISION: u64 = 0
+priv const EMBED: u64 = 1
+priv const ENCODER: u64 = 2
+priv const DECODER: u64 = 3
+
+/// What the model saw in one picture, asked about as often as needed.
+struct Look { features: Vec<f32>, count: u64 }
+
+fn Florence.load(dir: str) -> Florence needs { nz.vision.Host } fails { nz.engine.Error } {
+    let nets = std.Vec.new_linear<nz.vision.net.Net>()
+    let tokens = try {
+        nets.push_linear(nz.vision.net.Net.open(nz.vision.models.FLORENCE_VISION.path(dir), .{})?)
+        nets.push_linear(nz.vision.net.Net.open(nz.vision.models.FLORENCE_EMBED.path(dir), .{ threads: 1 })?)
+        nets.push_linear(nz.vision.net.Net.open(nz.vision.models.FLORENCE_ENCODER.path(dir), .{})?)
+        nets.push_linear(nz.vision.net.Net.open(nz.vision.models.FLORENCE_DECODER.path(dir), .{})?)
+        Tokenizer.load(nz.vision.models.FLORENCE_TOKENIZER.path(dir))?
+    }
+    match move tokens {
+        .Ok(tokens) => Florence { nets: move nets, tokens: move tokens }
+        .Err(e) => {
+            nz.vision.net.close_nets(move nets)
+            fail e
+        }
+    }
+}
+
+fn Florence.close(move f: Florence) needs { nz.vision.native.Onnx } {
+    let Florence { nets, .. } = move f
+    nz.vision.net.close_nets(move nets)
+}
+
+fn Florence.look(f: Florence, frame: nz.vision.frame.Frame, cancel: std.sync.Atomic<bool>) -> Look needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let input = nz.vision.nets.normalised(frame.resized(SIDE, SIDE).rgba)
+    let side = SIDE.to_i64()
+    let picture = nz.vision.net.Value.floats([1, 3, side, side], input)?
+    defer nz.vision.net.Value.close(move picture)
+    let outputs = f.nets.view_linear()[VISION].run_placed(["pixel_values"], [picture.place()], ["image_features"], cancel)?
+    defer nz.vision.net.close_all(move outputs)
+    let seen = outputs.view_linear()[0].read()?
+    if seen.shape.len() != 3 || seen.shape[2] != WIDTH.to_i64() { fail nz.engine.Error.new("Florence-2 gave picture features of shape ${seen.shape}") }
+    Look { count: seen.shape[1].to_u64(), features: seen.data }
+}
+
+/// A few sentences on what the picture shows, in English.
+fn Florence.describe(f: Florence, look: Look, cancel: std.sync.Atomic<bool>) -> str needs { nz.vision.Host } fails { nz.engine.Error } {
+    clean(f.tokens.decode(f.answer(look, DESCRIBE, 128, cancel)?).text)
+}
+
+/// The writing in the picture and where it is, such as titles and captions burnt into it.
+fn Florence.texts(f: Florence, look: Look, cancel: std.sync.Atomic<bool>) -> Vec<nz.vision.frame.Spot> needs { nz.vision.Host } fails { nz.engine.Error } {
+    f.tokens.texts(f.answer(look, f.tokens.encode(TEXTS), 200, cancel)?)
+}
+
+/// A paragraph on what the picture shows, in English: more of what is in it than `describe`, and more often wrong.
+fn Florence.tell(f: Florence, look: Look, cancel: std.sync.Atomic<bool>) -> str needs { nz.vision.Host } fails { nz.engine.Error } {
+    clean(f.tokens.decode(f.answer(look, f.tokens.encode(TELL), 128, cancel)?).text)
+}
+
+/// Every region the model finds for the words `asked`, best first. It always finds something, even for what the picture lacks; ask
+/// `name` what a region shows before trusting it.
+fn Florence.locate(f: Florence, look: Look, asked: str, cancel: std.sync.Atomic<bool>) -> Vec<nz.vision.frame.Box> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let words = clean(asked)
+    if words.is_empty() { fail nz.engine.Error.new("INVALID_ARGUMENTS: say what to follow in a few words") }
+    let count: u64 = 0
+    for _ in words.chars() { count += 1 }
+    if count > MAX_WORDS { fail nz.engine.Error.new("INVALID_ARGUMENTS: say what to follow in at most $MAX_WORDS characters") }
+    f.tokens.decode(f.answer(look, f.tokens.encode("Locate $words in the image."), 64, cancel)?).regions()
+}
+
+/// The coordinate token of a place, the inverse of `Decoded.regions`, which puts one in the middle of its thousandth.
+priv fn bin(v: f32) -> i64 { FIRST_LOC + std.num.clamp(std.f32.round(v * LOCS.to_f32() - 0.5).to_i64(), 0, LOCS - 1) }
+
+/// What the model calls the region, such as "dog" or "houseplant", and whether `words` name it about as well: their tokens
+/// are at most `margin` nats a token less likely than the model's own name for it.
+fn Florence.name(f: Florence, look: Look, at: nz.vision.frame.Box, words: str, margin: f32, cancel: std.sync.Atomic<bool>) -> (str, bool) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let prompt: Vec<i64> = REGION.to_vec()
+    for v in [bin(at.x), bin(at.y), bin(at.x + at.w), bin(at.y + at.h)] { prompt.push(v) }
+    for v in REGION_END { prompt.push(v) }
+    let encoded = f.encoded(look, prompt, cancel)?
+    defer Encoded.close(move encoded)
+    let named: Vec<i64> = []
+    for id in f.generate(encoded, 16, cancel)? {
+        if id >= FIRST_ADDED { break }
+        named.push(id)
+    }
+    let name = clean(f.tokens.decode(named).text)
+    let whole = f.tokens.encode(nz.unicode.trim(words).to_owned())
+    let asked: [i64] = whole.view_of()[1..whole.len() - 1]
+    let close = !named.is_empty() && !asked.is_empty() && f.likelihood(encoded, asked, cancel)? >= f.likelihood(encoded, named, cancel)? - margin
+    (name, close)
+}
+
+/// The model's tokens after `prompt` about the picture, up to `limit` of them, without BOS and EOS.
+priv fn Florence.answer(f: Florence, look: Look, prompt: [i64], limit: u64, cancel: std.sync.Atomic<bool>) -> Vec<i64> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let encoded = f.encoded(look, prompt, cancel)?
+    defer Encoded.close(move encoded)
+    f.generate(encoded, limit, cancel)?
+}
+
+/// The picture and a prompt as the decoder reads them: what the text encoder made of both, and which tokens count, all.
+priv linear struct Encoded { hidden: Vec<nz.vision.net.Value>, mask: nz.vision.net.Value }
+
+priv fn Encoded.close(move e: Encoded) needs { nz.vision.native.Onnx } {
+    let Encoded { hidden, mask } = move e
+    nz.vision.net.close_all(move hidden)
+    nz.vision.net.Value.close(move mask)
+}
+
+priv fn Florence.encoded(f: Florence, look: Look, prompt: [i64], cancel: std.sync.Atomic<bool>) -> Encoded needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let length = look.count + prompt.len()
+    let embeds = Vec.with_capacity<f32>(length * WIDTH)
+    std.Vec.append_copy(mut embeds, look.features)
+    let words = f.embedded(prompt, cancel)?
+    let read = try words.read()
+    nz.vision.net.Value.close(move words)
+    std.Vec.append_copy(mut embeds, read?.data)
+    let joined = nz.vision.net.Value.floats([1, length.to_i64(), WIDTH.to_i64()], embeds)?
+    defer nz.vision.net.Value.close(move joined)
+    let mask = nz.vision.net.Value.whole([1, length.to_i64()], std.Vec.filled<i64>(length, 1))?
+    match move (try f.nets.view_linear()[ENCODER].run_placed(["attention_mask", "inputs_embeds"], [mask.place(), joined.place()], ["last_hidden_state"], cancel)) {
+        .Ok(hidden) => Encoded { hidden: move hidden, mask: move mask }
+        .Err(e) => {
+            nz.vision.net.Value.close(move mask)
+            fail e
+        }
+    }
+}
+
+priv fn Florence.embedded(f: Florence, ids: [i64], cancel: std.sync.Atomic<bool>) -> nz.vision.net.Value needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let input = nz.vision.net.Value.whole([1, ids.len().to_i64()], ids)?
+    defer nz.vision.net.Value.close(move input)
+    let outputs = f.nets.view_linear()[EMBED].run_placed(["input_ids"], [input.place()], ["inputs_embeds"], cancel)?
+    match move (try std.Vec.pop_linear(mut outputs)) {
+        .Ok(value) => {
+            nz.vision.net.close_all(move outputs)
+            move value
+        }
+        .Err(_) => {
+            nz.vision.net.close_all(move outputs)
+            fail nz.engine.Error.new("Florence-2 gave no inputs_embeds")
+        }
+    }
+}
+
+/// The names of the keys and values the decoder remembers, for the decoder's own part of each layer and the encoder's; `of`
+/// is "past_key_values" going in and "present" coming out.
+priv fn kept_names(of: str, decoder: bool) -> Vec<str> {
+    let part = if decoder { "decoder" } else { "encoder" }
+    let out: Vec<str> = []
+    for layer in 0..LAYERS { for kind in ["key", "value"] { out.push("$of.$layer.$part.$kind") } }
+    out
+}
+
+/// Keys and values of what the decoder read before: its own of the tokens, and the encoder's, which stay those of the first
+/// run.
+priv linear struct Past { own: Vec<nz.vision.net.Value>, encoder: Vec<nz.vision.net.Value>, first: bool }
+
+/// Those of no tokens yet.
+priv fn Past.nothing() -> Past needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let past = Past { own: std.Vec.new_linear<nz.vision.net.Value>(), encoder: std.Vec.new_linear<nz.vision.net.Value>(), first: true }
+    let filled = try {
+        for _ in 0..LAYERS * 2 {
+            past.own.push_linear(nz.vision.net.Value.floats([1, HEADS, 0, HEAD_SIZE], [])?)
+            past.encoder.push_linear(nz.vision.net.Value.floats([1, HEADS, 0, HEAD_SIZE], [])?)
+        }
+    }
+    if filled is .Err(e) {
+        Past.close(move past)
+        fail e
+    }
+    past
+}
+
+priv fn Past.close(move p: Past) needs { nz.vision.native.Onnx } {
+    let Past { own, encoder, .. } = move p
+    nz.vision.net.close_all(move own)
+    nz.vision.net.close_all(move encoder)
+}
+
+/// One decoder run over `tokens`, with the keys and values of the tokens before them in `past`, which it replaces with theirs
+/// and those of `tokens`; the logits of every token, and how many each has.
+priv fn Florence.decode_step(
+    f: Florence, encoded: Encoded, tokens: [i64], mut past: Past, cancel: std.sync.Atomic<bool>,
+) -> (Vec<f32>, u64) needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let embeds = f.embedded(tokens, cancel)?
+    defer nz.vision.net.Value.close(move embeds)
+    let later = nz.vision.net.Value.bools([1], [!past.first])?
+    defer nz.vision.net.Value.close(move later)
+    let names: Vec<str> = ["encoder_attention_mask", "encoder_hidden_states", "inputs_embeds", "use_cache_branch"]
+    let places: Vec<nz.vision.net.Place> = [encoded.mask.place(), encoded.hidden.view_linear()[0].place(), embeds.place(), later.place()]
+    for name in kept_names("past_key_values", true) { names.push(name.clone()) }
+    for v in past.own.view_linear() { places.push(v.place()) }
+    for name in kept_names("past_key_values", false) { names.push(name.clone()) }
+    for v in past.encoder.view_linear() { places.push(v.place()) }
+    let wanted: Vec<str> = ["logits"]
+    if past.first { for name in kept_names("present", false) { wanted.push(name.clone()) } }
+    for name in kept_names("present", true) { wanted.push(name.clone()) }
+    let outputs = f.nets.view_linear()[DECODER].run_placed(names, places, wanted, cancel)?
+    defer nz.vision.net.close_all(move outputs)
+    let own = popped(mut outputs, LAYERS * 2)
+    nz.vision.net.close_all(std.mem.replace(mut past.own, move own))
+    if past.first {
+        let encoder = popped(mut outputs, LAYERS * 2)
+        nz.vision.net.close_all(std.mem.replace(mut past.encoder, move encoder))
+        past.first = false
+    }
+    let logits = outputs.view_linear()[0].read()?
+    if logits.shape.is_empty() { fail nz.engine.Error.new("Florence-2 gave no logits") }
+    (logits.data, logits.shape[logits.shape.len() - 1].to_u64())
+}
+
+/// The last `count` values, in their order.
+priv fn popped(mut values: Vec<nz.vision.net.Value>, count: u64) -> Vec<nz.vision.net.Value> {
+    let back = std.Vec.new_linear<nz.vision.net.Value>()
+    for _ in 0..count { if move (try std.Vec.pop_linear(mut values)) is .Ok(v) { back.push_linear(move v) } }
+    let out = std.Vec.new_linear<nz.vision.net.Value>()
+    for _ in 0..count { if move (try std.Vec.pop_linear(mut back)) is .Ok(v) { out.push_linear(move v) } }
+    std.Vec.drain_with(move back) { move v => values.push_linear(move v) }
+    out
+}
+
+/// The answer the model gives greedily, up to `limit` tokens, without BOS and EOS.
+priv fn Florence.generate(f: Florence, encoded: Encoded, limit: u64, cancel: std.sync.Atomic<bool>) -> Vec<i64> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let past = Past.nothing()?
+    defer Past.close(move past)
+    let said: Vec<i64> = []
+    let next = DECODER_START
+    for step in 0..=limit {
+        let (logits, vocabulary) = f.decode_step(encoded, [next], mut past, cancel)?
+        if step == 0 {
+            next = BOS
+            continue
+        }
+        let last = logits.slice_mut(logits.len() - vocabulary, logits.len())
+        forbid_repeats(said, mut last)
+        next = largest(last)
+        if next == EOS { break }
+        said.push(next)
+    }
+    said
+}
+
+/// The place of the largest value, the last of several.
+priv fn largest(values: [f32]) -> i64 {
+    if values.is_empty() { return EOS }
+    let best: u64 = 0
+    for i in 1..values.len() { if values[i] >= values[best] { best = i } }
+    best.to_i64()
+}
+
+/// The mean log-probability of each token of `answer` as the start of the model's answer.
+priv fn Florence.likelihood(f: Florence, encoded: Encoded, answer: [i64], cancel: std.sync.Atomic<bool>) -> f32 needs { nz.vision.Host } fails { nz.engine.Error } {
+    let tokens: Vec<i64> = [DECODER_START, BOS]
+    for id in answer[0..answer.len() - 1] { tokens.push(id) }
+    let past = Past.nothing()?
+    defer Past.close(move past)
+    let (logits, vocabulary) = f.decode_step(encoded, tokens, mut past, cancel)?
+    let sum: f32 = 0.0
+    // Row i predicts token i + 1; the first predicts the BOS the model is made to say.
+    for i in 0..answer.len() {
+        let row: [f32] = logits.view_of()[(i + 1) * vocabulary..(i + 2) * vocabulary]
+        let most = 0.0 - std.f32.MAX
+        for l in row { if l > most { most = l } }
+        let total: f32 = 0.0
+        for l in row { total += nz.vision.native.Maths.exp(l - most) }
+        sum += row[answer[i].to_u64()] - most - nz.vision.native.Maths.ln(total)
+    }
+    sum / answer.len().to_f32()
+}
+
+/// Keeps the decoder from saying the same three tokens twice: the token that would end a repeat is never chosen.
+fn forbid_repeats(said: [i64], mut logits: [f32]) {
+    if said.len() + 1 < NO_REPEAT { return }
+    let tail = said.len() + 1 - NO_REPEAT
+    for i in 0..said.len() - std.num.min(NO_REPEAT - 1, said.len()) {
+        if said[i] == said[tail] && said[i + 1] == said[tail + 1] && said[i + 2].to_u64() < logits.len() { logits[said[i + 2].to_u64()] = 0.0 - std.f32.INFINITY }
+    }
+}
+
+fn clean(text: str) -> str {
+    let out: str = ""
+    for word in nz.unicode.split_whitespace(text) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// Words and coordinates of an answer: the text with coordinates left out, and every coordinate in order.
+struct Decoded { text: str, locs: Vec<i64> }
+
+fn place(bin: i64) -> f32 { (bin.to_f32() + 0.5) / LOCS.to_f32() }
+
+/// Each run of four coordinates as a region, in the order the model said them.
+fn Decoded.regions(d: Decoded) -> Vec<nz.vision.frame.Box> {
+    let out: Vec<nz.vision.frame.Box> = []
+    for i in 0..d.locs.len() / 4 {
+        let (x0, y0, x1, y1) = (place(d.locs[i * 4]), place(d.locs[i * 4 + 1]), place(d.locs[i * 4 + 2]), place(d.locs[i * 4 + 3]))
+        if x1 > x0 && y1 > y0 { out.push(.{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) }
+    }
+    out
+}

@@ -1,6 +1,8 @@
 /// Local face and subject analysis of the rendered timeline, for covers and thumbnails (which frames are worth one and
-/// where the person is), for reframing clips to follow a face and for following what the user boxed in a clip (no model).
-/// Runs ONNX models with ONNX Runtime, on the processor; the models are downloaded by the app or the CLI, never here.
+/// where the person is), for reframing clips to follow a face and for following what the user boxed in a clip (no model). It
+/// also finds the person of clips with a background, follows objects cut out of them, enhances small or old footage, says what
+/// a file shows and splits its sound. Runs ONNX models with ONNX Runtime, on the processor, and two of them on a Mac's
+/// graphics chip; the models are downloaded by the app or the CLI, never here.
 /// Every failure is an `nz.engine.Error`.
 namespace nz.vision
 
@@ -11,11 +13,26 @@ pub bundle Host = { nz.engine.render.Rendering, nz.vision.native.Onnx, nz.vision
 pub bundle Live = { nz.engine.render.Live, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, Kept.Live }
 
 /// What the package keeps for as long as the process runs. A part that needs more adds a field with a default.
-struct State {
+linear struct State {
     /// How loading ONNX Runtime went, once it was tried: why not, or nothing.
     runtime: Option<Option<str>> = .None,
     /// A subject mask is being made; one at a time, since each takes a lot of memory.
     segmenting: bool = false,
+    /// How many pictures wait for mattes made ahead of the rest (`nz.vision.matte.prepare_at`).
+    glances: u64 = 0,
+    /// The frames of files, by path and source time, that one picture finds the person in while others that show them too, such
+    /// as those of several agents, wait for it.
+    claimed: Vec<(str, i64)> = [],
+    /// The enhanced copies an export, a cover or a picture waits for now, by whoever asked, and how often one did.
+    awaited: Vec<nz.vision.enhance.Awaited> = [],
+    asked: u64 = 0,
+    /// The object model with the frame marked last, one or none, and whether someone has it in hand.
+    looking: Vec<nz.vision.object.Looking> = std.Vec.new_linear<nz.vision.object.Looking>(),
+    marking: bool = false,
+    /// Threads that let go of the object model a while after the brush was closed.
+    timers: Vec<std.sys.Thread<()>> = std.Vec.new_linear<std.sys.Thread<()>>(),
+    /// The process ends, so nobody waits for anything any more.
+    ending: bool = false,
 }
 
 /// A hold on the state, which goes to a thread that provides `Kept.Over` with it.
@@ -34,7 +51,7 @@ pub shareable service Kept default Kept.Live {
 
 pub layer Kept.Live: Kept {
     let at: std.sync.Shared<std.sync.Mutex<State>> = started()
-    defer let_go(move at)
+    defer ended(move at)
     fn share() -> Handle { Handle { at: at.share() } }
 }
 
@@ -46,7 +63,22 @@ pub layer Kept.Over(move handle: Handle): Kept {
 
 priv fn started() -> std.sync.Shared<std.sync.Mutex<State>> { std.sync.Shared.new_mutex(State {}) }
 
-priv fn let_go(move at: std.sync.Shared<std.sync.Mutex<State>>) { std.sync.Shared.release_mutex(move at) }
+priv fn let_go(move at: std.sync.Shared<std.sync.Mutex<State>>) {
+    std.sync.Shared.release_mutex_with(move at) { move state =>
+        let State { looking, timers, .. } = move state
+        std.Vec.drain_with(move timers) { move t => std.sys.Thread.join(move t) }
+        std.Vec.drain_with(move looking) { move l => nz.vision.object.Looking.forget(move l) }
+    }
+}
+
+priv fn ended(move at: std.sync.Shared<std.sync.Mutex<State>>) {
+    let timers = std.sync.Shared.with_mutex(at) { mut s =>
+        s.ending = true
+        std.mem.replace(mut s.timers, std.Vec.new_linear<std.sys.Thread<()>>())
+    }
+    std.Vec.drain_with(move timers) { move t => std.sys.Thread.join(move t) }
+    let_go(move at)
+}
 
 priv fn held(move h: Handle) -> std.sync.Shared<std.sync.Mutex<State>> {
     let Handle { at } = move h
@@ -54,7 +86,7 @@ priv fn held(move h: Handle) -> std.sync.Shared<std.sync.Mutex<State>> {
 }
 
 /// Runs `use` on the state while no other thread can.
-fn kept<R>(use: (mut State) -> R from { use } fails E) -> R needs { Kept } fails E {
+fn kept<R: ?Discard>(use: (mut State) -> R from { use } fails E) -> R needs { Kept } fails E {
     let h = Kept.share()
     defer Handle.release(move h)
     std.sync.Shared.with_mutex(h.at, use)?

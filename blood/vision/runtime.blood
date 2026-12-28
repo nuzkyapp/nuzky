@@ -10,6 +10,16 @@ priv fn library() -> str {
     match std.os.target() { .MacOs => "libonnxruntime.1.dylib", .Windows => "onnxruntime.dll", _ => "libonnxruntime.so.1" }
 }
 
+/// What finding ONNX Runtime asks of the computer.
+pub bundle Finding = { nz.vision.native.Onnx, nz.vision.native.Data, std.sys.Fs, nz.sys.Vars, nz.sys.Machine }
+
+/// As `require`, for a thread that has nothing the process keeps: it looks for the library again until it is loaded.
+fn find() needs { Finding } fails { nz.engine.Error } { load() catch { e => fail unavailable(e.message) } }
+
+priv fn unavailable(why: str) -> nz.engine.Error {
+    nz.engine.Error.new("VISION_UNAVAILABLE: $why. Cover frames and subject masks cannot run; editing and export still work.")
+}
+
 /// Loads ONNX Runtime once; every later call answers from that first attempt. Fails with `VISION_UNAVAILABLE` saying why, so
 /// nothing downloads models that could not run.
 pub fn require() needs { nz.vision.Host } fails { nz.engine.Error } {
@@ -22,12 +32,10 @@ pub fn require() needs { nz.vision.Host } fails { nz.engine.Error } {
             s.runtime.clone()
         }
     }
-    if reason is .Some(.Some(why)) {
-        fail nz.engine.Error.new("VISION_UNAVAILABLE: $why. Cover frames and subject masks cannot run; editing and export still work.")
-    }
+    if reason is .Some(.Some(why)) { fail unavailable(why) }
 }
 
-priv fn load() needs { nz.vision.Host } fails { nz.engine.Error } {
+priv fn load() needs { Finding } fails { nz.engine.Error } {
     let program = match said(4096, { mut out => nz.vision.native.Data.program(mut out) }) {
         .Some(path) => nz.engine.media.real_path(path) catch { e => fail nz.engine.Error.new("finding Nuzky: ${nz.engine.files.system_text(e.kind)}") }
         .None => fail nz.engine.Error.new("finding Nuzky: the system does not say where it is")

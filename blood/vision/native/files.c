@@ -68,6 +68,10 @@ static const uint8_t en_owen_ogg[] = {
 #embed "../../../assets/voices/en-owen.ogg"
 };
 
+static const uint8_t edgetam_memory_f32[] = {
+#embed "edgetam-memory.f32"
+};
+
 static const struct {
   const char *name;
   const uint8_t *bytes;
@@ -84,6 +88,7 @@ static const struct {
   {"cs-ondrej.ogg", cs_ondrej_ogg, sizeof cs_ondrej_ogg},
   {"cs-tereza.codes", cs_tereza_codes, sizeof cs_tereza_codes},
   {"cs-tereza.ogg", cs_tereza_ogg, sizeof cs_tereza_ogg},
+  {"edgetam-memory.f32", edgetam_memory_f32, sizeof edgetam_memory_f32},
   {"en-emma.ogg", en_emma_ogg, sizeof en_emma_ogg},
   {"en-grace.codes", en_grace_codes, sizeof en_grace_codes},
   {"en-grace.ogg", en_grace_ogg, sizeof en_grace_ogg},
@@ -97,7 +102,7 @@ static const struct {
   {"en-owen.ogg", en_owen_ogg, sizeof en_owen_ogg},
 };
 
-/// The length of the file of assets/voices called `name`, which is copied to `out` when it fits; -1 for another name.
+/// The length of the file called `name`, one of assets/voices or of this folder, which is copied to `out` when it fits; -1 for another name.
 int64_t nz_vision_file(const char *name, uint8_t *out, size_t room) {
   for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
     if (strcmp(files[i].name, name)) continue;

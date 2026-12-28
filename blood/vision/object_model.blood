@@ -1,0 +1,397 @@
+/// EdgeTAM, run in its four parts one after another as `EdgeTamVideoModel` of Hugging Face's transformers does: points on
+/// an object give its outline in one frame, and what the model remembers of that frame and the last few gives it in the next.
+namespace nz.vision.object
+
+/// The side of the square the model looks at a frame in, of the outlines it answers and of its smallest features.
+priv const SIDE: u64 = 1024
+priv const GRID: u64 = 256
+priv const CELLS: u64 = 64 * 64
+priv const FEATURES: u64 = 256
+/// Values of one token of the memory, tokens that remember one frame, and tokens of one pointer to the object.
+priv const TOKEN: u64 = 64
+priv const FRAME_TOKENS: u64 = 512
+/// How many of the last frames the model looks back at, and how many of their pointers.
+priv const REMEMBERED: u64 = 6
+priv const POINTERS: u64 = 15
+/// Below this the model does not trust its own outline.
+priv const SURE: f32 = 0.7
+/// Outlines of fewer cells of the grid are specks.
+priv const SPECK: u64 = 12
+/// A point the model did not follow, and one that takes away, gets a dot of this many cells around it, which the edge of the
+/// outline cannot close.
+priv const DOT: f32 = 4.0
+/// The value of the grid in such a dot.
+priv const CERTAIN: f32 = 8.0
+
+/// Two tensors of the network that belong to none of its parts: how long ago a remembered frame was, 7 × 64, and what is
+/// added to the features of a frame nothing is remembered before, 256. From `yonigozlan/EdgeTAM-hf` at c266ce5, Apache-2.0,
+/// Meta.
+priv fn constants() -> Vec<f32> needs { nz.vision.native.Data } fails { nz.engine.Error } {
+    let count = 7 * TOKEN + FEATURES
+    let bytes = std.Vec.zeroed_u8(count * 4)
+    if nz.vision.native.Data.file(c"edgetam-memory.f32", mut bytes.view_of_mut()) != (count * 4).to_i64() { fail nz.engine.Error.new("Unexpected constants of the object model") }
+    floats_at(bytes, 0, count)
+}
+
+/// `count` little-endian floats from the byte `at` on.
+priv fn floats_at(bytes: [u8], at: u64, count: u64) -> Vec<f32> {
+    let out = std.Vec.filled<f32>(count, 0.0)
+    for i in 0..count {
+        let b = at + i * 4
+        out[i] = std.f32.from_bits(bytes[b].to_u32() | bytes[b + 1].to_u32() << 8 | bytes[b + 2].to_u32() << 16 | bytes[b + 3].to_u32() << 24)
+    }
+    out
+}
+
+/// What the model sees in one frame.
+struct Features { fine: Vec<f32>, middle: Vec<f32>, coarse: Vec<f32>, places: Vec<f32> }
+
+/// Runs a part whose inputs keep their size on a Mac's graphics chip, four to six times as fast with the same answers to four
+/// decimal places; on the processor elsewhere and where the chip cannot.
+priv fn on_chip(path: str, threads: u64) -> nz.vision.net.Net needs { nz.vision.Host } fails { nz.engine.Error } {
+    match move chip(path, []) {
+        .Some(net) => move net
+        .None => nz.vision.net.Net.open(path, .{ threads })?
+    }
+}
+
+/// The model on the graphics chip, with the sizes it leaves open set to these.
+priv fn chip(path: str, move sizes: Vec<(str, i64)>) -> Option<nz.vision.net.Net> needs { nz.vision.Host } {
+    if !(std.os.target() is .MacOs) { return .None }
+    match move (try nz.vision.net.Net.open(path, .{ chip: true, dimensions: sizes })) {
+        .Ok(net) => .Some(move net)
+        .Err(e) => {
+            std.Log.warn("Following objects on the processor: ${e.full()}")
+            .None
+        }
+    }
+}
+
+linear struct Encoder { priv net: nz.vision.net.Net }
+
+fn Encoder.load(dir: str, threads: u64) -> Encoder needs { nz.vision.Host } fails { nz.engine.Error } { Encoder { net: on_chip(nz.vision.models.OBJECT_ENCODER.path(dir), threads)? } }
+
+fn Encoder.close(move e: Encoder) needs { nz.vision.native.Onnx } {
+    let Encoder { net } = move e
+    nz.vision.net.Net.close(move net)
+}
+
+fn Encoder.forget(move e: Encoder) {
+    let Encoder { net } = move e
+    nz.vision.net.Net.forget(move net)
+}
+
+fn Encoder.look(e: Encoder, square: [u8], cancel: std.sync.Atomic<bool>) -> Features needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let inputs = std.Vec.new_linear<nz.vision.net.Value>()
+    defer nz.vision.net.close_all(move inputs)
+    inputs.push_linear(nz.vision.net.Value.floats([1, 3, SIDE.to_i64(), SIDE.to_i64()], nz.vision.nets.normalised(square))?)
+    let found = answers(e.net, ["pixel_values"], inputs.view_linear(), ["feats0", "feats1", "feats2", "pos2"], cancel)?
+    let places = found.pop() ?? []
+    let coarse = found.pop() ?? []
+    let middle = found.pop() ?? []
+    Features { fine: found.pop() ?? [], middle, coarse, places }
+}
+
+/// The numbers of the outputs called `wanted`.
+priv fn answers(net: nz.vision.net.Net, names: [str], inputs: [nz.vision.net.Value], wanted: [str], cancel: std.sync.Atomic<bool>) -> Vec<Vec<f32>> needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let outputs = net.run_named(names, inputs, wanted, cancel)?
+    defer nz.vision.net.close_all(move outputs)
+    let out: Vec<Vec<f32>> = []
+    for v in outputs.view_linear() {
+        let nz.vision.net.Output { data, .. } = v.read()?
+        out.push(data)
+    }
+    out
+}
+
+/// `channels` planes of the smallest features as one row for each place, and back.
+priv fn by_place(planes: [f32]) -> Vec<f32> { transposed(planes, CELLS) }
+priv fn by_plane(places: [f32]) -> Vec<f32> { transposed(places, FEATURES) }
+
+/// Rows of `width` values as columns, in small squares, which keeps to memory that is at hand.
+priv fn transposed(values: [f32], width: u64) -> Vec<f32> {
+    let (square, height): (u64, u64) = (32, values.len() / width)
+    let out = std.Vec.filled<f32>(values.len(), 0.0)
+    let to = out.view_of_mut()
+    let top: u64 = 0
+    while top < height {
+        let left: u64 = 0
+        while left < width {
+            for y in top..std.num.min(top + square, height) { for x in left..std.num.min(left + square, width) { to[x * height + y] = values[y * width + x] } }
+            left += square
+        }
+        top += square
+    }
+    out
+}
+
+/// The object in one frame.
+struct Found {
+    /// `GRID` × `GRID` values, positive on the object.
+    grid: Vec<f32>
+    /// How well the model thinks the outline fits, 0 to 1.
+    fits: f32
+    /// Positive when the object is in the picture.
+    there: f32
+    pointer: Vec<f32>
+}
+
+fn Found.seen(f: Found) -> nz.engine.object.Seen {
+    let count: u64 = 0
+    for v in f.grid { if v > 0.0 { count += 1 } }
+    if f.there <= 0.0 || count < SPECK { .Gone } else if f.fits < SURE { .Unsure } else { .Sure }
+}
+
+/// A frame as the model remembers it.
+struct Remembered { tokens: Vec<f32>, pointer: Vec<f32> }
+
+/// A point of a mark, on the object or not.
+@derive(Copy) priv struct Dot { at: nz.model.XY, on: bool }
+
+/// Everything but the encoder.
+linear struct Follower {
+    priv decoder: nz.vision.net.Net
+    priv attention: nz.vision.net.Net
+    /// The same on the graphics chip, once as much is remembered as ever is; none before, or where the chip cannot.
+    priv full_attention: Vec<nz.vision.net.Net>
+    priv tried_chip: bool
+    priv models_dir: str
+    priv memory: nz.vision.net.Net
+    /// Where in the picture the tokens of a remembered frame lie; the same for all.
+    priv token_places: Vec<f32>
+    priv ages: Vec<f32>
+    priv nothing: Vec<f32>
+}
+
+fn Follower.load(dir: str, threads: u64) -> Follower needs { nz.vision.Host } fails { nz.engine.Error } {
+    let constants = constants()?
+    let nets = std.Vec.new_linear<nz.vision.net.Net>()
+    let loaded = try {
+        nets.push_linear(nz.vision.net.Net.open(nz.vision.models.OBJECT_DECODER.path(dir), .{ threads })?)
+        nets.push_linear(nz.vision.net.Net.open(nz.vision.models.OBJECT_ATTENTION.path(dir), .{ threads })?)
+        nets.push_linear(on_chip(nz.vision.models.OBJECT_MEMORY.path(dir), threads)?)
+    }
+    if loaded is .Ok(_) && move (try std.Vec.pop_linear(mut nets)) is .Ok(memory) {
+        if move (try std.Vec.pop_linear(mut nets)) is .Ok(attention) {
+            if move (try std.Vec.pop_linear(mut nets)) is .Ok(decoder) {
+                nz.vision.net.close_nets(move nets)
+                return Follower {
+                    decoder: move decoder, attention: move attention, full_attention: std.Vec.new_linear<nz.vision.net.Net>(), tried_chip: false,
+                    models_dir: dir.clone(), memory: move memory, token_places: [], ages: constants.view_of()[0..7 * TOKEN].to_vec(),
+                    nothing: constants.view_of()[7 * TOKEN..7 * TOKEN + FEATURES].to_vec(),
+                }
+            }
+            nz.vision.net.Net.close(move attention)
+        }
+        nz.vision.net.Net.close(move memory)
+    }
+    nz.vision.net.close_nets(move nets)
+    loaded?
+    fail nz.engine.Error.new("The object model did not load")
+}
+
+fn Follower.close(move f: Follower) needs { nz.vision.native.Onnx } {
+    let Follower { decoder, attention, full_attention, memory, .. } = move f
+    nz.vision.net.Net.close(move decoder)
+    nz.vision.net.Net.close(move attention)
+    nz.vision.net.close_nets(move full_attention)
+    nz.vision.net.Net.close(move memory)
+}
+
+fn Follower.forget(move f: Follower) {
+    let Follower { decoder, attention, full_attention, memory, .. } = move f
+    nz.vision.net.Net.forget(move decoder)
+    nz.vision.net.Net.forget(move attention)
+    std.Vec.drain_with(move full_attention) { move n => nz.vision.net.Net.forget(move n) }
+    nz.vision.net.Net.forget(move memory)
+}
+
+/// The outline the points ask for in a frame whose features were brought together with the memory in `coarse`; without points
+/// the one the memory asks for.
+fn Follower.outline(f: Follower, seen: Features, coarse: [f32], points: [Dot], cancel: std.sync.Atomic<bool>) -> Found needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let count = std.num.max(points.len(), 1)
+    let (places, labels) = (std.Vec.filled<f32>(count * 2, 0.0), std.Vec.filled<i32>(count, -1))
+    for i in 0..points.len() {
+        places[i * 2] = points[i].at.x * SIDE.to_f32()
+        places[i * 2 + 1] = points[i].at.y * SIDE.to_f32()
+        labels[i] = if points[i].on { 1 } else { 0 }
+    }
+    let inputs = std.Vec.new_linear<nz.vision.net.Value>()
+    defer nz.vision.net.close_all(move inputs)
+    inputs.push_linear(nz.vision.net.Value.floats([1, 32, GRID.to_i64(), GRID.to_i64()], seen.fine)?)
+    inputs.push_linear(nz.vision.net.Value.floats([1, 64, 128, 128], seen.middle)?)
+    inputs.push_linear(nz.vision.net.Value.floats([1, FEATURES.to_i64(), 64, 64], coarse)?)
+    inputs.push_linear(nz.vision.net.Value.floats([1, 1, count.to_i64(), 2], places)?)
+    inputs.push_linear(nz.vision.net.Value.ints([1, 1, count.to_i64()], labels)?)
+    let out = answers(
+        f.decoder, ["feats0", "feats1", "feats2", "input_points", "input_labels"], inputs.view_linear(),
+        ["masks", "iou_scores", "object_pointers", "object_score_logits"], cancel,
+    )?
+    let cells = GRID * GRID
+    if out[0].len() != 4 * cells || out[1].len() != 4 || out[2].len() != 4 * FEATURES || out[3].len() != 1 { fail nz.engine.Error.new("Unexpected outlines of an object") }
+    // The first answers several points; one point may mean a part or the whole, so the best of the other three.
+    let best: u64 = if points.len() > 1 { 0 } else { 1 }
+    if best == 1 { for i in 2..4u64 { if out[1][i] >= out[1][best] { best = i } } }
+    Found {
+        grid: out[0].view_of()[best * cells..(best + 1) * cells].to_vec(), fits: out[1][best], there: out[3][0],
+        pointer: out[2].view_of()[best * FEATURES..(best + 1) * FEATURES].to_vec(),
+    }
+}
+
+fn Follower.remember(mut f: Follower, seen: Features, found: Found, marked: bool, cancel: std.sync.Atomic<bool>) -> Remembered needs { nz.vision.net.Running } fails { nz.engine.Error } {
+    let inputs = std.Vec.new_linear<nz.vision.net.Value>()
+    defer nz.vision.net.close_all(move inputs)
+    inputs.push_linear(nz.vision.net.Value.floats([1, FEATURES.to_i64(), 64, 64], seen.coarse)?)
+    inputs.push_linear(nz.vision.net.Value.floats([1, 1, SIDE.to_i64(), SIDE.to_i64()], enlarged(found.grid))?)
+    inputs.push_linear(nz.vision.net.Value.bools([1], [marked])?)
+    let out = answers(f.memory, ["vision_features", "pred_masks_high_res", "is_mask_from_pts"], inputs.view_linear(), ["memory_tokens", "memory_pos_enc"], cancel)?
+    let places = out.pop() ?? []
+    let tokens = out.pop() ?? []
+    if tokens.len() != FRAME_TOKENS * TOKEN || places.len() != tokens.len() { fail nz.engine.Error.new("Unexpected memory of an object") }
+    f.token_places = places
+    Remembered { tokens, pointer: found.pointer.clone() }
+}
+
+/// The features of a frame with what is remembered of the marked one and the last ones, the latest last.
+fn Follower.recall(mut f: Follower, seen: Features, marked: Remembered, last: [Remembered], cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let recent = std.num.min(last.len(), REMEMBERED)
+    let size = (recent + 1) * FRAME_TOKENS * TOKEN
+    let (tokens, places) = (Vec.with_capacity<f32>(size), Vec.with_capacity<f32>(size))
+    // The marked frame counts as the oldest whenever it was.
+    std.Vec.append_copy(mut tokens, marked.tokens)
+    f.place(mut places, 6)
+    for i in 0..recent {
+        std.Vec.append_copy(mut tokens, last[last.len() - recent + i].tokens)
+        f.place(mut places, recent - 1 - i)
+    }
+    let pointers = marked.pointer.clone()
+    for i in 0..std.num.min(last.len(), POINTERS) { std.Vec.append_copy(mut pointers, last[last.len() - 1 - i].pointer) }
+    let (spatial, pointed) = (tokens.len() / TOKEN, pointers.len() / TOKEN)
+    let inputs = std.Vec.new_linear<nz.vision.net.Value>()
+    defer nz.vision.net.close_all(move inputs)
+    let (cells, features, token) = (CELLS.to_i64(), FEATURES.to_i64(), TOKEN.to_i64())
+    inputs.push_linear(nz.vision.net.Value.floats([cells, 1, features], by_place(seen.coarse))?)
+    inputs.push_linear(nz.vision.net.Value.floats([cells, 1, features], by_place(seen.places))?)
+    inputs.push_linear(nz.vision.net.Value.floats([spatial.to_i64(), 1, token], tokens)?)
+    inputs.push_linear(nz.vision.net.Value.floats([spatial.to_i64(), 1, token], places)?)
+    inputs.push_linear(nz.vision.net.Value.floats([pointed.to_i64(), 1, token], std.Vec.filled<f32>(pointers.len(), 0.0))?)
+    inputs.push_linear(nz.vision.net.Value.floats([pointed.to_i64(), 1, token], pointers)?)
+    let full = spatial == (1 + REMEMBERED) * FRAME_TOKENS && pointed == (1 + POINTERS) * (FEATURES / TOKEN)
+    if full && !f.tried_chip {
+        f.tried_chip = true
+        let sizes: Vec<(str, i64)> = [("spatial_len", spatial.to_i64()), ("pointer_len", pointed.to_i64())]
+        if move chip(nz.vision.models.OBJECT_ATTENTION.path(f.models_dir), sizes) is .Some(net) { f.full_attention.push_linear(move net) }
+    }
+    let names: [str; 6] = [
+        "current_vision_features", "current_vision_position_embeddings", "spatial_memory", "spatial_memory_position_embeddings",
+        "pointer_memory_position_embeddings", "pointer_memory",
+    ]
+    let out = if full && f.full_attention.len_linear() > 0 {
+        answers(f.full_attention.view_linear()[0], names, inputs.view_linear(), ["conditioned_features"], cancel)?
+    } else {
+        answers(f.attention, names, inputs.view_linear(), ["conditioned_features"], cancel)?
+    }
+    if out[0].len() != CELLS * FEATURES { fail nz.engine.Error.new("Unexpected features of an object") }
+    by_plane(out[0])
+}
+
+/// Adds where the tokens of a frame lie, with how long ago it was.
+priv fn Follower.place(f: Follower, mut out: Vec<f32>, age: u64) { for i in 0..f.token_places.len() { out.push(f.token_places[i] + f.ages[age * TOKEN + i % TOKEN]) } }
+
+/// The object as marked in a frame. What is taken away goes only where the brush was: asked again with those points too, the
+/// network may let go of a leg as well as of the car behind it.
+fn Follower.marked(mut f: Follower, seen: Features, mark: nz.model.CutoutMark, cancel: std.sync.Atomic<bool>) -> Found needs { nz.vision.Host } fails { nz.engine.Error } {
+    let points: Vec<Dot> = [Dot { at: p, on: true } for p in mark.add]
+    let found = f.selected(seen, points, cancel)?
+    let taken = std.Vec.filled<bool>(GRID * GRID, false)
+    // The network may let go of a few cells only, too few to show.
+    let erased: Vec<nz.model.XY> = [p for p in mark.remove if value_at(found.grid, p) > 0.0]
+    if !mark.remove.is_empty() {
+        for p in mark.remove { points.push(Dot { at: p, on: false }) }
+        let less = f.selected(seen, points, cancel)?
+        taken = parts_at(mark.remove, [found.grid[i] > 0.0 && less.grid[i] <= 0.0 for i in 0..GRID * GRID])
+        for i in 0..GRID * GRID { if taken[i] { found.grid[i] = less.grid[i] } }
+        found.fits = std.f32.min(found.fits, less.fits)
+    }
+    let missed: Vec<nz.model.XY> = [p for p in mark.add if !taken[cell(p)] && value_at(found.grid, p) <= 0.0]
+    for p in missed { dot(mut found.grid.view_of_mut(), p, CERTAIN) }
+    for p in erased { dot(mut found.grid.view_of_mut(), p, 0.0 - CERTAIN) }
+    // The user says that it is there.
+    found.there = std.f32.max(found.there, 1.0)
+    found
+}
+
+/// What the network selects for these points. A second look, at the frame with the outline just found remembered, brings the
+/// parts the points did not touch and clears the outline up; it counts unless it follows the points less.
+priv fn Follower.selected(mut f: Follower, seen: Features, points: [Dot], cancel: std.sync.Atomic<bool>) -> Found needs { nz.vision.Host } fails { nz.engine.Error } {
+    let coarse: Vec<f32> = [seen.coarse[i] + f.nothing[i / CELLS] for i in 0..seen.coarse.len()]
+    let first = f.outline(seen, coarse, points, cancel)?
+    let remembered = f.remember(seen, first, true, cancel)?
+    let recalled = f.recall(seen, remembered, [], cancel)?
+    let second = f.outline(seen, recalled, [], cancel)?
+    if second.there > 0.0 && kept_to(second, points) >= kept_to(first, points) { second } else { first }
+}
+
+/// How many of the points an outline follows.
+priv fn kept_to(found: Found, points: [Dot]) -> u64 {
+    let n: u64 = 0
+    for p in points { if (value_at(found.grid, p.at) > 0.0) == p.on { n += 1 } }
+    n
+}
+
+/// The connected cells of `inside` that one of `points` lies in.
+priv fn parts_at(points: [nz.model.XY], inside: Vec<bool>) -> Vec<bool> {
+    let found = std.Vec.filled<bool>(GRID * GRID, false)
+    let next: Vec<u64> = [cell(p) for p in points]
+    while (try std.Vec.pop(mut next)) is .Ok(i) {
+        if found[i] || !inside[i] { continue }
+        found[i] = true
+        let (x, y) = (i % GRID, i / GRID)
+        if x > 0 { next.push(i - 1) }
+        if x + 1 < GRID { next.push(i + 1) }
+        if y > 0 { next.push(i - GRID) }
+        if y + 1 < GRID { next.push(i + GRID) }
+    }
+    found
+}
+
+priv fn cell(p: nz.model.XY) -> u64 { std.num.min((p.y * GRID.to_f32()).to_u64(), GRID - 1) * GRID + std.num.min((p.x * GRID.to_f32()).to_u64(), GRID - 1) }
+
+priv fn value_at(grid: [f32], p: nz.model.XY) -> f32 { grid[cell(p)] }
+
+priv fn dot(mut grid: [f32], p: nz.model.XY, value: f32) {
+    let (cx, cy) = (p.x * GRID.to_f32(), p.y * GRID.to_f32())
+    for i in 0..grid.len() {
+        let (dx, dy) = ((i % GRID).to_f32() + 0.5 - cx, (i / GRID).to_f32() + 0.5 - cy)
+        if dx * dx + dy * dy <= DOT * DOT { grid[i] = value }
+    }
+}
+
+/// The two cells beside a place of the enlarged grid, and how far it is to the second.
+@derive(Copy) priv struct Between { a: u64, b: u64, part: f32 }
+
+priv fn between(i: u64) -> Between {
+    let at = std.f32.clamp((i.to_f32() + 0.5) * GRID.to_f32() / SIDE.to_f32() - 0.5, 0.0, GRID.to_f32() - 1.0)
+    Between { a: at.to_u64(), b: std.num.min(at.to_u64() + 1, GRID - 1), part: at - std.f32.trunc(at) }
+}
+
+/// The grid as large as the picture the model looks at.
+priv fn enlarged(grid: [f32]) -> Vec<f32> {
+    let places: Vec<Between> = [between(i) for i in 0..SIDE]
+    let out = std.Vec.filled<f32>(SIDE * SIDE, 0.0)
+    for y in 0..SIDE {
+        let q = places[y]
+        let (top, bottom): ([f32], [f32]) = (grid[q.a * GRID..(q.a + 1) * GRID], grid[q.b * GRID..(q.b + 1) * GRID])
+        let line = out.slice_mut(y * SIDE, (y + 1) * SIDE)
+        for x in 0..SIDE {
+            let p = places[x]
+            line[x] = (top[p.a] * (1.0 - p.part) + top[p.b] * p.part) * (1.0 - q.part) + (bottom[p.a] * (1.0 - p.part) + bottom[p.b] * p.part) * q.part
+        }
+    }
+    out
+}
+
+/// The object in a frame between two the model looked at, `at` of the way from the first.
+fn blended(a: Found, b: Found, at: f32) -> Found {
+    Found { grid: [a.grid[i] * (1.0 - at) + b.grid[i] * at for i in 0..a.grid.len()], fits: std.f32.min(a.fits, b.fits), there: if at < 0.5 { a.there } else { b.there }, pointer: [] }
+}

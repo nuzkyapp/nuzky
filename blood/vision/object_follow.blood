@@ -1,0 +1,279 @@
+namespace nz.vision.object
+
+/// Frames further apart than this are each followed; closer ones, as of slow motion, share the model's look.
+priv const FOLLOWED_FPS: f64 = 32.0
+/// Frames that may wait for their outline.
+priv const AHEAD: u64 = 2
+/// How often whoever waits for a frame asks whether to stop.
+priv const ASK_EVERY_NS: u64 = 20_000_000
+
+/// Every how many frames the model looks: high frame rates move little from one to the next.
+priv fn stride(asset: nz.model.Asset) -> u64 { std.num.max(std.f64.ceil(asset.fps / FOLLOWED_FPS).to_u64(), 1) }
+
+/// What following a track goes on from: the last frame the model looked at, its outline and what it remembers.
+struct Trail { t_us: i64, found: Found, last: Vec<Remembered> }
+
+priv const TRAIL: [u8; 4] = [0x4e, 0x5a, 0x54, 0x31]
+
+/// Remembers one more frame and forgets the oldest once there are too many.
+priv fn Trail.keep(mut t: Trail, move frame: Remembered) {
+    t.last.push(frame)
+    if t.last.len() <= POINTERS { return }
+    t.last.reverse()
+    t.last.truncate(POINTERS)
+    t.last.reverse()
+}
+
+fn Trail.save(t: Trail, path: str) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let bytes = Vec.with_capacity<u8>(4 * (GRID * GRID + (POINTERS + 1) * FEATURES + REMEMBERED * FRAME_TOKENS * TOKEN) + 64)
+    bytes.push_bytes(TRAIL)
+    bytes.push_u64_le(t.t_us.to_u64())
+    bytes.push_u32_le(t.last.len().to_u32())
+    put(mut bytes, [t.found.fits, t.found.there])
+    put(mut bytes, t.found.grid)
+    put(mut bytes, t.found.pointer)
+    for i in 0..t.last.len() {
+        put(mut bytes, t.last[i].pointer)
+        // Only the last few are looked back at whole.
+        if i + REMEMBERED >= t.last.len() { put(mut bytes, t.last[i].tokens) }
+    }
+    nz.engine.replace.write_whole(path, bytes) catch { e => fail e.within("CACHE_UNAVAILABLE: writing what the model remembers of an object") }
+}
+
+priv fn put(mut bytes: Vec<u8>, values: [f32]) { for v in values { bytes.push_u32_le(v.to_bits()) } }
+
+/// `.None` when there is none or it is damaged, so the track starts at its mark again.
+fn Trail.load(path: str) -> Option<Trail> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    if bytes.len() < 16 || bytes.len() % 4 != 0 { return .None }
+    for i in 0..4u64 { if bytes[i] != TRAIL[i] { return .None } }
+    let (t_us, count): (u64, u64) = (0, 0)
+    for i in 0..8u64 { t_us = t_us | bytes[4 + i].to_u64() << (i * 8) }
+    for i in 0..4u64 { count = count | bytes[12 + i].to_u64() << (i * 8) }
+    if count > POINTERS { return .None }
+    let at: u64 = 16
+    let head = take(bytes, mut at, 2)?
+    let grid = take(bytes, mut at, GRID * GRID)?
+    let found = Found { grid, fits: head[0], there: head[1], pointer: take(bytes, mut at, FEATURES)? }
+    let last: Vec<Remembered> = []
+    for i in 0..count {
+        let pointer = take(bytes, mut at, FEATURES)?
+        let tokens: Vec<f32> = if i + REMEMBERED >= count { take(bytes, mut at, FRAME_TOKENS * TOKEN)? } else { [] }
+        last.push(Remembered { tokens, pointer })
+    }
+    if at == bytes.len() { .Some(Trail { t_us: t_us.to_i64(), found, last }) } else { .None }
+}
+
+priv fn take(bytes: [u8], mut at: u64, count: u64) -> Option<Vec<f32>> {
+    if bytes.len() - at < count * 4 { return .None }
+    at += count * 4
+    .Some(floats_at(bytes, at - count * 4, count))
+}
+
+/// A frame on its way from the file to the model; `seen` is none for one between two the model looks at.
+priv struct Step { t_us: i64, square: Vec<u8>, seen: Option<Features> }
+
+/// What reads the frames of a track and looks at them on a thread of its own.
+priv linear struct Reader {
+    frames: nz.engine.object.Frames
+    encoder: Encoder
+    track: nz.engine.object.Track
+    every: u64
+    steps: std.sync.Sink<Result<Step, nz.engine.Error>>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    kept: nz.vision.Handle
+}
+
+/// Reads until the track ends or nobody wants more, and gives the encoder back.
+priv fn read(move r: Reader) -> Encoder needs { nz.engine.media.Reading, nz.vision.net.Running, std.sys.Clock } {
+    let Reader { frames, encoder, track, every, steps, stop, kept } = move r
+    provide { nz.vision.Kept.Over(move kept) } { read_steps(mut frames, encoder, track, every, steps, stop) }
+    nz.engine.object.Frames.close(move frames)
+    std.sync.Sink.release(move steps)
+    std.sync.Shared.release_atomic(move stop)
+    move encoder
+}
+
+priv fn read_steps(
+    mut frames: nz.engine.object.Frames, encoder: Encoder, track: nz.engine.object.Track, every: u64,
+    steps: std.sync.Sink<Result<Step, nz.engine.Error>>, stop: std.sync.Shared<std.sync.Atomic<bool>>,
+) needs { nz.engine.media.Reading, nz.vision.net.Running, nz.vision.Kept, std.sys.Clock } {
+    let nth: u64 = 0
+    let last = false
+    while !last {
+        nth += 1
+        let next = try next_step(mut frames, encoder, nth % every == 0, stop)
+        if next is .Ok(.None) { return }
+        last = match next { .Ok(.Some(step)) => step.seen.is_some() && nz.engine.object.past(track, step.t_us), _ => true }
+        let sent: Result<Step, nz.engine.Error> = match move next {
+            .Ok(.Some(step)) => .Ok(move step)
+            .Ok(.None) => return
+            .Err(e) => .Err(move e)
+        }
+        if steps.send(move sent) is .Err(_) { return }
+    }
+}
+
+priv fn next_step(
+    mut frames: nz.engine.object.Frames, encoder: Encoder, looked: bool, stop: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Option<Step> needs { nz.engine.media.Reading, nz.vision.net.Running, nz.vision.Kept, std.sys.Clock } fails { nz.engine.Error } {
+    let waited: Result<(), nz.engine.Error> = stop.with({ flag => try nz.vision.matte.give_way(flag) })
+    waited?
+    let .Some(frame) = frames.next_frame()? else { return .None }
+    let (t_us, square) = move frame
+    if !looked { return .Some(Step { t_us, square, seen: .None }) }
+    let seen: Result<Features, nz.engine.Error> = stop.with({ flag => try encoder.look(square, flag) })
+    .Some(Step { t_us, seen: .Some(seen?), square })
+}
+
+/// Everything that outlines are written with.
+priv struct Outlining {
+    writer: nz.engine.object.Writer
+    track: nz.engine.object.Track
+    /// The chunks it goes through.
+    begin: i64
+    /// Where what the model remembers is kept.
+    kept: str
+    upright: (u32, u32)
+    /// For each pixel of an upright outline the pixel of the frame as stored.
+    places: Vec<u32>
+}
+
+priv fn Outlining.shape(o: Outlining, found: Found, square: [u8]) -> Vec<u8> {
+    let alpha = nz.engine.object.outline(found.grid, GRID, picture(square, o.upright), o.upright)
+    let stored = std.Vec.zeroed_u8(alpha.len())
+    for i in 0..std.num.min(alpha.len(), o.places.len()) { stored[o.places[i].to_u64()] = alpha[i] }
+    stored
+}
+
+/// Writes the outline of one frame and answers how far along the track it is.
+priv fn Outlining.write(mut o: Outlining, t_us: i64, square: [u8], found: Found, trail: Trail) -> f32 needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    if o.writer.add(.{ t_us, alpha: o.shape(found, square), seen: found.seen() })? { trail.save(o.kept)? }
+    let backward = o.track.backward
+    let through = (t_us.to_f32() / 2e6 - o.begin.to_f32()) / (o.track.to - o.begin + (if backward { -1 } else { 1 })).to_f32()
+    let share = if backward { through - 1.0 / (o.begin - o.track.to + 1).to_f32() } else { through }
+    std.f32.min(std.f32.max(share, 0.0), 1.0)
+}
+
+priv fn close_frames(move frames: Vec<nz.engine.object.Frames>) needs { nz.ff.Ff } { std.Vec.drain_with(move frames) { move f => nz.engine.object.Frames.close(move f) } }
+
+fn follow(
+    asset: nz.model.Asset, track: nz.engine.object.Track, cache_dir: str, mut halves: Vec<Halves>, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let .Some(next) = nz.engine.object.next_chunk(cache_dir, asset, track) else { return }
+    let kept = nz.engine.object.memory_path(cache_dir, asset, track)
+    let begin = track.chunks()[0]
+    // Without what was remembered at the end of the chunks made before, they are made again.
+    let before: Option<Trail> = if next == begin { .None } else { Trail.load(kept) }
+    let first = if before is .Some(_) { next } else { begin }
+    let frames = std.Vec.new_linear<nz.engine.object.Frames>()
+    defer close_frames(move frames)
+    frames.push_linear(nz.engine.object.Frames.open(asset, SIDE.to_u32())?)
+    let sizes = frames.view_linear()[0].sizes()
+    let o = Outlining {
+        writer: nz.engine.object.Writer.new(cache_dir, asset, track, sizes[0], first)?, track: track.clone(), begin: first, kept, upright: sizes[1],
+        places: frames.view_linear()[0].places().to_vec(),
+    }
+
+    // The marked frame, which the rest follows, comes from its points each time.
+    frames[0].start(.Mark { at_us: track.mark.at_us }, track.backward)?
+    let .Some(shown) = frames[0].next_frame()? else { return o.writer.finish(track.to)? }
+    let (t_us, square) = move shown
+    let seen = halves.view_linear()[0].encoder.look(square, cancel)?
+    let found = halves[0].follower.marked(seen, track.mark, cancel)?
+    let marked = halves[0].follower.remember(seen, found, true, cancel)?
+    let trail = if move before is .Some(trail) {
+        // The last frame of the chunk before still shows at the start of this one.
+        if !track.backward {
+            frames[0].start(.Mark { at_us: trail.t_us }, false)?
+            if frames[0].next_frame()? is .Some(frame) {
+                let _ = o.writer.add(.{ t_us: frame.0, alpha: o.shape(trail.found, frame.1), seen: trail.found.seen() })?
+            }
+        }
+        frames[0].start(.After { at_us: trail.t_us }, track.backward)?
+        move trail
+    } else {
+        o.writer.marked(.{ t_us, alpha: o.shape(found, square), seen: .Sure })?
+        let _ = o.writer.add(.{ t_us, alpha: o.shape(found, square), seen: .Sure })?
+        Trail { t_us, found, last: [] }
+    }
+
+    let .Ok(own) = move (try std.Vec.pop_linear(mut halves)) else { fail nz.engine.Error.new("The object model is not there") }
+    let Halves { encoder, follower } = move own
+    let .Ok(source) = move (try std.Vec.pop_linear(mut frames)) else {
+        halves.push_linear(Halves { encoder: move encoder, follower: move follower })
+        fail nz.engine.Error.new("The frames are not there")
+    }
+    let steps = std.sync.Channel.new<Result<Step, nz.engine.Error>>(AHEAD)
+    let stop = std.sync.Shared.new_atomic<bool>(false)
+    let reader = Reader { frames: move source, encoder: move encoder, track: track.clone(), every: stride(asset), steps: steps.sink(), stop: stop.share(), kept: nz.vision.Kept.share() }
+    let answer: Result<(), nz.engine.Error> = .Ok(())
+    let back = match move std.sys.Thread.spawn(move reader, .{ name: .Some("object") }, { move reader => read(move reader) }) {
+        .Ok(thread) => {
+            answer = try outline_all(mut o, mut trail, marked, mut follower, steps, cancel, { p => progress(p) })
+            stop.with({ flag => flag.store(true, .Relaxed) })
+            std.sync.Channel.close(steps)
+            std.sys.Thread.join(move thread)
+        }
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            answer = .Err(nz.engine.Error.from_io(error))
+            std.sync.Channel.close(steps)
+            read(move arg)
+        }
+    }
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Channel.release(move steps)
+    halves.push_linear(Halves { encoder: move back, follower: move follower })
+    answer?
+    nz.vision.net.check_cancel(cancel)?
+    if (o.writer.current() - track.to) * (if track.backward { -1 } else { 1 }) <= 0 {
+        o.writer.finish(track.to)?
+        trail.save(o.kept)?
+    }
+    progress(1.0)
+}
+
+/// Outlines the object in every frame the reader sends.
+priv fn outline_all(
+    mut o: Outlining, mut trail: Trail, marked: Remembered, mut follower: Follower, steps: std.sync.Channel<Result<Step, nz.engine.Error>>,
+    cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let between: Vec<Step> = []
+    let ahead = !o.track.backward
+    while true {
+        let step = match move steps.recv_timeout(ASK_EVERY_NS) {
+            .Ok(.Ok(step)) => move step
+            .Ok(.Err(e)) => {
+                nz.vision.net.check_cancel(cancel)?
+                fail e
+            }
+            .Err(.Timeout) => {
+                nz.vision.net.check_cancel(cancel)?
+                continue
+            }
+            .Err(.Closed) => break
+        }
+        if step.seen is .None {
+            between.push(step)
+            continue
+        }
+        let .Some(seen) = step.seen else { continue }
+        let coarse = follower.recall(seen, marked, trail.last, cancel)?
+        let found = follower.outline(seen, coarse, [], cancel)?
+        let count = between.len().to_f32() + 1.0
+        for i in 0..between.len() {
+            if nz.engine.object.past(o.track, between[i].t_us) && ahead { continue }
+            progress(o.write(between[i].t_us, between[i].square, blended(trail.found, found, (i + 1).to_f32() / count), trail)?)
+        }
+        between.clear()
+        // Past the last chunk, the frame starts the next one whenever that is made.
+        if nz.engine.object.past(o.track, step.t_us) && ahead { break }
+        progress(o.write(step.t_us, step.square, found, trail)?)
+        trail.keep(follower.remember(seen, found, false, cancel)?)
+        trail.t_us = step.t_us
+        trail.found = found
+    }
+    // The last frames of the file, past the last one the model looked at.
+    for step in between { progress(o.write(step.t_us, step.square, trail.found, trail)?) }
+}
