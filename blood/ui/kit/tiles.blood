@@ -152,15 +152,15 @@ pub fn Ui.chooser<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     open
 }
 
-pub struct EmptySpec { pub weight: Weight = .Regular, pub hint_w: f32 = 0.0 }
+pub struct EmptySpec { pub weight: Weight = .Regular, pub hint_w: f32 = 0.0, pub top: f32 = 38.0 }
 
 /// The invitation of an empty place: an icon over what is not there yet and what to do about it.
 @inline
 pub fn Ui.empty<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, icon: Icon, title: str, hint: str, look: EmptySpec, body: |mut Ui<M>| -> ()) {
-    u.col(key, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: pad(38.0, 38.0)) { mut u =>
+    u.col(key, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: Edges { left: 38.0, right: 38.0, top: look.top, bottom: 38.0 }) { mut u =>
         u.icon(icon, size: 28.0, ink: MUTED)
-        u.label(title, weight: look.weight, line: 18.0, side: .Center)
-        u.col("hint", w: if look.hint_w > 0.0 { .Px(look.hint_w) } else { .Fill }) { mut u => u.label(hint, size: 12.0, line: 16.0, ink: MUTED, fit: .Wrap, side: .Center) }
+        u.label(title, weight: look.weight, side: .Center)
+        u.col("hint", w: if look.hint_w > 0.0 { .Px(look.hint_w) } else { .Fill }) { mut u => u.label(hint, size: 12.0, ink: MUTED, fit: .Wrap, side: .Center) }
         body(mut u)
     }
 }

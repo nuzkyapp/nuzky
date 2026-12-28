@@ -420,20 +420,24 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     }
     let moved = std.mem.take(mut more.scrolls)
     for (id, dy) in moved { if scroll(mut scene, frame, id, dy, now) { again = true } }
-    let wanted = std.mem.replace(mut more.show, .None)
+    let wanted = if again { Option<str>.None } else { std.mem.replace(mut more.show, .None) }
     if wanted is .Some(key) {
         for (k, id) in frame.keys { if k == key { show(mut scene, frame, id, now); again = true } }
     }
     if more.see is .Some(id) { show(mut scene, frame, id, now) }
     more.see = .None
     let ranges: Map<u64, Reach> = Map.new()
+    let gutters: Set<u64> = Set.new()
     for id in frame.scrollers {
         let reach = reach_of(scene, id)
         let at = scene.scroll_of(id)
         let new = Reach { at, view: reach.0, most: reach.1 }
         if mind.reaches.lookup(id.bits) != .Some(new) { again = true }
         ranges.insert(id.bits, new)
+        if new.most > 0.5 || mind.gutters.contains(id.bits) { let _ = gutters.insert(id.bits) }
     }
+    if gutters.len() != mind.gutters.len() { again = true }
+    mind.gutters = move gutters
     mind.reaches = move ranges
     let plays: Map<u64, u64> = Map.new()
     for id in frame.plays { plays.insert(id, mind.plays.lookup(id) ?? now) }

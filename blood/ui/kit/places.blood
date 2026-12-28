@@ -173,7 +173,7 @@ fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with
 
 /// How much of a picture shows when it fades with what is around it: the renderer mixes it in linear light, where the same
 /// share of it over a dark ground looks much brighter.
-fn Ui.faded<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 { let a = u.dimming(); if a >= 1.0 { 1.0 } else { std.f32.pow(a, 2.2) } }
+fn Ui.faded<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 { let a = u.dimming(); if a >= 1.0 { 1.0 } else { std.f32.pow(a, 1.7) } }
 
 fn Ui.dimming<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 {
     let a: f32 = 1.0

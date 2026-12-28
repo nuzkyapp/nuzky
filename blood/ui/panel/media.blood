@@ -38,7 +38,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 }
 
 priv fn nothing(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    u.empty("no-media", nz.ui.icons.FILM, "No media yet", "Import videos, music or images, or drop files anywhere on the window.", weight: .Medium, hint_w: 240.0) { mut u =>
+    u.empty("no-media", nz.ui.icons.FILM, "No media yet", "Import videos, music or images, or drop files anywhere on the window.", weight: .Medium, hint_w: 240.0, top: 24.0) { mut u =>
         u.shape("", h: .Px(4.0), w: .Px(1.0))
         u.row("import-row", w: .Px(240.0)) { mut u => import_tile(mut u, "import-media", "Import media", e.keys.shown(.Import), nz.ui.assets.me(.Pick { sound: false })) }
         youtube(mut u, false, .Px(240.0))

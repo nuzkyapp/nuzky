@@ -38,33 +38,35 @@ pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
     let picture = nz.ui.drop.has_picture(e)
     let dragged = nz.ui.drop.now(e)
     let over: Option<str> = if dragged is .Some(d) && picture && lock is .None { under(e.screens.panel_shots.places, d.0, d.1) } else { .None }
-    u.col("shots", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 14.0 }) { mut u =>
-        if !short_window { u.label(if shots.len() == 1 { "1 empty shot" } else { "${shots.len()} empty shots" }, weight: .Semibold, tabular: true, heading: true) }
-        u.row("shot-ways", w: .Fill, gap: 8.0) { mut u =>
-            u.button("fill-with-ai", "Fill with AI", .Do(.AskAi { text: FILL_WITH_AI }), icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0, w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0),
-                off: if own { .None } else { .Some("Import your videos first, then the AI picks the moments.") }, tip: "The AI picks the moments and puts the cuts on the beat")
-            u.button("choose-videos", "Choose videos…", nz.ui.assets.me(.PickShots { from: shots[0].clip.id.clone(), several: true }), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0), tip: "They go in the shots in the order you choose them")
-        }
-        let gutter = u.gutter("shot-list")
-        let (cols, w) = nz.ui.kit.columns(room - 28.0 - (if gutter > 0.0 { 10.0 } else { 0.0 }), 164.0, 6.0)
-        let rows = (shots.len() + cols - 1) / cols
-        let tall = rows.to_f32() * 38.0 - 6.0
-        u.scroll("shot-list", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.min<f32>(tall, if short_window { 70.0 } else { 146.0 })), gap: 6.0 }, true) { mut u =>
-            let (at, view) = u.scrolled()
-            for r in 0..rows {
-                u.row("shots-$r", gap: 6.0) { mut u =>
-                    for i in r * cols..std.num.min<u64>(r * cols + cols, shots.len()) {
-                        let clip: view nz.model.Clip = shots[i].clip
-                        let asset: view nz.model.Asset = shots[i].asset
-                        let hot = over == .Some(clip.id.clone())
-                        let fits = if dragged is .Some(d) && d.2 is .Some(m) { nz.ui.shots.fills_shot(m.kind, m.duration_us, clip) } else { true }
-                        let short = hot && !fits
-                        let here = e.time_us >= clip.start_us && e.time_us < clip.end_us()
-                        let length = nz.ui.time.format_duration(clip.duration_us)
-                        let line = if short { nz.ui.kit.DANGER } else if hot { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if picture && lock is .None { 0.45 } else { 0.2 }) }
-                        let y = r.to_f32() * 38.0
-                        if y + 32.0 > at && y < at + view { if u.place_of("shot-${clip.id}") is .Some(p) { places.push((clip.id.clone(), p)) } }
-                        shot(mut u, Shot { id: clip.id.clone(), name: asset.name.clone(), length, start_us: clip.start_us, w, short, hot, here, line })
+    u.col("shots", w: .Fill) { mut u =>
+        u.col("shots-in", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 14.0 }) { mut u =>
+            if !short_window { u.label(if shots.len() == 1 { "1 empty shot" } else { "${shots.len()} empty shots" }, weight: .Semibold, tabular: true, heading: true) }
+            u.row("shot-ways", w: .Fill, gap: 8.0) { mut u =>
+                u.button("fill-with-ai", "Fill with AI", .Do(.AskAi { text: FILL_WITH_AI }), icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0, w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0),
+                    off: if own { .None } else { .Some("Import your videos first, then the AI picks the moments.") }, tip: "The AI picks the moments and puts the cuts on the beat")
+                u.button("choose-videos", "Choose videos…", nz.ui.assets.me(.PickShots { from: shots[0].clip.id.clone(), several: true }), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0), tip: "They go in the shots in the order you choose them")
+            }
+            let gutter = u.gutter("shot-list")
+            let (cols, w) = nz.ui.kit.columns(room - 28.0 - (if gutter > 0.0 { 10.0 } else { 0.0 }), 164.0, 6.0)
+            let rows = (shots.len() + cols - 1) / cols
+            let tall = rows.to_f32() * 38.0 - 6.0
+            u.scroll("shot-list", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.min<f32>(tall, if short_window { 70.0 } else { 146.0 })), gap: 6.0 }, true) { mut u =>
+                let (at, view) = u.scrolled()
+                for r in 0..rows {
+                    u.row("shots-$r", gap: 6.0) { mut u =>
+                        for i in r * cols..std.num.min<u64>(r * cols + cols, shots.len()) {
+                            let clip: view nz.model.Clip = shots[i].clip
+                            let asset: view nz.model.Asset = shots[i].asset
+                            let hot = over == .Some(clip.id.clone())
+                            let fits = if dragged is .Some(d) && d.2 is .Some(m) { nz.ui.shots.fills_shot(m.kind, m.duration_us, clip) } else { true }
+                            let short = hot && !fits
+                            let here = e.time_us >= clip.start_us && e.time_us < clip.end_us()
+                            let length = nz.ui.time.format_duration(clip.duration_us)
+                            let line = if short { nz.ui.kit.DANGER } else if hot { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if picture && lock is .None { 0.45 } else { 0.2 }) }
+                            let y = r.to_f32() * 38.0
+                            if y + 32.0 > at && y < at + view { if u.place_of("shot-${clip.id}") is .Some(p) { places.push((clip.id.clone(), p)) } }
+                            shot(mut u, Shot { id: clip.id.clone(), name: asset.name.clone(), length, start_us: clip.start_us, w, short, hot, here, line })
+                        }
                     }
                 }
             }
@@ -85,7 +87,7 @@ priv fn shot(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: Shot) {
         u.stack("in", w: .Fill, h: .Fill) { mut u =>
             if u.pointed() && !s.hot { u.shape("over", w: .Fill, h: .Fill, radius: 8.0, fill: nz.ui.kit.white(0.08)) }
             if !s.hot { u.dashed("edge", s.w, 32.0, 8.0, s.line) }
-            u.row("words", w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: nz.ui.kit.pad(10.0, 0.0)) { mut u =>
+            u.row("words", w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: nz.ui.kit.pad(11.0, 0.0)) { mut u =>
                 u.icon(nz.ui.icons.PLUS, size: 13.0, ink: if s.hot && !s.short { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED })
                 u.label(s.name, size: 12.0, fit: .Cut)
                 u.label(if s.short { "Too short" } else { s.length }, size: 12.0, tabular: true, ink: if s.short { nz.ui.kit.DANGER } else { nz.ui.kit.MUTED })

@@ -115,7 +115,7 @@ priv fn reveal(mut e: nz.ui.Editor) {
     let .Some(id) = nz.ui.transitions.target(s.project, e.selection, e.cut, e.time_us) else { return }
     if e.screens.panel_transitions.shown == id { return }
     e.screens.panel_transitions.shown = id.clone()
-    if nz.ui.transitions.on_cut(s.project, id) is .Some(t) { e.cmds.show(if t.look is .Some(l) { "look-${l.plugin}/${l.effect}" } else { tile_key(t.kind) }) }
+    if nz.ui.transitions.on_cut(s.project, id) is .Some(t) { e.cmds.show(if t.look is .Some(l) { "look-${l.plugin}/${l.effect}" } else { tile_key(t.kind) }) } else { e.cmds.show("transition-none") }
 }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
