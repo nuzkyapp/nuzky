@@ -165,7 +165,8 @@ pub fn Ui.tinged<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, to: Ink, p
 @derive(Copy) struct Thumb { value: u64, among: u64, x: f32, w: f32, from: (f32, f32), start: u64 = 0, beat: u64 = 0 }
 
 /// Where the plate of `id` lies on its way to `x` and `w`: only a new choice among the same slides there, a changed width or
-/// other choices put it there at once.
+/// other choices put it there at once. On its way it follows its place, which a label that has just become bold shifts by a pixel
+/// or two once its width is known.
 fn Ui.thumb_at<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, value: u64, among: u64, x: f32, w: f32) -> (f32, f32) {
     if u.snaps() { return (x, w) }
     let (now, beat) = (u.mem.at_ns, u.mem.beat)
@@ -174,10 +175,9 @@ fn Ui.thumb_at<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, value: u64,
         if old.beat + 1 >= beat && old.among == among {
             let k = SLIDE.part(since(old.start, now))
             if old.value != value { t.from = (old.from.0 + (old.x - old.from.0) * k, old.from.1 + (old.w - old.from.1) * k); t.start = now }
-            else if old.x == x && old.w == w && k < 1.0 { t.from = old.from; t.start = old.start }
+            else if k < 1.0 { t.from = old.from; t.start = old.start }
         }
     }
-    if t.from != (x, w) || true { let _ = dbg("thumb ${u.mem.beat} ${value} ${x} ${w} from ${t.from.0} ${t.from.1} start ${t.start} now $now old ${u.mem.thumbs.lookup(id.bits) is .Some(_)}") }
     u.mem.thumbs.insert(id.bits, t)
     if t.from == (x, w) { return (x, w) }
     u.frame.easing = true

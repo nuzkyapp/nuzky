@@ -26,9 +26,12 @@ pub fn Ui.card<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     u.shut_control(move g, move inner)
 }
 
-/// The outline of the focus or of a selection around a box of `w` by `h`, `off` outside its edge: call it on a container as
-/// large as the box, before its first child.
-pub fn Ui.around<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: f32) { u.ring(w, h, radius, off) }
+/// The outline of the focus or of a selection around a box of `w` by `h`, `off` outside its edge, or None while it has none: call
+/// it in every frame on a container as large as the box, before its first child, so that the outline fades in and out.
+pub fn Ui.around<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: Option<f32>) {
+    let shows = u.eased("around", if off is .Some(_) { 1.0 } else { 0.0 })
+    if shows > 0.0 { u.ring(w, h, radius, off ?? 2.0, shows) }
+}
 
 /// `Ui.progress` in white over a picture.
 pub fn Ui.progress_over<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, w: f32, h: f32) {

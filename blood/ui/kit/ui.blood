@@ -240,10 +240,10 @@ fn Ui.shine<M: std.Storable + std.Clone>(mut u: Ui<M>, l: Lay, fill: Ink, w: f32
     }
 }
 
-fn Ui.ring<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: f32) {
+fn Ui.ring<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: f32, shows: f32 = 1.0) {
     let out = off + 2.0
     let r = std.num.min<f32>(radius, std.num.min<f32>(w, h) * 0.5) + out
-    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-out, -out, w + out * 2.0, h + out * 2.0), fill: ui.Color.clear(), radius: r, border_w: 2.0, border_color: u.shown(ACCENT, u.place().ground).color() })
+    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-out, -out, w + out * 2.0, h + out * 2.0), fill: ui.Color.clear(), radius: r, border_w: 2.0, border_color: u.shown(if shows < 1.0 { ACCENT.fade(shows) } else { ACCENT }, u.place().ground).color() })
 }
 
 fn Ui.child_id<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> ui.Id { u.v.scope_id().child(key) }

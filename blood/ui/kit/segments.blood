@@ -75,7 +75,7 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let n = options.len()
     let room = if known is .Some(r) { r.w - 4.0 - 2.0 * (n.to_f32() - 1.0) } else { 0.0 }
     let widths = segment_widths(needs, room, spec.track)
-    let (left, chosen_at): (f32, Option<u64>) = (0.0, .None)
+    let (left, chosen_at): (f32, Option<u64>) = (2.0, .None)
     let among: u64 = n
     for i in 0..n {
         among = among.rotate_left(7) ^ ids_hash(ids[i])
