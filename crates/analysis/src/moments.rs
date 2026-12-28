@@ -13,7 +13,7 @@ use nuzky_engine::speech::TimelineWord;
 use crate::{
     emphasis::Energy,
     phrasing::{Language, closed, core},
-    retakes::{Retakes, Review, retakes, token},
+    retakes::{Retakes, Review, STOPS_SHORT, TRAILS_OFF, retakes, token},
     sentence_case::finishes,
 };
 
@@ -281,7 +281,10 @@ fn pick(
 /// "Get to the core. Get to the lowest level.", are mostly said again on purpose.
 fn says_once(words: &[TimelineWord], languages: &HashMap<String, String>) -> bool {
     let found = retakes(words, languages);
-    let long = |review: &Review| review.sentences.iter().all(|said| said.to - said.from + 1 >= MEANT_WORDS);
+    let long = |review: &Review| {
+        ![TRAILS_OFF, STOPS_SHORT].contains(&review.reason.as_str())
+            && review.sentences.iter().all(|said| said.to - said.from + 1 >= MEANT_WORDS)
+    };
     found.groups.is_empty() && !found.review.iter().any(long)
 }
 
