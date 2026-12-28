@@ -5,6 +5,7 @@ namespace nz.ui
 pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
     e.by_keyboard = c.keyboard
+    nz.ui.move_sweep.before(mut e, m)
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))
@@ -61,7 +62,7 @@ fn Editor.tell(mut e: Editor, news: News) { nz.ui.screens.heard(mut e, news) }
 
 priv fn Editor.now(e: Editor) -> Was {
     let (epoch, revision, read_only, recovery) = if e.snap is .Some(s) { (s.session_epoch.clone(), s.revision, s.read_only, s.recovery) } else { ("", 0u64, false, false) }
-    Was { epoch, revision, run: e.ai_run.clone(), read_only, playing: e.playing, time_us: e.time_us, zoom: e.zoom, page: e.page, selection: e.selection.clone(), recovery, showing: e.showing() }
+    Was { epoch, revision, run: e.ai_run.clone(), read_only, playing: e.playing, time_us: e.time_us, zoom: e.zoom, page: e.page, selection: e.selection.clone(), recovery, showing: e.showing(), tab: e.shown_tab() }
 }
 
 /// What other parts do once something changed, in the order the stores of the React app told theirs.
@@ -76,7 +77,7 @@ priv fn Editor.follow(mut e: Editor) {
     if was.read_only && !now.read_only { e.cmds.retract(READ_ONLY_TAG) }
     if (now.run is .Some(_)) != (was.run is .Some(_)) { e.show_lock() }
     if began { let _ = e.run_was_discarded() }
-    if began || now.playing && !was.playing { e.end_preview(true) }
+    if began || now.playing && !was.playing && e.screens.sound_effects.now is .None { e.end_preview(true) }
     if began || revised || now.selection != was.selection && now.selection.len() > 0 || now.page is .Home && was.page is .Editor { e.close_item() }
     if now.run is .Some(label) { e.last_run = .Some(label.clone()) }
     if revised { e.retract_offers() }
@@ -90,6 +91,7 @@ priv fn Editor.follow(mut e: Editor) {
     }
     if now.page is .Editor && now.epoch != "" && (was.page is .Home || opened) { e.cmds.send(.Inner(.AskKeys)) }
     if opened { e.tell(.Opened) }
+    if now.tab != was.tab { e.tell(.Library) }
     if revised { e.tell(.Revised) }
     if now.selection != was.selection { e.tell(.Selected) }
     if now.time_us != was.time_us { e.tell(.Moved) }

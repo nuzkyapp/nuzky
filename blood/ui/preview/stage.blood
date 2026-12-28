@@ -3,7 +3,7 @@ namespace nz.ui.preview.stage
 
 /// What the area keeps from the pane's left and top, and how tall the transport's row under it is.
 pub const INSET: (f32, f32) = (4.0, 6.0)
-pub const UNDER: f32 = 65.0
+priv const UNDER: f32 = 65.0
 
 /// What the status chip takes at the bottom of the area, with the gap around it: it would cover the bottom of a tall picture,
 /// where feet and the base of a product are.
@@ -12,6 +12,17 @@ priv const CHIP_ROOM: f32 = 40.0
 priv const HANDLE_ROOM: f32 = 14.0
 /// The slider under a media item, with the gap over it.
 pub const SCRUB: f32 = 28.0
+
+/// In full screen the top bar and the timeline are hidden; what the AI is doing and its Stop stay in view beside the
+/// transport, where they take nothing from the video. A screen too narrow for both puts them above it.
+@derive(Copy, Eq, Show) pub enum Capsule { None, Beside, Above }
+
+pub fn capsule(e: nz.ui.Editor) -> Capsule {
+    if !e.play.full || !e.lock_shown || e.ai_run is .None { .None } else if e.screens.preview.area.w + INSET.0 * 2.0 >= 1280.0 { .Beside } else { .Above }
+}
+
+/// How tall what stands under the area is.
+pub fn under(e: nz.ui.Editor) -> f32 { UNDER + (if capsule(e) == .Above { 40.0 } else { 0.0 }) }
 
 /// How large the part of the pane is that the frame lies in, in points.
 @derive(Copy, Eq, Show) pub struct Area { pub w: f32 = 0.0, pub h: f32 = 0.0 }

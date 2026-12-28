@@ -54,12 +54,31 @@ ${arm("due", "due(e, own, epoch)", "_ => .Nothing")}
     }
 }
 
+fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
+    match about {
+${arm("colored", "colored(mut e, own, hex)")}
+    }
+}
+
 fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
 ${each("heard", (s) => `${s.space}.heard(mut e, news)`)}
 }
 
 fn wanted(mut e: nz.ui.Editor, picture: str) {
 ${each("wanted", (s) => `${s.space}.wanted(mut e, picture)`)}
+}
+
+fn wanted_film(mut e: nz.ui.Editor, film: str) {
+${each("wanted_film", (s) => `${s.space}.wanted_film(mut e, film)`)}
+}
+
+fn gathered(mut e: nz.ui.Editor) {
+${each("gathered", (s) => `${s.space}.gathered(mut e)`)}
+}
+
+fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
+${[...screens].sort((a, b) => Number(b.place === "Tab") - Number(a.place === "Tab")).filter((s) => s.has("lands")).map((s) => `    if ${s.has("shows") ? `${s.space}.shows(e) && ` : ""}${s.space}.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }`).join("\n")}
+    .None
 }
 
 fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {

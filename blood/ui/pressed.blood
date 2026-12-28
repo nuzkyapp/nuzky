@@ -66,6 +66,7 @@ pub fn Editor.run_action(mut e: Editor, a: nz.ui.keys.Action, held: bool = false
         .Cut => e.act(.Cut)
         .Paste => e.act(.Paste)
         .PasteAttributes => e.act(.PasteAttributes)
+        .Import => if once { nz.ui.assets.update(mut e, .Pick { sound: false }) }
         .Undo => e.undo()
         .Redo => e.redo()
         .ZoomIn => e.set_zoom(e.zoom * 1.3)

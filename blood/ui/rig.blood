@@ -33,6 +33,9 @@ pub struct Backend {
     pub playing: bool = false
     pub time_us: i64 = 0
     pub rate: f64 = 1.0
+    /// The thumbnails of media items by id, and what every other picture asked of the backend shows, such as a tile's.
+    pub thumbs: Vec<(str, nz.app.api.Picture)> = []
+    pub frame: Option<nz.app.api.Picture> = .None
     generation: u32 = 0
     script: Vec<fn(nz.app.api.Request) -> Option<Reply>> = []
     log: Vec<nz.app.api.Request> = []
@@ -193,7 +196,23 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .SpeechCardNotice => .SpeechCardNotice(false)
         .ListProjects => .ListProjects([])
         .MissingMedia { .. } => .MissingMedia([])
-        .Thumbnail { .. } => .Thumbnail(.None)
+        .Thumbnail { asset_id } => {
+            for (id, p) in b.thumbs { if id == asset_id { return .Thumbnail(.Some(p.clone())) } }
+            .Thumbnail(.None)
+        }
+        .TileFrames { requests, .. } => .TileFrames([if b.frame is .Some(p) { Option<nz.app.api.TilePicture>.Some(nz.app.api.TilePicture { picture: p.clone(), at_us: 0, frames: 1, fps: 0.0 }) } else { .None } for _ in requests])
+        .TileMotion { .. } => .TileMotion(.None)
+        .ColorPreviews { looks, .. } => .ColorPreviews(.Some([b.frame.clone() for _ in looks]))
+        .StickerThumbs { keys, .. } => .StickerThumbs([b.frame.clone() ?? nz.app.api.Picture { width: 0, height: 0, rgba: [] } for _ in keys])
+        .StickerSearch { .. } => .StickerSearch([])
+        .ListPlugins => .ListPlugins([])
+        .ListLuts => .ListLuts([])
+        .CaptionStyles => .CaptionStyles([])
+        .SpeechModels => .SpeechModels([])
+        .SpeechLanguage => .SpeechLanguage(.None)
+        .ScreenRecording => .ScreenRecording(.None)
+        .ScreenWindows => .ScreenWindows([])
+        .PickFiles { .. } => .PickFiles([])
         .Filmstrip { .. } => .Filmstrip(.None)
         .Waveform { .. } => .Waveform(.None)
         .ExportDestination { .. } => .ExportDestination(.None)
@@ -305,8 +324,17 @@ pub fn Test.key(mut t: Test, chord: str) needs { ui.WindowHost, nz.model.edit.Id
 /// Sends a message as a control would.
 pub fn Test.say(mut t: Test, move m: nz.ui.Msg) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.send(move m); t.settle() }
 
-/// Lets time pass: toasts, waits, the time a key is held.
-pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.wait(ms); t.settle() }
+/// Lets time pass: toasts, waits, the time a key is held. The time of day, which the shell keeps up to date, goes with it.
+pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end {
+        t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        t.backend.serve(mut t.d.state)
+        t.d.turn()
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    t.settle()
+}
 
 /// Sends a drawn frame to a player, due now, and shows it.
 pub fn Test.show(mut t: Test, of: nz.app.api.Source, move frame: nz.preview.Frame) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {

@@ -1,0 +1,62 @@
+/// The library's tabs as a rail, icon over label. Beside the library choosing follows the keyboard; with the library folded the
+/// arrows only move it, and Enter or a click opens or closes the library over the preview.
+namespace nz.ui.panel.rail
+
+pub const PLACE: nz.ui.Place = .Rail
+
+pub struct State {}
+
+pub enum Msg { Choose { tab: nz.ui.Tab, keyboard: bool } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelRail(m)) }
+
+/// CapCut's order; Tools, one click on the whole video, under a hairline.
+pub const TABS: [(nz.ui.Tab, str, str, nz.ui.kit.Icon); 10] = [
+    (.Media, "media", "Media", nz.ui.icons.CLAPPERBOARD), (.Audio, "audio", "Audio", nz.ui.icons.MUSIC_2), (.Text, "text", "Text", nz.ui.icons.TYPE), (.Captions, "captions", "Captions", nz.ui.icons.CAPTIONS),
+    (.Transcript, "transcript", "Transcript", nz.ui.icons.SCROLL_TEXT), (.Transitions, "transitions", "Transitions", nz.ui.icons.BLEND), (.Effects, "effects", "Effects", nz.ui.icons.APERTURE), (.Filters, "filters", "Filters", nz.ui.icons.PALETTE),
+    (.Plugins, "plugins", "Plugins", nz.ui.icons.PUZZLE), (.Tools, "tools", "Tools", nz.ui.icons.WAND_SPARKLES),
+]
+
+pub fn label(tab: nz.ui.Tab) -> str { for (t, _, name, _) in TABS { if t == tab { return name.clone() } }; "" }
+
+/// The key of a tab's item in the rail, for the keyboard to come back to.
+pub fn key_of(tab: nz.ui.Tab) -> str { for (t, id, _, _) in TABS { if t == tab { return "tab-$id" } }; "" }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.pane("rail-pane", w: .Fill, h: .Fill) { mut u =>
+        let tall = if u.place_of("rail-list") is .Some(r) { r.h } else { 500.0 }
+        let (gap, pad, small): (f32, f32, bool) = if tall <= 332.0 { (0.0, 4.0, true) } else if tall <= 380.0 { (1.0, 4.0, true) } else { (2.0, 8.0, false) }
+        let least: f32 = if tall <= 332.0 { 30.0 } else { 31.0 }
+        let h = std.num.max<f32>(least, std.num.min<f32>(47.0, (tall - pad * 2.0 - gap * 10.0 - 1.0) / 10.0))
+        let shown = e.shown_tab()
+        let ids: Vec<str> = ["tab-${t.1}" for t in TABS]
+        u.scroll("rail-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap, pad: nz.ui.kit.pad(2.0, pad), align: .Center }, false) { mut u =>
+            for i in 0..TABS.len() {
+                let (tab, id, name, icon) = TABS[i]
+                if id == "tools" { u.row("line-at", w: .Fill, justify: .Center) { mut u => u.shape("line", w: .Px(28.0), h: .Px(1.0), fill: nz.ui.kit.white(0.1)) } }
+                let on = shown == .Some(tab)
+                let keys = u.list_keys(ids, i, true) { to => if e.library_folded { Option<nz.ui.Msg>.None } else { .Some(me(.Choose { tab: TABS[to].0, keyboard: true })) } }
+                keys.push(nz.ui.kit.on_key(.Enter, me(.Choose { tab, keyboard: true })))
+                keys.push(nz.ui.kit.on_key(.Space, me(.Choose { tab, keyboard: true })))
+                let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), keys, group: u.child_group("rail"), home: tab == (shown ?? .Media), ring: -2.0, ring_radius: .Some(10.0) }
+                u.press("tab-$id", name, nz.ui.kit.Lay { w: .Fill, h: .Px(h), radius: 10.0, align: .Center, justify: .Center, fill: if on { nz.ui.kit.white(0.12) } else { nz.ui.kit.CLEAR } }, how, me(.Choose { tab, keyboard: false })) { mut u =>
+                    u.col("words", w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: if small { 2.0 } else { 5.0 }) { mut u =>
+                        u.icon(icon, size: if small { 16.0 } else { 18.0 }, ink: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.FG.fade(0.8) }, hover: .Some(nz.ui.kit.FG))
+                        u.label(name, size: LABEL, line: 13.0, weight: .Medium, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, hover: .Some(nz.ui.kit.FG), side: .Center)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The React app sets 11 px letters 4.5 % closer, which this system cannot; the same words as wide are this large.
+priv const LABEL: f32 = 10.3
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Choose { tab, keyboard } = m
+    if !e.library_folded { e.tab = tab; return }
+    if e.library_open && e.tab == tab { e.library_open = false; return }
+    e.open_library(tab)
+    if keyboard { e.cmds.enter("library") }
+}

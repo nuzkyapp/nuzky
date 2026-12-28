@@ -83,7 +83,7 @@ priv fn glow_layout(e: Editor) -> Option<nz.ui.glow.Layout> {
     if w <= 0.0 || h <= 0.0 { return .None }
     let f = nz.ui.preview.stage.Fit.shown(e)
     let (left, top) = nz.ui.preview.stage.INSET
-    .Some(nz.ui.glow.Layout { width: (w + left * 2.0).to_f64(), height: (h + top + nz.ui.preview.stage.UNDER).to_f64(), x: (f.x + left).to_f64(), y: (f.y + top).to_f64(), w: f.w.to_f64(), h: f.h.to_f64() })
+    .Some(nz.ui.glow.Layout { width: (w + left * 2.0).to_f64(), height: (h + top + nz.ui.preview.stage.under(e)).to_f64(), x: (f.x + left).to_f64(), y: (f.y + top).to_f64(), w: f.w.to_f64(), h: f.h.to_f64() })
 }
 
 priv fn light(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>, f: nz.preview.Frame, playing: bool, item: bool) needs { ui.WindowHost } {

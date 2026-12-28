@@ -135,7 +135,10 @@ priv fn reframing(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 }
 
 /// The split of a sound.
-fn split(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {}
+fn split(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.split_sound.State = e.screens.split_sound
+    job(e, mut u, "splitting", s.job, "Splitting voice and background", s.done, nz.ui.split_sound.me(.Dismiss), "split-sound")
+}
 
 /// The crop's ratios, Done and Cancel. Playing the video or selecting another clip crops as Done does; an agent starting to
 /// edit ends it without a change.

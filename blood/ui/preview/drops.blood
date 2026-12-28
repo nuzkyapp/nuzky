@@ -1,0 +1,94 @@
+/// What the frame offers while a video or a picture is dragged: over the video or as a picture in picture at the playhead, or
+/// the empty shot it shows.
+namespace nz.ui.preview.drops
+
+priv const CHIP: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, weight: .Semibold, ink: nz.ui.kit.Ink { rgb: 0xffffff } }
+priv const PIP: str = "Picture in picture"
+priv const INSET: f32 = 6.0
+
+@derive(Copy, Eq) enum Zone { Overlay, PictureInPicture }
+
+/// Whether the frame of the project is there to drop on.
+priv fn open(e: nz.ui.Editor) -> bool {
+    e.item is .None && e.duration_us() > 0 && e.engine_error is .None && e.deliverable is .Video && e.comparing is .None && e.lock() is .None && e.choosing().0 != .Crop
+}
+
+/// The corner box of a picture this large, in points of the frame.
+priv fn corner(p: nz.model.Project, f: nz.ui.preview.stage.Fit, size: Option<(u32, u32)>) -> nz.ui.kit.Spot {
+    let (w, h) = if size is .Some(s) && s.0 > 0 && s.1 > 0 { s } else { (p.canvas.width, p.canvas.height) }
+    let (x, y, bw, bh) = nz.ui.presets.pip_box(p.canvas, w.to_f64(), h.to_f64())
+    let k = f.k(p.canvas)
+    nz.ui.kit.Spot { x: (x * k).to_f32(), y: (y * k).to_f32(), w: (bw * k).to_f32(), h: (bh * k).to_f32() }
+}
+
+/// Where the corner box's label stands: under the box rather than in it, as on a small preview the box is narrower than the
+/// words. It belongs to the box.
+priv fn label(box: nz.ui.kit.Spot, w: f32) -> nz.ui.kit.Spot { nz.ui.kit.Spot { x: box.x + box.w - 2.0 - w, y: box.y + box.h + 2.0, w, h: 23.0 } }
+
+priv fn holds(s: nz.ui.kit.Spot, x: f32, y: f32) -> bool { x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h }
+
+/// Which part of the frame a point of the window is over.
+priv fn zone(e: nz.ui.Editor, p: nz.model.Project, x: f32, y: f32, size: Option<(u32, u32)>) -> Option<Zone> {
+    let s: view nz.ui.preview.State = e.screens.preview
+    let f = nz.ui.preview.stage.Fit.shown(e)
+    let (px, py) = (x - s.stands.0 - f.x, y - s.stands.1 - f.y)
+    if f.w <= 0.0 || px < 0.0 || px > f.w || py < 0.0 || py > f.h { return .None }
+    let box = corner(p, f, size)
+    .Some(if holds(label(box, s.label_w), px, py) || holds(box, px, py) { Zone.PictureInPicture } else { .Overlay })
+}
+
+pub fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
+    if !open(e) || media is .Some(m) && m.kind is .Audio { return .None }
+    let p = e.project()?
+    let over = zone(e, p, x, y, if media is .Some(m) { m.size } else { .None })?
+    // The whole frame takes the shot it shows while that is empty.
+    if nz.ui.shots.shot_at(p, e.time_us) is .Some(shot) { return .Some(nz.ui.drop.Target { start_us: e.time_us, fill_id: .Some(shot.clip.id.clone()) }) }
+    .Some(nz.ui.drop.Target { start_us: e.time_us, over: .Some(if over == .Overlay { nz.ui.drop.Over.Overlay } else { .PictureInPicture }) })
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit) {
+    if !nz.ui.drop.has_picture(e) || !open(e) { return }
+    let .Some((x, y, media)) = nz.ui.drop.now(e) else { return }
+    let .Some(p) = e.project() else { return }
+    let size: Option<(u32, u32)> = if media is .Some(m) { m.size } else { .None }
+    if e.asset_drag is .Some(_) { if size is .Some(s) { if s.0 == 0 { return } } }
+    let over = zone(e, p, x, y, size)
+    let w = std.f32.ceil(u.width_of(PIP, CHIP)) + 16.0
+    if w != e.screens.preview.label_w { u.tell(nz.ui.preview.me(.Labelled { w })) }
+    u.at("drops-at", f.x, f.y) { mut u =>
+        u.stack("preview-drop", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+            let whole = nz.ui.kit.Spot { x: INSET, y: INSET, w: std.num.max<f32>(1.0, f.w - 2.0 * INSET), h: std.num.max<f32>(1.0, f.h - 2.0 * INSET) }
+            if nz.ui.shots.shot_at(p, e.time_us) is .Some(shot) {
+                let fits = if media is .Some(m) { nz.ui.shots.fills_shot(m.kind, m.duration_us, shot.clip) } else { true }
+                zone_box(mut u, whole, over is .Some(_), if fits { nz.ui.kit.ACCENT } else { nz.ui.kit.DANGER }, 0.15, 0.5, 0.0)
+                named(mut u, "drop-shot", f, if fits { shot.asset.name.clone() } else { "Too short for “${shot.asset.name}”" })
+                return
+            }
+            let box = corner(p, f, size)
+            zone_box(mut u, whole, over == .Some(.Overlay), nz.ui.kit.ACCENT, 0.15, 0.5, 0.0)
+            zone_box(mut u, box, over == .Some(.PictureInPicture), nz.ui.kit.ACCENT, 0.25, 0.7, 0.4)
+            named(mut u, "drop-overlay", f, "Overlay")
+            let at = label(box, w)
+            u.at("pip-at", std.num.max<f32>(0.0, at.x), at.y) { mut u => chip(mut u, "drop-pip", PIP, f.w) }
+        }
+    }
+}
+
+priv fn named(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, text: str) {
+    u.col("$key-at", w: .Px(f.w), h: .Px(f.h), align: .Center, justify: .Center) { mut u => chip(mut u, key, text, f.w) }
+}
+
+priv fn chip(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, room: f32) {
+    u.veiled(key, nz.ui.kit.Lay { w: .Hug, h: .Px(23.0), radius: 6.0, align: .Center, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(8.0, 0.0) }) { mut u => u.label(text, max_w: std.num.max<f32>(20.0, room - 32.0), ..CHIP) }
+}
+
+/// A box that takes what is dragged: a dashed line, or with the pointer over it a whole one in `ink`.
+priv fn zone_box(mut u: nz.ui.kit.Ui<nz.ui.Msg>, at: nz.ui.kit.Spot, hot: bool, ink: nz.ui.kit.Ink, lit: f32, line: f32, dark: f32) {
+    if hot {
+        u.tint(at.x, at.y, at.w, at.h, ink.fade(lit), 6.0)
+        u.outline(at.x, at.y, at.w, at.h, ink, 2.0, 6.0)
+    } else {
+        if dark > 0.0 { u.tint(at.x, at.y, at.w, at.h, nz.ui.kit.black(dark), 6.0) }
+        u.dashes(at, 6.0, nz.ui.kit.white(line), 2.0, true)
+    }
+}

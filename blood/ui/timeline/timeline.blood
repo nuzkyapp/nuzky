@@ -1,0 +1,736 @@
+/// The timeline: tabs, tools, track headers, ruler, chapters, clips and everything done to them with the pointer and the
+/// keyboard. One area takes the pointer for all the clips (`Ui.touch`), and each clip is a stop for the keyboard under it.
+/// `places.blood` says where everything stands, `gestures.blood` what the pointer does, `clips.blood` draws.
+namespace nz.ui.timeline
+
+pub const PLACE: nz.ui.Place = .Timeline
+/// The name of the menu of a clip, of a tab and of what makes a new timeline, for `Ui.has_menu`.
+const CLIP_MENU: str = "clip"
+const TAB_MENU: str = "timeline-tab"
+
+/// What the agent's last change touched, outlined in its colour until its run ends.
+pub struct Touched { pub ids: Set<str>, pub color: nz.ui.kit.Ink }
+
+/// The clips that a step not taken yet would change, such as a plugin's run, marked where they are now.
+struct Ahead { revision: u64, marks: Map<str, nz.ui.step_peek.Mark> }
+
+/// Marks on the lanes what the open project would become, until `None` or the next change of it: for an open plugin.
+pub fn mark_ahead(mut e: nz.ui.Editor, then: Option<nz.model.Project>) {
+    let next: Option<Ahead> = .None
+    if then is .Some(p) { if e.snap is .Some(s) { next = .Some(Ahead { revision: s.revision, marks: nz.ui.step_peek.describe(s.project, p, true).marks }) } }
+    e.screens.timeline.ahead = move next
+}
+
+/// A frame the cover's editor offers.
+pub struct Candidate { pub time_us: i64, pub says: str }
+
+struct Slide { clip_id: str, from: f64 }
+
+struct Stood { id: str, track_id: str, start_us: i64 }
+
+/// The time under the playhead while the video plays, moved on between the frames the engine draws.
+@derive(Copy) struct Head { us: i64 = 0, since_ms: i64 = 0, floor_us: i64 = 0 }
+
+pub struct State {
+    /// The size of the ruler and the lanes with their headers and scroll bars, as last drawn.
+    w: f32 = 1000.0
+    h: f32 = 240.0
+    compact: bool = false
+    /// Where they stand in the window.
+    at: Point = Point {}
+    left: f64 = 0.0
+    top: f64 = 0.0
+    zoom: f64 = 0.0
+    /// The time in seconds that keeps its place at the next zoom, and that place from the start of the lanes.
+    anchor: Option<(f64, f64)> = .None
+    /// The timeline shown, empty for a project that has one.
+    open: str = ""
+    pub snapping: bool = true
+    drag: Option<Drag> = .None
+    selecting: Option<Selecting> = .None
+    scrubbing: bool = false
+    bar: Option<BarDrag> = .None
+    pointer: Point = Point {}
+    /// Whether the pointer is over the lanes, which shows their scroll bars.
+    over: bool = false
+    hover: Under = .Nothing
+    /// The cut whose "+" shows.
+    near: Option<str> = .None
+    following: bool = false
+    /// The clip that is the lanes' stop for Tab: the one the keyboard was on last.
+    stop: Option<str> = .None
+    /// The clip the keyboard is on, so that it can move on when the clip is deleted.
+    focused: Option<str> = .None
+    cut_stop: Option<str> = .None
+    menu: Option<str> = .None
+    stood: Vec<Stood> = []
+    slides: Vec<Slide> = []
+    slide_serial: u64 = 0
+    slide_ms: i64 = 0
+    /// Counts what still keeps the clips from sliding: the result is already on screen.
+    hushed: u64 = 0
+    hush_serial: u64 = 0
+    head: Head = Head {}
+    restacked: Option<str> = .None
+    peek_at: Option<Peeked> = .None
+    peek_over: Option<bool> = .None
+    peek_focus: Option<bool> = .None
+    peek_dismissed: bool = false
+    peek_serial: u64 = 0
+    peek: Option<Peek> = .None
+    tabs: Tabs = Tabs {}
+    cover: CoverTile = CoverTile {}
+    /// Set by the agent's pointer: the project the lanes draw while it is on its way to a change, and what its last change
+    /// touched.
+    pub held: Option<nz.model.Project> = .None
+    pub touched: Option<Touched> = .None
+    ahead: Option<Ahead> = .None
+    /// Set by the cover's editor.
+    pub candidates: Vec<Candidate> = []
+    pub cover_from_image: bool = false
+    /// Clips before whose cut a transition stands that this computer cannot draw, as its plugin is missing.
+    pub missing_looks: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show) struct Peeked { redo: bool, revision: u64, keyboard: bool }
+@derive(Copy) struct BarDrag { across: bool, from: f64, at: f32 }
+
+pub enum Msg {
+    Sized { x: f32, y: f32, w: f32, h: f32, compact: bool }
+    Sync
+    Press { x: f32, y: f32, add: bool }
+    MenuAt { x: f32, y: f32, left: f32, top: f32 }
+    Point { x: f32, y: f32 }
+    LetGo { x: f32, y: f32 }
+    Cancel
+    Away
+    Follow
+    Wheel { dx: f64, dy: f64, x: f32, zooms: bool, shift: bool }
+    /// Two fingers spread on the trackpad by this share, 0.02 for 2 %, at `x` of the window: for the shell.
+    Pinch { by: f64, x: f32 }
+    BarTo { across: bool, start: bool, at: f32 }
+    BarDone
+    Snapping
+    Fit
+    ZoomTo { zoom: f64 }
+    ClipKey { id: str, press: nz.ui.keys.Press }
+    ClipPress { id: str }
+    CutPress { id: str }
+    CutFocus { id: str }
+    Focused { id: Option<str> }
+    Nudge { id: str, back: bool, second: bool }
+    Restack { ids: Vec<str>, id: str, up: bool }
+    Pack { ids: Vec<str>, before: Option<str>, along: Vec<str> }
+    Keep { ids: Vec<str> }
+    Speak { serial: u64 }
+    Slid { serial: u64 }
+    PeekOver { redo: Option<bool> }
+    PeekFocus { redo: Option<bool> }
+    AskPeek { serial: u64 }
+    Step { redo: bool }
+    SelectTrack { index: u64 }
+    Track { id: str, change: TrackChange }
+    Tabs(TabsMsg)
+    Cover(CoverMsg)
+    Mirrored { name: str }
+    Overlay { asset_id: str }
+    ImportOverlay
+    /// Other media in a clip, in the empty shot of a clip and after it, or in the place of a file that is gone, from a dialog.
+    Replace { clip_id: str }
+    Fill { clip_id: str }
+    Relink { asset_id: str }
+    EditSpeech { clip_id: str }
+    SplitSound { clip_ids: Vec<str> }
+    TransitionIn { clip_id: str, transition: nz.model.Transition }
+    Voiceover
+}
+
+@derive(Copy, Eq, Show) pub enum TrackChange { Lock(bool), Hide(bool), Mute(bool) }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Timeline(move m)) }
+
+/// Before there is a project the pane is empty.
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { pane(e, mut u) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { !(e.deliverable is .Reels) && e.comparing is .None }
+
+/// Whether the AI's lock shows, or the agent's pointer is on its way to a change.
+fn held_back(e: nz.ui.Editor) -> bool { e.lock() is .Some(_) || e.screens.timeline.held is .Some(_) }
+
+/// Why the tools and the headers rest now, None when they work.
+fn lock_of(e: nz.ui.Editor) -> Option<str> { if held_back(e) { .Some(e.lock() ?? nz.ui.kit.AI_EDITING) } else { .None } }
+
+/// The project the lanes draw: the one an undo would leave, the one the agent's pointer still holds, or the open one.
+fn drawn(e: nz.ui.Editor) -> Option<view nz.model.Project> from { e } {
+    if e.screens.timeline.peek_shown(e) is .Some(_) { if e.screens.timeline.peek is .Some(k) { if k.said.then { return .Some(k.found.project) } } }
+    if e.screens.timeline.held is .Some(p) { return .Some(p) }
+    e.project()
+}
+
+fn State.peek_shown(s: State, e: nz.ui.Editor) -> Option<view Peek> from { s } {
+    if held_back(e) || s.selecting is .Some(b) && b.box is .Some(_) { return .None }
+    let .Some(k) = s.peek else { return .None }
+    let revision: u64 = if e.snap is .Some(snap) { snap.revision } else { 0 }
+    if k.found.revision == revision && e.snap is .Some(_) { .Some(k) } else { .None }
+}
+
+/// Keeps what follows from a change of the zoom, the project or the size of the pane, and loads the sound that shows.
+fn sync(mut e: nz.ui.Editor) {
+    tabs_sync(mut e)
+    let v = view_now(e)
+    let first = e.screens.timeline.zoom <= 0.0
+    e.screens.timeline.left = if first { e.screens.timeline.left } else { v.left }
+    e.screens.timeline.zoom = e.zoom
+    e.screens.timeline.anchor = .None
+    let (left, top) = (e.screens.timeline.left, e.screens.timeline.top)
+    let views: Vec<nz.ui.waves.View> = []
+    if drawn(e) is .Some(p) {
+        let l = places(e, p)
+        top = l.top
+        views = waves_shown(e, p, l)
+    }
+    e.screens.timeline.top = top
+    e.scrolled = (left, top)
+    e.show_waves(move views)
+}
+
+/// Whether the state fell behind what the frame drew.
+fn behind(e: nz.ui.Editor) -> bool { e.screens.timeline.zoom != e.zoom || e.renaming != e.screens.timeline.tabs.typing }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Sized { x, y, w, h, compact } => { e.screens.timeline.at = Point { x, y }; e.screens.timeline.w = w; e.screens.timeline.h = h; e.screens.timeline.compact = compact }
+        .Sync => ()
+        .Press { x, y, add } => press(mut e, x, y, add)
+        .MenuAt { x, y, left, top } => menu_at(mut e, x, y, left, top)
+        .Point { x, y } => if e.screens.timeline.follows() { follow(mut e, x, y); keep_following(mut e) } else { point(mut e, x, y) }
+        .LetGo { x, y } => { if e.screens.timeline.drag is .Some(_) || e.screens.timeline.selecting is .Some(_) { follow(mut e, x, y) }; let_go(mut e, true); point(mut e, x, y) }
+        .Cancel => let_go(mut e, false)
+        .Away => { e.screens.timeline.over = false; e.screens.timeline.hover = .Nothing; e.screens.timeline.near = .None }
+        .Follow => {
+            e.screens.timeline.following = false
+            if edge_scroll(mut e) { let o = e.screens.timeline.pointer; follow(mut e, o.x, o.y); keep_following(mut e) }
+        }
+        .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x, zooms, shift)
+        .Pinch { by, x } => zoom_at(mut e, 1.0 + by, x - e.screens.timeline.at.x)
+        .BarTo { across, start, at } => bar_to(mut e, across, start, at)
+        .BarDone => e.screens.timeline.bar = .None
+        .Snapping => e.screens.timeline.snapping = !e.screens.timeline.snapping
+        .Fit => fit(mut e)
+        .ZoomTo { zoom } => e.set_zoom(zoom)
+        .ClipKey { id, press } => clip_key(mut e, id, press)
+        .ClipPress { id } => e.select([id])
+        .CutPress { id } => press_cut(mut e, id)
+        .CutFocus { id } => e.screens.timeline.cut_stop = .Some(id)
+        .Focused { id } => {
+            if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()) }
+            e.screens.timeline.focused = id
+        }
+        .Nudge { .. } | .Pack { .. } | .Keep { .. } | .Mirrored { .. } | .Restack { .. } => ()
+        .Speak { serial } => if serial == e.screens.timeline.hush_serial { e.screens.timeline.hushed = 0 }
+        .Slid { serial } => if serial == e.screens.timeline.slide_serial { e.screens.timeline.slides = [] }
+        .PeekOver { redo } => { e.screens.timeline.peek_over = redo; if redo is .None && e.screens.timeline.peek_focus is .None { e.screens.timeline.peek_dismissed = false } }
+        .PeekFocus { redo } => { e.screens.timeline.peek_focus = redo; if redo is .None { e.screens.timeline.peek_dismissed = false } }
+        .AskPeek { serial } => if serial == e.screens.timeline.peek_serial { if e.screens.timeline.peek_at is .Some(at) { e.ask_for(.PeekHistory { expected_epoch: e.epoch(), redo: at.redo }, me(.AskPeek { serial })) } }
+        .Step { redo } => {
+            e.screens.timeline.peek_dismissed = true
+            peek_sync(mut e)
+            if redo { e.redo() } else { e.undo() }
+        }
+        .SelectTrack { index } => {
+            let ids: Vec<str> = []
+            if e.project() is .Some(p) { if index < p.tracks.len() { for c in p.tracks[index].clips { ids.push(c.id.clone()) } } }
+            e.select(move ids)
+        }
+        .Track { id, change } => {
+            let (locked, hidden, muted): (Option<bool>, Option<bool>, Option<bool>) = match change { .Lock(on) => (.Some(on), .None, .None), .Hide(on) => (.None, .Some(on), .None), .Mute(on) => (.None, .None, .Some(on)) }
+            e.edit([.UpdateTrack { track_id: id, muted, hidden, keep_in_place: .None, locked }], nz.ui.Edit {})
+        }
+        .Tabs(t) => tabs_update(mut e, move t)
+        .Cover(c) => cover_update(mut e, move c)
+        .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
+        .TransitionIn { clip_id, transition } => e.add_transition(clip_id, transition.kind, transition.look)
+        .ImportOverlay | .Replace { .. } | .Fill { .. } | .Relink { .. } | .EditSpeech { .. } | .SplitSound { .. } => ()
+        .Voiceover => if e.voiceover is .Some(_) { e.close_voiceover() } else { e.open_voiceover(.None) }
+    }
+    peek_sync(mut e)
+    cover_sync(mut e)
+    sync(mut e)
+}
+
+fn keep_following(mut e: nz.ui.Editor) {
+    if e.screens.timeline.following { return }
+    e.screens.timeline.following = true
+    e.cmds.after(16, me(.Follow))
+}
+
+/// Keeps the clips from sliding for a while, as what a drag or a preview left is where they already show.
+fn hush(mut e: nz.ui.Editor, ms: u64) {
+    e.screens.timeline.hushed = 1
+    e.screens.timeline.hush_serial += 1
+    e.cmds.after(ms, me(.Speak { serial: e.screens.timeline.hush_serial }))
+}
+
+fn press(mut e: nz.ui.Editor, x: f32, y: f32, add: bool) {
+    e.screens.timeline.pointer = Point { x, y }
+    let_go(mut e, false)
+    let found: Under = .Nothing
+    let scrubs = false
+    let box: Option<Places> = .None
+    if e.project() is .Some(p) {
+        let l = places(e, p)
+        scrubs = y < RULER_H || e.deliverable is .Cover
+        if !scrubs { if e.screens.timeline.peek_shown(e) is .None { found = under(e, p, l, x, y) } }
+        box = .Some(move l)
+    }
+    let .Some(l) = box else { return }
+    if scrubs { e.screens.timeline.scrubbing = true; scrub_to(mut e, x); return }
+    match found {
+        .Clip { id, mode, locked } => if locked { begin_box(mut e, l, x, y, add) } else { begin_drag(mut e, l, id, mode, .None, x, y, add); e.cmds.focus("clip-$id") }
+        .Cut { id, left } => {
+            let on: Option<str> = .None
+            if e.project() is .Some(p) { let main = nz.ui.project.main_clips(p); for i in 1..main.len() { if main[i].id == id { on = .Some(if left { main[i - 1].id.clone() } else { id.clone() }) } } }
+            if on is .Some(clip_id) { begin_drag(mut e, l, clip_id, if left { .TrimR } else { .TrimL }, .Some(id.clone()), x, y, add) }
+        }
+        .Keyframe { at_us, .. } => e.seek(at_us)
+        .Nothing => begin_box(mut e, l, x, y, add)
+    }
+}
+
+fn point(mut e: nz.ui.Editor, x: f32, y: f32) {
+    e.screens.timeline.over = true
+    let (found, near): (Under, Option<str>) = (.Nothing, .None)
+    if e.project() is .Some(p) {
+        let l = places(e, p)
+        if y >= l.lanes_top && !(e.deliverable is .Cover) { near = cut_near(p, l, x, y) }
+    }
+    e.screens.timeline.near = move near
+    if e.project() is .Some(p) { if y >= RULER_H && !(e.deliverable is .Cover) { found = under(e, p, places(e, p), x, y) } }
+    e.screens.timeline.hover = move found
+}
+
+fn menu_at(mut e: nz.ui.Editor, x: f32, y: f32, left: f32, top: f32) {
+    let on: Option<str> = .None
+    if e.deliverable is .Cover { return }
+    if e.project() is .Some(p) {
+        let l = places(e, p)
+        if y >= l.lanes_top && e.screens.timeline.peek_shown(e) is .None {
+            match under(e, p, l, x, y) { .Clip { id, locked, .. } => if !locked { on = .Some(id) }, .Keyframe { clip_id, .. } => on = .Some(clip_id), _ => () }
+        }
+    }
+    if on is .Some(id) { open_clip_menu(mut e, id, nz.ui.kit.MenuPlace { x: left + x, y: top + y }) }
+}
+
+/// Opens the menu of a clip; one outside the selection becomes it.
+fn open_clip_menu(mut e: nz.ui.Editor, id: str, at: nz.ui.kit.MenuPlace) {
+    if !nz.ui.project.has(e.selection, id) { e.select([id.clone()]) }
+    e.screens.timeline.menu = .Some(id.clone())
+    e.cmds.open_menu(CLIP_MENU, at)
+}
+
+fn wheel(mut e: nz.ui.Editor, dx: f64, dy: f64, x: f32, zooms: bool, shift: bool) {
+    if zooms { zoom_at(mut e, least(1.15, most(1.0 / 1.15, std.f64.exp(-dy * 0.01))), x); return }
+    let (left, top, reach, deep) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    if drawn(e) is .Some(p) { let l = places(e, p); left = l.left; top = l.top; reach = most_left(l); deep = most(0.0, (l.lanes_top + l.tall - l.h).to_f64()) }
+    let sideways = dx == 0.0 && !nz.ui.system.mac() && (shift || deep <= 0.0)
+    e.screens.timeline.left = most(0.0, least(reach, left + (if sideways { dy } else { dx })))
+    e.screens.timeline.top = most(0.0, least(deep, top + (if sideways { 0.0 } else { dy })))
+    if e.screens.timeline.follows() { let o = e.screens.timeline.pointer; follow(mut e, o.x, o.y) }
+}
+
+/// Zooms by a factor with the time under `x` staying where it is.
+fn zoom_at(mut e: nz.ui.Editor, by: f64, x: f32) {
+    sync(mut e)
+    let px = (x - HEADER_W).to_f64()
+    let was = e.zoom
+    e.screens.timeline.anchor = .Some(((e.screens.timeline.left + px) / was, px))
+    e.set_zoom(was * by)
+}
+
+fn fit(mut e: nz.ui.Editor) {
+    let end: i64 = 0
+    if drawn(e) is .Some(p) { end = nz.ui.project.content_end(p) }
+    if end == 0 { return }
+    e.screens.timeline.anchor = .Some((0.0, 0.0))
+    let was = e.zoom
+    let w: f64 = (e.screens.timeline.w - HEADER_W - 40.0).to_f64()
+    e.set_zoom(w / most(1.0, end.to_f64() / US))
+    if e.zoom == was { e.screens.timeline.anchor = .None; e.screens.timeline.left = 0.0 }
+}
+
+fn bar_to(mut e: nz.ui.Editor, across: bool, start: bool, at: f32) {
+    let (left, top, ratio, limit) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    if drawn(e) is .Some(p) {
+        let l = places(e, p)
+        left = l.left
+        top = l.top
+        let b = bar_of(l, across)
+        ratio = b.ratio
+        limit = b.most
+    }
+    if start { e.screens.timeline.bar = .Some(BarDrag { across, from: if across { left } else { top }, at }) }
+    let .Some(b) = e.screens.timeline.bar else { return }
+    let to = most(0.0, least(limit, b.from + (at - b.at).to_f64() * ratio))
+    if across { e.screens.timeline.left = to } else { e.screens.timeline.top = to }
+}
+
+/// The thumb of a scroll bar: where it stands and how long it is, and how far the lanes go for a point of it.
+@derive(Copy) struct Thumb { at: f32, size: f32, ratio: f64, most: f64 }
+
+fn bar_of(l: Places, across: bool) -> Thumb {
+    let (view, all, at): (f64, f64, f64) = if across { (l.w.to_f64(), HEADER_W.to_f64() + l.wide, l.left) } else { (l.h.to_f64(), (l.lanes_top + l.tall).to_f64(), l.top) }
+    let far = most(0.0, all - view)
+    let size = most(20.0, view * view / most(1.0, all))
+    let room = most(1.0, view - size)
+    Thumb { at: (if far > 0.0 { at / far * room } else { 0.0 }).to_f32(), size: size.to_f32(), ratio: far / room, most: far }
+}
+
+/// Follows what happened: slides the clips to their new places, moves the keyboard on from a deleted clip and keeps the
+/// playhead in view.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => {
+            e.screens.timeline = State { w: e.screens.timeline.w, h: e.screens.timeline.h, compact: e.screens.timeline.compact, snapping: e.screens.timeline.snapping, at: e.screens.timeline.at }
+            show_kept_view(mut e)
+        }
+        .Revised => revised(mut e)
+        .Moved => moved(mut e)
+        .Played | .Paused => { e.screens.timeline.head = Head { us: e.time_us, since_ms: e.now_ms, floor_us: e.time_us }; return }
+        .RunBegan => let_go(mut e, false)
+        .RunEnded { .. } => e.screens.timeline.touched = .None
+        .Selected => return
+        _ => return
+    }
+    peek_sync(mut e)
+    cover_sync(mut e)
+    sync(mut e)
+}
+
+/// Another timeline shows where the user left it.
+fn show_kept_view(mut e: nz.ui.Editor) {
+    let (key, at) = open_key(e)
+    if key == e.screens.timeline.open && key != "" { return }
+    e.screens.timeline.open = key
+    e.screens.timeline.left = at.0
+    e.screens.timeline.top = at.1
+    e.screens.timeline.zoom = e.zoom
+    e.screens.timeline.stood = []
+    e.screens.timeline.slides = []
+    remember(mut e)
+}
+
+fn open_key(e: nz.ui.Editor) -> (str, (f64, f64)) {
+    let .Some(s) = e.snap else { return ("", (0.0, 0.0)) }
+    if s.timelines.len() < 2 { return ("", (0.0, 0.0)) }
+    let id = nz.ui.timeline_views.open_id(s)
+    let at = if nz.ui.timeline_views.view_of(e.stored, s.path, id) is .Some(v) { (v.left, v.top) } else { (0.0f64, 0.0f64) }
+    ("${s.path}#$id", at)
+}
+
+fn remember(mut e: nz.ui.Editor) {
+    let all: Vec<Stood> = []
+    if e.project() is .Some(p) { for t in p.tracks { for c in t.clips { all.push(Stood { id: c.id.clone(), track_id: t.id.clone(), start_us: c.start_us }) } } }
+    e.screens.timeline.stood = move all
+}
+
+priv const SLIDE_MS: i64 = 200
+
+/// How far a slide has got: CSS's `cubic-bezier(0.2, 0, 0, 1)`.
+fn eased(share: f64) -> f64 {
+    if share <= 0.0 { return 0.0 }
+    if share >= 1.0 { return 1.0 }
+    let (lo, hi) = (0.0f64, 1.0f64)
+    for _ in 0..24u64 {
+        let t = (lo + hi) / 2.0
+        let x = 3.0 * (1.0 - t) * (1.0 - t) * t * 0.2 + t * t * t
+        if x < share { lo = t } else { hi = t }
+    }
+    let t = (lo + hi) / 2.0
+    3.0 * (1.0 - t) * t * t + t * t * t
+}
+
+fn revised(mut e: nz.ui.Editor) {
+    let (key, _) = open_key(e)
+    if key != e.screens.timeline.open { let_go(mut e, false); show_kept_view(mut e); e.screens.timeline.focused = .None; return }
+    let was = std.mem.take(mut e.screens.timeline.stood)
+    move_focus(mut e, was)
+    show_moved_lane(mut e, was)
+    let slides: Vec<Slide> = []
+    let quiet = e.screens.timeline.hushed > 0 || e.screens.timeline.follows() || e.screens.timeline.peek is .Some(_) || e.screens.timeline.held is .Some(_)
+    if !quiet && e.screens.timeline.zoom == e.zoom {
+        let at: Map<str, u64> = Map.new()
+        for i in 0..was.len() { at.insert(was[i].id.clone(), i) }
+        let passed = 1.0 - eased((e.now_ms - e.screens.timeline.slide_ms).to_f64() / SLIDE_MS.to_f64())
+        if e.project() is .Some(p) {
+            for t in p.tracks { for c in t.clips {
+                let .Some(i) = at.lookup(c.id) else { continue }
+                if was[i].track_id != t.id { continue }
+                let from = (was[i].start_us - c.start_us).to_f64() / US * e.zoom
+                for s in e.screens.timeline.slides { if s.clip_id == c.id { from += s.from * passed } }
+                if std.f64.abs(from) >= 8.0 { slides.push(Slide { clip_id: c.id.clone(), from }) }
+            } }
+        }
+    }
+    e.screens.timeline.slide_serial += 1
+    e.screens.timeline.slide_ms = e.now_ms
+    if !slides.is_empty() { e.cmds.after(SLIDE_MS.to_u64() + 20, me(.Slid { serial: e.screens.timeline.slide_serial })) }
+    e.screens.timeline.slides = move slides
+    remember(mut e)
+    if !(e.screens.timeline.hover is .Nothing) { let o = e.screens.timeline.pointer; point(mut e, o.x, o.y) }
+}
+
+/// When the clip the keyboard is on is deleted, the clip that followed it on its track takes it and the selection, else the
+/// one before it. Neighbours come from the order shown before, so a clip moved meanwhile counts where it was.
+fn move_focus(mut e: nz.ui.Editor, was: Vec<Stood>) {
+    let .Some(id) = e.screens.timeline.focused.clone() else { return }
+    let next: Option<str> = .None
+    let here = false
+    if e.project() is .Some(p) {
+        here = p.clip(id) is .Some(_)
+        if !here {
+            let track = ""
+            for w in was { if w.id == id { track = w.track_id.clone() } }
+            let row: Vec<(i64, str)> = []
+            for w in was { if w.track_id == track { row.push((w.start_us, w.id.clone())) } }
+            row.sort_by { (a: (i64, str), b: (i64, str)) -> Ordering => a.0.cmp(b.0) }
+            let at: u64 = 0
+            for i in 0..row.len() { if row[i].1 == id { at = i } }
+            for i in at..row.len() { if next is .None && p.clip(row[i].1) is .Some(_) { next = .Some(row[i].1.clone()) } }
+            for i in 0..at { if next is .None && p.clip(row[at - 1 - i].1) is .Some(_) { next = .Some(row[at - 1 - i].1.clone()) } }
+        }
+    }
+    if here { if e.screens.timeline.restacked == .Some(id.clone()) { e.screens.timeline.restacked = .None; reveal(mut e, id) }; return }
+    e.screens.timeline.focused = .None
+    let .Some(to) = next else { return }
+    e.select([to.clone()])
+    e.screens.timeline.stop = .Some(to.clone())
+    e.screens.timeline.focused = .Some(to.clone())
+    e.cmds.focus("clip-$to")
+}
+
+/// A clip that a person's edit put on another track is scrolled into view.
+fn show_moved_lane(mut e: nz.ui.Editor, was: Vec<Stood>) {
+    if e.ai_run is .Some(_) || e.screens.timeline.held is .Some(_) || was.is_empty() { return }
+    let top: Option<f64> = .None
+    if e.project() is .Some(p) {
+        let ids: Vec<str> = if e.snap is .Some(s) { s.select.clone() } else { [] }
+        ids.append_cloned(e.selection)
+        for id in ids {
+            let .Some(f) = nz.ui.project.find(p, id) else { continue }
+            let moved = false
+            for w in was { if w.id == id && w.track_id != f.track.id { moved = true } }
+            if !moved { continue }
+            let l = places(e, p)
+            for r in l.rows { if r.lane is .Track { index } { if p.tracks[index].id == f.track.id { top = .Some(into_view(l, r)) } } }
+            break
+        }
+    }
+    if top is .Some(t) { e.screens.timeline.top = t }
+}
+
+/// The scroll at which the lane shows whole, clear of the ruler.
+priv fn into_view(l: Places, r: Row) -> f64 {
+    let (at, end) = (l.y(r), l.y(r) + r.h)
+    if at < l.lanes_top { return l.top - (l.lanes_top - at).to_f64() }
+    if end > l.h { return l.top + (end - l.h).to_f64() }
+    l.top
+}
+
+fn moved(mut e: nz.ui.Editor) {
+    let h = e.screens.timeline.head
+    let last = head_us(e)
+    e.screens.timeline.head = Head { us: e.time_us, since_ms: e.now_ms, floor_us: if e.playing && e.time_us >= h.us && e.play.rate > 0.0 { std.num.max(last, e.time_us) } else { e.time_us } }
+    if !e.playing || e.screens.timeline.selecting is .Some(_) { return }
+    let x = e.time_us.to_f64() / US * e.zoom
+    let v = view_now(e)
+    let lane: f64 = (e.screens.timeline.w - HEADER_W).to_f64()
+    if x > v.left + lane - 24.0 || x < v.left { e.screens.timeline.left = most(0.0, x - 48.0) }
+}
+
+/// The time under the playhead: while playing, as it arrived with the last frame the engine drew and the time since, never
+/// more than 100 ms past it, so it waits for a preview that stalls. It never steps back while playing on.
+fn head_us(e: nz.ui.Editor) -> i64 {
+    if !e.playing || e.play.rate <= 0.0 { return e.time_us }
+    let h = e.screens.timeline.head
+    let passed = std.num.clamp(e.now_ms - h.since_ms, 0, 100) * 1000
+    std.num.max(h.floor_us, h.us + (passed.to_f64() * e.play.rate).to_i64())
+}
+
+/// Scrolls a clip into view, clear of the ruler and the headers, and puts the keyboard on it.
+fn focus_clip(mut e: nz.ui.Editor, id: str) {
+    reveal(mut e, id)
+    e.screens.timeline.stop = .Some(id.clone())
+    e.screens.timeline.focused = .Some(id.clone())
+    e.cmds.focus("clip-$id")
+}
+
+fn reveal(mut e: nz.ui.Editor, id: str) {
+    let to: Option<(f64, f64)> = .None
+    if drawn(e) is .Some(p) {
+        if p.find_clip(id) is .Some((ti, ci)) {
+            let l = places(e, p)
+            let c: view nz.model.Clip = p.tracks[ti].clips[ci]
+            let (from, end) = (l.x(c.start_us) + CLIP_INSET.to_f64(), l.x(c.start_us) + CLIP_INSET.to_f64() + l.clip_w(c.duration_us))
+            let (a, b) = (HEADER_W.to_f64(), l.w.to_f64())
+            let left = l.left
+            if from < a { left -= a - from + 24.0 } else if end > b { left += least(from - a - 24.0, end - b + 24.0) }
+            let top = l.top
+            if l.row_of(ti) is .Some(r) { top = into_view(l, r) }
+            to = .Some((most(0.0, left), most(0.0, top)))
+        }
+    }
+    if to is .Some((left, top)) { e.screens.timeline.left = left; e.screens.timeline.top = top }
+}
+
+/// How far a time is from a clip: 0 inside it.
+priv fn distance(c: nz.model.Clip, t: f64) -> f64 { if t < c.start_us.to_f64() { c.start_us.to_f64() - t } else { most(0.0, t - c.end_us().to_f64()) } }
+
+/// The clip an arrow key goes to: ← and → the previous or next clip on the same track, ↑ and ↓ the clip nearest in time on
+/// the track above or below that has clips. None at an edge.
+fn neighbour(p: nz.model.Project, id: str, key: ui.KeyIn) -> Option<str> {
+    let (ti, ci) = p.find_clip(id)?
+    let from: view nz.model.Clip = p.tracks[ti].clips[ci]
+    if key is .Left | .Right {
+        let best: Option<(i64, str)> = .None
+        for c in p.tracks[ti].clips {
+            let ahead = if key is .Right { c.start_us > from.start_us } else { c.start_us < from.start_us }
+            if !ahead { continue }
+            let nearer = if best is .Some(b) { if key is .Right { c.start_us < b.0 } else { c.start_us > b.0 } } else { true }
+            if nearer { best = .Some((c.start_us, c.id.clone())) }
+        }
+        return if best is .Some(b) { .Some(b.1.clone()) } else { .None }
+    }
+    let rows: Vec<u64> = []
+    for i in display_order(p) { if !p.tracks[i].clips.is_empty() { rows.push(i) } }
+    let at = rows.find_index { i => i == ti }?
+    if key is .Up && at == 0 || key is .Down && at + 1 >= rows.len() { return .None }
+    let to = rows[if key is .Up { at - 1 } else { at + 1 }]
+    let mid = from.start_us.to_f64() + from.duration_us.to_f64() / 2.0
+    let best = 0u64
+    for i in 0..p.tracks[to].clips.len() { if distance(p.tracks[to].clips[i], mid) < distance(p.tracks[to].clips[best], mid) { best = i } }
+    .Some(p.tracks[to].clips[best].id.clone())
+}
+
+/// Arrows move between the clips and select the one they reach, so Delete, S, Q, W and Ctrl+D act on the clip with the
+/// keyboard. Ctrl with them moves the keyboard only, to add clips with Shift+Enter; Alt+← and → nudge and Alt+↑ and ↓ move
+/// it a layer; the Menu key or Shift+F10 opens its menu.
+fn clip_key(mut e: nz.ui.Editor, id: str, press: nz.ui.keys.Press) {
+    let m = press.mods
+    let next: Option<str> = .None
+    let locked = false
+    if drawn(e) is .Some(p) {
+        next = neighbour(p, id, press.key)
+        if nz.ui.project.find(p, id) is .Some(f) { locked = f.track.locked } else { return }
+    }
+    let arrow = press.key is .Left | .Right | .Up | .Down
+    if press.key is .F { n } {
+        if n != 10 || !m.shift || locked { return }
+        let at = nz.ui.kit.MenuPlace { x: 0.0, y: 0.0, keyboard: true }
+        if e.project() is .Some(p) { if p.find_clip(id) is .Some((ti, ci)) {
+            let l = places(e, p)
+            let row = l.row_of(ti) ?? Row { lane: .Overlay, y: 0.0, h: 0.0 }
+            at.x = e.screens.timeline.at.x + larger(HEADER_COL, l.x(p.tracks[ti].clips[ci].start_us).to_f32()) + 8.0
+            at.y = e.screens.timeline.at.y + l.y(row) + row.h - 4.0
+        } }
+        open_clip_menu(mut e, id, at)
+    } else if arrow && m.cmd { if next is .Some(to) { focus_clip(mut e, to) } }
+    else if arrow && m.opt {
+        if press.key is .Up | .Down {
+            if m.shift { return }
+            let ids: Vec<str> = []
+            if e.project() is .Some(p) { if nz.ui.project.find(p, id) is .Some(f) { if nz.ui.project.has(e.selection, id) { for c in f.track.clips { if nz.ui.project.has(e.selection, c.id) { ids.push(c.id.clone()) } } } else { ids.push(id.clone()) } } }
+            let several = e.selection.len() > 1 && nz.ui.project.has(e.selection, id)
+            e.screens.timeline.restacked = .Some(id.clone())
+            e.edit_from(me(.Restack { ids, id: id.clone(), up: press.key is .Up }), nz.ui.Edit { then: if several { .Some(me(.Keep { ids: e.selection.clone() })) } else { .None } })
+        } else { e.edit_from(me(.Nudge { id: id.clone(), back: press.key is .Left, second: m.shift }), nz.ui.Edit { coalesce: "nudge:$id" }) }
+    } else if arrow { if next is .Some(to) { focus_clip(mut e, to); e.select([to]) } }
+    else if press.key is .Enter { if m.shift { toggle(mut e, id) } else { e.select([id.clone()]) } }
+}
+
+/// Which keys of a clip are its own; the editor's take the others.
+fn takes(press: nz.ui.keys.Press) -> bool {
+    let m = press.mods
+    if press.key is .F { n } { return n == 10 && m.shift && !m.cmd && !m.opt }
+    if press.key is .Enter { return !m.cmd && !m.opt }
+    if !(press.key is .Left | .Right | .Up | .Down) { return false }
+    if m.cmd { return !m.opt && !m.shift }
+    m.opt || !m.shift
+}
+
+/// Works out an edit when its turn comes.
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    match m {
+        .Pack { ids, before, along } => .Edit(nz.ui.moves.move_block(p, ids, before, along) ?? [])
+        .Restack { ids, up, .. } => {
+            let kept: Vec<str> = []
+            for id in ids { if p.clip(id) is .Some(_) { kept.push(id.clone()) } }
+            if kept.is_empty() { return .Nothing }
+            let .Some(f) = nz.ui.project.find(p, kept[0]) else { return .Nothing }
+            if nz.ui.project.restack_edit(p, f.track, kept, up) is .Some(cmd) { .Edit([cmd]) } else { .Nothing }
+        }
+        .Nudge { id, back, second } => if nudge(e, p, id, back, second) is .Some(cmd) { .Edit([cmd]) } else { .Nothing }
+        _ => .Nothing
+    }
+}
+
+/// Moves a clip by a frame, or a second, stopping at its neighbours so it never jumps to a new track; on the magnetic main
+/// track it trades places with the clip beside it. A selected clip takes the rest of the selection off the main track along,
+/// as a drag does.
+priv fn nudge(e: nz.ui.Editor, p: nz.model.Project, id: str, back: bool, second: bool) -> Option<nz.model.edit.EditCmd> {
+    let f = nz.ui.project.find(p, id)?
+    if f.track.id == nz.model.edit.MAIN_TRACK {
+        let to = neighbour(p, id, if back { .Left } else { .Right })?
+        let other = p.clip(to)?
+        return .Some(.MoveClip { clip_id: id.clone(), track_id: .Some(nz.model.edit.MAIN_TRACK), start_us: if back { other.start_us } else { whole(other.start_us.to_f64() + other.duration_us.to_f64() / 2.0) }, new_track: .None })
+    }
+    let group = e.selection.len() > 1 && nz.ui.project.has(e.selection, id)
+    let ids: Vec<str> = []
+    if group { for t in p.tracks { if t.id != nz.model.edit.MAIN_TRACK { for c in t.clips { if nz.ui.project.has(e.selection, c.id) { ids.push(c.id.clone()) } } } } } else { ids.push(id.clone()) }
+    let (lo, hi) = (-9_000_000_000_000_000i64, 9_000_000_000_000_000i64)
+    for t in p.tracks {
+        if t.id == nz.model.edit.MAIN_TRACK { continue }
+        for c in t.clips {
+            if !nz.ui.project.has(ids, c.id) { continue }
+            let (end, start) = (0i64, 9_000_000_000_000_000i64)
+            for o in t.clips {
+                if nz.ui.project.has(ids, o.id) { continue }
+                if o.start_us < c.start_us { end = std.num.max(end, o.end_us()) } else { start = std.num.min(start, o.start_us) }
+            }
+            lo = std.num.max(lo, end - c.start_us)
+            hi = std.num.min(hi, start - c.end_us())
+        }
+    }
+    let by = (if second { US } else { US / p.canvas.fps.to_f64() }) * (if back { -1.0 } else { 1.0 })
+    let offset = whole(most(lo.to_f64(), least(hi.to_f64(), by)))
+    if offset == 0 { return .None }
+    .Some(if group { .MoveClips { clip_ids: ids, offset_us: offset, track_id: .None, new_track: .None } } else { .MoveClip { clip_id: id.clone(), track_id: .Some(f.track.id.clone()), start_us: f.clip.start_us + offset, new_track: .None } })
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Keep { ids } => {
+            if answer is .Failed { .. } { return }
+            let same = e.snap is .Some(s) && s.select == e.selection
+            if !same { return }
+            let kept: Vec<str> = []
+            if e.project() is .Some(p) { for id in ids { if p.clip(id) is .Some(_) { kept.push(id.clone()) } } }
+            e.select(move kept)
+        }
+        .AskPeek { serial } => if serial == e.screens.timeline.peek_serial { if move answer is .PeekHistory(.Some(found)) { took_peek(mut e, move found) } }
+        .Mirrored { name } => e.pictures.give(name, if move answer is .Filmstrip(.Some(f)) { mirrored(name, move f) } else { .None })
+        .Cover(c) => cover_answered(mut e, move c, move answer)
+        _ => ()
+    }
+}
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if picture.starts_with(MIRROR) { if mirror_of(picture) is .Some((_, asset_id)) { e.ask_for(.Filmstrip { asset_id }, me(.Mirrored { name: picture.clone() })) } }
+}
+
+/// Esc ends a drag or the preview of an undo before it does anything else.
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if e.screens.timeline.drag is .Some(_) || e.screens.timeline.selecting is .Some(_) { let_go(mut e, false); return true }
+    if e.screens.timeline.peek is .Some(_) { e.screens.timeline.peek_dismissed = true; peek_sync(mut e); return true }
+    false
+}

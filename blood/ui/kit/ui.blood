@@ -45,6 +45,11 @@ pub const ROUND: f32 = 9999.0
     pub shadow: Shadow = Shadow {}
     /// `opacity`, of the box with all in it.
     pub dim: f32 = 1.0
+    /// Over a picture: the fill and the line let it shine through, where everywhere else they are mixed with the colour under
+    /// them.
+    pub glass: bool = false
+    /// The opacity of a box over a picture with all in it, for what shows only under the pointer; `dim` is for the rest.
+    pub fade: f32 = 1.0
     pub clip: bool = false
 }
 
@@ -75,6 +80,8 @@ pub fn Lay.track(l: Lay) -> Lay { Lay { fill: white(0.045), line: white(0.05), .
     footer: ui.Id = ui.Id.none()
     group: ui.Id = ui.Id.none()
     scroller: ui.Id = ui.Id.none()
+    /// Locked and faded as one, so nothing inside fades once more.
+    whole: bool = false
     count: u64 = 0
 }
 
@@ -155,6 +162,15 @@ fn Ui.surface<M: std.Storable + std.Clone>(u: Ui<M>, l: Lay, exact: bool) -> (ui
     let fill = l.fill.over(ground)
     let st = ui.Style { clip_children: l.clip }
     if l.radius >= ROUND { st.corners = .Capsule } else { st.radius = l.radius }
+    if l.fade < 1.0 { st.opacity = l.fade }
+    if l.glass {
+        if l.fill.a > 0.0 { st.bg = .Some(l.fill.through().color()) }
+        if l.line.a > 0.0 {
+            st.border = .Some(l.line.through().color())
+            st.border_w = l.line_w
+        }
+        return (st, l.fill.over(STAGE))
+    }
     if exact {
         st.bg = .Some(u.shown(l.shine.over(l.line.over(fill)), fill).color())
     } else {
@@ -309,7 +325,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, held, faces, films, plays } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, named, held, faces, films, plays } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -317,6 +333,13 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         let Leaving { id, msg } = move l
         u.frame.leaving.push(Leaving<M> { id, msg: wrap(move msg) })
     }
+    u.frame.cells.append_move(move cells)
+    for p in move points {
+        let (id, msg, left) = move p
+        let after: Option<M> = match move left { .Some(m) => .Some(wrap(move m)), .None => .None }
+        u.frame.points.push((id, wrap(move msg), move after))
+    }
+    for a in move arrives { let (id, msg) = move a; u.frame.arrives.push((id, wrap(move msg))) }
     for m in move says { u.frame.says.push(wrap(move m)) }
     u.frame.told.append_move(move told)
     u.frame.tops.append_move(move tops)
@@ -335,6 +358,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     if toasts is .Some(_) { u.frame.toasts = toasts }
     if moving { u.frame.moving = true }
     u.frame.scrollers.append_move(move scrollers)
+    u.frame.named.append_move(move named)
     u.frame.held.append_move(move held)
     u.frame.faces.append_move(move faces)
     for q in move queued { u.queued.push(q.wrapped({ move c => wrap(move c) })) }
@@ -346,6 +370,7 @@ pub fn Ui.locked<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, why: Optio
     let depth = u.lock.len()
     if why is .Some(text) { u.lock.push(text.clone()) }
     let g = u.open(.Col, key, lay)
+    if why is .Some(_) && u.place().dims > 0 { u.places[u.places.len() - 1].whole = true }
     defer { u.shut(move g); u.lock.truncate(depth) }
     if u.goes_in() { body(mut u) }
 }
@@ -353,6 +378,21 @@ pub fn Ui.locked<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, why: Optio
 fn Ui.locked_by<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> {
     if u.lock.len() == 0 { .None } else { .Some(u.lock[u.lock.len() - 1].clone()) }
 }
+
+/// The controls inside work although those around them are locked: what stops work in the background changes nothing in the
+/// project, so an agent's run leaves it usable.
+@inline
+pub fn Ui.unlocked<M: std.Storable + std.Clone>(mut u: Ui<M>, body: |mut Ui<M>| -> ()) {
+    let kept = std.mem.take(mut u.lock)
+    body(mut u)
+    u.lock = move kept
+}
+
+/// Why the controls drawn here are locked, None while they work.
+pub fn Ui.why_locked<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> { u.locked_by() }
+
+/// Whether the controls drawn here are locked.
+pub fn Ui.is_locked<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.lock.len() > 0 }
 
 /// A text without a control of its own.
 pub fn Ui.label<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) { u.label_in(text, look, .None) }
@@ -375,11 +415,39 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
         .Wrap => (ui.Sizing.Fill, ui.Sizing.Hug)
     }
     let g = u.v.open_col_at("t", ix, ui.Box { w, h })
-    u.v.text_box("t", text, .Fill, if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
+    let lines: Vec<str> = if look.fit == .Wrap { u.wrapped(text, look) } else { [] }
+    if lines.len() > 1 { for i in 0..lines.len() { u.v.text_box("t$i", lines[i], .Fill, one, st) } }
+    else { u.v.text_box("t", text, .Fill, if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st) }
     if look.heading { u.v.describe_heading() }
     u.last = u.v.scope_id()
     u.v.end(move g)
     let _ = u.see(Seen { id: u.last, key: "", role: if look.heading { .Heading } else { .Text }, name: text.clone() })
+}
+
+/// The lines a wrapped text falls into in the room it had in the last frame, empty while that is not known: the renderer sets
+/// its lines at the font's own distance, where `Type.line` has to hold.
+fn Ui.wrapped<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type) -> Vec<str> {
+    let id = u.v.scope_id()
+    let .Some(r) = u.rect_of(id) else { return [] }
+    let room = r.w + 0.5
+    let out: Vec<str> = []
+    if r.w <= 0.0 || !text.contains("\n") && u.width_of(text, look) <= room { return out }
+    for part in text.split("\n") {
+        let line = ""
+        for word in part.split(" ") {
+            let next = if line == "" { "$word" } else { "$line $word" }
+            if line != "" && u.width_of(next, look) > room { out.push(move line); line = "$word" } else { line = move next }
+            while u.width_of(line, look) > room {
+                let at = line.next_grapheme(0)
+                while at < line.len() && u.width_of("${line[0..line.next_grapheme(at)]}", look) <= room { at = line.next_grapheme(at) }
+                if at >= line.len() { break }
+                out.push("${line[0..at]}")
+                line = "${line[at..line.len()]}"
+            }
+        }
+        out.push(move line)
+    }
+    out
 }
 
 /// How large the window is, to divide it.
@@ -402,6 +470,19 @@ pub fn Ui.icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, look: Icon
     u.v.decorative()
     u.last = u.v.scope_id()
     u.v.end(move g)
+}
+
+/// The icon with its inside filled, as `fill="currentColor"`: Play, Square and Diamond, whose outline the icon font has alone.
+pub fn Ui.solid_icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, size: f32, ink: Ink) {
+    let corners: Vec<(f32, f32)> = if icon == nz.ui.icons.PLAY { [(5.0, 4.0), (20.5, 12.0), (5.0, 20.0)] } else if icon == nz.ui.icons.DIAMOND { [(2.6, 12.0), (12.0, 2.6), (21.4, 12.0), (12.0, 21.4)] } else { [(3.5, 3.5), (20.5, 3.5), (20.5, 20.5), (3.5, 20.5)] }
+    let k = size / 24.0
+    u.stack("", w: .Px(size), h: .Px(size)) { mut u =>
+        for i in 2..corners.len() {
+            let (a, b, c) = (corners[0], corners[i - 1], corners[i])
+            u.triangles([(a.0 * k, a.1 * k, b.0 * k, b.1 * k, c.0 * k, c.1 * k)], ink)
+        }
+        u.icon(icon, size: size, ink: ink)
+    }
 }
 
 /// The room left between two children: `flex-1` of nothing, or a fixed gap.
