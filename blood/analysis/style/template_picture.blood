@@ -251,7 +251,6 @@ fn measure_picture(
     let d = differences(frames, keep)
     let cuts = cuts(times, d)
     if cancel.load(.Relaxed) { fail stopped() }
-    // Stopped, the rest is skipped, and the result goes unused.
     let kinds = std.tasks.par_map<u64, Kind>(cuts, { f =>
         if cancel.load(.Relaxed) { Kind.Cut } else { kind_of(fit(frames, f - 1, f, keep)) }
     })
@@ -279,7 +278,6 @@ fn measure_picture(
     let out = PictureFacts { changes, dissolve_us, captions, caption_band }
     let main_shots = sort_shots(mut out, groups(frames, middles, shots, keep, cancel)?, bounds, shots)
     if cancel.load(.Relaxed) { fail stopped() }
-    // Slow zooms: a shot of the main picture that ends larger or smaller than it starts, without a cut.
     let slow = std.tasks.par_map<u64, Option<(i64, f32)>>(main_shots, { shot =>
         if shots[shot] < SLOW_SHOT_US || cancel.load(.Relaxed) { return .None }
         let (first, last) = (frame_at(times, bounds[shot] + 250000), frame_at(times, bounds[shot + 1] - 250000))

@@ -111,7 +111,6 @@ fn caption_mask(rgba: [u8], height: u64) -> Vec<u64> {
             }
         }
     }
-    // Grow the dark pixels by two in every direction: along rows by shifting, then across rows.
     let wide = dark.clone()
     for y in 0..height {
         for k in 0..WORDS {
@@ -147,7 +146,6 @@ priv fn caption_rows(frames: CutFrames) -> Option<(u64, u64)> {
     let peak: u64 = 0
     for y in 0..height { if rows[y] > rows[peak] { peak = y } }
     let most = rows[peak]
-    // On average at least five caption pixels in the busiest row of every frame.
     if most < 20 * frames.masks.len() / 4 { return .None }
     let (top, bottom) = (peak, peak)
     while top > 0 && rows[top - 1] * 20 >= most { top -= 1 }
@@ -186,13 +184,12 @@ priv fn changed(before: [u64], now: [u64], start: u64, end: u64) -> bool {
 }
 
 /// Captions sit in one band of the frame and change all at once; the band is where caption-like pixels are by far the most
-/// common.
+/// common. Letters of a word nearly touch, words are several pixels apart: where one kind of gap ends is found over all
+/// captions at once, and is never under a third of the text height.
 fn captions(frames: CutFrames) -> (Vec<nz.analysis.style.Caption>, Option<nz.analysis.style.Band>) {
     let out: Vec<nz.analysis.style.Caption> = []
     if frames.masks.is_empty() { return (out, .None) }
     let .Some((top, bottom)) = caption_rows(frames) else { return (out, .None) }
-    // Letters of a word nearly touch, words are several pixels apart. Where one kind of gap ends is found over all captions
-    // at once, and is never under a third of the text height.
     let shown = shown_at(frames, top, bottom)
     let shapes: Vec<Vec<u64>> = []
     let (heights, all) = (std.Vec.new<u64>(), std.Vec.new<u64>())

@@ -121,7 +121,8 @@ struct Removal {
 
 fn Removal.holds(r: Removal, source: u64, word: u64) -> bool { r.example.source == source && r.first <= word && word <= r.last }
 
-/// The rules of every kind of removal, and what was seen too rarely for one.
+/// The rules of every kind of removal, and what was seen too rarely for one. Calls to action count both ways: what the cuts
+/// kept as well as what they removed.
 @overflow(wrap)
 fn cut_rules(
     sources: [nz.analysis.style.Source], edits: [Edit], removals: [Removal], names: [str],
@@ -137,7 +138,6 @@ fn cut_rules(
             shorter = shorter || r.longer_than_retake
             examples.push(r.example.clone())
         }
-        // Calls to action count both ways: what the cuts kept as well as what they removed.
         if kind is .Call { for e in kept_calls(sources, edits, removals) { examples.push(e.clone()) } }
         let kept = examples.len() - found
         if examples.is_empty() { continue }
@@ -148,7 +148,6 @@ fn cut_rules(
             rare.push("$title, ${examples.len()} seen: ${std.text.join(seen, "; ")}")
             continue
         }
-        // Kept as often as cut is a choice too, so it replaces an accepted "keep" or "cut".
         let call = if kept > found { "keep" } else if kept == found { "mixed" } else { "cut" }
         let choices: Vec<nz.analysis.style.Choice> = []
         if kind is .Restart {
@@ -325,8 +324,7 @@ priv fn shares(tokens: [str], a: [u64], b: [u64]) -> Option<u64> {
             if k + n > b.len || a.len < n { continue }
             if n == 2 && std.text.char_count(tokens[b[k]]) + std.text.char_count(tokens[b[k + 1]]) < 6 { continue }
             for i in 0..=a.len - n {
-                let same = true
-                for j in 0..n { if tokens[a[i + j]] != tokens[b[k + j]] { same = false; break } }
+                let same = for j in 0..n { if tokens[a[i + j]] != tokens[b[k + j]] { break false } } else { true }
                 if same { return .Some(k) }
             }
         }
@@ -374,8 +372,7 @@ priv fn kept_calls(
 priv fn asked(e: Edit, ask: [str], first: u64, last: u64) -> bool {
     let at = first
     while at + ask.len <= last + 1 {
-        let same = true
-        for i in 0..ask.len { if !e.kept(at + i) || e.tokens[at + i] != ask[i] { same = false; break } }
+        let same = for i in 0..ask.len { if !e.kept(at + i) || e.tokens[at + i] != ask[i] { break false } } else { true }
         if same { return true }
         at += 1
     }

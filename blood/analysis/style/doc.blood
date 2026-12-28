@@ -184,7 +184,6 @@ pub fn Doc.set_preamble(mut d: Doc, text: str) { d.blocks[0].text = keeping(text
 /// Writes the block again, keeping the creator's own sections in it, or puts it where its heading belongs.
 pub fn Doc.set(mut d: Doc, heading: str, text: str) {
     if block_at(d, heading) is .Some(at) {
-        // The creator's sections stay as they are here, never doubled by ones the new text brings.
         d.blocks[at].text = keeping(text[0..foreign(text)], d.blocks[at].text)
         return
     }
@@ -279,10 +278,13 @@ priv fn body_of(d: Doc, heading: str) -> str {
     nz.engine.owned(text[std.num.min(heading.len(), end)..end])
 }
 
+/// Which text around the rules is Nuzky's to write: how the file starts, and "What gets cut".
+@derive(Copy, Eq, Show) pub struct Around { pub header: bool, pub overview: bool }
+
 /// Brings what an older Nuzky wrote around the rules into this form: how the file starts with the table of recordings, and
-/// how much the cuts kept. `header` and `overview` say whether they are Nuzky's to write.
-pub fn Doc.arrange_around(mut d: Doc, header: bool, overview: bool) {
-    if header && d.preamble_is_ours() && d.preamble() != PREAMBLE {
+/// how much the cuts kept.
+pub fn Doc.arrange_around(mut d: Doc, ours: Around) {
+    if ours.header && d.preamble_is_ours() && d.preamble() != PREAMBLE {
         let table = recordings(d)
         d.blocks[0].text = "$PREAMBLE${added_to_preamble(d)}"
         if !table.is_empty() { d.set(EVIDENCE, evidence_block(table)) }
@@ -292,7 +294,7 @@ pub fn Doc.arrange_around(mut d: Doc, header: bool, overview: bool) {
         let table = "$SETTINGS_HEADING\n\n|"
         d.blocks[at].text = replace_first(d.blocks[at].text, table, "$SETTINGS_HEADING\n\n$SETTINGS_INTRO\n\n|")
     }
-    if overview && block_at(d, OVERVIEW) is .Some(_) {
+    if ours.overview && block_at(d, OVERVIEW) is .Some(_) {
         let old = "${nz.unicode.trim(body_of(d, OVERVIEW))}"
         if old.starts_with("The finished cuts kept") {
             d.set(OVERVIEW, overview_block())
@@ -373,7 +375,6 @@ pub fn Doc.rebuild_settings(mut d: Doc, title: Option<str>, rows: [nz.analysis.s
             for row in old { if owner(row.name) is .Some(o) && o == rule { all.push(row.clone()) } }
         }
     }
-    // A row whose rule is not in the file is a value the creator set.
     for row in old {
         let kept = owner(row.name) is .Some(o) && rules.contains(o)
         if !kept { all.push(row.clone()) }
@@ -444,7 +445,6 @@ pub fn Doc.set_own(mut d: Doc, index: Option<u64>, text: Option<str>) {
         if known is .Some(at) {
             lines[at] = line
         } else {
-            // Before the first item, or before the blank line that ends the block.
             let at = if items.is_empty() { std.num.max(lines.len(), 1) - 1 } else { items[0] }
             for i in items { if placed_no_later(lines[i], line) { at = i + 1 } }
             lines.insert(at, line) ?? ()

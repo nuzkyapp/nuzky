@@ -22,6 +22,7 @@ priv struct Video {
     cut_words: Vec<nz.model.speech.Word> = []
     alignment: nz.analysis.style.Alignment
     picture: nz.analysis.style.Picture
+    places: Option<Vec<Option<nz.analysis.style.Place>>> = .None
     corrections: Vec<nz.analysis.style.Correction> = []
 }
 
@@ -85,7 +86,7 @@ priv fn recorded(sentences: [(str, bool)]) -> Video {
 priv fn source(video: Video, recording: str, cut: str) -> nz.analysis.style.Source {
     nz.analysis.style.Source {
         recording: "$recording", cut: "$cut", language: "en", recording_us: 30000000, words: video.words,
-        cut_words: video.cut_words, alignment: video.alignment, picture: video.picture, places: .None,
+        cut_words: video.cut_words, alignment: video.alignment, picture: video.picture, places: video.places,
         corrections: video.corrections,
     }
 }

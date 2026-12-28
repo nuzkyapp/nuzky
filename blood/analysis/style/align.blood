@@ -394,7 +394,6 @@ fn candidates(source: [Frame], target: [Frame], cancelled: () -> bool) -> Vec<i6
             offsets.push(c)
         }
     }
-    // A long cut of a long recording would find thousands.
     offsets.sort_by { a, b => by_cost(a, b) }
     offsets.truncate(MAX_PLACES)
     let out = offsets.map { c => c.offset }
