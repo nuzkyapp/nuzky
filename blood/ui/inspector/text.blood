@@ -11,7 +11,7 @@ pub enum Target { Clips { ids: Vec<str> }, Captions { track_id: str }, Cover { f
 @derive(Copy, Eq, Show) pub enum Fold { Style, More, Position, AllStyles }
 
 /// Which colour of a style a row shows.
-@derive(Copy, Eq, Show) pub enum Paint { Letters, Highlight, KeyWords, Outline, Box, Shadow }
+@derive(Copy, Eq, Show) pub enum Paint { Letters, Highlight, KeyWords, Outline, Box, Shadow, Arrive }
 
 priv struct Picking { to: Target, value: nz.ui.font_picker.Value }
 
@@ -58,16 +58,16 @@ pub fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorText(m)) }
 fn prefix(to: Target) -> str { match to { .Clips { ids } => "${nz.ui.inspector.name_of(ids)}:style", .Captions { track_id } => "captions:$track_id:style", .Cover { format, at } => "cover:$format:text:$at:style" } }
 fn key_of(to: Target, what: str) -> str { "${prefix(to)}:$what" }
 
-fn paint_id(p: Paint) -> str { match p { .Letters => "color", .Highlight => "highlightColor", .KeyWords => "keywordColor", .Outline => "strokeColor", .Box => "bgColor", .Shadow => "shadowColor" } }
+fn paint_id(p: Paint) -> str { match p { .Letters => "color", .Highlight => "highlightColor", .KeyWords => "keywordColor", .Outline => "strokeColor", .Box => "bgColor", .Shadow => "shadowColor", .Arrive => "arriveFrom" } }
 
 /// What the styles of the texts the controls change have in common with the one they show: where they differ a dash shows.
 @derive(Copy) pub struct Mixed {
     size: bool = false, font: bool = false, weight: bool = false, color: bool = false, case: bool = false
-    highlight: bool = false, pick: bool = false, key_color: bool = false
+    highlight: bool = false, pick: bool = false, key_color: bool = false, key_size: bool = false, arrive_color: bool = false
     letters: bool = false, lines: bool = false, align: bool = false, stroke: bool = false, stroke_color: bool = false
     box_color: bool = false, box_alpha: bool = false, box_radius: bool = false
     shadow_color: bool = false, shadow_alpha: bool = false, shadow_blur: bool = false, shadow_distance: bool = false, shadow_angle: bool = false
-    n: u64 = 0, lit: u64 = 0, picks: u64 = 0, outlined: u64 = 0, boxed: u64 = 0, shaded: u64 = 0
+    n: u64 = 0, lit: u64 = 0, picks: u64 = 0, outlined: u64 = 0, boxed: u64 = 0, shaded: u64 = 0, lined: u64 = 0, arriving: u64 = 0
     /// The least and largest scale the texts are drawn at.
     least: f64 = 1.0, most: f64 = 1.0
 }
@@ -75,6 +75,8 @@ fn paint_id(p: Paint) -> str { match p { .Letters => "color", .Highlight => "hig
 fn box_rgb(s: nz.model.TextStyle) -> str { let b = s.background ?? ""; "${b[0..std.num.min<u64>(b.len(), 7)]}" }
 fn box_share(s: nz.model.TextStyle) -> i64 { if s.background is .Some(b) { nz.ui.time.round(nz.ui.text_style.box_opacity(b) * 100.0) } else { -1 } }
 fn pick_of(s: nz.model.TextStyle) -> Option<nz.model.KeywordPick> { if s.keywords is .Some(k) { k.pick } else { .None } }
+
+fn key_size(s: nz.model.TextStyle) -> f64 { (nz.ui.text_style.key_line(s) ?? nz.ui.text_style.KEY_LINE).size.to_f64() }
 
 /// Compares the texts with `s`, drawn at `scale` times its font size at `time_us`.
 pub fn mixed_of(s: nz.model.TextStyle, scale: f64, clips: Vec<view nz.model.Clip>, time_us: i64) -> Mixed {
@@ -96,6 +98,8 @@ pub fn mixed_of(s: nz.model.TextStyle, scale: f64, clips: Vec<view nz.model.Clip
         if o.highlight != s.highlight { m.highlight = true }
         if pick_of(o) != pick_of(s) { m.pick = true }
         if nz.ui.keywords.key_color(o) != nz.ui.keywords.key_color(s) { m.key_color = true }
+        if key_size(o) != key_size(s) { m.key_size = true }
+        if o.arrive_from != s.arrive_from { m.arrive_color = true }
         if o.letter_spacing != s.letter_spacing { m.letters = true }
         if o.line_spacing != s.line_spacing { m.lines = true }
         if o.align != s.align { m.align = true }
@@ -106,6 +110,8 @@ pub fn mixed_of(s: nz.model.TextStyle, scale: f64, clips: Vec<view nz.model.Clip
         if o.box_radius != s.box_radius { m.box_radius = true }
         if nz.ui.text_style.has(o, .Highlight) { m.lit += 1 }
         if pick_of(o) is .Some(_) { m.picks += 1 }
+        if nz.ui.text_style.has(o, .KeyLine) { m.lined += 1 }
+        if nz.ui.text_style.has(o, .Arrive) { m.arriving += 1 }
         if o.stroke_width > 0.0 { m.outlined += 1 }
         if o.background is .Some(_) { m.boxed += 1 }
         if o.shadow is .Some(x) {
@@ -213,7 +219,10 @@ pub fn keyword_rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target,
         for (pick, label, _) in nz.ui.presets.KEYWORD_PICKS { if label == id { to_pick = pick } }
         change(to, "keywords", .KeyPick { pick: to_pick })
     }
-    if m.picks == m.n || marked { color(e, mut u, to, .KeyWords, "Key word color", "Key word color", nz.ui.keywords.key_color(s), m.key_color) }
+    if m.picks != m.n && !marked { return }
+    color(e, mut u, to, .KeyWords, "Key word color", "Key word color", nz.ui.keywords.key_color(s), m.key_color)
+    extra(mut u, to, .KeyLine, "keyLine", "On a line of their own", m.lined, m.n)
+    if m.lined == m.n { slider(e, mut u, to, "keyLineSize", "Key word size", key_size(s) * 100.0, nz.ui.kit.Range { min: 100.0, max: 400.0, step: 5.0, unit: "%", format: whole(), mixed: m.key_size }, nz.ui.kit.RowSpec {}) { v => .KeyLineSize { size: v / 100.0 } } }
 }
 
 const ALIGNS: [(nz.model.TextAlign, nz.ui.kit.Icon, str, str); 3] = [(.Left, nz.ui.icons.ALIGN_LEFT, "Left", "Align left"), (.Center, nz.ui.icons.ALIGN_CENTER, "Center", "Center"), (.Right, nz.ui.icons.ALIGN_RIGHT, "Right", "Align right")]
@@ -249,6 +258,8 @@ pub fn more_style(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, s
             u.col("b", w: .Fill) { mut u => slider(e, mut u, to, "boxRadius", "Corners", s.box_radius.to_f64() * 100.0, percent(0.0, 100.0, m.box_radius), nz.ui.kit.RowSpec { narrow: true, name: "Box corners" }) { v => let p = patch(); p.box_radius = .Some((v / 100.0).to_f32()); set(move p) } }
         }
     }
+    extra(mut u, to, .Arrive, "arrive", "Letters sharpen one by one", m.arriving, m.n)
+    if m.arriving == m.n { color(e, mut u, to, .Arrive, "Out of color", "Out of color", s.arrive_from ?? nz.ui.text_style.ARRIVE_FROM, m.arrive_color) }
     extra(mut u, to, .Shadow, "shadow", "Shadow", m.shaded, m.n)
     if m.shaded == m.n { if s.shadow is .Some(own) { shadow_rows(e, mut u, to, own, m) } }
 }
@@ -517,6 +528,7 @@ fn painted(paint: Paint, hex: str) -> nz.ui.text_style.Change {
         .Letters => p.color = .Some(hex.clone())
         .Highlight => p.highlight = .Some(.Some(hex.clone()))
         .Outline => p.stroke_color = .Some(hex.clone())
+        .Arrive => p.arrive_from = .Some(.Some(hex.clone()))
         .KeyWords => return .KeyColor { color: hex.clone() }
         .Box => return .BoxColor { color: hex.clone() }
         .Shadow => return .Shadow(nz.ui.text_style.ShadowPart { color: .Some(hex.clone()) })

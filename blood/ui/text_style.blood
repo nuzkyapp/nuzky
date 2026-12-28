@@ -10,6 +10,17 @@ pub fn shadow() -> nz.model.TextShadow { nz.model.TextShadow { color: "#000000",
 pub const BOX: str = "#000000b3"
 /// The word being said, as it is coloured when that is turned on.
 pub const HIGHLIGHT: str = "#ffe14d"
+/// What letters sharpen out of when that is turned on.
+pub const ARRIVE_FROM: str = "#e8152e"
+/// A key word's own line as it starts when turned on.
+pub const KEY_LINE: nz.model.KeyLine = nz.model.KeyLine { size: 2.0, weight: .Some(900), upper: true }
+
+/// The line of its own a key word of the style has.
+pub fn key_line(s: nz.model.TextStyle) -> Option<nz.model.KeyLine> { if s.keywords is .Some(k) { k.line } else { .None } }
+
+priv fn keywords_of(s: nz.model.TextStyle) -> nz.model.Keywords {
+    if s.keywords is .Some(own) { own.clone() } else { nz.model.Keywords { color: nz.model.KEYWORD_COLOR.clone(), pick: .None } }
+}
 
 /// The opacity of a `#rrggbbaa` box, 1 for `#rrggbb`.
 pub fn box_opacity(color: str) -> f64 {
@@ -29,9 +40,9 @@ priv fn with_opacity(color: str, opacity: f64) -> str {
 pub struct ShadowPart { pub color: Option<str> = .None, pub opacity: Option<f32> = .None, pub blur: Option<f32> = .None, pub distance: Option<f32> = .None, pub angle: Option<f32> = .None }
 
 /// Parts of a style that are there or not.
-@derive(Copy, Eq, Show) pub enum Extra { Highlight, Box, Shadow }
+@derive(Copy, Eq, Show) pub enum Extra { Highlight, Box, Shadow, KeyLine, Arrive }
 
-pub fn has(s: nz.model.TextStyle, what: Extra) -> bool { match what { .Highlight => s.highlight is .Some(h) && h != "", .Box => s.background is .Some(_), .Shadow => s.shadow is .Some(_) } }
+pub fn has(s: nz.model.TextStyle, what: Extra) -> bool { match what { .Highlight => s.highlight is .Some(h) && h != "", .Box => s.background is .Some(_), .Shadow => s.shadow is .Some(_), .KeyLine => key_line(s) is .Some(_), .Arrive => s.arrive_from is .Some(_) } }
 
 /// A change to a style, worked out from the style as it is when the edit goes out, so quick changes to two settings both
 /// stick.
@@ -48,6 +59,8 @@ pub enum Change {
     /// Which words are key words. None keeps a colour other than the default, so words marked by hand keep it.
     KeyPick { pick: Option<nz.model.KeywordPick> }
     KeyColor { color: str }
+    /// How large key words are on a line of their own.
+    KeyLineSize { size: f64 }
 }
 
 /// `style` with the change, for a text drawn `scale` times its font size.
@@ -59,6 +72,11 @@ pub fn changed(style: nz.model.TextStyle, change: Change, scale: f64 = 1.0) -> n
             .Highlight => s.highlight = if on { if style.highlight is .Some(own) { .Some(own.clone()) } else { .Some(HIGHLIGHT.clone()) } } else { .None }
             .Box => s.background = if on { if style.background is .Some(own) { .Some(own.clone()) } else { .Some(BOX.clone()) } } else { .None }
             .Shadow => s.shadow = if on { if style.shadow is .Some(own) { .Some(own.clone()) } else { .Some(shadow()) } } else { .None }
+            .KeyLine => {
+                let line: Option<nz.model.KeyLine> = if on { .Some(key_line(style) ?? KEY_LINE) } else { .None }
+                s.keywords = .Some(nz.model.Keywords { line, ..keywords_of(style) })
+            }
+            .Arrive => s.arrive_from = if on { if style.arrive_from is .Some(own) { .Some(own.clone()) } else { .Some(ARRIVE_FROM.clone()) } } else { .None }
         }
         .Drawn { size } => s.font_size = (size / scale).to_f32()
         .Shadow(p) => if style.shadow is .Some(old) {
@@ -72,12 +90,13 @@ pub fn changed(style: nz.model.TextStyle, change: Change, scale: f64 = 1.0) -> n
         .KeyPick { pick } => {
             let color = nz.ui.keywords.key_color(style)
             let default = std.text.lower(color) == nz.model.KEYWORD_COLOR
-            s.keywords = if pick is .None && (style.keywords is .None || default) { .None } else { .Some(nz.model.Keywords { color, pick }) }
+            s.keywords = if pick is .None && (style.keywords is .None || (default && key_line(style) is .None)) { .None } else { .Some(nz.model.Keywords { color, pick, line: key_line(style) }) }
         }
         .KeyColor { color } => {
             let pick: Option<nz.model.KeywordPick> = if style.keywords is .Some(k) { k.pick } else { .None }
-            s.keywords = .Some(nz.model.Keywords { color: color.clone(), pick })
+            s.keywords = .Some(nz.model.Keywords { color: color.clone(), pick, line: key_line(style) })
         }
+        .KeyLineSize { size } => s.keywords = .Some(nz.model.Keywords { line: .Some(nz.model.KeyLine { size: size.to_f32(), ..key_line(style) ?? KEY_LINE }), ..keywords_of(style) })
     }
     s
 }

@@ -79,6 +79,8 @@ pub fn asked(name: str) -> Option<Asked> {
     style.stroke_width = std.num.min<f32>(1.0, w.style.stroke_width / 8.0)
     style.max_width = .None
     style.max_lines = .Some(1)
+    style.arrive_from = .None
+    if style.keywords is .Some(own) && own.line is .Some(_) { style.keywords = .Some(nz.model.Keywords { line: .None, ..own.clone() }) }
     let box: Option<nz.ui.kit.Ink> = .None
     if w.style.background is .Some(own) {
         if nz.ui.kit.Ink.from_hex(own) is .Some(ink) { box = .Some(nz.ui.kit.Ink { rgb: ink.rgb, a: nz.ui.text_style.box_opacity(own).to_f32() }); style.background = .None }

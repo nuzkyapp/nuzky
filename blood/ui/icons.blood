@@ -53,6 +53,7 @@ pub const CLOCK: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe087 }
 pub const COFFEE: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe096 }
 pub const COLUMNS_2: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe098 }
 pub const COMPASS: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe09b }
+pub const CONTRAST: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe09d }
 pub const COPY: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe09e }
 pub const COPY_PLUS: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe3fd }
 pub const CROP: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe0ab }

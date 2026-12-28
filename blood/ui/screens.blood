@@ -641,6 +641,7 @@ fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
         .Cutting(own) => nz.ui.cutting.due(e, own, epoch)
         .InspectorAnimation(own) => nz.ui.inspector.animation.due(e, own, epoch)
         .InspectorAudio(own) => nz.ui.inspector.audio.due(e, own, epoch)
+        .InspectorBackground(own) => nz.ui.inspector.background.due(e, own, epoch)
         .InspectorColor(own) => nz.ui.inspector.color.due(e, own, epoch)
         .InspectorCurve(own) => nz.ui.inspector.curve.due(e, own, epoch)
         .InspectorEffects(own) => nz.ui.inspector.effects.due(e, own, epoch)

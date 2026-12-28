@@ -353,6 +353,9 @@ pub fn continue_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, msg: nz.ui.Msg = nz.ui.ch
 }
 
 priv const CUT_LIKE: str = "Cut like a video you like…"
+priv const NOIR: str = "Edit it in the Noir look"
+/// What Edit it in the Noir look puts in the field, where its accent can be changed before it is sent.
+priv const NOIR_REQUEST: str = "Edit the whole video in the Noir look, with #E8152E as the accent"
 priv const THUMBNAIL: str = "Make a thumbnail"
 priv const FINISH: str = "Finish this draft in my style"
 priv const FILL: str = "Fill the empty shots"
@@ -376,7 +379,7 @@ fn empty(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, mut u: nz.ui.kit.Ui
     let rows: Vec<(nz.ui.kit.Icon, str)> = []
     if !style { if e.project() is .Some(p) { if p.imported is .Some(_) { rows.push((nz.ui.icons.SPARKLES, FINISH)) } else if nz.ui.shots.empty_shots(p).len() > 0 { rows.push((nz.ui.icons.LAYOUT_TEMPLATE, FILL)) } } }
     let usual: Vec<(nz.ui.kit.Icon, str)> = if style { [(nz.ui.icons.MESSAGE_SQUARE_TEXT, "What do you cut in my videos, and why?"), (nz.ui.icons.MESSAGE_SQUARE_TEXT, "Never cut my sign-off at the end"), (nz.ui.icons.MESSAGE_SQUARE_TEXT, "Leave my pauses a bit longer")] }
-        else { [(nz.ui.icons.SCISSORS, "Cut retakes and long pauses"), (nz.ui.icons.CAPTIONS, "Add captions"), (nz.ui.icons.DOWNLOAD, "Make a reel and export it"), (nz.ui.icons.IMAGE, THUMBNAIL), (nz.ui.icons.CLAPPERBOARD, CUT_LIKE)] }
+        else { [(nz.ui.icons.SCISSORS, "Cut retakes and long pauses"), (nz.ui.icons.CAPTIONS, "Add captions"), (nz.ui.icons.DOWNLOAD, "Make a reel and export it"), (nz.ui.icons.CONTRAST, NOIR), (nz.ui.icons.IMAGE, THUMBNAIL), (nz.ui.icons.CLAPPERBOARD, CUT_LIKE)] }
     rows.append_move(move usual)
     let blocked = e.ai_run is .Some(_)
     u.col("start", w: .Fill, gap: 2.0) { mut u =>
@@ -400,6 +403,6 @@ fn start_with(mut e: nz.ui.Editor, text: str) {
     if e.ai_run is .Some(_) { return }
     if text == CUT_LIKE { e.tell(.Command { id: "cutLike" }); return }
     if text == THUMBNAIL { nz.ui.agent.make_thumbnail(mut e); return }
-    e.screens.agent.draft = if text == FINISH { FINISH_DRAFT.clone() } else if text == FILL { nz.ui.panel.shots.FILL_WITH_AI.clone() } else { text.clone() }
+    e.screens.agent.draft = if text == FINISH { FINISH_DRAFT.clone() } else if text == FILL { nz.ui.panel.shots.FILL_WITH_AI.clone() } else if text == NOIR { NOIR_REQUEST.clone() } else { text.clone() }
     e.cmds.focus("ai-field")
 }

@@ -10,6 +10,13 @@ pub struct State { missing: Vec<str> = [], empty: Vec<str> = [], asked: str = ""
 pub enum Msg {
     Choose { ids: Vec<str>, kind: Kind }
     Strength { ids: Vec<str>, v: f64 }
+    /// How far the light of the room is turned down, in percent.
+    Dim { ids: Vec<str>, v: f64 }
+    /// Opens the colour picker for the light left in the room of these clips.
+    PickLight { ids: Vec<str> }
+    Light { ids: Vec<str>, hex: str }
+    /// Changes the blurred room of these clips, each keeping what is left out.
+    Room { ids: Vec<str>, strength: Option<f32>, dim: Option<f32>, light: Option<str> }
     /// Opens the colour picker for these clips.
     Pick { ids: Vec<str> }
     Color { ids: Vec<str>, hex: str }
@@ -24,6 +31,8 @@ fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorBackground(m)) }
 
 const BLUR: f32 = 0.5
 const COLOR: str = "#1c1c1e"
+/// The light left in a dimmed room that has no colour of its own, as the engine draws it.
+const ROOM_LIGHT: str = "#99b8eb"
 
 fn of(c: nz.model.Clip) -> nz.model.Background { if c.content is .Media(m) { m.background.clone() } else { .None } }
 fn kind_of(b: nz.model.Background) -> Kind { match b { .None => .None, .Blur { .. } => .Blur, .Color { .. } => .Color, .Image { .. } => .Image } }
@@ -104,6 +113,21 @@ fn strength(clips: Vec<view nz.model.Clip>) -> (f32, bool) {
     (first ?? BLUR, differ)
 }
 
+/// How far the first clip's room is dimmed and the light left in it, and whether the others differ.
+struct Dimmed { dim: f32, light: str, other_dim: bool = false, other_light: bool = false }
+
+fn dimmed(clips: Vec<view nz.model.Clip>) -> Dimmed {
+    let out = Dimmed { dim: 0.0, light: ROOM_LIGHT.clone() }
+    for i in 0..clips.len() {
+        let .Blur { dim, tint, .. } = of(clips[i]) else { continue }
+        let light: str = (tint ?? ROOM_LIGHT).clone()
+        if i == 0 { out.dim = dim; out.light = light; continue }
+        if dim != out.dim { out.other_dim = true }
+        if light != out.light { out.other_light = true }
+    }
+    out
+}
+
 fn key_of(ids: Vec<str>, what: str) -> str { "${nz.ui.inspector.name_of(ids)}:background-$what" }
 
 fn rows(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, k: Known, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
@@ -127,6 +151,9 @@ fn rows(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, k:
         .Some(.Blur) => {
             let (now, mixed) = strength(clips)
             u.slider("clip-blur", "Strength", e.dragged(key_of(ids, "blur"), now.to_f64() * 100.0), nz.ui.kit.Range { min: 5.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed }, nz.ui.kit.RowSpec {}) { v => me(.Strength { ids: ids.clone(), v }) }
+            let room = dimmed(clips)
+            u.slider("clip-dim", "Dim the room", e.dragged(key_of(ids, "dim"), room.dim.to_f64() * 100.0), nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed: room.other_dim }, nz.ui.kit.RowSpec {}) { v => me(.Dim { ids: ids.clone(), v }) }
+            if room.dim > 0.0 { u.color_row("clip-light", "Room light", e.typed(key_of(ids, "tint"), room.light), me(.PickLight { ids: ids.clone() }), room.other_light) }
         }
         .Some(.Color) => {
             let (now, mixed) = color(clips)
@@ -215,7 +242,14 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
                 .Image => if last is .Some(asset_id) { put(mut e, ids, .Image { asset_id: asset_id.clone() }) } else { update(mut e, .Import { ids }) }
             }
         }
-        .Strength { ids, v } => { let key = key_of(ids, "blur"); e.drag_to(key, v); put(mut e, nz.ui.inspector.chosen(e, ids), .Blur { strength: (v / 100.0).to_f32() }, key) }
+        .Strength { ids, v } => { let key = key_of(ids, "blur"); e.drag_to(key, v); e.edit_from(me(.Room { ids: nz.ui.inspector.chosen(e, ids), strength: .Some((v / 100.0).to_f32()), dim: .None, light: .None }), nz.ui.Edit { coalesce: key }) }
+        .Dim { ids, v } => { let key = key_of(ids, "dim"); e.drag_to(key, v); e.edit_from(me(.Room { ids: nz.ui.inspector.chosen(e, ids), strength: .None, dim: .Some((v / 100.0).to_f32()), light: .None }), nz.ui.Edit { coalesce: key }) }
+        .PickLight { ids: about } => {
+            let ids = nz.ui.inspector.chosen(e, about)
+            let now = if e.project() is .Some(p) { dimmed(nz.ui.inspector.clips_of(p, ids)).light } else { "" }
+            nz.ui.color_picker.open(mut e, "clip-light", "Room light", now, me(.PickLight { ids }))
+        }
+        .Light { ids, hex } => { let key = key_of(ids, "tint"); e.type_into(key, hex); e.edit_from(me(.Room { ids, strength: .None, dim: .None, light: .Some(hex) }), nz.ui.Edit { coalesce: key }) }
         .Pick { ids: about } => {
             let ids = nz.ui.inspector.chosen(e, about)
             let now = if e.project() is .Some(p) { color(nz.ui.inspector.clips_of(p, ids)).0 } else { "" }
@@ -224,11 +258,27 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Color { ids, hex } => { let key = key_of(ids, "color"); e.type_into(key, hex); put(mut e, ids, .Color { color: hex }, key) }
         .Image { ids, asset_id } => put(mut e, nz.ui.inspector.chosen(e, ids), .Image { asset_id })
         .Import { ids } => if !e.locked() { nz.ui.assets.ask_files(mut e, "Images", nz.ui.assets.images(), false, me(.Import { ids: nz.ui.inspector.chosen(e, ids) })) }
-        .Imported { .. } | .Missing { .. } => ()
+        .Imported { .. } | .Missing { .. } | .Room { .. } => ()
     }
 }
 
-pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) { if about is .Pick { ids } { update(mut e, .Color { ids: ids.clone(), hex: hex.clone() }) } }
+/// Each clip's room as it is when the edit goes out, with what the message changes of it.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let .Room { ids, strength, dim, light } = m else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for c in nz.ui.inspector.clips_of(p, ids) {
+        let .Blur { strength: own, dim: was, tint } = of(c) else { continue }
+        let to = nz.model.Background.Blur { strength: strength ?? own, dim: dim ?? was, tint: if light is .Some(_) { light.clone() } else { tint } }
+        out.push(nz.ui.changed.clip(c.id, background: .Some(to)))
+    }
+    .Edit(out)
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
+    if about is .Pick { ids } { update(mut e, .Color { ids: ids.clone(), hex: hex.clone() }) }
+    if about is .PickLight { ids } { update(mut e, .Light { ids: ids.clone(), hex: hex.clone() }) }
+}
 
 /// Asks which files wait for their person and where nobody is, again when the clips change or a file is looked through.
 pub fn follow(mut e: nz.ui.Editor, ids: Vec<str>) {
