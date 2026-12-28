@@ -58,6 +58,7 @@ typedef struct {
   int state;
   uint64_t deadline_ns;
   int64_t memory, stack;
+  int late;
   char *source, *input, *names;
   size_t source_len, input_len;
   int has_input;
@@ -395,6 +396,7 @@ static void *work(void *given) {
   if (c) {
     JS_SetContextOpaque(c, s);
     JSValue v = played(c, s);
+    s->late = now_ns() >= s->deadline_ns;
     put_end(c, &s->said, v);
     if (s->said.full) {
       start(&s->said);
@@ -463,6 +465,9 @@ int32_t nz_mcp_script_next(uint64_t script) {
 }
 
 int64_t nz_mcp_script_said_len(uint64_t script) { return (int64_t)((Script *)(uintptr_t)script)->said.len; }
+
+/* Whether its time was over when it ended. */
+int32_t nz_mcp_script_late(uint64_t script) { return ((Script *)(uintptr_t)script)->late; }
 
 void nz_mcp_script_said(uint64_t script, uint8_t *out, size_t cap) {
   Script *s = (Script *)(uintptr_t)script;

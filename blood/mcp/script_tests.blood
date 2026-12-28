@@ -20,6 +20,7 @@ priv fn why(ended: Ended) -> str {
         .Threw { name, message, .. } => "${name ?? ""}: ${message ?? ""}"
         .ThrewNull => "null"
         .ThrewOther(json) => "threw ${json ?? "nothing"}"
+        .TooLate => "too late"
         .NoEngine => "no engine"
     }
 }
@@ -42,8 +43,8 @@ test "a script answers, calls out and is told what it threw" {
 test "a script is held to its time, memory and stack and cannot say more than it may" {
     provide { nz.mcp.Native } {
         for (source, wanted) in [
-            ("function run() { while (true) {} }", "InternalError: interrupted"),
-            ("while (true) {}", "InternalError: interrupted"),
+            ("function run() { while (true) {} }", "too late"),
+            ("while (true) {}", "too late"),
             ("function run() { const a = []; while (true) a.push(new Array(100000).fill(1)) }", "InternalError: out of memory"),
             ("function run() { return run() + 1 }", "RangeError: Maximum call stack size exceeded"),
             ("function run() { nuzky.tell('x'.repeat(2000000)) }", "InternalError: out of memory"),
@@ -52,7 +53,7 @@ test "a script is held to its time, memory and stack and cannot say more than it
             ("function run() { throw null }", "null"),
             ("function run() { const e = new Error('a'); e.stack = 'x'.repeat(2000000); throw e }", "null"),
             ("function run() { return 'x'.repeat(2000000) }", "null"),
-            ("function run() { while (true) nuzky.log('x') }", "InternalError: interrupted"),
+            ("function run() { while (true) nuzky.log('x') }", "too late"),
             ("function run() { const e = new Error('a'); Object.defineProperty(e, 'message', {get() { while (true) {} }}); throw e }", "Error: "),
             ("function run() { throw {a: 1} }", "threw {\"a\":1}"),
             ("function run() { return import('fs') }", "{}"),

@@ -40,6 +40,8 @@ enum Ended {
     ThrewNull
     /// It threw a value that is no Error, here as JSON.
     ThrewOther(Option<str>)
+    /// It threw because, or after, its time was over.
+    TooLate
     NoEngine
 }
 
@@ -75,9 +77,10 @@ fn play(source: str, input: Option<str>, names: [str], limits: Limits, call: (st
         }
         nz.mcp.Native.script_answer(started, out.view_of())
     }
-    let said = said_by(started)
+    let (said, late) = (said_by(started), nz.mcp.Native.script_late(started) != 0)
     nz.mcp.Native.script_close(started)
-    ended(said.view_of())
+    let end = ended(said.view_of())
+    if late && !(end is .Returned(_) | .NoEngine) { .TooLate } else { end }
 }
 
 priv fn said_by(script: u64) -> std.bytes.Bytes needs { nz.mcp.Native } {

@@ -64,7 +64,6 @@ pub bundle Sandboxing = { nz.mcp.Host }
 priv fn execute(script: str, input: str, reach: nz.mcp.plugin_system.Reach, progress: (f32) -> ()) -> Output needs { Sandboxing } fails { nz.model.Error } {
     let log = Log { lines: [] }
     let limit = limit(reach)
-    let deadline = std.sys.Clock.now() + limit.ns.to_u64()
     let ended = nz.mcp.script.play(script, .Some(input.clone()), host_functions(reach), nz.mcp.script.Limits { time: limit }, { name, args =>
         match name {
             "progress" => match told_progress(args) {
@@ -84,8 +83,7 @@ priv fn execute(script: str, input: str, reach: nz.mcp.plugin_system.Reach, prog
             _ => if reach == .Live { nz.mcp.plugin_system.answer(name, args) } else { nz.mcp.plugin_system.refusal(name) }
         }
     })
-    let late = std.sys.Clock.now() >= deadline
-    let done = try { returned(answer_of(ended, "PLUGIN_FAILED", limit, late)?)? }
+    let done = try { returned(answer_of(ended, "PLUGIN_FAILED", limit)?)? }
     match done {
         .Ok(output) => Output { logs: log.lines.clone(), ..output.clone() }
         .Err(why) => {

@@ -79,11 +79,11 @@ fn preview_answer(name: str, args: Vec<nz.mcp.script.Js>) -> nz.mcp.script.Reply
 }
 
 /// What the script returned, or why it did not. Errors thrown in it read `<failed>: plugin.js:<line>:<column>: <name>:
-/// <message>`. `late` says that its time was over.
-fn answer_of(ended: nz.mcp.script.Ended, failed: str, limit: std.time.Duration, late: bool) -> Option<str> fails { nz.model.Error } {
+/// <message>`.
+fn answer_of(ended: nz.mcp.script.Ended, failed: str, limit: std.time.Duration) -> Option<str> fails { nz.model.Error } {
     if ended is .Returned(json) { return json.clone() }
     if ended is .NoEngine { fail nz.mcp.failed("PLUGIN_FAILED: cannot start the script engine") }
-    if late { fail nz.mcp.failed("PLUGIN_TIMEOUT: the plugin ran longer than ${seconds(limit)} seconds and was stopped") }
+    if ended is .TooLate { fail nz.mcp.failed("PLUGIN_TIMEOUT: the plugin ran longer than ${seconds(limit)} seconds and was stopped") }
     match ended {
         .Threw { name, message, stack } => {
             let (name, text) = (name.clone() ?? "Error", message.clone() ?? "")

@@ -154,7 +154,7 @@ pub fn list() -> Vec<Plugin> needs { Listing } fails { nz.model.Error } {
 }
 
 /// What saving a plugin needs.
-pub bundle Saving = { Listing, nz.mcp.plugin_files.Stocking, std.sys.Clock, nz.mcp.Native }
+pub bundle Saving = { Listing, nz.mcp.plugin_files.Stocking, nz.mcp.Native }
 
 /// Writes the plugin under plugins/<id>/, keeping the files it replaces as plugin.prev.json and plugin.prev.js.
 pub fn save(manifest: nz.serde.Value, script: str, readme: Option<str>) -> Plugin needs { Saving } fails { nz.model.Error } {
@@ -213,11 +213,10 @@ priv fn check_given(manifest: Manifest, folder: str, effects: nz.serde.Sorted<st
     }
 }
 
-priv fn check_script(source: str) needs { std.sys.Clock, nz.mcp.Native } fails { nz.model.Error } {
+priv fn check_script(source: str) needs { nz.mcp.Native } fails { nz.model.Error } {
     let limits = nz.mcp.script.Limits { time: SAVE_LIMIT, call: SAVE_CALL_BYTES }
-    let deadline = std.sys.Clock.now() + SAVE_LIMIT.ns.to_u64()
     let ended = nz.mcp.script.play(source, .None, host_functions(.Preview), limits, { name, args => preview_answer(name, args) })
-    let _ = answer_of(ended, "PLUGIN_BROKEN", SAVE_LIMIT, std.sys.Clock.now() >= deadline)?
+    let _ = answer_of(ended, "PLUGIN_BROKEN", SAVE_LIMIT)?
 }
 
 /// What a script may say at once while Nuzky itself runs its top level.

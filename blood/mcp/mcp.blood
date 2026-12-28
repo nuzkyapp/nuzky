@@ -9,6 +9,7 @@ pub shareable extern service Native {
     fn script_next(script: u64) -> i32 = "nz_mcp_script_next"
     fn script_said_len(script: u64) -> i64 = "nz_mcp_script_said_len"
     fn script_said(script: u64, mut out: [u8]) = "nz_mcp_script_said"
+    fn script_late(script: u64) -> i32 = "nz_mcp_script_late"
     fn script_answer(script: u64, answer: [u8]) = "nz_mcp_script_answer"
     fn script_close(script: u64) = "nz_mcp_script_close"
     fn limit_memory(bytes: u64) = "nz_mcp_limit_memory"
