@@ -369,7 +369,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let count: u64 = 0
     for g in all { count += g.rows.len() }
     let at = std.num.min<u64>(s.active, std.num.max<u64>(count, 1) - 1)
-    let foot: f32 = if waits { 190.0 } else if typed { 49.0 } else { 49.0 }
+    let foot: f32 = if waits { 190.0 } else { 49.0 }
     u.dialog("palette", "Projects", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: std.num.min<f32>(640.0, w - 48.0), radius: 14.0, pad: nz.ui.kit.Edges {}, top: .Some(top), line: nz.ui.kit.white(0.12), scrim: 0.5, focus: "palette-search" }) { mut u =>
         u.shortcut("Ctrl+Enter", me(.Ask), true)
         for chord in e.keys.of(.Projects) { if chord.contains("Ctrl+") || chord.contains("Alt+") { u.shortcut(chord, me(.Close), true) } }
