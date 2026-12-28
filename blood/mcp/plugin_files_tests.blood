@@ -1,0 +1,14 @@
+namespace nz.mcp.plugin_files
+
+test "a plugin names only plain files of its own" {
+    for name in ["logo.png", "Beep_2.WAV", "end-card.v2.jpeg", "a.flac", "console.png", "com.wav", "nullify.mp3"] {
+        std.test.assert_msg((try kind(name)).is_ok(), name)
+    }
+    for name in [
+        "", "../logo.png", "/etc/logo.png", "sub/logo.png", "sub\\logo.png", ".logo.png", "..", "plugin.js", "plugin.json", "clip.mp4", "logo",
+        "C:logo.png", "logo .png", "NUL.wav", "con.png", "Com1.mp3", "lpt9.flac", "a€.png", "beep.ogg", "beep.opus", "💥.png",
+    ] {
+        std.test.assert_msg((try kind(name)).is_err(), name)
+    }
+    assert (try kind("${std.text.repeat("a", 57)}.png")).is_err()
+}

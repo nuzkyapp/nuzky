@@ -5,6 +5,13 @@ namespace nz.mcp
 pub shareable extern service Native {
     fn file_size(name: [u8]) -> i64 = "nz_mcp_file_size"
     fn file_read(name: [u8], mut out: [u8]) = "nz_mcp_file_read"
+    fn script_start(source: [u8], input: [u8], has_input: i32, names: [u8], limit_ns: u64, memory: i64, stack: i64, most: u64) -> u64 = "nz_mcp_script_start"
+    fn script_next(script: u64) -> i32 = "nz_mcp_script_next"
+    fn script_said_len(script: u64) -> i64 = "nz_mcp_script_said_len"
+    fn script_said(script: u64, mut out: [u8]) = "nz_mcp_script_said"
+    fn script_answer(script: u64, answer: [u8]) = "nz_mcp_script_answer"
+    fn script_close(script: u64) = "nz_mcp_script_close"
+    fn limit_memory(bytes: u64) = "nz_mcp_limit_memory"
 }
 
 /// What Rust keeps in statics, for as long as the process runs. A unit that needs more adds a field with its start here.
@@ -55,7 +62,7 @@ pub bundle Host = { Around, Remembering }
 /// The part of `Host` that is the same for every thread.
 pub bundle Around = {
     nz.sys.Host, std.Log, nz.model.edit.Ids, nz.model.edit.Drawing, nz.session.Migrations, nz.engine.media.Reading, nz.text.Type,
-    nz.mcp.style.Creator, Native, std.os.Libc,
+    nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.Tasks, nz.mcp.style.Creator, Native, std.os.Libc,
 }
 
 /// The part of `Host` with state, which a thread provides again for itself over what `Memories` holds:
@@ -64,27 +71,29 @@ pub bundle Around = {
 /// Thread.spawn(Job { .., memories: Memories.take() }, .{}, { move job => run(move job) })
 ///
 /// priv fn run(move job: Job) needs { nz.mcp.Around } {
-///     let Job { .., memories: Memories { session, agent, mcp, fonts } } = move job
-///     provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } { .. }
+///     let Job { .., memories: Memories { session, agent, engine, mcp, fonts } } = move job
+///     provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } { .. }
 /// }
 /// ```
-pub bundle Remembering = { nz.session.Kept, nz.agent.Kept, Kept, nz.mcp.fonts.Installed }
+pub bundle Remembering = { nz.session.Kept, nz.agent.Kept, nz.engine.Kept, Kept, nz.mcp.fonts.Installed }
 
 struct Memories {
     session: nz.session.Memory
     agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    engine: nz.engine.Handle
     mcp: Memory
     fonts: nz.mcp.fonts.Fonts
 }
 
 fn Memories.take() -> Memories needs { Remembering } {
-    Memories { session: nz.session.Kept.memory(), agent: nz.agent.Kept.memory(), mcp: Kept.memory(), fonts: nz.mcp.fonts.Installed.fonts() }
+    Memories { session: nz.session.Kept.memory(), agent: nz.agent.Kept.memory(), engine: nz.engine.Kept.share(), mcp: Kept.memory(), fonts: nz.mcp.fonts.Installed.fonts() }
 }
 
 fn Memories.release(move m: Memories) needs { nz.text.Type } {
-    let Memories { session, agent, mcp, fonts } = move m
+    let Memories { session, agent, engine, mcp, fonts } = move m
     nz.session.Memory.release(move session)
     std.sync.Shared.release_mutex(move agent)
+    nz.engine.Handle.release(move engine)
     Memory.release(move mcp)
     nz.mcp.fonts.Fonts.release(move fonts)
 }
@@ -170,4 +179,7 @@ pub fn ToolResult.from_json(v: nz.serde.Value) -> Option<ToolResult> {
 }
 
 /// What `main` provides for `Host` besides `std.Log`, `nz.model.edit.Drawing`, `nz.mcp.style.Creator` and `Remembering`.
-pub bundle Live = { nz.session.Live, nz.ff.Ff, nz.text.Type, Native, std.os.Libc }
+pub bundle Live = {
+    nz.session.Live, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, Native,
+    std.os.Libc,
+}

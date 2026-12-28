@@ -1,0 +1,159 @@
+/// Pictures and sounds a plugin ships in its own folder, such as a logo or a beep. A plugin names them by file name only, so
+/// it reaches no other file. Each is read without following links, copied into Nuzky's own folder and probed there as FFmpeg
+/// reads any media. Only a copy the plugin's edits place stays, under the hash of its bytes, so a project never refers to the
+/// plugin's folder and keeps working after the plugin is deleted.
+namespace nz.mcp.plugin_files
+
+const MAX_FILES: u64 = 20
+const MAX_BYTES: u64 = 20_971_520
+priv const PICTURES: [str; 4] = ["png", "jpg", "jpeg", "webp"]
+priv const SOUNDS: [str; 5] = ["mp3", "wav", "m4a", "aac", "flac"]
+priv const NAMES: str = "1 to 60 letters, digits, dots, dashes and _, not starting with a dot, ending in .png, .jpg, .jpeg, .webp, .mp3, .wav, .m4a, .aac or .flac"
+/// The largest picture a plugin may bring, and how many pixels are decoded to measure one.
+priv const MAX_SIDE: u64 = 8192
+priv const MAX_PIXELS: u64 = 25_000_000
+priv const DECODE_PIXELS: u64 = MAX_PIXELS + 64 * MAX_SIDE
+
+/// What follows the last dot, in lower case.
+priv fn extension(name: str) -> str { if name.rfind(".") is .Some(dot) { std.text.ascii_lower_str(name[dot + 1..name.len()]) } else { "" } }
+
+/// Whether Windows opens a device for this name, whatever follows the dot.
+fn is_device(name: str) -> bool {
+    let stem = std.text.ascii_lower_str(name[0..name.find(".") ?? name.len()])
+    if stem is "con" | "prn" | "aux" | "nul" { return true }
+    stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && std.text.is_ascii_digit(stem.byte(3))
+}
+
+/// What a file of this name must be, when the name is one a plugin may use.
+fn kind(name: str) -> nz.model.AssetKind fails { nz.model.Error } {
+    let ext = extension(name)
+    let plain = name.len() >= 1 && name.len() <= 60 && !name.starts_with(".") && !is_device(name)
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '.' || c == '-' || c == '_') { plain = false }
+    }
+    if plain && nz.mcp.rules.is_in(PICTURES, ext) { return .Image }
+    if plain && nz.mcp.rules.is_in(SOUNDS, ext) { return .Audio }
+    fail nz.mcp.failed("${nz.unicode.quoted(name)} is not a file name a plugin may use: $NAMES")
+}
+
+/// Whether the plugin's folder holds this file as a plain file of its own, without reading it.
+fn present(folder: str, name: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let about = std.sys.Fs.lstat(nz.mcp.join(folder, name)) catch { e => fail nz.mcp.io(e).context("missing from the plugin's folder") }
+    if !(about.kind is .File) { fail nz.mcp.failed("not a plain file") }
+    if about.nlink != 1 { fail nz.mcp.failed("a link to another file") }
+    if about.len > MAX_BYTES { fail too_large() }
+}
+
+priv fn too_large() -> nz.model.Error { nz.mcp.failed("larger than ${MAX_BYTES >> 20} MB") }
+
+/// A path on this computer. Windows opens a network path (`\\server\share`) by connecting to that server.
+fn local(path: str) -> bool {
+    if !(std.os.target() is .Windows) { return path.starts_with("/") }
+    let rest = std.text.strip_prefix(path, "\\\\?\\") ?? path.clone()
+    rest.len() > 2 && std.text.is_ascii_alpha(rest.byte(0)) && rest.byte(1) == ':' && (rest.byte(2) == '\\' || rest.byte(2) == '/')
+}
+
+/// A checked copy that joins Nuzky's folder only when `keep` says so; otherwise `discard` deletes it.
+@derive(Eq, Show)
+struct Staged {
+    at: str
+    kept: str
+}
+
+fn Staged.keep(s: Staged) needs { std.sys.Fs } fails { nz.model.Error } {
+    if !nz.mcp.is_file(s.kept) {
+        std.sys.Fs.rename(s.at, s.kept) catch { e => fail nz.mcp.io(e).context("STORE_WRITE_FAILED: cannot keep the plugin's file") }
+    }
+    s.discard()
+}
+
+fn Staged.discard(s: Staged) needs { std.sys.Fs } { std.sys.Fs.remove(s.at) ?? () }
+
+/// What copying a plugin's files needs.
+bundle Stocking = { nz.engine.media.Probing, nz.sys.Vars, nz.model.edit.Ids }
+
+/// The file at `path` as a new asset named `name`, whose path is where its copy in Nuzky's own folder stays: there already, or
+/// once its `Staged` copy is kept. `own` reads a plugin's file, which must be a plain file and not a link of any kind; an
+/// agent's file may be reached through one.
+fn stock(path: str, name: str, own: bool, cancelled: () -> bool) -> (nz.model.Asset, Option<Staged>) needs { Stocking } fails { nz.model.Error } {
+    let kind = kind(name)?
+    let bytes = read(path, own)?
+    let hash = nz.sys.sha256(bytes.view_of())[0..32].clone()
+    let ext = extension(name)
+    let dir = nz.mcp.join(nz.session.store.data_dir(), "plugin-files")
+    let kept = nz.mcp.join(dir, "$hash.$ext")
+    let staged: Option<Staged> = .None
+    if !nz.mcp.is_file(kept) {
+        let at = nz.mcp.join(dir, ".$hash-${nz.model.edit.Ids.new_id()}.$ext")
+        publish(at, bytes.view_of())?
+        staged = .Some(Staged { at, kept: kept.clone() })
+    }
+    let at = if staged is .Some(copy) { copy.at.clone() } else { kept.clone() }
+    match try probe(at, kind, { => cancelled() }) {
+        .Ok(asset) => (nz.model.Asset { name: name.clone(), path: kept, ..asset.clone() }, staged)
+        .Err(why) => {
+            if staged is .Some(copy) { copy.discard() }
+            fail why.clone()
+        }
+    }
+}
+
+priv fn read(path: str, own: bool) -> std.bytes.Bytes needs { std.sys.Fs } fails { nz.model.Error } {
+    if own && (try std.sys.Fs.lstat(path)) is .Ok(about) && about.kind is .Symlink { fail nz.mcp.failed("a link, not a file") }
+    let file = std.sys.Fs.open(path, if own { .ReadNonBlockNoFollow } else { .ReadNonBlock }) catch { e => fail nz.mcp.io(e).context("missing or unreadable") }
+    defer std.sys.Fs.close_quiet(move file)
+    let about = std.sys.Fs.stat_fd(file) catch { e => fail nz.mcp.io(e).context("unreadable") }
+    if !(about.kind is .File) { fail nz.mcp.failed("not a plain file") }
+    if own && about.nlink != 1 { fail nz.mcp.failed("a link to another file") }
+    if about.len > MAX_BYTES { fail too_large() }
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let more = std.sys.Fs.read_some_max(file, mut bytes, MAX_BYTES + 1 - bytes.len()) catch { e => fail nz.mcp.io(e).context("unreadable") }
+        if bytes.len() > MAX_BYTES { fail too_large() }
+        if more == 0 { break }
+    }
+    bytes
+}
+
+/// A picture is measured, and a sound checked to hold no picture, before `probe`, which decodes pictures without a limit, so
+/// a header that lies cannot fill memory.
+priv fn probe(path: str, kind: nz.model.AssetKind, cancelled: () -> bool) -> nz.model.Asset needs { Stocking } fails { nz.model.Error } {
+    let unreadable = "not a ${if kind == .Image { "picture" } else { "sound" }} Nuzky can read"
+    if kind == .Audio {
+        if !(nz.engine.media.sound_only(path) ?? false) { fail nz.mcp.failed("$unreadable, or one with a picture in it") }
+    } else {
+        let (width, height) = nz.engine.media.picture_size(path, DECODE_PIXELS, { => cancelled() }) catch { _ =>
+            fail nz.mcp.failed(if cancelled() { "CANCELLED: job cancelled" } else { unreadable })
+        }
+        let (w, h) = (width.to_u64(), height.to_u64())
+        if w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
+            fail nz.mcp.failed("$w×$h px, more than Nuzky takes ($MAX_SIDE px a side, 25 megapixels)")
+        }
+    }
+    let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { _ => fail nz.mcp.failed(unreadable) }
+    if asset.kind != kind { fail nz.mcp.failed(unreadable) }
+    asset
+}
+
+/// Puts a file at `path` whole or not at all, in place of what is there, also of a link, never of what a link points at.
+fn publish(path: str, bytes: [u8]) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("A file needs a directory") }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
+    let part = nz.mcp.join(folder, ".nuzky-part-${nz.model.edit.Ids.new_id()}")
+    let written = try {
+        write(part, bytes)?
+        std.sys.Fs.rename(part, path)?
+    }
+    if written is .Err(why) {
+        std.sys.Fs.remove(part) ?? ()
+        fail nz.mcp.io(why.clone()).context("Saving the file")
+    }
+}
+
+priv fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes)?
+    std.sys.Fs.sync(file, .Stable)?
+}

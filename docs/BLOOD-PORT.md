@@ -77,6 +77,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | whisper.cpp with ggml, static | `nz.analysis` | 1.8.3 with the patch of `nuzkyapp/whisper-rs` | MIT |
 | ONNX Runtime, opened at run time | `nz.vision` | 1.28.0, Microsoft's build | MIT |
 | eSpeak NG, static, `-lespeak-ng -lucd`, with its English data in `share` | `nz.vision` | 1.52.0 without sound output | GPL-3.0-or-later |
+| QuickJS-ng, static, `-lnzquickjs` | `nz.mcp` | 0.18.0, the sources in `rquickjs-sys` 0.15.0 that the Rust app builds | MIT |
 
 All of them may be combined in a program under GPL-3.0-or-later. The folder of each library in the cache holds its notices in `licenses`.
 

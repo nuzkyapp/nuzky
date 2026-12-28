@@ -184,6 +184,21 @@ build_freetype() {
   cp freetype/docs/FTL.TXT "$OUT/licenses/freetype.txt"
 }
 
+# QuickJS-ng from the crate the Rust app builds it from, whose checksum Cargo.lock holds too.
+build_quickjs() {
+  source_of https://static.crates.io/crates/rquickjs-sys/rquickjs-sys-0.15.0.crate \
+    a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940 crate # 0.18.0
+  local file
+  mkdir objects
+  for file in quickjs libregexp libunicode dtoa; do
+    clang -c -O2 -fPIC -fvisibility=hidden -std=gnu11 -funsigned-char -w -D_GNU_SOURCE "crate/quickjs/$file.c" -o "objects/$file.o"
+  done
+  mkdir -p "$OUT/lib" "$OUT/include" "$OUT/licenses"
+  libtool -static -o "$OUT/lib/libnzquickjs.a" objects/*.o
+  cp crate/quickjs/quickjs.h "$OUT/include/"
+  cp crate/quickjs/LICENSE "$OUT/licenses/quickjs.txt"
+}
+
 # What a library is made of: its recipe here and the files it takes from this repository.
 key_of() {
   {
@@ -250,6 +265,7 @@ place_foreign() {
 }
 place_text() { cp -c "$2"/lib/*.a "$3"/lib/*.a "$1/"; }
 place_analysis() { cp -c "$2"/lib/*.a "$1/"; }
+place_mcp() { cp -c "$2"/lib/*.a "$1/"; }
 place_vision() { cp -c "$2"/lib/*.dylib "$3"/lib/*.a "$1/"; }
 
 if [ "${1:-}" = --build ]; then
@@ -262,7 +278,7 @@ fi
 mkdir -p "$DEPS"
 exec 9> "$DEPS/.lock"
 lockf -s 9
-[ $# -gt 0 ] || set -- ff gpu foreign text analysis vision
+[ $# -gt 0 ] || set -- ff gpu foreign text analysis vision mcp
 for package in "$@"; do
   case $package in
     ff) vendor ff ffmpeg ;;
@@ -271,6 +287,7 @@ for package in "$@"; do
     text) vendor text harfbuzz freetype ;;
     analysis) vendor analysis whisper ;;
     vision) vendor vision onnxruntime espeak ;;
-    *) echo "no package $package takes a library: ff, gpu, foreign, text, analysis, vision" >&2; exit 1 ;;
+    mcp) vendor mcp quickjs ;;
+    *) echo "no package $package takes a library: ff, gpu, foreign, text, analysis, vision, mcp" >&2; exit 1 ;;
   esac
 done
