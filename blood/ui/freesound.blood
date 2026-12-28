@@ -56,7 +56,7 @@ pub fn draw_key(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         }
         if s.error is .Some(why) { u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
         let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT }
-        u.press("get-key", "Get a key", nz.ui.kit.Lay { w: .Hug, h: .Px(16.0), gap: 4.0, align: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { ring_radius: .Some(4.0) }, me(.GetKey)) { mut u =>
+        u.press("get-key", "Get a key", nz.ui.kit.Lay { w: .Hug, h: .Px(15.0), gap: 4.0, align: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { ring_radius: .Some(4.0) }, me(.GetKey)) { mut u =>
             u.label("Get a key", look)
             u.icon(nz.ui.icons.EXTERNAL_LINK, size: 12.0, ink: nz.ui.kit.ACCENT)
         }

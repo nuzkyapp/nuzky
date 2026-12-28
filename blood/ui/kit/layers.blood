@@ -1,5 +1,8 @@
 namespace nz.ui.kit
 
+/// For `focus` of a dialog or a popover that takes the keyboard without giving it to a control.
+pub const NOWHERE: str = "nz-nothing"
+
 pub struct DialogSpec {
     pub w: f32 = 440.0
     pub radius: f32 = 20.0

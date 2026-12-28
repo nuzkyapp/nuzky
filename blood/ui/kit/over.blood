@@ -211,7 +211,7 @@ pub fn Ui.alone<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, body: |mut 
     let g = u.open(.Stack, key, Lay { w: .Fill, h: .Fill, fill: STAGE })
     let ix = u.places.len() - 1
     u.places[ix].layer += 1
-    if !u.v.is_probe { u.frame.layers.push(u.places[ix].id); u.frame.opens.push("nz-nothing") }
+    if !u.v.is_probe { u.frame.layers.push(u.places[ix].id); u.frame.opens.push(NOWHERE.clone()) }
     if u.goes_in() { body(mut u) }
     u.shut(move g)
 }

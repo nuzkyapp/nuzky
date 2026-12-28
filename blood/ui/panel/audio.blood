@@ -58,7 +58,7 @@ priv fn credits(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Pro
         u.shape("credits-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
         u.row("credits-in", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u =>
             u.label(needed, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
-            u.unlocked { mut u => u.button("copy-credits", "Copy credits", nz.ui.sounds.me(.Credits), pill: true, h: 28.0, size: 12.0, icon: .Some(nz.ui.icons.COPY), icon_size: 13.0, tip: "Copy the credits for the video's description") }
+            u.button("copy-credits", "Copy credits", nz.ui.sounds.me(.Credits), pill: true, h: 28.0, size: 12.0, icon: .Some(nz.ui.icons.COPY), icon_size: 13.0, tip: "Copy the credits for the video's description")
         }
     }
 }

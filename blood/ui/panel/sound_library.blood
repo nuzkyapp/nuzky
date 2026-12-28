@@ -14,13 +14,16 @@ priv fn note(size: f32 = 12.0) -> nz.ui.kit.Type { nz.ui.kit.Type { size, ink: n
 priv fn search_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sounds.Kind) {
     if e.screens.sounds.shown != .Some(kind) { u.tell(sounds(.Seen { kind })) }
     let query = e.screens.sounds.search(kind).query.clone()
-    u.unlocked { mut u =>
-        u.row("search-row", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, top: 4.0, bottom: 8.0 }) { mut u =>
+    u.row("search-row", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, top: 4.0, bottom: 8.0 }) { mut u =>
+        u.unlocked { mut u =>
             u.col("field", w: .Fill) { mut u => u.search(SEARCH, if kind is .Music { "Search free music" } else { "Search sound effects" }, query, [nz.ui.kit.on_key(.Enter, sounds(.Type { kind, text: query.clone(), now: true }))]) { t => sounds(.Type { kind, text: t.clone(), now: false }) } }
-            u.icon_button(nz.ui.sound_sources.BUTTON, "Where to search", nz.ui.icons.SLIDERS_HORIZONTAL, nz.ui.sound_sources.me(.Toggle), nz.ui.kit.IconSpec { held: e.screens.sound_sources.open })
         }
+        u.icon_button(nz.ui.sound_sources.BUTTON, "Where to search", nz.ui.icons.SLIDERS_HORIZONTAL, nz.ui.sound_sources.me(.Toggle))
     }
 }
+
+/// The list's own scroller for each state it is in, so one that fits keeps no room for the bar of the one before.
+priv fn scroller(s: nz.ui.sounds.Search, name: str) -> str { if std.text.trim(s.query) == "" { "$name-list" } else if s.sounds.is_empty() { "$name-none" } else { "$name-found" } }
 
 priv fn list_lay(gutter: f32) -> nz.ui.kit.Lay { nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0 + gutter, bottom: 14.0 } } }
 
@@ -40,8 +43,8 @@ pub fn effects(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
         }
         let made = made_of(s, .Effect, words)
         let has = nz.ui.sounds.in_project(e)
-        let gutter = u.gutter("effects-list")
-        u.scroll("effects-list", list_lay(gutter), false) { mut u =>
+        let gutter = u.gutter(scroller(s.effect, "effects"))
+        u.scroll(scroller(s.effect, "effects"), list_lay(gutter), false) { mut u =>
             if words == "" { kinds_row(mut u, kinds, category, room - 28.0 - gutter) }
             make_row(e, mut u, .Effect)
             if words != "" || category is .None { list(e, mut u, "Made with ChatGPT", true, made, has, true, nz.ui.kit.Edges { bottom: 8.0 }) }
@@ -83,8 +86,8 @@ pub fn music(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
         let made = made_of(s, .Music, words)
         let kept: Vec<nz.mcp.sounds.Sound> = [x.clone() for x in s.downloaded if x.id != linked && !nz.ui.sounds.made_by_chatgpt(x) && matching(x, words)]
         let has = nz.ui.sounds.in_project(e)
-        let gutter = u.gutter("music-list")
-        u.scroll("music-list", list_lay(gutter), false) { mut u =>
+        let gutter = u.gutter(scroller(s.music, "music"))
+        u.scroll(scroller(s.music, "music"), list_lay(gutter), false) { mut u =>
             link_result(e, mut u, has)
             if words == "" { ideas(mut u, room - 28.0 - gutter) }
             make_row(e, mut u, .Music)
@@ -149,7 +152,6 @@ priv fn link_result(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, has: Set<st
     if s.link.sound is .Some(x) { row(e, mut u, x, has.contains(x.id), true); return }
     let why = s.link.error.clone() ?? ""
     if why == "" { return }
-    u.unlocked { mut u =>
         u.col("link-problem", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 4.0 }) { mut u =>
             if nz.ui.ytdlp.needed(why) {
                 nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Song, outdated: why.starts_with("YTDLP_OUTDATED"), installing: if s.installing { .Some(nz.ui.sounds.progress(e, "yt-dlp")) } else { .None }, install: sounds(.Install { finish: true }) })
@@ -158,7 +160,6 @@ priv fn link_result(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, has: Set<st
             let again: Option<nz.ui.Msg> = if why.starts_with("INVALID_LINK") || why.starts_with("PLAYLIST") { .None } else { .Some(sounds(.LinkAgain)) }
             problem(mut u, "link-alert", why.starts_with("OFFLINE"), nz.ui.plain.text(why), move again)
         }
-    }
 }
 
 /// Why something did not work, in a line, with Try again where it may help.
@@ -207,7 +208,7 @@ fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, 
     u.press(key, x.title, lay, move how, sounds(.Toggle { id: id.clone() })) { mut u =>
         u.unlocked { mut u =>
             u.press("play", if plays { "Stop ${x.title}" } else { "Play ${x.title}" }, nz.ui.kit.Lay { w: .Px(40.0), h: .Px(40.0), radius: 6.0, align: .Center, justify: .Center, fill: if x.kind is .Music { nz.ui.kit.CLIP_AUDIO } else { nz.ui.kit.white(0.07) } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(plays), tip: if plays { "Stop" } else { "Play" } }, sounds(.Toggle { id: id.clone() })) { mut u =>
-                if loading { u.spinner(16.0, nz.ui.kit.FG) } else if plays { u.sign(.Pause, 16.0, nz.ui.kit.FG) } else if lit { u.solid_icon(nz.ui.icons.PLAY, 16.0, nz.ui.kit.FG) } else { u.icon(nz.ui.icons.AUDIO_LINES, size: 18.0) }
+                if loading { u.spinner(16.0, nz.ui.kit.FG) } else if plays { u.solid_icon(nz.ui.icons.PAUSE, 16.0, nz.ui.kit.FG) } else if lit { u.solid_icon(nz.ui.icons.PLAY, 16.0, nz.ui.kit.FG) } else { u.icon(nz.ui.icons.AUDIO_LINES, size: 18.0) }
             }
         }
         u.col("about", w: .Fill, gap: 2.0) { mut u =>
@@ -222,7 +223,7 @@ fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, 
             }
         }
         if x.duration_us > 0 { u.label(nz.ui.time.format_duration(x.duration_us), size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) } else { u.shape("no-length", w: .Px(0.0), h: .Px(1.0)) }
-        let shown = lit || e.screens.sounds.pointed_at == .Some(id.clone())
+        let shown = lit || locked && !there || e.screens.sounds.pointed_at == .Some(id.clone())
         u.row("end", w: .Px(28.0), h: .Px(28.0), fade: if adding || there || shown { 1.0 } else { 0.0 }) { mut u =>
             if adding { stop_adding(e, mut u, x); return }
             if there && !shown { u.row("in-project", w: .Px(28.0), h: .Px(28.0), align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.CHECK, size: 16.0, ink: nz.ui.kit.OK) }; u.tip("In this project"); return }
@@ -248,9 +249,8 @@ priv fn online(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sou
     let why = s.error.clone() ?? ""
     u.col("online", w: .Fill, gap: 2.0) { mut u =>
         if titled { heading(mut u, "Online", .None, 8.0) }
-        u.even_rows("rows", s.sounds.len(), ROW_H, 2.0) { mut u, i => row(e, mut u, s.sounds[i], has.contains(s.sounds[i].id), true) }
+        if !s.sounds.is_empty() { u.even_rows("rows", s.sounds.len(), ROW_H, 2.0) { mut u, i => row(e, mut u, s.sounds[i], has.contains(s.sounds[i].id), true) } }
         if s.loading { waiting(mut u, "searching", "Searching", 3) }
-        u.unlocked { mut u =>
             if why != "" {
                 if why.starts_with("OFFLINE") {
                     u.row("offline", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
@@ -270,7 +270,6 @@ priv fn online(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sou
                 u.col("nothing", w: .Fill, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u => u.label("Nothing free to use in videos matches “$query”. Try a simpler word in English.", note()) }
             }
             if s.more && !s.loading { u.col("more-row", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0 }) { mut u => u.button("more-sounds", "More results", sounds(.More { kind }), w: .Fill, h: 28.0, size: 12.0) } }
-        }
         if s.found_by is .Some(by) {
             u.col("service", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 12.0 }) { mut u => u.label("${if by == "Openverse" { "Search uses Openverse. Nuzky is not endorsed or certified by Openverse. " } else { "" }}Licence data can be wrong, so check a sound's page before you publish.", nz.ui.kit.Type { line: 15.0, ..note(11.0) }) }
         }
@@ -307,10 +306,11 @@ priv fn make_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.s
                 two(mut u, if kind is .Music { "New music" } else { "New sound" }, "ChatGPT")
                 let long = if kind is .Music { e.screens.panel_audio.music_long } else { e.screens.panel_audio.effect_long }
                 u.row("ways", gap: 4.0, align: .Center) { mut u =>
-                    let held = u.is_over("sound-length")
+                    let held = u.is_over("sound-length") || u.menu_of(u.id_in(["sound-length"]))
+                    let ink = if held { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
                     let open = u.press_menu("sound-length", "Length: ${length_label(long)}", nz.ui.kit.Lay { w: .Hug, h: .Px(28.0), radius: 6.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if held { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Length" }) { mut u =>
-                        u.label(length_label(long), size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG), tabular: true)
-                        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 12.0, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG))
+                        u.label(length_label(long), size: 12.0, weight: .Medium, ink: ink, tabular: true)
+                        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 12.0, ink: ink)
                     }
                     if open {
                         let ways: [f64; 4] = if kind is .Music { [15.0, 30.0, 60.0, 120.0] } else { [2.0, 5.0, 10.0, 30.0] }

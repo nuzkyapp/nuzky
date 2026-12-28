@@ -148,6 +148,33 @@ fn lines_in(widths: Vec<f32>, room: f32, gap: f32) -> Vec<u64> {
     out
 }
 
+/// A wrapped text whose beginning, `first`, stands out in `fg` before the rest in the look's own colour.
+pub fn Ui.lead<M: std.Storable + std.Clone>(mut u: Ui<M>, first: str, rest: str, look: Type) {
+    u.col("", w: .Fill) { mut u =>
+        let room = u.room()
+        let strong = Type { ink: FG, fit: .Hug, ..look }
+        let plain = Type { fit: .Hug, ..look }
+        let space = u.width_of(" ", plain)
+        let lines: Vec<(str, str)> = [("", "")]
+        let used: f32 = 0.0
+        for (text, lit) in [(first.clone(), true), (rest.clone(), false)] {
+            for word in text.split_whitespace() {
+                let w = u.width_of(word, plain)
+                if used > 0.0 && room > 0.0 && used + space + w > room { lines.push(("", "")); used = 0.0 }
+                used += w + (if used > 0.0 { space } else { 0.0 })
+                let n = lines.len() - 1
+                if lit { if lines[n].0 != "" { lines[n].0.push(" ") }; lines[n].0.push(word) } else { if lines[n].1 != "" { lines[n].1.push(" ") }; lines[n].1.push(word) }
+            }
+        }
+        for i in 0..lines.len() {
+            u.row("line-$i", gap: space) { mut u =>
+                if lines[i].0 != "" { u.label(lines[i].0, strong) }
+                if lines[i].1 != "" { u.label(lines[i].1, plain) }
+            }
+        }
+    }
+}
+
 /// How wide `Ui.chip` with this label is, for `flow`.
 pub fn Ui.chip_w<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str) -> f32 { half(u.width_of(label, size: 12.0, weight: .Medium) + 20.0) }
 

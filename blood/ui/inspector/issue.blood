@@ -45,6 +45,12 @@ fn before(a: str, b: str) -> bool {
 }
 fn whole(t: str) -> f64 { std.num.parse_f64(t) catch { std.Malformed { .. } => 0.0 } }
 
+/// The ways of an effect's row, as every place that shows one has them.
+pub fn ways(e: nz.ui.Editor, i: nz.engine.plugin_effects.EffectIssue) -> Ways {
+    let adding: Option<(str, f64)> = if e.screens.gallery.installing is .Some((id, percent)) { .Some((id.clone(), percent.to_f64() / 100.0)) } else { .None }
+    Ways { fix: nz.ui.effect_issues.me(.Fix { keys: [nz.ui.effect_issues.issue_key(i)] }), get: nz.ui.shared_looks.me(.GetMissing { keys: [nz.ui.effect_issues.issue_key(i)] }), stop: nz.ui.gallery.me(.Stop), adding }
+}
+
 pub fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: nz.engine.plugin_effects.EffectIssue, ways: Ways) {
     let busy = ways.adding is .Some(_)
     let own = ways.adding is .Some(a) && a.0 == i.plugin
