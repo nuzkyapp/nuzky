@@ -1,0 +1,265 @@
+/// The transcript tools as an agent calls them.
+namespace nz.mcp
+
+/// A new project in `folder`: the take of `spoken` cut in two at 5 s, transcribed.
+priv fn talk(folder: str) -> Backend needs { Host } fails { nz.model.Error, std.sys.IoError } {
+    let (p, sources) = spoken()?
+    p.assets[0].path = "$folder/talk.mov"
+    // What it holds tells its transcript from those of other tests.
+    std.sys.write_text(p.assets[0].path, "the talk of $folder")?
+    let _ = p.apply(.SplitClip { clip_id: p.tracks[0].clips[0].id.clone(), at_us: 5_000_000 })?
+    let path = "$folder/project.nuzky"
+    nz.session.write_json_atomic(path, p)?
+    let host = nz.session.host.Host.new(nz.session.ProjectSession.open(path, .Write, .None)?, "$folder/cache")?
+    let b = Backend.shared(move host, path, Client { id: "test", access: .Write })?
+    errdefer Backend.release(move b)
+    keep_words(b, p, sources.lookup("talk") ?? [])?
+    b
+}
+
+priv fn keep_words(b: Backend, p: nz.model.Project, move words: Vec<nz.model.speech.Word>) needs { Host } fails { nz.model.Error } {
+    let asset = p.assets[0].clone()
+    let record = nz.session.transcripts.Record {
+        version: nz.session.transcripts.VERSION, duration_us: asset.duration_us, fingerprint: b.host.transcripts.fingerprint(asset)?, model: "fixture", language: "en",
+        words, segments: [], alignment: .None, heard: .None,
+    }
+    b.host.transcripts.put(asset, record)?
+}
+
+/// What the tool answers to `json`.
+priv fn told_by(b: Backend, name: str, json: str) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    b.call(name, args(json))?.structured ?? nz.serde.Value.Null
+}
+
+priv fn refusal(b: Backend, name: str, json: str) -> str needs { Host } { why_of(try b.call(name, args(json))) }
+
+priv fn at(value: nz.serde.Value, name: str) -> nz.serde.Value { if value.get(name) is .Some(held) { held.to_owned() } else { nz.serde.Value.Null } }
+
+priv fn number(value: nz.serde.Value, name: str) -> i64 { match at(value, name) { .Unsigned(n) => n.to_i64(), .Signed(n) => n, _ => -1 } }
+
+priv fn text_at(value: nz.serde.Value, name: str) -> str { if at(value, name) is .Text(s) { s } else { "" } }
+
+priv fn count_at(value: nz.serde.Value, name: str) -> u64 { if at(value, name) is .List(all) { all.len() } else { 0 } }
+
+priv fn new_run(b: Backend, label: str) -> str needs { Host } fails { nz.model.Error } { text_at(told_by(b, "begin_run", "{\"label\":\"$label\"}")?, "run_id") }
+
+priv fn key_of(b: Backend) -> str needs { Host } fails { nz.model.Error } { text_at(told_by(b, "get_transcript", "{}")?, "transcript_key") }
+
+priv fn project_of(b: Backend) -> nz.model.Project needs { Host } fails { nz.model.Error } { b.host.session.state()?.project.clone() }
+
+/// Puts a folder where the project's file is, so a save fails, or takes it away again.
+priv fn block_saves(b: Backend, blocks: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(b.project_path)?
+    if blocks { std.sys.Fs.make_dir_all(b.project_path)? }
+}
+
+test "a kept run names the cuts that take part of a word" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "cuts-words")?
+        defer temp.close_quiet()
+        let b = talk(temp.path())?
+        defer Backend.release(move b)
+        let clean = new_run(b, "look")?
+        assert at(told_by(b, "end_run", "{\"run_id\":\"$clean\",\"action\":\"keep\"}")?, "cuts_through_words") is .Null
+        for (duration_us, kept) in [(4_700_000i64, ""), (4_750_000, "\"word4\"")] {
+            let run = new_run(b, "trim")?
+            let trim: nz.model.edit.EditCmd = .TrimClip { clip_id: project_of(b)?.tracks[0].clips[0].id.clone(), start_us: 0, duration_us, source_in_us: .None }
+            let _ = b.host.session.apply_edits(run, "trim $duration_us", [trim], nz.session.Expect {})?
+            let through = at(told_by(b, "end_run", "{\"run_id\":\"$run\",\"action\":\"keep\"}")?, "cuts_through_words")
+            std.test.assert_eq("cuts", through, args("[{\"t_us\":$duration_us,\"split_words\":[\"word4\"],\"kept_words\":[$kept]}]"))
+        }
+    } }
+}
+
+test "a plan, a stale key and several slips cut in one undo step" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "cut-slips")?
+        defer temp.close_quiet()
+        let b = talk(temp.path())?
+        defer Backend.release(move b)
+        let before = project_of(b)?
+        let key = key_of(b)?
+        let slips = "\"transcript_key\":\"$key\",\"delete\":[[1,2],[6,6]]"
+
+        // A plan needs no run and changes nothing, also for a client that may only read.
+        let revision = b.host.session.stamp().revision
+        let plan = told_by(b, "edit_transcript", "{$slips,\"dry_run\":true}")?
+        let viewer = Backend.shared(b.host.share(), b.project_path, Client { id: "viewer", access: .ReadOnly })?
+        let viewed = try told_by(viewer, "edit_transcript", "{$slips,\"dry_run\":true}")
+        Backend.release(move viewer)
+        assert number(viewed?, "duration_us") == number(plan, "duration_us") && at(plan, "dry_run") == .Bool(true)
+        assert project_of(b)? == before && b.host.session.stamp().revision == revision
+        assert refusal(b, "edit_transcript", "{$slips}").starts_with("INVALID_ARGUMENTS")
+
+        let run = new_run(b, "remove slips")?
+        let cut = told_by(b, "edit_transcript", "{\"run_id\":\"$run\",$slips}")?
+        assert number(cut, "duration_us") == number(plan, "duration_us") && text_at(cut, "preview_text") == text_at(plan, "preview_text")
+        assert text_at(cut, "preview_text") != "" && project_of(b)? != before
+        let after = told_by(b, "get_transcript", "{}")?
+        assert text_at(after, "transcript_key") == text_at(cut, "transcript_key")
+        let lines: u64 = 0
+        if at(after, "words") is .List(said) { for one in said { if one is .Text(text) { lines += text.split("\n").len() } } }
+        assert lines == 5
+        assert refusal(b, "edit_transcript", "{\"run_id\":\"$run\",$slips}").contains("SPEECH_CHANGED")
+        let _ = told_by(b, "end_run", "{\"run_id\":\"$run\",\"action\":\"keep\"}")?
+        let _ = told_by(b, "undo_run", "{\"run_id\":\"$run\"}")?
+        assert project_of(b)? == before
+
+        // Recognised anew, the old key names other words.
+        let words: Vec<nz.model.speech.Word> = if b.host.transcripts.get(before.assets[0])? is .Some(record) { record.words.clone() } else { [] }
+        let _ = words.remove(0)?
+        keep_words(b, before, words)?
+        assert refusal(b, "edit_transcript", "{$slips,\"dry_run\":true}").contains("SPEECH_CHANGED")
+    } }
+}
+
+/// A voice that recognition did not write fills the pause after the second word.
+test "an agent hears of a voice only in a cut it chose" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "cut-voice")?
+        defer temp.close_quiet()
+        let b = talk(temp.path())?
+        defer Backend.release(move b)
+        let samples = std.bytes.Bytes.zeroed(10 * 48_000 * 2 * 4)
+        let loud: f32 = 0.1
+        for (from, to) in [(500u64, 900u64), (1_500, 2_500), (2_500, 2_900), (3_500, 3_900), (4_500, 4_900), (5_500, 5_900), (6_500, 6_900), (7_500, 7_900)] {
+            for i in from * 96..to * 96 { samples.put_u32_le(i * 4, loud.to_bits()) }
+        }
+        let pcm = nz.engine.audio.pcm_path(b.host.cache_dir, project_of(b)?.assets[0])
+        make_folder_of(pcm)?
+        std.sys.Fs.write(pcm, std.bytes.Bytes.into_vec(move samples))?
+        let key = key_of(b)?
+        let paused = told_by(b, "edit_transcript", "{\"transcript_key\":\"$key\",\"shorten_pauses_us\":300000,\"dry_run\":true}")?
+        assert takes_out(paused, 1_200_000) && !takes_out(paused, 2_200_000)
+        assert !nz.mcp.json.encode(at(paused, "cuts")).contains("sound runs through")
+        let chosen = told_by(b, "edit_transcript", "{\"transcript_key\":\"$key\",\"shorten_pauses_us\":300000,\"dry_run\":true,\"delete\":[[2,2]]}")?
+        assert takes_out(chosen, 2_600_000) && nz.mcp.json.encode(at(chosen, "cuts")).contains("sound runs through")
+    } }
+}
+
+priv fn takes_out(plan: nz.serde.Value, t: i64) -> bool {
+    let .List(ranges) = at(plan, "ranges") else { return false }
+    ranges.any({ r => number(r, "startUs") <= t && t < number(r, "endUs") })
+}
+
+test "a transcript cut tried again after a failed save does not cut twice" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "cut-again")?
+        defer temp.close_quiet()
+        let b = talk(temp.path())?
+        defer Backend.release(move b)
+        let (before, revision) = (project_of(b)?, b.host.session.stamp().revision)
+        let (run, key) = (new_run(b, "retry transcript")?, key_of(b)?)
+        let cut = "\"run_id\":\"$run\",\"request_id\":\"cut-once\",\"transcript_key\":\"$key\""
+        block_saves(b, true)?
+        assert refusal(b, "edit_transcript", "{$cut,\"delete\":[[1,2]]}").contains("SAVE_FAILED")
+        let live = project_of(b)?
+        assert live != before && b.host.session.stamp().revision == revision + 1
+        block_saves(b, false)?
+        let saved = told_by(b, "edit_transcript", "{$cut,\"delete\":[[1,2]]}")?
+        assert std.json.decode<nz.model.Project>(std.sys.Fs.read_text(b.project_path)?)? == live && project_of(b)? == live
+        assert number(saved, "revision") == (revision + 1).to_i64()
+        assert told_by(b, "edit_transcript", "{$cut,\"delete\":[[1,2]]}")? == saved
+        assert refusal(b, "edit_transcript", "{$cut,\"delete\":[[0,0]]}").contains("REQUEST_CONFLICT")
+        let _ = told_by(b, "end_run", "{\"run_id\":\"$run\",\"action\":\"keep\"}")?
+        let _ = told_by(b, "undo_run", "{\"run_id\":\"$run\"}")?
+        assert project_of(b)? == before
+    } }
+}
+
+priv fn captions_say(b: Backend) -> str needs { Host } fails { nz.model.Error } {
+    let all: Vec<str> = []
+    for t in project_of(b)?.tracks { if t.is_captions() { for c in t.clips { if c.content is .Text(text) { all.push(text.text.clone()) } } } }
+    std.text.join(all, " | ")
+}
+
+test "correct words changes captions, survives rebuilding and retries and undoes" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "correct-words")?
+        defer temp.close_quiet()
+        let b = talk(temp.path())?
+        defer Backend.release(move b)
+        let before = project_of(b)?
+        let run = new_run(b, "fix words")?
+        let build = "{\"run_id\":\"$run\",\"max_words\":3,\"max_chars\":100}"
+        let _ = told_by(b, "build_captions", build)?
+        assert captions_say(b)?.contains("word3")
+        let key = key_of(b)?
+        let fix = "\"run_id\":\"$run\",\"request_id\":\"fix-once\",\"transcript_key\":\"$key\""
+        // A failed save keeps the live edit; the retry finishes it without correcting twice.
+        block_saves(b, true)?
+        assert refusal(b, "correct_words", "{$fix,\"corrections\":[{\"i\":3,\"text\":\"fixed\"}]}").contains("SAVE_FAILED")
+        block_saves(b, false)?
+        let fixed = told_by(b, "correct_words", "{$fix,\"corrections\":[{\"i\":3,\"text\":\"fixed\"}]}")?
+        std.test.assert_eq("words", at(fixed, "words"), args("[{\"i\":3,\"before\":\"word3\",\"after\":\"fixed\"}]"))
+        assert count_at(fixed, "captions_changed") == 1
+        assert told_by(b, "correct_words", "{$fix,\"corrections\":[{\"i\":3,\"text\":\"fixed\"}]}")? == fixed
+        assert refusal(b, "correct_words", "{$fix,\"corrections\":[{\"i\":3,\"text\":\"other\"}]}").starts_with("REQUEST_CONFLICT")
+        assert std.json.decode<nz.model.Project>(std.sys.Fs.read_text(b.project_path)?)?.word_corrections.len() == 1
+        let shown = captions_say(b)?
+        assert shown.contains("fixed") && !shown.contains("word3")
+        let after = told_by(b, "get_transcript", "{}")?
+        assert text_at(after, "transcript_key") == text_at(fixed, "transcript_key")
+        assert nz.mcp.json.encode(at(after, "words")).contains("3 3500000-3900000 fixed")
+        // The old key numbers words that read differently now.
+        assert refusal(b, "correct_words", "{\"run_id\":\"$run\",\"transcript_key\":\"$key\",\"corrections\":[{\"i\":4,\"text\":\"x\"}]}").starts_with("SPEECH_CHANGED")
+        // Rebuilding the captions keeps the correction, and retakes read it too.
+        let _ = told_by(b, "build_captions", build)?
+        assert captions_say(b)? == shown
+        assert text_at(told_by(b, "analyze", "{\"kind\":\"retakes\"}")?, "transcript_key") == text_at(fixed, "transcript_key")
+        let _ = told_by(b, "end_run", "{\"run_id\":\"$run\",\"action\":\"keep\"}")?
+        let _ = told_by(b, "undo_run", "{\"run_id\":\"$run\"}")?
+        assert project_of(b)? == before
+    } }
+}
+
+/// What an agent is told of the batch `json`, applied to `b`'s project.
+priv fn told_of(b: Backend, run: str, request: str, json: str) -> nz.serde.Value needs { Host } fails { nz.model.Error, std.json.Bad } {
+    let edits = std.json.decode<Vec<nz.model.edit.EditCmd>>(json)?
+    let result = b.host.session.apply_prepared(run, request, nz.mcp.json.of(edits), edits.clone(), nz.session.Expect {}, { before, after, outcome =>
+        Option.Some(nz.mcp.told.told(before, after, outcome, edits, 0))
+    })?
+    result.told ?? nz.serde.Value.Null
+}
+
+test "a batch answers with what is not as it was sent" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "told")?
+        defer temp.close_quiet()
+        let b = Backend.shared(open_host(temp.path())?, "${temp.path()}/project.nuzky", Client { id: "test", access: .Write })?
+        defer Backend.release(move b)
+        let run = new_run(b, "told")?
+        let adds: Vec<str> = []
+        for (start, text) in [(8_000_000i64, "C"), (0, "A"), (4_000_000, "B")] {
+            adds.push("{\"type\":\"addText\",\"startUs\":$start,\"text\":\"$text\",\"style\":{\"fontSize\":90.3,\"color\":\"#ffffff\"}}")
+        }
+        // In the order of the edits.
+        let made = told_of(b, run, "a", "[${std.text.join(adds, ",")}]")?
+        assert at(made, "set_by_nuzky") is .Null
+        let rows: Vec<(str, str, i64)> = []
+        if at(made, "created") is .List(all) {
+            for row in all { if row is .List(cells) { rows.push((nz.mcp.json.encode(cells[0]), nz.mcp.json.encode(cells[1]), match cells[2] { .Unsigned(n) => n.to_i64(), .Signed(n) => n, _ => -1 })) } }
+        }
+        assert rows.map({ r => r.2 }) == [8_000_000, 0, 4_000_000]
+        let (a, c, track) = (rows[1].0.clone(), rows[2].0.clone(), rows[1].1.clone())
+
+        let long = "{\"type\":\"setAnimation\",\"clipId\":$a,\"slot\":\"in\",\"animation\":{\"kind\":\"fade\",\"durationUs\":40000000}}"
+        let limited = "[[{\"animIn.durationUs\":3000000},[$a]]]"
+        let set = told_of(b, run, "b", "[$long,{\"type\":\"setAnimation\",\"clipId\":$c,\"slot\":\"in\",\"animation\":{\"kind\":\"fade\",\"durationUs\":500000}}]")?
+        assert number(set, "changed_as_sent") == 1 && nz.mcp.json.encode(at(set, "set_by_nuzky")) == limited
+        // Limited as before.
+        assert nz.mcp.json.encode(at(told_of(b, run, "b2", "[$long]")?, "set_by_nuzky")) == limited
+
+        let cut = told_of(b, run, "c", "[{\"type\":\"rippleDeleteRanges\",\"ranges\":[{\"startUs\":3200000,\"endUs\":3700000}]}]")?
+        std.test.assert_eq("moved", at(cut, "moved"), args("[[$track,$c,3500000,2,-500000]]"))
+        let through = told_of(b, run, "d", "[{\"type\":\"updateClip\",\"clipId\":$c,\"text\":\"B2\",\"fadeInUs\":500000},{\"type\":\"rippleDeleteRanges\",\"ranges\":[{\"startUs\":3400000,\"endUs\":6600000}]}]")?
+        assert nz.mcp.json.encode(at(through, "removed")) == "[$c]" && at(through, "removed_as_sent") is .Null
+        // A text has no fade.
+        let ignored = told_of(b, run, "e", "[{\"type\":\"updateClip\",\"clipId\":$a,\"text\":\"A2\",\"fadeInUs\":500000}]")?
+        std.test.assert_eq("ignored", at(ignored, "set_by_nuzky"), args("[[{\"fadeInUs\":null},[$a]]]"))
+        let off = told_of(b, run, "f", "[{\"type\":\"setAnimation\",\"clipId\":$a,\"slot\":\"in\",\"animation\":null}]")?
+        assert number(off, "changed_as_sent") == 1 && at(off, "set_by_nuzky") is .Null
+        let gone = told_of(b, run, "g", "[{\"type\":\"deleteClips\",\"clipIds\":[$a]}]")?
+        assert number(gone, "removed_as_sent") == 1 && at(gone, "removed") is .Null
+    } }
+}
