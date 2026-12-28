@@ -187,7 +187,7 @@ priv fn picked(mut e: nz.ui.Editor, what: Pick, move answer: nz.app.api.Answer) 
     if paths.is_empty() { return }
     match what {
         .Videos => from_media(mut e, move paths)
-        .Reels => from_media(mut e, move paths, .Some(.Do(.Deliver { what: .Reels })))
+        .Reels => from_media(mut e, move paths, .Some(nz.ui.reels.me(.OpenToFind)))
         .File => open(mut e, paths[0], project_name(paths[0]))
     }
 }
