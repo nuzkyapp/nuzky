@@ -1,7 +1,9 @@
-/// What a person chooses for an export.
+/// Exporting the open project: what is checked before any work starts, the render itself with what it needs first, the sentences
+/// the finished export shows, and what the style learns from the exported cut.
 namespace nz.app.export
 
-@derive(Copy, Eq) pub struct ExportRequest {
+/// What a person chooses for an export.
+@derive(Copy, Eq, Show) pub struct ExportRequest {
     /// Short side in pixels: 720, 1080, 1440 or 2160.
     pub resolution: u32
     pub fps: u32
@@ -28,6 +30,258 @@ namespace nz.app.export
     pub audio_loudness: nz.engine.export.AudioLoudness
     /// Only this part of the timeline (`ExportOptions::range`); absent is all of it. Takes no `.srt` or chapters.
     pub range: Option<nz.model.edit.TimeRange>
+}
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+pub fn ExportRequest.options(r: ExportRequest, replace_existing: bool) -> nz.engine.export.ExportOptions {
+    nz.engine.export.ExportOptions {
+        crf: r.quality.crf(),
+        replace_existing,
+        resolution: .Some(r.resolution),
+        fps: .Some(r.fps),
+        delivery: r.preset,
+        hdr: r.hdr,
+        codec: r.codec,
+        encoder: r.encoder,
+        bitrate: r.bitrate,
+        audio_only: r.audio_only,
+        audio_loudness: r.audio_loudness,
+        range: r.range,
+    }
+}
+
+priv fn name_of(path: str) -> str { (nz.engine.files.file_name(path) ?? "").to_owned() }
+
+/// Without confirmed replacement, an existing destination fails before any work starts.
+pub fn check_destination(out: str, replace_existing: bool) needs { nz.engine.export.Writing } fails { nz.model.Error } {
+    if !replace_existing && nz.session.files.stands(out) { fail failed("DESTINATION_EXISTS: ${name_of(out)} already exists") }
+    nz.engine.export.check_writable(out, replace_existing) catch { e => fail e.to_model() }
+}
+
+/// The project's captions as `.srt` files beside `base`, named as `nz.engine.subtitles.files` names them: path and text. A
+/// language nobody knows, as when a file was moved, only stays out of the name.
+pub fn caption_files(project: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, base: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    nz.engine.subtitles.files(project, nz.mcp.transcript.heard_language(project, transcripts), base)
+}
+
+/// The YouTube chapters of the project as the file beside `base` holds them.
+priv fn chapters_file(project: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, base: str) -> (str, str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let list = nz.mcp.chapters.list(project, nz.mcp.transcript.derive(project, transcripts))
+    if list.chapters.is_empty() { fail failed("There are no chapters to save. Suggest them in the Transcript tab first.") }
+    let .Some(text) = nz.model.chapters.file_text(list) else { fail failed(list.problem.clone() ?? "") }
+    (nz.model.chapters.file_path(base), text)
+}
+
+/// Captions and chapters files that are already there are replaced only once someone said so, as the credits are.
+priv fn check_captions(files: [(str, str)]) needs { std.sys.Fs } fails { nz.model.Error } {
+    let existing: Vec<str> = []
+    for file in files { if nz.session.files.stands(file.0) { existing.push(name_of(file.0)) } }
+    if existing.len() == 1 { fail failed("CAPTIONS_EXIST: ${existing[0]} already exists") }
+    if existing.len() > 1 { fail failed("CAPTIONS_EXIST: ${std.text.join(existing, " and ")} already exist") }
+}
+
+/// Saves only the captions of `project`, as `.srt` files beside `base` (`reel.srt`, or `reel.cs.srt` and `reel.en.srt`), and
+/// answers where. An existing file is replaced only with `replace_existing`.
+pub fn save_captions(project: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, base: str, replace_existing: bool) -> Vec<str>
+    needs { nz.engine.export.Writing, nz.agent.Kept } fails { nz.model.Error } {
+    let files = caption_files(project, transcripts, base)
+    if files.is_empty() { fail failed("There are no captions to save. Make them in the Captions tab first.") }
+    if files.any({ file => file.0 != base }) { takes_files_beside(base)? }
+    if !replace_existing { check_captions(files)? }
+    nz.engine.subtitles.write(files, replace_existing) catch { e => fail e.to_model() }
+    [file.0.clone() for file in files]
+}
+
+/// An export checked against everything that would fail it before any work starts, ready to `run`; `release` lets go of one that
+/// does not run.
+pub linear struct Export {
+    pub project: nz.model.Project
+    pub out: str
+    pub options: nz.engine.export.ExportOptions
+    priv moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>
+    priv transcripts: nz.session.transcripts.TranscriptStore
+}
+
+pub fn Export.release(move e: Export) {
+    let Export { transcripts, .. } = move e
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+}
+
+/// What a video was drawn without, by name: effects that are not installed, effects only a newer Nuzky has, effects that failed
+/// to draw, and LUTs that are not in the library.
+@derive(Eq, Show) pub struct Without {
+    pub effects: Vec<str> = []
+    pub newer: Vec<str> = []
+    pub broken: Vec<str> = []
+    pub luts: Vec<str> = []
+}
+
+/// Adds what another video of the same export was drawn without, each name once.
+pub fn Without.add(mut w: Without, more: Without) {
+    join(mut w.effects, more.effects)
+    join(mut w.newer, more.newer)
+    join(mut w.broken, more.broken)
+    join(mut w.luts, more.luts)
+}
+
+priv fn join(mut all: Vec<str>, more: [str]) { for name in more { if !all.contains(name) { all.push(name.clone()) } } }
+
+/// How an export that ran to its end went out.
+pub struct Exported {
+    /// What the video was drawn without, as the finished export says it.
+    pub note: Option<str>
+    pub without: Without
+    /// The options it was written with: its encoder, and H.264 where a hardware encoder failed and nothing else wrote its
+    /// format.
+    pub options: nz.engine.export.ExportOptions
+}
+
+/// Fails when the credits file that CC BY sounds and footage of `project` bring beside `out` is already there.
+pub fn check_credits(project: nz.model.Project, out: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let credits = nz.engine.credits.credits_path(out)
+    if nz.engine.credits.credits(project) is .Some(_) && nz.session.files.stands(credits) { fail failed("CREDITS_EXIST: ${name_of(credits)} already exists") }
+}
+
+/// Fails where Flatpak lets Nuzky write only the file the user named: a file beside it would vanish unseen.
+pub fn takes_files_beside(out: str) needs { std.sys.Fs, nz.agent.Kept } fails { nz.model.Error } {
+    if nz.agent.one_file_only(out) {
+        fail failed("FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there, not the captions, chapters or credits beside it. Save it in your Videos folder instead.")
+    }
+}
+
+/// Fails where Flatpak lets Nuzky write only the file the user named, before the first of several timelines is rendered.
+pub fn takes_several(out: str) needs { std.sys.Fs, nz.agent.Kept } fails { nz.model.Error } {
+    if nz.agent.one_file_only(out) {
+        fail failed("FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there, not one for each timeline. Save them in your Videos folder instead.")
+    }
+}
+
+/// What checking an export takes.
+pub bundle Checking = {
+    std.sys.Fs, nz.sys.Machine, nz.session.Migrations, nz.engine.encoder.Choosing, nz.agent.Kept, nz.app.awaited.Styles,
+}
+
+/// Checks an export of a timeline of the open project of `host`, the open one without `timeline_id`, to `out` with `options`,
+/// whose `replace_*` say which files beside the video may be replaced: the timeline has something on it, the credits, `.srt` files
+/// (`srt`) and chapters (`chapters`) beside it may be written, and the options suit the project and the path. The destination
+/// itself is `check_destination`, before this.
+pub fn prepare(
+    host: nz.session.host.Host,
+    timeline_id: Option<str>,
+    out: str,
+    move options: nz.engine.export.ExportOptions,
+    srt: bool,
+    chapters: bool,
+) -> Export needs { Checking } fails { nz.model.Error } {
+    let (open, _) = host.session.timeline()
+    let session = host.session.state_on(timeline_id.clone() ?? open.clone())?
+    let project = session.project.clone()
+    let whole_cut = options.range is .None && project.open_timeline().0 == open
+    let moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error> =
+        if whole_cut { try nz.app.awaited.Styles.moment(host.session, project, session.open_run is .Some(_), false) } else { .Ok(.None) }
+    let checked = checked(project, host.transcripts, out, options, srt, chapters)?
+    Export { project, out: out.clone(), options: checked, moment, transcripts: host.transcripts.share() }
+}
+
+/// The options with the files beside the video.
+priv fn checked(
+    project: nz.model.Project,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    out: str,
+    move options: nz.engine.export.ExportOptions,
+    srt: bool,
+    chapters: bool,
+) -> nz.engine.export.ExportOptions needs { Checking } fails { nz.model.Error } {
+    if project.duration_us() <= 0 {
+        fail failed(if project.has_timelines() {
+            "“${project.open_timeline().1}” is empty. Add something to it before exporting."
+        } else {
+            "Add something to the timeline before exporting."
+        })
+    }
+    if !options.replace_credits { check_credits(project, out)? }
+    if srt || chapters || nz.engine.credits.credits(project) is .Some(_) { takes_files_beside(out)? }
+    if srt { options.captions = caption_files(project, transcripts, out) } else { options.captions = [] }
+    options.chapters = if chapters { .Some(chapters_file(project, transcripts, out)?) } else { .None }
+    let unasked: Vec<(str, str)> = if options.replace_captions { [] } else { options.captions.clone() }
+    if !options.replace_chapters && options.chapters is .Some(file) { unasked.push(file.clone()) }
+    check_captions(unasked)?
+    nz.engine.export.check_options(project, options) catch { e => fail failed(e.message) }
+    nz.engine.export.check_extension(out, options) catch { e => fail failed(e.message) }
+    let _ = nz.engine.export.sound_format(out, options) catch { e => fail failed(e.message) }
+    options
+}
+
+/// What exporting takes.
+pub bundle Exporting = { nz.engine.export.Exporting, nz.app.vision.Downloading, Taught }
+
+/// Renders the export: clips with a background need the person found in every frame they show first, and the model that finds them
+/// (`mattes` runs after that, also when it stopped partway). A hardware encoder that fails partway does not end it, and the note
+/// says so. Once it is out and not stopped, the style learns from the cut.
+pub fn Export.run(
+    move e: Export,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    mattes: () -> (),
+) -> Exported needs { Exporting } fails { nz.model.Error } {
+    let Export { project, out, options, moment, transcripts } = move e
+    let made = try rendered(project, out, options, cache, cancel, { at, phase => report(at, phase) }, { => mattes() })
+    if made is .Ok(_) && !cancel.with({ c => c.load(.Relaxed) }) {
+        if move learn(moment, move transcripts) is .Some(thread) { nz.engine.leave(move thread) }
+    } else {
+        nz.session.transcripts.TranscriptStore.release(move transcripts)
+    }
+    made?
+}
+
+/// Whether the person in a 3D scene is drawn without what they hold.
+priv fn is_empty_handed(project: nz.model.Project, options: nz.engine.export.ExportOptions, cache: str) -> bool needs { std.sys.Fs } {
+    !options.audio_only && nz.engine.matte.held_unseen(cache, project)
+}
+
+priv fn rendered(
+    project: nz.model.Project,
+    out: str,
+    move options: nz.engine.export.ExportOptions,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    mattes: () -> (),
+) -> Exported needs { Exporting } fails { nz.model.Error } {
+    let shown = nz.engine.export.waited_for(project, options) catch { e => fail e.to_model() }
+    if !options.audio_only && !nz.engine.matte.prepared(cache, shown) || is_empty_handed(project, options, cache) {
+        let prepared = try nz.app.vision.prepare_mattes(shown, cache, cancel, { at, phase => report(at, phase) })
+        mattes()
+        prepared?
+    }
+    nz.app.split.split_missing(project, cache, cancel, { at, phase => report(at, phase) })?
+    let empty_handed = is_empty_handed(project, options, cache)
+    let sent = cancel.with({ c => try nz.engine.export.export_again(project, cache, out, options, c, { p => report(p.fraction, .Some(p.phase.label())) }) })
+    let done = match sent { .Ok(done) => done, .Err(e) => fail e.to_model() }
+    let notes: Vec<str> = []
+    if done.note is .Some(note) { notes.push(note.clone()) }
+    let without = Without {}
+    if !done.measured.drawn_without.is_empty() {
+        let issues = nz.engine.plugin_effects.issues(project)
+        notes.push(nz.engine.plugin_effects.exported_without(done.measured.drawn_without, issues))
+        for name in done.measured.drawn_without { without.leave_out(name, issues) }
+    }
+    if !done.options.audio_only { without.luts = nz.engine.color.missing_luts(project, nz.engine.color.luts_dir()) }
+    if !without.luts.is_empty() { notes.push(nz.engine.color.exported_without_luts(without.luts)) }
+    if empty_handed {
+        notes.push("The person in the 3D scene is drawn without what they hold: the subject model is not installed, or there was too little free memory for it.")
+    }
+    Exported { note: if notes.is_empty() { .None } else { .Some(std.text.join(notes, " ")) }, without, options: done.options.clone() }
+}
+
+priv fn Without.leave_out(mut w: Without, name: str, issues: [nz.engine.plugin_effects.EffectIssue]) {
+    if issues.find_index({ i => i.name == name && i.broken is .None && i.slow is .None }) is .Some(at) {
+        if issues[at].newer { w.newer.push(name.clone()) } else { w.effects.push(name.clone()) }
+    } else {
+        w.broken.push(name.clone())
+    }
 }
 
 /// What `learn` takes.
