@@ -17,7 +17,7 @@ const NATURAL_TURN: str = ".natural-voice.lock"
 }
 
 /// What asking about voices takes.
-pub bundle Asking = { nz.vision.Host }
+pub bundle Asking = { nz.vision.speak.Asking }
 
 /// What reading with one takes.
 pub bundle Speaking = { nz.vision.Host, std.sys.Process, nz.model.edit.Ids }
@@ -140,10 +140,10 @@ pub fn files(voice: nz.vision.speak.Voice) -> Vec<nz.vision.models.Model> {
 }
 
 /// Why the voice cannot speak on this computer; it is not downloaded then.
-pub fn unavailable(voice: nz.vision.speak.Voice) -> Option<str> needs { nz.vision.Host } { if voice.apart() { nz.vision.speak.unavailable(voice.is_own()) } else { .None } }
+pub fn unavailable(voice: nz.vision.speak.Voice) -> Option<str> needs { Asking } { if voice.apart() { nz.vision.speak.unavailable(voice.is_own()) } else { .None } }
 
 /// Fails for a voice that cannot speak here, before anything of it is downloaded.
-pub fn require_here(voice: nz.vision.speak.Voice) needs { nz.vision.Host } fails { nz.model.Error } {
+pub fn require_here(voice: nz.vision.speak.Voice) needs { Asking } fails { nz.model.Error } {
     if unavailable(voice) is .Some(why) { fail nz.mcp.failed("VOICE_NOT_HERE: $why Pick another voice.") }
 }
 

@@ -21,13 +21,6 @@ namespace nz.app.awaited
     pub left_out: Vec<str>
 }
 
-/// For nz.mcp.read_aloud. Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
-@derive(Eq) pub struct NoVoice {
-    pub why: str
-    /// The voices that speak the text's language, or may when it is not known.
-    pub instead: Vec<str>
-}
-
 /// For nz.mcp.stickers.
 @derive(Eq) pub struct StickerCatalog { pub groups: Vec<StickerGroup> }
 

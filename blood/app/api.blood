@@ -660,7 +660,7 @@ namespace nz.app.api
     StartSpeechPreview(str)
     SpeechPlay(PreviewStarted)
     StartSpeech(str)
-    NoVoiceFor(Option<nz.app.awaited.NoVoice>)
+    NoVoiceFor(Option<nz.mcp.read_aloud.NoVoice>)
     SpeechCaptioned(bool)
     OwnVoiceText(nz.app.own_voice.OwnVoiceText)
     OwnVoiceSetup(nz.app.own_voice.OwnVoiceSetup)
