@@ -14,7 +14,7 @@
 /// - `screenshot` with `path`, of the window's picture as a PNG;
 /// - `wait` with `ms`, and with `key` until it shows, or no longer with `gone`;
 /// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
-/// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, which ends the app when nothing asks.
+/// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q.
 ///
 /// `window` is "main" or "preview". Acts answer once nothing is left to draw and no request is without an answer.
 namespace nz.shell
@@ -318,6 +318,7 @@ priv fn Loop.act(mut l: Loop, a: Acting, what: str, mut s: Shown, mut stage: nz.
             stage.runner.with_window(a.win) { mut sh => sh.set_logical_size(w.to_u32(), h.to_u32()) }
             post(mut stage, a.win, ui.engine.EV_RESIZE, 0, sixteenths(w), sixteenths(h))
         }
+        "quit" => s.quits = true
         _ => s.said.push(.CloseAsked(a.win))
     }
 }
@@ -386,6 +387,7 @@ priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>) -> nz.s
     nz.mcp.json.set(mut out, "engineError", if s.e.engine_error is .Some(why) { .Text(why.clone()) } else { .Null })
     nz.mcp.json.set(mut out, "selection", .List([nz.serde.Value.Text(id.clone()) for id in s.e.selection]))
     nz.mcp.json.set(mut out, "snapshot", if s.e.snap is .Some(snap) { snap.json() } else { .Null })
+    nz.mcp.json.set(mut out, "framesShown", .Unsigned(s.e.screens.preview.frames.count))
     if s.e.screens.preview.frames.shown is .Some(f) {
         let frame = nz.serde.Value.new_object()
         nz.mcp.json.set(mut frame, "width", .Unsigned(f.width.to_u64()))

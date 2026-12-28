@@ -21,6 +21,7 @@ pub shareable extern service Native {
     fn settle_buttons() = "nz_shell_settle_buttons"
     fn full_screen() -> bool = "nz_shell_full_screen"
     fn maximize() = "nz_shell_maximize"
+    fn quit_asked() -> bool = "nz_shell_quit_asked"
     fn key_repeats() -> bool = "nz_shell_key_repeats"
     fn preview_place(mut x: f64, mut y: f64, mut w: f64, mut h: f64) -> bool = "nz_shell_preview_place"
     fn put_preview(x: f64, y: f64) = "nz_shell_put_preview"

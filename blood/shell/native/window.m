@@ -59,14 +59,48 @@ static void opened(id delegate, SEL cmd, NSApplication *app, NSArray<NSURL *> *u
   if (paths.count) nz_shell_say(NZ_FILES_OPENED, 0, 0, 0, paths);
 }
 
-static bool repeats;
+static bool repeats, quits;
+static IMP quit_menu, quit_event, quit_system;
+
+/* Blood's ui tells a window asked to close and an app asked to quit alike, so quitting is noted on its way there. */
+static void menu_quits(id delegate, SEL cmd, id sender) {
+  quits = true;
+  ((void (*)(id, SEL, id))quit_menu)(delegate, cmd, sender);
+}
+
+static void event_quits(id delegate, SEL cmd, id event, id reply) {
+  quits = true;
+  ((void (*)(id, SEL, id, id))quit_event)(delegate, cmd, event, reply);
+}
+
+static NSApplicationTerminateReply system_quits(id delegate, SEL cmd, id app) {
+  quits = true;
+  return ((NSApplicationTerminateReply(*)(id, SEL, id))quit_system)(delegate, cmd, app);
+}
+
+static IMP take_over(Class class, NSString *name, IMP with) {
+  Method method = class_getInstanceMethod(class, NSSelectorFromString(name));
+  return method ? method_setImplementation(method, with) : NULL;
+}
+
+/* Whether the person quit the app, as with Cmd+Q, since the last call. */
+bool nz_shell_quit_asked(void) {
+  bool asked = quits;
+  quits = false;
+  return asked;
+}
 
 /* Before the first window: files opened from the Finder arrive while the app launches, and a key that repeats is noted
    before the window hears it. */
 void nz_shell_prepare(void) {
   @autoreleasepool {
     Class delegate = NSClassFromString(@"UiAppDelegate");
-    if (delegate) class_addMethod(delegate, @selector(application:openURLs:), (IMP)opened, "v@:@@");
+    if (delegate) {
+      class_addMethod(delegate, @selector(application:openURLs:), (IMP)opened, "v@:@@");
+      quit_menu = take_over(delegate, @"cmdQuit:", (IMP)menu_quits);
+      quit_event = take_over(delegate, @"handleQuitAppleEvent:withReplyEvent:", (IMP)event_quits);
+      quit_system = take_over(delegate, @"applicationShouldTerminate:", (IMP)system_quits);
+    }
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
                                           handler:^NSEvent *(NSEvent *event) {
                                             repeats = event.isARepeat;

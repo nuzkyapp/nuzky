@@ -29,6 +29,20 @@ fn App.picked(a: App, id: u64, paths: Vec<str>) -> Option<nz.app.api.Answer> {
     if saving? { .Some(.PickSavePath(if paths.is_empty() { .None } else { .Some(paths[0].clone()) })) } else { .Some(.PickFiles(paths.clone())) }
 }
 
+/// Where a dialog starts: `last`, where the person last picked something, while it is there. None leaves it to the system,
+/// which remembers the folder itself; only Windows can open the first dialog in System32.
+fn dialog_start(dialog: nz.app.api.FileDialog, last: Option<str>) -> Option<str> needs { std.sys.Fs, nz.sys.Machine } {
+    if !(std.os.target() is .Windows) || dialog is .Save { return .None }
+    let home = nz.sys.Machine.home()
+    let videos: Option<str> = if home is .Some(h) { .Some(std.path.join(h, "Videos")) } else { .None }
+    first_folder([last.clone(), videos, home])
+}
+
+fn first_folder(folders: Vec<Option<str>>) -> Option<str> needs { std.sys.Fs } {
+    for folder in folders { if folder is .Some(path) { if nz.agent.is_dir(path) { return .Some(path.clone()) } } }
+    .None
+}
+
 /// What is at `path`, where an export would go: anything there, a link included, is in the way.
 fn destination(path: str) -> Option<nz.app.api.Destination> needs { std.sys.Fs } {
     let found: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)

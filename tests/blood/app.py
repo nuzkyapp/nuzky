@@ -115,14 +115,13 @@ class App:
                 raise Failed(f"{what} did not happen: {json.dumps(state)[:1500]}\n{self.log()}")
             time.sleep(0.05)
 
-    def close(self, seconds=20):
+    def close(self):
         """The window's button: it goes to the projects first, then quits."""
         try:
             self.ask("close")
-        except Failed:
-            if self.process.poll() is None:
+        except Failed as failed:
+            if "ended" not in str(failed) and "went away" not in str(failed):
                 raise
-        return self.process.poll()
 
     def ended(self, seconds=20):
         return self.process.wait(seconds)

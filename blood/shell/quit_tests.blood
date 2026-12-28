@@ -1,0 +1,63 @@
+namespace nz.shell
+
+priv struct Exporting { ticket: nz.session.jobs.Ticket, file: str }
+
+priv fn exports(move e: Exporting) needs { std.sys.Clock, std.sys.Fs, std.Log } {
+    let Exporting { ticket, file } = move e
+    let _ = try ticket.begin()
+    let cancel = ticket.cancel()
+    while !cancel.with({ c => c.load(.SeqCst) }) { std.sys.Clock.sleep(std.time.millis(5)) }
+    std.sync.Shared.release_atomic(move cancel)
+    std.sys.Clock.sleep(std.time.millis(100))
+    let _ = try std.sys.Fs.remove(file)
+    nz.session.jobs.Ticket.finish(move ticket, .Err(failed("CANCELLED: job cancelled")))
+}
+
+priv struct Desktop { jobs: nz.app.jobs.Jobs, id: str, stop: std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv fn works(move d: Desktop) needs { std.sys.Clock } {
+    let Desktop { jobs, id, stop } = move d
+    while !is_up(stop) { std.sys.Clock.sleep(std.time.millis(5)) }
+    std.sync.Shared.release_atomic(move stop)
+    std.sys.Clock.sleep(std.time.millis(100))
+    jobs.unregister(id)
+    nz.app.jobs.Jobs.release(move jobs)
+}
+
+@timeout(ms: 60000)
+test "quitting asks about real work and waits for cancelled jobs to clean up" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        assert quit_question(["audio", "proxy", "split", "voice", "dereverb", "level"]) is .None
+        assert quit_question(["audio", "captions"]) is .Some(speech) && speech.starts_with("Speech recognition")
+        assert quit_question(["transcription", "export"]) is .Some(export) && export.starts_with("An export")
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let path = "$own/project.nuzky"
+        nz.session.store.create(path, nz.model.Project.new("quit"))?
+        let current = o.open(path, false)?
+        defer end_project(o, move current)
+        let unfinished = "$own/.nuzky-part-agent.mp4"
+        std.sys.write_text(unfinished, "partial")?
+        let host = current.project.host.share()
+        defer nz.session.host.Host.release(move host)
+        let (ticket, _) = host.reserve("agent", .None, "export", host.session.stamp())?
+        match move std.sys.Thread.spawn(Exporting { ticket: move ticket, file: unfinished.clone() }, .{}, { move e => exports(move e) }) {
+            .Ok(thread) => host.jobs.adopt(move thread)
+            .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; exports(move arg) }
+        }
+        let jobs = nz.app.jobs.Jobs.new()
+        defer nz.app.jobs.Jobs.release(move jobs)
+        for id in ["export:desktop", "audio:clip"] {
+            let .Some(stop) = jobs.register(id) else { fail failed("$id does not run") }
+            match move std.sys.Thread.spawn(Desktop { jobs: jobs.share(), id: id.clone(), stop: move stop }, .{}, { move d => works(move d) }) {
+                .Ok(thread) => nz.engine.leave(move thread)
+                .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; works(move arg) }
+            }
+        }
+        assert drain(jobs, host, 5_000_000_000)
+        std.test.assert_msg(!std.sys.Fs.exists(unfinished)?, "the agent's export left its unfinished file")
+        std.test.assert_msg(jobs.kinds().is_empty(), "preparing sound did not stop")
+    } }
+}

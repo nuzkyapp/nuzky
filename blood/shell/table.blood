@@ -4,7 +4,10 @@ namespace nz.shell
 
 /// Runs one request and answers it, on the thread of the window for those `at_once` names, else on one of its own.
 fn answer(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } {
-    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => .Failed { message: why.full() } }
+    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => {
+        if why.message.starts_with("NOT_PORTED") { std.Log.warn(why.message) }
+        .Failed { message: why.full() }
+    } }
 }
 
 /// A command whose part of the Rust program is not in this one yet.
@@ -282,7 +285,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .OpenFeedback { .. } => not_ported("OpenFeedback")?
         .OpenWebPage { .. } => not_ported("OpenWebPage")?
 
-        .FileDialogStart { .. } => .FileDialogStart(.None)
+        .FileDialogStart { dialog, last } => .FileDialogStart(dialog_start(dialog, last))
         .QuitAnyway => { a.flags({ mut f => { f.quit_confirmed = true; f.close_again = true } }); .Done }
 
         .AgentList => not_ported("AgentList")?

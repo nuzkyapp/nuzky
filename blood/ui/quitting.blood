@@ -14,7 +14,7 @@ pub fn shows(e: nz.ui.Editor) -> bool { e.screens.quitting.question is .Some(_) 
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let .Some(question) = e.screens.quitting.question else { return }
-    u.dialog("quit", "Quit Nuzky?", .Some(me(.Stay)), nz.ui.kit.DialogSpec { focus: "stay" }) { mut u =>
+    u.dialog("quitting", "Quit Nuzky?", .Some(me(.Stay)), nz.ui.kit.DialogSpec { focus: "stay" }) { mut u =>
         u.label("Quit Nuzky?", size: 17.0, weight: .Semibold, heading: true)
         u.col("words", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.label(question, ink: nz.ui.kit.MUTED, fit: .Wrap) }
         u.footer { mut u =>

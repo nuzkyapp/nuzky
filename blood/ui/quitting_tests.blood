@@ -1,0 +1,18 @@
+namespace nz.ui.quitting
+
+test "quitting over running work asks, and only Quit goes on" {
+    provide { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = nz.ui.rig.open(nz.ui.rig.sample())
+        defer t.close()
+        let question = "An export is still running. Quitting cancels it and removes the unfinished file."
+        t.backend.send(.AskQuit { question: question.clone() })
+        t.settle()
+        assert t.d.text("quitting").contains(question)
+        t.click("quitting/stay")?
+        assert !t.d.shows("quitting") && t.backend.count({ r => r is .QuitAnyway }) == 0
+        t.backend.send(.AskQuit { question })
+        t.settle()
+        t.click("quitting/quit")?
+        assert t.backend.count({ r => r is .QuitAnyway }) == 1
+    }
+}
