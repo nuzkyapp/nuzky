@@ -474,7 +474,7 @@ fn motion_times(project: nz.model.Project, from_us: i64, until_us: i64) -> Vec<i
     let end = std.num.max(project.duration_us(), 1)
     let from_ = std.num.clamp(from_us, 0, end - 1)
     let until = std.num.clamp(until_us, from_, std.num.min(from_ + MAX_MOTION_US, end))
-    let step = step(project, until - from_)
+    let step = step(project, std.i64.saturating_sub(until_us, from_us))
     let times: Vec<i64> = []
     let n = frame_from(from_, fps)
     while true {
