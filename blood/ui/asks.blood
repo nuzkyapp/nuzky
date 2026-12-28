@@ -27,6 +27,12 @@ pub fn Editor.take_asked(mut e: Editor) -> Vec<Asked> { std.mem.take(mut e.asked
 /// Whether requests wait for the shell to take them.
 pub fn Editor.is_asking(e: Editor) -> bool { !e.asked.is_empty() }
 
+/// Whether an edit or a request is without its answer, or a change waits for its moment.
+pub fn Editor.is_waiting(e: Editor) -> bool { !e.asked.is_empty() || !e.waiting.is_empty() || !e.queue.is_empty() || e.running is .Some(_) }
+
+/// How much waits, for the driver of the tests.
+pub fn Editor.pending(e: Editor) -> str { "${e.asked.len()} to ask, ${e.waiting.len()} asked, ${e.queue.len()} edits queued, ${if e.running is .Some(_) { "one" } else { "none" }} running" }
+
 /// Whether `about` still waits for its answer, by the test `same`.
 pub fn Editor.waits(e: Editor, same: (Msg) -> bool) -> bool {
     for w in e.waiting { if w.about is .Some(m) { if same(m) { return true } } }

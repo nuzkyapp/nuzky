@@ -12,7 +12,8 @@ priv fn frame(screen: Screen, wanted: (Frame) -> bool) -> Option<Frame> needs { 
 
 @timeout(ms: 120000)
 test "paused and played frames are the ones of the engine at their moment" {
-    provide { Quiet, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null } {
+    let ids = std.sync.Atomic.new(1u64)
+    provide { Quiet, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null, nz.graphics.Draws, nz.model.edit.Ids.Counting(move ids) } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-preview")?
         defer dir.close_quiet()
         let path = dir.join("counter.mp4")?
@@ -21,6 +22,8 @@ test "paused and played frames are the ones of the engine at their moment" {
         project.canvas.fps = 30
         project.canvas.width = 192
         project.canvas.height = 128
+        let scene = r##"{"artboard": {"anchor": "center"}, "root": {"type": "text", "text": "Hi", "y": [{"at": 1.0, "value": 0}, {"at": 3.0, "value": -40}]}}"##
+        let _ = nz.engine.qa.edit(mut project, "{\"type\": \"addGraphic\", \"startUs\": 0, \"durationUs\": 4000000, \"scene\": $scene}")?
         let options = RendererOptions { cache_dir: dir.path().clone() }
         let r = options.open()?
         defer nz.engine.render.Renderer.close(move r)
@@ -36,6 +39,10 @@ test "paused and played frames are the ones of the engine at their moment" {
             let .Some(f) = frame(screen, { f => f.width == 192 && f.t_us == t }) else { fail nz.model.Error.new("no frame at $t") }
             std.test.assert_msg(f.rgba == r.render(project, last_frame_at_end(project, t), 192, 128, .Exact, false)?, "the frame at $t differs")
         }
+
+        let bare = project.clone()
+        bare.tracks.truncate(1)
+        assert r.render(bare, 400_000, 192, 128, .Exact, false)? != r.render(project, 400_000, 192, 128, .Exact, false)?
 
         for rate in [1.0f64, -1.0] {
             engine.send(.Seek(2_000_000))

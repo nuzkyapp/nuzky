@@ -154,3 +154,15 @@ pub shareable service OwnVoices {
     /// Deletes the voice and what it said that is still in the folder `cache`.
     fn remove(id: str, cache: str) fails { nz.model.Error }
 }
+
+/// For nz.mcp.templates. Templates kept in the data folder and those Nuzky brings.
+pub shareable service Templates {
+    /// Keeps `project` as a template with the clips `empty` as its empty shots; `replace` overwrites one of that name.
+    fn save(project: nz.model.Project, name: str, empty: Vec<nz.mcp.templates.EmptyClip>, replace: bool) -> TemplateInfo fails { nz.model.Error }
+    /// The picture of a template Nuzky brings, a JPEG.
+    fn built_in_poster(id: str) -> Option<Vec<u8>>
+    /// Where the picture of a kept template is.
+    fn poster_path(id: str) -> str
+    /// The template as a project, its shots empty.
+    fn project(id: str) -> nz.model.Project fails { nz.model.Error }
+}

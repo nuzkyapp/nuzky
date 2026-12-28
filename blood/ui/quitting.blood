@@ -1,0 +1,34 @@
+/// "Quit Nuzky?": closing the window would cancel work that does not start again by itself.
+namespace nz.ui.quitting
+
+pub const PLACE: nz.ui.Place = .Dialog
+pub const ORDER: i64 = 9
+
+pub struct State { question: Option<str> = .None }
+
+pub enum Msg { Quit, Stay }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.Quitting(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.quitting.question is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(question) = e.screens.quitting.question else { return }
+    u.dialog("quitting", "Quit Nuzky?", .Some(me(.Stay)), nz.ui.kit.DialogSpec { focus: "stay" }) { mut u =>
+        u.label("Quit Nuzky?", size: 17.0, weight: .Semibold, heading: true)
+        u.col("words", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.label(question, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        u.footer { mut u =>
+            u.button("quit", "Quit", me(.Quit), pill: true)
+            u.button("stay", "Keep working", me(.Stay), look: .Primary, pill: true)
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    e.screens.quitting = State {}
+    if m is .Quit { e.ask(.QuitAnyway) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Event(event) { if event is .AskQuit { question } { e.screens.quitting = State { question: .Some(question.clone()) } } }
+}

@@ -57,6 +57,19 @@ pub struct State {
     priv computer: std.sync.Shared<std.sync.Mutex<Option<str>>>
     /// An AI could not rewrite the style since Nuzky started, so it is not asked again before the next start.
     priv style_failed: std.sync.Shared<std.sync.Atomic<bool>>
+    /// Held while the list of LUTs is read or changed.
+    priv lut_list: std.sync.Shared<std.sync.Mutex<()>>
+    /// The LUTs the tiles of the Filters tab showed, by id.
+    priv luts_read: std.sync.Shared<std.sync.Mutex<Map<str, nz.engine.color.Lut3d>>>
+    /// Held while the files Nuzky keeps are measured or cleared, so two clicks never walk the same folders at once.
+    priv walking: std.sync.Shared<std.sync.Mutex<()>>
+    /// The sample video, once tiles showed it.
+    priv sample: std.sync.Shared<std.sync.Mutex<Option<nz.model.Asset>>>
+    /// What each running job of an object follows.
+    priv following: std.sync.Shared<std.sync.Mutex<Vec<nz.app.prepare.Followed>>>
+    /// The parts of each file that clips of the open project show enhanced and that are not made yet; those of its closed
+    /// timelines only while a job makes some.
+    priv to_enhance: std.sync.Shared<std.sync.Mutex<Vec<nz.app.prepare.ToEnhance>>>
     /// The questions about models open now, at most one of a kind.
     priv rounds: std.sync.Shared<std.sync.Mutex<Vec<nz.app.model_question.Round>>>
     /// How often what each run changed was counted, by run.
@@ -82,6 +95,12 @@ pub fn State.with(servers: Servers) -> State {
         restores: std.sync.Shared.new_mutex(std.Default.default<nz.app.sync.Restores>()),
         computer: std.sync.Shared.new_mutex(Option<str>.None),
         style_failed: std.sync.Shared.new_atomic(false),
+        lut_list: std.sync.Shared.new_mutex(()),
+        luts_read: std.sync.Shared.new_mutex(Map.new<str, nz.engine.color.Lut3d>()),
+        walking: std.sync.Shared.new_mutex(()),
+        sample: std.sync.Shared.new_mutex(Option<nz.model.Asset>.None),
+        following: std.sync.Shared.new_mutex(Vec.new<nz.app.prepare.Followed>()),
+        to_enhance: std.sync.Shared.new_mutex(Vec.new<nz.app.prepare.ToEnhance>()),
         rounds: std.sync.Shared.new_mutex(Vec.new<nz.app.model_question.Round>()),
         counts: std.sync.Shared.new_mutex(Map.new<str, u64>()),
         ending: std.sync.Shared.new(std.sync.WaitFlag.new()),
@@ -103,6 +122,12 @@ pub fn State.share(s: State) -> State {
         restores: s.restores.share(),
         computer: s.computer.share(),
         style_failed: s.style_failed.share(),
+        lut_list: s.lut_list.share(),
+        luts_read: s.luts_read.share(),
+        walking: s.walking.share(),
+        sample: s.sample.share(),
+        following: s.following.share(),
+        to_enhance: s.to_enhance.share(),
         rounds: s.rounds.share(),
         counts: s.counts.share(),
         ending: s.ending.share(),
@@ -110,7 +135,7 @@ pub fn State.share(s: State) -> State {
 }
 
 pub fn State.release(move s: State) needs { std.sys.Fs } {
-    let State { crashed, known, sharing, names, signing_in, resting, nudged, syncing, front, restores, computer, style_failed, rounds, counts, ending, .. } = move s
+    let State { crashed, known, sharing, names, signing_in, resting, nudged, syncing, front, restores, computer, style_failed, rounds, counts, lut_list, luts_read, walking, sample, following, to_enhance, ending, .. } = move s
     std.sync.Shared.release_atomic(move crashed)
     std.sync.Shared.release_mutex_with(move known) { move k => nz.app.diagnostics.Known.release(move k) }
     std.sync.Shared.release_mutex(move sharing)
@@ -123,6 +148,12 @@ pub fn State.release(move s: State) needs { std.sys.Fs } {
     std.sync.Shared.release_mutex(move restores)
     std.sync.Shared.release_mutex(move computer)
     std.sync.Shared.release_atomic(move style_failed)
+    std.sync.Shared.release_mutex(move lut_list)
+    std.sync.Shared.release_mutex(move luts_read)
+    std.sync.Shared.release_mutex(move walking)
+    std.sync.Shared.release_mutex(move sample)
+    std.sync.Shared.release_mutex(move following)
+    std.sync.Shared.release_mutex(move to_enhance)
     std.sync.Shared.release_mutex_with(move rounds) { move all => for r in move all { nz.app.model_question.Round.release(move r) } }
     std.sync.Shared.release_mutex(move counts)
     nz.app.rest.close(move ending)

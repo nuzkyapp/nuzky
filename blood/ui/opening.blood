@@ -1,0 +1,62 @@
+/// Opens what the person gives Nuzky: a project from the Finder or dropped on the projects, and media as a new project. The
+/// changes made to the open project are in it before the other one takes its place.
+namespace nz.ui.opening
+
+pub struct State { busy: bool = false }
+
+pub enum Msg {
+    Open { path: str }
+    Make { paths: Vec<str> }
+    /// The edits made before are in the project: now the other one may open.
+    Go(Box<nz.app.api.Request>)
+    Opened
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Opening(m)) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open { path } => start(mut e, .OpenProject { path, read_only: .None, allow_servers: .None })
+        .Make { paths } => start(mut e, .NewProjectFromMedia { paths })
+        .Go(request) => e.ask_app(request.take(), me(.Opened))
+        .Opened => ()
+    }
+}
+
+priv fn start(mut e: nz.ui.Editor, move request: nz.app.api.Request) {
+    if e.screens.opening.busy { return }
+    e.screens.opening.busy = true
+    e.when_idle(me(.Go(Box.new(move request))))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move _about: Msg, move answer: nz.app.api.Answer) {
+    e.screens.opening.busy = false
+    match move answer {
+        .Failed { message } => e.error(message)
+        .OpenProject(snap) => enter(mut e, move snap)
+        .NewProjectFromMedia(made) => {
+            let nz.app.api.ImportResult { snapshot, failed, silent, .. } = move made
+            enter(mut e, move snapshot)
+            for f in failed { e.error("${file_name(f.path)}: ${nz.ui.plain.text(f.error)}") }
+            for f in silent { e.error("${file_name(f.path)}: ${nz.ui.plain.text(f.error)}") }
+        }
+        _ => ()
+    }
+}
+
+priv fn enter(mut e: nz.ui.Editor, move snap: nz.session.Snapshot) {
+    e.open_project(move snap)
+    e.page = .Editor
+}
+
+priv fn file_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Dropped(dropped) {
+        match dropped {
+            .Project { path } => update(mut e, .Open { path: path.clone() })
+            .NewProject { paths } => update(mut e, .Make { paths: paths.clone() })
+            _ => ()
+        }
+    }
+}

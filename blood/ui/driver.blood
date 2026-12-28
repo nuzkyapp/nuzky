@@ -131,7 +131,11 @@ priv fn matches(all: Vec<nz.ui.kit.Seen>, i: u64, path: Vec<str>) -> bool {
 
 /// What stands under a key, or under keys of containers and of itself: "export-dialog/cancel".
 pub fn Driver.find<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, key: str) -> Option<nz.ui.kit.Seen> {
-    let all = d.seen()
+    find_in(d.seen(), key)
+}
+
+/// The same in what any frame shows (`Stage.seen_in`).
+pub fn find_in(all: Vec<nz.ui.kit.Seen>, key: str) -> Option<nz.ui.kit.Seen> {
     let path = key.split("/")
     for i in 0..all.len() { if matches(all, i, path) { return .Some(all[i].clone()) } }
     .None
@@ -168,8 +172,9 @@ pub fn Driver.names<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M
 }
 
 /// The words in a container or a control, one after the other with a space between.
-pub fn Driver.text<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, key: str) -> str {
-    let all = d.seen()
+pub fn Driver.text<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>, key: str) -> str { text_in(d.seen(), key) }
+
+pub fn text_in(all: Vec<nz.ui.kit.Seen>, key: str) -> str {
     let path = key.split("/")
     let at: Option<u64> = .None
     for i in 0..all.len() { if at is .None && matches(all, i, path) { at = .Some(i) } }
@@ -186,8 +191,9 @@ pub fn Driver.text<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>
 }
 
 /// A frame in words, one line for each thing, indented by its container: for a failed test and for looking around.
-pub fn Driver.outline<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> str {
-    let all = d.seen()
+pub fn Driver.outline<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> str { outline_of(d.seen()) }
+
+pub fn outline_of(all: Vec<nz.ui.kit.Seen>) -> str {
     let out = ""
     for s in all {
         let up = s.parent
@@ -316,16 +322,21 @@ priv fn code_of(k: ui.KeyIn) -> i32 {
 
 /// Presses keys by the name they are stored under: "Ctrl+K", "Shift+←", "Enter". Ctrl is Cmd on a Mac.
 pub fn Driver.key<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, chord: str) needs { ui.WindowHost } {
+    if key_event(chord) is .Some((mods, code)) { d.post(ui.engine.EV_KEY, mods, code, 0) }
+    d.settle()
+}
+
+/// The modifiers and the code of the event a chord makes; none for a name no key has.
+pub fn key_event(chord: str) -> Option<(u32, i32)> {
     let all = nz.ui.keys.presses_of(chord)
-    if all.len() == 0 { return }
+    if all.len() == 0 { return .None }
     let p = all[0]
     if p.key is .Char { ch } {
         if p.mods.cmd && ch >= 65 && ch <= 90 { p.key = .Char { ch: ch + 32 } }
         if !p.mods.cmd && !p.mods.shift && ch >= 65 && ch <= 90 { p.key = .Char { ch: ch + 32 } }
         if p.mods.shift && !p.mods.cmd && all.len() == 2 && !(ch >= 65 && ch <= 90) { p = all[1] }
     }
-    d.post(ui.engine.EV_KEY, ui.engine.mac_mod_bits(p.mods), code_of(p.key), 0)
-    d.settle()
+    .Some((ui.engine.mac_mod_bits(p.mods), code_of(p.key)))
 }
 
 /// Types a text into what has the keyboard, a character at a time.

@@ -117,7 +117,8 @@ priv fn AudioOut.end_mixer(mut out: AudioOut) {
 
 /// Stops the sound at once.
 pub fn AudioOut.close(move out: AudioOut) needs { Output } {
-    if out.stream is .Some(stream) { Output.mute(stream, true) }
+    raise(out.stop, true)
+    if out.stream is .Some(stream) { Output.stop(stream) }
     out.end_mixer()
     if out.stream is .Some(stream) { Output.close(stream) }
     let AudioOut { stop, muted, mixer, .. } = move out

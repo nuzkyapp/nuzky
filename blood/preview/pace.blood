@@ -48,6 +48,7 @@ struct Drawn {
     three: bool
 }
 
+@derive(Copy)
 struct Pace {
     /// The level frames play at, and the one paused frames are first drawn at.
     playing: u64 = 0

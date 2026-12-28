@@ -1,0 +1,184 @@
+/// Long work beside the window: how a job tells how far it is, and what is prepared of the open project's media without
+/// anybody asking for it.
+namespace nz.shell
+
+/// Work the person may leave the computer to, which keeps it awake until the job ends. Speech recognition downloads its model
+/// within its own job.
+priv const KEEPS_AWAKE: [str; 8] = ["export", "captions", "transcript", "split-sound", "enhance", "object", "speech", "own-voice"]
+
+/// Tells the window about one job. Every one ends with `finish`.
+pub linear struct Reporter {
+    priv app: App
+    priv event: nz.app.api.JobEvent
+    priv last: u64
+    priv started: u64
+    priv awake: Option<Hold>
+}
+
+pub fn Reporter.new(a: App, id: str, kind: str, label: str) -> Reporter needs { std.sys.Clock, std.Log, nz.app.Native } {
+    did("job $kind started")
+    let event = nz.app.api.JobEvent { id: id.clone(), kind: kind.clone(), label: label.clone(), status: "running", progress: 0.0, phase: .None, message: .None, output: .None }
+    a.events.emit(.Job { job: event.clone() })
+    let stays = false
+    for k in KEEPS_AWAKE { if k == kind { stays = true } }
+    let now = std.sys.Clock.now()
+    Reporter { app: a.share(), event, last: now, started: now, awake: if stays { .Some(a.awake.hold()) } else { .None } }
+}
+
+/// How far the job is, from 0 to 1. The window hears of it ten times a second, and at once when the phase changes.
+pub fn Reporter.progress(mut r: Reporter, done: f32, phase: Option<str>) needs { std.sys.Clock, nz.app.Native } {
+    let changed = r.event.phase != phase
+    r.event.progress = std.num.clamp<f32>(done, 0.0, 1.0)
+    r.event.phase = phase.clone()
+    let now = std.sys.Clock.now()
+    if changed || now - r.last > 100_000_000 {
+        r.last = now
+        r.app.events.emit(.Job { job: r.event.clone() })
+    }
+}
+
+/// A sentence the finished job shows beside its output, such as what an export was drawn without.
+pub fn Reporter.note(mut r: Reporter, message: Option<str>) { r.event.message = message.clone() }
+
+/// Ends the job. One that failed after it was `cancelled` was stopped; one that finished all the same is done. `files` names
+/// what is kept out of what Help improve Nuzky sends.
+pub fn Reporter.finish(move r: Reporter, result: Result<Option<str>, nz.model.Error>, cancelled: bool) needs { Working } {
+    let Reporter { app, event, started, awake, .. } = move r
+    match result {
+        .Ok(output) => {
+            event.status = "done"
+            event.progress = 1.0
+            event.output = output.clone()
+        }
+        .Err(why) => if cancelled { event.status = "cancelled" } else {
+            std.Log.log(.Error, "job", "${event.kind} failed: ${why.full()}")
+            event.status = "failed"
+            event.message = .Some(why.full())
+        }
+    }
+    did("job ${event.kind} ${event.status}")
+    let error: Option<str> = if event.status == "failed" { event.message.clone() } else { .None }
+    let seconds = (std.sys.Clock.now() - started).to_f64() / 1000000000.0
+    nz.app.telemetry.job(app.state, event.kind, event.status, seconds, error, { => [] })
+    if exported(event) is .Some(path) { app.flags({ mut f => f.exported.push(path.clone()) }) }
+    app.events.emit(.Job { job: move event })
+    if move awake is .Some(hold) { Hold.release(move hold) }
+    App.release(move app)
+}
+
+/// The file a finished export wrote.
+fn exported(job: nz.app.api.JobEvent) -> Option<str> {
+    let export = job.kind == "export" || job.id.starts_with("cover-export:")
+    if export && job.status == "done" { job.output.clone() } else { .None }
+}
+
+/// A thread's share of the app with what it provides again before it does its work:
+///
+/// ```blood
+/// std.sys.Thread.spawn(Task.of(app, given), .{ name: .Some("zooms") }, { move t => run(move t) })
+///
+/// priv fn run(move t: Task<Given>) needs { Around } {
+///     let Task { app, given, memories } = move t
+///     let Memories { rest, vision } = move memories
+///     let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+///     provide {
+///         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+///         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
+///     } { .. App.release(move app) }
+/// }
+/// ```
+///
+/// Around it goes `nz.app.jobs.catching` with an `App.witness`, as `reads` below, so that a bug ends the job and not in silence.
+pub linear struct Task<A> { pub app: App, pub given: A, memories: Memories }
+
+pub fn Task.of<A: std.Portable>(a: App, move given: A) -> Task<A> needs { Remembering } { Task<A> { app: a.share(), given: move given, memories: Memories.take() } }
+
+priv struct Reads { asset: nz.model.Asset, path: str, id: str }
+
+/// Reads the sound of every media item once into the cache that playing, waveforms, exports and captions use, a few files at
+/// a time, those on the timeline first.
+pub fn App.prepare_media(a: App, project: nz.model.Project) needs { Working } {
+    let failed = a.flags({ mut f => f.audio_failed.clone() })
+    for (asset, path) in nz.app.prepare.sound_to_decode(project, a.cache, failed) {
+        let id = "audio:${asset.id}"
+        let .Some(stop) = a.jobs.register(id) else { continue }
+        let task = Task.of(a, Reads { asset: asset.clone(), path: path.clone(), id: id.clone() })
+        let reading = Decoding { task: move task, stop: move stop }
+        match move std.sys.Thread.spawn(move reading, .{ name: .Some("audio") }, { move r => reads(move r) }) {
+            .Ok(thread) => a.leave(move thread)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                let Decoding { task, stop } = move arg
+                let Task { app, memories, .. } = move task
+                std.sync.Shared.release_atomic(move stop)
+                Memories.release(move memories)
+                App.release(move app)
+                a.jobs.unregister(id)
+                std.Log.warn("Cannot prepare sound: ${error.kind}")
+            }
+        }
+    }
+}
+
+priv linear struct Decoding { task: Task<Reads>, stop: std.sync.Shared<std.sync.Atomic<bool>> }
+
+/// What stays when a bug ends the work of a thread: enough to say so and to free its place.
+pub linear struct Witness { state: nz.app.State, events: nz.app.Events, jobs: nz.app.jobs.Jobs, flags: std.sync.Shared<std.sync.Mutex<Flags>> }
+
+pub fn App.witness(a: App) -> Witness { Witness { state: a.state.share(), events: a.events.share(), jobs: a.jobs.share(), flags: a.flags.share() } }
+
+pub fn Witness.release(move w: Witness) needs { std.sys.Fs, nz.app.Native } {
+    let Witness { state, events, jobs, flags } = move w
+    nz.app.State.release(move state)
+    nz.app.Events.release(move events)
+    nz.app.jobs.Jobs.release(move jobs)
+    std.sync.Shared.release_mutex(move flags)
+}
+
+/// Runs the job where a bug in it ends only the job.
+priv fn reads(move d: Decoding) needs { Around } {
+    let sound = d.task.given.clone()
+    let left = d.task.app.witness()
+    let made = nz.app.jobs.catching<Decoding, ()>(left.state, "audio", move d, { move w => w.answer({ move d => read_sound(move d) }) })
+    if made is .Err(why) {
+        left.flags.with_mutex({ mut f => { let _ = f.audio_failed.insert(sound.path.clone()) } })
+        left.jobs.unregister(sound.id)
+        left.events.emit(.Job { job: .{ id: sound.id.clone(), kind: "audio", label: "Preparing audio for ${sound.asset.name}", status: "failed", progress: 0.0, phase: .None, message: .Some(why.full()), output: .None } })
+    }
+    Witness.release(move left)
+}
+
+priv fn read_sound(move d: Decoding) needs { Around } {
+    let Decoding { task, stop } = move d
+    let Task { app, given: sound, memories } = move task
+    let Memories { rest, vision } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
+    } {
+        let report = Reporter.new(app, sound.id, "audio", "Preparing audio for ${sound.asset.name}")
+        let made = try decoded(app, sound, stop, mut report)
+        let cancelled = is_up(stop)
+        let read = made is .Ok(_)
+        if !read && !cancelled { app.flags({ mut f => { let _ = f.audio_failed.insert(sound.path.clone()) } }) }
+        report.finish(if made is .Err(why) { .Err(why.clone()) } else { .Ok(.None) }, cancelled)
+        app.jobs.unregister(sound.id)
+        if read { app.events.emit(.AudioReady { asset_id: sound.asset.id.clone() }) }
+        std.sync.Shared.release_atomic(move stop)
+        if !app.quitting() { if (try app.project()) is .Ok(open) { app.prepare_media(open) } }
+        App.release(move app)
+    }
+}
+
+priv fn decoded(a: App, sound: Reads, stop: std.sync.Shared<std.sync.Atomic<bool>>, mut report: Reporter) needs { Working } fails { nz.model.Error } {
+    let _ = nz.engine.audio.ensure_pcm(a.cache, sound.asset, { done =>
+        nz.app.jobs.check_cancelled(stop)?
+        report.progress(done, .None)
+    }) catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        _ => ?
+    }
+}
+
+fn App.quitting(a: App) -> bool { a.held.with_mutex({ mut h => is_up(h.stopped) }) }

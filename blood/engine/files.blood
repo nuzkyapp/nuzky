@@ -38,6 +38,12 @@ fn extension(path: str) -> Option<view str> from { path } {
     .Some(name[at + 1..name.len()])
 }
 
+/// The name without its extension.
+fn file_stem(path: str) -> Option<view str> from { path } {
+    let name = file_name(path)?
+    .Some(name[0..dot(name) ?? name.len()])
+}
+
 /// Another file in the same folder.
 fn beside(path: str, name: str) -> str {
     let (start, _) = last(path)

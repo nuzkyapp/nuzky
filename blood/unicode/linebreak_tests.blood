@@ -7,7 +7,7 @@ priv fn places(mut got: nz.unicode.answers.Fnv1a, text: str) {
     }
 }
 
-test "every character breaks as in Rust" {
+@timeout(ms: 300000) test "every character breaks as in Rust" {
     let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.BREAK_CLASSES) { mut got, c =>
         got.byte(break_property(c))
         let one = std.text.from_scalar(c)

@@ -47,6 +47,7 @@ priv fn Editor.handle(mut e: Editor, move m: Msg) {
         .Heard(event) => e.hear(event.take())
         .To(s) => nz.ui.screens.update(mut e, move s)
         .Inner(i) => e.inner(move i)
+        .Shell(_) => ()
     }
 }
 
