@@ -23,6 +23,8 @@ pub struct FieldLook {
     pub tip: str = ""
     /// Draws the thicker outline of a form's field beside its accent edge.
     pub ring: bool = false
+    /// Shows a dot for each character, for a key or a password; copying takes the dots.
+    pub secret: bool = false
 }
 
 fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(x) { .Some(x.clone()) } else { b.clone() } }
@@ -88,21 +90,30 @@ fn Ui.held<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id, value: str) -> ui.
 
 /// A text field that sends its text at each change. `Enter` and the arrow keys go to `keys`; Esc is the window's.
 @inline
-pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str| -> M) {
+pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str| -> M) { u.paste_field(key, name, value, look, move keys, { t, _ => on(t) }) }
+
+/// The same that also tells whether what was pasted is now all of its text, for a field that acts on a pasted link at once.
+@inline
+pub fn Ui.paste_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str, bool| -> M) {
     let off = either(u.locked_by(), look.off)
     let dead = off is .Some(_)
     u.dimmed(dead)
-    let (g, hit, style, font) = u.open_field(key, name, value, look, off)
-    let f = u.held(hit, value)
+    let shown = if look.secret { dots(value) } else { value.clone() }
+    let (g, hit, style, font) = u.open_field(key, name, shown, look, off)
+    let f = u.held(hit, shown)
     f.read_only = dead || u.mem.captured
-    if look.whole && !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: value.clone(), whole: true }) }
-    else if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: value.clone(), whole: false }) }
+    if look.whole && !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: shown.clone(), whole: true }) }
+    else if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: shown.clone(), whole: false }) }
     let spec = ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }
     u.v.text_field("hit", look.hint, f, spec) { move change =>
         let next = f.clone()
         let _ = next.apply_change(change)
         if next.value == f.value { Act<M>.Own { own: .Typed { id: hit, field: move next } } }
-        else { let text = next.value.clone(); .Both { own: .Typed { id: hit, field: move next }, msg: on(text) } }
+        else {
+            let text = if look.secret { undotted(value, mut next) } else { next.value.clone() }
+            let whole = change.operation is .Paste && std.text.trim(text) != "" && std.text.trim(text) == std.text.trim(change.text)
+            .Both { own: .Typed { id: hit, field: move next }, msg: on(text, whole) }
+        }
     }
     u.name_field(name)
     if dead { u.v.describe(ui.DISABLED, "") }
@@ -114,6 +125,30 @@ pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
     }
     u.shut_field(move g, hit)
     u.undim(dead)
+}
+
+const DOT: str = "•"
+
+fn dots(text: str) -> str { let out = ""; for _ in text.chars() { out.push(DOT) }; out }
+
+/// The secret after a change of its dots, which left what was typed standing before the caret; `f` shows dots again.
+fn undotted(was: str, mut f: ui.TextField) -> str {
+    let caret = std.num.min<u64>(f.selection.caret, f.value.len())
+    let before = "${f.value[0..caret]}"
+    let kept: u64 = 0
+    while before.len() >= (kept + 1) * DOT.len() && "${before[kept * DOT.len()..(kept + 1) * DOT.len()]}" == DOT { kept += 1 }
+    let after = (f.value.len() - caret) / DOT.len()
+    let n = was.char_count()
+    let out = ""
+    let i: u64 = 0
+    for c in was.chars() { if i < kept { out.push_char(c) }; i += 1 }
+    out.push(before[kept * DOT.len()..before.len()])
+    let at = out.char_count() * DOT.len()
+    i = 0
+    for c in was.chars() { if i + after >= n { out.push_char(c) }; i += 1 }
+    f.set(dots(out))
+    f.select(at, at)
+    out
 }
 
 /// The 32 px search field of the library: `SearchField`. Esc clears it, and on an empty field is the window's; `keys` takes

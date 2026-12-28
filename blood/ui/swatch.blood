@@ -21,6 +21,9 @@ pub struct Asked {
     pub lit: Option<(u64, u64)>
     /// The bytes of the key word, for a style that colours them.
     pub key: Option<(u64, u64)>
+    /// The box behind the words, which stays as low as a line of the interface, and its corners in points.
+    box: Option<nz.ui.kit.Ink> = .None
+    corners: f32 = 4.0
     /// The size of the picture in pixels.
     pub w: u64
     pub h: u64
@@ -81,9 +84,14 @@ pub fn asked(name: str) -> Option<Asked> {
     style.stroke_width = std.num.min<f32>(1.0, w.style.stroke_width / 8.0)
     style.max_width = .None
     style.max_lines = .Some(1)
+    let box: Option<nz.ui.kit.Ink> = .None
+    if w.style.background is .Some(own) {
+        if nz.ui.kit.Ink.from_hex(own) is .Some(ink) { box = .Some(nz.ui.kit.Ink { rgb: ink.rgb, a: nz.ui.text_style.box_opacity(own).to_f32() }); style.background = .None }
+    }
+    let corners: f32 = if w.style.box_radius == USUAL_CORNERS { 4.0 } else { std.num.min<f32>(LINE * 0.5, w.style.box_radius * w.size) }
     let lit: Option<(u64, u64)> = if style.highlight is .Some(_) { .Some((last, n)) } else { .None }
     let key: Option<(u64, u64)> = if style.keywords is .Some(_) { .Some((0, if lit is .Some(_) { std.num.min<u64>(first, last) } else { first })) } else { .None }
-    .Some(Asked { text: w.label.clone(), style: move style, lit, key, w: std.f32.round(w.w * 2.0).to_u64(), h: std.f32.round(w.h * 2.0).to_u64() })
+    .Some(Asked { text: w.label.clone(), style: move style, lit, key, box, corners, w: std.f32.round(w.w * 2.0).to_u64(), h: std.f32.round(w.h * 2.0).to_u64() })
 }
 
 priv fn last_word(s: str) -> u64 {
@@ -122,11 +130,40 @@ pub fn Asked.fitted(a: Asked, wide: f32) -> nz.model.TextStyle {
     style
 }
 
-/// The drawn text in the middle of an empty picture of the box's size.
+/// How high a sample's box is, and the corners of a box nobody rounded, as shares of a letter's size.
+priv const LINE: f32 = 24.0
+priv const USUAL_CORNERS: f32 = 0.25
+
+/// How much of the pixel at `x`, `y` a box of `w` by `h` with rounded corners covers.
+priv fn covers(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let dx = std.num.max<f32>(0.0, std.num.max<f32>(r - x, x - (w - r)))
+    let dy = std.num.max<f32>(0.0, std.num.max<f32>(r - y, y - (h - r)))
+    let out = if dx > 0.0 && dy > 0.0 { r - std.f32.sqrt(dx * dx + dy * dy) + 0.5 } else { 1.0 }
+    std.num.clamp<f32>(out, 0.0, 1.0)
+}
+
+/// The drawn text in the middle of an empty picture of the box's size, on its box.
 pub fn Asked.framed(a: Asked, rgba: [u8], w: u64, h: u64) -> Vec<u8> {
     let out = Vec.filled<u8>(a.w * a.h * 4, 0)
     let dx = (a.w.to_i64() - w.to_i64()) / 2
     let dy = (a.h.to_i64() - h.to_i64()) / 2
+    if a.box is .Some(ink) {
+        let (first, last) = (w, 0u64)
+        for x in 0..w { for y in 0..h { if rgba[(y * w + x) * 4 + 3] > 127u8 { first = std.num.min(first, x); last = std.num.max(last, x); break } } }
+        if first <= last {
+            let left = dx + first.to_i64() - 10
+            let wide = (last - first + 21).to_f32()
+            let top = (a.h.to_f32() - LINE * 2.0) * 0.5
+            let rgb = [(ink.rgb >> 16) & 255u32, (ink.rgb >> 8) & 255u32, ink.rgb & 255u32]
+            for y in 0..a.h { for x in 0..a.w {
+                let (bx, by) = ((x.to_i64() - left).to_f32() + 0.5, y.to_f32() - top + 0.5)
+                if bx < 0.0 || by < 0.0 || bx > wide || by > LINE * 2.0 { continue }
+                let to = (y * a.w + x) * 4
+                for k in 0..3u64 { out[to + k] = rgb[k].to_u8() }
+                out[to + 3] = std.f32.round(covers(bx, by, wide, LINE * 2.0, a.corners * 2.0) * ink.a * 255.0).to_u8()
+            } }
+        }
+    }
     for y in 0..h {
         let ty = y.to_i64() + dy
         if ty < 0 || ty >= a.h.to_i64() { continue }
@@ -134,7 +171,12 @@ pub fn Asked.framed(a: Asked, rgba: [u8], w: u64, h: u64) -> Vec<u8> {
             let tx = x.to_i64() + dx
             if tx < 0 || tx >= a.w.to_i64() { continue }
             let to = (ty.to_u64() * a.w + tx.to_u64()) * 4
-            for k in 0..4u64 { out[to + k] = rgba[(y * w + x) * 4 + k] }
+            let from = (y * w + x) * 4
+            let (top, under) = (rgba[from + 3].to_f32() / 255.0, out[to + 3].to_f32() / 255.0)
+            let all = top + under * (1.0 - top)
+            if all <= 0.0 { continue }
+            for k in 0..3u64 { out[to + k] = std.f32.round((rgba[from + k].to_f32() * top + out[to + k].to_f32() * under * (1.0 - top)) / all).to_u8() }
+            out[to + 3] = std.f32.round(all * 255.0).to_u8()
         }
     }
     out

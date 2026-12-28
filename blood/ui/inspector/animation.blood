@@ -1,0 +1,164 @@
+/// How a clip comes, goes and moves while it shows: a slot each for its entry, its exit and a loop, their length and the
+/// presets, each on a tile that plays it on the clip itself.
+namespace nz.ui.inspector.animation
+
+@derive(Copy, Eq, Show) pub enum Slot { In, Out, Loop }
+
+/// `slot` starts at In for each clip.
+pub struct State { slot: Slot = .In }
+
+pub enum Msg {
+    Show { slot: Slot }
+    /// Gives the clip an entry or an exit of this length, or takes it off.
+    Set { clip_id: str, out: bool, kind: Option<nz.model.AnimationKind>, duration_us: i64 }
+    /// Repeats a movement while the clip shows, or stops it.
+    Repeat { clip_id: str, to: Option<nz.model.LoopAnimation> }
+    /// How long the animation of the slot takes, in seconds.
+    Length { clip_id: str, slot: Slot, v: f64 }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorAnimation(m)) }
+
+fn name_of(kind: nz.model.AnimationKind) -> str { for (k, label) in nz.ui.presets.ANIMATIONS { if k == kind { return label.clone() } }; "" }
+fn loop_name(kind: nz.model.LoopKind) -> str { for (k, label, _) in nz.ui.presets.LOOPS { if k == kind { return label.clone() } }; "" }
+
+fn said(slot: str, a: nz.model.Animation) -> str { "$slot: ${name_of(a.kind)} ${nz.ui.numbers.fixed(a.duration_us.to_f64() / 1.0e6, 1)} s" }
+
+/// "In: Fade 0.5 s · Loop: Pulse", or None.
+fn summary(c: nz.model.Clip) -> str {
+    let parts: Vec<str> = []
+    if c.anim_in is .Some(a) { parts.push(said("In", a)) }
+    if c.anim_out is .Some(a) { parts.push(said("Out", a)) }
+    if c.anim_loop is .Some(a) { parts.push("Loop: ${loop_name(a.kind)}") }
+    if parts.is_empty() { "None" } else { std.text.join(parts, " · ") }
+}
+
+/// `folds`: under More of a video or a picture, where it says while folded what is set.
+pub fn section(e: nz.ui.Editor, c: nz.model.Clip, folds: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if !folds { u.section("animation", "Animation") { mut u => rows(e, c, mut u) }; return }
+    let words = summary(c)
+    u.fold_section("animation", "Animation", nz.ui.inspector.fold(e, .Animation, words, words != "None"), "", { mut _u => }) { mut u => rows(e, c, mut u) }
+}
+
+fn slot_id(s: Slot) -> str { match s { .In => "in", .Out => "out", .Loop => "loop" } }
+fn key_of(id: str, slot: Slot) -> str { "$id:anim-${slot_id(slot)}" }
+
+/// The slots and the length, which stay in view over the scrolling presets.
+const PINNED: f32 = 74.0
+
+fn rows(e: nz.ui.Editor, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let slot = e.screens.inspector_animation.slot
+    let most_us = nz.ui.project.max_animation_us(c.duration_us)
+    let now: Option<i64> = match slot {
+        .In => if c.anim_in is .Some(a) { .Some(a.duration_us) } else { .None }
+        .Out => if c.anim_out is .Some(a) { .Some(a.duration_us) } else { .None }
+        .Loop => if c.anim_loop is .Some(a) { .Some(a.duration_us) } else { .None }
+    }
+    let long = if slot is .Loop { now ?? nz.ui.presets.DEFAULT_ANIMATION_US } else { std.num.min(now ?? nz.ui.presets.DEFAULT_ANIMATION_US, most_us) }
+    let id = c.id.clone()
+    u.pinned("presets", PINNED, 12.0, { mut u =>
+        u.col("pinned-rows", w: .Fill, gap: 10.0) { mut u =>
+            u.segments("animation-slot", "Animation slot", slot_id(slot), slots(c)) { to => me(.Show { slot: if to == "in" { Slot.In } else if to == "out" { .Out } else { .Loop } }) }
+            let (least, most): (f64, f64) = if slot is .Loop { (nz.model.MIN_LOOP_ROUND_US.to_f64() / 1.0e6, nz.model.MAX_LOOP_ROUND_US.to_f64() / 1.0e6) } else { (0.1, most_us.to_f64() / 1.0e6) }
+            let off: Option<str> = if now is .None { .Some("Pick an animation first") } else { .None }
+            u.slider("animation-length", if slot is .Loop { "Each round" } else { "Duration" }, e.dragged(key_of(id, slot), long.to_f64() / 1.0e6), nz.ui.kit.Range { min: least, max: most, step: 0.1, unit: "s", format: .Some(nz.ui.inspector.tenth), off }, nz.ui.kit.RowSpec { tip: if now is .None { "Pick an animation first" } else { "" } }) { v => me(.Length { clip_id: id.clone(), slot, v }) }
+        }
+    }) { mut u =>
+        let room = u.room()
+        if room > 0.0 { if slot is .Loop { loops(e, c, room, mut u) } else { ends(e, c, slot is .Out, long, room, mut u) } }
+    }
+}
+
+fn slots(c: nz.model.Clip) -> Vec<nz.ui.kit.Opt> {
+    [
+        nz.ui.kit.Opt { id: "in", label: "In", dot: c.anim_in is .Some(_), tip: if c.anim_in is .Some(a) { "In: ${name_of(a.kind)}" } else { "Entry animation" } },
+        nz.ui.kit.Opt { id: "out", label: "Out", dot: c.anim_out is .Some(_), tip: if c.anim_out is .Some(a) { "Out: ${name_of(a.kind)}" } else { "Exit animation" } },
+        nz.ui.kit.Opt { id: "loop", label: "Loop", dot: c.anim_loop is .Some(_), tip: if c.anim_loop is .Some(a) { "Loop: ${loop_name(a.kind)}" } else { "Animation that repeats while the clip shows" } },
+    ]
+}
+
+/// No animation, the first of the tiles.
+fn none(e: nz.ui.Editor, on: bool, w: f32, move msg: nz.ui.Msg, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.tile("animation-none", "None", on, w, move msg, nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(nz.ui.tiles.ratio(e)), tip: "No animation" }) { mut u =>
+        u.row("ban", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.BAN, size: 18.0, ink: nz.ui.kit.MUTED) }
+    }
+}
+
+fn ends(e: nz.ui.Editor, c: nz.model.Clip, out: bool, long: i64, room: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let text = c.content is .Text(_)
+    let all: Vec<(nz.model.AnimationKind, str)> = []
+    for (kind, label) in nz.ui.presets.ANIMATIONS { if text || !(kind is .Typewriter) { all.push((kind, label.clone())) } }
+    let now: Option<nz.model.AnimationKind> = if out { if c.anim_out is .Some(a) { .Some(a.kind) } else { .None } } else { if c.anim_in is .Some(a) { .Some(a.kind) } else { .None } }
+    let (cols, w) = nz.ui.kit.columns(room, nz.ui.tiles.least(e), 8.0)
+    let slot = if out { nz.model.edit.AnimationSlot.Out } else { nz.model.edit.AnimationSlot.In }
+    let id = c.id.clone()
+    u.grid("animation-tiles", all.len() + 1, cols, 8.0) { mut u, i =>
+        if i == 0 { none(e, now is .None, w, me(.Set { clip_id: id.clone(), out, kind: .None, duration_us: long }), mut u) }
+        else {
+            let (kind, label) = all[i - 1].clone()
+            u.tile("animation-$label", label, now == .Some(kind), w, me(.Set { clip_id: id.clone(), out, kind: .Some(kind), duration_us: long }), nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(nz.ui.tiles.ratio(e)) }) { mut u =>
+                nz.ui.tiles.picture(e, mut u, "animation/$id/$out/$label", nz.ui.tile_scenes.animation(c, slot, kind, long), w - 2.0, u.plays())
+            }
+        }
+    }
+}
+
+fn loops(e: nz.ui.Editor, c: nz.model.Clip, room: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now: Option<nz.model.LoopKind> = if c.anim_loop is .Some(a) { .Some(a.kind) } else { .None }
+    let (cols, w) = nz.ui.kit.columns(room, nz.ui.tiles.least(e), 8.0)
+    let id = c.id.clone()
+    u.grid("loop-tiles", nz.ui.presets.LOOPS.len() + 1, cols, 8.0) { mut u, i =>
+        if i == 0 { none(e, now is .None, w, me(.Repeat { clip_id: id.clone(), to: .None }), mut u) }
+        else {
+            let (kind, label, long) = nz.ui.presets.LOOPS[i - 1]
+            u.tile("loop-$label", label, now == .Some(kind), w, me(.Repeat { clip_id: id.clone(), to: .Some(nz.ui.tile_scenes.loop_of(c, kind, long)) }), nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(nz.ui.tiles.ratio(e)) }) { mut u =>
+                nz.ui.tiles.picture(e, mut u, "loop/$id/$label", nz.ui.tile_scenes.looped(c, kind, long), w - 2.0, u.plays())
+            }
+        }
+    }
+}
+
+/// Brings the tile of the clip's animation in this slot into view, where its tiles show.
+pub fn show_chosen(mut e: nz.ui.Editor) {
+    let slot = e.screens.inspector_animation.slot
+    let key = ""
+    if e.selection.len() == 1 { if e.project() is .Some(p) { if p.clip(e.selection[0]) is .Some(c) {
+        match slot {
+            .In => if c.anim_in is .Some(a) { key = "animation-${name_of(a.kind)}" }
+            .Out => if c.anim_out is .Some(a) { key = "animation-${name_of(a.kind)}" }
+            .Loop => if c.anim_loop is .Some(a) { key = "loop-${loop_name(a.kind)}" }
+        }
+    } } }
+    if key != "" { e.cmds.show(key) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Show { slot } => { e.screens.inspector_animation.slot = slot; show_chosen(mut e) }
+        .Set { clip_id, out, kind, duration_us } => {
+            let slot = if out { nz.model.edit.AnimationSlot.Out } else { nz.model.edit.AnimationSlot.In }
+            let to: Option<nz.model.Animation> = if kind is .Some(k) { .Some(nz.model.Animation { kind: k, duration_us }) } else { .None }
+            e.edit([.SetAnimation { clip_id, slot, animation: to }], nz.ui.Edit {})
+        }
+        .Repeat { clip_id, to } => e.edit([.SetLoop { clip_id, r#loop: to }], nz.ui.Edit {})
+        .Length { clip_id, slot, v } => {
+            let key = key_of(clip_id, slot)
+            e.drag_to(key, v)
+            e.edit_from(me(.Length { clip_id, slot, v }), nz.ui.Edit { coalesce: key })
+        }
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Length { clip_id, slot, v } = m else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    let .Some(c) = p.clip(clip_id) else { return .Nothing }
+    let duration_us = nz.ui.time.round(v * 1.0e6)
+    match slot {
+        .In => if c.anim_in is .Some(a) { .Edit([.SetAnimation { clip_id: clip_id.clone(), slot: .In, animation: .Some(nz.model.Animation { duration_us, ..a }) }]) } else { .Nothing }
+        .Out => if c.anim_out is .Some(a) { .Edit([.SetAnimation { clip_id: clip_id.clone(), slot: .Out, animation: .Some(nz.model.Animation { duration_us, ..a }) }]) } else { .Nothing }
+        .Loop => if c.anim_loop is .Some(a) { .Edit([.SetLoop { clip_id: clip_id.clone(), r#loop: .Some(nz.model.LoopAnimation { duration_us, ..a }) }]) } else { .Nothing }
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Selected | .Opened { e.screens.inspector_animation.slot = .In } }

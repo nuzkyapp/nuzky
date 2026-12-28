@@ -14,6 +14,18 @@ pub fn find(p: nz.model.Project, id: str) -> Option<Found> from { p } {
     .Some(Found { clip: p.tracks[ti].clips[ci], track: p.tracks[ti] })
 }
 
+/// The clips `ids` with their tracks, in the order of `ids`, without those that are gone. It reads the project once however many
+/// there are.
+pub fn found(p: nz.model.Project, ids: [str]) -> Vec<Found> from { p } {
+    let place: Map<str, u64> = Map.new()
+    for i in 0..ids.len { place.insert(ids[i].clone(), i) }
+    let at: Vec<Option<(u64, u64)>> = [Option<(u64, u64)>.None for _ in ids]
+    for ti in 0..p.tracks.len() { for ci in 0..p.tracks[ti].clips.len() { if place.get_view_str(p.tracks[ti].clips[ci].id) is .Some(i) { at[i] = .Some((ti, ci)) } } }
+    let out: Vec<Found> = []
+    for x in at { if x is .Some(o) { out.push(Found { clip: p.tracks[o.0].clips[o.1], track: p.tracks[o.0] }) } }
+    out
+}
+
 pub fn all_clips(p: nz.model.Project) -> Vec<view nz.model.Clip> from { p } {
     let out: Vec<view nz.model.Clip> = []
     for ti in 0..p.tracks.len() {
@@ -107,7 +119,7 @@ pub fn split_targets(p: nz.model.Project, selection: [str], time_us: i64) -> Vec
     let touched = false
     for t in p.tracks {
         for c in t.clips {
-            if !has(selection, c.id) || !touches(c, time_us) { continue }
+            if !touches(c, time_us) || !has(selection, c.id) { continue }
             touched = true
             if can_split_clip(c, time_us, p.canvas.fps) { out.push(c.id.clone()) }
         }
@@ -127,7 +139,7 @@ pub fn has(ids: [str], id: str) -> bool {
 pub fn split_blocker(p: nz.model.Project, selection: [str], time_us: i64) -> Option<str> {
     if split_targets(p, selection, time_us).len() > 0 { return .None }
     let (touched, at_edge) = (false, false)
-    for t in p.tracks { for c in t.clips { if has(selection, c.id) && touches(c, time_us) { touched = true } } }
+    for t in p.tracks { for c in t.clips { if touches(c, time_us) && has(selection, c.id) { touched = true } } }
     if !touched {
         if locked_main(p) is .Some(main) {
             for c in main.clips { if can_split_clip(c, time_us, p.canvas.fps) { return .Some("unlock the ${if main.name == "" { "Video" } else { main.name }} track") } }
@@ -200,10 +212,13 @@ pub fn look_names(clipboard: [nz.model.edit.CopiedClip]) -> str {
 }
 
 /// Why a clip's sound cannot be detached, or None when it can.
-pub fn detach_blocker(p: nz.model.Project, clip: nz.model.Clip) -> Option<str> {
+pub fn detach_blocker(p: nz.model.Project, clip: nz.model.Clip) -> Option<str> { detach_blocker_on(p, clip, on_audio_track(p, clip.id)) }
+
+/// The same for a clip whose track is known, so that asking for many clips does not look for each.
+pub fn detach_blocker_on(p: nz.model.Project, clip: nz.model.Clip, on_audio: bool) -> Option<str> {
     let .Media(m) = clip.content else { return .Some("Text clips have no sound") }
     let .Some(asset) = p.asset(m.asset_id) else { return .Some("Only video clips have sound to detach") }
-    if !(asset.kind is .Video) || on_audio_track(p, clip.id) { return .Some("Only video clips have sound to detach") }
+    if !(asset.kind is .Video) || on_audio { return .Some("Only video clips have sound to detach") }
     if clip.is_freeze() { return .Some("A freeze frame has no sound") }
     if !asset.has_audio { return .Some("This video has no sound") }
     if m.volume <= 0.0 { return .Some("Sound is already detached or muted") }

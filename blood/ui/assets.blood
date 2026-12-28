@@ -44,6 +44,7 @@ priv fn all(lists: [[str]]) -> Vec<str> { let out: Vec<str> = []; for l in lists
 /// Every kind of file Nuzky opens.
 pub fn media() -> Vec<str> { all([VIDEO, AUDIO, IMAGE]) }
 pub fn pictures() -> Vec<str> { all([VIDEO, IMAGE]) }
+pub fn images() -> Vec<str> { all([IMAGE]) }
 
 priv fn of_kind(k: nz.model.AssetKind) -> Vec<str> { match k { .Video => all([VIDEO]), .Audio => all([AUDIO]), .Image => all([IMAGE]) } }
 
@@ -67,6 +68,13 @@ priv fn open_id(e: nz.ui.Editor) -> str { if e.snap is .Some(s) { nz.ui.timeline
 /// another. `plugins` says that the person added them for the video, so the plugins turned on for that run.
 pub fn import(mut e: nz.ui.Editor, paths: Vec<str>, move to: Option<nz.ui.drop.Target>, plugins: bool) {
     if paths.is_empty() || e.locked() { return }
+    let keys = announce(mut e, paths)
+    let target: Option<Box<nz.ui.drop.Target>> = match move to { .Some(t) => .Some(Box.new(move t)), .None => .None }
+    e.ask_for(.ImportMedia { paths: paths.clone(), expected_epoch: e.epoch() }, me(.Imported { keys, to: target, plugins, on: open_id(e) }))
+}
+
+/// Shows files in Media while they are read; the answer to their `ImportMedia` ends that with `took` and these keys.
+pub fn announce(mut e: nz.ui.Editor, paths: Vec<str>) -> Vec<u64> {
     let keys: Vec<u64> = []
     for p in paths {
         let key = e.screens.assets.next
@@ -74,8 +82,23 @@ pub fn import(mut e: nz.ui.Editor, paths: Vec<str>, move to: Option<nz.ui.drop.T
         keys.push(key)
         e.importing.push(nz.ui.Importing { key, name: nz.ui.import_text.file_name(p), kind: nz.ui.media_kind(p) ?? .Video })
     }
-    let target: Option<Box<nz.ui.drop.Target>> = match move to { .Some(t) => .Some(Box.new(move t)), .None => .None }
-    e.ask_for(.ImportMedia { paths: paths.clone(), expected_epoch: e.epoch() }, me(.Imported { keys, to: target, plugins, on: open_id(e) }))
+    keys
+}
+
+/// For a screen that asked for `ImportMedia` itself: takes the project with the files, says what went wrong and answers the ids
+/// of the media.
+pub fn took(mut e: nz.ui.Editor, keys: Vec<u64>, move answer: nz.app.api.Answer) -> Vec<str> {
+    e.importing.retain { i => !keys.contains(i.key) }
+    match move answer {
+        .ImportMedia(r) => {
+            let nz.app.api.ImportResult { snapshot, added, failed, silent } = move r
+            e.set_snap(move snapshot, .Kept)
+            say_import(mut e, failed, silent)
+            added
+        }
+        .Failed { message } => { e.error(message); [] }
+        _ => []
+    }
 }
 
 /// Puts media of the project in its empty shots from the one of the clip `from` on, as one undo step, and says what did not

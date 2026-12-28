@@ -68,6 +68,7 @@ pub fn button(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, f: nz.ui.fonts.Font
 
 priv const LIST_W: f32 = 260.0
 priv const LIST_H: f32 = 360.0
+priv const LEAST_H: f32 = 240.0
 
 /// The list under the button, drawn at the end of the window while it is open. `button_w` is how wide the button is.
 pub fn list(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, f: nz.ui.fonts.Fonts, button_w: f32) {
@@ -75,7 +76,7 @@ pub fn list(mut u: nz.ui.kit.Ui<Msg>, p: Picker, v: Value, f: nz.ui.fonts.Fonts,
     let all = items(p, v, f)
     let family = if v.mixed { nz.ui.fonts.DEFAULT } else { v.shown_family() }
     let w = std.num.max<f32>(LIST_W, button_w)
-    u.popover("fonts", "Fonts", "font", .Close, nz.ui.kit.PopoverSpec { w, h: .Some(LIST_H), gap: 4.0, pad: nz.ui.kit.Edges {}, focus: "font-search" }) { mut u =>
+    u.popover("fonts", "Fonts", "font", .Close, nz.ui.kit.PopoverSpec { w, h: .Some(LIST_H), least: LEAST_H, gap: 4.0, pad: nz.ui.kit.Edges {}, focus: "font-search" }) { mut u =>
         u.col("search-box", w: .Fill, pad: nz.ui.kit.pad(4.0, 4.0)) { mut u =>
             let keys: Vec<nz.ui.kit.Key<Msg>> = []
             let n = all.len()

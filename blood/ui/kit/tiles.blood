@@ -98,6 +98,93 @@ fn Ui.near<M: std.Storable + std.Clone>(u: Ui<M>, heights: Vec<f32>, top: f32) -
     (first, last, before, after)
 }
 
+/// Rows of one height in a `Ui.scroll`, as many as there are: only those near what is in view are drawn, wherever the list
+/// stands in it, and the others keep their room. `body` draws row `i`, `h` tall; `gap` follows each but the last.
+@inline
+pub fn Ui.even_rows<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, h: f32, gap: f32, body: |mut Ui<M>, u64| -> ()) {
+    let (first, last) = u.near_rows(key, n, h + gap)
+    let g = u.open(.Col, key, Lay { w: .Fill, h: .Px(std.num.max<f32>(0.0, n.to_f32() * (h + gap) - gap)), gap })
+    if u.goes_in() {
+        if first > 0 { u.shape("before", w: .Fill, h: .Px(first.to_f32() * (h + gap) - gap)) }
+        for i in first..last { body(mut u, i) }
+    }
+    u.shut(move g)
+}
+
+fn Ui.near_rows<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, step: f32) -> (u64, u64) {
+    let (own, by) = (u.child_id(key), u.place().scroller)
+    let (from, view) = if u.rect_of(own) is .Some(r) && u.rect_of(by) is .Some(s) { (s.y - r.y, s.h) } else { (0.0f32, u.mem.h) }
+    let first = std.f32.floor(std.num.max<f32>(0.0, from - MARGIN_IN_VIEW) / step).to_u64()
+    let last = std.f32.ceil(std.num.max<f32>(0.0, from + view + MARGIN_IN_VIEW) / step).to_u64()
+    (std.num.min<u64>(first, n), std.num.min<u64>(last, n))
+}
+
+/// Children of these widths beside each other, going on in the next line where one no longer fits in `room`: `flex-wrap`.
+@inline
+pub fn Ui.flow<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, widths: Vec<f32>, room: f32, gap: f32, body: |mut Ui<M>, u64| -> ()) {
+    let ends = lines_in(widths, room, gap)
+    let g = u.open(.Col, key, Lay { w: .Fill, gap })
+    if u.goes_in() {
+        let from: u64 = 0
+        for end in ends {
+            let row = u.open(.Row, "line-$from", Lay { w: .Fill, gap, align: .Center })
+            for i in from..end { body(mut u, i) }
+            u.shut(move row)
+            from = end
+        }
+    }
+    u.shut(move g)
+}
+
+/// Where each line of `flow` ends.
+fn lines_in(widths: Vec<f32>, room: f32, gap: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let (from, used): (u64, f32) = (0, 0.0)
+    for i in 0..widths.len() {
+        if i > from && used + gap + widths[i] > room + 0.01 { out.push(i); from = i; used = 0.0 }
+        used += widths[i] + (if i > from { gap } else { 0.0 })
+    }
+    if widths.len() > 0 { out.push(widths.len()) }
+    out
+}
+
+/// A wrapped text whose beginning, `first`, stands out in `fg` before the rest in the look's own colour.
+pub fn Ui.lead<M: std.Storable + std.Clone>(mut u: Ui<M>, first: str, rest: str, look: Type) {
+    u.col("", w: .Fill) { mut u =>
+        let room = u.room()
+        let strong = Type { ink: FG, fit: .Hug, ..look }
+        let plain = Type { fit: .Hug, ..look }
+        let space = u.width_of(" ", plain)
+        let lines: Vec<(str, str)> = [("", "")]
+        let used: f32 = 0.0
+        for (text, lit) in [(first.clone(), true), (rest.clone(), false)] {
+            for word in text.split_whitespace() {
+                let w = u.width_of(word, plain)
+                if used > 0.0 && room > 0.0 && used + space + w > room { lines.push(("", "")); used = 0.0 }
+                used += w + (if used > 0.0 { space } else { 0.0 })
+                let n = lines.len() - 1
+                if lit { if lines[n].0 != "" { lines[n].0.push(" ") }; lines[n].0.push(word) } else { if lines[n].1 != "" { lines[n].1.push(" ") }; lines[n].1.push(word) }
+            }
+        }
+        for i in 0..lines.len() {
+            u.row("line-$i", gap: space) { mut u =>
+                if lines[i].0 != "" { u.label(lines[i].0, strong) }
+                if lines[i].1 != "" { u.label(lines[i].1, plain) }
+            }
+        }
+    }
+}
+
+/// How wide `Ui.chip` with this label is, for `flow`.
+pub fn Ui.chip_w<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str) -> f32 { half(u.width_of(label, size: 12.0, weight: .Medium) + 20.0) }
+
+/// Whether the keyboard is on the control at the end of this way of keys, for what shows under the pointer: a control drawn in
+/// `Ui.press` stands under "in" of that one.
+pub fn Ui.keyed_at<M: std.Storable + std.Clone>(u: Ui<M>, way: Vec<str>) -> bool { u.mem.focus_seen && u.mem.focus == u.id_in(way) }
+
+/// The same however the keyboard came there, by a press of the pointer too.
+pub fn Ui.has_way<M: std.Storable + std.Clone>(u: Ui<M>, way: Vec<str>) -> bool { u.mem.focus == u.id_in(way) }
+
 /// Rows this near to the part in view are drawn too, so the arrow keys find the next row and a turn of the wheel shows no gap.
 const MARGIN_IN_VIEW: f32 = 160.0
 
@@ -125,6 +212,24 @@ pub fn Ui.two_lines_after<M: std.Storable + std.Clone>(mut u: Ui<M>, lead: str, 
             u.label("${whole[n..i]}", look)
         }
         if i < whole.len() { u.label(std.text.trim("${whole[i..whole.len()]}"), Type { fit: .Cut, ..look }) }
+    }
+}
+
+/// A text of at most `most` lines in `w` px whose end, `tail`, has a colour of its own.
+pub fn Ui.two_inks<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, tail: str, most: u64, w: f32, look: Type, ink: Ink) {
+    let whole = "$text$tail"
+    let lines = u.wrapped(whole, look, w)
+    if lines.len() > most { lines.truncate(most); lines[most - 1].1 = whole.len() }
+    u.col("", w: .Px(w)) { mut u =>
+        for n in 0..lines.len() {
+            let (a, b) = lines[n]
+            let mid = std.num.clamp<u64>(text.len(), a, b)
+            u.row("line-$n", w: .Fill) { mut u =>
+                if mid > a { u.words("${whole[a..mid]}", Type { fit: if mid == b { .Cut } else { .Hug }, ..look }) }
+                if b > mid { u.words("${whole[mid..b]}", Type { fit: .Cut, ink, ..look }) }
+            }
+        }
+        if u.mem.recording && !u.v.is_probe { let _ = u.see(Seen { id: u.place().id, key: "", role: .Text, name: whole.clone() }) }
     }
 }
 
@@ -209,6 +314,14 @@ pub fn Ui.press_opens<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
     u.shut_control(move g, move inner)
     u.undim(lay.dim < 1.0)
     open
+}
+
+/// Names the container being drawn for `Cmds.show`, which scrolls the whole of it into view.
+pub fn Ui.shown_as<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) {
+    if u.v.is_probe { return }
+    let id = u.place().id
+    u.frame.keys.push((key.clone(), id))
+    u.held_by(id)
 }
 
 /// Names the container being drawn for `Cmds.enter`.

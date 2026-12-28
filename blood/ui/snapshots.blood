@@ -36,6 +36,10 @@ pub fn taken(move a: nz.app.api.Answer) -> (Option<nz.session.Snapshot>, nz.app.
         .ZoomOnClicks(r) => { let snap = r.snapshot.clone(); (move snap, .ZoomOnClicks(move r)) }
         .ApplyZooms(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .ApplyZooms(move r)) }
         .CutToBeat(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .CutToBeat(move r)) }
+        .RunPlugin(v) => {
+            let snap: Option<nz.session.Snapshot> = if v.get("snapshot") is .Some(s) && !s.is_null() { nz.ui.plugins.read<nz.session.Snapshot>(s) } else { .None }
+            (move snap, .RunPlugin(move v))
+        }
         other => (.None, move other)
     }
 }

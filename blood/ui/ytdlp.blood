@@ -1,0 +1,40 @@
+/// The offer to download yt-dlp, through which songs and videos from YouTube come: Nuzky keeps a copy of its own, so nobody
+/// needs a terminal, and it also takes the place of one the person installed that is out of date.
+namespace nz.ui.ytdlp
+
+/// The tool's name in a sentence, where no line may break in it: its hyphen is a non-breaking one.
+pub const NAME: str = "yt‑dlp"
+
+@derive(Copy, Eq, Show) pub enum Of { Song, Video }
+
+pub struct Offer {
+    pub of: Of
+    pub outdated: bool = false
+    /// How far the download is, from 0 to 1; None while there is none.
+    pub installing: Option<f32> = .None
+    pub install: nz.ui.Msg
+}
+
+/// The tool is missing here or too old for what was asked.
+pub fn needed(error: str) -> bool { error.starts_with("YTDLP_MISSING") || error.starts_with("YTDLP_OUTDATED") }
+
+pub fn words(o: Offer) -> str {
+    let what = if o.of is .Song { "song" } else { "video" }
+    if o.outdated { return "The $NAME on this computer couldn't get this $what, probably because it's out of date. Nuzky can download its own and keep it updated." }
+    "${if o.of is .Song { "Music from YouTube comes" } else { "Videos from YouTube come" }} through $NAME, a free tool. Nuzky can download it for you."
+}
+
+pub fn draw_offer(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, o: Offer) {
+    u.row(key, w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        if o.installing is .Some(share) {
+            u.row("how-far", w: .Fill, gap: 3.0) { mut u =>
+                u.label("Downloading yt-dlp…", size: 12.0, ink: nz.ui.kit.MUTED)
+                u.label("${std.f32.round(share * 100.0).to_i64()}%", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+            }
+            u.button("stop-ytdlp", "Stop", nz.ui.sounds.me(.Cancel { id: "yt-dlp" }), h: 28.0, size: 12.0)
+        } else {
+            u.label(words(o), size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            u.button("get-ytdlp", "Download yt-dlp", o.install.clone(), look: .Primary, h: 28.0, size: 12.0)
+        }
+    }
+}

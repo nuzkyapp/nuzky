@@ -2,8 +2,6 @@
 /// Searching and downloading are in `nz.mcp.sounds`, shared with agents.
 namespace nz.shell
 
-priv const SOUND_PROGRESS: str = "sound"
-
 /// Has ChatGPT make the sound `description` asks for, into the library; `SoundCancel` with "make-sound" stops it.
 fn App.make_sound(a: App, description: str, kind: nz.mcp.sounds.Kind, seconds: f64) -> nz.mcp.sounds.Sound needs { Working } fails { nz.model.Error } {
     a.errand("sound:make-sound", "BUSY: ChatGPT is already making a sound", { stop => try nz.mcp.sounds.make(description, kind, seconds, { => is_up(stop) }) })?
@@ -13,7 +11,7 @@ fn App.make_sound(a: App, description: str, kind: nz.mcp.sounds.Kind, seconds: f
 fn App.install_ytdlp(a: App) needs { Working } fails { nz.model.Error } {
     let last: f32 = -1.0
     a.errand("sound:yt-dlp", "BUSY: yt-dlp is already downloading", { stop =>
-        stop.with({ s => try nz.mcp.youtube.install(s, { done => a.tell_progress(SOUND_PROGRESS, "yt-dlp", done, mut last) }) })
+        stop.with({ s => try nz.mcp.youtube.install(s, { done => a.tell_progress(nz.app.api.SOUND_PROGRESS, "yt-dlp", done, mut last) }) })
     })?
 }
 
@@ -22,7 +20,7 @@ fn App.install_ytdlp(a: App) needs { Working } fails { nz.model.Error } {
 fn App.preview_sound(a: App, id: str) -> nz.app.api.PreviewStarted needs { Working } fails { nz.model.Error } {
     let last: f32 = -1.0
     a.play_file(id, { stop =>
-        match try nz.mcp.sounds.fetch(id, a.cache, { => is_up(stop) }, { done => a.tell_progress(SOUND_PROGRESS, id, done, mut last) }) { .Ok((path, _)) => .Ok(path), .Err(why) => .Err(why) }
+        match try nz.mcp.sounds.fetch(id, a.cache, { => is_up(stop) }, { done => a.tell_progress(nz.app.api.SOUND_PROGRESS, id, done, mut last) }) { .Ok((path, _)) => .Ok(path), .Err(why) => .Err(why) }
     })?
 }
 
@@ -72,7 +70,7 @@ fn App.add_sound(a: App, id: str, start_us: i64, epoch: Option<str>) -> nz.sessi
     if existing is .None {
         let last: f32 = -1.0
         asset = .Some(a.errand("sound:$id", "BUSY: this sound is already being added", { stop =>
-            try nz.mcp.sounds.asset(id, a.cache, { => is_up(stop) }, { done => a.tell_progress(SOUND_PROGRESS, id, done, mut last) })
+            try nz.mcp.sounds.asset(id, a.cache, { => is_up(stop) }, { done => a.tell_progress(nz.app.api.SOUND_PROGRESS, id, done, mut last) })
         })?)
     }
     let snap = a.edit(nz.app.sounds.add_edits(existing, move asset, start_us), .None, here, epoch)?

@@ -314,7 +314,17 @@ fn Ui.undim<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {
     u.places[ix].dims = u.places[ix].dims - 1
 }
 
-@derive(Copy, Eq, Show) pub enum Look { Primary, Secondary, Ghost, Plain, Danger, Bar, Accent }
+@derive(Copy, Eq, Show) pub enum Look {
+    Primary
+    Secondary
+    Ghost
+    Plain
+    Danger
+    Bar
+    Accent
+    /// Words in `accent` without a box until the pointer is over them, such as Fix with AI.
+    Words
+}
 
 pub struct ButtonSpec {
     pub look: Look = .Secondary
@@ -324,6 +334,8 @@ pub struct ButtonSpec {
     /// An icon after the words, such as a chevron.
     pub after: Option<Icon> = .None
     pub icon_size: f32 = 15.0
+    /// The colour of `icon`, that of the words when left out.
+    pub icon_ink: Option<Ink> = .None
     /// The size and the colour of `after`, those of the words when left out.
     pub after_size: Option<f32> = .None
     pub after_ink: Option<Ink> = .None
@@ -362,6 +374,7 @@ fn Look.skin(l: Look, over: bool, off: bool) -> Skin {
         }
         .Secondary => Skin { lay: Lay { fill: white(if over { 0.14 } else { 0.09 }), ..edge }, ink: FG, weight: .Medium }
         .Ghost => Skin { lay: Lay { fill: if over { white(0.08) } else { CLEAR } }, ink: if over { FG } else { MUTED }, weight: .Medium }
+        .Words => Skin { lay: Lay { fill: if over { white(0.08) } else { CLEAR } }, ink: ACCENT, weight: .Medium }
         .Plain => Skin { lay: Lay { fill: white(if over { 0.12 } else { 0.06 }) }, ink: FG, weight: .Medium }
         .Danger => Skin { lay: Lay { fill: DANGER.fade(if over { 0.25 } else { 0.15 }), line: DANGER.fade(0.4) }, ink: DANGER, weight: .Medium }
         .Bar => {
@@ -404,11 +417,14 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     how.size = if wide is .Some(pt) { .Some((pt, spec.h)) } else { .None }
     let lay = Lay { w: if wide is .Some(pt) { Len.Px(pt) } else { .Fill }, h: .Px(spec.h), radius: spec.radius ?? (if spec.pill { ROUND } else { 8.0 }), gap: spec.gap, align: .Center, justify: .Center, ..skin.lay }
     if s.down { lay.fill = lay.fill.over(u.place().ground).brightness(0.9) }
+    let room: f32 = if wide is .Some(pt) { pt } else if u.rect_of(u.child_id(key)) is .Some(r) { r.w } else { 0.0 }
+    let tight = room > 0.0 && inner + side * 2.0 > room + 0.5
+    if tight { lay.pad = pad(side, 0.0) }
     u.dimmed(off)
     let (g, row) = u.open_control(key, if spec.name == "" { label } else { spec.name }, lay, s, move how, move act)
     let ink = if s.down { look.ink.brightness(0.9) } else { look.ink }
-    if spec.icon is .Some(i) { u.icon(i, size: spec.icon_size, ink: ink) }
-    if label != "" { u.words(label, Type { ink, ..look }) }
+    if spec.icon is .Some(i) { u.icon(i, size: spec.icon_size, ink: spec.icon_ink ?? ink) }
+    if label != "" { u.words(label, Type { ink, fit: if tight { .Cut } else { .Hug }, ..look }) }
     if spec.after is .Some(i) { u.icon(i, size: tail, ink: spec.after_ink ?? ink) }
     u.shut_control(move g, move row)
     u.undim(off)
@@ -469,22 +485,31 @@ fn Ui.icon_button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name
     u.undim(off)
 }
 
-pub struct ChipSpec { pub tint: Option<Ink> = .None, pub off: Option<str> = .None, pub tip: str = "" }
+pub struct ChipSpec {
+    pub tint: Option<Ink> = .None
+    /// The colour of its words while it is on.
+    pub ink: Option<Ink> = .None
+    /// The most it takes before its words are cut.
+    pub max_w: f32 = 0.0
+    pub off: Option<str> = .None
+    pub tip: str = ""
+}
 
 /// A 26 px capsule that toggles, as the kinds of sound effects: `Chip`.
 pub fn Ui.chip<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, move msg: M, spec: ChipSpec = ChipSpec {}) {
     let how = u.under_lock(Hit<M> { off: spec.off.clone(), on: .Some(on), tip: spec.tip.clone() })
     let off = how.off is .Some(_)
     let s = u.stand(key, off)
-    let look = Type { size: 12.0, weight: .Medium, ink: if on || s.over { FG } else { MUTED } }
+    let look = Type { size: 12.0, weight: .Medium, ink: if on { spec.ink ?? FG } else if s.over { FG } else { MUTED } }
     let tint = spec.tint ?? ACCENT
-    let w = half(u.width_of(label, look) + 20.0)
+    let whole = half(u.width_of(label, look) + 20.0)
+    let w = if spec.max_w > 0.0 { std.num.min<f32>(whole, spec.max_w) } else { whole }
     how.size = .Some((w, 26.0))
     let lay = Lay { w: .Px(w), h: .Px(26.0), radius: ROUND, align: .Center, justify: .Center, fill: if on { tint.fade(0.18) } else { white(0.06) }, line: if on { tint.fade(0.5) } else { CLEAR } }
     if on && s.over { lay.fill = lay.fill.over(u.place().ground).brightness(1.25) }
     u.dimmed(off)
     let (g, row) = u.open_control(key, label, lay, s, move how, .Say { msg: move msg })
-    u.words(label, look)
+    u.words(label, Type { max_w: if w < whole { w - 20.0 } else { 0.0 }, ..look })
     u.shut_control(move g, move row)
     u.undim(off)
 }

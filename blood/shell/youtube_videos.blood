@@ -24,7 +24,7 @@ fn App.fetch_video(a: App, id: str) -> nz.app.api.VideoPreview needs { Working }
 priv const NO_VIDEO: str = "CANCELLED: the download stopped"
 
 priv fn App.show_video(a: App, id: str, stop: std.sync.Shared<std.sync.Atomic<bool>>, mut last: f32) -> nz.app.api.VideoPreview needs { Working } fails { nz.model.Error } {
-    let got = stop.with({ s => try nz.mcp.videos.fetch(id, a.cache, s, { done => a.tell_progress("youtube-video", id, done, mut last) }) })
+    let got = stop.with({ s => try nz.mcp.videos.fetch(id, a.cache, s, { done => a.tell_progress(nz.app.api.VIDEO_PROGRESS, id, done, mut last) }) })
     let download = got?
     let picture = probed_as(download.picture, PICTURE)?
     let sound = probed_as(download.sound, SOUND)?
