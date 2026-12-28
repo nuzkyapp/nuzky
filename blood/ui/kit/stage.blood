@@ -117,6 +117,7 @@ pub struct Stage<M> {
     gesture: u64 = 0
     /// What `Cmds.held` says of the messages of this turn: the driver of a test holds a key with it.
     pub holding: Held = .No
+    told: Vec<(str, bool)> = []
 }
 
 struct More<M> {
@@ -921,6 +922,7 @@ fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now
             if move action is .Some((label, msg)) { words = .Some(move label); g.does.push(ToastDoes<M> { id, second: false, msg: move msg }) }
             if move secondary is .Some((label, msg)) { second = .Some(move label); g.does.push(ToastDoes<M> { id, second: true, msg: move msg }) }
             if g.minds[0].toasts.len() == 0 { g.more[0].toasts_seen = now }
+            if g.minds[0].heard { g.told.push(("$text", kind is .Error)) }
             let gone = add_toast(mut g.minds[0].toasts, Toast { id, kind, text: move text, sticky, tag: move tag, action: move words, secondary: move second, left_ns: Toast.lifetime(kind, sticky, acts) })
             g.does.retain { d => !gone.contains(d.id) }
             g.more[0].toasts_at = now + 1
@@ -1043,6 +1045,7 @@ pub fn Stage.spoken<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) -> 
     let .Some(slot) = g.runner.take_slot(ix) else { return "" }
     let said = slot.session.scene.a11y.speak(id)
     g.runner.restore_slot(ix, move slot)
+    for v in g.frames[0].voices { if v.id == id.bits { return told_as(said, v.role) } }
     said
 }
 

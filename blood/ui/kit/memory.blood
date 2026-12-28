@@ -159,6 +159,7 @@ pub struct Frame<M> {
     faces: Vec<str> = []
     sheets: Vec<u64> = []
     cursors: Vec<Pointing> = []
+    voices: Vec<Voice> = []
 }
 
 /// Rows `h` tall pinned at the top of the scroller `by`, over what `held` lists from `from` to `to`.
@@ -202,6 +203,8 @@ pub struct Memory {
     sheets: Map<u64, Sheet> = Map.new()
     marked: Option<Marked> = .None
     cursor: Cursor = .Default
+    /// A screen reader listens.
+    heard: bool = false
 }
 
 @derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }

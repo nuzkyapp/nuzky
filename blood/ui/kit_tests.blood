@@ -231,7 +231,7 @@ test "a slider drags, steps and stops at its ends" {
         d.focus("scale")
         d.key("Home")
         assert d.state.scale == 0.0
-        assert d.spoken("scale")? == "Scale, button, 0 %"
+        assert d.spoken("scale")? == "Scale, slider, 0 %"
         d.close()
     }
 }

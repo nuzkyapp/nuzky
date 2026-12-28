@@ -8,7 +8,6 @@ static NSString *text_of(const uint8_t *bytes, size_t len) {
   return len ? [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding] : nil;
 }
 
-NSWindow *nz_shell_window_named(NSString *name);
 
 /* The window server is asked, since AppKit keeps a sheet attached that never came onto the screen. */
 static bool on_screen(NSInteger number) {

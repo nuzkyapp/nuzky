@@ -259,7 +259,7 @@ pub fn Ui.shimmer<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, alp
 /// Names the open container for a screen reader, for a drawing without words.
 pub fn Ui.says<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
     let id = u.place().id
-    u.v.describe_pane_title(name)
+    u.named(id, name, .Group)
     if u.v.is_probe || !u.mem.recording { return }
     let n = u.frame.seen.len()
     for i in 0..n { let k = n - 1 - i; if u.frame.seen[k].id == id { u.frame.seen[k].name = name.clone(); u.frame.seen[k].role = .Image; break } }

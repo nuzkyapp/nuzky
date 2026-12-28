@@ -57,7 +57,7 @@ fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     let box = u.place().id
     let at = u.see(Seen { id: box, key: key.clone(), role: .Dialog, name: name.clone() })
     if at is .Some(_) { u.places[u.places.len() - 1].seen = at }
-    u.v.describe_pane_title(name)
+    u.named(u.place().id, name, .Dialog)
     (move scrim, move middle, move g)
 }
 
@@ -139,6 +139,7 @@ fn Ui.open_popover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let lay = Lay { w: .Px(spec.w), h: if tall is .Some(h) { Len.Px(h) } else { .Hug }, radius: spec.radius, pad: spec.pad, clip: spec.h is .Some(_) }
     let g = u.open(.Col, key, if spec.solid { lay.solid() } else { lay.overlay() })
     let at = u.see(Seen { id: u.place().id, key: key.clone(), role: if spec.menu { .Menu } else { .Dialog }, name: name.clone() })
+    u.named(u.place().id, name, if spec.menu { .Menu } else { .Dialog })
     if at is .Some(_) { u.places[u.places.len() - 1].seen = at }
     (move scrim, move middle, move g)
 }

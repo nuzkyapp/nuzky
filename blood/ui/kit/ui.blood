@@ -88,6 +88,8 @@ pub fn Lay.track(l: Lay) -> Lay { Lay { fill: white(0.045), line: white(0.05), .
     scroller: ui.Id = ui.Id.none()
     /// Locked and faded as one, so nothing inside fades once more.
     whole: bool = false
+    /// In a control, whose name `Ui.called` keeps.
+    inside: bool = false
     count: u64 = 0
 }
 
@@ -105,6 +107,8 @@ pub struct Ui<M> {
     lock: Vec<str>
     last: ui.Id = ui.Id.none()
     queued: Vec<QueuedMenu<M>> = []
+    /// The name of the control being drawn, whose own words need not be said twice.
+    called: str = ""
 }
 
 fn enter<M: std.Storable + std.Clone>(mut v: ui.View<Act<M>>, mut mem: Memory, place: Place) -> Ui<M> {
@@ -374,7 +378,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, reads, sticks, captures, named, held, pins, faces, films, plays, sheets, cursors } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, reads, sticks, captures, named, held, pins, faces, films, plays, sheets, cursors, voices } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -417,6 +421,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     u.frame.faces.append_move(move faces)
     u.frame.sheets.append_move(move sheets)
     u.frame.cursors.append_move(move cursors)
+    u.frame.voices.append_move(move voices)
     for q in move queued { u.queued.push(q.wrapped({ move c => wrap(move c) })) }
 }
 
@@ -492,7 +497,7 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
         for i in 0..n { u.paint_line(drawn[i], shifts[i], i.to_f32() * look.height(), look, ui.Font { align: ui.TextAlign.Left, ..font }, c) }
     }
     u.v.text_box("t", text, .Fill, if n > 0 { .Fill } else if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
-    if look.heading { u.v.describe_heading() }
+    if p.inside && u.called.contains(text) { u.v.decorative() } else if look.heading { u.v.describe_heading(); u.voice(u.v.scope_id().child("t"), .Heading) }
     u.last = u.v.scope_id()
     u.v.end(move g)
     let _ = u.see(Seen { id: u.last, key: "", role: if look.heading { .Heading } else { .Text }, name: text.clone() })

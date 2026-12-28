@@ -159,6 +159,7 @@ fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
     u.at("$key-at", x, y) { mut u =>
         u.col(key, Lay { w: .Px(w), h: .Px(tall), radius: 12.0, pad: pad(4.0, 4.0), clip: tall < h }.overlay()) { mut u =>
             let _ = u.see(Seen { id: u.place().id, key: key.clone(), role: .Menu, name: label.clone() })
+            u.named(u.place().id, label, .Menu)
             for i in 0..items.len() {
                 let e = items[i].clone()
                 if e.between {

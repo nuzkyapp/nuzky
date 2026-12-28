@@ -54,6 +54,7 @@ pub fn Ui.meter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
     if value > 0.0 { u.mark(0.0, 0.0, w * value, 6.0, 3.0, ink, ground) }
     u.mark(w * mark, 0.0, 1.0, 6.0, 0.0, white(0.35), if value > mark { ink } else { ground })
     u.shut(move g)
+    u.named(id, name, .Progress)
     u.v.describe(0u8, says)
     if u.mem.recording && !u.v.is_probe { for s in mut u.frame.seen { if s.id == id { s.role = .Progress; s.name = name.clone(); s.value = says.clone() } } }
 }

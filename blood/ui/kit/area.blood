@@ -166,6 +166,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     let clear = u.v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
     u.v.button_box("hit", name, .Fill, .Fill, clear, .Own { own: .Nothing })
     u.v.describe(if dead { ui.DISABLED } else { 0u8 }, value)
+    u.voice(hit, .Field)
     if look.h > 0.0 && n > shown && wide > 0.0 {
         let part = std.num.max<f32>(20.0, h * shown.to_f32() / n.to_f32())
         u.mark(wide - 8.0, 2.0 + top.to_f32() / (n - shown).to_f32() * (h - part - 4.0), 6.0, part, 3.0, white(0.14), ground)

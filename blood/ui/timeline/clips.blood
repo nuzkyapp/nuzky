@@ -105,6 +105,9 @@ fn icon_of(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip) -> nz.ui.ki
     }
 }
 
+/// How much of a carried clip hides what lies under it: 85 % in a browser, which the renderer mixes in linear light.
+priv const CARRIED: f32 = 0.9
+
 /// Draws a clip into its lane, whose left edge is the headers' right one and whose height is `h`.
 fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track, c: nz.model.Clip, key: str, s: Shown, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let view: f64 = (l.w - HEADER_COL).to_f64()
@@ -119,11 +122,12 @@ fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track,
     let caption = c.content is .Text(_) && t.is_captions()
     let tone = tone_of(p, t, c, s.selected)
     let fill = if caption && !s.selected { tone.fade(0.55).over(nz.ui.kit.PANEL) } else { tone }
-    let dim: f32 = if s.ghost { 0.85 } else { s.shown }
+    let dim: f32 = if s.ghost { 1.0 } else { s.shown }
+    let fade: f32 = if s.ghost { CARRIED } else { 1.0 }
     let faint: f32 = if t.hidden { 0.4 } else if s.dimmed { 0.35 } else { 1.0 }
     let shadow = if s.ghost { nz.ui.kit.Shadow { dy: 4.0, blur: 12.0, a: 0.5 } } else { nz.ui.kit.Shadow {} }
     let room = most(0.0, least(w, view - x))
-    u.put(key, nz.ui.kit.Spot { x: from.to_f32(), y: s.down, w: (to - from).to_f32(), h }, nz.ui.kit.Lay { fill, radius: 7.0, clip: true, dim, shadow }) { mut u =>
+    u.put(key, nz.ui.kit.Spot { x: from.to_f32(), y: s.down, w: (to - from).to_f32(), h }, nz.ui.kit.Lay { fill, radius: 7.0, clip: true, dim, fade, shadow }) { mut u =>
         if c.content is .Media(m) {
             if asset is .Some(a) {
                 if !sound && !empty { pictures(e, l, a, m, s, c, h, off, view - x, mut u) }

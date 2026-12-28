@@ -172,7 +172,7 @@ pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
         u.shape(key, w: .Px(w), h: .Px(h), fill: if drawn_here(name) { CLEAR } else { Ink { rgb: 0x2e2e33 } })
     }
     u.last = u.child_id(key)
-    if says != "" { let _ = u.see(Seen { id: u.last, key: key.clone(), role: .Image, name: says.clone() }) } else { u.v.decorative() }
+    if says != "" { u.named(u.last, says, .Image); let _ = u.see(Seen { id: u.last, key: key.clone(), role: .Image, name: says.clone() }) } else { u.v.decorative() }
 }
 
 /// The same filling a box of another shape, its middle showing: `object-cover`. `ratio` is the picture's own shape, width by

@@ -23,6 +23,8 @@ struct Shown {
     still: bool
     /// The shape of the pointer the main window shows, and the preview's.
     shapes: Vec<nz.ui.kit.Cursor> = [.Default, .Default]
+    /// What a screen reader was told stands in them.
+    voices: Vec<Vec<nz.ui.kit.Voice>> = [[], []]
     /// The main window is the one the person works in.
     front: bool = false
     /// Quit as with Cmd+Q, by the driver of the tests.
@@ -151,12 +153,9 @@ priv fn Loop.after(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.M
     s.e.now_ms = wall_ms()
     if !s.driven {
         s.e.window_full = Native.full_screen()
-        for win in [nz.ui.Win.Main, nz.ui.Win.Preview] {
-            let shape = stage.cursor(win)
-            if win.index() == 1 && s.preview is .None || s.shapes[win.index()] == shape { continue }
-            s.shapes[win.index()] = shape
-            Native.point(win.index() == 1, shape.code())
-        }
+        for win in [nz.ui.Win.Main, nz.ui.Win.Preview] { if win == .Main || s.preview is .Some(_) { show(win, mut s, stage) } }
+        stage.hears(Native.is_read())
+        for (text, urgent) in stage.take_told() { Native.announce(text, urgent) }
         if Native.adopt(s.title, false) && s.preview is .Some(_) { l.adopt_preview() }
     }
     l.bell.quiet()
@@ -179,6 +178,22 @@ priv fn Loop.after(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.M
     if !l.ask_to_close(said, mut s, mut stage) { return false }
     l.drive(mut s, mut stage)
     true
+}
+
+/// Tells a window what Blood's ui does not: the shape of the pointer, and what its controls are to a screen reader.
+priv fn show(win: nz.ui.Win, mut s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Native } {
+    let (i, preview) = (win.index(), win == .Preview)
+    let shape = stage.cursor(win)
+    if s.shapes[i] != shape {
+        s.shapes[i] = shape
+        Native.point(preview, shape.code())
+    }
+    let voices = stage.voices(win)
+    if s.voices[i] == voices { return }
+    let ids = [v.id for v in voices]
+    let codes = [v.code() for v in voices]
+    Native.stands(preview, ids.view_of(), codes.view_of())
+    s.voices[i] = move voices
 }
 
 /// Runs the requests the interface made: quick ones now, so that the next frame shows their answers.

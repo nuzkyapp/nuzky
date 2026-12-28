@@ -159,6 +159,7 @@ pub fn Ui.progress<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     }
     u.shut(move g)
     let percent = if known { "${std.f64.round(value * 100.0).to_i64()}%" } else { "working" }
+    u.named(id, name, .Progress)
     u.v.describe(0u8, percent)
     if u.mem.recording && !u.v.is_probe {
         for s in mut u.frame.seen { if s.id == id { s.role = .Progress; s.name = name.clone(); s.value = percent.clone() } }
