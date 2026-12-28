@@ -1,0 +1,38 @@
+namespace nz.app.speech
+
+priv fn request(language: str) -> SpeechRequest {
+    SpeechRequest { model: "fixture", language: language.clone(), refresh: false, any_model: false, timing: .Off, captions: .None }
+}
+
+test "a file recognised in a wrong language is recognised again once its own is chosen" {
+    provide { nz.app.Bench } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let store = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        // Recognised as Czech: one spoken in Czech, one in English, and one from before Nuzky looked.
+        let assets: Vec<nz.model.Asset> = []
+        let spoken: [(str, Option<str>); 3] = [("czech.mp4", .Some("cs")), ("english.mp4", .Some("en")), ("older.mp4", .None)]
+        for (name, heard) in spoken {
+            let asset = nz.app.transcript.file(dir, name, .Video)?
+            nz.app.transcript.store_words(store, asset)?
+            let .Some(stored) = store.get(asset)? else { fail failed("no transcript") }
+            store.put(asset, nz.session.transcripts.Record { heard: heard.clone(), ..stored.clone() })?
+            assets.push(asset)
+        }
+        for (language, files) in [("cs", ""), ("de", ""), ("en", "english.mp4"), ("auto", "english.mp4")] {
+            std.test.assert_eq(language, std.text.join(request(language).unheard(store, assets).map({ a => a.name.clone() }), " "), files)
+        }
+        std.test.assert_eq("spoken in Czech", request("cs").advice(store, assets.slice(0, 1)), "")
+        assert request("cs").advice(store, assets.slice(1, 2)).contains("english.mp4 sounds like English")
+        std.test.assert_eq("not looked for", request("cs").advice(store, assets.slice(2, 3)), "")
+        for i in [0u64, 2] { assert request("en").advice(store, assets.slice(i, i + 1)).contains("If it is spoken in English, choose Transcribe again") }
+        let .Some(older) = store.get(assets[2])? else { fail failed("no transcript") }
+        store.put(assets[2], nz.session.transcripts.Record { language: "ru", heard: .Some("ru"), ..older.clone() })?
+        // A guess Nuzky does not offer.
+        assert request("uk").advice(store, assets.slice(2, 3)).contains("If it is spoken in Ukrainian")
+        let .Some(english) = store.get(assets[1])? else { fail failed("no transcript") }
+        store.put(assets[1], nz.session.transcripts.Record { language: "en", ..english.clone() })?
+        std.test.assert_eq("a video in two languages", request("cs").advice(store, assets.slice(0, 2)), "")
+    }
+}

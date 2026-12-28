@@ -1,4 +1,5 @@
-/// The transcript as the panel shows it.
+/// The Transcript panel. Words belong to media files and are placed through the clips that play them, so every edit keeps them
+/// right; cuts are planned exactly as for agents.
 namespace nz.app.transcript
 
 /// A word where it is heard on the timeline; `i` numbers it for cuts.
@@ -16,28 +17,28 @@ namespace nz.app.transcript
     /// Sent back with a cut, which is refused once the speech moved or was recognised again.
     pub key: str
     pub words: Vec<Word>
-    pub pauses: Vec<nz.app.awaited.Pause>
+    pub pauses: Vec<nz.mcp.transcript.Pause>
     /// Pauses that play faster instead of being cut.
-    pub sped: Vec<nz.app.awaited.SpedPause>
+    pub sped: Vec<nz.mcp.transcript.SpedPause>
     /// Voice between words that recognition did not write, such as an "eee".
-    pub hesitations: Vec<nz.app.awaited.Hesitation>
+    pub hesitations: Vec<nz.mcp.transcript.Hesitation>
     /// Heard media without a transcript yet, those of `unavailable` included.
     pub untranscribed: Vec<str>
     /// Heard media whose words cannot show now, with why.
-    pub unavailable: Vec<nz.app.awaited.UnavailableTranscript>
+    pub unavailable: Vec<nz.mcp.transcript.UnavailableTranscript>
     /// Earlier attempts of restarted sentences, unfinished ones included, and filler words: what removing retakes cuts
     /// besides the pauses and hesitations.
     pub retakes: u64
     pub fillers: u64
     /// What cuts made from the transcript took out, where they lie now, in timeline order.
-    pub cuts: Vec<nz.app.awaited.CutView>
+    pub cuts: Vec<nz.mcp.transcript.CutView>
     /// Sentences said more than once, with every take, the cut ones too, and the one Remove retakes and pauses keeps.
-    pub takes: Vec<nz.app.awaited.TakeGroup>
+    pub takes: Vec<nz.mcp.takes.TakeGroup>
     /// Sent back with a choice of take, which is refused once the takes changed.
     pub takes_key: str
     /// The slider's step the pauses and the cuts below are for, and how tight it cuts; a cut sends the step back.
     pub level: u8
-    pub tightness: nz.app.awaited.Tightness
+    pub tightness: nz.mcp.transcript.Tightness
     /// How many times faster pauses play instead of being cut, which Remove retakes and pauses below is counted for.
     pub pause_speed: Option<f32>
     /// What Remove retakes and pauses would do: how many cuts, how many pauses it speeds up instead with `speed`, and the
@@ -47,4 +48,368 @@ namespace nz.app.transcript
     pub rough_cut_us: i64
     /// Why it cannot cut, such as speech overlapping other speech.
     pub rough_cut_error: Option<str>
+}
+
+/// What to cut; hesitations are named by the word before them.
+pub enum Target {
+    /// Inclusive word ranges.
+    Words { delete: Vec<nz.analysis.Between>, hesitations: Vec<u64> }
+    /// The pauses of the view, by index, or all of them, and its sped up pauses by index.
+    Pauses { only: Option<Vec<u64>>, hesitations: Vec<u64>, sped: Vec<u64> }
+    /// What the retake analysis suggests deleting, as for agents, every hesitation and every pause.
+    Retakes
+}
+
+/// What reading and cutting the transcript of the open project takes.
+pub bundle Cutting = { nz.session.Editing, nz.mcp.takes.Choosing }
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// The transcript at the slider's step `level`. Pauses get `speed` times faster instead of being cut; none cuts them.
+pub fn view(host: nz.session.host.Host, level: u8, speed: Option<f32>) -> TranscriptView needs { Cutting } fails { nz.model.Error } {
+    TranscriptView { level, ..view_at(host, nz.mcp.transcript.cut_level(level)?, speed)? }
+}
+
+fn view_at(host: nz.session.host.Host, tightness: nz.mcp.transcript.Tightness, speed: Option<f32>) -> TranscriptView
+    needs { Cutting } fails { nz.model.Error } {
+    let project = host.session.state()?.project.clone()
+    let derived = nz.mcp.transcript.derive(project, host.transcripts)
+    // Without words, or with voices overlapping so that no pause can be cut, there are none to show.
+    let pauses = nz.mcp.transcript.tight_pauses(project, derived, tightness) ?? []
+    if speed is .None {
+        let cut = nz.mcp.foresight.clear_of_voice(project, derived.words, [], spans(pauses), host.cache_dir)
+        for i in 0..pauses.len() { pauses[i].removes_us = if cut[i] is .Some(r) { r.end_us - r.start_us } else { 0 } }
+    }
+    let hesitations = nz.mcp.transcript.hesitations(project, derived, host.cache_dir)
+    let (rough, rough_cut_error): (Rough, Option<str>) = (Rough {}, .None)
+    if derived.untranscribed.is_empty() && !derived.words.is_empty() {
+        match try rough_cut(project, derived, tightness, hesitations, speed, host.cache_dir) {
+            .Ok(found) => { rough = found }
+            .Err(why) => if why.message != NOTHING { rough_cut_error = .Some(explain(why)) }
+        }
+    }
+    let takes = nz.mcp.takes.takes(project, derived)
+    let found = derived.retakes()
+    let attempts: Vec<nz.analysis.Between> = []
+    for group in found.groups { attempts.append_copy(group.delete) }
+    for u in found.unfinished { attempts.push(nz.analysis.Between { from: u.from, to: u.to }) }
+    // Words; a filler in an attempt that goes anyway is not counted twice.
+    let fillers: u64 = 0
+    for f in found.fillers { if !attempts.any({ a => a.from <= f.from && f.to <= a.to }) { fillers += f.to + 1 - f.from } }
+    let words: Vec<Word> = Vec.with_capacity(derived.words.len())
+    for i in 0..derived.words.len() {
+        let w = derived.words[i]
+        words.push(Word { i, start_us: w.start_us, end_us: w.end_us, text: w.text.clone(), original: derived.original(w) })
+    }
+    TranscriptView {
+        key: nz.mcp.transcript.word_key(project, derived.words),
+        words,
+        pauses,
+        sped: nz.mcp.transcript.sped_pauses(project, derived),
+        hesitations,
+        untranscribed: derived.untranscribed.clone(),
+        unavailable: derived.unavailable.clone(),
+        retakes: attempts.len(),
+        fillers,
+        cuts: nz.mcp.transcript.cut_views(project, derived),
+        takes_key: nz.mcp.takes.takes_key(project, derived, takes),
+        takes,
+        level: 0,
+        tightness,
+        pause_speed: speed,
+        rough_cuts: rough.cuts,
+        rough_pauses: rough.pauses,
+        rough_cut_us: rough.removed_us,
+        rough_cut_error,
+    }
+}
+
+priv fn spans(pauses: Vec<nz.mcp.transcript.Pause>) -> Vec<nz.model.edit.TimeRange> {
+    pauses.map({ p => nz.model.edit.TimeRange { start_us: p.start_us, end_us: p.end_us } })
+}
+
+priv const UNTRANSCRIBED: str = "TRANSCRIPT_MISSING: transcribe every heard clip first"
+
+/// What "Remove retakes and pauses" cuts: what the retake analysis suggests deleting, as for agents, the `hesitations` and every
+/// pause longer than the pause length of `tightness`, none in the middle of a voice.
+fn retake_ranges(
+    project: nz.model.Project,
+    derived: nz.mcp.transcript.Derived,
+    tightness: nz.mcp.transcript.Tightness,
+    hesitations: Vec<nz.mcp.transcript.Hesitation>,
+    cache: str,
+) -> Vec<nz.model.edit.TimeRange> needs { nz.mcp.foresight.Listening } fails { nz.model.Error } {
+    // An untranscribed clip could hold the attempt worth keeping.
+    if !derived.untranscribed.is_empty() { fail failed(UNTRANSCRIBED) }
+    let delete = derived.retakes().suggested_delete.clone()
+    let ranges = nz.mcp.transcript.tight_ranges(project, derived, .Some(delete), tightness, true, hesitations)?
+    let gone = hesitations.map({ h => nz.model.edit.TimeRange { start_us: h.start_us, end_us: h.end_us } })
+    staying(nz.mcp.foresight.clear_of_voice(project, derived.words, gone, ranges, cache))
+}
+
+priv fn staying(ranges: Vec<Option<nz.model.edit.TimeRange>>) -> Vec<nz.model.edit.TimeRange> {
+    let all: Vec<nz.model.edit.TimeRange> = []
+    for r in ranges { if r is .Some(range) { all.push(range) } }
+    all
+}
+
+/// What an edit of the transcript came to: the clips to select, where it starts and how much came back and went.
+@derive(Eq) pub struct Applied { pub select: Vec<str>, pub start_us: i64, pub restored_us: i64 = 0, pub removed_us: i64 }
+
+/// Keeps the chosen take and cuts the others at `tightness`, as one user edit; while pauses are sped up (`speed`) instead of cut,
+/// the pauses that come back stay for Remove pauses.
+pub fn choose(host: nz.session.host.Host, chosen: nz.mcp.takes.Chosen, tightness: nz.mcp.transcript.Tightness, speed: Option<f32>) -> Applied
+    needs { Cutting } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let derived = nz.mcp.transcript.derive(state.project, host.transcripts)
+    let choice = nz.mcp.takes.choose(state.project, derived, host.cache_dir, chosen, tightness, speed is .None)?
+    let edited = host.session.edit(choice.edits.clone(), .None, state.same_speech())?
+    Applied { select: edited.outcome.select.clone(), start_us: choice.start_us, restored_us: choice.restored_us, removed_us: choice.removed_us }
+}
+
+priv const NOTHING: str = "Nothing to cut"
+
+/// What Remove retakes and pauses does: the edits, as one undo step, how many cuts the transcript shows struck through, how many
+/// pauses it speeds up instead of cutting, where it starts and the time it takes out.
+priv struct Rough {
+    edits: Vec<nz.model.edit.EditCmd> = []
+    cuts: u64 = 0
+    pauses: u64 = 0
+    start_us: i64 = 0
+    removed_us: i64 = 0
+}
+
+priv fn rough_cut(
+    project: nz.model.Project,
+    derived: nz.mcp.transcript.Derived,
+    tightness: nz.mcp.transcript.Tightness,
+    hesitations: Vec<nz.mcp.transcript.Hesitation>,
+    speed: Option<f32>,
+    cache: str,
+) -> Rough needs { nz.mcp.takes.Choosing } fails { nz.model.Error } {
+    let kinds = nz.mcp.transcript.word_kinds(derived)
+    let .Some(faster) = speed else {
+        let ranges = retake_ranges(project, derived, tightness, hesitations, cache)?
+        let made = planned(project, derived, ranges, hesitations, kinds)?
+        return Rough { edits: [made.plan.edit.clone()], cuts: made.shown, start_us: made.plan.ranges[0].start_us, removed_us: made.removed_us }
+    }
+    // The words go first; the pauses left between the words that stay then play faster.
+    if !derived.untranscribed.is_empty() { fail failed(UNTRANSCRIBED) }
+    let delete = derived.retakes().suggested_delete.clone()
+    let ranges = nz.mcp.transcript.tight_ranges(project, derived, .Some(delete), tightness, false, hesitations)?
+    if ranges.is_empty() { return sped_up(project, derived, tightness, faster, Rough {})? }
+    let made = planned(project, derived, ranges, hesitations, kinds)?
+    let left = nz.mcp.transcript.Derived.new(made.plan.preview, derived.sources.clone(), [])
+    let rough = Rough { edits: [made.plan.edit.clone()], cuts: made.shown, start_us: made.plan.ranges[0].start_us, removed_us: made.removed_us }
+    sped_up(made.plan.preview, left, tightness, faster, rough)?
+}
+
+/// `rough` with the pauses of `project`, which it left, sped up.
+priv fn sped_up(
+    project: nz.model.Project,
+    derived: nz.mcp.transcript.Derived,
+    tightness: nz.mcp.transcript.Tightness,
+    speed: f32,
+    move rough: Rough,
+) -> Rough needs { nz.mcp.takes.Choosing } fails { nz.model.Error } {
+    let pauses = nz.mcp.transcript.tight_pauses(project, derived, tightness)?
+    if !pauses.is_empty() {
+        let plan = nz.mcp.transcript.plan_speed_up(project, derived, spans(pauses), speed)?
+        if rough.edits.is_empty() { rough.start_us = plan.ranges[0].start_us }
+        rough.pauses = pauses.len()
+        rough.removed_us += plan.saved_us
+        rough.edits.push(plan.edit.clone())
+    }
+    if rough.edits.is_empty() { fail failed(NOTHING) }
+    rough
+}
+
+/// Applies the cut as one user edit at `tightness`, speeding pauses up `speed` times instead of cutting them.
+pub fn cut(host: nz.session.host.Host, key: str, target: Target, tightness: nz.mcp.transcript.Tightness, speed: Option<f32>) -> Applied
+    needs { Cutting } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let derived = nz.mcp.transcript.derive(state.project, host.transcripts)
+    nz.mcp.transcript.check_key(state.project, derived, key)?
+    let found = nz.mcp.transcript.hesitations(state.project, derived, host.cache_dir)
+    match target {
+        .Retakes => {
+            let rough = rough_cut(state.project, derived, tightness, found, speed, host.cache_dir)?
+            apply(host, state, rough.edits.clone(), rough.start_us, rough.removed_us)?
+        }
+        // Words the user deletes are their own cut.
+        .Words { delete, hesitations } => {
+            let sounds = nz.mcp.transcript.pick_hesitations(found, hesitations)?
+            let ranges = nz.mcp.transcript.tight_ranges(state.project, derived, .Some(delete.clone()), tightness, false, sounds)?
+            cut_out(host, state, derived, ranges, sounds)?
+        }
+        .Pauses { only, hesitations, sped } => {
+            let sounds = nz.mcp.transcript.pick_hesitations(found, hesitations)?
+            let every = spans(nz.mcp.transcript.tight_pauses(state.project, derived, tightness)?)
+            let picked: Vec<nz.model.edit.TimeRange> = []
+            if only is .Some(asked) {
+                for i in asked { picked.push(every.get(i) ?? fail failed("INVALID_PAUSE: no such pause")) }
+            } else if speed is .Some(_) {
+                picked = every
+            } else {
+                picked = staying(nz.mcp.foresight.clear_of_voice(state.project, derived.words, [], every, host.cache_dir))
+            }
+            if speed is .Some(faster) {
+                if !sounds.is_empty() || !sped.is_empty() { fail failed("INVALID_PAUSE: only pauses speed up") }
+                let plan = nz.mcp.transcript.plan_speed_up(state.project, derived, picked, faster)?
+                return apply(host, state, [plan.edit.clone()], plan.ranges[0].start_us, plan.saved_us)?
+            }
+            let fast = nz.mcp.transcript.sped_pauses(state.project, derived)
+            for i in sped {
+                let pause = fast.get(i) ?? fail failed("INVALID_PAUSE: no such sped up pause")
+                picked.push(nz.model.edit.TimeRange { start_us: pause.start_us, end_us: pause.end_us })
+            }
+            if !sounds.is_empty() { picked.append_copy(nz.mcp.transcript.tight_ranges(state.project, derived, .None, tightness, false, sounds)?) }
+            cut_out(host, state, derived, nz.model.edit.merge_ranges(picked), sounds)?
+        }
+    }
+}
+
+priv fn cut_out(
+    host: nz.session.host.Host,
+    state: nz.session.SessionState,
+    derived: nz.mcp.transcript.Derived,
+    ranges: Vec<nz.model.edit.TimeRange>,
+    sounds: Vec<nz.mcp.transcript.Hesitation>,
+) -> Applied needs { Cutting } fails { nz.model.Error } {
+    let made = planned(state.project, derived, ranges, sounds, [])?
+    apply(host, state, [made.plan.edit.clone()], made.plan.ranges[0].start_us, made.removed_us)?
+}
+
+priv fn apply(host: nz.session.host.Host, state: nz.session.SessionState, move edits: Vec<nz.model.edit.EditCmd>, start_us: i64, removed_us: i64) -> Applied
+    needs { nz.session.Editing } fails { nz.model.Error } {
+    let edited = host.session.edit(edits, .None, state.same_speech())?
+    Applied { select: edited.outcome.select.clone(), start_us, removed_us }
+}
+
+/// A transcript cut as the engine makes it, with how many of its cuts the transcript shows struck through and the time all of them
+/// take, which is what the panel promises and the toast reports.
+priv struct Planned { shown: u64, removed_us: i64, plan: nz.mcp.transcript.Cut }
+
+priv fn planned(
+    project: nz.model.Project,
+    derived: nz.mcp.transcript.Derived,
+    ranges: Vec<nz.model.edit.TimeRange>,
+    hesitations: Vec<nz.mcp.transcript.Hesitation>,
+    kinds: [Option<nz.model.CutKind>],
+) -> Planned needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    if ranges.is_empty() { fail failed(NOTHING) }
+    let plan = nz.mcp.transcript.plan_speech_cut(project, derived, nz.mcp.transcript.cut_kinds(derived, ranges, hesitations, kinds))?
+    let removed_us: i64 = 0
+    for c in plan.preview.speech_cuts { if is_new(project, c.id) { removed_us += c.duration_us } }
+    let shown: u64 = 0
+    for c in nz.mcp.transcript.cut_views(plan.preview, derived) { if is_new(project, c.id) { shown += 1 } }
+    Planned { shown, removed_us, plan }
+}
+
+priv fn is_new(project: nz.model.Project, cut_id: str) -> bool { !project.speech_cuts.any({ old => old.id == cut_id }) }
+
+/// Corrects words as one user edit, with the captions that show them. Returns how many caption clips changed.
+pub fn correct(host: nz.session.host.Host, key: str, fixes: [nz.mcp.transcript.Fix]) -> u64 needs { nz.session.Editing } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let derived = nz.mcp.transcript.derive(state.project, host.transcripts)
+    nz.mcp.transcript.check_word_key(state.project, derived, key)?
+    let plan = nz.mcp.transcript.plan_correction(state.project, derived, fixes)?
+    if !plan.edits.is_empty() { let _ = host.session.edit(plan.edits.clone(), .None, state.unchanged())? }
+    plan.captions.len()
+}
+
+/// Agents read error codes; the panel says what happened.
+pub fn explain(error: nz.model.Error) -> str {
+    match nz.app.code_of(error) {
+        "INVALID_CORRECTION" => "A word must be one line of 1 to ${nz.model.MAX_CORRECTION_CHARS} characters."
+        "SPEECH_CHANGED" | "INVALID_HESITATION" | "WORD_MISMATCH" | "INVALID_TAKE" => "The transcript changed in the meantime. Check the words and try again."
+        "TRANSCRIPT_MISSING" => "Transcribe the remaining clips first."
+        "TAKE_KEPT" => "This take stays already."
+        "OVERLAPPING_SPEECH" | "UNSAFE_CUT" => "These words overlap other speech, so they cannot be cut on their own."
+        _ => error.full()
+    }
+}
+
+/// A gap this long between two words starts a new paragraph, as in the Transcript panel.
+priv const PARAGRAPH_GAP_US: i64 = 1_000_000
+/// A paragraph this many words long ends at its next sentence end, as in the Transcript panel.
+priv const PARAGRAPH_WORDS: u64 = 35
+
+/// "00:12", or "1:02:03" over an hour, as the Transcript panel leads a paragraph.
+fn timecode(us: i64) -> str {
+    let s = std.num.max(us, 0) / 1_000_000
+    let (hours, minutes, seconds) = (s / 3600, two(s % 3600 / 60), two(s % 60))
+    if hours > 0 { "$hours:$minutes:$seconds" } else { "$minutes:$seconds" }
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn ends_sentence(text: str) -> bool {
+    let said = nz.unicode.trim_end_matches(text, { c => c == 0x22 || c == 0x201D || c == 0xBB || c == 0x29 })
+    said.ends_with(".") || said.ends_with("!") || said.ends_with("?") || said.ends_with("\u{2026}")
+}
+
+/// The timeline's speech as the Transcript panel shows it, corrected words and cuts included: its paragraphs, apart by an empty
+/// line, each led by the time of its first word with `timed`.
+pub fn text(project: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, timed: bool) -> str
+    needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let derived = nz.mcp.transcript.derive(project, transcripts)
+    let words = derived.words.view_of()
+    if words.len == 0 { fail failed("There is no transcript yet. Transcribe the timeline first.") }
+    let starts: Vec<u64> = [0]
+    for i in 1..words.len {
+        let from = starts[starts.len() - 1]
+        if words[i].start_us - words[i - 1].end_us >= PARAGRAPH_GAP_US || i - from >= PARAGRAPH_WORDS && ends_sentence(words[i - 1].text) { starts.push(i) }
+    }
+    let together = said_again(nz.mcp.takes.takes(project, derived), words.len)
+    starts.retain({ start => !together.any({ t => t.from < start && start <= t.to }) })
+    let paragraphs: Vec<str> = []
+    for p in 0..starts.len() {
+        let to = if p + 1 < starts.len() { starts[p + 1] } else { words.len }
+        let said: Vec<str> = []
+        for i in starts[p]..to { said.push(nz.unicode.trim(words[i].text).to_owned()) }
+        let line = std.text.join(said, " ")
+        paragraphs.push(if timed { "${timecode(words[starts[p]].start_us)} $line" } else { line })
+    }
+    "${std.text.join(paragraphs, "\n\n")}\n"
+}
+
+/// The first and last word of every sentence the timeline says at least twice, which the Transcript panel keeps in one paragraph;
+/// a sentence whose takes interleave flows as text.
+priv fn said_again(groups: Vec<nz.mcp.takes.TakeGroup>, words: u64) -> Vec<nz.analysis.Between> {
+    let taken = Vec.filled<bool>(words, false)
+    let all: Vec<nz.analysis.Between> = []
+    for group in groups {
+        let takes: Vec<nz.analysis.Between> = []
+        for take in group.takes {
+            let span: Option<nz.analysis.Between> = .None
+            for part in take.parts {
+                let .Live { from, to } = part else { continue }
+                for i in from..=to {
+                    if taken[i] { continue }
+                    taken[i] = true
+                    span = .Some(if span is .Some(s) { nz.analysis.Between { from: std.num.min(s.from, i), to: std.num.max(s.to, i) } } else { nz.analysis.Between { from: i, to: i } })
+                }
+            }
+            if span is .Some(s) { takes.push(s) }
+        }
+        takes.sort_by_key({ t => t.from })
+        let apart = takes.len() >= 2
+        for i in 1..takes.len() { if takes[i - 1].to >= takes[i].from { apart = false } }
+        if apart { all.push(nz.analysis.Between { from: takes[0].from, to: takes[takes.len() - 1].to }) }
+    }
+    all
+}
+
+/// Saves the transcript as text at `path`; an existing file is replaced only with `replace_existing`.
+pub fn save(host: nz.session.host.Host, path: str, timed: bool, replace_existing: bool) needs { nz.session.Editing, nz.engine.export.Writing } fails { nz.model.Error } {
+    let project = host.session.state()?.project.clone()
+    let said = text(project, host.transcripts, timed)?
+    nz.engine.subtitles.write([(path.clone(), said)], replace_existing) catch { why => fail why.clone().to_model() }
+}
+
+pub fn chapters(host: nz.session.host.Host) -> nz.model.chapters.ChapterList needs { nz.session.Editing } fails { nz.model.Error } {
+    let project = host.session.state()?.project.clone()
+    if project.chapters.is_empty() { return std.Default.default<nz.model.chapters.ChapterList>() }
+    nz.mcp.chapters.list(project, nz.mcp.transcript.derive(project, host.transcripts))
 }

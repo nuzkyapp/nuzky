@@ -18,6 +18,7 @@ pub shareable extern service Native {
     fn crash_trap(said: std.ffi.CStr) = "nz_app_crash_trap"
 
     fn arm64() -> i32 = "nz_app_arm64"
+    fn sample_video(mut out: [u8]) -> u64 = "nz_app_sample_video"
     fn touch(file: i32) = "nz_app_touch"
 
     fn thread_name() -> u64 = "nz_app_thread_name"
@@ -90,4 +91,10 @@ pub fn Inbox.release(move i: Inbox) needs { Native } {
 
 priv fn close(move pipe: std.sync.Shared<Pipe>) needs { Native } {
     std.sync.Shared.release_with(move pipe) { move p => for end in p.ends { Native.wake_close(end) } }
+}
+
+/// The code an agent reads at the start of a failure, such as `SPEECH_CHANGED`; all of a failure without one.
+fn code_of(error: nz.model.Error) -> str {
+    let all = error.full()
+    all[0..all.find(":") ?? all.len()].clone()
 }

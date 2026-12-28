@@ -1,0 +1,263 @@
+namespace nz.app.transcript
+
+priv const S: i64 = 1_000_000
+
+priv fn pauses() -> nz.mcp.transcript.Tightness { nz.mcp.transcript.Tightness.pauses(300_000) }
+
+priv fn now(host: nz.session.host.Host) -> TranscriptView needs { Cutting } fails { nz.model.Error } { view_at(host, pauses(), .None)? }
+
+priv fn project(host: nz.session.host.Host) -> nz.model.Project needs { nz.session.Editing } fails { nz.model.Error } { host.session.state()?.project.clone() }
+
+priv fn texts(v: TranscriptView) -> Vec<str> { v.words.map({ w => w.text.clone() }) }
+
+priv fn places(v: TranscriptView) -> Vec<(str, i64)> { v.words.map({ w => (w.text.clone(), w.start_us) }) }
+
+priv fn deleting(from: u64, to: u64) -> Target { .Words { delete: [nz.analysis.Between { from, to }], hesitations: [] } }
+
+priv fn some_pauses(only: Option<Vec<u64>>) -> Target { .Pauses { only: only.clone(), hesitations: [], sped: [] } }
+
+priv fn edit(host: nz.session.host.Host, move cmds: Vec<nz.model.edit.EditCmd>) needs { nz.session.Editing } fails { nz.model.Error } {
+    let _ = host.session.edit(cmds, .None, nz.session.Expect {})?
+}
+
+priv fn updated(clip: str, change: str) -> nz.model.edit.EditCmd fails { std.json.Bad } {
+    std.json.decode<nz.model.edit.EditCmd>("{\"type\":\"updateClip\",\"clipId\":\"$clip\",$change}")?
+}
+
+priv fn plays(clip: nz.model.Clip, asset: str) -> bool { if clip.content is .Media(m) { m.asset_id == asset } else { false } }
+
+/// How long the talk, the voice-over and the song play, once the voice-over still keeps its place while cutting.
+priv fn lengths(host: nz.session.host.Host) -> Vec<i64> needs { nz.session.Editing, std.test.Asserts } fails { nz.model.Error } {
+    let project = project(host)?
+    assert project.tracks.any({ t => t.keep_in_place && t.clips.any({ c => plays(c, "voice.m4a") }) })
+    let all: Vec<i64> = []
+    for id in ["talk", "voice.m4a", "music"] {
+        let long: i64 = 0
+        for track in project.tracks { for clip in track.clips { if plays(clip, id) { long += clip.duration_us } } }
+        all.push(long)
+    }
+    all
+}
+
+@timeout(ms: 60000)
+test "word and pause cuts cut a voice over kept in place with the picture" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        let talk = project(host)?.tracks[0].clips[0].id.clone()
+        // A voice memo of the user's own over the talk, whose own sound is turned off.
+        let voice = file(dir, "voice.m4a", .Audio)?
+        store_words(host.transcripts, voice)?
+        edit(host, [.AddAssets { assets: [voice] }, .AddClip { asset_id: "voice.m4a", start_us: .Some(0), track_id: .None }, updated(talk, "\"volume\":0")?])?
+        let first = now(host)?
+        std.test.assert_eq("words", texts(first), ["w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7"].to_vec())
+        assert first.untranscribed.is_empty()
+        assert lengths(host)? == [10 * S, 10 * S, 10 * S]
+
+        let removed_us = cut(host, first.key, deleting(2, 3), pauses(), .None)?.removed_us
+        let after_cut = now(host)?
+        std.test.assert_eq("left", after_cut.words.len(), 6)
+        let before = lengths(host)?
+        assert before == [10 * S - removed_us, 10 * S - removed_us, 10 * S]
+
+        let _ = cut(host, after_cut.key, some_pauses(.None), pauses(), .None)?
+        let after = lengths(host)?
+        let tightened = before[1] - after[1]
+        assert tightened > 0 && after == [before[0] - tightened, before[1] - tightened, 10 * S]
+        assert now(host)?.pauses.is_empty()
+    } }
+}
+
+/// An "uh" recognition did not write fills the second pause, starts the third, where a song begins, and ends the fourth. The room
+/// is never silent, and an end card follows the talk.
+@timeout(ms: 60000)
+test "remove pauses leaves a voice in a pause whole and a pause the user picks goes" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        let samples = Vec.filled<f32>(10 * 48_000 * nz.model.CHANNELS, 0.002)
+        let loud: Vec<(u64, u64)> = [(1_900, 2_500), (2_900, 3_150), (4_250, 4_500)]
+        for i in 0u64..8 { loud.push((500 + i * 1_000, 900 + i * 1_000)) }
+        for (from, to) in loud { for at in from * 48 * nz.model.CHANNELS..to * 48 * nz.model.CHANNELS { samples[at] = 0.1 } }
+        write_f32(nz.engine.audio.pcm_path(host.cache_dir, project(host)?.assets[0]), samples)?
+
+        let song = project(host)?.tracks[1].clips[0].id.clone()
+        let card = nz.model.Asset { has_audio: false, ..file(dir, "card", .Image)? }
+        edit(host, [
+            .TrimClip { clip_id: song, start_us: 3_100_000, duration_us: 5 * S, source_in_us: .None }, .AddAssets { assets: [card] },
+            .AddClip { asset_id: "card", start_us: .None, track_id: .None },
+        ])?
+
+        let slow = view_at(host, nz.mcp.transcript.Tightness { after_word_us: 400_000, ..pauses() }, .None)?
+        std.test.assert_eq("the last pause", slow.pauses[slow.pauses.len() - 1].removes_us, 1_800_000)
+        let shown = now(host)?
+        let removes = shown.pauses.map({ p => p.removes_us })
+        let starts = shown.pauses.map({ p => p.start_us })
+        assert starts[1] == 1_050_000 && starts[2] == 2_050_000 && starts[3] == 3_050_000
+        assert removes[1] == 300_000 && removes[2] == 0
+        for i in 3..5 { assert 150_000 <= removes[i] && removes[i] < 200_000 }
+        let sum: i64 = 0
+        for us in removes { sum += us }
+        std.test.assert_eq("rough cut", shown.rough_cut_us, sum)
+
+        std.test.assert_eq("all pauses", cut(host, shown.key, some_pauses(.None), pauses(), .None)?.removed_us, sum)
+        let _ = host.session.undo()?
+        std.test.assert_eq("the picked pause", cut(host, shown.key, some_pauses(.Some([2])), pauses(), .None)?.removed_us, 300_000)
+    } }
+}
+
+@timeout(ms: 60000)
+test "edits and undo keep the transcript and word cuts leave music in place" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        let first = now(host)?
+        assert first.words.len() == 8 && first.untranscribed.is_empty()
+
+        let done = cut(host, first.key, deleting(2, 3), pauses(), .None)?
+        let after_cut = now(host)?
+        std.test.assert_eq("left", after_cut.words.len(), 6)
+        // The cut keeps 0.12 s after w1; w4 now follows it.
+        std.test.assert_eq("start", done.start_us, 1_900_000 + 120_000)
+        assert after_cut.words[2].text == "w4" && after_cut.words[2].start_us == 4_500_000 - done.removed_us
+        for track in project(host)?.tracks { if track.keep_in_place { assert track.clips[0].start_us == 0 && track.clips[0].duration_us == 10 * S } }
+        let stale = try cut(host, first.key, deleting(0, 0), pauses(), .None)
+        assert stale is .Err(why) && explain(why).starts_with("The transcript changed")
+
+        // Q over the first second and double speed: the words follow without recognising again.
+        edit(host, [.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 0, end_us: S }], keep_track_ids: .None }])?
+        let after_q = now(host)?
+        std.test.assert_eq("first word", after_q.words[0].text, "w1")
+        edit(host, [updated(project(host)?.tracks[0].clips[0].id, "\"speed\":2")?])?
+        std.test.assert_eq("twice as fast", now(host)?.words[0].start_us, after_q.words[0].start_us / 2)
+
+        let _ = host.session.undo()?
+        assert places(now(host)?) == places(after_q)
+        let _ = host.session.undo()?
+        let _ = host.session.undo()?
+        assert places(now(host)?) == places(first)
+        let _ = host.session.redo()?
+        let current = now(host)?
+        assert places(current) == places(after_cut) && !current.pauses.is_empty()
+
+        let _ = cut(host, current.key, some_pauses(.None), pauses(), .None)?
+        let tight = now(host)?
+        assert tight.words.len() == current.words.len() && tight.pauses.is_empty()
+    } }
+}
+
+priv fn caption(host: nz.session.host.Host) -> str needs { nz.session.Editing } fails { nz.model.Error } {
+    for track in project(host)?.tracks { if track.is_captions() && track.clips[0].content is .Text(t) { return t.text.clone() } }
+    ""
+}
+
+priv fn fixing(i: u64, text: str, expected: Option<str>) -> nz.mcp.transcript.Fix { nz.mcp.transcript.Fix { i, text: text.clone(), expected: expected.clone() } }
+
+/// Why a correction is refused, as the panel says it.
+priv fn refused(host: nz.session.host.Host, key: str, fix: nz.mcp.transcript.Fix) -> str needs { nz.session.Editing } {
+    if (try correct(host, key, [fix.clone()])) is .Err(why) { explain(why) } else { "" }
+}
+
+@timeout(ms: 60000)
+test "a corrected word shows in the view and its caption and one undo takes both back" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        let segments: Vec<nz.model.edit.CaptionSegment> = [nz.model.edit.CaptionSegment { start_us: 2 * S, end_us: 4 * S, text: "w2 w3", words: [], reading: .None }]
+        let style = nz.model.edit.caption_presets()[0].style.clone()
+        edit(host, [.AddCaptions { segments, style, anim_in: .None, anim_out: .None, transform: .None, translation: .None }])?
+        let first = now(host)?
+        std.test.assert_eq("captions", correct(host, first.key, [fixing(3, "tři", .Some("w3"))])?, 1)
+        let fixed = now(host)?
+        assert fixed.words[3].text == "tři" && fixed.words[3].original == .Some("w3")
+        assert fixed.words.all({ w => w.i == 3 || w.original.is_none() })
+        std.test.assert_eq("caption", caption(host)?, "w2 tři")
+        assert refused(host, first.key, fixing(2, "dva", .None)).starts_with("The transcript changed")
+        assert refused(host, fixed.key, fixing(2, "dva", .Some("w3"))).starts_with("The transcript changed")
+        assert refused(host, fixed.key, fixing(2, std.text.repeat("x", nz.model.MAX_CORRECTION_CHARS + 1), .None)).starts_with("A word must be one line")
+        let _ = host.session.undo()?
+        std.test.assert_eq("undone", now(host)?.words[3].text, "w3")
+        std.test.assert_eq("caption undone", caption(host)?, "w2 w3")
+    } }
+}
+
+@timeout(ms: 60000)
+test "a file gone or changed hides only its own words and says why" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        let voice = file(dir, "voice.m4a", .Audio)?
+        store_words(host.transcripts, voice)?
+        edit(host, [.AddAssets { assets: [voice.clone()] }, .AddClip { asset_id: "voice.m4a", start_us: .Some(10 * S), track_id: .None }])?
+        let first = now(host)?
+        std.test.assert_eq("words", first.words.len(), 16)
+        let _ = correct(host, first.key, [fixing(1, "jedna", .Some("w1")), fixing(9, "dva", .Some("w1"))])?
+        let all = texts(now(host)?)
+        assert all[1] == "jedna" && all[9] == "dva"
+
+        std.sys.Fs.remove(voice.path)?
+        let gone = now(host)?
+        assert texts(gone) == all.slice(0, 8) && gone.untranscribed == ["voice.m4a"]
+        assert gone.unavailable == [nz.mcp.transcript.UnavailableTranscript {
+            asset_id: "voice.m4a", kind: .Missing, reason: "voice.m4a is missing, so its words don't show. Relink it to bring them back.",
+        }]
+
+        std.sys.write_text(voice.path, "voice.m4a")?
+        let back = now(host)?
+        assert texts(back) == all && back.unavailable.is_empty()
+
+        std.sys.write_text(voice.path, "voice.m4a, exported again")?
+        let changed = now(host)?
+        assert changed.words.len() == 8 && changed.untranscribed == ["voice.m4a"] && changed.unavailable[0].kind == .Changed
+        std.test.assert_eq("why", changed.unavailable[0].reason, "No transcript on this computer matches voice.m4a as it is now, so its words and 1 corrected word don't show.")
+    } }
+}
+
+@timeout(ms: 60000)
+test "a saved transcript reads as the panel shows it with corrections and cuts" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        edit(host, [.AddClip { asset_id: "talk", start_us: .None, track_id: .None }])?
+        let _ = correct(host, now(host)?.key, [fixing(3, "tři.", .Some("w3"))])?
+        let _ = cut(host, now(host)?.key, deleting(5, 5), pauses(), .None)?
+        let shown = now(host)?
+        let said = ["w0", "w1", "w2", "tři.", "w4", "w6", "w7", "w0", "w1", "w2", "tři.", "w4", "w5", "w6", "w7"]
+        assert texts(shown) == said
+
+        let path = "$dir/transcript.txt"
+        save(host, path, false, false)?
+        let saved = std.sys.Fs.read_text(path)?
+        std.test.assert_eq("saved", saved, "w0 w1 w2 tři. w4 w6 w7\n\nw0 w1 w2 tři. w4 w5 w6 w7\n")
+
+        assert nz.app.why_of(try save(host, path, true, false)).contains("OUTPUT_EXISTS")
+        std.test.assert_eq("untouched", std.sys.Fs.read_text(path)?, saved)
+        save(host, path, true, true)?
+        std.test.assert_eq("timed", std.sys.Fs.read_text(path)?, "00:00 w0 w1 w2 tři. w4 w6 w7\n\n${timecode(shown.words[7].start_us)} w0 w1 w2 tři. w4 w5 w6 w7\n")
+        assert timecode(59_999_999) == "00:59" && timecode(3_723_000_000) == "1:02:03"
+    } }
+}

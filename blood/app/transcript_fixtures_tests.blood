@@ -1,0 +1,70 @@
+/// A project with a stored transcript for tests.
+namespace nz.app.transcript
+
+/// A file of `dir` with `id` in it, as a video or sound of 10 s.
+fn file(dir: str, id: str, kind: nz.model.AssetKind) -> nz.model.Asset needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/$id"
+    std.sys.write_text(path, id)?
+    nz.model.Asset {
+        id: id.clone(), name: id.clone(), path, kind, duration_us: 10_000_000, width: 1080, height: 1920, fps: 30.0, has_audio: true,
+        credit: .None, part: .None, speech: .None,
+    }
+}
+
+/// Stores `words` as the transcript of `asset`.
+fn store_said(store: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset, words: Vec<nz.model.speech.Word>) needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    store.put(asset, nz.session.transcripts.Record {
+        version: nz.session.transcripts.VERSION, fingerprint: store.fingerprint(asset)?, duration_us: asset.duration_us, model: "fixture", language: "cs",
+        words: words.clone(), segments: [], alignment: .None, heard: .None,
+    })?
+}
+
+fn word(start_us: i64, end_us: i64, text: str) -> nz.model.speech.Word { nz.model.speech.Word { start_us, end_us, text: text.clone(), probability: 0.9 } }
+
+/// A word every second of `asset`, "w0" at 0.5 to 0.9 s to "w7", stored as its transcript.
+fn store_words(store: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset) needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    let words: Vec<nz.model.speech.Word> = []
+    for i in 0i64..8 { words.push(word(500_000 + i * 1_000_000, 900_000 + i * 1_000_000, "w$i")) }
+    store_said(store, asset, words)?
+}
+
+/// `project` saved in `dir` and open, with the transcripts stored there and nothing in its cache.
+fn opened(dir: str, project: nz.model.Project) -> nz.session.host.Host needs { nz.session.Host } fails { nz.model.Error } {
+    let path = "$dir/project.nuzky"
+    nz.session.store.save(path, project)?
+    let session = nz.session.ProjectSession.open(path, .Write, .None)?
+    match move try nz.session.transcripts.TranscriptStore.at("$dir/transcripts") {
+        .Ok(store) => nz.session.host.Host {
+            session: move session, jobs: nz.session.jobs.Jobs.new(.None, .None), transcripts: move store, cache_dir: "$dir/cache",
+        }
+        .Err(why) => {
+            nz.session.ProjectSession.release(move session)
+            fail move why
+        }
+    }
+}
+
+/// A 10 s talk with a word every second and its stored transcript, plus a song from the sound library on its own track.
+fn fixture(dir: str) -> nz.session.host.Host needs { nz.session.Host } fails { nz.model.Error, std.sys.IoError } {
+    let credit = nz.model.Credit {
+        source: "openverse", id: "b386828e", title: "Lofy", author: "macouno", license: .CcBy, license_version: "3.0",
+        license_url: "https://creativecommons.org/licenses/by/3.0/", url: "https://www.jamendo.com/track/317391",
+    }
+    let music = nz.model.Asset { credit: .Some(credit), ..file(dir, "music", .Audio)? }
+    let project = nz.model.Project.new("transcript")
+    let _ = project.apply(.AddAssets { assets: [file(dir, "talk", .Video)?, music] })?
+    let _ = project.apply(.AddClip { asset_id: "talk", start_us: .None, track_id: .None })?
+    let _ = project.apply(.AddClip { asset_id: "music", start_us: .Some(0), track_id: .None })?
+    let store = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+    defer nz.session.transcripts.TranscriptStore.release(move store)
+    store_words(store, project.assets[0])?
+    opened(dir, project)?
+}
+
+/// Puts prepared sound at `path`.
+fn write_f32(path: str, samples: Vec<f32>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.with_capacity(samples.len() * 4)
+    for s in samples { bytes.push_u32_le(s.to_bits()) }
+    std.sys.Fs.make_dir_all(path[0..path.rfind("/") ?? 0].clone())?
+    nz.engine.files.write(path, bytes.view_of())?
+}
