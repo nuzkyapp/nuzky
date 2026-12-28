@@ -101,16 +101,17 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let left = u.room_of("top-left", 260.0) + start + 20.0
     let right = u.room_of("top-right", 620.0) + 8.0 + 20.0
     let m = middle_width(e, mut u)
-    let side = std.num.max<f32>(std.num.max<f32>(left, right), 0.0)
+    let tight = w - left - right < m.state_w + std.num.min<f32>(m.name_w, 2.0 * NAME_LEAST)
+    if tight { left -= 12.0; right -= 12.0 }
+    let side = std.num.max<f32>(left, right)
     let room = w - left - right
-    let tight = room < m.state_w + std.num.min<f32>(m.name_w, 2.0 * NAME_LEAST)
     let state_w = if tight { m.sign_w } else { m.state_w }
     let wide = std.num.min<f32>(m.name_w + state_w, std.num.max<f32>(room, 0.0))
     let x = if (w - wide) * 0.5 >= side { (w - wide) * 0.5 } else { std.num.max<f32>(left, std.num.min<f32>((w - wide) * 0.5, w - right - wide)) }
     u.stack("top-bar", w: .Fill, h: .Px(nz.ui.layout.TOP_BAR)) { mut u =>
-        u.row("top-left-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: start }) { mut u => u.row("top-left", w: .Hug, h: .Px(34.0), gap: 6.0, align: .Center) { mut u => ways(e, mut u) } }
+        u.row("top-left-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: start }) { mut u => u.row("top-left", w: .Hug, h: .Px(34.0), gap: 6.0, align: .Center) { mut u => u.known_as("top-left"); ways(e, mut u) } }
         u.row("top-middle-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: x }) { mut u => u.row("top-middle", w: .Px(wide), h: .Px(34.0), gap: 8.0, align: .Center) { mut u => if wide >= state_w { middle(e, mut u, std.num.min<f32>(m.name_w, wide - state_w), tight) } } }
-        u.row("top-right-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.row("top-right", w: .Hug, h: .Px(34.0), gap: 8.0, align: .Center) { mut u => tools(e, mut u) } }
+        u.row("top-right-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.row("top-right", w: .Hug, h: .Px(34.0), gap: 8.0, align: .Center) { mut u => u.known_as("top-right"); tools(e, mut u) } }
     }
     if u.has_menu("versions") {
         let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
@@ -142,7 +143,7 @@ priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.M
 priv fn middle_width(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> Middle {
     let .Some(s) = e.snap else { return Middle { name_w: 0.0, state_w: 0.0, sign_w: 0.0 } }
     let saved = 12.0 + std.f32.ceil(u.width_of("Saved", SMALL))
-    let (state_w, sign_w): (f32, f32) = if s.read_only { (8.0 + 13.0 + 6.0 + 60.0 + 8.0 + 86.0, 8.0 + 86.0) } else { (8.0 + saved, 8.0 + 13.0) }
+    let (state_w, sign_w): (f32, f32) = if s.read_only { (8.0 + 13.0 + 6.0 + 60.0 + 8.0 + 86.0, 8.0 + 20.0 + std.f32.ceil(u.width_of("Edit a copy", size: 12.0, weight: .Medium))) } else { (8.0 + saved, 8.0 + 13.0) }
     if !s.read_only && e.saving is .Error { state_w = 8.0 + 17.0 + std.f32.ceil(u.width_of("Not saved, trying again", SMALL)) }
     if e.deliverable is .Cover { let n = std.f32.ceil(u.width_of("Cover", NAME)) + 6.0 + std.f32.ceil(u.width_of("· ${s.project.name}")); return Middle { name_w: std.num.min<f32>(n, 320.0), state_w, sign_w } }
     let n = if e.screens.top.name is .Some(_) { 260.0 } else { std.num.min<f32>(260.0, std.f32.ceil(u.width_of(s.project.name, NAME)) + 12.5) }
