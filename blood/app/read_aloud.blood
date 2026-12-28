@@ -4,7 +4,7 @@
 namespace nz.app.read_aloud
 
 /// A voice as the panel lists it.
-@derive(Eq) pub struct VoiceInfo {
+@derive(nz.serde.Serde, Eq) pub struct VoiceInfo {
     pub id: str
     pub name: str
     /// The language and accent as people read them.
@@ -34,7 +34,7 @@ namespace nz.app.read_aloud
     pub own: bool
 }
 
-@derive(Eq) pub struct VoiceTerms {
+@derive(nz.serde.Serde, Eq) pub struct VoiceTerms {
     pub name: str
     /// What the person has to do.
     pub duty: str

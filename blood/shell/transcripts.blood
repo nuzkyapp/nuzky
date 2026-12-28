@@ -1,0 +1,72 @@
+/// The Transcript panel. What it does is `nz.app.transcript`.
+namespace nz.shell
+
+priv fn told_plainly(why: nz.model.Error) -> nz.model.Error { failed(nz.app.transcript.explain(why)) }
+
+fn App.transcript_view(a: App, level: u8, speed: Option<f32>) -> nz.app.transcript.TranscriptView needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    nz.app.transcript.view(host, level, speed) catch { why => fail told_plainly(why) }
+}
+
+/// The transcript as text, for the clipboard.
+fn App.transcript_text(a: App, timed: bool, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let host = a.host(epoch)?
+    defer nz.session.host.Host.release(move host)
+    let state = host.session.state() catch { why => fail told_plainly(why) }
+    nz.app.transcript.text(state.project, host.transcripts, timed) catch { why => fail told_plainly(why) }
+}
+
+fn App.save_transcript(a: App, path: str, timed: bool, replace: bool, epoch: Option<str>) needs { Working } fails { nz.model.Error } {
+    let host = a.host(epoch)?
+    defer nz.session.host.Host.release(move host)
+    nz.app.transcript.save(host, path, timed, replace) catch { why => fail told_plainly(why) }
+}
+
+/// The project's chapters where the video plays them now, and the list YouTube takes from them.
+fn App.chapter_list(a: App) -> nz.model.chapters.ChapterList needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    nz.app.transcript.chapters(host) catch { why => fail told_plainly(why) }
+}
+
+/// The language most heard files of the timeline were recognised in, to name the captions of the speech; none before anything is
+/// recognised.
+fn App.speech_language(a: App) -> Option<str> needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    let state = host.session.state() catch { why => fail told_plainly(why) }
+    nz.mcp.transcript.heard_language(state.project, host.transcripts)
+}
+
+/// Cuts words, pauses, which with `speed` play that many times faster instead, or retakes.
+fn App.cut_speech(a: App, key: str, target: nz.app.transcript.Target, level: u8, speed: Option<f32>, epoch: Option<str>) -> nz.app.api.TranscriptCut needs { Working } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let done = try {
+            nz.app.transcript.cut(p.host, key, target, nz.mcp.transcript.cut_level(level)?, speed)?
+        } catch { why => fail told_plainly(why) }
+        nz.app.api.TranscriptCut { snapshot: snapshot(p, done.select)?, start_us: done.start_us, removed_us: done.removed_us }
+    })
+}
+
+fn App.choose_take(a: App, chosen: nz.mcp.takes.Chosen, level: u8, speed: Option<f32>, epoch: Option<str>) -> nz.app.api.TakeChosen needs { Working } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let done = try {
+            nz.app.transcript.choose(p.host, chosen, nz.mcp.transcript.cut_level(level)?, speed)?
+        } catch { why => fail told_plainly(why) }
+        nz.app.api.TakeChosen { snapshot: snapshot(p, done.select)?, start_us: done.start_us, restored_us: done.restored_us, removed_us: done.removed_us }
+    })
+}
+
+fn App.correct_words(a: App, key: str, corrections: Vec<nz.app.api.WordFix>, epoch: Option<str>) -> nz.app.api.WordsCorrected needs { Working } fails { nz.model.Error } {
+    let fixes = [nz.mcp.transcript.Fix { i: fix.i, text: fix.text.clone(), expected: .Some(fix.expected.clone()) } for fix in corrections]
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let captions = nz.app.transcript.correct(p.host, key, fixes) catch { why => fail told_plainly(why) }
+        nz.app.api.WordsCorrected { snapshot: snapshot(p, [])?, captions }
+    })
+}
+
+fn between(ranges: Vec<[u64; 2]>) -> Vec<nz.analysis.Between> { [nz.analysis.Between { from: r[0], to: r[1] } for r in ranges] }
