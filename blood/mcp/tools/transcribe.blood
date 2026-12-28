@@ -158,11 +158,11 @@ priv fn known(store: nz.session.transcripts.TranscriptStore, asset: nz.model.Ass
 
 priv fn work_apart(move w: Work) needs { nz.mcp.Around } {
     let Work { ticket, memories, store, held, cache, assets, skipped, unchanged, language, model, files } = move w
-    let nz.mcp.Memories { session, agent, engine, mcp, fonts } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
     let todo = Todo { cache, assets, skipped, unchanged, language, model, files }
     let result = provide {
-        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp),
-        nz.mcp.fonts.Installed.Over(move fonts),
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
     } { try recognise_all(mut ticket, store, held, todo) }
     nz.session.transcripts.TranscriptStore.release(move store)
     std.sync.Shared.release_mutex(move held)

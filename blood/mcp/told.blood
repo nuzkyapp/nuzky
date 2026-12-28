@@ -559,7 +559,7 @@ priv fn gather(
     let values = if was is .Some(w) { not_as_asked(flat(w.clip), clip, batch.asked, edits) } else { of_new(batch, before, after, track, i, made, mut edits) }
     let quiet = if values is .Object(m) { m.len() == 0 } else { true }
     if !quiet {
-        let key = nz.mcp.json.encode(values)
+        let key = nz.mcp.json.encode(in_full(values))
         if g.set.get(key) is .None { g.set.insert(key.clone(), Set_ { values, on: [] }) }
         let _ = g.set.edit(key, { mut set => set.on.push(lies(track.id, clip)) })
     }
