@@ -27,9 +27,9 @@ pub fn Editor.take_asked(mut e: Editor) -> Vec<Asked> { std.mem.take(mut e.asked
 /// Whether requests wait for the shell to take them.
 pub fn Editor.is_asking(e: Editor) -> bool { !e.asked.is_empty() }
 
-/// Whether an edit or a request is without its answer, or a change waits for its moment. The download of an update, which the
-/// person goes on beside, does not count.
-pub fn Editor.is_waiting(e: Editor) -> bool { !e.asked.is_empty() || e.waiting.any({ w => !(w.about is .Some(.To(.Updates(.Downloaded { .. })))) }) || !e.queue.is_empty() || e.running is .Some(_) }
+/// Whether an edit or a request is without its answer, or a change waits for its moment. What updates ask, such as a
+/// download, does not count: the person goes on beside it.
+pub fn Editor.is_waiting(e: Editor) -> bool { !e.asked.is_empty() || e.waiting.any({ w => !(w.about is .Some(.To(.Updates(_)))) }) || !e.queue.is_empty() || e.running is .Some(_) }
 
 /// How much waits, for the driver of the tests.
 pub fn Editor.pending(e: Editor) -> str { "${e.asked.len()} to ask, ${e.waiting.len()} asked, ${e.queue.len()} edits queued, ${if e.running is .Some(_) { "one" } else { "none" }} running" }

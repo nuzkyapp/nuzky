@@ -17,7 +17,8 @@ fn app_folder() -> Option<str> needs { std.sys.Process } {
 /// The signature is checked again, as the package waited in memory since it was downloaded.
 fn App.install(a: App, release: Release, package: [u8]) needs { Working } fails { Trouble } {
     if a.outside.dev.updates is .Some(_) {
-        let .Some(folder) = a.outside.dev.installed.clone() else { fail Trouble.NoPackage { why: "invalid updater binary format" } }
+        let folder = a.outside.dev.installed.clone() ?? ""
+        if !nz.agent.is_dir(folder) { fail Trouble.NoPackage { why: "invalid updater binary format" } }
         a.check_package(release, package)?
         let until = std.sys.Clock.now() + 60_000_000_000
         while nz.engine.files.is_file("$folder/hold") && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(50)) }
