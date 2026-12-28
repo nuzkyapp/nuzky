@@ -61,6 +61,8 @@ struct Kept {
     before: Option<Vec<nz.mcp.waveform.CutThrough>> = .None
     /// Those its changes made since its last export.
     made: Vec<nz.mcp.waveform.CutThrough> = []
+    /// The exports whose frames it has seen.
+    seen: Vec<str> = []
 }
 
 fn names_a_run(arguments: nz.serde.Value) -> bool { nz.mcp.json.has(arguments, "run_id") && !nz.mcp.json.says(arguments, "run_id", OPEN) }

@@ -66,3 +66,15 @@ test "damaged JSON says what serde_json says" {
     for case in cases { std.test.assert_eq("error", nz.serde.syntax_error(case.0) ?? "", case.1) }
     assert nz.serde.syntax_error("{\"a\":[1,-2.5e3,\"é\\n\",null,true]}") is .None
 }
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Span { pub start_us: i64, pub end_us: i64, pub loud: bool = false }
+
+test "a struct is read from a list of its fields as serde reads it" {
+    assert std.json.decode<Span>("[1, 2]")? == Span { start_us: 1, end_us: 2 }
+    assert std.json.decode<Vec<Span>>("[[1,2,true],{\"startUs\":3,\"endUs\":4}]")? == [Span { start_us: 1, end_us: 2, loud: true }, Span { start_us: 3, end_us: 4 }]
+    for (text, why) in [("[1]", "invalid length 1, expected struct Span with 3 elements"), ("[1,2,true,4]", "invalid length 4, expected fewer elements in array")] {
+        let .Err(bad) = try std.json.decode<Span>(text) else { fail std.Malformed { at: 0 } }
+        std.test.assert_eq("error", nz.serde.message(bad, text), why)
+    }
+}
