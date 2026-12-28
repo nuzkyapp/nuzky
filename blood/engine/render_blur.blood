@@ -40,7 +40,7 @@ priv fn weights() -> [f32; 256] {
 }
 
 /// The channels of a texel, 0 to 255.
-priv fn texel(data: [u8], deep: bool, i: u64) -> [f32; 4] {
+@inline priv fn texel(data: [u8], deep: bool, i: u64) -> [f32; 4] {
     if !deep { return [data[i * 4].to_f32(), data[i * 4 + 1].to_f32(), data[i * 4 + 2].to_f32(), data[i * 4 + 3].to_f32()] }
     [half(data, i * 8), half(data, i * 8 + 2), half(data, i * 8 + 4), half(data, i * 8 + 6)]
 }
@@ -90,7 +90,7 @@ priv fn shrunk(image: nz.gpu.Image, matte: Option<view nz.gpu.Image>, w: u64, h:
         for x in 0..w {
             let (x0, x1) = (x * sw / w, (x + 1) * sw / w)
             let step_x = std.num.max((x1 - x0) / samples, 1)
-            let sum: [f32; 5] = [0.0; 5]
+            let (sum, alphas) = (std.simd.f32x4.splat(0.0), 0.0f32)
             let count: u64 = 0
             let sy = y0
             while sy < std.num.max(y1, y0 + 1) {
@@ -100,11 +100,8 @@ priv fn shrunk(image: nz.gpu.Image, matte: Option<view nz.gpu.Image>, w: u64, h:
                     let src = texel(data, deep, sy * sw + sx)
                     let weight = if covered.len > 0 { WEIGHTS[covered[(row + sx * mw / sw) * 4 + 3].to_u64()] } else { 1.0 }
                     let alpha = src[3]
-                    sum[0] += src[0] * alpha * weight
-                    sum[1] += src[1] * alpha * weight
-                    sum[2] += src[2] * alpha * weight
-                    sum[3] += alpha * weight
-                    sum[4] += alpha
+                    sum = sum + std.simd.f32x4.from_array([src[0], src[1], src[2], 1.0]) * std.simd.f32x4.splat(alpha) * std.simd.f32x4.splat(weight)
+                    alphas += alpha
                     count += 1
                     sx += step_x
                 }
@@ -112,9 +109,10 @@ priv fn shrunk(image: nz.gpu.Image, matte: Option<view nz.gpu.Image>, w: u64, h:
             }
             let n = count.to_f32()
             let at = (y * w + x) * PARTS
-            for c in 0..3u64 { out[at + c] = sum[c] / n / 255.0 }
-            out[at + 3] = sum[3] / n
-            out[at + 4] = sum[4] / n
+            let mean = sum.to_array()
+            for c in 0..3u64 { out[at + c] = mean[c] / n / 255.0 }
+            out[at + 3] = mean[3] / n
+            out[at + 4] = alphas / n
         }
     }
     out
@@ -126,20 +124,21 @@ priv fn box_blur(src: [f32], mut dst: Vec<f32>, w: u64, h: u64, radius: u64, hor
     let divisor = (2 * radius + 1).to_f32()
     for line in 0..lines {
         let base = if horizontal { line * w * PARTS } else { line * PARTS }
-        let sum: [f32; 5] = [0.0; 5]
-        for c in 0..PARTS { sum[c] = src[base + c] * (radius + 1).to_f32() }
+        let sum = std.simd.f32x4.load_slice(src, base) * std.simd.f32x4.splat((radius + 1).to_f32())
+        let alphas = src[base + 4] * (radius + 1).to_f32()
         for offset in 1..=radius {
             let at = base + std.num.min(offset, length - 1) * stride
-            for c in 0..PARTS { sum[c] += src[at + c] }
+            sum = sum + std.simd.f32x4.load_slice(src, at)
+            alphas += src[at + 4]
         }
         for pos in 0..length {
             let to = base + pos * stride
             let gone = base + pos.saturating_sub(radius) * stride
             let next = base + std.num.min(pos + radius + 1, length - 1) * stride
-            for c in 0..PARTS {
-                dst[to + c] = sum[c] / divisor
-                sum[c] += src[next + c] - src[gone + c]
-            }
+            (sum / std.simd.f32x4.splat(divisor)).store_slice(mut dst, to)
+            dst[to + 4] = alphas / divisor
+            sum = sum + (std.simd.f32x4.load_slice(src, next) - std.simd.f32x4.load_slice(src, gone))
+            alphas += src[next + 4] - src[gone + 4]
         }
     }
 }
