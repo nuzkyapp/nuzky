@@ -216,7 +216,7 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .StopPreparing { kind, paths } => e.stop_preparing(kind, paths)
         .GetSetUp { step } => e.setup = .Some(step)
         .OpenHistory { of } => { e.history = .Some(of); nz.ui.history.opened(mut e, of) }
-        .Deliver { what } => if e.deliverable_blocker(what) is .None { e.deliverable = what }
+        .Deliver { what } => e.deliver(what)
         .ReportBug => e.reporting = true
         .SendReport => { e.crash_report = false; e.cmds.retract("crash"); e.ask_app(.SendReport { description: "" }, .Inner(.ReportSent)) }
         .ShowExport => e.exports.open = true

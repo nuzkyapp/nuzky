@@ -405,18 +405,16 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 u.sized("stage", (s.area.w, s.area.h), { w, h => me(.Sized { w, h }) })
                 if u.place_of("stage") is .Some(at) { if (at.x, at.y) != s.stands { u.tell(me(.Stands { x: at.x, y: at.y })) } }
                 u.stack("stage", w: .Fill, h: .Fill, clip: true) { mut u =>
-                    if e.item is .Some(i) && !reels { nz.ui.preview.item.draw(e, mut u, i) } else { frame(e, mut u, reels); nz.ui.preview.drops.draw(e, mut u, nz.ui.preview.stage.Fit.shown(e)) }
+                    if e.item is .Some(i) && !reels { nz.ui.preview.item.draw(e, mut u, i) } else { frame(e, mut u, reels); if !reels { nz.ui.preview.drops.draw(e, mut u, nz.ui.preview.stage.Fit.shown(e)) } }
                     nz.ui.preview.status.draw(e, mut u)
                 }
             }
-            if !reels {
-                let capsule = nz.ui.preview.stage.capsule(e)
-                u.stack("under", w: .Fill, h: .Px(nz.ui.preview.stage.under(e))) { mut u =>
-                    if capsule == .Beside { beside(e, mut u, room) }
-                    u.col("bars", w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 11.0, right: 8.0, bottom: 10.0, left: 8.0 }) { mut u =>
-                        if capsule == .Above { u.row("run-over", w: .Hug, h: .Px(32.0)) { mut u => nz.ui.run_capsule.draw(e, 32.0, false, mut u) } }
-                        if e.item is .Some(i) { item_bar(e, mut u, i, room) } else { bar(e, mut u, room) }
-                    }
+            let capsule = nz.ui.preview.stage.capsule(e)
+            u.stack("under", w: .Fill, h: .Px(nz.ui.preview.stage.under(e))) { mut u =>
+                if capsule == .Beside { beside(e, mut u, room) }
+                u.col("bars", w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 11.0, right: 8.0, bottom: 10.0, left: 8.0 }) { mut u =>
+                    if capsule == .Above { u.row("run-over", w: .Hug, h: .Px(32.0)) { mut u => nz.ui.run_capsule.draw(e, 32.0, false, mut u) } }
+                    if reels { nz.ui.reels.bar.transport(e, mut u, room) } else if e.item is .Some(i) { item_bar(e, mut u, i, room) } else { bar(e, mut u, room) }
                 }
             }
         }

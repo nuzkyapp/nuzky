@@ -404,6 +404,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Played | .Paused => { e.screens.timeline.head = Head { us: e.time_us, since_ms: e.now_ms, floor_us: e.time_us }; return }
         .RunBegan => let_go(mut e, false)
         .RunEnded { .. } => e.screens.timeline.touched = .None
+        .Shows(_) | .Job(_) => { cover_sync(mut e); return }
         .Selected => return
         _ => return
     }

@@ -503,7 +503,7 @@ priv fn over_lanes(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, s
         u.paint(nz.ui.kit.Spot { x: h.x - 1.0, y: RULER_H - TICKS_BOTTOM, w: 2.0, h: sh }, nz.ui.kit.PLAYHEAD)
         u.paint(nz.ui.kit.Spot { x: h.left, y: 3.0, w: h.w, h: 20.0 }, orange, nz.ui.kit.Mark { radius: 5.0 })
         u.stack("point", w: .Fill, h: .Fill) { mut u =>
-            let c = h.left + h.w * 0.5
+            let c = h.x
             u.paint(nz.ui.kit.Spot { x: c - 7.0, y: 22.0, w: 14.0, h: 4.5 }, orange)
             u.paint(nz.ui.kit.Spot { x: c - 6.5, y: 26.0, w: 13.0, h: 1.5 }, orange)
             u.triangles([(c - 6.7, 27.0, c + 6.7, 27.0, c, 34.0)], orange)
