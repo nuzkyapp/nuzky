@@ -56,7 +56,7 @@ fn offered(a: Asked, options: nz.mcp.plugins.Options) -> Option<Vec<(str, str)>>
     }
 }
 
-fn looking(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) { u.label(text, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED) }
+fn looking(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) { u.label(text, size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED) }
 
 fn choice(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, a: Asked, options: nz.mcp.plugins.Options) {
     let (plugin, id) = (a.plugin.clone(), a.input.id())

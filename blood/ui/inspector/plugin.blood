@@ -152,7 +152,7 @@ fn broken(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, why: str, mut u: nz.ui.kit.
     u.scroll("plugin-${p.id}", nz.ui.inspector.BODY, true) { mut u =>
         by_itself(e, p, mut u)
         u.section("cannot-load", "") { mut u =>
-            u.label("Can’t load: ${nz.ui.plugins.plain_detail(why)}", size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap)
+            u.label("Can’t load: ${nz.ui.plugins.plain_detail(why)}", size: 12.0, line: 15.0, ink: nz.ui.kit.DANGER, fit: .Wrap)
             if nz.ui.plugins.fixable(why) { u.button("fix-plugin", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: why.clone() }), icon: .Some(nz.ui.icons.SPARKLES), icon_size: 14.0, icon_ink: .Some(nz.ui.kit.ACCENT)) }
         }
     }
@@ -186,6 +186,7 @@ fn settings(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui
     for s in m.sections { for id in s.inputs { placed.push(id.clone()) } }
     let groups: Vec<(str, Vec<str>)> = [("", [i.id() for i in m.inputs if !placed.contains(i.id())])]
     for s in m.sections { groups.push((s.label.clone(), s.inputs.clone())) }
+    if seen.is_empty() { return }
     let lock = e.lock()
     u.col("settings-dim", w: .Fill, dim: if lock is .Some(_) { 0.4 } else { 1.0 }) { mut u =>
         u.locked("settings", lock, nz.ui.kit.Lay { w: .Fill, gap: 10.0 }) { mut u =>
@@ -209,7 +210,7 @@ fn by_itself(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.u
         nz.ui.inspector.control.toggle(mut u, "run-before-export", "Run before export", before, nz.ui.plugins.me(.SetAuto { id: p.id.clone(), trigger: .Export, on: !before }))
         if after || before {
             let some = p.manifest is .Some(m) && !m.inputs.is_empty()
-            u.label(if some { "Runs on the whole project with these settings." } else { "Runs on the whole project." }, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            u.label(if some { "Runs on the whole project with these settings." } else { "Runs on the whole project." }, size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
         }
     }
 }
@@ -222,14 +223,14 @@ fn looks(p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             let why: Option<str> = .None
             for s in p.effects { if s.id == d.id { why = s.error.clone() } }
             u.col("look-${d.id}", w: .Fill, gap: 4.0) { mut u =>
-                u.label(d.name, size: 12.0, line: 18.0, weight: .Medium, ink: nz.ui.kit.FG.fade(0.8), fit: .Wrap)
+                u.label(d.name, size: 12.0, line: 15.0, weight: .Medium, ink: nz.ui.kit.FG.fade(0.8), fit: .Wrap)
                 if why is .Some(text) {
-                    u.label("Can’t draw: ${nz.ui.plugins.plain_detail(text)}", size: 12.0, line: 18.0, ink: nz.ui.kit.WARN, fit: .Wrap)
+                    u.label("Can’t draw: ${nz.ui.plugins.plain_detail(text)}", size: 12.0, line: 15.0, ink: nz.ui.kit.WARN, fit: .Wrap)
                     u.stack("fix", w: .Fill, h: .Px(28.0)) { mut u => u.at("way", -8.0, 0.0) { mut u => u.button("fix-look-${d.id}", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: text.clone() }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0) } }
                 }
             }
         }
-        u.label(nz.ui.plugins.where_added(p), size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        u.label(nz.ui.plugins.where_added(p), size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
     }
 }
 
@@ -241,7 +242,7 @@ fn foot(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg
     u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
     u.col("foot", w: .Fill, gap: 10.0, pad: nz.ui.kit.pad(10.0, 10.0)) { mut u =>
         u.col("outcome", w: .Fill, dim: if o.stale { 0.5 } else { 1.0 }) { mut u =>
-            let quiet = nz.ui.kit.Type { size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+            let quiet = nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
             if o.blocked is .Some(why) { u.label(why, quiet) } else if o.lines is .Some(lines) { would(mut u, "${std.text.join(lines, ". ")}.", o.marked) } else { u.label(if running { " " } else { "Checking…" }, quiet) }
         }
         if e.screens.inspector_plugin.allowing is .Some(action) { allow(mut u, p, action, all); return }
@@ -252,10 +253,10 @@ fn foot(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg
 fn would(mut u: nz.ui.kit.Ui<nz.ui.Msg>, said: str, marked: bool) {
     let tail = if marked { " Marked on the timeline." } else { "" }
     u.row("would", w: .Fill, gap: 8.0) { mut u =>
-        u.icon(nz.ui.icons.EYE, size: 14.0, ink: nz.ui.kit.MUTED)
+        u.col("eye", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.EYE, size: 14.0, ink: nz.ui.kit.MUTED) }
         u.col("words", w: .Fill) { mut u =>
             let w = u.room()
-            u.two_inks(said, tail, if w > 0.0 { w } else { 290.0 }, nz.ui.kit.Type { size: 12.0, line: 18.0, ink: nz.ui.kit.FG.fade(0.85) }, nz.ui.kit.MUTED)
+            u.two_inks(said, tail, 2, if w > 0.0 { w } else { 290.0 }, nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.FG.fade(0.85) }, nz.ui.kit.MUTED)
             u.tip("$said$tail")
         }
     }
@@ -298,11 +299,15 @@ const CANCEL: str = "ask-cancel"
 /// A question before something happens.
 fn ask_first(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, go: str, move cancel: nz.ui.Msg, move act: nz.ui.Msg) {
     u.col("ask-first", w: .Fill, gap: 10.0) { mut u =>
-        u.label(text, size: 12.0, line: 18.0, fit: .Wrap)
+        u.label(text, size: 12.0, line: 15.0, fit: .Wrap)
         u.row("ways", w: .Fill, gap: 8.0) { mut u =>
-            let w = (u.room() - 8.0) / 2.0
-            u.button(CANCEL, "Cancel", cancel.clone(), pill: true, w: .Px(if w > 0.0 { w } else { 146.0 }))
-            u.button("ask-go", go, act.clone(), look: .Primary, pill: true, side: .Some(12.0), w: .Px(if w > 0.0 { w } else { 146.0 }))
+            let room = if u.room() > 0.0 { u.room() - 8.0 } else { 292.0 }
+            // The two share the row, but a longer answer takes what it needs as long as Cancel keeps its own width.
+            let need = u.width_of(go, nz.ui.kit.Type { weight: .Semibold }) + 24.5
+            let least = u.width_of("Cancel", nz.ui.kit.Type { weight: .Medium }) + 28.0
+            let right = std.num.max<f32>(room / 2.0, std.num.min<f32>(need, room - least))
+            u.button(CANCEL, "Cancel", cancel.clone(), pill: true, w: .Px(room - right))
+            u.button("ask-go", go, act.clone(), look: .Primary, pill: true, side: .Some(12.0), w: .Px(right))
         }
     }
 }

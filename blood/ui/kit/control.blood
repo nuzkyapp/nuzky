@@ -415,11 +415,13 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     let lay = Lay { w: if wide is .Some(pt) { Len.Px(pt) } else { .Fill }, h: .Px(spec.h), radius: spec.radius ?? (if spec.pill { ROUND } else { 8.0 }), gap: spec.gap, align: .Center, justify: .Center, ..skin.lay }
     if s.down { lay.fill = lay.fill.over(u.place().ground).brightness(0.9) }
     let room: f32 = if wide is .Some(pt) { pt } else if u.rect_of(u.child_id(key)) is .Some(r) { r.w } else { 0.0 }
+    let tight = room > 0.0 && inner + side * 2.0 > room + 0.5
+    if tight { lay.pad = pad(side, 0.0) }
     u.dimmed(off)
     let (g, row) = u.open_control(key, if spec.name == "" { label } else { spec.name }, lay, s, move how, move act)
     let ink = if s.down { look.ink.brightness(0.9) } else { look.ink }
     if spec.icon is .Some(i) { u.icon(i, size: spec.icon_size, ink: spec.icon_ink ?? ink) }
-    if label != "" { u.words(label, Type { ink, fit: if room > 0.0 && inner + side * 2.0 > room + 0.5 { .Cut } else { .Hug }, ..look }) }
+    if label != "" { u.words(label, Type { ink, fit: if tight { .Cut } else { .Hug }, ..look }) }
     if spec.after is .Some(i) { u.icon(i, size: tail, ink: spec.after_ink ?? ink) }
     u.shut_control(move g, move row)
     u.undim(off)

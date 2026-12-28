@@ -201,19 +201,21 @@ pub fn Ui.two_lines<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32
     }
 }
 
-/// The same with the end of the text, `tail`, in a colour of its own.
-pub fn Ui.two_inks<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, tail: str, w: f32, look: Type, ink: Ink) {
+/// A text of at most `most` lines in `w` px whose end, `tail`, has a colour of its own.
+pub fn Ui.two_inks<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, tail: str, most: u64, w: f32, look: Type, ink: Ink) {
     let whole = "$text$tail"
-    let lines: Vec<(u64, u64)> = if u.break_at(whole, w, look) is .Some(i) { [(0, i), (if whole.byte(i) == 32u8 { i + 1 } else { i }, whole.len())] } else { [(0, whole.len())] }
+    let lines = u.wrapped(whole, look, w)
+    if lines.len() > most { lines.truncate(most); lines[most - 1].1 = whole.len() }
     u.col("", w: .Px(w)) { mut u =>
         for n in 0..lines.len() {
             let (a, b) = lines[n]
             let mid = std.num.clamp<u64>(text.len(), a, b)
             u.row("line-$n", w: .Fill) { mut u =>
-                if mid > a { u.label("${whole[a..mid]}", Type { fit: if mid == b || n == 1 && u.width_of("${whole[a..mid]}", look) > w { .Cut } else { .Hug }, ..look }) }
-                if b > mid { u.label("${whole[mid..b]}", Type { fit: .Cut, ink, ..look }) }
+                if mid > a { u.words("${whole[a..mid]}", Type { fit: if mid == b { .Cut } else { .Hug }, ..look }) }
+                if b > mid { u.words("${whole[mid..b]}", Type { fit: .Cut, ink, ..look }) }
             }
         }
+        if u.mem.recording && !u.v.is_probe { let _ = u.see(Seen { id: u.place().id, key: "", role: .Text, name: whole.clone() }) }
     }
 }
 

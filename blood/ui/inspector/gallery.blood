@@ -49,7 +49,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     }
 }
 
-const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 18.0, fit: .Wrap }
+const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, fit: .Wrap }
 
 fn about(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let ink = nz.ui.kit.FG.fade(0.85)
@@ -58,22 +58,22 @@ fn about(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz
             u.col("summary", w: .Fill, gap: 6.0) { mut u =>
                 for i in 0..p.summary.len() {
                     u.row("line-$i", w: .Fill, gap: 6.0) { mut u =>
-                        if p.summary[i].new { u.label("New", size: 12.0, line: 18.0, weight: .Medium, ink: nz.ui.kit.ACCENT) }
+                        if p.summary[i].new { u.label("New", size: 12.0, line: 15.0, weight: .Medium, ink: nz.ui.kit.ACCENT) }
                         u.label(p.summary[i].text, nz.ui.kit.Type { ink, ..SMALL })
                     }
                 }
             }
         }
     }
-    u.section("way", "") { mut u => way(e, p, mut u) }
-    if p.description != "" { u.section("author", "From the author") { mut u => for line in p.description.split("\n") { u.label(line, nz.ui.kit.Type { ink, ..SMALL }) } } }
+    u.section("way", "") { mut u => u.col("ways", w: .Fill, gap: 10.0) { mut u => way(e, p, mut u) } }
+    if p.description != "" { u.section("author", "From the author") { mut u => u.col("words", w: .Fill) { mut u => for line in p.description.split("\n") { u.label(if line == "" { " " } else { line }, nz.ui.kit.Type { ink, ..SMALL }) } } } }
     u.section("files", "Files") { mut u =>
         u.col("list", w: .Fill, gap: 4.0) { mut u =>
             for i in 0..p.files.len() {
                 let f: view nz.mcp.plugin_gallery.Shown = p.files[i]
                 u.row("file-$i", w: .Fill, gap: 12.0) { mut u =>
-                    u.label(f.path, size: 12.0, line: 18.0, fit: .Cut, ink: if f.refused { nz.ui.kit.WARN } else { ink })
-                    u.label(if f.refused { "Not allowed" } else { nz.ui.gallery.size(f.size) }, size: 12.0, line: 18.0, tabular: true, ink: if f.refused { nz.ui.kit.WARN } else { nz.ui.kit.MUTED })
+                    u.label(f.path, size: 12.0, line: 15.0, fit: .Cut, ink: if f.refused { nz.ui.kit.WARN } else { ink })
+                    u.label(if f.refused { "Not allowed" } else { nz.ui.gallery.size(f.size) }, size: 12.0, line: 15.0, tabular: true, ink: if f.refused { nz.ui.kit.WARN } else { nz.ui.kit.MUTED })
                 }
             }
         }
@@ -121,8 +121,8 @@ fn way(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz.u
 
 fn trouble(mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: nz.ui.gallery.Problem, offline: bool) {
     u.row("trouble", w: .Fill, gap: 8.0) { mut u =>
-        u.icon(if offline { nz.ui.icons.WIFI_OFF } else { nz.ui.icons.ALERT_CIRCLE }, size: 14.0, ink: if offline { nz.ui.kit.MUTED } else { nz.ui.kit.WARN })
-        u.col("words", w: .Fill) { mut u => u.label("${why.title}. ${why.detail}", nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..SMALL }) }
+        u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(if offline { nz.ui.icons.WIFI_OFF } else { nz.ui.icons.ALERT_CIRCLE }, size: 14.0, ink: if offline { nz.ui.kit.MUTED } else { nz.ui.kit.WARN }) }
+        u.col("words", w: .Fill) { mut u => let w = u.room(); u.two_inks("${why.title}.", " ${why.detail}", 20, if w > 0.0 { w } else { 260.0 }, SMALL, nz.ui.kit.MUTED) }
     }
 }
 
