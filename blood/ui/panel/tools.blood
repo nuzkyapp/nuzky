@@ -292,7 +292,12 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Place { tab, key } => e.open_place(tab, key)
         .Captions => { let look = nz.ui.speech.caption_look(e, .None); nz.ui.speech.start(mut e, nz.ui.speech.Wanted { captions: .Some(look) }) }
-        .Beats { clip_id } => { e.screens.beats.reveal = .Some(clip_id.clone()); e.cmds.unfocus(); e.select([clip_id]) }
+        .Beats { clip_id } => {
+            e.screens.beats.reveal = .Some(clip_id.clone())
+            e.cmds.unfocus()
+            e.select([clip_id.clone()])
+            nz.ui.beats.load(mut e, clip_id, false)
+        }
         .AskRecap { serial } => if serial == e.screens.panel_tools.serial { e.ask_for(.RecapInfo { run_id: .None, expected_epoch: e.epoch() }, me(.Recap { epoch: e.epoch() ?? "" })) }
         .Recap { .. } => ()
     }
