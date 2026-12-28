@@ -36,6 +36,8 @@ pub struct State {
     of: Option<(i64, u64, str)> = .None
     asked: Option<(i64, u64, str)> = .None
     gesture: Option<Gesture> = .None
+    /// The press before this one dragged a layer, so the two are no double click.
+    dragged: bool = false
     press: Option<Press> = .None
     pub live: Option<Live> = .None
     settled: bool = false
@@ -172,7 +174,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Rested { serial } => if serial == e.screens.preview.area_serial { e.screens.preview.resting = false; send_area(mut e) }
         .Down { at, k, steps, twice } => {
             if e.playing { return }
-            let p = Press { at, latest: at, k, steps, twice, released: false }
+            let p = Press { at, latest: at, k, steps, twice: twice && !e.screens.preview.dragged, released: false }
+            e.screens.preview.dragged = false
             if e.screens.preview.of == now(e) { press(mut e, p) } else { e.screens.preview.press = .Some(p) }
         }
         .Hold { mode, at } => {
@@ -304,6 +307,7 @@ priv fn drag(mut e: nz.ui.Editor, at: nz.ui.hit.Pt, k: f64, steps: bool) {
     if h.mode is .Move && !g.moved && std.f64.hypot(at.x - h.start.x, at.y - h.start.y) * k < nz.ui.layer_box.SHAKE_PX { e.screens.preview.gesture = .Some(move g); return }
     let to = h.solve(at, steps, k, size)
     g.moved = true
+    e.screens.preview.dragged = true
     let crops = h.mode is .Edge(_) && h.shape is .None
     let change = to.change
     e.screens.preview.live = .Some(Live { corners: to.corners, whole: if crops { .Some(h.frame) } else { .None }, guides: to.guides })

@@ -142,7 +142,7 @@ priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
     if j.status == "failed" { e.say_error("Following failed: ${nz.ui.plain.text(j.message ?? "")}") }
     if j.status != "done" { return }
     let .Some(output) = j.output else { return }
-    let out = std.json.decode<Out>(output) catch { _ => return }
+    let out = std.json.decode<Out>(output) catch { std.json.Bad { .. } => return }
     let text = nz.ui.framing.followed_text(out.lost_us, out.revision is .Some(_))
     if out.revision is .None { e.news(text); return }
     let step = e.step()
