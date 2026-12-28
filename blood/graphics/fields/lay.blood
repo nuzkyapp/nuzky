@@ -48,7 +48,8 @@ fn build(value: nz.serde.Value, clock: nz.graphics.anim.Clock, canvas: [f32; 2],
     }
     if spec.beats.is_empty() || spec.beats.len() > MAX_BEATS { fail bad("fields.beats takes 1 to $MAX_BEATS beats") }
     let family: str = if spec.font is .Some(f) { f.clone() } else { "Inter" }
-    if !fonts.has_family(family) { fail bad("fields.font: unknown font \"$family\" (fonts: ${std.text.join(fonts.families(), ", ")})") }
+    let families = nz.text.bundled_families()
+    if !families.contains(family) { fail bad("fields.font: unknown font \"$family\" (fonts: ${std.text.join(families, ", ")})") }
     let (w, h) = (canvas[0], canvas[1])
     let (head, least): ([f32; 3], f32) = (if h >= w { [0.5, 0.2, 0.26] } else { [0.5, 0.14, 0.42] }, 1.0)
     if spec.head is .Some(given) {
@@ -66,7 +67,7 @@ fn build(value: nz.serde.Value, clock: nz.graphics.anim.Clock, canvas: [f32; 2],
     if spec.light is .Some(c) { colors.push(c.clone()) }
     if colors.len() > 4 { colors.truncate(4) }
     let large = "$family Display"
-    if !fonts.has_family(large) { large = family.clone() }
+    if !families.contains(large) { large = family.clone() }
     let m = Maker {
         need: open_steady(), given: open_steady(), family, large, palette: Palette.of(colors)?, library: Library.read(), cues: clock.cues.to_owned(), duration: clock.duration, canvas, head
         smallest: std.f32.max(head[2] * std.f32.max(least, 0.62), std.f32.min(head[2], 0.2 * h)), left

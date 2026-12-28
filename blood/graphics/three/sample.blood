@@ -1,0 +1,120 @@
+namespace nz.graphics.three
+
+/// Everything one sample is drawn with, and the matrices of the shadow maps it needs, that of the sky first.
+priv struct Sample { globals: Vec<f32>, casters: Vec<[[f32; 4]; 4]>, shutter: f32 }
+
+/// The world from `dir`, `away` times the scene's radius before it, for shadows of light that comes from far away.
+priv fn from_far(frame: Frame, dir: [f32; 3], away: f32) -> [[f32; 4]; 4] {
+    let (right, up) = across(dir)
+    let eye = nz.graphics.three.mesh.sub(frame.centre, nz.graphics.three.mesh.mul(dir, frame.radius * away))
+    multiply(orthographic(frame.radius * 1.05, 0.0, frame.radius * (away + 40.0)), view_from(eye, right, up, dir))
+}
+
+/// How many pixels a point out of focus blurs in one of `n` samples per unit of 1/distance, 1/focus, and the most it may.
+priv fn lens_of(frame: Frame, size: [f32; 2], n: u32) -> [f32; 4] {
+    let eye = frame.eyes[0]
+    let short = std.f32.min(size[0], size[1])
+    let pixels = short / 2.0 / std.f32.tan(radians(eye.fov / 2.0))
+    let gap = 1.3 * eye.aperture / 2.0 * pixels / std.f32.sqrt(n.to_f32())
+    [gap, 1.0 / eye.focus, std.f32.clamp(gap * 0.5, 1.0, std.f32.max(short * 0.02, 1.0)), PERSON_ROOM]
+}
+
+/// A lamp as sample `s` sees it, a point of its own, with the shadow map it casts into.
+priv fn lamp_rows(frame: Frame, l: Light, k: u32, s: u32, n: u32, texel: f32, mut casters: Vec<[[f32; 4]; 4]>, mut out: Vec<f32>) {
+    let spot = disc((s * 5 + k * 3 + 1) % n, n, k.to_f32())
+    let (dx, dy) = (spot[0] * l.soft / 2.0, spot[1] * l.soft / 2.0)
+    let (right, up) = across(nz.graphics.three.mesh.unit(nz.graphics.three.mesh.sub(l.target, l.position)))
+    let moved = nz.graphics.three.mesh.add(nz.graphics.three.mesh.mul(right, dx), nz.graphics.three.mesh.mul(up, dy))
+    let position = nz.graphics.three.mesh.add(l.position, moved)
+    let dir = nz.graphics.three.mesh.unit(nz.graphics.three.mesh.sub(l.target, position))
+    let reach = std.f32.max(nz.graphics.three.mesh.length(nz.graphics.three.mesh.sub(l.target, l.position)), 0.1)
+    let half = radians(l.angle / 2.0)
+    let (map, unit_of_map): (f32, f32) = (-1.0, texel)
+    let vp: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    if l.shadow {
+        map = casters.len().to_f32()
+        if l.kind == .Directional {
+            vp = from_far(frame, dir, 2.0)
+        } else {
+            let wide = std.f32.tan(if l.kind == .Spot { std.f32.min(half * 1.12, 1.3) } else { 1.1 })
+            unit_of_map = 2.0 * reach * wide / frame.shadow_side.to_f32()
+            let (right, up) = across(dir)
+            let far = (reach + nz.graphics.three.mesh.length(nz.graphics.three.mesh.sub(frame.centre, position)) + frame.radius) * 3.0
+            vp = multiply(perspective([-wide, wide, -wide, wide], reach * 0.02, far), view_from(position, right, up, dir))
+        }
+        casters.push(vp)
+    }
+    push_row(mut out, [position[0], position[1], position[2], match l.kind { .Directional => 0.0, .Spot => 1.0, .Point => 2.0 }])
+    push_row(mut out, [dir[0], dir[1], dir[2], std.f32.cos(half)])
+    push_row(mut out, [l.color[0], l.color[1], l.color[2], std.f32.cos(half * 0.72)])
+    push_row(mut out, [map, l.haze, reach, unit_of_map])
+    for row in vp { push_row(mut out, row) }
+}
+
+priv fn box_rows(b: SoftBox, mut out: Vec<f32>) {
+    let (right, up) = across(nz.graphics.three.mesh.mul(b.dir, -1.0))
+    let share = std.f32.min(b.half[0] * b.half[1] * 4.0 / (4.0 * std.f32.PI), 0.5) * 2.2
+    push_row(mut out, [b.dir[0], b.dir[1], b.dir[2], share])
+    push_row(mut out, [right[0] / b.half[0], right[1] / b.half[0], right[2] / b.half[0], 0.0])
+    push_row(mut out, [up[0] / b.half[1], up[1] / b.half[1], up[2] / b.half[1], 0.0])
+    push_row(mut out, [b.color[0], b.color[1], b.color[2], 0.0])
+}
+
+priv fn catcher_rows(c: Option<Catcher>, mut out: Vec<f32>) {
+    let .Some(plane) = c else {
+        for _ in 0..8u64 { out.push(0.0) }
+        return
+    }
+    let color = plane.color ?? [0.0, 0.0, 0.0, 0.0]
+    push_row(mut out, [plane.at, if plane.color.is_some() { 2.0 } else { 1.0 }, plane.size, plane.roughness])
+    push_row(mut out, [color[0], color[1], color[2], plane.strength])
+}
+
+priv fn with(c: [f32; 4], w: f32) -> [f32; 4] { [c[0], c[1], c[2], w] }
+priv fn yes(on: bool) -> f32 { if on { 1.0 } else { 0.0 } }
+
+/// Sample `s` of `n` of a view of `size` pixels. Together the pieces of sky the samples take darken what is hidden from the
+/// sky, as corners are.
+priv fn sample_of(on: Canvas, frame: Frame, size: (u32, u32), s: u32, n: u32) -> Sample {
+    let pixels: [f32; 2] = [size.0.to_f32(), size.1.to_f32()]
+    let shot = look(frame, pixels[0] / pixels[1], pixels, s, n, false)
+    let texel = 2.0 * frame.radius * 1.05 / frame.shadow_side.to_f32()
+    let piece = disc((s * 3 + 1) % n, n, 0.7)
+    let (x, z) = (piece[0] * 0.94, piece[1] * 0.94)
+    let sky_dir = nz.graphics.three.mesh.unit([x, std.f32.sqrt(std.f32.max(1.0 - x * x - z * z, 0.05)), z + 0.25])
+    let sky = from_far(frame, nz.graphics.three.mesh.mul(sky_dir, -1.0), 2.0)
+    let casters: Vec<[[f32; 4]; 4]> = [sky]
+    let lights: Vec<f32> = []
+    for k in 0..MAX_LIGHTS {
+        if k < frame.lights.len() {
+            lamp_rows(frame, frame.lights[k], k.to_u32(), s, n, texel, mut casters, mut lights)
+        } else {
+            for _ in 0..3u64 { push_row(mut lights, [0.0, 0.0, 0.0, 0.0]) }
+            push_row(mut lights, [-1.0, 0.0, 1.0, 0.0])
+            for _ in 0..4u64 { push_row(mut lights, [0.0, 0.0, 0.0, 0.0]) }
+        }
+    }
+    let env: view Env = frame.env
+    let out = Vec.with_capacity<f32>(512)
+    for m in [shot.vp, inverse(shot.vp), sky] { for row in m { push_row(mut out, row) } }
+    push_row(mut out, [shot.position[0], shot.position[1], shot.position[2], shot.shutter])
+    push_row(mut out, [sky_dir[0], sky_dir[1], sky_dir[2], env.shade])
+    push_row(mut out, with(env.top, frame.env_intensity))
+    push_row(mut out, with(env.side, env.footage))
+    push_row(mut out, with(env.bottom, texel))
+    push_row(mut out, [frame.lights.len().to_f32(), env.boxes.len().to_f32(), s.to_f32(), n.to_f32()])
+    push_row(mut out, [pixels[0], pixels[1], frame.seconds, yes(on.hlg)])
+    push_row(mut out, [on.right[0], on.right[1], on.down[0], on.down[1]])
+    push_row(mut out, [on.corner[0], on.corner[1], yes(on.below.is_some()), 0.0])
+    push_row(mut out, frame.view)
+    push_row(mut out, frame.background)
+    push_row(mut out, [frame.dim, frame.feather, frame.glow, frame.opacity])
+    catcher_rows(frame.floor, mut out)
+    catcher_rows(frame.wall, mut out)
+    push_row(mut out, [frame.centre[0], frame.centre[1], frame.centre[2], frame.radius])
+    push_row(mut out, env.rim)
+    push_row(mut out, lens_of(frame, pixels, n))
+    for v in lights { out.push(v) }
+    for k in 0..MAX_BOXES { if k < env.boxes.len() { box_rows(env.boxes[k], mut out) } else { for _ in 0..16u64 { out.push(0.0) } } }
+    Sample { globals: out, casters, shutter: shot.shutter }
+}

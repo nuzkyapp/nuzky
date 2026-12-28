@@ -87,8 +87,9 @@ priv fn formula(at: Triple, cells: u64, vars: nz.graphics.three.expr.Vars) -> nz
 /// Text is laid out this many u to the em, then scaled to its size.
 priv const EM: f32 = 100.0
 
-priv fn style_of(family: str, align: str, fonts: nz.text.Fonts) -> nz.graphics.text.TextStyle fails { nz.model.Error } {
-    if !fonts.has_family(family) { fail bad("unknown font \"$family\" (fonts: ${std.text.join(fonts.families(), ", ")})") }
+priv fn style_of(family: str, align: str) -> nz.graphics.text.TextStyle fails { nz.model.Error } {
+    let families = nz.text.bundled_families()
+    if !families.contains(family) { fail bad("unknown font \"$family\" (fonts: ${std.text.join(families, ", ")})") }
     let share: f32 = match align {
         "left" => 0.0
         "center" => 0.5

@@ -247,9 +247,9 @@ priv fn close_all(move loaded: Vec<nz.graphics.image.Loaded>) { std.Vec.drain_wi
 pub fn three_at(project: nz.model.Project, clip: nz.model.Clip, t_us: i64, scale: f32, samples: u32) -> Option<nz.graphics.three.Frame>
     needs { Kept, Libraries, Pictures, std.tasks.Tasks } {
     if !nz.model.scene.has_three(clip) { return .None }
-    let asked = asked_of(project, clip)?
-    let parts = asked.parts
+    let parts = nz.model.scene.Parts.of(clip)?
     let t = scene_time(clip, parts.offset_us, t_us)
+    let asked = asked_of(project, clip)?
     let h = Kept.share()
     defer Handle.release(move h)
     let made = h.studio.with_mutex() { mut s => s.three_frame(asked, t) }
