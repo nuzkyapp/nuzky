@@ -425,6 +425,9 @@ test "effects that do not draw are said once a project, and the toast goes once 
         t.backend.send(.EffectsSkipped { names: ["Rain"] })
         t.settle()
         assert t.toasts().len() == 1
+        t.backend.job("export:2", "done", nz.ui.rig.Said { kind: "export", message: .Some("The video was exported without Rain and Dusk.") })
+        t.settle()
+        assert t.toasts().len() == 1
         t.backend.on({ r => if r is .EffectIssues { .Some(.Answer(.EffectIssues([issue("dusk", "Dusk", false, "a")]))) } else { .None } })
         t.backend.send(.PluginsChanged)
         t.settle()

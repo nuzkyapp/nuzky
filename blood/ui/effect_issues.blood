@@ -157,6 +157,10 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
             let now = if e.project() is .Some(p) { effects_of(p) } else { "" }
             if now != e.screens.effect_issues.effects { e.screens.effect_issues.effects = now; load(mut e, false, []) }
         }
+        .Job(j) => if nz.ui.writes_export(j) && j.status == "done" && j.message is .Some(_) {
+            if told(e) { e.tell_itself(j.id) }
+            load(mut e, false, [])
+        }
         .Event(what) => match what {
             .PluginsChanged => load(mut e, false, [])
             .EffectsSkipped { names } => if !names.is_empty() { load(mut e, false, names) }
