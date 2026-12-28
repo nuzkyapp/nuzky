@@ -59,7 +59,7 @@ priv fn window(dev: bool, args: Vec<str>) needs { Working, ui.WindowHost, nz.sys
     for arg in args { if !arg.starts_with("-") { files.push(nz.app.library.key(arg)) } }
     let mine = claim(files)?
     let .Some(lock) = move mine else { return }
-    let state = nz.app.State.with(if dev { nz.app.Servers.from_vars() } else { std.Default.default<nz.app.Servers>() })
+    let state = nz.app.State.with(if dev { dev_servers() } else { std.Default.default<nz.app.Servers>() })
     let logs = nz.app.diagnostics.logs_dir()
     let watched = try nz.app.diagnostics.watch_for_crashes(state, logs)
     nz.app.diagnostics.init(state, logs, dev)

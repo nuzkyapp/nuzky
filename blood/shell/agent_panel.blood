@@ -58,7 +58,6 @@ struct Sent {
 fn App.agent_send(a: App, m: Sent) needs { Working } fails { nz.model.Error } {
     nz.app.agent_panel.validate_model_effort(m.model, m.effort)?
     nz.app.agent_panel.validate_chat_id(m.chat)?
-    // The panel's lock and the project's are never held together, so Stop and edit cannot deadlock with this.
     let stops = a.panel.begin()?
     let host = a.host()?
     defer nz.session.host.Host.release(move host)
@@ -232,7 +231,6 @@ fn App.agent_show_look(a: App, version: Option<u64>, epoch: str) -> i64 needs { 
         same(p, .Some(epoch.clone()))?
         if version is .Some(index) { p.host.session.kept(.Index(index))? } else { let state = p.host.session.state()?; state.project }
     })
-    // Its music and effects are not in the project, so their sound may not be prepared yet.
     a.prepare_media(project)
     a.tell_player(.Show(project.clone()))
     project.duration_us()

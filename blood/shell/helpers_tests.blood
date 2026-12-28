@@ -4,7 +4,8 @@ namespace nz.shell
 /// A folder of this test's own: each test runs in a process of its own.
 fn own_folder() -> str needs { std.sys.Process } { "/private/tmp/nz-shell-${std.sys.Process.pid()}" }
 
-/// Nuzky's data, sockets and agents away from the user's, and nothing else of the environment.
+/// Nuzky's data, sockets and agents away from the user's, and nothing else of the environment. The agents are what a test puts
+/// there, never an installed one.
 layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
     fn var(name: str) -> Option<str> {
         let own = own_folder()
@@ -14,6 +15,10 @@ layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
             "XDG_RUNTIME_DIR" => .Some("$own/run")
             "NUZKY_MODEL_URL" => .Some("http://127.0.0.1:9")
             "PATH" => .Some("/usr/bin:/bin")
+            "NUZKY_AGENT_CLAUDE" => .Some("$own/claude")
+            "NUZKY_AGENT_CODEX" => .Some("$own/codex")
+            "NUZKY_AGENT_OPENCODE" => .Some("$own/opencode")
+            "NUZKY_AGENT_AGY" => .Some("$own/agy")
             _ => .None
         }
     }

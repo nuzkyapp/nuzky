@@ -34,6 +34,18 @@ fn Dev.from_vars() -> Dev needs { nz.sys.Vars } {
     }
 }
 
+/// Where nothing listens, for a development build that was given no server.
+const NOBODY: str = "http://127.0.0.1:9"
+
+/// The servers of the Nuzky account and of Help improve Nuzky, which without one of the test's own are nobody's.
+fn dev_servers() -> nz.app.Servers needs { nz.sys.Vars, nz.sys.Machine } {
+    let given = nz.app.Servers.from_vars()
+    nz.app.Servers {
+        telemetry: .Some(given.telemetry.clone() ?? NOBODY), telemetry_round_ms: given.telemetry_round_ms, account: .Some(given.account.clone() ?? NOBODY),
+        account_tokens: .Some(given.account_tokens.clone() ?? std.path.join(nz.session.store.data_dir(), "account-tokens.json")),
+    }
+}
+
 priv const TEST_SERVER: str = "http://127.0.0.1:"
 
 /// A server is taken only on this computer.

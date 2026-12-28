@@ -1,0 +1,324 @@
+/// The AI panel and the accounts in a whole app, with scripts in place of the agents and a server of the test's own.
+namespace nz.shell
+
+/// Stands in for Claude Code. It answers what it was told, waits while told to wait until a message or an interrupt comes, and plans
+/// when it is asked to share the work.
+priv const CLAUDE: str = r##"#!/bin/bash
+own="${0%/*}"
+case "$1" in
+  --version) echo "2.1.292 (Claude Code)"; exit 0 ;;
+  auth) echo '{"loggedIn":true}'; exit 0 ;;
+  mcp) cat "$own/claude-mcp"; exit 0 ;;
+esac
+trap 'exit 130' INT
+IFS= read -r line
+case "$line" in
+  *control_request*)
+    echo '{"type":"system"}'
+    echo '{"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","displayName":"Default"},{"value":"opus","resolvedModel":"m1","displayName":"Opus","description":"Opus 5.6 · Most capable","supportsEffort":true,"supportedEffortLevels":["low","max","mad"]},{"value":"opus-again","resolvedModel":"m1","displayName":"Same"},{"value":"haiku","displayName":"Haiku 5","description":"Haiku 5 · Fast"}]}}}'
+    exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$own/args"
+printf '%s\n' "$line" >> "$own/told"
+say() { echo "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"; }
+echo '{"type":"system","subtype":"init","tools":["mcp__nuzky__get_state"],"mcp_servers":[{"name":"nuzky","status":"connected"}]}'
+case "$line" in
+  *"please wait"*) say "Waiting"; while IFS= read -r more; do printf '%s\n' "$more" >> "$own/told"; say "Heard you"; break; done ;;
+  *nuzky-plan*) say 'Go.\n```nuzky-plan\n{\"style\":\"\",\"parts\":[{\"name\":\"A\",\"task\":\"one\"},{\"name\":\"B\",\"task\":\"two\"}]}\n```' ;;
+  *) say "Done as you said" ;;
+esac
+echo '{"type":"result","is_error":false,"result":""}'
+"##
+
+/// The words of the panel's agent since the last look, then how its turn ended: `done`, `stopped` or the error.
+priv fn heard(w: Whole, chat: str) -> Vec<str> needs { nz.app.Native, std.sys.Clock } {
+    let all: Vec<str> = []
+    let _ = within(20_000, { =>
+        let over = false
+        for event in w.inbox.take() {
+            if event is .Team { event: said, .. } { all.push(std.json.encode(said)) }
+            let .Agent { chat: of, event: said } = event else { continue }
+            if of != chat { continue }
+            match said {
+                .Text { text } => all.push(text.clone())
+                .Tool { name, status, .. } => all.push("$name $status")
+                .Done { stopped } => { all.push(if stopped { "stopped" } else { "done" }); over = true }
+                .Error { message, .. } => { all.push(message.clone()); over = true }
+                _ => {}
+            }
+        }
+        over
+    })
+    all
+}
+
+priv fn message(turn: str, text: str, team: Option<nz.app.team.plan.Ask>) -> nz.app.api.Request {
+    .AgentSend { agent: .Claude, chat: "chat", turn: turn.clone(), text: text.clone(), context: std.Default.default<nz.app.agent_panel.PromptContext>(), model: .Some("opus"), effort: .Some("low"), team }
+}
+
+@timeout(ms: 90000)
+test "the panel's agent answers, is steered and stopped, and its chat is kept" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        make_program("$own/claude", CLAUDE)?
+        let w = Whole.new(own, std.Default.default<Dev>(), std.Default.default<nz.app.Servers>())?
+        defer Whole.close(move w)
+
+        let .AgentList(agents) = w.ask(.AgentList) else { fail failed("no agents") }
+        assert agents.len() == 4 && agents[0].version == .Some("2.1.292") && agents[1].path is .None
+        let .AgentModels(models) = w.ask(.AgentModels { agent: .Claude }) else { fail failed("no models") }
+        assert [m.display_name.clone() for m in models] == ["Opus 5.6", "Haiku 5"] && models[0].efforts == ["low", "max"] && models[1].slug == "haiku"
+        assert w.why(.AgentModels { agent: .Codex }).starts_with("MODELS_FAILED: Couldn't list Codex's models.")
+
+        assert w.why(message("t0", "hi", .Some(.{ agents: 9, mode: .Split }))) == "Choose 2 to 5 agents."
+        assert w.why(.AgentSend { agent: .Codex, chat: "chat", turn: "t0", text: "hi", context: std.Default.default<nz.app.agent_panel.PromptContext>(), model: .None, effort: .None, team: .None }) == "NOT_INSTALLED: Codex is not installed."
+        assert w.why(message("t1", "Make it shorter", .None)) == ""
+        assert heard(w, "chat") == ["Done as you said", "done"]
+        let args = std.sys.Fs.read_text("$own/args")?
+        assert args.contains("--model opus") && args.contains("\"--project\",\"$own/project.nuzky\",\"--allow-write\"") && args.contains("--session-id")
+        assert std.sys.Fs.read_text("$own/told")?.contains("Make it shorter")
+
+        assert w.why(message("t2", "please wait", .None)) == ""
+        assert within(10_000, { => w.app.panel.working() && (std.sys.Fs.read_text("$own/told") ?? "").contains("please wait") })
+        assert w.why(message("t3", "me too", .None)).starts_with("AGENT_BUSY") || w.why(message("t3", "me too", .None)).starts_with("Wait")
+        assert w.app.restart_blocker() == .Some("an AI edit")
+        let .AgentSteer(taken) = w.ask(.AgentSteer { turn: "t2", text: "with music", context: std.Default.default<nz.app.agent_panel.PromptContext>() }) else { fail failed("not steered") }
+        assert taken == "taken" && heard(w, "chat") == ["Waiting", "Heard you", "done"]
+        assert std.sys.Fs.read_text("$own/told")?.contains("with music") && std.sys.Fs.read_text("$own/args")?.contains("--resume")
+
+        assert within(10_000, { => !w.app.panel.working() })
+        assert w.why(message("t4", "please wait", .None)) == ""
+        assert w.why(.AgentStop { turn: "t4" }) == ""
+        let ended = heard(w, "chat")
+        assert ended[ended.len() - 1] == "stopped"
+
+        assert w.why(.AgentChatSave { chat: "../x", title: "t", items: .List([]) }).starts_with("INVALID_CHAT")
+        assert w.why(.AgentChatSave { chat: "chat", title: "Shorter", items: .List([.Text("hi")]) }) == ""
+        let .AgentChats(chats) = w.ask(.AgentChats) else { fail failed("no chats") }
+        assert chats.len() == 1 && chats[0].title == "Shorter" && chats[0].agent == .Claude
+        let .AgentChatOpen(opened) = w.ask(.AgentChatOpen { chat: "chat" }) else { fail failed("no chat") }
+        assert opened.items == .List([.Text("hi")]) && opened.remembered
+    } }
+}
+
+@timeout(ms: 90000)
+test "several agents take their copies once the first one planned" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        make_program("$own/claude", CLAUDE)?
+        let w = Whole.new(own, std.Default.default<Dev>(), std.Default.default<nz.app.Servers>())?
+        defer Whole.close(move w)
+        let title = nz.model.edit.EditCmd.AddText {
+            start_us: 0, duration_us: .Some(20_000_000), text: "Talk", style: nz.model.edit.caption_presets()[0].style.clone(), transform: .None, anim_in: .None, anim_out: .None,
+        }
+        let _ = w.app.edit([title], .None, nz.session.Expect {}, .None)?
+        assert w.why(message("t1", "Share it", .Some(.{ agents: 2, mode: .Split }))) == ""
+        let said = heard(w, "chat")
+        let all = std.text.join(said, "|")
+        assert said[0].contains("Go.") && !all.contains("nuzky-plan")
+        assert all.contains("{\"type\":\"team\",\"mode\":\"split\"") && all.contains("\"type\":\"memberState\"") && all.contains("Done as you said") && all.ends_with("|done")
+        assert (std.sys.Fs.read_text("$own/args")?.split("--fork-session")).len() == 3
+        assert (std.sys.Fs.list("$own/data/agent-copies") ?? []).is_empty() || within(5000, { => (std.sys.Fs.list("$own/data/agent-copies") ?? []).is_empty() })
+        assert !w.app.panel.working()
+    } }
+}
+
+/// Plays OpenAI: the sign-in in a browser, the models and the answers, the first of which calls a tool.
+priv const OPENAI: str = r##"
+import base64, http.server, json, os, subprocess, sys, threading, time
+from urllib.parse import parse_qsl, urlencode, urlsplit
+key, log = sys.argv[1], sys.argv[1] + ".log"
+state = {"nonce": "", "answers": 0}
+def b64(data): return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+def token(claims):
+    signed = b64(json.dumps({"alg": "RS256", "kid": "k"}).encode()) + "." + b64(json.dumps(claims).encode())
+    return signed + "." + b64(subprocess.run(["/usr/bin/openssl", "dgst", "-sha256", "-sign", key], input=signed.encode(), capture_output=True, check=True).stdout)
+def sse(*events): return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+class Answers(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_): pass
+    def answer(self, status, body, headers=()):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in headers: self.send_header(name, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def any(self):
+        text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        url = urlsplit(self.path)
+        query = dict(parse_qsl(url.query))
+        issuer = f"http://127.0.0.1:{self.server.server_port}"
+        with open(log, "a") as f: print(url.path, self.headers.get("Authorization"), text, file=f)
+        if url.path.endswith("/authorize"):
+            state["nonce"] = query["nonce"]
+            back = {"state": query["state"], "code": "c", "client_id": "oaiapp_nuzky_test", "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"}
+            return self.answer(302, {}, [("Location", query["redirect_uri"] + "?" + urlencode(back))])
+        if url.path == "/.well-known/jwks.json":
+            n = bytes.fromhex(subprocess.run(["/usr/bin/openssl", "rsa", "-in", key, "-noout", "-modulus"], capture_output=True, check=True).stdout.decode().strip().split("=")[1])
+            return self.answer(200, {"keys": [{"kty": "RSA", "kid": "k", "alg": "RS256", "use": "sig", "n": b64(n), "e": "AQAB"}]})
+        if url.path.endswith("/token"):
+            claims = {"iss": issuer, "aud": "oaiapp_nuzky_test", "azp": "oaiapp_nuzky_test", "exp": int(time.time()) + 3600, "nonce": state["nonce"], "sub": "u", "email": "editor@example.test"}
+            return self.answer(200, {"access_token": "token-1", "refresh_token": "r", "id_token": token(claims), "expires_in": 3600, "scope": "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"})
+        if url.path == "/v1/models":
+            return self.answer(200, {"models": [{"slug": "gpt-test", "display_name": "GPT Test", "visibility": "list", "supported_reasoning_levels": [{"effort": "low"}]}]})
+        if url.path == "/v1/responses":
+            state["answers"] += 1
+            done = {"type": "response.completed", "response": {"id": "r"}}
+            if state["answers"] == 1:
+                call = {"id": "i", "type": "function_call", "namespace": "nuzky", "name": "get_state", "call_id": "c1", "arguments": "{}"}
+                return self.answer(200, sse({"type": "response.output_item.done", "item": call}, done))
+            words = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "It is called Talk"}]}
+            return self.answer(200, sse({"type": "response.output_text.delta", "delta": "It is called Talk"}, {"type": "response.output_item.done", "item": words}, done))
+        self.answer(200, {})
+    do_GET = do_POST = any
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, *_): pass
+server = Server(("127.0.0.1", 0), Answers)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(server.server_port, flush=True)
+sys.stdin.read()
+os._exit(0)
+"##
+
+@timeout(ms: 90000)
+test "chatgpt signs in through the browser and edits with nuzky's tools" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let make = std.sys.command("/usr/bin/openssl")
+        make.args = ["genrsa", "-out", "$own/key", "2048"]
+        let _ = std.sys.Process.run(make)?
+        let server = Server.start(OPENAI, ["$own/key"])?
+        defer Server.close(move server)
+        make_program("$own/browser", "#!/bin/sh\necho \"$$1\" >> \"$own/opened\"\nexec /usr/bin/curl -sL \"$$1\" -o \"$own/page\"\n")?
+        let dev = Dev { chatgpt: .Some(server.url.clone()), chatgpt_tokens: .Some("$own/tokens"), browser: .Some("$own/browser"), ..std.Default.default<Dev>() }
+        let w = Whole.new(own, dev, std.Default.default<nz.app.Servers>())?
+        defer Whole.close(move w)
+
+        let ask = nz.app.api.Request.AgentSend { agent: .ChatGpt, chat: "c", turn: "t", text: "What is it called?", context: std.Default.default<nz.app.agent_panel.PromptContext>(), model: .Some("gpt-test"), effort: .Some("low"), team: .None }
+        let .ChatgptStatus(before) = w.ask(.ChatgptStatus { renew: false }) else { fail failed("no status") }
+        assert before is .SignedOut { .. }
+        let .ChatgptSignIn(status) = w.ask(.ChatgptSignIn { another_account: false }) else { fail failed("not signed in") }
+        assert status is .SignedIn { email, plan } && email == .Some("editor@example.test") && plan
+        let .AgentModels(models) = w.ask(.AgentModels { agent: .ChatGpt }) else { fail failed("no models") }
+        assert models.len() == 1 && models[0].slug == "gpt-test"
+        assert w.why(ask.clone()) == ""
+        let said = heard(w, "c")
+        assert said[0].contains("get_state") && said[said.len() - 2] == "It is called Talk" && said[said.len() - 1] == "done"
+        let log = std.sys.Fs.read_text("$own/key.log")?
+        assert log.contains("/v1/responses Bearer token-1") && log.contains("function_call_output") && log.contains("What is it called?")
+        let asked = w.app.asked(.ChatGpt, .Some("none such"))
+        let .Some(who) = move asked else { fail failed("nobody to ask") }
+        let (name, answered) = (who.name(), try nz.agent.ask(who, "Be short", "What is it called?", std.time.seconds(20)))
+        nz.agent.Asked.release(move who)
+        assert name == "ChatGPT" && answered? == "It is called Talk"
+        let .ChatgptSignOut(after) = w.ask(.ChatgptSignOut) else { fail failed("not signed out") }
+        assert after is .SignedOut { .. }
+        std.test.assert_eq("sent", w.why(ask), "")
+        assert std.text.join(heard(w, "c"), "|") == "Sign in with your ChatGPT account first."
+    } }
+}
+
+@timeout(ms: 60000)
+test "cancelling a sign-in ends it and a new one takes its place" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        make_program("$own/browser", "#!/bin/sh\necho \"$$1\" >> \"$own/opened\"\n")?
+        let dev = Dev { chatgpt: .Some("http://127.0.0.1:9"), chatgpt_tokens: .Some("$own/tokens"), browser: .Some("$own/browser"), ..std.Default.default<Dev>() }
+        let servers = nz.app.Servers { telemetry: .None, telemetry_round_ms: .None, account: .Some("http://127.0.0.1:9"), account_tokens: .Some("$own/account") }
+        let w = Whole.new(own, dev, servers)?
+        defer Whole.close(move w)
+        w.app.run_beside(1, .ChatgptSignIn { another_account: false })
+        w.app.run_beside(2, .AccountSignIn { provider: .Email, another_account: false })
+        assert within(10_000, { => (std.sys.Fs.read_text("$own/opened") ?? "").lines().len() >= 2 })
+        let _ = w.ask(.ChatgptCancelSignIn)
+        let _ = w.ask(.AccountCancelSignIn)
+        let ended: Vec<u64> = []
+        assert within(10_000, { =>
+            for event in w.inbox.take() { if event is .Answered { id, answer } { if answer is .Failed { message } { if message.starts_with("CANCELLED") { ended.push(id) } } } }
+            ended.len() == 2
+        })
+        assert w.why(.AccountManage) == "" && within(5000, { => (std.sys.Fs.read_text("$own/opened") ?? "").contains("http://127.0.0.1:9/account") })
+    } }
+}
+
+@timeout(ms: 60000)
+test "an agent whose server does not reach this nuzky is told why" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let home = "$own/home"
+        make_program("$own/claude", CLAUDE)?
+        assert why_of(try nz.shell.connect.verify(.ClaudeCode, "$own/claude", own)) == "Claude Code's check of Nuzky's server failed. Try again."
+        for (said, why) in [
+            ("  Scope: User config (available in all your projects)\n  Status: ✔ Connected\n", "Claude Code uses another server named nuzky, from its user config, not this Nuzky. Remove that one, then try again."),
+            ("  Status: ✘ Failed to connect\n  Issue: APP_NOT_RUNNING: no project is open.\n", "Claude Code's check of Nuzky's server failed: it couldn't reach this Nuzky. Try again."),
+            ("  Status: ⏸ Pending approval\n", "Claude Code has Nuzky turned off. Turn it on with /mcp in Claude Code, then try again."),
+        ] {
+            std.sys.write_text("$own/claude-mcp", said)?
+            std.test.assert_eq("claude", why_of(try nz.shell.connect.verify(.ClaudeCode, "$own/claude", own)), why)
+        }
+        make_program("$own/server", "#!/bin/sh\necho 'starting' >&2\necho \"SOME_CODE: no luck with $$NUZKY_X.\" >&2\nexit 1\n")?
+        make_program("$own/codex", "#!/bin/sh\ncat \"$own/codex-mcp\"\n")?
+        for (said, why) in [
+            ("{\"enabled\":true,\"transport\":{\"type\":\"stdio\",\"command\":\"$own/server\",\"args\":[],\"env\":{\"NUZKY_X\":\"x1\"},\"env_vars\":null,\"cwd\":null}}", "Nuzky's server for Codex stopped before it reached Nuzky: no luck with x1. Try again."),
+            ("{\"enabled\":false,\"transport\":{\"type\":\"stdio\",\"command\":\"a\",\"args\":[]}}", "Codex has Nuzky turned off. Press Connect to turn it on."),
+            ("{\"enabled\":true,\"transport\":{\"type\":\"streamable_http\",\"url\":\"x\"}}", "Codex's server named nuzky isn't this Nuzky. Press Connect to replace it."),
+            ("nonsense", "Codex couldn't read its Nuzky settings. Press Connect again."),
+        ] {
+            std.sys.write_text("$own/codex-mcp", said)?
+            std.test.assert_eq("codex", why_of(try nz.shell.connect.verify(.Codex, "$own/codex", own)), why)
+        }
+        assert why_of(try nz.shell.connect.verify(.Antigravity, "$own/agy", home)) == "Gemini doesn't see Nuzky in its settings. Press Connect again."
+        let _ = nz.shell.connect.connect(.Antigravity, nz.shell.connect.config(.Antigravity, home), nz.shell.connect.settings(.Antigravity, home), .{ program: "$own/server", args: [] }, 1)?
+        assert why_of(try nz.shell.connect.verify(.Antigravity, "$own/agy", home)) == "Nuzky's server for Gemini stopped before it reached Nuzky: no luck with . Try again."
+        std.sys.write_text(nz.shell.connect.settings(.Antigravity, home) ?? "", "{\"permissions\":{\"allow\":[\"mcp(nuzky/*)\"],\"deny\":[\"mcp(*)\"]}}")?
+        assert why_of(try nz.shell.connect.verify(.Antigravity, "$own/agy", home)).contains("denies or asks before Nuzky's tools (mcp(*))")
+    } }
+}
+
+@timeout(ms: 60000)
+test "what the person asks about agents, reports and pages stays on this computer" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let opened = "$own/opened"
+        let w = Whole.new(own, Dev { opened: .Some(opened.clone()), command_dirs: .Some("$own/bin"), ..std.Default.default<Dev>() }, std.Default.default<nz.app.Servers>())?
+        defer Whole.close(move w)
+
+        assert w.ask(.AgentAccess) == .AgentAccess(.{ on: false, at_launch: false })
+        assert w.ask(.SetAgentAccess { on: true, at_launch: true }) == .SetAgentAccess(.{ on: true, at_launch: true })
+        assert is_up(w.app.access) && access_at_launch() && std.sys.Fs.read_text("$own/data/agent-access.json")? == "{\"atLaunch\":true}"
+        let .AgentSetup(setup) = w.ask(.AgentSetup { setup: .Opencode }) else { fail failed("no setup") }
+        assert setup.contains("1. Add it to OpenCode's config (~/.config/opencode/opencode.json). If the file already has \"mcp\"") && setup.contains("\"--current\",\n        \"--allow-write\"\n      ],\n      \"type\": \"local\"")
+
+        let .TerminalCommand(none) = w.ask(.TerminalCommand) else { fail failed("no command") }
+        assert none is .Some(t) && t.state == .Missing && t.addable && t.path == .Some("$own/bin/nuzky")
+        let .SetTerminalCommand(added) = w.ask(.SetTerminalCommand { on: true }) else { fail failed("not added") }
+        assert added is .Some(t) && t.state == .Ready && t.removable && w.ask(.TerminalCommandOutlives) == .TerminalCommandOutlives(true)
+
+        assert w.why(.OpenWebPage { page: .CodexSetup }) == "" && w.why(.OpenReleasePage { version: .Some("0.1.9") }) == "" && w.why(.OpenReleasePage { version: .Some("../x") }) != ""
+        assert w.why(.OpenFeedback { kind: .Idea }) == "" && w.why(.OpenLogs) == "" && w.why(.ShowBugReport) == "No report was saved yet"
+        let .ReportBug(saved) = w.ask(.ReportBug { description: "It broke & burned" }) else { fail failed("no report") }
+        assert saved.open_error is .None && std.sys.Fs.read_text("$own/data/logs/${saved.name}")?.contains("It broke & burned")
+        assert w.why(.ShowBugReport) == ""
+        let .Diagnostics(report) = w.ask(.Diagnostics) else { fail failed("no diagnostics") }
+        assert report.contains("Nuzky $VERSION (") && report.contains("No project is open") == false
+        let pages = std.sys.Fs.read_text(opened)?.lines()
+        assert pages[0] == "https://learn.chatgpt.com/docs/codex/cli" && pages[1] == "https://github.com/nuzkyapp/nuzky/releases/tag/v0.1.9"
+        assert pages[2].starts_with("https://github.com/nuzkyapp/nuzky/issues/new?template=feature_request.yml&version=$VERSION") && pages[3] == "$own/data/logs"
+        assert pages[4].contains("what-happened=It+broke+%26+burned") && pages[5] == "reveal $own/data/logs/${saved.name}"
+
+        let .TelemetryStatus(telemetry) = w.ask(.TelemetryStatus) else { fail failed("no telemetry") }
+        assert !telemetry.problems && !telemetry.conversations
+        std.sys.write_text("$own/keys.txt", "editUndo := Ctrl+Z\n")?
+        let .ImportShortcuts(keys) = w.ask(.ImportShortcuts { path: "$own/keys.txt" }) else { fail failed("no keys") }
+        assert keys.program == .Resolve
+        assert w.why(.AgentAttachPasted { name: .None, bytes: [] }) == "Paste the picture again."
+        assert w.ask(.SyncStatus) == .SyncStatus(nz.app.sync.status(w.app.state)) && w.why(.SyncHistory { kind: "style" }) != ""
+    } }
+}

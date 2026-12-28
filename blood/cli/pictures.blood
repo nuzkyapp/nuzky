@@ -99,6 +99,7 @@ fn summary(mut times: Vec<f64>) -> (f64, f64) {
     (average, times[std.num.max((times.len() * 95 + 99) / 100, 1) - 1])
 }
 
+@derive(Copy)
 priv struct Bench { size: (u32, u32), frames: u64, fps: u64, proxies: bool }
 
 /// `nuzky bench`: plays and scrubs the preview and says how long its frames took.

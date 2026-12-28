@@ -154,11 +154,11 @@ priv fn carries(move c: Carrier) needs { std.sys.Clock, nz.app.Native } {
     Carrier.release(move c)
 }
 
-priv linear struct Reports { of: nz.app.api.Source, said: std.sync.Channel<nz.preview.Event>, events: nz.app.Events }
+priv linear struct Reports { of: nz.app.api.Source, said: std.sync.Channel<nz.preview.Event>, events: nz.app.Events, state: nz.app.State }
 
 /// Passes on what the preview says until its engine is gone.
-priv fn App.tell_of(a: App, of: nz.app.api.Source, move said: std.sync.Channel<nz.preview.Event>) needs { std.sys.Threads, nz.app.Native, std.Log } {
-    let reports = Reports { of, said: move said, events: a.events.share() }
+priv fn App.tell_of(a: App, of: nz.app.api.Source, move said: std.sync.Channel<nz.preview.Event>) needs { std.sys.Threads, std.sys.Fs, nz.app.Native, std.Log } {
+    let reports = Reports { of, said: move said, events: a.events.share(), state: a.state.share() }
     match move std.sys.Thread.spawn(move reports, .{ name: .Some("preview-events") }, { move r => tells(move r) }) {
         .Ok(thread) => a.leave(move thread)
         .Err(e) => {
@@ -169,16 +169,21 @@ priv fn App.tell_of(a: App, of: nz.app.api.Source, move said: std.sync.Channel<n
     }
 }
 
-priv fn tells_no_more(move r: Reports) needs { nz.app.Native } {
-    let Reports { said, events, .. } = move r
+priv fn tells_no_more(move r: Reports) needs { std.sys.Fs, nz.app.Native } {
+    let Reports { said, events, state, .. } = move r
+    nz.app.State.release(move state)
     std.sync.Channel.release(move said)
     nz.app.Events.release(move events)
 }
 
-priv fn tells(move r: Reports) needs { nz.app.Native } {
+priv fn tells(move r: Reports) needs { std.sys.Fs, nz.app.Native } {
     loop {
         let event = r.said.recv() catch { std.sync.ChannelClosed { .. } => break }
         r.events.emit(match move event {
+            .DrawsWith(card) => {
+                nz.app.diagnostics.set_graphics(r.state, card)
+                continue()
+            }
             .Transport(transport) => .Transport { of: r.of, transport }
             .Error(message) => .EngineError { of: r.of, message: move message }
             .EffectsSkipped(names) => .EffectsSkipped { names: move names }

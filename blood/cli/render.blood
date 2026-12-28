@@ -92,6 +92,7 @@ fn Setup.render(s: Setup, path: str, out: str, given: [str]) needs { nz.mcp.Host
     for job in jobs { s.export(job.project, job.out, render_options(rest)?)? }
 }
 
+@derive(Copy)
 priv struct Shown { phase: Option<nz.engine.export.ExportPhase> = .None, percent: u32 = 0 }
 
 priv fn Shown.follow(mut s: Shown, p: nz.engine.export.ExportProgress) needs { std.sys.Stdio } {

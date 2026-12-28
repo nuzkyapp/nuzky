@@ -359,7 +359,7 @@ priv fn App.leave_for_update(a: App) needs { nz.app.Native } {
 }
 
 /// What restarting would cut short, in the words the interface uses.
-priv fn App.restart_blocker(a: App) -> Option<str> needs { std.sys.Fs, std.Log, nz.session.Migrations } {
+fn App.restart_blocker(a: App) -> Option<str> needs { std.sys.Fs, std.Log, nz.session.Migrations } {
     let run = a.open.with_mutex({ mut p => (try p.host.session.state()) is .Ok(s) && s.open_run is .Some(_) })
     if run || a.panel.working() { return .Some("an AI edit") }
     work_of(a.running_kinds())

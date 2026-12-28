@@ -2,13 +2,13 @@
 /// token.
 namespace nz.shell
 
-/// A development build can sign in to a server on this computer, which also stands in for the API, and keep the tokens in a file; a
-/// release always uses OpenAI and the system's keychain.
+/// The person's ChatGPT. A development build signs in to a server on this computer, which also stands in for the API, and keeps the
+/// tokens in a file; without a server it reaches nobody. A release always uses OpenAI and the system's keychain.
 fn App.chatgpt(a: App) -> nz.account.chatgpt.ChatGpt needs { nz.sys.Vars, nz.sys.Machine } {
     let dir = nz.session.store.data_dir()
-    let dev = a.outside.dev.clone()
-    let .Some(issuer) = dev.chatgpt else { return nz.account.chatgpt.ChatGpt.new(dir) }
-    nz.account.chatgpt.ChatGpt.with(issuer, dir, if dev.chatgpt_tokens is .Some(path) { nz.account.oauth.Vault.File { path: path.clone() } } else { nz.account.oauth.Vault.Keychain })
+    if !a.driven { return nz.account.chatgpt.ChatGpt.new(dir) }
+    let tokens = a.outside.dev.chatgpt_tokens.clone() ?? std.path.join(dir, "chatgpt-tokens.json")
+    nz.account.chatgpt.ChatGpt.with(a.outside.dev.chatgpt.clone() ?? NOBODY, dir, .File { path: tokens })
 }
 
 /// Opens the browser to sign in and answers once it came back, was cancelled or timed out. It ends the sign-in waiting before it.
