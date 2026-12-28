@@ -97,10 +97,8 @@ fn with_permissions(text: Option<str>, rule: str) -> Option<str> fails { nz.mode
     let inner: Vec<(str, str)> = if permissions is .Some(raw) { members(raw, "permissions is not an object")? } else { [] }
     if held(inner, "allow") is .Some(raw) {
         let .List(rules) = json(raw)? else { fail not_rules() }
-        for one in rules {
-            let .Text(said) = one else { fail not_rules() }
-            if said == rule { return .None }
-        }
+        for one in rules { if !(one is .Text(_)) { fail not_rules() } }
+        if rules.contains(.Text(rule.clone())) { return .None }
         put(mut inner, "allow", "${raw[0..raw.len() - 1]}${if rules.is_empty() { "" } else { ", " }}${std.json.encode(rule)}]")
     } else {
         let rules: Vec<str> = [rule.clone()]
@@ -156,9 +154,8 @@ fn with_codex_entry(text: str, command: nz.app.api.ConnectCommand) -> str fails 
                 let .InlineTable { table } = entry.value else { fail nz.model.Error.new("mcp_servers is not a table") }
                 return with_inline(text, table, fields)
             }
-            if ours(whole) { gone.push((from, end)) } else if whole.len() > header.len() + 1 {
-                let _ = place(mut tables, whole.slice(0, whole.len() - 1), false)
-            }
+            if ours(whole) { gone.push((from, end)) }
+            if whole.len() > header.len() + 1 { let _ = place(mut tables, whole.slice(0, if ours(whole) { 1 } else { whole.len() - 1 }), false) }
         }
         if s > 0 {
             tables[node].at = .Some(s)
