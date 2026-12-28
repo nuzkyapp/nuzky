@@ -24,7 +24,7 @@ priv const KEEP_BYTES: u64 = 128 * 1024 * 1024
 /// Where a scene is drawn. `below` is the frame under the layer, HLG when `hlg`, and `person` the person of the main footage
 /// alone over the whole frame. The layer's corner and its right and down edges are shares of the frame, `size` the pixels
 /// it is shown with. The layers of a frame that hold a scene take the slots 0, 1 and so on.
-@derive(Copy) pub struct Canvas {
+pub struct Canvas {
     pub below: Option<nz.gpu.View>
     pub hlg: bool
     pub person: Option<nz.gpu.View>
@@ -60,7 +60,7 @@ struct Shadows { layers: u32, side: u32, texture: nz.gpu.Texture, all: nz.gpu.Vi
 
 @derive(Copy) struct Layouts { globals: nz.gpu.Layout, picture: nz.gpu.Layout, caster: nz.gpu.Layout, post: nz.gpu.Layout, depth: nz.gpu.Layout }
 
-@derive(Copy) struct Lines {
+struct Lines {
     shadow: nz.gpu.Pipeline
     outline: nz.gpu.Pipeline
     planes: nz.gpu.Pipeline
@@ -213,7 +213,7 @@ fn Used.bind(mut u: Used, d: nz.gpu.Device, l: nz.gpu.Layout, resources: [nz.gpu
 priv fn seen(view: nz.gpu.View) -> nz.gpu.Resource { .Texture { view } }
 
 /// What the passes after the bodies read besides their pictures.
-@derive(Copy) priv struct Post {
+priv struct Post {
     rect: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     background: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     mood: [f32; 4] = [0.0, 0.0, 0.0, 0.0]

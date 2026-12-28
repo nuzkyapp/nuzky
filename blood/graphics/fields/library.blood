@@ -1,7 +1,7 @@
 namespace nz.graphics.fields
 
 /// The drawings an agent names instead of drawing them, written as it would write its own.
-priv const LIBRARY: str = r#"{
+const LIBRARY: str = r#"{
   "clock": [
     {"circle": [54, 55, 46], "tone": "shade"}, {"circle": [50, 50, 46], "tone": 2}, {"circle": [50, 50, 40]},
     {"rect": [49.6, 13, 0.8, 2.6], "count": 60, "turn": "i*6", "pivot": [50, 50], "tone": 2},

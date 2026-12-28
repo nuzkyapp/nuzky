@@ -68,7 +68,7 @@ priv fn disc(k: u32, n: u32, turn: f32) -> [f32; 2] {
 priv fn radians(degrees: f32) -> f32 { degrees * 0.017453292 }
 
 /// The camera of one sample: its matrix, where it stands and how far the shutter is.
-@derive(Copy) priv struct Shot { vp: [[f32; 4]; 4], position: [f32; 3], shutter: f32 }
+priv struct Shot { vp: [[f32; 4]; 4], position: [f32; 3], shutter: f32 }
 
 priv fn mixed(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k] }
 

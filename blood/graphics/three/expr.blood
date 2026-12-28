@@ -4,7 +4,7 @@
 namespace nz.graphics.three.expr
 
 /// What an expression can read, besides the scene's cues.
-@derive(Copy) pub struct Vars {
+pub struct Vars {
     /// Scene seconds.
     pub t: f64 = 0.0
     /// The scene's length in seconds.

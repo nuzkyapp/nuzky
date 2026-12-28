@@ -18,5 +18,5 @@ write("three/wgsl.blood", "namespace nz.graphics.three\n", [
     ("The shader that rounds a head the camera cut off.", "", "CROWN", inside("three/crown.rs", "WGSL")),
 ])
 write("fields/wgsl.blood", "namespace nz.graphics.fields\n", [("The shader of the fields, after the engine's HDR conversions.", "", "FIELDS", read("fields/fields.wgsl"))])
-write("fields/library.blood", "namespace nz.graphics.fields\n", [("The drawings an agent names instead of drawing them, written as it would write its own.", "priv ", "LIBRARY", read("fields/library.json"))])
+write("fields/library.blood", "namespace nz.graphics.fields\n", [("The drawings an agent names instead of drawing them, written as it would write its own.", "", "LIBRARY", read("fields/library.json"))])
 PY

@@ -40,7 +40,7 @@ fn Built.shares(b: Built, t: f64, aspect: f32, mut fonts: nz.text.Fonts, mut k: 
     let seen = projection(frame, aspect)
     Frame.close(move frame)
     let start = start_of(b, t)
-    let at = Moment { then: start.now, ..start }
+    let at = Moment { then: start.now.clone(), ..start }
     let out: Vec<f32> = []
     for o in b.objects {
         let g = Gather {}

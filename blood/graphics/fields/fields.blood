@@ -17,7 +17,7 @@ pub const MAX_FIELDS: u64 = 32
 priv const CONTRAST: f32 = 4.5
 
 /// The four colours of a scene.
-struct Palette { dark: [f32; 3], main: [f32; 3], accent: [f32; 3], light: [f32; 3] }
+@derive(Copy) struct Palette { dark: [f32; 3], main: [f32; 3], accent: [f32; 3], light: [f32; 3] }
 
 priv fn linear_light(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
 
@@ -173,17 +173,18 @@ priv fn fit(mut fonts: nz.text.Fonts, text: str, family: str, f: Fit) -> Words n
     let shown: str = ""
     for r in laid.runs { shown.push(r.text) }
     let words = nz.unicode.split_whitespace(shown)
-    let lines: Vec<str> = []
+    let count: u64 = 0
+    for k in 0..std.num.min(words.len(), laid.word_line.len()) { count = std.num.max(count, laid.word_line[k] + 1) }
+    let lines = Vec.filled<str>(if words.is_empty() { 0 } else { std.num.max(count, 1) }, "")
     for k in 0..words.len() {
         let line = if k < laid.word_line.len() { laid.word_line[k] } else { 0 }
-        while lines.len() <= line { lines.push("") }
         if !lines[line].is_empty() { lines[line].push(" ") }
         lines[line].push(words[k])
     }
     let own = style(family, laid.size, 1.0)
     let out: Vec<Line> = []
-    for text in lines {
-        let run = nz.graphics.text.Run { text: text.clone(), color: [1.0, 1.0, 1.0, 1.0], weight: f.weight }
+    for line in lines {
+        let run = nz.graphics.text.Run { text: line.clone(), color: [1.0, 1.0, 1.0, 1.0], weight: f.weight }
         out.push(Line.new(nz.graphics.text.lay_out(mut fonts, [run], own, 1e5, .None)))
     }
     Words { lines: out, size: laid.size, cut: laid.cut }
