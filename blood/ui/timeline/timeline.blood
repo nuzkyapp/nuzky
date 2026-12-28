@@ -140,7 +140,6 @@ pub enum Msg {
     Tabs(TabsMsg)
     Cover(CoverMsg)
     Mirrored { name: str }
-    Overlay { asset_id: str }
     ImportOverlay
     EditSpeech { clip_id: str }
     TransitionIn { clip_id: str, transition: nz.model.Transition }
@@ -253,7 +252,6 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         }
         .Tabs(t) => tabs_update(mut e, move t)
         .Cover(c) => cover_update(mut e, move c)
-        .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
         .TransitionIn { clip_id, transition } => e.add_transition(clip_id, transition.kind, transition.look)
         .ImportOverlay => if !e.locked() { nz.ui.assets.ask_files(mut e, "Video and images", nz.ui.assets.pictures(), true, me(.ImportOverlay)) }
         .EditSpeech { clip_id } => nz.ui.read_aloud.edit_speech(mut e, clip_id)

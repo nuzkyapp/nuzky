@@ -183,7 +183,7 @@ def sample():
         app.event("RunSummary", lambda v: v["cut"])
 
 
-@journey("a screen recording lands in Media with its pointer, zooms on its clicks once, ends when the system ends it, and Discard keeps nothing")
+@journey("a screen recording lands in Media with its pointer, zooms in on its clicks once it is placed, as a step of its own, ends when the system ends it, and Discard keeps nothing")
 def record_screen():
     log, end, pointer = place() / "capture.log", place() / "capture-end", place() / "pointer.json"
     pointer.write_text(json.dumps({"version": 1, "moves": [[0, 0.5, 0.5], [1500000, 0.2, 0.3], [6000000, 0.7, 0.6]], "clicks": [[2000000, 0.2, 0.3], [5000000, 0.7, 0.6]]}))
@@ -198,11 +198,18 @@ def record_screen():
         time.sleep(1.2)
         recorded = app.req("ScreenRecordStop", keep=True, take_shape=False, **now)["project"]["assets"][-1]
         assert app.req("RecordedClicks") == [{"assetId": recorded["id"], "clicks": 2}]
-        app.edit({"type": "addClip", "assetId": recorded["id"], "startUs": None, "trackId": None})
-        clip = next(c["id"] for c in app.clips() if c["content"].get("assetId") == recorded["id"])
-        first, again = (app.req("ZoomOnClicks", clip_ids=[clip], fresh=fresh, **now) for fresh in (True, False))
-        assert first["snapshot"] and first["clicks"] == 2 and again["snapshot"] is None, (first["zooms"], again)
-        app.refuses("NO_POINTER", "ZoomOnClicks", clip_ids=[app.clips()[0]["id"]], fresh=False, **now)
+        placed = lambda s: next((c for c in clips(s) if c["content"].get("assetId") == recorded["id"]), {})
+        app.ask("hover", key=f"media-{recorded['id']}")
+        app.named(f"Add {recorded['name']} at playhead", "button")
+        clip = placed(app.until("the zoom on the clicks", lambda s: placed(s).get("keyframes")))["id"]
+        app.sees("Zoomed in on 2 clicks")
+        app.key("Ctrl+Z")
+        app.until("the recording without its zoom", lambda s: placed(s) and not placed(s).get("keyframes"))
+        app.key("Ctrl+Shift+Z")
+        app.until("the zoom again", lambda s: placed(s).get("keyframes"))
+        again = app.req("ZoomOnClicks", clip_ids=[clip], fresh=False, **now)
+        assert again["snapshot"] is None and again["zooms"], again
+        app.refuses("NO_POINTER", "ZoomOnClicks", clip_ids=[next(c["id"] for c in app.clips() if c["id"] != clip)], fresh=False, **now)
         app.req("ScreenRecordStart", window={"id": 7, "app": "Notes", "title": "List"})
         end.write_text("")
         app.event("ScreenRecordingEnded")

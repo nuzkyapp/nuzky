@@ -19,7 +19,7 @@ pub fn count(e: nz.ui.Editor, asset_id: str) -> u64 {
 
 /// Zooms clips of a screen recording just placed on the timeline in on their clicks, as an undo step of its own. Nuzky looks
 /// for the clicks of every video placed, so a recording placed as it is imported zooms too.
-pub fn zoom_placed(mut e: nz.ui.Editor, clip_ids: Vec<str>) {
+priv fn zoom_placed(mut e: nz.ui.Editor, clip_ids: Vec<str>) {
     let placed: Vec<str> = []
     if e.project() is .Some(p) {
         for id in clip_ids {
@@ -51,8 +51,9 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
     }
 }
 
-/// Asked for again whenever the project's media changes.
+/// Media just placed zooms; the clicks are asked for again whenever the project's media changes.
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Placed { clip_ids } { zoom_placed(mut e, clip_ids); return }
     if !(news is .Opened | .Revised) { return }
     let .Some(s) = e.snap else { return }
     let key = "${s.session_epoch}:"
