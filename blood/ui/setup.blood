@@ -200,7 +200,7 @@ priv fn tab(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64) {
             if done { u.tick(12.0, 3.0, nz.ui.kit.white(1.0)) } else { u.label("${i + 1}", size: 11.0, weight: .Semibold, tabular: true, ink: if ring { nz.ui.kit.MUTED } else { nz.ui.kit.FG }) }
         }
         u.col("words", w: .Fill, pad: nz.ui.kit.Edges { top: 1.0 }) { mut u =>
-            u.label(s.title(), weight: if on { .Medium } else { .Regular }, fit: .Cut)
+            u.label(s.title(), weight: if on { .Medium } else { .Regular }, fit: .Wrap)
             if state is .Some(r) { u.label(if r is .Done { "Done" } else { "Skipped" }, size: 12.0, ink: nz.ui.kit.MUTED) }
         }
     }

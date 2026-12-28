@@ -5,7 +5,7 @@ namespace nz.shell.page_storage
 priv fn there(home: str, folder: str, origin: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let own = "$home/Library/WebKit/app.nuzky/WebsiteData/Default/$folder/$folder"
     std.sys.Fs.make_dir_all("$own/LocalStorage")?
-    if origin == "" { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/origin", "$own/origin")? } else { std.sys.Fs.write("$own/origin", std.text.to_bytes(origin))? }
+    if origin == "" { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/origin", "$own/origin")? } else { std.sys.Fs.write_text("$own/origin", origin)? }
     for name in ["localstorage.sqlite3", "localstorage.sqlite3-wal"] { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/$name", "$own/LocalStorage/$name")? }
     own
 }

@@ -45,7 +45,7 @@ priv fn holds(bytes: [u8], word: str) -> bool {
 }
 
 /// What the old app kept, empty when it never ran here. `scratch` is a folder of its own that is gone afterwards.
-fn read(home: str, scratch: str) -> std.BTreeMap<str, str> needs { std.sys.Fs, std.Log, Native } {
+fn read(home: str, scratch: str) -> std.BTreeMap<str, str> needs { std.sys.Fs, std.Log, nz.shell.Native } {
     let out = std.BTreeMap.new<str, str>()
     for file in files(home) {
         if (try std.sys.Fs.lstat(file)) is .Err(_) { continue }
@@ -61,7 +61,7 @@ fn read(home: str, scratch: str) -> std.BTreeMap<str, str> needs { std.sys.Fs, s
 }
 
 /// The rows of a copy of the file and of what WebKit wrote beside it and has not moved in yet.
-priv fn copied(file: str, scratch: str) -> Vec<(str, str)> needs { std.sys.Fs, Native } fails { nz.model.Error } {
+priv fn copied(file: str, scratch: str) -> Vec<(str, str)> needs { std.sys.Fs, nz.shell.Native } fails { nz.model.Error } {
     let _ = try std.sys.Fs.remove_tree(scratch)
     std.sys.Fs.make_dir_all(scratch) catch { e => fail nz.session.files.io(e) }
     let own = "$scratch/$FILE"
@@ -70,7 +70,7 @@ priv fn copied(file: str, scratch: str) -> Vec<(str, str)> needs { std.sys.Fs, N
     let room: u64 = 0
     for _ in 0..3u64 {
         let bytes = Vec.filled<u8>(room, 0)
-        let n = Native.page_storage(own, mut bytes.slice_mut(0, room))
+        let n = nz.shell.Native.page_storage(own, mut bytes.slice_mut(0, room))
         if n < 0 { fail nz.model.Error.new("SQLite says ${-n}") }
         if n.to_u64() <= room { return rows(bytes[0..n.to_u64()])? }
         if n.to_u64() > MOST { break }
