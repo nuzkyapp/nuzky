@@ -65,3 +65,102 @@ fn end_project(o: Opening, move opened: Opened) needs { nz.mcp.Host } {
     let_go(o.closing, move project, move held, .None)
     std.sync.Channel.release(move events)
 }
+
+/// A whole app with one empty project, but no window and no preview.
+linear struct Whole { app: App, inbox: nz.app.Inbox, bell: Bell, drawn: std.sync.Channel<Drawn>, own: str }
+
+fn Whole.new(own: str, dev: Dev, servers: nz.app.Servers) -> Whole needs { Working } fails { nz.model.Error } {
+    let ends = Wakes.new()?
+    let Wakes { inbox, bell, drawn } = move ends
+    let o = opening(own)
+    let path = "$own/project.nuzky"
+    let made = try begun(o, path)
+    let Opening { closing, access, awake, cache } = move o
+    match move made {
+        .Ok(opened) => {
+            let Opened { project, held, events } = move opened
+            std.sync.Channel.release(move events)
+            let state = nz.app.State.with(servers)
+            let app = App {
+                state: state.share(), open: std.sync.Shared.new_mutex(move project), held: std.sync.Shared.new_mutex(move held), closing: move closing,
+                jobs: nz.app.jobs.Jobs.new(), library: nz.app.library.Library.new(state, cache, true, true), tiles: nz.app.tiles.Tiles.new(state), events: inbox.events(),
+                awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(), player: std.sync.Shared.new_mutex(Player.new(drawn.sink(), bell.share())),
+                flags: std.sync.Shared.new_mutex(Flags {}), texts: std.sync.Shared.new_mutex(Option<nz.text.TextRenderer>.None),
+                outside: Outside.new(dev, bell.share()), access: move access, cache, driven: true,
+            }
+            nz.app.State.release(move state)
+            Whole { app: move app, inbox: move inbox, bell: move bell, drawn: move drawn, own: own.clone() }
+        }
+        .Err(why) => {
+            release_closing(move closing)
+            std.sync.Shared.release_atomic(move access)
+            Awake.release(move awake)
+            nz.app.Inbox.release(move inbox)
+            Bell.release(move bell)
+            std.sync.Channel.release(move drawn)
+            fail why
+        }
+    }
+}
+
+priv fn begun(o: Opening, path: str) -> Opened needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.session.store.create(path, nz.model.Project.new("Talk"))?
+    o.open(path, false)?
+}
+
+fn Whole.close(move w: Whole) needs { Working } {
+    w.app.quit()
+    let Whole { app, inbox, bell, drawn, .. } = move w
+    App.release(move app)
+    nz.app.Inbox.release(move inbox)
+    Bell.release(move bell)
+    std.sync.Channel.release(move drawn)
+}
+
+/// Does what the interface asks.
+fn Whole.ask(w: Whole, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } { answer(w.app, move request) }
+
+/// Why a request failed; empty when it did not.
+fn Whole.why(w: Whole, move request: nz.app.api.Request) -> str needs { Working } { if w.ask(move request) is .Failed { message } { message.clone() } else { "" } }
+
+/// Whether `ready` came true within `ms`.
+fn within(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        if ready() { break true }
+        if std.sys.Clock.now() >= until { break false }
+        std.sys.Clock.sleep(std.time.millis(5))
+        continue()
+    }
+}
+
+/// Everything `Working` takes besides what `nz.mcp.Memories` holds.
+bundle Shop = { Bench, HomeTrash, nz.preview.Output.Quiet, nz.preview.CoreAudio, Computers, nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
+
+/// Writes a program for a test, which stands in for one of the person's.
+fn make_program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o700)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+}
+
+/// A server of the test's own in Python, which prints its port first and ends when its input does, so also with a test that failed.
+linear struct Server { url: str, child: std.sys.IoChild }
+
+fn Server.start(script: str, args: Vec<str>) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", script.clone()]
+    for arg in args { command.args.push(arg.clone()) }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    errdefer child.abort()
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") { if child.read_stdout_some(mut said)? == 0 { fail std.sys.io(.UnexpectedEof, "the server") } }
+    Server { url: "http://127.0.0.1:${nz.unicode.trim(said.to_str() ?? "")}", child: move child }
+}
+
+fn Server.close(move s: Server) needs { std.sys.Process } {
+    let Server { child, .. } = move s
+    child.close_stdin()
+    let _ = (try child.close_exit()).is_ok()
+}

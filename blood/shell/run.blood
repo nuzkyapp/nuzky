@@ -73,7 +73,7 @@ priv fn window(dev: bool, args: Vec<str>) needs { Working, ui.WindowHost, nz.sys
 /// What wakes the loop of the windows, and what waits for it.
 linear struct Wakes { inbox: nz.app.Inbox, bell: Bell, drawn: std.sync.Channel<Drawn> }
 
-priv fn Wakes.new() -> Wakes needs { nz.app.Native } fails { nz.model.Error } {
+fn Wakes.new() -> Wakes needs { nz.app.Native } fails { nz.model.Error } {
     let inbox = nz.app.Inbox.new()?
     match move try Bell.new() {
         .Ok(bell) => Wakes { inbox: move inbox, bell: move bell, drawn: std.sync.Channel.unbounded<Drawn>() }
