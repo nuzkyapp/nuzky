@@ -298,7 +298,7 @@ namespace nz.app.api
     YoutubeVideoFetch { id: str }
     YoutubeVideoCancel
     YoutubeVideoAdd {
-        video: nz.app.awaited.YoutubeVideo
+        video: nz.mcp.videos.Video
         part: Option<nz.model.Part>
         add_id: str
         expected_epoch: Option<str>
@@ -599,7 +599,7 @@ namespace nz.app.api
     StartExports(str)
     ExportCaptions(Vec<str>)
     CaptionFiles(Vec<str>)
-    ExportFormats(Vec<nz.app.awaited.FormatOffer>)
+    ExportFormats(Vec<nz.engine.encoder.FormatOffer>)
     ExportHdrUnavailable(Option<str>)
     Filmstrip(Option<FilmstripPicture>)
     LayerBounds(Vec<nz.app.timeline.LayerBounds>)
@@ -632,11 +632,11 @@ namespace nz.app.api
     StickerSearch(Vec<str>)
     StickerThumbs(Vec<Picture>)
     StickerAdd(nz.session.Snapshot)
-    SoundLibrary(Vec<nz.app.awaited.Sound>)
-    SoundDownloaded(Vec<nz.app.awaited.Sound>)
-    SoundMake(nz.app.awaited.Sound)
-    SoundSearch(nz.app.awaited.SoundPage)
-    SoundLink(nz.app.awaited.Sound)
+    SoundLibrary(Vec<nz.mcp.sounds.Sound>)
+    SoundDownloaded(Vec<nz.mcp.sounds.Sound>)
+    SoundMake(nz.mcp.sounds.Sound)
+    SoundSearch(nz.mcp.sounds.Page)
+    SoundLink(nz.mcp.sounds.Sound)
     YtdlpDownloaded(bool)
     ConfirmYoutubeRights(nz.app.sounds.SoundSettings)
     SoundPreview(PreviewStarted)
@@ -644,7 +644,7 @@ namespace nz.app.api
     SoundCredits(Option<str>)
     SoundSettings(nz.app.sounds.SoundSettings)
     SetSoundSettings(nz.app.sounds.SoundSettings)
-    YoutubeVideoLink(nz.app.awaited.YoutubeVideo)
+    YoutubeVideoLink(nz.mcp.videos.Video)
     YoutubeVideoFetch(VideoPreview)
     YoutubeVideoAdd(nz.session.Snapshot)
     YoutubePreviewError(Option<str>)
