@@ -68,7 +68,7 @@ namespace nz.app.api
     pub limits: nz.model.edit.Limits
     pub snapshot: nz.session.Snapshot
     pub preview_url: str
-    pub transport: nz.app.awaited.Transport
+    pub transport: nz.preview.Transport
     pub engine_error: Option<str>
     pub startup_notice: Option<str>
     pub version: str
@@ -128,7 +128,7 @@ namespace nz.app.api
 
 @derive(Eq) pub struct PreviewWindowBoot {
     pub preview_url: str
-    pub transport: nz.app.awaited.Transport
+    pub transport: nz.preview.Transport
     pub engine_error: Option<str>
     pub project: PreviewProject
 }
@@ -808,7 +808,7 @@ namespace nz.app.api
 
 /// One variant per Tauri event; the three `*-transport` events share one, and so do the seven model questions.
 @derive(Eq) pub enum Event {
-    Transport { of: Source, transport: nz.app.awaited.Transport }
+    Transport { of: Source, transport: nz.preview.Transport }
     EngineError { of: Source, message: Option<str> }
     EffectsSkipped { names: Vec<str> }
     SoundFailed

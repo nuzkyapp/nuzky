@@ -1,0 +1,74 @@
+/// When each drawn frame of the preview shows. A paused frame shows at once. A playing frame comes ahead of its time and shows
+/// on the refresh of the screen nearest to when it is due, so frames stay on screen equally long however unevenly they took to
+/// draw and arrive.
+namespace nz.ui.frame_stream
+
+/// A frame due this much later or earlier than it arrives shows at once, as after the computer slept.
+priv const MAX_WAIT_NS: i64 = 250_000_000
+priv const SIXTIETH_NS: i64 = 16_666_667
+/// Turns closer than this come from the pointer, not from the screen.
+priv const LEAST_REFRESH_NS: i64 = 4_000_000
+
+struct Waiting { frame: nz.preview.Frame, due: i64, playing: bool }
+
+/// The frames of one player on their way to the screen.
+pub struct Stream {
+    queue: Vec<Waiting> = []
+    /// How long a refresh of the screen takes, learnt from the turns that come one after another.
+    refresh: i64 = SIXTIETH_NS
+    last_tick: i64 = 0
+    /// When the last playing frame was shown, and when that frame was due.
+    anchor: Option<(i64, i64)> = .None
+    generation: Option<u32> = .None
+}
+
+/// Takes a frame as it arrives, `now_ns` on the clock of its `due_ns`. Frames waiting from before a seek, a pause or a change
+/// of speed no longer show.
+pub fn Stream.receive(mut s: Stream, move frame: nz.preview.Frame, now_ns: u64) {
+    let now = now_ns.to_i64()
+    let due = frame.due_ns.to_i64()
+    let playing = frame.flags & nz.preview.FLAG_PLAYING != 0
+    if s.generation != .Some(frame.generation) {
+        s.generation = .Some(frame.generation)
+        s.queue = []
+        s.anchor = .None
+    }
+    if !playing || std.i64.abs(due - now) > MAX_WAIT_NS { s.queue = [Waiting { frame: move frame, due: now, playing: false }]; return }
+    s.queue.retain { w => w.due < due }
+    s.queue.push(Waiting { frame: move frame, due, playing })
+}
+
+/// What is shown now is on screen from the next refresh on. A frame shows by its time, and while playing it keeps the rhythm
+/// of the frame before as long as that stays within a quarter of a refresh of its time, so a frame due right at a refresh
+/// does not land on alternate sides of it.
+priv fn Stream.ready(s: Stream, due: i64, now: i64) -> bool {
+    let late = now + s.refresh - due
+    if late > s.refresh * 5 / 4 { return true }
+    if late < -s.refresh / 4 { return false }
+    if s.anchor is .Some((at, was)) { now >= at + due - was - s.refresh / 2 } else { late >= 0 }
+}
+
+/// The frame to show at this refresh of the screen, None to leave the one there. Ask at each refresh while `waits`.
+pub fn Stream.tick(mut s: Stream, now_ns: u64) -> Option<nz.preview.Frame> {
+    let now = now_ns.to_i64()
+    let since = now - s.last_tick
+    if s.last_tick > 0 && since > LEAST_REFRESH_NS && since * 2 < s.refresh * 3 { s.refresh += (since - s.refresh) / 20 }
+    s.last_tick = now
+    let n: u64 = 0
+    while n < s.queue.len() && s.ready(s.queue[n].due, now) { n += 1 }
+    let shown: Option<nz.preview.Frame> = .None
+    for _ in 0..n {
+        if s.queue.try_remove(0) is .Some(w) {
+            let Waiting { frame, due, playing } = move w
+            s.anchor = if playing { .Some((now, due)) } else { .None }
+            shown = .Some(move frame)
+        }
+    }
+    if s.queue.is_empty() { s.last_tick = 0 }
+    shown
+}
+
+pub fn Stream.waits(s: Stream) -> bool { !s.queue.is_empty() }
+
+/// Lets everything go, as for another file.
+pub fn Stream.clear(mut s: Stream) { s = Stream { refresh: s.refresh } }
