@@ -35,7 +35,7 @@ fn me(move m: Msg) -> nz.ui.Msg { .To(.MoveSweep(m)) }
 pub fn home(e: nz.ui.Editor, clip_id: str) -> Option<i64> { if e.screens.move_sweep.on is .Some(s) && s.clip_id == clip_id { .Some(s.home_us) } else { .None } }
 
 /// Runs the playhead from the keyframe at `t_us` to the next one, once, or over and over while `held`. Not while the video
-/// plays, which shows the move anyway.
+/// plays, which shows the move anyway, nor when the system asks for less motion.
 pub fn start(mut e: nz.ui.Editor, clip_id: str, t_us: i64, held: bool) {
     let found: Option<(i64, i64)> = .None
     if e.project() is .Some(p) {
@@ -47,7 +47,7 @@ pub fn start(mut e: nz.ui.Editor, clip_id: str, t_us: i64, held: bool) {
         }
     }
     let .Some((from_us, to_us)) = found else { return }
-    if e.playing || to_us <= from_us { return }
+    if e.playing || e.still || to_us <= from_us { return }
     if move std.mem.take(mut e.screens.move_sweep.on) is .Some(s) {
         if s.clip_id == clip_id && s.t_us == t_us {
             s.held = held

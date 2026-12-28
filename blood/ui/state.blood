@@ -6,6 +6,7 @@ pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
     e.by_keyboard = c.keyboard
     e.held = c.held
+    e.still = c.still
     e.covered = c.covered
     e.touches = c.hands
     if e.takes_once(c) { return }
