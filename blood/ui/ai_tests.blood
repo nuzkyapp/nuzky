@@ -670,7 +670,7 @@ test "The agent's pointer acts out a cut on the timeline it holds back, looks wh
         let t = open(claude())
         defer t.close()
         t.d.motion = true
-        assert until(mut t, 10000, { e => !e.screens.agent_cursor.still && e.screens.agent_cursor.spots.len() > 0 })
+        assert until(mut t, 10000, { e => nz.ui.agent_cursor.lanes(e) is .Some(_) })
         t.backend.begin_run("Tighten the start")
         assert until(mut t, 10000, { e => e.screens.agent_cursor.shown })
         t.wait(900)
