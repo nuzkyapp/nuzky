@@ -345,35 +345,36 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let counting = e.take is .Countdown
     u.pane("voiceover", w: .Fill, h: .Fill) { mut u =>
         u.called("voiceover")
-        let used = u.is_used()
-        if used != e.screens.panel_library.used { u.tell(nz.ui.panel.library.me(.Used { on: used })) }
         if e.take is .Countdown | .Recording { u.only_keys(take_keys(e, me(if counting { .Cancel } else { .Stop { keep: true } }), if counting { me(.Cancel) } else { .Do(.Nothing) })) }
         else if sampling { u.only_keys(nz.ui.own_voice.keys(e)) }
-        u.locked("voiceover-in", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
-            u.row("voiceover-head", w: .Fill, h: .Px(48.0), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u =>
-                if taking || sampling {
-                    u.pulse("dot", 8.0, nz.ui.kit.DANGER)
-                    u.label("Recording", weight: .Semibold, heading: true)
-                    let us: i64 = if s.level is .Some(l) { l.recorded_us ?? 0 } else { 0 }
-                    u.label(nz.ui.time.format_duration(us), tabular: true, ink: nz.ui.kit.MUTED)
-                } else {
+        let used = u.used { mut u =>
+            u.locked("voiceover-in", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
+                u.row("voiceover-head", w: .Fill, h: .Px(48.0), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u =>
+                    if taking || sampling {
+                        u.pulse("dot", 8.0, nz.ui.kit.DANGER)
+                        u.label("Recording", weight: .Semibold, heading: true)
+                        let us: i64 = if s.level is .Some(l) { l.recorded_us ?? 0 } else { 0 }
+                        u.label(nz.ui.time.format_duration(us), tabular: true, ink: nz.ui.kit.MUTED)
+                    } else {
+                        u.unlocked { mut u =>
+                            if own { u.icon_button("own-voice-back", "Back to Read aloud", nz.ui.icons.ARROW_LEFT, nz.ui.own_voice.me(.Leave), round: true) }
+                            u.label(if own { "Your own voice" } else { "Voiceover" }, weight: .Semibold, heading: true)
+                            u.space()
+                            u.icon_button("close-voiceover", "Close voiceover", nz.ui.icons.X, me(.Close), round: true, off: counting)
+                        }
+                    }
+                }
+                if !taking && !counting && !own {
                     u.unlocked { mut u =>
-                        if own { u.icon_button("own-voice-back", "Back to Read aloud", nz.ui.icons.ARROW_LEFT, nz.ui.own_voice.me(.Leave), round: true) }
-                        u.label(if own { "Your own voice" } else { "Voiceover" }, weight: .Semibold, heading: true)
-                        u.space()
-                        u.icon_button("close-voiceover", "Close voiceover", nz.ui.icons.X, me(.Close), round: true, off: counting)
+                        u.col("whose", w: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, bottom: 12.0 }) { mut u =>
+                            u.segments("whose-voice", "Whose voice", if makes is .Read { "read" } else { "record" }, [nz.ui.kit.Opt { tip: "Say it yourself into the microphone", ..nz.ui.kit.opt("record", "Record") }, nz.ui.kit.Opt { tip: "A voice on this computer reads your text", ..nz.ui.kit.opt("read", "Read aloud") }]) { id => me(.Mode { id: id.clone() }) }
+                        }
                     }
                 }
+                match makes { .Own => nz.ui.own_voice.panel(e, mut u), .Read => nz.ui.read_aloud.panel(e, mut u), .Record => recorder(e, mut u) }
             }
-            if !taking && !counting && !own {
-                u.unlocked { mut u =>
-                    u.col("whose", w: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, bottom: 12.0 }) { mut u =>
-                        u.segments("whose-voice", "Whose voice", if makes is .Read { "read" } else { "record" }, [nz.ui.kit.Opt { tip: "Say it yourself into the microphone", ..nz.ui.kit.opt("record", "Record") }, nz.ui.kit.Opt { tip: "A voice on this computer reads your text", ..nz.ui.kit.opt("read", "Read aloud") }]) { id => me(.Mode { id: id.clone() }) }
-                    }
-                }
-            }
-            match makes { .Own => nz.ui.own_voice.panel(e, mut u), .Read => nz.ui.read_aloud.panel(e, mut u), .Record => recorder(e, mut u) }
         }
+        if used != e.screens.panel_library.used { u.tell(nz.ui.panel.library.me(.Used { on: used })) }
     }
 }
 

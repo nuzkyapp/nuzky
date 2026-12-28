@@ -157,6 +157,8 @@ pub struct Frame<M> {
     sticks: Vec<ui.Id> = []
     captures: bool = false
     named: Vec<(str, ui.Id)> = []
+    /// How many stops were drawn before each container of `Ui.called`: its own come after them.
+    starts: Vec<(ui.Id, u64)> = []
     held: Vec<(ui.Id, ui.Id)> = []
     pins: Vec<Pin> = []
     faces: Vec<str> = []

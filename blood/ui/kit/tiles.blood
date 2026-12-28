@@ -328,16 +328,12 @@ pub fn Ui.shown_as<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) {
 }
 
 /// Names the container being drawn for `Cmds.enter`.
-pub fn Ui.called<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) { if !u.v.is_probe { u.frame.placed.push(u.place().id); u.frame.named.push((name.clone(), u.place().id)) } }
-
-priv fn inside(outer: ui.Rect, r: ui.Rect) -> bool { r.x + r.w > outer.x && r.x < outer.x + outer.w && r.y + r.h > outer.y && r.y < outer.y + outer.h }
-
-/// Whether the keyboard is on a control in the container being drawn, or the pointer presses one there.
-pub fn Ui.is_used<M: std.Storable + std.Clone>(mut u: Ui<M>) -> bool {
-    let (here, focus, pressed) = (u.place().id, u.mem.focus, u.mem.pressed)
-    let .Some(r) = u.rect_of(here) else { return false }
-    for id in [focus, pressed] { if !id.is_none() { if u.rect_of(id) is .Some(c) { if inside(r, c) { return true } } } }
-    false
+pub fn Ui.called<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
+    if u.v.is_probe { return }
+    let id = u.place().id
+    u.frame.placed.push(id)
+    u.frame.named.push((name.clone(), id))
+    u.frame.starts.push((id, u.frame.stops.len()))
 }
 
 /// A dashed outline of `w` by `h` inside the box being drawn, for a place that waits for something: `border-dashed`.

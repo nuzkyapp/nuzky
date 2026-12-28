@@ -38,6 +38,9 @@ test "settings: panes by click and arrows, the palette finds a row and lights it
         t.key("Ctrl+,")
         assert title(t).starts_with("General")
         t.key("Esc")
+        t.key("Ctrl+J")
+        assert t.d.state.library_folded && !t.d.state.library_open
+        t.key("Ctrl+J")
         t.click("settings")?
         assert title(t).starts_with("General") && t.d.focused() == "settings-tab-general"
         t.key("↓")
