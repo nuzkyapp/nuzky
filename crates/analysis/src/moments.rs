@@ -13,7 +13,7 @@ use nuzky_engine::speech::TimelineWord;
 use crate::{
     emphasis::Energy,
     phrasing::{Language, closed, core},
-    retakes::{Retakes, Review, TRAILS_OFF, retakes, token},
+    retakes::{Retakes, Review, STOPS_SHORT, TRAILS_OFF, retakes, token},
     sentence_case::finishes,
 };
 
@@ -282,7 +282,8 @@ fn pick(
 fn says_once(words: &[TimelineWord], languages: &HashMap<String, String>) -> bool {
     let found = retakes(words, languages);
     let long = |review: &Review| {
-        review.reason != TRAILS_OFF && review.sentences.iter().all(|said| said.to - said.from + 1 >= MEANT_WORDS)
+        ![TRAILS_OFF, STOPS_SHORT].contains(&review.reason.as_str())
+            && review.sentences.iter().all(|said| said.to - said.from + 1 >= MEANT_WORDS)
     };
     found.groups.is_empty() && !found.review.iter().any(long)
 }

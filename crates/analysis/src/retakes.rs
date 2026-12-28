@@ -42,7 +42,7 @@ const MID_PAUSE_US: i64 = 300_000;
 /// see."
 const ECHO_WORDS: usize = 3;
 const BROKEN_OFF: &str = "broken off and begun again";
-const STOPS_SHORT: &str = "stops on a word no clause ends on, where another begins";
+pub(crate) const STOPS_SHORT: &str = "stops on a word no clause ends on, where another begins";
 /// Recognition writes an ellipsis for a thought given up and for a pause in a sentence that goes on alike.
 pub(crate) const TRAILS_OFF: &str = "trails off: given up, or only a pause before the sentence goes on";
 
@@ -264,29 +264,37 @@ impl Sentence {
 
     /// The attempts recognition wrote as one sentence, each saying all of the one before it again: "And the same
     /// contrasts between in- and the same contrasts between indigence and…".
-    fn at_restarts(mut self, words: &[TimelineWord]) -> Vec<Sentence> {
-        let mut attempts = Vec::new();
-        while let Some(at) = {
-            let tokens = self.tokens();
-            restart(&tokens, 0).filter(|&at| {
-                let next = restart(&tokens, at).unwrap_or(tokens.len() - at) + at;
-                let (earlier, later) = (&tokens[..at], &tokens[at..next]);
-                let end = self.words.get(next).map_or(self.to, |(word, _)| word - 1);
-                prefix_match(earlier, later).says_all_again()
-                    || ends_broken(words, end) && prefix_match(later, earlier).says_all_again()
-            })
-        } {
-            let said = self.words.split_off(at);
-            let start = said[0].0;
-            let inner = self.inner.iter().position(|&[from, _]| from > start).unwrap_or(self.inner.len());
-            let inner = self.inner.split_off(inner);
-            let rest = Sentence { from: start, to: self.to, filler_to: None, inner, words: said, broken: self.broken };
-            self.to = start - 1;
-            self.broken = ends_broken(words, self.to);
-            attempts.push(std::mem::replace(&mut self, rest));
+    fn at_restarts(self, words: &[TimelineWord]) -> Vec<Sentence> {
+        let tokens = self.tokens();
+        let end = |next: usize| self.words.get(next).map_or(self.to, |(word, _)| word - 1);
+        let mut starts = vec![0];
+        while let Some(at) = restart(&tokens, starts[starts.len() - 1]) {
+            let next = restart(&tokens, at).unwrap_or(tokens.len());
+            let (earlier, later) = (&tokens[starts[starts.len() - 1]..at], &tokens[at..next]);
+            let again = prefix_match(earlier, later).says_all_again()
+                || ends_broken(words, end(next)) && prefix_match(later, earlier).says_all_again();
+            if !again {
+                break;
+            }
+            starts.push(at);
         }
-        attempts.push(self);
-        attempts
+        if starts.len() == 1 {
+            return vec![self];
+        }
+        let attempt = |k: usize| {
+            let from = if k == 0 { self.from } else { self.words[starts[k]].0 };
+            let next = starts.get(k + 1).copied().unwrap_or(self.words.len());
+            let to = end(next);
+            Sentence {
+                from,
+                to,
+                filler_to: self.filler_to.filter(|_| k == 0),
+                inner: self.inner.iter().copied().filter(|&[a, _]| (from..=to).contains(&a)).collect(),
+                words: self.words[starts[k]..next].to_vec(),
+                broken: ends_broken(words, to),
+            }
+        };
+        (0..starts.len()).map(attempt).collect()
     }
 }
 
@@ -305,13 +313,17 @@ fn ends_broken(words: &[TimelineWord], k: usize) -> bool {
     words[k].text.trim_end().ends_with('-')
 }
 
-/// A word the speaker stopped inside of: "indi-", or "indi" before "indigence". It is no word of its own to compare.
+/// A word the speaker stopped inside of: "indi-", or "indi" before "indigence" in an attempt that breaks off itself. It is
+/// no word of its own to compare.
 fn broken_off(words: &[TimelineWord], k: usize, last: usize) -> bool {
     if words[k].text.trim_end().ends_with('-') {
         return true;
     }
     let (said, next) = (token(&words[k].text), words.get(k + 1).filter(|_| k < last).map(|w| token(&w.text)));
-    content(&said) && !numeric(&said) && next.is_some_and(|n| n.len() >= said.len() + 3 && n.starts_with(&said))
+    ends_broken(words, last)
+        && content(&said)
+        && !numeric(&said)
+        && next.is_some_and(|n| n.len() >= said.len() + 3 && n.starts_with(&said))
 }
 
 /// `words` are timeline words in timeline order, numbered as get_transcript numbers them.
@@ -330,12 +342,10 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut pairs: Vec<(usize, usize, String)> = Vec::new();
     for s in 0..said {
-        // The previous sentence, or an earlier one when only a short aside stands between.
-        let between = |p: usize| sentences[p + 1..s].iter().map(|s| s.words.len()).sum::<usize>();
-        let before: Vec<usize> =
-            (0..s).rev().take(ASIDE_WORDS + 1).take_while(|&p| between(p) <= ASIDE_WORDS).collect();
+        // The previous sentence, or the one before it when only a short aside stands between.
+        let aside = s >= 2 && sentences[s - 1].words.len() <= ASIDE_WORDS;
         let mut paired = false;
-        for p in before {
+        for p in [s.checked_sub(1), s.checked_sub(2).filter(|_| aside)].into_iter().flatten() {
             if group_of[p].is_some_and(|g| groups[g].last() != Some(&p)) {
                 continue;
             }
@@ -1024,10 +1034,13 @@ fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], f
         .enumerate()
         .map(|(k, &i)| {
             let s = &sentences[i];
-            // Cut short: a later attempt goes on past where it stops, or an earlier one by two words or more.
+            // Cut short: a later attempt goes on past where it stops, or an earlier one by two words or more, or by one
+            // when this one breaks off inside a word.
             let short = members.iter().enumerate().any(|(l, &j)| {
                 let found = prefix_match(&s.tokens(), &sentences[j].tokens());
-                l != k && found.accepted() && sentences[j].words.len() - found.end >= if l > k { 1 } else { 2 }
+                l != k
+                    && found.accepted()
+                    && sentences[j].words.len() - found.end >= if l > k || s.broken { 1 } else { 2 }
             });
             Attempt::new(words, filler, s.from, s.to, !short)
         })
@@ -1296,6 +1309,21 @@ mod tests {
         ]);
         assert_eq!(found.groups.len(), 1, "{found:#?}");
         assert_eq!(found.suggested_delete, [[0, 30]], "{found:#?}");
+    }
+
+    /// Three attempts in one sentence with the last the shortest, and a last one that breaks off inside a word.
+    #[test]
+    fn the_whole_take_stays_when_the_last_one_is_shorter() {
+        let found = one(&[("Dneska vám ukážu jak natočit, dneska vám ukážu jak natočit, dneska vám ukážu.", 900_000)]);
+        assert!(!found.suggested_delete.iter().any(|&[a, b]| a == 0 && b >= 12), "{found:#?}");
+        let found = one(&[
+            ("Dneska vám ukážu kameru.", 900_000),
+            ("Dneska vám ukážu kame-", 900_000),
+            ("Mikrofon dejte k puse.", 900_000),
+        ]);
+        assert_eq!(found.suggested_delete, [[4, 7]], "{found:#?}");
+        let found = one(&[("Tohle auto automaticky brzdí.", 900_000), ("Tohle automaticky brzdí samo.", 900_000)]);
+        assert!(found.suggested_delete.is_empty(), "{found:#?}");
     }
 
     #[test]

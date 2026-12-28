@@ -169,9 +169,7 @@ fn left_open(said: &[Said], start: usize, again: usize) -> bool {
         ["'s", "'re", "'ve", "'ll", "'d", "'m"].iter().any(|end| last.word.text.replace('’', "'").ends_with(end));
     let before = start.checked_sub(1).map(|k| &said[k]);
     let runs_on = said[start..again + (again - start - 1)].iter().all(|s| !s.has_punctuation());
-    runs_on
-        && (last.is_one_of(ARTICLES) || exact(&last.word.text) == "a" && last.word.text.is_ascii() || half)
-        && before.is_none_or(|b| b.has_punctuation() || b.is_one_of(JOINS))
+    runs_on && (last.is_one_of(ARTICLES) || half) && before.is_none_or(|b| b.has_punctuation() || b.is_one_of(JOINS))
 }
 
 /// "And so we," given up for "and then we do": a subject alone, which the new start says again.
@@ -181,8 +179,11 @@ fn only_subject(said: &[Said], start: usize, again: usize) -> bool {
             said[from..].iter().take(3).take_while(|s| s.is_one_of(JOINS) || s.is_one_of(&["then", "pak"])).count();
         (joins, said.get(from + joins).filter(|s| s.is_one_of(PRONOUNS)).map(|s| s.token.as_str()))
     };
-    let ((joins, subject), (_, next)) = (bare(start), bare(again));
+    let ((joins, subject), (again_joins, next)) = (bare(start), bare(again));
+    // "But he, and he said so himself, was wrong" goes on with its first subject.
+    let anew = said[again..again + again_joins].iter().any(|s| s.is_one_of(&["then", "pak"]));
     joins > 0
+        && anew
         && start + joins + 1 == again
         && subject.is_some()
         && subject == next
@@ -420,6 +421,8 @@ mod tests {
         }
         for text in [
             "And so we, as a team, decided to go.",
+            "But he, and he said this himself, was wrong.",
+            "Dvacet pět a dvacet pět je padesát.",
             "Take the pictures, take the pictures.",
             "I know what I want to do, what I want to do is help.",
             "More and more and more people do it.",
