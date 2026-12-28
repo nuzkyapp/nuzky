@@ -42,7 +42,7 @@ pub fn take_frame(mut e: Editor, of: nz.app.api.Source, move frame: nz.preview.F
     match of {
         .Project => e.screens.preview.frames.project.receive(move frame, now_ns)
         .Item => e.screens.preview.frames.item.receive(move frame, now_ns)
-        .Youtube => ()
+        .Youtube => e.screens.youtube.stream.receive(move frame, now_ns)
     }
 }
 
@@ -71,9 +71,14 @@ pub fn serve_frames(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>, now_ns: u64) -> 
         light(mut e, mut g, f, playing, true)
         e.screens.preview.frames.item_shown = .Some(move f)
     }
+    if e.screens.youtube.stream.tick(now_ns) is .Some(f) {
+        let _ = g.picture(.Main, nz.ui.youtube.FRAME, f.rgba, f.width.to_u64(), f.height.to_u64())
+        nz.ui.youtube.frame_shown(mut e, f)
+        e.say(.Do(.Nothing))
+    }
     relight(mut e, mut g)
     mark(mut e, mut g)
-    e.screens.preview.frames.project.waits() || e.screens.preview.frames.item.waits()
+    e.screens.youtube.stream.waits() || e.screens.preview.frames.project.waits() || e.screens.preview.frames.item.waits()
 }
 
 /// Where the frame that shows glows from; None out of full screen, and for the cover and the reels, which keep their black.

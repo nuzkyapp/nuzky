@@ -182,6 +182,9 @@ pub fn Ui.chip_w<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str) -> f32 {
 /// `Ui.press` stands under "in" of that one.
 pub fn Ui.keyed_at<M: std.Storable + std.Clone>(u: Ui<M>, way: Vec<str>) -> bool { u.mem.focus_seen && u.mem.focus == u.id_in(way) }
 
+/// The same however the keyboard came there, by a press of the pointer too.
+pub fn Ui.has_way<M: std.Storable + std.Clone>(u: Ui<M>, way: Vec<str>) -> bool { u.mem.focus == u.id_in(way) }
+
 /// Rows this near to the part in view are drawn too, so the arrow keys find the next row and a turn of the wheel shows no gap.
 const MARGIN_IN_VIEW: f32 = 160.0
 
