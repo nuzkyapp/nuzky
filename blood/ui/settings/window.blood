@@ -110,7 +110,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 u.shape("line", w: .Px(1.0), h: .Fill, fill: nz.ui.kit.white(0.05).over(nz.ui.kit.WELL))
                 u.col("panel", w: .Fill, h: .Fill) { mut u =>
                     u.row("settings-head", w: .Fill, h: .Px(64.0), gap: 12.0, align: .Center, pad: nz.ui.kit.Edges { left: 28.0, right: 28.0, top: 20.0, bottom: 16.0 }) { mut u =>
-                        u.label(title, size: 20.0, line: 24.0, weight: .Semibold, heading: true)
+                        u.label(title, size: 20.0, line: 24.0, weight: .Semibold, heading: true, track: -0.015)
                         u.space()
                         close(mut u)
                     }

@@ -109,6 +109,8 @@ pub struct Ui<M> {
     queued: Vec<QueuedMenu<M>> = []
     /// The names of the controls being drawn, each in the one before it, whose own words need not be said twice.
     called: Vec<str> = []
+    /// Keys known by their place alone, each with the layer that declared it, until all that are typed so have come.
+    by_place: Vec<(u32, nz.ui.keys.Press, M)> = []
 }
 
 fn enter<M: std.Storable + std.Clone>(mut v: ui.View<Act<M>>, mut mem: Memory, place: Place) -> Ui<M> {
@@ -123,6 +125,7 @@ fn enter<M: std.Storable + std.Clone>(mut v: ui.View<Act<M>>, mut mem: Memory, p
 }
 
 fn leave<M: std.Storable + std.Clone>(move u: Ui<M>, mut v: ui.View<Act<M>>, mut mem: Memory) -> Frame<M> {
+    u.place_keys()
     let Ui { v: back, mem: kept, frame, .. } = move u
     v = move back
     mem = move kept
@@ -631,7 +634,21 @@ fn Ui.tip_for<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, o
 /// text is typed and while a dialog or a menu is open over what declares it; with `typing` it also works in a text field.
 pub fn Ui.shortcut<M: std.Storable + std.Clone>(mut u: Ui<M>, chord: str, msg: M, typing: bool = false) {
     if u.mem.typing && !typing || u.mem.captured { return }
-    for p in nz.ui.keys.presses_of(chord) { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }) }
+    let (typed, placed) = u.mem.types.presses(chord)
+    for p in typed { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }) }
+    let layer = u.place().layer
+    for p in placed { u.by_place.push((layer, p, msg.clone())) }
+}
+
+/// Declares the keys of this layer that are known by their place alone.
+fn Ui.place_keys<M: std.Storable + std.Clone>(mut u: Ui<M>) {
+    let layer = u.place().layer
+    let rest: Vec<(u32, nz.ui.keys.Press, M)> = []
+    let all = std.mem.take(mut u.by_place)
+    for (at, p, msg) in move all {
+        if at == layer { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg }) } else { rest.push((at, p, msg)) }
+    }
+    u.by_place = move rest
 }
 
 /// While this is drawn these keys work wherever the keyboard is and every other key rests, in fields and on controls too, so
@@ -640,7 +657,10 @@ pub fn Ui.shortcut<M: std.Storable + std.Clone>(mut u: Ui<M>, chord: str, msg: M
 pub fn Ui.only_keys<M: std.Storable + std.Clone>(mut u: Ui<M>, keys: Vec<(str, M)>) {
     if !u.v.is_probe { u.frame.captures = true }
     let taken: Vec<nz.ui.keys.Press> = []
-    for (chord, msg) in keys { for p in nz.ui.keys.presses_of(chord) { if !taken.contains(p) { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }); taken.push(p) } } }
+    for by_place in [false, true] { for (chord, msg) in keys {
+        let (typed, placed) = u.mem.types.presses(chord)
+        for p in if by_place { placed } else { typed } { if !taken.contains(p) { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }); taken.push(p) } }
+    } }
 }
 
 fn Ui.tab_keys<M: std.Storable + std.Clone>(mut u: Ui<M>) {

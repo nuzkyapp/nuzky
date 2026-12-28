@@ -48,7 +48,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let wide = std.num.min<f32>(860.0, w - 64.0)
     let title = "What changed in your style"
     u.dialog("style-compare", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: wide, h: .Px(std.num.min<f32>(720.0, h - 64.0)), scrim: 0.55 }) { mut u =>
-        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
         u.col("legend", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0, bottom: 16.0 }) { mut u => u.label("Red lines are gone, green lines are new.", size: 12.0, ink: nz.ui.kit.MUTED) }
         let room = wide - 48.0 - u.gutter("compare-well")
         u.scroll("compare-well", nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 12.0, fill: nz.ui.kit.black(0.25), pad: nz.ui.kit.pad(0.0, 12.0) }, true) { mut u =>

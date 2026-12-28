@@ -211,6 +211,7 @@ pub struct Memory {
     cursor: Cursor = .Default
     /// A screen reader listens.
     heard: bool = false
+    types: nz.ui.keys.Keyboard = nz.ui.keys.Keyboard {}
 }
 
 @derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }

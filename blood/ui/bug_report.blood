@@ -53,7 +53,7 @@ priv fn includes(report: Option<str>) -> str {
     "Version, system, graphics, ${if n == 0 { "" } else if n == 1 { "the format of 1 file, " } else { "the format of $n files, " }}your last actions, the log"
 }
 
-priv const TITLE: nz.ui.kit.Type = nz.ui.kit.Type { size: 17.0, line: 22.0, weight: .Semibold, heading: true }
+priv const TITLE: nz.ui.kit.Type = nz.ui.kit.Type { size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT }
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.bug_report

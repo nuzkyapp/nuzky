@@ -25,7 +25,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     // It opens unasked, so the dialog takes the keyboard rather than a choice: a key typed meanwhile chooses nothing.
     u.dialog("keys-question", "Which editor's keys do you know?", .Some(not_now.clone()), nz.ui.kit.DialogSpec { w: 440.0, focus: "keys-itself" }) { mut u =>
         u.stop("keys-itself", "Which editor's keys do you know?", nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, nz.ui.kit.Hit<nz.ui.Msg> { value: "Nuzky can use the same keys. Settings › Keyboard changes them any time.", bare: true, ring: -20.0 }, 0.0, .Do(.Nothing)) { p => match p.key { .Down => .Some(me(.Step { at: now })), .Up | .End => .Some(me(.Step { at: last })), .Home => .Some(me(.Step { at: 0 })), _ => .None } }
-        u.label("Which editor's keys do you know?", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+        u.label("Which editor's keys do you know?", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
         u.col("why", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 16.0 }) { mut u => u.label("Nuzky can use the same keys. Settings › Keyboard changes them any time.", ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap) }
         u.col("keys-like", w: .Fill, radius: 12.0, pad: nz.ui.kit.pad(4.0, 4.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
             for i in 0..CHOICES.len() {

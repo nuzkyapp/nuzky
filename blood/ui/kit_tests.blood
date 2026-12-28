@@ -36,6 +36,7 @@ fn draw(s: App, mut u: nz.ui.kit.Ui<Msg>) {
         u.shortcut("S", .Pressed { what: "key S" })
         u.shortcut("Ctrl+K", .Pressed { what: "key Ctrl+K" }, true)
         u.shortcut("Space", .Pressed { what: "play" })
+        for k in ["-", "=", "Ctrl+Shift+[", "Shift+1"] { u.shortcut(k, .Pressed { what: "key $k" }) }
         u.row("split-row", w: .Px(400.0), h: .Px(60.0)) { mut u => u.splitter("gap", nz.ui.kit.Split { what: "library", beside: true, size: s.size, min: 200.0, max: 360.0 }, .Size { v: 300.0 }) { v => .Size { v } } }
     }
     u.toasts(16.0, 16.0)
@@ -295,6 +296,12 @@ test "keys of the window rest while a text is typed, but for those that may" {
         d.focus("split")
         d.key("Space")
         assert d.state.log == ["key S", "key Ctrl+K", "keep", "play"]
+        d.state.log = []
+        let caps = [nz.ui.keys.Cap { place: b, plain, shifted } for (b, plain, shifted) in [(49u8, 43u32, 49u32), (45, 61, 37), (91, 250, 47), (47, 45, 95), (39, 167, 33)]]
+        d.stage.types_on(nz.ui.keys.Keyboard { caps })
+        d.settle()
+        for (ch, mods) in [(61u32, ui.Mods {}), (45, ui.Mods {}), (250, ui.Mods { cmd: true, shift: true }), (49, ui.Mods { shift: true }), (33, ui.Mods { shift: true })] { d.press_char(ch, mods) }
+        assert d.state.log == ["key =", "key -", "key Ctrl+Shift+[", "key Shift+1"]
         d.close()
     }
 }

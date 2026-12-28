@@ -16,7 +16,7 @@ const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED 
 /// The title of a dialog `w` wide inside its edges, with × at its right.
 pub fn titled(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, key: str, w: f32, move close: nz.ui.Msg) {
     u.stack("dialog-head", w: .Fill, h: .Px(HEAD)) { mut u =>
-        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
         u.put("$key-at", nz.ui.kit.Spot { x: w - 24.0, y: -4.0, w: 32.0, h: 32.0 }, nz.ui.kit.Lay {}) { mut u => u.icon_button(key, "Close", nz.ui.icons.X, move close, round: true) }
     }
 }

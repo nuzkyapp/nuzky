@@ -214,13 +214,14 @@ pub fn Ui.key_catcher<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
     let axis = how.axis
     let s = u.stand(key, false)
     let (g, ground) = u.open_hit(key, name, lay, s, move how, .Say { msg: move msg })
+    let types = if u.mem.focus == s.hit { u.mem.types.clone() } else { nz.ui.keys.Keyboard {} }
     u.v.on_input { move e =>
         let p: Option<nz.ui.keys.Press> = match e.kind {
             .Key { key: pressed, .. } => .Some(nz.ui.keys.Press { key: pressed, mods: e.mods })
             .Text { text } => typed_key(text, e.mods)
             _ => .None
         }
-        let means: Option<M> = if p is .Some(press) && !u.mem.captured { heard(press) } else { .None }
+        let means: Option<M> = if p is .Some(press) && !u.mem.captured { heard(types.placed(press)) } else { .None }
         match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Both { own: .Keyed, msg: move m }), .None => .Pass }
     }
     let inner = u.open_inside(name, lay, s, axis, ground)

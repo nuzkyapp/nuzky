@@ -73,7 +73,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.dialog("go-back", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: std.num.min<f32>(480.0, ww - 48.0), pad: nz.ui.kit.Edges {}, focus: "back-${s.chosen}" }) { mut u =>
         u.scroll("go-back-in", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: wh - 48.0 }, false) { mut u =>
             u.col("go-back-words", w: .Fill, pad: nz.ui.kit.pad(24.0, 24.0)) { mut u =>
-                u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+                u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
                 u.col("why", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 16.0 }) { mut u => u.label(if s.can_install { "You have Nuzky ${e.version}. The version you choose downloads from Nuzky's GitHub releases, then Nuzky saves your project and restarts into it." } else { "You have Nuzky ${e.version}. This copy can't replace itself, so install the version you choose from its release page on GitHub." }, quiet) }
                 u.col("versions", w: .Fill, gap: 6.0) { mut u => for v in s.versions { row(e, mut u, v, s.chosen == v.version) } }
                 part(mut u, "projects", "Your projects", "They all stay. One that uses something Nuzky ${s.chosen} doesn't know opens there only to look at, or not at all, until you update again. Nothing in it is lost.", 20.0)
@@ -103,9 +103,9 @@ priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: Offered, on: boo
     let key = "back-${v.version}"
     let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { by: 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Confirm))]
     let over = u.is_over(key)
-    u.press(key, "Nuzky ${v.version}", nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0), fill: nz.ui.kit.white(if on || over { 0.08 } else { 0.055 }), line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(on), space: true, keys, group: u.child_group("back"), home: on }, me(.Pick { version: v.version.clone() })) { mut u =>
+    u.press(key, "Nuzky ${v.version}", nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0), fill: nz.ui.kit.white(if on || over { 0.08 } else { 0.055 }), line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 }, cursor: .Pointer }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(on), space: true, keys, group: u.child_group("back"), home: on }, me(.Pick { version: v.version.clone() })) { mut u =>
         u.shape("ring", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.07) }, line: if on { nz.ui.kit.ACCENT_STRONG } else { nz.ui.kit.white(0.25) }, line_w: if on { 5.0 } else { 1.0 })
         u.label("Nuzky ${v.version}", weight: .Medium, tabular: true, fit: .Cut)
-        if v.date is .Some(d) { u.label(nz.ui.whats_new.short_date(e, d), size: 12.0, tabular: true, ink: nz.ui.kit.MUTED) }
+        if v.date is .Some(d) { u.label(nz.ui.time.released(d, e.now_ms, e.zone), size: 12.0, tabular: true, ink: nz.ui.kit.MUTED) }
     }
 }

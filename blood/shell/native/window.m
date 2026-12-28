@@ -63,7 +63,7 @@ static void opened(id delegate, SEL cmd, NSApplication *app, NSArray<NSURL *> *u
 
 static bool repeats, fresh, quits;
 static uint16_t held;
-static IMP quit_menu, quit_event, quit_system;
+static IMP quit_menu, quit_event, quit_system, own_next;
 
 /* Blood's ui tells a window asked to close and an app asked to quit alike, so quitting is noted on its way there. */
 static void menu_quits(id delegate, SEL cmd, id sender) {
@@ -93,6 +93,30 @@ bool nz_shell_quit_asked(void) {
   return asked;
 }
 
+/* Blood's loop takes the keys from the queue itself and never sends them on, so a monitor of events would not see them. */
+static NSEvent *next_event(NSApplication *app, SEL cmd, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
+  NSEvent *event = ((NSEvent * (*)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL)) own_next)(app, cmd, mask, until, mode, take);
+  if (!take) return event;
+  switch (event.type) {
+    case NSEventTypeKeyDown:
+      repeats = event.isARepeat;
+      fresh = fresh || !repeats;
+      held = event.keyCode;
+      break;
+    case NSEventTypeKeyUp:
+    case NSEventTypeFlagsChanged:
+    case NSEventTypeLeftMouseDown:
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeOtherMouseDown:
+      repeats = fresh = false;
+      break;
+    default: break;
+  }
+  return event;
+}
+
+static uint64_t keyboards = 1;
+
 /* Before the first window: files opened from the Finder arrive while the app launches, and a key that repeats is noted
    before the window hears it. */
 void nz_shell_prepare(void) {
@@ -104,13 +128,15 @@ void nz_shell_prepare(void) {
       quit_event = take_over(delegate, @"handleQuitAppleEvent:withReplyEvent:", (IMP)event_quits);
       quit_system = take_over(delegate, @"applicationShouldTerminate:", (IMP)system_quits);
     }
-    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
-                                          handler:^NSEvent *(NSEvent *event) {
-                                            repeats = event.type == NSEventTypeKeyDown && event.isARepeat;
-                                            fresh = event.type == NSEventTypeKeyDown && (fresh || !repeats);
-                                            held = event.keyCode;
-                                            return event;
-                                          }];
+    own_next = take_over(NSApplication.class, @"nextEventMatchingMask:untilDate:inMode:dequeue:", (IMP)next_event);
+    [NSNotificationCenter.defaultCenter addObserverForName:NSTextInputContextKeyboardSelectionDidChangeNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(NSNotification *note) {
+                                                  (void)note;
+                                                  keyboards++;
+                                                  nz_shell_say(0, 0, 0, 0, nil);
+                                                }];
   }
 }
 
@@ -123,10 +149,66 @@ uint32_t nz_shell_held_key(void) {
   return held == kVK_Space ? 1 : 2;
 }
 
+/* Grows whenever the person takes another keyboard. */
+uint64_t nz_shell_keyboard(void) { return keyboards; }
+
+/* What each key types on the keyboard in use, each text ended by a zero: its name on a US keyboard, what it types alone, and
+   what with Shift. */
+uint64_t nz_shell_key_caps(uint8_t *out, size_t room) {
+  static const struct { char place; uint8_t code; } KEYS[] = {
+    {'1', kVK_ANSI_1}, {'2', kVK_ANSI_2}, {'3', kVK_ANSI_3}, {'4', kVK_ANSI_4}, {'5', kVK_ANSI_5}, {'6', kVK_ANSI_6}, {'7', kVK_ANSI_7}, {'8', kVK_ANSI_8}, {'9', kVK_ANSI_9}, {'0', kVK_ANSI_0},
+    {'-', kVK_ANSI_Minus}, {'=', kVK_ANSI_Equal}, {'[', kVK_ANSI_LeftBracket}, {']', kVK_ANSI_RightBracket}, {'\\', kVK_ANSI_Backslash}, {';', kVK_ANSI_Semicolon}, {'\'', kVK_ANSI_Quote},
+    {',', kVK_ANSI_Comma}, {'.', kVK_ANSI_Period}, {'/', kVK_ANSI_Slash}, {'`', kVK_ANSI_Grave},
+    {'A', kVK_ANSI_A}, {'B', kVK_ANSI_B}, {'C', kVK_ANSI_C}, {'D', kVK_ANSI_D}, {'E', kVK_ANSI_E}, {'F', kVK_ANSI_F}, {'G', kVK_ANSI_G}, {'H', kVK_ANSI_H}, {'I', kVK_ANSI_I}, {'J', kVK_ANSI_J},
+    {'K', kVK_ANSI_K}, {'L', kVK_ANSI_L}, {'M', kVK_ANSI_M}, {'N', kVK_ANSI_N}, {'O', kVK_ANSI_O}, {'P', kVK_ANSI_P}, {'Q', kVK_ANSI_Q}, {'R', kVK_ANSI_R}, {'S', kVK_ANSI_S}, {'T', kVK_ANSI_T},
+    {'U', kVK_ANSI_U}, {'V', kVK_ANSI_V}, {'W', kVK_ANSI_W}, {'X', kVK_ANSI_X}, {'Y', kVK_ANSI_Y}, {'Z', kVK_ANSI_Z},
+  };
+  @autoreleasepool {
+    NSMutableData *bytes = [NSMutableData new];
+    for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++) {
+      NSEvent *press = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+                                      characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:KEYS[i].code];
+      [bytes appendBytes:(char[]){KEYS[i].place, 0} length:2];
+      for (int shift = 0; shift < 2; shift++) {
+        const char *typed = [press charactersByApplyingModifiers:shift ? NSEventModifierFlagShift : 0].UTF8String ?: "";
+        [bytes appendBytes:typed length:strlen(typed) + 1];
+      }
+    }
+    if (bytes.length <= room) memcpy(out, bytes.bytes, bytes.length);
+    return bytes.length;
+  }
+}
+
 /* The shapes of the pointer, by their place in `nz.ui.kit.Cursor`. Those AppKit keeps to itself are the ones WebKit shows. */
 static NSCursor *hidden_shape(NSString *name, NSCursor *instead) {
   SEL shape = NSSelectorFromString(name);
-  return [NSCursor respondsToSelector:shape] ? ((NSCursor * (*)(id, SEL)) objc_msgSend)(NSCursor.class, shape) : instead;
+  @try {
+    return [NSCursor respondsToSelector:shape] ? ((NSCursor * (*)(id, SEL)) objc_msgSend)(NSCursor.class, shape) : instead;
+  } @catch (NSException *gone) {
+    return instead;
+  }
+}
+
+/* One of the system's own shapes, by the folder its picture is in; the first picture of one that moves. */
+static NSCursor *kept_shape(NSString *name, NSCursor *instead) {
+  static NSMutableDictionary<NSString *, NSCursor *> *kept;
+  if (!kept) kept = [NSMutableDictionary new];
+  if (!kept[name]) {
+    NSString *folder = [@"/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/Resources/cursors" stringByAppendingPathComponent:name];
+    NSImage *picture = [[NSImage alloc] initWithContentsOfFile:[folder stringByAppendingPathComponent:@"cursor.pdf"]];
+    NSDictionary *facts = [NSDictionary dictionaryWithContentsOfFile:[folder stringByAppendingPathComponent:@"info.plist"]];
+    NSInteger frames = [facts[@"frames"] integerValue];
+    if (picture && frames > 1) {
+      NSImage *film = picture;
+      NSSize one = NSMakeSize(film.size.width, film.size.height / frames);
+      picture = [NSImage imageWithSize:one flipped:NO drawingHandler:^BOOL(NSRect at) {
+        [film drawInRect:at fromRect:NSMakeRect(0, film.size.height - one.height, one.width, one.height) operation:NSCompositingOperationSourceOver fraction:1];
+        return YES;
+      }];
+    }
+    kept[name] = picture ? [[NSCursor alloc] initWithImage:picture hotSpot:NSMakePoint([facts[@"hotx"] doubleValue], [facts[@"hoty"] doubleValue])] : instead;
+  }
+  return kept[name];
 }
 
 static NSCursor *shape_of(uint32_t code) {
@@ -136,7 +218,7 @@ static NSCursor *shape_of(uint32_t code) {
     case 3: return NSCursor.crosshairCursor;
     case 4: return NSCursor.openHandCursor;
     case 5: return NSCursor.closedHandCursor;
-    case 6: return hidden_shape(@"_moveCursor", NSCursor.openHandCursor);
+    case 6: return kept_shape(@"move", NSCursor.openHandCursor);
     case 7: return hidden_shape(@"_windowResizeEastWestCursor", NSCursor.resizeLeftRightCursor);
     case 8: return hidden_shape(@"_windowResizeNorthSouthCursor", NSCursor.resizeUpDownCursor);
     case 9: return hidden_shape(@"_windowResizeNorthWestSouthEastCursor", NSCursor.crosshairCursor);
@@ -144,7 +226,7 @@ static NSCursor *shape_of(uint32_t code) {
     case 11: return NSCursor.resizeLeftRightCursor;
     case 12: return NSCursor.resizeUpDownCursor;
     case 13: return NSCursor.operationNotAllowedCursor;
-    case 14: return hidden_shape(@"_busyButClickableCursor", NSCursor.arrowCursor);
+    case 14: return kept_shape(@"busybutclickable", NSCursor.arrowCursor);
     case 15: {
       static NSCursor *none;
       if (!none) none = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(1, 1)] hotSpot:NSZeroPoint];

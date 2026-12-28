@@ -267,7 +267,7 @@ priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, manage: bo
         let fill = nz.ui.kit.white(if on || over && busy is .None { 0.08 } else { 0.055 })
         let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, off: busy.clone(), on: .Some(on), space: true, skip: true, group: u.child_group("captions-model"), home: on, keys }
         u.faded("fade", busy is .Some(_) || u.is_locked(), nz.ui.kit.Lay { w: .Fill }) { mut u =>
-        u.press(key, m.label, nz.ui.kit.Lay { w: .Fill, radius: 12.0, gap: 10.0, align: .Start, pad: nz.ui.kit.pad(12.0, 8.0), fill, line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 } }, move how, me(.Pick { model: id.clone() })) { mut u =>
+        u.press(key, m.label, nz.ui.kit.Lay { w: .Fill, radius: 12.0, gap: 10.0, align: .Start, pad: nz.ui.kit.pad(12.0, 8.0), fill, line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 }, cursor: .Pointer }, move how, me(.Pick { model: id.clone() })) { mut u =>
             u.col("dot", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.shape("ring", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.07) }, line: if on { nz.ui.kit.ACCENT_STRONG } else { nz.ui.kit.white(0.25) }, line_w: if on { 5.0 } else { 1.0 }) }
             u.col("words", w: .Fill) { mut u =>
                 u.row("name", w: .Fill, h: .Px(20.0), gap: 8.0, align: .Center) { mut u =>

@@ -541,7 +541,42 @@ pub fn chords_of(p: Press) -> Vec<str> {
     out
 }
 
-/// What the window may report when the chord is pressed, to bind it: `Ui.shortcut` does.
+/// What a key types, alone and with Shift. `place` is its name on a US keyboard.
+@derive(Copy, Eq, Show) pub struct Cap { pub place: u8, pub plain: u32, pub shifted: u32 }
+
+fn Cap.types(c: Cap, m: ui.Mods) -> u32 { if m.shift && !m.cmd && !m.ctrl && !m.opt { c.shifted } else { c.plain } }
+
+/// The keyboard in use, as the shell read it from the system. While it knows no keys a US one is taken for it.
+@derive(Eq, Show) pub struct Keyboard { pub caps: Vec<Cap> = [] }
+
+/// The keys pressed with the place of the key that types them. One that stands elsewhere, such as in the number pad, is its own.
+pub fn Keyboard.placed(k: Keyboard, p: Press) -> Press {
+    let .Char { ch } = p.key else { return p }
+    if k.caps.is_empty() { return p }
+    for c in k.caps { if c.types(p.mods) == ch { return Press { place: .Some(c.place), ..p } } }
+    if ascii(ch) { Press { place: .Some(ch.to_u8()), ..p } } else { p }
+}
+
+/// What the window may report when the chord is pressed: first as it is typed, then by the place of its key on a US keyboard,
+/// which counts only where nothing else is typed so: Ctrl+Shift+[ on a Czech keyboard, whose key there types ú.
+pub fn Keyboard.presses(k: Keyboard, chord: str) -> (Vec<Press>, Vec<Press>) {
+    let typed = presses_of(chord)
+    if k.caps.is_empty() || typed.is_empty() { return (typed, []) }
+    let first = typed[0]
+    let .Char { ch } = first.key else { return (typed, []) }
+    let m = first.mods
+    if m.shift && !letter_or_digit(ch) { typed = [first] } else { typed = typed.filter { p => p.mods != m || p.key == first.key || letter_or_digit(ch) && ch > 57 } }
+    let placed: Vec<Press> = []
+    for c in k.caps {
+        if (m.cmd || m.ctrl) && !m.shift && !m.opt && !letter_or_digit(ch) && c.shifted == ch { typed.push(Press { key: .Char { ch: c.plain }, mods: ui.Mods { shift: true, ..m } }) }
+        if c.place.to_u32() != ch || letter_or_digit(ch) && ch > 57 && ascii(c.plain) { continue }
+        let p = Press { key: .Char { ch: c.types(m) }, mods: m }
+        if !typed.contains(p) { placed.push(p) }
+    }
+    (typed, placed)
+}
+
+/// What the window may report when the chord is pressed on a US keyboard.
 pub fn presses_of(chord: str) -> Vec<Press> {
     let parts = nz.ui.kit.chord_parts(chord)
     let m = ui.Mods {}

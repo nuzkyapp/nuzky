@@ -41,6 +41,7 @@ static NSAccessibilityRole role_of(uint32_t role) {
 static IMP own_role, own_subrole, own_description, own_label, own_value, own_selected;
 
 static NSAccessibilityRole role(id element, SEL cmd) {
+  if (!asked) nz_shell_say(0, 0, 0, 0, nil);
   asked = true;
   return role_of(code_of(element) / 4) ?: ((id(*)(id, SEL))own_role)(element, cmd);
 }
@@ -125,7 +126,10 @@ void nz_shell_stands(bool preview, const uint64_t *ids, size_t count, const uint
   @autoreleasepool {
     NSMutableDictionary<NSNumber *, NSNumber *> *all = [NSMutableDictionary dictionaryWithCapacity:count];
     for (size_t i = 0; i < count && i < length; i++) all[@(ids[i])] = @(codes[i]);
+    bool first = !tables[preview].count && all.count;
     tables[preview] = all;
+    NSWindow *window = nz_shell_window_named(preview ? @"preview" : @"main");
+    if (first && window) NSAccessibilityPostNotification(window, NSAccessibilityLayoutChangedNotification);
   }
 }
 

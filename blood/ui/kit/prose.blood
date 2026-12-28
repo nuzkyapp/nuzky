@@ -39,7 +39,7 @@ fn Ui.open_check_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label:
     let off = how.off is .Some(_)
     let s = u.stand(key, off)
     u.dimmed(off)
-    let (g, row) = u.open_control(key, label, Lay { w: .Fill, h: .Hug, gap: 12.0, align: .Start }, s, move how, .Say { msg: move msg })
+    let (g, row) = u.open_control(key, label, Lay { w: .Fill, h: .Hug, gap: 12.0, align: .Start, cursor: .Pointer }, s, move how, .Say { msg: move msg })
     let at = u.open(.Col, "", Lay { w: .Px(16.0), h: .Px(18.0), pad: Edges { top: 2.0 } })
     u.check_mark(on, false, s.focused)
     u.shut(move at)

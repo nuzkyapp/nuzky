@@ -41,26 +41,6 @@ pub fn released_on(version: str) -> Option<str> { nz.ui.notes.parse(version, tex
 /// The versions with notes the person has not read yet, up to this one.
 pub fn unread(e: nz.ui.Editor) -> Vec<str> { nz.ui.notes.new_versions(versions(), e.screens.whats_new.since, e.version) }
 
-priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-
-priv fn date_parts(date: str) -> Option<(str, u64, str)> {
-    if date.len() != 10 { return .None }
-    let month = std.num.parse_u64("${date[5..7]}") catch { _ => return .None }
-    let day = std.num.parse_u64("${date[8..10]}") catch { _ => return .None }
-    if month < 1 || month > 12 { return .None }
-    .Some(("${date[0..4]}", month - 1, "$day"))
-}
-
-/// "December 22, 2026".
-pub fn long_date(date: str) -> str { let .Some((year, month, day)) = date_parts(date) else { return date.clone() }; "${MONTHS[month]} $day, $year" }
-
-/// "Dec 22", with the year when it is another than this one.
-pub fn short_date(e: nz.ui.Editor, date: str) -> str {
-    let .Some((year, month, day)) = date_parts(date) else { return date.clone() }
-    let short = "${MONTHS[month][0..3]} $day"
-    if year == "${e.zone.local(e.now_ms).date.year}" { short } else { "$short, $year" }
-}
-
 priv fn keep(mut e: nz.ui.Editor) { e.stored.set(KEY, "{\"ran\":\"${e.version}\",\"since\":${if e.screens.whats_new.since is .Some(v) { "\"$v\"" } else { "null" }}}") }
 
 /// Once a launch, before the update check saves its own state. A profile that ran an older Nuzky has its notes to read until
@@ -140,8 +120,8 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             }
             u.col("shown", w: .Fill, h: .Fill) { mut u =>
                 u.col("notes-head", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 20.0, right: 24.0, bottom: 12.0, left: 24.0 }) { mut u =>
-                    u.label("What's new in Nuzky ${shown.version}", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
-                    if shown.date is .Some(d) { u.label(long_date(d), size: 12.0, ink: nz.ui.kit.MUTED) }
+                    u.label("What's new in Nuzky ${shown.version}", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+                    if shown.date is .Some(d) { u.label(nz.ui.time.released(d, e.now_ms, e.zone, true), size: 12.0, ink: nz.ui.kit.MUTED) }
                 }
                 u.scroll("notes-body", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u => u.col("text", w: .Fill, pad: nz.ui.kit.Edges { right: 24.0, bottom: 20.0, left: 24.0 }) { mut u => told(mut u, shown, s.fixes, w - 184.0 - 48.0) } }
             }
@@ -162,7 +142,7 @@ priv fn version_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, version: st
     u.press(key, version, nz.ui.kit.Lay { w: .Fill, h: .Px(tall), radius: 10.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0), fill: if on { nz.ui.kit.ACCENT.fade(0.18) } else if u.is_over(key) { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }, line: if on { nz.ui.kit.ACCENT.fade(0.5) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), value: if fresh { "New" } else { "" }, keys, group: u.child_group("versions"), home: on }, me(.Choose { version: version.clone() })) { mut u =>
         u.col("which", w: .Fill) { mut u =>
             u.label(version, fit: .Cut)
-            if date is .Some(d) { u.label(short_date(e, d), size: 12.0, ink: nz.ui.kit.MUTED) }
+            if date is .Some(d) { u.label(nz.ui.time.released(d, e.now_ms, e.zone), size: 12.0, ink: nz.ui.kit.MUTED) }
         }
         if fresh { u.label("New", size: 11.0, weight: .Medium, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.ACCENT }) }
     }

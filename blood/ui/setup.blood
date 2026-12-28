@@ -162,7 +162,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.dialog("setup", "Get set up", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: 640.0, h: .Px(h), scrim: 0.55, focus: tab_key(now) }) { mut u =>
         u.stack("setup-head", w: .Fill, h: .Px(40.0)) { mut u =>
             u.col("titles", w: .Fill, gap: 2.0) { mut u =>
-                u.label("Get set up", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+                u.label("Get set up", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
                 u.row("setup-count", h: .Px(16.0)) { mut u => u.label("$done of ${STEPS.len()} done", ink: nz.ui.kit.MUTED, tabular: true) }
             }
             u.put("setup-close-at", nz.ui.kit.Spot { x: 570.0, y: -2.0, w: 28.0, h: 28.0 }, nz.ui.kit.Lay {}) { mut u => u.icon_button("setup-close", "Close", nz.ui.icons.X, me(.Close), round: true, box: 28.0) }

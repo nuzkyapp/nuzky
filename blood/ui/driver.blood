@@ -334,6 +334,14 @@ pub fn Driver.hold<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S
     d.stage.holding = .No
 }
 
+/// Presses a key that types `ch` on the keyboard in use, as the system tells it: alone or with Shift as a text, and with
+/// Cmd, Ctrl or Option as the key without Shift.
+pub fn Driver.press_char<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, ch: u32, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost } {
+    let bits = ui.engine.mac_mod_bits(mods)
+    if mods.cmd || mods.ctrl || mods.opt { d.post(ui.engine.EV_KEY, bits, ch.to_i32(), 0) } else { d.post(ui.engine.EV_TEXT, bits, 0, ch.to_i32()) }
+    d.settle()
+}
+
 /// The modifiers and the code of the event a chord makes; none for a name no key has.
 pub fn key_event(chord: str) -> Option<(u32, i32)> {
     let all = nz.ui.keys.presses_of(chord)

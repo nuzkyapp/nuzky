@@ -27,6 +27,8 @@ pub shareable extern service Native {
     fn maximize() = "nz_shell_maximize"
     fn quit_asked() -> bool = "nz_shell_quit_asked"
     fn held_key() -> u32 = "nz_shell_held_key"
+    fn keyboard() -> u64 = "nz_shell_keyboard"
+    fn key_caps(mut out: [u8]) -> u64 = "nz_shell_key_caps"
     fn point(preview: bool, shape: u32) = "nz_shell_point"
     fn preview_place(mut x: f64, mut y: f64, mut w: f64, mut h: f64) -> bool = "nz_shell_preview_place"
     fn put_preview(x: f64, y: f64) = "nz_shell_put_preview"

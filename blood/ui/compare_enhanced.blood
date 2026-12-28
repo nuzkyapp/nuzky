@@ -165,7 +165,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.dialog("enhance-dialog", "Compare one frame", .Some(away.clone()), nz.ui.kit.DialogSpec { w: w + 40.0, pad: nz.ui.kit.pad(20.0, 20.0) }) { mut u =>
         u.col("enhance-in", w: .Fill, gap: 16.0) { mut u =>
             u.row("enhance-head", w: .Fill, h: .Px(32.0), gap: 16.0, align: .Center, justify: .Between) { mut u =>
-                u.label("Compare one frame", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+                u.label("Compare one frame", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
                 if s.pictures is .Some(_) { u.row("zoom-at", w: .Px(150.0)) { mut u => u.segments("enhance-zoom", "Zoom", if s.whole { "full" } else { "fit" }, [nz.ui.kit.opt("fit", "Fit"), nz.ui.kit.Opt { tip: "Every pixel of the enhanced picture; drag it to look around", ..nz.ui.kit.opt("full", "100%") }]) { id => me(.Zoom { whole: id == "full" }) } } }
             }
             if s.pictures is .Some(p) { wipe(mut u, s, p, w, h) } else { waits(e, mut u, s, m.clone(), h) }
@@ -218,7 +218,7 @@ priv fn wipe(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, p: Look, w: f32, h: f32) 
         if cut > 0.0 { let _ = u.piece("before", p.before, nz.ui.kit.Spot { x: 0.0, y: 0.0, w: cut, h }, (left, top), (pw, ph)) }
         let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
         if loose { for (key, dx, dy) in [(ui.KeyIn.Left, PAN_STEP, 0.0f32), (.Right, -PAN_STEP, 0.0), (.Up, 0.0, PAN_STEP), (.Down, 0.0, -PAN_STEP)] { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(key, me(.Nudge { dx, dy, w, h }))) } }
-        u.grip("wipe-hold", if loose { "The frame before and after; the arrow keys move it" } else { "The frame before and after" }, nz.ui.kit.Lay { w: .Px(w), h: .Px(h) }, nz.ui.kit.Hit<nz.ui.Msg> { bare: true, pass: !loose, keys }, .Do(.Nothing)) { t =>
+        u.grip("wipe-hold", if loose { "The frame before and after; the arrow keys move it" } else { "The frame before and after" }, nz.ui.kit.Lay { w: .Px(w), h: .Px(h), cursor: if loose { .Grab } else { .Default } }, nz.ui.kit.Hit<nz.ui.Msg> { bare: true, pass: !loose, keys }, .Do(.Nothing)) { t =>
             if !loose { .None } else { match t.kind { .Down { .. } => .Some(me(.Hold { x: t.x.to_f32(), y: t.y.to_f32() })), .Move => if held { .Some(me(.Pan { x: t.x.to_f32(), y: t.y.to_f32(), w, h })) } else { .None }, .Up | .Cancel => .Some(me(.Let)), _ => .None } }
         }
         nz.ui.preview.compare.line(mut u, w, h, s.split, "Drag to compare the frame before and after") { to => me(.Split { to }) }

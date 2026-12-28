@@ -13,7 +13,7 @@ fn App.clipboard_media(a: App) -> nz.app.api.ClipboardMedia needs { Native, nz.s
 }
 
 /// The bytes a call gives once it has room for them; none when they kept growing meanwhile.
-priv fn filled(give: |mut [u8]| -> u64) -> Vec<u8> {
+fn filled(give: |mut [u8]| -> u64) -> Vec<u8> {
     let room: u64 = 0
     for _ in 0..3u64 {
         let out = Vec.filled<u8>(room, 0)

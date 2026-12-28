@@ -17,6 +17,7 @@ fn Roll.far(r: Roll, of: Reach) -> f32 {
 
 /// Declared after all other keys of the window or the dialog, which come first.
 fn Ui.roll_keys<M: std.Storable + std.Clone>(mut u: Ui<M>) {
+    u.place_keys()
     if u.mem.captured { return }
     let cmd = ui.Mods { cmd: true }
     let opt = ui.Mods { opt: true }

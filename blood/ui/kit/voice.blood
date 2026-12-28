@@ -38,6 +38,12 @@ pub fn Stage.hears<M: std.Storable + std.Clone>(mut g: Stage<M>, on: bool) {
     g.runner.invalidate_all()
 }
 
+/// The keyboard the person types on, so that keys named by their place are found on it.
+pub fn Stage.types_on<M: std.Storable + std.Clone>(mut g: Stage<M>, types: nz.ui.keys.Keyboard) {
+    for m in mut g.minds { m.types = types.clone() }
+    g.runner.invalidate_all()
+}
+
 /// What Blood says of a control, with what it really is in place of what Blood takes it for.
 fn told_as(said: str, role: Role) -> str {
     for taken in ["button", "radio button", "image"] {

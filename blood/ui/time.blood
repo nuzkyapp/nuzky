@@ -203,6 +203,14 @@ pub fn day(ms: i64, now: i64, zone: Zone) -> str {
 /// "November 12, 2024", in the system's language.
 pub fn day_whole(ms: i64, zone: Zone) -> str { zone.words.written(zone.words.day_long, zone.local(ms)) }
 
+/// A day given as "2026-12-22", as the system's language writes it: whole, or short and with its year when it is not this one.
+pub fn released(date: str, now: i64, zone: Zone, whole: bool = false) -> str {
+    let d = std.time.parse_date(date) catch { std.Malformed { .. } => return date.clone() }
+    let noon = std.time.days_from_civil(d) * 86_400_000 + 43_200_000
+    let words = zone.words
+    words.written(if whole { words.day_long } else if d.year == zone.local(now).date.year { words.day } else { words.day_year }, Zone {}.local(noon))
+}
+
 priv fn weekday(i: u64) -> str {
     let names: Vec<str> = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     names[i].clone()
