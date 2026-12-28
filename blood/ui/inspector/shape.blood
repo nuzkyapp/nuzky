@@ -1,0 +1,154 @@
+/// Crop and shape of a video or a picture: the four edges in numbers, its corners, border and shadow. The crop's numbers also
+/// serve a shape's Crop.
+namespace nz.ui.inspector.shape
+
+pub struct State {}
+
+/// Which setting of the picture's edge a slider changes.
+@derive(Copy, Eq, Show) pub enum Edge { Radius, Border, Shadow }
+
+pub enum Msg {
+    /// Cuts one side to `v` percent, the side the picture shows it on after a flip.
+    Crop { clip_id: str, edge: nz.ui.crop.Edge, v: f64 }
+    Corners { clip_id: str, to: nz.ui.crop.Corners }
+    Slide { clip_id: str, what: Edge, v: f64 }
+    Pick { clip_id: str }
+    Color { clip_id: str, hex: str }
+    /// Shows the whole picture with plain edges again, in every keyframe too.
+    Reset { clip_id: str }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorShape(m)) }
+
+/// Crop edges move in steps of 0.5 %, so the field shows the half.
+fn half(v: f64) -> str { nz.ui.numbers.short(nz.ui.time.round(v * 2.0).to_f64() / 2.0, 1) }
+
+fn edge_name(edge: nz.ui.crop.Edge) -> str { match edge { .Left => "left", .Right => "right", .Top => "top", .Bottom => "bottom" } }
+fn crop_key(id: str, edge: nz.ui.crop.Edge) -> str { "$id:crop:${edge_name(edge)}" }
+
+/// The crop the numbers show: the one open in the preview, else the clip's at the playhead, as a flip leaves its sides.
+fn shown(e: nz.ui.Editor, c: nz.model.Clip) -> nz.ui.crop.Cut {
+    if e.screens.crop_ui.at is .Some(at) && at.clip_id == c.id { return at.crop.flipped(c.flips()) }
+    nz.ui.crop.of(nz.ui.keyframes.transform_at_playhead(c, e.readout_us()).crop).flipped(c.flips())
+}
+
+/// Left, Right, Top and Bottom, two to a row.
+pub fn crop_fields(e: nz.ui.Editor, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now = shown(e, c)
+    let id = c.id.clone()
+    u.col("crop-fields", w: .Fill, gap: 8.0) { mut u =>
+        for r in 0..2u64 {
+            u.row("crop-$r", w: .Fill, gap: 8.0) { mut u =>
+                for i in r * 2..r * 2 + 2 {
+                    let (edge, label) = nz.ui.crop.EDGES[i]
+                    let v = e.dragged(crop_key(id, edge), now.side(edge) * 100.0)
+                    let key = "crop-${edge_name(edge)}"
+                    u.stack("$key-at", w: .Fill, h: .Px(26.0)) { mut u =>
+                        let look = nz.ui.kit.FieldLook { size: 12.0, weight: .Medium, w: .Fill, h: 26.0, radius: 6.0, side: .Right, tabular: true, pad: nz.ui.kit.Edges { left: 56.0, right: 18.0 }, ring: true }
+                        u.number(key, "Crop ${edge_name(edge)}", v, nz.ui.kit.Range { min: 0.0, max: 95.0, step: 0.5, format: .Some(half) }, look) { v => me(.Crop { clip_id: id.clone(), edge, v }) }
+                        u.row("name", w: .Fill, h: .Px(26.0), align: .Center, pad: nz.ui.kit.Edges { left: 8.0, right: 6.0 }) { mut u =>
+                            u.label(label, size: 12.0, ink: if v > 0.0 { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+                            u.space()
+                            u.label("%", size: 11.0, ink: nz.ui.kit.MUTED)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn own(c: nz.model.Clip) -> nz.model.Shape { if c.content is .Media(m) { if m.shape is .Some(s) { return s.clone() } }; nz.model.Shape { radius: 0.0, border_width: 0.0, border_color: "#ffffff", shadow: 0.0 } }
+
+fn key_of(id: str, what: Edge) -> str { "$id:shape:${match what { .Radius => "radius", .Border => "border", .Shadow => "shadow" }}" }
+fn color_key(id: str) -> str { "$id:shape:borderColor" }
+
+pub fn section(e: nz.ui.Editor, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Media(m) = c.content else { return }
+    let s = own(c)
+    let id = c.id.clone()
+    let keyed = !c.keyframes.is_empty()
+    let ever = false
+    for k in c.keyframes { if k.transform.crop is .Some(_) { ever = true } }
+    let plain = m.shape is .None && !ever && !nz.ui.crop.of(nz.ui.keyframes.transform_at_playhead(c, e.readout_us()).crop).cuts()
+    let corners = nz.ui.crop.corners_of(s.radius)
+    let parts: Vec<str> = []
+    if corners is .Rounded { parts.push("rounded") }
+    if corners is .Circle { parts.push("circle") }
+    if nz.ui.crop.is_cropped(c) { parts.push("cropped") }
+    if s.border_width > 0.0 { parts.push("border") }
+    if s.shadow > 0.0 { parts.push("shadow") }
+    let fold = nz.ui.inspector.fold(e, .Shape, nz.ui.inspector.summary_of(parts), parts.len() > 0)
+    u.fold_section("crop-shape", "Crop and shape", fold, "", { mut u => u.icon_button("reset-crop-shape", "Reset crop and shape", nz.ui.icons.ROTATE_CCW, me(.Reset { clip_id: id.clone() }), box: 24.0, size: 14.0, radius: 6.0, off: plain) }) { mut u =>
+        if keyed { nz.ui.inspector.note(mut u, "The crop follows the transform keyframes") }
+        crop_fields(e, c, mut u)
+        u.segments("corners", "Shape", match corners { .Rectangle => "rectangle", .Rounded => "rounded", .Circle => "circle" }, [
+            nz.ui.kit.Opt { id: "rectangle", label: "Rectangle", tip: "Square corners" },
+            nz.ui.kit.Opt { id: "rounded", label: "Rounded", tip: "Rounded corners" },
+            nz.ui.kit.Opt { id: "circle", label: "Circle", tip: "Round, with the crop made square" },
+        ]) { to => me(.Corners { clip_id: id.clone(), to: if to == "rounded" { nz.ui.crop.Corners.Rounded } else if to == "circle" { .Circle } else { .Rectangle } }) }
+        if corners is .Rounded { u.slider("corner-radius", "Corners", e.dragged(key_of(id, .Radius), s.radius.to_f64() * 100.0), percent(1.0, 99.0), nz.ui.kit.RowSpec {}) { v => me(.Slide { clip_id: id.clone(), what: .Radius, v }) } }
+        u.slider("border", "Border", e.dragged(key_of(id, .Border), s.border_width.to_f64()), nz.ui.kit.Range { min: 0.0, max: 40.0 * e.unit().to_f64(), unit: "px", format: .Some(nz.ui.inspector.whole) }, nz.ui.kit.RowSpec { neutral: .Some(0.0) }) { v => me(.Slide { clip_id: id.clone(), what: .Border, v }) }
+        if s.border_width > 0.0 { u.color_row("border-color", "Border color", e.typed(color_key(id), s.border_color), me(.Pick { clip_id: id.clone() })) }
+        u.slider("edge-shadow", "Shadow", e.dragged(key_of(id, .Shadow), s.shadow.to_f64() * 100.0), percent(0.0, 100.0), nz.ui.kit.RowSpec { neutral: .Some(0.0) }) { v => me(.Slide { clip_id: id.clone(), what: .Shadow, v }) }
+    }
+}
+
+fn percent(least: f64, most: f64) -> nz.ui.kit.Range { nz.ui.kit.Range { min: least, max: most, unit: "%", format: .Some(nz.ui.inspector.whole) } }
+
+fn clip_of(e: nz.ui.Editor, id: str) -> Option<nz.model.Clip> { if e.project() is .Some(p) { if p.clip(id) is .Some(c) { return .Some(c.to_owned()) } }; .None }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Crop { clip_id, edge, v } => {
+            let .Some(c) = clip_of(e, clip_id) else { return }
+            if e.screens.crop_ui.at is .Some(at) && at.clip_id == clip_id {
+                nz.ui.crop_ui.update(mut e, .Type { crop: nz.ui.crop.with_edge(at.crop.flipped(c.flips()), edge, v / 100.0).flipped(c.flips()) })
+                return
+            }
+            let key = crop_key(clip_id, edge)
+            e.drag_to(key, v)
+            e.edit_from(me(.Crop { clip_id, edge, v }), nz.ui.Edit { coalesce: key })
+        }
+        .Corners { clip_id, to } => { nz.ui.crop_ui.finish(mut e); e.edit_from(me(.Corners { clip_id, to }), nz.ui.Edit {}) }
+        .Slide { clip_id, what, v } => {
+            let key = key_of(clip_id, what)
+            e.drag_to(key, v)
+            e.edit_from(me(.Slide { clip_id, what, v }), nz.ui.Edit { coalesce: key })
+        }
+        .Pick { clip_id } => {
+            let now = if clip_of(e, clip_id) is .Some(c) { own(c).border_color.clone() } else { "" }
+            nz.ui.color_picker.open(mut e, "border-color", "Border color", now, me(.Pick { clip_id }))
+        }
+        .Color { clip_id, hex } => {
+            let key = color_key(clip_id)
+            e.type_into(key, hex)
+            e.edit_from(me(.Color { clip_id, hex }), nz.ui.Edit { coalesce: key })
+        }
+        .Reset { clip_id } => { if e.screens.crop_ui.at is .Some(_) { nz.ui.crop_ui.update(mut e, .Cancel) }; e.edit_from(me(.Reset { clip_id }), nz.ui.Edit {}) }
+    }
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) { if about is .Pick { clip_id } { update(mut e, .Color { clip_id: clip_id.clone(), hex: hex.clone() }) } }
+
+/// Each from the clip as it is when the edit goes out, so a second slider never overwrites the first.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let id: str = match m { .Crop { clip_id, .. } | .Corners { clip_id, .. } | .Slide { clip_id, .. } | .Pick { clip_id } | .Color { clip_id, .. } | .Reset { clip_id } => clip_id.clone() }
+    let .Some(c) = p.clip(id) else { return .Nothing }
+    match m {
+        .Crop { edge, v, .. } => {
+            let flips = c.flips()
+            .Edit([nz.ui.project.transform_edit(c, p, e.time_us, { move t => t.crop = .Some(nz.ui.crop.with_edge(nz.ui.crop.of(t.crop).flipped(flips), edge, v / 100.0).flipped(flips).crop()); t })])
+        }
+        .Corners { to, .. } => .Edit(nz.ui.crop.corner_edits(c, p, e.time_us, to) ?? [])
+        .Slide { what, v, .. } => {
+            let s = own(c)
+            match what { .Radius => s.radius = (v / 100.0).to_f32(), .Border => s.border_width = v.to_f32(), .Shadow => s.shadow = (v / 100.0).to_f32() }
+            .Edit([nz.ui.changed.clip(id, shape: .Some(s))])
+        }
+        .Color { hex, .. } => { let s = own(c); s.border_color = hex.clone(); .Edit([nz.ui.changed.clip(id, shape: .Some(s))]) }
+        .Reset { .. } => .Edit(nz.ui.crop.uncrop_edits(c, .Some(nz.model.Shape { radius: 0.0, border_width: 0.0, border_color: "#ffffff", shadow: 0.0 })))
+        .Pick { .. } => .Nothing
+    }
+}

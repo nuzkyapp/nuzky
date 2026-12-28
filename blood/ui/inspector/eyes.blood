@@ -1,0 +1,68 @@
+/// Eye contact for video clips, experimental: a speaker reading a column of text centred just below the lens gets their eyes
+/// slid sideways towards it. The eyes are measured once per file in the background; meanwhile the preview shows the clips as
+/// recorded and the section says how far it is.
+namespace nz.ui.inspector.eyes
+
+/// The files whose eyes wait to be measured, and when they were asked for.
+pub struct State { missing: Vec<str> = [], asked: str = "" }
+
+pub enum Msg { Missing { of: str } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorEyes(m)) }
+
+fn is_on(c: nz.model.Clip) -> bool { c.content is .Media(m) && m.eye_contact }
+
+struct Known { all: bool, some: bool, files: Vec<str>, unavailable: Option<str>, needs: bool, waiting: bool }
+
+fn known(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> Known {
+    let on: u64 = 0
+    for c in clips { if is_on(c) { on += 1 } }
+    let files = nz.ui.inspector.paths_of(p, clips, { c => is_on(c) })
+    let models = e.screens.vision_models.eyes
+    let unavailable: Option<str> = if models is .Some(m) && m.unavailable is .Some(why) { .Some(nz.ui.plain.text(why)) } else { .None }
+    let here = models is .Some(m) && m.downloaded
+    let waiting = false
+    if on > 0 && here && e.work("eyes", files) is .None { for x in files { if e.screens.inspector_eyes.missing.contains(x) { waiting = true } } }
+    let needs = on > 0 && models is .Some(_) && !here && unavailable is .None
+    Known { all: on == clips.len(), some: on > 0, files, unavailable, needs, waiting }
+}
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, folds: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let k = known(e, p, clips)
+    if !folds { u.tagged_section("eyes", "Eye contact", "Experimental") { mut u => rows(e, k, clips, mut u) }; return }
+    let more = match e.work("eyes", k.files) {
+        .Some(.Running { progress }) => "measuring${nz.ui.inspector.share(progress)}"
+        .Some(.Failed { .. }) => "not measured"
+        .None => if k.some && k.unavailable is .Some(_) { "can't run here" } else if k.needs { "needs the face models" } else if k.waiting { "waiting" } else { "" }
+    }
+    let said = nz.ui.inspector.told(if k.all { "On" } else if k.some { "Mixed" } else { "Off" }, more)
+    u.fold_section("eyes", "Eye contact", nz.ui.inspector.fold(e, .Eyes, said, k.some), "Experimental", { mut _u => }) { mut u => rows(e, k, clips, mut u) }
+}
+
+fn rows(e: nz.ui.Editor, k: Known, clips: Vec<view nz.model.Clip>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let turn = nz.ui.inspector.me(.Set { ids: nz.ui.inspector.ids_of(clips), to: Box.new(nz.ui.changed.Changed { eye_contact: .Some(!k.all) }), key: "", at: 0.0 })
+    nz.ui.inspector.switch_row(mut u, "eyes-on", "Turn the eyes to the lens", "Eye contact", k.all, move turn, if k.some { .None } else { k.unavailable.clone() })
+    if !k.some { return }
+    if e.work("eyes", k.files) is .None && !k.waiting { nz.ui.inspector.note(mut u, "Read from a narrow column centered just below the lens. Only sideways eye movement is corrected.") }
+    if k.unavailable is .Some(why) { nz.ui.inspector.status(mut u, "eyes-unavailable", why) }
+    if k.needs { if e.screens.vision_models.eyes is .Some(m) { nz.ui.inspector.models_row(e, mut u, .Eyes, "the face models", "Showing and exporting it needs the face models (${m.size_mb} MB)", nz.ui.vision_models.me(.Get { set: .Eyes })) } }
+    nz.ui.inspector.audio.job_row(e, mut u, "eyes", k.files, "Measuring the eyes", "The eyes could not be measured", "The clip shows as recorded; turn Eye contact off to export.")
+    if k.waiting { nz.ui.inspector.note(mut u, "Waiting to measure the eyes") }
+}
+
+/// Asks which files wait, again when the clips change or a file is measured.
+pub fn follow(mut e: nz.ui.Editor, ids: Vec<str>) {
+    let files: Vec<str> = if e.project() is .Some(p) { nz.ui.inspector.paths_of(p, nz.ui.inspector.clips_of(p, ids), { c => is_on(c) }) } else { [] }
+    if !ids.is_empty() { nz.ui.vision_models.want(mut e, .Eyes) }
+    let of = if files.is_empty() { "" } else { "${nz.ui.inspector.ended(e, "eyes")} ${std.text.join(files, "\n")}" }
+    if of == e.screens.inspector_eyes.asked { return }
+    e.screens.inspector_eyes.asked = of.clone()
+    if of != "" { e.ask_for(.EyesMissing, me(.Missing { of })) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Missing { of } = about
+    if of == e.screens.inspector_eyes.asked { e.screens.inspector_eyes.missing = if move answer is .EyesMissing(all) { all } else { [] } }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.inspector_eyes = State {} } }

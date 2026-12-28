@@ -1,8 +1,8 @@
 /// Waveforms, thumbnails and filmstrips of the open project as the screens ask for them.
 namespace nz.ui
 
-/// Says which waveforms are on screen now, all of them; they load, and those shown longest ago go.
-pub fn Editor.show_waves(mut e: Editor, move views: Vec<nz.ui.waves.View>) { e.ask_waves(e.waves.show(move views)) }
+/// Says which waveforms a part of the window shows now, all of them; they load, and those shown longest ago go.
+pub fn Editor.show_waves(mut e: Editor, move views: Vec<nz.ui.waves.View>, by: str = "timeline") { e.ask_waves(e.waves.show(move views, by)) }
 
 priv fn Editor.ask_waves(mut e: Editor, runs: Vec<nz.ui.waves.Run>) {
     for r in runs {

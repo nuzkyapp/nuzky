@@ -5,12 +5,16 @@ namespace nz.ui
 pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
     e.by_keyboard = c.keyboard
+    e.toasts = c.toasts.clone()
     if c.by_hand { nz.ui.move_sweep.before(mut e, m) }
     if c.by_hand && nz.ui.agent_cursor.by_hand(mut e, m) { c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {})); return }
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))
 }
+
+/// Handles `m` once all that follows from the present message is done.
+pub fn Editor.say_next(mut e: Editor, move m: Msg) { e.inbox.push_back(.Say(move m)) }
 
 /// Takes one event of the shell, as `Stage.give(.Heard(..))` does in the window: for a test without one.
 pub fn Editor.receive(mut e: Editor, move event: nz.app.api.Event) {
@@ -35,6 +39,9 @@ priv fn Editor.run(mut e: Editor) {
             continue
         }
         nz.ui.preview.keep(mut e)
+        nz.ui.cover.keep(mut e)
+        nz.ui.inspector.plugin.keep(mut e)
+        nz.ui.inspector.gallery.keep(mut e)
         if !e.pump() { break }
     }
     e.settle_drafts()
@@ -64,7 +71,7 @@ fn Editor.tell(mut e: Editor, news: News) { nz.ui.screens.heard(mut e, news) }
 
 priv fn Editor.now(e: Editor) -> Was {
     let (epoch, revision, read_only, recovery) = if e.snap is .Some(s) { (s.session_epoch.clone(), s.revision, s.read_only, s.recovery) } else { ("", 0u64, false, false) }
-    Was { epoch, revision, run: e.ai_run.clone(), read_only, playing: e.playing, time_us: e.time_us, zoom: e.zoom, page: e.page, selection: e.selection.clone(), recovery, showing: e.showing(), tab: e.shown_tab() }
+    Was { epoch, revision, run: e.ai_run.clone(), read_only, playing: e.playing, time_us: e.time_us, zoom: e.zoom, page: e.page, selection: e.selection.clone(), recovery, showing: e.showing(), tab: e.shown_tab(), exporting: e.exports.open }
 }
 
 /// What other parts do once something changed, in the order the stores of the React app told theirs.
@@ -99,6 +106,7 @@ priv fn Editor.follow(mut e: Editor) {
     if now.time_us != was.time_us { e.tell(.Moved) }
     if now.playing != was.playing { e.tell(if now.playing { .Played } else { .Paused }) }
     if now.showing != was.showing { e.tell(.Shows(now.showing)) }
+    if now.exporting != was.exporting { e.tell(.ExportDialog { open: now.exporting }) }
     if !now.playing && !e.paused_then.is_empty() { for m in std.mem.take(mut e.paused_then) { e.inbox.push_back(.Say(m.clone())) } }
     if began { e.tell(.RunBegan) }
     if now.page != was.page { e.tell(if now.page is .Editor { .EnteredEditor } else { .WentHome }) }

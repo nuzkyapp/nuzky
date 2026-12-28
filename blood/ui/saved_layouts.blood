@@ -1,0 +1,104 @@
+/// The person's own layouts for clips side by side: saved from the selected clips, put on others, renamed and deleted.
+namespace nz.ui.saved_layouts
+
+pub struct State { own: nz.ui.own_tiles.Own = nz.ui.own_tiles.Own {} }
+
+pub enum Msg {
+    /// `ids` are the clips in the order they fill a layout.
+    Own { ids: Vec<str>, what: nz.ui.own_tiles.Msg }
+    Put { ids: Vec<str>, parts: Vec<nz.ui.layout_parts.Part> }
+    /// Puts back the layout deleted from this place.
+    Back { name: str, parts: Vec<nz.ui.layout_parts.Part>, at: u64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SavedLayouts(m)) }
+
+struct About { ids: Vec<str> }
+fn wrapped(a: About, move what: nz.ui.own_tiles.Msg) -> nz.ui.Msg { me(.Own { ids: a.ids.clone(), what: move what }) }
+
+/// The layouts for as many clips as there are, each drawn in the frame's shape.
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, ordered: Vec<view nz.model.Clip>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let kept = nz.ui.layout_parts.read(e.stored)
+    let on = ""
+    for i in kept.items { if on == "" && nz.ui.layout_parts.by_part(p, ordered, i.item) is .Some(_) { on = i.name.clone() } }
+    let shown = nz.ui.saved_list.SavedList<Drawn> { what: kept.what.clone() }
+    let aspect = p.canvas.width.to_f32() / std.num.max<u32>(p.canvas.height, 1).to_f32()
+    for i in kept.items { if i.item.len() == ordered.len() { shown.items.push(nz.ui.saved_list.Named<Drawn> { name: i.name.clone(), item: Drawn { aspect, parts: i.item.clone() } }) } }
+    let look = nz.ui.own_tiles.Look { title: "My layouts", add: "Save the layout of the selected clips" }
+    nz.ui.own_tiles.section<Drawn, About>(mut u, e.screens.saved_layouts.own, shown, look, About { ids: [c.id.clone() for c in ordered] }, on, wrapped, diagram)
+}
+
+struct Drawn { aspect: f32, parts: Vec<nz.ui.layout_parts.Part> }
+
+/// The frame inside a tile's 4:3 with room around it: a vertical one fits its height, a wide one its width.
+pub fn framed(aspect: f32) -> (f32, f32) { if aspect >= 4.0 / 3.0 { (80.0, 80.0 / aspect) } else { (44.0 * aspect, 44.0) } }
+
+/// The parts in the frame's shape, numbered in the order clips fill them, part 1 on top.
+fn diagram(d: Drawn, tile_w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (w, h) = framed(d.aspect)
+    u.at("frame", (tile_w - 2.0 - w) * 0.5, (tile_w * 0.75 - 2.0 - h) * 0.5) { mut u =>
+        u.stack("frame", w: .Px(w), h: .Px(h)) { mut u =>
+            u.shape("edge", w: .Fill, h: .Fill, radius: 2.0, line: nz.ui.kit.white(0.14))
+            for k in 0..d.parts.len() {
+                let i = d.parts.len() - 1 - k
+                let r = d.parts[i].rect
+                let (left, top) = (r.left.to_f32() * w + 1.0, r.top.to_f32() * h + 1.0)
+                let (pw, ph) = (std.num.max<f32>(2.0, (r.right - r.left).to_f32() * w - 2.0), std.num.max<f32>(2.0, (r.bottom - r.top).to_f32() * h - 2.0))
+                let radius = std.num.max<f32>(2.0, d.parts[i].shape.radius * std.num.min<f32>(pw, ph) * 0.5)
+                part(mut u, i, left, top, pw, ph, radius, 0.14, .Some(0.75), 0.0)
+            }
+        }
+    }
+}
+
+/// One part with its number. With `inset` it is cut out of what lies under it and drawn this much smaller. `down` moves the
+/// number from the middle.
+pub fn part(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64, x: f32, y: f32, w: f32, h: f32, radius: f32, light: f32, inset: Option<f32>, down: f32) {
+    let d = inset ?? 0.0
+    if inset is .Some(_) { u.at("cut-$i", x - 0.75, y - 0.75) { mut u => u.shape("cut", w: .Px(w + 1.5), h: .Px(h + 1.5), radius: radius + 0.75, fill: nz.ui.kit.BG) } }
+    u.at("part-$i", x + d, y + d) { mut u => u.shape("part", w: .Px(w - d * 2.0), h: .Px(h - d * 2.0), radius: radius, fill: nz.ui.kit.white(light).over(nz.ui.kit.BG)) }
+    let look = nz.ui.kit.Type { size: 10.0, weight: .Semibold, ink: nz.ui.kit.FG.fade(0.8) }
+    let wide = u.width_of("${i + 1}", look)
+    u.at("number-$i", x + (w - wide) * 0.5, y + h * 0.5 - 6.25 + down) { mut u => u.label("${i + 1}", look) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Own { ids, what } => own(mut e, ids, what)
+        .Put { ids, parts } => e.edit_from(me(.Put { ids, parts }), nz.ui.Edit {})
+        .Back { name, parts, at } => {
+            let list = nz.ui.layout_parts.read(e.stored)
+            if list.save(name, parts, .Some(at)) is .Some(why) { e.error(why) } else { nz.ui.layout_parts.write(mut e.stored, list) }
+        }
+    }
+}
+
+fn own(mut e: nz.ui.Editor, ids: Vec<str>, what: nz.ui.own_tiles.Msg) {
+    let list = nz.ui.layout_parts.read(e.stored)
+    let o = std.mem.replace(mut e.screens.saved_layouts.own, nz.ui.own_tiles.Own {})
+    let then = nz.ui.own_tiles.update(mut o, mut list, what, mut e.cmds)
+    match then {
+        .Nothing => ()
+        .Keep => nz.ui.layout_parts.write(mut e.stored, list)
+        .Save { name } => {
+            let made: Option<Vec<nz.ui.layout_parts.Part>> = if e.project() is .Some(p) { nz.ui.layout_parts.parts_of(p, nz.ui.inspector.clips_of(p, ids), e.time_us) } else { .None }
+            let refused: Option<str> = if made is .Some(parts) { list.save(name, parts.clone()) } else { .Some("Bring every selected clip into the frame to save their layout.") }
+            if refused is .None { nz.ui.layout_parts.write(mut e.stored, list) }
+            nz.ui.own_tiles.saved(mut o, name, refused, mut e.cmds)
+        }
+        .Pick { item } => update(mut e, .Put { ids: ids.clone(), parts: item })
+        .Removed { name, item, at } => {
+            nz.ui.layout_parts.write(mut e.stored, list)
+            e.cmds.toast("Deleted “$name”", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Undo", me(.Back { name: name.clone(), parts: item, at }))) })
+        }
+    }
+    e.screens.saved_layouts.own = move o
+}
+
+/// Puts the clips, as the project has them when the edit goes out, in the parts, as one undo step.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Put { ids, parts } = m else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    let clips = nz.ui.inspector.clips_of(p, ids)
+    if clips.len() != ids.len() { .Nothing } else { .Edit(nz.ui.layout_parts.place_edits(p, clips, parts)) }
+}

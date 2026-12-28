@@ -1,0 +1,164 @@
+/// The words and numbers a graphic's scene lets the person change, each saved as one step, and what the person in it still
+/// needs before they show as they will be exported.
+namespace nz.ui.inspector.graphic
+
+/// The words being typed into an input, which reach the graphic once the field is left or Enter is pressed.
+pub struct State { typing: Option<Typing> = .None }
+
+/// `sent`: the words are on their way to the project.
+priv struct Typing { clip_id: str, name: str, text: str, sent: bool = false }
+
+pub enum Msg {
+    Type { clip_id: str, name: str, text: str }
+    /// The keyboard left the field, or Enter was pressed.
+    Leave { clip_id: str, name: str }
+    /// Esc puts the words back.
+    Drop
+    Number { clip_id: str, name: str, v: f64 }
+    Saved { clip_id: str, name: str, text: str }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorGraphic(m)) }
+
+/// The largest number the engine takes for an input.
+const LARGEST: f64 = 999_999_999_999_999.0
+
+/// An input's name as its label: `jobTitle` and `job_title` read "Job title".
+pub fn label_of(name: str) -> str {
+    let codes: Vec<u32> = []
+    for c in name.chars() { let code: u32 = c; codes.push(code) }
+    let out = ""
+    for i in 0..codes.len() {
+        let c = codes[i]
+        if c == 95 || c == 45 { if i == 0 || !(codes[i - 1] == 95 || codes[i - 1] == 45) { out.push(" ") }; continue }
+        let upper = c >= 65 && c <= 90
+        let after = i > 0 && (codes[i - 1] >= 97 && codes[i - 1] <= 122 || codes[i - 1] >= 48 && codes[i - 1] <= 57)
+        let before = i + 1 < codes.len() && codes[i + 1] >= 97 && codes[i + 1] <= 122
+        if upper && after && before { out.push(" "); out.push_char(std.text.Char(c + 32)) } else { out.push_char(std.text.Char(c)) }
+    }
+    if out == "" { return out }
+    let first = out.next_grapheme(0)
+    "${std.text.upper(out[0..first])}${out[first..out.len()]}"
+}
+
+/// In a whole number a comma or a space groups thousands.
+fn whole_number(typed: str) -> f64 { if grouped(typed) { nz.ui.numbers.parse(typed.replace(",", "").replace(" ", "")) } else { nz.ui.numbers.parse(typed) } }
+
+fn grouped(typed: str) -> bool {
+    let t = "${typed.trim()}"
+    if t.starts_with("-") { t = "${t[1..t.len()]}" }
+    let run: u64 = 0
+    let groups: u64 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= 48u8 && b <= 57u8 { run += 1; continue }
+        if !(b == 44u8 || b == 32u8) || (if groups == 0 { run == 0 || run > 3 } else { run != 3 }) { return false }
+        groups += 1
+        run = 0
+    }
+    groups > 0 && run == 3
+}
+
+fn f0(v: f64) -> str { nz.ui.numbers.fixed(v, 0) }
+fn f1(v: f64) -> str { nz.ui.numbers.fixed(v, 1) }
+fn f2(v: f64) -> str { nz.ui.numbers.fixed(v, 2) }
+fn f3(v: f64) -> str { nz.ui.numbers.fixed(v, 3) }
+fn f4(v: f64) -> str { nz.ui.numbers.fixed(v, 4) }
+fn f5(v: f64) -> str { nz.ui.numbers.fixed(v, 5) }
+fn f6(v: f64) -> str { nz.ui.numbers.fixed(v, 6) }
+
+fn format_of(decimals: u64) -> fn(f64) -> str { match decimals { 0 => f0, 1 => f1, 2 => f2, 3 => f3, 4 => f4, 5 => f5, _ => f6 } }
+fn step_of(decimals: u64) -> f64 { let s: f64 = 1.0; for _ in 0..decimals { s = s / 10.0 }; s }
+
+pub fn section(e: nz.ui.Editor, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Graphic(g) = c.content else { return }
+    let id = c.id.clone()
+    let inputs = nz.ui.graphics.inputs(g)
+    u.section("graphic", "") { mut u =>
+        if inputs.is_empty() { nz.ui.inspector.note(mut u, "This graphic has no words or numbers to change.") }
+        for i in inputs {
+            let name = i.name.clone()
+            let label = label_of(name)
+            match i.given {
+                .Text { value } => {
+                    let now = value.clone()
+                    if e.screens.inspector_graphic.typing is .Some(t) { if t.clip_id == id && t.name == name { now = t.text.clone() } }
+                    nz.ui.inspector.text.field_row(mut u, "row-$name", label) { mut u =>
+                        let look = nz.ui.kit.AreaLook { line: 18.0, pad: nz.ui.kit.Edges { top: 7.0, right: 11.0, bottom: 7.0, left: 11.0 } }
+                        let leave = me(.Leave { clip_id: id.clone(), name: name.clone() })
+                        u.text_area("input-$name", label, now, look, [nz.ui.kit.on_key(.Enter, leave.clone()), nz.ui.kit.on_key(.Escape, me(.Drop))]) { text => me(.Type { clip_id: id.clone(), name: name.clone(), text: text.clone() }) }
+                        u.on_leave("input-$name", leave)
+                    }
+                }
+                .Number { value, decimals } => u.row("row-$name", w: .Fill, min_h: 28.0, gap: 8.0, align: .Center) { mut u =>
+                    u.label(label, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+                    let range = nz.ui.kit.Range { min: -LARGEST, max: LARGEST, step: step_of(decimals), format: .Some(format_of(decimals)), parse: if decimals == 0 { .Some(whole_number) } else { .None } }
+                    u.number("input-$name", label, e.dragged(key_of(id, name), value), range, nz.ui.kit.FieldLook { w: .Px(96.0), ..nz.ui.kit.number_look() }) { v => me(.Number { clip_id: id.clone(), name: name.clone(), v }) }
+                }
+            }
+        }
+    }
+}
+
+fn key_of(id: str, name: str) -> str { "$id:input:$name" }
+
+/// What the person in the graphic still needs, above the tabs.
+pub fn needs(e: nz.ui.Editor, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(set) = set_of(c) else { return }
+    let .Some(m) = e.screens.vision_models.of(set) else { return }
+    if m.downloaded { return }
+    u.col("person-needs", w: .Fill, pad: nz.ui.kit.Edges { left: 16.0, right: 16.0, bottom: 12.0 }) { mut u =>
+        if m.unavailable is .Some(why) { let text: str = why.clone(); let said = nz.ui.plain.text(text); nz.ui.inspector.status(mut u, "person-unavailable", said) } else { nz.ui.inspector.background.person_model(e, mut u, set, m.size_mb) }
+    }
+}
+
+fn set_of(c: nz.model.Clip) -> Option<nz.ui.vision_models.Set> {
+    let .Graphic(g) = c.content else { return .None }
+    let set = nz.ui.graphics.person_models(g.scene)?
+    .Some(if set == "person" { .Person } else { .Background })
+}
+
+pub fn follow(mut e: nz.ui.Editor, id: str) {
+    let set: Option<nz.ui.vision_models.Set> = if e.project() is .Some(p) { if p.clip(id) is .Some(c) { set_of(c) } else { .None } } else { .None }
+    if set is .Some(own) { nz.ui.vision_models.want(mut e, own) }
+}
+
+fn save(mut e: nz.ui.Editor, clip_id: str, name: str, move value: nz.model.GraphicValue, then: Option<nz.ui.Msg>) {
+    let values = nz.serde.Sorted.new<nz.model.GraphicValue>()
+    values.insert(name.clone(), move value)
+    e.edit([.UpdateGraphic { clip_id: clip_id.clone(), scene: .None, set: .None, values: .Some(values), cues: .None }], nz.ui.Edit { coalesce: key_of(clip_id, name), then: then.clone() })
+}
+
+/// The words the scene shows for an input.
+fn kept(e: nz.ui.Editor, clip_id: str, name: str) -> Option<str> {
+    let p = e.project()?
+    let c = p.clip(clip_id)?
+    let .Graphic(g) = c.content else { return .None }
+    for i in nz.ui.graphics.inputs(g) { if i.name == name { if i.given is .Text { value } { return .Some(value.clone()) } } }
+    .None
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Type { clip_id, name, text } => e.screens.inspector_graphic.typing = .Some(Typing { clip_id, name, text })
+        .Drop => { e.screens.inspector_graphic.typing = .None; e.cmds.unfocus() }
+        .Leave { clip_id, name } => {
+            let typed: Option<str> = if e.screens.inspector_graphic.typing is .Some(t) { if t.clip_id == clip_id && t.name == name && !t.sent { .Some(t.text.clone()) } else { .None } } else { .None }
+            e.cmds.unfocus()
+            let .Some(text) = typed else { return }
+            if kept(e, clip_id, name) == .Some(text.clone()) || e.lock() is .Some(_) { e.screens.inspector_graphic.typing = .None; return }
+            e.screens.inspector_graphic.typing = .Some(Typing { clip_id: clip_id.clone(), name: name.clone(), text: text.clone(), sent: true })
+            save(mut e, clip_id, name, .Text(text.clone()), .Some(me(.Saved { clip_id: clip_id.clone(), name: name.clone(), text })))
+        }
+        .Number { clip_id, name, v } => { e.drag_to(key_of(clip_id, name), v); save(mut e, clip_id, name, .Number(v), .None) }
+        .Saved { .. } => ()
+    }
+}
+
+/// Once the words are in the project, or were refused, the field shows the project again, unless someone types in it.
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move _answer: nz.app.api.Answer) {
+    let .Saved { clip_id, name, text } = about else { return }
+    if e.screens.inspector_graphic.typing is .Some(t) { if t.clip_id == clip_id && t.name == name && t.sent && t.text == text { e.screens.inspector_graphic.typing = .None } }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.inspector_graphic = State {} } }

@@ -31,6 +31,8 @@ pub enum Msg {
     Pick { ids: Vec<str> }
     /// Changes the key of the clips that have one, or with a colour also of those that don't, as one undo step.
     Set { ids: Vec<str>, to: KeyChange, coalesce: str }
+    /// The same from a slider, which shows `at` until the project has it.
+    Slide { ids: Vec<str>, to: KeyChange, coalesce: str, at: f64 }
     Open { ids: Vec<str> }
     Cancel
     Ring { x: f64, y: f64 }
@@ -58,12 +60,15 @@ priv fn held(e: nz.ui.Editor, id: str) -> Option<nz.ui.screen_key.ScreenKey> {
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-        .Set { ids, to, coalesce } => {
+        .Set { ids: about, to, coalesce } => {
+            let ids = nz.ui.inspector.chosen(e, about)
             if to.color is .Some(_) { without(mut e.screens.chroma_key.not_found, ids) }
             let key = coalesce.clone()
             e.edit_from(me(.Set { ids, to, coalesce }), nz.ui.Edit { coalesce: key })
         }
-        .TurnOff { ids } => {
+        .Slide { ids, to, coalesce, at } => { e.drag_to(coalesce, at); update(mut e, .Set { ids, to, coalesce }) }
+        .TurnOff { ids: about } => {
+            let ids = nz.ui.inspector.chosen(e, about)
             if e.locked() { return }
             stop(mut e)
             for id in ids {
@@ -79,7 +84,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             without(mut e.screens.chroma_key.not_found, ids)
             e.edit_from(me(.TurnOff { ids }), nz.ui.Edit {})
         }
-        .TurnOn { ids } => {
+        .TurnOn { ids: about } => {
+            let ids = nz.ui.inspector.chosen(e, about)
             if e.locked() { return }
             let fresh: Vec<str> = []
             for id in ids { if clip_of(e, id) is .Some(c) { if nz.ui.screen_key.of(c) is .None { fresh.push(id.clone()) } } }
@@ -93,7 +99,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             for id in ids { if held(e, id) is .None { unknown.push(id.clone()) } }
             if unknown.is_empty() { give(mut e, ids, []) } else { e.ask_for(.FindScreens { clip_ids: unknown, expected_epoch: e.epoch() }, me(.Look { ids })) }
         }
-        .Pick { ids } => if !e.locked() { e.when_paused(me(.Open { ids })) }
+        .Pick { ids } => if !e.locked() { e.when_paused(me(.Open { ids: nz.ui.inspector.chosen(e, ids) })) }
         .Open { ids } => {
             let found: Option<str> = .None
             for id in ids { if clip_of(e, id) is .Some(c) { if found is .None || c.contains(e.time_us) && e.not_over(found ?? "") is .Some(_) { found = .Some(id.clone()) } } }

@@ -1,0 +1,220 @@
+/// The whole video as a filmstrip with a ruler, the part between two handles and the playhead. Dragging the strip scrubs;
+/// dragging a handle moves that edge, showing the frame there, and leaves it focused so the arrow keys fine-tune it. Holding a
+/// handle still zooms in to about a frame a pixel until it is let go, as on iPhone.
+namespace nz.ui.youtube
+
+const STRIP_H: f32 = 52.0
+priv const HOLD_MS: u64 = 400
+
+/// The stretch of the video the strip shows.
+@derive(Copy, Eq, Show) struct View { start_us: f64, length_us: f64 }
+
+/// Frames side by side in one picture, each `interval_us` after the one before.
+@derive(Eq, Show) struct Film { name: str, frame_w: f32, count: u64, interval_us: f64, shows: View }
+
+@derive(Copy, Eq, Show) pub enum Grip { Playhead, Start, End }
+
+/// What the pointer does on the strip, `x` from its left end.
+@derive(Copy, Eq, Show) pub enum Touch { Down { grip: Grip, x: f64 }, Move { x: f64 }, Up, Held { hold: u64 }, Nudge { grip: Grip, by: i64 } }
+
+@derive(Copy) struct Drag { grip: Grip, x: f64, off: f64, rest_at: f64, at_us: f64 }
+
+struct Strip {
+    whole: Option<Film> = .None
+    zoomed: Option<Film> = .None
+    zoom: Option<View> = .None
+    drag: Option<Drag> = .None
+    holds: u64 = 0
+    asked: u64 = 0
+}
+
+/// How wide the strip is: the dialog without its room at the sides.
+priv fn wide(e: nz.ui.Editor) -> f64 { std.num.max<f32>(1.0, e.screens.youtube.wide).to_f64() }
+
+priv fn view_of(s: State, c: Chooser) -> View { s.strip.zoom ?? View { start_us: 0.0, length_us: c.duration_us.to_f64() } }
+
+/// As many frames as fit side by side at the video's own shape, but no more than the backend gives, one each half second and 40
+/// in all, which would leave the rest of the strip without frames.
+priv fn count_of(e: nz.ui.Editor, c: Chooser) -> u64 {
+    let fit = std.f64.ceil(wide(e) / (STRIP_H.to_f64() * c.width.to_f64() / c.height.to_f64())).to_u64()
+    std.num.max<u64>(1, std.num.min<u64>(std.num.min<u64>(fit, std.num.max<i64>(0, c.duration_us / 500_000).to_u64()), 40))
+}
+
+priv fn ask_film(mut e: nz.ui.Editor, v: View, whole: bool) {
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    let n = count_of(e, c)
+    e.screens.youtube.strip.asked += 1
+    e.ask_app(.YoutubeFilmstrip { from_us: std.f64.round(v.start_us).to_i64(), interval_us: std.num.max<i64>(1, std.f64.round(v.length_us / n.to_f64()).to_i64()), count: n.to_u32() }, me(.Films { whole, serial: e.screens.youtube.strip.asked }))
+}
+
+fn ask_whole(mut e: nz.ui.Editor) {
+    if e.screens.youtube.wide <= 0.0 { e.screens.youtube.wide = 672.0 }
+    if e.screens.youtube.chooser() is .Some(c) { ask_film(mut e, View { start_us: 0.0, length_us: c.duration_us.to_f64() }, true) }
+}
+
+/// The whole video's frames stay, placed by their own times, until the zoom's arrive.
+fn took_film(mut e: nz.ui.Editor, whole: bool, serial: u64, move answer: nz.app.api.Answer) {
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    let .YoutubeFilmstrip(f) = move answer else { return }
+    if !whole && (serial != e.screens.youtube.strip.asked || e.screens.youtube.strip.zoom is .None) || f.count == 0 || f.frame_height == 0 { return }
+    let name = "youtube-film:${e.screens.youtube.run}:$serial"
+    let film = Film { name: name.clone(), frame_w: f.frame_width.to_f32() * STRIP_H / f.frame_height.to_f32(), count: f.count.to_u64(), interval_us: f.interval_us.to_f64(), shows: if whole { View { start_us: 0.0, length_us: c.duration_us.to_f64() } } else { view_of(e.screens.youtube, c) } }
+    e.pictures.give(name, .Some(f.picture))
+    if whole { e.screens.youtube.strip.whole = .Some(film) } else { forget_zoomed(mut e); e.screens.youtube.strip.zoomed = .Some(film) }
+}
+
+priv fn forget_zoomed(mut e: nz.ui.Editor) { if std.mem.take(mut e.screens.youtube.strip.zoomed) is .Some(f) { e.pictures.forget(f.name) } }
+
+fn forget_strip(mut e: nz.ui.Editor) {
+    forget_zoomed(mut e)
+    if std.mem.take(mut e.screens.youtube.strip.whole) is .Some(f) { e.pictures.forget(f.name) }
+    e.screens.youtube.strip = Strip { asked: e.screens.youtube.strip.asked, holds: e.screens.youtube.strip.holds + 1 }
+}
+
+fn edge_of(c: Chooser, g: Grip) -> i64 { match g { .Playhead => c.time_us, .Start => c.start_us, .End => c.end_us } }
+
+/// A handle moves as far as the pointer does, wherever on it the pointer caught it.
+fn touched(mut e: nz.ui.Editor, t: Touch) {
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    let v = view_of(e.screens.youtube, c)
+    let w = wide(e)
+    match t {
+        .Down { grip, x } => {
+            let off = if grip is .Playhead { 0.0 } else { (edge_of(c, grip).to_f64() - v.start_us) / v.length_us * w - x }
+            if grip is .Playhead { e.cmds.unfocus() }
+            e.screens.youtube.strip.drag = .Some(Drag { grip, x, off, rest_at: x, at_us: 0.0 })
+            follow(mut e)
+            rest(mut e, grip)
+        }
+        .Move { x } => {
+            let .Some(d) = e.screens.youtube.strip.drag else { return }
+            let moved = std.f64.abs(x - d.rest_at) > 3.0
+            e.screens.youtube.strip.drag = .Some(Drag { x, rest_at: if moved { x } else { d.rest_at }, ..d })
+            if moved { rest(mut e, d.grip) }
+            follow(mut e)
+        }
+        .Up => { e.screens.youtube.strip.drag = .None; e.screens.youtube.strip.holds += 1; e.screens.youtube.strip.zoom = .None; forget_zoomed(mut e) }
+        .Held { hold } => if hold == e.screens.youtube.strip.holds { zoom_in(mut e, c, v, w) }
+        .Nudge { grip, by } => move_to(mut e, grip, (edge_of(c, grip) + by).to_f64())
+    }
+}
+
+priv fn rest(mut e: nz.ui.Editor, g: Grip) {
+    e.screens.youtube.strip.holds += 1
+    if !(g is .Playhead) { e.cmds.after(HOLD_MS, me(.OnStrip(.Held { hold: e.screens.youtube.strip.holds }))) }
+}
+
+priv fn move_to(mut e: nz.ui.Editor, g: Grip, us: f64) {
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    let t = std.f64.round(us).to_i64()
+    match g { .Start => put(mut e, c.with_start(t)), .End => put(mut e, c.with_end(t)), .Playhead => () }
+    seek(mut e, t)
+}
+
+/// Moves what is held to where the pointer is.
+priv fn follow(mut e: nz.ui.Editor) {
+    let .Some(d) = e.screens.youtube.strip.drag else { return }
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    let v = view_of(e.screens.youtube, c)
+    let t = std.num.max<f64>(v.start_us, std.num.min<f64>(v.start_us + v.length_us, v.start_us + (d.x + d.off) / wide(e) * v.length_us))
+    e.screens.youtube.strip.drag = .Some(Drag { at_us: t, ..d })
+    move_to(mut e, d.grip, t)
+}
+
+priv fn zoom_in(mut e: nz.ui.Editor, c: Chooser, v: View, w: f64) {
+    let .Some(d) = e.screens.youtube.strip.drag else { return }
+    let (length_us, all) = (w * c.frame_us.to_f64(), c.duration_us.to_f64())
+    if v.length_us < all || all < length_us * 2.0 { return }
+    let near = View { length_us, start_us: std.num.max<f64>(0.0, std.num.min<f64>(all - length_us, d.at_us - (d.x + d.off) / w * length_us)) }
+    e.screens.youtube.strip.drag = .Some(Drag { off: (d.at_us - near.start_us) / length_us * w - d.x, ..d })
+    e.screens.youtube.strip.zoom = .Some(near)
+    ask_film(mut e, near, false)
+}
+
+/// Ruler steps that leave room for a label.
+priv const STEPS: [f64; 12] = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0]
+
+fn draw_strip(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Chooser, wide: f32) {
+    let s: view State = e.screens.youtube
+    let v = view_of(s, c)
+    let w = wide.to_f64()
+    let dragging = s.strip.drag is .Some(_)
+    u.stack("strip", w: .Px(wide), h: .Px(70.0)) { mut u =>
+        let step = 1800.0e6f64
+        for k in 0..STEPS.len() { let one = STEPS[STEPS.len() - 1 - k] * 1.0e6; if one / v.length_us * w >= 64.0 { step = one } }
+        let t = std.f64.ceil(v.start_us / step) * step
+        while t <= v.start_us + v.length_us {
+            let x = place(v, w, t.to_i64())
+            if x >= 14.0 && x <= wide - 14.0 {
+                let text = nz.ui.time.format_length(t.to_i64())
+                let look = nz.ui.kit.Type { size: 11.0, line: 11.0, ink: nz.ui.kit.MUTED, tabular: true }
+                let tw = u.width_of(text, look)
+                u.write(nz.ui.kit.Spot { x: x - tw * 0.5, y: 1.0, w: tw + 1.0, h: 11.0 }, text, look)
+            }
+            t += step
+        }
+        let left = std.num.clamp<f32>(place(v, w, c.start_us), 0.0, wide)
+        let right = std.num.clamp<f32>(place(v, w, c.end_us), 0.0, wide)
+        u.put("film", nz.ui.kit.Spot { x: 0.0, y: 18.0, w: wide, h: STRIP_H }, nz.ui.kit.Lay { radius: 6.0, clip: true, fill: nz.ui.kit.white(0.04) }) { mut u =>
+            frames(mut u, s, v, wide)
+            if left > 0.0 { u.put("before", nz.ui.kit.Spot { x: 0.0, y: 0.0, w: left, h: STRIP_H }, nz.ui.kit.Lay { glass: true, fill: nz.ui.kit.black(0.6) }) { mut _u => () } }
+            if right < wide { u.put("after", nz.ui.kit.Spot { x: right, y: 0.0, w: wide - right, h: STRIP_H }, nz.ui.kit.Lay { glass: true, fill: nz.ui.kit.black(0.6) }) { mut _u => () } }
+            u.hand("scrub", "", nz.ui.kit.Lay { w: .Px(wide), h: .Px(STRIP_H), radius: 6.0, glass: true, line: nz.ui.kit.white(0.06) }, { h => touch_of(h, .Playhead, dragging, 0.0) }) { mut _u => () }
+        }
+        if right > left { for y in [18.0f32, 68.0] { u.put("rule-$y", nz.ui.kit.Spot { x: left, y, w: right - left, h: 2.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.ACCENT }) { mut _u => () } } }
+        handle(mut u, "part-start", "Start of the part", "Drag to move the start; hold still to zoom in", .Start, c, left, in_view(v, c.start_us), dragging)
+        handle(mut u, "part-end", "End of the part", "Drag to move the end; hold still to zoom in", .End, c, right, in_view(v, c.end_us), dragging)
+        if in_view(v, c.time_us) {
+            let x = std.f32.round(place(v, w, c.time_us)) - 1.0
+            u.put("playhead", nz.ui.kit.Spot { x: x - 4.0, y: 2.0, w: 10.0, h: 68.0 }, nz.ui.kit.Lay {}) { mut u =>
+                u.paint(nz.ui.kit.Spot { x: 4.0, y: 2.0, w: 2.0, h: 66.0 }, nz.ui.kit.FG)
+                u.paint(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 10.0, h: 12.0 }, nz.ui.kit.FG, nz.ui.kit.Mark { radius: 4.0 })
+            }
+        }
+    }
+}
+
+/// Where a time stands on the strip.
+priv fn place(v: View, w: f64, us: i64) -> f32 { ((us.to_f64() - v.start_us) / v.length_us * w).to_f32() }
+
+priv fn in_view(v: View, us: i64) -> bool { us.to_f64() >= v.start_us && us.to_f64() <= v.start_us + v.length_us }
+
+fn touch_of(h: nz.ui.kit.Hand, g: Grip, dragging: bool, left: f64) -> Option<nz.ui.Msg> {
+    match h.kind {
+        .Down { .. } => .Some(me(.OnStrip(.Down { grip: g, x: left + h.x })))
+        .Move => if dragging { .Some(me(.OnStrip(.Move { x: left + h.x }))) } else { .None }
+        .Up | .Cancel => if dragging { .Some(me(.OnStrip(.Up))) } else { .None }
+        .Leave => .None
+    }
+}
+
+/// Frames at their own width side by side, each the one at its time, so a short video repeats some in order.
+priv fn frames(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, v: View, wide: f32) {
+    let film: Option<Film> = if s.strip.zoom is .Some(_) && s.strip.zoomed is .Some(z) { .Some(z.clone()) } else { s.strip.whole.clone() }
+    let .Some(f) = film else { u.skeleton("wait", .Fill, .Fill, 6.0); return }
+    if f.frame_w <= 0.0 { return }
+    let n = std.f32.ceil(wide / f.frame_w).to_u64()
+    for i in 0..n {
+        let t = v.start_us + (i.to_f64() + 0.5) * f.frame_w.to_f64() / wide.to_f64() * v.length_us
+        let k = std.num.clamp<i64>(std.f64.floor((t - f.shows.start_us) / f.interval_us).to_i64(), 0, f.count.to_i64() - 1)
+        let x = i.to_f32() * f.frame_w
+        let _ = u.piece("frame-$i", f.name, nz.ui.kit.Spot { x, y: 0.0, w: std.num.min<f32>(f.frame_w, wide - x), h: STRIP_H }, (-(k.to_f32()) * f.frame_w, 0.0), (f.frame_w * f.count.to_f32(), STRIP_H))
+    }
+}
+
+/// A handle of the part; the pointer catches it up to 10 px outside. One out of the zoomed stretch hides but stays, so it keeps
+/// the keyboard.
+priv fn handle(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, tip: str, g: Grip, c: Chooser, x: f32, there: bool, dragging: bool) {
+    let start = g is .Start
+    let own = edge_of(c, g)
+    let from = if start { x - 18.0 } else { x }
+    let focus = u.has_way(["put-$key-at", "$key-at", key.clone()])
+    u.put("$key-face", nz.ui.kit.Spot { x: if start { x - 8.0 } else { x }, y: 16.0, w: 8.0, h: 56.0 }, nz.ui.kit.Lay { fade: if there { 1.0 } else { 0.0 } }) { mut u =>
+        if focus { u.paint(nz.ui.kit.Spot { x: -4.0, y: -4.0, w: 16.0, h: 64.0 }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 7.0, line: nz.ui.kit.ACCENT, line_w: 2.0 }) }
+        u.paint(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 8.0, h: 56.0 }, nz.ui.kit.ACCENT, nz.ui.kit.Mark { radius: 4.0 })
+        u.paint(nz.ui.kit.Spot { x: if start { 4.0 } else { 0.0 }, y: 0.0, w: 4.0, h: 56.0 }, nz.ui.kit.ACCENT)
+        u.paint(nz.ui.kit.Spot { x: 3.0, y: 21.0, w: 2.0, h: 14.0 }, nz.ui.kit.black(0.55), nz.ui.kit.Mark { radius: 1.0 })
+    }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Slider, bare: true, value: nz.ui.time.clock(own), tip: tip.clone(), keys: [nz.ui.kit.on_key(.Left, me(.OnStrip(.Nudge { grip: g, by: -c.frame_us }))), nz.ui.kit.on_key(.Right, me(.OnStrip(.Nudge { grip: g, by: c.frame_us }))), nz.ui.kit.on_shift(.Left, me(.OnStrip(.Nudge { grip: g, by: -US }))), nz.ui.kit.on_shift(.Right, me(.OnStrip(.Nudge { grip: g, by: US })))] }
+    u.put("$key-at", nz.ui.kit.Spot { x: from, y: 16.0, w: 18.0, h: 56.0 }, nz.ui.kit.Lay {}) { mut u => u.grip(key, name, nz.ui.kit.Lay { w: .Px(18.0), h: .Px(56.0) }, move how, .Do(.Nothing)) { h => touch_of(h, g, dragging, from.to_f64()) } }
+}

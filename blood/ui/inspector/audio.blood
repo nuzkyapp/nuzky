@@ -51,8 +51,6 @@ fn changed(what: Setting, v: f32) -> nz.ui.changed.Changed {
     match what { .Dereverb => nz.ui.changed.Changed { dereverb: to }, .Leveler => nz.ui.changed.Changed { leveler: to }, .Duck => nz.ui.changed.Changed { duck_db: to } }
 }
 
-fn ids_of(clips: Vec<view nz.model.Clip>) -> Vec<str> { [c.id.clone() for c in clips] }
-
 pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, m: nz.model.MediaClip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let id = c.id.clone()
     let most = nz.ui.project.max_fade_us(c.duration_us).to_f64() / 1.0e6
@@ -84,7 +82,7 @@ fn turned(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.mo
         if first is .Some(was) { if was != v { differ = true } } else { first = .Some(v) }
     }
     let all = n == clips.len()
-    let ids = ids_of(clips)
+    let ids = nz.ui.inspector.ids_of(clips)
     u.toggle_row(key, label, all, me(.Turn { ids: ids.clone(), what, on: !all }), nz.ui.kit.CheckSpec { mixed: !all && n > 0, tip: tip.clone() })
     if !all { return }
     let on = "$coalesce:$key"
@@ -113,7 +111,7 @@ pub fn mono(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.
         if same is .Some(was) { if was != m.mono { differ = true } } else { same = .Some(m.mono) }
     }
     let all = n == clips.len()
-    let ids = ids_of(clips)
+    let ids = nz.ui.inspector.ids_of(clips)
     let only: Option<nz.model.Mono> = if clips.len() == 1 && clips[0].content is .Media(m) { if e.screens.inspector_audio.side_of == m.asset_id { e.screens.inspector_audio.side } else { .None } } else { .None }
     let one_ear = only is .Some(_) && n == 0
     let to: Option<nz.model.Mono> = if all { .None } else { .Some(only ?? nz.model.Mono.Both) }
@@ -166,7 +164,7 @@ pub fn voice(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz
         if (m.normalize || m.leveler > 0.0) && !levelled.contains(id) { levelled.push(id.clone()) }
     }
     let n = clips.len()
-    let ids = ids_of(clips)
+    let ids = nz.ui.inspector.ids_of(clips)
     u.section("voice", "Voice") { mut u =>
         let to_clean: Option<bool> = .Some(clean < n)
         u.toggle_row("clean-voice", "Clean voice", clean == n, nz.ui.inspector.me(.Set { ids: ids.clone(), to: Box.new(nz.ui.changed.Changed { clean_voice: to_clean }), key: "", at: 0.0 }), nz.ui.kit.CheckSpec { mixed: clean > 0 && clean < n, tip: "Less background noise, rumble and harsh s sounds in speech" })
@@ -189,14 +187,11 @@ pub fn voice(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz
     }
 }
 
-/// The part of a failure that says what happened, without the names of the steps it went through.
-fn reason(message: str) -> str { let parts = nz.ui.plain.text(message).split(": "); "${parts[parts.len() - 1]}" }
-
 /// The preparation of a setting's sound for these files, under the setting: how far it is, or why it failed and what that
 /// means.
 pub fn job_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: str, asset_ids: Vec<str>, doing: str, failed: str, meanwhile: str) {
     match e.work(kind, asset_ids) {
-        .Some(.Failed { message }) => nz.ui.inspector.status(mut u, "$kind-failed", "$failed: ${reason(message)}. $meanwhile", nz.ui.kit.DANGER)
+        .Some(.Failed { message }) => nz.ui.inspector.status(mut u, "$kind-failed", "$failed: ${nz.ui.inspector.reason(message)}. $meanwhile", nz.ui.kit.DANGER)
         .Some(.Running { progress }) => nz.ui.inspector.working(mut u, "$kind-working", doing, progress.to_f64())
         .None => ()
     }
@@ -228,7 +223,7 @@ fn stem_needs(e: nz.ui.Editor, asset_id: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let known = s.needs_asked.ends_with(":$asset_id")
     let missing = known && s.split_missing
     match e.work("split", [asset_id.clone()]) {
-        .Some(.Failed { message }) => { nz.ui.inspector.status(mut u, "stem-failed", "This sound could not be split: ${reason(message)}. The voice clip plays the whole sound meanwhile.", nz.ui.kit.DANGER); return }
+        .Some(.Failed { message }) => { nz.ui.inspector.status(mut u, "stem-failed", "This sound could not be split: ${nz.ui.inspector.reason(message)}. The voice clip plays the whole sound meanwhile.", nz.ui.kit.DANGER); return }
         .Some(.Running { progress }) => { nz.ui.inspector.working(mut u, "stem-working", "Splitting voice and background", progress.to_f64(), "…"); return }
         .None => ()
     }
@@ -265,8 +260,9 @@ pub fn follow(mut e: nz.ui.Editor, c: nz.model.Clip) {
 }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
-    match m {
-        .Turn { .. } | .Mono { .. } => e.edit_from(me(move m), nz.ui.Edit {})
+    match move m {
+        .Turn { ids, what, on } => e.edit_from(me(.Turn { ids: nz.ui.inspector.chosen(e, ids), what, on }), nz.ui.Edit {})
+        .Mono { ids, side } => e.edit_from(me(.Mono { ids: nz.ui.inspector.chosen(e, ids), side }), nz.ui.Edit {})
         .Gain { of } => if e.screens.inspector_audio.gain_asked == of {
             let id = "${of[0..of.find(":") catch { std.NotFound { .. } => 0 }]}"
             e.ask_for(.MatchGain { clip_id: id }, me(.Gain { of: of.clone() }))

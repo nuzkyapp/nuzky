@@ -1,0 +1,305 @@
+/// Several clips at once: the controls they all share, each change applied to all of them as one undo step.
+namespace nz.ui.inspector.multi
+
+pub struct State {}
+
+pub enum Msg {
+    /// One value of the row called `what` for every clip, keyframes included, so 110 % everywhere really is everywhere.
+    Place { ids: Vec<str>, what: str, v: f64 }
+    Reset { ids: Vec<str> }
+    Split { ids: Vec<str>, layout: nz.model.edit.SplitLayout }
+    Adjust { ids: Vec<str>, key: nz.ui.presets.AdjustKey, v: f64 }
+    NoAdjust { ids: Vec<str> }
+    Speed { ids: Vec<str>, log: f64 }
+    SpeedPreset { ids: Vec<str>, speed: f32 }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorMulti(m)) }
+
+/// What the selected clips have in common.
+struct Shared { transform: bool = true, adjust: bool = true, sound: bool = true, speed: bool = true, text: bool = true, videos: bool = true, media: bool = true, on_video: bool = true, voices: bool = true, detail: str = "" }
+
+const NOUNS: [(nz.ui.project.Kind, str); 8] = [(.Video, "video"), (.Image, "image"), (.Caption, "caption"), (.Text, "text clip"), (.Audio, "audio clip"), (.Adjustment, "adjustment layer"), (.Shape, "shape"), (.Graphic, "graphic")]
+
+fn shared(p: nz.model.Project, all: Vec<nz.ui.project.Found>) -> Shared {
+    let s = Shared {}
+    let kinds: Vec<(nz.ui.project.Kind, u64)> = []
+    for f in all {
+        let x = nz.ui.project.clip_facts(p, f)
+        if !x.transform { s.transform = false }
+        if !x.adjust { s.adjust = false }
+        if !x.sound { s.sound = false }
+        if !x.speed { s.speed = false }
+        if !x.text { s.text = false }
+        if !(x.kind is .Video) { s.videos = false }
+        if !(f.track.kind is .Video) { s.on_video = false }
+        if f.clip.content is .Media(m) { if m.stem is .Background { s.voices = false } } else { s.media = false }
+        let known = false
+        for k in mut kinds { if k.0 == x.kind { k.1 += 1; known = true } }
+        if !known { kinds.push((x.kind, 1)) }
+    }
+    let said: Vec<str> = []
+    for (kind, n) in kinds { for (k, noun) in NOUNS { if k == kind { said.push(nz.ui.beat_text.plural(n, noun)) } } }
+    s.detail = std.text.join(said, " · ")
+    s
+}
+
+/// `ids` are the selected clips.
+pub fn draw_all(e: nz.ui.Editor, p: nz.model.Project, ids: Vec<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let found: Vec<nz.ui.project.Found> = []
+    let clips: Vec<view nz.model.Clip> = []
+    for f in nz.ui.project.found(p, ids) { let c: view nz.model.Clip = f.clip; clips.push(c); let own = f; found.push(own) }
+    if clips.is_empty() { return }
+    let s = shared(p, found)
+    let n = clips.len()
+    nz.ui.inspector.header.draw_header(mut u, nz.ui.inspector.header.Facts { icon: nz.ui.icons.LAYERS, title: "$n clips selected", detail: s.detail.clone() }) { mut _u => }
+    let lock = e.lock()
+    u.col("under", w: .Fill, h: .Fill, dim: if lock is .Some(_) { 0.4 } else { 1.0 }) { mut u =>
+        u.scroll("several-${e.screens.inspector.shown}", nz.ui.inspector.BODY, true) { mut u =>
+            u.locked("parts", lock, nz.ui.kit.Lay { w: .Fill, gap: 10.0 }) { mut u =>
+                u.row("both", w: .Fill, gap: 8.0) { mut u =>
+                    u.button("duplicate-clips", "Duplicate", .Do(.Duplicate), w: .Fill, icon: .Some(nz.ui.icons.COPY), icon_size: 14.0, tip: e.keys.with("Duplicate", .Duplicate))
+                    u.button("delete-clips", "Delete", .Do(.Delete), w: .Fill, look: .Danger, icon: .Some(nz.ui.icons.TRASH_2), icon_size: 14.0, tip: e.keys.with("Delete", .Delete))
+                }
+                let own = nz.ui.inspector.ids_of(clips)
+                if n >= 2 && n <= 4 && s.adjust && s.on_video { split(e, p, clips, mut u) }
+                if s.transform { placing(e, clips, own, mut u) }
+                if s.text { styling(e, clips, own, mut u) }
+                if s.videos { nz.ui.inspector.stabilize.section(e, p, clips, false, mut u) }
+                if s.adjust && s.media { nz.ui.inspector.enhance.section(e, p, clips, false, mut u) }
+                if s.adjust {
+                    nz.ui.inspector.background.section(e, p, clips, false, mut u)
+                    nz.ui.inspector.key.section(e, p, clips, false, mut u)
+                }
+                if s.videos { nz.ui.inspector.eyes.section(e, p, clips, false, mut u) }
+                if s.adjust { adjusting(e, clips, own, mut u) }
+                if s.speed { speeds(e, clips, own, mut u) }
+                if s.sound {
+                    volume(e, clips, own, mut u)
+                    if s.voices { nz.ui.inspector.audio.voice(e, mut u, clips, "*") }
+                    nz.ui.inspector.sound_effects.sections(e, p, mut u, clips, "*")
+                }
+            }
+        }
+    }
+}
+
+/// A value the clips share: the first one's, and whether the others differ.
+struct Same { v: f64 = 0.0, mixed: bool = false }
+fn Same.with(mut s: Same, first: bool, v: f64) { if first { s.v = v } else if std.f64.abs(v - s.v) > 1.0e-4 { s.mixed = true } }
+
+fn key_of(what: str) -> str { "*:$what" }
+
+fn placing(e: nz.ui.Editor, clips: Vec<view nz.model.Clip>, ids: Vec<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (x, y, scale, turn, seen) = (Same {}, Same {}, Same {}, Same {}, Same {})
+    let keyed: u64 = 0
+    let time = e.readout_us()
+    for i in 0..clips.len() {
+        let t = nz.ui.keyframes.transform_at_playhead(clips[i], time)
+        x.with(i == 0, t.x.to_f64())
+        y.with(i == 0, t.y.to_f64())
+        scale.with(i == 0, t.scale.to_f64())
+        turn.with(i == 0, t.rotation.to_f64())
+        seen.with(i == 0, t.opacity.to_f64())
+        if !clips[i].keyframes.is_empty() { keyed += 1 }
+    }
+    u.section_with("transform", "Transform", { mut u => u.icon_button("reset-several", "Reset transform of all selected clips", nz.ui.icons.ROTATE_CCW, me(.Reset { ids: ids.clone() }), box: 24.0, size: 14.0, radius: 6.0) }) { mut u =>
+        if keyed > 0 { nz.ui.inspector.note(mut u, "${nz.ui.beat_text.plural(keyed, "clip")} with keyframes: changes apply to every keyframe.") }
+        u.slider("scale", "Scale", e.dragged(key_of("scale"), scale.v * 100.0), nz.ui.kit.Range { min: 10.0, max: 400.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed: scale.mixed }, nz.ui.kit.RowSpec {}) { v => me(.Place { ids: ids.clone(), what: "scale", v }) }
+        nz.ui.inspector.transform.position_row(mut u, e.dragged(key_of("x"), x.v * 100.0), e.dragged(key_of("y"), y.v * 100.0), x.mixed, y.mixed) { what, v => me(.Place { ids: ids.clone(), what: what.clone(), v }) }
+        u.row("rotate-row", w: .Fill, min_h: 26.0, gap: 8.0, align: .Center) { mut u =>
+            nz.ui.inspector.transform.rotate_field(mut u, e.dragged(key_of("rotation"), turn.v), turn.mixed) { v => me(.Place { ids: ids.clone(), what: "rotation", v }) }
+        }
+    }
+    u.section("opacity-box", "") { mut u =>
+        u.slider("opacity", "Opacity", e.dragged(key_of("opacity"), seen.v * 100.0), nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed: seen.mixed }, nz.ui.kit.RowSpec {}) { v => me(.Place { ids: ids.clone(), what: "opacity", v }) }
+    }
+}
+
+fn styling(e: nz.ui.Editor, clips: Vec<view nz.model.Clip>, ids: Vec<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Text(t) = clips[0].content else { return }
+    let time = e.readout_us()
+    let scale = nz.ui.text_style.text_scale(clips[0], time)
+    nz.ui.inspector.text.shared_style(e, mut u, .Clips { ids: ids.clone() }, t.style, nz.ui.inspector.text.mixed_of(t.style, scale, clips, time), scale)
+}
+
+fn adjust_of(c: nz.model.Clip) -> nz.model.Adjust { if c.content is .Media(m) { m.adjust } else { nz.model.Adjust {} } }
+
+fn adjusting(e: nz.ui.Editor, clips: Vec<view nz.model.Clip>, ids: Vec<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let looks: Vec<nz.model.Adjust> = [adjust_of(c) for c in clips]
+    let untouched = true
+    for a in looks { if !nz.ui.presets.same_adjust(a, nz.model.Adjust {}) { untouched = false } }
+    u.section_with("adjust", "Adjust", { mut u => u.icon_button("reset-adjust", "Reset adjustments of all selected clips", nz.ui.icons.ROTATE_CCW, me(.NoAdjust { ids: ids.clone() }), box: 24.0, size: 14.0, radius: 6.0, off: untouched) }) { mut u =>
+        for (key, label, least) in nz.ui.presets.ADJUST_ROWS {
+            let now = Same {}
+            for i in 0..looks.len() { now.with(i == 0, nz.ui.presets.adjust_of(looks[i], key).to_f64()) }
+            u.slider("adjust-$label", label, e.dragged(key_of("adjust:$label"), now.v * 100.0), nz.ui.kit.Range { min: least.to_f64(), max: 100.0, format: .Some(nz.ui.inspector.whole), mixed: now.mixed }, nz.ui.kit.RowSpec {}) { v => me(.Adjust { ids: ids.clone(), key, v }) }
+        }
+    }
+}
+
+fn speeds(e: nz.ui.Editor, clips: Vec<view nz.model.Clip>, ids: Vec<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now = Same {}
+    for i in 0..clips.len() { now.with(i == 0, if clips[i].content is .Media(m) { m.speed.to_f64() } else { 1.0 }) }
+    u.section("speed-section", "Speed") { mut u =>
+        let options: Vec<nz.ui.kit.Opt> = []
+        let chosen = ""
+        for s in nz.ui.presets.SPEED_PRESETS {
+            let name = nz.ui.numbers.short(s.to_f64(), 2)
+            options.push(nz.ui.kit.opt(name, "$name×"))
+            if !now.mixed && std.f64.abs(s.to_f64() - now.v) < 0.005 { chosen = name }
+        }
+        u.segments("speed-presets", "Speed presets", chosen, options) { to => me(.SpeedPreset { ids: ids.clone(), speed: nz.ui.numbers.parse(to).to_f32() }) }
+        let range = nz.ui.inspector.speed.range()
+        range.mixed = now.mixed
+        u.slider("speed", "Speed", e.dragged(key_of("speed"), nz.ui.inspector.speed.on_slider(now.v)), range, nz.ui.kit.RowSpec {}) { v => me(.Speed { ids: ids.clone(), log: v }) }
+    }
+}
+
+fn volume(e: nz.ui.Editor, clips: Vec<view nz.model.Clip>, ids: Vec<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now = Same {}
+    for i in 0..clips.len() { now.with(i == 0, if clips[i].content is .Media(m) { m.volume.to_f64() } else { 0.0 }) }
+    u.section("audio-section", "Audio") { mut u =>
+        let key = key_of("volume")
+        u.slider("volume", "Volume", e.dragged(key, now.v * 100.0), nz.ui.kit.Range { min: 0.0, max: 200.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed: now.mixed }, nz.ui.kit.RowSpec {}) { v => nz.ui.inspector.slide(ids, nz.ui.changed.Changed { volume: .Some((v / 100.0).to_f32()) }, key, v) }
+        nz.ui.inspector.audio.ducking(e, mut u, clips, "*")
+        nz.ui.inspector.audio.mono(e, mut u, clips)
+    }
+}
+
+/// The smallest a picture in picture's window is drawn, so its number fits in it.
+const WINDOW: f32 = 14.0
+
+fn split_id(l: nz.model.edit.SplitLayout) -> str { for s in nz.ui.presets.SPLIT_LAYOUTS { if s.layout == l { return s.label.clone() } }; "" }
+
+/// The key of the first layout's tile for so many clips.
+pub fn first_split(clips: u64) -> str { let all = nz.ui.split_screen.splits_for(clips); if all.is_empty() { "" } else { "split-${all[0].label}" } }
+
+/// 2 to 4 videos or images side by side: each layout puts them in its cells, the clip on the highest track in the first, as the
+/// timeline lists them top down; the header's button moves each to the next cell.
+fn split(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ordered = nz.ui.split_screen.top_down(p, [c.id.clone() for c in clips])
+    let splits = nz.ui.split_screen.splits_for(ordered.len())
+    let current: Option<(nz.model.edit.SplitLayout, Vec<str>)> = .None
+    for s in splits { if current is .None { if nz.ui.split_screen.placed_in(p, s.layout, ordered) is .Some(by) { current = .Some((s.layout, by.clone())) } } }
+    let in_order = nz.ui.inspector.clips_of(p, ordered)
+    let own: Option<(Vec<nz.ui.layout_parts.Part>, Vec<str>)> = .None
+    for l in nz.ui.layout_parts.read(e.stored).items { if own is .None { if nz.ui.layout_parts.by_part(p, in_order, l.item) is .Some(by) { own = .Some((l.item.clone(), [ordered[i].clone() for i in by])) } } }
+    let swap: Option<str> = .None
+    let next: nz.ui.Msg = .Do(.Nothing)
+    let own_swaps = own is .Some(o) && !nz.ui.layout_parts.overlapping(o.0)
+    if own_swaps { if own is .Some(o) { next = nz.ui.saved_layouts.me(.Put { ids: nz.ui.split_screen.rotated(o.1), parts: o.0.clone() }) } }
+    else if current is .Some(c) {
+        let moved = nz.ui.split_screen.rotated(c.1)
+        if nz.ui.split_screen.corner_under(p, c.0, moved) { swap = .Some(nz.ui.split_screen.UNDER_ALL.clone()) }
+        next = me(.Split { ids: moved, layout: c.0 })
+    } else { swap = .Some(if own is .Some(_) { "the parts of this layout overlap, so the clip on the higher track has to stay in part 1" } else { "choose a layout first" }) }
+    let tip = if swap is .Some(why) { "Move each clip to the next part: $why" } else { "Move each clip to the next part" }
+    u.section_with("split-screen", "Split screen", { mut u => u.icon_button("swap-parts", tip, nz.ui.icons.REPEAT_2, next.clone(), box: 24.0, size: 14.0, radius: 6.0, off: swap is .Some(_)) }) { mut u =>
+        u.col("split-tiles", w: .Fill, gap: 8.0) { mut u =>
+            let w = (u.room() - 16.0) / 3.0
+            if w > 0.0 {
+                for r in 0..(splits.len() + 2) / 3 {
+                    u.row("row-$r", gap: 8.0) { mut u =>
+                        for i in r * 3..std.num.min<u64>(r * 3 + 3, splits.len()) {
+                            let s: view nz.ui.presets.SplitChoice = splits[i]
+                            let on = current is .Some(c) && c.0 == s.layout
+                            let ids = if on { if current is .Some(c) { c.1.clone() } else { ordered.clone() } } else { ordered.clone() }
+                            let under = nz.ui.split_screen.corner_under(p, s.layout, ids)
+                            let off: Option<str> = if under { .Some("${s.title}: ${nz.ui.split_screen.UNDER_ALL}") } else { .None }
+                            u.tile("split-${split_id(s.layout)}", s.label, on, w, me(.Split { ids, layout: s.layout }), nz.ui.kit.TileSpec<nz.ui.Msg> { tip: s.title.clone(), off, check_left: nz.ui.split_screen.is_pip(s.layout) }) { mut u => diagram(p.canvas, s.layout, w, mut u) }
+                        }
+                    }
+                }
+            }
+        }
+        nz.ui.saved_layouts.section(e, p, in_order, mut u)
+    }
+}
+
+/// A layout's cells in the frame's shape, numbered in the order clips fill them. Picture in picture draws its window where a
+/// picture of the frame's shape goes over the whole frame, numbered below it.
+fn diagram(canvas: nz.model.Canvas, layout: nz.model.edit.SplitLayout, tile_w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (w, h) = nz.ui.saved_layouts.framed(canvas.width.to_f32() / std.num.max<u32>(canvas.height, 1).to_f32())
+    let pip = nz.ui.split_screen.is_pip(layout)
+    let cells: Vec<(f32, f32, f32, f32)> = [(c[0] * w, c[1] * h, c[2] * w, c[3] * h) for c in layout.cells()]
+    if pip {
+        let (l, t, r, b) = nz.ui.split_screen.corner(canvas, canvas.width.to_f64(), canvas.height.to_f64())
+        let (right, top) = (r.to_f32() * w, t.to_f32() * h)
+        cells[0] = (std.num.min<f32>(l.to_f32() * w, right - WINDOW), top, right, std.num.max<f32>(b.to_f32() * h, top + WINDOW))
+    }
+    u.at("frame", (tile_w - 2.0 - w) * 0.5, (tile_w * 0.75 - 2.0 - h) * 0.5) { mut u =>
+        u.stack("frame", w: .Px(w), h: .Px(h)) { mut u =>
+            for k in 0..cells.len() {
+                let i = cells.len() - 1 - k
+                let (l, t, r, b) = cells[i]
+                let window = pip && i == 0
+                let down = if pip && i == 1 { std.num.max<f32>(0.0, cells[0].3 + 7.0 - (t + b) * 0.5) } else { 0.0 }
+                nz.ui.saved_layouts.part(mut u, i, l + 1.0, t + 1.0, r - l - 2.0, b - t - 2.0, 2.0, if window { 0.3 } else { 0.14 }, if window { .Some(0.0) } else { .None }, down)
+            }
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let key = match m { .Place { what, .. } => key_of(what), .Adjust { key: what, .. } => key_of("adjust:${label_of(what)}"), .Speed { .. } => key_of("speed"), _ => "" }
+    if m is .Place { v, .. } | .Adjust { v, .. } { e.drag_to(key, v) }
+    if m is .Speed { log, .. } { e.drag_to(key, log) }
+    let own = match move m {
+        .Place { ids, what, v } => Msg.Place { ids: nz.ui.inspector.chosen(e, ids), what, v }
+        .Reset { ids } => Msg.Reset { ids: nz.ui.inspector.chosen(e, ids) }
+        .Adjust { ids, key, v } => Msg.Adjust { ids: nz.ui.inspector.chosen(e, ids), key, v }
+        .NoAdjust { ids } => Msg.NoAdjust { ids: nz.ui.inspector.chosen(e, ids) }
+        .Speed { ids, log } => Msg.Speed { ids: nz.ui.inspector.chosen(e, ids), log }
+        .SpeedPreset { ids, speed } => Msg.SpeedPreset { ids: nz.ui.inspector.chosen(e, ids), speed }
+        .Split { ids, layout } => Msg.Split { ids, layout }
+    }
+    e.edit_from(me(move own), nz.ui.Edit { coalesce: key })
+}
+
+fn label_of(key: nz.ui.presets.AdjustKey) -> str { for (k, label, _) in nz.ui.presets.ADJUST_ROWS { if k == key { return label.clone() } }; "" }
+
+/// Main-track clips first: the clips over them follow their speed, then take the typed one. Nothing when one of the clips takes
+/// no speed any more.
+fn speed_edits(p: nz.model.Project, ids: Vec<str>, speed: f32) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    let all = nz.ui.project.found(p, ids)
+    if all.len() != ids.len() { return [] }
+    for main in [true, false] { for f in all {
+        if !nz.ui.project.clip_facts(p, f).speed { return [] }
+        if (f.track.id == nz.model.edit.MAIN_TRACK) == main { out.push(nz.ui.changed.clip(f.clip.id, speed: .Some(speed))) }
+    } }
+    out
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    match m {
+        .Place { ids, what, v } => for c in nz.ui.inspector.clips_of(p, ids) {
+            let part = (v / 100.0).to_f32()
+            out.append_move(nz.ui.keyframes.transform_edits(c, .None, { move t => match what { "scale" => t.scale = part, "x" => t.x = part, "y" => t.y = part, "opacity" => t.opacity = part, _ => t.rotation = v.to_f32() }; t }))
+        }
+        .Reset { ids } => for f in nz.ui.project.found(p, ids) { out.append_move(reset_edits(f, e.time_us, p.canvas)) }
+        .Split { ids, layout } => out.push(.SplitScreen { clip_ids: ids.clone(), layout })
+        .Adjust { ids, key, v } => for c in nz.ui.inspector.clips_of(p, ids) { if c.content is .Media(m) { out.push(nz.ui.changed.clip(c.id, adjust: .Some(nz.ui.presets.with_adjust(m.adjust, key, (v / 100.0).to_f32())))) } }
+        .NoAdjust { ids } => for id in ids { out.push(nz.ui.changed.clip(id, adjust: .Some(nz.model.Adjust {}))) }
+        .Speed { ids, log } => out = speed_edits(p, ids, nz.ui.inspector.speed.speed_at(log))
+        .SpeedPreset { ids, speed } => out = speed_edits(p, ids, speed)
+    }
+    if out.is_empty() { .Nothing } else { .Edit(out) }
+}
+
+/// Back where a new clip goes, without keyframes; the crop and masks at the playhead and a flip stay.
+fn reset_edits(f: nz.ui.project.Found, time_us: i64, canvas: nz.model.Canvas) -> Vec<nz.model.edit.EditCmd> {
+    let now = nz.ui.keyframes.transform_at_playhead(f.clip, time_us)
+    let to: nz.model.Transform = std.Default.default()
+    to.crop = now.crop
+    to.masks = now.masks.clone()
+    if f.track.is_captions() {
+        let at = nz.model.edit.caption_layout(canvas)
+        to.y = at.y
+        to.scale = at.scale
+    }
+    [nz.ui.changed.clip(f.clip.id, transform: .Some(to)), .SetKeyframes { clip_id: f.clip.id.clone(), keyframes: [] }]
+}
