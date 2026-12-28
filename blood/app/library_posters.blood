@@ -1,0 +1,407 @@
+/// The projects' pictures on their cards, drawn like the export and kept in the cache.
+namespace nz.app.library
+
+/// Longest side of a poster in pixels: sharp on a 2× screen at the size of a card.
+priv const POSTER_SIDE: u32 = 360
+/// A new value makes every cached poster render again.
+priv const POSTER_VERSION: u8 = 6
+/// The renderer is freed after this long without a request.
+priv const IDLE_NS: u64 = 20_000_000_000
+/// How long a caller waits for its picture.
+priv const PATIENCE_NS: u64 = 60_000_000_000
+
+/// A project's picture on its card.
+@derive(Eq) pub struct ProjectPoster {
+    /// A PNG data URL.
+    pub url: str
+    pub width: u32
+    pub height: u32
+    /// A cover drawn before the person is found in its frame or cut out of it. It is not kept on disk, and the home screen
+    /// asks for it again when it lists the projects; it is the same picture until the person's outlines or mask are made.
+    pub provisional: bool
+}
+
+/// A project's picture on its card as a PNG.
+priv struct PosterPicture { png: Vec<u8>, provisional: bool }
+
+/// A file, and when it was last changed; none when it is not there.
+@derive(Eq) struct Seen { path: str, changed: Option<i64> }
+
+/// What a cover was drawn without: how many chunks of person outlines the project's clip backgrounds still waited for, and when
+/// the person's mask was not made, the file it will be in as it was then.
+@derive(Eq) struct Waits { mattes: u64, mask: Option<Seen> }
+
+struct Poster {
+    png: Vec<u8>
+    /// For a cover drawn before what it needs is made; none for a finished picture.
+    waits_for: Option<Waits>
+}
+
+/// A cover drawn before what it needs is made. It is shown again without drawing while the poster it stands for (`file`) and
+/// what it waits for are the same.
+struct Draft { project: str, file: str, png: Vec<u8>, waits: Waits }
+
+/// A picture asked for: the cover, when it can be drawn, otherwise the frame.
+struct PosterRequest { project: nz.model.Project, cover: Option<nz.model.ThumbnailFormat>, reply: std.sync.Sink<Option<Poster>> }
+
+struct Posters {
+    /// The way to the thread that draws, once one was asked.
+    asks: Option<std.sync.Sink<PosterRequest>>
+    /// The files of posters whose rendering failed since Nuzky started; they are not tried again.
+    failed: Set<str>
+    /// The draft cover each project's card shows.
+    drafts: Vec<Draft>
+}
+
+fn Posters.new() -> Posters { Posters { asks: .None, failed: std.Set.new<str>(), drafts: [] } }
+
+fn Posters.release(move p: Posters) {
+    let Posters { asks, .. } = move p
+    if move asks is .Some(sink) { std.sync.Sink.release(move sink) }
+}
+
+/// What drawing posters takes.
+pub bundle Painting = { nz.engine.render.Rendering, nz.session.network.Reading, nz.app.diagnostics.Logging }
+
+/// The project's picture, its cover or a frame, rendered like the export and kept until its poster cache key (`Entry.poster`)
+/// changes.
+pub fn Library.poster(l: Library, path: str) -> Option<ProjectPoster> needs { Painting } fails { nz.model.Error } {
+    let .Some(picture) = l.poster_picture(path)? else { return .None }
+    let (width, height) = png_size(picture.png)
+    .Some(ProjectPoster { url: nz.app.thumbs.data_url("png", picture.png), width, height, provisional: picture.provisional })
+}
+
+priv fn Library.poster_picture(l: Library, path: str) -> Option<PosterPicture> needs { Painting } fails { nz.model.Error } {
+    let about = nz.session.files.metadata(path) catch { e => fail nz.session.files.io(e).context("The project file is gone") }
+    let project = nz.session.store.load(path)?
+    nz.session.validate(project)?
+    if project.duration_us() == 0 || !nz.session.network.waiting(project).is_empty() { return .None }
+    let shown = cover_shown(project)
+    let known = key(path)
+    let dir = nz.session.files.join(l.cache, "posters")
+    let prefix = "${std.text.fmt_hex_u64(path_hash(known), 16)}-"
+    let file = nz.session.files.join(dir, "$prefix${poster_stamp(about, project, shown)}.png")
+    let kept: Option<Vec<u8>> = try std.sys.Fs.read(file)
+    if kept is .Some(png) { return .Some(PosterPicture { png: png.clone(), provisional: false }) }
+    if l.posters.with_mutex({ mut p => p.failed.contains(file) }) { return .None }
+    if l.draft(known, file, project, shown) is .Some(png) { return .Some(PosterPicture { png: png.clone(), provisional: true }) }
+    let .Some(poster) = l.draw_poster(project, shown) else {
+        l.posters.with_mutex({ mut p => let _ = p.failed.insert(file.clone()) })
+        return .None
+    }
+    let waits = poster.waits_for.clone()
+    let png = poster.png.clone()
+    l.posters.with_mutex({ mut p =>
+        p.drafts.retain({ d => d.project != known })
+        if waits is .Some(w) { p.drafts.push(Draft { project: known.clone(), file: file.clone(), png: png.clone(), waits: w.clone() }) }
+    })
+    if waits is .Some(_) { return .Some(PosterPicture { png, provisional: true }) }
+    std.sys.Fs.make_dir_all(dir) catch { e => fail nz.session.files.io(e).context("Creating the poster cache") }
+    nz.engine.replace.write_whole(file, png) catch { e => fail e.to_model().context("Caching the poster") }
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let old = nz.session.files.join(dir, entry.name)
+        if entry.name.starts_with(prefix) && old != file { discard(old) }
+    }
+    .Some(PosterPicture { png, provisional: false })
+}
+
+/// The draft that still stands for the poster `file`.
+priv fn Library.draft(l: Library, project_path: str, file: str, project: nz.model.Project, shown: Option<nz.model.ThumbnailFormat>) -> Option<Vec<u8>> needs { nz.engine.matte.Looking } {
+    let .Some(format) = shown else { return .None }
+    let .Some(cover) = project.thumbnail(format) else { return .None }
+    let kept: Option<(Vec<u8>, Waits)> = l.posters.with_mutex({ mut p =>
+        if p.drafts.find_index({ d => d.project == project_path && d.file == file }) is .Some(i) { .Some((p.drafts[i].png.clone(), p.drafts[i].waits.clone())) } else { .None }
+    })
+    let .Some((png, waits)) = kept else { return .None }
+    if waits.mattes != nz.app.cover.waiting_mattes(project, cover, l.cache) { return .None }
+    if waits.mask is .Some(mask) && seen(mask.path) != mask { return .None }
+    .Some(png)
+}
+
+priv fn seen(path: str) -> Seen needs { std.sys.Fs } {
+    Seen { path: path.clone(), changed: if (try nz.session.files.metadata(path)) is .Ok(about) { .Some(about.modified.ns) } else { .None } }
+}
+
+/// The frame a card of `project` shows, as a PNG, without keeping it; none when it cannot be drawn.
+fn Library.picture_of(l: Library, project: nz.model.Project) -> Option<Vec<u8>> needs { Painting } {
+    if (try nz.session.network.check(project)).is_err() { return .None }
+    if l.draw_poster(project, .None) is .Some(poster) { .Some(poster.png.clone()) } else { .None }
+}
+
+/// The frame a card of `project` shows as a data URL.
+pub fn Library.picture_url(l: Library, project: nz.model.Project) -> Option<str> needs { Painting } {
+    if l.picture_of(project) is .Some(png) { .Some(nz.app.thumbs.data_url("png", png)) } else { .None }
+}
+
+/// One renderer draws posters one after another, on a thread that ends with the library.
+priv fn Library.draw_poster(l: Library, project: nz.model.Project, cover: Option<nz.model.ThumbnailFormat>) -> Option<Poster> needs { Painting } {
+    let asks: Option<std.sync.Sink<PosterRequest>> = l.posters.with_mutex({ mut p =>
+        if p.asks is .None {
+            let none = std.mem.replace(mut p.asks, start(l.state, l.cache))
+            if move none is .Some(old) { std.sync.Sink.release(move old) }
+        }
+        if p.asks is .Some(sink) { .Some(sink.share()) } else { .None }
+    })
+    let .Some(sink) = move asks else { return .None }
+    let answer = std.sync.Channel.new<Option<Poster>>(1)
+    let sent = sink.send(PosterRequest { project: project.clone(), cover, reply: answer.sink() })
+    std.sync.Sink.release(move sink)
+    match move sent { .Ok(_) => {}, .Err(.Full { item }) => PosterRequest.drop(move item), .Err(.Closed { item }) => PosterRequest.drop(move item) }
+    let drawn = answer.recv_timeout(PATIENCE_NS)
+    std.sync.Channel.release(move answer)
+    match drawn { .Ok(poster) => poster, .Err(_) => .None }
+}
+
+priv fn PosterRequest.drop(move r: PosterRequest) {
+    let PosterRequest { reply, .. } = move r
+    std.sync.Sink.release(move reply)
+}
+
+priv struct Painter {
+    asks: std.sync.Channel<PosterRequest>
+    state: nz.app.State
+    cache: str
+    engine: nz.engine.Handle
+    graphics: nz.graphics.Handle
+}
+
+priv fn start(state: nz.app.State, cache: str) -> Option<std.sync.Sink<PosterRequest>> needs { Painting } {
+    let asks = std.sync.Channel.unbounded<PosterRequest>()
+    let sink = asks.sink()
+    let painter = Painter { asks: move asks, state: state.share(), cache: cache.clone(), engine: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share() }
+    match move std.sys.Thread.spawn(move painter, .{ name: .Some("nuzky-posters") }, { move p => paint_all(move p) }) {
+        .Ok(thread) => {
+            nz.engine.leave(move thread)
+            .Some(move sink)
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Painter { asks, state, engine, graphics, .. } = move arg
+            std.sync.Channel.close_drain(move asks) { move r => PosterRequest.drop(move r) }
+            nz.app.State.release(move state)
+            nz.engine.Handle.release(move engine)
+            nz.graphics.Handle.release(move graphics)
+            std.sync.Sink.release(move sink)
+            std.Log.error("Cannot start the poster renderer: ${nz.session.files.io(error).message}")
+            .None
+        }
+    }
+}
+
+/// What a painting thread uses besides what is kept, which it provides again.
+priv bundle Around = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.sys.Notices, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native,
+    nz.text.Type, nz.graphics.Pictures, nz.model.edit.Ids, std.tasks.Tasks, nz.app.diagnostics.Logging,
+}
+
+priv fn paint_all(move p: Painter) needs { Around } {
+    let Painter { asks, state, cache, engine, graphics } = move p
+    provide { nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics) } { watch(asks, state, cache) }
+    std.sync.Channel.close_drain(move asks) { move r => PosterRequest.drop(move r) }
+    nz.app.State.release(move state)
+}
+
+priv struct Round {
+    first: Option<PosterRequest>
+    asks: std.sync.Receiver<PosterRequest>
+    /// The request being drawn, which outlives a bug in the drawing.
+    drawing: std.sync.Shared<std.sync.Mutex<Option<PosterRequest>>>
+    state: nz.app.State
+    cache: str
+    engine: nz.engine.Handle
+    graphics: nz.graphics.Handle
+}
+
+/// Draws until the library is gone. A project that trips the renderer gets no picture from it and the others still do: the thread
+/// that drew it ended, and another one with a renderer of its own goes on.
+priv fn watch(asks: std.sync.Channel<PosterRequest>, state: nz.app.State, cache: str) needs { Around, nz.engine.Kept, nz.graphics.Kept } {
+    let drawing = std.sync.Shared.new_mutex(Option<PosterRequest>.None)
+    let first: Option<PosterRequest> = .None
+    while true {
+        let round = Round {
+            first: std.mem.take(mut first), asks: asks.with_receiver({ r => r.share() }), drawing: drawing.share(), state: state.share(), cache: cache.clone(),
+            engine: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share(),
+        }
+        let ended = nz.app.jobs.catching(state, "nuzky-posters", move round, { move w => w.answer({ move r => paint(move r) }) })
+        if ended is .Ok(_) { break }
+        let left: Option<PosterRequest> = drawing.with_mutex({ mut d => std.mem.take(mut d) })
+        if move left is .Some(tripped) {
+            let before = std.mem.replace(mut first, after_a_bug(move tripped))
+            if move before is .Some(none) { PosterRequest.drop(move none) }
+        }
+    }
+    if move first is .Some(left) { PosterRequest.drop(move left) }
+    std.sync.Shared.release_mutex_with(move drawing) { move d => if move d is .Some(left) { PosterRequest.drop(move left) } }
+}
+
+/// A cover that tripped the renderer leaves the frame to try.
+priv fn after_a_bug(move r: PosterRequest) -> Option<PosterRequest> needs { std.Log } {
+    if r.cover is .Some(_) {
+        std.Log.warn("The cover of “${r.project.name}” cannot be drawn: the renderer failed")
+        r.cover = .None
+        return .Some(move r)
+    }
+    std.Log.warn("No poster for “${r.project.name}”: the renderer failed")
+    let _ = r.reply.send(.None)
+    PosterRequest.drop(move r)
+    .None
+}
+
+priv fn paint(move r: Round) needs { Around } {
+    let Round { first, asks, drawing, state, cache, engine, graphics } = move r
+    provide { nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics) } {
+        let open = std.Vec.new_linear<nz.engine.render.Renderer>()
+        if move first is .Some(ask) { answer(mut open, move ask, drawing, state, cache) }
+        while true {
+            match move asks.recv_timeout(IDLE_NS) {
+                .Ok(ask) => answer(mut open, move ask, drawing, state, cache)
+                .Err(.Timeout) => std.Vec.drain_with(std.mem.replace(mut open, std.Vec.new_linear<nz.engine.render.Renderer>())) { move r => nz.engine.render.Renderer.close(move r) }
+                .Err(_) => break
+            }
+        }
+        std.Vec.drain_with(move open) { move r => nz.engine.render.Renderer.close(move r) }
+    }
+    std.sync.Receiver.release(move asks)
+    std.sync.Shared.release_mutex_with(move drawing) { move d => if move d is .Some(left) { PosterRequest.drop(move left) } }
+    nz.app.State.release(move state)
+}
+
+priv fn answer(
+    mut open: Vec<nz.engine.render.Renderer>,
+    move ask: PosterRequest,
+    drawing: std.sync.Shared<std.sync.Mutex<Option<PosterRequest>>>,
+    state: nz.app.State,
+    cache: str,
+) needs { nz.engine.render.Rendering } {
+    let (project, cover) = (ask.project.clone(), ask.cover)
+    nz.app.telemetry.forget_names(state, project)
+    let waiting: Option<PosterRequest> = .Some(move ask)
+    let none = drawing.with_mutex({ mut d => std.mem.replace(mut d, std.mem.take(mut waiting)) })
+    if move none is .Some(old) { PosterRequest.drop(move old) }
+    let poster = drawn(mut open, project, cover, cache)
+    let done: Option<PosterRequest> = drawing.with_mutex({ mut d => std.mem.take(mut d) })
+    if move done is .Some(ask) {
+        let _ = ask.reply.send(poster)
+        PosterRequest.drop(move ask)
+    }
+    if move waiting is .Some(left) { PosterRequest.drop(move left) }
+}
+
+priv fn drawn(mut open: Vec<nz.engine.render.Renderer>, project: nz.model.Project, format: Option<nz.model.ThumbnailFormat>, cache: str) -> Option<Poster>
+    needs { nz.engine.render.Rendering } {
+    if format is .Some(f) && project.thumbnail(f) is .Some(cover) {
+        match try draw_cover(mut open, project, cover, cache) {
+            .Ok(poster) => return .Some(poster)
+            .Err(why) => std.Log.warn("The cover of “${project.name}” cannot be drawn: ${why.full()}")
+        }
+    }
+    match try draw_frame(mut open, project, cache) {
+        .Ok(png) => .Some(Poster { png, waits_for: .None })
+        .Err(why) => {
+            std.Log.warn("No poster for “${project.name}”: ${why.full()}")
+            .None
+        }
+    }
+}
+
+priv fn open_renderer(mut open: Vec<nz.engine.render.Renderer>, cache: str) needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    if open.len_linear() > 0 { return }
+    let made = nz.engine.render.Renderer.new()?
+    made.use_mattes(cache, .Original)
+    open.push_linear(move made)
+}
+
+priv fn draw_frame(mut open: Vec<nz.engine.render.Renderer>, project: nz.model.Project, cache: str) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    open_renderer(mut open, cache)?
+    let (width, height) = poster_size(project.canvas.width, project.canvas.height)
+    let rgba = nz.engine.render.Renderer.render(mut open[0], project, poster_time(project), width, height, .Exact, false)?
+    nz.engine.enhance.png(rgba, width, height)?
+}
+
+/// The cover at the size of a poster, drawn as its export draws it. A poster never makes the person's outlines or mask: without
+/// them the cover is drawn as the cover editor shows it meanwhile. What it waits for is looked at before it is read, so what is
+/// made meanwhile still counts as a change.
+priv fn draw_cover(mut open: Vec<nz.engine.render.Renderer>, project: nz.model.Project, cover: nz.model.Thumbnail, cache: str) -> Poster
+    needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    open_renderer(mut open, cache) catch { e => fail e.to_model() }
+    if cover.image is .Some(id) && project.asset(id) is .Some(image) { check_picture(image.path) catch { e => fail e.to_model() } }
+    let mattes = nz.app.cover.waiting_mattes(project, cover, cache)
+    let frame = nz.app.cover.frame_of(mut open[0], project, cover)?
+    defer nz.engine.pictures.Held.close(move frame)
+    let size = (frame.shown.width, frame.shown.height)
+    let mask_file: Option<Seen> = if cover.needs_mask() { .Some(seen(frame.with({ picture => nz.vision.mask_path(picture.data, size, cache) }))) } else { .None }
+    let mask: Option<Vec<u8>> = if mask_file is .Some(_) { nz.app.cover.mask_in(frame, cache) } else { .None }
+    let (rendered, draft) = nz.app.cover.draw(mut open[0], project, cover, frame, nz.app.cover.alpha_of(mask), poster_size(cover.format.size().0, cover.format.size().1).0)?
+    if draft { std.Log.info("The card of “${project.name}” shows its cover without the person cut out until their mask is made") }
+    let png = nz.engine.thumbnail.encode(rendered, .Png) catch { e => fail e.to_model() }
+    let mask_waits: Option<Seen> = if draft { mask_file } else { .None }
+    Poster { png, waits_for: if draft || mattes > 0 { .Some(Waits { mattes, mask: mask_waits }) } else { .None } }
+}
+
+/// The renderer leaves out a picture that does not decode, where the export fails.
+priv fn check_picture(path: str) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let first = decoder.next_frame()?
+    let there = first is .Some(_)
+    nz.engine.media.drop_picture(move first)
+    if !there { fail nz.engine.Error.new("The cover's image has no picture") }
+}
+
+/// The cover a card shows instead of a frame, when it can be drawn: on a landscape canvas the YouTube thumbnail, on any other the
+/// 9:16 cover, or the other one when only that exists. Its files have to be there and its frame in the video.
+fn cover_shown(project: nz.model.Project) -> Option<nz.model.ThumbnailFormat> needs { std.sys.Fs } {
+    let wide = project.canvas.width > project.canvas.height
+    let (first, second): (nz.model.ThumbnailFormat, nz.model.ThumbnailFormat) = if wide { (.Youtube16x9, .Cover9x16) } else { (.Cover9x16, .Youtube16x9) }
+    let format = if project.thumbnail(first) is .Some(_) { first } else { second }
+    let .Some(cover) = project.thumbnail(format) else { return .None }
+    let in_video = cover.image is .Some(_) || cover.time_us < project.duration_us()
+    if in_video && nz.app.cover.cover_missing(project, cover).is_empty() { .Some(format) } else { .None }
+}
+
+/// The poster cache key of a project file whose card shows the cover of `shown`, when it can be drawn. It changes with the file,
+/// with the images the cover is drawn from, so a logo that would not open, replaced by one that does, is drawn again, and with
+/// how its plugin effects draw, so a plugin changed, added or removed draws it again.
+fn poster_stamp(about: std.sys.Stat, project: nz.model.Project, shown: Option<nz.model.ThumbnailFormat>) -> str needs { nz.engine.plugin_effects.Judge } {
+    let numbers: Vec<u8> = []
+    numbers.push_u64_le(modified(about))
+    numbers.push_u64_le(0)
+    numbers.push_u64_le(about.len)
+    numbers.push(POSTER_VERSION)
+    numbers.push(if shown is .Some(_) { 1 } else { 0 })
+    let stamp = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut stamp, numbers)
+    if shown is .Some(format) && project.thumbnail(format) is .Some(cover) {
+        if cover.image is .Some(id) { hash_image(mut stamp, project, id) }
+        for over in cover.overlays { hash_image(mut stamp, project, over.asset_id) }
+    }
+    nz.session.hash.hash_bytes(mut stamp, nz.engine.plugin_effects.stamp(project))
+    std.text.fmt_hex_u64(stamp, 16)
+}
+
+priv fn hash_image(mut stamp: u64, project: nz.model.Project, id: str) needs { std.sys.Fs } {
+    if project.asset(id) is .Some(image) { nz.session.hash.hash_bytes(mut stamp, nz.engine.thumbnail.file_version(image.path)) }
+}
+
+fn path_hash(path: str) -> u64 {
+    let hash = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut hash, path)
+    hash
+}
+
+/// Width and height of a PNG; 0 for what is none.
+fn png_size(png: [u8]) -> (u32, u32) {
+    if png.len < 24 { return (0, 0) }
+    (std.bytes.load_u32_be(png, 16), std.bytes.load_u32_be(png, 20))
+}
+
+/// Width and height with the canvas's shape, the longer side `POSTER_SIDE`, both even.
+fn poster_size(width: u32, height: u32) -> (u32, u32) {
+    let scale = POSTER_SIDE.to_f64() / std.num.max(std.num.max(width, height), 1).to_f64()
+    (poster_side(width, scale), poster_side(height, scale))
+}
+
+priv fn poster_side(length: u32, scale: f64) -> u32 { std.num.clamp((length.to_f64() * scale).round().to_u32(), 16, POSTER_SIDE) / 2 * 2 }
+
+/// The moment a poster without a cover shows: just after the start, past a fade in, still the opening shot.
+pub fn poster_time(project: nz.model.Project) -> i64 { std.num.min(project.duration_us() / 10, 1_500_000) }

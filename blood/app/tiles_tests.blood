@@ -1,0 +1,12 @@
+namespace nz.app.tiles
+
+test "a still is the first export frame at or after its moment" {
+    let rates: [u32; 4] = [24, 25, 30, 60]
+    for fps in rates {
+        for n in 0u64..200 {
+            let at = nz.engine.export.frame_time_us(n, fps)
+            std.test.assert_eq("$fps fps frame $n", frame_from(at, fps), n)
+            std.test.assert_eq("$fps fps just after frame $n", frame_from(at + 1, fps), n + 1)
+        }
+    }
+}

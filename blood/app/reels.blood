@@ -1,0 +1,72 @@
+/// Finding reels in a long video without an AI, and making the ones the user picked, the same way agents do with make_reels: each
+/// moment becomes its own project beside it, and the long video marks them made as one undo step.
+namespace nz.app.reels
+
+/// The reel candidate `id` moved to start at word `from` and end at word `to` of the open project.
+pub fn bounds(host: nz.session.host.Host, id: str, from: u64, to: u64) -> nz.model.ReelCandidate needs { nz.session.Editing, nz.app.awaited.Reels } fails { nz.model.Error } {
+    let project = host.session.state()?.project.clone()
+    nz.app.awaited.Reels.bounds(project, nz.mcp.transcript.derive(project, host.transcripts), id, from, to)?
+}
+
+priv const SWITCHED: str = "Another project was opened, so the reels found are not shown."
+priv const RUN_ACTIVE: str = "RUN_ACTIVE: stop the open run before editing"
+priv const LOOKING: str = "Finding reels"
+
+/// Finds reels on this computer in the words and sound of the project `open` as `state` read it, and puts them in the place of those
+/// not made yet, as one undo step. Finding none changes nothing. Answers how many there are.
+pub fn find(
+    open: nz.app.jobs.Open,
+    state: nz.session.SessionState,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    cancelled: () -> bool,
+    report: (f32, Option<str>) -> (),
+) -> u64 needs { nz.app.jobs.Placing, nz.app.awaited.Reels } fails { nz.model.Error } {
+    report(0.0, .Some(LOOKING))
+    let derived = nz.mcp.transcript.derive(state.project, transcripts)
+    let heard = nz.mcp.transcript.word_key(state.project, derived.words)
+    let style = nz.mcp.style.Defaults.read(state.project.template)
+    let pause = style.pause_us() ?? nz.mcp.transcript.DEFAULT_PAUSE_US
+    let found = nz.app.awaited.Reels.find(state.project, derived, cache, pause, { => cancelled() }, { p => report(p, .Some(LOOKING)) })?
+    if cancelled() { fail nz.model.Error.new("CANCELLED: job cancelled") }
+    if found.is_empty() { return 0 }
+    open.now.with_mutex({ mut p =>
+        let host = p.still(open, SWITCHED)?
+        let now = host.session.state_on(open.timeline)?
+        if now.open_run is .Some(_) { fail nz.model.Error.new(RUN_ACTIVE) }
+        let words = nz.mcp.transcript.derive(now.project, host.transcripts).words.clone()
+        if nz.mcp.transcript.word_key(now.project, words) != heard {
+            fail nz.model.Error.new("SPEECH_CHANGED: the video changed while reels were being found; find them again")
+        }
+        let candidates = now.project.reel_candidates.filter({ c => c.status is .Made })
+        for c in found { candidates.push(c.clone()) }
+        let _ = host.session.edit([.SetReelCandidates { candidates }], .None, now.unchanged())?
+        p.show_change(open)
+    })
+    found.len()
+}
+
+/// Writes the reels, calling `step` before each, then hands the edit that marks them made to `apply`, under the revision `state` was
+/// read at; when it is refused, the reels go again.
+pub fn make(
+    host: nz.session.host.Host,
+    state: nz.session.SessionState,
+    ids: Vec<str>,
+    framing: nz.mcp.reels.Framing,
+    finish: nz.mcp.reels.Finish,
+    step: (u64) -> Result<(), nz.model.Error>,
+    cancelled: () -> bool,
+    apply: (Vec<nz.model.edit.EditCmd>, nz.session.Expect) -> Result<(), nz.model.Error>,
+) -> Vec<nz.app.awaited.MadeReel> needs { nz.session.Editing, nz.app.awaited.Reels } fails { nz.model.Error } {
+    if state.open_run is .Some(_) { fail nz.model.Error.new(RUN_ACTIVE) }
+    let derived = nz.mcp.transcript.derive(state.project, host.transcripts)
+    let (made, edits) = nz.app.awaited.Reels.make(
+        host.session.path(), state.project, derived, ids, framing, finish, host.transcripts, host.cache_dir, { i => step(i) }, { => cancelled() },
+    )?
+    if apply(edits, state.unchanged()) is .Err(why) {
+        let now = match try host.session.state_on(state.project.open_timeline().0) { .Ok(now) => now, .Err(_) => host.session.state()? }
+        nz.app.awaited.Reels.forget(made, now.project)
+        fail why.clone()
+    }
+    made
+}

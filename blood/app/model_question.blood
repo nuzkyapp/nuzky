@@ -1,4 +1,7 @@
-/// Asking the person before a model is downloaded.
+/// When an agent's job needs models that are not installed, the app asks the user whether to download them and downloads them as
+/// the panels do: the speech model for a transcript, the face and person models for covers, reframing and clip backgrounds, the
+/// scene model for describing clips and following what words name, the voice separation model for splitting sound, the enhancing
+/// model, the object model and the voice that reads a text aloud. Jobs that need the same kind meanwhile wait for the same answer.
 namespace nz.app.model_question
 
 @derive(Copy, Eq, Show) pub enum ModelKind { Speech, Vision, Scene, Separation, Enhance, Voice, Object }
@@ -13,4 +16,340 @@ namespace nz.app.model_question
     pub size_mb: Option<u32>
     /// The voice asked for, with the terms the user has to agree to.
     pub voice: Option<nz.app.read_aloud.VoiceInfo>
+}
+
+/// How a question ended, for every job that waited on it: nothing until then, then why not or none.
+priv struct Outcome { at: std.sync.Shared<std.sync.Mutex<Option<Option<str>>>> }
+
+priv fn Outcome.new() -> Outcome { Outcome { at: std.sync.Shared.new_mutex(Option<Option<str>>.None) } }
+priv fn Outcome.share(o: Outcome) -> Outcome { Outcome { at: o.at.share() } }
+priv fn Outcome.set(o: Outcome, why: Option<str>) { o.at.with_mutex({ mut at => if at is .None { at = .Some(why.clone()) } }) }
+priv fn Outcome.get(o: Outcome) -> Option<Option<str>> { o.at.with_mutex({ mut at => at.clone() }) }
+priv fn Outcome.release(move o: Outcome) {
+    let Outcome { at } = move o
+    std.sync.Shared.release_mutex(move at)
+}
+
+/// One question to the user and the download that follows it.
+struct Round {
+    question: ModelQuestion
+    voice: Option<nz.vision.speak.Voice>
+    /// The face and person models, or the scene model, it downloads.
+    vision: Vec<nz.vision.models.Model>
+    /// Jobs waiting for the answer; when the last one stops before the user answered, the question closes.
+    waiting: u64
+    downloading: bool
+    outcome: Outcome
+}
+
+fn Round.release(move r: Round) {
+    let Round { outcome, .. } = move r
+    Outcome.release(move outcome)
+}
+
+/// Tells the jobs waiting on round `i` how it ended.
+priv fn end(mut rounds: Vec<Round>, i: u64, why: Option<str>) {
+    let gone: Option<Round> = try rounds.remove(i)
+    if move gone is .Some(r) {
+        r.outcome.set(why)
+        Round.release(move r)
+    }
+}
+
+/// The event the question goes out as in the Rust app.
+pub fn ModelKind.event(k: ModelKind) -> str {
+    match k {
+        .Speech => "speech-model-question"
+        .Vision => "vision-model-question"
+        .Scene => "scene-model-question"
+        .Separation => "separation-model-question"
+        .Enhance => "enhance-model-question"
+        .Voice => "voice-model-question"
+        .Object => "object-model-question"
+    }
+}
+
+/// The kind and label of the job that downloads it, as the shell shows the download.
+pub fn ModelKind.job(k: ModelKind) -> (str, str) {
+    match k {
+        .Speech => ("speech-model", "Speech model")
+        .Vision => ("vision-models", "Face and person models")
+        .Scene => ("scene-model", "Scene model")
+        .Separation => ("separation-model", "Voice separation model")
+        .Enhance => ("enhance-model", "Enhancing model")
+        .Voice => ("voice-model", "Voice")
+        .Object => ("object-model", "Object model")
+    }
+}
+
+/// Without its article.
+priv fn ModelKind.what(k: ModelKind) -> str {
+    match k {
+        .Speech => "speech model"
+        .Vision => "face and person models"
+        .Scene => "scene model"
+        .Separation => "voice separation model"
+        .Enhance => "enhancing model"
+        .Voice => "voice"
+        .Object => "object model"
+    }
+}
+
+/// What a job waiting for the download says it does.
+priv fn ModelKind.phase(k: ModelKind) -> str {
+    match k {
+        .Speech => "downloading_speech_model"
+        .Vision => "downloading_vision_models"
+        .Scene => "downloading_scene_model"
+        .Separation => "downloading_separation_model"
+        .Enhance => "downloading_enhancing_model"
+        .Voice => "downloading_voice"
+        .Object => "downloading_object_model"
+    }
+}
+
+priv fn ModelKind.without_it(k: ModelKind) -> str {
+    match k {
+        .Speech => "Do not call transcribe again in this conversation. Tell the user what you can do without a transcript, such as cutting the long silences analyze kind silences finds, and that the Transcript tab downloads the model whenever they want."
+        .Vision => "Do not call tools that need them again in this conversation: analyze kind thumbnail_frames, segment_subject, reframe, clip backgrounds and a person in a 3D scene; take the person out of a scene that has one. Tell the user what you can do without them, such as choosing a cover frame yourself with inspect_frames, and that Get set up downloads them whenever they want."
+        .Scene => "Do not call describe_clip or track_object again in this conversation. Look at the clips yourself with frame_sheet or inspect_frames instead, and tell the user the AI asks for the scene model again with their next message."
+        .Separation => "Do not call split_voice again in this conversation. Tell the user what you can do without it, such as Clean voice for steady noise, and that Split voice and background in a clip's Audio settings downloads it whenever they want."
+        .Enhance => "Do not call enhance_clip again in this conversation. Go on with the clip as recorded, and tell the user that Enhance in a clip's Video tab downloads it whenever they want."
+        .Object => "Do not call mark_object again in this conversation. Go on with the clip as recorded, and tell the user that Cut out object in a clip's Video tab downloads it whenever they want."
+        .Voice => "Do not ask for a voice again in this conversation. Offer the user the text as a script to read themselves, put in the voiceover panel with setScript, and tell them that Voiceover › Read aloud downloads a voice whenever they want."
+    }
+}
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// Shows the user a question, or closes it with none.
+priv fn show(events: nz.app.Events, kind: ModelKind, question: Option<ModelQuestion>) needs { nz.app.Native } {
+    events.emit(.ModelQuestion { kind, question: question.clone() })
+}
+
+priv fn round_of(rounds: Vec<Round>, kind: ModelKind) -> Option<u64> { rounds.find_index({ r => r.question.kind == kind }) }
+
+/// What asking takes.
+pub bundle Asking = { std.sys.Clock, nz.model.edit.Ids, nz.app.Native, nz.app.awaited.Voices }
+
+/// Blocks an agent's transcription job until the speech model is installed, asking the user first.
+pub fn ask_speech(state: nz.app.State, events: nz.app.Events, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: nz.session.jobs.Progress)
+    needs { Asking, nz.mcp.speech_models.Choosing } fails { nz.model.Error } {
+    if hears() { return }
+    ask(state, events, .{ kind: .Speech }, { => hears() }, cancel, progress)?
+}
+
+priv fn hears() -> bool needs { nz.mcp.speech_models.Choosing } { (try nz.mcp.transcript.models(nz.mcp.transcript.best_model())) is .Ok(_) }
+
+/// Answers an ask of nz.mcp for the speech model (`nz.mcp.transcript.ask_for_model_with`). It blocks as `ask_speech` does, so each
+/// one is answered on a thread of its own.
+pub fn answer_speech(state: nz.app.State, events: nz.app.Events, move asked: nz.mcp.transcript.ModelAsk) needs { Asking, nz.mcp.speech_models.Choosing } {
+    let _ = asked.reply.send(try ask_speech(state, events, asked.cancel, asked.progress))
+    nz.mcp.transcript.ModelAsk.release(move asked)
+}
+
+/// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the user first. A
+/// question open for another tool's models may download fewer than this one needs; then it asks again.
+pub fn ask_vision(
+    state: nz.app.State,
+    events: nz.app.Events,
+    needed: Vec<nz.vision.models.Model>,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    progress: nz.session.jobs.Progress,
+) needs { Asking, std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
+    let voice = nz.vision.speak.voice_of(needed)
+    let kind = kind_of(needed, voice.is_some())
+    loop {
+        let missing = nz.vision.models.missing(needed, nz.analysis.models_dir())
+        if missing.is_empty() { return }
+        let size_mb = nz.app.vision.megabytes(missing).to_u32()
+        ask(state, events, .{ kind, voice: voice.clone(), vision: missing, size_mb: .Some(size_mb) }, { => is_here(needed) }, cancel, progress)?
+        continue()
+    }
+}
+
+priv fn is_here(needed: Vec<nz.vision.models.Model>) -> bool needs { std.sys.Fs, nz.sys.Vars } { nz.vision.models.missing(needed, nz.analysis.models_dir()).is_empty() }
+
+fn kind_of(needed: Vec<nz.vision.models.Model>, of_a_voice: bool) -> ModelKind {
+    if all_of(needed, nz.vision.models.scene()) { return .Scene }
+    if all_of(needed, nz.vision.models.separation()) { return .Separation }
+    if needed.any({ m => m.file == nz.vision.models.ENLARGER.file }) { return .Enhance }
+    if all_of(needed, nz.vision.models.object()) { return .Object }
+    if of_a_voice { .Voice } else { .Vision }
+}
+
+priv fn all_of(needed: Vec<nz.vision.models.Model>, set: Vec<nz.vision.models.Model>) -> bool { needed.all({ m => set.any({ s => s.file == m.file }) }) }
+
+/// What a job asks for.
+struct Wanted {
+    kind: ModelKind
+    voice: Option<nz.vision.speak.Voice> = .None
+    vision: Vec<nz.vision.models.Model> = []
+    size_mb: Option<u32> = .None
+}
+
+/// Which question a job waits on, and how it ends.
+priv struct Waiting { id: str, kind: ModelKind, outcome: Outcome }
+
+/// Joins the jobs waiting on the question of this kind, asking it when none is open.
+priv fn join(state: nz.app.State, events: nz.app.Events, wanted: Wanted) -> Waiting needs { Asking } {
+    let voice: Option<nz.app.read_aloud.VoiceInfo> = if wanted.voice is .Some(v) { .Some(nz.app.read_aloud.VoiceInfo.from_voice(v)) } else { .None }
+    let question = ModelQuestion { id: nz.model.edit.Ids.new_id(), kind: wanted.kind, size_mb: wanted.size_mb, voice }
+    state.rounds.with_mutex({ mut rounds =>
+        if round_of(rounds, wanted.kind) is .Some(i) {
+            rounds[i].waiting += 1
+            return Waiting { id: rounds[i].question.id.clone(), kind: wanted.kind, outcome: rounds[i].outcome.share() }
+        }
+        show(events, wanted.kind, .Some(question.clone()))
+        let outcome = Outcome.new()
+        let waiting = Waiting { id: question.id.clone(), kind: wanted.kind, outcome: outcome.share() }
+        rounds.push(Round {
+            question: question.clone(), voice: wanted.voice.clone(), vision: wanted.vision.clone(), waiting: 1, downloading: false, outcome: move outcome,
+        })
+        move waiting
+    })
+}
+
+/// How often a job that waits looks whether its question ended.
+priv const LOOK: std.time.Duration = std.time.Duration { ns: 100_000_000 }
+
+/// Waits for the answer to the question it asks or joins. The download's own job shows its percentage; this one's would make
+/// remaining_s the download's alone. Models downloaded meanwhile by a panel, Get set up or the cover editor leave nothing to
+/// ask.
+fn ask(
+    state: nz.app.State,
+    events: nz.app.Events,
+    wanted: Wanted,
+    installed: () -> bool,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    progress: nz.session.jobs.Progress,
+) needs { Asking } fails { nz.model.Error } {
+    let waiting = join(state, events, wanted)
+    let ended = loop {
+        if waiting.outcome.get() is .Some(how) { break how }
+        if cancel.with({ c => c.load(.Relaxed) }) {
+            leave(state, events, waiting)
+            break .Some("CANCELLED: job cancelled")
+        }
+        let here = installed()
+        let downloading = look(state, events, waiting, here)
+        progress.set(if downloading { wanted.kind.phase() } else { "waiting_for_user" }, .None)
+        if waiting.outcome.get() is .None { std.sys.Clock.sleep(LOOK) }
+        continue()
+    }
+    let Waiting { outcome, .. } = move waiting
+    Outcome.release(move outcome)
+    if ended is .Some(why) { fail failed(why) }
+}
+
+/// Which round a job waits on, while it is still open.
+priv fn Waiting.round(w: Waiting, rounds: Vec<Round>) -> Option<u64> { rounds.find_index({ r => r.question.kind == w.kind && r.question.id == w.id }) }
+
+/// Whether the round downloads; once its models are `here` without that, it ends.
+priv fn look(state: nz.app.State, events: nz.app.Events, waiting: Waiting, here: bool) -> bool needs { nz.app.Native } {
+    state.rounds.with_mutex({ mut rounds =>
+        let .Some(i) = waiting.round(rounds) else { return false }
+        if rounds[i].downloading { return true }
+        if here {
+            end(mut rounds, i, .None)
+            show(events, waiting.kind, .None)
+        }
+        false
+    })
+}
+
+/// A download the user started goes on without this job; a question nobody needs the answer to goes away.
+priv fn leave(state: nz.app.State, events: nz.app.Events, waiting: Waiting) needs { nz.app.Native } {
+    state.rounds.with_mutex({ mut rounds =>
+        let .Some(i) = waiting.round(rounds) else { return }
+        rounds[i].waiting -= 1
+        if rounds[i].waiting == 0 && !rounds[i].downloading {
+            end(mut rounds, i, .Some("CANCELLED: job cancelled"))
+            show(events, waiting.kind, .None)
+        }
+    })
+}
+
+/// A download the user answered Download to: the shell runs it as a job with Stop, then tells the waiting jobs how it ended with
+/// `finish`.
+pub struct Download {
+    pub kind: ModelKind
+    /// The job's id, already registered with the flag `cancel`.
+    pub job_id: str
+    pub cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    priv question: str
+    priv voice: Option<nz.vision.speak.Voice>
+    priv vision: Vec<nz.vision.models.Model>
+    priv model: Option<str>
+}
+
+/// The face and person models, or the scene model, it downloads; none for the speech model.
+pub fn Download.models(d: Download) -> [nz.vision.models.Model] { d.vision.view_of() }
+
+/// Downloads the models the question was about, for the speech model the one the app named.
+pub fn Download.run(d: Download, report: (f32, Option<str>) -> ())
+    needs { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.engine.Kept, nz.app.awaited.Voices } fails { nz.model.Error } {
+    match d.kind {
+        .Speech => {
+            let got = d.cancel.with({ c => try nz.mcp.transcript.download_speech(d.model.clone() ?? "", c, { value, phase => report(value, .Some(phase.clone())) }) })
+            let _ = got?
+        }
+        .Voice => {
+            let .Some(voice) = d.voice else { fail failed("The question names no voice") }
+            let got = d.cancel.with({ c => try nz.app.awaited.Voices.download(voice, c, { value, phase => report(value, .Some(phase.clone())) }) })
+            got?
+        }
+        _ => nz.app.vision.get(d.vision, false, "Downloading the ${d.kind.what()}", d.kind.what(), d.cancel, { at, phase => report(at, phase) })?
+    }
+}
+
+/// Tells the jobs waiting on the question how the download ended: `failure` with why, or done.
+pub fn Download.finish(move d: Download, state: nz.app.State, failure: Option<str>) {
+    let Download { kind, cancel, question, .. } = move d
+    let stopped = cancel.with({ c => c.load(.Relaxed) })
+    std.sync.Shared.release_atomic(move cancel)
+    let why: Option<str> = if failure is .Some(said) {
+        .Some(if stopped { "MODEL_DECLINED: the user stopped downloading the ${kind.what()}. ${kind.without_it()}" } else {
+            "MODEL_MISSING: the ${kind.what()} could not be downloaded ($said). ${kind.without_it()}"
+        })
+    } else { .None }
+    state.rounds.with_mutex({ mut rounds =>
+        if rounds.find_index({ r => r.question.id == question }) is .Some(i) { end(mut rounds, i, why) }
+    })
+}
+
+/// Tells the jobs waiting on the question of this kind that its download could not start, for `message`.
+pub fn ModelKind.not_started(k: ModelKind, state: nz.app.State, message: str) {
+    state.rounds.with_mutex({ mut rounds =>
+        if round_of(rounds, k) is .Some(i) { end(mut rounds, i, .Some("MODEL_MISSING: $message. ${k.without_it()}")) }
+    })
+}
+
+/// The user's answer to question `id`: Not now tells the agents; Download registers the download in `jobs` and answers it for
+/// the shell to run. For the speech model Download names the `model` the app uses. None when the question was answered already
+/// or no agent waits for it any more. While another download of the same models runs, such as the cover editor's, the question
+/// stays until it ends.
+pub fn answer(state: nz.app.State, events: nz.app.Events, jobs: nz.app.jobs.Jobs, id: str, download: bool, model: Option<str>) -> Option<Download>
+    needs { nz.app.Native, nz.app.awaited.Voices } fails { nz.model.Error } {
+    state.rounds.with_mutex({ mut rounds =>
+        let .Some(i) = rounds.find_index({ r => r.question.id == id && !r.downloading }) else { return .None }
+        let kind = rounds[i].question.kind
+        if !download {
+            show(events, kind, .None)
+            end(mut rounds, i, .Some("MODEL_DECLINED: the user chose not to download the ${kind.what()} now. ${kind.without_it()}"))
+            return .None
+        }
+        let voice = rounds[i].voice.clone()
+        if voice is .Some(v) && !nz.app.awaited.Voices.agreed(v) { fail failed("TERMS_NOT_AGREED: Agree to the terms of the voice ${v.name} first.") }
+        let job_id = if kind is .Voice && voice is .Some(v) { nz.app.read_aloud.download_job(v) } else { "${kind.job().0}:$id" }
+        let registered = jobs.register(job_id)
+        let .Some(cancel) = move registered else {
+            show(events, kind, .Some(rounds[i].question.clone()))
+            if kind is .Voice && !jobs.runs(job_id) { fail failed("Another voice is downloading. Answer again once it is done.") }
+            fail failed("Nuzky is already downloading the ${kind.what()}. The AI goes on once it is done.")
+        }
+        show(events, kind, .None)
+        rounds[i].downloading = true
+        .Some(Download { kind, job_id, cancel: move cancel, question: id.clone(), voice, vision: rounds[i].vision.clone(), model: model.clone() })
+    })
 }

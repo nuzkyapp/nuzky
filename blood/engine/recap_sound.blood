@@ -1,0 +1,188 @@
+namespace nz.engine.recap
+
+/// Swishes closer than this to the one before are left out, so none plays over the last.
+priv const SWISH_GAP_US: i64 = 150_000
+/// A swish starts this long after its piece starts to snap shut, so it peaks as the piece closes fastest.
+priv const SWISH_DELAY_US: i64 = 90_000
+/// The music under the racing recording, so the swishes stand out.
+priv const BED_DB: f64 = -9.0
+/// The finished cut's own sound fades out this long before its sample ends, leaving its music.
+priv const HANDOVER_US: i64 = 300_000
+/// A sound on an audio track at least this long is music, even when it does not duck under speech.
+priv const MUSIC_US: i64 = 10_000_000
+priv const FADE_IN_US: i64 = 100_000
+priv const FADE_OUT_US: i64 = 300_000
+
+/// The recap's sound: a whoosh into each part and a short swish as each piece of the bar snaps shut, then the finished cut as
+/// it plays. The finished cut's music plays from the start of the recap, so the recording races to it.
+linear struct Sound {
+    cues: nz.model.Project
+    soundtrack: nz.model.Project
+    /// The soundtrack's music alone, which takes over from it as the finished cut ends.
+    music: nz.model.Project
+    /// Recap frames over which the soundtrack gives way to its music.
+    handover: (i64, i64)
+    cue_mixer: nz.engine.audio.Mixer
+    mixer: nz.engine.audio.Mixer
+    music_mixer: nz.engine.audio.Mixer
+    /// Holds the peaks where the swishes land on the music, as export does.
+    limiter: nz.engine.loudness.Limiter
+    /// Recap frame the mixers read next, `Limiter.LATENCY` ahead of what comes out.
+    read: i64 = 0
+}
+
+priv fn cue(asset: nz.model.Asset, at: i64, volume: f32) -> nz.model.Clip {
+    let content = nz.model.MediaClip {
+        asset_id: asset.id.clone(), source_in_us: 0, volume, transform: std.Default.default(), ramp: [], adjust: std.Default.default(), shape: .None,
+        mono: std.Default.default(), voice_effect: std.Default.default(), equalizer: std.Default.default(), room: std.Default.default(),
+        background: std.Default.default(), stabilize: std.Default.default(), log: std.Default.default(), lut: std.Default.default(),
+        chroma_key: std.Default.default(), cutout: std.Default.default(), stem: std.Default.default(),
+    }
+    nz.model.Clip.new("${asset.id}-$at", std.num.max(at, 0), asset.duration_us, .Media(content))
+}
+
+/// Adds clips of a built-in sound on a track of their own.
+priv fn add_cues(mut cues: nz.model.Project, asset: nz.model.Asset, name: str, move clips: Vec<nz.model.Clip>) {
+    cues.assets.push(asset.clone())
+    cues.tracks.push(nz.model.Track { id: name.clone(), kind: .Audio, name: name.clone(), keep_in_place: true, clips, translation: .None })
+}
+
+fn Sound.new(recap: Recap, cache_dir: str, sections: [i64; 5]) -> Sound needs { nz.engine.audio.Mixing } {
+    let (hook, fast) = (sections[0], sections[1])
+    let start = hook + fast + sections[2]
+    let cues = nz.model.Project.new("Recap sounds")
+    cues.tracks.clear()
+    if recap.swish is .Some(swish) {
+        let clips: Vec<nz.model.Clip> = []
+        for shown in race_of(recap).shown {
+            let at = hook + shown.1 + SWISH_DELAY_US
+            if clips.is_empty() || at - clips[clips.len() - 1].start_us >= SWISH_GAP_US { clips.push(cue(swish, at, 0.8)) }
+        }
+        add_cues(mut cues, swish, "swishes", clips)
+    }
+    if recap.whoosh is .Some(whoosh) {
+        let lead = whoosh.duration_us / 2
+        add_cues(mut cues, whoosh, "whooshes", [cue(whoosh, hook - lead, 0.6), cue(whoosh, start - lead, 0.6)])
+    }
+    if recap.land is .Some(land) { add_cues(mut cues, land, "landing", [cue(land, hook + fast + LAND_HIT_US, 0.5)]) }
+    let stop = start + sections[3]
+    let (soundtrack, music) = soundtrack(recap.after, start, stop + sections[4], sections[4])
+    let sound = Sound {
+        cues, soundtrack, music, handover: (nz.engine.audio.us_to_samples(stop - HANDOVER_US), nz.engine.audio.us_to_samples(stop)),
+        cue_mixer: nz.engine.audio.Mixer.new(cache_dir), mixer: nz.engine.audio.Mixer.new(cache_dir), music_mixer: nz.engine.audio.Mixer.new(cache_dir),
+        limiter: nz.engine.loudness.Limiter.new(nz.engine.loudness.db_to_gain(nz.engine.export.LIMITER_CEILING_DB)),
+    }
+    let ahead = std.Vec.filled<f32>(nz.engine.loudness.Limiter.LATENCY * 2, 0.0)
+    sound.fill(mut ahead.view_of_mut())
+    sound
+}
+
+fn Sound.close(move s: Sound) {
+    let Sound { cue_mixer, mixer, music_mixer, .. } = move s
+    nz.engine.audio.Mixer.close(move cue_mixer)
+    nz.engine.audio.Mixer.close(move mixer)
+    nz.engine.audio.Mixer.close(move music_mixer)
+}
+
+/// Mixes the next frames of the recap into the limiter and writes what it lets out, which is nothing for the first
+/// `Limiter.LATENCY` of them.
+fn Sound.fill(mut s: Sound, mut out: [f32]) needs { nz.engine.audio.Mixing } {
+    let frames = out.len() / 2
+    let (from_, to) = (s.read, s.read + frames.to_i64())
+    s.read = to
+    let cues = std.Vec.filled<f32>(out.len(), 0.0)
+    let all = std.Vec.filled<f32>(out.len(), 0.0)
+    let music = std.Vec.filled<f32>(out.len(), 0.0)
+    s.cue_mixer.mix(s.cues, from_, mut cues.view_of_mut())
+    let (begin, end) = s.handover
+    if from_ < end { s.mixer.mix(s.soundtrack, from_, mut all.view_of_mut()) }
+    if to > begin { s.music_mixer.mix(s.music, from_, mut music.view_of_mut()) }
+    for i in 0..frames {
+        let gain = std.f32.clamp((from_ + i.to_i64() - begin).to_f32() / std.num.max(end - begin, 1).to_f32(), 0.0, 1.0)
+        let (l, r) = (i * 2, i * 2 + 1)
+        let frame = [cues[l] + all[l] * (1.0 - gain) + music[l] * gain, cues[r] + all[r] * (1.0 - gain) + music[r] * gain]
+        if s.limiter.push(frame) is .Some(shown) {
+            out[l] = shown[0]
+            out[r] = shown[1]
+        }
+    }
+}
+
+/// Music played backwards or on a ramp plays as the finished cut has it, since it cannot simply play on.
+priv fn is_music(track: nz.model.Track, clip: nz.model.Clip) -> bool {
+    clip.content is .Media(m) && track.kind is .Audio && (m.duck_db > 0.0 || clip.duration_us >= MUSIC_US) && !nz.model.retime.is_retimed(clip)
+}
+
+/// The finished cut's sound on the recap's timeline, and its music alone: the music from the start of the recap to `end`,
+/// quieter while the recording races so the swishes stand out, and everything else from `start`, as the picture plays it, so
+/// it keeps its transitions and the music still ducks under the speech. The music fades out over `fade`, the end card.
+priv fn soundtrack(after: nz.model.Project, start: i64, end: i64, fade: i64) -> (nz.model.Project, nz.model.Project) {
+    let bed_gain = nz.engine.loudness.db_to_gain(BED_DB)
+    let length = after.duration_us()
+    // The music starts with the recap even when the finished cut brings it in later.
+    let lead: Option<i64> = .None
+    for track in after.tracks { for clip in track.clips { if is_music(track, clip) { lead = .Some(std.num.min(lead ?? clip.start_us, clip.start_us)) } } }
+    let (project, music) = (after.clone(), after.clone())
+    for t in 0..after.tracks.len() {
+        let track = after.tracks[t]
+        let (all, songs): (Vec<nz.model.Clip>, Vec<nz.model.Clip>) = ([], [])
+        for one in track.clips {
+            let clip = one.clone()
+            if !is_music(track, one) {
+                if clip.start_us == 0 { clip.edit_media { mut m => m.fade_in_us = std.num.max(m.fade_in_us, FADE_IN_US) } }
+                clip.start_us += start
+                all.push(clip)
+                continue
+            }
+            let to_the_end = clip.end_us() >= length
+            clip.start_us -= lead ?? 0
+            if to_the_end { play_on(mut clip, after, end) }
+            if clip.start_us >= end { continue }
+            if clip.end_us() >= end {
+                clip.duration_us = end - clip.start_us
+                let whole = clip.duration_us
+                clip.edit_media { mut m => m.fade_out_us = std.num.min(std.num.max(m.fade_out_us, std.num.max(fade, FADE_OUT_US)), whole) }
+            }
+            if clip.end_us() <= start {
+                clip.edit_media { mut m => m.volume *= bed_gain }
+            } else if clip.start_us < start {
+                let into = start - clip.start_us
+                let bed = one.clone()
+                bed.start_us = clip.start_us
+                bed.duration_us = into
+                bed.edit_media { mut m =>
+                    m.volume *= bed_gain
+                    m.fade_out_us = 0
+                }
+                clip.edit_media { mut m =>
+                    m.source_in_us += (into.to_f64() * m.speed.to_f64()).to_i64()
+                    m.fade_in_us = 0
+                }
+                clip.id = "${clip.id}-finished"
+                clip.start_us = start
+                clip.duration_us -= into
+                songs.push(bed.clone())
+                all.push(bed)
+            }
+            songs.push(clip.clone())
+            all.push(clip)
+        }
+        all.sort_by_key() { c => c.start_us }
+        songs.sort_by_key() { c => c.start_us }
+        project.tracks[t].clips = all
+        music.tracks[t].clips = songs
+    }
+    (project, music)
+}
+
+/// Music that plays to the end of the finished cut plays on past it while its file lasts.
+priv fn play_on(mut clip: nz.model.Clip, project: nz.model.Project, end: i64) {
+    let left: i64 = 0
+    let speed: f32 = 1.0
+    if clip.content is .Media(m) {
+        speed = m.speed
+        if project.asset(m.asset_id) is .Some(asset) { left = std.num.max(asset.duration_us - m.source_in_us, 0) }
+    }
+    let longest = (left.to_f64() / speed.to_f64()).to_i64()
+    clip.duration_us = std.num.max(clip.duration_us, std.num.min(longest, end - clip.start_us))
+}

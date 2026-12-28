@@ -1,0 +1,179 @@
+namespace nz.app.storage
+
+priv fn put(path: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all((nz.session.files.folder(path) ?? "").to_owned())?
+    nz.engine.files.write(path, Vec.filled<u8>(bytes, 0))?
+}
+
+/// As if the file was last changed `days` ago.
+priv fn set_back(path: str, days: i64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let at = std.time.Timestamp { ns: std.sys.Clock.wall().ns - days * 24 * HOUR_NS }
+    std.sys.Fs.set_times(path, std.sys.FileTime.Omit, std.sys.FileTime.At { value: at })?
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { nz.session.files.exists(path) }
+
+/// A file whose lock another program holds, until it is closed.
+priv fn held(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    errdefer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.lock(file, std.os.FlockMode.Exclusive)?
+    file
+}
+
+test "clearing keeps the open project and work in progress and never leaves the cache" {
+    provide { nz.app.Bench } {
+        let root = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let (cache, outside) = ("$root/cache", "$root/Videos/take.mov")
+        put(outside, 100)?
+        let open = nz.model.Asset {
+            id: "talk", name: "take.mov", path: outside.clone(), duration_us: 1_000_000, width: 1080, height: 1920, fps: 30.0, has_audio: true,
+            ..std.Default.default<nz.model.Asset>()
+        }
+        let keep = kept(cache, [open.clone()])
+        let pcm = nz.engine.audio.pcm_path(cache, open)
+        let ours: [str; 4] = [
+            pcm.clone(), nz.engine.audio.peaks_for(pcm), nz.engine.voice.path_for(cache, pcm), nz.engine.proxy.proxy_path(cache, open.path),
+        ]
+        for one in ours { put(one, 10)? }
+        let goes: [str; 4] = [
+            "$cache/pcm/old.123-456-0000000000000000.v4.f32", "$cache/pcm/old.123-456-0000000000000000.v4.p1.peaks",
+            "$cache/posters/0011223344556677-1.png", "$cache/youtube/abc/picture.mp4",
+        ]
+        for one in goes { put(one, 1000)? }
+        let busy_peaks = "$cache/pcm/busy.9-9-0000000000000000.v4.p1.peaks"
+        put(busy_peaks, 7)?
+        put("$cache/pcm/.nuzky-pcm-x.part", 7)?
+        let lock = held("$cache/pcm/busy.9-9-0000000000000000.v4.f32.lock")?
+        defer std.sys.Fs.close_quiet(move lock)
+        put("$cache/deps/ffmpeg/lib.a", 100)?
+        std.sys.Fs.symlink(outside, "$cache/pcm/link.f32")?
+
+        std.test.assert_msg(measure(cache, SOUND, keep) == (2000u64 + 30 + 14, 30u64), "the sound group counts its own files only")
+        let looks = "$cache/looks/other.v1.json"
+        put(looks, 7)?
+        clear(cache, SOUND, keep)
+        clear(cache, PICTURES, keep)
+        clear(cache, YOUTUBE, keep)
+
+        for gone in goes { std.test.assert_msg(!there(gone), "$gone stayed") }
+        assert !there(looks)
+        std.test.assert_msg(!there("$cache/youtube/abc"), "an emptied folder stayed")
+        for stays in ours { std.test.assert_msg(there(stays), "the open project's $stays went") }
+        std.test.assert_msg(there(busy_peaks), "the peaks another process writes went")
+        std.test.assert_msg(there("$cache/pcm/.nuzky-pcm-x.part"), "a file being written went")
+        std.test.assert_msg(there("$cache/deps/ffmpeg/lib.a") && there(outside), "a file outside the groups went")
+        assert nz.session.files.stands("$cache/pcm/link.f32")
+        let (left, _) = measure(cache, SOUND, keep)
+        assert left == 30 + 14
+    }
+}
+
+priv fn json(media: str) -> str { "{\"assets\": [{\"path\": \"$media\"}]}" }
+
+priv fn project(path: str, media: str) needs { std.sys.Fs } fails { std.sys.IoError } { nz.engine.files.write(path, json(media))? }
+
+/// Something made long ago and never used since.
+priv fn made(path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    put(path, 10)?
+    set_back(path, 15)?
+    path.clone()
+}
+
+priv fn from_media(cache: str, folder: str, media: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    made("$cache/$folder/9-9-${nz.engine.media.path_key(media)}.0.v1.${if folder == "proxy" { "mp4" } else { "bin" }}")?
+}
+
+priv fn age_notes(cache: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for note in nz.session.used.notes(cache) { set_back("$cache/used/deleted/${note.media}", 15)? }
+}
+
+/// Preparing an hour of sound or an enhanced copy again takes minutes, and a file of the user's is lost for good.
+test "sweeping removes only what was made for deleted projects" {
+    provide { nz.app.Bench } {
+        let root = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let cache = "$root/cache"
+        let deleted = "$root/deleted.nuzky"
+        project(deleted, "/gone.mov")?
+        let all: [str; 6] = ["/listed.mov", "/by-ai.mov", "/version.mov", "/outside.mov", "/away.mov", "/damaged.mov"]
+        nz.engine.files.write("$deleted.checkpoint.json", json("/gone-too.mov"))?
+        let versions: Vec<str> = ["{\"index\":1,\"project\":${json(media)}}" for media in all]
+        nz.engine.files.write(nz.session.store.sidecar(deleted, nz.session.HISTORY_SUFFIX), std.text.join(versions, "\n"))?
+        let listed = "$root/listed.nuzky"
+        project(listed, "/listed.mov")?
+        nz.engine.files.write("$listed.checkpoint.json", json("/by-ai.mov"))?
+        nz.engine.files.write(nz.session.store.sidecar(listed, nz.session.HISTORY_SUFFIX), "${json("/version.mov")}\n")?
+        let (outside, away, damaged) = ("$root/outside.nuzky", "$root/away.nuzky", "$root/damaged.nuzky")
+        project(outside, "/outside.mov")?
+        project(away, "/away.mov")?
+        project(damaged, "/damaged.mov")?
+        for path in [outside.clone(), away.clone(), damaged.clone()] { nz.session.used.record(cache, path, nz.model.Project.new("x")) }
+        std.sys.Fs.remove(away)?
+        nz.engine.files.write(damaged, "{\"assets\": [")?
+
+        let goes = [from_media(cache, "proxy", "/gone.mov")?, from_media(cache, "matte", "/gone-too.mov")?, made("$cache/pcm/.nuzky-pcm-x.part")?]
+        let gone_key = nz.engine.media.path_key("/gone.mov")
+        let stays: Vec<str> = [
+            from_media(cache, "proxy", "/no-project-was-seen-with-it.mov")?,
+            made("$cache/proxy/clip-$gone_key.mp4")?,
+            made("$cache/proxy/9-9-$gone_key.mov")?,
+            made("$cache/proxy/9-9-$gone_key.v3 copy.mp4")?,
+            made("$cache/proxy/film.mov.part")?,
+            made("$cache/enhanced/speed")?,
+        ]
+        for media in all { stays.push(from_media(cache, "matte", media)?) }
+        nz.session.used.deleted(cache, deleted)?
+        std.test.assert_msg(sweep(state, cache, { => .Ok([listed.clone(), damaged.clone()]) })? == 10, "only what the crash left goes in the first two weeks")
+        age_notes(cache)?
+        let unknown = try sweep(state, cache, { => .Ok(["$root/never-seen.nuzky"]) })
+        assert unknown.is_err() && there(goes[0])
+        std.test.assert_msg(sweep(state, cache, { => .Ok([listed.clone(), damaged.clone()]) })? == 0, "a deleted project that is back uses its media again")
+        std.sys.Fs.remove(deleted)?
+        age_notes(cache)?
+        assert sweep(state, cache, { => .Ok([listed.clone(), damaged.clone()]) })? == 20
+        for gone in goes { std.test.assert_msg(!there(gone), "$gone stayed") }
+        for path in stays { std.test.assert_msg(there(path), "$path went") }
+    }
+}
+
+priv fn aged(copies: str, name: str, days: i64) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    put("$copies/$name", 10)?
+    set_back("$copies/$name", days)?
+    "$copies/$name"
+}
+
+priv fn copy_of(copies: str, media: str, days: i64) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    aged(copies, "9-9-${nz.engine.media.path_key(media)}.v2.mp4", days)?
+}
+
+/// A copy that goes while its project is open makes the preview stutter, and anything else in the folder may be the user's.
+test "trimming removes the longest unused preview copies but none in use and nothing else" {
+    provide { nz.app.Bench } {
+        let root = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let copies = "$root/proxy"
+        let (forgotten, open, older) = (copy_of(copies, "/forgotten.mov", 40)?, copy_of(copies, "/open.mov", 50)?, copy_of(copies, "/older.mov", 5)?)
+        let (newer, now) = (copy_of(copies, "/newer.mov", 2)?, copy_of(copies, "/now.mov", 0)?)
+        let foreign = [aged(copies, "holiday.mp4", 90)?, aged(copies, "9-9-${nz.engine.media.path_key("/a.mov")} copy.v2.mp4", 90)?]
+        let keep: Vec<str> = ["9-9-${nz.engine.media.path_key("/open.mov")}."]
+
+        std.test.assert_msg(trim(state, copies, { _ => 1000 }, { => .None }) == 0, "nothing goes while the open project is not known")
+        std.test.assert_msg(trim(state, copies, { _ => 1000 }, { => .Some(keep.clone()) }) == 10, "with room for all, only what was long unused goes")
+        assert !there(forgotten) && there(open) && there(older)
+        std.test.assert_msg(trim(state, copies, { _ => 30 }, { => .Some(keep.clone()) }) == 10, "over the limit, the longest unused goes first")
+        assert !there(older) && there(newer)
+        let making = held("$newer.lock")?
+        let while_made = trim(state, copies, { _ => 0 }, { => .Some(keep.clone()) })
+        std.sys.Fs.close_quiet(move making)
+        std.test.assert_msg(while_made == 0, "the open project's, one being made and one just used stay")
+        assert trim(state, copies, { _ => 0 }, { => .Some(keep.clone()) }) == 10
+        assert there(open) && there(now) && !there(newer)
+        for path in foreign { assert there(path) }
+    }
+}

@@ -1,0 +1,240 @@
+/// The formats a video goes out in and the encoders that write them: software ones, and the hardware ones of the computer
+/// where they open.
+namespace nz.engine.encoder
+
+/// What choosing and opening an encoder needs.
+pub bundle Choosing = { nz.ff.Ff, nz.engine.Kept, std.Log }
+
+pub const VideoCodec.ALL: [VideoCodec; 5] = [.H264, .Hevc, .Av1, .Prores422, .Prores4444]
+
+pub fn VideoCodec.label(c: VideoCodec) -> str {
+    match c { .H264 => "H.264", .Hevc => "HEVC", .Av1 => "AV1", .Prores422 => "ProRes 422", .Prores4444 => "ProRes 4444" }
+}
+
+/// The extension of its files.
+pub fn VideoCodec.ext(c: VideoCodec) -> str { if c.is_prores() { "mov" } else { "mp4" } }
+
+pub fn VideoCodec.is_prores(c: VideoCodec) -> bool { c is .Prores422 | .Prores4444 }
+
+/// Whether the canvas background is left out, so another editor sees through the video there.
+pub fn VideoCodec.is_transparent(c: VideoCodec) -> bool { c is .Prores4444 }
+
+/// The software encoder, for a video its hardware encoder failed on.
+fn VideoCodec.software(c: VideoCodec) -> Option<str> needs { nz.ff.Ff } {
+    let name = match c { .H264 => "libx264", .Hevc => "libx265", .Av1 => "libsvtav1", .Prores422 | .Prores4444 => "prores_ks" }
+    if nz.ff.encoder([name.clone()]) is .Some(found) { return .Some(found.clone()) }
+    if !(c is .H264) { return .None }
+    let other = nz.ff.encoder_of("h264")?
+    if is_hardware(other) { .None } else { .Some(other) }
+}
+
+/// Tried in this order; one that this FFmpeg has still opens only where the graphics chip and its driver do.
+priv fn VideoCodec.hardware(c: VideoCodec) -> Vec<str> {
+    match c {
+        .H264 => ["h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf"],
+        .Hevc => ["hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_amf"],
+        .Av1 => ["av1_nvenc", "av1_qsv", "av1_amf"],
+        .Prores422 | .Prores4444 => ["prores_videotoolbox"],
+    }
+}
+
+/// A video to encode: its format and its width, height and frame rate. HDR is always HEVC.
+@derive(Copy, Eq, Show)
+pub struct Target { pub codec: VideoCodec, pub hdr: bool, pub size: (u32, u32, u32) }
+
+/// What one format offers for a video of one size, for the export dialog.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct FormatOffer {
+    pub codec: VideoCodec
+    pub hardware: bool
+    pub software: bool
+    /// Why this computer cannot write it, as a sentence for the user; absent when it can.
+    pub unavailable: Option<str>
+}
+
+/// The matrix, primaries, transfer and range the file is written in.
+fn Target.colors(t: Target) -> nz.ff.Colors {
+    if t.hdr {
+        nz.ff.Colors { matrix: nz.ff.color.BT2020_NCL, primaries: nz.ff.color.BT2020, transfer: nz.ff.color.HLG, range: nz.ff.color.LIMITED }
+    } else {
+        nz.ff.Colors { matrix: nz.ff.color.BT709, primaries: nz.ff.color.BT709, transfer: nz.ff.color.BT709, range: nz.ff.color.LIMITED }
+    }
+}
+
+/// The encoder `choice` stands for here, or the other kind where that one is missing.
+fn Target.encoder(t: Target, choice: EncoderChoice) -> Option<str> needs { Choosing } {
+    let hardware = match choice { .Auto => !(t.codec is .H264) && !t.hdr, .Hardware => true, .Software => false }
+    if hardware {
+        if t.hardware() is .Some(name) { return .Some(name.clone()) }
+        return t.codec.software()
+    }
+    if t.codec.software() is .Some(name) { return .Some(name.clone()) }
+    if t.codec is .H264 { if nz.ff.encoder_of("h264") is .Some(name) { return .Some(name.clone()) } }
+    t.hardware()
+}
+
+/// The first hardware encoder that opens for this video.
+fn Target.hardware(t: Target) -> Option<str> needs { Choosing } {
+    for name in t.codec.hardware() {
+        if nz.ff.encoder([name.clone()]) is .Some(_) && opens(t, name) { return .Some(name.clone()) }
+    }
+    .None
+}
+
+/// Whether an encoder opened for a video, or failed on it.
+struct Tried { name: str, target: Target, opens: bool }
+
+priv fn opens(t: Target, name: str) -> bool needs { Choosing } {
+    let known = nz.engine.kept { mut s => if s.encoders.find_index({ one => one.name == name && one.target == t }) is .Some(i) { Option.Some(s.encoders[i].opens) } else { Option<bool>.None } }
+    if known is .Some(answer) { return answer }
+    let video = Video { target: t, name: name.clone(), rate: .Quality(nz.engine.export.Quality.Recommended.crf()), speed: "medium" }
+    let opened = match move (try video.open(false)) {
+        .Ok(encoder) => {
+            nz.ff.Encoder.close(move encoder)
+            true
+        }
+        .Err(e) => {
+            std.Log.info("No $name at $t: ${e.full()}")
+            false
+        }
+    }
+    nz.engine.kept { mut s => s.encoders.push(Tried { name: name.clone(), target: t, opens: opened }) }
+    opened
+}
+
+/// Takes the hardware encoder `name` off for this video after it failed partway, so later exports and offers do without
+/// it.
+fn Target.failed(t: Target, name: str) needs { nz.engine.Kept } {
+    nz.engine.kept { mut s =>
+        s.encoders.retain({ one => one.name != name || one.target != t })
+        s.encoders.push(Tried { name: name.clone(), target: t, opens: false })
+    }
+}
+
+/// Why this computer cannot write this video, as a sentence for the user; `.None` when it can.
+pub fn Target.unavailable(t: Target) -> Option<str> needs { Choosing } {
+    if t.encoder(.Auto) is .Some(_) { return .None }
+    let label = t.codec.label()
+    .Some(if nz.ff.encoder(t.codec.hardware()) is .Some(_) {
+        "This computer has no $label encoder that works at this size and frame rate."
+    } else {
+        "This copy of FFmpeg has no $label encoder."
+    })
+}
+
+pub fn Target.offer(t: Target) -> FormatOffer needs { Choosing } {
+    FormatOffer { codec: t.codec, hardware: t.hardware() is .Some(_), software: t.codec.software() is .Some(_), unavailable: t.unavailable() }
+}
+
+/// The sentence for a format nothing here writes.
+fn Target.missing(t: Target) -> nz.engine.Error needs { Choosing } { nz.engine.Error.new("FORMAT_UNAVAILABLE: ${t.unavailable() ?? ""}") }
+
+fn is_hardware(name: str) -> bool { name.ends_with("_videotoolbox") || name.ends_with("_nvenc") || name.ends_with("_qsv") || name.ends_with("_amf") }
+
+/// How much of the picture the file keeps.
+@derive(Copy, Eq, Show)
+enum Rate {
+    /// The x264 CRF of a `Quality`, which each encoder takes as what keeps about the same picture.
+    Quality(u8)
+    /// Bits per second on average.
+    Bits(u32)
+}
+
+/// The x265 CRF that keeps the detail of x264 is about this much higher, in a smaller file.
+priv const HEVC_CRF_OFFSET: u8 = 2
+
+/// The bits per pixel of each frame a hardware encoder writes for the quality x264 keeps at `crf`, as hardware encoders
+/// take a bit rate and no CRF. Each gave Apple's encoders at least the VMAF of x264 at the CRF of each `Quality` on four
+/// 1080p clips, three of people talking and one of a slow screen.
+pub fn hardware_bits_per_pixel(crf: u8, hevc: bool) -> f64 {
+    if hevc { by_quality<f64>(crf, 0.19, 0.11, 0.056) } else { by_quality<f64>(crf, 0.26, 0.15, 0.085) }
+}
+
+priv fn by_quality<T: Copy>(crf: u8, best: T, balanced: T, smaller: T) -> T {
+    if crf <= nz.engine.export.Quality.High.crf() { best } else if crf <= nz.engine.export.Quality.Recommended.crf() { balanced } else { smaller }
+}
+
+/// An encoder and what it is to write.
+struct Video {
+    target: Target
+    /// The encoder, as FFmpeg names it.
+    name: str
+    rate: Rate
+    /// x264's speed preset.
+    speed: str
+}
+
+fn Video.hardware(v: Video) -> bool { is_hardware(v.name) }
+
+/// The pixels it takes. Hardware takes 10 bits only in P010.
+fn Video.pixel(v: Video) -> str {
+    match (v.target.codec, v.hardware()) {
+        (.Prores422, true) => "p210le",
+        (.Prores422, false) => "yuv422p10le",
+        (.Prores4444, true) => "ayuv64le",
+        (.Prores4444, false) => "yuva444p10le",
+        (_, true) if v.target.hdr => "p010le",
+        (_, false) if v.target.hdr => "yuv420p10le",
+        _ => if v.name.ends_with("_qsv") { "nv12" } else { "yuv420p" },
+    }
+}
+
+fn Video.open(v: Video, global_header: bool) -> nz.ff.Encoder needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let (w, h, fps) = v.target.size
+    let format = v.target.codec
+    let o = nz.ff.VideoOptions {
+        name: v.name.clone(), width: w, height: h, format: v.pixel(), time_base: .{ num: 1, den: fps.to_i32() }, frame_rate: .{ num: fps.to_i32(), den: 1 },
+        colors: v.target.colors(), global_header,
+    }
+    if format is .Hevc && v.hardware() { o.profile = .Some(if v.target.hdr { nz.ff.profile.HEVC_MAIN_10 } else { nz.ff.profile.HEVC_MAIN }) }
+    if format.is_prores() {
+        prores(mut o, v)
+    } else if v.hardware() {
+        let bits = match v.rate {
+            .Bits(bits) => bits.to_f64()
+            .Quality(crf) => w.to_f64() * h.to_f64() * fps.to_f64() * hardware_bits_per_pixel(crf, !(format is .H264))
+        }
+        o.bit_rate = .Some(bits.to_i64())
+        if !v.name.ends_with("_videotoolbox") {
+            // Without a peak these keep a constant bit rate, which starves the frames that move.
+            o.max_rate = .Some((bits * 2.0).to_i64())
+            o.buffer_size = .Some(std.f64.min(bits * 2.0, std.i32.MAX.to_f64()).to_i32())
+        }
+    } else {
+        software(mut o, v)
+    }
+    nz.ff.Encoder.video(o) catch { e => fail nz.engine.Error.from_ff(e).within("Opening the ${v.name} encoder failed") }
+}
+
+priv fn prores(mut o: nz.ff.VideoOptions, v: Video) {
+    let profile: u8 = if v.target.codec is .Prores4444 { 4 } else { match v.rate { .Quality(crf) => by_quality<u8>(crf, 3, 2, 1), .Bits(_) => 2 } }
+    o.private.push(("profile", "$profile"))
+    if v.hardware() { return }
+    // Final Cut Pro warns about ProRes that does not name Apple's encoder.
+    o.private.push(("vendor", "apl0"))
+    o.threading = .Some(.Frame { count: 0 })
+}
+
+priv fn software(mut o: nz.ff.VideoOptions, v: Video) {
+    let av1 = v.name == "libsvtav1"
+    let speed = if av1 { if v.speed == "ultrafast" || v.speed == "superfast" || v.speed == "veryfast" { "12" } else { "8" } } else { v.speed.clone() }
+    o.private.push(("preset", speed))
+    // Without loss H.264 takes a profile few players have.
+    if v.name == "libx264" && v.rate != .Quality(0) { o.private.push(("profile", "high")) }
+    if v.name == "libx265" { o.private.push(("x265-params", "log-level=error")) }
+    match v.rate {
+        .Bits(bits) => {
+            o.bit_rate = .Some(bits.to_i64())
+            if av1 {
+                // On its own it went half over the bit rate on a few seconds of a phone held by hand.
+                o.gop = .Some(v.target.size.2 * 2)
+                o.private.push(("svtav1-params", "overshoot-pct=0:maxsection-pct=120"))
+            }
+        }
+        .Quality(crf) => {
+            // Within 1 VMAF of x264 on three of four clips, of people talking and of a phone held by hand.
+            let kept: u8 = match v.target.codec { .Hevc => crf.saturating_add(HEVC_CRF_OFFSET), .Av1 => by_quality<u8>(crf, 22, 32, 40), _ => crf }
+            o.private.push(("crf", "$kept"))
+        }
+    }
+}

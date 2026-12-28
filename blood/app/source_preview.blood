@@ -1,0 +1,15 @@
+/// Playing a file of the project without adding it to the timeline.
+namespace nz.app.source_preview
+
+/// A project of only `asset`, on a canvas of its own size and frame rate, or of 1280×720 for a sound.
+pub fn project(move asset: nz.model.Asset) -> nz.model.Project needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let project = nz.model.Project.new(asset.name)
+    let sound = asset.kind is .Audio
+    project.canvas.width = std.num.max(if sound { 1280 } else { asset.width }, 2) / 2 * 2
+    project.canvas.height = std.num.max(if sound { 720 } else { asset.height }, 2) / 2 * 2
+    if asset.fps > 0.0 { project.canvas.fps = std.num.clamp(asset.fps.round(), 1.0, 120.0).to_u32() }
+    let asset_id = asset.id.clone()
+    let _ = project.apply(.AddAssets { assets: [asset] })?
+    let _ = project.apply(.AddClip { asset_id, start_us: .Some(0), track_id: .None })?
+    project
+}

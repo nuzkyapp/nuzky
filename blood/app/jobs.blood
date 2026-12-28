@@ -77,6 +77,9 @@ pub fn Jobs.cancel(j: Jobs, id: str) -> bool {
     })
 }
 
+/// Whether job `id` runs now.
+pub fn Jobs.runs(j: Jobs, id: str) -> bool { j.running.with_mutex({ mut all => all.any({ r => r.id == id }) }) }
+
 /// Stops every job whose kind is not one of `keep`.
 pub fn Jobs.cancel_all_but(j: Jobs, keep: [str]) {
     j.running.with_mutex({ mut all => for r in all { if !one_of(kind(r.id), keep) { r.end() } } })
@@ -195,4 +198,17 @@ pub fn Project.show_change(p: Project, o: Open) needs { std.sys.Fs, std.Log, nz.
 pub fn Open.state(o: Open, switched: str) -> nz.session.SessionState
     needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
     o.now.with_mutex({ mut p => p.still(o, switched)?.session.state_on(o.timeline)? })
+}
+
+/// What [[Open.edit]] takes.
+pub bundle Placing = { nz.session.Editing, nz.app.Native }
+
+/// Edits the job's project while it is still the open one, or fails with `switched`, and shows the editor what changed.
+pub fn Open.edit(o: Open, switched: str, move cmds: Vec<nz.model.edit.EditCmd>, expect: nz.session.Expect) -> nz.session.EditResult
+    needs { Placing } fails { nz.model.Error } {
+    o.now.with_mutex({ mut p =>
+        let edited = p.still(o, switched)?.session.edit(cmds.clone(), .None, expect)?
+        p.show_change(o)
+        edited
+    })
 }

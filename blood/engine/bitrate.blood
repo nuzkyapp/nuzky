@@ -1,9 +1,0 @@
-namespace nz.engine.encoder
-
-/// The bits per pixel of each frame a hardware encoder writes for the quality x264 keeps at `crf`, as hardware encoders
-/// take a bit rate and no CRF. Each gave Apple's encoders at least the VMAF of x264 at the CRF of each `Quality` on four
-/// 1080p clips, three of people talking and one of a slow screen.
-pub fn hardware_bits_per_pixel(crf: u8, hevc: bool) -> f64 {
-    let (best, balanced, smaller): (f64, f64, f64) = if hevc { (0.19, 0.11, 0.056) } else { (0.26, 0.15, 0.085) }
-    if crf <= 17 { best } else if crf <= 21 { balanced } else { smaller }
-}
