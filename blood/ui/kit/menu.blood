@@ -42,10 +42,10 @@ pub fn submenu<M: std.Storable + std.Clone>(label: str, move items: Vec<MenuItem
 /// The line between groups.
 pub fn line<M: std.Storable + std.Clone>() -> MenuItem<M> { MenuItem<M> { between: true } }
 
-struct QueuedMenu<M> { label: str, items: Vec<MenuItem<M>>, min_w: f32 }
+struct QueuedMenu<M> { label: str, items: Vec<MenuItem<M>>, min_w: f32, exact: bool }
 
 fn QueuedMenu.wrapped<C: std.Storable + std.Clone, M: std.Storable + std.Clone>(move q: QueuedMenu<C>, wrap: |move C| -> M) -> QueuedMenu<M> {
-    let QueuedMenu { label, items, min_w } = move q
+    let QueuedMenu { label, items, min_w, exact } = move q
     let out: Vec<MenuItem<M>> = []
     for i in move items {
         let MenuItem { label: l, icon, dot, keys, hint, off, danger, chosen, format, msg, sub, between } = move i
@@ -58,7 +58,7 @@ fn QueuedMenu.wrapped<C: std.Storable + std.Clone, M: std.Storable + std.Clone>(
         let to: Option<M> = match move msg { .Some(m) => .Some(wrap(move m)), .None => .None }
         out.push(MenuItem<M> { label: move l, icon, dot, keys: move keys, hint: move hint, off: move off, danger, chosen, format, msg: move to, sub: move below, between })
     }
-    QueuedMenu<M> { label: move label, items: move out, min_w }
+    QueuedMenu<M> { label: move label, items: move out, min_w, exact }
 }
 
 fn Ui.menu_of<M: std.Storable + std.Clone>(u: Ui<M>, anchor: ui.Id) -> bool { if u.mem.menu is .Some(m) { m.anchor == anchor } else { false } }
@@ -71,9 +71,10 @@ fn Ui.opens<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, above: bool) -
 
 /// The menu of the control before it, drawn only while it is open: `if u.opener("ratio", "9:16") { u.menu("Ratio", [..]) }`.
 /// Arrows, Home, End and letters move, Enter and Space choose, → and ← open and close a submenu, Esc closes.
-pub fn Ui.menu<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str, move items: Vec<MenuItem<M>>, min_w: f32 = 220.0) {
+/// `exact`: it is no wider than `min_w`, so long names are cut, and its icons are a little smaller, as a clip's menu is.
+pub fn Ui.menu<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str, move items: Vec<MenuItem<M>>, min_w: f32 = 220.0, exact: bool = false) {
     if u.v.is_probe && u.queued.len() > 0 { return }
-    u.queued.push(QueuedMenu<M> { label: label.clone(), items: move items, min_w })
+    u.queued.push(QueuedMenu<M> { label: label.clone(), items: move items, min_w, exact })
 }
 
 /// A right click on what was drawn last, or the Menu key and Shift+F10 while it has the keyboard, opens a menu at the
@@ -131,7 +132,7 @@ fn Ui.menu_size<M: std.Storable + std.Clone>(mut u: Ui<M>, items: Vec<MenuItem<M
     (std.num.min<f32>(w, std.num.min<f32>(420.0, u.mem.w - 16.0)), h)
 }
 
-fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, items: Vec<MenuItem<M>>, x: f32, y: f32, w: f32, h: f32, marked: Option<u64>, open_sub: Option<u64>, sub: bool) {
+fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, items: Vec<MenuItem<M>>, x: f32, y: f32, w: f32, h: f32, marked: Option<u64>, open_sub: Option<u64>, sub: bool, small: bool = false) {
     let tall = std.num.min<f32>(h, u.mem.h - 16.0)
     u.at("$key-at", x, y) { mut u =>
         u.col(key, Lay { w: .Px(w), h: .Px(tall), radius: 12.0, pad: pad(4.0, 4.0), clip: tall < h }.overlay()) { mut u =>
@@ -151,11 +152,12 @@ fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
                 let ink = if e.danger && !off { DANGER } else { FG }
                 let (g, row) = u.open_control("$key-$i", e.label, Lay { w: .Fill, h: .Px(28.0), radius: 6.0, pad: pad(8.0, 0.0), gap: 8.0, align: .Center, fill: if here { white(0.08) } else { CLEAR } }, stand, move how, move act)
                 u.dimmed(off)
-                u.row("", w: .Px(16.0), h: .Px(16.0), align: .Center, justify: .Center) { mut u =>
+                let size: f32 = if small { 14.0 } else { 15.0 }
+                u.row("", w: .Px(if small { 14.0 } else { 16.0 }), h: .Px(16.0), align: .Center, justify: .Center) { mut u =>
                     if e.chosen == .Some(true) { u.icon(nz.ui.icons.CHECK, size: 15.0, ink: ACCENT) }
                     else if e.dot is .Some(ink) { u.shape("dot", w: .Px(14.0), h: .Px(14.0), radius: ROUND, fill: ink, line: white(0.18)) }
                     else if e.format is .Some((w, h)) { u.format_shape(w, h, 14.0, MUTED) }
-                    else if e.icon is .Some(icon) { u.icon(icon, size: 15.0, ink: if e.danger { DANGER } else { MUTED }) }
+                    else if e.icon is .Some(icon) { u.icon(icon, size: size, ink: if e.danger { DANGER } else { MUTED }) }
                 }
                 u.words(e.label, Type { ink, fit: .Cut })
                 if e.hint != "" { u.words(e.hint, Type { size: 12.0, ink: MUTED }) }
@@ -179,7 +181,8 @@ fn Ui.draw_menu<M: std.Storable + std.Clone>(mut u: Ui<M>) {
     let .Some(m) = u.mem.menu else { return }
     if u.queued.len() == 0 { return }
     let .Some(q) = u.queued.try_remove(0) else { return }
-    let (w, h) = u.menu_size(q.items, q.min_w)
+    let (need, h) = u.menu_size(q.items, q.min_w)
+    let w = if q.exact { q.min_w } else { need }
     let x = std.num.max<f32>(8.0, std.num.min<f32>(if m.end { m.x - w } else { m.x }, u.mem.w - w - 8.0))
     let top = if m.above { std.num.max<f32>(8.0, m.y - h) } else if m.y + h > u.mem.h - 8.0 { std.num.max<f32>(8.0, u.mem.h - h - 8.0) } else { m.y }
     let marked = if m.fresh && m.keyboard { start(q.items) } else { m.marked }
@@ -196,7 +199,7 @@ fn Ui.draw_menu<M: std.Storable + std.Clone>(mut u: Ui<M>) {
     let clear = u.v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
     u.v.button_box("away", "Close the menu", .Fill, .Fill, clear, .Own { own: .CloseMenu { back: false } })
     u.v.on_input { move e => match e.kind { .Down { .. } => ui.Reply<Act<M>>.Send(.Own { own: .CloseMenu { back: false } }), _ => .Pass } }
-    u.menu_box("menu", q.label, q.items, x, top, w, h, marked, m.sub, false)
+    u.menu_box("menu", q.label, q.items, x, top, w, h, marked, m.sub, false, q.exact)
     let in_sub = false
     if m.sub is .Some(si) && si < q.items.len() && q.items[si].sub.len() > 0 {
         let inner = q.items[si].sub.clone()

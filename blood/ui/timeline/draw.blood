@@ -30,7 +30,6 @@ fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 priv fn lanes(e: nz.ui.Editor, p: nz.model.Project, sw: f32, sh: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let l = places(e, p)
     let s: view State = e.screens.timeline
-    let cover = e.deliverable is .Cover
     let view = l.w - HEADER_COL
     u.stack("timeline", w: .Px(sw + 1.0), h: .Px(sh)) { mut u =>
         u.put("ruler", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: 0.0, w: view, h: RULER_H }, nz.ui.kit.Lay { clip: true }) { mut u => ruler(e, p, l, mut u) }
@@ -48,14 +47,13 @@ priv fn lanes(e: nz.ui.Editor, p: nz.model.Project, sw: f32, sh: f32, mut u: nz.
         }
         let room = larger(1.0, l.h - l.lanes_top)
         u.put("lanes", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: l.lanes_top, w: view, h: room }, nz.ui.kit.Lay { clip: true }) { mut u => clips(e, p, l, view, room, mut u) }
-        u.put("over", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: 0.0, w: view, h: sh }, nz.ui.kit.Lay { clip: true }) { mut u => over_lanes(e, p, l, view, sh, mut u) }
         u.put("reach", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: 0.0, w: view, h: l.h }, nz.ui.kit.Lay {}) { mut u => surface(e, p, l, mut u) }
         if band_shown(e) { u.put("band", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: RULER_H, w: view, h: BAND_H }, nz.ui.kit.Lay {}) { mut u => chapter_band(e, p, l, mut u) } }
+        u.put("over", nz.ui.kit.Spot { x: 1.0 + HEADER_COL, y: 0.0, w: view, h: sh }, nz.ui.kit.Lay { clip: true }) { mut u => over_lanes(e, p, l, view, sh, mut u) }
         u.put("heads-room", nz.ui.kit.Spot { x: 1.0, y: l.lanes_top, w: HEADER_COL, h: room }, nz.ui.kit.Lay { fill: nz.ui.kit.WELL }) { mut u => heads(e, p, l, mut u) }
         if l.across { bar(e, l, true, nz.ui.kit.Spot { x: 1.0, y: l.h, w: l.w, h: BAR }, mut u) }
         if l.down { bar(e, l, false, nz.ui.kit.Spot { x: 1.0 + l.w, y: 0.0, w: BAR, h: l.h }, mut u) }
         if e.project() is .Some(open) { if u.has_menu(CLIP_MENU) { if s.menu is .Some(id) { clip_menu(e, open, id, mut u) } } }
-        let _ = cover
     }
     u.on_wheel { t => nz.ui.kit.Took<nz.ui.Msg>.Say(pane_wheel(t)) }
 }
@@ -145,7 +143,7 @@ priv fn ruler(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.kit.
         let x = l.at(end)
         let y: f32 = 0.0
         while y < RULER_H { u.paint(nz.ui.kit.Spot { x, y, w: 1.0, h: 3.0 }, nz.ui.kit.MUTED); y += 6.0 }
-        if x > -4.0 && x < l.w - HEADER_COL { u.put("video-end", nz.ui.kit.Spot { x: x - 4.0, y: 0.0, w: 8.0, h: RULER_H }, nz.ui.kit.Lay {}) { mut u => () }; u.tip(END_TIP) }
+        if x > -4.0 && x < l.w - HEADER_COL { u.put("video-end", nz.ui.kit.Spot { x: x - 4.0, y: 0.0, w: 8.0, h: RULER_H }, nz.ui.kit.Lay {}) { mut _u => () }; u.tip(END_TIP) }
     }
 }
 
@@ -219,17 +217,16 @@ priv fn clips(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, room: 
                 let t: view nz.model.Track = p.tracks[index]
                 let on_main = t.id == nz.model.edit.MAIN_TRACK
                 u.put("row-${t.id}", nz.ui.kit.Spot { x: 0.0, y, w: view, h: r.h }, nz.ui.kit.Lay { fill: nz.ui.kit.PANEL, radius: 6.0 }) { mut u =>
-                    if landing is .Some(at) { if !at.over { u.dashes(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: view, h: r.h }, 0.0, nz.ui.kit.white(0.2)) } }
+                    if landing is .Some(at) { if !at.over { u.dashes(nz.ui.kit.Spot { x: -8.0, y: -1.0, w: view + 16.0, h: r.h + 2.0 }, 0.0, nz.ui.kit.white(0.2)) } }
                     if on_main && empty && peek is .None { empty_lane(view, r.h, mut u) }
+                    if drag is .Some(d) && !(on_main && layout is .Some(_)) {
+                        for c in t.clips { if is_carried(d, c.id) { u.dashes(nz.ui.kit.Spot { x: l.at(c.start_us) + CLIP_INSET, y: 0.0, w: l.clip_w(c.duration_us).to_f32(), h: r.h }, 7.0, nz.ui.kit.MUTED.fade(0.5)) } }
+                    }
                     for i in 0..t.clips.len() {
                         let c: view nz.model.Clip = t.clips[i]
                         let look = shown_as(e, p, t, c, peek, marks, chosen, target)
                         if drag is .Some(d) {
-                            let carried = d.clip.id == c.id || nz.ui.project.has(d.moving.group, c.id) || nz.ui.project.has(d.moving.block, c.id)
-                            if carried {
-                                if !(on_main && layout is .Some(_)) { u.dashes(nz.ui.kit.Spot { x: l.at(c.start_us) + CLIP_INSET, y: 0.0, w: l.clip_w(c.duration_us).to_f32(), h: r.h }, 7.0, nz.ui.kit.MUTED.fade(0.5)) }
-                                continue
-                            }
+                            if is_carried(d, c.id) { continue }
                             if on_main { if layout is .Some(m) { if m.of(i) is .Some(at) { look.start_us = at.start_us; look.duration_us = at.duration_us } } }
                         } else if s.drag is .Some(d) { if d.moved && d.mode.fades() && d.clip.id == c.id { if c.content is .Media(m) { let us = drag_fade(d); look.fades = .Some(if d.mode is .FadeIn { (us, m.fade_out_us) } else { (m.fade_in_us, us) }) } } }
                         if slides.len() > 0 { look.slide = slides.lookup(c.id) ?? 0.0 }
@@ -248,13 +245,15 @@ priv fn clips(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, room: 
                 }
             }
             .Overlay => overlay_lane(e, p, l, media, landing, y, r.h, view, empty, mut u)
-            .NewSound => u.put("new-audio-track", nz.ui.kit.Spot { x: LANE_PAD, y, w: view, h: 2.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.ACCENT, radius: 1.0 }) { mut u => () }
+            .NewSound => u.put("new-audio-track", nz.ui.kit.Spot { x: LANE_PAD, y, w: view, h: 2.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.ACCENT, radius: 1.0 }) { mut _u => () }
             .Recording => recording(e, l, y, r.h, mut u)
         }
     }
     stops(e, p, l, room, main, cuts, mut u)
     if drag is .Some(d) { ghosts(e, p, l, d, layout, room, mut u) }
 }
+
+priv fn is_carried(d: Drag, id: str) -> bool { d.clip.id == id || nz.ui.project.has(d.moving.group, id) || nz.ui.project.has(d.moving.block, id) }
 
 priv fn empty_lane(view: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let look = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
@@ -410,7 +409,7 @@ priv fn stops(e: nz.ui.Editor, p: nz.model.Project, l: Places, room: f32, main: 
                 let key = "clip-${c.id}"
                 let empty = p.clip_asset(c) is .Some(a) && a.empty_shot
                 let says = clip_says(p, t, c, is_missing(e, c))
-                let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(nz.ui.project.has(e.selection, c.id)), group, home: !cover && home == .Some(c.id.clone()), tip: if empty { "${clip_label(p, c)}, ${nz.ui.time.format_duration(c.duration_us)}. Drop a video or picture here" } else { "" } }
+                let how = nz.ui.kit.Hit<nz.ui.Msg> { ring: 2.0, role: .Option, on: .Some(nz.ui.project.has(e.selection, c.id)), group, home: !cover && home == .Some(c.id.clone()), tip: if empty { "${clip_label(p, c)}, ${nz.ui.time.format_duration(c.duration_us)}. Drop a video or picture here" } else { "" } }
                 let id = c.id.clone()
                 let here = u.stop(key, says, nz.ui.kit.Spot { x: from.to_f32(), y: top, w: (to - from).to_f32(), h: tall }, move how, 8.0, me(.ClipPress { id: id.clone() }), { press => if !cover && takes(press) { Option<nz.ui.Msg>.Some(me(.ClipKey { id: id.clone(), press })) } else { .None } })
                 if here { found = .Some(c.id.clone()) }
@@ -429,7 +428,7 @@ priv fn stops(e: nz.ui.Editor, p: nz.model.Project, l: Places, room: f32, main: 
                 let x = larger(0.0, smaller(k.x.to_f32() - HEADER_COL - 8.0, view - 16.0))
                 let locked = held_back(e) && c.transition_in is .None
                 let id = c.id.clone()
-                let here = u.stop("cut-${c.id}", says, nz.ui.kit.Spot { x, y: larger(0.0, y + (r.h - 16.0) * 0.5), w: 16.0, h: 16.0 }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(k.on), off: if locked { .Some(nz.ui.kit.AI_EDITING) } else { .None }, tip: if k.quiet { "" } else { tip } }, 5.0, me(.CutPress { id: id.clone() }), { _p => Option<nz.ui.Msg>.None })
+                let here = u.stop("cut-${c.id}", says, nz.ui.kit.Spot { x, y: larger(0.0, y + (r.h - 16.0) * 0.5), w: 16.0, h: 16.0 }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(k.on), off: if locked { .Some(nz.ui.kit.AI_EDITING) } else { .None }, tip: if k.quiet { "" } else { tip } }, 5.0, me(.CutPress { id }), { _p => Option<nz.ui.Msg>.None })
                 if here { cut = .Some(c.id.clone()) }
             }
         }
@@ -473,7 +472,7 @@ priv fn over_lanes(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, s
         u.paint(nz.ui.kit.Spot { x: l.at(us), y: 0.0, w: 1.0, h: l.h }, nz.ui.kit.WARN)
     } } }
     if dragged_media(e) is .Some(m) { if target_at(e, p, l, m) is .None { if landing_at(e, p, l, m) is .Some(to) { if !to.over {
-        u.paint(nz.ui.kit.Spot { x: l.at(to.line_us), y: 0.0, w: 2.0, h: l.h }, nz.ui.kit.ACCENT)
+        u.paint(nz.ui.kit.Spot { x: l.at(to.line_us), y: RULER_H, w: 2.0, h: l.h - RULER_H }, nz.ui.kit.ACCENT)
         let _ = u.see(nz.ui.kit.Seen { id: u.child_id("drop-line"), key: "drop-line", role: .Group })
     } } } }
     let text = nz.ui.time.format_time(head_time(e, p), nz.ui.time.tick_step(l.zoom) < 1.0)
