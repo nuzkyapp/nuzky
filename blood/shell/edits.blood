@@ -118,6 +118,24 @@ fn App.fonts(a: App) -> nz.app.api.FontFamilies needs { nz.engine.render.Letteri
     })
 }
 
+/// A sample of a text style, drawn as a video would show it; None when `name` says no style.
+fn App.style_sample(a: App, name: str) -> Option<nz.app.api.Picture> needs { nz.engine.render.Lettering } {
+    let .Some(ask) = nz.ui.swatch.asked(name) else { return .None }
+    a.texts.with_mutex({ mut held =>
+        let texts = std.mem.replace(mut held, .None)
+        let renderer = if move texts is .Some(r) { move r } else { nz.engine.render.text_renderer() }
+        let style = ask.fitted(renderer.line_width(ask.text, ask.style))
+        let lit: Option<nz.text.Range> = if ask.lit is .Some((start, end)) { .Some(nz.text.Range { start, end }) } else { .None }
+        let keys: Vec<nz.text.Range> = if ask.key is .Some((start, end)) { [nz.text.Range { start, end }] } else { [] }
+        let drawn = renderer.render_spoken(ask.text, style, 2.0, 8192.0, lit, keys)
+        let out: Option<nz.app.api.Picture> = .None
+        if renderer.picture(drawn) is .Some(t) { out = .Some(nz.app.api.Picture { width: ask.w.to_u32(), height: ask.h.to_u32(), rgba: ask.framed(t.data, t.width.to_u64(), t.height.to_u64()) }) }
+        let before = std.mem.replace(mut held, .Some(move renderer))
+        if move before is .Some(old) { nz.text.TextRenderer.close(move old) }
+        out
+    })
+}
+
 /// The weights a text in `family` can pick; a family this computer lacks gives those of the font drawn instead.
 fn App.font_weights(a: App, family: Option<str>) -> Vec<u16> needs { nz.engine.render.Lettering } {
     a.texts.with_mutex({ mut held =>

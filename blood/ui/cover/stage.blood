@@ -1,0 +1,149 @@
+/// The cover in place of the video: drawn by the engine as the export draws it, with its picture, images and texts to drag, a
+/// chip for what it waits for, and under it the frame's time and the format in place of the transport.
+namespace nz.ui.cover.stage
+
+pub const PLACE: nz.ui.Place = .Preview
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { nz.ui.cover.open(e) && e.snap is .Some(_) }
+
+priv fn me(move m: nz.ui.cover.Msg) -> nz.ui.Msg { nz.ui.cover.me(move m) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.cover.State = e.screens.cover
+    let (left, top) = nz.ui.preview.stage.INSET
+    let room = s.area.w + left * 2.0
+    let under = nz.ui.preview.stage.under(e)
+    u.col("preview-pane", w: .Fill, h: .Fill, fill: nz.ui.kit.STAGE, radius: if e.play.full { 0.0 } else { 12.0 }) { mut u =>
+        u.col("area", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top, right: left, left }) { mut u =>
+            u.sized("cover-area", (s.area.w, s.area.h), { w, h => me(.Sized { w, h }) })
+            u.stack("cover-area", w: .Fill, h: .Fill, clip: true) { mut u =>
+                if e.duration_us() <= 0 {
+                    u.col("no-video", w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: nz.ui.kit.pad(24.0, 24.0)) { mut u => u.label("Add a video to the timeline to make a cover.", ink: nz.ui.kit.MUTED, side: .Center, fit: .Wrap) }
+                } else { cover(e, mut u) }
+            }
+        }
+        let capsule = nz.ui.preview.stage.capsule(e)
+        u.col("under", w: .Fill, h: .Px(under), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 11.0, right: 8.0, bottom: 10.0, left: 8.0 }) { mut u =>
+            if capsule != .None { u.row("run-over", w: .Hug, h: .Px(32.0)) { mut u => nz.ui.run_capsule.draw(e, 32.0, false, mut u) } }
+            bar(e, mut u, room)
+        }
+    }
+}
+
+priv fn cover(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.cover.State = e.screens.cover
+    let f = nz.ui.cover.fit(e)
+    if f.w <= 0.0 || f.h <= 0.0 { return }
+    u.at("cover-at", f.x, f.y) { mut u =>
+        u.stack("cover-stage", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+            nz.ui.preview.stage.ground(mut u, f.w, f.h)
+            if s.view is .Some(_) { u.stack("canvas", w: .Px(f.w), h: .Px(f.h)) { mut u => let _ = u.video("picture", nz.ui.cover.CANVAS, f.w, f.h); u.says("${nz.ui.cover_parts.format_of(s.format).label} as it exports") } }
+            else if s.view_error is .None { nz.ui.preview.stage.waits(mut u, f.w, f.h, "Drawing the cover") }
+            if s.view_error is .Some(why) {
+                u.stack("cover-failed", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+                    u.tint(0.0, 0.0, f.w, f.h, nz.ui.kit.black(0.8))
+                    u.col("why", w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: nz.ui.kit.pad(24.0, 24.0)) { mut u =>
+                        u.icon(nz.ui.icons.ALERT_CIRCLE, size: 18.0, ink: nz.ui.kit.DANGER)
+                        u.label(why, side: .Center, fit: .Wrap)
+                    }
+                }
+            }
+        }
+    }
+    if s.view is .Some(_) { parts(e, mut u, f) }
+    u.at("chip-at", f.x + 8.0, f.y + 8.0) { mut u => chip(e, mut u, f.w - 16.0) }
+}
+
+/// The box of what is selected, over an area that takes the pointer for all of the cover.
+priv fn parts(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit) {
+    let s: view nz.ui.cover.State = e.screens.cover
+    let k = f.w.to_f64() / nz.ui.cover_parts.format_of(s.format).width.to_f64()
+    let holds = nz.ui.cover.holds(e)
+    u.at("parts-at", f.x, f.y) { mut u =>
+        u.hand("cover-parts", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { h =>
+            let at = nz.ui.hit.pt(h.x / k, h.y / k)
+            match h.kind {
+                .Down { .. } => .Some(me(.Down { at, k, steps: h.shift }))
+                .Move => if holds { .Some(me(.Move { at, k, steps: h.shift })) } else { .None }
+                .Up | .Cancel => .Some(me(.Up))
+                .Leave => .None
+            }
+        }) { mut _u => }
+    }
+    let .Some(part) = s.selected else { return }
+    let box: Option<nz.ui.hit.Quad> = .None
+    if s.live is .Some(l) { box = .Some(l.corners) } else { for l in nz.ui.cover.layers(e) { if l.part == part { box = .Some(l.corners) } } }
+    let .Some(corners) = box else { return }
+    nz.ui.preview.layers.box(mut u, f, nz.ui.preview.layers.Shown { corners: nz.ui.preview.layers.scaled(corners, k), handles: nz.ui.cover.free(e), held: holds }, { mode, kind, at, steps =>
+        let on = nz.ui.hit.pt(at.x / k, at.y / k)
+        match kind {
+            .Down { .. } => .Some(me(.Hold { mode, at: on }))
+            .Move => if holds { .Some(me(.Move { at: on, k, steps })) } else { .None }
+            .Up | .Cancel => .Some(me(.Up))
+            .Leave => .None
+        }
+    })
+    if s.live is .Some(l) { nz.ui.preview.layers.guides(mut u, f, l.guides, k) }
+}
+
+/// One chip at the top left of the cover for what it is waiting for, with one way on.
+priv fn chip(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let s: view nz.ui.cover.State = e.screens.cover
+    if nz.ui.cover.working(e) is .Some(j) {
+        let what: str = (j.phase ?? j.label).clone()
+        says(mut u, room, .None, true, "$what${if j.progress > 0.0 { " ${nz.ui.time.round(j.progress.to_f64() * 100.0)}%" } else { "…" }}", "", .Some(("Stop", me(.Stop { job: j.id.clone() }))))
+        return
+    }
+    if !(s.view is .Some(v) && v.mask_missing) { return }
+    let models = nz.ui.cover.models(e)
+    if models is .Some(m) { if m.unavailable is .Some(why) { says(mut u, room, .None, false, nz.ui.cover.CANNOT_CUT_OUT.clone(), why.clone(), .None); return } }
+    let here = nz.ui.cover.can_cut_out(e)
+    if s.failed is .Some(why) {
+        says(mut u, room, .Some(nz.ui.kit.DANGER), false, why.clone(), why.clone(), .Some((if s.damaged { "Download again" } else { "Try again" }, me(if here && !s.damaged { .CutOut } else { .Models }))))
+        return
+    }
+    if models is .Some(m) && !m.downloaded { says(mut u, room, .None, false, "Cutting out the person needs the cover models", "", .Some(("Download ${m.size_mb} MB", me(.Models)))); return }
+    says(mut u, room, .None, false, "Not cut out yet", "", .Some(("Cut out", me(.CutOut))))
+}
+
+priv fn says(mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32, alert: Option<nz.ui.kit.Ink>, busy: bool, move text: str, move tip: str, move act: Option<(str, nz.ui.Msg)>) {
+    let beside: f32 = if act is .Some((label, _)) { std.f32.ceil(u.width_of(label, size: 11.0, weight: .Medium)) + 16.0 + 6.0 + 4.0 } else { 8.0 }
+    let sign: f32 = if busy || alert is .Some(_) { 19.0 } else { 0.0 }
+    u.veiled("cover-chip", nz.ui.kit.Lay { w: .Hug, h: .Px(28.0), gap: 6.0, radius: 8.0, align: .Center, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.Edges { left: 8.0, right: if act is .Some(_) { 4.0 } else { 8.0 } } }) { mut u =>
+        if busy { u.spinner(13.0) }
+        if alert is .Some(ink) { u.icon(nz.ui.icons.ALERT_CIRCLE, size: 13.0, ink: ink) }
+        let left = std.num.max<f32>(0.0, room - 8.0 - sign - beside)
+        // A picture too narrow for a few letters shows only the button.
+        if left < 24.0 { u.row("", w: .Px(left)) { mut _u => } } else { u.label(text, size: 12.0, tabular: true, max_w: left, ink: if act is .None { nz.ui.kit.MUTED } else { nz.ui.kit.FG }) }
+        if tip != "" { u.tip(tip) }
+        if act is .Some((label, msg)) { u.button("cover-chip-act", label, msg.clone(), nz.ui.preview.status.small(.Secondary, .None, "")) }
+    }
+}
+
+/// In place of the transport: the frame's time, or the image the cover is made from, and the format.
+priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let s: view nz.ui.cover.State = e.screens.cover
+    let narrow = room <= 460.0
+    let w = std.num.max<f32>(0.0, std.num.min<f32>(620.0, room - 16.0))
+    let middle: f32 = if narrow { 112.0 } else { 200.0 }
+    let side = std.num.max<f32>(0.0, (w - 24.0 - 16.0 - middle) / 2.0)
+    let made = nz.ui.cover.made(e, s.format)
+    let image: Option<str> = if made is .Some(t) { if t.image is .Some(id) { if e.project() is .Some(p) { if p.asset(id) is .Some(a) { .Some(a.name.clone()) } else { .None } } else { .None } } else { .None } } else { .None }
+    let time: i64 = if made is .Some(t) { t.time_us } else { e.time_us }
+    u.row("cover-bar", nz.ui.kit.Lay { w: .Px(w), h: .Px(44.0), radius: nz.ui.kit.ROUND, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 18.0, right: 6.0 } }.bar()) { mut u =>
+        u.row("cover-frame", w: .Px(side), gap: if image is .Some(_) { 6.0 } else { 0.0 }, align: .Center) { mut u =>
+            if image is .Some(name) {
+                if !narrow { u.label("Image", weight: .Medium) }
+                u.button("use-frame", "Use frame", me(.UseFrame), pill: true, h: 24.0, size: 12.0, side: .Some(10.0), tip: "Replace $name with the frame at the playhead", off: if e.lock() is .Some(_) { .Some(nz.ui.kit.AI_EDITING) } else { .None })
+            } else {
+                if !narrow { u.label("Frame ", ink: nz.ui.kit.MUTED) }
+                u.label(nz.ui.time.format_time(time), weight: .Medium, tabular: true, fit: .Cut)
+            }
+        }
+        let options: Vec<nz.ui.kit.Opt> = []
+        for f in nz.ui.cover_parts.formats() { options.push(nz.ui.kit.Opt { id: f.key.clone(), label: if narrow { f.short.clone() } else { f.label.clone() }, tip: "${f.width}×${f.height}", name: f.label.clone() }) }
+        u.segments("cover-format", "Cover format", nz.ui.cover_parts.format_of(s.format).key, options, w: .Px(middle)) { id => me(.Format { to: if id == "youtube_16x9" { .Youtube16x9 } else { .Cover9x16 } }) }
+    }
+}

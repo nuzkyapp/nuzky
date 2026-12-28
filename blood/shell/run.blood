@@ -1,15 +1,15 @@
 /// The life of the program.
 namespace nz.shell
 
-/// Where the fonts of the interface are.
-struct Fonts { inter: str, geist: str, lucide: str }
+/// Where the fonts of the interface are, and those a text can have, whose names the pickers write in the fonts themselves.
+struct Fonts { inter: str, geist: str, lucide: str, texts: Vec<str> }
 
 /// The files that came with the program, beside it in the app's folder.
 priv fn bundled_fonts() -> Fonts needs { Native } {
     let out = Vec.filled<u8>(4096, 0)
     let n = Native.resources(mut out.slice_mut(0, 4096))
     let folder = std.path.join(std.text.from_utf8_lossy(out.view_of()[0..n]), "fonts")
-    Fonts { inter: std.path.join(folder, "Inter.ttf"), geist: std.path.join(folder, "GeistMono.woff2"), lucide: std.path.join(folder, "lucide.woff2") }
+    Fonts { inter: std.path.join(folder, "Inter.ttf"), geist: std.path.join(folder, "GeistMono.woff2"), lucide: std.path.join(folder, "lucide.woff2"), texts: [std.path.join(folder, "texts/${f.file}") for f in nz.text.manifest() if f.family != nz.text.DEFAULT_FAMILY] }
 }
 
 bundle Rooted = { Around, nz.engine.Kept, nz.graphics.Kept, nz.vision.Kept, nz.graphics.Stage, nz.model.edit.Drawing, ui.WindowHost, nz.sys.Fonts }

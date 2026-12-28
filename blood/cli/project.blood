@@ -11,6 +11,7 @@ struct Setup {
 
 /// The system's cache folder of this user, with a folder of Nuzky's own.
 pub fn cache_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } {
+    if nz.sys.Vars.var("NUZKY_CACHE_DIR") is .Some(dir) && dir.starts_with("/") { return dir }
     let home = nz.sys.Machine.home()
     let system: Option<str> = match std.os.target() {
         .Windows => nz.sys.Vars.var("LOCALAPPDATA")

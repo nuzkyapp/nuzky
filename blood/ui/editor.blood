@@ -43,6 +43,8 @@ enum Inner {
     AskKeys
     Thumb { asset_id: str, path: str }
     Strip { asset_id: str, path: str }
+    /// A sample of a text style is drawn.
+    Sample { name: str }
     Wave { key: str, first: u64, last: u64, generation: u64 }
     WaveAgain { key: str }
     Bytes { path: str }
