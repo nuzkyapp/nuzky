@@ -442,7 +442,8 @@ test "graphics" {
         t.d.type_text("Dianne Glavaš-Novotná")
         t.settle()
         assert values(t, id) == "{}"
-        t.key("Enter")
+        t.key("Tab")
+        assert t.d.focused() == "input-jobTitle"
         assert values(t, id) == r#"{"name":"Dianne Glavaš-Novotná"}"# && t.d.on("input-name")?.value == "Dianne Glavaš-Novotná"
         t.d.focus("")
         t.key("Ctrl+Z")

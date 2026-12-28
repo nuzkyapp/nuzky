@@ -130,6 +130,10 @@ test "the move between two keyframes takes a preset, a dragged handle, keys, num
         t.click("tabs/transform")?
         assert !t.d.shows("curve-handle-0")
         t.wait(1)
+        t.d.click("curve-preset/Smooth")?
+        t.settle()
+        assert ease(t, 0) == .Smooth && plays(mut t, .Some(0)) && t.d.state.screens.move_sweep.on is .None
+        t.d.motion = true
         t.d.click("curve-preset/Ease out")?
         t.settle()
         assert ease(t, 0) == .EaseOut
@@ -175,6 +179,10 @@ test "the move between two keyframes takes a preset, a dragged handle, keys, num
         assert t.d.state.stored.text("nuzky.curves") is .Some(kept) && kept.contains("My curve 1")
         t.click("curve-preset/Linear")?
         assert ease(t, 1) == .Linear
+        t.d.hover("own-My curve 1")?
+        t.click("more-My curve 1")?
+        assert t.d.shows("menu")
+        t.key("Esc")
         t.click("own-My curve 1")?
         assert nz.ui.keyframes.same_ease(ease(t, 1), now)
         t.click("curve-preset/Ease in")?
@@ -215,9 +223,14 @@ test "a voice, an equalizer or a room is listened to before it is chosen, and ch
         assert m.voice_effect.kind == .Robot && m.room.kind == .Hall && m.equalizer.treble_db == 5.0 && clip(t, "a").duration_us == 10_000_000
         assert !t.d.shows("cut-off")
         t.click("listen-radio")?
+        t.click("voice-changer/fold")?
+        assert !t.backend.playing
+        t.click("voice-changer/fold")?
         t.click("listen-radio")?
+        t.click("tabs/color")?
         assert !t.backend.playing
 
+        t.click("tabs/audio")?
         select(mut t, "b")
         t.click("choice-hall")?
         assert t.d.text("cut-off").contains("cut off 2.3 s early")
@@ -329,6 +342,9 @@ test "the beat of a song is found, its rhythms say what each would cut, and a cu
         assert said.contains("99 BPM · beat from 00:18") && said.contains("12 clips from your 6 videos · their sound muted")
         assert said.contains("City walk drops where its beat starts, at 00:18, so here this is the same as Calm.")
         assert t.d.on("rhythm-builds")?.on == .Some(true) && t.d.on("rhythm-fast")?.value == "40 clips"
+        t.d.focus("")
+        t.say(nz.ui.panel.tools.me(.Beats { clip_id: "m" }))
+        assert t.d.focused() == "rhythm-builds"
         t.click("rhythm-fast")?
         assert t.d.text("beats").contains("40 clips from your 6 videos") && t.d.text("beats").contains("A cut on every beat after the intro.")
         t.click("beat-details")?
@@ -411,6 +427,11 @@ test "a speed typed for a take moves its captions and the b-roll with the pictur
         assert media(t, "a") is .Some(up) && up.ramp[0].speed > 1.3
         t.key("Ctrl+Z")
         assert media(t, "a") is .Some(back) && back.ramp[0].speed == 1.0
+        t.d.focus("")
+        t.d.drag("ramp-point-1", 0.0, -20.0)?
+        t.settle()
+        t.key("Delete")
+        assert media(t, "a") is .Some(kept) && kept.ramp.len() == 3
     }
 }
 
