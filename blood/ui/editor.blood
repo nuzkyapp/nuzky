@@ -198,6 +198,8 @@ pub struct Editor {
     /// The engine's `Transport.generation`; None from a seek here until the engine reports its own, so no frame drawn before
     /// moves the playhead back.
     pub generation: Option<u32> = .None
+    /// The times sought here since the engine last reported one that counts.
+    sought: Vec<i64> = []
     pub play: nz.ui.playing.Playing = nz.ui.playing.Playing {}
     pub item: Option<Item> = .None
     /// Timeline zoom in pixels per second, and how far its lanes are scrolled, which the timeline keeps up to date.

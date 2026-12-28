@@ -2,7 +2,7 @@
 import json
 import shutil
 
-from app import Failed, clips
+from app import clips
 from rig import MEDIA, ROOT, SAMPLE, SECOND, Person, journey
 
 

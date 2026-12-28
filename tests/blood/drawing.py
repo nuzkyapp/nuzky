@@ -3,7 +3,7 @@ import json
 import shutil
 
 from app import clips
-from rig import MEDIA, ROOT, SAMPLE, SECOND, Agent, Person, agree, alike, changed, ffmpeg, frame, gallery, journey, models_served, place
+from rig import MEDIA, SAMPLE, SECOND, Agent, Person, agree, alike, changed, ffmpeg, gallery, journey, models_served, place
 
 PLAIN = {"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1}
 

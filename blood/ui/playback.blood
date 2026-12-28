@@ -8,13 +8,15 @@ pub fn Editor.seek(mut e: Editor, t_us: i64) {
     e.close_item()
     e.time_us = std.num.max(0, std.num.min(end, t_us))
     e.seeks += 1
+    if e.generation is .Some(_) { e.sought.clear() }
     e.generation = .None
+    e.sought.push(e.time_us)
     e.ask(.Seek { t_us: e.time_us })
 }
 
 /// Whether this is the engine's word of a seek before the last one, whose own is still to come. Without telling them apart a key
 /// pressed quickly would step from where the playhead was before.
-fn Editor.awaits_later_seek(e: Editor, transport: nz.preview.Transport) -> bool { e.generation is .None && !transport.playing && transport.t_us != e.time_us }
+fn Editor.awaits_later_seek(e: Editor, transport: nz.preview.Transport) -> bool { e.generation is .None && !transport.playing && transport.t_us != e.time_us && e.sought.contains(transport.t_us) }
 
 /// Moves the playhead past the entry animation of a clip starting at `start_us` when it stands inside it, so the text shows.
 pub fn Editor.show_past_entry(mut e: Editor, start_us: i64, anim_in: Option<nz.model.Animation>) {
