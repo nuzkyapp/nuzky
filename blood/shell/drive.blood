@@ -14,7 +14,7 @@
 /// - `screenshot` with `path`, of the window's picture as a PNG;
 /// - `wait` with `ms`, and with `key` until it shows, or no longer with `gone`;
 /// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
-/// - `ask` with `name` and `args`: a request, as drive_ask.blood says; `events`: what the app said since they were asked for last;
+/// - `ask` with `name` and `args`: a request, as drive_ask.blood says, whose change of the project the window follows; `events`: what the app said since they were asked for last;
 /// - `paths`: the folders the app keeps to, which a test makes sure are its own;
 /// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q.
 ///
@@ -34,6 +34,8 @@ linear struct Drive {
     pointer: (f32, f32)
     /// The answer to the request a test made, once it came.
     answered: Option<str> = .None
+    /// The project as that answer left it, for the window.
+    changed: Option<nz.session.Snapshot> = .None
     /// What the app said, until a test asks for it.
     events: Vec<nz.serde.Value> = []
     /// Ends the thread that listens.
@@ -209,7 +211,7 @@ priv const DRIVER_ASKS: u64 = 18446744073709551615
 /// Keeps an event for the tests; whether it is the answer to a request of theirs, which is not for the interface.
 fn Drive.hear(mut d: Drive, event: nz.app.api.Event) -> bool {
     if event is .Answered { id, answer } {
-        if id == DRIVER_ASKS { d.answered = .Some(told_answer(answer)) }
+        if id == DRIVER_ASKS { d.answered = .Some(told_answer(answer)); d.changed = changed_by(answer) }
         return id == DRIVER_ASKS
     }
     if told_event(event) is .Some((name, held)) { d.events.push(nz.mcp.json.object([("event", nz.mcp.json.text(name)), ("value", held)])) }
@@ -310,6 +312,7 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
             if d.answered is .Some(said) {
                 let whole = said.clone()
                 d.answered = .None
+                if std.mem.replace(mut d.changed, .None) is .Some(snapshot) { l.app.events.emit(.ProjectChanged { snapshot }) }
                 return .Some(whole)
             }
             if a.ask.get("sent") is .Some(_) { return .None }
@@ -317,7 +320,11 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
             let name = word(a.ask, "name")
             match move try request_of(name, nz.mcp.json.copy(a.ask, "args")) {
                 .Err(why) => return .Some(told_error(why.full()))
-                .Ok(request) => if at_once(request) { return .Some(told_answer(answer(l.app, move request))) } else { l.app.run_beside(DRIVER_ASKS, move request) }
+                .Ok(request) => if at_once(request) {
+                    let said = answer(l.app, move request)
+                    if changed_by(said) is .Some(snapshot) { l.app.events.emit(.ProjectChanged { snapshot }) }
+                    return .Some(told_answer(said))
+                } else { l.app.run_beside(DRIVER_ASKS, move request) }
             }
             return .None
         }

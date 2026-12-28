@@ -185,6 +185,7 @@ fn request_of(name: str, a: nz.serde.Value) -> nz.app.api.Request fails { nz.mod
         "ApplyEdits" => .ApplyEdits { cmds: given(a, "cmds")?, coalesce: given(a, "coalesce")?, expected_revision: given(a, "expected_revision")?, expected_speech_layout_key: given(a, "expected_speech_layout_key")?, timeline_id: given(a, "timeline_id")?, expected_epoch: given(a, "expected_epoch")? }
         "ImportMedia" => .ImportMedia { paths: given(a, "paths")?, expected_epoch: given(a, "expected_epoch")? }
         "Undo" => .Undo { expected_epoch: given(a, "expected_epoch")?, steps: given(a, "steps")? }
+        "RelinkMedia" => .RelinkMedia { asset_id: given(a, "asset_id")?, path: given(a, "path")?, expected_epoch: given(a, "expected_epoch")? }
         "OpenProject" => .OpenProject { path: given(a, "path")?, read_only: given(a, "read_only")?, allow_servers: given(a, "allow_servers")? }
         _ => fail failed("the driver does not ask $name")
     }
@@ -194,6 +195,23 @@ priv fn size_of(p: nz.app.api.Picture) -> nz.serde.Value { nz.mcp.json.object([(
 
 priv fn connection(c: nz.app.api.Connection) -> nz.serde.Value {
     nz.mcp.json.object([("path", nz.mcp.json.text(c.path)), ("state", nz.mcp.json.text("${c.state}")), ("backups", nz.serde.Value.List([nz.mcp.json.text(b) for b in c.backups]))])
+}
+
+/// The open project as a request of a test left it.
+fn changed_by(answer: nz.app.api.Answer) -> Option<nz.session.Snapshot> {
+    match answer {
+        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .Undo(snap) => .Some(snap.clone())
+        .ScreenRecordStop(snap) | .VoiceoverRecordStop(snap) => snap.clone()
+        .CutWords(cut) | .RemovePauses(cut) | .RemoveRetakes(cut) => .Some(cut.snapshot.clone())
+        .ImportMedia(done) => .Some(done.snapshot.clone())
+        .RelinkMedia(done) => .Some(done.snapshot.clone())
+        .ChooseTake(chosen) => .Some(chosen.snapshot.clone())
+        .CorrectWords(done) => .Some(done.snapshot.clone())
+        .ApplyZooms(done) => .Some(done.snapshot.clone())
+        .ZoomOnClicks(done) => done.snapshot.clone()
+        .CutToBeat(done) => .Some(done.snapshot.clone())
+        _ => .None
+    }
 }
 
 /// The answer for a test: `{"value"}` or `{"error"}`.
@@ -208,6 +226,7 @@ fn told_answer(answer: nz.app.api.Answer) -> str {
         | .StartCoverExport(id) | .TranscriptText(id) | .StartZoomSuggestions(id) | .StartFindReels(id) | .StartMakeReels(id) => nz.mcp.json.text(id)
         .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .Undo(snap) | .OpenProject(snap) | .NewProjectFromTemplate(snap) => snap.json()
         .ScreenRecordStop(snap) | .VoiceoverRecordStop(snap) => if snap is .Some(s) { s.json() } else { nz.serde.Value.Null }
+        .RelinkMedia(it) => nz.serde.Value.List([nz.mcp.json.text(path) for path in it.relinked])
         .PreviewPlugin(it) | .RunPlugin(it) => it.clone()
         .AgentConnections(all) => nz.serde.Value.List([connection(one) for one in all])
         .ConnectAgent(it) => connection(it)
