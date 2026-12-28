@@ -1,0 +1,337 @@
+/// Puts together what several agents made on copies of one project. Each copy began as the same `base`, so a change is what
+/// differs from it. The picture's cut is shared: nothing a copy did to the timing of the main track comes over.
+namespace nz.app.team.merge
+
+/// Sound longer than this is music or ambience, which the agent with the whole video lays under all of it.
+priv const MUSIC_US: i64 = 8_000_000
+/// What a project holds that is put together piece by piece, not field by field.
+priv const IN_PIECES: [str; 4] = ["assets", "name", "tracks", "version"]
+
+/// One agent's finished copy, and the part of the timeline that was its to change; none is all of it.
+pub struct Part {
+    pub name: str
+    pub range: Option<nz.model.edit.TimeRange>
+    pub project: nz.model.Project
+}
+
+pub struct Merged {
+    pub project: nz.model.Project
+    /// What did not come over, in words for the agent that checks the whole video.
+    pub left_out: Vec<str>
+}
+
+priv fn overlap(clip: nz.model.Clip, start_us: i64, end_us: i64) -> i64 {
+    std.num.min(clip.end_us(), end_us) - std.num.max(clip.start_us, start_us)
+}
+
+priv fn free(clips: [nz.model.Clip], clip: nz.model.Clip) -> bool {
+    for other in clips { if overlap(other, clip.start_us, clip.end_us()) > 0 { return false } }
+    true
+}
+
+/// What the main track plays from `start_us` to `end_us`.
+@derive(Eq, Show)
+struct Played { what: str, start_us: i64, end_us: i64, source_us: i64, speed: f32, shaped: bool }
+
+/// What the main track plays when, with a clip split in two counted as one.
+fn cut(project: nz.model.Project) -> Vec<Played> {
+    let out: Vec<Played> = []
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips {
+            let (start_us, end_us) = (clip.start_us, clip.end_us())
+            let .Media(m) = clip.content else {
+                out.push(Played { what: clip.id.clone(), start_us, end_us, source_us: 0, speed: 0.0, shaped: false })
+                continue
+            }
+            let shaped = m.reverse || !m.ramp.is_empty()
+            if !out.is_empty() && !shaped {
+                let last = out.len() - 1
+                let goes_on = out[last].what == m.asset_id && out[last].end_us == start_us && out[last].speed == m.speed && !out[last].shaped
+                if goes_on {
+                    let played = ((out[last].end_us - out[last].start_us).to_f64() * m.speed.to_f64()).to_i64()
+                    if std.i64.abs(out[last].source_us + played - m.source_in_us) < 2_000 {
+                        out[last].end_us = end_us
+                        continue
+                    }
+                }
+            }
+            out.push(Played { what: m.asset_id.clone(), start_us, end_us, source_us: m.source_in_us, speed: m.speed, shaped })
+        }
+    }
+    out
+}
+
+priv fn same_cut(a: nz.model.Project, b: nz.model.Project) -> bool {
+    let (one, other) = (cut(a), cut(b))
+    if one.len() != other.len() { return false }
+    for i in 0..one.len() {
+        let near = std.i64.abs(one[i].start_us - other[i].start_us) < 2_000 && std.i64.abs(one[i].end_us - other[i].end_us) < 2_000
+            && std.i64.abs(one[i].source_us - other[i].source_us) < 2_000
+        if !near || one[i].what != other[i].what || one[i].speed != other[i].speed || one[i].shaped != other[i].shaped { return false }
+    }
+    true
+}
+
+priv fn read<T: std.Json>(json: str) -> T fails { nz.model.Error } {
+    match try std.json.decode<T>(json) { .Ok(read) => read, .Err(bad) => fail nz.model.Error.new(nz.serde.explained(bad, json)) }
+}
+
+priv fn fields_of<T: std.Json>(x: T) -> nz.serde.Sorted<nz.serde.Value> {
+    match nz.mcp.json.of(x) { .Object(fields) => fields.clone(), _ => nz.serde.Sorted.new<nz.serde.Value>() }
+}
+
+/// The project's fields apart from its media, tracks and name.
+priv fn rest(project: nz.model.Project) -> nz.serde.Sorted<nz.serde.Value> {
+    let fields = fields_of(project)
+    for key in IN_PIECES { let _ = fields.remove(key) }
+    fields
+}
+
+/// `project` with media the merged one already has, such as the same sound added twice, under the id it has there.
+priv fn with_known_media(project: nz.model.Project, merged: nz.model.Project) -> nz.model.Project fails { nz.model.Error } {
+    let json = std.json.encode(project)
+    let changed = false
+    for asset in project.assets {
+        if merged.asset(asset.id).is_some() { continue }
+        let known = merged.assets.find_index({ a => a.path == asset.path && a.part == asset.part })
+        if known is .Some(i) {
+            json = json.replace("\"${asset.id}\"", "\"${merged.assets[i].id}\"")
+            changed = true
+        }
+    }
+    if changed { read<nz.model.Project>(json)? } else { project.clone() }
+}
+
+/// What both made of `base`: a field only one of them changed is that one's, and one both changed is `mine`.
+fn both(base: nz.serde.Value, mine: nz.serde.Value, theirs: nz.serde.Value) -> nz.serde.Value {
+    if theirs == base || mine == theirs { return mine.clone() }
+    if mine == base { return theirs.clone() }
+    let (.Some(b), .Some(m), .Some(t)) = (base.as_object(), mine.as_object(), theirs.as_object()) else { return mine.clone() }
+    let merged = nz.serde.Sorted.new<nz.serde.Value>()
+    for keys in [b.keys.clone(), m.keys.clone(), t.keys.clone()] {
+        for key in keys {
+            if merged.get(key) is .Some(_) { continue }
+            // A field left out reads as null, which every optional field takes as none.
+            let value = both(nz.mcp.json.copy(base, key), nz.mcp.json.copy(mine, key), nz.mcp.json.copy(theirs, key))
+            if !value.is_null() { merged.insert(key.clone(), value) }
+        }
+    }
+    .Object(merged)
+}
+
+/// Everything of a track but its clips and its id.
+priv fn settings(t: nz.model.Track) -> nz.model.Track {
+    nz.model.Track {
+        id: "",
+        kind: t.kind,
+        name: t.name.clone(),
+        muted: t.muted,
+        hidden: t.hidden,
+        keep_in_place: t.keep_in_place,
+        locked: t.locked,
+        clips: [],
+        translation: t.translation.clone(),
+    }
+}
+
+/// A track an agent added, over the base track it lies over.
+priv struct Added { id: str, over: Option<str> }
+
+priv struct Merge {
+    project: nz.model.Project
+    /// Clips of the base an agent already changed.
+    changed: Set<str>
+    added: Vec<Added>
+    sound_has_an_owner: bool
+    left_out: Vec<str>
+}
+
+priv fn Merge.leave_out(mut m: Merge, part: Part, what: str, clip: nz.model.Clip) {
+    m.left_out.push("${part.name}: $what at ${seconds(clip.start_us)}–${seconds(clip.end_us())} s")
+}
+
+priv fn seconds(us: i64) -> str { std.text.fmt_f64_fixed_ties_even(us.to_f64() / 1e6, 1) }
+
+priv fn Merge.track(m: Merge, id: str) -> Option<u64> { m.project.tracks.find_index({ t => t.id == id }) }
+
+/// Whether a clip the agent added is its to add.
+priv fn Merge.allowed(mut m: Merge, part: Part, kind: nz.model.TrackKind, clip: nz.model.Clip) -> bool {
+    let .Some(range) = part.range else { return true }
+    if kind is .Audio && m.sound_has_an_owner && clip.duration_us > MUSIC_US {
+        m.leave_out(part, "music, which another agent makes", clip)
+        return false
+    }
+    let middle = clip.start_us + clip.duration_us / 2
+    let inside = middle >= range.start_us && middle < range.end_us
+    if !inside { m.leave_out(part, "something outside its part", clip) }
+    inside
+}
+
+/// Two agents changed `clip` in place, such as one its look and one its position: both changes stay. False when it is no
+/// longer one clip, or would lie over another.
+priv fn Merge.merge_clip(mut m: Merge, on: str, clip: nz.model.Clip, theirs: nz.model.Clip) -> bool {
+    let .Some(at) = m.track(on) else { return false }
+    let .Some(i) = m.project.tracks[at].clips.find_index({ c => c.id == clip.id }) else { return false }
+    let json = std.json.encode(both(nz.mcp.json.of(clip), nz.mcp.json.of(m.project.tracks[at].clips[i]), nz.mcp.json.of(theirs)))
+    let merged: Option<nz.model.Clip> = try std.json.decode<nz.model.Clip>(json)
+    let .Some(made) = merged else { return false }
+    for j in 0..m.project.tracks[at].clips.len() {
+        if j != i && overlap(m.project.tracks[at].clips[j], made.start_us, made.end_us()) > 0 { return false }
+    }
+    m.project.tracks[at].clips[i] = made
+    true
+}
+
+/// What the agent did to a track the base has: clips changed, split, removed or added.
+priv fn Merge.known_track(mut m: Merge, part: Part, before: nz.model.Track, after: Option<nz.model.Track>) needs { nz.model.edit.Ids } {
+    // A new clip is a piece of the base clip it covers most, or an addition where the base had none.
+    let pieces = std.Vec.from_fn(before.clips.len(), { _ => std.Vec.new<nz.model.Clip>() })
+    let additions: Vec<nz.model.Clip> = []
+    if after is .Some(track) {
+        for clip in track.clips {
+            let of = before.clips.find_index({ b => b.id == clip.id })
+            if of is .None {
+                let most: i64 = 1
+                for i in 0..before.clips.len() {
+                    let shared = overlap(before.clips[i], clip.start_us, clip.end_us())
+                    if shared >= most { most = shared; of = .Some(i) }
+                }
+            }
+            if of is .Some(i) { pieces[i].push(clip.clone()) } else { additions.push(clip.clone()) }
+        }
+    }
+    for i in 0..before.clips.len() {
+        let clip = before.clips[i].clone()
+        let now = std.mem.take(mut pieces[i])
+        if now.len() == 1 && now[0] == clip { continue }
+        let own = if part.range is .Some(r) { overlap(clip, r.start_us, r.end_us) * 2 >= clip.duration_us } else { true }
+        if !own {
+            m.leave_out(part, "a change outside its part", clip)
+            continue
+        }
+        if !m.changed.insert(clip.id.clone()) {
+            if now.len() == 1 && m.merge_clip(before.id, clip, now[0]) { continue }
+            m.leave_out(part, "a change to a clip another agent changed too", clip)
+            continue
+        }
+        let .Some(at) = m.track(before.id) else { continue }
+        m.project.tracks[at].clips.retain({ c => c.id != clip.id })
+        let (fits, not): (Vec<nz.model.Clip>, Vec<nz.model.Clip>) = ([], [])
+        for one in move now { if free(m.project.tracks[at].clips, one) { fits.push(one) } else { not.push(one) } }
+        m.project.tracks[at].clips.append_move(fits)
+        m.project.tracks[at].clips.sort_by_key({ c => c.start_us })
+        for one in not { m.leave_out(part, "a clip that lies over another agent's", one) }
+    }
+    for clip in move additions {
+        if !m.allowed(part, before.kind, clip) { continue }
+        let .Some(at) = m.track(before.id) else { continue }
+        if free(m.project.tracks[at].clips, clip) {
+            m.project.tracks[at].clips.push(clip)
+            m.project.tracks[at].clips.sort_by_key({ c => c.start_us })
+        } else {
+            m.new_track(nz.model.Track { id: nz.model.edit.Ids.new_id(), clips: [clip], ..settings(before) }, .Some(before.id.clone()))
+        }
+    }
+    if after is .Some(track) && m.track(before.id) is .Some(at) {
+        let (set, was) = (settings(track), settings(before))
+        if set != was && settings(m.project.tracks[at]) == was {
+            let clips = std.mem.take(mut m.project.tracks[at].clips)
+            m.project.tracks[at] = nz.model.Track { id: before.id.clone(), clips, ..set }
+        }
+    }
+}
+
+/// A track an agent added, over `under`: its clips join another agent's track of the same kind there while they lie apart, so
+/// the timeline does not grow a row per agent.
+priv fn Merge.new_track(mut m: Merge, move track: nz.model.Track, under: Option<str>) {
+    let place: Option<u64> = if under is .Some(id) { m.track(id) } else { .None }
+    let last: Option<u64> = .None
+    let own = settings(track)
+    for added in m.added.clone() {
+        if added.over != under { continue }
+        let .Some(at) = m.track(added.id) else { continue }
+        let joins = settings(m.project.tracks[at]) == own
+        for clip in track.clips { if !free(m.project.tracks[at].clips, clip) { joins = false } }
+        if joins {
+            m.project.tracks[at].clips.append_move(track.clips)
+            m.project.tracks[at].clips.sort_by_key({ c => c.start_us })
+            return
+        }
+        if last is .None || last is .Some(l) && at > l { last = .Some(at) }
+    }
+    if last is .None { last = place }
+    let at = if last is .Some(l) { l + 1 } else { 0 }
+    m.added.push(Added { id: track.id.clone(), over: under.clone() })
+    m.project.tracks.insert(at, track) ?? ()
+}
+
+priv fn Merge.take(mut m: Merge, base: nz.model.Project, part: Part) needs { nz.model.edit.Ids } fails { nz.model.Error } {
+    let theirs = with_known_media(part.project, m.project)?
+    let keeps_cut = same_cut(base, theirs)
+    if !keeps_cut { m.left_out.push("${part.name}: its changes to the cut of the video") }
+    for before in base.tracks {
+        if before.id == nz.model.edit.MAIN_TRACK && !keeps_cut { continue }
+        m.known_track(part, before, theirs.tracks.find({ t => t.id == before.id }))
+    }
+    let under: Option<str> = .None
+    for track in theirs.tracks {
+        if base.tracks.any({ t => t.id == track.id }) {
+            under = .Some(track.id.clone())
+            continue
+        }
+        let own = nz.model.Track { id: track.id.clone(), ..settings(track) }
+        for clip in track.clips { if m.allowed(part, track.kind, clip) { own.clips.push(clip.clone()) } }
+        if !own.clips.is_empty() { m.new_track(own, under) }
+    }
+    let used = std.json.encode(m.project.tracks)
+    for asset in theirs.assets {
+        if m.project.asset(asset.id).is_none() && base.asset(asset.id).is_none() && used.contains("\"${asset.id}\"") {
+            m.project.assets.push(asset.clone())
+        }
+    }
+    m.fields(base, theirs)?
+}
+
+/// Everything else a project holds: the first agent that changed a field wins. The frame's shape stays.
+priv fn Merge.fields(mut m: Merge, base: nz.model.Project, theirs: nz.model.Project) fails { nz.model.Error } {
+    let (before, after, now) = (rest(base), rest(theirs), rest(m.project))
+    let same_shape = theirs.canvas.width == base.canvas.width && theirs.canvas.height == base.canvas.height && theirs.canvas.fps == base.canvas.fps
+    let keys = Set.new<str>()
+    for key in before.keys { let _ = keys.insert(key.clone()) }
+    for key in after.keys { let _ = keys.insert(key.clone()) }
+    let changed = false
+    for key in keys.items() {
+        if held(before, key) == held(after, key) || held(now, key) != held(before, key) || key == "canvas" && !same_shape { continue }
+        changed = true
+        if held(after, key) is .Some(value) { now.insert(key.clone(), value.clone()) } else { let _ = now.remove(key) }
+    }
+    if !changed { return }
+    let whole = fields_of(m.project)
+    for key in IN_PIECES { if whole.remove(key) is .Some(value) { now.insert(key.clone(), value) } }
+    m.project = read<nz.model.Project>(std.json.encode(nz.serde.Value.Object(now)))?
+}
+
+priv fn held(fields: nz.serde.Sorted<nz.serde.Value>, key: str) -> Option<nz.serde.Value> {
+    if fields.get(key) is .Some(value) { .Some(value.to_owned()) } else { .None }
+}
+
+/// `base` with what each part changed. A part that would leave the project invalid is left out whole.
+pub fn merge(base: nz.model.Project, parts: [Part]) -> Merged needs { nz.model.edit.Ids, std.Log } {
+    let merge = Merge { project: base.clone(), changed: Set.new<str>(), added: [], sound_has_an_owner: false, left_out: [] }
+    for part in parts { if part.range is .None { merge.sound_has_an_owner = true } }
+    for part in parts {
+        let (project, changed, added) = (merge.project.clone(), merge.changed.clone(), merge.added.clone())
+        let taken = try merge.take(base, part)
+        merge.project.version = merge.project.format()
+        if taken is .Ok(_) { taken = try nz.session.validate(merge.project) }
+        if taken is .Err(why) {
+            std.Log.warn("Leaving out the work of ${part.name}: ${why.full()}")
+            merge.project = project
+            merge.changed = changed
+            merge.added = added
+            merge.left_out.push("${part.name}: all of its work, as it did not fit with the others'")
+        }
+    }
+    Merged { project: merge.project, left_out: merge.left_out }
+}

@@ -48,15 +48,3 @@ namespace nz.app.team
     /// The agents' work is together in the project.
     Together
 }
-
-namespace nz.app.team.plan
-
-@derive(Copy, Eq, Show) pub enum Mode {
-    /// The agents share one video.
-    Split
-    /// Each agent makes its own version of it.
-    Looks
-}
-
-/// What the user chose beside the message.
-@derive(Copy, Eq) pub struct Ask { pub agents: u64, pub mode: Mode }
