@@ -1,0 +1,27 @@
+/// The picture of the preview, which the shell puts into the windows frame by frame.
+namespace nz.ui
+
+/// The size of the frame a live picture shows and the time it was drawn for.
+@derive(Copy, Eq, Show) pub struct Live { pub width: u32, pub height: u32, pub t_us: i64 }
+
+/// Notes the frame a window shows now of the project or of the item in its place, and moves the playhead with it.
+pub fn Editor.show_frame(mut e: Editor, of: nz.app.api.Source, frame: Live, playing: bool, generation: u32) {
+    match of {
+        .Project => e.live = .Some(frame)
+        .Item => e.live_item = .Some(frame)
+        .Youtube => ()
+    }
+    e.painted(of, frame.t_us, playing, generation)
+}
+
+/// Draws the newest frame of the preview as large as it fits into `w` by `h`, in its middle. The first frame of another shape
+/// keeps its own instead of being stretched to the one before.
+pub fn live_picture(e: Editor, mut u: nz.ui.kit.Ui<Msg>, key: str, w: f32, h: f32) {
+    let item = e.item is .Some(_)
+    let shown = if item { e.live_item } else { e.live }
+    u.row(key, w: .Px(w), h: .Px(h), align: .Center, justify: .Center) { mut u =>
+        let .Some(f) = shown else { return }
+        let scale = std.num.min<f32>(w / std.num.max<f32>(f.width.to_f32(), 1.0), h / std.num.max<f32>(f.height.to_f32(), 1.0))
+        u.picture("frame", if item { nz.ui.pictures.ITEM } else { nz.ui.pictures.PROJECT }, f.width.to_f32() * scale, f.height.to_f32() * scale, "Preview")
+    }
+}

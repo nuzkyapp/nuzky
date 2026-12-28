@@ -1,0 +1,8 @@
+/// The app as it is released.
+namespace nz.nuzky
+
+@export("nuzky_main")
+pub fn main() -> i32 { provide { nz.shell.Live, nz.preview.Output.Live } { provide { nz.shell.Keeping } { nz.shell.run(false) } } }
+
+@export("nuzky_trapped")
+pub fn trapped(said: std.ffi.CStr) { provide { nz.shell.Live, nz.preview.Output.Live } { nz.shell.trapped(said) } }

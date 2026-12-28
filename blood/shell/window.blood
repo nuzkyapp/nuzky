@@ -1,0 +1,236 @@
+/// The loop of the windows: it draws the interface, hands its requests to the app and the app's answers, events and frames
+/// back to it.
+namespace nz.shell
+
+priv const TITLE_PREVIEW: str = "Nuzky Preview"
+/// How long a display shows one picture where none tells, as without a window.
+priv const REFRESH_NS: u64 = 16_666_667
+/// The renderer's places for the frames of the project and of a media item.
+priv const PROJECT_SLOT: u32 = 1
+priv const ITEM_SLOT: u32 = 2
+
+/// What the windows show and what they said in this turn.
+struct Shown {
+    e: nz.ui.Editor
+    said: Vec<nz.ui.FromWindow> = []
+    /// The size of the main window as it opens.
+    size: (f32, f32)
+    preview: Option<(f32, f32)> = .None
+    /// The ends of the pipes to watch: the app's events, and frames, the glue and the driver.
+    events: i32
+    bell: i32
+    /// When frames are looked at again where no display tells.
+    tick: Option<u64> = .None
+    title: str = "Nuzky"
+    driven: bool
+    still: bool
+    repeats: bool = false
+    /// The main window is the one the person works in.
+    front: bool = false
+}
+
+priv fn told(what: nz.ui.FromWindow) -> nz.ui.kit.Act<nz.ui.Msg> { nz.ui.kit.say<nz.ui.Msg>(.Shell(what)) }
+
+priv fn declare(s: Shown, mut sh: ui.app.Shell<nz.ui.Win, nz.ui.kit.Act<nz.ui.Msg>>) {
+    let motion = if s.still { ui.MotionPref.Instant } else { ui.MotionPref.Full }
+    sh.window_with(nz.ui.Win.Main, s.title, ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: s.size.0, h: s.size.1 }, min: .Some(ui.app.Size { w: 1024.0, h: 640.0 }) }, motion, capacity: 4096,
+    })
+    sh.on_close(told(.CloseAsked(.Main)))
+    sh.on_change({ info => told(.Focused { win: .Main, on: info.focused }) })
+    if s.preview is .Some(size) {
+        sh.window_with(nz.ui.Win.Preview, TITLE_PREVIEW, ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size { w: size.0, h: size.1 }, min: .Some(ui.app.Size { w: 320.0, h: 240.0 }) }, motion, capacity: 1024,
+        })
+        sh.on_close(told(.CloseAsked(.Preview)))
+    }
+    sh.fd(s.events, told(.Woke))
+    sh.fd(s.bell, told(.Woke))
+    if s.tick is .Some(at) { sh.at("nz-frame", at, told(.Woke)) }
+}
+
+priv fn update(mut s: Shown, move m: nz.ui.Msg, mut c: nz.ui.kit.Cmds<nz.ui.Msg>) {
+    match move m {
+        .Shell(what) => s.said.push(what)
+        .Key { action, held } => nz.ui.update(mut s.e, .Key { action, held: held || s.repeats }, mut c)
+        other => nz.ui.update(mut s.e, move other, mut c)
+    }
+}
+
+/// Everything the loop works with beside the windows.
+linear struct Loop {
+    app: App
+    inbox: nz.app.Inbox
+    bell: Bell
+    drawn: std.sync.Channel<Drawn>
+    frames: Frames
+    item_frames: Frames
+    driver: Option<Drive>
+}
+
+/// Runs the windows until the person quits.
+fn Loop.run(mut l: Loop, fonts: Fonts) needs { Working, ui.WindowHost, nz.sys.Fonts } {
+    let driven = l.app.driven
+    let stage = nz.ui.kit.Stage.new<nz.ui.Msg>(driven)
+    if !nz.ui.kit.register_fonts(fonts.inter, fonts.geist, fonts.lucide) { std.Log.error("The fonts of the interface are missing: ${fonts.inter}") }
+    if driven {
+        stage.record()
+        stage.runner.set_idle_wait_ms(200)
+    } else {
+        Native.prepare()
+        Native.listen(l.bell.pulled())
+    }
+    let s = Shown {
+        e: nz.ui.Editor.new(stored_settings()), size: first_size(driven), events: l.inbox.fd(), bell: l.bell.watched(), driven,
+        still: driven || Native.reduced_motion(),
+    }
+    s.e.now_ms = wall_ms()
+    while true {
+        if !stage.turn(mut s, { s, mut sh => declare(s, mut sh) }, { win, s, mut u => nz.ui.draw(win, s.e, mut u) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) { break }
+        if !l.after(mut s, mut stage) { break }
+    }
+    stage.close()
+}
+
+priv fn first_size(driven: bool) -> (f32, f32) needs { Native } {
+    let (w, h): (f64, f64) = (1440.0, 900.0)
+    if driven { return (1440.0, 900.0) }
+    Native.screen(mut w, mut h)
+    (std.num.clamp<f64>(w, 1024.0, 1440.0).to_f32(), std.num.clamp<f64>(h, 640.0, 900.0).to_f32())
+}
+
+priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// What follows a turn of the windows; false once the app is to end.
+priv fn Loop.after(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> bool needs { Working, ui.WindowHost } {
+    let said = std.mem.take(mut s.said)
+    s.e.now_ms = wall_ms()
+    if !s.driven {
+        s.e.window_full = Native.full_screen()
+        s.repeats = Native.key_repeats()
+        if Native.adopt(s.title, false) && s.preview is .Some(_) { l.adopt_preview() }
+    }
+    l.bell.quiet()
+    l.hear_system(mut s, mut stage)
+    let heard = l.inbox.take()
+    for event in move heard { stage.give(.Heard(Box.new(move event))) }
+    l.serve(mut s, mut stage)
+    l.show_frames(mut s, mut stage)
+    nz.ui.serve_pictures(mut s.e, mut stage)
+    l.serve(mut s, mut stage)
+    if s.e.stored.take_changed() is .Some(values) { store_settings(values) }
+    l.follow_window(mut s, mut stage)
+    if !l.ask_to_close(said, mut s, mut stage) { return false }
+    l.drive(mut s, mut stage)
+    true
+}
+
+/// Runs the requests the interface made: quick ones now, so that the next frame shows their answers.
+priv fn Loop.serve(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Working } {
+    let all = s.e.take_asked()
+    for asked in move all {
+        let nz.ui.Asked { id, request } = move asked
+        let now: Option<nz.app.api.Answer> = match move request {
+            .PickFiles { title, folder, extensions, folders, several } => l.app.pick_files(id, title, folder, extensions, folders, several)
+            .PickSavePath { title, folder, name, extensions } => l.app.pick_save(id, title, folder, name, extensions)
+            other => if at_once(other) { .Some(answer(l.app, move other)) } else {
+                l.app.run_beside(id, move other)
+                Option<nz.app.api.Answer>.None
+            }
+        }
+        if move now is .Some(it) { stage.give(.Heard(Box.new(.Answered { id, answer: move it }))) }
+    }
+    let kept = nz.sys.Notices.take()
+    if !kept.is_empty() {
+        l.app.flags({ mut f => for one in kept { f.set_aside.push(one.clone()) } })
+        l.app.events.emit(.SettingsSetAside)
+    }
+}
+
+/// What the system told the windows: files, dialogs and the trackpad.
+priv fn Loop.hear_system(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Native, std.Log } {
+    while next_said() is .Some(what) {
+        let event: Option<nz.app.api.Event> = match what {
+            .FilesOver { x, y, paths } => .Some(.FilesOver { x, y, paths: paths.clone() })
+            .FilesDropped { x, y, paths } => .Some(.FilesDropped { x, y, paths: paths.clone() })
+            .FilesLeft => .Some(.FilesLeft)
+            .FilesOpened { paths } => .Some(.FilesOpened { paths: paths.clone() })
+            .Pinched { x, y, by } => .Some(.Pinched { x, y, by })
+            .DialogHidden => {
+                std.Log.warn("macOS did not show a file dialog in time; closed it")
+                .Some(.FileDialogHidden)
+            }
+            .Picked { id, paths } => if l.app.picked(id, paths) is .Some(it) { .Some(.Answered { id, answer: it.clone() }) } else { Option<nz.app.api.Event>.None }
+        }
+        if move event is .Some(e) { stage.give(.Heard(Box.new(move e))) }
+    }
+}
+
+/// Puts the frames that are due into the windows and moves the playhead with them.
+priv fn Loop.show_frames(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { std.sys.Clock, Native, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    while l.drawn.try_recv() is .Ok(d) {
+        let Drawn { of, frame } = move d
+        if of is .Project { l.frames.receive(move frame, now) } else { l.item_frames.receive(move frame, now) }
+    }
+    let waits = l.frames.waits() || l.item_frames.waits()
+    let age: u64 = 0
+    let displayed = !s.driven && Native.ticked(mut age)
+    let due = if s.tick is .Some(at) { now >= at } else { true }
+    if waits && (displayed || due) {
+        let at = now - std.num.min(age, now)
+        if l.frames.tick(at) is .Some(f) { show_frame(mut s, mut stage, .Project, f) }
+        if l.item_frames.tick(at) is .Some(f) { show_frame(mut s, mut stage, .Item, f) }
+        waits = l.frames.waits() || l.item_frames.waits()
+    }
+    if !s.driven { Native.follow_display(waits) }
+    s.tick = if waits { .Some(now + (if s.driven { REFRESH_NS } else { 4 * REFRESH_NS })) } else { .None }
+}
+
+priv fn show_frame(mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>, of: nz.app.api.Source, f: nz.preview.Frame) needs { ui.WindowHost } {
+    let (name, slot) = if of is .Project { (nz.ui.pictures.PROJECT, PROJECT_SLOT) } else { (nz.ui.pictures.ITEM, ITEM_SLOT) }
+    for win in [nz.ui.Win.Main, nz.ui.Win.Preview] {
+        if stage.is_open(win) { let _ = stage.live_picture(win, name, slot, f.rgba, f.width.to_u64(), f.height.to_u64()) }
+    }
+    s.e.show_frame(of, nz.ui.Live { width: f.width, height: f.height, t_us: f.t_us }, (f.flags & nz.preview.FLAG_PLAYING) != 0, f.generation)
+    stage.runner.invalidate_all()
+}
+
+/// Keeps the windows as the app wants them: their titles, and whether the preview has one of its own.
+priv fn Loop.follow_window(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Native } {
+    let title = s.e.title()
+    if title != s.title {
+        s.title = title
+        stage.runner.wake_now()
+        if !s.driven { Native.settle_buttons() }
+    }
+    let wanted = l.app.flags({ mut f => f.preview_window })
+    if wanted && s.preview is .None {
+        let (w, h) = l.app.preview_size()
+        s.preview = .Some((w.to_f32(), h.to_f32()))
+        stage.runner.wake_now()
+    }
+    if !wanted && s.preview is .Some(_) { s.preview = .None; stage.runner.wake_now() }
+}
+
+/// Puts the preview window where it was, once it is there.
+priv fn Loop.adopt_preview(l: Loop) needs { Native } {
+    let place = l.app.flags({ mut f => if f.preview_placed { return Option<Place>.None }; f.preview_place })
+    if !Native.adopt(TITLE_PREVIEW, true) { return }
+    l.app.flags({ mut f => { f.preview_placed = true } })
+    if place is .Some(p) { Native.put_preview(p.x, p.y) }
+}
+
+/// Handles a window asked to close, and the main one coming to the front. Cmd+Q asks both windows; the preview's then stays
+/// until the main one is let go. False once the app is to end.
+priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> bool needs { Working } {
+    let main = said.contains(.CloseAsked(.Main)) || l.app.flags({ mut f => std.mem.replace(mut f.close_again, false) })
+    if said.contains(.CloseAsked(.Preview)) && !main { l.app.close_preview_window() }
+    for what in said {
+        if what is .Focused { on, .. } {
+            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.came_to_front(); stage.runner.wake_now() }
+            s.front = on
+        }
+    }
+    !(main && l.app.may_close())
+}

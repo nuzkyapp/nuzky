@@ -1,0 +1,89 @@
+/// Files outside of the project: the system's dialogs, what exports wrote, the Trash and the settings of the interface.
+namespace nz.shell
+
+/// How long a dialog may take to come onto the screen; it slides in within half a second.
+priv const DIALOG_GRACE_S: f64 = 3.0
+
+/// Opens a dialog for request `id`, whose answer comes once the person closed it. Without a window there is nobody to ask.
+fn App.pick_files(a: App, id: u64, title: Option<str>, folder: Option<str>, extensions: Vec<str>, folders: bool, several: bool) -> Option<nz.app.api.Answer> needs { Native } {
+    if a.driven { return .Some(.PickFiles([])) }
+    a.flags({ mut f => f.dialogs.push((id, false)) })
+    Native.pick_files(id.to_i64(), title ?? "", folder ?? "", std.text.join(extensions, "\n"), folders, several, DIALOG_GRACE_S)
+    .None
+}
+
+fn App.pick_save(a: App, id: u64, title: Option<str>, folder: Option<str>, name: str, extensions: Vec<str>) -> Option<nz.app.api.Answer> needs { Native } {
+    if a.driven { return .Some(.PickSavePath(.None)) }
+    a.flags({ mut f => f.dialogs.push((id, true)) })
+    Native.pick_save(id.to_i64(), title ?? "", folder ?? "", name, std.text.join(extensions, "\n"), DIALOG_GRACE_S)
+    .None
+}
+
+/// The answer to the request whose dialog closed with `paths`.
+fn App.picked(a: App, id: u64, paths: Vec<str>) -> Option<nz.app.api.Answer> {
+    let saving: Option<bool> = a.flags({ mut f =>
+        let at = f.dialogs.find_index({ d => d.0 == id })
+        if at is .Some(i) { if f.dialogs.try_remove(i) is .Some(d) { return .Some(d.1) } }
+        return Option<bool>.None
+    })
+    if saving? { .Some(.PickSavePath(if paths.is_empty() { .None } else { .Some(paths[0].clone()) })) } else { .Some(.PickFiles(paths.clone())) }
+}
+
+/// What is at `path`, where an export would go: anything there, a link included, is in the way.
+fn destination(path: str) -> Option<nz.app.api.Destination> needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    let there = found?
+    let ms = there.modified.ns / 1_000_000
+    .Some(.{ bytes: if there.kind is .File { there.len } else { 0 }, modified_ms: if ms >= 0 { .Some(ms.to_u64()) } else { .None } })
+}
+
+/// Opens a file an export wrote in the app the system opens it with, and no other file.
+fn App.open_export(a: App, path: str) needs { Native } fails { nz.model.Error } {
+    if !a.flags({ mut f => f.exported.contains(path) }) { fail failed("Nuzky opens only the files it exported.") }
+    if Native.open(path, false) == 0 { fail failed("The system has no app that opens this file.") }
+}
+
+fn show_in_folder(path: str) needs { Native } fails { nz.model.Error } {
+    if Native.reveal(path) == 0 { fail failed("The file is no longer there.") }
+}
+
+/// Moves a file to the system's Trash. While tests drive the app, to the one of their own home, since the Finder would put it
+/// in the person's.
+pub fn to_trash(path: str, driven: bool) needs { Native, std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    if driven {
+        let trash = std.path.join(nz.sys.Machine.home() ?? "/tmp", ".Trash")
+        std.sys.Fs.make_dir_all(trash) catch { e => fail nz.session.files.io(e) }
+        std.sys.Fs.rename(path, std.path.join(trash, std.path.file_name(path) ?? "file")) catch { e => fail nz.session.files.io(e) }
+        return
+    }
+    let why = Vec.filled<u8>(1024, 0)
+    let n = Native.trash(path, mut why.slice_mut(0, 1024))
+    if n > 0 { fail failed(std.text.from_utf8_lossy(why.view_of()[0..n])) }
+}
+
+/// The interface's settings on this computer.
+priv const UI_SETTINGS: str = "ui-settings.json"
+
+/// What the interface kept, empty when nothing can be read. A damaged file is kept aside and never written over.
+fn stored_settings() -> nz.ui.stored.Stored needs { std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Vars, nz.sys.Machine } {
+    let path = std.path.join(nz.session.store.data_dir(), UI_SETTINGS)
+    let values = std.BTreeMap.new<str, str>()
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(held) = bytes else { return nz.ui.stored.Stored.new(move values) }
+    match try nz.serde.parse(held) {
+        .Ok(.Object(all)) => for i in 0..all.keys.len() { if all.values[i] is .Text(text) { let _ = values.insert(all.keys[i].clone(), text.clone()) } }
+        _ => {
+            let aside = "$path.unreadable-${std.sys.Clock.wall().ns / 1_000_000_000}"
+            std.Log.warn("The settings of the interface cannot be read")
+            let _ = try std.sys.Fs.rename(path, aside)
+        }
+    }
+    nz.ui.stored.Stored.new(move values)
+}
+
+fn store_settings(values: std.BTreeMap<str, str>) needs { std.sys.Fs, std.sys.Random, std.Log, nz.sys.Vars, nz.sys.Machine } {
+    let path = std.path.join(nz.session.store.data_dir(), UI_SETTINGS)
+    let kept = nz.serde.Value.new_object()
+    for key in values.keys_cloned() { if values.get_cloned(key) is .Some(text) { nz.mcp.json.set(mut kept, key, .Text(text)) } }
+    if (try nz.engine.replace.write_whole(path, nz.mcp.json.encode(kept))) is .Err(why) { std.Log.warn("Cannot keep the settings of the interface: ${why.full()}") }
+}

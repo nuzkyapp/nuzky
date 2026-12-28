@@ -16,7 +16,17 @@ pub enum Msg {
     Heard(Box<nz.app.api.Event>)
     /// A message of a screen.
     To(nz.ui.screens.Msg)
+    /// Something of the window itself, which the shell handles.
+    Shell(FromWindow)
     Inner(Inner)
+}
+
+/// What the window's loop tells the shell through the messages of its windows.
+@derive(Copy, Eq, Show) pub enum FromWindow {
+    /// Something waits for the loop: an event, a frame, files from the Finder.
+    Woke
+    CloseAsked(Win)
+    Focused { win: Win, on: bool }
 }
 
 /// What the editor sends to itself.
@@ -177,6 +187,9 @@ pub struct Editor {
     pub generation: Option<u32> = .None
     pub play: nz.ui.playing.Playing = nz.ui.playing.Playing {}
     pub item: Option<Item> = .None
+    /// The newest frames of the preview, of the project and of the item played in its place.
+    pub live: Option<Live> = .None
+    pub live_item: Option<Live> = .None
     /// Timeline zoom in pixels per second, and how far its lanes are scrolled, which the timeline keeps up to date.
     pub zoom: f64 = 60.0
     pub scrolled: (f64, f64)

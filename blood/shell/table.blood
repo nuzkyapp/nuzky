@@ -1,0 +1,457 @@
+/// The one table of what the interface asks. A handler takes the place of its `not_ported`; whoever ports a part changes only
+/// the lines of its block. What a handler fails with reaches the window as `Answer.Failed`.
+namespace nz.shell
+
+/// Runs one request and answers it, on the thread of the window for those `at_once` names, else on one of its own.
+fn answer(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } {
+    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => .Failed { message: why.full() } }
+}
+
+/// A command whose part of the Rust program is not in this one yet.
+priv fn not_ported(name: str) -> nz.app.api.Answer fails { nz.model.Error } { fail failed("NOT_PORTED: $name does not work in this Nuzky yet") }
+
+priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } fails { nz.model.Error } {
+    match move request {
+        .SettingsSetAside => .SettingsSetAside(a.flags({ mut f => std.mem.replace(mut f.set_aside, []) }))
+        .Boot => .Boot(a.boot()?)
+        .MaximizeWindow => { if !a.driven { Native.maximize() }; .Done }
+        .SetUiContext { selection, playhead_us } => { a.open.with_mutex({ mut p => p.host.session.set_ui_context(move selection, playhead_us) }); .Done }
+        .ResolveRecovery { action, expected_epoch } => .ResolveRecovery(a.resolve_recovery(action, expected_epoch)?)
+        .StopRun { expected_epoch, discard } => .StopRun(a.stop_run(expected_epoch, discard ?? false)?)
+        .ApplyEdit { cmd, coalesce, expected_revision, expected_speech_layout_key, timeline_id, expected_epoch } => .ApplyEdit(a.edit([move cmd], move coalesce, .{ revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id }, expected_epoch)?)
+        .ApplyEdits { cmds, coalesce, expected_revision, expected_speech_layout_key, timeline_id, expected_epoch } => .ApplyEdits(a.edit(move cmds, move coalesce, .{ revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id }, expected_epoch)?)
+        .PreviewEdits { id, cmds, expected_epoch } => { a.preview_edits(id, move cmds, expected_epoch)?; .Done }
+        .Undo { expected_epoch, steps } => .Undo(a.undo(expected_epoch, steps ?? 1)?)
+        .OpenTimeline { timeline_id, at_us, expected_epoch } => .OpenTimeline(a.open_timeline(timeline_id, at_us, expected_epoch)?)
+        .Redo { expected_epoch } => .Redo(a.redo(expected_epoch)?)
+        .PeekHistory { expected_epoch, redo } => .PeekHistory(a.open.with_mutex({ mut p => same(p, expected_epoch)?; p.host.session.peek(redo) }))
+        .ListVersions { limit } => .ListVersions(a.open.with_mutex({ mut p => nz.app.timeline.versions(p.host.session, limit)? }))
+        .RestoreVersion { index, expected_epoch } => .RestoreVersion(a.restore_version(index, expected_epoch)?)
+        .ImportMedia { paths, expected_epoch } => .ImportMedia(a.import_media(paths, expected_epoch)?)
+        .RelinkMedia { asset_id, path, expected_epoch } => .RelinkMedia(a.relink_media(asset_id, path, expected_epoch)?)
+        .MissingMedia { expected_epoch } => .MissingMedia(nz.session.missing(a.project(expected_epoch)?))
+        .Thumbnail { asset_id } => .Thumbnail(a.thumbnail(asset_id)?)
+        .Waveform { asset_id, stem, from, to } => .Waveform(a.waveform(asset_id, stem ?? .Full, from, to)?)
+        .MatchGain { clip_id } => .MatchGain(a.match_gain(clip_id)?)
+        .SoundOnlyIn { asset_id } => .SoundOnlyIn(a.sound_only_in(asset_id)?)
+        .Play => { did("play"); a.tell_player(.Play); .Done }
+        .Pause => { did("pause"); a.tell_player(.Pause); .Done }
+        .PlayAt { rate } => { did("play at ${rate}x"); a.tell_player(.PlayAt(rate)); .Done }
+        .Seek { t_us } => { a.tell_player(.Seek(t_us)); .Done }
+        .SetPreviewBox { width, height } => { a.tell_player(.Resize(width, height)); .Done }
+        .SetPreviewCompare { split } => { a.tell_player(.Compare(split)); .Done }
+        .SetPreviewUnkeyed { clip_id, steady, turns } => { a.tell_player(.Unkeyed(whole(clip_id, steady ?? false, turns))); .Done }
+        .SetPreviewMuted { muted } => { a.mute(muted); .Done }
+        .ListProjects => .ListProjects(nz.session.store.list())
+        .ListFonts => .ListFonts(a.fonts())
+        .FontWeights { family } => .FontWeights(a.font_weights(family))
+        .SetEditorShown { shown } => { a.flags({ mut f => { f.editor_shown = shown } }); .Done }
+        .NewProject { width, height } => .NewProject(a.new_project(width, height)?)
+        .NewProjectFromMedia { paths } => .NewProjectFromMedia(a.new_project_from_media(paths)?)
+        .OpenCapcutDraft { path } => .OpenCapcutDraft(a.open_capcut_draft(path)?)
+        .OpenProject { path, read_only, allow_servers } => .OpenProject(a.go_to_project(path, read_only ?? false, allow_servers)?)
+        .ProjectServers { path } => .ProjectServers(nz.session.network.waiting(nz.session.store.load(path)?))
+        .StartExports { .. } => not_ported("StartExports")?
+        .ExportCaptions { .. } => not_ported("ExportCaptions")?
+        .CaptionFiles { .. } => not_ported("CaptionFiles")?
+        .ExportFormats { options } => .ExportFormats(a.formats(options)?)
+        .ExportHdrUnavailable => .ExportHdrUnavailable(nz.engine.export.hdr_unavailable(a.project()?))
+        .Filmstrip { .. } => not_ported("Filmstrip")?
+        .LayerBounds { t_us } => .LayerBounds(a.layer_bounds(t_us)?)
+        .FindScreens { clip_ids, expected_epoch } => .FindScreens(a.find_screens(clip_ids, expected_epoch)?)
+        .PickScreenColor { clip_id, t_us, at, expected_epoch } => .PickScreenColor(a.pick_screen_color(clip_id, t_us, at, expected_epoch)?)
+        .CancelJob { id } => { a.cancel_job(id); .Done }
+        .MattesMissing => .MattesMissing(a.mattes_missing()?)
+        .EyesMissing => .EyesMissing(a.eyes_missing()?)
+        .Stabilizing { .. } => not_ported("Stabilizing")?
+        .Enhancing { .. } => not_ported("Enhancing")?
+        .LookAtEnhanced { .. } => not_ported("LookAtEnhanced")?
+        .Following { .. } => not_ported("Following")?
+        .LookAtObject { .. } => not_ported("LookAtObject")?
+        .StopLookingAtObjects => not_ported("StopLookingAtObjects")?
+        .FollowObjectAgain { .. } => not_ported("FollowObjectAgain")?
+        .AgentConnections => not_ported("AgentConnections")?
+        .AgentStatus { .. } => not_ported("AgentStatus")?
+        .VerifyAgent { .. } => not_ported("VerifyAgent")?
+        .ConnectAgent { .. } => not_ported("ConnectAgent")?
+        .AgentSetup { .. } => not_ported("AgentSetup")?
+        .AgentAccess => not_ported("AgentAccess")?
+        .SetAgentAccess { .. } => not_ported("SetAgentAccess")?
+
+        .RemoteExportPath { .. } => not_ported("RemoteExportPath")?
+        .RemotePublish { .. } => not_ported("RemotePublish")?
+        .RemoteStart => not_ported("RemoteStart")?
+        .RemoteStop => not_ported("RemoteStop")?
+
+        .CaptionStyles => .CaptionStyles(nz.mcp.caption_styles.list()?)
+        .SaveCaptionStyle { style } => .SaveCaptionStyle(nz.mcp.caption_styles.save(move style)?)
+        .RenameCaptionStyle { from, to } => .RenameCaptionStyle(nz.mcp.caption_styles.rename(from, to)?)
+        .DeleteCaptionStyle { name } => .DeleteCaptionStyle(nz.mcp.caption_styles.delete(name)?)
+
+        .SavedNames => .SavedNames(nz.mcp.glossary.list()?)
+        .SaveName { name } => .SaveName(nz.mcp.glossary.add(name)?)
+        .RenameName { from, to } => .RenameName(nz.mcp.glossary.rename(from, to)?)
+        .DeleteName { name } => .DeleteName(nz.mcp.glossary.remove(name)?)
+
+        .StickerCatalog => .StickerCatalog(stickers())
+        .StickerSearch { query } => .StickerSearch(nz.mcp.stickers.search(query, 200))
+        .StickerThumbs { keys, px } => .StickerThumbs(sticker_thumbs(keys, px)?)
+        .StickerAdd { key, start_us, expected_epoch } => .StickerAdd(a.add_sticker(key, start_us, expected_epoch)?)
+
+        .SoundLibrary => not_ported("SoundLibrary")?
+        .SoundDownloaded => not_ported("SoundDownloaded")?
+        .SoundMake { .. } => not_ported("SoundMake")?
+        .SoundSearch { .. } => not_ported("SoundSearch")?
+        .SoundLink { .. } => not_ported("SoundLink")?
+        .InstallYtdlp => not_ported("InstallYtdlp")?
+        .YtdlpDownloaded => not_ported("YtdlpDownloaded")?
+        .ConfirmYoutubeRights => not_ported("ConfirmYoutubeRights")?
+        .SoundPreview { .. } => not_ported("SoundPreview")?
+        .SoundStop => not_ported("SoundStop")?
+        .SoundCancel { .. } => not_ported("SoundCancel")?
+        .SoundAdd { .. } => not_ported("SoundAdd")?
+        .SoundCredits { .. } => not_ported("SoundCredits")?
+        .SoundSettings => not_ported("SoundSettings")?
+        .SetSoundSettings { .. } => not_ported("SetSoundSettings")?
+        .OpenSoundPage { .. } => not_ported("OpenSoundPage")?
+
+        .YoutubeVideoLink { .. } => not_ported("YoutubeVideoLink")?
+        .YoutubeVideoFetch { .. } => not_ported("YoutubeVideoFetch")?
+        .YoutubeVideoCancel => not_ported("YoutubeVideoCancel")?
+        .YoutubeVideoAdd { .. } => not_ported("YoutubeVideoAdd")?
+        .YoutubeVideoStopAdd { .. } => not_ported("YoutubeVideoStopAdd")?
+        .YoutubePreviewClose => not_ported("YoutubePreviewClose")?
+        .YoutubePreviewPlay => not_ported("YoutubePreviewPlay")?
+        .YoutubePreviewError => not_ported("YoutubePreviewError")?
+        .YoutubePreviewPause => not_ported("YoutubePreviewPause")?
+        .YoutubePreviewSeek { .. } => not_ported("YoutubePreviewSeek")?
+        .YoutubePreviewResize { .. } => not_ported("YoutubePreviewResize")?
+        .YoutubeFilmstrip { .. } => not_ported("YoutubeFilmstrip")?
+
+        .ScreenWindows => not_ported("ScreenWindows")?
+        .ScreenRecording => not_ported("ScreenRecording")?
+        .ScreenRecordStart { .. } => not_ported("ScreenRecordStart")?
+        .ScreenRecordStop { .. } => not_ported("ScreenRecordStop")?
+
+        .Voices => not_ported("Voices")?
+        .VoiceSample { .. } => not_ported("VoiceSample")?
+        .AgreeToVoiceTerms { .. } => not_ported("AgreeToVoiceTerms")?
+        .StartVoiceDownload { .. } => not_ported("StartVoiceDownload")?
+        .RemoveVoice { .. } => not_ported("RemoveVoice")?
+        .StartSpeechPreview { .. } => not_ported("StartSpeechPreview")?
+        .SpeechPlay { .. } => not_ported("SpeechPlay")?
+        .StartSpeech { .. } => not_ported("StartSpeech")?
+        .NoVoiceFor { .. } => not_ported("NoVoiceFor")?
+        .SpeechCaptioned { .. } => not_ported("SpeechCaptioned")?
+
+        .OwnVoiceText => not_ported("OwnVoiceText")?
+        .OwnVoiceSetup => not_ported("OwnVoiceSetup")?
+        .StartOwnVoiceDownload => not_ported("StartOwnVoiceDownload")?
+        .RemoveOwnVoiceModel => not_ported("RemoveOwnVoiceModel")?
+        .OwnVoiceRecordStart => not_ported("OwnVoiceRecordStart")?
+        .OwnVoiceRecordDiscard => not_ported("OwnVoiceRecordDiscard")?
+        .StartOwnVoice => not_ported("StartOwnVoice")?
+
+        .VoiceoverOpen => not_ported("VoiceoverOpen")?
+        .VoiceoverClose => not_ported("VoiceoverClose")?
+        .VoiceoverState => not_ported("VoiceoverState")?
+        .VoiceoverRecordStart { .. } => not_ported("VoiceoverRecordStart")?
+        .VoiceoverRecordStop { .. } => not_ported("VoiceoverRecordStop")?
+
+        .SuggestBroll => not_ported("SuggestBroll")?
+        .AddBroll { .. } => not_ported("AddBroll")?
+
+        .SourcePreviewOpen { .. } => not_ported("SourcePreviewOpen")?
+        .SourcePreviewClose => not_ported("SourcePreviewClose")?
+        .SourcePreviewPlay => not_ported("SourcePreviewPlay")?
+        .SourcePreviewPause => not_ported("SourcePreviewPause")?
+        .SourcePreviewSeek { .. } => not_ported("SourcePreviewSeek")?
+        .SourcePreviewResize { .. } => not_ported("SourcePreviewResize")?
+
+        .ImportShortcuts { .. } => not_ported("ImportShortcuts")?
+
+        .TileFrames { .. } => not_ported("TileFrames")?
+        .TileMotion { .. } => not_ported("TileMotion")?
+
+        .OpenPreviewWindow => { a.show_preview_window(); .Done }
+        .ClosePreviewWindow => { a.close_preview_window(); .Done }
+        .PreviewWindowBoot => .PreviewWindowBoot(a.preview_window_boot()?)
+        .SetPreviewWindowBox { width, height } => { a.tell_player(.WindowBox(.Some((width, height)))); .Done }
+        .PreviewWindowAction { action } => { a.events.emit(.PreviewWindowAction { action }); .Done }
+
+        .OpenSample => not_ported("OpenSample")?
+        .SampleRun { .. } => not_ported("SampleRun")?
+
+        .ListTemplates => not_ported("ListTemplates")?
+        .TemplatePoster { .. } => not_ported("TemplatePoster")?
+        .TemplatePlan { .. } => not_ported("TemplatePlan")?
+        .SaveTemplate { .. } => not_ported("SaveTemplate")?
+        .NewProjectFromTemplate { .. } => not_ported("NewProjectFromTemplate")?
+        .ImportTemplate { .. } => not_ported("ImportTemplate")?
+        .ExportTemplate { .. } => not_ported("ExportTemplate")?
+        .RenameTemplate { .. } => not_ported("RenameTemplate")?
+        .TrashTemplate { .. } => not_ported("TrashTemplate")?
+
+        .Library => not_ported("Library")?
+        .ProjectPoster { .. } => not_ported("ProjectPoster")?
+        .ExportPicture { .. } => not_ported("ExportPicture")?
+        .SearchSaid { .. } => not_ported("SearchSaid")?
+        .RenameProject { .. } => not_ported("RenameProject")?
+        .DuplicateProject { .. } => not_ported("DuplicateProject")?
+        .TrashProjects { .. } => not_ported("TrashProjects")?
+        .RestoreProjects { .. } => not_ported("RestoreProjects")?
+        .CreateCollection { .. } => not_ported("CreateCollection")?
+        .RenameCollection { .. } => not_ported("RenameCollection")?
+        .DeleteCollection { .. } => not_ported("DeleteCollection")?
+        .RestoreCollection { .. } => not_ported("RestoreCollection")?
+        .SetCollection { .. } => not_ported("SetCollection")?
+
+        .TimelineExportPlan { .. } => not_ported("TimelineExportPlan")?
+        .ExportTimeline { .. } => not_ported("ExportTimeline")?
+
+        .ExportDestination { path } => .ExportDestination(destination(path))
+        .OpenExport { path } => { a.open_export(path)?; .Done }
+
+        .RecapInfo { .. } => not_ported("RecapInfo")?
+        .StartRecap { .. } => not_ported("StartRecap")?
+
+        .StartCaptions { .. } => not_ported("StartCaptions")?
+        .StartReframe { .. } => not_ported("StartReframe")?
+        .StartSplitSound { .. } => not_ported("StartSplitSound")?
+        .StemsMissing => not_ported("StemsMissing")?
+        .StartFollow { .. } => not_ported("StartFollow")?
+        .StartFaceCheck { .. } => not_ported("StartFaceCheck")?
+        .SpeechModels => not_ported("SpeechModels")?
+        .RemoveSpeechModel { .. } => not_ported("RemoveSpeechModel")?
+        .SpeechSetup { .. } => not_ported("SpeechSetup")?
+        .PickSpeechLanguage { .. } => not_ported("PickSpeechLanguage")?
+        .PickSpeechModel { .. } => not_ported("PickSpeechModel")?
+        .SpeechCardNotice => not_ported("SpeechCardNotice")?
+        .UseSpeechCard => not_ported("UseSpeechCard")?
+        .StartSpeechSetup { .. } => not_ported("StartSpeechSetup")?
+        .VisionModels { .. } => not_ported("VisionModels")?
+        .StartVisionModels { .. } => not_ported("StartVisionModels")?
+        .ExportModels { .. } => not_ported("ExportModels")?
+        .StartTranscript { .. } => not_ported("StartTranscript")?
+        .StartStyleLearning { .. } => not_ported("StartStyleLearning")?
+        .StartTimelineLearning { .. } => not_ported("StartTimelineLearning")?
+        .StartTemplateLearning { .. } => not_ported("StartTemplateLearning")?
+
+        .AnswerModelQuestion { .. } => not_ported("AnswerModelQuestion")?
+
+        .CoverView { .. } => not_ported("CoverView")?
+        .CoverClose => not_ported("CoverClose")?
+        .StartCoverPick { .. } => not_ported("StartCoverPick")?
+        .StartCoverMask { .. } => not_ported("StartCoverMask")?
+        .StartCoverExport { .. } => not_ported("StartCoverExport")?
+
+        .TranscriptView { .. } => not_ported("TranscriptView")?
+        .TranscriptText { .. } => not_ported("TranscriptText")?
+        .SaveTranscript { .. } => not_ported("SaveTranscript")?
+        .ChapterList => not_ported("ChapterList")?
+        .SpeechLanguage => not_ported("SpeechLanguage")?
+        .CutWords { .. } => not_ported("CutWords")?
+        .RemovePauses { .. } => not_ported("RemovePauses")?
+        .RemoveRetakes { .. } => not_ported("RemoveRetakes")?
+        .ChooseTake { .. } => not_ported("ChooseTake")?
+        .CutLevel => not_ported("CutLevel")?
+        .SetCutLevel { .. } => not_ported("SetCutLevel")?
+        .CorrectWords { .. } => not_ported("CorrectWords")?
+
+        .RecordedClicks => not_ported("RecordedClicks")?
+        .ZoomOnClicks { .. } => not_ported("ZoomOnClicks")?
+
+        .StartZoomSuggestions { .. } => not_ported("StartZoomSuggestions")?
+        .ApplyZooms { .. } => not_ported("ApplyZooms")?
+
+        .FindBeats { .. } => not_ported("FindBeats")?
+        .BeatPlans { .. } => not_ported("BeatPlans")?
+        .CutToBeat { .. } => not_ported("CutToBeat")?
+
+        .TerminalCommand => not_ported("TerminalCommand")?
+        .TerminalCommandOutlives => not_ported("TerminalCommandOutlives")?
+        .SetTerminalCommand { .. } => not_ported("SetTerminalCommand")?
+
+        .ShowInFolder { path } => { show_in_folder(path)?; .Done }
+        .CheckForUpdate => not_ported("CheckForUpdate")?
+        .OpenReleasePage { .. } => not_ported("OpenReleasePage")?
+        .DownloadUpdate { .. } => not_ported("DownloadUpdate")?
+        .RestartToUpdate { .. } => not_ported("RestartToUpdate")?
+        .CancelUpdate => not_ported("CancelUpdate")?
+        .CanInstallUpdate => not_ported("CanInstallUpdate")?
+        .OpenFeedback { .. } => not_ported("OpenFeedback")?
+        .OpenWebPage { .. } => not_ported("OpenWebPage")?
+
+        .FileDialogStart { .. } => .FileDialogStart(.None)
+        .QuitAnyway => { a.flags({ mut f => { f.quit_confirmed = true; f.close_again = true } }); .Done }
+
+        .AgentList => not_ported("AgentList")?
+        .AgentSend { .. } => not_ported("AgentSend")?
+        .AgentChats => not_ported("AgentChats")?
+        .AgentChatOpen { .. } => not_ported("AgentChatOpen")?
+        .AgentChatSave { .. } => not_ported("AgentChatSave")?
+        .AgentStop { .. } => not_ported("AgentStop")?
+        .AgentStopMember { .. } => not_ported("AgentStopMember")?
+        .AgentUseLook { .. } => not_ported("AgentUseLook")?
+        .AgentShowLook { .. } => not_ported("AgentShowLook")?
+        .AgentLookStill { .. } => not_ported("AgentLookStill")?
+        .AgentSteer { .. } => not_ported("AgentSteer")?
+        .AgentJobs => not_ported("AgentJobs")?
+        .AgentModels { .. } => not_ported("AgentModels")?
+
+        .AgentAttachFile { .. } => not_ported("AgentAttachFile")?
+        .AgentAttachPasted { .. } => not_ported("AgentAttachPasted")?
+
+        .ReelBounds { .. } => not_ported("ReelBounds")?
+        .StartFindReels { .. } => not_ported("StartFindReels")?
+        .StartMakeReels { .. } => not_ported("StartMakeReels")?
+
+        .ListPlugins => not_ported("ListPlugins")?
+        .EffectIssues => not_ported("EffectIssues")?
+        .PreviewPlugin { .. } => not_ported("PreviewPlugin")?
+        .CancelPluginPreview => not_ported("CancelPluginPreview")?
+        .RunPlugin { .. } => not_ported("RunPlugin")?
+        .RemovePlugin { .. } => not_ported("RemovePlugin")?
+        .AllowPluginAccess { .. } => not_ported("AllowPluginAccess")?
+        .RevokePluginAccess { .. } => not_ported("RevokePluginAccess")?
+        .ShowPluginFolder { .. } => not_ported("ShowPluginFolder")?
+        .GalleryPlugins { .. } => not_ported("GalleryPlugins")?
+        .GalleryPreview { .. } => not_ported("GalleryPreview")?
+        .InstallGalleryPlugin { .. } => not_ported("InstallGalleryPlugin")?
+        .CancelGalleryInstall => not_ported("CancelGalleryInstall")?
+
+        .ListLuts => not_ported("ListLuts")?
+        .ImportLut { .. } => not_ported("ImportLut")?
+        .RemoveLut { .. } => not_ported("RemoveLut")?
+        .ColorPreviews { .. } => not_ported("ColorPreviews")?
+
+        .StyleView => not_ported("StyleView")?
+        .StyleAct { .. } => not_ported("StyleAct")?
+        .StyleVersion { .. } => not_ported("StyleVersion")?
+        .RewriteStyle { .. } => not_ported("RewriteStyle")?
+        .StyleIsOld => not_ported("StyleIsOld")?
+        .StyleSettings => not_ported("StyleSettings")?
+        .SetStyleSettings { .. } => not_ported("SetStyleSettings")?
+        .StyleReadTimelines { .. } => not_ported("StyleReadTimelines")?
+        .StyleCapcutDrafts { .. } => not_ported("StyleCapcutDrafts")?
+        .CapcutDraftCover { .. } => not_ported("CapcutDraftCover")?
+        .StyleUseLearned { .. } => not_ported("StyleUseLearned")?
+        .TemplateView { .. } => not_ported("TemplateView")?
+        .TemplatePreview { .. } => not_ported("TemplatePreview")?
+        .TemplateAddToStyle { .. } => not_ported("TemplateAddToStyle")?
+        .TemplateForProject { .. } => not_ported("TemplateForProject")?
+
+        .StorageUsage => not_ported("StorageUsage")?
+        .ClearStorage { .. } => not_ported("ClearStorage")?
+
+        .Diagnostics => not_ported("Diagnostics")?
+        .OpenLogs => not_ported("OpenLogs")?
+        .ReportBug { .. } => not_ported("ReportBug")?
+        .ShowBugReport => not_ported("ShowBugReport")?
+        .LogUiError { .. } => not_ported("LogUiError")?
+
+        .TelemetryStatus => not_ported("TelemetryStatus")?
+        .SetTelemetry { .. } => not_ported("SetTelemetry")?
+        .TelemetryNotNow => not_ported("TelemetryNotNow")?
+        .DeleteTelemetry => not_ported("DeleteTelemetry")?
+        .ShowTelemetry => not_ported("ShowTelemetry")?
+        .SendReport { .. } => not_ported("SendReport")?
+
+        .ChatgptStatus { .. } => not_ported("ChatgptStatus")?
+        .ChatgptSignIn { .. } => not_ported("ChatgptSignIn")?
+        .ChatgptCancelSignIn => not_ported("ChatgptCancelSignIn")?
+        .ChatgptSignOut => not_ported("ChatgptSignOut")?
+
+        .AccountStatus { .. } => not_ported("AccountStatus")?
+        .AccountSignIn { .. } => not_ported("AccountSignIn")?
+        .AccountCancelSignIn => not_ported("AccountCancelSignIn")?
+        .AccountSignOut => not_ported("AccountSignOut")?
+        .AccountManage => not_ported("AccountManage")?
+
+        .SyncStatus => not_ported("SyncStatus")?
+        .SyncNow => not_ported("SyncNow")?
+        .SyncHistory { .. } => not_ported("SyncHistory")?
+        .SyncRevision { .. } => not_ported("SyncRevision")?
+        .SyncUndoRestore { .. } => not_ported("SyncUndoRestore")?
+
+        .SyncRestore { .. } => not_ported("SyncRestore")?
+
+        .PickFiles { .. } | .PickSavePath { .. } => fail failed("A dialog belongs to the loop of the windows")
+    }
+}
+
+/// Requests that run on the thread of the window, in the order they were made: what is quick, what others have to follow and
+/// what needs the window itself. Everything else gets a thread, so that nothing waits for it.
+fn at_once(request: nz.app.api.Request) -> bool {
+    match request {
+        .SettingsSetAside | .Boot | .MaximizeWindow | .SetUiContext { .. } | .ResolveRecovery { .. } | .StopRun { .. } | .ApplyEdit { .. }
+        | .ApplyEdits { .. } | .PreviewEdits { .. } | .Undo { .. } | .OpenTimeline { .. } | .Redo { .. } | .PeekHistory { .. }
+        | .ListVersions { .. } | .RestoreVersion { .. } | .MissingMedia { .. } | .Play | .Pause | .PlayAt { .. } | .Seek { .. }
+        | .SetPreviewBox { .. } | .SetPreviewCompare { .. } | .SetPreviewUnkeyed { .. } | .SetPreviewMuted { .. } | .ListProjects
+        | .SetEditorShown { .. } | .NewProject { .. } | .OpenProject { .. } | .ProjectServers { .. } | .StartExports { .. } | .CancelJob { .. }
+        | .MattesMissing | .EyesMissing | .FollowObjectAgain { .. } | .AgentSetup { .. } | .AgentAccess | .SetAgentAccess { .. } => true
+        .RemoteExportPath { .. } | .RemotePublish { .. } | .RemoteStart | .RemoteStop => true
+        .CaptionStyles | .SaveCaptionStyle { .. } | .RenameCaptionStyle { .. } | .DeleteCaptionStyle { .. } => true
+        .SavedNames | .SaveName { .. } | .RenameName { .. } | .DeleteName { .. } => true
+        .SoundLibrary | .YtdlpDownloaded | .ConfirmYoutubeRights | .SoundStop | .SoundCancel { .. } | .SoundCredits { .. } | .SoundSettings
+        | .SetSoundSettings { .. } | .OpenSoundPage { .. } => true
+        .YoutubeVideoCancel | .YoutubeVideoStopAdd { .. } | .YoutubePreviewClose | .YoutubePreviewPlay | .YoutubePreviewError
+        | .YoutubePreviewPause | .YoutubePreviewSeek { .. } | .YoutubePreviewResize { .. } => true
+        .ScreenWindows | .ScreenRecording => true
+        .StartVoiceDownload { .. } | .StartSpeechPreview { .. } | .StartSpeech { .. } => true
+        .OwnVoiceText | .StartOwnVoiceDownload | .OwnVoiceRecordStart | .OwnVoiceRecordDiscard | .StartOwnVoice => true
+        .VoiceoverClose | .VoiceoverState | .VoiceoverRecordStart { .. } => true
+        .SourcePreviewClose | .SourcePreviewPlay | .SourcePreviewPause | .SourcePreviewSeek { .. } | .SourcePreviewResize { .. } => true
+        .ImportShortcuts { .. } => true
+        .ClosePreviewWindow | .PreviewWindowBoot | .SetPreviewWindowBox { .. } | .PreviewWindowAction { .. } => true
+        .TrashProjects { .. } | .RestoreProjects { .. } | .CreateCollection { .. } | .RenameCollection { .. } | .DeleteCollection { .. }
+        | .RestoreCollection { .. } | .SetCollection { .. } => true
+        .OpenExport { .. } => true
+        .StartCaptions { .. } | .StartReframe { .. } | .StartSplitSound { .. } | .StartFollow { .. } | .StartFaceCheck { .. } | .SpeechModels
+        | .StartSpeechSetup { .. } | .StartVisionModels { .. } | .StartTranscript { .. } | .StartStyleLearning { .. }
+        | .StartTimelineLearning { .. } | .StartTemplateLearning { .. } => true
+        .AnswerModelQuestion { .. } => true
+        .StartCoverPick { .. } | .StartCoverMask { .. } | .StartCoverExport { .. } => true
+        .CutLevel | .SetCutLevel { .. } => true
+        .StartZoomSuggestions { .. } => true
+        .FindBeats { .. } => true
+        .OpenReleasePage { .. } | .CancelUpdate | .CanInstallUpdate | .OpenFeedback { .. } | .OpenWebPage { .. } => true
+        .AgentStop { .. } | .AgentStopMember { .. } | .AgentShowLook { .. } | .AgentJobs => true
+        .StartFindReels { .. } | .StartMakeReels { .. } => true
+        .CancelPluginPreview | .ShowPluginFolder { .. } | .CancelGalleryInstall => true
+        .TemplateView { .. } | .TemplateForProject { .. } => true
+        .OpenLogs | .LogUiError { .. } => true
+        .TelemetryStatus | .SetTelemetry { .. } | .TelemetryNotNow | .ShowTelemetry => true
+        .ChatgptCancelSignIn => true
+        .AccountCancelSignIn | .AccountManage => true
+        .SyncStatus | .SyncNow => true
+        .OpenPreviewWindow | .ShowInFolder { .. } | .QuitAnyway => true
+        _ => false
+    }
+}
+
+priv fn whole(clip_id: Option<str>, steady: bool, turns: Option<u8>) -> Option<nz.engine.render.Whole> {
+    if clip_id is .Some(id) { .Some(nz.engine.render.Whole { clip_id: id.clone(), steady, turns }) } else { .None }
+}
+
+priv fn stickers() -> nz.mcp.stickers.StickerCatalog needs { nz.mcp.Kept, nz.mcp.Native } {
+    let shared = nz.mcp.stickers.catalog()
+    let all = shared.with({ c => c.clone() })
+    std.sync.Shared.release(move shared)
+    all
+}
+
+priv fn sticker_thumbs(keys: Vec<str>, px: u32) -> Vec<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
+    let out: Vec<nz.app.api.Picture> = []
+    for url in nz.mcp.stickers.thumbnails(keys.view_of(), px) { out.push(picture_of(url) ?? fail failed("A sticker could not be drawn")) }
+    out
+}
+
+/// Stops a job by its id. A preview copy or an object the person stopped stays stopped until they ask for it again.
+fn App.cancel_job(a: App, id: str) needs { std.sys.Clock } {
+    if id.starts_with("agent:") {
+        let _ = a.open.with_mutex({ mut p => try p.host.jobs.get(id[6..id.len()].clone(), true) })
+        return
+    }
+    let _ = a.jobs.cancel(id)
+}

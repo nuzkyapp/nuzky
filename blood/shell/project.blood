@@ -1,0 +1,315 @@
+/// The project that is open: opening another one in its place, its agents and its events.
+namespace nz.shell
+
+priv const STILL_CLOSING: str = "Nuzky is still finishing background work on this project. Try again in a few seconds."
+
+/// A project that was opened and is not shown yet.
+linear struct Opened {
+    project: nz.app.jobs.Project
+    held: Held
+    events: std.sync.Channel<nz.session.SessionEvent>
+}
+
+fn Held.release(move h: Held) needs { nz.mcp.Host } {
+    let Held { listener, stopped } = move h
+    if move listener is .Some(l) { std.sys.Thread.join(move nz.mcp.ipc.Listener.close(move l)) }
+    std.sync.Shared.release_atomic(move stopped)
+}
+
+fn Closing.join(move c: Closing) {
+    let Closing { threads, .. } = move c
+    std.Vec.drain_with(move threads, { move t => std.sys.Thread.join(move t) })
+}
+
+/// At the end nobody waits for what does not close by itself in time; the end of the program ends it.
+fn release_closing(move closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>) needs { nz.engine.Kept } {
+    std.sync.Shared.release_mutex_with(move closing) { move all =>
+        std.Vec.drain_with(move all, { move c =>
+            let Closing { threads, .. } = move c
+            std.Vec.drain_with(move threads, { move t => nz.engine.leave(move t) })
+        })
+    }
+}
+
+fn Closing.over(c: Closing) -> bool {
+    for i in 0..c.threads.len_linear() { if !std.sys.Thread.is_finished(c.threads.view_linear()[i]) { return false } }
+    true
+}
+
+/// Whether a project let go of before still has work, which keeps its lock. Those that closed are forgotten.
+fn still_closing(closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>, path: str) -> bool {
+    closing.with_mutex({ mut all =>
+        let i: u64 = 0
+        let busy = false
+        while i < all.len_linear() {
+            if all.view_linear()[i].over() {
+                if move all.try_remove(i) is .Some(c) { Closing.join(move c) }
+                continue
+            }
+            if all.view_linear()[i].path == path { busy = true }
+            i += 1
+        }
+        busy
+    })
+}
+
+/// Opens the project at `path`; `read_only` without its lock and agents, and never saving it, for one a newer Nuzky saved.
+fn Opened.open(closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>, access: std.sync.Shared<std.sync.Atomic<bool>>, awake: Awake, cache: str, path: str, read_only: bool) -> Opened
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let path = nz.app.library.key(path)
+    if still_closing(closing, path) { fail failed(STILL_CLOSING) }
+    let events = std.sync.Channel.unbounded<nz.session.SessionEvent>()
+    let opening = try hosted(path, read_only, events.sink(), cache)
+    match move opening {
+        .Ok(host) => {
+            host.session.keep_awake_with(awake.hook())
+            let project = nz.app.jobs.Project { epoch: host.session.stamp().session_epoch, path, host: move host }
+            let held = Held { listener: .None, stopped: std.sync.Shared.new_atomic(false) }
+            let opened = Opened { project: move project, held: move held, events: move events }
+            if !read_only { start_bridge(mut opened.project, mut opened.held, access) }
+            move opened
+        }
+        .Err(why) => {
+            std.sync.Channel.release(move events)
+            fail move why
+        }
+    }
+}
+
+priv fn hosted(path: str, read_only: bool, move events: std.sync.Sink<nz.session.SessionEvent>, cache: str) -> nz.session.host.Host needs { nz.mcp.Host } fails { nz.model.Error } {
+    let session = if read_only { nz.session.ProjectSession.open(path, .ReadOnly, .Some(move events))? } else { nz.session.store.open(path, .Some(move events))? }
+    nz.session.host.Host.new(move session, cache)?
+}
+
+/// The project stays open for editing when agents cannot attach to it.
+fn start_bridge(mut p: nz.app.jobs.Project, mut h: Held, access: std.sync.Shared<std.sync.Atomic<bool>>) needs { nz.mcp.Host } {
+    match move try nz.mcp.ipc.Listener.start(p.host.share(), access.share()) {
+        .Ok(listener) => {
+            let before = std.mem.replace(mut h.listener, .Some(move listener))
+            if move before is .Some(old) { std.sys.Thread.join(move nz.mcp.ipc.Listener.close(move old)) }
+            p.bridge_error = .None
+        }
+        .Err(why) => {
+            std.Log.error("Agent bridge unavailable: ${why.full()}")
+            p.bridge_error = .Some(why.full())
+        }
+    }
+}
+
+/// Saves the project and hangs up on its agents before another one takes its place. When it cannot be saved, it stays with its
+/// agents. Answers the thread that ends once their calls in flight have.
+fn prepare_switch(mut p: nz.app.jobs.Project, mut h: Held, access: std.sync.Shared<std.sync.Atomic<bool>>) -> Option<std.sys.Thread<()>> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let before = std.mem.replace(mut h.listener, .None)
+    let gone: Option<std.sys.Thread<()>> = if move before is .Some(l) { .Some(nz.mcp.ipc.Listener.close(move l)) } else { .None }
+    if (try p.host.session.disconnect()) is .Err(why) {
+        if move gone is .Some(t) { std.sys.Thread.join(move t) }
+        start_bridge(mut p, mut h, access)
+        fail why.clone()
+    }
+    gone
+}
+
+pub fn snapshot(p: nz.app.jobs.Project, move select: Vec<str>) -> nz.session.Snapshot needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    p.host.session.snapshot(move select, p.bridge_error)?
+}
+
+/// Lets go of a project: its jobs are stopped, and it closes once they ended.
+fn let_go(closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>, move p: nz.app.jobs.Project, move h: Held, move also: Option<std.sys.Thread<()>>) needs { nz.mcp.Host } {
+    raise(h.stopped, true)
+    let nz.app.jobs.Project { host, path, .. } = move p
+    let Held { listener, stopped } = move h
+    let threads = std.Vec.new_linear<std.sys.Thread<()>>()
+    if move also is .Some(t) { threads.push_linear(move t) }
+    if move listener is .Some(l) { threads.push_linear(nz.mcp.ipc.Listener.close(move l)) }
+    std.sync.Shared.release_atomic(move stopped)
+    match move try nz.session.host.Host.retire(move host) {
+        .Ok(t) => threads.push_linear(move t)
+        .Err(why) => std.Log.error(why.full())
+    }
+    closing.with_mutex({ mut all => all.push_linear(Closing { path, threads: move threads }) })
+}
+
+/// Fails when another project than `epoch` is open; `.None` takes any. Called under the lock of `App.open`, which is held
+/// until the edit is in: `a.open.with_mutex({ mut p => same(p, epoch)?; .. })`.
+pub fn same(p: nz.app.jobs.Project, epoch: Option<str>) fails { nz.model.Error } {
+    if epoch is .Some(expected) && expected != p.epoch { fail failed("EPOCH_CHANGED: another project is open") }
+}
+
+/// The open project as it is now.
+pub fn App.project(a: App, epoch: Option<str> = .None) -> nz.model.Project needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let state = p.host.session.state()?
+        state.project
+    })
+}
+
+/// Another handle on the host of the open project. A job of the host must not keep one.
+pub fn App.host(a: App, epoch: Option<str> = .None) -> nz.session.host.Host fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        p.host.share()
+    })
+}
+
+/// Opens the project at `path` in place of the one open now, which stays when either cannot be done.
+pub fn App.open_project(a: App, path: str, read_only: bool) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let next = Opened.open(a.closing, a.access, a.awake, a.cache, path, read_only)?
+    match move try a.replace(move next, read_only) {
+        .Ok(snap) => move snap
+        .Err(why) => fail move why
+    }
+}
+
+priv fn App.replace(a: App, move next: Opened, read_only: bool) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let Opened { project, held, events } = move next
+    let taken: Result<nz.session.Snapshot, nz.model.Error> = try snapshot(project, [])
+    let ready: Result<Option<std.sys.Thread<()>>, nz.model.Error> = if taken is .Err(why) { .Err(why.clone()) } else {
+        a.open.with_mutex({ mut p => a.held.with_mutex({ mut h => try prepare_switch(mut p, mut h, a.access) }) })
+    }
+    match (move taken, move ready) {
+        (.Ok(snap), .Ok(agents)) => {
+            a.jobs.stop_project_work(snap.project)
+            let stopped = held.stopped.share()
+            let epoch = project.epoch.clone()
+            if !read_only && (try project.host.session.mark_opened()) is .Err(why) { std.Log.error("Cannot mark the project opened: ${why.full()}") }
+            let before = a.open.with_mutex({ mut p => std.mem.replace(mut p, move project) })
+            let kept = a.held.with_mutex({ mut h => std.mem.replace(mut h, move held) })
+            let_go(a.closing, move before, move kept, move agents)
+            a.close_item()
+            a.tell_player(.Seek(0))
+            a.show(snap.project)
+            a.start_pump(move events, move stopped, epoch)
+            a.prepare_media(snap.project)
+            snap
+        }
+        (_, .Err(why)) => {
+            let_go(a.closing, move project, move held, .None)
+            std.sync.Channel.release(move events)
+            fail move why
+        }
+        (.Err(why), .Ok(agents)) => {
+            let_go(a.closing, move project, move held, move agents)
+            std.sync.Channel.release(move events)
+            fail move why
+        }
+    }
+}
+
+/// Shows a project in the preview and keeps its names out of the log and of what is sent.
+pub fn App.show(a: App, project: nz.model.Project) needs { nz.app.Native } {
+    a.tell_player(.Show(project.clone()))
+    nz.app.telemetry.forget_names(a.state, project)
+    if a.flags({ mut f => f.preview_window }) { a.events.emit(.PreviewWindowProject { project: shape(project) }) }
+}
+
+fn shape(project: nz.model.Project) -> nz.app.api.PreviewProject {
+    .{ duration_us: project.duration_us(), width: project.canvas.width, height: project.canvas.height }
+}
+
+priv linear struct Pump { app: App, events: std.sync.Channel<nz.session.SessionEvent>, stopped: std.sync.Shared<std.sync.Atomic<bool>>, epoch: str, memories: nz.mcp.Memories }
+
+/// Carries the events of the open project to the window until the project is let go.
+fn App.start_pump(a: App, move events: std.sync.Channel<nz.session.SessionEvent>, move stopped: std.sync.Shared<std.sync.Atomic<bool>>, epoch: str) needs { Working } {
+    let pump = Pump { app: a.share(), events: move events, stopped: move stopped, epoch: epoch.clone(), memories: nz.mcp.Memories.take() }
+    match move std.sys.Thread.spawn(move pump, .{ name: .Some("session-events") }, { move p => pumps(move p) }) {
+        .Ok(thread) => a.leave(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            Pump.release(move arg)
+            std.Log.error("The window does not hear of changes to the project: ${error.kind}")
+        }
+    }
+}
+
+/// Keeps a thread that ends by itself, to be joined once it has.
+fn App.leave(a: App, move thread: std.sys.Thread<()>) {
+    let threads = std.Vec.new_linear<std.sys.Thread<()>>()
+    threads.push_linear(move thread)
+    a.closing.with_mutex({ mut all => all.push_linear(Closing { path: "", threads: move threads }) })
+}
+
+priv fn Pump.release(move p: Pump) needs { Working } {
+    let Pump { app, events, stopped, memories, .. } = move p
+    std.sync.Channel.release(move events)
+    std.sync.Shared.release_atomic(move stopped)
+    nz.mcp.Memories.release(move memories)
+    App.release(move app)
+}
+
+priv fn pumps(move p: Pump) needs { Around } {
+    let Pump { app, events, stopped, epoch, memories } = move p
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        while !is_up(stopped) {
+            match events.recv_timeout(100_000_000) {
+                .Ok(event) => if !app.follow(event, epoch) { break }
+                .Err(why) => if !(why is .Timeout) { break }
+            }
+        }
+        std.sync.Channel.release(move events)
+        std.sync.Shared.release_atomic(move stopped)
+        App.release(move app)
+    }
+}
+
+/// Whether the project the event is about is still the open one. The answer to the user's own edits already has the snapshot;
+/// what an agent did or undid reaches the window from here.
+priv fn App.follow(a: App, event: nz.session.SessionEvent, epoch: str) -> bool needs { Working } {
+    match event {
+        .Job { id, kind, status, progress, error } => {
+            if status != "running" { did("ai job $kind $status") }
+            a.events.emit(.Job { job: .{ id: "agent:$id", kind: "agent", label: label_of(kind), status: status.clone(), progress, phase: .None, message: error.clone(), output: .None } })
+        }
+        .TranscriptsChanged => a.events.emit(.TranscriptsChanged)
+        .Changed { origin, .. } => {
+            let told = origin is .User | .Opened
+            let now = a.open.with_mutex({ mut p =>
+                if p.epoch != epoch { return Option<nz.model.Project>.None }
+                let snap: Option<nz.session.Snapshot> = try snapshot(p, [])
+                if snap is .Some(s) {
+                    a.show(s.project)
+                    if !told { a.events.emit(.ProjectChanged { snapshot: s.clone() }) }
+                    return .Some(s.project.clone())
+                }
+                return Option<nz.model.Project>.None
+            })
+            let .Some(project) = now else { return a.is_open(epoch) }
+            a.prepare_media(project)
+        }
+        .Saved { revision, error } => a.events.emit(.Saved { revision, error: error.clone() })
+        .RunSummary { changes, step, changed, .. } => a.events.emit(.RunSummary { run_id: step.clone(), changes: changes.clone(), changed, cut: false })
+        .Tool { name } => a.events.emit(.AgentTool { name: name.clone() })
+        .Run(run) => {
+            let label: Option<str> = if run is .Some(r) { .Some(r.label.clone()) } else { .None }
+            a.events.emit(.RunChanged { label })
+            return a.open.with_mutex({ mut p =>
+                if p.epoch != epoch { return false }
+                if (try snapshot(p, [])) is .Ok(snap) { a.events.emit(.ProjectChanged { snapshot: snap.clone() }) }
+                true
+            })
+        }
+    }
+    a.is_open(epoch)
+}
+
+priv fn App.is_open(a: App, epoch: str) -> bool { a.open.with_mutex({ mut p => p.epoch == epoch }) }
+
+priv fn label_of(kind: str) -> str {
+    match kind {
+        "transcription" => "Transcribing"
+        "export" => "Exporting"
+        "activity" => "Scanning picture and sound"
+        "analysis" => "Analysing media"
+        "segment" | "matte" | "glance" => "Finding the person"
+        "object" => "Following the object"
+        "reframe" => "Reframing"
+        "split-sound" => "Splitting voice and background"
+        "map" => "Looking at your videos"
+        "plugin" => "Running a plugin"
+        _ => "Working"
+    }
+}

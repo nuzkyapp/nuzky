@@ -2,25 +2,6 @@
 /// package is there, and what is declared here goes.
 namespace nz.app.awaited
 
-/// For nz.engine.encoder. What one format offers for a video of one size, for the export dialog.
-@derive(Eq) pub struct FormatOffer {
-    pub codec: nz.engine.encoder.VideoCodec
-    pub hardware: bool
-    pub software: bool
-    /// Why this computer cannot write it, as a sentence for the user; absent when it can.
-    pub unavailable: Option<str>
-}
-
-/// For nz.preview.
-@derive(Copy, Eq) pub struct Transport {
-    pub playing: bool
-    pub t_us: i64
-    /// The speed it plays at, below zero backwards; 1 when paused.
-    pub rate: f64
-    /// Counts the changes of playing and position; frames carry it, so a frame drawn before a change can be told.
-    pub generation: u32
-}
-
 /// For nz.mcp.transcript. How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the silence a
 /// pause after a sentence keeps, and the silence kept before and after a word next to a cut.
 @derive(Copy, Eq) pub struct Tightness {
@@ -181,18 +162,6 @@ namespace nz.app.awaited
     pub more: bool
     /// "Openverse" or "Freesound": the service the results come from, which the library names.
     pub service: str
-}
-
-/// For nz.mcp.stickers.
-@derive(Eq) pub struct StickerCatalog { pub groups: Vec<StickerGroup> }
-
-@derive(Eq) pub struct StickerGroup { pub name: str, pub items: Vec<StickerItem> }
-
-@derive(Eq) pub struct StickerItem {
-    pub key: str
-    pub emoji: Option<str>
-    pub name: str
-    pub tones: Option<Vec<str>>
 }
 
 /// For nz.mcp.videos.

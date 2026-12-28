@@ -12,6 +12,19 @@ pub fn Editor.seek(mut e: Editor, t_us: i64) {
     e.ask(.Seek { t_us: e.time_us })
 }
 
+/// The preview shows a frame drawn at `t_us`: while it plays, the playhead follows the picture, but no frame drawn before the
+/// last seek, pause or play moves it back.
+pub fn Editor.painted(mut e: Editor, of: nz.app.api.Source, t_us: i64, playing: bool, generation: u32) {
+    let newest: Option<u32> = if of is .Project { e.generation } else if e.item is .Some(i) { i.generation } else { .None }
+    let follows = playing && newest is .Some(g) && generation >= g
+    if !follows { return }
+    match of {
+        .Project => if e.playing { e.time_us = t_us }
+        .Item => if std.mem.take(mut e.item) is .Some(i) { if i.playing { i.time_us = t_us }; e.item = .Some(move i) }
+        .Youtube => ()
+    }
+}
+
 /// Moves the playhead past the entry animation of a clip starting at `start_us` when it stands inside it, so the text shows.
 pub fn Editor.show_past_entry(mut e: Editor, start_us: i64, anim_in: Option<nz.model.Animation>) {
     if anim_in is .Some(a) { if e.time_us >= start_us && e.time_us < start_us + a.duration_us { e.seek(start_us + a.duration_us) } }

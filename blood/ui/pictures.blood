@@ -7,6 +7,11 @@ pub fn thumb(asset_id: str) -> str { "thumb:$asset_id" }
 /// The name of a media item's filmstrip, whose frames `Editor.strip` tells.
 pub fn strip(asset_id: str) -> str { "strip:$asset_id" }
 
+/// The frame the preview of the project shows now, for `u.picture` in any window, and the one of the media item played in its
+/// place. The shell puts each new frame there by itself; `Editor.live` has their size.
+pub const PROJECT: str = "live:project"
+pub const ITEM: str = "live:item"
+
 /// How a filmstrip is divided: `count` frames side by side, one each `interval_us`.
 @derive(Copy, Eq, Show) pub struct Strip { pub frame_width: u32, pub frame_height: u32, pub interval_us: i64, pub count: u32 }
 

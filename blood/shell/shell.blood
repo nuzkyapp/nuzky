@@ -1,0 +1,122 @@
+/// The program behind the interface. `run` is its life from start to end; `answer` in table.blood has a line for each request
+/// of the interface.
+namespace nz.shell
+
+pub const VERSION: str = "0.1.22-alpha"
+
+/// What the handlers of requests use. The entry of a thread provides the part with state again (`Task`).
+pub bundle Working = { nz.mcp.Host, nz.preview.Host, nz.app.Native, nz.app.diagnostics.Marking, Native }
+
+/// The part of `Working` that is the same for every thread.
+pub bundle Around = { nz.mcp.Around, nz.preview.Output, nz.graphics.Libraries, nz.graphics.Pictures, nz.app.Native, nz.app.diagnostics.Marking, Native }
+
+/// What the entry of a program provides besides a layer of `nz.preview.Output`, and `Keeping` in a `provide` inside.
+pub bundle Live = {
+    nz.mcp.Live, nz.engine.render.Photos, nz.mcp.style.Creator.WithoutStyle, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv,
+}
+
+/// The layers with state.
+pub bundle Keeping = { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
+
+/// The project open now and what only the shell keeps of it.
+linear struct Held {
+    listener: Option<nz.mcp.ipc.Listener>
+    /// Raised once the project is let go: its events no longer reach the window.
+    stopped: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+/// A project that was let go of and closes on threads of its own, once its jobs ended.
+linear struct Closing { path: str, threads: Vec<std.sys.Thread<()>> }
+
+/// Flags of the window and of the work beside it.
+struct Flags {
+    /// The editor is shown, so closing the window goes back to the projects instead of quitting.
+    editor_shown: bool = false
+    /// The person agreed to cancel running work when closing the window.
+    quit_confirmed: bool = false
+    /// Saving failed when the window was closed; the next close quits without trying again.
+    close_failed: bool = false
+    /// The newest `PreviewEdits`, so one that arrives after a newer one is dropped.
+    edit_preview: u64 = 0
+    /// Why the project used last was not opened at the start.
+    startup_notice: Option<str> = .None
+    /// The preview in a window of its own is open.
+    preview_window: bool = false
+    preview_place: Option<Place> = .None
+    /// The preview window that is open now stands where it was before.
+    preview_placed: bool = false
+    /// The person said Quit in the question, so the window closes as if it was asked to once more.
+    close_again: bool = false
+    /// Files whose sound could not be read, by the path of its cache; not tried again until the app starts anew.
+    audio_failed: Vec<str> = []
+    /// The files exports wrote since Nuzky started, the only ones `OpenExport` opens.
+    exported: Vec<str> = []
+    /// What was said about settings files kept aside, until the interface asks.
+    set_aside: Vec<str> = []
+    /// The requests that wait for a dialog of the system.
+    dialogs: Vec<(u64, bool)> = []
+}
+
+/// Everything the requests share. `share` gives another handle, as for a thread; each is released.
+pub linear struct App {
+    pub state: nz.app.State
+    /// Locking it keeps another project from opening meanwhile. Whatever may trap is done outside of it.
+    pub open: std.sync.Shared<std.sync.Mutex<nz.app.jobs.Project>>
+    held: std.sync.Shared<std.sync.Mutex<Held>>
+    closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>
+    pub jobs: nz.app.jobs.Jobs
+    pub events: nz.app.Events
+    pub awake: Awake
+    /// The agents of the AI panel, which work on the open project only.
+    pub panel: nz.app.agent_panel.AgentPanel
+    player: std.sync.Shared<std.sync.Mutex<Player>>
+    flags: std.sync.Shared<std.sync.Mutex<Flags>>
+    /// Measures where layers lie and knows the fonts; made when first asked for.
+    texts: std.sync.Shared<std.sync.Mutex<Option<nz.text.TextRenderer>>>
+    /// Whether agents outside of the app may attach to it.
+    pub access: std.sync.Shared<std.sync.Atomic<bool>>
+    pub cache: str
+    /// Tests drive the app: it has no window and leaves the desktop alone.
+    pub driven: bool
+}
+
+pub fn App.share(a: App) -> App {
+    App {
+        state: a.state.share(), open: a.open.share(), held: a.held.share(), closing: a.closing.share(), jobs: a.jobs.share(), events: a.events.share(),
+        awake: a.awake.share(), panel: a.panel.share(), player: a.player.share(), flags: a.flags.share(), texts: a.texts.share(), access: a.access.share(),
+        cache: a.cache.clone(), driven: a.driven,
+    }
+}
+
+pub fn App.release(move a: App) needs { Working } {
+    let App { state, open, held, closing, jobs, events, awake, panel, player, flags, texts, access, .. } = move a
+    nz.app.State.release(move state)
+    std.sync.Shared.release_mutex_with(move open) { move p => nz.app.jobs.Project.release(move p) }
+    std.sync.Shared.release_mutex_with(move held) { move h => Held.release(move h) }
+    release_closing(move closing)
+    nz.app.jobs.Jobs.release(move jobs)
+    nz.app.Events.release(move events)
+    Awake.release(move awake)
+    nz.app.agent_panel.AgentPanel.release(move panel)
+    std.sync.Shared.release_mutex_with(move player) { move p => Player.release(move p) }
+    std.sync.Shared.release_mutex(move flags)
+    std.sync.Shared.release_mutex_with(move texts) { move t => if move t is .Some(r) { nz.text.TextRenderer.close(move r) } }
+    std.sync.Shared.release_atomic(move access)
+}
+
+/// Runs `use` on the flags while no other thread can: nothing slow and no other lock in it.
+fn App.flags<R>(a: App, use: (mut Flags) -> R from { use }) -> R { a.flags.with_mutex(use) }
+
+/// Writes what the person did into the log.
+fn did(what: str) needs { std.Log } { std.Log.log(.Info, "action", what) }
+
+fn failed(why: str) -> nz.model.Error { nz.model.Error.new(why) }
+
+fn is_up(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ f => f.load(.Acquire) }) }
+fn raise(flag: std.sync.Shared<std.sync.Atomic<bool>>, on: bool) { flag.with({ f => f.store(on, .Release) }) }
+
+/// The folder of prepared media, which another Nuzky on this computer shares.
+pub fn cache_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } {
+    let home = nz.sys.Machine.home() ?? "/tmp"
+    std.path.join(home, "Library/Caches/nuzky")
+}

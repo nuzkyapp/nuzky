@@ -761,6 +761,27 @@ pub fn Stage.drop_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.
     if g.frames[i].shown.contains(name) { g.runner.invalidate(win) }
 }
 
+/// Puts a new frame of a video in a window under a name that starts with `live:`, drawn by `Ui.picture` like any picture. It
+/// takes one of the renderer's few places for pictures that change all the time, `slot`, which belongs to the name. The
+/// window draws it at its next frame.
+pub fn Stage.live_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str, slot: u32, rgba: [u8], w: u64, h: u64) -> bool needs { ui.WindowHost } {
+    let .Some(place) = ui.ExternalSlot.new(slot) else { return false }
+    let i = win.index()
+    let done = false
+    g.runner.with_window(win) { mut sh => done = sh.upload_external(place, rgba, w, h, ui.PixelOrder.Rgba8) }
+    if !done { return false }
+    if g.minds[i].pictures.lookup(name) is .None { g.minds[i].pictures.insert(name.clone(), ui.ImageId.external(place)) }
+    if g.frames[i].shown.contains(name) || g.frames[i].pictures.contains(name) { g.runner.invalidate(win) }
+    true
+}
+
+/// Lets a video's frame go, so that its place shows nothing.
+pub fn Stage.end_live_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str, slot: u32) needs { ui.WindowHost } {
+    if ui.ExternalSlot.new(slot) is .Some(place) { g.runner.with_window(win) { mut sh => sh.clear_external(place) } }
+    let _ = g.minds[win.index()].pictures.remove(name)
+    g.runner.invalidate(win)
+}
+
 /// The names of pictures the last frame showed.
 pub fn Stage.shown_pictures<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<str> { g.frames[win.index()].shown.clone() }
 
@@ -820,6 +841,9 @@ pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
 /// Whether nothing is left to draw or do at once.
 pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
 
+/// What a window's last frame shows.
+pub fn Stage.seen_in<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<Seen> { g.frames[win.index()].seen.clone() }
+
 /// What the main window's last frame shows.
 pub fn Stage.seen<M: std.Storable + std.Clone>(g: Stage<M>) -> Vec<Seen> { g.frames[0].seen.clone() }
 
@@ -827,8 +851,10 @@ pub fn Stage.focus<M: std.Storable + std.Clone>(g: Stage<M>) -> ui.Id { g.minds[
 
 pub fn Stage.copied_last<M: std.Storable + std.Clone>(g: Stage<M>) -> str { if g.copied.len() == 0 { "" } else { g.copied[g.copied.len() - 1].clone() } }
 
-pub fn Stage.place_of<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) -> ui.Rect {
-    let .Some(ix) = g.runner.find_slot(nz.ui.Win.Main) else { return ui.Rect.zero() }
+pub fn Stage.place_of<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) -> ui.Rect { g.place_in(.Main, id) }
+
+pub fn Stage.place_in<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = g.runner.find_slot(win) else { return ui.Rect.zero() }
     let .Some(slot) = g.runner.take_slot(ix) else { return ui.Rect.zero() }
     let r = slot.session.scene.rect_of(id) ?? ui.Rect.zero()
     g.runner.restore_slot(ix, move slot)

@@ -1,0 +1,79 @@
+/// Closing the window and quitting without losing work.
+namespace nz.shell
+
+/// How long quitting waits for cancelled jobs, so exports can remove their unfinished files.
+priv const QUIT_WAIT_NS: u64 = 5_000_000_000
+
+/// Preparing sound, a preview copy, a person's outline or what an agent reads of the picture starts again with the project, and
+/// a look at Enhance is asked for again, so neither quitting nor a restart waits for them.
+priv const STARTS_AGAIN: [str; 14] = [
+    "audio", "split", "voice", "dereverb", "level", "proxy", "matte", "glance", "eyes", "stabilize", "enhance", "enhance-look", "object", "map",
+]
+
+priv fn starts_again(kind: str) -> bool {
+    for k in STARTS_AGAIN { if k == kind { return true } }
+    false
+}
+
+/// What the person is asked before running work of these kinds is cancelled, none when nothing would be lost.
+pub fn quit_question(kinds: Vec<str>) -> Option<str> {
+    if kinds.any({ k => k == "export" || k == "cover-export" }) { return .Some("An export is still running. Quitting cancels it and removes the unfinished file.") }
+    if kinds.any({ k => k == "screen-recording" }) { return .Some("A screen recording is not in the project yet. Quitting deletes it.") }
+    if kinds.any({ k => k == "voiceover" }) { return .Some("A voiceover is not in the project yet. Quitting deletes it.") }
+    if kinds.any({ k => !starts_again(k) }) { return .Some("Speech recognition or analysis is still running. Quitting cancels it.") }
+    .None
+}
+
+/// The kinds of the app's jobs and the agents' jobs that run.
+pub fn App.running_kinds(a: App) -> Vec<str> {
+    let kinds = a.jobs.kinds()
+    let agents = a.open.with_mutex({ mut p => p.host.jobs.running() })
+    kinds.append_move(move agents)
+    kinds
+}
+
+/// Whether the main window may close. What stands against it is told to the window: the editor goes back to the projects
+/// first, running work is asked about, and work that cannot be saved is said once; the next close quits without it.
+pub fn App.may_close(a: App) -> bool needs { Working } {
+    if a.flags({ mut f => std.mem.replace(mut f.editor_shown, false) }) {
+        a.events.emit(.CloseToHome)
+        return false
+    }
+    if !a.flags({ mut f => f.quit_confirmed }) && quit_question(a.running_kinds()) is .Some(question) {
+        a.events.emit(.AskQuit { question })
+        return false
+    }
+    let saved = a.open.with_mutex({ mut p => try p.host.session.disconnect() })
+    if saved is .Err(why) && !a.flags({ mut f => std.mem.replace(mut f.close_failed, true) }) {
+        a.events.emit(.CloseSaveFailed { message: why.full() })
+        return false
+    }
+    true
+}
+
+/// Cancels the app's and the agents' jobs and waits until they end, `within_ns` at most; whether they did.
+fn drain(jobs: nz.app.jobs.Jobs, host: nz.session.host.Host, within_ns: u64) -> bool needs { std.sys.Clock } {
+    host.jobs.begin_shutdown()
+    jobs.cancel_all_but([])
+    let until = std.sys.Clock.now() + within_ns
+    while true {
+        if jobs.kinds().is_empty() && host.jobs.running().is_empty() { return true }
+        if std.sys.Clock.now() >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+/// Stops the agents, cancels every job, gives exports a moment to remove their unfinished files, then saves the project.
+fn App.quit(a: App) needs { Working } {
+    a.panel.quit()
+    let listener = a.held.with_mutex({ mut h =>
+        raise(h.stopped, true)
+        std.mem.replace(mut h.listener, .None)
+    })
+    if move listener is .Some(l) { a.leave(move nz.mcp.ipc.Listener.close(move l)) }
+    let host = a.open.with_mutex({ mut p => p.host.share() })
+    if !drain(a.jobs, host, QUIT_WAIT_NS) { std.Log.warn("Quitting before every cancelled job stopped") }
+    if (try host.session.disconnect()) is .Err(why) { std.Log.error("Cannot save project on exit: ${why.full()}") }
+    nz.session.host.Host.release(move host)
+}

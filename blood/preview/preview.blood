@@ -234,6 +234,38 @@ pub fn Engine.send(e: Engine, move msg: Msg) {
     }
 }
 
+/// What a person or the editor asks of the preview, for callers outside of this package.
+pub enum Order {
+    Show(nz.model.Project)
+    Seek(i64)
+    Play
+    PlayAt(f64)
+    Pause
+    Resize(u32, u32)
+    WindowBox(Option<(u32, u32)>)
+    Redraw
+    Fonts
+    Compare(Option<f32>)
+    Unkeyed(Option<nz.engine.render.Whole>)
+}
+
+/// `Engine.send` for an order.
+pub fn Engine.order(e: Engine, move order: Order) {
+    e.send(match move order {
+        .Show(project) => .Project(std.sync.Shared.new(move project))
+        .Seek(t_us) => .Seek(t_us)
+        .Play => .Play
+        .PlayAt(rate) => .PlayAt(rate)
+        .Pause => .Pause
+        .Resize(w, h) => .Resize(w, h)
+        .WindowBox(box) => .WindowBox(box)
+        .Redraw => .Redraw
+        .Fonts => .Fonts
+        .Compare(split) => .Compare(split)
+        .Unkeyed(whole) => .Unkeyed(move whole)
+    })
+}
+
 pub fn Engine.transport(e: Engine) -> Transport { e.said.with_mutex() { mut s => s.transport } }
 
 /// Why the preview is unavailable, for a UI that starts to listen after the event.

@@ -5,18 +5,24 @@ namespace nz.ui.screens
 /// What each screen keeps for itself.
 pub struct Screens {
     pub names: nz.ui.names.State = nz.ui.names.State {}
+    pub opening: nz.ui.opening.State = nz.ui.opening.State {}
+    pub quitting: nz.ui.quitting.State = nz.ui.quitting.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
 }
 
 /// The messages of each screen.
 pub enum Msg {
     Names(nz.ui.names.Msg)
+    Opening(nz.ui.opening.Msg)
+    Quitting(nz.ui.quitting.Msg)
     Recovery(nz.ui.recovery.Msg)
 }
 
 fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Names(own) => nz.ui.names.update(mut e, move own)
+        .Opening(own) => nz.ui.opening.update(mut e, move own)
+        .Quitting(own) => nz.ui.quitting.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
     }
 }
@@ -24,7 +30,9 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
 fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match move about {
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
+        .Opening(own) => nz.ui.opening.answered(mut e, move own, move answer)
         .Recovery(own) => nz.ui.recovery.answered(mut e, move own, move answer)
+        _ => ()
     }
 }
 
@@ -34,7 +42,10 @@ fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
     }
 }
 
-fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {}
+fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    nz.ui.opening.heard(mut e, news)
+    nz.ui.quitting.heard(mut e, news)
+}
 
 fn wanted(mut e: nz.ui.Editor, picture: str) {}
 
@@ -51,6 +62,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
     match place {
         .Dialog => {
             if nz.ui.recovery.shows(e) { nz.ui.recovery.draw(e, mut u) }
+            if nz.ui.quitting.shows(e) { nz.ui.quitting.draw(e, mut u) }
         }
         _ => ()
     }
@@ -59,7 +71,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 /// Whether anything shows in a place, so that the frame can leave it out.
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
-        .Dialog => nz.ui.recovery.shows(e)
+        .Dialog => nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e)
         _ => false
     }
 }

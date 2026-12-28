@@ -154,7 +154,7 @@ fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     }
 }
 
-fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("swatch:") }
+fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("swatch:") || name.starts_with("live:") }
 
 fn Ui.dimming<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 {
     let a: f32 = 1.0
