@@ -89,6 +89,8 @@ All of them may be combined in a program under GPL-3.0-or-later. The folder of e
 
 The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
 
+Every program that runs plugins answers `plugin-sandbox` with `nz.mcp.plugins.sandbox_main()`: a plugin runs in the same program started again, so its memory, its time and a crash of the script engine stay out of the app.
+
 ## Known limits of Blood 0.0.25
 
 - `blood check` accepts code that `blood build` and `blood test` refuse. Build what you finish.
