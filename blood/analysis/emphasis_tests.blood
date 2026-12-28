@@ -119,3 +119,87 @@ test "a_range_of_numbers_stands_out_whole" {
         ("Zbylo mu z toho asi 1 250 000, tedy 20 % navíc.", CALM, 900000),
     ])) == ["41", "115", "Kč", "1", "250", "000,", "20", "%"]
 }
+
+priv fn take(path: str) -> nz.model.Project {
+    let project = nz.model.Project.new("emphasis")
+    let asset = nz.model.Asset {
+        id: "take",
+        name: "take.mov",
+        path: "$path",
+        kind: .Video,
+        duration_us: 12000000,
+        width: 2,
+        height: 2,
+        fps: 30.0,
+        has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+    project.assets.push(asset)
+    project
+}
+
+priv fn no_words() -> Map<str, Vec<nz.model.speech.Word>> { Map.new<str, Vec<nz.model.speech.Word>>() }
+
+/// Without the file's sound cache there is nothing to measure, and nothing starts decoding the whole file behind the
+/// caller's back: it says to try again once the sound is ready.
+test "words_of_a_file_whose_sound_is_not_ready_ask_to_wait" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-emphasis")?
+        defer temp.close_quiet()
+        let cache = temp.join("cache")?
+        let words = timeline([("Tohle je důležité!", -20.0, 900000)]).words
+        let found = try nz.analysis.word_energy(take("/nonexistent/take.mov"), words, no_words(), cache)
+        assert found is .Err(e) && e.message.starts_with("AUDIO_NOT_READY") && e.message.contains("take.mov")
+        assert !std.sys.Fs.exists(cache)?
+    }
+}
+
+test "suggesting_as_a_job_measures_the_same_reports_how_far_and_stops" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let words = timeline([
+            ("Dneska vám ukážu jak natočit video.", CALM, 900000),
+            ("Tohle je ta nejdůležitější věc vůbec.", CALM, 900000),
+            ("Hotové video nahrajte na Instagram.", CALM, 900000),
+        ]).words
+        let temp = std.r#test.TempDir.with_prefix("nuzky-emphasis-job")?
+        defer temp.close_quiet()
+        let media = temp.join("take.mov")?
+        std.sys.write_text(media, "take")?
+        let project = take(media)
+        let from = nz.engine.audio.us_to_samples(words[6].source_start_us).to_u64() * 2
+        let to = nz.engine.audio.us_to_samples(words[11].source_start_us + 300000).to_u64() * 2
+        let bytes = std.bytes.Bytes.new()
+        for i in 0..12 * 48000 * 2u64 {
+            let sample: f32 = if i >= from && i < to { 0.05 } else { 0.01 }
+            bytes.push_u32_le(sample.to_bits())
+        }
+        let cache = temp.join("cache")?
+        let pcm = nz.engine.audio.pcm_path(cache, project.assets[0])
+        std.sys.Fs.make_dir_all(std.path.parent(pcm)?)?
+        std.sys.Fs.write(pcm, std.bytes.Bytes.into_vec(move bytes))?
+        let sources = no_words()
+        sources.insert("take", words.map { w =>
+            nz.model.speech.Word {
+                start_us: w.source_start_us,
+                end_us: w.source_start_us + 300000,
+                text: w.text.clone(),
+                probability: w.probability,
+            }
+        })
+
+        let reached: Vec<f32> = []
+        let found = nz.analysis.emphasis_cancellable(project, words, sources, cache, { => false }, { p => reached.push(p) })?
+        assert found == nz.analysis.emphasis(project, words, sources, cache)?
+        assert found.map { z => z.text.clone() } == ["Tohle je ta nejdůležitější věc vůbec."]
+        for i in 1..reached.len() { assert reached[i - 1] <= reached[i] }
+        assert reached[reached.len() - 1] == 1.0
+
+        let stopped = try nz.analysis.emphasis_cancellable(project, words, sources, cache, { => true }, { _ => () })
+        assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+
+        std.sys.Fs.remove(pcm)?
+        std.sys.Fs.remove(media)?
+        let missing = try nz.analysis.emphasis_cancellable(project, words, sources, cache, { => false }, { _ => () })
+        assert missing is .Err(e) && e.message == "MEDIA_MISSING: $media"
+    }
+}

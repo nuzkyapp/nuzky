@@ -1,0 +1,1023 @@
+/// Restarted sentences and filler words, found in the words of a whole timeline.
+///
+/// A creator restarts sentences ("Dneska vám ukážu, jak natočit." "Dneska vám ukážu, jak natočit video za deset minut.")
+/// and fills them ("Jakoby, potom řešíte světlo.", "Kamera stojí, ehm, pevně."). This groups the attempts at one sentence,
+/// recommends keeping the best one (`best`) and proposes deleting the others and the fillers. A sentence that says again
+/// the last clause of the one before it is only for review: words alone cannot tell a retake of that clause from a
+/// repetition the speaker meant. It only reads words: the same words always give the same result, with fixed thresholds
+/// and no ordering taken from maps or sets.
+namespace nz.analysis
+
+/// Inclusive word numbers. Its JSON is `[from, to]`.
+@derive(Copy, Eq, Show) pub struct Between { pub from: u64, pub to: u64 }
+
+impl std.Json for Between {
+    fn to_json(b: Self, mut out: [u8], mut at: u64) { std.Json.to_json([b.from, b.to].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let list: Vec<u64> = std.Json.from_json_at(bytes, mut at, depth)?
+        if list.len() != 2 {
+            fail std.json.Bad {
+                at: start,
+                field: .None,
+                expected: "invalid length ${list.len()}, expected an array of length 2",
+                found: .OpenList,
+            }
+        }
+        Between { from: list[0], to: list[1] }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Between") }
+}
+
+/// One attempt at a sentence. Word indices are inclusive timeline word numbers.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Attempt {
+    pub from: u64
+    pub to: u64
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+    /// No later attempt goes on past where this one stops, and no earlier one is clearly longer.
+    pub complete: bool
+    /// Filler words inside it, after its first word that is not one: those that open it go cleanly before it.
+    pub fillers: u64
+    /// Words said twice in a row ("ukážu ukážu") or broken off ("nato-").
+    pub stutters: u64
+    /// Silences of 300 ms or more between its words where no comma or dash parts them; one beside a filler word goes with
+    /// it when the filler is cut, so it does not count.
+    pub pauses: u64
+}
+
+/// Attempts at one sentence, in timeline order.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct RetakeGroup {
+    pub sentences: Vec<Attempt>
+    /// Index into `sentences` of the attempt to keep: the best one (`best`).
+    pub keep: u64
+    /// Why it is the best, in a few words: "only whole take", "no filler words or stutters", "fewest pauses
+    /// mid-sentence", "latest of equal takes"...
+    pub why: str
+    /// Inclusive word ranges of every other attempt.
+    pub delete: Vec<Between>
+}
+
+/// Filler words, never the meaningful rest of a sentence.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Filler {
+    pub from: u64
+    pub to: u64
+    pub text: str
+}
+
+/// Two consecutive sentences that would be one restarted sentence, but differ in a negation, a number or a content word, a
+/// sentence and the last clause of the one before it that it says again, a clause broken off and begun again, or attempts
+/// at a sentence with only pieces of it between them. They are not a group and nothing of them is in `suggested_delete`:
+/// only their meaning tells a slip from a list or an echo.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Review {
+    pub sentences: Vec<Attempt>
+    pub reason: str
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Retakes {
+    pub groups: Vec<RetakeGroup> = []
+    pub fillers: Vec<Filler> = []
+    /// Attempts the speaker gave up on: words that trail off ("Měl jsem několik…") before a new sentence starts.
+    pub unfinished: Vec<Filler> = []
+    pub review: Vec<Review> = []
+    /// Every group's `delete`, every filler and every unfinished attempt, sorted and merged.
+    pub suggested_delete: Vec<Between> = []
+}
+
+/// The attempt to keep and why: the whole one with the fewest filler words and stutters, then the fewest pauses, then the
+/// latest, as a creator most often says a sentence again to say it better.
+pub fn best(attempts: [Attempt]) -> (u64, str) {
+    let keep: u64 = 0
+    for k in 1..std.num.max(attempts.len, 1) {
+        if nz.analysis.retakes.as_good(attempts[k], attempts[keep]) { keep = k }
+    }
+    let next: Option<u64> = .None
+    for k in 0..attempts.len {
+        if k == keep { continue }
+        let better = if next is .Some(n) { nz.analysis.retakes.as_good(attempts[k], attempts[n]) } else { true }
+        if better { next = .Some(k) }
+    }
+    let .Some(n) = next else { return (keep, "") }
+    let slips = attempts[keep].fillers + attempts[keep].stutters
+    let why = if attempts[keep].complete != attempts[n].complete {
+        "only whole take"
+    } else if slips != attempts[n].fillers + attempts[n].stutters {
+        if slips == 0 { "no filler words or stutters" } else { "fewest filler words and stutters" }
+    } else if attempts[keep].pauses != attempts[n].pauses {
+        if attempts[keep].pauses == 0 { "no pauses mid-sentence" } else { "fewest pauses mid-sentence" }
+    } else {
+        "latest of equal takes"
+    }
+    (keep, why)
+}
+
+/// `words` are timeline words in timeline order, numbered as get_transcript numbers them. `languages` are the recognised
+/// languages of their files: filler words are only looked for in Czech and English, and in files missing from it.
+pub fn retakes(words: [nz.model.speech.TimelineWord], languages: Map<str, str>) -> Retakes {
+    nz.analysis.retakes.find(words, languages)
+}
+
+/// Lowercase letters and digits without diacritics, number words as digits.
+pub fn word_token(text: str) -> str { nz.analysis.retakes.token(text) }
+
+namespace nz.analysis.retakes
+
+/// A pause this long ends a sentence, as in get_transcript.
+priv const SENTENCE_GAP_US: i64 = 600000
+/// A pause this long after "jakoby" or "prostě" sets it apart from the rest of the sentence.
+priv const FILLER_PAUSE_US: i64 = 150000
+const CLEAN_CUT_GAP_US: i64 = 40000
+/// A sentence of at most this many compared words may stand between two attempts.
+priv const ASIDE_WORDS: u64 = 3
+/// A trailing-off attempt is at most this many words.
+priv const UNFINISHED_WORDS: u64 = 12
+/// A restart inside a sentence repeats at least this many words of its opening, within this many words of where it began.
+priv const RESTART_WORDS: u64 = 3
+priv const RESTART_SPAN: u64 = 12
+/// A sentence that says again the last clause of the previous one shares at least this many words with it.
+priv const TAIL_WORDS: u64 = 4
+/// A word this long is a content word: said differently instead of misheard, it changes what the sentence says ("mikrofonu"
+/// and "kamery"); shorter ones ("z" and "s") are often misheard.
+priv const CONTENT_LETTERS: u64 = 4
+/// Two attempts share at least two words with this many letters: "Tak jo." is too little.
+priv const MIN_SHARED_LETTERS: u64 = 6
+/// Silence this long between two words of an attempt, where no comma or dash parts them, is a pause that breaks it up.
+priv const MID_PAUSE_US: i64 = 300000
+/// How many sentences back an attempt at a sentence may lie, with only fragments of it between.
+priv const FRAGMENTS: u64 = 6
+
+/// Hesitation sounds, Czech and English, without diacritics.
+priv const SOUNDS: str = "ehm hm hmm hmmm eh ee eee em mmm um umm uh uhm erm"
+/// Fillers only when a comma or a pause sets them apart: "Jakoby, potom…" but not "Jakoby to nešlo". "No" is left out
+/// because it often answers or negates; "so" and "well" carry meaning.
+priv const SET_APART: str = "jakoby proste vlastne like"
+/// Words that negate, without diacritics. Czech also negates verbs with "ne-", see `negated`.
+priv const NEGATIONS: str =
+    "ne neni nikdy nic nikdo zadny zadna zadne not no never nothing nobody none"
+/// Verbs a "n't" follows.
+priv const NEGATED_VERBS: str = "do ca wo does did is are was were have has had would could should must need ai"
+/// Number words recognition writes either way: "deset" and "10" are the same.
+priv const NUMBERS: [(str, str); 59] = [
+    ("nula", "0"), ("jeden", "1"), ("jedna", "1"), ("jedno", "1"), ("jednu", "1"), ("dva", "2"), ("dve", "2"),
+    ("tri", "3"), ("ctyri", "4"), ("pet", "5"), ("sest", "6"), ("sedm", "7"), ("osm", "8"), ("devet", "9"),
+    ("deset", "10"), ("jedenact", "11"), ("dvanact", "12"), ("trinact", "13"), ("ctrnact", "14"), ("patnact", "15"),
+    ("sestnact", "16"), ("sedmnact", "17"), ("osmnact", "18"), ("devatenact", "19"), ("dvacet", "20"),
+    ("tricet", "30"), ("ctyricet", "40"), ("padesat", "50"), ("sedesat", "60"), ("sedmdesat", "70"),
+    ("osmdesat", "80"), ("devadesat", "90"), ("sto", "100"), ("tisic", "1000"), ("zero", "0"), ("one", "1"),
+    ("two", "2"), ("three", "3"), ("four", "4"), ("five", "5"), ("six", "6"), ("seven", "7"), ("eight", "8"),
+    ("nine", "9"), ("ten", "10"), ("eleven", "11"), ("twelve", "12"), ("thirteen", "13"), ("fourteen", "14"),
+    ("fifteen", "15"), ("sixteen", "16"), ("seventeen", "17"), ("eighteen", "18"), ("nineteen", "19"),
+    ("twenty", "20"), ("thirty", "30"), ("forty", "40"), ("fifty", "50"), ("sixty", "60"),
+]
+priv const MORE_NUMBERS: [(str, str); 5] =
+    [("seventy", "70"), ("eighty", "80"), ("ninety", "90"), ("hundred", "100"), ("thousand", "1000")]
+
+/// Whether `a` ranks at least as high as `b`: whole, then fewer filler words and stutters, then fewer pauses.
+fn as_good(a: nz.analysis.Attempt, b: nz.analysis.Attempt) -> bool {
+    if a.complete != b.complete { return a.complete }
+    let (slips, others) = (a.fillers + a.stutters, b.fillers + b.stutters)
+    if slips != others { slips < others } else { a.pauses <= b.pauses }
+}
+
+/// A sentence: inclusive words, its fillers and the words compared with other sentences.
+struct Sentence {
+    from: u64
+    to: u64
+    /// Last word of the fillers that start it.
+    filler_to: Option<u64>
+    /// Inclusive word ranges of the fillers inside it.
+    inner: Vec<(u64, u64)>
+    /// Compared words: word index and normalised token.
+    at: Vec<u64>
+    tokens: Vec<str>
+}
+
+fn last_char(text: str) -> Option<u32> {
+    if text.is_empty() { return .None }
+    let c: u32 = text.decode_char(text.floor_char_boundary(text.len() - 1)).c
+    .Some(c)
+}
+
+fn ends_sentence(text: str) -> bool {
+    last_char(nz.unicode.trim_end(text)) is .Some(c) && c is '.' | '!' | '?' | '…'
+}
+
+priv fn attempt(
+    words: [nz.model.speech.TimelineWord], filler: [bool], from: u64, to: u64, complete: bool,
+) -> nz.analysis.Attempt {
+    let first = from
+    while first < to && filler[first] { first += 1 }
+    let tokens: Vec<str> = []
+    for k in from..=to { tokens.push(token(words[k].text)) }
+    let (fillers, stutters, pauses) = (0u64, 0u64, 0u64)
+    for k in from..=to {
+        if filler[k] {
+            if k >= first { fillers += 1 }
+            continue
+        }
+        if k == to { continue }
+        let end = last_char(nz.unicode.trim_end(words[k].text))
+        let broken = end is .Some(c) && c == '-'
+        let again = tokens[k - from] == tokens[k + 1 - from] && std.text.char_count(tokens[k - from]) >= 2
+        if broken || again { stutters += 1 }
+        let parted = end is .Some(c) && c is ',' | ';' | ':' | '-' | '–' | '—' | '…'
+        if !filler[k + 1] && !parted && gap(words, k) >= MID_PAUSE_US { pauses += 1 }
+    }
+    nz.analysis.Attempt {
+        from,
+        to,
+        start_us: words[from].start_us,
+        end_us: words[to].end_us,
+        text: text_of(words, from, to),
+        complete,
+        fillers,
+        stutters,
+        pauses,
+    }
+}
+
+/// The silence between word `k` and the next one.
+@overflow(wrap)
+priv fn gap(words: [nz.model.speech.TimelineWord], k: u64) -> i64 { words[k + 1].start_us - words[k].end_us }
+
+priv fn fill(mut flags: Vec<bool>, from: u64, to: u64) { for k in from..=to { flags[k] = true } }
+
+priv fn between(from: u64, to: u64) -> nz.analysis.Between { nz.analysis.Between { from, to } }
+
+priv fn overlap(a: nz.analysis.Between, from: u64, to: u64) -> bool { a.from <= to && from <= a.to }
+
+/// Two sentences for review.
+priv struct Pair { a: u64, b: u64, reason: str }
+
+priv fn has(list: [u64], x: u64) -> bool {
+    for y in list { if y == x { return true } }
+    false
+}
+
+/// What `nz.analysis.retakes` answers.
+fn find(words: [nz.model.speech.TimelineWord], languages: Map<str, str>) -> nz.analysis.Retakes {
+    let sentences = sentences_of(words, languages)
+    let said = sentences.len()
+    let filler: Vec<bool> = Vec.filled<bool>(words.len, false)
+    for s in sentences {
+        if s.filler_to is .Some(to) { fill(mut filler, s.from, to) }
+        for (from, to) in s.inner { fill(mut filler, from, to) }
+    }
+    let group_of: Vec<Option<u64>> = Vec.filled<Option<u64>>(said, .None)
+    let members_of: Vec<Vec<u64>> = []
+    let pairs: Vec<Pair> = []
+    for s in 0..said {
+        let paired = false
+        // The previous sentence, or the one before it when only a short aside stands between.
+        let reach: u64 = if s >= 2 && sentences[s - 1].tokens.len() <= ASIDE_WORDS { 2 } else { 1 }
+        for back in 1..=std.num.min(reach, s) {
+            let p = s - back
+            // Every attempt already in the group, `p` last. A short unfinished attempt must not bridge two different
+            // sentences, so the new one has to match all of them.
+            let members: Vec<u64> = if group_of[p] is .Some(g) { members_of[g].clone() } else { [p] }
+            if members[members.len() - 1] != p { continue }
+            let relations = members.map { m => relate(sentences[m], sentences[s], words, 0) }
+            if relations[relations.len() - 1] is .Unrelated { continue }
+            paired = true
+            if relations.find_index({ r => !(r is .Same) }) is .None {
+                let g = if group_of[p] is .Some(g) {
+                    g
+                } else {
+                    members_of.push([p])
+                    group_of[p] = .Some(members_of.len() - 1)
+                    members_of.len() - 1
+                }
+                members_of[g].push(s)
+                group_of[s] = .Some(g)
+            } else {
+                for k in 0..members.len() {
+                    if relations[k] is .Differs(reason) { pairs.push(Pair { a: members[k], b: s, reason: reason.clone() }) }
+                }
+            }
+            break
+        }
+        if paired || s == 0 || group_of[s - 1].is_some() { continue }
+        if pairs.find_index({ pair => pair.a == s - 1 || pair.b == s - 1 }).is_some() { continue }
+        if repeated_tail(sentences[s - 1], sentences[s], words) is .Some((tail, relation)) {
+            let reason = if relation is .Differs(why) {
+                "repeats the end of the previous sentence, but $why"
+            } else {
+                "repeats the end of the previous sentence"
+            }
+            pairs.push(Pair { a: sentences.len(), b: s, reason })
+            sentences.push(tail.clone())
+        }
+    }
+    members_of.sort_by_key { members => members[0] }
+    let joined = across_fragments(sentences.view_of()[0..said], members_of.clone(), words)
+    joined.retain { members => !members_of.contains(members) }
+    let kept_pairs: Vec<Pair> = []
+    for pair in move pairs {
+        let a = if pair.a < said { pair.a } else { whole_of(sentences.view_of()[0..said], sentences[pair.a].from) }
+        let grouped = false
+        for g in members_of { if has(g, a) && has(g, pair.b) { grouped = true } }
+        for g in joined { if has(g, a) && has(g, pair.b) { grouped = true } }
+        if !grouped { kept_pairs.push(pair) }
+    }
+    let groups = members_of.map { members => group(attempts(members, sentences, words, filler)) }
+    // Restarts inside a sentence, where recognition put no full stop between the attempts. A sentence a group already
+    // deletes needs no second look.
+    let deleted: Vec<nz.analysis.Between> = []
+    for g in groups { for d in g.delete { deleted.push(d) } }
+    let within: Vec<nz.analysis.Review> = []
+    for s in 0..said {
+        if deleted.contains(between(sentences[s].from, sentences[s].to)) { continue }
+        restarts_within(sentences[s], words, filler, mut groups, mut within)
+    }
+    groups.sort_by_key { g => g.sentences[0].from }
+    let given_up: Vec<nz.analysis.Between> = []
+    for members in joined {
+        within.push(nz.analysis.Review {
+            sentences: attempts(members, sentences, words, filler),
+            reason: "attempts at one sentence with only pieces of it between them",
+        })
+        for k in members.view_of()[0..members.len() - 1] { given_up.push(between(sentences[k].from, sentences[k].to)) }
+    }
+    let grouped: Vec<nz.analysis.Between> = []
+    for g in groups { for d in g.delete { grouped.push(d) } }
+    // Clauses broken off after a few words, too short for the comparisons above.
+    for start in nz.analysis.false_starts.false_starts(words) {
+        let (from, to) = (start.from, start.to)
+        if grouped.find_index({ d => overlap(d, from, to) }).is_some() { continue }
+        if given_up.find_index({ d => overlap(d, from, to) }).is_some() { continue }
+        let end = words.len - 1
+        for s in 0..said {
+            if sentences[s].to > to {
+                end = sentences[s].to
+                break
+            }
+        }
+        if !start.said_again {
+            within.retain { r => r.sentences.find_index({ s => !(s.to < from || to < s.from) }).is_none() }
+        }
+        within.push(nz.analysis.Review {
+            sentences: [attempt(words, filler, from, to, false), attempt(words, filler, to + 1, end, true)],
+            reason: if start.said_again { "broken off and begun again" } else { "a sentence begun again with other words" },
+        })
+    }
+    let review: Vec<nz.analysis.Review> = []
+    for pair in kept_pairs {
+        review.push(nz.analysis.Review {
+            sentences: attempts([pair.a, pair.b], sentences, words, filler),
+            reason: pair.reason.clone(),
+        })
+    }
+    review.append_move(move within)
+    review.sort_by_key { r => r.sentences[0].from }
+    let fillers: Vec<nz.analysis.Filler> = []
+    for s in 0..said {
+        if sentences[s].filler_to is .Some(to) { fillers.push(filler_at(words, sentences[s].from, to)) }
+        for (from, to) in sentences[s].inner { fillers.push(filler_at(words, from, to)) }
+    }
+    let unfinished: Vec<nz.analysis.Filler> = []
+    for (from, to) in trailing_off(words) {
+        if grouped.find_index({ d => d.from <= from && to <= d.to }).is_none() { unfinished.push(filler_at(words, from, to)) }
+    }
+    let ranges = grouped.clone()
+    for u in unfinished { ranges.push(between(u.from, u.to)) }
+    let clean = cut_cleanly(words, move fillers, ranges)
+    for f in clean { ranges.push(between(f.from, f.to)) }
+    ranges.sort_by_key { r => (r.from, r.to) }
+    let suggested_delete: Vec<nz.analysis.Between> = []
+    for r in ranges {
+        let n = suggested_delete.len()
+        if n > 0 && r.from <= suggested_delete[n - 1].to + 1 {
+            suggested_delete[n - 1].to = std.num.max(suggested_delete[n - 1].to, r.to)
+        } else {
+            suggested_delete.push(r)
+        }
+    }
+    nz.analysis.Retakes { groups, fillers: clean, unfinished, review, suggested_delete }
+}
+
+priv fn filler_at(words: [nz.model.speech.TimelineWord], from: u64, to: u64) -> nz.analysis.Filler {
+    nz.analysis.Filler { from, to, text: text_of(words, from, to) }
+}
+
+/// The sentence that holds word `at`.
+priv fn whole_of(sentences: [Sentence], at: u64) -> u64 {
+    let (low, high) = (0u64, sentences.len)
+    while low < high {
+        let mid = low + (high - low) / 2
+        if sentences[mid].to < at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn group(move sentences: Vec<nz.analysis.Attempt>) -> nz.analysis.RetakeGroup {
+    let (keep, why) = nz.analysis.best(sentences)
+    let delete: Vec<nz.analysis.Between> = []
+    for k in 0..sentences.len() { if k != keep { delete.push(between(sentences[k].from, sentences[k].to)) } }
+    nz.analysis.RetakeGroup { sentences, keep, why, delete }
+}
+
+/// The groups with attempts joined that lie further apart: "No a v pátek vyšla…" "vyšla astra…" "vyšla GPT-63 Astra." "No
+/// a v pátek vyšla GPT-63 Astra a lidi…". Every sentence between the first attempt and the whole one must be a piece of
+/// the whole one, so nothing is listed that is said only there.
+priv fn across_fragments(
+    sentences: [Sentence], move groups: Vec<Vec<u64>>, words: [nz.model.speech.TimelineWord],
+) -> Vec<Vec<u64>> {
+    let s = sentences.len
+    while s > 1 {
+        s -= 1
+        let first: Option<u64> = .None
+        for p in (if s > FRAGMENTS { s - FRAGMENTS } else { 0u64 })..s - 1 {
+            if words[sentences[p].from].asset_id != words[sentences[s].from].asset_id { continue }
+            if sentences[p].tokens.len() >= sentences[s].tokens.len() { continue }
+            if !(relate(sentences[p], sentences[s], words, 3) is .Same) { continue }
+            let pieces = for k in p + 1..s {
+                if !fragment(sentences[k], sentences[s], words) { break false }
+            } else {
+                true
+            }
+            if pieces {
+                first = .Some(p)
+                break
+            }
+        }
+        let .Some(from) = first else { continue }
+        // A group reaching in keeps apart when one of its attempts says something the whole one does not.
+        let apart: Vec<Vec<u64>> = []
+        let members: Vec<u64> = []
+        let blocked = false
+        for g in groups {
+            if g.find_index({ m => m >= from && m <= s }).is_none() {
+                apart.push(g.clone())
+                continue
+            }
+            for m in g {
+                let inside = m >= from && m <= s
+                if !inside && !(relate(sentences[m], sentences[s], words, 0) is .Same) { blocked = true }
+                members.push(m)
+            }
+        }
+        if blocked { continue }
+        // Groups that lie in between, or reach into it, become this one. A short aside between their attempts belongs to
+        // none of them, and still does not.
+        for k in from..=s { members.push(k) }
+        members.sort()
+        members.dedup()
+        members.retain { k => !sentences[k].tokens.is_empty() }
+        apart.push(members)
+        groups = move apart
+        s = from
+    }
+    groups
+}
+
+priv fn ascii_digits(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if nz.analysis.phrasing.is_digit(c) { out.push(std.text.from_scalar(c)) } }
+    out
+}
+
+/// "GPT-62" and "GPT-63" are a letter apart.
+priv fn same_digits(a: str, b: str) -> bool { a == b || ascii_digits(a) == ascii_digits(b) }
+
+priv fn ends_clause(text: str) -> bool {
+    last_char(nz.unicode.trim_end(text)) is .Some(c) && c is ',' | ';' | ':' | '.' | '!' | '?' | '…'
+}
+
+/// Every word of `part` is said in `whole` in the same order, with at most one in three words more between them. Its last
+/// word may be broken off, and in a longer part one word of a letter or two may be misheard. A part that leaves out a
+/// number or a negation of its clause says something else: "is good" of "is not good", "stojí 5 tisíc" of "stojí jen 3
+/// tisíce".
+priv fn fragment(part: Sentence, whole: Sentence, words: [nz.model.speech.TimelineWord]) -> bool {
+    // Only a hesitation sound.
+    if part.tokens.is_empty() { return true }
+    // Whether the clause before a word holds a negation.
+    let negated_before = false
+    for from in 0..whole.tokens.len() {
+        if from > 0 {
+            if ends_clause(words[whole.at[from - 1]].text) {
+                negated_before = false
+            } else if negates(whole.tokens[from - 1]) {
+                negated_before = true
+            }
+        }
+        if negated_before || from > 0 && numeric(whole.tokens[from - 1]) { continue }
+        if lies_from(part.tokens, whole.tokens, from) { return true }
+    }
+    false
+}
+
+priv fn lies_from(part: [str], tokens: [str], from: u64) -> bool {
+    let at = from
+    let left = (part.len + 2) / 3
+    let misheard = part.len > 3
+    for k in 0..part.len {
+        let word = part[k]
+        let letters = std.text.char_count(word)
+        let cut_short = k + 1 == part.len && letters >= 2 &&
+            !nz.analysis.phrasing.any_char(word, nz.unicode.char.is_numeric)
+        let end = std.num.min(tokens.len, at + (if k == 0 { 1u64 } else { left + 1 }))
+        let found: Option<u64> = .None
+        for j in std.num.min(at, end)..end {
+            if alike(word, tokens[j]) && same_digits(word, tokens[j]) || cut_short && tokens[j].starts_with(word) {
+                found = .Some(j)
+                break
+            }
+        }
+        if found is .Some(j) {
+            for w in tokens[at..j] { if numeric(w) || negates(w) { return false } }
+            left -= j - at
+            at = j + 1
+        } else if misheard && letters <= 2 && !numeric(word) && !negates(word) {
+            misheard = false
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// "not", "nikdy", and a verb that holds its negation: "don't", "nepotřebuješ". Of the other words with "ne" at the start
+/// only the superlatives are told apart.
+priv fn negates(token: str) -> bool {
+    is_negation(token) || token.ends_with("nt") && is_in(NEGATED_VERBS, token[0..token.len() - 2]) ||
+        token.starts_with("ne") && !token.starts_with("nej") && std.text.char_count(token) > 4
+}
+
+/// The fillers a cut can take without a piece of a word that stays: at least CLEAN_CUT_GAP_US of silence, a frame or two of
+/// measured word times, parts them from a neighbour that stays, unless a cut is there already.
+priv fn cut_cleanly(
+    words: [nz.model.speech.TimelineWord], move fillers: Vec<nz.analysis.Filler>, attempts: [nz.analysis.Between],
+) -> Vec<nz.analysis.Filler> {
+    while true {
+        let goes: Vec<bool> = Vec.filled<bool>(words.len, false)
+        for a in attempts { fill(mut goes, a.from, a.to) }
+        for f in fillers { fill(mut goes, f.from, f.to) }
+        let before = fillers.len()
+        fillers.retain { f =>
+            (f.from == 0 || parted(words, goes, f.from - 1)) && (f.to + 1 >= words.len || parted(words, goes, f.to))
+        }
+        if fillers.len() == before { break }
+    }
+    fillers
+}
+
+/// Whether a cut between word `a` and the next one takes no piece of a word that stays.
+priv fn parted(words: [nz.model.speech.TimelineWord], goes: [bool], a: u64) -> bool {
+    goes[a] && goes[a + 1] || words[a].clip_id != words[a + 1].clip_id || gap(words, a) >= CLEAN_CUT_GAP_US
+}
+
+priv fn starts_new(text: str) -> bool {
+    for c in text.chars() { if nz.unicode.char.is_alphanumeric(c) { return nz.unicode.char.is_uppercase(c) } }
+    false
+}
+
+/// Words that trail off, ending in an ellipsis, followed in the same file by a new sentence that recognition starts with a
+/// capital letter: "Měl jsem několik… Pak ale přišel…". At most UNFINISHED_WORDS long, so a long passage that only ends
+/// hesitantly stays.
+priv fn trailing_off(words: [nz.model.speech.TimelineWord]) -> Vec<(u64, u64)> {
+    let found: Vec<(u64, u64)> = []
+    // Where the clause that may trail off begins: after a sentence end, a pause, or a comma, so what the speaker finished
+    // saying before it stays.
+    let from: u64 = 0
+    for i in 0..words.len {
+        let text = nz.unicode.trim(words[i].text)
+        let next = i + 1 < words.len && words[i + 1].asset_id == words[i].asset_id
+        let trails = text.ends_with("...") || text.ends_with("…")
+        if trails && next && starts_new(words[i + 1].text) && i + 1 - from <= UNFINISHED_WORDS { found.push((from, i)) }
+        if trails || !next || gap(words, i) >= SENTENCE_GAP_US || ends_clause(text) { from = i + 1 }
+    }
+    found
+}
+
+/// Whether the same words open two stretches of a sentence.
+priv fn opens_alike(tokens: [str], i: u64, j: u64) -> bool {
+    let letters: u64 = 0
+    for k in 0..RESTART_WORDS {
+        if !alike(tokens[i + k], tokens[j + k]) { return false }
+        letters += std.text.char_count(tokens[i + k])
+    }
+    letters >= MIN_SHARED_LETTERS + 2
+}
+
+priv fn restart(tokens: [str], i: u64) -> Option<u64> {
+    if tokens.len < RESTART_WORDS { return .None }
+    for j in i + RESTART_WORDS..std.num.min(i + RESTART_SPAN, tokens.len - RESTART_WORDS) + 1 {
+        if opens_alike(tokens, i, j) { return .Some(j) }
+    }
+    .None
+}
+
+/// Restarts inside one sentence: the same opening of at least RESTART_WORDS words said again within RESTART_SPAN words, as
+/// in "Co mi třeba přijde je, co mi třeba přijde je, že…" Each such chain of attempts is a group that keeps the last one,
+/// which runs to the end of the sentence.
+priv fn restarts_within(
+    sentence: Sentence,
+    words: [nz.model.speech.TimelineWord],
+    filler: [bool],
+    mut found: Vec<nz.analysis.RetakeGroup>,
+    mut review: Vec<nz.analysis.Review>,
+) {
+    let tokens = sentence.tokens.view_of()
+    let n = tokens.len
+    let i: u64 = 0
+    while i + 2 * RESTART_WORDS <= n {
+        let starts: Vec<u64> = [i]
+        while restart(tokens, starts[starts.len() - 1]) is .Some(again) { starts.push(again) }
+        if starts.len() == 1 {
+            i += 1
+            continue
+        }
+        starts.push(n)
+        let from = starts.map { k => if k < n { sentence.at[k] } else { sentence.to + 1 } }
+        // An attempt is given up only when the next one says all of it again, give or take recognition errors; "kávu a mám
+        // rád černou čokoládu" says something else, for review.
+        let kept: u64 = 0
+        for m in 0..starts.len() - 2 {
+            let heard = prefix_match(tokens[starts[m]..starts[m + 1]], tokens[starts[m + 1]..starts[m + 2]])
+            // Nothing it said may be missing from the next one: "klopový" said once is not a restart.
+            if heard.accepted() && heard.meaning.is_empty() && heard.swapped.is_empty() && heard.dropped.is_empty() {
+                kept = m + 1
+                continue
+            }
+            review.push(nz.analysis.Review {
+                sentences: [
+                    attempt(words, filler, from[m], from[m + 1] - 1, true),
+                    attempt(words, filler, from[m + 1], from[m + 2] - 1, true),
+                ],
+                reason: "a restart inside one sentence goes on differently",
+            })
+            break
+        }
+        if kept > 0 {
+            let attempts: Vec<nz.analysis.Attempt> = []
+            for m in 0..=kept { attempts.push(attempt(words, filler, from[m], from[m + 1] - 1, m == kept)) }
+            found.push(group(attempts))
+        }
+        i = starts[starts.len() - 2] + RESTART_WORDS
+    }
+}
+
+/// The last clause of `earlier`, after a comma, a semicolon or a colon, that `later` says again: "Máš stálou práci, a když
+/// se tě někdo zeptá na práci, řekneš: Jo, dobrý." "A když se tě někdo zeptá na práci, řekneš: Jo, dobrý." The longest such
+/// clause, compared as a sentence of its own; at least TAIL_WORDS of its words must be the same, so "a taky kameru" opening
+/// another sentence is not reported.
+priv fn repeated_tail(
+    earlier: Sentence, later: Sentence, words: [nz.model.speech.TimelineWord],
+) -> Option<(Sentence, Relation)> {
+    for k in 1..std.num.max(earlier.tokens.len(), 1) {
+        let end = last_char(nz.unicode.trim_end(words[earlier.at[k - 1]].text))
+        if !(end is .Some(c) && c is ',' | ';' | ':') { continue }
+        let tail = Sentence {
+            from: earlier.at[k],
+            to: earlier.to,
+            filler_to: .None,
+            inner: [],
+            at: earlier.at.view_of()[k..].to_vec(),
+            tokens: earlier.tokens.view_of()[k..].to_vec(),
+        }
+        let relation = relate(tail, later, words, TAIL_WORDS)
+        if !(relation is .Unrelated) { return .Some((tail, relation)) }
+    }
+    .None
+}
+
+/// Sentences end at . ! ? …, at a pause of SENTENCE_GAP_US and where the timeline moves to another file: words of two
+/// recordings are never one sentence.
+priv fn sentences_of(words: [nz.model.speech.TimelineWord], languages: Map<str, str>) -> Vec<Sentence> {
+    let out: Vec<Sentence> = []
+    let from: u64 = 0
+    for i in 0..words.len {
+        let ends = ends_sentence(words[i].text) || i + 1 == words.len || gap(words, i) >= SENTENCE_GAP_US ||
+            words[i + 1].asset_id != words[i].asset_id
+        if !ends { continue }
+        // Leading fillers are not compared with other sentences, in any language.
+        let k = from
+        while k <= i && is_filler(words, k, i) { k += 1 }
+        // Inside the sentence a word such as "jakoby" must be set apart before it too: "what it's like." and "I'd um like,
+        // if possible" are not fillers.
+        let inner: Vec<(u64, u64)> = []
+        let lexical = if languages.get_view(words[i].asset_id) is .Some(l) { l == "cs" || l == "en" } else { true }
+        if lexical {
+            for j in k + 1..std.num.max(i + 1, k + 1) {
+                if !is_filler(words, j, i) || !sound(words[j]) && !set_apart(words, j - 1) { continue }
+                let n = inner.len()
+                if n > 0 && inner[n - 1].1 + 1 == j { inner[n - 1].1 = j } else { inner.push((j, j)) }
+            }
+        }
+        let at: Vec<u64> = []
+        let tokens: Vec<str> = []
+        for j in k..std.num.max(i + 1, k) {
+            let t = token(words[j].text)
+            if t.is_empty() { continue }
+            at.push(j)
+            tokens.push(t)
+        }
+        let filler_to: Option<u64> = if lexical && k > from { .Some(k - 1) } else { .None }
+        out.push(Sentence { from, to: i, filler_to, inner, at, tokens })
+        from = i + 1
+    }
+    out
+}
+
+/// Whether `word` is one of those in `list`, which blanks part.
+fn is_in(list: str, word: str) -> bool { nz.analysis.phrasing.holds(list, word) }
+
+/// Word `k` of a sentence ending at `last` is a filler when it is a hesitation sound, or a word such as "jakoby" set apart
+/// from what follows by a comma or a pause, or it ends the sentence.
+priv fn is_filler(words: [nz.model.speech.TimelineWord], k: u64, last: u64) -> bool {
+    sound(words[k]) || is_in(SET_APART, token(words[k].text)) && (k == last || set_apart(words, k))
+}
+
+/// A hesitation sound, not a contraction that reads like one: "get 'em".
+fn sound(word: nz.model.speech.TimelineWord) -> bool {
+    is_in(SOUNDS, token(word.text)) && !word.text.contains("'") && !word.text.contains("’")
+}
+
+/// A comma or a pause of FILLER_PAUSE_US sets word `k` apart from the word after it.
+priv fn set_apart(words: [nz.model.speech.TimelineWord], k: u64) -> bool {
+    last_char(nz.unicode.trim_end(words[k].text)) is .Some(c) && c is ',' | ';' | ':' | '…' | '-' | '–' | '—' ||
+        gap(words, k) >= FILLER_PAUSE_US
+}
+
+enum Relation {
+    Unrelated
+    /// One is the start of the other, or both say the same, give or take recognition errors.
+    Same
+    /// As Same, except for a negation or a number.
+    Differs { reason: str }
+}
+
+priv fn quoted(sentence: Sentence, words: [nz.model.speech.TimelineWord], at: Option<u64>) -> str {
+    let .Some(k) = at else { return "nothing" }
+    let word = nz.unicode.trim_matches(words[sentence.at[k]].text, nz.analysis.phrasing.is_mark)
+    "\"$word\""
+}
+
+/// The two say at least `min_words` of the same words, besides what `Match.accepted` asks.
+priv fn relate(earlier: Sentence, later: Sentence, words: [nz.model.speech.TimelineWord], min_words: u64) -> Relation {
+    let flipped = earlier.tokens.len() > later.tokens.len()
+    let found = if flipped {
+        prefix_match(later.tokens, earlier.tokens)
+    } else {
+        prefix_match(earlier.tokens, later.tokens)
+    }
+    if !found.accepted() || found.matched < min_words { return .Unrelated }
+    // Content words of the earlier attempt the later does not say: "klopový" said once is not a retake. A later attempt
+    // that stops two words or more before the earlier one ends is cut short, and the earlier one is kept.
+    let lost: Vec<u64> = if !flipped {
+        found.dropped.clone()
+    } else if earlier.tokens.len() - found.end >= 2 {
+        []
+    } else {
+        found.unsaid.clone()
+    }
+    if found.meaning.is_empty() && found.swapped.is_empty() && lost.is_empty() { return .Same }
+    let reasons: Vec<str> = []
+    for d in found.meaning { reasons.push(differs(earlier, later, words, flipped, d.short, d.long, d.what)) }
+    for (s, l) in found.swapped { reasons.push(differs(earlier, later, words, flipped, .Some(s), .Some(l), "word")) }
+    for k in lost { reasons.push("only the earlier says ${quoted(earlier, words, .Some(k))}") }
+    .Differs(std.text.join(reasons, "; "))
+}
+
+priv fn differs(
+    earlier: Sentence, later: Sentence, words: [nz.model.speech.TimelineWord], flipped: bool, short: Option<u64>,
+    long: Option<u64>, what: str,
+) -> str {
+    let e = quoted(earlier, words, if flipped { long } else { short })
+    let l = quoted(later, words, if flipped { short } else { long })
+    "a $what differs: the earlier says $e, the later $l"
+}
+
+/// An edit that changes meaning: positions in the short and the long sentence, and what differs.
+priv struct Difference { short: Option<u64>, long: Option<u64>, what: str }
+
+/// How a sentence lines up with the start of a longer one.
+struct Match {
+    short: u64
+    /// Words of the longer sentence the shorter one covers.
+    end: u64
+    edits: u64
+    matched: u64 = 0
+    matched_letters: u64 = 0
+    meaning: Vec<Difference> = []
+    /// Content words said differently, not misheard: positions in the short and long sentence. They count as edits, and
+    /// they make the pair one to review rather than a restart.
+    swapped: Vec<(u64, u64)> = []
+    /// Content words of the short sentence the long one does not say.
+    dropped: Vec<u64> = []
+    /// Content words of the long sentence the short one does not say, past its end too.
+    unsaid: Vec<u64> = []
+}
+
+/// Mostly the same words: at most one edit per four words, besides those changing meaning.
+priv fn Match.accepted(m: Match) -> bool {
+    m.matched >= 2 && m.matched_letters >= MIN_SHARED_LETTERS && m.edits - m.meaning.len() <= m.short / 4
+}
+
+/// A content word the other sentence does not say. A stutter, "ukážu ukážu" repeating it right away, loses nothing when
+/// the other sentence says it once.
+priv fn missing(tokens: [str], k: u64, other: [str]) -> bool {
+    if !content(tokens[k]) { return false }
+    let stutter = k > 0 && alike(tokens[k - 1], tokens[k]) || k + 1 < tokens.len && alike(tokens[k + 1], tokens[k])
+    if stutter { for w in other { if alike(w, tokens[k]) { return false } } }
+    true
+}
+
+/// Aligns all of `short` with the best start of `long` by edits of whole words.
+priv fn prefix_match(short: [str], long: [str]) -> Match {
+    let (n, m) = (short.len, long.len)
+    let row = m + 1
+    // An unfinished attempt may stop inside its last word: "natoč" is the start of "natočit".
+    let same: Vec<bool> = Vec.with_capacity<bool>(n * m)
+    for i in 0..n {
+        let cut_short = i + 1 == n && std.text.char_count(short[i]) >= 2
+        for j in 0..m { same.push(alike(short[i], long[j]) || cut_short && long[j].starts_with(short[i])) }
+    }
+    let cost: Vec<u64> = Vec.filled<u64>((n + 1) * row, 0)
+    for j in 0..=m { cost[j] = j }
+    for i in 1..=n {
+        cost[i * row] = i
+        for j in 1..=m {
+            let step: u64 = if same[(i - 1) * m + j - 1] { 0 } else { 1 }
+            let least = std.num.min(cost[(i - 1) * row + j] + 1, cost[i * row + j - 1] + 1)
+            cost[i * row + j] = std.num.min(cost[(i - 1) * row + j - 1] + step, least)
+        }
+    }
+    // The cheapest end, then the one closest to the short sentence's length, then the earlier.
+    let end: u64 = 0
+    for j in 1..=m {
+        let (new, old) = (cost[n * row + j], cost[n * row + end])
+        if new < old || new == old && apart(j, n) < apart(end, n) { end = j }
+    }
+    let found = Match { short: n, end, edits: cost[n * row + end] }
+    for j in end..m { if missing(long, j, short) { found.unsaid.push(j) } }
+    let (i, j) = (n, end)
+    while i > 0 || j > 0 {
+        let here = cost[i * row + j]
+        if i > 0 && j > 0 && same[(i - 1) * m + j - 1] && here == cost[(i - 1) * row + j - 1] {
+            found.matched += 1
+            found.matched_letters += std.text.char_count(short[i - 1])
+            i -= 1
+            j -= 1
+        } else if i > 0 && j > 0 && here == cost[(i - 1) * row + j - 1] + 1 {
+            if meaning(short[i - 1], i - 1, long[j - 1], j - 1) is .Some(what) {
+                found.meaning.push(Difference { short: .Some(i - 1), long: .Some(j - 1), what })
+            } else if content(short[i - 1]) && content(long[j - 1]) {
+                found.swapped.push((i - 1, j - 1))
+            }
+            i -= 1
+            j -= 1
+        } else if i > 0 && here == cost[(i - 1) * row + j] + 1 {
+            if lone_meaning(short[i - 1], i - 1) is .Some(what) {
+                found.meaning.push(Difference { short: .Some(i - 1), long: .None, what })
+            } else if missing(short, i - 1, long) {
+                found.dropped.push(i - 1)
+            }
+            i -= 1
+        } else {
+            if lone_meaning(long[j - 1], j - 1) is .Some(what) {
+                found.meaning.push(Difference { short: .None, long: .Some(j - 1), what })
+            } else if missing(long, j - 1, short) {
+                found.unsaid.push(j - 1)
+            }
+            j -= 1
+        }
+    }
+    found.meaning.reverse()
+    found.swapped.reverse()
+    found.dropped.reverse()
+    found.unsaid.sort()
+    found
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+priv fn content(token: str) -> bool { std.text.char_count(token) >= CONTENT_LETTERS }
+
+/// Words at these positions that differ in what they say rather than in how they were recognised.
+priv fn meaning(a: str, at: u64, b: str, bt: u64) -> Option<str> {
+    if negated(a, b) { return .Some("negation") }
+    if lone_meaning(a, at) is .Some(what) { return .Some(what) }
+    lone_meaning(b, bt)
+}
+
+/// A number or a negation said in only one of the sentences. A sentence that opens with "no" is usually Czech "well", not a
+/// negation.
+priv fn lone_meaning(token: str, position: u64) -> Option<str> {
+    if numeric(token) { return .Some("number") }
+    if is_negation(token) && !(token == "no" && position == 0) { return .Some("negation") }
+    .None
+}
+
+priv fn is_negation(token: str) -> bool { is_in(NEGATIONS, token) }
+
+fn numeric(token: str) -> bool {
+    if token.is_empty() { return false }
+    for i in 0..token.len() { if !nz.analysis.phrasing.is_digit(token.byte(i).to_u32()) { return false } }
+    true
+}
+
+priv fn negated_by(x: str, y: str) -> bool {
+    x.len() == y.len() + 2 && (x.starts_with("ne") && x.ends_with(y) || x.ends_with("nt") && x.starts_with(y)) ||
+        x == "neni" && y == "je" || x == "cant" && y == "can" || x == "wont" && y == "will"
+}
+
+/// "musí" and "nemusí", "je" and "není", "do" and "don't".
+priv fn negated(a: str, b: str) -> bool { negated_by(a, b) || negated_by(b, a) }
+
+fn letters_of(text: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(text.len())
+    for c in text.chars() {
+        let letter: u32 = c
+        out.push(letter)
+    }
+    out
+}
+
+/// The same word, allowing recognition errors: a letter in words of four to six letters, two in longer ones ("stříhám"
+/// heard as "stvíchám"). Short words, numbers and negations must match.
+priv fn alike(a: str, b: str) -> bool {
+    if a == b { return true }
+    let (long, short) = (std.text.char_count(a), std.text.char_count(b))
+    let shorter = std.num.min(long, short)
+    if shorter <= 3 { return false }
+    let allowed: u64 = if shorter <= 6 { 1 } else { 2 }
+    if apart(long, short) > allowed { return false }
+    // "nikdy" and "někdy" are a letter apart and mean the opposite.
+    if numeric(a) || numeric(b) || negated(a, b) || is_negation(a) || is_negation(b) { return false }
+    nz.analysis.distance(letters_of(a), letters_of(b)) <= allowed
+}
+
+priv fn attempts(
+    members: [u64], sentences: [Sentence], words: [nz.model.speech.TimelineWord], filler: [bool],
+) -> Vec<nz.analysis.Attempt> {
+    let out: Vec<nz.analysis.Attempt> = []
+    for k in 0..members.len {
+        // Cut short: a later attempt goes on past where it stops, or an earlier one by two words or more.
+        let short = false
+        for l in 0..members.len {
+            if l == k || short { continue }
+            let found = prefix_match(sentences[members[k]].tokens, sentences[members[l]].tokens)
+            let past: u64 = if l > k { 1 } else { 2 }
+            if found.accepted() && sentences[members[l]].tokens.len() - found.end >= past { short = true }
+        }
+        out.push(attempt(words, filler, sentences[members[k]].from, sentences[members[k]].to, !short))
+    }
+    out
+}
+
+priv fn text_of(words: [nz.model.speech.TimelineWord], from: u64, to: u64) -> str {
+    let out = ""
+    for k in from..=to {
+        if k > from { out.push(" ") }
+        out.push(nz.unicode.trim(words[k].text))
+    }
+    out
+}
+
+/// What `nz.analysis.word_token` answers.
+fn token(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        for lower in nz.unicode.char.to_lowercase(c).chars() {
+            let plain = fold(lower)
+            if nz.unicode.char.is_alphanumeric(plain) { out.push(std.text.from_scalar(plain)) }
+        }
+    }
+    for (word, digits) in NUMBERS { if word == out { return digits.clone() } }
+    for (word, digits) in MORE_NUMBERS { if word == out { return digits.clone() } }
+    out
+}
+
+priv fn fold(c: u32) -> u32 {
+    if c < 0x80 { return c }
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ą' => 'a',
+        'č' | 'ć' | 'ç' => 'c',
+        'ď' => 'd',
+        'é' | 'è' | 'ê' | 'ë' | 'ě' | 'ę' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ľ' | 'ĺ' | 'ł' => 'l',
+        'ň' | 'ń' | 'ñ' => 'n',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ő' => 'o',
+        'ř' | 'ŕ' => 'r',
+        'š' | 'ś' => 's',
+        'ť' => 't',
+        'ú' | 'ù' | 'û' | 'ü' | 'ů' | 'ű' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ž' | 'ź' | 'ż' => 'z',
+        _ => c,
+    }
+}

@@ -1,0 +1,217 @@
+/// Steady tones that are not the voice: mains hum at 50 or 60 Hz with its harmonics, and a whine, one high tone such as a
+/// monitor's, a charger's or a fan's. A voice keeps changing pitch and pauses, so in the level every frequency keeps for
+/// most of the recording, its quieter fifth, the voice fades and a steady tone stands out of the noise around it as one
+/// narrow peak.
+namespace nz.analysis
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Spectrum {
+    /// Mains hum: its measured fundamental and each harmonic that stands out.
+    pub hum: Option<Hum>
+    /// High steady tones, strongest first.
+    pub whine: Vec<Tone>
+    /// RMS dBFS of the quietest tenth of the recording in 50 ms windows: the room and the microphone's noise.
+    pub noise_floor_db: f64
+    /// Microseconds of sound looked at.
+    pub analysed_us: i64
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Hum {
+    /// 50 or 60, as the mains of the place.
+    pub mains_hz: u32
+    pub harmonics: Vec<Tone>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Tone {
+    pub hz: f64
+    /// Peak level of the tone, dBFS.
+    pub level_db: f64
+    /// How far it stands above the noise beside it.
+    pub above_noise_db: f64
+}
+
+/// The steady tones of `sound`, interleaved samples of `channels` at 48 kHz, read in place, the channels averaged; at least
+/// one frame of 0.34 s. Only the frames looked at are read, so a recording of hours costs no more than three minutes of it.
+pub fn spectrum<S: nz.engine.audio.Sound>(sound: S, channels: u64) -> Option<Spectrum> {
+    let of = std.num.max(channels, 1)
+    let frames = sound.count() / of / nz.analysis.spectrum.SIZE
+    if frames == 0 { return .None }
+    let looked = nz.analysis.spectrum.look(sound, of, frames)
+    .Some(nz.analysis.spectrum.tell(looked))
+}
+
+namespace nz.analysis.spectrum
+
+priv const SAMPLE_RATE: f64 = 48000.0
+/// 2.9 Hz between bins: 50 and 60 Hz and their harmonics fall on separate bins.
+const SIZE: u64 = 16384
+/// Frames looked at; a longer recording is sampled evenly, about three minutes of it.
+priv const MAX_FRAMES: u64 = 600
+/// The level a frequency keeps in this share of the frames, the quieter end, where the voice is mostly absent.
+priv const FLOOR_SHARE: f64 = 0.2
+/// The noise around a bin: this many bins either side, without the bins of the peak itself.
+priv const AROUND: u64 = 24
+priv const PEAK_HALF_WIDTH: u64 = 3
+/// How far above the noise around it a tone stands to count.
+priv const HUM_DB: f64 = 10.0
+priv const WHINE_DB: f64 = 12.0
+priv const WHINE_FROM_HZ: f64 = 1000.0
+priv const MAX_WHINES: u64 = 5
+priv const HARMONICS: u64 = 10
+/// 50 ms at 48 kHz.
+priv const NOISE_WINDOW: u64 = 2400
+
+/// The level each bin keeps in dBFS, the mean squares of 50 ms windows, and how many frames were looked at.
+struct Looked { floor: Vec<f64>, quiet: Vec<f64>, frames: u64 }
+
+/// A Hann window of `size` samples.
+fn hann(size: u64) -> Vec<f32> {
+    let turn = std.f64.TAU / size.to_f64()
+    Vec.from_fn<f32>(size, { n => (0.5 - 0.5 * std.f64.cos(turn * n.to_f64())).to_f32() })
+}
+
+fn look<S: nz.engine.audio.Sound>(sound: S, channels: u64, frames: u64) -> Looked {
+    let take = std.num.min(frames, MAX_FRAMES)
+    let window = hann(SIZE)
+    let fft = nz.engine.fft.Fft.new(SIZE)
+    let bins = fft.bins()
+    let out = nz.engine.fft.Spectrum.new(bins)
+    let mono: Vec<f32> = Vec.filled<f32>(SIZE, 0.0)
+    // The power of each bin in every frame, one bin after another.
+    let power: Vec<f32> = Vec.filled<f32>(bins * take, 0.0)
+    let quiet: Vec<f64> = Vec.with_capacity<f64>(take * SIZE / NOISE_WINDOW)
+    for i in 0..take {
+        let start = i * frames / take * SIZE * channels
+        for n in 0..SIZE {
+            let sum: f32 = 0.0
+            for c in 0..channels { sum += sound.at(start + n * channels + c) }
+            mono[n] = sum / channels.to_f32()
+        }
+        for w in 0..SIZE / NOISE_WINDOW {
+            let sum = 0.0
+            for s in mono.view_of()[w * NOISE_WINDOW..(w + 1) * NOISE_WINDOW] { sum += s.to_f64() * s.to_f64() }
+            quiet.push(sum / NOISE_WINDOW.to_f64())
+        }
+        for n in 0..SIZE { mono[n] = mono[n] * window[n] }
+        fft.forward(mono, mut out)
+        for k in 0..bins { power[k * take + i] = out.re[k] * out.re[k] + out.im[k] * out.im[k] }
+    }
+    let kept = std.f64.round((take - 1).to_f64() * FLOOR_SHARE).to_u64()
+    let floor: Vec<f64> = Vec.with_capacity<f64>(bins)
+    for k in 0..bins {
+        std.slice.sort_f32(mut power.slice_mut(k * take, (k + 1) * take))
+        // A sine of amplitude A peaks at A·N/4 through a Hann window.
+        let level = 4.0 * std.f64.sqrt(power[k * take + kept].to_f64()) / SIZE.to_f64()
+        floor.push(20.0 * std.f64.log10(std.f64.max(level, 1e-9)))
+    }
+    Looked { floor, quiet, frames: take }
+}
+
+fn tell(looked: Looked) -> nz.analysis.Spectrum {
+    let floor = looked.floor.view_of()
+    let bins = floor.len()
+    let noise: Vec<f64> = Vec.from_fn<f64>(bins, { k => around(floor, k) })
+    let hum: Option<nz.analysis.Hum> = .None
+    let hum_bins: Vec<u64> = []
+    for mains in [50u32, 60u32] {
+        let found: Vec<nz.analysis.Tone> = []
+        let at: Vec<u64> = []
+        let strong = false
+        for h in 1..=HARMONICS {
+            let target = mains.to_f64() * h.to_f64()
+            let k = nearest(floor, target, 3.0 + target * 0.004)
+            let tone = peak(floor, noise, k)
+            if !local_max(floor, k) || tone.above_noise_db < HUM_DB { continue }
+            if tone.above_noise_db >= HUM_DB + 5.0 { strong = true }
+            found.push(tone)
+            at.push(k)
+        }
+        let before = if hum is .Some(h) { h.harmonics.len() } else { 0u64 }
+        if (found.len() >= 2 || strong) && found.len() > before {
+            hum = .Some(nz.analysis.Hum { mains_hz: mains, harmonics: found })
+            hum_bins = at
+        }
+    }
+    let whine: Vec<nz.analysis.Tone> = []
+    for k in (WHINE_FROM_HZ * SIZE.to_f64() / SAMPLE_RATE).to_u64()..bins - 1 {
+        if !local_max(floor, k) || floor[k] - noise[k] < WHINE_DB { continue }
+        if hum_bins.find_index({ h => apart(h, k) <= PEAK_HALF_WIDTH }).is_some() { continue }
+        whine.push(peak(floor, noise, k))
+    }
+    whine.sort_by { (a: nz.analysis.Tone, b: nz.analysis.Tone) -> Ordering =>
+        if a.above_noise_db > b.above_noise_db {
+            .Less
+        } else if a.above_noise_db < b.above_noise_db {
+            .Greater
+        } else {
+            .Equal
+        }
+    }
+    // One tone spreads over neighbouring bins; keep the strongest of each.
+    let kept: Vec<nz.analysis.Tone> = []
+    for tone in whine {
+        if kept.len() < MAX_WHINES && kept.find_index({ k => std.f64.abs(k.hz - tone.hz) <= 20.0 }).is_none() { kept.push(tone) }
+    }
+    nz.analysis.Spectrum {
+        hum,
+        whine: kept,
+        noise_floor_db: tenth(noise_floor(looked.quiet)),
+        analysed_us: (looked.frames * SIZE).to_i64() * 1000000 / SAMPLE_RATE.to_i64(),
+    }
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// The strongest bin within `tolerance` of `target`.
+priv fn nearest(floor: [f64], target: f64, tolerance: f64) -> u64 {
+    let bin = SIZE.to_f64() / SAMPLE_RATE
+    let best = std.num.max(std.f64.floor((target - tolerance) * bin).to_u64(), 1)
+    for k in best + 1..std.num.min(std.f64.ceil((target + tolerance) * bin).to_u64(), floor.len() - 2) + 1 {
+        if floor[k] >= floor[best] { best = k }
+    }
+    best
+}
+
+priv fn local_max(floor: [f64], k: u64) -> bool {
+    k > 0 && k + 1 < floor.len() && floor[k] >= floor[k - 1] && floor[k] >= floor[k + 1]
+}
+
+/// The frequency and level of the strongest point near bin `k`, between bins, from a parabola through three of them.
+priv fn peak(floor: [f64], noise: [f64], k: u64) -> nz.analysis.Tone {
+    let (a, b, c) = (floor[k - 1], floor[k], floor[k + 1])
+    let curve = a - 2.0 * b + c
+    let offset = if std.f64.abs(curve) > 1e-9 { std.f64.clamp(0.5 * (a - c) / curve, -0.5, 0.5) } else { 0.0 }
+    let level = b - 0.25 * (a - c) * offset
+    nz.analysis.Tone {
+        hz: tenth((k.to_f64() + offset) * SAMPLE_RATE / SIZE.to_f64()),
+        level_db: tenth(level),
+        above_noise_db: tenth(level - noise[k]),
+    }
+}
+
+/// The median level of the bins around `k`, without the peak's own bins.
+priv fn around(floor: [f64], k: u64) -> f64 {
+    let values: Vec<f64> = Vec.with_capacity<f64>(2 * AROUND)
+    for i in (if k > AROUND { k - AROUND } else { 0u64 })..=std.num.min(k + AROUND, floor.len() - 1) {
+        if apart(i, k) > PEAK_HALF_WIDTH { values.push(floor[i]) }
+    }
+    std.slice.sort_f64(mut values.view_of_mut())
+    values[values.len() / 2]
+}
+
+/// The level of the quietest tenth of `power`, mean squares of 50 ms windows, in dBFS.
+priv fn noise_floor(power: [f64]) -> f64 {
+    let sorted = power.to_vec()
+    std.slice.sort_f64(mut sorted.view_of_mut())
+    let count = std.num.max(sorted.len() / 10, 1)
+    let sum = 0.0
+    for p in sorted.view_of()[0..count] { sum += p }
+    std.f64.max(10.0 * std.f64.log10(std.f64.max(sum / count.to_f64(), 1e-12)), -120.0)
+}
+
+priv fn tenth(v: f64) -> f64 { std.f64.round(v * 10.0) / 10.0 }

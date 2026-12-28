@@ -1,0 +1,169 @@
+/// The values of a GGUF model and the matrix product, for the models that run without a runtime of their own.
+namespace nz.analysis.tensors
+
+/// A model file in memory. Plain data, so the threads of a scope share it.
+pub struct Gguf { priv bytes: Vec<u8>, priv info: gguf.Info }
+
+/// Where a tensor lies in its file. `dims` counts from the innermost, with 1 for those it does not have.
+@derive(Copy, Eq, Show)
+pub struct Tensor {
+    pub dims: [u64; 4]
+    priv kind: u32
+    priv from: u64
+    priv len: u64
+}
+
+priv const KIND_F32: u32 = 0
+priv const KIND_F16: u32 = 1
+/// 32 values in 34 bytes: a scale in 16 bits and 32 whole numbers.
+priv const KIND_Q8_0: u32 = 8
+
+pub fn Gguf.open(path: str) -> Gguf needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.sys.Fs.read(path)?
+    let info = gguf.inspect(bytes, bytes.len())
+    if !info.is_ok() { fail std.Malformed { at: 0 } }
+    Gguf { bytes, info }
+}
+
+pub fn Gguf.text(f: Gguf, key: str) -> Option<str> { gguf.get_str(f.bytes, key) }
+pub fn Gguf.number(f: Gguf, key: str) -> Option<u64> {
+    let n = gguf.get_u32(f.bytes, key)?
+    .Some(n.to_u64())
+}
+pub fn Gguf.float(f: Gguf, key: str) -> Option<f32> { gguf.get_f32(f.bytes, key) }
+
+/// A list of texts, such as the model's alphabet.
+pub fn Gguf.texts(f: Gguf, key: str) -> Option<Vec<str>> {
+    let list = gguf.get_array_info(f.bytes, key)?
+    let out: Vec<str> = []
+    let at = list.data_offset
+    for _ in 0..list.count {
+        let read = gguf.read_str_span(f.bytes, at, gguf.MAX_STR_LEN)?
+        out.push(read.span.to_str(f.bytes)?)
+        at = read.next
+    }
+    .Some(out)
+}
+
+pub fn Gguf.has(f: Gguf, name: str) -> bool { gguf.find_tensor(f.bytes, f.info, name).is_some() }
+
+/// The tensor `name`, if it is there in a kind `values` can expand.
+pub fn Gguf.tensor(f: Gguf, name: str) -> Option<Tensor> {
+    let t = gguf.find_tensor(f.bytes, f.info, name)?
+    let span = gguf.tensor_data_span(f.info, t)?
+    if t.elem_type != KIND_F32 && t.elem_type != KIND_F16 && t.elem_type != KIND_Q8_0 { return .None }
+    if span.offset > f.bytes.len() || f.bytes.len() - span.offset < span.len { return .None }
+    .Some(Tensor { dims: t.dims, kind: t.elem_type, from: span.offset, len: span.len })
+}
+
+pub fn Tensor.count(t: Tensor) -> u64 { t.dims[0] * t.dims[1] * t.dims[2] * t.dims[3] }
+
+@inline(always) priv fn half(bits: u16) -> f32 {
+    let b = bits.to_u32()
+    // Shifted into place, a half float is off by the difference of the two kinds' exponents, which one product mends.
+    let size = std.f32.from_bits((b & 0x7fff) << 13) * std.f32.from_bits(239u32 << 23)
+    std.f32.from_bits(((b & 0x8000) << 16) | size.to_bits())
+}
+
+priv const CHUNK: u64 = 65536
+
+/// The values of a tensor, expanded on all cores.
+pub fn Gguf.values(f: Gguf, t: Tensor) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out: Vec<f32> = Vec.filled<f32>(t.count(), 0.0)
+    let bytes = f.bytes.view_of()[t.from..t.from + t.len]
+    let kind = t.kind
+    std.tasks.par_for_chunks_mut<f32>(mut out.view_of_mut(), CHUNK, { index, mut part =>
+        let first = index * CHUNK
+        if kind == KIND_F32 {
+            for i in 0..part.len() { part[i] = std.f32.from_bits(std.bytes.load_u32_le(bytes, (first + i) * 4)) }
+        } else if kind == KIND_F16 {
+            for i in 0..part.len() { part[i] = half(std.bytes.load_u16_le(bytes, (first + i) * 2)) }
+        } else {
+            for block in 0..part.len() / 32 {
+                let at = (first / 32 + block) * 34
+                expand_block(bytes[at..at + 34], mut part[block * 32..block * 32 + 32])
+            }
+        }
+    })
+    out
+}
+
+priv fn expand_block(block: [u8], mut out: [f32]) {
+    let scale = half(std.bytes.load_u16_le(block, 0))
+    for i in 0..32u64 { out[i] = block[2 + i].to_i8().to_f32() * scale }
+}
+
+/// Adds `scale` x `a` x `b` to `out`: `rows` rows of `cols` values, from `inner` values of a row of `a` and a column of `b`.
+/// Rows of each lie `out_step`, `a_step` and `b_step` values apart, and those of `a` may overlap, as the windows of a
+/// convolution do. `b_turned` reads `b` with its rows as columns.
+pub fn add_product(
+    mut out: [f32],
+    out_step: u64,
+    a: [f32],
+    a_step: u64,
+    b: [f32],
+    b_step: u64,
+    b_turned: bool,
+    rows: u64,
+    cols: u64,
+    inner: u64,
+    scale: f32,
+) needs { nz.analysis.native.Speech } {
+    if rows == 0 || cols == 0 || inner == 0 { return }
+    let (b_rows, b_cols) = if b_turned { (cols, inner) } else { (inner, cols) }
+    assert a_step > 0 && (rows - 1) * a_step + inner <= a.len()
+    assert b_step >= b_cols && (b_rows - 1) * b_step + b_cols <= b.len()
+    assert out_step >= cols && (rows - 1) * out_step + cols <= out.len()
+    if !(std.os.target() is .MacOs) {
+        plain_product(mut out, out_step, a, a_step, b, b_step, b_turned, rows, cols, inner, scale)
+        return
+    }
+    // BLAS takes no rows that overlap: every `apart`th of them do not.
+    let apart = (inner + a_step - 1) / a_step
+    let end = out.len()
+    for first in 0..std.num.min(apart, rows) {
+        nz.analysis.native.Speech.sgemm(
+            ROW_MAJOR, AS_IT_IS, if b_turned { TURNED } else { AS_IT_IS }, ((rows - first + apart - 1) / apart).to_i32(),
+            cols.to_i32(), inner.to_i32(), scale, a[first * a_step..a.len()], std.num.max(a_step * apart, inner).to_i32(), b,
+            b_step.to_i32(), 1.0, mut out[first * out_step..end], (out_step * apart).to_i32(),
+        )
+    }
+}
+
+priv const ROW_MAJOR: i32 = 101
+priv const AS_IT_IS: i32 = 111
+priv const TURNED: i32 = 112
+
+/// What Accelerate does, value by value.
+fn plain_product(
+    mut out: [f32],
+    out_step: u64,
+    a: [f32],
+    a_step: u64,
+    b: [f32],
+    b_step: u64,
+    b_turned: bool,
+    rows: u64,
+    cols: u64,
+    inner: u64,
+    scale: f32,
+) {
+    for r in 0..rows {
+        let row = a[r * a_step..r * a_step + inner]
+        let to = r * out_step
+        if b_turned {
+            for c in 0..cols {
+                let other = b[c * b_step..c * b_step + inner]
+                let sum: f32 = 0.0
+                for i in 0..inner { sum += row[i] * other[i] }
+                out[to + c] += scale * sum
+            }
+        } else {
+            for i in 0..inner {
+                let by = scale * row[i]
+                let other = b[i * b_step..i * b_step + cols]
+                for c in 0..cols { out[to + c] += by * other[c] }
+            }
+        }
+    }
+}

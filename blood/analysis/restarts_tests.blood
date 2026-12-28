@@ -1,0 +1,20 @@
+namespace nz.analysis.restarts
+
+priv fn words(text: str) -> Vec<nz.model.speech.Word> {
+    let out: Vec<nz.model.speech.Word> = []
+    for word in nz.unicode.split_whitespace(text) {
+        out.push(nz.model.speech.Word { start_us: 0, end_us: 0, text: "$word", probability: 1.0 })
+    }
+    out
+}
+
+test "restarts_require_missing_words_and_a_smaller_mismatch" {
+    let heard = words("hleděla s důvěřivým hleděla s důvěřivým úsměvem")
+    let (before, missing) = mismatch(words("Hleděla s důvěřivým úsměvem."), heard)
+    assert !missing.is_empty()
+    assert mismatch(heard, heard).0 < before
+    assert mismatch(words("Hleděla s úsměvem."), heard).0 >= before
+    assert mismatch(words("a krysař"), words("a krysař a")).1.is_empty()
+    assert !mismatch(words("a krysař"), words("a krysař stále")).1.is_empty()
+    assert !mismatch(words("A tak mám auto"), words("a tak a tak mám auto")).1.is_empty()
+}

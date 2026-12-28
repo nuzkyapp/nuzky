@@ -1,0 +1,138 @@
+namespace nz.analysis.audio
+
+priv const MODELS: str = "tmp-test/xdg/data/nuzky/models"
+
+test "pcm_cache_and_audio_api_are_consistent" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-pcm")?
+        defer temp.close_quiet()
+        let path = temp.join("tone.wav")?
+        nz.engine.qa.ff(
+            [
+                "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=3", "-af",
+                "volume=enable='between(t,1,2)':volume=0", "-c:a", "pcm_f32le",
+            ],
+            path,
+        )
+        let asset = nz.engine.media.probe(path, "tone")?
+        let levels = nz.analysis.loudness_cancellable(asset, temp.path(), 100000, { => false })?
+        assert levels.len() == 30
+        assert std.f32.abs(levels[0] + 21.074) < 0.02
+        let gaps = nz.analysis.silences_cancellable(asset, temp.path(), nz.analysis.SilenceParams {}, { => false })?
+        assert gaps.len() == 1
+        assert std.i64.abs(gaps[0].start_us - 1120000) <= 30000 && std.i64.abs(gaps[0].end_us - 1880000) <= 30000
+        // The tone peaks at 1/8 (-18.06 dBFS) on both channels. The gates drop the silent second but keep blocks partly over
+        // it, so it reads -18.77 LUFS, as FFmpeg's ebur128 does.
+        let program = nz.analysis.program_loudness_cancellable(asset, temp.path(), { => false })?
+        assert std.f32.abs((program.integrated_lufs ?? 0.0) + 18.77) < 0.1
+        assert std.f32.abs(program.true_peak_dbtp + 18.06) < 0.1
+        let other = temp.join("silence.wav")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1", "-c:a", "pcm_f32le"], other)
+        let silence = nz.engine.media.probe(other, "silence")?
+        let quiet = nz.analysis.loudness_cancellable(silence, temp.path(), 100000, { => false })?
+        assert quiet == Vec.filled<f32>(10, -120.0)
+        // Silence has no integrated loudness (nothing passes the -70 LUFS gate) and a finite peak.
+        assert std.json.encode(nz.analysis.program_loudness_cancellable(silence, temp.path(), { => false })?) ==
+            "{\"integrated_lufs\":null,\"true_peak_dbtp\":-120.0}"
+    }
+}
+
+test "cancelled_analysis_stops_preparing_audio_and_leaves_no_partial_cache" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-cancel")?
+        defer temp.close_quiet()
+        let path = temp.join("long.wav")?
+        nz.engine.qa.ff(
+            ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=600", "-c:a", "pcm_s16le"], path,
+        )
+        let asset = nz.engine.media.probe(path, "long")?
+        let cache = temp.join("cache")?
+        let polls: u64 = 0
+        let stopped = try nz.analysis.silences_cancellable(asset, cache, nz.analysis.SilenceParams {}, { =>
+            polls += 1
+            polls > 2
+        })
+        assert stopped is .Err(e) && e.full().contains("CANCELLED")
+        // Progress is reported every 2 %, so the stop came long before the end of the file.
+        assert polls == 3
+        for left in std.sys.Fs.list(std.path.join(cache, "pcm"))? { assert left.name.ends_with(".lock") }
+        // The next request prepares the audio from the start.
+        assert nz.analysis.silences_cancellable(asset, cache, nz.analysis.SilenceParams {}, { => false })?.is_empty()
+    }
+}
+
+/// A song that ticks quietly for 30 s, then comes in loud with a kick on every beat and a louder first beat in each bar: the
+/// grid an editor cuts to, its bars, where the beat is steady and the drop.
+test "a_click_track_gives_its_tempo_beats_bars_and_drop" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-beats")?
+        defer temp.close_quiet()
+        let path = temp.join("click128.wav")?
+        // A beat every 0.46875 s (128 BPM); bars start at beat 0, 4, 8 and so on, and beat 64 is at 30 s.
+        let beat = "mod(t,0.46875)"
+        let quiet = "0.03*exp(-200*$beat)*sin(2*PI*2000*t)"
+        let kick = "exp(-20*$beat)*sin(2*PI*60*$beat)+0.3*exp(-300*$beat)*sin(2*PI*3000*$beat)"
+        let loud = "if(eq(mod(floor(t/0.46875+1e-9),4),0),0.9,0.45)*($kick)"
+        nz.engine.qa.ff(
+            ["-f", "lavfi", "-i", "aevalsrc='if(lt(t,30), $quiet, $loud)':s=48000:d=150", "-ac", "2", "-c:a", "pcm_s16le"],
+            path,
+        )
+        let asset = nz.engine.media.probe(path, "click128")?
+        let found = nz.analysis.beats_cancellable(asset, temp.path(), { => false })?
+        assert std.f64.abs(found.bpm - 128.0) <= 0.1
+        let numbers = found.beats_us.map { t => std.f64.round(t.to_f64() / 468750.0).to_i64() }
+        for i in 0..numbers.len() {
+            assert std.i64.abs(found.beats_us[i] - numbers[i] * 468750) <= 10000
+            assert i == 0 || numbers[i] == numbers[i - 1] + 1
+        }
+        // Every beat of the file but the one at 0 s, which the grid places a hair before the start.
+        assert numbers[0] <= 1 && numbers[numbers.len() - 1] == 319
+        assert numbers[found.first_downbeat] % 4 == 0
+        assert std.i64.abs(found.steady_from_us - 30000000) <= 10000
+        assert found.drops.len() == 1
+        let drop = found.drops[0]
+        assert std.i64.abs(drop.at_us - 30000000) <= 10000 && drop.rise_db >= 6.0
+        assert found.beats_us[drop.beat] == drop.at_us
+        assert found.sections.map { s => s.beat } == [0, drop.beat]
+        // The prepared sound is read every ten seconds of audio for a cancellation.
+        let polls: u64 = 0
+        let stopped = try nz.analysis.beats_cancellable(asset, temp.path(), { =>
+            polls += 1
+            polls > 2
+        })
+        assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+        assert polls == 3
+    }
+}
+
+@tag("models") test "cancelling_speech_recognition_half_way_reports_a_cancellation" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.engine.Kept.Live, std.Log.Null, std.tasks.PoolTasks, nz.analysis.native.Speech } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-speech-cancel")?
+        defer temp.close_quiet()
+        let asset = nz.engine.media.probe("tmp-test/speech.wav", "speech")?
+        let (model, vad) = ("$MODELS/ggml-small.bin", "$MODELS/${nz.analysis.VAD_MODEL}")
+        // The sound is there before the runs, so both ask equally often.
+        let _ = nz.analysis.silences_cancellable(asset, temp.path(), nz.analysis.SilenceParams {}, { => false })?
+        let total: u64 = 0
+        // A fixed language skips detection, whose encoder pass whisper.cpp cannot stop.
+        let (whole, _) = nz.analysis.transcribe_by_region<nz.engine.Error>(
+            .Asset { asset, cache: temp.path() }, model, vad, "en", .None, { _ => () }, [],
+            { =>
+                total += 1
+                false
+            },
+            { _ => () }, { _, _ => () },
+        )?
+        assert whole.words.len() > 5
+        let polls: u64 = 0
+        let stopped = try nz.analysis.transcribe_by_region<nz.engine.Error>(
+            .Asset { asset, cache: temp.path() }, model, vad, "en", .None, { _ => () }, [],
+            { =>
+                polls += 1
+                polls > total / 3
+            },
+            { _ => () }, { _, _ => () },
+        )
+        assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+    }
+}

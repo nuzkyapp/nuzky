@@ -1,0 +1,41 @@
+namespace nz.analysis.spectrum
+
+/// Speech-like bursts: a voice gliding between 120 and 220 Hz with harmonics, on for 0.4 s, off for 0.3 s, over white noise
+/// at -60 dBFS.
+priv fn speech(seconds: u64, seed: u64) -> Vec<f32> {
+    let state = seed
+    let phase = 0.0
+    let out: Vec<f32> = []
+    for i in 0..seconds * 48000 {
+        let t = i.to_f64() / SAMPLE_RATE
+        phase += std.f64.TAU * (170.0 + 50.0 * std.f64.sin(t * 1.3)) / SAMPLE_RATE
+        let voice = 0.0
+        if t % 0.7 < 0.4 { for h in 1..=8u64 { voice += 0.15 / h.to_f64() * std.f64.sin(phase * h.to_f64()) } }
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005), 1442695040888963407)
+        let noise = ((state >> 33).to_f64() / 2147483648.0 - 1.0) * 0.001 * std.f64.sqrt(3.0)
+        out.push((voice + noise).to_f32())
+    }
+    out
+}
+
+priv fn add_tone(mut samples: Vec<f32>, hz: f64, amplitude: f64) {
+    for i in 0..samples.len() {
+        samples[i] += (amplitude * std.f64.sin(std.f64.TAU * hz * i.to_f64() / SAMPLE_RATE)).to_f32()
+    }
+}
+
+test "mains_hum_and_its_harmonics_are_found_and_told_50_from_60" {
+    for mains in [50u32, 60u32] {
+        let sound = speech(12, 7)
+        add_tone(mut sound, mains.to_f64(), 0.01)
+        add_tone(mut sound, mains.to_f64() * 2.0, 0.006)
+        add_tone(mut sound, mains.to_f64() * 3.0, 0.004)
+        let found = nz.analysis.spectrum(nz.engine.audio.Floats { samples: sound }, 1)
+        assert found is .Some(all) && all.whine.is_empty() && all.hum is .Some(hum) && hum.mains_hz == mains
+        let .Some(all) = found else { return }
+        let .Some(hum) = all.hum else { return }
+        assert hum.harmonics.len() >= 3
+        let first = hum.harmonics[0]
+        assert std.f64.abs(first.hz - mains.to_f64()) < 0.5 && std.f64.abs(first.level_db + 40.0) < 1.5
+    }
+}

@@ -1,6 +1,15 @@
 Lock {
   deps: [
     LockedDep {
+      name: "gguf"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:80d3a518852204486ce324a128484d8675e80f068e78dc4f85ef5b99273f6ce1"
+      path: "pkg/gguf"
+    }
+    LockedDep {
       name: "image"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

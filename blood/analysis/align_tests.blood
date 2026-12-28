@@ -1,0 +1,53 @@
+namespace nz.analysis.align
+
+priv fn word(start_ms: i64, end_ms: i64, text: str) -> nz.model.speech.Word {
+    nz.model.speech.Word { start_us: start_ms * 1000, end_us: end_ms * 1000, text: "$text", probability: 0.9 }
+}
+
+/// Emissions where `heard[t]` is the token that frame hears, almost surely.
+priv fn emissions(heard: [u64], tokens: u64) -> Emissions {
+    let data: Vec<f32> = Vec.filled<f32>(heard.len() * tokens, std.f32.ln(0.01 / tokens.to_f32()))
+    for t in 0..heard.len() { data[t * tokens + heard[t]] = std.f32.ln(0.99) }
+    Emissions { frames: heard.len(), tokens, data }
+}
+
+test "the_path_places_each_letter_where_it_is_heard" {
+    // Tokens: 0 blank, 1 separator, 2 a, 3 b.
+    let heard: Vec<u64> = [0, 0, 2, 2, 0, 1, 0, 3, 0, 0]
+    let said: Vec<Label> = [.Token(2), .Token(1), .Token(3)]
+    let path = viterbi(emissions(heard, 4), said, 0) ?? BestPath { spans: [], probability: [], disagreement: 9.0 }
+    assert path.spans == [(2, 3), (5, 5), (7, 7)]
+    for p in path.probability { assert p > 0.9 }
+    assert path.disagreement < 0.01
+    // Text the sound does not say costs far more than the model's own guess.
+    let other: Vec<Label> = [.Token(3), .Token(1), .Token(2)]
+    let wrong = viterbi(emissions(heard, 4), other, 0) ?? BestPath { spans: [], probability: [], disagreement: 0.0 }
+    assert wrong.disagreement > MAX_DISAGREEMENT
+}
+
+priv fn filled(move words: Vec<nz.model.speech.Word>, placed: [bool]) -> Vec<(i64, i64)> {
+    fill_between(mut words, placed, 0, words.len())
+    words.map { w => (w.start_us, w.end_us) }
+}
+
+test "unmeasured_words_share_the_gap_between_measured_neighbours" {
+    let found = filled(
+        [word(0, 1000, "za"), word(1100, 1300, "10"), word(1300, 1900, "minut"), word(2000, 2500, "a")],
+        [true, false, false, true],
+    )
+    assert found[1] == (1000000, 1250000)
+    assert found[2] == (1250000, 2000000)
+    // A word Whisper gave no length still gets a share of the gap.
+    found = filled(
+        [word(0, 1000, "za"), word(1200, 1200, "10"), word(1200, 1600, "20"), word(2000, 2500, "a")],
+        [true, false, false, true],
+    )
+    assert found[1] == (1000000, 1200000)
+    assert found[2] == (1200000, 2000000)
+    // At the edge of a stretch, Whisper's time stays, kept off the measured word.
+    found = filled([word(0, 500, "10"), word(300, 800, "minut"), word(900, 1400, "pak")], [false, true, false])
+    assert found[0] == (0, 300000)
+    assert found[2] == (900000, 1400000)
+    // Nothing measured: nothing moves.
+    assert filled([word(0, 500, "a"), word(400, 900, "b")], [false, false]) == [(0, 500000), (400000, 900000)]
+}

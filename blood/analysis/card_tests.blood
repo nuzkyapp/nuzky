@@ -1,0 +1,51 @@
+namespace nz.analysis.card
+
+priv fn ended(
+    how: str, program: str, dir: str,
+) -> std.sys.Exit needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.test.Asserts } fails { std.sys.IoError } {
+    let command = std.sys.command(program)
+    command.args.push(how.clone())
+    command.args.push(file_in(dir))
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+    if how == "kill" {
+        let said = std.bytes.Bytes.new()
+        while said.len() < 6 { if (child.read_stdout_some(mut said) ?? 0) == 0 { std.sys.Clock.sleep(std.time.millis(1)) } }
+        // Recognition that runs is no failure, as another Nuzky sees it.
+        std.test.assert_msg(!failed(dir), how)
+        std.sys.IoChild.abort(move child)
+        return .Unknown
+    }
+    std.sys.IoChild.wait(move child)?
+}
+
+/// The process ends on purpose: by an abort, by a crash in the driver, quitting while recognition still runs, killed by
+/// another one, or once recognition is done.
+@target(os: "macos", os: "linux") test "only_a_crash_on_the_card_moves_recognition_to_the_processor" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-card")?
+        defer temp.close_quiet()
+        let program = temp.join("child")?
+        let _ = nz.engine.qa.run(
+            "cc", ["-std=c2x", "-pthread", "-o", program.clone(), "blood/analysis/qa/card_child.c", "blood/analysis/native/card.c"],
+        )
+        for (how, crashes) in [("abort", true), ("driver", true), ("quit", false), ("kill", false), ("done", false)] {
+            let dir = temp.join(how)?
+            std.sys.Fs.make_dir_all(dir)?
+            let status = ended(how, program, dir)?
+            // The handler before was called.
+            if crashes || how == "quit" { std.test.assert_msg(status is .Code(code) && code == 77, "$how: $status") }
+            std.test.assert_msg(failed(dir) == crashes, how)
+            std.test.assert_msg(std.sys.Fs.exists(file_in(dir))? == (how != "done"), how)
+            // Told once, and still on the processor then.
+            std.test.assert_msg(tell(dir) == crashes && !tell(dir), how)
+            std.test.assert_msg(failed(dir) == crashes, how)
+        }
+    }
+}
+
+test "ggml_sees_vulkan_fp32" {
+    provide { nz.sys.Sys, nz.sys.Vars.Live, nz.analysis.native.Speech } {
+        nz.analysis.keep_vulkan_fp32()
+        assert nz.sys.Vars.var("GGML_VK_DISABLE_F16") == .Some("1")
+    }
+}

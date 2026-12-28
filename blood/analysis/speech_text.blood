@@ -1,0 +1,162 @@
+/// Whisper's tokens as words with their times.
+namespace nz.analysis.speech
+
+/// `bytes` as text, with a replacement character for what is no UTF-8.
+fn lossy(bytes: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(bytes.len())
+    b.push_bytes(bytes)
+    std.bytes.Bytes.into_str_lossy(move b)
+}
+
+struct WordBuilder {
+    priv bytes: Vec<u8> = []
+    priv start: i64 = 0
+    priv end: i64 = 0
+    priv probability: f64 = 0.0
+    priv tokens: u64 = 0
+    priv words: Vec<nz.model.speech.Word> = []
+}
+
+priv fn is_space(b: u8) -> bool { b is ' ' | '\t' | '\n' | '\r' | 12 }
+
+/// Adds the text of a token. Quotation marks are not heard, so a quote token gives no time to the word it opens.
+fn WordBuilder.push(mut w: WordBuilder, bytes: [u8], start: i64, end: i64, probability: f32) {
+    let sure = if std.f32.is_finite(probability) { std.f32.clamp(probability, 0.0, 1.0).to_f64() } else { 0.0 }
+    let content = false
+    for b in bytes {
+        if is_space(b) {
+            w.flush()
+            content = false
+            continue
+        }
+        if b == '"' { continue }
+        if !content {
+            if w.bytes.is_empty() { w.start = start }
+            w.end = end
+            w.probability += sure
+            w.tokens += 1
+            content = true
+        }
+        w.bytes.push(b)
+    }
+}
+
+/// Tokens can split a Czech UTF-8 character, so the bytes become text only once they are joined.
+fn WordBuilder.flush(mut w: WordBuilder) {
+    if w.bytes.is_empty() { return }
+    w.words.push(nz.model.speech.Word {
+        start_us: w.start,
+        end_us: w.end,
+        text: lossy(w.bytes),
+        probability: (w.probability / std.num.max(w.tokens, 1).to_f64()).to_f32(),
+    })
+    w.bytes.clear()
+    w.probability = 0.0
+    w.tokens = 0
+}
+
+priv fn is_dot(c: u32) -> bool { c == '.' }
+
+priv fn closer(text: str) -> Option<u32> {
+    if text.starts_with("[") { return .Some(']') }
+    if text.starts_with("(") { return .Some(')') }
+    if text.starts_with("*") { return .Some('*') }
+    .None
+}
+
+/// Whether `text` ends with `end`, punctuation after it allowed.
+priv fn closes(text: str, end: u32) -> bool {
+    last_char(nz.unicode.trim_end_matches(text, { c => !nz.unicode.char.is_alphanumeric(c) && c != end })) == .Some(end)
+}
+
+priv fn last_char(text: str) -> Option<u32> { nz.analysis.retakes.last_char(text) }
+
+/// The words without annotations. One runs from its opener to the word that closes it, punctuation after the closer allowed:
+/// "(smích), Ahoj" or "* music playing * Hello". An opener nothing closes is speech.
+fn WordBuilder.finish(mut w: WordBuilder) -> Vec<nz.model.speech.Word> {
+    w.flush()
+    let out: Vec<nz.model.speech.Word> = []
+    let i: u64 = 0
+    while i < w.words.len() {
+        let text = nz.unicode.trim_matches(w.words[i].text, is_dot)
+        if closer(text) is .Some(end) {
+            let close: Option<u64> = if closes(text[1..text.len()], end) { .Some(i) } else { .None }
+            for j in i + 1..w.words.len() {
+                if close.is_none() && closes(w.words[j].text, end) { close = .Some(j) }
+            }
+            if close is .Some(j) {
+                i = j + 1
+                continue
+            }
+        }
+        if !is_annotation(text) && nz.analysis.phrasing.any_char(text, nz.unicode.char.is_alphanumeric) {
+            out.push(w.words[i].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+/// Whether `text` is one annotation only: "[Hudba] Ahoj. [Hudba]" is speech between two of them.
+fn is_annotation(text: str) -> bool {
+    let bare = nz.unicode.trim_matches(text, { c => c == '.' || nz.unicode.char.is_whitespace(c) })
+    if closer(bare) is .Some(end) {
+        let rest = bare[1..bare.len()]
+        if (try rest.find(std.text.from_scalar(end))) is .Ok(at) && at + 1 == rest.len() { return true }
+    }
+    !nz.analysis.phrasing.any_char(bare, { c => c != '♪' && c != '♫' && !nz.unicode.char.is_whitespace(c) })
+}
+
+/// Where a region of the recording lies in the sound recognition hears, in samples.
+@derive(Copy, Eq, Show) struct Mapping { compact_start: u64, source_start: u64, len: u64 }
+
+/// Where the word lies in the region. Its middle stays before the region's end, as words belong to regions by it.
+fn Mapping.nearest(m: Mapping, start_us: i64, end_us: i64) -> nz.analysis.Range {
+    let (from, to) = (sample_us(m.source_start), sample_us(m.source_start + m.len) - 1)
+    let shift = from - sample_us(m.compact_start)
+    nz.analysis.Range {
+        start_us: std.num.clamp(start_us + shift, from, to),
+        end_us: std.num.clamp(end_us + shift, from, to),
+    }
+}
+
+fn sample_us(sample: u64) -> i64 { (sample * 1000000 / RATE).to_i64() }
+
+/// The regions of `audio` with a short silence between them.
+fn compact_audio(audio: [f32], regions: [(u64, u64)]) -> (Vec<f32>, Vec<Mapping>) {
+    let total: u64 = 0
+    for (start, end) in regions { total += end - start + GAP }
+    let joined: Vec<f32> = Vec.with_capacity<f32>(std.num.max(total, RATE))
+    let mapping: Vec<Mapping> = []
+    for (start, end) in regions {
+        if !joined.is_empty() { push_silence(mut joined, GAP) }
+        mapping.push(Mapping { compact_start: joined.len(), source_start: start, len: end - start })
+        push_samples(mut joined, audio[start..end])
+    }
+    // Whisper rejects very short buffers; this tail is deliberately absent from the map.
+    if joined.len() < RATE { push_silence(mut joined, RATE - joined.len()) }
+    (joined, mapping)
+}
+
+fn push_silence(mut out: Vec<f32>, samples: u64) { for _ in 0..samples { out.push(0.0) } }
+
+fn push_samples(mut out: Vec<f32>, samples: [f32]) { for s in samples { out.push(s) } }
+
+fn original_range(mapping: [Mapping], start_us: i64, end_us: i64) -> Option<nz.analysis.Range> {
+    let best: Option<nz.analysis.Range> = .None
+    let overlap: i64 = 0
+    for entry in mapping {
+        let from = sample_us(entry.compact_start)
+        let to = sample_us(entry.compact_start + entry.len)
+        let offset = sample_us(entry.source_start) - from
+        if start_us == end_us && start_us >= from && start_us < to {
+            return .Some(nz.analysis.Range { start_us: start_us + offset, end_us: start_us + offset })
+        }
+        let (start, end) = (std.num.max(start_us, from), std.num.min(end_us, to))
+        if end - start > overlap {
+            overlap = end - start
+            best = .Some(nz.analysis.Range { start_us: start + offset, end_us: end + offset })
+        }
+    }
+    best
+}

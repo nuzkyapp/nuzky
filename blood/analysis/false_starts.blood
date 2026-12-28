@@ -1,0 +1,194 @@
+/// Clauses broken off after a few words and begun again with the same word: "Because in reality, because of the spotlight
+/// effect, they…", "protože to, protože jsem…". Lists, questions and echoes repeat words the same way ("because it's fun,
+/// because it's easy", "Who are we, who are they?"), so what is found here is only ever listed for review, and only when
+/// the sentence would keep its sense without it: the words given up are said again and the clause still opens where it did,
+/// or it stops on a word no clause ends on. In one case it holds words said once: "because" with a preposition and its
+/// noun, which has no verb yet.
+namespace nz.analysis.false_starts
+
+/// What was given up is at most this many words, hesitation sounds left out.
+priv const GIVEN_UP_WORDS: u64 = 12
+/// An opening said again is a new start by itself with this many words; a shorter one breaks off on a word that goes on.
+priv const OPENING_WORDS: u64 = 4
+/// A new start that says something else shares at least two words of this many letters.
+priv const OPENING_LETTERS: u64 = 7
+/// Without a comma or a dash, a silence this long shows where the speaker stopped.
+priv const BREAK_US: i64 = 200000
+/// The speaker starts again within this long, unless a whole opening is said again.
+priv const SPAN_US: i64 = 6000000
+
+/// Words that need another after them.
+priv const ARTICLES: str = "the an your our their"
+/// So do these, told from "were", "well" and "ill" by their apostrophe.
+priv const CONTRACTIONS: str =
+    "im ive id ill youre youve youll were weve well theyre theyve theyll its thats theres"
+/// Words that tie what follows to what was said. They carry nothing alone.
+priv const LINKS: str =
+    r#"a and or but because if when that than of from into to in on for with at about ale nebo protoze ze aby kdyz jestli
+    pokud nez v ve z s k ke do na pro pri od bez mezi pred nad pod pres o u po za i"#
+/// Those of them, and articles, that said twice in a row are a stutter whatever stands before them. "What I do, do it well"
+/// and "So do I, I love it" are why the others are not.
+priv const STUTTERS: str = "the an and or but because if ale nebo protoze ze aby kdyz jestli"
+/// Words a clause may end on, though more often it goes on.
+priv const SELDOM_LAST: str =
+    r#"is are was be have has had does did can could will would should must this it i we they you he she jsem jsi je jsme
+    jste jsou byl byla bylo byli bych bys by bychom byste ja ty on ona my vy oni to ten ta se si mi me co jak kde"#
+priv const COPULAS: str = "is are was je jsou"
+/// A clause goes on after these as it would at the start of a sentence. After "if", "what" or "whatever" the same words
+/// said twice are two clauses: "If you can, you can try it for free."
+priv const JOINS: str = "and but so a ale tak"
+/// These also end a list, which a cut would tear: "It's for my wife and I, and I love it."
+priv const LISTS: str = "and or a nebo i"
+/// Words that open a clause with a verb of its own, each with the prepositions of its language. A verb never follows a
+/// preposition, while "protože na to nemám" and "protože on stojí" have one.
+priv const NEEDS_VERB: [(str, str); 2] = [
+    ("because although", "in on at for with from after before during without"),
+    ("protoze jelikoz ackoli", "v ve na do z ze s k ke o u po pro pri za od bez mezi pred nad pod pres kvuli diky"),
+]
+/// One of these alone after them is no clause either.
+priv const NO_VERB: str = "it this my actually basically really maybe to ten ta ti se si mi mu vlastne proste treba"
+
+/// A clause given up: the inclusive words `from..=to`, hesitation sounds before the new start included.
+@derive(Copy, Eq, Show)
+struct FalseStart {
+    from: u64
+    to: u64
+    /// The new start says the same words again. Else it says something else.
+    said_again: bool
+}
+
+/// A word that is not a hesitation sound, and its place among all of them.
+struct Said {
+    at: u64
+    token: str
+    asset: u64
+    start_us: i64
+    end_us: i64
+    /// Its last letter or mark.
+    end: u32
+    trails_off: bool
+    apostrophe: bool
+    upper: bool
+}
+
+/// The clauses of `words` given up, in order and apart from each other.
+fn false_starts(words: [nz.model.speech.TimelineWord]) -> Vec<FalseStart> {
+    let said: Vec<Said> = []
+    let assets: Map<str, u64> = Map.new<str, u64>()
+    for at in 0..words.len {
+        if nz.analysis.retakes.sound(words[at]) { continue }
+        let token = nz.analysis.retakes.token(words[at].text)
+        if token.is_empty() { continue }
+        let text = nz.unicode.trim_end(words[at].text)
+        let asset = assets.lookup(words[at].asset_id) ?? assets.len()
+        if asset == assets.len() { assets.insert(words[at].asset_id.clone(), asset) }
+        let start = nz.unicode.trim_start(text)
+        said.push(Said {
+            at,
+            token,
+            asset,
+            start_us: words[at].start_us,
+            end_us: words[at].end_us,
+            end: nz.analysis.retakes.last_char(text) ?? 0,
+            trails_off: text.ends_with("…") || text.ends_with(".."),
+            apostrophe: text.contains("'") || text.contains("’"),
+            upper: nz.analysis.phrasing.first_char(start) is .Some(c) && nz.unicode.char.is_uppercase(c),
+        })
+    }
+    let found: Vec<FalseStart> = []
+    // The first word after the last clause given up.
+    let free: u64 = 0
+    for again in 1..std.num.max(said.len(), 1) {
+        // The longest stretch given up wins: "and because in, and because of".
+        for k in std.num.max(free, if again > GIVEN_UP_WORDS { again - GIVEN_UP_WORDS } else { 0u64 })..again {
+            let .Some(said_again) = given_up(said, k, again) else { continue }
+            found.push(FalseStart { from: said[k].at, to: said[again].at - 1, said_again })
+            free = again
+            break
+        }
+    }
+    found
+}
+
+priv fn is_one_of(s: Said, list: str) -> bool { nz.analysis.retakes.is_in(list, s.token) }
+
+/// No clause ends on it.
+priv fn needs_another(s: Said) -> bool { is_one_of(s, ARTICLES) || s.apostrophe && is_one_of(s, CONTRACTIONS) }
+
+priv fn ends_sentence(s: Said) -> bool { s.end is '.' | '!' | '?' | '…' }
+
+priv fn has_punctuation(s: Said) -> bool { ends_sentence(s) || s.end is ',' | ';' | ':' | '-' | '–' | '—' }
+
+/// The speaker stops between it and the word after it.
+@overflow(wrap)
+priv fn stops_before(s: Said, next: Said) -> bool { has_punctuation(s) || next.start_us - s.end_us >= BREAK_US }
+
+/// Whether the words from `start` were given up for the ones from `again`, and if so, whether those say them again.
+@overflow(wrap)
+priv fn given_up(said: [Said], start: u64, again: u64) -> Option<bool> {
+    let last = again - 1
+    if said[start].asset != said[again].asset || said[last].end == '?' { return .None }
+    let same: u64 = 0
+    while start + same < again && again + same < said.len && said[start + same].token == said[again + same].token {
+        same += 1
+    }
+    if same == 0 { return .None }
+    // Given up in one go: a sentence end inside belongs to something said whole.
+    for s in said[start..last] { if ends_sentence(s) { return .None } }
+    let goes_on = again + same
+    if goes_on >= said.len || said[goes_on].asset != said[again].asset || ends_sentence(said[goes_on - 1]) { return .None }
+    let lost = said[start + same..again]
+    let opens = if start == 0 {
+        true
+    } else if is_one_of(said[start], LISTS) {
+        ends_sentence(said[start - 1])
+    } else {
+        has_punctuation(said[start - 1]) || is_one_of(said[start - 1], JOINS)
+    }
+    if opens && same >= OPENING_WORDS && !ends_sentence(said[last]) {
+        let only_is = lost.len == 1 && is_one_of(said[last], COPULAS) && !has_punctuation(said[last])
+        if lost.len == 0 || only_is { return .Some(true) }
+    }
+    let short = stops_before(said[last], said[again]) && !stops_before(said[goes_on - 1], said[goes_on]) &&
+        said[again].start_us - said[start].start_us <= SPAN_US
+    if short {
+        let repeated = if lost.len > 0 {
+            false
+        } else if same == 1 {
+            is_one_of(said[last], STUTTERS)
+        } else if ends_sentence(said[last]) && !said[last].trails_off {
+            // Said whole: "I will. I will wait here." "…anything but that. But that was enough."
+            false
+        } else {
+            needs_another(said[last]) || opens && (is_one_of(said[last], SELDOM_LAST) || is_one_of(said[last], LINKS))
+        }
+        if repeated || unfinished(lost) || opens && same == 1 && no_verb_yet(said[start], lost, said[goes_on]) {
+            return .Some(true)
+        }
+    }
+    // A new start recognition wrote with a capital letter in the middle of a sentence: "…videos to YouTube The whole
+    // reason…". "I" and "I'm" are written so anywhere.
+    let letters: u64 = 0
+    for s in said[start..start + same] { letters += std.text.char_count(s.token) }
+    let new_start = same >= 2 && letters >= OPENING_LETTERS && !has_punctuation(said[last]) && said[start].upper &&
+        said[again].upper && !is_one_of(said[again], "i im ive id ill") &&
+        (needs_another(said[again]) || is_one_of(said[again], SELDOM_LAST))
+    if new_start { .Some(false) } else { .None }
+}
+
+priv fn unfinished(lost: [Said]) -> bool {
+    if lost.len == 0 || !needs_another(lost[lost.len - 1]) { return false }
+    for s in lost[0..lost.len - 1] { if !is_one_of(s, LINKS) && !is_one_of(s, "the an") { return false } }
+    true
+}
+
+/// `first` asks for a verb and `lost`, all that was said after it, holds none, while the new start does not go on as an
+/// item of a list would: "protože v Praze, protože na Moravě a protože…".
+priv fn no_verb_yet(first: Said, lost: [Said], goes_on: Said) -> bool {
+    for (openers, prepositions) in NEEDS_VERB {
+        if !is_one_of(first, openers) { continue }
+        if lost.len == 1 && is_one_of(lost[0], NO_VERB) { return true }
+        if lost.len == 2 && is_one_of(lost[0], prepositions) && !is_one_of(goes_on, prepositions) { return true }
+    }
+    false
+}

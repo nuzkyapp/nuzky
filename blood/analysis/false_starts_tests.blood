@@ -1,0 +1,130 @@
+namespace nz.analysis.false_starts
+
+/// Words 100 ms apart; "|" is a pause of 500 ms.
+priv fn said(text: str) -> Vec<nz.model.speech.TimelineWord> {
+    let words: Vec<nz.model.speech.TimelineWord> = []
+    let t: i64 = 0
+    for word in std.text.split(text, " ") {
+        if word == "|" {
+            t += 400000
+            continue
+        }
+        words.push(nz.model.speech.TimelineWord {
+            start_us: t,
+            end_us: t + 250000,
+            text: word.clone(),
+            probability: 0.9,
+            clip_id: "clip",
+            asset_id: "asset",
+            source_start_us: t,
+        })
+        t += 350000
+    }
+    words
+}
+
+priv fn cut(text: str) -> Vec<str> {
+    let words = said(text)
+    let out: Vec<str> = []
+    for f in false_starts(words) {
+        if !f.said_again { continue }
+        let given_up: Vec<str> = []
+        for i in f.from..=f.to { given_up.push(words[i].text.clone()) }
+        out.push(std.text.join(given_up, " "))
+    }
+    out
+}
+
+test "a_clause_broken_off_and_begun_again_is_found" {
+    for (text, given_up) in [
+        ("as empowered. Because in reality, | because of the spotlight effect, they aren't", "Because in reality,"),
+        ("Nejde to, protože to, protože jsem to nezkusil.", "protože to,"),
+        ("Protože ve skutečnosti, protože si toho nikdo nevšimne, je to jedno.", "Protože ve skutečnosti,"),
+        ("We walked to the, to the shop.", "to the,"),
+        ("And I, uh, and I think it works.", "And I, uh,"),
+        ("Když jsem, když jsem přišel domů, spal.", "Když jsem,"),
+        ("It was | it was a good day.", "It was"),
+        ("Říkal, že na, že na to nemá.", "že na,"),
+        (
+            "And the whole point of | uploading these videos is the whole point of uploading these videos to you.",
+            "the whole point of uploading these videos is",
+        ),
+        ("I think we're, I think we're done here.", "I think we're,"),
+    ] {
+        assert cut(text) == [given_up.clone()]
+    }
+}
+
+test "a_list_an_echo_and_a_repeated_phrase_stay" {
+    for text in [
+        "I do it because it's fun, because it's easy and because I can.",
+        "Because of money, because of fame, people do it.",
+        "They're not wondering if you left. They're not wondering if you came.",
+        "Dělám to, protože mě to baví, protože to umím a protože chci.",
+        "Vím, že ano, že to půjde.",
+        "Here it is, here it is.",
+        "It's okay, it's okay to fail.",
+        "Je to hodně, hodně dobré.",
+        "If not now, if not here, then where?",
+        "Do Prahy, do Brna a do Plzně.",
+        "Log in, log out and log in again.",
+        "No, no, no, that is wrong.",
+        "V Praze, v Brně a v Plzni.",
+        "Kde jsem, kde budu a kam jdu?",
+        "I love this city and this city loves me.",
+        "The more you know, the more you see.",
+        "The best phone is The Best Phone by far.",
+        "Notice how I'm going to change locations and | I'm going to just speak.",
+        "today Notice how I'm going to change locations and I'm going to just speak in short segments.",
+        "Maybe their radio is on the fritz or, the station has gone offline.",
+        "That is the name of | the company I work for.",
+        "I left because | I was tired of it.",
+        "Já vím, že | já to zvládnu.",
+        "Šel do obchodu a | do kina.",
+        "You can do it now and you can do it now for free.",
+        "It works well, it works fast and it is cheap.",
+        "Be proud of who you were, who you are and who you will be.",
+        "He was ill, he was tired and he went home.",
+        "Who are we, who are they and what do they want?",
+        "Where were they, where did they go after that?",
+        "How are they, how are the kids doing today?",
+        "Neither do we, neither do they want this.",
+        "So do I, I love it.",
+        "To jsme my, my jsme tady doma.",
+        "Protože já, protože ty a protože všichni.",
+        "Dělám to, protože v Praze, protože na Moravě a protože všude.",
+        "It is up to you, it is up to them as well.",
+        "He is as old as I, he is as old as they are.",
+        "If it is all on, if it is all off, or if it is broken.",
+        "To je na nás my, to je na nás vy ostatní.",
+        "It is as it was, it is as it will be.",
+        "This one is for Tom and you, you know that already.",
+        "Přišel Petr a já, já jsem byl rád.",
+        "Rozhodni to buď Petr nebo ty, ty to víš nejlíp.",
+        "I bought cheese and the, I bought wine.",
+        "What I do, do it well.",
+        "I know that what you did, you did out of love for me.",
+        "Yes, of course I will. I will wait here until he comes.",
+        "He came without saying anything but that. But that was enough.",
+        "When you log in, in the app you see it.",
+        "Víme, kdo jsme byli my, kdo jsme dneska my všichni.",
+        "Kupte si ji, protože to za to stojí, protože kvalita je úplně jinde.",
+        "Točím to sám, protože mi na tom záleží, protože chci mít jistotu.",
+        "Nedělám to, protože na to nemám, protože ten stativ stojí hodně.",
+        "Říkám to, protože o to jde, protože jinak vás nikdo neuvidí.",
+        "Mám ho rád, protože on stojí, protože se nebojí.",
+        "Beru ho s sebou, protože s Petrem točím, protože to umí.",
+        "I need two cameras, because I do weddings, because you can't repeat a wedding.",
+        "If you can, you can try it for free.",
+        "If it is, it is a problem with your camera.",
+        "Film in daylight if you can, you can always add a lamp later.",
+        "Whatever you do, you do it for yourself.",
+        "I love what I do, what I do helps people.",
+        "I know what I want to do, what I want to do is help.",
+        "If you want to do this, you want to do this properly.",
+        "It's for my wife and I, and I love it.",
+        "The best camera for beginners | The best camera for professionals costs more.",
+    ] {
+        assert cut(text).is_empty()
+    }
+}

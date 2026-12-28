@@ -1,0 +1,581 @@
+/// Local transcription over whisper.cpp, greedy decoding without random temperature fallback.
+namespace nz.analysis
+
+/// The sound to recognise: mono samples at 16 kHz, or a file's, whose cache is made first when it is missing.
+@derive(Copy)
+pub enum AudioSource {
+    Samples { samples: [f32] }
+    Asset { asset: view nz.model.Asset, cache: view str }
+}
+
+/// Transcribes speech. `language` is an ISO code, or "auto" for the one Whisper hears; `likely` is what "auto" takes the
+/// speech for when Whisper is not sure of what it hears, as the computer's own language, and `accept` can refuse the language
+/// "auto" clearly heard, before a word is recognised in it.
+///
+/// Silero VAD compaction is explicitly mapped back to source time. Token times are Whisper estimates, not forced alignment;
+/// inspect before destructive editing. Also returns the original VAD regions, retained only while measuring a new
+/// transcript. `names` are the user's spellings of names, oldest first, which Whisper reads as text heard just before each
+/// region: it then tends to write a name it hears that way. A hint, not a rule: it never adds a name nobody said.
+/// `recognised` gets the transcript so far after each region, and whether Whisper recognises more of them, beside which the
+/// word timing model can hear these words (`Aligner.hear_closed`).
+pub fn transcribe_by_region<E>(
+    source: AudioSource,
+    model_path: str,
+    vad_model_path: str,
+    language: str,
+    likely: Option<str>,
+    accept: (str) -> () fails E,
+    names: [str],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+    recognised: (Transcript, bool) -> (),
+) -> (Transcript, Vec<(u64, u64)>) needs { Host } fails { nz.engine.Error, E } {
+    if cancelled() { fail nz.analysis.speech.cancelled_error() }
+    check_language(language)?
+    if !nz.engine.files.is_file(model_path) { fail nz.engine.Error.new("Speech model not found: $model_path") }
+    match source {
+        .Samples { samples } => nz.analysis.speech.transcribe<E>(
+            samples, true, model_path, vad_model_path, language, likely, { heard => accept(heard)? }, names,
+            { => cancelled() }, { p => progress(p) }, { t, more => recognised(t, more) },
+        )?,
+        .Asset { asset, cache } => {
+            let audio = nz.analysis.restarts.sound(asset, cache.to_owned(), { => cancelled() })?
+            nz.analysis.speech.transcribe<E>(
+                audio, false, model_path, vad_model_path, language, likely, { heard => accept(heard)? }, names,
+                { => cancelled() }, { p => progress(p) }, { t, more => recognised(t, more) },
+            )?
+        }
+    }
+}
+
+namespace nz.analysis.speech
+
+const RATE: u64 = 16000
+priv const GAP: u64 = 3200
+/// Audio Whisper encodes in one pass.
+const WINDOW: u64 = 480000
+/// Most tokens of the user's names one recognition reads: whisper.cpp keeps at most half of its 448-token text context as
+/// the prompt and drops its start beyond that, which would cut the oldest name in half.
+priv const HINT_TOKENS: u64 = 200
+/// How often the thread that waits for whisper.cpp asks whether to stop.
+priv const ASK_EVERY_NS: u64 = 10_000_000
+
+/// The chance from which Whisper counts as sure of a language.
+priv const SURE: f32 = 0.8
+/// How many times likelier than the computer's language another one has to be. Whisper is sure of a wrong language mostly
+/// among ones alike, Slovak heard as Polish, and then still gives the right one a few hundredths. With both conditions none
+/// of 324 recordings of 5 s and more in nine languages was taken for another than the computer's when it was in that one,
+/// and no English one for the computer's; of 288 up to 3 s it was 11.
+priv const CLEARLY: f32 = 50.0
+
+fn cancelled_error() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: transcription cancelled") }
+
+/// What `nz.analysis.transcribe_by_region` does with the sound, mono at 16 kHz.
+fn transcribe<E>(
+    audio: [f32],
+    whole: bool,
+    model_path: str,
+    vad_model_path: str,
+    language: str,
+    likely: Option<str>,
+    accept: (str) -> () fails E,
+    names: [str],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+    recognised: (nz.analysis.Transcript, bool) -> (),
+) -> (nz.analysis.Transcript, Vec<(u64, u64)>) needs { nz.analysis.Hearing } fails { nz.engine.Error, E } {
+    for s in audio {
+        if !std.f32.is_finite(s) { fail nz.engine.Error.new("Speech audio contains non-finite samples") }
+    }
+    let transcript = nz.analysis.Transcript { language: language.clone(), words: [], segments: [] }
+    if audio.is_empty() {
+        progress(1.0)
+        return (transcript, [])
+    }
+    if cancelled() { fail cancelled_error() }
+    let regions = voice_regions(audio, vad_model_path)?
+    // One person reading one text: a word alone between two pauses, such as "Souhlasím," was lost as silence.
+    if whole && !regions.is_empty() { regions = [(regions[0].0, regions[regions.len() - 1].1)] }
+    if cancelled() { fail cancelled_error() }
+    if regions.is_empty() {
+        progress(1.0)
+        return (transcript, regions)
+    }
+    let r = Recogniser.load(model_path)?
+    defer Recogniser.close(move r)
+    let (compact, _) = compact_audio(audio, first_regions(regions))
+    let speech = std.sync.Shared.new(move compact)
+    defer std.sync.Shared.release(move speech)
+    if transcript.language == "auto" {
+        let (heard, sure) = r.detect(speech, likely, { => cancelled() })?
+        if cancelled() { fail cancelled_error() }
+        if sure {
+            accept(heard)?
+            transcript.heard = .Some(heard.clone())
+        }
+        transcript.language = heard
+    } else if r.on_gpu {
+        // On the processor this would take a short file about as long as its words.
+        transcript.heard = r.hears(speech)?
+        if cancelled() { fail cancelled_error() }
+    }
+    let hint = r.hint_tokens(names)
+    r.new_state()?
+    nz.analysis.windows.recognise_regions(
+        mut r, audio, regions, hint, mut transcript, { => cancelled() }, { p => progress(p) }, { t, more => recognised(t, more) },
+    )?
+    (transcript, regions)
+}
+
+/// The regions whose first 30 s of speech tell the language: the first alone may be a short greeting, and its guess would
+/// then decide every later one.
+priv fn first_regions(regions: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let len: u64 = 0
+    for (start, end) in regions {
+        if len >= WINDOW { break }
+        len += end - start + GAP
+        out.push((start, end))
+    }
+    out
+}
+
+/// The language to recognise speech in and whether Whisper is sure of it: the likeliest of `chances`, but `likely` when that
+/// is not clearly another one.
+fn decide(chances: [(str, f32)], likely: Option<str>) -> (str, bool) {
+    if chances.is_empty() { return ("en", false) }
+    let best: u64 = 0
+    for i in 1..chances.len() { if chances[i].1 >= chances[best].1 { best = i } }
+    let chance = chances[best].1
+    if likely is .Some(code) && code != chances[best].0 {
+        for (language, other) in chances {
+            if language == code && (chance < SURE || chance < other * CLEARLY) { return (language.clone(), false) }
+        }
+    }
+    (chances[best].0.clone(), chance >= SURE)
+}
+
+/// Whisper with its model on the graphics card or the processor. When the card fails without ending the app, as one that
+/// holds the model but not its buffers, it goes on on the processor.
+linear struct Recogniser {
+    priv model: str
+    priv raw: Option<nz.analysis.native.Recogniser>
+    /// Notes a crash until what is on the card is freed.
+    priv watch: Option<nz.analysis.card.Watch>
+    on_gpu: bool
+    priv windows: u64
+    /// The window whose audio the state holds encoded.
+    priv encoded: Option<u64>
+}
+
+/// One region of a window for `Recogniser.recognise`. `window` is the window's number, whose audio may be encoded already;
+/// `heard` says with 1 and 0 which of the encoder's frames the decoder hears.
+@derive(Copy) struct Piece { window: u64, from: u64, len: u64, heard: [u8] }
+
+/// How a pass recognises: the language by whisper.cpp's number, or the one to be detected without one; the user's names as
+/// tokens and at most how many tokens to write, or 0 for no limit.
+@derive(Copy) struct Pass { language: Option<i32> = .None, hint: [i32] = [], max_tokens: u64 = 0 }
+
+/// Metal keeps failing as it did: no such failure is known there.
+priv fn leaves_failed_gpu() -> bool { !(std.os.target() is .MacOs) }
+
+priv const NO_CONTEXT: str = "Failed to create a new whisper context."
+
+/// Flash attention, which whisper.cpp uses by default, recognises 10 minutes of talk about 14 % faster on a Mac's GPU
+/// (docs/PERFORMANCE.md). Other GPUs keep what they were checked with.
+priv fn open(model: str, gpu: bool) -> Option<nz.analysis.native.Recogniser> needs { nz.analysis.native.Speech } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(model) catch { std.Malformed { .. } => return .None }
+        nz.analysis.native.Speech.open(path, gpu, gpu && std.os.target() is .MacOs)
+    }
+}
+
+fn Recogniser.load(model: str) -> Recogniser needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    nz.analysis.ggml.ready()?
+    let on_gpu = nz.analysis.use_gpu()
+    if !on_gpu && leaves_failed_gpu() && nz.analysis.card_failed() {
+        std.Log.warn("Recognising speech on the processor, as the graphics card stopped Nuzky before (Settings › Models)")
+    }
+    let watch: Option<nz.analysis.card.Watch> = if on_gpu && leaves_failed_gpu() {
+        nz.analysis.card.Watch.start(nz.analysis.models_dir())
+    } else {
+        .None
+    }
+    let r = Recogniser { model: model.clone(), raw: open(model, on_gpu), watch: move watch, on_gpu, windows: 0, encoded: .None }
+    if r.raw.is_some() { return r }
+    let failed: Option<nz.engine.Error> = if on_gpu {
+        (try r.use_processor(NO_CONTEXT)).err()
+    } else {
+        .Some(nz.engine.Error.new(NO_CONTEXT).within("Loading speech model"))
+    }
+    if failed is .Some(why) {
+        Recogniser.close(move r)
+        fail why.clone()
+    }
+    r
+}
+
+fn Recogniser.close(move r: Recogniser) needs { std.sys.Fs, nz.analysis.native.Speech } {
+    let Recogniser { raw, watch, .. } = move r
+    if raw is .Some(open) { nz.analysis.native.Speech.close(open) }
+    if move watch is .Some(w) { nz.analysis.card.Watch.close(move w) }
+}
+
+fn Recogniser.native(r: Recogniser) -> nz.analysis.native.Recogniser fails { nz.engine.Error } {
+    let .Some(raw) = r.raw else { fail nz.engine.Error.new(NO_CONTEXT).within("Loading speech model") }
+    raw
+}
+
+priv fn Recogniser.use_processor(mut r: Recogniser, why: str) needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    std.Log.warn("Speech recognition failed on the graphics card ($why); going on on the processor")
+    if r.raw is .Some(open) { nz.analysis.native.Speech.close(open) }
+    r.raw = .None
+    let watch = std.mem.replace(mut r.watch, Option<nz.analysis.card.Watch>.None)
+    if move watch is .Some(w) { nz.analysis.card.Watch.close(move w) }
+    r.on_gpu = false
+    r.encoded = .None
+    r.raw = open(r.model, false)
+    if r.raw.is_none() {
+        fail nz.engine.Error.new(NO_CONTEXT).within("Loading speech model on CPU after GPU failure")
+    }
+}
+
+priv fn Recogniser.fails_for_test(r: Recogniser, how: str) -> bool needs { nz.sys.Vars, std.sys.Fs } {
+    r.on_gpu && leaves_failed_gpu() && nz.analysis.card.test_failure() == .Some(how.clone())
+}
+
+fn Recogniser.new_state(mut r: Recogniser) needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    r.encoded = .None
+    if !r.fails_for_test("state") && nz.analysis.native.Speech.new_state(r.native()?) { return }
+    if r.on_gpu && leaves_failed_gpu() {
+        r.use_processor(NO_STATE)?
+        if nz.analysis.native.Speech.new_state(r.native()?) { return }
+    }
+    fail nz.engine.Error.new(NO_STATE).within("Creating speech recognition state")
+}
+
+priv const NO_STATE: str = "Creating a state pointer failed."
+
+/// Threads for what runs on the processor. Recognition there takes half of the processor's threads, which leaves the rest to
+/// the editor, but never fewer than four nor more than eight, which gain nothing.
+priv fn Recogniser.threads(r: Recogniser) -> i32 needs { nz.sys.Machine } {
+    if r.on_gpu { 4 } else { std.num.clamp(nz.sys.Machine.threads() / 2, 4, 8).to_i32() }
+}
+
+/// Encoding several regions at once pays off when the encoder takes most of the time: always on the processor, on the
+/// graphics card only with a model that decodes with few layers, as the most accurate one. There the others take as long to
+/// write each region twice as the encoder saves (docs/PERFORMANCE.md).
+fn Recogniser.gains_by_windows(r: Recogniser) -> bool needs { nz.analysis.native.Speech } fails { nz.engine.Error } {
+    let raw = r.native()?
+    !r.on_gpu || nz.analysis.native.Speech.audio_layers(raw) >= 4 * nz.analysis.native.Speech.text_layers(raw)
+}
+
+fn Recogniser.next_window(mut r: Recogniser) -> u64 {
+    r.windows += 1
+    r.windows
+}
+
+/// The language `speech` is in and whether Whisper is sure of it. Its own state: recognising on the detecting one marked the
+/// first region as no speech. Without the user's names, which are often English and would pull a Czech take towards English.
+priv fn Recogniser.detect(
+    mut r: Recogniser, speech: std.sync.Shared<Vec<f32>>, likely: Option<str>, cancelled: () -> bool,
+) -> (str, bool) needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    r.new_state()?
+    r.recognise(speech, .None, Pass {}, "Detecting the spoken language", { => cancelled() }, { _ => () })?
+    decide(r.chances()?, likely)
+}
+
+/// How likely each language is after `recognise` detected it, from the same pass whisper.cpp chose the likeliest in.
+priv fn Recogniser.chances(r: Recogniser) -> Vec<(str, f32)> needs { nz.analysis.native.Speech } fails { nz.engine.Error } {
+    let logits: Vec<f32> = Vec.filled<f32>(std.num.max(nz.analysis.native.Speech.languages(), 0).to_u64(), 0.0)
+    if !nz.analysis.native.Speech.language_logits(r.native()?, mut logits.view_of_mut()) {
+        fail nz.engine.Error.new("Whisper returned a null pointer.").within("Reading the detected language")
+    }
+    let most = std.f32.NEG_INFINITY
+    for logit in logits { most = std.f32.max(most, logit) }
+    let sum: f32 = 0.0
+    for logit in logits { sum += std.f32.exp(logit - most) }
+    let out: Vec<(str, f32)> = []
+    for id in 0..logits.len() {
+        if nz.analysis.ggml.language_code(id.to_i32()) is .Some(code) { out.push((code, std.f32.exp(logits[id] - most) / sum)) }
+    }
+    out
+}
+
+/// The language Whisper is sure `speech` is in. Leaves the state unfit for recognising.
+priv fn Recogniser.hears(
+    mut r: Recogniser, speech: std.sync.Shared<Vec<f32>>,
+) -> Option<str> needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    r.new_state()?
+    let chances: Vec<f32> = Vec.filled<f32>(std.num.max(nz.analysis.native.Speech.languages(), 0).to_u64(), 0.0)
+    let raw = r.native()?
+    let id = std.sync.Shared.with(speech) { samples =>
+        nz.analysis.native.Speech.hears(raw, samples, 4, mut chances.view_of_mut())
+    }
+    if id < 0 || id.to_u64() >= chances.len() || chances[id.to_u64()] < SURE { return .None }
+    nz.analysis.ggml.language_code(id)
+}
+
+/// The newest of `names` that fit in `HINT_TOKENS`, as Whisper's tokens of " Nůžky, Claude Code.". With the space before it,
+/// as openai-whisper tokenizes a prompt: the names then read as words heard mid-sentence. Without it "Clod Code" was heard
+/// where "Claude Code" was said.
+fn Recogniser.hint_tokens(r: Recogniser, names: [str]) -> Vec<i32> needs { nz.analysis.native.Speech } {
+    let .Some(raw) = r.raw else { return [] }
+    for oldest in 0..names.len() {
+        let text = " ${std.text.join(names[oldest..names.len()].to_vec(), ", ")}."
+        // Every token holds at least one byte, so this many never overflows the buffer.
+        let tokens: Vec<i32> = Vec.filled<i32>(text.len() + 1, 0)
+        let count: i32 = provide { std.mem.Arena } {
+            let hint = std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => continue }
+            nz.analysis.native.Speech.tokenize(raw, hint, mut tokens.view_of_mut())
+        }
+        if count >= 0 && count.to_u64() <= HINT_TOKENS {
+            tokens.truncate(count.to_u64())
+            return tokens
+        }
+    }
+    []
+}
+
+priv fn reason(code: i32) -> str {
+    match code {
+        -1 => "Failed to calculate the spectrogram for some reason.",
+        7 => "Failed to run the encoder.",
+        8 => "Failed to run the decoder.",
+        _ => "Generic whisper error. Varies depending on the function. Error code: $code",
+    }
+}
+
+/// Recognises `audio`, or one `piece` of it, and again on the processor when the card failed. `progress` gets whisper.cpp's
+/// percentage of the audio.
+fn Recogniser.recognise(
+    mut r: Recogniser,
+    audio: std.sync.Shared<Vec<f32>>,
+    piece: Option<Piece>,
+    pass: Pass,
+    doing: str,
+    cancelled: () -> bool,
+    progress: (i32) -> (),
+) needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let detect: i32 = if pass.language.is_none() { 1 } else { 0 }
+    while true {
+        if r.fails_for_test("crash") { nz.analysis.native.Speech.card_crash() }
+        let raw = r.native()?
+        if piece is .Some(p) {
+            nz.analysis.native.Speech.decode_region(raw, p.from.to_i32(), p.len.to_i32(), r.encoded == .Some(p.window), p.heard)
+        }
+        let asked = nz.analysis.native.Asked {
+            threads: r.threads(),
+            max_tokens: pass.max_tokens.to_i32(),
+            language: pass.language ?? -1,
+            detect,
+        }
+        let code: i32 = 7
+        if !r.fails_for_test("recognition") {
+            code = heard_through(raw, asked, pass.hint, audio, { => cancelled() }, { p => progress(p) })?
+        }
+        r.encoded = if code == 0 && piece is .Some(p) { .Some(p.window) } else { .None }
+        if code == 0 { return }
+        if cancelled() { fail cancelled_error() }
+        if !(r.on_gpu && leaves_failed_gpu()) { fail nz.engine.Error.new(reason(code)).within(doing) }
+        r.use_processor(reason(code))?
+        r.new_state()?
+    }
+}
+
+/// A pass of whisper.cpp for a thread of its own.
+priv linear struct Job {
+    raw: nz.analysis.native.Recogniser
+    asked: nz.analysis.native.Asked
+    hint: Vec<i32>
+    audio: std.sync.Shared<Vec<f32>>
+    done: std.sync.Sink<i32>
+}
+
+priv fn run(move job: Job) needs { nz.analysis.native.Speech } {
+    let Job { raw, asked, hint, audio, done } = move job
+    let code = std.sync.Shared.with(audio) { samples => nz.analysis.native.Speech.full(raw, asked, hint, samples) }
+    std.sync.Shared.release(move audio)
+    let _ = done.send(code)
+    std.sync.Sink.release(move done)
+}
+
+/// Runs a pass of whisper.cpp beside this thread, which asks `cancelled` meanwhile and reports how far it is. whisper.cpp
+/// stops after its current encoder or decoder step.
+priv fn heard_through(
+    raw: nz.analysis.native.Recogniser,
+    asked: nz.analysis.native.Asked,
+    hint: [i32],
+    audio: std.sync.Shared<Vec<f32>>,
+    cancelled: () -> bool,
+    progress: (i32) -> (),
+) -> i32 needs { std.sys.Threads, nz.analysis.native.Speech } fails { nz.engine.Error } {
+    nz.analysis.native.Speech.stop(raw, cancelled())
+    let results = std.sync.Channel.unbounded<i32>()
+    defer std.sync.Channel.release(move results)
+    let job = Job { raw, asked, hint: hint.to_vec(), audio: audio.share(), done: results.sink() }
+    let thread = match std.sys.Thread.spawn(move job, .{ name: .Some("speech") }, { move job => run(move job) }) {
+        .Ok(thread) => thread,
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Job { audio: sound, done, .. } = move arg
+            std.sync.Shared.release(move sound)
+            std.sync.Sink.release(move done)
+            fail nz.engine.Error.new("The system starts no thread for speech recognition")
+        }
+    }
+    defer std.sys.Thread.join(move thread)
+    let last: i32 = -1
+    while true {
+        match results.recv_timeout(ASK_EVERY_NS) {
+            .Ok(code) => return code,
+            .Err(.Timeout) => {}
+            .Err(.Closed) => fail nz.engine.Error.new("Speech recognition ended without an answer")
+        }
+        if cancelled() { nz.analysis.native.Speech.stop(raw, true) }
+        let now = nz.analysis.native.Speech.percent(raw)
+        if now != last {
+            last = now
+            progress(now)
+        }
+    }
+    0
+}
+
+priv fn segment_bytes(raw: nz.analysis.native.Recogniser, s: i32, mut buffer: Vec<u8>) -> Option<u64> needs { nz.analysis.native.Speech } {
+    let n = nz.analysis.native.Speech.segment_text(raw, s, mut buffer.view_of_mut())
+    if n < 0 { return .None }
+    if n.to_u64() > buffer.len() {
+        buffer = Vec.filled<u8>(n.to_u64(), 0)
+        let _ = nz.analysis.native.Speech.segment_text(raw, s, mut buffer.view_of_mut())
+    }
+    .Some(n.to_u64())
+}
+
+/// What `recognise` heard, placed by `mapping`, with how many tokens it took and their mean log-probability. With `alone` the
+/// decoder heard no speech but the region of `mapping`, so every word is said there, even when its estimated time is past the
+/// region's end.
+fn Recogniser.said(
+    r: Recogniser, mapping: [Mapping], alone: bool, cancelled: () -> bool,
+) -> (nz.analysis.Transcript, u64, f32) needs { nz.analysis.native.Speech } fails { nz.engine.Error } {
+    let raw = r.native()?
+    let .Some(language) = nz.analysis.ggml.language_code(nz.analysis.native.Speech.heard_language(raw)) else {
+        fail nz.engine.Error.new("Missing detected language")
+    }
+    let said = nz.analysis.Transcript { language, words: [], segments: [] }
+    let end_token = nz.analysis.native.Speech.end_token(raw)
+    let buffer: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let tokens: u64 = 0
+    let sure: f32 = 0.0
+    for s in 0..nz.analysis.native.Speech.segments(raw) {
+        if cancelled() { fail cancelled_error() }
+        let count = nz.analysis.native.Speech.tokens(raw, s)
+        for i in 0..count {
+            let token = nz.analysis.native.Speech.token(raw, s, i)
+            if token.id < end_token {
+                tokens += 1
+                sure += token.plog
+            }
+        }
+        let .Some(length) = segment_bytes(raw, s, mut buffer) else {
+            fail nz.engine.Error.new("Whisper returned a null pointer.").within("Reading transcript segment")
+        }
+        if is_annotation(lossy(buffer.view_of()[0..length])) || nz.analysis.native.Speech.no_speech(raw, s) > 0.6 { continue }
+        let words = WordBuilder {}
+        for i in 0..count {
+            let token = nz.analysis.native.Speech.token(raw, s, i)
+            if token.id >= end_token { continue }
+            let n = nz.analysis.native.Speech.token_text(raw, s, i, mut buffer.view_of_mut())
+            if n < 0 { fail nz.engine.Error.new("Whisper returned a null pointer.").within("Reading speech token") }
+            let start = std.num.max(token.t0, 0) * 10000
+            let end = std.num.max(std.num.max(token.t1, token.t0), 0) * 10000
+            words.push(buffer.view_of()[0..std.num.min(n.to_u64(), buffer.len())], start, end, token.p)
+        }
+        push_segments(words.finish(), mapping, alone, mut said)
+    }
+    (said, tokens, sure / std.num.max(tokens, 1).to_f32())
+}
+
+/// Adds the words of a segment where `mapping` places them. Segment boundaries must not bring back the silence voice
+/// detection removed, so a pause splits one.
+priv fn push_segments(
+    words: [nz.model.speech.Word], mapping: [Mapping], alone: bool, mut said: nz.analysis.Transcript,
+) {
+    let first = said.words.len()
+    for word in words {
+        let range: Option<nz.analysis.Range> = if alone && mapping.len() == 1 {
+            .Some(mapping[0].nearest(word.start_us, word.end_us))
+        } else {
+            original_range(mapping, word.start_us, word.end_us)
+        }
+        let .Some(at) = range else { continue }
+        said.words.push(nz.model.speech.Word {
+            start_us: at.start_us,
+            end_us: at.end_us,
+            text: word.text.clone(),
+            probability: word.probability,
+        })
+    }
+    let from = first
+    for i in first..said.words.len() {
+        if i + 1 < said.words.len() && said.words[i + 1].start_us - said.words[i].end_us < 300000 { continue }
+        let text = ""
+        for k in from..=i {
+            if k > from { text.push(" ") }
+            text.push(said.words[k].text)
+        }
+        said.segments.push(nz.analysis.Segment { start_us: said.words[from].start_us, end_us: said.words[i].end_us, text })
+        from = i + 1
+    }
+}
+
+/// Where somebody speaks in `audio`, as samples, by Silero's detector on one thread.
+fn voice_regions(audio: [f32], model: str) -> Vec<(u64, u64)> needs { nz.analysis.native.Speech } fails { nz.engine.Error } {
+    nz.analysis.ggml.ready()?
+    let opened: Option<nz.analysis.native.Voice> = provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(model) catch {
+            std.Malformed { .. } => fail nz.engine.Error.new("VAD model path contains a NUL byte")
+        }
+        nz.analysis.native.Speech.voice_open(path, 1)
+    }
+    let .Some(voice) = opened else {
+        fail nz.engine.Error.new("Whisper returned a null pointer.").within("Loading voice detector")
+    }
+    defer nz.analysis.native.Speech.voice_close(voice)
+    let .Some(segments) = nz.analysis.native.Speech.voice_segments(voice, 120, 300, audio) else {
+        fail nz.engine.Error.new("Whisper returned a null pointer.").within("Detecting speech")
+    }
+    defer nz.analysis.native.Speech.voice_free(segments)
+    let regions: Vec<(u64, u64)> = []
+    for i in 0..nz.analysis.native.Speech.voice_count(segments) {
+        let start = sample_at(nz.analysis.native.Speech.voice_start(segments, i), audio.len())
+        let end = sample_at(nz.analysis.native.Speech.voice_end(segments, i), audio.len())
+        if end <= start { continue }
+        let n = regions.len()
+        if n > 0 && start <= regions[n - 1].1 {
+            regions[n - 1].1 = std.num.max(regions[n - 1].1, end)
+        } else {
+            regions.push((start, end))
+        }
+    }
+    regions
+}
+
+/// The sample at `hundredths` of a second.
+priv fn sample_at(hundredths: f32, samples: u64) -> u64 {
+    std.num.min(std.f64.round(std.f32.max(hundredths, 0.0).to_f64() * 160.0).to_u64(), samples)
+}
+
+/// Recognises `pieces` of `audio` again.
+fn Recogniser.recognise_again(
+    mut r: Recogniser, audio: [f32], pieces: [(u64, u64)], language: str, names: [str], cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> nz.analysis.Transcript needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let transcript = nz.analysis.Transcript { language: language.clone(), words: [], segments: [] }
+    let hint = r.hint_tokens(names)
+    r.new_state()?
+    nz.analysis.windows.recognise_regions(
+        mut r, audio, pieces, hint, mut transcript, { => cancelled() }, { p => progress(p) }, { _, _ => () },
+    )?
+    transcript
+}

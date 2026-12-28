@@ -1,0 +1,186 @@
+/// How the model spells a word, and the path of a text through what it hears.
+namespace nz.analysis.align
+
+@derive(Copy, Eq, Show)
+enum Label {
+    Token { id: u64 }
+    /// Any sound but silence: a letter of a word the model cannot spell.
+    Any
+}
+
+struct Alphabet {
+    priv letters: Map<u32, u64>
+    blank: u64
+    separator: u64
+    priv upper: bool
+}
+
+@derive(Eq, Show)
+enum Spelling {
+    Letters { ids: Vec<u64> }
+    /// A word the model cannot spell, with its number of letters.
+    Unknown { count: u64 }
+    /// Punctuation only.
+    Silent
+}
+
+/// Abbreviations read out as a longer word; spelling them would put the word's end in the middle.
+priv const ABBREVIATIONS: str =
+    "např tzv atd apod tj resp mj cca př kč str č mr mrs dr st etc vs jr sr km kg cm mm ml"
+
+priv fn only_char(text: str) -> Option<u32> {
+    if text.is_empty() { return .None }
+    let first = text.decode_char(0)
+    let c: u32 = first.c
+    if std.text.char_count(text) == 1 { .Some(c) } else { .None }
+}
+
+fn Alphabet.new(tokens: [str], blank: u64) -> Alphabet fails { nz.engine.Error } {
+    let letters: Map<u32, u64> = Map.new<u32, u64>()
+    let separator: Option<u64> = .None
+    let upper = false
+    for id in 0..tokens.len() {
+        let .Some(c) = only_char(tokens[id]) else { continue }
+        if c == '|' {
+            separator = .Some(id)
+        } else if id != blank && (nz.unicode.char.is_alphabetic(c) || c == '\'') {
+            letters.insert(c, id)
+            if nz.unicode.char.is_uppercase(c) { upper = true }
+        }
+    }
+    Alphabet { letters, blank, separator: separator ?? fail nz.engine.Error.new("Word timing model has no word separator"), upper }
+}
+
+priv fn first_of(text: str, or: u32) -> u32 { nz.analysis.phrasing.first_char(text) ?? or }
+
+fn Alphabet.spell(a: Alphabet, word: str) -> Spelling {
+    let text = nz.unicode.nfc(word)
+    let bare = ""
+    let (count, uppers) = (0u64, 0u64)
+    for c in text.chars() {
+        if !nz.unicode.char.is_alphanumeric(c) { continue }
+        bare.push(std.text.from_scalar(c))
+        count += 1
+        if nz.unicode.char.is_uppercase(c) { uppers += 1 }
+    }
+    if count == 0 { return .Silent }
+    let lower = nz.unicode.to_lowercase(bare)
+    let abbreviation = nz.analysis.phrasing.holds(ABBREVIATIONS, lower) &&
+        (text.ends_with(".") || lower == "kč" || lower == "cca")
+    if count >= 2 && uppers == count || abbreviation { return .Unknown(count) }
+    let ids: Vec<u64> = []
+    for letter in text.chars() {
+        let c = first_of(
+            if a.upper { nz.unicode.char.to_uppercase(letter) } else { nz.unicode.char.to_lowercase(letter) }, letter,
+        )
+        if a.letters.lookup(c) is .Some(id) {
+            ids.push(id)
+        } else if nz.unicode.char.is_alphanumeric(c) {
+            // A letter outside the alphabet as its base letter: ä as a, ł stays unknown.
+            let base = first_of(nz.unicode.nfd(std.text.from_scalar(c)), c)
+            let .Some(id) = a.letters.lookup(base) else { return .Unknown(count) }
+            ids.push(id)
+        }
+    }
+    if ids.is_empty() { .Silent } else { .Letters(ids) }
+}
+
+struct BestPath {
+    /// First and last frame of each label.
+    spans: Vec<(u64, u64)>
+    /// Mean probability of each label over its frames.
+    probability: Vec<f32>
+    /// How much worse per frame the path is than the model's own best guess, in nats.
+    disagreement: f32
+}
+
+/// The most likely CTC path that spells `labels` in order through every frame: blanks may sit between labels, a label may
+/// last several frames, and equal neighbours need a blank between. None when there are too few frames.
+fn viterbi(emissions: Emissions, labels: [Label], blank: u64) -> Option<BestPath> {
+    let (frames, n) = (emissions.frames, labels.len())
+    if n == 0 || frames == 0 { return .None }
+    // Whether a label may follow the one before without a blank.
+    let skips: Vec<bool> = [false]
+    let needed = n
+    for k in 1..n {
+        let equal = labels[k] == labels[k - 1] && labels[k] != .Any
+        if equal { needed += 1 }
+        skips.push(!equal)
+    }
+    if frames < needed { return .None }
+    // The column of each label; one past the tokens is any sound but silence, for letters of words the model cannot spell.
+    let tokens = emissions.tokens
+    let columns: Vec<u64> = []
+    for l in labels { columns.push(if l is .Token(id) { id } else { tokens }) }
+    let any: Vec<f32> = Vec.with_capacity<f32>(frames)
+    let guessed: f32 = 0.0
+    for t in 0..frames {
+        let row = emissions.row(t)
+        let most = std.f32.NEG_INFINITY
+        for k in 0..tokens { if k != blank { most = std.f32.max(most, row[k]) } }
+        any.push(most)
+        guessed += std.f32.max(most, row[blank])
+    }
+    let states = 2 * n + 1
+    let back: Vec<u8> = Vec.filled<u8>(frames * states, 0)
+    let prev: Vec<f32> = Vec.filled<f32>(states, std.f32.NEG_INFINITY)
+    let cur: Vec<f32> = prev.clone()
+    prev[0] = emissions.row(0)[blank]
+    prev[1] = heard(emissions.row(0), columns[0], any[0])
+    for t in 1..frames {
+        // States that cannot be reached yet or can no longer finish stay impossible.
+        let left = 2 * (frames - t)
+        let lo = if states - 1 > left { states - 1 - left } else { 0u64 }
+        let hi = std.num.min(2 * t + 1, states - 1)
+        std.slice.fill(mut cur.view_of_mut(), std.f32.NEG_INFINITY)
+        step(prev, mut cur.view_of_mut(), mut back.slice_mut(t * states, (t + 1) * states), emissions.row(t), columns, any[t], skips, blank, lo, hi)
+        std.mem.swap(mut prev, mut cur)
+    }
+    let s = if prev[states - 1] >= prev[states - 2] { states - 1 } else { states - 2 }
+    let total = prev[s]
+    if !std.f32.is_finite(total) { return .None }
+    let spans: Vec<(u64, u64)> = Vec.filled<(u64, u64)>(n, (std.u64.MAX, 0))
+    let sum: Vec<f32> = Vec.filled<f32>(n, 0.0)
+    let count: Vec<u64> = Vec.filled<u64>(n, 0)
+    for gone in 1..=frames {
+        let t = frames - gone
+        if s % 2 == 1 {
+            let k = s / 2
+            if spans[k].0 == std.u64.MAX { spans[k].1 = t }
+            spans[k].0 = t
+            sum[k] += std.f32.exp(heard(emissions.row(t), columns[k], any[t]))
+            count[k] += 1
+        }
+        s -= back[t * states + s].to_u64()
+    }
+    for k in 0..n { sum[k] = sum[k] / std.num.max(count[k], 1).to_f32() }
+    .Some(BestPath { spans, probability: sum, disagreement: (guessed - total) / frames.to_f32() })
+}
+
+@inline(always) priv fn heard(row: [f32], column: u64, any: f32) -> f32 { if column < row.len() { row[column] } else { any } }
+
+/// The best way into every state from `lo` to `hi` of one frame. Even states are silence, odd ones the labels.
+priv fn step(
+    prev: [f32], mut cur: [f32], mut back: [u8], row: [f32], columns: [u64], any: f32, skips: [bool], blank: u64, lo: u64,
+    hi: u64,
+) {
+    let silence = row[blank]
+    for s in lo..=hi {
+        let best = prev[s]
+        let from: u8 = 0
+        if s >= 1 && prev[s - 1] > best {
+            best = prev[s - 1]
+            from = 1
+        }
+        let label = s / 2
+        let odd = s % 2 == 1
+        if odd && s >= 3 && skips[label] && prev[s - 2] > best {
+            best = prev[s - 2]
+            from = 2
+        }
+        if best > std.f32.NEG_INFINITY {
+            cur[s] = best + (if odd { heard(row, columns[label], any) } else { silence })
+            back[s] = from
+        }
+    }
+}
