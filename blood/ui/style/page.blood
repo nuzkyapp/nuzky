@@ -1,0 +1,476 @@
+/// Your style: what the AI follows when it edits, what learning suggests, and the creator's own rules. Changes made anywhere
+/// else show here at once.
+namespace nz.ui.style.page
+
+pub const PLACE: nz.ui.Place = .HomePage
+
+/// EDIT.md being edited as text: the text and the version it came from, as opened, so a change made meanwhile is never
+/// overwritten.
+pub struct Text { opened: str, version: u64, pub text: str }
+
+pub struct State {
+    /// The rule being written in the field.
+    pub draft: str = ""
+    /// The rule being changed in its row, what is typed, and the rule as it was, so one the AI moved meanwhile is never changed
+    /// instead.
+    pub editing: Option<u64> = .None
+    pub edit: str = ""
+    was: str = ""
+    /// The suggestions whose moments show, and those that show all of them, by title.
+    open: Vec<str> = []
+    whole: Vec<str> = []
+    not_learned: bool = false
+    pub text: Option<Text> = .None
+    /// The learned rule whose menu is open.
+    menu: str = ""
+}
+
+pub enum Msg {
+    Draft { text: str }
+    Add
+    Added
+    Edit { index: u64 }
+    Type { text: str }
+    Save
+    EndEdit { back: bool }
+    Remove { index: u64 }
+    Moments { title: str }
+    AllMoments { title: str }
+    NotLearned
+    Accept { title: str }
+    Reject { title: str }
+    LearnAgain { title: str }
+    Revert { title: str }
+    RemoveRule { title: str }
+    RuleMenu { title: str, x: f32, y: f32 }
+    Versions { x: f32, y: f32 }
+    Restore { index: u64, label: str }
+    OpenText
+    Text { text: str }
+    SaveText
+    CloseText
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.StylePage(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.projects.page is .Style }
+
+priv const MOMENTS_SHOWN: u64 = 4
+priv const WIDEST: f32 = 920.0
+priv const MOST_RULE: u64 = 1200
+priv const HINT: str = "Tell the AI what to do or not to do"
+priv const WAIT: str = "Wait for the style to change"
+
+priv fn flip(mut all: Vec<str>, title: str) { if all.contains(title) { all.retain { t => t != title } } else { all.push(title.clone()) } }
+
+/// At most `n` letters of a text, as a field that takes no more.
+pub fn short(text: str, n: u64) -> str {
+    if text.char_count() <= n { return text.clone() }
+    let at: u64 = 0
+    for _ in 0..n { at = text.next_grapheme(at) }
+    "${text[0..at]}"
+}
+
+priv fn version(e: nz.ui.Editor) -> u64 { if e.screens.style.view is .Some(v) { v.version } else { 0 } }
+
+priv fn own_at(e: nz.ui.Editor, i: u64) -> Option<str> { if e.screens.style.view is .Some(v) && i < v.own.len() { .Some(v.own[i].clone()) } else { .None } }
+
+priv fn own_rule(index: Option<u64>, text: str, was: Option<str>) -> nz.mcp.style.StyleAction { .SetOwn { index, text: text.clone(), was: was.clone(), topic: .None, only_for: .None, beside: .None } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Draft { text } => e.screens.style_page.draft = short(text, MOST_RULE)
+        .Add => { let text = "${std.text.trim(e.screens.style_page.draft)}"; if text != "" { nz.ui.style.change(mut e, own_rule(.None, text, .None), .Nothing, .Some(me(.Added))) } }
+        .Added => e.screens.style_page.draft = ""
+        .Edit { index } => {
+            let rule = own_at(e, index)
+            let .Some(text) = rule else { return }
+            e.screens.style_page.edit = text.clone()
+            e.screens.style_page.was = text
+            e.screens.style_page.editing = .Some(index)
+            e.cmds.focus("own-edit")
+        }
+        .Type { text } => e.screens.style_page.edit = short(text, MOST_RULE)
+        .Save => {
+            let text = "${std.text.trim(e.screens.style_page.edit)}"
+            let .Some(index) = e.screens.style_page.editing else { return }
+            if text != "" { nz.ui.style.change(mut e, own_rule(.Some(index), text, .Some(e.screens.style_page.was.clone())), .Nothing, .Some(me(.EndEdit { back: true }))) }
+        }
+        .EndEdit { back } => if std.mem.take(mut e.screens.style_page.editing) is .Some(index) { if back { e.cmds.focus("own-$index") } }
+        .Remove { index } => {
+            let rule = own_at(e, index)
+            if rule is .Some(was) { nz.ui.style.change(mut e, own_rule(.Some(index), "", .Some(was)), .Undo { text: "Removed your rule", version: version(e) }) }
+        }
+        .Moments { title } => flip(mut e.screens.style_page.open, title)
+        .AllMoments { title } => flip(mut e.screens.style_page.whole, title)
+        .NotLearned => e.screens.style_page.not_learned = !e.screens.style_page.not_learned
+        .Accept { title } => {
+            let seen: Vec<str> = if e.screens.style.view is .Some(v) { [s.text.clone() for s in v.suggestions if s.title == title] } else { [] }
+            nz.ui.style.change(mut e, .Accept { titles: [title], seen })
+        }
+        .Reject { title } => nz.ui.style.change(mut e, .Reject { title: title.clone() }, .Plain { text: "Learning leaves $title out" })
+        .LearnAgain { title } => nz.ui.style.change(mut e, .LearnAgain { title })
+        .Revert { title } => nz.ui.style.change(mut e, .Revert { title: title.clone() }, .Reverted { title, version: version(e) })
+        .RemoveRule { title } => nz.ui.style.change(mut e, .Remove { title: title.clone() }, .Undo { text: "Removed $title", version: version(e) })
+        .RuleMenu { title, x, y } => { e.screens.style_page.menu = title; e.cmds.open_menu("style-rule", nz.ui.kit.MenuPlace { x, y, end: true, keyboard: e.by_keyboard }) }
+        .Versions { x, y } => e.cmds.open_menu("style-versions", nz.ui.kit.MenuPlace { x, y, end: true, keyboard: e.by_keyboard })
+        .Restore { index, label } => if index != version(e) { nz.ui.style.change(mut e, .Restore { index }, .Undo { text: "Restored “$label”", version: version(e) }) }
+        .OpenText => {
+            let .Some(v) = e.screens.style.view else { return }
+            let opened: str = v.text.clone() ?? ""
+            e.screens.style_page.text = .Some(Text { opened: opened.clone(), version: v.version, text: opened })
+            e.cmds.focus("edit-md")
+        }
+        .Text { text } => if std.mem.take(mut e.screens.style_page.text) is .Some(t) { e.screens.style_page.text = .Some(Text { opened: t.opened, version: t.version, text }) }
+        .SaveText => {
+            let .Some(t) = e.screens.style_page.text else { return }
+            if t.text == t.opened { e.screens.style_page.text = .None; return }
+            nz.ui.style.change(mut e, .SetText { text: t.text.clone(), base_version: t.version }, .Plain { text: "Saved your style" }, .Some(me(.CloseText)))
+        }
+        .CloseText => e.screens.style_page.text = .None
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .WentHome && shows(e) { nz.ui.style.load(mut e) } }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.style_page
+    let .Some(view) = e.screens.style.view else {
+        nz.ui.home.page.header(mut u, "Your style", "", false) { mut _u => }
+        if e.screens.style.error is .Some(why) { unread(mut u, why) }
+        return
+    }
+    head(e, mut u, view)
+    if s.text is .Some(t) { as_text(mut u, t); return }
+    let room = if u.place_of("style-list") is .Some(r) { r.w } else { u.size().0 - 240.0 }
+    let w = std.num.min<f32>(WIDEST, room - nz.ui.home.LEFT - nz.ui.home.RIGHT - u.gutter("style-list"))
+    u.scroll("style-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: nz.ui.home.LEFT, right: nz.ui.home.RIGHT, bottom: 96.0 } }, false) { mut u =>
+        u.col("style-sections", w: .Px(w), gap: 32.0) { mut u =>
+            nz.ui.style.cards.rewritten(e, mut u, view)
+            if is_empty(view) { empty(mut u) } else { nz.ui.style.cards.sign_in(e, mut u) }
+            if view.suggestions.len() > 0 { suggestions(e, mut u, view, w) }
+            own_rules(e, mut u, view, w)
+            if view.rules.len() > 0 { learned(e, mut u, view, w) }
+            not_learned(e, mut u, view)
+            if view.sources.len() > 0 { learned_from(e, mut u, view) }
+        }
+    }
+    if u.has_menu("style-rule") { u.menu(s.menu, [
+        nz.ui.kit.item<nz.ui.Msg>("Revert", me(.Revert { title: s.menu.clone() })),
+        nz.ui.kit.item<nz.ui.Msg>("Remove", me(.RemoveRule { title: s.menu.clone() }), danger: true),
+    ]) }
+}
+
+priv fn is_empty(v: nz.mcp.style.StyleView) -> bool { v.text is .None && v.suggestions.is_empty() }
+
+priv fn unread(mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: str) {
+    u.col("style-error", w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center) { mut u =>
+        u.icon(nz.ui.icons.ALERT_CIRCLE, size: 28.0, ink: nz.ui.kit.DANGER)
+        u.label("Your style couldn't be read: $why", ink: nz.ui.kit.MUTED, side: .Center)
+        u.button("style-again", "Try again", nz.ui.style.me(.Load), pill: true)
+    }
+}
+
+priv fn head(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView) {
+    let rules = v.rules.len() + v.own.len()
+    nz.ui.home.page.header(mut u, "Your style", if rules > 0 { nz.ui.beat_text.plural(rules, "rule") } else { "" }, false) { mut u =>
+        if e.screens.style_page.text is .Some(_) { return }
+        versions(e, mut u, v)
+        nz.ui.home.capsule(mut u, "style-text", "Edit as text", "Read and change EDIT.md, the file the AI follows", nz.ui.icons.FILE_TEXT, me(.OpenText))
+        u.button("learn-style", "Learn my style…", nz.ui.learn.me(.Open), look: if is_empty(v) { .Primary } else { .Secondary }, pill: true, h: 34.0)
+    }
+}
+
+/// An icon that opens a menu whose right edge stands under its own: `msg` gets the menu's corner.
+@inline
+priv fn opens(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, icon: nz.ui.kit.Icon, held: bool, under: f32, off: bool, msg: |f32, f32| -> nz.ui.Msg) {
+    let (x, y): (f32, f32) = if u.where_is(key) is .Some(r) { (r.x + r.w, r.y + r.h + under) } else { (0.0, 0.0) }
+    u.icon_button(key, name, icon, msg(x, y), held: held, off: off)
+}
+
+priv fn versions(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView) {
+    let open = u.has_menu("style-versions")
+    opens(mut u, "style-versions", "Versions of your style", nz.ui.icons.HISTORY, open, 6.0, v.versions.is_empty()) { x, y => me(.Versions { x, y }) }
+    if !open { return }
+    let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    for i in 0..std.num.min<u64>(v.versions.len(), 20) {
+        let x: view nz.mcp.style.StyleVersion = v.versions[i]
+        items.push(nz.ui.kit.choice<nz.ui.Msg>(x.label, x.index == v.version, me(.Restore { index: x.index, label: x.label.clone() }), hint: nz.ui.time.when(x.at_ms.to_i64(), e.now_ms, e.zone)))
+    }
+    items.push(nz.ui.kit.line<nz.ui.Msg>())
+    if nz.ui.account.is_signed_in(e) { items.push(nz.ui.kit.item<nz.ui.Msg>("History from all your computers…", .Do(.OpenHistory { of: .Style }))) }
+    items.push(nz.ui.kit.item<nz.ui.Msg>("Back to default…", nz.ui.style.reset.me(.Ask), danger: true, off: if v.text is .None && v.sources.is_empty() { .Some("Your style is the default already") } else { .None }))
+    u.menu("Versions of your style", move items, 300.0)
+}
+
+priv fn empty(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.col("style-empty", w: .Fill, align: .Center, pad: nz.ui.kit.pad(0.0, 64.0)) { mut u =>
+        u.label("Nuzky learns how you edit", size: 17.0, weight: .Semibold, heading: true)
+        u.col("why", w: .Px(420.0), pad: nz.ui.kit.Edges { top: 8.0, bottom: 20.0 }) { mut u => u.label("Export a video you cut, or show it videos and projects you made before. Nothing leaves this computer.", ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center) }
+        u.button("learn-first", "Learn my style…", nz.ui.learn.me(.Open), look: .Primary, pill: true)
+    }
+}
+
+/// The title over a part of the page, how many it holds and what can be done with all of them.
+@inline
+priv fn titled(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, count: u64, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.row("title", w: .Fill, h: .Px(40.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u =>
+        u.label(title, weight: .Semibold, heading: true)
+        u.label("$count", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+        u.space()
+        actions(mut u)
+    }
+}
+
+/// How wide `confidence` is on one line.
+priv fn confidence_w(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.mcp.style.Confidence) -> f32 {
+    let look = nz.ui.kit.Type { size: 12.0, tabular: true }
+    let (name, _) = nz.ui.style_text.level(c.level)
+    13.0 + 18.0 + u.width_of(name, look) + u.width_of("·", look) + u.width_of(nz.ui.style_text.seen_in(c), look) + 1.5
+}
+
+/// In `room` narrower than it needs its words wrap.
+priv fn confidence(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, c: nz.mcp.style.Confidence, room: f32) {
+    let need = confidence_w(mut u, c)
+    let (name, lit) = nz.ui.style_text.level(c.level)
+    let look = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, tabular: true }
+    u.row(key, gap: 6.0, align: .Center) { mut u =>
+        u.bars(lit)
+        u.label(name, nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.85), ..look })
+        u.label("·", look)
+        let says = nz.ui.style_text.seen_in(c)
+        if need > room { let w = room - (need - u.width_of(says, look)); u.mixed("seen", [nz.ui.kit.Stretch { text: says, ink: nz.ui.kit.MUTED }], std.num.max<f32>(w, 50.0), size: 12.0, line: 15.0, tabular: true) } else { u.label(says, look) }
+    }
+    u.tip(nz.ui.style_text.confidence_tip(c))
+}
+
+priv fn suggestions(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView, w: f32) {
+    let wait: Option<str> = if e.screens.style.accepting { .Some(WAIT) } else { .None }
+    u.col("suggestions", w: .Fill) { mut u =>
+        titled(mut u, "Suggestions", v.suggestions.len()) { mut u => if v.suggestions.len() > 1 { u.button("accept-all", "Accept all", nz.ui.style.me(.AcceptAll), look: .Primary, off: wait.clone()) } }
+        u.col("cards", w: .Fill, gap: 8.0) { mut u => for s in v.suggestions { u.when_near("near-${s.title}") { mut u => suggestion(e, mut u, s, wait, w) } } }
+    }
+}
+
+/// What a suggestion would change in a rule of the style, the new values standing out.
+priv fn changes(s: nz.mcp.style.Suggestion) -> Vec<nz.ui.kit.Stretch> {
+    let out: Vec<nz.ui.kit.Stretch> = []
+    for i in 0..s.changes.len() {
+        let c: view nz.mcp.style.Change = s.changes[i]
+        let lead = if i > 0 { " · " } else { "" }
+        if c.to is .Some(to) {
+            out.push(nz.ui.kit.Stretch { text: "$lead${c.name}: ${c.from ?? "none"} → ", ink: nz.ui.kit.MUTED })
+            out.push(nz.ui.kit.Stretch { text: to.clone() })
+        } else { out.push(nz.ui.kit.Stretch { text: "$lead${c.name} removed", ink: nz.ui.kit.MUTED }) }
+    }
+    out
+}
+
+priv fn suggestion(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.mcp.style.Suggestion, wait: Option<str>, w: f32) {
+    let open = e.screens.style_page.open.contains(s.title)
+    u.col("suggestion-${s.title}", w: .Fill, radius: 12.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
+        u.says("Suggestion: ${s.title}")
+        u.row("about", w: .Fill, gap: 12.0) { mut u =>
+            u.col("words", w: .Fill, gap: 4.0) { mut u =>
+                u.row("name", gap: 8.0, align: .Baseline) { mut u =>
+                    u.label(s.title, weight: .Semibold, heading: true)
+                    u.label(if s.update { "Change" } else { "New rule" }, size: 12.0, ink: nz.ui.kit.MUTED)
+                }
+                u.label(s.summary, fit: .Wrap)
+                if s.update && s.changes.len() > 0 {
+                    let room = std.num.max<f32>(120.0, u.room())
+                    u.mixed("changes", changes(s), room, size: 12.0, line: 15.0)
+                }
+                let link = if open { "Hide moments" } else { "Show moments" }
+                let beside = u.room() <= 0.0 || confidence_w(mut u, s.confidence) + u.width_of(link, size: 12.0) + 27.0 <= u.room()
+                let whole = if u.room() > 0.0 { u.room() } else { 1000.0 }
+                u.col("seen", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+                    u.row("sure", gap: 12.0, align: .Center) { mut u =>
+                        confidence(mut u, "confidence", s.confidence, whole)
+                        if beside { moments_link(mut u, s.title, link, open) }
+                    }
+                    if !beside { moments_link(mut u, s.title, link, open) }
+                }
+            }
+            u.button("reject", "Reject", me(.Reject { title: s.title.clone() }), pill: true, off: wait.clone())
+            u.button("accept", "Accept", me(.Accept { title: s.title.clone() }), pill: true, icon: .Some(nz.ui.icons.CHECK), icon_size: 14.0, off: wait.clone())
+        }
+        if open { moments(e, mut u, s, w - 32.0) }
+    }
+}
+
+priv fn moments_link(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, label: str, open: bool) {
+    u.text_link("moments", label, me(.Moments { title: title.clone() }), after: .Some(if open { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }), value: if open { "expanded" } else { "collapsed" })
+}
+
+priv fn moments(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.mcp.style.Suggestion, w: f32) {
+    let all = e.screens.style_page.whole.contains(s.title)
+    let n = if all { s.moments.len() } else { std.num.min<u64>(MOMENTS_SHOWN, s.moments.len()) }
+    let look = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.FG.fade(0.85) }
+    let clock = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, tabular: true }
+    let (names, times): (f32, f32) = (0.0, 0.0)
+    for i in 0..n {
+        names = std.num.max<f32>(names, u.width_of(s.moments[i].video, look))
+        times = std.num.max<f32>(times, u.width_of(nz.ui.style_text.moment_clock(s.moments[i].time_us), clock))
+    }
+    names = std.num.min<f32>(names, std.num.max<f32>(w - times - 32.0, 0.0))
+    u.shape("rule-gap", w: .Fill, h: .Px(12.0))
+    u.shape("rule", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.08))
+    u.col("moments-list", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+        for i in 0..n {
+            let m: view nz.mcp.style.StyleMoment = s.moments[i]
+            u.row("moment-$i", w: .Fill, gap: 16.0) { mut u =>
+                u.col("video", w: .Px(names)) { mut u => u.label(m.video, nz.ui.kit.Type { fit: .Cut, ..look }) }
+                u.col("at", w: .Px(times)) { mut u => u.label(nz.ui.style_text.moment_clock(m.time_us), clock) }
+                u.label(m.line, nz.ui.kit.Type { fit: .Wrap, ..look })
+            }
+        }
+    }
+    if s.moments.len() > MOMENTS_SHOWN {
+        u.shape("more-gap", w: .Fill, h: .Px(8.0))
+        u.text_link("all-moments", if all { "Show fewer" } else { "Show all ${s.moments.len()}" }, me(.AllMoments { title: s.title.clone() }))
+    }
+}
+
+priv fn field_box(focused: bool) -> nz.ui.kit.Lay { nz.ui.kit.Lay { w: .Fill, h: .Px(36.0), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0), fill: nz.ui.kit.white(0.06), line: if focused { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.08) } } }
+
+priv fn own_rules(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView, w: f32) {
+    let s: view State = e.screens.style_page
+    u.col("your-rules", w: .Fill) { mut u =>
+        titled(mut u, "Your rules", v.own.len()) { mut u => u.button("talk-style", "Talk it through with AI", nz.ui.style.chat.me(.Show), look: .Ghost, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0, ink: .Some(nz.ui.kit.ACCENT)) }
+        u.row("new-rule", field_box(u.has_way(["new-rule", "own-draft"]))) { mut u =>
+            u.icon(nz.ui.icons.PLUS, size: 15.0, ink: nz.ui.kit.MUTED)
+            u.field("own-draft", HINT, s.draft, nz.ui.kit.FieldLook { hint: HINT, bare: true, h: 34.0, pad: nz.ui.kit.Edges {} }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Add))]) { t => me(.Draft { text: t.clone() }) }
+            if std.text.trim(s.draft) != "" { u.row("enter", radius: 5.0, align: .Center, pad: nz.ui.kit.pad(5.0, 2.0), fill: nz.ui.kit.white(0.055)) { mut u => u.label("↵", size: 11.0, weight: .Medium, ink: nz.ui.kit.MUTED) } }
+        }
+        if v.own.len() > 0 { u.shape("gap", w: .Fill, h: .Px(8.0)) }
+        for i in 0..v.own.len() { if s.editing == .Some(i) { changing(mut u, s.edit) } else { u.when_near("rule-$i") { mut u => own_rule_row(e, mut u, i, v.own[i], w) } } }
+    }
+}
+
+priv fn changing(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) {
+    u.row("changing", field_box(true)) { mut u =>
+        u.field("own-edit", "Change your rule", text, nz.ui.kit.FieldLook { bare: true, h: 34.0, pad: nz.ui.kit.Edges {} }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Save)), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.EndEdit { back: true }))]) { t => me(.Type { text: t.clone() }) }
+        u.on_leave("own-edit", me(.EndEdit { back: false }))
+    }
+}
+
+/// How long ago a rule changed, for the light behind it; -1 for one that did not.
+priv fn since(e: nz.ui.Editor, key: str) -> i64 { if e.screens.style.lit.contains(key) { std.num.max<i64>(e.now_ms - e.screens.style.lit_ms, 0) } else { -1 } }
+
+priv const LIGHT: f32 = 0.05
+
+priv fn own_rule_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64, rule: str, w: f32) {
+    let (about, text) = nz.ui.style_text.rule_parts(rule)
+    let runs: Vec<nz.ui.kit.Stretch> = if about != "" { [nz.ui.kit.Stretch { text: about, gap: 6.0, weight: .Semibold }, nz.ui.kit.Stretch { text }] } else { [nz.ui.kit.Stretch { text }] }
+    let room = std.num.max<f32>(100.0, w - 24.0 - 8.0 - 66.0)
+    let how = nz.ui.kit.Setting { line: 16.25 }
+    let h = std.num.max<f32>(32.0, u.mixed_h(runs, room - 6.0, how)) + 12.0
+    let key = "own-$i"
+    let over = u.is_over(key) || u.has_focus(key)
+    let glow = u.afterglow(since(e, "own:$rule"), nz.ui.style.LIT_MS)
+    let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(h), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(12.0, 6.0), fill: if glow.a > 0.0 { glow } else if over { nz.ui.kit.white(LIGHT) } else { nz.ui.kit.CLEAR } }
+    u.card(key, rule, lay, nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, ring: 0.0 }, me(.Edit { index: i }), { _t => .None }, { k => rule_key(i, k) }, { _x, _y => .Do(.Nothing) }) { mut u =>
+        u.mixed("rule", runs, room - 6.0, how)
+        let seen = over || u.keyboard_in("does", ["change", "remove"])
+        u.row("does", w: .Px(66.0), gap: 2.0, dim: if seen { 1.0 } else { 0.0 }) { mut u =>
+            u.icon_button("change", "Change (F2)", nz.ui.icons.PENCIL, me(.Edit { index: i }), size: 14.0)
+            u.icon_button("remove", "Remove (Delete)", nz.ui.icons.TRASH_2, me(.Remove { index: i }), size: 14.0)
+        }
+    }
+}
+
+priv fn rule_key(i: u64, k: nz.ui.keys.Press) -> Option<nz.ui.Msg> {
+    for chord in nz.ui.keys.chords_of(k) {
+        if chord == "F2" || chord == "Enter" { return .Some(me(.Edit { index: i })) }
+        if chord == "Delete" || chord == "Backspace" { return .Some(me(.Remove { index: i })) }
+    }
+    .None
+}
+
+priv fn learned(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView, w: f32) {
+    u.col("learned-rules", w: .Fill) { mut u =>
+        titled(mut u, "Learned rules", v.rules.len()) { mut _u => }
+        for r in v.rules { u.when_near("near-${r.title}") { mut u => learned_rule(e, mut u, r) } }
+    }
+}
+
+priv fn learned_rule(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: nz.mcp.style.ActiveRule) {
+    let key = "rule-${r.title}"
+    let glow = u.afterglow(since(e, "rule:${r.title}"), nz.ui.style.LIT_MS)
+    let fill = if glow.a > 0.0 { glow } else if u.is_over(key) { nz.ui.kit.white(0.04) } else { nz.ui.kit.CLEAR }
+    let small = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+    u.row(key, w: .Fill, h: .Px(44.0), radius: 8.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(12.0, 6.0), fill: fill) { mut u =>
+        u.col("name", w: .Px(148.0)) { mut u => u.label(r.title, weight: .Medium, fit: .Cut) }
+        u.tip(r.title)
+        u.row("says", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+            let says = if r.summary == "" { "As written in your style" } else { r.summary.clone() }
+            let look = nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.85) }
+            let tag: f32 = if r.by_you { std.f32.ceil(u.width_of("Changed by you", small)) + 25.0 } else { 0.0 }
+            u.label(says, nz.ui.kit.Type { max_w: std.num.max<f32>(u.room() - tag, 20.0), ..look })
+            if r.by_you {
+                u.row("by-you", gap: 4.0, align: .Center) { mut u => u.icon(nz.ui.icons.PENCIL, size: 12.0, ink: nz.ui.kit.MUTED); u.label("Changed by you", small) }
+                u.tip(nz.ui.style_text.BY_YOU)
+            }
+        }
+        if r.confidence is .Some(c) { confidence(mut u, "confidence", c, 1000.0) }
+        else if r.by_you || r.state is .Backed { u.shape("nothing", w: .Px(0.0), h: .Px(1.0)) }
+        else if r.state is .FromTemplate {
+            let video: str = r.template ?? ""
+            u.col("from", max_w: 180.0) { mut u => u.label("From $video", nz.ui.kit.Type { max_w: 180.0, ..small }) }
+            u.tip(nz.ui.style_text.from_template(video))
+        } else if nz.ui.style_text.rule_state(r.state) is .Some((says, why)) { u.col("state", w: .Hug) { mut u => u.label(says, small) }; u.tip(why) }
+        let held = u.has_menu("style-rule") && e.screens.style_page.menu == r.title
+        opens(mut u, "more", "More for ${r.title}", nz.ui.icons.ELLIPSIS, held, 4.0, false) { x, y => me(.RuleMenu { title: r.title.clone(), x, y }) }
+    }
+}
+
+priv fn not_learned(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView) {
+    let rules: Vec<nz.mcp.style.NotLearned> = [n.clone() for n in v.not_learned if !(n.reason is .Edited)]
+    if rules.is_empty() { return }
+    let open = e.screens.style_page.not_learned
+    u.col("not-learned", w: .Fill) { mut u =>
+        u.press("not-learned-fold", "Not learned", nz.ui.kit.Lay { w: .Hug, h: .Px(32.0), gap: 6.0, align: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" }, ring_radius: .Some(4.0) }, me(.NotLearned)) { mut u =>
+            u.icon(if open { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }, size: 15.0, ink: nz.ui.kit.MUTED)
+            u.label("Not learned", weight: .Semibold)
+            u.label("${rules.len()}", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+        }
+        u.shape("gap", w: .Fill, h: .Px(8.0))
+        if !open { return }
+        for r in rules {
+            u.row("left-${r.title}", w: .Fill, h: .Px(44.0), gap: 12.0, align: .Center, pad: nz.ui.kit.pad(12.0, 6.0)) { mut u =>
+                u.label(r.title)
+                u.label(nz.ui.style_text.reason(r.reason), size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+                u.button("learn-again", "Learn again", me(.LearnAgain { title: r.title.clone() }), pill: true)
+            }
+        }
+    }
+}
+
+priv fn learned_from(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.StyleView) {
+    u.col("learned-from", w: .Fill) { mut u =>
+        titled(mut u, "Learned from", v.sources.len()) { mut _u => }
+        for i in 0..v.sources.len() {
+            u.col("source-$i", w: .Fill, h: .Px(43.25), justify: .Center, pad: nz.ui.kit.pad(12.0, 6.0)) { mut u =>
+                u.label(v.sources[i].title, fit: .Cut)
+                u.label(nz.ui.style_text.source_text(v.sources[i], e.now_ms, e.zone), size: 12.0, ink: nz.ui.kit.MUTED)
+            }
+        }
+    }
+}
+
+priv fn as_text(mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Text) {
+    let changed = t.text != t.opened
+    u.col("style-as-text", w: .Fill, h: .Fill, gap: 12.0, pad: nz.ui.kit.Edges { left: nz.ui.home.LEFT, right: nz.ui.home.RIGHT, bottom: 24.0 }) { mut u =>
+        u.col("text-at", w: .Fill, h: .Fill) { mut u =>
+            let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_cmd<nz.ui.Msg>(.Char { ch: 115 }, me(.SaveText))]
+            if !changed { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.CloseText))) }
+            u.text_area("edit-md", "EDIT.md", t.text, nz.ui.kit.AreaLook { size: 12.5, line: 19.375, mono: true, h: std.num.max<f32>(u.tall(), 60.0), radius: 12.0, pad: nz.ui.kit.Edges { top: 16.0, right: 16.0, bottom: 16.0, left: 16.0 }, fill: nz.ui.kit.black(0.25) }, move keys) { text => me(.Text { text: text.clone() }) }
+        }
+        u.row("text-foot", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+            u.label("The AI reads this file as it is. Learning leaves the rules you change here alone.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            u.button("cancel-text", "Cancel", me(.CloseText), pill: true)
+            u.button("save-text", "Save", me(.SaveText), look: .Primary, pill: true, tip: "Save (${nz.ui.keys.system_key("Ctrl+S")})")
+        }
+    }
+}

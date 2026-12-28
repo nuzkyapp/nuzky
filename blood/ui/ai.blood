@@ -43,6 +43,7 @@ pub enum Msg {
     CoverModels
     /// "Finish this draft in my style" and the other starting points.
     Starter { text: str }
+    /// Close, beside the Your style page.
     Style
 }
 
@@ -166,7 +167,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .StopDownload { job } => e.ask(.CancelJob { id: job })
         .CoverModels => nz.ui.agent.get_cover_models(mut e)
         .Starter { text } => start_with(mut e, text)
-        .Style => ()
+        .Style => nz.ui.style.chat.update(mut e, .Toggle)
     }
 }
 

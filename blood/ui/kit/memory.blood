@@ -142,6 +142,8 @@ pub struct Frame<M> {
     submenus: Vec<u64> = []
     seen_toasts: Vec<(u64, ui.Id)> = []
     layers: Vec<ui.Id> = []
+    /// The places Tab stays in, those of a `Ui.spotlight`; everywhere without any.
+    fence: Vec<Spot> = []
     pictures: Vec<str> = []
     shown: Vec<str> = []
     films: Vec<str> = []
@@ -167,6 +169,8 @@ pub struct Frame<M> {
 
 /// What the kit remembers between draws. `Stage` keeps it.
 pub struct Memory {
+    /// Something was open over the window in the last frame.
+    covered: bool = false
     now_ns: u64 = 0
     w: f32 = 0.0
     h: f32 = 0.0
@@ -201,6 +205,8 @@ pub struct Memory {
     /// That stop is a text that is only read (`Ui.rolls`).
     reads: bool = false
     sheets: Map<u64, Sheet> = Map.new()
+    /// The text of a text area as it is broken into lines, by the area.
+    laid: Map<u64, Laid> = Map.new()
     marked: Option<Marked> = .None
     cursor: Cursor = .Default
     /// A screen reader listens.

@@ -92,7 +92,7 @@ pub fn header(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, detail: str, clears: b
     u.row("page-head", w: .Fill, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { top: 24.0, right: nz.ui.home.RIGHT, bottom: 20.0, left: nz.ui.home.LEFT }) { mut u =>
         u.col("page-words", w: .Fill, gap: 4.0) { mut u =>
             u.row("page-title", w: .Fill, gap: 6.0, align: .Center) { mut u =>
-                u.label(title, size: 26.0, line: 31.0, weight: .Bold, heading: true, track: -0.5 / 26.0, max_w: std.num.max<f32>(120.0, u.room() - 36.0))
+                u.label(title, size: 26.0, line: 31.0, weight: .Bold, heading: true, track: -0.5 / 26.0, max_w: std.num.max<f32>(40.0, u.room() - (if clears { 34.0 } else { 0.0 })))
                 if clears { u.icon_button("clear-search", "Clear search (Esc)", nz.ui.icons.X, nz.ui.home.me(.ClearSearch), round: true, box: 28.0, size: 15.0) }
             }
             if detail != "" { u.label(detail, line: 16.0, ink: nz.ui.kit.MUTED, tabular: true) }

@@ -1,0 +1,14 @@
+/// Asks for the model of Enhance the first time the person turns it on.
+namespace nz.ui.enhance_question
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.enhance.asking is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(a) = e.screens.enhance.asking else { return }
+    let asked = nz.ui.download_dialog.Asked { title: "Download the enhancing model?", text: "Nuzky sharpens and enlarges with it on this computer, so your footage stays here. It is a one-time download of ${a.size_mb} MB. Enhancing starts as soon as it is downloaded${if a.seconds > 0.0 { " and takes about ${nz.ui.enhance.about_time(a.seconds)}" } else { "" }}." }
+    nz.ui.download_dialog.draw_question(e, mut u, "enhance-clip", asked, nz.ui.enhance.me(.Answer { download: true }), nz.ui.enhance.me(.Answer { download: false }))
+}

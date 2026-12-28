@@ -13,7 +13,8 @@ fn composer(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, mut u: nz.ui.kit
         if e.ai_run is .Some(run) && !nz.ui.agent.is_busy(e) { other_run(run, mut u) }
         if plan && !demo { using_plan(mut u) }
         u.col("ai-box", w: .Fill, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.08), gap: 10.0, pad: nz.ui.kit.Edges { top: 11.0, right: 11.0, bottom: 9.0, left: 13.0 }) { mut u =>
-            if about is .Style { u.row("about", h: .Px(22.0), radius: 6.0, gap: 6.0, align: .Center, fill: nz.ui.kit.white(0.08), pad: nz.ui.kit.pad(8.0, 0.0)) { mut u => u.icon(nz.ui.icons.SCISSORS, size: 12.0, ink: nz.ui.kit.MUTED); u.label("Your style", size: 12.0) }; u.tip("Messages here are about your style, for all your videos") }
+            u.known_as("ai-box")
+            if about is .Style { u.row("about", w: .Hug, h: .Px(22.0), radius: 6.0, gap: 6.0, align: .Center, fill: nz.ui.kit.white(0.08), pad: nz.ui.kit.pad(8.0, 0.0)) { mut u => u.icon(nz.ui.icons.SCISSORS, size: 12.0, ink: nz.ui.kit.MUTED); u.label("Your style", size: 12.0) }; u.tip("Messages here are about your style, for all your videos") }
             if !demo { chips(e, about, w - 24.0, mut u) }
             cover_models(e, about, mut u)
             left_running(e, mut u)

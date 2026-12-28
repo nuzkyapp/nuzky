@@ -1,0 +1,271 @@
+/// The flows style.py (both of them): the Your style page over the creator's real style store, with what a video taught given
+/// to it as learning would.
+namespace nz.ui_flows
+
+/// What the style's own code answers.
+bundle Styling = { ui.WindowHost, std.sys.Clock, nz.app.style_form.Rewriting, nz.model.edit.Drawing }
+
+/// Who the style is rewritten by, and what the app keeps meanwhile.
+struct Studio { state: nz.app.State, who: Option<nz.agent.Asked> }
+
+fn leave_studio(move s: Studio) needs { std.sys.Fs } {
+    let Studio { state, who } = move s
+    nz.app.State.release(move state)
+    if move who is .Some(ai) { ai.release() }
+}
+
+fn style_store() -> nz.mcp.style.Store needs { nz.sys.Vars, nz.sys.Machine } { nz.mcp.style.Store.usual() }
+
+fn of_style(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    if r is .StyleView | .StyleAct { .. } | .StyleVersion { .. } | .StyleIsOld | .RewriteStyle { .. } | .StartStyleLearning { .. } { .Some(.Hold) } else { .None }
+}
+
+fn agents(_r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    if _r is .AgentList { .Some(.Answer(.AgentList([nz.agent.AgentInfo { id: .Claude, name: "Claude Code", path: .Some("/bin/claude"), version: .Some("2.1.357") }]))) } else { .None }
+}
+
+fn styled(s: Studio, r: nz.app.api.Request) -> nz.app.api.Answer needs { Styling } fails { nz.model.Error } {
+    match r {
+        .StyleView => .StyleView(style_store().view()?)
+        .StyleAct { action } => .StyleAct(style_store().act(action)?)
+        .StyleVersion { index } => .StyleVersion(style_store().version_text(index)?)
+        .StyleIsOld => .StyleIsOld(style_store().to_rewrite()? is .Some(_))
+        .RewriteStyle { .. } => .RewriteStyle(nz.app.style_form.rewrite(s.state, s.who)?)
+        .StartStyleLearning { .. } => { style_store().keep_evidence(taught("talk"))?; .StartStyleLearning("style:1") }
+        _ => .Done
+    }
+}
+
+/// Answers what the page asked, and tells it of a change of the style as the watching of its file does.
+fn follow(mut t: nz.ui.rig.Test, s: Studio) needs { Styling } {
+    for _ in 0..50u64 {
+        t.settle()
+        let asked = std.mem.take(mut t.backend.held)
+        if asked.is_empty() { return }
+        for a in move asked {
+            let answer: nz.app.api.Answer = match try styled(s, a.request) { .Ok(done) => done.clone(), .Err(why) => .Failed { message: why.full() } }
+            let changes = answer is .StyleAct(_) || answer is .RewriteStyle(end) && end is .Rewritten
+            t.d.state.receive(.Answered { id: a.id, answer })
+            if changes { t.backend.send(.StyleChanged) }
+        }
+    }
+}
+
+fn tap(mut t: nz.ui.rig.Test, s: Studio, key: str) needs { Styling } fails { nz.ui.driver.Missing } { t.click(key)?; follow(mut t, s) }
+fn tap_named(mut t: nz.ui.rig.Test, s: Studio, role: nz.ui.kit.Role, name: str) needs { Styling } fails { nz.ui.driver.Missing } { t.d.click_named(role, name)?; follow(mut t, s) }
+fn type_key(mut t: nz.ui.rig.Test, s: Studio, chord: str) needs { Styling } { t.key(chord); follow(mut t, s) }
+
+fn studio_window(s: Studio) -> nz.ui.rig.Test needs { Styling, nz.sys.Fonts } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.on(of_style)
+    b.on(agents)
+    let t = nz.ui.rig.over(move b)
+    t.d.state.now_ms = nz.ui.rig.NOW_MS
+    follow(mut t, s)
+    t
+}
+
+fn file_text() -> Option<str> needs { std.sys.Fs, std.sys.Process } { try std.sys.Fs.read_text("${folder()}/data/EDIT.md") }
+fn told(t: nz.ui.rig.Test, words: str) -> bool { t.toasts().any({ x => x.contains(words) }) }
+fn titles(t: nz.ui.rig.Test) -> Vec<str> { if t.d.state.screens.style.view is .Some(v) { [s.title.clone() for s in v.suggestions] } else { [] } }
+
+const SENTENCES: [(str, bool); 10] = [
+    ("So today I want to", false), ("So today I want to show you my edit.", true), ("First I record it all", false), ("First I record it all in one take.", true),
+    ("Um", false), ("Then I remove the", false), ("Then I remove the slips and pauses.", true), ("This is a side remark nobody needs.", false),
+    ("Captions go on top.", true), ("That is all for today.", true),
+]
+
+/// What learning keeps of a recording of retakes, a filler and a side remark, and of the creator's cut of it with captions of
+/// two words and short pauses.
+fn taught(key: str) -> nz.mcp.style.Evidence {
+    let (words, cut_words): (Vec<nz.model.speech.Word>, Vec<nz.model.speech.Word>) = ([], [])
+    let pieces: Vec<nz.analysis.style.Piece> = []
+    let (t, c) = (500_000i64, 0i64)
+    for (text, kept) in SENTENCES {
+        let first = words.len()
+        for w in text.split(" ") { words.push(nz.model.speech.Word { start_us: t, end_us: t + 300_000, text: w.clone(), probability: 1.0 }); t += 350_000 }
+        let (start, end) = (words[first].start_us - 50_000, words[words.len() - 1].end_us + 50_000)
+        if kept {
+            let offset = start - c
+            for i in first..words.len() { cut_words.push(nz.model.speech.Word { start_us: words[i].start_us - offset, end_us: words[i].end_us - offset, ..words[i].clone() }) }
+            pieces.push(nz.analysis.style.Piece { start_us: c, end_us: c + end - start, offset_us: offset })
+            c += end - start
+        }
+        t += 800_000
+    }
+    let pauses: Vec<nz.analysis.Range> = []
+    for i in 1..pieces.len() { pauses.push(nz.analysis.Range { start_us: pieces[i].start_us - 60_000, end_us: pieces[i].start_us + 60_000 }) }
+    let captions: Vec<nz.analysis.style.Caption> = []
+    for i in 0i64..c / 500_000 { captions.push(nz.analysis.style.Caption { start_us: i * 500_000, end_us: (i + 1) * 500_000, words: 2 }) }
+    nz.mcp.style.Evidence {
+        seq: 0, key: key.clone(), kind: .Pair, title: "$key.mov and reel.mp4", at_ms: 1, matched: .Some(0.97), recording: "$key.mov", cut: "reel.mp4", language: "en", recording_us: t, words, cut_words,
+        alignment: nz.analysis.style.Alignment { pieces, matched: 0.97, cut_duration_us: c, cut_pauses: pauses, recording_pauses: [nz.analysis.Range { start_us: 0, end_us: 500_000 }] },
+        picture: nz.analysis.style.Picture { captions, caption_band: .Some(nz.analysis.style.Band { top: 0.6, bottom: 0.66 }) }, places: .None, corrections: [],
+    }
+}
+
+fn agent_memory() -> std.sync.Shared<std.sync.Mutex<nz.agent.Memory>> { std.sync.Shared.new_mutex(nz.agent.Memory.new()) }
+
+/// Learn my style suggests rules from a recording and its cut, Accept all writes them and the agent reads them; own rules, what
+/// the AI changes, Remove, Learn again, Reject, editing as text, Back to default and Versions change what the agent reads.
+@timeout(ms: 600000)
+test "style" {
+    provide { Bench } { provide { nz.agent.Kept.Over(agent_memory()) } {
+        let _ = make_folder()?
+        let s = Studio { state: nz.app.State.new(), who: .None }
+        defer leave_studio(move s)
+        let t = studio_window(s)
+        defer t.close()
+        tap(mut t, s, "row-style")?
+        assert t.d.text("style-empty").contains("Nuzky learns how you edit") && t.d.on("learn-style")?.off is .None
+
+        tap(mut t, s, "learn-style")?
+        assert t.d.shows("learn") && t.d.on("learn-tabs/videos")?.on == .Some(true) && t.d.on("learn-main")?.off is .Some(_)
+        t.d.state.screens.learn.pairs = [nz.app.style.StylePair { recording: "/m/talk.mov", cut: "/m/reel.mp4" }, nz.app.style.StylePair { recording: "/m/talk.mov", cut: "/m/other.mp4" }]
+        t.d.redraw()
+        tap(mut t, s, "learn-main")?
+        t.backend.job("style:1", "running", progress: 0.25, phase: .Some("Recognising speech"))
+        follow(mut t, s)
+        assert t.d.text("pair-0").contains("Recognising speech") && t.d.text("pair-0").contains("50%") && t.d.text("pair-1").contains("Waiting") && t.d.on("learn-main")?.name == "Stop"
+        t.backend.send(.StylePair { result: nz.app.style.StylePairResult { job_id: "style:1", index: 0, matched: .Some(0.97), error: .None } })
+        t.backend.send(.StylePair { result: nz.app.style.StylePairResult { job_id: "style:1", index: 1, matched: .None, error: .Some("NO_MATCH: other.mp4 shares almost no speech with talk.mov, so it was not cut from it") } })
+        t.backend.job("style:1", "done", progress: 1.0)
+        follow(mut t, s)
+        assert t.d.text("pair-0").contains("Matched 97%") && t.d.text("pair-1").contains("Skipped")
+        assert file_text() is .None && style_store().for_agent() is .None
+
+        tap(mut t, s, "learn-main")?
+        assert !t.d.shows("learn") && titles(t).len() >= 4
+        assert t.d.text("suggestions").contains("in 1 of 1 video") && t.d.text("suggestions").contains("moment")
+        let first = titles(t)[0].clone()
+        tap(mut t, s, "suggestion-$first/moments")?
+        assert t.d.shows("suggestion-$first/moments-list") && t.d.on("row-style")?.value.contains("${titles(t).len()} suggestions")
+        tap(mut t, s, "accept-all")?
+        let accepted = file_text() ?? ""
+        assert accepted.contains("## Pauses") && titles(t).is_empty() && style_store().for_agent() is .Some(_)
+
+        let rule = "Never cut the sentence where I name the product."
+        t.d.focus("own-draft")
+        t.d.type_text(rule)
+        type_key(mut t, s, "Enter")
+        assert (file_text() ?? "").contains("- $rule") && t.d.on("own-draft")?.value == "" && t.d.named(.Option, rule) is .Some(_)
+        tap(mut t, s, "own-0/change")?
+        assert t.d.focused() == "own-edit"
+        type_key(mut t, s, "Ctrl+A")
+        t.d.type_text("Keep the sentence where I name the product.")
+        type_key(mut t, s, "Enter")
+        assert (file_text() ?? "").contains("- Keep the sentence where I name the product.") && !(file_text() ?? rule).contains(rule) && t.d.focused() == "own-0"
+        type_key(mut t, s, "F2")
+        type_key(mut t, s, "Ctrl+A")
+        t.d.type_text(rule)
+        type_key(mut t, s, "Enter")
+        assert (file_text() ?? "").contains("- $rule")
+
+        type_key(mut t, s, "Ctrl+J")
+        assert t.d.shows("style-chat") && t.d.text("ai-box").contains("Your style") && !t.d.text("ai-box").contains("Playhead") && t.d.focused() == "ai-field"
+        t.d.type_text("keep: Never cut my sign-off at the end.")
+        t.settle()
+        type_key(mut t, s, "Enter")
+        assert t.backend.last({ r => r is .AgentSend { .. } }) is .Some(r) && r is .AgentSend { context, .. } && context.style && context.playhead_us is .None
+        let asked = "Never cut my sign-off at the end."
+        let _ = style_store().act_for_agent(.SetOwn { index: .None, text: asked.clone(), was: .None, topic: .None, only_for: .None, beside: .None })?
+        t.backend.send(.StyleChanged)
+        follow(mut t, s)
+        assert t.d.named(.Option, asked) is .Some(_) && t.d.state.screens.style.lit == ["own:$asked"] && told(t, "The AI changed your style: Added your rule")
+        t.d.click_named(.Button, "Undo")?
+        follow(mut t, s)
+        assert !(file_text() ?? asked).contains(asked) && t.d.named(.Option, asked) is .None
+        tap(mut t, s, "close-ai")?
+        assert !t.d.shows("style-chat")
+
+        tap(mut t, s, "rule-Pauses/more")?
+        tap_named(mut t, s, .MenuItem, "Remove")?
+        assert !(file_text() ?? "## Pauses").contains("## Pauses") && !(file_text() ?? "").contains("shorten_pauses_us") && told(t, "Removed Pauses") && titles(t).is_empty()
+        tap(mut t, s, "not-learned-fold")?
+        tap(mut t, s, "left-Pauses/learn-again")?
+        assert titles(t) == ["Pauses"]
+        tap(mut t, s, "suggestion-Pauses/reject")?
+        assert titles(t).is_empty() && told(t, "Learning leaves Pauses out") && !(file_text() ?? "## Pauses").contains("## Pauses") && (file_text() ?? "").contains(rule)
+
+        let before = file_text() ?? ""
+        tap(mut t, s, "style-text")?
+        assert t.d.on("edit-md")?.value == before && t.d.focused() == "edit-md" && !t.d.shows("style-text")
+        t.d.type_text("Kept by hand.")
+        t.settle()
+        let _ = style_store().act(.SetOwn { index: .None, text: "Keep my intro.", was: .None, topic: .None, only_for: .None, beside: .None })?
+        t.backend.send(.StyleChanged)
+        follow(mut t, s)
+        type_key(mut t, s, "Ctrl+S")
+        assert told(t, "Your style changed") && (file_text() ?? "").contains("- Keep my intro.") && t.d.on("edit-md")?.value.contains("Kept by hand.")
+        tap(mut t, s, "cancel-text")?
+        tap(mut t, s, "style-text")?
+        t.d.type_text("Kept by hand.")
+        t.settle()
+        let changed = t.d.on("edit-md")?.value
+        type_key(mut t, s, "Ctrl+S")
+        assert file_text() == .Some(changed.clone()) && changed.contains("Kept by hand.") && !t.d.shows("edit-md") && told(t, "Saved your style")
+
+        tap(mut t, s, "style-versions")?
+        assert t.d.names(.MenuItem).len() >= 6
+        tap_named(mut t, s, .MenuItem, "Back to default…")?
+        assert t.d.shows("reset-style") && t.d.focused() == "keep-style"
+        tap(mut t, s, "to-default")?
+        assert file_text() is .None && style_store().for_agent() is .None && told(t, "Your style is the default now")
+        t.d.click_named(.Button, "Undo")?
+        follow(mut t, s)
+        assert file_text() == .Some(changed)
+        t.d.resize(1024.0, 640.0)
+        t.settle()
+        assert t.d.place("your-rules")?.w <= 1024.0 - 240.0
+    } }
+}
+
+/// Answers as Claude Code does, with what the file beside it holds, and counts how often it was asked.
+const CLAUDE: str = r##"#!/bin/bash
+own="${0%/*}"
+if [ "$1" = "--version" ]; then echo 2.1.292; exit 0; fi
+cat > /dev/null
+echo asked >> "$own/asked"
+cat "$own/answer"
+"##
+
+const RULES: str = r##"{"rules":[{"from":[0],"topic":"covers","only_for":"Northwind","text":"the logo from northwind.example/logo.png at the top right, the title in #2FA36B, 160 px high."},{"from":[1],"topic":"captions","only_for":null,"text":"Captions always on one line, except in podcasts."},{"from":[2],"topic":"cuts","only_for":null,"text":"Never cut my sign-off \"Stay curious\"."}]}"##
+
+/// After an update a style an older Nuzky wrote is rewritten once by itself, with the creator's own rules by their AI; Your style
+/// says so, shows what changed and puts the old one back for good.
+@timeout(ms: 600000)
+test "style_update" {
+    provide { Bench } { provide { nz.agent.Kept.Over(agent_memory()) } {
+        let own = make_folder()?
+        let old = std.sys.Fs.read_text("tests/e2e/old_style.md")?
+        std.sys.Fs.make_dir_all("$own/data/style")?
+        std.sys.Fs.make_dir_all("$own/data/chats/0123")?
+        let learned: Vec<str> = [std.json.encode(x) for x in ["Sentences said once", "Restarted sentences", "Dropped passages", "Pauses", "Cuts", "Captions", "Zoom", "Spelling"]]
+        let accepted = std.text.join([ "$x:{\"summary\":\"as learned\",\"choices\":[]}" for x in learned], ",")
+        std.sys.write_text("$own/data/style/versions.jsonl", "{\"index\":1,\"at_ms\":1760000000000,\"label\":\"AI: Added your rule\",\"text\":${std.json.encode(old)},\"accepted\":{$accepted},\"frozen\":{}}\n")?
+        std.sys.write_text("$own/data/EDIT.md", old)?
+        std.sys.write_text("$own/answer", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(RULES)}}]}}\n{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}\n")?
+        let script = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$own/claude"), .Truncate, 0o700)?
+        let written = try std.sys.Fs.write_all(script, CLAUDE)
+        std.sys.Fs.close_quiet(move script)
+        written?
+        let s = Studio { state: nz.app.State.new(), who: .Some(nz.agent.Asked.installed(.Claude, .None, "$own/asking")) }
+        defer leave_studio(move s)
+        let t = studio_window(s)
+        defer t.close()
+        let now = file_text() ?? ""
+        assert now.contains("**Covers, only for Northwind:**") && told(t, "Nuzky rewrote your style so it reads better")
+        let places: Vec<u64> = [now.find(x)? for x in ["## Your rules", "## Pauses", "## Settings", "## Evidence"]]
+        assert places[0] < places[1] && places[1] < places[2] && places[2] < places[3]
+
+        tap(mut t, s, "row-style")?
+        assert t.d.text("style-rewritten").contains("Nuzky rewrote your style")
+        tap(mut t, s, "style-rewritten/compare")?
+        assert t.d.text("style-compare").contains("Goes away: Nuzky measured how these recordings")
+        tap(mut t, s, "compare-back")?
+        assert file_text() == .Some(old.clone()) && !t.d.shows("style-compare") && !t.d.shows("style-rewritten") && told(t, "Your style is as it was before")
+        t.backend.send(.StyleChanged)
+        follow(mut t, s)
+        assert file_text() == .Some(old) && std.sys.Fs.read_text("$own/asked")? == "asked\n"
+    } }
+}

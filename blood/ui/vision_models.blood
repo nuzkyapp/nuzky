@@ -76,7 +76,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
         .Background => e.screens.vision_models.background = status
         .Person => e.screens.vision_models.person = status
         .Enhance => e.screens.vision_models.enhance = status
-        .Cover => { e.screens.vision_models.cover = status; nz.ui.agent.cover_checked(mut e) }
+        .Cover => { e.screens.vision_models.cover = status; nz.ui.agent.cover_checked(mut e); nz.ui.setup.vision.checked(mut e) }
     }
 }
 

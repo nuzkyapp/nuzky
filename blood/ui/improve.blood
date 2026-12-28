@@ -1,0 +1,117 @@
+/// Help improve Nuzky: what Nuzky may send its author, both unticked, asked once. A profile that used Nuzky before is asked at
+/// the first launch that knows the question, a new one at its second, after its first one showed the tour and Get set up.
+/// Share keeps what is ticked; Don't share, Esc and a click beside it keep both off.
+namespace nz.ui.improve
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {
+    pub open: bool = false
+    due: bool = false
+    problems: bool = false
+    conversations: bool = false
+    example: bool = false
+}
+
+pub enum Msg { Ask, Problems, Conversations, Example, Share, Skip, Kept { problems: bool, conversations: bool }, Quiet }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Improve(m)) }
+
+/// Asks once nothing else is in the way: a recovered project, the tour, Get set up or the keys question.
+priv fn ask_if_due(mut e: nz.ui.Editor) {
+    if !e.screens.improve.due || e.screens.improve.open || e.keys_question || e.setup is .Some(_) || !e.busy_with.is_empty() { return }
+    if e.snap is .Some(s) { if s.recovery { return } } else { return }
+    e.screens.improve = State { open: true }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.improve.open }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => { e.screens.improve.due = e.telemetry is .Some(t) && !t.asked && e.used_before; e.cmds.after(1, me(.Ask)) }
+        .Revised | .Freed => if e.screens.improve.due { e.cmds.after(1, me(.Ask)) }
+        _ => ()
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Ask => ask_if_due(mut e)
+        .Problems => e.screens.improve.problems = !e.screens.improve.problems
+        .Conversations => e.screens.improve.conversations = !e.screens.improve.conversations
+        .Example => e.screens.improve.example = !e.screens.improve.example
+        .Skip => {
+            e.screens.improve = State {}
+            if e.telemetry is .Some(t) { e.telemetry = .Some(nz.app.telemetry.TelemetryStatus { asked: true, ..t }) }
+            e.ask(.TelemetryNotNow)
+        }
+        .Share => {
+            let State { problems, conversations, .. } = std.mem.replace(mut e.screens.improve, State {})
+            e.ask_app(.SetTelemetry { problems, conversations }, me(.Kept { problems, conversations }))
+        }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Kept { problems, conversations } = about else { return }
+    match move answer {
+        .SetTelemetry(status) => {
+            e.telemetry = .Some(status)
+            if problems || conversations { e.cmds.toast("Thank you! Change it any time in Settings › Privacy.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+            // Problems and usage covers the report the crash notice offers.
+            if problems && e.crash_report { e.act(.SendReport) }
+        }
+        .Failed { message } => e.error(message)
+        _ => ()
+    }
+}
+
+priv const EXAMPLE: str = "Export failed: MEDIA_UNREADABLE\nFile 1 (video, 4 clips): mov · hevc 1080×1920 29.97 fps VFR · rotated 90° · aac 48 kHz · iPhone 15 Pro\nNuzky 0.2.0 · macOS 26.1 · Apple M3 · 16 GB\nBefore it: import 2 files · user splitClip · job captions done · job export started"
+
+/// A box with what it lets Nuzky send, pressed as a whole.
+priv fn choice(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, detail: str, on: bool, move msg: Msg) {
+    u.row("$key-at", w: .Fill, pad: nz.ui.kit.pad(14.0, 12.0)) { mut u =>
+        u.press(key, label, nz.ui.kit.Lay { w: .Fill, gap: 8.0 }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Checkbox, on: .Some(on), value: detail.clone(), space: true, ring: -20.0 }, me(move msg)) { mut u =>
+            let focused = u.has_keyboard()
+            u.check_mark(on, false, focused)
+            u.col("words", w: .Fill, gap: 2.0) { mut u => u.label(label, weight: .Medium); u.label(detail, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        }
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.improve
+    u.dialog("improve", "Can you help me make Nuzky better?", .Some(me(.Skip)), nz.ui.kit.DialogSpec { w: 480.0, pad: nz.ui.kit.Edges {}, focus: nz.ui.kit.NOWHERE }) { mut u =>
+        u.scroll("improve-in", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: u.size().1 - 48.0 - 72.0 }, false) { mut u =>
+            u.col("improve-words", w: .Fill, pad: nz.ui.kit.Edges { top: 24.0, right: 24.0, bottom: 8.0, left: 24.0 }) { mut u =>
+                u.label("Can you help me make Nuzky better?", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+                u.col("why", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 8.0, bottom: 16.0 }) { mut u =>
+                    u.label("I build Nuzky alone in my free time and can only test it on my own videos and my own computer. To make it work well for you too, I need to see where it breaks on other setups and how people really use it.", ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+                    u.label("Tomáš Mach, author of Nuzky", size: 12.0, ink: nz.ui.kit.MUTED)
+                    u.label("What you share is never tied to your name, email or account. You can change it any time in Settings › Privacy.", ink: nz.ui.kit.MUTED, fit: .Wrap)
+                }
+                u.col("choices", w: .Fill, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
+                    choice(mut u, "improve-problems", "Problems and usage", "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.", s.problems, .Problems)
+                    u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+                    choice(mut u, "improve-conversations", "AI conversations", "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed, so I can see where it misunderstands you. These can quote what is said in your videos, caption and thumbnail text and web addresses.", s.conversations, .Conversations)
+                }
+                u.row("example-at", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+                    u.press("improve-example", "Example of a problem report", nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), radius: 6.0, gap: 6.0, align: .Center, fill: if u.is_over("improve-example") { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { value: if s.example { "expanded" } else { "collapsed" } }, me(.Example)) { mut u =>
+                        u.icon(if s.example { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }, size: 14.0, ink: nz.ui.kit.MUTED)
+                        u.label("Example of a problem report", weight: .Semibold)
+                    }
+                }
+                if s.example {
+                    u.col("example", w: .Fill, radius: 10.0, pad: nz.ui.kit.pad(12.0, 10.0), fill: nz.ui.kit.black(0.25), line: nz.ui.kit.white(0.06)) { mut u =>
+                        u.sheet("example-text", nz.ui.kit.sheet_id(EXAMPLE, 408.0), 408.0, { mut u, mut t => let (h, _) = u.set(mut t, [nz.ui.kit.Stretch { text: EXAMPLE.clone(), ink: nz.ui.kit.FG.fade(0.8) }], 0.0, 0.0, 408.0, size: 11.0, line: 17.0, mono: true); t.w = 408.0; t.h = h }) { _ => nz.ui.Msg.Do(.Nothing) }
+                    }
+                }
+            }
+        }
+        u.row("improve-foot", w: .Fill, h: .Px(72.0), gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 16.0, right: 24.0, bottom: 24.0 }) { mut u =>
+            u.button("improve-skip", "Don't share", me(.Skip), pill: true)
+            u.button("improve-share", "Share", me(.Share), look: .Primary, pill: true, off: if s.problems || s.conversations { .None } else { .Some("Tick what Nuzky may send first") })
+        }
+    }
+}

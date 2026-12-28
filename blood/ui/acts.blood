@@ -214,7 +214,7 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .ShowInFolder { path } => e.ask_app(.ShowInFolder { path }, .Inner(.Shown))
         .DownloadModels { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some(set) }, .Inner(.Quiet))
         .StopPreparing { kind, paths } => e.stop_preparing(kind, paths)
-        .GetSetUp { step } => e.setup = .Some(step)
+        .GetSetUp { step } => nz.ui.setup.open(mut e, step)
         .OpenHistory { of } => { e.history = .Some(of); nz.ui.history.opened(mut e, of) }
         .Deliver { what } => e.deliver(what)
         .ReportBug => e.reporting = true

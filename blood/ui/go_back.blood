@@ -1,0 +1,111 @@
+/// Go back to an earlier version: which one, and what that means for projects and updates, before anything downloads.
+namespace nz.ui.go_back
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+struct Offered { version: str, date: Option<str> }
+
+pub struct State {
+    /// The versions offered, newest first, while it is open.
+    versions: Vec<Offered> = []
+    can_install: bool = false
+    /// The terminal's `nuzky` would then open the window of a version that has no command.
+    command_stays: bool = false
+    chosen: str = ""
+    known: Option<bool> = .None
+}
+
+pub enum Msg { Choose, Command, Pick { version: str }, Step { by: i64 }, Confirm, Close, Go { version: str } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.GoBack(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { !e.screens.go_back.versions.is_empty() }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Choose => { e.screens.go_back = State {}; e.ask_app(.CanInstallUpdate, me(.Choose)) }
+        .Pick { version } => e.screens.go_back.chosen = version
+        .Step { by } => {
+            let s: view State = e.screens.go_back
+            let at = (s.versions.find_index({ v => v.version == s.chosen }) ?? 0).to_i64() + by
+            let to = s.versions[std.num.clamp<i64>(at, 0, s.versions.len().to_i64() - 1).to_u64()].version.clone()
+            e.cmds.focus("back-$to")
+            e.screens.go_back.chosen = to
+        }
+        .Close => { e.screens.go_back = State {}; nz.ui.updates.focus_button(mut e) }
+        .Confirm => {
+            let State { chosen, can_install, .. } = std.mem.replace(mut e.screens.go_back, State {})
+            if can_install { nz.ui.updates.download(mut e, chosen, .Some(chosen.clone())) } else { nz.ui.updates.update(mut e, .ReleasePage { version: .Some(chosen) }) }
+        }
+        .Go { version } => nz.ui.updates.download(mut e, version, .Some(version.clone()))
+        .Command => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move answer {
+        .Failed { message } => e.say_error("Couldn't list the earlier versions: $message")
+        .CanInstallUpdate(can) => { e.screens.go_back.known = .Some(can); e.ask_app(.TerminalCommandOutlives, me(.Command)) }
+        .TerminalCommandOutlives(stays) => {
+            if !(about is .Command) || e.screens.updates.install != .No { return }
+            let all = nz.ui.updates.earlier_versions(e)
+            if all.is_empty() { return }
+            e.screens.go_back = State { chosen: all[0].clone(), versions: [Offered { version: v.clone(), date: nz.ui.whats_new.released_on(v) } for v in all], can_install: e.screens.go_back.known ?? false, command_stays: stays }
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Command { id } { if id == "goBack" { update(mut e, .Choose) } } }
+
+/// What the earlier version, which does not know it was gone back to, does about updates.
+priv fn afterwards(chosen: str, can: bool, auto: bool) -> str {
+    if !auto { return "Check automatically stays off. You can update at any time with Check for updates." }
+    if !can { return "Nuzky $chosen doesn't know you went back. Soon after it starts, its automatic check offers the newest version again, unless you turn it off in Settings." }
+    "Nuzky $chosen doesn't know you went back. Its automatic check waits a day, then offers the newest version again, even if that is the one you have now. It installs nothing by itself, and you can update at any time with Check for updates."
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.go_back
+    let quiet = nz.ui.kit.Type { line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+    let title = "Go back to an earlier version"
+    let (ww, wh) = u.size()
+    u.dialog("go-back", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: std.num.min<f32>(480.0, ww - 48.0), pad: nz.ui.kit.Edges {}, focus: "back-${s.chosen}" }) { mut u =>
+        u.scroll("go-back-in", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: wh - 48.0 }, false) { mut u =>
+            u.col("go-back-words", w: .Fill, pad: nz.ui.kit.pad(24.0, 24.0)) { mut u =>
+                u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+                u.col("why", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 16.0 }) { mut u => u.label(if s.can_install { "You have Nuzky ${e.version}. The version you choose downloads from Nuzky's GitHub releases, then Nuzky saves your project and restarts into it." } else { "You have Nuzky ${e.version}. This copy can't replace itself, so install the version you choose from its release page on GitHub." }, quiet) }
+                u.col("versions", w: .Fill, gap: 6.0) { mut u => for v in s.versions { row(e, mut u, v, s.chosen == v.version) } }
+                part(mut u, "projects", "Your projects", "They all stay. One that uses something Nuzky ${s.chosen} doesn't know opens there only to look at, or not at all, until you update again. Nothing in it is lost.", 20.0)
+                part(mut u, "updates", "Updates", afterwards(s.chosen, s.can_install, e.screens.updates.auto), 16.0)
+                if s.command_stays && !nz.ui.updates.has_command(s.chosen) {
+                    let text = "Remove the `nuzky` command in Settings › General first, as it would only open Nuzky ${s.chosen}'s window."
+                    let w = std.num.min<f32>(480.0, ww - 48.0) - 48.0
+                    u.col("command", w: .Fill, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u => u.sheet("text", nz.ui.kit.sheet_id(text, w), w, { mut u, mut t => let (h, _) = u.set(mut t, nz.ui.ai.stretches(text, nz.ui.kit.MUTED), 0.0, 0.0, w, line: 18.0); t.w = w; t.h = h }) { _ => nz.ui.Msg.Do(.Nothing) } }
+                }
+                u.footer { mut u =>
+                    u.button("back-cancel", "Cancel", me(.Close), pill: true)
+                    u.button("back-go", if s.can_install { "Go back to Nuzky ${s.chosen}" } else { "Open release page…" }, me(.Confirm), look: .Primary, pill: true)
+                }
+            }
+        }
+    }
+}
+
+priv fn part(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, title: str, text: str, top: f32) {
+    u.col(key, w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top }) { mut u =>
+        u.label(title, line: 18.0, weight: .Semibold, heading: true)
+        u.label(text, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+    }
+}
+
+priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: Offered, on: bool) {
+    let key = "back-${v.version}"
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { by: 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Confirm))]
+    let over = u.is_over(key)
+    u.press(key, "Nuzky ${v.version}", nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0), fill: nz.ui.kit.white(if on || over { 0.08 } else { 0.055 }), line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(on), space: true, keys, group: u.child_group("back"), home: on }, me(.Pick { version: v.version.clone() })) { mut u =>
+        u.shape("ring", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.07) }, line: if on { nz.ui.kit.ACCENT_STRONG } else { nz.ui.kit.white(0.25) }, line_w: if on { 5.0 } else { 1.0 })
+        u.label("Nuzky ${v.version}", weight: .Medium, tabular: true, fit: .Cut)
+        if v.date is .Some(d) { u.label(nz.ui.whats_new.short_date(e, d), size: 12.0, tabular: true, ink: nz.ui.kit.MUTED) }
+    }
+}

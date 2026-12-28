@@ -1,0 +1,237 @@
+/// The Timeline side of the Export dialog: the cut as a file another editor opens, its clips naming the original media, its
+/// captions beside it as .srt, and what stays in Nuzky listed before anything is written.
+namespace nz.ui.export_timeline
+
+/// Each editor with the file it reads most reliably.
+pub struct Editor { pub format: nz.interchange.Format, pub id: str, pub label: str, pub title: str, pub facts: str }
+
+pub fn editors() -> Vec<Editor> { [
+    Editor { format: .Xmeml, id: "xml", label: "Premiere Pro", title: "Final Cut Pro 7 XML, which every version of Premiere Pro opens", facts: "Premiere Pro XML" },
+    Editor { format: .Fcpxml, id: "fcpxml", label: "Final Cut, Resolve", title: "FCPXML 1.10, which Final Cut Pro and DaVinci Resolve 18 and later open", facts: "FCPXML 1.10" },
+    Editor { format: .Otio, id: "otio", label: "OpenTimelineIO", title: "For DaVinci Resolve, Premiere Pro 26.5 and later, Kdenlive, and opening it in Nuzky again", facts: "OpenTimelineIO" },
+] }
+
+const NO_CLIPS: str = "The timeline has no video, photo or sound clips; another editor gets only those."
+priv const FORMAT_KEY: str = "nuzky.export.timeline"
+
+/// The last export: which file, of which project and timeline, and whether the save dialog agreed to replace it.
+struct Last { origin: nz.ui.Origin, path: str, id: str, replace: bool }
+
+pub struct State {
+    /// The extension of the editor chosen.
+    id: str = "xml"
+    plan: Option<nz.mcp.editors.Exported> = .None
+    plan_error: Option<str> = .None
+    planned: str = ""
+    saved: Option<nz.mcp.editors.Exported> = .None
+    error: Option<str> = .None
+    /// The files already there, and whether they are many.
+    exists: Option<(str, bool)> = .None
+    busy: bool = false
+    last: Option<Last> = .None
+}
+
+pub enum Msg {
+    Format { id: str }
+    Planned { of: str }
+    /// Export…
+    Pick
+    Replace
+    Retry
+    Written
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ExportTimeline(m)) }
+
+/// The side of the dialog opened, on the editor chosen last.
+pub fn opened(mut e: nz.ui.Editor) {
+    let s = State {}
+    if e.stored.text(FORMAT_KEY) is .Some(id) { if editors().any({ x => x.id == id }) { s.id = id.clone() } }
+    e.screens.export_timeline = move s
+}
+
+pub fn let_go(mut e: nz.ui.Editor) { e.screens.export_timeline = State {} }
+
+fn chosen(e: nz.ui.Editor) -> Editor { for x in editors() { if x.id == e.screens.export_timeline.id { return x.clone() } }; editors()[0].clone() }
+
+priv fn name(e: nz.ui.Editor) -> str { nz.ui.export_folder.safe_name(if e.project() is .Some(p) { p.name.clone() } else { "" }, "Nuzky export") }
+
+fn elsewhere(e: nz.ui.Editor) -> Option<str> { if e.screens.export_timeline.last is .Some(l) { e.opened_else(l.origin) } else { .None } }
+
+/// Whether Retry and Replace would write the same timeline again.
+fn is_own(e: nz.ui.Editor) -> bool { e.screens.export_timeline.last is .Some(_) && elsewhere(e) is .None }
+
+/// Asks again what would be written and left out, once the format or the project changed.
+pub fn follow(mut e: nz.ui.Editor) {
+    let of = if e.snap is .Some(s) { "${s.session_epoch} ${s.revision} ${e.screens.export_timeline.id}" } else { return }
+    if e.screens.export_timeline.planned == of { return }
+    e.screens.export_timeline.planned = of.clone()
+    let x = chosen(e)
+    e.ask_for(.TimelineExportPlan { format: x.format, path: "${name(e)}.${x.id}" }, me(.Planned { of }))
+}
+
+/// `replace`: replacing the file was agreed, as the save dialog asks about the name it returns; `captions`: replacing the
+/// captions files beside it was, which is asked here on its own.
+priv fn write(mut e: nz.ui.Editor, path: str, id: str, replace: bool, captions: bool) {
+    e.screens.export_timeline.error = .None
+    e.screens.export_timeline.exists = .None
+    e.screens.export_timeline.busy = true
+    e.screens.export_timeline.last = .Some(Last { origin: e.origin(), path: path.clone(), id: id.clone(), replace })
+    let format = nz.interchange.Format.Xmeml
+    for x in editors() { if x.id == id { format = x.format } }
+    e.ask_app(.ExportTimeline { format, path: path.clone(), replace_timeline: replace, replace_captions: captions, expected_epoch: e.epoch() }, me(.Written))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Format { id } => {
+            e.stored.set(FORMAT_KEY, id)
+            e.screens.export_timeline.id = id
+            e.screens.export_timeline.plan = .None
+            e.screens.export_timeline.plan_error = .None
+            e.screens.export_timeline.error = .None
+            e.screens.export_timeline.exists = .None
+            follow(mut e)
+        }
+        .Pick => { let id = e.screens.export_timeline.id.clone(); e.screens.export_timeline.exists = .None; nz.ui.export_folder.ask(mut e, "${name(e)}.$id", [id], me(.Pick)) }
+        .Replace => if is_own(e) { if e.screens.export_timeline.last is .Some(l) { write(mut e, l.path.clone(), l.id.clone(), true, true) } }
+        .Retry => if is_own(e) { if e.screens.export_timeline.last is .Some(l) { write(mut e, l.path.clone(), l.id.clone(), l.replace, false) } }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Planned { of } => {
+            if of != e.screens.export_timeline.planned { return }
+            let (plan, why): (Option<nz.mcp.editors.Exported>, Option<str>) = match move answer { .TimelineExportPlan(x) => (.Some(x), .None), .Failed { message } => (.None, .Some(message)), _ => (.None, .None) }
+            e.screens.export_timeline.plan = plan
+            e.screens.export_timeline.plan_error = why
+        }
+        .Pick => {
+            let id = e.screens.export_timeline.id.clone()
+            let .Some(picked) = nz.ui.export_folder.picked(mut e, move answer) else { return }
+            let path = if std.text.lower(picked).ends_with(".$id") { picked.clone() } else { "$picked.$id" }
+            write(mut e, path, id, path == picked, false)
+        }
+        .Written => {
+            e.screens.export_timeline.busy = false
+            match move answer {
+                .ExportTimeline(x) => { if elsewhere(e) is .None { e.screens.export_timeline.saved = .Some(x); e.cmds.focus("cut-done") } }
+                .Failed { message } => {
+                    if message.starts_with("OUTPUT_EXISTS: ") {
+                        let end = message.find(" already exist") catch { std.NotFound { .. } => message.len() }
+                        e.screens.export_timeline.exists = .Some(("${message[15..end]}", !message[end..message.len()].starts_with(" already exists")))
+                        e.cmds.focus("cut-other-name")
+                    } else { e.screens.export_timeline.error = .Some(message); e.cmds.focus("cut-retry") }
+                }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+/// A line of what did not come over: what, how often and whether its media is missing. "Text shadows (12 times)" is
+/// "Text shadows", "12×".
+fn left_out(line: str) -> (str, str, bool) {
+    let (what, count) = (line.clone(), "")
+    let at = line.rfind(" (") catch { std.NotFound { .. } => line.len() }
+    if at < line.len() {
+        for (end, one) in [(" times)", "×"), (" clips)", " clips")] {
+            if !line.ends_with(end) || at + 2 + end.len() >= line.len() { continue }
+            let n = "${line[at + 2..line.len() - end.len()]}"
+            let digits = true
+            for i in 0..n.len() { if !std.text.is_ascii_digit(n.byte(i)) { digits = false } }
+            if digits { what = "${line[0..at]}"; count = "$n$one" }
+        }
+    }
+    let missing = false
+    for start in ["Missing media:", "Media Nuzky cannot open:", "Media that is not a file on this computer:", "A picture Nuzky cannot show:"] { if what.starts_with(start) { missing = true } }
+    (what, count, missing)
+}
+
+/// What the line under the project's name says.
+pub fn facts(e: nz.ui.Editor) -> Vec<str> { [chosen(e).facts, "links to the original media", nz.ui.time.format_time(e.duration_us())] }
+
+/// Why there is nothing to write.
+fn blocked(e: nz.ui.Editor) -> Option<str> { if e.screens.export_timeline.plan_error is .Some(why) { .Some(if why.starts_with("NOTHING_TO_EXPORT") { NO_CLIPS } else { nz.ui.plain.text(why) }) } else { .None } }
+
+priv fn files(all: Vec<str>) -> str { let names: Vec<str> = [nz.ui.export_folder.file_name(f) for f in all]; std.text.join(names, " · ") }
+
+/// The form, in the part of the dialog that scrolls.
+pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.export_timeline
+    let rests: Option<str> = if s.saved is .Some(_) { .Some("The timeline is exported") } else if s.busy { .Some("Exporting the timeline") } else { .None }
+    u.locked("cut-form", rests.clone(), nz.ui.kit.Lay { w: .Fill, dim: if rests is .Some(_) { 0.5 } else { 1.0 } }) { mut u =>
+        nz.ui.export_file.row(mut u, "editor", "Editor", 0.0) { mut u =>
+            let all: Vec<nz.ui.kit.Opt> = [nz.ui.kit.Opt { tip: x.title.clone(), ..nz.ui.kit.opt(x.id, x.label) } for x in editors()]
+            u.segments("cut-editor", "Editor", s.id, all) { id => me(.Format { id: id.clone() }) }
+        }
+        nz.ui.export_file.row(mut u, "cut-captions", "Captions", nz.ui.export_file.GAP) { mut u =>
+            let beside: str = if s.plan is .Some(p) { files(p.captions) } else { "" }
+            if beside == "" { u.label("No captions to save", ink: nz.ui.kit.MUTED) } else { u.label("$beside, beside the .${s.id}", fit: .Wrap) }
+        }
+    }
+    if s.saved is .None { if blocked(e) is .Some(why) { u.notice("cut-blocked", why) { mut u => () } } }
+    let lines: Option<Vec<str>> = if s.saved is .Some(x) { .Some(x.left_out.clone()) } else if s.plan is .Some(x) { .Some(x.left_out.clone()) } else { .None }
+    if lines is .Some(all) {
+        u.col("left-out", w: .Fill, gap: 10.0, dim: if s.saved is .Some(_) { 0.5 } else { 1.0 }) { mut u =>
+            if all.is_empty() {
+                u.row("all-over", w: .Fill, gap: 6.0, align: .Center) { mut u => u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 15.0, ink: nz.ui.kit.OK); u.label("Everything on the timeline comes over.") }
+            } else {
+                u.label("These stay in Nuzky", size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED)
+                stays(mut u, all)
+            }
+        }
+    }
+    if s.saved is .Some(x) { told_saved(mut u, nz.ui.folder.saved_to(x.path), if x.captions.is_empty() { "" } else { "Captions saved beside it: ${files(x.captions)}" }) }
+    if is_own(e) { if s.exists is .Some((names, many)) { u.notice("cut-exists", "$names ${if many { "already exist. Replace them?" } else { "already exists. Replace it?" }}") { mut u => () } } }
+    if s.error.clone() is .Some(why) { let more = elsewhere(e) ?? ""; nz.ui.exporting.failure(mut u, "Export failed: ${nz.ui.plain.text(why)}", more, false) }
+}
+
+/// The green box of what was written.
+pub fn told_saved(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, more: str) {
+    u.row("saved-to", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.OK.fade(0.1), line: nz.ui.kit.OK.fade(0.28), pad: nz.ui.kit.pad(13.0, 13.0)) { mut u =>
+        u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 16.0, ink: nz.ui.kit.OK)
+        u.col("words", w: .Fill, gap: 2.0) { mut u =>
+            u.label(text, size: 12.0, weight: .Medium, fit: .Wrap)
+            if more != "" { u.label(more, size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        }
+    }
+}
+
+priv fn stays(mut u: nz.ui.kit.Ui<nz.ui.Msg>, all: Vec<str>) {
+    let most = std.num.min<f32>(220.0, u.size().1 - 420.0)
+    u.scroll("stays", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: most, radius: 10.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06) }, true) { mut u =>
+        u.col("lines", w: .Fill, pad: nz.ui.kit.pad(12.0, 4.0)) { mut u =>
+            for i in 0..all.len() {
+                let (what, count, missing) = left_out(all[i])
+                if i > 0 { u.shape("line-$i", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06)) }
+                u.row("stay-$i", w: .Fill, gap: 10.0, pad: nz.ui.kit.pad(0.0, 8.0)) { mut u =>
+                    u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(if missing { nz.ui.icons.TRIANGLE_ALERT } else { nz.ui.icons.CIRCLE_MINUS }, size: 15.0, ink: if missing { nz.ui.kit.WARN } else { nz.ui.kit.MUTED }) }
+                    u.col("what", w: .Fill) { mut u => u.label(what, line: 18.0, fit: .Wrap) }
+                    if count != "" { u.label(count, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true) }
+                }
+            }
+        }
+    }
+}
+
+/// The buttons at the foot of the dialog.
+pub fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.export_timeline
+    let away = nz.ui.exporting.me(.Close)
+    let busy: Option<str> = if s.busy { .Some("Exporting the timeline") } else { .None }
+    if s.saved is .Some(x) {
+        u.button("cut-folder", "Show in folder", .Do(.ShowInFolder { path: x.path.clone() }), pill: true, h: 34.0, side: .Some(16.0))
+        u.button("cut-done", "Done", away, look: .Primary, pill: true, h: 34.0, side: .Some(18.0))
+    } else if s.exists is .Some(_) && is_own(e) {
+        u.button("cut-other-name", "Choose another name…", me(.Pick), pill: true, h: 34.0, side: .Some(16.0))
+        u.button("cut-replace", "Replace", me(.Replace), look: .Danger, pill: true, h: 34.0, side: .Some(18.0))
+    } else {
+        u.button("cut-close", "Close", away, pill: true, h: 34.0, side: .Some(16.0))
+        if s.error is .Some(_) && is_own(e) { u.button("cut-retry", "Retry", me(.Retry), look: .Primary, pill: true, h: 34.0, side: .Some(18.0), off: busy) }
+        else { let why = blocked(e); u.button("cut-export", "Export…", me(.Pick), look: .Primary, pill: true, h: 34.0, side: .Some(18.0), off: if busy is .Some(_) { busy } else { why }) }
+    }
+}

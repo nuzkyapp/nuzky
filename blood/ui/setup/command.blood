@@ -1,0 +1,67 @@
+/// A command to paste into a terminal, with Copy.
+namespace nz.ui.setup.command
+
+/// The command copied a moment ago, whose Copy shows a check meanwhile.
+pub struct State { copied: str = "", serial: u64 = 0 }
+
+pub enum Msg {
+    /// `then` follows once it is on the clipboard.
+    Copy { text: str, then: Option<Box<nz.ui.Msg>> }
+    Rested { serial: u64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SetupCommand(m)) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Copy { text, then } => {
+            e.cmds.copy_text(text)
+            e.screens.setup_command = State { copied: text, serial: e.screens.setup_command.serial + 1 }
+            e.cmds.after(1500, me(.Rested { serial: e.screens.setup_command.serial }))
+            if move then is .Some(next) { e.say_next(next.take()) }
+        }
+        .Rested { serial } => if serial == e.screens.setup_command.serial { e.screens.setup_command.copied = "" }
+    }
+}
+
+/// The parts as one command: a part that starts with `/` goes on the one before without a space, so a long address or path can
+/// break there.
+pub fn whole(parts: [str]) -> str {
+    let out = ""
+    for p in parts { if out != "" && !p.starts_with("/") { out.push(" ") }; out.push(p) }
+    out
+}
+
+priv const LOOK: nz.ui.kit.Type = nz.ui.kit.Type { size: 11.5, line: 16.0, mono: true }
+
+/// The lines of a command `w` wide: it breaks only between its parts, and inside one that is wider than a line.
+fn lines(mut u: nz.ui.kit.Ui<nz.ui.Msg>, parts: [str], w: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for p in parts {
+        let next = if line == "" { p.clone() } else { whole([line.clone(), p.clone()]) }
+        if line == "" || u.width_of(next, LOOK) <= w { line = next } else { out.push(line.clone()); line = p.clone() }
+        while u.width_of(line, LOOK) > w {
+            let cut = line.next_grapheme(0)
+            while cut < line.len() && u.width_of(line[0..line.next_grapheme(cut)], LOOK) <= w { cut = line.next_grapheme(cut) }
+            out.push("${line[0..cut]}")
+            line = "${line[cut..line.len()]}"
+        }
+    }
+    if line != "" { out.push(line) }
+    out
+}
+
+/// `w`: how wide the box is. `label` is what Copy does.
+pub fn boxed(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, parts: [str], w: f32, label: str = "Copy the command", then: Option<nz.ui.Msg> = .None) {
+    let text = whole(parts)
+    let copied = text != "" && e.screens.setup_command.copied == text
+    let all = lines(mut u, parts, w - 42.0)
+    u.col(key, w: .Fill, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u =>
+        u.row("$key-box", w: .Px(w), gap: 4.0, radius: 8.0, fill: nz.ui.kit.black(0.25), line: nz.ui.kit.white(0.08), pad: nz.ui.kit.Edges { top: 4.0, bottom: 4.0, left: 10.0, right: 4.0 }) { mut u =>
+            u.col("code", w: .Fill, pad: nz.ui.kit.pad(0.0, 4.0)) { mut u => for l in all { u.label(l, LOOK) } }
+            let after: Option<Box<nz.ui.Msg>> = if then is .Some(m) { .Some(Box.new(m.clone())) } else { .None }
+            u.icon_button("$key-copy", if copied { "Copied" } else { label }, if copied { nz.ui.icons.CHECK } else { nz.ui.icons.COPY }, me(.Copy { text, then: after }), size: 13.0, box: 24.0, ink: if copied { .Some(nz.ui.kit.OK) } else { .None })
+        }
+    }
+}

@@ -1,0 +1,118 @@
+/// Settings › Account: Continue with Google or email to sign in, or who is signed in, when their style last synced, Manage account
+/// and Sign out.
+namespace nz.ui.settings.account
+
+/// Showing the pane checks the sign-in, renewing it when it is about to expire.
+pub fn opened(mut e: nz.ui.Editor) { if e.screens.account.doing is .None { nz.ui.account.check(mut e, true) }; tick(mut e) }
+
+priv const TICK_MS: u64 = 30_000
+
+/// "Synced 12 min ago" goes on while it shows.
+pub fn tick(mut e: nz.ui.Editor) { if e.settings.shows(.Account) { e.cmds.after(TICK_MS, nz.ui.account.me(.Tick)) } }
+
+/// Puts the keyboard on the pane's main action once it shows, unless the person moved on to something else.
+pub const MAIN: str = "account-main"
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.account.State = e.screens.account
+    nz.ui.settings.parts.part(e, mut u, "account-part", "account", "") { mut u =>
+        u.col("in", w: .Fill, gap: 12.0) { mut u =>
+            if s.status is .None && s.checking { nz.ui.settings.parts.waits(mut u, "checking", "Checking your sign-in…", 40.0) }
+            else if s.status is .Some(status) && status is .SignedIn { email, name } { signed_in(e, mut u, email.clone(), name.clone()) }
+            else {
+                let (email, notice): (Option<str>, Option<nz.account.Notice>) = if s.status is .Some(status) && status is .SignedOut { email, notice } { (email.clone(), notice) } else { (.None, .None) }
+                if notice is .Some(n) { nz.ui.settings.parts.told(mut u, "notice", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, if n is .Ended { "Your sign-in ended. Sign in again to keep using your account." } else { "Signed out on this computer, but Nuzky couldn't reach the account server to end the sign-in there." }) }
+                signed_out(e, mut u, email)
+            }
+            if s.error is .Some(why) { nz.ui.settings.parts.problem(mut u, "account-problem", why) }
+        }
+    }
+}
+
+/// The card of an account: a box with room for more than a row.
+@inline
+pub fn card(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, title: str, text: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col(key, w: .Fill, radius: 10.0, gap: 12.0, fill: nz.ui.kit.white(0.024), line: nz.ui.kit.white(0.05), pad: nz.ui.kit.pad(17.0, 17.0)) { mut u =>
+        u.col("words", w: .Fill, gap: 4.0) { mut u =>
+            u.label(title, weight: .Semibold, heading: true)
+            u.label(text, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        }
+        body(mut u)
+    }
+}
+
+/// "Last signed in as studio@example.com. Use another account", the link on a line of its own when it does not fit.
+pub fn last_time(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, email: str, line: f32, w: f32, move other: nz.ui.Msg) {
+    let look = nz.ui.kit.Type { size: 12.0, line, ink: nz.ui.kit.MUTED }
+    let (before, link) = ("Last signed in as ", "Use another account")
+    let room = w - u.width_of(before, look) - u.width_of(".", look)
+    let beside = u.width_of(email, look) + 4.0 + u.width_of(link, look) < room
+    u.col(key, w: .Fill) { mut u =>
+        u.row("who", h: .Px(line), align: .Center) { mut u =>
+            u.label(before, look)
+            u.label(email, nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.85), max_w: room, ..look })
+            u.label(".", look)
+            if beside { u.shape("gap", w: .Px(3.5), h: .Px(1.0)); u.text_link("$key-other", link, other.clone()) }
+        }
+        if !beside { u.text_link("$key-other", link, other.clone()) }
+    }
+}
+
+priv fn signed_out(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, email: Option<str>) {
+    let waiting = e.screens.account.doing == .Some(.SigningIn)
+    card(mut u, "sign-in", "Sign in to Nuzky", "Keep Your style and your caption styles the same on every computer. Everything in Nuzky works without an account.") { mut u =>
+        if waiting { nz.ui.account.waiting(mut u, "waiting", 40.0) } else {
+            nz.ui.account.google_button(mut u, "google", 40.0, 14.0, .Px(236.0))
+            u.button("email", "Continue with email", nz.ui.account.sign_in(.Email), pill: true, w: .Px(236.0), h: 40.0, size: 14.0, icon: .Some(nz.ui.icons.MAIL), icon_size: 15.0)
+            u.label("Both open your browser.", nz.ui.settings.parts.QUIET)
+        }
+    }
+    if email is .Some(who) && !waiting { last_time(mut u, "last-time", who, 18.0, nz.ui.settings.parts.W, nz.ui.account.sign_in(.Email, true)) }
+}
+
+priv fn signed_in(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, email: str, name: Option<str>) {
+    let doing = e.screens.account.doing
+    let leaving = doing == .Some(.SigningOut)
+    u.col("signed-in", w: .Fill, gap: 16.0) { mut u =>
+        u.row("who", w: .Fill, h: .Px(76.0), radius: 10.0, gap: 14.0, align: .Center, fill: nz.ui.kit.white(0.024), line: nz.ui.kit.white(0.05), pad: nz.ui.kit.pad(17.0, 0.0)) { mut u =>
+            u.row("letter", w: .Px(44.0), h: .Px(44.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.AVATAR, align: .Center, justify: .Center) { mut u => u.label(nz.ui.account.initial(name, email), size: 18.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
+            u.col("names", w: .Fill, gap: 3.0) { mut u =>
+                u.label(name ?? email, size: 15.0, weight: .Semibold, fit: .Cut)
+                u.tip(name ?? email)
+                if name is .Some(_) { u.label(email, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut); u.tip(email) }
+            }
+            u.button("sign-out", if leaving { "Signing out…" } else { "Sign out" }, nz.ui.account.me(.SignOut), nz.ui.settings.parts.small_off(if doing is .None { .None } else { .Some(if leaving { "Signing out…" } else { "Finish signing in first" }) }))
+        }
+        nz.ui.settings.parts.group(e, mut u, "synced", "", "Synced to your account", "") { mut u =>
+            sync(e, mut u)
+            nz.ui.settings.parts.fact(e, mut u, "stays", nz.ui.settings.parts.Item { title: "Projects and footage", detail: "Stay on ${if nz.ui.system.mac() { "this Mac" } else { "this computer" }}. Only your style syncs.", icon: .Some(nz.ui.icons.HARD_DRIVE) })
+        }
+        nz.ui.settings.parts.group(e, mut u, "own-account", "", "Account", "") { mut u =>
+            nz.ui.settings.parts.item(e, mut u, "manage", nz.ui.settings.parts.Item { title: "Manage account", detail: "Set or change your password, or delete your account", icon: .Some(nz.ui.icons.USER_ROUND), first: true }) { mut u =>
+                u.button(MAIN, "Open in browser", nz.ui.account.me(.Manage), nz.ui.kit.ButtonSpec { after: .Some(nz.ui.icons.ARROW_UP_RIGHT), icon_size: 12.0, ..nz.ui.settings.parts.small() })
+            }
+        }
+    }
+}
+
+/// Your style and caption styles: when they last synced, or why they didn't, History… and Sync now.
+priv fn sync(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: Option<nz.app.sync.SyncStatus> = e.screens.account.sync.clone()
+    let syncing = if s is .Some(x) { x.syncing } else { true }
+    let error: Option<str> = if !syncing && s is .Some(x) { x.error.clone() } else { .None }
+    let synced: Option<str> = if s is .Some(x) && x.synced_ms is .Some(ms) { .Some(nz.ui.revisions.synced_label(ms.to_i64(), e.now_ms, e.zone)) } else { .None }
+    nz.ui.settings.parts.item_with(e, mut u, "sync", nz.ui.settings.parts.Item { title: "Your style and caption styles", icon: .Some(nz.ui.icons.SCISSORS), first: true }, { mut u =>
+        if error is .Some(why) { nz.ui.settings.parts.told(mut u, "why", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, why) } else {
+            u.row("when", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+                if !syncing && synced is .Some(_) { u.tick(12.0, 2.5, nz.ui.kit.OK) }
+                u.label(if syncing { "Syncing…" } else if synced is .Some(when) { when.clone() } else { "The same on every computer you sign in on" }, nz.ui.settings.parts.QUIET)
+            }
+        }
+    }) { mut u =>
+        u.button("account-history", "History…", .Do(.OpenHistory { of: .All }), nz.ui.settings.parts.small())
+        u.drawn_button("sync-now", "Sync now", nz.ui.account.me(.SyncNow), nz.ui.settings.parts.small_off(if syncing { .Some("Syncing…") } else { .None })) { mut u =>
+            if syncing { u.spinner(12.0, nz.ui.kit.FG) } else { u.icon(nz.ui.icons.REFRESH_CW, size: 12.0) }
+            u.label("Sync now", size: 12.0, weight: .Semibold)
+        }
+    }
+}

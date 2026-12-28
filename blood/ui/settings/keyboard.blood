@@ -1,0 +1,250 @@
+/// Settings › Keyboard: the editor's keys, a set like another editor's, a file of keys from one, and each key by hand.
+namespace nz.ui.settings.keyboard
+
+/// Keys another action holds, waiting for Use it here; `reset` when ↺ asked for them, so the set's other keys come back too.
+struct Clash { action: nz.ui.keys.Action, chord: str, from: nz.ui.keys.Action, reset: bool = false }
+
+/// What the last Reset all, set or import did, with the keys before it for Undo.
+struct Done { ok: bool, text: str, undo: Option<nz.ui.keys.Keys> = .None }
+
+pub struct State {
+    query: str = ""
+    /// The action whose new keys are waited for.
+    recording: Option<nz.ui.keys.Action> = .None
+    clash: Option<Clash> = .None
+    /// Why the keys pressed for an action were not taken.
+    note: Option<(nz.ui.keys.Action, str)> = .None
+    done: Option<Done> = .None
+}
+
+pub enum Msg {
+    Type { text: str }
+    Record { action: nz.ui.keys.Action }
+    Rest
+    Heard { action: nz.ui.keys.Action, chords: Vec<str> }
+    UseHere
+    Cancel
+    Reset { action: nz.ui.keys.Action }
+    ResetAll
+    Choose { preset: nz.ui.keys.Preset }
+    Undo
+    Pick
+    Import { path: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsKeyboard(m)) }
+
+pub fn opened(mut e: nz.ui.Editor) { e.screens.settings_keyboard = State {} }
+
+/// While new keys are waited for, every key is theirs.
+pub fn is_recording(e: nz.ui.Editor) -> bool { e.settings.shows(.Keyboard) && e.screens.settings_keyboard.recording is .Some(_) }
+
+fn key_of(a: nz.ui.keys.Action) -> str { "keys-${a.id()}" }
+
+/// The action other than `a` that holds `chord` now.
+priv fn holder(k: nz.ui.keys.Keys, chord: str, a: Option<nz.ui.keys.Action>) -> Option<nz.ui.keys.Action> { for o in nz.ui.keys.ACTIONS { if a != .Some(o) && k.of(o).contains(chord) { return .Some(o) } }; .None }
+
+priv fn gone(n: u64) -> str { if n == 1 { "Your 1 changed key is gone." } else { "Your $n changed keys are gone." } }
+
+/// Puts a whole set in place; changes made by hand go, with Undo.
+priv fn take(mut e: nz.ui.Editor, preset: nz.ui.keys.Preset, text: str) {
+    let (before, n) = (e.keys.clone(), e.keys.changes())
+    let next = e.keys.clone()
+    next.choose(preset)
+    e.set_keys(move next)
+    e.screens.settings_keyboard.clash = .None
+    e.screens.settings_keyboard.note = .None
+    e.screens.settings_keyboard.done = if n > 0 { .Some(Done { ok: true, text: "$text ${gone(n)}", undo: .Some(before) }) } else { .None }
+}
+
+priv fn set(mut e: nz.ui.Editor, a: nz.ui.keys.Action, chord: str) { let next = e.keys.clone(); next.set(a, chord); e.set_keys(move next) }
+priv fn reset(mut e: nz.ui.Editor, a: nz.ui.keys.Action) { let next = e.keys.clone(); next.reset(a); e.set_keys(move next) }
+
+priv fn heard_keys(mut e: nz.ui.Editor, a: nz.ui.keys.Action, chords: Vec<str>) {
+    e.screens.settings_keyboard.recording = .None
+    if chords.any({ c => nz.ui.keys.reserved(c) }) { e.screens.settings_keyboard.note = .Some((a, "${nz.ui.keys.system_key(chords[0])} keeps its own job in Nuzky. Try another key.")); return }
+    let chord = chords[0].clone()
+    let held = false
+    for c in chords { if !held && holder(e.keys, c, .None) is .Some(_) { chord = c.clone(); held = true } }
+    if holder(e.keys, chord, .Some(a)) is .Some(from) { e.screens.settings_keyboard.clash = .Some(Clash { action: a, chord, from }); e.cmds.focus("use-here"); return }
+    set(mut e, a, chord)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Type { text } => e.screens.settings_keyboard.query = text
+        .Record { action } => {
+            let again = e.screens.settings_keyboard.recording == .Some(action)
+            e.screens.settings_keyboard.note = .None
+            e.screens.settings_keyboard.clash = .None
+            e.screens.settings_keyboard.recording = if again { .None } else { .Some(action) }
+        }
+        .Rest => e.screens.settings_keyboard.recording = .None
+        .Heard { action, chords } => heard_keys(mut e, action, chords)
+        .UseHere => if std.mem.take(mut e.screens.settings_keyboard.clash) is .Some(c) {
+            set(mut e, c.action, c.chord)
+            if c.reset { reset(mut e, c.action) }
+            e.cmds.focus(key_of(c.action))
+        }
+        .Cancel => if std.mem.take(mut e.screens.settings_keyboard.clash) is .Some(c) { e.cmds.focus(key_of(c.action)) }
+        .Reset { action } => {
+            for chord in e.keys.preset.keys(action) { if holder(e.keys, chord, .Some(action)) is .Some(from) { e.screens.settings_keyboard.clash = .Some(Clash { action, chord: chord.clone(), from, reset: true }); e.cmds.focus("use-here"); return } }
+            reset(mut e, action)
+            e.cmds.focus(key_of(action))
+        }
+        .ResetAll => { let p = e.keys.preset; take(mut e, p, "Every key is back as in ${p.name()}.") }
+        .Choose { preset } => take(mut e, preset, "Keys like ${preset.name()}.")
+        .Undo => if std.mem.take(mut e.screens.settings_keyboard.done) is .Some(d) { if d.undo is .Some(before) { e.set_keys(before.clone()) } }
+        .Pick => e.ask_app(.PickFiles { title: .None, name: "Premiere Pro, Final Cut Pro or DaVinci Resolve keys", extensions: ["kys", "commandset", "txt"], multiple: false, last: nz.ui.pick.last_folder(e.stored) }, me(.Pick))
+        .Import { .. } => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Pick => {
+            let paths = nz.ui.assets.picked(mut e, move answer)
+            if paths.is_empty() { return }
+            e.screens.settings_keyboard.clash = .None
+            e.screens.settings_keyboard.note = .None
+            e.ask_app(.ImportShortcuts { path: paths[0].clone() }, me(.Import { path: paths[0].clone() }))
+        }
+        .Import { path } => {
+            let name = nz.ui.import_text.file_name(path)
+            match move answer {
+                .ImportShortcuts(file) => {
+                    let before = e.keys.clone()
+                    let preset: nz.ui.keys.Preset = match file.program { .Premiere => .Premiere, .FinalCut => .FinalCut, .Resolve => .Resolve }
+                    let given: Vec<(str, Vec<str>)> = []
+                    for id in file.keys.keys_cloned() { if file.keys.get_cloned(id) is .Some(keys) { given.push((id.clone(), keys)) } }
+                    let next = e.keys.clone()
+                    let nz.ui.keys.Imported { count, lost } = next.take_imported(preset, given)
+                    e.set_keys(move next)
+                    let none = if lost.is_empty() { "" } else { " ${std.text.join(lost, ", ")} ${if lost.len() == 1 { "has" } else { "have" }} no key now." }
+                    e.screens.settings_keyboard.done = .Some(Done { ok: true, text: "Imported ${nz.ui.usage.counted(count, "key")} from “$name” over ${preset.name()}'s keys.$none", undo: .Some(before) })
+                }
+                .Failed { message } => e.screens.settings_keyboard.done = .Some(Done { ok: false, text: "Couldn't import “$name”. $message Export the keys from Premiere Pro (.kys), Final Cut Pro (.commandset) or DaVinci Resolve (.txt) and pick that file." })
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn matches(e: nz.ui.Editor, a: nz.ui.keys.Action, q: str) -> bool {
+    if q == "" || std.text.lower(a.label()).contains(q) { return true }
+    for k in e.keys.of(a) { if std.text.lower("$k ${nz.ui.keys.system_key(k)}").contains(q) { return true } }
+    false
+}
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.settings_keyboard
+    let preset = e.keys.preset
+    let q = std.text.lower(std.text.trim(s.query))
+    let shown = [a for a in nz.ui.keys.ACTIONS if matches(e, a, q)]
+    u.col("keyboard", w: .Fill) { mut u =>
+        nz.ui.settings.parts.lit_col(e, mut u, "keys-preset-row", "keys-preset") { mut u =>
+            u.row("keys-top", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                if u.opener("keys-preset-button", "Keys like ${preset.name()}", pill: true, after: .Some(nz.ui.icons.CHEVRON_DOWN), after_size: .Some(13.0), after_ink: .Some(nz.ui.kit.MUTED)) {
+                    u.menu("Keys like", [nz.ui.kit.choice<nz.ui.Msg>(p.name(), p == preset, me(.Choose { preset: p })) for p in nz.ui.keys.PRESETS])
+                }
+                u.button("import-keys", "Import file…", me(.Pick), pill: true)
+                u.search("keys-filter", "Filter shortcuts", s.query, []) { t => me(.Type { text: t.clone() }) }
+            }
+        }
+        if s.done is .Some(d) {
+            u.row("keys-status", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+                u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(if d.ok { nz.ui.icons.CHECK } else { nz.ui.icons.ALERT_CIRCLE }, size: 14.0, ink: if d.ok { nz.ui.kit.OK } else { nz.ui.kit.DANGER }) }
+                u.label(d.text, size: 12.0, ink: if d.ok { nz.ui.kit.MUTED } else { nz.ui.kit.DANGER }, fit: .Wrap)
+                if d.undo is .Some(_) { u.link("keys-undo", "Undo", me(.Undo)) }
+            }
+        }
+        if shown.is_empty() { u.row("no-keys", w: .Fill, justify: .Center, pad: nz.ui.kit.Edges { top: 36.0, bottom: 24.0 }) { mut u => u.label("No action or key matches “${std.text.trim(s.query)}”.", ink: nz.ui.kit.MUTED) } }
+        let groups: Vec<str> = []
+        for a in shown { if !groups.contains(a.group()) { groups.push(a.group()) } }
+        for g in 0..groups.len() {
+            u.col("keys-group-$g", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: if g == 0 { 16.0 } else { 24.0 } }) { mut u =>
+                u.label(groups[g], size: 12.0, weight: .Semibold, ink: nz.ui.kit.MUTED, heading: true)
+                nz.ui.settings.parts.box(mut u, "rows") { mut u =>
+                    let first = true
+                    for a in shown { if a.group() == groups[g] { row(e, mut u, a, first); first = false } }
+                }
+            }
+        }
+        u.row("keys-foot", w: .Fill, justify: .End, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => u.button("reset-keys", "Reset all", me(.ResetAll), pill: true, off: if e.keys.changes() > 0 { .None } else { .Some("Every key is as in the set you chose") }) }
+    }
+}
+
+priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: nz.ui.keys.Action, first: bool) {
+    let s: view State = e.screens.settings_keyboard
+    let own = e.keys.is_changed(a)
+    nz.ui.settings.parts.lit_col(e, mut u, "row-${a.id()}", "key:${a.id()}") { mut u =>
+        u.col("in", w: .Fill, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u =>
+            if !first { nz.ui.settings.parts.rule(mut u) }
+            u.row("line", w: .Fill, h: .Px(if first { 38.0 } else { 37.0 }), gap: 8.0, align: .Center) { mut u =>
+                u.label(a.label(), fit: .Cut)
+                keys(e, mut u, a, own)
+                u.row("back", w: .Px(28.0), justify: .Center) { mut u => if own {
+                    let all = e.keys.preset.keys(a)
+                    u.icon_button("reset-${a.id()}", "Back to ${e.keys.preset.name()}'s key${if all.is_empty() { "" } else { " (${all[0]})" }}", nz.ui.icons.ROTATE_CCW, me(.Reset { action: a }), box: 24.0, size: 13.0)
+                } }
+            }
+            if s.note is .Some((of, text)) && of == a { u.col("note", w: .Fill, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u => u.label(text, size: 12.0, ink: nz.ui.kit.WARN, fit: .Wrap) } }
+            if s.clash is .Some(c) && c.action == a { clash(e, mut u, c) }
+        }
+    }
+}
+
+priv fn keys(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: nz.ui.keys.Action, own: bool) {
+    let waits = e.screens.settings_keyboard.recording == .Some(a)
+    let all = e.keys.of(a)
+    let key = key_of(a)
+    let names = [nz.ui.keys.system_key(k) for k in all]
+    let name = if waits { "${a.label()}: press the new keys, Esc cancels" } else { "${a.label()}: ${if names.is_empty() { "no key" } else { std.text.join(names, " or ") }}. Change" }
+    let lay = nz.ui.kit.Lay { h: .Px(28.0), radius: 6.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(if waits { 10.0 } else { 4.0 }, 0.0), fill: if !waits && u.is_over(key) { nz.ui.kit.white(0.06) } else { nz.ui.kit.CLEAR }, line: if waits { nz.ui.kit.ACCENT } else { nz.ui.kit.CLEAR }, line_w: 1.5 }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { left: if waits { .Some(me(.Rest)) } else { .None }, bare: waits }
+    u.key_catcher(key, name, lay, move how, me(.Record { action: a }), { p =>
+        if !waits || p.key is .Tab { return Option<nz.ui.Msg>.None }
+        if p.key is .Escape { return .Some(me(.Rest)) }
+        let chords = nz.ui.keys.chords_of(p)
+        if chords.is_empty() { .None } else { .Some(me(.Heard { action: a, chords })) }
+    }) { mut u =>
+        if waits { u.label("Press the new keys… Esc cancels", size: 12.0, ink: nz.ui.kit.ACCENT); return }
+        if all.is_empty() { u.row("none", pad: nz.ui.kit.pad(4.0, 0.0)) { mut u => u.label("No key", size: 12.0, ink: nz.ui.kit.MUTED) }; return }
+        for i in 0..all.len() {
+            if i > 0 { u.row("or-$i", pad: nz.ui.kit.pad(2.0, 0.0)) { mut u => u.label("or", size: 11.0, ink: nz.ui.kit.MUTED) } }
+            caps(mut u, i, names[i], own)
+        }
+    }
+}
+
+/// The caps of a chord; those changed by hand are blue.
+priv fn caps(mut u: nz.ui.kit.Ui<nz.ui.Msg>, at: u64, chord: str, own: bool) {
+    let parts = nz.ui.kit.chord_parts(chord)
+    for i in 0..parts.len() {
+        let small = parts[i] is "`" | "'" | "," | "." | ";"
+        let look = nz.ui.kit.Type { size: if small { 15.0 } else { 12.0 }, line: 22.0, weight: .Medium, ink: if own { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.9) } }
+        let w = std.num.max<f32>(22.0, std.f32.ceil((u.width_of(parts[i], look) + 12.0) * 2.0) / 2.0)
+        let fill = if own { nz.ui.kit.ACCENT.fade(0.18) } else { nz.ui.kit.white(0.08) }
+        u.stack("cap-$at-$i", w: .Px(w), h: .Px(22.0)) { mut u =>
+            u.shape("under", w: .Fill, h: .Px(22.0), radius: 5.0, fill: nz.ui.kit.black(0.35).over(fill.over(nz.ui.kit.Ink { rgb: 0x1d1d20 })))
+            u.shape("face", w: .Fill, h: .Px(21.0), radius: 5.0, fill: fill.over(nz.ui.kit.Ink { rgb: 0x1d1d20 }))
+            u.row("text", w: .Fill, h: .Px(22.0), align: .Center, justify: .Center) { mut u => u.label(parts[i], look) }
+        }
+    }
+}
+
+/// Another action holds the keys: they move here, or stay there.
+priv fn clash(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Clash) {
+    let other = c.from.label()
+    u.col("clash-in", w: .Fill, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u =>
+        u.row("clash", w: .Fill, gap: 8.0, align: .Center, radius: 8.0, fill: nz.ui.kit.WARN.fade(0.1), line: nz.ui.kit.WARN.fade(0.3), pad: nz.ui.kit.pad(10.0, 8.0)) { mut u =>
+            u.col("says", w: .Fill) { mut u =>
+                let room = std.num.max<f32>(u.room(), 200.0)
+                u.mixed("words", [nz.ui.kit.Stretch { text: nz.ui.keys.system_key(c.chord), weight: .Semibold }, nz.ui.kit.Stretch { text: " is the key of $other. Use it here instead?${if e.keys.of(c.from).len() == 1 { " $other will have no key." } else { "" }}" }], room, size: 12.0, line: 15.0)
+            }
+            u.button("keep-key", "Cancel", me(.Cancel), pill: true, h: 28.0, side: .Some(12.0))
+            u.button("use-here", "Use it here", me(.UseHere), look: .Primary, pill: true, h: 28.0, side: .Some(12.0))
+        }
+    }
+}

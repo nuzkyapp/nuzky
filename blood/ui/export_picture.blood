@@ -1,0 +1,42 @@
+/// A whole frame of the video an export writes, for the Export dialog and the capsule of a running export. Its name says of
+/// which timeline and revision it is, so it is drawn once for each state of the project; those of exports stay after their
+/// project closed.
+namespace nz.ui.export_picture
+
+pub struct State { kept: Vec<(str, Option<nz.app.api.Picture>)> = [] }
+
+pub enum Msg { Drawn { name: str } }
+
+priv const START: str = "export-frame:"
+/// The dialog's and those of the exports that run and the last one.
+priv const KEEP: u64 = 6
+
+/// The name of the frame of a timeline as it is now, the open one without an id; None without a project.
+pub fn name_of(e: nz.ui.Editor, timeline_id: Option<str>) -> Option<str> { if e.snap is .Some(s) { .Some("$START${s.session_epoch}|${s.revision}|${timeline_id ?? e.timeline()}") } else { .None } }
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if !picture.starts_with(START) { return }
+    for (name, p) in e.screens.export_picture.kept { if name == picture { e.pictures.give(picture, p.clone()); return } }
+    let parts = picture[START.len()..picture.len()].clone().split("|")
+    if parts.len() != 3 { return }
+    e.ask_app(.ExportPicture { timeline_id: parts[2].clone(), expected_epoch: parts[0].clone() }, .To(.ExportPicture(.Drawn { name: picture.clone() })))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Drawn { name } = about
+    let picture: Option<nz.app.api.Picture> = if move answer is .ExportPicture(p) { p } else { .None }
+    if e.screens.export_picture.kept.len() >= KEEP { let _ = e.screens.export_picture.kept.try_remove(0) }
+    e.screens.export_picture.kept.push((name.clone(), picture.clone()))
+    e.pictures.give(name, picture)
+}
+
+/// The frame in a box of `w` by `h`; until it is drawn, and when there is none, `waiting` shows.
+@inline
+pub fn draw_in(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: Option<str>, w: f32, h: f32, radius: f32, waiting: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.stack("export-frame", w: .Px(w), h: .Px(h), radius: radius, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
+        let there = name is .Some(n) && u.has_picture(n)
+        if name is .Some(n) { if there { u.contained("frame", n, w, h) } else { u.want(n) } }
+        if !there { u.row("waiting", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => waiting(mut u) } }
+        u.shape("edge", w: .Fill, h: .Fill, radius: radius, line: nz.ui.kit.white(0.08), glass: there)
+    }
+}

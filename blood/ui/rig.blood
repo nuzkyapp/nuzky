@@ -40,6 +40,12 @@ pub struct Backend {
     pub frame: Option<nz.app.api.Picture> = .None
     /// The projects of the home screen, its collections and drafts.
     pub shelf: Shelf = Shelf {}
+    /// What Settings and Get set up know of the computer; without one they learn nothing of it.
+    pub computer: Option<Computer> = .None
+    /// The templates, and what this computer lacks of those saved or taken in from now on.
+    pub templates: Vec<nz.mcp.templates.TemplateInfo> = []
+    pub lacks: Vec<str> = []
+    pub style: Option<nz.mcp.style.StyleView> = .None
     /// The agents this computer has, none until a test installs some, and the models each names.
     pub agents: Vec<nz.agent.AgentInfo> = []
     pub models: Vec<nz.account.chatgpt.Model> = []
@@ -177,7 +183,11 @@ priv fn Backend.answer(mut b: Backend, mut e: nz.ui.Editor, move a: nz.ui.Asked)
         .Some(.Hold) => b.held.push(move a)
         .Some(.Fail(message)) => e.receive(.Answered { id: a.id, answer: .Failed { message } })
         .Some(.Answer(answer)) => e.receive(.Answered { id: a.id, answer })
-        .None => { let answer = b.usual(a.request); e.receive(.Answered { id: a.id, answer: move answer }) }
+        .None => {
+            if b.waits(a.request) is .Some(reply) { if reply is .Answer(answer) { e.receive(.Answered { id: a.id, answer: answer.clone() }) } else { b.held.push(move a) }; return }
+            let answer = b.usual(a.request)
+            e.receive(.Answered { id: a.id, answer: move answer })
+        }
     }
 }
 
@@ -281,6 +291,8 @@ pub fn plugin(id: str, name: str, description: str, effects: Vec<nz.engine.plugi
 /// What the real backend would answer, as far as it matters to the interface.
 priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
     if b.shelved(r) is .Some(answer) { return answer.clone() }
+    if b.settled(r) is .Some(answer) { return answer.clone() }
+    if b.styled(r) is .Some(answer) { return answer.clone() }
     match r {
         .Boot => .Boot(nz.app.api.Boot {
             limits: nz.model.edit.limits(), snapshot: b.snapshot([], .None), preview_url: "", transport: .{ playing: false, t_us: 0, rate: 1.0, generation: 0 }, engine_error: .None, startup_notice: .None,
@@ -385,6 +397,24 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
     }
 }
 
+priv fn Backend.settled(mut b: Backend, r: nz.app.api.Request) -> Option<nz.app.api.Answer> {
+    let was = std.mem.take(mut b.computer)
+    if move was is .Some(c) { let answer = c.answer(r); b.computer = .Some(move c); return answer }
+    .None
+}
+
+priv fn Backend.waits(mut b: Backend, r: nz.app.api.Request) -> Option<Reply> {
+    let was = std.mem.take(mut b.computer)
+    if move was is .Some(c) { let reply = c.browser(r); b.computer = .Some(move c); return reply }
+    .None
+}
+
+/// Changes the computer of a test that has one.
+pub fn Backend.on_computer(mut b: Backend, change: |mut Computer| -> ()) {
+    let was = std.mem.take(mut b.computer)
+    if move was is .Some(c) { change(mut c); b.computer = .Some(move c) }
+}
+
 /// Sends the frame at a time, as the engine does once the project changed or the playhead moved.
 priv fn Backend.draw(mut b: Backend, t_us: i64) {
     let .Some(draws) = b.draws else { return }
@@ -459,6 +489,8 @@ pub fn over(move backend: Backend, w: f32 = 1440.0, h: f32 = 900.0) -> Test need
 /// The same with this drawn in place of the app's window: one part of a screen, as `draw` of its file takes it.
 pub fn alone(move backend: Backend, draw: fn(nz.ui.Editor, mut nz.ui.kit.Ui<nz.ui.Msg>) -> (), w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
     let e = nz.ui.Editor.new(nz.ui.stored.Stored {})
+    // A new profile is asked for its keys at its first project, over whatever a test does there.
+    e.keys_due = false
     let t = Test { d: nz.ui.driver.open<nz.ui.Editor, nz.ui.Msg>(w, h, move e, draw, nz.ui.update), backend: move backend }
     t.settle()
     t

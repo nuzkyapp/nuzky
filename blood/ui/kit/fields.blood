@@ -23,6 +23,8 @@ pub struct FieldLook {
     pub tip: str = ""
     /// Draws the thicker outline of a form's field beside its accent edge.
     pub ring: bool = false
+    /// Words right after the text that cannot be typed over, such as the extension of a file's name.
+    pub after: str = ""
     /// Shows a dot for each character, for a key or a password; copying takes the dots.
     pub secret: bool = false
 }
@@ -60,7 +62,15 @@ fn Ui.open_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
     let ink = if shown == "" { MUTED } else { look.ink }
     let line = std.f32.round(look.size * 1.4)
     let over = std.num.max<f32>(0.0, (look.h - line) * 0.5)
-    let inset = Edges { top: over, bottom: over, ..look.pad }.insets()
+    let kept: f32 = 0.0
+    if look.after != "" {
+        let beside = Type { size: look.size, weight: look.weight, ink: MUTED }
+        kept = std.f32.ceil(u.width_of(look.after, beside)) + 2.0
+        let room = if u.rect_of(box) is .Some(r) { r.w - look.pad.left - look.pad.right - kept } else { 0.0 }
+        let x = look.pad.left + std.num.min<f32>(std.num.max<f32>(room, 0.0), u.width_of(shown, type)) + 2.0
+        u.row("after", w: .Fill, h: .Fill, align: .Center, pad: Edges { left: x }) { mut u => u.label(look.after, beside) }
+    }
+    let inset = Edges { top: over, bottom: over, right: look.pad.right + kept, ..look.pad }.insets()
     let font = ui.Font { line_height: 0.0, trim_line_height: true, ..type.font() }
     let style = u.v.style(ui.Style { font, color: .Some(u.shown(ink, fill).color()), caret_ink: .Some(FG.color()), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: inset })
     (move g, hit, style, font)

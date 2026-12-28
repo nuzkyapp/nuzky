@@ -11,11 +11,15 @@ pub struct DialogSpec {
     pub top: Option<f32> = .None
     pub h: Len = .Hug
     pub line: Ink = CLEAR
+    /// A ground of its own in place of a dialog's, without the light at its top and cut to its corners.
+    pub fill: Option<Ink> = .None
     pub scrim: f32 = 0.45
     /// The key of the control that takes the keyboard; the first one when left out.
     pub focus: str = ""
     /// A press beside it does nothing, as it would throw away what was begun; Esc still closes it.
     pub firm: bool = false
+    /// Esc does nothing for now, as its buttons say what happens to what goes on.
+    pub stays: bool = false
 }
 
 /// A modal dialog over the window: call it at the end of the window's drawing while it is open. `close` is sent by Esc and
@@ -48,11 +52,12 @@ fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
         let own = u.rect_of(id.child("middle").child(key)) ?? ui.Rect.zero()
         let (left, top, right, bottom) = (own.x, own.y, own.x + own.w, own.y + own.h)
         u.v.on_input { move e => if e.x >= left && e.x < right && e.y >= top && e.y < bottom { ui.Reply<Act<M>>.Pass } else { match e.kind { .Up { button } => if button == .Left && !spec.firm { .Send(.Say { msg: away.clone() }) } else { .Take }, .Down { .. } => .Take, _ => .Pass } } }
-        u.v.key(.Escape, ui.Mods {}, .Say { msg: move m })
+        if !spec.stays { u.v.key(.Escape, ui.Mods {}, .Say { msg: move m }) }
     } else { u.v.rect("beside", ui.Box { w: .Fill, h: .Fill }) }
     let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, align: ui.Align.Center, justify: if spec.top is .Some(_) { ui.Justify.Start } else { ui.Justify.Center }, pad: ui.Insets { left: 0.0, top: spec.top ?? 0.0, right: 0.0, bottom: 0.0 } })
     let lay = Lay { w: .Px(spec.w), h: spec.h, radius: spec.radius, pad: spec.pad }.solid()
     if spec.line.a > 0.0 { lay.line = spec.line }
+    if spec.fill is .Some(ink) { lay.fill = ink; lay.shine = CLEAR; lay.shadow = Shadow { dy: 24.0, blur: 64.0, a: 0.5 }; lay.clip = true }
     let g = u.open(.Col, key, lay)
     let box = u.place().id
     let at = u.see(Seen { id: box, key: key.clone(), role: .Dialog, name: name.clone() })

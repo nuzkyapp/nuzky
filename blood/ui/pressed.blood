@@ -114,6 +114,7 @@ fn Editor.answer_keys(mut e: Editor, preset: Option<nz.ui.keys.Preset>) {
     e.keys_question = false
     e.keys_due = false
     e.stored.set(KEYS_QUESTION, "asked")
+    e.tell(.Freed)
     let .Some(p) = preset else { return }
     let before = e.keys.clone()
     let dropped = before.changes()

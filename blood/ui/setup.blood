@@ -1,0 +1,236 @@
+/// Get set up: the steps that set Nuzky up beside the one shown, each done or skipped; it goes on where it was left, also after
+/// Nuzky quit.
+namespace nz.ui.setup
+
+pub const PLACE: nz.ui.Place = .Dialog
+/// Under the dialogs that its steps open, over Settings.
+pub const ORDER: i64 = -4
+
+@derive(Copy, Eq, Show) pub enum Step { Captions, Vision, Music, Ai }
+@derive(Copy, Eq, Show) pub enum Reached { Done, Skipped }
+
+pub const STEPS: [Step; 4] = [.Captions, .Vision, .Music, .Ai]
+
+pub struct State {
+    /// The steps that are done or skipped.
+    reached: Vec<(Step, Reached)> = []
+    pub current: Step = .Captions
+}
+
+pub enum Msg {
+    Close
+    Show { step: Step }
+    /// The arrows, Home and End in the list of steps.
+    Go { step: Step }
+    Skip
+    Sample
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Setup(m)) }
+
+/// The one button of a step in the footer. `locked`: it waits for an agent that edits.
+pub struct Way { pub key: str, pub label: str, pub does: nz.ui.Msg, pub primary: bool = true, pub locked: bool = false, pub off: Option<str> = .None }
+
+priv const KEY: str = "nuzky.setup"
+
+pub fn Step.id(s: Step) -> str { match s { .Captions => "captions", .Vision => "vision", .Music => "music", .Ai => "ai" } }
+pub fn Step.title(s: Step) -> str { match s { .Captions => "Captions model", .Vision => "Face and person models", .Music => "Music from YouTube", .Ai => "Connect your AI" } }
+
+/// The step itself, `w` wide; `quiet` as a part of Settings, where its words are muted.
+pub fn Step.draw(s: Step, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, quiet: bool) {
+    match s {
+        .Captions => nz.ui.setup.captions.body(e, mut u, w, quiet)
+        .Vision => nz.ui.setup.vision.body(e, mut u, quiet)
+        .Music => nz.ui.setup.music.body(e, mut u, quiet)
+        .Ai => nz.ui.setup.ai.body(e, mut u, w)
+    }
+}
+
+pub fn Step.way(s: Step, e: nz.ui.Editor) -> Option<Way> {
+    match s { .Captions => nz.ui.setup.captions.way(e), .Vision => nz.ui.setup.vision.way(e), .Music => nz.ui.setup.music.way(e), .Ai => nz.ui.setup.ai.way(e) }
+}
+
+pub fn reached(e: nz.ui.Editor, s: Step) -> Option<Reached> { for r in e.screens.setup.reached { if r.0 == s { return .Some(r.1) } }; .None }
+pub fn is_done(e: nz.ui.Editor, s: Step) -> bool { reached(e, s) == .Some(.Done) }
+
+/// How many steps are done, and how many are neither done nor skipped.
+pub fn counts(e: nz.ui.Editor) -> (u64, u64) {
+    let (done, left) = (0u64, 0u64)
+    for s in STEPS { match reached(e, s) { .Some(.Done) => done += 1, .Some(_) => (), .None => left += 1 } }
+    (done, left)
+}
+
+/// "a, b, and c".
+pub fn listed(parts: [str]) -> str {
+    let n = parts.len()
+    if n < 3 { return nz.ui.usage.listed(parts) }
+    let out = ""
+    for i in 0..n { if i > 0 { out.push(if i + 1 == n { ", and " } else { ", " }) }; out.push(parts[i]) }
+    out
+}
+
+/// Whether this step is on screen now, so what happens to it needs no toast.
+pub fn shows_step(e: nz.ui.Editor, s: Step) -> bool { e.setup is .Some(_) && e.screens.setup.current == s }
+
+/// Opens it on a step by its id, or where it was left.
+pub fn open(mut e: nz.ui.Editor, step: str) {
+    for s in STEPS { if s.id() == step { e.screens.setup.current = s } }
+    e.setup = .Some(step.clone())
+    keep(mut e)
+    e.occupy("setup", true)
+    shown(mut e)
+}
+
+fn close(mut e: nz.ui.Editor) { e.setup = .None; e.occupy("setup", false) }
+
+/// The step that came to show reads what it needs.
+priv fn shown(mut e: nz.ui.Editor) {
+    match e.screens.setup.current {
+        .Captions => nz.ui.setup.captions.opened(mut e)
+        .Vision => nz.ui.setup.vision.opened(mut e)
+        .Music => nz.ui.setup.music.opened(mut e)
+        .Ai => nz.ui.setup.ai.opened(mut e)
+    }
+}
+
+priv fn show(mut e: nz.ui.Editor, s: Step) {
+    if e.screens.setup.current == s { return }
+    e.screens.setup.current = s
+    keep(mut e)
+    e.cmds.scroll("setup-body", 0.0)
+    shown(mut e)
+}
+
+priv fn mark(mut e: nz.ui.Editor, s: Step, r: Reached) {
+    if reached(e, s) == .Some(r) { return }
+    e.screens.setup.reached.retain { k => k.0 != s }
+    e.screens.setup.reached.push((s, r))
+    keep(mut e)
+}
+
+pub fn finish(mut e: nz.ui.Editor, s: Step) { mark(mut e, s, .Done) }
+
+priv fn keep(mut e: nz.ui.Editor) {
+    let states = std.json.object()
+    for s in STEPS { if reached(e, s) is .Some(r) { states.push(s.id(), .Str(if r is .Done { "done" } else { "skipped" })) } }
+    let kept = std.json.object()
+    kept.push("states", states.finish())
+    kept.push("current", .Str(e.screens.setup.current.id()))
+    e.stored.set(KEY, kept.finish().encode())
+}
+
+/// Reads what an earlier run kept.
+priv fn read(mut e: nz.ui.Editor) {
+    let .Some(v) = e.stored.json(KEY) else { return }
+    if v.get("states") is .Some(states) { for s in STEPS { if states.text(s.id()) is .Some(r) { if r == "done" { e.screens.setup.reached.push((s, .Done)) } else if r == "skipped" { e.screens.setup.reached.push((s, .Skipped)) } } } }
+    if v.text("current") is .Some(id) { for s in STEPS { if s.id() == id { e.screens.setup.current = s } } }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => { read(mut e); nz.ui.setup.vision.look(mut e) }
+        _ => ()
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Close => close(mut e)
+        .Show { step } => show(mut e, step)
+        .Go { step } => { show(mut e, step); e.cmds.focus(tab_key(step)) }
+        .Skip => {
+            let s = e.screens.setup.current
+            mark(mut e, s, .Skipped)
+            for i in 0..STEPS.len() - 1 { if STEPS[i] == s { show(mut e, STEPS[i + 1]); break } }
+            e.cmds.focus_next(if s is .Ai { "step-way" } else { "setup-next" })
+        }
+        .Sample => { close(mut e); e.tell(.Command { id: "tour" }) }
+    }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.setup is .Some(_) }
+
+fn tab_key(s: Step) -> str { "setup-tab-${s.id()}" }
+
+priv const W: f32 = 363.0
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.setup
+    let now = s.current
+    let (done, _) = counts(e)
+    let h = std.num.min<f32>(560.0, u.size().1 - 48.0)
+    u.dialog("setup", "Get set up", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: 640.0, h: .Px(h), scrim: 0.55, focus: tab_key(now) }) { mut u =>
+        u.stack("setup-head", w: .Fill, h: .Px(40.0)) { mut u =>
+            u.col("titles", w: .Fill, gap: 2.0) { mut u =>
+                u.label("Get set up", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+                u.row("setup-count", h: .Px(16.0)) { mut u => u.label("$done of ${STEPS.len()} done", ink: nz.ui.kit.MUTED, tabular: true) }
+            }
+            u.put("setup-close-at", nz.ui.kit.Spot { x: 570.0, y: -2.0, w: 28.0, h: 28.0 }, nz.ui.kit.Lay {}) { mut u => u.icon_button("setup-close", "Close", nz.ui.icons.X, me(.Close), round: true, box: 28.0) }
+        }
+        u.row("setup-in", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+            u.col("setup-rail", w: .Px(196.0), h: .Fill, gap: 2.0) { mut u => for i in 0..STEPS.len() { tab(e, mut u, i) } }
+            u.row("divider", w: .Px(33.0), h: .Fill, justify: .Center) { mut u => u.shape("line", w: .Px(1.0), h: .Fill, fill: nz.ui.kit.white(0.07)) }
+            u.col("setup-panel", w: .Fill, h: .Fill) { mut u =>
+                u.label(now.title(), size: 15.0, weight: .Semibold, heading: true)
+                let wide = u.gutter("setup-body")
+                u.scroll("setup-body", nz.ui.kit.Lay { w: .Fill, h: .Fill }, false) { mut u => let w = W - wide
+                    u.col("step-${now.id()}", w: .Px(w)) { mut u => now.draw(e, mut u, w, false) } }
+                if now.foot(e) { u.col("step-foot", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => now.draw_foot(e, mut u) } }
+                foot(e, mut u, now)
+            }
+        }
+    }
+}
+
+/// What of the step stays in view while the rest scrolls: how a download goes.
+pub fn Step.foot(s: Step, e: nz.ui.Editor) -> bool { match s { .Captions => nz.ui.setup.captions.has_foot(e), .Vision => nz.ui.setup.vision.has_foot(e), _ => false } }
+pub fn Step.draw_foot(s: Step, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { match s { .Captions => nz.ui.setup.captions.foot(e, mut u), .Vision => nz.ui.setup.vision.foot(e, mut u), _ => () } }
+
+priv fn tab(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64) {
+    let (s, last) = (STEPS[i], STEPS.len() - 1)
+    let (key, on, state) = (tab_key(s), e.screens.setup.current == s, reached(e, s))
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Go { step: STEPS[to] })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { 0u64 }), (.Down, std.num.min<u64>(i + 1, last)), (.Home, 0u64), (.End, last)]]
+    let fill = if on { nz.ui.kit.white(0.08) } else if u.is_over(key) { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), group: u.child_group("steps"), home: on, keys }
+    let says = "${s.title()}${match state { .Some(.Done) => " Done", .Some(_) => " Skipped", .None => "" }}"
+    u.press(key, says, nz.ui.kit.Lay { w: .Fill, radius: 8.0, gap: 10.0, align: .Start, pad: nz.ui.kit.pad(10.0, 6.0), fill }, move how, me(.Show { step: s })) { mut u =>
+        let done = state == .Some(.Done)
+        let ring = state == .Some(.Skipped)
+        u.row("number", w: .Px(20.0), h: .Px(20.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if done { nz.ui.kit.ACCENT_STRONG } else if ring { nz.ui.kit.CLEAR } else { nz.ui.kit.white(0.09) }, line: if ring { nz.ui.kit.white(0.25) } else { nz.ui.kit.CLEAR }, line_w: 1.5) { mut u =>
+            if done { u.tick(12.0, 3.0, nz.ui.kit.white(1.0)) } else { u.label("${i + 1}", size: 11.0, weight: .Semibold, tabular: true, ink: if ring { nz.ui.kit.MUTED } else { nz.ui.kit.FG }) }
+        }
+        u.col("words", w: .Fill, pad: nz.ui.kit.Edges { top: 1.0 }) { mut u =>
+            u.label(s.title(), weight: if on { .Medium } else { .Regular }, fit: .Wrap)
+            if state is .Some(r) { u.label(if r is .Done { "Done" } else { "Skipped" }, size: 12.0, ink: nz.ui.kit.MUTED) }
+        }
+    }
+}
+
+priv fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: Step) {
+    let state = reached(e, now)
+    u.row("setup-foot", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+        u.put("sample-at", nz.ui.kit.Spot { x: -12.0, y: 0.0, w: 150.0, h: 32.0 }, nz.ui.kit.Lay {}) { mut u => u.button("setup-sample", "Try the sample video", me(.Sample), look: .Words) }
+        u.space()
+        if now.way(e) is .Some(w) { u.locked("way-lock", if w.locked { e.lock() } else { .None }, nz.ui.kit.Lay { w: .Hug }) { mut u => u.button(w.key, w.label, w.does.clone(), pill: true, look: if w.primary { .Primary } else { .Secondary }, off: w.off.clone()) } }
+        if state is .None { u.button("setup-skip", "Skip", me(.Skip), pill: true) }
+        else if !(now is .Ai) { u.button("setup-next", "Next", me(.Show { step: after(now) }), pill: true, look: .Primary) }
+        else { u.button("setup-next", "Done", me(.Close), pill: true, look: if state == .Some(.Skipped) { .Secondary } else { .Primary }) }
+    }
+}
+
+priv fn after(s: Step) -> Step { match s { .Captions => .Vision, .Vision => .Music, _ => .Ai } }
+
+/// How far a step's download is, with Stop.
+pub fn download(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, label: str, progress: f64, stop: str, move does: nz.ui.Msg) {
+    u.unlocked { mut u =>
+        u.col("step-download", w: .Fill, gap: 6.0) { mut u =>
+            u.row("said", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.spinner(13.0)
+                u.label(text, size: 12.0, fit: .Cut)
+                if progress > 0.0 { u.label("${std.f64.round(progress * 100.0).to_i64()}%", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
+                u.button("step-stop", "Stop", does.clone(), look: .Ghost, h: 28.0, side: .Some(8.0), name: stop.clone())
+            }
+            u.progress("step-progress", label, progress)
+        }
+    }
+}

@@ -169,7 +169,7 @@ pub struct Exports {
 pub struct Updates { pub checks: bool = false, pub way: nz.app.api.Way = .Nuzky, pub note: Option<str> = .None }
 
 /// What of the state a change of which other parts follow.
-@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool, showing: Showing, tab: Option<Tab>, exporting: bool }
+@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool, showing: Showing, tab: Option<Tab>, exporting: bool, pane: Option<nz.ui.settings.Pane>, target: Option<str> }
 
 /// What the preview shows: the project's picture, or a picture in its place.
 @derive(Copy, Eq, Show) pub enum Showing { Timeline, Item, Version, Compared, Cover, Reels }
@@ -279,6 +279,9 @@ pub struct Editor {
     pub window_full: bool = false
     /// The computer's time zone, which the shell gives at the start and when the window comes to the front.
     pub zone: nz.ui.time.Zone = nz.ui.time.Zone {}
+    /// The person's home folder and the one the system keeps videos in, which the shell gives at the start.
+    pub home: Option<str> = .None
+    pub videos: Option<str> = .None
     /// Whether the preview's own window fills its screen; the shell says so too.
     pub preview_full: bool = false
     /// The projects whose format the person picked, which their first screen recording leaves alone, by path.
@@ -295,6 +298,11 @@ pub struct Editor {
     pub held: nz.ui.kit.Held = .No
     /// The tags of the toasts that show, as of the last message of the window.
     pub toasts: Vec<str> = []
+    /// Whether a dialog, a popover or a menu is open over the window, whether the window is in front, and how many messages the
+    /// person's hands sent, so a restart never cuts into what they are doing.
+    pub covered: bool = false
+    pub front: bool = true
+    pub touches: u64 = 0
     /// Changes of one caption's look or place go to every caption of its track.
     pub all_captions: bool = true
     /// Jobs whose failure a screen tells itself, so the frame does not.
@@ -312,7 +320,7 @@ pub struct Editor {
     inbox: std.VecDeque<Delivery> = std.VecDeque.new<Delivery>()
     offers: Vec<Step> = []
     gesture: u64 = 0
-    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false, showing: .Timeline, tab: .None, exporting: false }
+    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false, showing: .Timeline, tab: .None, exporting: false, pane: .None, target: .None }
     opened_from: u64 = 0
     opened_to: u64 = 0
     stopping: Vec<str> = []
@@ -393,10 +401,16 @@ pub enum News {
     WentHome
     /// The last change of the open project is on the disk.
     Saved
+    /// Something that took the whole attention closed, such as the tour, Get set up or the keys question.
+    Freed
+    /// An agent's question for a model came or went (`Editor.questions`).
+    Questions
     /// Another tab of the library shows, or the library opened or closed.
     Library
     /// The preview shows something else: a media item, the cover, reels, a comparison, or the timeline again.
     Shows(Showing)
+    /// Settings opened, shows another pane or another of its rows, or closed (`Editor.settings`).
+    Settings
     /// The window came to the front.
     Front
     Job(nz.app.api.JobEvent)
@@ -492,5 +506,5 @@ pub fn Editor.settled(e: Editor) -> bool { e.page is .Editor && e.snap is .Some(
 /// Something that takes the whole attention opens (`on`) or closes, by a name of its own.
 pub fn Editor.occupy(mut e: Editor, name: str, on: bool) {
     e.busy_with.retain { n => n != name }
-    if on { e.busy_with.push(name.clone()) } else { e.cmds.send(.Inner(.AskKeys)) }
+    if on { e.busy_with.push(name.clone()) } else { e.cmds.send(.Inner(.AskKeys)); e.tell(.Freed) }
 }

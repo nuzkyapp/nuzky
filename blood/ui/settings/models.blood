@@ -1,0 +1,29 @@
+/// Settings › Models: the captions model and its language, the names it spells the person's way, the face and person models as in
+/// Get set up, and the voices of Read aloud.
+namespace nz.ui.settings.models
+
+pub fn opened(mut e: nz.ui.Editor) {
+    nz.ui.setup.captions.opened(mut e)
+    nz.ui.setup.vision.opened(mut e)
+    nz.ui.settings.names.opened(mut e)
+    nz.ui.settings.voices.opened(mut e)
+}
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    step(e, mut u, "speech", "Captions and transcript", .Captions)
+    nz.ui.settings.names.section(e, mut u)
+    step(e, mut u, "vision", "Faces and people", .Vision)
+    nz.ui.settings.voices.section(e, mut u)
+}
+
+/// A step of Get set up as a part of a pane, with its own button under it in place of the setup's footer.
+pub fn step(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, title: str, what: nz.ui.setup.Step) {
+    nz.ui.settings.parts.lit_part(e, mut u, "step-$id", id) { mut u =>
+        u.label(title, size: 12.0, weight: .Semibold, ink: nz.ui.kit.MUTED, heading: true)
+        what.draw(e, mut u, nz.ui.settings.parts.W, true)
+        if what.foot(e) { u.col("step-foot", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => what.draw_foot(e, mut u) } }
+        if what.way(e) is .Some(w) { u.locked("step-lock", if w.locked { e.lock() } else { .None }, nz.ui.kit.Lay { w: .Fill }) { mut u =>
+            u.row("step-ways", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.button(w.key, w.label, w.does.clone(), pill: true) }
+        } }
+    }
+}

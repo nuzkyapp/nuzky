@@ -1,0 +1,295 @@
+/// Captions model: the spoken language, the model, and Download for everything the first transcript in it needs. Settings › Models
+/// shows it too and also offers Remove.
+namespace nz.ui.setup.captions
+
+pub const JOB: str = "speech-model:setup"
+priv const STOP: str = "Stop downloading the speech model"
+
+pub struct State {
+    models: Option<Vec<nz.app.speech.SpeechModel>> = .None
+    /// What there is to download, with the language it was read for, so no number stands beside another one.
+    setup: Option<(str, nz.app.speech.SpeechSetup)> = .None
+    error: Option<str> = .None
+    /// What the last Remove did.
+    removed: Option<str> = .None
+    /// The model and the language of the last Download, so Try again and Resume download go on with that alone.
+    asked: Option<(str, str)> = .None
+    /// The model just removed, whose sentence waits for what is used now.
+    leaving: Option<(str, str, bool)> = .None
+}
+
+pub enum Msg {
+    Models
+    Setup { language: str }
+    Language { code: str }
+    Pick { model: str }
+    /// The pick is kept: what is left to download may be another.
+    Picked
+    Remove { model: str }
+    Card
+    Download
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SetupCaptions(m)) }
+
+/// An error of an earlier showing, and what Remove said then, go; a download that was asked for stays.
+pub fn opened(mut e: nz.ui.Editor) {
+    e.screens.setup_captions.error = .None
+    e.screens.setup_captions.removed = .None
+    read(mut e)
+}
+
+priv fn read(mut e: nz.ui.Editor) { e.ask_app(.SpeechModels, me(.Models)); read_setup(mut e) }
+
+priv fn read_setup(mut e: nz.ui.Editor) { let language = e.screens.speech.language.clone(); e.ask_app(.SpeechSetup { language: language.clone() }, me(.Setup { language })) }
+
+priv fn shown(e: nz.ui.Editor) -> bool { nz.ui.setup.shows_step(e, .Captions) || e.settings.shows(.Models) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Language { code } => { e.screens.setup_captions.removed = .None; nz.ui.speech.update(mut e, .Language { code }); read(mut e) }
+        .Pick { model } => { e.screens.setup_captions.removed = .None; nz.ui.speech.set_model(mut e, model, .Some(Box.new(me(.Picked)))) }
+        .Picked => read_setup(mut e)
+        .Remove { model } => {
+            e.screens.setup_captions.error = .None
+            e.screens.setup_captions.removed = .None
+            e.ask_app(.RemoveSpeechModel { id: model.clone() }, me(.Remove { model }))
+        }
+        .Card => { e.screens.setup_captions.error = .None; e.ask_app(.UseSpeechCard, me(.Card)) }
+        .Download => {
+            let (model, language) = (e.screens.speech.model.clone(), e.screens.speech.language.clone())
+            e.screens.setup_captions.asked = .Some((model.clone(), language.clone()))
+            e.screens.setup_captions.error = .None
+            e.ask_app(.StartSpeechSetup { model, language }, me(.Download))
+        }
+        _ => ()
+    }
+}
+
+/// Where the problem of what was just asked for shows.
+priv fn failed(mut e: nz.ui.Editor, message: str) {
+    e.screens.setup_captions.asked = .Some((e.screens.speech.model.clone(), e.screens.speech.language.clone()))
+    e.screens.setup_captions.error = .Some(nz.ui.plain.text(message))
+}
+
+priv fn label_of(e: nz.ui.Editor, id: str) -> str { if e.screens.setup_captions.models is .Some(all) { for m in all { if m.id == id { return m.label.clone() } } }; id.clone() }
+
+priv fn downloaded(e: nz.ui.Editor, id: str) -> bool { if e.screens.setup_captions.models is .Some(all) { for m in all { if m.id == id { return m.downloaded } } }; false }
+
+/// The step is done once the model captions use is here.
+priv fn settle(mut e: nz.ui.Editor) { if downloaded(e, e.screens.speech.model) { nz.ui.setup.finish(mut e, .Captions) } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Models => match move answer {
+            .SpeechModels(all) => { e.screens.setup_captions.models = .Some(all); settle(mut e) }
+            .Failed { message } => e.screens.setup_captions.error = .Some(nz.ui.plain.text(message))
+            _ => ()
+        }
+        .Setup { language } => match move answer {
+            .SpeechSetup(setup) => {
+                if language != e.screens.speech.language { return }
+                if std.mem.take(mut e.screens.setup_captions.leaving) is .Some((_, name, used)) { e.screens.setup_captions.removed = .Some(gone(e, name, used, setup)) }
+                e.screens.setup_captions.setup = .Some((language, setup))
+                nz.ui.speech.follow(mut e, .None)
+            }
+            .Failed { message } => e.screens.setup_captions.error = .Some(nz.ui.plain.text(message))
+            _ => ()
+        }
+        .Remove { model } => match move answer {
+            .RemoveSpeechModel(all) => {
+                let name = label_of(e, model)
+                let used = model == e.screens.speech.model
+                e.screens.setup_captions.models = .Some(all)
+                e.screens.setup_captions.asked = .None
+                e.screens.setup_captions.leaving = .Some((model.clone(), name, used))
+                e.cmds.focus("model-$model")
+                read_setup(mut e)
+            }
+            .Failed { message } => failed(mut e, message)
+            _ => ()
+        }
+        .Card => if answer is .Failed { message } { failed(mut e, message) } else { read_setup(mut e); e.cmds.focus_next("model-${e.screens.speech.model}") }
+        .Download => if answer is .Failed { message } { e.screens.setup_captions.error = .Some(nz.ui.plain.text(message)) } else { e.cmds.focus_next("step-stop") }
+        _ => ()
+    }
+}
+
+/// What captions use now that a model is removed.
+priv fn gone(e: nz.ui.Editor, name: str, used: bool, setup: nz.app.speech.SpeechSetup) -> str {
+    if !used { return "$name is removed." }
+    let next = label_of(e, setup.automatic)
+    let here = setup.models.any({ m => m.id == setup.automatic && m.missing_mb == 0 })
+    if here { "$name is removed. Captions now use $next." } else { "$name is removed. The next captions download $next first." }
+}
+
+/// Every download of a speech model, also an agent's, changes what is here and what is left.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    let .Job(j) = news else { return }
+    if j.kind != "speech-model" { return }
+    if j.status == "running" { if j.progress == 0.0 && shown(e) { read(mut e) }; return }
+    if j.id == JOB {
+        if j.status == "done" { nz.ui.setup.finish(mut e, .Captions) }
+        if j.status == "failed" && nz.ui.setup.shows_step(e, .Captions) { e.tell_itself(j.id) }
+    }
+    if shown(e) { read(mut e); e.cmds.focus_next(if j.id == JOB && j.status == "done" { "setup-next" } else { "step-way" }) }
+}
+
+/// What the download asked for came to, while the same is chosen.
+priv fn again(e: nz.ui.Editor) -> str {
+    if e.screens.setup_captions.asked != .Some((e.screens.speech.model.clone(), e.screens.speech.language.clone())) { return "" }
+    if e.job(JOB) is .Some(j) { j.status.clone() } else { "" }
+}
+
+priv fn running(e: nz.ui.Editor) -> bool { e.job(JOB) is .Some(j) && j.status == "running" }
+
+/// What is still missing: each part with its size, and what of it is left.
+priv fn parts(e: nz.ui.Editor, setup: nz.app.speech.SpeechSetup) -> Vec<(str, u32, u32)> {
+    let model = e.screens.speech.model.clone()
+    let (left, size) = (0u32, 0u32)
+    for m in setup.models { if m.id == model { left = m.missing_mb } }
+    if e.screens.setup_captions.models is .Some(all) { for m in all { if m.id == model { size = m.size_mb } } }
+    let every = [("the ${label_of(e, model)} model", left, size), ("the ${nz.ui.speech.language_name(setup.language)} word timing model", setup.word_timing_missing_mb, setup.word_timing_mb ?? 0), ("the voice detector", setup.voice_detector_missing_mb, 0u32)]
+    [p.clone() for p in every if p.1 > 0]
+}
+
+priv fn missing(e: nz.ui.Editor) -> u32 { let sum: u32 = 0; if e.screens.setup_captions.setup is .Some((_, setup)) { for p in parts(e, setup) { sum += p.1 } }; sum }
+
+pub fn way(e: nz.ui.Editor) -> Option<nz.ui.setup.Way> {
+    let s: view State = e.screens.setup_captions
+    if s.models is .None || s.setup is .None || running(e) { return .None }
+    let mb = missing(e)
+    if mb == 0 && downloaded(e, e.screens.speech.model) { return .None }
+    let was = again(e)
+    let label = if was == "failed" { "Try again" } else if was == "cancelled" { "Resume download" } else if mb > 0 { "Download $mb MB" } else { "Download" }
+    .Some(nz.ui.setup.Way { key: "step-way", label, does: me(.Download), primary: !nz.ui.setup.is_done(e, .Captions), locked: true })
+}
+
+pub fn has_foot(e: nz.ui.Editor) -> bool {
+    let s: view State = e.screens.setup_captions
+    if s.models is .None || s.setup is .None { return false }
+    running(e) || problem(e) is .Some(_) || again(e) is "failed" | "cancelled" || s.removed is .Some(_) || missing(e) > 0
+}
+
+priv fn problem(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.setup_captions
+    if s.asked == .Some((e.screens.speech.model.clone(), e.screens.speech.language.clone())) { s.error.clone() } else { .None }
+}
+
+priv fn failure(e: nz.ui.Editor) -> str {
+    let message: str = if e.job(JOB) is .Some(j) { (j.message ?? "").clone() } else { "" }
+    nz.ui.plain.text(message)
+}
+
+pub fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.setup_captions
+    let small = nz.ui.kit.Type { size: 12.0, fit: .Wrap }
+    let quiet = nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..small }
+    if e.job(JOB) is .Some(j) && j.status == "running" { nz.ui.setup.download(mut u, (j.phase ?? "Starting").clone(), "Downloading the speech model", j.progress.to_f64(), STOP, .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: JOB }) })); return }
+    if problem(e) is .Some(why) { nz.ui.settings.parts.told(mut u, "step-problem", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, why, small); return }
+    match again(e) {
+        "failed" => {
+            let why = failure(e)
+            nz.ui.setup.vision.told_with_logs(mut u, why, !why.contains("MODEL_WEAK"))
+        }
+        "cancelled" => u.label("Stopped. Resume download goes on where it stopped.", quiet)
+        _ => if s.removed is .Some(text) { u.label(text, small) } else if s.setup is .Some((_, setup)) {
+            let all = [ "${if p.1 < p.2 { "the rest of " } else { "" }}${p.0} (${p.1} MB)" for p in parts(e, setup)]
+            if !all.is_empty() { u.label("Download gets ${nz.ui.setup.listed(all)}.", nz.ui.kit.Type { tabular: true, ..quiet }) }
+        }
+    }
+}
+
+/// How many words the model gets wrong in the language and how much quicker than Most accurate it is, as Nuzky measured.
+priv fn facts(f: nz.app.speech.SpeechSetupModel, language: str, whole: bool) -> str {
+    let out: Vec<str> = []
+    if f.words_wrong is .Some(n) { out.push("${std.f64.round(n).to_i64()}% of words wrong${if whole { " in ${nz.ui.speech.language_name(language)}" } else { "" }}") }
+    if f.quicker is .Some(x) { if x > 0 { out.push("$x× quicker${if whole { " than Most accurate" } else { "" }}") } }
+    std.text.join(out, " · ")
+}
+
+priv fn good_in(f: nz.app.speech.SpeechSetupModel) -> str { if f.good_in.len() == nz.ui.speech.LANGUAGES.len() - 1 { "Good in every language here" } else { "Good in ${nz.ui.setup.listed([nz.ui.speech.language_name(code) for code in f.good_in])}" } }
+
+pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, manage: bool) {
+    let s: view State = e.screens.setup_captions
+    if s.models is .None || s.setup is .None {
+        if s.error is .Some(why) { u.col("unread", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => nz.ui.settings.parts.told(mut u, "why", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.DANGER, "Could not read the models: $why", nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap }) } }
+        return
+    }
+    let .Some(models) = s.models else { return }
+    let .Some(known) = s.setup else { return }
+    let setup: view nz.app.speech.SpeechSetup = known.1
+    u.locked("captions-lock", e.lock(), nz.ui.kit.Lay { w: .Fill }) { mut u => u.col("captions-in", w: .Fill, gap: 12.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => chosen(e, mut u, w, manage, models, setup) } }
+}
+
+priv fn hint(language: str, setup: nz.app.speech.SpeechSetup) -> str {
+    if setup.language == "auto" { return "Word times are measured in Czech and English; pick one to download its word timing model now." }
+    let name = nz.ui.speech.language_name(setup.language)
+    let before = if language == "auto" { "Nuzky hears what each video is spoken in, and goes with $name when it can't tell. " } else { "" }
+    "$before${if setup.word_timing_mb is .None { "Word times in $name are estimates, so a cut between words can land slightly off." } else { "$name has a word timing model, so cuts land between words." }}"
+}
+
+priv fn chosen(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, manage: bool, models: Vec<nz.app.speech.SpeechModel>, setup: nz.app.speech.SpeechSetup) {
+    let language = e.screens.speech.language.clone()
+    let quiet = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+    let busy: Option<str> = if running(e) { .Some("Wait for the download to finish") } else { .None }
+    u.labelled("Spoken language", hint(language, setup)) { mut u =>
+        if u.chooser("setup-language", "Spoken language", nz.ui.speech.language_name(language), busy.clone()) { u.menu("Spoken language", [nz.ui.kit.choice<nz.ui.Msg>(l.1, l.0 == language, me(.Language { code: l.0.clone() })) for l in nz.ui.speech.LANGUAGES]) }
+    }
+    u.col("models", w: .Fill, gap: 6.0) { mut u => for i in 0..models.len() { for f in setup.models { if f.id == models[i].id { card(e, mut u, w, manage, models, i, f, setup, busy) } } } }
+    if manage { u.label(why_chosen(e, setup), quiet) }
+    if !setup.card_failed { u.label(if !setup.gpu { "This computer recognises speech on its processor, so smaller models are much quicker." } else if setup.small_card { "This computer recognises speech on its graphics card, which has little memory for the largest model." } else { "This computer recognises speech on its graphics card." }, quiet); return }
+    u.row("card-failed", w: .Fill, gap: 12.0, align: .Center) { mut u =>
+        u.label("The graphics card closed Nuzky while it recognised speech, so the processor does it now and smaller models are much quicker. Update the graphics driver before you use the card again.", quiet)
+        u.button("use-card", "Use the graphics card", me(.Card), off: busy)
+    }
+}
+
+priv fn why_chosen(e: nz.ui.Editor, setup: nz.app.speech.SpeechSetup) -> str {
+    let model = e.screens.speech.model.clone()
+    if setup.picked is .Some(_) && model != setup.automatic { "You picked this model; pick ${label_of(e, setup.automatic)} to let Nuzky choose again. Transcripts and captions you already have stay as they are until you choose Transcribe again." }
+    else if model == setup.recommended { "Nuzky chose this model for this computer and language." } else { "Nuzky uses the most accurate model you have downloaded." }
+}
+
+priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, manage: bool, models: Vec<nz.app.speech.SpeechModel>, i: u64, f: nz.app.speech.SpeechSetupModel, setup: nz.app.speech.SpeechSetup, busy: Option<str>) {
+    let m: view nz.app.speech.SpeechModel = models[i]
+    let on = m.id == e.screens.speech.model
+    let part = !m.downloaded && f.missing_mb < m.size_mb
+    let removable = manage && (m.downloaded || part)
+    let id = m.id.clone()
+    let key = "model-$id"
+    let last = models.len() - 1
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Pick { model: models[to].id.clone() })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { last }), (.Down, if i < last { i + 1 } else { 0u64 })]]
+    let facts_line = facts(f, setup.language, manage)
+    let quiet = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
+    u.stack("card-$id", w: .Fill) { mut u =>
+        let over = u.is_over(key)
+        let fill = nz.ui.kit.white(if on || over && busy is .None { 0.08 } else { 0.055 })
+        let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, off: busy.clone(), on: .Some(on), space: true, skip: true, group: u.child_group("captions-model"), home: on, keys }
+        u.faded("fade", busy is .Some(_) || u.is_locked(), nz.ui.kit.Lay { w: .Fill }) { mut u =>
+        u.press(key, m.label, nz.ui.kit.Lay { w: .Fill, radius: 12.0, gap: 10.0, align: .Start, pad: nz.ui.kit.pad(12.0, 8.0), fill, line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 } }, move how, me(.Pick { model: id.clone() })) { mut u =>
+            u.col("dot", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.shape("ring", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.07) }, line: if on { nz.ui.kit.ACCENT_STRONG } else { nz.ui.kit.white(0.25) }, line_w: if on { 5.0 } else { 1.0 }) }
+            u.col("words", w: .Fill) { mut u =>
+                u.row("name", w: .Fill, h: .Px(20.0), gap: 8.0, align: .Center) { mut u =>
+                    u.label(m.label, weight: .Medium)
+                    if m.id == setup.recommended { u.label("Recommended", size: 12.0, weight: .Medium, ink: nz.ui.kit.FG.fade(0.7)) }
+                    u.space()
+                    u.label("${m.size_mb} MB", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+                }
+                if manage && facts_line != "" { u.col("facts", w: .Fill, pad: nz.ui.kit.Edges { bottom: 2.0 }) { mut u => u.label(facts_line, nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.85), tabular: true, fit: .Wrap, ..quiet }) } }
+                u.row("state", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                    u.label(if manage { good_in(f) } else { facts_line }, nz.ui.kit.Type { tabular: true, fit: .Wrap, ..quiet })
+                    if m.downloaded { u.row("here", gap: 4.0, align: .Center) { mut u => u.tick(12.0, 3.0, nz.ui.kit.OK); u.label("Downloaded", size: 12.0, line: 16.0) } }
+                    else { u.label(if part { "${m.size_mb - f.missing_mb} MB downloaded" } else { "Not downloaded" }, nz.ui.kit.Type { tabular: true, ..quiet }) }
+                    if removable { u.shape("room", w: .Px(68.0), h: .Px(1.0)) }
+                }
+            }
+        }
+        }
+        if removable {
+            u.row("remove-at", w: .Fill, h: .Fill, align: .End, justify: .End, pad: nz.ui.kit.Edges { right: 8.0, bottom: 4.0 }) { mut u =>
+                u.button("remove-$id", "Remove", me(.Remove { model: id.clone() }), look: .Words, h: 24.0, size: 12.0, side: .Some(8.0), name: "Remove the ${m.label} model, ${m.size_mb - f.missing_mb} MB", off: busy.clone())
+            }
+        }
+    }
+}

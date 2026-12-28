@@ -14,8 +14,6 @@ struct Press { path: str, x: f32, y: f32, add: bool, shift: bool }
 pub struct Dragged { pub paths: Vec<str>, pub x: f32, pub y: f32, pub over: Option<str> = .None }
 
 pub struct State {
-    /// How many steps of Get set up are done, and of how many, once it is known.
-    pub setup_steps: Option<(u64, u64)> = .None
     /// How many suggestions wait on Your style.
     pub suggestions: u64 = 0
     /// What the launcher handed over to search for.

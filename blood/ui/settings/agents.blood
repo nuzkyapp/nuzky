@@ -1,0 +1,180 @@
+/// Agents outside Nuzky, in Settings › AI: one click writes Nuzky into Claude Code's, Codex's or Antigravity CLI's own settings, a
+/// copy serves any other agent, and Agent access decides whether they may edit.
+namespace nz.ui.settings.agents
+
+pub struct State {
+    rows: Option<Vec<nz.app.api.Connection>> = .None
+    access: Option<nz.app.api.AgentAccess> = .None
+    /// The texts to copy, read when the pane shows.
+    setups: Vec<(nz.app.api.ConnectSetup, str)> = []
+    error: Option<str> = .None
+    busy: Option<nz.app.api.ConnectAgent> = .None
+}
+
+pub enum Msg {
+    Rows
+    Access
+    Setup { of: nz.app.api.ConnectSetup }
+    Connect { agent: nz.app.api.ConnectAgent }
+    SetAccess { on: bool, at_launch: bool }
+    Copy { of: nz.app.api.ConnectSetup }
+    /// Copies the command that connects it, for a Flatpak, which does not see the agent's settings.
+    ByHand { agent: nz.app.api.ConnectAgent }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsAgents(m)) }
+
+priv const COPIES: [(nz.app.api.ConnectSetup, str, str); 4] = [(.Claude, "Claude Desktop", "Claude Desktop"), (.Cursor, "Cursor", "Cursor"), (.Opencode, "OpenCode", "OpenCode"), (.Other, "Other agent", "your agent")]
+priv const READING: str = "Reading this app's location…"
+
+pub fn key_of(agent: nz.app.api.ConnectAgent) -> str { match agent { .ClaudeCode => "claude-code", .Codex => "codex", .Antigravity => "gemini" } }
+pub fn id_of(agent: nz.app.api.ConnectAgent) -> nz.agent.AgentId { match agent { .ClaudeCode => .Claude, .Codex => .Codex, .Antigravity => .Antigravity } }
+
+pub fn opened(mut e: nz.ui.Editor) {
+    e.screens.settings_agents = State {}
+    e.ask_app(.AgentConnections, me(.Rows))
+    e.ask_app(.AgentAccess, me(.Access))
+    for (of, _, _) in COPIES { e.ask_app(.AgentSetup { setup: of }, me(.Setup { of })) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Connect { agent } => { e.screens.settings_agents.busy = .Some(agent); e.screens.settings_agents.error = .None; e.ask_app(.ConnectAgent { agent }, me(.Connect { agent })) }
+        .SetAccess { on, at_launch } => { e.screens.settings_agents.error = .None; e.ask_app(.SetAgentAccess { on, at_launch }, me(.SetAccess { on, at_launch })) }
+        .Copy { of } => {
+            let text: Option<str> = .None
+            for s in e.screens.settings_agents.setups { if s.0 == of { text = .Some(s.1.clone()) } }
+            let .Some(setup) = text else { return }
+            e.screens.settings_agents.error = .None
+            e.cmds.copy_text(setup)
+            let next = if e.screens.settings_agents.access is .Some(a) { if !a.on { " Turn on Agent access so it can edit." } else if !a.at_launch { " Check Turn on when Nuzky starts so it can edit after a restart too." } else { "" } } else { " Turn on Agent access so it can edit." }
+            for (s, _, name) in COPIES { if s == of { good(mut e, "Copied the setup for $name.$next") } }
+        }
+        .ByHand { agent } => {
+            let .Some(row) = row_of(e, agent) else { return }
+            let .Some(text) = row.by_hand else { return }
+            e.screens.settings_agents.error = .None
+            e.cmds.copy_text(text)
+            e.ask_app(.SetAgentAccess { on: true, at_launch: true }, me(.ByHand { agent }))
+        }
+        _ => ()
+    }
+}
+
+priv fn row_of(e: nz.ui.Editor, agent: nz.app.api.ConnectAgent) -> Option<nz.app.api.Connection> { if e.screens.settings_agents.rows is .Some(all) { for r in all { if r.agent == agent { return .Some(r.clone()) } } }; .None }
+
+priv fn good(mut e: nz.ui.Editor, text: str) { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+
+/// What the file it was written over says about where the old settings are.
+priv fn kept(c: nz.app.api.Connection) -> str { if c.backups.len() > 1 { " Your old settings are backed up next to them." } else if c.backups.len() == 1 { " Your old settings are in ${c.backups[0]}." } else { "" } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Connect { .. } { e.screens.settings_agents.busy = .None }
+    match move answer {
+        .Failed { message } => { e.screens.settings_agents.error = .Some(nz.ui.plain.text(message)); return }
+        .AgentConnections(all) => e.screens.settings_agents.rows = .Some(all)
+        .AgentAccess(now) | .SetAgentAccess(now) => {
+            e.screens.settings_agents.access = .Some(now)
+            if about is .ByHand { agent } { if row_of(e, agent) is .Some(r) { good(mut e, if agent is .Antigravity { "Copied the setup. It says where to put it. Then restart ${r.name}." } else { "Copied. Run it in a terminal, then restart ${r.name} and ask it to edit your video." }) } }
+        }
+        .AgentSetup(text) => if about is .Setup { of } { e.screens.settings_agents.setups.push((of, text)) }
+        .ConnectAgent(done) => {
+            if e.screens.settings_agents.rows is .Some(all) { e.screens.settings_agents.rows = .Some([if r.agent == done.agent { done.clone() } else { r.clone() } for r in all]) }
+            e.ask_app(.AgentAccess, me(.Access))
+            e.cmds.focus_next(if first_open(e) is .Some(next) { "connect-${key_of(next)}" } else { "agent-access-switch" })
+            good(mut e, "${done.name} is connected. Restart ${done.name}, then ask it to edit your video.${kept(done)}")
+        }
+        _ => ()
+    }
+}
+
+/// The first agent there is something to do about.
+priv fn first_open(e: nz.ui.Editor) -> Option<nz.app.api.ConnectAgent> { if e.screens.settings_agents.rows is .Some(all) { for r in all { if !(r.state is .Connected | .Unreadable) { return .Some(r.agent) } } }; .None }
+
+priv fn state_text(r: nz.app.api.Connection, access: Option<nz.app.api.AgentAccess>) -> str {
+    match r.state {
+        .Connected => if access is .Some(a) && !a.on { "Connected. Agent access is off" } else { "Connected" }
+        .Other => "Set up for another copy of Nuzky or turned off"
+        .Missing => "Not connected"
+        .Unreadable => "Its settings file could not be read"
+        .Hidden => "Flatpak hides its settings from Nuzky"
+    }
+}
+
+pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.settings_agents
+    let quiet = nz.ui.settings.parts.QUIET
+    let hidden = if s.rows is .Some(all) { all.any({ r => r.state is .Hidden }) } else { false }
+    u.col("agents-in", w: .Fill, gap: 12.0) { mut u =>
+        nz.ui.settings.parts.box(mut u, "agent-rows") { mut u =>
+            if s.access is .Some(a) { u.locked("access-lock", e.lock(), nz.ui.kit.Lay { w: .Fill }) { mut u => access(e, mut u, a) } }
+            if s.rows is .Some(all) { for r in all { row(e, mut u, r) } }
+            else if s.error is .None { nz.ui.settings.parts.rule(mut u); u.col("agents-reading", w: .Fill, pad: nz.ui.kit.pad(14.0, 12.0)) { mut u => u.label("Reading the agents' settings…", quiet) } }
+        }
+        u.col("copies", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+            u.label("Copy the setup for another agent", quiet)
+            u.row("copy-buttons", w: .Fill, gap: 8.0) { mut u =>
+                for (of, label, _) in COPIES {
+                    u.drawn_button("copy-${std.text.lower(label).replace(" ", "-")}", label, me(.Copy { of }), pill: true, off: if s.setups.len() < COPIES.len() { .Some(READING) } else { .None }) { mut u =>
+                        match of {
+                            .Claude => nz.ui.marks.mark(mut u, .Claude, 13.0, nz.ui.marks.Brand.Claude.color())
+                            .Cursor => nz.ui.marks.mark(mut u, .Cursor, 13.0, nz.ui.kit.FG)
+                            .Opencode => nz.ui.marks.mark(mut u, .Opencode, 13.0, nz.ui.kit.FG)
+                            _ => ()
+                        }
+                        u.label(label, weight: .Medium)
+                    }
+                }
+            }
+        }
+        if s.error is .Some(why) { nz.ui.settings.parts.told(mut u, "agents-problem", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.DANGER, why, nz.ui.kit.Type { size: 12.0, fit: .Wrap }) }
+        u.label(if hidden { "The command adds Nuzky to the agent's own settings, in place of another Nuzky there. Copying it also turns on Agent access." } else { "Connect backs up the agent's settings and adds only Nuzky. For Gemini, it also lets Antigravity CLI use Nuzky's tools without asking." }, quiet)
+        if e.allow_programs is .Some(command) {
+            u.col("allow-programs", w: .Fill) { mut u =>
+                u.label("To use these agents in Nuzky's own AI panel too, let Nuzky start programs outside Flatpak: run this in a terminal, then quit and open Nuzky again.", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+                let parts: Vec<str> = [p.clone() for p in command.split(" ")]
+                nz.ui.setup.command.boxed(e, mut u, "allow-command", parts, nz.ui.settings.parts.W)
+            }
+        }
+    }
+}
+
+priv fn access(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: nz.app.api.AgentAccess) {
+    nz.ui.settings.parts.lit_col(e, mut u, "agent-access", "agent-access") { mut u =>
+        u.col("in", w: .Fill, gap: 10.0, pad: nz.ui.kit.pad(14.0, 12.0)) { mut u =>
+            u.row("access", w: .Fill, gap: 12.0, align: .Center) { mut u =>
+                u.col("words", w: .Fill, gap: 2.0) { mut u =>
+                    u.label("Agent access", weight: .Semibold)
+                    u.label(if a.on { "Agents outside Nuzky can edit the open project" } else { "Off. Agents outside Nuzky can't edit" }, size: 12.0, ink: if a.on { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+                }
+                u.toggle("agent-access-switch", "Agent access", a.on, me(.SetAccess { on: !a.on, at_launch: a.at_launch }))
+            }
+            u.checkbox("agent-access-launch", "Turn on when Nuzky starts", a.at_launch, me(.SetAccess { on: a.on, at_launch: !a.at_launch }))
+        }
+    }
+}
+
+priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: nz.app.api.Connection) {
+    let s: view State = e.screens.settings_agents
+    let id = key_of(r.agent)
+    let works = r.state is .Connected && s.access is .Some(a) && a.on
+    nz.ui.settings.parts.rule(mut u)
+    u.row("agent-$id", w: .Fill, min_h: 59.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u =>
+        nz.ui.ai.mark(mut u, id_of(r.agent), 20.0)
+        u.col("words", w: .Fill, gap: 2.0) { mut u =>
+            u.label(r.name, weight: .Semibold)
+            u.row("state", w: .Fill, gap: 4.0, align: .Center) { mut u =>
+                if works { u.icon(nz.ui.icons.CHECK, size: 13.0, ink: nz.ui.kit.OK) }
+                if r.state is .Unreadable { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 13.0, ink: nz.ui.kit.WARN) }
+                u.label(state_text(r, s.access), size: 12.0, ink: if works { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+                if !(r.state is .Hidden) { u.label("· ${r.path}", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut) }
+            }
+            u.tip(r.problem ?? r.path)
+        }
+        if r.by_hand is .Some(_) { u.button("connect-$id", if r.agent is .Antigravity { "Copy setup" } else { "Copy command" }, me(.ByHand { agent: r.agent }), nz.ui.settings.parts.small()) }
+        else if !(r.state is .Connected) {
+            let off: Option<str> = if r.state is .Unreadable { .Some("Fix ${r.path} first; Nuzky does not change a file it cannot read") } else if s.busy is .Some(_) { .Some("Connecting…") } else { .None }
+            u.button("connect-$id", if r.state is .Other { "Reconnect" } else { "Connect" }, me(.Connect { agent: r.agent }), nz.ui.settings.parts.small_off(off))
+        }
+    }
+}

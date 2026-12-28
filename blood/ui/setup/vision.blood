@@ -1,0 +1,79 @@
+/// Face and person models: what they are for and Download for all of them, so neither covers nor an agent ask later.
+namespace nz.ui.setup.vision
+
+/// The last download of them that ran, also one the cover editor started, and whether one was asked for here.
+pub struct State { job: Option<str> = .None, asked: bool = false }
+
+pub enum Msg { Download }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SetupVision(m)) }
+
+priv const STOP: str = "Stop downloading the face and person models"
+
+/// Asks whether they are here: at the start too, so Get set up never counts models that are.
+pub fn look(mut e: nz.ui.Editor) { nz.ui.vision_models.update(mut e, .Check { set: .Cover }) }
+
+pub fn opened(mut e: nz.ui.Editor) { e.screens.setup_vision.asked = false; look(mut e) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Download => { e.screens.setup_vision.asked = true; nz.ui.cover.download_models(mut e); e.cmds.focus_next("step-stop") }
+    }
+}
+
+/// What is known of them now, from any download or check.
+pub fn checked(mut e: nz.ui.Editor) { if e.screens.vision_models.cover is .Some(m) && m.downloaded { nz.ui.setup.finish(mut e, .Vision) } }
+
+pub fn shown(e: nz.ui.Editor) -> bool { nz.ui.setup.shows_step(e, .Vision) || e.settings.shows(.Models) }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    let .Job(j) = news else { return }
+    if j.kind != "vision-models" || j.label != "Cover models" { return }
+    e.screens.setup_vision.job = .Some(j.id.clone())
+    if j.status == "failed" && shown(e) { e.tell_itself(j.id) }
+    if j.status != "running" && shown(e) { e.cmds.focus_next(if j.status == "done" { "setup-next" } else { "step-way" }) }
+}
+
+priv fn job(e: nz.ui.Editor) -> Option<nz.app.api.JobEvent> { if e.screens.setup_vision.job is .Some(id) { if e.job(id) is .Some(j) { return .Some(j.to_owned()) } }; .None }
+
+priv fn failure(e: nz.ui.Editor) -> Option<str> {
+    if job(e) is .Some(j) { return if j.status == "failed" { .Some(nz.ui.plain.text(j.message ?? "")) } else { .None } }
+    if e.screens.setup_vision.asked { e.screens.cover.failed.clone() } else { .None }
+}
+
+priv fn running(e: nz.ui.Editor) -> bool { job(e) is .Some(j) && j.status == "running" }
+
+pub fn way(e: nz.ui.Editor) -> Option<nz.ui.setup.Way> {
+    let .Some(m) = e.screens.vision_models.cover else { return .None }
+    if running(e) || m.downloaded || m.unavailable is .Some(_) { return .None }
+    .Some(nz.ui.setup.Way { key: "step-way", label: if failure(e) is .Some(_) { "Try again" } else { "Download ${m.size_mb} MB" }, does: me(.Download) })
+}
+
+pub fn has_foot(e: nz.ui.Editor) -> bool { e.screens.vision_models.cover is .Some(_) && (running(e) || failure(e) is .Some(_)) }
+
+pub fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if job(e) is .Some(j) && j.status == "running" { nz.ui.setup.download(mut u, "Downloading face and person models", "Downloading the face and person models", j.progress.to_f64(), STOP, .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: j.id.clone() }) })); return }
+    if failure(e) is .Some(why) { told_with_logs(mut u, why, true) }
+}
+
+/// Why a download failed, with the way to the log under it.
+pub fn told_with_logs(mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: str, logs: bool) {
+    u.row("step-problem", w: .Fill, gap: 6.0) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+        u.col("words", w: .Fill, gap: 4.0) { mut u =>
+            u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap)
+            if logs { nz.ui.feedback.logs_link(mut u, nz.ui.top.me(.Feedback(.OpenLogs))) }
+        }
+    }
+}
+
+pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, quiet: bool) {
+    let .Some(m) = e.screens.vision_models.cover else { return }
+    let small = nz.ui.kit.Type { size: 12.0, fit: .Wrap }
+    u.col("vision-in", w: .Fill, gap: 12.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+        u.label("These models find faces and the person in your video, on this computer. Nuzky uses them to pick a cover frame, put text behind the person, blur the background and follow a face when it reframes a video to vertical. Your AI uses them too.", if quiet { nz.ui.settings.parts.QUIET } else { nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap } })
+        if m.unavailable is .Some(_) { nz.ui.settings.parts.told(mut u, "vision-unavailable", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, "They can't run on this computer, so there is nothing to download. Everything else works.", small) }
+        else if m.downloaded { u.row("vision-here", gap: 6.0, align: .Center) { mut u => u.tick(12.0, 3.0, nz.ui.kit.OK); u.label("Downloaded", size: 12.0) } }
+        else { u.label("A one-time download of ${m.size_mb} MB.", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
+    }
+}

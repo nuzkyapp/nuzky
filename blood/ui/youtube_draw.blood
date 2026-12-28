@@ -35,7 +35,7 @@ fn draw_dialog(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             }
         }
         match s.step {
-            .Rights => { rights(mut u); return }
+            .Rights => { u.shape("", w: .Fill, h: .Px(16.0)); rights(mut u, me(.Answer { agree: false }), me(.Answer { agree: true })); return }
             .Failed { error } => trouble(e, mut u, error)
             .Download { progress } => waiting(mut u, w - PAD * 2.0, tall, .Some(progress))
             .Stopped => waiting(mut u, w - PAD * 2.0, tall, .None)
@@ -59,9 +59,8 @@ priv fn foot(mut u: nz.ui.kit.Ui<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>|
 }
 
 /// Asked once before the first link: the rights to a video are the person's to check.
-priv fn rights(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+pub fn rights(mut u: nz.ui.kit.Ui<nz.ui.Msg>, move no: nz.ui.Msg, move yes: nz.ui.Msg) {
     let words = nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap }
-    u.shape("", w: .Fill, h: .Px(16.0))
     u.col("rights", w: .Fill, radius: 12.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
         u.label("YouTube videos are yours to clear", weight: .Semibold)
         u.col("words", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u =>
@@ -69,8 +68,8 @@ priv fn rights(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             u.label("You're responsible for having the rights to use it in your video and for following YouTube's Terms of Service. A video that uses someone else's footage or music can be muted, blocked or demonetized.", words)
         }
         u.row("ways", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
-            u.button("video-refuse", "Cancel", me(.Answer { agree: false }), pill: true)
-            u.button("video-agree", "I understand", me(.Answer { agree: true }), look: .Primary, pill: true)
+            u.button("video-refuse", "Cancel", no.clone(), pill: true)
+            u.button("video-agree", "I understand", yes.clone(), look: .Primary, pill: true)
         }
     }
 }

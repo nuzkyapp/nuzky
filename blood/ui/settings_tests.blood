@@ -1,0 +1,507 @@
+/// The flows of tests/e2e that go through Settings and Get set up, over the stand-in backend.
+namespace nz.ui.settings_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn over(move c: nz.ui.rig.Computer, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.computer = .Some(move c)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.d.state.now_ms = nz.ui.rig.NOW_MS
+    t.settle()
+    t
+}
+
+fn says(t: nz.ui.rig.Test, words: str) -> bool { for x in t.toasts() { if x.contains(words) { return true } }; false }
+
+fn show(mut t: nz.ui.rig.Test, pane: nz.ui.settings.Pane, target: str = "") needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(.Do(.OpenSettings { pane: .Some(pane), target: if target == "" { .None } else { .Some(target.clone()) } })); t.settle(); t.settle() }
+
+fn title(t: nz.ui.rig.Test) -> str { t.d.text("settings-head") }
+fn window(t: nz.ui.rig.Test) -> str { t.d.text("settings-window") }
+
+fn studio(name: Option<str> = .None) -> nz.account.Status { .SignedIn { email: "studio@example.com", name: name.clone() } }
+
+@timeout(ms: 120000)
+test "settings: panes by click and arrows, the palette finds a row and lights it, Storage clears, plugins and privacy lead on" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.computer = .Some(nz.ui.rig.computer())
+        let xml = nz.ui.rig.plugin("export-xml", "Export XML", "x", [])
+        xml.allowed = true
+        xml.access_key = .Some("k")
+        if xml.manifest is .Some(m) { xml.manifest = .Some(nz.mcp.plugins.Manifest { full_access: true, ..m.clone() }) }
+        b.plugins = [xml]
+        let t = nz.ui.rig.over(move b, 1440.0, 900.0)
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.click("settings")?
+        assert title(t).starts_with("General") && t.d.focused() == "settings-tab-general"
+        t.key("↓")
+        assert title(t).starts_with("AI") && t.d.focused() == "settings-tab-ai"
+        t.key("↑")
+        t.d.type_text("d")
+        assert title(t).starts_with("General") && !t.d.state.launcher_open
+
+        t.key("Ctrl+K")
+        assert !t.d.state.settings.open && t.d.state.launcher_open
+        t.say(nz.ui.launcher.me(.Type { text: "split shortcut" }))
+        t.d.click_named(.Option, "Split at the playhead")?
+        t.settle()
+        assert title(t).starts_with("Keyboard") && t.d.state.screens.settings_window.lit == "key:split" && t.d.focused() == "keys-split"
+        t.click("settings-tab-storage")?
+        assert t.d.focused() == "settings-tab-storage"
+        assert t.d.text("storage-sound").contains("64 MB kept for the open project") && window(t).contains("6.8 GB on this computer")
+        assert t.d.on("clear-enhanced")?.off == .Some("Nothing to clear") && t.d.text("storage-youtube").contains("Empty")
+        t.click("clear-sound")?
+        assert t.d.text("storage-sound").contains("Cleared 748 MB · 64 MB kept for the open project")
+        t.click("storage-models")?
+        assert title(t).starts_with("Models") && t.d.state.screens.settings_window.lit == "speech"
+
+        t.click("settings-tab-ai")?
+        assert t.d.on("learn-switch")?.on == .Some(true)
+        t.click("learn-switch")?
+        assert t.d.on("learn-switch")?.on == .Some(false) && window(t).contains("learns only when you choose Learn my style")
+        t.click("agent-pointer-switch")?
+        assert !nz.ui.agent_cursor.is_enabled(t.d.state) && t.d.state.stored.text("nuzky.agentPointer") == .Some("0")
+
+        t.click("settings-tab-plugins")?
+        t.click("revoke-export-xml")?
+        assert t.backend.count({ r => r is .RevokePluginAccess { .. } }) == 1
+        t.click("auto-import")?
+        assert t.d.state.screens.plugins.after_import == ["export-xml"]
+
+        t.click("settings-tab-privacy")?
+        let text = window(t)
+        assert text.contains("Update check") && text.contains("Not in this copy") && text.contains("ChatGPT") && text.contains("Your style and every edit stay on this computer")
+        t.click("privacy-agent-access")?
+        assert title(t).starts_with("AI") && t.d.state.screens.settings_window.lit == "agent-access" && t.d.focused() == "agent-access-switch"
+
+        t.click("settings-tab-storage")?
+        t.d.resize(1024.0, 640.0)
+        let r = t.d.place("settings-window")?
+        assert r.w == 880.0 && r.h == 592.0 && r.y == 24.0
+        t.key("Esc")
+        assert !t.d.shows("settings-window")
+        t.key("Ctrl+,")
+        assert title(t).starts_with("Storage")
+        t.key("Esc")
+        t.say(.Do(.Page { page: .Home }))
+        t.click("row-settings")?
+        assert title(t).starts_with("Storage")
+        t.click("settings-close")?
+        assert !t.d.shows("settings-window") && t.toasts().is_empty()
+    }
+}
+
+@timeout(ms: 120000)
+test "keys: record a key, move one from another action, another editor's set, an imported file" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        show(mut t, .Keyboard)
+        let foreign: Vec<str> = if nz.ui.system.mac() { ["Ctrl", "Alt"] } else { ["Cmd", "Option"] }
+        for s in t.d.seen() { if s.key.starts_with("keys-") { for part in nz.ui.kit.chord_parts(s.name) { assert !foreign.contains(part) } } }
+        t.click("keys-split")?
+        assert t.d.on("keys-split")?.name.contains("press the new keys, Esc cancels")
+        t.key("Ctrl+B")
+        assert t.d.state.keys.of(.Split) == ["Ctrl+B"]
+        t.click("keys-split")?
+        t.key("Enter")
+        assert window(t).contains("Enter keeps its own job in Nuzky. Try another key.") && t.d.state.keys.of(.Split) == ["Ctrl+B"]
+
+        t.click("keys-split")?
+        t.key("Ctrl+K")
+        let k = nz.ui.keys.system_key("Ctrl+K")
+        assert t.d.state.settings.open && t.d.text("clash").contains("$k is the key of Search projects, actions and settings") && t.d.text("clash").contains("settings will have no key")
+        assert t.d.focused() == "use-here"
+        t.key("Enter")
+        assert t.d.state.keys.of(.Split) == ["Ctrl+K"] && t.d.state.keys.of(.Projects).is_empty() && t.d.focused() == "keys-split"
+        assert nz.ui.keys.Keys.from_json(t.d.state.stored.text("nuzky.keys") ?? "").of(.Split) == ["Ctrl+K"]
+        t.click("keys-mute")?
+        t.key("Esc")
+        assert t.d.state.settings.open && !nz.ui.settings.keyboard.is_recording(t.d.state)
+
+        t.d.focus("keys-preset-button")
+        t.key("Enter")
+        assert t.d.names(.MenuItem) == ["Nuzky", "CapCut", "Final Cut Pro", "DaVinci Resolve", "Premiere Pro"]
+        t.d.type_text("d")
+        t.key("Enter")
+        assert t.d.state.keys.preset is .Resolve && t.d.text("keys-status").contains("Keys like DaVinci Resolve. Your 2 changed keys are gone.")
+        t.click("keys-undo")?
+        assert t.d.state.keys.of(.Split) == ["Ctrl+K"] && !t.d.shows("keys-status")
+
+        t.backend.on({ r => match r {
+            .PickFiles { .. } => .Some(.Answer(.PickFiles(["/Users/me/mine.kys"])))
+            .ImportShortcuts { .. } => { let keys = std.BTreeMap.new<str, Vec<str>>(); let _ = keys.insert("split", ["X"]); let _ = keys.insert("duplicate", ["W"]); .Some(.Answer(.ImportShortcuts(nz.app.api.ImportedKeys { program: .Premiere, keys }))) }
+            _ => .None
+        } })
+        t.click("import-keys")?
+        assert t.d.text("keys-status").contains("Imported 2 keys from “mine.kys” over Premiere Pro's keys. Trim right of the playhead has no key now.")
+        assert t.d.state.keys.of(.Split) == ["X"] && t.d.state.keys.of(.DeleteRight).is_empty()
+        t.click("reset-split")?
+        assert !t.d.state.keys.is_changed(.Split)
+        t.click("reset-keys")?
+        assert t.d.state.keys.changes() == 0 && t.d.on("reset-keys")?.off is .Some(_)
+        t.d.focus("keys-filter")
+        t.d.type_text("nothing like it")
+        assert window(t).contains("No action or key matches “nothing like it”.")
+        t.key("Esc")
+        t.key("Esc")
+        assert !t.d.state.settings.open
+    }
+}
+
+@timeout(ms: 120000)
+test "connect: three agents, copies for the others, Agent access with its lock, and the keyboard goes on to the next" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        show(mut t, .Ai, "agents")
+        assert t.d.text("agent-claude-code").contains("Not connected · ~/.claude.json") && t.d.shows("connect-gemini")
+        assert t.d.on("agent-access-switch")?.on == .Some(false) && window(t).contains("Off. Agents outside Nuzky can't edit")
+        t.click("copy-other-agent")?
+        assert t.d.copied().contains("your agent's MCP settings") && says(t, "Copied the setup for your agent. Turn on Agent access so it can edit.")
+        t.d.focus("agent-access-switch")
+        t.key("Space")
+        assert t.backend.last({ r => r is .SetAgentAccess { .. } }) is .Some(r) && r is .SetAgentAccess { on, at_launch } && on && !at_launch
+        t.backend.begin_run("Connected agent")
+        t.settle()
+        assert t.d.on("agent-access-switch")?.off == .Some(nz.ui.kit.AI_EDITING)
+        t.backend.end_run("r1", [])
+        t.settle()
+        assert t.d.on("agent-access-switch")?.off is .None
+
+        t.d.focus("connect-claude-code")
+        t.key("Enter")
+        assert t.d.text("agent-claude-code").contains("Connected") && !t.d.shows("connect-claude-code") && t.d.focused() == "connect-codex"
+        assert says(t, "Claude Code is connected. Restart Claude Code, then ask it to edit your video. Your old settings are in ~/.claude.json.nuzky-backup-1766900000.")
+        t.key("Enter")
+        assert t.d.focused() == "connect-gemini"
+        t.key("Enter")
+        assert t.d.focused() == "agent-access-switch" && t.d.on("agent-access-launch")?.on == .Some(true)
+        t.key("Space")
+        assert t.d.text("agent-codex").contains("Connected. Agent access is off")
+
+        t.backend.on_computer { mut c => c.connections[0].state = .Unreadable; c.connections[1].state = .Hidden; c.connections[1].by_hand = .Some("codex mcp add nuzky") }
+        t.key("Esc")
+        show(mut t, .Ai)
+        assert t.d.on("connect-claude-code")?.off == .Some("Fix ~/.claude.json first; Nuzky does not change a file it cannot read")
+        t.click("connect-codex")?
+        assert t.d.copied() == "codex mcp add nuzky" && says(t, "Copied. Run it in a terminal, then restart Codex and ask it to edit your video.")
+    }
+}
+
+@timeout(ms: 120000)
+test "account: sign in with Cancel, sync, Privacy names it, sign out, and an ended or unreachable sign-in says so" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        show(mut t, .Account, "account")
+        assert t.d.text("settings-tab-account") == "Sign in Nuzky account" && t.d.focused() == "google"
+        assert window(t).contains("Sign in to Nuzky") && window(t).contains("Both open your browser.")
+        t.d.focus("email")
+        t.key("Enter")
+        assert window(t).contains("Continue in your browser…") && t.d.focused() == "cancel-sign-in"
+        t.key("Enter")
+        assert t.d.shows("email") && !t.d.shows("account-problem") && t.backend.count({ r => r is .AccountCancelSignIn }) == 1
+
+        t.backend.on_computer { mut c => c.signs_in = .Some(studio()) }
+        t.d.focus("email")
+        t.key("Enter")
+        assert t.d.text("signed-in").contains("studio@example.com") && t.d.focused() == "account-main" && t.d.text("settings-tab-account").contains("studio@example.com")
+        assert t.d.text("sync").contains("Synced 12 min ago")
+        t.click("sync-now")?
+        assert t.d.text("sync").contains("Syncing…") && t.d.on("sync-now")?.off == .Some("Syncing…")
+        t.backend.send(.SyncChanged { status: nz.app.sync.SyncStatus { syncing: false, synced_ms: .Some(nz.ui.rig.NOW_MS.to_u64()), error: .None } })
+        t.settle()
+        assert t.d.text("sync").contains("Synced just now")
+        t.backend.send(.SyncChanged { status: nz.app.sync.SyncStatus { syncing: false, synced_ms: .None, error: .Some("The account server can't be reached.") } })
+        t.settle()
+        assert t.d.text("sync").contains("The account server can't be reached.")
+
+        t.click("settings-tab-privacy")?
+        assert window(t).contains("Your style and caption styles sync with your Nuzky account.") && t.d.on("privacy-nuzky-account")?.name.contains("Signed in")
+        t.click("privacy-nuzky-account")?
+        t.click("sign-out")?
+        assert window(t).contains("Last signed in as studio@example.com") && t.d.shows("google")
+        t.click("last-time-other")?
+        assert t.backend.last({ r => r is .AccountSignIn { .. } }) is .Some(r) && r is .AccountSignIn { another_account, .. } && another_account
+
+        t.backend.on_computer { mut c => c.account = .SignedOut { email: .Some("studio@example.com"), notice: .Some(.Ended) } }
+        t.key("Esc")
+        show(mut t, .Account)
+        assert window(t).contains("Your sign-in ended. Sign in again to keep using your account.")
+        t.backend.on({ r => if r is .AccountSignIn { .. } { .Some(.Fail("SIGN_IN_TIMEOUT: x")) } else { .None } })
+        t.click("google")?
+        assert t.d.text("account-problem").contains("Nuzky stopped waiting for the browser after 5 minutes.") && t.toasts().is_empty()
+    }
+}
+
+@timeout(ms: 120000)
+test "chatgpt: continue, Cancel, the plan, sign out, a refused plan, and a browser that does not open" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.say(nz.ui.chatgpt.me(.Open))
+        t.settle()
+        assert t.d.text("use-plan").contains("Use your ChatGPT plan") && t.d.focused() == "continue-chatgpt"
+        t.key("Enter")
+        assert window(t).contains("Sign in to ChatGPT in your browser…") && t.d.focused() == "chatgpt-cancel"
+        t.key("Enter")
+        t.backend.on_computer { mut c => c.chatgpt_signs_in = .Some(.SignedIn { email: .Some("editor@example.test"), plan: true }) }
+        t.click("continue-chatgpt")?
+        assert t.d.text("chatgpt-account-row").contains("editor@example.test") && window(t).contains("Using ChatGPT plan")
+        t.backend.on({ r => match r {
+            .OpenWebPage { .. } => .Some(.Fail("https://chatgpt.com/settings/usage"))
+            .ChatgptSignOut => .Some(.Answer(.ChatgptSignOut(.SignedOut { email: .Some("editor@example.test"), notice: .Some(.NotRevoked) })))
+            _ => .None
+        } })
+        t.click("manage-usage")?
+        assert window(t).contains("Couldn't open your browser. Go to chatgpt.com/settings/usage in it.")
+        t.click("copy-link")?
+        assert t.d.copied() == "https://chatgpt.com/settings/usage" && t.d.on("copy-link")?.name == "Copied"
+        t.click("chatgpt-sign-out")?
+        assert window(t).contains("Last signed in as editor@example.test") && window(t).contains("You can disconnect Nuzky in ChatGPT settings.")
+        t.backend.on_computer { mut c => c.chatgpt_signs_in = .Some(.SignedIn { email: .Some("editor@example.test"), plan: false }) }
+        t.click("continue-chatgpt")?
+        assert window(t).contains("Nuzky can't use your ChatGPT plan yet") && t.d.shows("continue-chatgpt") && !window(t).contains("Using ChatGPT plan")
+        t.key("Esc")
+        assert !t.d.state.settings.open
+    }
+}
+
+@timeout(ms: 120000)
+test "telemetry: the two switches, and deleting what was sent asks with the keyboard on Cancel" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        show(mut t, .Privacy)
+        assert t.d.on("share-problems")?.on == .Some(true) && t.d.on("share-conversations")?.on == .Some(false) && t.d.on("show-sent")?.off is .None
+        t.click("share-conversations")?
+        assert t.d.on("share-conversations")?.on == .Some(true)
+        t.click("delete-sent")?
+        assert window(t).contains("Delete everything this computer sent and turn both off?") && t.d.focused() == "keep-sent"
+        t.click("keep-sent")?
+        assert t.d.focused() == "delete-sent"
+        t.backend.on({ r => if r is .DeleteTelemetry { .Some(.Fail("The server can't be reached.")) } else { .None } })
+        t.click("delete-sent")?
+        t.click("delete-all")?
+        assert t.d.text("improve-problem").contains("The server can't be reached.") && t.d.on("share-problems")?.on == .Some(true)
+        t.backend.off()
+        t.click("delete-all")?
+        assert window(t).contains("Deleted everything this computer sent.") && t.d.on("share-problems")?.on == .Some(false) && t.d.on("delete-sent")?.off == .Some("Nothing was sent yet")
+    }
+}
+
+@timeout(ms: 120000)
+test "terminal command: added, removed, and another program of that name stays" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        show(mut t, .General, "terminal")
+        assert t.d.text("terminal-command") == "Add" && t.d.focused() == "terminal-command"
+        t.key("Enter")
+        assert t.d.text("terminal").contains("Runs this Nuzky, from /usr/local/bin/nuzky") && t.d.text("terminal-command") == "Remove" && says(t, "Added. Open a new terminal and type nuzky.")
+        t.key("Enter")
+        assert t.d.text("terminal-command") == "Add"
+        t.backend.on_computer { mut c => c.terminal = .Some(nz.app.api.TerminalCommand { state: .AnotherProgram, path: .Some("/usr/local/bin/nuzky"), addable: false, removable: false, by_hand: .None }) }
+        t.key("Esc")
+        show(mut t, .General)
+        assert t.d.text("terminal").contains("Another program has this name: /usr/local/bin/nuzky. Nuzky leaves it as it is.") && !t.d.shows("terminal-command")
+        t.click("open-setup")?
+        assert !t.d.state.settings.open && t.d.shows("setup-panel")
+    }
+}
+
+@timeout(ms: 120000)
+test "models: names, voices and the graphics card in Settings" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let c = nz.ui.rig.computer()
+        c.card_failed = true
+        c.download("small")
+        let t = over(move c)
+        defer t.close()
+        show(mut t, .Models)
+        assert window(t).contains("The graphics card closed Nuzky while it recognised speech")
+        t.d.focus("use-card")
+        t.key("Enter")
+        assert window(t).contains("This computer recognises speech on its graphics card.") && t.d.focused() == "model-small"
+
+        t.d.focus("add-name")
+        t.d.type_text("Codex")
+        t.key("Enter")
+        assert t.d.text("names").contains("Codex") && t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky", "Codex"]) && t.d.on("add-name")?.value == ""
+        t.d.click_named(.Button, "Spell “Codex” differently")?
+        t.settle()
+        assert t.d.focused() == "name-edit"
+        t.d.type_text("Codex CLI")
+        t.key("Esc")
+        assert t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky", "Codex"]) && t.d.state.settings.open
+        t.d.click_named(.Button, "Spell “Codex” differently")?
+        t.settle()
+        t.d.type_text(" CLI")
+        t.key("Enter")
+        assert t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky", "Codex CLI"]) && !t.d.shows("name-edit")
+        t.d.click_named(.Button, "Delete “Codex CLI”")?
+        t.settle()
+        assert t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky"])
+
+        assert t.d.text("voices").contains("Heart and Puck") && t.d.text("voices").contains("Natural, English · 1.9 GB, not downloaded")
+        t.click("get-en-heart")?
+        assert t.d.shows("choose-voice") && t.d.state.settings.open
+        t.click("not-now")?
+        t.backend.job("voice-model:en-heart", "running", progress: 0.4)
+        t.settle()
+        t.click("stop-en-heart")?
+        assert t.backend.last({ r => r is .CancelJob { .. } }) is .Some(r) && r is .CancelJob { id } && id == "voice-model:en-heart"
+        t.click("remove-cs-klara")?
+        assert t.d.text("voice-klara").contains("Czech · 61 MB, not downloaded")
+        t.click("delete-own-1")?
+        assert t.d.text("voice-own-1").contains("Delete it for good?") && t.d.focused() == "keep-voice"
+        t.key("Enter")
+        assert t.d.focused() == "delete-own-1"
+        t.key("Enter")
+        t.click("delete-for-good")?
+        assert !t.d.shows("voice-own-1") && t.d.shows("voice-own-model")
+        t.click("remove-own-model")?
+        assert !t.d.shows("voice-own-model")
+    }
+}
+
+@timeout(ms: 120000)
+test "setup: the captions model with Stop, resuming, Try again and Skip, kept after a restart, and removed in Settings" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        assert t.d.text("row-setup").contains("0 of 4")
+        t.d.focus("row-setup")
+        t.key("Enter")
+        t.settle()
+        assert t.d.text("setup-head").contains("0 of 4 done") && t.d.focused() == "setup-tab-captions"
+        assert t.d.on("setup-language")?.value == "Detect automatically" && t.d.text("setup-body").contains("goes with Czech when it can't tell")
+        assert t.d.on("model-large-v3-turbo-q5_0")?.on == .Some(true) && t.d.text("card-large-v3-turbo-q5_0").contains("Recommended") && t.d.text("card-base").contains("38% of words wrong · 12× quicker")
+        assert t.d.text("step-way") == "Download 904 MB" && t.d.text("step-foot") == "Download gets the Most accurate model (547 MB), the Czech word timing model (356 MB), and the voice detector (1 MB)."
+        t.say(nz.ui.setup.captions.me(.Language { code: "de" }))
+        t.settle()
+        assert t.d.text("setup-body").contains("Word times in German are estimates") && t.d.text("step-foot").contains("(547 MB) and the voice detector (1 MB).")
+        t.say(nz.ui.setup.captions.me(.Language { code: "cs" }))
+        t.settle()
+        t.d.focus("setup-tab-captions")
+        t.key("Tab")
+        assert t.d.focused() == "setup-language"
+        t.key("Tab")
+        assert t.d.focused() == "model-large-v3-turbo-q5_0"
+        t.key("↑")
+        t.settle()
+        assert t.d.state.screens.speech.model == "small" && t.d.focused() == "model-small" && t.d.text("step-way") == "Download 822 MB"
+        t.key("Tab")
+        assert t.d.focused() == "setup-sample"
+        t.key("Tab")
+        assert t.d.focused() == "step-way"
+        t.backend.on({ r => if r is .StartSpeechSetup { .. } { .Some(.Fail("NO_SPACE: Free up 722 MB more to download it.")) } else { .None } })
+        t.key("Enter")
+        assert t.d.text("step-problem").contains("722 MB more")
+        t.backend.off()
+
+        t.key("Enter")
+        t.backend.job("speech-model:setup", "running", progress: 0.42, phase: .Some("Downloading speech model"))
+        t.settle()
+        assert t.d.text("step-foot").contains("Downloading speech model 42% Stop") && t.d.focused() == "step-stop" && t.d.on("setup-language")?.off == .Some("Wait for the download to finish")
+        t.key("Enter")
+        t.backend.job("speech-model:setup", "cancelled", .{})
+        t.settle()
+        assert t.d.text("step-foot") == "Stopped. Resume download goes on where it stopped." && t.d.text("step-way") == "Resume download" && t.d.focused() == "step-way"
+        t.key("Enter")
+        t.backend.job("speech-model:setup", "failed", message: .Some("The speech model could not be downloaded."))
+        t.settle()
+        assert t.d.text("step-foot").contains("could not be downloaded. Open logs folder") && t.d.text("step-way") == "Try again" && t.toasts().is_empty()
+        t.click("step-way")?
+        t.backend.job("speech-model:setup", "running", progress: 0.5)
+        t.settle()
+        t.click("setup-skip")?
+        assert t.d.text("setup-tab-captions").contains("Skipped") && t.d.text("setup-panel").contains("Face and person models")
+        t.backend.on_computer { mut c => c.download("small") }
+        t.backend.job("speech-model:setup", "done", .{})
+        t.settle()
+        assert t.d.text("setup-tab-captions").contains("Done") && t.d.text("setup-head").contains("1 of 4 done")
+        t.backend.job("speech-model:setup", "failed", message: .Some("The word timing model could not be downloaded."))
+        t.settle()
+        assert says(t, "The word timing model could not be downloaded.")
+        t.click("setup-tab-captions")?
+        assert t.d.text("setup-next") == "Next" && !t.d.shows("setup-skip") && t.d.text("card-small").contains("Downloaded")
+        t.key("Esc")
+        assert !t.d.shows("setup-panel") && t.d.text("row-setup").contains("1 of 4")
+
+        let kept = t.d.state.stored.take_changed() ?? std.BTreeMap.new<str, str>()
+        assert kept.get_cloned("nuzky.setup") == .Some("{\"states\":{\"captions\":\"done\"},\"current\":\"captions\"}")
+
+        t.backend.on_computer { mut c => c.download("large-v3-turbo-q5_0"); c.picked = .Some("small") }
+        show(mut t, .Models)
+        assert window(t).contains("21% of words wrong in Czech · 6× quicker than Most accurate") && window(t).contains("Good in every language here") && window(t).contains("You picked this model; pick Most accurate to let Nuzky choose again.")
+        t.d.focus("remove-small")
+        t.key("Enter")
+        t.settle()
+        assert t.d.text("step-foot") == "Balanced is removed. Captions now use Most accurate." && t.d.focused() == "model-small" && t.d.state.screens.speech.model == "large-v3-turbo-q5_0"
+    }
+}
+
+@timeout(ms: 120000)
+test "setup: vision, yt-dlp and the AI, connected, failed and skipped" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(nz.ui.rig.computer())
+        defer t.close()
+        t.say(.Do(.GetSetUp { step: "vision" }))
+        t.settle()
+        assert t.d.text("setup-body").contains("A one-time download of 212 MB.")
+        t.click("step-way")?
+        t.backend.job("vision-models:1", "running", label: "Cover models", progress: 0.3)
+        t.settle()
+        assert t.d.text("step-foot").contains("Downloading face and person models 30% Stop") && !t.d.shows("step-way")
+        t.backend.on_computer { mut c => c.vision = true }
+        t.backend.job("vision-models:1", "done", label: "Cover models")
+        t.settle()
+        assert t.d.text("setup-tab-vision").contains("Done")
+        t.click("setup-next")?
+        t.backend.on({ r => if r is .InstallYtdlp { .Some(.Fail("CANCELLED: x")) } else { .None } })
+        t.click("step-way")?
+        assert t.d.text("setup-body").contains("Stopped. Resume download goes on where it stopped.") && t.d.text("step-way") == "Resume download"
+        t.backend.off()
+        t.click("step-way")?
+        assert t.d.text("setup-body").contains("yt-dlp is downloaded.") && t.d.text("setup-head").contains("2 of 4 done")
+        t.click("setup-next")?
+
+        assert t.d.text("agent-claude-code").contains("Signed in") && t.d.text("agent-codex").contains("Not signed in") && t.d.text("agent-codex").contains("codex login") && t.d.text("agent-gemini").contains("Not installed")
+        assert t.d.text("step-way") == "Check again"
+        t.click("install-gemini-copy")?
+        assert t.d.copied() == "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+        t.backend.on({ r => if r is .VerifyAgent { .. } { .Some(.Fail("Claude Code did not reach Nuzky. Try again.")) } else { .None } })
+        t.click("setup-connect-claude-code")?
+        assert t.d.text("agent-claude-code").contains("Couldn't connect") && t.d.text("agent-claude-code").contains("Claude Code did not reach Nuzky.") && t.d.text("setup-connect-claude-code") == "Try again"
+        t.click("setup-skip")?
+        assert t.d.text("setup-body").contains("Cut without AI") && t.d.text("step-way") == "Open a video…" && t.d.text("setup-next") == "Done"
+        t.click("agents-instead")?
+        t.backend.off()
+        t.click("setup-connect-claude-code")?
+        let card = t.d.text("agent-claude-code")
+        assert card.contains("Backed up ~/.claude.json") && card.contains("Added Nuzky and turned on Agent access") && card.contains("Claude Code sees Nuzky 1 s") && card.contains("restart it so it sees Nuzky")
+        assert t.d.text("setup-head").contains("3 of 4 done")
+
+        t.click("setup-tab-ai")?
+        t.say(nz.ui.setup.me(.Skip))
+        t.backend.on({ r => if r is .PickFiles { .. } { .Some(.Answer(.PickFiles(["/v/talk.mp4"]))) } else { .None } })
+        t.settle()
+        t.click("step-way")?
+        t.settle()
+        assert t.d.state.page is .Editor && t.d.state.shows_tab(.Transcript) && !t.d.shows("setup-panel")
+        t.say(.Do(.GetSetUp { step: "" }))
+        t.settle()
+        t.click("setup-sample")?
+        t.settle()
+        assert t.d.state.snap is .Some(s) && s.project.name == "Sample video" && !t.d.shows("setup-panel")
+    }
+}

@@ -1,0 +1,303 @@
+/// Cut like a video: measures a finished video the person likes and cuts the open project like it, or adds what it teaches to
+/// their style. The same panel is the last tab of Learn my style, for the style alone.
+namespace nz.ui.cut_like
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+/// The video being measured or measured, a file or a link, and what to call it meanwhile.
+pub struct Source { pub path: Option<str>, pub link: Option<str>, pub name: str }
+
+/// The style as adding would make it, with the measuring, the panel and the rules left out it was made from.
+pub struct Preview { pub text: str, version: u64, pub replaces: Vec<str>, job: str, mode: nz.ui.style_text.Mode, pub leave_out: Vec<str> }
+
+pub struct State {
+    /// The editor's dialog.
+    pub open: bool = false
+    /// Where the latest measuring was started, so the top bar and its toast open it there again.
+    pub mode: nz.ui.style_text.Mode = .Project
+    /// The link being typed.
+    pub link: str = ""
+    pub source: Option<Source> = .None
+    pub job: Option<str> = .None
+    pub view: Option<nz.mcp.style.TemplateView> = .None
+    /// The rules turned off in each panel; None until the person turns one on or off there.
+    off_project: Option<Vec<str>> = .None
+    off_style: Option<Vec<str>> = .None
+    pub preview: Option<Preview> = .None
+    /// Why measuring failed or could not start, as the backend said it.
+    pub error: Option<str> = .None
+    /// A link waiting for the person to agree to the rights, as Video from YouTube asks once.
+    pub rights: Option<str> = .None
+    /// How far the download of yt-dlp is, before a link is measured.
+    pub installing: Option<f32> = .None
+    pub busy: bool = false
+    /// The job was heard of, so its step shows.
+    begun: bool = false
+    /// The style's version adding made, and the panel whose rules it added, while those rules and that version stand.
+    added: Option<(u64, nz.ui.style_text.Mode)> = .None
+}
+
+pub enum Msg {
+    Open
+    Reopen
+    Close
+    Link { text: str }
+    /// Asks for a video to measure.
+    Pick { mode: nz.ui.style_text.Mode }
+    Measure { mode: nz.ui.style_text.Mode }
+    RightsKnown { link: str, mode: nz.ui.style_text.Mode }
+    Rights { agree: bool }
+    Agreed { link: str, mode: nz.ui.style_text.Mode }
+    Started { path: Option<str>, link: Option<str> }
+    Install
+    Stop
+    Another
+    Rule { title: str, on: bool, mode: nz.ui.style_text.Mode }
+    Measured { job: str }
+    /// Sets the rules left on as the open project's template.
+    Use
+    Kept { epoch: str }
+    Cut { name: str }
+    /// Shows the style as adding the rules left on would make it.
+    Preview { mode: nz.ui.style_text.Mode }
+    Previewed { job: str, mode: nz.ui.style_text.Mode, leave_out: Vec<str>, again: bool }
+    Back
+    Add
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.CutLike(m)) }
+
+/// The key of the panel's main button, which takes the keyboard.
+pub const MAIN: str = "cut-main"
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.cut_like.open }
+
+/// The rules turned off in a panel.
+pub fn left_out(e: nz.ui.Editor, mode: nz.ui.style_text.Mode) -> Vec<str> {
+    let s: view State = e.screens.cut_like
+    nz.ui.style_text.left_out(if mode is .Project { s.off_project } else { s.off_style }, s.view, mode)
+}
+
+priv fn set_off(mut e: nz.ui.Editor, mode: nz.ui.style_text.Mode, move off: Vec<str>) { if mode is .Project { e.screens.cut_like.off_project = .Some(move off) } else { e.screens.cut_like.off_style = .Some(move off) } }
+
+/// Whether what the panel says was added still stands: the style is the version adding made.
+pub fn is_added(e: nz.ui.Editor, mode: nz.ui.style_text.Mode) -> bool { e.screens.cut_like.added is .Some((version, at)) && at == mode && e.screens.style.view is .Some(v) && v.version == version }
+
+pub fn is_running(e: nz.ui.Editor) -> bool { e.screens.cut_like.job is .Some(id) && e.job(id) is .Some(j) && j.status == "running" }
+
+/// Whether the panel the measuring was started in is on screen, so what happens there needs no toast.
+priv fn shown(e: nz.ui.Editor) -> bool { if e.screens.cut_like.mode is .Project { e.screens.cut_like.open } else { e.screens.learn.open && e.screens.learn.tab is .Liked } }
+
+priv fn hand_on(mut e: nz.ui.Editor) { if shown(e) { e.cmds.focus(MAIN) } }
+
+priv fn show(mut e: nz.ui.Editor) {
+    if e.screens.cut_like.mode is .Project { nz.ui.opening.show_editor(mut e); e.screens.cut_like.open = true } else { nz.ui.learn.open(mut e, .Some(.Liked)) }
+}
+
+/// Shows the video of this job again where it was measured; whether it is one.
+pub fn reopen(mut e: nz.ui.Editor, job: str) -> bool {
+    if e.screens.cut_like.job != .Some(job.clone()) { return false }
+    show(mut e)
+    true
+}
+
+priv fn forget(mut e: nz.ui.Editor) {
+    e.screens.cut_like.view = .None
+    e.screens.cut_like.off_project = .None
+    e.screens.cut_like.off_style = .None
+    e.screens.cut_like.preview = .None
+    e.screens.cut_like.added = .None
+}
+
+/// Measures a file or a link; a link the first time asks about the rights first.
+priv fn measure(mut e: nz.ui.Editor, path: Option<str>, link: Option<str>, mode: nz.ui.style_text.Mode) {
+    e.screens.cut_like.mode = mode
+    e.screens.cut_like.error = .None
+    e.screens.cut_like.rights = .None
+    e.screens.cut_like.preview = .None
+    if link is .Some(url) { e.ask_app(.SoundSettings, me(.RightsKnown { link: url.clone(), mode })) } else { start(mut e, path, .None) }
+}
+
+priv fn start(mut e: nz.ui.Editor, path: Option<str>, link: Option<str>) { e.ask_app(.StartTemplateLearning { path: path.clone(), link: link.clone() }, me(.Started { path: path.clone(), link: link.clone() })) }
+
+priv fn source(path: Option<str>, link: Option<str>) -> Source { Source { path: path.clone(), link: link.clone(), name: if path is .Some(p) { nz.ui.import_text.file_name(p) } else { "Linked video" } } }
+
+priv fn failed(mut e: nz.ui.Editor, message: str) { e.screens.cut_like.error = .Some(message.clone()) }
+
+priv fn preview(mut e: nz.ui.Editor, mode: nz.ui.style_text.Mode, again: bool) {
+    let .Some(job) = e.screens.cut_like.job.clone() else { return }
+    let leave_out = left_out(e, mode)
+    e.screens.cut_like.busy = true
+    e.ask_app(.TemplatePreview { job_id: job.clone(), leave_out: leave_out.clone() }, me(.Previewed { job, mode, leave_out, again }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open => { e.screens.cut_like.open = true; nz.ui.style.load(mut e) }
+        .Reopen => show(mut e)
+        .Close => e.screens.cut_like.open = false
+        .Link { text } => e.screens.cut_like.link = text
+        .Pick { mode } => e.ask_app(.PickFiles { title: .None, name: "Video", extensions: [x.clone() for x in nz.ui.assets.VIDEO], multiple: false, last: nz.ui.pick.last_folder(e.stored) }, me(.Pick { mode }))
+        .Measure { mode } => { let link = "${std.text.trim(e.screens.cut_like.link)}"; if link != "" { measure(mut e, .None, .Some(link), mode) } }
+        .Rights { agree } => {
+            let .Some(link) = std.mem.take(mut e.screens.cut_like.rights) else { return }
+            if agree { e.ask_app(.ConfirmYoutubeRights, me(.Agreed { link, mode: e.screens.cut_like.mode })) }
+        }
+        .Install => { e.screens.cut_like.installing = .Some(0.0); e.ask_app(.InstallYtdlp, me(.Install)) }
+        .Stop => if e.screens.cut_like.job.clone() is .Some(id) { e.ask(.CancelJob { id }) }
+        .Another => {
+            forget(mut e)
+            e.screens.cut_like.job = .None
+            e.screens.cut_like.source = .None
+            e.screens.cut_like.error = .None
+            e.screens.cut_like.link = ""
+            hand_on(mut e)
+        }
+        .Rule { title, on, mode } => {
+            let off = left_out(e, mode)
+            off.retain { t => t != title }
+            if !on { off.push(title) }
+            set_off(mut e, mode, move off)
+            if e.screens.cut_like.preview is .Some(p) && p.mode == mode { e.screens.cut_like.preview = .None }
+            if e.screens.cut_like.added is .Some((_, at)) && at == mode { e.screens.cut_like.added = .None }
+        }
+        .Use => {
+            let (.Some(job), .Some(epoch)) = (e.screens.cut_like.job.clone(), e.epoch()) else { return }
+            if e.locked() { return }
+            e.screens.cut_like.busy = true
+            e.ask_app(.TemplateForProject { job_id: job, leave_out: left_out(e, .Project) }, me(.Kept { epoch }))
+        }
+        .Preview { mode } => preview(mut e, mode, false)
+        .Back => { e.screens.cut_like.preview = .None; hand_on(mut e) }
+        .Add => {
+            let .Some(p) = e.screens.cut_like.preview else { return }
+            e.screens.cut_like.busy = true
+            e.ask_app(.TemplateAddToStyle { job_id: p.job.clone(), leave_out: p.leave_out.clone(), seen: p.version }, me(.Add))
+        }
+        _ => ()
+    }
+}
+
+/// The rules go on the project the person clicked in; another one opened meanwhile gets nothing.
+priv fn kept(mut e: nz.ui.Editor, epoch: str, move answer: nz.app.api.Answer) {
+    match move answer {
+        .TemplateForProject(template) => {
+            if e.epoch() != .Some(epoch.clone()) { e.screens.cut_like.busy = false; return }
+            let name = template.name.clone()
+            e.edit([.SetTemplate { template: .Some(template) }], nz.ui.Edit { then: .Some(me(.Cut { name })) })
+        }
+        .Failed { message } => { e.screens.cut_like.busy = false; e.error(message) }
+        _ => e.screens.cut_like.busy = false
+    }
+}
+
+/// The same template set again is no step to undo.
+priv fn cut(mut e: nz.ui.Editor, name: str) {
+    e.screens.cut_like.open = false
+    let text = "The AI will cut this project like $name"
+    if e.snap is .Some(s) && s.revision != e.changed_before { e.toast_undo(text, .Success, e.step()) } else { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    nz.ui.agent.open_with(mut e, .Some("Cut this video like $name"))
+}
+
+priv fn added(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    e.screens.cut_like.busy = false
+    let (version, mode): (u64, nz.ui.style_text.Mode) = if e.screens.cut_like.preview is .Some(p) { (p.version, p.mode) } else { return }
+    match move answer {
+        .TemplateAddToStyle(view) => {
+            let now = view.version
+            nz.ui.style.take(mut e, view)
+            if std.mem.take(mut e.screens.cut_like.preview) is .Some(p) { set_off(mut e, mode, p.leave_out.clone()) }
+            e.screens.cut_like.added = .Some((now, mode))
+            let name = if e.screens.cut_like.view is .Some(v) { v.name.clone() } else { "" }
+            nz.ui.style.toast_undo(mut e, "Added what $name teaches to your style", version)
+            hand_on(mut e)
+        }
+        .Failed { message } => if message.starts_with("STYLE_CHANGED") { nz.ui.style.load(mut e); preview(mut e, mode, true) } else { e.error(message) }
+        _ => ()
+    }
+}
+
+/// Takes what the job measured when it ends, and reports one that ends while its panel is closed.
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    if j.status == "done" { e.ask_app(.TemplateView { job_id: j.id.clone() }, me(.Measured { job: j.id.clone() })); return }
+    if j.status != "failed" { e.screens.cut_like.job = .None; hand_on(mut e); return }
+    let name = if e.screens.cut_like.source is .Some(s) { s.name.clone() } else { "the video" }
+    failed(mut e, j.message ?? "Measuring failed.")
+    if shown(e) { hand_on(mut e) } else { e.error_with(j.message ?? "Measuring $name failed", "Details", me(.Reopen)) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Pick { mode } => { let paths = nz.ui.assets.picked(mut e, move answer); if !paths.is_empty() { measure(mut e, .Some(paths[0].clone()), .None, mode) } }
+        .RightsKnown { link, .. } => match move answer {
+            .SoundSettings(s) => if s.youtube_rights { start(mut e, .None, .Some(link)) } else { e.screens.cut_like.rights = .Some(link); if shown(e) { e.cmds.focus("video-agree") } }
+            .Failed { message } => { failed(mut e, message); e.screens.cut_like.source = .Some(source(.None, .Some(link))) }
+            _ => ()
+        }
+        .Agreed { link, mode } => if answer is .Failed { message } { failed(mut e, message) } else { measure(mut e, .None, .Some(link), mode) }
+        .Started { path, link } => {
+            e.screens.cut_like.source = .Some(source(path, link))
+            match move answer {
+                .StartTemplateLearning(job) => {
+                    forget(mut e)
+                    e.screens.cut_like.job = .Some(job.clone())
+                    e.screens.cut_like.begun = is_running(e)
+                    hand_on(mut e)
+                    if e.ended(job) is .Some(j) { ended(mut e, j) }
+                }
+                .Failed { message } => failed(mut e, message)
+                _ => ()
+            }
+        }
+        .Install => {
+            e.screens.cut_like.installing = .None
+            if answer is .Failed { message } { if !message.starts_with("CANCELLED") { failed(mut e, message) }; return }
+            e.screens.cut_like.error = .None
+            let link: Option<str> = if e.screens.cut_like.source is .Some(s) { s.link.clone() } else { .None }
+            let mode = e.screens.cut_like.mode
+            if link is .Some(_) { measure(mut e, .None, link, mode) }
+        }
+        .Measured { job } => {
+            if e.screens.cut_like.job != .Some(job.clone()) { return }
+            let found: Option<nz.mcp.style.TemplateView> = if move answer is .TemplateView(v) { v.clone() } else { .None }
+            forget(mut e)
+            e.screens.cut_like.error = if found is .Some(_) { .None } else { .Some("NOT_MEASURED: measure the video again") }
+            let name = if found is .Some(v) { v.name.clone() } else { "" }
+            e.screens.cut_like.view = move found
+            if shown(e) { hand_on(mut e) } else if name != "" { e.cmds.toast("Measured $name", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Review", me(.Reopen))) }) }
+        }
+        .Kept { epoch } => kept(mut e, epoch, move answer)
+        .Cut { name } => { e.screens.cut_like.busy = false; if !(answer is .Failed { .. }) { cut(mut e, name) } }
+        .Previewed { job, mode, leave_out, again } => {
+            e.screens.cut_like.busy = false
+            match move answer {
+                .TemplatePreview(p) => { let nz.mcp.style.TemplatePreview { text, version, replaces } = p; e.screens.cut_like.preview = .Some(Preview { text, version, replaces, job, mode, leave_out }); hand_on(mut e) }
+                .Failed { message } => e.error(message)
+                _ => ()
+            }
+            if again { e.news("Your style changed meanwhile, so nothing was added. The preview shows it as it is now.") }
+        }
+        .Add => added(mut e, move answer)
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Job(j) => if e.screens.cut_like.job == .Some(j.id.clone()) {
+            if j.status != "running" { ended(mut e, j) } else if !e.screens.cut_like.begun { e.screens.cut_like.begun = true; hand_on(mut e) }
+        }
+        .Event(what) => if what is .Progress { id, progress, .. } { if id == "yt-dlp" && e.screens.cut_like.installing is .Some(_) { e.screens.cut_like.installing = .Some(progress) } }
+        .Command { id } => if id == "cutLike" { update(mut e, .Open) }
+        _ => ()
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (ww, wh) = u.size()
+    let w = std.num.min<f32>(640.0, ww - 48.0)
+    u.dialog("cut-like", "Cut like a video", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, scrim: 0.55, focus: MAIN }) { mut u =>
+        nz.ui.learn.titled(mut u, "Cut like a video", "cut-close", w - 48.0, me(.Close))
+        panel(e, mut u, .Project, w - 48.0, wh - 48.0 - 48.0 - 44.0)
+    }
+}

@@ -1,0 +1,157 @@
+/// What the panes of Settings are made of: groups of rows under a muted title, each row a setting's name over what it does, with
+/// its control at the right. A group or a row that was asked for lights up for a moment and takes the keyboard.
+namespace nz.ui.settings.parts
+
+/// How wide a pane's contents are.
+pub const W: f32 = 610.0
+/// A muted line, as most of the words in a pane.
+pub const QUIET: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+/// The words of a problem or a notice.
+pub const SAID: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 18.0, fit: .Wrap }
+
+/// The light behind what was asked for: `nz.ui.settings.window` knows since when.
+fn lit(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str) -> nz.ui.kit.Ink {
+    let s: view nz.ui.settings.window.State = e.screens.settings_window
+    if id == "" || s.lit != id { nz.ui.kit.CLEAR } else { u.afterglow(e.now_ms - s.lit_ms, nz.ui.settings.window.LIT_MS) }
+}
+
+/// Lets Settings find the open container by `id`: it goes there once it was asked for.
+fn found(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str) {
+    if id == "" { return }
+    u.shown_as(id)
+    u.called(id)
+    if e.settings.target == .Some(id.clone()) { u.tell(nz.ui.settings.window.me(.Found { target: id.clone() })) }
+}
+
+/// A part of a pane by its name in the palette (`data-setting`), with its title and room between its boxes.
+@inline
+pub fn part(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, id: str, title: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let fill = lit(e, mut u, id)
+    u.col(key, w: .Fill, gap: 8.0, radius: 14.0, fill: fill) { mut u =>
+        found(e, mut u, id)
+        if title != "" { u.label(title, size: 12.0, weight: .Semibold, ink: nz.ui.kit.MUTED, heading: true) }
+        body(mut u)
+    }
+}
+
+/// Something in a box that can be asked for by `id` and lights up, for a row drawn by hand.
+@inline
+pub fn lit_col(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, id: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let fill = lit(e, mut u, id)
+    u.col(key, w: .Fill, fill: fill) { mut u =>
+        found(e, mut u, id)
+        body(mut u)
+    }
+}
+
+/// The same with the room and the corners of a whole part.
+@inline
+pub fn lit_part(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, id: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let fill = lit(e, mut u, id)
+    u.col(key, w: .Fill, radius: 14.0, fill: fill) { mut u =>
+        found(e, mut u, id)
+        body(mut u)
+    }
+}
+
+/// The quiet box around rows.
+@inline
+pub fn box(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col(key, w: .Fill, radius: 10.0, fill: nz.ui.kit.white(0.024), line: nz.ui.kit.white(0.05), pad: nz.ui.kit.pad(1.0, 1.0)) { mut u => body(mut u) }
+}
+
+/// Rows in a box under a title, with a muted `note` below.
+@inline
+pub fn group(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, id: str, title: str, note: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    part(e, mut u, key, id, title) { mut u =>
+        box(mut u, "rows") { mut u => body(mut u) }
+        if note != "" { u.label(note, QUIET) }
+    }
+}
+
+/// The line between two rows.
+pub fn rule(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.shape("rule", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.05)) }
+
+/// One setting: `title` over `detail`, led by `icon` in a small tile. `first`: no line stands over it. `id`: its name in the palette.
+/// `warns`: a warning stands before the title.
+pub struct Item { pub title: str, pub detail: str = "", pub icon: Option<nz.ui.kit.Icon> = .None, pub first: bool = false, pub id: str = "", pub warns: bool = false }
+
+/// A row whose line under the title `detail` draws and whose control `end` does.
+@inline
+pub fn item_with(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, i: Item, detail: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> (), end: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let fill = lit(e, mut u, i.id)
+    u.col(key, w: .Fill, fill: fill) { mut u =>
+        found(e, mut u, i.id)
+        if !i.first { rule(mut u) }
+        u.row("in", w: .Fill, min_h: if i.first { 60.0 } else { 59.0 }, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u =>
+            if i.icon is .Some(sign) { tile(mut u, sign) }
+            u.col("words", w: .Fill, gap: 3.0) { mut u =>
+                title(mut u, i)
+                detail(mut u)
+            }
+            end(mut u)
+        }
+    }
+}
+
+@inline
+pub fn item(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, i: Item, end: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    item_with(e, mut u, key, i, { mut u => if i.detail != "" { u.label(i.detail, QUIET) } }, { mut u => end(mut u) })
+}
+
+/// A row that only says something.
+pub fn fact(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, i: Item) {
+    let fill = lit(e, mut u, i.id)
+    u.col(key, w: .Fill, fill: fill) { mut u =>
+        found(e, mut u, i.id)
+        if !i.first { rule(mut u) }
+        u.row("in", w: .Fill, min_h: if i.first { 60.0 } else { 59.0 }, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u =>
+            if i.icon is .Some(sign) { tile(mut u, sign) }
+            u.col("words", w: .Fill, gap: 3.0) { mut u =>
+                title(mut u, i)
+                if i.detail != "" { u.label(i.detail, QUIET) }
+            }
+        }
+    }
+}
+
+fn title(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: Item) {
+    if !i.warns { u.label(i.title, weight: .Semibold, fit: .Wrap); return }
+    u.row("title", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+        u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 13.0, ink: nz.ui.kit.WARN)
+        u.label(i.title, weight: .Semibold, fit: .Cut)
+    }
+}
+
+priv fn tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, sign: nz.ui.kit.Icon) { u.row("sign", w: .Px(28.0), h: .Px(28.0), radius: 7.0, fill: nz.ui.kit.RAISED, align: .Center, justify: .Center) { mut u => u.icon(sign, size: 15.0, ink: nz.ui.kit.FG.fade(0.87)) } }
+
+/// The small capsule at the right of a row.
+pub fn small() -> nz.ui.kit.ButtonSpec { nz.ui.kit.ButtonSpec { look: .Flat, pill: true, h: 28.0, size: 12.0, side: .Some(12.0) } }
+/// The same, off with the reason.
+pub fn small_off(why: Option<str>) -> nz.ui.kit.ButtonSpec { nz.ui.kit.ButtonSpec { off: why.clone(), ..small() } }
+
+/// A sign before words that wrap, such as a problem: the sign 14 px, `down` its middle's way from the top.
+pub fn told(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, icon: nz.ui.kit.Icon, ink: nz.ui.kit.Ink, text: str, look: nz.ui.kit.Type = SAID) {
+    u.row(key, w: .Fill, gap: 6.0) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: if look.line >= 18.0 { 2.0 } else { 1.0 } }) { mut u => u.icon(icon, size: 14.0, ink: ink) }
+        u.label(text, look)
+    }
+}
+
+pub fn problem(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, why: str) { told(mut u, key, nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, why) }
+
+/// Something that is asked for and not there yet.
+pub fn waits(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, h: f32) {
+    u.row(key, w: .Fill, h: .Px(h), gap: 8.0, align: .Center) { mut u =>
+        u.spinner(14.0, nz.ui.kit.MUTED)
+        u.label(text, size: 12.0, ink: nz.ui.kit.MUTED)
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> str {
+    let n = bytes.to_f64()
+    if n >= 1.0e9 { return "${nz.ui.numbers.fixed(n / 1.0e9, 1)} GB" }
+    if n >= 1.0e6 { return "${std.f64.round(n / 1.0e6).to_i64()} MB" }
+    if n >= 1.0e3 { return "${std.f64.round(n / 1.0e3).to_i64()} KB" }
+    "$bytes bytes"
+}

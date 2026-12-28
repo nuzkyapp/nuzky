@@ -356,7 +356,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Job(j) => {
             if j.status == "running" { return }
             if e.screens.read_aloud.work is .Some(w) { if w.id == j.id { e.tell_itself(j.id); ended(mut e, j); return } }
-            if j.kind == "voice-model" && j.id != nz.ui.own_voice.DOWNLOAD { e.tell_itself(j.id); e.ask_app(.Voices, me(.Ended { job: Box.new(j.clone()), shown: shows_download(e, j.id) })) }
+            if j.kind == "voice-model" && j.id != nz.ui.own_voice.DOWNLOAD { e.tell_itself(j.id); e.ask_app(.Voices, me(.Ended { job: Box.new(j.clone()), shown: shows_download(e, j.id) || e.settings.shows(.Models) })) }
         }
         _ => ()
     }

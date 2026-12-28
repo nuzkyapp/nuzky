@@ -7,7 +7,7 @@ fn folder() -> str needs { std.sys.Process } { "/private/tmp/nz-ui-flows-${std.s
 
 /// Nuzky's data away from the user's, and nothing else of the environment.
 layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
-    fn var(name: str) -> Option<str> { match name { "NUZKY_DATA_DIR" => .Some("${folder()}/data"), "TMPDIR" => .Some(folder()), "PATH" => .Some("/usr/bin:/bin"), _ => .None } }
+    fn var(name: str) -> Option<str> { match name { "NUZKY_DATA_DIR" => .Some("${folder()}/data"), "TMPDIR" => .Some(folder()), "NUZKY_AGENT_CLAUDE" => .Some("${folder()}/claude"), "PATH" => .Some("/usr/bin:/bin"), _ => .None } }
     fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
 }
 

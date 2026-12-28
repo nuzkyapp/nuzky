@@ -1,0 +1,55 @@
+/// Small parts of a page of text: a link in it, a checkbox with more than a word beside it, and the light behind what has just
+/// changed.
+namespace nz.ui.kit
+
+pub struct TextLink { pub size: f32 = 12.0, pub weight: Weight = .Regular, pub after: Option<Icon> = .None, pub value: str = "", pub tip: str = "" }
+
+/// An `accent` link that stands in a text or under one, underlined under the pointer: `text-accent hover:underline`.
+pub fn Ui.text_link<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move msg: M, spec: TextLink = TextLink {}) {
+    let look = Type { size: spec.size, weight: spec.weight, ink: ACCENT }
+    let words = std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0
+    let w = words + (if spec.after is .Some(_) { 15.0 } else { 0.0 })
+    let h = std.f32.ceil(look.height())
+    let how = u.under_lock(Hit<M> { value: spec.value.clone(), tip: spec.tip.clone(), size: .Some((w, h)), ring_radius: .Some(3.0) })
+    let dead = how.off is .Some(_)
+    let s = u.stand(key, dead)
+    u.dimmed(dead)
+    let (g, row) = u.open_control(key, label, Lay { w: .Px(w), h: .Px(h), gap: 2.0, align: .Center }, s, move how, .Say { msg: move msg })
+    let words_at = u.open(.Stack, "", Lay { w: .Px(words), h: .Px(h) })
+    u.words(label, look)
+    if s.over { u.at("under", 0.0, h - 2.0) { mut u => u.shape("line", w: .Px(words), h: .Px(1.0), fill: ACCENT) } }
+    u.shut(move words_at)
+    if spec.after is .Some(i) { u.icon(i, size: 13.0, ink: ACCENT) }
+    u.shut_control(move g, move row)
+    u.undim(dead)
+}
+
+/// A checkbox with a name and a line about it beside the box, or any other drawing, all of which checks it: `label` is what a
+/// screen reader says.
+@inline
+pub fn Ui.check_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, move msg: M, body: |mut Ui<M>| -> ()) {
+    let (g, row, off) = u.open_check_row(key, label, on, move msg)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move row)
+    u.undim(off)
+}
+
+fn Ui.open_check_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, move msg: M) -> (ui.Group, ui.Group, bool) {
+    let how = u.under_lock(Hit<M> { role: .Checkbox, skip: true, on: .Some(on), space: true, bare: true })
+    let off = how.off is .Some(_)
+    let s = u.stand(key, off)
+    u.dimmed(off)
+    let (g, row) = u.open_control(key, label, Lay { w: .Fill, h: .Hug, gap: 12.0, align: .Start }, s, move how, .Say { msg: move msg })
+    let at = u.open(.Col, "", Lay { w: .Px(16.0), h: .Px(18.0), pad: Edges { top: 2.0 } })
+    u.check_mark(on, false, s.focused)
+    u.shut(move at)
+    (move g, move row, off)
+}
+
+/// What lies behind something that changed `since` ms ago and goes in `over` ms, `accent` at first; nothing with reduced motion.
+pub fn Ui.afterglow<M: std.Storable + std.Clone>(mut u: Ui<M>, since: i64, over: i64) -> Ink {
+    if u.mem.still || since < 0 || since >= over { return CLEAR }
+    u.keep_moving()
+    let left = 1.0 - since.to_f32() / over.to_f32()
+    ACCENT.fade(0.18 * left * left)
+}

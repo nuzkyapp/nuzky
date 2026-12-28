@@ -113,6 +113,7 @@ fn send(mut e: nz.ui.Editor) {
     e.screens.agent.started_ms = .Some(e.now_ms)
     e.screens.agent.demo_items = true
     step(mut e, "demo-read", "Read the transcript", .Running)
+    nz.ui.tour.sent(mut e)
     e.cmds.after(READING_MS, me(.Read { serial: e.screens.demo.serial }))
 }
 
