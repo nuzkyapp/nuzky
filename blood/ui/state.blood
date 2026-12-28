@@ -200,8 +200,9 @@ pub fn Editor.news(mut e: Editor, text: str) { e.cmds.toast(text, nz.ui.kit.Toas
 /// The same with Undo for the step just made, as long as it is the newest one.
 pub fn Editor.news_undo(mut e: Editor, text: str) { e.toast_undo(text, .Info, e.step()) }
 
-pub fn Editor.toast_undo(mut e: Editor, text: str, kind: nz.ui.kit.ToastKind, move step: Step) {
-    e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind, action: .Some(("Undo", .Do(.UndoStep { step: step.clone() }))), tag: step.tag() })
+/// `second` is another button beside Undo, such as Save as a name.
+pub fn Editor.toast_undo(mut e: Editor, text: str, kind: nz.ui.kit.ToastKind, move step: Step, move second: Option<(str, Msg)> = .None) {
+    e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind, action: .Some(("Undo", .Do(.UndoStep { step: step.clone() }))), secondary: second, tag: step.tag() })
     e.offers.push(move step)
 }
 

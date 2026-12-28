@@ -6,6 +6,8 @@ pub struct Suggested {
     pub from: u64
     pub to: u64
     pub scale: f64
+    pub start_us: i64 = 0
+    pub end_us: i64 = 0
 }
 
 /// The sentences said with emphasis; `key` is the transcript's the word numbers belong to.
@@ -20,6 +22,7 @@ pub struct State {
     serial: u64 = 0
     /// The Transcript opens on Apply once something is found, as Tools asked for it.
     lands: bool = false
+    pub applying: bool = false
 }
 
 pub enum Msg {
@@ -29,6 +32,9 @@ pub enum Msg {
     Begin { serial: u64 }
     Began { serial: u64 }
     Dismiss
+    /// Zooms in on the suggested sentences as one undo step, which closes the suggestions.
+    Apply
+    Applied { sentences: u64 }
 }
 
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Zooms(m)) }
@@ -46,10 +52,13 @@ pub fn marked(e: nz.ui.Editor) -> Option<u64> {
     if e.screens.speech.view is .Some(v) && v.key == f.key { .Some(f.zooms.len()) } else { .None }
 }
 
+/// The suggestions for the transcript as it reads now; they belong to the words they were made for.
+pub fn shown(e: nz.ui.Editor) -> Vec<Suggested> { if marked(e) is .Some(_) && e.screens.zooms.found is .Some(f) { f.zooms.clone() } else { [] } }
+
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match m {
         .Suggest { lands } => {
-            if e.screens.zooms.finding || e.locked() { return }
+            if e.screens.zooms.finding || e.screens.zooms.applying || e.locked() { return }
             e.screens.zooms.finding = true
             e.screens.zooms.job = .None
             e.screens.zooms.lands = lands
@@ -62,12 +71,34 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.screens.zooms.finding = false
             if std.mem.take(mut e.screens.zooms.job) is .Some(id) { e.ask(.CancelJob { id }) }
         }
-        .Dismiss => e.screens.zooms.found = .None
-        .Began { .. } => ()
+        .Dismiss => { e.screens.zooms.found = .None; nz.ui.transcript_text.follow_zooms(mut e) }
+        .Apply => {
+            let n = shown(e).len()
+            if n == 0 || e.screens.zooms.finding || e.screens.zooms.applying || e.locked() { return }
+            e.screens.zooms.applying = true
+            e.run_in_turn(me(.Applied { sentences: n }))
+        }
+        .Began { .. } | .Applied { .. } => ()
     }
 }
 
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    if !(m is .Applied { .. }) { return .Nothing }
+    let .Some(f) = e.screens.zooms.found else { return .Nothing }
+    .Ask(.ApplyZooms { key: f.key.clone(), zooms: [nz.mcp.zooms.WordZoom { from: z.from, to: z.to, scale: z.scale } for z in f.zooms], expected_epoch: epoch.clone() })
+}
+
 pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Applied { sentences } {
+        e.screens.zooms.applying = false
+        if answer is .ApplyZooms(done) {
+            e.zoomed(sentences, done.changed, done.skipped)
+            e.screens.zooms.found = .None
+            nz.ui.transcript_text.follow_zooms(mut e)
+            e.hand_keyboard("suggest-zooms")
+        }
+        return
+    }
     let .Began { serial } = about else { return }
     let mine = e.screens.zooms.finding && serial == e.screens.zooms.serial
     match move answer {
@@ -91,6 +122,7 @@ priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
     if found.session_epoch != (e.epoch() ?? "") { return }
     if found.zooms.is_empty() { e.screens.zooms.found = .None; e.news("No sentence stands out enough for a zoom."); return }
     e.screens.zooms.found = .Some(move found)
+    nz.ui.transcript_text.follow_zooms(mut e)
     if e.screens.zooms.lands { e.open_place(.Transcript, "zoom-apply") }
 }
 

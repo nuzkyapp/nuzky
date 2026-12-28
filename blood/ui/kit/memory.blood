@@ -140,6 +140,8 @@ pub struct Frame<M> {
     toasts: Option<ui.Id> = .None
     moving: bool = false
     scrollers: Vec<ui.Id> = []
+    sticks: Vec<ui.Id> = []
+    captures: bool = false
     named: Vec<(str, ui.Id)> = []
     held: Vec<(ui.Id, ui.Id)> = []
     faces: Vec<str> = []
@@ -174,6 +176,8 @@ pub struct Memory {
     drag_from: Option<f32> = .None
     drag_was: Option<f32> = .None
     typing: bool = false
+    /// The window's keys are taken by `Ui.only_keys`, so nothing else hears one.
+    captured: bool = false
     on_stop: bool = false
 }
 

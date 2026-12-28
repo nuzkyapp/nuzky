@@ -1,0 +1,352 @@
+/// Text-based editing: the timeline's speech as text; deleting words cuts the video.
+namespace nz.ui.panel.transcript
+
+pub const PLACE: nz.ui.Place = .Tab
+
+/// The bars over the text that Esc closes while the keyboard is in them.
+@derive(Copy, Eq, Show) pub enum Region { None, Chapters, Zooms, Broll }
+
+pub struct State {
+    /// The popover for how tight the cuts are.
+    pub tuning: bool = false
+    inside: Region = .None
+}
+
+pub enum Msg {
+    Tune { on: bool }
+    In { bar: Region }
+    PauseSpeed { id: str }
+    Keep { track_id: str, on: bool }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelTranscript(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Transcript }
+
+priv fn unavailable(k: nz.mcp.transcript.UnavailableKind) -> str {
+    match k { .Missing => "Relink the missing file first", .Unreadable => "A file's words can't be read, see why above", .Changed => "Transcribe the remaining clips first" }
+}
+
+/// How many clips play the sound of media without a transcript that nothing else is said about.
+priv fn missing(e: nz.ui.Editor) -> u64 {
+    let .Some(v) = e.screens.speech.view else { return 0 }
+    let .Some(p) = e.project() else { return 0 }
+    let left: Vec<str> = []
+    for id in v.untranscribed { if !v.unavailable.any({ u => u.asset_id == id }) { left.push(id.clone()) } }
+    nz.ui.transcript.missing_clips(p, left)
+}
+
+/// Why nothing can be cut now, None when it can; words of the text say so too.
+priv fn cut_blocker(e: nz.ui.Editor) -> Option<str> {
+    let .Some(v) = e.screens.speech.view else { return .None }
+    if v.unavailable.len() > 0 { return .Some(unavailable(v.unavailable[0].kind)) }
+    if missing(e) > 0 { .Some("Transcribe the remaining clips first") } else { .None }
+}
+
+/// The same, or that the cuts of the slider's step are still being counted.
+pub fn blocker(e: nz.ui.Editor) -> Option<str> {
+    if cut_blocker(e) is .Some(why) { return .Some(why) }
+    let q: view nz.ui.speech.State = e.screens.speech
+    let .Some(v) = q.view else { return .None }
+    let speed: Option<f64> = if v.pause_speed is .Some(x) { .Some(x.to_f64()) } else { .None }
+    let counting = q.cut_level is .Some(level) && level != v.level || speed != q.pause_speed
+    if counting { .Some("Wait until the cuts of this step are counted") } else { .None }
+}
+
+/// Whether a file's sound is still being prepared: hesitations are heard in it, and cutting before would leave them in.
+priv fn preparing(e: nz.ui.Editor) -> bool { e.jobs.any({ j => j.id.starts_with("audio:") && j.status == "running" }) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Tune { on } => e.screens.panel_transcript.tuning = on
+        .In { bar } => e.screens.panel_transcript.inside = bar
+        .PauseSpeed { id } => { let x = nz.ui.numbers.parse(id); nz.ui.speech.update(mut e, .PauseSpeed { speed: if x > 0.0 { .Some(x) } else { .None } }) }
+        .Keep { track_id, on } => e.edit([.UpdateTrack { track_id, muted: .None, hidden: .None, keep_in_place: .Some(on), locked: .None }], nz.ui.Edit {})
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => e.screens.panel_transcript = State {}
+        .Library => { e.screens.panel_transcript.tuning = false; if e.shows_tab(.Transcript) { e.ask_app(.SpeechModels, nz.ui.speech.me(.Models)) } }
+        _ => ()
+    }
+}
+
+/// In the transcript the clipboard's keys take and paste no clip, and Delete cuts the words, never the selected clips.
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {
+    if !e.shows_tab(.Transcript) || !e.screens.panel_library.used { return false }
+    if a is .Copy | .Cut | .Paste | .PasteAttributes { return true }
+    if a is .Delete && nz.ui.transcript_text.range(e) is .Some(_) { nz.ui.transcript_text.update(mut e, .Delete); return true }
+    false
+}
+
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if !e.shows_tab(.Transcript) { return false }
+    match e.screens.panel_transcript.inside {
+        .None => return false
+        .Chapters => nz.ui.chapter_list.close(mut e)
+        .Zooms => { nz.ui.zooms.update(mut e, .Dismiss); e.hand_keyboard("suggest-zooms") }
+        .Broll => nz.ui.broll.update(mut e, .Dismiss { at: .None })
+    }
+    true
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    let q: view nz.ui.speech.State = e.screens.speech
+    let place = u.place_of("transcript-tab")
+    let (room, tall): (f32, f32) = if place is .Some(r) { (r.w, r.h) } else { (315.0, 500.0) }
+    // Reading takes a moment; showing nothing until then keeps the intro from flashing.
+    u.col("transcript-tab", w: .Fill, h: .Fill) { mut u =>
+        if q.view is .Some(v) { if v.words.len() > 0 || v.cuts.len() > 0 { ready(e, mut u, s.project, v, room, tall); return } }
+        if q.view is .Some(_) || q.view_error is .Some(_) { intro(e, mut u, s.project, room, tall) }
+    }
+}
+
+priv fn note(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str) {
+    u.row(key, w: .Fill, gap: 6.0) { mut u =>
+        u.col("", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+        u.label(text, size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap)
+    }
+}
+
+/// Before there are words: what the transcript is for, the language and the model, and Transcribe.
+priv fn intro(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, room: f32, tall: f32) {
+    let q: view nz.ui.speech.State = e.screens.speech
+    let running = nz.ui.speech.running(e)
+    let busy = running is .Some(_)
+    let reading = busy && nz.ui.speech.hears(e)
+    let blocked = nz.ui.project_status.speech_blocker(p)
+    let again = false
+    if q.view is .Some(v) {
+        again = v.untranscribed.is_empty()
+        // Files whose words can only come back once they are there and can be read.
+        let stuck: Option<nz.mcp.transcript.UnavailableKind> = .None
+        let all = v.untranscribed.len() > 0
+        for id in v.untranscribed { if !v.unavailable.any({ u => u.asset_id == id && !(u.kind is .Changed) }) { all = false } }
+        if all { for x in v.unavailable { if stuck is .None && !(x.kind is .Changed) { stuck = .Some(x.kind) } } }
+        if blocked is .None && stuck is .Some(k) { blocked = .Some(unavailable(k)) }
+    } else if blocked is .None { blocked = .Some("") }
+    let choices = nz.ui.kit.Lay { w: .Fill, h: if reading { nz.ui.kit.Len.Hug } else { .Fill }, gap: 14.0, pad: nz.ui.kit.pad(14.0, 14.0) }
+    u.scroll("transcript-intro", choices, false) { mut u =>
+        u.label("Transcribe the timeline, then cut the video by deleting words.", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        nz.ui.panel.captions.fields(e, mut u, busy)
+        // With every clip transcribed but no words, transcribing again may use another language.
+        if running is .Some(j) { nz.ui.panel.captions.job_card(mut u, j) }
+        else { u.button("transcribe", "Transcribe timeline", nz.ui.speech.me(.Start { what: Box.new(nz.ui.speech.Wanted { refresh: again }) }), look: .Primary, w: .Fill, icon: .Some(nz.ui.icons.SCROLL_TEXT), off: blocked) }
+        if !busy { if nz.ui.speech.last(e, "transcript") is .Some(j) { nz.ui.panel.captions.job_error(mut u, j) } }
+        if q.view is .Some(v) { gone(mut u, p, v, busy) }
+        if q.view_error is .Some(why) { note(mut u, "transcript-error", why) }
+        if !reading && nz.ui.chapter_list.offered(e) { nz.ui.chapter_list.opener(e, mut u) }
+    }
+    if reading { said_so_far(e, mut u, room) }
+    regions(e, mut u, tall, false)
+}
+
+/// The transcript as it is being recognised, laid out as it will read once it is ready. Read only until then.
+priv fn said_so_far(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let words: view Vec<nz.app.speech.HeardWord> = e.screens.speech.heard
+    u.shape("heard-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+    u.scroll_end("heard-text", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.pad(14.0, 14.0) }) { mut u =>
+        for (from, to) in nz.ui.transcript.paragraphs(nz.ui.transcript.heard(words)) {
+            let text = ""
+            for i in from..to { if i > from { text.push(" ") }; text.push(words[i].text) }
+            u.row("heard-$from", w: .Fill, pad: nz.ui.kit.Edges { bottom: 12.0 }) { mut u =>
+                u.col("time", w: .Px(40.0)) { mut u => u.label(nz.ui.time.format_time(words[from].start_us, false), size: 11.0, line: 22.0, tabular: true, ink: nz.ui.kit.MUTED) }
+                u.label(text, line: 22.0, ink: nz.ui.kit.FG.fade(0.9), fit: .Wrap)
+            }
+        }
+    }
+}
+
+/// The files whose words do not show, with why and what to do.
+priv fn gone(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, v: nz.app.transcript.TranscriptView, busy: bool) {
+    for x in v.unavailable {
+        u.row("gone-${x.asset_id}", w: .Fill, gap: 6.0) { mut u =>
+            u.col("", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN) }
+            u.label(x.reason, size: 12.0, line: 18.0, fit: .Wrap)
+            if x.kind is .Missing && p.asset(x.asset_id) is .Some(_) { u.button("relink-${x.asset_id}", "Relink…", nz.ui.assets.me(.PickMissing { asset_id: x.asset_id.clone() }), look: .Primary, h: 28.0, side: .Some(10.0)) }
+            if x.kind is .Changed { transcribe_rest(mut u, "transcribe-${x.asset_id}", busy) }
+        }
+    }
+}
+
+priv fn transcribe_rest(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, busy: bool) {
+    u.button(key, "Transcribe", nz.ui.speech.me(.Start { what: Box.new(nz.ui.speech.Wanted {}) }), look: .Primary, h: 28.0, side: .Some(10.0), off: if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None })
+}
+
+priv fn ready(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, v: nz.app.transcript.TranscriptView, room: f32, tall: f32) {
+    let q: view nz.ui.speech.State = e.screens.speech
+    let running = nz.ui.speech.running(e)
+    let busy = running is .Some(_)
+    let wait: Option<str> = if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None }
+    let blocked = nz.ui.project_status.speech_blocker(p)
+    let left = missing(e)
+    u.col("transcript-tools", w: .Fill, gap: 12.0, pad: nz.ui.kit.pad(14.0, 14.0)) { mut u =>
+        // What the transcript is, on its own line; under it the actions that work from it, side by side.
+        u.col("what-in", w: .Fill, h: .Px(16.0), justify: .Center) { mut u =>
+            u.row("what", w: .Fill, h: .Px(24.0), gap: 8.0, align: .Center) { mut u =>
+                u.label(nz.ui.usage.counted(v.words.len(), "word"), size: 12.0, line: 18.0, tabular: true, ink: nz.ui.kit.MUTED, fit: .Cut)
+                nz.ui.chapter_list.opener(e, mut u)
+                if u.opener("save-transcript", "Save", h: 24.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.DOWNLOAD), after: .Some(nz.ui.icons.CHEVRON_DOWN), icon_size: 13.0, tip: "Copy the transcript or save it as text") {
+                    u.menu("Save the transcript", [
+                        nz.ui.kit.item<nz.ui.Msg>("Copy text", nz.ui.cutting.me(.Copy), icon: .Some(nz.ui.icons.COPY)),
+                        nz.ui.kit.item<nz.ui.Msg>("Save as text…", nz.ui.cutting.me(.Save { timed: false }), icon: .Some(nz.ui.icons.FILE_TEXT)),
+                        nz.ui.kit.item<nz.ui.Msg>("Save with times…", nz.ui.cutting.me(.Save { timed: true }), icon: .Some(nz.ui.icons.CLOCK)),
+                    ])
+                }
+                let resting = blocked is .Some(_) || busy
+                u.icon_button("transcribe", if blocked is .Some(why) { why.clone() } else if busy { nz.ui.speech.BUSY.clone() } else { "Transcribe again" }, nz.ui.icons.REFRESH_CW, nz.ui.speech.me(.Start { what: Box.new(nz.ui.speech.Wanted { refresh: true }) }), box: 24.0, size: 13.0, off: resting)
+            }
+        }
+        u.row("suggest", w: .Fill, gap: 8.0) { mut u =>
+            suggest_zooms(e, mut u, if cut_blocker(e) is .Some(why) { why } else if busy { nz.ui.speech.BUSY.clone() } else { "" })
+            let finding = e.screens.broll.pending is .Suggesting
+            u.button("suggest-broll", "B-roll", nz.ui.broll.me(.Suggest), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.MONITOR_PLAY), icon_size: 14.0, off: if busy { wait.clone() } else if finding { .Some("Finding recordings…") } else { .None }, tip: "Show a screen recording over the video where you name the app it shows")
+        }
+        gone(mut u, p, v, busy)
+        if left > 0 {
+            u.row("rest", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+                u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN)
+                u.label("${nz.ui.usage.counted(left, "clip")} not transcribed", size: 12.0, line: 18.0, fit: .Cut)
+                transcribe_rest(mut u, "transcribe-rest", busy)
+            }
+        }
+        if running is .Some(j) { nz.ui.panel.captions.job_card(mut u, j) }
+        cuts(e, mut u, v)
+        cuts_row(e, mut u, v)
+        keep_tracks(mut u, p)
+        if !busy { if nz.ui.speech.last(e, "transcript") is .Some(j) { nz.ui.panel.captions.job_error(mut u, j) } }
+        if q.view_error is .Some(why) { note(mut u, "transcript-error", why) }
+    }
+    u.shape("tools-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+    regions(e, mut u, tall, true)
+    nz.ui.transcript_text.text(e, mut u, room)
+}
+
+/// The bars above the text: suggested zooms and B-roll, and the chapters.
+priv fn regions(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, tall: f32, suggested: bool) {
+    let used: Region = .None
+    if suggested && nz.ui.zooms.marked(e) is .Some(n) { u.col("zooms-in", w: .Fill) { mut u => zoom_bar(e, mut u, n); if u.is_used() { used = .Zooms } } }
+    if suggested && nz.ui.broll.shown(e) is .Some(_) { u.col("broll-in", w: .Fill) { mut u => nz.ui.broll.bar(e, mut u); if u.is_used() { used = .Broll } } }
+    if e.screens.chapters.open { u.col("chapters-in", w: .Fill) { mut u => nz.ui.chapter_list.bar(e, mut u, tall * 0.6); if u.is_used() { used = .Chapters } } }
+    if used != e.screens.panel_transcript.inside { u.tell(me(.In { bar: used })) }
+}
+
+/// Suggest zooms, or while it looks for moments its Stop, which works while the AI edits.
+priv fn suggest_zooms(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: str) {
+    if nz.ui.zooms.progress(e) is .Some(part) {
+        u.unlocked { mut u =>
+            u.drawn_button("suggest-zooms", "Stop finding moments", nz.ui.zooms.me(.Stop), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0), tip: "Stop finding moments to zoom on. Nothing in the video changes.") { mut u =>
+                u.spinner(14.0)
+                u.label("Stop", size: 12.0, weight: .Medium)
+                if part > 0.0 { u.label("${std.f32.round(part * 100.0).to_i64()}%", size: 12.0, weight: .Medium, tabular: true, ink: nz.ui.kit.MUTED) }
+            }
+        }
+        return
+    }
+    u.button("suggest-zooms", "Suggest zooms", nz.ui.zooms.me(.Suggest { lands: true }), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.ZOOM_IN), icon_size: 14.0, off: if why == "" { .None } else { .Some(why.clone()) }, tip: "Mark the sentences said with emphasis for a subtle zoom")
+}
+
+priv fn zoom_bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, n: u64) {
+    let wait: Option<str> = if cut_blocker(e) is .Some(why) { .Some(why) } else if e.screens.zooms.finding { .Some("Finding moments to zoom on…") } else if e.screens.zooms.applying { .Some("Applying…") } else { .None }
+    u.row("zoom-bar", w: .Fill, h: .Px(44.0), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u =>
+        u.icon(nz.ui.icons.ZOOM_IN, size: 14.0, ink: nz.ui.kit.ACCENT)
+        u.label("${nz.ui.usage.counted(n, "sentence")} marked", size: 12.0, line: 18.0, tabular: true, ink: nz.ui.kit.MUTED, fit: .Cut)
+        u.button("zoom-dismiss", "Dismiss", nz.ui.zooms.me(.Dismiss), h: 28.0, size: 12.0, side: .Some(8.0))
+        u.button("zoom-apply", "Apply ${nz.ui.usage.counted(n, "zoom")}", nz.ui.zooms.me(.Apply), look: .Primary, h: 28.0, size: 12.0, side: .Some(10.0), off: wait)
+    }
+    u.shape("zoom-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+}
+
+/// Remove retakes and pauses, how tight it cuts beside it, and under both the step and what happens to pauses.
+priv fn cuts(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.transcript.TranscriptView) {
+    let q: view nz.ui.speech.State = e.screens.speech
+    let (pauses, _) = nz.ui.transcript.removable_pauses(v)
+    let parts = nz.ui.transcript.retake_parts(v, pauses)
+    let over = "pauses over ${nz.ui.time.format_duration(v.tightness.pause_us)}"
+    let faster: str = if q.pause_speed is .Some(x) { nz.ui.transcript.speed_text(x.to_f32()) } else { "" }
+    let wait: Option<str> = if blocker(e) is .Some(why) { .Some(why) } else if preparing(e) { .Some("Wait until the sound is prepared") } else { v.rough_cut_error.clone() }
+    let some = v.rough_cut_us > 0
+    u.col("cuts", w: .Fill, gap: 4.0) { mut u =>
+        u.row("cut", w: .Fill, gap: 8.0) { mut u =>
+            u.col("cut-in", w: .Fill) { mut u =>
+                // With nothing left to remove, a line says so in place of a full-width button that could do nothing.
+                if !some && wait is .None {
+                    u.row("nothing-left", w: .Fill, h: .Px(32.0), gap: 6.0, align: .Center) { mut u =>
+                        u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.OK)
+                        u.label("Nothing left to cut", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+                    }
+                    return
+                }
+                let label = if faster != "" { "Remove retakes, speed up pauses" } else { "Remove retakes and pauses" }
+                let sums: Vec<str> = []
+                if some && wait is .None {
+                    for (n, what) in [(v.rough_cuts, "cut"), (v.rough_pauses, "pause")] { if n > 0 { sums.push(nz.ui.usage.counted(n, what)) } }
+                    sums.push(nz.ui.time.format_duration(v.rough_cut_us))
+                }
+                let sum = std.text.join(sums, " · ")
+                let words = nz.ui.kit.Type { weight: .Semibold, line: 19.5, ink: nz.ui.kit.white(1.0) }
+                let note = nz.ui.kit.Type { line: 19.5, ink: nz.ui.kit.white(0.8), tabular: true }
+                let need = 21.0 + u.width_of(label, words) + (if sum == "" { 0.0 } else { 6.0 + u.width_of(sum, note) })
+                let lines: f32 = if sum != "" && need > u.room() - 24.0 { 2.0 } else { 1.0 }
+                let tip = parts.clone() ?? "Cut earlier attempts of repeated sentences, filler words and hesitations, and ${if faster != "" { "speed up pauses $faster" } else { "cut pauses" }}"
+                let why: Option<str> = if wait is .Some(w) { .Some(w.clone()) } else if some { .None } else { .Some("No retakes, filler words, hesitations or $over") }
+                u.drawn_button("remove-retakes", if sum == "" { label } else { "$label $sum" }, nz.ui.cutting.me(.Retakes { in_view: nz.ui.cutting.seen(v), said: (parts ?? "Removed pauses").clone() }), look: .Primary, w: .Fill, h: 12.5 + 19.5 * lines, off: why, tip: tip) { mut u =>
+                    u.col("lines", align: .Center) { mut u =>
+                        u.row("first", gap: 6.0, align: .Center) { mut u => u.icon(nz.ui.icons.SCISSORS, size: 15.0, ink: words.ink); u.label(label, words); if lines == 1.0 && sum != "" { u.label(sum, note) } }
+                        if lines == 2.0 { u.label(sum, note) }
+                    }
+                }
+            }
+            u.press("cut-settings", "How tight cuts are", nz.ui.kit.Lay { w: .Px(36.0), h: .Fill, min_h: 32.0, radius: 8.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(if e.screens.panel_transcript.tuning { 0.13 } else if u.is_over("cut-settings") { 0.14 } else { 0.09 }), line: nz.ui.kit.white(0.07), shine: nz.ui.kit.white(0.07) }, nz.ui.kit.Hit<nz.ui.Msg> { value: if e.screens.panel_transcript.tuning { "expanded" } else { "collapsed" }, tip: "How tight cuts are and what happens to pauses" }, me(.Tune { on: !e.screens.panel_transcript.tuning })) { mut u =>
+                u.icon(nz.ui.icons.SLIDERS_HORIZONTAL, size: 15.0)
+            }
+        }
+        let summary = "${nz.ui.transcript.CUT_LEVEL_NAMES[step(e, v)]} · $over, ${if q.pause_speed is .Some(x) { "${nz.ui.numbers.short(x, 1)}×" } else { "cut" }}"
+        u.press("cut-summary", summary, nz.ui.kit.Lay { w: .Hug, h: .Px(18.0), align: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { free: true }, me(.Tune { on: !e.screens.panel_transcript.tuning })) { mut u => u.label(summary, size: 12.0, line: 18.0, tabular: true, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG)) }
+    }
+}
+
+/// The slider's step, from 0.
+fn step(e: nz.ui.Editor, v: nz.app.transcript.TranscriptView) -> u64 { std.num.clamp<u64>((e.screens.speech.cut_level ?? v.level).to_u64(), 1, 5) - 1 }
+
+/// The cuts made from the transcript: whether their words show struck through, and Restore by kind.
+priv fn cuts_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.transcript.TranscriptView) {
+    if v.cuts.is_empty() { return }
+    u.row("cuts-row", w: .Fill, h: .Px(28.0), gap: 8.0, align: .Center) { mut u =>
+        u.checkbox("show-cuts", "Show ${nz.ui.transcript.cut_count(v.cuts.len(), .None)}", e.screens.speech.show_cuts, nz.ui.speech.me(.ShowCuts { on: !e.screens.speech.show_cuts }), tip: "Cut words stay in the text, struck through, where they were")
+        u.space()
+        if u.opener("restore-cuts", "Restore", h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.ROTATE_CCW), after: .Some(nz.ui.icons.CHEVRON_DOWN), icon_size: 13.0, tip: "Bring cuts of one kind back onto the timeline") {
+            let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+            for kind in nz.ui.transcript.CUT_KINDS {
+                let of: Vec<nz.mcp.transcript.CutView> = []
+                for c in v.cuts { if c.kind == kind { of.push(c.clone()) } }
+                if of.is_empty() { continue }
+                let said = nz.ui.transcript.cuts_text(of, .Some(kind))
+                items.push(nz.ui.kit.item<nz.ui.Msg>(said, nz.ui.cutting.me(.Restore { ids: [c.id.clone() for c in of], said: said.clone() })))
+            }
+            if items.len() > 1 {
+                let said = nz.ui.transcript.cuts_text(v.cuts, .None)
+                items.push(nz.ui.kit.line<nz.ui.Msg>())
+                items.push(nz.ui.kit.item<nz.ui.Msg>("All $said", nz.ui.cutting.me(.Restore { ids: [c.id.clone() for c in v.cuts], said: said.clone() })))
+            }
+            u.menu("Restore cuts", move items)
+        }
+    }
+}
+
+/// Audio tracks with a checkbox: checked ones are not cut, so music keeps playing across cuts.
+priv fn keep_tracks(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project) {
+    if !p.tracks.any({ t => t.kind is .Audio }) { return }
+    u.col("keep-tracks", w: .Fill, gap: 6.0) { mut u =>
+        u.label("Keep in place while cutting", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+        for t in p.tracks {
+            if !(t.kind is .Audio) { continue }
+            let names: Vec<str> = []
+            for a in p.assets { if t.clips.any({ c => c.content is .Media(m) && m.asset_id == a.id }) { names.push(a.name.clone()) } }
+            u.checkbox("keep-${t.id}", if names.is_empty() { t.name.clone() } else { std.text.join(names, ", ") }, t.keep_in_place, me(.Keep { track_id: t.id.clone(), on: !t.keep_in_place }), tip: "Checked: this track is not cut and keeps playing across cuts. Unchecked: it is cut together with the video.")
+        }
+    }
+}

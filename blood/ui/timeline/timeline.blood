@@ -250,8 +250,10 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Cover(c) => cover_update(mut e, move c)
         .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
         .TransitionIn { clip_id, transition } => e.add_transition(clip_id, transition.kind, transition.look)
-        .ImportOverlay | .Replace { .. } | .Fill { .. } | .Relink { .. } | .EditSpeech { .. } | .SplitSound { .. } => ()
-        .Voiceover => if e.voiceover is .Some(_) { e.close_voiceover() } else { e.open_voiceover(.None) }
+        .EditSpeech { clip_id } => nz.ui.read_aloud.edit_speech(mut e, clip_id)
+        .Relink { asset_id } => nz.ui.assets.update(mut e, .PickMissing { asset_id })
+        .ImportOverlay | .Replace { .. } | .Fill { .. } | .SplitSound { .. } => ()
+        .Voiceover => if e.voiceover is .Some(_) { nz.ui.voiceover.close(mut e) } else { e.open_voiceover(.None) }
     }
     peek_sync(mut e)
     cover_sync(mut e)
@@ -524,6 +526,16 @@ fn show_moved_lane(mut e: nz.ui.Editor, was: Vec<Stood>) {
             for r in l.rows { if r.lane is .Track { index } { if p.tracks[index].id == f.track.id { top = .Some(into_view(l, r)) } } }
             break
         }
+    }
+    if top is .Some(t) { e.screens.timeline.top = t }
+}
+
+/// Scrolls the lane of a clip into view, as after work put one on a new track.
+pub fn show_lane(mut e: nz.ui.Editor, clip_id: str) {
+    let top: Option<f64> = .None
+    if e.project() is .Some(p) {
+        let l = places(e, p)
+        if nz.ui.project.find(p, clip_id) is .Some(f) { for r in l.rows { if r.lane is .Track { index } { if p.tracks[index].id == f.track.id { top = .Some(into_view(l, r)) } } } }
     }
     if top is .Some(t) { e.screens.timeline.top = t }
 }

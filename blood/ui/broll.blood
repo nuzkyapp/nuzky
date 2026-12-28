@@ -1,0 +1,123 @@
+/// Screen recordings to show where the speaker names the app they show. Like suggested zooms, they belong to the words they
+/// were made for and go when the speech changes.
+namespace nz.ui.broll
+
+priv const NO_RECORDING: str = "No screen recording in this project yet. Record your screen in Media, then suggest B-roll again."
+priv const NO_MATCH: str = "No recording here is named after an app or tool you mention."
+priv const NOTHING: str = "broll-nothing"
+
+@derive(Copy, Eq, Show) pub enum Pending { None, Suggesting, Adding }
+
+pub struct State { found: Option<nz.app.broll.BrollSuggestions> = .None, pub pending: Pending = .None }
+
+pub enum Msg {
+    Suggest
+    /// Adds the suggestion at this place, or all of them, as one undo step.
+    Add { at: Option<u64> }
+    Added { items: Vec<(u64, str, str)> }
+    Dismiss { at: Option<u64> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Broll(m)) }
+
+/// The suggestions for the words as they are now, None when none are shown.
+pub fn shown(e: nz.ui.Editor) -> Option<view nz.app.broll.BrollSuggestions> from { e } { if e.screens.broll.found is .Some(f) { if e.screens.speech.view is .Some(v) { if v.key == f.key { return .Some(f) } } }; .None }
+
+priv fn leave(mut e: nz.ui.Editor, gone: (u64, nz.app.broll.SuggestedBroll) -> bool) {
+    let .Some(f) = std.mem.take(mut e.screens.broll.found) else { return }
+    let left: Vec<nz.app.broll.SuggestedBroll> = []
+    for i in 0..f.items.len() { if !gone(i, f.items[i]) { left.push(f.items[i].clone()) } }
+    if left.len() > 0 { e.screens.broll.found = .Some(nz.app.broll.BrollSuggestions { key: f.key.clone(), items: move left, recordings: f.recordings }) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Suggest => {
+            if !(e.screens.broll.pending is .None) { return }
+            e.screens.broll.pending = .Suggesting
+            e.ask_for(.SuggestBroll, me(.Suggest))
+        }
+        .Add { at } => {
+            let .Some(f) = shown(e) else { return }
+            let items: Vec<(u64, str, str)> = []
+            for i in 0..f.items.len() { if at is .None || at == .Some(i) { items.push((i, "${f.items[i].from}:${f.items[i].asset_id}", f.items[i].asset_name.clone())) } }
+            if items.is_empty() || !(e.screens.broll.pending is .None) || e.locked() { return }
+            e.screens.broll.pending = .Adding
+            e.run_in_turn(me(.Added { items }))
+        }
+        .Dismiss { at } => {
+            leave(mut e, { i, _ => at is .None || at == .Some(i) })
+            if e.screens.broll.found is .None { e.hand_keyboard("suggest-broll") }
+        }
+        .Added { .. } => ()
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    let .Added { items } = m else { return .Nothing }
+    let .Some(f) = e.screens.broll.found else { return .Nothing }
+    let choices: Vec<nz.app.broll.BrollChoice> = []
+    for i in f.items { for (_, id, _) in items { if id == "${i.from}:${i.asset_id}" { choices.push(nz.app.broll.BrollChoice { from: i.from, to: i.to, asset_id: i.asset_id.clone() }) } } }
+    .Ask(.AddBroll { key: f.key.clone(), choices: move choices, expected_epoch: epoch.clone() })
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    e.screens.broll.pending = .None
+    match move about {
+        .Suggest => match move answer {
+            .SuggestBroll(next) => {
+                // What an earlier try said no longer holds.
+                e.cmds.retract(NOTHING)
+                let (none, recordings) = (next.items.is_empty(), next.recordings)
+                e.screens.broll.found = if none { .None } else { .Some(next) }
+                if none { e.cmds.toast(if recordings == 0 { NO_RECORDING } else { NO_MATCH }, nz.ui.kit.ToastSpec<nz.ui.Msg> { tag: NOTHING }) } else { e.cmds.focus("broll-add-0") }
+            }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Added { items } => {
+            if answer is .Failed { .. } { return }
+            e.news_undo("Added ${if items.len() == 1 { items[0].2.clone() } else { "${items.len()} recordings" }} over the video")
+            leave(mut e, { _, b => items.any({ i => i.1 == "${b.from}:${b.asset_id}" }) })
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.broll = State {} } }
+
+/// The suggestions above the text: each sentence with the recording to show over it, Add or ×, and Add all. A click on a
+/// sentence moves the playhead there. Esc dismisses them all.
+pub fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(f) = shown(e) else { return }
+    let n = f.items.len()
+    let wait: Option<str> = if e.screens.broll.pending is .Adding { .Some("Adding…") } else { .None }
+    u.col("broll-bar", w: .Fill) { mut u =>
+        u.col("in", w: .Fill, gap: 4.0, pad: nz.ui.kit.pad(14.0, 8.0)) { mut u =>
+            u.row("head", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.icon(nz.ui.icons.MONITOR_PLAY, size: 14.0, ink: nz.ui.kit.ACCENT)
+                u.label("$n place${if n == 1 { "" } else { "s" }} to show a recording", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
+                u.button("broll-dismiss", "Dismiss", me(.Dismiss { at: .None }), h: 28.0, size: 12.0, side: .Some(8.0))
+                if n > 1 { u.button("broll-add-all", "Add all", me(.Add { at: .None }), look: .Primary, h: 28.0, size: 12.0, side: .Some(10.0), off: wait.clone()) }
+            }
+            let list = nz.ui.kit.Lay { w: .Fill, gap: 4.0, max_h: 180.0, h: .Px(std.num.min<f32>(180.0, n.to_f32() * 46.0 - 4.0)) }
+            u.scroll("broll-list", list, false) { mut u =>
+                for i in 0..n {
+                    let b: view nz.app.broll.SuggestedBroll = f.items[i]
+                    u.row("broll-$i", w: .Fill, h: .Px(42.0), gap: 8.0, align: .Center, radius: 8.0, fill: nz.ui.kit.white(0.04), pad: nz.ui.kit.Edges { left: 8.0, right: 4.0 }) { mut u =>
+                        u.press("broll-go-$i", "“${b.text}”", nz.ui.kit.Lay { w: .Fill, h: .Px(34.5) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Go to this sentence", free: true }, .Do(.Seek { t_us: b.start_us })) { mut u =>
+                            u.col("words", w: .Fill) { mut u =>
+                                u.label("“${b.text}”", size: 12.0, line: 18.0, fit: .Cut)
+                                let short = if b.duration_us < b.end_us - b.start_us { " of ${nz.ui.time.format_duration(b.end_us - b.start_us)} said: the recording ends first" } else { "" }
+                                u.label("${b.asset_name} · ${nz.ui.time.format_duration(b.duration_us)}$short", size: 11.0, line: 16.5, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
+                            }
+                        }
+                        u.button("broll-add-$i", "Add", me(.Add { at: .Some(i) }), h: 28.0, size: 12.0, side: .Some(10.0), off: wait.clone(), tip: "Show ${b.asset_name} over the whole video while you say this")
+                        u.icon_button("broll-drop-$i", "Dismiss this suggestion", nz.ui.icons.X, me(.Dismiss { at: .Some(i) }), box: 28.0, size: 14.0)
+                    }
+                }
+            }
+        }
+        u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+    }
+}

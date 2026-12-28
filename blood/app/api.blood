@@ -466,6 +466,9 @@ namespace nz.app.api
     /// Asks the person for files with these extensions, or any without, in the system's dialog, which starts where the last one
     /// ended: `FileDialogStart` and the dialog in one. `name` is what the dialog calls the kind of file.
     PickFiles { title: Option<str>, name: str, extensions: Vec<str>, multiple: bool, last: Option<str> }
+    /// Asks the person where to save `file`, a name with its extension, in the system's dialog, which starts in `folder`, or
+    /// without one where videos are kept, else at home. `name` is what the dialog calls the kind of file.
+    PickSavePath { file: str, name: str, extensions: Vec<str>, folder: Option<str> }
     AgentList
     AgentSend {
         agent: nz.agent.AgentId
@@ -750,6 +753,8 @@ namespace nz.app.api
     FileDialogStart(Option<str>)
     /// The files picked, none when the person closed the dialog.
     PickFiles(Vec<str>)
+    /// None when the person closed the dialog.
+    PickSavePath(Option<str>)
     AgentList(Vec<nz.agent.AgentInfo>)
     AgentChats(Vec<nz.app.agent_panel.ChatSummary>)
     AgentChatOpen(nz.app.agent_panel.OpenedChat)

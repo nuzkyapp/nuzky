@@ -325,7 +325,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, named, held, faces, films, plays } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, sticks, captures, named, held, faces, films, plays } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -357,7 +357,9 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     u.frame.labels.append_move(move labels)
     if toasts is .Some(_) { u.frame.toasts = toasts }
     if moving { u.frame.moving = true }
+    if captures { u.frame.captures = true }
     u.frame.scrollers.append_move(move scrollers)
+    u.frame.sticks.append_move(move sticks)
     u.frame.named.append_move(move named)
     u.frame.held.append_move(move held)
     u.frame.faces.append_move(move faces)
@@ -479,8 +481,17 @@ fn Ui.tip_for<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, o
 /// Sends a message when the keys of `chord` ("Ctrl+Shift+Z", as `nz.ui.keys` stores them) are pressed. It rests while a
 /// text is typed and while a dialog or a menu is open over what declares it; with `typing` it also works in a text field.
 pub fn Ui.shortcut<M: std.Storable + std.Clone>(mut u: Ui<M>, chord: str, msg: M, typing: bool = false) {
-    if u.mem.typing && !typing { return }
+    if u.mem.typing && !typing || u.mem.captured { return }
     for p in nz.ui.keys.presses_of(chord) { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }) }
+}
+
+/// While this is drawn these keys work wherever the keyboard is and every other key rests, in fields and on controls too, so
+/// nothing changes behind something that must not be disturbed, such as a recording. Tab, and Enter on a button, go on working.
+/// `keys` are chords as `nz.ui.keys` stores them.
+pub fn Ui.only_keys<M: std.Storable + std.Clone>(mut u: Ui<M>, keys: Vec<(str, M)>) {
+    if !u.v.is_probe { u.frame.captures = true }
+    let taken: Vec<nz.ui.keys.Press> = []
+    for (chord, msg) in keys { for p in nz.ui.keys.presses_of(chord) { if !taken.contains(p) { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }); taken.push(p) } } }
 }
 
 fn Ui.tab_keys<M: std.Storable + std.Clone>(mut u: Ui<M>) {

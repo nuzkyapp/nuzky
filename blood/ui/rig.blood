@@ -206,6 +206,7 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .ScreenRecording => .ScreenRecording(.None)
         .ScreenWindows => .ScreenWindows([])
         .PickFiles { .. } => .PickFiles([])
+        .PickSavePath { .. } => .PickSavePath(.None)
         .Filmstrip { .. } => .Filmstrip(.None)
         .Waveform { .. } => .Waveform(.None)
         .ExportDestination { .. } => .ExportDestination(.None)
