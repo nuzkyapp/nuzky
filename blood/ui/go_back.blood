@@ -27,8 +27,9 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Pick { version } => e.screens.go_back.chosen = version
         .Step { by } => {
             let s: view State = e.screens.go_back
+            let n = s.versions.len().to_i64()
             let at = (s.versions.find_index({ v => v.version == s.chosen }) ?? 0).to_i64() + by
-            let to = s.versions[std.num.clamp<i64>(at, 0, s.versions.len().to_i64() - 1).to_u64()].version.clone()
+            let to = s.versions[((at + n) % n).to_u64()].version.clone()
             e.cmds.focus("back-$to")
             e.screens.go_back.chosen = to
         }
@@ -101,7 +102,7 @@ priv fn part(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, title: str, text: str, to
 
 priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: Offered, on: bool) {
     let key = "back-${v.version}"
-    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { by: 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Confirm))]
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { by: 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Right, me(.Step { by: 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Left, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Confirm))]
     let over = u.is_over(key)
     u.press(key, "Nuzky ${v.version}", nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0), fill: nz.ui.kit.white(if on || over { 0.08 } else { 0.055 }), line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 }, cursor: .Pointer }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(on), space: true, keys, group: u.child_group("back"), home: on }, me(.Pick { version: v.version.clone() })) { mut u =>
         u.shape("ring", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.07) }, line: if on { nz.ui.kit.ACCENT_STRONG } else { nz.ui.kit.white(0.25) }, line_w: if on { 5.0 } else { 1.0 })

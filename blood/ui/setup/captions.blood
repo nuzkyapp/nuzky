@@ -274,7 +274,7 @@ priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, one: ui.Id, manage
     let id = m.id.clone()
     let key = "model-$id"
     let last = models.len() - 1
-    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Go { model: models[to].id.clone() })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { last }), (.Down, if i < last { i + 1 } else { 0u64 })]]
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Go { model: models[to].id.clone() })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { last }), (.Left, if i > 0 { i - 1 } else { last }), (.Down, if i < last { i + 1 } else { 0u64 }), (.Right, if i < last { i + 1 } else { 0u64 })]]
     let facts_line = facts(f, setup.language, manage)
     let quiet = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
     u.stack("card-$id", w: .Fill) { mut u =>
