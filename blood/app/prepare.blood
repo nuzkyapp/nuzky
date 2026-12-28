@@ -70,7 +70,7 @@ priv fn Sound.of_clip(s: Sound, clip: nz.model.Clip) -> Vec<nz.engine.audio.Chai
     let (all, blocks) = nz.engine.audio.chains(clip)
     let work: Vec<nz.engine.audio.Chain> = []
     for made in all {
-        let chain = if s is .Split { nz.engine.audio.Chain { stem: made.stem, dereverb: false, clean_voice: false } } else { made.clone() }
+        let chain = if s is .Split { nz.engine.audio.Chain { stem: made.stem, dereverb: false, clean_voice: false } } else { made }
         let asked = match s {
             .Split => !(chain.stem is .Full)
             .Voice => !chain.dereverb && chain.clean_voice
@@ -78,7 +78,7 @@ priv fn Sound.of_clip(s: Sound, clip: nz.model.Clip) -> Vec<nz.engine.audio.Chai
             .Level => blocks
         }
         if !asked { continue }
-        if s is .Dereverb && work.is_empty() { work.push(nz.engine.audio.Chain { clean_voice: false, ..chain.clone() }) }
+        if s is .Dereverb && work.is_empty() { work.push(nz.engine.audio.Chain { clean_voice: false, ..chain }) }
         work.push(chain)
     }
     work
@@ -94,7 +94,7 @@ pub fn Sound.wanted(s: Sound, project: nz.model.Project) -> Map<str, Vec<nz.engi
             let work = s.of_clip(clip)
             if work.is_empty() { continue }
             let known = wanted.get(m.asset_id) ?? []
-            for chain in work { if !known.contains(chain) { known.push(chain.clone()) } }
+            for chain in work { if !known.contains(chain) { known.push(chain) } }
             let _ = wanted.insert(m.asset_id.clone(), known)
         }
     }
@@ -117,9 +117,9 @@ pub fn Sound.to_prepare(s: Sound, project: nz.model.Project, cache: str, jobs: n
         for chain in chains {
             if !(s is .Split) && !(chain.stem is .Full) && !nz.engine.stems.split(cache, asset) { continue }
             let made = chain.path(cache, asset)
-            let path = if s is .Level { nz.engine.level.blocks_path(made) } else { made.clone() }
+            let path = if s is .Level { nz.engine.level.blocks_path(made) } else { made }
             if nz.engine.files.exists(path) || failed.contains(path) || s is .Level && !nz.engine.files.exists(made) { continue }
-            work.push(SoundStep { chain: chain.clone(), path })
+            work.push(SoundStep { chain, path })
         }
         if !work.is_empty() { files.push((asset.clone(), work)) }
     }
@@ -165,7 +165,7 @@ priv fn Sound.step(
     needed: (nz.engine.audio.Chain) -> bool,
     report: (f32) -> (),
 ) needs { nz.engine.audio.Preparing } fails { nz.model.Error } {
-    let chain = work[index].chain.clone()
+    let chain = work[index].chain
     let watch = Watch { asked: std.sys.Clock.now(), before: index.to_f32(), of: work.len().to_f32() }
     try {
         if s is .Level {

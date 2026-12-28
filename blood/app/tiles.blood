@@ -300,8 +300,8 @@ priv fn Worker.answer(mut w: Worker, move job: Job, drawing: std.sync.Shared<std
     }
 }
 
+/// Person outlines made since a frame was drawn change it, as they do the preview's.
 priv fn Worker.draw_from(mut w: Worker, a: Asked, first: u64, drawing: std.sync.Shared<std.sync.Mutex<Option<Job>>>, state: nz.app.State) needs { Within } {
-    // Person outlines made since a frame was drawn change it, as they do the preview's.
     let waiting = nz.app.cover.waiting(a.project, a.cache)
     let heard: Vec<WordsOver> = []
     for i in first..a.requests.len() {
@@ -358,7 +358,7 @@ priv fn Worker.words(mut w: Worker, a: Asked, waiting: u64, clip_ids: Option<Vec
     let keys: Vec<bool> = if w.keys is .Some(known) && known.0 == key {
         known.1.clone()
     } else {
-        let energy = nz.analysis.prepared_word_energy(a.project, derived.words, derived.sources, a.cache) catch { _ => no_energy(derived.words.len()) }
+        let energy = nz.analysis.prepared_word_energy(a.project, derived.words, derived.sources, a.cache) catch { nz.engine.Error { .. } => no_energy(derived.words.len()) }
         nz.analysis.key_words(derived.words, energy)
     }
     w.keys = .Some((key.clone(), keys.clone()))
@@ -382,6 +382,7 @@ priv fn Worker.picture(mut w: Worker, shot: Shot, width: u32, motion: bool, cach
     frame
 }
 
+/// A renderer in which a clip whose person is not found yet shows as recorded, as in the preview.
 priv fn Worker.open_renderer(mut w: Worker, cache: str) needs { nz.engine.render.Rendering } fails { nz.model.Error } {
     if w.renderers.len_linear() > 0 { return }
     let now = std.sys.Clock.now()
@@ -393,7 +394,6 @@ priv fn Worker.open_renderer(mut w: Worker, cache: str) needs { nz.engine.render
         }
     }
     r.use_proxies(cache)
-    // A clip whose person is not found yet shows as recorded, as in the preview.
     r.use_mattes(cache, .Original)
     r.set_gpu_timeout(GPU_PATIENCE_NS)
     w.renderers.push_linear(move r)
