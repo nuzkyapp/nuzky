@@ -1,0 +1,61 @@
+/// An object cut out of a clip and the brush that marks it.
+namespace nz.ui.cutout
+
+/// The marks of a clip's object and whether it is taken out rather than kept; None without one.
+@derive(Eq, Show) pub struct Marked { pub marks: Vec<nz.model.CutoutMark>, pub remove: bool = false }
+
+pub fn of(clip: nz.model.Clip) -> Option<Marked> {
+    let .Media(m) = clip.content else { return .None }
+    if m.cutout is .Object { marks, remove } { .Some(Marked { marks: marks.clone(), remove }) } else { .None }
+}
+
+/// Most points one stroke becomes, and the least distance between them, as a share of the picture.
+priv const MOST: u64 = 8
+priv const APART: f64 = 0.03
+/// Points closer than this to the other kind of stroke are what it takes back.
+priv const NEAR: f64 = 0.03
+/// Most points of either kind in one frame.
+priv const LIMIT: u64 = 128
+
+priv fn distance(a: nz.ui.hit.Pt, b: nz.ui.hit.Pt) -> f64 { std.f64.hypot(a.x - b.x, a.y - b.y) }
+
+/// The points a stroke stands for: spread evenly along the part of it inside the picture, one for a click.
+pub fn stroke_points(line: [nz.ui.hit.Pt]) -> Vec<nz.ui.hit.Pt> {
+    let shown: Vec<nz.ui.hit.Pt> = []
+    for p in line { if p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0 { shown.push(p) } }
+    let n = shown.len()
+    if n == 0 { return [] }
+    let length: f64 = 0.0
+    for i in 1..n { length += distance(shown[i - 1], shown[i]) }
+    let count = std.num.min<u64>(MOST, 1 + (length / APART).to_u64())
+    if count == 1 { return [shown[n / 2]] }
+    let out: Vec<nz.ui.hit.Pt> = []
+    let gone: f64 = 0.0
+    for i in 0..n {
+        if i > 0 { gone += distance(shown[i - 1], shown[i]) }
+        if out.len() < count && gone >= out.len().to_f64() * length / (count - 1).to_f64() - 1.0e-9 { out.push(shown[i]) }
+    }
+    out
+}
+
+/// The mark with a stroke added to the object or taken from it; the other kind's points it goes over give way.
+pub fn with_stroke(mark: nz.model.CutoutMark, points: [nz.ui.hit.Pt], taking: bool) -> nz.model.CutoutMark {
+    let (add, remove) = if taking { (clear(mark.add, points), more(mark.remove, points)) } else { (more(mark.add, points), clear(mark.remove, points)) }
+    nz.model.CutoutMark { at_us: mark.at_us, add, remove }
+}
+
+priv fn clear(all: [nz.model.XY], points: [nz.ui.hit.Pt]) -> Vec<nz.model.XY> {
+    let out: Vec<nz.model.XY> = []
+    for p in all {
+        let far = true
+        for q in points { if distance(nz.ui.hit.pt(p.x.to_f64(), p.y.to_f64()), q) <= NEAR { far = false } }
+        if far { out.push(p) }
+    }
+    out
+}
+
+priv fn more(all: [nz.model.XY], points: [nz.ui.hit.Pt]) -> Vec<nz.model.XY> {
+    let out = all.to_vec()
+    for p in points { out.push(nz.model.XY { x: p.x.to_f32(), y: p.y.to_f32() }) }
+    if out.len() > LIMIT { out[out.len() - LIMIT..out.len()].to_vec() } else { out }
+}
