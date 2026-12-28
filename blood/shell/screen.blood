@@ -124,13 +124,13 @@ fn App.start_recording(a: App, window: Option<nz.app.api.ScreenWindow>) -> nz.ap
     })
 }
 
+/// A window is recorded without its shadow: the picture then is the window, so the pointer can be placed on it.
 priv fn App.record(a: App, window: Option<nz.app.api.ScreenWindow>) -> Recording needs { Working } fails { nz.model.Error } {
     let folder = nz.session.files.join(nz.session.store.data_dir(), "recordings")
     std.sys.Fs.make_dir_all(folder) catch { e => fail nz.session.files.io(e) }
     let path = nz.session.files.join(folder, "screen-${nz.model.edit.Ids.new_id()}.mov")
     let command = nz.agent.user_command(a.stand_in("NUZKY_SCREENCAPTURE") ?? "/usr/sbin/screencapture")
     command.add(["-x", "-v"])
-    // Without its shadow, the picture is the window, so the pointer can be placed on it.
     if window is .Some(w) { command.add(["-o", "-l${w.id}"]) }
     command.add([path.clone()])
     let child = nz.agent.Piped.start(command, true) catch { e => fail failed("Nuzky could not start recording the screen (${nz.session.files.io(e).message})") }
@@ -241,13 +241,13 @@ fn recording_name(window: Option<nz.app.api.ScreenWindow>, seen: Vec<Front>) -> 
     window_name(app, if title is .Some(t) { t.0 } else { "" })
 }
 
-/// The recorded file as an asset named after what it showed; none when nothing was recorded.
+/// The recorded file as an asset named after what it showed; none when nothing was recorded. One whose pointer cannot be kept is
+/// still a recording, only without zooms on its clicks.
 priv fn recorded(move r: Recording) -> Option<Unsaved> needs { Working } {
     let shown = nz.app.api.ScreenRecording { ended: true, ..r.shown.clone() }
     let (path, pointer, name) = finish(move r)
     let found = try nz.engine.media.probe(path, nz.model.edit.Ids.new_id())
     if found is .Ok(asset) && asset.kind is .Video {
-        // Without its pointer the recording is still a recording, only without zooms on its clicks.
         if !pointer.moves.is_empty() && (try pointer.save(path)) is .Err(_) { std.sys.Fs.remove(nz.engine.pointer.sidecar(path)) ?? () }
         return .Some(Unsaved { asset: nz.model.Asset { name, ..asset.clone() }, shown })
     }

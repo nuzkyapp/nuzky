@@ -11,9 +11,9 @@ fn App.answer_model_question(a: App, id: str, download: bool, model: Option<str>
     let stop = asked.cancel.share()
     let of = asked.kind
     nz.app.model_question.Download.release(move asked)
-    let id = job.id.clone()
+    let running = job.id.clone()
     if (try a.send("model-question", .Job { job: move job, name: "model-question", stop: move stop })) is .Err(why) {
-        a.jobs.unregister(id)
+        a.jobs.unregister(running)
         let told = why.clone().context("Starting the download")
         of.not_started(a.state, told.full())
         fail told
