@@ -745,7 +745,7 @@ priv fn Stage.time_toasts<M: std.Storable + std.Clone>(mut g: Stage<M>, scene: u
             if scene.rect_of(s.1) is .Some(r) && !(scene.eph.pointer is .Away) && holds(r, scene.eph.pointer_x, scene.eph.pointer_y) { paused = true }
         }
     }
-    for (key, id) in frame.keys { if id == mind.focus && mind.focus_seen && (key == "dismiss" || key == "nz-newest-toast") { paused = true } }
+    for (key, id) in frame.keys { if id == mind.focus && mind.focus_seen && key is "dismiss" | "act" | "second" | "nz-newest-toast" { paused = true } }
     let passed = if more.toasts_seen == 0 || more.toasts_seen > now { 0 } else { now - more.toasts_seen }
     more.toasts_seen = now
     more.toasts_at = 0
