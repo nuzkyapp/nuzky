@@ -28,6 +28,8 @@ pub enum Msg {
     Turn { key: str }
     Unfold { item: u64, member: Option<u64> }
     Submit { about: nz.ui.agent.About }
+    /// A press in the box of the field, beside its words and its buttons, goes on writing.
+    Write
     WhyGone { serial: u64 }
     Copy { key: str, text: str }
     CopyGone { serial: u64 }
@@ -146,6 +148,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Turn { key } => if e.screens.ai.turned.contains(key) { e.screens.ai.turned.retain { k => k != key } } else { e.screens.ai.turned.push(key) }
         .Unfold { item, member } => e.screens.ai.unfolded = if member is .Some(m) && e.screens.ai.unfolded == .Some((item, m)) { .None } else if member is .Some(m) { .Some((item, m)) } else { .None }
         .Submit { about } => submit(mut e, about)
+        .Write => e.cmds.focus("ai-field")
         .WhyGone { serial } => if serial == e.screens.ai.why_serial { e.screens.ai.why = .None }
         .Copy { key, text } => {
             e.cmds.copy_text(text)
@@ -164,8 +167,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Web { page } => e.ask_app(.OpenWebPage { page }, me(.Web { page }))
         .CopyLink { url } => { e.cmds.copy_text(url); e.news(nz.ui.web_page.COPIED) }
         .Answer { kind, download } => answer(mut e, kind, download)
-        .StopDownload { job } => e.ask(.CancelJob { id: job })
-        .CoverModels => nz.ui.agent.get_cover_models(mut e)
+        .StopDownload { job } => { e.ask(.CancelJob { id: job }); e.cmds.focus("ai-field") }
+        .CoverModels => { nz.ui.agent.get_cover_models(mut e); e.cmds.focus("ai-field") }
         .Starter { text } => start_with(mut e, text)
         .Style => nz.ui.style.chat.update(mut e, .Toggle)
     }

@@ -12,14 +12,16 @@ fn composer(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, mut u: nz.ui.kit
     u.col("composer", w: .Fill, pad: nz.ui.kit.Edges { left: INNER, right: INNER, top: 4.0, bottom: 12.0 }) { mut u =>
         if e.ai_run is .Some(run) && !nz.ui.agent.is_busy(e) { other_run(run, mut u) }
         if plan && !demo { using_plan(mut u) }
-        u.col("ai-box", w: .Fill, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.08), gap: 10.0, pad: nz.ui.kit.Edges { top: 11.0, right: 11.0, bottom: 9.0, left: 13.0 }) { mut u =>
-            u.known_as("ai-box")
-            if about is .Style { u.row("about", w: .Hug, h: .Px(22.0), radius: 6.0, gap: 6.0, align: .Center, fill: nz.ui.kit.white(0.08), pad: nz.ui.kit.pad(8.0, 0.0)) { mut u => u.icon(nz.ui.icons.SCISSORS, size: 12.0, ink: nz.ui.kit.MUTED); u.label("Your style", size: 12.0) }; u.tip("Messages here are about your style, for all your videos") }
-            if !demo { chips(e, about, w - 24.0, mut u) }
-            cover_models(e, about, mut u)
-            left_running(e, mut u)
-            field(e, about, demo, plan, mut u)
-            tools(e, about, demo, plan, w - 24.0, mut u)
+        u.hand("ai-writes", "", nz.ui.kit.Lay { w: .Fill }, { h => if h.kind is .Down { .. } { .Some(me(.Write)) } else { .None } }) { mut u =>
+            u.col("ai-box", w: .Fill, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.08), gap: 10.0, pad: nz.ui.kit.Edges { top: 11.0, right: 11.0, bottom: 9.0, left: 13.0 }) { mut u =>
+                u.known_as("ai-box")
+                if about is .Style { u.row("about", w: .Hug, h: .Px(22.0), radius: 6.0, gap: 6.0, align: .Center, fill: nz.ui.kit.white(0.08), pad: nz.ui.kit.pad(8.0, 0.0)) { mut u => u.icon(nz.ui.icons.SCISSORS, size: 12.0, ink: nz.ui.kit.MUTED); u.label("Your style", size: 12.0) }; u.tip("Messages here are about your style, for all your videos") }
+                if !demo { chips(e, about, w - 24.0, mut u) }
+                cover_models(e, about, mut u)
+                left_running(e, mut u)
+                field(e, about, demo, plan, mut u)
+                tools(e, about, demo, plan, w - 24.0, mut u)
+            }
         }
     }
 }
@@ -181,7 +183,7 @@ priv fn hint(e: nz.ui.Editor, about: nz.ui.agent.About, demo: bool, plan: bool) 
 }
 
 priv fn field(e: nz.ui.Editor, about: nz.ui.agent.About, demo: bool, plan: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key(.Enter, me(.Submit { about })), nz.ui.kit.on_cmd(.Char { ch: 118 }, nz.ui.agent.me(.Paste))]
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key(.Enter, me(.Submit { about })), nz.ui.kit.on_cmd(.Enter, me(.Submit { about })), nz.ui.kit.on_cmd(.Char { ch: 118 }, nz.ui.agent.me(.Paste))]
     let name = if demo { "Request to the AI demo" } else { "Message to ${nz.ui.agent.name(e, nz.ui.agent.picked(e))}" }
     let clear = nz.ui.kit.CLEAR
     u.text_area("ai-field", name, e.screens.agent.draft, nz.ui.kit.AreaLook { hint: hint(e, about, demo, plan), line: 19.0, most: 8, pad: nz.ui.kit.Edges {}, fill: clear, line_ink: clear, radius: 0.0, still: true, read_only: demo }, keys) { text => nz.ui.agent.me(.Type { text: text.clone() }) }

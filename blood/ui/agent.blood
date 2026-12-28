@@ -884,10 +884,11 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.cmds.focus("ai-field")
         }
         .Choose { id, label } => choose(mut e, id, label)
-        .Stop => stop(mut e)
+        .Stop => { stop(mut e); e.cmds.focus("ai-field") }
         .StopMember { member } => e.ask_app(.AgentStopMember { member }, me(.StopMember { member }))
         .Watch { chat, .. } => { e.screens.agent.watching = false; if !is_busy(e) && e.screens.agent.chat == chat { watch(mut e) } }
         .AttachFiles => {
+            e.cmds.focus("ai-field")
             let kinds = nz.ui.assets.pictures()
             e.ask_app(.PickFiles { title: .None, name: "Pictures and videos", extensions: kinds, multiple: true, last: .None }, me(.AttachFiles))
         }
@@ -895,7 +896,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Detach { path } => e.screens.agent.attachments.retain { a => a.path != path }
         .DropSelection => e.screens.agent.drop_selection = true
         .DropPlayhead => { e.screens.agent.drop_playhead = true; e.screens.agent.frame = false }
-        .Frame { on } => { e.screens.agent.frame = on; if on { e.screens.agent.drop_playhead = false } }
+        .Frame { on } => { e.screens.agent.frame = on; if on { e.screens.agent.drop_playhead = false }; e.cmds.focus("ai-field") }
         .Thumbnail { on } => if on { make_thumbnail(mut e) } else { e.screens.agent.thumbnail = false }
         .Count { n } => e.screens.agent.count = std.num.clamp<u64>(n, 1, nz.app.team.plan.MOST_AGENTS)
         .Team { mode } => { e.stored.set(TEAM_KEY, if mode is .Split { "split" } else { "looks" }); e.screens.agent.mode = .Some(mode) }

@@ -98,7 +98,16 @@ test "The panel opens as a column, sends with the selection and the frame, locks
         t.settle()
         assert !t.d.state.screens.agent.frame && t.d.named(.Button, "Don't send the playhead") is .Some(_)
         t.click("ai-frame")?
-        send(mut t, "Cut the pause at the start and add captions")
+        assert t.d.focused() == "ai-field"
+        t.d.focus("new-chat")
+        let row = t.d.place("ai-tools")?
+        t.d.move_to(row.x + row.w - 60.0, row.y + row.h + 4.0)
+        t.d.press_here()
+        t.settle()
+        assert t.d.focused() == "ai-field"
+        t.d.type_text("Cut the pause at the start and add captions")
+        t.settle()
+        t.key("Ctrl+Enter")
         assert last(t).text == "Cut the pause at the start and add captions" && last(t).model is .None && last(t).effort is .None
         assert last(t).context.selection == .Some(["a"]) && last(t).context.playhead_us == .Some(0) && last(t).context.frame
 
@@ -574,6 +583,9 @@ test "The panel moves: docked left, over the editor, beside the inspector in one
         assert t.d.shows("column-ai") && t.d.shows("column-inspector")
         t.click("column-inspector")?
         assert t.d.text("ai").contains("Project") && !t.d.shows("ai-field")
+        t.click("column-ai")?
+        assert t.d.focused() == "ai-field"
+        t.click("column-inspector")?
         t.key("Ctrl+J")
         assert t.d.shows("ai-field")
         t.key("Ctrl+J")
