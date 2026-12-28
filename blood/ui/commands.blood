@@ -1,0 +1,583 @@
+/// Everything the launcher finds by name: what the keys do, the tools, the library's tabs, the controls on screen, each
+/// animation and transition, and what the home screen does. A command says why it cannot run now, and running it does what
+/// its button would.
+namespace nz.ui.commands
+
+/// What screens of their own tell the launcher.
+pub struct State {
+    /// Why What's new has nothing to show, None once this version has notes.
+    pub no_notes: Option<str> = .Some("This version has no notes.")
+    /// Why there is no version to go back to, None when there is one.
+    pub no_earlier: Option<str> = .Some("There is no earlier version.")
+    /// The collections of the home screen, by id and name.
+    pub collections: Vec<(str, str)> = []
+}
+
+pub enum Msg {
+    /// Runs the command with this id, unless it says why not.
+    Run { id: str }
+    /// Whether the model that cuts objects out is here.
+    CutOut { clip_id: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Commands(m)) }
+
+/// Where a command lives, as the launcher groups them: the one home each feature has, then Nuzky itself.
+@derive(Copy, Eq, Show) pub enum Section { Tools, SelectedClip, Timeline, Add, Preview, Deliver, App }
+
+pub const SECTIONS: [Section; 7] = [.Tools, .SelectedClip, .Timeline, .Add, .Preview, .Deliver, .App]
+
+pub fn Section.name(s: Section) -> str { match s { .Tools => "Tools", .SelectedClip => "Selected clip", .Timeline => "Timeline", .Add => "Add", .Preview => "Preview", .Deliver => "Deliver", .App => "App" } }
+
+/// Something the launcher finds by name.
+@derive(Eq, Show) pub struct Command {
+    pub id: str
+    pub label: str
+    pub section: Section
+    /// A few words after the name: where it lives or what it does.
+    pub detail: str
+    pub icon: nz.ui.kit.Icon
+    /// More words it is found by, in English and Czech.
+    pub terms: str
+    /// The editor's action, whose keys the row shows.
+    pub key: Option<nz.ui.keys.Action> = .None
+    /// It also works over the home screen; the others need the editor.
+    pub home: bool = false
+    does: Does
+}
+
+@derive(Eq, Show) enum Does {
+    Key(nz.ui.keys.Action)
+    Tool(nz.ui.panel.tools.Tool)
+    /// A tab of the library, with the keyboard on the control with this key, else on the tab.
+    Tab { tab: nz.ui.Tab, control: str, part: Option<nz.ui.stickers.Part>, sound: Option<nz.ui.AudioTab> }
+    NewTimeline
+    SplitScreen
+    Detach
+    SplitSound
+    Enhance
+    CutOut
+    Rotate
+    Flip(nz.ui.flip.Axis)
+    Voiceover(nz.ui.Narration)
+    Compare
+    SafeZone
+    Ratio
+    Quality
+    Versions
+    Cover
+    Youtube
+    Reels
+    Video
+    Settings { pane: Option<nz.ui.settings.Pane> }
+    SetUp
+    Animation(nz.model.AnimationKind)
+    Transition(nz.model.TransitionKind)
+    /// Its screen does it once it hears `News.Command` with the id.
+    Other { needs: Needs }
+}
+
+/// What a command of another screen has to have.
+@derive(Copy, Eq, Show) enum Needs { Nothing, Project, Content, Notes, Earlier }
+
+priv const FULL: str = "Leave the full screen preview first."
+priv const IN_COVER: str = "Close the cover editor first."
+priv const IN_REELS: str = "Leave reels first."
+priv const NO_PROJECT: str = "Open a project first."
+priv const NO_CONTENT: str = "Add a video or picture first."
+priv const NO_CLIP: str = "Select a clip first."
+
+/// Each key's action with its section, where its button lives, its icon, the words it is found by, and a name of its own
+/// where the key's is too short to tell. Its order is that of the keys.
+priv const KEYED: [(nz.ui.keys.Action, Section, str, nz.ui.kit.Icon, str, str); 36] = [
+    (.PlayPause, .Preview, "Preview", nz.ui.icons.PLAY, "start stop přehrát pustit zastavit pauza", ""),
+    (.FramePrev, .Preview, "Playhead", nz.ui.icons.CHEVRON_LEFT, "step back předchozí snímek políčko zpět", ""),
+    (.FrameNext, .Preview, "Playhead", nz.ui.icons.CHEVRON_RIGHT, "step forward další snímek políčko dopředu", ""),
+    (.SecondBack, .Preview, "Playhead", nz.ui.icons.CHEVRONS_LEFT, "rewind zpět sekunda přetočit", ""),
+    (.SecondForward, .Preview, "Playhead", nz.ui.icons.CHEVRONS_RIGHT, "dopředu sekunda přetočit", ""),
+    (.CutPrev, .Timeline, "Playhead", nz.ui.icons.SKIP_BACK, "edge clip předchozí střih hrana klip", ""),
+    (.CutNext, .Timeline, "Playhead", nz.ui.icons.SKIP_FORWARD, "edge clip další střih hrana klip", ""),
+    (.GoStart, .Preview, "Playhead", nz.ui.icons.ARROW_LEFT_TO_LINE, "beginning playhead na začátek", ""),
+    (.GoEnd, .Preview, "Playhead", nz.ui.icons.ARROW_RIGHT_TO_LINE, "playhead na konec", ""),
+    (.Mute, .Preview, "Preview", nz.ui.icons.VOLUME_X, "sound volume unmute ztlumit zvuk hlasitost", ""),
+    (.Loop, .Preview, "Preview", nz.ui.icons.REPEAT, "repeat again cycle opakovat smyčka dokola znovu", ""),
+    (.Slower, .Preview, "Preview", nz.ui.icons.TURTLE, "speed playback zpomalit pomaleji rychlost přehrávání", ""),
+    (.Faster, .Preview, "Preview", nz.ui.icons.RABBIT, "speed playback zrychlit rychleji rychlost přehrávání", ""),
+    (.FullScreen, .Preview, "Preview", nz.ui.icons.MAXIMIZE_2, "fullscreen celá obrazovka přes celou obrazovku", ""),
+    (.PreviewWindow, .Preview, "Preview", nz.ui.icons.SCREEN_SHARE, "second screen monitor display external pop out detach separate druhý monitor obrazovka samostatné vlastní okno náhled", ""),
+    (.Split, .Timeline, "Timeline", nz.ui.icons.SCISSORS, "cut razor blade rozdělit rozstřihnout střih nůžky", ""),
+    (.DeleteLeft, .Timeline, "Timeline", nz.ui.icons.PANEL_LEFT_CLOSE, "trim start delete left smazat vlevo oříznout začátek ustřihnout", ""),
+    (.DeleteRight, .Timeline, "Timeline", nz.ui.icons.PANEL_RIGHT_CLOSE, "trim end delete right smazat vpravo oříznout konec ustřihnout", ""),
+    (.Freeze, .Timeline, "Timeline", nz.ui.icons.SNOWFLAKE, "still hold zmrazit snímek zastavit obraz", ""),
+    (.Crop, .SelectedClip, "Preview", nz.ui.icons.CROP, "aspect ratio cut picture vertical square oříznout ořez poměr stran výřez", ""),
+    (.AddTransition, .Timeline, "Timeline", nz.ui.icons.BLEND, "dissolve fade cut přechod prolínačka střih", ""),
+    (.Delete, .Timeline, "Timeline", nz.ui.icons.TRASH_2, "remove clip smazat odstranit vymazat klip", ""),
+    (.Duplicate, .Timeline, "Timeline", nz.ui.icons.COPY, "copy clip duplikovat zdvojit klip", ""),
+    (.Copy, .SelectedClip, "Clip menu", nz.ui.icons.CLIPBOARD_COPY, "kopírovat zkopírovat klipy", "Copy clips"),
+    (.Cut, .SelectedClip, "Clip menu", nz.ui.icons.SCISSORS_LINE_DASHED, "vyjmout klipy", "Cut clips"),
+    (.Paste, .SelectedClip, "Clip menu", nz.ui.icons.CLIPBOARD_PASTE, "vložit klipy", "Paste clips"),
+    (.PasteAttributes, .SelectedClip, "Clip menu", nz.ui.icons.PAINTBRUSH, "style look vložit vlastnosti styl vzhled", ""),
+    (.Undo, .Timeline, "Timeline", nz.ui.icons.UNDO_2, "back zpět vrátit krok", ""),
+    (.Redo, .Timeline, "Timeline", nz.ui.icons.REDO_2, "znovu opakovat krok", ""),
+    (.ZoomIn, .Timeline, "View", nz.ui.icons.ZOOM_IN, "přiblížit časovou osu zvětšit", "Zoom the timeline in"),
+    (.ZoomOut, .Timeline, "View", nz.ui.icons.ZOOM_OUT, "oddálit časovou osu zmenšit", "Zoom the timeline out"),
+    (.NextTimeline, .Timeline, "Timeline", nz.ui.icons.ARROW_RIGHT_TO_LINE, "sequence tab switch další časová osa přepnout", ""),
+    (.PreviousTimeline, .Timeline, "Timeline", nz.ui.icons.ARROW_LEFT_TO_LINE, "sequence tab switch předchozí časová osa přepnout", ""),
+    (.Import, .Add, "Media", nz.ui.icons.UPLOAD, "add files video photo importovat přidat soubory média video fotky", ""),
+    (.Export, .Deliver, "Top bar", nz.ui.icons.DOWNLOAD, "render save video exportovat uložit vyrenderovat", ""),
+    (.AiPanel, .App, "Top bar", nz.ui.icons.SPARKLES, "agent chat claude codex chatgpt umělá inteligence asistent", ""),
+]
+
+priv const TOOL_TERMS: [(nz.ui.panel.tools.Tool, str); 6] = [
+    (.Cleanup, "retakes pauses filler silence remove cut speech vyčistit řeč pauzy přeřeky vata"),
+    (.Captions, "subtitles generate titulky vygenerovat"),
+    (.Zooms, "zoom punch in přiblížit zoomy"),
+    (.Beat, "music rhythm beats song hudba rytmus beat"),
+    (.Reframe, "vertical 9:16 face crop vertikální obličej ořez"),
+    (.Recap, "summary changes shrnutí rekapitulace"),
+]
+
+/// What each entry animation does, after its name in the launcher.
+priv fn moves(kind: nz.model.AnimationKind) -> str {
+    match kind {
+        .Fade => "fade in"
+        .ZoomIn => "slowly zoom in"
+        .ZoomOut => "start close, pull back"
+        .SlideUp => "slide in from below"
+        .SlideDown => "slide in from above"
+        .SlideLeft => "slide in from the right"
+        .SlideRight => "slide in from the left"
+        .Pop => "pop in with a bounce"
+        .Typewriter => "type the text letter by letter"
+        .Blur => "come into focus"
+        .Rise => "rise from behind an edge"
+        .Wipe => "wipe in from one side"
+        .Bounce => "drop in and bounce"
+        .Swing => "swing in like a sign"
+        .Spin => "spin into place"
+        .Flip => "flip over into place"
+    }
+}
+
+priv fn sentence(text: str) -> str { "${nz.ui.error_words.sentence(text)}." }
+
+/// "Transcribe first" as a sentence, unless it ends as one.
+priv fn with_period(text: str) -> str { if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") || text.ends_with("…") { text.clone() } else { "$text." } }
+
+priv fn blocked(why: Option<str>) -> Option<str> { if why is .Some(text) { .Some(sentence(text)) } else { .None } }
+
+/// Changes the project, so the AI's lock holds it back.
+priv fn edits(a: nz.ui.keys.Action) -> bool { a is .Split | .DeleteLeft | .DeleteRight | .Freeze | .Crop | .AddTransition | .Delete | .Duplicate | .Cut | .Paste | .PasteAttributes | .Undo | .Redo | .Import }
+
+priv fn no_clip(e: nz.ui.Editor) -> Option<str> { if e.selection.is_empty() { .Some(NO_CLIP) } else { .None } }
+
+/// Why a key's action does nothing here and now, as what to do next; None when it would act.
+priv fn why_key(e: nz.ui.Editor, a: nz.ui.keys.Action) -> Option<str> {
+    let .Some(s) = e.snap else { return .Some(NO_PROJECT) }
+    let p: view nz.model.Project = s.project
+    if e.deliverable is .Cover && nz.ui.rests_in_cover(a) { return .Some(IN_COVER) }
+    if e.deliverable is .Reels && !nz.ui.works_in_reels(a) { return .Some(IN_REELS) }
+    if e.play.full && nz.ui.rests_in_full(a) { return .Some(FULL) }
+    if edits(a) && s.read_only { return .Some(nz.ui.READ_ONLY) }
+    if edits(a) { if e.lock() is .Some(why) { return .Some(why.clone()) } }
+    match a {
+        .Split | .DeleteLeft | .DeleteRight => blocked(e.split_blocker())
+        .Freeze => blocked(nz.ui.freeze_blocker(p, nz.ui.freeze_target(p, e.selection, e.time_us), e.time_us))
+        .Crop => if e.selection.len() == 1 && nz.ui.crop_ui.croppable(e, e.selection[0]) is .Some(_) { .None } else { .Some("Select one video or picture first.") }
+        .AddTransition => if nz.ui.transitions.main_cuts(p).is_empty() { .Some("Put two clips on the main track first.") } else { .None }
+        .NextTimeline | .PreviousTimeline => if s.timelines.len() < 2 { .Some("This project has one timeline.") } else if e.timeline_blocked() is .Some(why) { .Some(why.clone()) } else { e.lock() }
+        .Delete => if e.cut is .Some(_) { .None } else { no_clip(e) }
+        .Duplicate | .Copy | .Cut => no_clip(e)
+        .Paste => if e.clipboard.is_empty() { .Some(e.nothing_copied()) } else { .None }
+        .PasteAttributes => e.paste_attributes_blocker(e.selection)
+        .Export => if e.running_exports().is_empty() && e.duration_us() == 0 { .Some(NO_CONTENT) } else { .None }
+        .Undo => if s.can_undo { .None } else { .Some("Nothing to undo.") }
+        .Redo => if s.can_redo { .None } else { .Some("Nothing to redo.") }
+        _ => .None
+    }
+}
+
+/// Why the library's tabs are out of reach: the cover editor, reels and the voiceover take its place.
+priv fn why_library(e: nz.ui.Editor) -> Option<str> {
+    if e.play.full { return .Some(FULL) }
+    if e.deliverable is .Cover { return .Some(IN_COVER) }
+    if e.deliverable is .Reels { return .Some(IN_REELS) }
+    if e.voiceover is .Some(_) { .Some("Close the voiceover first.") } else { .None }
+}
+
+/// Why no control of the timeline or the preview can be used: what covers or replaces it.
+priv fn why_covered(e: nz.ui.Editor, in_preview: bool) -> Option<str> {
+    if e.snap is .None { return .Some(NO_PROJECT) }
+    if e.deliverable is .Cover { return .Some(IN_COVER) }
+    if e.deliverable is .Reels { return .Some(IN_REELS) }
+    if in_preview && e.item is .Some(_) { return .Some("Go back to the timeline first.") }
+    if e.play.full && !in_preview { .Some(FULL) } else { .None }
+}
+
+/// The same for an edit, which an open agent's run and a project open to look at hold back too.
+priv fn why_edit(e: nz.ui.Editor) -> Option<str> {
+    if why_covered(e, false) is .Some(why) { return .Some(why.clone()) }
+    if e.snap is .Some(s) && s.read_only { return .Some(nz.ui.READ_ONLY) }
+    e.lock()
+}
+
+priv fn is_picture(p: nz.model.Project, id: str) -> bool { nz.ui.project.find(p, id) is .Some(f) && f.clip.content is .Media(_) && f.track.kind is .Video }
+
+/// Whether a clip has the Animation tab: a video, a picture, a text or a shape; not sound, adjustment layers or graphics,
+/// which move by their scene.
+priv fn animates(p: nz.model.Project, id: str) -> bool {
+    let .Some(f) = nz.ui.project.find(p, id) else { return false }
+    f.clip.content is .Text(_) || f.clip.content is .Shape(_) || f.clip.content is .Media(_) && !(f.track.kind is .Audio)
+}
+
+priv fn is_text(p: nz.model.Project, id: str) -> bool { p.clip(id) is .Some(c) && c.content is .Text(_) }
+
+priv fn why_animation(e: nz.ui.Editor, kind: nz.model.AnimationKind) -> Option<str> {
+    let .Some(s) = e.snap else { return .Some(NO_PROJECT) }
+    if e.deliverable is .Cover { return .Some(IN_COVER) }
+    if e.deliverable is .Reels { return .Some(IN_REELS) }
+    if s.read_only { return .Some(nz.ui.READ_ONLY) }
+    if e.lock() is .Some(why) { return .Some(why.clone()) }
+    let (some, moving, text) = (false, false, false)
+    for id in e.selection {
+        some = some || s.project.clip(id) is .Some(_)
+        moving = moving || animates(s.project, id)
+        text = text || is_text(s.project, id)
+    }
+    if !some { return .Some(NO_CLIP) }
+    if !moving { return .Some("Select a video, picture, text or shape first.") }
+    if kind is .Typewriter && !text { .Some("Typewriter is for text. Select a text first.") } else { .None }
+}
+
+priv fn why_split_sound(e: nz.ui.Editor) -> Option<str> {
+    if e.lock() is .Some(why) { return .Some(why.clone()) }
+    if e.screens.split_sound.job is .Some(_) { return .Some("${nz.ui.split_sound.SPLITTING}.") }
+    let first: Option<str> = .None
+    if e.project() is .Some(p) {
+        for id in e.selection { if p.clip(id) is .Some(c) {
+            let .Some(why) = nz.ui.project.split_sound_blocker(p, c) else { return .None }
+            if first is .None { first = .Some("$why.") }
+        } }
+    }
+    if first is .Some(why) { .Some(why.clone()) } else { .Some("Select a clip with sound first.") }
+}
+
+priv fn why_pictures(e: nz.ui.Editor, does: Does) -> Option<str> {
+    if e.lock() is .Some(why) { return .Some(why.clone()) }
+    let (n, plain) = (0u64, 0u64)
+    if e.project() is .Some(p) { for id in e.selection { if is_picture(p, id) { n += 1; if p.clip(id) is .Some(c) { if !nz.model.enhance.is_on(c) { plain += 1 } } } } }
+    if does is .CutOut { return if n == 1 && e.selection.len() == 1 { .None } else { .Some("Select one video or image clip first.") } }
+    if n == 0 { .Some("Select a video or image clip first.") } else if plain == 0 { .Some("This clip is enhanced already.") } else { .None }
+}
+
+priv fn why_split_screen(e: nz.ui.Editor) -> Option<str> {
+    if e.play.full { return .Some(FULL) }
+    let n = e.selection.len()
+    if e.project() is .Some(p) { if n >= 2 && n <= 4 && (e.selection.all { id => is_picture(p, id) }) { return .None } }
+    .Some("Select 2 to 4 video or image clips first.")
+}
+
+/// Why a command cannot run now, None when it can.
+pub fn why(e: nz.ui.Editor, c: Command) -> Option<str> {
+    match c.does {
+        .Key(a) => why_key(e, a)
+        .Tool(t) => if nz.ui.panel.tools.why(e, t) is .Some(text) { .Some(with_period(text)) } else { .None }
+        .Tab { .. } => why_library(e)
+        .NewTimeline => {
+            if why_edit(e) is .Some(text) { return .Some(text.clone()) }
+            if e.timeline_blocked() is .Some(text) { .Some(with_period(text)) } else { .None }
+        }
+        .SplitScreen => why_split_screen(e)
+        .Detach => {
+            if why_edit(e) is .Some(text) { return .Some(text.clone()) }
+            let .Some(p) = e.project() else { return .Some(NO_PROJECT) }
+            let (ids, says) = nz.ui.timeline.detach_offer(p, e.selection)
+            if ids.is_empty() { .Some(sentence(after_colon(says))) } else { .None }
+        }
+        .SplitSound => why_split_sound(e)
+        .Enhance | .CutOut => why_pictures(e, c.does)
+        .Rotate => if why_edit(e) is .Some(text) { .Some(text.clone()) } else if e.project() is .Some(p) { blocked(nz.ui.rotate_blocker(p, e.selection)) } else { .Some(NO_PROJECT) }
+        .Flip(_) => if why_edit(e) is .Some(text) { .Some(text.clone()) } else if e.project() is .Some(p) { blocked(nz.ui.flip_blocker(p, e.selection)) } else { .Some(NO_PROJECT) }
+        .Voiceover(_) => if e.voiceover is .Some(_) { .Some("The voiceover is open.") } else { why_edit(e) }
+        .Compare => {
+            if why_covered(e, true) is .Some(text) { return .Some(text.clone()) }
+            if e.play.compare is .Some(_) || nz.ui.preview.is_graded(e) { .None } else { .Some("No clip has Log, a LUT, a filter or adjustments.") }
+        }
+        .SafeZone => {
+            if why_covered(e, true) is .Some(text) { return .Some(text.clone()) }
+            if e.project() is .Some(p) { if p.canvas.safe_area() is .None { return .Some("The safe zones apply to vertical videos.") } }
+            .None
+        }
+        .Ratio => if why_covered(e, true) is .Some(text) { .Some(text.clone()) } else { e.lock() }
+        .Quality | .Versions => if e.snap is .None { .Some(NO_PROJECT) } else if e.play.full { .Some(FULL) } else { .None }
+        .Cover => {
+            if e.deliverable is .Cover { return .Some("The cover editor is open.") }
+            if e.deliverable is .Reels { return .Some(IN_REELS) }
+            if e.play.full { return .Some(FULL) }
+            if e.duration_us() > 0 { .None } else { .Some(NO_CONTENT) }
+        }
+        .Youtube => e.lock()
+        .Reels => {
+            if e.snap is .None { return .Some(NO_PROJECT) }
+            if e.deliverable is .Reels { return .Some("Reels are open.") }
+            if e.play.full { return .Some(FULL) }
+            if e.deliverable_blocker(.Reels) is .Some(text) { .Some("$text.") } else { .None }
+        }
+        .Video => if e.deliverable is .Video { .Some("The video is shown.") } else { .None }
+        .Settings { .. } | .SetUp => .None
+        .Animation(kind) => why_animation(e, kind)
+        .Transition(_) => why_key(e, .AddTransition)
+        .Other { needs } => match needs {
+            .Nothing => .None
+            .Project => if e.snap is .None { .Some(NO_PROJECT) } else { .None }
+            .Content => if e.duration_us() > 0 { .None } else { .Some(NO_CONTENT) }
+            .Notes => e.screens.commands.no_notes.clone()
+            .Earlier => e.screens.commands.no_earlier.clone()
+        }
+    }
+}
+
+/// "Rotate: select a clip first" names the button the row already names.
+priv fn after_colon(text: str) -> str {
+    let at = text.find(": ") catch { std.NotFound { .. } => return text.clone() }
+    "${text[at + 2..text.len()]}"
+}
+
+/// Runs a command that `why` lets run.
+pub fn run(mut e: nz.ui.Editor, c: Command) {
+    if why(e, c) is .Some(text) { e.news(text); return }
+    match c.does {
+        .Key(a) => e.run_action(a)
+        .Tool(t) => { let now = nz.ui.panel.tools.state_of(e, t); if move now.action is .Some(a) { e.cmds.send(a.msg) } }
+        .Tab { tab, control, part, sound } => {
+            if part is .Some(p) { e.screens.stickers.part = p }
+            if sound is .Some(s) { e.audio_tab = s }
+            e.open_library(tab)
+            let own = nz.ui.panel.rail.key_of(tab)
+            e.cmds.focus_or(if control == "" { own.clone() } else { control.clone() }, own)
+        }
+        .NewTimeline => e.cmds.open(if e.snap is .Some(s) && s.timelines.len() > 1 { "add-timeline" } else { "new-timeline" })
+        .SplitScreen => e.cmds.focus(SPLIT_SCREEN)
+        .Detach => {
+            let ids: Vec<str> = if e.project() is .Some(p) { nz.ui.timeline.detach_offer(p, e.selection).0 } else { [] }
+            e.cmds.focus("detach-audio")
+            e.cmds.send(.Do(.DetachAudio { clip_ids: ids }))
+        }
+        .SplitSound => e.cmds.send(nz.ui.split_sound.me(.Split { clip_ids: e.selection.clone() }))
+        .CutOut => {
+            let clip_id = e.selection[0].clone()
+            nz.ui.inspector.show_adjust(mut e)
+            e.ask_for(.VisionModels { set: .Some("object") }, me(.CutOut { clip_id }))
+        }
+        .Rotate => e.cmds.send(.Do(.Rotate))
+        .Flip(axis) => e.cmds.send(.Do(.Flip { clip_ids: [], axis }))
+        .Voiceover(makes) => e.open_voiceover(.Some(makes))
+        .Compare => { e.cmds.focus("compare-color"); e.cmds.send(nz.ui.preview.me(.Compare)) }
+        .SafeZone => { e.cmds.focus("safe-zones"); e.cmds.send(nz.ui.preview.me(.Safe)) }
+        .Ratio => e.cmds.send(nz.ui.preview.me(.Ratio { open: true }))
+        .Versions => e.cmds.send(.Do(.OpenHistory { of: .All }))
+        .Cover => e.cmds.send(.Do(.Deliver { what: .Cover }))
+        .Youtube => e.cmds.send(.Do(.OpenYoutube))
+        .Reels => e.cmds.send(.Do(.Deliver { what: .Reels }))
+        .Video => e.cmds.send(.Do(.Deliver { what: .Video }))
+        .Settings { pane } => e.cmds.send(.Do(.OpenSettings { pane, target: .None }))
+        .SetUp => e.cmds.send(.Do(.GetSetUp { step: "" }))
+        .Animation(kind) => animate(mut e, kind)
+        .Transition(kind) => {
+            let target: Option<str> = if e.project() is .Some(p) { nz.ui.transitions.target(p, e.selection, e.cut, e.time_us) } else { .None }
+            if target is .Some(clip_id) { e.cmds.send(.Do(.AddTransition { clip_id: clip_id.clone(), kind })) }
+        }
+        .Enhance | .Quality | .Other { .. } => e.tell(.Command { id: c.id.clone() })
+    }
+}
+
+/// The layouts of the inspector for several pictures: the first of its tiles.
+pub const SPLIT_SCREEN: str = "split-screen-0"
+
+/// The animation for the start of each selected clip that can have it, at the inspector's length or the clip's, whichever is
+/// shorter.
+priv fn animate(mut e: nz.ui.Editor, kind: nz.model.AnimationKind) {
+    let cmds: Vec<nz.model.edit.EditCmd> = []
+    if e.project() is .Some(p) { for id in e.selection {
+        let .Some(c) = p.clip(id) else { continue }
+        if !animates(p, id) || kind is .Typewriter && !is_text(p, id) { continue }
+        let duration_us = std.num.min<i64>(nz.ui.presets.DEFAULT_ANIMATION_US, std.num.max<i64>(100_000, c.duration_us / 100_000 * 100_000))
+        cmds.push(.SetAnimation { clip_id: id.clone(), slot: .In, animation: .Some(nz.model.Animation { kind, duration_us }) })
+    } }
+    if !cmds.is_empty() { e.edit(move cmds, nz.ui.Edit {}) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if m is .Run { id } {
+        let found: Option<Command> = .None
+        for c in all(e) { if c.id == id { found = .Some(c.clone()) } }
+        if found is .Some(c) { run(mut e, c) }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .CutOut { clip_id } = move about else { return }
+    if move answer is .VisionModels(m) { if m.downloaded && m.unavailable is .None { e.cmds.send(nz.ui.object.me(.Start { clip_id, at_us: .None })) } }
+}
+
+priv fn tab(id: str, label: str, to: nz.ui.Tab, icon: nz.ui.kit.Icon, terms: str, control: str, part: Option<nz.ui.stickers.Part> = .None, sound: Option<nz.ui.AudioTab> = .None) -> Command {
+    let name = nz.ui.panel.rail.label(to)
+    Command { id: id.clone(), label: label.clone(), section: .Add, detail: if name == label { "Library" } else { name }, icon, terms: terms.clone(), does: .Tab { tab: to, control: control.clone(), part, sound } }
+}
+
+priv fn one(id: str, label: str, section: Section, detail: str, icon: nz.ui.kit.Icon, terms: str, move does: Does, home: bool = false) -> Command { Command { id: id.clone(), label: label.clone(), section, detail: detail.clone(), icon, terms: terms.clone(), home, does: move does } }
+
+priv fn app(id: str, label: str, detail: str, icon: nz.ui.kit.Icon, terms: str, needs: Needs = .Nothing, home: bool = true) -> Command { one(id, label, .App, detail, icon, terms, .Other { needs }, home) }
+
+/// The name a kind is saved under.
+priv fn kind_id<T: std.Json>(kind: T) -> str { let quoted = std.json.encode(kind); "${quoted[1..quoted.len() - 1]}" }
+
+/// Every command, the most used first, as ties keep this order.
+priv fn all(e: nz.ui.Editor) -> Vec<Command> {
+    let out: Vec<Command> = []
+    for i in 0..nz.ui.panel.tools.TOOLS.len() {
+        let (t, id, label, detail, icon) = nz.ui.panel.tools.TOOLS[i].clone()
+        let terms = ""
+        for (of, words) in TOOL_TERMS { if of == t { terms = words.clone() } }
+        out.push(one("tool-$id", label, .Tools, "Tools · ${std.text.lower("${detail[0..1]}")}${detail[1..detail.len() - 1]}", icon, terms, .Tool(t)))
+    }
+    for i in 0..KEYED.len() {
+        let (a, section, detail, icon, terms, label) = KEYED[i].clone()
+        out.push(Command { id: a.id(), label: if label == "" { a.label() } else { label }, section, detail, icon, terms, key: .Some(a), does: .Key(a) })
+    }
+    out.append_move([
+        tab("captions", "Add captions", .Captions, nz.ui.icons.CAPTIONS, "generate subtitles auto přidat titulky vygenerovat automatické", "generate-captions")
+        tab("transcribe", "Transcribe speech", .Transcript, nz.ui.icons.SCROLL_TEXT, "transcript text přepis přepsat řeč text mluvené slovo", "transcribe")
+        tab("text", "Add text", .Text, nz.ui.icons.TYPE, "title přidat text titulek nadpis popisek", if e.screens.panel_text.presets.is_empty() { "" } else { "preset-${e.screens.panel_text.presets[0].name}" }, .Some(.Text), .None)
+        tab("shapes", "Add a shape", .Text, nz.ui.icons.SHAPES, "shape rectangle box frame ellipse oval circle arrow line tvar obdélník rámeček elipsa ovál kruh šipka čára", "shape-0", .Some(.Shapes), .None)
+        tab("music", "Add music", .Audio, nz.ui.icons.MUSIC, "song audio hudba písnička skladba", "sound-search", .None, .Some(.Music))
+        tab("effects", "Add a sound effect", .Audio, nz.ui.icons.AUDIO_LINES, "sfx whoosh audio zvuk zvukový efekt", "sound-search", .None, .Some(.Effects))
+        tab("transitions", "Transitions", .Transitions, nz.ui.icons.BLEND, "wipe slide zoom kinds přechody druhy", "")
+        tab("videoEffects", "Effects", .Effects, nz.ui.icons.APERTURE, "vhs glitch glow blur shake flash fisheye look efekty vzhled záblesk rozmazání třes", "")
+        tab("filters", "Filters and LUTs", .Filters, nz.ui.icons.PALETTE, "color colour log lut grade filtr barvy barevné korekce", "")
+        tab("adjustment", "Add adjustment layer", .Filters, nz.ui.icons.SLIDERS_HORIZONTAL, "adjustment layer grade colour over all clips vrstva úprav barevná korekce přes všechny klipy", "add-adjustment")
+        one("newTimeline", "New timeline", .Timeline, "Timeline", nz.ui.icons.ROWS_3, "sequence second video vertical version duplicate nová časová osa druhé video na výšku kopie", .NewTimeline)
+        one("splitScreen", "Split screen", .SelectedClip, "Inspector", nz.ui.icons.COLUMNS_2, "side by side picture in picture pip layout collage rozdělená obrazovka vedle sebe pod sebou obraz v obraze koláž rozložení", .SplitScreen)
+        tab("plugins", "Plugins", .Plugins, nz.ui.icons.PUZZLE, "plugin rozšíření doplňky", "")
+        tab("media", "Media", .Media, nz.ui.icons.FILM, "library files média knihovna soubory", "")
+        one("detach", "Detach audio", .SelectedClip, "Timeline", nz.ui.icons.UNLINK, "separate sound oddělit zvuk odpojit", .Detach)
+        one("splitSound", "Split voice and background", .SelectedClip, "Inspector", nz.ui.icons.AUDIO_WAVEFORM, "separate isolate vocals music stems noise remove music oddělit hlas od hudby pozadí odstranit hudbu zpěv ruch", .SplitSound)
+        one("enhance", "Enhance", .SelectedClip, "Inspector", nz.ui.icons.SCAN_SEARCH, "upscale sharpen enlarge restore old small blurry vylepšit zvětšit doostřit rozmazané staré video kvalita", .Enhance)
+        one("cut-out-object", "Cut out object", .SelectedClip, "Inspector", nz.ui.icons.BRUSH, "mask rotoscope brush remove background object vyříznout objekt štětec odstranit pozadí maska auto pes", .CutOut)
+        one("rotate", "Rotate 90°", .SelectedClip, "Clip menu", nz.ui.icons.ROTATE_CW_SQUARE, "turn otočit natočit", .Rotate)
+        one("flip-horizontal", "Flip horizontally", .SelectedClip, "Inspector", nz.ui.icons.TRIANGLES_CENTERLINE_DASHED_VERTICAL, "mirror left right zrcadlit převrátit vodorovně zrcadlově", .Flip(.Horizontal))
+        one("flip-vertical", "Flip vertically", .SelectedClip, "Inspector", nz.ui.icons.TRIANGLES_CENTERLINE_DASHED_HORIZONTAL, "mirror upside down zrcadlit převrátit svisle vzhůru nohama", .Flip(.Vertical))
+        one("voiceover", "Record voiceover", .Add, "Timeline", nz.ui.icons.MIC, "microphone narration nahrát komentář mikrofon hlas", .Voiceover(.Record))
+        one("readAloud", "Read text aloud", .Add, "Timeline", nz.ui.icons.SPEECH, "text to speech tts voice narration voiceover ai voice převod textu na řeč přečíst komentář hlas", .Voiceover(.Read))
+        one("compare", "Compare before and after", .Preview, "Preview", nz.ui.icons.SQUARE_SPLIT_HORIZONTAL, "original colour porovnat před po originál barvy", .Compare)
+        one("safeZone", "Safe zones for Reels and TikTok", .Preview, "Preview", nz.ui.icons.SQUARE_DASHED, "safe area vertical bezpečná zóna reels tiktok", .SafeZone)
+        one("ratio", "Ratio", .Preview, "Preview", nz.ui.icons.RECTANGLE_HORIZONTAL, "format aspect vertical 9:16 16:9 formát poměr stran na výšku na šířku", .Ratio)
+        one("quality", "Resolution and frame rate", .Deliver, "Top bar", nz.ui.icons.SLIDERS_HORIZONTAL, "quality fps 1080p 4k kvalita rozlišení snímková frekvence", .Quality)
+        one("versions", "Versions", .App, "Top bar", nz.ui.icons.HISTORY, "history restore verze historie obnovit", .Versions)
+        one("cover", "Make a cover", .Deliver, "Cover", nz.ui.icons.IMAGE, "thumbnail obálka náhled titulní obrázek", .Cover)
+        one("youtube", "Video from YouTube", .Add, "Media", nz.ui.icons.LINK_2, "download link odkaz stáhnout", .Youtube)
+        one("reels", "Reels", .Deliver, "Short clips of this video", nz.ui.icons.GALLERY_VERTICAL_END, "shorts tiktok moments clips vertical krátká videa momenty", .Reels)
+        one("backToVideo", "Back to video", .Deliver, "Leave reels or the cover", nz.ui.icons.CLAPPERBOARD, "video timeline edit zpět střih", .Video)
+        app("cutLike", "Cut like a video…", "AI panel", nz.ui.icons.CLAPPERBOARD, "template reel like similar copy style šablona jako podobně styl vzor", .Project, false)
+        app("saveTemplate", "Save as a template…", "Templates", nz.ui.icons.LAYOUT_TEMPLATE, "template preset reuse format slots šablona uložit formát znovu použít", .Content, false)
+        app("templates", "New video from a template…", "Templates", nz.ui.icons.LAYOUT_TEMPLATE, "template start preset šablona nové video začít")
+        app("share", "Edit from your phone", "Or another computer", nz.ui.icons.QR_CODE, "qr code remote mobile share telefon mobil sdílet", .Project)
+        one("settings", "Settings", .App, "Settings", nz.ui.icons.SETTINGS, "preferences options nastavení předvolby", .Settings { pane: .None }, true)
+        one("keys", "Keyboard shortcuts", .App, "Settings", nz.ui.icons.KEYBOARD, "keys hotkeys klávesové zkratky klávesy", .Settings { pane: .Some(.Keyboard) }, true)
+        app("whatsNew", "What’s new", "Settings", nz.ui.icons.NEWSPAPER, "changelog release notes version novinky co je nového verze změny", .Notes)
+        app("goBack", "Go back to an earlier version…", "Settings", nz.ui.icons.UNDO_2, "downgrade rollback previous version older release vrátit starší předchozí verze", .Earlier)
+    ])
+    for (kind, label) in nz.ui.presets.ANIMATIONS { out.push(one("animation:${kind_id(kind)}", label, .SelectedClip, "Animation · ${moves(kind)}", nz.ui.icons.SPARKLES, "animation animate in entry intro animace nájezd", .Animation(kind))) }
+    for (kind, label) in nz.ui.presets.TRANSITIONS { out.push(one("transition:${kind_id(kind)}", label, .Add, "Transitions", nz.ui.icons.BLEND, "transition cut přechod střih", .Transition(kind))) }
+    for i in 0..nz.ui.presets.FORMATS.len() {
+        let f = nz.ui.presets.FORMATS[i].clone()
+        let icon = if f.width == f.height { nz.ui.icons.SQUARE } else if f.width < f.height { nz.ui.icons.RECTANGLE_VERTICAL } else { nz.ui.icons.RECTANGLE_HORIZONTAL }
+        out.push(app("new:${f.label}", "New ${f.label} project", f.hint, icon, "empty new project start nový prázdný projekt"))
+    }
+    out.append_move([
+        app("fromVideos", "New project from videos…", "First video's format", nz.ui.icons.FILM, "start import nový projekt z videí")
+        app("openFile", "Open project file…", "From anywhere", nz.ui.icons.FOLDER_OPEN, "open file otevřít soubor projekt")
+        app("fromDraft", "New project from a CapCut draft…", "Its cut, captions and zooms", nz.ui.icons.FOLDER_INPUT, "capcut draft import koncept")
+        app("reelsFromVideo", "Reels from a long video…", "The moments, found for you", nz.ui.icons.GALLERY_VERTICAL_END, "shorts tiktok moments new project krátká videa")
+        app("style", "Your style", "How your videos are cut", nz.ui.icons.SCISSORS, "style edit md rules styl pravidla")
+        app("drafts", "CapCut drafts", "Open one as a project", nz.ui.icons.FILM, "capcut draft koncepty")
+        one("setup", "Get set up", .App, "Models, music and your AI", nz.ui.icons.LIST_CHECKS, "setup start models download nastavení modely", .SetUp, true)
+        app("tour", "Take the tour", "On the sample video", nz.ui.icons.COMPASS, "tour sample help learn prohlídka ukázka")
+    ])
+    for (id, name) in e.screens.commands.collections { out.push(app("collection:$id", name, "Collection", nz.ui.icons.FOLDER, "collection folder kolekce složka")) }
+    out
+}
+
+/// What the launcher offers over the editor, or only what works over the home screen, the tools first.
+pub fn offered(e: nz.ui.Editor, home: bool) -> Vec<Command> { [c.clone() for c in all(e) if !home || c.home] }
+
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in nz.ui.settings.fold(text).chars() {
+        if nz.unicode.char.is_alphanumeric(c) { word.push_char(c) } else if word != "" { out.push(std.mem.replace(mut word, "")) }
+    }
+    if word != "" { out.push(move word) }
+    out
+}
+
+priv fn letters(text: str) -> Vec<u32> { let out: Vec<u32> = []; for c: u32 in text.chars() { out.push(c) }; out }
+
+/// Edits that turn `a` into `b`, a swap of two neighbouring letters counting as one.
+pub fn distance(a: str, b: str) -> u64 { apart(letters(a), letters(b)) }
+
+priv fn apart(a: [u32], b: [u32]) -> u64 {
+    let wide = b.len() + 1
+    let d: Vec<u64> = []
+    for i in 0..=a.len() { for j in 0..wide { d.push(if i == 0 { j } else if j == 0 { i } else { 0 }) } }
+    for i in 1..=a.len() { for j in 1..wide {
+        let at = i * wide + j
+        let cost: u64 = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+        let least = std.num.min(std.num.min(d[at - wide] + 1, d[at - 1] + 1), d[at - wide - 1] + cost)
+        if i > 1 && j > 1 { if a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { least = std.num.min(least, d[at - 2 * wide - 2] + 1) } }
+        d[at] = least
+    } }
+    d[d.len() - 1]
+}
+
+/// How well a typed word matches a word of the command: 4 the word, 3 its start, 2 inside it, 1 its start with a typo (one
+/// from four letters, two from eight), 0 not at all.
+priv fn word_score(typed: str, word: str) -> u64 {
+    if word == typed { return 4 }
+    if word.starts_with(typed) { return 3 }
+    let own = letters(typed)
+    if own.len() >= 3 && word.contains(typed) { return 2 }
+    if own.len() < 4 { return 0 }
+    let allowed: u64 = if own.len() >= 8 { 2 } else { 1 }
+    let all = letters(word)
+    for n in own.len() - 1..own.len() + 2 { if n <= all.len() && apart(own, all[0..n]) <= allowed { return 1 } }
+    0
+}
+
+/// `exact`: every typed word matched without a typo.
+pub struct Found { pub command: Command, pub score: u64, pub exact: bool }
+
+/// The commands every typed word matches, best first: by name, detail or the words they are found by, ignoring case and
+/// accents, a part of a word or a word with a typo.
+pub fn find(query: str, commands: [Command]) -> Vec<Found> {
+    let out: Vec<Found> = []
+    let typed = words_of(query)
+    if typed.is_empty() { return out }
+    let whole = nz.ui.settings.fold(nz.unicode.trim(query))
+    for c in commands {
+        let words = words_of("${c.label} ${c.detail} ${c.terms}")
+        let (score, exact, misses): (u64, bool, bool) = (0, true, false)
+        for t in typed {
+            let best: u64 = 0
+            for w in words { best = std.num.max(best, word_score(t, w)) }
+            if best == 0 { misses = true; break }
+            score += best
+            exact = exact && best >= 2
+        }
+        if misses { continue }
+        if nz.ui.settings.fold(c.label).starts_with(whole) { score += 3 }
+        out.push(Found { command: c.clone(), score, exact })
+    }
+    out.sort_by { (a: Found, b: Found) -> Ordering => b.score.cmp(a.score) }
+    out
+}

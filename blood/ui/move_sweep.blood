@@ -1,0 +1,113 @@
+/// Shows in the preview how a clip moves from one keyframe to the next: the playhead runs between them and comes back.
+namespace nz.ui.move_sweep
+
+/// The longest one pass takes; a slower move is swept faster, so its whole curve shows while a handle is held.
+const LONGEST_MS: f64 = 2000.0
+/// How long the end of a move stays before the next pass, so where it lands can be read.
+const REST_MS: f64 = 300.0
+const FRAME_MS: u64 = 16
+
+pub struct Sweep {
+    pub clip_id: str
+    t_us: i64
+    from_us: i64
+    to_us: i64
+    /// Where the playhead was, and goes back to: what acts at the playhead is told from there.
+    pub home_us: i64
+    held: bool
+    /// Something changed during this pass, so another one shows it from the start.
+    again: bool
+    /// The editor's count of seeks after the sweep's own last one; another count means someone else moved the playhead.
+    seeks: u64
+    /// None until the first step: the time between a press and the first frame is not part of the pass.
+    started_ms: Option<i64>
+    /// The press or the stay in a control that began the pass, or that the curve was changed in last.
+    gesture: u64
+}
+
+pub struct State { pub on: Option<Sweep> = .None, serial: u64 = 0 }
+
+pub enum Msg { Step { serial: u64 } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.MoveSweep(m)) }
+
+/// Where the playhead is for what an edit of this clip would do.
+pub fn home(e: nz.ui.Editor, clip_id: str) -> Option<i64> { if e.screens.move_sweep.on is .Some(s) && s.clip_id == clip_id { .Some(s.home_us) } else { .None } }
+
+/// Runs the playhead from the keyframe at `t_us` to the next one, once, or over and over while `held`. Not while the video
+/// plays, which shows the move anyway.
+pub fn start(mut e: nz.ui.Editor, clip_id: str, t_us: i64, held: bool) {
+    let found: Option<(i64, i64)> = .None
+    if e.project() is .Some(p) {
+        if p.clip(clip_id) is .Some(c) {
+            let next: Option<i64> = .None
+            for k in c.keyframes { if next is .None && k.t_us > t_us { next = .Some(k.t_us) } }
+            let last = c.duration_us - 1
+            if next is .Some(to) { found = .Some((c.start_us + std.num.min(last, std.num.max(0, t_us)), c.start_us + std.num.min(last, std.num.max(0, to)))) }
+        }
+    }
+    let .Some((from_us, to_us)) = found else { return }
+    if e.playing || to_us <= from_us { return }
+    if move std.mem.take(mut e.screens.move_sweep.on) is .Some(s) {
+        if s.clip_id == clip_id && s.t_us == t_us {
+            s.held = held
+            s.again = !held
+            e.screens.move_sweep.on = .Some(move s)
+            return
+        }
+        e.screens.move_sweep.on = .Some(move s)
+        stop(mut e)
+    }
+    e.screens.move_sweep.on = .Some(Sweep { clip_id: clip_id.clone(), t_us, from_us, to_us, home_us: e.time_us, held, again: false, seeks: e.seeks, started_ms: .None, gesture: e.gesture })
+    e.screens.move_sweep.serial += 1
+    e.cmds.after(FRAME_MS, me(.Step { serial: e.screens.move_sweep.serial }))
+}
+
+/// Lets the pass that runs end, and the playhead return.
+pub fn release(mut e: nz.ui.Editor) {
+    if std.mem.take(mut e.screens.move_sweep.on) is .Some(s) { s.held = false; e.screens.move_sweep.on = .Some(move s) }
+}
+
+/// Ends the pass at once: what acts at the playhead must find it where the person left it.
+pub fn stop(mut e: nz.ui.Editor) {
+    let .Some(s) = std.mem.take(mut e.screens.move_sweep.on) else { return }
+    e.screens.move_sweep.serial += 1
+    if e.seeks == s.seeks && !e.playing { e.seek(s.home_us) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Step { serial } = m
+    if serial != e.screens.move_sweep.serial { return }
+    let .Some(s) = std.mem.take(mut e.screens.move_sweep.on) else { return }
+    if e.playing || e.seeks != s.seeks { return }
+    let lasts = std.f64.min(LONGEST_MS, (s.to_us - s.from_us).to_f64() / 1000.0)
+    let gone = (e.now_ms - (s.started_ms ?? e.now_ms)).to_f64()
+    if s.started_ms is .None { s.started_ms = .Some(e.now_ms) }
+    if gone >= lasts + REST_MS {
+        if !s.held && !s.again { e.screens.move_sweep.on = .Some(move s); stop(mut e); return }
+        s.again = false
+        s.started_ms = .Some(e.now_ms)
+        gone = 0.0
+    }
+    let part = std.f64.min(1.0, std.f64.max(0.0, gone) / lasts)
+    let at = nz.ui.time.round(s.from_us.to_f64() + part * (s.to_us - s.from_us).to_f64())
+    if at != e.time_us { e.seek(at) }
+    s.seeks = e.seeks
+    e.screens.move_sweep.on = .Some(move s)
+    e.cmds.after(FRAME_MS, me(.Step { serial }))
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.move_sweep.on = .None } }
+
+/// Before a message of a control or a key is handled: whatever a person does elsewhere than at the curve ends the pass first.
+/// Moving the pointer over something says something too, within the same press.
+pub fn before(mut e: nz.ui.Editor, m: nz.ui.Msg) {
+    let .Some(s) = e.screens.move_sweep.on else { return }
+    let began = s.gesture
+    match m {
+        .To(.InspectorCurve(_)) => { if std.mem.take(mut e.screens.move_sweep.on) is .Some(kept) { kept.gesture = e.gesture; e.screens.move_sweep.on = .Some(move kept) } }
+        .Do(.Nothing) => ()
+        .To(_) => if e.gesture != began { stop(mut e) }
+        _ => stop(mut e)
+    }
+}

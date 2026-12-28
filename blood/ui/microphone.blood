@@ -1,0 +1,56 @@
+/// The microphone listened to with its meter, or why it did not open, with Try again.
+namespace nz.ui.microphone
+
+/// The meter spans -60 to 0 dBFS; the mark at -12 dBFS is where a voice's loudest moments should land.
+priv fn share(db: f32) -> f32 { std.num.clamp<f32>((db + 60.0) / 60.0, 0.0, 1.0) }
+
+/// The whole advice.
+priv fn advice(w: nz.app.voiceover.MicWarning) -> str {
+    match w {
+        .Loud => "Too loud, your voice may distort. Move back from the microphone or turn its input level down."
+        .Quiet => "Too quiet. Move closer to the microphone or turn its input level up."
+        .Silent => if nz.ui.system.mac() { "Nuzky hears nothing. Check that the microphone is on and that Nuzky may use it in System Settings › Privacy & Security › Microphone." } else { "Nuzky hears nothing. Check that the microphone is on and that Nuzky may use it in the system's privacy settings." }
+    }
+}
+
+/// The same in one line.
+priv fn short(w: nz.app.voiceover.MicWarning) -> str { match w { .Loud => "Too loud, move back a little", .Quiet => "Too quiet, move closer", .Silent => "Nuzky hears nothing" } }
+
+/// `reading`: the person reads now, so the advice is one line of a fixed height and the script never moves.
+pub fn draw_in(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, reading: bool) {
+    let s: view nz.ui.voiceover.State = e.screens.voiceover
+    let small = nz.ui.kit.Type { size: 12.0, line: 16.0 }
+    u.row("microphone", w: .Fill, gap: 6.0) { mut u =>
+        u.col("", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.MIC, size: 14.0, ink: nz.ui.kit.MUTED) }
+        let says = if s.microphone is .Some(name) { name.clone() } else if s.asking { "Allow Nuzky to use the microphone in the window macOS shows" } else if s.opening { "Opening the microphone…" } else { "No microphone" }
+        u.label(says, nz.ui.kit.Type { ink: nz.ui.kit.MUTED, fit: if s.asking { .Wrap } else { .Cut }, ..small })
+    }
+    if s.error is .Some(why) {
+        u.col("mic-error", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+            warning(mut u, "why", why, nz.ui.kit.DANGER)
+            u.unlocked { mut u => u.button("mic-again", "Try again", nz.ui.voiceover.me(.Reopen), look: .Plain, h: 28.0, size: 12.0, side: .Some(12.0)) }
+        }
+        return
+    }
+    let warns: Option<nz.app.voiceover.MicWarning> = if s.level is .Some(l) { l.warning } else { .None }
+    let db: f32 = if s.level is .Some(l) { l.peak_db } else { -60.0 }
+    let ink = match warns { .Some(.Loud) => nz.ui.kit.DANGER, .Some(_) => nz.ui.kit.WARN, .None => nz.ui.kit.OK }
+    u.col("meter-in", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+        u.meter("meter", "Microphone level", share(db), share(-12.0), ink, if s.level is .Some(_) { "${std.f32.round(db).to_i64()} dB" } else { "No sound yet" })
+        u.tip("Your voice's loudest moments should reach about the mark")
+    }
+    let sign = if warns == .Some(.Loud) { nz.ui.kit.DANGER } else { nz.ui.kit.WARN }
+    if reading {
+        u.row("mic-warning", w: .Fill, h: .Px(24.0), gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+            if warns is .Some(w) { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: sign); u.label(short(w), nz.ui.kit.Type { fit: .Cut, ..small }); u.tip(advice(w)) }
+        }
+    } else if warns is .Some(w) { u.col("mic-warning", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => warning(mut u, "advice", advice(w), sign) } }
+}
+
+/// A sentence with a sign before it, as the voiceover's panels say what is wrong or what to know.
+pub fn warning(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, ink: nz.ui.kit.Ink, sign: nz.ui.kit.Icon = nz.ui.icons.ALERT_TRIANGLE) {
+    u.row(key, w: .Fill, gap: 6.0) { mut u =>
+        u.col("", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(sign, size: 14.0, ink: ink) }
+        u.label(text, size: 12.0, line: 16.0, fit: .Wrap)
+    }
+}

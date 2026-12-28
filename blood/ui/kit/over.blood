@@ -216,8 +216,9 @@ pub fn Ui.alone<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, body: |mut 
     u.shut(move g)
 }
 
-/// Whether a control that Enter presses has the keyboard, so that a screen leaves the key to it.
-pub fn Ui.on_control<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.on_stop }
+/// Whether the keyboard went to a control that Enter presses, so that a screen leaves the key to it. A control that was only
+/// clicked does not keep the key.
+pub fn Ui.on_control<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.on_stop && u.mem.focus_seen }
 
 /// The circle that turns while something works: lucide's loader.
 pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink = ACCENT) {
@@ -228,7 +229,21 @@ pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink
     let r = size * 9.0 / 24.0
     u.v.canvas("spin-$ix", ui.Size { w: size, h: size }) { mut p, _ => p.arc(ui.canvas.Pt.new(size * 0.5, size * 0.5), r, turn * std.f32.TAU, turn * std.f32.TAU + 5.0, ui.canvas.StrokeStyle { width: size / 12.0, ink: c, caps: ui.CAP_ROUND }) }
     u.v.decorative()
-    if !u.v.is_probe { u.frame.moving = true }
+    if !u.v.is_probe && !u.mem.still { u.frame.moving = true }
+}
+
+/// A light that passes over a black box while what belongs there is on its way.
+pub fn Ui.shimmer<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, alpha: f32) {
+    let round: u64 = 1_400_000_000
+    let from: f32 = if u.mem.still { 0.0 } else { (u.v.now_ns % round).to_f32() / round.to_f32() * 400.0 - 200.0 }
+    let step: f32 = 8.0
+    for i in 0u64..50 {
+        let x = from + i.to_f32() * step
+        let (a, b) = (std.num.max<f32>(0.0, x), std.num.min<f32>(w, x + step))
+        let light = 1.0 - std.f32.abs((i.to_f32() + 0.5) * step - 200.0) / 200.0
+        if b > a { u.tint(a, 0.0, b - a, h, Ink { rgb: 0x2e2e33, a: light }.over(Ink { rgb: 0x232326 }).fade(alpha).over(STAGE)) }
+    }
+    if !u.v.is_probe && !u.mem.still { u.frame.moving = true }
 }
 
 /// Names the open container for a screen reader, for a drawing without words.
@@ -240,8 +255,8 @@ pub fn Ui.says<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
     for i in 0..n { let k = n - 1 - i; if u.frame.seen[k].id == id { u.frame.seen[k].name = name.clone(); u.frame.seen[k].role = .Image; break } }
 }
 
-/// Drawings the icon font has only in outline.
-@derive(Copy, Eq, Show) pub enum Sign { Play, Pause, Rewind }
+/// Drawings the icon font has only in outline or too thin.
+@derive(Copy, Eq, Show) pub enum Sign { Play, Pause, Rewind, Plus, Minus }
 
 /// One of them, filled, in a square of `size`.
 pub fn Ui.sign<M: std.Storable + std.Clone>(mut u: Ui<M>, what: Sign, size: f32, ink: Ink) {
@@ -253,6 +268,11 @@ pub fn Ui.sign<M: std.Storable + std.Clone>(mut u: Ui<M>, what: Sign, size: f32,
             .Pause => for x in [2.6667f32, 9.3333] {
                 p.line(ui.canvas.Pt.new((x + 2.0) * k, 3.0 * k), ui.canvas.Pt.new((x + 2.0) * k, 13.0 * k), ui.canvas.StrokeStyle { width: 4.0 * k, ink: c })
                 p.line(ui.canvas.Pt.new((x + 2.0) * k, 2.67 * k), ui.canvas.Pt.new((x + 2.0) * k, 13.33 * k), ui.canvas.StrokeStyle { width: 2.6667 * k, ink: c })
+            }
+            .Plus | .Minus => {
+                let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink: c, caps: round }
+                p.line(ui.canvas.Pt.new(3.33 * k, 8.0 * k), ui.canvas.Pt.new(12.67 * k, 8.0 * k), st)
+                if what == .Plus { p.line(ui.canvas.Pt.new(8.0 * k, 3.33 * k), ui.canvas.Pt.new(8.0 * k, 12.67 * k), st) }
             }
             .Play | .Rewind => {
                 let parts: [(f32, f32, f32, f32, f32, f32); 2] = if what == .Play { [(4.0, 1.5, 14.6, 8.0, 4.0, 14.5), (4.0, 1.5, 14.6, 8.0, 4.0, 14.5)] } else { [(7.6, 3.4, 1.6, 8.0, 7.6, 12.6), (14.6, 3.4, 8.6, 8.0, 14.6, 12.6)] }
@@ -334,8 +354,8 @@ pub fn Ui.slid<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, v
     u.shut_control(move g, move inner)
 }
 
-/// A picture held under a name behind what the open container holds, at a place that may lie outside of it.
-pub fn Ui.behind<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, w: f32, h: f32, name: str) {
+/// A picture held under a name behind what the open stack holds: call it first.
+pub fn Ui.behind<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, name: str) {
     let .Some(id) = u.mem.pictures.lookup(name) else { return }
     u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { fade_enter: true }))
     u.v.decorative()

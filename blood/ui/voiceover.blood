@@ -1,0 +1,455 @@
+/// The voiceover in the library's place: the person records their own voice, or a voice reads their text, also one made of
+/// their own. Recording counts down 3, 2, 1 and records from the playhead while the video plays without its sound; Stop puts
+/// the take on the timeline where it started, as one undo step.
+namespace nz.ui.voiceover
+
+pub const PLACE: nz.ui.Place = .Instead
+
+/// What the microphone is asked to do; one after the other, so a quick close never overtakes an open.
+@derive(Copy, Eq, Show) pub enum Turn { Open, Close }
+
+/// `Editor.voiceover` says whether it is open and what it makes, `Editor.take` how far a take is.
+pub struct State {
+    /// The microphone is being opened, and the system asks whether Nuzky may use it.
+    pub opening: bool = false
+    pub asking: bool = false
+    /// The microphone listened to, or why it did not open, with what to do.
+    pub microphone: Option<str> = .None
+    pub error: Option<str> = .None
+    /// 3, 2 or 1 during the countdown.
+    pub count: u64 = 3
+    /// A take the project refused, as while the AI edits, waiting for Add or Discard.
+    pub unsaved: bool = false
+    /// The meter's reading, 20 times a second.
+    pub level: Option<nz.app.voiceover.MicLevel> = .None
+    turns: Vec<Turn> = []
+    turning: bool = false
+    /// What was listened to before, None while it was closed.
+    was: Option<nz.ui.Narration> = .None
+    /// Counts the countdowns, so one that was cancelled never goes on.
+    serial: u64 = 0
+    /// The countdown is over and the video starts to play.
+    starting: bool = false
+    /// The project the take was started in, so it never lands in another opened meanwhile.
+    epoch: str = ""
+    seeks: u64 = 0
+    /// Closes once the take is on the timeline.
+    closing: bool = false
+}
+
+pub enum Msg {
+    Turned { turn: Turn }
+    Looked { microphone: Option<str>, error: Option<str> }
+    /// Closes and opens the microphone again, as after the user fixed what kept it from opening.
+    Reopen
+    Close
+    Mode { id: str }
+    Record
+    Tick { serial: u64, left: u64 }
+    /// The picture did not begin to move.
+    Still { serial: u64 }
+    Began { serial: u64, from_us: i64 }
+    Cancel
+    /// `keep` puts the take on the timeline, otherwise it is deleted.
+    Stop { keep: bool }
+    Stopped { keep: bool, recorded: bool, why: str }
+    Refused { recorded: bool, message: str }
+    Script { text: str }
+    Scroll { part: f32 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Voiceover(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.voiceover is .Some(_) }
+
+/// The room at the sides of the panel; what scrolls has its bar in it.
+pub const SIDE: f32 = 14.0
+
+priv const COUNT_FROM: u64 = 3
+
+priv fn unmute(mut e: nz.ui.Editor) { e.ask(.SetPreviewMuted { muted: e.play.muted }) }
+
+priv fn turn(mut e: nz.ui.Editor, what: Turn) { e.screens.voiceover.turns.push(what); next_turn(mut e) }
+
+priv fn next_turn(mut e: nz.ui.Editor) {
+    if e.screens.voiceover.turning || e.screens.voiceover.turns.is_empty() { return }
+    let what = e.screens.voiceover.turns.try_remove(0) ?? .Close
+    e.screens.voiceover.turning = true
+    e.ask_app(if what is .Open { .VoiceoverOpen } else { .VoiceoverClose }, me(.Turned { turn: what }))
+}
+
+/// Opens the microphone for its meter, or closes it. Between recording and a voice of one's own it stays open; opening it
+/// again answers its name.
+pub fn listen(mut e: nz.ui.Editor, on: bool) {
+    e.screens.voiceover.level = .None
+    e.screens.voiceover.error = .None
+    e.screens.voiceover.asking = false
+    e.screens.voiceover.opening = on
+    if on { turn(mut e, .Open); return }
+    e.screens.voiceover.microphone = .None
+    turn(mut e, .Close)
+}
+
+/// Whether the microphone is open or about to be.
+pub fn listens(e: nz.ui.Editor) -> bool { e.screens.voiceover.opening || e.screens.voiceover.microphone is .Some(_) }
+
+/// Closes the microphone and gives the library back; a take still recording goes on the timeline first.
+pub fn close(mut e: nz.ui.Editor) {
+    if e.voiceover is .None { return }
+    nz.ui.sound_preview.stop(mut e)
+    cancel(mut e)
+    if e.take is .Recording { stop(mut e, true, "") }
+    if e.take is .None { e.close_voiceover() } else { e.screens.voiceover.closing = true }
+}
+
+/// Counts 3, 2, 1, then records from the playhead.
+priv fn count_down(mut e: nz.ui.Editor) {
+    if e.voiceover != .Some(.Record) || why_not(e) is .Some(_) || e.locked() { return }
+    if e.playing { e.ask(.Pause) }
+    e.take = .Countdown
+    e.take_from_us = e.time_us
+    e.take_us = 0
+    e.screens.voiceover.count = COUNT_FROM
+    e.screens.voiceover.starting = false
+    e.screens.voiceover.serial += 1
+    // Routine news would cover the script while the person reads it.
+    e.cmds.quieten()
+    e.cmds.focus("voiceover-reading")
+    e.cmds.after(1000, me(.Tick { serial: e.screens.voiceover.serial, left: COUNT_FROM - 1 }))
+}
+
+pub fn cancel(mut e: nz.ui.Editor) {
+    if !(e.take is .Countdown) { return }
+    e.take = .None
+    e.screens.voiceover.serial += 1
+    if e.screens.voiceover.starting { e.screens.voiceover.starting = false; e.ask(.Pause); unmute(mut e) }
+    e.cmds.focus_next("record-voiceover")
+}
+
+/// The picture waits for the sound card before it moves, so the take starts with the first moving frame and goes where that
+/// frame is; on an empty timeline or at its end nothing moves and it starts where the playhead stands.
+priv fn begin(mut e: nz.ui.Editor) {
+    e.screens.voiceover.starting = true
+    // The microphone would hear the video from the speakers.
+    e.ask(.SetPreviewMuted { muted: true })
+    // Play in the last frame would start the video again from its beginning.
+    if e.project() is .Some(p) { if e.take_from_us.to_f64() < p.duration_us().to_f64() - 1_000_000.0 / p.canvas.fps.to_f64() { e.ask(.Play) } }
+    e.cmds.after(600, me(.Still { serial: e.screens.voiceover.serial }))
+}
+
+priv fn record_from(mut e: nz.ui.Editor, from_us: i64) {
+    e.screens.voiceover.starting = false
+    e.screens.voiceover.epoch = e.epoch() ?? ""
+    e.ask_app(.VoiceoverRecordStart { start_us: from_us }, me(.Began { serial: e.screens.voiceover.serial, from_us }))
+}
+
+priv fn stop(mut e: nz.ui.Editor, keep: bool, why: str) {
+    let recorded = e.take is .Recording
+    if !recorded && !(e.take is .None && e.screens.voiceover.unsaved && !e.screens.voiceover.opening) { return }
+    e.take = .Stopping
+    if recorded { e.ask(.Pause); unmute(mut e) }
+    let epoch: Option<str> = if recorded { .Some(e.screens.voiceover.epoch.clone()) } else { e.epoch() }
+    e.ask_app(.VoiceoverRecordStop { keep, expected_epoch: epoch }, me(.Stopped { keep, recorded, why: why.clone() }))
+}
+
+priv fn settled(mut e: nz.ui.Editor) {
+    e.take = .None
+    e.cmds.focus_next(if e.screens.voiceover.unsaved { "add-voiceover" } else { "record-voiceover" })
+    if e.screens.voiceover.closing { e.screens.voiceover.closing = false; e.close_voiceover() }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Reopen => {
+            e.screens.voiceover.microphone = .None
+            turn(mut e, .Close)
+            listen(mut e, true)
+        }
+        .Close => close(mut e)
+        .Mode { id } => e.open_voiceover(.Some(if id == "read" { .Read } else { .Record }))
+        .Record => count_down(mut e)
+        .Tick { serial, left } => {
+            if serial != e.screens.voiceover.serial || !(e.take is .Countdown) { return }
+            if left == 0 { begin(mut e); return }
+            e.screens.voiceover.count = left
+            e.cmds.after(1000, me(.Tick { serial, left: left - 1 }))
+        }
+        .Still { serial } => if serial == e.screens.voiceover.serial && e.screens.voiceover.starting { record_from(mut e, e.take_from_us) }
+        .Cancel => cancel(mut e)
+        .Stop { keep } => stop(mut e, keep, "")
+        .Script { text } => { e.type_into("script", text); e.edit([.SetScript { text }], coalesce: "script") }
+        .Scroll { part } => e.cmds.scroll_part("reading-text", part)
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Turned { turn } => {
+            e.screens.voiceover.turning = false
+            if turn is .Open {
+                match move answer {
+                    .VoiceoverOpen(name) => e.ask_app(.VoiceoverState, me(.Looked { microphone: .Some(name), error: .None }))
+                    .Failed { message } => e.ask_app(.VoiceoverState, me(.Looked { microphone: .None, error: .Some(nz.ui.plain.text(message)) }))
+                    _ => ()
+                }
+            }
+            next_turn(mut e)
+        }
+        .Looked { microphone, error } => {
+            if !e.screens.voiceover.opening || e.screens.voiceover.turning || e.screens.voiceover.turns.len() > 0 { return }
+            e.screens.voiceover.opening = false
+            e.screens.voiceover.asking = false
+            e.screens.voiceover.unsaved = answer is .VoiceoverState(now) && now.unsaved
+            e.screens.voiceover.microphone = microphone
+            e.screens.voiceover.error = error
+            nz.ui.own_voice.keep(mut e)
+        }
+        .Began { serial, from_us } => {
+            let on = serial == e.screens.voiceover.serial && e.take is .Countdown
+            if answer is .Failed { message } {
+                if on { e.take = .None; e.ask(.Pause); unmute(mut e); e.error(message) }
+                return
+            }
+            // Closed meanwhile, as when another project opened: the take never began for the person.
+            if !on { e.ask(.Pause); unmute(mut e); e.ask(.VoiceoverRecordStop { keep: false, expected_epoch: .Some(e.screens.voiceover.epoch.clone()) }); return }
+            e.take = .Recording
+            e.take_from_us = from_us
+            e.take_us = 0
+            e.screens.voiceover.seeks = e.seeks
+            nz.ui.timeline.show_recording(mut e)
+        }
+        .Stopped { keep, recorded, why } => {
+            match move answer {
+                .VoiceoverRecordStop(.Some(snap)) => {
+                    e.set_snap(snap, .Kept)
+                    let at = nz.ui.time.format_time(e.take_from_us)
+                    e.toast_undo(if why == "" { "Voiceover added at $at" } else { "$why It is on the timeline at $at." }, if why == "" { .Success } else { .Warning }, e.step())
+                    e.screens.voiceover.unsaved = false
+                }
+                .Failed { message } => { e.ask_app(.VoiceoverState, me(.Refused { recorded, message })); return }
+                _ => {
+                    if !keep {
+                        e.news("Voiceover deleted")
+                        // The next take goes where this one started.
+                        if recorded { e.seek(e.take_from_us) }
+                    }
+                    e.screens.voiceover.unsaved = false
+                }
+            }
+            settled(mut e)
+        }
+        // A new take the project refused waits in the panel with Add, which says why it cannot be added yet; a refused Add
+        // says why, such as the take belonging to another project.
+        .Refused { recorded, message } => {
+            let unsaved = answer is .VoiceoverState(now) && now.unsaved
+            if !unsaved || !recorded { e.error(message) }
+            e.screens.voiceover.unsaved = unsaved
+            settled(mut e)
+        }
+        _ => ()
+    }
+}
+
+/// The take stays in time with the picture only while the picture plays on: when it stops, at the video's end or by Pause, or
+/// the playhead is moved, the take ends there and goes on the timeline.
+priv fn watch(mut e: nz.ui.Editor, stopped: bool) {
+    if e.screens.voiceover.starting && e.playing && e.time_us > e.take_from_us { record_from(mut e, e.time_us) }
+    if !(e.take is .Recording) { return }
+    let moved = e.seeks != e.screens.voiceover.seeks
+    if !stopped && !moved { return }
+    let .Some(p) = e.project() else { return }
+    let ended = nz.ui.sound_place.at_picture_end(p, e.time_us)
+    // Sound alone ends where its last clip does; the take goes on past it.
+    if !moved && !ended && e.time_us.to_f64() >= p.duration_us().to_f64() - 1_000_000.0 / p.canvas.fps.to_f64() { return }
+    stop(mut e, true, if moved { "The playhead moved, so the voiceover stopped." } else if ended { "The video ended, so the voiceover stopped there." } else { "Playback stopped, so the voiceover stopped there." })
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Voiceover => changed(mut e)
+        .Opened | .WentHome => close(mut e)
+        .Shows(what) => if what is .Cover | .Reels { close(mut e) }
+        .Moved => watch(mut e, false)
+        .Paused => watch(mut e, true)
+        .Event(what) => match what {
+            .VoiceoverLevel { level } => if e.voiceover is .Some(_) {
+                e.screens.voiceover.level = .Some(level)
+                if e.take is .Recording { e.take_us = level.recorded_us ?? 0 }
+            }
+            .VoiceoverAsking => if e.screens.voiceover.opening { e.screens.voiceover.asking = true }
+            .VoiceoverMicrophoneLost => {
+                if e.voiceover is .None || e.voiceover == .Some(.Read) { return }
+                if e.take is .Recording { stop(mut e, true, "The microphone was disconnected, so the voiceover stopped."); return }
+                cancel(mut e)
+                e.screens.voiceover.opening = false
+                e.screens.voiceover.error = .Some("The microphone was disconnected. Connect it again, then reopen the voiceover.")
+                nz.ui.own_voice.keep(mut e)
+            }
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// It opened, closed or makes something else: nothing listens to the microphone while a voice reads, or before a voice of
+/// one's own can be made.
+priv fn changed(mut e: nz.ui.Editor) {
+    let was = std.mem.replace(mut e.screens.voiceover.was, e.voiceover)
+    match e.voiceover {
+        .None => {
+            if e.screens.voiceover.unsaved { e.cmds.toast("Your last voiceover is not on the timeline yet. Open the voiceover to add it or discard it.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }) }
+            e.library_foot = 0.0
+            if was is .Some(.Record) | .Some(.Own) { listen(mut e, false) }
+        }
+        .Some(.Record) => listen(mut e, true)
+        .Some(.Read) => if was is .Some(_) { listen(mut e, false) } else { e.screens.voiceover.error = .None }
+        .Some(.Own) => listen(mut e, nz.ui.own_voice.can_listen(e))
+    }
+    nz.ui.own_voice.keep(mut e)
+}
+
+/// The editor's keys wait while a take is counted down or recorded, so nothing on the timeline changes under it.
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool { e.recording() || e.screens.own_voice.recording }
+
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if e.recording() || e.screens.own_voice.recording { return true }
+    if e.voiceover is .None || !e.screens.panel_library.used || !(e.take is .None) || e.screens.voiceover.opening { return false }
+    if e.voiceover == .Some(.Own) { nz.ui.own_voice.leave(mut e) } else { close(mut e) }
+    true
+}
+
+/// Why Record waits, None when it can start.
+priv fn why_not(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.voiceover
+    if s.opening { return .Some("Opening the microphone…") }
+    if s.microphone is .None { return .Some("Nuzky could not open the microphone") }
+    if s.unsaved { return .Some("Add or discard the last voiceover first") }
+    if e.project() is .Some(p) { nz.ui.sound_place.video_end_reason(p, e.time_us) } else { .None }
+}
+
+/// Space stops the take, or the countdown as Esc does, wherever the keyboard is; the arrows and Page keys scroll the script.
+fn take_keys(e: nz.ui.Editor, stop: nz.ui.Msg, cancel: nz.ui.Msg) -> Vec<(str, nz.ui.Msg)> {
+    let out: Vec<(str, nz.ui.Msg)> = [("Space", stop.clone()), ("Esc", cancel.clone())]
+    for chord in e.keys.of(.Stop) { out.push((chord.clone(), stop.clone())) }
+    for (chord, part) in [("↓", 0.15f32), ("↑", -0.15), ("PgDn", 0.8), ("PgUp", -0.8)] { out.push((chord.clone(), me(.Scroll { part }))) }
+    out
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.voiceover
+    let .Some(makes) = e.voiceover else { return }
+    let own = makes is .Own
+    let sampling = own && e.screens.own_voice.recording
+    let taking = e.take is .Recording | .Stopping
+    let counting = e.take is .Countdown
+    u.pane("voiceover", w: .Fill, h: .Fill) { mut u =>
+        u.called("voiceover")
+        let used = u.is_used()
+        if used != e.screens.panel_library.used { u.tell(nz.ui.panel.library.me(.Used { on: used })) }
+        if e.take is .Countdown | .Recording { u.only_keys(take_keys(e, me(if counting { .Cancel } else { .Stop { keep: true } }), if counting { me(.Cancel) } else { .Do(.Nothing) })) }
+        else if sampling { u.only_keys(nz.ui.own_voice.keys(e)) }
+        u.locked("voiceover-in", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
+            u.row("voiceover-head", w: .Fill, h: .Px(48.0), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u =>
+                if taking || sampling {
+                    u.pulse("dot", 8.0, nz.ui.kit.DANGER)
+                    u.label("Recording", weight: .Semibold, heading: true)
+                    let us: i64 = if s.level is .Some(l) { l.recorded_us ?? 0 } else { 0 }
+                    u.label(nz.ui.time.format_duration(us), tabular: true, ink: nz.ui.kit.MUTED)
+                } else {
+                    u.unlocked { mut u =>
+                        if own { u.icon_button("own-voice-back", "Back to Read aloud", nz.ui.icons.ARROW_LEFT, nz.ui.own_voice.me(.Leave), round: true) }
+                        u.label(if own { "Your own voice" } else { "Voiceover" }, weight: .Semibold, heading: true)
+                        u.space()
+                        u.icon_button("close-voiceover", "Close voiceover", nz.ui.icons.X, me(.Close), round: true, off: counting)
+                    }
+                }
+            }
+            if !taking && !counting && !own {
+                u.unlocked { mut u =>
+                    u.col("whose", w: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, bottom: 12.0 }) { mut u =>
+                        u.segments("whose-voice", "Whose voice", if makes is .Read { "read" } else { "record" }, [nz.ui.kit.Opt { tip: "Say it yourself into the microphone", ..nz.ui.kit.opt("record", "Record") }, nz.ui.kit.Opt { tip: "A voice on this computer reads your text", ..nz.ui.kit.opt("read", "Read aloud") }]) { id => me(.Mode { id: id.clone() }) }
+                    }
+                }
+            }
+            match makes { .Own => nz.ui.own_voice.panel(e, mut u), .Read => nz.ui.read_aloud.panel(e, mut u), .Record => recorder(e, mut u) }
+        }
+    }
+}
+
+/// The buttons at the foot of the voiceover; toasts stand over them, so an Undo toast never covers them.
+@inline
+pub fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    if u.place_of("voiceover-foot") is .Some(r) { if r.h != e.library_foot { u.tell(nz.ui.panel.library.me(.Foot { h: r.h })) } }
+    u.col("voiceover-foot", w: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, top: 12.0, bottom: 14.0 }) { mut u => body(mut u) }
+}
+
+/// The project's script, in a field as tall as `h`. While it has the keyboard it shows what was typed, not the confirmed
+/// project, which arrives a moment later and would move the caret; each stay in it is one undo step.
+pub fn script(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, h: f32, label: str, hint: str) {
+    let now: str = if e.project() is .Some(p) { p.script.clone() } else { "" }
+    u.col("script-label", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0, bottom: 6.0 }) { mut u => u.label(label, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED) }
+    u.text_area("voiceover-script", label, e.typed("script", now), area(h, hint), []) { text => me(.Script { text: text.clone() }) }
+}
+
+/// The look of the text the person writes, to say or to have read.
+pub fn area(h: f32, hint: str) -> nz.ui.kit.AreaLook { nz.ui.kit.AreaLook { hint: hint.clone(), size: 15.0, line: 22.0, h, hint_ink: nz.ui.kit.MUTED, pad: nz.ui.kit.Edges { left: 13.0, right: 13.0, top: 11.0, bottom: 11.0 } } }
+
+/// The text as the person reads it into the microphone, its paragraphs `gap` apart: large, not editable, scrolled with the wheel or the arrow keys.
+pub fn reading(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, none: str, gap: f32 = 0.0) {
+    u.col("reading-in", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, top: 16.0 }) { mut u =>
+        let at: nz.ui.kit.Spot = if u.place_of("reading-box") is .Some(r) { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: r.h } } else { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }
+        u.stack("reading-box", w: .Fill, h: .Fill) { mut u =>
+            u.stop("voiceover-reading", "Script", at, nz.ui.kit.Hit<nz.ui.Msg> { value: text.clone(), free: true }, 8.0, .Do(.Nothing)) { _ => .None }
+            u.scroll("reading-text", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap }, true) { mut u =>
+                let look = nz.ui.kit.Type { size: 19.0, line: 30.0, fit: .Wrap }
+                if text == "" { u.label(none, nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..look }) }
+                for line in text.split("\n") { if line == "" { u.shape("", w: .Fill, h: .Px(30.0)) } else { u.label(line, look) } }
+            }
+        }
+    }
+}
+
+/// The red dot of a Record button.
+pub fn record_dot(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.stack("", w: .Px(13.0), h: .Px(13.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.white(0.9)) { mut u => u.at("dot", 1.5, 1.5) { mut u => u.shape("", w: .Px(10.0), h: .Px(10.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.DANGER) } } }
+
+/// The words of a Stop button with the key that does the same.
+pub fn stop_words(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) {
+    u.solid_icon(nz.ui.icons.SQUARE, 12.0, nz.ui.kit.white(1.0))
+    u.label(text, weight: .Semibold, ink: nz.ui.kit.white(1.0))
+    u.key_cap("Space", nz.ui.kit.white(0.85))
+}
+
+priv fn recorder(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.voiceover
+    let lock = u.lock_reason()
+    let taking = e.take is .Recording | .Stopping
+    let counting = e.take is .Countdown
+    u.col("mic-in", w: .Fill, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u => nz.ui.microphone.draw_in(e, mut u, taking || counting) }
+    if taking || counting { reading(mut u, if e.project() is .Some(p) { p.script.clone() } else { "" }, "No script. Say what you like while the video plays.") }
+    else {
+        let h: f32 = if u.place_of("script-room") is .Some(r) { r.h } else { 200.0 }
+        u.col("script-room", w: .Fill, h: .Fill, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u => script(e, mut u, std.num.max<f32>(44.0, h - 38.0), "Script", "Paste or write what you'll say") }
+    }
+    foot(e, mut u) { mut u =>
+        let quiet = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+        if s.unsaved && !taking {
+            u.label(if lock is .Some(_) { "Your take is not on the timeline yet. Add it once the AI is done editing." } else { "Your take is not on the timeline yet." }, quiet)
+            u.unlocked { mut u => u.row("kept", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+                u.button("add-voiceover", "Add to timeline", me(.Stop { keep: true }), look: .Primary, pill: true, w: .Fill, h: 36.0, off: lock)
+                u.button("discard-voiceover", "Discard", me(.Stop { keep: false }), look: .Ghost, pill: true, h: 36.0, side: .Some(12.0))
+            } }
+        } else if taking {
+            let wait: Option<str> = if e.take is .Stopping { .Some("Adding the voiceover…") } else { .None }
+            u.unlocked { mut u => u.row("take", w: .Fill, gap: 8.0) { mut u =>
+                u.drawn_button("stop-voiceover", "Stop", me(.Stop { keep: true }), look: .Primary, pill: true, w: .Fill, h: 36.0, gap: 8.0, off: wait.clone()) { mut u => stop_words(mut u, "Stop") }
+                u.button("discard-voiceover", "Discard", me(.Stop { keep: false }), look: .Ghost, pill: true, h: 36.0, side: .Some(12.0), off: wait)
+            } }
+        } else {
+            u.label("Starts at ${nz.ui.time.format_time(if counting { e.take_from_us } else { e.time_us })}. The video plays without sound while you record.", nz.ui.kit.Type { tabular: false, ..quiet })
+            u.shape("gap", w: .Fill, h: .Px(8.0))
+            if counting { u.unlocked { mut u => u.button("cancel-voiceover", "Cancel", me(.Cancel), pill: true, w: .Fill, h: 36.0) } }
+            else { u.drawn_button("record-voiceover", "Record", me(.Record), look: .Primary, pill: true, w: .Fill, h: 36.0, gap: 6.5, off: why_not(e)) { mut u => record_dot(mut u); u.label("Record", weight: .Semibold, ink: nz.ui.kit.white(1.0)) } }
+        }
+    }
+}

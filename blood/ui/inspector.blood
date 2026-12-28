@@ -52,6 +52,7 @@ pub fn show_part(mut e: nz.ui.Editor, part: Part, more: bool) {
         if more && !e.screens.inspector.more.contains(k) { e.screens.inspector.more.push(k) }
     }
     if !is_open(e, part) { e.screens.inspector.open.push(part) }
+    hand_masks(mut e)
 }
 
 fn State.choose(mut s: State, kind: nz.ui.project.Kind, page: Page) {
@@ -99,9 +100,9 @@ pub fn working(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, doing: str, progress: f
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-        .Choose { kind, page } => e.screens.inspector.choose(kind, page)
-        .More { kind } => toggle(mut e.screens.inspector.more, kind)
-        .Fold { part } => toggle(mut e.screens.inspector.open, part)
+        .Choose { kind, page } => { e.screens.inspector.choose(kind, page); hand_masks(mut e) }
+        .More { kind } => { toggle(mut e.screens.inspector.more, kind); hand_masks(mut e) }
+        .Fold { part } => { toggle(mut e.screens.inspector.open, part); hand_masks(mut e) }
         .Set { ids, to, key, at } => {
             if key != "" { e.drag_to(key, at) }
             e.change_clips(ids, .Media(move to), key)
@@ -115,6 +116,22 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     if news is .Opened { e.screens.inspector.pointed = .None }
     if news is .Selected | .Opened { e.screens.inspector.shown += 1 }
     if news is .Selected | .Opened | .Revised | .Job(_) { follow(mut e) }
+    if news is .Selected | .Opened { hand_masks(mut e) }
+}
+
+/// Gives the preview's handles to the masks of the clip shown while their section is open, and takes them back.
+fn hand_masks(mut e: nz.ui.Editor) {
+    let to: Option<str> = .None
+    if e.selection.len() == 1 && e.screens.inspector.pointed is .None {
+        if e.project() is .Some(p) {
+            if nz.ui.project.find(p, e.selection[0]) is .Some(f) {
+                let kind = nz.ui.project.clip_facts(p, f).kind
+                let shown = (kind is .Video | .Image) && (e.screens.inspector.page_of(kind) ?? Page.Video) is .Video && e.screens.inspector.more.contains(kind) && is_open(e, .Mask)
+                if shown && p.clip_asset(f.clip) is .Some(_) { to = .Some(f.clip.id.clone()) }
+            }
+        }
+    }
+    nz.ui.mask_ui.section(mut e, to)
 }
 
 /// Lets the sections ask for what they show of the clip and do not know yet.
@@ -122,6 +139,9 @@ fn follow(mut e: nz.ui.Editor) {
     let id = if e.screens.inspector.pointed is .Some(p) { p.clone() } else if e.selection.len() == 1 { e.selection[0].clone() } else { return }
     let found: Option<nz.model.Clip> = if e.project() is .Some(p) { if p.clip(id) is .Some(c) { .Some(c.to_owned()) } else { .None } } else { .None }
     let .Some(c) = found else { return }
+    let read = if e.project() is .Some(p) { p.clip_asset(c) is .Some(a) && a.speech is .Some(_) } else { false }
+    if read { nz.ui.inspector.speech.follow(mut e, id) }
+    nz.ui.inspector.beats.follow(mut e, c)
     nz.ui.inspector.color.follow(mut e, c)
     nz.ui.inspector.audio.follow(mut e, c)
 }
@@ -136,7 +156,8 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 
 fn inside(e: nz.ui.Editor, s: nz.session.Snapshot, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let pointed = e.screens.inspector.pointed.clone()
-    if pointed is .None && (e.cut is .Some(_) || e.selection.len() > 1) { return }
+    if pointed is .None { if e.cut is .Some(id) { nz.ui.inspector.cut.section(e, s.project, id, mut u); return } }
+    if pointed is .None && e.selection.len() > 1 { return }
     let id = if pointed is .Some(p) { p.clone() } else if e.selection.len() == 1 { e.selection[0].clone() } else { "" }
     if nz.ui.project.find(s.project, id) is .Some(f) { clip(e, s.project, f, mut u); return }
     nz.ui.inspector.header.draw_header(mut u, nz.ui.inspector.project.facts(s)) { mut _u => }
@@ -189,15 +210,6 @@ fn tabs_of(kind: nz.ui.project.Kind, c: nz.model.Clip, sound: bool) -> Vec<(Page
 /// What the shorter side of a picture is called.
 priv fn resolution(short: u32) -> str { match short { 720 => "HD", 1080 => "FHD", 1440 => "2K", 2160 => "4K", _ => "${short}p" } }
 
-fn shape_name(k: nz.model.ShapeKind) -> str { match k { .Rectangle => "Rectangle", .RoundedRectangle => "Rounded rectangle", .Ellipse => "Ellipse", .Arrow => "Arrow", .Line => "Line" } }
-
-/// What an adjustment layer is called: its effects when they are all it does, as a hit is.
-fn adjustment_name(c: nz.model.Clip) -> str {
-    let .Adjustment(a) = c.content else { return "Adjustment layer" }
-    if c.effects.is_empty() || !nz.ui.presets.same_adjust(a.adjust, nz.model.Adjust {}) || a.lut is .File { .. } { return "Adjustment layer" }
-    std.text.join([x.name.clone() for x in c.effects], ", ")
-}
-
 fn facts(kind: nz.ui.project.Kind, c: nz.model.Clip, asset: Option<view nz.model.Asset>) -> nz.ui.inspector.header.Facts {
     let title = match c.content {
         .Text(t) => {
@@ -206,9 +218,12 @@ fn facts(kind: nz.ui.project.Kind, c: nz.model.Clip, asset: Option<view nz.model
             let line = words[0..end].trim()
             if line == "" { kind_name(kind) } else { line }
         }
-        .Shape(s) => shape_name(s.kind)
+        .Shape(s) => nz.ui.shapes.name(s.kind)
         .Graphic(g) => nz.ui.graphics.name(g.scene)
-        .Adjustment(_) => adjustment_name(c)
+        .Adjustment(_) => {
+            let does = nz.ui.effects.adjustment_name(c)
+            if does == "Adjustment" { kind_name(kind) } else { does }
+        }
         .Media(_) => {
             let file = if asset is .Some(a) { a.name.clone() } else { "Missing media" }
             if nz.ui.project.stem_name(c) is .Some(stem) { "$stem · $file" } else { file }
@@ -320,7 +335,9 @@ fn body(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, kind: nz.u
         .Color => nz.ui.inspector.color.sections(e, c, mut u)
         .Speed => if c.content is .Media(m) { nz.ui.inspector.speed.section(e, p, c, m, mut u) }
         .Audio => if c.content is .Media(m) {
+            if p.clip_asset(c) is .Some(a) { if a.speech is .Some(said) { nz.ui.inspector.speech.section(e, c.id, said, mut u) } }
             nz.ui.inspector.audio.section(e, p, c, m, mut u)
+            if nz.ui.inspector.beats.song_of(p, c) is .Some(a) { nz.ui.inspector.beats.section(e, c, a, mut u) }
             if !(m.stem is .Background) { nz.ui.inspector.audio.voice(e, mut u, [c], c.id) }
             nz.ui.inspector.sound_effects.sections(e, p, mut u, [c], c.id)
             if kind is .Audio { nz.ui.inspector.speed.section(e, p, c, m, mut u) }
@@ -331,5 +348,7 @@ fn body(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, kind: nz.u
 
 /// What More opens, for a video or a picture.
 fn more_parts(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if p.clip_asset(c) is .Some(a) { nz.ui.inspector.mask.section(e, c, a, mut u) }
+    nz.ui.inspector.motion.section(e, p, c, mut u)
 }
 

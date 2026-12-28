@@ -121,8 +121,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Leave => { e.screens.object.pressed = false; e.screens.object.line = [] }
         .Nudge { x, y } => { let b = e.screens.object.brush; e.screens.object.brush = nz.ui.hit.pt(std.num.clamp<f64>(b.x + x, 0.0, 1.0), std.num.clamp<f64>(b.y + y, 0.0, 1.0)) }
         .Mark { other } => { let b = e.screens.object.brush; paint(mut e, [b], other) }
-        .Taking { on } => with(mut e) { mut m => m.taking = on }
-        .TakeBack => take_back(mut e)
+        .Taking { on } => { e.free_keyboard(); with(mut e) { mut m => m.taking = on } }
+        .TakeBack => { e.free_keyboard(); take_back(mut e) }
         .Finish => finish(mut e)
         .Cancel => { stop(mut e); e.hand_keyboard("mark-object") }
         .Remove { clip_id, remove } => e.edit_from(me(.Remove { clip_id, remove }), nz.ui.Edit {})

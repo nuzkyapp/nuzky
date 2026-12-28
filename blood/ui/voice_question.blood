@@ -1,0 +1,39 @@
+/// Asks before an optional voice is downloaded, from the voiceover or Settings.
+namespace nz.ui.voice_question
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+/// `asking`: the voice whose download waits for the person's yes.
+pub struct State { pub asking: Option<nz.app.read_aloud.VoiceInfo> = .None, agreed: bool = false, pub failed: Option<str> = .None, pub copied: bool = false }
+
+pub enum Msg { Agree, Answer { download: bool } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.VoiceQuestion(m)) }
+
+/// Another opening asks anew.
+pub fn ask(mut e: nz.ui.Editor, voice: nz.app.read_aloud.VoiceInfo) { e.screens.voice_question = State { asking: .Some(voice.clone()) } }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.voice_question.asking is .Some(_) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Agree => e.screens.voice_question.agreed = !e.screens.voice_question.agreed
+        .Answer { download } => {
+            nz.ui.voice_terms.stop_sample(mut e)
+            let State { asking, .. } = std.mem.replace(mut e.screens.voice_question, State {})
+            if download { if move asking is .Some(v) { nz.ui.read_aloud.download(mut e, v) } }
+        }
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.voice_question
+    let .Some(v) = s.asking else { return }
+    let who = if v.natural { "${v.name} and the other natural voices read" } else { "${v.name} reads ${v.speaks}" }
+    let asked = nz.ui.download_dialog.Asked {
+        title: if v.natural { "Download the natural voices?" } else { "Download the voice ${v.name}?" }
+        text: "$who on this computer, so your text stays here. It is a one-time download of ${nz.ui.numbers.megabytes(v.download_mb.to_f64())}, and Settings › Models removes ${if v.natural { "them" } else { "it" }} again."
+        voice: .Some(v.clone()), agreed: s.agreed, agree: .Some(me(.Agree)), failed: s.failed.clone(), copied: s.copied
+    }
+    nz.ui.download_dialog.draw_question(e, mut u, "choose-voice", asked, me(.Answer { download: true }), me(.Answer { download: false }))
+}

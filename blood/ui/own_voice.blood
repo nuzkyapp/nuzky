@@ -1,0 +1,269 @@
+/// A voice of the person's own: they read a text into the microphone, which starts with a sentence in which they agree, and
+/// Nuzky checks that they said it. It never touches the project, so it works while the AI edits too.
+namespace nz.ui.own_voice
+
+/// The job that downloads what making a voice needs.
+pub const DOWNLOAD: str = "voice-model:own"
+
+pub struct State {
+    /// What to read; only a recording of it becomes a voice.
+    pub text: Option<nz.app.own_voice.OwnVoiceText> = .None
+    pub setup: Option<nz.app.own_voice.OwnVoiceSetup> = .None
+    pub recording: bool = false
+    /// Between the end of the recording and the id of the job.
+    pub starting: bool = false
+    /// The job that makes the voice.
+    pub job: Option<str> = .None
+    /// Why the last recording did not become a voice, or the download did not end.
+    pub failed: Option<str> = .None
+    /// The buttons changed a moment ago: each takes the place of the one before, so the second click of a double one would do
+    /// what nobody asked for.
+    fresh: bool = false
+    serial: u64 = 0
+    opening: bool = false
+}
+
+pub enum Msg {
+    Open
+    Text
+    /// What it needs, asked again; `opens` once it is for the panel, which then shows.
+    Setup { opens: bool }
+    Leave
+    Download
+    Record
+    Make
+    Making
+    Discard
+    Rested { serial: u64 }
+    /// The voice a finished job made is among the voices now.
+    Made { id: str, name: str, shown: bool }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.OwnVoice(m)) }
+
+/// The microphone opens only once everything the voice needs is here, and not while one is made.
+pub fn can_listen(e: nz.ui.Editor) -> bool {
+    let s: view State = e.screens.own_voice
+    s.setup is .Some(x) && x.download_mb == 0 && x.not_here is .None && !s.starting && s.job is .None
+}
+
+priv fn shown(e: nz.ui.Editor) -> bool { e.voiceover == .Some(.Own) }
+
+priv fn listen_or_not(mut e: nz.ui.Editor) {
+    if !shown(e) { return }
+    let on = can_listen(e)
+    if on != nz.ui.voiceover.listens(e) { nz.ui.voiceover.listen(mut e, on) }
+}
+
+/// The recording ends with the microphone, and with the panel.
+pub fn keep(mut e: nz.ui.Editor) {
+    let s: view nz.ui.voiceover.State = e.screens.voiceover
+    if e.screens.own_voice.recording && (!shown(e) || s.error is .Some(_) || s.microphone is .None) { discard(mut e) }
+}
+
+/// What a voice of one's own needs, for the list of voices and Settings.
+pub fn load_setup(mut e: nz.ui.Editor) { e.ask_app(.OwnVoiceSetup, me(.Setup { opens: false })) }
+
+priv fn changed(mut e: nz.ui.Editor, next: str) {
+    e.screens.own_voice.fresh = true
+    e.screens.own_voice.serial += 1
+    e.cmds.after(500, me(.Rested { serial: e.screens.own_voice.serial }))
+    if next != "" { e.cmds.focus_next(next) }
+}
+
+priv fn discard(mut e: nz.ui.Editor) {
+    e.screens.own_voice.recording = false
+    e.ask(.OwnVoiceRecordDiscard)
+    changed(mut e, "own-voice-record")
+}
+
+pub fn leave(mut e: nz.ui.Editor) {
+    if e.screens.own_voice.recording { discard(mut e) }
+    e.open_voiceover(.Some(.Read))
+    e.cmds.focus_next("own-voice-open")
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open => {
+            nz.ui.sound_preview.stop(mut e)
+            e.screens.own_voice.failed = .None
+            e.screens.own_voice.recording = false
+            e.ask_app(.OwnVoiceText, me(.Text))
+        }
+        .Leave => leave(mut e)
+        .Download => {
+            if e.screens.own_voice.fresh { return }
+            e.screens.own_voice.failed = .None
+            e.ask_app(.StartOwnVoiceDownload, me(.Download))
+        }
+        .Record => {
+            let s: view State = e.screens.own_voice
+            if s.fresh || s.recording || s.starting || s.job is .Some(_) || e.screens.voiceover.opening || e.screens.voiceover.microphone is .None { return }
+            nz.ui.sound_preview.stop(mut e)
+            // The microphone would hear the video from the speakers.
+            if e.playing { e.ask(.Pause) }
+            e.screens.own_voice.failed = .None
+            e.ask_app(.OwnVoiceRecordStart, me(.Record))
+        }
+        .Make => {
+            if e.screens.own_voice.fresh || !e.screens.own_voice.recording { return }
+            e.screens.own_voice.recording = false
+            e.screens.own_voice.starting = true
+            changed(mut e, "speech-stop")
+            e.ask_app(.StartOwnVoice, me(.Making))
+        }
+        .Discard => if !e.screens.own_voice.fresh && e.screens.own_voice.recording { discard(mut e) }
+        .Rested { serial } => if serial == e.screens.own_voice.serial { e.screens.own_voice.fresh = false }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Text => match move answer {
+            .OwnVoiceText(text) => { e.screens.own_voice.text = .Some(text); e.ask_app(.OwnVoiceSetup, me(.Setup { opens: true })) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Setup { opens } => match move answer {
+            .OwnVoiceSetup(now) => {
+                e.screens.own_voice.setup = .Some(now)
+                if opens {
+                    if e.voiceover is .None { return }
+                    if shown(e) { listen_or_not(mut e) } else { e.open_voiceover(.Some(.Own)) }
+                    changed(mut e, "own-voice-back")
+                } else { listen_or_not(mut e) }
+            }
+            .Failed { message } => if opens { e.error(message) }
+            _ => ()
+        }
+        .Download => if answer is .Failed { message } { e.screens.own_voice.failed = .Some(nz.ui.plain.text(message)) } else { changed(mut e, "speech-stop") }
+        .Record => if answer is .Failed { message } { e.screens.own_voice.failed = .Some(nz.ui.plain.text(message)) } else {
+            e.screens.own_voice.recording = true
+            changed(mut e, "own-voice-stop")
+            e.cmds.focus("voiceover-reading")
+            keep(mut e)
+        }
+        .Making => {
+            e.screens.own_voice.starting = false
+            match move answer {
+                .StartOwnVoice(id) => {
+                    e.screens.own_voice.job = .Some(id.clone())
+                    // Nothing more is to be heard.
+                    listen_or_not(mut e)
+                    if e.ended(id) is .Some(j) { ended(mut e, j) }
+                }
+                .Failed { message } => { e.screens.own_voice.failed = .Some(nz.ui.plain.text(message)); changed(mut e, "own-voice-record") }
+                _ => ()
+            }
+        }
+        .Made { id, name, shown } => {
+            if move answer is .Voices(all) { nz.ui.read_aloud.take_voices(mut e, all) }
+            nz.ui.read_aloud.pick(mut e, id)
+            if shown { e.open_voiceover(.Some(.Read)); e.cmds.focus_next("voices-toggle") }
+            e.cmds.toast("$name is ready", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Hear it", nz.ui.read_aloud.me(.Sample { voice: id })) ) })
+        }
+        _ => ()
+    }
+}
+
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    e.screens.own_voice.job = .None
+    let here = shown(e)
+    if j.status == "failed" {
+        let why = nz.ui.plain.text(j.message ?? "")
+        if here { e.screens.own_voice.failed = .Some(why) } else { e.say_error("Your voice was not made: $why") }
+    }
+    if j.status != "done" { listen_or_not(mut e); changed(mut e, "own-voice-record"); return }
+    let .Some(text) = j.output else { return }
+    let made = std.json.decode<MadeVoice>(text) catch { std.json.Bad { .. } => return }
+    e.ask_app(.Voices, me(.Made { id: made.id, name: made.name, shown: here }))
+}
+
+/// What the job that makes a voice answers, as far as it matters here.
+@derive(nz.serde.Serde, Eq) struct MadeVoice { id: str, name: str }
+
+priv fn downloaded(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    let here = shown(e)
+    load_setup(mut e)
+    nz.ui.read_aloud.load(mut e)
+    if j.status == "failed" {
+        let why = nz.ui.plain.text(j.message ?? "")
+        if here { e.screens.own_voice.failed = .Some(why) } else { e.say_error("What your own voice needs was not downloaded: $why") }
+    }
+    if j.status == "done" && !here { e.cmds.toast("You can make your own voice now, in Voiceover › Read aloud", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    changed(mut e, if j.status == "done" { "own-voice-record" } else { "own-voice-download" })
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Job(j) => {
+            if j.status == "running" { return }
+            if e.screens.own_voice.job == .Some(j.id.clone()) { e.tell_itself(j.id); ended(mut e, j) }
+            if j.id == DOWNLOAD { e.tell_itself(j.id); downloaded(mut e, j) }
+        }
+        // Settings removes models under the open panel.
+        .Event(what) => ()
+        _ => ()
+    }
+}
+
+/// While recording, Space stops and Esc discards wherever the keyboard is; the editor's other keys wait.
+pub fn keys(e: nz.ui.Editor) -> Vec<(str, nz.ui.Msg)> {
+    let out: Vec<(str, nz.ui.Msg)> = [("Space", me(.Make)), ("Esc", me(.Discard))]
+    for (chord, part) in [("↓", 0.15f32), ("↑", -0.15), ("PgDn", 0.8), ("PgUp", -0.8)] { out.push((chord.clone(), nz.ui.voiceover.me(.Scroll { part }))) }
+    out
+}
+
+pub fn panel(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.unlocked { mut u => body(e, mut u) } }
+
+priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.own_voice
+    let busy = s.starting || s.job is .Some(_)
+    let gone: Option<str> = if s.setup is .Some(x) { x.not_here.clone() } else { .None }
+    let missing = s.setup is .Some(x) && x.download_mb > 0
+    let loading: Option<nz.app.api.JobEvent> = if e.job(DOWNLOAD) is .Some(j) { if j.status == "running" { .Some(j.to_owned()) } else { .None } } else { .None }
+    let small = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+    if s.recording {
+        u.col("mic-in", w: .Fill, pad: nz.ui.kit.pad(nz.ui.voiceover.SIDE, 0.0)) { mut u => nz.ui.microphone.draw_in(e, mut u, true) }
+        nz.ui.voiceover.reading(mut u, if s.text is .Some(t) { "${t.agrees}\n${t.reads}" } else { "" }, "", 12.0)
+    } else {
+        u.scroll("own-voice", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.pad(nz.ui.voiceover.SIDE, 0.0) }, true) { mut u =>
+            u.label("Read a short text in English, and Nuzky reads English aloud in a computer voice that sounds like you. The recording is not saved, and the voice stays on this computer.", line: 18.0, fit: .Wrap)
+            if !missing && !busy && gone is .None { u.col("mic-in", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => nz.ui.microphone.draw_in(e, mut u, false) } }
+            u.col("how", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0, bottom: 8.0 }) { mut u => u.label("${if missing || busy || gone is .Some(_) { "This is the text to read." } else { "Read this close to the microphone, in a quiet room." }} The first sentence is your consent.", small) }
+            if s.text is .Some(t) {
+                let look = nz.ui.kit.Type { size: 15.0, line: 22.0, fit: .Wrap }
+                u.label(t.agrees, look)
+                u.shape("gap", w: .Fill, h: .Px(12.0))
+                u.label(t.reads, look)
+            }
+        }
+    }
+    nz.ui.voiceover.foot(e, mut u) { mut u =>
+        if s.failed is .Some(why) && !s.recording && !busy && loading is .None { u.col("own-voice-error", w: .Fill, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u => nz.ui.microphone.warning(mut u, "why", why, nz.ui.kit.DANGER) } }
+        if gone is .Some(why) { nz.ui.microphone.warning(mut u, "own-voice-not-here", why, nz.ui.kit.MUTED, nz.ui.icons.INFO) }
+        else if s.recording {
+            u.row("own-take", w: .Fill, gap: 8.0) { mut u =>
+                u.drawn_button("own-voice-stop", "I read it all", me(.Make), look: .Primary, pill: true, w: .Fill, h: 36.0, gap: 8.0) { mut u => nz.ui.voiceover.stop_words(mut u, "I read it all") }
+                u.button("own-voice-discard", "Discard", me(.Discard), look: .Ghost, pill: true, h: 36.0, side: .Some(12.0))
+            }
+        } else if busy {
+            let stop: nz.ui.Msg = if s.job is .Some(id) { .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: id.clone() }) }) } else { .Do(.Nothing) }
+            let (phase, progress): (str, f32) = if s.job is .Some(id) { if e.job(id) is .Some(j) { ((j.phase ?? "Checking what you said").clone(), j.progress) } else { ("Checking what you said", 0.0) } } else { ("Checking what you said", 0.0) }
+            nz.ui.read_aloud.working(mut u, phase, "It takes a minute or two. You can go on editing meanwhile.", progress, stop)
+        } else if loading is .Some(j) {
+            nz.ui.read_aloud.working(mut u, (j.phase ?? "Downloading the voice model").clone(), "You can go on editing meanwhile.", j.progress, .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: DOWNLOAD.clone() }) }))
+        } else if missing && s.setup is .Some(x) {
+            let started = x.model_mb > 0
+            let there = if started { "${nz.ui.numbers.megabytes((x.size_mb - x.download_mb).to_f64())} of ${nz.ui.numbers.megabytes(x.size_mb.to_f64())} is already here." } else { "Making your voice needs a one-time download." }
+            u.label("$there While it reads, it uses about ${nz.ui.numbers.megabytes(x.memory_mb.to_f64())} of memory.", nz.ui.kit.Type { tabular: true, ..small })
+            u.shape("gap", w: .Fill, h: .Px(8.0))
+            u.button("own-voice-download", if started { "Continue download" } else { "Download ${nz.ui.numbers.megabytes(x.download_mb.to_f64())}" }, me(.Download), look: .Primary, pill: true, w: .Fill, h: 36.0)
+        } else {
+            let wait: Option<str> = if e.screens.voiceover.opening { .Some("Opening the microphone…") } else if e.screens.voiceover.microphone is .None { .Some("Nuzky could not open the microphone") } else { .None }
+            u.drawn_button("own-voice-record", "Record", me(.Record), look: .Primary, pill: true, w: .Fill, h: 36.0, gap: 6.5, off: wait) { mut u => nz.ui.voiceover.record_dot(mut u); u.label("Record", weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
+        }
+    }
+}

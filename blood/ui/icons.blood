@@ -34,6 +34,7 @@ pub const CHECK_CIRCLE_2: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe226 }
 pub const CHEVRON_DOWN: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe06d }
 pub const CHEVRON_LEFT: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe06e }
 pub const CHEVRON_RIGHT: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe06f }
+pub const CHEVRON_UP: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe070 }
 pub const CHEVRONS_DOWN: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe071 }
 pub const CHEVRONS_LEFT: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe072 }
 pub const CHEVRONS_LEFT_RIGHT: nz.ui.kit.Icon = nz.ui.kit.Icon { place: 0xe293 }

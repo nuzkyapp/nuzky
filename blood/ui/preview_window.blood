@@ -91,11 +91,11 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                     .Left => {
                         nz.ui.preview.transport.time(mut u, nz.ui.time.format_time(e.time_us), nz.ui.time.format_time(e.duration_us()), wide)
                         u.space()
-                        if wide > 540.0 { u.icon_button("window-start", e.keys.with("Go to start", .GoStart), nz.ui.icons.SKIP_BACK, me(.Act { action: .GoStart }), nz.ui.preview.transport.icon(off)) }
+                        if wide >= 540.0 { u.icon_button("window-start", e.keys.with("Go to start", .GoStart), nz.ui.icons.SKIP_BACK, me(.Act { action: .GoStart }), nz.ui.preview.transport.icon(off)) }
                     }
                     .Middle => nz.ui.preview.transport.play(mut u, "window-play", e.playing, e.keys.with(if e.playing { "Pause" } else { "Play" }, .PlayPause), "", off, me(.Act { action: .PlayPause }))
                     .Right => {
-                        if wide > 540.0 { u.icon_button("window-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, me(.Act { action: .GoEnd }), nz.ui.preview.transport.icon(off)) }
+                        if wide >= 540.0 { u.icon_button("window-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, me(.Act { action: .GoEnd }), nz.ui.preview.transport.icon(off)) }
                         u.space()
                         u.icon_button("window-full", e.keys.with(if e.preview_full { "Exit full screen" } else { "Full screen" }, .FullScreen), if e.preview_full { nz.ui.icons.MINIMIZE_2 } else { nz.ui.icons.MAXIMIZE_2 }, me(.Full), nz.ui.preview.transport.icon(false))
                     }

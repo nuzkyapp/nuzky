@@ -115,9 +115,9 @@ fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track,
     let caption = c.content is .Text(_) && t.is_captions()
     let tone = tone_of(p, t, c, s.selected)
     let fill = if caption && !s.selected { tone.fade(0.55).over(nz.ui.kit.PANEL) } else { tone }
-    let dim: f32 = (if s.ghost { 0.85 } else { 1.0 }) * (if t.hidden { 0.4 } else if s.dimmed { 0.35 } else { 1.0 })
+    let dim: f32 = if s.ghost { 0.85 } else { 1.0 }
+    let faint: f32 = if t.hidden { 0.4 } else if s.dimmed { 0.35 } else { 1.0 }
     let shadow = if s.ghost { nz.ui.kit.Shadow { dy: 4.0, blur: 12.0, a: 0.5 } } else { nz.ui.kit.Shadow {} }
-    // The part of the clip that shows, and where the lanes cut it on the right.
     let room = most(0.0, least(w, view - x))
     u.put(key, nz.ui.kit.Spot { x: from.to_f32(), y: 0.0, w: (to - from).to_f32(), h }, nz.ui.kit.Lay { fill, radius: 7.0, clip: true, dim, shadow }) { mut u =>
         if c.content is .Media(m) {
@@ -132,6 +132,7 @@ fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track,
             else { title_face(p, t, c, s, at, mut u) }
         }
         edges(e, p, l, t, c, s, tone, caption, empty, off.to_f32(), w.to_f32(), h, mut u)
+        if faint < 1.0 { u.stack("veil", w: .Fill, h: .Fill) { mut u => u.paint(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: (to - from).to_f32(), h }, nz.ui.kit.PANEL.fade(1.0 - faint), nz.ui.kit.Mark { glass: true, under: 0.6 }) } }
     }
 }
 
@@ -307,7 +308,6 @@ priv fn title_face(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip, s: 
     let left = handle + 10.0
     let right = right_of(f, handle + 10.0, 6.0)
     let text = clip_label(p, c)
-    if right - left < 1.0 { return }
     u.glyph(left - f.off, (f.h - 14.0) * 0.5, icon_of(p, t, c), nz.ui.kit.IconLook { size: 14.0, ink: if s.selected { nz.ui.kit.FG } else if title { nz.ui.kit.CLIP_TITLE_ICON } else { nz.ui.kit.FG.fade(0.7) } })
     let end = right
     if s.selected && f.room - 2.0 * (handle + 10.0) >= u.width_of(text, look) + 92.0 {
@@ -435,15 +435,6 @@ priv fn edges(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track
             u.glyph(x + 6.0 - off, 10.0, nz.ui.icons.TRIANGLE_ALERT, nz.ui.kit.IconLook { size: 10.0, ink: nz.ui.kit.WARN })
             if words { u.write(f.spot(x + 20.0, 8.75, wide, 12.5), "Missing", nz.ui.kit.Type { ink: nz.ui.kit.WARN, ..small }) }
         }
-        if !s.locked { for right in [false, true] {
-            if caption {
-                if s.selected || s.hovered { u.paint(f.spot(if right { w - 3.0 } else { 0.0 }, 0.0, 3.0, h), if s.selected { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.3) }) }
-            } else if s.selected {
-                let x = if right { w - zone } else { 0.0 }
-                u.paint(f.spot(x, 0.0, zone, h), nz.ui.kit.white(1.0))
-                u.paint(f.spot(x + zone * 0.5 - 1.0, (h - 12.0) * 0.5, 2.0, 12.0), tone, nz.ui.kit.Mark { radius: 1.0 })
-            } else if s.hovered { u.paint(f.spot(if right { w - zone } else { 0.0 }, 0.0, zone, h), nz.ui.kit.white(0.25), nz.ui.kit.Mark { glass: picture }) }
-        } }
     }
     if s.selected && !s.ghost && c.keyframes.len() > 0 {
         u.stack("keys", w: .Fill, h: .Fill) { mut u =>
@@ -453,6 +444,19 @@ priv fn edges(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track
                 let pointed = e.screens.timeline.hover == .Keyframe { clip_id: c.id.clone(), at_us: c.start_us + k.t_us }
                 diamond(x, y, 7.07, nz.ui.kit.Ink { rgb: 0x101012 }, mut u)
                 diamond(x, y, 5.66, if pointed { nz.ui.kit.ACCENT } else { nz.ui.kit.FG }, mut u)
+            }
+        }
+    }
+    if !s.locked && (s.selected || s.hovered) {
+        u.stack("handles", w: .Fill, h: .Fill) { mut u =>
+            for right in [false, true] {
+                if caption {
+                    if s.selected || s.hovered { u.paint(f.spot(if right { w - 3.0 } else { 0.0 }, 0.0, 3.0, h), if s.selected { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.3) }) }
+                } else if s.selected {
+                    let x = if right { w - zone } else { 0.0 }
+                    u.paint(f.spot(x, 0.0, zone, h), nz.ui.kit.white(1.0))
+                    u.paint(f.spot(x + zone * 0.5 - 1.0, (h - 12.0) * 0.5, 2.0, 12.0), tone, nz.ui.kit.Mark { radius: 1.0 })
+                } else if s.hovered { u.paint(f.spot(if right { w - zone } else { 0.0 }, 0.0, zone, h), nz.ui.kit.white(0.25), nz.ui.kit.Mark { glass: picture }) }
             }
         }
     }

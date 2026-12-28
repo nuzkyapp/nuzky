@@ -1,0 +1,391 @@
+/// What the Transcript, its chapters and its cuts show and say.
+namespace nz.ui.transcript
+
+/// A gap this long between two words starts a new paragraph in the transcript.
+priv const PARAGRAPH_GAP_US: i64 = 1_000_000
+/// A paragraph this many words long ends at its next sentence end, so a long take still reads in blocks, each with its time.
+priv const PARAGRAPH_WORDS: u64 = 35
+/// The most letters of a corrected word.
+pub const MAX_WORD_CHARS: u64 = 100
+/// How many names are saved at most, and how long one may be.
+pub const MAX_NAMES: u64 = 40
+pub const MAX_NAME_CHARS: u64 = 40
+/// The longest chapter title.
+pub const MAX_CHAPTER_TITLE: u64 = 100
+/// YouTube shows chapters only in a video this long: three of 10 s.
+pub const MIN_CHAPTERS_VIDEO_US: i64 = 30_000_000
+/// What each step of the slider for how tight cuts are is called.
+pub const CUT_LEVEL_NAMES: [str; 5] = ["Natural", "Relaxed", "Balanced", "Tight", "Aggressive"]
+/// The kinds of cuts in the order Restore lists them: what the AI judged first, the user's own deletions last.
+pub const CUT_KINDS: [nz.model.CutKind; 5] = [.Retake, .Filler, .Hesitation, .Pause, .Manual]
+
+/// Which take of which group of the view's takes a token is part of.
+@derive(Copy, Eq, Show) pub struct TakeRef { pub g: u64, pub k: u64 }
+
+@derive(Copy, Eq, Show) pub enum Kind {
+    Word
+    /// The part of a pause that removing it cuts.
+    Pause
+    /// Voice between words that recognition did not write.
+    Hesitation
+    /// A pause that plays faster instead of being cut.
+    Sped
+    /// What a cut took out, struck through where it lies now, taking no time on the timeline. A cut holding words of a take
+    /// is split where the take starts and ends, so each piece carries the words it shows.
+    Cut
+}
+
+/// One piece of the transcript's text.
+@derive(Eq) pub struct Token {
+    pub kind: Kind
+    /// The word's number in the view, a pause's or a cut's place in its list there, or the word before a hesitation.
+    pub i: u64
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str = ""
+    /// What recognition wrote, when the word was corrected.
+    pub original: Option<str> = .None
+    /// The whole of a pause, and how long a sped-up one took before.
+    pub gap_us: i64 = 0
+    pub speed: f32 = 1.0
+    pub cut: Option<nz.mcp.transcript.CutView> = .None
+    pub take: Option<TakeRef> = .None
+}
+
+/// "2 retakes", "1 retake", or None for none.
+pub fn count(n: u64, what: str) -> Option<str> { if n > 0 { .Some(nz.ui.usage.counted(n, what)) } else { .None } }
+
+priv fn some_of(parts: Vec<Option<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in parts { if p is .Some(text) { out.push(text.clone()) } }
+    out
+}
+
+/// How many pauses Remove pauses takes out and how long that is; one a voice fills stays unless the user picks it.
+pub fn removable_pauses(v: nz.app.transcript.TranscriptView) -> (u64, i64) {
+    let (n, us) = (0u64, 0i64)
+    for p in v.pauses { if p.removes_us > 0 { n += 1; us += p.removes_us } }
+    (n, us)
+}
+
+/// Why Remove pauses has nothing to do.
+pub fn no_pauses(v: nz.app.transcript.TranscriptView) -> str {
+    if v.pauses.len() > 0 { "A voice fills the pauses that are left. Select one in the transcript to remove it" } else { "No pauses longer than ${nz.ui.time.format_duration(v.tightness.pause_us)}" }
+}
+
+/// "4x", or "2.5x" for a pause sped up across two takes.
+pub fn speed_text(speed: f32) -> str { "${nz.ui.numbers.short(speed.to_f64(), 1)}x" }
+
+/// What removing retakes does, "Removed 2 retakes, 3 filler words, 1 hesitation and pauses over 0.5 s", or with pauses sped
+/// up "Removed 2 retakes and sped up pauses over 0.5 s 4x"; None when nothing.
+pub fn retake_parts(v: nz.app.transcript.TranscriptView, pauses: u64) -> Option<str> {
+    let pause: Option<str> = if pauses > 0 { .Some("pauses over ${nz.ui.time.format_duration(v.tightness.pause_us)}") } else { .None }
+    let parts = some_of([count(v.retakes, "retake"), count(v.fillers, "filler word"), count(v.hesitations.len(), "hesitation"), if v.pause_speed is .Some(_) { .None } else { pause.clone() }])
+    let faster: Option<str> = if v.pause_speed is .Some(x) && pause is .Some(p) { .Some("ped up $p ${speed_text(x)}") } else { .None }
+    if parts.is_empty() { return if faster is .Some(f) { .Some("S$f") } else { .None } }
+    if faster is .Some(f) { .Some("Removed ${std.text.join(parts, ", ")} and s$f") } else { .Some("Removed ${nz.ui.usage.listed(parts)}") }
+}
+
+/// What one cut of a kind is called.
+priv fn cut_name(kind: nz.model.CutKind) -> str { match kind { .Retake => "retake", .Filler => "filler word", .Hesitation => "hesitation", .Pause => "pause", .Manual => "deleted passage" } }
+
+/// "3 retakes", or "1 cut" for cuts of several kinds.
+pub fn cut_count(n: u64, kind: Option<nz.model.CutKind>) -> str { nz.ui.usage.counted(n, if kind is .Some(k) { cut_name(k) } else { "cut" }) }
+
+/// What a cut took out, for its tooltip and the screen reader: "Cut retake: “Dneska vám ukážu”, 1.2 s".
+pub fn cut_label(cut: nz.mcp.transcript.CutView) -> str {
+    let said = if cut.words.len() > 0 { ": “${std.text.join(cut.words, " ")}”" } else { "" }
+    "Cut ${cut_name(cut.kind)}$said, ${nz.ui.time.format_duration(cut.duration_us)}"
+}
+
+/// "3 retakes (5.1 s)": how many cuts and the time they bring back.
+pub fn cuts_text(cuts: Vec<nz.mcp.transcript.CutView>, kind: Option<nz.model.CutKind>) -> str {
+    let us: i64 = 0
+    for c in cuts { us += c.duration_us }
+    "${cut_count(cuts.len(), kind)} (${nz.ui.time.format_duration(us)})"
+}
+
+/// "3 words, 1 hesitation", or "1 pause, 1 hesitation"; pause chips count only without words, which take their gaps anyway.
+pub fn token_counts(tokens: [Token]) -> str {
+    let of: [u64; 5] = [0, 0, 0, 0, 0]
+    for t in tokens { match t.kind { .Word => of[0] += 1, .Pause => of[1] += 1, .Sped => of[2] += 1, .Hesitation => of[3] += 1, .Cut => of[4] += 1 } }
+    let words = of[0] > 0
+    std.text.join(some_of([count(of[0], "word"), if words { .None } else { count(of[1], "pause") }, if words { .None } else { count(of[2], "sped-up pause") }, count(of[3], "hesitation")]), ", ")
+}
+
+struct Piece { from: u64, to: u64, take: TakeRef }
+
+priv fn struck(c: nz.mcp.transcript.CutView, i: u64, from: u64, to: u64, take: Option<TakeRef>) -> Token {
+    let words: Vec<str> = []
+    for k in from..std.num.min(to + 1, c.words.len()) { words.push(c.words[k].clone()) }
+    Token { kind: .Cut, i, start_us: c.at_us, end_us: c.at_us, text: std.text.join(words, " "), cut: .Some(nz.mcp.transcript.CutView { id: c.id.clone(), kind: c.kind, at_us: c.at_us, duration_us: c.duration_us, words }), take }
+}
+
+/// Words, pauses and hesitations in timeline order, with the cuts where they lie when `cuts`.
+pub fn tokenize(v: nz.app.transcript.TranscriptView, cuts: bool) -> Vec<Token> {
+    let word_take: Map<u64, TakeRef> = Map.new()
+    let cut_takes: Map<str, Vec<Piece>> = Map.new()
+    for g in 0..v.takes.len() {
+        for k in 0..v.takes[g].takes.len() {
+            for p in v.takes[g].takes[k].parts {
+                match p {
+                    // A restart inside a take is a group of its own; the takes of the whole sentence, which come first, keep its words.
+                    .Live { from, to } => for i in from..=to { if !word_take.contains(i) { word_take.insert(i, TakeRef { g, k }) } }
+                    .Cut { cut_id, from, to } => {
+                        let known = cut_takes.lookup(cut_id) ?? []
+                        if !known.any({ o => o.from <= to && from <= o.to }) { known.push(Piece { from, to, take: TakeRef { g, k } }); cut_takes.insert(cut_id.clone(), move known) }
+                    }
+                }
+            }
+        }
+    }
+    let all: Vec<Option<Token>> = []
+    for w in v.words { all.push(.Some(Token { kind: .Word, i: w.i, start_us: w.start_us, end_us: w.end_us, text: w.text.clone(), original: w.original.clone(), take: word_take.lookup(w.i) })) }
+    for i in 0..v.pauses.len() { let p = v.pauses[i]; all.push(.Some(Token { kind: .Pause, i, start_us: p.start_us, end_us: p.end_us, gap_us: p.gap_us })) }
+    for h in v.hesitations { all.push(.Some(Token { kind: .Hesitation, i: h.after_word, start_us: h.start_us, end_us: h.end_us })) }
+    for i in 0..v.sped.len() { let p = v.sped[i]; all.push(.Some(Token { kind: .Sped, i, start_us: p.start_us, end_us: p.end_us, speed: p.speed, gap_us: p.was_us })) }
+    if cuts {
+        for i in 0..v.cuts.len() {
+            let parts = cut_takes.lookup(v.cuts[i].id) ?? []
+            if parts.is_empty() { let c: view nz.mcp.transcript.CutView = v.cuts[i]; all.push(.Some(struck(c, i, 0, c.words.len(), .None))); continue }
+            parts.sort_by { (a: Piece, b: Piece) -> Ordering => a.from.cmp(b.from) }
+            let at: u64 = 0
+            for p in parts {
+                if p.from > at { all.push(.Some(struck(v.cuts[i], i, at, p.from - 1, .None))) }
+                all.push(.Some(struck(v.cuts[i], i, p.from, p.to, .Some(p.take))))
+                at = p.to + 1
+            }
+            if at < v.cuts[i].words.len() { all.push(.Some(struck(v.cuts[i], i, at, v.cuts[i].words.len() - 1, .None))) }
+        }
+    }
+    // A cut comes before what starts where it lies, which played after it; the pieces of one cut keep their order.
+    let order: Vec<(i64, u64, u64)> = []
+    for i in 0..all.len() { if all[i] is .Some(t) { order.push((t.start_us, if t.kind is .Cut { 0 } else { 1 }, i)) } }
+    order.sort_by { (a: (i64, u64, u64), b: (i64, u64, u64)) -> Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.cmp(b.2) } }
+    let out: Vec<Token> = []
+    for o in order { if std.mem.take(mut all[o.2]) is .Some(t) { out.push(t) } }
+    out
+}
+
+/// Same tokens at the same places: only the text of a word changed, so indices still hold.
+pub fn same_shape(a: Vec<Token>, b: Vec<Token>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].kind != b[i].kind || a[i].start_us != b[i].start_us { return false } }
+    true
+}
+
+/// The cuts of these tokens once each: the pieces of one cut are one cut to count and bring back.
+pub fn distinct_cuts(tokens: [Token]) -> Vec<nz.mcp.transcript.CutView> {
+    let out: Vec<nz.mcp.transcript.CutView> = []
+    for t in tokens { if t.cut is .Some(c) { if !out.any({ o => o.id == c.id }) { out.push(c.clone()) } } }
+    out
+}
+
+/// The kind all of the cuts have, None when they differ.
+pub fn one_kind(cuts: Vec<nz.mcp.transcript.CutView>) -> Option<nz.model.CutKind> {
+    if cuts.is_empty() { return .None }
+    for c in cuts { if c.kind != cuts[0].kind { return .None } }
+    .Some(cuts[0].kind)
+}
+
+priv fn last_char(s: str) -> (u32, u64) {
+    let (ch, at, i) = (0u32, 0u64, 0u64)
+    for c in s.chars() { let code: u32 = c; ch = code; at = i; i += width(code) }
+    (ch, at)
+}
+
+priv fn width(code: u32) -> u64 { if code < 128 { 1 } else if code < 2048 { 2 } else if code < 65536 { 3 } else { 4 } }
+
+/// Whether a word ends its sentence: a full stop or the like, also before a closing quote or bracket.
+fn ends_sentence(word: str) -> bool {
+    let end = word.len()
+    while end > 0 {
+        let (c, at) = last_char(word[0..end])
+        if c == 34 || c == 0x201d || c == 0xbb || c == 41 { end = at; continue }
+        return c == 46 || c == 33 || c == 63 || c == 0x2026
+    }
+    false
+}
+
+/// A word for `paragraphs`: when it is said and whether it ends a sentence.
+@derive(Copy) pub struct Said { pub start_us: i64, pub end_us: i64, pub ends: bool }
+
+/// Index ranges [from, to) of paragraphs, split where speech pauses for a second or more, and after a sentence once a
+/// paragraph has run long. None stands for what is no word.
+pub fn paragraphs(all: Vec<Option<Said>>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (start, words) = (0u64, 0u64)
+    let last: Option<Said> = .None
+    for i in 0..all.len() {
+        let .Some(w) = all[i] else { continue }
+        let splits = last is .Some(l) && (w.start_us - l.end_us >= PARAGRAPH_GAP_US || words >= PARAGRAPH_WORDS && l.ends)
+        if splits && i > start { out.push((start, i)); start = i; words = 0 }
+        words += 1
+        last = .Some(w)
+    }
+    if start < all.len() { out.push((start, all.len())) }
+    out
+}
+
+priv fn paragraphs_of(tokens: Vec<Token>) -> Vec<(u64, u64)> {
+    let all: Vec<Option<Said>> = []
+    for t in tokens { all.push(if t.kind is .Word { .Some(Said { start_us: t.start_us, end_us: t.end_us, ends: ends_sentence(t.text) }) } else { .None }) }
+    paragraphs(all)
+}
+
+/// The first and last token of the sentence token `i` is in: from the word after the last sentence end to the next one,
+/// within its paragraph and without the pause and hesitation chips at either end. A chip is a sentence of its own.
+pub fn sentence_at(tokens: Vec<Token>, i: u64) -> (u64, u64) {
+    if !(tokens[i].kind is .Word) { return (i, i) }
+    let (from, to) = (0u64, tokens.len())
+    for p in paragraphs_of(tokens) { if i >= p.0 && i < p.1 { from = p.0; to = p.1 } }
+    let (lo, hi) = (i, i)
+    while lo > from && !(tokens[lo - 1].kind is .Word && ends_sentence(tokens[lo - 1].text)) { lo -= 1 }
+    while hi + 1 < to && !(tokens[hi].kind is .Word && ends_sentence(tokens[hi].text)) { hi += 1 }
+    while !(tokens[lo].kind is .Word) { lo += 1 }
+    while !(tokens[hi].kind is .Word) { hi -= 1 }
+    (lo, hi)
+}
+
+/// Index of the last token that started by `at`, None before the first.
+pub fn started_at(tokens: Vec<Token>, at: i64) -> Option<u64> {
+    let (lo, hi) = (0u64, tokens.len())
+    while lo < hi { let mid = (lo + hi) / 2; if tokens[mid].start_us <= at { lo = mid + 1 } else { hi = mid } }
+    if lo == 0 { .None } else { .Some(lo - 1) }
+}
+
+/// Index of the token playing at `at`. A word stays current through a short gap after it.
+pub fn token_at(tokens: Vec<Token>, at: i64) -> Option<u64> {
+    let found = started_at(tokens, at)?
+    // A cut takes no time, so what plays is around it.
+    while tokens[found].kind is .Cut { if found == 0 { return .None }; found -= 1 }
+    if at < tokens[found].end_us { return .Some(found) }
+    let after = found + 1
+    while after < tokens.len() && tokens[after].kind is .Cut { after += 1 }
+    if tokens[found].kind is .Word && after < tokens.len() && tokens[after].kind is .Word { .Some(found) } else { .None }
+}
+
+/// Tokens `from..to`, inclusive.
+@derive(Copy, Eq, Show) pub struct Run { pub from: u64, pub to: u64 }
+@derive(Copy, Eq, Show) pub struct TakeRow { pub k: u64, pub run: Run }
+/// A sentence said more than once, one row per take the text shows.
+@derive(Eq, Show) pub struct TakeRows { pub g: u64, pub rows: Vec<TakeRow> }
+/// What a paragraph shows, in order: text that flows, and sentences said more than once as rows of takes.
+@derive(Eq, Show) pub enum Block { Text(Run), Takes(TakeRows) }
+@derive(Eq, Show) pub struct Paragraph { pub from: u64, pub to: u64, pub blocks: Vec<Block> }
+
+/// The rows of every group of takes of which the text shows at least two: each take from its first token to the token before
+/// the next take, the last one to its own last token. A group whose takes interleave flows as text.
+pub fn take_rows(tokens: Vec<Token>) -> Vec<TakeRows> {
+    let spans: Vec<TakeRows> = []
+    for i in 0..tokens.len() {
+        let .Some(t) = tokens[i].take else { continue }
+        let at: Option<u64> = spans.find_index({ s => s.g == t.g })
+        let g = if at is .Some(n) { n } else { spans.push(TakeRows { g: t.g, rows: [] }); spans.len() - 1 }
+        let row: Option<u64> = spans[g].rows.find_index({ r => r.k == t.k })
+        if row is .Some(n) { spans[g].rows[n].run.to = i } else { spans[g].rows.push(TakeRow { k: t.k, run: Run { from: i, to: i } }) }
+    }
+    let out: Vec<TakeRows> = []
+    for s in move spans {
+        s.rows.sort_by { (a: TakeRow, b: TakeRow) -> Ordering => a.run.from.cmp(b.run.from) }
+        let n = s.rows.len()
+        if n < 2 { continue }
+        let mixed = false
+        for i in 1..n { if s.rows[i - 1].run.to >= s.rows[i].run.from { mixed = true } }
+        if mixed { continue }
+        // The last take keeps the pause or hesitation right after it on its row, as the takes before it do.
+        while s.rows[n - 1].run.to + 1 < tokens.len() && tokens[s.rows[n - 1].run.to + 1].kind is .Pause | .Sped | .Hesitation { s.rows[n - 1].run.to += 1 }
+        for i in 1..n { let next = s.rows[i].run.from; s.rows[i - 1].run.to = next - 1 }
+        out.push(move s)
+    }
+    out.sort_by { (a: TakeRows, b: TakeRows) -> Ordering => a.rows[0].run.from.cmp(b.rows[0].run.from) }
+    out
+}
+
+fn TakeRows.last(t: TakeRows) -> u64 { t.rows[t.rows.len() - 1].run.to }
+
+/// The paragraphs, joined where one would split a group of takes, each as its blocks.
+pub fn layout(tokens: Vec<Token>, groups: Vec<TakeRows>) -> Vec<Paragraph> {
+    let paras: Vec<(u64, u64)> = []
+    for p in paragraphs_of(tokens) {
+        let splits = paras.len() > 0 && groups.any({ g => g.rows[0].run.from < p.0 && g.last() >= p.0 })
+        if splits { let n = paras.len() - 1; paras[n].1 = p.1 } else { paras.push(p) }
+    }
+    let out: Vec<Paragraph> = []
+    let next: u64 = 0
+    for (from, to) in paras {
+        let blocks: Vec<Block> = []
+        let i = from
+        while i < to {
+            while next < groups.len() && groups[next].rows[0].run.from < i { next += 1 }
+            if next < groups.len() && groups[next].rows[0].run.from == i {
+                i = groups[next].last() + 1
+                blocks.push(.Takes(groups[next].clone()))
+                continue
+            }
+            let end = if next < groups.len() && groups[next].rows[0].run.from < to { groups[next].rows[0].run.from } else { to }
+            blocks.push(.Text(Run { from: i, to: end - 1 }))
+            i = end
+        }
+        out.push(Paragraph { from, to, blocks: move blocks })
+    }
+    out
+}
+
+/// What keeps a take from being the best: "cut short · 1 stutter"; empty when nothing does.
+pub fn take_issues(t: nz.mcp.takes.Take) -> str { std.text.join(some_of([if t.complete { .None } else { .Some("cut short") }, count(t.fillers, "filler word"), count(t.stutters, "stutter"), count(t.pauses, "pause")]), " · ") }
+
+priv fn opens(c: u32) -> bool { nz.unicode.char.is_whitespace(c) || c == 34 || c == 39 || c == 0x201c || c == 0x201d || c == 0x201e || c == 0x201a || c == 0x2018 || c == 0x2019 || c == 0xab || c == 0xbb }
+
+/// A corrected word as a name: without the sentence's punctuation around it, "Codex," becomes "Codex".
+pub fn name_of(word: str) -> str {
+    let (from, to) = (0u64, word.len())
+    for c in word.chars() { let code: u32 = c; if opens(code) || code == 40 || code == 91 { from += width(code) } else { break } }
+    while to > from {
+        let (c, at) = last_char(word[from..to])
+        if opens(c) || c == 46 || c == 44 || c == 33 || c == 63 || c == 59 || c == 58 || c == 0x2026 || c == 41 || c == 93 { to = from + at } else { break }
+    }
+    "${word[from..to]}"
+}
+
+/// The corrected word as a name worth saving, or None when it is the same word with other punctuation, no name, saved in
+/// `names` already or the list is full.
+pub fn name_to_save(text: str, shown: str, names: Vec<str>) -> Option<str> {
+    let name = name_of(text)
+    if name == name_of(shown) || name.char_count() > MAX_NAME_CHARS || names.len() >= MAX_NAMES { return .None }
+    let said = false
+    for c in name.chars() { let code: u32 = c; if nz.unicode.char.is_alphanumeric(code) { said = true } }
+    let low = nz.unicode.to_lowercase(name)
+    if !said || names.any({ n => nz.unicode.to_lowercase(n) == low }) { .None } else { .Some(name) }
+}
+
+/// Clips on the timeline that play the sound of media without a transcript.
+pub fn missing_clips(p: nz.model.Project, untranscribed: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for t in p.tracks {
+        if t.muted { continue }
+        for c in t.clips { if c.content is .Media(m) { if m.volume > 0.0 && !(m.stem is .Background) && untranscribed.contains(m.asset_id) { n += 1 } } }
+    }
+    n
+}
+
+/// What a step of the slider cuts, in a sentence: "Shortens pauses over 0.8 s, keeps up to 1.2 s after a sentence and …".
+pub fn tightness_text(t: nz.mcp.transcript.Tightness) -> str {
+    let sentence = if t.sentence_pause_us > t.pause_us { ", keeps up to ${nz.ui.time.format_duration(t.sentence_pause_us)} after a sentence" } else { "" }
+    "Shortens pauses over ${nz.ui.time.format_duration(t.pause_us)}$sentence and keeps ${ms(t.before_word_us)} before and ${ms(t.after_word_us)} after a word next to a cut"
+}
+
+priv fn ms(us: i64) -> str { "${std.f64.round(us.to_f64() / 1000.0).to_i64()} ms" }
+
+/// "1.24×", as zooms say how far they go.
+pub fn zoom_label(scale: f64) -> str {
+    let text = nz.ui.numbers.fixed(scale, 2)
+    if text.ends_with("0") { "${text[0..text.len() - 1]}×" } else { "$text×" }
+}
+
+/// The words recognised so far, for `paragraphs`.
+pub fn heard(words: Vec<nz.app.speech.HeardWord>) -> Vec<Option<Said>> {
+    let out: Vec<Option<Said>> = []
+    for w in words { out.push(.Some(Said { start_us: w.start_us, end_us: w.end_us, ends: ends_sentence(w.text) })) }
+    out
+}

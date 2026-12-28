@@ -47,6 +47,8 @@ pub enum Change {
 pub enum Msg {
     Edit { clip_id: str, change: Box<Change>, coalesce: str }
     Choose { clip_id: str, index: u64 }
+    /// Gives the preview's handles back to the clip.
+    Release
     /// Adds a mask of this shape and chooses it; a drawn one opens the pen.
     AddShape { clip_id: str, kind: nz.model.MaskKind }
     /// Another shape for the mask; drawing one opens the pen, and the mask stays as it is until that is done.
@@ -134,6 +136,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Edit { clip_id, change, coalesce } => e.edit_from(me(.Edit { clip_id, change, coalesce: "" }), nz.ui.Edit { coalesce })
         .Choose { clip_id, index } => choose(mut e, clip_id, index)
+        .Release => e.screens.mask_ui.released = true
         .AddShape { clip_id, kind } => {
             if kind is .Path { update(mut e, .OpenPen { clip_id, index: .None }); return }
             let made: Option<nz.model.Mask> = if nz.ui.crop_ui.croppable(e, clip_id) is .Some(a) { .Some(nz.ui.mask.new_mask(kind, a)) } else { .None }
@@ -168,7 +171,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             if d.points.len() < nz.model.edit.limits().max_mask_points { d.points.push(at) }
             e.screens.mask_ui.drawing = .Some(move d)
         }
-        .TakeBack => take_back(mut e)
+        .TakeBack => { e.free_keyboard(); take_back(mut e) }
         .Finish => finish(mut e)
         .Cancel => cancel(mut e)
         .Down { grip, at } => hold(mut e, grip, at)
