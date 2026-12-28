@@ -72,9 +72,10 @@ pub fn why(e: nz.ui.Editor, tool: Tool) -> Option<str> {
     if now.work is .Some(w) { .Some("${w.text}…") } else { .None }
 }
 
+priv fn transcribe(move why: Option<str>, refresh: bool) -> Option<Action> { .Some(Action { label: "Transcribe", name: "Transcribe the timeline", tip: "Recognise what is said, so retakes and pauses can be found", why, msg: nz.ui.speech.me(.Start { what: Box.new(nz.ui.speech.Wanted { refresh }) }) }) }
+
 priv fn cleanup(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
     let q: view nz.ui.speech.State = e.screens.speech
-    let transcribe = { (why: Option<str>, refresh: bool) -> Option<Action> => .Some(Action { label: "Transcribe", name: "Transcribe the timeline", tip: "Recognise what is said, so retakes and pauses can be found", why: why.clone(), msg: nz.ui.speech.me(.Start { what: Box.new(nz.ui.speech.Wanted { refresh }) }) }) }
     let review = Action { label: "Review", name: "Review retakes and pauses", tip: "Open Transcript on Remove retakes and pauses", anytime: true, msg: place(.Transcript, "remove-retakes") }
     let known = q.view is .Some(v) && v.untranscribed.is_empty()
     let blocker = nz.ui.project_status.speech_blocker(p)
@@ -103,14 +104,15 @@ priv fn captions(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
     if nz.ui.speech.running(e) is .Some(j) { if j.kind == "captions" { return Shown { work: work_of(j, "Making captions", "Stop making captions") } }; busy = true }
     if n > 0 { return Shown { line: .Some(Line { text: "Done · ${nz.ui.usage.counted(n, "line")}", tone: .Ok }), action: .Some(Action { label: "Open", name: "Open captions", tip: "Open Captions", anytime: true, msg: place(.Captions, "") }) } }
     let blocker = nz.ui.project_status.speech_blocker(p)
-    let why = if blocker is .Some(_) { blocker.clone() } else if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None }
+    let why: Option<str> = if blocker is .Some(_) { blocker.clone() } else if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None }
     Shown { line: muted(if blocker is .Some(_) { NEEDS_SOUND } else { "No captions yet" }), action: .Some(Action { label: "Generate", name: "Generate captions", tip: "Caption the whole video in the style picked in Captions", why, msg: me(.Captions) }) }
 }
+
+priv fn suggest(move why: Option<str>) -> Option<Action> { .Some(Action { label: "Suggest", name: "Suggest zooms", tip: "Mark the sentences said with emphasis for a subtle zoom", why, msg: nz.ui.zooms.me(.Suggest { lands: true }) }) }
 
 priv fn zooms(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
     let zoomed = nz.ui.project_status.zoomed_clips(p)
     if zoomed > 0 { return Shown { line: .Some(Line { text: nz.ui.usage.counted(zoomed, "zoomed clip"), tone: .Ok }) } }
-    let suggest = { (why: Option<str>) -> Option<Action> => .Some(Action { label: "Suggest", name: "Suggest zooms", tip: "Mark the sentences said with emphasis for a subtle zoom", why: why.clone(), msg: nz.ui.zooms.me(.Suggest { lands: true }) }) }
     if nz.ui.zooms.progress(e) is .Some(done) { return Shown { work: .Some(Work { text: "Finding moments", progress: done, stop: .Some(("Stop finding moments", nz.ui.zooms.me(.Stop))) }), action: suggest(.Some("Finding moments to zoom on…")) } }
     if nz.ui.zooms.marked(e) is .Some(n) { return Shown { line: muted("${nz.ui.usage.counted(n, "sentence")} marked"), action: .Some(Action { label: "Review", name: "Review suggested zooms", tip: "Open Transcript on the marked sentences", anytime: true, msg: place(.Transcript, "zoom-apply") }) } }
     let blocker = nz.ui.project_status.speech_blocker(p)
@@ -128,8 +130,9 @@ priv fn music_of(p: nz.model.Project) -> Option<(str, str)> {
 
 priv fn rhythm_name(r: nz.app.beats.Rhythm) -> str { match r { .Calm => "Calm", .Builds => "Builds to the drop", .Fast => "Fast" } }
 
+priv fn cut(move why: Option<str>, clip_id: str) -> Option<Action> { .Some(Action { label: "Run", name: "Cut to beat", tip: "Show what each rhythm would cut in the song's Beats section", anytime: true, why, msg: me(.Beats { clip_id: clip_id.clone() }) }) }
+
 priv fn beat(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
-    let cut = { (why: Option<str>, clip_id: str) -> Option<Action> => .Some(Action { label: "Run", name: "Cut to beat", tip: "Show what each rhythm would cut in the song's Beats section", anytime: true, why: why.clone(), msg: me(.Beats { clip_id: clip_id.clone() }) }) }
     let .Some((clip_id, asset_id)) = music_of(p) else { return Shown { line: muted("Add a song to a music track"), action: cut(.Some("Add a song to a music track first"), "") } }
     let stopped = false
     if e.job("beats:$asset_id") is .Some(j) {
@@ -148,24 +151,29 @@ priv fn beat(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
     Shown { line, action: cut(.None, clip_id) }
 }
 
-priv fn reframe(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
-    let (w, h) = nz.ui.presets.canvas_size(1080, 1920, std.num.min(p.canvas.width, p.canvas.height))
-    let why = nz.ui.reframe.blocker(e)
-    let run = { (why: Option<str>) -> Option<Action> => .Some(Action { label: "Run", name: "Reframe for vertical", tip: "Switch to 9:16 and place every clip to follow the face", why: why.clone(), msg: nz.ui.reframe.me(.Reframe { width: w, height: h, whole: true }) }) }
-    let face = e.screens.vision_models.face.clone()
-    if face is .Some(m) { if m.unavailable is .Some(text) { let said = nz.ui.plain.text(text); return Shown { line: .Some(Line { text: said, tone: .Warn }), action: run(.Some(said)) } } }
-    if e.screens.reframe.job is .Some(id) {
-        return Shown { work: if e.job(id) is .Some(j) { work_of(j, "Following the face", "Stop reframing") } else { .Some(Work { text: "Starting", progress: 0.0, stop: .None }) }, action: run(why) }
-    }
-    if why is .Some(text) { return Shown { line: muted(text), action: run(why) } }
-    if nz.ui.vision_models.download(e, .Face) is .Some(j) { return Shown { work: work_of(j, "Downloading the face model", "Stop the download"), action: run(.Some("Wait for the download to finish")) } }
-    if face is .Some(m) { if !m.downloaded { return Shown { line: muted("Needs the face model"), action: .Some(Action { label: "Download", name: "Download the face model", tip: "Download the face model Reframe follows (${m.size_mb} MB)", anytime: true, msg: .Do(.DownloadModels { set: "face" }) }) } } }
-    if e.screens.reframe.done is .Some(d) { if e.is_newest(d.step) { return Shown { line: .Some(Line { text: d.text.clone(), tone: .Ok }), action: run(.None) } } }
-    Shown { line: muted("Now ${nz.ui.presets.format_label(p.canvas.width, p.canvas.height)}"), action: run(.None) }
+/// Reframes the whole video for 9:16, at the canvas's resolution.
+priv fn upright(p: nz.model.Project, move why: Option<str>) -> Option<Action> {
+    let (width, height) = nz.ui.presets.canvas_size(1080, 1920, std.num.min(p.canvas.width, p.canvas.height))
+    .Some(Action { label: "Run", name: "Reframe for vertical", tip: "Switch to 9:16 and place every clip to follow the face", why, msg: nz.ui.reframe.me(.Reframe { width, height, whole: true }) })
 }
 
+priv fn reframe(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
+    let why = nz.ui.reframe.blocker(e)
+    let face = e.screens.vision_models.face.clone()
+    if face is .Some(m) { if m.unavailable is .Some(text) { let said = nz.ui.plain.text(text); return Shown { line: .Some(Line { text: said.clone(), tone: .Warn }), action: upright(p, .Some(said)) } } }
+    if e.screens.reframe.job is .Some(id) {
+        return Shown { work: if e.job(id) is .Some(j) { work_of(j, "Following the face", "Stop reframing") } else { .Some(Work { text: "Starting", progress: 0.0, stop: .None }) }, action: upright(p, why) }
+    }
+    if why is .Some(text) { return Shown { line: muted(text), action: upright(p, why) } }
+    if nz.ui.vision_models.download(e, .Face) is .Some(j) { return Shown { work: work_of(j, "Downloading the face model", "Stop the download"), action: upright(p, .Some("Wait for the download to finish")) } }
+    if face is .Some(m) { if !m.downloaded { return Shown { line: muted("Needs the face model"), action: .Some(Action { label: "Download", name: "Download the face model", tip: "Download the face model Reframe follows (${m.size_mb} MB)", anytime: true, msg: .Do(.DownloadModels { set: "face" }) }) } } }
+    if e.screens.reframe.done is .Some(d) { if e.is_newest(d.step) { return Shown { line: .Some(Line { text: d.text.clone(), tone: .Ok }), action: upright(p, .None) } } }
+    Shown { line: muted("Now ${nz.ui.presets.format_label(p.canvas.width, p.canvas.height)}"), action: upright(p, .None) }
+}
+
+priv fn make(move why: Option<str>) -> Option<Action> { .Some(Action { label: "Make", name: "Make a recap", tip: "Open Export on Recap", anytime: true, why, msg: .Do(.OpenRecap { run_id: "" }) }) }
+
 priv fn recap(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
-    let make = { (why: Option<str>) -> Option<Action> => .Some(Action { label: "Make", name: "Make a recap", tip: "Open Export on Recap", anytime: true, why: why.clone(), msg: .Do(.OpenRecap { run_id: "" }) }) }
     let empty = true
     for t in p.tracks { if t.clips.len() > 0 { empty = false } }
     if empty { return Shown { line: muted("Nothing cut yet"), action: make(.Some("Cut something first")) } }
@@ -204,7 +212,7 @@ priv fn need(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, does: str, s: Shown, roo
 }
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    let room = if u.where_is("tools") is .Some(r) { r.w } else { 315.0 }
+    let room = if u.place_of("tools") is .Some(r) { r.w } else { 315.0 }
     let w = room - 18.0
     u.col("tools", w: .Fill, h: .Fill) { mut u =>
         u.scroll("tool-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 8.0, right: 10.0, top: 4.0, bottom: 4.0 } }, true) { mut u =>
@@ -224,7 +232,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 }
 
 priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, name: str, does: str, icon: nz.ui.kit.Icon, s: Shown, fit: Fit) {
-    let over = u.points_at("tool-$id")
+    let over = u.is_over("tool-$id")
     u.row("tool-$id", w: .Fill, gap: 12.0, radius: 9.0, pad: nz.ui.kit.pad(8.0, 7.0), fill: if over { nz.ui.kit.white(0.04) } else { nz.ui.kit.CLEAR }) { mut u =>
         u.row("icon", w: .Px(32.0), h: .Px(32.0), radius: 8.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.05)) { mut u => u.icon(icon, size: 16.0, ink: nz.ui.kit.FG.fade(0.94)) }
         u.col("lines", w: .Fill, gap: 2.0) { mut u =>
@@ -276,7 +284,7 @@ priv fn capsule(mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, label: str, name: str, 
     let key = "act-$id"
     let dead = off is .Some(_) || u.lock_reason() is .Some(_)
     let w = std.f32.round((u.width_of(label, ACT) + 22.0) * 2.0) / 2.0
-    let lay = nz.ui.kit.Lay { w: .Px(w), h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.white(if u.points_at(key) && !dead { 0.13 } else { 0.08 }), dim: if dead { 0.4 } else { 1.0 } }
+    let lay = nz.ui.kit.Lay { w: .Px(w), h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.white(if u.is_over(key) && !dead { 0.13 } else { 0.08 }), dim: if dead { 0.4 } else { 1.0 } }
     u.press(key, name, lay, nz.ui.kit.Hit<nz.ui.Msg> { off: off.clone(), tip: tip.clone() }, move msg) { mut u => u.label(label, nz.ui.kit.Type { ink: nz.ui.kit.white(1.0), ..ACT }) }
 }
 

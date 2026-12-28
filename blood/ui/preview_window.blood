@@ -1,0 +1,116 @@
+/// The preview in a window of its own, to move to another screen: the editor's frames over black, with play, the time and full
+/// screen under them.
+namespace nz.ui.preview_window
+
+pub const PLACE: nz.ui.Place = .Window
+
+pub struct State {
+    /// Whether the window is open, as the shell says.
+    pub open: bool = false
+    area: nz.ui.preview.stage.Area = nz.ui.preview.stage.Area {}
+    serial: u64 = 0
+}
+
+pub enum Msg {
+    /// A key or a button of the window, which the editor does.
+    Act { action: nz.ui.keys.Action }
+    Full
+    LeaveFull
+    Close
+    Sized { w: f32, h: f32 }
+    Rested { serial: u64 }
+    Quiet
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PreviewWindow(m)) }
+
+/// Opens the window, or closes it.
+pub fn toggle(mut e: nz.ui.Editor) { e.ask_app(if e.screens.preview_window.open { .ClosePreviewWindow } else { .OpenPreviewWindow }, me(.Quiet)) }
+
+/// The window only shows the timeline, so a media item shown in the editor's preview goes.
+priv fn run(mut e: nz.ui.Editor, a: nz.ui.keys.Action) {
+    if !a.from_preview_window() || !(e.page is .Editor) || !(e.deliverable is .Video) { return }
+    if e.snap is .Some(s) { if s.recovery { return } } else { return }
+    if !(a is .Mute) { e.close_item() }
+    e.run_action(a)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Act { action } => run(mut e, action)
+        .Full => e.cmds.fullscreen()
+        .LeaveFull => if e.preview_full { e.cmds.fullscreen() }
+        .Close => e.ask_app(.ClosePreviewWindow, me(.Quiet))
+        .Sized { w, h } => {
+            e.screens.preview_window.area = nz.ui.preview.stage.Area { w, h }
+            e.screens.preview_window.serial += 1
+            e.cmds.after(80, me(.Rested { serial: e.screens.preview_window.serial }))
+        }
+        .Rested { serial } => if serial == e.screens.preview_window.serial {
+            let area = e.screens.preview_window.area
+            e.ask(.SetPreviewWindowBox { width: std.f32.round(area.w * e.pixels).to_u32(), height: std.f32.round(area.h * e.pixels).to_u32() })
+        }
+        .Quiet => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move _about: Msg, move answer: nz.app.api.Answer) { if answer is .Failed { message } { e.error(message) } }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .WentHome => if e.screens.preview_window.open { e.ask(.ClosePreviewWindow) }
+        .Event(event) => match event {
+            .PreviewWindow { open } => e.screens.preview_window.open = open
+            .PreviewWindowAction { action } => for a in nz.ui.keys.ACTIONS { if a.id() == action { run(mut e, a) } }
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.preview_window
+    keys(e, mut u)
+    let empty = e.duration_us() == 0
+    let off: bool = empty
+    u.col("preview-window", w: .Fill, h: .Fill, fill: nz.ui.kit.STAGE) { mut u =>
+        u.col("area", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 6.0, right: 4.0, left: 4.0 }) { mut u =>
+            u.sized("stage", (s.area.w, s.area.h), { w, h => me(.Sized { w, h }) })
+            u.stack("stage", w: .Fill, h: .Fill, clip: true) { mut u =>
+                let f = nz.ui.preview.stage.Fit.of(e, s.area, false)
+                u.at("frame-at", f.x, f.y) { mut u =>
+                    u.hand("frame", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { h => if h.kind is .Down { clicks } && clicks == 2 { .Some(me(.Full)) } else { .None } }) { mut u =>
+                        nz.ui.preview.stage.picture(e, mut u, f, nz.ui.preview.frames.PROJECT, "Add media to the timeline in the editor.")
+                    }
+                }
+            }
+        }
+        u.row("under", w: .Fill, h: .Px(65.0), justify: .Center, pad: nz.ui.kit.Edges { top: 11.0, right: 8.0, bottom: 10.0, left: 8.0 }) { mut u =>
+            nz.ui.preview.transport.bar(e, mut u, s.area.w + 8.0) { mut u, part, wide =>
+                match part {
+                    .Left => {
+                        nz.ui.preview.transport.time(mut u, nz.ui.time.format_time(e.time_us), nz.ui.time.format_time(e.duration_us()), wide)
+                        u.space()
+                        if wide > 540.0 { u.icon_button("window-start", e.keys.with("Go to start", .GoStart), nz.ui.icons.SKIP_BACK, me(.Act { action: .GoStart }), nz.ui.preview.transport.icon(off)) }
+                    }
+                    .Middle => nz.ui.preview.transport.play(mut u, "window-play", e.playing, e.keys.with(if e.playing { "Pause" } else { "Play" }, .PlayPause), "", off, me(.Act { action: .PlayPause }))
+                    .Right => {
+                        if wide > 540.0 { u.icon_button("window-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, me(.Act { action: .GoEnd }), nz.ui.preview.transport.icon(off)) }
+                        u.space()
+                        u.icon_button("window-full", e.keys.with(if e.preview_full { "Exit full screen" } else { "Full screen" }, .FullScreen), if e.preview_full { nz.ui.icons.MINIMIZE_2 } else { nz.ui.icons.MAXIMIZE_2 }, me(.Full), nz.ui.preview.transport.icon(false))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The window's keys: its own full screen, closing it, and the editor's playback keys, which the editor runs.
+priv fn keys(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.shortcut("Ctrl+W", me(.Close))
+    u.shortcut("Esc", me(.LeaveFull))
+    for a in nz.ui.keys.ACTIONS {
+        let m = if a is .FullScreen { Msg.Full } else if a is .PreviewWindow { Msg.Close } else if a.from_preview_window() { Msg.Act { action: a } } else { continue }
+        for chord in e.keys.of(a) { u.shortcut(chord, me(m.clone())) }
+    }
+}

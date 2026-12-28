@@ -26,7 +26,7 @@ priv const STICKER_PX: u32 = 144
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let part = e.screens.stickers.part
-    let room = if u.where_is("text-tab") is .Some(r) { r.w } else { 315.0 }
+    let room = if u.place_of("text-tab") is .Some(r) { r.w } else { 315.0 }
     u.col("text-tab", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
         let chosen = ""
         for (p, id, _) in PARTS { if p == part { chosen = id.clone() } }
@@ -104,7 +104,7 @@ priv fn stickers(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
             let item: view nz.mcp.stickers.StickerItem = all[i]
             let busy = e.screens.stickers.adding.contains(item.key)
             let how = nz.ui.kit.Hit<nz.ui.Msg> { tip: "Add ${item.name} at the playhead", keys: u.grid_keys(ids, i, cols), group: u.child_group("stickers"), home: i == 0, value: if busy { "busy" } else { "" } }
-            u.press(ids[i], "Add ${item.name}", square(w, !off && u.points_at(ids[i]), if off { 0.4 } else if busy { 0.6 } else { 1.0 }), move how, nz.ui.stickers.me(.Add { key: item.key.clone(), at_us: 0 })) { mut u =>
+            u.press(ids[i], "Add ${item.name}", square(w, !off && u.is_over(ids[i]), if off { 0.4 } else if busy { 0.6 } else { 1.0 }), move how, nz.ui.stickers.me(.Add { key: item.key.clone(), at_us: 0 })) { mut u =>
                 let name = nz.ui.stickers.thumb(item.key, STICKER_PX)
                 if u.has_picture(name) { u.contained("picture", name, w * 0.72, w * 0.62) } else { u.want(name) }
             }
@@ -121,7 +121,7 @@ priv fn shapes(mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
             let (kind, _) = nz.ui.shapes.SHAPES[i]
             let name = "Add ${nz.ui.shapes.a_shape(kind)}"
             let how = nz.ui.kit.Hit<nz.ui.Msg> { tip: "$name at the playhead", keys: u.grid_keys(ids, i, cols), group: u.child_group("shapes"), home: i == 0 }
-            u.press(ids[i], name, square(w, !off && u.points_at(ids[i]), if off { 0.4 } else { 1.0 }), move how, .Do(.AddShape { kind })) { mut u => outline(mut u, kind, w * 0.72) }
+            u.press(ids[i], name, square(w, !off && u.is_over(ids[i]), if off { 0.4 } else { 1.0 }), move how, .Do(.AddShape { kind })) { mut u => outline(mut u, kind, w * 0.72) }
         }
     }
 }

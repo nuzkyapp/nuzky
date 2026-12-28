@@ -16,7 +16,7 @@ pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Media }
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let .Some(s) = e.snap else { return }
-    let room = if u.where_is("media") is .Some(r) { r.w } else { 315.0 }
+    let room = if u.place_of("media") is .Some(r) { r.w } else { 315.0 }
     let (footage, sounds): (Vec<u64>, Vec<u64>) = ([], [])
     let filling = !nz.ui.shots.empty_shots(s.project).is_empty()
     for i in 0..s.project.assets.len() {
@@ -53,7 +53,7 @@ priv fn tile_lay(w: nz.ui.kit.Len, over: bool, off: bool) -> nz.ui.kit.Lay {
 /// The calm full-width tile on top of Media and Audio that opens the file dialog.
 pub fn import_tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, keys: str, move msg: nz.ui.Msg, tip: str = "") {
     let off = u.lock_reason() is .Some(_)
-    u.press(key, label, tile_lay(.Fill, u.points_at(key), off), nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone() }, move msg) { mut u =>
+    u.press(key, label, tile_lay(.Fill, u.is_over(key), off), nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone() }, move msg) { mut u =>
         u.icon(nz.ui.icons.PLUS, size: 16.0, ink: nz.ui.kit.ACCENT)
         u.label(label, weight: .Semibold)
         if keys != "" { u.row("", radius: 5.0, fill: nz.ui.kit.white(0.055), pad: nz.ui.kit.pad(5.0, 2.0)) { mut u => u.label(keys, size: 11.0, line: 13.0, weight: .Medium, ink: nz.ui.kit.MUTED) } }
@@ -62,7 +62,7 @@ pub fn import_tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, keys: s
 
 priv fn youtube(mut u: nz.ui.kit.Ui<nz.ui.Msg>, small: bool, w: nz.ui.kit.Len) {
     let off = u.lock_reason() is .Some(_)
-    let lay = tile_lay(if small { .Px(36.0) } else { w }, u.points_at("youtube"), off)
+    let lay = tile_lay(if small { .Px(36.0) } else { w }, u.is_over("youtube"), off)
     if !small { lay.pad = nz.ui.kit.pad(16.0, 0.0) }
     u.press("youtube", "Video from YouTube", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Video from YouTube" }, .Do(.OpenYoutube)) { mut u =>
         nz.ui.marks.mark(mut u, .Youtube, 16.0, nz.ui.marks.Brand.Youtube.color())
@@ -75,7 +75,7 @@ priv fn youtube(mut u: nz.ui.kit.Ui<nz.ui.Msg>, small: bool, w: nz.ui.kit.Len) {
 priv fn record(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, small: bool, w: nz.ui.kit.Len) {
     let why: Option<str> = if nz.ui.system.windows() { .Some("Nuzky records the screen on macOS and Linux for now") } else if u.lock_reason() is .Some(l) { .Some(l) } else { nz.ui.screen.blocker(e) }
     let off = why is .Some(_)
-    let lay = tile_lay(w, u.points_at("record-screen"), off)
+    let lay = tile_lay(w, u.is_over("record-screen"), off)
     if !small { lay.pad = nz.ui.kit.pad(16.0, 0.0) }
     let how = nz.ui.kit.Hit<nz.ui.Msg> { off: why, tip: "Record the whole screen or one window, to show an app over what you say" }
     let open = u.press_opens("record-screen", "Record screen", lay, move how, nz.ui.screen.me(.Choose)) { mut u =>
@@ -132,7 +132,7 @@ priv fn arriving(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.Importing, w: f32) {
 /// A round action on a tile's picture.
 priv fn round(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, tip: str, icon: nz.ui.kit.Icon, size: f32, first: bool, move msg: nz.ui.Msg) {
     let off = u.lock_reason() is .Some(_)
-    let over = !off && u.points_at(key)
+    let over = !off && u.is_over(key)
     let lay = nz.ui.kit.Lay { w: .Px(26.0), h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, glass: true, fade: if off { 0.4 } else { 1.0 } }
     if first { lay.fill = if over { nz.ui.kit.Ink { rgb: 0x0064c8 } } else { nz.ui.kit.ACCENT_STRONG } } else { lay.fill = nz.ui.kit.black(if over { 0.75 } else { 0.55 }); lay.line = nz.ui.kit.white(0.18) }
     u.press(key, name, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone() }, move msg) { mut u => u.icon(icon, size: size, ink: if over && icon == nz.ui.icons.TRASH_2 { nz.ui.kit.DANGER } else { nz.ui.kit.white(1.0) }) }
@@ -214,7 +214,7 @@ priv fn item(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snap
 
 priv fn overlay(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, asset_id: str) {
     let off = u.lock_reason() is .Some(_)
-    let over = !off && u.points_at("overlay")
+    let over = !off && u.is_over("overlay")
     let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, glass: true, fill: nz.ui.kit.black(if over { 0.75 } else { 0.55 }), line: nz.ui.kit.white(0.18), fade: if off { 0.4 } else { 1.0 } }
     u.press("overlay", "Put $name over the video", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Over the video at the playhead" }, nz.ui.assets.me(.Overlay { asset_id: asset_id.clone() })) { mut u => u.label("Overlay", size: 11.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
 }

@@ -65,7 +65,7 @@ pub fn tile(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, shows: n
     let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = if own && lock is .None { [nz.ui.kit.on_key<nz.ui.Msg>(.F { n: 2 }, me(.Name { from: .Some(name.clone()) }))] } else { [] }
     let left: Option<nz.ui.Msg> = if look is .Some(_) { .Some(.Do(.EndLook)) } else { .None }
     let key = if own { "own-style-$name" } else { "style-$name" }
-    let over = u.points_at("cell-$key")
+    let over = u.is_over("cell-$key")
     u.stack("cell-$key", w: .Px(w), h: .Px(std.f32.round((w - 2.0) / ratio * 2.0) / 2.0 + 2.0 + 19.75)) { mut u =>
         u.tile(key, name, on, w, move msg, nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(ratio), off, tip, keys: move keys, centred: true, look, left }) { mut u => nz.ui.tiles.picture(e, mut u, key, shows, w - 2.0, u.plays()) }
         if own && lock is .None {

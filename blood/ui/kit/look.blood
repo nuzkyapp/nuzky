@@ -83,15 +83,6 @@ pub fn Ink.over(top: Ink, under: Ink) -> Ink {
     Ink { rgb: out }
 }
 
-/// A colour that keeps its transparency because a picture shines through it, as strong as a browser would draw it: exact for
-/// black, close for white. The renderer mixes in linear light, where the same number hides less with black and more with
-/// white.
-fn Ink.through(i: Ink) -> Ink {
-    if i.a >= 1.0 || i.a <= 0.0 { return i }
-    let light = channel(i.rgb, 8) > 127.0
-    Ink { rgb: i.rgb, a: if light { std.f32.pow(i.a, 1.4) } else { 1.0 - std.f32.pow(1.0 - i.a, 2.2) } }
-}
-
 /// CSS's `brightness()` filter.
 pub fn Ink.brightness(i: Ink, by: f32) -> Ink {
     let out: u32 = 0

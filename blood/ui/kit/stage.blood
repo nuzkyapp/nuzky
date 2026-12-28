@@ -6,6 +6,8 @@ pub struct Cmds<M> {
     /// Counts the gestures: a press until it is let go, or the stay of the keyboard in one control. What changes within one
     /// is one undo step.
     pub gesture: u64 = 0
+    /// Whether keys were used last rather than the pointer.
+    pub keyboard: bool = false
 }
 
 /// Adds what was asked for elsewhere, after the rest.
@@ -142,6 +144,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let owns: Vec<Own> = []
     let asked: Vec<Cmd<M>> = []
     let gesture = g.gesture
+    let keyboard = more[0].keyboard
     let on = g.runner.next(mut s,
         { s, mut sh =>
             shell(s, mut sh)
@@ -164,7 +167,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture }
+                let mine = Cmds<M> { gesture, keyboard }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -304,6 +307,10 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     for f in frame.fields { if f.id == focus { typing = true } }
     if typing != mind.typing { again = true }
     mind.typing = typing
+    let on_stop = false
+    for t in frame.stops { if t.id == focus { on_stop = true } }
+    if on_stop != mind.on_stop { again = true }
+    mind.on_stop = on_stop
     let held = scene.pressed()
     if !held.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_) { more.keyboard = false }
     if focus != was {

@@ -69,7 +69,7 @@ priv fn swatch(mut u: nz.ui.kit.Ui<nz.ui.Msg>, tone: u8) { u.shape("tone", w: .P
 priv fn tone(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let all = nz.ui.emoji.tones()
     let now = e.screens.stickers.tone
-    let lay = nz.ui.kit.Lay { w: .Px(32.0), h: .Px(32.0), radius: 8.0, align: .Center, justify: .Center, fill: if u.points_at("skin-tone") { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }
+    let lay = nz.ui.kit.Lay { w: .Px(32.0), h: .Px(32.0), radius: 8.0, align: .Center, justify: .Center, fill: if u.is_over("skin-tone") { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }
     let open = u.press_opens("skin-tone", "Skin tone: ${all[now.to_u64()].name}", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Skin tone" }, .Do(.Nothing)) { mut u => swatch(mut u, now) }
     if !open { return }
     let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
@@ -101,7 +101,7 @@ priv fn buttons(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, groups: Vec<u64
             let icon = nz.ui.icons.SMILE
             for g in GROUPS { if g.0 == names[i] { icon = g.1 } }
             let on = i == active
-            let over = u.points_at(ids[i])
+            let over = u.is_over(ids[i])
             let keys = u.list_keys(ids, i, false) { to => .Some(me(.Jump { group: to, y: if to < at.len() { at[to] - 4.0 } else { 0.0 }, keyboard: true })) }
             let how = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: names[i].clone(), keys, group: u.child_group("groups"), home: on }
             u.press(ids[i], names[i], nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: 7.0, align: .Center, justify: .Center, fill: if on || over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, move how, me(.Jump { group: i, y: if i < at.len() { at[i] - 4.0 } else { 0.0 }, keyboard: false })) { mut u =>
@@ -132,7 +132,7 @@ priv fn list(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, groups: Vec<u64>, 
         let (top, view) = u.scrolled()
         let now: u64 = 0
         for i in 0..at.len() { if at[i] - 4.0 <= top + 8.0 { now = i } }
-        if now != e.screens.panel_emoji.active && at.len() > 0 { u.report(me(.Active { group: now })) }
+        if now != e.screens.panel_emoji.active && at.len() > 0 { u.tell(me(.Active { group: now })) }
         for i in 0..groups.len() {
             let items: view Vec<nz.mcp.stickers.StickerItem> = c.groups[groups[i]].items
             let tall = rows_of(items.len(), cols).to_f32() * (w + GAP) - GAP
@@ -158,7 +158,7 @@ priv fn cells(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, c: nz.m
                 let item: view nz.mcp.stickers.StickerItem = c.groups[all[i].0].items[all[i].1]
                 let emoji = nz.ui.stickers.toned(e, item)
                 let busy = e.screens.stickers.adding.contains(emoji)
-                let over = !off && u.points_at("emoji-$emoji")
+                let over = !off && u.is_over("emoji-$emoji")
                 let how = nz.ui.kit.Hit<nz.ui.Msg> { tip: "Add ${item.name} at the playhead", group: grid.0, home: grid.1 + i == 0, cell: .Some(nz.ui.kit.Cell { at: grid.1 + i, per_row: cols, of: grid.2 }), value: if busy { "busy" } else { "" } }
                 u.press("emoji-$emoji", "Add ${item.name}", nz.ui.kit.Lay { w: .Px(w), h: .Px(w), radius: 8.0, align: .Center, justify: .Center, fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off { 0.4 } else if busy { 0.6 } else { 1.0 } }, move how, nz.ui.stickers.me(.Add { key: emoji.clone(), at_us: 0 })) { mut u =>
                     let name = nz.ui.stickers.thumb(emoji, PX)

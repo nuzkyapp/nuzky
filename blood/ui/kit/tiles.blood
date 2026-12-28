@@ -24,11 +24,6 @@ pub fn Ui.contained<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     u.picture(key, name, pw.to_f32() * k, ph.to_f32() * k)
 }
 
-/// Asks for a picture without showing it, for one that takes the place of what shows once it is there.
-pub fn Ui.want<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
-    if !u.v.is_probe && !u.mem.pictures.contains(name) && !u.mem.missing.contains(name) { u.frame.pictures.push(name.clone()) }
-}
-
 /// Whether the window has the picture, so that what waits for it can show something else.
 pub fn Ui.has_picture<M: std.Storable + std.Clone>(u: Ui<M>, name: str) -> bool { u.mem.pictures.contains(name) }
 
@@ -61,13 +56,6 @@ pub fn Ui.keyboard_in<M: std.Storable + std.Clone>(u: Ui<M>, within: str, keys: 
 
 /// Whether the keyboard is on the control being drawn.
 pub fn Ui.has_keyboard<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.focus_seen && u.mem.focus == u.place().id }
-
-/// Where a child of this container stood in the window in the last frame.
-pub fn Ui.where_is<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> Option<ui.Rect> { u.rect_of(u.child_id(key)) }
-
-/// Sends a message after this frame, about what only a frame knows, such as where things landed in it: only when that
-/// changed, or the window never rests.
-pub fn Ui.report<M: std.Storable + std.Clone>(mut u: Ui<M>, move msg: M) { if !u.v.is_probe { u.frame.says.push(move msg) } }
 
 /// How far the scroller around this is scrolled and how tall the part in view is; the whole window before it was drawn.
 pub fn Ui.scrolled<M: std.Storable + std.Clone>(u: Ui<M>) -> (f32, f32) {
@@ -214,27 +202,6 @@ pub fn Ui.is_used<M: std.Storable + std.Clone>(mut u: Ui<M>) -> bool {
     let .Some(r) = u.rect_of(here) else { return false }
     for id in [focus, pressed] { if !id.is_none() { if u.rect_of(id) is .Some(c) { if inside(r, c) { return true } } } }
     false
-}
-
-/// Work that goes on and does not say how far it is: `Loader2 animate-spin`.
-pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink = ACCENT) {
-    let turn = (u.v.now_ns % 1_000_000_000).to_f32() / 1_000_000_000.0 * std.f32.TAU
-    let k = size / 24.0
-    let c = u.paint_ink(ink)
-    let ix = u.place().count
-    u.places[u.places.len() - 1].count = ix + 1
-    u.v.canvas("spin$ix", ui.Size { w: size, h: size }) { mut p, _ =>
-        let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink: c }
-        let from = ui.canvas.Pt.new((12.0 + 9.0 * std.f32.cos(turn)) * k, (12.0 + 9.0 * std.f32.sin(turn)) * k)
-        for i in 1..=20u64 {
-            let a = turn + i.to_f32() / 20.0 * 5.03
-            let to = ui.canvas.Pt.new((12.0 + 9.0 * std.f32.cos(a)) * k, (12.0 + 9.0 * std.f32.sin(a)) * k)
-            p.line(from, to, st)
-            from = to
-        }
-    }
-    u.v.decorative()
-    if !u.v.is_probe { u.frame.moving = true }
 }
 
 /// A dashed outline of `w` by `h` inside the box being drawn, for a place that waits for something: `border-dashed`.

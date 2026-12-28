@@ -24,7 +24,7 @@ pub fn key_of(tab: nz.ui.Tab) -> str { for (t, id, _, _) in TABS { if t == tab {
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.pane("rail-pane", w: .Fill, h: .Fill) { mut u =>
-        let tall = if u.where_is("rail-list") is .Some(r) { r.h } else { 500.0 }
+        let tall = if u.place_of("rail-list") is .Some(r) { r.h } else { 500.0 }
         let (gap, pad, small): (f32, f32, bool) = if tall <= 332.0 { (0.0, 4.0, true) } else if tall <= 380.0 { (1.0, 4.0, true) } else { (2.0, 8.0, false) }
         let least: f32 = if tall <= 332.0 { 30.0 } else { 31.0 }
         let h = std.num.max<f32>(least, std.num.min<f32>(47.0, (tall - pad * 2.0 - gap * 10.0 - 1.0) / 10.0))

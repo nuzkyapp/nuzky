@@ -45,7 +45,7 @@ priv fn link(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, icon: Option<
     let off = u.lock_reason() is .Some(_)
     let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT }
     let w = u.width_of(label, look) + 8.0 + (if icon is .Some(_) { 17.0 } else { 0.0 })
-    u.press(key, label, nz.ui.kit.Lay { w: .Px(w), h: .Px(24.0), radius: 8.0, gap: 4.0, align: .Center, justify: .Center, fill: if u.points_at(key) && !off { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> {}, move msg) { mut u =>
+    u.press(key, label, nz.ui.kit.Lay { w: .Px(w), h: .Px(24.0), radius: 8.0, gap: 4.0, align: .Center, justify: .Center, fill: if u.is_over(key) && !off { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> {}, move msg) { mut u =>
         if icon is .Some(i) { u.icon(i, size: 13.0, ink: nz.ui.kit.ACCENT) }
         u.label(label, look)
     }
@@ -53,7 +53,7 @@ priv fn link(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, icon: Option<
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let t = target(e)
-    let room = if u.where_is("filters") is .Some(r) { r.w } else { 315.0 }
+    let room = if u.place_of("filters") is .Some(r) { r.w } else { 315.0 }
     let (cols, w) = nz.ui.kit.columns(room - 28.0, 75.0, 8.0)
     u.col("filters", w: .Fill, h: .Fill) { mut u =>
         u.scroll("filter-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 16.0, pad: nz.ui.kit.pad(14.0, 14.0) }, true) { mut u =>
@@ -151,7 +151,7 @@ priv fn luts(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, cols: u
             let l: view nz.app.luts.LutInfo = list[i]
             let on = t.lut is .Some(x) && x.0 == l.id
             let key = "lut-${l.id}"
-            let over = u.points_at("cell-${l.id}")
+            let over = u.is_over("cell-${l.id}")
             u.stack("cell-${l.id}", w: .Px(w), h: .Px(w * 0.75 + 19.75)) { mut u =>
                 let msg = if on { me(.NoLut { clip_id: t.id() }) } else { nz.ui.luts.me(.Apply { clip_id: t.id(), id: l.id.clone(), name: l.name.clone() }) }
                 u.tile(key, l.name, on, w, move msg, nz.ui.kit.TileSpec<nz.ui.Msg> { off: if t.clip_id is .None { .Some(NO_CLIP.clone()) } else { .None }, tip: if on { "Remove ${l.name} from the clip" } else { "Apply ${l.name}" } }) { mut u =>

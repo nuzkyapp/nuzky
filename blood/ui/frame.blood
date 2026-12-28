@@ -16,6 +16,8 @@ namespace nz.ui
     /// In place of the library and its rail: the voiceover, the words of a reel, the frames for a cover.
     Instead
     Preview
+    /// Over the picture of the project in the preview, in its box, whose size `nz.ui.preview.stage.Fit.shown` tells.
+    Frame
     Inspector
     /// Under them: the timeline, or the reels or versions in its place.
     Timeline
@@ -34,7 +36,7 @@ namespace nz.ui
 pub fn draw(win: Win, e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
     if win is .Preview { nz.ui.screens.hang(.Window, e, mut u); return }
     if !(e.start is .Ready) { starting(e, mut u); return }
-    if e.page is .Home { nz.ui.screens.hang(.Home, e, mut u) } else { editor(e, mut u) }
+    if e.page is .Home { nz.ui.screens.hang(.Home, e, mut u) } else if e.play.full { u.alone("full-screen") { mut u => nz.ui.screens.hang(.Preview, e, mut u) } } else { editor(e, mut u) }
     bindings(e, mut u)
     nz.ui.screens.hang(.Over, e, mut u)
     let home = e.page is .Home

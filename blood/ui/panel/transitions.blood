@@ -58,7 +58,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let now = nz.ui.transitions.on_cut(s.project, clip_id)
     let most = most_us(s.project, clip_id)
     let duration_us = if now is .Some(t) { t.duration_us } else { std.num.min(e.screens.panel_transitions.next_us, most) }
-    let room = if u.where_is("transitions") is .Some(r) { r.w } else { 315.0 }
+    let room = if u.place_of("transitions") is .Some(r) { r.w } else { 315.0 }
     u.col("transitions", w: .Fill, h: .Fill) { mut u =>
         u.scroll("transition-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 16.0, pad: nz.ui.kit.pad(14.0, 14.0) }, false) { mut u =>
             u.row("cut-at", w: .Fill, h: .Px(24.0), gap: 4.0, align: .Center) { mut u =>

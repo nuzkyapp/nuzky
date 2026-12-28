@@ -27,8 +27,6 @@ pub struct Hit<M> {
     pub pass: bool = false
     /// It works while the controls around it rest, as it changes nothing in the project; those in it rest.
     pub free: bool = false
-    /// What a double click sends as well, on its second press.
-    pub twice: Option<M> = .None
     /// What the keyboard coming to it sends, what the pointer coming to it sends, and what is sent once either left.
     pub focused: Option<M> = .None
     pub pointed: Option<M> = .None
@@ -219,9 +217,6 @@ fn Ui.under_lock<M: std.Storable + std.Clone>(u: Ui<M>, move how: Hit<M>) -> Hit
 
 /// Whether the pointer is over the control being drawn.
 pub fn Ui.pointed<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.place().lit }
-
-/// Whether the pointer is over a control that is about to be drawn, for a look of its own.
-pub fn Ui.points_at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> bool { u.v.hover_within(u.child_id(key)) }
 
 /// Whether the control being drawn has the keyboard.
 pub fn Ui.has_keys<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.focus == u.place().id }

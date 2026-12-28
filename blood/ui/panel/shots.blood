@@ -3,17 +3,17 @@ namespace nz.ui.panel.shots
 
 pub struct State {
     /// Where the shots stood in the last frame, for what is dropped on them.
-    places: Vec<(str, ui.Rect)> = []
+    places: Vec<(str, nz.ui.kit.Spot)> = []
 }
 
-pub enum Msg { Places { all: Vec<(str, ui.Rect)> } }
+pub enum Msg { Places { all: Vec<(str, nz.ui.kit.Spot)> } }
 
 priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelShots(m)) }
 
 /// What Fill with AI puts in the AI panel's field; the guide's template topic tells the agent how.
 pub const FILL_WITH_AI: str = "Fill the empty shots of this template with the best moments of my videos and put the cuts on the beat of the music."
 
-priv fn under(places: Vec<(str, ui.Rect)>, x: f32, y: f32) -> Option<str> {
+priv fn under(places: Vec<(str, nz.ui.kit.Spot)>, x: f32, y: f32) -> Option<str> {
     for (id, r) in places { if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return .Some(id.clone()) } }
     .None
 }
@@ -29,8 +29,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) { match move m { .Places { all }
 pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
     let .Some(s) = e.snap else { return }
     let shots = nz.ui.shots.empty_shots(s.project)
-    let places: Vec<(str, ui.Rect)> = []
-    if shots.is_empty() { if !e.screens.panel_shots.places.is_empty() { u.report(me(.Places { all: [] })) }; return }
+    let places: Vec<(str, nz.ui.kit.Spot)> = []
+    if shots.is_empty() { if !e.screens.panel_shots.places.is_empty() { u.tell(me(.Places { all: [] })) }; return }
     let lock = e.lock()
     let short_window = u.size().1 <= 720.0
     let own = false
@@ -62,7 +62,7 @@ pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
                         let length = nz.ui.time.format_duration(clip.duration_us)
                         let line = if short { nz.ui.kit.DANGER } else if hot { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if picture && lock is .None { 0.45 } else { 0.2 }) }
                         let y = r.to_f32() * 38.0
-                        if y + 32.0 > at && y < at + view { if u.where_is("shot-${clip.id}") is .Some(p) { places.push((clip.id.clone(), p)) } }
+                        if y + 32.0 > at && y < at + view { if u.place_of("shot-${clip.id}") is .Some(p) { places.push((clip.id.clone(), p)) } }
                         shot(mut u, Shot { id: clip.id.clone(), name: asset.name.clone(), length, start_us: clip.start_us, w, short, hot, here, line })
                     }
                 }
@@ -70,7 +70,7 @@ pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
         }
         u.shape("shots-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
     }
-    if places != e.screens.panel_shots.places { u.report(me(.Places { all: move places })) }
+    if places != e.screens.panel_shots.places { u.tell(me(.Places { all: move places })) }
 }
 
 struct Shot { id: str, name: str, length: str, start_us: i64, w: f32, short: bool, hot: bool, here: bool, line: nz.ui.kit.Ink }

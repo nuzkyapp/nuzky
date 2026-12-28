@@ -28,7 +28,7 @@ pub fn fold(mut e: nz.ui.Editor, on: bool) {
 /// The bar that stays in view under a tab's choices; toasts stand over it, so what it says is never covered.
 @inline
 pub fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
-    if u.where_is("foot") is .Some(r) { if r.h != e.library_foot { u.report(me(.Foot { h: r.h })) } }
+    if u.place_of("foot") is .Some(r) { if r.h != e.library_foot { u.tell(me(.Foot { h: r.h })) } }
     u.col("foot", w: .Fill, fill: nz.ui.kit.PANEL) { mut u =>
         u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.1))
         u.col("foot-in", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 14.0, right: 14.0, bottom: 14.0, left: 14.0 }) { mut u => body(mut u) }
@@ -40,7 +40,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.pane("library-pane", w: .Fill, h: .Fill, fill: if over { nz.ui.kit.Ink { rgb: 0x1a1a1d } } else { nz.ui.kit.PANEL }) { mut u =>
         u.called("library-pane")
         let used = u.is_used()
-        if used != e.screens.panel_library.used { u.report(me(.Used { on: used })) }
+        if used != e.screens.panel_library.used { u.tell(me(.Used { on: used })) }
         u.row("library-head", w: .Fill, h: .Px(if over { 48.0 } else { 40.0 }), align: .Center, gap: 8.0, pad: if over { nz.ui.kit.Edges { left: 16.0, right: 8.0 } } else { nz.ui.kit.Edges { left: 14.0, right: 6.0 } }) { mut u =>
             u.label(nz.ui.panel.rail.label(e.tab), size: if over { 15.0 } else { 13.0 }, weight: .Semibold, fit: .Cut, heading: true)
             if over { u.icon_button("library-close", "Close library (Esc)", nz.ui.icons.X, me(.Close), box: 28.0, size: 15.0) }
