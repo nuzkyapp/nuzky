@@ -830,6 +830,28 @@ priv fn choose(mut e: nz.ui.Editor, id: str, label: str) {
     send(mut e, label, With {})
 }
 
+/// A message from the page of a phone. The panel opens, so whoever sits here sees what was asked. The page selects nothing, so
+/// the clip selected here is not what its message is about; the playhead is, as the page moves it.
+pub fn say_from_page(mut e: nz.ui.Editor, text: str) {
+    nz.ui.dock.open(mut e)
+    let working = e.screens.agent.status is .Working
+    if (if working { steer_blocked(e) } else { blocked(e, false) }) is .Some(_) { return }
+    e.screens.agent.drop_selection = true
+    if !working { send(mut e, text, With { about: .Some(.Project), attachments: .Some([]) }); return }
+    let draft = std.mem.replace(mut e.screens.agent.draft, text.clone())
+    let attached = std.mem.take(mut e.screens.agent.attachments)
+    steer(mut e)
+    e.screens.agent.draft = move draft
+    e.screens.agent.attachments = move attached
+}
+
+/// The page chose what the agent offered.
+pub fn choose_from_page(mut e: nz.ui.Editor, id: str, label: str) {
+    if blocked(e, false) is .Some(_) { return }
+    e.screens.agent.drop_selection = true
+    choose(mut e, id, label)
+}
+
 priv fn versions_of(l: nz.ui.agent_team.Looks) -> Vec<nz.ui.versions.Version> { [nz.ui.versions.Version { name: x.name.clone(), about: x.about.clone(), version: x.version, session: x.session.clone(), finished: x.finished } for x in l.looks] }
 
 /// The version goes in the project: its run is the card's own.
