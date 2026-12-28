@@ -1,0 +1,68 @@
+namespace nz.preview.pace
+
+priv const FRAME_NS: u64 = 33_333_333
+priv const EFFECTS: nz.engine.render.EffectWork = nz.engine.render.EffectWork { passes: 3.0, texels: 7.0 }
+
+priv fn as_told() -> [f32; 6] {
+    let out: [f32; 6] = [0.0; 6]
+    for i in 0..COUNT { out[i] = LEVELS[i].work(EFFECTS) / LEVELS[0].work(EFFECTS) }
+    out
+}
+
+priv fn ns(ms: f32) -> u64 { (ms.to_f64() * 1e6).to_u64() }
+
+/// Plays `frames` on a card that draws the whole picture in `whole` ms, `cpu` ms of each beside it, and answers the level of
+/// each frame.
+priv fn play(mut pace: Pace, frames: u64, whole: f32, cpu: f32, real: [f32; 6]) -> Vec<u64> {
+    let levels: Vec<u64> = []
+    for _ in 0..frames {
+        let level = pace.level(true)
+        let gpu_ns = ns(whole * real[level])
+        pace.played(Drawn { whole_ns: gpu_ns + ns(cpu), gpu_ns, effects: EFFECTS, three: false }, FRAME_NS)
+        levels.push(level)
+    }
+    levels
+}
+
+priv fn count(levels: Vec<u64>, one: (u64) -> bool) -> u64 {
+    let n: u64 = 0
+    for level in levels { if one(level) { n += 1 } }
+    n
+}
+
+test "a slow card plays in time after a frame or two and a quick one whole" {
+    let quick = Pace {}
+    assert count(play(mut quick, 300, 20.0, 3.0, as_told()), { level => level != 0 }) == 0
+    for whole in [40.0f32, 90.0, 300.0, 600.0] {
+        let pace = Pace {}
+        let late = count(play(mut pace, 300, whole, 3.0, as_told()), { level => whole * as_told()[level] + 3.0 > 33.3 })
+        std.test.assert_msg(late <= 3, "$whole ms: $late of 300 frames were late")
+    }
+    // A whole frame that costs far more than the simpler ones say comes late each time it is tried.
+    let steep: [f32; 6] = [1.0, 0.04, 0.03, 0.02, 0.01, 0.01]
+    let pace = Pace {}
+    let late = count(play(mut pace, 900, 200.0, 3.0, steep), { level => level == 0 })
+    std.test.assert_msg(late >= 2 && late <= 7, "$late of 900 frames were late")
+}
+
+test "detail comes back when the picture gets lighter" {
+    let pace = Pace {}
+    let _ = play(mut pace, 60, 300.0, 3.0, as_told())
+    assert pace.level(true) > 1
+    assert play(mut pace, 200, 10.0, 3.0, as_told())[199] == 0
+}
+
+priv fn took(ms: u64) -> Drawn { Drawn { whole_ns: ms * 1_000_000, gpu_ns: ms * 1_000_000, effects: EFFECTS, three: false } }
+
+test "a paused picture shows simply first only where the whole one takes long" {
+    let pace = Pace {}
+    pace.stood(took(30), 0)
+    assert pace.level(false) == 0
+    pace.stood(took(400), 0)
+    let simple = pace.level(false)
+    assert simple > 0
+    pace.stood(took(20), simple)
+    assert pace.level(false) == simple
+    pace.stood(took(30), 0)
+    assert pace.level(false) == 0
+}

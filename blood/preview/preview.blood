@@ -1,0 +1,263 @@
+/// The preview: a thread of its own owns the GPU renderer, follows the sound while playing and draws the exact frame when
+/// paused.
+namespace nz.preview
+
+/// The frame was drawn while playing.
+pub const FLAG_PLAYING: u32 = 1
+
+/// What the preview asks of the computer.
+pub bundle Host = { nz.engine.render.Rendering, Output }
+
+/// What `main` provides for `Host`, beside `std.tasks.PoolTasks` and a layer of `std.Log`. The layers have no state of the
+/// caller, since the preview's threads use them.
+pub bundle Live = { nz.engine.render.Live, CoreAudio, Output.Live }
+
+/// What `Live` is for tests and measurements: nothing reaches the speakers.
+pub bundle Quiet = { nz.engine.render.Live, CoreAudio, Output.Quiet }
+
+pub linear enum Msg {
+    Project(std.sync.Shared<nz.model.Project>)
+    Seek(i64)
+    Play
+    /// The preview's playback speed, below zero backwards; it plays at once. Not part of the project.
+    PlayAt(f64)
+    Pause
+    /// Available preview box in device pixels.
+    Resize(u32, u32)
+    /// The box of the preview window in device pixels while it is open; frames are drawn for the larger of the two.
+    WindowBox(Option<(u32, u32)>)
+    /// Draws the frame again, as something it reads from the cache was made.
+    Redraw
+    /// Reads the fonts again and draws the frame, after the user added a font.
+    Fonts
+    /// The share of the width, from the left, drawn without the clips' adjustments; `.None` ends the comparison.
+    Compare(Option<f32>)
+    /// The clip drawn without its chroma key while its screen's colour is picked; `.None` once it is.
+    Unkeyed(Option<nz.engine.render.Whole>)
+}
+
+/// Whether the person waits for a new picture, so a preview without a renderer tries to start one again.
+fn Msg.asks_for_a_picture(m: Msg) -> bool { m is .Project(_) | .Seek(_) | .Play | .PlayAt(_) }
+
+fn Msg.release(move m: Msg) {
+    match move m {
+        .Project(project) => std.sync.Shared.release(move project)
+        .Seek(_) | .Play | .PlayAt(_) | .Pause | .Resize(_, _) | .WindowBox(_) | .Redraw | .Fonts | .Compare(_) | .Unkeyed(_) => {}
+    }
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct Transport {
+    pub playing: bool = false
+    pub t_us: i64 = 0
+    /// The speed it plays at, below zero backwards; 1 when paused.
+    pub rate: f64 = 1.0
+    /// Counts the changes of playing and position; frames carry it, so a frame drawn before a change can be told.
+    pub generation: u32 = 0
+}
+
+/// What the preview thread reports.
+@derive(Eq, Show)
+pub enum Event {
+    Transport(Transport)
+    /// Why there is no picture; `.None` once the preview renders again after an error.
+    Error(Option<str>)
+    /// The plugin effects the preview now draws without, by name, whenever they change.
+    EffectsSkipped(Vec<str>)
+    /// The computer has a sound output, but it did not open, so playback is silent.
+    SoundFailed
+}
+
+/// What the preview's renderer is opened with, on its own thread and again after a failure.
+pub struct RendererOptions {
+    /// Where proxies, mattes and everything else clips need was prepared.
+    pub cache_dir: str
+    /// What a clip shows whose person matte is not made yet.
+    pub pending: nz.engine.render.Pending = .Original
+    /// The LUT library, for one other than Nuzky's own.
+    pub luts: Option<str> = .None
+    /// How many times slower than it is the GPU acts, for measurements.
+    pub slow_gpu: u32 = 1
+}
+
+pub fn RendererOptions.open(o: RendererOptions) -> nz.engine.render.Renderer needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let r = nz.engine.render.Renderer.for_preview()?
+    std.Log.info("Preview renderer on ${r.adapter_name()}")
+    r.use_proxies(o.cache_dir)
+    // Clips with a background show as recorded until their person outline is made.
+    r.use_mattes(o.cache_dir, o.pending)
+    // A plugin effect that holds the GPU longer is dropped, so the preview keeps going.
+    r.set_gpu_timeout(2_000_000_000)
+    if o.luts is .Some(dir) { r.use_luts(.Some(dir.clone())) }
+    if o.slow_gpu > 1 { r.slow_gpu(o.slow_gpu) }
+    r
+}
+
+/// What the preview thread last said, for a UI that starts to listen later.
+struct Said { transport: Transport = Transport {}, error: Option<str> = .None }
+
+/// The preview. It works until `Engine.close` or `Engine.finish`.
+pub linear struct Engine {
+    priv inbox: std.sync.Sink<Msg>
+    priv said: std.sync.Shared<std.sync.Mutex<Said>>
+    priv muted: std.sync.Shared<std.sync.Atomic<bool>>
+    priv thread: std.sys.Thread<()>
+}
+
+/// What the preview thread owns.
+linear struct Job {
+    inbox: std.sync.Channel<Msg>
+    said: std.sync.Shared<std.sync.Mutex<Said>>
+    muted: std.sync.Shared<std.sync.Atomic<bool>>
+    events: std.sync.Sink<Event>
+    screen: Screen
+    project: std.sync.Shared<nz.model.Project>
+    cache_dir: str
+}
+
+fn Job.release(move j: Job) {
+    let Job { inbox, said, muted, events, screen, project, .. } = move j
+    std.sync.Channel.close_drain(move inbox) { move m => Msg.release(move m) }
+    std.sync.Shared.release_mutex(move said)
+    std.sync.Shared.release_atomic(move muted)
+    std.sync.Sink.release(move events)
+    Screen.release(move screen)
+    std.sync.Shared.release(move project)
+}
+
+/// What the caller of a preview thread keeps of it.
+linear struct Wires { inbox: std.sync.Sink<Msg>, said: std.sync.Shared<std.sync.Mutex<Said>>, muted: std.sync.Shared<std.sync.Atomic<bool>> }
+
+fn wired(move events: std.sync.Sink<Event>, move screen: Screen, move project: std.sync.Shared<nz.model.Project>, cache_dir: str) -> (Wires, Job) {
+    let inbox = std.sync.Channel.unbounded<Msg>()
+    let wires = Wires { inbox: inbox.sink(), said: std.sync.Shared.new_mutex(Said {}), muted: std.sync.Shared.new_atomic(false) }
+    let job = Job {
+        inbox: move inbox, said: wires.said.share(), muted: wires.muted.share(), events: move events, screen: move screen, project: move project,
+        cache_dir: cache_dir.clone(),
+    }
+    (move wires, move job)
+}
+
+fn Wires.engine(move w: Wires, move thread: std.sys.Thread<()>) -> Engine {
+    let Wires { inbox, said, muted } = move w
+    Engine { inbox: move inbox, said: move said, muted: move muted, thread: move thread }
+}
+
+fn Wires.release(move w: Wires) {
+    let Wires { inbox, said, muted } = move w
+    std.sync.Sink.release(move inbox)
+    std.sync.Shared.release_mutex(move said)
+    std.sync.Shared.release_atomic(move muted)
+}
+
+/// Starts the preview of a project. `events` has to be unbounded, or what does not fit is lost.
+pub fn Engine.start(move events: std.sync.Sink<Event>, move screen: Screen, move project: std.sync.Shared<nz.model.Project>, options: RendererOptions) -> Engine needs { Host } fails { nz.model.Error } {
+    let (wires, job) = wired(move events, move screen, move project, options.cache_dir)
+    let drawing = Drawing { job: move job, options: options.clone(), kept: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share() }
+    match move std.sys.Thread.spawn(move drawing, .{ name: .Some("preview-engine") }, { move d => draws(move d) }) {
+        .Ok(thread) => Wires.engine(move wires, move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let Drawing { job, kept, graphics, .. } = move arg
+            Job.release(move job)
+            nz.engine.Handle.release(move kept)
+            nz.graphics.Handle.release(move graphics)
+            Wires.release(move wires)
+            fail nz.model.Error.new("Cannot start the preview: ${error.kind}")
+        }
+    }
+}
+
+linear struct Drawing { job: Job, options: RendererOptions, kept: nz.engine.Handle, graphics: nz.graphics.Handle }
+
+/// What the preview's thread uses beside what is kept, which it provides again.
+bundle Around = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.ff.Ff, nz.gpu.Wgpu, nz.graphics.Libraries,
+    nz.graphics.Pictures, std.tasks.Tasks, Output,
+}
+
+priv fn draws(move d: Drawing) needs { Around } {
+    let Drawing { job, options, kept, graphics } = move d
+    provide { nz.engine.Kept.Over(move kept), nz.graphics.Kept.Over(move graphics) } { draw_with(move job, options) }
+}
+
+priv fn draw_with(move job: Job, options: RendererOptions) needs { Host } {
+    let open = std.Vec.new_linear<nz.engine.render.Renderer>()
+    run(move job) { move ask => answered(mut open, options, move ask) }
+    std.Vec.drain_with(move open) { move r => nz.engine.render.Renderer.close(move r) }
+}
+
+priv fn answered(mut open: Vec<nz.engine.render.Renderer>, options: RendererOptions, move ask: Ask) -> Answer needs { Host } {
+    match move ask {
+        .Open => {
+            std.Vec.drain_with(std.mem.replace(mut open, std.Vec.new_linear<nz.engine.render.Renderer>())) { move r => nz.engine.render.Renderer.close(move r) }
+            match move (try options.open()) {
+                .Ok(r) => {
+                    open.push_linear(move r)
+                    Answer { made: .Ok([]) }
+                }
+                .Err(e) => Answer { made: .Err(e.clone()) }
+            }
+        }
+        .Fonts => {
+            if open.len_linear() > 0 { open[0].reload_fonts() }
+            Answer { made: .Ok([]) }
+        }
+        .Draw(shot) => {
+            let Shot { project, plan, reverse, compare, unkeyed } = move shot
+            let r = move std.Vec.try_pop(mut open)
+            let answer = Answer { made: .Ok([]) }
+            if move r is .Some(renderer) {
+                renderer.set_reverse(reverse)
+                renderer.set_compare(compare)
+                renderer.set_unkeyed(unkeyed)
+                renderer.set_simpler(plan.simpler)
+                answer.made = project.with() { p => try renderer.render(p, plan.shows_us, plan.width, plan.height, plan.wait, plan.playing) }
+                answer.skipped = renderer.skipped_effects()
+                answer.gpu_ns = renderer.drawing_ns()
+                let (effects, three) = renderer.drew()
+                answer.effects = effects
+                answer.three = three
+                open.push_linear(move renderer)
+            }
+            std.sync.Shared.release(move project)
+            answer
+        }
+    }
+}
+
+pub fn Engine.send(e: Engine, move msg: Msg) {
+    match move e.inbox.send(move msg) {
+        .Ok(_) => {}
+        .Err(.Closed { item }) => Msg.release(move item)
+        .Err(.Full { item }) => Msg.release(move item)
+    }
+}
+
+pub fn Engine.transport(e: Engine) -> Transport { e.said.with_mutex() { mut s => s.transport } }
+
+/// Why the preview is unavailable, for a UI that starts to listen after the event.
+pub fn Engine.error(e: Engine) -> Option<str> { e.said.with_mutex() { mut s => s.error.clone() } }
+
+/// Silences playback on this computer only; the project and the export keep their sound.
+pub fn Engine.set_muted(e: Engine, muted: bool) { raise(e.muted, muted) }
+
+pub fn Engine.muted(e: Engine) -> bool { is_up(e.muted) }
+
+/// Whether the preview thread is gone although nobody closed it, which only a bug does in a program built as a library.
+pub fn Engine.stopped(e: Engine) -> bool { std.sys.Thread.is_finished(e.thread) }
+
+/// Ends the preview without waiting for the frame it draws.
+pub fn Engine.close(move e: Engine) needs { nz.engine.Kept } { nz.engine.leave(Engine.told_to_end(move e)) }
+
+/// Ends the preview and waits until its renderer, its decoders and its sound are gone.
+pub fn Engine.finish(move e: Engine) { std.sys.Thread.join(Engine.told_to_end(move e)) }
+
+priv fn Engine.told_to_end(move e: Engine) -> std.sys.Thread<()> {
+    let Engine { inbox, said, muted, thread } = move e
+    inbox.close()
+    std.sync.Sink.release(move inbox)
+    std.sync.Shared.release_mutex(move said)
+    std.sync.Shared.release_atomic(move muted)
+    thread
+}

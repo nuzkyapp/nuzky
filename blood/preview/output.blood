@@ -1,0 +1,76 @@
+namespace nz.preview
+
+/// A sound output that takes 48 kHz sound, open until `Output.close`.
+@derive(Copy) pub struct Stream { sound: SoundHandle, channels: u32 }
+
+/// How far an output has come: the frames it took, when it took the last of them on the clock of `std.sys.Clock.now`, and
+/// how much later a frame it takes is heard.
+@derive(Copy, Eq, Show) pub struct Heard { pub frames: u64, pub at_ns: u64, pub latency_ns: u64 }
+
+/// Where playback goes. The sound a stream takes is the clock of playback.
+pub shareable service Output {
+    /// How many channels the computer's sound output has; `.None` when it has no output.
+    fn channels() -> Option<u32>
+    /// A stream of one or two channels that holds `frames` of sound and does not play yet.
+    fn create(channels: u32, frames: u64, muted: bool) -> Stream fails { nz.model.Error }
+    /// Starts to take what is written.
+    fn play(s: Stream) fails { nz.model.Error }
+    /// Gives as many samples as there is room for, and answers how many. One thread writes.
+    fn write(s: Stream, samples: [f32]) -> u64
+    /// Silences the output, which goes on taking sound.
+    fn mute(s: Stream, muted: bool)
+    fn heard(s: Stream) -> Heard
+    /// Whether the output it plays on is gone and there is no other.
+    fn lost(s: Stream) -> bool
+    fn close(s: Stream)
+}
+
+/// The system's default output, which follows the person's choice. Core Audio converts to the rate of the device.
+pub layer Output.Live: Output needs { CoreAudio } {
+    fn channels() -> Option<u32> {
+        let device = CoreAudio.device(0)
+        if device == 0 { .None } else { .Some(CoreAudio.format(device, 0).channels) }
+    }
+    fn create(channels: u32, frames: u64, muted: bool) -> Stream fails { nz.model.Error } { stream(channels, frames, muted)? }
+    fn play(s: Stream) fails { nz.model.Error } {
+        let status = CoreAudio.sound_play(s.sound, nz.model.SAMPLE_RATE.to_f64())
+        if status != 0 { fail nz.model.Error.new("Core Audio error $status") }
+    }
+    fn write(s: Stream, samples: [f32]) -> u64 { CoreAudio.sound_put(s.sound, samples) }
+    fn mute(s: Stream, muted: bool) { CoreAudio.sound_mute(s.sound, muted) }
+    fn heard(s: Stream) -> Heard { heard_of(s) }
+    fn lost(s: Stream) -> bool { CoreAudio.sound_gone(s.sound) != 0 }
+    fn close(s: Stream) { CoreAudio.sound_close(s.sound) }
+}
+
+priv const QUIET_FRAMES: u64 = 512
+priv const QUIET_NS: u64 = 10_666_667
+
+/// Takes sound at the pace of a device, in its buffers of 512 frames, and plays it nowhere: for tests and measurements.
+pub layer Output.Quiet: Output needs { CoreAudio, std.sys.Clock } {
+    fn channels() -> Option<u32> { .Some(2) }
+    fn create(channels: u32, frames: u64, muted: bool) -> Stream fails { nz.model.Error } { stream(channels, frames, muted)? }
+    fn play(_s: Stream) fails { nz.model.Error } {}
+    fn write(s: Stream, samples: [f32]) -> u64 {
+        let due = CoreAudio.sound_last(s.sound) + QUIET_NS
+        let buffer: [f32; 1024] = [0.0; 1024]
+        while due <= std.sys.Clock.now() {
+            CoreAudio.sound_take(s.sound, mut buffer[0..QUIET_FRAMES * s.channels.to_u64()], due)
+            due += QUIET_NS
+        }
+        CoreAudio.sound_put(s.sound, samples)
+    }
+    fn mute(s: Stream, muted: bool) { CoreAudio.sound_mute(s.sound, muted) }
+    fn heard(s: Stream) -> Heard { heard_of(s) }
+    fn lost(_s: Stream) -> bool { false }
+    fn close(s: Stream) { CoreAudio.sound_close(s.sound) }
+}
+
+fn stream(channels: u32, frames: u64, muted: bool) -> Stream needs { CoreAudio } fails { nz.model.Error } {
+    let .Some(sound) = CoreAudio.sound_new(channels, frames, muted) else { fail nz.model.Error.new("There is no memory left for the sound") }
+    Stream { sound, channels }
+}
+
+fn heard_of(s: Stream) -> Heard needs { CoreAudio } {
+    Heard { frames: CoreAudio.sound_heard(s.sound), at_ns: CoreAudio.sound_last(s.sound), latency_ns: CoreAudio.sound_latency(s.sound) }
+}
