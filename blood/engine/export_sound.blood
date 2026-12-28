@@ -1,0 +1,269 @@
+/// The sound of an export: the project's mix, levelled to a loudness or with only its peaks held.
+namespace nz.engine.export
+
+/// Ceiling in dBTP the limiter holds the levelled mix under. The AAC encoder adds peaks of its own: decoded files measured
+/// 0.2 to 0.4 dB over the ceiling for speech, 0.8 dB for music and up to 1.6 dB for limited bursts of broadband noise such
+/// as claps, so -3 keeps all of them under -1 dBTP.
+const LIMITER_CEILING_DB: f64 = -3.0
+/// Ceiling in dBTP of an export that keeps the project's levels: only peaks a lossy encoder would lift over full scale are
+/// held, such as those of a recording that is overdriven already.
+priv const KEPT_CEILING_DB: f64 = -1.0
+/// The most a quiet timeline is raised, so near silence never turns into loud noise.
+priv const MAX_GAIN_DB: f64 = 24.0
+/// Close enough to the target to stop measuring; AAC moves the level by about as much.
+priv const TOLERANCE_LU: f64 = 0.1
+/// The most the limiter may move the tracks of the mix against each other, such as speech and the music between it. A mix
+/// whose loudest track has no room up to the target stays under it: more gain would only bring the rest up to it. Nobody
+/// hears 1 dB.
+priv const BALANCE_LU: f64 = 1.0
+/// Levelled passes at most after the first measurement. Speech lands in one or two; sound whose loudness sits in the peaks
+/// the limiter holds takes more.
+priv const LEVELLING_PASSES: u64 = 6
+/// Part of the progress bar the loudness passes take before rendering starts: they took 1 % of a 47 s Reels export in a
+/// release build and 4 % in a debug one.
+priv const LOUDNESS_SHARE: f32 = 0.05
+/// Part of the progress bar the loudness passes take in an export of the sound alone, which writes as fast as it mixes, as
+/// each pass does.
+priv const SOUND_LOUDNESS_SHARE: f32 = 0.5
+/// Audio between cancellation checks in the loudness passes, in frames (one second).
+priv const MEASURE_CHUNK: u64 = 48_000
+
+/// The sound that goes into the file: the project mix as it plays for a lossless file, else that mix at a fixed gain through
+/// the true-peak limiter, frame for frame in step with the timeline: the limiter's look-ahead is read before the first frame
+/// comes out.
+linear struct Sound {
+    mixers: nz.engine.audio.Mixers
+    limited: bool = false
+    gain: f32 = 1.0
+    limiter: nz.engine.loudness.Limiter
+    /// Timeline frame the mixer reads next.
+    read: i64 = 0
+    input: Vec<f32> = []
+}
+
+fn Sound.close(move s: Sound) {
+    let Sound { mixers, .. } = move s
+    nz.engine.audio.Mixers.close(move mixers)
+}
+
+/// The mix as it plays.
+fn Sound.plain(cache_dir: str) -> Sound { Sound { mixers: nz.engine.audio.Mixers.one(cache_dir), limiter: nz.engine.loudness.Limiter.new(1.0) } }
+
+/// Raised by `gain_db`, starting at timeline frame `from_`.
+fn Sound.leveled(move mixers: nz.engine.audio.Mixers, project: nz.model.Project, gain_db: f64, from_: i64) -> Sound needs { nz.engine.audio.Mixing, std.sys.Threads } {
+    under(LIMITER_CEILING_DB, move mixers, project, gain_db, from_)
+}
+
+/// The project's own levels, with only their peaks held.
+fn Sound.held(move mixers: nz.engine.audio.Mixers, project: nz.model.Project, from_: i64) -> Sound needs { nz.engine.audio.Mixing, std.sys.Threads } {
+    under(KEPT_CEILING_DB, move mixers, project, 0.0, from_)
+}
+
+priv fn under(ceiling_db: f64, move mixers: nz.engine.audio.Mixers, project: nz.model.Project, gain_db: f64, from_: i64) -> Sound needs { nz.engine.audio.Mixing, std.sys.Threads } {
+    let ahead = nz.engine.loudness.Limiter.LATENCY
+    let sound = Sound {
+        mixers: move mixers, limited: true, gain: nz.engine.loudness.db_to_gain(gain_db),
+        limiter: nz.engine.loudness.Limiter.new(nz.engine.loudness.db_to_gain(ceiling_db)), input: std.Vec.filled<f32>(ahead * 2, 0.0),
+    }
+    sound.mixers.mix_unclipped(project, from_, mut sound.input.view_of_mut())
+    sound.read = from_ + ahead.to_i64()
+    for i in 0..ahead { let _ = sound.limiter.push([sound.input[i * 2] * sound.gain, sound.input[i * 2 + 1] * sound.gain]) }
+    sound
+}
+
+/// The timeline from `pos`, which must continue where the previous call ended.
+fn Sound.fill(mut s: Sound, project: nz.model.Project, pos: i64, mut out: [f32]) needs { nz.engine.audio.Mixing, std.sys.Threads } {
+    if !s.limited {
+        s.mixers.mix(project, pos, mut out)
+        return
+    }
+    if s.input.len() != out.len() { s.input = std.Vec.filled<f32>(out.len(), 0.0) }
+    s.mixers.mix_unclipped(project, s.read, mut s.input.view_of_mut())
+    s.read += (out.len() / 2).to_i64()
+    for i in 0..out.len() / 2 {
+        if s.limiter.push([s.input[i * 2] * s.gain, s.input[i * 2 + 1] * s.gain]) is .Some(frame) {
+            out[i * 2] = frame[0]
+            out[i * 2 + 1] = frame[1]
+        }
+    }
+}
+
+/// Loudness of the timeline frames `samples` and of their blocks, read in one-second chunks from `fill`.
+priv fn measure(samples: (i64, i64), cancel: std.sync.Atomic<bool>, fill: (i64, mut [f32]) -> (), report: (f32) -> ()) -> (nz.engine.loudness.Loudness, Vec<f64>) fails { nz.engine.Error } {
+    let meter = nz.engine.loudness.Meter.new()
+    let chunk = std.Vec.filled<f32>(MEASURE_CHUNK * 2, 0.0)
+    let total = samples.1 - samples.0
+    let pos = samples.0
+    while pos < samples.1 {
+        check_cancel(cancel)?
+        let frames = std.num.min(MEASURE_CHUNK, (samples.1 - pos).to_u64())
+        fill(pos, mut chunk.slice_mut(0, frames * 2))
+        meter.push(chunk.view_of()[0..frames * 2])
+        pos += frames.to_i64()
+        report((pos - samples.0).to_f32() / total.to_f32())
+    }
+    nz.engine.loudness.Meter.finish_with_blocks(move meter)
+}
+
+/// The blocks of each track that sounds in the timeline frames `samples`, by itself as it plays in the mix; none for a
+/// single track, whose levels are no balance anybody set, so the limiter may even them out.
+priv fn tracks_alone(project: nz.model.Project, cache_dir: str, samples: (i64, i64), cancel: std.sync.Atomic<bool>) -> Vec<Vec<f64>> needs { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff } fails { nz.engine.Error } {
+    let duration = project.duration_us()
+    let places: Vec<u64> = []
+    for place in 0..project.tracks.len() {
+        let track = project.tracks[place]
+        if track.clips.find_index({ clip => is_heard(track, clip, duration) }) is .Some(_) { places.push(place) }
+    }
+    if places.len() < 2 { return [] }
+    let mixers = nz.engine.audio.Mixers.several(cache_dir, project)
+    defer nz.engine.audio.Mixers.close(move mixers)
+    let out: Vec<Vec<f64>> = []
+    for place in places {
+        mixers.only(place)
+        let (_, blocks) = measure(samples, cancel, { pos, out => mixers.mix(project, pos, mut out) }, { _ => {} })?
+        out.push(blocks)
+    }
+    out
+}
+
+/// A gain tried for the mix, and how far under the target loudness and the balance's limit it left it.
+@derive(Copy) priv struct Pass { gain: f64, loudness: f64, balance: f64 }
+
+/// How much more a pass could be raised. The balance counts only once a pass changed it too much; until then the loudness
+/// leads.
+priv fn Pass.room(p: Pass, unbalanced: bool) -> f64 { if unbalanced { std.f64.min(p.loudness, p.balance) } else { p.loudness } }
+
+/// The pass nearest to the target, of all or of those over or under it.
+priv fn nearest(tried: [Pass], unbalanced: bool, over: Option<bool>) -> Option<Pass> {
+    let best: Option<Pass> = .None
+    for pass in tried {
+        let room = pass.room(unbalanced)
+        if over is .Some(side) && (room <= 0.0) != side { continue }
+        if best is .Some(b) && b.room(unbalanced).abs() <= room.abs() { continue }
+        best = .Some(pass)
+    }
+    best
+}
+
+/// Gain in dB that brings the timeline frames `samples` to `target` LUFS once the limiter has held its peaks, or as near as
+/// it gets without changing the balance of the mix by more than `BALANCE_LU`, from audio-only passes: the mix as it plays,
+/// then the levelled mix until it lands there. Silence stays silence: with nothing above the -70 LUFS gate there is no gain.
+priv fn plan_gain(
+    project: nz.model.Project, cache_dir: str, samples: (i64, i64), target: f64, cancel: std.sync.Atomic<bool>, report: (f32) -> (),
+) -> f64 needs { nz.engine.audio.Mixing, std.sys.Threads, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    let passes = (1 + LEVELLING_PASSES).to_f32()
+    let (source, blocks) = as_it_plays(project, cache_dir, samples, cancel, { f => report(f / passes) })?
+    let .Some(lufs) = source.integrated else {
+        std.Log.info("Loudness: nothing above -70 LUFS, exported as it is")
+        return 0.0
+    }
+    let gain = std.f64.min(target - lufs, MAX_GAIN_DB)
+    std.Log.info("Loudness: timeline ${two(lufs)} LUFS, ${two(source.true_peak_db())} dBTP; gain ${signed(gain)} dB")
+    // The limiter has nothing to hold, so the gain lands exactly.
+    if source.true_peak_db() + gain <= LIMITER_CEILING_DB { return gain }
+    // The limiter takes away part of every step up, more the harder it works, and more of the loud passages. The loudness
+    // still only grows with the gain, and so does the change of the balance, so the passes close in on the most gain both
+    // have room for from both sides. The limiter holds nothing yet at the gain that takes the peaks to its ceiling.
+    let tracks = tracks_alone(project, cache_dir, samples, cancel)?
+    let free = LIMITER_CEILING_DB - source.true_peak_db()
+    let tried: Vec<Pass> = [Pass { gain: free, loudness: target - lufs - free, balance: BALANCE_LU }]
+    let best = gain
+    for pass in 1..=LEVELLING_PASSES {
+        let at = pass.to_f32()
+        let (result, held) = raised(project, cache_dir, samples, gain, cancel, { f => report((at + f) / passes) })?
+        let .Some(got) = result.integrated else { break }
+        let change = nz.engine.loudness.balance_change(blocks, held, gain, tracks)
+        std.Log.info("Loudness pass $pass: gain ${signed(gain)} dB gives ${two(got)} LUFS, ${two(result.true_peak_db())} dBTP, balance ${two(change)} LU off")
+        let last = tried[tried.len() - 1]
+        let now = Pass { gain, loudness: target - got, balance: BALANCE_LU - change }
+        tried.push(now)
+        let unbalanced = tried.find_index({ one => one.balance < 0.0 }) is .Some(_)
+        if nearest(tried.view_of()[1..tried.len()], unbalanced, .None) is .Some(closest) { best = closest.gain }
+        let left = now.room(unbalanced)
+        if left.abs() <= TOLERANCE_LU || (left > 0.0 && gain >= MAX_GAIN_DB) { break }
+        let before = last.room(unbalanced)
+        let slope = if (gain - last.gain).abs() > 1e-6 && before != left { std.f64.min(std.f64.max((before - left) / (gain - last.gain), 0.1), 1.0) } else { 1.0 }
+        let next = gain + left / slope
+        if nearest(tried, unbalanced, .Some(false)) is .Some(low) && nearest(tried, unbalanced, .Some(true)) is .Some(high) && !(low.gain < next && next < high.gain) {
+            let (a, b) = (low.room(unbalanced), high.room(unbalanced))
+            next = low.gain + a * (high.gain - low.gain) / (a - b)
+        }
+        gain = std.f64.min(next, MAX_GAIN_DB)
+    }
+    best
+}
+
+priv fn as_it_plays(
+    project: nz.model.Project, cache_dir: str, samples: (i64, i64), cancel: std.sync.Atomic<bool>, report: (f32) -> (),
+) -> (nz.engine.loudness.Loudness, Vec<f64>) needs { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff } fails { nz.engine.Error } {
+    let mixers = nz.engine.audio.Mixers.several(cache_dir, project)
+    defer nz.engine.audio.Mixers.close(move mixers)
+    measure(samples, cancel, { pos, out => mixers.mix(project, pos, mut out) }, report)?
+}
+
+priv fn raised(
+    project: nz.model.Project, cache_dir: str, samples: (i64, i64), gain: f64, cancel: std.sync.Atomic<bool>, report: (f32) -> (),
+) -> (nz.engine.loudness.Loudness, Vec<f64>) needs { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff } fails { nz.engine.Error } {
+    let sound = Sound.leveled(nz.engine.audio.Mixers.several(cache_dir, project), project, gain, samples.0)
+    defer Sound.close(move sound)
+    measure(samples, cancel, { pos, out => sound.fill(project, pos, mut out) }, report)?
+}
+
+priv fn two(x: f64) -> str { std.text.fmt_f64_fixed_ties_even(x, 2) }
+
+priv fn signed(x: f64) -> str { if x >= 0.0 { "+${two(x)}" } else { two(x) } }
+
+/// The sound alone of the part `span` of the timeline, mixed as it plays, in `format`. With a target loudness it is levelled
+/// as a delivery preset levels a video: measured first, then through the true-peak limiter. In WAV and FLAC louder than full
+/// scale is clipped, as the speakers clip it in the preview.
+priv fn write_sound(
+    project: nz.model.Project, cache_dir: str, out: str, format: AudioFormat, loudness: AudioLoudness, cancel: std.sync.Atomic<bool>, progress: (ExportProgress) -> (), span: (i64, i64),
+) -> nz.engine.check.Measured needs { nz.engine.audio.Mixing, std.sys.Threads, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    let first = nz.engine.audio.us_to_samples(span.0)
+    let total = nz.engine.audio.us_to_samples(span.1) - first
+    let _ = format.encoder()?
+    let target = loudness.lufs()
+    let render_start = if target is .Some(_) { SOUND_LOUDNESS_SHARE } else { 0.0 }
+    let gain = if target is .Some(lufs) {
+        plan_gain(project, cache_dir, (first, first + total), lufs, cancel, { f => progress(ExportProgress { phase: .Loudness, frame: 0, total_frames: 0, fraction: f * SOUND_LOUDNESS_SHARE }) })?
+    } else {
+        0.0
+    }
+    let sound = if target is .Some(_) {
+        Sound.leveled(nz.engine.audio.Mixers.one(cache_dir), project, gain, first)
+    } else if format.is_lossy() {
+        Sound.held(nz.engine.audio.Mixers.one(cache_dir), project, first)
+    } else {
+        Sound.plain(cache_dir)
+    }
+    defer Sound.close(move sound)
+    let file = SoundWriter.create(out, format)?
+    let watch = nz.engine.check.Watch.new(project.canvas.fps, span.0, span.1 - span.0)
+    let wrote = try write_mix(mut file, mut sound, mut watch, project, first, total, cancel, { share => progress(ExportProgress { phase: .Rendering, frame: 0, total_frames: 0, fraction: render_start + (1.0 - render_start) * share }) })
+    if wrote is .Err(e) {
+        SoundWriter.close(move file)
+        fail e.clone()
+    }
+    SoundWriter.finish(move file)?
+    nz.engine.check.Watch.finish(move watch)
+}
+
+priv fn write_mix(
+    mut file: SoundWriter, mut sound: Sound, mut watch: nz.engine.check.Watch, project: nz.model.Project, first: i64, total: i64, cancel: std.sync.Atomic<bool>, report: (f32) -> (),
+) needs { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff } fails { nz.engine.Error } {
+    let step = file.step()
+    let mix = std.Vec.filled<f32>(step * 2, 0.0)
+    let (pos, reported): (i64, i64) = (0, 0)
+    while pos < total {
+        check_cancel(cancel)?
+        let frames = std.num.min(step, (total - pos).to_u64())
+        sound.fill(project, first + pos, mut mix.slice_mut(0, frames * 2))
+        watch.sound(pos, mix.view_of()[0..frames * 2])
+        file.write(pos, mix.view_of()[0..frames * 2])?
+        pos += frames.to_i64()
+        if pos - reported >= MEASURE_CHUNK.to_i64() || pos >= total {
+            reported = pos
+            report(pos.to_f32() / total.to_f32())
+        }
+    }
+}

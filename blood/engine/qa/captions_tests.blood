@@ -1,0 +1,28 @@
+/// Findings about a graphic beside the captions, whose boxes the renderer tells.
+namespace nz.engine.qa.captions
+
+/// Adds a graphic and answers what is wrong with it, taking it away again.
+priv fn found_of(mut p: nz.model.Project, scene: str, start_us: i64) -> Vec<nz.model.edit.Finding> needs { nz.engine.qa.Drawing, nz.graphics.Stage } fails { nz.model.Error } {
+    let id = nz.engine.qa.edit(mut p, "{\"type\": \"addGraphic\", \"startUs\": $start_us, \"durationUs\": 3000000, \"scene\": $scene}")?[0].clone()
+    let found = if p.clip(id) is .Some(clip) { nz.graphics.check.findings(p, clip) } else { [] }
+    let _ = nz.engine.qa.edit(mut p, "{\"type\": \"deleteClips\", \"clipIds\": [\"$id\"]}")?
+    found
+}
+
+priv fn title(artboard: str, moves: str) -> str { "{\"artboard\": $artboard, \"root\": {\"type\": \"text\", \"role\": \"title\", \"text\": \"Title\"$moves}}" }
+
+test "a centred graphic a little beside centred captions is off centre" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = nz.model.Project.new("p")
+        p.canvas.width = 1080
+        p.canvas.height = 1920
+        let _ = nz.engine.qa.edit(mut p, r##"{"type": "addCaptions", "segments": [{"startUs": 0, "endUs": 9000000, "text": "said here", "words": []}], "style": {"fontSize": 60, "color": "#ffffff"}}"##)?
+        let found = found_of(mut p, title(r#"{"anchor": "top"}"#, ""), 0)?
+        std.test.assert_msg(found.len() == 1 && found[0].kind == "off_centre" && found[0].message.contains("add 48 "), "${[f.message.clone() for f in found]}")
+        let beside = r#"{"anchor": "top", "offset": [48, 0]}"#
+        for fine in [
+            title(beside, ""), title(r#"{"anchor": "topLeft"}"#, ""), title(r#"{"anchor": "top", "w": 672}"#, ""), r#"{"three": {"objects": [{"type": "sphere", "radius": 2}]}}"#,
+            title(beside, r#", "enter": "slide", "exit": "slide""#), title(beside, r#", "enter": "wipe", "exit": "wipe""#),
+        ] { std.test.assert_msg(found_of(mut p, fine, 4_000_000)?.is_empty(), fine) }
+    }
+}

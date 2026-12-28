@@ -1,0 +1,317 @@
+/// A recap: a short vertical video of how a video was cut. The recording races over a bar of its whole length; each cut slows
+/// down on screen, strikes its words and then snaps shut on the bar with a quick swish, so the bar and the number at its end
+/// shrink to the new length, which lands big before a sample of the finished cut closes it. Its pictures come from the
+/// renderer of preview and export, so the recording and the cut look as they do in the app.
+namespace nz.engine.recap
+
+/// What a recap shows. `cuts` and `words` are on the timeline of `before`.
+pub struct Recap {
+    pub before: nz.model.Project
+    pub after: nz.model.Project
+    /// Time of `before` that `after` no longer plays, in order, apart and not touching.
+    pub cuts: Vec<RecapCut> = []
+    /// The transcript of `before`, in order; empty when `transcribed` is false.
+    pub words: Vec<RecapWord> = []
+    /// Every file a cut touches has a transcript, so words, retakes and pauses are known.
+    pub transcribed: bool = false
+    /// Built-in sounds the recap plays: a short swish as each cut snaps shut, a whoosh between its parts and a soft hit as the
+    /// new length lands.
+    pub swish: Option<nz.model.Asset> = .None
+    pub whoosh: Option<nz.model.Asset> = .None
+    pub land: Option<nz.model.Asset> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct RecapCut {
+    pub start_us: i64
+    pub end_us: i64
+    /// Transcript words whose middle falls in the cut.
+    pub words: u64
+    /// Retakes the cut removed: attempts at a sentence said again later, and whole takes.
+    pub retakes: u64
+}
+
+@derive(Eq, Show)
+pub struct RecapWord {
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+    /// Its middle falls in a cut.
+    pub removed: bool
+}
+
+/// What a recap counts, the same numbers the run summary gives.
+@derive(Copy, Eq, Show)
+pub struct RecapTotals {
+    pub before_us: i64
+    pub after_us: i64
+    /// `.None` while a file a cut touches has no transcript.
+    pub words: Option<u64>
+    pub retakes: Option<u64>
+    /// Cuts without a word.
+    pub pauses: Option<u64>
+}
+
+pub fn Recap.totals(r: Recap) -> RecapTotals {
+    let (words, retakes, pauses): (u64, u64, u64) = (0, 0, 0)
+    for cut in r.cuts {
+        words += cut.words
+        retakes += cut.retakes
+        if cut.words == 0 { pauses += 1 }
+    }
+    let totals = RecapTotals { before_us: r.before.duration_us(), after_us: r.after.duration_us(), words: .None, retakes: .None, pauses: .None }
+    if r.transcribed { RecapTotals { words: .Some(words), retakes: .Some(retakes), pauses: .Some(pauses), ..totals } } else { totals }
+}
+
+@derive(Copy, Eq, Show)
+pub struct RecapOptions {
+    /// A short card with nuzky.app at the end.
+    pub end_card: bool = false
+    pub replace_existing: bool = false
+    /// Writes over the credits file beside it, which is agreed to on its own.
+    pub replace_credits: bool = false
+}
+
+priv const HOOK_US: i64 = 1_000_000
+/// The recording plays at least this fast and takes at most this long.
+priv const FAST_MIN_US: i64 = 2_500_000
+priv const FAST_MAX_US: i64 = 5_000_000
+priv const LANDING_US: i64 = 1_600_000
+/// The finished cut plays at most this long.
+pub const SAMPLE_MAX_US: i64 = 4_000_000
+priv const END_CARD_US: i64 = 1_500_000
+/// A cut stays on screen this long when there is room, so it is seen while the recording races past it.
+priv const CUT_SCREEN_US: i64 = 400_000
+/// Cuts at most this many pixels of the bar apart go as one piece, which is drawn at least this wide.
+priv const MERGE_PX: f64 = 10.0
+priv const PIECE_MIN_PX: f32 = 6.0
+
+/// A cut steps the picture back this fast, it springs back this fast after, and its piece of the bar snaps shut this fast
+/// once it has played.
+priv const RECEDE_US: i64 = 220_000
+priv const RETURN_US: i64 = 320_000
+priv const SNAP_US: i64 = 280_000
+/// The picture stays back between pieces closer together than this, so it never comes back for less than 200 ms.
+priv const STAY_BACK_US: i64 = 520_000
+
+/// One cut as the recap shows it, or several so close on the bar that they go as one.
+@derive(Copy, Eq, Show)
+priv struct Piece {
+    start_us: i64
+    end_us: i64
+    /// What its cuts removed; less than its span when it holds several, with kept footage between them.
+    removed_us: i64
+    words: u64
+    retakes: u64
+    cuts: u64 = 1
+}
+
+priv fn length(p: Piece) -> i64 { p.end_us - p.start_us }
+
+/// How the recording races: each piece slows down to stay on screen and the kept footage takes the rest.
+priv struct Race {
+    pieces: Vec<Piece>
+    /// When each piece is on screen, from the start of the race.
+    shown: Vec<(i64, i64)>
+    /// Kept recording over the race time it takes.
+    kept_us: i64
+    kept_screen_us: i64
+    length: i64
+}
+
+priv fn race_of(recap: Recap) -> Race {
+    let before = std.num.max(recap.before.duration_us(), 1)
+    let merge = (MERGE_PX / BAR_W.to_f64() * before.to_f64()).to_i64()
+    let pieces: Vec<Piece> = []
+    for cut in recap.cuts {
+        let n = pieces.len()
+        if n > 0 && cut.start_us - pieces[n - 1].end_us <= merge {
+            pieces[n - 1].end_us = cut.end_us
+            pieces[n - 1].removed_us += cut.end_us - cut.start_us
+            pieces[n - 1].words += cut.words
+            pieces[n - 1].retakes += cut.retakes
+            pieces[n - 1].cuts += 1
+        } else {
+            pieces.push(Piece { start_us: cut.start_us, end_us: cut.end_us, removed_us: cut.end_us - cut.start_us, words: cut.words, retakes: cut.retakes })
+        }
+    }
+    let fast = std.num.min(std.num.clamp(before / 6, FAST_MIN_US, FAST_MAX_US), before)
+    // The pieces take at most half the race, so with many cuts the kept recording still reads.
+    let budget = fast / 2 / std.num.max(pieces.len().to_i64(), 1)
+    let screens = [std.num.min(std.num.min(length(p), CUT_SCREEN_US), budget) for p in pieces]
+    let (cut_us, screen_us): (i64, i64) = (0, 0)
+    for i in 0..pieces.len() {
+        cut_us += length(pieces[i])
+        screen_us += screens[i]
+    }
+    let kept_us = std.num.max(before - cut_us, 1)
+    // Never slower than it was recorded.
+    let kept_screen_us = std.num.max(std.num.min(fast - screen_us, kept_us), 1)
+    let shown: Vec<(i64, i64)> = []
+    let (t, at): (i64, i64) = (0, 0)
+    for i in 0..pieces.len() {
+        t += scale(pieces[i].start_us - at, kept_screen_us, kept_us)
+        shown.push((t, t + screens[i]))
+        t += screens[i]
+        at = pieces[i].end_us
+    }
+    // The last piece snaps shut and the picture springs back before the race ends.
+    let least = if shown.is_empty() { 0 } else { shown[shown.len() - 1].1 + RETURN_US }
+    Race { pieces, shown, kept_us, kept_screen_us, length: std.num.max(t + scale(before - at, kept_screen_us, kept_us), least) }
+}
+
+/// The recording's time at `t` of the race, its speed there and the piece on screen.
+priv fn race_at(r: Race, t: i64) -> (i64, f64, Option<u64>) {
+    let (from_t, from_at): (i64, i64) = (0, 0)
+    for i in 0..r.pieces.len() {
+        let (piece, shown) = (r.pieces[i], r.shown[i])
+        if t < shown.0 { break }
+        if t < shown.1 {
+            let screen = std.num.max(shown.1 - shown.0, 1)
+            return (piece.start_us + scale(t - shown.0, length(piece), screen), length(piece).to_f64() / screen.to_f64(), .Some(i))
+        }
+        from_t = shown.1
+        from_at = piece.end_us
+    }
+    (from_at + scale(t - from_t, r.kept_us, r.kept_screen_us), r.kept_us.to_f64() / r.kept_screen_us.to_f64(), .None)
+}
+
+/// How far each piece has snapped shut at `t` of the race, 0 to 1.
+priv fn snapped_at(r: Race, t: i64) -> Vec<f32> { [ease_in_out(share(t - shown.1, SNAP_US)) for shown in r.shown] }
+
+/// How far the picture has stepped back at `t`: in while a piece plays, back out after it, or staying back when the next
+/// piece comes soon, so many cuts close together do not flicker.
+priv fn receded(r: Race, t: i64) -> f32 {
+    let most: f32 = 0.0
+    for i in 0..r.shown.len() {
+        let (from_, to) = r.shown[i]
+        let soon = i + 1 < r.shown.len() && r.shown[i + 1].0 - to < STAY_BACK_US && t < r.shown[i + 1].1
+        let back: f32 = if t >= from_ && t < to {
+            ease_out(share(t - from_, RECEDE_US))
+        } else if t < to {
+            0.0
+        } else if soon {
+            1.0
+        } else {
+            1.0 - ease_out(share(t - to, RETURN_US))
+        }
+        most = std.f32.max(most, back)
+    }
+    most
+}
+
+/// `us` of a stretch `from_` long as it falls in one `to` long.
+priv fn scale(us: i64, to: i64, from_: i64) -> i64 {
+    let whole = std.num.max(from_, 1)
+    us / whole * to + us % whole * to / whole
+}
+
+/// How much of `over` has passed at `us`, 0 to 1.
+priv fn share(us: i64, over: i64) -> f32 { std.f32.clamp(us.to_f32() / over.to_f32(), 0.0, 1.0) }
+
+priv fn ease_out(x: f32) -> f32 {
+    let left = 1.0 - x
+    1.0 - left * left * left
+}
+
+priv fn ease_in_out(x: f32) -> f32 {
+    if x < 0.5 { return 4.0 * x * x * x }
+    let left = -2.0 * x + 2.0
+    1.0 - left * left * left / 2.0
+}
+
+priv fn lerp(a: f32, b: f32, x: f32) -> f32 { a + (b - a) * x }
+
+/// The parts of a recap, as lengths: the opening, the recording racing, the landing of the new length, the finished cut and
+/// the end card (0 when off).
+pub fn sections(recap: Recap, end_card: bool) -> [i64; 5] {
+    [HOOK_US, race_of(recap).length, LANDING_US, std.num.min(recap.after.duration_us(), SAMPLE_MAX_US), if end_card { END_CARD_US } else { 0 }]
+}
+
+pub fn duration_us(recap: Recap, end_card: bool) -> i64 {
+    let parts = sections(recap, end_card)
+    parts[0] + parts[1] + parts[2] + parts[3] + parts[4]
+}
+
+/// A length as the run summary writes it: "45.2 s" under a minute, "3:42" from a minute up.
+pub fn duration_text(us: i64) -> str {
+    let tenths = (std.num.max(us, 0) + 50_000) / 100_000
+    if tenths < 600 { return "${tenths / 10}.${tenths % 10} s" }
+    let secs = (us + 500_000) / 1_000_000
+    "${secs / 60}:${nz.engine.padded((secs % 60).to_u64(), 2)}"
+}
+
+pub fn count(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+
+/// Writes the recap to `out` through a temporary `.nuzky-part-*` beside it, as export does. Answers the effects it was drawn
+/// without, by name.
+pub fn render(
+    recap: Recap, cache_dir: str, out: str, options: RecapOptions, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<str> needs { nz.engine.export.Exporting } fails { nz.engine.Error } {
+    if recap.before.duration_us() <= 0 || recap.after.duration_us() <= 0 { fail nz.engine.Error.new("There is nothing to recap: the video is empty") }
+    nz.engine.export.check_source_path(recap.before, out)?
+    nz.engine.export.check_source_path(recap.after, out)?
+    // The finished cut plays its CC BY sounds and footage, so they are credited beside the recap as beside an export.
+    let credits = nz.engine.credits.credits(recap.after)
+    let credits_out = nz.engine.credits.credits_path(out)
+    if credits is .Some(_) && !options.replace_credits && nz.engine.export.is_there(credits_out) {
+        fail nz.engine.Error.new("OUTPUT_EXISTS: $credits_out already exists; choose a new file name")
+    }
+    nz.engine.export.prepare_sound(recap.after, cache_dir, cancel)?
+    prepare_cues(recap, cache_dir, cancel)?
+    nz.engine.matte.check(cache_dir, recap.after)?
+    let drawn_without = nz.engine.export.write_beside(out, "mp4", options.replace_existing, cancel, { part => encode(recap, cache_dir, part, options.end_card, cancel, progress)? })?
+    if credits is .Some(text) {
+        nz.engine.export.write_text(text, credits_out, options.replace_credits) catch { e => fail e.within("The recap is saved, but its credits could not be written to $credits_out") }
+    }
+    drawn_without
+}
+
+/// Decodes the built-in sounds the recap plays into the cache.
+priv fn prepare_cues(recap: Recap, cache_dir: str, cancel: std.sync.Atomic<bool>) needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    for sound in [recap.swish.clone(), recap.whoosh.clone(), recap.land.clone()] {
+        if sound is .Some(asset) { let _ = nz.engine.audio.ensure_pcm(cache_dir, asset, { _ => nz.engine.export.check_cancel(cancel)? })? }
+    }
+}
+
+priv const WIDTH: u32 = 1080
+priv const HEIGHT: u32 = 1920
+priv const FPS: u32 = 30
+
+priv fn encode(
+    recap: Recap, cache_dir: str, out: str, end_card: bool, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<str> needs { nz.engine.export.Exporting } fails { nz.engine.Error } {
+    let target = nz.engine.encoder.Target { codec: .H264, hdr: false, size: (WIDTH, HEIGHT, FPS) }
+    let .Some(name) = target.encoder(.Auto) else { fail target.missing() }
+    let mp4 = nz.engine.export.VideoWriter.create(out, .{ target, name, rate: .Quality(nz.engine.export.Quality.Recommended.crf()), speed: "veryfast" })?
+    match try painted(mut mp4, recap, cache_dir, sections(recap, end_card), cancel, progress) {
+        .Ok(drawn_without) => {
+            nz.engine.export.VideoWriter.finish(move mp4)?
+            drawn_without
+        }
+        .Err(e) => {
+            nz.engine.export.VideoWriter.close(move mp4)
+            fail e
+        }
+    }
+}
+
+priv fn painted(
+    mut mp4: nz.engine.export.VideoWriter, recap: Recap, cache_dir: str, sections: [i64; 5], cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<str> needs { nz.engine.export.Exporting } fails { nz.engine.Error } {
+    let total = sections[0] + sections[1] + sections[2] + sections[3] + sections[4]
+    let frames = nz.engine.export.frame_count(total, FPS)
+    let painter = Painter.new(recap, cache_dir, sections)?
+    defer Painter.close(move painter)
+    let sound = Sound.new(recap, cache_dir, sections)
+    defer Sound.close(move sound)
+    for i in 0..frames {
+        nz.engine.export.check_cancel(cancel)?
+        let pixels = painter.frame(recap, nz.engine.export.frame_time_us(i, FPS), cancel)?
+        mp4.frame(i, mut pixels)?
+        let until = std.num.min(nz.engine.audio.us_to_samples(nz.engine.export.frame_time_us(i + 1, FPS)), nz.engine.audio.us_to_samples(total))
+        mp4.sound_until(until) { _, mix => sound.fill(mut mix) }?
+        progress((i + 1).to_f32() / std.num.max(frames, 1).to_f32())
+    }
+    painter.renderer.effects_drawn_without()
+}

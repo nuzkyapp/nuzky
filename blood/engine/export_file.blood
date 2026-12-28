@@ -1,0 +1,267 @@
+/// The media files an export writes.
+namespace nz.engine.export
+
+priv const SOUND_BASE: nz.ff.Rational = nz.ff.Rational { num: 1, den: 48_000 }
+/// Bits per second of the sound of a video, and of the M4A and MP3 sound alone.
+priv const LOSSY_BIT_RATE: i64 = 192_000
+
+/// A sound encoder, its stream in the file and the samples of each channel on their way to it.
+priv linear struct SoundStream { encoder: nz.ff.Encoder, index: u32, format: str, packet: nz.ff.Packet, left: Vec<f32> = [], right: Vec<f32> = [], whole: Vec<i32> = [] }
+
+/// Adds 48 kHz stereo sound to the file. A lossless format takes 24-bit samples in 32-bit integers, a lossy one floats, a
+/// channel apiece.
+priv fn SoundStream.add(mut to: nz.ff.Output, name: str, lossy: bool) -> SoundStream needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let format: str = if lossy { "fltp" } else { "s32" }
+    let encoder = nz.ff.Encoder.sound(.{
+        name: name.clone(), format: format.clone(), bit_rate: if lossy { .Some(LOSSY_BIT_RATE) } else { .None },
+        // FFmpeg's FLAC encoder takes 24 bits of its 32-bit samples only when told.
+        raw_bits: if name == "flac" { .Some(24) } else { .None },
+        global_header: to.wants_global_header(),
+    }) catch { e => fail nz.engine.Error.from_ff(e).within("Opening the $name encoder failed") }
+    errdefer nz.ff.Encoder.close(move encoder)
+    let index = nz.ff.Output.add_encoded(mut to, encoder, SOUND_BASE, .None) catch { e => fail nz.engine.Error.from_ff(e) }
+    let packet = nz.ff.Packet.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    SoundStream { encoder: move encoder, index, format, packet: move packet }
+}
+
+priv fn SoundStream.close(move s: SoundStream) needs { nz.ff.Ff } {
+    let SoundStream { encoder, packet, .. } = move s
+    nz.ff.Encoder.close(move encoder)
+    nz.ff.Packet.close(move packet)
+}
+
+/// Encodes the sound that starts at sample `pos` and writes what is ready.
+priv fn SoundStream.encode(mut s: SoundStream, mut to: nz.ff.Output, pos: i64, mix: [f32]) needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let n = mix.len() / 2
+    let frame = nz.ff.Frame.stereo(s.format, n.to_u32())?
+    defer nz.ff.Frame.close(move frame)
+    if s.format == "s32" {
+        s.whole.clear()
+        for sample in mix { s.whole.push(to_24_bits(sample)) }
+        nz.ff.Frame.write_ints(mut frame, 0, s.whole)
+    } else {
+        s.left.clear()
+        s.right.clear()
+        for i in 0..n {
+            s.left.push(mix[i * 2])
+            s.right.push(mix[i * 2 + 1])
+        }
+        nz.ff.Frame.write_floats(mut frame, 0, s.left)
+        nz.ff.Frame.write_floats(mut frame, 1, s.right)
+    }
+    nz.ff.Frame.set_pts(mut frame, pos)
+    let _ = nz.ff.Encoder.send(mut s.encoder, .Some(frame))?
+    s.drain(mut to)?
+}
+
+priv fn SoundStream.end(mut s: SoundStream, mut to: nz.ff.Output) needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let _ = nz.ff.Encoder.send(mut s.encoder, .None)?
+    s.drain(mut to)?
+}
+
+priv fn SoundStream.drain(mut s: SoundStream, mut to: nz.ff.Output) needs { nz.ff.Ff } fails { nz.ff.Error } {
+    while (try nz.ff.Encoder.receive(mut s.encoder, mut s.packet)) is .Ok(.Done) { nz.ff.Output.write(mut to, mut s.packet, s.index, SOUND_BASE, true)? }
+}
+
+/// A sample in the upper 24 of 32 bits, clipped at full scale.
+priv fn to_24_bits(sample: f32) -> i32 { std.f32.round(nz.engine.clamped(sample, -1.0, 1.0) * 8_388_607.0).to_i32() * 256 }
+
+/// A file of sound alone.
+linear struct SoundWriter { to: nz.ff.Output, sound: SoundStream }
+
+fn SoundWriter.create(out: str, format: AudioFormat) -> SoundWriter needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let to = nz.ff.Output.create(out, if format is .M4a { "ipod" } else { format.ext() }) catch { e => fail nz.engine.Error.from_ff(e).within("Cannot create $out") }
+    errdefer nz.ff.Output.abandon(move to)
+    let sound = SoundStream.add(mut to, format.encoder()?, format.is_lossy())?
+    errdefer SoundStream.close(move sound)
+    let header: Vec<(str, str)> = match format {
+        // RF64 once the file outgrows the 4 GB a WAV can say, after about four hours.
+        .Wav => [("rf64", "auto")],
+        .M4a => [("movflags", "+faststart")],
+        .Flac | .Mp3 => [],
+    }
+    nz.ff.Output.header(mut to, header) catch { e => fail nz.engine.Error.from_ff(e) }
+    SoundWriter { to: move to, sound: move sound }
+}
+
+/// How many samples of each channel a call of `SoundWriter.write` takes, but for the last; PCM takes any.
+fn SoundWriter.step(w: SoundWriter) -> u64 needs { nz.ff.Ff } {
+    let size = w.sound.encoder.frame_size()
+    if size == 0 { 4096 } else { size.to_u64() }
+}
+
+fn SoundWriter.write(mut w: SoundWriter, pos: i64, mix: [f32]) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    w.sound.encode(mut w.to, pos, mix) catch { e => fail nz.engine.Error.from_ff(e) }
+}
+
+fn SoundWriter.finish(move w: SoundWriter) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let SoundWriter { to, sound } = move w
+    let ended = try sound.end(mut to)
+    finished(move to, ended, move sound)?
+}
+
+/// Ends the file when all of it was encoded.
+priv fn finished(move to: nz.ff.Output, ended: Result<(), nz.ff.Error>, move sound: SoundStream) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    SoundStream.close(move sound)
+    if ended is .Err(e) {
+        nz.ff.Output.abandon(move to)
+        fail nz.engine.Error.from_ff(e)
+    }
+    nz.ff.Output.finish(move to) catch { e => fail nz.engine.Error.from_ff(e) }
+}
+
+/// Lets go of a file that is not finished.
+fn SoundWriter.close(move w: SoundWriter) needs { nz.ff.Ff } {
+    let SoundWriter { to, sound } = move w
+    SoundStream.close(move sound)
+    nz.ff.Output.abandon(move to)
+}
+
+/// A video file written a frame at a time: MP4 with AAC, or MOV of ProRes with 24-bit PCM, the sound at 48 kHz stereo.
+linear struct VideoWriter {
+    priv to: nz.ff.Output
+    priv encoder: nz.ff.Encoder
+    priv index: u32
+    priv sound: SoundStream
+    priv scaler: nz.ff.Scaler
+    priv rgba: nz.ff.Frame
+    priv yuv: nz.ff.Frame
+    priv packet: nz.ff.Packet
+    priv target: nz.engine.encoder.Target
+    /// The frame a hardware encoder is said to fail at, to see an export go on without it (`NUZKY_BREAK_HARDWARE_ENCODER`).
+    priv breaks_at: Option<u64>
+    /// The next audio sample to write.
+    priv heard: i64 = 0
+    priv mix: Vec<f32>
+}
+
+fn VideoWriter.create(out: str, video: nz.engine.encoder.Video) -> VideoWriter needs { nz.ff.Ff, nz.sys.Vars } fails { nz.engine.Error } {
+    let format = video.target.codec
+    let (w, h, fps) = video.target.size
+    let to = nz.ff.Output.create(out, format.ext()) catch { e => fail nz.engine.Error.from_ff(e).within("Cannot create $out") }
+    errdefer nz.ff.Output.abandon(move to)
+    let encoder = video.open(to.wants_global_header()) catch { e => fail encoder_failed(e) }
+    errdefer nz.ff.Encoder.close(move encoder)
+    // Apple's players and the Photos app play HEVC in MP4 only with the hvc1 sample entry.
+    let tag: Option<str> = if format is .Hevc { .Some("hvc1") } else { .None }
+    let index = nz.ff.Output.add_encoded(mut to, encoder, .{ num: 1, den: fps.to_i32() }, tag) catch { e => fail nz.engine.Error.from_ff(e) }
+    // The native AAC encoder; libfdk_aac is not GPL compatible.
+    let name: str = if format.is_prores() { "pcm_s24le" } else { "aac" }
+    if nz.ff.encoder([name.clone()]) is .None { fail nz.engine.Error.new("No $name encoder available") }
+    let sound = SoundStream.add(mut to, name, !format.is_prores())?
+    errdefer SoundStream.close(move sound)
+    // The index goes first, so a player online starts at once. It writes the file twice, too much for ProRes.
+    let header: Vec<(str, str)> = if format.is_prores() { [] } else { [("movflags", "+faststart")] }
+    nz.ff.Output.header(mut to, header) catch { e => fail nz.engine.Error.from_ff(e) }
+    let scaler = to_yuv(w, h, video.pixel(), video.target.hdr) catch { e => fail nz.engine.Error.from_ff(e) }
+    errdefer nz.ff.Scaler.close(move scaler)
+    let rgba = nz.ff.Frame.video(if video.target.hdr { "rgba64le" } else { "rgba" }, w, h) catch { e => fail nz.engine.Error.from_ff(e) }
+    errdefer nz.ff.Frame.close(move rgba)
+    let yuv = tagged_frame(video.pixel(), video.target) catch { e => fail nz.engine.Error.from_ff(e) }
+    errdefer nz.ff.Frame.close(move yuv)
+    let packet = nz.ff.Packet.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    let samples = std.num.max(sound.encoder.frame_size(), 1024).to_u64() * 2
+    VideoWriter {
+        to: move to, encoder: move encoder, index, sound: move sound, scaler: move scaler, rgba: move rgba, yuv: move yuv, packet: move packet,
+        target: video.target, breaks_at: if video.hardware() { breaks_at() } else { .None }, mix: std.Vec.filled<f32>(samples, 0.0),
+    }
+}
+
+priv fn breaks_at() -> Option<u64> needs { nz.sys.Vars } {
+    let text = nz.sys.Vars.var("NUZKY_BREAK_HARDWARE_ENCODER")?
+    let frame: Option<u64> = try std.text.parse_u64(text)
+    frame
+}
+
+/// An error the video encoder gave while opening or taking frames, so an export can tell it from a source or disk failure
+/// and go on without a hardware encoder.
+priv fn encoder_failed(move e: nz.engine.Error) -> nz.engine.Error { nz.engine.Error { kind: .VideoEncoder, ..e.within("The video encoder failed") } }
+
+/// From the renderer's RGBA to `pixel`: in BT.709, or for HDR from 16-bit RGBA in BT.2020.
+fn to_yuv(w: u32, h: u32, pixel: str, hdr: bool) -> nz.ff.Scaler needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let from_: str = if hdr { "rgba64le" } else { "rgba" }
+    nz.ff.Scaler.new(.{
+        from_format: from_.clone(), from_size: (w, h), to_format: pixel.clone(), to_size: (w, h), flags: nz.ff.scale.BICUBIC,
+        threads: nz.engine.media.scaler_threads(from_, (w, h), (w, h)), from_space: (nz.ff.space.DEFAULT, true),
+        to_space: (if hdr { nz.ff.space.BT2020 } else { nz.ff.space.ITU709 }, false),
+    })?
+}
+
+/// A frame for the encoder that says its colours itself: FFmpeg's ProRes encoder writes them into each picture from the
+/// frame alone, and players that read them there would show a picture without them in BT.601.
+priv fn tagged_frame(pixel: str, target: nz.engine.encoder.Target) -> nz.ff.Frame needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let frame = nz.ff.Frame.video(pixel, target.size.0, target.size.1)?
+    nz.ff.Frame.set_colors(mut frame, target.colors())
+    frame
+}
+
+/// Frame `index`: RGBA as the renderer draws it, of the target's size, rows without padding; 16-bit little-endian in HLG
+/// BT.2020 for HDR.
+fn VideoWriter.frame(mut w: VideoWriter, index: u64, mut pixels: Vec<u8>) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    if w.breaks_at == .Some(index) { fail encoder_failed(nz.engine.Error.new("NUZKY_BREAK_HARDWARE_ENCODER")) }
+    if w.target.codec.is_transparent() { nz.graphics.straight_alpha(mut pixels.view_of_mut()) }
+    nz.ff.Frame.write_plane(mut w.rgba, 0, pixels)
+    // An encoder with frames in flight still reads the last one.
+    if !w.yuv.is_writable() {
+        let fresh = tagged_frame(w.yuv.facts().format, w.target) catch { e => fail nz.engine.Error.from_ff(e) }
+        nz.ff.Frame.close(std.mem.replace(mut w.yuv, move fresh))
+    }
+    nz.ff.Scaler.run(mut w.scaler, w.rgba, mut w.yuv) catch { e => fail nz.engine.Error.from_ff(e).within("Converting the frame to YUV failed") }
+    nz.ff.Frame.set_pts(mut w.yuv, index.to_i64())
+    let _ = nz.ff.Encoder.send(mut w.encoder, .Some(w.yuv)) catch { e => fail encoder_failed(nz.engine.Error.from_ff(e)) }
+    w.drain()?
+}
+
+priv fn VideoWriter.drain(mut w: VideoWriter) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let base = nz.ff.Rational { num: 1, den: w.target.size.2.to_i32() }
+    while true {
+        let step = nz.ff.Encoder.receive(mut w.encoder, mut w.packet) catch { e => fail encoder_failed(nz.engine.Error.from_ff(e)) }
+        if step != .Done { return }
+        let (pts, dts, _) = w.packet.times()
+        nz.ff.Packet.set_times(mut w.packet, pts, dts, 1)
+        nz.ff.Output.write(mut w.to, mut w.packet, w.index, base, true) catch { e => fail nz.engine.Error.from_ff(e) }
+    }
+}
+
+/// Writes sound up to sample `until` in whole AAC frames; `fill` mixes the frame starting at a sample, each call continuing
+/// where the last ended.
+fn VideoWriter.sound_until(mut w: VideoWriter, until: i64, fill: (i64, mut [f32]) -> ()) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    while w.heard < until {
+        fill(w.heard, mut w.mix.view_of_mut())
+        w.sound.encode(mut w.to, w.heard, w.mix) catch { e => fail nz.engine.Error.from_ff(e) }
+        w.heard += (w.mix.len() / 2).to_i64()
+    }
+}
+
+fn VideoWriter.finish(move w: VideoWriter) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let flushed = try w.flush()
+    if flushed is .Err(e) {
+        VideoWriter.close(move w)
+        fail e.clone()
+    }
+    let VideoWriter { to, encoder, sound, scaler, rgba, yuv, packet, .. } = move w
+    close_picture(move encoder, move scaler, move rgba, move yuv, move packet)
+    let ended = try sound.end(mut to)
+    finished(move to, ended, move sound)?
+}
+
+priv fn VideoWriter.flush(mut w: VideoWriter) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let _ = nz.ff.Encoder.send(mut w.encoder, .None) catch { e => fail encoder_failed(nz.engine.Error.from_ff(e)) }
+    w.drain()?
+}
+
+priv fn close_picture(move encoder: nz.ff.Encoder, move scaler: nz.ff.Scaler, move rgba: nz.ff.Frame, move yuv: nz.ff.Frame, move packet: nz.ff.Packet) needs { nz.ff.Ff } {
+    nz.ff.Encoder.close(move encoder)
+    nz.ff.Scaler.close(move scaler)
+    nz.ff.Frame.close(move rgba)
+    nz.ff.Frame.close(move yuv)
+    nz.ff.Packet.close(move packet)
+}
+
+/// Lets go of a file that is not finished.
+fn VideoWriter.close(move w: VideoWriter) needs { nz.ff.Ff } {
+    let VideoWriter { to, encoder, sound, scaler, rgba, yuv, packet, .. } = move w
+    close_picture(move encoder, move scaler, move rgba, move yuv, move packet)
+    SoundStream.close(move sound)
+    nz.ff.Output.abandon(move to)
+}

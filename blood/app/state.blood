@@ -57,6 +57,10 @@ pub struct State {
     priv computer: std.sync.Shared<std.sync.Mutex<Option<str>>>
     /// An AI could not rewrite the style since Nuzky started, so it is not asked again before the next start.
     priv style_failed: std.sync.Shared<std.sync.Atomic<bool>>
+    /// The questions about models open now, at most one of a kind.
+    priv rounds: std.sync.Shared<std.sync.Mutex<Vec<nz.app.model_question.Round>>>
+    /// How often what each run changed was counted, by run.
+    priv counts: std.sync.Shared<std.sync.Mutex<Map<str, u64>>>
     /// Set once what Nuzky does by itself is to end.
     priv ending: std.sync.Shared<std.sync.WaitFlag>
 }
@@ -78,6 +82,8 @@ pub fn State.with(servers: Servers) -> State {
         restores: std.sync.Shared.new_mutex(std.Default.default<nz.app.sync.Restores>()),
         computer: std.sync.Shared.new_mutex(Option<str>.None),
         style_failed: std.sync.Shared.new_atomic(false),
+        rounds: std.sync.Shared.new_mutex(Vec.new<nz.app.model_question.Round>()),
+        counts: std.sync.Shared.new_mutex(Map.new<str, u64>()),
         ending: std.sync.Shared.new(std.sync.WaitFlag.new()),
     }
 }
@@ -97,12 +103,14 @@ pub fn State.share(s: State) -> State {
         restores: s.restores.share(),
         computer: s.computer.share(),
         style_failed: s.style_failed.share(),
+        rounds: s.rounds.share(),
+        counts: s.counts.share(),
         ending: s.ending.share(),
     }
 }
 
 pub fn State.release(move s: State) needs { std.sys.Fs } {
-    let State { crashed, known, sharing, names, signing_in, resting, nudged, syncing, front, restores, computer, style_failed, ending, .. } = move s
+    let State { crashed, known, sharing, names, signing_in, resting, nudged, syncing, front, restores, computer, style_failed, rounds, counts, ending, .. } = move s
     std.sync.Shared.release_atomic(move crashed)
     std.sync.Shared.release_mutex_with(move known) { move k => nz.app.diagnostics.Known.release(move k) }
     std.sync.Shared.release_mutex(move sharing)
@@ -115,6 +123,8 @@ pub fn State.release(move s: State) needs { std.sys.Fs } {
     std.sync.Shared.release_mutex(move restores)
     std.sync.Shared.release_mutex(move computer)
     std.sync.Shared.release_atomic(move style_failed)
+    std.sync.Shared.release_mutex_with(move rounds) { move all => for r in move all { nz.app.model_question.Round.release(move r) } }
+    std.sync.Shared.release_mutex(move counts)
     nz.app.rest.close(move ending)
 }
 
