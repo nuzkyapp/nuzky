@@ -52,7 +52,7 @@ priv const SLACK: f32 = 1.0
 /// A node at one moment: its transform from its box to canvas u, the tilts of it and its containers after that, its opacity
 /// (its first word's in a text revealed by word), the part of the canvas it may show in, whether its words have all come
 /// in, its size then and how blurred it is in canvas u.
-@derive(Copy) struct Seen {
+struct Seen {
     world: nz.skia.Transform
     warp: Option<nz.graphics.depth.Warp>
     opacity: f32
@@ -170,7 +170,7 @@ fn Graphic.walk(g: Graphic, t: f64) -> Vec<Option<Seen>> {
 }
 
 /// What a node takes over from its container.
-@derive(Copy) priv struct Holder { world: nz.skia.Transform, warp: Option<nz.graphics.depth.Warp>, blur: f32, opacity: f32, within: Option<[f32; 4]> }
+priv struct Holder { world: nz.skia.Transform, warp: Option<nz.graphics.depth.Warp>, blur: f32, opacity: f32, within: Option<[f32; 4]> }
 
 priv fn walk(n: nz.graphics.layout.LNode, t: f64, from: Holder, shift: nz.graphics.grow.Shift, mut out: Vec<Option<Seen>>) {
     let .Some((ltf, own)) = nz.graphics.draw.local(n, t, shift) else { return }

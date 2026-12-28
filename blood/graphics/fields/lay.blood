@@ -86,7 +86,7 @@ fn build(value: nz.serde.Value, clock: nz.graphics.anim.Clock, canvas: [f32; 2],
     }
     let texts = told(beats, clock.duration)
     Built {
-        canvas, family: m.large.clone(), palette: m.palette.clone(), shots: spec.shots.clone(), texture: std.f32.clamp(spec.texture ?? 1.0, 0.0, 1.5), head
+        canvas, family: m.large.clone(), palette: m.palette, shots: spec.shots.clone(), texture: std.f32.clamp(spec.texture ?? 1.0, 0.0, 1.5), head
         order: m.order.clone(), beats, end: clock.duration, texts
     }
 }
@@ -211,7 +211,7 @@ fn Maker.beside(m: Maker, edge: f32, over: f32) -> Aim {
 }
 
 /// What a beat puts into the band of the picture the video leaves.
-@derive(Copy) priv struct Content {
+priv struct Content {
     title: Option<view str>, note: Option<view str>, cells: view Vec<CellSpec>, times: view Vec<Option<f64>>, has_things: bool, path: view str
 }
 

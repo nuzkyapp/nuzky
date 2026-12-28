@@ -390,3 +390,29 @@ test "karaoke_turns_off_when_the_text_gains_or_loses_words" {
         }
     }
 }
+
+/// The part of the frame a scene hides the footage with.
+priv fn panel(three: str) -> Option<[f32; 4]> needs { Edits } fails { nz.model.Error, nz.engine.Error } {
+    let p = nz.model.Project.new("Panel")
+    let _ = nz.engine.qa.edit(mut p, "{\"type\": \"addGraphic\", \"startUs\": 0, \"durationUs\": 2000000, \"scene\": {\"three\": $three}}")?
+    for track in p.tracks {
+        for clip in track.clips { if words_and_person(p, clip, 1_000_000) is .Some(seen) { return seen.panel } }
+    }
+    fail nz.engine.Error.new("the scene draws nothing: $three")
+}
+
+/// A panel with its own background hides the head of the footage under it; a clear scene does not.
+test "a_scene_hides_the_head_only_where_its_own_background_covers_it" {
+    provide { Live, std.tasks.PoolTasks, std.Log.Null, nz.graphics.Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let there = r#""view": [0, 0, 1, 0.5], "objects": [{"type": "text", "text": "Word"}]"#
+        let dark = "\"background\": \"#101418\""
+        let .Some(top) = panel("{$dark, $there}")? else {
+            std.test.fail_msg("a scene with a background is no panel")
+            return
+        }
+        assert hides(top, [0.4, 0.2, 0.6, 0.3]) && hides(top, [0.4, -0.1, 0.6, 0.1]) && !hides(top, [0.4, 0.45, 0.6, 0.55])
+        assert panel("{$there}")? is .None
+        assert panel("{$dark, \"backgroundOpacity\": 0.5, $there}")? is .None
+        std.test.assert_msg(panel("{$dark, \"front\": \"person\", $there}")? is .None, "the speaker stands in front of it")
+    }
+}

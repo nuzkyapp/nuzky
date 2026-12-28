@@ -1,7 +1,7 @@
 namespace nz.graphics.fields
 
 /// An eye `w` wide round (x, y): how far `open`, where it looks (-1 to 1 each way), its white, its iris and its lid.
-@derive(Copy) struct Eye {
+struct Eye {
     x: f32, y: f32, w: f32, open: f32, look: [f32; 2], white: [f32; 3], iris: [f32; 3], lid: [f32; 3], pupil: [f32; 3]
 }
 

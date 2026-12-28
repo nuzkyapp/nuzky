@@ -181,13 +181,17 @@ fn Built.push(b: Built, t: f64, whole: [f32; 4], covered: [f32; 4], head: Seen) 
     let at = match head { .Head(own) => own, .Unknown => b.head, .Nobody => [(shown[0] + shown[2]) / 2.0, shown[1], 0.0] }
     let cut = head is .Head(own) && cut_off(own[1] - whole[1], whole[3] - whole[1])
     let shares = b.shares(t)
-    let out = b.mixed(shares, 3) { beat => three(if beat.aim is .Some(aim) { b.pushed(aim, beat.beam, shown, at, faceless, cut) } else { [0.0, 0.0, 1.0] }) }
+    let footage = Footage { shown, at, faceless, cut }
+    let out = b.mixed(shares, 3) { beat => three(if beat.aim is .Some(aim) { b.pushed(aim, beat.beam, footage) } else { [0.0, 0.0, 1.0] }) }
     [out[0], out[1], out[2]]
 }
 
-fn Built.pushed(b: Built, given: Aim, beam: bool, shown: [f32; 4], at: [f32; 3], faceless: bool, cut: bool) -> [f32; 3] {
-    let aim = given
-    if cut { aim.head[1] = std.f32.max(aim.head[1], aim.cover[1]) }
+/// The footage a field moves: the canvas it covers, the head in it, and whether there is none or the footage cuts it off.
+@derive(Copy) priv struct Footage { shown: [f32; 4], at: [f32; 3], faceless: bool, cut: bool }
+
+fn Built.pushed(b: Built, given: Aim, beam: bool, footage: Footage) -> [f32; 3] {
+    let (aim, shown, at, faceless) = (given, footage.shown, footage.at, footage.faceless)
+    if footage.cut { aim.head[1] = std.f32.max(aim.head[1], aim.cover[1]) }
     let (w, h) = (shown[2] - shown[0], shown[3] - shown[1])
     let need: [f32; 2] = [aim.cover[2] - aim.cover[0], aim.cover[3] - aim.cover[1]]
     let reach = (aim.cover[3] - aim.head[1]) / std.f32.max(shown[3] - at[1], 1.0)

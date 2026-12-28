@@ -42,7 +42,7 @@ priv fn strongest(of: Vec<Share>) -> u64 {
     best
 }
 
-priv enum Measure { X, Y, Turn, Scale, ScaleX, ScaleY, Shown }
+@derive(Copy) priv enum Measure { X, Y, Turn, Scale, ScaleX, ScaleY, Shown }
 
 priv fn measure(p: Part, which: Measure) -> view nz.graphics.three.expr.Num from { p } {
     match which { .X => p.x, .Y => p.y, .Turn => p.turn, .Scale => p.scale, .ScaleX => p.scale_x, .ScaleY => p.scale_y, .Shown => p.shown }
@@ -99,7 +99,7 @@ priv fn points_of(el: nz.skia.bez.PathEl) -> [nz.skia.bez.Point; 3] {
     }
 }
 
-priv struct Outline { path: view nz.skia.bez.BezPath, share: f32 }
+@derive(Copy) priv struct Outline { path: view nz.skia.bez.BezPath, share: f32 }
 
 /// The outline between those of several beats when they are drawn with the same commands, else the strongest one's.
 priv fn blend_path(paths: Vec<Outline>) -> nz.skia.bez.BezPath {

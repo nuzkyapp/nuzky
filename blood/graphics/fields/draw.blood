@@ -2,7 +2,7 @@ namespace nz.graphics.fields
 
 /// What a frame of fields is drawn from: the frame so far, the person cut out of the footage, the things, the words and the
 /// small footage of the texture with its size. `blank` stands for what there is not.
-@derive(Copy) pub struct Inputs {
+pub struct Inputs {
     pub below: nz.gpu.View
     pub person: Option<nz.gpu.View>
     pub over: Option<nz.gpu.View>

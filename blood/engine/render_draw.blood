@@ -25,6 +25,8 @@ pub fn Renderer.render_until(mut r: Renderer, project: nz.model.Project, at_us: 
     r.drop_stale_readers(project)
     r.skipped.clear()
     r.frame_effects.clear()
+    r.three_live = false
+    r.pictures.drop_scenes()
     r.effect_work = EffectWork {}
     r.needed.clear()
     for track in project.tracks {
@@ -46,6 +48,7 @@ pub fn Renderer.render_until(mut r: Renderer, project: nz.model.Project, at_us: 
     let started = std.sys.Clock.now()
     let frame = try r.composite(w, h, nz.model.parse_color(project.canvas.background), sheet.draws, stop)
     r.drawing = std.sys.Clock.now() - started
+    r.pictures.drop_scenes()
     frame?
 }
 
@@ -66,8 +69,18 @@ priv fn Renderer.gather(mut r: Renderer, project: nz.model.Project, at: Moment, 
                 let crop = nz.model.Crop.visible(shown_at(first.clip, at.t_us).crop)
                 s.draws.push(.Layer(r.background(layer, crop, project.canvas.background_blur, mut s)))
             }
-            if layer.fields is .Some(_) { r.settle_fields(project, first.clip, mut layer, at, mut s)? }
+            let held = nz.model.scene.holds_person(first.clip)
+            let person: Option<nz.engine.gpu.Layer> = .None
+            if (layer.three is .Some(_) || layer.fields is .Some(_)) && (held || nz.model.scene.behind_person(first.clip)) {
+                person = r.person_in_front(project, held, at)?
+            }
+            if layer.fields is .Some(fields) { layer.fields = .Some(r.settled_fields(project, first.clip, fields, mut person, at, mut s)?) }
+            if (held || layer.fields is .Some(_)) && person is .Some(one) {
+                layer.person = .Some(std.Box.new(one.clone()))
+                person = .None
+            }
             s.draws.push(.Layer(layer))
+            if person is .Some(one) { s.draws.push(.Layer(one.clone())) }
         }
     }
     let drawn = std.sys.Clock.now()
@@ -77,30 +90,26 @@ priv fn Renderer.gather(mut r: Renderer, project: nz.model.Project, at: Moment, 
     if at.playing { r.prefetch(project, at.t_us, r.read_scale(project, at.k))? }
 }
 
-/// Puts the speaker in front of the colour fields of a layer and their footage into its texture.
-priv fn Renderer.settle_fields(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, mut layer: nz.engine.gpu.Layer, at: Moment, mut s: Sheet) needs { Rendering } fails { nz.engine.Error } {
-    let .Some(found) = layer.fields else { return }
-    let fields = found.clone()
-    let held = nz.model.scene.holds_person(clip)
-    let person: Option<nz.engine.gpu.Layer> = if held || nz.model.scene.behind_person(clip) { r.person_in_front(project, held, at)? } else { .None }
+/// Opens the colour fields for the speaker, who is let go of where they do not stand over them, and puts the footage into
+/// their texture.
+priv fn Renderer.settled_fields(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, fields: nz.engine.gpu.Fields, mut person: Option<nz.engine.gpu.Layer>, at: Moment, mut s: Sheet) -> nz.engine.gpu.Fields needs { Rendering } fails { nz.engine.Error } {
+    let .Some(frame) = r.pictures.fields(fields.frame) else { return fields }
+    let (overhang, faceless, close) = (frame.overhang, frame.faceless, frame.close)
     let outline: Option<nz.engine.pictures.Shown> = if person is .Some(one) && one.matte is .Some(m) { m.alpha } else { .None }
-    if fields.overhang < 1.0 || footage_hidden(project, clip, at.t_us) {
+    if overhang < 1.0 || footage_hidden(project, clip, at.t_us) {
         person = .None
     } else {
-        let alone = person is .None && !fields.faceless
-        fields.room -= fields.overhang * (if alone { 1.0 } else { near_transition(project, at.t_us) })
-        if fields.faceless { person = .None }
+        let share = if person is .None && !faceless { 1.0 } else { near_transition(project, at.t_us) }
+        r.pictures.edit_fields(fields.frame) { mut f => f.raise_room(share) }
+        if faceless { person = .None }
     }
-    if r.ground(project, if fields.close > 0.42 { 2 } else { 1 }, outline, at, mut s.blurred)? is .Some(ground) {
-        fields.ground = .Some(ground.0)
-        if project.canvas.background_blur <= 0.0 {
-            let corners = ground.1
-            for i in 0..4u64 { corners[i] = [corners[i][0] / at.k, corners[i][1] / at.k] }
-            fields.footage = .Some(corners)
-        }
+    let .Some(ground) = r.ground(project, if close > 0.42 { 2 } else { 1 }, outline, at, mut s.blurred)? else { return fields }
+    if project.canvas.background_blur <= 0.0 {
+        let corners = ground.1
+        for i in 0..4u64 { corners[i] = [corners[i][0] / at.k, corners[i][1] / at.k] }
+        r.pictures.edit_fields(fields.frame) { mut f => f.footage = .Some(corners) }
     }
-    layer.fields = .Some(fields)
-    layer.person = if person is .Some(one) { .Some(std.Box.new(one.clone())) } else { .None }
+    nz.engine.gpu.Fields { ground: .Some(ground.0), ..fields }
 }
 
 /// Both clips of a transition, or the plugin's look between them.
@@ -231,11 +240,7 @@ priv fn note_pictures(l: nz.engine.gpu.Layer, mut used: Set<u64>, mut behind: Se
             .Color(_) => {}
         }
     }
-    if l.fields is .Some(fields) {
-        if fields.over is .Some(over) { let _ = used.insert(over.0.id) }
-        if fields.ink is .Some(ink) { let _ = used.insert(ink.0.id) }
-        if fields.ground is .Some(ground) { let _ = used.insert(ground.id) }
-    }
+    if l.fields is .Some(fields) && fields.ground is .Some(ground) { let _ = used.insert(ground.id) }
     if l.person is .Some(person) { note_pictures(person.view(), mut used, mut behind) }
 }
 
@@ -267,15 +272,27 @@ priv fn Renderer.keep_made(mut r: Renderer, move used: Set<u64>) {
 
 priv fn is_fault(e: nz.engine.Error) -> bool { e.kind is .GpuTimeout | .GpuLost | .GpuRefused | .GpuStopped }
 
+/// A 3D frame that takes longer while playing is drawn more simply next time, and one well under it in more detail.
+priv const THREE_SLOW_NS: u64 = 24_000_000
+priv const THREE_QUICK_NS: u64 = 9_000_000
+
 /// Draws the frame, failing within the frame's limit or soon after `stop`. When the GPU fails on it the device is replaced,
 /// and a frame with effects is drawn again without them, as every renderer then does. An export first draws the whole frame
-/// once more, and only what it gives up on is broken for the next export too.
+/// once more, and only what it gives up on is broken for the next export too. A whole 3D frame may take seconds and is no
+/// sign of a shader that never ends.
 priv fn Renderer.composite(mut r: Renderer, w: u32, h: u32, background: [f32; 4], draws: Vec<nz.engine.gpu.Draw>, stop: std.sync.Atomic<bool>) -> Vec<u8> needs { Rendering } fails { nz.engine.Error } {
     let effects = !r.frame_effects.is_empty()
-    let limit = if !effects || r.waits { r.frame_limit_ns } else if r.gpu.drew { r.gpu_timeout_ns } else { std.num.max(r.gpu_timeout_ns, FIRST_LIMIT_NS) }
+    let scenes: u64 = 0
+    layers_of(draws, { l => if l.three is .Some(_) { scenes += 1 } })
+    let whole_three = !r.three_live && scenes > 0
+    let limit = if !effects || whole_three || r.waits { r.frame_limit_ns } else if r.gpu.drew { r.gpu_timeout_ns } else { std.num.max(r.gpu_timeout_ns, FIRST_LIMIT_NS) }
     r.gpu.compare = if r.compare is .Some(split) { split * w.to_f32() } else { 0.0 }
+    let started = std.sys.Clock.now()
     let error = match try r.gpu.render_within(w, h, background, draws, r.pictures, .Some(limit), stop) {
-        .Ok(frame) => return frame
+        .Ok(frame) => {
+            r.pace_three(std.sys.Clock.now() - started)
+            return frame
+        }
         .Err(e) => e
     }
     if !is_fault(error) { fail error }
@@ -284,9 +301,10 @@ priv fn Renderer.composite(mut r: Renderer, w: u32, h: u32, background: [f32; 4]
         fail error
     }
     r.renew_gpu()?
-    if r.waits {
+    // A driver that restarted took the device from whatever was drawing.
+    if r.waits || (whole_three && error.kind is .GpuLost) {
         std.Log.warn("Drawing a frame once more: ${error.full()}")
-        if error.kind is .GpuTimeout { r.frame_limit_ns = r.again_limit_ns }
+        if r.waits && error.kind is .GpuTimeout { r.frame_limit_ns = r.again_limit_ns }
         match try r.gpu.render_within(w, h, background, draws, r.pictures, .Some(r.frame_limit_ns), stop) {
             .Ok(frame) => return frame
             .Err(again) => {
@@ -299,16 +317,41 @@ priv fn Renderer.composite(mut r: Renderer, w: u32, h: u32, background: [f32; 4]
     }
     if !effects { fail error }
     std.Log.error("Drawing a frame failed on the GPU: ${error.full()}")
+    let spare = if r.waits { FRAME_LIMIT_NS } else { std.num.max(r.gpu_timeout_ns, FIRST_LIMIT_NS) }
+    let left = draws.clone()
+    if r.three_live {
+        // Too slow to play is not broken: only this renderer plays without the scene.
+        if r.three_level == 0 { for one in r.frame_effects { if one.file == THREE { r.three_rest.insert(one.key) } } }
+        r.three_level = 0
+        r.frame_effects.retain({ one => one.file != THREE })
+        left = without_scenes(left)
+        let without = r.retried(w, h, background, left, spare, stop)
+        let failed = without is .Err(again) && is_fault(again)
+        if !failed || r.frame_effects.is_empty() { return without? }
+    }
     for one in std.mem.replace(mut r.frame_effects, []) {
         let why = "${one.file}: ${error.message}"
         if r.waits || error.kind is .GpuRefused { nz.engine.plugin_effects.mark_broken(one.key, why) } else { nz.engine.plugin_effects.mark_slow(one.key, why) }
         r.skip(one.name)
     }
-    let spare = if r.waits { FRAME_LIMIT_NS } else { std.num.max(r.gpu_timeout_ns, FIRST_LIMIT_NS) }
-    let retried = try r.gpu.render_within(w, h, background, without_effects(draws.clone(), w, h), r.pictures, .Some(spare), stop)
-    // A GPU still stuck must not hold the preview or the export either.
-    if retried is .Err(again) && is_fault(again) { r.renew_gpu()? }
-    retried?
+    r.retried(w, h, background, without_effects(without_scenes(left), w, h), spare, stop)?
+}
+
+/// Follows how fast this GPU draws the 3D scene that plays.
+priv fn Renderer.pace_three(mut r: Renderer, took_ns: u64) {
+    if !r.three_live { return }
+    if took_ns > THREE_SLOW_NS {
+        r.three_level = r.three_level.saturating_sub(1)
+    } else if took_ns < THREE_QUICK_NS {
+        r.three_level = std.num.min(r.three_level + 1, THREE_PLAYING.len() - 1)
+    }
+}
+
+/// The frame without what failed; a GPU still stuck must not hold the preview or the export either.
+priv fn Renderer.retried(mut r: Renderer, w: u32, h: u32, background: [f32; 4], draws: Vec<nz.engine.gpu.Draw>, limit_ns: u64, stop: std.sync.Atomic<bool>) -> Result<Vec<u8>, nz.engine.Error> needs { Rendering } {
+    let drawn = try r.gpu.render_within(w, h, background, draws, r.pictures, .Some(limit_ns), stop)
+    if drawn is .Err(again) && is_fault(again) { if (try r.renew_gpu()) is .Err(e) { return .Err(e.clone()) } }
+    drawn
 }
 
 /// A new device for one busy with a frame it failed on, which may block on a shader while it is let go; the frame does not
