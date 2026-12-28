@@ -77,6 +77,9 @@ pub fn Backend.count(b: Backend, like: (nz.app.api.Request) -> bool) -> u64 {
     n
 }
 
+/// Every request so far, in order.
+pub fn Backend.requests(b: Backend) -> Vec<nz.app.api.Request> { b.log.clone() }
+
 /// The last request like this.
 pub fn Backend.last(b: Backend, like: (nz.app.api.Request) -> bool) -> Option<nz.app.api.Request> {
     let found: Option<nz.app.api.Request> = .None
@@ -201,6 +204,17 @@ priv fn Backend.add_sound(mut b: Backend, id: str, start_us: i64, epoch: Option<
     match b.apply([.AddAssets { assets: [asset] }, .AddClip { asset_id: own, start_us: .Some(start_us), track_id: .None }], .None, epoch) { .Ok(snap) => .SoundAdd(snap.clone()), .Err(message) => .Failed { message: message.clone() } }
 }
 
+/// "title-card" puts a title at the start, any other plugin gives the project its name.
+priv fn Backend.run_plugin(mut b: Backend, id: str, epoch: Option<str>) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let title = id == "title-card"
+    let style = std.json.decode<nz.model.TextStyle>("{\"fontSize\":120,\"color\":\"#ffffff\"}") catch { _ => return .Failed { message: "a style" } }
+    let cmd: nz.model.edit.EditCmd = if title { .AddText { start_us: 0, duration_us: .None, text: "Title card", style, transform: .None, anim_in: .None, anim_out: .None } } else { .RenameProject { name: "Run by $id" } }
+    match b.apply([cmd], .None, epoch) {
+        .Ok(snap) => .RunPlugin(nz.mcp.json.object([("snapshot", nz.mcp.json.of(snap.clone())), ("message", if title { nz.mcp.json.text("Added a title.") } else { nz.serde.Value.Null })]))
+        .Err(message) => .Failed { message: message.clone() }
+    }
+}
+
 /// Brings a plugin of the gallery to this computer.
 priv fn Backend.install(mut b: Backend, id: str) -> nz.app.api.Answer {
     for i in 0..b.gallery.len() {
@@ -288,6 +302,7 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .GalleryPlugins { .. } => .GalleryPlugins(b.gallery.clone())
         .GalleryPreview { .. } => .GalleryPreview(b.frame.clone() ?? nz.app.api.Picture { width: 0, height: 0, rgba: [] })
         .InstallGalleryPlugin { id, .. } => b.install(id)
+        .RunPlugin { id, expected_epoch, .. } => b.run_plugin(id, expected_epoch)
         .AgentList => .AgentList([])
         .SoundLibrary => .SoundLibrary(b.sounds.clone())
         .SoundDownloaded => .SoundDownloaded(b.kept.clone())

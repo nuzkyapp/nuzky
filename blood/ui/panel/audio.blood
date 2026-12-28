@@ -82,7 +82,7 @@ priv fn in_project(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.
         u.even_rows("own-rows", own.len() + coming.len(), ROW_H, 2.0) { mut u, i =>
             if i >= own.len() { arriving(mut u, e.importing[coming[i - own.len()]]); return }
             let a: view nz.model.Asset = p.assets[own[i]]
-            item(e, mut u, a, room - 16.0 - gutter)
+            u.col("row-${a.id}", w: .Fill, h: .Px(ROW_H)) { mut u => item(e, mut u, a, room - 16.0 - gutter) }
             ids.push(a.id.clone())
         }
     }

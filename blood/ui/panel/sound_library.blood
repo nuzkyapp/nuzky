@@ -192,8 +192,11 @@ priv fn under_title(x: nz.mcp.sounds.Sound) -> str {
     if x.provider != "Built in" { "${x.author} · ${x.provider}" } else { x.category.clone() ?? "" }
 }
 
+/// One sound, under a name for all that is in it.
+fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) { u.col("row-${x.id}", w: .Fill, h: .Px(ROW_H)) { mut u => sound(e, mut u, x, there, kinds) } }
+
 /// One sound: clicking it plays it, + or a double click adds it at the playhead, the licence opens its page.
-fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) {
+priv fn sound(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) {
     let plays = nz.ui.sound_preview.plays(e, x.id)
     let loading = plays && e.screens.sound_preview.loading
     let adding = e.screens.sounds.adding.contains(x.id)

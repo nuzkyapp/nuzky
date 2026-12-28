@@ -208,7 +208,7 @@ priv fn handle(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, tip: str, g:
     let start = g is .Start
     let own = edge_of(c, g)
     let from = if start { x - 18.0 } else { x }
-    let focus = u.has_way(["$key-at", key.clone()])
+    let focus = u.has_way(["put-$key-at", "$key-at", key.clone()])
     u.put("$key-face", nz.ui.kit.Spot { x: if start { x - 8.0 } else { x }, y: 16.0, w: 8.0, h: 56.0 }, nz.ui.kit.Lay { fade: if there { 1.0 } else { 0.0 } }) { mut u =>
         if focus { u.paint(nz.ui.kit.Spot { x: -4.0, y: -4.0, w: 16.0, h: 64.0 }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 7.0, line: nz.ui.kit.ACCENT, line_w: 2.0 }) }
         u.paint(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 8.0, h: 56.0 }, nz.ui.kit.ACCENT, nz.ui.kit.Mark { radius: 4.0 })

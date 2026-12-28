@@ -49,13 +49,13 @@ test "sounds: Music opens by itself, searches what was asked, plays before it ad
         defer t.close()
         assert t.d.on("audio-tabs/music")?.on == .Some(true) && t.d.named(.Field, "Search free music") is .Some(_) && t.d.named(.Field, "Paste a YouTube link") is .Some(_)
         assert t.d.shows("idea-Lofi") && searches(t) == 0
-        assert t.d.text("sound-nuzky:dancing").contains("Upbeat · HoliznaCC0")
+        assert t.d.text("row-nuzky:dancing").contains("Upbeat · HoliznaCC0")
 
         t.click("idea-Lofi")?
         assert searches(t) == 1 && t.backend.last({ r => r is .SoundSearch { .. } }) is .Some(r) && r is .SoundSearch { query, page, .. } && query == "Lofi" && page == 1
-        let row = t.d.text("sound-$RAINY")
+        let row = t.d.text("row-$RAINY")
         assert row.contains("Rainy Window") && row.contains("Lumen Drift · Wikimedia Commons") && row.contains("CC BY") && row.contains("6.0 s")
-        assert t.d.text("sound-openverse:lanterns").contains("CC0")
+        assert t.d.text("row-openverse:lanterns").contains("CC0")
         assert t.d.text("online").contains("Search uses Openverse. Nuzky is not endorsed or certified by Openverse.")
 
         t.d.click_named(.Button, "Play Rainy Window")?
@@ -77,11 +77,11 @@ test "sounds: Music opens by itself, searches what was asked, plays before it ad
         assert asset(t, "Rainy Window") is .Some(_)
         t.d.move_to(700.0, 300.0)
         t.settle()
-        assert t.d.shows("sound-$RAINY/in-project") && t.d.text("credits").contains("1 sound needs credit")
+        assert t.d.shows("row-$RAINY/in-project") && t.d.text("credits").contains("1 sound needs credit")
         assert t.d.state.library_foot > 0.0
 
         t.click("audio-tabs/project")?
-        assert t.d.text("own-${a.id}").contains("CC BY")
+        assert t.d.text("row-${a.id}").contains("CC BY")
         t.say(.Do(.OpenLibrary { tab: .Media }))
         t.say(.Do(.OpenLibrary { tab: .Audio }))
         assert t.d.on("audio-tabs/project")?.on == .Some(true)
@@ -168,7 +168,7 @@ test "youtube: a link waits for the notice about rights, also under the AI lock,
         paste(mut t, "https://youtu.be/yt_Song0001?si=test")
         assert t.d.shows("youtube-rights")
         t.key("Enter")
-        let row = t.d.text("sound-$SONG")
+        let row = t.d.text("row-$SONG")
         assert t.backend.rights && row.contains("Steady Song") && row.contains("Test Artist · YouTube") && row.contains("20.0 s") && !row.contains("CC")
         t.backend.run = .None
         t.backend.send(.RunChanged { label: .None })
@@ -192,7 +192,7 @@ test "youtube: a link waits for the notice about rights, also under the AI lock,
         assert t.d.text("link-alert").contains("private") && !t.d.text("link-alert").contains("SOUND_UNAVAILABLE")
         t.d.move_to(700.0, 300.0)
         paste(mut t, "https://youtu.be/yt_Song0001")
-        assert t.d.shows("sound-$SONG/in-project") && !t.d.shows("youtube-rights")
+        assert t.d.shows("row-$SONG/in-project") && !t.d.shows("youtube-rights")
         t.click("youtube-link-clear")?
         assert !t.d.shows("sound-$SONG")
         t.d.focus("youtube-link")
@@ -203,7 +203,7 @@ test "youtube: a link waits for the notice about rights, also under the AI lock,
 
         t.backend.on(slow)
         t.d.hover("sound-$SONG")?
-        t.d.double_click("sound-$SONG/add")?
+        t.d.double_click("row-$SONG/add")?
         t.settle()
         assert t.d.state.screens.sounds.adding == [SONG.clone()] && t.backend.count({ r => r is .SoundCancel { .. } }) == 0
         t.wait(600)
@@ -223,7 +223,7 @@ test "youtube: a link waits for the notice about rights, also under the AI lock,
         let snap = t.backend.snapshot([], .None)
         t.d.state.open_project(snap)
         t.settle()
-        assert t.d.text("list-From YouTube").contains("Steady Song") && !t.d.shows("sound-$SONG/in-project")
+        assert t.d.text("list-From YouTube").contains("Steady Song") && !t.d.shows("row-$SONG/in-project")
         t.say(nz.ui.sounds.me(.Type { kind: .Music, text: "nothing like it", now: false }))
         assert !t.d.shows("sound-$SONG")
         t.say(nz.ui.sounds.me(.Type { kind: .Music, text: "steady", now: false }))
@@ -333,21 +333,21 @@ test "Video from YouTube: rights, a download that can be stopped, the part by ke
         t.say(.Do(.Page { page: .Editor }))
         t.say(.Do(.OpenLibrary { tab: .Media }))
         t.click("youtube")?
-        assert t.d.text("youtube").contains("Video from YouTube") && t.d.focused() == "video-link" && t.d.on("youtube-import")?.off == .Some("The video is not downloaded yet")
+        assert t.d.text("youtube-dialog").contains("Video from YouTube") && t.d.focused() == "video-link" && t.d.on("youtube-import")?.off == .Some("The video is not downloaded yet")
         t.d.type_text("https://bad.example")
         t.key("Enter")
         assert t.d.text("rights").contains("YouTube videos are yours to clear") && t.d.focused() == "video-agree"
         t.key("Enter")
         assert t.backend.rights && t.d.text("trouble").contains("That isn't a link to a YouTube video.") && !t.d.shows("try-again")
         t.say(nz.ui.youtube.me(.Type { text: "https://youtu.be/yt?t=1m3s", pasted: true }))
-        assert t.d.text("youtube").contains("A long walk") && t.d.text("youtube").contains("Someone · 1:40") && t.d.text("downloading").contains("Downloading video")
+        assert t.d.text("youtube-dialog").contains("A long walk") && t.d.text("youtube-dialog").contains("Someone · 1:40") && t.d.text("downloading").contains("Downloading video")
         t.backend.send(.Progress { of: nz.app.api.VIDEO_PROGRESS, id: "yt", progress: 0.37 })
         t.settle()
         assert t.d.text("downloading").contains("37%")
         t.d.move_to(20.0, 20.0)
         t.d.press_here()
         t.settle()
-        assert t.d.shows("youtube")
+        assert t.d.shows("youtube-dialog")
         t.click("stop-video")?
         assert t.backend.count({ r => r is .YoutubeVideoCancel }) > 0
         t.backend.off()
@@ -409,7 +409,7 @@ test "Video from YouTube: rights, a download that can be stopped, the part by ke
 
         t.backend.on({ r => if r is .YoutubeVideoAdd { .. } { .Some(.Hold) } else { .None } })
         t.click("youtube-import")?
-        assert !t.d.shows("youtube") && t.d.named(.Button, "Stop adding A long walk") is .Some(_)
+        assert !t.d.shows("youtube-dialog") && t.d.named(.Button, "Stop adding A long walk") is .Some(_)
         assert t.backend.last({ r => r is .YoutubeVideoAdd { .. } }) is .Some(r) && r is .YoutubeVideoAdd { part: own, .. } && own is .Some(p) && p.start_us == part.0 && p.end_us == part.1
         t.backend.off()
         t.backend.on({ r => if r is .YoutubeVideoAdd { .. } { .Some(.Fail("STORE_FULL: the disk is full")) } else { .None } })
@@ -418,9 +418,9 @@ test "Video from YouTube: rights, a download that can be stopped, the part by ke
         assert said(t, "Couldn't add A long walk.") && t.d.state.importing.is_empty()
         t.d.click_named(.Button, "Open again")?
         t.settle()
-        assert t.d.shows("youtube") && chosen(t).1 == 100_000_000
+        assert t.d.shows("youtube-dialog") && chosen(t).1 == 100_000_000
         t.key("Esc")
-        assert !t.d.shows("youtube") && t.backend.count({ r => r is .YoutubePreviewClose }) > 1
+        assert !t.d.shows("youtube-dialog") && t.backend.count({ r => r is .YoutubePreviewClose }) > 1
     }
 }
 
