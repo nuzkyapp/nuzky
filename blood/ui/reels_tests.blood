@@ -236,6 +236,10 @@ test "reels: the cards and the bar work from the keyboard, a reel stops where it
         assert t.backend.project.project.tracks[0].clips.len() == 1
         t.key("Home")
         assert t.d.state.time_us >= 10_000_000 && t.d.state.time_us < 11_000_000
+        t.key("Ctrl+J")
+        assert t.d.shows("ai") && t.d.shows("reel-r1")
+        t.key("Ctrl+J")
+        assert !t.d.shows("ai")
         t.click("deliver/video")?
         assert !t.backend.playing && t.d.state.time_us == 7_000_000 && t.d.state.selection == ["a"]
     }

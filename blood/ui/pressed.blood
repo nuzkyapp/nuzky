@@ -23,6 +23,7 @@ fn Editor.keys_work(e: Editor) -> bool { e.page is .Editor && !(e.screens.update
 fn Editor.key(mut e: Editor, a: nz.ui.keys.Action, held: bool) {
     if !e.keys_work() { return }
     if nz.ui.screens.key(mut e, a, held) { return }
+    if a is .AiPanel | .Projects { e.run_action(a, held); return }
     if e.deliverable is .Cover && rests_in_cover(a) { return }
     if e.deliverable is .Reels && !works_in_reels(a) { return }
     if e.comparing is .Some(_) && !works_in_looks(a) { return }
