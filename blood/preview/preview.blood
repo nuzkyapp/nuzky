@@ -15,7 +15,8 @@ pub bundle Live = { nz.engine.render.Live, CoreAudio, Output.Live }
 /// What `Live` is for tests and measurements: nothing reaches the speakers.
 pub bundle Quiet = { nz.engine.render.Live, CoreAudio, Output.Quiet }
 
-pub linear enum Msg {
+/// What the preview is told. `.Project` holds a handle, so a message is sent or let go of, never dropped.
+pub enum Msg {
     Project(std.sync.Shared<nz.model.Project>)
     Seek(i64)
     Play

@@ -35,6 +35,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.mcp`, `nz.cli` | The crates of the same name |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
+| `nz.preview_stacks` | `crates/preview/examples/preview_stacks.rs`: a program that measures the preview |
 | `nz.ui_gallery` | New: a program that draws every control of `nz.ui.kit` in every state into pictures |
 | `nz.blackbox` | `crates/cli/tests` |
 

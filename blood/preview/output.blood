@@ -22,6 +22,9 @@ pub shareable service Output {
     fn heard(s: Stream) -> Heard
     /// Whether the output it plays on is gone and there is no other.
     fn lost(s: Stream) -> bool
+    /// Ends the output at once; what is written afterwards goes nowhere.
+    fn stop(s: Stream)
+    /// Lets go of a stream that was stopped or never played, once nobody writes any more.
     fn close(s: Stream)
 }
 
@@ -40,6 +43,7 @@ pub layer Output.Live: Output needs { CoreAudio } {
     fn mute(s: Stream, muted: bool) { CoreAudio.sound_mute(s.sound, muted) }
     fn heard(s: Stream) -> Heard { heard_of(s) }
     fn lost(s: Stream) -> bool { CoreAudio.sound_gone(s.sound) != 0 }
+    fn stop(s: Stream) { CoreAudio.sound_stop(s.sound) }
     fn close(s: Stream) { CoreAudio.sound_close(s.sound) }
 }
 
@@ -63,6 +67,7 @@ pub layer Output.Quiet: Output needs { CoreAudio, std.sys.Clock } {
     fn mute(s: Stream, muted: bool) { CoreAudio.sound_mute(s.sound, muted) }
     fn heard(s: Stream) -> Heard { heard_of(s) }
     fn lost(_s: Stream) -> bool { false }
+    fn stop(_s: Stream) {}
     fn close(s: Stream) { CoreAudio.sound_close(s.sound) }
 }
 
