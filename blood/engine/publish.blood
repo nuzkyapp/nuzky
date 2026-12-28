@@ -58,13 +58,18 @@ priv fn reserve(out: str, ext: str) -> str needs { std.sys.Fs, std.sys.Random } 
             }
             .Err(e) => {
                 if e.kind is .Exists { continue }
-                let hidden = std.os.target() is .Windows && e.kind is .NotFound && (try nz.engine.files.metadata(nz.engine.files.parent(out))) is .Ok(stat) && stat.kind is .Dir
-                let refused = hidden || e.kind is .Denied | .NotPermitted || (e.kind is .Other(code) && code == std.os.EROFS)
-                fail nz.engine.Error.from_io(e).within(if refused { "NOT_WRITABLE: cannot write to the export folder" } else { "Cannot reserve temporary export file" })
+                fail not_written(out, e, "Cannot reserve temporary export file")
             }
         }
     }
     ""
+}
+
+/// Why nothing could be written beside `out`: its folder takes no files, or `otherwise` with the system's reason.
+fn not_written(out: str, e: std.sys.IoError, otherwise: str) -> nz.engine.Error needs { std.sys.Fs } {
+    let hidden = std.os.target() is .Windows && e.kind is .NotFound && (try nz.engine.files.metadata(nz.engine.files.parent(out))) is .Ok(stat) && stat.kind is .Dir
+    let refused = hidden || e.kind is .Denied | .NotPermitted || (e.kind is .Other(code) && code == std.os.EROFS)
+    nz.engine.Error.from_io(e).within(if refused { "NOT_WRITABLE: cannot write to the export folder" } else { otherwise })
 }
 
 /// Fails when `out`'s folder does not take new files or a program holds the file to replace, so an export finds out
@@ -134,4 +139,4 @@ fn publish_with(part: str, out: str, replace_existing: bool, cancel: std.sync.At
     }
 }
 
-priv fn cannot_write(out: str, e: std.sys.IoError) -> nz.engine.Error { nz.engine.Error.from_io(e).within("Cannot write $out") }
+priv fn cannot_write(out: str, e: std.sys.IoError) -> nz.engine.Error needs { std.sys.Fs } { not_written(out, e, "Cannot write $out") }
