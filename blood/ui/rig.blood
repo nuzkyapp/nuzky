@@ -38,6 +38,17 @@ pub struct Backend {
     /// The thumbnails of media items by id, and what every other picture asked of the backend shows, such as a tile's.
     pub thumbs: Vec<(str, nz.app.api.Picture)> = []
     pub frame: Option<nz.app.api.Picture> = .None
+    /// The sounds of the library: those built in, those every search finds, those added before from any project, and what a
+    /// link points at.
+    pub sounds: Vec<nz.mcp.sounds.Sound> = []
+    pub found: Vec<nz.mcp.sounds.Sound> = []
+    pub kept: Vec<nz.mcp.sounds.Sound> = []
+    pub linked: Option<nz.mcp.sounds.Sound> = .None
+    /// Whether the person read whose the rights to music and videos from YouTube are.
+    pub rights: bool = false
+    /// The plugins on this computer, and those of the gallery, which installing brings here.
+    pub plugins: Vec<nz.mcp.plugins.Plugin> = []
+    pub gallery: Vec<nz.mcp.plugin_gallery.Entry> = []
     styles: Vec<nz.model.edit.CaptionPreset> = []
     relinked: Option<Vec<str>> = .None
     generation: u32 = 0
@@ -177,6 +188,44 @@ priv fn Backend.imports(mut b: Backend, paths: Vec<str>) -> nz.app.api.Answer {
     .ImportMedia(nz.app.api.ImportResult { snapshot: b.snapshot([], .None), added, failed, silent: [] })
 }
 
+priv fn Backend.sound_settings(b: Backend) -> nz.app.sounds.SoundSettings { nz.app.sounds.SoundSettings { freesound: false, has_key: false, youtube_rights: b.rights } }
+
+/// Adds a sound of the library with its credit and a clip of it on a track of sound, as one undo step.
+priv fn Backend.add_sound(mut b: Backend, id: str, start_us: i64, epoch: Option<str>) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let sound: Option<nz.mcp.sounds.Sound> = .None
+    for all in [b.sounds.clone(), b.found.clone(), b.kept.clone()] { for s in all { if s.id == id { sound = .Some(s.clone()) } } }
+    if b.linked is .Some(s) { if s.id == id { sound = .Some(s.clone()) } }
+    let .Some(s) = sound else { return .Failed { message: "SOUND_UNAVAILABLE: no such sound" } }
+    let own = "sound-${b.project.project.assets.len()}"
+    let asset = nz.model.Asset { id: own.clone(), name: s.title.clone(), path: "/data/sounds/${s.id.replace(":", "-")}.mp3", kind: .Audio, duration_us: s.duration_us, width: 0, height: 0, fps: 0.0, has_audio: true, credit: s.credit(), part: .None, speech: .None }
+    match b.apply([.AddAssets { assets: [asset] }, .AddClip { asset_id: own, start_us: .Some(start_us), track_id: .None }], .None, epoch) { .Ok(snap) => .SoundAdd(snap.clone()), .Err(message) => .Failed { message: message.clone() } }
+}
+
+/// Brings a plugin of the gallery to this computer.
+priv fn Backend.install(mut b: Backend, id: str) -> nz.app.api.Answer {
+    for i in 0..b.gallery.len() {
+        if b.gallery[i].id != id { continue }
+        b.gallery[i].state = .Installed
+        b.gallery[i].installed_version = .Some(b.gallery[i].version.clone())
+        let p = b.gallery[i].clone()
+        let effects: Vec<nz.engine.plugin_effects.EffectDef> = [nz.engine.plugin_effects.EffectDef { id: l.id.clone(), name: l.name.clone(), kind: l.kind, params: [] } for l in p.looks]
+        b.plugins.retain { q => q.id != id }
+        b.plugins.push(plugin(id, p.name, p.description, effects))
+    }
+    b.events.push(.PluginsChanged)
+    .InstallGalleryPlugin(b.gallery.clone())
+}
+
+/// An installed plugin with a script, or one that only adds these looks.
+pub fn plugin(id: str, name: str, description: str, effects: Vec<nz.engine.plugin_effects.EffectDef>) -> nz.mcp.plugins.Plugin {
+    let runs = effects.is_empty()
+    nz.mcp.plugins.Plugin {
+        id: id.clone(), status: "ok", error: .None, readme: .None, runs, access_key: .None, allowed: false
+        manifest: .Some(nz.mcp.plugins.Manifest { nuzky_plugin: 4, id: id.clone(), name: name.clone(), description: description.clone(), version: "1.0.0", author: .None, license: .None, actions: [], needs: [], inputs: [], sections: [], files: [], effects: effects.clone(), tools: [] })
+        effects: [nz.mcp.plugins.EffectStatus { id: d.id.clone(), status: "ok", error: .None } for d in effects]
+    }
+}
+
 /// What the real backend would answer, as far as it matters to the interface.
 priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
     match r {
@@ -233,7 +282,22 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .ColorPreviews { looks, .. } => .ColorPreviews(.Some([b.frame.clone() for _ in looks]))
         .StickerThumbs { keys, .. } => .StickerThumbs([b.frame.clone() ?? nz.app.api.Picture { width: 0, height: 0, rgba: [] } for _ in keys])
         .StickerSearch { .. } => .StickerSearch([])
-        .ListPlugins => .ListPlugins([])
+        .ListPlugins => .ListPlugins(b.plugins.clone())
+        .RemovePlugin { id } => { b.plugins.retain { p => p.id != id }; .Done }
+        .EffectIssues => .EffectIssues([])
+        .GalleryPlugins { .. } => .GalleryPlugins(b.gallery.clone())
+        .GalleryPreview { .. } => .GalleryPreview(b.frame.clone() ?? nz.app.api.Picture { width: 0, height: 0, rgba: [] })
+        .InstallGalleryPlugin { id, .. } => b.install(id)
+        .AgentList => .AgentList([])
+        .SoundLibrary => .SoundLibrary(b.sounds.clone())
+        .SoundDownloaded => .SoundDownloaded(b.kept.clone())
+        .SoundSearch { .. } => .SoundSearch(nz.mcp.sounds.Page { sounds: b.found.clone(), more: false, r#service: "Openverse" })
+        .SoundSettings => .SoundSettings(b.sound_settings())
+        .SetSoundSettings { .. } => .SetSoundSettings(b.sound_settings())
+        .ConfirmYoutubeRights => { b.rights = true; .ConfirmYoutubeRights(b.sound_settings()) }
+        .SoundLink { .. } => if b.linked is .Some(s) { .SoundLink(s.clone()) } else { .Failed { message: "INVALID_LINK: no video" } }
+        .SoundPreview { .. } => .SoundPreview(nz.app.api.PreviewStarted { duration_us: 6_000_000 })
+        .SoundAdd { id, start_us, expected_epoch } => b.add_sound(id, start_us, expected_epoch)
         .ListLuts => .ListLuts([])
         .CaptionStyles => .CaptionStyles(b.styles.clone())
         .SaveCaptionStyle { style } => { b.styles.push(style.clone()); .SaveCaptionStyle(b.styles.clone()) }

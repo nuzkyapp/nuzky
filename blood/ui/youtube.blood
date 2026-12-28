@@ -226,7 +226,7 @@ priv fn added(mut e: nz.ui.Editor, key: u64, title: str, url: str, move answer: 
             if same { e.tell(.Imported { asset_ids: ids }) }
         }
         .Failed { message } => if !message.starts_with("CANCELLED") {
-            e.cmds.toast("Couldn't add $title. ${nz.ui.plain.text(message)}", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Error, action: .Some(("Open again", me(.Open { url }))) })
+            e.cmds.toast("Couldn't add $title. ${nz.ui.plain.text(message)}", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Error, action: .Some(("Open again", me(.Open { url: url.clone() }))) })
         }
         _ => ()
     }

@@ -1,0 +1,430 @@
+/// The flows `sounds.py` and `youtube.py` of `tests/e2e` over the stand-in backend, as far as the Audio tab goes, and the
+/// dialog Video from YouTube, which no flow opens.
+namespace nz.ui.sounds_tests
+
+bundle Seen = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn ids() -> std.sync.Atomic<u64> { std.sync.Atomic.new(1u64) }
+
+fn sound(id: str, kind: nz.mcp.sounds.Kind, title: str, author: str, seconds: i64, license: Option<nz.model.License>, provider: str, about: str) -> nz.mcp.sounds.Sound {
+    let own = provider == "Built in"
+    nz.mcp.sounds.Sound { id: id.clone(), kind, title: title.clone(), author: author.clone(), duration_us: seconds * 1_000_000, license, license_version: "4.0", url: "https://example.org/x", provider: provider.clone(), category: .Some(about.clone()), mood: if own && kind is .Music { .Some(about.clone()) } else { .None }, ..nz.mcp.sounds.nothing() }
+}
+
+const RAINY: str = "openverse:rainy"
+const SONG: str = "youtube:yt_Song0001"
+
+fn library() -> nz.ui.rig.Backend {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.project.project.assets.retain { a => !(a.kind is .Audio) }
+    b.project.project.tracks.retain { t => !(t.kind is .Audio) }
+    b.sounds = [sound("nuzky:whoosh", .Effect, "Whoosh", "Someone", 1, .Some(.Cc0), "Built in", "Whoosh"), sound("nuzky:swish", .Effect, "Swish", "Someone", 1, .Some(.Cc0), "Built in", "Whoosh"), sound("nuzky:boom", .Effect, "Boom", "Someone", 2, .Some(.Cc0), "Built in", "Impact"), sound("nuzky:dancing", .Music, "Dancing", "HoliznaCC0", 136, .Some(.Cc0), "Built in", "upbeat")]
+    for i in 0..40u64 { b.sounds.push(sound("nuzky:pop-$i", .Effect, "Pop $i", "Someone", 1, .Some(.Cc0), "Built in", "Pop")) }
+    b.found = [sound(RAINY, .Music, "Rainy Window", "Lumen Drift", 6, .Some(.CcBy), "Wikimedia Commons", ""), sound("openverse:lanterns", .Music, "Paper Lanterns", "Teodor Ash", 3, .Some(.Cc0), "Freesound", "")]
+    b.linked = .Some(sound(SONG, .Music, "Steady Song", "Test Artist", 20, .None, "YouTube", ""))
+    b
+}
+
+fn open(move b: nz.ui.rig.Backend, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let t = nz.ui.rig.over(move b, w, h)
+    t.say(.Do(.Page { page: .Editor }))
+    t.say(.Do(.OpenLibrary { tab: .Audio }))
+    t
+}
+
+fn asset(t: nz.ui.rig.Test, name: str) -> Option<nz.model.Asset> { for a in t.backend.project.project.assets { if a.name == name { return .Some(a.clone()) } }; .None }
+fn starts(t: nz.ui.rig.Test, id: str) -> Vec<i64> { let out: Vec<i64> = []; for k in t.backend.project.project.tracks { for c in k.clips { if c.content is .Media(m) { if m.asset_id == id { out.push(c.start_us) } } } }; out }
+fn searches(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .SoundSearch { .. } }) }
+fn said(t: nz.ui.rig.Test, start: str) -> bool { for x in t.toasts() { if x.starts_with(start) { return true } }; false }
+
+fn offline(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SoundSearch { .. } { .Some(.Fail("OFFLINE: no connection")) } else { .None } }
+fn credits(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SoundCredits { .. } { .Some(.Answer(.SoundCredits(.Some("\"Rainy Window\" by Lumen Drift")))) } else { .None } }
+
+@timeout(ms: 300000)
+test "sounds: Music opens by itself, searches what was asked, plays before it adds, credits what needs it, and effects work offline" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = library()
+        b.on(credits)
+        let t = open(move b)
+        defer t.close()
+        assert t.d.on("audio-tabs/music")?.on == .Some(true) && t.d.named(.Field, "Search free music") is .Some(_) && t.d.named(.Field, "Paste a YouTube link") is .Some(_)
+        assert t.d.shows("idea-Lofi") && searches(t) == 0
+        assert t.d.text("sound-nuzky:dancing").contains("Upbeat · HoliznaCC0")
+
+        t.click("idea-Lofi")?
+        assert searches(t) == 1 && t.backend.last({ r => r is .SoundSearch { .. } }) is .Some(r) && r is .SoundSearch { query, page, .. } && query == "Lofi" && page == 1
+        let row = t.d.text("sound-$RAINY")
+        assert row.contains("Rainy Window") && row.contains("Lumen Drift · Wikimedia Commons") && row.contains("CC BY") && row.contains("6.0 s")
+        assert t.d.text("sound-openverse:lanterns").contains("CC0")
+        assert t.d.text("online").contains("Search uses Openverse. Nuzky is not endorsed or certified by Openverse.")
+
+        t.d.click_named(.Button, "Play Rainy Window")?
+        t.settle()
+        assert t.d.state.screens.sound_preview.playing == .Some(RAINY.clone()) && t.d.named(.Button, "Stop Rainy Window") is .Some(_)
+        t.backend.send(.SoundPreviewEnded { id: RAINY.clone() })
+        t.settle()
+        assert t.d.state.screens.sound_preview.playing is .None && asset(t, "Rainy Window") is .None
+
+        t.say(.Do(.Seek { t_us: 2_000_000 }))
+        t.d.hover("sound-$RAINY")?
+        t.d.click_named(.Button, "Add Rainy Window at playhead")?
+        t.settle()
+        let .Some(a) = asset(t, "Rainy Window") else { assert false; return }
+        assert a.credit is .Some(c) && c.license is .CcBy && c.author == "Lumen Drift" && starts(t, a.id) == [2_000_000]
+        t.key("Ctrl+Z")
+        assert asset(t, "Rainy Window") is .None
+        t.key("Ctrl+Shift+Z")
+        assert asset(t, "Rainy Window") is .Some(_)
+        t.d.move_to(700.0, 300.0)
+        t.settle()
+        assert t.d.shows("sound-$RAINY/in-project") && t.d.text("credits").contains("1 sound needs credit")
+        assert t.d.state.library_foot > 0.0
+
+        t.click("audio-tabs/project")?
+        assert t.d.text("own-${a.id}").contains("CC BY")
+        t.say(.Do(.OpenLibrary { tab: .Media }))
+        t.say(.Do(.OpenLibrary { tab: .Audio }))
+        assert t.d.on("audio-tabs/project")?.on == .Some(true)
+
+        t.d.focus("copy-credits")
+        t.key("Enter")
+        assert t.d.copied().starts_with("\"Rainy Window\"") && said(t, "Credits copied. Paste them into the video's description.")
+
+        t.click("audio-tabs/effects")?
+        assert t.d.shows("sound-nuzky:whoosh") && t.d.text("list-Built in").contains("Whoosh")
+        t.click("kind-Whoosh")?
+        assert t.d.shows("sound-nuzky:swish") && !t.d.shows("sound-nuzky:boom") && !t.d.shows("sound-nuzky:pop-0")
+        t.say(.Do(.Seek { t_us: 0 }))
+        t.d.double_click("sound-nuzky:whoosh")?
+        t.settle()
+        assert asset(t, "Whoosh") is .Some(w) && starts(t, w.id) == [0]
+        assert searches(t) == 1
+
+        t.backend.on(offline)
+        t.d.focus("sound-search")
+        t.d.type_text("boom")
+        t.key("Enter")
+        assert t.d.text("offline").contains("You're offline.") && t.d.shows("search-again") && t.d.shows("sound-nuzky:boom") && !t.d.shows("sound-nuzky:whoosh")
+        t.key("Esc")
+        assert t.d.state.screens.sounds.effect.query == "" && t.d.shows("kind-All")
+        t.d.resize(1024.0, 640.0)
+        t.settle()
+        assert t.d.shows("sound-nuzky:whoosh") || t.d.shows("kind-All")
+        for x in t.d.seen() { if x.role is .Toast { assert x.value != "error" } }
+    }
+}
+
+@timeout(ms: 300000)
+test "sounds: typing searches once it rests, and the answer to an older search is dropped" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = library()
+        b.on({ r => if r is .SoundSearch { query, .. } { if query == "rain" { .Some(.Hold) } else { .None } } else { .None } })
+        let t = open(move b)
+        defer t.close()
+        t.d.focus("sound-search")
+        t.d.type_text("rain")
+        t.settle()
+        assert searches(t) == 0
+        t.wait(800)
+        assert searches(t) == 1 && t.d.shows("searching")
+        t.d.type_text("y")
+        t.wait(800)
+        assert searches(t) == 2 && t.d.shows("sound-$RAINY")
+        t.backend.found = []
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.shows("sound-$RAINY")
+    }
+}
+
+fn private_video(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    if r is .SoundLink { url } { if url.contains("playlist") { return .Some(.Fail("PLAYLIST: a playlist")) }; if url.contains("Private") { return .Some(.Fail("SOUND_UNAVAILABLE: this video is private")) } }
+    .None
+}
+fn slow(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SoundAdd { .. } { .Some(.Hold) } else { .None } }
+fn stopped(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SoundAdd { .. } { .Some(.Fail("CANCELLED: stopped")) } else { .None } }
+
+fn paste(mut t: nz.ui.rig.Test, url: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    t.say(nz.ui.sounds.me(.ClearLink))
+    t.say(nz.ui.sounds.me(.TypeLink { text: url.clone(), pasted: true }))
+}
+
+@timeout(ms: 300000)
+test "youtube: a link waits for the notice about rights, also under the AI lock, then plays, adds and says what is wrong with others" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = library()
+        b.on(private_video)
+        let t = open(move b)
+        defer t.close()
+        t.backend.run = .Some("Rough cut")
+        t.backend.send(.RunChanged { label: .Some("Rough cut") })
+        t.settle()
+        paste(mut t, "https://music.youtube.com/watch?v=yt_Song0001&si=test")
+        assert t.d.text("youtube-rights").contains("Music from YouTube is yours to clear") && t.d.on("rights-cancel")?.off is .None && t.d.on("rights-agree")?.off is .None
+        assert t.backend.count({ r => r is .SoundLink { .. } }) == 0
+        t.click("rights-cancel")?
+        assert !t.d.shows("youtube-rights") && t.backend.count({ r => r is .SoundLink { .. } }) == 0
+        paste(mut t, "https://youtu.be/yt_Song0001?si=test")
+        assert t.d.shows("youtube-rights")
+        t.key("Enter")
+        let row = t.d.text("sound-$SONG")
+        assert t.backend.rights && row.contains("Steady Song") && row.contains("Test Artist · YouTube") && row.contains("20.0 s") && !row.contains("CC")
+        t.backend.run = .None
+        t.backend.send(.RunChanged { label: .None })
+        t.settle()
+
+        t.d.click_named(.Button, "Play Steady Song")?
+        t.settle()
+        assert nz.ui.sound_preview.plays(t.d.state, SONG)
+        t.d.click_named(.Button, "Stop Steady Song")?
+        t.settle()
+        assert t.d.state.screens.sound_preview.playing is .None
+        t.say(.Do(.Seek { t_us: 1_000_000 }))
+        t.d.click_named(.Button, "Add Steady Song at playhead")?
+        t.settle()
+        let .Some(a) = asset(t, "Steady Song") else { assert false; return }
+        assert a.credit is .None && starts(t, a.id) == [1_000_000]
+
+        paste(mut t, "https://youtube.com/playlist?list=PLtest")
+        assert t.d.text("link-alert").contains("playlist") && t.d.text("link-alert").contains("one song") && !t.d.text("link-alert").contains("PLAYLIST:") && !t.d.shows("try-again")
+        paste(mut t, "https://youtu.be/ytPrivate01")
+        assert t.d.text("link-alert").contains("private") && !t.d.text("link-alert").contains("SOUND_UNAVAILABLE")
+        t.d.move_to(700.0, 300.0)
+        paste(mut t, "https://youtu.be/yt_Song0001")
+        assert t.d.shows("sound-$SONG/in-project") && !t.d.shows("youtube-rights")
+        t.click("youtube-link-clear")?
+        assert !t.d.shows("sound-$SONG")
+        t.d.focus("youtube-link")
+        t.d.type_text("https://youtu.be/yt_Song0001")
+        assert !t.d.shows("sound-$SONG")
+        t.key("Enter")
+        assert t.d.shows("sound-$SONG")
+
+        t.backend.on(slow)
+        t.d.hover("sound-$SONG")?
+        t.d.double_click("sound-$SONG/add")?
+        t.settle()
+        assert t.d.state.screens.sounds.adding == [SONG.clone()] && t.backend.count({ r => r is .SoundCancel { .. } }) == 0
+        t.wait(600)
+        t.d.click_named(.Button, "Stop adding Steady Song")?
+        t.settle()
+        assert t.backend.count({ r => r is .SoundCancel { .. } }) == 1
+        t.backend.off()
+        t.backend.on(stopped)
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.state.screens.sounds.adding.is_empty() && !said(t, "Could not add")
+
+        t.say(nz.ui.sounds.me(.ClearLink))
+        t.backend.kept = [sound(SONG, .Music, "Steady Song", "Test Artist", 20, .None, "YouTube", "")]
+        t.backend.epoch = "epoch-2"
+        t.backend.project = library().project
+        let snap = t.backend.snapshot([], .None)
+        t.d.state.open_project(snap)
+        t.settle()
+        assert t.d.text("list-From YouTube").contains("Steady Song") && !t.d.shows("sound-$SONG/in-project")
+        t.say(nz.ui.sounds.me(.Type { kind: .Music, text: "nothing like it", now: false }))
+        assert !t.d.shows("sound-$SONG")
+        t.say(nz.ui.sounds.me(.Type { kind: .Music, text: "steady", now: false }))
+        assert t.d.shows("sound-$SONG")
+        t.say(nz.ui.sounds.me(.Type { kind: .Music, text: "", now: false }))
+        t.d.click_named(.Button, "Add Steady Song at playhead")?
+        t.settle()
+        t.backend.off()
+        for x in t.d.seen() { if x.role is .Toast { assert x.value != "error" } }
+    }
+}
+
+fn outdated(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SoundAdd { .. } { .Some(.Fail("YTDLP_OUTDATED: too old")) } else { .None } }
+
+@timeout(ms: 300000)
+test "youtube: an outdated yt-dlp is offered in the song's place, and once it is here the song goes where it was asked" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = library()
+        b.rights = true
+        b.on(outdated)
+        let t = open(move b)
+        defer t.close()
+        paste(mut t, "https://youtu.be/yt_Song0001")
+        t.say(.Do(.Seek { t_us: 3_000_000 }))
+        t.d.hover("sound-$SONG")?
+        t.d.click_named(.Button, "Add Steady Song at playhead")?
+        t.settle()
+        assert t.d.text("ytdlp").contains("probably because it's out of date") && !said(t, "Could not add")
+        t.say(.Do(.Seek { t_us: 0 }))
+        t.backend.off()
+        t.backend.on({ r => if r is .InstallYtdlp { .Some(.Hold) } else { .None } })
+        t.click("get-ytdlp")?
+        t.backend.send(.Progress { of: nz.app.api.SOUND_PROGRESS, id: "yt-dlp", progress: 0.42 })
+        t.settle()
+        assert t.d.text("ytdlp").contains("Downloading yt-dlp…") && t.d.text("ytdlp").contains("42%") && t.d.shows("stop-ytdlp")
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert asset(t, "Steady Song") is .Some(a) && starts(t, a.id) == [3_000_000]
+    }
+}
+
+fn makes(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .AgentList => .Some(.Answer(.AgentList([nz.agent.AgentInfo { id: .Codex, name: "Codex", path: .Some("/bin/codex"), version: .None }])))
+        .SoundMake { .. } => .Some(.Hold)
+        _ => .None
+    }
+}
+fn refuses(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SoundMake { .. } { .Some(.Fail("RATE_LIMITED: ChatGPT is busy. Try again later.")) } else { .None } }
+
+@timeout(ms: 300000)
+test "sounds: ChatGPT makes what is typed, one at a time, and says why it did not under the words that failed" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = library()
+        b.on(makes)
+        let t = open(move b)
+        defer t.close()
+        t.click("audio-tabs/effects")?
+        t.click("describe-sound")?
+        assert t.d.focused() == "sound-search"
+        t.d.type_text("a dog")
+        t.click("sound-length")?
+        assert t.d.names(.MenuItem) == ["2 s", "5 s", "10 s", "30 s"]
+        t.d.click_named(.MenuItem, "10 s")?
+        t.settle()
+        t.click("make-it")?
+        assert t.backend.last({ r => r is .SoundMake { .. } }) is .Some(r) && r is .SoundMake { description, seconds, .. } && description == "a dog" && seconds == 10.0
+        assert t.d.text("make-sound").contains("Making a sound") && t.d.named(.Button, "Stop making a dog") is .Some(_)
+        t.click("audio-tabs/music")?
+        t.d.focus("sound-search")
+        t.d.type_text("rain")
+        t.settle()
+        assert t.d.on("make-it")?.off == .Some("ChatGPT is making another sound")
+        t.click("audio-tabs/effects")?
+        t.backend.off()
+        t.backend.on(refuses)
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("not-made").contains("ChatGPT is busy") && !said(t, "ChatGPT did not make")
+    }
+}
+
+fn video(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .YoutubeVideoLink { url } => if url.contains("bad") { .Some(.Fail("INVALID_LINK: no")) } else { .Some(.Answer(.YoutubeVideoLink(nz.mcp.videos.Video { id: "yt", title: "A long walk", channel: "Someone", duration_us: 100_000_000 }))) }
+        .YoutubeVideoFetch { .. } => .Some(.Answer(.YoutubeVideoFetch(nz.app.api.VideoPreview { url: "", width: 1920, height: 1080, duration_us: 100_000_000, fps: 25.0 })))
+        .YoutubeFilmstrip { count, interval_us, .. } => .Some(.Answer(.YoutubeFilmstrip(nz.app.api.FilmstripPicture { picture: nz.app.api.Picture { width: 16 * count, height: 9, rgba: Vec.filled<u8>((16 * 9 * 4 * count).to_u64(), 120) }, frame_width: 16, frame_height: 9, interval_us, count })))
+        .YoutubePreviewError => .Some(.Answer(.YoutubePreviewError(.None)))
+        _ => .None
+    }
+}
+fn fetching(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .YoutubeVideoFetch { .. } { .Some(.Hold) } else { .None } }
+
+fn chosen(t: nz.ui.rig.Test) -> (i64, i64, i64) { if t.d.state.screens.youtube.step is .Ready(c) { (c.start_us, c.end_us, c.time_us) } else { (-1, -1, -1) } }
+
+fn seeks(t: nz.ui.rig.Test) -> i64 { if t.backend.last({ r => r is .YoutubePreviewSeek { .. } }) is .Some(r) { if r is .YoutubePreviewSeek { t_us } { return t_us } }; -1 }
+
+@timeout(ms: 300000)
+test "Video from YouTube: rights, a download that can be stopped, the part by keys, typed times and handles, and the import" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on(video)
+        b.on(fetching)
+        let t = nz.ui.rig.over(move b)
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.say(.Do(.OpenLibrary { tab: .Media }))
+        t.click("youtube")?
+        assert t.d.text("youtube").contains("Video from YouTube") && t.d.focused() == "video-link" && t.d.on("youtube-import")?.off == .Some("The video is not downloaded yet")
+        t.d.type_text("https://bad.example")
+        t.key("Enter")
+        assert t.d.text("rights").contains("YouTube videos are yours to clear") && t.d.focused() == "video-agree"
+        t.key("Enter")
+        assert t.backend.rights && t.d.text("trouble").contains("That isn't a link to a YouTube video.") && !t.d.shows("try-again")
+        t.say(nz.ui.youtube.me(.Type { text: "https://youtu.be/yt?t=1m3s", pasted: true }))
+        assert t.d.text("youtube").contains("A long walk") && t.d.text("youtube").contains("Someone · 1:40") && t.d.text("downloading").contains("Downloading video")
+        t.backend.send(.Progress { of: nz.app.api.VIDEO_PROGRESS, id: "yt", progress: 0.37 })
+        t.settle()
+        assert t.d.text("downloading").contains("37%")
+        t.d.move_to(20.0, 20.0)
+        t.d.press_here()
+        t.settle()
+        assert t.d.shows("youtube")
+        t.click("stop-video")?
+        assert t.backend.count({ r => r is .YoutubeVideoCancel }) > 0
+        t.backend.off()
+        t.backend.on({ r => if r is .YoutubeVideoFetch { .. } { .Some(.Fail("CANCELLED: stopped")) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("downloading").contains("The download stopped.")
+        t.backend.off()
+        t.click("download-again")?
+        assert chosen(t) == (0, 100_000_000, 63_000_000) && seeks(t) == 63_000_000 && t.d.on("youtube-import")?.name == "Import whole video"
+        t.key("I")
+        t.key("Shift+→")
+        t.key("→")
+        assert chosen(t) == (63_000_000, 100_000_000, 64_040_000)
+        t.key("O")
+        assert chosen(t) == (63_000_000, 64_040_000, 64_040_000) && t.d.on("youtube-import")?.name == "Import 1.0 s"
+        t.key("Space")
+        assert seeks(t) == 63_000_000 && t.backend.count({ r => r is .YoutubePreviewPlay }) == 1
+        t.backend.send(.Transport { of: .Youtube, transport: nz.preview.Transport { playing: true, t_us: 63_000_000, rate: 1.0, generation: 4 } })
+        t.settle()
+        assert t.d.on("play-video")?.name == "Pause (Space)"
+        let f = nz.ui.rig.painted(32, 18, { _x, _y => [200, 40, 40] })
+        f.flags = nz.preview.FLAG_PLAYING
+        f.generation = 4
+        f.t_us = 64_050_000
+        t.show(.Youtube, move f)
+        assert t.backend.count({ r => r is .YoutubePreviewPause }) == 1 && chosen(t).2 == 64_040_000
+        t.backend.send(.Transport { of: .Youtube, transport: nz.preview.Transport { playing: false, t_us: 64_040_000, rate: 1.0, generation: 6 } })
+        t.settle()
+
+        t.click("whole-video")?
+        assert chosen(t).0 == 0 && chosen(t).1 == 100_000_000 && !t.d.shows("whole-video")
+        t.d.focus("start-time")
+        t.d.key("Ctrl+A")
+        t.d.type_text("0:20")
+        t.key("Enter")
+        assert chosen(t).0 == 20_000_000 && seeks(t) == 20_000_000
+
+        let r = t.d.place("part-start")?
+        t.d.press_through(r.x + 12.0, r.y + 20.0, [(r.x + 40.0, r.y + 20.0), (r.x + 12.0 + 67.2, r.y + 20.0)])
+        t.settle()
+        let moved = chosen(t).0
+        assert moved > 29_900_000 && moved < 30_100_000 && seeks(t) == moved
+        t.wait(600)
+        assert t.d.state.screens.youtube.strip.zoom is .Some(v) && v.length_us < 30_000_000.0
+        t.d.move_to(r.x + 12.0 + 77.2, r.y + 20.0)
+        t.settle()
+        let near = chosen(t).0 - moved
+        assert near > 300_000 && near < 500_000
+        t.d.up()
+        t.settle()
+        assert t.d.state.screens.youtube.strip.zoom is .None && t.d.text("hints").contains("Move start")
+        let held = chosen(t).0
+        t.key("←")
+        assert chosen(t).0 == held - 40_000
+        t.key("Shift+→")
+        assert chosen(t).0 == held + 960_000
+        let part = chosen(t)
+
+        t.backend.on({ r => if r is .YoutubeVideoAdd { .. } { .Some(.Hold) } else { .None } })
+        t.click("youtube-import")?
+        assert !t.d.shows("youtube") && t.d.named(.Button, "Stop adding A long walk") is .Some(_)
+        assert t.backend.last({ r => r is .YoutubeVideoAdd { .. } }) is .Some(r) && r is .YoutubeVideoAdd { part: own, .. } && own is .Some(p) && p.start_us == part.0 && p.end_us == part.1
+        t.backend.off()
+        t.backend.on({ r => if r is .YoutubeVideoAdd { .. } { .Some(.Fail("STORE_FULL: the disk is full")) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert said(t, "Couldn't add A long walk.") && t.d.state.importing.is_empty()
+        t.d.click_named(.Button, "Open again")?
+        t.settle()
+        assert t.d.shows("youtube") && chosen(t).1 == 100_000_000
+        t.key("Esc")
+        assert !t.d.shows("youtube") && t.backend.count({ r => r is .YoutubePreviewClose }) > 1
+    }
+}
+
+test "a link's t= reads as YouTube writes it" {
+    assert nz.ui.youtube.link_time("https://youtu.be/x?t=83") == 83_000_000 && nz.ui.youtube.link_time("https://youtu.be/x?a=1&t=1m23s") == 83_000_000
+    assert nz.ui.youtube.link_time("https://youtu.be/x#t=1h2s") == 3_602_000_000 && nz.ui.youtube.link_time("https://youtu.be/x?t=abc") == 0 && nz.ui.youtube.link_time("https://youtu.be/xt=5") == 0
+}
