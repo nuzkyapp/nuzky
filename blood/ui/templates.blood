@@ -1,0 +1,246 @@
+/// Templates: finished projects kept as their format. Every template as a card, the person's own before those made by Nuzky, and
+/// what is done with one: starting a video from it, a file of it for another computer, another name, the Trash.
+namespace nz.ui.templates
+
+pub const PLACE: nz.ui.Place = .HomePage
+
+pub struct State {
+    /// None until read; the person's own first.
+    pub list: Option<Vec<nz.mcp.templates.TemplateInfo>> = .None
+    /// The template a project is being made of.
+    pub opening: Option<str> = .None
+    /// Its card's name is being typed.
+    pub renaming: Option<str> = .None
+    pub draft: str = ""
+    /// The template whose menu is open.
+    menu: str = ""
+    /// Where Tab lands among the person's own, and among Nuzky's.
+    stops: [str; 2] = ["", ""]
+    /// The version of the template each picture was drawn for.
+    posters: Vec<(str, u64)> = []
+    started_ms: i64 = 0
+}
+
+pub enum Msg {
+    Load
+    Start { id: str }
+    Entered { id: str }
+    /// Asks for a file of a template.
+    Import
+    Read { path: str }
+    Export { id: str }
+    Exported { name: str }
+    StartRename { id: str }
+    Draft { text: str }
+    EndRename { keep: bool }
+    Renamed
+    Trash { id: str }
+    /// Shows the page with the keyboard on this card.
+    Show { id: str }
+    Focus { id: str }
+    Menu { id: str, x: f32, y: f32 }
+    Poster { id: str, version: u64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Templates(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.projects.page is .Templates }
+
+pub const EXTENSION: str = "nuzkytemplate"
+priv const MOST_NAME: u64 = 80
+
+pub fn load(mut e: nz.ui.Editor) { e.ask_app(.ListTemplates, me(.Load)) }
+
+pub fn find(e: nz.ui.Editor, id: str) -> Option<nz.mcp.templates.TemplateInfo> {
+    if e.screens.templates.list is .Some(all) { for t in all { if t.id == id { return .Some(t.clone()) } } }
+    .None
+}
+
+/// The name a template's picture is held under.
+pub fn poster(id: str) -> str { "template:$id" }
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) { if picture.starts_with("template:") { ask_poster(mut e, "${picture[9..picture.len()]}") } }
+
+priv fn ask_poster(mut e: nz.ui.Editor, id: str) {
+    let .Some(t) = find(e, id) else { e.pictures.give(poster(id), .None); return }
+    e.ask_app(.TemplatePoster { id: id.clone() }, me(.Poster { id: id.clone(), version: t.modified_ms }))
+}
+
+priv fn listed(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    match move answer {
+        .ListTemplates(all) => {
+            let old: Vec<str> = []
+            for (id, version) in e.screens.templates.posters { for t in all { if t.id == id && t.modified_ms != version { old.push(id.clone()) } } }
+            e.screens.templates.list = .Some(all)
+            for id in old { ask_poster(mut e, id) }
+        }
+        .Failed { message } => { if e.screens.templates.list is .None { e.screens.templates.list = .Some([]) }; e.error(message) }
+        _ => ()
+    }
+}
+
+/// A second press within this long is a double click, which makes one project.
+priv const AGAIN_MS: i64 = 1000
+
+/// A new project of the template, its shots empty and listed in Media; what this computer lacks is said once it is open.
+priv fn start(mut e: nz.ui.Editor, id: str) {
+    let .Some(t) = find(e, id) else { return }
+    if t.error is .Some(why) { e.error(why); return }
+    if e.screens.templates.opening is .Some(_) || e.now_ms - e.screens.templates.started_ms < AGAIN_MS { return }
+    e.screens.templates.started_ms = e.now_ms
+    if e.ai_run is .None { e.screens.templates.opening = .Some(id.clone()) }
+    nz.ui.opening.switch_to(mut e, nz.ui.opening.Ask { what: "start from the template “${t.name}”", starts: true, request: Box.new(.NewProjectFromTemplate { id: id.clone() }), then: .Some(me(.Entered { id: id.clone() })) })
+}
+
+/// The project of the template did not open.
+pub fn ended(mut e: nz.ui.Editor) { e.screens.templates.opening = .None }
+
+/// The playhead goes to the moment of the card's picture, so the template's title shows at once.
+priv fn entered(mut e: nz.ui.Editor, id: str) {
+    e.screens.templates.opening = .None
+    let .Some(t) = find(e, id) else { return }
+    e.tab = .Media
+    e.seek(nz.ui.time.poster_time(t.duration_us))
+    if t.missing.len() > 0 { warn(mut e, std.text.join(t.missing, " ")) }
+}
+
+priv fn warn(mut e: nz.ui.Editor, text: str) { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }) }
+priv fn good(mut e: nz.ui.Editor, text: str) { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+
+pub fn open_page(mut e: nz.ui.Editor) {
+    e.screens.projects.page = .Templates
+    e.screens.projects.selection = []
+    e.go_home()
+}
+
+/// The keyboard follows a card asked for, once it is drawn.
+fn focus_card(mut e: nz.ui.Editor, id: str) {
+    let own = find(e, id) is .Some(t) && !t.built_in
+    e.screens.templates.stops[if own { 0u64 } else { 1 }] = id.clone()
+    e.cmds.focus("template-$id")
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Load => load(mut e)
+        .Start { id } => start(mut e, id)
+        .Entered { id } => entered(mut e, id)
+        .Import => e.ask_app(.PickFiles { title: .Some("Open a template"), name: "Nuzky template", extensions: [EXTENSION.clone()], multiple: false, last: nz.ui.pick.last_folder(e.stored) }, me(.Import))
+        .Read { path } => e.ask_app(.ImportTemplate { path: path.clone() }, me(.Read { path }))
+        .Export { id } => if find(e, id) is .Some(t) { e.ask_app(.PickSavePath { title: .Some("Save the template to a file"), folder: .None, name: "${nz.ui.export_folder.safe_name(t.name, "Template")}.$EXTENSION", extensions: [EXTENSION.clone()] }, me(.Export { id })) }
+        .StartRename { id } => if find(e, id) is .Some(t) && !t.built_in && t.error is .None { e.screens.templates.draft = t.name.clone(); e.screens.templates.renaming = .Some(id); e.cmds.focus("template-name") }
+        .Draft { text } => e.screens.templates.draft = nz.ui.style.page.short(text, MOST_NAME)
+        .EndRename { keep } => if std.mem.take(mut e.screens.templates.renaming) is .Some(id) {
+            let name = "${std.text.trim(e.screens.templates.draft)}"
+            if keep && name != "" && find(e, id) is .Some(t) && t.name != name { e.ask_app(.RenameTemplate { id: id.clone(), name }, me(.Renamed)) }
+            focus_card(mut e, id)
+        }
+        .Trash { id } => e.ask_app(.TrashTemplate { id: id.clone() }, me(.Trash { id }))
+        .Show { id } => { open_page(mut e); focus_card(mut e, id) }
+        .Focus { id } => focus_card(mut e, id)
+        .Menu { id, x, y } => { e.screens.templates.menu = id; e.cmds.open_menu("template", nz.ui.kit.MenuPlace { x, y, keyboard: e.by_keyboard }) }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Load => listed(mut e, move answer)
+        .Poster { id, version } => {
+            e.screens.templates.posters.retain { p => p.0 != id }
+            e.screens.templates.posters.push((id.clone(), version))
+            e.pictures.give(poster(id), if move answer is .TemplatePoster(p) { p.clone() } else { .None })
+        }
+        .Import => { let paths = nz.ui.assets.picked(mut e, move answer); if !paths.is_empty() { update(mut e, .Read { path: paths[0].clone() }) } }
+        .Read { .. } => match move answer {
+            .ImportTemplate(t) => {
+                let text = "Added the template “${t.name}”."
+                if t.missing.len() > 0 { warn(mut e, "$text ${std.text.join(t.missing, " ")}") } else { good(mut e, text) }
+                load(mut e)
+                open_page(mut e)
+                e.cmds.focus("template-${t.id}")
+                e.screens.templates.stops[0] = t.id.clone()
+            }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Export { id } => match move answer {
+            .PickSavePath(.Some(path)) => if find(e, id) is .Some(t) { e.ask_app(.ExportTemplate { id: id.clone(), path }, me(.Exported { name: t.name.clone() })) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Exported { name } => if answer is .Failed { message } { e.error(message) } else { good(mut e, "Saved “$name” to a file. Open it in Nuzky on another computer.") }
+        .Renamed => { if answer is .Failed { message } { e.error(message) }; load(mut e) }
+        .Trash { id } => {
+            if answer is .Failed { message } { e.error(message) } else if find(e, id) is .Some(t) { e.news("Moved the template “${t.name}” to the ${nz.ui.system.trash()}. Projects made from it stay.") }
+            load(mut e)
+        }
+        _ => ()
+    }
+}
+
+/// A font or a filter may have been installed, or an agent may have saved a template, while Nuzky was in the background.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started | .WentHome => if shows(e) || e.screens.templates.list is .None { load(mut e) }
+        .Front => if e.page is .Home && shows(e) { load(mut e) }
+        .Dropped(what) => if what is .Template { path } { update(mut e, .Read { path: path.clone() }) }
+        _ => ()
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.templates
+    let project: Option<(str, str)> = if e.snap is .Some(x) && x.project.duration_us() > 0 { .Some((x.path.clone(), x.project.name.clone())) } else { .None }
+    nz.ui.home.page.header(mut u, "Templates", "", false) { mut u =>
+        nz.ui.home.capsule(mut u, "open-template", "Open a template file…", "", nz.ui.icons.FOLDER_OPEN, me(.Import))
+        let says = if project is .Some((_, name)) { "Save “$name” as a template…" } else { "Save a project as a template…" }
+        let look = nz.ui.kit.Type { weight: .Semibold, ink: nz.ui.kit.white(1.0) }
+        let w = std.num.min<f32>(320.0, std.f32.ceil(u.width_of(says, look) * 2.0) / 2.0 + 50.5)
+        u.drawn_button("save-template", says, if project is .Some((path, name)) { nz.ui.save_template.me(.Open { path: path.clone(), name: name.clone() }) } else { .Do(.Nothing) }, look: .Primary, pill: true, h: 34.0, gap: 7.0, w: .Px(w), tip: if project is .Some((_, name)) { "Keep “$name” as a template" } else { "" }, off: if project is .None { .Some("Open a project with something on its timeline first.") } else { .None }) { mut u =>
+            u.icon(nz.ui.icons.LAYOUT_TEMPLATE, size: 15.0, ink: nz.ui.kit.white(1.0))
+            u.label(says, nz.ui.kit.Type { fit: .Cut, ..look })
+        }
+    }
+    let room = if u.place_of("templates-list") is .Some(r) { r.w } else { u.size().0 - 240.0 }
+    let w = room - nz.ui.home.LEFT - nz.ui.home.RIGHT - u.gutter("templates-list")
+    u.scroll("templates-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: nz.ui.home.LEFT, right: nz.ui.home.RIGHT, top: 4.0, bottom: 96.0 } }, false) { mut u =>
+        let .Some(all) = s.list else { waiting(mut u, w); return }
+        let mine: Vec<nz.mcp.templates.TemplateInfo> = [t.clone() for t in all if !t.built_in]
+        u.col("mine", w: .Fill) { mut u =>
+            title(mut u, "Yours")
+            if mine.is_empty() { u.col("none-yet", w: .Px(std.num.min<f32>(440.0, w))) { mut u => u.label("None yet. Open a finished project, then save it here as a template: the next video starts with its titles, music and cuts and waits for new shots.", ink: nz.ui.kit.MUTED, fit: .Wrap) } }
+            else { nz.ui.templates.card.grid(e, mut u, mine, 0, w) }
+        }
+        u.shape("between", w: .Fill, h: .Px(28.0))
+        u.col("nuzkys", w: .Fill) { mut u => title(mut u, "Made by Nuzky"); nz.ui.templates.card.grid(e, mut u, [t.clone() for t in all if t.built_in], 1, w) }
+    }
+    menu(e, mut u)
+}
+
+fn title(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) { u.col("title", w: .Fill, h: .Px(28.25)) { mut u => u.label(text, weight: .Semibold, heading: true) } }
+
+/// The shapes of cards while the list loads.
+priv fn waiting(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    let (cols, card) = nz.ui.home.columns(u, w)
+    u.row("templates-wait", w: .Fill, gap: nz.ui.home.GAP) { mut u =>
+        u.says("Loading templates")
+        for i in 0..std.num.min<u64>(cols, 3) { u.shape("wait-$i", w: .Px(card), h: .Px(card / nz.ui.home.card.BOX), radius: 10.0, fill: nz.ui.kit.white(0.04)) }
+    }
+}
+
+/// The menu of the card it was opened on.
+pub fn menu(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if !u.has_menu("template") { return }
+    let .Some(t) = find(e, e.screens.templates.menu) else { return }
+    let id = t.id.clone()
+    let broken: Option<str> = if t.error is .Some(_) { .Some("This file can't be opened.") } else { .None }
+    let own: Option<str> = if t.built_in { .Some("A template made by Nuzky stays as it is.") } else { .None }
+    u.menu(t.name, [
+        nz.ui.kit.item<nz.ui.Msg>("Start a video", me(.Start { id: id.clone() }), icon: .Some(nz.ui.icons.PLUS), keys: "Enter", off: broken.clone()),
+        nz.ui.kit.item<nz.ui.Msg>("Save to a file…", me(.Export { id: id.clone() }), icon: .Some(nz.ui.icons.FILE_UP), off: broken.clone()),
+        nz.ui.kit.item<nz.ui.Msg>("Rename", me(.StartRename { id: id.clone() }), icon: .Some(nz.ui.icons.PENCIL), keys: "F2", off: if own is .Some(_) { own.clone() } else { broken.clone() }),
+        nz.ui.kit.line<nz.ui.Msg>(),
+        nz.ui.kit.item<nz.ui.Msg>("Move to ${nz.ui.system.trash()}", me(.Trash { id }), icon: .Some(nz.ui.icons.TRASH_2), danger: true, off: own),
+    ])
+}

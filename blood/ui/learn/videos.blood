@@ -1,0 +1,63 @@
+namespace nz.ui.learn
+
+priv const ARROW: f32 = 16.0
+priv const GAP: f32 = 10.0
+
+/// 1 to 3 recordings, each with the finished video cut from it.
+fn videos(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Room) {
+    let s: view State = e.screens.learn
+    let job: str = if s.learning is .Some(l) { l.job.clone() } else { "" }
+    let j: Option<nz.app.api.JobEvent> = if e.job(job) is .Some(x) { .Some(x.to_owned()) } else { .None }
+    let now = status(e, job)
+    let runs = now == "running"
+    let ended = now != "" && !runs
+    let pairs: Vec<nz.app.style.StylePair> = if s.learning is .Some(l) && now != "" { l.pairs.clone() } else { s.pairs.clone() }
+    let side = (r.w - ARROW - SIDE - GAP * 3.0) * 0.5
+    let at: Option<u64> = .None
+    for i in 0..pairs.len() { if at is .None && pair_end(e, job, i) is .None { at = .Some(i) } }
+    u.col("pairs", w: .Fill, gap: 8.0) { mut u =>
+        u.row("heads", w: .Fill, gap: GAP) { mut u =>
+            u.col("a", w: .Px(side)) { mut u => u.label("Recording", SMALL) }
+            u.shape("b", w: .Px(ARROW), h: .Px(1.0))
+            u.col("c", w: .Px(side)) { mut u => u.label("Finished video", SMALL) }
+        }
+        for i in 0..pairs.len() {
+            u.row("pair-$i", w: .Fill, gap: GAP, align: .Center, min_h: 32.0) { mut u =>
+                u.says("Pair ${i + 1}")
+                file_button(mut u, "recording", pairs[i].recording, "Recording", runs, side, me(.Pick { pair: i, cut: false }))
+                u.col("arrow", w: .Px(ARROW)) { mut u => u.icon(nz.ui.icons.ARROW_RIGHT, size: 14.0, ink: nz.ui.kit.MUTED) }
+                file_button(mut u, "cut", pairs[i].cut, "Finished video", runs, side, me(.Pick { pair: i, cut: true }))
+                u.row("state", w: .Px(SIDE), align: .Center) { mut u =>
+                    let end: Option<nz.app.style.StylePairResult> = if now != "" { pair_end(e, job, i) } else { .None }
+                    if end is .Some(x) { if x.error is .Some(why) { warning(mut u, nz.ui.plain.text(why), SIDE) } else { good(mut u, "Matched ${nz.ui.style_text.percent((x.matched ?? 0.0).to_f64())}") } }
+                    else if runs && at == .Some(i) { running(mut u, if j is .Some(x) { x.phase.clone() } else { .None }, part_of(j, i, pairs.len()), "Pair ${i + 1}", SIDE) }
+                    else if runs { u.label("Waiting", SMALL) }
+                    else if !ended && s.pairs.len() > 1 { u.icon_button("remove-pair", "Remove pair ${i + 1}", nz.ui.icons.X, me(.RemovePair { pair: i }), size: 15.0) }
+                }
+            }
+        }
+    }
+    if !runs && !ended && s.pairs.len() < 3 { add(mut u, "add-pair", "Add a pair", nz.ui.icons.PLUS, me(.AddPair)) }
+    if now == "failed" { failure(mut u, if j is .Some(x) { x.message.clone() } else { .None }) }
+    let ready = !s.pairs.is_empty() && !s.pairs.any({ p => p.recording == "" || p.cut == "" })
+    foot(mut u, if runs { "Keeps running if you close this." } else { "Each finished video is compared with its recording here, on this computer." }) { mut u =>
+        if runs { u.button(MAIN, "Stop", me(.Stop), pill: true) }
+        else if now == "done" {
+            u.button("learn-more", "Learn from more", me(.More), pill: true)
+            u.button(MAIN, "Review", me(.Review), look: .Primary, pill: true)
+        } else { u.button(MAIN, "Learn", me(.Learn), look: .Primary, pill: true, off: if ready { .None } else { .Some("Choose a recording and the video you cut from it") }) }
+    }
+}
+
+fn add(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, icon: nz.ui.kit.Icon, move msg: nz.ui.Msg) {
+    u.row("$key-at", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.button(key, label, move msg, icon: .Some(icon), icon_size: 14.0, side: .Some(10.0)) }
+}
+
+priv fn file_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, path: str, label: str, runs: bool, w: f32, move msg: nz.ui.Msg) {
+    let file = nz.ui.import_text.file_name(path)
+    let name = if path != "" { "$label: $file" } else { "Choose the ${std.text.lower(label)}" }
+    u.drawn_button(key, name, move msg, w: .Px(w), side: .Some(10.0), gap: 8.0, tip: path.clone(), off: if runs { .Some("Learning is running") } else { .None }) { mut u =>
+        u.icon(nz.ui.icons.FILM, size: 14.0, ink: nz.ui.kit.MUTED)
+        u.label(if path != "" { file } else { "Choose…" }, weight: .Medium, ink: if path != "" { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, fit: .Cut)
+    }
+}

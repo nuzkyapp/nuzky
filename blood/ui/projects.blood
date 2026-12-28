@@ -291,7 +291,7 @@ priv fn rename(mut e: nz.ui.Editor, path: str, typed: str) {
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Refresh => refresh(mut e)
-        .Show { page } => { e.screens.projects.page = page; e.screens.projects.selection = [] }
+        .Show { page } => { e.screens.projects.page = page; e.screens.projects.selection = []; if page is .Style { nz.ui.style.load(mut e) } else if page is .Templates { nz.ui.templates.load(mut e) } }
         .Filter { id } => { e.screens.projects.filter = id; e.screens.projects.page = .Projects; e.screens.projects.selection = [] }
         .Sort { by_name } => e.stored.set(SORT, if by_name { "name" } else { "opened" })
         .Select { paths } => e.screens.projects.selection = paths

@@ -1,0 +1,170 @@
+namespace nz.ui.learn
+
+/// Timelines the creator cut in another editor: OpenTimelineIO files, or CapCut's drafts.
+fn projects(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Room) {
+    let s: view State = e.screens.learn
+    let capcut = s.tab is .Capcut
+    let mine = s.reading is .Some(x) && x.tab == s.tab
+    let job: str = if s.reading is .Some(x) && mine { x.job.clone() } else { "" }
+    let j: Option<nz.app.api.JobEvent> = if e.job(job) is .Some(x) { .Some(x.to_owned()) } else { .None }
+    let now = status(e, job)
+    let runs = now == "running"
+    let learned: Option<str> = if now == "done" && j is .Some(x) { x.output.clone() } else { .None }
+    let picked: Vec<nz.mcp.style.TimelinePlan> = if capcut { s.capcut.clone() } else { s.projects.clone() }
+    let plans: Vec<nz.mcp.style.TimelinePlan> = if s.reading is .Some(x) && mine && now != "" { x.plans.clone() } else { picked.clone() }
+    let editable = !runs && learned is .None
+    let there = drafts(e)
+    let replacing = e.screens.style.view is .Some(v) && v.text is .Some(t) && t != ""
+    let has_foot = if capcut && editable { there is .Some(all) && all.len() > 0 } else { plans.len() > 0 }
+    let what = if capcut { "draft" } else { "project" }
+    let note = if runs { "Keeps running if you close this." }
+        else if s.confirming { "Replace your style with this one? Its learned rules, also those you changed by hand, give way; Your rules stay. Versions bring the old style back." }
+        else if learned is .Some(_) { if replacing { "" } else { "Nothing changes until you use it." } }
+        else { "Each $what's recordings are compared with its cut here, on this computer." }
+    let below = (if has_foot { FOOT + foot_more(mut u, note, r.w, if s.confirming { ["Cancel", "Replace"] } else if learned is .Some(_) { ["Learn from more", if replacing { "Replace my style…" } else { "Use as my style" }] } else { ["Learn"] }) } else { 0.0 }) + (if editable && (capcut || plans.len() > 0) { 44.0 } else { 0.0 }) + (if now == "failed" { 48.0 } else { 0.0 })
+    let room = Room { h: std.num.max<f32>(r.h - below, 80.0), ..r }
+    if capcut && editable { draft_list(e, mut u, there, job, room) }
+    else if plans.is_empty() { nothing(mut u, "Export each timeline as OpenTimelineIO (.otio), which DaVinci Resolve and other editors can write. The recordings it uses must be on this computer.", "Choose projects…", me(.ChooseProjects)) }
+    else { project_list(e, mut u, plans, job, now, j, editable, Room { h: if learned is .Some(_) { 172.0 } else { room.h }, ..room }) }
+    if editable && !capcut && plans.len() > 0 { add(mut u, "add-projects", "Add projects", nz.ui.icons.PLUS, me(.ChooseProjects)) }
+    if learned is .Some(text) {
+        let used = if u.place_of("learn-projects") is .Some(p) { p.h } else { 172.0 }
+        u.col("learned-at", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => edit_md(mut u, "EDIT.md as learned", text, area_h(mut u, text, r.w, room.h - used - 37.0)) }
+    }
+    if now == "failed" { failure(mut u, if j is .Some(x) { x.message.clone() } else { .None }) }
+    if !has_foot { return }
+    foot(mut u, note) { mut u =>
+        if runs { u.button(MAIN, "Stop", me(.Stop), pill: true); return }
+        if s.confirming {
+            u.button(MAIN, "Cancel", me(.Confirm { on: false }), pill: true)
+            u.locked("replace-lock", e.lock(), nz.ui.kit.Lay { w: .Hug }) { mut u => u.button("replace", "Replace", me(.Use), look: .Primary, pill: true, off: if s.saving { .Some("Saving your style") } else { .None }) }
+            return
+        }
+        if learned is .Some(_) {
+            u.button("learn-more", "Learn from more", me(.MoreProjects), pill: true)
+            let wait: Option<str> = if s.saving { .Some("Saving your style") } else if e.screens.style.view is .None { .Some("Reading your style") } else { .None }
+            u.locked("use-lock", e.lock(), nz.ui.kit.Lay { w: .Hug }) { mut u => u.button(MAIN, if replacing { "Replace my style…" } else { "Use as my style" }, if replacing { me(.Confirm { on: true }) } else { me(.Use) }, look: .Primary, pill: true, off: wait) }
+            return
+        }
+        let ready = picked.any({ p => p.error is .None && p.recordings.any({ x => x.missing is .None }) })
+        u.button(MAIN, "Learn", me(.LearnProjects), look: .Primary, pill: true, off: if ready { .None } else { .Some("Choose a $what whose recordings are on this computer") })
+    }
+}
+
+/// How tall a box for EDIT.md has to be, at most `most`.
+pub fn area_h(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, w: f32, most: f32) -> f32 {
+    let lines: u64 = 1
+    for i in 0..text.len() { if text.byte(i) == 10u8 { lines += 1 } }
+    let least = lines.to_f32() * 19.375 + 32.0
+    if least >= most { return std.num.max<f32>(most, 80.0) }
+    std.num.min<f32>(std.num.max<f32>(most, 80.0), u.mixed_h([nz.ui.kit.Stretch { text: text.clone() }], w - 33.0, size: 12.5, line: 19.375, mono: true) + 32.0)
+}
+
+priv fn nothing(mut u: nz.ui.kit.Ui<nz.ui.Msg>, says: str, label: str, move msg: nz.ui.Msg) {
+    u.col("nothing", w: .Fill, gap: 16.0, align: .Center, pad: nz.ui.kit.pad(24.0, 32.0)) { mut u =>
+        u.col("says", w: .Px(440.0)) { mut u => u.label(says, ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center) }
+        if label != "" { u.button(MAIN, label, move msg, look: .Primary, pill: true) }
+    }
+}
+
+/// What a project will teach before learning: its recordings, what is missing and what is not read.
+priv fn plan(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.style.TimelinePlan, w: f32) {
+    if p.error is .Some(why) { warning(mut u, nz.ui.plain.text(why), w); return }
+    let runs: Vec<nz.ui.kit.Stretch> = []
+    let paths: Vec<str> = []
+    let quiet = nz.ui.kit.MUTED
+    for i in 0..p.recordings.len() {
+        let r: view nz.mcp.style.PlannedRecording = p.recordings[i]
+        if i > 0 { runs.push(nz.ui.kit.Stretch { text: ", ", ink: quiet }) }
+        paths.push(r.path.clone())
+        if r.missing is .Some(why) { runs.push(nz.ui.kit.Stretch { text: r.name.clone() }); runs.push(nz.ui.kit.Stretch { text: ": $why", ink: nz.ui.kit.WARN }) }
+        else { runs.push(nz.ui.kit.Stretch { text: "${r.name} · ${nz.ui.beat_text.plural(r.clips, "clip")}", ink: quiet }) }
+    }
+    runs.push(nz.ui.kit.Stretch { text: " · ${nz.ui.time.format_length(p.duration_us)}${if p.texts > 0 { " · ${nz.ui.beat_text.plural(p.texts, "title")}" } else { "" }}", ink: quiet })
+    u.mixed("plan", runs, w, size: 12.0, line: 15.0)
+    u.tip(std.text.join(paths, "\n"))
+    if p.unread.len() > 0 {
+        u.col("unread", w: .Px(w)) { mut u => u.label("Not read: ${std.text.join(p.unread, "; ")}", nz.ui.kit.Type { fit: .Cut, ..SMALL }) }
+        u.tip(std.text.join(p.unread, "\n"))
+    }
+}
+
+/// How learning from a project ended, without repeating what its row already says is missing.
+priv fn outcome(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.style.TimelinePlan, r: nz.app.style.StyleTimelineResult) {
+    if r.error is .Some(why) { warning(mut u, nz.ui.plain.text(why), SIDE); return }
+    let why: Vec<str> = []
+    for (name, reason) in r.skipped { if !p.recordings.any({ x => x.name == name && x.missing is .Some(_) }) { why.push("$name: $reason") } }
+    if r.learned.is_empty() { warning(mut u, if why.is_empty() { "Nothing to learn" } else { std.text.join(why, "; ") }, SIDE); return }
+    good(mut u, "Learned${if why.len() > 0 { ", ${nz.ui.beat_text.plural(why.len(), "recording")} skipped" } else { "" }}")
+    if why.len() > 0 { u.tip(std.text.join(why, "\n")) }
+}
+
+@inline
+priv fn listed(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, says: str, h: f32, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.scroll(key, nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: h }, false) { mut u => u.says(says); body(mut u) }
+}
+
+priv fn between(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64) { if i > 0 { u.shape("line-$i", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06)) } }
+
+priv fn project_list(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, plans: Vec<nz.mcp.style.TimelinePlan>, job: str, now: str, j: Option<nz.app.api.JobEvent>, editable: bool, r: Room) {
+    let at: Option<u64> = .None
+    for i in 0..plans.len() { if at is .None && project_end(e, job, i) is .None { at = .Some(i) } }
+    let w = r.w - u.gutter("learn-projects") - SIDE - 12.0
+    listed(mut u, "learn-projects", "Projects", r.h) { mut u =>
+        for i in 0..plans.len() {
+            between(mut u, i)
+            u.row("project-$i", w: .Fill, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(0.0, 8.0)) { mut u =>
+                u.col("about", w: .Px(w)) { mut u =>
+                    u.label(plans[i].name, weight: .Medium, fit: .Cut)
+                    u.tip(plans[i].path)
+                    plan(mut u, plans[i], w)
+                }
+                u.row("state", w: .Px(SIDE), min_h: 32.0, align: .Center, justify: .End) { mut u =>
+                    let end: Option<nz.app.style.StyleTimelineResult> = if now != "" { project_end(e, job, i) } else { .None }
+                    if end is .Some(x) { outcome(mut u, plans[i], x) }
+                    else if now == "running" && at == .Some(i) { running(mut u, if j is .Some(x) { x.phase.clone() } else { .None }, part_of(j, i, plans.len()), plans[i].name, SIDE) }
+                    else if now == "running" { u.label("Waiting", SMALL) }
+                    else if editable { u.icon_button("remove-project", "Remove ${plans[i].name}", nz.ui.icons.X, me(.RemoveProject { path: plans[i].path.clone() }), size: 15.0) }
+                }
+            }
+        }
+    }
+}
+
+/// CapCut's drafts to choose from; a chosen one says at once what it will teach, and after learning how it went.
+priv fn draft_list(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, there: Option<Vec<nz.app.api.CapCutDraft>>, job: str, r: Room) {
+    let .Some(all) = there else { nothing(mut u, "Looking for CapCut's drafts…", "", .Do(.Nothing)); return }
+    if all.is_empty() { nothing(mut u, "No CapCut drafts on this computer. If CapCut saves them elsewhere, add that folder.", "Add a draft folder…", me(.AddFolder)); return }
+    let s: view State = e.screens.learn
+    let room = r.w - u.gutter("learn-drafts")
+    listed(mut u, "learn-drafts", "CapCut drafts", r.h) { mut u =>
+        for i in 0..all.len() {
+            let d: view nz.app.api.CapCutDraft = all[i]
+            let read: Option<nz.mcp.style.TimelinePlan> = .None
+            for p in s.capcut { if p.path == d.path { read = .Some(p.clone()) } }
+            let end: Option<nz.app.style.StyleTimelineResult> = .None
+            if s.reading is .Some(x) && job != "" { for k in 0..x.plans.len() { if x.plans[k].path == d.path { end = project_end(e, job, k) } } }
+            let shown = read is .Some(_) && end is .Some(_)
+            let w = room - 28.0 - (if shown { SIDE + 12.0 } else { 0.0 })
+            let on = s.ticked.contains(d.path)
+            between(mut u, i)
+            u.row("draft-$i", w: .Fill, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(0.0, 8.0)) { mut u =>
+                u.check_row("tick", d.name, on, me(.Tick { path: d.path.clone(), on: !on })) { mut u =>
+                    u.col("about", w: .Px(w)) { mut u =>
+                        let when = nz.ui.time.when(d.modified_ms, e.now_ms, e.zone)
+                        let wide = std.f32.ceil(u.width_of(when, nz.ui.kit.Type { tabular: true, ..SMALL })) + 1.0
+                        u.row("name", gap: 8.0, align: .Baseline) { mut u =>
+                            u.label(d.name, weight: .Medium, max_w: std.num.max<f32>(w - wide - 8.0, 40.0))
+                            u.label(when, nz.ui.kit.Type { tabular: true, ..SMALL })
+                        }
+                        if read is .Some(p) { plan(mut u, p, w) }
+                        else if on { u.label("Reading…", SMALL) }
+                        else if d.duration_us is .Some(us) && us > 0 { u.label(nz.ui.time.format_length(us), nz.ui.kit.Type { tabular: true, ..SMALL }) }
+                    }
+                }
+                if read is .Some(p) && end is .Some(x) { u.row("state", w: .Px(SIDE), min_h: 32.0, align: .Center, justify: .End) { mut u => outcome(mut u, p, x) } }
+            }
+        }
+    }
+    add(mut u, "add-folder", "Add a draft folder…", nz.ui.icons.FOLDER_PLUS, me(.AddFolder))
+}

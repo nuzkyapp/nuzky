@@ -4,6 +4,8 @@ pub struct AreaLook {
     pub hint: str = ""
     pub size: f32 = 13.0
     pub weight: Weight = .Regular
+    /// In the font of code, for a file as it is.
+    pub mono: bool = false
     /// The height of a line, 1.25 times the size when left out.
     pub line: f32 = 0.0
     /// It grows with its lines from `least` to `most`, and scrolls past that.
@@ -126,7 +128,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     let box = u.child_id(key)
     let hit = box.child("hit")
     let has = u.mem.focus == hit
-    let type = Type { size: look.size, weight: look.weight, line: look.line }
+    let type = Type { size: look.size, weight: look.weight, line: look.line, mono: look.mono }
     let tall = type.height()
     let inner = value.replace("\r\n", "\n").replace("\n", BREAK)
     let owed: Option<str> = if u.mem.typed.get_view(hit.bits) is .Some(t) { if t.owed { .Some(t.field.value.clone()) } else { .None } } else { .None }

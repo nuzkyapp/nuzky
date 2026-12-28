@@ -287,6 +287,7 @@ priv fn failed(mut e: nz.ui.Editor, move ask: Ask, message: str) {
         if message.starts_with("NETWORK_MEDIA:") { e.screens.opening.asking = .Some(move ask); e.ask_app(.ProjectServers { path }, me(.Asked)); return }
     }
     if ask.request.view().to_owned() is .OpenCapcutDraft { .. } { nz.ui.drafts.ended(mut e) }
+    if ask.request.view().to_owned() is .NewProjectFromTemplate { .. } { nz.ui.templates.ended(mut e) }
     e.error(message)
     nz.ui.projects.refresh(mut e)
 }

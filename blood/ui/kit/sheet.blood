@@ -3,8 +3,9 @@
 namespace nz.ui.kit
 
 /// A stretch of a paragraph in one look. `code`: on a light plate, a point smaller; `link`: its address, which `Ui.sheet` gives
-/// back when it is pressed, with `tip` as its tooltip.
-pub struct Stretch { pub text: str, pub weight: Weight = .Regular, pub ink: Ink = FG, pub code: bool = false, pub link: Option<str> = .None, pub tip: str = "" }
+/// back when it is pressed, with `tip` as its tooltip. `gap`: room after it in `Ui.mixed`, in place of a space, and
+/// `struck`: with a line of this colour through it there.
+pub struct Stretch { pub text: str, pub gap: f32 = 0.0, pub struck: Option<Ink> = .None, pub weight: Weight = .Regular, pub ink: Ink = FG, pub code: bool = false, pub link: Option<str> = .None, pub tip: str = "" }
 
 /// A piece of one line in one look: `from` is where it starts in the text of the sheet.
 struct Bit { text: str, at: Spot, look: Type, code: bool, link: Option<u64>, from: u64 }
@@ -131,6 +132,48 @@ priv fn Ui.lines_in<M: std.Storable + std.Clone>(mut u: Ui<M>, runs: [Stretch], 
         }
     }
     out
+}
+
+/// A wrapped text `w` wide with words of different looks in it, such as a rule that starts with what it is about. Its words cannot
+/// be selected, so it can stand in a row that takes the pointer.
+pub fn Ui.mixed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, runs: [Stretch], w: f32, how: Setting = Setting {}) {
+    let (whole, ends) = joined(runs)
+    let lines = u.lines_in(runs, ends, whole, w, how)
+    let g = u.open(.Col, key, Lay { w: .Px(w), h: .Px(lines.len().to_f32() * how.line) })
+    for (from, to, _) in lines {
+        let row = u.open(.Row, "", Lay { w: .Fill, h: .Px(how.line) })
+        let begin: u64 = 0
+        for k in 0..runs.len() {
+            let (a, b) = (std.num.max<u64>(begin, from), std.num.min<u64>(ends[k], to))
+            begin = ends[k]
+            if a >= b { continue }
+            if runs[k].struck is .Some(ink) {
+                let look = looked(runs[k], how)
+                let w = u.width_of(whole[a..b], look)
+                let box = u.open(.Stack, "struck-$k", Lay { w: .Px(w), h: .Px(how.line) })
+                u.words(whole[a..b], look)
+                u.at("line", 0.0, std.f32.round(how.line * 0.5)) { mut u => u.shape("through", w: .Px(w), h: .Px(1.0), fill: ink) }
+                u.shut(move box)
+            } else { u.words(whole[a..b], looked(runs[k], how)) }
+            if runs[k].gap > 0.0 && b == ends[k] { u.shape("gap-$k", w: .Px(runs[k].gap), h: .Px(1.0)) }
+        }
+        u.shut(move row)
+    }
+    let _ = u.see(Seen { id: u.place().id, key: "", role: .Text, name: whole })
+    u.shut(move g)
+}
+
+/// How tall `mixed` comes out.
+pub fn Ui.mixed_h<M: std.Storable + std.Clone>(mut u: Ui<M>, runs: [Stretch], w: f32, how: Setting = Setting {}) -> f32 {
+    let (whole, ends) = joined(runs)
+    u.lines_in(runs, ends, whole, w, how).len().to_f32() * how.line
+}
+
+priv fn joined(runs: [Stretch]) -> (str, Vec<u64>) {
+    let whole = ""
+    let ends: Vec<u64> = []
+    for r in runs { whole.push(r.text); ends.push(whole.len()) }
+    (whole, ends)
 }
 
 /// A number that tells a sheet from the others, from what it is made of and how wide it is.

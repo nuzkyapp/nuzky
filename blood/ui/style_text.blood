@@ -1,0 +1,135 @@
+/// What Your style and Cut like a video say.
+namespace nz.ui.style_text
+
+/// A moment as learning quotes it: minutes, seconds and tenths.
+pub fn moment_clock(us: i64) -> str {
+    let tenths = std.num.max<i64>(us, 0) / 100_000
+    let seconds = tenths / 10 % 60
+    "${tenths / 600}:${if seconds < 10 { "0" } else { "" }}$seconds.${tenths % 10}"
+}
+
+/// What a confidence is called and how many of its three bars are lit.
+pub fn level(l: nz.mcp.style.Level) -> (str, u64) { match l { .High => ("High", 3u64), .Medium => ("Medium", 2), .Low => ("Low", 1) } }
+
+pub fn seen_in(c: nz.mcp.style.Confidence) -> str { "in ${c.videos} of ${nz.ui.beat_text.plural(c.of, "video")} · ${nz.ui.beat_text.plural(c.moments, "moment")}" }
+
+pub fn confidence_tip(c: nz.mcp.style.Confidence) -> str {
+    let (name, _) = level(c.level)
+    "$name confidence: seen at ${nz.ui.beat_text.plural(c.moments, "moment")} in ${c.videos} of the ${nz.ui.beat_text.plural(c.of, "video")} learned from. High takes 3 videos or 10 moments, Medium 2 videos or 3 moments."
+}
+
+/// What a learned rule says when the videos learned from do not back it as it is, and why.
+pub fn rule_state(s: nz.mcp.style.RuleState) -> Option<(str, str)> {
+    match s {
+        .ChangeSuggested => .Some(("Change suggested", "What learning finds now differs from this rule. The change waits under Suggestions."))
+        .Kept => .Some(("Kept as you chose", "What learning finds now differs from this rule, and you kept it as it is. Learn again under Not learned suggests the change."))
+        .NotSeen => .Some(("Not seen lately", "The videos learned from no longer show this rule."))
+        .Backed | .FromTemplate => .None
+    }
+}
+
+pub const BY_YOU: str = "You changed this rule by hand, so learning leaves it as it is"
+pub fn from_template(video: str) -> str { "Taken from $video, a video you like. Learning from your own videos can suggest changing it." }
+
+/// What Revert did to the rule `title`, `now` being the style after it: one that was new in the style went.
+pub fn reverted_text(title: str, now: nz.mcp.style.StyleView) -> str { if now.rules.any({ r => r.title == title }) { "Put back $title as it was" } else { "Removed $title" } }
+
+/// Why learning leaves a rule alone.
+pub fn reason(f: nz.mcp.style.Frozen) -> str { match f { .Rejected => "Rejected", .Removed => "Removed", .Reverted => "Put back by you", .Edited => "Changed by you" } }
+
+pub fn percent(share: f64) -> str { "${nz.ui.time.round(share * 100.0)}%" }
+
+/// What a video taught from, and when.
+pub fn source_text(s: nz.mcp.style.LearnedFrom, now_ms: i64, zone: nz.ui.time.Zone) -> str {
+    let when = nz.ui.time.when(s.at_ms.to_i64(), now_ms, zone)
+    match s.kind {
+        .Pair => "Your recording and finished video · matched ${percent((s.matched ?? 0.0).to_f64())}"
+        .Timeline => "Your cut in another editor · $when"
+        .Project => "Your edit of this project · $when"
+    }
+}
+
+/// A rule of the creator's with what it is about and only for, "Covers, only for Northwind", apart from what it says.
+pub fn rule_parts(rule: str) -> (str, str) {
+    let whole = ("", rule.clone())
+    if !rule.starts_with("**") { return whole }
+    let end = rule.find(":**") catch { std.NotFound { .. } => return whole }
+    if end <= 2 || rule[2..end].contains("*") { return whole }
+    let text = std.text.trim(rule[end + 3..rule.len()])
+    if text == "" { return whole }
+    ("${rule[2..end]}", "$text")
+}
+
+pub const REWRITTEN: str = "Nuzky rewrote your style so it reads better"
+pub const REWRITTEN_DETAIL: str = "The rules mean the same and come first. What learning measured now stands at the end, as evidence."
+
+/// The version Nuzky rewrote that the creator has not closed the news of yet.
+pub fn rewritten_news(view: nz.mcp.style.StyleView, closed: u64) -> Option<nz.mcp.style.Rewritten> { if view.rewritten is .Some(r) && r.version > closed { .Some(r) } else { .None } }
+
+/// The rules that changed between two versions of the style, as "own:<text>" and "rule:<title>".
+pub fn changed_rules(before: nz.mcp.style.StyleView, now: nz.mcp.style.StyleView) -> Vec<str> {
+    let keys: Vec<str> = []
+    if before.version == now.version { return keys }
+    for rule in now.own { if !before.own.contains(rule) { keys.push("own:$rule") } }
+    for rule in now.rules { if !before.rules.any({ r => r.title == rule.title && r.summary == rule.summary && r.by_you == rule.by_you }) { keys.push("rule:${rule.title}") } }
+    keys
+}
+
+/// A project Nuzky learned from by itself is news when it brought new suggestions; it says what they are for, as the first
+/// export brings some.
+pub fn learned_news(before: Option<nz.mcp.style.StyleView>, now: nz.mcp.style.StyleView) -> Option<str> {
+    if before is .None || now.sources.is_empty() || !(now.sources[0].kind is .Project) { return .None }
+    let .Some(was) = before else { return .None }
+    if was.sources.len() > 0 && was.sources[0].at_ms == now.sources[0].at_ms || now.suggestions.len() <= was.suggestions.len() { return .None }
+    .Some("Nuzky noticed ${nz.ui.beat_text.plural(now.suggestions.len() - was.suggestions.len(), "thing")} about how you edit. Choose what the AI should do in your next videos.")
+}
+
+/// How learning from recordings with their finished videos ended, for when nobody watched it: one that was skipped counts.
+pub fn learned_text(learned: u64, of: u64, suggestions: u64) -> str {
+    let videos = if learned < of { "$learned of ${nz.ui.beat_text.plural(of, "video")}" } else { nz.ui.beat_text.plural(learned, "video") }
+    "Learned from $videos: ${nz.ui.beat_text.plural(suggestions, "suggestion")}"
+}
+
+/// A change the AI made, in its panel or anywhere else, is news; the creator's own are not.
+pub fn ai_news(before: Option<nz.mcp.style.StyleView>, now: nz.mcp.style.StyleView) -> Option<str> {
+    let .Some(was) = before else { return .None }
+    if now.versions.is_empty() { return .None }
+    let newest: view nz.mcp.style.StyleVersion = now.versions[0]
+    if newest.index <= was.version || !newest.label.starts_with("AI: ") { return .None }
+    if now.rewritten is .Some(r) && r.version == newest.index { return .Some(REWRITTEN) }
+    .Some("The AI changed your style: ${newest.label[4..newest.label.len()]}")
+}
+
+/// Where a measured video is used: the open project and the style, or the style alone.
+@derive(Copy, Eq, Show) pub enum Mode { Project, Style }
+
+/// One video's length is no rule for every video, so for the style it starts turned off.
+priv const LENGTH: str = "Format and length"
+
+/// The rules turned off in a panel: the person's choice there, else where it starts.
+pub fn left_out(chosen: Option<Vec<str>>, view: Option<nz.mcp.style.TemplateView>, mode: Mode) -> Vec<str> {
+    if chosen is .Some(all) { return all.clone() }
+    if mode is .Style && view is .Some(v) { if v.rules.any({ r => r.title == LENGTH }) { return [LENGTH.clone()] } }
+    []
+}
+
+/// "9:16 · 0:42", or how much of a longer video was measured.
+pub fn measured_text(view: nz.mcp.style.TemplateView) -> str {
+    let length = if view.measured_us < view.duration_us { "first ${nz.ui.time.format_length(view.measured_us)} of ${nz.ui.time.format_length(view.duration_us)} measured" } else { nz.ui.time.format_length(view.duration_us) }
+    for r in view.rules {
+        if r.title != LENGTH { continue }
+        let end = r.summary.find(",") catch { std.NotFound { .. } => r.summary.len() }
+        if end > 0 { return "${r.summary[0..end]} · $length" }
+    }
+    length
+}
+
+/// What adding a template changes: "Adds zoom and captions; replaces your pauses."
+pub fn adding_text(view: nz.mcp.style.TemplateView, leave_out: Vec<str>, replaces: Vec<str>) -> str {
+    let added: Vec<str> = [std.text.lower(r.title) for r in view.rules if !leave_out.contains(r.title) && !replaces.contains(r.title)]
+    let parts: Vec<str> = []
+    if !added.is_empty() { parts.push("adds ${nz.ui.beat_text.listed(added)}") }
+    if !replaces.is_empty() { parts.push("replaces your ${nz.ui.beat_text.listed([std.text.lower(t) for t in replaces])}") }
+    let text = std.text.join(parts, "; ")
+    if text == "" { "." } else { "${std.text.upper("${text[0..1]}")}${text[1..text.len()]}." }
+}

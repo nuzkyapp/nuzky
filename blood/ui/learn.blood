@@ -1,0 +1,346 @@
+/// Learn my style: from videos the creator cut before, as recordings with the finished video cut from each, projects of another
+/// editor, CapCut's drafts among them, or a finished video alone. What was chosen stays while the dialog is closed, and learning
+/// goes on.
+namespace nz.ui.learn
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+/// `Liked`: a finished video without its recording, measured as a template (`nz.ui.cut_like`).
+@derive(Copy, Eq, Show) pub enum Tab { Videos, Projects, Capcut, Liked }
+
+pub const TABS: [(Tab, str, str); 4] = [(.Videos, "videos", "Videos"), (.Projects, "projects", "Projects (.otio)"), (.Capcut, "capcut", "CapCut"), (.Liked, "liked", "A video you like")]
+
+/// A job learning from videos.
+pub struct Learning { pub job: str, pub pairs: Vec<nz.app.style.StylePair> }
+
+/// A job learning from projects cut in another editor, chosen on `tab`: what each was read as.
+pub struct Reading { pub job: str, pub tab: Tab, pub plans: Vec<nz.mcp.style.TimelinePlan> }
+
+pub struct State {
+    pub open: bool = false
+    pub tab: Tab = .Videos
+    /// The pairs chosen, one without files at first.
+    pub pairs: Vec<nz.app.style.StylePair> = [nz.app.style.StylePair { recording: "", cut: "" }]
+    pub learning: Option<Learning> = .None
+    pub reading: Option<Reading> = .None
+    /// How each pair and project ended, as the jobs said.
+    pub pair_ends: Vec<nz.app.style.StylePairResult> = []
+    pub project_ends: Vec<nz.app.style.StyleTimelineResult> = []
+    /// The projects chosen, as read.
+    pub projects: Vec<nz.mcp.style.TimelinePlan> = []
+    /// CapCut's drafts of folders added here, beside those `nz.ui.drafts` finds.
+    added: Vec<nz.app.api.CapCutDraft> = []
+    /// The drafts ticked, in the order ticked, and what each was read as, in the list's order.
+    pub ticked: Vec<str> = []
+    pub capcut: Vec<nz.mcp.style.TimelinePlan> = []
+    /// The question whether to replace the style.
+    pub confirming: bool = false
+    pub saving: bool = false
+}
+
+pub enum Msg {
+    Open
+    Reopen { tab: Tab }
+    Close
+    Tab { id: str }
+    /// Asks for one side of a pair.
+    Pick { pair: u64, cut: bool }
+    AddPair
+    RemovePair { pair: u64 }
+    Learn
+    Started { pairs: Vec<nz.app.style.StylePair> }
+    Stop
+    /// Other pairs after these were learned from.
+    More
+    Review
+    ChooseProjects
+    Projects { paths: Vec<str> }
+    RemoveProject { path: str }
+    AddFolder
+    Folder { path: str }
+    Tick { path: str, on: bool }
+    Draft { path: str }
+    LearnProjects
+    Began { tab: Tab, plans: Vec<nz.mcp.style.TimelinePlan> }
+    MoreProjects
+    Confirm { on: bool }
+    /// Makes what the projects taught the style, as the dialog showed it.
+    Use
+    Used
+    /// The style after a job ended.
+    Ended { job: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Learn(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.learn.open }
+
+const MAIN: str = "learn-main"
+
+priv fn nobody() -> nz.app.style.StylePair { nz.app.style.StylePair { recording: "", cut: "" } }
+
+pub fn open(mut e: nz.ui.Editor, tab: Option<Tab> = .None) {
+    e.screens.learn.open = true
+    e.screens.learn.confirming = false
+    if tab is .Some(t) { e.screens.learn.tab = t }
+    shown_tab(mut e)
+}
+
+priv fn shown_tab(mut e: nz.ui.Editor) {
+    if e.screens.learn.tab is .Projects | .Capcut { nz.ui.style.load(mut e) }
+    if e.screens.learn.tab is .Capcut && e.screens.drafts.drafts is .None { nz.ui.drafts.find(mut e) }
+}
+
+/// CapCut's drafts to choose from, newest first; None until looked for.
+pub fn drafts(e: nz.ui.Editor) -> Option<Vec<nz.app.api.CapCutDraft>> {
+    let .Some(found) = e.screens.drafts.drafts else { return .None }
+    let all = [d.clone() for d in e.screens.learn.added]
+    for d in found { if !all.any({ x => x.path == d.path }) { all.push(d.clone()) } }
+    all.sort_by { (a: nz.app.api.CapCutDraft, b: nz.app.api.CapCutDraft) -> Ordering => b.modified_ms.cmp(a.modified_ms) }
+    .Some(all)
+}
+
+/// The status of a job, empty while it is not known.
+pub fn status(e: nz.ui.Editor, job: str) -> str { if e.job(job) is .Some(j) { j.status.clone() } else { "" } }
+
+pub fn pair_end(e: nz.ui.Editor, job: str, index: u64) -> Option<nz.app.style.StylePairResult> {
+    for r in e.screens.learn.pair_ends { if r.job_id == job && r.index == index { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn project_end(e: nz.ui.Editor, job: str, index: u64) -> Option<nz.app.style.StyleTimelineResult> {
+    for r in e.screens.learn.project_ends { if r.job_id == job && r.index == index { return .Some(r.clone()) } }
+    .None
+}
+
+/// Choosing others after learning ended leaves its results, which were about the old ones.
+priv fn leave_pairs(mut e: nz.ui.Editor) { if !(e.screens.learn.learning is .Some(l) && status(e, l.job) == "running") { e.screens.learn.learning = .None } }
+
+/// The same for the projects of a tab; learning from the other tab goes on.
+priv fn leave_projects(mut e: nz.ui.Editor, tab: Tab) { if e.screens.learn.reading is .Some(r) && r.tab == tab { e.screens.learn.reading = .None } }
+
+priv fn chosen(e: nz.ui.Editor) -> Vec<nz.mcp.style.TimelinePlan> { [p.clone() for p in if e.screens.learn.tab is .Capcut { e.screens.learn.capcut } else { e.screens.learn.projects }] }
+
+priv fn cancel(mut e: nz.ui.Editor) {
+    let s: view State = e.screens.learn
+    let job = if s.tab is .Videos { if s.learning is .Some(l) { l.job.clone() } else { "" } } else if s.reading is .Some(r) { r.job.clone() } else { "" }
+    if job != "" { e.ask(.CancelJob { id: job }) }
+}
+
+priv fn read(mut e: nz.ui.Editor, move paths: Vec<str>, move about: Msg) { e.ask_app(.StyleReadTimelines { paths }, me(move about)) }
+
+/// Ticks a draft to learn from and reads it at once, or leaves it out.
+priv fn tick(mut e: nz.ui.Editor, path: str, on: bool) {
+    e.screens.learn.ticked.retain { p => p != path }
+    e.screens.learn.capcut.retain { p => p.path != path }
+    leave_projects(mut e, .Capcut)
+    if !on { return }
+    e.screens.learn.ticked.push(path.clone())
+    read(mut e, [path.clone()], .Draft { path: path.clone() })
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open => open(mut e)
+        .Reopen { tab } => open(mut e, .Some(tab))
+        .Close => if e.screens.learn.confirming && e.by_keyboard { update(mut e, .Confirm { on: false }) } else { e.screens.learn.open = false; e.screens.learn.confirming = false }
+        .Tab { id } => {
+            for (t, name, _) in TABS { if name == id { e.screens.learn.tab = t } }
+            e.screens.learn.confirming = false
+            shown_tab(mut e)
+        }
+        .Pick { pair, cut } => e.ask_app(.PickFiles { title: .None, name: "Video", extensions: [x.clone() for x in nz.ui.assets.VIDEO], multiple: false, last: nz.ui.pick.last_folder(e.stored) }, me(.Pick { pair, cut }))
+        .AddPair => { e.screens.learn.pairs.push(nobody()); leave_pairs(mut e) }
+        .RemovePair { pair } => { let _ = e.screens.learn.pairs.try_remove(pair); leave_pairs(mut e) }
+        .Learn => {
+            let pairs = e.screens.learn.pairs.clone()
+            if pairs.is_empty() || pairs.any({ p => p.recording == "" || p.cut == "" }) { return }
+            e.screens.learn.learning = .None
+            e.screens.learn.pair_ends = []
+            e.ask_app(.StartStyleLearning { pairs: pairs.clone() }, me(.Started { pairs }))
+        }
+        .Stop => cancel(mut e)
+        .More => { e.screens.learn.learning = .None; e.screens.learn.pairs = [nobody()] }
+        .Review => e.screens.learn.open = false
+        .ChooseProjects => {
+            leave_projects(mut e, .Projects)
+            e.ask_app(.PickFiles { title: .None, name: "OpenTimelineIO", extensions: ["otio"], multiple: true, last: nz.ui.pick.last_folder(e.stored) }, me(.ChooseProjects))
+        }
+        .Projects { paths } => read(mut e, paths.clone(), .Projects { paths })
+        .RemoveProject { path } => { e.screens.learn.projects.retain { p => p.path != path }; leave_projects(mut e, .Projects) }
+        .AddFolder => e.ask_app(.PickFolder { title: .None, folder: .None }, me(.AddFolder))
+        .Folder { path } => e.ask_app(.StyleCapcutDrafts { folder: .Some(path.clone()) }, me(.Folder { path }))
+        .Tick { path, on } => tick(mut e, path, on)
+        .LearnProjects => {
+            let plans = chosen(e)
+            e.screens.learn.project_ends = []
+            e.ask_app(.StartTimelineLearning { paths: [p.path.clone() for p in plans] }, me(.Began { tab: e.screens.learn.tab, plans }))
+        }
+        .MoreProjects => e.screens.learn.reading = .None
+        .Confirm { on } => { e.screens.learn.confirming = on; e.cmds.focus(MAIN) }
+        .Use => {
+            let .Some(r) = e.screens.learn.reading else { return }
+            e.screens.learn.saving = true
+            e.ask_app(.StyleUseLearned { job_id: r.job.clone() }, me(.Used))
+        }
+        _ => ()
+    }
+}
+
+priv fn started(mut e: nz.ui.Editor, job: str) {
+    if e.screens.learn.open { e.cmds.focus(MAIN) }
+    if e.ended(job) is .Some(j) { ended(mut e, j) }
+}
+
+/// When the style changed since the dialog showed it, nothing is written and the projects can be learned from again over the
+/// style as it is now.
+priv fn used(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    e.screens.learn.saving = false
+    e.screens.learn.confirming = false
+    match move answer {
+        .StyleUseLearned(view) => {
+            let before = if view.versions.len() > 1 { view.versions[1].index } else { 0u64 }
+            nz.ui.style.take(mut e, view)
+            e.screens.learn.reading = .None
+            e.screens.learn.projects = []
+            e.screens.learn.ticked = []
+            e.screens.learn.capcut = []
+            e.screens.learn.open = false
+            nz.ui.style.toast_undo(mut e, "Saved as your style", before)
+            nz.ui.style.open(mut e)
+        }
+        .Failed { message } => if message.starts_with("STYLE_CHANGED") {
+            e.screens.learn.reading = .None
+            nz.ui.style.load(mut e)
+            e.news("Your style changed meanwhile, so it was not replaced. Learn again to see what replacing it does.")
+        } else { e.error(message) }
+        _ => ()
+    }
+}
+
+/// A folder of drafts joins the list, and one draft's folder is ticked too.
+priv fn from_folder(mut e: nz.ui.Editor, folder: str, move answer: nz.app.api.Answer) {
+    let found: Vec<nz.app.api.CapCutDraft> = match move answer { .StyleCapcutDrafts(all) => all, .Failed { message } => { e.error(message); return }, _ => return }
+    if found.is_empty() { e.news("No CapCut drafts in this folder. Choose the folder that holds them, or one draft's folder."); return }
+    for d in found { e.screens.learn.added.retain { x => x.path != d.path }; e.screens.learn.added.push(d.clone()) }
+    if found.len() > 1 { nz.ui.drafts.remember_folder(mut e, folder); nz.ui.drafts.find(mut e) } else { tick(mut e, found[0].path, true) }
+}
+
+/// What a draft was read as takes its place in the list's order; one left out while it was read stays out.
+priv fn read_draft(mut e: nz.ui.Editor, path: str, move answer: nz.app.api.Answer) {
+    if !e.screens.learn.ticked.contains(path) { return }
+    match move answer {
+        .StyleReadTimelines(plans) => {
+            let all = std.mem.take(mut e.screens.learn.capcut)
+            all.retain { p => p.path != path }
+            for p in plans { all.push(p.clone()) }
+            let order: Vec<str> = [d.path.clone() for d in drafts(e) ?? []]
+            let sorted: Vec<nz.mcp.style.TimelinePlan> = []
+            for at in order { for p in all { if p.path == at { sorted.push(p.clone()) } } }
+            for p in all { if !order.contains(p.path) { sorted.push(p.clone()) } }
+            e.screens.learn.capcut = move sorted
+        }
+        .Failed { message } => { e.screens.learn.ticked.retain { p => p != path }; e.error(message) }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Pick { pair, cut } => {
+            let paths = nz.ui.assets.picked(mut e, move answer)
+            if paths.is_empty() || pair >= e.screens.learn.pairs.len() { return }
+            if cut { e.screens.learn.pairs[pair].cut = paths[0].clone() } else { e.screens.learn.pairs[pair].recording = paths[0].clone() }
+            leave_pairs(mut e)
+        }
+        .Started { pairs } => match move answer {
+            .StartStyleLearning(job) => { e.screens.learn.learning = .Some(Learning { job: job.clone(), pairs }); started(mut e, job) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .ChooseProjects => { let paths = nz.ui.assets.picked(mut e, move answer); if !paths.is_empty() { update(mut e, .Projects { paths }) } }
+        .Projects { paths } => match move answer {
+            .StyleReadTimelines(plans) => {
+                e.screens.learn.projects.retain { p => !paths.contains(p.path) }
+                for p in plans { e.screens.learn.projects.push(p.clone()) }
+                if e.screens.learn.open { e.cmds.focus(MAIN) }
+            }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .AddFolder => { let paths = nz.ui.assets.picked(mut e, move answer); if !paths.is_empty() { update(mut e, .Folder { path: paths[0].clone() }) } }
+        .Folder { path } => from_folder(mut e, path, move answer)
+        .Draft { path } => read_draft(mut e, path, move answer)
+        .Began { tab, plans } => match move answer {
+            .StartTimelineLearning(job) => { e.screens.learn.reading = .Some(Reading { job: job.clone(), tab, plans }); started(mut e, job) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Used => used(mut e, move answer)
+        .Ended { job } => { nz.ui.style.answered(mut e, .Load, move answer); if e.ended(job) is .Some(j) { report(mut e, j) } }
+        _ => ()
+    }
+}
+
+/// A job that learned ended: what it found shows first, then what a closed dialog could not say.
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    if e.screens.learn.open { e.cmds.focus(MAIN) }
+    e.ask_app(.StyleView, me(.Ended { job: j.id.clone() }))
+}
+
+priv fn report(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    if e.screens.learn.open { return }
+    let pairs: Option<u64> = if e.screens.learn.learning is .Some(l) && l.job == j.id { .Some(l.pairs.len()) } else { .None }
+    let projects: Option<(Tab, u64)> = if e.screens.learn.reading is .Some(r) && r.job == j.id { .Some((r.tab, r.plans.len())) } else { .None }
+    if pairs is .None && projects is .None { return }
+    let tab: Tab = if projects is .Some((t, _)) { t } else { .Videos }
+    if j.status == "done" {
+        if projects is .Some((_, n)) {
+            let learned: u64 = 0
+            for i in 0..n { if project_end(e, j.id, i) is .Some(r) && !r.learned.is_empty() { learned += 1 } }
+            e.cmds.toast("Learned from ${nz.ui.beat_text.plural(learned, if tab is .Capcut { "draft" } else { "project" })}", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Review", me(.Reopen { tab }))) })
+        } else if pairs is .Some(n) {
+            let learned: u64 = 0
+            for i in 0..n { if pair_end(e, j.id, i) is .Some(r) && r.error is .None { learned += 1 } }
+            let found = if e.screens.style.view is .Some(v) { v.suggestions.len() } else { 0u64 }
+            e.cmds.toast(nz.ui.style_text.learned_text(learned, n, found), nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Review", nz.ui.style.me(.Open))) })
+        }
+    }
+    if j.status == "failed" { e.error_with(j.message ?? "Learning failed", "Details", me(.Reopen { tab })) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Job(j) => if j.kind == "style" && j.status != "running" { ended(mut e, j) }
+        .Event(what) => match what {
+            .StylePair { result } => e.screens.learn.pair_ends.push(result.clone())
+            .StyleTimeline { result } => e.screens.learn.project_ends.push(result.clone())
+            _ => ()
+        }
+        .Command { id } => if id.starts_with("learning:") {
+            let job = "${id[9..id.len()]}"
+            if nz.ui.cut_like.reopen(mut e, job) { return }
+            open(mut e, .Some(if e.screens.learn.reading is .Some(r) && r.job == job { r.tab } else { .Videos }))
+        }
+        _ => ()
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.learn
+    let (ww, wh) = u.size()
+    let w = std.num.min<f32>(640.0, ww - 48.0)
+    let now = ""
+    let tabs: Vec<nz.ui.kit.Opt> = []
+    for (t, id, label) in TABS { tabs.push(nz.ui.kit.opt(id, label)); if t == s.tab { now = id.clone() } }
+    u.dialog("learn", "Learn my style", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, scrim: 0.55, focus: if s.tab is .Liked { nz.ui.cut_like.MAIN } else { MAIN } }) { mut u =>
+        titled(mut u, "Learn my style", "learn-close", w - 48.0, me(.Close))
+        u.col("learn-tabs-at", w: .Fill, pad: nz.ui.kit.Edges { bottom: 20.0 }) { mut u => u.segments("learn-tabs", "Learn from", now, tabs, track: .SmallTabs) { id => me(.Tab { id: id.clone() }) } }
+        let room = Room { w: w - 48.0, h: wh - 48.0 - 48.0 - HEAD - 52.0 }
+        match s.tab {
+            .Videos => videos(e, mut u, room)
+            .Liked => nz.ui.cut_like.panel(e, mut u, .Style, room.w, room.h)
+            _ => projects(e, mut u, room)
+        }
+    }
+}

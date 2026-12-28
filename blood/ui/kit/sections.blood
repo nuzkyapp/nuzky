@@ -225,6 +225,9 @@ pub fn columns(room: f32, least: f32, gap: f32) -> (u64, f32) {
 /// The frame is drawn again when it changes.
 pub fn Ui.room<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 { if u.rect_of(u.place().id) is .Some(r) { r.w } else { 0.0 } }
 
+/// The height a container had in the last frame, 0 in its first, for something in it that has to be told how tall it is.
+pub fn Ui.tall<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 { if u.rect_of(u.place().id) is .Some(r) { r.h } else { 0.0 } }
+
 /// Keys of the tiles of a grid, so a long grid is one stop for Tab: arrows move, up and down by a row, Home and End to the ends.
 /// `ids` are the keys of all its tiles, which are children of this container; `chosen` or the first takes Tab.
 pub fn Ui.grid_keys<M: std.Storable + std.Clone>(u: Ui<M>, ids: Vec<str>, at: u64, per_row: u64) -> Vec<Key<M>> {
