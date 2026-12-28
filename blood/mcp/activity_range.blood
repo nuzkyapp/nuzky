@@ -1,0 +1,11 @@
+namespace nz.mcp.activity
+
+/// `range` of the timeline, by default all of it.
+fn timeline_range(project: nz.model.Project, range: Option<nz.mcp.params.Pair<i64>>) -> (i64, i64) fails { nz.model.Error } {
+    let duration = project.duration_us()
+    if duration <= 0 { fail nz.mcp.failed("INVALID_RANGE: the timeline is empty") }
+    let (start, asked) = if range is .Some(r) { (r.a, r.b) } else { (0i64, duration) }
+    let end = std.num.min(asked, duration)
+    if start < 0 || start >= end { fail nz.mcp.failed("INVALID_RANGE: range_us must be a half-open range inside 0..$duration") }
+    (start, end)
+}

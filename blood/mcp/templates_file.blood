@@ -1,0 +1,163 @@
+/// The file of a template.
+namespace nz.mcp.templates
+
+/// The newest template file this Nuzky reads.
+priv const FORMAT: u64 = 1
+priv const JSON: str = "template.json"
+priv const MAX_JSON: u64 = 33_554_432
+priv const MAX_MEDIA: u64 = 8_589_934_592
+
+priv const BROKEN: str = "This is not a Nuzky template, or the file is damaged"
+
+@derive(nz.serde.Serde)
+priv struct File { format: u32, saved_by: str, name: str, project: nz.serde.Value }
+
+priv fn broken() -> nz.model.Error { nz.mcp.failed(BROKEN) }
+
+/// Writes `template` as the template `name` to `path`, over a file there. The project's own name may be a client's, and the file
+/// goes to other people.
+fn write(path: str, name: str, template: nz.model.Project) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    nz.mcp.sounds.publish(path, { file => pack(file, name, template)? })?
+}
+
+priv fn pack(file: std.os.Fd, name: str, template: nz.model.Project) needs { std.sys.Fs } fails { nz.model.Error } {
+    let project = nz.model.Project { name: name.clone(), ..template.clone() }
+    let packing = nz.mcp.zip.Packing.new()
+    let n: u64 = 0
+    for asset in mut project.assets {
+        if asset.empty_shot {
+            asset.path = ""
+            continue
+        }
+        n += 1
+        let place = "media/$n.${extension(asset.path)}"
+        let media = std.sys.Fs.open(asset.path, .Read) catch {
+            e => fail nz.mcp.io(e).context("MEDIA_MISSING: ${asset.name} is not where it was. Relink it, or make it an empty shot.")
+        }
+        defer std.sys.Fs.close_quiet(move media)
+        packing.add_copy(file, place, media)?
+        asset.path = place
+    }
+    let whole = File { format: FORMAT.to_u32(), saved_by: nz.model.format.NUZKY_VERSION, name: name.clone(), project: nz.mcp.json.of(project) }
+    packing.add(file, JSON, std.json.encode(whole))?
+    packing.finish(file)?
+}
+
+priv fn extension(path: str) -> str {
+    let name = nz.mcp.file_name(path) ?? ""
+    let dot = name.rfind(".") ?? 0
+    let end = if dot > 0 { name[dot + 1..name.len()].clone() } else { "" }
+    if is_plain(end) { std.text.ascii_lower_str(end) } else { "bin" }
+}
+
+priv fn is_plain(text: str) -> bool {
+    if text.is_empty() || text.len() > 8 { return false }
+    for i in 0..text.len() { if !std.text.is_ascii_alnum(text.byte(i)) { return false } }
+    true
+}
+
+/// The template's name and project, its media where `timeline` copies it to.
+fn read(id: str) -> (str, nz.model.Project) needs { Opening } fails { nz.model.Error } {
+    if is_built_in(id) { return nz.mcp.templates.builtin.template(id)? }
+    let archive = open(path_of(id))?
+    defer nz.mcp.zip.Archive.close(move archive)
+    read_in(archive)?
+}
+
+/// As `read`, of any file, and its media copied out of it to where projects made from it keep reading it.
+fn read_whole(path: str) -> (str, nz.model.Project) needs { Opening } fails { nz.model.Error } {
+    let archive = open(path)?
+    defer nz.mcp.zip.Archive.close(move archive)
+    let (name, project) = read_in(archive)?
+    unpack(mut project, archive)?
+    (name, project)
+}
+
+priv fn open(path: str) -> nz.mcp.zip.Archive needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open(path, .Read) catch { e => fail nz.mcp.io(e).context("Opening $path") }
+    match move try nz.mcp.zip.Archive.open(move file) {
+        .Ok(archive) => move archive
+        .Err(why) => fail why.context(BROKEN)
+    }
+}
+
+priv fn newer(by: str) -> nz.model.Error { nz.mcp.failed("NEWER_FORMAT: this template was saved by Nuzky $by. Update Nuzky to use it.") }
+
+priv fn json_of(archive: nz.mcp.zip.Archive) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    let .Some(entry) = archive.find(JSON) else { fail nz.mcp.failed("specified file not found in archive").context(BROKEN) }
+    if entry.size > MAX_JSON { fail broken() }
+    let bytes = std.bytes.Bytes.new()
+    archive.read(entry, { part => bytes.push_bytes(part) }) catch { why => fail why.context(BROKEN) }
+    try { bytes.to_str()? } catch { std.Malformed { .. } => fail broken() }
+}
+
+priv fn read_in(archive: nz.mcp.zip.Archive) -> (str, nz.model.Project) needs { Opening } fails { nz.model.Error } {
+    let text = json_of(archive)?
+    let head = nz.serde.parse(text) catch { _ => fail nz.mcp.failed(nz.serde.syntax_error(text) ?? BROKEN).context(BROKEN) }
+    let format: Option<u64> = if head.get("format") is .Some(n) { n.as_u64() } else { .None }
+    let .Some(format) = format else { fail broken() }
+    let by = (head.text("savedBy") ?? "a newer version").to_owned()
+    if format > FORMAT { fail newer(by) }
+    let file = std.json.decode<File>(text) catch { bad => fail nz.mcp.failed(nz.serde.message(bad, text)).context(BROKEN) }
+    // Not the name: a template renamed keeps its media where it is.
+    let unnamed = file.project.clone()
+    let _ = nz.mcp.json.remove(mut unnamed, "name")
+    let stamp = std.bytes.Bytes.new()
+    stamp.push_str(nz.mcp.json.encode(unnamed))
+    let opened = nz.model.format.read_value_with(file.project, nz.session.Migrations.steps())?
+    if opened.newer() { fail newer(by) }
+    let project = opened.project.clone()
+    let total: u64 = 0
+    for asset in project.assets {
+        if asset.empty_shot { continue }
+        let .Some(entry) = archive.find(asset.path) else { fail nz.mcp.failed("specified file not found in archive").context("$BROKEN: ${asset.name} is not in it") }
+        if !is_media(asset.path) { fail broken() }
+        if entry.size > MAX_MEDIA - total { fail nz.mcp.failed("The media of this template is larger than 8 GB") }
+        total += entry.size
+        stamp.push_u32_le(entry.crc)
+        stamp.push_u64_le(entry.size)
+    }
+    let folder = nz.mcp.join(nz.mcp.join(dir(), "media"), nz.sys.sha256(stamp.view_of())[0..16].clone())
+    for asset in mut project.assets {
+        if asset.empty_shot {
+            asset.path = empty_shot("", asset.width, asset.height)?.path.clone()
+            asset.kind = .Image
+        } else {
+            asset.path = nz.mcp.join(folder, asset.path["media/".len()..asset.path.len()].clone())
+        }
+    }
+    leave_only_kept(mut project)
+    project.version = project.format()
+    nz.session.validate(project) catch { why => fail why.context(BROKEN) }
+    if project.empty_shots().is_empty() { fail nz.mcp.failed("This template has no empty shots") }
+    (checked_name(file.name)?, project)
+}
+
+/// `media/1.mp4`: a name Nuzky gave, which reaches nothing outside the folder it is copied to.
+priv fn is_media(path: str) -> bool {
+    if !path.starts_with("media/") { return false }
+    let name = path["media/".len()..path.len()].clone()
+    let parted: Option<std.text.Pair> = try name.split_once(".")
+    parted is .Some(p) && is_plain(p.before) && is_plain(p.after)
+}
+
+/// Copies the template's media out of its file, where projects made from it keep reading it, and takes from each what it really
+/// is.
+priv fn unpack(mut project: nz.model.Project, archive: nz.mcp.zip.Archive) needs { Opening } fails { nz.model.Error } {
+    for asset in mut project.assets {
+        if asset.empty_shot { continue }
+        let to = asset.path.clone()
+        let .Some(entry) = archive.find("media/${nz.mcp.file_name(to) ?? ""}") else { fail broken() }
+        let there: Option<u64> = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(to)) { .Ok(about) => .Some(about.len), .Err(_) => .None }
+        if there != .Some(entry.size) { nz.mcp.sounds.publish(to, { file => archive.read(entry, { part => add(file, part)? })? })? }
+        let real = nz.engine.media.probe(to, asset.id) catch { why => fail why.to_model().context("${asset.name} in this template does not open") }
+        if real.kind != asset.kind { fail nz.mcp.failed("$BROKEN: ${asset.name} is not what the template says") }
+        real.name = asset.name.clone()
+        real.credit = asset.credit.clone()
+        real.part = asset.part
+        asset = real
+    }
+    nz.session.validate(project) catch { why => fail why.context(BROKEN) }
+}
+
+priv fn add(file: std.os.Fd, part: [u8]) needs { std.sys.Fs } fails { nz.model.Error } { std.sys.Fs.write_all(file, part) catch { e => fail nz.mcp.io(e) } }

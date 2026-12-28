@@ -1,0 +1,221 @@
+/// The templates made by Nuzky, to have something to try at the start. Their music and sounds are the CC0 ones built into
+/// Nuzky, and everything else in them is Nuzky's own.
+namespace nz.mcp.templates.builtin
+
+const IDS: [str; 3] = ["nuzky-quick-cuts", "nuzky-before-and-after", "nuzky-three-tips"]
+
+/// What building one takes.
+bundle Building = { nz.mcp.sounds.Library, nz.ff.Ff }
+
+fn template(id: str) -> (str, nz.model.Project) needs { Building } fails { nz.model.Error } {
+    match id {
+        "nuzky-quick-cuts" => ("Quick cuts", quick_cuts()?)
+        "nuzky-before-and-after" => ("Before and after", before_and_after()?)
+        "nuzky-three-tips" => ("Three tips", three_tips()?)
+        _ => fail nz.mcp.failed("UNKNOWN_TEMPLATE: Nuzky has no template $id")
+    }
+}
+
+/// A template being put together. Times are seconds, set on the nearest frame.
+priv struct Builder { project: nz.model.Project }
+
+/// A shot is tall as the frame, or half of it for two above each other.
+priv const TALL: u32 = 1920
+priv const HALF: u32 = 960
+
+priv fn still() -> nz.model.Transform { std.Default.default<nz.model.Transform>() }
+
+priv fn Builder.at(b: Builder, seconds: f64) -> i64 {
+    let fps = b.project.canvas.fps
+    nz.engine.export.frame_time_us(std.f64.round(seconds * fps.to_f64()).to_u64(), fps)
+}
+
+priv fn Builder.clip(b: Builder, from: f64, to: f64, move content: nz.model.ClipContent) -> nz.model.Clip needs { nz.model.edit.Ids } {
+    let start = b.at(from)
+    nz.model.Clip.new(nz.model.edit.Ids.new_id(), start, b.at(to) - start, content)
+}
+
+/// An empty shot on the main track, after the ones there; answers its place.
+priv fn Builder.shot(mut b: Builder, name: str, high: u32, to: f64, volume: f32) -> u64 needs { nz.mcp.templates.Making } fails { nz.model.Error } {
+    let n = b.project.tracks[0].clips.len()
+    let from = if n == 0 { 0.0 } else { b.project.tracks[0].clips[n - 1].end_us().to_f64() / 1_000_000.0 }
+    let clip = b.empty(name, high, from, to, volume)?
+    b.project.tracks[0].clips.push(clip)
+    n
+}
+
+priv fn Builder.empty(mut b: Builder, name: str, high: u32, from: f64, to: f64, volume: f32) -> nz.model.Clip needs { nz.mcp.templates.Making } fails { nz.model.Error } {
+    let place = nz.mcp.templates.empty_shot(name, 1080, high)?
+    let clip = b.clip(from, to, nz.model.edit.media(place, still(), .None))
+    let _ = clip.edit_media({ mut m => { m.volume = volume } })
+    b.project.assets.push(place)
+    clip
+}
+
+priv fn Builder.track(mut b: Builder, kind: nz.model.TrackKind, name: str, move clips: Vec<nz.model.Clip>, keep_in_place: bool) needs { nz.model.edit.Ids } {
+    b.project.tracks.push(nz.model.Track { id: nz.model.edit.Ids.new_id(), kind, name: name.clone(), keep_in_place, clips, translation: .None })
+}
+
+priv fn Builder.sound(mut b: Builder, name: str) -> nz.model.Asset needs { Building } fails { nz.model.Error } {
+    let id = "nuzky:$name"
+    if nz.mcp.sounds.existing(b.project.assets, id) is .Some(there) { return there.clone() }
+    let asset = nz.mcp.sounds.asset(id, "", { => false }, { _ => {} })?
+    b.project.assets.push(asset.clone())
+    asset
+}
+
+/// The song from `from` of its file, to the end of the video, faded out over its last second.
+priv fn Builder.music(mut b: Builder, name: str, from: f64, volume: f32, duck: f32) needs { Building } fails { nz.model.Error } {
+    let song = b.sound(name)?
+    let clip = nz.model.Clip.new(nz.model.edit.Ids.new_id(), 0, b.project.duration_us(), nz.model.edit.media(song, still(), .None))
+    let _ = clip.edit_media({ mut m =>
+        m.source_in_us = (from * 1_000_000.0).to_i64()
+        m.volume = volume
+        m.fade_out_us = 1_000_000
+        m.duck_db = duck
+    })
+    b.track(.Audio, "Music", [clip], true)
+}
+
+/// A built-in sound at each of `times`.
+priv fn Builder.effect(mut b: Builder, name: str, volume: f32, times: Vec<f64>) -> Vec<nz.model.Clip> needs { Building } fails { nz.model.Error } {
+    let sound = b.sound(name)?
+    let clips: Vec<nz.model.Clip> = []
+    for time in times {
+        let clip = nz.model.Clip.new(nz.model.edit.Ids.new_id(), b.at(time), sound.duration_us, nz.model.edit.media(sound, still(), .None))
+        let _ = clip.edit_media({ mut m => { m.volume = volume } })
+        clips.push(clip)
+    }
+    clips
+}
+
+/// A text in the look `preset` of the Text tab, its middle `y` of the frame's height under the frame's middle.
+priv fn Builder.text(b: Builder, preset: str, size: f32, from: f64, to: f64, y: f32, text: str) -> nz.model.Clip needs { nz.model.edit.Ids } fails { nz.model.Error } {
+    let .Some(look) = nz.model.edit.text_preset(preset) else { fail nz.mcp.failed("no text style $preset") }
+    let style = nz.model.TextStyle { font_size: size, max_width: .Some(900.0), ..look.style }
+    let clip = b.clip(from, to, .Text(nz.model.TextClip { text: text.clone(), style, transform: nz.model.Transform { y, ..still() }, words: [] }))
+    clip.anim_in = .Some(nz.model.Animation { kind: .Pop, duration_us: 300_000 })
+    clip
+}
+
+priv fn Builder.done(move b: Builder) -> nz.model.Project fails { nz.model.Error } {
+    b.project.version = b.project.format()
+    nz.session.validate(b.project)?
+    b.project
+}
+
+/// Slowly closer over the whole clip.
+priv fn Builder.push_in(mut b: Builder, shot: u64, to: f32) {
+    let length = b.project.tracks[0].clips[shot].duration_us
+    b.project.tracks[0].clips[shot].keyframes = [
+        nz.model.Keyframe { t_us: 0, transform: still(), ease: .Linear },
+        nz.model.Keyframe { t_us: length, transform: nz.model.Transform { scale: to, ..still() }, ease: .Linear },
+    ]
+}
+
+priv fn Builder.cut_with(mut b: Builder, shot: u64, kind: nz.model.TransitionKind, duration_us: i64) {
+    b.project.tracks[0].clips[shot].transition_in = .Some(nz.model.Transition.new(kind, duration_us))
+}
+
+priv fn begun() -> Builder { Builder { project: nz.model.Project.new("Template") } }
+
+/// Ten shots on a steady 120 beats a minute: a title, a run of fast cuts and a calm end.
+priv fn quick_cuts() -> nz.model.Project needs { Building } fails { nz.model.Error } {
+    let b = begun()
+    let opening = b.shot("The opening", TALL, 2.0, 0.0)?
+    b.push_in(opening, 1.12)
+    let there = b.shot("Getting there", TALL, 3.0, 0.0)?
+    b.cut_with(there, .WhipLeft, 300_000)
+    for (name, to) in [
+        ("The place", 4.0f64), ("A detail", 4.5f64), ("Another detail", 5.0f64), ("Hands or food", 5.5f64), ("A face", 6.0f64),
+    ] { let _ = b.shot(name, TALL, to, 0.0)? }
+    let best = b.shot("The best moment", TALL, 8.0, 0.0)?
+    b.cut_with(best, .CrossZoom, 400_000)
+    b.push_in(best, 1.15)
+    let _ = b.shot("People", TALL, 9.0, 0.0)?
+    let evening = b.shot("The end of the day", TALL, 12.0, 0.0)?
+    b.push_in(evening, 1.1)
+    let title = b.text("Big caps", 200.0, 0.0, 2.0, -0.06, "MY\nWEEKEND")?
+    title.anim_out = .Some(nz.model.Animation { kind: .Fade, duration_us: 150_000 })
+    let end = b.text("Classic", 84.0, 9.5, 12.0, 0.1, "Where to next?")?
+    end.anim_in = .Some(nz.model.Animation { kind: .Rise, duration_us: 400_000 })
+    b.track(.Text, "Text", [title, end], false)
+    b.music("bouncing", 9.015, 0.8, 0.0)?
+    let whooshes = b.effect("whoosh", 0.5, [1.7, 5.7])?
+    b.track(.Audio, "Sounds", whooshes, false)
+    b.done()?
+}
+
+/// A word in a box of `color`.
+priv fn Builder.label(b: Builder, color: str, ink: str, from: f64, to: f64, y: f32, text: str) -> nz.model.Clip needs { nz.model.edit.Ids } fails { nz.model.Error } {
+    let clip = b.text("Title", 92.0, from, to, y, text)?
+    let _ = clip.edit_text({ mut t =>
+        t.style.color = ink.clone()
+        t.style.background = .Some(color.clone())
+        t.style.font_family = .Some("Montserrat")
+        t.style.font_weight = .Some(800)
+    })
+    clip
+}
+
+priv const DARK: str = "#111113"
+priv const WHITE: str = "#ffffff"
+priv const YELLOW: str = "#ffd60a"
+
+/// Two shots before, the change on the first beat of a bar, two after, and both side by side at the end.
+priv fn before_and_after() -> nz.model.Project needs { Building } fails { nz.model.Error } {
+    let b = begun()
+    let _ = b.shot("Before", TALL, 1.577, 0.0)?
+    let _ = b.shot("Before, close up", TALL, 3.2, 0.0)?
+    let after = b.shot("After", TALL, 6.399, 0.0)?
+    b.cut_with(after, .WipeRight, 400_000)
+    b.push_in(after, 1.12)
+    let _ = b.shot("After, close up", TALL, 8.004, 0.0)?
+    let below = b.shot("After, beside before", HALF, 11.2, 0.0)?
+    let _ = b.project.tracks[0].clips[below].edit_media({ mut m => { m.transform.y = 0.25 } })
+    let above = b.empty("Before, beside after", HALF, 8.004, 11.2, 0.0)?
+    let _ = above.edit_media({ mut m => { m.transform.y = -0.25 } })
+    b.track(.Video, "Overlay", [above], false)
+    let texts = [
+        b.label(DARK, WHITE, 0.0, 3.2, -0.3, "BEFORE")?, b.label(YELLOW, DARK, 3.2, 8.004, -0.3, "AFTER")?, b.label(DARK, WHITE, 8.004, 11.2, -0.06, "BEFORE")?,
+    ].to_vec()
+    b.track(.Text, "Text", texts, false)
+    let last = b.label(YELLOW, DARK, 8.004, 11.2, 0.06, "AFTER")?
+    b.track(.Text, "Text", [last], false)
+    b.music("dangerous-voyage", 1.211, 0.8, 0.0)?
+    let sounds = b.effect("whoosh", 0.6, [2.85])?
+    for hit in b.effect("soft-hit", 0.7, [8.004])? { sounds.push(hit.clone()) }
+    b.track(.Audio, "Sounds", sounds, false)
+    b.done()?
+}
+
+priv const BAR: f64 = 2.945
+
+/// A talking video: what it is about, three tips with their own title and footage, and a goodbye, over quiet music that goes
+/// down while someone speaks.
+priv fn three_tips() -> nz.model.Project needs { Building } fails { nz.model.Error } {
+    let b = begun()
+    let _ = b.shot("You: what it is about", TALL, BAR, 1.0)?
+    let (over, starts): (Vec<nz.model.Clip>, Vec<f64>) = ([], [])
+    let titles: Vec<nz.model.Clip> = [b.text("Big caps", 150.0, 0.0, BAR, -0.24, "3 THINGS\nI WISH I KNEW")?]
+    for (n, tip) in [(1u64, "1. Start small"), (2u64, "2. Do it every day"), (3u64, "3. Finish it")] {
+        let from = BAR * (1.0 + 2.0 * (n - 1).to_f64())
+        let you = b.shot("You: tip $n", TALL, from + 2.0 * BAR, 1.0)?
+        b.push_in(you, 1.08)
+        over.push(b.empty("Shows tip $n", TALL, from + BAR, from + 2.0 * BAR, 0.0)?)
+        titles.push(b.text("Classic", 88.0, from, from + BAR, -0.28, tip)?)
+        starts.push(from)
+    }
+    let _ = b.shot("You: goodbye", TALL, BAR * 8.0, 1.0)?
+    titles.push(b.text("Classic", 80.0, BAR * 7.0, BAR * 8.0, -0.28, "Follow for more")?)
+    b.track(.Video, "Overlay", over, false)
+    b.track(.Text, "Text", titles, false)
+    b.music("walking-away", 0.021, 0.35, 10.0)?
+    let pops = b.effect("bubble-pop", 0.5, starts)?
+    b.track(.Audio, "Sounds", pops, false)
+    let .Some(captions) = nz.model.edit.caption_preset("Hormozi") else { fail nz.mcp.failed("no caption style Hormozi") }
+    b.project.caption_look = .Some(nz.model.CaptionLook {
+        style: captions.style, anim_in: captions.anim_in, anim_out: captions.anim_out, transform: nz.model.Transform { y: 0.15, ..still() }, max_words: .None,
+    })
+    b.done()?
+}

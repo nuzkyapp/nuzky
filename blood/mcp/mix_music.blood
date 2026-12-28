@@ -1,0 +1,304 @@
+/// The music of a mix: a song that lasts as long as the video and stays under the speech.
+namespace nz.mcp.mix
+
+/// Music that starts or ends inside the video fades in this long.
+priv const FADE_IN_US: i64 = 500_000
+priv const FADE_OUT_LEAST_US: i64 = 1_500_000
+priv const FADE_OUT_MOST_US: i64 = 4_000_000
+/// A piece of a song ends this long before the bar the next one starts on, so the beat itself is never cut.
+priv const BEFORE_BEAT_US: i64 = 15_000
+const CROSSFADE_US: i64 = 2_000_000
+/// A song's quiet ending, or a fade at the end of its file, is not looped.
+const ENDING_US: i64 = 4_000_000
+
+/// A song to lay under the video, and the clips it takes the place of.
+struct Song {
+    asset: nz.model.Asset
+    new: bool
+    replaces: Vec<str>
+    /// The levels and fades somebody already chose for this song, which stay unless asked otherwise.
+    was: Option<Was>
+}
+
+@derive(Copy) struct Was { volume: f32, duck_db: f32, fade_in_us: i64, fade_out_us: i64 }
+
+priv fn was_of(there: Vec<nz.model.Clip>) -> Option<Was> {
+    if there.is_empty() || there.all({ clip => untouched(clip) }) { return .None }
+    let first = 0u64
+    for i in 1..there.len() { if there[i].start_us < there[first].start_us { first = i } }
+    let .Media(m) = there[first].content else { return .None }
+    .Some(Was { volume: m.volume, duck_db: m.duck_db, fade_in_us: m.fade_in_us, fade_out_us: last_fade(there) })
+}
+
+priv fn last_fade(there: Vec<nz.model.Clip>) -> i64 {
+    let (end, fade): (Option<i64>, i64) = (.None, 0)
+    for clip in there {
+        if end is .Some(e) && clip.end_us() < e { continue }
+        end = .Some(clip.end_us())
+        fade = if clip.content is .Media(m) { m.fade_out_us } else { 0 }
+    }
+    fade
+}
+
+/// The clips of songs on the timeline: long sounds nobody speaks in.
+fn songs(project: nz.model.Project, speakers: Vec<str>) -> Vec<On> {
+    let all = sounding(project)
+    all.retain({ on =>
+        let asset = project.assets[on.asset]
+        project.tracks[on.track].kind is .Audio && asset.kind is .Audio && asset.duration_us >= SONG_US && !speakers.contains(asset.id)
+    })
+    all
+}
+
+/// The asset or library id of the song asked for.
+priv fn asked_song(project: nz.model.Project, ask: nz.mcp.params.MixSound) -> Option<str> needs { nz.mcp.Host } {
+    let .Some(music) = ask.music else { return .None }
+    let asked = nz.unicode.trim(music).to_owned()
+    if asked.is_empty() { return .None }
+    let id = nz.mcp.sounds.of_mood(asked) ?? asked.clone()
+    if nz.mcp.sounds.existing(project.assets, id) is .Some(asset) { .Some(asset.id.clone()) } else { .Some(id) }
+}
+
+/// Whether the music on the timeline stays where it is, with its cuts, its gaps, its fades and the part of the song it plays. It is laid
+/// anew for another song or another range, and when it is still just as add_sound places it.
+priv fn stays(project: nz.model.Project, there: Vec<nz.model.Clip>, ask: nz.mcp.params.MixSound, asked: Option<str>) -> bool
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    if there.is_empty() || ask.music_range_us is .Some(_) { return false }
+    if asked is .Some(song) && there.any({ clip => asset_of(clip) != song }) { return false }
+    let as_added = there.len() == 1 && added(project, asset_of(there[0])) is .Some(new)
+        && there[0].start_us == 0 && there[0].duration_us == new.duration_us && there[0].content == new.content
+    !as_added
+}
+
+/// The clip add_sound makes of a sound of the project.
+priv fn added(project: nz.model.Project, asset_id: str) -> Option<nz.model.Clip> needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let asset = project.asset(asset_id)?.to_owned()
+    let editor = nz.model.edit.Editor.new(nz.model.Project.new(""))
+    let id = asset.id.clone()
+    let edits: Vec<nz.model.edit.EditCmd> = [.AddAssets { assets: [asset] }, .AddClip { asset_id: id, start_us: .Some(0), track_id: .None }]
+    if (try editor.apply_batch(edits, .None)) is .Err(_) { return .None }
+    for t in editor.project.tracks { if !t.clips.is_empty() { return .Some(t.clips[0].clone()) } }
+    .None
+}
+
+/// Levels the music on the timeline where nobody has yet or the user asks to, clip by clip, and ends it with the video.
+priv fn keep_music(
+    mut trial: Trial, there: Vec<nz.model.Clip>, ask: nz.mcp.params.MixSound, length: i64, voiced: Option<Voiced>, cache: str, mut g: Going,
+) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let fresh = there.all({ clip => untouched(clip) })
+    let full = if voiced is .Some(v) { v.lufs } else { ALONE_LUFS }
+    let (usual_under, usual_duck): (f64, f32) = if voiced is .Some(v) { v.music() } else { (0.0, 0.0) }
+    let under: Option<f64> = if ask.music_under_db is .Some(asked) { .Some(asked) } else if fresh { .Some(usual_under) } else { .None }
+    let duck: Option<f32> = if ask.duck_db is .Some(asked) { .Some(asked) } else if fresh { .Some(usual_duck) } else { .None }
+    let titles: Vec<str> = []
+    for clip in there {
+        let asset = if trial.project.asset(asset_of(clip)) is .Some(a) { a.to_owned() } else { fail nz.mcp.failed("MISSING_ASSET: a song's file") }
+        if under is .Some(under) {
+            let loud = loud_passages(blocks(nz.engine.audio.pcm_path(cache, asset), mut g)?) ?? ALONE_LUFS
+            let volume = nz.engine.loudness.db_to_gain(clamped(full - under - loud))
+            let _ = trial.set({ other => other.id == clip.id }, { _, d => (volume, d) })?
+        }
+        if duck is .Some(duck) { let _ = trial.set({ other => other.id == clip.id }, { v, _ => (v, duck) })? }
+        if !titles.contains(asset.name) { titles.push(asset.name.clone()) }
+    }
+    let edits = ended_with(there, length)?
+    if !edits.is_empty() { trial.apply(edits)? }
+    let (from, to): (Option<i64>, Option<i64>) = (.None, .None)
+    for on in songs(trial.project, []) {
+        let clip = trial.project.tracks[on.track].clips[on.clip]
+        if !there.any({ o => o.id == clip.id }) { continue }
+        from = .Some(std.num.min(from ?? clip.start_us, clip.start_us))
+        to = .Some(std.num.max(to ?? clip.end_us(), clip.end_us()))
+    }
+    let said = nz.mcp.json.object([
+        ("title", nz.mcp.json.text(std.text.join(titles, ", "))), ("range_us", .List([nz.mcp.json.int(from ?? 0), nz.mcp.json.int(to ?? length)])),
+        ("kept", nz.mcp.json.flag(true)),
+    ])
+    if under is .Some(under) { nz.mcp.json.set(mut said, "under_db", .Float(std.f64.round(under) + 0.0)) }
+    if duck is .Some(duck) { nz.mcp.json.set(mut said, "duck_db", .Float(tenth(duck))) }
+    said
+}
+
+priv fn clamped(db: f64) -> f64 { std.f64.min(std.f64.max(db, -60.0), 12.0) }
+
+/// The edits that end music with the picture. Pieces of a song that already plays under the video go with the end that was cut; a song that
+/// only starts past the picture is somebody's ending and stays.
+priv fn ended_with(there: Vec<nz.model.Clip>, length: i64) -> Vec<nz.model.edit.EditCmd> fails { nz.model.Error } {
+    let (edits, past): (Vec<nz.model.edit.EditCmd>, Vec<str>) = ([], [])
+    for clip in there {
+        if clip.start_us >= length {
+            if there.any({ o => o.start_us < length && asset_of(o) == asset_of(clip) }) { past.push(clip.id.clone()) }
+        } else if clip.end_us() > length {
+            let duration_us = length - clip.start_us
+            edits.push(.TrimClip { clip_id: clip.id.clone(), start_us: clip.start_us, duration_us, source_in_us: .None })
+            edits.push(nz.mcp.clip_update(clip.id, [("fadeOutUs", nz.mcp.json.int(std.num.min(last_fade(there), duration_us)))])?)
+        }
+    }
+    if !past.is_empty() { edits.push(.DeleteClips { clip_ids: past }) }
+    edits
+}
+
+priv fn song(
+    project: nz.model.Project, ask: nz.mcp.params.MixSound, asked: Option<str>, there: Vec<nz.model.Clip>, cache: str, mut g: Going,
+) -> Option<Song> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let replaces: Vec<str> = [clip.id.clone() for clip in there]
+    if asked is .None && there.is_empty() { return .None }
+    let id = asked.clone() ?? asset_of(there[0])
+    if project.asset(id) is .Some(asset) {
+        if !nz.model.audio.has_audio(asset) { fail nz.mcp.failed("NO_SOUND: ${asset.name} has no sound") }
+        let was: Option<Was> = if there.all({ clip => asset_of(clip) == id }) { was_of(there) } else { .None }
+        return .Some(Song { asset: asset.to_owned(), new: false, replaces, was })
+    }
+    if !id.contains(":") {
+        fail nz.mcp.failed("MUSIC_UNKNOWN: ${nz.mcp.json.quoted(ask.music.clone() ?? "")} is none of ${std.text.join(nz.mcp.sounds.moods(), ", ")}, nor a sound id from search_sounds or an asset id")
+    }
+    .Some(Song { asset: nz.mcp.sounds.asset(id, cache, { => g.stopped() }, { _ => () })?, new: true, replaces, was: .None })
+}
+
+/// A stretch of a song on one of two lanes, which overlap where one piece fades into the next.
+@derive(Copy, Eq, Show)
+struct Piece { lane: u64 = 0, start_us: i64, source_us: i64 = 0, length_us: i64, fade_in_us: i64 = 0, fade_out_us: i64 = 0 }
+
+fn Piece.end_us(p: Piece) -> i64 { p.start_us + p.length_us }
+
+/// Pieces of a song `song` long that play for `length`: the song from its start, and when it is shorter, again from a bar of it at a bar of
+/// it, so the beat goes on. A song without a beat fades into its beginning instead.
+fn pieces(song: i64, beats: Option<nz.analysis.Beats>, length: i64) -> Vec<Piece> {
+    if song >= length { return [Piece { start_us: 0, length_us: length }] }
+    let repeated: Option<(i64, i64)> = if beats is .Some(found) { repeat(song, found) } else { .None }
+    if repeated is .Some(part) {
+        let (from, to) = part
+        let (pieces, at): (Vec<Piece>, i64) = ([Piece { start_us: 0, length_us: to }], to)
+        while at < length {
+            let length_us = std.num.min(to - from, length - at)
+            pieces.push(Piece { start_us: at, source_us: from, length_us })
+            at += length_us
+        }
+        return pieces
+    }
+    let overlap = std.num.min(CROSSFADE_US, song / 4)
+    let (pieces, at): (Vec<Piece>, i64) = ([], 0)
+    while pieces.is_empty() || at + overlap < length {
+        let n = pieces.len()
+        if n > 0 { pieces[n - 1].fade_out_us = overlap }
+        pieces.push(Piece { lane: n % 2, start_us: at, length_us: std.num.min(song, length - at), fade_in_us: if at > 0 { overlap } else { 0 } })
+        at += song - overlap
+    }
+    pieces
+}
+
+/// The part of a song that repeats, from bar to bar in fours: from where its beat is steady to before its ending.
+priv fn repeat(song: i64, beats: nz.analysis.Beats) -> Option<(i64, i64)> {
+    if beats.confidence < nz.mcp.beats.MIN_CONFIDENCE { return .None }
+    let (bars, i): (Vec<i64>, u64) = ([], beats.first_downbeat)
+    while i < beats.beats_us.len() {
+        bars.push(beats.beats_us[i])
+        i += 4
+    }
+    let first = bars.find_index({ bar => bar >= beats.steady_from_us })?
+    let (n, quiet_end) = (beats.sections.len(), song)
+    if n >= 2 && beats.sections[n - 2].level_db - beats.sections[n - 1].level_db >= 6.0 { quiet_end = beats.sections[n - 1].at_us }
+    let limit = std.num.min(quiet_end, song - ENDING_US)
+    let last: Option<u64> = .None
+    for k in 0..bars.len() { if bars[k] <= limit { last = .Some(k) } }
+    if last? < first { return .None }
+    let end = first + (last? - first) / 4 * 4
+    let (from, to) = (std.num.max(bars[first] - BEFORE_BEAT_US, 0), bars[end] - BEFORE_BEAT_US)
+    if to - from >= SONG_US / 2 { .Some((from, to)) } else { .None }
+}
+
+/// `span` is how long the video is and until when somebody speaks in it.
+priv fn place_music(
+    mut trial: Trial, song: Song, ask: nz.mcp.params.MixSound, span: (i64, i64), voiced: Option<Voiced>, cache: str, mut g: Going,
+) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (asset, length) = (song.asset.clone(), span.0)
+    let (from, to): (i64, i64) = if ask.music_range_us is .Some(r) { (r.a, r.b) } else { (0, length) }
+    if !(from >= 0 && from < to && to <= length) { fail nz.mcp.failed("INVALID_RANGE: music_range_us must lie inside 0..$length") }
+    let whole = blocks(prepared_pcm(cache, asset, mut g)?, mut g)?
+    whole.truncate(std.num.min(whole.len(), ((to - from) / 10_000).to_u64()))
+    // By its loud passages rather than its average, so a chorus is no louder under the voice than a verse.
+    let loud = loud_passages(whole) ?? ALONE_LUFS
+    let full = if voiced is .Some(v) { v.lufs } else { ALONE_LUFS }
+    let (usual_under, usual_duck): (f64, f32) = if voiced is .Some(v) { v.music() } else { (0.0, 0.0) }
+    let (volume, duck) = (nz.engine.loudness.db_to_gain(clamped(full - (ask.music_under_db ?? usual_under) - loud)), usual_duck)
+    if song.was is .Some(was) {
+        if ask.music_under_db is .None { volume = was.volume }
+        duck = was.duck_db
+    }
+    if ask.duck_db is .Some(asked) { duck = asked }
+    let said = nz.mcp.json.object([
+        ("title", nz.mcp.json.text(asset.name)), ("under_db", .Float(std.f64.round(full - loud - 20.0 * std.f64.log10(volume.to_f64())) + 0.0)),
+        ("duck_db", .Float(tenth(duck))),
+    ])
+    let gone: Vec<str> = []
+    for on in sounding(trial.project) {
+        let other = trial.project.assets[on.asset]
+        if song.replaces.contains(trial.project.tracks[on.track].clips[on.clip].id) && other.id != asset.id { gone.push(other.name.clone()) }
+    }
+    gone.dedup()
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    if song.new { edits.push(.AddAssets { assets: [asset.clone()] }) }
+    if !song.replaces.is_empty() { edits.push(.DeleteClips { clip_ids: song.replaces.clone() }) }
+    let beats: Option<nz.analysis.Beats> = .None
+    if asset.duration_us < to - from { beats = (try nz.analysis.beats_cancellable(asset, cache, { => g.stopped() })).ok() }
+    let laid = pieces(asset.duration_us, beats, to - from)
+    let fade_in = if song.was is .Some(was) { was.fade_in_us } else if from > 0 { FADE_IN_US } else { 0 }
+    laid[0].fade_in_us = std.num.min(fade_in, laid[0].length_us)
+    let end = laid.len() - 1
+    let usual_out = std.num.min(std.num.max(std.num.min(to - span.1, FADE_OUT_MOST_US), FADE_OUT_LEAST_US), (to - from) / 4)
+    laid[end].fade_out_us = std.num.min(if song.was is .Some(was) { was.fade_out_us } else { usual_out }, laid[end].length_us)
+    let lanes: Vec<str> = [nz.model.edit.Ids.new_id(), nz.model.edit.Ids.new_id()]
+    let clips: Vec<nz.model.edit.CopiedClip> = []
+    for piece in laid { clips.push(copied(asset, Piece { start_us: piece.start_us + from, ..piece }, (volume, duck), lanes[piece.lane], true)) }
+    edits.push(.PasteClips { clips, at_us: from, unit: .None })
+    trial.apply(edits)?
+    nz.mcp.json.set(mut said, "range_us", .List([nz.mcp.json.int(from), nz.mcp.json.int(to)]))
+    if !gone.is_empty() { nz.mcp.json.set(mut said, "replaced", nz.mcp.json.texts(gone)) }
+    if asset.credit is .Some(credit) && credit.license is .CcBy { nz.mcp.json.set(mut said, "needs_credit", nz.mcp.json.of(credit)) }
+    said
+}
+
+/// The clip that plays a piece of a sound at a volume and a ducking.
+priv fn copied(asset: nz.model.Asset, piece: Piece, levels: (f32, f32), track_id: str, keep_in_place: bool) -> nz.model.edit.CopiedClip needs { nz.model.edit.Ids } {
+    let content = nz.model.edit.media(asset, std.Default.default(), .None)
+    let clip = nz.model.Clip.new(nz.model.edit.Ids.new_id(), piece.start_us, piece.length_us, content)
+    let _ = clip.edit_media({ mut m =>
+        m.source_in_us = piece.source_us
+        m.volume = levels.0
+        m.duck_db = levels.1
+        m.fade_in_us = piece.fade_in_us
+        m.fade_out_us = piece.fade_out_us
+    })
+    nz.model.edit.CopiedClip { clip, track_id: track_id.clone(), track_kind: .Audio, keep_in_place }
+}
+
+/// The prepared sound of a file, made here when it is not there.
+priv fn prepared_pcm(cache: str, asset: nz.model.Asset, mut g: Going) -> str needs { nz.mcp.Host } fails { nz.model.Error } {
+    try { nz.engine.audio.ensure_pcm(cache, asset, { _ => g.check()? })? } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+}
+
+/// The measured loudness of a prepared sound.
+priv fn blocks(pcm: str, mut g: Going) -> Vec<[f32; 2]> needs { nz.mcp.Host } fails { nz.model.Error } {
+    try { let _ = nz.engine.level.ensure_blocks(pcm, { _ => g.check()? })? } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+    nz.engine.level.read_blocks(pcm) ?? fail nz.mcp.failed("Reading the loudness of $pcm")
+}
+
+/// How loud the louder passages of 3 s are.
+priv fn loud_passages(blocks: Vec<[f32; 2]>) -> Option<f64> {
+    let (passages, at): (Vec<f64>, u64) = ([], 0)
+    while at < blocks.len() {
+        let end = std.num.min(at + 300, blocks.len())
+        let power = 0.0f64
+        for i in at..end { power += blocks[i][0].to_f64() }
+        let lufs = nz.engine.loudness.lufs(power / (end - at).to_f64())
+        if lufs > -60.0 { passages.push(lufs) }
+        at = end
+    }
+    if passages.is_empty() { .None } else { .Some(percentile(passages, 0.8)) }
+}

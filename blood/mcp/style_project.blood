@@ -1,0 +1,300 @@
+/// What a project the creator cut teaches, read from its timeline.
+namespace nz.mcp.style
+
+/// A project to learn from as it was at one moment, with the AI runs before it, so what it teaches is checked against that same
+/// state however long learning takes.
+@derive(Eq, Show)
+pub struct Moment {
+    project: nz.model.Project
+    path: str
+    edited: bool
+    runs: Option<(nz.model.Project, Option<nz.model.Project>)>
+    /// What AI runs corrected in the transcript. The AI corrects words by this very style, so its corrections would back
+    /// themselves.
+    corrected: Vec<nz.model.WordCorrection>
+    /// The folder of the creator's style, where the settings are read again when the lesson is worked out, as they may turn
+    /// learning off while an export runs.
+    style: str
+}
+
+/// What taking a moment of a project needs.
+pub bundle Taking = { nz.session.Editing, nz.mcp.Native }
+
+/// What learning from a project the creator exported, or `edited` after an AI cut it, needs, taken now. None while the creator
+/// turned off learning from their edits, while an AI run is open, for a project with the tour's sample video on its timeline,
+/// which is nobody's own cut, or for edits when no AI run was kept. It costs a look at the project's newest versions, so the
+/// slow part is left to `Moment.lesson`.
+pub fn moment(session: nz.session.ProjectSession, move project: nz.model.Project, run_open: bool, edited: bool) -> Option<Moment>
+    needs { Taking } fails { nz.model.Error } { moment_for(Store.usual(), session, project, run_open, edited)? }
+
+fn moment_for(store: Store, session: nz.session.ProjectSession, move project: nz.model.Project, run_open: bool, edited: bool) -> Option<Moment>
+    needs { Taking } fails { nz.model.Error } {
+    if !store.settings().learn_from_edits || run_open || shows_sample(project) { return .None }
+    let runs = session.run_versions()?
+    if edited && runs is .None { return .None }
+    .Some(Moment { project, path: session.path(), edited, runs, corrected: session.run_corrections(), style: store.dir.clone() })
+}
+
+priv fn shows_sample(project: nz.model.Project) -> bool needs { nz.mcp.Native, std.sys.Fs, nz.sys.Machine } {
+    let used = Set.new<str>()
+    for track in project.tracks { for clip in track.clips { if clip.content is .Media(m) { let _ = used.insert(m.asset_id.clone()) } } }
+    for asset in project.assets { if used.contains(asset.id) && nz.mcp.sample.is_sample(asset) { return true } }
+    false
+}
+
+/// What reading a project's words takes.
+pub bundle Rereading = { std.sys.Fs, std.sys.Clock, nz.sys.Machine }
+
+/// What it teaches. Nothing from a project exactly as the AI's last run left it: the AI would only learn its own cut. Edits that
+/// undo the run teach nothing either, while an export of the creator's own cut from before the run does.
+pub fn Moment.lesson(m: Moment, transcripts: nz.session.transcripts.TranscriptStore) -> Option<Evidence> needs { Rereading } fails { nz.model.Error } {
+    if !Store.at(m.style).settings().learn_from_edits { return .None }
+    let .Some(evidence) = project_evidence(m.project, m.path, transcripts)? else { return .None }
+    if m.runs is .Some(kept) {
+        let others: Vec<nz.model.Project> = [kept.0.clone()]
+        if m.edited && kept.1 is .Some(before) { others.push(before.clone()) }
+        for other in others {
+            if project_evidence(other, m.path, transcripts)? is .Some(o) && o.same_lesson(evidence) { return .None }
+        }
+    }
+    if m.project.word_corrections.any({ c => m.corrected.contains(c) }) { return evidence_without(m.project, m.path, transcripts, m.corrected)? }
+    .Some(evidence)
+}
+
+/// What a project teaches, read from its timeline: the words its heard clips play, where each clip comes from, the pauses
+/// between words, its captions and how its clips are framed and zoomed. The recording is every transcribed video it hears, one
+/// after another. None when it hears no transcribed speech or plays everything that was recorded.
+pub fn project_evidence(project: nz.model.Project, path: str, transcripts: nz.session.transcripts.TranscriptStore) -> Option<Evidence>
+    needs { Rereading } fails { nz.model.Error } { evidence_without(project, path, transcripts, [])? }
+
+/// A heard clip of the recording and where in the recording it starts.
+@derive(Copy) priv struct Heard { track: u64, clip: u64, from: i64, start_us: i64 }
+
+/// The words of the project's heard files as one recording, each file's after the files before it.
+priv struct Recorded {
+    words: Vec<nz.model.speech.Word>
+    /// Where a word stands among them, by its file and its start there.
+    places: Map<(str, i64), u64>
+    /// How far into the recording the start of each file is.
+    offsets: Map<str, i64>
+    length_us: i64
+}
+
+/// Footage a YouTube video's part keeps hidden was never part of the recording the user saw.
+priv fn recorded(project: nz.model.Project, files: Vec<nz.model.Asset>, derived: nz.mcp.transcript.Derived) -> Recorded {
+    let all = Recorded { words: [], places: Map.new<(str, i64), u64>(), offsets: Map.new<str, i64>(), length_us: 0 }
+    for asset in files {
+        let (from, to) = imported_span(project, asset)
+        let shift = all.length_us - from
+        all.offsets.insert(asset.id.clone(), shift)
+        all.length_us += to - from
+        let .Some(words) = derived.sources.get_view(asset.id) else { continue }
+        for word in words {
+            if word.start_us < from || word.end_us > to { continue }
+            let key = (asset.id.clone(), word.start_us)
+            if all.places.get_view(key) is .None { all.places.insert(key, all.words.len()) }
+            all.words.push(nz.model.speech.Word { start_us: word.start_us + shift, end_us: word.end_us + shift, ..word.clone() })
+        }
+    }
+    all
+}
+
+/// The stretch of the asset's file that was imported: a YouTube video's part, with the footage around it the user revealed by
+/// extending a clip, while the rest stays hidden; the whole file for anything else.
+fn imported_span(project: nz.model.Project, asset: nz.model.Asset) -> (i64, i64) {
+    let .Some(part) = asset.part else { return (0, asset.duration_us) }
+    let (start, end) = (part.start_us, part.end_us)
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            if m.asset_id != asset.id { continue }
+            start = std.num.max(std.num.min(start, m.source_in_us), 0)
+            end = std.num.min(std.num.max(end, m.source_in_us + std.f64.round(clip.duration_us.to_f64() * m.speed.to_f64()).to_i64()), asset.duration_us)
+        }
+    }
+    (start, end)
+}
+
+/// Every clip that is heard playing a transcribed file, in timeline order: a piece of the recording.
+priv fn heard_clips(project: nz.model.Project, offsets: Map<str, i64>) -> Vec<Heard> {
+    let all: Vec<Heard> = []
+    for t in 0..project.tracks.len() {
+        for c in 0..project.tracks[t].clips.len() {
+            let clip = project.tracks[t].clips[c]
+            let .Media(m) = clip.content else { continue }
+            if !nz.model.speech.is_heard(project, project.tracks[t], clip) { continue }
+            if offsets.lookup(m.asset_id) is .Some(offset) { all.push(Heard { track: t, clip: c, from: offset + m.source_in_us, start_us: clip.start_us }) }
+        }
+    }
+    all.sort_by({ a, b =>
+        if a.start_us != b.start_us { a.start_us.cmp(b.start_us) } else {
+            std.text.cmp(project.tracks[a.track].clips[a.clip].id, project.tracks[b.track].clips[b.clip].id)
+        }
+    })
+    all
+}
+
+/// `project_evidence` without the word corrections `left_out`.
+priv fn evidence_without(
+    project: nz.model.Project, path: str, transcripts: nz.session.transcripts.TranscriptStore, left_out: [nz.model.WordCorrection],
+) -> Option<Evidence> needs { Rereading } fails { nz.model.Error } {
+    let heard = nz.mcp.transcript.heard_assets(project)
+    let (files, language): (Vec<nz.model.Asset>, str) = ([], "")
+    let sources = Map.new<str, Vec<nz.model.speech.Word>>()
+    for asset in project.assets {
+        if !heard.contains(asset.id) { continue }
+        let .Some(record) = transcripts.get(asset)? else { continue }
+        if files.is_empty() { language = record.language.clone() }
+        files.push(asset.clone())
+        sources.insert(asset.id.clone(), record.words.clone())
+    }
+    if files.is_empty() { return .None }
+    let derived = nz.mcp.transcript.Derived.new(project, sources, [])
+    let all = recorded(project, files, derived)
+    let clips = heard_clips(project, all.offsets)
+    let pieces: Vec<nz.analysis.style.Piece> = []
+    let known = Map.new<str, u64>()
+    for i in 0..clips.len() {
+        let clip = project.tracks[clips[i].track].clips[clips[i].clip]
+        pieces.push(nz.analysis.style.Piece { start_us: clip.start_us, end_us: clip.end_us(), offset_us: clips[i].from - clip.start_us })
+        if known.get_view(clip.id) is .None { known.insert(clip.id.clone(), i) }
+    }
+    let places = Vec.filled<Option<nz.analysis.style.Place>>(all.words.len(), .None)
+    for word in derived.words {
+        let .Some(i) = all.places.lookup((word.asset_id.clone(), word.source_start_us)) else { continue }
+        if places[i] is .None && known.lookup(word.clip_id) is .Some(piece) {
+            places[i] = .Some(nz.analysis.style.Place { piece, start_us: word.start_us, end_us: word.end_us })
+        }
+    }
+    // Every word, each file in one piece: the recording as it was, nothing cut.
+    if clips.len() <= files.len() && places.all({ p => p is .Some(_) }) { return .None }
+    let cut_words = derived.words.map({ w =>
+        nz.model.speech.Word { start_us: w.start_us, end_us: w.end_us, text: w.text.clone(), probability: w.probability }
+    })
+    let corrections: Vec<nz.analysis.style.Correction> = []
+    for c in project.word_corrections {
+        if std.slice.any(left_out, { l => l == c }) { continue }
+        let word = derived.words.find_index({ w => w.asset_id == c.asset_id && w.source_start_us == c.source_start_us })
+        if word is .Some(i) { corrections.push(nz.analysis.style.Correction { time_us: derived.words[i].start_us, heard: c.original.clone(), text: c.text.clone() }) }
+    }
+    .Some(Evidence {
+        seq: 0,
+        key: "project:${nz.sys.Machine.real_path(path) ?? path.clone()}",
+        kind: .Project,
+        title: project.name.clone(),
+        at_ms: now_ms(),
+        matched: .None,
+        recording: project.name.clone(),
+        cut: "${project.name}, as edited",
+        language,
+        recording_us: all.length_us,
+        alignment: nz.analysis.style.Alignment {
+            pieces,
+            matched: 1.0,
+            cut_duration_us: project.duration_us(),
+            cut_pauses: nz.analysis.style.pauses_between(cut_words),
+            recording_pauses: nz.analysis.style.pauses_between(all.words),
+        },
+        words: all.words,
+        cut_words,
+        picture: project_picture(project, played(project, clips)),
+        places: .Some(places),
+        corrections,
+    })
+}
+
+/// Framing is read this often within a clip, and this far from its ends, as in a finished video.
+priv const SAMPLE_US: i64 = 500_000
+priv const EDGE_US: i64 = 200_000
+/// A smaller change of scale is not a zoom.
+priv const MIN_ZOOM: f32 = 0.03
+
+/// The files `clips` play.
+priv fn played(project: nz.model.Project, clips: Vec<Heard>) -> Set<str> {
+    let files = Set.new<str>()
+    for c in clips { if project.tracks[c.track].clips[c.clip].content is .Media(m) { let _ = files.insert(m.asset_id.clone()) } }
+    files
+}
+
+/// Captions and their look from the Captions track; framing and zoom from the clips of the `heard` files.
+priv fn project_picture(project: nz.model.Project, heard: Set<str>) -> nz.analysis.style.Picture {
+    let picture = nz.analysis.style.Picture {}
+    let to_reel = 1080.0f32 / std.num.max(std.num.min(project.canvas.width, project.canvas.height), 1).to_f32()
+    let (heights, looks): (Vec<f32>, Vec<nz.analysis.style.CaptionLook>) = ([], [])
+    for track in project.tracks {
+        if !track.is_speech_captions() || track.hidden { continue }
+        for clip in track.clips {
+            let .Text(t) = clip.content else { continue }
+            picture.captions.push(nz.analysis.style.Caption { start_us: clip.start_us, end_us: clip.end_us(), words: nz.unicode.split_whitespace(t.text).len() })
+            heights.push(0.5 + t.transform.y)
+            // The size viewers see: keyframes set the scale drawn, and animations come and go.
+            looks.push(look_of(t.style, nz.model.effects.framing_at(clip, clip.start_us + clip.duration_us / 2).scale * to_reel))
+        }
+    }
+    picture.captions.sort_by_key({ c => c.start_us })
+    heights.sort_by({ a, b => a.cmp(b) })
+    if !heights.is_empty() {
+        let middle = heights[heights.len() / 2]
+        picture.caption_band = .Some(nz.analysis.style.Band { top: middle, bottom: middle })
+    }
+    picture.look = nz.analysis.style.CaptionLook.most_common(looks)
+    // The picture of the recording: video clips, which a detached sound clip is not.
+    let shown: Vec<nz.model.Clip> = []
+    if project.tracks.len() > 0 {
+        for clip in project.tracks[0].clips {
+            let .Media(m) = clip.content else { continue }
+            if heard.contains(m.asset_id) && project.asset(m.asset_id) is .Some(a) && a.kind is .Video { shown.push(clip.clone()) }
+        }
+    }
+    for i in 0..shown.len() { framed(shown[i], if i + 1 < shown.len() { .Some(shown[i + 1].clone()) } else { .None }, mut picture) }
+    picture.zooms.sort_by_key({ z => z.start_us })
+    picture
+}
+
+/// Half pixels, so Reel's 7.5 pixel outline stays as it is.
+priv fn half_pixels(v: f32, scale: f32) -> f32 { std.f32.round(v * scale * 2.0) / 2.0 }
+
+priv fn look_of(style: nz.model.TextStyle, scale: f32) -> nz.analysis.style.CaptionLook {
+    nz.analysis.style.CaptionLook {
+        font: style.font_family.clone(),
+        size: half_pixels(style.font_size, scale),
+        color: style.color.clone(),
+        bold: style.bold,
+        weight: style.font_weight,
+        outline: if style.stroke_width > 0.0 {
+            .Some(nz.analysis.style.Outline { color: style.stroke_color.clone(), width: half_pixels(style.stroke_width, scale) })
+        } else { .None },
+        shadow: style.shadow.clone(),
+        letter_spacing: style.letter_spacing,
+        line_spacing: style.line_spacing,
+        background: style.background.clone(),
+        highlight: style.highlight.clone(),
+        keywords: style.keywords.clone(),
+        letter_case: style.letter_case,
+        align: style.align,
+        box_radius: style.box_radius,
+    }
+}
+
+/// How `clip` is framed and how its zoom changes, also where it meets `next`.
+priv fn framed(clip: nz.model.Clip, next: Option<nz.model.Clip>, mut picture: nz.analysis.style.Picture) {
+    let t = clip.start_us + EDGE_US
+    while t < clip.end_us() - EDGE_US {
+        let transform = nz.model.effects.framing_at(clip, t)
+        picture.framing.push(nz.analysis.style.Framing { time_us: t, scale: transform.scale, x: transform.x, y: transform.y })
+        t += SAMPLE_US
+    }
+    if next is .Some(n) && n.start_us == clip.end_us() {
+        let (from, to) = (nz.model.effects.framing_at(clip, clip.end_us() - 1).scale, nz.model.effects.framing_at(n, n.start_us).scale)
+        if std.f32.abs(to - from) >= MIN_ZOOM {
+            picture.zooms.push(nz.analysis.style.ZoomChange { start_us: n.start_us, end_us: n.start_us, from, to, at_cut: true })
+        }
+    }
+    for i in 1..std.num.max(clip.keyframes.len(), 1) {
+        let (a, b) = (clip.keyframes[i - 1].clone(), clip.keyframes[i].clone())
+        let (from, to) = (a.transform.scale, b.transform.scale)
+        if std.f32.abs(to - from) >= MIN_ZOOM {
+            picture.zooms.push(nz.analysis.style.ZoomChange { start_us: clip.start_us + a.t_us, end_us: clip.start_us + b.t_us, from, to, at_cut: false })
+        }
+    }
+}

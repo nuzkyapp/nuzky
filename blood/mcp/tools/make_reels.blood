@@ -64,5 +64,27 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.MakeReels, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("make_reels") }
+/// Writes the reels' projects, then marks them made as one edit of the run. A retry with the same request_id after a failed save
+/// marks the projects written the first time instead of writing new ones.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.MakeReels, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("make_reels", nz.mcp.json.of(args))])
+    if b.apply_again(args.run_id, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    let derived = b.said_in(state.project)
+    let (made, edits) = nz.mcp.reels.make(
+        b.project_path, state.project, derived, args.ids, args.canvas ?? .Crop, args.finish ?? nz.mcp.reels.Finish {}, b.host.transcripts, b.host.cache_dir,
+        { _ => .Ok(()) }, { => false },
+    )?
+    let fonts: Vec<str> = []
+    for reel in made { for font in reel.fonts { fonts.push(font.clone()) } }
+    let response = nz.mcp.with_warnings(nz.mcp.json.object([("reels", nz.mcp.json.of(made))]), nz.mcp.fonts.warnings(fonts))
+    let planned = nz.mcp.PlannedEdit { run: args.run_id.clone(), request: request.clone(), arguments, edits, expect: state.unchanged(), response }
+    let applied = try b.apply_new(planned)
+    if applied is .Err(why) {
+        if nz.mcp.reels.forget(made, b.host.session.state()?.project) { b.forget_planned(args.run_id, request) }
+        fail why.clone()
+    }
+    applied?
+}

@@ -1,0 +1,191 @@
+namespace nz.mcp.templates
+
+/// The folder of this test, which runs in a process of its own.
+priv fn own_folder() -> str needs { std.sys.Process } { "/private/tmp/nuzky-templates-${std.sys.Process.pid()}" }
+
+/// Nuzky's data folder inside the test's own, so its templates and sounds are nobody else's.
+layer Vars.Own: nz.sys.Vars needs { std.sys.Process } {
+    fn var(name: str) -> Option<str> { if name == "NUZKY_DATA_DIR" { .Some("${own_folder()}/data") } else { .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+priv fn make_folder() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(own_folder()) ?? ()
+    std.sys.Fs.make_dir_all(own_folder())?
+    own_folder()
+}
+
+priv fn remove_folder() needs { std.sys.Fs, std.sys.Process } { std.sys.Fs.remove_tree(own_folder()) ?? () }
+
+/// 8-bit sound of a square wave.
+priv fn tone(path: str, seconds: u32) -> nz.model.Asset needs { nz.mcp.Host } fails { nz.model.Error, std.sys.IoError } {
+    let samples = 8_000 * seconds
+    let wav = std.bytes.Bytes.new()
+    wav.push_str("RIFF")
+    wav.push_u32_le(36 + samples)
+    wav.push_str("WAVEfmt ")
+    wav.push_u32_le(16)
+    for value in [1u16, 1u16] { wav.push_u16_le(value) }
+    for value in [8_000u32, 8_000u32] { wav.push_u32_le(value) }
+    for value in [1u16, 8u16] { wav.push_u16_le(value) }
+    wav.push_str("data")
+    wav.push_u32_le(samples)
+    for i in 0..samples { wav.push_byte(if i % 20 < 10 { 100 } else { 156 }) }
+    nz.engine.files.write(path, wav.view_of())?
+    nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { why => fail why.to_model() }
+}
+
+priv fn footage(dir: str, name: str) -> nz.model.Asset needs { nz.model.edit.Ids } {
+    nz.model.Asset {
+        id: nz.model.edit.Ids.new_id(), name: name.clone(), path: "$dir/$name", kind: .Video, duration_us: 20_000_000, width: 1920, height: 1080, has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn clip(asset: nz.model.Asset, start: i64, duration: i64, from: i64) -> nz.model.Clip needs { nz.model.edit.Ids } {
+    let clip = nz.model.Clip.new(nz.model.edit.Ids.new_id(), start, duration, nz.model.edit.media(asset, std.Default.default<nz.model.Transform>(), .None))
+    let _ = clip.edit_media({ mut m => { m.source_in_us = from } })
+    clip
+}
+
+priv fn loud(mut clip: nz.model.Clip, to: f32) { let _ = clip.edit_media({ mut m => { m.volume = to } }) }
+
+priv fn track(kind: nz.model.TrackKind, name: str, move clips: Vec<nz.model.Clip>, keep_in_place: bool) -> nz.model.Track needs { nz.model.edit.Ids } {
+    nz.model.Track { id: nz.model.edit.Ids.new_id(), kind, name: name.clone(), keep_in_place, clips, translation: .None }
+}
+
+/// Two pieces of one take, then other footage, under a logo, over a song, with the take's own sound detached.
+priv fn video(dir: str) -> nz.model.Project needs { nz.mcp.Host } fails { nz.model.Error, std.sys.IoError } {
+    let (talk, sea) = (footage(dir, "Holiday with Jana.mp4"), footage(dir, "sea.mp4"))
+    let logo = nz.model.Asset { empty_shot: false, ..empty_shot("logo.png", 400, 400)? }
+    let song = tone("$dir/song.wav", 8)?
+    let project = nz.model.Project.new("Novak s.r.o.")
+    project.script = "What Jana says"
+    project.tracks[0].clips = [clip(talk, 0, 2_000_000, 1_000_000), clip(talk, 2_000_000, 1_000_000, 3_500_000), clip(sea, 3_000_000, 2_000_000, 0)]
+    loud(mut project.tracks[0].clips[0], 0.0)
+    loud(mut project.tracks[0].clips[1], 0.0)
+    let voice = clip(talk, 0, 2_000_000, 1_000_000)
+    loud(mut voice, 0.8)
+    project.tracks.push(track(.Video, "Overlay", [clip(logo, 0, 5_000_000, 0)], false))
+    project.tracks.push(track(.Audio, "Audio", [voice], false))
+    project.tracks.push(track(.Audio, "Music", [clip(song, 0, 5_000_000, 0)], true))
+    project.assets = [talk, sea, logo, song]
+    nz.session.validate(project)?
+    project
+}
+
+priv fn volume(clip: nz.model.Clip) -> f32 { if clip.content is .Media(m) { m.volume } else { -1.0 } }
+
+test "a template file keeps the format and nothing of the footage" {
+    provide { nz.mcp.Bench, Vars.Own } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let dir = make_folder()?
+        defer remove_folder()
+        let original = video(dir)?
+        let plan = plan(original)?
+        assert plan.clips.map({ c => (c.duration_us, c.empty) }) == [(3_000_000i64, true), (5_000_000i64, false), (2_000_000i64, true)]
+        let empty = suggested(plan.clips)
+        empty[1].name = .Some("The sea")
+        let (template, left_out) = make(original, empty)?
+        let names: Vec<str> = []
+        for a in template.assets { if a.empty_shot { names.push(a.name.clone()) } }
+        assert names == ["Shot 1", "The sea"] && left_out == ["Sound detached from the shots."]
+        let (volumes, lengths): (Vec<f32>, Vec<i64>) = ([], [])
+        for shot in template.empty_shots() {
+            volumes.push(volume(shot))
+            lengths.push(shot.duration_us)
+        }
+        // New footage plays its sound where the old was detached, and one take is one shot.
+        assert volumes == [0.8f32, 1.0f32] && lengths == [3_000_000i64, 2_000_000i64] && template.duration_us() == 5_000_000
+
+        let file = "$dir/Trip.nuzkytemplate"
+        write(file, "Trip", template)?
+        let bytes = std.text.from_utf8_lossy(std.sys.Fs.read(file)?)
+        assert bytes.contains("logo.png") && !bytes.contains("Jana") && !bytes.contains("Novak s.r.o.") && !bytes.contains(dir)
+
+        // Another computer: the song plays from Nuzky's own folder.
+        let (name, there) = timeline_in(file)?
+        let made = project(name, there)?
+        let song = made.assets.find({ a => a.name == "song.wav" })
+        assert song is .Some(s) && nz.mcp.is_file(s.path) && s.path.starts_with("$dir/data/")
+        assert made.name == "Trip" && made.empty_shots().len() == 2 && made.format() == 9
+
+        // Kept, it is listed before Nuzky's own, found whatever its case and renamed without losing its media.
+        let kept = save(original, "Trip", .Some(empty), false)?
+        assert nz.mcp.why_of(try save(original, " trip ", .None, false)).starts_with("TEMPLATE_EXISTS")
+        assert kept.shots.len() == 2 && kept.music == .Some("song.wav") && list().map({ t => t.name.clone() }) == ["Trip", "Quick cuts", "Before and after", "Three tips"]
+        let renamed = rename(find("TRIP")?.id, "Journey")?
+        assert renamed.id == kept.id && import(file)?.name == "Trip" && import(file)?.name == "Trip 2"
+        export(kept.id, "$dir/out.nuzkytemplate")?
+        assert timeline_in("$dir/out.nuzkytemplate")?.0 == "Journey" && files(kept.id)?.len() == 1
+    } }
+}
+
+test "a copy over a shot and a muted sound stay silent in a template" {
+    provide { nz.mcp.Bench, Vars.Own } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let dir = make_folder()?
+        defer remove_folder()
+        let original = video(dir)?
+        loud(mut original.tracks[0].clips[2], 0.0)
+        let copy = nz.model.Clip { id: nz.model.edit.Ids.new_id(), ..original.tracks[0].clips[2].clone() }
+        let sound = nz.model.Clip { id: nz.model.edit.Ids.new_id(), ..copy.clone() }
+        loud(mut sound, 0.6)
+        let trimmed = nz.model.Clip { id: nz.model.edit.Ids.new_id(), start_us: copy.start_us + 500_000, duration_us: 1_000_000, ..copy.clone() }
+        original.tracks[1].clips = [copy]
+        original.tracks.insert(2, track(.Video, "Overlay", [trimmed], false))?
+        original.tracks[3].clips.push(sound)
+        assert volumes(original)? == [0.8f32, 0.6f32, 0.0f32, 0.0f32]
+        original.tracks[3].muted = true
+        assert volumes(original)? == [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    } }
+}
+
+priv fn volumes(project: nz.model.Project) -> Vec<f32> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (template, _) = make(project, suggested(clips(project)))?
+    let all: Vec<f32> = []
+    for track in template.tracks { if track.kind is .Video { for clip in track.clips { all.push(volume(clip)) } } }
+    all
+}
+
+/// Why a template whose song is the text `media` at `path` is refused.
+priv fn forged(dir: str, template: nz.model.Project, media: str, path: str) -> str needs { nz.mcp.Host } fails { nz.model.Error } {
+    let file = "$dir/${nz.model.edit.Ids.new_id()}.nuzkytemplate"
+    nz.mcp.sounds.publish(file, { out => forge(out, template, media, path)? })?
+    nz.mcp.why_of(try timeline_in(file))
+}
+
+priv fn forge(out: std.os.Fd, template: nz.model.Project, media: str, path: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let project = template.clone()
+    let packing = nz.mcp.zip.Packing.new()
+    for n in 0..project.assets.len() {
+        if project.assets[n].empty_shot {
+            project.assets[n].path = ""
+            continue
+        }
+        project.assets[n].path = if project.assets[n].kind is .Audio { path.clone() } else { "media/p$n.png" }
+        packing.add(out, project.assets[n].path, media)?
+    }
+    packing.add(out, "template.json", "{\"format\":1,\"savedBy\":\"0\",\"name\":\"x\",\"project\":${std.json.encode(project)}}")?
+    packing.finish(out)?
+}
+
+/// A file made by hand cannot name media outside itself or pass a playlist off as a song.
+test "a template from elsewhere reaches no other file" {
+    provide { nz.mcp.Bench, Vars.Own } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let dir = make_folder()?
+        defer remove_folder()
+        let original = video(dir)?
+        let (template, _) = make(original, suggested(clips(original)))?
+        let playlist = "#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:9/a.ts\n"
+        for path in ["/etc/hosts", "media/../../x.wav", "../song.wav"] { assert forged(dir, template, playlist, path)?.starts_with(BROKEN) }
+        assert forged(dir, template, playlist, "media/9.mp3")?.contains("does not open")
+    } }
+}

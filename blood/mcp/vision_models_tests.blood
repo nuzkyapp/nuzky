@@ -1,0 +1,45 @@
+namespace nz.mcp.vision_models
+
+/// The next ask of a tool, answered with why the models do not come.
+priv fn declined(asks: std.sync.Channel<ModelsAsk>, why: str) -> u64 {
+    match move asks.recv_timeout(20_000_000_000) {
+        .Ok(ask) => {
+            let count = ask.needed.len()
+            let _ = ask.reply.send(.Err(nz.mcp.failed(why)))
+            ModelsAsk.release(move ask)
+            count
+        }
+        .Err(_) => 0
+    }
+}
+
+@timeout(ms: 60000)
+test "models the user declined are not asked for again, and others still are" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let host = nz.mcp.open_host(nz.mcp.private_folder(temp.path())?)?
+        let path = host.session.path()
+        let b = nz.mcp.Backend.shared(move host, path, nz.mcp.Client { id: "t", access: .Write })?
+        defer nz.mcp.Backend.release(move b)
+        assert nz.mcp.why_of(try b.check_models(nz.vision.models.eyes(), .Vision)).starts_with("MODEL_MISSING")
+
+        let asks = std.sync.Channel.new<ModelsAsk>(4)
+        defer std.sync.Channel.close_drain(move asks, { move ask => ModelsAsk.release(move ask) })
+        ask_for_models_with(asks.sink())
+        let state = b.host.session.state()?
+        for (why, stays) in [("CANCELLED: job cancelled", false), ("MODEL_DECLINED: not now", true)] {
+            b.check_models(nz.vision.models.eyes(), .Vision)?
+            let job = b.start_work(state, "analysis", .FaceModels)?
+            std.test.assert_eq("asked for", declined(asks, why), nz.vision.models.missing(nz.vision.models.eyes(), nz.analysis.models_dir()).len())
+            let turn: Option<nz.session.turns.Turn> = .None
+            assert nz.mcp.why_of(try b.answer_job(job, mut turn)) == why
+            if move turn is .Some(held) { nz.session.turns.Turn.release(move held) }
+            std.test.assert_eq("remembered", nz.mcp.why_of(try b.check_models(nz.vision.models.eyes(), .Vision)), if stays { why } else { "" })
+        }
+        b.check_models(nz.vision.models.object(), .Object)?
+    } }
+}

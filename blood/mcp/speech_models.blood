@@ -28,9 +28,6 @@ priv const GOOD: f64 = 15.0
 /// A model with at least this many words out of 100 wrong writes nonsense.
 priv const POOR: f64 = 33.0
 
-/// The models of the natural voices and of the user's own, which are listened to for their words with the word timing models.
-priv const LISTENED: [str; 2] = ["moss-tts-local-v1.5-q8_0.gguf", "ming-3.0-tts-0.5b-q8_0.gguf"]
-
 /// What asking for the graphics card and the models on this computer needs.
 pub bundle Looking = { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.analysis.native.Speech }
 
@@ -355,7 +352,8 @@ priv fn any_speech(dir: str) -> bool needs { std.sys.Fs } {
 /// Removes the word timing models once neither recognition nor a voice of nuzky-speaker has a model that uses them.
 pub fn remove_unneeded_timing(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if any_speech(dir) { return }
-    for i in 0..LISTENED.len() { if nz.mcp.exists(nz.mcp.join(dir, LISTENED[i])) { return } }
+    // The natural voices and the user's own are listened to for their words with the word timing models.
+    for model in [nz.vision.speak.MOSS.clone(), nz.vision.speak.MING.clone()] { if nz.mcp.exists(model.path(dir)) { return } }
     for model in nz.analysis.align_models() { remove_file(dir, model.file)? }
 }
 

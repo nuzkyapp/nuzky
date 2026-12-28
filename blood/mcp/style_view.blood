@@ -1,0 +1,146 @@
+/// The style as the app shows it and as an agent reads it.
+namespace nz.mcp.style
+
+fn Store.show(s: Store, versions: Vec<Version>) -> StyleView needs { std.sys.Fs, std.Log } fails { nz.model.Error } {
+    let current = newest(versions)
+    let doc = doc_of(current.text)
+    let evidence = s.evidence()?
+    let learned: Vec<nz.analysis.style.Rule> = if evidence.is_empty() { [] } else { learned_from(evidence).rules }
+    let rules: Vec<ActiveRule> = []
+    for title in doc.rules() { rules.push(active(title, current, learned, evidence.len())) }
+    let there = doc.rules()
+    let suggestions: Vec<Suggestion> = []
+    for rule in learned { if is_news(rule, current) { suggestions.push(suggesting(rule, current, there.contains(rule.title), evidence)) } }
+    let not_learned: Vec<NotLearned> = []
+    for i in 0..current.frozen.len() {
+        let title = current.frozen.keys[i].clone()
+        if nz.analysis.style.doc.rule_heading(title) is .Some(_) { not_learned.push(NotLearned { title, reason: current.frozen.values[i] }) }
+    }
+    let sources = evidence.map({ e => LearnedFrom { title: e.title.clone(), kind: e.kind, at_ms: e.at_ms, matched: e.matched } })
+    sources.reverse()
+    let shown = versions.map({ v => StyleVersion { index: v.index, label: v.label.clone(), at_ms: v.at_ms } })
+    shown.reverse()
+    StyleView {
+        version: current.index, text: current.text.clone(), own: doc.own(), rules, suggestions, not_learned, sources, versions: shown,
+        rewritten: rewritten(versions),
+    }
+}
+
+priv fn confidence(rule: nz.analysis.style.Rule, of: u64) -> Confidence {
+    let videos = Set.new<u64>()
+    for m in rule.moments { let _ = videos.insert(m.source) }
+    Confidence { level: Level.of(videos.len(), rule.moments.len()), videos: videos.len(), of, moments: rule.moments.len() }
+}
+
+/// A rule changed by hand says what the creator wrote, which neither the summary nor what learning finds now describes. Learning
+/// that now makes other choices backs a different rule, not this one, and suggests no change to one it leaves alone.
+priv fn active(title: str, current: Version, learned: Vec<nz.analysis.style.Rule>, of: u64) -> ActiveRule {
+    let by_you = is_edited(current.frozen, title)
+    let accepted: Option<Accepted> = if by_you { .None } else if current.accepted.get(title) is .Some(known) { .Some(known.to_owned()) } else { .None }
+    let now = learned.find({ r => r.title == title })
+    let backed = if now is .Some(rule) && accepted is .Some(known) { nz.analysis.style.same_choices(known.choices.all, rule.choices) } else { false }
+    let template: Option<str> = if accepted is .Some(known) { known.template.clone() } else { .None }
+    let state: RuleState = if now is .None {
+        if template is .Some(_) { .FromTemplate } else { .NotSeen }
+    } else if backed {
+        .Backed
+    } else if has(current.frozen, title) {
+        .Kept
+    } else {
+        .ChangeSuggested
+    }
+    ActiveRule {
+        title: title.clone(),
+        summary: if accepted is .Some(known) { known.summary.clone() } else { "" },
+        by_you,
+        confidence: if backed && now is .Some(rule) { .Some(confidence(rule, of)) } else { .None },
+        state,
+        template,
+    }
+}
+
+priv fn suggesting(rule: nz.analysis.style.Rule, current: Version, update: bool, evidence: Vec<Evidence>) -> Suggestion {
+    let before: Vec<nz.analysis.style.Choice> = if current.accepted.get(rule.title) is .Some(known) { known.choices.all.clone() } else { [] }
+    Suggestion {
+        title: rule.title.clone(),
+        summary: rule.summary.clone(),
+        update,
+        changes: changes(before, rule.choices),
+        confidence: confidence(rule, evidence.len()),
+        moments: rule.moments.map({ m => StyleMoment { video: evidence[m.source].recording.clone(), time_us: m.time_us, line: m.line.clone() } }),
+        text: rule.text.clone(),
+    }
+}
+
+priv fn changes(before: Vec<nz.analysis.style.Choice>, after: Vec<nz.analysis.style.Choice>) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for new in after {
+        let old = before.find({ c => c.name == new.name })
+        if old is .Some(known) && known.same(new) { continue }
+        out.push(Change { name: new.name.clone(), from: if old is .Some(known) { .Some(known.value.clone()) } else { .None }, to: .Some(new.value.clone()) })
+    }
+    for old in before {
+        if !after.any({ c => c.name == old.name }) { out.push(Change { name: old.name.clone(), from: .Some(old.value.clone()), to: .None }) }
+    }
+    out
+}
+
+/// Whether the creator, or an agent for them, put back an older version.
+priv fn is_restored(v: Version) -> bool {
+    let at: u64 = 0
+    while v.label[at..v.label.len()].starts_with("AI: ") { at += 4 }
+    v.label[at..v.label.len()].starts_with("Restored: ")
+}
+
+/// Whether version `i` is one Nuzky rewrote by itself.
+priv fn by_nuzky(versions: Vec<Version>, i: u64) -> bool {
+    let (now, before) = (versions[i].clone(), versions[i - 1].clone())
+    let marked = has(now.frozen, FORM) && !has(before.frozen, FORM)
+    before.text is .Some(_) && now.text is .Some(_) && now.text != before.text && !is_restored(now) && (marked || now.label == REARRANGED)
+}
+
+/// The last time Nuzky rewrote the style into a new form by itself, unless the creator restored a version since.
+priv fn rewritten(versions: Vec<Version>) -> Option<Rewritten> {
+    let at = versions.len()
+    while at > 1 && !by_nuzky(versions, at - 1) { at -= 1 }
+    if at <= 1 { return .None }
+    for i in at - 1..versions.len() { if is_restored(versions[i]) || versions[i].text is .None { return .None } }
+    let first = at - 1
+    while first > 1 && by_nuzky(versions, first - 1) { first -= 1 }
+    .Some(Rewritten { version: versions[at - 1].index, before: versions[first - 1].index })
+}
+
+/// The style as an agent reads it: the creator's own rules with the places `change_style` names them by, the learned rules
+/// without their evidence, and what learning suggests. With `whole` also EDIT.md itself, which changing its text needs, the
+/// moments behind each suggestion, what was learned from and the newest versions.
+fn for_agent(view: StyleView, style: Option<nz.analysis.style.doc.ForAgent>, whole: bool) -> nz.serde.Value {
+    let value = nz.mcp.json.of(view)
+    if style is .Some(s) && own_text(view, s) is .Some(text) { nz.mcp.json.set(mut value, "own_text", nz.mcp.json.text(text)) }
+    nz.mcp.json.set(mut value, "learned", if style is .Some(s) { nz.mcp.json.text(s.learned) } else { nz.serde.Value.Null })
+    let _ = value.edit("suggestions", { mut all =>
+        let _ = all.edit_list({ mut all => for one in mut all { shorten(mut one, whole) } })
+    })
+    let _ = value.edit("versions", { mut all => let _ = all.edit_list({ mut all => all.truncate(if whole { 10 } else { 1 }) }) })
+    if !whole { for left_out in ["text", "sources", "rules", "rewritten"] { let _ = nz.mcp.json.remove(mut value, left_out) } }
+    value
+}
+
+priv fn shorten(mut suggestion: nz.serde.Value, whole: bool) {
+    if whole {
+        let _ = suggestion.edit("moments", { mut all => let _ = all.edit_list({ mut all => all.truncate(4) }) })
+        return
+    }
+    let _ = nz.mcp.json.remove(mut suggestion, "moments")
+    let _ = nz.mcp.json.remove(mut suggestion, "text")
+}
+
+/// All the creator wrote as their rules, when there is more to it than the list of those `change_style` can name: lines a rule
+/// goes on to, paragraphs, sections of their own.
+priv fn own_text(view: StyleView, style: nz.analysis.style.doc.ForAgent) -> Option<str> {
+    let text = if style.own.is_empty() || style.covers.is_empty() { "${style.own}${style.covers}" } else { "${style.own}\n\n${style.covers}" }
+    for line in std.text.lines_views(text) {
+        if nz.unicode.trim(line).is_empty() { continue }
+        if !(line.starts_with("- ") && view.own.any({ rule => rule == line[2..line.len()] })) { return .Some(text.clone()) }
+    }
+    .None
+}

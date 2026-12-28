@@ -56,7 +56,7 @@ fn App.start_tidying(a: App) needs { Working } {
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, .. } = move e
             let Task { app, memories, .. } = move arg
-            Memories.release(move memories)
+            nz.mcp.Memories.release(move memories)
             App.release(move app)
         }
     }
@@ -64,8 +64,7 @@ fn App.start_tidying(a: App) needs { Working } {
 
 priv fn tidies(move t: Task<()>) needs { Around } {
     let Task { app, memories, .. } = move t
-    let Memories { rest, vision } = move memories
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),

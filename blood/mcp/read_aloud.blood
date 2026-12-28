@@ -1,0 +1,362 @@
+/// A commentary read aloud from text (`nz.vision.speak`): the sound made once and kept, its file among the project's recordings with
+/// the text and the voice, the times of its words as its transcript, and the edits that put it on the timeline or in the place of the
+/// speech it was before, captions included.
+namespace nz.mcp.read_aloud
+
+/// The transcript's `model` and `alignment` of speech Nuzky made: nothing recognised it, the voice gave its times.
+priv const MADE: str = "read-aloud"
+priv const NAME_CHARS: u64 = 32
+/// Held in the models folder by whoever reads with a natural voice.
+const NATURAL_TURN: str = ".natural-voice.lock"
+
+/// Where the speech goes.
+@derive(Eq, Show) pub enum Place {
+    At(i64)
+    /// In the place of the clip with this id, which plays text read aloud before.
+    Instead(str)
+}
+
+/// What asking about voices takes.
+pub bundle Asking = { nz.vision.speak.Asking }
+
+/// What reading with one takes.
+pub bundle Speaking = { nz.vision.Host, std.sys.Process, nz.model.edit.Ids }
+
+/// Every voice: those the person made of their own, then those that come with Nuzky.
+pub fn voices() -> Vec<nz.vision.speak.Voice> needs { nz.mcp.own_voices.Reading } {
+    let all = nz.mcp.own_voices.all()
+    for voice in nz.vision.speak.voices() { all.push(voice.clone()) }
+    all
+}
+
+/// The voice `id`, or a failure that lists the voices there are. "own" is the voice the person made of their own, whose id an agent
+/// cannot know.
+pub fn voice(id: str) -> nz.vision.speak.Voice needs { Asking } fails { nz.model.Error } {
+    if id == "own" {
+        let own = nz.mcp.own_voices.all()
+        if own.is_empty() {
+            fail nz.mcp.failed("NO_OWN_VOICE: The user has made no voice of their own. Only they can, by reading a text into the microphone in the app: Voiceover › Read aloud › Make a voice of your own.")
+        }
+        if own.len() > 1 {
+            fail nz.mcp.failed("WHICH_OWN_VOICE: The user made several: ${std.text.join(own.map({ v => "${v.id} (${v.name})" }), ", ")}. Ask which one.")
+        }
+        return own[0].clone()
+    }
+    known(id) ?? fail nz.mcp.failed("UNKNOWN_VOICE: there is no voice $id. ${choice()}")
+}
+
+priv fn known(id: str) -> Option<nz.vision.speak.Voice> needs { nz.mcp.own_voices.Reading } {
+    if nz.vision.speak.voice(id) is .Some(voice) { .Some(voice.clone()) } else { nz.mcp.own_voices.find(id) }
+}
+
+/// The voices in words, for an agent to choose from: how each sounds and what it would take.
+pub fn choice() -> str needs { Asking } {
+    let all: Vec<str> = []
+    for voice in voices() {
+        let kind = if voice.is_own() { "the user's own" } else if voice.natural() { "natural" } else { "light, sounds more like a computer" }
+        let left = left(voice)
+        let here = if unavailable(voice) is .Some(_) { "does not run on this computer" } else if left == 0 { "downloaded" } else {
+            "${megabytes(left)} MB to download, which the user is asked about"
+        }
+        all.push("${voice.id} (${voice.speaks}, ${nz.unicode.to_lowercase(voice.sounds)}, $kind, $here)")
+    }
+    "The voices are ${std.text.join(all, "; ")}."
+}
+
+priv fn megabytes(bytes: u64) -> u64 { (bytes + 999_999) / 1_000_000 }
+
+/// The text `voice` reads: something in its language, and no more than a voiceover script may hold.
+pub fn check_text(asked: str, voice: nz.vision.speak.Voice) -> str needs { Asking } fails { nz.model.Error } {
+    let text = nz.unicode.trim(asked).to_owned()
+    if text.is_empty() { fail nz.mcp.failed("NOTHING_TO_SAY: Write what the voice should say.") }
+    if std.text.char_count(text) > nz.model.MAX_SCRIPT_CHARS { fail nz.mcp.failed("TEXT_TOO_LONG: A voice reads at most ${nz.model.MAX_SCRIPT_CHARS} characters at once.") }
+    if no_voice_for(text, voice) is .Some(no) {
+        let others: Vec<str> = []
+        for id in no.instead { if known(id) is .Some(v) { others.push("${v.id} (${v.speaks})") } }
+        let instead = if others.is_empty() { "" } else { " There are also ${std.text.join(others, ", ")}." }
+        fail nz.mcp.failed("LANGUAGE_NOT_SPOKEN: ${no.why}$instead")
+    }
+    text
+}
+
+/// Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
+@derive(nz.serde.Serde, Eq, Show) pub struct NoVoice {
+    pub why: str
+    /// The voices that speak the text's language, or may when it is not known.
+    pub instead: Vec<str>
+}
+
+pub fn no_voice_for(text: str, voice: nz.vision.speak.Voice) -> Option<NoVoice> needs { Asking } {
+    let language = nz.vision.speak.unspoken(text, voice.language)?
+    let instead: Vec<str> = []
+    for v in voices() {
+        if v.language != voice.language && (v.speaks == language || language.is_empty()) && unavailable(v) is .None { instead.push(v.id.clone()) }
+    }
+    let own = nz.engine.owned(voice.speaks[0..voice.speaks.find(" (") ?? voice.speaks.len()])
+    let why = if language.is_empty() {
+        "This text does not look $own, and ${voice.name} speaks only $own."
+    } else if instead.is_empty() {
+        "There is no $language voice yet, and ${voice.name} speaks only $own."
+    } else {
+        "This text is in $language, and ${voice.name} speaks only $own."
+    }
+    .Some(NoVoice { why, instead })
+}
+
+/// Where it is kept which terms the person agreed to, by voice.
+priv fn agreements() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.mcp.join(nz.session.store.data_dir(), "voice-terms.json") }
+
+priv fn agreed_terms() -> std.BTreeMap<str, str> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let all = std.BTreeMap.new<str, str>()
+    let .Ok(json) = try std.sys.Fs.read(agreements()) else { return all }
+    if (try std.json.decode_bytes<Map<str, str>>(json)) is .Ok(known) { for id in known.keys() { if known.get_view(id) is .Some(url) { all.insert(id.clone(), url.to_owned()) } } }
+    all
+}
+
+/// Whether the voice may be downloaded: it has no terms, or the person agreed to them as they are now.
+pub fn agreed(voice: nz.vision.speak.Voice) -> bool needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let .Some(terms) = voice.terms else { return true }
+    if agreed_terms().get_view(voice.id) is .Some(url) { url == terms.url } else { false }
+}
+
+/// Keeps that the person agreed to the voice's terms.
+pub fn agree(voice: nz.vision.speak.Voice) needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } fails { nz.model.Error } {
+    let .Some(terms) = voice.terms else { return }
+    let all = agreed_terms()
+    all.insert(voice.id.clone(), terms.url.clone())
+    let lines: Vec<str> = []
+    all.for_each({ id, url => lines.push("  ${std.json.encode(id)}: ${std.json.encode(url)}") })
+    write_whole(agreements(), std.bytes.of_str("{\n${std.text.join(lines, ",\n")}\n}"))?
+}
+
+/// The files the voice needs: its own, and for one of nuzky-speaker the word timing model of its language, which hears whether it
+/// said every word and when. Captions use that one too, so it is not removed with the voice.
+pub fn files(voice: nz.vision.speak.Voice) -> Vec<nz.vision.models.Model> {
+    let files = voice.models()
+    if voice.apart() && nz.analysis.align_model(voice.language) is .Some(m) {
+        files.push(nz.vision.models.Model { file: m.file.clone(), label: "word timing model", url: m.url.clone(), size: m.size, sha256: m.sha256.clone() })
+    }
+    files
+}
+
+/// Why the voice cannot speak on this computer; it is not downloaded then.
+pub fn unavailable(voice: nz.vision.speak.Voice) -> Option<str> needs { Asking } { if voice.apart() { nz.vision.speak.unavailable(voice.is_own()) } else { .None } }
+
+/// Fails for a voice that cannot speak here, before anything of it is downloaded.
+pub fn require_here(voice: nz.vision.speak.Voice) needs { Asking } fails { nz.model.Error } {
+    if unavailable(voice) is .Some(why) { fail nz.mcp.failed("VOICE_NOT_HERE: $why Pick another voice.") }
+}
+
+priv fn left_of(model: nz.vision.models.Model) -> u64 needs { std.sys.Fs, nz.sys.Vars } { nz.mcp.transcript.missing_model_bytes(model.path(nz.analysis.models_dir()), model.size) }
+
+/// What is left to download of the voice, in bytes.
+pub fn left(voice: nz.vision.speak.Voice) -> u64 needs { std.sys.Fs, nz.sys.Vars } {
+    let sum: u64 = 0
+    for model in files(voice) { sum += left_of(model) }
+    sum
+}
+
+/// Whether the voice is here only in part, so somebody asked for it before. The word timing model captions use too does not count
+/// alone: whoever has just that one has not said yes to the voice.
+pub fn started(voice: nz.vision.speak.Voice) -> bool needs { std.sys.Fs, nz.sys.Vars } {
+    let any = false
+    for model in voice.models() {
+        let left = left_of(model)
+        if left >= 1 && left < model.size { return true }
+        if left == 0 { any = true }
+    }
+    voice.optional && any && left(voice) > 0
+}
+
+/// What downloading a voice takes.
+pub bundle Downloading = { nz.mcp.model_download.Downloading, nz.vision.Host }
+
+/// Downloads the voice, going on where it stopped before. Whoever calls it has asked the person.
+pub fn download(voice: nz.vision.speak.Voice, cancel: std.sync.Atomic<bool>, progress: (f32, str) -> ()) needs { Downloading } fails { nz.model.Error } {
+    nz.vision.runtime.require() catch { why => fail why.to_model() }
+    require_here(voice)?
+    if !agreed(voice) { fail nz.mcp.failed("TERMS_NOT_AGREED: The voice ${voice.name} has terms of use that have to be agreed to before it is downloaded.") }
+    nz.mcp.model_download.check_room(left(voice))?
+    let got = try nz.mcp.vision_models.download_models(files(voice), false, "Downloading the voice ${voice.name}", cancel, { at, phase => progress(at, phase) })
+    if got is .Err(why) { fail nz.mcp.transcript.download_failed(why.clone(), "voice") }
+}
+
+/// The voices that come with Nuzky and speak with the same model, so they are removed together.
+pub fn sharing(voice: nz.vision.speak.Voice) -> Vec<nz.vision.speak.Voice> {
+    let models = voice.models()
+    nz.vision.speak.voices().filter({ other => other.models().any({ model => models.any({ m => m.file == model.file }) }) })
+}
+
+/// What removing voices takes.
+pub bundle Removing = { std.sys.Fs, nz.sys.Vars, nz.sys.Machine }
+
+/// Deletes the files of the voice and of those that share its model, with what was downloaded of them. Of a person's own voice it
+/// deletes the voice and the sounds kept from listening to it, and leaves the model and the speech in projects.
+pub fn remove(voice: nz.vision.speak.Voice, cache: str) needs { Removing } fails { nz.model.Error } {
+    if voice.is_own() {
+        nz.mcp.own_voices.remove(voice.id, cache)?
+        return
+    }
+    let models: Vec<nz.vision.models.Model> = []
+    for other in sharing(voice) { for model in other.models() { models.push(model.clone()) } }
+    remove_models(models, voice.apart())?
+}
+
+/// Deletes the model of people's own voices. The voices stay, and speak again once it is back.
+pub fn remove_own_model() needs { Removing } fails { nz.model.Error } { remove_models([nz.vision.speak.MING.clone()], true)? }
+
+/// `apart` when nuzky-speaker speaks with them.
+priv fn remove_models(models: Vec<nz.vision.models.Model>, apart: bool) needs { Removing } fails { nz.model.Error } {
+    let dir = nz.analysis.models_dir()
+    let held = Vec.new_linear<std.os.Fd>()
+    let done = try {
+        // The command line or another Nuzky may be reading with it.
+        if apart { hold(mut held, nz.mcp.join(dir, NATURAL_TURN), "MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.")? }
+        // Each file once, as a lock taken twice is refused.
+        let files: Vec<str> = []
+        for model in models { if !files.contains(model.file) { files.push(model.file.clone()) } }
+        files.sort()
+        // A download on the command line would lose what it has and fail at its end.
+        for file in files { hold(mut held, nz.mcp.join(dir, "$file.lock"), "MODEL_IN_USE: Wait for the voice to download, then remove it.")? }
+        for file in files { for path in [nz.mcp.join(dir, file), nz.mcp.join(dir, "$file.part")] { remove_if_there(path)? } }
+        if apart && nz.mcp.is_folder(dir) {
+            nz.mcp.speech_models.remove_unneeded_timing(dir) catch { e => fail nz.mcp.io(e).context("Removing the word timing model") }
+        }
+    }
+    held.drain_with({ move lock => std.sys.Fs.close_quiet(move lock) })
+    done?
+}
+
+priv fn hold(mut held: Vec<std.os.Fd>, path: str, busy: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    if move nz.mcp.speech_models.held(path, busy)? is .Some(lock) { held.push_linear(move lock) }
+}
+
+/// The voice saying its sample, as a file in the cache. A person's own voice says it once it is asked to first.
+pub fn sample(voice: nz.vision.speak.Voice, cache: str, cancel: std.sync.Atomic<bool>) -> str needs { Speaking } fails { nz.model.Error } {
+    if voice.is_own() { return make(voice.sample_text(), voice, cache, cancel, { _ => () })?.path }
+    let (path, sample) = (nz.mcp.join(nz.mcp.join(cache, "speech"), "sample-${voice.id}.ogg"), voice.sample())
+    let same = if (try std.sys.Fs.read(path)) is .Ok(there) { there == sample } else { false }
+    if !same { write_whole(path, sample)? }
+    path
+}
+
+/// The sound of a text with a voice, in the cache.
+@derive(Eq) pub struct Made { pub path: str, pub words: Vec<nz.vision.speak.SpokenWord> }
+
+/// How far reading aloud is.
+@derive(Copy, Eq, Show) pub enum Reading {
+    /// Another natural voice reads on this computer, and this one waits for it.
+    Waiting
+    /// The share of the text that is read.
+    At(f32)
+}
+
+/// Reads `asked` aloud with `voice`, whose models are there, or answers what was made of them before: listening to a text and then
+/// adding it gives the same sound.
+pub fn make(asked: str, voice: nz.vision.speak.Voice, cache: str, cancel: std.sync.Atomic<bool>, progress: (Reading) -> ()) -> Made
+    needs { Speaking } fails { nz.model.Error } {
+    let (text, folder, models) = (check_text(asked, voice)?, nz.mcp.join(cache, "speech"), "")
+    for model in voice.models() { models.push(model.sha256) }
+    let hash = nz.engine.owned(nz.sys.sha256(std.bytes.of_str("${nz.vision.speak.VERSION}\n${voice.id}\n$models\n$text"))[0..32])
+    // What a person's own voice said is found by its name when the voice is deleted.
+    let key = if voice.is_own() { "${voice.id}-$hash" } else { hash }
+    let (path, times) = (nz.mcp.join(folder, "$key.wav"), nz.mcp.join(folder, "$key.json"))
+    // The words are written last, so with them the sound is whole.
+    if nz.mcp.is_file(path) && words_in(times) is .Some(words) { return Made { path, words: words.clone() } }
+    let spoken = if voice.apart() { speak_naturally(text, voice, folder, cancel, { now => progress(now) })? } else {
+        nz.vision.speak.speak(text, voice, nz.analysis.models_dir(), folder, { _, _ => .Ok([]) }, cancel, { part => progress(.At(part)) }) catch {
+            why => fail why.to_model()
+        }
+    }
+    nz.session.jobs.check_cancel(cancel)?
+    write_whole(path, wav(spoken))?
+    write_whole(times, std.bytes.of_str(std.json.encode(spoken.words)))?
+    if voice.is_own() && nz.mcp.own_voices.find(voice.id) is .None {
+        nz.mcp.own_voices.remove(voice.id, cache)?
+        fail nz.mcp.failed("UNKNOWN_VOICE: ${voice.name} was deleted meanwhile")
+    }
+    Made { path, words: spoken.words }
+}
+
+priv fn words_in(path: str) -> Option<Vec<nz.vision.speak.SpokenWord>> needs { std.sys.Fs } {
+    let .Ok(json) = try std.sys.Fs.read(path) else { return .None }
+    (try std.json.decode_bytes<Vec<nz.vision.speak.SpokenWord>>(json)).ok()
+}
+
+/// The sound as a WAV file of 16 bits.
+priv fn wav(spoken: nz.vision.speak.Spoken) -> Vec<u8> {
+    let out = std.Vec.zeroed_u8(44 + spoken.samples.len() * 2)
+    let header = nz.engine.audio.wav_header(spoken.rate, spoken.samples.len())
+    for i in 0..44u64 { out[i] = header[i] }
+    for i in 0..spoken.samples.len() {
+        let v = std.f32.round(std.f32.clamp(spoken.samples[i], -1.0, 1.0) * 32767.0).to_i32()
+        out[44 + i * 2] = (v & 255).to_u8()
+        out[45 + i * 2] = (v >> 8 & 255).to_u8()
+    }
+    out
+}
+
+/// One voice of nuzky-speaker speaks at a time on this computer, in the app, for an agent and on the command line: two would need
+/// 14 GB of memory.
+priv fn speak_naturally(text: str, voice: nz.vision.speak.Voice, data: str, cancel: std.sync.Atomic<bool>, progress: (Reading) -> ()) -> nz.vision.speak.Spoken
+    needs { Speaking } fails { nz.model.Error } {
+    require_here(voice)?
+    let models = nz.analysis.models_dir()
+    nz.vision.models.require(files(voice), models) catch { why => fail why.to_model() }
+    let turn = nz.mcp.transcript.turn_at(nz.mcp.join(models, NATURAL_TURN), cancel, { waiting => progress(if waiting { .Waiting } else { .At(0.0) }) })?
+    let spoken = try listened(text, voice, models, data, cancel, { part => progress(.At(part)) })
+    if move turn is .Some(held) { std.sys.Fs.close_quiet(move held) }
+    spoken?
+}
+
+priv fn listened(text: str, voice: nz.vision.speak.Voice, models: str, data: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> nz.vision.speak.Spoken
+    needs { Speaking } fails { nz.model.Error } {
+    let .Some(timing) = nz.analysis.align_model(voice.language) else { fail nz.mcp.failed("No model hears this voice's language") }
+    let aligner = nz.analysis.Aligner.load(nz.mcp.join(models, timing.file)) catch { why => fail why.to_model() }
+    nz.vision.speak.speak(text, voice, models, data, { words, sound => heard(aligner, words, sound, cancel) }, cancel, { part => progress(part) }) catch {
+        why => fail why.to_model()
+    }
+}
+
+priv fn heard(aligner: nz.analysis.Aligner, words: [str], sound: [f32], cancel: std.sync.Atomic<bool>) -> Result<Vec<nz.vision.speak.Heard>, nz.engine.Error>
+    needs { nz.analysis.Timing } {
+    let followed = match try aligner.follow(words, sound, { => cancel.load(.Relaxed) }) { .Ok(followed) => followed, .Err(why) => return .Err(why.clone()) }
+    let all: Vec<nz.vision.speak.Heard> = []
+    for word in followed {
+        all.push(match word {
+            .At { start_us, end_us } => .At(start_us.to_f64() / 1e6, end_us.to_f64() / 1e6)
+            .Lost => .Lost
+            .Unspelled => .Unknown
+        })
+    }
+    .Ok(all)
+}
+
+/// The sound `make` made under the name `sound`, for listening to it.
+pub fn made(sound: str, cache: str) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    for i in 0..sound.len() {
+        let c = sound.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-') { fail nz.mcp.failed("INVALID_ARGUMENTS: $sound is not a sound") }
+    }
+    let path = nz.mcp.join(nz.mcp.join(cache, "speech"), "$sound.wav")
+    if !nz.mcp.is_file(path) { fail nz.mcp.failed("SOUND_UNAVAILABLE: this speech was cleared; read it aloud again") }
+    path
+}
+
+fn remove_if_there(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    if (try std.sys.Fs.remove(path)) is .Err(e) && !(e.kind is .NotFound) { fail nz.mcp.io(e).context("Removing $path") }
+}
+
+/// Writes a file under another name first, so nobody reads half of it.
+fn write_whole(path: str, bytes: Vec<u8>) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let part = nz.mcp.with_extension(path, "${nz.model.edit.Ids.new_id()}.part")
+    let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("The file has no folder") }
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write(part, bytes)?
+        std.sys.Fs.rename(part, path)?
+    } catch { std.sys.IoError { path: at, kind } => {
+        nz.mcp.discard(part)
+        fail nz.mcp.io(.{ path: at, kind }).context("Writing $path. Free some disk space and try again")
+    } }
+}

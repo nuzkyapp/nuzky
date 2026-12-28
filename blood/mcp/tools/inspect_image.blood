@@ -32,5 +32,21 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.InspectImage, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("inspect_image") }
+/// A project image as Nuzky draws it, such as a logo, so an agent can look at it or hand it to an image generator.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.InspectImage, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let side = args.size ?? 768
+    if side < 96 || side > 1536 { fail nz.mcp.failed("INVALID_ARGUMENTS: size must be 96..=1536") }
+    let project = b.media_project(state.project)
+    let found: Option<nz.model.Asset> = if project.asset(args.asset_id) is .Some(a) && a.kind is .Image { .Some(a.to_owned()) } else { .None }
+    let .Some(asset) = found else { fail nz.mcp.failed("UNKNOWN_ASSET: ${args.asset_id} is not an image of this project") }
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+    let (rgba, (width, height)) = nz.mcp.tools.segment_subject.drawn(project, asset.id, .Some(side))?
+    let png = nz.engine.thumbnail.encode_rgba(rgba, width, height, .Png) catch { why => fail why.to_model() }
+    let (visible, colors) = nz.mcp.media.image_colors(asset.path)?
+    let info = nz.mcp.json.object([
+        ("asset_id", nz.mcp.json.text(asset.id)), ("name", nz.mcp.json.text(asset.name)), ("width", nz.mcp.json.count(width.to_u64())),
+        ("height", nz.mcp.json.count(height.to_u64())), ("visible", .Float(visible)), ("colors", .List(colors)),
+    ])
+    nz.mcp.ToolResult.success([.Text(nz.mcp.json.encode(info)), .Image { data: std.enc.base64_str(png, .Standard), mime: "image/png" }])
+}

@@ -87,6 +87,10 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.GetTranscript, state: nz.session.S
     let every_word = !(args.detail is .Some(.Sentences))
     let range: Option<nz.model.edit.TimeRange> = if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None }
     let sentences = nz.mcp.transcript.read_sentences(derived, nz.mcp.transcript.sped_pauses(state.project, derived), range, every_word)?
+    let map: Option<str> = if args.cursor is .None {
+        nz.mcp.video_map.answer(b, b.media_project(state.project), state, derived, if range is .Some(r) { .Some((r.start_us, r.end_us)) } else { .None })
+    } else { .None }
+    let room = MAX_CHARS - if map is .Some(said) { std.num.min(said.len(), MAX_CHARS / 2) } else { 0 }
     if args.cursor is .Some(cursor) {
         let from = word_of(cursor, key)?
         sentences.retain({ s => s.from >= from })
@@ -95,7 +99,7 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.GetTranscript, state: nz.session.S
     let most = if args.limit is .Some(_) || args.cursor is .Some(_) { limit } else { std.u64.MAX }
     while count < std.num.min(sentences.len(), most) {
         size += std.json.encode(sentences[count].text).len() + 1
-        if count > 0 && size > MAX_CHARS { break }
+        if count > 0 && size > room { break }
         count += 1
     }
     let next: Option<str> = if count < sentences.len() { .Some("${sentences[count].from}.$key") } else { .None }
@@ -136,5 +140,6 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.GetTranscript, state: nz.session.S
             nz.mcp.json.set(mut result, "names_error", nz.mcp.json.text(why.full()))
         }
     }
+    if map is .Some(said) { nz.mcp.json.set(mut result, "map", nz.mcp.json.text(said)) }
     result
 }

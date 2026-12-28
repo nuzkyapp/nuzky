@@ -57,5 +57,37 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ZoomOnClicks, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("zoom_on_clicks") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ZoomOnClicks, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if !args.dry_run {
+        let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required unless dry_run is true") }
+        nz.mcp.owns_run(state, run)?
+    }
+    let project = b.media_project(state.project)
+    let clip_ids: Vec<str> = if args.clip_id is .Some(id) { [id.clone()] } else { nz.vision.clicks.recorded(project) }
+    if clip_ids.is_empty() { fail nz.mcp.failed("NO_POINTER: no clip of a screen recording made with Record screen in Nuzky") }
+    let (clips, skipped, commands): (Vec<nz.serde.Value>, Vec<nz.serde.Value>, Vec<nz.model.edit.EditCmd>) = ([], [], [])
+    for id in clip_ids {
+        match try nz.vision.clicks.plan(project, id, args.scale, args.at_us) {
+            .Ok(plan) => {
+                clips.push(nz.mcp.json.object([
+                    ("clip_id", nz.mcp.json.text(plan.clip_id)), ("clicks", nz.mcp.json.of(plan.clicks)), ("zooms", nz.mcp.json.of(plan.zooms)),
+                    ("scale", nz.mcp.json.of(plan.scale)), ("follows_pointer", nz.mcp.json.flag(plan.follows)),
+                    ("keyframes", nz.mcp.json.count(plan.keyframes.len())),
+                ]))
+                for command in plan.commands { commands.push(command.clone()) }
+            }
+            .Err(why) => {
+                // Of every recording's clips, one that cannot zoom, such as a picture in picture, is left as it is.
+                if args.clip_id is .Some(_) { fail why.clone().to_model() }
+                skipped.push(nz.mcp.json.object([("clip_id", nz.mcp.json.text(id)), ("reason", nz.mcp.json.text(why.full()))]))
+            }
+        }
+    }
+    let out = nz.mcp.json.object([("clips", .List(clips)), ("skipped", .List(skipped))])
+    if !args.dry_run && !commands.is_empty() {
+        let applied = b.host.session.apply_edits(args.run_id.clone() ?? "", nz.model.edit.Ids.new_id(), commands, state.unchanged())?
+        nz.mcp.json.set(mut out, "revision", nz.mcp.json.count(applied.stamp.revision))
+    }
+    out
+}
