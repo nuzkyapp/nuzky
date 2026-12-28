@@ -352,6 +352,8 @@ pub struct ButtonSpec {
     /// The room at the sides: 12, or 14 in a pill.
     pub side: Option<f32> = .None
     pub weight: Option<Weight> = .None
+    /// The colour of the words and the icon in place of the look's own, also under the pointer.
+    pub ink: Option<Ink> = .None
     pub gap: f32 = 6.0
     /// The corners: 8, or a capsule in a pill.
     pub radius: Option<f32> = .None
@@ -402,7 +404,7 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     let off = how.off is .Some(_)
     let s = u.stand(key, off)
     let skin = spec.look.skin(s.over || held, off)
-    let look = Type { size: spec.size, weight: spec.weight ?? skin.weight, ink: skin.ink }
+    let look = Type { size: spec.size, weight: spec.weight ?? skin.weight, ink: spec.ink ?? skin.ink }
     let side = spec.side ?? (if spec.pill { 14.0 } else { 12.0 })
     let words = if label == "" { 0.0 } else { u.width_of(label, look) }
     let inner = words

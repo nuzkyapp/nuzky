@@ -1,0 +1,380 @@
+/// The projects of the home screen and what is done with them: the list with its collections, posters, renaming, copying, the
+/// Trash with its Undo.
+namespace nz.ui.projects
+
+/// What the home screen shows: the projects, the templates, the creator's style, or CapCut's drafts.
+@derive(Copy, Eq, Show) pub enum Page { Projects, Templates, Style, Drafts }
+
+pub struct State {
+    /// None until the first list arrived.
+    pub projects: Option<Vec<nz.app.library.Entry>> = .None
+    pub collections: Vec<nz.app.library.Collection> = []
+    /// The collection shown, None for all projects.
+    pub filter: Option<str> = .None
+    pub page: Page = .Projects
+    /// The files of the selected projects.
+    pub selection: Vec<str> = []
+    /// The project being renamed on its card, by its file, and what is typed.
+    pub renaming: Option<str> = .None
+    pub draft: str = ""
+    /// Why the projects could not be listed, until a list arrives.
+    pub load_error: Option<str> = .None
+    /// A card to focus once it is listed, such as a duplicate.
+    pub focus: Option<str> = .None
+    listing: bool = false
+    again: bool = false
+    listed_ms: i64 = 0
+    noticed: bool = false
+    posters: Vec<Drawn> = []
+    /// Files whose poster waits for its turn, and how many are being drawn.
+    queue: Vec<str> = []
+    drawing: u64 = 0
+    going: Option<Going> = .None
+}
+
+/// The poster a project's card has: `version` is the key it was drawn for, None for a cover asked for again at every list.
+struct Drawn { path: str, version: Option<str> }
+
+/// Projects on their way to the Trash.
+struct Going { paths: Vec<str>, text: str }
+
+pub enum Msg {
+    Listed
+    Refresh
+    Show { page: Page }
+    Filter { id: Option<str> }
+    Sort { by_name: bool }
+    Select { paths: Vec<str> }
+    StartRename { path: str }
+    Draft { text: str }
+    /// Ends renaming on the card, keeping what is typed with `keep`.
+    EndRename { keep: bool }
+    Renamed
+    Duplicate { path: str }
+    Trash { paths: Vec<str> }
+    TrashNow
+    Restore { paths: Vec<str> }
+    MoveTo { paths: Vec<str>, to: Option<str>, was: Vec<(str, Option<str>)> }
+    PutBack { was: Vec<(str, Option<str>)> }
+    Put
+    Create { name: str, paths: Vec<str> }
+    Filled { name: str, paths: Vec<str> }
+    RenameCollection { id: str, name: str }
+    DeleteCollection { id: str }
+    RestoreCollection(Box<nz.app.library.DeletedCollection>)
+    Poster { path: str, version: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Projects(m)) }
+
+priv const SORT: str = "nuzky.homeSort"
+
+/// Whether the projects are sorted by their names rather than by when they were edited last.
+pub fn by_name(e: nz.ui.Editor) -> bool { e.stored.text(SORT) == .Some("name") }
+
+pub fn broken(p: nz.app.library.Entry) -> bool { p.state == .Some("broken") }
+pub fn newer(p: nz.app.library.Entry) -> bool { p.state == .Some("newer") }
+pub fn busy(p: nz.app.library.Entry) -> bool { p.state == .Some("busy") }
+pub fn missing(p: nz.app.library.Entry) -> bool { p.state == .Some("missing") }
+pub fn empty(p: nz.app.library.Entry) -> bool { p.state == .Some("empty") }
+
+/// Nothing of the project can be read: a damaged file, or one only a newer Nuzky reads.
+pub fn unreadable(p: nz.app.library.Entry) -> bool { broken(p) || newer(p) }
+
+/// What a card or a row says in place of the details of a project that cannot be read.
+pub fn unreadable_label(p: nz.app.library.Entry) -> str { if newer(p) { "Needs a newer Nuzky" } else { "Damaged file" } }
+
+/// Why a project cannot be opened here, for its card and its tooltip.
+pub fn blocked(p: nz.app.library.Entry) -> Option<str> {
+    if busy(p) { return .Some("This project is open in another Nuzky window or an AI agent is editing it. Close it there first.") }
+    if newer(p) { return .Some(nz.ui.plain.text(p.error ?? "")) }
+    if broken(p) { return .Some(if p.error is .Some(text) { "This file is damaged, so it can't be opened. $text" } else { "This file is damaged, so it can't be opened." }) }
+    .None
+}
+
+/// Every word of the query is in the name or the name of its collection, ignoring case and accents.
+pub fn matches(p: nz.app.library.Entry, query: str, collections: Vec<nz.app.library.Collection>) -> bool {
+    let within = nz.ui.settings.fold("${p.name} ${name_in(collections, p.collection) ?? ""}")
+    for w in nz.ui.settings.fold(query).split(" ") { if w.trim() != "" && !within.contains(w.trim()) { return false } }
+    true
+}
+
+priv fn name_in(collections: Vec<nz.app.library.Collection>, id: Option<str>) -> Option<str> {
+    let of = id.clone()?
+    for c in collections { if c.id == of { return .Some(c.name.clone()) } }
+    .None
+}
+
+pub fn collection_name(e: nz.ui.Editor, id: Option<str>) -> Option<str> { name_in(e.screens.projects.collections, id) }
+
+pub fn entry(e: nz.ui.Editor, path: str) -> Option<nz.app.library.Entry> {
+    if e.screens.projects.projects is .Some(all) { for p in all { if p.path == path { return .Some(p.clone()) } } }
+    .None
+}
+
+priv fn name_of(e: nz.ui.Editor, path: str) -> str { if entry(e, path) is .Some(p) { p.name } else { "project" } }
+
+/// No projects but the empty one Nuzky made: the home screen offers formats to start with.
+pub fn only_pristine(e: nz.ui.Editor) -> bool {
+    let .Some(all) = e.screens.projects.projects else { return false }
+    for p in all { if !(e.snap is .Some(s) && p.path == s.path && nz.ui.opening.pristine(s.project)) { return false } }
+    true
+}
+
+/// The group a project falls in when sorted by when it was last opened or changed, as Finder groups files.
+pub fn period_of(ms: i64, now: i64, zone: nz.ui.time.Zone) -> str {
+    let days = nz.ui.time.days_ago(ms, now, zone)
+    if days <= 0 { return "Today" }
+    if days < 7 { return "Previous 7 days" }
+    if days < 30 { return "Previous 30 days" }
+    let names: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    let at = zone.local(ms)
+    let month = names[at.date.month.to_u64() - 1].clone()
+    if at.date.year == zone.local(now).date.year { month } else { "$month ${at.date.year.to_i64()}" }
+}
+
+/// Lists the projects again. A call made while a list is on its way lists once more after it, and only that newer list shows,
+/// so one started before a move to the Trash does not bring the project back. `if_older` skips a list that fresh and shares
+/// one on its way.
+pub fn refresh(mut e: nz.ui.Editor, if_older: i64 = 0) {
+    if if_older > 0 && e.now_ms - e.screens.projects.listed_ms < if_older { return }
+    if e.screens.projects.listing { if if_older == 0 { e.screens.projects.again = true }; return }
+    e.screens.projects.listing = true
+    e.ask_app(.Library, me(.Listed))
+}
+
+priv fn listed(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    if e.screens.projects.again { e.screens.projects.again = false; e.ask_app(.Library, me(.Listed)); return }
+    e.screens.projects.listing = false
+    match move answer {
+        .Library(list) => {
+            let nz.app.library.Listing { projects, collections, notice } = move list
+            e.screens.projects.listed_ms = e.now_ms
+            let there: Set<str> = Set.new()
+            for p in projects { let _ = there.insert(p.path.clone()) }
+            e.screens.projects.selection.retain { p => there.contains(p) }
+            if e.screens.projects.filter.clone() is .Some(id) { if name_in(collections, .Some(id.clone())) is .None { e.screens.projects.filter = .None } }
+            e.screens.commands.collections = [(c.id.clone(), c.name.clone()) for c in collections]
+            e.screens.projects.collections = move collections
+            e.screens.projects.projects = .Some(move projects)
+            e.screens.projects.load_error = .None
+            draw_again(mut e)
+            if e.screens.projects.focus.clone() is .Some(path) && there.contains(path) {
+                e.screens.projects.focus = .None
+                if e.page is .Home { nz.ui.home.focus_card(mut e, path) }
+            }
+            if notice is .Some(text) && !e.screens.projects.noticed {
+                e.screens.projects.noticed = true
+                e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning })
+            }
+        }
+        .Failed { message } => e.screens.projects.load_error = .Some(nz.ui.plain.text(message))
+        _ => ()
+    }
+}
+
+/// The name a project's poster is held under.
+pub fn poster(path: str) -> str { "poster:$path" }
+
+/// How many posters are drawn at a time.
+priv const AT_ONCE: u64 = 2
+
+/// A card without its picture shows: asks for it, at most two at a time.
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if !picture.starts_with("poster:") { return }
+    let path = "${picture[7..picture.len()]}"
+    if entry(e, path) is .Some(p) { if !unreadable(p) && !empty(p) { line_up(mut e, path); return } }
+    e.pictures.give(picture, .None)
+}
+
+priv fn line_up(mut e: nz.ui.Editor, path: str) {
+    if !e.screens.projects.queue.contains(path) { e.screens.projects.queue.push(path.clone()) }
+    next_poster(mut e)
+}
+
+priv fn next_poster(mut e: nz.ui.Editor) {
+    while e.screens.projects.drawing < AT_ONCE {
+        let .Some(path) = e.screens.projects.queue.try_remove(0) else { return }
+        let .Some(p) = entry(e, path) else { continue }
+        e.screens.projects.drawing += 1
+        e.ask_app(.ProjectPoster { path: path.clone() }, me(.Poster { path, version: p.poster }))
+    }
+}
+
+/// Posters drawn for an older state of their project, and covers drawn without a part of them, are asked for again; until they
+/// come the old ones stay.
+priv fn draw_again(mut e: nz.ui.Editor) {
+    let old: Vec<str> = []
+    for d in e.screens.projects.posters { if entry(e, d.path) is .Some(p) && !unreadable(p) && !empty(p) && d.version != .Some(p.poster.clone()) { old.push(d.path.clone()) } }
+    for path in old { line_up(mut e, path) }
+}
+
+priv fn drawn(mut e: nz.ui.Editor, path: str, version: str, move answer: nz.app.api.Answer) {
+    e.screens.projects.drawing = std.num.max<u64>(e.screens.projects.drawing, 1) - 1
+    let (picture, provisional): (Option<nz.app.api.Picture>, bool) = if move answer is .ProjectPoster(.Some(p)) { (.Some(p.picture), p.provisional) } else { (.None, false) }
+    e.screens.projects.posters.retain { d => d.path != path }
+    e.screens.projects.posters.push(Drawn { path: path.clone(), version: if provisional { .None } else { .Some(version.clone()) } })
+    e.pictures.give(poster(path), move picture)
+    next_poster(mut e)
+}
+
+/// Why these projects cannot go to the Trash now.
+pub fn trash_blocked(e: nz.ui.Editor, paths: Vec<str>) -> Option<str> {
+    let here = e.snap is .Some(s) && paths.contains(s.path)
+    if e.ai_run is .Some(_) && here { .Some("The AI is editing this project. Stop it first, then move it to the ${nz.ui.system.trash()}.") } else { .None }
+}
+
+/// Hides them at once; Undo in the toast brings them back until they really go to the Trash.
+priv fn trash(mut e: nz.ui.Editor, paths: Vec<str>) {
+    if paths.is_empty() || e.screens.projects.going is .Some(_) { return }
+    if trash_blocked(e, paths) is .Some(why) { e.news(why); return }
+    let to = nz.ui.system.trash()
+    let text = if paths.len() == 1 { "Moved “${name_of(e, paths[0])}” to the $to. Your videos stay where they are." } else { "Moved ${paths.len()} projects to the $to. Your videos stay where they are." }
+    e.screens.projects.going = .Some(Going { paths: paths.clone(), text })
+    if !(e.snap is .Some(s) && paths.contains(s.path)) { trash_now(mut e); return }
+    let next: Vec<str> = []
+    if e.screens.projects.projects is .Some(all) { for p in all { if !paths.contains(p.path) && blocked(p) is .None { next.push(p.path.clone()) } } }
+    nz.ui.opening.leave_open(mut e, move next, me(.TrashNow))
+}
+
+/// The projects do not go to the Trash after all: nothing else could be opened in the open one's place.
+pub fn stay(mut e: nz.ui.Editor) { e.screens.projects.going = .None }
+
+priv fn trash_now(mut e: nz.ui.Editor) { if e.screens.projects.going is .Some(g) { e.ask_app(.TrashProjects { paths: g.paths.clone() }, me(.TrashNow)) } }
+
+priv fn trashed(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    let .Some(g) = std.mem.take(mut e.screens.projects.going) else { return }
+    if answer is .Failed { message } { e.error(message); return }
+    if std.mem.take(mut e.screens.projects.projects) is .Some(all) { all.retain { p => !g.paths.contains(p.path) }; e.screens.projects.projects = .Some(all) }
+    e.screens.projects.selection.retain { p => !g.paths.contains(p) }
+    refresh(mut e)
+    e.cmds.toast(g.text, nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Undo", me(.Restore { paths: g.paths.clone() }))) })
+}
+
+priv fn move_to(mut e: nz.ui.Editor, move paths: Vec<str>, to: Option<str>) {
+    let was: Vec<(str, Option<str>)> = []
+    if e.screens.projects.projects is .Some(all) { for p in all { if paths.contains(p.path) { was.push((p.path.clone(), p.collection.clone())) } } }
+    e.ask_app(.SetCollection { paths: paths.clone(), collection: to.clone() }, me(.MoveTo { paths: move paths, to: to.clone(), was: move was }))
+}
+
+priv fn moved(mut e: nz.ui.Editor, paths: Vec<str>, to: Option<str>, move was: Vec<(str, Option<str>)>, move answer: nz.app.api.Answer) {
+    if answer is .Failed { message } { e.error(message); return }
+    if std.mem.take(mut e.screens.projects.projects) is .Some(all) {
+        for p in mut all { if paths.contains(p.path) { p.collection = to.clone() } }
+        e.screens.projects.projects = .Some(all)
+    }
+    refresh(mut e)
+    let what = if paths.len() == 1 { "“${name_of(e, paths[0])}”" } else { "${paths.len()} projects" }
+    let from = if was.is_empty() { Option<str>.None } else { collection_name(e, was[0].1) }
+    let text = if to is .Some(_) { "Moved $what to ${collection_name(e, to) ?? ""}." } else { "Took $what out of ${from ?? "its collection"}." }
+    e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Undo", me(.PutBack { was: move was }))) })
+}
+
+/// Back to where each was, one request for a collection.
+priv fn put_back(mut e: nz.ui.Editor, move was: Vec<(str, Option<str>)>) {
+    while !was.is_empty() {
+        let to = was[0].1.clone()
+        let group: Vec<str> = []
+        for w in was { if w.1 == to { group.push(w.0.clone()) } }
+        was.retain { w => w.1 != to }
+        e.ask_app(.SetCollection { paths: move group, collection: move to }, me(.Put))
+    }
+}
+
+/// Gives a project another name: the open one by an edit, so Undo in the editor takes it back.
+priv fn rename(mut e: nz.ui.Editor, path: str, typed: str) {
+    let name = "${std.text.trim(typed)}"
+    if name == "" || name == name_of(e, path) { return }
+    if e.snap is .Some(s) && s.path == path { e.edit([.RenameProject { name }], nz.ui.Edit { then: .Some(me(.Renamed)) }) } else { e.ask_app(.RenameProject { path: path.clone(), name }, me(.Renamed)) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Refresh => refresh(mut e)
+        .Show { page } => { e.screens.projects.page = page; e.screens.projects.selection = [] }
+        .Filter { id } => { e.screens.projects.filter = id; e.screens.projects.page = .Projects; e.screens.projects.selection = [] }
+        .Sort { by_name } => e.stored.set(SORT, if by_name { "name" } else { "opened" })
+        .Select { paths } => e.screens.projects.selection = paths
+        .StartRename { path } => { e.screens.projects.draft = name_of(e, path); e.screens.projects.renaming = .Some(path); e.cmds.focus("card-name") }
+        .Draft { text } => e.screens.projects.draft = text
+        .EndRename { keep } => if std.mem.take(mut e.screens.projects.renaming) is .Some(path) {
+            if keep { rename(mut e, path, e.screens.projects.draft.clone()) }
+            nz.ui.home.focus_card(mut e, path)
+        }
+        .Duplicate { path } => e.ask_app(.DuplicateProject { path: path.clone() }, me(.Duplicate { path }))
+        .Trash { paths } => trash(mut e, paths)
+        .TrashNow => trash_now(mut e)
+        .Restore { paths } => e.ask_app(.RestoreProjects { paths: paths.clone() }, me(.Put))
+        .MoveTo { paths, to, .. } => move_to(mut e, paths, to)
+        .PutBack { was } => put_back(mut e, was)
+        .Create { name, paths } => e.ask_app(.CreateCollection { name: name.clone() }, me(.Create { name, paths }))
+        .RenameCollection { id, name } => {
+            let to = "${std.text.trim(name)}"
+            if to != "" && collection_name(e, .Some(id.clone())) != .Some(to.clone()) { e.ask_app(.RenameCollection { id: id.clone(), name: to }, me(.Put)) }
+        }
+        .DeleteCollection { id } => e.ask_app(.DeleteCollection { id: id.clone() }, me(.DeleteCollection { id }))
+        .RestoreCollection(deleted) => e.ask_app(.RestoreCollection { deleted: deleted.take() }, me(.Put))
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Listed => listed(mut e, move answer)
+        .Poster { path, version } => drawn(mut e, path, version, move answer)
+        .Renamed => { if answer is .Failed { message } { if !(message == "") { e.error(message) } }; refresh(mut e) }
+        .Duplicate { .. } => {
+            match move answer {
+                .DuplicateProject(path) => { e.screens.projects.focus = .Some(path); e.screens.projects.selection = [] }
+                .Failed { message } => e.error(message)
+                _ => ()
+            }
+            refresh(mut e)
+        }
+        .TrashNow => trashed(mut e, move answer)
+        .MoveTo { paths, to, was } => moved(mut e, paths, to, move was, move answer)
+        .Put => { if answer is .Failed { message } { e.error(message) }; refresh(mut e) }
+        .Create { name, paths } => match move answer {
+            .CreateCollection(made) => {
+                let id = made.id.clone()
+                e.screens.projects.collections.push(made)
+                if paths.is_empty() { update(mut e, .Filter { id: .Some(id) }); refresh(mut e) } else { e.ask_app(.SetCollection { paths: paths.clone(), collection: .Some(id) }, me(.Filled { name, paths })) }
+            }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Filled { name, paths } => {
+            if answer is .Failed { message } { e.error(message) } else { e.cmds.toast(if paths.len() == 1 { "Moved the project to $name." } else { "Moved ${paths.len()} projects to $name." }, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+            refresh(mut e)
+        }
+        .DeleteCollection { .. } => match move answer {
+            .DeleteCollection(deleted) => {
+                let name = deleted.collection.name.clone()
+                refresh(mut e)
+                e.cmds.toast("Deleted the collection “$name”. Its projects are still in All projects.", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Undo", me(.RestoreCollection(Box.new(deleted))))) })
+            }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// How old a list may be when the window comes to the front: files may have changed while Nuzky was in the background.
+priv const FRESH_MS: i64 = 3000
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started | .WentHome => refresh(mut e)
+        .Front => if e.page is .Home { refresh(mut e, FRESH_MS) }
+        .Saved => if e.page is .Home { refresh(mut e) }
+        .Event(what) => if what is .TrashFailed { .. } { refresh(mut e) }
+        .Command { id } => {
+            if id == "drafts" { update(mut e, .Show { page: .Drafts }); e.screens.projects.filter = .None; e.go_home() }
+            if id == "style" { update(mut e, .Show { page: .Style }); e.go_home() }
+            if id == "templates" { update(mut e, .Show { page: .Templates }); e.go_home() }
+            if id.starts_with("collection:") { update(mut e, .Filter { id: .Some("${id[11..id.len()]}") }); e.go_home() }
+        }
+        _ => ()
+    }
+}

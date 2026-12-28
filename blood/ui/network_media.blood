@@ -1,0 +1,30 @@
+/// A project with media on a server the person never allowed: nothing has looked at it yet, as looking connects to the server.
+namespace nz.ui.network_media
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.opening.servers is .Some(_) }
+
+/// "a", "a and b", "a, b, and c", as an English list has it.
+priv fn listed(all: Vec<str>) -> str {
+    let n = all.len()
+    if n == 0 { return "" }
+    if n < 3 { return std.text.join(all, " and ") }
+    "${std.text.join([all[i].clone() for i in 0..n - 1], ", ")}, and ${all[n - 1]}"
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.screens.opening.servers else { return }
+    let several = s.servers.len() > 1
+    let title = if several { "Connect to ${s.servers.len()} servers?" } else { "Connect to ${listed(s.servers)}?" }
+    u.dialog("servers", title, .Some(nz.ui.opening.me(.Servers { connect: false })), nz.ui.kit.DialogSpec { w: 480.0, focus: "servers-cancel" }) { mut u =>
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, fit: .Wrap)
+        u.col("servers-why", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 20.0 }) { mut u => u.label("“${s.name}” uses media on ${listed(s.servers)}. Connect only if you know ${if several { "them" } else { "it" }}. Nuzky won't ask again.", line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        u.row("servers-ways", w: .Fill, gap: 8.0, justify: .End) { mut u =>
+            u.button("servers-cancel", "Cancel", nz.ui.opening.me(.Servers { connect: false }), look: .Ghost, pill: true)
+            u.button("servers-connect", "Connect and open", nz.ui.opening.me(.Servers { connect: true }), look: .Primary, pill: true)
+        }
+    }
+}

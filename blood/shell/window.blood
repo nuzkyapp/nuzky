@@ -82,6 +82,7 @@ fn Loop.run(mut l: Loop, fonts: Fonts) needs { Working, ui.WindowHost, nz.sys.Fo
         still: driven || Native.reduced_motion(),
     }
     s.e.now_ms = wall_ms()
+    s.e.zone = zone(s.e.now_ms)
     while true {
         if !stage.turn(mut s, { s, mut sh => declare(s, mut sh) }, { win, s, mut u => nz.ui.draw(win, s.e, mut u) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) { break }
         if !l.after(mut s, mut stage) { break }
@@ -97,6 +98,37 @@ priv fn first_size(driven: bool) -> (f32, f32) needs { Native } {
 }
 
 priv fn wall_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// How far back the interface names days and times by the clock of then.
+priv const YEARS_BACK_MS: i64 = 70_000_000_000
+/// No place changes its clocks twice within this long.
+priv const STEP_MS: i64 = 1_209_600_000
+
+/// The seconds east of Greenwich at a moment.
+priv fn offset(ms: i64) -> i64 needs { std.sys.Clock } {
+    let at = std.time.local(std.time.Timestamp { ns: ms * 1_000_000 }) catch { std.sys.IoError { .. } => return 0 }
+    let here = std.time.days_from_civil(at.date) * 86_400 + at.time.hour.to_i64() * 3600 + at.time.minute.to_i64() * 60 + at.time.second.to_i64()
+    here - std.i64.div_floor(ms, 1000)
+}
+
+/// The computer's time zone for the last two years, with the minute its clocks changed.
+priv fn zone(now: i64) -> nz.ui.time.Zone needs { std.sys.Clock } {
+    let from = now - YEARS_BACK_MS
+    let last = offset(from)
+    let offsets: Vec<(i64, i64)> = [(from, last)]
+    while from < now {
+        let next = std.num.min<i64>(from + STEP_MS, now)
+        let then = offset(next)
+        if then != last {
+            let (low, high) = (from, next)
+            while high - low > 60_000 { let mid = (low + high) / 2; if offset(mid) == last { low = mid } else { high = mid } }
+            offsets.push((high / 60_000 * 60_000, then))
+            last = then
+        }
+        from = next
+    }
+    nz.ui.time.Zone { offsets: move offsets }
+}
 
 /// What follows a turn of the windows; false once the app is to end.
 priv fn Loop.after(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> bool needs { Working, ui.WindowHost } {
@@ -223,7 +255,7 @@ priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown
     for what in said {
         if what is .Changed { focused: on, scale, .. } {
             if scale != s.e.pixels { s.e.pixels = scale; stage.runner.invalidate_all() }
-            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.came_to_front(); stage.runner.wake_now() }
+            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms); s.e.came_to_front(); stage.runner.wake_now() }
             s.front = on
         }
     }

@@ -1,0 +1,52 @@
+/// The picture of a project, on its card and small in lists: its poster, or why there is none.
+namespace nz.ui.home.poster
+
+/// A dark chip with a white line of text over a picture.
+pub fn chip(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, icon: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)> = .None, mono: bool = false) {
+    u.row(key, w: .Hug, h: .Px(22.0), min_w: if mono { 50.0 } else { 0.0 }, radius: 6.0, gap: 4.0, align: .Center, justify: .Center, glass: true, fill: nz.ui.kit.black(0.65), pad: nz.ui.kit.pad(7.0, 0.0)) { mut u =>
+        if icon is .Some((i, ink)) { u.icon(i, size: 11.0, ink: ink) }
+        u.label(text, size: 11.0, weight: .Semibold, tabular: !mono, mono: mono, ink: nz.ui.kit.white(1.0))
+    }
+}
+
+/// How wide `chip` comes out.
+pub fn chip_w(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, icon: bool, mono: bool) -> f32 {
+    let w = u.width_of(text, size: 11.0, weight: .Semibold, tabular: !mono, mono: mono) + 14.0 + (if icon { 15.0 } else { 0.0 })
+    if mono { std.num.max<f32>(50.0, w) } else { w }
+}
+
+priv fn middle(mut u: nz.ui.kit.Ui<nz.ui.Msg>, icon: nz.ui.kit.Icon, size: f32, ink: nz.ui.kit.Ink, words: str) {
+    u.col("middle", w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0) { mut u =>
+        u.icon(icon, size: size, ink: ink)
+        if words != "" { u.label(words, size: 12.0, ink: nz.ui.kit.MUTED) }
+    }
+}
+
+/// Fills a box `w` by `h`. `small`: in a list, without words.
+pub fn picture(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.library.Entry, w: f32, h: f32, small: bool) {
+    let size: f32 = if small { 15.0 } else { 20.0 }
+    if nz.ui.projects.newer(p) { middle(mut u, nz.ui.icons.CIRCLE_ARROW_DOWN, size, nz.ui.kit.MUTED, if small { "" } else { "Update Nuzky to open" }); return }
+    if nz.ui.projects.broken(p) { middle(mut u, nz.ui.icons.CIRCLE_ALERT, size, nz.ui.kit.DANGER, if small { "" } else { "Can't open" }); return }
+    if nz.ui.projects.empty(p) { frame(mut u, p, w, h, small); return }
+    let name = nz.ui.projects.poster(p.path)
+    let film: f32 = if small { 13.0 } else { 17.0 }
+    u.stack("poster", w: .Px(w), h: .Px(h), fill: nz.ui.kit.white(0.04), dim: if nz.ui.projects.busy(p) { 0.35 } else { 1.0 }) { mut u =>
+        if u.has_none(name) { middle(mut u, nz.ui.icons.FILM, film, nz.ui.kit.SUBTLE, "") } else if u.has_picture(name) { u.cropped("picture", name, w, h) } else { u.want(name) }
+    }
+}
+
+/// An empty project: the outline of its shape.
+priv fn frame(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.library.Entry, w: f32, h: f32, small: bool) {
+    let ratio: f32 = if p.width > 0 && p.height > 0 { p.width.to_f32() / p.height.to_f32() } else { 0.5625 }
+    let (iw, ih) = (w * 0.76, h - w * 0.24)
+    let (fw, fh) = if ratio < w / h { (std.num.min<f32>(iw, ih * ratio), ih) } else { (iw, std.num.min<f32>(ih, iw / ratio)) }
+    u.col("frame-at", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u =>
+        u.stack("frame", w: .Px(fw), h: .Px(fh)) { mut u =>
+            u.dashed("edge", fw, fh, 3.0, nz.ui.kit.white(0.15))
+            u.col("words", w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0) { mut u =>
+                u.icon(nz.ui.icons.FILM, size: if small { 13.0 } else { 17.0 }, ink: nz.ui.kit.MUTED)
+                if !small { u.label("Empty project", size: 11.0, ink: nz.ui.kit.MUTED) }
+            }
+        }
+    }
+}

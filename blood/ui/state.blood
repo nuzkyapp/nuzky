@@ -283,6 +283,12 @@ fn Editor.stop_run(mut e: Editor, discard: bool) {
     e.ask_for(.StopRun { expected_epoch: e.epoch(), discard: .Some(discard) }, .Inner(.Stopped))
 }
 
+/// The same for a screen that goes on once the run ended: its answer comes to `then`.
+pub fn Editor.stop_run_then(mut e: Editor, discard: bool, move then: Msg) {
+    e.discarding = e.discarding || discard
+    e.ask_for(.StopRun { expected_epoch: e.epoch(), discard: .Some(discard) }, move then)
+}
+
 /// Whether the user took back the run that just ended, asked once per run.
 fn Editor.run_was_discarded(mut e: Editor) -> bool { std.mem.replace(mut e.discarding, false) }
 

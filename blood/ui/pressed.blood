@@ -74,7 +74,7 @@ pub fn Editor.run_action(mut e: Editor, a: nz.ui.keys.Action, held: bool = false
         .NextTimeline => if once { e.open_next_timeline(false) }
         .PreviousTimeline => if once { e.open_next_timeline(true) }
         .Export => e.open_export()
-        .Projects => e.launcher_open = true
+        .Projects => nz.ui.launcher.open(mut e)
         .Crop | .PreviewWindow | .Import | .AiPanel => ()
     }
 }
