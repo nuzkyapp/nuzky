@@ -4,16 +4,18 @@ namespace nz.mcp.works
 
 /// What a tool leaves to its job.
 enum Work {
-    /// Gets the models a look at cuts needs, asking the user first.
-    Models { needed: Vec<nz.vision.models.Model>, sort: nz.mcp.vision_models.Sort }
+    Track(nz.mcp.tools.track_object.Work)
+    Follow(nz.mcp.tools.follow_object.Work)
+    Reframe(nz.mcp.tools.reframe.Work)
+    SplitVoice(nz.mcp.tools.split_voice.Work)
 }
 
 priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
     match w {
-        .Models { needed, sort } => {
-            nz.mcp.vision_models.ensure(at, needed, sort)?
-            nz.serde.Value.new_object()
-        }
+        .Track(w) => nz.mcp.tools.track_object.work(at, w, cancel)?
+        .Follow(w) => nz.mcp.tools.follow_object.work(at, w, cancel)?
+        .Reframe(w) => nz.mcp.tools.reframe.work(at, w, cancel)?
+        .SplitVoice(w) => nz.mcp.tools.split_voice.work(at, w, cancel)?
     }
 }
 
@@ -117,4 +119,9 @@ fn Backend.start_work(b: Backend, state: nz.session.SessionState, kind: str, mov
     let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
     let order = nz.mcp.works.Order { owner: b.client.id.clone(), run, kind: kind.clone(), stamp: state.stamp.clone(), dir: b.project_dir.clone() }
     nz.mcp.works.start(b.host, b.held, order, work)?
+}
+
+/// Before a tool starts its job: fails when it cannot have the models it needs (`nz.mcp.vision_models.check`).
+fn Backend.check_models(b: Backend, needed: Vec<nz.vision.models.Model>, sort: nz.mcp.vision_models.Sort) needs { Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.check(b.held, needed, sort)?
 }

@@ -54,5 +54,51 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Reframe, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("reframe") }
+/// What the job frames, as `width` × `height`.
+struct Work { project: nz.model.Project, args: nz.mcp.params.Reframe, width: u32, height: u32, unchanged: nz.session.Expect }
+
+/// Follows the faces of the clips.
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let laid: Option<nz.model.edit.Layout> = match w.args.layout { .Fill => .None, .Fade => .Some(.Fade), .Stack => .Some(.Stack) }
+    if laid is .Some(layout) { return lay_out(at, w, layout)? }
+    nz.mcp.vision_models.ensure(at, nz.vision.models.reframe(), .Vision)?
+    let made = nz.vision.reframe.reframe(w.project, nz.analysis.models_dir(), (w.width, w.height), w.args.clip_ids, at.cache, cancel, { p =>
+        at.progress.set("following_the_face", .Some(p))
+    }) catch { why => fail why.to_model() }
+    nz.session.jobs.check_cancel(cancel)?
+    let applied = at.apply_unless_stale(w.args.run_id, made.commands.clone(), w.unchanged, "The project changed while following the face. Call reframe again.")?
+    nz.mcp.json.object([
+        ("format", nz.mcp.json.text(w.args.format)), ("width", nz.mcp.json.count(w.width.to_u64())), ("height", nz.mcp.json.count(w.height.to_u64())),
+        ("followed", nz.mcp.json.texts(made.followed)), ("centred", nz.mcp.json.texts(made.centred)), ("revision", nz.mcp.json.count(applied.stamp.revision)),
+    ])
+}
+
+/// Fade and Stack, which need no face: one edit of the run.
+priv fn lay_out(at: nz.mcp.works.At, w: Work, layout: nz.model.edit.Layout) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let clips = nz.model.layout.placed(w.project, w.args.clip_ids, layout)?
+    let edit = nz.model.edit.EditCmd.SetLayout { width: w.width, height: w.height, clip_ids: w.args.clip_ids.clone(), layout }
+    let applied = at.apply(w.args.run_id, [edit], w.unchanged)?
+    nz.mcp.json.object([
+        ("format", nz.mcp.json.text(w.args.format)), ("width", nz.mcp.json.count(w.width.to_u64())), ("height", nz.mcp.json.count(w.height.to_u64())),
+        ("layout", nz.mcp.json.of(layout)), ("clips", nz.mcp.json.texts(clips)), ("revision", nz.mcp.json.count(applied.stamp.revision)),
+    ])
+}
+
+/// A side in whole pairs of pixels.
+priv fn even(side: f64) -> u32 { 2 * std.f64.round(side / 2.0).to_u32() }
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Reframe, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let short = std.num.min(state.project.canvas.width, state.project.canvas.height)
+    let height = match args.format {
+        "9:16" => even(short.to_f64() * 16.0 / 9.0)
+        "4:5" => even(short.to_f64() * 5.0 / 4.0)
+        "1:1" => short
+        _ => fail nz.mcp.failed("INVALID_ARGUMENTS: format is \"9:16\", \"4:5\" or \"1:1\"")
+    }
+    if args.layout is .Fill { b.check_models(nz.vision.models.reframe(), .Vision)? } else {
+        let _ = nz.model.layout.placed(state.project, args.clip_ids, if args.layout is .Fade { .Fade } else { .Stack })?
+    }
+    b.start_work(state, "reframe", .Reframe(Work { project: b.media_project(state.project), args: args.clone(), width: short, height, unchanged: state.unchanged() }))?
+}

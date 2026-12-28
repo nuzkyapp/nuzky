@@ -177,15 +177,40 @@ fn Backend.heard_wrong(
     sound
 }
 
-/// How the cuts of `project`, made from `before`, will sound and look. Its sound is that of `derived`'s files and its words are
-/// `words`.
+/// How often a long look at the picture keeps the run it is for open.
+priv const TOUCH_NS: u64 = 20_000_000_000
+
+/// How the cuts of `project` look. Drawing them can take longer than an idle run stays open, so it keeps `run`, this client's own,
+/// going.
+fn Backend.picture(b: Backend, project: nz.model.Project, run: Option<str>) -> Vec<nz.vision.joins.Join> needs { Host } fails { nz.model.Error } {
+    let touched = std.sys.Clock.now()
+    let looked = b.closed.with({ closed => try nz.mcp.foresight.picture(project, closed, { _ =>
+        if run is .Some(own) && std.sys.Clock.now() - touched >= TOUCH_NS {
+            touched = std.sys.Clock.now()
+            if (try b.host.session.touch_run(.None, { open => open == own })) is .Err(why) {
+                std.Log.warn("Keeping the run open while its cuts are drawn: ${why.full()}")
+            }
+        }
+    }) })
+    looked?
+}
+
+/// Whether to look at the picture of the cuts, and the run the look keeps open.
+enum Look { Skip, At { run: Option<str> } }
+
+/// How the cuts of `project`, made from `before`, will sound and, when asked, look. Its sound is that of `derived`'s files and its
+/// words are `words`.
 fn Backend.foresee(
     b: Backend, before: nz.model.Project, project: nz.model.Project, derived: nz.mcp.transcript.Derived, words: Vec<nz.model.speech.TimelineWord>,
+    look: Look,
 ) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
     let sound = b.heard_wrong(before, project, derived, words)
-    let (joins, skipped): (Vec<nz.mcp.foresight.Join>, Option<str>) = match try nz.mcp.foresight.picture(project) {
-        .Ok(joins) => (joins.clone(), .None)
-        .Err(why) => ([], .Some(why.full()))
+    let (joins, skipped): (Vec<nz.vision.joins.Join>, Option<str>) = ([], .None)
+    if look is .At { run } {
+        match try b.picture(project, run) {
+            .Ok(seen) => { joins = seen.clone() }
+            .Err(why) => { skipped = .Some(why.full()) }
+        }
     }
     b.going()?
     let answer = nz.mcp.foresight.forecast(project, sound, joins, nz.mcp.foresight.new_cuts(before, project), words, punch(project))

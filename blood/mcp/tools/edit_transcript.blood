@@ -274,7 +274,7 @@ priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.se
     ])
     if !sped_up.is_null() { nz.mcp.json.set(mut response, "sped_up", sped_up) }
     if tight.chosen is .Some(level) { nz.mcp.json.set(mut response, "cut_level", nz.mcp.json.count(level.to_u64())) }
-    let cuts = b.foresee(state.project, b.media_project(project), derived, words)?
+    let cuts = b.foresee(state.project, b.media_project(project), derived, words, .At { run: args.run_id.clone() })?
     if args.dry_run && nz.mcp.json.has(cuts, "hide_jumps") {
         nz.mcp.json.set(mut cuts, "jumps", nz.mcp.json.text("rough_cut with the same delete hides these itself; hide_jumps is only for a cut made step by step"))
     }

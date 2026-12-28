@@ -1,6 +1,6 @@
 namespace nz.mcp.foresight
 
-priv fn join(t_us: i64, moves: f32, changed: f32) -> Join { Join { t_us, at: .Some((0.1, -0.1)), moves: .Some(moves), grows: .Some(1.0), turn: .Some(0.0), changed } }
+priv fn join(t_us: i64, moves: f32, changed: f32) -> nz.vision.joins.Join { nz.vision.joins.Join { t_us, at: .Some(.{ x: 0.1, y: -0.1 }), moves: .Some(moves), grows: .Some(1.0), turn: .Some(0.0), changed } }
 
 /// The take cut at every second into clips that skip a little of it.
 priv fn cut() -> (nz.model.Project, Vec<nz.model.speech.TimelineWord>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
@@ -21,7 +21,7 @@ test "a jump changes the framing and a smooth cut or another shot does not" {
         let (p, words) = cut()?
         let times = picture_cuts(p)
         assert times.len() >= 5
-        let joins: Vec<Join> = []
+        let joins: Vec<nz.vision.joins.Join> = []
         let shown: [(f32, f32); 5] = [(0.05, 0.1), (0.005, 0.05), (0.05, 0.1), (0.05, 0.1), (0.05, 0.9)]
         for i in 0u64..5 { joins.push(join(times[i], shown[i].0, shown[i].1)) }
         // Closer from the first jump over the smooth cut to the second jump, wide, then closer up to the other shot.
