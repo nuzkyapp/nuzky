@@ -149,7 +149,7 @@ pub struct Exports {
 pub struct Updates { pub checks: bool = false, pub way: nz.app.api.Way = .Nuzky, pub note: Option<str> = .None }
 
 /// What of the state a change of which other parts follow.
-@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool }
+@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool, tab: Option<Tab> }
 
 /// Everything the interface knows: what the stores of the React app held. Screens read all of it; what only one screen
 /// needs is its own `State` in `screens`.
@@ -199,6 +199,8 @@ pub struct Editor {
     pub tab: Tab = .Media
     /// The library opened over the preview from its rail, while the AI panel takes the library's room.
     pub library_open: bool = false
+    /// The AI panel takes the library's room, so the library opens over the preview from its rail.
+    pub library_folded: bool = false
     pub ratio_open: bool = false
     pub page: Page = .Home
     /// The launcher over the editor: recent projects, new ones and search.
@@ -209,6 +211,13 @@ pub struct Editor {
     pub questions: Vec<nz.app.model_question.ModelQuestion> = []
     /// The downloads the user agreed to for an agent.
     pub model_jobs: Vec<(nz.app.model_question.ModelKind, str)> = []
+    /// How far the bar at the foot of the library reaches up from it, over which toasts stand; 0 without one.
+    pub library_foot: f32 = 0.0
+    /// The language the AI translates the captions into, until its turn ends, and why it cannot now; the AI panel keeps both.
+    pub translating: Option<str> = .None
+    pub translate_blocked: Option<str> = .Some("Connect an AI in the AI panel to translate captions")
+    /// What the AI panel calls the chosen agent.
+    pub agent_name: str = "Claude Code"
     /// How many AI conversations are on screen; one asks for the face and person models instead of a dialog.
     pub ai_chats: u64 = 0
     pub settings: nz.ui.settings.Settings = nz.ui.settings.Settings {}
@@ -255,7 +264,7 @@ pub struct Editor {
     inbox: std.VecDeque<Delivery> = std.VecDeque.new<Delivery>()
     offers: Vec<Step> = []
     gesture: u64 = 0
-    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false }
+    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false, tab: .None }
     opened_from: u64 = 0
     opened_to: u64 = 0
     stopping: Vec<str> = []
@@ -331,11 +340,23 @@ pub enum News {
     RunEnded { label: str, discarded: bool }
     EnteredEditor
     WentHome
+    /// Another tab of the library shows, or the library opened or closed.
+    Library
     /// The window came to the front.
     Front
     Job(nz.app.api.JobEvent)
     /// Files dropped on the window.
     Dropped(Dropped)
+    /// Media went on the timeline as these clips, so a screen recording can zoom on its clicks.
+    Placed { clip_ids: Vec<str> }
+    /// Files the person added are in Media, so the plugins they turned on for that can run.
+    Imported { asset_ids: Vec<str> }
+    /// Video from YouTube was asked for.
+    OpenYoutube
+    /// Something asks for the AI panel, which opens: with a request for the person to send or change, or to translate the
+    /// captions at once.
+    AskAi { text: str }
+    TranslateWithAi { language: str }
     /// Any other event of the shell the editor has no part in.
     Event(nz.app.api.Event)
 }
@@ -373,6 +394,10 @@ pub fn Editor.project(e: Editor) -> Option<view nz.model.Project> from { e } { i
 
 /// The open project's session, which every request that changes the project carries.
 pub fn Editor.epoch(e: Editor) -> Option<str> { if e.snap is .Some(s) { .Some(s.session_epoch.clone()) } else { .None } }
+
+/// The tab of the library in view, None while it is closed over its rail or the projects show.
+pub fn Editor.shown_tab(e: Editor) -> Option<Tab> { if e.page is .Editor && (!e.library_folded || e.library_open) { .Some(e.tab) } else { .None } }
+pub fn Editor.shows_tab(e: Editor, tab: Tab) -> bool { e.shown_tab() == .Some(tab) }
 
 /// How long the open project plays, 0 without one.
 pub fn Editor.duration_us(e: Editor) -> i64 { if e.snap is .Some(s) { s.project.duration_us() } else { 0 } }

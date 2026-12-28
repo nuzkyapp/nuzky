@@ -1,0 +1,75 @@
+/// The colours of the Filters tab's tiles, worked out on a small picture as a browser's filters would.
+namespace nz.ui.tile_colours
+
+/// A thumbnail cut to fill `w` by `h`, a little above its middle so a portrait phone clip shows the face, as RGBA rows; a sky,
+/// a horizon and grass without one, which reveal what a colour shift does.
+pub fn fitted(p: Option<nz.app.api.Picture>, w: u64, h: u64) -> Vec<u8> {
+    let .Some(from) = p else { return scene(w, h) }
+    let (pw, ph) = (from.width.to_f32(), from.height.to_f32())
+    if pw < 1.0 || ph < 1.0 { return scene(w, h) }
+    let k = std.num.max<f32>(w.to_f32() / pw, h.to_f32() / ph)
+    let (left, top) = ((pw * k - w.to_f32()) * 0.5, (ph * k - h.to_f32()) * 0.3)
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        let sy = std.num.clamp<f32>((y.to_f32() + 0.5 + top) / k - 0.5, 0.0, ph - 1.0)
+        let y0 = sy.to_u64()
+        let y1 = std.num.min<u64>(y0 + 1, from.height.to_u64() - 1)
+        let fy = sy - y0.to_f32()
+        for x in 0..w {
+            let sx = std.num.clamp<f32>((x.to_f32() + 0.5 + left) / k - 0.5, 0.0, pw - 1.0)
+            let x0 = sx.to_u64()
+            let x1 = std.num.min<u64>(x0 + 1, from.width.to_u64() - 1)
+            let fx = sx - x0.to_f32()
+            let row = from.width.to_u64() * 4
+            for c in 0..4u64 {
+                let a = from.rgba[y0 * row + x0 * 4 + c].to_f32() * (1.0 - fx) + from.rgba[y0 * row + x1 * 4 + c].to_f32() * fx
+                let b = from.rgba[y1 * row + x0 * 4 + c].to_f32() * (1.0 - fx) + from.rgba[y1 * row + x1 * 4 + c].to_f32() * fx
+                out.push(std.f32.round(a * (1.0 - fy) + b * fy).to_u8())
+            }
+        }
+    }
+    out
+}
+
+priv const SCENE: [(f32, f32, f32, f32); 4] = [(0.0, 127.0, 178.0, 229.0), (0.52, 217.0, 199.0, 163.0), (0.53, 79.0, 125.0, 63.0), (1.0, 44.0, 74.0, 37.0)]
+
+priv fn scene(w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        let t = (y.to_f32() + 0.5) / h.to_f32()
+        let i: u64 = if t < SCENE[1].0 { 0 } else if t < SCENE[2].0 { 1 } else { 2 }
+        let (a, b) = (SCENE[i], SCENE[i + 1])
+        let k = (t - a.0) / (b.0 - a.0)
+        let mixed: [f32; 3] = [a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k, a.3 + (b.3 - a.3) * k]
+        for _ in 0..w { for c in mixed { out.push(std.f32.round(c).to_u8()) }; out.push(255) }
+    }
+    out
+}
+
+/// A picture through a filter as its tile shows it: contrast, brightness and saturation, then the tint and the vignette over
+/// it.
+pub fn filtered(rgba: [u8], adjust: nz.model.Adjust, w: u64, h: u64) -> Vec<u8> {
+    let look = nz.ui.presets.tile_look(adjust)
+    let (contrast, light, saturation) = (look.contrast.to_f32(), look.brightness.to_f32(), look.saturation.to_f32())
+    let tint: [f32; 3] = if look.tint is .Some(t) { [t.0.to_f32() / 255.0, t.1.to_f32() / 255.0, t.2.to_f32() / 255.0] } else { [1.0, 1.0, 1.0] }
+    let edge = look.vignette.to_f32()
+    let out: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    let (hw, hh) = (w.to_f32() * 0.5, h.to_f32() * 0.5)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            let v: [f32; 3] = [0.0; 3]
+            for c in 0..3u64 { v[c] = unit(unit((rgba[i + c].to_f32() / 255.0 - 0.5) * contrast + 0.5) * light) }
+            let grey = 0.213 * v[0] + 0.715 * v[1] + 0.072 * v[2]
+            let shade: f32 = if edge > 0.0 {
+                let (dx, dy) = ((x.to_f32() + 0.5 - hw) / hw, (y.to_f32() + 0.5 - hh) / hh)
+                1.0 - edge * unit((std.f32.sqrt((dx * dx + dy * dy) * 0.5) - 0.45) / 0.55)
+            } else { 1.0 }
+            for c in 0..3u64 { out.push(std.f32.round(unit(grey + (v[c] - grey) * saturation) * tint[c] * shade * 255.0).to_u8()) }
+            out.push(rgba[i + 3])
+        }
+    }
+    out
+}
+
+priv fn unit(v: f32) -> f32 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }

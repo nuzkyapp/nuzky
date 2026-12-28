@@ -1,0 +1,216 @@
+/// The user's LUTs, and the pictures of colour tiles: a clip's thumbnail as recorded, in a log profile, a LUT or a filter.
+namespace nz.ui.luts
+
+/// A look a colour tile shows: a log profile, then a LUT of the library at a strength.
+@derive(Eq, Show) pub struct Look { pub log: nz.model.LogProfile = .None, pub lut: Option<str> = .None, pub strength: f32 = 1.0 }
+
+pub struct State {
+    /// None until read.
+    pub list: Option<Vec<nz.app.luts.LutInfo>> = .None
+    pub error: Option<str> = .None
+    /// The files still to import, and the last one that read.
+    importing: Vec<str> = []
+    added: Option<nz.app.luts.LutInfo> = .None
+    /// The thumbnails the tiles are made of, by asset and look; None for one that could not be made.
+    made: Vec<(str, Option<nz.app.api.Picture>)> = []
+    asked: Vec<str> = []
+    /// The tiles that wait for theirs.
+    waiting: Vec<str> = []
+}
+
+pub enum Msg {
+    Load
+    Pick
+    Import { path: str }
+    Remove { id: str, name: str }
+    Apply { clip_id: str, id: str, name: str }
+    Made { keys: Vec<str> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Luts(m)) }
+
+/// The LUT of a clip as the library would name it.
+pub fn lut_of(l: nz.model.Lut) -> Option<(str, str, f32)> { if l is .File { id, name, strength } { .Some((id.clone(), name.clone(), strength)) } else { .None } }
+
+/// The one video, image or adjustment clip selected, if any.
+pub fn picture_clip(e: nz.ui.Editor) -> Option<str> {
+    let .Some(s) = e.snap else { return .None }
+    if e.selection.len() != 1 { return .None }
+    let f = nz.ui.project.find(s.project, e.selection[0])?
+    match f.clip.content {
+        .Adjustment(_) => .Some(f.clip.id.clone())
+        .Media(m) => if s.project.asset(m.asset_id) is .Some(a) && !(a.kind is .Audio) { .Some(f.clip.id.clone()) } else { .None }
+        _ => .None
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Load => e.ask_app(.ListLuts, me(.Load))
+        .Pick => nz.ui.assets.ask_files(mut e, "LUT", ["cube", "CUBE"], true, me(.Pick))
+        .Remove { id, name } => e.ask_app(.RemoveLut { id: id.clone() }, me(.Remove { id, name }))
+        .Apply { clip_id, id, name } => e.edit_from(me(.Apply { clip_id, id, name }), nz.ui.Edit {})
+        _ => ()
+    }
+}
+
+/// Puts the LUT on the clip, keeping the strength of a LUT it has.
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    let .Apply { clip_id, id, name } = m else { return .Nothing }
+    let .Some(s) = e.snap else { return .Nothing }
+    let .Some(c) = s.project.clip(clip_id) else { return .Nothing }
+    let now: Option<(str, str, f32)> = match c.content { .Media(x) => lut_of(x.lut), .Adjustment(x) => lut_of(x.lut), _ => return .Nothing }
+    .Edit([nz.ui.changed.clip(clip_id, lut: .Some(.File { id: id.clone(), name: name.clone(), strength: if now is .Some(x) { x.2 } else { 1.0 } }))])
+}
+
+/// Copies each `.cube` file into the library and puts the last one that reads on the selected clip. A file Nuzky can't use
+/// leaves both as they were and says why in the Filters tab.
+pub fn import(mut e: nz.ui.Editor, paths: Vec<str>) {
+    if paths.is_empty() { return }
+    e.screens.luts.error = .None
+    e.screens.luts.added = .None
+    e.screens.luts.importing = paths.clone()
+    next_import(mut e)
+}
+
+priv fn next_import(mut e: nz.ui.Editor) {
+    if e.screens.luts.importing.try_remove(0) is .Some(path) { e.ask_app(.ImportLut { path: path.clone() }, me(.Import { path })); return }
+    e.ask_app(.ListLuts, me(.Load))
+    let .Some(l) = std.mem.take(mut e.screens.luts.added) else { return }
+    if picture_clip(e) is .Some(clip_id) { e.edit_from(me(.Apply { clip_id, id: l.id, name: l.name }), nz.ui.Edit {}) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Load => match move answer {
+            .ListLuts(all) => e.screens.luts.list = .Some(all)
+            .Failed { message } => { e.screens.luts.list = .Some([]); e.error("Couldn't read your LUTs: ${nz.ui.plain.text(message)}") }
+            _ => ()
+        }
+        .Pick => { let paths = nz.ui.assets.picked(mut e, move answer); import(mut e, paths) }
+        .Import { path } => {
+            match move answer {
+                .ImportLut(l) => e.screens.luts.added = .Some(l)
+                .Failed { message } => e.screens.luts.error = .Some("Couldn't import “${nz.ui.import_text.file_name(path)}”. ${nz.ui.plain.text(message)}")
+                _ => ()
+            }
+            next_import(mut e)
+        }
+        .Remove { name, .. } => {
+            if answer is .Failed { message } { e.error("Couldn't remove “$name”: ${nz.ui.plain.text(message)}") }
+            else { e.news("Moved “$name” to the ${nz.ui.system.trash()}. Clips with it play without it.") }
+            e.ask_app(.ListLuts, me(.Load))
+        }
+        .Made { keys } => {
+            let pictures: Vec<Option<nz.app.api.Picture>> = match move answer { .ColorPreviews(.Some(all)) => all, .Thumbnail(p) => [p], _ => [] }
+            let i: u64 = 0
+            for p in move pictures { if i < keys.len() { e.screens.luts.made.push((keys[i].clone(), p)) }; i += 1 }
+            for k in i..keys.len() { e.screens.luts.made.push((keys[k].clone(), .None)) }
+            e.screens.luts.asked.retain { a => !keys.contains(a) }
+            while e.screens.luts.made.len() > KEPT { let _ = e.screens.luts.made.try_remove(0) }
+            compose(mut e)
+        }
+        _ => ()
+    }
+}
+
+/// The thumbnails are 120 px high, so these are a few megabytes.
+priv const KEPT: u64 = 120
+
+/// What a colour tile shows, for `tile`: the picture as recorded or in a look, alone or split corner to corner with the picture
+/// in another look or a filter.
+pub struct Tile { pub before: Look = Look {}, pub after: Option<Look> = .None, pub filter: str = "" }
+
+/// Draws a colour tile's picture of the media item, `w` by `h`; without one a sky, a horizon and grass show what colours do.
+/// While a look is made the picture as recorded shows.
+pub fn tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, asset_id: Option<str>, shows: Tile, w: f32, h: f32) {
+    let first = name_of(asset_id, Tile { before: shows.before.clone() }, w, h)
+    let whole = name_of(asset_id, shows, w, h)
+    if u.has_picture(whole) || whole == first { u.picture(key, whole, w, h); return }
+    u.want(whole)
+    u.picture(key, first, w, h)
+}
+
+priv fn log_id(l: nz.model.LogProfile) -> str { let text = std.json.encode(l); "${text[1..text.len() - 1]}" }
+
+priv fn look_key(l: Look) -> str { "${log_id(l.log)}/${l.lut ?? ""}/${nz.ui.numbers.short(l.strength.to_f64(), 1)}" }
+
+priv fn name_of(asset_id: Option<str>, t: Tile, w: f32, h: f32) -> str {
+    let after = if t.after is .Some(l) { look_key(l) } else { "" }
+    "look:${(w * 2.0).to_u32()}x${(h * 2.0).to_u32()}|${asset_id ?? ""}|${look_key(t.before)}|$after|${t.filter}"
+}
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) { if picture.starts_with("look:") { e.screens.luts.waiting.push(picture.clone()) } }
+
+pub fn gathered(mut e: nz.ui.Editor) { compose(mut e) }
+
+priv fn plain_look(key: str) -> bool { key == "none//1" }
+
+/// Makes the tiles whose thumbnails are here and asks for those of the others, all looks of a media item in one request.
+priv fn compose(mut e: nz.ui.Editor) {
+    if e.screens.luts.waiting.is_empty() { return }
+    let later: Vec<str> = []
+    let looks: Vec<(str, Vec<str>)> = []
+    for n in std.mem.take(mut e.screens.luts.waiting) {
+        let rest = "${n[5..n.len()]}"
+        let parts: Vec<str> = [x.clone() for x in rest.split("|")]
+        if parts.len() != 5 { continue }
+        let asset_id = parts[1].clone()
+        let need: Vec<str> = [parts[2].clone()]
+        if parts[3] != "" { need.push(parts[3].clone()) }
+        let missing = false
+        for look in need {
+            if asset_id == "" || is_made(e, "$asset_id|$look") { continue }
+            missing = true
+            if e.screens.luts.asked.contains("$asset_id|$look") { continue }
+            e.screens.luts.asked.push("$asset_id|$look")
+            if plain_look(look) { e.ask_for(.Thumbnail { asset_id: asset_id.clone() }, me(.Made { keys: ["$asset_id|$look"] })); continue }
+            let known = false
+            for l in mut looks { if l.0 == asset_id { l.1.push(look.clone()); known = true } }
+            if !known { looks.push((asset_id.clone(), [look.clone()])) }
+        }
+        if missing { later.push(n.clone()); continue }
+        let picture = drawn(e, parts)
+        e.pictures.give(n, .Some(move picture))
+    }
+    e.screens.luts.waiting = move later
+    for (asset_id, wanted) in looks {
+        let asks: Vec<nz.app.luts.Look> = []
+        for l in wanted { asks.push(read_look(l)) }
+        e.ask_for(.ColorPreviews { asset_id: asset_id.clone(), looks: asks }, me(.Made { keys: ["$asset_id|$l" for l in wanted] }))
+    }
+}
+
+priv fn read_look(key: str) -> nz.app.luts.Look {
+    let parts = key.split("/")
+    let log = std.json.decode<nz.model.LogProfile>("\"${parts[0]}\"") catch { std.json.Bad { .. } => nz.model.LogProfile.None }
+    nz.app.luts.Look { log, lut: if parts[1] == "" { .None } else { .Some(parts[1].clone()) }, strength: nz.ui.numbers.parse(parts[2]).to_f32() }
+}
+
+priv fn is_made(e: nz.ui.Editor, key: str) -> bool { for m in e.screens.luts.made { if m.0 == key { return true } }; false }
+
+priv fn of_key(e: nz.ui.Editor, key: str) -> Option<view nz.app.api.Picture> from { e } {
+    for i in 0..e.screens.luts.made.len() { if e.screens.luts.made[i].0 == key { if e.screens.luts.made[i].1 is .Some(p) { return .Some(p) } } }
+    .None
+}
+
+priv fn drawn(e: nz.ui.Editor, parts: Vec<str>) -> nz.app.api.Picture {
+    let size = parts[0].split("x")
+    let (w, h) = (nz.ui.numbers.parse(size[0]).to_u64(), nz.ui.numbers.parse(size[1]).to_u64())
+    let first: Option<view nz.app.api.Picture> = of_key(e, "${parts[1]}|${parts[2]}")
+    let own = if first is .None { of_key(e, "${parts[1]}|none//1") } else { first }
+    let before = nz.ui.tile_colours.fitted(if own is .Some(p) { .Some(p.to_owned()) } else { .None }, w, h)
+    let after: Option<Vec<u8>> = .None
+    if parts[3] != "" { if of_key(e, "${parts[1]}|${parts[3]}") is .Some(p) { after = .Some(nz.ui.tile_colours.fitted(.Some(p.to_owned()), w, h)) } }
+    if parts[4] != "" { for f in nz.ui.presets.filters() { if f.id == parts[4] { after = .Some(nz.ui.tile_colours.filtered(before, f.adjust, w, h)) } } }
+    let rgba: Vec<u8> = if after is .Some(second) { nz.ui.before_after.halves(before, second, w, h) } else { before }
+    nz.app.api.Picture { width: w.to_u32(), height: h.to_u32(), rgba }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Opened {
+        e.screens.luts.made = []
+        e.screens.luts.asked = []
+        for n in std.mem.take(mut e.screens.luts.waiting) { e.pictures.unask(n) }
+    }
+}

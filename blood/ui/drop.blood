@@ -1,0 +1,115 @@
+/// Media dragged from the library, or files from the desktop, and where they land: on a track of the timeline, over the
+/// video, in a clip they replace or in an empty shot. A screen that takes media answers `lands`; the same answer draws the
+/// highlight while the media is over it and places it when it is let go.
+namespace nz.ui.drop
+
+pub const PLACE: nz.ui.Place = .Over
+
+pub struct State {}
+
+/// What is dragged, so a place knows whether it takes it and which clips it can replace.
+@derive(Copy, Eq, Show) pub struct Media {
+    pub kind: nz.model.AssetKind
+    /// Unknown for a file not imported yet.
+    pub has_audio: Option<bool> = .None
+    pub duration_us: Option<i64> = .None
+    /// Several files at once, which go in one after another and never replace a clip.
+    pub several: bool = false
+    /// The picture's size; unknown for a file not imported yet.
+    pub size: Option<(u32, u32)> = .None
+}
+
+@derive(Copy, Eq, Show) pub enum Over { Overlay, PictureInPicture }
+
+/// Where media dropped at a point lands: on a track at a time, over the video, or in the clip it replaces.
+@derive(Eq, Show) pub struct Target {
+    pub track_id: Option<str> = .None
+    pub start_us: i64 = 0
+    pub replace_id: Option<str> = .None
+    pub over: Option<Over> = .None
+    /// The clip of the empty shot it fills; several files go in the shots after it.
+    pub fill_id: Option<str> = .None
+}
+
+pub enum Msg {
+    /// The pointer drags this media item to here.
+    Drag { asset_id: str, x: f32, y: f32 }
+    Let { asset_id: str, x: f32, y: f32 }
+    Cancel
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Drop(m)) }
+
+/// How far the pointer moves before a press becomes a drag.
+priv const SLOP: f32 = 4.0
+
+/// What a drag of a media item sends, for `Ui.grab`.
+pub fn dragged(asset_id: str, d: nz.ui.kit.Drag) -> Option<nz.ui.Msg> {
+    match d.kind {
+        .Start => .None
+        .Move => if std.f32.sqrt(d.dx * d.dx + d.dy * d.dy) > SLOP { .Some(me(.Drag { asset_id: asset_id.clone(), x: d.x, y: d.y })) } else { .None }
+        .End => .Some(me(.Let { asset_id: asset_id.clone(), x: d.x, y: d.y }))
+        _ => .Some(me(.Cancel))
+    }
+}
+
+/// The edit that puts dropped media where the target says. Sound has no picture to put over the video.
+pub fn edit(asset_id: str, kind: Option<nz.model.AssetKind>, target: Target) -> nz.model.edit.EditCmd {
+    let sound = kind is .Some(k) && k is .Audio
+    if target.replace_id is .Some(id) { return .ReplaceClip { clip_id: id.clone(), asset_id: asset_id.clone(), source_in_us: .None } }
+    if target.over is .Some(over) && !sound {
+        return if over is .Overlay { .AddOverlay { asset_id: asset_id.clone(), start_us: target.start_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None } } else { .AddPictureInPicture { asset_id: asset_id.clone(), start_us: target.start_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None } }
+    }
+    .AddClip { asset_id: asset_id.clone(), start_us: .Some(target.start_us), track_id: target.track_id.clone() }
+}
+
+pub fn of(a: nz.model.Asset) -> Media { Media { kind: a.kind, has_audio: .Some(a.has_audio), duration_us: .Some(a.duration_us), size: .Some((a.width, a.height)) } }
+
+/// Where in the window something is dragged that may land, and what: None in the place of the media for files of several
+/// kinds.
+pub fn now(e: nz.ui.Editor) -> Option<(f32, f32, Option<Media>)> {
+    if e.asset_drag is .Some(d) {
+        let media: Option<Media> = if e.snap is .Some(s) { if s.project.asset(d.asset_id) is .Some(a) { .Some(of(a)) } else { .None } } else { .None }
+        return .Some((d.x, d.y, media))
+    }
+    let f = e.file_drag?
+    .Some((f.x, f.y, if f.kind is .Some(kind) { .Some(Media { kind, several: f.several }) } else { .None }))
+}
+
+/// Whether what is dragged now has a picture; files of several kinds count.
+pub fn has_picture(e: nz.ui.Editor) -> bool { now(e) is .Some(d) && (if d.2 is .Some(m) { !(m.kind is .Audio) } else { e.file_drag is .Some(_) }) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.asset_drag is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(d) = e.asset_drag else { return }
+    let .Some(s) = e.snap else { return }
+    let .Some(a) = s.project.asset(d.asset_id) else { return }
+    u.at("drag-chip", d.x + 12.0, d.y + 10.0) { mut u =>
+        u.row("name", w: .Hug, radius: 8.0, fill: nz.ui.kit.RAISED, line: nz.ui.kit.white(0.1), pad: nz.ui.kit.pad(10.0, 4.0), shadow: nz.ui.kit.Shadow { dy: 10.0, blur: 15.0, a: 0.5 }) { mut u => u.label(a.name, size: 12.0, weight: .Medium) }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Drag { asset_id, x, y } => e.asset_drag = .Some(nz.ui.AssetDrag { asset_id, x, y })
+        .Cancel => e.asset_drag = .None
+        .Let { asset_id, x, y } => {
+            if std.mem.take(mut e.asset_drag) is .None { return }
+            let .Some(s) = e.snap else { return }
+            let .Some(a) = s.project.asset(asset_id) else { return }
+            let kind = a.kind
+            let .Some(to) = nz.ui.screens.lands(e, x, y, .Some(of(a))) else { return }
+            if to.fill_id is .Some(id) { nz.ui.assets.fill_shots(mut e, [asset_id], .Some(id.clone())) } else { e.edit([edit(asset_id, .Some(kind), to)], nz.ui.Edit { then: .Some(nz.ui.assets.me(.Placed)) }) }
+        }
+    }
+}
+
+
+/// Files dropped on the window go where the highlight said, else only into Media.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Dropped(what) { if what is .Media { paths, x, y, kind } {
+        let media: Option<Media> = if kind is .Some(k) { .Some(Media { kind: k, several: paths.len() > 1 }) } else { .None }
+        nz.ui.assets.import(mut e, paths, nz.ui.screens.lands(e, x, y, media), true)
+    } }
+}

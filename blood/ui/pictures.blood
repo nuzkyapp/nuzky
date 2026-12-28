@@ -14,6 +14,8 @@ pub fn strip(asset_id: str) -> str { "strip:$asset_id" }
 priv const AT_ONCE: u64 = 4
 /// The renderer holds 256 pictures for each window; those not shown for the longest go before that.
 const MOST: u64 = 240
+/// How many frames the film that plays may have; each is one of the pictures the renderer holds, so only one film is kept.
+const FILM: u64 = 60
 
 pub struct Pictures {
     /// Names asked for and not answered, and those that wait for their turn.
@@ -22,6 +24,11 @@ pub struct Pictures {
     fresh: Vec<(str, Option<nz.app.api.Picture>)> = []
     gone: Vec<str> = []
     held: Vec<str> = []
+    /// The names the last frame missed, and the films it wanted to play.
+    now: Vec<str> = []
+    films_now: Vec<str> = []
+    films: Vec<(str, nz.app.api.TilePicture)> = []
+    playing: Option<str> = .None
 }
 
 /// Gives a picture under a name, for all windows that show it; None when there is none.
@@ -30,6 +37,16 @@ pub fn Pictures.give(mut p: Pictures, name: str, move picture: Option<nz.app.api
     p.waiting.retain { n => n != name }
     p.fresh.push((name.clone(), move picture))
 }
+
+/// Gives the frames of a film (`Ui.film`) under a name, side by side in one picture.
+pub fn Pictures.give_film(mut p: Pictures, name: str, move film: nz.app.api.TilePicture) { p.films.push((name.clone(), move film)) }
+
+/// Whether the last frame missed this picture, or wanted to play this film: what is asked for later may no longer be wanted.
+pub fn Pictures.is_wanted(p: Pictures, name: str) -> bool { p.now.contains(name) }
+pub fn Pictures.is_played(p: Pictures, name: str) -> bool { p.films_now.contains(name) }
+
+/// Takes back that a picture was asked for, so that it is asked for again when it shows.
+pub fn Pictures.unask(mut p: Pictures, name: str) { p.asking.retain { n => n != name } }
 
 /// Lets a picture go, so that it is asked for again when it shows.
 pub fn Pictures.forget(mut p: Pictures, name: str) { p.gone.push(name.clone()) }

@@ -45,6 +45,11 @@ pub const ROUND: f32 = 9999.0
     pub shadow: Shadow = Shadow {}
     /// `opacity`, of the box with all in it.
     pub dim: f32 = 1.0
+    /// Over a picture: the fill and the line let it shine through, where everywhere else they are mixed with the colour under
+    /// them.
+    pub glass: bool = false
+    /// The opacity of a box over a picture with all in it, for what shows only under the pointer; `dim` is for the rest.
+    pub fade: f32 = 1.0
     pub clip: bool = false
 }
 
@@ -155,6 +160,15 @@ fn Ui.surface<M: std.Storable + std.Clone>(u: Ui<M>, l: Lay, exact: bool) -> (ui
     let fill = l.fill.over(ground)
     let st = ui.Style { clip_children: l.clip }
     if l.radius >= ROUND { st.corners = .Capsule } else { st.radius = l.radius }
+    if l.fade < 1.0 { st.opacity = l.fade }
+    if l.glass {
+        if l.fill.a > 0.0 { st.bg = .Some(l.fill.through().color()) }
+        if l.line.a > 0.0 {
+            st.border = .Some(l.line.through().color())
+            st.border_w = l.line_w
+        }
+        return (st, l.fill.over(STAGE))
+    }
     if exact {
         st.bg = .Some(u.shown(l.shine.over(l.line.over(fill)), fill).color())
     } else {
@@ -309,7 +323,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, held, faces, films, plays } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, named, held, faces, films, plays } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -317,6 +331,13 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         let Leaving { id, msg } = move l
         u.frame.leaving.push(Leaving<M> { id, msg: wrap(move msg) })
     }
+    u.frame.cells.append_move(move cells)
+    for p in move points {
+        let (id, msg, left) = move p
+        let after: Option<M> = match move left { .Some(m) => .Some(wrap(move m)), .None => .None }
+        u.frame.points.push((id, wrap(move msg), move after))
+    }
+    for a in move arrives { let (id, msg) = move a; u.frame.arrives.push((id, wrap(move msg))) }
     for m in move says { u.frame.says.push(wrap(move m)) }
     u.frame.told.append_move(move told)
     u.frame.tops.append_move(move tops)
@@ -335,6 +356,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     if toasts is .Some(_) { u.frame.toasts = toasts }
     if moving { u.frame.moving = true }
     u.frame.scrollers.append_move(move scrollers)
+    u.frame.named.append_move(move named)
     u.frame.held.append_move(move held)
     u.frame.faces.append_move(move faces)
     for q in move queued { u.queued.push(q.wrapped({ move c => wrap(move c) })) }

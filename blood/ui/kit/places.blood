@@ -8,6 +8,7 @@ pub fn Ui.scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, 
     let g = u.open_scroll(lay)
     if u.goes_in() { body(mut u) }
     let id = u.place().id
+    if !u.v.is_probe { u.frame.named.push((key.clone(), id)) }
     u.shut(move g)
     u.thumb(id, shown)
     u.shut(move outer)

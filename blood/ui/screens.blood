@@ -4,45 +4,139 @@ namespace nz.ui.screens
 
 /// What each screen keeps for itself.
 pub struct Screens {
+    pub assets: nz.ui.assets.State = nz.ui.assets.State {}
+    pub drop: nz.ui.drop.State = nz.ui.drop.State {}
+    pub luts: nz.ui.luts.State = nz.ui.luts.State {}
     pub names: nz.ui.names.State = nz.ui.names.State {}
+    pub panel_emoji: nz.ui.panel.emoji.State = nz.ui.panel.emoji.State {}
+    pub panel_library: nz.ui.panel.library.State = nz.ui.panel.library.State {}
+    pub panel_media: nz.ui.panel.media.State = nz.ui.panel.media.State {}
+    pub panel_rail: nz.ui.panel.rail.State = nz.ui.panel.rail.State {}
+    pub panel_shots: nz.ui.panel.shots.State = nz.ui.panel.shots.State {}
+    pub panel_text: nz.ui.panel.text.State = nz.ui.panel.text.State {}
+    pub plugins: nz.ui.plugins.State = nz.ui.plugins.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
+    pub screen: nz.ui.screen.State = nz.ui.screen.State {}
+    pub speech: nz.ui.speech.State = nz.ui.speech.State {}
+    pub stickers: nz.ui.stickers.State = nz.ui.stickers.State {}
+    pub tiles: nz.ui.tiles.State = nz.ui.tiles.State {}
+    pub vision_models: nz.ui.vision_models.State = nz.ui.vision_models.State {}
+    pub zooms: nz.ui.zooms.State = nz.ui.zooms.State {}
 }
 
 /// The messages of each screen.
 pub enum Msg {
+    Assets(nz.ui.assets.Msg)
+    Drop(nz.ui.drop.Msg)
+    Luts(nz.ui.luts.Msg)
     Names(nz.ui.names.Msg)
+    PanelEmoji(nz.ui.panel.emoji.Msg)
+    PanelLibrary(nz.ui.panel.library.Msg)
+    PanelMedia(nz.ui.panel.media.Msg)
+    PanelRail(nz.ui.panel.rail.Msg)
+    PanelShots(nz.ui.panel.shots.Msg)
+    PanelText(nz.ui.panel.text.Msg)
+    Plugins(nz.ui.plugins.Msg)
     Recovery(nz.ui.recovery.Msg)
+    Screen(nz.ui.screen.Msg)
+    Speech(nz.ui.speech.Msg)
+    Stickers(nz.ui.stickers.Msg)
+    Tiles(nz.ui.tiles.Msg)
+    VisionModels(nz.ui.vision_models.Msg)
+    Zooms(nz.ui.zooms.Msg)
 }
 
 fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
+        .Assets(own) => nz.ui.assets.update(mut e, move own)
+        .Drop(own) => nz.ui.drop.update(mut e, move own)
+        .Luts(own) => nz.ui.luts.update(mut e, move own)
         .Names(own) => nz.ui.names.update(mut e, move own)
+        .PanelEmoji(own) => nz.ui.panel.emoji.update(mut e, move own)
+        .PanelLibrary(own) => nz.ui.panel.library.update(mut e, move own)
+        .PanelMedia(own) => nz.ui.panel.media.update(mut e, move own)
+        .PanelRail(own) => nz.ui.panel.rail.update(mut e, move own)
+        .PanelShots(own) => nz.ui.panel.shots.update(mut e, move own)
+        .PanelText(own) => nz.ui.panel.text.update(mut e, move own)
+        .Plugins(own) => nz.ui.plugins.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
+        .Screen(own) => nz.ui.screen.update(mut e, move own)
+        .Speech(own) => nz.ui.speech.update(mut e, move own)
+        .Stickers(own) => nz.ui.stickers.update(mut e, move own)
+        .Tiles(own) => nz.ui.tiles.update(mut e, move own)
+        .VisionModels(own) => nz.ui.vision_models.update(mut e, move own)
+        .Zooms(own) => nz.ui.zooms.update(mut e, move own)
     }
 }
 
 fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match move about {
+        .Assets(own) => nz.ui.assets.answered(mut e, move own, move answer)
+        .Luts(own) => nz.ui.luts.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
+        .PanelText(own) => nz.ui.panel.text.answered(mut e, move own, move answer)
+        .Plugins(own) => nz.ui.plugins.answered(mut e, move own, move answer)
         .Recovery(own) => nz.ui.recovery.answered(mut e, move own, move answer)
+        .Screen(own) => nz.ui.screen.answered(mut e, move own, move answer)
+        .Speech(own) => nz.ui.speech.answered(mut e, move own, move answer)
+        .Stickers(own) => nz.ui.stickers.answered(mut e, move own, move answer)
+        .Tiles(own) => nz.ui.tiles.answered(mut e, move own, move answer)
+        .VisionModels(own) => nz.ui.vision_models.answered(mut e, move own, move answer)
+        .Zooms(own) => nz.ui.zooms.answered(mut e, move own, move answer)
+        _ => ()
     }
 }
 
 fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
     match m {
+        .Luts(own) => nz.ui.luts.due(e, own, epoch)
+        .PanelText(own) => nz.ui.panel.text.due(e, own, epoch)
+        .Stickers(own) => nz.ui.stickers.due(e, own, epoch)
         _ => .Nothing
     }
 }
 
-fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {}
+fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    nz.ui.drop.heard(mut e, news)
+    nz.ui.luts.heard(mut e, news)
+    nz.ui.panel.library.heard(mut e, news)
+    nz.ui.panel.text.heard(mut e, news)
+    nz.ui.plugins.heard(mut e, news)
+    nz.ui.screen.heard(mut e, news)
+    nz.ui.speech.heard(mut e, news)
+    nz.ui.stickers.heard(mut e, news)
+    nz.ui.tiles.heard(mut e, news)
+    nz.ui.vision_models.heard(mut e, news)
+    nz.ui.zooms.heard(mut e, news)
+}
 
-fn wanted(mut e: nz.ui.Editor, picture: str) {}
+fn wanted(mut e: nz.ui.Editor, picture: str) {
+    nz.ui.luts.wanted(mut e, picture)
+    nz.ui.stickers.wanted(mut e, picture)
+    nz.ui.tiles.wanted(mut e, picture)
+}
+
+fn wanted_film(mut e: nz.ui.Editor, film: str) {
+    nz.ui.tiles.wanted_film(mut e, film)
+}
+
+fn gathered(mut e: nz.ui.Editor) {
+    nz.ui.luts.gathered(mut e)
+    nz.ui.stickers.gathered(mut e)
+    nz.ui.tiles.gathered(mut e)
+}
+
+fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
+    if nz.ui.panel.shots.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }
+    .None
+}
 
 fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {
     false
 }
 
 fn escape(mut e: nz.ui.Editor) -> bool {
+    if nz.ui.panel.library.escape(mut e) { return true }
     false
 }
 
@@ -52,6 +146,19 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
         .Dialog => {
             if nz.ui.recovery.shows(e) { nz.ui.recovery.draw(e, mut u) }
         }
+        .Library => {
+            nz.ui.panel.library.draw(e, mut u)
+        }
+        .Over => {
+            if nz.ui.drop.shows(e) { nz.ui.drop.draw(e, mut u) }
+        }
+        .Rail => {
+            nz.ui.panel.rail.draw(e, mut u)
+        }
+        .Tab => {
+            if nz.ui.panel.media.shows(e) { nz.ui.panel.media.draw(e, mut u) }
+            if nz.ui.panel.text.shows(e) { nz.ui.panel.text.draw(e, mut u) }
+        }
         _ => ()
     }
 }
@@ -60,6 +167,10 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
         .Dialog => nz.ui.recovery.shows(e)
+        .Library => true
+        .Over => nz.ui.drop.shows(e)
+        .Rail => true
+        .Tab => nz.ui.panel.media.shows(e) || nz.ui.panel.text.shows(e)
         _ => false
     }
 }

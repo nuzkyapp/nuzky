@@ -1,0 +1,60 @@
+/// The installed plugins and the looks they add to clips and cuts.
+namespace nz.ui.plugins
+
+pub struct State {
+    /// None until read.
+    pub list: Option<Vec<nz.mcp.plugins.Plugin>> = .None
+    pub error: Option<str> = .None
+    /// Nuzky's own looks, and those of the plugins.
+    pub built_in: Vec<nz.ui.effects.Look> = []
+    pub looks: Vec<nz.ui.effects.Look> = []
+}
+
+pub enum Msg { Load }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Plugins(m)) }
+
+/// The plugins' looks of a kind.
+pub fn looks(e: nz.ui.Editor, kind: nz.engine.plugin_effects.EffectKind) -> Vec<nz.ui.effects.Look> {
+    let out: Vec<nz.ui.effects.Look> = []
+    for l in e.screens.plugins.looks { if l.kind == kind { out.push(l.clone()) } }
+    out
+}
+
+/// What went wrong in a plugin, without the code in front.
+pub fn plain_detail(text: str) -> str { let (code, rest) = nz.ui.error_words.split(text); if code == "" { text.clone() } else { rest } }
+
+priv fn looks_of(list: Vec<nz.mcp.plugins.Plugin>) -> Vec<nz.ui.effects.Look> {
+    let out: Vec<nz.ui.effects.Look> = []
+    for p in list {
+        let .Some(m) = p.manifest else { continue }
+        for d in m.effects {
+            let why = p.error.clone()
+            for s in p.effects { if s.id == d.id && s.error is .Some(own) { why = .Some(own.clone()) } }
+            out.push(nz.ui.effects.Look { plugin: p.id.clone(), plugin_name: m.name.clone(), version: m.version.clone(), id: d.id.clone(), name: d.name.clone(), kind: d.kind, params: d.params.clone(), error: why })
+        }
+    }
+    out
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { match m { .Load => e.ask_app(.ListPlugins, me(.Load)) } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move answer {
+        .ListPlugins(list) => {
+            e.screens.plugins.looks = looks_of(list)
+            e.screens.plugins.list = .Some(list)
+            e.screens.plugins.error = .None
+        }
+        .Failed { message } => { e.screens.plugins.error = .Some(nz.ui.plain.text(message)); if e.screens.plugins.list is .None { e.screens.plugins.list = .Some([]) } }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => { e.screens.plugins.built_in = nz.ui.effects.built_in(); e.ask_app(.ListPlugins, me(.Load)) }
+        .Event(what) => if what is .PluginsChanged { e.ask_app(.ListPlugins, me(.Load)) }
+        _ => ()
+    }
+}

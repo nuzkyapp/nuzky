@@ -16,8 +16,19 @@ pub struct Hit<M> {
     /// The controls that are one stop for Tab, and whether this one is where Tab lands.
     pub group: ui.Id = ui.Id.none()
     pub home: bool = false
+    /// Its place in the grid that `group` names, for the arrow keys, Home and End: also in a long list, where what they go to
+    /// is drawn only once it comes near.
+    pub cell: Option<Cell> = .None
     /// While it is off the keyboard passes it by, as a slider, a field and a checkbox do; a button stays reachable.
     pub skip: bool = false
+    /// It works while the controls around it rest, as it changes nothing in the project; those in it rest.
+    pub free: bool = false
+    /// What a double click sends as well, on its second press.
+    pub twice: Option<M> = .None
+    /// What the keyboard coming to it sends, what the pointer coming to it sends, and what is sent once either left.
+    pub focused: Option<M> = .None
+    pub pointed: Option<M> = .None
+    pub left: Option<M> = .None
     /// How far outside its edge the focus outline runs.
     pub ring: f32 = 1.0
     /// The corners of the focus outline, when the box itself has none.
@@ -25,6 +36,9 @@ pub struct Hit<M> {
     size: Option<(f32, f32)> = .None
     axis: Axis = .Row
 }
+
+/// The place of one of `of` controls that stand in rows of `per_row`.
+@derive(Copy, Eq, Show) pub struct Cell { pub at: u64, pub per_row: u64, pub of: u64 }
 
 /// A key of a control and what it does.
 pub struct Key<M> { pub key: ui.KeyIn, pub shift: bool = false, act: Act<M> }
@@ -49,7 +63,7 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
 }
 
 fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
-    let Hit { role, off, on, value, tip, space, keys, group, home, skip, ring, ring_radius, size, axis: _ } = move how
+    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, free: _, twice, focused, pointed, left, ring, ring_radius, size, axis: _ } = move how
     let outside = u.place()
     let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
         if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
@@ -81,10 +95,26 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
             let Key { key: pressed, shift, act: does } = move k
             u.v.on_key(pressed, ui.Mods { shift }, move does)
         }
+        if cell is .Some(c) && c.of > 0 {
+            let end = c.of - 1
+            for (key, to) in [(ui.KeyIn.Left, if c.at > 0 { c.at - 1 } else { 0u64 }), (.Right, std.num.min<u64>(c.at + 1, end)), (.Up, if c.at >= c.per_row { c.at - c.per_row } else { 0u64 }), (.Down, std.num.min<u64>(c.at + c.per_row, end)), (.Home, 0u64), (.End, end)] {
+                u.v.on_key(key, ui.Mods {}, .Own { own: .Cell { grid: group, to } })
+            }
+        }
+        if twice is .Some(m) {
+            u.v.on_input { move e => match e.kind {
+                .Down { button, clicks, .. } => if button == .Left && clicks == 2 { ui.Reply<Act<M>>.Send(.Say { msg: m.clone() }) } else { .Pass }
+                _ => .Pass
+            } }
+        }
     }
     if !u.v.is_probe {
         if !dead || !skip { u.frame.stops.push(Stop { id: s.hit, group, home, layer: outside.layer }) }
         u.frame.keys.push((key.clone(), s.hit))
+        if focused is .Some(m) { u.frame.arrives.push((s.hit, m.clone())) }
+        if cell is .Some(c) { u.frame.cells.push((group, c.at, s.hit)) }
+        if left is .Some(m) { u.frame.leaving.push(Leaving<M> { id: s.hit, msg: m.clone() }) }
+        if s.over { if pointed is .Some(m) { u.frame.points.push((s.hit, m.clone(), left.clone())) } }
         u.held_by(s.hit)
         let _ = u.see(Seen { id: s.hit, key: key.clone(), role, name: name.clone(), value: move value, off: off.clone(), on })
         let says = if off is .Some(why) { why.clone() } else { move tip }
@@ -174,12 +204,15 @@ fn typed_key(text: str, mods: ui.Mods) -> Option<nz.ui.keys.Press> {
 }
 
 fn Ui.under_lock<M: std.Storable + std.Clone>(u: Ui<M>, move how: Hit<M>) -> Hit<M> {
-    if u.locked_by() is .Some(why) { how.off = .Some(why) }
+    if !how.free && u.locked_by() is .Some(why) { how.off = .Some(why) }
     how
 }
 
 /// Whether the pointer is over the control being drawn.
 pub fn Ui.pointed<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.place().lit }
+
+/// Whether the pointer is over a control that is about to be drawn, for a look of its own.
+pub fn Ui.points_at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> bool { u.v.hover_within(u.child_id(key)) }
 
 fn Ui.dimmed<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {
     if !on { return }

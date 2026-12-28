@@ -30,6 +30,8 @@ pub enum Own {
     /// The keyboard leaves the control.
     Leave
     Focus { id: ui.Id }
+    /// The keyboard goes to a place of a grid.
+    Cell { grid: ui.Id, to: u64 }
     /// Tab, to the next stop of the layer on top.
     Step { back: bool }
     OpenMenu { menu: OpenMenu }
@@ -115,6 +117,9 @@ pub struct Frame<M> {
     tips: Vec<Tip> = []
     stops: Vec<Stop> = []
     leaving: Vec<Leaving<M>> = []
+    arrives: Vec<(ui.Id, M)> = []
+    cells: Vec<(ui.Id, u64, ui.Id)> = []
+    points: Vec<(ui.Id, M, Option<M>)> = []
     says: Vec<M> = []
     told: Vec<u64> = []
     tops: Vec<(u64, u64)> = []
@@ -135,6 +140,7 @@ pub struct Frame<M> {
     toasts: Option<ui.Id> = .None
     moving: bool = false
     scrollers: Vec<ui.Id> = []
+    named: Vec<(str, ui.Id)> = []
     held: Vec<(ui.Id, ui.Id)> = []
     faces: Vec<str> = []
 }
@@ -155,6 +161,7 @@ pub struct Memory {
     tip: Option<ShownTip> = .None
     toasts: Vec<Toast> = []
     pictures: Map<str, ui.ImageId> = Map.new()
+    sizes: Map<str, (u64, u64)> = Map.new()
     missing: Vec<str> = []
     films: Map<str, (u64, f32)> = Map.new()
     plays: Map<u64, u64> = Map.new()
