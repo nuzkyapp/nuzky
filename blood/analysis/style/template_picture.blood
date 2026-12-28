@@ -1,0 +1,318 @@
+/// What the picture of a finished video does: its cuts, zooms, dissolves and cutaways.
+namespace nz.analysis.style.template
+
+/// A frame differs from the one before by this many times the motion around it, and by at least `CUT_FLOOR` grey levels on
+/// average, at a cut.
+priv const CUT_RATIO: f32 = 3.0
+priv const CUT_FLOOR: f32 = 8.0
+/// Frames on either side whose changes are the motion a cut stands out from.
+priv const MOTION_FRAMES: u64 = 8
+/// Two changes of the picture closer than this are one.
+priv const MIN_SHOT_US: i64 = 200000
+/// Two pictures that fit each other this well, at some zoom and place, show the same thing.
+priv const SAME: f32 = 0.75
+/// Without zooming, two frames this alike are one picture.
+priv const ALIKE: f32 = 0.8
+/// A smaller change of size is no zoom.
+priv const MIN_ZOOM: f32 = 1.05
+/// A dissolve's middle is compared with the frames this far before and after it.
+priv const DISSOLVE_FRAMES: u64 = 9
+/// Pictures the main one is compared with, the most seen first.
+priv const COMPARED: u64 = 12
+/// Another picture on screen in `ANGLE_SHOTS` shots or more, together at least this share of the time, is a second camera
+/// rather than cutaways.
+priv const ANGLE_SHARE: f64 = 0.25
+priv const ANGLE_SHOTS: u64 = 3
+/// A shot this long is checked for a slow zoom from its start to its end.
+priv const SLOW_SHOT_US: i64 = 1500000
+
+/// A zoom says how much larger the picture is after it.
+@derive(Copy, Eq, Show) enum Kind { Cut, Jump, Zoom(f32), Dissolve }
+
+@derive(Copy, Eq, Show) struct Change { time_us: i64, kind: Kind }
+
+/// What the picture does over the time measured.
+struct PictureFacts {
+    changes: Vec<Change> = []
+    /// Shot lengths, in order.
+    shots: Vec<i64> = []
+    dissolve_us: Vec<i64> = []
+    /// Shots of the main picture that end larger or smaller than they start: when, and how much.
+    slow_zooms: Vec<(i64, f32)> = []
+    /// Shots away from the main picture, outside other cameras: start and length.
+    cutaways: Vec<(i64, i64)> = []
+    cutaway_share: Option<f64> = .None
+    angles: u64 = 0
+    captions: Vec<nz.analysis.style.Caption> = []
+    caption_band: Option<nz.analysis.style.Band> = .None
+}
+
+fn median(move values: Vec<f32>) -> f32 {
+    if values.is_empty() { return 0.0 }
+    nz.analysis.audio.sort_floats(mut values)
+    values[values.len() / 2]
+}
+
+priv fn correlation(n: f64, sa: f64, sb: f64, saa: f64, sbb: f64, sab: f64) -> f32 {
+    if n == 0.0 { return 0.0 }
+    let cov = sab - sa * sb / n
+    let spread = std.f64.max((saa - sa * sa / n) * (sbb - sb * sb / n), 1e-6)
+    (cov / std.f64.sqrt(spread)).to_f32()
+}
+
+/// Normalised cross-correlation of two frames over the rows that count.
+priv fn alike(a: [u8], b: [u8], keep: [bool]) -> f32 {
+    let (n, sa, sb, saa, sbb, sab) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let width = nz.analysis.style.picture.SMALL_WIDTH
+    for row in 0..keep.len {
+        if !keep[row] { continue }
+        let (p, q) = (a[row * width..(row + 1) * width], b[row * width..(row + 1) * width])
+        for i in 0..width {
+            let (x, y) = (p[i].to_u64(), q[i].to_u64())
+            sa += x
+            sb += y
+            saa += x * x
+            sbb += y * y
+            sab += x * y
+        }
+        n += width
+    }
+    correlation(n.to_f64(), sa.to_f64(), sb.to_f64(), saa.to_f64(), sbb.to_f64(), sab.to_f64())
+}
+
+/// `alike` of `a` with the average of `b` and `c`.
+priv fn alike_to_both(a: [u8], b: [u8], c: [u8], keep: [bool]) -> f32 {
+    let (n, sa, sb, saa, sbb, sab) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let width = nz.analysis.style.picture.SMALL_WIDTH
+    for row in 0..keep.len {
+        if !keep[row] { continue }
+        let p = a[row * width..(row + 1) * width]
+        let (q, r) = (b[row * width..(row + 1) * width], c[row * width..(row + 1) * width])
+        for i in 0..width {
+            let (x, twice) = (p[i].to_u64(), q[i].to_u64() + r[i].to_u64())
+            sa += x
+            sb += twice
+            saa += x * x
+            sbb += twice * twice
+            sab += x * twice
+        }
+        n += width
+    }
+    correlation(n.to_f64(), sa.to_f64(), sb.to_f64() / 2.0, saa.to_f64(), sbb.to_f64() / 4.0, sab.to_f64() / 2.0)
+}
+
+/// How well `after` shows `before` again, at whatever zoom and place fit best: the fit, its scale being how much larger
+/// `after` shows it. The search looks for the same or a larger picture, so a zoom out is a zoom in the other way.
+priv fn fit(
+    frames: nz.analysis.style.picture.CutFrames, before: u64, after: u64, keep: [bool],
+) -> nz.analysis.style.picture.Fit {
+    let (a, b) = (frames.gray(before), frames.gray(after))
+    let inwards = nz.analysis.style.picture.Pair { cut: b, raw: a, fit_w: 1.0, fit_h: 1.0, keep }.search()
+    let outwards = nz.analysis.style.picture.Pair { cut: a, raw: b, fit_w: 1.0, fit_h: 1.0, keep }.search()
+    if outwards.score > inwards.score {
+        nz.analysis.style.picture.Fit { scale: 1.0 / outwards.scale, ..outwards }
+    } else {
+        inwards
+    }
+}
+
+priv fn kind_of(fit: nz.analysis.style.picture.Fit) -> Kind {
+    if fit.score < SAME {
+        .Cut
+    } else if fit.scale >= MIN_ZOOM || fit.scale <= 1.0 / MIN_ZOOM {
+        .Zoom(fit.scale)
+    } else {
+        .Jump
+    }
+}
+
+/// How much each frame differs from the one before, in grey levels on average.
+priv fn differences(frames: nz.analysis.style.picture.CutFrames, keep: [bool]) -> Vec<f32> {
+    let pixels: u64 = 0
+    for k in keep { if k { pixels += nz.analysis.style.picture.SMALL_WIDTH } }
+    let out: Vec<f32> = [0.0]
+    for f in 1..frames.times.len() {
+        let sum = nz.analysis.style.picture.difference(frames.small[f - 1], frames.small[f], keep)
+        out.push(sum.to_f32() / std.num.max(pixels, 1).to_f32())
+    }
+    out
+}
+
+/// Cuts: a change far larger than the motion around it, the largest of a few frames.
+priv fn cuts(times: [i64], d: [f32]) -> Vec<u64> {
+    let n = times.len
+    let out: Vec<u64> = []
+    for f in 1..n {
+        if d[f] < CUT_FLOOR { continue }
+        let around: Vec<f32> = []
+        for k in (if f > MOTION_FRAMES { f - MOTION_FRAMES } else { 1u64 })..std.num.min(f + MOTION_FRAMES + 1, n) {
+            if k + 1 < f || k > f + 1 { around.push(d[k]) }
+        }
+        if d[f] < CUT_RATIO * median(around) + 2.0 { continue }
+        let largest = true
+        for k in (if f > 2 { f - 2 } else { 0u64 })..std.num.min(f + 3, n) { if d[k] > d[f] { largest = false } }
+        if !largest { continue }
+        let last = out.len()
+        if last > 0 && times[f] - times[out[last - 1]] < MIN_SHOT_US {
+            if d[f] > d[out[last - 1]] { out[last - 1] = f }
+        } else {
+            out.push(f)
+        }
+    }
+    out
+}
+
+/// Dissolves: runs of frames that are the average of the frames around them, which are two different pictures.
+priv fn dissolves(
+    frames: nz.analysis.style.picture.CutFrames, cuts: [u64], keep: [bool], cancel: std.sync.Atomic<bool>,
+) -> Vec<(u64, u64)> fails { nz.engine.Error } {
+    let n = frames.times.len()
+    let runs: Vec<(u64, u64)> = []
+    if n <= 2 * DISSOLVE_FRAMES { return runs }
+    for f in DISSOLVE_FRAMES..n - DISSOLVE_FRAMES {
+        if f % 300 == 0 && cancel.load(.Relaxed) { fail stopped() }
+        let (a, b) = (f - DISSOLVE_FRAMES, f + DISSOLVE_FRAMES)
+        if std.slice.any(cuts, { c => c > a && c <= b }) { continue }
+        if alike(frames.small[a], frames.small[b], keep) > 0.5 { continue }
+        let blend = alike_to_both(frames.small[f], frames.small[a], frames.small[b], keep)
+        if !(blend >= 0.93) { continue }
+        let near = std.f32.max(alike(frames.small[f], frames.small[a], keep), alike(frames.small[f], frames.small[b], keep))
+        if !(blend > near + 0.05) { continue }
+        let last = runs.len()
+        if last > 0 && f <= runs[last - 1].1 + 2 { runs[last - 1].1 = f } else { runs.push((f, f)) }
+    }
+    runs
+}
+
+/// How long a dissolve around frame `middle` lasts: while the picture keeps changing more than its own motion.
+priv fn dissolve_length(times: [i64], d: [f32], middle: u64, baseline: f32) -> i64 {
+    let (first, last) = (middle, middle)
+    while first > 1 && d[first] > baseline { first -= 1 }
+    while last + 1 < times.len && d[last + 1] > baseline { last += 1 }
+    times[last] - times[first]
+}
+
+/// Shots that show one picture: the frame it is known by, their length together and their numbers.
+priv struct Group { frame: u64, length_us: i64, shots: Vec<u64> }
+
+priv fn by_length(a: Group, b: Group) -> std.Ordering {
+    if a.length_us != b.length_us { b.length_us.cmp(a.length_us) } else { a.shots[0].cmp(b.shots[0]) }
+}
+
+/// Shots of the same picture, zoomed or not: first by how alike their middles are, then the pictures seen most are compared
+/// at any zoom, so a punch-in is still the main picture.
+priv fn groups(
+    frames: nz.analysis.style.picture.CutFrames, middles: [u64], shots: [i64], keep: [bool], cancel: std.sync.Atomic<bool>,
+) -> Vec<Group> fails { nz.engine.Error } {
+    let found: Vec<Group> = []
+    for shot in 0..middles.len {
+        let same = found.find_index { g => alike(frames.small[middles[shot]], frames.small[g.frame], keep) >= ALIKE }
+        if same is .Some(g) {
+            found[g].length_us += shots[shot]
+            found[g].shots.push(shot)
+        } else {
+            found.push(Group { frame: middles[shot], length_us: shots[shot], shots: [shot] })
+        }
+    }
+    found.sort_by { a, b => by_length(a, b) }
+    let out: Vec<Group> = []
+    for group in found {
+        if cancel.load(.Relaxed) { fail stopped() }
+        let same: Option<u64> = .None
+        if out.len() < COMPARED {
+            for i in 0..std.num.min(out.len(), 3) {
+                if fit(frames, out[i].frame, group.frame, keep).score >= SAME { same = .Some(i); break }
+            }
+        }
+        if same is .Some(g) {
+            out[g].length_us += group.length_us
+            for shot in group.shots { out[g].shots.push(shot) }
+        } else {
+            out.push(group.clone())
+        }
+    }
+    out
+}
+
+priv fn frame_at(times: [i64], t: i64) -> u64 {
+    std.num.min(std.num.max(times.partition_point({ x => x <= t }), 1) - 1, times.len - 1)
+}
+
+/// What the picture does. `frames` has at least one.
+fn measure_picture(
+    frames: nz.analysis.style.picture.CutFrames, measured_us: i64, cancel: std.sync.Atomic<bool>,
+) -> PictureFacts needs { std.tasks.Tasks } fails { nz.engine.Error } {
+    let (captions, caption_band) = nz.analysis.style.picture.captions(frames)
+    let keep = nz.analysis.style.picture.keep_rows(frames.small_height, caption_band)
+    let times = frames.times.view_of()
+    let n = times.len
+    let frame_us = if n > 1 { (times[n - 1] - times[0]) / (n.to_i64() - 1) } else { 33333 }
+    let end_us = std.num.min(times[n - 1] + frame_us, std.num.max(measured_us, times[n - 1] + 1))
+    let d = differences(frames, keep)
+    let cuts = cuts(times, d)
+    if cancel.load(.Relaxed) { fail stopped() }
+    // Stopped, the rest is skipped, and the result goes unused.
+    let kinds = std.tasks.par_map<u64, Kind>(cuts, { f =>
+        if cancel.load(.Relaxed) { Kind.Cut } else { kind_of(fit(frames, f - 1, f, keep)) }
+    })
+    if cancel.load(.Relaxed) { fail stopped() }
+    let changes: Vec<Change> = []
+    for i in 0..cuts.len() { changes.push(Change { time_us: times[cuts[i]], kind: kinds[i] }) }
+    let moving = d.clone()
+    moving.retain { v => v > 0.0 }
+    let baseline = std.f32.max(median(moving) * 2.0, 0.8)
+    let dissolve_us: Vec<i64> = []
+    for (first, last) in dissolves(frames, cuts, keep, cancel)? {
+        let middle = (first + last) / 2
+        dissolve_us.push(dissolve_length(times, d, middle, baseline))
+        changes.push(Change { time_us: times[middle], kind: .Dissolve })
+    }
+    changes.sort_by_key { c => c.time_us }
+    let bounds: Vec<i64> = [times[0]]
+    for c in changes { bounds.push(c.time_us) }
+    bounds.push(end_us)
+    let (shots, middles) = (std.Vec.new<i64>(), std.Vec.new<u64>())
+    for i in 1..bounds.len() {
+        shots.push(bounds[i] - bounds[i - 1])
+        middles.push(frame_at(times, (bounds[i - 1] + bounds[i]) / 2))
+    }
+    let out = PictureFacts { changes, dissolve_us, captions, caption_band }
+    let main_shots = sort_shots(mut out, groups(frames, middles, shots, keep, cancel)?, bounds, shots)
+    if cancel.load(.Relaxed) { fail stopped() }
+    // Slow zooms: a shot of the main picture that ends larger or smaller than it starts, without a cut.
+    let slow = std.tasks.par_map<u64, Option<(i64, f32)>>(main_shots, { shot =>
+        if shots[shot] < SLOW_SHOT_US || cancel.load(.Relaxed) { return .None }
+        let (first, last) = (frame_at(times, bounds[shot] + 250000), frame_at(times, bounds[shot + 1] - 250000))
+        if kind_of(fit(frames, first, last, keep)) is .Zoom(scale) { .Some((bounds[shot], scale)) } else { .None }
+    })
+    for zoom in slow { if zoom is .Some(z) { out.slow_zooms.push(z) } }
+    out.slow_zooms.sort_by_key { z => z.0 }
+    if cancel.load(.Relaxed) { fail stopped() }
+    out.shots = shots
+    out
+}
+
+/// Tells the main picture from cutaways and other cameras, and answers the shots of the main one.
+priv fn sort_shots(mut out: PictureFacts, groups: [Group], bounds: [i64], shots: [i64]) -> Vec<u64> {
+    let total: i64 = 0
+    for s in shots { total += s }
+    total = std.num.max(total, 1)
+    let main: u64 = 0
+    for i in 0..groups.len { if groups[i].length_us > groups[main].length_us { main = i } }
+    let away: i64 = 0
+    for i in 0..groups.len {
+        if i == main { continue }
+        let share = groups[i].length_us.to_f64() / total.to_f64()
+        if groups[i].shots.len() >= ANGLE_SHOTS && share >= ANGLE_SHARE {
+            out.angles += 1
+            continue
+        }
+        for shot in groups[i].shots {
+            out.cutaways.push((bounds[shot], shots[shot]))
+            away += shots[shot]
+        }
+    }
+    out.cutaways.sort()
+    out.cutaway_share = .Some(away.to_f64() / total.to_f64())
+    groups[main].shots.clone()
+}

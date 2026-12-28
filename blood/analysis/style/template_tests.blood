@@ -1,0 +1,113 @@
+namespace nz.analysis.style.template
+
+priv const H: u64 = 128
+priv const FRAME_US: i64 = 33333
+
+/// A textured picture: `kind` picks the pattern, `zoom` enlarges it around the middle, `shift` moves it.
+priv fn frame(kind: u32, zoom: f32, shift: f32, drift: f32) -> Vec<u8> {
+    let width = nz.analysis.style.picture.SMALL_WIDTH
+    let tau = std.f32.TAU
+    let out: Vec<u8> = []
+    for y in 0..H {
+        for x in 0..width {
+            let u = 0.5 + ((x.to_f32() + 0.5) / width.to_f32() - 0.5) / zoom + shift
+            let v = 0.5 + ((y.to_f32() + 0.5) / H.to_f32() - 0.5) / zoom
+            let value = match kind {
+                0 => 128.0 + 60.0 * std.f32.sin(tau * (3.0 * u + 1.7 * v + drift)) + 40.0 * std.f32.cos(tau * (5.0 * v - 2.0 * u))
+                    + 25.0 * std.f32.sin(tau * 9.0 * u * v),
+                1 => 120.0 + 90.0 * std.f32.sin(tau * (7.0 * v + drift)) * std.f32.cos(tau * 2.0 * u),
+                _ => 128.0 + 100.0 * std.f32.sin(tau * (11.0 * u - 3.0 * v + drift)),
+            }
+            out.push(std.f32.clamp(value, 0.0, 255.0).to_u8())
+        }
+    }
+    out
+}
+
+priv fn frames(move pictures: Vec<Vec<u8>>) -> nz.analysis.style.picture.CutFrames {
+    let mask: Vec<u64> = Vec.filled<u64>(nz.analysis.style.picture.WORDS * 480, 0)
+    nz.analysis.style.picture.CutFrames {
+        times: Vec.from_fn<i64>(pictures.len(), { i => i.to_i64() * FRAME_US }),
+        masks: Vec.filled<Vec<u64>>(pictures.len(), mask), mask_height: 480, small: pictures, small_height: H,
+    }
+}
+
+priv fn blend(a: [u8], b: [u8], t: f32) -> Vec<u8> {
+    Vec.from_fn<u8>(a.len, { i => std.f32.round(a[i].to_f32() * (1.0 - t) + b[i].to_f32() * t).to_u8() })
+}
+
+priv fn drift(i: u64) -> f32 { i.to_f32() * 0.002 }
+
+test "tells_cuts_jumps_zooms_and_dissolves_apart" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        // A main picture, a jump cut within it, a punch-in, a cutaway and a dissolve back.
+        let pictures: Vec<Vec<u8>> = []
+        for i in 0..40u64 { pictures.push(frame(0, 1.0, 0.0, drift(i))) }
+        for i in 40..80u64 { pictures.push(frame(0, 1.0, 0.06, drift(i))) }
+        for i in 80..120u64 { pictures.push(frame(0, 1.25, 0.06, drift(i))) }
+        for i in 120..150u64 { pictures.push(frame(2, 1.0, 0.0, drift(i))) }
+        let (before, after) = (frame(2, 1.0, 0.0, drift(150)), frame(0, 1.0, 0.0, drift(168)))
+        for k in 0..18u64 { pictures.push(blend(before, after, (k.to_f32() + 0.5) / 18.0)) }
+        for i in 168..220u64 { pictures.push(frame(0, 1.0, 0.0, drift(i))) }
+        let going = std.sync.Atomic.new(false)
+        let facts = measure_picture(frames(pictures), 220 * FRAME_US, going)?
+        let kinds = facts.changes.map { c => c.kind }
+        assert kinds.len() == 4
+        assert kinds[0] == .Jump
+        assert kinds[1] is .Zoom(s) && std.f32.abs(s - 1.25) < 0.05
+        assert kinds[2] == .Cut
+        assert kinds[3] == .Dissolve
+        assert std.i64.abs(facts.changes[3].time_us - 159 * FRAME_US) <= 3 * FRAME_US
+        assert facts.cutaways.len() == 1
+        assert facts.angles == 0
+        assert facts.dissolve_us[0] >= 400000 && facts.dissolve_us[0] <= 800000
+    }
+}
+
+priv fn word(text: str, start_s: f64, end_s: f64) -> nz.model.speech.Word {
+    nz.model.speech.Word { text: "$text", start_us: (start_s * 1e6).to_i64(), end_us: (end_s * 1e6).to_i64(), probability: 1.0 }
+}
+
+test "rules_are_numbers_without_the_videos_words" {
+    let words: Vec<nz.model.speech.Word> = []
+    for i in 0..40u64 {
+        let start = 0.2 + i.to_f64() * 0.8
+        words.push(word(if i % 2 == 0 { "secretword" } else { "another" }, start, start + 0.45))
+    }
+    let changes: Vec<Change> = []
+    for i in 1..15i64 { changes.push(Change { time_us: i * 2000000, kind: if i % 3 == 0 { Kind.Zoom(1.2) } else { Kind.Jump } }) }
+    let picture = PictureFacts { changes, shots: Vec.filled<i64>(15, 2000000), cutaway_share: .Some(0.0) }
+    // The voice at -20 dBFS, and music at -38 under it in the pauses.
+    let levels: Vec<f32> = []
+    for i in 0..600i64 {
+        let t = i * LOUDNESS_WINDOW_US
+        let spoken = std.slice.any(words, { w => w.start_us <= t && t < w.end_us })
+        levels.push(if spoken { -20.0 } else { -38.0 })
+    }
+    let template = write(Facts {
+        name: "reel.mp4", duration_us: 30000000, measured_us: 30000000, width: 1080, height: 1920, picture, words,
+        sound: .Some(Sound { levels, beats: .Some((120.0, 0.6)) }),
+    })
+    assert template.rules.map { r => r.title.clone() } == [
+        "Pauses", "Cuts", "Opening", "Zoom", "Cutaways", "Transitions between shots", "Music under the voice",
+        "Format and length",
+    ]
+    for r in template.rules {
+        assert !r.text.contains("secretword") && !r.text.contains("another")
+        // What a template says to do stays as written.
+        assert nz.analysis.style.form.split(r.title, r.text, r.settings) == .None
+    }
+    assert template.numbers.zoom_ins == 4
+    assert template.numbers.zoom_in_scale == .Some(1.2)
+    assert template.numbers.under_voice_db == .Some(18.0)
+    assert template.rules[3].settings == [nz.analysis.style.Setting.new("Punch in", "1.20x, 8.0 per minute")]
+    let shorten = nz.analysis.style.Setting.new("edit_transcript shorten_pauses_us", "350000")
+    assert template.rules[0].settings == [shorten.clone()]
+    assert std.slice.any(template.unmeasured, { u => u.title == "Captions" })
+
+    let text = template.project_text(["Zoom"])
+    std.test.assert_msg(text.starts_with("# Template: reel.mp4\n"), text)
+    std.test.assert_msg(!text.contains("## Zoom") && !text.contains("Punch in"), text)
+    assert nz.analysis.style.doc.Doc.parse(text).settings().contains(shorten)
+    assert template.style_rules([]).len() == template.rules.len()
+}

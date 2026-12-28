@@ -1,0 +1,430 @@
+/// What the creator cut out of the recordings, sorted into kinds, and what they kept.
+namespace nz.analysis.style.learn
+
+priv const FILLERS_CS: [str; 15] = [
+    "ehm", "hmm", "hm", "eee", "ee", "em", "mmm", "no", "jako", "jakoby", "prostě", "vlastně", "teda", "takže", "jo",
+]
+priv const FILLERS_EN: [str; 13] = [
+    "um", "uh", "erm", "er", "ah", "hmm", "like", "so", "well", "basically", "actually", "literally", "okay",
+]
+/// Word beginnings of asking viewers to comment, follow, like or share.
+priv const CALLS: [str; 17] = [
+    "koment", "napiš", "napišt", "sleduj", "odebír", "sdílej", "lajk", "follow", "odkaz", "link", "bio", "ulož", "comment",
+    "subscrib", "like", "share", "save",
+]
+/// Asks to viewers that mean nothing else, as whole words in a row. A call to action the cut kept counts only on one of
+/// these, because a false keep overrules the guide's default; one it cut counts on any word of `CALLS`, since a false cut
+/// agrees with it.
+priv const ASKS: [str; 38] = [
+    "follow me", "follow us", "follow for", "subscribe", "hit like", "give it a like", "leave a like", "drop a like",
+    "comment below", "comment down", "leave a comment", "drop a comment", "let me know in the comments",
+    "tell me in the comments", "share this video", "share it with a friend", "share this with a friend", "sleduj mě",
+    "sledujte mě", "sleduj nás", "sledujte nás", "odebírej kanál", "odebírejte kanál", "dej lajk", "dejte lajk", "lajkni",
+    "lajkněte", "komentuj", "komentujte", "napiš mi", "napište mi", "napiš do komentářů", "napište do komentářů",
+    "pište do komentářů", "dej vědět do komentářů", "dejte vědět do komentářů", "sdílej to",
+    "sdílejte to",
+]
+
+@derive(Copy, Eq) enum Kind { Restart, Repeat, Filler, Slip, Call, LeadIn, Ending, Dropped }
+
+priv const KINDS: [Kind; 8] = [.Restart, .Repeat, .Dropped, .Slip, .Filler, .LeadIn, .Ending, .Call]
+
+fn Kind.title(k: Kind) -> str {
+    match k {
+        .Restart => "Restarted sentences",
+        .Repeat => "Repeats of something already kept",
+        .Filler => "Filler sounds",
+        .Slip => "Slips and stray words",
+        .Call => "Closing calls to action",
+        .LeadIn => "Talk before the start",
+        .Ending => "Talk after the end",
+        .Dropped => "Dropped passages",
+    }
+}
+
+priv fn Kind.summary(k: Kind) -> str {
+    match k {
+        .Restart => "Cut earlier attempts at a sentence, keep the latest",
+        .Repeat => "Cut repeats of something already kept",
+        .Filler => "Cut sounds without meaning",
+        .Slip => "Cut slips and stray words",
+        .Call => "Cut closing calls to action",
+        .LeadIn => "Start at the first real sentence",
+        .Ending => "End on the last point made",
+        .Dropped => "Leave out side remarks the video does not need",
+    }
+}
+
+/// A video has at most one closing call to action, one lead-in and one ending, so one is enough for a rule.
+priv fn Kind.min_examples(k: Kind) -> u64 { if k is .Call | .LeadIn | .Ending { 1 } else { MIN_EXAMPLES } }
+
+/// What the rule says; `kept` counts the calls to action the cuts kept.
+priv fn Kind.rule(k: Kind, count: u64, kept: u64, duration_us: i64, all: [Removal]) -> str {
+    let total = "$count cut, ${seconds(duration_us)} in total"
+    match k {
+        .Restart => restart_rule(count, total, all),
+        .Repeat => "Something said again after a take of it was already kept: $total. Here the earlier take was kept, so cut the repeat.",
+        .Filler => "Sounds without meaning: $total. Cut them.",
+        .Slip => "One to three words between kept speech that are not part of the sentence: $total. Cut them.",
+        .Call => call_rule(count, kept),
+        .LeadIn => "Anything before the first kept sentence: $total. Start the cut at the first real sentence.",
+        .Ending => "Anything after the last kept sentence: $total. End the cut on the last point made.",
+        .Dropped => {
+            let each = seconds(duration_us / std.num.max(count, 1).to_i64())
+            "Whole sentences said only once and still cut, such as side remarks and points the video does not need: $total, typically $each each. Weigh every sentence against the point of the video; these examples show what this creator leaves out."
+        }
+    }
+}
+
+priv fn restart_rule(count: u64, total: str, all: [Removal]) -> str {
+    let (repeats, shorter) = (0u64, 0u64)
+    for r in all {
+        if r.kind is .Repeat { repeats += 1 }
+        if r.kind is .Restart && r.longer_than_retake { shorter += 1 }
+    }
+    let out = "An attempt at a sentence that the creator then said again: $total. The creator kept the latest attempt $count of ${count + repeats} times"
+    if shorter > 0 {
+        let times = if shorter == 1 { "once" } else { "$shorter times" }
+        out.push(", $times even though an earlier attempt had more words")
+    }
+    out.push(". Cut every earlier attempt, including half sentences that trail off")
+    out.push(if shorter > 0 {
+        ", and keep the latest one even when an earlier attempt is longer or more complete."
+    } else {
+        ", and keep the latest one."
+    })
+    out
+}
+
+priv fn call_rule(count: u64, kept: u64) -> str {
+    let asking = "Asking viewers to comment, follow or share near the end: the creator"
+    if kept > count {
+        "$asking kept $kept of ${count + kept}. Keep them unless the user asks to cut them."
+    } else if kept == count {
+        "$asking cut $count and kept $kept, so there is no clear preference and the guide's default applies. Cut them unless the user asks for one."
+    } else {
+        "$asking cut $count of ${count + kept}. Cut them unless the user asks for one."
+    }
+}
+
+/// A cut-out piece of one recording, one sentence at most.
+struct Removal {
+    kind: Kind
+    duration_us: i64
+    /// A restart whose kept retake has fewer words than this attempt.
+    longer_than_retake: bool
+    /// The words, the last one included.
+    first: u64
+    last: u64
+    example: nz.analysis.style.Moment
+}
+
+fn Removal.holds(r: Removal, source: u64, word: u64) -> bool { r.example.source == source && r.first <= word && word <= r.last }
+
+/// The rules of every kind of removal, and what was seen too rarely for one.
+@overflow(wrap)
+fn cut_rules(
+    sources: [nz.analysis.style.Source], edits: [Edit], removals: [Removal], names: [str],
+    mut rules: Vec<nz.analysis.style.Rule>, mut rare: Vec<str>,
+) {
+    for kind in KINDS {
+        let examples: Vec<nz.analysis.style.Moment> = []
+        let (found, duration_us, shorter) = (0u64, 0i64, false)
+        for r in removals {
+            if r.kind != kind { continue }
+            found += 1
+            duration_us += r.duration_us
+            shorter = shorter || r.longer_than_retake
+            examples.push(r.example.clone())
+        }
+        // Calls to action count both ways: what the cuts kept as well as what they removed.
+        if kind is .Call { for e in kept_calls(sources, edits, removals) { examples.push(e.clone()) } }
+        let kept = examples.len() - found
+        if examples.is_empty() { continue }
+        let title = kind.title()
+        if examples.len() < kind.min_examples() {
+            let seen: Vec<str> = []
+            for i in spread(examples) { seen.push(examples[i].line.clone()) }
+            rare.push("$title, ${examples.len()} seen: ${std.text.join(seen, "; ")}")
+            continue
+        }
+        // Kept as often as cut is a choice too, so it replaces an accepted "keep" or "cut".
+        let call = if kept > found { "keep" } else if kept == found { "mixed" } else { "cut" }
+        let choices: Vec<nz.analysis.style.Choice> = []
+        if kind is .Restart {
+            let longer = if shorter { "yes" } else { "no" }
+            choices.push(nz.analysis.style.Choice.text("Keep the latest attempt even when an earlier one is longer", longer))
+        }
+        if kind is .Call { choices.push(nz.analysis.style.Choice.text("Closing calls to action", call)) }
+        rules.push(nz.analysis.style.Rule {
+            title: title.clone(),
+            summary: match call {
+                "keep" => "Keep closing calls to action",
+                "mixed" => "No clear preference, so cut closing calls to action unless asked",
+                _ => kind.summary(),
+            },
+            text: "### $title\n\n${kind.rule(found, kept, duration_us, removals)}\n\n${say(names, examples)}\n",
+            choices,
+            moments: examples,
+        })
+    }
+}
+
+/// How often the creator kept a sentence said only once: neither an attempt said again, nor a slip or a filler. Next to the
+/// rules about what to cut, this says how much else stays.
+fn said_once(
+    sources: [nz.analysis.style.Source], edits: [Edit], removals: [Removal], names: [str],
+) -> Option<nz.analysis.style.Rule> {
+    let kept: Vec<nz.analysis.style.Moment> = []
+    let total: u64 = 0
+    for e in edits {
+        let source = sources[e.index]
+        for (first, last) in all_sentences(source) {
+            let words = last - first + 1
+            let retaken: u64 = 0
+            for k in first..=last {
+                let again = std.slice.any(removals, { r => r.holds(e.index, k) && r.kind is .Restart | .Repeat | .Filler | .Slip })
+                if again { retaken += 1 }
+            }
+            if retaken * 2 >= words { continue }
+            total += 1
+            if e.kept_in(first, last) * 2 > words { kept.push(kept_sentence(source, e.index, first, last)) }
+        }
+    }
+    if kept.len() < MIN_EXAMPLES { return .None }
+    let share = percent(kept.len(), total)
+    .Some(nz.analysis.style.Rule {
+        title: "Sentences said once",
+        summary: "Keep a sentence said once when unsure; $share were kept",
+        text: "### Sentences said once\n\nOf $total sentences said only once, the creator kept ${kept.len()} ($share). When unsure whether to cut a sentence said once, keep it.\n\n${say(names, kept)}\n",
+        moments: kept,
+    })
+}
+
+priv fn kept_sentence(source: nz.analysis.style.Source, index: u64, first: u64, last: u64) -> nz.analysis.style.Moment {
+    nz.analysis.style.Moment {
+        source: index, time_us: source.words[first].start_us, line: "kept \"${quoted(source, first, last)}\"",
+    }
+}
+
+/// Every cut-out run of words, split into sentences and sorted into kinds.
+fn removals(sources: [nz.analysis.style.Source], edits: [Edit]) -> Vec<Removal> {
+    let out: Vec<Removal> = []
+    for e in edits {
+        let n = e.len()
+        let first_kept: Option<u64> = .None
+        let last_kept: Option<u64> = .None
+        for i in 0..n {
+            if !e.kept(i) { continue }
+            if first_kept is .None { first_kept = .Some(i) }
+            last_kept = .Some(i)
+        }
+        let i: u64 = 0
+        while i < n {
+            if e.kept(i) {
+                i += 1
+                continue
+            }
+            let start = i
+            while i < n && !e.kept(i) { i += 1 }
+            let near = Near { before: kept_before(e, start), after: kept_after(e, i), first_kept, last_kept }
+            for (first, last) in sentences(sources[e.index].words, start, i - 1) {
+                out.push(removal(sources[e.index], e, near, first, last))
+            }
+        }
+    }
+    out
+}
+
+/// What the cut kept around a run of words it dropped.
+priv struct Near { before: Vec<u64>, after: Vec<u64>, first_kept: Option<u64>, last_kept: Option<u64> }
+
+/// Kept words on either side that a retake is looked for in.
+priv const RETAKE_WORDS: u64 = 25
+
+priv fn kept_after(e: Edit, start: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in start..e.len() {
+        if out.len() == RETAKE_WORDS { break }
+        if e.kept(k) { out.push(k) }
+    }
+    out
+}
+
+priv fn kept_before(e: Edit, start: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k = start
+    while k > 0 && out.len() < RETAKE_WORDS {
+        k -= 1
+        if e.kept(k) { out.push(k) }
+    }
+    out.reverse()
+    out
+}
+
+@overflow(wrap)
+priv fn removal(source: nz.analysis.style.Source, e: Edit, near: Near, first: u64, last: u64) -> Removal {
+    let said: Vec<u64> = []
+    for k in first..=last { if !e.tokens[k].is_empty() { said.push(k) } }
+    let start_us = source.words[first].start_us
+    let duration_us = source.words[last].end_us - start_us
+    let leading = !(near.first_kept is .Some(k) && last >= k)
+    let trailing = !(near.last_kept is .Some(k) && first <= k)
+    let late = start_us.to_f64() >= source.recording_us.to_f64() * ENDING_SHARE
+    let retake = shares(e.tokens, said, near.after)
+    let filler = !said.is_empty() && said.find_index { k => !is_filler(e.tokens[k], source.language) } is .None
+    let call = said.find_index { k => is_call(e.tokens[k]) } is .Some(_)
+    let kind: Kind = if filler {
+        .Filler
+    } else if retake is .Some(_) {
+        .Restart
+    } else if (late || trailing) && call {
+        .Call
+    } else if shares(e.tokens, said, near.before) is .Some(_) {
+        .Repeat
+    } else if leading {
+        .LeadIn
+    } else if trailing {
+        .Ending
+    } else if said.len() <= 3 && duration_us <= 1500000 {
+        .Slip
+    } else {
+        .Dropped
+    }
+    let text = quoted(source, first, last)
+    let line = "cut \"$text\" (${seconds(duration_us)})"
+    let longer_than_retake = false
+    if kind is .Restart && retake is .Some(k) {
+        let (from_, to) = whole_retake(source, e, near.after[k])
+        line = "cut \"$text\", kept the retake \"${quoted(source, from_, std.num.min(to, from_ + 11))}\""
+        longer_than_retake = to - from_ < last - first
+    }
+    let example = nz.analysis.style.Moment { source: e.index, time_us: start_us, line }
+    Removal { kind, duration_us, longer_than_retake, first, last, example }
+}
+
+/// The retake that holds word `k`, from the start to the end of its sentence.
+priv fn whole_retake(source: nz.analysis.style.Source, e: Edit, k: u64) -> (u64, u64) {
+    let (first, last) = (k, k)
+    while first > 0 && goes_on(source, e, first - 1) && e.kept(first - 1) { first -= 1 }
+    while last + 1 < e.len() && goes_on(source, e, last) && e.kept(last + 1) { last += 1 }
+    (first, last)
+}
+
+/// Whether the sentence of word `i` goes on with the next one.
+@overflow(wrap)
+priv fn goes_on(source: nz.analysis.style.Source, e: Edit, i: u64) -> bool {
+    !ends_sentence(source.words[i].text) && source.words[i + 1].start_us - source.words[i].end_us < SENTENCE_GAP_US
+}
+
+/// Where `b` first repeats wording of `a`, both numbers of `tokens`: three words in a row, or two whose letters add up to
+/// six or more.
+priv fn shares(tokens: [str], a: [u64], b: [u64]) -> Option<u64> {
+    for k in 0..b.len {
+        for n in [2u64, 3u64] {
+            if k + n > b.len || a.len < n { continue }
+            if n == 2 && std.text.char_count(tokens[b[k]]) + std.text.char_count(tokens[b[k + 1]]) < 6 { continue }
+            for i in 0..=a.len - n {
+                let same = true
+                for j in 0..n { if tokens[a[i + j]] != tokens[b[k + j]] { same = false; break } }
+                if same { return .Some(k) }
+            }
+        }
+    }
+    .None
+}
+
+fn is_filler(token: str, language: str) -> bool {
+    if language == "cs" || language == "sk" {
+        std.slice.any(FILLERS_CS, { f => f == token })
+    } else {
+        std.slice.any(FILLERS_EN, { f => f == token })
+    }
+}
+
+priv fn is_call(token: str) -> bool { std.slice.any(CALLS, { stem => token.starts_with(stem) }) }
+
+/// Sentences near the end of a cut whose kept words ask viewers for something (`ASKS`). A sentence with words cut as a call
+/// to action counts as cut only.
+priv fn kept_calls(
+    sources: [nz.analysis.style.Source], edits: [Edit], removals: [Removal],
+) -> Vec<nz.analysis.style.Moment> {
+    let asks: Vec<Vec<str>> = []
+    for ask in ASKS { asks.push(std.text.split(ask, " ")) }
+    let out: Vec<nz.analysis.style.Moment> = []
+    for e in edits {
+        let source = sources[e.index]
+        let ending = source.alignment.cut_duration_us.to_f64() * ENDING_SHARE
+        for (first, last) in all_sentences(source) {
+            let start: Option<i64> = .None
+            for k in first..=last { if start is .None && e.cut[k] is .Some(p) { start = .Some(p.start_us) } }
+            if !(start is .Some(at) && at.to_f64() >= ending) { continue }
+            if !std.slice.any(asks, { ask => asked(e, ask, first, last) }) { continue }
+            let cut = false
+            for r in removals {
+                if r.kind is .Call && r.example.source == e.index && r.first <= last && first <= r.last { cut = true }
+            }
+            if !cut { out.push(kept_sentence(source, e.index, first, last)) }
+        }
+    }
+    out
+}
+
+/// Whether the cut kept the words of `ask` in a row between two words.
+priv fn asked(e: Edit, ask: [str], first: u64, last: u64) -> bool {
+    let at = first
+    while at + ask.len <= last + 1 {
+        let same = true
+        for i in 0..ask.len { if !e.kept(at + i) || e.tokens[at + i] != ask[i] { same = false; break } }
+        if same { return true }
+        at += 1
+    }
+    false
+}
+
+priv struct Heard { word: str, heard: u64 = 0, cut: u64 = 0, examples: Vec<nz.analysis.style.Moment> = [] }
+
+/// How often each filler word is cut where it is heard.
+fn fillers(sources: [nz.analysis.style.Source], edits: [Edit], names: [str]) -> Option<nz.analysis.style.Rule> {
+    let rows: Vec<Heard> = []
+    for e in edits {
+        let source = sources[e.index]
+        for i in 0..e.len() {
+            if !is_filler(e.tokens[i], source.language) { continue }
+            let at = rows.find_index { r => r.word == e.tokens[i] } ?? rows.len()
+            if at == rows.len() { rows.push(Heard { word: e.tokens[i].clone() }) }
+            let around = quoted(source, if i > 3 { i - 3 } else { 0u64 }, std.num.min(i + 3, e.len() - 1))
+            let did = if e.kept(i) { "kept" } else { "cut" }
+            let line = "\"$around\": \"${nz.analysis.style.trimmed(source.words[i])}\" $did"
+            rows[at].heard += 1
+            if !e.kept(i) { rows[at].cut += 1 }
+            rows[at].examples.push(nz.analysis.style.Moment { source: e.index, time_us: source.words[i].start_us, line })
+        }
+    }
+    rows.retain { r => r.heard >= MIN_EXAMPLES }
+    if rows.is_empty() { return .None }
+    rows.sort_by { a, b => if a.heard != b.heard { b.heard.cmp(a.heard) } else { a.word.cmp(b.word) } }
+    let out = "### Filler words\n\nHow often each word that is often filler was cut where it was said. Cut a word the creator usually cuts, keep one the creator usually keeps.\n\n| Word | Heard | Cut |\n|---|---|---|\n"
+    let usually: Vec<str> = []
+    let moments: Vec<nz.analysis.style.Moment> = []
+    for r in rows {
+        out.push("| ${r.word} | ${r.heard} | ${r.cut} (${percent(r.cut, r.heard)}) |\n")
+        if r.cut * 2 > r.heard { usually.push(r.word.clone()) }
+    }
+    out.push("\n")
+    for r in rows {
+        out.push(say(names, r.examples))
+        for e in r.examples { moments.push(e.clone()) }
+    }
+    out.push("\n")
+    let said = std.text.join(usually, ", ")
+    let settings: Vec<nz.analysis.style.Setting> = []
+    if !usually.is_empty() { settings.push(nz.analysis.style.Setting.new("Filler words to cut", said)) }
+    let sorted = usually.clone()
+    sorted.sort()
+    let choice = if sorted.is_empty() { "none" } else { std.text.join(sorted, ", ") }
+    .Some(nz.analysis.style.Rule {
+        title: "Filler words", summary: if usually.is_empty() { "Keep filler words" } else { "Cut $said" }, text: out, settings,
+        choices: [nz.analysis.style.Choice.text("Filler words to cut", choice)], moments,
+    })
+}

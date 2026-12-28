@@ -1,0 +1,343 @@
+/// What a timeline cut in another editor teaches: every recording it hears speech from, in the pieces the editor cut it
+/// into. The timeline says exactly where each piece came from, so nothing is found by sound or picture and every piece
+/// matches fully. B-roll teaches no speech rules.
+///
+/// A piece maps the cut to the recording one to one, so a sped up clip's piece places only its start exactly; its words are
+/// placed at their speed all the same.
+namespace nz.analysis.style
+
+/// A recording the timeline plays, with the words recognised in it.
+pub struct Recording {
+    /// As the timeline's clips name it.
+    pub path: str
+    pub name: str
+    pub language: str
+    pub duration_us: i64
+    pub words: [nz.model.speech.Word]
+}
+
+/// What one recording of a timeline teaches.
+@derive(Eq, Show)
+pub struct Lesson {
+    pub recording: str
+    pub cut: str
+    pub language: str
+    pub recording_us: i64
+    pub words: Vec<nz.model.speech.Word>
+    pub cut_words: Vec<nz.model.speech.Word>
+    pub alignment: Alignment
+    pub picture: Picture
+    pub places: Vec<Option<Place>>
+}
+
+/// The media whose sound the timeline plays, in the order first heard: everything on its audio tracks and on its lowest
+/// video track. Video above that lies over it, as B-roll does.
+pub fn heard_media(timeline: nz.interchange.ImportedTimeline) -> Vec<str> {
+    let lowest = timeline.tracks.find_index { t => t.kind is .Video && !t.clips.is_empty() }
+    let starts: Vec<(i64, str)> = []
+    for i in 0..timeline.tracks.len() {
+        if !(timeline.tracks[i].kind is .Audio) && lowest != .Some(i) { continue }
+        for clip in timeline.tracks[i].clips { if clip.path is .Some(path) { starts.push((clip.start_us, path.clone())) } }
+    }
+    starts.sort_by_key { s => s.0 }
+    let out: Vec<str> = []
+    for (_, path) in starts {
+        if !std.slice.any(out, { known => nz.interchange.path.same(known, path) }) { out.push(path.clone()) }
+    }
+    out
+}
+
+/// The clips that play a recording's sound, in timeline order: on the audio tracks that play it, as editors put a camera's
+/// sound beside its picture, or else on the lowest video track. A clip that only repeats another, such as the recording's
+/// second channel on a track of its own, is left out.
+pub fn speech_clips(
+    timeline: nz.interchange.ImportedTimeline, path: str,
+) -> Vec<view nz.interchange.MediaClip> from { timeline } {
+    let found: Vec<view nz.interchange.MediaClip> = []
+    for i in 0..timeline.tracks.len() {
+        let track: view nz.interchange.Track = timeline.tracks[i]
+        if !(track.kind is .Audio) { continue }
+        for k in 0..track.clips.len() {
+            let clip: view nz.interchange.MediaClip = track.clips[k]
+            if nz.analysis.style.from_timeline.plays(clip, path) { found.push(clip) }
+        }
+    }
+    if found.is_empty() {
+        let lowest = timeline.tracks.find_index { t =>
+            t.kind is .Video && std.slice.any(t.clips, { c => nz.analysis.style.from_timeline.shows(c, path) })
+        }
+        if lowest is .Some(at) {
+            let track: view nz.interchange.Track = timeline.tracks[at]
+            for k in 0..track.clips.len() {
+                let clip: view nz.interchange.MediaClip = track.clips[k]
+                if nz.analysis.style.from_timeline.plays(clip, path) { found.push(clip) }
+            }
+        }
+    }
+    found.sort_by_key { c => (c.start_us, c.end_us()) }
+    found.dedup_by { a, b => nz.analysis.style.from_timeline.repeats(a, b) }
+    found
+}
+
+/// What each recording teaches, in their order, or why it teaches nothing. `cut` names the timeline.
+@overflow(wrap)
+pub fn lessons(
+    timeline: nz.interchange.ImportedTimeline, cut: str, recordings: [Recording],
+) -> Vec<Result<Lesson, str>> {
+    // Every recording word the timeline plays, by the recording.
+    let heard: Vec<Vec<nz.analysis.style.from_timeline.Spoken>> = []
+    // The finished video is the whole timeline, gaps and B-roll included; recordings heard in it share what none of them
+    // plays by how much each plays, so its minutes count once.
+    let played: Vec<i64> = []
+    let all: i64 = 0
+    for r in recordings {
+        let clips = speech_clips(timeline, r.path)
+        let length: i64 = 0
+        if r.words.len > 0 { for c in clips { length += c.duration_us } }
+        heard.push(nz.analysis.style.from_timeline.heard(r.words, clips))
+        played.push(length)
+        all += length
+    }
+    let unheard = std.num.max(timeline.duration_us() - all, 0)
+    let out: Vec<Result<Lesson, str>> = []
+    for k in 0..recordings.len {
+        let share = std.f64.round(unheard.to_f64() * played[k].to_f64() / all.to_f64()).to_i64()
+        out.push(nz.analysis.style.from_timeline.lesson(timeline, cut, recordings, heard, k, played[k] + share))
+    }
+    out
+}
+
+namespace nz.analysis.style.from_timeline
+
+/// A word where a clip plays it: the piece, its times on the timeline and its number in the recording.
+@derive(Copy) struct Spoken { piece: u64, start_us: i64, end_us: i64, word: u64 }
+
+fn shows(clip: nz.interchange.MediaClip, path: str) -> bool { clip.path is .Some(p) && nz.interchange.path.same(p, path) }
+
+fn plays(clip: nz.interchange.MediaClip, path: str) -> bool { shows(clip, path) && clip.speed > 0.0 && clip.volume != .Some(0.0) }
+
+fn repeats(a: nz.interchange.MediaClip, b: nz.interchange.MediaClip) -> bool {
+    a.start_us == b.start_us && a.duration_us == b.duration_us && a.source_in_us == b.source_in_us && a.speed == b.speed
+}
+
+/// The words each clip plays, moved to the timeline: a word is heard when its middle is.
+@overflow(wrap)
+fn heard(words: [nz.model.speech.Word], clips: [view nz.interchange.MediaClip]) -> Vec<Spoken> {
+    let out: Vec<Spoken> = []
+    for piece in 0..clips.len {
+        let clip: view nz.interchange.MediaClip = clips[piece]
+        for i in 0..words.len {
+            let middle = (words[i].start_us + words[i].end_us) / 2
+            if middle < clip.source_in_us || middle >= clip.source_out_us { continue }
+            let start_us = std.num.max(on_timeline(clip, words[i].start_us), clip.start_us)
+            let end_us = std.num.min(on_timeline(clip, words[i].end_us), clip.end_us())
+            out.push(Spoken { piece, start_us, end_us, word: i })
+        }
+    }
+    out.sort_by_key { w => (w.start_us, w.end_us) }
+    out
+}
+
+@overflow(wrap)
+priv fn on_timeline(clip: nz.interchange.MediaClip, t: i64) -> i64 {
+    clip.start_us + std.f64.round((t - clip.source_in_us).to_f64() / clip.speed).to_i64()
+}
+
+/// The pauses between the words of recording `k`: a silence is none while another recording speaks in it.
+priv fn cut_pauses(
+    cut_words: [nz.model.speech.Word], heard: [Vec<Spoken>], k: u64,
+) -> Vec<nz.analysis.Range> {
+    let out = nz.analysis.style.pauses_between(cut_words)
+    out.retain { p =>
+        let free = true
+        for j in 0..heard.len {
+            if j == k { continue }
+            for w in heard[j] { if w.start_us < p.end_us && p.start_us < w.end_us { free = false } }
+        }
+        free
+    }
+    out
+}
+
+@overflow(wrap)
+fn lesson(
+    timeline: nz.interchange.ImportedTimeline, cut: str, recordings: [nz.analysis.style.Recording], heard: [Vec<Spoken>],
+    k: u64, cut_duration_us: i64,
+) -> Result<nz.analysis.style.Lesson, str> {
+    let words = recordings[k].words
+    if words.len == 0 { return .Err("no speech was recognised in it") }
+    let clips = nz.analysis.style.speech_clips(timeline, recordings[k].path)
+    if clips.is_empty() { return .Err("the timeline does not play its sound") }
+    if heard[k].is_empty() { return .Err("none of its speech plays in the timeline") }
+    let places: Vec<Option<nz.analysis.style.Place>> = Vec.filled<Option<nz.analysis.style.Place>>(words.len, .None)
+    let cut_words: Vec<nz.model.speech.Word> = []
+    let left = words.len
+    for w in heard[k] {
+        if places[w.word] is .None {
+            places[w.word] = .Some(nz.analysis.style.Place { piece: w.piece, start_us: w.start_us, end_us: w.end_us })
+            left -= 1
+        }
+        let word = words[w.word].clone()
+        word.start_us = w.start_us
+        word.end_us = w.end_us
+        cut_words.push(word)
+    }
+    if clips.len() == 1 && left == 0 { return .Err("the timeline plays all of it, so nothing was cut") }
+    let pieces: Vec<nz.analysis.style.Piece> = []
+    for i in 0..clips.len() {
+        let c: view nz.interchange.MediaClip = clips[i]
+        pieces.push(nz.analysis.style.Piece { start_us: c.start_us, end_us: c.end_us(), offset_us: c.source_in_us - c.start_us })
+    }
+    let alignment = nz.analysis.style.Alignment {
+        pieces, matched: 1.0, cut_duration_us, cut_pauses: cut_pauses(cut_words, heard, k),
+        recording_pauses: nz.analysis.style.pauses_between(words),
+    }
+    .Ok(nz.analysis.style.Lesson {
+        recording: recordings[k].name.clone(), cut: "$cut", language: recordings[k].language.clone(),
+        recording_us: recordings[k].duration_us, words: words.to_vec(), cut_words, alignment,
+        picture: picture(timeline, recordings[k].path, clips), places,
+    })
+}
+
+/// The captions said over the recording, where they sit and how they look, and how the recording's picture is framed and
+/// zoomed, as far as the timeline says.
+@overflow(wrap)
+priv fn picture(
+    timeline: nz.interchange.ImportedTimeline, path: str, heard: [view nz.interchange.MediaClip],
+) -> nz.analysis.style.Picture {
+    let captions: Vec<nz.analysis.style.Caption> = []
+    let heights: Vec<f32> = []
+    let looks: Vec<nz.analysis.style.CaptionLook> = []
+    let to_reel: f32 = if timeline.size is .Some(size) {
+        1080.0 / std.num.max(std.num.min(size.0, size.1), 1).to_f32()
+    } else {
+        1.0
+    }
+    for track in timeline.tracks {
+        for c in track.texts {
+            let middle = c.start_us + c.duration_us / 2
+            if !std.slice.any(heard, { h => h.start_us <= middle && middle < h.end_us() }) { continue }
+            captions.push(nz.analysis.style.Caption {
+                start_us: c.start_us, end_us: c.start_us + c.duration_us, words: nz.unicode.split_whitespace(c.text).len(),
+            })
+            if c.transform is .Some(t) { heights.push(0.5 + t.y) }
+            if look(c, to_reel) is .Some(drawn) { looks.push(drawn) }
+        }
+    }
+    captions.sort_by_key { c => c.start_us }
+    nz.analysis.audio.sort_floats(mut heights)
+    let caption_band: Option<nz.analysis.style.Band> = .None
+    if !heights.is_empty() {
+        let middle = heights[heights.len() / 2]
+        caption_band = .Some(nz.analysis.style.Band { top: middle, bottom: middle })
+    }
+    let (framing, zooms) = framing(timeline, path)
+    let skipped: Option<str> = .None
+    if caption_band is .None && framing.is_empty() {
+        skipped = .Some("the timeline does not say where its captions sit or how its picture is framed")
+    }
+    nz.analysis.style.Picture {
+        skipped, captions, caption_band, framing, zooms, look: nz.analysis.style.CaptionLook.most_common(looks),
+    }
+}
+
+/// How the caption is drawn. An imported timeline does not carry its box, highlight, key words, case and alignment.
+priv fn look(text: nz.interchange.TextClip, to_reel: f32) -> Option<nz.analysis.style.CaptionLook> {
+    let .Some(style) = text.style else { return .None }
+    let scale: f32 = if text.transform is .Some(t) { t.scale } else { 1.0 }
+    let outline: Option<nz.analysis.style.Outline> = .None
+    if style.outline is .Some(drawn) {
+        outline = .Some(nz.analysis.style.Outline { color: drawn.0.clone(), width: std.f32.round(drawn.1 * scale * to_reel) })
+    }
+    // Blur and distance follow the size, so they stay as they are.
+    let shadow: Option<nz.model.TextShadow> = .None
+    if style.shadow is .Some(s) {
+        shadow = .Some(nz.model.TextShadow {
+            color: s.color.clone(), opacity: s.opacity, blur: s.blur, distance: s.distance, angle: s.angle,
+        })
+    }
+    .Some(nz.analysis.style.CaptionLook {
+        font: style.font.clone(), size: std.f32.round(style.size * scale * to_reel), color: style.color.clone(),
+        bold: style.bold, outline, shadow, letter_spacing: style.letter_spacing, line_spacing: style.line_spacing,
+    })
+}
+
+/// Where the clip's picture sits `at_us` from its start, between its keyframes.
+@overflow(wrap)
+priv fn transform_at(clip: nz.interchange.MediaClip, at_us: i64) -> Option<nz.interchange.Transform> {
+    let keys = clip.keyframes.view_of()
+    let .Some(next) = clip.keyframes.find_index { k => k.at_us > at_us } else {
+        return if keys.len > 0 { .Some(keys[keys.len - 1].transform) } else { clip.transform }
+    }
+    if next == 0 { return .Some(keys[0].transform) }
+    let (a, b) = (keys[next - 1], keys[next])
+    let f = (at_us - a.at_us).to_f32() / (b.at_us - a.at_us).to_f32()
+    let (s, e) = (a.transform, b.transform)
+    .Some(nz.interchange.Transform {
+        scale: s.scale + (e.scale - s.scale) * f, x: s.x + (e.x - s.x) * f, y: s.y + (e.y - s.y) * f,
+        rotation: s.rotation + (e.rotation - s.rotation) * f,
+    })
+}
+
+priv fn scale_at(clip: nz.interchange.MediaClip, at_us: i64) -> f32 {
+    if transform_at(clip, at_us) is .Some(t) { t.scale } else { 1.0 }
+}
+
+priv fn is_framed(clip: nz.interchange.MediaClip, path: str) -> bool { shows(clip, path) && clip.transform is .Some(_) }
+
+/// Framing of the recording's picture over time, on the lowest video track that shows it, and its zoom changes: at a cut, or
+/// a gradual move between keyframes. Nothing when the timeline does not say where its pictures sit.
+@overflow(wrap)
+priv fn framing(
+    timeline: nz.interchange.ImportedTimeline, path: str,
+) -> (Vec<nz.analysis.style.Framing>, Vec<nz.analysis.style.ZoomChange>) {
+    let framing: Vec<nz.analysis.style.Framing> = []
+    let zooms: Vec<nz.analysis.style.ZoomChange> = []
+    let track = timeline.tracks.find_index { t => t.kind is .Video && std.slice.any(t.clips, { c => is_framed(c, path) }) }
+    let .Some(at) = track else { return (framing, zooms) }
+    let all = timeline.tracks[at].clips.view_of()
+    let clips: Vec<u64> = []
+    for i in 0..all.len { if is_framed(all[i], path) { clips.push(i) } }
+    clips.sort_by_key { i => all[i].start_us }
+    for i in 0..clips.len() {
+        let clip: view nz.interchange.MediaClip = all[clips[i]]
+        let t = clip.start_us + nz.analysis.style.picture.EDGE_US
+        while t < clip.end_us() - nz.analysis.style.picture.EDGE_US {
+            if transform_at(clip, t - clip.start_us) is .Some(f) {
+                framing.push(nz.analysis.style.Framing { time_us: t, scale: f.scale, x: f.x, y: f.y })
+            }
+            t += nz.analysis.style.picture.SAMPLE_US
+        }
+        if i + 1 < clips.len() && std.i64.abs(all[clips[i + 1]].start_us - clip.end_us()) < 1000 {
+            let next: view nz.interchange.MediaClip = all[clips[i + 1]]
+            let (from_, to) = (scale_at(clip, clip.duration_us - 1), scale_at(next, 0))
+            if std.f32.abs(to - from_) >= nz.analysis.style.picture.MIN_ZOOM {
+                zooms.push(nz.analysis.style.ZoomChange {
+                    start_us: next.start_us, end_us: next.start_us, from: from_, to, at_cut: true,
+                })
+            }
+        }
+        moves(clip, mut zooms)
+    }
+    zooms.sort_by_key { z => z.start_us }
+    (framing, zooms)
+}
+
+/// One move while the scale keeps going the same way, however many keyframes of where the picture sits lie along it.
+@overflow(wrap)
+priv fn moves(clip: nz.interchange.MediaClip, mut zooms: Vec<nz.analysis.style.ZoomChange>) {
+    let keys = clip.keyframes.view_of()
+    let i: u64 = 0
+    while i + 1 < keys.len {
+        let first = keys[i + 1].transform.scale - keys[i].transform.scale
+        let j = i + 1
+        while j + 1 < keys.len && (keys[j + 1].transform.scale - keys[j].transform.scale) * first > 0.0 { j += 1 }
+        let (from_, to) = (keys[i].transform.scale, keys[j].transform.scale)
+        if std.f32.abs(to - from_) >= nz.analysis.style.picture.MIN_ZOOM {
+            let start_us = clip.start_us + std.num.clamp(keys[i].at_us, 0, clip.duration_us)
+            let end_us = clip.start_us + std.num.clamp(keys[j].at_us, 0, clip.duration_us)
+            zooms.push(nz.analysis.style.ZoomChange { start_us, end_us, from: from_, to, at_cut: false })
+        }
+        i = j
+    }
+}

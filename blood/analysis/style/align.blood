@@ -1,0 +1,447 @@
+/// Finds where every moment of a finished cut came from in its recording, by sound alone. Words recognised twice can
+/// differ, retakes repeat the same words, and a cut can drop half a sentence, so text cannot place a cut reliably; the
+/// sound of the same moment can.
+namespace nz.analysis.style
+
+/// A continuous piece of the recording in the cut: cut time `start_us..end_us` plays recording time
+/// `start_us + offset_us..end_us + offset_us`.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Piece {
+    pub start_us: i64
+    pub end_us: i64
+    pub offset_us: i64
+}
+
+@overflow(wrap)
+pub fn Piece.source(p: Piece) -> nz.analysis.Range {
+    nz.analysis.Range { start_us: p.start_us + p.offset_us, end_us: p.end_us + p.offset_us }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Alignment {
+    /// In cut order.
+    pub pieces: Vec<Piece>
+    /// Share of the cut's speech found in the recording, 0..=1.
+    pub matched: f32
+    pub cut_duration_us: i64
+    /// Silences between speech, in the cut's time and in the recording's.
+    pub cut_pauses: Vec<nz.analysis.Range>
+    pub recording_pauses: Vec<nz.analysis.Range>
+}
+
+/// The piece a recording word plays in, and its start and end in the cut. Its JSON is `[piece, start_us, end_us]`.
+@derive(Copy, Eq, Show) pub struct Place { pub piece: u64, pub start_us: i64, pub end_us: i64 }
+
+impl std.Json for Place {
+    fn to_json(p: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(p.piece, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(p.start_us, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(p.end_us, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let piece: u64 = item(bytes, mut at, depth, 0, 3)?
+        let start_us: i64 = item(bytes, mut at, depth, 1, 3)?
+        let end_us: i64 = item(bytes, mut at, depth, 2, 3)?
+        Place { piece, start_us, end_us }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Place") }
+}
+
+@overflow(wrap)
+priv fn middle(word: nz.model.speech.Word) -> i64 { (word.start_us + word.end_us) / 2 }
+
+/// Where a recording word plays in the cut, if its middle was kept. A cut found by sound can land a few frames off, so
+/// the middle may be that close outside the piece.
+@overflow(wrap)
+priv fn by_sound(a: Alignment, word: nz.model.speech.Word) -> Option<Place> {
+    let middle = middle(word)
+    for i in 0..a.pieces.len() {
+        let p = a.pieces[i]
+        let source = p.source()
+        if source.start_us - nz.analysis.style.align.EDGE_US <= middle && middle < source.end_us + nz.analysis.style.align.EDGE_US {
+            let start = std.num.clamp(word.start_us - p.offset_us, p.start_us, p.end_us)
+            return .Some(Place { piece: i, start_us: start, end_us: std.num.clamp(word.end_us - p.offset_us, start, p.end_us) })
+        }
+    }
+    .None
+}
+
+/// Where each recording word plays in the cut. Recognition times can be most of a second off next to a pause, which is
+/// exactly where cuts are; so a word the sound does not place still counts as kept when the cut's own recognition heard
+/// the same word that close to it.
+pub fn Alignment.places(
+    a: Alignment, words: [nz.model.speech.Word], cut_words: [nz.model.speech.Word],
+) -> Vec<Option<Place>> {
+    let places: Vec<Option<Place>> = []
+    let tokens: Vec<str> = []
+    for w in words {
+        places.push(by_sound(a, w))
+        tokens.push(token(w.text))
+    }
+    let heard = nz.analysis.style.align.heard_in(a.pieces, cut_words)
+    for i in 0..words.len {
+        if places[i] is .Some(_) { let _ = nz.analysis.style.align.claim(mut heard, tokens[i], words[i].start_us) }
+    }
+    for i in 0..words.len {
+        if places[i] is .Some(_) { continue }
+        let .Some(k) = nz.analysis.style.align.claim(mut heard, tokens[i], words[i].start_us) else { continue }
+        let cut = cut_words[heard[k].word]
+        let end_us = std.num.max(cut.end_us, cut.start_us)
+        places[i] = .Some(Place { piece: heard[k].piece, start_us: cut.start_us, end_us })
+    }
+    places
+}
+
+/// The share of the cut's recognised words that the recording says where the sound places them; none without words.
+/// Speech of another recording can sound alike to the matching of sound alone, but its words are not there.
+@overflow(wrap)
+pub fn Alignment.words_found(
+    a: Alignment, words: [nz.model.speech.Word], cut_words: [nz.model.speech.Word],
+) -> Option<f32> {
+    if words.len == 0 || cut_words.len == 0 { return .None }
+    let tokens: Vec<str> = []
+    for w in words { tokens.push(token(w.text)) }
+    let found: u64 = 0
+    for h in nz.analysis.style.align.heard_in(a.pieces, cut_words) {
+        if h.token.is_empty() { continue }
+        for i in 0..words.len {
+            if tokens[i] == h.token && nz.analysis.style.align.near(words[i].start_us, h.at) {
+                found += 1
+                break
+            }
+        }
+    }
+    .Some(found.to_f32() / cut_words.len.to_f32())
+}
+
+/// Places every part of `cut` in `recording`. Order may change: a hook moved to the front is found too.
+pub fn align(
+    recording: nz.model.Asset, cut: nz.model.Asset, cache: str, cancelled: () -> bool,
+) -> Alignment needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let source = nz.analysis.style.align.features(recording, cache, { => cancelled() })?
+    let target = nz.analysis.style.align.features(cut, cache, { => cancelled() })?
+    if source.is_empty() || target.is_empty() {
+        fail nz.engine.Error.new("NO_AUDIO: the recording or the cut has no sound")
+    }
+    let offsets = nz.analysis.style.align.candidates(source, target, { => cancelled() })?
+    let states = nz.analysis.style.align.viterbi(source, target, offsets)
+    let (pieces, matched) = nz.analysis.style.align.pieces(target, states, offsets)
+    Alignment {
+        pieces, matched, cut_duration_us: cut.duration_us,
+        cut_pauses: nz.analysis.style.align.pauses(target),
+        recording_pauses: nz.analysis.style.align.pauses(source),
+    }
+}
+
+namespace nz.analysis.style.align
+
+/// One feature frame every 10 ms.
+priv const FRAME_US: i64 = 10000
+/// 16 kHz mono samples per frame.
+priv const HOP: u64 = 160
+priv const BANDS: u64 = 8
+/// Band centres in Hz. Each frame keeps the log energy of these bands.
+priv const CENTRES: [f32; 8] = [200.0, 400.0, 700.0, 1100.0, 1700.0, 2600.0, 4000.0, 6000.0]
+/// Bands this far (log10) below a frame's loudest band count as equally quiet.
+priv const RANGE: f32 = 3.0
+/// Frames are speech when their loudest band is within this (log10) of the file's speech level.
+priv const SPEECH: f32 = -1.2
+/// A search window of 0.3 s of the cut, moved by 0.15 s: short enough for a spliced word or two.
+priv const CHUNK: u64 = 30
+priv const CHUNK_HOP: u64 = 15
+/// Cost of jumping to another place in the recording, in frame costs.
+priv const SWITCH: f32 = 4.0
+/// Per-frame cost of cut sound found nowhere in the recording, such as added music.
+priv const UNMATCHED: f32 = 0.7
+/// How far outside a piece a kept word's middle may be.
+const EDGE_US: i64 = 50000
+/// How far apart two recognitions of the same spoken word can place it.
+priv const RECOGNITION_US: i64 = 1000000
+/// Frames this far (log10) below the file's speech level are silence.
+priv const QUIET: f32 = -1.6
+/// Silences shorter than this are gaps inside words.
+priv const MIN_PAUSE: u64 = 8
+/// Most candidate places a cut is matched against.
+priv const MAX_PLACES: u64 = 400
+/// Candidate places closer than this are the same place.
+priv const SAME_PLACE: i64 = 3
+/// A piece with less speech than a short word is silence or breath that matched by chance.
+priv const MIN_SPEECH: u64 = 10
+
+/// A 20 ms window: the shape of its spectrum, which a clip's own volume in the cut does not change, and how loud it is
+/// against the file's speech.
+@derive(Copy, Eq) struct Frame { shape: [f32; 8], loud: f32 }
+
+/// A cut word heard inside a piece, with the recording time it stands for.
+struct Heard { token: str, piece: u64, at: i64, word: u64, claimed: bool = false }
+
+@overflow(wrap)
+fn near(a: i64, b: i64) -> bool { (if a > b { a - b } else { b - a }) <= RECOGNITION_US }
+
+@overflow(wrap)
+fn heard_in(pieces: [nz.analysis.style.Piece], cut_words: [nz.model.speech.Word]) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    for i in 0..cut_words.len {
+        let middle = (cut_words[i].start_us + cut_words[i].end_us) / 2
+        let .Some(piece) = std.slice.find_index(pieces, { p => p.start_us <= middle && middle < p.end_us }) else { continue }
+        let at = cut_words[i].start_us + pieces[piece].offset_us
+        out.push(Heard { token: nz.analysis.style.token(cut_words[i].text), piece, at, word: i })
+    }
+    out
+}
+
+/// Takes the nearest cut word not taken yet that says `token` near `at`.
+@overflow(wrap)
+fn claim(mut heard: Vec<Heard>, token: str, at: i64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = std.i64.MAX
+    for k in 0..heard.len() {
+        if heard[k].claimed || heard[k].token != token || !near(heard[k].at, at) { continue }
+        let apart = if heard[k].at > at { heard[k].at - at } else { at - heard[k].at }
+        if apart < least {
+            best = .Some(k)
+            least = apart
+        }
+    }
+    if best is .Some(k) { heard[k].claimed = true }
+    best
+}
+
+priv fn is_speech(frame: Frame) -> bool { frame.loud > SPEECH }
+
+/// The pieces of the path through the candidate places, and the share of the cut's speech they hold.
+fn pieces(target: [Frame], states: [Option<u64>], offsets: [i64]) -> (Vec<nz.analysis.style.Piece>, f32) {
+    let (heard, found) = (0u64, 0u64)
+    let out: Vec<nz.analysis.style.Piece> = []
+    let spoken: Vec<u64> = []
+    for t in 0..states.len {
+        let speech = is_speech(target[t])
+        if speech { heard += 1 }
+        let .Some(k) = states[t] else { continue }
+        if speech { found += 1 }
+        let (offset_us, start_us) = (offsets[k] * FRAME_US, t.to_i64() * FRAME_US)
+        let n = out.len()
+        if n > 0 && out[n - 1].offset_us == offset_us && out[n - 1].end_us == start_us {
+            out[n - 1].end_us += FRAME_US
+            if speech { spoken[n - 1] += 1 }
+        } else {
+            out.push(nz.analysis.style.Piece { start_us, end_us: start_us + FRAME_US, offset_us })
+            spoken.push(if speech { 1u64 } else { 0u64 })
+        }
+    }
+    let kept: Vec<nz.analysis.style.Piece> = []
+    for i in 0..out.len() { if spoken[i] >= MIN_SPEECH { kept.push(out[i]) } }
+    (kept, if heard == 0 { 0.0 } else { found.to_f32() / heard.to_f32() })
+}
+
+/// Quiet stretches with speech on both sides.
+fn pauses(frames: [Frame]) -> Vec<nz.analysis.Range> {
+    let out: Vec<nz.analysis.Range> = []
+    let quiet_from: Option<u64> = .None
+    let spoken = false
+    for t in 0..frames.len {
+        if frames[t].loud < QUIET {
+            if quiet_from is .None { quiet_from = .Some(t) }
+            continue
+        }
+        if quiet_from is .Some(first) && spoken && t - first >= MIN_PAUSE {
+            out.push(nz.analysis.Range { start_us: first.to_i64() * FRAME_US, end_us: t.to_i64() * FRAME_US })
+        }
+        quiet_from = .None
+        spoken = spoken || is_speech(frames[t])
+    }
+    out
+}
+
+priv fn distance(a: Frame, b: Frame) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..BANDS { sum += std.f32.abs(a.shape[i] - b.shape[i]) }
+    sum / BANDS.to_f32()
+}
+
+/// Log band energies of 20 ms windows every 10 ms, relative to the file's own speech level, so equalising and a
+/// different sample rate in the cut do not matter.
+fn features(
+    asset: nz.model.Asset, cache: str, cancelled: () -> bool,
+) -> Vec<Frame> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    let mono = nz.analysis.audio.speech_rate(pcm.samples())
+    let frames = mono.len() / HOP
+    let energy: Vec<[f32; 8]> = Vec.filled<[f32; 8]>(frames, [0.0; 8])
+    for band in 0..BANDS {
+        if cancelled() { fail stopped() }
+        filter(mono, band, mut energy)
+    }
+    let levels: Vec<[f32; 8]> = Vec.with_capacity<[f32; 8]>(frames)
+    for t in 0..frames {
+        let next = std.num.min(t + 1, frames - 1)
+        let level: [f32; 8] = [0.0; 8]
+        for b in 0..BANDS { level[b] = std.f32.log10((energy[t][b] + energy[next][b]) / (2 * HOP).to_f32() + 1e-12) }
+        levels.push(level)
+    }
+    for band in 0..BANDS {
+        let values: Vec<f32> = levels.map { l => l[band] }
+        nz.analysis.audio.sort_floats(mut values)
+        let speech = if values.is_empty() { 0.0 } else { values[values.len() * 9 / 10] }
+        for t in 0..frames { levels[t][band] -= speech }
+    }
+    levels.map { level => frame_of(level) }
+}
+
+fn stopped() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: style analysis cancelled") }
+
+priv fn frame_of(level: [f32; 8]) -> Frame {
+    let loud = std.f32.MIN
+    for v in level { if v > loud { loud = v } }
+    let shape: [f32; 8] = level
+    let sum: f32 = 0.0
+    for b in 0..BANDS {
+        if shape[b] < loud - RANGE { shape[b] = loud - RANGE }
+        sum += shape[b]
+    }
+    let mean = sum / BANDS.to_f32()
+    for b in 0..BANDS { shape[b] -= mean }
+    Frame { shape, loud }
+}
+
+/// Adds up the energy of each frame in one band, through an RBJ band-pass with 0 dB peak gain.
+priv fn filter(mono: [f32], band: u64, mut energy: Vec<[f32; 8]>) {
+    let w = std.f32.TAU * CENTRES[band] / 16000.0
+    let alpha = std.f32.sin(w) / (2.0 * 1.2)
+    let a0 = 1.0 + alpha
+    let (b0, b1, b2) = (alpha / a0, 0.0f32, -alpha / a0)
+    let (a1, a2) = (-2.0 * std.f32.cos(w) / a0, (1.0 - alpha) / a0)
+    let (x1, x2, y1, y2) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for t in 0..energy.len() {
+        let sum: f32 = 0.0
+        for x in mono[t * HOP..t * HOP + HOP] {
+            let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = x
+            y2 = y1
+            y1 = y
+            sum += y * y
+        }
+        energy[t][band] = sum
+    }
+}
+
+/// How badly `chunk` fits the recording from `offset`, over every `step`th frame.
+priv fn fit(source: [Frame], chunk: [Frame], offset: u64, step: u64) -> f32 {
+    let sum: f32 = 0.0
+    let i: u64 = 0
+    while i < chunk.len {
+        sum += distance(chunk[i], source[offset + i])
+        i += step
+    }
+    sum
+}
+
+@derive(Copy) priv struct Candidate { offset: i64, cost: f32 }
+
+priv fn by_offset(a: Candidate, b: Candidate) -> std.Ordering { if a.offset != b.offset { a.offset.cmp(b.offset) } else { a.cost.cmp(b.cost) } }
+
+priv fn by_cost(a: Candidate, b: Candidate) -> std.Ordering { if a.cost != b.cost { a.cost.cmp(b.cost) } else { a.offset.cmp(b.offset) } }
+
+/// Where each speech window of the cut fits best in the recording, as frame offsets. Every other frame and offset is
+/// tried first, then the best offset to the frame.
+fn candidates(source: [Frame], target: [Frame], cancelled: () -> bool) -> Vec<i64> fails { nz.engine.Error } {
+    let found: Vec<Candidate> = []
+    let start: u64 = 0
+    while start + CHUNK <= std.num.max(target.len, CHUNK) {
+        if cancelled() { fail stopped() }
+        let chunk = target[start..std.num.min(start + CHUNK, target.len)]
+        if chunk.len > source.len { break }
+        let spoken: u64 = 0
+        for f in chunk { if is_speech(f) { spoken += 1 } }
+        if spoken * 3 >= chunk.len {
+            let last = source.len - chunk.len
+            let (best, least) = (0u64, fit(source, chunk, 0, 2))
+            let offset: u64 = 2
+            while offset <= last {
+                let cost = fit(source, chunk, offset, 2)
+                if cost < least {
+                    best = offset
+                    least = cost
+                }
+                offset += 2
+            }
+            let first = if best > 2 { best - 2 } else { 0u64 }
+            let fine = Candidate { offset: first.to_i64(), cost: fit(source, chunk, first, 1) / chunk.len.to_f32() }
+            for o in first + 1..=std.num.min(best + 2, last) {
+                let cost = fit(source, chunk, o, 1) / chunk.len.to_f32()
+                if cost < fine.cost { fine = Candidate { offset: o.to_i64(), cost } }
+            }
+            found.push(Candidate { offset: fine.offset - start.to_i64(), cost: fine.cost })
+        }
+        start += CHUNK_HOP
+    }
+    found.sort_by { a, b => by_offset(a, b) }
+    let offsets: Vec<Candidate> = []
+    for c in found {
+        let n = offsets.len()
+        if n > 0 && c.offset - offsets[n - 1].offset <= SAME_PLACE {
+            if c.cost < offsets[n - 1].cost { offsets[n - 1] = c }
+        } else {
+            offsets.push(c)
+        }
+    }
+    // A long cut of a long recording would find thousands.
+    offsets.sort_by { a, b => by_cost(a, b) }
+    offsets.truncate(MAX_PLACES)
+    let out = offsets.map { c => c.offset }
+    out.sort()
+    out
+}
+
+/// The cheapest path through the candidate places, frame by frame. `None` is sound not in the recording. Costs only
+/// compare with each other, so the least is taken off each time, which keeps 32 bits exact enough.
+fn viterbi(source: [Frame], target: [Frame], offsets: [i64]) -> Vec<Option<u64>> {
+    let none = offsets.len
+    let states = none + 1
+    let cost: Vec<f32> = Vec.from_fn<f32>(states, { k => emit(source, target, offsets, 0, k) })
+    let came: Vec<u16> = Vec.filled<u16>(target.len * states, 0)
+    for t in 1..target.len {
+        let best = cheapest(cost)
+        let jump = cost[best] + SWITCH
+        let least = std.f32.INFINITY
+        for k in 0..states {
+            let stays = cost[k] <= jump
+            came[t * states + k] = (if stays { k } else { best }).to_u16()
+            let c = (if stays { cost[k] } else { jump }) + emit(source, target, offsets, t, k)
+            cost[k] = c
+            if c < least { least = c }
+        }
+        for k in 0..states { cost[k] -= least }
+    }
+    let state = cheapest(cost)
+    let path: Vec<Option<u64>> = Vec.filled<Option<u64>>(target.len, .None)
+    let t = target.len
+    while t > 0 {
+        t -= 1
+        if state != none { path[t] = .Some(state) }
+        state = came[t * states + state].to_u64()
+    }
+    path
+}
+
+priv fn cheapest(cost: [f32]) -> u64 {
+    let best: u64 = 0
+    for k in 1..cost.len { if cost[k] < cost[best] { best = k } }
+    best
+}
+
+priv fn emit(source: [Frame], target: [Frame], offsets: [i64], t: u64, k: u64) -> f32 {
+    if k == offsets.len { return UNMATCHED }
+    let at = t.to_i64() + offsets[k]
+    if at < 0 || at >= source.len.to_i64() { return 2.0 * UNMATCHED }
+    distance(target[t], source[at.to_u64()])
+}
