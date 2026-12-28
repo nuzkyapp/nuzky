@@ -1,0 +1,145 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct RoughCut {
+    pub transcript_key: str
+    @nz.serde.Serde(default: true)
+    pub delete: Vec<Pair<u64>>
+    @nz.serde.Serde(default: true)
+    pub delete_hesitations: Vec<u64>
+    @nz.serde.Serde(default: true)
+    pub corrections: Vec<WordFix>
+    pub pace: Option<Pace>
+    pub jumps: Option<Jumps>
+    pub format: Option<str>
+    pub captions: Option<bool>
+    pub project_name: Option<str>
+    pub sound: Option<str>
+    pub path: Option<str>
+    pub preset: Option<nz.engine.export.Delivery>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Jumps {
+    Hide
+    Keep
+}
+
+namespace nz.mcp.tools.rough_cut
+
+const ABOUT: str = "The rough cut of a talking video in one call, in a run of its own that one undo takes back, once you read get_transcript and analyze retakes and fillers and decided what goes: it cuts delete and delete_hesitations as edit_transcript does, shortening the pauses at pace, and hides the speaker's jumps; corrects misheard words; brings the video to format (\"9:16\" for Reels, TikTok or Shorts, \"16:9\" for YouTube); builds captions as build_captions does without arguments; mixes the sound when asked to (sound); keeps the run; and exports to a NEW path with preset once no cut has a problem. It needs no open run (RUN_ACTIVE otherwise); a failing step discards the run. Returns cut {duration_us {before, after}, removed_us, preview_text}, words_corrected, reframe, captions, cuts {count, jumps_hidden: clips punched in, problems: cuts to fix in a run before export_video: apply mend, or trim the clips of beside, run_together: cuts that are done, picture_skipped: why nobody saw the picture} and export, the export's job as job gives it, or export_error when it did not start (the cut is kept): job action wait while it runs, then read result.check as export_video says."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "captions": {
+   "description": "Captions over the speech as build_captions makes them without arguments. Default true.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "corrections": {
+   "default": [],
+   "description": "Misheard words to put right before the captions.",
+   "items": {
+    "$ref": "#/$defs/WordFix"
+   },
+   "type": "array"
+  },
+  "delete": {
+   "default": [],
+   "description": "INCLUSIVE word ranges to cut: the analysis's suggested_delete you kept and your own slips. Empty shortens the\npauses only.",
+   "items": {
+    "items": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": "array"
+  },
+  "delete_hesitations": {
+   "default": [],
+   "description": "after_word of each hesitation from analyze fillers to cut.",
+   "items": {
+    "minimum": 0,
+    "type": "integer"
+   },
+   "type": "array"
+  },
+  "format": {
+   "description": "\"9:16\", \"4:5\" or \"1:1\" reframes footage of another shape, following the speaker's face. \"16:9\" makes the canvas\nwide, for footage not framed for another shape before. Left out, the canvas stays.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "jumps": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Jumps"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "hide punches in where the speaker jumps; left out, the creator's style decides, else hide."
+  },
+  "pace": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Pace"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "path": {
+   "description": "A NEW file to export to once the run is kept, with preset; a relative path as in export_video.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "preset": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Delivery"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "project_name": {
+   "description": "A short title of the video in its language, at most 80 characters, as build_captions takes it.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "sound": {
+   "description": "Mixes the sound too, as mix_sound does, only when the user asked for it: \"voice\" for the voice alone, or the music.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "transcript_key": {
+   "description": "get_transcript's transcript_key; read the transcript and both analyses before deciding what goes.",
+   "type": "string"
+  }
+ },
+ "required": [
+  "transcript_key"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.RoughCut, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("rough_cut") }

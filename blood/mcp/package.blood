@@ -1,0 +1,23 @@
+/// Nuzky's tools for agents: an MCP server over standard input and output, which works on a project of its own or attaches
+/// to the open app over a local socket.
+///
+/// A tool is one file in `tools/`: `ABOUT` and `SCHEMA` are what a client is shown, `Args` what its arguments are read as
+/// and `run` what it does. `catalog.blood` lists it, `rules.blood` says what it may touch and `dispatch.blood` calls it.
+Package {
+    name: "nz.mcp"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nz.agent", allow_ffi: true },
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.session", allow_ffi: true },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+    ]
+    ffi: Ffi {
+        symbols: ["nz_mcp_*"]
+        common: Link { c_sources: ["native/embedded.c"], c_flags: ["-std=c23"] }
+    }
+}

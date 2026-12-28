@@ -1,0 +1,38 @@
+/// Reels from a long video: so far only what an agent asks for.
+namespace nz.mcp.reels
+
+/// How a reel fills its 9:16 frame from a wider video.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Framing {
+    /// The middle of the picture fills the frame and its sides are cut off.
+    Crop
+    /// The whole picture fits the frame, with a blurred copy of it behind.
+    Blur
+}
+
+/// What making a reel also does to it, as the app's Remove retakes and pauses, Generate captions and Suggest zooms do.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Finish {
+    /// Cut retakes, fillers and hesitations.
+    pub clean: bool = false
+    /// Captions in the creator's style, else Reel, as build_captions makes them without arguments.
+    pub captions: bool = false
+    /// Punch-ins on the sentences said with emphasis.
+    pub zooms: bool = false
+}
+
+/// A moment an agent proposes; the transcript gives the rest of its candidate.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ReelProposal {
+    /// INCLUSIVE word range: from is the first word of a sentence, to the last word of one.
+    pub from: u64
+    pub to: u64
+    /// Short, in the video's language, up to 100 characters.
+    pub title: str
+    /// Why it works on its own, up to 300 characters.
+    pub why: str
+    /// 0 to 1, higher is better.
+    pub score: f32
+}

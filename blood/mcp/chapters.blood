@@ -1,0 +1,12 @@
+/// The video's chapters: so far only what an agent asks for.
+namespace nz.mcp.chapters
+
+/// A chapter an agent proposes.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ChapterProposal {
+    /// The word of get_transcript the chapter starts with; the first chapter starts at 0:00 whatever its word.
+    pub from: u64
+    /// Short, in the video's language, up to 100 characters on one line.
+    pub title: str
+}

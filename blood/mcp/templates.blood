@@ -1,0 +1,10 @@
+/// Saved templates: so far only what an agent asks for.
+namespace nz.mcp.templates
+
+/// A clip that becomes an empty shot.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct EmptyClip {
+    pub clip_id: str
+    /// What belongs there, such as "You: the hook"; "Shot 1" and so on without one.
+    pub name: Option<str>
+}

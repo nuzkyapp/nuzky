@@ -1,0 +1,56 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct CorrectWords {
+    pub run_id: str
+    pub request_id: Option<str>
+    pub transcript_key: str
+    pub corrections: Vec<WordFix>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct WordFix {
+    pub i: u64
+    pub text: str
+    pub expected: Option<str>
+}
+
+namespace nz.mcp.tools.correct_words
+
+const ABOUT: str = "Correct misrecognised words, e.g. \"oka\" written for a spoken \"okna\": corrections [{i, text, expected}] with i from get_transcript, the text the word should read, punctuation included, and expected, the word's text as get_transcript shows it now. Always pass expected: a word that reads otherwise, as when i is off by one, refuses the whole call with WORD_MISMATCH; only a sentence's first i also means the word expected in it, when said there once. Requires run_id and the current get_transcript transcript_key (SPEECH_CHANGED when stale). The correction belongs to the project and to that recognised word, so get_transcript, analyze retakes, build_captions and the app's transcript all read it, also after rebuilding captions; it changes no timing and cuts nothing. Caption clips on the Captions track of the speech that show the word get it replaced in the same step, never translated captions, keeping style and timing. A word build_captions split over several captions changes in each: every part keeps its number of words, the last takes any extra, and a caption left without a word is deleted. That happens only while every part still reads exactly as build_captions wrote it; when a part was deleted, moved off the word's time or edited by hand, none changes and they come back in captions_kept with a note, since build_captions makes them again from the corrected word. A word heard in several clips is corrected everywhere. Text equal to the recognised word removes the correction. If the file is recognised again differently, the correction no longer applies. Optional request_id: reuse it with identical arguments after a save failure to finish the original save. Returns words {i, before, after} for every place a word is heard, captions_changed (clip ids), captions_kept when there are any, and the new transcript_key."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "corrections": {
+   "items": {
+    "$ref": "#/$defs/WordFix"
+   },
+   "type": "array"
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without correcting twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "transcript_key": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "transcript_key",
+  "corrections"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.CorrectWords, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("correct_words") }

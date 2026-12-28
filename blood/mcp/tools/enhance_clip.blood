@@ -1,0 +1,42 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct EnhanceClip {
+    pub run_id: Option<str>
+    pub clip_id: str
+    pub compare_at_us: Option<i64>
+}
+
+namespace nz.mcp.tools.enhance_clip
+
+const ABOUT: str = "Make a small or soft video or image clip twice as large and sharper, as a job (topic enhance). First with compare_at_us, which changes nothing: before_after_path, seconds, helps. Then with run_id, unless helps is false."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_id": {
+   "type": "string"
+  },
+  "compare_at_us": {
+   "description": "Timeline microseconds inside the clip.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "clip_id"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.EnhanceClip, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("enhance_clip") }

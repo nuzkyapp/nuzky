@@ -1,0 +1,90 @@
+/// A change that is all a message asks for, without the requests that only open and end a run around it. Nuzky does not know
+/// where the messages of an agent outside the panel end, so the run lasts for that one call and nothing stays open or locked
+/// after it. See docs/AI-ARCHITECTURE.md, Runs and undo.
+namespace nz.mcp.alone
+
+/// The run_id that asks for a run of the call's own.
+const ALONE: str = "alone"
+/// The tools that take it: those that are done when they answer, so no job has yet to write into the run.
+const TOOLS: [str; 9] = [
+    "apply_edits", "apply_motion", "apply_zooms", "build_captions", "choose_take", "correct_words", "edit_transcript",
+    "propose_chapters", "translate_captions",
+]
+
+/// The runs of single calls this client made.
+struct Alone {
+    /// Each with the first of the undo step it is part of.
+    first: Map<str, str>
+    last: Option<Last>
+}
+
+fn Alone.new() -> Alone { Alone { first: Map.new<str, str>(), last: .None } }
+
+/// The newest of them, to answer the same call again without changing the project twice.
+struct Last {
+    run: str
+    name: str
+    arguments: nz.serde.Value
+    answer: nz.mcp.ToolResult
+}
+
+namespace nz.mcp
+
+/// Does the call in a run of its own when it asks for one, or names one of an earlier call, whose undo step it then joins.
+/// None for any other call.
+fn Backend.call_alone(b: Backend, name: str, arguments: nz.serde.Value) -> Option<ToolResult> needs { Host } fails { nz.model.Error } {
+    let .Some(named) = arguments.text("run_id") else { return .None }
+    if !nz.mcp.rules.is_in(nz.mcp.alone.TOOLS, name) { return .None }
+    if nz.mcp.rules.find(name) is .Some(rules) && rules.reads_with(arguments) { return .None }
+    let asked = named.to_owned()
+    b.alone.with_mutex({ mut alone => b.in_a_run_of_its_own(mut alone, name, asked, arguments)? })
+}
+
+priv fn Backend.in_a_run_of_its_own(b: Backend, mut alone: nz.mcp.alone.Alone, name: str, asked: str, arguments: nz.serde.Value) -> Option<ToolResult>
+    needs { Host } fails { nz.model.Error } {
+    let first = alone.first.lookup(asked)
+    if asked != nz.mcp.alone.ALONE && first is .None { return .None }
+    if b.client.access is .ReadOnly { fail failed("READ_ONLY: this client cannot mutate") }
+    if b.is_closed() { fail failed("CLIENT_CLOSED: client disconnected") }
+    let sent = arguments.clone()
+    let state = b.host.session.state()?
+    if state.open_run is .Some(run) && b.runs_now().contains(run.run_id) {
+        nz.mcp.json.set(mut sent, "run_id", nz.mcp.json.text(run.run_id))
+        return .Some(b.call_inner(name, sent)?)
+    }
+    if alone.last is .Some(last) && nz.mcp.json.has(arguments, "request_id") {
+        let same = last.name == name && last.arguments == arguments
+        if same && state.undo_run_id == .Some(last.run.clone()) { return .Some(last.answer.clone()) }
+    }
+    if first is .Some(first) {
+        for (run, of) in alone.first.entries() {
+            if of == first && b.host.session.run_stopped(run) { fail failed("RUN_STOPPED: run was stopped by the user") }
+        }
+    }
+    let run = b.host.session.begin_run_after(nz.mcp.panel.label(name), first)?.run_id
+    b.runs.with_mutex({ mut runs => { let _ = runs.insert(run.clone()) } })
+    alone.first.insert(run.clone(), first ?? run.clone())
+    nz.mcp.json.set(mut sent, "run_id", nz.mcp.json.text(run))
+    match try b.kept_alone(name, sent, run) {
+        .Ok(done) => {
+            alone.last = .Some(nz.mcp.alone.Last { run, name: name.clone(), arguments: arguments.clone(), answer: done.clone() })
+            .Some(done)
+        }
+        .Err(why) => {
+            if (try b.host.session.end_run(run, .Discard)) is .Err(left) {
+                std.Log.warn("A failed call's run was not taken back: ${left.full()}")
+            }
+            fail why.clone()
+        }
+    }
+}
+
+priv fn Backend.kept_alone(b: Backend, name: str, sent: nz.serde.Value, run: str) -> ToolResult needs { Host } fails { nz.model.Error } {
+    let done = b.call_inner(name, sent)?
+    let _ = b.keep_run(run)?
+    let .Some(answer) = done.structured else { fail failed("Tool produced a non-object result") }
+    let whole = answer.clone()
+    nz.mcp.json.set(mut whole, "run_id", nz.mcp.json.text(run))
+    nz.mcp.json.set(mut whole, "revision", nz.mcp.json.count(b.host.session.stamp().revision))
+    ToolResult.data(whole)
+}

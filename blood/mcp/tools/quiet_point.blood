@@ -1,0 +1,47 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct QuietPoint {
+    pub time_us: Option<i64>
+    pub times_us: Option<Vec<i64>>
+    pub within_us: Option<i64>
+}
+
+namespace nz.mcp.tools.quiet_point
+
+const ABOUT: str = "The quietest place near a timeline time, for a cut that takes no syllable or breath: listens to the speech as heard (videos and the user's own sound files, sound library music left out) within_us either side of time_us (default 300000, at most 5000000) in 20 ms windows, and finds the longest stretch within 3 dB of the quietest, the one nearest time_us when several are as long. Returns quiet_us (its middle, on a frame of the project when one falls inside), quiet_range_us [start, end), level_db (RMS dBFS there), at_time_db (at time_us), loudest_db (the speech nearby) and pause: true when the stretch is at least 60 ms and 20 dB under the speech, false when the voice or noise runs through and any cut there will be heard. times_us instead of time_us asks about up to 32 cuts at once, with the same within_us, and returns points, one answer for each in order. Use quiet_us as the cut, then check it with get_waveform. AUDIO_NOT_READY names a job preparing the sound; wait with job action wait, then call again. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "time_us": {
+   "description": "Timeline time to cut near, integer microseconds.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "times_us": {
+   "description": "Instead of time_us: up to 32 times, each answered as time_us would be, in `points`.",
+   "items": {
+    "type": "integer"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "within_us": {
+   "description": "How far either side to listen, 20000 to 5000000, default 300000.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.QuietPoint, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("quiet_point") }

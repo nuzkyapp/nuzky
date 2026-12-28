@@ -1,0 +1,145 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct EditTranscript {
+    pub run_id: Option<str>
+    pub request_id: Option<str>
+    pub transcript_key: str
+    pub delete: Option<Vec<Pair<u64>>>
+    pub keep: Option<Vec<Pair<u64>>>
+    pub delete_hesitations: Option<Vec<u64>>
+    pub pace: Option<Pace>
+    pub shorten_pauses_us: Option<i64>
+    pub speed_up_pauses: Option<f32>
+    pub keep_before_word_us: Option<i64>
+    pub keep_after_word_us: Option<i64>
+    @nz.serde.Serde(ignore: true)
+    pub reel: bool
+    pub dry_run: bool = false
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Pace {
+    Fast
+    Natural
+    Calm
+}
+
+namespace nz.mcp.tools.edit_transcript
+
+const ABOUT: str = "Cut by INCLUSIVE zero-based word ranges [[from,to],...]. Requires the current get_transcript transcript_key (includes recognition contents) and run_id unless dry_run. Supply delete OR keep; omit both to shorten pauses only. pace is how the user wants it; shorten_pauses_us, a length they name, wins over it. Without both, the step the user chose in the Transcript panel, else the creator's style's (EDIT.md Settings, edit_transcript shorten_pauses_us), else the kind of video's, and each pause keeps what its place in the sentence asks for around that length. Removed passages take surrounding silence, kept passages retain 80 ms before and 120 ms after a boundary word, up to 250 ms more until the sound is quiet, and, unless shorten_pauses_us is given, up to 1 s after the last word (override with keep_before_word_us / keep_after_word_us or their EDIT.md Settings rows, 0-1000000 us); a pause inside one clip that would lose less than 250 ms stays whole. No boundary lands inside a word. One ripple edit respects tracks kept in place. dry_run=true changes nothing and needs no open run, so plan before begin_run. Returns duration_us {before,after}, removed_us, ranges (engine startUs/endUs), preview_text (first 400 characters), cuts {count, problems: only the cuts that will sound or look wrong, each with its fix, hide_jumps: zooms for apply_zooms that hide the speaker's jumps, as rough_cut does}, predicted/new transcript_key, revision, dry_run, from_style names shorten_pauses_us, keep_before_word_us and keep_after_word_us when the style gave them and style_warnings when EDIT.md could not be read or a Settings row could not be used, which then keeps the default. Apply using the ORIGINAL transcript_key after checking the dry run. SPEECH_CHANGED rejects stale speech; overlapping speech may be rejected. Every cut is kept with its kind (retake or filler as analyze retakes reads its words, hesitation or pause where it holds no words, else manual), so the user sees its words struck through and it can come back (get_transcript cuts)."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "delete": {
+   "description": "Inclusive zero-based word indices [from,to].",
+   "items": {
+    "items": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "delete_hesitations": {
+   "description": "after_word of hesitations from analyze fillers, cut as deleted words would be.",
+   "items": {
+    "minimum": 0,
+    "type": "integer"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "dry_run": {
+   "default": false,
+   "type": "boolean"
+  },
+  "keep": {
+   "description": "Inclusive zero-based word indices [from,to]. Mutually exclusive with delete.",
+   "items": {
+    "items": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "keep_after_word_us": {
+   "description": "Maximum silence after a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "keep_before_word_us": {
+   "description": "Maximum silence before a kept word at a cut, 0-1000000 us; overrides EDIT.md Settings.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "pace": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Pace"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without cutting twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "description": "Required unless dry_run is true.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "shorten_pauses_us": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "speed_up_pauses": {
+   "description": "Speed pauses up this many times, more than 1 and up to 10, instead of cutting them: the silence over\nshorten_pauses_us between kept words, and before the first and after the last, plays faster, so the picture\nnever jumps. 2 to 4 suits a speaker who moves or shows things with their hands. Deleted words are still cut.",
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "transcript_key": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "transcript_key"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.EditTranscript, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("edit_transcript") }

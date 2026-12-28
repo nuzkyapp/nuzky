@@ -1,0 +1,93 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct MarkObject {
+    pub run_id: Option<str>
+    pub clip_id: str
+    pub at_us: i64
+    @nz.serde.Serde(default: true)
+    pub object: Vec<Pair<f32>>
+    @nz.serde.Serde(default: true)
+    pub not_object: Vec<Pair<f32>>
+    pub mode: Option<CutoutMode>
+    pub dry_run: bool = false
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum CutoutMode {
+    Keep
+    Remove
+}
+
+namespace nz.mcp.tools.mark_object
+
+const ABOUT: str = "Cut an object such as a car, a dog or a product out of a video or image clip, as a job (topic object). Points on it in one frame select it and Nuzky follows it through the clip. First with dry_run: selection_path shows the selection in green. Then with run_id; the result says where to mark it again."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "Timeline microseconds inside the clip.",
+   "type": "integer"
+  },
+  "clip_id": {
+   "type": "string"
+  },
+  "dry_run": {
+   "default": false,
+   "type": "boolean"
+  },
+  "mode": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/CutoutMode"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Keep the object, or remove it and keep the rest."
+  },
+  "not_object": {
+   "default": [],
+   "description": "Points that are not the object.",
+   "items": {
+    "items": {
+     "type": "number"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": "array"
+  },
+  "object": {
+   "default": [],
+   "description": "Points on the object, [x, y] from the left and top of the clip's whole upright picture, 0 to 1.",
+   "items": {
+    "items": {
+     "type": "number"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": "array"
+  },
+  "run_id": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "clip_id",
+  "at_us"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.MarkObject, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("mark_object") }

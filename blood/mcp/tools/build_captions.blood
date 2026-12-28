@@ -1,0 +1,134 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Captions {
+    pub run_id: str
+    pub clip_ids: Option<Vec<str>>
+    pub style: Option<nz.model.edit.TextStylePatch>
+    pub style_preset: Option<str>
+    pub max_words: Option<u64>
+    pub max_chars: Option<u64>
+    pub pause_us: Option<i64>
+    pub hold_us: Option<i64>
+    @nz.serde.Serde(present: true)
+    pub anim_in: Option<Option<nz.model.Animation>>
+    @nz.serde.Serde(present: true)
+    pub anim_out: Option<Option<nz.model.Animation>>
+    pub transform: Option<nz.model.edit.TransformPatch>
+    pub project_name: Option<str>
+}
+
+namespace nz.mcp.tools.build_captions
+
+const ABOUT: str = "Finished captions of the speech in one call: phrases that keep together what belongs together, key words coloured, clear of faces, text in the picture and titles, laid out for the video's shape (reel, wide or feed); a sentence whose start was cut opens with a capital. Every choice is its own argument and they combine freely; what is left out is as the captions being replaced have it, else the creator's style's (EDIT.md Settings; from_style names it, style_warnings a row that could not be used), else Nuzky's. style_preset is a built-in look or one from My styles by name, and style changes any part of it: {\"maxLines\": 1} keeps every caption on one line, split by sense rather than shrunk. max_words and max_chars are hard limits; one longer word stays whole. transform is their place, only the fields given; one outside the safe area is moved in (moved_into_safe_area). Makes ONE Captions track from the stored words of every heard clip, or replaces the one there with its hand edits; other text and translate_captions tracks stay. clip_ids captions only over those clips. To change captions that exist without making them again, use apply_edits restyleTrack. project_name: a short title of the video in its language, used only while the project is called \"Untitled project\" (then project_named). warnings names a font this computer does not have, drawn in Inter. Returns captions, their texts. Several Captions tracks of the speech need replaceCaptions."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "anim_in": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Animation"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Every caption's entry, null for none; by default the look's."
+  },
+  "anim_out": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Animation"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  },
+  "clip_ids": {
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "hold_us": {
+   "description": "How long a caption stays after its last word, 400000 by default.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "max_chars": {
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "max_words": {
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "pause_us": {
+   "description": "The silence that starts a new caption, 600000 by default.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "project_name": {
+   "description": "At most 80 characters.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "style": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TextStylePatch"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "What to change of the look, any fields, e.g. {\"maxLines\": 1}; null clears one. Sizes in canvas pixels."
+  },
+  "style_preset": {
+   "description": "E.g. karaoke or green_box, which highlight the word being spoken, hormozi, box, minimal; text_styles lists all.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "transform": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TransformPatch"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "x and y offset the centre from the canvas centre as a fraction of its width and height."
+  }
+ },
+ "required": [
+  "run_id"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Captions, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("build_captions") }

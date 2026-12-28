@@ -1,0 +1,17 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct GetChapters {}
+
+namespace nz.mcp.tools.get_chapters
+
+const ABOUT: str = "The video's chapters for YouTube as they play now, timed by Nuzky on the timeline after every cut and speed change: chapters [{title, startUs, time, leftOut}] in their order, text (the list for the video's description, one \"time title\" line per chapter, time 00:00 style, 0:00:00 style in a video over an hour) and problem. A chapter is tied to its first word, so cuts move it; startUs is null when cuts took all its words. YouTube shows chapters only when the first is at 00:00, there are at least 3 in ascending order and each lasts 10 s or more: leftOut says why a chapter is not in text, and text is empty while problem says why there is no list (a video under 30 s, or fewer than 3 chapters left 10 s apart: propose again). Also duration_us. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.GetChapters, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_chapters") }

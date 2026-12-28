@@ -1,0 +1,33 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ExportThumbnail {
+    pub format: nz.model.ThumbnailFormat
+    pub path: str
+}
+
+namespace nz.mcp.tools.export_thumbnail
+
+const ABOUT: str = "Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait. JPEG stays under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes, texts with hidden as inspect_thumbnail, and any warning to tell the user. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "format": {
+   "$ref": "#/$defs/ThumbnailFormat"
+  },
+  "path": {
+   "description": "A new .png, .jpg or .jpeg file; a relative path as in export_video.",
+   "type": "string"
+  }
+ },
+ "required": [
+  "format",
+  "path"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ExportThumbnail, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("export_thumbnail") }

@@ -1,0 +1,42 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct FindBroll {
+    pub words: Option<Pair<u64>>
+    pub transcript_key: Option<str>
+}
+
+namespace nz.mcp.tools.find_broll
+
+const ABOUT: str = "Find B-roll in the project's screen recordings: where the speaker names an app, a tool or a technology, the silent video named after it, such as a screen recording Nuzky made of that app's window (\"Ghostty · ✳ Claude Code\"). A spoken word names a word of a video's name when they are the same, or differ only in an ending of up to two letters as Czech bends names; words such as screen, recording or a date do not count. Only videos without sound are B-roll, so the voice stays the only sound. Without words, every sentence of get_transcript that names a recording gives one suggestion, consecutive sentences naming the same one together, and sentences the recording already lies over are left out; with words [from,to] and transcript_key, only that range, as one span. Returns transcript_key, recordings [{asset_id,name,duration_us}] and suggestions [{from,to,text,said,asset_id,start_us,duration_us}]: said are the words heard that name it, to tell the user why. apply_edits {type: addOverlay, assetId, startUs, durationUs} with a suggestion's values puts it over the whole frame from the first word to the last. said_us, how long the words last, is there only when the recording is shorter and ends early. Empty suggestions mean no recording's name is said there; recordings empty means the project has no silent video, so ask the user to record their screen in Media (Record screen) or import one. Nuzky never records the screen for an agent."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "transcript_key": {
+   "description": "get_transcript's transcript_key the word numbers belong to; required with words.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "words": {
+   "description": "INCLUSIVE word range [from,to] of get_transcript to find B-roll for; the whole transcript sentence by sentence\nwhen left out.",
+   "items": {
+    "minimum": 0,
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.FindBroll, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("find_broll") }

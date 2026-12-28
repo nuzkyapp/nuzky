@@ -1,0 +1,55 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct AddSound {
+    pub run_id: str
+    pub id: str
+    pub at_us: i64
+    pub request_id: Option<str>
+    pub rights_confirmed: Option<bool>
+}
+
+namespace nz.mcp.tools.add_sound
+
+const ABOUT: str = "Place one sound from search_sounds or generate_sound from at_us on an audio track, as it is, as one edit of your run; mix_sound sets the music's length, level and ducking and puts an effect's hit on the picture. Downloads the file first when needed (seconds for music). Returns asset_id, clip_id, track_id, start_us, duration_us, needs_credit and credit: when needs_credit is true, tell the user the video's description must credit it (Copy credits in the app and the .credits.txt beside the export have the text). Reuse request_id with the same id after a save failure. SOUND_UNKNOWN: not an id from search_sounds. RIGHTS_UNCONFIRMED before the first YouTube song: tell the user they are responsible for the rights to the music and for following YouTube's terms, ask with suggest_options, and only when they agree call again with rights_confirmed true."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "Where the clip starts on the timeline.",
+   "type": "integer"
+  },
+  "id": {
+   "description": "A sound id from search_sounds or generate_sound.",
+   "type": "string"
+  },
+  "request_id": {
+   "description": "Reuse this id with the same sound to retry a failed save without adding it twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "rights_confirmed": {
+   "description": "true only after the user agreed that the rights to music from YouTube links are theirs to check.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "id",
+  "at_us"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.AddSound, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("add_sound") }

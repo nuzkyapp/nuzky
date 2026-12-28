@@ -1,0 +1,51 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct FollowObject {
+    pub run_id: str
+    pub clip_id: str
+    pub at_us: i64
+    @nz.serde.Serde(rename: "box")
+    pub r#region: Region
+}
+
+namespace nz.mcp.tools.follow_object
+
+const ABOUT: str = "Keep one thing in the frame of a video clip inside run_id as a job; wait with job action wait (topic reframe). box is the thing at timeline time at_us: a look of track_object or what you see in a frame. The clip then fills the canvas with the thing where reframe puts a face, and holds still where it is lost. Replaces the clip's keyframes as one edit undone with the run. Result: clip_id, keyframes, found_us, lost_us, revision. NO_ROOM: the picture just fills the canvas, so zoom in first (updateClip transform scale). If the project changed meanwhile, call follow_object again."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "Timeline microseconds inside the clip at which `box` holds the thing.",
+   "type": "integer"
+  },
+  "box": {
+   "description": "[x, y, w, h]: the thing's left, top, width and height at at_us as fractions of the clip's upright picture, as\ntrack_object gives them.",
+   "items": {
+    "type": "number"
+   },
+   "maxItems": 4,
+   "minItems": 4,
+   "type": "array"
+  },
+  "clip_id": {
+   "description": "A video clip of the timeline.",
+   "type": "string"
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "clip_id",
+  "at_us",
+  "box"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.FollowObject, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("follow_object") }

@@ -1,0 +1,12 @@
+/// Punch-ins on what is said: so far only what an agent asks for.
+namespace nz.mcp.zooms
+
+/// A punch-in on INCLUSIVE timeline word numbers, as get_transcript numbers them.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct WordZoom {
+    pub from: u64
+    pub to: u64
+    /// Multiplies the picture's scale, 1.15 to 1.3 for a subtle punch-in.
+    pub scale: f64
+}

@@ -1,0 +1,52 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct MeasureTemplate {
+    pub path: Option<str>
+    pub asset_id: Option<str>
+    pub link: Option<str>
+    pub rights_confirmed: Option<bool>
+}
+
+namespace nz.mcp.tools.measure_template
+
+const ABOUT: str = "Measure how a finished video is edited, when the user wants their video cut like another one (a reel they like, a video of their own without its recording): give path (absolute), asset_id (a video in the project, such as one add_youtube_video added) or link (YouTube; RIGHTS_UNCONFIRMED until the user agreed, then pass rights_confirmed). Everything runs on this computer as a job (wait with job action wait): Nuzky recognises its speech and reads its picture and sound, and keeps only numbers, never its picture, sound or words. Result template: name, numbers, rules [{title, summary, text, settings}] as EDIT.md would hold them (Cuts, Pauses, Opening, Captions, Zoom, Cutaways, Transitions between shots, Music under the voice, Format and length) and unmeasured [{title, why}]. Show the user the summaries and what was not measured, then use_template. The first five minutes of a longer video are measured."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "A video already in the project, such as one add_youtube_video added.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "link": {
+   "description": "A YouTube or YouTube Music link: Nuzky downloads the video into its cache, measures it and deletes it.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "path": {
+   "description": "Absolute path of a finished video on this computer.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "rights_confirmed": {
+   "description": "The user agreed, after you asked them, that they have the rights to the linked video and follow YouTube's\nterms. Only when RIGHTS_UNCONFIRMED asked for it.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.MeasureTemplate, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("measure_template") }

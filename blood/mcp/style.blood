@@ -1,0 +1,92 @@
+/// How the creator edits, as agents read it. What Nuzky learns and the creator's EDIT.md are for `style.Store`, which is
+/// not here yet; what an agent gets of them comes through `Creator`.
+namespace nz.mcp.style
+
+/// The style as an agent reads it, in parts.
+@derive(Default, Eq, Show)
+pub struct ForAgent {
+    /// The creator's own rules, but those only for covers.
+    pub own: str
+    /// The creator's own rules for covers, which matter only while making one.
+    pub covers: str
+    /// The learned rules, Settings and the creator's own sections.
+    pub learned: str
+}
+
+/// The creator's style, read anew each time.
+pub shareable service Creator {
+    fn for_agent() -> Option<ForAgent>
+}
+
+/// For a creator without a style of their own, which is nobody's EDIT.md.
+pub layer Creator.WithoutStyle: Creator {
+    fn for_agent() -> Option<ForAgent> { .None }
+}
+
+/// Where the creator's style lives. MCP serves it as nuzky://style when it exists.
+pub fn style_path() -> str needs { nz.sys.Vars, nz.sys.Machine } { "${nz.session.store.data_dir()}/EDIT.md" }
+
+/// The creator's EDIT.md, read anew each time so edits to it apply to the next request.
+fn text() -> Option<str> needs { nz.sys.Vars, nz.sys.Machine, std.sys.Fs } {
+    let read: Option<str> = try { .Some(std.sys.Fs.read_text(style_path())?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    let text = read?
+    if nz.unicode.trim(text).is_empty() { .None } else { .Some(text) }
+}
+
+/// What the creator, or an agent they agreed with, does to the style.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type")
+pub enum StyleAction {
+    /// Puts suggested rules into the style. `seen` is each one's text as the caller showed it, in the same order, so a
+    /// suggestion learned anew meanwhile is not accepted unseen.
+    Accept { titles: Vec<str>, @nz.serde.Serde(default: true) seen: Vec<str> }
+    /// Keeps a suggestion out of the style until the creator asks to learn it again.
+    Reject { title: str }
+    Remove { title: str }
+    /// Puts back how the style had the rule before its last change.
+    Revert { title: str }
+    LearnAgain { title: str }
+    /// Adds the creator's own rule, or with `index` changes it; empty text removes it. `was` is the rule at `index` as the
+    /// caller saw it, so a rule moved meanwhile is never changed instead.
+    SetOwn {
+        index: Option<u64>
+        text: str
+        was: Option<str>
+        /// What the rule is about; left out, editing in general.
+        topic: Option<Topic>
+        /// The client, series or kind of video it is only for, such as "podcasts"; left out, every video.
+        only_for: Option<str>
+        /// Both this rule and the one SIMILAR_RULE named hold.
+        beside: Option<bool>
+    }
+    /// Sets a row of Settings, which Nuzky's tools apply by themselves; empty `value` removes it.
+    SetValue {
+        /// edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
+        /// build_captions max_words, build_captions max_chars or build_captions y.
+        name: str
+        /// Microseconds, a count, or y as a fraction of the height from the middle.
+        value: str
+    }
+    /// The whole EDIT.md as the creator wrote it, over the version they started from.
+    SetText { text: str, base_version: u64 }
+    Restore { index: u64 }
+    /// No style: the guide's defaults, and everything learned is forgotten.
+    Reset
+}
+
+/// What one of the creator's rules is about, in the order rules are written.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Topic {
+    /// Several of the others, or none.
+    General
+    /// What is cut and kept, pauses and pace.
+    Cuts
+    Captions
+    /// Framing, zoom, titles, graphics, B-roll, transitions and colour.
+    Picture
+    /// Voice, music and sound effects.
+    Sound
+    /// Covers and thumbnails.
+    Covers
+    Export
+}

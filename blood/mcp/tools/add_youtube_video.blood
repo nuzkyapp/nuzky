@@ -1,0 +1,72 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct AddYoutubeVideo {
+    pub run_id: str
+    pub link: str
+    pub start_us: Option<i64>
+    pub end_us: Option<i64>
+    pub at_us: Option<i64>
+    pub rights_confirmed: Option<bool>
+    pub request_id: Option<str>
+}
+
+namespace nz.mcp.tools.add_youtube_video
+
+const ABOUT: str = "Add the video from a YouTube link the user gave to the project's media, as ONE edit of your run. Requires run_id. Optional start_us and end_us select a part in the video's own time: pass both or neither for the whole video. If the user described a moment without times, ask for its start and end first. Downloads the whole video once through yt-dlp (can take minutes for long videos), then keeps the chosen part plus up to 3 s hidden around it that dragging clip edges can reveal. Stop ends the download with the run. Optional at_us also places a clip at that timeline time, initially showing only the part. Returns asset_id, asset_duration_us (the saved file's duration), part (startUs/endUs inside that file, or null for the whole video), clip_id/track_id/start_us (null without a clip), and duration_us (the clip's duration when placed, otherwise the asset's). Optional request_id: reuse it with the same link, part and placement after a save failure to finish without adding it twice. Before the first YouTube video or song, RIGHTS_UNCONFIRMED: tell the user they are responsible for the rights to the video and for following YouTube's terms, ask with suggest_options, and only after they agree call again with rights_confirmed true; Nuzky remembers it. INVALID_LINK or PLAYLIST: supply one video link; INVALID_ARGUMENTS: fix the part or placement; YTDLP_MISSING or YTDLP_OUTDATED: ask the user to install or update yt-dlp through Nuzky's sound library. SOUND_UNAVAILABLE means private, removed, too large or unplayable video; OFFLINE, RATE_LIMITED or SOURCE_REFUSED mean try again later; YTDLP_FAILED or SOURCE_FAILED mean yt-dlp could not complete the request; CANCELLED means the run stopped; REQUEST_CONFLICT means request_id was reused with different arguments."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "When set, also place a clip at this timeline time.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "end_us": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "link": {
+   "description": "The YouTube link the user gave.",
+   "type": "string"
+  },
+  "request_id": {
+   "description": "Reuse with the same link, part and placement after a failed save to avoid adding it twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "rights_confirmed": {
+   "description": "true only after the user agreed that the rights to the video are theirs to check.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "start_us": {
+   "description": "The part in the video's own microseconds. Set both start_us and end_us, or neither for the whole video.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "run_id",
+  "link"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.AddYoutubeVideo, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("add_youtube_video") }

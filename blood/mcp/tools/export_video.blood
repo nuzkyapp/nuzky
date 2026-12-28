@@ -1,0 +1,159 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Export {
+    pub path: str
+    pub preset: Option<nz.engine.export.Delivery>
+    pub resolution: Option<u32>
+    pub fps: Option<u32>
+    pub quality: Option<nz.engine.export.Quality>
+    pub hdr: bool = false
+    pub codec: Option<nz.engine.encoder.VideoCodec>
+    pub encoder: Option<nz.engine.encoder.EncoderChoice>
+    pub bitrate_mbps: Option<f64>
+    @nz.serde.Serde(default: true)
+    pub leave_out_us: Vec<Pair<i64>>
+    pub range_us: Option<Pair<i64>>
+    pub chapters: bool = false
+    pub audio_only: bool = false
+    pub loudness: Option<nz.engine.export.AudioLoudness>
+}
+
+namespace nz.mcp.tools.export_video
+
+const ABOUT: str = "Start a LOCAL export of an immutable snapshot, H.264/AAC unless a parameter says otherwise (HDR_UNAVAILABLE says why hdr cannot); job reports its revision. A preset (H.264 High, AAC 48 kHz stereo) levels the sound in the file only: the project and the preview keep their levels. path must be new; a relative path goes to the user's Videos folder, or beside a project kept outside Nuzky's own folder. leave_out_us (topic hooks) and range_us (topic moment) change only this file: duration_us, check and inspect_frames(export_job_id) are the file's, the project and its history stay. Requires --allow-write. Job phases: finding_the_person (clips with a background, the first time, not for audio_only; MODEL_DECLINED when the user refuses its model), measuring_loudness (preset or loudness only), exporting, exporting_again (from the start, after a hardware encoder failed), checking_export. The done job's result is {path, bytes, duration_us, preset, hdr, codec, encoder, audio_only, loudness, check}; tell the user its warning, as when a hardware encoder failed and software wrote the video. check holds what was measured in the file as it was written: findings [{kind, start_us, end_us, cause}] are stretches of black frames (black), a picture that stays the same for 0.5 s or more (frozen) and digital silence under -70 dBFS for 0.3 s or more (silent) that the project does not make on purpose; fades, transitions, images, freeze frames and pictures or pauses in the media files themselves are left out and counted by reason in explained. cause names what the project shows there: uncovered (nothing covers the canvas; no finding in prores_4444), transparent, held_last_frame (a clip runs on past its file's picture), image_over_video (a full-frame picture over a video, which may hide it), nothing_heard, past_source_end, unchecked (not compared with its file); null means nothing in the project explains it: a defect to fix. At most 20 findings, more_findings counts the rest. frame_time_us lists pages of up to 16 times of the file; look at every page with inspect_frames(export_job_id, times_us): the first and last frame of each finding and the frames on both sides of every cut of a video track, or with over 16 cuts of the riskiest and a sample (left_out has the rest). check {skipped: why} means the video is finished but was not checked, as when the job is cancelled while checking."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "audio_only": {
+   "default": false,
+   "description": "true writes only the sound, as the timeline plays it and as long as it, 48 kHz stereo, in the format the path\nends in: .wav (24-bit PCM) or .flac (24-bit lossless) to edit elsewhere, .m4a (AAC) or .mp3 at 192 kbps to share.\nIts check finds only silence and lists no frames. Takes no preset, resolution, fps, quality, hdr, codec, encoder,\nbitrate_mbps or chapters.",
+   "type": "boolean"
+  },
+  "bitrate_mbps": {
+   "description": "Average bit rate of the picture in megabits per second, 0.1 to 500, av1 up to 100, in place of quality, when the user names a bit\nrate or a file size (size in megabytes * 8 / seconds, less 0.2 for the sound). Not with ProRes.",
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "chapters": {
+   "default": false,
+   "description": "Also write the chapters list beside the video as <name>.chapters.txt, timed on this file.",
+   "type": "boolean"
+  },
+  "codec": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/VideoCodec"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "The video's format, only when the user asks for one. \"h264\" (default) plays everywhere; \"hevc\" and \"av1\" are .mp4\nfor newer devices, smaller than h264 at the same quality with encoder \"software\"; \"prores_422\" is a large .mov\nfor another editor, its flavour set by quality (high HQ, recommended 422, small LT); \"prores_4444\" is that with a\ntransparent background, for titles or a cut-out person: the canvas background is left out. ProRes needs a path ending in .mov and has PCM sound.\nWorks with a preset, which then gives size, fps and loudness. Not with hdr, which is always HEVC.\nFORMAT_UNAVAILABLE says why this computer cannot write it."
+  },
+  "encoder": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/EncoderChoice"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "\"auto\" (default): the hardware encoder for hevc, av1 and ProRes where the computer has one, software for h264 and\nhdr. \"software\" makes much smaller hevc and av1 files, slower. One that is missing or fails partway is replaced by\nsoftware, which the result's warning says."
+  },
+  "fps": {
+   "description": "1 to 240, required without preset. YouTube and Shorts keep project fps when omitted, or accept up to\n60; the other presets require 30 when given.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "hdr": {
+   "default": false,
+   "description": "true writes HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the brightness and colour of the\nHDR footage (clip_metadata hdr: true); SDR clips, text and captions sit at HDR reference white. Only when the user\nasks for HDR and the video has HDR footage, which HDR_UNAVAILABLE says otherwise; works with every preset.\nDefault false: H.264 in SDR, as the preview shows.",
+   "type": "boolean"
+  },
+  "leave_out_us": {
+   "default": [],
+   "description": "Timeline ranges [start_us, end_us) left out of this file only, cut as rippleDeleteRanges cuts them, such\nas the other hooks when exporting one variant per hook: captions lose the words inside, later ones move with the\npicture, music kept in place stays.",
+   "items": {
+    "items": {
+     "type": "integer"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": "array"
+  },
+  "loudness": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/AudioLoudness"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "With audio_only: \"project\" (default) keeps the project's levels, \"podcast\" levels to -16 LUFS and \"social\" to\n-14 LUFS, both with true peak <= -1 dBTP, or under it where more would change the balance of speech and music."
+  },
+  "path": {
+   "type": "string"
+  },
+  "preset": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Delivery"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "\"reels\": 1080x1920, 30 fps, 9:16; \"shorts\": 1080x1920, project fps, 9:16;\n\"youtube_1080p\": 1920x1080, project fps, 16:9; \"youtube_4k\": 3840x2160, project fps, 16:9;\n\"instagram_feed\": 1080x1350, 30 fps, 4:5; \"square\": 1080x1080, 30 fps, 1:1.\nEach needs the listed canvas ratio and levels sound to -14 LUFS with true peak <= -1 dBTP, or stays under it\nwhere more would bring quiet music up to loud speech.\nYouTube and Shorts keep project fps or the given fps, max 60; the others fix 30."
+  },
+  "quality": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Quality"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Defaults to recommended."
+  },
+  "range_us": {
+   "description": "Only this timeline range [start_us, end_us) goes into the file, as the project shows and plays it there, such\nas a moment to use elsewhere. A video starts on the first frame at or after start_us. Not with leave_out_us or\nchapters.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "resolution": {
+   "description": "Short side in pixels, e.g. 1080 for a 1080x1920 reel. Required without preset; with a\npreset leave it out or give the preset's own value.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "path"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Export, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("export_video") }

@@ -1,0 +1,44 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ClipMetadata {
+    pub asset_ids: Option<Vec<str>>
+}
+
+namespace nz.mcp.tools.clip_metadata
+
+const ABOUT: str = "When, where and on what each file was recorded, as the file itself says: a phone video's QuickTime tags, a photo's EXIF, else MP4's creation time. asset_ids defaults to every file the user brought (sound library sounds left out). Returns assets [{asset_id, name, kind, hdr, recorded_at, time_basis, location, device}]: hdr is true for a video or photo filmed in HDR (HLG or PQ), which export_video hdr: true keeps HDR, and absent for sound; recorded_at is RFC 3339; time_basis local means the camera's clock with its offset, local_unknown_zone the camera's clock without one, utc a time the format keeps in UTC (some cameras write their local time there anyway); null when the file does not say, never the date it was copied. location {latitude, longitude, altitude_m?, accuracy_m?} in degrees and metres, or null; device is make and model. missing: true when the file is gone. Use it to put clips in the order they were shot, tell days or places apart, or name a place in the user's words. The place is private: never put coordinates or an address into the video, captions or a file name unless the user asks; Nuzky looks up no address, so name a place only from what you know of the coordinates and say you are unsure. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_ids": {
+   "description": "Files of get_state assets; every file the user brought when left out.",
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+/// Every file the user brought when none is named, as Nuzky's own sounds and pictures say nothing of a recording.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ClipMetadata, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let assets: Vec<nz.model.Asset> = []
+    if args.asset_ids is .Some(ids) {
+        for id in ids {
+            let .Some(asset) = project.asset(id) else { fail nz.mcp.failed("UNKNOWN_ASSET: $id") }
+            assets.push(asset.to_owned())
+        }
+    } else {
+        for asset in project.assets { if asset.credit is .None { assets.push(asset.clone()) } }
+    }
+    nz.mcp.inputs.metadata(assets)
+}

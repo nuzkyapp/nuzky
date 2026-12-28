@@ -1,0 +1,78 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct FrameSheet {
+    pub clip_id: Option<str>
+    pub asset_id: Option<str>
+    pub range_us: Option<Pair<i64>>
+    pub count: Option<u64>
+    pub times_us: Option<Vec<i64>>
+    pub width: Option<u32>
+}
+
+namespace nz.mcp.tools.frame_sheet
+
+const ABOUT: str = "Look at one file's own picture as PNG contact sheets: count frames (1-16, default 12) spread evenly over range_us, or exactly times_us, each labelled with its time in the file. clip_id shows the part of the file that clip plays, and gives timeline_us for each frame (null where the clip does not show it); asset_id shows a file of the project, also one not on the timeline, such as B-roll. range_us is in the file's own microseconds and may reach past the clip's edges, to see footage a trim hides. The picture is upright and mirrored as the file says, without the clip's framing, colour, effects or captions: inspect_frames shows the timeline as exported. width is each frame's width in pixels (96-1280, default 240). An image gives one frame. NO_PICTURE for a sound file, MEDIA_MISSING when the file is gone. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "Instead of clip_id: a file of get_state assets, also one not on the timeline.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "clip_id": {
+   "description": "A video or image clip of the timeline; its file is shown, with each frame's timeline time.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "count": {
+   "description": "Frames spread evenly over the range, 1 to 16, default 12.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open range in the file's own microseconds; the part the clip shows, or the file's chosen part or all of it.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "times_us": {
+   "description": "Instead of count: 1 to 16 times of the file.",
+   "items": {
+    "type": "integer"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "width": {
+   "description": "Pixels of each frame's width, 96 to 1280, default 240.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.FrameSheet, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("frame_sheet") }

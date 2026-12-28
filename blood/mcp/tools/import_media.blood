@@ -1,0 +1,43 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Import {
+    pub run_id: str
+    pub paths: Vec<str>
+    pub request_id: Option<str>
+}
+
+namespace nz.mcp.tools.import_media
+
+const ABOUT: str = "Probe existing local file paths and add assets through the owning run. Relative paths resolve beside the project. Optional request_id: reuse it with the same paths after a save failure to finish the original import without adding the assets twice. Returns asset_ids, and without_sound [{asset_id, reason}] for videos added without sound because Nuzky cannot play theirs; tell the user the reason. Follow with addClip edits to place them in the video, or put an image such as a logo on a cover with setThumbnail overlays, which leaves the video as it is. No uploads, downloads or automatic insertion. For a picture on the web, use import_web_image."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "paths": {
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "request_id": {
+   "description": "Reuse this id with the same paths to retry a failed save without importing twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "paths"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Import, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("import_media") }

@@ -1,0 +1,42 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct InspectThumbnail {
+    pub format: nz.model.ThumbnailFormat
+    pub width: Option<u32>
+    pub safe_zones: bool = false
+}
+
+namespace nz.mcp.tools.inspect_thumbnail
+
+const ABOUT: str = "Draw the project's thumbnail of format (cover_9x16 is 1080x1920, youtube_16x9 1280x720) as ONE PNG, width pixels wide (96 up to its own width, half by default), exactly as export_thumbnail writes it, with texts [{text, behind, hidden}]: hidden is the share of a text behind the person that they cover, 0..1, always 0 in front; about 0.05-0.3 lets the head overlap the letters while they stay readable. safe_zones=true tints what the apps cover: on a cover red for the Reels interface and blue outside the 3:4 middle the profile grid shows; on a YouTube thumbnail red for the duration badge in the bottom right corner. Only reads. Text behind the person, an outline, or a background that is blurred, dimmed or a colour needs the mask of the person in the frame, or in the image a cover made from one shows; when it is not in the cache yet MASK_NOT_READY names the job making it: wait with job action wait, then inspect again. THUMBNAIL_MISSING: apply_edits setThumbnail first. INVALID_RANGE: cuts left the frame past the end; set timeUs again. MEDIA_MISSING names a file the cover is drawn from, also an overlay's: ask the user to put it back, or drop that overlay. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. VISION_UNAVAILABLE as for segment_subject."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "format": {
+   "$ref": "#/$defs/ThumbnailFormat"
+  },
+  "safe_zones": {
+   "default": false,
+   "description": "Shades what the apps cover: outside the Reels safe area and the 3:4 profile grid on a cover, the\nduration badge on a YouTube thumbnail.",
+   "type": "boolean"
+  },
+  "width": {
+   "description": "Pixels, 96 to the thumbnail's own width; half of it by default.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "format"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.InspectThumbnail, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("inspect_thumbnail") }

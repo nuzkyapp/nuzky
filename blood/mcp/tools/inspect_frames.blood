@@ -1,0 +1,116 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Inspect {
+    pub times_us: Option<Vec<i64>>
+    pub width: Option<u32>
+    pub safe_area: bool = false
+    pub sample: Option<Sample>
+    pub range_us: Option<Pair<i64>>
+    pub cursor: Option<str>
+    pub max_frames: Option<u64>
+    pub min_change: Option<u32>
+    pub export_job_id: Option<str>
+    pub clip_id: Option<str>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Sample {
+    Changes
+}
+
+namespace nz.mcp.tools.inspect_frames
+
+const ABOUT: str = "Render 1–16 timeline times_us as one or two PNG contact sheets with timestamp labels and revision. Or, instead of times_us, sample: \"changes\" picks the frames itself: in range_us=[start,end) (whole timeline by default) it looks at a candidate every 0.25 s (at most 120, further apart in a longer range; candidate_every_us), compares their perceptual hashes and keeps a frame only if it differs from each of the last four kept by more than min_change of 64 bits (default 16; gestures within one shot mostly stay below it, a cut to other footage is 30 or more), at most max_frames (1-16, default 16) per page. It returns times_us of the kept frames, skipped (candidates that looked like a kept frame) and next: pass it as cursor, with sample and without range_us or min_change, for the next page without repeats; null when the range is done. A static talking head gives one frame per shot. export_job_id, the job_id of a finished export_video you started, shows times_us of the exported file itself, decoded from the file rather than rendered from the timeline; only times_us (inside the file) and width go with it. width is per-frame pixels (96–1280; default 320). safe_area=true overlays translucent unsafe margins on vertical canvases to check captions and faces. clip_id of a motion graphic shows frames across the whole graphic over its footage instead, or at times_us, with its findings, contrast [{node, at, time_us, contrast, lowest}] of each text against what is behind it while it shows whole (WCAG ratio, the median and the lowest tenth of the pixels, its shadow not counted) and motion [{node, enter, settle, overshoot, peak_speed, peak_scale, peak_turn, peak_tilt, trim, reveal, value}] of each node that moves, with trim, reveal and value at each frame; only times_us, width and safe_area go with it. Clips with a background or eye contact need the person found or the eyes measured in their frames first: MATTE_NOT_READY names the job doing it; wait with job action wait, then inspect again. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Missing media or times outside the timeline are errors."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_id": {
+   "description": "A graphic's clip: frames across the whole graphic over its footage unless times_us gives\nthem, with its findings, the contrast of each text and how each node moves at those times.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "cursor": {
+   "description": "With sample \"changes\": the next value of the previous page; it carries the range.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "export_job_id": {
+   "description": "The job_id of a finished export_video you started: shows times_us of the exported\nfile itself instead of the timeline. Only times_us and width go with it.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "max_frames": {
+   "description": "With sample \"changes\": frames per page, 1 to 16, default 16.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "min_change": {
+   "description": "With sample \"changes\": how many of 64 hash bits a frame must differ in from each of the\nlast four kept frames, default 16. Gestures within one shot mostly stay below it, a cut to\nother footage differs in 30 or more.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "With sample \"changes\": half-open timeline range, the whole timeline when left out.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "safe_area": {
+   "default": false,
+   "type": "boolean"
+  },
+  "sample": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Sample"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "\"changes\": pick the frames that look different within range_us instead of given times."
+  },
+  "times_us": {
+   "description": "1 to 16 timeline times. Leave out with sample \"changes\".",
+   "items": {
+    "type": "integer"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "width": {
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Inspect, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("inspect_frames") }

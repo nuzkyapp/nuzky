@@ -1,0 +1,120 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct TranslateCaptions {
+    pub language: str
+    pub track_id: Option<str>
+    pub translations: Option<Vec<Translation>>
+    pub key: Option<str>
+    pub run_id: Option<str>
+    pub style: Option<nz.model.TextStyle>
+    pub style_preset: Option<str>
+    pub max_words: Option<u64>
+    pub max_chars: Option<u64>
+    pub transform: Option<nz.model.edit.TransformPatch>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Translation {
+    pub i: u64
+    pub text: str
+}
+
+namespace nz.mcp.tools.translate_captions
+
+const ABOUT: str = "Captions in another language as a captions track of their own, for a video in two languages, such as Czech speech with English captions under it. You translate; Nuzky times and places. First call with language only (no run needed): returns key, source_track_id, translation_track_id (the track of that language made before, or null) and sentences [{i,start_us,end_us,text}], the speech captions joined into sentences. Translate every sentence yourself into natural spoken language that says what the speaker means, keeping names, brands and numbers, as short as the meaning allows since it is read under the speech; never call another service. Then in a run call it again with run_id, key and translations [{i,text}] for every sentence (\"\" leaves one without a caption): each translation shares its sentence's time by the length of its words, in captions of up to max_words (5) and max_chars (30). The first translation gets the speech captions' look at 70 % size, without highlight or key words, under them, or over them where there is no room; translating again replaces the translated captions of that language, the user's edits of them too, and keeps their look and place unless style, style_preset or transform say otherwise. Translated captions hold no spoken words: nothing made from the transcript, word corrections or build_captions writes into them, and editing the speech captions never changes them. CAPTIONS_CHANGED: the speech captions changed since you read them; read again. Returns track_id, caption_count and created. Hide them with apply_edits updateTrack hidden; restyle them with restyleTrack."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "key": {
+   "description": "The key the sentences came with; required with translations.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "language": {
+   "description": "The language to translate into, an ISO 639-1 code: en, cs, sk, de, pl, es, fr, it or uk.",
+   "type": "string"
+  },
+  "max_chars": {
+   "description": "Most characters of one translated caption, 30 when left out.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "max_words": {
+   "description": "Most words of one translated caption, 5 when left out.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "run_id": {
+   "description": "Required with translations.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "style": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TextStyle"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "A full caption style for the translation; leave it out to keep the translation's own look."
+  },
+  "style_preset": {
+   "description": "A built-in style package or a saved style from My styles by name, as for build_captions.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "track_id": {
+   "description": "The captions track of the speech to translate; leave it out when the project has one.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "transform": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TransformPatch"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Where the translated captions go, only the fields to change, as for build_captions."
+  },
+  "translations": {
+   "description": "Leave out to read the sentences. With it, the translation of every sentence read, in order.",
+   "items": {
+    "$ref": "#/$defs/Translation"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "language"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.TranslateCaptions, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("translate_captions") }

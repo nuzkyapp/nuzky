@@ -1,0 +1,106 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct UseTemplate {
+    pub template: Option<str>
+    pub shots: Option<Vec<ShotFill>>
+    pub on_beat: Option<bool>
+    pub job_id: Option<str>
+    @nz.serde.Serde(default: true)
+    pub leave_out: Vec<str>
+    pub target: Option<TemplateTarget>
+    pub run_id: Option<str>
+    pub request_id: Option<str>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum TemplateTarget {
+    Project
+    Style
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ShotFill {
+    pub asset_id: str
+    pub source_in_us: Option<i64>
+    pub shot: Option<u64>
+}
+
+namespace nz.mcp.tools.use_template
+
+const ABOUT: str = "Use a template; read the guide's template topic first. SAVED: template, its name in list_templates, and shots, the user's footage for its empty shots in order, as one edit of run_id. Its timeline replaces this one, its cuts go to the beat of its song and each shot is filled: longer video trimmed from source_in_us, shorter played slower down to half speed or refused. Without template, shots fill the empty shots here now. Returns every shot, how many are still empty, music and missing. MEASURED: job_id of measure_template with target. project: this project only (run_id); edit_transcript, build_captions and analyze(kind: \"emphasis\") take its Settings before the creator's style (from_template), and you follow its other rules, never taking anything of that video; {\"type\":\"setTemplate\",\"template\":null} removes it. style: into the creator's style for every video, once they agreed to exactly that. Needs --allow-write."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "job_id": {
+   "description": "The measure_template job.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "leave_out": {
+   "default": [],
+   "description": "With job_id: titles of its rules not to use, as measure_template names them.",
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "on_beat": {
+   "description": "Move each cut to the nearest beat of the song, less than half a beat; true by default.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "request_id": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "description": "Needed for everything but target style.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "shots": {
+   "description": "Footage for the empty shots.",
+   "items": {
+    "$ref": "#/$defs/ShotFill"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "target": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TemplateTarget"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Needed with job_id."
+  },
+  "template": {
+   "description": "A saved template's name or id.",
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.UseTemplate, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("use_template") }

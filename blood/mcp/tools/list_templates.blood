@@ -1,0 +1,17 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ListTemplates {}
+
+namespace nz.mcp.tools.list_templates
+
+const ABOUT: str = "The saved templates, the user's own and those made by Nuzky: name, duration_us, canvas, music, shots (its empty shots in the order they play, what belongs in each and its duration_us) and missing, what this computer lacks. Use one with use_template."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ListTemplates, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("list_templates") }

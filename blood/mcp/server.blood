@@ -1,0 +1,444 @@
+/// MCP over standard input and output. The thread that serves reads the client's lines and answers at once what needs no
+/// project; each call of a tool runs on a thread of its own, and only whole lines go out.
+namespace nz.mcp.server
+
+/// The versions of the protocol the server speaks. From `WITHOUT_SESSION` on a client opens no session: it says with every
+/// request who it is.
+priv const VERSIONS: [str; 5] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]
+priv const NEWEST_WITH_SESSION: str = "2025-11-25"
+priv const WITHOUT_SESSION: str = "2026-07-28"
+
+/// How long the calls in flight may still answer once the client closed its end.
+priv const LAST_ANSWERS_NS: u64 = 5_000_000_000
+/// How long an outline a picture waits for may stand still before the agent hears about it.
+priv const OUTLINE_STILL_NS: u64 = 180_000_000_000
+
+/// The requests that are not answered yet, by their ids as JSON.
+priv struct Open {
+    next: u64
+    asked: Vec<(str, u64)>
+    cancelled: Set<u64>
+    /// Nothing goes out any more.
+    over: bool
+}
+
+/// A client's session. `share` gives another handle, as for a thread; each is released.
+struct Server {
+    target: nz.mcp.bridge.Target
+    /// What the client is told of the tools; it never changes.
+    tools: std.sync.Shared<Vec<nz.mcp.catalog.Tool>>
+    /// The part of them listed so far; none lists them all.
+    offered: Option<nz.mcp.offered.Offered>
+    /// Long answers, for a client that hands on only short ones.
+    parts: Option<nz.mcp.parts.Parts>
+    priv open: std.sync.Shared<std.sync.Mutex<Open>>
+}
+
+/// A request while it is worked on.
+struct Asked {
+    id: str
+    number: u64
+    client: Option<str>
+    /// The client speaks a version without sessions, whose answers say more of themselves.
+    modern: bool
+    /// What the client wants its progress told by, null when it does not.
+    progress: nz.serde.Value
+}
+
+priv fn Server.new(move target: nz.mcp.bridge.Target) -> Server needs { nz.mcp.Host } {
+    let parts = nz.mcp.parts.Parts.from_env()
+    let tools = if nz.mcp.bridge.is_of_the_panel() { nz.mcp.catalog.panel_catalog() } else { nz.mcp.catalog.catalog() }
+    if parts is .Some(_) { tools.push(nz.mcp.parts.tool()) }
+    Server {
+        target: move target,
+        tools: std.sync.Shared.new(tools),
+        offered: nz.mcp.offered.Offered.of_the_conversation(),
+        parts: move parts,
+        open: std.sync.Shared.new_mutex(Open { next: 0, asked: [], cancelled: Set.new<u64>(), over: false }),
+    }
+}
+
+priv fn Server.share(s: Server) -> Server {
+    let offered: Option<nz.mcp.offered.Offered> = if s.offered is .Some(offered) { .Some(offered.share()) } else { .None }
+    let parts: Option<nz.mcp.parts.Parts> = if s.parts is .Some(parts) { .Some(parts.share()) } else { .None }
+    Server { target: s.target.share(), tools: s.tools.share(), offered: move offered, parts: move parts, open: s.open.share() }
+}
+
+priv fn Server.release(move s: Server) needs { nz.mcp.Host } {
+    let Server { target, tools, offered, parts, open } = move s
+    nz.mcp.bridge.Target.release(move target)
+    std.sync.Shared.release(move tools)
+    if move offered is .Some(offered) { nz.mcp.offered.Offered.release(move offered) }
+    if move parts is .Some(parts) { nz.mcp.parts.Parts.release(move parts) }
+    std.sync.Shared.release_mutex(move open)
+}
+
+/// Whether the client took the request back, which nobody then answers.
+fn Server.is_cancelled(s: Server, asked: Asked) -> bool {
+    s.open.with_mutex({ mut open => open.over || open.cancelled.contains(asked.number) })
+}
+
+fn Server.tell_progress(s: Server, asked: Asked, progress: f64, phase: str) needs { std.sys.Stdio } {
+    if asked.progress.is_null() { return }
+    let params = nz.mcp.json.object([
+        ("message", nz.mcp.json.text(phase)),
+        ("progress", nz.serde.Value.from_f64(progress)),
+        ("progressToken", asked.progress.clone()),
+        ("total", nz.serde.Value.Float(1.0)),
+    ])
+    let _ = s.say("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":${nz.mcp.json.encode(params)}}")
+}
+
+/// Writes one line; false when the client is gone. One thread writes at a time.
+priv fn Server.say(s: Server, line: str) -> bool needs { std.sys.Stdio } {
+    let whole = "$line\n"
+    s.open.with_mutex({ mut open => !open.over && (try std.sys.Stdio.write_out_no_sigpipe(whole)).is_ok() })
+}
+
+/// Answers the request unless the client took it back meanwhile.
+priv fn Server.reply(s: Server, id: str, line: str) needs { std.sys.Stdio } {
+    let whole = "$line\n"
+    s.open.with_mutex({ mut open =>
+        let at = open.asked.find_index({ one => one.0 == id })
+        if at is .Some(i) && !open.over {
+            let _ = open.asked.remove(i) ?? ("", 0)
+            let _ = try std.sys.Stdio.write_out_no_sigpipe(whole)
+        }
+    })
+}
+
+priv fn Server.result(s: Server, id: str, result: str) needs { std.sys.Stdio } { s.reply(id, "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}") }
+
+priv fn error_line(id: str, code: i64, message: str, data: str) -> str {
+    let more = if data.is_empty() { "" } else { ",\"data\":$data" }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}$more}}"
+}
+
+priv fn Server.error(s: Server, id: str, code: i64, message: str) needs { std.sys.Stdio } { s.reply(id, error_line(id, code, message, "")) }
+
+priv const INVALID_PARAMS: i64 = -32602
+priv const UNKNOWN_METHOD: i64 = -32601
+
+/// Takes note of the request, so it can be answered and taken back.
+priv fn Server.enter(s: Server, id: str) -> u64 {
+    s.open.with_mutex({ mut open =>
+        open.next += 1
+        let (number, known) = (open.next, open.asked.find_index({ one => one.0 == id }))
+        if known is .Some(i) { open.asked[i].1 = number } else { open.asked.push((id.clone(), number)) }
+        number
+    })
+}
+
+priv fn Server.cancel(s: Server, id: str) {
+    s.open.with_mutex({ mut open =>
+        let at = open.asked.find_index({ one => one.0 == id })
+        if at is .Some(i) {
+            let gone = open.asked.remove(i) ?? ("", 0)
+            let _ = open.cancelled.insert(gone.1)
+        }
+    })
+}
+
+/// What the session knows of the client.
+priv struct Session {
+    begun: bool
+    /// It opened no session, so every request says who asks.
+    inline: bool
+    client: Option<str>
+    version: Option<str>
+}
+
+/// Serves the client until it closes its end, then lets go of the target.
+fn serve(move target: nz.mcp.bridge.Target) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let server = Server.new(move target)
+    let running = std.Vec.new_linear<std.sys.Thread<()>>()
+    let served = try server.read_lines(mut running)
+    server.target.close()
+    let until = std.sys.Clock.now() + LAST_ANSWERS_NS
+    while server.open.with_mutex({ mut open => !open.asked.is_empty() }) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(2)) }
+    server.open.with_mutex({ mut open => { open.over = true } })
+    let ended = try server.target.finish()
+    std.Vec.drain_with(move running, { move t => std.sys.Thread.join(move t) })
+    Server.release(move server)
+    served?
+    ended?
+}
+
+priv fn Server.read_lines(s: Server, mut running: Vec<std.sys.Thread<()>>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let session = Session { begun: false, inline: false, client: .None, version: .None }
+    let unread = std.bytes.Bytes.new()
+    let (from, looked, dropping) = (0u64, 0u64, false)
+    loop {
+        let bytes = unread.view_of()
+        let end = looked
+        while end < bytes.len() && bytes[end] != '\n' { end += 1 }
+        if end < bytes.len() {
+            let whole = !dropping && end - from < nz.mcp.message.MAX_LINE
+            let last = if end > from && bytes[end - 1] == '\r' { end - 1 } else { end }
+            if whole && last > from {
+                nz.mcp.ipc.join_finished(mut running)
+                s.hear(nz.mcp.message.read(bytes[from..last]), mut session, mut running)?
+            }
+            dropping = false
+            from = end + 1
+            looked = from
+            continue
+        }
+        if bytes.len() - from >= nz.mcp.message.MAX_LINE {
+            dropping = true
+            from = bytes.len()
+        }
+        unread.consume(from)
+        looked = unread.len()
+        from = 0
+        let read = std.sys.Stdio.read_in(mut unread) ?? 0
+        if read == 0 { break }
+    }
+    if !session.begun { fail nz.mcp.failed("connection closed: initialize request").context("MCP_FAILED: initialization") }
+}
+
+priv fn Server.hear(s: Server, message: nz.mcp.message.Message, mut session: Session, mut running: Vec<std.sys.Thread<()>>)
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    match message {
+        .Nothing => {}
+        .Invalid => { let _ = s.say("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32600,\"message\":\"Invalid request\"}}") }
+        .Request(request) => {
+            let number = s.enter(request.id)
+            if session.begun { s.handle(request, number, mut session, mut running) } else { s.greet(request, number, mut session, mut running) }
+        }
+        .Notification { method, params } => {
+            if !session.begun { fail unexpected(method) }
+            if method == "notifications/cancelled" && !session.inline && params.get("requestId") is .Some(id) {
+                match id { .Text(id) => s.cancel(std.json.encode(id)), .Unsigned(n) => s.cancel("$n"), .Signed(n) => s.cancel("$n"), _ => {} }
+            }
+        }
+        .Answer => if !session.begun { fail unexpected("an answer") }
+    }
+}
+
+priv fn unexpected(what: str) -> nz.model.Error {
+    nz.mcp.failed("expect initialized request, but received: $what").context("MCP_FAILED: initialization")
+}
+
+/// Before a session is open: a client greets, asks whether the server is there and what it speaks, or says with its first
+/// request that it opens none.
+priv fn Server.greet(s: Server, request: nz.mcp.message.Request, number: u64, mut session: Session, mut running: Vec<std.sys.Thread<()>>)
+    needs { nz.mcp.Host } {
+    if request.method == "ping" { return s.result(request.id, "{}") }
+    if request.greeting() is .Some(greeting) {
+        let (version, client) = greeting.clone()
+        let agreed = agreed_version(version)
+        session = Session { begun: true, inline: false, client: .Some(client), version: .Some(agreed.clone()) }
+        return s.result(request.id, s.info(agreed, session.client))
+    }
+    let about = request.about()
+    let missing = about.missing()
+    if !missing.is_empty() { return s.error(request.id, INVALID_PARAMS, missing_words(missing)) }
+    if request.method == "server/discover" { return s.handle(request, number, mut session, mut running) }
+    if !s.speaks(request.id, about) { return }
+    session.begun = true
+    session.inline = true
+    s.handle(request, number, mut session, mut running)
+}
+
+priv fn missing_words(missing: Vec<str>) -> str { "request _meta is missing or has malformed required fields: ${std.text.join(missing, ", ")}" }
+
+/// The version the client asked for when the server speaks it in a session, else the newest it does.
+priv fn agreed_version(asked: str) -> str {
+    if asked < WITHOUT_SESSION && nz.mcp.rules.is_in(VERSIONS, asked) { asked.clone() } else { NEWEST_WITH_SESSION }
+}
+
+/// Whether the server speaks the version the request names; else that is its answer.
+priv fn Server.speaks(s: Server, id: str, about: nz.mcp.message.About) -> bool needs { std.sys.Stdio } {
+    let version = about.version ?? return true
+    if nz.mcp.rules.is_in(VERSIONS, version) { return true }
+    let data = "{\"requested\":${std.json.encode(version)},\"supported\":${versions_json()}}"
+    s.reply(id, error_line(id, -32022, "Unsupported protocol version", data))
+    false
+}
+
+priv fn versions_json() -> str {
+    let all: Vec<str> = []
+    for version in VERSIONS { all.push(version.clone()) }
+    std.json.encode(all)
+}
+
+priv fn Server.can(s: Server) -> str {
+    let tools = if s.offered is .Some(_) { "{\"listChanged\":true}" } else { "{}" }
+    "{\"prompts\":{},\"resources\":{},\"tools\":$tools}"
+}
+
+priv fn whoami() -> str { "{\"name\":\"nuzky\",\"version\":${std.json.encode(nz.model.format.NUZKY_VERSION)}}" }
+
+/// `,"instructions":…`, or nothing for a client that has them already.
+priv fn told(client: Option<str>) -> str needs { nz.mcp.Host } {
+    if nz.sys.Vars.var(nz.agent.INSTRUCTED_VAR) is .Some(_) { return "" }
+    let instructions = nz.mcp.instructions()
+    if nz.mcp.claude_code.asks(client) { instructions = nz.mcp.claude_code.instructions(instructions) }
+    ",\"instructions\":${std.json.encode(instructions)}"
+}
+
+priv fn Server.info(s: Server, version: str, client: Option<str>) -> str needs { nz.mcp.Host } {
+    "{\"protocolVersion\":${std.json.encode(version)},\"capabilities\":${s.can()},\"serverInfo\":${whoami()}${told(client)}}"
+}
+
+priv fn Server.handle(s: Server, request: nz.mcp.message.Request, number: u64, mut session: Session, mut running: Vec<std.sys.Thread<()>>)
+    needs { nz.mcp.Host } {
+    let about = request.about()
+    let version: Option<str> = if about.version is .Some(version) { .Some(version.clone()) } else { session.version.clone() }
+    let modern = if version is .Some(version) { version >= WITHOUT_SESSION } else { false }
+    let whole = request.is_whole()
+    if request.method == "initialize" && request.greeting() is .Some(greeting) {
+        let (asked, client) = greeting.clone()
+        session.client = .Some(client)
+        session.version = .Some(asked.clone())
+        return s.result(request.id, s.info(agreed_version(asked), if session.inline { about.client.clone() } else { session.client.clone() }))
+    }
+    if !s.speaks(request.id, about) { return }
+    let named_modern = if about.version is .Some(version) { version >= WITHOUT_SESSION } else { false }
+    let says_all = session.inline || named_modern || whole && request.method == "server/discover"
+    let missing = about.missing()
+    if says_all && !missing.is_empty() { return s.error(request.id, INVALID_PARAMS, missing_words(missing)) }
+    if !whole { return s.error(request.id, UNKNOWN_METHOD, request.method) }
+    let client: Option<str> = if session.inline || about.client is .Some(_) { about.client.clone() } else { session.client.clone() }
+    let meta = nz.mcp.json.copy(request.params, "_meta")
+    let asked = Asked { id: request.id.clone(), number, client, modern, progress: progress_token(nz.mcp.json.copy(meta, "progressToken")) }
+    let (begins, cached) = if modern { ("\"resultType\":\"complete\",", "\"resultType\":\"complete\",\"ttlMs\":0,\"cacheScope\":\"private\",") } else { ("", "") }
+    match request.method {
+        "ping" => if says_all || modern { s.error(request.id, UNKNOWN_METHOD, "ping") } else { s.result(request.id, "{}") }
+        "server/discover" => s.result(request.id, "{\"resultType\":\"complete\",\"supportedVersions\":${versions_json()},\"capabilities\":${s.can()}${told(asked.client)},\"ttlMs\":0,\"cacheScope\":\"private\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":${whoami()}}}")
+        "completion/complete" => s.result(request.id, "{$begins\"completion\":{\"values\":[]}}")
+        "resources/templates/list" => s.result(request.id, "{$cached\"resourceTemplates\":[]}")
+        "resources/list" => s.result(request.id, "{$cached\"resources\":${resources_json()}}")
+        "prompts/list" => s.result(request.id, "{$cached\"prompts\":${nz.mcp.PROMPTS}}")
+        "tools/list" => s.result(request.id, "{$cached\"tools\":${s.tools_json(asked)}}")
+        "resources/read" => {
+            let uri = if request.params.text("uri") is .Some(uri) { uri.to_owned() } else { "" }
+            match s.resource(uri) {
+                .Ok(text) => s.result(request.id, "{$cached\"contents\":[{\"uri\":${std.json.encode(uri)},\"mimeType\":\"text/plain\",\"text\":${std.json.encode(text)}}]}")
+                .Err(why) => s.error(request.id, INVALID_PARAMS, why)
+            }
+        }
+        "prompts/get" => {
+            let name = if request.params.text("name") is .Some(name) { name.to_owned() } else { "" }
+            match nz.mcp.prompt(name, nz.mcp.json.copy(request.params, "arguments")) {
+                .Ok(text) => s.result(request.id, "{$begins\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":${std.json.encode(text)}}}]}")
+                .Err(why) => s.error(request.id, INVALID_PARAMS, why)
+            }
+        }
+        "tools/call" => s.start_call(asked, request.params, mut running)
+        _ => s.error(request.id, UNKNOWN_METHOD, request.method)
+    }
+}
+
+/// A text or a whole number; anything else is none.
+priv fn progress_token(token: nz.serde.Value) -> nz.serde.Value {
+    match token { .Text(_) => token, .Unsigned(_) => token, .Signed(_) => token, _ => nz.serde.Value.Null }
+}
+
+priv fn Server.tools_json(s: Server, asked: Asked) -> str needs { nz.mcp.Host } {
+    s.tools.with({ all =>
+        let tools = if s.offered is .Some(offered) { offered.list(all) } else { all.clone() }
+        if nz.mcp.claude_code.asks(asked.client) { nz.mcp.claude_code.adapt(mut tools) }
+        nz.mcp.catalog.list_json(tools)
+    })
+}
+
+priv fn resources_json() -> str needs { nz.mcp.Host } {
+    let own = if nz.mcp.style.text() is .Some(_) { ",{\"uri\":\"nuzky://style\",\"name\":\"This creator's editing style\",\"mimeType\":\"text/markdown\"}" } else { "" }
+    "[{\"uri\":\"nuzky://guide\",\"name\":\"Editing guide\",\"mimeType\":\"text/markdown\"},{\"uri\":\"nuzky://schema\",\"name\":\"Project JSON schema\",\"mimeType\":\"application/schema+json\"},{\"uri\":\"nuzky://plugin-guide\",\"name\":\"Writing plugins\",\"mimeType\":\"text/markdown\"}$own]"
+}
+
+priv fn Server.resource(s: Server, uri: str) -> Result<str, str> needs { nz.mcp.Host } {
+    let text = match uri {
+        "nuzky://guide" => nz.mcp.guide()
+        "nuzky://schema" => nz.mcp.catalog.project_schema()
+        "nuzky://plugin-guide" => nz.mcp.embedded.text("plugin-guide")
+        "nuzky://style" => {
+            if nz.mcp.style.text() is .Some(text) { text.clone() } else {
+                return .Err("No EDIT.md yet: Nuzky writes one as it learns from the creator's videos (Your style in the app, or nuzky style learn)")
+            }
+        }
+        _ => return .Err("Unknown Nuzky resource")
+    }
+    .Ok(if s.parts is .Some(parts) { parts.resource(uri, text) } else { text })
+}
+
+priv struct Call { server: Server, asked: Asked, params: nz.serde.Value, memories: nz.mcp.Memories }
+
+priv fn Server.start_call(s: Server, asked: Asked, params: nz.serde.Value, mut running: Vec<std.sys.Thread<()>>) needs { nz.mcp.Host } {
+    let call = Call { server: s.share(), asked: asked.clone(), params: params.clone(), memories: nz.mcp.Memories.take() }
+    match move std.sys.Thread.spawn(move call, .{ name: .Some("nuzky-tool") }, { move c => run(move c) }) {
+        .Ok(thread) => running.push_linear(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            run(move arg)
+        }
+    }
+}
+
+priv fn run(move c: Call) needs { nz.mcp.Around } {
+    let Call { server, asked, params, memories } = move c
+    let nz.mcp.Memories { session, agent, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+        let name = if params.text("name") is .Some(name) { name.to_owned() } else { "" }
+        let given = nz.mcp.json.copy(params, "arguments")
+        let arguments = if given.is_null() { nz.serde.Value.new_object() } else { given }
+        let written = server.call(asked, name, arguments).to_json()
+        let begins = if asked.modern { "{\"resultType\":\"complete\"," } else { "{" }
+        server.result(asked.id, "$begins${written[1..written.len()]}")
+        Server.release(move server)
+    }
+}
+
+/// What the client gets for a call: the tool's answer, in parts when it takes no longer one.
+priv fn Server.call(s: Server, asked: Asked, name: str, move arguments: nz.serde.Value) -> nz.mcp.ToolResult needs { nz.mcp.Host } {
+    if s.parts is .Some(parts) {
+        if name == nz.mcp.parts.READ_MORE { return parts.read(arguments) }
+        if parts.refuse(name, arguments) is .Some(refused) { return refused.clone() }
+    }
+    let result = s.answer(asked, name, arguments)
+    if s.offered is .Some(offered) {
+        let said = nz.mcp.json.read(nz.mcp.content_json(result.content))
+        s.tools.with({ tools =>
+            offered.add(tools, name, said, { => s.say("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}") })
+        })
+    }
+    if s.parts is .Some(parts) { parts.first(name, result) } else { result }
+}
+
+priv fn Server.answer(s: Server, asked: Asked, name: str, move arguments: nz.serde.Value) -> nz.mcp.ToolResult needs { nz.mcp.Host } {
+    if name == "get_guide" { return nz.mcp.tools.get_guide.answer(arguments) }
+    if name == "begin_run" {
+        if asked.client is .Some(client) { nz.mcp.json.set(mut arguments, "agent", nz.mcp.json.text(client)) } else { let _ = nz.mcp.json.remove(mut arguments, "agent") }
+    }
+    let of_claude_code = nz.mcp.claude_code.asks(asked.client)
+    if of_claude_code {
+        arguments = nz.mcp.claude_code.alone(name, arguments)
+        if nz.mcp.claude_code.wait(name, arguments) is .Some(longest) { return nz.mcp.claude_code.wait_for(s, asked, longest, arguments) }
+    }
+    let started = std.sys.Clock.now()
+    let result = s.target.call(name, arguments)
+    if of_claude_code { result = nz.mcp.claude_code.exported(s, asked, name, result, started) }
+    if asked.client == .Some("claude-code") { s.patiently(asked, name, arguments, result) } else { result }
+}
+
+/// Claude Code lets a tool take minutes, and each time it asks again costs a request of the whole conversation, so the same
+/// outline is waited for here as long as it goes on; other clients give a tool about a minute.
+priv fn Server.patiently(s: Server, asked: Asked, name: str, arguments: nz.serde.Value, move result: nz.mcp.ToolResult) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } {
+    let moved = std.sys.Clock.now()
+    let waited = nz.mcp.outline.of(result) ?? return result
+    while waited.done is .Some(before) && !s.is_cancelled(asked) {
+        result = s.target.call(name, arguments)
+        let now = nz.mcp.outline.of(result) ?? break
+        if now.job != waited.job { break }
+        if (now.done ?? 0) > before {
+            moved = std.sys.Clock.now()
+        } else if std.sys.Clock.now() - moved > OUTLINE_STILL_NS {
+            break
+        }
+        waited = now
+    }
+    result
+}

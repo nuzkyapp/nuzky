@@ -1,0 +1,30 @@
+/// The recognised words of a project's files: so far only which files are heard.
+namespace nz.mcp.transcript
+
+/// The files whose speech the project plays.
+pub fn heard_assets(project: nz.model.Project) -> Set<str> { heard_assets_in(project, [nz.model.edit.TimeRange { start_us: 0, end_us: std.i64.MAX }]) }
+
+/// The heard files playing in `ranges`, the ones captions for them need transcribed.
+pub fn heard_assets_in(project: nz.model.Project, ranges: [nz.model.edit.TimeRange]) -> Set<str> {
+    let heard = Set.new<str>()
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            if !nz.model.speech.is_heard(project, track, clip) { continue }
+            for r in ranges {
+                if clip.start_us < r.end_us && r.start_us < clip.end_us() { let _ = heard.insert(m.asset_id.clone()) }
+            }
+        }
+    }
+    heard
+}
+
+/// The heard files `transcribe` has yet to read; one whose file or transcript cannot be read is not among them.
+fn to_transcribe(project: nz.model.Project, store: nz.session.transcripts.TranscriptStore) -> Vec<str> needs { std.sys.Fs } {
+    let heard = heard_assets(project)
+    let all: Vec<str> = []
+    for asset in project.assets {
+        if heard.contains(asset.id) && (try store.get(asset)) is .Ok(.None) { all.push(asset.id.clone()) }
+    }
+    all
+}

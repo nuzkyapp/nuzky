@@ -1,0 +1,173 @@
+/// The same stdio server attaches to the open app or owns a headless session, and the app listens for it on a socket.
+namespace nz.mcp
+
+/// The package's own C code. It holds no state, so threads use it as it stands.
+pub shareable extern service Native {
+    fn file_size(name: [u8]) -> i64 = "nz_mcp_file_size"
+    fn file_read(name: [u8], mut out: [u8]) = "nz_mcp_file_read"
+}
+
+/// What Rust keeps in statics, for as long as the process runs. A unit that needs more adds a field with its start here.
+struct Remembered {
+    /// The last nonces that reached this app, each answered once by `ipc.verified`.
+    verified: Vec<str> = []
+    /// The models whose checksum this process found right, each with the size and time its file had then.
+    models: Vec<nz.mcp.model_download.Whole> = []
+    /// The tools that work in a run.
+    in_a_run: Vec<str> = []
+}
+
+/// One for the process, made in `main` and in each test. `share` gives another handle; each is released.
+pub struct Memory { priv held: std.sync.Shared<std.sync.Mutex<Remembered>> }
+
+pub fn Memory.new() -> Memory { Memory { held: std.sync.Shared.new_mutex(Remembered {}) } }
+
+pub fn Memory.share(m: Memory) -> Memory { Memory { held: m.held.share() } }
+
+pub fn Memory.release(move m: Memory) {
+    let Memory { held } = move m
+    std.sync.Shared.release_mutex(move held)
+}
+
+/// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with what it is started with, and
+/// provides `Kept.Over(move memory)` in a function its entry calls.
+pub shareable service Kept {
+    fn memory() -> Memory from {}
+}
+
+pub layer Kept.Over(move given: Memory): Kept {
+    let held: Memory = move given
+    defer Memory.release(move held)
+    fn memory() -> Memory { held.share() }
+}
+
+/// Runs `use` on what the process remembers while no other thread can. It has to be short.
+fn remembered<R: ?Discard>(use: (mut Remembered) -> R from { use } fails E) -> R needs { Kept } fails E {
+    let memory = Kept.memory()
+    defer Memory.release(move memory)
+    std.sync.Shared.with_mutex(memory.held, use)?
+}
+
+/// What a tool and the server need. The members of `Remembering` hold state; every other layer must hold none, as threads
+/// use them as they stand.
+pub bundle Host = { Around, Remembering }
+
+/// The part of `Host` that is the same for every thread.
+pub bundle Around = {
+    nz.sys.Host, std.Log, nz.model.edit.Ids, nz.model.edit.Drawing, nz.session.Migrations, nz.engine.media.Reading, nz.text.Type,
+    nz.mcp.style.Creator, Native, std.os.Libc,
+}
+
+/// The part of `Host` with state, which a thread provides again for itself over what `Memories` holds:
+///
+/// ```blood
+/// Thread.spawn(Job { .., memories: Memories.take() }, .{}, { move job => run(move job) })
+///
+/// priv fn run(move job: Job) needs { nz.mcp.Around } {
+///     let Job { .., memories: Memories { session, agent, mcp, fonts } } = move job
+///     provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } { .. }
+/// }
+/// ```
+pub bundle Remembering = { nz.session.Kept, nz.agent.Kept, Kept, nz.mcp.fonts.Installed }
+
+struct Memories {
+    session: nz.session.Memory
+    agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    mcp: Memory
+    fonts: nz.mcp.fonts.Fonts
+}
+
+fn Memories.take() -> Memories needs { Remembering } {
+    Memories { session: nz.session.Kept.memory(), agent: nz.agent.Kept.memory(), mcp: Kept.memory(), fonts: nz.mcp.fonts.Installed.fonts() }
+}
+
+fn Memories.release(move m: Memories) needs { nz.text.Type } {
+    let Memories { session, agent, mcp, fonts } = move m
+    nz.session.Memory.release(move session)
+    std.sync.Shared.release_mutex(move agent)
+    Memory.release(move mcp)
+    nz.mcp.fonts.Fonts.release(move fonts)
+}
+
+/// What a tool answers, MCP's `CallToolResult`.
+@derive(Eq, Show)
+pub struct ToolResult {
+    pub content: Vec<Content>
+    pub structured: Option<nz.serde.Value>
+    pub is_error: bool
+}
+
+@derive(Eq, Show)
+pub enum Content {
+    Text(str)
+    /// Base64 and its MIME type.
+    Image { data: str, mime: str }
+}
+
+/// An answer in words or pictures.
+pub fn ToolResult.success(move content: Vec<Content>) -> ToolResult { ToolResult { content, structured: .None, is_error: false } }
+
+/// A failure in words alone.
+pub fn ToolResult.error(message: str) -> ToolResult { ToolResult { content: [.Text(message.clone())], structured: .None, is_error: true } }
+
+/// An answer as data; its text says the same.
+pub fn ToolResult.data(move value: nz.serde.Value) -> ToolResult {
+    ToolResult { content: [.Text(nz.mcp.json.encode(value))], structured: .Some(value), is_error: false }
+}
+
+pub fn ToolResult.data_error(move value: nz.serde.Value) -> ToolResult {
+    ToolResult { content: [.Text(nz.mcp.json.encode(value))], structured: .Some(value), is_error: true }
+}
+
+/// The first text of the answer.
+pub fn ToolResult.words(r: ToolResult) -> Option<view str> from { r } {
+    for part in r.content { if part is .Text(words) { return .Some(words) } }
+    .None
+}
+
+/// As `tools/call` answers it: `content`, `structuredContent` when there is one, `isError`.
+pub fn ToolResult.to_json(r: ToolResult) -> str {
+    let out = "{\"content\":"
+    out.push(content_json(r.content))
+    if r.structured is .Some(value) { out.push(",\"structuredContent\":${nz.mcp.json.encode(value)}") }
+    out.push(",\"isError\":${r.is_error}}")
+    out
+}
+
+fn content_json(content: [Content]) -> str {
+    let out = "["
+    for i in 0..content.len() {
+        if i > 0 { out.push(",") }
+        match content[i] {
+            .Text(words) => out.push("{\"type\":\"text\",\"text\":${std.json.encode(words)}}")
+            .Image { data, mime } => out.push("{\"type\":\"image\",\"data\":${std.json.encode(data)},\"mimeType\":${std.json.encode(mime)}}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+/// Reads back what `to_json` writes, as the bridge gets it from the app; none when it is no answer of a tool.
+pub fn ToolResult.from_json(v: nz.serde.Value) -> Option<ToolResult> {
+    if v.get("content") is .None && v.get("structuredContent") is .None && v.get("isError") is .None { return .None }
+    let content: Vec<Content> = []
+    if v.get("content") is .Some(held) {
+        let .List(parts) = held else { return .None }
+        for part in parts {
+            if nz.mcp.json.says(part, "type", "image") {
+                let (.Some(data), .Some(mime)) = (part.text("data"), part.text("mimeType")) else { return .None }
+                content.push(.Image { data: data.to_owned(), mime: mime.to_owned() })
+            } else if nz.mcp.json.says(part, "type", "text") {
+                let .Some(words) = part.text("text") else { return .None }
+                content.push(.Text(words.to_owned()))
+            } else {
+                return .None
+            }
+        }
+    }
+    let structured: Option<nz.serde.Value> = if v.get("structuredContent") is .Some(held) { .Some(held.to_owned()) } else { .None }
+    .Some(ToolResult { content, structured, is_error: nz.mcp.json.yes(v, "isError") })
+}
+
+/// What `main` provides for `Host` besides `std.Log`, `nz.model.edit.Drawing`, `nz.mcp.style.Creator` and `Remembering`.
+pub bundle Live = { nz.session.Live, nz.ff.Ff, nz.text.Type, Native, std.os.Libc }
