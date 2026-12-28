@@ -1,0 +1,219 @@
+namespace nz.graphics.check
+
+/// Motion numbers look at a node this often, at most `MAX_SAMPLES` times over the scene or one move.
+priv const SAMPLES_PER_S: f64 = 240.0
+priv const MAX_SAMPLES: f64 = 4800.0
+/// How long after a moment a part still has to be where it was to be at rest.
+priv const REST_S: f64 = 0.1
+/// Opacity at which a part hides what is under it.
+priv const SOLID: f32 = 0.5
+
+/// A progress or value to a thousandth, so the answer stays short.
+priv fn thousandths(v: f64) -> f64 { std.f64.round(v * 1000.0) / 1000.0 }
+
+priv fn samples(seconds: f64) -> u64 { std.f64.min(std.f64.max(std.f64.ceil(seconds * SAMPLES_PER_S), 1.0), MAX_SAMPLES).to_u64() }
+
+/// Where the node's own motion has it: x, y and its scales.
+priv fn pose(m: nz.graphics.anim.Motion, t: f64) -> [f64; 4] { [m.x(t).to_f64(), m.y(t).to_f64(), m.sx(t).to_f64(), m.sy(t).to_f64()] }
+
+priv fn far(a: [f64; 4], b: [f64; 4]) -> f64 { std.f64.sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])) }
+
+/// How far past rest the node goes on its way from `enter` to `settle`, as a share of the way.
+priv fn overshoot(m: nz.graphics.anim.Motion, enter: f64, settle: f64) -> f64 {
+    let (start, rest) = (pose(m, enter), pose(m, settle))
+    let travel = far(start, rest)
+    let grow = std.f64.max((rest[2] - start[2]).abs(), (rest[3] - start[3]).abs())
+    let sign: f64 = if std.f64.max(rest[2], rest[3]) >= std.f64.max(start[2], start[3]) { 1.0 } else { -1.0 }
+    let (out, steps): (f64, u64) = (0.0, samples(settle - enter))
+    for i in 0..=steps {
+        let p = pose(m, enter + (settle - enter) * i.to_f64() / steps.to_f64())
+        if travel > 1.0 {
+            let beyond = ((p[0] - rest[0]) * (rest[0] - start[0]) + (p[1] - rest[1]) * (rest[1] - start[1])) / travel
+            out = std.f64.max(out, beyond / travel)
+        }
+        if grow > 0.01 { out = std.f64.max(out, sign * (std.f64.max(p[2], p[3]) - std.f64.max(rest[2], rest[3])) / grow) }
+    }
+    out
+}
+
+fn Graphic.motion(g: Graphic, times: Vec<f64>) -> Vec<NodeMotion> {
+    let out: Vec<NodeMotion> = []
+    let duration = g.laid.duration
+    for n in nodes(g.laid.root) {
+        let spans = moves(n)
+        if spans.is_empty() { continue }
+        let (enter, settle) = spans[0]
+        for i in 1..spans.len() { if spans[i].0 <= settle + 1e-3 { settle = std.f64.max(settle, spans[i].1) } }
+        enter = std.f64.clamp(enter, 0.0, duration)
+        settle = std.f64.clamp(settle, 0.0, duration)
+        let m: view nz.graphics.anim.Motion = n.motion
+        let (speed, scaling, turning, tilting): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+        let steps = samples(duration)
+        let step = duration / steps.to_f64()
+        for i in 0..steps {
+            let t = i.to_f64() * step
+            let (a, b) = (pose(m, t), pose(m, t + step))
+            speed = std.f64.max(speed, far(a, b) / step)
+            scaling = std.f64.max(scaling, std.f64.max((b[2] - a[2]).abs(), (b[3] - a[3]).abs()) / step)
+            turning = std.f64.max(turning, (m.rot(t + step) - m.rot(t)).abs().to_f64() / step)
+            let tilt = std.f32.max((m.tilt_x(t + step) - m.tilt_x(t)).abs(), (m.tilt_y(t + step) - m.tilt_y(t)).abs())
+            tilting = std.f64.max(tilting, tilt.to_f64() / step)
+        }
+        let trims = !m.trim.is_empty() || m.trim_start.is_some()
+        out.push(NodeMotion {
+            node: label(n), enter: hundredths(enter), settle: hundredths(settle), overshoot: std.f64.round(overshoot(m, enter, settle) * 1000.0) / 10.0
+            peak_speed: std.f64.round(speed), peak_scale: if scaling > 0.01 { .Some(std.f64.round(scaling * 100.0)) } else { .None }
+            peak_turn: if turning > 0.1 { .Some(std.f64.round(turning)) } else { .None }, peak_tilt: if tilting > 0.1 { .Some(std.f64.round(tilting)) } else { .None }
+            trim: if trims { .Some([[thousandths(m.trim(t).0.to_f64()), thousandths(m.trim(t).1.to_f64())] for t in times]) } else { .None }
+            reveal: reveal(n, times), value: if n.content is .Number(num) { .Some([thousandths(m.value(t, num.base)) for t in times]) } else { .None }
+        })
+    }
+    out
+}
+
+/// How much of the node shows at each time, for one that comes in word by word or is wiped.
+priv fn reveal(n: nz.graphics.layout.LNode, times: Vec<f64>) -> Option<Vec<f64>> {
+    let m: view nz.graphics.anim.Motion = n.motion
+    if m.words is .Some(w) && n.content is .Text { tl, .. } {
+        let out: Vec<f64> = []
+        let count = std.num.max(tl.words.len(), 1)
+        for t in times {
+            let sum: f64 = 0.0
+            for i in 0..count { sum += std.f64.clamp((t - w.start - i.to_f64() * w.stagger) / w.dur, 0.0, 1.0) }
+            out.push(thousandths(sum / count.to_f64()))
+        }
+        return .Some(out)
+    }
+    if m.wipe.is_empty() { return .None }
+    .Some([thousandths(if m.wipe(t) is .Some(w) { w.0.to_f64() } else { 1.0 }) for t in times])
+}
+
+/// The colour of most of a text's letters.
+priv fn colour_of(n: nz.graphics.layout.LNode) -> [f32; 4] {
+    match n.content {
+        .Text { tl, .. } => {
+            let (most, color): (u64, [f32; 4]) = (0, [1.0, 1.0, 1.0, 1.0])
+            for r in tl.runs {
+                let chars: u64 = 0
+                for _ in nz.unicode.trim(r.text).chars() { chars += 1 }
+                if chars >= most {
+                    most = chars
+                    color = r.color
+                }
+            }
+            color
+        }
+        .Number(num) => num.color
+        _ => [1.0, 1.0, 1.0, 1.0]
+    }
+}
+
+/// Each text at the middle of the longest time it shows whole within the clip.
+@overflow(wrap)
+fn Graphic.texts(g: Graphic) -> Vec<TextShown> {
+    let moments = moments(g.laid)
+    let (from, to) = (g.clip.start_us, g.clip.start_us + g.clip.duration_us)
+    let seen: Vec<Vec<Option<Seen>>> = [g.walk(t) for t in moments]
+    let (u, out): (f32, Vec<TextShown>) = (g.laid.u_px, [])
+    for n in nodes(g.laid.root) {
+        if !is_text(n) { continue }
+        let top: f32 = 0.0
+        for all in seen { if all[n.index] is .Some(s) { top = std.f32.max(top, s.opacity) } }
+        let (longest, open): (Option<(f64, f64)>, Option<(f64, f64)>) = (.None, .None)
+        for i in 0..moments.len() {
+            let at = g.time_us(moments[i])
+            if !(seen[i][n.index] is .Some(s) && reads_whole(n, s, top)) || at < from || at >= to {
+                open = .None
+                continue
+            }
+            open = .Some((if open is .Some(o) { o.0 } else { moments[i] }, moments[i]))
+            if open is .Some(o) && !(longest is .Some(l) && l.1 - l.0 >= o.1 - o.0) { longest = open }
+        }
+        let .Some(l) = longest else { continue }
+        let at = (l.0 + l.1) / 2.0
+        let .Some(s) = g.walk(at)[n.index] else { continue }
+        let (shown, color) = (boxes(n, s).1, colour_of(n))
+        out.push(TextShown {
+            node: label(n), at: hundredths(at), time_us: std.num.clamp(g.time_us(at), from, std.num.max(to - 1, from))
+            rect: [shown[0] * u, shown[1] * u, shown[2] * u, shown[3] * u], color: [color[0], color[1], color[2], color[3] * s.opacity]
+        })
+    }
+    out
+}
+
+/// How opaque the node itself paints: a text or number whole, a plate or shape by its fill; an outline hides nothing.
+priv fn fill_alpha(n: nz.graphics.layout.LNode) -> f32 {
+    match n.content {
+        .Text { .. } | .Number(_) | .Image(_) => 1.0
+        .Container { bg: .Some(shape), .. } => if shape.fill is .Some(f) { f[3] } else { 0.0 }
+        .Shape(shape) => if shape.fill is .Some(f) { f[3] } else { 0.0 }
+        _ => 0.0
+    }
+}
+
+@overflow(wrap)
+fn Graphic.solid_parts(g: Graphic, t_us: i64) -> Vec<Solid> {
+    let t = (t_us - g.scene_start_us).to_f64() / 1e6
+    let (now, later, u) = (g.walk(t), g.walk(t + REST_S), g.laid.u_px)
+    let out: Vec<Solid> = []
+    for n in nodes(g.laid.root) {
+        let .Some(s) = now[n.index] else { continue }
+        if !drawn(n, t) || !(s.opacity * fill_alpha(n) >= SOLID) { continue }
+        let shown = boxes(n, s).1
+        if area(shown) <= 0.0 { continue }
+        let moving = true
+        if later[n.index] is .Some(after) {
+            let then = boxes(n, after).1
+            moving = false
+            for k in 0..4u64 { if (then[k] - shown[k]).abs() * u > 1.0 { moving = true } }
+        }
+        out.push(Solid { rect: [shown[0] * u, shown[1] * u, (shown[2] - shown[0]) * u, (shown[3] - shown[1]) * u], moving })
+    }
+    out
+}
+
+/// The scene with every text and number at opacity 0.
+fn Graphic.without_texts(g: Graphic, scene: nz.serde.Value) -> nz.serde.Value {
+    let out = scene.clone()
+    for n in nodes(g.laid.root) {
+        if !is_text(n) { continue }
+        let steps: Vec<nz.serde.Step> = if g.laid.portrait { [nz.serde.Step.Key("portrait"), nz.serde.Step.Key("root")] } else { [nz.serde.Step.Key("root")] }
+        for k in places(n.path) {
+            steps.push(nz.serde.Step.Key("children"))
+            steps.push(nz.serde.Step.Item(k))
+        }
+        let _ = out.edit_at(steps) { mut node => { let _ = node.edit_object { mut m => m.insert("opacity", nz.serde.Value.Unsigned(0)) } } }
+    }
+    out
+}
+
+/// The places in the lists of children that a path such as `root.children[1].children[0]` names.
+priv fn places(path: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let parts = path.split(".children[")
+    for i in 1..parts.len() { if nz.model.scene.list_place(parts[i].replace("]", "")) is .Some(k) { out.push(k) } }
+    out
+}
+
+/// How much text of `color` stands out from the picture `rgba` (`width` pixels wide) behind it within `rect`, as the WCAG
+/// contrast ratio: its median over the pixels, and the lowest of the darkest tenth.
+pub fn contrast(rgba: [u8], width: u32, rect: [f32; 4], color: [f32; 4]) -> Option<(f32, f32)> {
+    let wide = width.to_u64()
+    let high = rgba.len / 4 / std.num.max(wide, 1)
+    let (x0, y0) = (std.f32.max(std.f32.floor(rect[0]), 0.0).to_u64(), std.f32.max(std.f32.floor(rect[1]), 0.0).to_u64())
+    let x1 = std.num.min(std.f32.max(std.f32.ceil(rect[2]), 0.0).to_u64(), wide)
+    let y1 = std.num.min(std.f32.max(std.f32.ceil(rect[3]), 0.0).to_u64(), high)
+    let ratios: Vec<f32> = []
+    let a = std.f32.clamp(color[3], 0.0, 1.0)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * wide + x) * 4
+            let bg: [f32; 3] = [rgba[i].to_f32() / 255.0, rgba[i + 1].to_f32() / 255.0, rgba[i + 2].to_f32() / 255.0]
+            let fg: [f32; 3] = [color[0] * a + bg[0] * (1.0 - a), color[1] * a + bg[1] * (1.0 - a), color[2] * a + bg[2] * (1.0 - a)]
+            ratios.push(nz.graphics.fields.contrast(fg, bg))
+        }
+    }
+    if ratios.is_empty() { return .None }
+    ratios.sort_by { (a: f32, b: f32) -> Ordering => nz.graphics.anim.order(a.to_f64(), b.to_f64()) }
+    .Some((ratios[ratios.len() / 2], ratios[ratios.len() / 10]))
+}

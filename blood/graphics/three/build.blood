@@ -1,0 +1,503 @@
+namespace nz.graphics.three
+
+/// Letters lower than this share of the frame's shorter side are too small to read on a phone.
+priv const FOV: f32 = 30.0
+priv const MAX_OBJECTS: u64 = 400
+priv const MAX_COUNT: u64 = 5_000
+priv const MAX_NESTING: u64 = 8
+
+/// What a scene is made of and with, besides the fonts and the kit.
+@derive(Copy) priv struct Given { canvas: [f32; 2], clock: nz.graphics.anim.Clock, theme: view nz.graphics.scene.Theme }
+
+/// What a scene's objects have come to so far.
+priv struct Made { objects: u64 = 0, shaders: Vec<Shader> = [], names: Vec<str> = [], pins: Vec<u64> = [] }
+
+/// Names a body the scene needs for as long as it lives.
+fn Made.hold(mut m: Made, mut k: Kit, b: Body) -> Body {
+    pin(mut k, b.id)
+    m.pins.push(b.id)
+    b
+}
+
+fn Made.named(mut m: Made, name: str) -> u32 {
+    if m.names.find_index({ n => n == name }) is .Some(at) { return at.to_u32() + 1 }
+    m.names.push(name.clone())
+    m.names.len().to_u32()
+}
+
+priv fn num(on: Given, spec: Option<nz.graphics.three.expr.NumSpec>, usual: f64) -> nz.graphics.three.expr.Num fails { nz.model.Error } {
+    if spec is .Some(s) { nz.graphics.three.expr.Num.of(s, on.clock)? } else { nz.graphics.three.expr.Num.Const(usual) }
+}
+
+priv fn some_num(on: Given, spec: Option<nz.graphics.three.expr.NumSpec>) -> Option<nz.graphics.three.expr.Num> fails { nz.model.Error } {
+    if spec is .Some(s) { .Some(nz.graphics.three.expr.Num.of(s, on.clock)?) } else { .None }
+}
+
+/// Three numbers, or one for all of a scale.
+priv fn triple(on: Given, spec: Option<nz.graphics.three.spec.Sides>, usual: [f64; 3], name: str) -> Triple fails { nz.model.Error } {
+    let .Some(sides) = spec else { return Triple.of(usual) }
+    match sides {
+        .One(one) => {
+            if name != "scale" { fail bad("$name is [x, y, z]") }
+            let n = nz.graphics.three.expr.Num.of(one, on.clock)?
+            Triple { x: n.clone(), y: n.clone(), z: n }
+        }
+        .Each(all) => {
+            if all.len() != 3 { fail bad("$name is [x, y, z]") }
+            Triple {
+                x: nz.graphics.three.expr.Num.of(all[0], on.clock)?, y: nz.graphics.three.expr.Num.of(all[1], on.clock)?
+                z: nz.graphics.three.expr.Num.of(all[2], on.clock)?
+            }
+        }
+    }
+}
+
+priv fn motion(on: Given, spec: nz.graphics.three.spec.MotionSpec) -> Motion fails { nz.model.Error } {
+    Motion {
+        position: triple(on, spec.position, [0.0, 0.0, 0.0], "position")?, rotation: triple(on, spec.rotation, [0.0, 0.0, 0.0], "rotation")?
+        scale: triple(on, spec.scale, [1.0, 1.0, 1.0], "scale")?
+    }
+}
+
+/// `text` in linear light.
+priv fn color(on: Given, text: str) -> [f32; 4] fails { nz.model.Error } {
+    let c = nz.graphics.layout.parse_color(text, on.theme)?
+    [std.f32.pow(c[0], 2.2), std.f32.pow(c[1], 2.2), std.f32.pow(c[2], 2.2), c[3]]
+}
+
+priv fn some_color(on: Given, text: Option<str>) -> Option<[f32; 4]> fails { nz.model.Error } { if text is .Some(c) { .Some(color(on, c)?) } else { .None } }
+
+priv fn turns(on: Given, to: Option<str>, mix: Option<nz.graphics.three.expr.NumSpec>) -> Option<Turn> fails { nz.model.Error } {
+    if to.is_none() && mix.is_none() { return .None }
+    if to is .Some(c) && mix is .Some(m) { return .Some(Turn { to: color(on, c)?, mix: nz.graphics.three.expr.Num.of(m, on.clock)? }) }
+    fail bad("colorTo and colorMix go together")
+}
+
+/// The code of a material as the shader of the scenes takes it: what the code starts with, then `three.wgsl`.
+priv const PLAIN: str = "fn surface(s: Surface) -> Surface { return s; }"
+
+priv fn scene_source(hook: str) -> str { "$hook\n$SCENE${nz.gpu.hdr.WGSL}" }
+
+/// Checks a material's own `fn surface(s: Surface) -> Surface`.
+fn Kit.check_shader(mut k: Kit, source: str) needs { nz.foreign.Native } fails { nz.model.Error } {
+    let said: Result<(), nz.foreign.Error> = try {
+        if k.host.is_none() { k.host = .Some(nz.foreign.shaders.Host.new(scene_source(""), PLAIN)?) }
+        if k.host is .Some(host) { nz.foreign.shaders.check_hook(source, host, ["nuzky_noise3", "nuzky_hash3"])? }
+    }
+    if said is .Err(e) { fail bad(e.message) }
+}
+
+priv fn material(on: Given, spec: nz.graphics.three.spec.ObjectSpec, mut m: Made, mut k: Kit) -> Material needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let colors: Vec<[f32; 4]> = []
+    if spec.colors is .Some(list) { for c in list { colors.push(color(on, c)?) } }
+    if colors.is_empty() { colors.push(color(on, if spec.color is .Some(c) { c.clone() } else { "text" })?) }
+    let shader: u32 = 0
+    if spec.shader is .Some(source) {
+        k.check_shader(source) catch { nz.model.Error { message, .. } => fail bad("shader: $message") }
+        let key = std.hash.wyhash(std.bytes.of_str(source), 1) | 1
+        let at = m.shaders.find_index({ s => s.key == key }) ?? m.shaders.len()
+        if at == m.shaders.len() { m.shaders.push(Shader { key, source: source.clone() }) }
+        shader = at.to_u32() + 1
+    }
+    let picture: u32 = if spec.map is .Some(id) { m.named(id) } else { 0 }
+    if spec.kind == "person" { picture = m.named(PERSON) }
+    let glassy = spec.glass.is_some()
+    let turn = turns(on, spec.color_to, spec.color_mix)?
+    let light = num(on, spec.light, 0.7)?
+    let edge = some_color(on, spec.side_color)?
+    Material {
+        colors, turns: turn, light, keep: spec.keep, edge, metalness: num(on, spec.metalness, 0.0)?, roughness: num(on, spec.roughness, 0.45)?
+        emissive: num(on, spec.emissive, 0.0)?, clearcoat: num(on, spec.clearcoat, if glassy { 0.0 } else { 0.3 })?, glass: num(on, spec.glass, 0.0)?
+        opacity: num(on, spec.opacity, 1.0)?, grain: std.f32.clamp(spec.grain ?? (if glassy { 0.0 } else { 0.05 }), 0.0, 2.0)
+        grain_size: 1.0 / std.f32.clamp(spec.grain_size ?? 0.035, 0.001, 10.0), picture, shader
+    }
+}
+
+priv fn objects(
+    on: Given, specs: Vec<nz.serde.Value>, path: str, depth: u64, mut m: Made, mut fonts: nz.text.Fonts, mut k: Kit
+) -> Vec<Object> needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    if depth > MAX_NESTING { fail bad("$path: groups nest at most $MAX_NESTING deep") }
+    let out: Vec<Object> = []
+    let wrong: Vec<str> = []
+    for i in 0..specs.len() {
+        match try placed_object(on, specs[i], "$path[$i]", depth, mut m, mut fonts, mut k) {
+            .Ok(o) => out.push(o)
+            .Err(e) => { if wrong.len() < 6 { wrong.push(e.message.clone()) } }
+        }
+    }
+    if !wrong.is_empty() { fail bad(std.text.join(wrong, "; ")) }
+    out
+}
+
+/// The object at `path`, which its errors name.
+priv fn placed_object(
+    on: Given, v: nz.serde.Value, path: str, depth: u64, mut m: Made, mut fonts: nz.text.Fonts, mut k: Kit
+) -> Object needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let spec = nz.graphics.three.spec.ObjectSpec.read(v, path)?
+    match try object(on, spec, path, depth, mut m, mut fonts, mut k) {
+        .Ok(o) => o
+        .Err(e) => {
+            if e.message.starts_with("three.") { fail bad(e.message) }
+            let named: str = if spec.id is .Some(id) { " (id \"$id\")" } else { "" }
+            fail bad("$path$named: ${e.message}")
+        }
+    }
+}
+
+priv fn object(
+    on: Given, spec: nz.graphics.three.spec.ObjectSpec, path: str, depth: u64, mut m: Made, mut fonts: nz.text.Fonts, mut k: Kit
+) -> Object needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    m.objects += 1
+    if m.objects > MAX_OBJECTS { fail bad("a scene holds at most $MAX_OBJECTS objects; repeat one with count instead") }
+    let material = material(on, spec, mut m, mut k)?
+    let kind = body(on, spec, mut m, mut fonts, mut k)?
+    let points: Option<Vec<([f32; 3], [f32; 2])>> = if spec.points is .Some(p) { .Some(points_of(on, p, spec.count, mut fonts)?) } else { .None }
+    let count = if points is .Some(all) { all.len() } else { spec.count ?? 1 }
+    if count < 1 || count > MAX_COUNT { fail bad("count is 1 to $MAX_COUNT") }
+    if spec.each.is_some() && !(kind is .Text(_)) { fail bad("each moves the letters of a text; use count and expressions of i for copies") }
+    let name = if spec.id is .Some(id) { id.clone() } else if spec.text is .Some(text) { text.clone() } else { spec.kind.clone() }
+    let own = motion(on, spec.motion)?
+    let each: Option<Motion> = if spec.each is .Some(e) { .Some(motion(on, e)?) } else { .None }
+    let look: Option<Triple> = if spec.look_at.is_some() { .Some(triple(on, spec.look_at, [0.0, 0.0, 0.0], "lookAt")?) } else { .None }
+    let shown = some_num(on, spec.shown)?
+    let vary: Option<f64> = if spec.vary is .Some(v) { .Some(std.f64.clamp(v, 0.0, 1.0)) } else if count >= 20 { .Some(0.4) } else { .None }
+    let children = objects(on, spec.children, "$path.children", depth + 1, mut m, mut fonts, mut k)?
+    Object {
+        name, kind, count, motion: own, each, material, points, look, shown, stand: spec.stand ?? false, shadow: spec.shadow ?? true, vary, children
+    }
+}
+
+priv fn points_of(
+    on: Given, spec: nz.graphics.three.spec.Points, asked: Option<u64>, mut fonts: nz.text.Fonts
+) -> Vec<([f32; 3], [f32; 2])> needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    if spec.tiles is .Some(size) {
+        for side in size { if !(side >= 0.01 && side <= 1000.0) { fail bad("points.tiles is [width, height]") } }
+        let (rows, columns) = (std.num.clamp(spec.rows ?? 8, 1, 60), std.num.clamp(spec.columns ?? 4, 1, 60))
+        return nz.graphics.three.mesh.tiles(size, rows, columns, std.f32.clamp(spec.gap ?? 0.08, 0.0, 10.0), share(spec.uneven ?? 0.5))
+    }
+    let count = std.num.clamp(asked ?? 1000, 1, MAX_COUNT)
+    let shapes: Vec<Vec<Vec<[f32; 2]>>> = []
+    if spec.text is .Some(text) && spec.d.is_none() {
+        let style = style_of(if spec.font is .Some(f) { f.clone() } else { on.theme.font.clone() }, "center", fonts)?
+        let run = nz.graphics.text.Run { text: text.clone(), color: [1.0, 1.0, 1.0, 1.0], weight: spec.weight ?? 800 }
+        let laid = nz.graphics.text.lay_out(mut fonts, [run], style, std.f32.MAX / 4.0, .None)
+        let k = (spec.size ?? 3.0) / EM
+        for g in laid.glyphs {
+            let (x, y) = (g.glyph.x + g.dx - laid.w / 2.0, laid.h / 2.0 - g.baseline)
+            for shape in outline(mut fonts, g.glyph)? { shapes.push([[[(p[0] + x) * k, (p[1] + y) * k] for p in ring] for ring in shape]) }
+        }
+    } else if spec.d is .Some(d) && spec.text.is_none() {
+        shapes = drawn(d, spec.size ?? 3.0)?
+    } else {
+        fail bad("points come from tiles, a text or a d")
+    }
+    [(p, [0.0, 0.0]) for p in nz.graphics.three.mesh.scatter(shapes, count)]
+}
+
+priv fn positive(v: f32, name: str) -> f32 fails { nz.model.Error } { if v >= 0.0 && v <= 1000.0 { v } else { fail bad("$name is 0 to 1000") } }
+
+/// A measure of a body that keeps it, in the scene's first frame.
+priv fn dim(n: Option<nz.graphics.three.expr.Num>, plain: nz.graphics.three.expr.Vars, name: str) -> Option<f32> fails { nz.model.Error } {
+    if n is .Some(v) { .Some(positive(v.at(plain), name)?) } else { .None }
+}
+
+/// The body of one of the shapes whose measures may change; `.None` for another kind.
+priv fn shape_of(spec: nz.graphics.three.spec.ObjectSpec) -> Option<Shape> fails { nz.model.Error } {
+    match spec.kind {
+        "plane" => .Some(.Plane)
+        "sphere" => .Some(.Sphere)
+        "capsule" => .Some(.Capsule)
+        "cylinder" => .Some(.Cylinder)
+        "cone" => .Some(.Cone)
+        "torus" => .Some(.Torus)
+        "extrude" => {
+            let .Some(d) = spec.d else { fail bad("extrude needs d, an SVG path") }
+            .Some(Shape.Extrude(d.clone()))
+        }
+        "tube" => {
+            let path = path_of(spec, 3, "tube needs path, the points it runs through as [[x, y, z], …]")?
+            .Some(Shape.Tube { path, closed: spec.closed ?? false })
+        }
+        _ => .None
+    }
+}
+
+priv fn path_of(spec: nz.graphics.three.spec.ObjectSpec, wide: u64, missing: str) -> Vec<[f32; 3]> fails { nz.model.Error } {
+    let .Some(path) = spec.path else { fail bad(missing) }
+    if path.len() < 2 || path.len() > 256 { fail bad(missing) }
+    let out: Vec<[f32; 3]> = []
+    for p in path {
+        if p.len() != wide { fail bad(missing) }
+        for v in p { if !v.is_finite() || v.abs() > 1000.0 { fail bad(missing) } }
+        out.push([p[0], p[1], if wide > 2 { p[2] } else { 0.0 }])
+    }
+    out
+}
+
+priv fn small_enough(b: Body) -> Body fails { nz.model.Error } {
+    if b.vertices > nz.graphics.three.mesh.MAX_VERTICES { fail bad("the body has too many points") }
+    b
+}
+
+priv fn body(
+    on: Given, spec: nz.graphics.three.spec.ObjectSpec, mut m: Made, mut fonts: nz.text.Fonts, mut k: Kit
+) -> Kind needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let sides: Vec<nz.graphics.three.expr.Num> = []
+    if spec.size is .Some(size) {
+        match size {
+            .One(v) => sides.push(nz.graphics.three.expr.Num.of(v, on.clock)?)
+            .Each(all) => { for v in all { sides.push(nz.graphics.three.expr.Num.of(v, on.clock)?) } }
+        }
+    }
+    let dims: Vec<Option<nz.graphics.three.expr.Num>> = []
+    dims.push(some_num(on, spec.radius)?)
+    dims.push(some_num(on, spec.radius_top)?)
+    dims.push(some_num(on, spec.height)?)
+    dims.push(some_num(on, spec.tube)?)
+    dims.push(some_num(on, spec.depth)?)
+    dims.push(some_num(on, spec.bevel)?)
+    let plain = nz.graphics.three.expr.Vars { end: on.clock.duration, n: 1.0 }
+    let constant = true
+    for d in dims { if d is .Some(n) && !n.constant() { constant = false } }
+    for n in sides { if !n.constant() { constant = false } }
+    if move shape_of(spec)? is .Some(shape) {
+        let made = Measured { shape: move shape, dims: move dims, sides: move sides }
+        let first = try made.at(plain, false, mut k)
+        if !constant {
+            if made.shape is .Extrude(d) { let _ = drawn(d, 2.0)? }
+            return Kind.Varied(move made)
+        }
+        match first { .Ok(b) => return Kind.Mesh(m.hold(mut k, small_enough(b)?)), .Err(e) => fail bad(e.message) }
+    }
+    match spec.kind {
+        "group" => Kind.Group
+        "text" => {
+            if !constant { fail bad("a text's size, depth and bevel are plain numbers; change it with scale") }
+            let size: f32 = if sides.is_empty() { 1.5 } else { sides[0].at(plain) }
+            let bevel = dim(dims[5], plain, "bevel")? ?? size * 0.022
+            let depth = dim(dims[4], plain, "depth")?
+            Kind.Text(lettering(on, spec, size, depth, bevel, mut m, mut fonts, mut k)?)
+        }
+        "box" => boxed(sides, dim(dims[5], plain, "bevel")?, dim(dims[0], plain, "radius")?, plain, mut m, mut k)
+        "person" => {
+            let short = std.f32.min(on.canvas[0], on.canvas[1])
+            let b = flat_plane(on.canvas[0] / short * VIEW * PERSON_ROOM, on.canvas[1] / short * VIEW * PERSON_ROOM, mut k)
+            Kind.Person(m.hold(mut k, b))
+        }
+        "lathe" => {
+            let path = path_of(spec, 2, "lathe needs path, its profile as [[radius, y], …] from top to bottom")?
+            let profile: Vec<[f32; 2]> = [[std.f32.max(p[0], 0.0), p[1]] for p in path]
+            let (key, widest): (u64, f32) = (10, 0.0)
+            for p in profile {
+                key = key_of(key, [p[0], p[1]])
+                widest = std.f32.max(p[0], widest)
+            }
+            let b = known(mut k, key) ?? keep(mut k, .Some(key), nz.graphics.three.mesh.lathe(profile, nz.graphics.three.mesh.around(widest)))
+            Kind.Mesh(m.hold(mut k, small_enough(b)?))
+        }
+        "surface" => {
+            let .Some(asked) = spec.surface else { fail bad("surface needs surface: [x, y, z] as expressions of u and v") }
+            if asked.len() != 3 { fail bad("surface is [x, y, z]") }
+            let at = triple(on, .Some(nz.graphics.three.spec.Sides.Each(asked.clone())), [0.0, 0.0, 0.0], "surface")?
+            let cells = std.num.clamp(spec.cells ?? 64, 2, 200)
+            if at.x.timed() || at.y.timed() || at.z.timed() { return Kind.Surface { at, cells } }
+            let b = keep(mut k, .None, formula(at, cells, nz.graphics.three.expr.Vars { end: on.clock.duration }))
+            Kind.Mesh(m.hold(mut k, small_enough(b)?))
+        }
+        other => fail bad(
+            "unknown type \"$other\" (group, person, text, box, plane, sphere, capsule, cylinder, cone, torus, extrude, lathe, tube, surface)"
+        )
+    }
+}
+
+priv fn boxed(sides: Vec<nz.graphics.three.expr.Num>, asked: Option<f32>, radius: Option<f32>, plain: nz.graphics.three.expr.Vars, mut m: Made, mut k: Kit) -> Kind {
+    let size = Triple { x: side_or_first(sides, 0), y: side_or_first(sides, 1), z: side_or_first(sides, 2) }
+    let least = std.f32.MAX
+    for n in [size.x.clone(), size.y.clone(), size.z.clone()] { if n.constant() { least = std.f32.min(least, n.at(plain)) } }
+    let bevel = asked ?? (if least < std.f32.MAX { least * 0.08 } else { 0.05 })
+    let corner = radius ?? bevel * 1.5
+    let own = 2.0 * std.f32.max(corner, bevel) + bevel + 0.002
+    let key = key_of(11, [bevel, corner])
+    let corners = known(mut k, key) ?? keep(mut k, .Some(key), box_corners(own - bevel, corner, bevel))
+    Kind.Box { corners: m.hold(mut k, corners), size, own }
+}
+
+priv fn box_corners(side: f32, corner: f32, bevel: f32) -> nz.graphics.three.mesh.Mesh {
+    nz.graphics.three.mesh.extrude([[nz.graphics.three.mesh.rounded(side, side, corner)]], 2.0 * bevel + 0.002, bevel, 4)
+}
+
+priv fn side_or_first(sides: Vec<nz.graphics.three.expr.Num>, at: u64) -> nz.graphics.three.expr.Num {
+    if at < sides.len() { sides[at].clone() } else if sides.len() > 0 { sides[0].clone() } else { nz.graphics.three.expr.Num.Const(1.0) }
+}
+
+priv fn lettering(
+    on: Given, spec: nz.graphics.three.spec.ObjectSpec, size: f32, depth: Option<f32>, bevel: f32, mut m: Made, mut fonts: nz.text.Fonts, mut k: Kit
+) -> Lettering needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    if !(size >= 0.05 && size <= 100.0) { fail bad("a text's size is 0.05 to 100") }
+    let value: Option<Counted> = .None
+    if spec.value is .Some(v) {
+        value = .Some(Counted {
+            value: nz.graphics.three.expr.Num.of(v, on.clock)?, shown: num(on, spec.count_up, 1.0)?
+            format: nz.graphics.layout.NumFmt {
+                decimals: std.num.min(spec.decimals ?? 0, 6), separator: if spec.separator is .Some(s) { s.clone() } else { on.theme.separator.clone() }
+                prefix: if spec.prefix is .Some(s) { s.clone() } else { "" }, suffix: if spec.suffix is .Some(s) { s.clone() } else { "" }
+            }
+        })
+    }
+    let text: str = if spec.text is .Some(t) { t.clone() } else { "" }
+    if value.is_none() && nz.unicode.trim(text).is_empty() { fail bad("a text needs text or value") }
+    let chars: u64 = 0
+    for _ in text.chars() { chars += 1 }
+    if chars > 200 { fail bad("a 3D text has at most 200 characters") }
+    let align = if spec.align is .Some(a) { a.clone() } else { "center" }
+    let style = style_of(if spec.font is .Some(f) { f.clone() } else { on.theme.font.clone() }, align, fonts)?
+    style.tnum = value.is_some()
+    style.tracking = std.f32.clamp(spec.tracking ?? 0.0, -0.5, 2.0)
+    style.line_height = std.f32.clamp(spec.line_height ?? 1.05, 0.5, 4.0)
+    let out = Lettering {
+        id: std.sync.next_unique_id(), text, weight: spec.weight ?? 800, style, size, max_width: spec.max_width
+        depth: std.f32.clamp(depth ?? size * 0.25, 0.001, 100.0), bevel, value, width: spec.width
+    }
+    if out.value.is_none() {
+        let letters = out.letters(out.text, mut fonts, mut k)?
+        for l in letters { let _ = m.hold(mut k, l.body) }
+        out.still = letters
+    }
+    out
+}
+
+priv fn camera(on: Given, spec: nz.graphics.three.spec.CameraSpec) -> Camera fails { nz.model.Error } {
+    let far = VIEW.to_f64() / 2.0 / std.f64.tan(FOV.to_f64() / 2.0 * (std.f64.PI / 180.0))
+    Camera {
+        position: triple(on, spec.position, [0.0, 0.0, far], "camera.position")?, target: triple(on, spec.target, [0.0, 0.0, 0.0], "camera.target")?
+        fov: num(on, spec.fov, FOV.to_f64())?, roll: num(on, spec.roll, 0.0)?, focus: some_num(on, spec.focus)?, aperture: num(on, spec.aperture, 0.0)?
+    }
+}
+
+priv fn lamp(on: Given, spec: nz.graphics.three.spec.LightSpec) -> Lamp fails { nz.model.Error } {
+    let kind: LampKind = match spec.kind {
+        "directional" => .Directional
+        "spot" => .Spot
+        "point" => .Point
+        other => fail bad("unknown light \"$other\" (directional, spot, point)")
+    }
+    Lamp {
+        kind, position: triple(on, spec.position, [-4.0, 7.0, 8.0], "position")?, target: triple(on, spec.target, [0.0, 0.0, 0.0], "target")?
+        color: color(on, if spec.color is .Some(c) { c.clone() } else { "white" })?, turns: turns(on, spec.color_to, spec.color_mix)?
+        intensity: num(on, spec.intensity, 1.0)?, angle: num(on, spec.angle, 30.0)?
+        soft: std.f32.clamp(spec.soft ?? (if kind == .Directional { 1.2 } else { 0.3 }), 0.0, 20.0), haze: num(on, spec.haze, 0.0)?
+        shadow: spec.shadow ?? (kind != .Point)
+    }
+}
+
+/// Two large lamps and a strip behind, as a product is lit in a studio.
+priv fn studio() -> Vec<SoftBox> {
+    [
+        soft([-0.75, 0.75, 0.7], [0.55, 0.38], 3.4, [1.0, 0.97, 0.92]), soft([1.0, 0.15, 0.35], [0.16, 0.9], 2.6, [0.86, 0.93, 1.0])
+        soft([0.0, 1.0, -0.35], [1.1, 0.22], 2.8, [1.0, 1.0, 1.0]), soft([-1.0, 0.0, -0.45], [0.14, 0.8], 2.0, [1.0, 0.94, 0.86])
+    ]
+}
+
+priv fn soft(at: [f32; 3], half: [f32; 2], k: f32, tint: [f32; 3]) -> SoftBox {
+    SoftBox { dir: nz.graphics.three.mesh.unit(at), half, color: [tint[0] * k, tint[1] * k, tint[2] * k] }
+}
+
+priv fn softbox(on: Given, b: nz.graphics.three.spec.BoxSpec) -> SoftBox fails { nz.model.Error } {
+    let c = color(on, if b.color is .Some(c) { c.clone() } else { "white" })?
+    let far = std.f32.max(nz.graphics.three.mesh.length(b.position), 1e-3)
+    let half: [f32; 2] = [std.f32.clamp(b.size[0] / 2.0 / far, 0.01, 10.0), std.f32.clamp(b.size[1] / 2.0 / far, 0.01, 10.0)]
+    soft(b.position, half, std.f32.clamp(b.intensity ?? 2.0, 0.0, 50.0), [c[0], c[1], c[2]])
+}
+
+priv fn env(on: Given, spec: nz.graphics.three.spec.EnvSpec) -> Env fails { nz.model.Error } {
+    let boxes: Vec<SoftBox> = []
+    if spec.boxes is .Some(list) { for b in list { boxes.push(softbox(on, b)?) } } else { boxes = studio() }
+    if boxes.len() > MAX_BOXES { fail bad("env.boxes holds at most $MAX_BOXES") }
+    let top = color(on, if spec.top is .Some(c) { c.clone() } else { "#8E98A8" })?
+    let side = color(on, if spec.side is .Some(c) { c.clone() } else { "#4A4E58" })?
+    let bottom = color(on, if spec.bottom is .Some(c) { c.clone() } else { "#2A2622" })?
+    let (tint, strength): (str, Option<f32>) = ("#DCE6FF", .None)
+    if spec.rim is .Some(rim) { match rim { .Color(c) => { tint = c.clone() }, .Strength(v) => { strength = .Some(v) } } }
+    let rim = color(on, tint)?
+    let edge = std.f32.clamp(spec.rim_intensity ?? (strength ?? 0.7), 0.0, 10.0)
+    Env { top, side, bottom, rim: [rim[0], rim[1], rim[2], edge], footage: share(spec.footage ?? 0.45), shade: share(spec.shade ?? 0.85), boxes }
+}
+
+priv fn plane(on: Given, spec: Option<nz.graphics.three.spec.PlaneSpec>) -> Option<Plane> fails { nz.model.Error } {
+    let .Some(p) = spec else { return .None }
+    .Some(Plane {
+        at: nz.graphics.three.expr.Num.of(p.at, on.clock)?, color: some_color(on, p.color)?, strength: num(on, p.shadow, 0.6)?, size: p.size
+        roughness: std.f32.clamp(p.roughness ?? 0.5, 0.05, 1.0)
+    })
+}
+
+/// `e` as the error of the field `name` of the scene.
+priv fn about(name: str, e: nz.model.Error) -> nz.model.Error { bad("three.$name: ${e.message}") }
+
+/// Reads a scene's `three`, refusing what it cannot draw with the path of what is wrong. `Built.forget` lets go of what it
+/// keeps in the kit.
+fn build(
+    value: nz.serde.Value, theme: nz.graphics.scene.Theme, clock: nz.graphics.anim.Clock, canvas: [f32; 2], mut fonts: nz.text.Fonts, mut k: Kit
+) -> Built needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let m = Made {}
+    match try built(Given { canvas, clock, theme }, value, mut m, mut fonts, mut k) {
+        .Ok(b) => b
+        .Err(e) => {
+            k.unpin(m.pins)
+            fail bad(e.message)
+        }
+    }
+}
+
+fn Built.forget(b: Built, mut k: Kit) { k.unpin(b.pins) }
+
+priv fn built(on: Given, value: nz.serde.Value, mut m: Made, mut fonts: nz.text.Fonts, mut k: Kit) -> Built needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let spec = nz.graphics.three.spec.ThreeSpec.read(value)?
+    let eye = nz.graphics.three.spec.CameraSpec.read(spec.camera, "three.camera")?
+    let around = nz.graphics.three.spec.EnvSpec.read(spec.env, "three.env")?
+    let lights: Vec<nz.graphics.three.spec.LightSpec> = []
+    if spec.lights is .Some(list) {
+        for i in 0..list.len() { lights.push(nz.graphics.three.spec.LightSpec.read(list[i], "three.lights[$i]")?) }
+    } else {
+        lights.push(nz.graphics.three.spec.LightSpec { kind: "directional" })
+    }
+    if lights.len() > MAX_LIGHTS { fail bad("three.lights: at most $MAX_LIGHTS") }
+    let lamps: Vec<Lamp> = []
+    for i in 0..lights.len() { lamps.push(lamp(on, lights[i]) catch { e => fail about("lights[$i]", e) }) }
+    let shown = spec.view ?? [0.0, 0.0, 1.0, 1.0]
+    let whole = shown[2] >= 0.05 && shown[3] >= 0.05
+    for v in shown { if !(v >= -0.001 && v <= 1.001) { whole = false } }
+    if !whole { fail bad("three.view is [left, top, width, height] as shares of the frame, 0 to 1") }
+    let background: Option<Background> = .None
+    if spec.background is .Some(c) { background = .Some(backed(on, c, spec.background_opacity) catch { e => fail about("background", e) }) }
+    let made = objects(on, spec.objects, "three.objects", 0, mut m, mut fonts, mut k)?
+    let camera = camera(on, eye) catch { e => fail about("camera", e) }
+    let env_made = env(on, around) catch { e => fail about("env", e) }
+    let env_intensity = num(on, around.intensity, 1.0) catch { e => fail about("env", e) }
+    let floor = plane(on, spec.floor) catch { e => fail about("floor", e) }
+    let wall = plane(on, spec.wall) catch { e => fail about("wall", e) }
+    let background_turns = turns(on, spec.background_to, spec.background_mix) catch { e => fail about("background", e) }
+    let dim = num(on, spec.dim, 0.0) catch { e => fail about("dim", e) }
+    let glow = num(on, spec.glow, 0.35) catch { e => fail about("glow", e) }
+    let opacity = num(on, spec.opacity, 1.0) catch { e => fail about("opacity", e) }
+    let out = Built {
+        camera, lamps, env: env_made, env_intensity, floor, wall, background, background_turns, dim, glow, vignette: share(spec.vignette ?? 0.35), opacity
+        view: shown, feather: std.f32.clamp(spec.feather ?? 0.0, 0.0, 0.5), objects: made, end: on.clock.duration, shaders: std.mem.take(mut m.shaders)
+        names: std.mem.take(mut m.names), pins: m.pins.clone()
+    }
+    for quarter in 0..=4u64 {
+        let frame = out.frame(on.clock.duration * (quarter.to_f64() * 0.25), mut fonts, mut k)
+        let over = frame.over
+        Frame.close(move frame)
+        if over {
+            fail bad(
+                "three.objects: too much for one frame, which holds at most $MAX_INSTANCES bodies, $MAX_TRIANGLES triangles and $MAX_VISITS copies and letters, those that show nothing included. Repeat fewer or simpler bodies"
+            )
+        }
+    }
+    out
+}
+
+priv fn backed(on: Given, c: str, opacity: Option<nz.graphics.three.expr.NumSpec>) -> Background fails { nz.model.Error } {
+    Background { color: color(on, c)?, opacity: num(on, opacity, 1.0)? }
+}

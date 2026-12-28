@@ -1,0 +1,184 @@
+namespace nz.graphics.three
+
+/// Letters lower than this share of the frame's shorter side are too small to read on a phone.
+priv const MIN_LETTERS: f32 = 0.032
+/// Moments a scene without anything in it is looked at, in seconds.
+priv const BARE_STEP: f64 = 0.04
+/// What fills this share of the view from the start is a scene's backdrop, such as a wall of tiles or a curtain.
+priv const BACKDROP: f32 = 0.6
+/// The rest covering this share of the view is something in it.
+priv const BARE: f32 = 0.06
+/// What has to come beside what was there, such as a title.
+priv const CAME: f32 = 0.02
+
+priv fn nowhere() -> [f32; 4] { [1.0, 1.0, 0.0, 0.0] }
+
+priv fn share_of(r: [f32; 4]) -> f32 { std.f32.max(r[2] - r[0], 0.0) * std.f32.max(r[3] - r[1], 0.0) }
+
+priv fn around(r: [f32; 4], p: [f32; 2]) -> [f32; 4] { [std.f32.min(r[0], p[0]), std.f32.min(r[1], p[1]), std.f32.max(r[2], p[0]), std.f32.max(r[3], p[1])] }
+
+priv fn no_box() -> [f32; 4] { [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN] }
+
+/// The box around a body on the view, as shares of it: left, top, right, bottom.
+priv fn shown_box(b: Body, i: Instance, view_: Projection) -> Option<[f32; 4]> {
+    let r = no_box()
+    for corner in 0..8u64 {
+        let at: [f32; 3] = [0.0, 0.0, 0.0]
+        for c in 0..3u64 {
+            let pull: f32 = if i.pull[3] > 0.5 { i.pull[c] } else { 0.0 }
+            at[c] = if corner >> c & 1 == 1 { b.high[c] + pull } else { b.low[c] - pull }
+        }
+        r = around(r, view_.place(apply(i.opens, at))?)
+    }
+    let shown: [f32; 4] = [share(r[0]), share(r[1]), share(r[2]), share(r[3])]
+    if share_of(shown) > 0.0 { .Some(shown) } else { .None }
+}
+
+/// The share of the view each object covers at `t`; `.None` once the person stands in the scene.
+fn Built.shares(b: Built, t: f64, aspect: f32, mut fonts: nz.text.Fonts, mut k: Kit) -> Option<Vec<f32>> needs { nz.graphics.Libraries } {
+    let frame = b.frame(t, mut fonts, mut k)
+    let seen = projection(frame, aspect)
+    Frame.close(move frame)
+    let start = start_of(b, t)
+    let at = Moment { then: start.now, ..start }
+    let out: Vec<f32> = []
+    for o in b.objects {
+        let g = Gather {}
+        begin_frame(mut k)
+        o.gather(at, mut fonts, mut k, mut g)
+        end_frame(mut k)
+        for m in g.marks { if m.person { return .None } }
+        let (sum, all): (f32, [f32; 4]) = (0.0, nowhere())
+        g.batches.sort_by { (x: Gathered, y: Gathered) -> Ordering => drawn_before(b.names, x.key, y.key) }
+        for one in g.batches {
+            for i in one.list {
+                let .Some(r) = shown_box(one.body, i, seen) else { continue }
+                sum += share_of(r)
+                all = around(around(all, [r[0], r[1]]), [r[2], r[3]])
+            }
+        }
+        out.push(std.f32.min(share_of(all), sum))
+    }
+    .Some(out)
+}
+
+priv fn content(shares: [f32], backdrop: [bool]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..shares.len { if !backdrop[i] { sum += shares[i] } }
+    sum
+}
+
+/// How long the scene shows only its backdrop before anything else comes in, for one that hides the footage.
+fn Built.bare_start(b: Built, aspect: f32, mut fonts: nz.text.Fonts, mut k: Kit) -> Option<f64> needs { nz.graphics.Libraries } {
+    let first = b.shares(BARE_STEP / 2.0, aspect, mut fonts, mut k)?
+    let backdrop: Vec<bool> = [s >= BACKDROP for s in first]
+    if b.background.is_none() && !backdrop.contains(true) { return .None }
+    let there = content(first, backdrop)
+    if there >= BARE { return .None }
+    for n in 1..75u64 {
+        let t = (n.to_f64() + 0.5) * BARE_STEP
+        if t >= b.end { return .None }
+        let now = b.shares(t, aspect, mut fonts, mut k)?
+        if content(now, backdrop) >= there + CAME { return if t > nz.graphics.check.MAX_EMPTY_S { .Some(t) } else { .None } }
+    }
+    .None
+}
+
+/// Where the captions are on the frame, as shares of it, at even moments over the scene.
+pub struct Captions { pub step_us: i64, pub boxes: Vec<Vec<[f32; 4]>> }
+
+fn Captions.over(c: Captions, t: f64, r: [f32; 4]) -> bool {
+    if c.boxes.is_empty() { return false }
+    let at = std.num.clamp((t * 1e6).to_i64() / std.num.max(c.step_us, 1), 0, c.boxes.len().to_i64() - 1).to_u64()
+    for b in c.boxes[at] { if r[0] < b[2] && b[0] < r[2] && r[1] < b[3] && b[1] < r[3] { return true } }
+    false
+}
+
+priv struct Shown { name: str, person: bool, at: [f32; 4] }
+
+/// The words and the person that show at `t`, with their boxes on the view.
+fn Built.shown(b: Built, t: f64, aspect: f32, mut fonts: nz.text.Fonts, mut k: Kit) -> Vec<Shown> needs { nz.graphics.Libraries } {
+    let frame = b.frame(t, mut fonts, mut k)
+    let seen = projection(frame, aspect)
+    let out: Vec<Shown> = []
+    for m in frame.marks {
+        if m.corners.is_empty() || !(m.opacity > 0.5) { continue }
+        if boxed_in(m.corners, seen) is .Some(at) { out.push(Shown { name: m.name.clone(), person: m.person, at }) }
+    }
+    Frame.close(move frame)
+    out
+}
+
+priv fn boxed_in(corners: [[f32; 3]], seen: Projection) -> Option<[f32; 4]> {
+    let r = no_box()
+    for c in corners { r = around(r, seen.place(c)?) }
+    .Some(r)
+}
+
+priv fn cut_to(text: str, chars: u64) -> str {
+    let (out, n): (str, u64) = ("", 0)
+    for c in text.chars() {
+        if n == chars { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// What is wrong, each kind once for whoever it is about.
+priv struct Found { list: Vec<nz.model.edit.Finding> = [] }
+
+fn Found.add(mut f: Found, kind: str, name: str, at: f64, message: str) {
+    for known in f.list { if known.kind == kind && known.node == name { return } }
+    f.list.push(nz.model.edit.Finding { kind: kind.clone(), node: cut_to(name, 40), at: std.f64.round(at * 100.0) / 100.0, message: message.clone() })
+}
+
+/// What is wrong with how the scene shows its words and the person, at scene seconds. `flat` says whether the scene has
+/// a flat part, which may fill it meanwhile.
+fn Built.findings(
+    b: Built, canvas: [f32; 2], flat: bool, captions: Captions, mut fonts: nz.text.Fonts, mut k: Kit
+) -> Vec<nz.model.edit.Finding> needs { nz.graphics.Libraries } {
+    let (left, top, wide, high) = (b.view[0], b.view[1], b.view[2], b.view[3])
+    let aspect = canvas[0] * wide / (canvas[1] * high)
+    let out = Found {}
+    if !flat && b.bare_start(aspect, mut fonts, mut k) is .Some(bare) {
+        let why = "only its backdrop shows for ${fixed(bare, 1)} s before anything comes in; have something large in it from its first frame, or start the graphic later"
+        out.add("empty_plate", "scene", 0.0, why)
+    }
+    let count = std.num.clamp((b.end / 0.25).to_u64(), 1, 60)
+    for n in 0..count {
+        let t = (n.to_f64() + 0.5) * b.end / count.to_f64()
+        let now = b.shown(t, aspect, mut fonts, mut k)
+        let soon = b.shown(t + 0.1, aspect, mut fonts, mut k)
+        for s in now {
+            let r = s.at
+            if !still_there(s, soon) || r[2] < 0.0 || r[0] > 1.0 || r[3] < 0.0 || r[1] > 1.0 { continue }
+            if s.person {
+                if r[3] < 0.985 {
+                    let gap = fixed(((1.0 - r[3]) * 100.0).to_f64(), 0)
+                    out.add("person_cut", "person", t, "the speaker ends $gap% above the frame's bottom, so they hang in the air; move them down")
+                }
+                continue
+            }
+            let past = std.f32.max(std.f32.max(std.f32.max(std.f32.max(0.0, -r[0]), -r[1]), r[2] - 1.0), r[3] - 1.0)
+            if past > 0.01 { out.add("outside_view", s.name, t, "${fixed((past * 100.0).to_f64(), 0)}% of the view's side past its edge") }
+            let tall = (r[3] - r[1]) * high * canvas[1] / std.f32.min(canvas[0], canvas[1])
+            if tall >= 0.004 && tall < MIN_LETTERS { out.add("text_small", s.name, t, "too small to read on a phone") }
+            if captions.over(t, [left + r[0] * wide, top + r[1] * high, left + r[2] * wide, top + r[3] * high]) {
+                out.add("covers_captions", s.name, t, "lies where the captions are")
+            }
+        }
+    }
+    out.list
+}
+
+/// Only what rests is judged: on its way in or out it may be anywhere.
+priv fn still_there(s: Shown, soon: Vec<Shown>) -> bool {
+    for later in soon {
+        if later.name != s.name { continue }
+        let rests = true
+        for i in 0..4u64 { if !((s.at[i] - later.at[i]).abs() < 0.01) { rests = false } }
+        if rests { return true }
+    }
+    false
+}

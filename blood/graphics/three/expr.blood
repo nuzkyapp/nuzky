@@ -1,0 +1,569 @@
+/// The arithmetic a 3D scene moves by: `"sin(t*2)*0.3"`, `"spring(price, 0.8)"`, `"mix(rnd(1)*20-10, px, out(1, 2))"`.
+/// Parsed once into a flat program and evaluated for each instance and frame; it has no loops, names no files and reads
+/// only the numbers it is given.
+namespace nz.graphics.three.expr
+
+/// What an expression can read, besides the scene's cues.
+@derive(Copy) pub struct Vars {
+    /// Scene seconds.
+    pub t: f64 = 0.0
+    /// The scene's length in seconds.
+    pub end: f64 = 0.0
+    /// The instance's index among `n`, and its parent's.
+    pub i: f64 = 0.0
+    pub n: f64 = 0.0
+    pub parent: f64 = 0.0
+    /// The instance's point of `points`.
+    pub point: [f64; 3] = [0.0, 0.0, 0.0]
+    /// The width and height of its tile.
+    pub tile: [f64; 2] = [0.0, 0.0]
+    /// Where on a surface, 0..1.
+    pub u: f64 = 0.0
+    pub v: f64 = 0.0
+    /// How much copies differ in shade, and which copy this belongs to.
+    pub vary: f64 = 0.0
+    pub copy: f64 = 0.0
+}
+
+@derive(Copy, Eq) priv enum Name { T, End, I, N, Parent, Px, Py, Pz, Pw, Ph, U, V, Pi, Tau }
+
+priv fn names() -> Vec<str> { ["t", "end", "i", "n", "I", "px", "py", "pz", "pw", "ph", "u", "v", "pi", "tau"] }
+
+priv fn name_of(text: str) -> Option<Name> {
+    match text {
+        "t" => .Some(.T)
+        "end" => .Some(.End)
+        "i" => .Some(.I)
+        "n" => .Some(.N)
+        "I" => .Some(.Parent)
+        "px" => .Some(.Px)
+        "py" => .Some(.Py)
+        "pz" => .Some(.Pz)
+        "pw" => .Some(.Pw)
+        "ph" => .Some(.Ph)
+        "u" => .Some(.U)
+        "v" => .Some(.V)
+        "pi" | "PI" => .Some(.Pi)
+        "tau" => .Some(.Tau)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq) priv enum Fun {
+    Sin, Cos, Tan, Asin, Acos, Atan, Abs, Floor, Ceil, Round, Fract, Sqrt, Exp, Log, Sign, Pow, Mod, Min, Max, Hypot, Clamp, Mix, Step
+    Smoothstep, Rnd, Noise, Select, Atan2, Pick
+}
+
+@derive(Copy) priv struct Known { fun: Fun, least: u64, most: u64 }
+
+/// Every function with how many values it takes. `pick` is written as a list and which of it: `[4, 9, 2][i]`.
+priv fn functions() -> Vec<(str, Known)> {
+    [
+        ("sin", Known { fun: .Sin, least: 1, most: 1 }), ("cos", Known { fun: .Cos, least: 1, most: 1 })
+        ("tan", Known { fun: .Tan, least: 1, most: 1 }), ("asin", Known { fun: .Asin, least: 1, most: 1 })
+        ("acos", Known { fun: .Acos, least: 1, most: 1 }), ("atan", Known { fun: .Atan, least: 1, most: 2 })
+        ("abs", Known { fun: .Abs, least: 1, most: 1 }), ("floor", Known { fun: .Floor, least: 1, most: 1 })
+        ("ceil", Known { fun: .Ceil, least: 1, most: 1 }), ("round", Known { fun: .Round, least: 1, most: 1 })
+        ("fract", Known { fun: .Fract, least: 1, most: 1 }), ("sqrt", Known { fun: .Sqrt, least: 1, most: 1 })
+        ("exp", Known { fun: .Exp, least: 1, most: 1 }), ("log", Known { fun: .Log, least: 1, most: 1 })
+        ("sign", Known { fun: .Sign, least: 1, most: 1 }), ("pow", Known { fun: .Pow, least: 2, most: 2 })
+        ("mod", Known { fun: .Mod, least: 2, most: 2 }), ("min", Known { fun: .Min, least: 2, most: 8 })
+        ("max", Known { fun: .Max, least: 2, most: 8 }), ("hypot", Known { fun: .Hypot, least: 2, most: 3 })
+        ("clamp", Known { fun: .Clamp, least: 1, most: 3 }), ("mix", Known { fun: .Mix, least: 3, most: 3 })
+        ("step", Known { fun: .Step, least: 2, most: 2 }), ("smoothstep", Known { fun: .Smoothstep, least: 3, most: 3 })
+        ("rnd", Known { fun: .Rnd, least: 0, most: 2 }), ("noise", Known { fun: .Noise, least: 1, most: 3 })
+        ("select", Known { fun: .Select, least: 3, most: 3 }), ("atan2", Known { fun: .Atan2, least: 2, most: 2 })
+        ("pick", Known { fun: .Pick, least: 2, most: MAX_PICKED + 1 })
+    ]
+}
+
+priv const MAX_PICKED: u64 = 32
+/// Programs are short, so evaluating thousands of instances a frame stays cheap.
+priv const MAX_OPS: u64 = 256
+priv const MAX_DEPTH: u64 = 48
+priv const STACK: u64 = 56
+
+@derive(Copy) priv enum Op {
+    Push(f64), Var(Name), Neg, Not, Add, Sub, Mul, Div, Rem, Pow, Lt, Gt, Le, Ge, Eq, Ne, And, Or, Call { fun: Fun, args: u64 }
+    Ease { which: u64, args: u64 }
+}
+
+pub struct Expr {
+    priv ops: Vec<Op>
+    /// Whether it changes with the time.
+    pub timed: bool
+}
+
+priv struct Parser { text: str, at: u64 = 0, ops: Vec<Op> = [], depth: u64 = 0, timed: bool = false }
+
+priv fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
+
+/// Whether the values the program holds at once fit the stack it runs on.
+priv fn fits(ops: Vec<Op>) fails { nz.model.Error } {
+    let held: u64 = 0
+    for op in ops {
+        held = match op {
+            .Push(_) | .Var(_) => held + 1
+            .Neg | .Not => held
+            .Call { args, .. } => held + 1 - args
+            .Ease { args, .. } => held + 1 - args
+            _ => held - 1
+        }
+        if held > STACK { fail bad("holds too many values at once; split it") }
+    }
+}
+
+pub fn Expr.parse(text: str, cues: nz.serde.Sorted<f64>) -> Expr fails { nz.model.Error } {
+    let p = Parser { text: text.clone() }
+    match try p.whole(cues) {
+        .Ok(_) => Expr { ops: std.mem.take(mut p.ops), timed: p.timed }
+        .Err(e) => fail bad("expression \"$text\": ${e.message}")
+    }
+}
+
+priv fn number(on: bool) -> f64 { if on { 1.0 } else { 0.0 } }
+
+priv fn value_of(name: Name, vars: Vars) -> f64 {
+    match name {
+        .T => vars.t
+        .End => vars.end
+        .I => vars.i
+        .N => vars.n
+        .Parent => vars.parent
+        .Px => vars.point[0]
+        .Py => vars.point[1]
+        .Pz => vars.point[2]
+        .Pw => vars.tile[0]
+        .Ph => vars.tile[1]
+        .U => vars.u
+        .V => vars.v
+        .Pi => std.f64.PI
+        .Tau => std.f64.TAU
+    }
+}
+
+priv fn eased(which: u64, at: f64) -> f64 {
+    match which {
+        0 => nz.graphics.anim.ease("linear", at)
+        1 => nz.graphics.anim.ease("in", at)
+        2 => nz.graphics.anim.ease("out", at)
+        3 => nz.graphics.anim.ease("inOut", at)
+        4 => nz.graphics.anim.ease("outQuint", at)
+        5 => nz.graphics.anim.ease("outExpo", at)
+        6 => nz.graphics.anim.ease("outBack", at)
+        7 => nz.graphics.anim.ease("spring", at)
+        _ => nz.graphics.anim.ease("hold", at)
+    }
+}
+
+pub fn Expr.eval(e: Expr, vars: Vars) -> f64 {
+    let stack: [f64; 56] = [0.0; 56]
+    let top: u64 = 0
+    for op in e.ops {
+        match op {
+            .Push(v) => {
+                stack[top] = v
+                top += 1
+                continue
+            }
+            .Var(name) => {
+                stack[top] = value_of(name, vars)
+                top += 1
+                continue
+            }
+            .Neg => {
+                stack[top - 1] = -stack[top - 1]
+                continue
+            }
+            .Not => {
+                stack[top - 1] = number(stack[top - 1] == 0.0)
+                continue
+            }
+            .Call { fun, args } => {
+                top -= args
+                stack[top] = call(fun, stack[top..top + args], vars)
+                top += 1
+                continue
+            }
+            .Ease { which, args } => {
+                top -= args
+                let dur = std.f64.max(if args > 1 { stack[top + 1] } else { 0.6 }, 1e-4)
+                stack[top] = eased(which, (vars.t - stack[top]) / dur)
+                top += 1
+                continue
+            }
+            _ => {}
+        }
+        let (a, b) = (stack[top - 2], stack[top - 1])
+        top -= 1
+        stack[top - 1] = match op {
+            .Add => a + b
+            .Sub => a - b
+            .Mul => a * b
+            .Div => if b == 0.0 { 0.0 } else { a / b }
+            .Rem => modulo(a, b)
+            .Pow => power(a, b)
+            .Lt => number(a < b)
+            .Gt => number(a > b)
+            .Le => number(a <= b)
+            .Ge => number(a >= b)
+            .Eq => number(a == b)
+            .Ne => number(a != b)
+            .And => number(a != 0.0 && b != 0.0)
+            _ => number(a != 0.0 || b != 0.0)
+        }
+    }
+    if stack[0].is_finite() { std.f64.clamp(stack[0], -1e9, 1e9) } else { 0.0 }
+}
+
+priv fn modulo(a: f64, b: f64) -> f64 { if b == 0.0 { 0.0 } else { std.f64.rem_euclid(a, b) } }
+
+/// A negative base with a broken exponent keeps its sign instead of being nowhere.
+priv fn power(a: f64, b: f64) -> f64 {
+    let v = std.f64.pow(a, b)
+    if std.f64.is_nan(v) { -std.f64.pow(-a, b) } else { v }
+}
+
+@overflow(wrap)
+priv fn stirred(before: u64, v: f64) -> u64 {
+    let h = before ^ std.f64.round(v * 1024.0).to_i64().to_u64()
+    h = (h ^ (h >> 30)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    h ^ (h >> 31)
+}
+
+/// A number from 0 to 1 that looks random and is the same for the same three.
+pub fn hash(a: f64, b: f64, c: f64) -> f64 {
+    let h = stirred(stirred(stirred(0x9e37_79b9_7f4a_7c15, a), b), c)
+    (h >> 11).to_f64() / 9007199254740992.0
+}
+
+priv fn mix(a: f64, b: f64, k: f64) -> f64 { a + (b - a) * k }
+
+/// Smooth noise, -1..1.
+priv fn noise(x: f64, y: f64, z: f64) -> f64 {
+    let cell: [f64; 3] = [std.f64.floor(x), std.f64.floor(y), std.f64.floor(z)]
+    let f = [fade(x - cell[0]), fade(y - cell[1]), fade(z - cell[2])]
+    mix(noise_plane(cell, f, 0.0), noise_plane(cell, f, 1.0), f[2]) * 2.0 - 1.0
+}
+
+priv fn fade(x: f64) -> f64 { x * x * x * (x * (x * 6.0 - 15.0) + 10.0) }
+
+priv fn noise_plane(cell: [f64; 3], f: [f64; 3], z: f64) -> f64 {
+    let (x, y, deep) = (cell[0], cell[1], cell[2] + z)
+    let near = mix(hash(x + 0.0, y + 0.0, deep), hash(x + 1.0, y + 0.0, deep), f[0])
+    mix(near, mix(hash(x + 0.0, y + 1.0, deep), hash(x + 1.0, y + 1.0, deep), f[0]), f[1])
+}
+
+priv fn or(a: [f64], at: u64, usual: f64) -> f64 { if at < a.len { a[at] } else { usual } }
+
+priv fn call(fun: Fun, a: [f64], vars: Vars) -> f64 {
+    match fun {
+        .Sin => std.f64.sin(a[0])
+        .Cos => std.f64.cos(a[0])
+        .Tan => std.f64.tan(a[0])
+        .Asin => std.f64.asin(std.f64.clamp(a[0], -1.0, 1.0))
+        .Acos => std.f64.acos(std.f64.clamp(a[0], -1.0, 1.0))
+        .Atan => if a.len == 1 { std.f64.atan(a[0]) } else { std.f64.atan2(a[0], a[1]) }
+        .Atan2 => std.f64.atan2(a[0], a[1])
+        .Abs => a[0].abs()
+        .Floor => std.f64.floor(a[0])
+        .Ceil => std.f64.ceil(a[0])
+        .Round => std.f64.round(a[0])
+        .Fract => a[0] - std.f64.floor(a[0])
+        .Sqrt => std.f64.sqrt(std.f64.max(a[0], 0.0))
+        .Exp => std.f64.exp(a[0])
+        .Log => std.f64.ln(std.f64.max(a[0], 1e-12))
+        .Sign => if a[0] == 0.0 { 0.0 } else { sign(a[0]) }
+        .Pow => power(a[0], a[1])
+        .Mod => modulo(a[0], a[1])
+        .Min => {
+            let out = std.f64.INFINITY
+            for v in a { out = std.f64.min(out, v) }
+            out
+        }
+        .Max => {
+            let out = std.f64.NEG_INFINITY
+            for v in a { out = std.f64.max(out, v) }
+            out
+        }
+        .Hypot => {
+            let sum = 0.0
+            for v in a { sum += v * v }
+            std.f64.sqrt(sum)
+        }
+        .Clamp => {
+            let low = or(a, 1, 0.0)
+            std.f64.min(std.f64.max(a[0], low), std.f64.max(or(a, 2, 1.0), low))
+        }
+        .Mix => a[0] + (a[1] - a[0]) * a[2]
+        .Step => number(a[1] >= a[0])
+        .Smoothstep => {
+            let x = std.f64.clamp((a[2] - a[0]) / std.f64.max((a[1] - a[0]).abs(), 1e-9) * sign(a[1] - a[0]), 0.0, 1.0)
+            x * x * (3.0 - 2.0 * x)
+        }
+        .Rnd => hash(vars.i, or(a, 0, 0.0), vars.parent + or(a, 1, 0.0) * 7919.0)
+        .Pick => a[std.num.min(std.f64.max(a[a.len - 1], 0.0).to_u64(), a.len - 2)]
+        .Noise => noise(a[0], or(a, 1, 0.0), or(a, 2, 0.0))
+        .Select => if a[2] != 0.0 { a[1] } else { a[0] }
+    }
+}
+
+/// Rust's `signum`: 1 for 0 and -1 for -0.
+priv fn sign(x: f64) -> f64 { if std.f64.is_nan(x) { x } else { std.f64.copysign(1.0, x) } }
+
+priv fn split_off(mut ops: Vec<Op>, at: u64) -> Vec<Op> {
+    let out: Vec<Op> = []
+    for k in at..ops.len() { out.push(ops[k]) }
+    ops.truncate(at)
+    out
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The operators of each level, the loosest first; a longer token stands before one it starts with.
+priv fn tokens(level: u64) -> Vec<(str, Op)> {
+    match level {
+        0 => [("||", Op.Or), ("&&", Op.And)]
+        1 => [("<=", Op.Le), (">=", Op.Ge), ("==", Op.Eq), ("!=", Op.Ne), ("<", Op.Lt), (">", Op.Gt)]
+        2 => [("+", Op.Add), ("-", Op.Sub)]
+        _ => [("*", Op.Mul), ("/", Op.Div), ("%", Op.Rem)]
+    }
+}
+
+fn Parser.whole(mut p: Parser, cues: nz.serde.Sorted<f64>) fails { nz.model.Error } {
+    p.ternary(cues)?
+    p.skip()
+    if p.at < p.text.len() { fail bad("unexpected \"${p.text[p.at..p.text.len()]}\"") }
+    fits(p.ops)?
+}
+
+fn Parser.skip(mut p: Parser) {
+    while p.at < p.text.len() {
+        let here = std.text.decode_char(p.text, p.at).c
+        if !nz.unicode.char.is_whitespace(here) { return }
+        p.at += width(here)
+    }
+}
+
+/// The bytes of a character in UTF-8.
+priv fn width(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+fn Parser.sees(mut p: Parser, token: str) -> bool {
+    p.skip()
+    if p.at + token.len() > p.text.len() { return false }
+    for i in 0..token.len() { if p.text.byte(p.at + i) != token.byte(i) { return false } }
+    true
+}
+
+fn Parser.take(mut p: Parser, token: str) -> bool {
+    let found = p.sees(token)
+    if found { p.at += token.len() }
+    found
+}
+
+fn Parser.emit(mut p: Parser, op: Op) fails { nz.model.Error } {
+    if p.ops.len() >= MAX_OPS { fail bad("too long: at most $MAX_OPS operations") }
+    p.ops.push(op)
+}
+
+fn Parser.deeper(mut p: Parser) fails { nz.model.Error } {
+    p.depth += 1
+    if p.depth > MAX_DEPTH / 4 { fail bad("nested too deeply") }
+}
+
+fn Parser.ternary(mut p: Parser, cues: nz.serde.Sorted<f64>) fails { nz.model.Error } {
+    p.deeper()?
+    let start = p.ops.len()
+    p.binary(0, cues)?
+    if p.take("?") {
+        let condition = split_off(mut p.ops, start)
+        p.ternary(cues)?
+        let yes = split_off(mut p.ops, start)
+        if !p.take(":") { fail bad("a ? needs its :") }
+        p.ternary(cues)?
+        for op in yes { p.ops.push(op) }
+        for op in condition { p.ops.push(op) }
+        p.emit(.Call { fun: .Select, args: 3 })?
+    }
+    p.depth -= 1
+}
+
+fn Parser.binary(mut p: Parser, level: u64, cues: nz.serde.Sorted<f64>) fails { nz.model.Error } {
+    if level > 3 { return p.unary(cues)? }
+    let known = tokens(level)
+    p.binary(level + 1, cues)?
+    while true {
+        let found: Option<Op> = .None
+        for k in 0..known.len() {
+            if p.take(known[k].0) {
+                found = .Some(known[k].1)
+                break
+            }
+        }
+        let .Some(op) = found else { return }
+        p.binary(level + 1, cues)?
+        p.emit(op)?
+    }
+}
+
+fn Parser.unary(mut p: Parser, cues: nz.serde.Sorted<f64>) fails { nz.model.Error } {
+    if p.take("-") {
+        p.deeper()?
+        p.unary(cues)?
+        p.emit(.Neg)?
+        p.depth -= 1
+        return
+    }
+    if p.take("+") {
+        p.deeper()?
+        p.unary(cues)?
+        p.depth -= 1
+        return
+    }
+    if p.sees("!") && !p.sees("!=") {
+        p.at += 1
+        p.deeper()?
+        p.unary(cues)?
+        p.emit(.Not)?
+        p.depth -= 1
+        return
+    }
+    p.atom(cues)?
+    if p.take("**") || p.take("^") {
+        p.deeper()?
+        p.unary(cues)?
+        p.depth -= 1
+        p.emit(.Pow)?
+    }
+}
+
+/// The bytes of the number at `from`.
+priv fn number_length(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (is_digit(text.byte(at)) || text.byte(at) == '.') { at += 1 }
+    if at < text.len() && (text.byte(at) == 'e' || text.byte(at) == 'E') {
+        let digits = at + 1
+        if digits < text.len() && (text.byte(digits) == '-' || text.byte(digits) == '+') { digits += 1 }
+        let end = digits
+        while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+        if end > digits { at = end }
+    }
+    at - from
+}
+
+fn Parser.atom(mut p: Parser, cues: nz.serde.Sorted<f64>) fails { nz.model.Error } {
+    if p.take("(") {
+        p.ternary(cues)?
+        if !p.take(")") { fail bad("a ( is not closed") }
+        return
+    }
+    if p.take("[") {
+        p.deeper()?
+        p.pick(cues)?
+        p.depth -= 1
+        return
+    }
+    p.skip()
+    if p.at >= p.text.len() { fail bad("it ends too early") }
+    let first = std.text.decode_char(p.text, p.at).c
+    if first == '.' || (first < 0x80 && is_digit(first.to_u8())) {
+        let written = p.text[p.at..p.at + number_length(p.text, p.at)].clone()
+        let value: Option<f64> = try std.num.parse_f64(written)
+        let .Some(value) = value else { fail bad("bad number \"$written\"") }
+        p.at += written.len()
+        return p.emit(.Push(value))?
+    }
+    if first != '_' && !nz.unicode.char.is_alphabetic(first) { fail bad("unexpected \"${p.text[p.at..p.at + width(first)]}\"") }
+    let end = p.at
+    while end < p.text.len() {
+        let c = std.text.decode_char(p.text, end).c
+        if c != '_' && !nz.unicode.char.is_alphanumeric(c) { break }
+        end += width(c)
+    }
+    let name = p.text[p.at..end].clone()
+    p.at = end
+    if name == "Math" && p.take(".") { return p.atom(cues)? }
+    if p.take("(") { return p.arguments(name, cues)? }
+    if cues.find(name) is .Some(k) { return p.emit(.Push(cues.values[k]))? }
+    let .Some(var) = name_of(name) else {
+        fail bad("unknown name \"$name\" (names: ${std.text.join(names(), ", ")}; cues: ${std.text.join(cues.keys, ", ")})")
+    }
+    p.timed = p.timed || var == .T
+    p.emit(.Var(var))?
+}
+
+/// The rest of `[4, 9, 2][i]`: the values, then which one; past either end it is the last there is.
+fn Parser.pick(mut p: Parser, cues: nz.serde.Sorted<f64>) fails { nz.model.Error } {
+    let count: u64 = 0
+    while true {
+        p.ternary(cues)?
+        count += 1
+        if p.take("]") { break }
+        if !p.take(",") { fail bad("a [ is not closed") }
+    }
+    if !p.take("[") { fail bad("a list says which of its values to take: [4, 9, 2][i]") }
+    p.ternary(cues)?
+    if !p.take("]") { fail bad("a [ is not closed") }
+    if count > MAX_PICKED { fail bad("a list takes at most $MAX_PICKED values") }
+    p.emit(.Call { fun: .Pick, args: count + 1 })?
+}
+
+fn Parser.arguments(mut p: Parser, name: str, cues: nz.serde.Sorted<f64>) fails { nz.model.Error } {
+    let count: u64 = 0
+    if !p.take(")") {
+        while true {
+            p.ternary(cues)?
+            count += 1
+            if p.take(")") { break }
+            if !p.take(",") { fail bad("$name( is not closed") }
+        }
+    }
+    let eases = nz.model.scene.eases()
+    if eases.find_index({ e => e == name }) is .Some(which) {
+        if count < 1 || count > 2 { fail bad("$name(at, seconds) takes one or two values") }
+        p.timed = true
+        return p.emit(.Ease { which, args: count })?
+    }
+    let known = functions()
+    let .Some(k) = known.find_index({ f => f.0 == name }) else {
+        let all: Vec<str> = [f.0.clone() for f in known]
+        for e in eases { all.push(e.clone()) }
+        fail bad("unknown function \"$name\" (functions: ${std.text.join(all, ", ")})")
+    }
+    let f = known[k].1
+    if count < f.least || count > f.most { fail bad("$name takes ${f.least} to ${f.most} values, not $count") }
+    p.emit(.Call { fun: f.fun, args: count })?
+}
+
+/// A number of a 3D scene: constant, on keyframes or computed.
+pub enum Num { Const(f64), Keys(nz.graphics.anim.Track), Expr(Expr) }
+
+/// A number as a scene writes it: an expression in quotes, or a number or keyframes.
+@derive(Eq) pub enum NumSpec { Text(str), Anim(nz.graphics.scene.AnimSpec) }
+
+pub fn NumSpec.read(v: nz.serde.Value) -> NumSpec fails { nz.model.Error } {
+    if v is .Text(text) { return NumSpec.Text(text.clone()) }
+    match try nz.graphics.scene.anim(v) { .Ok(a) => NumSpec.Anim(a), .Err(_) => fail nz.graphics.scene.no_variant("NumSpec") }
+}
+
+pub fn NumSpec.some(v: nz.serde.Value) -> Option<NumSpec> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(NumSpec.read(v)?) } }
+
+pub fn Num.of(spec: NumSpec, clock: nz.graphics.anim.Clock) -> Num fails { nz.model.Error } {
+    match spec {
+        .Text(text) => {
+            let e = Expr.parse(text, clock.cues)?
+            if e.timed || e.ops.find_index({ op => op is .Var(_) | .Call { .. } }).is_some() { Num.Expr(e) } else { Num.Const(e.eval(Vars {})) }
+        }
+        .Anim(keys) => if keys is .Const(v) { Num.Const(v) } else { Num.Keys(clock.track(keys)?) }
+    }
+}
+
+@inline
+pub fn Num.at(n: Num, vars: Vars) -> f32 {
+    match n { .Const(v) => v.to_f32(), .Keys(track) => track.at(vars.t).to_f32(), .Expr(e) => e.eval(vars).to_f32() }
+}
+
+pub fn Num.constant(n: Num) -> bool { n is .Const(_) }
+
+pub fn Num.timed(n: Num) -> bool { match n { .Const(_) => false, .Keys(_) => true, .Expr(e) => e.timed } }
