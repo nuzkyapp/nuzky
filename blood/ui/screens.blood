@@ -50,6 +50,7 @@ pub struct Screens {
     pub tiles: nz.ui.tiles.State = nz.ui.tiles.State {}
     pub timeline: nz.ui.timeline.State = nz.ui.timeline.State {}
     pub timeline_tip: nz.ui.timeline_tip.State = nz.ui.timeline_tip.State {}
+    pub versions: nz.ui.versions.State = nz.ui.versions.State {}
     pub vision_models: nz.ui.vision_models.State = nz.ui.vision_models.State {}
     pub zooms: nz.ui.zooms.State = nz.ui.zooms.State {}
 }
@@ -101,6 +102,7 @@ pub enum Msg {
     Stickers(nz.ui.stickers.Msg)
     Tiles(nz.ui.tiles.Msg)
     Timeline(nz.ui.timeline.Msg)
+    Versions(nz.ui.versions.Msg)
     VisionModels(nz.ui.vision_models.Msg)
     Zooms(nz.ui.zooms.Msg)
 }
@@ -152,6 +154,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Stickers(own) => nz.ui.stickers.update(mut e, move own)
         .Tiles(own) => nz.ui.tiles.update(mut e, move own)
         .Timeline(own) => nz.ui.timeline.update(mut e, move own)
+        .Versions(own) => nz.ui.versions.update(mut e, move own)
         .VisionModels(own) => nz.ui.vision_models.update(mut e, move own)
         .Zooms(own) => nz.ui.zooms.update(mut e, move own)
     }
@@ -186,6 +189,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Stickers(own) => nz.ui.stickers.answered(mut e, move own, move answer)
         .Tiles(own) => nz.ui.tiles.answered(mut e, move own, move answer)
         .Timeline(own) => nz.ui.timeline.answered(mut e, move own, move answer)
+        .Versions(own) => nz.ui.versions.answered(mut e, move own, move answer)
         .VisionModels(own) => nz.ui.vision_models.answered(mut e, move own, move answer)
         .Zooms(own) => nz.ui.zooms.answered(mut e, move own, move answer)
         _ => ()
@@ -256,6 +260,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.stickers.heard(mut e, news)
     nz.ui.tiles.heard(mut e, news)
     nz.ui.timeline.heard(mut e, news)
+    nz.ui.versions.heard(mut e, news)
     nz.ui.vision_models.heard(mut e, news)
     nz.ui.zooms.heard(mut e, news)
 }
@@ -289,6 +294,7 @@ fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {
     if nz.ui.mask_ui.key(mut e, a, held) { return true }
     if nz.ui.object.key(mut e, a, held) { return true }
     if nz.ui.preview.shows(e) && nz.ui.preview.key(mut e, a, held) { return true }
+    if nz.ui.versions.shows(e) && nz.ui.versions.key(mut e, a, held) { return true }
     false
 }
 
@@ -299,6 +305,7 @@ fn escape(mut e: nz.ui.Editor) -> bool {
     if nz.ui.panel.library.escape(mut e) { return true }
     if nz.ui.preview.shows(e) && nz.ui.preview.escape(mut e) { return true }
     if nz.ui.timeline.shows(e) && nz.ui.timeline.escape(mut e) { return true }
+    if nz.ui.versions.shows(e) && nz.ui.versions.escape(mut e) { return true }
     false
 }
 
@@ -339,6 +346,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
         }
         .Timeline => {
             if nz.ui.timeline.shows(e) { nz.ui.timeline.draw(e, mut u) }
+            if nz.ui.versions.shows(e) { nz.ui.versions.draw(e, mut u) }
         }
         .Window => {
             nz.ui.preview_window.draw(e, mut u)
@@ -358,7 +366,7 @@ pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
         .Preview => nz.ui.preview.shows(e)
         .Rail => true
         .Tab => nz.ui.panel.captions.shows(e) || nz.ui.panel.effects.shows(e) || nz.ui.panel.filters.shows(e) || nz.ui.panel.media.shows(e) || nz.ui.panel.text.shows(e) || nz.ui.panel.tools.shows(e) || nz.ui.panel.transitions.shows(e)
-        .Timeline => nz.ui.timeline.shows(e)
+        .Timeline => nz.ui.timeline.shows(e) || nz.ui.versions.shows(e)
         .Window => true
         _ => false
     }

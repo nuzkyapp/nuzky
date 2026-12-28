@@ -231,6 +231,7 @@ pub const PLUGIN_RUN: str = "Plugin: "
 pub const READ_ONLY: str = "This project is open to look at only. Edit a copy to change it."
 const RUN_TAG: str = "ai-run"
 const READ_ONLY_TAG: str = "read-only"
+const COMPARING_TAG: str = "comparing"
 
 /// Why the controls that change the project rest now, for `Ui.locked`; None when they work.
 pub fn Editor.lock(e: Editor) -> Option<str> {
@@ -241,7 +242,7 @@ pub fn Editor.lock(e: Editor) -> Option<str> {
 /// Whether an edit is refused now, because an agent's run is open or the project is open to look at; a toast says so.
 pub fn Editor.locked(mut e: Editor) -> bool {
     if e.snap is .Some(s) && s.read_only { e.cmds.toast(READ_ONLY, nz.ui.kit.ToastSpec<Msg> { tag: READ_ONLY_TAG }); return true }
-    if e.comparing is .Some(_) { e.news(nz.ui.kit.COMPARING); return true }
+    if e.comparing is .Some(_) { e.cmds.toast(nz.ui.kit.COMPARING, nz.ui.kit.ToastSpec<Msg> { tag: COMPARING_TAG }); return true }
     let .Some(run) = e.ai_run.clone() else { return false }
     if run.starts_with(PLUGIN_RUN) { e.news("${run[PLUGIN_RUN.len()..run.len()]} is still running. Edit when it's done.") } else { e.notice_run() }
     true

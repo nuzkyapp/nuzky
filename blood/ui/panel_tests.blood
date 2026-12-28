@@ -18,11 +18,14 @@ fn transition(t: nz.ui.rig.Test, id: str) -> Option<nz.model.Transition> { nz.ui
 fn said(t: nz.ui.rig.Test, start: str) -> bool { for x in t.toasts() { if x.starts_with(start) { return true } }; false }
 fn off(t: nz.ui.rig.Test, key: str) -> str { if t.d.find(key) is .Some(s) { (s.off ?? "").clone() } else { "(not there)" } }
 
-/// Drags a media tile to a point of the window in steps, and lets it go with `drop`.
-fn drag(mut t: nz.ui.rig.Test, tile: str, x: f32, y: f32, drop: bool) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } {
+/// Drags a media tile to a point of the window in steps, too late after the last press for a double click, and lets it go
+/// with `drop`.
+fn drag(mut t: nz.ui.rig.Test, tile: str, x: f32, y: f32, drop: bool) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } {
     t.d.hover(tile)?
-    t.d.down()
     let r = t.d.place(tile)?
+    t.d.move_to(r.x + 12.0, r.y + 30.0)
+    t.d.wait(600)
+    t.d.down()
     t.d.move_to(r.x + r.w * 0.5 + 20.0, r.y + r.h * 0.5)
     t.d.move_to(x, y)
     t.d.settle()
@@ -231,7 +234,6 @@ test "Media: Relink waits while the AI edits, but an item still plays in the pre
         t.d.down()
         t.d.up()
         t.settle()
-        let _ = dbg("ITEM ${t.d.state.item is .Some(_)} ${t.d.outline()}")
         assert t.d.state.item is .Some(i) && i.asset.id == "talk"
         assert t.d.on("media-talk")?.on == .Some(true)
         t.d.right_click("media-talk")?
@@ -282,7 +284,7 @@ test "Media dragged to the timeline goes where it is let go: on a cut, in a clip
         let main = nz.ui.project.main_clips(p)
         assert main.len() == 3 && main[1].content is .Media(m) && m.asset_id == "photo"
         assert p.clip("w2") is .Some(w) && w.start_us == main[2].start_us
-        assert t.d.state.asset_drag is .None && !t.d.shows("drag-chip")
+        assert t.d.state.asset_drag is .None && !t.d.shows("drag-chip") && t.d.state.item is .None
         t.key("Ctrl+Z")
         assert main_ids(t).len() == 2
         drag(mut t, "media-photo", a.x + a.w * 0.5, a.y + a.h * 0.5, true)?
@@ -294,8 +296,11 @@ test "Media dragged to the timeline goes where it is let go: on a cut, in a clip
         t.d.up()
         t.settle()
         assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(r) && r is .ApplyEdits { cmds, .. } && cmds[0] is .AddOverlay { .. }
-        let words = t.d.place("preview-frame")?
-        drag(mut t, "media-photo", words.x + words.w * 0.7, words.y + words.h * 0.2, true)?
+        drag(mut t, "media-photo", shown.x + shown.w * 0.5, shown.y + shown.h * 0.5, false)?
+        let words = t.d.place("drop-pip")?
+        t.d.move_to(words.x + words.w * 0.5, words.y + words.h * 0.5)
+        t.d.up()
+        t.settle()
         assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(r) && r is .ApplyEdits { cmds, .. } && cmds[0] is .AddPictureInPicture { .. }
     }
 }
@@ -534,12 +539,12 @@ test "Text: a style adds its text past its entry, the preview draws it while poi
     }
 }
 
-priv const CATALOG: str = r##"{"packSha256":"","frames":[],"groups":[{"name":"Stickers","items":[{"key":"own_like","name":"like"}]},{"name":"People","items":[{"key":"1f44b","emoji":"👋","name":"waving hand","tones":["1f44b_1f3fb","1f44b_1f3fc","1f44b_1f3fd","1f44b_1f3fe","1f44b_1f3ff"]},{"key":"1f64c","emoji":"🙌","name":"raising hands"}]}]}"##
+priv const CATALOG: str = r##"{"packSha256":"","frames":[],"groups":[{"name":"Stickers","items":[{"key":"own_like","name":"like","art":[0,0]}]},{"name":"People","items":[{"key":"1f44b","emoji":"👋","name":"waving hand","art":[0,0],"tones":["1f44b_1f3fb","1f44b_1f3fc","1f44b_1f3fd","1f44b_1f3fe","1f44b_1f3ff"]},{"key":"1f64c","emoji":"🙌","name":"raising hands","art":[0,0]}]}]}"##
 
 test "Effects and Filters: a tile puts a look on the clip the tab names and takes it off, a hit lasts half a second, a LUT and a log profile go on" {
     provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
         let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
-        b.on({ r => if r is .ListLuts { .Some(.Answer(.ListLuts([nz.app.luts.LutInfo { id: "abc", name: "Teal" }]))) } else { .None } })
+        b.on({ r => if r is .ListLuts { .Some(.Answer(.ListLuts([nz.app.luts.LutInfo { id: "00000000000000ab", name: "Teal" }]))) } else { .None } })
         let t = open(move b, .Effects)
         defer t.close()
         assert t.d.text("effects-on").contains("talk.mp4")
@@ -560,17 +565,49 @@ test "Effects and Filters: a tile puts a look on the clip the tab names and take
         t.say(.Do(.Select { ids: ["b"] }))
         t.click("filter-warm")?
         assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.adjust.temperature == 0.35 && t.d.on("filter-warm")?.on == .Some(true)
-        t.click("lut-abc")?
+        t.click("lut-00000000000000ab")?
         assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.lut is .File { name, .. } && name == "Teal"
-        t.click("lut-abc")?
+        t.click("lut-00000000000000ab")?
         assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.lut is .None
         t.click("all-logs")?
         t.click("log-V-Log")?
         assert clip_of(t, "b") is .Some(c) && c.content is .Media(m) && m.log == .VLog
-        t.d.right_click("lut-abc")?
+        t.d.right_click("lut-00000000000000ab")?
         t.d.click_named(.MenuItem, "Move to ${nz.ui.system.trash()}")?
         t.settle()
         assert t.backend.count({ r => r is .RemoveLut { .. } }) == 1 && said(t, "Moved “Teal” to the ")
+    }
+}
+
+test "Versions of the agents: the arrows switch them at the same moment, Esc keeps the project, Use puts one in it" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => match r {
+            .AgentShowLook { version, .. } => if version == .Some(9) { .Some(.Fail("the version is gone")) } else { .Some(.Answer(.AgentShowLook(12_000_000))) }
+            .AgentLookStill { version, .. } => if version == 2 { .Some(.Fail("no renderer")) } else { .Some(.Answer(.AgentLookStill(nz.app.api.Picture { width: 9, height: 16, rgba: [200u8 for _ in 0..576u64] }))) }
+            _ => .None
+        } })
+        let t = open(move b, .Media)
+        defer t.close()
+        let made: Vec<nz.ui.versions.Version> = [nz.ui.versions.Version { name: "Fast cut", about: "Every pause is gone.", version: 1, session: "s1", finished: true }, nz.ui.versions.Version { name: "Calm", about: "Breathes between the sentences.", version: 2, session: "s2", finished: false }, nz.ui.versions.Version { name: "Gone", about: "", version: 9, session: "s3", finished: true }]
+        nz.ui.versions.open(mut t.d.state, "chat", move made)
+        t.settle()
+        assert t.d.state.comparing is .Some(c) && c.version == 1 && c.duration_us == 12_000_000
+        assert !t.d.shows("clip-a") && t.d.on("version-1")?.on == .Some(true) && t.d.text("about-2").contains("Not finished")
+        assert off(t, "import-media") == nz.ui.kit.COMPARING && t.backend.count({ r => r is .AgentLookStill { .. } }) == 3
+        t.key("→")
+        assert t.d.state.comparing is .Some(c) && c.version == 2 && t.d.on("use-version")?.name == "Use Calm"
+        t.key("→")
+        assert t.d.state.comparing is .Some(c) && c.version == 2 && said(t, "That version didn't open. ")
+        t.key("Esc")
+        assert t.d.state.comparing is .None && t.d.shows("clip-a") && t.backend.last({ r => r is .AgentShowLook { .. } }) is .Some(r) && r is .AgentShowLook { version, .. } && version is .None
+        nz.ui.versions.open(mut t.d.state, "chat", [nz.ui.versions.Version { name: "Fast cut", about: "Every pause is gone.", version: 1, session: "s1", finished: true }])
+        t.settle()
+        t.backend.on({ r => if r is .AgentUseLook { .. } { .Some(.Fail("EPOCH_CHANGED: another project is open")) } else { .None } })
+        t.d.focus("version-1")
+        t.key("Enter")
+        assert t.backend.last({ r => r is .AgentUseLook { .. } }) is .Some(r) && r is .AgentUseLook { chat, version, session, .. } && chat == "chat" && version == 1 && session == .Some("s1")
+        assert t.d.state.comparing is .Some(_) && off(t, "use-version") == ""
     }
 }
 

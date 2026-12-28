@@ -243,9 +243,12 @@ priv fn in_use(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     }
 }
 
+/// Plays an item in the preview, but not with the second press of a double click, which adds it.
+pub fn play(mut e: nz.ui.Editor, asset_id: str) { if std.mem.take(mut e.screens.panel_media.twice) != .Some(asset_id.clone()) { e.open_item(asset_id) } }
+
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-        .Open { asset_id } => if std.mem.take(mut e.screens.panel_media.twice) != .Some(asset_id.clone()) { e.open_item(asset_id) }
+        .Open { asset_id } => play(mut e, asset_id)
         .Twice { asset_id } => {
             e.screens.panel_media.twice = .Some(asset_id.clone())
             e.close_item()
