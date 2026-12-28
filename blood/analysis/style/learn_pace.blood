@@ -88,7 +88,7 @@ priv fn lengths(source: nz.analysis.style.Source, e: Edit, first: u64, last: u64
 
 /// How fast the cut plays the speech it keeps whole, by the length of its words alone, so shorter pauses do not count. A
 /// rule only when the creator speeds speech up. Only a project or a timeline says exactly where each word plays: matching
-/// by sound maps the recording to the cut one to one.
+/// by sound maps the recording to the cut one to one. The choice is how many percent faster, so 1.10x and 1.25x differ.
 fn pace(sources: [nz.analysis.style.Source], edits: [Edit], names: [str]) -> Option<nz.analysis.style.Rule> {
     let speeds: Vec<f64> = []
     let faster: Vec<Fast> = []
@@ -126,7 +126,6 @@ fn pace(sources: [nz.analysis.style.Source], edits: [Edit], names: [str]) -> Opt
     let best = moments.slice(0, std.num.min(SHOWN, moments.len()))
     let (shown, usual) = (nz.analysis.style.fixed(speed, 2), nz.analysis.style.fixed(median, 2))
     let text = "## Pace\n\nThe creator speeds up the speech they keep: ${moments.len()} of ${speeds.len()} sentences the cut kept whole play faster than recorded, at a median of ${usual}x. Play kept speech at ${shown}x with updateClip speed on the clips that carry it, keeping the pitch.\n\n${say(names, best)}\n"
-    // Compared by how many percent faster, so 1.10x and 1.25x are different choices.
     let percent_faster = std.f64.round((speed - 1.0) * 100.0)
     .Some(nz.analysis.style.Rule {
         title: "Pace", summary: "Play speech at ${shown}x", text,

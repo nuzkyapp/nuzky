@@ -102,20 +102,20 @@ priv fn gone(body: str) -> Split { Split { does: .None, evidence: body.clone(), 
 /// Splits `body`, the text learning writes for the rule `title` without its heading. None for a text it did not write,
 /// such as one split before or one the creator changed, which stays as it is.
 fn split(title: str, body: str, settings: [nz.analysis.style.Setting]) -> Option<Split> {
-    let body = "${nz.unicode.trim(body)}"
+    let said = "${nz.unicode.trim(body)}"
     let rows: Vec<nz.analysis.style.Setting> = []
-    for s in settings { if !std.slice.any(ONLY_SAID, { said => said == s.name }) { rows.push(s.clone()) } }
+    for s in settings { if !std.slice.any(ONLY_SAID, { name => name == s.name }) { rows.push(s.clone()) } }
     match title {
-        "Pace" => if body.contains("Sentences the cut kept whole got faster like this") && !body.contains(KEPT_WHOLE) {
-            return .Some(gone(body))
+        "Pace" => if said.contains("Sentences the cut kept whole got faster like this") && !said.contains(KEPT_WHOLE) {
+            return .Some(gone(said))
         }
-        "Captions" => return captions(body, rows)
-        "Zoom" => return zoom(body, settings, rows)
-        "Spelling" => return spelling(body, rows)
+        "Captions" => return captions(said, rows)
+        "Zoom" => return zoom(said, settings, rows)
+        "Spelling" => return spelling(said, rows)
         _ => {}
     }
-    let does = instruction(title, body)?
-    .Some(Split { does: .Some(does), evidence: body, settings: rows })
+    let does = instruction(title, said)?
+    .Some(Split { does: .Some(does), evidence: said, settings: rows })
 }
 
 priv const KEPT_WHOLE: str = "sentences the cut kept whole"
@@ -229,7 +229,6 @@ priv fn zoom(
         let often = if rate is .Some(times) { ", about $times times a minute" } else { "" }
         moves.push("- Zoom in at a cut to scale $to$often$back. Split the clip where the sentence starts and set its scale.")
         if punch(base, to) is .Some(times) && rate is .Some(often) && setting(rows, "Punch in") is .None {
-            // Punching in multiplies the scale the clip has.
             rows.push(nz.analysis.style.Setting.new("Punch in", "${nz.analysis.style.fixed(times, 2)}x, $often per minute"))
         }
     }

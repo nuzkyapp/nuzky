@@ -129,7 +129,6 @@ fn framing(
     cancelled: () -> bool,
 ) -> Vec<nz.analysis.style.Framing> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
     let wanted = wanted(pieces)
-    // The recording is read in its own order, seeking only for jumps.
     let order: Vec<u64> = Vec.from_fn<u64>(wanted.len(), { i => i })
     order.sort_by_key { i => (wanted[i].source_us, i) }
     let source = SourceFrames.open(recording)?

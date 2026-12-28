@@ -1,6 +1,6 @@
 /// Local analysis for editing: what is said and with what emphasis, speech recognition over whisper.cpp, measured word
-/// times, and what the sound itself tells. The headers and libraries are in `vendor/`, outside git, which
-/// `scripts/blood-deps.sh analysis` fetches.
+/// times, what the sound itself tells, scene cuts and still parts, and how a creator edits (`nz.analysis.style`). The
+/// headers and libraries are in `vendor/`, outside git, which `scripts/blood-deps.sh analysis` fetches.
 ///
 /// Tests that need models are tagged `models` and read them from `tmp-test/xdg/data/nuzky/models`, where
 /// `scripts/fixtures.sh` puts them: `blood test blood/analysis --tag models`.

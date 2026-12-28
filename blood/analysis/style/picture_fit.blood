@@ -6,7 +6,7 @@ namespace nz.analysis.style.picture
 
 /// A frame of the cut and one of the recording. `fit_w` and `fit_h` are the recording's size inside the cut's frame at scale
 /// 1, as fractions of the frame, and `keep` says which rows of the cut count.
-struct Pair { cut: view Gray, raw: view Gray, fit_w: f32, fit_h: f32, keep: [bool] }
+@derive(Copy) struct Pair { cut: view Gray, raw: view Gray, fit_w: f32, fit_h: f32, keep: [bool] }
 
 priv fn half(g: Gray) -> Gray {
     let (w, h) = (g.w / 2, g.h / 2)

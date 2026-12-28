@@ -1,7 +1,8 @@
 /// The captions of the finished cuts: how many words each holds, where they sit and how they are drawn.
 namespace nz.analysis.style.learn
 
-/// Words on screen per caption, from when the burned-in captions change.
+/// Words on screen per caption, from when the burned-in captions change. Sizes move a little from video to video, so only a
+/// real change of size or outline is a new choice.
 fn captions(sources: [nz.analysis.style.Source], names: [str]) -> Option<nz.analysis.style.Rule> {
     let (counts, chars, centres) = (std.Vec.new<i64>(), std.Vec.new<i64>(), std.Vec.new<i64>())
     let examples: Vec<nz.analysis.style.Moment> = []
@@ -46,7 +47,6 @@ fn captions(sources: [nz.analysis.style.Source], names: [str]) -> Option<nz.anal
         let said = Drawn.of(look)
         drawn = "They are drawn in ${said.whole(look)}, on a frame 1080 pixels across its shorter side. "
         settings.push(nz.analysis.style.Setting.new("build_captions style", std.json.encode(style_of(look))))
-        // Sizes move a little from video to video; only a real change of size or outline is a new choice.
         let size = "${nz.analysis.style.plain_number(look.size)} pixels"
         choices.push(nz.analysis.style.Choice.numeric("Caption size", size, look.size.to_f64(), 2.0))
         let (outline, width) = if look.outline is .Some(o) {
@@ -211,7 +211,6 @@ fn caption_texts(captions: [nz.analysis.style.Caption], words: [nz.model.speech.
     let (m, n) = (captions.len, words.len)
     let width = n + 1
     let cost: Vec<f64> = Vec.filled<f64>((m + 1) * width, std.f64.INFINITY)
-    // How many words the caption takes to get here, or that the word before is in none.
     let taken: Vec<u32> = Vec.filled<u32>((m + 1) * width, 0)
     cost[0] = 0.0
     for j in 0..=m {
@@ -223,7 +222,6 @@ fn caption_texts(captions: [nz.analysis.style.Caption], words: [nz.model.speech.
             }
             if j == 0 { continue }
             let shown = captions[j - 1].words
-            // A caption may also get none of the words, when recognition missed them.
             let least = cost[at - width] + WRONG_COUNT * shown.to_f64()
             if least < cost[at] {
                 cost[at] = least

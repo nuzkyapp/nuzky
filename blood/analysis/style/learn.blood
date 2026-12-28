@@ -15,7 +15,7 @@ pub struct Source {
     pub picture: view Picture
     /// Where each recording word plays in the cut, when that is known exactly, as in a project; otherwise the alignment
     /// finds it.
-    pub places: Option<[Option<Place>]>
+    pub places: view Option<Vec<Option<Place>>>
     /// Words the creator corrected after recognition.
     pub corrections: [Correction]
 }
@@ -55,7 +55,7 @@ priv fn edit_of(index: u64, source: nz.analysis.style.Source) -> Edit {
     let tokens: Vec<str> = []
     for w in source.words { tokens.push(nz.analysis.style.token(w.text)) }
     let cut = if source.places is .Some(places) {
-        places.to_vec()
+        places.clone()
     } else {
         source.alignment.places(source.words, source.cut_words)
     }
@@ -188,7 +188,7 @@ priv fn plain(text: str) -> str {
     out
 }
 
-/// Two words of `values` as they stand for the number of times each was counted.
+/// How many of `values` are `n`.
 fn counted(values: [i64], n: i64) -> u64 {
     let out: u64 = 0
     for v in values { if v == n { out += 1 } }
@@ -239,7 +239,6 @@ fn learned(sources: [nz.analysis.style.Source]) -> nz.analysis.style.Learned {
     let names: Vec<str> = []
     if sources.len > 1 { for s in sources { names.push(s.recording.clone()) } }
     let rules: Vec<nz.analysis.style.Rule> = []
-    // Kinds seen too rarely for a rule, with what was seen.
     let rare: Vec<str> = []
     let removals = removals(sources, edits)
     if said_once(sources, edits, removals, names) is .Some(rule) { rules.push(rule) }
