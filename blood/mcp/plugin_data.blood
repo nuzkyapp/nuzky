@@ -1,0 +1,281 @@
+/// What a plugin's `needs` asks Nuzky to find in the sound: silences, loudness and beats, found by the same analysis as the
+/// `analyze` tool, from the same prepared sound, and placed on the timeline through the clips that play it. Every media clip
+/// whose file has sound counts, on every track, muted or not.
+namespace nz.mcp.plugin_data
+
+/// Every quiet stretch of 0.1 s or more, unpadded, so a plugin chooses its own length and margin.
+priv const SILENCES: nz.analysis.SilenceParams = nz.analysis.SilenceParams { threshold_db: .None, min_silence_us: 100_000, pad_us: 0 }
+/// Results of a few dozen files beyond the open project's; each is small next to the sound it was found in.
+priv const KEPT: u64 = 64
+/// The most levels of one file; a longer one gets wider windows than the usual 0.1 s.
+priv const MOST_LEVELS: i64 = 360_000
+
+enum Found {
+    Silences(Vec<nz.analysis.Range>)
+    /// `dbfs` in steps of a tenth of a window or 10 ms, so a clip that starts or ends inside a window is measured by what it
+    /// plays.
+    Loudness { window_us: i64, step_us: i64, dbfs: Vec<f32> }
+    Beats(nz.analysis.Beats)
+}
+
+/// What was found in a prepared sound, whose name changes with the file (path, size, time), so a preview that runs again after
+/// every change of its settings finds the sound once.
+struct Known { need: nz.mcp.plugins.Need, pcm: str, found: Found }
+
+priv fn known(need: nz.mcp.plugins.Need, pcm: str) -> Option<Found> needs { nz.mcp.Kept } {
+    nz.mcp.remembered({ mut m =>
+        match m.found.find_index({ k => k.need == need && k.pcm == pcm }) { .Some(at) => Option.Some(m.found[at].found.clone()), .None => Option<Found>.None }
+    })
+}
+
+priv fn keep(need: nz.mcp.plugins.Need, pcm: str, found: Found) needs { nz.mcp.Kept } {
+    nz.mcp.remembered({ mut m =>
+        m.found.retain({ k => k.need != need || k.pcm != pcm })
+        m.found.push(Known { need, pcm: pcm.clone(), found: found.clone() })
+    })
+}
+
+/// Once there are many results, forgets those of files the project does not play, never its own, so its previews find them
+/// all.
+priv fn forget_others(project: Set<str>) needs { nz.mcp.Kept } {
+    nz.mcp.remembered({ mut m => if m.found.len() > KEPT { m.found.retain({ k => project.contains(k.pcm) }) } })
+}
+
+/// What finding it needs.
+pub bundle Hearing = { nz.engine.audio.Caching, nz.mcp.Kept }
+
+/// Where a clip plays its file on the timeline.
+priv struct Place {
+    track: str
+    clip: nz.model.Clip
+    asset: u64
+    asset_id: str
+    source_in: i64
+    source_end: i64
+    speed: f64
+}
+
+/// The files the project plays with sound, and the clips that play them.
+priv fn heard(project: nz.model.Project) -> (Vec<nz.model.Asset>, Vec<Place>) {
+    let (assets, places): (Vec<nz.model.Asset>, Vec<Place>) = ([], [])
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            if clip.is_freeze() { continue }
+            let .Some(of) = project.assets.find_index({ a => a.id == m.asset_id }) else { continue }
+            if !nz.model.audio.has_audio(project.assets[of]) { continue }
+            let at = assets.find_index({ a => a.id == m.asset_id }) ?? assets.len()
+            if at == assets.len() { assets.push(project.assets[of].clone()) }
+            let speed = m.speed.to_f64()
+            places.push(Place {
+                track: track.id.clone(),
+                clip: clip.clone(),
+                asset: at,
+                asset_id: m.asset_id.clone(),
+                source_in: m.source_in_us,
+                source_end: m.source_in_us + std.f64.round(clip.duration_us.to_f64() * speed).to_i64(),
+                speed,
+            })
+        }
+    }
+    (assets, places)
+}
+
+/// Each kind of `needs` beyond the words, by its name in `ctx`. `project` has the media's full paths. With `prepare` it
+/// prepares sound that is not yet, reporting 0..1 to `progress`; without, it refuses with AUDIO_NOT_READY, as the app's own job
+/// is still preparing it.
+fn gather(
+    project: nz.model.Project,
+    cache: str,
+    needs_: [nz.mcp.plugins.Need],
+    prepare: bool,
+    cancel: std.sync.Atomic<bool>,
+    progress: (f32) -> (),
+) -> Vec<(str, nz.serde.Value)> needs { Hearing } fails { nz.model.Error } {
+    let wanted: Vec<nz.mcp.plugins.Need> = [need for need in needs_ if need != .Words]
+    let out: Vec<(str, nz.serde.Value)> = []
+    if wanted.is_empty() { return out }
+    let (assets, places) = heard(project)
+    let files: Vec<str> = [nz.engine.audio.pcm_path(cache, asset) for asset in assets]
+    let own = Set.new<str>()
+    for file in files { let _ = own.insert(file.clone()) }
+    forget_others(own)
+    let found: Vec<Vec<Found>> = []
+    for i in 0..assets.len() {
+        found.push(found_in(assets[i], files[i], cache, wanted, prepare, cancel, { done => progress((i.to_f32() + done) / assets.len().to_f32()) })?)
+    }
+    for n in 0..wanted.len() {
+        let entries: Vec<nz.serde.Value> = []
+        for place in places {
+            match found[place.asset][n] {
+                .Silences(ranges) => for one in place.silences(ranges) { entries.push(one.clone()) }
+                .Loudness { window_us, step_us, dbfs } => entries.push(place.loudness(window_us, step_us, dbfs))
+                .Beats(beats) => entries.push(place.beats(beats))
+            }
+        }
+        if wanted[n] == .Silences { entries.sort_by({ (a: nz.serde.Value, b: nz.serde.Value) -> Ordering => in_time(a, b) }) }
+        out.push((match wanted[n] { .Silences => "silences", .Loudness => "loudness", .Beats => "beats", .Words => "words" }, nz.serde.Value.List(entries)))
+    }
+    out
+}
+
+priv fn in_time(a: nz.serde.Value, b: nz.serde.Value) -> Ordering {
+    for end in ["start_us", "end_us"] {
+        let order = time_at(a, end).cmp(time_at(b, end))
+        if order != .Equal { return order }
+    }
+    .Equal
+}
+
+priv fn time_at(range: nz.serde.Value, end: str) -> u64 { if range.get(end) is .Some(at) { at.as_u64() ?? 0 } else { 0 } }
+
+/// What each of `wanted` is in one file, in their order.
+priv fn found_in(
+    asset: nz.model.Asset,
+    pcm: str,
+    cache: str,
+    wanted: Vec<nz.mcp.plugins.Need>,
+    prepare: bool,
+    cancel: std.sync.Atomic<bool>,
+    progress: (f32) -> (),
+) -> Vec<Found> needs { Hearing } fails { nz.model.Error } {
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.name} is missing; relink it") }
+    if !nz.mcp.exists(pcm) {
+        if !prepare {
+            fail nz.mcp.failed("AUDIO_NOT_READY: Nuzky is still preparing the sound of ${asset.name}. The preview follows once it is ready.")
+        }
+        prepare_sound(asset, cache, cancel, { done => progress(done) })?
+    }
+    let all: Vec<Found> = []
+    for need in wanted {
+        if known(need, pcm) is .Some(before) {
+            all.push(before.clone())
+            continue
+        }
+        let result = find(asset, cache, need, cancel)?
+        if cancel.load(.Relaxed) { fail stopped() }
+        keep(need, pcm, result)
+        all.push(result)
+    }
+    progress(1.0)
+    all
+}
+
+priv fn prepare_sound(asset: nz.model.Asset, cache: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let _ = try {
+        nz.engine.audio.ensure_pcm(cache, asset, { done =>
+            if cancel.load(.Relaxed) { fail Stopped {} }
+            progress(done * 0.9)
+        })?
+    } catch {
+        Stopped { .. } => fail stopped()
+        nz.engine.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+}
+
+priv struct Stopped {}
+
+priv fn stopped() -> nz.model.Error { nz.mcp.failed("CANCELLED: job cancelled") }
+
+priv fn find(asset: nz.model.Asset, cache: str, need: nz.mcp.plugins.Need, cancel: std.sync.Atomic<bool>) -> Found needs { Hearing } fails { nz.model.Error } {
+    try {
+        match need {
+            .Silences | .Words => .Silences(nz.analysis.silences_cancellable(asset, cache, SILENCES, { => cancel.load(.Relaxed) })?)
+            .Loudness => {
+                let window_us = std.num.max(asset.duration_us / MOST_LEVELS + 1, 100_000)
+                let step_us = std.num.max(window_us / 10, 10_000)
+                .Loudness { window_us, step_us, dbfs: nz.analysis.loudness_cancellable(asset, cache, step_us, { => cancel.load(.Relaxed) })? }
+            }
+            .Beats => .Beats(nz.analysis.beats_cancellable(asset, cache, { => cancel.load(.Relaxed) })?)
+        }
+    } catch { nz.engine.Error { message, causes } => fail nz.model.Error { message, causes } }
+}
+
+priv fn Place.holds(p: Place, source_us: i64) -> bool { source_us >= p.source_in && source_us < p.source_end }
+
+/// A time of the file on the timeline, kept within the clip, through its speed, ramp and direction.
+priv fn Place.at(p: Place, source_us: i64) -> i64 {
+    let offset = match nz.model.retime.Retime.of(p.clip) { .Some(map) => map.offset_of(source_us.to_f64()), .None => 0.0 }
+    std.num.clamp(p.clip.start_us + std.f64.round(offset).to_i64(), p.clip.start_us, p.clip.end_us())
+}
+
+priv fn Place.named(p: Place, move fields: Vec<(str, nz.serde.Value)>) -> nz.serde.Value {
+    fields.push(("clip_id", nz.mcp.json.text(p.clip.id)))
+    fields.push(("track_id", nz.mcp.json.text(p.track)))
+    fields.push(("asset_id", nz.mcp.json.text(p.asset_id)))
+    nz.mcp.json.object(fields)
+}
+
+priv fn Place.silences(p: Place, ranges: Vec<nz.analysis.Range>) -> Vec<nz.serde.Value> {
+    let all: Vec<nz.serde.Value> = []
+    for range in ranges {
+        if range.end_us <= p.source_in || range.start_us >= p.source_end { continue }
+        let (a, b) = (p.at(range.start_us), p.at(range.end_us))
+        if a != b { all.push(p.named([("start_us", nz.mcp.json.int(std.num.min(a, b))), ("end_us", nz.mcp.json.int(std.num.max(a, b)))])) }
+    }
+    all
+}
+
+/// Windows of the file from where the clip starts playing it, each the mean power of the steps it plays.
+priv fn Place.loudness(p: Place, window_us: i64, step_us: i64, dbfs: Vec<f32>) -> nz.serde.Value {
+    // The analysis measures whole samples, so a step of a long file is a little shorter than `step_us`.
+    let step = std.num.max(nz.engine.audio.us_to_samples(step_us), 1)
+    let windows: Vec<(i64, f32)> = []
+    let start = p.source_in
+    while start < p.source_end {
+        let end = std.num.min(start + window_us, p.source_end)
+        let first = std.num.min((nz.engine.audio.us_to_samples(start) / step).to_u64(), dbfs.len())
+        let last = std.num.min(((nz.engine.audio.us_to_samples(end) + step - 1) / step).to_u64(), dbfs.len())
+        if last <= first { break }
+        let power = 0.0f64
+        for i in first..last { power += std.f64.pow(10.0, dbfs[i].to_f64() / 10.0) }
+        // Played backwards, a window starts on the timeline where it ends in the file.
+        let level = std.f64.max(10.0 * std.f64.log10(power / (last - first).to_f64()), -120.0)
+        windows.push((std.num.min(p.at(start), p.at(end)), level.to_f32()))
+        start = end
+    }
+    windows.sort_by({ (a: (i64, f32), b: (i64, f32)) -> Ordering => a.0.cmp(b.0) })
+    let (times, levels): (Vec<nz.serde.Value>, Vec<nz.serde.Value>) = ([], [])
+    for window in windows {
+        times.push(nz.mcp.json.int(window.0))
+        levels.push(nz.serde.Value.from_f64(window.1.to_f64()))
+    }
+    p.named([
+        ("start_us", nz.mcp.json.int(p.clip.start_us)), ("end_us", nz.mcp.json.int(p.clip.end_us())),
+        ("times_us", nz.serde.Value.List(times)), ("dbfs", nz.serde.Value.List(levels)),
+    ])
+}
+
+priv fn times(move all: Vec<i64>) -> nz.serde.Value {
+    all.sort()
+    nz.serde.Value.List([nz.mcp.json.int(at) for at in all])
+}
+
+priv fn Place.beats(p: Place, beats: nz.analysis.Beats) -> nz.serde.Value {
+    let (all, down): (Vec<i64>, Vec<i64>) = ([], [])
+    for i in 0..beats.beats_us.len() {
+        if !p.holds(beats.beats_us[i]) { continue }
+        let at = p.at(beats.beats_us[i])
+        all.push(at)
+        if i % 4 == beats.first_downbeat % 4 { down.push(at) }
+    }
+    let drops: Vec<nz.serde.Value> = []
+    for drop in beats.drops {
+        if p.holds(drop.at_us) { drops.push(nz.mcp.json.object([("at_us", nz.mcp.json.int(p.at(drop.at_us))), ("rise_db", nz.serde.Value.from_f64(drop.rise_db))])) }
+    }
+    // The section already playing where the clip starts counts from there.
+    let playing: Option<u64> = .None
+    for i in 0..beats.sections.len() { if beats.sections[i].at_us <= p.source_in { playing = .Some(i) } }
+    let sections: Vec<nz.serde.Value> = []
+    for i in 0..beats.sections.len() {
+        let section = beats.sections[i]
+        if playing != .Some(i) && !p.holds(section.at_us) { continue }
+        sections.push(nz.mcp.json.object([("at_us", nz.mcp.json.int(p.at(section.at_us))), ("level_db", nz.serde.Value.from_f64(section.level_db))]))
+    }
+    p.named([
+        ("start_us", nz.mcp.json.int(p.clip.start_us)), ("end_us", nz.mcp.json.int(p.clip.end_us())),
+        ("bpm", nz.serde.Value.from_f64(beats.bpm * p.speed)), ("confidence", nz.serde.Value.from_f64(beats.confidence)),
+        ("beats_us", times(all)), ("downbeats_us", times(down)), ("steady_from_us", nz.mcp.json.int(p.at(beats.steady_from_us))),
+        ("drops", nz.serde.Value.List(drops)), ("sections", nz.serde.Value.List(sections)),
+    ])
+}

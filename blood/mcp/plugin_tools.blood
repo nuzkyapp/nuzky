@@ -1,0 +1,170 @@
+/// Nuzky's own tools a plugin may ask for after its edits, by name in plugin.json's `tools`. None of them downloads,
+/// transcribes or prepares sound: they read only the project, the stored transcripts, the sound Nuzky already prepared, the
+/// creator's style and the saved caption styles. They are planned in the plugin's own process, after its edits and on the
+/// project they left, within its memory limit and killed by Stop, and their edits join its batch.
+namespace nz.mcp.plugin_tools
+
+/// The tools a plugin may use. Planning a call and the gallery's sentence for a plugin that uses one match on this, so a new
+/// tool cannot be left out of either.
+@derive(Copy, Eq, Show)
+pub enum Tool { BuildCaptions, ApplyZooms, ApplyMotion }
+
+priv const ALL: [Tool; 3] = [Tool.BuildCaptions, Tool.ApplyZooms, Tool.ApplyMotion]
+
+pub fn Tool.name(t: Tool) -> str { match t { .BuildCaptions => "build_captions", .ApplyZooms => "apply_zooms", .ApplyMotion => "apply_motion" } }
+
+pub fn Tool.named(name: str) -> Option<Tool> {
+    for tool in ALL { if tool.name() == name { return .Some(tool) } }
+    .None
+}
+
+/// It reads the transcript, so a plugin that uses it needs the words.
+pub fn Tool.reads_words(t: Tool) -> bool { t != .ApplyMotion }
+
+/// "build_captions, apply_zooms, apply_motion".
+pub fn all_names() -> str { std.text.join([tool.name() for tool in ALL], ", ") }
+
+priv const MAX_CALLS: u64 = 20
+/// A tool's arguments are a few settings; a style's text is a font or colour name. Caption styles are copied into every
+/// caption, so a long one would grow the project by the number of words.
+priv const MAX_ARGS_BYTES: u64 = 16_384
+priv const MAX_ARG_CHARS: u64 = 200
+/// All the calls' edits together, which the app applies as one batch: an hour of captions is a few MB.
+const MAX_PLANNED_BYTES: u64 = 16_777_216
+
+/// A call as `run` returns it in `tools`: the tool's name and its MCP arguments without `run_id` and `request_id`.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct Call {
+    pub tool: str
+    @nz.serde.Serde(default: true)
+    pub args: nz.serde.Sorted<nz.serde.Value>
+}
+
+enum Checked {
+    Captions(nz.mcp.params.Captions)
+    Zooms(nz.mcp.params.ApplyZooms)
+    Motion(nz.mcp.params.ApplyMotion)
+}
+
+/// `CODE: tools[i] (tool): the rest`, so the error keeps the code the app and agents read first.
+priv fn located(i: u64, tool: str, error: nz.model.Error) -> nz.model.Error {
+    let text = error.full()
+    if (try text.find(": ")) is .Ok(end) {
+        let coded = true
+        for at in 0..end { if !(std.text.is_ascii_upper(text.byte(at)) || text.byte(at) == '_') { coded = false } }
+        if coded { return nz.mcp.failed("${text[0..end]}: tools[$i] ($tool): ${text[end + 2..text.len()]}") }
+    }
+    bad(i, tool, text)
+}
+
+priv fn bad(i: u64, tool: str, why: str) -> nz.model.Error { nz.mcp.failed("PLUGIN_BAD_TOOL: tools[$i] ($tool): $why") }
+
+/// The calls checked against the manifest and against each tool's own arguments, as the MCP tool checks them.
+fn check(declared: [str], calls: [Call]) -> Vec<Checked> fails { nz.model.Error } {
+    if calls.len() > MAX_CALLS {
+        fail nz.mcp.failed("PLUGIN_TOO_MANY_TOOLS: the plugin asked for ${calls.len()} tool calls; at most $MAX_CALLS run at once")
+    }
+    let all: Vec<Checked> = []
+    for i in 0..calls.len() { all.push(checked(declared, i, calls[i])?) }
+    all
+}
+
+priv fn checked(declared: [str], i: u64, call: Call) -> Checked fails { nz.model.Error } {
+    let tool = call.tool.clone()
+    let .Some(known) = Tool.named(tool) else {
+        fail nz.mcp.failed("PLUGIN_FORBIDDEN_TOOL: tools[$i] ($tool): a plugin can use only ${all_names()}")
+    }
+    if !nz.mcp.rules.is_in(declared, tool) { fail nz.mcp.failed("PLUGIN_FORBIDDEN_TOOL: tools[$i] ($tool) is not in plugin.json's tools") }
+    if call.args.get("run_id").is_some() || call.args.get("request_id").is_some() {
+        fail bad(i, tool, "leave out run_id and request_id; the call joins the plugin's run")
+    }
+    let args = nz.serde.Value.Object(call.args.clone())
+    if std.json.encode(args).len() > MAX_ARGS_BYTES || long_text(args) {
+        fail bad(i, tool, "its arguments are at most ${MAX_ARGS_BYTES >> 10} KB, each text at most $MAX_ARG_CHARS characters")
+    }
+    if call.args.get("project_name").is_some() { fail bad(i, tool, "a plugin does not name the project; leave out project_name") }
+    nz.mcp.json.set(mut args, "run_id", nz.mcp.json.text(""))
+    match known {
+        .BuildCaptions => .Captions(read<nz.mcp.params.Captions>(i, tool, args)?)
+        .ApplyZooms => .Zooms(read<nz.mcp.params.ApplyZooms>(i, tool, args)?)
+        .ApplyMotion => .Motion(read<nz.mcp.params.ApplyMotion>(i, tool, args)?)
+    }
+}
+
+priv fn read<T: std.Json>(i: u64, tool: str, args: nz.serde.Value) -> T fails { nz.model.Error } {
+    match nz.mcp.params.decoded<T>(args) { .Ok(read) => read, .Err(why) => fail bad(i, tool, why) }
+}
+
+priv fn long_text(value: nz.serde.Value) -> bool {
+    match value {
+        .Text(text) => std.text.char_count(text) > MAX_ARG_CHARS
+        .List(items) => {
+            for item in items { if long_text(item) { return true } }
+            false
+        }
+        .Object(m) => {
+            for i in 0..m.len() { if std.text.char_count(m.keys[i]) > MAX_ARG_CHARS || long_text(m.values[i]) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Where the plugin's process finds what the tools read, and the tracks the project had before the plugin's edits: a track
+/// made in the batch gets a new id when the batch applies.
+@derive(nz.serde.Serde, Eq, Show)
+struct Reach {
+    transcripts: str
+    cache: str
+    /// The project's folder, which its media's paths start from.
+    dir: str
+    tracks: Vec<str>
+    declared: Vec<str>
+}
+
+/// What planning the tools' edits needs.
+bundle Planning = { nz.mcp.Host }
+
+/// The edits of every call, each planned on the project the edits before it left, starting from `project`, and the project
+/// after them. Runs in the plugin's process; nothing reaches the session.
+fn plan(reach: Reach, calls: [Call], move project: nz.model.Project, progress: (f32) -> ()) -> (Vec<nz.model.edit.EditCmd>, nz.model.Project)
+    needs { Planning } fails { nz.model.Error } {
+    let checked = check(reach.declared.view_of(), calls)?
+    let transcripts = nz.session.transcripts.TranscriptStore.at(reach.transcripts.clone())?
+    defer nz.session.transcripts.TranscriptStore.release(move transcripts)
+    let (edits, planned): (Vec<nz.model.edit.EditCmd>, u64) = ([], 0)
+    for i in 0..calls.len() {
+        progress(i.to_f32() / calls.len().to_f32())
+        let tool = calls[i].tool.clone()
+        let edit = edit_of(transcripts, reach, checked[i], project) catch { why => fail located(i, tool, why) }
+        if edit is .ReplaceCaptions { track_id, .. } && !reach.tracks.contains(track_id) {
+            fail bad(i, tool, "the captions it would make again were made in this run; make them once")
+        }
+        let _ = project.apply(edit.clone()) catch { why => fail bad(i, tool, why.full()) }
+        if std.json.encode(project).len() > nz.mcp.limits.MAX_TOOL_BYTES {
+            fail nz.mcp.failed("PLUGIN_TOO_BIG: tools[$i] ($tool) makes the project larger than ${nz.mcp.limits.MAX_TOOL_BYTES >> 20} MB")
+        }
+        planned += std.json.encode(edit).len()
+        if planned > MAX_PLANNED_BYTES {
+            fail nz.mcp.failed("PLUGIN_TOO_BIG: tools[$i] ($tool) makes the tools' edits larger than ${MAX_PLANNED_BYTES >> 20} MB together")
+        }
+        edits.push(edit)
+    }
+    nz.session.validate(project) catch { why => fail nz.mcp.failed("PLUGIN_BAD_TOOL: the tools leave the project invalid: ${why.full()}") }
+    (edits, project)
+}
+
+priv fn edit_of(_transcripts: nz.session.transcripts.TranscriptStore, _reach: Reach, call: Checked, _project: nz.model.Project) -> nz.model.edit.EditCmd
+    needs { Planning } fails { nz.model.Error } {
+    match call {
+        .Captions(_) => fail nz.mcp.not_ported("build_captions")
+        .Zooms(_) => fail nz.mcp.not_ported("apply_zooms")
+        .Motion(args) => .ApplyMotion {
+            clip_id: args.clip_id.clone(),
+            range: if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None },
+            kind: args.kind,
+            strength: args.strength,
+        }
+    }
+}

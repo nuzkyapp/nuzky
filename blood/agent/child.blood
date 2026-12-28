@@ -19,7 +19,11 @@ priv const MS: u64 = 1_000_000
 fn Piped.start(command: Command, input: bool) -> Piped needs { nz.sys.Vars, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let options = std.sys.SpawnOptions.piped()
     if !input { options.stdin = .Null }
-    let child = std.sys.spawn_io(command.system(), options)?
+    Piped.of(std.sys.spawn_io(command.system(), options)?, input)
+}
+
+/// A program that is already running, its output and errors captured.
+fn Piped.of(move child: std.sys.IoChild, input: bool) -> Piped {
     let pid = child.pid()
     Piped { child: move child, pid, unsent: std.bytes.Bytes.new(), sent: 0, ends: false, input, output: true, errors: true }
 }

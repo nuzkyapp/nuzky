@@ -15,11 +15,11 @@ priv const MAX_PIXELS: u64 = 25_000_000
 priv const DECODE_PIXELS: u64 = MAX_PIXELS + 64 * MAX_SIDE
 
 /// What follows the last dot, in lower case.
-priv fn extension(name: str) -> str { if name.rfind(".") is .Some(dot) { std.text.ascii_lower_str(name[dot + 1..name.len()]) } else { "" } }
+priv fn extension(name: str) -> str { if (try name.rfind(".")) is .Ok(dot) { std.text.ascii_lower_str(name[dot + 1..name.len()].clone()) } else { "" } }
 
 /// Whether Windows opens a device for this name, whatever follows the dot.
 fn is_device(name: str) -> bool {
-    let stem = std.text.ascii_lower_str(name[0..name.find(".") ?? name.len()])
+    let stem = std.text.ascii_lower_str(name[0..name.find(".") ?? name.len()].clone())
     if stem is "con" | "prn" | "aux" | "nul" { return true }
     stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && std.text.is_ascii_digit(stem.byte(3))
 }

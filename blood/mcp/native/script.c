@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -500,3 +501,6 @@ void nz_mcp_limit_memory(uint64_t memory) {
   (void)memory;
 #endif
 }
+
+/* Ends this process after `seconds`, whatever it does then. */
+void nz_mcp_end_after(uint32_t seconds) { alarm(seconds); }

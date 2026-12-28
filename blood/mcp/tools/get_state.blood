@@ -87,7 +87,7 @@ priv fn leave_out_unread(mut track: nz.model.Track) {
 
 /// The parts of a project an agent asked for, which is also the project a plugin reads.
 fn state_value(state: nz.session.SessionState, args: nz.mcp.params.State) -> nz.serde.Value
-    needs { nz.mcp.fonts.Installed, nz.text.Type } fails { nz.model.Error } {
+    needs { nz.mcp.fonts.Installed, nz.text.Type, nz.engine.plugin_effects.Judge } fails { nz.model.Error } {
     if args.range is .Some(range) && (range.start_us < 0 || range.end_us <= range.start_us) {
         fail nz.mcp.failed("INVALID_RANGE: invalid half-open timeline range")
     }
@@ -140,8 +140,25 @@ fn state_value(state: nz.session.SessionState, args: nz.mcp.params.State) -> nz.
     nz.mcp.json.set(mut value, "caption_stats", caption_stats(state.project))
     let fonts = nz.mcp.fonts.missing(nz.mcp.fonts.families(state.project))
     nz.mcp.json.set(mut value, "missing_fonts", nz.mcp.json.texts(fonts))
+    set_effect_issues(mut value, state.project)
     nz.mcp.json.set(mut value, "filtered", nz.mcp.json.flag(args.range is .Some(_) || args.clip_ids is .Some(_)))
     value
+}
+
+/// The effects this computer draws the project without, or in another version, and why.
+priv fn set_effect_issues(mut value: nz.serde.Value, project: nz.model.Project) needs { nz.engine.plugin_effects.Judge } {
+    let issues: Vec<nz.serde.Value> = []
+    for i in nz.engine.plugin_effects.issues(project) {
+        let issue = nz.mcp.json.object([
+            ("plugin", nz.mcp.json.text(i.plugin)), ("effect", nz.mcp.json.text(i.effect)), ("clip_ids", nz.mcp.json.texts(i.clip_ids)),
+            ("message", nz.mcp.json.text(i.sentence())),
+        ])
+        if i.transition { nz.mcp.json.set(mut issue, "transition", nz.mcp.json.flag(true)) }
+        if !i.version.is_empty() { nz.mcp.json.set(mut issue, "version", nz.mcp.json.text(i.version)) }
+        if i.installed is .Some(installed) { nz.mcp.json.set(mut issue, "installed_version", nz.mcp.json.text(installed)) }
+        issues.push(issue)
+    }
+    if !issues.is_empty() { nz.mcp.json.set(mut value, "effect_issues", nz.serde.Value.List(issues)) }
 }
 
 /// Where a project made from a template waits for the user's footage.

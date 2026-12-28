@@ -520,7 +520,7 @@ fn rows(m: Manifest, values: nz.serde.Value, items: nz.serde.Sorted<Vec<Choice>>
             other => picks(other) ?? []
         }
         for one in given {
-            let there = if items.get(id) is .Some(rows) { offers(rows, one) } else { false }
+            let there = if items.get(id) is .Some(rows) { offers(rows.view_of(), one) } else { false }
             // Named by its label, as the user reads it in the panel; the row's value is an id they never see.
             if !there { fail nz.mcp.failed("INVALID_INPUT: \"${input.label()}\": the one you chose is gone. Choose another.") }
         }

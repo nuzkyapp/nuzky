@@ -12,6 +12,7 @@ pub shareable extern service Native {
     fn script_answer(script: u64, answer: [u8]) = "nz_mcp_script_answer"
     fn script_close(script: u64) = "nz_mcp_script_close"
     fn limit_memory(bytes: u64) = "nz_mcp_limit_memory"
+    fn end_after(seconds: u32) = "nz_mcp_end_after"
 }
 
 /// What Rust keeps in statics, for as long as the process runs. A unit that needs more adds a field with its start here.
@@ -22,6 +23,10 @@ struct Remembered {
     models: Vec<nz.mcp.model_download.Whole> = []
     /// The tools that work in a run.
     in_a_run: Vec<str> = []
+    /// What plugins' needs found in the sound.
+    found: Vec<nz.mcp.plugin_data.Known> = []
+    /// The program that runs plugins, when it is not this one.
+    sandbox: Option<str> = .None
 }
 
 /// One for the process, made in `main` and in each test. `share` gives another handle; each is released.

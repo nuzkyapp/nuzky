@@ -1,0 +1,298 @@
+/// What `nuzky.fs`, `nuzky.fetch` and `nuzky.exec` do for a plugin with full access.
+namespace nz.mcp.plugin_system
+
+/// The functions full access adds to `nuzky`.
+const FUNCTIONS: [str; 12] = [
+    "fs.read", "fs.readBytes", "fs.write", "fs.append", "fs.list", "fs.stat", "fs.mkdir", "fs.remove", "fs.rename", "fs.copy", "fetch", "exec",
+]
+
+/// The longest a response or a file read at once may be; QuickJS holds at most 256 MB anyway.
+priv const MAX_READ: u64 = 134_217_728
+
+/// What a plugin with full access reaches.
+pub bundle Reaching = {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, nz.sys.Vars, nz.sys.Machine, nz.sys.Http, nz.agent.Kept,
+}
+
+/// In a preview each function throws, whatever it is given, before it does anything.
+fn refusal(name: str) -> nz.mcp.script.Reply {
+    .Throw("PLUGIN_PREVIEW: nuzky.$name does not run in a preview; return before it when ctx.preview is true")
+}
+
+/// Where a plugin with full access finds things: the project, its media by asset id, the plugin's own folder and the user's
+/// usual folders.
+fn paths(project: str, plugin: str, media: nz.model.Project) -> nz.serde.Value needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let files = nz.serde.Sorted.new<nz.serde.Value>()
+    for asset in media.assets { files.insert(asset.id.clone(), nz.mcp.json.text(asset.path)) }
+    let home = nz.sys.Vars.var(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }) ?? nz.sys.Machine.home() ?? ""
+    let films = if std.os.target() is .MacOs { "Movies" } else { "Videos" }
+    nz.mcp.json.object([
+        ("project", nz.mcp.json.text(project)),
+        ("projectDir", nz.mcp.json.or_null(nz.mcp.parent(project))),
+        ("media", nz.serde.Value.Object(files)),
+        ("plugin", nz.mcp.json.text(plugin)),
+        ("home", if home.is_empty() { nz.serde.Value.Null } else { nz.mcp.json.text(home) }),
+        ("documents", nz.mcp.json.or_null(usual(home, "Documents", "DOCUMENTS"))),
+        ("downloads", nz.mcp.json.or_null(usual(home, "Downloads", "DOWNLOAD"))),
+        ("desktop", nz.mcp.json.or_null(usual(home, "Desktop", "DESKTOP"))),
+        ("videos", nz.mcp.json.or_null(usual(home, films, "VIDEOS"))),
+        ("temp", nz.mcp.json.text(temp())),
+    ])
+}
+
+priv fn temp() -> str needs { nz.sys.Vars } {
+    let named = nz.sys.Vars.var(if std.os.target() is .Windows { "TEMP" } else { "TMPDIR" }) ?? ""
+    if named.is_empty() { "/tmp" } else { named }
+}
+
+/// One of the user's folders: `name` in their home, on Linux the one their desktop names in `user-dirs.dirs`.
+priv fn usual(home: str, name: str, key: str) -> Option<str> needs { std.sys.Fs, nz.sys.Vars } {
+    if home.is_empty() { return .None }
+    if !(std.os.target() is .Linux) { return .Some(nz.mcp.join(home, name)) }
+    let config = nz.sys.Vars.var("XDG_CONFIG_HOME") ?? ""
+    if !config.starts_with("/") { config = nz.mcp.join(home, ".config") }
+    let text = std.sys.Fs.read_text(nz.mcp.join(config, "user-dirs.dirs")) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    for line in text.split("\n") {
+        let value = std.text.strip_prefix(nz.unicode.trim(line).to_owned(), "XDG_${key}_DIR=\"") ?? continue
+        let place = std.text.strip_suffix(value, "\"") ?? continue
+        if (try std.text.strip_prefix(place, "$$HOME/")) is .Ok(inside) { return .Some(nz.mcp.join(home, inside)) }
+        return if place.starts_with("/") { .Some(place) } else { .None }
+    }
+    .None
+}
+
+/// Why a function throws: `what: why`.
+priv fn no(what: str, why: str) -> nz.mcp.script.Reply { .Throw("nuzky.$what: $why") }
+
+priv fn text_at(args: Vec<nz.mcp.script.Js>, i: u64, wanted: u64) -> Result<str, nz.mcp.script.Reply> {
+    if args.len() < wanted { return .Err(nz.mcp.plugins.too_few(args.len(), wanted)) }
+    nz.mcp.plugins.text_of(args[i])
+}
+
+/// A string, a Uint8Array or an ArrayBuffer as bytes.
+priv fn bytes_of(what: str, value: nz.mcp.script.Js) -> Result<Vec<u8>, nz.mcp.script.Reply> {
+    match value {
+        .Text(text) => .Ok(std.bytes.of_str(text))
+        .Torn(at) => .Err(.ThrowType(nz.mcp.script.torn(at)))
+        .Bytes(bytes) => .Ok(bytes.clone())
+        _ => .Err(no(what, "give a string, a Uint8Array or an ArrayBuffer"))
+    }
+}
+
+/// Runs the function `name` of `nuzky`.
+fn answer(name: str, args: Vec<nz.mcp.script.Js>) -> nz.mcp.script.Reply needs { Reaching } {
+    let path = match text_at(args, 0, if name is "fs.write" | "fs.append" { 2 } else { 1 }) { .Ok(path) => path.clone(), .Err(why) => return why.clone() }
+    match name {
+        "fetch" => fetch(path, args)
+        "exec" => exec(path, args)
+        "fs.read" | "fs.readBytes" => read(name, path)
+        "fs.write" | "fs.append" => match bytes_of(name, args[1]) {
+            .Ok(bytes) => done(name, path, try write(path, bytes, if name == "fs.append" { .Append } else { .Truncate }))
+            .Err(why) => why.clone()
+        }
+        "fs.list" => list(path)
+        "fs.stat" => stat(path)
+        _ => {
+            let to: Option<str> = .None
+            if args.len() > 1 {
+                match nz.mcp.plugins.text_of(args[1]) { .Ok(given) => to = .Some(given.clone()), .Err(why) => return why.clone() }
+            }
+            if to is .None && name is "fs.rename" | "fs.copy" { return no(name, "give the path it goes to") }
+            done(name, path, try change(name, path, to ?? ""))
+        }
+    }
+}
+
+priv fn done(name: str, path: str, result: Result<(), nz.model.Error>) -> nz.mcp.script.Reply {
+    match result { .Ok(_) => .Give(.Undefined), .Err(why) => no(name, "$path: ${why.full()}") }
+}
+
+/// Reads to the end, but no more than a script may take at once.
+priv fn read_whole(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open(path, .Read) catch { e => fail nz.mcp.io(e) }
+    defer std.sys.Fs.close_quiet(move file)
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let more = std.sys.Fs.read_some_max(file, mut bytes, MAX_READ + 1 - bytes.len()) catch { e => fail nz.mcp.io(e) }
+        if bytes.len() > MAX_READ { fail nz.mcp.failed("$path is larger than ${MAX_READ >> 20} MB") }
+        if more == 0 { break }
+    }
+    bytes
+}
+
+priv fn read(name: str, path: str) -> nz.mcp.script.Reply needs { std.sys.Fs } {
+    let bytes = match move try read_whole(path) { .Ok(bytes) => bytes, .Err(why) => return no(name, "$path: ${why.full()}") }
+    if name == "fs.readBytes" { return .Give(.Bytes(bytes.into_vec())) }
+    match try bytes.to_str() { .Ok(text) => .Give(.Text(text.clone())), .Err(_) => no(name, "$path is not UTF-8 text; use nuzky.fs.readBytes") }
+}
+
+priv fn write(path: str, bytes: Vec<u8>, how: std.sys.OpenHow) needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open(path, how) catch { e => fail nz.mcp.io(e) }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes) catch { e => fail nz.mcp.io(e) }
+}
+
+priv fn change(name: str, path: str, to: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    if name == "fs.copy" { return copy(path, to)? }
+    try {
+        match name {
+            "fs.mkdir" => std.sys.Fs.make_dir_all(path)?
+            "fs.rename" => std.sys.Fs.rename(path, to)?
+            _ => if nz.mcp.plugins.is_folder(path) { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
+        }
+    } catch { e => fail nz.mcp.io(e) }
+}
+
+/// Copies what a file holds, in place of what `to` held, with the permissions of a new file.
+priv fn copy(from_: str, to: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let source = std.sys.Fs.open(from_, .Read) catch { e => fail nz.mcp.io(e) }
+    defer std.sys.Fs.close_quiet(move source)
+    let about = std.sys.Fs.stat_fd(source) catch { e => fail nz.mcp.io(e) }
+    if !(about.kind is .File) { fail nz.mcp.failed("the source path is neither a regular file nor a symlink to a regular file") }
+    let target = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .Truncate, (about.mode & 0o777).to_u32()) catch { e => fail nz.mcp.io(e) }
+    defer std.sys.Fs.close_quiet(move target)
+    let piece = std.bytes.Bytes.with_capacity(COPIED_AT_ONCE)
+    loop {
+        piece.clear()
+        let read = std.sys.Fs.read_some_max(source, mut piece, COPIED_AT_ONCE) catch { e => fail nz.mcp.io(e) }
+        if read == 0 { break }
+        std.sys.Fs.write_all(target, piece.view_of()) catch { e => fail nz.mcp.io(e) }
+    }
+}
+
+priv const COPIED_AT_ONCE: u64 = 1_048_576
+
+priv fn list(path: str) -> nz.mcp.script.Reply needs { std.sys.Fs } {
+    let entries = match try std.sys.Fs.list(path) { .Ok(entries) => entries.clone(), .Err(e) => return no("fs.list", "$path: ${nz.mcp.io(e.clone()).full()}") }
+    let rows: Vec<nz.mcp.script.Js> = []
+    for entry in entries {
+        let at = nz.mcp.join(path, entry.name)
+        let size = match try std.sys.Fs.lstat(at) { .Ok(about) => about.len, .Err(_) => 0 }
+        rows.push(.Object([
+            ("name", .Text(entry.name.clone())), ("path", .Text(at)), ("isDir", .Bool(entry.kind is .Dir)), ("size", .Float(size.to_f64())),
+        ]))
+    }
+    .Give(.List(rows))
+}
+
+priv fn stat(path: str) -> nz.mcp.script.Reply needs { std.sys.Fs } {
+    let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { _ => return .Give(.Null) }
+    let modified = std.num.max(about.modified.ns, 0) / 1_000_000
+    .Give(.Object([
+        ("isDir", .Bool(about.kind is .Dir)), ("isFile", .Bool(about.kind is .File)), ("size", .Float(about.len.to_f64())),
+        ("modifiedMs", .Float(modified.to_f64())),
+    ]))
+}
+
+/// The options in place `i`, an object; none when it is left out.
+priv fn options(args: Vec<nz.mcp.script.Js>, i: u64) -> Result<Vec<(str, nz.mcp.script.Js)>, nz.mcp.script.Reply> {
+    if i >= args.len() { return .Ok([]) }
+    match args[i] {
+        .Object(fields) => .Ok(fields.clone())
+        .Bytes(_) | .List(_) => .Ok([])
+        .Other(kind) if !(kind is "symbol" | "module" | "big_int" | "uninitialized") => .Ok([])
+        other => .Err(nz.mcp.plugins.wrong_kind(other, "object"))
+    }
+}
+
+/// The option `name`, when it is neither left out nor null.
+priv fn option(fields: Vec<(str, nz.mcp.script.Js)>, name: str) -> Option<nz.mcp.script.Js> {
+    for field in fields { if field.0 == name && !(field.1 is .Undefined | .Null) { return .Some(field.1.clone()) } }
+    .None
+}
+
+/// The texts of an option that is an object, such as headers.
+priv fn texts(fields: Vec<(str, nz.mcp.script.Js)>, name: str) -> Result<Vec<(str, str)>, nz.mcp.script.Reply> {
+    let all: Vec<(str, str)> = []
+    if option(fields, name) is .Some(.Object(held)) {
+        for one in held {
+            match nz.mcp.plugins.text_of(one.1) { .Ok(value) => all.push((one.0.clone(), value.clone())), .Err(why) => return .Err(why.clone()) }
+        }
+    }
+    .Ok(all)
+}
+
+priv fn fetch(url: str, args: Vec<nz.mcp.script.Js>) -> nz.mcp.script.Reply needs { nz.sys.Http } {
+    let given = match options(args, 1) { .Ok(given) => given.clone(), .Err(why) => return why.clone() }
+    let method: str = match option(given, "method") {
+        .Some(.Text(name)) => nz.unicode.to_uppercase(name)
+        .Some(.Torn(at)) => return .ThrowType(nz.mcp.script.torn(at))
+        .Some(_) => ""
+        .None => "GET"
+    }
+    let binary = option(given, "binary") is .Some(.Bool(true))
+    let headers = match texts(given, "headers") { .Ok(headers) => headers.clone(), .Err(why) => return why.clone() }
+    let body: Vec<u8> = []
+    if option(given, "body") is .Some(held) { match bytes_of("fetch", held) { .Ok(bytes) => body = bytes.clone(), .Err(why) => return why.clone() } }
+    if method.is_empty() { return no("fetch", "$url: http: invalid HTTP method") }
+    let named = headers.any({ h => std.text.ascii_lower_str(h.0) == "user-agent" })
+    let how = nz.sys.HttpOptions { https_only: false, max_redirects: 10, connect_ms: 30_000, user_agent: if named { "" } else { USER_AGENT } }
+    let request = nz.sys.Request { method: nz.sys.Method.from_name(method), url: url.clone(), headers, body }
+    let answer = nz.sys.send(how, request, MAX_READ) catch { e =>
+        return no("fetch", "$url: ${if e is .TooLarge { .. } { "the response is larger than ${MAX_READ >> 20} MB" } else { "$e" }}")
+    }
+    let shown: Vec<(str, nz.mcp.script.Js)> = []
+    for (name, value) in answer.head.headers { shown.push((name.clone(), .Text(value.clone()))) }
+    let status = answer.head.status
+    .Give(.Object([
+        ("status", .Float(status.to_f64())),
+        ("ok", .Bool(status >= 200 && status < 300)),
+        ("headers", .Object(shown)),
+        ("body", if binary { .Bytes(answer.body.clone()) } else { .Text(std.text.from_utf8_lossy(answer.body)) }),
+    ]))
+}
+
+/// What the Rust app's requests of plugins have always said.
+priv const USER_AGENT: str = "ureq/3.4.2"
+
+priv fn exec(program: str, args: Vec<nz.mcp.script.Js>) -> nz.mcp.script.Reply needs { Reaching } {
+    let command = nz.agent.user_command(program)
+    if args.len() > 1 {
+        let .List(items) = args[1] else { return nz.mcp.plugins.wrong_kind(args[1], "array") }
+        for item in items { match nz.mcp.plugins.text_of(item) { .Ok(arg) => command.arg(arg), .Err(why) => return why.clone() } }
+    }
+    let given = match options(args, 2) { .Ok(given) => given.clone(), .Err(why) => return why.clone() }
+    match option(given, "cwd") {
+        .Some(.Text(dir)) => command.in_dir(dir)
+        .Some(.Torn(at)) => return .ThrowType(nz.mcp.script.torn(at))
+        _ => {}
+    }
+    match texts(given, "env") { .Ok(all) => for one in all { command.set(one.0, one.1) }, .Err(why) => return why.clone() }
+    let input: Vec<u8> = []
+    if option(given, "input") is .Some(held) { match bytes_of("exec", held) { .Ok(bytes) => input = bytes.clone(), .Err(why) => return why.clone() } }
+    match try run(nz.agent.on_host(command), input) {
+        .Ok(output) => .Give(.Object([
+            ("code", if output.status is .Code { code } { .Float(code.to_f64()) } else { .Undefined }),
+            ("stdout", .Text(std.text.from_utf8_lossy(output.stdout))),
+            ("stderr", .Text(std.text.from_utf8_lossy(output.stderr))),
+        ]))
+        .Err(why) => {
+            let kept = if nz.agent.sandbox() is .Some(flatpak) && !flatpak.reaches_host {
+                ". Flatpak keeps Nuzky from programs on the computer; to let it, run `${flatpak.allow_command()}` in a terminal and reopen Nuzky"
+            } else {
+                ""
+            }
+            no("exec", "$program: ${nz.mcp.io(why.clone()).full()}$kept")
+        }
+    }
+}
+
+/// Runs a program to its end, however long that takes. It stays in the group of the plugin's process, so stopping that ends
+/// it too.
+priv fn run(command: nz.agent.Command, input: Vec<u8>) -> std.sys.BytesOutput needs { std.sys.Fs, std.sys.Clock, std.sys.Process, nz.sys.Vars } fails { std.sys.IoError } {
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = false
+    let p = nz.agent.Piped.of(std.sys.spawn_io(command.system(), options)?, true)
+    p.send(input)
+    p.end_input()
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    while p.output || p.errors { p.read(mut out, mut err, 10) }
+    let ended = p.exit()
+    while ended is .None {
+        p.write()
+        std.sys.Clock.sleep(std.time.millis(1))
+        ended = p.exit()
+    }
+    p.close()
+    std.sys.BytesOutput { status: ended ?? .Unknown, stdout: out.into_vec(), stderr: err.into_vec() }
+}
