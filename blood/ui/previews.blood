@@ -49,6 +49,7 @@ priv fn Editor.ask_pictures(mut e: Editor, names: Vec<str>) {
             if n.starts_with("thumb:") { e.ask_for(.Thumbnail { asset_id: id.clone() }, .Inner(.Thumb { asset_id: id, path })) } else { e.ask_for(.Filmstrip { asset_id: id.clone() }, .Inner(.Strip { asset_id: id, path })) }
             continue
         }
+        if nz.ui.swatch.is_name(n) { e.ask_app(.StyleSample { name: n.clone() }, .Inner(.Sample { name: n.clone() })); continue }
         nz.ui.screens.wanted(mut e, n)
     }
 }
@@ -80,7 +81,7 @@ pub fn serve_pictures(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>) needs { ui.Win
     let films: Vec<str> = []
     for win in windows {
         for n in g.wanted_films(win) { if !films.contains(n) { films.push(n.clone()) } }
-        for n in g.wanted_pictures(win) { if !nz.ui.kit.drawn_here(n) && !wanted.contains(n) { wanted.push(n.clone()) } }
+        for n in g.wanted_pictures(win) { if (nz.ui.swatch.is_name(n) || !nz.ui.kit.drawn_here(n)) && !wanted.contains(n) { wanted.push(n.clone()) } }
         for n in g.shown_pictures(win) { if !shown.contains(n) { shown.push(n.clone()) } }
     }
     for n in std.mem.take(mut e.pictures.gone) {

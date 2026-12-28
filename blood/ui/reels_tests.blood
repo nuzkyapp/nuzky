@@ -1,0 +1,279 @@
+/// The flow reels of tests/e2e: Reels from a long video with an AI and without one, over the stand-in backend.
+namespace nz.ui.reels_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+bundle Hand = { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+const LONG: str = r##"{"version":13,"name":"Podcast","canvas":{"width":1920,"height":1080,"fps":30,"background":"#000000"},"assets":[{"id":"talk","name":"long-talk.mp4","path":"/media/long-talk.mp4","kind":"video","durationUs":200000000,"width":1920,"height":1080,"fps":30,"hasAudio":true}],"tracks":[{"id":"main","kind":"video","name":"Main","clips":[{"id":"a","startUs":0,"durationUs":200000000,"content":{"type":"media","assetId":"talk","sourceInUs":0}}]}]}"##
+
+/// A word every half a second; every tenth ends a sentence.
+fn view_of(untranscribed: bool) -> nz.app.transcript.TranscriptView {
+    nz.app.transcript.TranscriptView {
+        key: "k", words: if untranscribed { [] } else { [nz.app.transcript.Word { i, start_us: i.to_i64() * 500_000, end_us: i.to_i64() * 500_000 + 400_000, text: if i % 10 == 9 { "word$i." } else { "word$i" }, original: .None } for i in 0..400u64] }
+        pauses: [], sped: [], hesitations: [], untranscribed: if untranscribed { ["talk"] } else { [] }, unavailable: [], retakes: 0, fillers: 0, cuts: [], takes: [], takes_key: "t", level: 3
+        tightness: nz.mcp.transcript.Tightness { pause_us: 500_000, sentence_pause_us: 200_000, before_word_us: 80_000, after_word_us: 80_000 }, pause_speed: .None, rough_cuts: 0, rough_pauses: 0, rough_cut_us: 0, rough_cut_error: .None
+    }
+}
+
+fn reel(n: u64, from: u64, to: u64, score: f32) -> nz.model.ReelCandidate {
+    nz.model.ReelCandidate { id: "r$n", from, to, start_us: from.to_i64() * 500_000, end_us: to.to_i64() * 500_000 + 400_000, title: "Moment $n", hook: "word$from said first", why: "It stands on its own.", duration_us: (to - from + 1).to_i64() * 400_000, score, status: .Proposed, project_path: .None, thumbnail: .None, shorten_pauses_us: .Some(300_000) }
+}
+
+fn four() -> Vec<nz.model.ReelCandidate> { [reel(3, 200, 240, 0.6), reel(1, 20, 60, 0.9), reel(4, 300, 330, 0.4), reel(2, 100, 140, 0.8)] }
+
+fn answers(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .TranscriptView { .. } => .Some(.Answer(.TranscriptView(view_of(false))))
+        .CutLevel => .Some(.Answer(.CutLevel(nz.mcp.cut_level.CutLevel { level: 3, source: .Default, tightness: view_of(true).tightness })))
+        .ReelBounds { id, from, to } => .Some(.Answer(.ReelBounds(nz.model.ReelCandidate { id: id.clone(), hook: "word$from anew", ..reel(0, from, to, 0.0) })))
+        .StartMakeReels { .. } => .Some(.Answer(.StartMakeReels("reels:1")))
+        .StartFindReels { .. } => .Some(.Answer(.StartFindReels("reels-find:1")))
+        .StartTranscript { .. } => .Some(.Answer(.StartTranscript("transcript:1")))
+        _ => .None
+    }
+}
+fn unheard(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .TranscriptView { .. } { .Some(.Answer(.TranscriptView(view_of(true)))) } else { .None } }
+/// A word of the fourth moment is gone, so all after it play half a second earlier.
+fn cut_words(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    if !(r is .TranscriptView { .. }) { return .None }
+    let v = view_of(false)
+    for w in mut v.words { if w.i > 310 { w.start_us -= 500_000; w.end_us -= 500_000 } }
+    .Some(.Answer(.TranscriptView(v)))
+}
+fn full_disk(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .StartMakeReels { .. } { .Some(.Fail("Writing /projects/Moment 3.nuzky: Permission denied (os error 13)")) } else { .None } }
+
+fn start(ai: bool, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { Hand, nz.sys.Fonts } {
+    let project = std.json.decode<nz.model.Project>(LONG) catch { std.json.Bad { .. } => nz.model.Project.new("Broken") }
+    let b = nz.ui.rig.Backend.new(move project)
+    if ai { b.agents = [nz.agent.AgentInfo { id: .Claude, name: "Claude Code", path: .Some("/bin/claude"), version: .None }] }
+    b.on(answers)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.say(.Do(.Page { page: .Editor }))
+    t
+}
+
+fn propose(mut t: nz.ui.rig.Test, move all: Vec<nz.model.ReelCandidate>) needs { Hand } { t.backend.edit([.SetReelCandidates { candidates: move all }]) catch { bad => { let _ = dbg(bad.full()) } }; t.settle() }
+fn status(t: nz.ui.rig.Test, id: str) -> nz.model.ReelStatus { if t.d.state.project() is .Some(p) { if nz.ui.reel_rules.candidate(p, id) is .Some(c) { return c.status } }; .Rejected }
+fn of(t: nz.ui.rig.Test, id: str) -> (u64, u64) { if t.d.state.project() is .Some(p) { if nz.ui.reel_rules.candidate(p, id) is .Some(c) { return (c.from, c.to) } }; (0, 0) }
+fn cards(t: nz.ui.rig.Test) -> Vec<str> { [n.split(",")[0].clone() for n in t.d.names(.Option) if n.starts_with("Moment")] }
+fn reads(t: nz.ui.rig.Test, text: str) -> bool { { let all = t.d.text("reels-in"); if !all.contains(text) { let _ = dbg("reads: $all") }; all.contains(text) } }
+
+/// The place of a word of the trim pane in the window.
+fn word(mut t: nz.ui.rig.Test, i: u64) -> (f32, f32) needs { ui.WindowHost } fails { nz.ui.driver.Missing } {
+    let box = t.d.place("reel-lines")?
+    for b in t.d.state.screens.reels_trim.laid.bits { if b.i == i { return (box.x + b.x + 2.0, box.y + b.y + 11.0) } }
+    fail nz.ui.driver.Missing { what: "word $i", shown: "" }
+}
+
+@timeout(ms: 240000)
+test "reels: the AI's moments show up live, two are checked, one is trimmed by words, and both are made" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(true)
+        defer t.close()
+        t.say(.Do(.Select { ids: ["a"] }))
+        t.say(.Do(.Seek { t_us: 7_000_000 }))
+        t.click("deliver/reels")?
+        assert t.d.shows("reels") && t.d.shows("reel") && !t.d.shows("inspector") && !t.d.shows("transport/loop")
+        assert reads(t, "No reels yet") && t.d.state.selection.is_empty()
+        t.click("find-reels")?
+        assert reads(t, "Finding reels") && t.d.shows("ai-field")
+        let sent = t.backend.last({ r => r is .AgentSend { .. } })
+        assert sent is .Some(.AgentSend { text, context, .. }) && text == nz.ui.reel_rules.FIND && context.task == .Some(nz.mcp.known.Task.Reels)
+        propose(mut t, four())
+        assert cards(t) == ["Moment 1", "Moment 2", "Moment 3", "Moment 4"]
+        assert t.d.state.time_us == 10_000_000 && reads(t, "Finding reels…")
+        t.backend.agent(.Done { stopped: false })
+        t.settle()
+        assert !t.d.state.screens.reels.finding && t.d.shows("find-again")
+        // Center crop marks the middle 9:16 of the wide picture.
+        assert t.d.shows("safe-zone")
+        t.click("reel-framing/blur")?
+        assert !t.d.shows("safe-zone")
+        t.click("reel-framing/crop")?
+
+        t.backend.begin_run("Look again")
+        t.settle()
+        assert t.d.on("make-reels")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.on("check-r1")?.off == .Some(nz.ui.kit.AI_EDITING)
+        t.d.focus("reel-r1")
+        t.key("Enter")
+        assert status(t, "r1") is .Proposed
+        t.backend.end_run("run-1", [])
+        t.settle()
+
+        t.click("check-r1")?
+        t.click("check-r2")?
+        assert status(t, "r1") is .Picked && status(t, "r2") is .Picked && t.d.on("make-reels")?.name == "Make 2 reels" && reads(t, "4 · 2 checked")
+
+        t.click("reel-r2")?
+        assert t.d.state.time_us == 50_000_000
+        t.d.focus("reel-text-keys")
+        t.key("Shift+←")
+        t.key("Shift+←")
+        assert of(t, "r2") == (100, 138) && t.d.text("reel").contains("15.6 s once cut")
+        t.key("Ctrl+Z")
+        assert of(t, "r2") == (100, 140)
+        t.key("Ctrl+Shift+Z")
+        assert of(t, "r2") == (100, 138)
+        let (x, y) = word(mut t, 97)?
+        t.d.move_to(x, y)
+        t.d.shift_click()
+        t.settle()
+        assert of(t, "r2") == (97, 138) && status(t, "r2") is .Picked && t.d.state.time_us == 48_500_000
+        // A plain click plays from the word, and Alt moves the start.
+        let (x2, y2) = word(mut t, 105)?
+        t.d.move_to(x2, y2)
+        t.d.press_here()
+        t.settle()
+        assert t.d.state.time_us == 52_500_000 && of(t, "r2") == (97, 138)
+        t.key("Alt+→")
+        assert of(t, "r2") == (98, 138)
+        t.key("←")
+        assert t.d.state.time_us == 52_000_000
+
+        t.click("each-reel")?
+        t.d.click_named(.MenuItem, "Zooms on what is said with emphasis")?
+        t.settle()
+        assert t.d.named(.Button, "Each reel gets 2 of 3") is .Some(_)
+        t.click("make-reels")?
+        assert t.backend.last({ r => r is .StartMakeReels { .. } }) == .Some(.StartMakeReels { ids: ["r1", "r2"], canvas: .Some(.Crop), finish: .Some(nz.mcp.reels.Finish { clean: true, captions: true, zooms: false }), expected_epoch: .Some("epoch-1") })
+        t.backend.job("reels:1", "running", progress: 0.66, phase: .Some("Making reel 2 of 2"))
+        t.settle()
+        assert reads(t, "Making reel 2 of 2 · 66%") && t.d.shows("stop-making") && !t.d.shows("make-reels")
+        let done = four()
+        for c in mut done { if c.id is "r1" | "r2" { c.status = .Made; c.project_path = .Some("/projects/${c.title}.nuzky") } }
+        propose(mut t, move done)
+        t.backend.job("reels:1", "done", output: .Some(r##"{"reels":[{"id":"r1","path":"/projects/Moment 1.nuzky","durationUs":15000000,"skipped":["Zooms: the sound is still being prepared."]},{"id":"r2","path":"/projects/Moment 2.nuzky","durationUs":15000000,"skipped":[]}],"unlisted":null}"##))
+        t.settle()
+        assert t.toasts().contains("Made 2 reels. Left out: Zooms: the sound is still being prepared.") && t.d.on("make-reels")?.name == "Make reels"
+        assert t.d.shows("export-r1") && !t.d.shows("check-r1")
+
+        // A make that fails says so under the list, and the reel stays checked.
+        t.click("check-r3")?
+        t.backend.on(full_disk)
+        t.click("make-reels")?
+        assert reads(t, "Couldn't save the reels beside the long video. Free some space") && status(t, "r3") is .Picked
+        t.backend.off()
+
+        // A cut made meanwhile moves the words of the fourth moment.
+        t.click("check-r4")?
+        t.backend.on(cut_words)
+        t.backend.send(.TranscriptsChanged)
+        t.settle()
+        assert reads(t, "Its words moved since it was found.") && t.d.on("check-r4")?.off is .Some(_) && t.d.on("make-reels")?.name == "Make 1 reel"
+        t.click("reel-r4")?
+        assert t.d.text("reel").contains("The video changed since this reel was found.")
+
+        // Its video moved away: the list says to put it back, and Make waits with that reason.
+        t.backend.shelf.projects = [nz.app.library.Entry { path: "/projects/talk.nuzky", name: "Podcast", modified_ms: 0, collection: .None, state: .None, missing: 1, timelines: 1 }]
+        nz.ui.projects.refresh(mut t.d.state)
+        t.settle()
+        assert reads(t, "1 media file is missing. Put it back where it was to play and make reels.") && t.d.on("make-reels")?.off == .Some("Put the missing media back first")
+
+        // Export… opens the made reel on Reels & TikTok, and the toast leads back.
+        let source = t.backend.project.project.clone()
+        t.click("reel-r1")?
+        t.click("export-r1")?
+        t.settle()
+        assert t.d.state.title().contains("Moment 1") && !nz.ui.reels.open(t.d.state) && t.d.state.exports.open && t.d.state.exports.preset == .Some("reels")
+        t.d.state.exports.open = false
+        t.d.redraw()
+        t.backend.shelf.kept = [("/projects/talk.nuzky", move source)]
+        t.d.click_named(.Button, "Back to reels")?
+        t.settle()
+        t.wait(50)
+        assert nz.ui.reels.open(t.d.state) && cards(t).len() == 4
+        t.key("Esc")
+        assert !nz.ui.reels.open(t.d.state) && t.d.shows("inspector")
+    }
+}
+
+@timeout(ms: 240000)
+test "reels: the cards and the bar work from the keyboard, a reel stops where it ends, and closing gives the playhead back" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(true)
+        defer t.close()
+        propose(mut t, four())
+        t.say(.Do(.Seek { t_us: 7_000_000 }))
+        t.say(.Do(.Select { ids: ["a"] }))
+        t.click("deliver/reels")?
+        t.d.focus("reel-r1")
+        t.key("→")
+        assert t.d.focused() == "reel-r2" && t.d.state.screens.reels.current == .Some("r2") && t.d.state.time_us == 50_000_000
+        t.key("Enter")
+        assert status(t, "r2") is .Picked
+        t.key("Delete")
+        assert status(t, "r2") is .Rejected && t.d.on("reel-r2")?.name.contains(", rejected") && reads(t, "· Rejected")
+        t.key("Enter")
+        assert status(t, "r2") is .Proposed
+        t.key("Ctrl+A")
+        assert status(t, "r1") is .Picked && status(t, "r4") is .Picked
+        t.key("Ctrl+Z")
+        assert status(t, "r1") is .Proposed && status(t, "r4") is .Proposed
+        t.key("End")
+        assert t.d.focused() == "reel-r4"
+        t.key("Home")
+        assert t.d.focused() == "reel-r1" && t.d.state.time_us == 10_000_000
+
+        t.key("Space")
+        assert t.backend.playing
+        t.backend.time_us = 30_410_000
+        t.backend.send(.Transport { of: .Project, transport: nz.preview.Transport { playing: true, t_us: 30_410_000, rate: 1.0, generation: t.d.state.generation ?? 0 } })
+        t.settle()
+        assert !t.backend.playing && t.d.state.time_us == 30_400_000
+        // Play again starts it over; End plays its last seconds; S leaves the clips alone.
+        t.key("Space")
+        assert t.backend.playing && t.d.state.time_us >= 10_000_000 && t.d.state.time_us < 11_000_000
+        t.d.focus("reel-start")
+        t.key("End")
+        assert t.d.state.time_us >= 27_400_000 && t.d.state.time_us < 28_000_000
+        t.key("S")
+        assert t.backend.project.project.tracks[0].clips.len() == 1
+        t.key("Home")
+        assert t.d.state.time_us >= 10_000_000 && t.d.state.time_us < 11_000_000
+        t.click("deliver/video")?
+        assert !t.backend.playing && t.d.state.time_us == 7_000_000 && t.d.state.selection == ["a"]
+    }
+}
+
+@timeout(ms: 240000)
+test "reels without an AI: the transcript comes first, Stop ends the search, and nothing found says so" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(false)
+        defer t.close()
+        t.backend.on(unheard)
+        t.click("deliver/reels")?
+        assert reads(t, "Nuzky picks moments on this computer") && t.d.shows("use-ai") && t.d.on("find-reels")?.name == "Find reels"
+        t.click("find-reels")?
+        assert reads(t, "Transcribing the video") && t.backend.count({ r => r is .StartTranscript { .. } }) == 1
+        t.backend.job("transcript:1", "running", progress: 0.3, phase: .Some("Listening"))
+        t.settle()
+        assert reads(t, "Listening · 30%")
+        t.backend.off()
+        t.backend.send(.TranscriptsChanged)
+        t.backend.job("transcript:1", "done", nz.ui.rig.Said {})
+        t.settle()
+        assert reads(t, "Finding reels") && t.backend.count({ r => r is .StartFindReels { .. } }) == 1
+        t.click("stop-finding")?
+        assert t.backend.last({ r => r is .CancelJob { .. } }) == .Some(.CancelJob { id: "reels-find:1" }) && reads(t, "No reels yet")
+        t.click("find-reels")?
+        t.backend.job("reels-find:1", "failed", message: .Some("RUN_ACTIVE: an agent edits"))
+        t.settle()
+        assert reads(t, "The AI started editing, so the reels found were not kept. Try again when it's done.")
+        t.d.state.jobs = []
+        t.click("find-reels")?
+        t.backend.job("reels-find:1", "done", output: .Some("0"))
+        t.settle()
+        assert reads(t, "Nuzky found no stretch of 15 to 60 seconds") && !reads(t, "The AI started editing")
+        propose(mut t, four())
+        t.d.state.jobs = []
+        t.click("find-again")?
+        t.backend.job("reels-find:1", "done", output: .Some("0"))
+        t.settle()
+        assert t.toasts().contains("Nuzky found no moment that stands on its own, so the reels stay as they were.") && cards(t).len() == 4
+        // At the smallest window every control of the list stays inside it.
+        t.d.resize(1024.0, 640.0)
+        t.settle()
+        let pane = t.d.place("reels-in")?
+        for key in ["find-again", "each-reel", "reel-framing/blur", "make-reels"] { let r = t.d.place(key)?; assert r.x >= pane.x && r.x + r.w <= pane.x + pane.w }
+    }
+}

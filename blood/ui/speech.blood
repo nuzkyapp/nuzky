@@ -26,8 +26,9 @@ priv const PAUSE_SPEED_KEY: str = "nuzky.pauseSpeed"
 priv const SHOW_CUTS_KEY: str = "nuzky.showCuts"
 
 /// What recognition was asked for: captions in a look, over some clips or the whole video, or the transcript, of every heard
-/// file with `refresh`. `any_model` goes on with a model that writes nonsense in the language heard.
-pub struct Wanted { pub captions: Option<nz.ui.text_style.CaptionLook> = .None, pub refresh: bool = false, pub clip_ids: Option<Vec<str>> = .None, pub any_model: bool = false }
+/// file with `refresh`. `any_model` goes on with a model that writes nonsense in the language heard. `for_reels` is the search
+/// for reels that waits for the transcript.
+pub struct Wanted { pub captions: Option<nz.ui.text_style.CaptionLook> = .None, pub refresh: bool = false, pub clip_ids: Option<Vec<str>> = .None, pub any_model: bool = false, pub for_reels: Option<u64> = .None }
 
 pub struct State {
     pub model: str = "large-v3-turbo-q5_0"
@@ -196,7 +197,7 @@ pub fn cleanup_summary(v: nz.app.transcript.TranscriptView, pauses: u64) -> Opti
 }
 
 /// Whether a screen that shows the timeline's speech is in view.
-priv fn shows_view(e: nz.ui.Editor) -> bool { e.shows_tab(.Tools) || e.shows_tab(.Transcript) }
+priv fn shows_view(e: nz.ui.Editor) -> bool { e.shows_tab(.Tools) || e.shows_tab(.Transcript) || e.deliverable is .Reels }
 
 priv fn view_key(e: nz.ui.Editor) -> str {
     let .Some(s) = e.snap else { return "" }
@@ -236,7 +237,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Retry { job, any_model } => {
             let again: Option<Wanted> = .None
             for a in e.screens.speech.asked { if a.0 == job && a.2 == (e.epoch() ?? "") { again = .Some(a.1.clone()) } }
-            if move again is .Some(what) { what.any_model = what.any_model || any_model; start(mut e, move what) }
+            if move again is .Some(what) { what.any_model = what.any_model || any_model; what.for_reels = .None; start(mut e, move what) }
         }
         .UseModel { id, job } => { set_model(mut e, id); update(mut e, .Retry { job, any_model: false }) }
         .SetLevel { level } => {
@@ -299,10 +300,17 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             }
             if move then is .Some(what) { e.when_idle(me(.Go { what })) }
         }
-        .Going { what } => match move answer {
-            .StartCaptions(job) | .StartTranscript(job) => e.screens.speech.asked.push((job, what.take(), e.epoch() ?? ""))
-            .Failed { message } => e.error(message)
-            _ => ()
+        .Going { what } => {
+            let asked = what.take()
+            let search = asked.for_reels
+            match move answer {
+                .StartCaptions(job) | .StartTranscript(job) => {
+                    e.screens.speech.asked.push((job.clone(), move asked, e.epoch() ?? ""))
+                    if search is .Some(turn) { nz.ui.reels.transcribing(mut e, turn, .Some(job)) }
+                }
+                .Failed { message } => { e.error(message); if search is .Some(turn) { nz.ui.reels.transcribing(mut e, turn, .None) } }
+                _ => ()
+            }
         }
         .Weak { job, message } => offer_better(mut e, job, message, if move answer is .SpeechModels(all) { all } else { [] })
         .Level => {

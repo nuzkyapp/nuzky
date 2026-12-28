@@ -1,0 +1,11 @@
+/// Video, Reels or Cover: what the top bar delivers.
+namespace nz.ui
+
+/// Shows what is delivered, where the project has it. The view left closes first, so the playhead and the selection it keeps
+/// come back before the next one keeps them.
+pub fn Editor.deliver(mut e: Editor, what: Deliverable) {
+    if e.deliverable == what || e.deliverable_blocker(what) is .Some(_) { return }
+    match e.deliverable { .Cover => nz.ui.cover.leave(mut e), .Reels => nz.ui.reels.leave(mut e), .Video => () }
+    e.deliverable = what
+    match what { .Cover => nz.ui.cover.enter(mut e, .None), .Reels => nz.ui.reels.enter(mut e), .Video => () }
+}

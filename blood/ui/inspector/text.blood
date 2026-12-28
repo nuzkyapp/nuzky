@@ -5,8 +5,8 @@ namespace nz.ui.inspector.text
 
 pub const PLACE: nz.ui.Place = .Over
 
-/// Whose style the controls change: these clips, or every caption of a track.
-pub enum Target { Clips { ids: Vec<str> }, Captions { track_id: str } }
+/// Whose style the controls change: these clips, every caption of a track, or a text of the open cover.
+pub enum Target { Clips { ids: Vec<str> }, Captions { track_id: str }, Cover { format: str, at: u64 } }
 
 @derive(Copy, Eq, Show) pub enum Fold { Style, More, Position, AllStyles }
 
@@ -55,7 +55,7 @@ pub enum Msg {
 
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorText(m)) }
 
-fn prefix(to: Target) -> str { match to { .Clips { ids } => "${nz.ui.inspector.name_of(ids)}:style", .Captions { track_id } => "captions:$track_id:style" } }
+fn prefix(to: Target) -> str { match to { .Clips { ids } => "${nz.ui.inspector.name_of(ids)}:style", .Captions { track_id } => "captions:$track_id:style", .Cover { format, at } => "cover:$format:text:$at:style" } }
 fn key_of(to: Target, what: str) -> str { "${prefix(to)}:$what" }
 
 fn paint_id(p: Paint) -> str { match p { .Letters => "color", .Highlight => "highlightColor", .KeyWords => "keywordColor", .Outline => "strokeColor", .Box => "bgColor", .Shadow => "shadowColor" } }
@@ -524,11 +524,12 @@ fn painted(paint: Paint, hex: str) -> nz.ui.text_style.Change {
     set(move p)
 }
 
-fn resolved(e: nz.ui.Editor, move to: Target) -> Target { match move to { .Clips { ids } => .Clips { ids: nz.ui.inspector.chosen(e, ids) }, .Captions { track_id } => .Captions { track_id } } }
+fn resolved(e: nz.ui.Editor, move to: Target) -> Target { match move to { .Clips { ids } => .Clips { ids: nz.ui.inspector.chosen(e, ids) }, .Captions { track_id } => .Captions { track_id }, other => other } }
 
 fn restyle(mut e: nz.ui.Editor, to: Target, move by: nz.ui.text_style.Change, key: str) {
     match to {
         .Captions { track_id } => e.restyle_captions(move by, .Some(track_id.clone()), key)
+        .Cover { at, .. } => nz.ui.cover.restyle(mut e, at, move by, key)
         .Clips { .. } => e.edit_from(me(.Style { to: to.clone(), change: move by, key: key.clone(), at: .None }), nz.ui.Edit { coalesce: key.clone() })
     }
 }

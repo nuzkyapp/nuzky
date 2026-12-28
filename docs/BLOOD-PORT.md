@@ -82,7 +82,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | `pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due` | Works out the edits of a message when their turn comes, for `edit_from`, `run_in_turn` and `preview` |
 | `pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News)` | Follows what happens: another project, a new revision, playing, a job, an event of the shell |
 | `pub fn key(mut e, a: nz.ui.keys.Action, held: bool) -> bool`, `pub fn escape(mut e) -> bool` | Take a key of the editor while the screen shows |
-| `pub fn wanted(mut e: nz.ui.Editor, picture: str)` | A picture of the screen's own naming is missing; answer with `e.pictures.give`. Every screen hears of every name, so start yours with a prefix |
+| `pub fn wanted(mut e: nz.ui.Editor, picture: str)` | A picture of the screen's own naming is missing; answer with `e.pictures.give`. Every screen hears of every name, so start yours with a prefix. Thumbnails, filmstrips and the samples of text styles (`nz.ui.swatch`) are asked for by the app itself |
 | `pub fn wanted_film(mut e: nz.ui.Editor, film: str)` | The same for the frames of a picture that plays while it is pointed at; answer with `e.pictures.give_film` |
 | `pub fn gathered(mut e: nz.ui.Editor)` | After all the `wanted` of a frame, for a screen that asks for many pictures in one request |
 | `pub fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target>` | Where media dropped at this point of the window goes, None when the point is not this screen's |

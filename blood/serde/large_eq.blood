@@ -1,0 +1,38 @@
+namespace nz.serde
+
+/// `std.Eq` for an enum with hundreds of variants, for which the deriver of the standard library runs out of steps.
+@deriver(nz.serde.derive_large_eq, outputs: ["default", "impl std.Eq for {T}"], uses: [std.Eq])
+pub trait LargeEq {
+    fn variants() -> u64
+}
+
+@budget(max_steps: 5000000)
+pub fn derive_large_eq(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let eq = std.meta.declared_use(s, "std.Eq")?
+    let b = std.meta.builder(s)
+    let info = std.meta.def_info(s, s.target)
+    let .Enum { variants, .. } = info.shape else { fail std.meta.Refused { field: "", reason: "LargeEq is for enums" } }
+    let (one, other) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+    let arms: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        let same = quote { true }
+        for f in v.fields {
+            let (l, r) = (std.meta.local(mut b, "l_${f.name}"), std.meta.local(mut b, "r_${f.name}"))
+            same = quote { $same && $eq.eq::<$(f.ty)>($l, $r) }
+        }
+        let there = std.meta.variant_bind_pat(mut b, s.target, v.name, "r_", v.fields)
+        let rest = std.meta.wild_pat(mut b)
+        let differs = quote { false }
+        let inner = std.meta.match_expr(mut b, other, [std.meta.arm(mut b, there, same), std.meta.arm(mut b, rest, differs)])
+        let here = std.meta.variant_bind_pat(mut b, s.target, v.name, "l_", v.fields)
+        arms.push(std.meta.arm(mut b, here, inner))
+    }
+    let body = std.meta.match_expr(mut b, one, arms)
+    let n = variants.len()
+    let count = std.meta.u64_lit(mut b, n)
+    let target_ty = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: s.target, args: [] })
+    std.meta.items(b, [
+        std.meta.Item.Impl { trait_def: eq, self_type: target_ty, fns: [std.meta.ImplFn { name: "eq", overflow: .Default, body }] },
+        std.meta.Item.Impl { trait_def: s.trait_def, self_type: target_ty, fns: [std.meta.ImplFn { name: "variants", overflow: .Default, body: count }] },
+    ])
+}

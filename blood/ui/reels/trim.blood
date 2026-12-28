@@ -1,0 +1,207 @@
+/// The words of the reel shown in the library's place, with what is said around them. A click plays from a word, Shift-click
+/// moves the nearer end of the reel to it; ← and → go word by word, with Alt they move its start and with Shift its end.
+namespace nz.ui.reels.trim
+
+pub const PLACE: nz.ui.Place = .Instead
+
+/// A word at its place in the text.
+@derive(Copy) struct Bit { i: u64, x: f32, y: f32, w: f32, gap: f32 }
+
+/// The text as it was last laid out, for a width and these words.
+struct Laid { of: str = "", bits: Vec<Bit> = [], times: Vec<(f32, str)> = [], h: f32 = 0.0 }
+
+pub struct State {
+    laid: Laid = Laid {}
+    over: Option<u64> = .None
+    /// The reel whose start was scrolled to, and the word followed last.
+    centred: str = ""
+    followed: Option<u64> = .None
+}
+
+pub enum Msg {
+    Lay { at: Box<Laid> }
+    Over { at: Option<u64> }
+    Centre { of: str, y: f32 }
+    Follow { at: Option<u64>, y: Option<f32> }
+}
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.ReelsTrim(m)) }
+
+priv const SIDE: f32 = 14.0
+priv const TIME: f32 = 40.0
+priv const TOP: f32 = 12.0
+priv const LINE: f32 = 22.0
+priv const WORDS: nz.ui.kit.Type = nz.ui.kit.Type { line: 22.0 }
+
+pub fn shows(e: nz.ui.Editor) -> bool { nz.ui.reels.open(e) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Lay { at } => e.screens.reels_trim.laid = at.take()
+        .Over { at } => e.screens.reels_trim.over = at
+        .Centre { of, y } => { e.screens.reels_trim.centred = of; e.cmds.scroll("reel-text", y) }
+        .Follow { at, y } => { e.screens.reels_trim.followed = at; if y is .Some(to) { e.cmds.scroll("reel-text", to) } }
+    }
+}
+
+/// Places the words `lo` to `hi` in paragraphs, each after the time it starts at.
+priv fn lay(mut u: nz.ui.kit.Ui<nz.ui.Msg>, words: Vec<nz.app.transcript.Word>, lo: u64, hi: u64, w: f32, of: str) -> Laid {
+    let out = Laid { of: of.clone() }
+    let said: Vec<Option<nz.ui.transcript.Said>> = []
+    for i in lo..=hi { said.push(.Some(nz.ui.transcript.Said { start_us: words[i].start_us, end_us: words[i].end_us, ends: nz.ui.transcript.ends_sentence(words[i].text) })) }
+    let space = u.width_of(" ", WORDS)
+    let (x0, room) = (SIDE + TIME, std.num.max<f32>(40.0, w - 2.0 * SIDE - TIME))
+    let y = TOP
+    for (a, b) in nz.ui.transcript.paragraphs(said) {
+        out.times.push((y, nz.ui.time.format_time(words[lo + a].start_us, false)))
+        let x = x0
+        for n in a..b {
+            let i = lo + n
+            let wide = u.width_of(words[i].text, WORDS)
+            let gap: f32 = if n > a { space } else { 0.0 }
+            if n > a && x + gap + wide > x0 + room + 0.05 { x = x0; y += LINE; gap = 0.0 }
+            x += gap
+            out.bits.push(Bit { i, x, y, w: wide, gap })
+            x += wide
+        }
+        y += LINE + 12.0
+    }
+    out.h = y + 4.0
+    out
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.pane("reel", w: .Fill, h: .Fill, clip: true) { mut u =>
+        u.says("Reel")
+        let .Some(c) = nz.ui.reels.current(e) else {
+            u.col("no-reel", w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: nz.ui.kit.pad(24.0, 0.0)) { mut u => u.label("Choose a reel to trim its words.", ink: nz.ui.kit.MUTED, side: .Center, fit: .Wrap) }
+            return
+        }
+        head(c, mut u)
+        if e.screens.speech.view_error is .Some(why) { u.col("error", w: .Fill, pad: nz.ui.kit.pad(SIDE, SIDE)) { mut u => u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) } }
+        let .Some(words) = nz.ui.reels.words(e) else { return }
+        let (.Some((lo, hi)), .Some((from, to))) = (nz.ui.reels.shown(e), nz.ui.reels.bounds(e)) else {
+            u.col("stale", w: .Fill, pad: nz.ui.kit.pad(SIDE, SIDE)) { mut u => u.label("The video changed since this reel was found. Find reels again.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+            return
+        }
+        let made = c.status is .Made
+        text(e, mut u, c, words, lo, hi, from, to, made)
+        u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        let foot: str = if made { "Made reels keep their words. Open it to change it." } else { (e.lock() ?? "Shift-click a word to start or end the reel there.").clone() }
+        u.col("foot", w: .Fill, pad: nz.ui.kit.pad(SIDE, 8.0)) { mut u => u.label(foot, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+    }
+}
+
+priv fn head(c: nz.model.ReelCandidate, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let long = c.duration_us > nz.ui.reel_rules.LIMIT_US
+    let ink = if long { nz.ui.kit.WARN } else { nz.ui.kit.MUTED }
+    u.col("reel-head", w: .Fill, gap: 2.0, pad: nz.ui.kit.pad(SIDE, 12.0)) { mut u =>
+        u.label(c.title, weight: .Semibold, heading: true, fit: .Cut)
+        u.tip(c.title)
+        u.row("reel-facts", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+            if long { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 12.0, ink: ink) }
+            u.label("${nz.ui.time.format_duration(c.duration_us)} once cut${if long { ", over a minute" } else { "" }} · ${nz.ui.time.format_time(c.start_us, false)}–${nz.ui.time.format_time(c.end_us, false)}", size: 12.0, ink: ink, tabular: true, fit: .Wrap)
+        }
+    }
+    u.shape("head-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+}
+
+/// The word that plays at the playhead, as the transcript marks it.
+priv fn active(e: nz.ui.Editor, words: Vec<nz.app.transcript.Word>, lo: u64, hi: u64) -> Option<u64> {
+    let (a, b) = (lo, hi + 1)
+    while a < b { let mid = (a + b) / 2; if words[mid].start_us <= e.time_us { a = mid + 1 } else { b = mid } }
+    if a == lo { return .None }
+    let i = a - 1
+    if e.time_us < words[i].end_us || i < hi { .Some(i) } else { .None }
+}
+
+priv fn text(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.ReelCandidate, words: Vec<nz.app.transcript.Word>, lo: u64, hi: u64, from: u64, to: u64, made: bool) {
+    let s: view State = e.screens.reels_trim
+    let box: Option<nz.ui.kit.Spot> = u.place_of("reel-text-box")
+    let w: f32 = if box is .Some(r) { r.w } else { 0.0 }
+    let of = "${c.id} $lo $hi ${words[lo].start_us} ${words[hi].end_us} ${w.to_i64()}"
+    if w > 0.0 && s.laid.of != of {
+        let now = lay(mut u, words, lo, hi, w, of)
+        // As the browser's scroll bar, the one here takes its room from the words.
+        if box is .Some(r) { if now.h > r.h { now = lay(mut u, words, lo, hi, w - 10.0, of) } }
+        body(e, mut u, now, box, c, words, from, to, active(e, words, lo, hi), made)
+        u.tell(me(.Lay { at: Box.new(now) }))
+    } else { body(e, mut u, s.laid, box, c, words, from, to, active(e, words, lo, hi), made) }
+}
+
+priv fn line_of(l: Laid, i: u64) -> Option<f32> { for b in l.bits { if b.i == i { return .Some(b.y) } }; .None }
+
+priv fn at_point(l: Laid, x: f32, y: f32) -> Option<u64> { for b in l.bits { if y >= b.y && y < b.y + LINE && x >= b.x - b.gap * 0.5 && x < b.x + b.w + b.gap * 0.5 { return .Some(b.i) } }; .None }
+
+priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, box: Option<nz.ui.kit.Spot>, c: nz.model.ReelCandidate, words: Vec<nz.app.transcript.Word>, from: u64, to: u64, now: Option<u64>, made: bool) {
+    let s: view State = e.screens.reels_trim
+    let caret = e.screens.reels.caret
+    let how = if made { "" } else { "Shift-click a word, or press ${if nz.ui.system.mac() { "Option" } else { "Alt" }} or Shift with the arrows, to move the start or the end of the reel" }
+    u.stack("reel-text-box", w: .Fill, h: .Fill) { mut u =>
+        let at: nz.ui.kit.Spot = if box is .Some(r) { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: r.h } } else { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }
+        let spoken: str = if caret is .Some(i) && i < words.len() { "${words[i].text}. $how" } else { how }
+        let first = caret ?? now ?? from
+        let step = (first, words.len())
+        u.stop("reel-text-keys", "Words of “${c.title}”", at, nz.ui.kit.Hit<nz.ui.Msg> { value: spoken, bare: true }, 0.0, .Do(.Nothing)) { p => key_of(p, step.0, from, to, l) }
+        u.scroll("reel-text", nz.ui.kit.Lay { w: .Fill, h: .Fill }, false) { mut u =>
+            let (top, view) = u.scrolled()
+            let ready = !l.bits.is_empty() && box is .Some(_) && l.of != ""
+            let follow: Option<u64> = if caret is .Some(i) { .Some(i) } else if e.playing { now } else { .None }
+            if ready && s.centred != c.id { if line_of(l, c.from) is .Some(y) { u.tell(me(.Centre { of: c.id.clone(), y: std.num.max<f32>(0.0, y - (view - LINE) * 0.5) })) } }
+            else if ready && follow != s.followed {
+                let y: Option<f32> = if follow is .Some(i) { line_of(l, i) } else { .None }
+                u.tell(me(.Follow { at: follow, y: if y is .Some(v) { if v < top { .Some(v) } else if v + LINE > top + view { .Some(v + LINE - view) } else { .None } } else { .None } }))
+            }
+            u.stack("reel-lines", w: .Fill, h: .Px(l.h)) { mut u =>
+                for (y, time) in l.times { u.write(nz.ui.kit.Spot { x: SIDE, y, w: TIME, h: LINE }, time, nz.ui.kit.Type { size: 11.0, line: LINE, tabular: true, ink: nz.ui.kit.MUTED }) }
+                for b in l.bits { if b.y >= top - 200.0 && b.y <= top + view + 200.0 && b.i < words.len() { word(mut u, b, words[b.i].text, from, to, now == .Some(b.i), s.over == .Some(b.i), caret == .Some(b.i)) } }
+                let over = s.over
+                u.touch("reel-touch", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.max<f32>(l.h, view)) }) { t =>
+                    let i = at_point(l, t.x, t.y)
+                    match t.kind {
+                        .Down { .. } => if i is .Some(at) { nz.ui.kit.Took<nz.ui.Msg>.Say(nz.ui.reels.me(.Word { at, extend: t.shift })) } else { .No }
+                        .Move => if i != over { .Say(me(.Over { at: i })) } else { .No }
+                        .Leave => if over is .Some(_) { .Say(me(.Over { at: .None })) } else { .No }
+                        _ => .No
+                    }
+                }
+            }
+        }
+        if u.on_stop("reel-text-keys") { u.shape("reel-text-focus", w: .Fill, h: .Fill, line: nz.ui.kit.ACCENT, line_w: 2.0) }
+    }
+}
+
+priv fn word(mut u: nz.ui.kit.Ui<nz.ui.Msg>, b: Bit, text: str, from: u64, to: u64, now: bool, over: bool, caret: bool) {
+    let inside = b.i >= from && b.i <= to
+    let band = nz.ui.kit.ACCENT.fade(0.3)
+    let box = nz.ui.kit.Spot { x: b.x, y: b.y + 3.0, w: b.w, h: 16.0 }
+    if inside && b.i > from && b.gap > 0.0 { u.paint(nz.ui.kit.Spot { x: b.x - b.gap, y: b.y + 3.0, w: b.gap, h: 16.0 }, band) }
+    let ink = if inside { if now { nz.ui.kit.black(1.0) } else { nz.ui.kit.FG } } else if now { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }
+    let fill = if inside { if now { nz.ui.kit.ACCENT } else { band } } else if over { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR }
+    let (first, last) = (b.i == from, b.i == to)
+    if fill.a > 0.0 {
+        u.paint(box, fill, radius: if !inside || first || last { 2.0 } else { 0.0 })
+        // Only the band's own ends are round.
+        if inside && first != last { u.paint(nz.ui.kit.Spot { x: if first { box.x + 2.0 } else { box.x }, w: box.w - 2.0, ..box }, fill) }
+    }
+    if caret { u.paint(nz.ui.kit.Spot { x: box.x - 1.0, y: box.y - 1.0, w: box.w + 2.0, h: box.h + 2.0 }, nz.ui.kit.CLEAR, line: nz.ui.kit.ACCENT, radius: 2.0) }
+    u.write(nz.ui.kit.Spot { x: b.x, y: b.y, w: b.w + 3.0, h: LINE }, text, nz.ui.kit.Type { ink, ..WORDS })
+}
+
+/// The arrows go word by word from `at`; with Alt they move the start of the reel, with Shift its end.
+priv fn key_of(p: nz.ui.keys.Press, at: u64, from: u64, to: u64, l: Laid) -> Option<nz.ui.Msg> {
+    if l.bits.is_empty() || p.mods.cmd || p.mods.ctrl { return .None }
+    let (lo, hi) = (l.bits[0].i, l.bits[l.bits.len() - 1].i)
+    match p.key {
+        .Left | .Right => {
+            let on = p.key is .Right
+            if p.mods.opt || p.mods.shift { return .Some(nz.ui.reels.me(.Move { end: !p.mods.opt, on })) }
+            .Some(nz.ui.reels.me(.Caret { at: std.num.clamp<u64>(if on { at + 1 } else if at > 0 { at - 1 } else { 0 }, lo, hi) }))
+        }
+        .Home => .Some(nz.ui.reels.me(.Caret { at: from }))
+        .End => .Some(nz.ui.reels.me(.Caret { at: to }))
+        .Space => .Some(nz.ui.reels.me(.Toggle))
+        .Char { ch } => if ch == 32 { .Some(nz.ui.reels.me(.Toggle)) } else { .None }
+        _ => .None
+    }
+}
