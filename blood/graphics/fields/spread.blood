@@ -1,0 +1,163 @@
+namespace nz.graphics.fields
+
+/// Where copy `i` of `count` goes in rows over the band and how large it is.
+priv fn in_rows(band: [f32; 4], i: u64, count: u64) -> [f32; 3] {
+    let (wide, high) = (std.f32.max(band[2] - band[0], 1.0), std.f32.max(band[3] - band[1], 1.0))
+    let columns = std.num.clamp(std.f32.round(std.f32.sqrt(count.to_f32() * wide / high / 1.3)).to_u64(), 1, count)
+    let lines = (count + columns - 1) / columns
+    let own = if i / columns + 1 == lines { count - (lines - 1) * columns } else { columns }
+    let (across, down) = (wide / own.to_f32(), high / lines.to_f32())
+    let size = std.f32.min(wide / columns.to_f32() * 0.9, down * (if lines == 1 { 1.0 } else { 1.05 }))
+    [band[0] + ((i % columns).to_f32() + 0.5) * across, band[1] + ((i / columns).to_f32() + 0.5) * down, size]
+}
+
+/// Where the left or the right edge of the beam is at `y`.
+priv fn beam_edge(b: Beat, y: f32, k: u64) -> f32 {
+    let (a, z) = (b.video[k], b.video[3 - k])
+    a[0] + (z[0] - a[0]) * ((y - a[1]) / (z[1] - a[1]))
+}
+
+/// Over the light by a tip at most; the frame's own edge may cut it.
+priv fn beside_beam(room: f32, w: f32, size: f32) -> f32 { std.f32.min(room * 0.5, room + 0.014 * w - size * 0.5) }
+
+/// Where copy `i` of `count` goes and how large it is: in rows over its stage, or down both sides of a beam, smaller the
+/// closer to the speaker's feet it gets.
+fn Built.spread(b: Built, beat: Beat, i: u64, count: u64) -> [f32; 3] {
+    let (w, h, stage) = (b.canvas[0], b.canvas[1], beat.stage)
+    if !beat.beam { return in_rows(stage, i, count) }
+    let top = if beat.title is .Some(t) { t.1[1] + t.0.height() + 0.03 * h } else { stage[1] }
+    if w > h {
+        let low = stage[3] - 0.06 * h
+        let margin = 0.033 * w
+        let right = beat.video[0][0] > w / 2.0
+        let near: [f32; 2] = if right { [margin, beam_edge(beat, low, 0) - margin] } else { [beam_edge(beat, low, 1) + margin, w - margin] }
+        return in_rows([near[0], std.f32.max(top, 0.3 * h), near[1], low], i, count)
+    }
+    let lines = (count + 1) / 2
+    let line = (i / 2).to_f32()
+    let first = std.f32.max(top, 0.27 * h)
+    let step = std.f32.min(0.088 * h, (0.62 * h - first) / lines.to_f32())
+    let y = first + (line + 0.5) * step
+    let size = std.f32.min(std.f32.max(0.19 * w - line * 0.03 * w, 0.09 * w), step * 1.35)
+    if i % 2 == 0 { [beside_beam(beam_edge(beat, y, 0), w, size), y, size] } else { [w - beside_beam(w - beam_edge(beat, y, 1), w, size), y, size] }
+}
+
+/// A thing in one of the beats it is in, and how much of the moment that beat is.
+@derive(Copy) priv struct There { thing: view Thing, beat: view Beat, share: f32 }
+
+/// Where the copy the numbers `vars` belong to is in the beat, and its size.
+fn Built.place(b: Built, x: There, i: u64, vars: nz.graphics.three.expr.Vars) -> [f32; 3] {
+    let s = x.beat.stage
+    let (wide, high) = (std.f32.max(s[2] - s[0], 1.0), std.f32.max(s[3] - s[1], 1.0))
+    let side = std.f32.min(wide, high)
+    let at = b.spread(x.beat, x.thing.slot.0 + i, x.thing.slot.1)
+    let tile = (at[2] / side * 100.0).to_f64()
+    let own = nz.graphics.three.expr.Vars {
+        point: [((at[0] - s[0]) / wide * 100.0).to_f64(), ((at[1] - s[1]) / high * 100.0).to_f64(), 0.0], tile: [tile, tile], n: x.thing.count.to_f64(), ..vars
+    }
+    [s[0] + x.thing.x.at(own) / 100.0 * wide, s[1] + x.thing.y.at(own) / 100.0 * high, x.thing.size.at(own) / 100.0 * side]
+}
+
+priv fn parts_of(d: Drawing) -> Option<view Vec<Part>> from { d } { if d is .Parts(parts) { .Some(parts) } else { .None } }
+
+fn Built.draw_things(b: Built, mut c: Canvas, shares: [f32], ground: [f32; 3], mut fonts: nz.text.Fonts) needs { nz.text.Type } {
+    let tones = b.palette.tones(ground)
+    for rank in 0..b.order.len() {
+        let id = b.order[rank]
+        let most: u64 = 0
+        for beat in b.beats { if beat.things.get(id) is .Some(a) { most = std.num.max(most, a.count) } }
+        for i in 0..most { b.draw_copy(mut c, shares, tones, id, rank, i, most, mut fonts) }
+    }
+}
+
+/// Draws the copy `i` of a thing; a beat with fewer copies sends the others away.
+fn Built.draw_copy(
+    b: Built, mut c: Canvas, shares: [f32], tones: Tones, id: str, rank: u64, i: u64, most: u64, mut fonts: nz.text.Fonts
+) needs { nz.text.Type } {
+    let there: Vec<There> = []
+    let (first, last): (Option<u64>, u64) = (.None, 0)
+    let whole: f32 = 0.0
+    for k in 0..b.beats.len() {
+        let beat: view Beat = b.beats[k]
+        let .Some(thing) = beat.things.get(id) else { continue }
+        if thing.count <= i { continue }
+        if first.is_none() { first = .Some(k) }
+        last = k
+        whole += shares[k]
+        there.push(There { thing, beat, share: shares[k] })
+    }
+    let .Some(first) = first else { return }
+    let t = c.t
+    let leaves = if last + 1 < b.beats.len() { b.beats[last + 1].start } else { b.end }
+    let lands = b.beats[first].start + (LEAD_S - 0.3) + rank.to_f64() * 0.05
+    let gap = std.f64.min(0.09, 0.6 / most.to_f64())
+    let on = rising(t, lands + i.to_f64() * gap, 0.9)
+    let off = moving(t, leaves + i.to_f64() * gap * 0.3, 0.45)
+    if on <= 0.0 || off >= 1.0 { return }
+    let mixed: Vec<There> = []
+    if whole < 1e-4 {
+        mixed.push(There { share: 1.0, ..there[if t < leaves { 0 } else { there.len() - 1 }] })
+    } else {
+        for x in there { if x.share > 0.0 { mixed.push(There { share: x.share / whole, ..x }) } }
+    }
+    let vars = nz.graphics.three.expr.Vars { t, end: b.end, i: i.to_f64(), n: most.to_f64(), copy: i.to_f64() }
+    let (x, y, size, turn, open): (f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0)
+    let best: u64 = 0
+    for k in 0..mixed.len() {
+        let own = b.place(mixed[k], i, vars)
+        let share = mixed[k].share
+        x += own[0] * share
+        y += own[1] * share
+        size += own[2] * share
+        turn += mixed[k].thing.turn.at(vars) * share
+        open += mixed[k].thing.open.at(vars) * share
+        if share >= mixed[best].share { best = k }
+    }
+    if size < 1.0 { return }
+    let main = mixed[best]
+    let world = nz.skia.Transform.from_scale(c.px, c.px)
+    if main.thing.draw is .Eye {
+        let look = b.looks(main, [x, y])
+        let far = std.f32.max(std.f32.hypot(look[0], look[1]), 1.0)
+        let turned = moving(t, lands + 0.25 + i.to_f64() * 0.05, 0.35)
+        let idle: [f32; 2] = [std.f32.sin(i.to_f32() * 2.2) * 0.8, -0.6]
+        let to: [f32; 2] = [idle[0] + (look[0] / far - idle[0]) * turned, idle[1] + (look[1] / far - idle[1]) * turned]
+        let eye = b.eye([x, y], size, std.f32.clamp(open, 0.0, 1.0) * on * (1.0 - off), to, t, i.to_f32(), tones)
+        let flat = rising(t, lands + i.to_f64() * gap, 0.3) * (1.0 - moving(t, leaves + 0.22, 0.2))
+        if flat < 0.04 { return }
+        eye.draw(world.pre_translate(0.0, y).pre_scale(1.0, std.f32.max(flat, 0.001)).pre_translate(0.0, -y), mut c.over)
+        return
+    }
+    let out = std.f32.max(1.0 - on, off)
+    let way = from_behind(main.beat.stage, [x, y], size)
+    let versions: Vec<Version> = []
+    let all: f32 = 0.0
+    for k in 0..mixed.len() {
+        let .Some(parts) = parts_of(mixed[k].thing.draw) else { continue }
+        versions.push(Version { parts, share: mixed[k].share })
+        all += mixed[k].share
+    }
+    for k in 0..versions.len() { versions[k] = Version { share: versions[k].share / all, ..versions[k] } }
+    let at = world.pre_translate(x + way[0] * out, y + way[1] * out).pre_rotate(turn).pre_scale(size / 100.0, size / 100.0).pre_translate(-50.0, -50.0)
+    Painter { family: b.family, tones }.draw(versions, vars, at, mut fonts, mut c.over)
+}
+
+/// The way from (x, y) to what the eyes of a thing look at.
+fn Built.looks(b: Built, main: There, at: [f32; 2]) -> [f32; 2] {
+    if main.thing.look is .Some(l) {
+        let s = main.beat.stage
+        return [s[0] + l[0] / 100.0 * (s[2] - s[0]) - at[0], s[1] + l[1] / 100.0 * (s[3] - s[1]) - at[1]]
+    }
+    let to: [f32; 2] = if main.beat.aim is .Some(aim) { [aim.head[0], aim.head[1] + 0.4 * b.head[2]] } else { [b.canvas[0] / 2.0, b.canvas[1]] }
+    [to[0] - at[0], to[1] - at[1]]
+}
+
+/// The way to behind the nearest edge of the fields, from which a thing comes and behind which it leaves.
+priv fn from_behind(s: [f32; 4], at: [f32; 2], size: f32) -> [f32; 2] {
+    let away = size * 0.75
+    let ways: [[f32; 2]; 4] = [[s[0] - away - at[0], 0.0], [s[2] + away - at[0], 0.0], [0.0, s[1] - away - at[1]], [0.0, s[3] + away - at[1]]]
+    let far: [f32; 4] = [at[0] - s[0], s[2] - at[0], (at[1] - s[1]) + 0.2 * size, s[3] - at[1]]
+    let best: u64 = 0
+    for k in 1..4u64 { if far[k] < far[best] { best = k } }
+    ways[best]
+}

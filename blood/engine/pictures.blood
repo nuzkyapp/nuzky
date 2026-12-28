@@ -14,6 +14,12 @@ pub fn Held.new(move image: nz.gpu.Image, transfer: nz.gpu.Transfer) -> Held {
     Held { shown, image: std.sync.Shared.new(move image) }
 }
 
+/// A hold on a picture a graphic drew, under the number it has there, as frames where nothing moves share one.
+fn Held.drawn(move d: nz.graphics.Drawn) -> Held {
+    let shown = Shown { id: d.id, width: d.width, height: d.height, texels: .Rgba8, transfer: .Sdr }
+    Held { shown, image: nz.graphics.Drawn.into_image(move d) }
+}
+
 /// Another hold on the same picture.
 pub fn Held.share(h: Held) -> Held { Held { shown: h.shown, image: h.image.share() } }
 
@@ -25,9 +31,13 @@ pub fn Held.close(move h: Held) {
 }
 
 /// The pictures a renderer draws from, by their id. Those a frame no longer uses go with `Pictures.retain`.
-pub linear struct Pictures { priv held: Vec<Held>, priv luts: Vec<(u64, nz.engine.color.Lut3d)> = [] }
+pub linear struct Pictures { priv held: Vec<Held>, priv luts: Vec<(u64, nz.engine.color.Lut3d)> = [], priv fields: Vec<Fields>, priv threes: Vec<Three> }
 
-pub fn Pictures.new() -> Pictures { Pictures { held: std.Vec.new_linear<Held>() } }
+/// The colour fields and the 3D scenes of the frame being drawn, by the numbers their layers have.
+priv linear struct Fields { id: u64, frame: nz.graphics.fields.Frame }
+priv linear struct Three { id: u64, frame: nz.graphics.three.Frame }
+
+pub fn Pictures.new() -> Pictures { Pictures { held: std.Vec.new_linear<Held>(), fields: std.Vec.new_linear<Fields>(), threes: std.Vec.new_linear<Three>() } }
 
 pub fn Pictures.len(p: Pictures) -> u64 { p.held.len_linear() }
 
@@ -72,7 +82,52 @@ pub fn Pictures.lut(p: Pictures, id: u64) -> Option<view nz.engine.color.Lut3d> 
 
 pub fn Pictures.drop_lut(mut p: Pictures, id: u64) { p.luts.retain({ kept => kept.0 != id }) }
 
+/// Keeps the colour fields of a frame until `Pictures.drop_scenes`.
+fn Pictures.keep_fields(mut p: Pictures, move frame: nz.graphics.fields.Frame) -> u64 {
+    let id = std.sync.next_unique_id()
+    p.fields.push_linear(Fields { id, frame: move frame })
+    id
+}
+
+fn Pictures.fields(p: Pictures, id: u64) -> Option<view nz.graphics.fields.Frame> from { p } {
+    let at = p.fields.find_index({ one => one.id == id })?
+    .Some(p.fields[at].frame)
+}
+
+fn Pictures.edit_fields(mut p: Pictures, id: u64, change: (mut nz.graphics.fields.Frame) -> ()) {
+    if p.fields.find_index({ one => one.id == id }) is .Some(at) { change(mut p.fields[at].frame) }
+}
+
+/// Keeps a 3D scene of a frame until `Pictures.drop_scenes`.
+fn Pictures.keep_three(mut p: Pictures, move frame: nz.graphics.three.Frame) -> u64 {
+    let id = std.sync.next_unique_id()
+    p.threes.push_linear(Three { id, frame: move frame })
+    id
+}
+
+fn Pictures.three(p: Pictures, id: u64) -> Option<view nz.graphics.three.Frame> from { p } {
+    let at = p.threes.find_index({ one => one.id == id })?
+    .Some(p.threes[at].frame)
+}
+
+/// Lets go of the colour fields and 3D scenes of the last frame.
+fn Pictures.drop_scenes(mut p: Pictures) {
+    close_scenes(std.mem.replace(mut p.fields, std.Vec.new_linear<Fields>()), std.mem.replace(mut p.threes, std.Vec.new_linear<Three>()))
+}
+
+priv fn close_scenes(move fields: Vec<Fields>, move threes: Vec<Three>) {
+    std.Vec.drain_with(move fields) { move one =>
+        let Fields { frame, .. } = move one
+        nz.graphics.fields.Frame.close(move frame)
+    }
+    std.Vec.drain_with(move threes) { move one =>
+        let Three { frame, .. } = move one
+        nz.graphics.three.Frame.close(move frame)
+    }
+}
+
 pub fn Pictures.close(move p: Pictures) {
-    let Pictures { held, .. } = move p
+    let Pictures { held, fields, threes, .. } = move p
     std.Vec.drain_with(move held) { move h => Held.close(move h) }
+    close_scenes(move fields, move threes)
 }

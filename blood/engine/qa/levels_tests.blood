@@ -105,8 +105,9 @@ fn patch_error(rgba: [u8], w: u64, h: u64, want: [[f64; 3]]) -> (f64, f64) {
     (sum / n, abs / n)
 }
 
-/// Compares the first frame of `path` at the sizes thumbnails and the preview show it, then the one of its proxy.
-priv fn check_levels(path: str, cache: str, label: str, k: Coding, format: str) needs { Decoding, std.sys.Random } fails { nz.engine.Error } {
+/// Compares the first frame of `path` at the sizes thumbnails and the preview show it, then the one of its proxy, and
+/// answers what its patches are.
+priv fn check_levels(path: str, cache: str, label: str, k: Coding, format: str) -> Vec<[f64; 3]> needs { Decoding, std.sys.Random } fails { nz.engine.Error } {
     let decoder = nz.engine.media.VideoDecoder.open_for_seeking(path)?
     defer nz.engine.media.VideoDecoder.close(move decoder)
     let .Some(picture) = decoder.next_frame()? else { fail nz.engine.Error.new("$path has no frame") }
@@ -118,13 +119,14 @@ priv fn check_levels(path: str, cache: str, label: str, k: Coding, format: str) 
         std.test.assert_msg((shown.transfer is .Sdr) == (k.middle == 128.0), "$label: ${shown.transfer}")
         check_error("$label decoded", shown.image.data, w, h, want)
     }
-    if !nz.engine.proxy.wanted(path)? { return }
+    if !nz.engine.proxy.wanted(path)? { return want }
     let proxy = nz.engine.proxy.ensure_proxy(cache, path, { _ => () })?
     let copy = nz.engine.media.VideoDecoder.open_proxy(proxy)?
     defer nz.engine.media.VideoDecoder.close(move copy)
     let .Some(first) = copy.next_frame()? else { fail nz.engine.Error.new("$proxy has no frame") }
     defer nz.engine.media.Picture.close(move first)
     check_error("$label from its proxy", copy.convert(first, 1280, 720)?.image.data, 1280, 720, want)
+    want
 }
 
 priv fn check_error(what: str, rgba: [u8], w: u64, h: u64, want: [[f64; 3]]) needs { std.test.Asserts } {
@@ -134,10 +136,11 @@ priv fn check_error(what: str, rgba: [u8], w: u64, h: u64, want: [[f64; 3]]) nee
 
 /// Scaling, swscale's default RGB output drew limited range SDR about 2 levels of 255 darker than BT.709 on Apple Silicon,
 /// and at the file's own size x86 drew it 0.7 levels darker. The FFmpeg references of the other tests had the same bias, so
-/// here the reference is BT.709 of the decoded Y'CbCr, worked out by hand. What the renderer draws and an export writes is
-/// checked with them.
-test "sdr bt709 decodes to an exact conversion at every size" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+/// here the reference is BT.709 of the decoded Y'CbCr, worked out by hand. The Rust test goes on to export the frame.
+test "sdr bt709 matches an exact conversion at every size drawn" {
+    provide { Painting } {
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
         let dir = std.r#test.TempDir.with_prefix("nuzky-sdr-levels")?
         defer dir.close_quiet()
         let h264: Vec<str> = ["-c:v", "libx264", "-preset", "ultrafast"]
@@ -150,7 +153,9 @@ test "sdr bt709 decodes to an exact conversion at every size" {
                 ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-stream_loop", "2"], tags.clone(), ["-i", planes.clone()], codec.clone(),
                 ["-crf", "4", "-pix_fmt", "yuv420p", "-frames:v", "3"], tags.clone(),
             ]), path)
-            check_levels(path, dir.join("cache")?, name, bt709(full), if full { "yuvj420p" } else { "yuv420p" })?
+            let want = check_levels(path, dir.join("cache")?, name, bt709(full), if full { "yuvj420p" } else { "yuv420p" })?
+            let timeline = project(path, 100_000)?
+            for (w, h) in [(1280u64, 720u64), (640, 360)] { check_error("$name drawn", r.render(timeline, 0, w.to_u32(), h.to_u32(), .Exact, false)?, w, h, want) }
         }
     }
 }
@@ -172,7 +177,7 @@ test "hdr bt2020 matches an exact conversion at every size" {
                 ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:pools=1:frame-threads=1:crf=4", "-tag:v", "hvc1"],
                 ["-pix_fmt", "yuv420p10le", "-frames:v", "3"], tags.clone(),
             ]), path)
-            check_levels(path, dir.join("cache")?, transfer, BT2020, "yuv420p10le")?
+            let _ = check_levels(path, dir.join("cache")?, transfer, BT2020, "yuv420p10le")?
         }
     }
 }

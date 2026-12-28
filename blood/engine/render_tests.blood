@@ -1,0 +1,418 @@
+namespace nz.engine.render
+
+/// What a test that edits a project and draws it needs.
+bundle Edits = { Rendering, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+priv const W: u32 = 100
+priv const H: u32 = 200
+priv const FRAME: [[f32; 2]; 4] = [[0.0, 0.0], [100.0, 0.0], [100.0, 200.0], [0.0, 200.0]]
+
+priv fn turned(kind: nz.model.TransitionKind, progress: f32, incoming: bool) -> Turned { transition_geometry(FRAME, 1.0, Role { kind, progress, incoming }, W, H) }
+
+priv fn near(a: [[f32; 2]; 4], b: [[f32; 2]; 4], most: f32) -> bool {
+    for i in 0..4u64 { for c in 0..2u64 { if (a[i][c] - b[i][c]).abs() >= most { return false } } }
+    true
+}
+
+priv fn shows(t: Turned) -> bool {
+    let rect = t.clip ?? [0.0, 0.0, W.to_f32(), H.to_f32()]
+    t.opacity > 0.0 && rect[2] > rect[0] && rect[3] > rect[1] && intersects_rect(t.corners, rect)
+}
+
+/// Every transition starts on the outgoing clip alone, as it was, and ends on the incoming one alone, as it is; the incoming
+/// clip comes from the side its name says.
+test "every_transition_starts_on_the_outgoing_clip_and_ends_on_the_incoming_one" {
+    for kind in nz.model.TransitionKind.all() {
+        for (p, shown) in [(0.0f32, false), (1.0f32, true)] {
+            let whole = turned(kind, p, shown)
+            std.test.assert_msg(near(whole.corners, FRAME, 1e-3) && whole.opacity == 1.0, "$kind at $p")
+            std.test.assert_msg(!shows(turned(kind, p, !shown)), "$kind at $p still shows the other clip")
+        }
+        std.test.assert_msg(shows(turned(kind, 0.6, true)), "$kind shows the incoming clip past midway")
+    }
+    assert at(.SlideRight).clip == .Some([0.0, 0.0, 25.0, 200.0])
+    assert at(.SlideRight).corners[0][0] == -75.0
+    assert at(.SlideDown).corners[0][1] == -150.0
+    assert at(.WipeRight).clip == .Some([0.0, 0.0, 25.0, 200.0])
+    assert at(.WipeUp).clip == .Some([0.0, 150.0, 100.0, 200.0])
+    assert at(.WipeDown).clip == .Some([0.0, 0.0, 100.0, 50.0])
+    std.test.assert_msg(at(.ZoomOut).corners[0] == [-37.5, -75.0], "the incoming clip starts larger")
+    std.test.assert_msg(turned(.Spin, 0.25, false).corners[0][0] > 0.0, "the outgoing clip turns")
+    let r = 0.25 * (std.f32.hypot(100.0, 200.0) / 2.0 + 1.0) - 0.5
+    let e = r + 0.5
+    std.test.assert_msg(at(.Circle).clip == .Some([50.0 - e, 100.0 - e, 50.0 + e, 100.0 + e]), "a circle from the middle")
+    assert turned(.Circle, 0.25, false).reveal == .Some(nz.engine.gpu.Reveal { centre: [50.0, 100.0], radius: r, band: false, outside: true })
+    std.test.assert_msg(at(.Split).clip == .Some([37.25, 0.0, 62.75, 200.0]), "a band down the middle")
+    std.test.assert_msg(at(.WhipRight).corners[0][0] < -90.0, "a whip starts slower than a slide")
+    std.test.assert_msg(at(.CrossZoom).corners == at(.ZoomOut).corners, "the incoming clip of a cross zoom starts larger")
+    assert turned(.Glitch, 0.49, false).opacity == 1.0 && turned(.Glitch, 0.49, true).opacity == 0.0
+    assert turned(.Glitch, 0.5, false).opacity == 0.0 && turned(.Glitch, 0.5, true).opacity == 1.0
+}
+
+/// The incoming clip a quarter of the way.
+priv fn at(kind: nz.model.TransitionKind) -> Turned { turned(kind, 0.25, true) }
+
+priv fn media_clip(id: str, asset: nz.model.Asset, start_us: i64, duration_us: i64, move transform: nz.model.Transform) -> nz.model.Clip {
+    nz.model.Clip.new(id.clone(), start_us, duration_us, nz.model.edit.media(asset, transform, .None))
+}
+
+priv fn asset(id: str, width: u32, height: u32) -> nz.model.Asset {
+    nz.model.Asset { id: id.clone(), name: id.clone(), path: "/$id.mp4", kind: .Video, duration_us: 4_000_000, width, height, fps: 30.0, has_audio: false, ..std.Default.default<nz.model.Asset>() }
+}
+
+/// A project of one clip on a canvas.
+priv fn alone(width: u32, height: u32, a: nz.model.Asset, duration_us: i64, move transform: nz.model.Transform) -> nz.model.Project {
+    let p = nz.model.Project.new("render")
+    p.canvas.width = width
+    p.canvas.height = height
+    p.tracks[0].clips.push(media_clip("c", a, 0, duration_us, transform))
+    p.assets.push(a.clone())
+    p
+}
+
+priv fn moved(x: f32, y: f32, scale: f32, crop: Option<nz.model.Crop>) -> nz.model.Transform {
+    nz.model.Transform { x, y, scale, crop, ..std.Default.default<nz.model.Transform>() }
+}
+
+/// Whatever part of a video fills the canvas, a loop keeps the canvas filled with it, enlarges it only a little and ends
+/// each round where it began. The canvas is 9:16 and the video 16:9: filling it, panned to its edge, and with what each crop
+/// leaves filling it.
+test "a_loop_never_shows_the_edges_of_a_video_that_fills_the_canvas" {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
+        let texts = nz.text.TextRenderer.bundled()
+        defer nz.text.TextRenderer.close(move texts)
+        let fill: f32 = 256.0 / 81.0
+        let layouts: Vec<nz.model.Transform> = [
+            moved(0.0, 0.0, fill, .None), moved(1.07, 0.0, fill, .None), moved(-0.79, 0.0, fill, .Some(.{ left: 0.5 })),
+            moved(-1.58, -0.5, fill * 2.0, .Some(.{ left: 0.5, top: 0.5 })), moved(0.0, -0.25, fill * 1.5, .Some(.{ left: 0.1, top: 0.333, right: 0.2 })),
+        ]
+        for transform in layouts {
+            for kind in nz.model.LoopKind.all() {
+                if kind is .Spin { continue }
+                let p = alone(1080, 1920, asset("v", 1920, 1080), 4_000_000, transform.clone())
+                p.tracks[0].clips[0].anim_loop = .Some(.{ kind, duration_us: 1_000_000 })
+                let quads: Vec<[[f32; 2]; 4]> = []
+                for step in 0..101i64 {
+                    let visible = VisibleClip { clip: p.tracks[0].clips[0], transition: .None }
+                    let .Some(place) = placement(p, visible, step * 10_000, 1.0, mut texts) else {
+                        assert kind is .Blink
+                        continue
+                    }
+                    let shown = nz.model.render.sub_quad(placement_quad(p, place, 1.0), nz.model.Crop.visible(place.pose.transform.crop))
+                    if step == 0 || step == 100 { quads.push(shown) }
+                    if step == 100 { continue }
+                    let grown = place.pose.transform.scale / transform.scale
+                    std.test.assert_msg(grown >= 0.99 && grown < 1.35, "$kind draws it $grown times as large")
+                    for corner in [[0.0f32, 0.0], [1080.0, 0.0], [1080.0, 1920.0], [0.0, 1920.0]] {
+                        for side in [shown[1], shown[3]] {
+                            let axis: [f32; 2] = [side[0] - shown[0][0], side[1] - shown[0][1]]
+                            let long = std.f32.hypot(axis[0], axis[1])
+                            let along = ((corner[0] - shown[0][0]) * axis[0] + (corner[1] - shown[0][1]) * axis[1]) / long
+                            std.test.assert_msg(along >= -1.5 && along < long + 1.5, "$kind shows an edge at $step")
+                        }
+                    }
+                }
+                assert quads.len() == 2 && near(quads[0], quads[1], 0.1)
+            }
+        }
+    }
+}
+
+/// Effects are placed on every video and picture, whatever its crop: `high - (high - low)` can round to just under `low`,
+/// which an ordinary crop of a few percent met.
+test "the_part_a_frame_shows_lies_in_the_crop_whatever_the_crop" {
+    let p = alone(1920, 1080, asset("v", 1920, 1080), 1_000_000, std.Default.default())
+    for first in 0..=45u32 {
+        for last in 0..=45u32 {
+            let (near_, far) = (first.to_f32() / 100.0, last.to_f32() / 100.0)
+            for (x, scale) in [(0.0f32, 1.0f32), (-0.9, 1.0), (0.3, 0.35), (1.5, 2.0)] {
+                let clip = media_clip("c", p.assets[0], 0, 1_000_000, moved(x, 0.0, scale, .Some(.{ left: near_, top: far, right: far, bottom: near_ })))
+                let part = frame_on(p, clip, (1920.0, 1080.0), 0)
+                assert part[2] > 0.0 && part[0] >= near_ && part[0] + part[2] <= 1.0 - far + 1e-5
+                assert part[3] > 0.0 && part[1] >= far && part[1] + part[3] <= 1.0 - near_ + 1e-5
+            }
+        }
+    }
+}
+
+priv fn text_style(font_size: f32, bold: bool, stroke_width: f32) -> nz.model.TextStyle {
+    nz.model.TextStyle {
+        font_family: .None, font_size, color: "#ffffff", bold, font_weight: .None, stroke_width, background: .None, max_width: .None, highlight: .None,
+        keywords: .None, shadow: .None, letter_case: .None, align: .Center, max_lines: .None,
+    }
+}
+
+priv fn title(id: str, start_us: i64, text: str, move style: nz.model.TextStyle, move transform: nz.model.Transform) -> nz.model.Clip {
+    nz.model.Clip.new(id.clone(), start_us, 1_000_000, .Text(nz.model.TextClip { text: text.clone(), style, transform, words: [] }))
+}
+
+test "text_scale_keeps_wrapping_bounds_and_animation_cache" {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
+        let texts = nz.text.TextRenderer.bundled()
+        defer nz.text.TextRenderer.close(move texts)
+        let p = nz.model.Project.new("scaled text")
+        let style = text_style(60.0, true, 2.5)
+        style.background = .Some("#222222")
+        for (id, start) in [("out", 0i64), ("in", 1_000_000i64)] {
+            let framing = moved(0.0, 0.0, 1.5, .None)
+            framing.rotation = 12.0
+            let clip = title(id, start, "A long wrapped title with accents: Příliš žluťoučký kůň", style.clone(), framing)
+            clip.anim_in = .Some(.{ kind: .Pop, duration_us: 400_000 })
+            p.tracks[0].clips.push(clip)
+        }
+        p.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.ZoomIn, 400_000))
+        for t in [200_000i64, 201_000, 800_000, 900_000, 1_100_000] {
+            let bounds = layer_bounds(p, t, mut texts)
+            for visible in shown_clips(p.tracks[0], t) {
+                let .Some(base) = placement(p, visible, t, 1.0, mut texts) else { continue }
+                for k in [0.25f32, 0.5, 1.0, 2.0, 4.0] {
+                    // A raster below full size rounds up to whole pixels of its own: less than one on screen.
+                    let .Some(place) = placement(p, visible, t, k, mut texts) else { break }
+                    let off = std.f32.max((place.size.0 - base.size.0).abs(), (place.size.1 - base.size.1).abs())
+                    std.test.assert_msg(off * k < 1.0, "off by $off at $k")
+                    let corners = placement_quad(p, place, k)
+                    if visible.transition is .Some(role) {
+                        corners = transition_geometry(corners, 1.0, role, (1080.0 * k).to_u32(), (1920.0 * k).to_u32()).corners
+                    }
+                    for b in bounds {
+                        if b.clip_id != visible.clip.id { continue }
+                        for i in 0..4u64 { for c in 0..2u64 { std.test.assert_msg((corners[i][c] / k - b.shown[i][c]).abs() * k < 1.0, "bounds of ${b.clip_id} at $k") } }
+                    }
+                }
+            }
+        }
+        let visible = shown_clips(p.tracks[0], 200_000)[0]
+        let (a, b) = (placement(p, visible, 200_000, 1.0, mut texts), placement(p, visible, 201_000, 1.0, mut texts))
+        assert a is .Some(one) && b is .Some(other) && one.text is .Some(first) && other.text == .Some(first)
+    }
+}
+
+test "wipe_bounds_exclude_layers_outside_visible_rect" {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
+        let texts = nz.text.TextRenderer.bundled()
+        defer nz.text.TextRenderer.close(move texts)
+        let p = nz.model.Project.new("wipe")
+        p.assets.push(nz.model.Asset { duration_us: 2_000_000, ..asset("a", 1080, 1920) })
+        for (id, start, x) in [("a", 0i64, 0.3f32), ("b", 1_000_000i64, -0.3f32)] {
+            let framing = moved(x, 0.0, 0.2, .None)
+            framing.rotation = 25.0
+            p.tracks[0].clips.push(media_clip(id, p.assets[0], start, 1_000_000, framing))
+        }
+        p.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.WipeLeft, 400_000))
+        assert layer_bounds(p, 1_000_000, mut texts).is_empty()
+        assert layer_bounds(p, 800_000, mut texts).len() == 1
+        assert layer_bounds(p, 1_199_999, mut texts).len() == 1
+    }
+}
+
+/// Drawn through the image's orientation, a flip shows at each point of the clip's box what the mirrored picture has there,
+/// whatever the file's own turn and mirroring.
+test "a_flip_shows_the_mirrored_picture_whatever_the_file_turns" {
+    for rotation in [0u32, 90, 180, 270] {
+        for mirror in [false, true] {
+            for (horizontal, vertical) in [(false, false), (true, false), (false, true), (true, true)] {
+                let shown = nz.model.flipped_orientation(rotation, mirror, .{ horizontal, vertical })
+                for (u, v) in [(0.1f32, 0.2f32), (0.7, 0.4), (0.0, 1.0), (0.5, 0.5)] {
+                    let drawn = nz.engine.gpu.texture_uv(u, v, shown.0, shown.1)
+                    let wanted = nz.engine.gpu.texture_uv(if horizontal { 1.0 - u } else { u }, if vertical { 1.0 - v } else { v }, rotation, mirror)
+                    std.test.assert_msg((drawn[0] - wanted[0]).abs() < 1e-6 && (drawn[1] - wanted[1]).abs() < 1e-6, "$rotation $mirror flipped $horizontal $vertical at $u, $v")
+                }
+            }
+        }
+    }
+}
+
+/// The crop stays on the same part of a flipped picture, so the box around what shows moves to the other side.
+test "the_box_of_a_flipped_cropped_clip_is_around_what_shows" {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
+        let texts = nz.text.TextRenderer.bundled()
+        defer nz.text.TextRenderer.close(move texts)
+        let crop = nz.model.Crop { left: 0.25, top: 0.1 }
+        let p = alone(1080, 1920, nz.model.Asset { kind: .Image, ..asset("a", 1080, 1920) }, 1_000_000, moved(0.0, 0.0, 1.0, .Some(crop)))
+        assert near(layer_bounds(p, 0, mut texts)[0].shown, [[270.0, 192.0], [1080.0, 192.0], [1080.0, 1920.0], [270.0, 1920.0]], 1e-3)
+        p.tracks[0].clips[0].edit_media { mut m => {
+            m.flip_horizontal = true
+            m.flip_vertical = true
+        } }
+        assert near(layer_bounds(p, 0, mut texts)[0].shown, [[0.0, 0.0], [810.0, 0.0], [810.0, 1728.0], [0.0, 1728.0]], 1e-3)
+        let both = nz.model.Flips { horizontal: true, vertical: true }
+        let mask = nz.model.Mask { kind: .Linear, x: 0.2, rotation: 30.0, mode: .Add, points: [] }
+        let turned = mask.clone().flipped(both)
+        assert turned.x == -0.2 && turned.y == 0.0 && turned.rotation == 210.0 && turned.flipped(both).x == 0.2
+        let across = nz.model.Flips { horizontal: true, vertical: false }
+        assert crop.flipped(across).flipped(across) == crop
+        // Upside down a heart is one turned half round, and a drawn shape has its sides swapped as well.
+        let drawn = nz.model.Mask { kind: .Path, points: [.{ x: 0.0, y: 0.0 }, .{ x: 1.0, y: 0.2 }, .{ x: 0.3, y: 1.0 }], ..mask }
+        let over = drawn.flipped(.{ horizontal: false, vertical: true })
+        assert over.x == 0.2 && over.rotation == 150.0
+        assert over.points == [.{ x: 1.0, y: 0.0 }, .{ x: 0.0, y: 0.2 }, .{ x: 0.7, y: 1.0 }]
+    }
+}
+
+priv fn segment(text: str, start_us: i64, end_us: i64, move words: Vec<nz.model.CaptionWord>) -> nz.model.edit.CaptionSegment {
+    nz.model.edit.CaptionSegment { start_us, end_us, text: text.clone(), words, reading: .None }
+}
+
+priv fn captions(mut p: nz.model.Project, move one: nz.model.edit.CaptionSegment, move style: nz.model.TextStyle) needs { Edits } fails { nz.model.Error } {
+    let _ = p.apply(.AddCaptions { segments: [one], style, anim_in: .None, anim_out: .None, transform: .None, translation: .None })?
+}
+
+/// The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
+test "captions_on_vertical_videos_stay_inside_the_reels_and_tiktok_safe_area" {
+    provide { Live, std.tasks.PoolTasks, std.Log.Null, nz.graphics.Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let texts = nz.text.TextRenderer.bundled()
+        defer nz.text.TextRenderer.close(move texts)
+        let p = nz.model.Project.new("safe")
+        let .Some(area) = p.canvas.safe_area() else {
+            std.test.fail_msg("a vertical canvas has a safe area")
+            return
+        }
+        assert (area.left, area.top, area.right, area.bottom) == (60.0, 250.0, 900.0, 1420.0)
+        captions(mut p, segment("Největší rozdíl", 0, 1_000_000, []), text_style(95.0, false, 7.5))?
+        assert p.tracks[1].clips[0].content is .Text(t) && t.style.max_width == .Some(720.0)
+        // The outline and padding may reach a few pixels past the wrap width.
+        for corner in layer_bounds(p, 500_000, mut texts)[0].shown {
+            assert corner[0] >= area.left - 20.0 && corner[0] <= area.right + 20.0
+            assert corner[1] >= area.top && corner[1] <= area.bottom
+        }
+        p.canvas.width = 1920
+        p.canvas.height = 1080
+        assert p.canvas.safe_area() is .None
+    }
+}
+
+test "text_bounds_match_canvas_raster_and_hidden_tracks_are_excluded" {
+    provide { Live, std.tasks.PoolTasks, std.Log.Null } {
+        let texts = text_renderer()
+        defer nz.text.TextRenderer.close(move texts)
+        let p = nz.model.Project.new("bounds")
+        let style = text_style(60.0, true, 3.0)
+        let image = texts.render("Ahoj světe", style, 1.0, 972.0)
+        let clip = title("text", 0, "Ahoj světe", style, moved(0.1, 0.0, 1.5, .None))
+        p.tracks.push(nz.model.Track { id: "text", kind: .Text, clips: [clip], translation: .None })
+        let quad = layer_bounds(p, 500_000, mut texts)[0].shown
+        assert quad[1][0] - quad[0][0] == image.width.to_f32() * 1.5
+        assert quad[3][1] - quad[0][1] == image.height.to_f32() * 1.5
+        assert ((quad[0][0] + quad[2][0]) / 2.0 - 648.0).abs() < 1e-4
+        let r = Renderer.new()?
+        defer Renderer.close(move r)
+        let never = std.sync.Atomic.new(false)
+        let drawn = r.layer_for(p, VisibleClip { clip: p.tracks[1].clips[0], transition: .None }, Moment { t_us: 500_000, k: 0.5, wait: .Exact, playing: false, stop: never })?
+        assert drawn is .Some(layer) && near(layer.corners, [[quad[0][0] * 0.5, quad[0][1] * 0.5], [quad[1][0] * 0.5, quad[1][1] * 0.5], [quad[2][0] * 0.5, quad[2][1] * 0.5], [quad[3][0] * 0.5, quad[3][1] * 0.5]], 1e-6)
+        p.tracks[1].hidden = true
+        assert layer_bounds(p, 500_000, mut texts).is_empty()
+    }
+}
+
+priv const KARAOKE_START: i64 = 1_000_000
+
+/// A Reel caption of three Czech words: "Kůň" 0.1 to 0.3 s, "úpěl" 0.4 to 0.7 s, "ódy" 0.7 to 1 s of the clip, which starts
+/// at 1 s and holds until 2.5 s.
+priv fn karaoke() -> nz.model.Project needs { Edits } fails { nz.model.Error } {
+    let p = nz.model.Project.new("karaoke")
+    let style = text_style(95.0, false, 7.5)
+    style.highlight = .Some("#ffe14d")
+    let words: Vec<nz.model.CaptionWord> = []
+    for (text, from_, to) in [("Kůň", 100_000i64, 300_000i64), ("úpěl", 400_000, 700_000), ("ódy", 700_000, 1_000_000)] {
+        words.push(.{ text: text.clone(), start_us: KARAOKE_START + from_, end_us: KARAOKE_START + to, marked: .None })
+    }
+    captions(mut p, segment("Kůň úpěl ódy", KARAOKE_START, KARAOKE_START + 1_500_000, words), style)?
+    p
+}
+
+/// Highlight yellow (#ffe14d, also where it fades into the black outline) and white text, by pixel.
+priv fn lit(frame: [u8]) -> (Vec<u64>, Vec<u64>) {
+    let (yellow, white): (Vec<u64>, Vec<u64>) = ([], [])
+    for i in 0..frame.len / 4 {
+        let (r, g, b) = (frame[i * 4].to_f32(), frame[i * 4 + 1].to_f32(), frame[i * 4 + 2].to_f32())
+        if r > 120.0 && g > 0.75 * r && b < 0.5 * r { yellow.push(i) } else if r > 120.0 && b > 0.9 * r { white.push(i) }
+    }
+    (yellow, white)
+}
+
+/// The smallest box around the pixels: left, top, right and bottom, inclusive.
+priv fn box_of(pixels: [u64]) -> [u64; 4] {
+    let out: [u64; 4] = [std.u64.MAX, std.u64.MAX, 0, 0]
+    for i in pixels {
+        let (x, y) = (i % 540, i / 540)
+        out = [std.num.min(out[0], x), std.num.min(out[1], y), std.num.max(out[2], x), std.num.max(out[3], y)]
+    }
+    out
+}
+
+priv fn count_in(pixels: [u64], b: [u64; 4]) -> u64 {
+    let n: u64 = 0
+    for i in pixels { if i % 540 >= b[0] && i % 540 <= b[2] && i / 540 >= b[1] && i / 540 <= b[3] { n += 1 } }
+    n
+}
+
+priv fn spoken_at(mut r: Renderer, p: nz.model.Project, t: i64) -> (Vec<u64>, Vec<u64>) needs { Rendering } fails { nz.engine.Error } {
+    lit(r.render(p, KARAOKE_START + t, 540, 960, .Exact, false)?)
+}
+
+test "karaoke_highlights_only_the_word_being_said" {
+    provide { Live, std.tasks.PoolTasks, std.Log.Null, nz.graphics.Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = karaoke()?
+        let r = Renderer.new()?
+        defer Renderer.close(move r)
+        let (gap_yellow, gap_white) = spoken_at(mut r, p, 350_000)?
+        assert gap_yellow.is_empty() && gap_white.len() > 500
+        // The middle of each word: only that word is yellow, all of it, accents included.
+        let found: Vec<([u64; 4], Vec<u64>)> = []
+        for t in [200_000i64, 550_000, 850_000] {
+            let (yellow, white) = spoken_at(mut r, p, t)?
+            assert !yellow.is_empty()
+            let area = box_of(yellow)
+            std.test.assert_msg(count_in(white, area) == 0, "white is left of the word at $t")
+            assert count_in(gap_white, area) > 50
+            found.push((area, yellow))
+        }
+        for i in 0..3u64 { for k in 0..3u64 { if i != k { std.test.assert_msg(count_in(found[i].1, found[k].0) == 0, "word $i lit pixels of word $k") } } }
+        assert found[0].0[2] < found[1].0[0] && found[1].0[2] < found[2].0[0]
+        // Exactly at a word's end nothing is lit; exactly at the next word's start only that word is.
+        assert spoken_at(mut r, p, 300_000)?.0.is_empty()
+        let at_start = spoken_at(mut r, p, 700_000)?.0
+        assert !at_start.is_empty() && count_in(at_start, found[2].0) == at_start.len()
+        // Before the first word and while the caption holds after the last one, nothing is.
+        for t in [0i64, 99_999, 1_000_000, 1_200_000, 1_499_999] { std.test.assert_msg(spoken_at(mut r, p, t)?.0.is_empty(), "lit at $t") }
+    }
+}
+
+test "karaoke_turns_off_when_the_text_gains_or_loses_words" {
+    provide { Live, std.tasks.PoolTasks, std.Log.Null, nz.graphics.Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let r = Renderer.new()?
+        defer Renderer.close(move r)
+        // A line break between the words and spaces around them are no words of their own.
+        for (text, same) in [("Kůň úpěl", false), ("Kůň úpěl ódy navíc", false), ("Kůň úpěl  ódy", false), ("", false), ("Kůň\núpěl ódy", true), (" Kůň úpěl ódy", true)] {
+            let p = karaoke()?
+            nz.engine.qa.update(mut p, p.tracks[1].clips[0].id.clone(), "\"text\": ${std.json.encode(text)}")?
+            for t in [200_000i64, 550_000, 850_000] { std.test.assert_msg(spoken_at(mut r, p, t)?.0.is_empty() != same, "\"$text\" at $t") }
+        }
+    }
+}
+
+/// The part of the frame a scene hides the footage with.
+priv fn panel(three: str) -> Option<[f32; 4]> needs { Edits } fails { nz.model.Error, nz.engine.Error } {
+    let p = nz.model.Project.new("Panel")
+    let _ = nz.engine.qa.edit(mut p, "{\"type\": \"addGraphic\", \"startUs\": 0, \"durationUs\": 2000000, \"scene\": {\"three\": $three}}")?
+    for track in p.tracks {
+        for clip in track.clips { if words_and_person(p, clip, 1_000_000) is .Some(seen) { return seen.panel } }
+    }
+    fail nz.engine.Error.new("the scene draws nothing: $three")
+}
+
+/// A panel with its own background hides the head of the footage under it; a clear scene does not.
+test "a_scene_hides_the_head_only_where_its_own_background_covers_it" {
+    provide { Live, std.tasks.PoolTasks, std.Log.Null, nz.graphics.Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let there = r#""view": [0, 0, 1, 0.5], "objects": [{"type": "text", "text": "Word"}]"#
+        let dark = "\"background\": \"#101418\""
+        let .Some(top) = panel("{$dark, $there}")? else {
+            std.test.fail_msg("a scene with a background is no panel")
+            return
+        }
+        assert hides(top, [0.4, 0.2, 0.6, 0.3]) && hides(top, [0.4, -0.1, 0.6, 0.1]) && !hides(top, [0.4, 0.45, 0.6, 0.55])
+        assert panel("{$there}")? is .None
+        assert panel("{$dark, \"backgroundOpacity\": 0.5, $there}")? is .None
+        std.test.assert_msg(panel("{$dark, \"front\": \"person\", $there}")? is .None, "the speaker stands in front of it")
+    }
+}

@@ -1,0 +1,190 @@
+namespace nz.graphics.fields
+
+/// The speaker's head in a picture that nothing has moved: its middle, its top and its height down to the chin as shares of
+/// the frame, and how small the footage may be drawn and still be as wide as it.
+@derive(Copy, Eq, Show) pub struct Head {
+    pub x: f32
+    pub top: f32
+    pub height: f32
+    pub least: f32
+    /// The same middle, top and height as shares of the footage, which stay true when the edit moves or zooms it.
+    pub within: [f32; 3]
+}
+
+priv fn by_size(a: f32, b: f32) -> Ordering { nz.graphics.anim.order(a.to_f64(), b.to_f64()) }
+
+priv fn middle(move values: Vec<f32>) -> f32 {
+    values.sort_by { (a: f32, b: f32) -> Ordering => by_size(a, b) }
+    values[values.len() / 2]
+}
+
+/// The one head of several looks at a shot: its usual place and its highest top.
+pub fn Head.of(looks: [Option<Head>]) -> Option<Head> {
+    let heads: Vec<Head> = []
+    for look in looks { if look is .Some(h) { heads.push(h) } }
+    if heads.is_empty() { return .None }
+    let (top, own_top) = (heads[0].top, heads[0].within[1])
+    for h in heads {
+        top = std.f32.min(top, h.top)
+        own_top = std.f32.min(own_top, h.within[1])
+    }
+    .Some(Head {
+        x: middle([h.x for h in heads]), top, height: middle([h.height for h in heads]), least: middle([h.least for h in heads])
+        within: [middle([h.within[0] for h in heads]), own_top, middle([h.within[2] for h in heads])]
+    })
+}
+
+/// A shot of the footage from a moment of its file on, and the speaker's head in it.
+@derive(Eq, Show) pub struct Shot {
+    pub asset_id: str
+    pub source_us: i64
+    pub head: Option<Head>
+    /// The middle of a head that goes through the shot, as shares of the footage at times of its file.
+    pub walk: Vec<(i64, f32)>
+    pub long_us: i64
+}
+
+/// How far the middle of a head may go from its place and still stay there.
+priv const STAYS: f32 = 0.025
+
+/// How far the point `k` is off the straight line between the ends.
+priv fn off_line(points: [(i64, f32)], k: u64) -> f32 {
+    let (first, last) = (points[0], points[points.len - 1])
+    (points[k].1 - first.1 - (last.1 - first.1) * (points[k].0 - first.0).to_f32() / (last.0 - first.0).to_f32()).abs()
+}
+
+priv fn bend(points: [(i64, f32)], mut out: Vec<(i64, f32)>) {
+    if points.len < 3 { return }
+    let far: u64 = 1
+    for k in 2..points.len - 1 { if off_line(points, k) >= off_line(points, far) { far = k } }
+    if !(off_line(points, far) > STAYS) { return }
+    bend(points[0..far + 1], mut out)
+    out.push(points[far])
+    bend(points[far..points.len], mut out)
+}
+
+/// The least points between which the middle of the head goes straight, none for one that stays about its place.
+pub fn Shot.walk(looks: [(i64, Option<Head>)]) -> Vec<(i64, f32)> {
+    let seen: Vec<(i64, f32)> = []
+    let (low, high) = (std.f32.MAX, std.f32.MIN)
+    for look in looks {
+        let .Some(h) = look.1 else { continue }
+        seen.push((look.0, h.within[0]))
+        low = std.f32.min(low, h.within[0])
+        high = std.f32.max(high, h.within[0])
+    }
+    if seen.len() < 2 { return [] }
+    let last = seen[seen.len() - 1]
+    if high - low <= 2.0 * STAYS || seen[0].0 == last.0 { return [] }
+    let out: Vec<(i64, f32)> = [seen[0]]
+    bend(seen, mut out)
+    out.push(last)
+    out.sort_by { (a: (i64, f32), b: (i64, f32)) -> Ordering => a.0.cmp(b.0) }
+    out
+}
+
+priv fn short(v: f32) -> nz.serde.Value { nz.serde.Value.from_f64(std.f64.round(v.to_f64() * 1000.0) / 1000.0) }
+
+priv fn whole_number(n: i64) -> nz.serde.Value { if n < 0 { nz.serde.Value.Signed(n) } else { nz.serde.Value.Unsigned(n.to_u64()) } }
+
+/// Writes the shots into the scene's fields: the head seen longest, which the layout follows, and where it is in each.
+pub fn keep_shots(mut fields: nz.serde.Value, shots: [Shot]) {
+    let _ = fields.edit_object { mut m =>
+        let _ = m.remove("shots")
+        let main: Option<u64> = .None
+        for k in 0..shots.len {
+            if shots[k].head.is_none() { continue }
+            if main is .Some(was) && shots[was].long_us > shots[k].long_us { continue }
+            main = .Some(k)
+        }
+        if main is .Some(k) && shots[k].head is .Some(h) { m.insert("head", nz.serde.Value.List([short(h.x), short(h.top), short(h.height), short(h.least)])) }
+        if shots.len > 0 { m.insert("shots", nz.serde.Value.List([shot_value(s) for s in shots])) }
+    }
+}
+
+priv fn shot_value(s: Shot) -> nz.serde.Value {
+    let m = nz.serde.Sorted.new<nz.serde.Value>()
+    m.insert("asset", nz.serde.Value.Text(s.asset_id.clone()))
+    m.insert("us", whole_number(s.source_us))
+    if s.head is .Some(h) {
+        m.insert("head", nz.serde.Value.List([short(h.within[0]), short(h.within[1]), short(h.within[2])]))
+        if !s.walk.is_empty() { m.insert("walk", nz.serde.Value.List([nz.serde.Value.List([whole_number(p.0), short(p.1)]) for p in s.walk])) }
+    }
+    nz.serde.Value.Object(m)
+}
+
+/// A shot as the scene keeps it.
+struct ShotSpec { asset: str, us: i64, head: Option<[f32; 3]> = .None, walk: Vec<(i64, f32)> = [] }
+
+priv fn signed(v: nz.serde.Value) -> i64 fails { nz.model.Error } {
+    match v {
+        .Unsigned(n) if n <= 9223372036854775807 => n.to_i64()
+        .Signed(n) => n
+        .Unsigned(_) => fail bad("invalid value: integer `$v`, expected i64")
+        _ => fail nz.graphics.scene.wrong(v, "i64")
+    }
+}
+
+priv fn step(v: nz.serde.Value) -> (i64, f32) fails { nz.model.Error } {
+    let .Some(pair) = v.as_list() else { fail nz.graphics.scene.wrong(v, "a tuple of size 2") }
+    if pair.is_empty() { fail bad("invalid length 0, expected a tuple of size 2") }
+    let us = signed(pair[0])?
+    if pair.len() == 1 { fail bad("invalid length 1, expected a tuple of size 2") }
+    let x = nz.graphics.scene.float(pair[1])?
+    if pair.len() > 2 { fail bad("invalid length ${pair.len()}, expected fewer elements in array") }
+    (us, x)
+}
+
+fn ShotSpec.read(v: nz.serde.Value) -> ShotSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["asset", "us", "head", "walk"]
+    if v is .List(all) && all.len() < 3 { fail bad("invalid length ${all.len()}, expected struct ShotSpec with 4 elements") }
+    let m = nz.graphics.scene.fields_of(v, "ShotSpec", names, 0)?
+    let out = ShotSpec { asset: "", us: 0 }
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "asset" => { out.asset = nz.graphics.scene.text(held)? }
+            "us" => { out.us = signed(held)? }
+            "head" => {
+                if held.is_null() { continue }
+                let n = nz.graphics.scene.numbers(held, 3)?
+                out.head = .Some([n[0], n[1], n[2]])
+            }
+            "walk" => { for p in nz.graphics.scene.items(held)? { out.walk.push(step(p)?) } }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    for name in ["asset", "us"] { if m.find(name).is_none() { fail nz.graphics.scene.missing(name) } }
+    out
+}
+
+/// The head in a shot of the footage; `Nobody` in one without a head and `Unknown` where nobody looked.
+@derive(Copy, Eq) enum Seen { Unknown, Nobody, Head([f32; 3]) }
+
+/// The head in the shot of the file `asset_id` at `source_us`, as shares of the footage.
+fn Built.shot(b: Built, asset_id: str, source_us: i64) -> Seen {
+    let (now, first): (Option<u64>, Option<u64>) = (.None, .None)
+    for k in 0..b.shots.len() {
+        let s: view ShotSpec = b.shots[k]
+        if s.asset != asset_id { continue }
+        if s.us <= source_us.saturating_add(1) && !(now is .Some(was) && b.shots[was].us > s.us) { now = .Some(k) }
+        if !(first is .Some(was) && b.shots[was].us <= s.us) { first = .Some(k) }
+    }
+    let at: Option<u64> = if now.is_some() { now } else { first }
+    let .Some(k) = at else { return .Unknown }
+    let s: view ShotSpec = b.shots[k]
+    let .Some(head) = s.head else { return .Nobody }
+    .Head([walked(s.walk, source_us) ?? head[0], head[1], head[2]])
+}
+
+@overflow(wrap)
+priv fn walked(walk: Vec<(i64, f32)>, source_us: i64) -> Option<f32> {
+    if walk.is_empty() { return .None }
+    let next: u64 = 0
+    while next < walk.len() && walk[next].0 <= source_us { next += 1 }
+    if next == 0 { return .Some(walk[0].1) }
+    let a = walk[next - 1]
+    if next == walk.len() { return .Some(a.1) }
+    let b = walk[next]
+    .Some(a.1 + (b.1 - a.1) * (source_us - a.0).to_f32() / std.num.max(b.0 - a.0, 1).to_f32())
+}

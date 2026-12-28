@@ -1,8 +1,8 @@
 namespace nz.graphics.scene
 
-priv fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
+fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
 
-priv fn wrong(v: nz.serde.Value, expected: str) -> nz.model.Error { bad("invalid type: ${found(v)}, expected $expected") }
+fn wrong(v: nz.serde.Value, expected: str) -> nz.model.Error { bad("invalid type: ${found(v)}, expected $expected") }
 
 priv fn found(v: nz.serde.Value) -> str {
     match v {
@@ -38,28 +38,28 @@ priv fn listed(items: [nz.serde.Value], what: str, names: [str], needed: u64) ->
     nz.serde.Value.Object(out)
 }
 
-priv fn text(v: nz.serde.Value) -> str fails { nz.model.Error } {
+fn text(v: nz.serde.Value) -> str fails { nz.model.Error } {
     if v is .Text(s) { s.clone() } else { fail wrong(v, "a string") }
 }
 
-priv fn some_text(v: nz.serde.Value) -> Option<str> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(text(v)?) } }
+fn some_text(v: nz.serde.Value) -> Option<str> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(text(v)?) } }
 
-priv fn flag(v: nz.serde.Value) -> bool fails { nz.model.Error } { if v is .Bool(b) { b } else { fail wrong(v, "a boolean") } }
+fn flag(v: nz.serde.Value) -> bool fails { nz.model.Error } { if v is .Bool(b) { b } else { fail wrong(v, "a boolean") } }
 
-priv fn some_flag(v: nz.serde.Value) -> Option<bool> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(flag(v)?) } }
+fn some_flag(v: nz.serde.Value) -> Option<bool> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(flag(v)?) } }
 
-priv fn double(v: nz.serde.Value) -> f64 fails { nz.model.Error } { v.as_f64() ?? fail wrong(v, "f64") }
+fn double(v: nz.serde.Value) -> f64 fails { nz.model.Error } { v.as_f64() ?? fail wrong(v, "f64") }
 
-priv fn some_double(v: nz.serde.Value) -> Option<f64> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(double(v)?) } }
+fn some_double(v: nz.serde.Value) -> Option<f64> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(double(v)?) } }
 
-priv fn float(v: nz.serde.Value) -> f32 fails { nz.model.Error } {
+fn float(v: nz.serde.Value) -> f32 fails { nz.model.Error } {
     match v { .Unsigned(n) => n.to_f32(), .Signed(n) => n.to_f32(), .Float(x) => x.to_f32(), _ => fail wrong(v, "f32") }
 }
 
-priv fn some_float(v: nz.serde.Value) -> Option<f32> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(float(v)?) } }
+fn some_float(v: nz.serde.Value) -> Option<f32> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(float(v)?) } }
 
 /// A whole number of at most `most`, which serde calls `kind`.
-priv fn whole(v: nz.serde.Value, most: u64, kind: str) -> u64 fails { nz.model.Error } {
+fn whole(v: nz.serde.Value, most: u64, kind: str) -> u64 fails { nz.model.Error } {
     match v {
         .Unsigned(n) if n <= most => n
         .Unsigned(_) | .Signed(_) => fail bad("invalid value: ${found(v)}, expected $kind")
@@ -67,31 +67,31 @@ priv fn whole(v: nz.serde.Value, most: u64, kind: str) -> u64 fails { nz.model.E
     }
 }
 
-priv fn some_whole(v: nz.serde.Value, most: u64, kind: str) -> Option<u64> fails { nz.model.Error } {
+fn some_whole(v: nz.serde.Value, most: u64, kind: str) -> Option<u64> fails { nz.model.Error } {
     if v.is_null() { .None } else { .Some(whole(v, most, kind)?) }
 }
 
-priv fn some_u16(v: nz.serde.Value) -> Option<u16> fails { nz.model.Error } {
+fn some_u16(v: nz.serde.Value) -> Option<u16> fails { nz.model.Error } {
     match some_whole(v, 65_535, "u16")? { .Some(n) => .Some(n.to_u16()), .None => .None }
 }
 
-priv fn some_u32(v: nz.serde.Value) -> Option<u32> fails { nz.model.Error } {
+fn some_u32(v: nz.serde.Value) -> Option<u32> fails { nz.model.Error } {
     match some_whole(v, 4_294_967_295, "u32")? { .Some(n) => .Some(n.to_u32()), .None => .None }
 }
 
-priv fn items(v: nz.serde.Value) -> view Vec<nz.serde.Value> from { v } fails { nz.model.Error } {
+fn items(v: nz.serde.Value) -> view Vec<nz.serde.Value> from { v } fails { nz.model.Error } {
     let .Some(list) = v.as_list() else { fail wrong(v, "a sequence") }
     list
 }
 
-priv fn floats(v: nz.serde.Value) -> Vec<f32> fails { nz.model.Error } {
+fn floats(v: nz.serde.Value) -> Vec<f32> fails { nz.model.Error } {
     let out: Vec<f32> = []
     for item in items(v)? { out.push(float(item)?) }
     out
 }
 
 /// Exactly `n` numbers.
-priv fn numbers(v: nz.serde.Value, n: u64) -> Vec<f32> fails { nz.model.Error } {
+fn numbers(v: nz.serde.Value, n: u64) -> Vec<f32> fails { nz.model.Error } {
     let .Some(list) = v.as_list() else { fail wrong(v, "an array of length $n") }
     let out: Vec<f32> = []
     for i in 0..std.num.min(n, list.len()) { out.push(float(list[i])?) }
@@ -100,29 +100,29 @@ priv fn numbers(v: nz.serde.Value, n: u64) -> Vec<f32> fails { nz.model.Error } 
     out
 }
 
-priv fn pair(v: nz.serde.Value) -> [f32; 2] fails { nz.model.Error } {
+fn pair(v: nz.serde.Value) -> [f32; 2] fails { nz.model.Error } {
     let n = numbers(v, 2)?
     [n[0], n[1]]
 }
 
-priv fn some_pair(v: nz.serde.Value) -> Option<[f32; 2]> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(pair(v)?) } }
+fn some_pair(v: nz.serde.Value) -> Option<[f32; 2]> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(pair(v)?) } }
 
-priv fn four(v: nz.serde.Value) -> [f32; 4] fails { nz.model.Error } {
+fn four(v: nz.serde.Value) -> [f32; 4] fails { nz.model.Error } {
     let n = numbers(v, 4)?
     [n[0], n[1], n[2], n[3]]
 }
 
-priv fn no_variant(name: str) -> nz.model.Error { bad("data did not match any variant of untagged enum $name") }
+fn no_variant(name: str) -> nz.model.Error { bad("data did not match any variant of untagged enum $name") }
 
-priv fn at_time(v: nz.serde.Value) -> At fails { nz.model.Error } {
+fn at_time(v: nz.serde.Value) -> At fails { nz.model.Error } {
     if v.as_f64() is .Some(s) { return At.Secs(s) }
     if v is .Text(e) { At.Expr(e.clone()) } else { fail no_variant("At") }
 }
 
-priv fn some_at(v: nz.serde.Value) -> Option<At> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(at_time(v)?) } }
+fn some_at(v: nz.serde.Value) -> Option<At> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(at_time(v)?) } }
 
 /// The object `v` is, or the fields a list gives in their order.
-priv fn fields_of(v: nz.serde.Value, what: str, names: [str], needed: u64) -> nz.serde.Sorted<nz.serde.Value> fails { nz.model.Error } {
+fn fields_of(v: nz.serde.Value, what: str, names: [str], needed: u64) -> nz.serde.Sorted<nz.serde.Value> fails { nz.model.Error } {
     match v {
         .Object(m) => m.clone()
         .List(list) => {
@@ -133,7 +133,7 @@ priv fn fields_of(v: nz.serde.Value, what: str, names: [str], needed: u64) -> nz
     }
 }
 
-priv fn missing(name: str) -> nz.model.Error { bad("missing field `$name`") }
+fn missing(name: str) -> nz.model.Error { bad("missing field `$name`") }
 
 priv fn key(v: nz.serde.Value) -> Key fails { nz.model.Error } {
     let names: Vec<str> = ["at", "value", "ease"]
@@ -163,7 +163,7 @@ fn anim(v: nz.serde.Value) -> AnimSpec fails { nz.model.Error } {
     AnimSpec.Keys(keys)
 }
 
-priv fn some_anim(v: nz.serde.Value) -> Option<AnimSpec> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(anim(v)?) } }
+fn some_anim(v: nz.serde.Value) -> Option<AnimSpec> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(anim(v)?) } }
 
 priv fn preset_fields(v: nz.serde.Value) -> Preset fails { nz.model.Error } {
     let names: Vec<str> = ["preset", "at", "dur", "stagger", "from", "distance", "ease", "fromValue"]

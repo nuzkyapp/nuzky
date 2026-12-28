@@ -1,0 +1,363 @@
+/// Colour fields: the picture divided into large flat fields of which the video is one, with big drawings and words in
+/// them. An agent writes what each beat changes; Nuzky lays every beat out, picks readable colours and moves everything
+/// that differs along one curve, so fields and video always share their edges and nothing fades.
+namespace nz.graphics.fields
+
+/// How long fields, video and things take to their next place, and how long before its word a beat starts, so that most of
+/// the way is behind it on the word.
+priv const MOVE_S: f64 = 0.85
+priv const LEAD_S: f64 = 0.45
+/// How far fields and video reach past the frame, so no edge of theirs shows at its rim.
+priv const PAST: f32 = 2.0
+priv const LINE_HEIGHT: f32 = 1.06
+priv const WEIGHT: u16 = 640
+priv const SMALL_WEIGHT: u16 = 620
+pub const MAX_FIELDS: u64 = 32
+/// The least contrast between a field and its words.
+priv const CONTRAST: f32 = 4.5
+
+/// The four colours of a scene.
+@derive(Copy) struct Palette { dark: [f32; 3], main: [f32; 3], accent: [f32; 3], light: [f32; 3] }
+
+priv fn linear_light(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+priv fn luminance(c: [f32; 3]) -> f32 { 0.2126 * linear_light(c[0]) + 0.7152 * linear_light(c[1]) + 0.0722 * linear_light(c[2]) }
+
+/// The WCAG contrast ratio of two colours.
+fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (x, y) = (luminance(a), luminance(b))
+    (std.f32.max(x, y) + 0.05) / (std.f32.min(x, y) + 0.05)
+}
+
+priv fn hex(text: str) -> Option<[f32; 3]> {
+    if text.len() != 4 && text.len() != 7 || !text.starts_with("#") { return .None }
+    for i in 1..text.len() {
+        let b = text.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F') { return .None }
+    }
+    let c = nz.model.parse_color(text)
+    .Some([c[0], c[1], c[2]])
+}
+
+priv fn scaled(c: [f32; 3], k: f32) -> [f32; 3] { [c[0] * k, c[1] * k, c[2] * k] }
+
+priv fn apart(a: [f32; 3], b: [f32; 3]) -> f32 { (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs() }
+
+fn Palette.of(colors: [str]) -> Palette fails { nz.model.Error } {
+    let given: Vec<[f32; 3]> = []
+    for c in colors {
+        let .Some(one) = hex(c) else { fail bad("fields.colors: \"$c\" is not #RRGGBB") }
+        given.push(one)
+    }
+    if given.len() != 3 && given.len() != 4 { fail bad("fields.colors takes 3 or 4 colours: dark, main, accent and light") }
+    let dark: [f32; 3] = given[0]
+    while luminance(dark) > 0.035 { dark = scaled(dark, 0.94) }
+    let light: [f32; 3] = if given.len() > 3 { given[3] } else { mix(given[1], [1.0, 1.0, 1.0], 0.8) }
+    let made = Palette { dark, main: given[1], accent: given[2], light }
+    for _ in 0..12u64 {
+        let lighter = mix(made.light, [1.0, 1.0, 1.0], 0.7)
+        if contrast(made.dark, made.main) >= CONTRAST + 0.2 || contrast(lighter, made.main) >= CONTRAST + 0.2 { break }
+        made.main = scaled(made.main, 0.97)
+    }
+    made
+}
+
+fn Palette.named(p: Palette, name: str) -> Option<[f32; 3]> {
+    match name { "dark" => .Some(p.dark), "main" => .Some(p.main), "accent" => .Some(p.accent), "light" => .Some(p.light), _ => hex(name) }
+}
+
+/// `own` or as little of the way to `end` as makes it read on `field`.
+priv fn readable(own: [f32; 3], end: [f32; 3], field: [f32; 3]) -> [f32; 3] {
+    for k in 0..=10u64 {
+        let c = mix(own, end, k.to_f32() / 10.0)
+        if contrast(c, field) >= CONTRAST + 0.2 { return c }
+    }
+    end
+}
+
+/// The colour of words on a field, readable whatever the field is.
+fn Palette.on(p: Palette, field: [f32; 3]) -> [f32; 3] {
+    let (light, dark) = (readable(p.light, [1.0, 1.0, 1.0], field), readable(p.dark, [0.0, 0.0, 0.0], field))
+    let (by_light, by_dark) = (contrast(light, field), contrast(dark, field))
+    if by_light >= CONTRAST && by_dark >= CONTRAST {
+        if apart(dark, p.dark) + 0.05 < apart(light, p.light) || contrast(p.dark, field) > 1.6 * contrast(p.light, field) { return dark }
+    }
+    if by_light >= CONTRAST { return light }
+    if by_dark >= CONTRAST { return dark }
+    if by_light > by_dark { light } else { dark }
+}
+
+priv fn too_close(c: [f32; 3], field: [f32; 3]) -> bool { apart(c, field) < 0.3 || contrast(c, field) < 1.35 }
+
+fn Palette.tones(p: Palette, field: [f32; 3]) -> Tones {
+    let text = p.on(field)
+    let accent = text
+    for c in [p.accent, p.light, p.main, p.dark] {
+        if !too_close(c, field) {
+            accent = c
+            break
+        }
+    }
+    Tones { field, text, accent, paper: mix(p.light, [1.0, 1.0, 1.0], 0.75) }
+}
+
+priv fn quad(r: [f32; 4]) -> [[f32; 2]; 4] { [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]] }
+
+/// A line laid out on its own; `id` names it for the pictures drawn from it.
+struct Line { id: u64, layout: nz.graphics.text.TextLayout }
+
+fn Line.new(move layout: nz.graphics.text.TextLayout) -> Line { Line { id: std.sync.next_unique_id(), layout } }
+
+/// Words at one size, each line laid out on its own so it can rise from behind its edge.
+struct Words { lines: Vec<Line> = [], size: f32, cut: bool = false }
+
+fn Words.height(w: Words) -> f32 { ((std.num.max(w.lines.len(), 1) - 1).to_f32() * LINE_HEIGHT + 0.98) * w.size }
+
+fn Words.width(w: Words) -> f32 {
+    let wide: f32 = 0.0
+    for l in w.lines { wide = std.f32.max(wide, l.layout.w) }
+    wide
+}
+
+/// Where the line `n` of words of `size` stands, below their top.
+priv fn baseline(size: f32, n: u64) -> f32 { (0.74 + n.to_f32() * LINE_HEIGHT) * size }
+
+priv fn style(family: str, size: f32, tight: f32) -> nz.graphics.text.TextStyle {
+    nz.graphics.text.TextStyle {
+        family: family.clone(), size, min_size: size, max_lines: 1, tracking: -0.014 * tight, line_height: LINE_HEIGHT, align: 0.0, tnum: false
+        balance: true, ellipsis: false
+    }
+}
+
+priv fn chars_of(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// A one-letter preposition or conjunction stays with the word after it, as Czech and its neighbours want, and a number
+/// stays whole and keeps its unit.
+priv fn bound(text: str) -> str {
+    let out: str = ""
+    let words = nz.unicode.split_whitespace(text)
+    for k in 0..words.len() {
+        let word: view str = words[k]
+        out.push(word)
+        if k + 1 == words.len() { break }
+        let next: view str = words[k + 1]
+        let short = chars_of(word) == 1 && nz.unicode.char.is_alphabetic(std.text.decode_char(word, 0).c)
+        let number = is_digit(word.byte(word.len() - 1)) && (is_digit(next.byte(0)) || next.byte(0) == '%' || chars_of(next) <= 2)
+        out.push(if short || number { "\u{a0}" } else { " " })
+    }
+    out
+}
+
+/// How large words may be and the room they have.
+@derive(Copy) priv struct Fit { weight: u16, room: [f32; 2], largest: f32, smallest: f32, lines: u64 }
+
+/// The words as large as they fit the room: on the fewest lines unless one more makes them clearly larger.
+priv fn fit(mut fonts: nz.text.Fonts, text: str, family: str, f: Fit) -> Words needs { nz.text.Type } {
+    let run = nz.graphics.text.Run { text: bound(text), color: [1.0, 1.0, 1.0, 1.0], weight: f.weight }
+    let best: Option<(f32, nz.graphics.text.TextLayout)> = .None
+    for lines in 1..=f.lines {
+        let largest = std.f32.max(std.f32.min(f.largest, f.room[1] / ((lines - 1).to_f32() * LINE_HEIGHT + 0.98)), f.smallest)
+        let own = nz.graphics.text.TextStyle { max_lines: lines, min_size: f.smallest, ellipsis: true, ..style(family, largest, 1.0) }
+        let laid = nz.graphics.text.lay_out(mut fonts, [run.clone()], own, f.room[0], .None)
+        let size = if laid.cut { 0.0 } else { laid.size }
+        let was: f32 = if best is .Some(b) { b.0 * 1.04 } else { -1.0 }
+        if size > was { best = .Some((size, laid)) }
+    }
+    let .Some((_, laid)) = best else { return Words { size: f.smallest } }
+    let shown: str = ""
+    for r in laid.runs { shown.push(r.text) }
+    let words = nz.unicode.split_whitespace(shown)
+    let count: u64 = 0
+    for k in 0..std.num.min(words.len(), laid.word_line.len()) { count = std.num.max(count, laid.word_line[k] + 1) }
+    let lines = Vec.filled<str>(if words.is_empty() { 0 } else { std.num.max(count, 1) }, "")
+    for k in 0..words.len() {
+        let line = if k < laid.word_line.len() { laid.word_line[k] } else { 0 }
+        if !lines[line].is_empty() { lines[line].push(" ") }
+        lines[line].push(words[k])
+    }
+    let own = style(family, laid.size, 1.0)
+    let out: Vec<Line> = []
+    for line in lines {
+        let run = nz.graphics.text.Run { text: line.clone(), color: [1.0, 1.0, 1.0, 1.0], weight: f.weight }
+        out.push(Line.new(nz.graphics.text.lay_out(mut fonts, [run], own, 1e5, .None)))
+    }
+    Words { lines: out, size: laid.size, cut: laid.cut }
+}
+
+struct Cell {
+    rect: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    color: [f32; 3] = [0.0, 0.0, 0.0]
+    value: Option<Counted> = .None
+    /// The part of the field its number takes, in the accent colour.
+    share: Option<f32> = .None
+    words: Option<(Words, [f32; 2])> = .None
+    text: str = ""
+    draw: Option<Drawing> = .None
+    /// The middle and the side of the drawing.
+    place: [f32; 3] = [0.0, 0.0, 0.0]
+    /// When it opens, for a cell with a time of its own.
+    at: Option<f64> = .None
+}
+
+struct Counted { value: f64, decimals: u64, prefix: str, suffix: str, size: f32 = 0.0, at: [f32; 2] }
+
+fn Counted.text(c: Counted, value: f64) -> str {
+    let shown = std.text.fmt_f64_fixed_ties_even(value, std.num.min(c.decimals, 6))
+    let dot = std.text.find_byte_in(shown, 0, shown.len(), '.')
+    let from: u64 = if shown.starts_with("-") { 1 } else { 0 }
+    let out = c.prefix.clone()
+    out.push(shown[0..from])
+    for k in from..dot {
+        if k > from && (dot - k) % 3 == 0 && dot - from > 4 { out.push("\u{a0}") }
+        out.push(shown[k..k + 1])
+    }
+    if dot < shown.len() {
+        out.push(if c.suffix.contains("Kč") || c.prefix.is_empty() { "," } else { "." })
+        out.push(shown[dot + 1..shown.len()])
+    }
+    out.push(c.suffix)
+    out
+}
+
+struct Thing {
+    draw: Drawing
+    x: nz.graphics.three.expr.Num
+    y: nz.graphics.three.expr.Num
+    size: nz.graphics.three.expr.Num
+    turn: nz.graphics.three.expr.Num
+    open: nz.graphics.three.expr.Num
+    count: u64
+    /// Where its eyes look; at the speaker without.
+    look: Option<[f32; 2]>
+    /// Its first place among all the things Nuzky places, and how many places there are.
+    slot: (u64, u64)
+}
+
+/// One beat laid out, in canvas pixels.
+struct Beat {
+    /// When it starts to move and when it is there.
+    start: f64
+    at: f64
+    video: [[f32; 2]; 4]
+    /// Above this the speaker's head stands before the fields and the room behind them is gone.
+    room: f32 = -2.0
+    /// Where the light field above the room shows, as the top of a beam does.
+    beam: bool = false
+    base: [f32; 3]
+    /// The field under the things.
+    ground: [f32; 3]
+    title: Option<(Words, [f32; 2])> = .None
+    title_text: str = ""
+    note: Option<(Words, [f32; 2])> = .None
+    cells: Vec<Cell> = []
+    cell_key: str = ""
+    things: nz.serde.Sorted<Thing>
+    /// Where the things' own 0 to 100 is.
+    stage: [f32; 4]
+    /// Where the top of the speaker's head goes and how large the head is wanted.
+    aim: Option<Aim> = .None
+}
+
+/// `cover` is what the footage has to cover.
+@derive(Copy, Eq) struct Aim { head: [f32; 2], height: f32, cover: [f32; 4] }
+
+/// Words of a beat for what checks a graphic.
+struct Told { name: str, text: str, from: f64, until: f64, rect: [f32; 4], size: f32, cut: bool }
+
+/// A scene's `fields`, checked and laid out.
+pub struct Built {
+    priv canvas: [f32; 2]
+    priv family: str
+    priv palette: Palette
+    priv texture: f32
+    priv head: [f32; 3]
+    priv shots: Vec<ShotSpec>
+    priv beats: Vec<Beat>
+    priv order: Vec<str>
+    priv end: f64
+    priv texts: Vec<Told>
+}
+
+/// One field as the GPU draws it: its corners clockwise from the top left, its colour and that of the words on it.
+@derive(Copy, Eq) pub struct Field {
+    pub corners: [[f32; 2]; 4]
+    pub color: [f32; 3]
+    pub on: [f32; 3]
+    /// Darkened with the footage while its light is off.
+    pub lit: bool
+}
+
+/// A scene at one moment. `Frame.close` lets go of it.
+pub linear struct Frame {
+    pub canvas: [f32; 2]
+    pub seconds: f32
+    pub fields: Vec<Field>
+    pub video: [[f32; 2]; 4]
+    pub room: f32
+    /// How far the room is below the top of the head, which only shows with the speaker's outline.
+    pub overhang: f32
+    pub dim: f32
+    pub shade: [f32; 3]
+    pub texture: f32
+    /// The height of the head as a share of the frame: a large face needs more blur to leave the texture.
+    pub close: f32
+    /// The shot has no head to stand over the edge, or one the footage itself cuts off.
+    pub faceless: bool
+    /// The things and the words, each a picture and where it is in canvas pixels.
+    pub over: Option<nz.graphics.Drawn>
+    pub over_at: [f32; 4]
+    pub ink: Option<nz.graphics.Drawn>
+    pub ink_at: [f32; 4]
+    /// The footage, small and blurred, for the texture of the fields.
+    pub ground: Option<nz.graphics.Drawn>
+    /// How far the video has left the frame it had to itself, 0 to 1.
+    pub apart: f32
+    /// Where the footage is: the bars round it belong to the fields. `.None` when something else shows round it.
+    pub footage: Option<[[f32; 2]; 4]>
+}
+
+pub fn Frame.close(move f: Frame) {
+    let Frame { over, ink, ground, .. } = move f
+    if move over is .Some(d) { nz.graphics.Drawn.close(move d) }
+    if move ink is .Some(d) { nz.graphics.Drawn.close(move d) }
+    if move ground is .Some(d) { nz.graphics.Drawn.close(move d) }
+}
+
+/// Raises the room over a `share` of the head, all of it when nobody was cut out to stand before the fields.
+pub fn Frame.raise_room(mut f: Frame, share: f32) { f.room -= f.overhang * share }
+
+/// Whether the footage, `high` tall, ends in the head whose top is `below` its own: there is no more of it to show.
+pub fn cut_off(below: f32, high: f32) -> bool { below < 0.012 * high }
+
+/// The edge of a picture `side` long for a place just past it.
+priv fn from_edge(at: f32, side: f32) -> f32 {
+    if (at + PAST).abs() < 0.01 { 0.0 } else if (at - side - PAST).abs() < 0.01 { side } else { at }
+}
+
+/// Just past the edge for a place on it, so no soft rim shows there.
+priv fn past_edge(at: f32, side: f32) -> f32 {
+    if at.abs() < 0.01 { -PAST } else if (at - side).abs() < 0.01 { side + PAST } else { at }
+}
+
+/// The one curve of edges, and the one of words and eyes that open.
+priv fn bezier(p: [f64; 4], x: f64) -> f64 {
+    if x <= 0.0 || x >= 1.0 { return std.f64.clamp(x, 0.0, 1.0) }
+    let (low, high): (f64, f64) = (0.0, 1.0)
+    for _ in 0..24u64 {
+        let mid = (low + high) / 2.0
+        if on_curve(p[0], p[2], mid) < x { low = mid } else { high = mid }
+    }
+    on_curve(p[1], p[3], (low + high) / 2.0)
+}
+
+priv fn on_curve(a: f64, b: f64, t: f64) -> f64 { 3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t }
+
+priv fn moving(t: f64, from: f64, dur: f64) -> f32 { bezier([0.72, 0.0, 0.12, 1.0], (t - from) / dur).to_f32() }
+
+priv fn rising(t: f64, from: f64, dur: f64) -> f32 { bezier([0.16, 0.9, 0.2, 1.0], (t - from) / dur).to_f32() }

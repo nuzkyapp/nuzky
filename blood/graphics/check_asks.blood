@@ -1,0 +1,200 @@
+namespace nz.graphics.check
+
+/// The clips of the captions that show, those that play between `from` and `to` alone when both are given.
+@overflow(wrap)
+priv fn caption_ids(project: nz.model.Project, during: Option<(i64, i64)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for track in project.tracks {
+        if !track.is_captions() || track.hidden { continue }
+        for c in track.clips {
+            if during is .Some(d) && !(c.start_us < d.1 && c.start_us + c.duration_us > d.0) { continue }
+            out.push(c.id.clone())
+        }
+    }
+    out
+}
+
+/// What the flat part of a graphic is looked at with before the captions are measured, which holds no lock.
+priv struct Plan { moments: Vec<f64>, times_us: Vec<i64>, u_px: f32, during: (i64, i64) }
+
+priv fn plan(mut s: nz.graphics.Studio, a: nz.graphics.Asked, clip: nz.model.Clip) -> Option<Plan> needs { nz.graphics.Libraries } {
+    let key = s.laid_in(a)
+    let laid = s.laid(key)?
+    let g = graphic(laid, a, clip)
+    let moments = moments(laid)
+    let times_us: Vec<i64> = [g.time_us(t) for t in moments]
+    .Some(Plan { moments, times_us, u_px: laid.u_px, during: (g.time_us(0.0), g.time_us(laid.duration)) })
+}
+
+priv fn flat(mut s: nz.graphics.Studio, a: nz.graphics.Asked, clip: nz.model.Clip, p: Plan, captions: Vec<Vec<[f32; 4]>>) -> Vec<nz.model.edit.Finding> needs { nz.graphics.Libraries } {
+    let key = s.laid_in(a)
+    let .Some(laid) = s.laid(key) else { return [] }
+    graphic(laid, a, clip).findings(p.moments, captions)
+}
+
+/// What an agent should fix in the graphic `clip` as it plays on `project`, looked at its keyframes and every 250 ms of its
+/// scene, at most 64 moments.
+pub fn findings(project: nz.model.Project, clip: nz.model.Clip) -> Vec<nz.model.edit.Finding> needs { nz.graphics.Kept, nz.graphics.Stage, nz.graphics.Libraries } {
+    let out: Vec<nz.model.edit.Finding> = []
+    let .Some(a) = nz.graphics.asked_of(project, clip) else { return out }
+    let h = nz.graphics.Kept.share()
+    defer nz.graphics.Handle.release(move h)
+    if h.studio.with_mutex({ mut s => plan(mut s, a, clip) }) is .Some(p) {
+        let ids = caption_ids(project, .Some(p.during))
+        let captions: Vec<Vec<[f32; 4]>> = []
+        for t in p.times_us {
+            let u = p.u_px
+            captions.push(if ids.is_empty() { [] } else { [[b[0] / u, b[1] / u, b[2] / u, b[3] / u] for b in nz.graphics.Stage.boxes(project, ids, t)] })
+        }
+        out = h.studio.with_mutex({ mut s => flat(mut s, a, clip, p, captions) })
+    }
+    if nz.model.scene.has_three(clip) {
+        let captions = three_captions(project, clip, a.parts)
+        for f in h.studio.with_mutex({ mut s => three(mut s, a, captions) }) { out.push(f.clone()) }
+    }
+    if nz.model.scene.has_fields(clip) { for f in h.studio.with_mutex({ mut s => fields(mut s, a) }) { out.push(f.clone()) } }
+    out
+}
+
+/// Where the captions are on the frame over the scene, as shares of it.
+@overflow(wrap)
+priv fn three_captions(project: nz.model.Project, clip: nz.model.Clip, parts: nz.model.scene.Parts) -> nz.graphics.three.Captions needs { nz.graphics.Stage } {
+    let ids = caption_ids(project, .None)
+    let step_us = parts.scene_us / 60
+    let out = nz.graphics.three.Captions { step_us, boxes: [] }
+    if ids.is_empty() { return out }
+    let canvas = nz.graphics.canvas_size(project)
+    let start = clip.start_us - parts.offset_us
+    for k in 0..60i64 {
+        let found = nz.graphics.Stage.boxes(project, ids, start + k * step_us + step_us / 2)
+        out.boxes.push([[b[0] / canvas[0], b[1] / canvas[1], b[2] / canvas[0], b[3] / canvas[1]] for b in found])
+    }
+    out
+}
+
+priv fn three(mut s: nz.graphics.Studio, a: nz.graphics.Asked, captions: nz.graphics.three.Captions) -> Vec<nz.model.edit.Finding> needs { nz.graphics.Libraries } {
+    let key = s.laid_in(a)
+    let .Some(built) = s.threes.get_view(key) else { return [] }
+    built.findings(nz.graphics.canvas_size(a.project), a.parts.scene.get("root").is_some(), captions, mut s.fonts, mut s.kit)
+}
+
+/// What colour fields cannot settle on their own: words too long for their field or gone before they are read.
+priv fn fields(mut s: nz.graphics.Studio, a: nz.graphics.Asked) -> Vec<nz.model.edit.Finding> needs { nz.graphics.Libraries } {
+    let key = s.laid_in(a)
+    let .Some(built) = s.fields.get_view(key) else { return [] }
+    let out: Vec<nz.model.edit.Finding> = []
+    for told in built.told() {
+        let at = hundredths(told.from)
+        if told.cut {
+            let message = "\"${told.text}\" does not fit its field and ends in an ellipsis; shorten it"
+            out.push(nz.model.edit.Finding { kind: "text_cut", node: told.name.clone(), at, message })
+        }
+        let chars: f64 = 0.0
+        for _ in told.text.chars() { chars += 1.0 }
+        let needed = std.f64.max(READ_BASE_S + chars / READ_CHARS_PER_S, MIN_READ_S)
+        let shown = told.until - told.from + 0.35
+        if shown < 0.7 * needed {
+            let message = "shows for ${fixed(shown, 1)} s, reading it takes ${fixed(needed, 1)} s; shorten it or start it earlier"
+            out.push(nz.model.edit.Finding { kind: "reading_time", node: told.name.clone(), at, message })
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn key_times(mut s: nz.graphics.Studio, a: nz.graphics.Asked, clip: nz.model.Clip) -> Vec<i64> needs { nz.graphics.Libraries } {
+    let key = s.laid_in(a)
+    let out: Vec<i64> = []
+    if s.fields.get_view(key) is .Some(built) {
+        let start = clip.start_us - a.parts.offset_us
+        for t in built.times() { for by in [-0.15f64, 0.35, 1.2] { out.push(start + ((t + by) * 1e6).to_i64()) } }
+        return out
+    }
+    let .Some(laid) = s.laid(key) else { return out }
+    let g = graphic(laid, a, clip)
+    for n in nodes(laid.root) {
+        for m in moves(n) {
+            out.push(g.time_us(m.0))
+            out.push(g.time_us((m.0 + m.1) / 2.0))
+            out.push(g.time_us(m.1))
+        }
+    }
+    out
+}
+
+/// Up to `count` timeline times across the part of the graphic its clip shows: its first and last frames, and the starts,
+/// middles and ends of its moves.
+@overflow(wrap)
+pub fn sheet_times(project: nz.model.Project, clip: nz.model.Clip, count: u64) -> Vec<i64> needs { nz.graphics.Kept, nz.graphics.Libraries } {
+    let frame = std.f64.ceil(project.frame_duration_us()).to_i64()
+    let (from, to) = (clip.start_us, clip.start_us + clip.duration_us - std.num.max(frame, 1))
+    let keys: Vec<i64> = []
+    if nz.graphics.asked_of(project, clip) is .Some(a) {
+        let h = nz.graphics.Kept.share()
+        defer nz.graphics.Handle.release(move h)
+        keys = h.studio.with_mutex({ mut s => key_times(mut s, a, clip) })
+    }
+    keys.sort()
+    let kept: Vec<i64> = []
+    for t in keys { if t >= from && t <= to && (kept.is_empty() || t - kept[kept.len() - 1] >= 150_000) { kept.push(t) } }
+    let times: Vec<i64> = [kept[i] for i in spread_over(kept.len(), if count > 2 { count - 2 } else { 0 })]
+    times.push(from)
+    times.push(std.num.max(to, from))
+    times.sort()
+    times.dedup()
+    while times.len() < std.num.min(count, ((to - from) / 200_000 + 1).to_u64()) && times.len() > 1 {
+        let widest: u64 = 1
+        for i in 2..times.len() { if times[i] - times[i - 1] >= times[widest] - times[widest - 1] { widest = i } }
+        times.insert(widest, (times[widest - 1] + times[widest]) / 2) ?? ()
+    }
+    times
+}
+
+/// What the graphic `clip` hides of the picture at timeline time `t_us`: its texts, numbers, and plates and shapes filled at
+/// least half opaque, where they show at half opacity or more. Empty when it draws nothing.
+pub fn solid_parts(project: nz.model.Project, clip: nz.model.Clip, t_us: i64) -> Vec<Solid> needs { nz.graphics.Kept, nz.graphics.Libraries } {
+    let .Some(a) = nz.graphics.asked_of(project, clip) else { return [] }
+    let h = nz.graphics.Kept.share()
+    defer nz.graphics.Handle.release(move h)
+    h.studio.with_mutex({ mut s => solids(mut s, a, clip, t_us) })
+}
+
+priv fn solids(mut s: nz.graphics.Studio, a: nz.graphics.Asked, clip: nz.model.Clip, t_us: i64) -> Vec<Solid> needs { nz.graphics.Libraries } {
+    let key = s.laid_in(a)
+    let .Some(laid) = s.laid(key) else { return [] }
+    graphic(laid, a, clip).solid_parts(t_us)
+}
+
+/// The part of the canvas the 3D scene of the graphic `clip` is drawn in, if it has one: left, top, width and height in
+/// canvas pixels.
+pub fn three_view(project: nz.model.Project, clip: nz.model.Clip) -> Option<[f32; 4]> {
+    let parts = nz.model.scene.Parts.of(clip)?
+    let three = parts.scene.get("three")?
+    if three.is_null() { return .None }
+    let out: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+    if three.get("view") is .Some(held) && held.as_list() is .Some(list) {
+        for i in 0..std.num.min(list.len(), 4) { if list[i].as_f64() is .Some(v) { out[i] = v.to_f32() } }
+    }
+    let canvas = nz.graphics.canvas_size(project)
+    .Some([out[0] * canvas[0], out[1] * canvas[1], out[2] * canvas[0], out[3] * canvas[1]])
+}
+
+/// Findings, motion numbers at `times_us` and the texts of the graphic `clip`, or `.None` when it draws nothing.
+pub fn inspect(project: nz.model.Project, clip: nz.model.Clip, times_us: [i64]) -> Option<Inspection> needs { nz.graphics.Kept, nz.graphics.Stage, nz.graphics.Libraries } {
+    let a = nz.graphics.asked_of(project, clip)?
+    let found = findings(project, clip)
+    let h = nz.graphics.Kept.share()
+    defer nz.graphics.Handle.release(move h)
+    h.studio.with_mutex({ mut s => inspected(mut s, a, clip, times_us, found) })
+}
+
+@overflow(wrap)
+priv fn inspected(
+    mut s: nz.graphics.Studio, a: nz.graphics.Asked, clip: nz.model.Clip, times_us: [i64], found: Vec<nz.model.edit.Finding>
+) -> Option<Inspection> needs { nz.graphics.Libraries } {
+    let key = s.laid_in(a)
+    let laid = s.laid(key)?
+    let g = graphic(laid, a, clip)
+    let times: Vec<f64> = [(t - g.scene_start_us).to_f64() / 1e6 for t in times_us]
+    .Some(Inspection { findings: found.clone(), motion: g.motion(times), texts: g.texts(), without_texts: g.without_texts(a.parts.scene) })
+}

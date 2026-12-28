@@ -65,3 +65,23 @@ fn wrong(alpha: [u8], x0: i64, right: i64) -> u64 {
     }
     count
 }
+
+/// Pixels of a frame that are far from `inside` in the square starting at `x0`, up to `right`, or from `outside` away from
+/// it, but for its edge.
+fn miscoloured(frame: [u8], x0: i64, right: i64, inside: [u8; 3], outside: [u8; 3]) -> u64 {
+    let x1 = std.num.min(x0 + SQUARE, right)
+    let count: u64 = 0
+    for i in 0..frame.len / 4 {
+        let (x, y) = (i.to_i64() % W, i.to_i64() / W)
+        let own = x >= x0 + EDGE && x < x1 - EDGE && y >= TOP + EDGE && y < TOP + SQUARE - EDGE
+        if !own && x >= x0 - EDGE && x < x1 + EDGE && y >= TOP - EDGE && y < TOP + SQUARE + EDGE { continue }
+        let want = if own { inside } else { outside }
+        for c in 0..3u64 {
+            if (frame[i * 4 + c].to_i32() - want[c].to_i32()).abs() > 60 {
+                count += 1
+                break
+            }
+        }
+    }
+    count
+}

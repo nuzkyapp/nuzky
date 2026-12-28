@@ -1,0 +1,259 @@
+namespace nz.graphics.fields
+
+struct Spec {
+    colors: Vec<str> = []
+    light: Option<str> = .None
+    font: Option<str> = .None
+    head: Option<Vec<f32>> = .None
+    shots: Vec<ShotSpec> = []
+    side: Option<str> = .None
+    texture: Option<f32> = .None
+    beats: Vec<nz.serde.Value> = []
+}
+
+struct CellSpec {
+    text: Option<str> = .None
+    value: Option<f64> = .None
+    of: Option<f64> = .None
+    prefix: Option<str> = .None
+    suffix: Option<str> = .None
+    decimals: Option<u64> = .None
+    color: Option<str> = .None
+    at: Option<nz.serde.Value> = .None
+    draw: Option<nz.serde.Value> = .None
+}
+
+struct ThingSpec {
+    id: Option<str> = .None
+    draw: Option<nz.serde.Value> = .None
+    x: Option<nz.graphics.three.expr.NumSpec> = .None
+    y: Option<nz.graphics.three.expr.NumSpec> = .None
+    size: Option<nz.graphics.three.expr.NumSpec> = .None
+    turn: Option<nz.graphics.three.expr.NumSpec> = .None
+    count: Option<u64> = .None
+    open: Option<nz.graphics.three.expr.NumSpec> = .None
+    look: Option<nz.serde.Value> = .None
+}
+
+struct BeatSpec {
+    at: Option<nz.graphics.scene.At> = .None
+    video: Option<nz.serde.Value> = .None
+    color: Option<str> = .None
+    title: Option<str> = .None
+    note: Option<str> = .None
+    cells: Vec<nz.serde.Value> = []
+    things: Vec<nz.serde.Value> = []
+}
+
+fn Spec.read(v: nz.serde.Value) -> Spec fails { nz.model.Error } {
+    let names: Vec<str> = ["colors", "light", "font", "head", "shots", "side", "texture", "beats"]
+    let m = nz.graphics.scene.fields_of(v, "Spec", names, 0)?
+    let s = Spec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "colors" => { for c in nz.graphics.scene.items(held)? { s.colors.push(nz.graphics.scene.text(c)?) } }
+            "light" => { s.light = nz.graphics.scene.some_text(held)? }
+            "font" => { s.font = nz.graphics.scene.some_text(held)? }
+            "head" => { if !held.is_null() { s.head = .Some(nz.graphics.scene.floats(held)?) } }
+            "shots" => { for one in nz.graphics.scene.items(held)? { s.shots.push(ShotSpec.read(one)?) } }
+            "side" => { s.side = nz.graphics.scene.some_text(held)? }
+            "texture" => { s.texture = nz.graphics.scene.some_float(held)? }
+            "beats" => { s.beats = nz.graphics.scene.items(held)?.to_owned() }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    s
+}
+
+/// A cell; words given as its value, such as "XL", are its words.
+fn CellSpec.read(given: nz.serde.Value) -> CellSpec fails { nz.model.Error } {
+    let v = given.clone()
+    if given.text("value") is .Some(said) {
+        let number: Option<f64> = try std.num.parse_f64("${nz.unicode.trim("$said".replace(",", "."))}")
+        let words: str = if given.text("text") is .Some(text) { "$said, $text" } else { "$said" }
+        let _ = v.edit_object { mut cell =>
+            if number is .Some(n) {
+                cell.insert("value", nz.serde.Value.from_f64(n))
+            } else {
+                let _ = cell.remove("value")
+                cell.insert("text", nz.serde.Value.Text(words.clone()))
+            }
+        }
+    }
+    let names: Vec<str> = ["id", "text", "value", "of", "prefix", "suffix", "decimals", "color", "at", "draw"]
+    let m = nz.graphics.scene.fields_of(v, "CellSpec", names, 0)?
+    let c = CellSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "id" => { let _ = nz.graphics.scene.some_text(held)? }
+            "text" => { c.text = nz.graphics.scene.some_text(held)? }
+            "value" => { c.value = nz.graphics.scene.some_double(held)? }
+            "of" => { c.of = nz.graphics.scene.some_double(held)? }
+            "prefix" => { c.prefix = nz.graphics.scene.some_text(held)? }
+            "suffix" => { c.suffix = nz.graphics.scene.some_text(held)? }
+            "decimals" => { c.decimals = some_count(held)? }
+            "color" => { c.color = nz.graphics.scene.some_text(held)? }
+            "at" => { c.at = some_value(held) }
+            "draw" => { c.draw = some_value(held) }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    c
+}
+
+fn ThingSpec.read(v: nz.serde.Value) -> ThingSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["id", "draw", "x", "y", "size", "turn", "count", "open", "look"]
+    let m = nz.graphics.scene.fields_of(v, "ThingSpec", names, 0)?
+    let t = ThingSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "id" => { t.id = nz.graphics.scene.some_text(held)? }
+            "draw" => { t.draw = some_value(held) }
+            "x" => { t.x = some_num(held)? }
+            "y" => { t.y = some_num(held)? }
+            "size" => { t.size = some_num(held)? }
+            "turn" => { t.turn = some_num(held)? }
+            "count" => { t.count = some_count(held)? }
+            "open" => { t.open = some_num(held)? }
+            "look" => { t.look = some_value(held) }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    t
+}
+
+fn BeatSpec.read(v: nz.serde.Value) -> BeatSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["at", "video", "color", "title", "note", "cells", "things", "clear"]
+    let m = nz.graphics.scene.fields_of(v, "BeatSpec", names, 0)?
+    let b = BeatSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "at" => { b.at = nz.graphics.scene.some_at(held)? }
+            "video" => { b.video = some_value(held) }
+            "color" => { b.color = nz.graphics.scene.some_text(held)? }
+            "title" => { b.title = nz.graphics.scene.some_text(held)? }
+            "note" => { b.note = nz.graphics.scene.some_text(held)? }
+            "cells" => { b.cells = some_list(held)? ?? [] }
+            "things" => { b.things = some_list(held)? ?? [] }
+            "clear" => { let _ = nz.graphics.scene.some_flag(held)? }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    b
+}
+
+priv fn gone(member: nz.serde.Value) -> bool { member.get("gone") is .Some(.Bool(on)) && on }
+
+priv fn same_id(a: nz.serde.Value, b: nz.serde.Value) -> bool { a.get("id") is .Some(x) && b.get("id") is .Some(y) && x == y }
+
+priv fn named(list: Vec<nz.serde.Value>, changes: Vec<nz.serde.Value>) -> bool {
+    for c in changes { for m in list { if same_id(m, c) { return true } } }
+    false
+}
+
+/// `patch` over `state`: a key replaces the one before, null takes it away, and members of a list with an id change the
+/// member with that id while new ones join.
+priv fn merged(move state: nz.serde.Value, patch: nz.serde.Value) -> nz.serde.Value {
+    let .Object(from) = patch else { return patch.clone() }
+    match move state {
+        .Object(into) => {
+            for i in 0..from.len() {
+                let new = from.values[i]
+                if new.is_null() {
+                    let _ = into.remove(from.keys[i])
+                    continue
+                }
+                let was = into.remove(from.keys[i])
+                into.insert(from.keys[i].clone(), if move was is .Some(old) { over(move old, new) } else { new.clone() })
+            }
+            nz.serde.Value.Object(into)
+        }
+        _ => patch.clone()
+    }
+}
+
+/// What a key that held `old` holds after `new`, which is not null.
+priv fn over(move old: nz.serde.Value, new: nz.serde.Value) -> nz.serde.Value {
+    if old is .Object(_) && new is .Object(_) { return merged(move old, new) }
+    let .List(changes) = new else { return new.clone() }
+    match move old {
+        .List(list) => {
+            if !named(list, changes) {
+                let leaves = !changes.is_empty()
+                for c in changes { if !gone(c) { leaves = false } }
+                return if leaves { nz.serde.Value.List(list) } else { new.clone() }
+            }
+            for change in changes {
+                let .Some(k) = list.find_index({ m => same_id(m, change) }) else {
+                    list.push(change.clone())
+                    continue
+                }
+                if gone(change) {
+                    let _ = list.remove(k) ?? nz.serde.Value.Null
+                } else {
+                    list[k] = merged(std.mem.replace(mut list[k], nz.serde.Value.Null), change)
+                }
+            }
+            nz.serde.Value.List(list)
+        }
+        _ => new.clone()
+    }
+}
+
+/// Without what is told to be gone without ever having been there, wherever it is in `state`.
+priv fn settled(move state: nz.serde.Value) -> nz.serde.Value {
+    match move state {
+        .List(list) => nz.serde.Value.List([settled(m.clone()) for m in list if !gone(m)])
+        .Object(map) => {
+            let _ = map.remove("gone")
+            for i in 0..map.values.len() { map.values[i] = settled(std.mem.replace(mut map.values[i], nz.serde.Value.Null)) }
+            nz.serde.Value.Object(map)
+        }
+        other => other
+    }
+}
+
+priv fn list_in(v: nz.serde.Value, key: str) -> Option<view Vec<nz.serde.Value>> from { v } {
+    let held = v.get(key)?
+    held.as_list()
+}
+
+/// What a beat that clears the one before leaves: a thing it names again goes on from where it is.
+priv fn cleared(mut state: nz.serde.Value, beat: nz.serde.Value) {
+    let kept: Vec<nz.serde.Value> = []
+    if list_in(beat, "things") is .Some(things) { for t in things { if t.get("id") is .Some(id) { kept.push(id.to_owned()) } } }
+    let _ = state.edit_object { mut m =>
+        for key in ["title", "note", "cells", "color"] { let _ = m.remove(key) }
+        let _ = m.edit("things") { mut things =>
+            let _ = things.edit_list { mut list => list.retain({ t => t.get("id") is .Some(id) && kept.contains(id) }) }
+        }
+    }
+}
+
+/// The state of the scene at each beat, written out.
+fn states(beats: [nz.serde.Value]) -> Vec<nz.serde.Value> {
+    let out: Vec<nz.serde.Value> = []
+    for given in beats {
+        let state = if out.is_empty() { nz.serde.Value.new_object() } else { out[out.len() - 1].clone() }
+        let beat = given.clone()
+        if given.get("clear") is .Some(.Bool(on)) && on { cleared(mut state, given) }
+        if list_in(state, "things") is .Some(were) && list_in(given, "things") is .Some(things) && !named(were, things) {
+            let joined: Vec<nz.serde.Value> = were.to_owned()
+            for t in things { joined.push(t.clone()) }
+            let _ = beat.edit_object { mut m => m.insert("things", nz.serde.Value.List(joined.clone())) }
+        }
+        let brings = list_in(given, "cells") is .Some(cells) && cells.find_index({ c => !gone(c) }).is_some()
+        let leaves_beam = brings && given.get("video").is_none() && state.text("video") is .Some(was) && was == "beam"
+        let _ = beat.edit_object { mut m => { let _ = m.remove("clear") } }
+        let _ = state.edit_object { mut m =>
+            let _ = m.remove("at")
+            if leaves_beam { let _ = m.remove("video") }
+        }
+        out.push(settled(merged(move state, beat)))
+    }
+    out
+}

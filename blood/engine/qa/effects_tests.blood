@@ -1,0 +1,318 @@
+/// Plugin effects on real files: the preview, a saved frame and a cover show the same picture; an effect keeps to the picture
+/// as shown on rotated phone video; a missing or failing effect leaves the clip drawn without it, and a GPU that never
+/// finishes holds no frame for long. The Rust tests of the export with effects are left to it.
+namespace nz.engine.qa.effects
+
+/// Dark bands `spacing` canvas pixels high across the picture as shown.
+priv const SCANLINES: str = r#"fn effect(p: Pixel) -> vec4<f32> {
+    let band = u32(floor(p.uv.y * p.size.y / p.params[0]));
+    if band % 2u == 1u {
+        return vec4<f32>(p.color.rgb * p.params[1], p.color.a);
+    }
+    return p.color;
+}
+"#
+
+/// Every other canvas row dimmed to a quarter: finer than a preview at half size can show row by row.
+priv const ROWS: str = r#"fn effect(p: Pixel) -> vec4<f32> {
+    if u32(floor(p.uv.y * p.size.y)) % 2u == 1u {
+        return vec4<f32>(p.color.rgb * 0.25, p.color.a);
+    }
+    return p.color;
+}
+"#
+
+priv fn install(plugins: str, plugin: str, source: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "$plugins/$plugin"
+    std.sys.Fs.make_dir_all("$folder/effects")?
+    let manifest = r#""name": "Lines", "description": "Scanlines.", "version": "1.0.0", "effects": [{"id": "scanlines", "name": "Scanlines", "params": [
+        {"type": "number", "id": "spacing", "label": "Spacing", "min": 1, "max": 64, "step": 1, "default": 8},
+        {"type": "number", "id": "dim", "label": "Dim", "min": 0, "max": 1, "step": 0.05, "default": 0.25}]}]}"#
+    std.sys.Fs.write("$folder/plugin.json", std.bytes.of_str("{\"nuzkyPlugin\": ${nz.engine.plugin_effects.API}, \"id\": \"$plugin\", $manifest"))?
+    std.sys.Fs.write("$folder/effects/scanlines.wgsl", std.bytes.of_str(source))?
+}
+
+priv fn with_effect(p: nz.model.Project, plugin: str) -> nz.model.Project {
+    let out = p.clone()
+    let params = nz.serde.Sorted.new<nz.model.EffectValue>()
+    params.insert("spacing", .Number(8.0))
+    out.tracks[0].clips[0].effects = [nz.model.Effect { plugin: plugin.clone(), effect: "scanlines", name: "Scanlines", version: "1.0.0", params }]
+    out
+}
+
+/// Phone video turned a quarter by its display matrix, upright 64 × 96, for 0.4 s.
+priv fn rotated(dir: std.r#test.TempDir) -> nz.model.Project needs { nz.engine.media.Probing, nz.engine.qa.Tools } fails { nz.engine.Error, std.sys.IoError } {
+    let (base, path) = (dir.join("base.mp4")?, dir.join("rotated.mp4")?)
+    nz.engine.qa.ff(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=0.4", "-c:v", "libx264", "-crf", "8"], base)
+    nz.engine.qa.ff(["-display_rotation", "90", "-i", base.clone(), "-c", "copy"], path)
+    let p = nz.engine.qa.project(path, 400_000)?
+    p.canvas.fps = 25
+    p
+}
+
+/// A renderer that finds plugins in `plugins`.
+priv fn renderer(plugins: str) -> nz.engine.render.Renderer needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let r = nz.engine.render.Renderer.new()?
+    r.use_plugins(.Some(plugins.clone()))
+    r
+}
+
+/// The Rust test goes on to export the clip.
+test "preview frame and cover show the same effect" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-effects")?
+        defer dir.close_quiet()
+        let (plugins, cache) = (dir.join("plugins")?, dir.join("cache")?)
+        install(plugins, "lines", SCANLINES)?
+        let plain = rotated(dir)?
+        assert (plain.assets[0].width, plain.assets[0].height, plain.assets[0].rotation) == (64, 96, 270)
+        let p = with_effect(plain, "lines")
+        let frame = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move frame)
+        frame.use_mattes(cache, .Fail)
+        let saved = nz.engine.qa.drawn(mut frame, p, 120_000)?
+        assert frame.skipped_effects().is_empty()
+        let without = nz.engine.qa.drawn(mut frame, plain, 120_000)?
+        std.test.assert_msg(nz.engine.qa.mae(saved, without) > 20.0, "the effect changes the picture")
+        // The bands run across the picture as shown, not across the file's own rows: every pixel of a dark row is dimmed to a
+        // quarter, every other pixel is as it was.
+        for i in 0..saved.len() {
+            if i % 4 == 3 { continue }
+            let dim: f32 = if i / (64 * 4) / 8 % 2 == 1 { 0.25 } else { 1.0 }
+            std.test.assert_msg((saved[i].to_f32() - without[i].to_f32() * dim).abs() <= 1.5, "row ${i / (64 * 4)} is not $dim of the picture")
+        }
+
+        let preview = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move preview)
+        preview.use_proxies(cache)
+        preview.use_mattes(cache, .Original)
+        std.test.assert_msg(nz.engine.qa.mae(nz.engine.qa.drawn(mut preview, p, 120_000)?, saved) < 0.5, "preview and saved frame differ")
+
+        let thumbnail = std.json.decode<nz.model.Thumbnail>(r#"{"format": "cover_9x16", "timeUs": 120000}"#)?
+        let cover = nz.engine.thumbnail.thumbnail_frame(mut frame, p, thumbnail, std.sync.Atomic.new(false))?
+        defer nz.engine.pictures.Held.close(move cover)
+        std.test.assert_msg(cover.with({ image => nz.engine.qa.mae(image.data, saved) }) < 0.5, "the cover's frame differs")
+    }
+}
+
+test "a missing plugin draws the clip without its effect and says so" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-no-plugin")?
+        defer dir.close_quiet()
+        let plugins = dir.join("plugins")?
+        let plain = rotated(dir)?
+        let p = with_effect(plain, "not-installed")
+        let r = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move r)
+        let drawn = nz.engine.qa.drawn(mut r, p, 0)?
+        assert r.skipped_effects() == ["Scanlines"]
+        assert drawn == nz.engine.qa.drawn(mut r, plain, 0)?
+        assert r.skipped_effects().is_empty() && r.effects_drawn_without() == ["Scanlines"]
+        let issues = nz.engine.plugin_effects.issues_in(p, .Some(plugins.clone()))
+        assert issues.len() == 1
+        assert issues[0].sentence() == "Scanlines is not installed on this computer, so the clip is drawn without it."
+    }
+}
+
+/// A driver that hangs on a shader or crashes ends the device; the preview draws the frame again without the effect, and so
+/// does every other picture nobody keeps. An export's renderer still draws it, also when the GPU fails on it once; only what
+/// fails twice there is left out. The Rust test exports the clip too.
+test "an effect the preview gave up on is still drawn for an export" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-broken")?
+        defer dir.close_quiet()
+        let plugins = dir.join("plugins")?
+        let plain = rotated(dir)?
+        for (plugin, lose) in [("lose-device", true), ("time-out", false)] {
+            // Each case its own shader, so marking one broken leaves the other alone.
+            install(plugins, plugin, "$SCANLINES// $plugin\n")?
+            let p = with_effect(plain, plugin)
+            let r = renderer(plugins)?
+            defer nz.engine.render.Renderer.close(move r)
+            let without = nz.engine.qa.drawn(mut r, plain, 0)?
+            let drawn = nz.engine.qa.drawn(mut r, p, 0)?
+            std.test.assert_msg(nz.engine.qa.mae(drawn, without) > 20.0, "$plugin: the effect draws first")
+            if lose {
+                r.lose_gpu()
+            } else {
+                r.hang_gpu(1)
+                r.set_gpu_timeout(0)
+            }
+            std.test.assert_msg(nz.engine.qa.drawn(mut r, p, 0)? == without, "$plugin: the frame is drawn without the effect")
+            assert r.skipped_effects() == ["Scanlines"]
+            let .Slow { why, .. } = nz.engine.plugin_effects.lookup(plugins, plugin, "scanlines") else {
+                std.test.fail_msg("$plugin: the effect is not left to the export")
+                return
+            }
+            std.test.assert_msg(why.contains(if lose { "stopped" } else { "longer than" }), "$plugin: $why")
+            r.set_gpu_timeout(10_000_000_000)
+            std.test.assert_msg(nz.engine.qa.drawn(mut r, p, 0)? == without, "$plugin: the next frame")
+            let other = renderer(plugins)?
+            defer nz.engine.render.Renderer.close(move other)
+            std.test.assert_msg(nz.engine.qa.drawn(mut other, p, 0)? == without, "$plugin: another renderer")
+            assert nz.engine.plugin_effects.issues_in(p, .Some(plugins.clone()))[0].sentence().starts_with("Scanlines is too slow")
+
+            let exporting = renderer(plugins)?
+            defer nz.engine.render.Renderer.close(move exporting)
+            exporting.wait_for_effects()
+            if lose {
+                exporting.lose_gpu()
+            } else {
+                exporting.set_export_limits(200_000_000, 600_000_000_000)
+                exporting.hang_gpu(1)
+            }
+            std.test.assert_msg(exporting.render(p, 0, 64, 96, .Exact, true)? == drawn, "$plugin: drawn once more")
+            exporting.set_export_limits(200_000_000, 200_000_000)
+            exporting.hang_gpu(2)
+            std.test.assert_msg(exporting.render(p, 0, 64, 96, .Exact, true)? == without, "$plugin: given up on")
+            assert exporting.effects_drawn_without() == ["Scanlines"]
+            std.test.assert_msg(nz.engine.plugin_effects.lookup(plugins, plugin, "scanlines") is .Broken(_), "$plugin: broken for the next export")
+        }
+    }
+}
+
+/// The effect draws on the clip's own grid in a preview at half size too, and the preview shrinks its picture, so stripes one
+/// canvas pixel high come out as the export's stripes seen from further away, not as one dark field. The Rust test exports
+/// them; here the frame an export draws stands for it.
+test "a smaller preview shows what the export draws" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-rows")?
+        defer dir.close_quiet()
+        let (plugins, grey) = (dir.join("plugins")?, dir.join("grey.mp4")?)
+        install(plugins, "rows", ROWS)?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=c=0x909090:size=64x64:rate=25:duration=0.4", "-c:v", "libx264", "-crf", "0"], grey)
+        let p = with_effect(nz.engine.qa.project(grey, 400_000)?, "rows")
+        let r = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move r)
+        let whole = nz.engine.qa.drawn(mut r, p, 120_000)?
+        assert whole[0].to_i32() - whole[64 * 4].to_i32() > 60
+        let error = nz.engine.qa.mae(r.render(p, 120_000, 32, 32, .Exact, false)?, nz.engine.qa.half(whole, 64, 64))
+        std.test.assert_msg(error < 4.0, "the half-size preview differs from the frame seen at that size: MAE $error")
+    }
+}
+
+/// A frame that times out with an effect is drawn again without it, and that try is bounded too, so a GPU that never finishes
+/// either try ends the frame with an error within seconds instead of holding the preview or export.
+@timeout(ms: 120000)
+test "a gpu that never finishes ends the frame within seconds" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hung")?
+        defer dir.close_quiet()
+        let plugins = dir.join("plugins")?
+        install(plugins, "never-ends", "$SCANLINES// never ends\n")?
+        let plain = rotated(dir)?
+        let r = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move r)
+        // The first frame of a device has 10 s, which this test would only wait through.
+        let _ = nz.engine.qa.drawn(mut r, plain, 0)?
+        r.set_gpu_timeout(200_000_000)
+        r.hang_gpu(2)
+        assert (try nz.engine.qa.drawn(mut r, with_effect(plain, "never-ends"), 0)) is .Err(e) && e.message.contains("longer than 10 s")
+        assert nz.engine.plugin_effects.lookup(plugins, "never-ends", "scanlines") is .Slow { .. }
+    }
+}
+
+/// An export's cancel ends the wait for a GPU that does not finish, and does not count against the effect.
+@timeout(ms: 60000)
+test "cancel ends the wait for a stuck gpu" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-stuck")?
+        defer dir.close_quiet()
+        let plugins = dir.join("plugins")?
+        install(plugins, "cancelled", "$SCANLINES// cancelled\n")?
+        let p = with_effect(rotated(dir)?, "cancelled")
+        let r = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move r)
+        r.set_gpu_timeout(60_000_000_000)
+        r.hang_gpu(1)
+        let stop = std.sync.Shared.new_atomic(false)
+        let started = std.sys.Clock.now()
+        let later = std.sys.Thread.spawn(stop.share(), .{}, { move flag =>
+            std.sys.Clock.sleep(std.time.millis(1500))
+            flag.with { on => on.store(true, .Relaxed) }
+            std.sync.Shared.release_atomic(move flag)
+        })
+        let stopped = stop.with { on => try r.render_until(p, 0, 64, 96, .Exact, true, on) }
+        let took = std.sys.Clock.now() - started
+        match move later {
+            .Ok(thread) => std.sys.Thread.join(move thread)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                std.sync.Shared.release_atomic(move arg)
+            }
+        }
+        std.sync.Shared.release_atomic(move stop)
+        assert stopped is .Err(_)
+        std.test.assert_msg(took >= 1_500_000_000 && took < 4_500_000_000, "the frame ended after ${took / 1_000_000} ms")
+        assert nz.engine.plugin_effects.lookup(plugins, "cancelled", "scanlines") is .Ready(_)
+        std.test.assert_msg(r.render(p, 0, 64, 96, .Exact, true)?.len() == 64 * 96 * 4, "the next frame draws on a new device")
+    }
+}
+
+/// How far the colours of pixel `x` of a row are apart, 0 for a grey.
+priv fn spread(frame: [u8], w: u64, y: u64, x: u64) -> u8 {
+    let i = (y * w + x) * 4
+    std.num.max(std.num.max(frame[i], frame[i + 1]), frame[i + 2]) - std.num.min(std.num.min(frame[i], frame[i + 1]), frame[i + 2])
+}
+
+priv const SWEEP: str = "fn transition(p: Pixel) -> vec4<f32> {\n    return select(nuzky_from(p.uv), nuzky_to(p.uv), p.uv.x < p.progress);\n}\n"
+
+priv fn sweep_manifest(version: str) -> Vec<u8> {
+    let rest = r#""effects": [{"id": "sweep", "name": "Sweep", "kind": "transition"}]}"#
+    std.bytes.of_str("{\"nuzkyPlugin\": ${nz.engine.plugin_effects.API}, \"id\": \"sweep\", \"name\": \"Sweep\", \"description\": \"Sweeps.\", \"version\": \"$version\", $rest")
+}
+
+/// A plugin's transition starts on the outgoing clip and ends on the incoming one, the same in a smaller preview. Without its
+/// plugin, and once it hung the GPU, the cut has the plain transition the project names beside it. The Rust test also exports
+/// the cut without the plugin.
+test "a plugin transition draws between two clips and leaves a plain one without it" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-sweep")?
+        defer dir.close_quiet()
+        let plugins = dir.join("plugins")?
+        std.sys.Fs.make_dir_all("$plugins/sweep/effects")?
+        std.sys.Fs.write("$plugins/sweep/plugin.json", sweep_manifest("1.0.0"))?
+        std.sys.Fs.write("$plugins/sweep/effects/sweep.wgsl", std.bytes.of_str(SWEEP))?
+        let alone = rotated(dir)?
+        let second = alone.tracks[0].clips[0].clone()
+        second.id = "second"
+        second.start_us = 400_000
+        second.edit_media { mut m => m.adjust.saturation = -1.0 }
+        alone.tracks[0].clips.push(second)
+        let plain = alone.clone()
+        plain.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.Dissolve, 200_000))
+        let look = nz.model.Effect { plugin: "sweep", effect: "sweep", name: "Sweep", version: "1.0.0", params: nz.serde.Sorted.new<nz.model.EffectValue>() }
+        let swept = alone.clone()
+        swept.tracks[0].clips[1].transition_in = .Some(nz.model.Transition { look: .Some(look), ..nz.model.Transition.new(.Dissolve, 200_000) })
+
+        let r = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move r)
+        let start = nz.engine.qa.drawn(mut r, swept, 300_000)?
+        std.test.assert_msg(nz.engine.qa.mae(start, nz.engine.qa.drawn(mut r, alone, 300_000)?) < 1.0, "it starts on the outgoing clip")
+        let half = nz.engine.qa.drawn(mut r, swept, 400_000)?
+        for x in 2..30u64 { std.test.assert_msg(spread(half, 64, 48, x) < 4, "the incoming clip fills the left half") }
+        let colour: u64 = 0
+        for x in 34..62u64 { if spread(half, 64, 48, x) >= 4 { colour += 1 } }
+        std.test.assert_msg(colour > 0, "the outgoing clip keeps the right half")
+        let small = r.render(swept, 400_000, 32, 48, .Exact, false)?
+        for x in 1..15u64 { assert spread(small, 32, 24, x) < 6 }
+        let dissolved = nz.engine.qa.drawn(mut r, plain, 400_000)?
+        assert nz.engine.qa.mae(half, dissolved) > 3.0
+
+        std.sys.Fs.write("$plugins/sweep/plugin.json", sweep_manifest("1.10.0"))?
+        let issues = nz.engine.plugin_effects.issues_in(swept, .Some(plugins.clone()))
+        assert issues[0].installed == .Some("1.10.0") && issues[0].transition
+        std.test.assert_msg(nz.engine.qa.drawn(mut r, swept, 400_000)? == half, "another version still draws")
+
+        let stuck = renderer(plugins)?
+        defer nz.engine.render.Renderer.close(move stuck)
+        let _ = nz.engine.qa.drawn(mut stuck, plain, 400_000)?
+        stuck.set_gpu_timeout(200_000_000)
+        stuck.hang_gpu(1)
+        std.test.assert_msg(nz.engine.qa.mae(nz.engine.qa.drawn(mut stuck, swept, 400_000)?, dissolved) < 1.0, "a transition that hangs leaves the plain one")
+        assert nz.engine.plugin_effects.issues_in(swept, .Some(plugins.clone()))[0].sentence().starts_with("Sweep is too slow for the preview")
+
+        std.sys.Fs.remove("$plugins/sweep/plugin.json")?
+        std.test.assert_msg(nz.engine.qa.mae(nz.engine.qa.drawn(mut r, swept, 400_000)?, dissolved) < 0.01, "without the plugin the cut dissolves")
+    }
+}

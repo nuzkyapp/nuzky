@@ -1,0 +1,606 @@
+/// The bodies of a 3D scene as triangles: outlines pushed out with a rounded bevel, profiles turned about an axis, tubes
+/// along a line and surfaces from a formula.
+namespace nz.graphics.three.mesh
+
+/// Which part of a body a vertex belongs to: the face a picture goes on, the edge around it, the back.
+pub const FACE: f32 = 0.0
+pub const SIDE: f32 = 1.0
+pub const BACK: f32 = 2.0
+
+@derive(Copy, Eq) pub struct Vertex { pub pos: [f32; 3], pub normal: [f32; 3], pub uv: [f32; 2], pub part: f32 }
+
+/// The numbers of a vertex as the GPU reads them: its place, its normal, where its picture is and its part.
+pub const VERTEX_FLOATS: u64 = 9
+
+pub struct Mesh {
+    /// Every body made later has a higher one.
+    pub id: u64
+    /// `VERTEX_FLOATS` for each vertex.
+    pub vertices: Vec<f32>
+    pub indices: Vec<u32>
+    /// The low and the high corner of the box around it.
+    pub low: [f32; 3]
+    pub high: [f32; 3]
+    /// Made for one frame, so nothing keeps it for the next.
+    pub fleeting: bool = false
+}
+
+/// The most vertices one body may have.
+pub const MAX_VERTICES: u64 = 200_000
+
+/// The vertices and triangles of a body as they are made.
+priv struct Making { vertices: Vec<f32> = [], indices: Vec<u32> = [] }
+
+@inline
+fn Making.push(mut m: Making, v: Vertex) {
+    m.vertices.push(v.pos[0])
+    m.vertices.push(v.pos[1])
+    m.vertices.push(v.pos[2])
+    m.vertices.push(v.normal[0])
+    m.vertices.push(v.normal[1])
+    m.vertices.push(v.normal[2])
+    m.vertices.push(v.uv[0])
+    m.vertices.push(v.uv[1])
+    m.vertices.push(v.part)
+}
+
+fn Making.count(m: Making) -> u64 { m.vertices.len() / VERTEX_FLOATS }
+
+@inline
+fn Making.triangle(mut m: Making, a: u64, b: u64, c: u64) {
+    m.indices.push(a.to_u32())
+    m.indices.push(b.to_u32())
+    m.indices.push(c.to_u32())
+}
+
+fn Making.done(move m: Making) -> Mesh {
+    let Making { vertices, indices } = move m
+    let low: [f32; 3] = [std.f32.MAX, std.f32.MAX, std.f32.MAX]
+    let high: [f32; 3] = [std.f32.MIN, std.f32.MIN, std.f32.MIN]
+    for i in 0..vertices.len() / VERTEX_FLOATS {
+        let p: [f32; 3] = [vertices[i * 9], vertices[i * 9 + 1], vertices[i * 9 + 2]]
+        low = least(low, p)
+        high = most(high, p)
+    }
+    if vertices.is_empty() {
+        low = [0.0, 0.0, 0.0]
+        high = [0.0, 0.0, 0.0]
+    }
+    Mesh { id: std.sync.next_unique_id(), vertices, indices, low, high }
+}
+
+pub fn Mesh.count(m: Mesh) -> u64 { m.vertices.len() / VERTEX_FLOATS }
+
+pub fn Mesh.vertex(m: Mesh, i: u64) -> Vertex {
+    let v = m.vertices.view_of()[i * VERTEX_FLOATS..(i + 1) * VERTEX_FLOATS]
+    Vertex { pos: [v[0], v[1], v[2]], normal: [v[3], v[4], v[5]], uv: [v[6], v[7]], part: v[8] }
+}
+
+pub fn Mesh.bytes(m: Mesh) -> u64 { (m.vertices.len() + m.indices.len()) * 4 }
+
+pub fn least(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [std.f32.min(a[0], b[0]), std.f32.min(a[1], b[1]), std.f32.min(a[2], b[2])] }
+pub fn most(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [std.f32.max(a[0], b[0]), std.f32.max(a[1], b[1]), std.f32.max(a[2], b[2])] }
+pub fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+pub fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
+pub fn mul(a: [f32; 3], k: f32) -> [f32; 3] { [a[0] * k, a[1] * k, a[2] * k] }
+pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+pub fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+pub fn length(a: [f32; 3]) -> f32 { std.f32.sqrt(dot(a, a)) }
+pub fn unit(a: [f32; 3]) -> [f32; 3] {
+    let l = length(a)
+    if l > 1e-9 { mul(a, 1.0 / l) } else { [0.0, 0.0, 1.0] }
+}
+
+priv fn near(a: [f32; 2], b: [f32; 2], within: f32) -> bool { std.f32.hypot(a[0] - b[0], a[1] - b[1]) < within }
+
+/// The outlines of `path` as straight pieces, `tolerance` off its curves at most, each closed without a repeated last
+/// point. `flip` turns y up.
+pub fn contours(path: nz.skia.bez.BezPath, tolerance: f64, flip: bool) -> Vec<Vec<[f32; 2]>> {
+    let out: Vec<Vec<[f32; 2]>> = []
+    let now: Vec<[f32; 2]> = []
+    for el in nz.skia.bez.flatten(path.elements(), tolerance) {
+        match el {
+            .MoveTo(p) => {
+                if move cleaned(now) is .Some(c) { out.push(move c) }
+                now = [flat(p, flip)]
+            }
+            .LineTo(p) => now.push(flat(p, flip))
+            _ => {}
+        }
+    }
+    if move cleaned(now) is .Some(c) { out.push(move c) }
+    out
+}
+
+priv fn flat(p: nz.skia.bez.Point, flip: bool) -> [f32; 2] { [p.x.to_f32(), (if flip { -p.y } else { p.y }).to_f32()] }
+
+/// Without points on top of each other and spikes that turn straight back; `.None` when nothing is left inside.
+priv fn cleaned(contour: [[f32; 2]]) -> Option<Vec<[f32; 2]>> {
+    let size: f32 = 0.0
+    for p in contour { size = std.f32.max(std.f32.max(size, p[0].abs()), p[1].abs()) }
+    size = std.f32.max(size, 1e-6)
+    let out: Vec<[f32; 2]> = []
+    for p in contour { if out.is_empty() || !near(out[out.len() - 1], p, size * 1e-5) { out.push(p) } }
+    while out.len() > 1 && near(out[0], out[out.len() - 1], size * 1e-5) { out.truncate(out.len() - 1) }
+    if out.len() >= 3 && area(out).abs() > size * size * 1e-8 { .Some(out) } else { .None }
+}
+
+pub fn area(c: [[f32; 2]]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..c.len {
+        let (a, b) = (c[i], c[if i + 1 == c.len { 0 } else { i + 1 }])
+        sum += a[0] * b[1] - b[0] * a[1]
+    }
+    sum / 2.0
+}
+
+/// Each solid outline, anticlockwise, with the holes in it, clockwise. Outlines over each other become one and one that
+/// crosses itself comes apart at the crossing, as a font's strokes do.
+pub fn shapes(outlines: [Vec<[f32; 2]>]) -> Vec<Vec<Vec<[f32; 2]>>> needs { nz.foreign.Native } fails { nz.model.Error } {
+    let out: Vec<Vec<Vec<[f32; 2]>>> = []
+    if outlines.len == 0 { return out }
+    let joined = nz.foreign.outlines.simplify_shape(outlines) catch { nz.foreign.Error { message } => fail nz.model.Error.new(message) }
+    for shape in joined {
+        let rings: Vec<Vec<[f32; 2]>> = []
+        for k in 0..shape.len() {
+            let kept = cleaned(shape[k])
+            if k == 0 && kept.is_none() { break }
+            if move kept is .Some(c) {
+                if (area(c) > 0.0) != (k == 0) { c.reverse() }
+                rings.push(move c)
+            }
+        }
+        if !rings.is_empty() { out.push(move rings) }
+    }
+    out
+}
+
+/// An outline's point as the bevel moves it: where, which way moving out by one takes it, and its normal.
+@derive(Copy) priv struct Rim { at: [f32; 2], out: [f32; 2], normal: [f32; 2] }
+
+fn Rim.moved(r: Rim, by: f32) -> [f32; 2] { [r.at[0] + r.out[0] * by, r.at[1] + r.out[1] * by] }
+
+/// Corners sharper than this keep both of their edges flat.
+priv const CREASE: f32 = 0.80
+
+priv fn edge_normal(c: [[f32; 2]], i: u64) -> [f32; 2] {
+    let (a, b) = (c[i % c.len], c[(i + 1) % c.len])
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1])
+    let l = std.f32.max(std.f32.hypot(dx, dy), 1e-12)
+    [dy / l, -dx / l]
+}
+
+/// Which way the corner `i` moves out, and the normals of the edge that arrives there and of the one that leaves.
+priv fn corner(c: [[f32; 2]], i: u64) -> ([f32; 2], [f32; 2], [f32; 2]) {
+    let (before, after) = (edge_normal(c, i + c.len - 1), edge_normal(c, i))
+    let along = before[0] * after[0] + before[1] * after[1]
+    let sum: [f32; 2] = [before[0] + after[0], before[1] + after[1]]
+    let l = std.f32.hypot(sum[0], sum[1])
+    let mid: [f32; 2] = if l > 1e-6 { [sum[0] / l, sum[1] / l] } else { after }
+    let reach = std.f32.min(1.0 / std.f32.sqrt(std.f32.max((1.0 + along) / 2.0, 1e-6)), 2.0)
+    let smooth = along > CREASE
+    ([mid[0] * reach, mid[1] * reach], if smooth { mid } else { before }, if smooth { mid } else { after })
+}
+
+/// The two ends of each edge of a ring.
+priv fn rims(c: [[f32; 2]]) -> Vec<(Rim, Rim)> {
+    let out: Vec<(Rim, Rim)> = []
+    for i in 0..c.len {
+        let j = (i + 1) % c.len
+        let (from, to) = (corner(c, i), corner(c, j))
+        out.push((Rim { at: c[i], out: from.0, normal: from.2 }, Rim { at: c[j], out: to.0, normal: to.1 }))
+    }
+    out
+}
+
+/// The box around flat outlines, for where a picture lies on them.
+@derive(Copy) priv struct Bounds { low: [f32; 2], high: [f32; 2] }
+
+fn Bounds.uv(b: Bounds, p: [f32; 2]) -> [f32; 2] {
+    [(p[0] - b.low[0]) / std.f32.max(b.high[0] - b.low[0], 1e-6), (b.high[1] - p[1]) / std.f32.max(b.high[1] - b.low[1], 1e-6)]
+}
+
+priv fn bounds_of(shapes: Vec<Vec<Vec<[f32; 2]>>>) -> Bounds {
+    let b = Bounds { low: [std.f32.MAX, std.f32.MAX], high: [std.f32.MIN, std.f32.MIN] }
+    for shape in shapes {
+        for ring in shape {
+            for p in ring {
+                b.low = [std.f32.min(b.low[0], p[0]), std.f32.min(b.low[1], p[1])]
+                b.high = [std.f32.max(b.high[0], p[0]), std.f32.max(b.high[1], p[1])]
+            }
+        }
+    }
+    b
+}
+
+/// A ring of the edge between the faces: how far out, how high, and the shares of its normal along the outline and up.
+@derive(Copy) priv struct Row { out: f32, z: f32, flat: f32, facing: f32 }
+
+/// From the front face over its bevel, down the side and over the back's bevel.
+priv fn edge_rows(depth: f32, bevel: f32, steps: u64) -> Vec<Row> {
+    if steps == 0 { return [Row { out: 0.0, z: depth / 2.0, flat: 1.0, facing: 0.0 }, Row { out: 0.0, z: -depth / 2.0, flat: 1.0, facing: 0.0 }] }
+    let out: Vec<Row> = []
+    for half in 0..2u64 {
+        for k in 0..=steps {
+            let j = if half == 0 { k } else { steps - k }
+            let turn = j.to_f32() / steps.to_f32() * std.f32.HALF_PI
+            let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+            let z = depth / 2.0 - bevel + bevel * cos
+            out.push(Row { out: bevel * sin - bevel / 2.0, z: if half == 0 { z } else { -z }, flat: sin, facing: if half == 0 { cos } else { -cos } })
+        }
+    }
+    out
+}
+
+/// `shapes` pushed out to `depth` about z 0 with their edges rounded by `bevel` in `steps`.
+pub fn extrude(shapes: Vec<Vec<Vec<[f32; 2]>>>, depth: f32, bevel: f32, steps: u64) -> Mesh {
+    let around = bounds_of(shapes)
+    let deep = std.f32.max(depth, 1e-3)
+    let round = std.f32.max(std.f32.min(bevel, deep / 2.0), 0.0)
+    let rows = edge_rows(deep, round, if round > 0.0 { std.num.max(steps, 1) } else { 0 })
+    let m = Making {}
+    for shape in shapes {
+        let edges: Vec<Vec<(Rim, Rim)>> = [rims(c) for c in shape]
+        let cap: Vec<Vec<[f32; 2]>> = [[e.0.moved(-round / 2.0) for e in ring] for ring in edges]
+        let triangles = nz.skia.solid.triangulate(cap)
+        for back in [false, true] {
+            let base = m.count()
+            let z = if back { -deep / 2.0 } else { deep / 2.0 }
+            for ring in cap {
+                for p in ring {
+                    m.push(Vertex { pos: [p[0], p[1], z], normal: [0.0, 0.0, if back { -1.0 } else { 1.0 }], uv: around.uv(p), part: if back { BACK } else { FACE } })
+                }
+            }
+            for i in triangles { m.indices.push(base.to_u32() + i) }
+        }
+        for ring in edges {
+            for edge in ring {
+                let base = m.count()
+                for row in rows {
+                    for rim in [edge.0, edge.1] {
+                        let p = rim.moved(row.out)
+                        m.push(Vertex {
+                            pos: [p[0], p[1], row.z], normal: [rim.normal[0] * row.flat, rim.normal[1] * row.flat, row.facing], uv: around.uv(p), part: SIDE
+                        })
+                    }
+                }
+                for row in 0..rows.len() - 1 {
+                    let k = base + row * 2
+                    m.triangle(k, k + 2, k + 1)
+                    m.triangle(k + 1, k + 2, k + 3)
+                }
+            }
+        }
+        if m.count() > MAX_VERTICES { break }
+    }
+    Making.done(move m)
+}
+
+/// A rectangle about 0 with rounded corners, anticlockwise.
+pub fn rounded(w: f32, h: f32, radius: f32) -> Vec<[f32; 2]> {
+    let r = std.f32.max(std.f32.min(radius, std.f32.min(w, h) / 2.0), 0.0)
+    if r < 1e-4 { return [[-w / 2.0, -h / 2.0], [w / 2.0, -h / 2.0], [w / 2.0, h / 2.0], [-w / 2.0, h / 2.0]] }
+    let out: Vec<[f32; 2]> = []
+    for quarter in 0..4u64 {
+        let (cx, cy): (f32, f32) = match quarter { 0 => (1.0, 1.0), 1 => (-1.0, 1.0), 2 => (-1.0, -1.0), _ => (1.0, -1.0) }
+        let centre: [f32; 2] = [cx * (w / 2.0 - r), cy * (h / 2.0 - r)]
+        for k in 0..=12u64 {
+            let a = (quarter.to_f32() + k.to_f32() / 12.0) * std.f32.HALF_PI
+            out.push([centre[0] + r * std.f32.cos(a), centre[1] + r * std.f32.sin(a)])
+        }
+    }
+    cleaned(out) ?? []
+}
+
+/// A flat rectangle facing z.
+pub fn plane(w: f32, h: f32) -> Mesh {
+    let m = Making {}
+    let corners: [[f32; 2]; 4] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
+    for c in corners { m.push(Vertex { pos: [c[0] * w, c[1] * h, 0.0], normal: [0.0, 0.0, 1.0], uv: [c[0] + 0.5, 0.5 - c[1]], part: FACE }) }
+    m.triangle(0, 1, 2)
+    m.triangle(0, 2, 3)
+    Making.done(move m)
+}
+
+/// The points of a surface, row after row.
+priv struct Points { cols: u64, rows: u64, at: Vec<[f32; 3]> }
+
+@inline
+fn Points.of(p: Points, x: u64, y: u64) -> [f32; 3] { p.at[y * (p.cols + 1) + x] }
+
+/// The place one step before or after `k` of `count`; a surface that closes on itself goes on across its seam.
+priv fn stepped(k: u64, back: bool, count: u64, joined: bool) -> u64 {
+    if back { return if k > 0 { k - 1 } else if joined { count - 1 } else { 0 } }
+    if joined { (k + 1) % count } else { std.num.min(k + 1, count) }
+}
+
+/// At a pole all of a row is one point: the normals of the next row meet there.
+priv fn pole_normal(p: Points, y: u64) -> [f32; 3] {
+    let next = if y * 2 < p.rows { std.num.min(y + 1, p.rows) } else if y > 0 { y - 1 } else { 0 }
+    let sum: [f32; 3] = [0.0, 0.0, 0.0]
+    for k in 0..p.cols {
+        let a = sub(p.of(k + 1, next), p.of(k, next))
+        let b = sub(p.of(k, next), p.of(k, y))
+        sum = add(sum, if next > y { cross(a, b) } else { cross(b, a) })
+    }
+    sum
+}
+
+/// A grid of `cols` by `rows` cells over a surface of (u, v) in 0..1.
+pub fn grid(cols: u64, rows: u64, part: f32, at: (f32, f32) -> [f32; 3]) -> Mesh {
+    let p = Points { cols, rows, at: Vec.with_capacity<[f32; 3]>((cols + 1) * (rows + 1)) }
+    for y in 0..=rows { for x in 0..=cols { p.at.push(at(x.to_f32() / cols.to_f32(), y.to_f32() / rows.to_f32())) } }
+    let (joined_u, joined_v) = (true, true)
+    for y in 0..=rows { if length(sub(p.of(0, y), p.of(cols, y))) > 1e-4 { joined_u = false } }
+    for x in 0..=cols { if length(sub(p.of(x, 0), p.of(x, rows))) > 1e-4 { joined_v = false } }
+    let m = Making { vertices: Vec.with_capacity<f32>(p.at.len() * VERTEX_FLOATS), indices: Vec.with_capacity<u32>(cols * rows * 6) }
+    for y in 0..=rows {
+        for x in 0..=cols {
+            let across = sub(p.of(stepped(x, false, cols, joined_u), y), p.of(stepped(x, true, cols, joined_u), y))
+            let along = sub(p.of(x, stepped(y, false, rows, joined_v)), p.of(x, stepped(y, true, rows, joined_v)))
+            let normal = cross(across, along)
+            if length(normal) < 1e-9 { normal = pole_normal(p, y) }
+            m.push(Vertex { pos: p.of(x, y), normal: unit(normal), uv: [x.to_f32() / cols.to_f32(), y.to_f32() / rows.to_f32()], part })
+        }
+    }
+    for y in 0..rows {
+        for x in 0..cols {
+            let a = y * (cols + 1) + x
+            let c = a + cols + 1
+            m.triangle(a, a + 1, c)
+            m.triangle(a + 1, c + 1, c)
+        }
+    }
+    Making.done(move m)
+}
+
+pub fn torus(radius: f32, tube: f32) -> Mesh {
+    grid(96, 32, SIDE) { u, v =>
+        let (a, b) = (u * std.f32.TAU, v * std.f32.TAU)
+        let r = radius + tube * std.f32.cos(b)
+        [r * std.f32.cos(a), r * std.f32.sin(a), tube * std.f32.sin(b)]
+    }
+}
+
+priv fn profile_normal(profile: [[f32; 2]], i: u64) -> [f32; 2] {
+    let (a, b) = (profile[i], profile[i + 1])
+    let (dr, dy) = (b[0] - a[0], b[1] - a[1])
+    let l = std.f32.max(std.f32.hypot(dr, dy), 1e-9)
+    [-dy / l, dr / l]
+}
+
+/// The normal between two pieces of a profile that go on into each other.
+priv fn joined(n: [f32; 2], other: [f32; 2]) -> Option<[f32; 2]> {
+    let sum: [f32; 2] = [n[0] + other[0], n[1] + other[1]]
+    let l = std.f32.max(std.f32.hypot(sum[0], sum[1]), 1e-9)
+    if n[0] * other[0] + n[1] * other[1] > 0.82 { .Some([sum[0] / l, sum[1] / l]) } else { .None }
+}
+
+/// `profile`, points of radius and height from top to bottom, turned about the y axis in `around` steps. Corners sharper
+/// than about 35° stay sharp.
+pub fn lathe(profile: [[f32; 2]], around: u64) -> Mesh {
+    let rows: Vec<([f32; 2], [f32; 2])> = []
+    let breaks: Vec<u64> = []
+    let segments = if profile.len > 0 { profile.len - 1 } else { 0 }
+    for i in 0..segments {
+        let n = profile_normal(profile, i)
+        let start: Option<[f32; 2]> = if i > 0 { joined(n, profile_normal(profile, i - 1)) } else { .None }
+        let end: Option<[f32; 2]> = if i + 1 < segments { joined(n, profile_normal(profile, i + 1)) } else { .None }
+        if start.is_none() {
+            breaks.push(rows.len())
+            rows.push((profile[i], n))
+        }
+        rows.push((profile[i + 1], end ?? n))
+    }
+    let (low, high, widest): (f32, f32, f32) = (std.f32.MAX, std.f32.MIN, 1e-6)
+    for p in profile {
+        low = std.f32.min(low, p[1])
+        high = std.f32.max(high, p[1])
+        widest = std.f32.max(widest, p[0])
+    }
+    let m = Making {}
+    for (p, n) in rows {
+        let cap = n[1].abs() > 0.99
+        for k in 0..=around {
+            let u = k.to_f32() / around.to_f32()
+            let (sin, cos) = (std.f32.sin(u * std.f32.TAU), std.f32.cos(u * std.f32.TAU))
+            let uv: [f32; 2] = if cap {
+                [0.5 + p[0] / widest * cos / 2.0, 0.5 + p[0] / widest * sin / 2.0 * std.f32.copysign(1.0, n[1])]
+            } else {
+                [u, (high - p[1]) / std.f32.max(high - low, 1e-6)]
+            }
+            let part = if !cap { SIDE } else if n[1] > 0.0 { FACE } else { BACK }
+            m.push(Vertex { pos: [p[0] * cos, p[1], p[0] * sin], normal: [n[0] * cos, n[1], n[0] * sin], uv, part })
+        }
+    }
+    let wide = around + 1
+    for row in 1..std.num.max(rows.len(), 1) {
+        if breaks.contains(row) { continue }
+        for k in 0..around {
+            let a = (row - 1) * wide + k
+            m.triangle(a, a + 1, a + wide)
+            m.triangle(a + 1, a + wide + 1, a + wide)
+        }
+    }
+    Making.done(move m)
+}
+
+/// Without each point on top of the one before it.
+priv fn apart(points: [[f32; 2]]) -> Vec<[f32; 2]> {
+    let out: Vec<[f32; 2]> = []
+    for p in points { if out.is_empty() || !near(p, out[out.len() - 1], 1e-5) { out.push(p) } }
+    out
+}
+
+/// The profile of a cylinder or cone about y 0, its edges rounded by `bevel`.
+pub fn cylinder(top: f32, bottom: f32, height: f32, bevel: f32) -> Vec<[f32; 2]> {
+    let most_round = std.f32.max(std.f32.min(bevel, height / 2.0), 0.0)
+    let half = height / 2.0
+    let out: Vec<[f32; 2]> = [[0.0, half]]
+    for down in [false, true] {
+        let (radius, y) = if down { (bottom, -half) } else { (top, half) }
+        let b = std.f32.min(most_round, radius)
+        if b < 1e-4 {
+            out.push([radius, y])
+            continue
+        }
+        for k in 0..=4u64 {
+            let turn = k.to_f32() / 4.0 * std.f32.HALF_PI
+            let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+            out.push(if down { [radius - b + b * cos, y + b - b * sin] } else { [radius - b + b * sin, y - b + b * cos] })
+        }
+    }
+    out.push([0.0, -half])
+    apart(out)
+}
+
+/// How many sides a round body of `radius` is made of: enough to look round, few enough to repeat by the hundred.
+pub fn around(radius: f32) -> u64 { (std.num.clamp((radius * 96.0).to_u64(), 20, 128) + 3) / 4 * 4 }
+
+/// The profile of a ball, or of a capsule when `height` is more than its diameter.
+pub fn capsule(radius: f32, height: f32) -> Vec<[f32; 2]> {
+    let straight = std.f32.max(height / 2.0 - radius, 0.0)
+    let steps = around(radius) / 4
+    let out: Vec<[f32; 2]> = []
+    for lower in [false, true] {
+        for k in 0..=steps {
+            let a = k.to_f32() / steps.to_f32() * std.f32.HALF_PI
+            let turn = if lower { std.f32.HALF_PI + a } else { a }
+            out.push([radius * std.f32.sin(turn), straight * (if lower { -1.0 } else { 1.0 }) + radius * std.f32.cos(turn)])
+        }
+    }
+    apart(out)
+}
+
+/// A ring of a tube: its middle, the two ways across the line, the way along it, its radius and how much its normals
+/// lean along.
+@derive(Copy) priv struct Ring { at: [f32; 3], side: [f32; 3], up: [f32; 3], ahead: [f32; 3], radius: f32, along: f32 }
+
+/// The smooth line through `points`.
+priv fn smooth_line(points: [[f32; 3]], closed: bool) -> Vec<[f32; 3]> {
+    let n = points.len
+    let pieces = if closed { n } else { n - 1 }
+    let each = std.num.clamp(512 / std.num.max(pieces, 1), 1, 24)
+    let line: Vec<[f32; 3]> = []
+    for piece in 0..pieces {
+        let before = if piece > 0 { piece - 1 } else if closed { n - 1 } else { 0 }
+        let a = points[before]
+        let b = points[piece]
+        let c = points[if closed { (piece + 1) % n } else { std.num.min(piece + 1, n - 1) }]
+        let d = points[if closed { (piece + 2) % n } else { std.num.min(piece + 2, n - 1) }]
+        for k in 0..each {
+            let t = k.to_f32() / each.to_f32()
+            line.push([between(a[0], b[0], c[0], d[0], t), between(a[1], b[1], c[1], d[1], t), between(a[2], b[2], c[2], d[2], t)])
+        }
+    }
+    line.push(points[if closed { 0 } else { n - 1 }])
+    line
+}
+
+priv fn between(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t + (3.0 * b - a - 3.0 * c + d) * t * t * t)
+}
+
+/// A round tube through `points`, at least two, smooth between them, with round ends.
+pub fn tube(points: [[f32; 3]], radius: f32, closed: bool) -> Mesh {
+    let line = smooth_line(points, closed)
+    let count = line.len()
+    let first = unit(sub(line[std.num.min(1, count - 1)], line[0]))
+    let side = unit(cross(first, if first[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }))
+    let rows: Vec<Ring> = []
+    for k in 0..count {
+        let d = unit(sub(line[std.num.min(k + 1, count - 1)], line[if k > 0 { k - 1 } else { 0 }]))
+        side = unit(sub(side, mul(d, dot(side, d))))
+        let up = cross(d, side)
+        if k == 0 && !closed {
+            for j in 0..6u64 {
+                let turn = j.to_f32() / 6.0 * std.f32.HALF_PI
+                let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+                rows.push(Ring { at: sub(line[k], mul(d, radius * cos)), side, up, ahead: mul(d, -1.0), radius: radius * sin, along: cos })
+            }
+        }
+        rows.push(Ring { at: line[k], side, up, ahead: d, radius, along: 0.0 })
+        if k + 1 == count && !closed {
+            for back in 0..6u64 {
+                let turn = (5 - back).to_f32() / 6.0 * std.f32.HALF_PI
+                let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+                rows.push(Ring { at: add(line[k], mul(d, radius * cos)), side, up, ahead: d, radius: radius * sin, along: cos })
+            }
+        }
+    }
+    let m = Making {}
+    for k in 0..rows.len() {
+        let r = rows[k]
+        for a in 0..=20u64 {
+            let turn = a.to_f32() / 20.0 * std.f32.TAU
+            let out = add(mul(r.side, std.f32.cos(turn)), mul(r.up, std.f32.sin(turn)))
+            let normal = unit(add(mul(out, std.f32.sqrt(std.f32.max(1.0 - r.along * r.along, 0.0))), mul(r.ahead, r.along)))
+            m.push(Vertex { pos: add(r.at, mul(out, r.radius)), normal, uv: [k.to_f32() / rows.len().to_f32(), a.to_f32() / 20.0], part: SIDE })
+        }
+    }
+    for row in 0..rows.len() - 1 {
+        for a in 0..20u64 {
+            let k = row * 21 + a
+            m.triangle(k, k + 1, k + 21)
+            m.triangle(k + 1, k + 22, k + 21)
+        }
+    }
+    Making.done(move m)
+}
+
+priv fn random(a: u64, b: u64) -> f32 { nz.graphics.three.expr.hash(a.to_f64(), b.to_f64(), 17.0).to_f32() }
+
+/// A wall `size` wide and high about 0 in `rows` of about `columns` pieces, `gap` apart, no two rows alike: the middle of
+/// each piece, and its width and height.
+pub fn tiles(size: [f32; 2], rows: u64, columns: u64, gap: f32, uneven: f32) -> Vec<([f32; 3], [f32; 2])> {
+    let high = std.f32.max((size[1] - gap * (rows.to_f32() - 1.0)) / rows.to_f32(), 0.01)
+    let out: Vec<([f32; 3], [f32; 2])> = []
+    for row in 0..rows {
+        let count = std.f32.max(std.f32.round(columns.to_f32() + (random(row, 999) - 0.5) * 2.0 * uneven), 1.0).to_u64()
+        let shares: Vec<f32> = [1.0 + (random(row, k) - 0.5) * 1.5 * uneven for k in 0..count]
+        let whole: f32 = 0.0
+        for share in shares { whole += share }
+        let room = std.f32.max(size[0] - gap * (count.to_f32() - 1.0), 0.01) / whole
+        let x = -size[0] / 2.0
+        for share in shares {
+            let wide = share * room
+            out.push(([x + wide / 2.0, size[1] / 2.0 - high / 2.0 - row.to_f32() * (high + gap), 0.0], [wide, high]))
+            x += wide + gap
+        }
+    }
+    out
+}
+
+/// `count` points spread evenly over the inside of `shapes`, the same every time.
+pub fn scatter(shapes: Vec<Vec<Vec<[f32; 2]>>>, count: u64) -> Vec<[f32; 3]> {
+    let triangles: Vec<[[f32; 2]; 3]> = []
+    for shape in shapes {
+        let points: Vec<[f32; 2]> = []
+        for ring in shape { for p in ring { points.push(p) } }
+        let found = nz.skia.solid.triangulate(shape)
+        for i in 0..found.len() / 3 {
+            triangles.push([points[found[i * 3].to_u64()], points[found[i * 3 + 1].to_u64()], points[found[i * 3 + 2].to_u64()]])
+        }
+    }
+    let upto: Vec<f64> = []
+    let total = 0.0
+    for t in triangles {
+        total += area([t[0], t[1], t[2]]).abs().to_f64()
+        upto.push(total)
+    }
+    if total <= 0.0 { return Vec.filled<[f32; 3]>(count, [0.0, 0.0, 0.0]) }
+    let out: Vec<[f32; 3]> = []
+    let at: u64 = 0
+    for k in 0..count {
+        let share = (k.to_f64() + 0.5) / count.to_f64() * total
+        while at < triangles.len() - 1 && upto[at] < share { at += 1 }
+        let t = triangles[at]
+        let (a, b) = (std.f64.fract(k.to_f64() * 0.7548776662).to_f32(), std.f64.fract(k.to_f64() * 0.5698402909).to_f32())
+        if a + b > 1.0 {
+            a = 1.0 - a
+            b = 1.0 - b
+        }
+        out.push([t[0][0] + (t[1][0] - t[0][0]) * a + (t[2][0] - t[0][0]) * b, t[0][1] + (t[1][1] - t[0][1]) * a + (t[2][1] - t[0][1]) * b, 0.0])
+    }
+    out
+}

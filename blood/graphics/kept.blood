@@ -10,11 +10,24 @@ enum Outcome { Laid(nz.graphics.layout.Laid), Broken(str) }
 linear struct Studio {
     fonts: nz.text.Fonts
     layouts: Map<u64, Outcome> = Map.new()
+    /// What the 3D parts and colour fields of the layouts were built into, under the same keys.
+    threes: Map<u64, nz.graphics.three.Built> = Map.new()
+    fields: Map<u64, nz.graphics.fields.Built> = Map.new()
+    kit: nz.graphics.three.Kit
+    words: nz.graphics.fields.Cache
     texts: nz.graphics.draw.TextCache = nz.graphics.draw.TextCache {}
     /// Where each drawn frame is in `pictures`, by its layout and files, what it shows and its scale.
     drawn: Map<(u64, u64, u32), u64> = Map.new()
     pictures: Vec<Drawn> = std.Vec.new_linear<Drawn>()
     picture_bytes: u64 = 0
+}
+
+/// Lets go of every layout with what was built from it.
+fn Studio.forget_layouts(mut s: Studio) {
+    let built = std.mem.replace(mut s.threes, Map.new<u64, nz.graphics.three.Built>())
+    for one in built.values_view() { one.forget(mut s.kit) }
+    s.layouts.clear()
+    s.fields.clear()
 }
 
 fn Studio.forget_pictures(mut s: Studio) {
@@ -25,8 +38,9 @@ fn Studio.forget_pictures(mut s: Studio) {
 }
 
 priv fn Studio.close(move s: Studio) needs { nz.text.Type } {
-    let Studio { fonts, pictures, .. } = move s
+    let Studio { fonts, pictures, kit, .. } = move s
     fonts.close()
+    nz.graphics.three.Kit.close(move kit)
     std.Vec.drain_with(move pictures) { move d => Drawn.close(move d) }
 }
 
@@ -75,7 +89,7 @@ priv fn Handle.again(h: Handle) -> Handle { Handle { studio: h.studio.share(), p
 
 priv fn started() -> Handle needs { nz.text.Type } {
     Handle {
-        studio: std.sync.Shared.new_mutex(move Studio { fonts: nz.text.Fonts.bundled() })
+        studio: std.sync.Shared.new_mutex(move Studio { fonts: nz.text.Fonts.bundled(), kit: nz.graphics.three.Kit.new(), words: nz.graphics.fields.Cache.new() })
         photos: std.sync.Shared.new_mutex(move nz.graphics.image.Cache.new())
         measure: std.sync.Shared.new_mutex(move Measure { renderer: std.Vec.new_linear<nz.text.TextRenderer>() })
     }
@@ -100,4 +114,21 @@ pub fn line_width(text: str, style: nz.model.TextStyle) -> f32 needs { Kept, nz.
         if m.renderer.is_empty_linear() { m.renderer.push_linear(nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? "en-US")) }
         m.renderer[0].line_width(text, style)
     }
+}
+
+/// The renderer texts are measured with, for whoever needs all of it; `give_texts` takes it back. The first call reads the
+/// installed fonts, and so does one made while another thread has it.
+pub fn take_texts() -> nz.text.TextRenderer needs { Kept, nz.text.Type, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let h = Kept.share()
+    defer Handle.release(move h)
+    let kept = h.measure.with_mutex() { mut m => std.Vec.try_pop(mut m.renderer) }
+    if move kept is .Some(renderer) { move renderer } else { nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? "en-US") }
+}
+
+pub fn give_texts(move renderer: nz.text.TextRenderer) needs { Kept, nz.text.Type } {
+    let h = Kept.share()
+    defer Handle.release(move h)
+    let given: Option<nz.text.TextRenderer> = .Some(move renderer)
+    h.measure.with_mutex() { mut m => if m.renderer.is_empty_linear() && move std.mem.take(mut given) is .Some(own) { m.renderer.push_linear(move own) } }
+    if move given is .Some(spare) { spare.close() }
 }

@@ -107,6 +107,9 @@ pub struct LookPass {
     pub params: [f32; 16]
 }
 
+/// Colour fields by the number `Pictures.keep_fields` gave them, and the footage, small and blurred, for their texture.
+@derive(Copy, Eq, Show) pub struct Fields { pub frame: u64, pub ground: Option<nz.engine.pictures.Shown> = .None }
+
 @derive(Eq)
 pub struct Layer {
     /// `.None` is a picture of nothing, as for a layer that draws a shape.
@@ -137,6 +140,12 @@ pub struct Layer {
     pub color: ClipColor = ClipColor {}
     /// A shape drawn in place of `image`, which is then not read.
     pub vector: Option<Vector> = .None
+    /// A 3D scene drawn in place of `image` (`Pictures.keep_three`), over what the frame shows below the layer.
+    pub three: Option<u64> = .None
+    /// Colour fields drawn in place of `image`, over what the frame shows below the layer.
+    pub fields: Option<Fields> = .None
+    /// The person of the main footage, who stands in that scene or overlaps those fields.
+    pub person: Option<Box<Layer>> = .None
 }
 
 pub enum Draw {
