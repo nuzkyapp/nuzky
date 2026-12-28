@@ -10,9 +10,16 @@ pub struct Cmds<M> {
     pub keyboard: bool = false
     /// Whether a control or a key sent the message, rather than a wait that ended or the shell.
     pub by_hand: bool = false
+    /// Whether it is a text that changed as it was typed.
+    pub typed: bool = false
+    /// The key that is held and that the system repeats, when it sent the message.
+    pub held: Held = .No
     /// The tags of the toasts that show.
     pub toasts: Vec<str> = []
 }
+
+/// A key the system repeats: Space is told from the others, as a button takes a held one once.
+@derive(Copy, Eq, Show) pub enum Held { No, Space, Other }
 
 /// Adds what was asked for elsewhere, after the rest.
 pub fn Cmds.append<M>(mut c: Cmds<M>, move more: Cmds<M>) {
@@ -108,6 +115,8 @@ pub struct Stage<M> {
     /// Nothing moves by itself: the system asks for less motion.
     pub still: bool = false
     gesture: u64 = 0
+    /// What `Cmds.held` says of the messages of this turn: the driver of a test holds a key with it.
+    pub holding: Held = .No
 }
 
 struct More<M> {
@@ -144,6 +153,8 @@ struct More<M> {
     show: Option<(str, bool)> = .None
     see: Option<ui.Id> = .None
     move_at: u64 = 0
+    /// The scroller that was pressed in last.
+    pressed_in: ui.Id = ui.Id.none()
     /// The last frame is drawn again only for what moves by itself.
     only_moves: bool = false
     held: bool = false
@@ -182,6 +193,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let owns: Vec<Own> = []
     let asked: Vec<Cmd<M>> = []
     let gesture = g.gesture
+    let held = g.holding
     let keyboard = more[0].keyboard
     let toasts: Vec<str> = []
     for t in minds[0].toasts { if t.tag != "" { toasts.push(t.tag.clone()) } }
@@ -196,7 +208,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
             let u = enter<M>(mut v, mut minds[i], Place { axis: .Stack, ground: BG })
             let root = u.open(.Stack, "window", Lay { w: .Fill, h: .Fill, fill: BG })
             draw(win, s, mut u)
-            if u.frame.layers.len() == 0 { u.tab_keys() }
+            if u.frame.layers.len() == 0 { u.tab_keys(); u.roll_keys() }
             u.draw_menu()
             u.draw_tip()
             u.shut(move root)
@@ -205,10 +217,11 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
         },
         { mut s, move act, mut c =>
             let by_hand = !(act is .Own { .. } | .Both { own: .Later, .. })
+            let typed = act is .Both { own: .Typed { .. } | .Clip { .. }, .. }
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture, keyboard, by_hand, toasts: toasts.clone() }
+                let mine = Cmds<M> { gesture, keyboard, by_hand, typed, held, toasts: toasts.clone() }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -354,6 +367,10 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     for t in frame.stops { if t.id == focus { on_stop = true } }
     if on_stop != mind.on_stop { again = true }
     mind.on_stop = on_stop
+    let reads = false
+    for (id, _) in frame.reads { if id == focus { reads = true } }
+    if reads != mind.reads { again = true }
+    mind.reads = reads
     if mind.sheets.len() > frame.sheets.len() { let used: Set<u64> = Set.new(); for id in frame.sheets { let _ = used.insert(id) }; mind.sheets.retain { id, _ => used.contains(id) } }
     let held = scene.pressed()
     if !held.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_) { more.keyboard = false }
@@ -365,7 +382,11 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     let pressed = scene.pressed()
     let holds_on = !pressed.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_)
     if more.held && !holds_on || !holds_on && focus != was { g.gesture += 1 }
-    if holds_on && !more.held { mind.marked = .None }
+    if holds_on && !more.held {
+        mind.marked = .None
+        let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
+        more.pressed_in = scroller_at(scene, frame, x, y)
+    }
     more.held = holds_on
     if mind.focus != focus || mind.focus_seen != seen || mind.pressed != pressed { again = true }
     mind.pointer = if scene.eph.pointer is .Away { .None } else { .Some((scene.eph.pointer_x, scene.eph.pointer_y)) }
@@ -485,7 +506,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     more.see = .None
     let ranges: Map<u64, Reach> = Map.new()
     let gutters: Set<u64> = Set.new()
-    for id in frame.scrollers {
+    for (id, _) in frame.scrollers {
         let reach = reach_of(scene, id)
         let at = scene.scroll_of(id)
         let new = Reach { at, view: reach.0, most: reach.1 }
@@ -505,6 +526,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     mind.plays = move plays
     if g.time_toasts(scene, frame, mut mind, mut more, now) { again = true }
     if show_tip(scene, frame, mut mind, mut more, now) { again = true }
+    if holds_on { if mind.cursor == .Grab { mind.cursor = .Grabbing } } else if mind.pointer is .Some((x, y)) { mind.cursor = shape_at(scene, frame, x, y) }
     if mind.menu is .Some(m) && m.fresh && frame.layers.len() > 0 {
         mind.menu = .Some(OpenMenu { fresh: false, marked: if m.keyboard { frame.first_mark } else { m.marked }, ..m })
         again = true
@@ -761,7 +783,9 @@ fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u
         }
         .Drop { id } => { let _ = g.minds[i].typed.remove(id.bits); g.frames[i].leaving.clear(); g.more[i].unfocus = true }
         .Leave => g.more[i].unfocus = true
-        .Focus { id } => { g.more[i].want_focus = .Some(id); g.more[i].keyboard = true }
+        .Focus { id } => { g.more[i].want_focus = .Some(id); g.more[i].see = .Some(id); g.more[i].keyboard = true }
+        .PressedIn { id } => { g.more[i].pressed_in = id; return }
+        .Roll { by } => g.roll(i, by)
         .Cell { grid, to } => { g.more[i].cell = .Some((grid, to)); g.more[i].tries = 0 }
         .Step { back } => if next_stop(g.frames[i].stops, g.minds[i].focus, back, g.frames[i].layers.len().to_u32()) is .Some(id) {
             g.more[i].want_focus = .Some(id)
@@ -931,6 +955,9 @@ pub fn Stage.drop_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.
     g.minds[i].missing.retain { m => m != name }
     if g.frames[i].shown.contains(name) { g.runner.invalidate(win) }
 }
+
+/// The shape of the pointer over a window.
+pub fn Stage.cursor<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Cursor { g.minds[win.index()].cursor }
 
 /// The names of pictures the last frame showed.
 pub fn Stage.shown_pictures<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<str> { g.frames[win.index()].shown.clone() }

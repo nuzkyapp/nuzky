@@ -41,7 +41,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.st
     let turn = nz.ui.preview.layers.pinned(f, nz.ui.mask.point(frame, m, 0.0, -by - GAP), room)
     let soft = nz.ui.preview.layers.pinned(f, nz.ui.mask.point(frame, m, 0.0, by + GAP + m.feather.to_f64() * std.num.min<f64>(sides.x, sides.y) / 2.0), room)
     let shape: Vec<Vec<nz.ui.hit.Pt>> = if o.closed { o.lines.clone() } else { [nz.ui.preview.layers.cut(l, frame) for l in o.lines] }
-    body(e, mut u, f, m, frame, o.closed, k)
+    body(e, mut u, f, m, frame, shape, o.closed, k)
     u.at("mask-lines-at", f.x, f.y) { mut u =>
         for i in 0..shape.len() {
             let dots = [nz.ui.kit.dot(q.x, q.y) for q in shape[i]]
@@ -66,7 +66,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.st
     if nz.ui.mask.has_width(m.kind) {
         for (i, x, y) in [(0u64, -bx, -by), (1, bx, -by), (2, bx, by), (3, -bx, by)] {
             let at = nz.ui.preview.layers.pinned(f, nz.ui.mask.point(frame, m, x, y), 6.0)
-            nz.ui.preview.layers.square(mut u, "mask-corner-$i", f, at, HANDLE, "Drag to size the mask", { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, .Corner, held) })
+            nz.ui.preview.layers.square(mut u, "mask-corner-$i", f, at, HANDLE, "Drag to size the mask", nz.ui.preview.layers.over_corner(i), { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, .Corner, held) })
         }
     }
     let angle = nz.ui.layer_box.angle_of(frame.a, frame.b) + m.rotation.to_f64()
@@ -77,7 +77,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.st
         let at = nz.ui.preview.layers.pinned(f, nz.ui.mask.point(frame, m, x, y), 6.0)
         let tip = if across { "Drag to change the width" } else if nz.ui.mask.has_width(m.kind) { "Drag to change the height" } else { "Drag to change the thickness" }
         let grip: nz.ui.mask.Grip = if across { .Width } else { .Height }
-        nz.ui.preview.layers.bar(mut u, "mask-$n", f, at, angle + (if across { 90.0 } else { 0.0 }), tip, { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, grip, held) })
+        nz.ui.preview.layers.bar(mut u, "mask-$n", f, at, angle + (if across { 90.0 } else { 0.0 }), tip, if across { .EwResize } else { .NsResize }, { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, grip, held) })
     }
     let holding = nz.ui.mask_ui.grip(e)
     knob(mut u, f, turn, k, "mask-turn", nz.ui.icons.ROTATE_CW, "Rotate the mask (Shift snaps to 15°)", .Rotate, if holding is .Some(.Rotate) { "${nz.ui.time.round(m.rotation.to_f64())}°" } else { "" }, held)
@@ -86,7 +86,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.st
 }
 
 /// The inside of the mask, or a band along a line, takes a drag of the whole. The rest of its box lets the pointer through.
-priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, m: nz.model.Mask, frame: nz.ui.hit.Quad, closed: bool, k: f64) {
+priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, m: nz.model.Mask, frame: nz.ui.hit.Quad, lines: Vec<Vec<nz.ui.hit.Pt>>, closed: bool, k: f64) {
     let held = nz.ui.mask_ui.holding(e)
     let shape = nz.model.Mask { mode: .Add, invert: false, ..m.clone() }
     u.at("mask-body-at", f.x, f.y) { mut u =>
@@ -95,13 +95,29 @@ priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.s
             let on = nz.ui.hit.along_mask(at, frame, shape)
             let within = if shape.kind is .Linear { std.f64.abs(on.y) <= 12.0 } else { nz.ui.hit.in_mask(at, frame, shape) }
             if h.kind is .Down { .. } && !within || !(h.kind is .Down { .. }) && !held { .None } else { said(h.kind, at, k, h.shift, .Move, held) }
-        }) { mut _u => }
+        }) { mut u => u.cursor_in(grasped(lines, closed), .Move) }
     }
+}
+
+/// The outline of what a drag of the whole takes: the shape, the band between two lines or one around a single line.
+priv fn grasped(lines: Vec<Vec<nz.ui.hit.Pt>>, closed: bool) -> Vec<nz.ui.kit.Dot> {
+    if lines.is_empty() || lines[0].len() < 2 { return [] }
+    let out = [nz.ui.kit.dot(q.x, q.y) for q in lines[0]]
+    if closed { return out }
+    if lines.len() == 2 {
+        let n = lines[1].len()
+        for i in 0..n { let q = lines[1][n - 1 - i]; out.push(nz.ui.kit.dot(q.x, q.y)) }
+        return out
+    }
+    let (a, b) = (lines[0][0], lines[0][1])
+    let len = std.num.max<f64>(std.f64.hypot(b.x - a.x, b.y - a.y), 1.0e-6)
+    let (x, y) = ((a.y - b.y) / len * 12.0, (b.x - a.x) / len * 12.0)
+    [nz.ui.kit.dot(a.x + x, a.y + y), nz.ui.kit.dot(b.x + x, b.y + y), nz.ui.kit.dot(b.x - x, b.y - y), nz.ui.kit.dot(a.x - x, a.y - y)]
 }
 
 /// A round handle with what it does drawn in it, and while it is dragged the value it gives.
 priv fn knob(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, at: nz.ui.hit.Pt, k: f64, key: str, icon: nz.ui.kit.Icon, tip: str, grip: nz.ui.mask.Grip, says: str, held: bool) {
-    nz.ui.preview.layers.round(mut u, key, f, at, DISC, tip, { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, grip, held) }) { mut u =>
+    nz.ui.preview.layers.round(mut u, key, f, at, DISC, tip, if grip is .Rotate { .GrabOpen } else { .NsResize }, { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, grip, held) }) { mut u =>
         u.row("", w: .Px(DISC), h: .Px(DISC), align: .Center, justify: .Center) { mut u => u.icon(icon, size: 11.0, ink: nz.ui.kit.black(1.0)) }
     }
     if says == "" { return }
@@ -142,7 +158,7 @@ priv fn points(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, m: nz
         }
         let tip = if n > 3 { "Drag or use the arrow keys to move it. Delete removes it" } else { "Drag or use the arrow keys to move it. A shape needs at least 3 points" }
         u.at("point-at-$i", x, y) { mut u =>
-            u.grip("mask-point-$i", "Point ${i + 1} of $n", nz.ui.kit.Lay { w: .Px(12.0), h: .Px(12.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.6) }, nz.ui.kit.Hit<nz.ui.Msg> { tip, keys: move keys }, .Do(.Nothing)) { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, .Point(i), held) }
+            u.grip("mask-point-$i", "Point ${i + 1} of $n", nz.ui.kit.Lay { w: .Px(12.0), h: .Px(12.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.6), cursor: .Move }, nz.ui.kit.Hit<nz.ui.Msg> { tip, keys: move keys }, .Do(.Nothing)) { h => said(h.kind, nz.ui.preview.layers.from_handle(h, f, at), k, h.shift, .Point(i), held) }
         }
     }
 }
@@ -167,7 +183,7 @@ pub fn pen(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.sta
     let drawn: Vec<nz.ui.kit.Dot> = []
     if nz.ui.preview.layer(e, d.clip_id) is .Some(l) { for q in d.points { let on = nz.ui.mask_ui.on_screen(q, l.frame, f.k(p.canvas)); drawn.push(nz.ui.kit.dot(on.x, on.y)) } }
     u.at("pen-at", f.x, f.y) { mut u =>
-        u.hand("mask-pen", "Draw a mask: arrow keys move the pen, Space puts a point, Enter closes the shape, Backspace takes the last point back, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { h =>
+        u.hand("mask-pen", "Draw a mask: arrow keys move the pen, Space puts a point, Enter closes the shape, Backspace takes the last point back, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h), cursor: .Crosshair }, { h =>
             let to = nz.ui.hit.pt(h.x / h.w, h.y / h.h)
             match h.kind {
                 .Down { .. } => .Some(nz.ui.mask_ui.me(.Click { x: to.x, y: to.y, w: h.w, h: h.h }))

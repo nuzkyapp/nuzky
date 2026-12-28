@@ -83,5 +83,10 @@ test "times read right across midnight and a change of the clocks" {
     assert nz.ui.time.days_ago(winter - 4 * hour, winter, zone) == 1
     assert nz.ui.time.when_label(winter - day, winter, zone) == "Yesterday"
     assert nz.ui.time.when_label(winter - 12 * 60_000, winter, zone) == "12 min ago"
+    let czech = nz.ui.time.Zone { offsets: [(0, 3600)], words: nz.ui.time.Words { day: "d. M.", day_long: "d. MMMM y", months_long: ["ledna", "února", "března", "dubna", "května", "června", "července", "srpna", "září", "října", "listopadu", "prosince"] } }
+    let american = nz.ui.time.Zone { words: nz.ui.time.Words { time: "hh:mm a", time_short: "h:mm a", time_seconds: "hh:mm:ss a" } }
+    assert nz.ui.time.when(winter, winter + 3 * day, czech) == "25. 10. 02:00" && nz.ui.time.day_whole(winter, czech) == "25. října 2026"
+    assert nz.ui.time.when(winter, winter + 3 * day, american) == "Oct 25 01:00 AM" && nz.ui.time.day_and_time(winter - 13 * hour, winter + day, american) == "Saturday 12:00 PM"
+    assert nz.ui.time.day(winter, winter + 400 * day, american) == "Oct 25, 2026" && nz.ui.time.clock_time(winter, american) == "01:00:00 AM"
     assert nz.ui.time.elapsed(.Some(1000), 126_400) == "2:05" && nz.ui.time.elapsed(.None, 5) == "0:00"
 }

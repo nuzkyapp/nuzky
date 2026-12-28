@@ -62,7 +62,13 @@ test "when the last project does not open, why it did not and the ways to go on 
         t.key(t.d.state.keys.of(.Undo)[0])
         assert t.backend.project.project.tracks[0].clips.len() == 2
         t.key("Space")
+        t.d.hold("Space", 3)
         assert t.d.state.playing
+        t.key("Space")
+        t.say(.Do(.Seek { t_us: 0 }))
+        t.d.hold("→", 5)
+        t.settle()
+        assert !t.d.state.playing && t.d.state.time_us == nz.ui.time.frame_time(5, 30.0)
     }
 }
 

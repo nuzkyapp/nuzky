@@ -124,7 +124,7 @@ fn row(id: str, masks: Vec<nz.model.Mask>, i: u64, on: bool, held: bool, drag: O
                 nz.ui.kit.on_key(.Down, me(.Move { clip_id: id.clone(), from: i, to: std.num.min(i + 1, n - 1), grips: true })),
             ]
             let how = nz.ui.kit.Hit<nz.ui.Msg> { keys: move keys, tip: "Drag, or press ↑ or ↓, to change the order. Masks apply from the top down", ring_radius: .Some(6.0) }
-            u.grab("mask-grip-$i", "Move $name, mask ${i + 1} of $n", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(ROW) }, move how, .Do(.Nothing), { d => match d.kind {
+            u.grab("mask-grip-$i", "Move $name, mask ${i + 1} of $n", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(ROW), cursor: .GrabOpen }, move how, .Do(.Nothing), { d => match d.kind {
                 .Start | .Move => Option<nz.ui.Msg>.Some(me(.Drag { from: i, to: std.num.clamp<i64>(i.to_i64() + std.f32.floor((d.y - d.box.y) / ROW).to_i64(), 0, n.to_i64() - 1).to_u64() }))
                 .End => .Some(me(.Drop { clip_id: id.clone() }))
                 .Cancel => .Some(me(.Leave))

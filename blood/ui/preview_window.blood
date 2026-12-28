@@ -28,17 +28,17 @@ pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PreviewWindow(m)) }
 pub fn toggle(mut e: nz.ui.Editor) { e.ask_app(if e.screens.preview_window.open { .ClosePreviewWindow } else { .OpenPreviewWindow }, me(.Quiet)) }
 
 /// The window only shows the timeline, so a media item shown in the editor's preview goes.
-priv fn run(mut e: nz.ui.Editor, a: nz.ui.keys.Action) {
+priv fn run(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool = false) {
     if !a.from_preview_window() || !(e.page is .Editor) || !(e.deliverable is .Video) { return }
     if e.snap is .Some(s) { if s.recovery { return } } else { return }
     if !(a is .Mute) { e.close_item() }
-    e.run_action(a)
+    e.run_action(a, held)
 }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match m {
-        .Act { action } => run(mut e, action)
-        .Full => e.cmds.fullscreen()
+        .Act { action } => run(mut e, action, !(e.held is .No))
+        .Full => if e.held is .No { e.cmds.fullscreen() }
         .LeaveFull => if e.preview_full { e.cmds.fullscreen() }
         .Close => e.ask_app(.ClosePreviewWindow, me(.Quiet))
         .Sized { w, h } => {

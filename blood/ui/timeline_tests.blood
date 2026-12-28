@@ -658,6 +658,12 @@ test "edit: zoom with the wheel, split and delete with keys, trim both edges wit
         t.say(.Do(.Zoom { zoom: 60.0 }))
 
         t.say(.Do(.Seek { t_us: 2_000_000 }))
+        let a = t.d.place("clip-a")?
+        for (x, y, shape) in [(a.x + 60.0, a.y + 30.0, nz.ui.kit.Cursor.Grab), (a.x + 2.0, a.y + 30.0, .EwResize), (a.x + a.w, a.y + a.h * 0.5, .EwResize), (a.x + 60.0, a.y + a.h + 4.0, .Default), (a.x + 60.0, t.d.place("ruler")?.y + 8.0, .Pointer)] {
+            t.d.move_to(x, y)
+            t.settle()
+            assert t.d.cursor() == shape
+        }
         click(mut t, "a")?
         t.key("S")
         assert order(t).len() == 3 && clip(t, "a").duration_us == 2_000_000 && slid(t) == []
@@ -719,7 +725,7 @@ test "edit: zoom with the wheel, split and delete with keys, trim both edges wit
         assert chosen(t) == []
         let tracks = t.backend.project.project.tracks.len()
         drag(mut t, "s", 0.5, 0.0, 120.0, true)?
-        assert t.d.shows("new-audio-track")
+        assert t.d.shows("new-audio-track") && t.d.cursor() == .Grabbing
         t.key("Esc")
         drop(mut t)
         assert t.backend.project.project.tracks.len() == tracks

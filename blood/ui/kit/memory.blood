@@ -38,6 +38,10 @@ pub enum Own {
     Focus { id: ui.Id }
     /// The keyboard goes to a place of a grid.
     Cell { grid: ui.Id, to: u64 }
+    /// The pointer pressed the empty room of a scroller.
+    PressedIn { id: ui.Id }
+    /// A key that scrolls.
+    Roll { by: Roll }
     /// Tab, to the next stop of the layer on top.
     Step { back: bool }
     OpenMenu { menu: OpenMenu }
@@ -145,7 +149,8 @@ pub struct Frame<M> {
     labels: Vec<(ui.Id, f32)> = []
     toasts: Option<ui.Id> = .None
     moving: bool = false
-    scrollers: Vec<ui.Id> = []
+    scrollers: Vec<(ui.Id, u32)> = []
+    reads: Vec<(ui.Id, str)> = []
     sticks: Vec<ui.Id> = []
     captures: bool = false
     named: Vec<(str, ui.Id)> = []
@@ -153,6 +158,7 @@ pub struct Frame<M> {
     pins: Vec<Pin> = []
     faces: Vec<str> = []
     sheets: Vec<u64> = []
+    cursors: Vec<Pointing> = []
 }
 
 /// Rows `h` tall pinned at the top of the scroller `by`, over what `held` lists from `from` to `to`.
@@ -191,8 +197,11 @@ pub struct Memory {
     /// The window's keys are taken by `Ui.only_keys`, so nothing else hears one.
     captured: bool = false
     on_stop: bool = false
+    /// That stop is a text that is only read (`Ui.rolls`).
+    reads: bool = false
     sheets: Map<u64, Sheet> = Map.new()
     marked: Option<Marked> = .None
+    cursor: Cursor = .Default
 }
 
 @derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }

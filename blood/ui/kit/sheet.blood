@@ -212,6 +212,7 @@ fn Ui.open_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, s: Sheet) 
         }
         u.v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Own { own: .CopyMarked { text: s.text[a..b].clone() } })
     }
+    for b in s.bits { u.cursor_at(b.at, .Text) }
     if !u.v.is_probe { for b in s.bits { let _ = u.v.paint_text(b.text, ui.PaintText { at: ui.Rect.new(b.at.x, b.at.y, b.at.w + 200.0, b.at.h), color: u.finished(if b.link is .Some(_) { ACCENT } else { b.look.ink }, false), font: b.look.font() }) } }
     if !u.v.is_probe && u.mem.recording { let _ = u.see(Seen { id, key: "", role: .Text, name: s.text.clone() }) }
     u.v.describe_pane_title(s.text)

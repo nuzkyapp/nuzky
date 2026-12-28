@@ -42,6 +42,7 @@ fn Ui.open_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
     let ix = u.places.len() - 1
     u.places[ix].count = outside.count + 1
     let size: Option<ui.Rect> = if has && look.ring { u.rect_of(box) } else { .None }
+    u.point_with(box, .None, if off is .Some(_) { .Default } else { .Text })
     let g = u.v.open_stack(key, b)
     if size is .Some(r) { u.ring(r.w, r.h, look.radius, 0.0) }
     u.places.push(Place { id: box, axis: .Stack, ground: fill, count: 0, ..outside })
@@ -262,7 +263,7 @@ pub fn number_look() -> FieldLook { FieldLook { size: 12.0, weight: .Medium, w: 
 pub fn Ui.property<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, range: Range, w: Len, lead: str, on: |f64| -> M) {
     let hit = u.child_id("$key-edge").child(key).child("hit")
     let has = u.mem.focus == hit
-    u.row("$key-edge", w: w, h: .Px(26.0), radius: 6.0, fill: white(0.055), line: if has { ACCENT } else { white(0.08) }, align: .Center, pad: pad(9.0, 0.0)) { mut u =>
+    u.row("$key-edge", w: w, h: .Px(26.0), radius: 6.0, fill: white(0.055), line: if has { ACCENT } else { white(0.08) }, align: .Center, pad: pad(9.0, 0.0), cursor: .Text) { mut u =>
         if lead != "" { u.label(lead, size: 12.0, weight: .Medium, ink: FAINT) }
         u.number(key, name, value, range, FieldLook { bare: true, size: 12.0, weight: .Medium, side: .Right, tabular: true, h: 24.0, pad: Edges {} }, { v => on(v) })
         if range.unit != "" {

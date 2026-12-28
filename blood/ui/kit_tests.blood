@@ -203,13 +203,32 @@ test "a number keeps what is typed until Enter, Esc puts it back and the arrows 
 test "a slider drags, steps and stops at its ends" {
     provide { Rig } {
         let d = rig()
+        d.hover("split")?
+        assert d.cursor() == .Default
+        d.hover("paste")?
+        assert d.cursor() == .NotAllowed
+        d.hover("scale-value")?
+        assert d.cursor() == .Text
+        d.hover("gap")?
+        assert d.cursor() == .ColResize
+        d.hover("scale")?
+        assert d.cursor() == .Pointer
         d.drag("scale", 500.0, 0.0)?
         assert d.state.scale == 400.0
         d.focus("scale")
         d.key("←")
         assert d.state.scale == 399.0
+        d.hold("←", 9)
+        assert d.state.scale == 390.0
         d.key("PgDn")
-        assert d.state.scale == 359.0
+        assert d.state.scale == 350.0
+        d.focus("scale-value")
+        d.key("Backspace")
+        d.type_text("1234")
+        d.hold("Backspace", 2)
+        d.key("Enter")
+        assert d.state.scale == 12.0
+        d.focus("scale")
         d.key("Home")
         assert d.state.scale == 0.0
         assert d.spoken("scale")? == "Scale, button, 0 %"
@@ -390,6 +409,19 @@ test "a list scrolls by the wheel, by its thumb, to the control that Tab reaches
         for _ in 0..5u64 { d.key("Tab") }
         assert d.focused() == "row-25"
         assert d.place("row-25")?.y + 32.0 <= list.y + list.h + 0.5
+        d.key("Home")
+        assert d.place("row-0")?.y == first && d.focused() == "row-25"
+        d.key("PgDn")
+        assert d.place("row-0")?.y == first - 160.0
+        d.key("↑")
+        assert d.place("row-0")?.y == first - 120.0
+        d.key("End")
+        assert d.place("row-29")?.y + 32.0 <= list.y + list.h + 0.5
+        d.focus("")
+        d.move_to(list.x + 200.0, list.y + 60.0)
+        d.press_here()
+        d.key("Shift+Space")
+        assert d.place("row-29")?.y > list.y + list.h
         d.close()
     }
 }

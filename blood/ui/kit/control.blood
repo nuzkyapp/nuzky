@@ -90,6 +90,7 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     let (st, fill) = u.surface(Lay { shine: lay.shine, ..plain }, shining)
     let b = Lay { pad: Edges {}, gap: 0.0, ..lay }.box(outside.axis)
     b.style = u.v.style(st)
+    u.point_with(s.hit, .None, shape_for(lay.cursor, off is .Some(_)))
     let g = u.v.open_stack(key, b)
     let ix = u.places.len() - 1
     u.places[ix].count = outside.count + 1

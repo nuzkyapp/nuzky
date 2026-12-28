@@ -34,7 +34,7 @@ fn header(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, ghost: bool, mut u
     let bare = r.w == 0.0
     let place = u.place_of("ai-head") ?? nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: HEAD }
     let box = nz.ui.dock.Rect { x: place.x, y: place.y, w: place.w, h: r.h }
-    u.drag_area("ai-head", nz.ui.kit.Lay { w: .Fill, h: .Px(HEAD - 1.0) }, { g => if of_project { dragged(g, box, false) } else { .None } }) { mut u =>
+    u.drag_area("ai-head", nz.ui.kit.Lay { w: .Fill, h: .Px(HEAD - 1.0), cursor: if of_project { .GrabOpen } else { .Default } }, { g => if of_project { dragged(g, box, false) } else { .None } }) { mut u =>
         u.row("ai-head-in", w: .Fill, h: .Fill, gap: 2.0, align: .Center, pad: nz.ui.kit.Edges { left: if bare { 6.0 } else { 4.0 }, right: 8.0 }) { mut u =>
             if of_project { grip(e, d, box, ghost, mut u) }
             if ghost { return }
@@ -83,7 +83,7 @@ priv fn grip(e: nz.ui.Editor, d: nz.ui.dock.Layout, box: nz.ui.dock.Rect, ghost:
     let open = nz.ui.ai.menus.is_open(e, .Place)
     let how = nz.ui.kit.Hit<nz.ui.Msg> { tip: if floats { "Move panel: drag it, use the arrow keys, or click to dock it" } else { "Move panel: drag it, or click to pick a place" }, value: if open { "expanded" } else { "" }, keys, space: true }
     let lit = !ghost && (open || u.is_over("ai-grip"))
-    u.grab("ai-grip", "Move panel", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(28.0), radius: 6.0, align: .Center, justify: .Center, fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, move how, nz.ui.ai.menus.me(.Toggle { which: .Place }), { g => dragged(g, box, true) }) { mut u =>
+    u.grab("ai-grip", "Move panel", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(28.0), radius: 6.0, align: .Center, justify: .Center, fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, cursor: .Grab }, move how, nz.ui.ai.menus.me(.Toggle { which: .Place }), { g => dragged(g, box, true) }) { mut u =>
         if !ghost { u.icon(nz.ui.icons.GRIP_VERTICAL, size: 15.0, ink: if lit { nz.ui.kit.FG } else { nz.ui.kit.SUBTLE }) }
     }
 }

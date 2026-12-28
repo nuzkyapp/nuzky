@@ -73,14 +73,11 @@ priv fn apart(k: Kept, e: Entry) -> u64 { if k.at_ms > e.rev.at_ms { k.at_ms - e
 
 pub fn change_label(e: Entry) -> str { if e.rev.label != "" { e.rev.label.clone() } else { "Changed ${if e.kind is .Style { "your style" } else { "caption styles" }}" } }
 
-/// The day a version is listed under: Today, Yesterday, Nov 12.
+/// The day a version is listed under: Today, Yesterday, Nov 12 as the system's language writes it.
 pub fn day_label(ms: i64, now: i64, zone: nz.ui.time.Zone) -> str {
     let days = nz.ui.time.days_ago(ms, now, zone)
     if days <= 0 { return "Today" }
-    if days == 1 { return "Yesterday" }
-    let at = zone.local(ms)
-    let day = "${nz.ui.time.month_name(at.date.month)} ${at.date.day.to_i64()}"
-    if at.date.year == zone.local(now).date.year { day } else { "$day, ${at.date.year.to_i64()}" }
+    if days == 1 { "Yesterday" } else { nz.ui.time.day(ms, now, zone) }
 }
 
 /// The time of day as the system writes it.

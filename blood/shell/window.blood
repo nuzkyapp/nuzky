@@ -21,7 +21,8 @@ struct Shown {
     title: str = "Nuzky"
     driven: bool
     still: bool
-    repeats: bool = false
+    /// The shape of the pointer the main window shows, and the preview's.
+    shapes: Vec<nz.ui.kit.Cursor> = [.Default, .Default]
     /// The main window is the one the person works in.
     front: bool = false
     /// Quit as with Cmd+Q, by the driver of the tests.
@@ -48,10 +49,10 @@ priv fn declare(s: Shown, mut sh: ui.app.Shell<nz.ui.Win, nz.ui.kit.Act<nz.ui.Ms
     if s.tick is .Some(at) { sh.at("nz-frame", at, told(.Woke)) }
 }
 
-priv fn update(mut s: Shown, move m: nz.ui.Msg, mut c: nz.ui.kit.Cmds<nz.ui.Msg>) {
+priv fn update(mut s: Shown, move m: nz.ui.Msg, mut c: nz.ui.kit.Cmds<nz.ui.Msg>) needs { Native } {
+    if c.by_hand && !s.driven { c.held = match Native.held_key() { 0 => .No, 1 => .Space, _ => .Other } }
     match move m {
         .Shell(what) => s.said.push(what)
-        .Key { action, held } => nz.ui.update(mut s.e, .Key { action, held: held || s.repeats }, mut c)
         other => nz.ui.update(mut s.e, move other, mut c)
     }
 }
@@ -82,7 +83,7 @@ fn Loop.run(mut l: Loop, fonts: Fonts) needs { Working, ui.WindowHost, nz.sys.Fo
         still: driven || Native.reduced_motion(),
     }
     s.e.now_ms = wall_ms()
-    s.e.zone = zone(s.e.now_ms)
+    s.e.zone = zone(s.e.now_ms, driven)
     while true {
         if !stage.turn(mut s, { s, mut sh => declare(s, mut sh) }, { win, s, mut u => nz.ui.draw(win, s.e, mut u) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) { break }
         if !l.after(mut s, mut stage) { break }
@@ -112,7 +113,7 @@ priv fn offset(ms: i64) -> i64 needs { std.sys.Clock } {
 }
 
 /// The computer's time zone for the last two years, with the minute its clocks changed.
-priv fn zone(now: i64) -> nz.ui.time.Zone needs { std.sys.Clock } {
+priv fn zone(now: i64, driven: bool) -> nz.ui.time.Zone needs { std.sys.Clock, Native } {
     let from = now - YEARS_BACK_MS
     let last = offset(from)
     let offsets: Vec<(i64, i64)> = [(from, last)]
@@ -127,7 +128,21 @@ priv fn zone(now: i64) -> nz.ui.time.Zone needs { std.sys.Clock } {
         }
         from = next
     }
-    nz.ui.time.Zone { offsets: move offsets }
+    nz.ui.time.Zone { offsets: move offsets, words: if driven { nz.ui.time.Words {} } else { date_words() } }
+}
+
+/// How the system writes days and times.
+priv fn date_words() -> nz.ui.time.Words needs { Native } {
+    let none = Vec.filled<u8>(0, 0)
+    let length = Native.date_words(mut none.slice_mut(0, 0))
+    let bytes = Vec.filled<u8>(length, 0)
+    let _ = Native.date_words(mut bytes.slice_mut(0, length))
+    let all = texts(bytes.view_of())
+    if all.len() != 32 { return nz.ui.time.Words {} }
+    nz.ui.time.Words {
+        day: all[0].clone(), day_year: all[1].clone(), day_long: all[2].clone(), time: all[3].clone(), time_short: all[4].clone(), time_seconds: all[5].clone(), am: all[6].clone(), pm: all[7].clone()
+        months: all[8..20].to_vec(), months_long: all[20..32].to_vec()
+    }
 }
 
 /// What follows a turn of the windows; false once the app is to end.
@@ -136,7 +151,12 @@ priv fn Loop.after(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.M
     s.e.now_ms = wall_ms()
     if !s.driven {
         s.e.window_full = Native.full_screen()
-        s.repeats = Native.key_repeats()
+        for win in [nz.ui.Win.Main, nz.ui.Win.Preview] {
+            let shape = stage.cursor(win)
+            if win.index() == 1 && s.preview is .None || s.shapes[win.index()] == shape { continue }
+            s.shapes[win.index()] = shape
+            Native.point(win.index() == 1, shape.code())
+        }
         if Native.adopt(s.title, false) && s.preview is .Some(_) { l.adopt_preview() }
     }
     l.bell.quiet()
@@ -255,7 +275,7 @@ priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown
     for what in said {
         if what is .Changed { focused: on, scale, .. } {
             if scale != s.e.pixels { s.e.pixels = scale; stage.runner.invalidate_all() }
-            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms); s.e.came_to_front(); stage.runner.wake_now() }
+            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms, s.driven); s.e.came_to_front(); stage.runner.wake_now() }
             s.front = on
         }
     }

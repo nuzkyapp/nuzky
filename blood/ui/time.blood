@@ -111,7 +111,63 @@ pub fn length_text(us: i64) -> str {
 
 /// The computer's time zone, which the shell reads: the seconds east of Greenwich from each moment on, the oldest first, so
 /// that a day before the clocks changed still reads right.
-pub struct Zone { pub offsets: Vec<(i64, i64)> = [], pub twelve_hours: bool = false }
+pub struct Zone { pub offsets: Vec<(i64, i64)> = [], pub words: Words = Words {} }
+
+/// How the system's language and its settings write days and times, which the shell reads: patterns of Unicode's CLDR, such as
+/// "d. M." or "h:mm a", and the names they need.
+@derive(Eq, Show) pub struct Words {
+    pub day: str = "MMM d"
+    pub day_year: str = "MMM d, y"
+    pub day_long: str = "MMMM d, y"
+    /// The hour in two digits, and as it is spoken.
+    pub time: str = "HH:mm"
+    pub time_short: str = "HH:mm"
+    pub time_seconds: str = "HH:mm:ss"
+    /// The names of the twelve months, short and whole; the English ones when there are none.
+    pub months: Vec<str> = []
+    pub months_long: Vec<str> = []
+    pub am: str = "AM"
+    pub pm: str = "PM"
+}
+
+/// A moment in a pattern: what stands between quotes and what is no letter goes in as it is.
+priv fn Words.written(w: Words, pattern: str, at: std.time.DateTime) -> str {
+    let out = ""
+    let i: u64 = 0
+    let quoted = false
+    while i < pattern.len() {
+        let next = pattern.next_grapheme(i)
+        let c = pattern[i..next]
+        if c == "'" { quoted = !quoted; i = next; continue }
+        let b = pattern.byte(i)
+        if quoted || !(b >= 65 && b <= 90 || b >= 97 && b <= 122) { out.push(c); i = next; continue }
+        let n: u64 = 1
+        while i + n < pattern.len() && pattern.byte(i + n) == b { n += 1 }
+        out.push(w.part(c, n, at))
+        i += n
+    }
+    out
+}
+
+priv fn digits(v: i64, n: u64) -> str { if n >= 2 { two(v) } else { "$v" } }
+
+priv fn Words.part(w: Words, letter: str, n: u64, at: std.time.DateTime) -> str {
+    let hour = at.time.hour.to_i64()
+    let month = at.date.month.to_u64()
+    match letter {
+        "d" => digits(at.date.day.to_i64(), n)
+        "M" | "L" => if n >= 4 { if w.months_long.len() == 12 { w.months_long[month - 1].clone() } else { month_whole(at.date.month) } } else if n == 3 { if w.months.len() == 12 { w.months[month - 1].clone() } else { month_name(at.date.month) } } else { digits(month.to_i64(), n) }
+        "y" => if n == 2 { two(at.date.year.to_i64() % 100) } else { "${at.date.year.to_i64()}" }
+        "H" => digits(hour, n)
+        "h" => digits(if hour % 12 == 0 { 12 } else { hour % 12 }, n)
+        "K" => digits(hour % 12, n)
+        "k" => digits(if hour == 0 { 24 } else { hour }, n)
+        "m" => digits(at.time.minute.to_i64(), n)
+        "s" => digits(at.time.second.to_i64(), n)
+        "a" | "b" | "B" => if hour < 12 { w.am.clone() } else { w.pm.clone() }
+        _ => ""
+    }
+}
 
 /// A moment as the computer's own clock and calendar show it.
 pub fn Zone.local(z: Zone, ms: i64) -> std.time.DateTime {
@@ -132,30 +188,40 @@ pub fn month_name(m: std.time.Month) -> str {
     names[m.to_u64() - 1].clone()
 }
 
+/// "January".
+pub fn month_whole(m: std.time.Month) -> str {
+    let names: Vec<str> = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    names[m.to_u64() - 1].clone()
+}
+
+/// The day as the system's language writes it, with the year when it was in another: "Nov 12", "12. 11.", "Nov 12, 2024".
+pub fn day(ms: i64, now: i64, zone: Zone) -> str {
+    let at = zone.local(ms)
+    zone.words.written(if at.date.year == zone.local(now).date.year { zone.words.day } else { zone.words.day_year }, at)
+}
+
+/// "November 12, 2024", in the system's language.
+pub fn day_whole(ms: i64, zone: Zone) -> str { zone.words.written(zone.words.day_long, zone.local(ms)) }
+
 priv fn weekday(i: u64) -> str {
     let names: Vec<str> = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     names[i].clone()
 }
 
-/// The time of day on the computer's own clock, 24 or 12 hours, with the date when it was not today.
+/// The time of day as the system writes it, with the date when it was not today.
 pub fn when(ms: i64, now: i64, zone: Zone) -> str {
     let at = zone.local(ms)
-    let (h, m) = (at.time.hour.to_i64(), at.time.minute.to_i64())
-    let time = if zone.twelve_hours { "${two(if h % 12 == 0 { 12 } else { h % 12 })}:${two(m)} ${if h < 12 { "AM" } else { "PM" }}" } else { "${two(h)}:${two(m)}" }
-    if zone.day(ms) == zone.day(now) { time } else { "${at.date.day.to_u64()} ${month_name(at.date.month)} $time" }
+    let time = zone.words.written(zone.words.time, at)
+    if zone.day(ms) == zone.day(now) { time } else { "${zone.words.written(zone.words.day, at)} $time" }
 }
 
 /// The time of day with seconds: 09:15:02.
-pub fn clock_time(ms: i64, zone: Zone) -> str {
-    let t = zone.local(ms).time
-    let h = t.hour.to_i64()
-    "${two(if zone.twelve_hours { if h % 12 == 0 { 12 } else { h % 12 } } else { h })}:${two(t.minute.to_i64())}:${two(t.second.to_i64())}${if zone.twelve_hours { if h < 12 { " AM" } else { " PM" } } else { "" }}"
-}
+pub fn clock_time(ms: i64, zone: Zone) -> str { zone.words.written(zone.words.time_seconds, zone.local(ms)) }
 
 /// "Today 10:42", "Yesterday 21:47", "Monday 09:15", "Sep 28 18:02".
 pub fn day_and_time(ms: i64, now: i64, zone: Zone) -> str {
     let day = if days_ago(ms, now, zone) <= 0 { "Today" } else { when_label(ms, now, zone) }
-    "$day ${when(ms, ms, zone)}"
+    "$day ${zone.words.written(zone.words.time_short, zone.local(ms))}"
 }
 
 /// How many midnights lie between `ms` and `now`: 0 today, 1 yesterday.

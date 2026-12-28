@@ -181,6 +181,7 @@ pub fn Ui.touch<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, o
     let outside = u.place()
     let b = lay.box(outside.axis)
     let id = u.child_id(key)
+    u.point_with(id, .None, lay.cursor)
     u.v.button_box(key, "", b.w, b.h, clear, .Own { own: .Nothing })
     u.v.decorative()
     u.v.on_input { move e =>
@@ -229,7 +230,7 @@ pub fn Ui.on_rest<M: std.Storable + std.Clone>(mut u: Ui<M>, there: bool, came: 
 }
 
 /// A place the keyboard and a screen reader reach among what is drawn by hand, such as a clip: nothing of it shows but the
-/// outline of the focus. `heard` gets each key while it has the keyboard and answers what it means, None for one it leaves
+/// outline of the focus, and the pointer keeps the shape of what is drawn there. `heard` gets each key while it has the keyboard and answers what it means, None for one it leaves
 /// to the window. `how.role`, `on`, `value`, `tip` and `group` are those of a control. Answers whether it has the keyboard,
 /// however it came there.
 pub fn Ui.stop<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, at: Spot, move how: Hit<M>, radius: f32, move msg: M, heard: |nz.ui.keys.Press| -> Option<M>) -> bool {
@@ -237,7 +238,9 @@ pub fn Ui.stop<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, a
     let s = u.stand(key, false)
     how.ring_radius = .Some(radius)
     how.size = .Some((at.w, at.h))
+    let shapes = u.frame.cursors.len()
     let (g, _) = u.open_hit(key, name, Lay { w: .Px(at.w), h: .Px(at.h) }, s, move how, .Say { msg: move msg })
+    u.frame.cursors.truncate(shapes)
     let hit = u.v.scope_id().child("hit")
     if u.mem.focus == hit && !u.mem.captured {
         u.v.on_input { move e =>

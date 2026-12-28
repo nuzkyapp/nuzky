@@ -46,32 +46,35 @@ pub fn turner(f: nz.ui.preview.stage.Fit, q: nz.ui.hit.Quad) -> Option<nz.ui.hit
     if in_view == out { .Some(out) } else { .None }
 }
 
+/// The shape of the pointer over the corner `i` of a box, counted from its top left and around.
+pub fn over_corner(i: u64) -> nz.ui.kit.Cursor { if i % 2 == 0 { .NwseResize } else { .NeswResize } }
+
 /// A square corner handle at a point of the area. Handles stand in the area rather than the frame, as they reach past it.
 @inline
-pub fn square(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, size: f32, tip: str, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>) {
+pub fn square(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, size: f32, tip: str, cursor: nz.ui.kit.Cursor, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>) {
     let (x, y) = place(f, p, size, size)
-    u.at("$key-at", x, y) { mut u => u.hand(key, tip, nz.ui.kit.Lay { w: .Px(size), h: .Px(size), radius: 2.0, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.67) }, { h => on(h) }) { mut _u => } }
+    u.at("$key-at", x, y) { mut u => u.hand(key, tip, nz.ui.kit.Lay { w: .Px(size), h: .Px(size), radius: 2.0, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.67), cursor }, { h => on(h) }) { mut _u => } }
     u.tip(tip)
 }
 
 /// A round handle; `body` draws what is in it.
 @inline
-pub fn round(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, size: f32, tip: str, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+pub fn round(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, size: f32, tip: str, cursor: nz.ui.kit.Cursor, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
     let (x, y) = place(f, p, size, size)
-    u.at("$key-at", x, y) { mut u => u.hand(key, tip, nz.ui.kit.Lay { w: .Px(size), h: .Px(size), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.6) }, { h => on(h) }) { mut u => body(mut u) } }
+    u.at("$key-at", x, y) { mut u => u.hand(key, tip, nz.ui.kit.Lay { w: .Px(size), h: .Px(size), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.6), cursor }, { h => on(h) }) { mut u => body(mut u) } }
     u.tip(tip)
 }
 
 /// A bar along an edge at an angle in degrees, which catches the pointer over the box around it.
 @inline
-pub fn bar(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, angle: f64, tip: str, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>) {
+pub fn bar(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, angle: f64, tip: str, cursor: nz.ui.kit.Cursor, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>) {
     let r = angle * std.f64.PI / 180.0
     let (c, s) = (std.f64.cos(r), std.f64.sin(r))
     let (w, h) = ((BAR * std.f64.abs(c) + 5.0 * std.f64.abs(s)).to_f32(), (BAR * std.f64.abs(s) + 5.0 * std.f64.abs(c)).to_f32())
     let (x, y) = place(f, p, w, h)
     let ends = [nz.ui.kit.dot(w.to_f64() / 2.0 - 6.5 * c, h.to_f64() / 2.0 - 6.5 * s), nz.ui.kit.dot(w.to_f64() / 2.0 + 6.5 * c, h.to_f64() / 2.0 + 6.5 * s)].to_vec()
     u.at("$key-at", x, y) { mut u =>
-        u.hand(key, tip, nz.ui.kit.Lay { w: .Px(w), h: .Px(h) }, { h => on(h) }) { mut u =>
+        u.hand(key, tip, nz.ui.kit.Lay { w: .Px(w), h: .Px(h), cursor }, { h => on(h) }) { mut u =>
             u.path("edge", ends, false, nz.ui.kit.Pen { ink: nz.ui.kit.black(0.6).over(nz.ui.kit.FG), wide: 5.0, round: true })
             u.path("bar", ends, false, nz.ui.kit.Pen { wide: 3.0, round: true })
         }
@@ -102,7 +105,7 @@ pub fn box(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, s: Shown,
         let pad = HANDLE.to_f64() / 2.0 + 1.0
         for i in 0u64..4 {
             let p = pinned(f, nz.ui.layer_box.corner(q, i), pad)
-            square(mut u, "scale-$i", f, p, HANDLE, "", { h => drag(.Scale, h.kind, from_handle(h, f, p), h.shift) })
+            square(mut u, "scale-$i", f, p, HANDLE, "", over_corner(i), { h => drag(.Scale, h.kind, from_handle(h, f, p), h.shift) })
         }
         for (edge, a, b) in nz.ui.layer_box.EDGE_CORNERS {
             let (from, to) = (nz.ui.layer_box.corner(q, a), nz.ui.layer_box.corner(q, b))
@@ -111,9 +114,9 @@ pub fn box(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, s: Shown,
             let name = match edge { .Left => "left", .Right => "right", .Top => "top", .Bottom => "bottom" }
             let stretch = s.bars == .Some(.Stretch)
             let p = pinned(f, middle(from, to), pad)
-            bar(mut u, "${if stretch { "stretch" } else { "crop" }}-$name", f, p, nz.ui.layer_box.angle_of(from, to), if stretch { "Drag to stretch the $name edge" } else { "Drag to crop the $name edge" }, { h => drag(.Edge(edge), h.kind, from_handle(h, f, p), h.shift) })
+            bar(mut u, "${if stretch { "stretch" } else { "crop" }}-$name", f, p, nz.ui.layer_box.angle_of(from, to), if stretch { "Drag to stretch the $name edge" } else { "Drag to crop the $name edge" }, if edge is .Left | .Right { .EwResize } else { .NsResize }, { h => drag(.Edge(edge), h.kind, from_handle(h, f, p), h.shift) })
         }
-        if up is .Some(p) { round(mut u, "turn", f, p, 11.0, "Rotate (Shift snaps to 15°)", { h => drag(.Turn, h.kind, from_handle(h, f, p), h.shift) }) { mut _u => } }
+        if up is .Some(p) { round(mut u, "turn", f, p, 11.0, "Rotate (Shift snaps to 15°)", .GrabOpen, { h => drag(.Turn, h.kind, from_handle(h, f, p), h.shift) }) { mut _u => } }
     }
 }
 
@@ -151,8 +154,9 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.st
     let k = f.k(p.canvas)
     let s: view nz.ui.preview.State = e.screens.preview
     let holds = s.gesture is .Some(_) || s.press is .Some(_)
+    let moves = nz.ui.preview.free(e) && e.selection.len() == 1 && nz.ui.preview.layer(e, e.selection[0]) is .Some(_) && !nz.ui.project.locked_clips(p).contains(e.selection[0])
     u.at("frame-at", f.x, f.y) { mut u =>
-        u.hand("layer-overlay", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { h =>
+        u.hand("layer-overlay", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h), cursor: if moves { .Move } else { .Default } }, { h =>
             let at = nz.ui.hit.pt(h.x, h.y)
             if h.kind is .Move && !holds { .None } else { said(h.kind, at, k, h.shift, .Down { at: nz.ui.hit.pt(at.x / k, at.y / k), k, steps: h.shift, twice: h.kind is .Down { clicks } && clicks == 2 }) }
         }) { mut _u => }

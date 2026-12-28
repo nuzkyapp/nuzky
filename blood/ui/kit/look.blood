@@ -129,7 +129,12 @@ fn Icon.text(i: Icon) -> str {
     pub max_w: f32 = 0.0
     /// A heading for a screen reader.
     pub heading: bool = false
+    /// How much wider or closer its letters stand, in parts of its size: `tracking-[-0.025em]`.
+    pub track: f32 = 0.0
 }
+
+/// How close the letters of a dialog's title stand.
+pub const TIGHT: f32 = -0.025
 
 priv const SANS: u8 = 16
 priv const SANS_TABULAR: u8 = 20
@@ -153,6 +158,14 @@ pub fn faces() -> Vec<Face> {
 fn Weight.index(w: Weight) -> u8 { match w { .Regular => 0, .Medium => 1, .Semibold => 2, .Bold => 3 } }
 
 fn Type.height(t: Type) -> f32 { if t.line > 0.0 { t.line } else { t.size * 1.25 } }
+
+/// What the letter spacing adds to its width.
+fn Type.spread(t: Type, text: str) -> f32 {
+    if t.track == 0.0 { return 0.0 }
+    let (n, at): (f32, u64) = (0.0, 0)
+    while at < text.len() { at = text.next_grapheme(at); n += 1.0 }
+    n * t.track * t.size
+}
 
 fn Type.font(t: Type) -> ui.Font {
     let first = if t.mono { MONO } else if t.tabular { SANS_TABULAR } else { SANS }

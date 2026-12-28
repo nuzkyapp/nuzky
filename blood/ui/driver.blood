@@ -326,6 +326,14 @@ pub fn Driver.key<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S,
     d.settle()
 }
 
+/// Holds a key that was pressed with `key` until the system has repeated it `times`.
+pub fn Driver.hold<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, chord: str, times: u64) needs { ui.WindowHost } {
+    let .Some((mods, code)) = key_event(chord) else { return }
+    d.stage.holding = if chord == "Space" { .Space } else { .Other }
+    for _ in 0..times { d.post(ui.engine.EV_KEY, mods | ui.engine.MOD_REPEAT, code, 0); d.settle() }
+    d.stage.holding = .No
+}
+
 /// The modifiers and the code of the event a chord makes; none for a name no key has.
 pub fn key_event(chord: str) -> Option<(u32, i32)> {
     let all = nz.ui.keys.presses_of(chord)
@@ -369,6 +377,9 @@ pub fn Driver.tooltip<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S,
     for s in d.seen() { if s.role == .Tooltip { return if s.value == "" { s.name.clone() } else { "${s.name} (${s.value})" } } }
     ""
 }
+
+/// The shape of the pointer where it is.
+pub fn Driver.cursor<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> nz.ui.kit.Cursor { d.stage.cursor(.Main) }
 
 /// The text copied last with `Cmds.copy_text`; the person's own clipboard stays as it is.
 pub fn Driver.copied<S: std.Storable, M: std.Storable + std.Clone>(d: Driver<S, M>) -> str { d.stage.copied_last() }

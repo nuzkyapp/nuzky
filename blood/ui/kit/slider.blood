@@ -39,7 +39,7 @@ pub fn Ui.range<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
     let fade = locked && u.place().dims == 0
     u.dimmed(fade)
     let how = Hit<M> { role: .Slider, skip: true, off: off.clone(), value: move says, keys: move keys, tip: look.tip.clone(), axis: .Stack }
-    let lay = Lay { w: look.w, h: .Px(16.0), radius: 2.0 }
+    let lay = Lay { w: look.w, h: .Px(16.0), radius: 2.0, cursor: .Pointer }
     let (g, under) = u.open_hit(key, name, lay, s, move how, .Own { own: .Nothing })
     if !dead {
         let reach = thumb

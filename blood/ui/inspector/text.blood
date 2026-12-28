@@ -322,7 +322,7 @@ pub fn sections(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: n
     let (unit, time) = (e.unit().to_f64(), e.readout_us())
     let scale = nz.ui.text_style.text_scale(c, time)
     let m = mixed_of(t.style, scale, clips, time)
-    let look = nz.ui.kit.AreaLook { size: 16.0, weight: .Bold, line: 20.0, pad: nz.ui.kit.Edges { top: 11.0, right: 12.0, bottom: 21.0, left: 13.0 }, fill: nz.ui.kit.WELL, line_ink: nz.ui.kit.white(0.07) }
+    let look = nz.ui.kit.AreaLook { size: 16.0, weight: .Bold, line: 20.0, pad: nz.ui.kit.Edges { top: 11.0, right: 12.0, bottom: 21.0, left: 13.0 }, fill: nz.ui.kit.WELL, line_ink: nz.ui.kit.white(0.07), track: 0.03 }
     u.text_area("text", "Text", e.typed(text_key(id), t.text), look, []) { text => me(.Type { clip_id: id.clone(), text: text.clone() }) }
     if track is .Some(own) {
         u.section("text-scope", "") { mut u =>

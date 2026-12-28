@@ -166,7 +166,7 @@ pub fn Ui.checkbox<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: s
     let focused = s.focused
     let quiet = Stand { focused: false, ..s }
     u.dimmed(dead)
-    let (g, row) = u.open_control(key, label, Lay { w: if spec.detail == "" { .Auto } else { .Fill }, h: .Px(16.0), gap: 8.0, align: .Center }, quiet, move how, .Say { msg: move msg })
+    let (g, row) = u.open_control(key, label, Lay { w: if spec.detail == "" { .Auto } else { .Fill }, h: .Px(16.0), gap: 8.0, align: .Center, cursor: .Pointer }, quiet, move how, .Say { msg: move msg })
     u.check_mark(on || spec.mixed, spec.mixed, focused)
     if !spec.bare { u.words(label, Type { size: 12.0 }) }
     if spec.detail != "" { u.space(); u.label(spec.detail, size: 12.0, ink: MUTED, tabular: true) }
@@ -204,7 +204,7 @@ pub fn Ui.toggle_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label:
     let s = u.stand(key, dead)
     let how = Hit<M> { role: .Switch, skip: true, off, on: .Some(on && !spec.mixed), value: if spec.mixed { "mixed" } else { "" }, tip: spec.tip.clone(), space: true }
     u.dimmed(dead)
-    let (g, row) = u.open_control(key, label, Lay { w: .Fill, h: .Px(26.0), gap: 8.0, align: .Center }, Stand { focused: false, ..s }, move how, .Say { msg: move msg })
+    let (g, row) = u.open_control(key, label, Lay { w: .Fill, h: .Px(26.0), gap: 8.0, align: .Center, cursor: .Pointer }, Stand { focused: false, ..s }, move how, .Say { msg: move msg })
     u.words(label, Type { line: 16.0, fit: .Cut, ink: if (on || spec.mixed) && !locked { FG } else { MUTED } })
     if spec.detail != "" {
         u.row("detail", gap: 4.0, align: .Center) { mut u =>
@@ -241,7 +241,7 @@ fn Ui.switch_track<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool, knob: f3
 /// A radio button and what stands beside it, one of a group: `body` draws the row right of the ring.
 @inline
 pub fn Ui.radio<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, on: bool, move msg: M, body: |mut Ui<M>| -> ()) {
-    u.press(key, name, Lay { w: .Fill, gap: 8.0, align: .Start }, Hit<M> { role: .Radio, on: .Some(on), space: true }, move msg) { mut u =>
+    u.press(key, name, Lay { w: .Fill, gap: 8.0, align: .Start, cursor: .Pointer }, Hit<M> { role: .Radio, on: .Some(on), space: true }, move msg) { mut u =>
         u.shape("", w: .Px(14.0), h: .Px(14.0), radius: ROUND, line: if on { ACCENT } else { SUBTLE }, line_w: if on { 4.0 } else { 1.5 })
         body(mut u)
     }
@@ -258,7 +258,7 @@ pub fn Ui.color_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: 
         let s = u.stand(key, dead)
         let hex = if mixed || value.len() < 7 { "—" } else { std.text.upper(value[0..7]) }
         let how = Hit<M> { off: off.clone(), value: hex.clone() }
-        let (g, row) = u.open_control(key, if name == "" { label } else { name }, Lay { w: .Hug, h: .Px(24.0), radius: 8.0, gap: 8.0, pad: pad(4.0, 0.0), align: .Center, fill: if s.over { white(0.05) } else { CLEAR } }, s, move how, .Say { msg: msg.clone() })
+        let (g, row) = u.open_control(key, if name == "" { label } else { name }, Lay { w: .Hug, h: .Px(24.0), radius: 8.0, gap: 8.0, pad: pad(4.0, 0.0), align: .Center, cursor: .Pointer, fill: if s.over { white(0.05) } else { CLEAR } }, s, move how, .Say { msg: msg.clone() })
         let ink = if mixed { CLEAR } else { Ink.from_hex(value) ?? CLEAR }
         u.shape("", w: .Px(32.0), h: .Px(20.0), radius: 5.0, fill: ink, line: white(0.18))
         u.words(hex, Type { size: 12.0, weight: .Medium, ink: MUTED, tabular: true })

@@ -172,7 +172,7 @@ fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
                 let stand = Stand { hit: u.child_id("$key-$i").child("hit"), over: false, down: false, focused: false }
                 let how = Hit<M> { role: .MenuItem, off: e.off.clone(), on: e.chosen, value: if e.sub.len() > 0 { "has a submenu" } else { "" } }
                 let ink = if e.danger && !off { DANGER } else { FG }
-                let (g, row) = u.open_control("$key-$i", e.label, Lay { w: .Fill, h: .Px(28.0), radius: 6.0, pad: pad(8.0, 0.0), gap: 8.0, align: .Center, fill: if here { white(0.08) } else { CLEAR } }, stand, move how, move act)
+                let (g, row) = u.open_control("$key-$i", e.label, Lay { w: .Fill, h: .Px(28.0), radius: 6.0, pad: pad(8.0, 0.0), gap: 8.0, align: .Center, fill: if here { white(0.08) } else { CLEAR }, cursor: if small { .Auto } else { .Default } }, stand, move how, move act)
                 u.dimmed(off)
                 let size: f32 = if small { 14.0 } else { 15.0 }
                 u.row("", w: .Px(if small { 14.0 } else { 16.0 }), h: .Px(16.0), align: .Center, justify: .Center) { mut u =>

@@ -235,6 +235,7 @@ test "a picture is cropped in the preview to a ratio by a double click, a key, d
         pull(mut t, "crop-grip-top-left", 0.0, 40.0)?
         let first = seen(t)
         assert near(shape(t), 0.5625, 0.004) && first.top + first.bottom > 0.05
+        for (key, over) in [("crop-grip-top-left", nz.ui.kit.Cursor.NwseResize), ("crop-grip-top-right", .NeswResize), ("crop-body", .Move)] { t.d.hover(key)?; assert t.d.cursor() == over }
         pull(mut t, "crop-body", 120.0, 0.0)?
         let second = seen(t)
         assert second.left > first.left + 0.1 && near(second.top, first.top, 0.004) && near(shape(t), 0.5625, 0.004)
@@ -298,6 +299,9 @@ test "masks are moved, sized, turned and softened by their handles, drawn with t
         assert masks(t, "a").len() == 1 && masks(t, "a")[0].x == 0.0
         assert t.d.shows("mask-corner-2") && t.d.shows("mask-turn") && !t.d.shows("scale-0")
         let width = masks(t, "a")[0].width
+        for (x, y, over) in [(0.5f64, 0.5f64, nz.ui.kit.Cursor.Move), (0.02, 0.98, .Move)] { let at = point(t, x, y); t.d.move_to(at.0, at.1); t.settle(); assert t.d.cursor() == over }
+        t.d.hover("mask-corner-2")?
+        assert t.d.cursor() == .NwseResize
         pull(mut t, "mask-corner-2", 30.0, 30.0)?
         assert masks(t, "a")[0].width > width
         drag(mut t, (0.5, 0.5), (0.505, 0.38))
@@ -309,6 +313,8 @@ test "masks are moved, sized, turned and softened by their handles, drawn with t
 
         t.say(nz.ui.mask_ui.me(.AddShape { clip_id: "a", kind: .Path }))
         assert t.d.text("pen-status").starts_with("Click around the part you want") && t.d.on("mask-done")?.off is .Some(_)
+        t.d.hover("mask-pen")?
+        assert t.d.cursor() == .Crosshair
         for (x, y) in [(0.3f64, 0.62f64), (0.7, 0.62), (0.8, 0.8), (0.5, 0.9), (0.2, 0.8)] { click(mut t, x, y) }
         t.key("Backspace")
         assert t.d.shows("pen-point-3") && !t.d.shows("pen-point-4") && masks(t, "a").len() == 1

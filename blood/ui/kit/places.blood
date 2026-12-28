@@ -5,6 +5,7 @@ namespace nz.ui.kit
 @inline
 pub fn Ui.scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, shown: bool, body: |mut Ui<M>| -> ()) {
     let outer = u.open(.Stack, key, Lay { w: lay.w, h: lay.h, min_h: lay.min_h, max_h: lay.max_h, fill: lay.fill, radius: lay.radius, line: lay.line })
+    u.takes_presses()
     let g = u.open_scroll(lay)
     if u.goes_in() { body(mut u) }
     let id = u.place().id
@@ -52,7 +53,7 @@ fn Ui.open_scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, lay: Lay) -> ui.Gro
     let g = u.v.open_scroll("in", b)
     u.held_by(id)
     u.places.push(Place { id, axis: .Col, count: 0, scroller: id, ..outside })
-    if !u.v.is_probe { u.frame.scrollers.push(id) }
+    if !u.v.is_probe { u.frame.scrollers.push((id, outside.layer)) }
     g
 }
 
@@ -92,7 +93,7 @@ fn Ui.over<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id) -> bool {
 /// A pane with its hairline over all in it: DESIGN.md's `pane`.
 @inline
 pub fn Ui.pane<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
-    let g = u.open(.Stack, key, Lay { w: lay.w, h: lay.h, min_w: lay.min_w, max_w: lay.max_w, min_h: lay.min_h, max_h: lay.max_h, fill: if lay.fill.a > 0.0 { lay.fill } else { PANEL }, radius: 12.0, clip: true })
+    let g = u.open(.Stack, key, Lay { w: lay.w, h: lay.h, min_w: lay.min_w, max_w: lay.max_w, min_h: lay.min_h, max_h: lay.max_h, fill: if lay.fill.a > 0.0 { lay.fill } else { PANEL }, radius: 12.0, clip: true, cursor: .Default })
     let inner = u.open(.Col, "in", Lay { w: .Fill, h: .Fill, gap: lay.gap, pad: lay.pad, align: lay.align, justify: lay.justify })
     if u.goes_in() { body(mut u) }
     u.shut(move inner)
@@ -122,7 +123,7 @@ pub fn Ui.splitter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, s: Split
     let more = on(s.bounded(s.size + 24.0 * sign))
     let keys: Vec<Key<M>> = [Key<M> { key: if s.beside { .Left } else { .Up }, act: .Say { msg: move less } }, Key<M> { key: if s.beside { .Right } else { .Down }, act: .Say { msg: move more } }]
     let how = Hit<M> { role: .Separator, value: "${std.f32.round(s.size).to_i64()}", tip: "Drag to resize the ${s.what}. Double-click to reset.", keys: move keys }
-    let lay = if s.beside { Lay { w: .Px(10.0), h: .Fill, align: .Center, justify: .Center } } else { Lay { w: .Fill, h: .Px(10.0), align: .Center, justify: .Center } }
+    let lay = if s.beside { Lay { w: .Px(10.0), h: .Fill, align: .Center, justify: .Center, cursor: .ColResize } } else { Lay { w: .Fill, h: .Px(10.0), align: .Center, justify: .Center, cursor: .RowResize } }
     let (g, ground) = u.open_hit(key, "Resize ${s.what}", lay, Stand { focused: false, ..at }, move how, .Own { own: .Nothing })
     let start = u.mem.drag_from ?? s.size
     let still = u.mem.drag_was == .Some(s.size)

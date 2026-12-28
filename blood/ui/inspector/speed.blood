@@ -202,7 +202,7 @@ fn plot(id: str, points: Vec<nz.model.SpeedPoint>, chosen: u64, w: f32, mut u: n
         let q = points[i]
         let (x, y) = (LEFT + q.at * room, to_y(q.speed.to_f64()))
         u.at("point-at-$i", std.num.max<f32>(0.0, x - 12.0), std.num.max<f32>(0.0, y - 12.0)) { mut u =>
-            u.drag_area("ramp-point-$i", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0) }, { d => match d.kind {
+            u.drag_area("ramp-point-$i", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0), cursor: if u.is_locked() { .Default } else { .Grab } }, { d => match d.kind {
                 .Start => Option<nz.ui.Msg>.Some(me(.Choose { point: i }))
                 .Move => .Some(sent(id, nz.ui.ramp.move_point(points, i, ((x - LEFT + d.dx) / room).to_f64(), from_y(y + d.dy)), i, "drag"))
                 _ => .None

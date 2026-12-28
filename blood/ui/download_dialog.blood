@@ -14,7 +14,7 @@ pub fn draw_question(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, 
         let still = blocked is .Some(_)
         let go = yes.clone()
         u.stop("$key-itself", a.title, nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, nz.ui.kit.Hit<nz.ui.Msg> { value: a.text.clone(), bare: true, ring: -20.0 }, 0.0, .Do(.Nothing)) { p => if p.key is .Enter && !still { .Some(go.clone()) } else { .None } }
-        u.label(a.title, size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+        u.label(a.title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
         // The room the window leaves for the words, the buttons and the title taken off.
         let most = u.size().1 - 48.0 - 48.0 - 22.0 - 56.0 - (if terms { 31.0 } else { 0.0 })
         u.scroll("$key-words", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: most }, false) { mut u =>

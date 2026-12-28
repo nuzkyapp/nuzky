@@ -62,7 +62,7 @@ pub fn Ui.fold_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, titl
             if fold.open {
                 u.row("actions", align: .Center, gap: 2.0) { mut u =>
                     actions(mut u)
-                    u.row("fold-sign", w: .Px(20.0), h: .Px(16.0), justify: .End, align: .Center, pad: Edges { right: 1.0 }) { mut u =>
+                    u.row("fold-sign", w: .Px(20.0), h: .Px(16.0), justify: .End, align: .Center, cursor: .Pointer, pad: Edges { right: 1.0 }) { mut u =>
                         u.v.on_click(.Say { msg: fold.toggle.clone() })
                         u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: MUTED)
                     }
@@ -224,6 +224,9 @@ pub fn columns(room: f32, least: f32, gap: f32) -> (u64, f32) {
 /// The width a container had in the last frame, 0 in its first: for a grid of tiles or a row that gives way when narrow.
 /// The frame is drawn again when it changes.
 pub fn Ui.room<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 { if u.rect_of(u.place().id) is .Some(r) { r.w } else { 0.0 } }
+
+/// The same for its height.
+pub fn Ui.tall<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 { if u.rect_of(u.place().id) is .Some(r) { r.h } else { 0.0 } }
 
 /// Keys of the tiles of a grid, so a long grid is one stop for Tab: arrows move, up and down by a row, Home and End to the ends.
 /// `ids` are the keys of all its tiles, which are children of this container; `chosen` or the first takes Tab.

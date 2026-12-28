@@ -159,7 +159,7 @@ fn draw_strip(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Chooser, wide:
             frames(mut u, s, v, wide)
             if left > 0.0 { u.put("before", nz.ui.kit.Spot { x: 0.0, y: 0.0, w: left, h: STRIP_H }, nz.ui.kit.Lay { glass: true, fill: nz.ui.kit.black(0.6) }) { mut _u => () } }
             if right < wide { u.put("after", nz.ui.kit.Spot { x: right, y: 0.0, w: wide - right, h: STRIP_H }, nz.ui.kit.Lay { glass: true, fill: nz.ui.kit.black(0.6) }) { mut _u => () } }
-            u.hand("scrub", "", nz.ui.kit.Lay { w: .Px(wide), h: .Px(STRIP_H), radius: 6.0, glass: true, line: nz.ui.kit.white(0.06) }, { h => touch_of(h, .Playhead, dragging, 0.0) }) { mut _u => () }
+            u.hand("scrub", "", nz.ui.kit.Lay { w: .Px(wide), h: .Px(STRIP_H), radius: 6.0, glass: true, line: nz.ui.kit.white(0.06), cursor: .Pointer }, { h => touch_of(h, .Playhead, dragging, 0.0) }) { mut _u => () }
         }
         if right > left { for y in [18.0f32, 68.0] { u.put("rule-$y", nz.ui.kit.Spot { x: left, y, w: right - left, h: 2.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.ACCENT }) { mut _u => () } } }
         handle(mut u, "part-start", "Start of the part", "Drag to move the start; hold still to zoom in", .Start, c, left, in_view(v, c.start_us), dragging)
@@ -216,5 +216,5 @@ priv fn handle(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, tip: str, g:
         u.paint(nz.ui.kit.Spot { x: 3.0, y: 21.0, w: 2.0, h: 14.0 }, nz.ui.kit.black(0.55), nz.ui.kit.Mark { radius: 1.0 })
     }
     let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Slider, bare: true, value: nz.ui.time.clock(own), tip: tip.clone(), keys: [nz.ui.kit.on_key(.Left, me(.OnStrip(.Nudge { grip: g, by: -c.frame_us }))), nz.ui.kit.on_key(.Right, me(.OnStrip(.Nudge { grip: g, by: c.frame_us }))), nz.ui.kit.on_shift(.Left, me(.OnStrip(.Nudge { grip: g, by: -US }))), nz.ui.kit.on_shift(.Right, me(.OnStrip(.Nudge { grip: g, by: US })))] }
-    u.put("$key-at", nz.ui.kit.Spot { x: from, y: 16.0, w: 18.0, h: 56.0 }, nz.ui.kit.Lay {}) { mut u => u.grip(key, name, nz.ui.kit.Lay { w: .Px(18.0), h: .Px(56.0) }, move how, .Do(.Nothing)) { h => touch_of(h, g, dragging, from.to_f64()) } }
+    u.put("$key-at", nz.ui.kit.Spot { x: from, y: 16.0, w: 18.0, h: 56.0 }, nz.ui.kit.Lay {}) { mut u => u.grip(key, name, nz.ui.kit.Lay { w: .Px(18.0), h: .Px(56.0), cursor: if there { .EwResize } else { .Pointer } }, move how, .Do(.Nothing)) { h => touch_of(h, g, dragging, from.to_f64()) } }
 }

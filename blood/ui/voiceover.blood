@@ -401,6 +401,7 @@ pub fn reading(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, none: str, gap: f32 = 
         let at: nz.ui.kit.Spot = if u.place_of("reading-box") is .Some(r) { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: r.h } } else { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }
         u.stack("reading-box", w: .Fill, h: .Fill) { mut u =>
             u.stop("voiceover-reading", "Script", at, nz.ui.kit.Hit<nz.ui.Msg> { value: text.clone(), free: true }, 8.0, .Do(.Nothing)) { _ => .None }
+            u.rolls("reading-text")
             u.scroll("reading-text", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap }, true) { mut u =>
                 let look = nz.ui.kit.Type { size: 19.0, line: 30.0, fit: .Wrap }
                 if text == "" { u.label(none, nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..look }) }

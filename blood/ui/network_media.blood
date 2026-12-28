@@ -20,7 +20,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let several = s.servers.len() > 1
     let title = if several { "Connect to ${s.servers.len()} servers?" } else { "Connect to ${listed(s.servers)}?" }
     u.dialog("servers", title, .Some(nz.ui.opening.me(.Servers { connect: false })), nz.ui.kit.DialogSpec { w: 480.0, focus: "servers-cancel" }) { mut u =>
-        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, fit: .Wrap)
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT, fit: .Wrap)
         u.col("servers-why", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 20.0 }) { mut u => u.label("“${s.name}” uses media on ${listed(s.servers)}. Connect only if you know ${if several { "them" } else { "it" }}. Nuzky won't ask again.", line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
         u.row("servers-ways", w: .Fill, gap: 8.0, justify: .End) { mut u =>
             u.button("servers-cancel", "Cancel", nz.ui.opening.me(.Servers { connect: false }), look: .Ghost, pill: true)

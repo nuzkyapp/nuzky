@@ -1,5 +1,7 @@
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 #include "shell.h"
@@ -59,7 +61,8 @@ static void opened(id delegate, SEL cmd, NSApplication *app, NSArray<NSURL *> *u
   if (paths.count) nz_shell_say(NZ_FILES_OPENED, 0, 0, 0, paths);
 }
 
-static bool repeats, quits;
+static bool repeats, fresh, quits;
+static uint16_t held;
 static IMP quit_menu, quit_event, quit_system;
 
 /* Blood's ui tells a window asked to close and an app asked to quit alike, so quitting is noted on its way there. */
@@ -101,15 +104,83 @@ void nz_shell_prepare(void) {
       quit_event = take_over(delegate, @"handleQuitAppleEvent:withReplyEvent:", (IMP)event_quits);
       quit_system = take_over(delegate, @"applicationShouldTerminate:", (IMP)system_quits);
     }
-    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
                                           handler:^NSEvent *(NSEvent *event) {
-                                            repeats = event.isARepeat;
+                                            repeats = event.type == NSEventTypeKeyDown && event.isARepeat;
+                                            fresh = event.type == NSEventTypeKeyDown && (fresh || !repeats);
+                                            held = event.keyCode;
                                             return event;
                                           }];
   }
 }
 
-bool nz_shell_key_repeats(void) { return repeats; }
+/* The key that is held and that the system repeats: 0 for none, 1 for Space, 2 for another. A press the loop has not asked
+   about yet counts first, as it may come together with the first repeat. */
+uint32_t nz_shell_held_key(void) {
+  bool pressed = fresh;
+  fresh = false;
+  if (pressed || !repeats) return 0;
+  return held == kVK_Space ? 1 : 2;
+}
+
+/* The shapes of the pointer, by their place in `nz.ui.kit.Cursor`. Those AppKit keeps to itself are the ones WebKit shows. */
+static NSCursor *hidden_shape(NSString *name, NSCursor *instead) {
+  SEL shape = NSSelectorFromString(name);
+  return [NSCursor respondsToSelector:shape] ? ((NSCursor * (*)(id, SEL)) objc_msgSend)(NSCursor.class, shape) : instead;
+}
+
+static NSCursor *shape_of(uint32_t code) {
+  switch (code) {
+    case 1: return NSCursor.pointingHandCursor;
+    case 2: return NSCursor.IBeamCursor;
+    case 3: return NSCursor.crosshairCursor;
+    case 4: return NSCursor.openHandCursor;
+    case 5: return NSCursor.closedHandCursor;
+    case 6: return hidden_shape(@"_moveCursor", NSCursor.openHandCursor);
+    case 7: return hidden_shape(@"_windowResizeEastWestCursor", NSCursor.resizeLeftRightCursor);
+    case 8: return hidden_shape(@"_windowResizeNorthSouthCursor", NSCursor.resizeUpDownCursor);
+    case 9: return hidden_shape(@"_windowResizeNorthWestSouthEastCursor", NSCursor.crosshairCursor);
+    case 10: return hidden_shape(@"_windowResizeNorthEastSouthWestCursor", NSCursor.crosshairCursor);
+    case 11: return NSCursor.resizeLeftRightCursor;
+    case 12: return NSCursor.resizeUpDownCursor;
+    case 13: return NSCursor.operationNotAllowedCursor;
+    case 14: return hidden_shape(@"_busyButClickableCursor", NSCursor.arrowCursor);
+    case 15: {
+      static NSCursor *none;
+      if (!none) none = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(1, 1)] hotSpot:NSZeroPoint];
+      return none;
+    }
+    default: return NSCursor.arrowCursor;
+  }
+}
+
+static uint32_t shapes[2];
+
+static uint32_t shape_over(NSView *view) { return shapes[view.window && view.window == named[1]]; }
+
+static void lay_shapes(NSView *view, SEL cmd) {
+  (void)cmd;
+  [view discardCursorRects];
+  if (!NSIsEmptyRect(view.bounds)) [view addCursorRect:view.bounds cursor:shape_of(shape_over(view))];
+}
+
+static void show_shape(NSView *view, SEL cmd, NSEvent *event) {
+  (void)cmd, (void)event;
+  [shape_of(shape_over(view)) set];
+}
+
+/* Shows this shape while the pointer is over the picture of a window, also while something in it is dragged. */
+void nz_shell_point(bool preview, uint32_t code) {
+  @autoreleasepool {
+    shapes[preview] = code;
+    NSWindow *window = named[preview];
+    NSView *view = picture_of(window);
+    if (!view) return;
+    [window invalidateCursorRectsForView:view];
+    NSPoint at = [view convertPoint:window.mouseLocationOutsideOfEventStream fromView:nil];
+    if (NSEvent.pressedMouseButtons || (window.keyWindow && [view mouse:at inRect:view.bounds])) [shape_of(code) set];
+  }
+}
 
 static const double BUTTON_X = 16, BUTTON_STEP = 23, BUTTON_Y = 30;
 
@@ -144,6 +215,8 @@ bool nz_shell_adopt(const uint8_t *title, size_t len, bool preview) {
     named[preview] = window;
     NSView *view = picture_of(window);
     class_addMethod(view.class, @selector(magnifyWithEvent:), (IMP)pinched, "v@:@");
+    class_replaceMethod(view.class, @selector(resetCursorRects), (IMP)lay_shapes, "v@:");
+    class_replaceMethod(view.class, @selector(cursorUpdate:), (IMP)show_shape, "v@:@");
     if (preview) {
       window.backgroundColor = NSColor.blackColor;
       return true;
@@ -217,9 +290,27 @@ void nz_shell_show_preview(void) {
 
 bool nz_shell_reduced_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
-bool nz_shell_twelve_hours(void) {
+/* How days and times are written, each text ended by a zero: days in the system's first language, times by the hours the
+   person set. Six patterns, both halves of the day, then the short and the whole names of the months. */
+uint64_t nz_shell_date_words(uint8_t *out, size_t room) {
   @autoreleasepool {
-    return [[NSDateFormatter dateFormatFromTemplate:@"j" options:0 locale:NSLocale.currentLocale] containsString:@"a"];
+    NSLocale *here = NSLocale.currentLocale;
+    NSLocale *language = [NSLocale localeWithLocaleIdentifier:NSLocale.preferredLanguages.firstObject ?: here.localeIdentifier];
+    NSMutableArray<NSString *> *all = [NSMutableArray new];
+    for (NSString *wanted in @[ @"dMMM", @"dMMMy", @"dMMMMy" ]) [all addObject:[NSDateFormatter dateFormatFromTemplate:wanted options:0 locale:language] ?: @""];
+    for (NSString *wanted in @[ @"jjmm", @"jmm", @"jjmmss" ]) [all addObject:[NSDateFormatter dateFormatFromTemplate:wanted options:0 locale:here] ?: @""];
+    NSDateFormatter *names = [NSDateFormatter new];
+    names.locale = language;
+    [all addObjectsFromArray:@[ names.AMSymbol, names.PMSymbol ]];
+    [all addObjectsFromArray:names.shortMonthSymbols];
+    [all addObjectsFromArray:names.monthSymbols];
+    NSMutableData *bytes = [NSMutableData new];
+    for (NSString *text in all) {
+      NSString *plain = [text stringByReplacingOccurrencesOfString:@"\u202f" withString:@" "];
+      [bytes appendBytes:plain.UTF8String length:strlen(plain.UTF8String) + 1];
+    }
+    if (bytes.length <= room) memcpy(out, bytes.bytes, bytes.length);
+    return bytes.length;
   }
 }
 

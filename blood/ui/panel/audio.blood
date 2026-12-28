@@ -116,7 +116,7 @@ priv fn item(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: nz.model.Asset,
     let key = "own-${a.id}"
     let over = u.is_over(key)
     let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, pass: true, tip: tip_of(a), twice: if locked { .None } else { .Some(nz.ui.assets.me(.AddHere { asset_id: id.clone() })) } }
-    u.grab(key, a.name, nz.ui.kit.Lay { w: .Fill, h: .Px(ROW_H), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0), fill: if over { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR } }, move how, .Do(.Nothing), { d => nz.ui.drop.carried(id, d) }) { mut u =>
+    u.grab(key, a.name, nz.ui.kit.Lay { w: .Fill, h: .Px(ROW_H), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0), fill: if over { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR }, cursor: .Grab }, move how, .Do(.Nothing), { d => nz.ui.drop.carried(id, d) }) { mut u =>
         u.row("face", w: .Px(40.0), h: .Px(40.0), radius: 6.0, align: .Center, justify: .Center, fill: if missing { nz.ui.kit.BG } else { nz.ui.kit.CLIP_AUDIO }) { mut u =>
             if missing { u.icon(nz.ui.icons.TRIANGLE_ALERT, size: 18.0, ink: nz.ui.kit.WARN) } else { u.icon(nz.ui.icons.AUDIO_LINES, size: 18.0) }
         }

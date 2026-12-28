@@ -61,8 +61,9 @@ fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     (move scrim, move middle, move g)
 }
 
-fn Ui.shut_layer<M: std.Storable + std.Clone>(mut u: Ui<M>, move scrim: ui.Group, move middle: ui.Group) {
+fn Ui.shut_layer<M: std.Storable + std.Clone>(mut u: Ui<M>, move scrim: ui.Group, move middle: ui.Group, keys: bool = true) {
     u.v.end(move middle)
+    if keys { u.roll_keys() }
     u.places.truncate(u.places.len() - 1)
     u.v.end(move scrim)
 }
@@ -164,7 +165,7 @@ pub fn Ui.floating<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, 
     let (over, at, g) = u.open_floating(key, x, y, lay)
     if u.goes_in() { body(mut u) }
     u.shut(move g)
-    u.shut_layer(move over, move at)
+    u.shut_layer(move over, move at, false)
 }
 
 fn Ui.open_floating<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, lay: Lay) -> (ui.Group, ui.Group, ui.Group) {

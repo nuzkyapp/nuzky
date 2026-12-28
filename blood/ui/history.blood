@@ -163,7 +163,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let tall = std.num.min<f32>(700.0, h - 48.0)
     u.dialog("history", "History", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: std.num.min<f32>(1040.0, w - 48.0), h: .Px(tall), pad: nz.ui.kit.Edges {}, scrim: 0.55, focus: "history-tab/all" }) { mut u =>
         u.row("history-head", w: .Fill, h: .Px(60.0), align: .Center, pad: nz.ui.kit.Edges { left: 22.0, right: 14.0 }) { mut u =>
-            u.label("History", size: 17.0, line: 22.0, weight: .Semibold, heading: true, fit: .Cut)
+            u.label("History", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT, fit: .Cut)
             u.icon_button("history-close", "Close (Esc)", nz.ui.icons.X, me(.Close), round: true)
         }
         u.shape("under-head", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))

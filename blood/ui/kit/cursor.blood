@@ -1,0 +1,87 @@
+namespace nz.ui.kit
+
+/// The shape of the pointer, as CSS names them. The shell shows it by its place in this list (`shape_of` in native/window.m).
+@derive(Copy, Eq, Show, std.Name) pub enum Cursor {
+    /// Says nothing: what lies under it tells.
+    Auto
+    Default
+    Pointer
+    Text
+    Crosshair
+    /// An open hand, which closes while something is held.
+    Grab
+    /// One that stays open.
+    GrabOpen
+    Grabbing
+    Move
+    EwResize
+    NsResize
+    NwseResize
+    NeswResize
+    ColResize
+    RowResize
+    NotAllowed
+    Progress
+    /// None at all, where something drawn takes its place.
+    Hidden
+}
+
+/// The number the shell knows it by.
+pub fn Cursor.code(c: Cursor) -> u32 {
+    match c {
+        .Auto | .Default => 0, .Pointer => 1, .Text => 2, .Crosshair => 3, .Grab | .GrabOpen => 4, .Grabbing => 5, .Move => 6, .EwResize => 7, .NsResize => 8
+        .NwseResize => 9, .NeswResize => 10, .ColResize => 11, .RowResize => 12, .NotAllowed => 13, .Progress => 14, .Hidden => 15
+    }
+}
+
+/// The shape over a box, over the part `at` of it, or over the outline `within` it.
+struct Pointing { id: ui.Id, at: Option<Spot> = .None, within: Vec<Dot> = [], cursor: Cursor, layer: u32, scroller: ui.Id }
+
+fn Ui.point_with<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, at: Option<Spot>, cursor: Cursor) {
+    if cursor == .Auto || u.v.is_probe { return }
+    let p = u.place()
+    u.frame.cursors.push(Pointing { id, at, cursor, layer: p.layer, scroller: p.scroller })
+}
+
+/// The shape of the pointer over a part of the open container, for a drawing whose parts are no boxes of their own. What is
+/// drawn later lies over it.
+pub fn Ui.cursor_at<M: std.Storable + std.Clone>(mut u: Ui<M>, at: Spot, cursor: Cursor) { u.point_with(u.place().id, .Some(at), cursor) }
+
+/// The same over what an outline holds, whose corners are in points from the container's top left.
+pub fn Ui.cursor_in<M: std.Storable + std.Clone>(mut u: Ui<M>, outline: Vec<Dot>, cursor: Cursor) {
+    if outline.len() < 3 || u.v.is_probe { return }
+    let p = u.place()
+    u.frame.cursors.push(Pointing { id: p.id, within: outline.clone(), cursor, layer: p.layer, scroller: p.scroller })
+}
+
+priv fn encloses(outline: Vec<Dot>, x: f32, y: f32) -> bool {
+    let odd = false
+    let n = outline.len()
+    for i in 0..n {
+        let (a, b) = (outline[i], outline[(i + 1) % n])
+        if (a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x { odd = !odd }
+    }
+    odd
+}
+
+/// The shape over a control: what it asks for, or that it cannot be used now.
+fn shape_for(asked: Cursor, dead: bool) -> Cursor {
+    if dead { return if asked == .Default { .Default } else { .NotAllowed } }
+    if asked == .Auto { .Default } else { asked }
+}
+
+/// The shape at a point of the window: that of what was drawn there last on the layer on top.
+fn shape_at<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Frame<M>, x: f32, y: f32) -> Cursor {
+    let top = frame.layers.len().to_u32()
+    let n = frame.cursors.len()
+    for i in 0..n {
+        let c: view Pointing = frame.cursors[n - 1 - i]
+        if c.layer < top { continue }
+        let .Some(r) = scene.rect_of(c.id) else { continue }
+        let over = if c.at is .Some(s) { ui.Rect.new(r.x + s.x, r.y + s.y, s.w, s.h) } else { r }
+        if !holds(over, x, y) || !c.within.is_empty() && !encloses(c.within, x - r.x, y - r.y) { continue }
+        if !c.scroller.is_none() { if scene.rect_of(c.scroller) is .Some(v) { if !holds(v, x, y) { continue } } }
+        return c.cursor
+    }
+    .Default
+}

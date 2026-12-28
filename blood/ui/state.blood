@@ -5,12 +5,21 @@ namespace nz.ui
 pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
     e.by_keyboard = c.keyboard
+    e.held = c.held
+    if e.takes_once(c) { return }
     e.toasts = c.toasts.clone()
     if c.by_hand { nz.ui.move_sweep.before(mut e, m) }
     if c.by_hand && nz.ui.agent_cursor.by_hand(mut e, m) { c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {})); return }
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))
+}
+
+/// Whether a held key says again what counts once: Space on a button or playing the video, and every key but a scrolling one
+/// while a voice is recorded.
+priv fn Editor.takes_once(e: Editor, c: nz.ui.kit.Cmds<Msg>) -> bool {
+    if !c.by_hand || c.typed { return false }
+    c.held is .Space || !(c.held is .No) && (e.recording() || e.screens.own_voice.recording)
 }
 
 /// Handles `m` once all that follows from the present message is done.
@@ -49,7 +58,7 @@ priv fn Editor.run(mut e: Editor) {
 priv fn Editor.handle(mut e: Editor, move m: Msg) {
     match move m {
         .Do(act) => e.act(move act)
-        .Key { action, held } => e.key(action, held)
+        .Key { action, held } => e.key(action, held || !(e.held is .No))
         .Escape => e.escape()
         .Heard(event) => e.hear(event.take())
         .To(s) => nz.ui.screens.update(mut e, move s)

@@ -53,6 +53,8 @@ pub const ROUND: f32 = 9999.0
     /// The opacity of a box over a picture with all in it, for what shows only under the pointer; `dim` is for the rest.
     pub fade: f32 = 1.0
     pub clip: bool = false
+    /// The shape of the pointer over the box and what is in it.
+    pub cursor: Cursor = .Auto
 }
 
 /// A CSS `box-shadow` in black: `0 dy blur rgb(0 0 0 / a)`.
@@ -254,6 +256,7 @@ fn Ui.open<M: std.Storable + std.Clone>(mut u: Ui<M>, axis: Axis, key: str, l: L
     u.places.truncate(u.places.len() - 1)
     let b = l.box(outside.axis)
     b.style = u.v.style(st)
+    u.point_with(id, .None, if l.cursor == .Auto && l.shadow.blur >= 12.0 { .Default } else { l.cursor })
     let g = match axis {
         .Row => if key == "" { u.v.open_row_at("~", ix, b) } else { u.v.open_row(key, b) }
         .Col => if key == "" { u.v.open_col_at("~", ix, b) } else { u.v.open_col(key, b) }
@@ -302,12 +305,53 @@ pub fn Ui.stack<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, b
     if u.goes_in() { body(mut u) }
 }
 
-/// A child of a `stack` at a place inside it: `absolute`, `x` and `y` from its top left corner.
+/// A child of a `stack` at a place inside it: `absolute`, `x` and `y` from its top left corner. Below 0 it starts outside.
 @inline
 pub fn Ui.at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, body: |mut Ui<M>| -> ()) {
-    let g = u.open(.Col, key, Lay { w: .Hug, h: .Hug, pad: Edges { left: x, top: y } })
-    defer u.shut(move g)
+    let beyond = u.open_beyond(key, x, y)
+    let g = u.open(.Col, key, Lay { w: .Hug, h: .Hug, pad: Edges { left: std.num.max<f32>(0.0, x), top: std.num.max<f32>(0.0, y) } })
     if u.goes_in() { body(mut u) }
+    u.shut(move g)
+    if move beyond is .Some(all) { u.shut_beyond(move all) }
+}
+
+/// More room than anything takes, so that what lies outside of its container is as large as it wants to be.
+priv const WIDE: f32 = 4000.0
+
+/// Blood counts a negative padding as 0, so what starts left of or above its container overflows boxes that end where it does.
+fn Ui.open_beyond<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32) -> Option<(ui.Group, ui.Group, ui.Group, ui.Group)> {
+    if x >= 0.0 && y >= 0.0 { return .None }
+    let known = u.rect_of(u.child_id("beyond-$key").child("x").child("y").child("z").child(key))
+    let (left, up) = (x < 0.0 && known is .Some(_), y < 0.0 && known is .Some(_))
+    let (w, h): (f32, f32) = if known is .Some(r) { (std.num.max<f32>(0.0, r.w + std.num.min<f32>(x, 0.0)), std.num.max<f32>(0.0, r.h + std.num.min<f32>(y, 0.0))) } else { (WIDE, WIDE) }
+    let at = u.v.open_stack("beyond-$key", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } })
+    let first = u.v.open_row("x", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: if up { ui.Align.End } else { ui.Align.Start } })
+    let second = u.v.open_col("y", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: if up { WIDE } else { h } }, align: if left { ui.Align.End } else { ui.Align.Start }, justify: if up { ui.Justify.End } else { ui.Justify.Start } })
+    let third = u.v.open_row("z", ui.Box { w: .Fixed { pt: if left { WIDE } else { w } }, justify: if left { ui.Justify.End } else { ui.Justify.Start } })
+    .Some((move at, move first, move second, move third))
+}
+
+/// Something that hangs out of its place by `out` at the sides, as with a negative margin: a button whose words line up with
+/// the text above it and whose plate reaches past them.
+@inline
+pub fn Ui.hang<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, out: Edges, body: |mut Ui<M>| -> ()) {
+    let g = u.open_hanging(key, out)
+    u.at("in", -out.left, -out.top) { mut u => body(mut u) }
+    u.shut(move g)
+}
+
+fn Ui.shut_beyond<M: std.Storable + std.Clone>(mut u: Ui<M>, move all: (ui.Group, ui.Group, ui.Group, ui.Group)) {
+    let (at, first, second, third) = move all
+    u.v.end(move third)
+    u.v.end(move second)
+    u.v.end(move first)
+    u.v.end(move at)
+}
+
+fn Ui.open_hanging<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, out: Edges) -> ui.Group {
+    let id = u.child_id(key)
+    let known = u.rect_of(if out.left > 0.0 || out.top > 0.0 { id.child("beyond-in").child("x").child("y").child("z").child("in") } else { id.child("in") })
+    u.open(.Stack, key, if known is .Some(r) { Lay { w: .Px(std.num.max<f32>(0.0, r.w - out.left - out.right)), h: .Px(std.num.max<f32>(0.0, r.h - out.top - out.bottom)) } } else { Lay { w: .Hug, h: .Hug } })
 }
 
 /// Draws a part of the window that has messages of its own: `wrap` makes them the window's.
@@ -330,7 +374,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, sticks, captures, named, held, faces, films, plays, sheets } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, reads, sticks, captures, named, held, pins, faces, films, plays, sheets, cursors } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -364,11 +408,15 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     if moving { u.frame.moving = true }
     if captures { u.frame.captures = true }
     u.frame.scrollers.append_move(move scrollers)
+    u.frame.reads.append_move(move reads)
     u.frame.sticks.append_move(move sticks)
     u.frame.named.append_move(move named)
+    let before = u.frame.held.len()
+    for p in pins { u.frame.pins.push(Pin { from: p.from + before, to: p.to + before, ..p }) }
     u.frame.held.append_move(move held)
     u.frame.faces.append_move(move faces)
     u.frame.sheets.append_move(move sheets)
+    u.frame.cursors.append_move(move cursors)
     for q in move queued { u.queued.push(q.wrapped({ move c => wrap(move c) })) }
 }
 
@@ -416,7 +464,7 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
     let one = ui.Sizing.Fixed { pt: look.height() }
     let (w, h) = match look.fit {
         .Hug => {
-            let need = u.v.measure_text(text, font)
+            let need = u.v.measure_text(text, font) + look.spread(text)
             if look.max_w > 0.0 && need > look.max_w { (ui.Sizing.Fixed { pt: look.max_w }, one) } else { (ui.Sizing.Fixed { pt: std.f32.ceil(need * 2.0) / 2.0 }, one) }
         }
         .Cut => (ui.Sizing.Fill, one)
@@ -427,19 +475,58 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
     let lines: Vec<(u64, u64)> = []
     let room: f32 = 0.0
     if look.fit == .Wrap && look.max_w == 0.0 { if u.rect_of(u.v.id_at("t", ix)) is .Some(r) { if r.w > 0.0 { room = r.w; lines = u.wrapped(text, look, r.w) } } }
-    let n = lines.len()
-    if n > 0 { h = .Fixed { pt: n.to_f32() * look.height() }; st = u.v.style(ui.Style { font, color: .Some(ui.Color.clear()) }) }
-    let shifts: Vec<f32> = [match look.side { .Left => 0.0f32, .Center => std.num.max<f32>(0.0, (room - u.width_of(text[l.0..l.1], look)) / 2.0), .Right => std.num.max<f32>(0.0, room - u.width_of(text[l.0..l.1], look)) } for l in lines]
+    let drawn: Vec<str> = ["${text[l.0..l.1]}" for l in lines]
+    if look.track != 0.0 && look.fit != .Wrap {
+        room = match look.fit { .Hug => look.max_w, _ => if u.rect_of(u.v.id_at("t", ix)) is .Some(r) { r.w } else { 0.0 } }
+        if room > 0.0 || look.fit == .Hug { drawn.push(if room > 0.0 { u.cut_to(text, look, room) } else { "$text" }) }
+    }
+    let n = drawn.len()
+    if n > 0 {
+        st = u.v.style(ui.Style { font, color: .Some(ui.Color.clear()) })
+        if look.fit == .Wrap { h = .Fixed { pt: n.to_f32() * look.height() } }
+    }
+    let shifts: Vec<f32> = [match look.side { .Left => 0.0f32, .Center => std.num.max<f32>(0.0, (room - u.width_of(d, look)) / 2.0), .Right => std.num.max<f32>(0.0, room - u.width_of(d, look)) } for d in drawn]
     let g = u.v.open_col_at("t", ix, ui.Box { w, h })
     if n > 0 && !u.v.is_probe {
         let c = u.shown(ink, p.ground).color()
-        for i in 0..n { let _ = u.v.paint_text(text[lines[i].0..lines[i].1], ui.PaintText { at: ui.Rect.new(shifts[i], i.to_f32() * look.height(), 10000.0, look.height()), color: c, font: ui.Font { align: ui.TextAlign.Left, ..font } }) }
+        for i in 0..n { u.paint_line(drawn[i], shifts[i], i.to_f32() * look.height(), look, ui.Font { align: ui.TextAlign.Left, ..font }, c) }
     }
     u.v.text_box("t", text, .Fill, if n > 0 { .Fill } else if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
     if look.heading { u.v.describe_heading() }
     u.last = u.v.scope_id()
     u.v.end(move g)
     let _ = u.see(Seen { id: u.last, key: "", role: if look.heading { .Heading } else { .Text }, name: text.clone() })
+}
+
+/// Paints one line, letter by letter where they stand closer or wider than the font has them, which Blood's own text does not
+/// know on a Mac.
+fn Ui.paint_line<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, x: f32, y: f32, look: Type, font: ui.Font, color: ui.Color) {
+    if look.track == 0.0 {
+        let _ = u.v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, 10000.0, look.height()), color, font })
+        return
+    }
+    let from: u64 = 0
+    let nth: f32 = 0.0
+    while from < text.len() {
+        let next = text.next_grapheme(from)
+        let letter = text[from..next]
+        let left = u.v.measure_text(text[0..next], font) - u.v.measure_text(letter, font) + nth * look.track * look.size
+        if letter != " " { let _ = u.v.paint_text(letter, ui.PaintText { at: ui.Rect.new(x + left, y, 1000.0, look.height()), color, font }) }
+        from = next
+        nth += 1.0
+    }
+}
+
+/// As much of a text as fits, with an ellipsis where it was cut.
+fn Ui.cut_to<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, room: f32) -> str {
+    if u.width_of(text, look) <= room + 0.5 { return "$text" }
+    let end: u64 = 0
+    while end < text.len() {
+        let next = text.next_grapheme(end)
+        if u.width_of("${text[0..next]}…", look) > room { break }
+        end = next
+    }
+    "${text[0..end]}…"
 }
 
 /// The lines a text breaks into in `room`, by the places of their first and past their last byte.
@@ -474,7 +561,7 @@ fn past_spaces(text: str, from: u64, to: u64) -> u64 {
 pub fn Ui.size<M: std.Storable + std.Clone>(u: Ui<M>) -> (f32, f32) { (u.mem.w, u.mem.h) }
 
 /// How wide a text is, to place something by it.
-pub fn Ui.width_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) -> f32 { u.v.measure_text(text, look.font()) }
+pub fn Ui.width_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) -> f32 { u.v.measure_text(text, look.font()) + look.spread(text) }
 
 @derive(Copy) pub struct IconLook { pub size: f32 = 16.0, pub ink: Ink = FG, pub hover: Option<Ink> = .None }
 

@@ -14,7 +14,7 @@ fn draw_dialog(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.dialog("youtube-dialog", "Video from YouTube", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, scrim: 0.55, focus: FIELD, firm: s.video is .Some(_) }) { mut u =>
         u.row("head", w: .Fill, h: .Px(32.0), gap: 8.0, align: .Center) { mut u =>
             nz.ui.marks.mark(mut u, .Youtube, 20.0, nz.ui.marks.Brand.Youtube.color())
-            u.label("Video from YouTube", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+            u.label("Video from YouTube", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
             u.space()
             u.stack("close-at", w: .Px(24.0), h: .Px(32.0)) { mut u => u.icon_button("close-youtube", "Close (Esc)", nz.ui.icons.X, me(.Close), round: true) }
         }

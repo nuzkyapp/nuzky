@@ -127,9 +127,8 @@ pub fn period_of(ms: i64, now: i64, zone: nz.ui.time.Zone) -> str {
     if days <= 0 { return "Today" }
     if days < 7 { return "Previous 7 days" }
     if days < 30 { return "Previous 30 days" }
-    let names: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
     let at = zone.local(ms)
-    let month = names[at.date.month.to_u64() - 1].clone()
+    let month = nz.ui.time.month_whole(at.date.month)
     if at.date.year == zone.local(now).date.year { month } else { "$month ${at.date.year.to_i64()}" }
 }
 

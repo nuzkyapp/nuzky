@@ -443,6 +443,7 @@ priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, list: Opt
     u.stack("transcript-box", w: .Fill, h: .Fill) { mut u =>
         let at: nz.ui.kit.Spot = if list is .Some(r) { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: r.h } } else { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: l.w, h: 100.0 } }
         u.stop("transcript", "Transcript", at, nz.ui.kit.Hit<nz.ui.Msg> { value: spoken, bare: true }, 0.0, .Do(.Nothing)) { p => key_of_press(p, picked, one, cuts) }
+        u.rolls("transcript-words")
         u.scroll("transcript-words", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u =>
             let (from, view) = u.scrolled()
             if s.reveal is .Some(i) { u.tell(me(.Reveal { y: if place(l, i) is .Some(y) { to_show(y, from, view) } else { .None } })) }
@@ -458,7 +459,8 @@ priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, list: Opt
                 }
                 for n in l.notes { if n.y >= top && n.y <= end { u.write(nz.ui.kit.Spot { x: n.x, y: n.y + SMALLER, w: n.w + 2.0, h: LINE }, n.text, nz.ui.kit.Type { ink: if n.best { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }, ..CHIP }) } }
                 let over = s.over
-                u.touch("transcript-touch", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.max<f32>(l.h, view)) }) { t =>
+                let cursor: nz.ui.kit.Cursor = if over is .Some(i) && i < s.tokens.len() { if s.tokens[i].kind is .Word { .Text } else { .Pointer } } else { .Default }
+                u.touch("transcript-touch", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.max<f32>(l.h, view)), cursor }) { t =>
                     let i = at_point(l, t.x, t.y)
                     match t.kind {
                         .Down { clicks } => if clicks == 2 && i is .Some(at) { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Twice { at })) } else if clicks == 3 { .Say(me(.Sentence { at: i })) } else { .Say(me(.Press { at: i, shift: t.shift })) }
@@ -592,7 +594,7 @@ priv fn takes(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, top: f32
         let msg: nz.ui.Msg = if stays { .Do(.Nothing) } else { nz.ui.cutting.me(.Take { in_view: nz.ui.cutting.Seen { key: v.takes_key.clone(), ..nz.ui.cutting.seen(v) }, g: c.g, k: c.k, of: n }) }
         u.put("take-${c.g}-${c.k}-at", nz.ui.kit.Spot { x: c.x, y: c.y, w: 14.0, h: 14.0 }, nz.ui.kit.Lay {}) { mut u =>
             let over = u.is_over("take-${c.g}-${c.k}")
-            let lay = nz.ui.kit.Lay { w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, line: if checked { nz.ui.kit.ACCENT } else if over { nz.ui.kit.MUTED } else { nz.ui.kit.SUBTLE }, line_w: if checked { 4.0 } else { 1.5 } }
+            let lay = nz.ui.kit.Lay { w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, line: if checked { nz.ui.kit.ACCENT } else if over { nz.ui.kit.MUTED } else { nz.ui.kit.SUBTLE }, line_w: if checked { 4.0 } else { 1.5 }, cursor: if stays { .Default } else { .Pointer } }
             u.press("take-${c.g}-${c.k}", name, lay, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(checked), space: true, off: blocked.clone(), tip: if stays { "This take stays" } else { "Keep take ${c.k + 1} of $n and cut the others" } }, move msg) { _u => () }
         }
     }
@@ -606,7 +608,7 @@ priv fn word_field(mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: Editing, b: Bit) {
         u.on_leave("transcript-word", me(.Done { keep: true }))
         if x.fresh {
             let at = x.at
-            u.touch("transcript-third", nz.ui.kit.Lay { w: .Fill, h: .Fill }) { t => if t.kind is .Down { .. } { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Sentence { at: .Some(at) })) } else { .No } }
+            u.touch("transcript-third", nz.ui.kit.Lay { w: .Fill, h: .Fill, cursor: .Text }) { t => if t.kind is .Down { .. } { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Sentence { at: .Some(at) })) } else { .No } }
         }
     }
 }

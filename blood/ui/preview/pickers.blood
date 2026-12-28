@@ -15,10 +15,11 @@ pub fn follow(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.
     let box: Option<nz.ui.framing.Box> = if e.screens.follow.picking is .Some(own) { own.box } else { .None }
     let held = e.screens.follow.drag is .Some(_)
     u.at("follow-at", f.x, f.y) { mut u =>
-        u.hand("follow-picker", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { h => boxed(h, h.x / k, h.y / k, k, .None, held) }) { mut u =>
+        u.hand("follow-picker", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h), cursor: .Crosshair }, { h => boxed(h, h.x / k, h.y / k, k, .None, held) }) { mut u =>
             let .Some(b) = box else { return }
             let (x, y, w, h) = ((b.x * k).to_f32(), (b.y * k).to_f32(), (b.w * k).to_f32(), (b.h * k).to_f32())
             let dark = nz.ui.kit.black(0.5)
+            u.cursor_at(nz.ui.kit.Spot { x, y, w, h }, .Move)
             u.stack("dim", w: .Px(f.w), h: .Px(f.h)) { mut u =>
                 u.tint(0.0, 0.0, f.w, y, dark)
                 u.tint(0.0, y + h, f.w, f.h - y - h, dark)
@@ -31,7 +32,7 @@ pub fn follow(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.
     let .Some(b) = box else { return }
     for (i, cx, cy) in [(0u64, b.x, b.y), (1, b.x + b.w, b.y), (2, b.x + b.w, b.y + b.h), (3, b.x, b.y + b.h)] {
         let at = nz.ui.hit.pt(cx * k, cy * k)
-        nz.ui.preview.layers.square(mut u, "follow-corner-$i", f, at, 10.0, "", { h => let q = nz.ui.preview.layers.from_handle(h, f, at); boxed(h, q.x / k, q.y / k, k, .Some(i), held) })
+        nz.ui.preview.layers.square(mut u, "follow-corner-$i", f, at, 10.0, "", nz.ui.preview.layers.over_corner(i), { h => let q = nz.ui.preview.layers.from_handle(h, f, at); boxed(h, q.x / k, q.y / k, k, .Some(i), held) })
     }
 }
 
@@ -61,7 +62,7 @@ pub fn brush(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.s
     let takes = if s.line.is_empty() { m.taking } else { s.line_takes }
     let at = nz.ui.kit.dot(s.brush.x * w, s.brush.y * h)
     u.at("brush-at", f.x, f.y) { mut u =>
-        u.hand("object-brush", "Mark the object: arrow keys move the brush, Enter marks under it, X switches adding and taking away, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h), clip: true }, { a =>
+        u.hand("object-brush", "Mark the object: arrow keys move the brush, Enter marks under it, X switches adding and taking away, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h), clip: true, cursor: .Hidden }, { a =>
             let (x, y) = (a.x / a.w, a.y / a.h)
             match a.kind {
                 .Down { .. } => .Some(nz.ui.object.me(.Down { x, y, other: a.alt }))
@@ -93,7 +94,7 @@ pub fn color(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.s
     let ring = e.screens.chroma_key.ring
     let at = nz.ui.kit.dot(ring.x * w, ring.y * h)
     u.at("color-at", f.x, f.y) { mut u =>
-        u.hand("screen-picker", "Pick the screen's color: arrow keys move the ring, Enter takes the color, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { a =>
+        u.hand("screen-picker", "Pick the screen's color: arrow keys move the ring, Enter takes the color, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h), cursor: .Crosshair }, { a =>
             let (x, y) = (a.x / a.w, a.y / a.h)
             match a.kind {
                 .Down { .. } => .Some(nz.ui.chroma_key.me(.Click { x, y }))

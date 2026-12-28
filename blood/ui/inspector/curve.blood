@@ -132,7 +132,7 @@ fn editor(e: nz.ui.Editor, c: nz.model.Clip, index: u64, mut u: nz.ui.kit.Ui<nz.
         let now = curve_now(e, c, index)
         let id = c.id.clone()
         let t_us = c.keyframes[index].t_us
-        u.drag_area("curve-editor", nz.ui.kit.Lay { w: .Fill, h: .Px(H), radius: 8.0, fill: nz.ui.kit.white(0.035) }, { d =>
+        u.drag_area("curve-editor", nz.ui.kit.Lay { w: .Fill, h: .Px(H), radius: 8.0, fill: nz.ui.kit.white(0.035), cursor: if u.is_locked() { .Default } else { .Grab } }, { d =>
             let (x, y) = (d.x - d.box.x - LEFT, d.y - d.box.y)
             let first = std.f32.hypot(now[0].to_f32() * room - x, to_y(now[1]) - y)
             let other = std.f32.hypot(now[2].to_f32() * room - x, to_y(now[3]) - y)
@@ -190,7 +190,7 @@ fn plot(e: nz.ui.Editor, c: nz.model.Clip, index: u64, now: [f64; 4], w: f32, mu
         }
         let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Slider, value: "${percent(x)} of the time, ${percent(way)} of the way", keys: move keys, bare: true, skip: true }
         u.at("handle-at-$i", std.num.max<f32>(0.0, LEFT + x.to_f32() * room - 12.0), std.num.max<f32>(0.0, to_y(way) - 12.0)) { mut u =>
-            u.grab(if second { "curve-handle-1" } else { "curve-handle-0" }, if second { "End handle" } else { "Start handle" }, nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0) }, move how, .Do(.Nothing), { d => dragged(id, from, d, second, room) }) { mut u =>
+            u.grab(if second { "curve-handle-1" } else { "curve-handle-0" }, if second { "End handle" } else { "Start handle" }, nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0), cursor: .Grab }, move how, .Do(.Nothing), { d => dragged(id, from, d, second, room) }) { mut u =>
                 let on = u.has_keys()
                 u.row("face", w: .Px(24.0), h: .Px(24.0), align: .Center, justify: .Center) { mut u =>
                     u.shape("dot", w: .Px(12.0), h: .Px(12.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.FG }, line: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.black(0.6) }, line_w: if on { 2.0 } else { 1.5 })

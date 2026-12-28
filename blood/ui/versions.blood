@@ -212,7 +212,7 @@ priv fn card(mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: Version, on: bool, w: f32, fw: f
     let key = "version-${v.version}"
     let line = if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if u.is_over(key) { 0.16 } else { 0.06 }) }
     let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), group: u.child_group("versions"), home: on, ring: 2.0, keys: [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Use)), nz.ui.kit.on_key<nz.ui.Msg>(.Home, me(.Step { by: -n })), nz.ui.kit.on_key<nz.ui.Msg>(.End, me(.Step { by: n }))] }
-    let lay = nz.ui.kit.Lay { w: .Px(w), gap: 12.0, align: .Start, radius: 12.0, pad: nz.ui.kit.pad(10.0, 10.0), fill: if on { nz.ui.kit.RAISED } else { nz.ui.kit.white(0.055) }, line, line_w: if on { 2.0 } else { 1.0 } }
+    let lay = nz.ui.kit.Lay { w: .Px(w), gap: 12.0, align: .Start, radius: 12.0, pad: nz.ui.kit.pad(10.0, 10.0), fill: if on { nz.ui.kit.RAISED } else { nz.ui.kit.white(0.055) }, line, line_w: if on { 2.0 } else { 1.0 }, cursor: .Pointer }
     u.press(key, v.name, lay, move how, me(.Show { version: v.version, asked: 0 })) { mut u =>
         let name = still(v.version)
         u.stack("still", w: .Px(fw), h: .Px(fh), fill: nz.ui.kit.STAGE) { mut u =>

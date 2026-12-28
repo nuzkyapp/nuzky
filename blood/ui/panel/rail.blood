@@ -42,16 +42,13 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 u.press("tab-$id", name, nz.ui.kit.Lay { w: .Fill, h: .Px(h), radius: 10.0, align: .Center, justify: .Center, fill: if on { nz.ui.kit.white(0.12) } else { nz.ui.kit.CLEAR } }, how, me(.Choose { tab, keyboard: false })) { mut u =>
                     u.col("words", w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: if small { 2.0 } else { 5.0 }) { mut u =>
                         u.icon(icon, size: if small { 16.0 } else { 18.0 }, ink: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.FG.fade(0.8) }, hover: .Some(nz.ui.kit.FG))
-                        u.label(name, size: LABEL, line: 13.0, weight: .Medium, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, hover: .Some(nz.ui.kit.FG), side: .Center)
+                        u.label(name, size: 11.0, line: 13.0, weight: .Medium, track: -0.045, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, hover: .Some(nz.ui.kit.FG), side: .Center)
                     }
                 }
             }
         }
     }
 }
-
-/// The React app sets 11 px letters 4.5 % closer, which this system cannot; the same words as wide are this large.
-priv const LABEL: f32 = 10.3
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     let .Choose { tab, keyboard } = m
