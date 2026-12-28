@@ -186,6 +186,9 @@ test "keys pressed faster than the engine answers each move the playhead on" {
         assert e.time_us == 2_000_000 && e.generation is .None
         e.hear(.Transport { of: .Project, transport: .{ playing: false, t_us: 2_000_000, rate: 1.0, generation: 9 } })
         assert e.time_us == 2_000_000 && e.generation == .Some(9)
+        e.say(.Do(.Seek { t_us: 3_000_000 }))
+        e.hear(.Transport { of: .Project, transport: .{ playing: false, t_us: 2_500_000, rate: 1.0, generation: 10 } })
+        assert e.time_us == 2_500_000 && e.generation == .Some(10)
         b.serve(mut e)
     }
 }
