@@ -196,7 +196,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         nz.ui.home.capsule(mut u, "open-template", "Open a template file…", "", nz.ui.icons.FOLDER_OPEN, me(.Import))
         let says = if project is .Some((_, name)) { "Save “$name” as a template…" } else { "Save a project as a template…" }
         let look = nz.ui.kit.Type { weight: .Semibold, ink: nz.ui.kit.white(1.0) }
-        let w = std.num.min<f32>(320.0, std.f32.ceil(u.width_of(says, look)) + 51.0)
+        let w = std.num.min<f32>(320.0, std.f32.ceil(u.width_of(says, look) * 2.0) / 2.0 + 50.5)
         u.drawn_button("save-template", says, if project is .Some((path, name)) { nz.ui.save_template.me(.Open { path: path.clone(), name: name.clone() }) } else { .Do(.Nothing) }, look: .Primary, pill: true, h: 34.0, gap: 7.0, w: .Px(w), tip: if project is .Some((_, name)) { "Keep “$name” as a template" } else { "" }, off: if project is .None { .Some("Open a project with something on its timeline first.") } else { .None }) { mut u =>
             u.icon(nz.ui.icons.LAYOUT_TEMPLATE, size: 15.0, ink: nz.ui.kit.white(1.0))
             u.label(says, nz.ui.kit.Type { fit: .Cut, ..look })

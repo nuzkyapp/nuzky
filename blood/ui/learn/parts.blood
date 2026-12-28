@@ -33,10 +33,12 @@ pub fn foot(mut u: nz.ui.kit.Ui<nz.ui.Msg>, note: str, buttons: |mut nz.ui.kit.U
     }
 }
 
-/// How much more a footer takes than `FOOT` when its note wraps beside buttons this wide.
-pub fn foot_more(mut u: nz.ui.kit.Ui<nz.ui.Msg>, note: str, w: f32, buttons: f32) -> f32 {
+/// How much more a footer takes than `FOOT` when its note wraps beside buttons with these words.
+pub fn foot_more(mut u: nz.ui.kit.Ui<nz.ui.Msg>, note: str, w: f32, buttons: Vec<str>) -> f32 {
     if note == "" { return 0.0 }
-    std.num.max<f32>(0.0, u.mixed_h([nz.ui.kit.Stretch { text: note.clone() }], std.num.max<f32>(w - buttons - 8.0, 60.0), size: 12.0, line: 15.0) - 32.0)
+    let room = w
+    for i in 0..buttons.len() { room -= u.width_of(buttons[i], weight: if i + 1 == buttons.len() { .Semibold } else { .Medium }) + 36.0 }
+    std.num.max<f32>(0.0, u.mixed_h([nz.ui.kit.Stretch { text: note.clone() }], std.num.max<f32>(room, 60.0), size: 12.0, line: 15.0) - 32.0)
 }
 
 /// Why something was not learned, in two lines at most.

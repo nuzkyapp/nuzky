@@ -21,7 +21,7 @@ fn projects(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Room) {
         else if s.confirming { "Replace your style with this one? Its learned rules, also those you changed by hand, give way; Your rules stay. Versions bring the old style back." }
         else if learned is .Some(_) { if replacing { "" } else { "Nothing changes until you use it." } }
         else { "Each $what's recordings are compared with its cut here, on this computer." }
-    let below = (if has_foot { FOOT + foot_more(mut u, note, r.w, if s.confirming { 170.0 } else { 90.0 }) } else { 0.0 }) + (if editable && (capcut || plans.len() > 0) { 44.0 } else { 0.0 }) + (if now == "failed" { 48.0 } else { 0.0 })
+    let below = (if has_foot { FOOT + foot_more(mut u, note, r.w, if s.confirming { ["Cancel", "Replace"] } else if learned is .Some(_) { ["Learn from more", if replacing { "Replace my style…" } else { "Use as my style" }] } else { ["Learn"] }) } else { 0.0 }) + (if editable && (capcut || plans.len() > 0) { 44.0 } else { 0.0 }) + (if now == "failed" { 48.0 } else { 0.0 })
     let room = Room { h: std.num.max<f32>(r.h - below, 80.0), ..r }
     if capcut && editable { draft_list(e, mut u, there, job, room) }
     else if plans.is_empty() { nothing(mut u, "Export each timeline as OpenTimelineIO (.otio), which DaVinci Resolve and other editors can write. The recordings it uses must be on this computer.", "Choose projects…", me(.ChooseProjects)) }
@@ -101,7 +101,7 @@ priv fn outcome(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.style.TimelinePlan, r:
 
 @inline
 priv fn listed(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, says: str, h: f32, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
-    u.scroll(key, nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: h }, true) { mut u => u.says(says); body(mut u) }
+    u.scroll(key, nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: h }, false) { mut u => u.says(says); body(mut u) }
 }
 
 priv fn between(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64) { if i > 0 { u.shape("line-$i", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06)) } }

@@ -3,8 +3,9 @@
 namespace nz.ui.kit
 
 /// A stretch of a paragraph in one look. `code`: on a light plate, a point smaller; `link`: its address, which `Ui.sheet` gives
-/// back when it is pressed, with `tip` as its tooltip.
-pub struct Stretch { pub text: str, pub weight: Weight = .Regular, pub ink: Ink = FG, pub code: bool = false, pub link: Option<str> = .None, pub tip: str = "" }
+/// back when it is pressed, with `tip` as its tooltip. `gap`: room after it in `Ui.mixed`, in place of a space, and
+/// `struck`: with a line of this colour through it there.
+pub struct Stretch { pub text: str, pub gap: f32 = 0.0, pub struck: Option<Ink> = .None, pub weight: Weight = .Regular, pub ink: Ink = FG, pub code: bool = false, pub link: Option<str> = .None, pub tip: str = "" }
 
 /// A piece of one line in one look: `from` is where it starts in the text of the sheet.
 struct Bit { text: str, at: Spot, look: Type, code: bool, link: Option<u64>, from: u64 }
@@ -145,7 +146,16 @@ pub fn Ui.mixed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, runs: [Stre
         for k in 0..runs.len() {
             let (a, b) = (std.num.max<u64>(begin, from), std.num.min<u64>(ends[k], to))
             begin = ends[k]
-            if a < b { u.words(whole[a..b], looked(runs[k], how)) }
+            if a >= b { continue }
+            if runs[k].struck is .Some(ink) {
+                let look = looked(runs[k], how)
+                let w = u.width_of(whole[a..b], look)
+                let box = u.open(.Stack, "struck-$k", Lay { w: .Px(w), h: .Px(how.line) })
+                u.words(whole[a..b], look)
+                u.at("line", 0.0, std.f32.round(how.line * 0.5)) { mut u => u.shape("through", w: .Px(w), h: .Px(1.0), fill: ink) }
+                u.shut(move box)
+            } else { u.words(whole[a..b], looked(runs[k], how)) }
+            if runs[k].gap > 0.0 && b == ends[k] { u.shape("gap-$k", w: .Px(runs[k].gap), h: .Px(1.0)) }
         }
         u.shut(move row)
     }
