@@ -216,6 +216,16 @@ pub fn Ui.alone<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, body: |mut 
     u.shut(move g)
 }
 
+/// Draws `body`, and says whether the keyboard is on one of its controls: for a key that works in one part of the window alone.
+@inline
+pub fn Ui.keyboard_on<M: std.Storable + std.Clone>(mut u: Ui<M>, body: |mut Ui<M>| -> ()) -> bool {
+    let from = u.frame.stops.len()
+    body(mut u)
+    let on = false
+    for i in from..u.frame.stops.len() { if u.frame.stops[i].id == u.mem.focus { on = true } }
+    on
+}
+
 /// Whether the keyboard went to a control that Enter presses, so that a screen leaves the key to it. A control that was only
 /// clicked does not keep the key.
 pub fn Ui.on_control<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.on_stop && u.mem.focus_seen }

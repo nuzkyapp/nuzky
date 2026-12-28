@@ -19,6 +19,8 @@ pub struct Preview {
     pub error: Option<str> = .None
     /// The app is still preparing the sound the plugin needs; a run prepares it itself.
     pub waiting: bool = false
+    /// Tells this preview from the one before it, also of the same settings.
+    pub serial: u64 = 0
 }
 
 pub struct State {
@@ -473,13 +475,13 @@ priv fn previewed(mut e: nz.ui.Editor, id: str, key: str, n: u64, revision: u64,
             let error: Option<str> = if v.text("error") is .Some(why) { .Some(plain_detail("$why")) } else { .None }
             let found: Vec<(str, Vec<Row>)> = []
             if v.get("items") is .Some(items) { if items.as_object() is .Some(o) { for input in o.keys { if o.get(input) is .Some(rows) { found.push((input.clone(), read<Vec<Row>>(rows) ?? [])) } } } }
-            e.screens.plugins.preview = .Some(Preview { key: key.clone(), revision, project: move project, tools: if v.get("tools") is .Some(all) { texts(all) } else { [] }, error })
+            e.screens.plugins.preview = .Some(Preview { key: key.clone(), revision, project: move project, tools: if v.get("tools") is .Some(all) { texts(all) } else { [] }, error, serial: n })
             e.screens.plugins.rows.retain { r => r.0 != id }
             e.screens.plugins.rows.push((id.clone(), found))
         }
         .Failed { message } => {
             if message.starts_with("CANCELLED") || !now { return }
-            e.screens.plugins.preview = .Some(Preview { key: key.clone(), revision, error: .Some(plain_detail(message)), waiting: message.starts_with("AUDIO_NOT_READY") })
+            e.screens.plugins.preview = .Some(Preview { key: key.clone(), revision, error: .Some(plain_detail(message)), waiting: message.starts_with("AUDIO_NOT_READY"), serial: n })
         }
         _ => ()
     }
@@ -506,6 +508,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Library => { if !(e.tab is .Plugins) { close(mut e) }; if e.shows_tab(.Plugins) || e.shows_tab(.Effects) || e.shows_tab(.Transitions) || e.shows_tab(.Filters) { load(mut e) } }
         .RunEnded { label, .. } => if label.starts_with(nz.ui.PLUGIN_RUN) && e.screens.plugins.running is .Some(_) { e.tell_itself(nz.ui.RUN) }
         .Event(what) => if what is .PluginsChanged { e.screens.plugins.changes += 1; load(mut e) }
+        .Command { id } => if id.starts_with("plugin:") { update(mut e, .OpenIfThere { id: "${id["plugin:".len()..id.len()]}" }) }
         _ => ()
     }
 }

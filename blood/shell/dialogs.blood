@@ -5,18 +5,24 @@ namespace nz.shell
 priv const DIALOG_GRACE_S: f64 = 3.0
 
 /// Opens a dialog for request `id`, whose answer comes once the person closed it. Without a window there is nobody to ask.
-fn App.pick_files(a: App, id: u64, title: Option<str>, folder: Option<str>, extensions: Vec<str>, folders: bool, several: bool) -> Option<nz.app.api.Answer> needs { Native } {
-    if a.driven { return .Some(.PickFiles([])) }
+fn App.pick_files(a: App, id: u64, title: Option<str>, folder: Option<str>, extensions: Vec<str>, folders: bool, several: bool) -> Option<nz.app.api.Answer> needs { Native, nz.sys.Vars, std.sys.Fs } {
+    if a.driven { return .Some(.PickFiles(picked_by_test())) }
     a.flags({ mut f => f.dialogs.push((id, false)) })
     Native.pick_files(id.to_i64(), title ?? "", folder ?? "", std.text.join(extensions, "\n"), folders, several, DIALOG_GRACE_S)
     .None
 }
 
-fn App.pick_save(a: App, id: u64, title: Option<str>, folder: Option<str>, name: str, extensions: Vec<str>) -> Option<nz.app.api.Answer> needs { Native } {
-    if a.driven { return .Some(.PickSavePath(.None)) }
+fn App.pick_save(a: App, id: u64, title: Option<str>, folder: Option<str>, name: str, extensions: Vec<str>) -> Option<nz.app.api.Answer> needs { Native, nz.sys.Vars, std.sys.Fs } {
+    if a.driven { let picked = picked_by_test(); return .Some(.PickSavePath(if picked.is_empty() { .None } else { .Some(picked[0].clone()) })) }
     a.flags({ mut f => f.dialogs.push((id, true)) })
     Native.pick_save(id.to_i64(), title ?? "", folder ?? "", name, std.text.join(extensions, "\n"), DIALOG_GRACE_S)
     .None
+}
+
+/// What the dialogs of a test's app answer: the paths in the file `NUZKY_TEST_PICK` names, one a line, none without it.
+priv fn picked_by_test() -> Vec<str> needs { nz.sys.Vars, std.sys.Fs } {
+    let list = std.sys.Fs.read_text(nz.sys.Vars.var("NUZKY_TEST_PICK") ?? "") ?? ""
+    [l.clone() for l in list.split("\n") if l != ""]
 }
 
 /// The answer to the request whose dialog closed with `paths`.

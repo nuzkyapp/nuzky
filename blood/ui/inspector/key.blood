@@ -1,0 +1,95 @@
+/// Takes a green or blue screen out of video and image clips, so the tracks below show through. Turned on, it finds the
+/// screen's colour itself; the eyedropper picks it from the preview.
+namespace nz.ui.inspector.key
+
+pub struct State {}
+
+pub enum Msg { Pick { ids: Vec<str> } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorKey(m)) }
+
+/// How the clips stand: their keys, those the section has something to say about, and what.
+struct Known { keys: Vec<nz.ui.screen_key.ScreenKey>, all: bool, finding: bool, not_found: bool, gray: bool, lacking: Vec<str>, picking: bool }
+
+fn known(e: nz.ui.Editor, clips: Vec<view nz.model.Clip>) -> Known {
+    let s: view nz.ui.chroma_key.State = e.screens.chroma_key
+    let k = Known { keys: [], all: true, finding: false, not_found: false, gray: false, lacking: [], picking: false }
+    for c in clips {
+        if s.finding.contains(c.id) { k.finding = true }
+        if s.not_found.contains(c.id) { k.not_found = true }
+        if s.picking is .Some(p) { if p.ids.contains(c.id) { k.picking = true } }
+        if nz.ui.screen_key.of(c) is .Some(own) { if !nz.ui.screen_key.has_hue(own.color) { k.gray = true }; k.keys.push(own.clone()) } else { k.all = false }
+    }
+    for c in clips {
+        let gray = nz.ui.screen_key.of(c) is .Some(own) && !nz.ui.screen_key.has_hue(own.color)
+        if if k.not_found { s.not_found.contains(c.id) } else { gray } { k.lacking.push(c.id.clone()) }
+    }
+    k
+}
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, folds: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let k = known(e, clips)
+    if !folds { u.section("key", "Chroma key") { mut u => rows(e, p, clips, k, mut u) }; return }
+    let said = if k.finding { "Finding the screen" } else if k.all { "On" } else if k.keys.len() > 0 { "Mixed" } else { "Off" }
+    let more = if k.not_found { "no screen found" } else if k.gray { "nothing removed" } else { "" }
+    u.fold_section("key", "Chroma key", nz.ui.inspector.fold(e, .Key, nz.ui.inspector.told(said, more), k.keys.len() > 0), "", { mut _u => }) { mut u => rows(e, p, clips, k, mut u) }
+}
+
+/// On the main track nothing lies below, so the subject would stand on the canvas colour without a word why.
+fn is_bare(p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> bool {
+    for c in clips {
+        let .Media(m) = c.content else { continue }
+        if !nz.ui.screen_key.is_keyed(c) || !(m.background is .None) { continue }
+        for main in nz.ui.project.main_clips(p) { if main.id == c.id { return true } }
+    }
+    false
+}
+
+fn amount(k: nz.ui.screen_key.ScreenKey, what: nz.ui.screen_key.Amount) -> f32 { match what { .Strength => k.strength, .Softness => k.softness, .Spill => k.spill } }
+
+fn rows(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, k: Known, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ids = nz.ui.inspector.ids_of(clips)
+    let on = k.all || k.finding
+    nz.ui.inspector.switch_row(mut u, "key-on", "Remove the green or blue screen", "Chroma key", on, nz.ui.chroma_key.me(if on { .TurnOff { ids: ids.clone() } } else { .TurnOn { ids: ids.clone() } }))
+    if k.finding { nz.ui.inspector.note(mut u, "Finding the screen's color…"); return }
+    if k.keys.len() > 0 && !k.all { nz.ui.inspector.note(mut u, "On for ${k.keys.len()} of ${clips.len()} clips", true) }
+    if is_bare(p, clips) { nz.ui.inspector.note(mut u, "Nothing is behind this clip. Choose Color or Image in Background, or put it on a track above.") }
+    if k.keys.len() == 0 { return }
+    let first: view nz.ui.screen_key.ScreenKey = k.keys[0]
+    let batch = nz.ui.inspector.name_of(ids)
+    let mixed = false
+    for own in k.keys { if own.color != first.color { mixed = true } }
+    u.row("key-color-row", w: .Fill, gap: 4.0, align: .Center) { mut u =>
+        u.col("well", w: .Fill) { mut u => u.color_row("key-color", "Screen color", e.typed("$batch:key-color", first.color), me(.Pick { ids: ids.clone() }), mixed) }
+        u.icon_button("pick-screen", if k.picking { "Cancel picking the screen's color" } else { "Pick the screen's color in the preview" }, nz.ui.icons.PIPETTE, nz.ui.chroma_key.me(if k.picking { .Cancel } else { .Pick { ids: ids.clone() } }), size: 15.0, on: .Some(k.picking))
+    }
+    if k.not_found || k.gray {
+        let said = if k.not_found { "No green or blue screen was found" } else { "Gray, black and white can't be removed" }
+        nz.ui.inspector.act_on_sign(mut u, "pick-color", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, said, if k.picking { "" } else { "Pick color" }, nz.ui.chroma_key.me(.Pick { ids: k.lacking.clone() }))
+    }
+    for (what, label, tip) in nz.ui.screen_key.AMOUNTS {
+        let now = amount(first, what)
+        let differ = false
+        for own in k.keys { if amount(own, what) != now { differ = true } }
+        let key = "$batch:key-$label"
+        u.slider("key-$label", label, e.dragged(key, now.to_f64() * 100.0), nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed: differ }, nz.ui.kit.RowSpec { tip: tip.clone() }) { v =>
+            let to: Option<f32> = .Some((v / 100.0).to_f32())
+            nz.ui.chroma_key.me(.Slide { ids: ids.clone(), to: match what { .Strength => nz.ui.chroma_key.KeyChange { strength: to }, .Softness => nz.ui.chroma_key.KeyChange { softness: to }, .Spill => nz.ui.chroma_key.KeyChange { spill: to } }, coalesce: key.clone(), at: v })
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Pick { ids: about } = move m
+    let ids = nz.ui.inspector.chosen(e, about)
+    let now = ""
+    if e.project() is .Some(p) { for c in nz.ui.inspector.clips_of(p, ids) { if now == "" { if nz.ui.screen_key.of(c) is .Some(k) { now = k.color.clone() } } } }
+    nz.ui.color_picker.open(mut e, "key-color", "Screen color", now, me(.Pick { ids }))
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
+    let .Pick { ids } = about
+    let key = "${nz.ui.inspector.name_of(ids)}:key-color"
+    e.type_into(key, hex)
+    nz.ui.chroma_key.update(mut e, .Set { ids: ids.clone(), to: nz.ui.chroma_key.KeyChange { color: .Some(hex.clone()) }, coalesce: key })
+}

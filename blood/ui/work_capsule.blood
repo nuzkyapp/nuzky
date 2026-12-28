@@ -98,8 +98,8 @@ priv fn body(mut u: nz.ui.kit.Ui<nz.ui.Msg>, words: str, progress: f64, more: u6
 
 /// What Stop does: the camera's motion and enhancing are turned off for the files they were for, everything else is cancelled.
 priv fn stopping(j: nz.app.api.JobEvent) -> nz.ui.Msg {
-    if j.kind == "stabilize" { return .Do(.StopPreparing { kind: "stabilize", path: "${j.id["stabilize:".len()..j.id.len()]}" }) }
-    if j.kind == "enhance" { return .Do(.StopPreparing { kind: "enhance", path: "${j.id["enhance:".len()..j.id.len()]}" }) }
+    if j.kind == "stabilize" { return .Do(.StopPreparing { kind: "stabilize", paths: ["${j.id["stabilize:".len()..j.id.len()]}"] }) }
+    if j.kind == "enhance" { return .Do(.StopPreparing { kind: "enhance", paths: ["${j.id["enhance:".len()..j.id.len()]}"] }) }
     .Do(.Ask { request: Box.new(.CancelJob { id: j.id.clone() }) })
 }
 

@@ -30,6 +30,13 @@ pub fn issue_key(i: nz.engine.plugin_effects.EffectIssue) -> str { "${if i.insta
 /// The issues with these keys, as they are now.
 pub fn of(e: nz.ui.Editor, keys: Vec<str>) -> Vec<nz.engine.plugin_effects.EffectIssue> { [i.clone() for i in e.screens.effect_issues.issues if keys.contains(issue_key(i))] }
 
+/// Why the effect `on` of a plugin is not drawn on this clip as the project was made.
+pub fn on_clip(e: nz.ui.Editor, clip_id: str, on: nz.model.Effect) -> Option<view nz.engine.plugin_effects.EffectIssue> from { e } {
+    let all: view Vec<nz.engine.plugin_effects.EffectIssue> = e.screens.effect_issues.issues
+    for i in 0..all.len() { if all[i].plugin == on.plugin && all[i].effect == on.effect && !all[i].transition && all[i].clip_ids.contains(clip_id) { return .Some(e.screens.effect_issues.issues[i]) } }
+    .None
+}
+
 /// Changes when a plugin's files change or an effect of the project stops or starts drawing, so a picture drawn with effects
 /// outside the preview, such as the cover, is asked for again.
 pub fn version(e: nz.ui.Editor) -> str {

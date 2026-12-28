@@ -1,0 +1,253 @@
+/// The inspector in the cover editor: the selected text or image, or the cover's own settings.
+namespace nz.ui.cover.inspector
+
+pub const PLACE: nz.ui.Place = .Inspector
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { nz.ui.cover.open(e) }
+
+priv fn me(move m: nz.ui.cover.Msg) -> nz.ui.Msg { nz.ui.cover.me(move m) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.cover.State = e.screens.cover
+    u.pane("inspector", w: .Fill, h: .Fill, clip: true) { mut u =>
+        u.small { mut u =>
+            let .Some((cover, draft)) = nz.ui.cover.shown(e, s.format) else { return }
+            u.locked("cover-inspector", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
+                if !draft {
+                    if s.selected is .Some(.Text(i)) { if i < cover.texts.len() { text(e, mut u, cover, i); return } }
+                    if s.selected is .Some(.Image(i)) { if i < cover.overlays.len() { image(e, mut u, cover, i); return } }
+                }
+                settings(e, mut u, cover, draft)
+            }
+        }
+    }
+}
+
+priv fn percent(least: f64, most: f64) -> nz.ui.kit.Range { nz.ui.kit.Range { min: least, max: most, unit: "%", format: .Some(nz.ui.inspector.whole) } }
+
+/// A slider of the open cover: `key` names what it changes among the steps of one drag.
+priv fn slider(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, label: str, key: str, now: f64, range: nz.ui.kit.Range, what: |f64| -> nz.ui.cover.What) {
+    u.slider(name, label, e.dragged(nz.ui.cover.key_of(e.screens.cover.format, key), now), range) { v => me(.Set { what: what(v), key: key.clone(), at: .Some(v) }) }
+}
+
+/// Where a part stands: its size under the name it has there, its place, rotation and, but for the picture, opacity.
+priv fn place(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, part: nz.ui.cover.Part, t: nz.model.Transform, size: str, most: f64, before: str) {
+    let half = nz.ui.kit.Range { min: -100.0, max: 100.0, step: 0.5, unit: "%", format: .Some(nz.ui.inspector.tenth) }
+    let to = (part, before.clone())
+    slider(e, mut u, "cover-size", size, "${to.1}scale", t.scale.to_f64() * 100.0, percent(10.0, most)) { v => let p = patch(); p.scale = .Some((v / 100.0).to_f32()); .Place { part: to.0, to: p } }
+    slider(e, mut u, "cover-x", "Position X", "${to.1}x", t.x.to_f64() * 100.0, half) { v => let p = patch(); p.x = .Some((v / 100.0).to_f32()); .Place { part: to.0, to: p } }
+    slider(e, mut u, "cover-y", "Position Y", "${to.1}y", t.y.to_f64() * 100.0, half) { v => let p = patch(); p.y = .Some((v / 100.0).to_f32()); .Place { part: to.0, to: p } }
+    slider(e, mut u, "cover-turn", "Rotation", "${to.1}rot", t.rotation.to_f64(), nz.ui.kit.Range { min: -180.0, max: 180.0, unit: "°", format: .Some(nz.ui.inspector.whole) }) { v => let p = patch(); p.rotation = .Some(v.to_f32()); .Place { part: to.0, to: p } }
+    if part != .Frame { slider(e, mut u, "cover-opacity", "Opacity", "${to.1}opacity", t.opacity.to_f64() * 100.0, percent(0.0, 100.0)) { v => let p = patch(); p.opacity = .Some((v / 100.0).to_f32()); .Place { part: to.0, to: p } } }
+}
+
+priv fn patch() -> nz.model.edit.TransformPatch { std.Default.default() }
+
+/// A small button without a box at the start of its row, such as Reset.
+priv fn quiet(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, icon: nz.ui.kit.Icon, move msg: nz.ui.Msg) { u.button(key, label, move msg, look: .Ghost, h: 28.0, side: .Some(8.0), size: 12.0, icon: .Some(icon), icon_size: 13.0) }
+
+/// A setting that needs the person cut out of the frame. Without the cover models it offers their download, which also turns
+/// it on: the cover shows it once the person is found.
+priv fn person(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, on: bool, change: str, what: |bool| -> nz.ui.cover.What) {
+    let models = nz.ui.cover.models(e)
+    let download: Option<nz.ui.kit.ButtonSpec> = .None
+    let says = ""
+    if !on && models is .Some(m) && !m.downloaded && m.unavailable is .None {
+        says = "Download ${m.size_mb} MB"
+        download = .Some(nz.ui.kit.ButtonSpec { pill: true, h: 24.0, gap: 4.0, side: .Some(8.0), size: 12.0, icon: .Some(nz.ui.icons.DOWNLOAD), icon_size: 13.0, tip: "$label needs the cover models, downloaded once" })
+    }
+    let press = me(.Turn { what: what(true), key: change.clone() })
+    u.col("$key-row", w: .Fill, gap: 6.0) { mut u =>
+        // The button goes under the name when the pane is too narrow for both.
+        let room = u.room()
+        let under = download is .Some(_) && room > 0.0 && u.width_of(label) + 8.0 + u.width_of(says, size: 12.0, weight: .Medium) + 33.0 > room
+        u.row("name", w: .Fill, min_h: if under { 0.0 } else { 24.0 }, gap: 8.0, align: .Center) { mut u =>
+            u.label(label)
+            u.space()
+            if download is .Some(look) { if !under { u.button("$key-download", says, press.clone(), look) } } else {
+                let off: Option<str> = if !on && models is .Some(m) && m.unavailable is .Some(_) { .Some(nz.ui.cover.CANNOT_CUT_OUT) } else { .None }
+                u.toggle(key, label, on, nz.ui.cover.set(what(!on), change), off)
+            }
+        }
+        if under && download is .Some(look) { u.button("$key-download", says, press.clone(), look) }
+    }
+}
+
+priv const BACKGROUNDS: [(nz.ui.cover_parts.Look, str, str); 3] = [(.Filmed, "filmed", "As filmed"), (.Blurred, "blurred", "Blurred"), (.Color, "color", "Color")]
+
+/// The cover's own settings: what is on it, what is behind the person, and where its picture stands.
+priv fn settings(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cover: nz.model.Thumbnail, draft: bool) {
+    let f = nz.ui.cover_parts.format_of(cover.format)
+    let models = nz.ui.cover.models(e)
+    nz.ui.inspector.header.draw_header(mut u, nz.ui.inspector.header.Facts { icon: nz.ui.icons.IMAGE, title: nz.ui.cover.title(cover.format), detail: "${f.width} × ${f.height}" }) { mut _u => }
+    u.scroll("cover-settings", nz.ui.inspector.BODY, true) { mut u =>
+        u.section("on-cover", "") { mut u =>
+            u.row("add", w: .Fill, gap: 8.0) { mut u =>
+                u.button("add-text", "Add text", nz.ui.cover.set(.AddText), w: .Fill, icon: .Some(nz.ui.icons.PLUS))
+                add_image(e, mut u, cover.overlays.len())
+            }
+            if !cover.texts.is_empty() { texts(e, mut u, cover) }
+            if !cover.overlays.is_empty() { images(e, mut u, cover) }
+        }
+        u.section("background", "Background") { mut u =>
+            let look = nz.ui.cover_parts.look_of(cover.background)
+            let missing = models is .Some(m) && !m.downloaded && m.unavailable is .None
+            let now = ""
+            for (kind, id, _) in BACKGROUNDS { if kind == look { now = id.clone() } }
+            let off: Option<str> = if look is .Filmed && models is .Some(m) && m.unavailable is .Some(_) { .Some(nz.ui.cover.CANNOT_CUT_OUT) } else { .None }
+            u.segments("cover-background", "Background", now, [nz.ui.kit.opt(id, label) for (_, id, label) in BACKGROUNDS], off: off) { id =>
+                let to = look
+                for (kind, own, _) in BACKGROUNDS { if own == id { to = kind } }
+                if to == look { nz.ui.Msg.Do(.Nothing) } else if to != .Filmed && missing { me(.Turn { what: .Look { look: to }, key: "look" }) } else { nz.ui.cover.set(.Look { look: to }, "look") }
+            }
+            if look is .Filmed && missing { if models is .Some(m) { nz.ui.inspector.note(mut u, "Blurred and Color download the cover models first (${m.size_mb} MB, once).") } }
+            if look is .Blurred {
+                // Never 0, so dragging it down does not turn the background back to as filmed under the pointer.
+                slider(e, mut u, "cover-blur", "Blur", "blur", cover.background.blur.to_f64() * 100.0, percent(1.0, 100.0)) { v => .Blur { to: (v / 100.0).to_f32() } }
+                slider(e, mut u, "cover-dim", "Dim", "dim", cover.background.dim.to_f64() * 100.0, percent(0.0, 100.0)) { v => .Dim { to: (v / 100.0).to_f32() } }
+            }
+            if look is .Color { color(e, mut u, "cover-color", "Color", .Ground, "color", cover.background.color) }
+            person(e, mut u, "cover-line", "Line around person", cover.outline is .Some(_), "outline") { on => .Line { on } }
+            if cover.outline is .Some(o) {
+                color(e, mut u, "cover-line-color", "Line color", .Line, "outlineColor", o.color)
+                slider(e, mut u, "cover-line-width", "Line width", "outlineWidth", o.width.to_f64(), nz.ui.kit.Range { min: 1.0, max: 40.0, unit: "px", format: .Some(nz.ui.inspector.whole) }) { v => .LineWidth { to: v.to_f32() } }
+            }
+        }
+        let fold = nz.ui.kit.Fold<nz.ui.Msg> { open: nz.ui.cover.picture_open(e), toggle: me(.FoldPicture), summary: ["Zoom, position, rotation"] }
+        u.fold_section("cover-picture", "Picture", fold, "", { mut _u => }) { mut u =>
+            place(e, mut u, .Frame, cover.frame, "Zoom", 400.0, "")
+            quiet(mut u, "cover-reset", "Reset", nz.ui.icons.ROTATE_CCW, nz.ui.cover.set(.Reset { part: .Frame }, "reset"))
+        }
+        if !draft { quiet(mut u, "remove-cover", "Remove ${if cover.format is .Cover9x16 { "cover" } else { "thumbnail" }}", nz.ui.icons.TRASH_2, me(.RemoveCover { format: cover.format })) }
+    }
+}
+
+priv fn color(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, label: str, paint: nz.ui.cover.Paint, key: str, now: str) {
+    let typed = e.typed(nz.ui.cover.key_of(e.screens.cover.format, key), "")
+    let shown = if typed == "" { now.clone() } else { typed }
+    u.color_row(name, label, shown, me(.Pick { paint, name: label.clone(), now: shown.clone() }))
+}
+
+/// Add image: Import image… and the project's images in a menu, or straight to the file dialog without any.
+priv fn add_image(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, count: u64) {
+    let off: Option<str> = if count >= nz.ui.cover_parts.MAX_OVERLAYS { .Some("A cover takes up to ${nz.ui.cover_parts.MAX_OVERLAYS} images") } else { .None }
+    let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    if e.project() is .Some(p) { for a in p.assets { if a.kind is .Image && !a.empty_shot { items.push(nz.ui.kit.item<nz.ui.Msg>(a.name, nz.ui.cover.set(.AddImage { asset_id: a.id.clone() }))) } } }
+    if items.is_empty() { u.button("add-image", "Add image", me(.ImportImage), w: .Fill, icon: .Some(nz.ui.icons.IMAGE_PLUS), off: off); return }
+    if u.opener("add-image", "Add image", w: .Fill, icon: .Some(nz.ui.icons.IMAGE_PLUS), off: off, end: true) {
+        // Import image… first, so it stays in reach however many images the project has.
+        let all: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [nz.ui.kit.item<nz.ui.Msg>("Import image…", me(.ImportImage)), nz.ui.kit.line<nz.ui.Msg>()]
+        all.append_move(move items)
+        u.menu("Add image", move all)
+    }
+}
+
+@inline
+priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, icon: nz.ui.kit.Icon, name: str, tip: str, part: nz.ui.cover.Part, more: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let over = u.is_over(key)
+    u.press(key, name, nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), radius: 6.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: nz.ui.kit.white(if over { 0.08 } else { 0.0 }) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone(), free: true }, me(.SelectPart { part })) { mut u =>
+        u.icon(icon, size: 14.0, ink: nz.ui.kit.MUTED)
+        u.label(name, fit: .Cut)
+        more(mut u)
+    }
+}
+
+/// The rows reach 8 px past the section's controls on both sides, so that their words stand on the controls' edge.
+@inline
+priv fn list(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, n: u64, body: |mut nz.ui.kit.Ui<nz.ui.Msg>, u64| -> ()) {
+    u.stack(key, w: .Fill, h: .Px(n.to_f32() * 32.0)) { mut u =>
+        u.says(name)
+        let room = u.room()
+        if room > 0.0 { u.put("rows", nz.ui.kit.Spot { x: -8.0, y: 0.0, w: room + 16.0, h: n.to_f32() * 32.0 }, nz.ui.kit.Lay {}) { mut u => u.col("in", w: .Fill) { mut u => for i in 0..n { body(mut u, i) } } } }
+    }
+}
+
+priv fn texts(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cover: nz.model.Thumbnail) {
+    list(mut u, "cover-texts", "Texts on the cover", cover.texts.len()) { mut u, i =>
+        let t: view nz.model.ThumbnailText = cover.texts[i]
+        let words: Vec<str> = [w.clone() for w in t.text.split_whitespace()]
+        let name = if words.is_empty() { "Empty text" } else { std.text.join(words, " ") }
+        row(mut u, "cover-text-$i", nz.ui.icons.TYPE, name, "Select this text", .Text(i)) { mut u =>
+            if t.behind { u.label("Behind person", size: 11.0, ink: nz.ui.kit.MUTED) }
+            if nz.ui.cover.covered(e, i) > nz.ui.cover_parts.COVERED_TOO_MUCH { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN); u.tip("The person covers too much of it") }
+        }
+    }
+}
+
+priv fn name_of(e: nz.ui.Editor, id: str) -> str { if e.project() is .Some(p) { if p.asset(id) is .Some(a) { return a.name.clone() } }; "Missing image" }
+
+priv fn images(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cover: nz.model.Thumbnail) {
+    list(mut u, "cover-images", "Images on the cover", cover.overlays.len()) { mut u, i => row(mut u, "cover-image-$i", nz.ui.icons.IMAGE, name_of(e, cover.overlays[i].asset_id), "Select this image", .Image(i)) { mut _u => } }
+}
+
+/// A selected image on the cover: its size, place, rotation and opacity, and Reset to its corner.
+priv fn image(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cover: nz.model.Thumbnail, i: u64) {
+    let o: view nz.model.ThumbnailOverlay = cover.overlays[i]
+    let known = e.project() is .Some(p) && p.asset(o.asset_id) is .Some(_)
+    nz.ui.inspector.header.draw_header(mut u, nz.ui.inspector.header.Facts { icon: nz.ui.icons.IMAGE, title: "Image", detail: name_of(e, o.asset_id) }) { mut u =>
+        u.icon_button("delete-image", e.keys.with("Delete image", .Delete), nz.ui.icons.TRASH_2, nz.ui.cover.set(.Remove { part: .Image(i) }), box: 28.0, radius: 6.0, quiet: true, size: 15.0)
+    }
+    u.scroll("cover-image", nz.ui.inspector.BODY, true) { mut u =>
+        u.section("image-place", "") { mut u =>
+            // 100 % is as large as fits on the cover; dragging a corner goes no smaller than 10 % either.
+            place(e, mut u, .Image(i), o.transform, "Size", 200.0, "overlay:$i:transform:")
+            if known { quiet(mut u, "cover-reset", "Reset", nz.ui.icons.ROTATE_CCW, nz.ui.cover.set(.Reset { part: .Image(i) }, "overlay:$i:transform:reset")) }
+        }
+    }
+}
+
+/// A selected text: its words, its look, whether the person hides it, its style and its place.
+priv fn text(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cover: nz.model.Thumbnail, i: u64) {
+    let t: view nz.model.ThumbnailText = cover.texts[i]
+    let format = cover.format
+    nz.ui.inspector.header.draw_header(mut u, nz.ui.inspector.header.Facts { icon: nz.ui.icons.TYPE, title: "Text", detail: "On the ${if format is .Cover9x16 { "9:16 cover" } else { "YouTube thumbnail" }}" }) { mut u =>
+        u.icon_button("duplicate-text", "Duplicate text", nz.ui.icons.COPY, nz.ui.cover.set(.Duplicate { at: i }), box: 28.0, radius: 6.0, quiet: true, size: 15.0)
+        u.icon_button("delete-text", e.keys.with("Delete text", .Delete), nz.ui.icons.TRASH_2, nz.ui.cover.set(.Remove { part: .Text(i) }), box: 28.0, radius: 6.0, quiet: true, size: 15.0)
+    }
+    let scale = t.transform.scale.to_f64()
+    let to = nz.ui.inspector.text.Target.Cover { format: nz.ui.cover_parts.format_of(format).key, at: i }
+    let m = nz.ui.inspector.text.Mixed { least: scale, most: scale }
+    u.scroll("cover-text-$i", nz.ui.inspector.BODY, true) { mut u =>
+        u.section("words", "") { mut u =>
+            let key = "text:$i:text"
+            u.text_area("cover-words", "Text", e.typed(nz.ui.cover.key_of(format, key), t.text), nz.ui.kit.AreaLook { line: 18.0, least: 2, pad: nz.ui.kit.Edges { top: 9.0, right: 11.0, bottom: 9.0, left: 11.0 }, whole: e.screens.cover.fresh == .Some(i) }, []) { words => me(.Set { what: .Words { at: i, text: words.clone() }, key: key.clone(), at: .None }) }
+            looks(mut u, format, t.style, i)
+            person(e, mut u, "cover-behind", "Behind person", t.behind, "text:$i:behind") { on => .Behind { at: i, on } }
+            let hidden = nz.ui.cover.covered(e, i)
+            if t.behind && hidden > nz.ui.cover_parts.COVERED_TOO_MUCH {
+                u.row("covered", w: .Fill, gap: 6.0) { mut u =>
+                    u.col("", w: .Px(14.0), pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN) }
+                    u.label("The person covers ${nz.ui.time.round(hidden.to_f64() * 100.0)} % of this text. Move it up or make it smaller.", size: 12.0, fit: .Wrap)
+                }
+            }
+        }
+        u.section("style", "") { mut u => nz.ui.inspector.text.main_style(e, mut u, to, t.style, m, scale, 1.0, nz.ui.cover_parts.max_text_size(format)) }
+        let more = nz.ui.kit.Fold<nz.ui.Msg> { open: e.screens.inspector_text.more, toggle: nz.ui.inspector.text.me(.Fold { part: .More }), summary: nz.ui.inspector.text.more_says() }
+        u.fold_section("more-style", "More style", more, "", { mut _u => }) { mut u => nz.ui.inspector.text.more_style(e, mut u, to, t.style, m, 1.0) }
+        let fold = nz.ui.kit.Fold<nz.ui.Msg> { open: e.screens.cover.position_open, toggle: me(.FoldPosition), summary: ["Scale, rotation, opacity"] }
+        u.fold_section("cover-position", "Position", fold, "", { mut _u => }) { mut u =>
+            place(e, mut u, .Text(i), t.transform, "Scale", 400.0, "text:$i:transform:")
+            quiet(mut u, "cover-reset", "Reset", nz.ui.icons.ROTATE_CCW, nz.ui.cover.set(.Reset { part: .Text(i) }, "text:$i:transform:reset"))
+        }
+    }
+}
+
+/// A look is drawn over a lighter grey, so that its outline shows.
+priv const GREY: nz.ui.kit.Ink = nz.ui.kit.Ink { rgb: 0x5c5c63 }
+
+/// The looks agents use, each with its "Aa" as large as the look is. A look keeps the text's font, case and where it wraps.
+priv fn looks(mut u: nz.ui.kit.Ui<nz.ui.Msg>, format: nz.model.ThumbnailFormat, style: nz.model.TextStyle, i: u64) {
+    u.row("cover-looks", w: .Fill, gap: 8.0) { mut u =>
+        let w = (u.room() - 16.0) / 3.0
+        if w <= 0.0 { return }
+        for p in nz.ui.cover_parts.presets() {
+            let on = nz.ui.presets.same_style(nz.ui.cover_parts.preset_text(format, p).style, style)
+            let size = std.f64.round(12.0 + p.style.font_size.to_f64() / 22.0).to_f32()
+            u.tile("look-${p.name}", p.name, on, w, nz.ui.cover.set(.Preset { at: i, name: p.name.clone() }), nz.ui.kit.TileSpec<nz.ui.Msg> { tip: "Apply the ${p.name} look" }) { mut u =>
+                u.stack("ground", w: .Fill, h: .Fill, fill: GREY) { mut u => nz.ui.swatch.swatch(mut u, "swatch", p.style, "Aa", size, w - 2.0, std.f32.round(w * 0.75 * 2.0) / 2.0 - 2.0) }
+            }
+        }
+    }
+}

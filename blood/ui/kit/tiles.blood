@@ -201,6 +201,27 @@ pub fn Ui.two_lines<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32
     }
 }
 
+/// A text of at most `most` lines in `w` px whose end, `tail`, has a colour of its own.
+pub fn Ui.two_inks<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, tail: str, most: u64, w: f32, look: Type, ink: Ink) {
+    let whole = "$text$tail"
+    let lines = u.wrapped(whole, look, w)
+    if lines.len() > most { lines.truncate(most); lines[most - 1].1 = whole.len() }
+    u.col("", w: .Px(w)) { mut u =>
+        for n in 0..lines.len() {
+            let (a, b) = lines[n]
+            let mid = std.num.clamp<u64>(text.len(), a, b)
+            u.row("line-$n", w: .Fill) { mut u =>
+                if mid > a { u.words("${whole[a..mid]}", Type { fit: if mid == b { .Cut } else { .Hug }, ..look }) }
+                if b > mid { u.words("${whole[mid..b]}", Type { fit: .Cut, ink, ..look }) }
+            }
+        }
+        if u.mem.recording && !u.v.is_probe { let _ = u.see(Seen { id: u.place().id, key: "", role: .Text, name: whole.clone() }) }
+    }
+}
+
+/// How many lines a text takes in `w` px, for `two_inks`.
+pub fn Ui.lines<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, w: f32) -> u64 { u.wrapped(text, look, w).len() }
+
 /// `two_lines` of `text` after a `lead` in `muted` that fits the first line.
 pub fn Ui.two_lines_after<M: std.Storable + std.Clone>(mut u: Ui<M>, lead: str, text: str, w: f32, look: Type) {
     let whole = "$lead$text"
@@ -296,6 +317,14 @@ pub fn Ui.press_opens<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
     u.shut_control(move g, move inner)
     u.undim(lay.dim < 1.0)
     open
+}
+
+/// Names the container being drawn for `Cmds.show`, which scrolls the whole of it into view.
+pub fn Ui.shown_as<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) {
+    if u.v.is_probe { return }
+    let id = u.place().id
+    u.frame.keys.push((key.clone(), id))
+    u.held_by(id)
 }
 
 /// Names the container being drawn for `Cmds.enter`.

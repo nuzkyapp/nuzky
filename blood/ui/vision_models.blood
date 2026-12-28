@@ -1,41 +1,87 @@
-/// Whether the models that find faces can run here and are installed, checked again after any download, an export and a
-/// reframe, which get what they need themselves.
+/// Whether the models that find faces and people and those that enhance pictures can run here and are installed, checked again
+/// after any download, an export and a reframe, which get what they need themselves.
 namespace nz.ui.vision_models
 
-@derive(Copy, Eq, Show) pub enum Set { Face, Eyes, Cover }
+/// `Background` finds the person of a clip's background, `Person` also what they hold in a 3D scene, and
+/// `Cover` faces and the person.
+@derive(Copy, Eq, Show) pub enum Set { Face, Eyes, Background, Person, Enhance, Cover }
 
 pub struct State {
     pub face: Option<nz.app.vision.VisionModels> = .None
     pub eyes: Option<nz.app.vision.VisionModels> = .None
-    /// What a cover needs: faces and the person. None until something asked.
+    pub background: Option<nz.app.vision.VisionModels> = .None
+    pub person: Option<nz.app.vision.VisionModels> = .None
+    pub enhance: Option<nz.app.vision.VisionModels> = .None
     pub cover: Option<nz.app.vision.VisionModels> = .None
+    asked: Vec<Set> = []
 }
 
-pub enum Msg { Check { set: Set } }
+pub enum Msg { Check { set: Set }, Get { set: Set } }
 
-priv fn me(move m: Msg) -> nz.ui.Msg { .To(.VisionModels(m)) }
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.VisionModels(m)) }
 
-fn Set.id(s: Set) -> str { match s { .Face => "face", .Eyes => "eyes", .Cover => "" } }
+fn Set.id(s: Set) -> str { match s { .Face => "face", .Eyes => "eyes", .Background => "background", .Person => "person", .Enhance => "enhance", .Cover => "" } }
+
+pub fn State.of(s: State, set: Set) -> Option<view nz.app.vision.VisionModels> from { s } {
+    match set {
+        .Face => if s.face is .Some(m) { .Some(m) } else { .None }
+        .Eyes => if s.eyes is .Some(m) { .Some(m) } else { .None }
+        .Background => if s.background is .Some(m) { .Some(m) } else { .None }
+        .Person => if s.person is .Some(m) { .Some(m) } else { .None }
+        .Enhance => if s.enhance is .Some(m) { .Some(m) } else { .None }
+        .Cover => if s.cover is .Some(m) { .Some(m) } else { .None }
+    }
+}
+
+fn Set.brought_by(s: Set, j: nz.app.api.JobEvent) -> bool {
+    if s is .Enhance { return j.kind == "enhance-model" || j.kind == "vision-models" && j.label == "Enhancing model" }
+    if j.kind != "vision-models" { return false }
+    match s {
+        .Background => j.label is "Person model" | "Person models" | "Face and person models"
+        .Person => j.label is "Person models" | "Face and person models"
+        _ => j.label is "Face models" | "Cover models" | "Face and person models" || s is .Face && j.label == "Face model"
+    }
+}
+
+fn brings_cover(j: nz.app.api.JobEvent) -> bool { Set.Cover.brought_by(j) }
+
+/// What a request names the set by; None is all of a cover's.
+fn Set.asked(s: Set) -> Option<str> { if s is .Cover { .None } else { .Some(s.id()) } }
 
 /// The running download that brings the models of a set: its own and those with the same files.
 pub fn download(e: nz.ui.Editor, set: Set) -> Option<view nz.app.api.JobEvent> from { e } {
-    for i in 0..e.jobs.len() {
-        let j: view nz.app.api.JobEvent = e.jobs[i]
-        if j.kind != "vision-models" || j.status != "running" { continue }
-        if j.label is "Face models" | "Cover models" | "Face and person models" || set is .Face && j.label == "Face model" { return .Some(e.jobs[i]) }
-    }
+    for i in 0..e.jobs.len() { if e.jobs[i].status == "running" && set.brought_by(e.jobs[i]) { return .Some(e.jobs[i]) } }
     .None
 }
 
-pub fn update(mut e: nz.ui.Editor, move m: Msg) { match m { .Check { set } => e.ask_app(.VisionModels { set: if set is .Cover { .None } else { .Some(set.id()) } }, me(.Check { set })) } }
+/// Checks a set the first time something that needs it shows.
+pub fn want(mut e: nz.ui.Editor, set: Set) { if !e.screens.vision_models.asked.contains(set) { update(mut e, .Check { set }) } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Check { set } => {
+            if !e.screens.vision_models.asked.contains(set) { e.screens.vision_models.asked.push(set) }
+            e.ask_app(.VisionModels { set: set.asked() }, me(.Check { set }))
+        }
+        .Get { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: set.asked() }, me(.Get { set }))
+    }
+}
 
 pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
-    let .Check { set } = about
+    let .Check { set } = about else { if answer is .Failed { message } { e.error(message) }; return }
     let status: Option<nz.app.vision.VisionModels> = if move answer is .VisionModels(m) { .Some(m) } else { .None }
-    match set { .Face => e.screens.vision_models.face = status, .Eyes => e.screens.vision_models.eyes = status, .Cover => e.screens.vision_models.cover = status }
+    match set {
+        .Face => e.screens.vision_models.face = status
+        .Eyes => e.screens.vision_models.eyes = status
+        .Background => e.screens.vision_models.background = status
+        .Person => e.screens.vision_models.person = status
+        .Enhance => e.screens.vision_models.enhance = status
+        .Cover => { e.screens.vision_models.cover = status; nz.ui.agent.cover_checked(mut e) }
+    }
 }
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
-    let again = match news { .Started => true, .Job(j) => j.status != "running" && j.kind is "export" | "reframe" | "vision-models", _ => false }
-    if again { for set in [Set.Face, Set.Eyes] { update(mut e, .Check { set }) }; if e.screens.vision_models.cover is .Some(_) { update(mut e, .Check { set: .Cover }) } }
+    if news is .Started { for set in [Set.Face, Set.Eyes] { update(mut e, .Check { set }) } }
+    let ended = news is .Job(j) && j.status != "running" && j.kind is "export" | "reframe" | "vision-models" | "enhance-model"
+    if ended { for set in e.screens.vision_models.asked.clone() { update(mut e, .Check { set }) } }
 }

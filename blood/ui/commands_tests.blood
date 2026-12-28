@@ -37,6 +37,13 @@ test "a command is found by its name, in Czech, without accents and with a typo,
         run(mut t, "transition:whipUp")
         assert nz.ui.transitions.in_use(t.backend.project.project).len() == 1
 
+        t.say(.Do(.Select { ids: ["a"] }))
+        run(mut t, "cut-out-object")
+        assert t.d.on("object/fold")?.off is .None && t.d.state.screens.inspector.page_of(.Video) == .Some(.Video)
+        t.say(.Do(.Select { ids: ["a", "p"] }))
+        run(mut t, "splitScreen")
+        assert t.d.focused() == "split-Side by side"
+
         run(mut t, "shapes")
         assert t.d.focused() == "shape-0" && t.d.state.tab is .Text
         run(mut t, "transitions")

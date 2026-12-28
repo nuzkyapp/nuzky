@@ -23,6 +23,20 @@ pub fn Ui.section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: st
     u.shut(move g)
 }
 
+/// The same with a muted word after its title, such as Experimental.
+@inline
+pub fn Ui.tagged_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, tag: str, body: |mut Ui<M>| -> ()) {
+    let g = u.open_section(key, "", "", .Some(true))
+    if u.goes_in() {
+        u.row("head", w: .Fill, h: .Px(16.25), gap: 6.0, align: .Center) { mut u =>
+            u.label(title, weight: .Semibold, heading: true)
+            u.label(tag, size: 11.0, ink: MUTED)
+        }
+        body(mut u)
+    }
+    u.shut(move g)
+}
+
 /// The same with small buttons or a short text at the right end of its title row, such as a reset.
 @inline
 pub fn Ui.section_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, actions: |mut Ui<M>| -> (), body: |mut Ui<M>| -> ()) {

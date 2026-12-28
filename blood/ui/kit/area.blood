@@ -21,6 +21,8 @@ pub struct AreaLook {
     /// The edge keeps its colour with the keyboard in it, where the caret shows it.
     pub still: bool = false
     pub off: Option<str> = .None
+    /// Its whole text is selected when the keyboard comes to it.
+    pub whole: bool = false
     /// Its words can be read but not changed; it looks like any other.
     pub read_only: bool = false
 }
@@ -221,7 +223,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
         if !dead { u.frame.stops.push(Stop { id: hit, group: ui.Id.none(), home: false, layer: u.place().layer }) }
         u.frame.keys.push((key.clone(), hit))
         u.held_by(hit)
-        u.frame.fields.push(FieldSeen { id: hit, text: inner.clone(), whole: false, area: true })
+        u.frame.fields.push(FieldSeen { id: hit, text: inner.clone(), whole: look.whole, area: true })
         if u.place().seen is .Some(at) { u.frame.seen[at] = Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: value.clone(), off: off.clone(), parent: u.frame.seen[at].parent, layer: u.frame.seen[at].layer } }
         if off is .Some(why) { u.tip_for(hit, why, true) }
     }

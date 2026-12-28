@@ -74,10 +74,9 @@ fn detach_offer(p: nz.model.Project, selection: [str]) -> (Vec<str>, str) {
     let ids: Vec<str> = []
     let picked: Vec<str> = []
     let why = ""
-    for id in selection {
-        let .Some(c) = p.clip(id) else { continue }
-        picked.push(id.clone())
-        if nz.ui.project.detach_blocker(p, c) is .Some(text) { why = text } else { ids.push(id.clone()) }
+    for f in nz.ui.project.found(p, selection) {
+        picked.push(f.clip.id.clone())
+        if nz.ui.project.detach_blocker_on(p, f.clip, f.track.kind is .Audio) is .Some(text) { why = text } else { ids.push(f.clip.id.clone()) }
     }
     let n = ids.len()
     let says = if n == 1 { "Detach audio" } else if n > 1 { "Detach audio of $n clips" } else if picked.len() == 1 { "Detach audio: ${std.text.lower(why)}" } else if picked.len() > 1 { "Detach audio: none of the selected clips has sound to detach" } else { "Detach audio: select a video first" }
