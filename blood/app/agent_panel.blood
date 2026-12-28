@@ -588,9 +588,9 @@ pub fn AgentPanel.stop_turn(p: AgentPanel, host: () -> nz.session.host.Host, tur
         works
     })
     if !works { return }
-    let host = host()
-    let ended = try host.stop_run()
-    nz.session.host.Host.release(move host)
+    let open = host()
+    let ended = try open.stop_run()
+    nz.session.host.Host.release(move open)
     // The agent stops even when ending the run failed, e.g. on a full disk.
     p.stop()
     unless_over(ended)?

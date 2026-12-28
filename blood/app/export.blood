@@ -43,8 +43,8 @@ pub fn learn(move moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>,
         .Ok(thread) => .Some(move thread)
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, error } = move e
-            let Lesson { transcripts, .. } = move arg
-            nz.session.transcripts.TranscriptStore.release(move transcripts)
+            let Lesson { transcripts: unread, .. } = move arg
+            nz.session.transcripts.TranscriptStore.release(move unread)
             std.Log.error("Learning the style could not start: ${nz.session.files.io(error).message}")
             .None
         }
