@@ -1,23 +1,15 @@
 """Plugins and their gallery, templates, the creator's style, the sample, and recording the screen."""
-import hashlib
 import json
 import shutil
 import time
 
 from app import Failed, clips
-from rig import E2E, MEDIA, ROOT, SECOND, SPEECH, Person, ffmpeg, journey, place, served
-
-EXAMPLES = ROOT / "skills/nuzky-plugin/examples"
+from rig import E2E, EXAMPLES, MEDIA, SECOND, SPEECH, Person, ffmpeg, gallery, journey, place
 
 
 @journey("a plugin put into its folder shows, is tried without changing anything, runs as one edit, and one from the gallery installs and goes to the Trash")
 def plugins():
-    commit = "c0ffee" * 6 + "c0ff"
-    look = {name: (EXAMPLES / "vhs" / name).read_bytes() for name in ("plugin.json", "README.md", "effects/vhs.wgsl")}
-    entry = {"author": "ann", "manifest": json.loads(look["plugin.json"]), "files": [{"path": p, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for p, b in look.items()]}
-    offered = {"/main/index.json": json.dumps({"nuzkyGallery": 1, "commit": commit, "plugins": [entry]}).encode(),
-               **{f"/{commit}/plugins/{entry['manifest']['id']}/{p}": b for p, b in look.items()}}
-    with served(offered.get) as (url, asked), Person(env={"NUZKY_GALLERY_URL": url}) as app:
+    with gallery("vhs") as (url, asked), Person(env={"NUZKY_GALLERY_URL": url}) as app:
         app.begin(MEDIA / "talk.mp4")
         assert app.req("ListPlugins") == []
         shutil.copytree(EXAMPLES / "remove-short-clips", app.data / "plugins/remove-short-clips")

@@ -22,7 +22,7 @@ import traceback
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
-FILES = ("editing", "watching", "exporting", "home", "talking", "seeing", "sounds", "extras", "agents", "panel", "program")
+FILES = ("editing", "watching", "exporting", "drawing", "home", "talking", "seeing", "sounds", "extras", "agents", "panel", "program")
 SIDE_BY_SIDE = 3
 GOING = set()
 

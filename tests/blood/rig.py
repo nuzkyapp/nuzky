@@ -5,6 +5,7 @@ A journey is a function with `@journey(what it proves)` in one of the files run.
 import bisect
 import contextlib
 import functools
+import hashlib
 import http.server
 import io
 import json
@@ -166,13 +167,17 @@ class Person(App):
 
     def picture(self, window="main"):
         """The frame the preview shows, cut out of the window as the person sees it, with nothing selected over it."""
-        from PIL import Image
         if self.state()["selection"]:
             self.key("Esc")
         self.until("the frame of the playhead", lambda s: s["playing"] or s["frame"] and s["frame"]["timeUs"] == s["timeUs"])
+        return self.look("preview-frame" if window == "main" else "frame", window)
+
+    def look(self, key, window="main"):
+        """What shows where the control `key` is."""
+        from PIL import Image
         path = self.place / f"window-{window}.png"
         self.screenshot(path, window)
-        whole, at = self.find("window", window=window), self.find("preview-frame" if window == "main" else "frame", window=window)
+        whole, at = self.find("window", window=window), self.find(key, window=window)
         image = Image.open(path).convert("RGB")
         k = image.width / whole["width"]
         return image.crop([round(v * k) for v in (at["x"], at["y"], at["x"] + at["width"], at["y"] + at["height"])])
@@ -369,6 +374,22 @@ def of_the_moment(shown, path, seconds, what):
     assert here <= min(before, after), f"{what} is another frame: {here:.2f} off, the frame before {before:.2f}, the one after {after:.2f}"
 
 
+def agree(app, file, *times, start=0):
+    """Fails unless the preview, the engine and the exported `file`, which begins at `start`, show the same at these times; answers what the preview shows."""
+    shown = []
+    for us in times:
+        shown.append(app.go(us) is not None and app.picture())
+        alike(shown[-1], app.drawn(us), f"the preview at {us / SECOND} s against the engine")
+        alike(shown[-1], frame(file, (us - start) / SECOND), f"the export at {us / SECOND} s")
+    return shown
+
+
+def changed(a, b, box=(0, 0, 1, 1)):
+    """The share of the points in a part of the picture, given in fractions, that clearly differ between two."""
+    a, b = (p.crop([round(v * k) for v, k in zip(box, p.size * 2)]) for p in (a, b))
+    return float((apart(a, b) > 24).mean())
+
+
 def samples(path, rate=48000, filters="anull"):
     """The sound of a file in one channel."""
     import numpy as np
@@ -413,6 +434,21 @@ def served(answers, pace=None):
     finally:
         server.shutdown()
         server.server_close()
+
+
+EXAMPLES = ROOT / "skills/nuzky-plugin/examples"
+
+
+def gallery(*names):
+    """The gallery with these example plugins in it, by a person called ann."""
+    commit = "c0ffee" * 6 + "c0ff"
+    offered, entries = {}, []
+    for name in names:
+        files = {f.relative_to(EXAMPLES / name).as_posix(): f.read_bytes() for f in (EXAMPLES / name).rglob("*") if f.is_file()}
+        entries.append({"author": "ann", "manifest": json.loads(files["plugin.json"]), "files": [{"path": p, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for p, b in files.items()]})
+        offered.update({f"/{commit}/plugins/{name}/{p}": b for p, b in files.items()})
+    offered["/main/index.json"] = json.dumps({"nuzkyGallery": 1, "commit": commit, "plugins": entries}).encode()
+    return served(offered.get)
 
 
 KEPT_AS = {"face_detection_yunet_2026may.onnx": "yunet-2026may.onnx", "vision_encoder.onnx": "edgetam-vision-encoder.onnx", "mask_decoder_tokens.onnx": "edgetam-mask-decoder.onnx",

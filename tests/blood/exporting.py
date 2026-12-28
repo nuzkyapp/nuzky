@@ -4,7 +4,7 @@ import os
 import subprocess
 
 from app import clips
-from rig import ASK_FIRST, EXPORT, MEDIA, SAMPLE, SECOND, Person, alike, frame, journey, place, probe, samples
+from rig import ASK_FIRST, EXPORT, MEDIA, SAMPLE, SECOND, Person, agree, alike, frame, journey, place, probe, samples
 
 TITLE = {"type": "addText", "startUs": 0, "text": "Morning RUN", "style": {"fontSize": 160, "color": "#ffe14d"}}
 
@@ -89,11 +89,7 @@ def like_the_preview():
         end = max(c["startUs"] + c["durationUs"] for c in app.clips("main"))
         file = app.export("out.mp4", quality="high")
         assert abs(probe(file)[0] - end / SECOND) < 0.1
-        for at in (500_000, 2_000_000, 3_500_000, 4_500_000, 6_000_000):
-            app.go(at)
-            shown = app.picture()
-            alike(shown, app.drawn(at), f"the preview at {at / SECOND} s against the engine")
-            alike(shown, frame(file, at / SECOND), f"the export at {at / SECOND} s")
+        agree(app, file, 500_000, 2_000_000, 3_500_000, 4_500_000, 6_000_000)
 
 
 @journey("ProRes 4444 keeps the empty canvas see-through, and when the hardware encoder fails halfway the export finishes in software and says so")
