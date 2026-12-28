@@ -5,8 +5,8 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use super::caption_layout;
-use crate::model::{Canvas, ClipContent, Project, TextStyle, Track};
-use crate::text::text_height;
+use crate::model::{Canvas, CaptionWord, ClipContent, Project, TextStyle, Track};
+use crate::text::{key_line_parts, text_height};
 
 /// How far a translation may reach under the title safe area, as a share of the height, before it goes over the speech
 /// captions instead: the area leaves more room than the apps' buttons take.
@@ -28,7 +28,7 @@ pub fn translation_y(speech: &Track, translated: &[(&str, &TextStyle, f32)], can
         let middle = (0.5 + caption_layout(canvas).y) * height;
         (middle, middle)
     });
-    let half = span(translated.iter().map(|&(text, style, scale)| (text, style, 0.0, scale)), canvas)
+    let half = span(translated.iter().map(|&(text, style, scale)| (text, style, 0.0, scale, &[][..])), canvas)
         .map_or(0.0, |(top, bottom)| (bottom - top) / 2.0);
     let gap = translated.first().map_or(0.0, |(_, style, scale)| 0.2 * style.font_size * scale);
     let under = bottom + gap + half;
@@ -36,24 +36,29 @@ pub fn translation_y(speech: &Track, translated: &[(&str, &TextStyle, f32)], can
     (if fits { under } else { top - gap - half }) / height - 0.5
 }
 
-/// From where to where down the frame captions draw, each a text with its style, y offset and scale, without shadows.
-fn span<'a>(captions: impl Iterator<Item = (&'a str, &'a TextStyle, f32, f32)>, canvas: &Canvas) -> Option<(f32, f32)> {
+/// A caption as it is measured: its text, style, y offset, scale and spoken words.
+type Measured<'a> = (&'a str, &'a TextStyle, f32, f32, &'a [CaptionWord]);
+
+/// From where to where down the frame captions draw, without shadows.
+fn span<'a>(captions: impl Iterator<Item = Measured<'a>>, canvas: &Canvas) -> Option<(f32, f32)> {
     let height = canvas.height.max(1) as f32;
     let usual_wrap =
         canvas.safe_area().map_or(canvas.width as f32 * 0.9, |area| area.centered_width(canvas.width as f32));
     let mut alike: HashMap<_, Vec<_>> = HashMap::new();
-    for (text, style, y, scale) in captions {
+    for (text, style, y, scale, words) in captions {
         let look = [y, scale, style.font_size, style.max_width.unwrap_or(0.0)].map(f32::to_bits);
-        alike.entry(look).or_default().push((text, style, y, scale));
+        alike.entry(look).or_default().push((text, style, y, scale, words));
     }
     let longest = alike.into_values().flat_map(|mut captions| {
-        captions.sort_by_cached_key(|(text, ..)| Reverse((text.lines().count(), text.chars().count())));
+        captions.sort_by_cached_key(|(text, style, .., words)| {
+            Reverse((key_line_parts(text, words, style), text.lines().count(), text.chars().count()))
+        });
         captions.truncate(MEASURED);
         captions
     });
-    let spans = longest.map(|(text, style, y, scale)| {
+    let spans = longest.map(|(text, style, y, scale, words)| {
         let bare = TextStyle { shadow: None, ..style.clone() };
-        let half = text_height(text, &bare, style.max_width.unwrap_or(usual_wrap)) * scale / 2.0;
+        let half = text_height(text, words, &bare, style.max_width.unwrap_or(usual_wrap)) * scale / 2.0;
         let middle = (0.5 + y) * height;
         (middle - half, middle + half)
     });
@@ -103,14 +108,16 @@ impl Project {
 
     fn translation_place(&self, translation: &Track) -> Option<f32> {
         let speech = self.tracks.iter().find(|t| t.is_speech_captions() && unkeyed_texts(t).next().is_some())?;
-        let texts: Vec<_> = unkeyed_texts(translation).map(|(text, style, _, scale)| (text, style, scale)).collect();
+        let texts: Vec<_> = unkeyed_texts(translation).map(|(text, style, _, scale, _)| (text, style, scale)).collect();
         (translation.translation.is_some() && !texts.is_empty()).then(|| translation_y(speech, &texts, &self.canvas))
     }
 }
 
-fn unkeyed_texts(track: &Track) -> impl Iterator<Item = (&str, &TextStyle, f32, f32)> {
+fn unkeyed_texts(track: &Track) -> impl Iterator<Item = Measured<'_>> {
     track.clips.iter().filter(|c| c.keyframes.is_empty()).filter_map(|c| match &c.content {
-        ClipContent::Text { text, style, transform, .. } => Some((text.as_str(), style, transform.y, transform.scale)),
+        ClipContent::Text { text, style, transform, words } => {
+            Some((text.as_str(), style, transform.y, transform.scale, words.as_slice()))
+        }
         _ => None,
     })
 }
@@ -118,7 +125,7 @@ fn unkeyed_texts(track: &Track) -> impl Iterator<Item = (&str, &TextStyle, f32, 
 /// The y offset most captions of `track` have.
 fn usual_y(track: &Track) -> Option<f32> {
     let mut counts: HashMap<u32, usize> = HashMap::new();
-    for (.., y, _) in unkeyed_texts(track) {
+    for (_, _, y, ..) in unkeyed_texts(track) {
         *counts.entry(y.to_bits()).or_default() += 1;
     }
     counts.into_iter().max_by_key(|&(y, count)| (count, y)).map(|(y, _)| f32::from_bits(y))

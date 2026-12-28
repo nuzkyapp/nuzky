@@ -40,6 +40,16 @@ const setMedia =
   ({ clip }) =>
     clip.content.type === 'media' ? { type: 'updateClip', clipId: clip.id, ...change } : null;
 
+/** Changes how strongly the room is blurred and leaves its light as it is. */
+const setStrength =
+  (strength: number): Change =>
+  ({ clip }) => {
+    if (clip.content.type !== 'media') return null;
+    const own = clip.content.background;
+    const background: Background = { ...(own?.type === 'blur' ? own : { type: 'blur' }), strength };
+    return { type: 'updateClip', clipId: clip.id, background };
+  };
+
 const assetsOf = (project: Project, clips: Clip[]) => {
   const ids = new Set(clips.flatMap(({ content }) => (content.type === 'media' ? [content.assetId] : [])));
   return project.assets.filter((a) => ids.has(a.id));
@@ -241,7 +251,7 @@ export function BackgroundPanel({ project, items }: Props) {
           values={all.map((b) => (b.type === 'blur' ? b.strength : 0))}
           min={5}
           max={100}
-          change={(strength) => setMedia({ background: { type: 'blur', strength } })}
+          change={setStrength}
         />
       )}
       {kind === 'color' && first.type === 'color' && (
