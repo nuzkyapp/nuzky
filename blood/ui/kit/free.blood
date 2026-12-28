@@ -262,6 +262,9 @@ pub fn Ui.stop<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, a
 /// Whether the keyboard is on the control `key` of this container, so that its outline shows.
 pub fn Ui.has_focus<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> bool { u.mem.focus_seen && u.mem.focus == u.child_id(key).child("hit") }
 
+/// Whether what is typed goes into the text field `key` of this container; a field shows it however the keyboard came there.
+pub fn Ui.takes_text<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> bool { u.mem.focus == u.child_id(key).child("hit") }
+
 /// Sends a message once this frame is drawn: what the state cannot know by itself, such as the size a box got. Send it only
 /// while the state differs, or every frame asks for another.
 pub fn Ui.tell<M: std.Storable + std.Clone>(mut u: Ui<M>, move msg: M) { if !u.v.is_probe { u.frame.says.push(move msg) } }

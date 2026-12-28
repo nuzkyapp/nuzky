@@ -25,7 +25,8 @@ class Failed(Exception):
 
 
 class App:
-    def __init__(self, program, folder=None, env=None):
+    def __init__(self, program, folder=None, env=None, first_launch=False):
+        """`first_launch`: a new profile's first project asks which editor's keys to use; other runs start without it."""
         program = pathlib.Path(program).resolve()
         self.program = program / "Contents/MacOS/nuzky-app" if program.suffix == ".app" else program / "nuzky-app"
         self.own = folder is None
@@ -33,6 +34,7 @@ class App:
         self.data = self.folder / "data"
         self.home = self.folder / "home"
         self.extra = env or {}
+        self.first_launch = first_launch
 
     def __enter__(self):
         self.start()
@@ -72,6 +74,8 @@ class App:
             raise Failed(f"the app did not listen:\n{self.log()}")
         try:
             self.apart()
+            if not self.first_launch:
+                self.ask("unasked")
         except Failed:
             self.kill()
             raise

@@ -16,7 +16,8 @@
 /// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
 /// - `ask` with `name` and `args`: a request, as drive_ask.blood says; `events`: what the app said since they were asked for last;
 /// - `paths`: the folders the app keeps to, which a test makes sure are its own;
-/// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q.
+/// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q;
+/// - `unasked`: a new profile's first project does not ask which editor's keys to use.
 ///
 /// `window` is "main" or "preview". Acts answer once nothing is left to draw and no request is without an answer.
 namespace nz.shell
@@ -355,7 +356,7 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
         .Post { kind, mods, a: first, b } => post(mut stage, a.win, kind, mods, first, b)
     }
     let _ = a.steps.pop_front()
-    if a.steps.is_empty() && what is "open" | "drop" | "close" | "quit" | "resize" && !(a.ask.get("sent") is .Some(_)) {
+    if a.steps.is_empty() && what is "open" | "drop" | "close" | "quit" | "resize" | "unasked" && !(a.ask.get("sent") is .Some(_)) {
         nz.mcp.json.set(mut a.ask, "sent", .Bool(true))
         l.act(a, what, mut s, mut stage)
         a.steps.push_back(.Settle)
@@ -383,6 +384,7 @@ priv fn Loop.act(mut l: Loop, a: Acting, what: str, mut s: Shown, mut stage: nz.
             post(mut stage, a.win, ui.engine.EV_RESIZE, 0, sixteenths(w), sixteenths(h))
         }
         "quit" => s.quits = true
+        "unasked" => { s.e.keys_due = false; s.e.keys_question = false }
         _ => s.said.push(.CloseAsked(a.win))
     }
 }
@@ -423,7 +425,7 @@ priv fn Loop.finished(mut l: Loop, a: Acting, mut d: Drive, mut s: Shown, mut st
         ]))
         "events" => value(.List(std.mem.take(mut d.events)))
         "hover" => value(.Text("${stage.cursor(a.win).name()}"))
-        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" => value(.Null)
+        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" | "unasked" => value(.Null)
         other => told_error("the driver does not know $other")
     }
 }

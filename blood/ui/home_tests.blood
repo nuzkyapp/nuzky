@@ -252,7 +252,7 @@ test "first-run: a video, the sample or a format to start with, and the format s
         t.say(.Do(.Page { page: .Home }))
         assert t.d.outline().contains("Want AI to do the cutting?")
         t.click("connect-agent")?
-        assert t.d.state.settings.shows(.Ai) && t.d.state.settings.target == .Some("agents")
+        assert t.d.state.settings.shows(.Ai) && t.d.state.screens.settings_window.lit == "agents"
         t.say(.Do(.CloseSettings))
         t.backend.on({ r => if r is .PickFiles { .. } { .Some(.Answer(.PickFiles(["/media/talk.mp4"]))) } else { .None } })
         t.click("open-video")?
