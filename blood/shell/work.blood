@@ -56,7 +56,7 @@ fn Work.release(move w: Work) {
 }
 
 /// Does the work of a job and answers the output its window hears.
-fn App.work(a: App, move work: Work, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> Option<str> needs { Learning } fails { nz.model.Error } {
+fn App.work(a: App, move work: Work, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> Option<str> needs { Working } fails { nz.model.Error } {
     match move work {
         .Sound { asset } => { a.decode_sound(asset, stop, progress)?; .None }
         .Steps { sound, asset, steps } => { a.make_steps(sound, asset, steps, stop, progress)?; .None }

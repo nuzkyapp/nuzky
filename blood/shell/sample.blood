@@ -19,13 +19,16 @@ fn App.open_sample(a: App) -> nz.app.api.ImportResult needs { Working } fails { 
 }
 
 /// The tour's AI edit of the open sample project. Stop in the top bar ends it with what it did so far, and it then fails with
-/// CANCELLED. The run opens while the project is still the one the caller saw, so opening another project ends it.
+/// CANCELLED.
 fn App.run_sample(a: App, epoch: Option<str>) -> nz.app.sample.SampleRun needs { Working } fails { nz.model.Error } {
-    let (run_id, samples) = a.open.with_mutex({ mut p =>
-        same(p, epoch)?
-        nz.app.sample.begin(p.host)?
-    })
+    let (run_id, samples) = a.open.with_mutex({ mut p => begin_tour(p, epoch)? })
     let host = a.host()?
     defer nz.session.host.Host.release(move host)
     nz.app.sample.run(host, run_id, samples, nz.app.sample.BREATH)?
+}
+
+/// Opens the run while the project is still the one the caller saw, so opening another one ends the run and with it the edit.
+fn begin_tour(p: nz.app.jobs.Project, epoch: Option<str>) -> (str, Vec<nz.model.Asset>) needs { nz.app.sample.Touring } fails { nz.model.Error } {
+    same(p, epoch)?
+    nz.app.sample.begin(p.host)?
 }

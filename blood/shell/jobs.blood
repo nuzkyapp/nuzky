@@ -208,27 +208,32 @@ priv fn does(move t: Task<Errand>) -> Result<Option<str>, nz.model.Error> needs 
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
-        nz.app.style.Videos.Here,
     } {
-        let made: Result<Option<str>, nz.model.Error> = .Ok(.None)
-        match move given {
-            .Job { job, name, stop } => app.run_job(move job, name, move stop)
-            .Work { work, stop, progress } => {
-                made = try app.work(move work, stop, progress)
-                std.sync.Shared.release_atomic(move stop)
-                Progress.release(move progress)
-            }
-            .Play { id, errand, project, duration_us, stop } => app.play_out(id, errand, project, duration_us, move stop)
-            .Count { count, run_id, epoch, changes, changed } => app.count_run(count, run_id, epoch, changes, changed)
-            .Hear(wishes) => app.hear(move wishes)
-            .Grant(wish) => app.grant(move wish)
-            .Tokens(asks) => app.give_tokens(move asks)
-            .WatchPlugins => app.watch_plugins()
-            .WatchScreen { done } => app.watch_screen(move done)
-        }
+        let made = app.run_errand(move given)
         App.release(move app)
         made
     }
+}
+
+/// Answers what the work of a job made.
+priv fn App.run_errand(a: App, move errand: Errand) -> Result<Option<str>, nz.model.Error> needs { Working } {
+    match move errand {
+        .Job { job, name, stop } => a.run_job(move job, name, move stop)
+        .Work { work, stop, progress } => {
+            let made = try a.work(move work, stop, progress)
+            std.sync.Shared.release_atomic(move stop)
+            Progress.release(move progress)
+            return made
+        }
+        .Play { id, errand, project, duration_us, stop } => a.play_out(id, errand, project, duration_us, move stop)
+        .Count { count, run_id, epoch, changes, changed } => a.count_run(count, run_id, epoch, changes, changed)
+        .Hear(wishes) => a.hear(move wishes)
+        .Grant(wish) => a.grant(move wish)
+        .Tokens(asks) => a.give_tokens(move asks)
+        .WatchPlugins => a.watch_plugins()
+        .WatchScreen { done } => a.watch_screen(move done)
+    }
+    .Ok(.None)
 }
 
 /// Starts `job` on a thread called `name` and answers its id. `busy` is why it did not start, `starting` names it when no

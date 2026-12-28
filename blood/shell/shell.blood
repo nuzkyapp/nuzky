@@ -7,15 +7,12 @@ pub const VERSION: str = "0.1.22-alpha"
 /// What the handlers of requests use. The entry of a thread provides the part with state again (`Task`).
 pub bundle Working = { Around, Remembering }
 
-/// What the jobs that learn the style use too.
-bundle Learning = { Working, nz.app.style.Videos }
-
 /// The part of `Working` with state, which `nz.mcp.Memories` carries into a thread.
 pub bundle Remembering = { nz.mcp.Remembering }
 
 /// The part of `Working` that is the same for every thread.
 pub bundle Around = {
-    nz.mcp.Around, nz.preview.Output, nz.graphics.Libraries, nz.vision.separate.Models, nz.preview.CoreAudio, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, Native,
+    nz.mcp.Around, nz.preview.Output, nz.preview.CoreAudio, nz.graphics.Libraries, nz.vision.separate.Models, nz.app.style.Videos, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, Native,
 }
 
 /// The system's Trash.
@@ -39,7 +36,7 @@ pub layer HomeTrash: nz.app.library.Trash needs { std.sys.Fs, nz.sys.Machine } {
 }
 
 /// What the entry of a program provides besides a layer of `nz.preview.Output` and one of `nz.app.library.Trash`, and `Keeping` in a `provide` inside.
-pub bundle Live = { nz.mcp.Live, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv }
+pub bundle Live = { nz.mcp.Live, nz.preview.CoreAudio, nz.app.style.Videos.Here, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv }
 
 /// The layers with state.
 pub bundle Keeping = { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }

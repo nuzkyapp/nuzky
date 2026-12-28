@@ -12,7 +12,7 @@ priv fn refusal(mut current: Opened, o: Opening) -> str needs { nz.mcp.Host } {
 }
 
 /// Lets go of a project as opening the next one does; why it could not.
-priv fn switch_away(o: Opening, move current: Opened) -> str needs { nz.mcp.Host } {
+fn switch_away(o: Opening, move current: Opened) -> str needs { nz.mcp.Host } {
     let ready = try prepare_switch(mut current.project, mut current.held, o.access)
     let Opened { project, held, events } = move current
     std.sync.Channel.release(move events)

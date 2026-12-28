@@ -70,7 +70,7 @@ fn App.start_learning_pairs(a: App, move pairs: Vec<nz.app.style.StylePair>) -> 
     a.start_learning("style", "Learning your style", .Pairs { id: id.clone(), pairs }, id)?
 }
 
-fn App.learn_pairs(a: App, id: str, pairs: Vec<nz.app.style.StylePair>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Learning } fails { nz.model.Error } {
+fn App.learn_pairs(a: App, id: str, pairs: Vec<nz.app.style.StylePair>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
     nz.app.style.learn_pairs(a.state, id, pairs, nz.mcp.style.Hearing.usual(), a.cache, stop, { at, phase => progress.at(at, phase) }, { result => a.events.emit(.StylePair { result: result.clone() }) })?
 }
 
@@ -82,7 +82,7 @@ fn App.start_learning_timelines(a: App, move paths: Vec<str>) -> str needs { Wor
     a.start_learning("style", "Learning your style", .Timelines { id: id.clone(), paths }, id)?
 }
 
-fn App.learn_timelines(a: App, id: str, paths: Vec<str>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Learning } fails { nz.model.Error } {
+fn App.learn_timelines(a: App, id: str, paths: Vec<str>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
     let lessons = nz.app.style.learn_timelines(id, paths, a.cache, stop, { at, phase => progress.at(at, phase) }, { result => a.events.emit(.StyleTimeline { result: result.clone() }) })?
     let preview = lessons.preview.clone()
     a.notes({ mut n => { n.lessons = .Some((id.clone(), lessons.clone())) } })
@@ -101,7 +101,7 @@ fn App.start_measuring(a: App, move path: Option<str>, move link: Option<str>) -
 priv const NO_VIDEO_GIVEN: str = "Choose a finished video or paste a link."
 priv const FROM_YOUTUBE: str = "Downloading from YouTube"
 
-fn App.measure_template(a: App, id: str, path: Option<str>, link: Option<str>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Learning } fails { nz.model.Error } {
+fn App.measure_template(a: App, id: str, path: Option<str>, link: Option<str>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
     let hearing = nz.mcp.style.Hearing.usual()
     nz.app.style.template_model(hearing, stop, { at, phase => progress.at(at, phase) })?
     let (file, name, start): (str, Option<str>, f32) = if path is .Some(given) { (given.clone(), .None, 0.05) } else {
