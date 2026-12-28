@@ -72,7 +72,7 @@ pub fn index(repo: str, commit: str) -> str needs { Checking } fails { nz.model.
     let plugins: Vec<nz.serde.Value> = []
     for entry in entries {
         let folder = nz.mcp.join(home, entry.name)
-        if !nz.mcp.is_any_folder(folder) { continue }
+        if !nz.mcp.is_folder(folder) { continue }
         let now = nz.mcp.json.of(listed(folder) catch { e => fail e.context("plugins/${entry.name}") })
         if before.find_index({ was => same_version(was, now) }) is .Some(at) && nz.mcp.json.copy(before[at], "files") != nz.mcp.json.copy(now, "files") {
             let version = nz.mcp.json.copy(now, "manifest")

@@ -80,9 +80,7 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.RunPlugin, state: nz.session.Sessi
         (if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }, .DryRun)
     } else {
         let .Some(id) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required unless dry_run is true") }
-        if state.read_only { fail nz.mcp.failed("READ_ONLY: restart with --allow-write") }
-        let owned = if state.open_run is .Some(open) { open.run_id == id } else { false }
-        if !owned { fail nz.mcp.failed("INVALID_RUN: begin a run first") }
+        nz.mcp.owns_run(state, id)?
         (.Some(id.clone()), .Apply)
     }
     let asked = nz.mcp.plugins.Asked {

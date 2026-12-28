@@ -132,8 +132,13 @@ fn with_full_paths(project: nz.model.Project, dir: str) -> nz.model.Project {
     whole
 }
 
-priv fn add_words(mut _ctx: nz.serde.Value, _manifest: Manifest, _project: nz.model.Project, _media: nz.model.Project, _transcripts: nz.session.transcripts.TranscriptStore) fails { nz.model.Error } {
-    fail nz.mcp.not_ported("words of plugins")
+/// Adds the words said to `ctx`.
+priv fn add_words(mut ctx: nz.serde.Value, manifest: Manifest, project: nz.model.Project, media: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore)
+    needs { std.sys.Fs } fails { nz.model.Error } {
+    let derived = nz.mcp.transcript.derive(media, transcripts)
+    if !derived.untranscribed.is_empty() { fail nz.mcp.failed("TRANSCRIPT_MISSING: ${manifest.name} needs the words; transcribe the video first") }
+    nz.mcp.json.set(mut ctx, "words", nz.serde.Value.List(nz.mcp.transcript.plugin_words(derived.words)))
+    nz.mcp.json.set(mut ctx, "transcriptKey", nz.mcp.json.text(nz.mcp.transcript.word_key(project, derived.words)))
 }
 
 /// The answer of a dry run, without the project after the edits.

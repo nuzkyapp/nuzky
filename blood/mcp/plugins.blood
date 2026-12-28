@@ -243,7 +243,7 @@ priv fn stock_given(manifest: Manifest, folder: str, files: nz.serde.Sorted<str>
 
 /// Puts a file in place; replacing a link in the folder replaces the link, never the file it points at.
 priv fn put(path: str, bytes: [u8]) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
-    nz.mcp.plugin_files.publish(path, bytes) catch { e => fail e.context(NOT_SAVED) }
+    nz.mcp.sounds.publish_bytes(path, bytes) catch { e => fail e.context(NOT_SAVED) }
 }
 
 priv const NOT_SAVED: str = "STORE_WRITE_FAILED: cannot save the plugin"

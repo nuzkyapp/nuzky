@@ -9,10 +9,6 @@ const MAX_BYTES: u64 = 20_971_520
 priv const PICTURES: [str; 4] = ["png", "jpg", "jpeg", "webp"]
 priv const SOUNDS: [str; 5] = ["mp3", "wav", "m4a", "aac", "flac"]
 priv const NAMES: str = "1 to 60 letters, digits, dots, dashes and _, not starting with a dot, ending in .png, .jpg, .jpeg, .webp, .mp3, .wav, .m4a, .aac or .flac"
-/// The largest picture a plugin may bring, and how many pixels are decoded to measure one.
-priv const MAX_SIDE: u64 = 8192
-priv const MAX_PIXELS: u64 = 25_000_000
-priv const DECODE_PIXELS: u64 = MAX_PIXELS + 64 * MAX_SIDE
 
 /// What follows the last dot, in lower case.
 priv fn extension(name: str) -> str { if (try name.rfind(".")) is .Ok(dot) { std.text.ascii_lower_str(name[dot + 1..name.len()].clone()) } else { "" } }
@@ -86,7 +82,7 @@ fn stock(path: str, name: str, own: bool, cancelled: () -> bool) -> (nz.model.As
     let staged: Option<Staged> = .None
     if !nz.mcp.is_file(kept) {
         let at = nz.mcp.join(dir, ".$hash-${nz.model.edit.Ids.new_id()}.$ext")
-        publish(at, bytes.view_of())?
+        nz.mcp.sounds.publish_bytes(at, bytes.view_of())?
         staged = .Some(Staged { at, kept: kept.clone() })
     }
     let at = if staged is .Some(copy) { copy.at.clone() } else { kept.clone() }
@@ -123,37 +119,15 @@ priv fn probe(path: str, kind: nz.model.AssetKind, cancelled: () -> bool) -> nz.
     if kind == .Audio {
         if !(nz.engine.media.sound_only(path) ?? false) { fail nz.mcp.failed("$unreadable, or one with a picture in it") }
     } else {
-        let (width, height) = nz.engine.media.picture_size(path, DECODE_PIXELS, { => cancelled() }) catch { _ =>
+        let (width, height) = nz.engine.media.picture_size(path, nz.mcp.web_image.DECODE_PIXELS, { => cancelled() }) catch { _ =>
             fail nz.mcp.failed(if cancelled() { "CANCELLED: job cancelled" } else { unreadable })
         }
         let (w, h) = (width.to_u64(), height.to_u64())
-        if w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
-            fail nz.mcp.failed("$w×$h px, more than Nuzky takes ($MAX_SIDE px a side, 25 megapixels)")
+        if w > nz.mcp.web_image.MAX_SIDE || h > nz.mcp.web_image.MAX_SIDE || w * h > nz.mcp.web_image.MAX_PIXELS {
+            fail nz.mcp.failed("$w×$h px, more than Nuzky takes (${nz.mcp.web_image.MAX_SIDE} px a side, 25 megapixels)")
         }
     }
     let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { _ => fail nz.mcp.failed(unreadable) }
     if asset.kind != kind { fail nz.mcp.failed(unreadable) }
     asset
-}
-
-/// Puts a file at `path` whole or not at all, in place of what is there, also of a link, never of what a link points at.
-fn publish(path: str, bytes: [u8]) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
-    let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("A file needs a directory") }
-    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
-    let part = nz.mcp.join(folder, ".nuzky-part-${nz.model.edit.Ids.new_id()}")
-    let written = try {
-        write(part, bytes)?
-        std.sys.Fs.rename(part, path)?
-    }
-    if written is .Err(why) {
-        std.sys.Fs.remove(part) ?? ()
-        fail nz.mcp.io(why.clone()).context("Saving the file")
-    }
-}
-
-priv fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = std.sys.Fs.open(path, .CreateNew)?
-    defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, bytes)?
-    std.sys.Fs.sync(file, .Stable)?
 }

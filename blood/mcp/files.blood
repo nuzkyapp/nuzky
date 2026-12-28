@@ -5,10 +5,6 @@ fn is_file(path: str) -> bool needs { std.sys.Fs } {
     match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .File, .Err(_) => false }
 }
 
-fn is_any_folder(path: str) -> bool needs { std.sys.Fs } {
-    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .Dir, .Err(_) => false }
-}
-
 fn exists(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).is_ok() }
 
 /// Whether anything stands there, also a link to nothing.
@@ -63,4 +59,11 @@ fn data_file(name: str, why: str) -> str needs { nz.sys.Vars, nz.sys.Machine } f
 /// Makes the folder `path` lies in.
 fn make_folder_of(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
     std.sys.Fs.make_dir_all(parent(path) ?? "") catch { e => fail io(e) }
+}
+
+/// Removes what may be there.
+fn discard(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .Dir, .Err(_) => false }
 }

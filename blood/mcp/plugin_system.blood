@@ -41,7 +41,7 @@ priv fn store() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Er
 priv fn read_store() -> nz.serde.Sorted<str> needs { Store } fails { nz.model.Error } { nz.session.read_settings<nz.serde.Sorted<str>>(store()?, ALLOWED)? }
 
 priv fn write_store(allowed: nz.serde.Sorted<str>) needs { Store } fails { nz.model.Error } {
-    nz.mcp.plugin_files.publish(store()?, nz.mcp.plugins.pretty(allowed)) catch { e => fail e.context("STORE_UNWRITABLE: cannot save the plugin's access") }
+    nz.mcp.sounds.publish_bytes(store()?, nz.mcp.plugins.pretty(allowed)) catch { e => fail e.context("STORE_UNWRITABLE: cannot save the plugin's access") }
 }
 
 fn allowed(id: str, key: str) -> bool needs { Store } {

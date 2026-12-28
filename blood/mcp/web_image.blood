@@ -1,0 +1,315 @@
+/// A picture from the web for an agent, such as the logo of a brand the user talks about, found with the agent's own web
+/// search. Only over https, never through a proxy, and only from addresses on the public internet, checked again on every
+/// redirect. What arrives is judged by its bytes, never by its name or headers. Its size is read from its header, then
+/// FFmpeg decodes it under the same limit and refuses a larger frame before making room for it, so a header that lies cannot
+/// fill memory. Pictures stay in Nuzky's own folder, named by the hash of what was downloaded.
+namespace nz.mcp.web_image
+
+priv const MAX_URL_CHARS: u64 = 2048
+priv const MAX_BYTES: u64 = 20_971_520
+const MAX_SIDE: u64 = 8192
+const MAX_PIXELS: u64 = 25_000_000
+/// FFmpeg counts a frame's pixels with its width rounded up to a multiple of as much as 64, so a picture within the limits
+/// can count a little more.
+const DECODE_PIXELS: u64 = MAX_PIXELS + 64 * MAX_SIDE
+/// The long side an SVG is drawn at.
+priv const SVG_PX: u32 = 2048
+/// CDNs send AVIF, which Nuzky cannot read, to a client that does not say what it takes.
+priv const ACCEPT: str = "image/png,image/jpeg,image/webp,image/svg+xml,text/html;q=0.8"
+/// Tests serve pages and pictures from `NUZKY_WEB_TEST_URL` on this host. Plain http and this computer are allowed for
+/// exactly that address and port, so tests can show that every other one is refused.
+priv const TEST_SERVER: str = "http://127.0.0.1:"
+priv const FIND_THE_FILE: str = "Find the address of the picture file itself; for a Wikimedia \"File:\" page that is …/wiki/Special:FilePath/<file name>."
+priv const UNREADABLE: str = "NOT_A_PICTURE: Nuzky cannot read the picture at this address. Find a PNG of it."
+priv const INVALID: str = "INVALID_URL: give the full https:// address of a picture or a page, up to $MAX_URL_CHARS characters, without a user name or password."
+
+/// What getting a picture from the web needs.
+pub bundle Getting = { nz.mcp.sounds.Library, nz.foreign.Native, nz.ff.Ff }
+
+pub enum Found {
+    /// A picture in Nuzky's folder as a new asset, and the address it came from after redirects.
+    Picture { asset: nz.model.Asset, url: str }
+    /// A web page, with the addresses of the pictures it shows.
+    Page { pictures: Vec<str> }
+}
+
+/// Downloads `url`. `cancelled` stops this within 100 ms even while a server keeps silent.
+pub fn fetch(url: str, cancelled: () -> bool) -> Found needs { Getting } fails { nz.model.Error } {
+    fetch_into(url, nz.mcp.join(nz.mcp.sounds.data_dir(), "web-images"), cancelled)?
+}
+
+priv fn fetch_into(url: str, dir: str, cancelled: () -> bool) -> Found needs { Getting } fails { nz.model.Error } {
+    let server = test_port()
+    let done = try fetch_here(address(url, server)?, dir, server, cancelled)
+    if done.is_err() && cancelled() { fail nz.mcp.sounds.stopped_download() }
+    done?
+}
+
+priv struct Downloaded { bytes: Vec<u8>, from_: std.url.Url, page: bool }
+
+priv fn fetch_here(url: std.url.Url, dir: str, server: Option<u16>, cancelled: () -> bool) -> Found needs { Getting } fails { nz.model.Error } {
+    let got = download(url, server, cancelled)?
+    let (path, picture): (str, Vec<u8>) = match sniff(got.bytes, got.page)? {
+        .Page => {
+            let pictures = pictures(std.text.from_utf8_lossy(got.bytes), got.from_, server)
+            if pictures.is_empty() {
+                fail nz.mcp.failed("NO_PICTURE: the page at this address shows no picture Nuzky can find. Search for the address of the picture itself.")
+            }
+            return .Page { pictures }
+        }
+        .Raster(ending) => (nz.mcp.join(dir, "${hash(got.bytes)}.$ending"), got.bytes.clone())
+        .Svg => {
+            let path = nz.mcp.join(dir, "${hash(got.bytes)}.png")
+            // One drawn before passed the checks.
+            let png: Vec<u8> = if nz.mcp.is_file(path) { [] } else { rasterize(got.bytes, cancelled)? }
+            (path, png)
+        }
+    }
+    if cancelled() { fail nz.mcp.sounds.stopped_download() }
+    let fresh = !nz.mcp.is_file(path)
+    if fresh { nz.mcp.sounds.publish_bytes(path, picture)? }
+    match try checked(path, cancelled) {
+        .Ok(asset) => .Picture { asset: nz.model.Asset { name: name(url), ..asset }, url: got.from_.href() }
+        .Err(why) => {
+            if fresh { nz.mcp.discard(path) }
+            fail why.clone()
+        }
+    }
+}
+
+/// The picture at `path` as an asset, once FFmpeg decoded it within the limit.
+priv fn checked(path: str, cancelled: () -> bool) -> nz.model.Asset needs { nz.engine.media.Probing, nz.model.edit.Ids } fails { nz.model.Error } {
+    // Measured before `probe`, which decodes without a limit.
+    let (width, height) = nz.engine.media.picture_size(path, DECODE_PIXELS, { => cancelled() }) catch { nz.engine.Error { .. } => fail nz.mcp.failed(UNREADABLE) }
+    fits(width.to_u64(), height.to_u64())?
+    let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { nz.engine.Error { .. } => fail nz.mcp.failed(UNREADABLE) }
+    if !(asset.kind is .Image) { fail nz.mcp.failed(UNREADABLE) }
+    asset
+}
+
+priv fn address(given: str, server: Option<u16>) -> std.url.Url fails { nz.model.Error } {
+    if std.text.char_count(given) > MAX_URL_CHARS { fail nz.mcp.failed(INVALID) }
+    let url = std.url.parse(given) catch { std.Malformed { .. } => fail nz.mcp.failed(INVALID) }
+    if !(url.scheme == "https" || is_test(url, server)) || url.host.is_empty() || !url.username().is_empty() || !url.password().is_empty() { fail nz.mcp.failed(INVALID) }
+    url
+}
+
+/// The port of the tests' server.
+priv fn test_port() -> Option<u16> needs { nz.sys.Vars } {
+    let url = nz.sys.Vars.var("NUZKY_WEB_TEST_URL")?
+    if !url.starts_with(TEST_SERVER) { return .None }
+    let url = std.url.parse(url) catch { std.Malformed { .. } => return .None }
+    url.port
+}
+
+priv fn is_test(url: std.url.Url, server: Option<u16>) -> bool { url.scheme == "http" && url.host == "127.0.0.1" && server.is_some() && url.port == server }
+
+priv fn too_large() -> nz.model.Error { nz.mcp.failed("TOO_LARGE: the file at this address is bigger than 20 MB. Find a smaller picture.") }
+
+priv fn offline(host: str) -> nz.model.Error { nz.mcp.failed("OFFLINE: Can't reach $host. Check the internet connection.") }
+
+priv fn refusal(host: str, e: nz.sys.HttpError) -> nz.model.Error {
+    if e.offline() { return offline(host) }
+    nz.mcp.failed(match e {
+        .Blocked { host: blocked } => "BLOCKED_ADDRESS: $blocked is this computer or a private network, which Nuzky never downloads from."
+        .TooManyRedirects | .RedirectFailed | .NotHttps { .. } => "SOURCE_FAILED: $host redirects too often or away from https. Try another address."
+        _ => "SOURCE_FAILED: $host: $e. Try another address."
+    })
+}
+
+/// The body, the address it came from after redirects, and whether the server calls it a web page.
+priv fn download(url: std.url.Url, server: Option<u16>, cancelled: () -> bool) -> Downloaded needs { nz.sys.Http } fails { nz.model.Error } {
+    let host = url.host.clone()
+    let options = nz.sys.HttpOptions {
+        public_only: true,
+        allowed: if server is .Some(port) { "127.0.0.1:$port" } else { "" },
+        max_redirects: 5,
+        connect_ms: 10_000,
+        total_ms: 60_000,
+        user_agent: nz.mcp.sounds.AGENT,
+        https_only: server.is_none(),
+        proxy: false,
+    }
+    let request = nz.sys.Request { url: url.href(), headers: [("Accept", ACCEPT)] }
+    let opened = nz.sys.open_unless(options, request, { => cancelled() }) catch { e => fail refusal(host, e) }
+    let .Some(answer) = move opened else { fail nz.mcp.sounds.stopped_download() }
+    defer nz.sys.Http.close(move answer)
+    let head = nz.sys.Http.head(answer)
+    if head.status == 404 || head.status == 410 { fail nz.mcp.failed("NOT_FOUND: $host has nothing at this address. Search again for the picture's address.") }
+    if head.status >= 400 { fail nz.mcp.failed("SOURCE_FAILED: $host answered with an error (${head.status}). Try another address.") }
+    if head.header("content-length") is .Some(text) && nz.mcp.json.whole_number(text) is .Some(length) && length > MAX_BYTES { fail too_large() }
+    let kind = std.text.ascii_lower_str(head.header("content-type") ?? "")
+    let body = nz.sys.read_unless(mut answer, MAX_BYTES, { => cancelled() }) catch { e => fail if e is .TooLarge { .. } { too_large() } else { offline(host) } }
+    let .Some(bytes) = body else { fail nz.mcp.sounds.stopped_download() }
+    let from_ = std.url.parse(head.url) catch { std.Malformed { .. } => url.clone() }
+    Downloaded { bytes, from_, page: kind.trim().starts_with("text/html") }
+}
+
+@derive(Eq, Show)
+enum Sniffed { Raster(str), Svg, Page }
+
+fn sniff(bytes: [u8], page: bool) -> Sniffed fails { nz.model.Error } {
+    let ending: Option<str> = if bytes.len() < 12 { .None } else if starts(bytes, [0xff, 0xd8, 0xff]) { .Some("jpg") } else if starts(bytes, [0x89, 0x50, 0x4e, 0x47]) { .Some("png") }
+        else if std.bytes.eq(bytes[0..4], "RIFF") && std.bytes.eq(bytes[8..12], "WEBP") { .Some("webp") } else { .None }
+    if ending is .Some(ending) {
+        let (width, height) = header_size(bytes, ending) ?? fail nz.mcp.failed(UNREADABLE)
+        fits(width, height)?
+        return .Raster(ending.clone())
+    }
+    let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), 1024)]))
+    let start = nz.unicode.trim_start_matches(head, { c => nz.unicode.char.is_whitespace(c) || c == 0xfeff })
+    if start.starts_with("<!doctype html") || start.starts_with("<html") { return .Page }
+    if head.contains("<svg") { return .Svg }
+    if !page { fail nz.mcp.failed("NOT_A_PICTURE: this address gives no PNG, JPEG, WebP or SVG picture. $FIND_THE_FILE") }
+    .Page
+}
+
+priv fn starts(bytes: [u8], with: [u8]) -> bool { bytes.len() >= with.len() && std.bytes.eq(bytes[0..with.len()], with) }
+
+priv fn number(bytes: [u8], at: u64, size: u64, little: bool) -> Option<u64> {
+    if size > bytes.len() || at > bytes.len() - size { return .None }
+    let n = 0u64
+    for i in 0..size { n = n * 256 + bytes[if little { at + size - 1 - i } else { at + i }].to_u64() }
+    .Some(n)
+}
+
+/// The width and height a picture's header names.
+priv fn header_size(bytes: [u8], ending: str) -> Option<(u64, u64)> {
+    match ending {
+        "png" => .Some((number(bytes, 16, 4, false)?, number(bytes, 20, 4, false)?))
+        "jpg" => jpeg_size(bytes)
+        _ => match number(bytes, 15, 1, true)? {
+            0x20 => .Some((number(bytes, 26, 2, true)?, number(bytes, 28, 2, true)?))
+            0x4c => {
+                let sides = number(bytes, 21, 4, true)?
+                .Some((sides % 16384 + 1, sides / 16384 % 16384 + 1))
+            }
+            0x58 => .Some((number(bytes, 24, 3, true)? + 1, number(bytes, 27, 3, true)? + 1))
+            _ => .None
+        }
+    }
+}
+
+/// From the marker that starts a frame of the picture itself, not of a preview inside it.
+priv fn jpeg_size(bytes: [u8]) -> Option<(u64, u64)> {
+    let (at, inside) = (2u64, 0u64)
+    loop {
+        if number(bytes, at, 1, false)? != 0xff { break .None }
+        let marker = number(bytes, at + 1, 1, false)?
+        let frame = marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc
+        if frame && inside == 0 { break .Some((number(bytes, at + 7, 2, false)?, number(bytes, at + 5, 2, false)?)) }
+        if marker == 0xd8 { inside += 1 }
+        if marker == 0xd9 {
+            if inside == 0 { break .None }
+            inside -= 1
+        }
+        at += number(bytes, at + 2, 2, false)? + 2
+        continue()
+    }
+}
+
+priv fn fits(width: u64, height: u64) fails { nz.model.Error } {
+    if width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_PIXELS {
+        fail nz.mcp.failed("TOO_LARGE: this picture is $width×$height px, more than Nuzky takes ($MAX_SIDE px a side, 25 megapixels). Find a smaller one.")
+    }
+}
+
+priv fn hash(bytes: [u8]) -> str needs { nz.sys.Machine } { nz.sys.sha256(bytes)[0..16].clone() }
+
+/// The address's file name, such as `Spotify_logo.svg`, else its host.
+priv fn name(url: std.url.Url) -> str {
+    let parts = url.path.split("/")
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, parts[parts.len() - 1])
+    let decoded = nz.unicode.trim(decoded).to_owned()
+    let odd = decoded.is_empty() || std.text.char_count(decoded) > 80
+    for c in decoded.chars() { if nz.unicode.char.is_control(c) { odd = true } }
+    if odd { url.host.clone() } else { decoded }
+}
+
+/// The SVG as a PNG, drawn on a thread of its own: a stop is felt at once, also while a drawing made to take long goes on.
+priv fn rasterize(svg: [u8], cancelled: () -> bool) -> Vec<u8> needs { nz.mcp.Kept, nz.foreign.Native, std.sys.Threads, std.sys.Clock } fails { nz.model.Error } {
+    let memory = nz.mcp.Kept.memory()
+    defer nz.mcp.Memory.release(move memory)
+    let left = memory.held.with_mutex({ mut m => m.drawings.share() })
+    let thread = match move std.sys.Thread.spawn(Drawing { svg: svg.to_vec(), left: move left }, .{ name: .Some("nuzky-web-svg") }, { move d => draw(move d) }) {
+        .Ok(thread) => move thread
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Drawing { left, .. } = move arg
+            Drawings.end(move left)
+            return png_of(svg)?
+        }
+    }
+    while !std.sys.Thread.is_finished(thread) {
+        if cancelled() {
+            memory.held.with_mutex({ mut m => m.drawings.leave(move thread) })
+            fail nz.mcp.sounds.stopped_download()
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    let drawn = std.sys.Thread.join(move thread)
+    drawn?
+}
+
+priv struct Drawing { svg: Vec<u8>, left: Drawings }
+
+priv fn draw(move d: Drawing) -> Result<Vec<u8>, nz.model.Error> needs { nz.foreign.Native, std.sys.Clock } {
+    let Drawing { svg, left } = move d
+    let png = try png_of(svg)
+    let Drawings { threads } = move left
+    std.sync.Shared.release_mutex_with(move threads, { move all =>
+        // Nobody is left to wait for this thread: the program is ending, and this thread cannot wait for itself.
+        while all.len_linear() > 0 { std.sys.Clock.sleep(std.time.seconds(3600)) }
+        drop(move all)
+    })
+    png
+}
+
+/// The threads of drawings nobody waits for any more. Every thread that draws holds a handle, so the end of the program never
+/// waits for one that is still at it.
+struct Drawings { threads: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<Result<Vec<u8>, nz.model.Error>>>>> }
+
+fn Drawings.new() -> Drawings { Drawings { threads: std.sync.Shared.new_mutex(Vec.new_linear<std.sys.Thread<Result<Vec<u8>, nz.model.Error>>>()) } }
+
+priv fn Drawings.share(d: Drawings) -> Drawings { Drawings { threads: d.threads.share() } }
+
+priv fn Drawings.leave(d: Drawings, move thread: std.sys.Thread<Result<Vec<u8>, nz.model.Error>>) { d.threads.with_mutex({ mut all => all.push_linear(move thread) }) }
+
+fn Drawings.end(move d: Drawings) {
+    let Drawings { threads } = move d
+    std.sync.Shared.release_mutex_with(move threads, { move all => drop(move all) })
+}
+
+priv fn drop(move all: Vec<std.sys.Thread<Result<Vec<u8>, nz.model.Error>>>) { all.drain_with({ move thread => { let _ = std.sys.Thread.join(move thread) } }) }
+
+priv const FIND_PNG: str = "Find a PNG of it."
+
+priv fn undrawable() -> nz.model.Error { nz.mcp.failed("NOT_A_PICTURE: Nuzky cannot draw this SVG. $FIND_PNG") }
+
+priv fn png_of(svg: [u8]) -> Vec<u8> needs { nz.foreign.Native } fails { nz.model.Error } {
+    let text = std.text.from_utf8_slice(svg) catch { std.Malformed { .. } => fail undrawable() }
+    let opened = try nz.foreign.svg.Svg.open(svg)
+    let picture = match move opened {
+        .Ok(picture) => move picture
+        .Err(e) => fail if is_no_xml(e.message) || !has_text(text) { undrawable() } else { lettered() }
+    }
+    defer nz.foreign.svg.Svg.close(move picture)
+    // The library draws no text, so its letters would quietly be missing.
+    if has_text(text) { fail lettered() }
+    let drawn = nz.mcp.stickers.draw_opened(picture, SVG_PX) catch { nz.model.Error { .. } => fail undrawable() }
+    // Embedded pictures are not drawn.
+    let shows = false
+    let i = 3u64
+    while i < drawn.rgba.len() && !shows {
+        shows = drawn.rgba[i] > 0
+        i += 4
+    }
+    if !shows { fail nz.mcp.failed("NOT_A_PICTURE: this SVG draws nothing Nuzky can show, as its picture is an embedded image. $FIND_PNG") }
+    drawn.png()?
+}
+
+/// Whether the library says that a text is no XML at all, not only that its root is no SVG.
+priv fn is_no_xml(why: str) -> bool { why.starts_with("SVG data parsing failed") && !why.contains("does not have a root node") }
+
+priv fn lettered() -> nz.model.Error { nz.mcp.failed("NOT_A_PICTURE: this SVG has text, which Nuzky cannot draw. $FIND_PNG") }

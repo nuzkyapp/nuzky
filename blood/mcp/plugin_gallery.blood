@@ -423,7 +423,7 @@ priv fn stored(plugins: str) -> nz.serde.Sorted<Provenance> needs { nz.mcp.plugi
 fn record(plugins: str) -> nz.serde.Sorted<Provenance> needs { nz.mcp.plugin_system.Store } { stored(plugins) ?? nz.serde.Sorted.new<Provenance>() }
 
 priv fn save_record(plugins: str, record: nz.serde.Sorted<Provenance>) needs { nz.mcp.plugin_system.Store } fails { nz.model.Error } {
-    nz.mcp.plugin_files.publish(nz.mcp.join(root(plugins)?, RECORD), nz.mcp.plugins.pretty(record))?
+    nz.mcp.sounds.publish_bytes(nz.mcp.join(root(plugins)?, RECORD), nz.mcp.plugins.pretty(record))?
 }
 
 /// Forgets that the plugin came from the gallery, once it is gone.

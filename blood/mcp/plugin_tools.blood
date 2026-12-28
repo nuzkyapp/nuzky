@@ -155,11 +155,21 @@ fn plan(reach: Reach, calls: [Call], move project: nz.model.Project, progress: (
     (edits, project)
 }
 
-priv fn edit_of(_transcripts: nz.session.transcripts.TranscriptStore, _reach: Reach, call: Checked, _project: nz.model.Project) -> nz.model.edit.EditCmd
+priv fn edit_of(transcripts: nz.session.transcripts.TranscriptStore, reach: Reach, call: Checked, project: nz.model.Project) -> nz.model.edit.EditCmd
     needs { Planning } fails { nz.model.Error } {
     match call {
-        .Captions(_) => fail nz.mcp.not_ported("build_captions")
-        .Zooms(_) => fail nz.mcp.not_ported("apply_zooms")
+        .Captions(args) => {
+            let (edit, _) = nz.mcp.caption_plan.of(args, project, nz.mcp.plugins.with_full_paths(project, reach.dir), transcripts, reach.cache)?
+            edit
+        }
+        .Zooms(args) => {
+            let derived = nz.mcp.transcript.derive(nz.mcp.plugins.with_full_paths(project, reach.dir), transcripts)
+            if !derived.untranscribed.is_empty() { fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe all heard assets before zooms") }
+            if args.transcript_key != nz.mcp.transcript.word_key(project, derived.words) {
+                fail nz.mcp.failed("SPEECH_CHANGED: give ctx.transcriptKey, and zoom words of ctx.words that the plugin's own edits leave where they are")
+            }
+            .ZoomRanges { ranges: nz.mcp.zooms.ranges(project, derived.words, args.zooms)? }
+        }
         .Motion(args) => .ApplyMotion {
             clip_id: args.clip_id.clone(),
             range: if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None },

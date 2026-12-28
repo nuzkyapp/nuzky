@@ -13,6 +13,8 @@ pub shareable extern service Native {
     fn script_close(script: u64) = "nz_mcp_script_close"
     fn limit_memory(bytes: u64) = "nz_mcp_limit_memory"
     fn end_after(seconds: u32) = "nz_mcp_end_after"
+    fn library_size(name: [u8]) -> i64 = "nz_mcp_library_size"
+    fn library_read(name: [u8], from_: u64, mut out: [u8]) = "nz_mcp_library_read"
 }
 
 /// What Rust keeps in statics, for as long as the process runs. A unit that needs more adds a field with its start here.
@@ -29,21 +31,48 @@ struct Remembered {
     sandbox: Option<str> = .None
     /// Where a transcription asks for the speech model it lacks; none where nobody can be asked.
     ask_for_model: Option<std.sync.Sink<nz.mcp.transcript.ModelAsk>> = .None
+    /// Sounds that a search or a lookup found, so previewing and adding one needs no second request.
+    sounds: Vec<nz.mcp.sounds.Sound> = []
+    /// What yt-dlp printed for the latest video looked up.
+    lookup: Option<nz.mcp.videos.Lookup> = .None
+    /// The stickers, read once.
+    stickers: Option<std.sync.Shared<nz.mcp.stickers.StickerCatalog>> = .None
+    /// Who runs yt-dlp, which every thread that does has to know.
+    ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>
+    /// The thread that brings Nuzky's own yt-dlp up to date.
+    updating: Option<nz.mcp.youtube.Updating> = .None
+    /// Pictures still being drawn that nobody waits for any more.
+    drawings: nz.mcp.web_image.Drawings
+}
+
+priv fn Remembered.new(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Remembered {
+    Remembered { ytdlp: move ytdlp, drawings: nz.mcp.web_image.Drawings.new() }
+}
+
+priv fn Remembered.end(move r: Remembered) {
+    let Remembered { stickers, ytdlp, updating, drawings, ask_for_model, .. } = move r
+    if move ask_for_model is .Some(ask) { std.sync.Sink.release(move ask) }
+    if move stickers is .Some(catalog) { std.sync.Shared.release(move catalog) }
+    if move updating is .Some(update) { nz.mcp.youtube.Updating.end(move update) }
+    nz.mcp.web_image.Drawings.end(move drawings)
+    std.sync.Shared.release_mutex(move ytdlp)
 }
 
 /// One for the process, made in `main` and in each test. `share` gives another handle; each is released.
 pub struct Memory { priv held: std.sync.Shared<std.sync.Mutex<Remembered>> }
 
-pub fn Memory.new() -> Memory { Memory { held: std.sync.Shared.new_mutex(Remembered {}) } }
+pub fn Memory.new() -> Memory { Memory.beside(std.sync.Shared.new_mutex(nz.mcp.youtube.Runs {})) }
+
+/// A memory of its own for work that outlasts its caller, which knows only who runs yt-dlp.
+fn Memory.beside(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Memory {
+    Memory { held: std.sync.Shared.new_mutex(Remembered.new(move ytdlp)) }
+}
 
 pub fn Memory.share(m: Memory) -> Memory { Memory { held: m.held.share() } }
 
 pub fn Memory.release(move m: Memory) {
     let Memory { held } = move m
-    std.sync.Shared.release_mutex_with(move held, { move remembered =>
-        let Remembered { ask_for_model, .. } = move remembered
-        if move ask_for_model is .Some(ask) { std.sync.Sink.release(move ask) }
-    })
+    std.sync.Shared.release_mutex_with(move held, { move r => Remembered.end(move r) })
 }
 
 fn Memory.ask_for_model_with(m: Memory, move ask: std.sync.Sink<nz.mcp.transcript.ModelAsk>) {

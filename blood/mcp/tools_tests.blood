@@ -141,6 +141,33 @@ test "the tour's sample is told apart by its bytes" {
     }
 }
 
+test "an import that failed to save is finished under its request_id without adding its files twice" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "import-retry")?
+        defer temp.close_quiet()
+        let (path, backup) = ("${temp.path()}/project.nuzky", "${temp.path()}/backup")
+        std.sys.write_text("${temp.path()}/still.ppm", "P6\n2 2\n255\nabcdefghijkl")?
+        nz.session.write_json_atomic(path, nz.model.Project.new("import"))?
+        let backend = Backend.open(path, true, "${temp.path()}/cache")?
+        defer Backend.release(move backend)
+        let run = backend.call("begin_run", args("{\"label\":\"import\"}"))?.structured ?? nz.serde.Value.Null
+        let given = args("{\"run_id\":\"${run.text("run_id") ?? ""}\",\"paths\":[\"still.ppm\"],\"request_id\":\"import-once\"}")
+        std.sys.Fs.rename(path, backup)?
+        std.sys.Fs.create_dir(path)?
+        assert why_of(try backend.call("import_media", given.clone())).contains("SAVE_FAILED")
+        std.sys.Fs.remove_tree(path)?
+        std.sys.Fs.rename(backup, path)?
+        let first = backend.call("import_media", given.clone())?.structured ?? nz.serde.Value.Null
+        let again = backend.call("import_media", given.clone())?.structured ?? nz.serde.Value.Null
+        assert nz.mcp.json.has(first, "asset_ids") && nz.mcp.json.copy(first, "asset_ids") == nz.mcp.json.copy(again, "asset_ids")
+        assert std.json.decode<nz.model.Project>(std.sys.Fs.read_text(path)?)?.assets.len() == 1
+        assert backend.host.session.state()?.project.assets.len() == 1
+        let other = given.clone()
+        nz.mcp.json.set(mut other, "paths", nz.mcp.json.texts(["still.ppm", "still.ppm"]))
+        assert why_of(try backend.call("import_media", other)).starts_with("REQUEST_CONFLICT")
+    } }
+}
+
 namespace nz.mcp.inputs
 
 test "a clip maps its file times to the timeline only where it shows them" {

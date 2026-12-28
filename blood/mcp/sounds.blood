@@ -1,5 +1,395 @@
-/// The library of sounds: so far only what an agent asks for.
+/// The sound library: sound effects and songs built into Nuzky, and music and sounds found online through Openverse, or
+/// Freesound with the user's own key. Only CC0 and CC BY ever show, the licences that allow monetized videos. Searching
+/// sends the search text; previewing or adding a sound downloads that one file. Nothing from the project leaves the
+/// computer. Music from a YouTube link comes through the user's own yt-dlp (`nz.mcp.youtube`), and the user answers for its
+/// rights. A sound nobody has yet is made by ChatGPT from the user's words (`nz.agent.make_sound`).
 namespace nz.mcp.sounds
+
+/// What finding a sound and keeping its file needs.
+pub bundle Library = { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.mcp.Kept, nz.mcp.Native }
 
 @derive(nz.serde.Serde, Copy, Eq, Show)
 pub enum Kind { Music, Effect }
+
+/// A sound the library offers.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Sound {
+    /// `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>` or
+    /// `openai:<id>` for one made by ChatGPT.
+    pub id: str
+    pub kind: Kind
+    pub title: str
+    pub author: str
+    /// 0 when the source does not say.
+    pub duration_us: i64
+    /// None for music from a YouTube link, whose rights are the user's to check, and for a sound ChatGPT made.
+    pub license: Option<nz.model.License>
+    pub license_version: str
+    pub license_url: str
+    /// The sound's page at its source, where its licence can be checked; empty for built-in sounds.
+    pub url: str
+    /// "Built in", "Jamendo", "Freesound", "Wikimedia Commons"…
+    pub provider: str
+    /// The group of a built-in sound, such as "Whoosh".
+    pub category: Option<str>
+    /// What a built-in song feels like, such as "calm".
+    @nz.serde.Serde(skip: true)
+    pub mood: Option<str>
+    /// What gets downloaded, or the built-in file's name.
+    @nz.serde.Serde(ignore: true)
+    file: str
+    /// The file's type when its address does not end in it, as Jamendo's do not.
+    @nz.serde.Serde(ignore: true)
+    filetype: Option<str>
+}
+
+/// What export credits; nothing for music without a licence Nuzky knows.
+pub fn Sound.credit(s: Sound) -> Option<nz.model.Credit> {
+    let license = s.license?
+    let (source, id) = parted(s.id) ?? ("", s.id.clone())
+    .Some(nz.model.Credit {
+        source,
+        id,
+        title: s.title.clone(),
+        author: s.author.clone(),
+        license,
+        license_version: s.license_version.clone(),
+        license_url: s.license_url.clone(),
+        url: s.url.clone(),
+    })
+}
+
+/// One page of online results.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Page {
+    pub sounds: Vec<Sound>
+    pub more: bool
+    /// "Openverse" or "Freesound": the service the results come from, which the library names.
+    pub r#service: str
+}
+
+/// `source:id` in its two parts.
+fn parted(id: str) -> Option<(str, str)> {
+    let at = id.find(":") catch { std.NotFound { .. } => return .None }
+    .Some((id[0..at].clone(), id[at + 1..id.len()].clone()))
+}
+
+@derive(nz.serde.Serde)
+struct Packed {
+    id: str
+    file: str
+    title: str
+    category: str
+    kind: Kind
+    author: str
+    source: str
+    duration_us: i64
+    /// What a song feels like, for choosing it without hearing it.
+    mood: Option<str>
+    /// Checked against the embedded file by a test.
+    sha256: str
+}
+
+/// What assets/sounds/manifest.json says of the built-in sounds, whose files `native/library.c` holds.
+fn packed() -> Vec<Packed> needs { nz.mcp.Native } {
+    let manifest = std.text.from_utf8(nz.mcp.embedded.whole("sounds.json") ?? []) ?? ""
+    std.json.decode<Vec<Packed>>(manifest) ?? []
+}
+
+/// The moods there is a built-in song for.
+pub fn moods() -> Vec<str> needs { nz.mcp.Native } {
+    let all: Vec<str> = []
+    for p in packed() { if p.mood is .Some(mood) { all.push(mood.clone()) } }
+    all
+}
+
+/// The id of the built-in song that feels like `mood`.
+pub fn of_mood(mood: str) -> Option<str> needs { nz.mcp.Native } {
+    for p in packed() { if p.mood is .Some(m) && std.text.eq_ignore_ascii_case(m, mood) { return .Some("nuzky:${p.id}") } }
+    .None
+}
+
+/// The built-in sound effects and songs whose title, group, mood or id contains `words`, all of them for empty ones.
+pub fn built_in(words: str) -> Vec<Sound> needs { nz.mcp.Native } {
+    let query = nz.unicode.to_lowercase(nz.unicode.trim(words))
+    let found: Vec<Sound> = []
+    for p in packed() {
+        let says = nz.unicode.to_lowercase("${p.title}\n${p.category}\n${p.id}\n${p.mood ?? ""}").split("\n")
+        if !query.is_empty() && !says.any({ part => part.contains(query) }) { continue }
+        found.push(Sound {
+            id: "nuzky:${p.id}",
+            kind: p.kind,
+            title: p.title.clone(),
+            author: p.author.clone(),
+            duration_us: p.duration_us,
+            license: .Some(.Cc0),
+            license_version: "1.0",
+            license_url: "https://creativecommons.org/publicdomain/zero/1.0/",
+            url: p.source.clone(),
+            provider: BUILT_IN,
+            category: .Some(p.category.clone()),
+            mood: p.mood.clone(),
+            file: p.file.clone(),
+            filetype: .None,
+        })
+    }
+    found
+}
+
+const BUILT_IN: str = "Built in"
+
+/// Freesound needs the user's own key; it is kept beside the projects, readable only by the user.
+@derive(nz.serde.Serde, Default, Eq, Show)
+pub struct Settings {
+    pub freesound: bool = false
+    pub freesound_key: str = ""
+    /// The user read once that the rights to music from YouTube links are theirs to check.
+    pub youtube_rights: bool = false
+}
+
+/// What reading and keeping the library's settings needs.
+pub bundle Settling = { std.sys.Fs, std.Log, nz.sys.Notices, nz.sys.Vars, nz.model.edit.Ids }
+
+/// Nuzky's own folder for what projects use.
+pub fn data_dir() -> str needs { nz.sys.Vars } { nz.engine.data_dir() ?? nz.mcp.join(nz.agent.temp_dir(), "nuzky") }
+
+priv fn settings_path() -> str needs { nz.sys.Vars } { nz.mcp.join(data_dir(), "sound-library.json") }
+
+priv const SETTINGS: str = "Your sound library settings"
+
+pub fn settings() -> Settings needs { Settling } { nz.session.read_settings<Settings>(settings_path(), SETTINGS) ?? Settings {} }
+
+/// Why the settings `settings` returns are the default rather than the user's.
+pub fn settings_error() -> Option<str> needs { Settling } {
+    match try nz.session.read_settings<Settings>(settings_path(), SETTINGS) { .Ok(_) => .None, .Err(why) => .Some(why.full()) }
+}
+
+pub fn save_settings(settings: Settings) needs { Settling } fails { nz.model.Error } {
+    let key = nz.unicode.trim(settings.freesound_key).to_owned()
+    if key.len() > 128 || !all_ascii(key, { b => std.text.is_ascii_alnum(b) }) {
+        fail nz.mcp.failed("INVALID_KEY: a Freesound API key is letters and digits only")
+    }
+    let path = settings_path()
+    // Never over a file that cannot be read; one that is not valid is kept aside first.
+    let _ = nz.session.read_settings<Settings>(path, SETTINGS)?
+    std.sys.Fs.make_dir_all(data_dir()) catch { e => fail nz.mcp.io(e) }
+    let part = nz.mcp.with_extension(path, "${nz.model.edit.Ids.new_id()}.tmp")
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .CreateNew, 0o600) catch { e => fail unsaved(e) }
+    let wrote = try std.sys.Fs.write_all(file, std.json.encode(Settings { freesound_key: key, ..settings }))
+    std.sys.Fs.close_quiet(move file)
+    if wrote is .Err(e) { fail nz.mcp.io(e) }
+    std.sys.Fs.rename(part, path) catch { e => fail unsaved(e) }
+}
+
+priv fn unsaved(e: std.sys.IoError) -> nz.model.Error { nz.mcp.io(e).context("Saving sound library settings") }
+
+/// Remembers that the user read the notice about the rights to music from YouTube links.
+pub fn confirm_youtube_rights() needs { Settling } fails { nz.model.Error } { save_settings(Settings { youtube_rights: true, ..settings() })? }
+
+fn all_ascii(text: str, fits: (u8) -> bool) -> bool {
+    for i in 0..text.len() { if !fits(text.byte(i)) { return false } }
+    true
+}
+
+/// Text from a catalogue as one short line, within what a project may hold.
+fn line(text: Option<str>, max: u64) -> str {
+    let plain = ""
+    for c in (text ?? "").chars() { if nz.unicode.char.is_control(c) { plain.push(" ") } else { plain.push_char(c) } }
+    first_chars(nz.mcp.json.in_one_line(plain), max)
+}
+
+fn first_chars(text: str, max: u64) -> str {
+    let (out, count) = ("", 0u64)
+    for c in text.chars() {
+        if count == max { break }
+        out.push_char(c)
+        count += 1
+    }
+    out
+}
+
+/// `text`, or `other` when it is empty.
+fn text_or(text: str, other: str) -> str { if text.is_empty() { other.clone() } else { text.clone() } }
+
+/// Keeps what came from a search, so preview and add need no second request.
+fn remember(sounds: [Sound]) needs { nz.mcp.Kept } {
+    nz.mcp.remembered({ mut m =>
+        if m.sounds.len() > 2000 { m.sounds.clear() }
+        for sound in sounds {
+            m.sounds.retain({ other => other.id != sound.id })
+            m.sounds.push(sound.clone())
+        }
+    })
+}
+
+/// The sound behind an id from `search` or `built_in`, checked again at its source when it was not found in this session.
+pub fn sound(id: str, stopped: () -> bool) -> Sound needs { Library } fails { nz.model.Error } {
+    let seen = nz.mcp.remembered({ mut m => m.sounds.find({ s => s.id == id }) })
+    if seen is .Some(known) { return known.clone() }
+    let unknown = nz.mcp.failed("SOUND_UNKNOWN: ${nz.unicode.quoted(id)} is not a sound id from search_sounds")
+    let .Some((source, name)) = parted(id) else { fail unknown }
+    if source == "nuzky" {
+        let all = built_in("")
+        return all.find({ s => s.id == id }) ?? fail unknown
+    }
+    if source == "openverse" && name.len() == 36 && all_ascii(name, { b => std.text.is_ascii_hexdigit(b) || b == '-' }) {
+        return openverse_sound(name)?
+    }
+    if source == "freesound" && !name.is_empty() && name.len() < 20 && all_ascii(name, { b => std.text.is_ascii_digit(b) }) {
+        return freesound_sound(name)?
+    }
+    if source == "youtube" { return youtube_sound(name, stopped)? }
+    if source == MADE { return saved_made(name) ?? fail unknown }
+    fail unknown
+}
+
+/// Where downloaded and built-in sounds live once a project uses them: not a cache, since the projects point at these files.
+pub fn library_dir() -> str needs { nz.sys.Vars } { nz.mcp.join(data_dir(), "sounds") }
+
+/// A safe file name for the sound, keeping the extension of what was downloaded.
+fn file_name(sound: Sound) -> str {
+    let stem = ""
+    for c in sound.id.chars() {
+        let safe = c < 128 && (std.text.is_ascii_alnum(c.to_u8()) || c == '-' || c == '_')
+        if safe { stem.push_char(c) } else { stem.push("-") }
+    }
+    let path = sound.file.split("?")[0].split("#")[0].clone()
+    let ending: Option<str> = match try path.rfind(".") { .Ok(at) => .Some("${path[at + 1..path.len()]}"), .Err(_) => .None }
+    "$stem.${known(ending) ?? known(named(sound.filetype)) ?? "audio"}"
+}
+
+/// Openverse calls Jamendo's MP3s "mp32".
+priv fn named(filetype: Option<str>) -> Option<str> { .Some(std.text.ascii_lower_str(filetype?).replace("mp32", "mp3")) }
+
+priv fn known(given: Option<str>) -> Option<str> {
+    let ending = std.text.ascii_lower_str(given?)
+    if ending is "mp3" | "ogg" | "opus" | "wav" | "flac" | "m4a" | "aac" | "webm" { .Some(ending) } else { .None }
+}
+
+/// Writes through a temporary file beside `path`, so a file there is always whole.
+pub fn publish(path: str, write: (std.os.Fd) -> () fails E) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error, E } {
+    let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("A file needs a directory") }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
+    let part = nz.mcp.join(folder, ".nuzky-part-${nz.model.edit.Ids.new_id()}")
+    errdefer nz.mcp.discard(part)
+    fill(part, write)?
+    std.sys.Fs.rename(part, path) catch { e => fail unfinished(e) }
+}
+
+priv fn fill(part: str, write: (std.os.Fd) -> () fails E) needs { std.sys.Fs } fails { nz.model.Error, E } {
+    let file = std.sys.Fs.open(part, .Truncate) catch { e => fail unfinished(e) }
+    defer std.sys.Fs.close_quiet(move file)
+    write(file)?
+    std.sys.Fs.sync(file, .Stable) catch { e => fail unfinished(e) }
+}
+
+priv fn unfinished(e: std.sys.IoError) -> nz.model.Error { nz.mcp.io(e).context("Saving the file") }
+
+/// `publish` of bytes that are here already.
+pub fn publish_bytes(path: str, bytes: [u8]) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    publish(path, { file => std.sys.Fs.write_all(file, bytes) catch { e => fail nz.mcp.io(e) } })?
+}
+
+/// `publish` of a copy of the file `from_`.
+pub fn publish_copy(path: str, from_: str) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let given = std.sys.Fs.open(from_, .Read) catch { e => fail nz.mcp.io(e) }
+    defer std.sys.Fs.close_quiet(move given)
+    publish(path, { file => copy(given, file)? })?
+}
+
+priv fn copy(given: std.os.Fd, file: std.os.Fd) needs { std.sys.Fs } fails { nz.model.Error } {
+    let bytes = std.bytes.Bytes.with_capacity(COPY_AT_ONCE)
+    loop {
+        bytes.clear()
+        let read = std.sys.Fs.read_some_max(given, mut bytes, COPY_AT_ONCE) catch { e => fail nz.mcp.io(e) }
+        if read == 0 { break }
+        std.sys.Fs.write_all(file, bytes.view_of()) catch { e => fail nz.mcp.io(e) }
+        continue()
+    }
+}
+
+priv const COPY_AT_ONCE: u64 = 1_048_576
+
+fn stopped_download() -> nz.model.Error { nz.mcp.failed("CANCELLED: the download stopped") }
+
+/// The sound as a local file: a built-in one in the library, a downloaded one in `cache_dir` until a project uses it. A file
+/// already there is used again. `cancelled` stops this within 100 ms even while a server keeps silent, and leaves nothing
+/// behind.
+pub fn fetch(id: str, cache_dir: str, cancelled: () -> bool, progress: (f32) -> ()) -> (str, Sound) needs { Library } fails { nz.model.Error } {
+    let done = try fetch_here(id, cache_dir, cancelled, progress)
+    if done.is_err() && cancelled() { fail stopped_download() }
+    done?
+}
+
+priv fn fetch_here(id: str, cache_dir: str, cancelled: () -> bool, progress: (f32) -> ()) -> (str, Sound) needs { Library } fails { nz.model.Error } {
+    let sound = sound(id, cancelled)?
+    if sound.provider == BUILT_IN {
+        let path = nz.mcp.join(nz.mcp.join(library_dir(), "nuzky"), sound.file)
+        let bytes = nz.mcp.embedded.whole(sound.file) ?? fail nz.mcp.failed("Built-in sound missing")
+        if !holds(path, bytes) { publish_bytes(path, bytes)? }
+        return (path, sound)
+    }
+    let library = nz.mcp.join(library_dir(), file_name(sound))
+    if nz.mcp.is_file(library) { return (library, sound) }
+    let path = nz.mcp.join(nz.mcp.join(cache_dir, "sounds"), file_name(sound))
+    if nz.mcp.is_file(path) { return (path, sound) }
+    if parted(sound.id) is .Some((source, video)) && source == "youtube" {
+        if !settings().youtube_rights {
+            fail nz.mcp.failed("RIGHTS_UNCONFIRMED: before the first song from a YouTube link, the user must agree that they are responsible for the rights to the music and for following YouTube's terms")
+        }
+        let info = nz.mcp.videos.fresh_info(video)
+        nz.mcp.youtube.download(video, nz.mcp.youtube.SOUND, path, info, MAX_FILE_BYTES, cancelled, progress)?
+    } else {
+        download(sound, path, cancelled, progress)?
+    }
+    (path, sound)
+}
+
+/// Whether the file at `path` is `bytes`.
+fn holds(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.read(path) { .Ok(kept) => std.bytes.eq(kept, bytes), .Err(_) => false }
+}
+
+/// The sound as a project asset, its file moved from the cache into the library first, since a cache may be emptied while the
+/// project still needs the file.
+pub fn asset(id: str, cache_dir: str, cancelled: () -> bool, progress: (f32) -> ()) -> nz.model.Asset
+    needs { Library, nz.ff.Ff } fails { nz.model.Error } {
+    let (fetched, sound) = fetch(id, cache_dir, cancelled, progress)?
+    if cancelled() { fail stopped_download() }
+    let library = library_dir()
+    let path = fetched.clone()
+    if !fetched.starts_with("$library/") {
+        path = nz.mcp.join(library, file_name(sound))
+        if !nz.mcp.is_file(path) { publish_copy(path, fetched)? }
+    }
+    let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch {
+        e => fail nz.mcp.failed("SOUND_UNAVAILABLE: ${sound.title} is not a sound file Nuzky can play (${e.full()})")
+    }
+    if !(asset.kind is .Audio) { fail nz.mcp.failed("SOUND_UNAVAILABLE: ${sound.title} is not a sound file") }
+    if sound.id.starts_with("youtube:") { save_details(sound, path)? }
+    asset.name = sound.title.clone()
+    asset.credit = sound.credit()
+    asset
+}
+
+/// The asset of a project that already holds this sound, so adding it again places another clip.
+pub fn existing(assets: [nz.model.Asset], id: str) -> Option<nz.model.Asset> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let (source, name) = parted(id)?
+    // Music from YouTube and a sound ChatGPT made have no credit: they are the files in the library named after them.
+    let kept: Option<str> = if source == "youtube" || source == MADE { try nz.sys.Machine.real_path(library_dir()) } else { .None }
+    for a in assets {
+        if !(a.kind is .Audio) { continue }
+        // Footage credits its source too, such as the tour's sample video from YouTube.
+        let credited = if a.credit is .Some(c) { c.source == source && c.id == name } else { false }
+        let linked = kept.is_some() && nz.mcp.parent(a.path) == kept && stem(a.path) == "$source-$name"
+        if (credited || linked) && nz.mcp.is_file(a.path) { return .Some(a.clone()) }
+    }
+    .None
+}
+
+/// The file's name without its last extension.
+priv fn stem(path: str) -> str {
+    let name = nz.mcp.file_name(path) ?? ""
+    let dot = name.rfind(".") ?? 0
+    if dot > 0 { name[0..dot].clone() } else { name }
+}

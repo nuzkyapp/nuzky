@@ -1,0 +1,46 @@
+namespace nz.mcp.stickers
+
+test "the sticker pack is whole and every drawing in it reads" {
+    provide { nz.mcp.Native, nz.foreign.Native, nz.sys.Sys, nz.sys.Machine.Live } {
+        let all = read()
+        std.test.assert_eq("pack", nz.sys.sha256(nz.mcp.embedded.whole("stickers.pack") ?? []), all.pack_sha256)
+        let (seen, count) = (Set.new<str>(), 0u64)
+        for index in 0..all.frames.len() {
+            let frame = all.frame(index)?
+            for group in all.groups {
+                for item in group.items {
+                    for i in 0..=item.alternates.len() {
+                        let pick: view StickerItem = if i == 0 { item } else { item.alternates[i - 1] }
+                        if pick.art[0] != index { continue }
+                        std.test.assert_msg(seen.insert(pick.key.clone()), pick.key)
+                        count += 1
+                        nz.foreign.svg.Svg.close(nz.foreign.svg.Svg.open(drawing(pick, frame)?)?)
+                    }
+                }
+            }
+        }
+        let listed = 0u64
+        for group in all.groups { for item in group.items { listed += 1 + item.alternates.len() } }
+        assert count == listed && count > 3000
+        assert nz.mcp.embedded.part("stickers.pack", std.u64.MAX, 2) is .None && nz.mcp.embedded.part("click-sharp.ogg", 1, 439) is .None
+    }
+}
+
+test "a sticker's picture is never written again and its asset is reused" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "stickers")?
+        defer temp.close_quiet()
+        let dir = "${temp.path()}/stickers"
+        let pick = find("🔥")?
+        assert file_name(pick, "<svg/>") == "1f525-d4dc56669143-1024.png"
+        let first = prepare_in(pick, [], 123_456, .None, .None, dir)?
+        let .AddAssets { assets } = first.edits[0] else { return std.test.fail_msg("no asset") }
+        let asset = assets[0].clone()
+        assert asset.name == "Fire" && asset.credit is .None && asset.width == 1024 && asset.height == 1024
+        let again = prepare_in(pick, [asset.clone()], 456_789, .Some(2_000_000), .None, dir)?
+        assert again.edits == [nz.model.edit.EditCmd.AddSticker { asset_id: asset.id.clone(), start_us: 456_789, duration_us: .Some(2_000_000), transform: .None }]
+        std.sys.write_text(asset.path, "existing project pixels")?
+        let _ = picture(pick, dir)?
+        assert std.sys.Fs.read_text(asset.path)? == "existing project pixels"
+    } }
+}

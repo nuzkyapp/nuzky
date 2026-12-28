@@ -35,5 +35,18 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Relink, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("relink_media") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Relink, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let path = b.resolve(args.path)
+    nz.mcp.ensure_file(path)?
+    let real = nz.sys.Machine.real_path(path) catch { e => fail nz.mcp.io(e) }
+    let assets = nz.session.relink(state.project, args.asset_id, real, { (file: str, id: str) -> Result<nz.model.Asset, nz.model.Error> => read(file, id) })?
+    let ids: Vec<str> = [a.id.clone() for a in assets]
+    let result = b.host.session.apply_edits(args.run_id, nz.model.edit.Ids.new_id(), [.RelinkAssets { assets }], state.unchanged())?
+    nz.mcp.json.object([("revision", nz.mcp.json.count(result.stamp.revision)), ("asset_ids", nz.mcp.json.texts(ids))])
+}
+
+priv fn read(path: str, id: str) -> Result<nz.model.Asset, nz.model.Error> needs { nz.engine.media.Probing } {
+    match try nz.engine.media.probe(path, id) { .Ok(asset) => .Ok(asset), .Err(why) => .Err(nz.mcp.videos.of_engine(why)) }
+}
