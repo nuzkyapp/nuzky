@@ -5,6 +5,9 @@
 # A folder called *.app becomes a macOS app that runs on its own: with its icon, fonts, licences, document types, the
 # `nuzky` command and the libraries it links or opens, signed only ad hoc. It is neither installed nor opened, so the system does not know it:
 #   scripts/blood-app.sh nz.nuzky ~/Desktop/Nuzky.app --release
+#
+# NUZKY_APART=nuzky-blood makes a copy to try beside the installed Nuzky: called as its folder is, with its data and cache in
+# folders of that name, without updates, and without taking over Nuzky's files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 package=$1 out=$2
@@ -20,7 +23,7 @@ else
 fi
 PATH="$HOME/.blood/bin:$PATH" blood build "$package" --emit cdylib "$@" -o "$libraries/libnuzky.dylib"
 install_name_tool -id @rpath/libnuzky.dylib "$libraries/libnuzky.dylib" 2> /dev/null
-cc -std=c23 -Wall -Wextra -mmacosx-version-min=15.0 blood/app/program/main.c -L"$libraries" -lnuzky -Wl,-rpath,"$rpath" -o "$programs/nuzky-app"
+cc -std=c23 -Wall -Wextra ${NUZKY_APART:+"-DNUZKY_APART=\"$NUZKY_APART\""} -mmacosx-version-min=15.0 blood/app/program/main.c -L"$libraries" -lnuzky -Wl,-rpath,"$rpath" -o "$programs/nuzky-app"
 if [[ $out != *.app ]]; then
   codesign --force --sign - "$libraries/libnuzky.dylib" 2> /dev/null
   exit
@@ -47,6 +50,12 @@ done
 version=$(node -p "require('./src-tauri/tauri.conf.json').version")
 commit=$(git rev-parse --short=7 HEAD 2> /dev/null || echo unknown)
 sed "s/@VERSION@/$version/; s/@SHORT@/${version%%-*}/; s/@COMMIT@/$commit/" blood/app/program/Info.plist > "$out/Contents/Info.plist"
+if [[ -n ${NUZKY_APART:-} ]]; then
+  name=$(basename "$out" .app)
+  plutil -replace CFBundleIdentifier -string "app.nuzky.apart.$NUZKY_APART" "$out/Contents/Info.plist"
+  for key in CFBundleName CFBundleDisplayName; do plutil -replace "$key" -string "$name" "$out/Contents/Info.plist"; done
+  for key in CFBundleDocumentTypes UTExportedTypeDeclarations; do plutil -remove "$key" "$out/Contents/Info.plist"; done
+fi
 plutil -lint -s "$out/Contents/Info.plist"
 printf 'APPL????' > "$out/Contents/PkgInfo"
 
