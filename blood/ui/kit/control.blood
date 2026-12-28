@@ -1,0 +1,418 @@
+namespace nz.ui.kit
+
+/// What all controls have in common.
+pub struct Hit<M> {
+    pub role: Role = .Button
+    /// Why it cannot be used now. It stays reachable from the keyboard and says so there and in its tooltip.
+    pub off: Option<str> = .None
+    /// Whether it is on, chosen or checked; None for what has no such state.
+    pub on: Option<bool> = .None
+    pub value: str = ""
+    pub tip: str = ""
+    /// Space presses it, also while Space plays the preview: for a switch, a checkbox or an item of a menu.
+    pub space: bool = false
+    /// Keys of its own while it has the keyboard.
+    pub keys: Vec<Key<M>> = []
+    /// The controls that are one stop for Tab, and whether this one is where Tab lands.
+    pub group: ui.Id = ui.Id.none()
+    pub home: bool = false
+    /// While it is off the keyboard passes it by, as a slider, a field and a checkbox do; a button stays reachable.
+    pub skip: bool = false
+    /// How far outside its edge the focus outline runs.
+    pub ring: f32 = 1.0
+    /// The corners of the focus outline, when the box itself has none.
+    pub ring_radius: Option<f32> = .None
+    size: Option<(f32, f32)> = .None
+    axis: Axis = .Row
+}
+
+/// A key of a control and what it does.
+pub struct Key<M> { pub key: ui.KeyIn, pub shift: bool = false, act: Act<M> }
+
+/// A key that sends a message while the control has the keyboard.
+pub fn on_key<M: std.Storable + std.Clone>(key: ui.KeyIn, move msg: M) -> Key<M> { Key<M> { key, act: .Say { msg: move msg } } }
+
+@derive(Copy) struct Stand { hit: ui.Id, over: bool, down: bool, focused: bool }
+
+fn Ui.stand<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, off: bool) -> Stand {
+    let box = u.child_id(key)
+    let hit = box.child("hit")
+    let over = !off && u.v.hover_within(box)
+    Stand { hit, over, down: over && u.mem.pressed == hit, focused: u.mem.focus == hit && u.mem.focus_seen }
+}
+
+fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, ui.Group) {
+    let axis = how.axis
+    let (g, ground) = u.open_hit(key, name, lay, s, move how, move act)
+    let inner = u.open_inside(lay, s, axis, ground)
+    (move g, move inner)
+}
+
+fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
+    let Hit { role, off, on, value, tip, space, keys, group, home, skip, ring, ring_radius, size, axis: _ } = move how
+    let outside = u.place()
+    let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
+        if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
+    } else { .None }
+    let plain = Lay { shine: if size is .Some(_) { lay.shine } else { CLEAR }, pad: Edges {}, gap: 0.0, min_w: lay.min_w, ..lay }
+    let shining = exact is .Some(_) && lay.shine.a > 0.0
+    let (st, fill) = u.surface(Lay { shine: lay.shine, ..plain }, shining)
+    let b = Lay { pad: Edges {}, gap: 0.0, ..lay }.box(outside.axis)
+    b.style = u.v.style(st)
+    let g = u.v.open_stack(key, b)
+    let ix = u.places.len() - 1
+    u.places[ix].count = outside.count + 1
+    if exact is .Some((w, h)) {
+        if shining { u.shine(lay, fill, w, h) }
+        if s.focused { u.ring(w, h, ring_radius ?? lay.radius, ring) }
+    }
+    let clear = u.v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    let dead = off is .Some(_)
+    u.v.button_box("hit", name, .Fill, .Fill, clear, if dead { Act<M>.Own { own: .Nothing } } else { act.clone() })
+    if dead && skip { u.v.describe(ui.DISABLED, value) }
+    else if off is .Some(why) { u.v.describe(0u8, "dimmed, $why") }
+    else if role == .Switch { u.v.describe_switch(on ?? false) }
+    else if role == .Radio || role == .Tab { u.v.describe_radio(on ?? false) }
+    else if on is .Some(is_on) { u.v.describe(if is_on { ui.CHECKED } else { 0u8 }, value) }
+    else if value != "" { u.v.describe(0u8, value) }
+    if !dead {
+        if space { u.v.on_key(.Space, ui.Mods {}, act.clone()) }
+        for k in move keys {
+            let Key { key: pressed, shift, act: does } = move k
+            u.v.on_key(pressed, ui.Mods { shift }, move does)
+        }
+    }
+    if !u.v.is_probe {
+        if !dead || !skip { u.frame.stops.push(Stop { id: s.hit, group, home, layer: outside.layer }) }
+        u.frame.keys.push((key.clone(), s.hit))
+        u.held_by(s.hit)
+        let _ = u.see(Seen { id: s.hit, key: key.clone(), role, name: name.clone(), value: move value, off: off.clone(), on })
+        let says = if off is .Some(why) { why.clone() } else { move tip }
+        u.tip_for(s.hit, says, dead)
+    }
+    (move g, fill)
+}
+
+fn Ui.open_inside<M: std.Storable + std.Clone>(mut u: Ui<M>, lay: Lay, s: Stand, axis: Axis, ground: Ink) -> ui.Group {
+    let outside = u.place()
+    u.v.spacer_styled("own-ring", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 }, u.v.style(ui.Style { focus_for: s.hit }))
+    let inside = Lay { w: if lay.w is .Hug | .Auto && outside.axis != .Col { Len.Hug } else if lay.w == .Hug { .Hug } else { .Fill }, h: if lay.h is .Hug | .Auto { .Hug } else { .Fill }, gap: lay.gap, pad: lay.pad, align: lay.align, justify: lay.justify }
+    let ib = inside.box(.Stack)
+    let inner = if axis == .Col { u.v.open_col("in", ib) } else if axis == .Stack { u.v.open_stack("in", ib) } else { u.v.open_row("in", ib) }
+    u.places.push(Place { id: s.hit, axis, ground, count: 0, lit: s.over, ..outside })
+    inner
+}
+
+fn Ui.shut_control<M: std.Storable + std.Clone>(mut u: Ui<M>, move g: ui.Group, move inner: ui.Group) {
+    u.last = u.place().id
+    u.places.truncate(u.places.len() - 1)
+    u.v.end(move inner)
+    u.v.end(move g)
+}
+
+/// Anything drawn that can be pressed: a card, a tile, a row of a list. `name` is what a screen reader says; `body` draws
+/// it, and texts and icons with a `hover` colour take it while the pointer is over the whole. Controls inside it work on
+/// their own. `Ui.pointed` tells a drawing the same.
+@inline
+pub fn Ui.press<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, body: |mut Ui<M>| -> ()) {
+    let how_now = u.under_lock(move how)
+    let s = u.stand(key, how_now.off is .Some(_))
+    let (g, inner) = u.open_control(key, name, Lay { dim: 1.0, ..lay }, s, move how_now, .Say { msg: move msg })
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+}
+
+/// A drag of `Ui.grab`: `x` and `y` in the window, `dx` and `dy` since it began, `box` where the control stood then.
+@derive(Copy) pub struct Drag { pub kind: ui.DragKind, pub x: f32, pub y: f32, pub dx: f32, pub dy: f32, pub box: ui.Rect }
+
+/// Something that can be dragged as well as pressed, such as a clip, a handle or a card: `press` with `drag`, which gets
+/// the start, each move, the end and a cancel. A drag ends without a press. `msg` is for a press and for the keyboard.
+@inline
+pub fn Ui.grab<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, drag: |Drag| -> Option<M>, body: |mut Ui<M>| -> ()) {
+    let how_now = u.under_lock(move how)
+    let dead = how_now.off is .Some(_)
+    let s = u.stand(key, dead)
+    let axis = how_now.axis
+    let (g, ground) = u.open_hit(key, name, lay, s, move how_now, .Say { msg: move msg })
+    if !dead {
+        u.v.on_drag { ev => match drag(Drag { kind: ev.kind, x: ev.x, y: ev.y, dx: ev.dx, dy: ev.dy, box: ev.rect }) {
+            .Some(m) => Option<Act<M>>.Some(.Say { msg: move m })
+            .None => .None
+        } }
+    }
+    let inner = u.open_inside(lay, s, axis, ground)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+}
+
+/// A control that hears every key while it has the keyboard, to record a shortcut: `heard` gets each press and answers what
+/// it means, None for a key it leaves alone. `msg` is for a press of the pointer.
+@inline
+pub fn Ui.key_catcher<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, heard: |nz.ui.keys.Press| -> Option<M>, body: |mut Ui<M>| -> ()) {
+    let axis = how.axis
+    let s = u.stand(key, false)
+    let (g, ground) = u.open_hit(key, name, lay, s, move how, .Say { msg: move msg })
+    u.v.on_input { move e =>
+        let p: Option<nz.ui.keys.Press> = match e.kind {
+            .Key { key: pressed, .. } => .Some(nz.ui.keys.Press { key: pressed, mods: e.mods })
+            .Text { text } => typed_key(text, e.mods)
+            _ => .None
+        }
+        let means: Option<M> = if p is .Some(press) { heard(press) } else { .None }
+        match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Both { own: .Keyed, msg: move m }), .None => .Pass }
+    }
+    let inner = u.open_inside(lay, s, axis, ground)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+}
+
+fn typed_key(text: str, mods: ui.Mods) -> Option<nz.ui.keys.Press> {
+    if text.char_count() != 1 { return .None }
+    let ch: u32 = 0
+    for c in text.chars() { let n: u32 = c; ch = n }
+    .Some(nz.ui.keys.Press { key: .Char { ch }, mods })
+}
+
+fn Ui.under_lock<M: std.Storable + std.Clone>(u: Ui<M>, move how: Hit<M>) -> Hit<M> {
+    if u.locked_by() is .Some(why) { how.off = .Some(why) }
+    how
+}
+
+/// Whether the pointer is over the control being drawn.
+pub fn Ui.pointed<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.place().lit }
+
+fn Ui.dimmed<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {
+    if !on { return }
+    let ix = u.places.len() - 1
+    let p = u.places[ix]
+    u.dims.truncate(p.dims)
+    u.dims.push(Dim { ground: p.ground, a: 0.4 })
+    u.places[ix].dims = p.dims + 1
+}
+
+fn Ui.undim<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {
+    if !on { return }
+    let ix = u.places.len() - 1
+    u.places[ix].dims = u.places[ix].dims - 1
+}
+
+@derive(Copy, Eq, Show) pub enum Look { Primary, Secondary, Ghost, Plain, Danger, Bar, Accent }
+
+pub struct ButtonSpec {
+    pub look: Look = .Secondary
+    /// Capsule shape, for toolbars and a dialog's footer.
+    pub pill: bool = false
+    pub icon: Option<Icon> = .None
+    /// An icon after the words, such as a chevron.
+    pub after: Option<Icon> = .None
+    pub icon_size: f32 = 15.0
+    pub off: Option<str> = .None
+    pub tip: str = ""
+    /// What a screen reader says in place of the words, when they need the object ("Generate captions").
+    pub name: str = ""
+    pub w: Len = .Hug
+    pub h: f32 = 32.0
+    pub size: f32 = 13.0
+    /// The room at the sides: 12, or 14 in a pill.
+    pub side: Option<f32> = .None
+    pub weight: Option<Weight> = .None
+    pub gap: f32 = 6.0
+}
+
+@derive(Copy) struct Skin { lay: Lay, ink: Ink, weight: Weight }
+
+fn Look.skin(l: Look, over: bool, off: bool) -> Skin {
+    let edge = Lay { line: white(0.07), shine: white(0.07) }
+    match l {
+        .Primary => Skin {
+            lay: Lay { fill: if over { Ink { rgb: 0x0064c8 } } else { ACCENT_STRONG }, shine: white(if off { 0.12 } else { 0.2 }), shadow: if off { Shadow {} } else { Shadow { dy: 1.0, blur: 3.0, a: 0.45 } } }
+            ink: white(1.0)
+            weight: .Semibold
+        }
+        .Secondary => Skin { lay: Lay { fill: white(if over { 0.14 } else { 0.09 }), ..edge }, ink: FG, weight: .Medium }
+        .Ghost => Skin { lay: Lay { fill: if over { white(0.08) } else { CLEAR } }, ink: if over { FG } else { MUTED }, weight: .Medium }
+        .Plain => Skin { lay: Lay { fill: white(if over { 0.12 } else { 0.06 }) }, ink: FG, weight: .Medium }
+        .Danger => Skin { lay: Lay { fill: DANGER.fade(if over { 0.25 } else { 0.15 }), line: DANGER.fade(0.4) }, ink: DANGER, weight: .Medium }
+        .Bar => {
+            let bar = Lay {}.bar()
+            Skin { lay: Lay { fill: white(if over { 0.13 } else { 0.075 }), ..bar }, ink: FG, weight: .Medium }
+        }
+        .Accent => Skin { lay: Lay { fill: ACCENT.fade(if over { 0.22 } else { 0.16 }), line: ACCENT.fade(0.45) }, ink: FG, weight: .Semibold }
+    }
+}
+
+/// A button: `Button`.
+pub fn Ui.button<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move msg: M, spec: ButtonSpec = ButtonSpec {}) {
+    u.button_with(key, label, .Say { msg: move msg }, spec, false)
+}
+
+/// A button that opens a menu; whether it is open: `if u.opener(..) { u.menu(..) }`.
+pub fn Ui.opener<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, spec: ButtonSpec = ButtonSpec {}) -> bool {
+    let id = u.child_id(key).child("hit")
+    let open = u.menu_of(id)
+    u.button_with(key, label, u.opens(id, false), spec, open)
+    open
+}
+
+fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move act: Act<M>, spec: ButtonSpec, held: bool) {
+    let how = u.under_lock(Hit<M> { off: spec.off.clone(), tip: spec.tip.clone() })
+    let off = how.off is .Some(_)
+    let s = u.stand(key, off)
+    let skin = spec.look.skin(s.over || held, off)
+    let look = Type { size: spec.size, weight: spec.weight ?? skin.weight, ink: skin.ink }
+    let side = spec.side ?? (if spec.pill { 14.0 } else { 12.0 })
+    let words = if label == "" { 0.0 } else { u.width_of(label, look) }
+    let inner = words
+    if spec.icon is .Some(_) { inner += spec.icon_size + (if label == "" { 0.0 } else { spec.gap }) }
+    if spec.after is .Some(_) { inner += spec.icon_size + spec.gap }
+    let w = half(inner + side * 2.0)
+    let wide: Option<f32> = match spec.w { .Hug | .Auto => .Some(w), .Px(pt) => .Some(pt), .Fill => .None }
+    how.size = if wide is .Some(pt) { .Some((pt, spec.h)) } else { .None }
+    let lay = Lay { w: if wide is .Some(pt) { Len.Px(pt) } else { .Fill }, h: .Px(spec.h), radius: if spec.pill { ROUND } else { 8.0 }, gap: spec.gap, align: .Center, justify: .Center, ..skin.lay }
+    if s.down { lay.fill = lay.fill.over(u.place().ground).brightness(0.9) }
+    u.dimmed(off)
+    let (g, row) = u.open_control(key, if spec.name == "" { label } else { spec.name }, lay, s, move how, move act)
+    let ink = if s.down { look.ink.brightness(0.9) } else { look.ink }
+    if spec.icon is .Some(i) { u.icon(i, size: spec.icon_size, ink: ink) }
+    if label != "" { u.words(label, Type { ink, ..look }) }
+    if spec.after is .Some(i) { u.icon(i, size: spec.icon_size, ink: ink) }
+    u.shut_control(move g, move row)
+    u.undim(off)
+}
+
+fn Ui.words<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type) {
+    u.label(text, look)
+    if !u.v.is_probe && u.mem.recording { let _ = u.frame.seen.pop() ?? Seen { id: u.last, key: "", role: .Text } }
+}
+
+fn half(v: f32) -> f32 { std.f32.round(v * 2.0) / 2.0 }
+
+pub struct IconSpec {
+    /// Makes it a toggle button, `accent` while on.
+    pub on: Option<bool> = .None
+    pub round: bool = false
+    /// `muted` at rest.
+    pub quiet: bool = false
+    pub off: bool = false
+    pub size: f32 = 16.0
+    pub box: f32 = 32.0
+    pub ink: Option<Ink> = .None
+    /// The plate shows as if the pointer were over it, as while its menu is open.
+    pub held: bool = false
+}
+
+/// An icon-only button: `IconButton`. `name` is its tooltip and what a screen reader says, and says why while `off`
+/// ("Split: move the playhead over a clip").
+pub fn Ui.icon_button<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, icon: Icon, move msg: M, spec: IconSpec = IconSpec {}) {
+    u.icon_button_with(key, name, icon, .Say { msg: move msg }, spec)
+}
+
+/// An icon that opens a menu; whether it is open, as `opener`.
+pub fn Ui.icon_opener<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, icon: Icon, spec: IconSpec = IconSpec {}) -> bool {
+    let id = u.child_id(key).child("hit")
+    let open = u.menu_of(id)
+    u.icon_button_with(key, name, icon, u.opens(id, false), IconSpec { held: spec.held || open, ..spec })
+    open
+}
+
+fn Ui.icon_button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, icon: Icon, move act: Act<M>, spec: IconSpec) {
+    let how = u.under_lock(Hit<M> { off: if spec.off { .Some(name.clone()) } else { .None }, on: spec.on, tip: name.clone(), size: .Some((spec.box, spec.box)) })
+    let off = how.off is .Some(_)
+    let s = u.stand(key, off)
+    let on = spec.on ?? false
+    let over = s.over || spec.held
+    let rest = if off || spec.quiet { MUTED } else { FG.fade(0.8) }
+    let ink = if on { ACCENT } else if over { FG } else { spec.ink ?? rest }
+    if s.down { ink = ink.brightness(0.75) }
+    let lay = Lay { w: .Px(spec.box), h: .Px(spec.box), radius: if spec.round { ROUND } else { 8.0 }, align: .Center, justify: .Center, fill: if on { ACCENT.fade(0.18) } else if over { white(0.08) } else { CLEAR } }
+    u.dimmed(off)
+    let (g, row) = u.open_control(key, name, lay, s, move how, move act)
+    u.icon(icon, size: spec.size, ink: ink)
+    u.shut_control(move g, move row)
+    u.undim(off)
+}
+
+pub struct ChipSpec { pub tint: Option<Ink> = .None, pub off: Option<str> = .None, pub tip: str = "" }
+
+/// A 26 px capsule that toggles, as the kinds of sound effects: `Chip`.
+pub fn Ui.chip<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, move msg: M, spec: ChipSpec = ChipSpec {}) {
+    let how = u.under_lock(Hit<M> { off: spec.off.clone(), on: .Some(on), tip: spec.tip.clone() })
+    let off = how.off is .Some(_)
+    let s = u.stand(key, off)
+    let look = Type { size: 12.0, weight: .Medium, ink: if on || s.over { FG } else { MUTED } }
+    let tint = spec.tint ?? ACCENT
+    let w = half(u.width_of(label, look) + 20.0)
+    how.size = .Some((w, 26.0))
+    let lay = Lay { w: .Px(w), h: .Px(26.0), radius: ROUND, align: .Center, justify: .Center, fill: if on { tint.fade(0.18) } else { white(0.06) }, line: if on { tint.fade(0.5) } else { CLEAR } }
+    if on && s.over { lay.fill = lay.fill.over(u.place().ground).brightness(1.25) }
+    u.dimmed(off)
+    let (g, row) = u.open_control(key, label, lay, s, move how, .Say { msg: move msg })
+    u.words(label, look)
+    u.shut_control(move g, move row)
+    u.undim(off)
+}
+
+pub struct LinkSpec { pub size: f32 = 12.0, pub weight: Weight = .Semibold, pub off: Option<str> = .None, pub tip: str = "" }
+
+/// An `accent` text button, as a toast's action, Open logs folder or What's new: 6 px of room around the words.
+pub fn Ui.link<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move msg: M, spec: LinkSpec = LinkSpec {}) {
+    u.link_with(key, label, .Say { msg: move msg }, spec)
+}
+
+fn Ui.link_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move act: Act<M>, spec: LinkSpec) {
+    let how = u.under_lock(Hit<M> { off: spec.off.clone(), tip: spec.tip.clone() })
+    let off = how.off is .Some(_)
+    let s = u.stand(key, off)
+    let look = Type { size: spec.size, weight: spec.weight, ink: ACCENT }
+    let (w, h) = (half(u.width_of(label, look) + 12.0), look.height() + 4.0)
+    how.size = .Some((w, h))
+    u.dimmed(off)
+    let (g, row) = u.open_control(key, label, Lay { w: .Px(w), h: .Px(h), radius: 6.0, align: .Center, justify: .Center, fill: if s.over { white(0.08) } else { CLEAR } }, s, move how, move act)
+    u.words(label, look)
+    u.shut_control(move g, move row)
+    u.undim(off)
+}
+
+/// The keys of a shortcut, one cap each, as in menus: `KeyCaps`. `chord` as `nz.ui.keys` shows it.
+pub fn Ui.key_caps<M: std.Storable + std.Clone>(mut u: Ui<M>, chord: str) {
+    if chord == "" { return }
+    u.row("", gap: 4.0, align: .Center) { mut u =>
+        for cap in caps_of(chord) {
+            let look = Type { size: 11.0, weight: .Medium, ink: MUTED }
+            let w = std.num.max<f32>(half(u.width_of(cap, look) + 10.0), 18.0)
+            u.stack("", w: .Px(w), h: .Px(18.0)) { mut u =>
+                u.shape("", w: .Fill, h: .Px(18.0), radius: 5.0, fill: white(0.12).over(white(0.08).over(u.place().ground)))
+                u.shape("", w: .Fill, h: .Px(17.0), radius: 5.0, fill: white(0.08))
+                u.row("", w: .Fill, h: .Px(18.0), align: .Center, justify: .Center) { mut u => u.label(cap, look) }
+            }
+        }
+    }
+}
+
+fn caps_of(chord: str) -> Vec<str> {
+    if chord == "<" || chord == ">" { return ["⇧", chord.clone()] }
+    let out: Vec<str> = []
+    for part in chord_parts(chord) { out.push(if part == "Shift" { "⇧" } else { part.clone() }) }
+    out
+}
+
+/// "Ctrl+Shift+Z" in parts; a plus at the end is a key of its own.
+pub fn chord_parts(chord: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..chord.len() {
+        if chord.byte(i) == 43u8 && i + 1 < chord.len() && i > from {
+            out.push(chord[from..i].clone())
+            from = i + 1
+        }
+    }
+    out.push(chord[from..chord.len()].clone())
+    out
+}
+
+/// Three bars, as many lit as the confidence is high: `Bars`.
+pub fn Ui.bars<M: std.Storable + std.Clone>(mut u: Ui<M>, lit: u64) {
+    u.row("", h: .Px(12.0), gap: 2.0, align: .End) { mut u =>
+        for i in 0..3u64 { u.shape("b$i", w: .Px(3.0), h: .Px(5.0 + i.to_f32() * 3.0), radius: 1.0, fill: if i < lit { FG.fade(0.85) } else { white(0.2) }) }
+    }
+}

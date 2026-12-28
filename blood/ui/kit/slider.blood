@@ -1,0 +1,173 @@
+namespace nz.ui.kit
+
+pub struct RangeLook {
+    pub w: Len = .Fill
+    /// What the slider changes, from its least to its most, drawn in place of the accent fill.
+    pub tint: Vec<Ink> = []
+    /// What the value means to a person, for a slider whose position is not the value.
+    pub says: str = ""
+    /// The timeline's zoom: a round thumb on a light fill.
+    pub zoom: bool = false
+    pub tip: str = ""
+}
+
+const THUMB: f32 = 22.0
+
+/// A slider with a filled track: `RangeInput`. A range on both sides of 0 fills from 0 and marks it with a tick. Arrows
+/// step, PageUp and PageDown go a tenth, Home and End to the ends.
+pub fn Ui.range<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, range: Range, look: RangeLook, on: |f64| -> M) {
+    let lock = u.locked_by()
+    let off = either(lock, range.off)
+    let dead = off is .Some(_)
+    let locked = lock is .Some(_)
+    let s = u.stand(key, dead)
+    let box = u.child_id(key)
+    let known = u.rect_of(box)
+    let w = if look.w is .Px(pt) { pt } else if known is .Some(r) { r.w } else { 0.0 }
+    let thumb: f32 = if look.zoom { 14.0 } else { THUMB }
+    let two = range.min < 0.0 && range.max > 0.0
+    let at = place_on(w, thumb, range.share(value))
+    let zero = if two { place_on(w, thumb, range.share(0.0)) } else { 0.0 }
+    let page = std.num.max<f64>((range.max - range.min) / 10.0, range.step) / (if range.step > 0.0 { range.step } else { 1.0 })
+    let keys: Vec<Key<M>> = []
+    for (pressed, steps) in [(ui.KeyIn.Left, -1.0f64), (.Down, -1.0), (.Right, 1.0), (.Up, 1.0), (.PageUp, page), (.PageDown, -page)] {
+        keys.push(Key<M> { key: pressed, act: .Say { msg: on(range.snap(range.moved(value, steps))) } })
+    }
+    keys.push(Key<M> { key: .Home, act: .Say { msg: on(range.min) } })
+    keys.push(Key<M> { key: .End, act: .Say { msg: on(range.max) } })
+    let says = if look.says != "" { look.says.clone() } else if range.mixed { "Mixed" } else if range.unit == "" { range.text(value) } else { "${range.text(value)} ${range.unit}" }
+    let fade = locked && u.place().dims == 0
+    u.dimmed(fade)
+    let how = Hit<M> { role: .Slider, skip: true, off: off.clone(), value: move says, keys: move keys, tip: look.tip.clone(), axis: .Stack }
+    let lay = Lay { w: look.w, h: .Px(16.0), radius: 2.0 }
+    let (g, under) = u.open_hit(key, name, lay, s, move how, .Own { own: .Nothing })
+    if !dead {
+        let reach = thumb
+        u.v.on_drag { ev =>
+            if ev.kind is .Cancel | .End { Option<Act<M>>.None } else {
+                let span = ev.rect.w - reach
+                let f = if span > 0.0 { ui.clamp01((ev.x - ev.rect.x - reach * 0.5) / span) } else { 0.0 }
+                let next = range.snap(range.min + f.to_f64() * (range.max - range.min))
+                if next == value { .None } else { .Some(.Say { msg: on(next) }) }
+            }
+        }
+    }
+    let inner = u.open_inside(lay, s, .Stack, under)
+    if w > 0.0 {
+        let ground = u.place().ground
+        let quiet = dead && !locked
+        let tinted = look.tint.len() > 1
+        let (top, tall): (f32, f32) = if tinted { (5.0, 6.0) } else { (6.0, 4.0) }
+        let base = if quiet { white(0.06) } else if look.zoom { white(0.12) } else { white(0.13) }
+        let full = if quiet { ACCENT.fade(0.35) } else if look.zoom { FG.fade(0.8) } else { ACCENT }
+        let (lo, hi) = (std.num.min<f32>(zero, at), std.num.max<f32>(zero, at))
+        u.stack("track", w: .Px(w), h: .Px(16.0)) { mut u =>
+            if two { u.mark(half(zero) - 1.0, -1.0, 2.0, 18.0, 1.0, white(if dead { 0.15 } else { 0.3 }), ground) }
+            if tinted {
+                u.tinted(w, top, tall, look.tint, lo, hi, quiet)
+            } else {
+                u.mark(0.0, top, w, tall, 2.0, base, ground)
+                if hi - lo > 0.0 {
+                    let from = if two { lo } else { 0.0 }
+                    u.mark(from, top, hi - from, tall, if two { 0.0 } else { 2.0 }, full, ground)
+                    if !two && hi > 4.0 { u.mark(2.0, top, hi - 2.0, tall, 0.0, full, ground) }
+                }
+            }
+        }
+        let knob = if quiet { Ink { rgb: 0x55555b } } else if s.over || s.down { white(1.0) } else if look.zoom { Ink { rgb: 0xf6f8ff } } else { Ink { rgb: 0xf7f7f9 } }
+        u.at("thumb", at - thumb * 0.5, 1.0) { mut u =>
+            if !quiet && !look.zoom { u.under(at - thumb * 0.5, thumb, 14.0, 7.0) }
+            u.shape("knob", w: .Px(thumb), h: .Px(14.0), radius: 7.0, fill: knob, shadow: if quiet || look.zoom { Shadow {} } else { Shadow { dy: 1.0, blur: 3.0, a: 0.5 } })
+        }
+    }
+    u.shut_control(move g, move inner)
+    u.undim(fade)
+}
+
+fn Range.share(r: Range, v: f64) -> f32 {
+    if r.max > r.min { std.num.max<f64>(0.0, std.num.min<f64>(1.0, (v - r.min) / (r.max - r.min))).to_f32() } else { 0.0 }
+}
+
+fn place_on(w: f32, thumb: f32, f: f32) -> f32 { thumb * 0.5 + f * (w - thumb) }
+
+fn Ui.mark<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, y: f32, w: f32, h: f32, radius: f32, ink: Ink, ground: Ink) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: u.shown(ink.over(ground), ground).color(), radius })
+}
+
+fn Ui.under<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, w: f32, h: f32, radius: f32) {
+    let p = u.place()
+    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 0.5, 0.5, w + 1.0, h + 1.0), fill: u.shown(black(0.35).over(p.ground), p.ground).color(), radius: radius + 0.5 })
+}
+
+fn Ui.tinted<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, y: f32, h: f32, tint: Vec<Ink>, lo: f32, hi: f32, quiet: bool) {
+    let ground = u.place().ground
+    let n = (w / 2.0).to_u64()
+    let last = tint.len() - 1
+    for i in 0..n {
+        let x = i.to_f32() * 2.0
+        let f = (x + 1.0) / w * last.to_f32()
+        let k = std.num.min<u64>(f.to_u64(), last - 1)
+        let c = tint[k + 1].fade(f - k.to_f32()).over(tint[k])
+        let inside = x + 1.0 >= lo && x + 1.0 <= hi
+        let ink = if quiet { PANEL.fade(0.6).over(c) } else if inside { c } else { PANEL.fade(0.5).over(c) }
+        let edge = i == 0 || i + 1 == n
+        u.mark(x, if edge { y + 1.0 } else { y }, if i + 1 == n { w - x } else { 2.0 }, if edge { h - 2.0 } else { h }, if edge { 1.0 } else { 0.0 }, ink, ground)
+    }
+}
+
+pub struct RowSpec {
+    /// The value that changes nothing: the label is `fg` while the value differs from it.
+    pub neutral: Option<f64> = .None
+    pub tint: Vec<Ink> = []
+    /// What a screen reader calls it, when the row it sits in names the rest ("Shadow blur" under Shadow).
+    pub name: str = ""
+    /// A narrower field, for two rows side by side.
+    pub narrow: bool = false
+    /// The label above, as for one too long for the column.
+    pub stacked: bool = false
+    pub tip: str = ""
+}
+
+const INLINE_LABEL: u64 = 12
+
+/// A property row as in CapCut: the label, the slider and a typeable value on one line: `Slider`.
+pub fn Ui.slider<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, value: f64, range: Range, spec: RowSpec = RowSpec {}, on: |f64| -> M) {
+    let lock = u.locked_by()
+    let dead = lock is .Some(_) || range.off is .Some(_)
+    let inline = !spec.narrow && !spec.stacked && label.char_count() <= INLINE_LABEL
+    let changed = !dead && (if spec.neutral is .Some(n) { range.mixed || range.text(value) != range.text(n) } else { false })
+    let ink = if dead && lock is .None { SUBTLE } else if changed { FG } else { MUTED }
+    let name = if spec.name == "" { label.clone() } else { spec.name.clone() }
+    let field: Len = .Px(if spec.narrow { 56.0 } else { 64.0 })
+    let tip = lock ?? spec.tip.clone()
+    if inline {
+        u.row("$key-row", w: .Fill, min_h: 26.0, gap: 8.0, align: .Center) { mut u =>
+            u.row_label(label, ink)
+            u.range(key, name, value, range, RangeLook { tint: spec.tint.clone() }, { v => on(v) })
+            u.property("$key-value", "$name value", value, range, field, "", { v => on(v) })
+        }
+    } else {
+        u.col("$key-row", w: .Fill, gap: 6.0) { mut u =>
+            u.label(label, size: 12.0, weight: .Medium, line: 16.0, ink: ink, fit: .Cut)
+            u.row("", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.range(key, name, value, range, RangeLook { tint: spec.tint.clone() }, { v => on(v) })
+                u.property("$key-value", "$name value", value, range, field, "", { v => on(v) })
+            }
+        }
+    }
+    u.tip(tip)
+}
+
+/// The label of a row whose control stands beside it. In a section all share one column, as wide as the widest.
+pub fn Ui.row_label<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str, ink: Ink = MUTED) {
+    let look = Type { line: 16.0, ink }
+    let need = std.f32.ceil(u.width_of(label, look)) + 1.0
+    let section = u.place().section
+    let w: f32 = 62.0
+    if !section.is_none() {
+        if !u.v.is_probe { u.frame.labels.push((section, need)) }
+        w = u.mem.labels.lookup(section.bits) ?? std.num.max<f32>(63.0, need)
+    }
+    u.row("", w: .Px(w)) { mut u => u.label(label, Type { fit: .Cut, ..look }) }
+}

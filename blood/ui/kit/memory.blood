@@ -1,0 +1,173 @@
+namespace nz.ui.kit
+
+/// The message type of a window: what a screen asked for, or something the kit keeps for itself. `Stage` and `Ui` deal
+/// with it; screens only know their own messages.
+pub enum Act<M> {
+    Say { msg: M }
+    Own { own: Own }
+    Both { own: Own, msg: M }
+}
+
+pub enum Own {
+    Nothing
+    /// Keys were used last, so what takes the focus shows it.
+    Keyed
+    /// The first line a text area shows.
+    Top { id: ui.Id, top: u64 }
+    /// Cmd+C, X and V in a text area, whose text the clipboard then changes.
+    Clip { id: ui.Id, what: Clip, field: ui.TextField }
+    /// Scrolls a scroller by a distance.
+    ScrollBy { id: ui.Id, dy: f32 }
+    ScrollTo { id: ui.Id, y: f32 }
+    /// What a drag started from, such as the size of a pane.
+    DragFrom { at: Option<f32> }
+    /// What was typed into a field, with its selection and undo.
+    Typed { id: ui.Id, field: ui.TextField }
+    /// A caret or a selection moved, nothing was typed.
+    Selected { id: ui.Id, field: ui.TextField }
+    /// Esc in a field that keeps a draft: what was typed goes.
+    Drop { id: ui.Id }
+    /// The keyboard leaves the control.
+    Leave
+    Focus { id: ui.Id }
+    /// Tab, to the next stop of the layer on top.
+    Step { back: bool }
+    OpenMenu { menu: OpenMenu }
+    Menu { step: MenuStep }
+    CloseMenu { back: bool }
+    CloseSub
+    Dismiss { id: u64 }
+    NewestToast
+    ToastAct { id: u64, second: bool }
+    /// A number field stepped with the arrow keys shows its new value, selected.
+    Stepped { id: ui.Id, text: str }
+    Wake
+}
+
+@derive(Copy, Eq) pub enum MenuStep { Mark(u64), Sub { index: u64, keyboard: bool } }
+
+fn Act.map<C, M>(move a: Act<C>, wrap: |move C| -> M) -> Act<M> {
+    let (own, msg): (Option<Own>, Option<C>) = match move a {
+        .Say { msg } => (.None, .Some(move msg))
+        .Own { own } => (.Some(move own), .None)
+        .Both { own, msg } => (.Some(move own), .Some(move msg))
+    }
+    match move msg {
+        .Some(m) => {
+            let out = wrap(move m)
+            match move own {
+                .Some(o) => .Both { own: move o, msg: move out }
+                .None => .Say { msg: move out }
+            }
+        }
+        .None => .Own { own: (move own) ?? .Nothing }
+    }
+}
+
+/// The menu that shows: under or beside what opened it, or at the pointer.
+@derive(Copy) pub struct OpenMenu {
+    pub anchor: ui.Id
+    pub x: f32
+    pub y: f32
+    /// `x` is the right edge.
+    pub end: bool = false
+    /// Opens upwards from `y`.
+    pub above: bool = false
+    pub keyboard: bool = false
+    marked: Option<u64> = .None
+    sub: Option<u64> = .None
+    sub_marked: Option<u64> = .None
+    fresh: bool = true
+}
+
+/// What a control is to a screen reader and to a flow.
+@derive(Copy, Eq, Show, std.Name) pub enum Role {
+    Group, Text, Heading, Button, Checkbox, Switch, Radio, Slider, Field, Tab, Menu, MenuItem, Dialog, Option, Separator, Progress, Image, Toast, Tooltip
+}
+
+/// One thing a frame shows, for `nz.ui.driver`: in the order drawn, each under its container.
+pub struct Seen {
+    pub id: ui.Id
+    pub key: str
+    pub role: Role
+    pub name: str = ""
+    pub value: str = ""
+    /// Why it cannot be used now.
+    pub off: Option<str> = .None
+    pub on: Option<bool> = .None
+    pub parent: Option<u64> = .None
+    pub layer: u32 = 0
+}
+
+struct Tip { id: ui.Id, text: str, off: bool, layer: u32, end: ui.Id }
+@derive(Copy) struct Stop { id: ui.Id, group: ui.Id, home: bool, layer: u32 }
+struct FieldSeen { id: ui.Id, text: str, whole: bool, area: bool = false }
+struct Typing {
+    field: ui.TextField
+    touched: bool
+    owed: bool = false
+}
+struct Leaving<M> { id: ui.Id, msg: M }
+
+/// What a draw leaves for the turn after it.
+pub struct Frame<M> {
+    seen: Vec<Seen> = []
+    tips: Vec<Tip> = []
+    stops: Vec<Stop> = []
+    leaving: Vec<Leaving<M>> = []
+    says: Vec<M> = []
+    told: Vec<u64> = []
+    tops: Vec<(u64, u64)> = []
+    placed: Vec<ui.Id> = []
+    keys: Vec<(str, ui.Id)> = []
+    fields: Vec<FieldSeen> = []
+    asked: Vec<str> = []
+    opens: Vec<str> = []
+    first_mark: Option<u64> = .None
+    submenus: Vec<u64> = []
+    seen_toasts: Vec<(u64, ui.Id)> = []
+    layers: Vec<ui.Id> = []
+    pictures: Vec<str> = []
+    films: Vec<str> = []
+    plays: Vec<u64> = []
+    labels: Vec<(ui.Id, f32)> = []
+    toasts: Option<ui.Id> = .None
+    moving: bool = false
+    scrollers: Vec<ui.Id> = []
+    held: Vec<(ui.Id, ui.Id)> = []
+    faces: Vec<str> = []
+}
+
+/// What the kit remembers between draws. `Stage` keeps it.
+pub struct Memory {
+    now_ns: u64 = 0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    pointer: Option<(f32, f32)> = .None
+    focus: ui.Id = ui.Id.none()
+    focus_seen: bool = false
+    pressed: ui.Id = ui.Id.none()
+    rects: Map<u64, ui.Rect> = Map.new()
+    labels: Map<u64, f32> = Map.new()
+    typed: Map<u64, Typing> = Map.new()
+    menu: Option<OpenMenu> = .None
+    tip: Option<ShownTip> = .None
+    toasts: Vec<Toast> = []
+    pictures: Map<str, ui.ImageId> = Map.new()
+    missing: Vec<str> = []
+    films: Map<str, (u64, f32)> = Map.new()
+    plays: Map<u64, u64> = Map.new()
+    anchors: Map<str, ui.Id> = Map.new()
+    reaches: Map<u64, Reach> = Map.new()
+    tops: Map<u64, u64> = Map.new()
+    faces: Map<str, u8> = Map.new()
+    still: bool = false
+    recording: bool = false
+    drag_from: Option<f32> = .None
+    drag_was: Option<f32> = .None
+    typing: bool = false
+}
+
+@derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }
+
+struct ShownTip { id: ui.Id, text: str, key: str, rect: ui.Rect, end: Option<ui.Rect>, lock: bool, hint: bool }

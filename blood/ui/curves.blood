@@ -1,0 +1,42 @@
+namespace nz.ui.curves
+
+const KEY: str = "nuzky.curves"
+
+/// How far a curve's handles reach before one keyframe's value and past the next one's, as the engine's `CURVE_REACH`.
+pub const REACH: (f64, f64) = (-0.6, 1.6)
+
+priv fn is_curve(v: nz.serde.Value) -> Option<nz.model.Handles> {
+    let .Some(list) = v.as_list() else { return .None }
+    if list.len() != 4 { return .None }
+    let n: Vec<f64> = []
+    for i in 0..4u64 {
+        let .Some(x) = list[i].as_f64() else { return .None }
+        if i % 2 == 0 && (x < 0.0 || x > 1.0) || i % 2 == 1 && (x < REACH.0 || x > REACH.1) { return .None }
+        n.push(x)
+    }
+    .Some(nz.model.Handles { x1: n[0].to_f32(), y1: n[1].to_f32(), x2: n[2].to_f32(), y2: n[3].to_f32() })
+}
+
+/// The user's own curves, without any that cannot be read.
+pub fn read(s: nz.ui.stored.Stored) -> nz.ui.saved_list.SavedList<nz.model.Handles> {
+    let out = nz.ui.saved_list.SavedList<nz.model.Handles> { what: "curve" }
+    let .Some(kept) = s.json(KEY) else { return out }
+    let .Some(list) = kept.as_list() else { return out }
+    for c in list {
+        let .Some(name) = c.text("name") else { continue }
+        let .Some(v) = c.get("curve") else { continue }
+        if is_curve(v) is .Some(curve) { out.items.push(nz.ui.saved_list.Named<nz.model.Handles> { name: "$name", item: curve }) }
+    }
+    out
+}
+
+pub fn write(mut s: nz.ui.stored.Stored, l: nz.ui.saved_list.SavedList<nz.model.Handles>) {
+    let parts: Vec<str> = []
+    for i in l.items {
+        let c = i.item
+        parts.push("{\"name\":${std.json.encode(i.name)},\"curve\":[${short(c.x1)},${short(c.y1)},${short(c.x2)},${short(c.y2)}]}")
+    }
+    s.set(KEY, "[${std.text.join(parts, ",")}]")
+}
+
+priv fn short(v: f32) -> str { nz.ui.numbers.short(v.to_f64(), 6) }

@@ -1,0 +1,7 @@
+/// The interface: `src/` of the React app. Screens are folders with a namespace each; what they are built from is
+/// `nz.ui.kit`.
+namespace nz.ui
+
+@derive(Copy, Eq, Show) pub enum Win { Main, Preview }
+
+fn Win.index(w: Win) -> u64 { match w { .Main => 0, .Preview => 1 } }

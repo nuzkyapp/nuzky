@@ -1,0 +1,16 @@
+/// Draws every control of the kit in every state into pictures, without a window: `nz.ui_gallery.main <folder> [page]`,
+/// from the repository's root, with
+/// the libraries of `scripts/blood-deps.sh text`.
+Package {
+    name: "nz.ui_gallery"
+    entry: "nz.ui_gallery.main"
+    deps: [
+        Dep { name: "nz.model", caps: [] }
+        Dep { name: "nz.serde", caps: [] }
+        Dep { name: "nz.text", allow_ffi: true }
+        Dep { name: "nz.ui", allow_ffi: true }
+        Dep { name: "nz.sys", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

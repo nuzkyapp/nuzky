@@ -1,0 +1,50 @@
+/// Things of the user's own under names, such as layouts and curves, kept on this computer for every project.
+namespace nz.ui.saved_list
+
+pub struct Named<T> { pub name: str, pub item: T }
+
+pub struct SavedList<T> {
+    /// What a person calls one: "layout", "curve".
+    pub what: str
+    pub items: Vec<Named<T>> = []
+}
+
+priv fn normalized(name: str) -> str { std.text.lower(name.trim().replace("_", " ").replace("-", " ")) }
+
+/// Why `name` cannot name a `what` of the list other than `except`, or None.
+pub fn SavedList.refusal<T>(l: SavedList<T>, name: str, except: Option<str>) -> Option<str> {
+    let n = nz.ui.saved_list.utf16_len(name)
+    if n < 1 || n > 40 { return .Some("A ${l.what} name needs 1 to 40 characters.") }
+    for i in l.items {
+        if except is .Some(e) && e == i.name { continue }
+        if normalized(i.name) == normalized(name) { return .Some("A ${l.what} named “$name” already exists.") }
+    }
+    .None
+}
+
+fn utf16_len(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { let ch: u32 = c; n += if ch > 0xffff { 2 } else { 1 } }
+    n
+}
+
+/// Saves `item` at `at` in the list, last without one; answers why it was refused, or None.
+pub fn SavedList.save<T>(mut l: SavedList<T>, name: str, move item: T, at: Option<u64> = .None) -> Option<str> {
+    let clean = "${name.trim()}"
+    let refused = l.refusal(clean, .None)
+    if refused is .Some(_) { return refused }
+    let i = std.num.min<u64>(at ?? l.items.len(), l.items.len())
+    l.items.push(Named<T> { name: move clean, item: move item })
+    let k = l.items.len() - 1
+    while k > i { l.items.swap(k, k - 1); k -= 1 }
+    .None
+}
+
+pub fn SavedList.rename<T>(mut l: SavedList<T>, from: str, to: str) -> Option<str> {
+    let clean = "${to.trim()}"
+    let refused = l.refusal(clean, .Some(from.clone()))
+    if refused is .None { for i in mut l.items { if i.name == from { i.name = clean.clone() } } }
+    refused
+}
+
+pub fn SavedList.remove<T>(mut l: SavedList<T>, name: str) { l.items.retain { i => i.name != name } }

@@ -1,0 +1,22 @@
+/// What shows when the browser did not open a page.
+namespace nz.ui.web_page
+
+pub fn failure(url: str) -> str { "Couldn't open your browser. Go to ${url.replace("https://", "")} in it." }
+
+/// The toast for it, with Copy link: `copy` puts the address on the clipboard, then `copied` says so.
+pub fn toast<M: std.Storable + std.Clone>(mut c: nz.ui.kit.Cmds<M>, url: str, move copy: M) {
+    c.toast(failure(url), nz.ui.kit.ToastSpec<M> { kind: .Error, action: .Some(("Copy link", move copy)) })
+}
+
+pub const COPIED: str = "Link copied. Paste it into your browser."
+
+/// The same in place, in a dialog, which toasts lie under; `copied` turns Copy link into Copied.
+pub fn failed<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, url: str, copied: bool, move copy: M) {
+    u.row("browser-failed", w: .Fill, gap: 6.0) { mut u =>
+        u.col("", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+        u.col("words", w: .Fill) { mut u =>
+            u.label(failure(url), size: 12.0, line: 18.0, fit: .Wrap)
+            u.link("copy-link", if copied { "Copied" } else { "Copy link" }, copy.clone(), weight: .Medium)
+        }
+    }
+}

@@ -1,0 +1,251 @@
+namespace nz.ui.kit
+
+pub struct FieldLook {
+    pub hint: str = ""
+    pub size: f32 = 13.0
+    pub weight: Weight = .Regular
+    pub ink: Ink = FG
+    pub h: f32 = 32.0
+    pub w: Len = .Fill
+    pub radius: f32 = 8.0
+    pub side: Side = .Left
+    pub tabular: bool = false
+    /// The room at the sides inside the edge.
+    pub pad: Edges = Edges { left: 10.0, right: 10.0 }
+    pub icon: Option<Icon> = .None
+    /// Shows its value as wrong with what stands under it: the edge takes this colour, also with the keyboard on it.
+    pub alarm: Option<Ink> = .None
+    /// Without an edge and a fill of its own, inside something that has them.
+    pub bare: bool = false
+    /// Its whole text is selected when the keyboard comes to it.
+    pub whole: bool = false
+    pub off: Option<str> = .None
+    pub tip: str = ""
+    /// Draws the thicker outline of a form's field beside its accent edge.
+    pub ring: bool = false
+}
+
+fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(x) { .Some(x.clone()) } else { b.clone() } }
+
+fn Ui.open_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, shown: str, look: FieldLook, off: Option<str>) -> (ui.Group, ui.Id, ui.StyleId, ui.Font) {
+    let box = u.child_id(key)
+    let hit = box.child("hit")
+    let has = u.mem.focus == hit
+    let edge = if look.alarm is .Some(a) { a } else if has { ACCENT } else { white(0.08) }
+    let lay = if look.bare { Lay { w: look.w, h: .Px(look.h) } } else { Lay { w: look.w, h: .Px(look.h), radius: look.radius, fill: white(0.055), line: edge } }
+    let outside = u.place()
+    let (st, fill) = u.surface(lay, false)
+    let b = lay.box(outside.axis)
+    b.style = u.v.style(st)
+    let ix = u.places.len() - 1
+    u.places[ix].count = outside.count + 1
+    let size: Option<ui.Rect> = if has && look.ring { u.rect_of(box) } else { .None }
+    let g = u.v.open_stack(key, b)
+    if size is .Some(r) { u.ring(r.w, r.h, look.radius, 0.0) }
+    u.places.push(Place { id: box, axis: .Stack, ground: fill, count: 0, ..outside })
+    if look.icon is .Some(i) {
+        u.row("", w: .Fill, h: .Fill, align: .Center, pad: Edges { left: 10.0 }) { mut u => u.icon(i, size: 14.0, ink: MUTED) }
+    }
+    if !u.v.is_probe {
+        if off is .None { u.frame.stops.push(Stop { id: hit, group: ui.Id.none(), home: false, layer: outside.layer }) }
+        u.frame.keys.push((key.clone(), hit))
+        u.held_by(hit)
+        let _ = u.see(Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: shown.clone(), off: off.clone() })
+        u.tip_for(hit, off ?? look.tip, off is .Some(_))
+    }
+    let type = Type { size: look.size, weight: look.weight, side: look.side, tabular: look.tabular }
+    let ink = if shown == "" { MUTED } else { look.ink }
+    let line = std.f32.round(look.size * 1.4)
+    let over = std.num.max<f32>(0.0, (look.h - line) * 0.5)
+    let inset = Edges { top: over, bottom: over, ..look.pad }.insets()
+    let font = ui.Font { line_height: 0.0, trim_line_height: true, ..type.font() }
+    let style = u.v.style(ui.Style { font, color: .Some(u.shown(ink, fill).color()), caret_ink: .Some(FG.color()), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: inset })
+    (move g, hit, style, font)
+}
+
+fn Ui.shut_field<M: std.Storable + std.Clone>(mut u: Ui<M>, move g: ui.Group, hit: ui.Id) {
+    u.v.spacer_styled("own-ring", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 }, u.v.style(ui.Style { focus_for: hit }))
+    u.last = u.place().id
+    u.places.truncate(u.places.len() - 1)
+    u.v.end(move g)
+}
+
+fn Ui.name_field<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
+    let at = u.v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut u.v.decl.bytes.items, name)
+    let last = u.v.decl.marks.len()
+    if last > 0 { u.v.decl.marks[last - 1].field_label = .Some((at, name.len().to_u32())) }
+}
+
+fn Ui.held<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id, value: str) -> ui.TextField {
+    let out = ui.TextField {}
+    if u.mem.typed.contains(hit.bits) {
+        if u.mem.typed.get_view(hit.bits) is .Some(t) { out = t.field.clone() }
+    }
+    if out.value != value { out.set(value) }
+    out
+}
+
+/// A text field that sends its text at each change. `Enter` and the arrow keys go to `keys`; Esc is the window's.
+@inline
+pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str| -> M) {
+    let off = either(u.locked_by(), look.off)
+    let dead = off is .Some(_)
+    u.dimmed(dead)
+    let (g, hit, style, font) = u.open_field(key, name, value, look, off)
+    let f = u.held(hit, value)
+    f.read_only = dead
+    if look.whole && !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: value.clone(), whole: true }) }
+    else if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: value.clone(), whole: false }) }
+    let spec = ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }
+    u.v.text_field("hit", look.hint, f, spec) { move change =>
+        let next = f.clone()
+        let _ = next.apply_change(change)
+        if next.value == f.value { Act<M>.Own { own: .Typed { id: hit, field: move next } } }
+        else { let text = next.value.clone(); .Both { own: .Typed { id: hit, field: move next }, msg: on(text) } }
+    }
+    u.name_field(name)
+    if dead { u.v.describe(ui.DISABLED, "") }
+    for k in move keys {
+        let Key { key: pressed, shift, act } = move k
+        u.v.on_key(pressed, ui.Mods { shift }, move act)
+    }
+    u.shut_field(move g, hit)
+    u.undim(dead)
+}
+
+/// The 32 px search field of the library: `SearchField`. Esc clears it, and on an empty field is the window's; `keys` takes
+/// Enter and ↓, for the first result.
+pub fn Ui.search<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, hint: str, value: str, move keys: Vec<Key<M>>, on: |str| -> M) {
+    let clear = on("")
+    if value != "" { keys.push(on_key(.Escape, clear.clone())) }
+    u.stack("$key-box", w: .Fill, h: .Px(32.0)) { mut u =>
+        u.field(key, hint, value, FieldLook { hint: hint.clone(), icon: .Some(nz.ui.icons.SEARCH), pad: Edges { left: 33.0, right: if value == "" { 9.0 } else { 29.0 } } }, move keys, { t => on(t) })
+        if value != "" {
+            u.row("", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: Edges { right: 6.0 }) { mut u =>
+                let s = u.stand("$key-clear", false)
+                let (g, row) = u.open_control("$key-clear", "Clear search", Lay { w: .Px(20.0), h: .Px(20.0), radius: ROUND, align: .Center, justify: .Center }, s, Hit<M> { size: .Some((20.0, 20.0)) }, .Say { msg: clear.clone() })
+                u.icon(nz.ui.icons.X, size: 13.0, ink: if s.over { FG } else { MUTED })
+                u.shut_control(move g, move row)
+            }
+        }
+    }
+}
+
+/// The range, step and wording of a number.
+pub struct Range {
+    pub min: f64
+    pub max: f64
+    pub step: f64 = 1.0
+    /// "%" stands right after the number, "s" after a space.
+    pub unit: str = ""
+    /// How the value reads; up to two decimals when left out.
+    pub format: Option<fn(f64) -> str> = .None
+    /// How a typed text reads; `nz.ui.numbers.parse` when left out.
+    pub parse: Option<fn(str) -> f64> = .None
+    /// Several clips are selected and differ: the field shows a dash, and a typed value goes to all.
+    pub mixed: bool = false
+    pub off: Option<str> = .None
+}
+
+/// Up to two decimals, as many as it needs.
+pub fn plain_number(v: f64) -> str { nz.ui.numbers.short(v, 2) }
+
+fn Range.text(r: Range, v: f64) -> str { if r.format is .Some(f) { f(v) } else { plain_number(v) } }
+fn Range.read(r: Range, s: str) -> f64 { if r.parse is .Some(f) { f(s) } else { nz.ui.numbers.parse(s) } }
+
+fn Range.clamp(r: Range, v: f64) -> f64 { std.num.max<f64>(r.min, std.num.min<f64>(r.max, v)) }
+
+fn Range.moved(r: Range, from: f64, steps: f64) -> f64 { r.clamp(nz.ui.numbers.clean(from + r.step * steps)) }
+
+fn Range.snap(r: Range, v: f64) -> f64 {
+    if r.step <= 0.0 { return r.clamp(v) }
+    r.clamp(nz.ui.numbers.clean(r.min + std.f64.round((v - r.min) / r.step) * r.step))
+}
+
+/// A number that keeps what is typed until Enter or until the keyboard leaves, so "-" or "1." is never refused halfway:
+/// `NumberInput`. Esc puts the value back; ↑ and ↓ step, ten times as far with Shift.
+pub fn Ui.number<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, range: Range, look: FieldLook, on: |f64| -> M) {
+    let off = either(u.locked_by(), range.off)
+    let dead = off is .Some(_)
+    let hit = u.child_id(key).child("hit")
+    let says = if range.mixed { "—" } else { range.text(value) }
+    let rest = if range.mixed { "" } else { says.clone() }
+    let draft = u.draft(hit)
+    let drafted = draft is .Some(_)
+    let shown = draft ?? says.clone()
+    let typed = u.is_touched(hit)
+    let read = if shown == "—" { std.f64.NAN } else { range.read(shown) }
+    let sound = std.f64.is_finite(read)
+    let base = if drafted && sound { read } else { value }
+    if !dead && !u.v.is_probe && typed && sound && (range.mixed || range.text(read) != range.text(value)) {
+        u.frame.leaving.push(Leaving<M> { id: hit, msg: on(range.clamp(read)) })
+    }
+    let keys: Vec<Key<M>> = [Key<M> { key: .Enter, act: .Own { own: .Leave } }, Key<M> { key: .Escape, act: .Own { own: .Drop { id: hit } } }]
+    for (pressed, shift, steps) in [(ui.KeyIn.Up, false, 1.0f64), (.Down, false, -1.0), (.Up, true, 10.0), (.Down, true, -10.0)] {
+        let next = range.moved(base, steps)
+        keys.push(Key<M> { key: pressed, shift, act: .Both { own: .Stepped { id: hit, text: range.text(next) }, msg: on(next) } })
+    }
+    u.dimmed(dead && !look.bare)
+    let (g, _, style, font) = u.open_field(key, name, shown, look, off)
+    let f = u.held(hit, shown)
+    f.read_only = dead
+    if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: move rest, whole: true }) }
+    u.v.text_field("hit", "", f, ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }) { move change =>
+        let next = f.clone()
+        let _ = next.apply_change(change)
+        Act<M>.Own { own: if next.value == f.value { Own.Selected { id: hit, field: move next } } else { .Typed { id: hit, field: move next } } }
+    }
+    u.name_field(name)
+    if dead { u.v.describe(ui.DISABLED, "") }
+    if !dead {
+        for k in move keys {
+            let Key { key: pressed, shift, act } = move k
+            u.v.on_key(pressed, ui.Mods { shift }, move act)
+        }
+    }
+    u.shut_field(move g, hit)
+    u.undim(dead && !look.bare)
+}
+
+fn Ui.draft<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id) -> Option<str> {
+    if u.mem.typed.get_view(hit.bits) is .Some(t) { .Some(t.field.value.clone()) } else { .None }
+}
+
+fn Ui.is_touched<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id) -> bool {
+    if u.mem.typed.get_view(hit.bits) is .Some(t) { t.touched } else { false }
+}
+
+/// The look of a number on its own, 56 by 26.
+pub fn number_look() -> FieldLook { FieldLook { size: 12.0, weight: .Medium, w: .Px(56.0), h: 26.0, radius: 6.0, side: .Right, tabular: true, pad: Edges { left: 9.0, right: 9.0 }, ring: true } }
+
+/// A typeable value with its unit in one field: `PropertyField`. `lead` stands before it in `faint`, as X and Y do.
+pub fn Ui.property<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, range: Range, w: Len, lead: str, on: |f64| -> M) {
+    let hit = u.child_id("$key-edge").child(key).child("hit")
+    let has = u.mem.focus == hit
+    u.row("$key-edge", w: w, h: .Px(26.0), radius: 6.0, fill: white(0.055), line: if has { ACCENT } else { white(0.08) }, align: .Center, pad: pad(9.0, 0.0)) { mut u =>
+        if lead != "" { u.label(lead, size: 12.0, weight: .Medium, ink: FAINT) }
+        u.number(key, name, value, range, FieldLook { bare: true, size: 12.0, weight: .Medium, side: .Right, tabular: true, h: 24.0, pad: Edges {} }, { v => on(v) })
+        if range.unit != "" {
+            let word = is_word(range.unit)
+            if word { u.shape("", w: .Px(3.0), h: .Px(1.0)) }
+            u.label(range.unit, size: 12.0, weight: .Medium)
+        }
+    }
+}
+
+fn is_word(unit: str) -> bool {
+    if unit.len() == 0 { return false }
+    let b = unit.byte(0)
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+/// A label over a control, with a line under it: `Field`.
+@inline
+pub fn Ui.labelled<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str, hint: str, body: |mut Ui<M>| -> ()) {
+    u.col("", w: .Fill, gap: 6.0) { mut u =>
+        u.label(label, size: 12.0, ink: MUTED)
+        body(mut u)
+        if hint != "" { u.label(hint, size: 11.0, ink: MUTED, fit: .Wrap) }
+    }
+}

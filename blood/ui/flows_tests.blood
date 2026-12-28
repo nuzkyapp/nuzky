@@ -1,0 +1,270 @@
+/// Two flows of `tests/e2e` played through the driver: `toolbar.py` and `keys.py`, as far as the kit alone goes. The
+/// timeline's toolbar and Settings › Keyboard are stand-ins built from the kit until their screens are there; the keys,
+/// their sets and what is saved are the real ones.
+namespace nz.ui.flows_tests
+
+enum Msg {
+    Act { a: nz.ui.keys.Action }, Remove, Dialog { on: bool }, Stop
+    Settings { on: bool }, Record { a: Option<nz.ui.keys.Action> }, Heard { a: nz.ui.keys.Action, chord: str }, UseHere, Cancel, Choose { p: nz.ui.keys.Preset }, Undo, Import { file: str }, Type { t: str }
+}
+
+struct Clash { action: nz.ui.keys.Action, chord: str, other: nz.ui.keys.Action }
+
+struct App {
+    keys: nz.ui.keys.Keys = nz.ui.keys.Keys {}
+    before: Option<nz.ui.keys.Keys> = .None
+    log: Vec<nz.ui.keys.Action> = []
+    ai: bool = false
+    dialog: bool = false
+    settings: bool = false
+    recording: Option<nz.ui.keys.Action> = .None
+    clash: Option<Clash> = .None
+    status: str = ""
+    stopped: bool = false
+    removed: bool = false
+    typed: str = ""
+}
+
+priv const BUTTONS: [(nz.ui.keys.Action, str); 7] = [(.Undo, "Undo"), (.Redo, "Redo"), (.Split, "Split at playhead"), (.DeleteLeft, "Trim left of playhead"), (.DeleteRight, "Trim right of playhead"), (.Freeze, "Freeze frame"), (.Delete, "Delete selection")]
+
+fn icon(a: nz.ui.keys.Action) -> nz.ui.kit.Icon { match a { .Undo => nz.ui.icons.UNDO_2, .Redo => nz.ui.icons.REDO_2, .Split => nz.ui.icons.SCISSORS, .Delete => nz.ui.icons.TRASH_2, _ => nz.ui.icons.SNOWFLAKE } }
+
+fn toolbar(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    let lock: Option<str> = if s.ai { .Some(nz.ui.kit.AI_EDITING) } else { .None }
+    u.row("tools-row", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        u.locked("tools", lock, nz.ui.kit.Lay { w: .Hug }) { mut u =>
+            u.row("bar", h: .Px(36.0), gap: 2.0, align: .Center, radius: nz.ui.kit.ROUND, pad: nz.ui.kit.pad(4.0, 0.0), fill: nz.ui.kit.white(0.045), line: nz.ui.kit.white(0.07)) { mut u =>
+                for (a, label) in BUTTONS {
+                    let name = s.keys.with(label, a)
+                    if a is .Redo { u.icon_button("redo", "Nothing to redo", icon(a), .Act { a }, round: true, quiet: true, box: 28.0, off: true) }
+                    else if a is .Split | .DeleteLeft | .DeleteRight { u.button(a.id(), if a is .Split { "Split" } else if a is .DeleteLeft { "Trim left" } else { "Trim right" }, .Act { a }, look: .Ghost, pill: true, h: 28.0, side: .Some(9.0), icon: .Some(icon(a)), name: name.clone(), tip: name) }
+                    else { u.icon_button(a.id(), name, icon(a), .Act { a }, round: true, quiet: true, box: 28.0) }
+                }
+            }
+        }
+        if s.ai {
+            u.row("run-bar", h: .Px(36.0), gap: 8.0, align: .Center, radius: nz.ui.kit.ROUND, pad: nz.ui.kit.pad(10.0, 0.0), fill: nz.ui.kit.ACCENT.fade(0.12), line: nz.ui.kit.ACCENT.fade(0.35)) { mut u =>
+                u.icon(nz.ui.icons.LOCK, size: 14.0, ink: nz.ui.kit.ACCENT_LIGHT)
+                u.label("AI agent is editing", weight: .Medium)
+                u.button("stop", "Stop", .Stop, look: .Plain, pill: true, h: 26.0, size: 12.0)
+            }
+        }
+    }
+}
+
+fn draw(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    u.col("editor", w: .Fill, h: .Fill, gap: 12.0, pad: nz.ui.kit.pad(8.0, 12.0)) { mut u =>
+        u.row("header", gap: 8.0) { mut u =>
+            u.button("projects", "Projects", .Dialog { on: false }, look: .Bar, pill: true, tip: "Projects")
+            u.icon_button("settings", s.keys.with("Settings", .Projects), nz.ui.icons.SETTINGS, .Settings { on: true })
+        }
+        u.press("tile", "talk.mp4", nz.ui.kit.Lay { w: .Px(120.0), h: .Px(90.0), fill: nz.ui.kit.RAISED, radius: 10.0, pad: nz.ui.kit.pad(8.0, 8.0) }, nz.ui.kit.Hit<Msg> { tip: "talk.mp4, 3.0 s" }, .Dialog { on: false }) { mut u =>
+            u.icon_button("remove", "Remove from project, with its clips", nz.ui.icons.X, .Remove, box: 24.0, size: 14.0)
+        }
+        toolbar(s, mut u)
+        u.col("field-box", w: .Px(240.0)) { mut u => u.field("typing", "Typing", s.typed, nz.ui.kit.FieldLook {}, []) { t => .Type { t: t.clone() } } }
+        for a in nz.ui.keys.ACTIONS { for k in s.keys.of(a) { u.shortcut(k, .Act { a }) } }
+    }
+    if s.dialog {
+        u.dialog("report", "Report a bug", .Some(.Dialog { on: false }), nz.ui.kit.DialogSpec {}) { mut u =>
+            u.label("What happened?")
+            u.row("buttons", gap: 8.0) { mut u => u.button("cancel", "Cancel", .Dialog { on: false }, pill: true, tip: "Close without reporting") }
+        }
+    }
+    if s.settings { keyboard(s, mut u) }
+}
+
+fn keyboard(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    u.dialog("settings-dialog", "Keyboard", .Some(.Settings { on: false }), nz.ui.kit.DialogSpec { w: 880.0, h: .Px(600.0), radius: 14.0 }) { mut u =>
+        if u.opener("preset", s.keys.preset.name(), look: .Secondary, after: .Some(nz.ui.icons.CHEVRON_DOWN)) {
+            let items: Vec<nz.ui.kit.MenuItem<Msg>> = []
+            for p in nz.ui.keys.PRESETS { items.push(nz.ui.kit.choice<Msg>(p.name(), p == s.keys.preset, .Choose { p })) }
+            u.menu("Keys like", move items)
+        }
+        if s.status != "" { u.row("status", gap: 8.0) { mut u => u.label(s.status); u.link("undo-keys", "Undo", .Undo) } }
+        u.scroll("list", nz.ui.kit.Lay { w: .Fill, h: .Px(440.0), gap: 4.0 }, true) { mut u =>
+            for a in nz.ui.keys.ACTIONS {
+                let waits = s.recording == .Some(a)
+                u.row("row-${a.id()}", w: .Fill, h: .Px(32.0), align: .Center) { mut u =>
+                    u.label(a.label())
+                    u.space()
+                    let shown = if waits { "Press the new keys" } else if s.keys.shown(a) == "" { "None" } else { s.keys.shown(a) }
+                    u.key_catcher(a.id(), "${a.label()}: $shown", nz.ui.kit.Lay { h: .Px(26.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0) }, nz.ui.kit.Hit<Msg> {}, .Record { a: .Some(a) },
+                        { p => if !waits || p.key is .Tab { Option<Msg>.None } else if p.key is .Escape { .Some(.Record { a: .None }) } else if nz.ui.keys.chord_of(p) is .Some(chord) { .Some(.Heard { a, chord }) } else { .None } }) { mut u =>
+                        if waits { u.label(shown, size: 12.0, ink: nz.ui.kit.ACCENT) } else { u.key_caps(shown) }
+                    }
+                }
+                if s.clash is .Some(c) && c.action == a {
+                    u.notice("clash", "${nz.ui.keys.system_key(c.chord)} is the key of ${c.other.label()}. Use it here instead?${if s.keys.of(c.other).len() == 1 { " ${c.other.label()} will have no key." } else { "" }}") { mut u =>
+                        u.row("answer", gap: 8.0) { mut u =>
+                            u.button("keep", "Cancel", .Cancel, pill: true, h: 28.0)
+                            u.button("use", "Use it here", .UseHere, pill: true, h: 28.0, look: .Primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn update(mut s: App, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
+    match move m {
+        .Act { a } => if !s.ai { s.log.push(a) }
+        .Remove => s.removed = true
+        .Dialog { on } => s.dialog = on
+        .Stop => { s.stopped = true; s.ai = false }
+        .Settings { on } => { s.settings = on; s.recording = .None; s.clash = .None }
+        .Record { a } => { s.recording = a; s.clash = .None }
+        .Heard { a, chord } => {
+            s.recording = .None
+            for other in nz.ui.keys.ACTIONS { if other != a && s.keys.of(other).contains(chord) { s.clash = .Some(Clash { action: a, chord, other }); c.focus("use"); return } }
+            s.keys.set(a, chord)
+        }
+        .UseHere => if s.clash is .Some(k) { s.keys.set(k.action, k.chord); s.clash = .None }
+        .Cancel => s.clash = .None
+        .Choose { p } => {
+            let n = s.keys.changes()
+            s.before = .Some(s.keys.clone())
+            s.keys.choose(p)
+            s.status = if n == 0 { "" } else { "Your $n changed keys are gone." }
+        }
+        .Undo => if s.before is .Some(b) { s.keys = b.clone(); s.status = "" }
+        .Import { file } => {
+            let took = s.keys.take_imported(.Premiere, [("split", ["X"]), ("duplicate", ["W"]), ("export", ["Ctrl+M"])])
+            s.status = "Imported ${took.count} keys from “$file” over Premiere Pro's keys. ${std.text.join(took.lost, ", ")} has no key now."
+        }
+        .Type { t } => s.typed = move t
+    }
+}
+
+bundle Rig = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live }
+
+test "toolbar: names, tooltips and the lock while the AI edits" {
+    provide { Rig } {
+        let d = nz.ui.driver.open<App, Msg>(1024.0, 640.0, App {}, draw, update)
+        let labels: Vec<str> = []
+        for s in d.seen() { if s.role is .Button && s.key != "projects" && s.key != "settings" && s.key != "tile" && s.key != "remove" { labels.push(s.name.split(" (")[0].clone()) } }
+        assert labels == ["Undo", "Nothing to redo", "Split at playhead", "Trim left of playhead", "Trim right of playhead", "Freeze frame", "Delete selection"]
+        assert d.on("redo")?.off == .Some("Nothing to redo")
+
+        d.hover("split")?
+        assert d.tooltip() == ""
+        assert d.wait_for(2000, "tip")
+        assert d.tooltip() == "Split at playhead (S)"
+        let tip = d.place("tip")?
+        let split = d.place("split")?
+        assert std.f32.abs(tip.y - (split.y + split.h) - 6.0) < 0.6
+        d.hover("freeze")?
+        assert d.tooltip() == "Freeze frame (Shift+R)"
+        d.down()
+        d.settle()
+        assert d.tooltip() == ""
+        d.up()
+        d.wait(700)
+        assert d.tooltip() == ""
+
+        d.hover("tile")?
+        let tile = d.place("tile")?
+        d.move_to(tile.x + tile.w - 6.0, tile.y + tile.h - 6.0)
+        d.wait(700)
+        assert d.tooltip() == "talk.mp4, 3.0 s"
+        d.hover("remove")?
+        assert d.tooltip() == "Remove from project, with its clips"
+        d.click("remove")?
+        assert d.state.removed
+
+        d.state.dialog = true
+        d.redraw()
+        d.hover("cancel")?
+        d.wait(700)
+        assert d.tooltip() == "Close without reporting"
+        let over = d.place("tip")?
+        let cancel = d.place("cancel")?
+        assert std.f32.abs(over.y - cancel.y - cancel.h - 6.0) < 0.6
+        assert std.f32.abs(over.x + over.w * 0.5 - cancel.x - cancel.w * 0.5) <= 1.0
+        d.click("cancel")?
+        assert !d.shows("report")
+        d.hover("projects")?
+        d.wait(1700)
+        let edge = d.place("tip")?
+        let projects = d.place("projects")?
+        assert std.f32.abs(edge.x + edge.w * 0.5 - projects.x - projects.w * 0.5) <= 1.0
+
+        d.click("split")?
+        assert d.state.log == [.Freeze, .Split]
+        d.state.ai = true
+        d.redraw()
+        for key in ["undo", "redo", "split", "deleteLeft", "deleteRight", "freeze", "delete"] { assert d.on(key)?.off == .Some(nz.ui.kit.AI_EDITING) }
+        assert d.text("run-bar") == "AI agent is editing Stop"
+        assert d.on("stop")?.off is .None
+        d.click("split")?
+        assert d.state.log.len() == 2
+        d.click("stop")?
+        assert d.state.stopped && d.on("split")?.off is .None
+        d.close()
+    }
+}
+
+test "keys: record a key, move one from another action, another editor's set, an imported file" {
+    provide { Rig } {
+        let d = nz.ui.driver.open<App, Msg>(1440.0, 900.0, App {}, draw, update)
+        d.key("S")
+        assert d.state.log == [.Split]
+        d.click("settings")?
+        assert d.shows("settings-dialog")
+        let foreign: Vec<str> = if nz.ui.system.mac() { ["Ctrl", "Alt"] } else { ["Cmd", "Option"] }
+        for s in d.seen() { for part in nz.ui.kit.chord_parts(s.name) { assert !foreign.contains(part) } }
+        d.click("list/split")?
+        assert d.on("list/split")?.name.contains("Press the new keys")
+        d.key("Ctrl+B")
+        assert d.state.keys.of(.Split) == ["Ctrl+B"]
+
+        d.click("list/split")?
+        d.key("Ctrl+K")
+        let clash = d.text("clash")
+        let k = nz.ui.keys.system_key("Ctrl+K")
+        assert clash.contains("$k is the key of Search projects, actions and settings") && clash.contains("settings will have no key")
+        assert d.state.keys.of(.Split) == ["Ctrl+B"]
+        assert d.focused() == "use"
+        d.key("Enter")
+        assert d.state.keys.of(.Split) == ["Ctrl+K"] && d.state.keys.of(.Projects).len() == 0
+        assert nz.ui.keys.Keys.from_json(d.state.keys.to_json()).of(.Split) == ["Ctrl+K"]
+        d.key("Esc")
+        assert !d.shows("settings-dialog")
+        assert d.on("split")?.name == "Split at playhead ($k)"
+        d.key("S")
+        assert d.state.log.len() == 1
+        d.key("Ctrl+K")
+        assert d.state.log == [.Split, .Split]
+
+        d.click("settings")?
+        d.focus("preset")
+        d.key("Enter")
+        assert d.names(.MenuItem) == ["Nuzky", "CapCut", "Final Cut Pro", "DaVinci Resolve", "Premiere Pro"]
+        d.type_text("d")
+        d.key("Enter")
+        assert d.state.keys.preset is .Resolve && d.state.keys.changes() == 0
+        assert d.text("status").contains("Your 2 changed keys are gone.")
+        d.key("Esc")
+        d.key("Ctrl+\\")
+        assert d.state.log[2] == .Split
+        d.key("Shift+1")
+        assert d.state.log[3] == .Projects
+        d.click("typing")?
+        d.type_text("!")
+        assert d.state.typed == "!" && d.state.log.len() == 4
+        d.key("Tab")
+        d.key("Ctrl+Shift+[")
+        assert d.state.log[4] == .DeleteLeft
+
+        d.state.settings = true
+        d.redraw()
+        d.send(.Import { file: "mine.kys" })
+        assert d.text("status") == "Imported 3 keys from “mine.kys” over Premiere Pro's keys. Trim right of the playhead has no key now. Undo"
+        assert d.state.keys.of(.Split) == ["X"] && d.state.keys.of(.Duplicate) == ["W"] && d.state.keys.of(.DeleteRight).len() == 0
+        d.key("Esc")
+        d.key("X")
+        assert d.state.log[5] == .Split
+        d.close()
+    }
+}

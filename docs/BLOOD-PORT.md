@@ -35,6 +35,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.mcp`, `nz.cli` | The crates of the same name |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
+| `nz.ui_gallery` | New: a program that draws every control of `nz.ui.kit` in every state into pictures |
 | `nz.blackbox` | `crates/cli/tests` |
 
 A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/session/history.blood` in `nz.session.history`. The types of `model.rs` sit directly in `nz.model`, so other packages write `nz.model.Clip`.
@@ -55,6 +56,13 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 - **TLS and cryptography:** Blood's own are unaudited. Network traffic uses the system's TLS through a binding, and secrets stay in the system's keychain.
 - **Comments:** doc comments of a public API, and nothing else beyond what `AGENTS.md` allows. Carry over a Rust comment only if it is one of these.
 - **Never** run a program of either version against the user's real data. Use `scripts/isolated.sh` or `NUZKY_DATA_DIR` with a folder of your own.
+
+## Interface
+
+- A screen is a function `fn screen(s: State, mut u: nz.ui.kit.Ui<Msg>)` and an `update` that changes the state for a message. It draws only with `nz.ui.kit`, never with Blood's `ui`, so that the AI lock, the keyboard, tooltips, names for a screen reader and the colours of `DESIGN.md` come with every control. What a control lacks is added to the kit.
+- `blood build nz.ui_gallery.main -o gallery && ./gallery <folder>` draws every control; look there before a new one is made.
+- A flow of `tests/e2e` becomes a test with `nz.ui.driver`, which clicks, types and reads what a frame shows without a window.
+- The icons are the font of Lucide 1.52.0 (ISC), `blood/ui/fonts`.
 
 ## Native libraries
 

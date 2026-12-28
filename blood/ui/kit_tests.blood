@@ -1,0 +1,395 @@
+namespace nz.ui.kit_tests
+
+enum Msg { Pressed { what: str }, Scale { v: f64 }, Name { t: str }, Open { on: bool }, Toast { text: str, kind: nz.ui.kit.ToastKind }, Undo, Lock, Tab { t: str }, Size { v: f32 }, Script { t: str }, Send }
+
+struct App { log: Vec<str> = [], scale: f64 = 100.0, name: str = "", open: bool = false, locked: bool = false, tab: str = "Video", size: f32 = 300.0, script: str = "", sent: str = "", long: bool = false }
+
+fn scale_range() -> nz.ui.kit.Range { nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" } }
+
+fn draw(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    if s.long { return long(s, mut u) }
+    let lock: Option<str> = if s.locked { .Some(nz.ui.kit.AI_EDITING) } else { .None }
+    u.col("page", w: .Fill, h: .Fill, gap: 8.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.PANEL) { mut u =>
+        u.locked("tools", lock, nz.ui.kit.Lay { gap: 8.0 }) { mut u =>
+            u.row("bar", gap: 8.0) { mut u =>
+                u.button("split", "Split", .Pressed { what: "split" }, tip: "Split at playhead (S)")
+                u.button("paste", "Paste", .Pressed { what: "paste" }, off: .Some("Nothing copied"))
+                u.icon_button("snap", "Snapping on", nz.ui.icons.SCISSORS, .Pressed { what: "snap" }, on: .Some(true))
+                if u.opener("more", "More") {
+                    u.menu("More", [
+                        nz.ui.kit.item<Msg>("Duplicate", .Pressed { what: "duplicate" }, keys: "Cmd+D"),
+                        nz.ui.kit.item<Msg>("Paste", .Pressed { what: "paste" }, off: .Some("Nothing copied")),
+                        nz.ui.kit.line<Msg>(),
+                        nz.ui.kit.submenu<Msg>("Turn", [nz.ui.kit.item<Msg>("Rotate 90°", .Pressed { what: "rotate" }), nz.ui.kit.item<Msg>("Flip", .Pressed { what: "flip" })]),
+                        nz.ui.kit.item<Msg>("Delete", .Pressed { what: "delete" }, danger: true),
+                    ])
+                }
+                u.toggle("keep", "Keep pitch", false, .Pressed { what: "keep" })
+            }
+            u.col("sliders", w: .Px(300.0)) { mut u => u.slider("scale", "Scale", s.scale, scale_range(), nz.ui.kit.RowSpec {}) { v => .Scale { v } } }
+        }
+        u.col("tabs-box", w: .Px(300.0)) { mut u => u.segments("tabs", "Inspector", s.tab, [nz.ui.kit.opt("Video", "Video"), nz.ui.kit.opt("Audio", "Audio"), nz.ui.kit.opt("Color", "Color")], nz.ui.kit.SegmentSpec { track: .Tabs }) { t => .Tab { t: t.clone() } } }
+        u.col("name-box", w: .Px(300.0)) { mut u => u.search("name", "Search", s.name, []) { t => .Name { t: t.clone() } } }
+        u.row("drop", w: .Px(200.0), h: .Px(40.0), fill: nz.ui.kit.CLIP_VIDEO) { mut _u => }
+        if u.context() { u.menu("Clip", [nz.ui.kit.item<Msg>("Freeze", .Pressed { what: "freeze" })]) }
+        u.button("export", "Export", .Open { on: true })
+        u.shortcut("S", .Pressed { what: "key S" })
+        u.shortcut("Ctrl+K", .Pressed { what: "key Ctrl+K" }, true)
+        u.shortcut("Space", .Pressed { what: "play" })
+        u.row("split-row", w: .Px(400.0), h: .Px(60.0)) { mut u => u.splitter("gap", nz.ui.kit.Split { what: "library", beside: true, size: s.size, min: 200.0, max: 360.0 }, .Size { v: 300.0 }) { v => .Size { v } } }
+    }
+    u.toasts(16.0, 16.0)
+    if s.open {
+        u.dialog("export-dialog", "Export", .Some(.Open { on: false }), nz.ui.kit.DialogSpec {}) { mut u =>
+            u.button("change", "Change…", .Pressed { what: "change" })
+            u.footer() { mut u =>
+                u.button("cancel", "Cancel", .Open { on: false }, pill: true)
+                u.button("go", "Export", .Pressed { what: "export" }, pill: true, look: .Primary)
+            }
+        }
+    }
+}
+
+fn long(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    u.col("page", w: .Px(320.0), h: .Fill, gap: 8.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.PANEL) { mut u =>
+        u.text_area("script", "Script", s.script, nz.ui.kit.AreaLook { hint: "What you want to say", most: 3 }, [nz.ui.kit.on_key(.Enter, .Send)]) { t => .Script { t: t.clone() } }
+        u.scroll("list", nz.ui.kit.Lay { w: .Fill, h: .Px(200.0), gap: 4.0 }, true) { mut u =>
+            for i in 0..30u64 { u.button("row-$i", "Row $i", .Pressed { what: "row $i" }) }
+        }
+        u.button("show", "Show row 20", .Pressed { what: "show" })
+    }
+}
+
+fn update(mut s: App, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
+    match move m {
+        .Pressed { what } => { if what == "show" { c.show("row-20") }; s.log.push(move what) }
+        .Script { t } => s.script = move t
+        .Send => s.sent = std.mem.take(mut s.script)
+        .Scale { v } => { s.scale = v; s.log.push("scale") }
+        .Name { t } => s.name = move t
+        .Open { on } => s.open = on
+        .Tab { t } => s.tab = move t
+        .Size { v } => s.size = v
+        .Lock => s.locked = !s.locked
+        .Undo => s.log.push("undo")
+        .Toast { text, kind } => c.toast(text, nz.ui.kit.ToastSpec<Msg> { kind, action: .Some(("Undo", .Undo)), tag: "undo" })
+    }
+}
+
+bundle Rig = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live }
+
+fn rig() -> nz.ui.driver.Driver<App, Msg> needs { ui.WindowHost, nz.sys.Fonts } { nz.ui.driver.open<App, Msg>(720.0, 480.0, App {}, draw, update) }
+
+test "a press sends its message, a disabled one says why by pointer and by keyboard" {
+    provide { Rig } {
+        let d = rig()
+        d.click("split")?
+        d.click("paste")?
+        assert d.state.log == ["split"]
+        assert d.on("paste")?.off == .Some("Nothing copied")
+        assert d.spoken("paste")? == "Paste, button, dimmed, Nothing copied"
+        assert d.spoken("keep")? == "Keep pitch, switch"
+        d.move_to(700.0, 400.0)
+        d.focus("split")
+        d.key("Enter")
+        assert d.state.log == ["split", "split"]
+        d.key("Tab")
+        assert d.focused() == "paste"
+        assert d.tooltip() == "Nothing copied"
+        d.key("Enter")
+        assert d.state.log.len() == 2
+        d.close()
+    }
+}
+
+test "a locked group rests with its reason and keeps what the keys of the window do" {
+    provide { Rig } {
+        let d = rig()
+        d.state.locked = true
+        d.redraw()
+        d.click("split")?
+        d.drag("scale", 60.0, 0.0)?
+        assert d.state.log.len() == 0
+        assert d.on("split")?.off == .Some(nz.ui.kit.AI_EDITING)
+        assert d.on("scale")?.off == .Some(nz.ui.kit.AI_EDITING)
+        d.focus("split")
+        assert d.tooltip() == nz.ui.kit.AI_EDITING
+        d.close()
+    }
+}
+
+test "the first tooltip waits, the next shows at once, a press closes it" {
+    provide { Rig } {
+        let d = rig()
+        d.hover("split")?
+        assert d.tooltip() == ""
+        d.wait(700)
+        assert d.tooltip() == "Split at playhead (S)"
+        let tip = d.place("tip")?
+        let split = d.place("split")?
+        assert std.f32.abs(tip.y - split.y - split.h - 6.0) < 0.6
+        assert std.f32.abs(tip.x + tip.w * 0.5 - split.x - split.w * 0.5) < 1.0 || tip.x == 8.0
+        d.hover("snap")?
+        assert d.tooltip() == "Snapping on"
+        d.press_here()
+        assert d.tooltip() == ""
+        d.wait(700)
+        assert d.tooltip() == ""
+        d.close()
+    }
+}
+
+test "a menu works from the keyboard and gives the focus back" {
+    provide { Rig } {
+        let d = rig()
+        d.focus("more")
+        d.key("Enter")
+        assert d.names(.MenuItem) == ["Duplicate", "Paste", "Turn", "Delete"]
+        d.key("↓")
+        d.key("Enter")
+        assert d.shows("menu")
+        d.key("↓")
+        d.key("→")
+        assert d.names(.MenuItem).len() == 6
+        d.key("↓")
+        d.key("Enter")
+        assert d.state.log == ["flip"]
+        assert !d.shows("menu")
+        assert d.focused() == "more"
+        d.key("Enter")
+        d.type_text("d")
+        d.key("Enter")
+        assert d.state.log == ["flip", "delete"]
+        d.key("Enter")
+        d.key("Esc")
+        assert !d.shows("menu") && d.focused() == "more"
+        d.click("more")?
+        d.click_named(.MenuItem, "Duplicate")?
+        assert d.state.log == ["flip", "delete", "duplicate"]
+        d.right_click("drop")?
+        assert d.names(.MenuItem) == ["Freeze"]
+        d.move_to(700.0, 20.0)
+        d.press_here()
+        assert !d.shows("menu")
+        d.close()
+    }
+}
+
+test "a number keeps what is typed until Enter, Esc puts it back and the arrows step" {
+    provide { Rig } {
+        let d = rig()
+        d.click("scale-value")?
+        d.type_text("12,5")
+        assert d.state.scale == 100.0
+        assert d.on("scale-value")?.value == "12,5"
+        d.key("Enter")
+        assert d.state.scale == 12.5
+        assert d.state.log == ["scale"]
+        d.click("scale-value")?
+        d.type_text("-")
+        d.key("Esc")
+        assert d.state.scale == 12.5 && d.on("scale-value")?.value == "12.5"
+        d.click("scale-value")?
+        d.key("↑")
+        d.key("Shift+↑")
+        assert d.state.scale == 23.5 && d.on("scale-value")?.value == "23.5"
+        d.type_text("9999")
+        d.click("split")?
+        assert d.state.scale == 400.0
+        d.close()
+    }
+}
+
+test "a slider drags, steps and stops at its ends" {
+    provide { Rig } {
+        let d = rig()
+        d.drag("scale", 500.0, 0.0)?
+        assert d.state.scale == 400.0
+        d.focus("scale")
+        d.key("←")
+        assert d.state.scale == 399.0
+        d.key("PgDn")
+        assert d.state.scale == 359.0
+        d.key("Home")
+        assert d.state.scale == 0.0
+        assert d.spoken("scale")? == "Scale, button, 0 %"
+        d.close()
+    }
+}
+
+test "tabs are one stop, where the arrows choose" {
+    provide { Rig } {
+        let d = rig()
+        d.focus("tabs/Video")
+        d.key("→")
+        assert d.state.tab == "Audio" && d.focused() == "Audio"
+        d.key("End")
+        assert d.state.tab == "Color" && d.focused() == "Color"
+        d.key("Tab")
+        assert d.focused() == "name"
+        d.key("Shift+Tab")
+        assert d.focused() == "Color"
+        d.key("Shift+Tab")
+        assert d.focused() == "scale-value"
+        d.close()
+    }
+}
+
+test "a dialog keeps the keyboard, closes on Esc or beside it and gives the focus back" {
+    provide { Rig } {
+        let d = rig()
+        d.focus("export")
+        d.key("Enter")
+        assert d.shows("export-dialog") && d.focused() == "change"
+        d.key("Shift+Tab")
+        assert d.focused() == "go"
+        d.key("Tab")
+        assert d.focused() == "change"
+        d.key("S")
+        assert d.state.log.len() == 0
+        d.click("export-dialog/go")?
+        assert d.state.log == ["export"] && d.shows("export-dialog")
+        d.key("Esc")
+        assert !d.shows("export-dialog")
+        assert d.focused() == "export"
+        d.click("export")?
+        d.move_to(20.0, 20.0)
+        d.press_here()
+        assert !d.shows("export-dialog")
+        d.close()
+    }
+}
+
+test "keys of the window rest while a text is typed, but for those that may" {
+    provide { Rig } {
+        let d = rig()
+        d.key("S")
+        d.click("name")?
+        d.type_text("so what")
+        d.key("Ctrl+K")
+        assert d.state.name == "so what"
+        assert d.state.log == ["key S", "key Ctrl+K"]
+        d.key("Esc")
+        assert d.state.name == ""
+        d.focus("keep")
+        d.key("Space")
+        d.focus("split")
+        d.key("Space")
+        assert d.state.log == ["key S", "key Ctrl+K", "keep", "play"]
+        d.close()
+    }
+}
+
+test "four toasts show at most, routine ones leave first, and one is taken back" {
+    provide { Rig } {
+        let d = rig()
+        d.send(.Toast { text: "Couldn't save", kind: .Error })
+        for i in 0..5u64 { d.send(.Toast { text: "News $i", kind: .Info }) }
+        assert d.names(.Toast) == ["Couldn't save", "News 2", "News 3", "News 4"]
+        d.send(.Toast { text: "News 3", kind: .Info })
+        assert d.names(.Toast) == ["Couldn't save", "News 2", "News 4", "News 3"]
+        d.key("F8")
+        d.key("Esc")
+        assert d.names(.Toast) == ["Couldn't save", "News 2", "News 4"]
+        d.key("Esc")
+        d.key("Esc")
+        assert d.names(.Toast) == ["Couldn't save"]
+        d.click("toast-1/act")?
+        assert d.state.log == ["undo"] && d.names(.Toast).len() == 0
+        d.send(.Toast { text: "Done", kind: .Success })
+        d.wait(7300)
+        assert d.names(.Toast) == ["Done"]
+        d.move_to(700.0, 20.0)
+        d.wait(6000)
+        assert d.names(.Toast) == ["Done"]
+        d.wait(1300)
+        assert d.names(.Toast).len() == 0
+        d.close()
+    }
+}
+
+test "a gap between panes drags, steps, stops and resets" {
+    provide { Rig } {
+        let d = rig()
+        d.drag("gap", 40.0, 0.0)?
+        assert d.state.size == 340.0
+        d.drag("gap", 400.0, 0.0)?
+        assert d.state.size == 360.0
+        d.focus("gap")
+        d.key("←")
+        assert d.state.size == 336.0
+        d.double_click("gap")?
+        assert d.state.size == 300.0
+        d.close()
+    }
+}
+
+test "a text of several lines takes typing, moving, selecting, undo and the clipboard" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.redraw()
+        let one = d.place("script")?.h
+        d.click("script")?
+        d.type_text("Příliš žluťoučký")
+        d.key("Shift+Enter")
+        d.type_text("kůň")
+        assert d.state.script == "Příliš žluťoučký\nkůň"
+        d.key("↑")
+        d.key("Home")
+        d.type_text("A ")
+        assert d.state.script == "A Příliš žluťoučký\nkůň"
+        d.key("Ctrl+A")
+        d.key("Ctrl+C")
+        d.key("End")
+        d.key("Backspace")
+        assert d.state.script == "A Příliš žluťoučký\nků"
+        d.key("Ctrl+Z")
+        assert d.state.script == "A Příliš žluťoučký\nkůň"
+        d.key("Ctrl+A")
+        d.key("Ctrl+X")
+        assert d.state.script == ""
+        d.key("Ctrl+V")
+        d.key("Ctrl+V")
+        assert d.state.script == "A Příliš žluťoučký\nkůňA Příliš žluťoučký\nkůň"
+        assert d.place("script")?.h > one * 1.8
+        d.key("Enter")
+        assert d.state.sent == "A Příliš žluťoučký\nkůňA Příliš žluťoučký\nkůň" && d.state.script == ""
+        assert d.on("script")?.value == ""
+        assert d.place("script")?.h == one
+        d.type_text("a word that is long enough to wrap on to the line below it")
+        assert d.text("page/script").len() > 0
+        d.type_text("!")
+        assert d.state.script.ends_with("below it!")
+        d.close()
+    }
+}
+
+test "a list scrolls by the wheel, by its thumb, to the control that Tab reaches and to one that is asked for" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.redraw()
+        let list = d.place("list")?
+        let first = d.place("row-0")?.y
+        d.move_to(list.x + 40.0, list.y + 40.0)
+        d.wheel(120.0)
+        assert d.place("row-0")?.y < first - 60.0
+        d.wheel(-500.0)
+        assert d.place("row-0")?.y == first
+        d.move_to(list.x + list.w - 5.0, list.y + 10.0)
+        d.down()
+        d.move_to(list.x + list.w - 5.0, list.y + 60.0)
+        d.up()
+        d.settle()
+        assert d.place("row-0")?.y < first - 200.0
+        d.click("show")?
+        let row = d.place("row-20")?
+        assert row.y >= list.y - 0.5 && row.y + row.h <= list.y + list.h + 0.5
+        d.focus("row-20")
+        for _ in 0..5u64 { d.key("Tab") }
+        assert d.focused() == "row-25"
+        assert d.place("row-25")?.y + 32.0 <= list.y + list.h + 0.5
+        d.close()
+    }
+}

@@ -1,0 +1,251 @@
+namespace nz.ui.kit
+
+/// An entry of a menu: `item`, `choice`, `submenu` or `line`.
+pub struct MenuItem<M> {
+    pub label: str = ""
+    pub icon: Option<Icon> = .None
+    /// The keys, as caps: `nz.ui.keys.shown_key`.
+    pub keys: str = ""
+    /// A muted text at the right instead of caps.
+    pub hint: str = ""
+    /// Why it cannot be chosen now; it stays reachable and says so.
+    pub off: Option<str> = .None
+    pub danger: bool = false
+    /// Whether it is the current choice of several.
+    pub chosen: Option<bool> = .None
+    msg: Option<M> = .None
+    sub: Vec<MenuItem<M>> = []
+    between: bool = false
+}
+
+pub struct ItemSpec { pub icon: Option<Icon> = .None, pub keys: str = "", pub hint: str = "", pub off: Option<str> = .None, pub danger: bool = false }
+
+pub fn item<M: std.Storable + std.Clone>(label: str, move msg: M, spec: ItemSpec = ItemSpec {}) -> MenuItem<M> {
+    MenuItem<M> { label: label.clone(), icon: spec.icon, keys: spec.keys.clone(), hint: spec.hint.clone(), off: spec.off.clone(), danger: spec.danger, msg: .Some(move msg) }
+}
+
+/// One of several, checked when it is the current one.
+pub fn choice<M: std.Storable + std.Clone>(label: str, chosen: bool, move msg: M, spec: ItemSpec = ItemSpec {}) -> MenuItem<M> {
+    let out = item(label, move msg, spec)
+    out.chosen = .Some(chosen)
+    out
+}
+
+pub fn submenu<M: std.Storable + std.Clone>(label: str, move items: Vec<MenuItem<M>>, spec: ItemSpec = ItemSpec {}) -> MenuItem<M> {
+    MenuItem<M> { label: label.clone(), icon: spec.icon, off: spec.off.clone(), sub: move items }
+}
+
+/// The line between groups.
+pub fn line<M: std.Storable + std.Clone>() -> MenuItem<M> { MenuItem<M> { between: true } }
+
+struct QueuedMenu<M> { label: str, items: Vec<MenuItem<M>>, min_w: f32 }
+
+fn QueuedMenu.wrapped<C: std.Storable + std.Clone, M: std.Storable + std.Clone>(move q: QueuedMenu<C>, wrap: |move C| -> M) -> QueuedMenu<M> {
+    let QueuedMenu { label, items, min_w } = move q
+    let out: Vec<MenuItem<M>> = []
+    for i in move items {
+        let MenuItem { label: l, icon, keys, hint, off, danger, chosen, msg, sub, between } = move i
+        let below: Vec<MenuItem<M>> = []
+        for s in move sub {
+            let MenuItem { label: l2, icon: i2, keys: k2, hint: h2, off: o2, danger: d2, chosen: c2, msg: m2, sub: _, between: b2 } = move s
+            let to: Option<M> = match move m2 { .Some(m) => .Some(wrap(move m)), .None => .None }
+            below.push(MenuItem<M> { label: move l2, icon: i2, keys: move k2, hint: move h2, off: move o2, danger: d2, chosen: c2, msg: move to, between: b2 })
+        }
+        let to: Option<M> = match move msg { .Some(m) => .Some(wrap(move m)), .None => .None }
+        out.push(MenuItem<M> { label: move l, icon, keys: move keys, hint: move hint, off: move off, danger, chosen, msg: move to, sub: move below, between })
+    }
+    QueuedMenu<M> { label: move label, items: move out, min_w }
+}
+
+fn Ui.menu_of<M: std.Storable + std.Clone>(u: Ui<M>, anchor: ui.Id) -> bool { if u.mem.menu is .Some(m) { m.anchor == anchor } else { false } }
+
+fn Ui.opens<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, above: bool) -> Act<M> {
+    if u.menu_of(id) { return .Own { own: .CloseMenu { back: true } } }
+    let r = u.rect_of(id) ?? ui.Rect.zero()
+    .Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: r.x, y: if above { r.y - 6.0 } else { r.y + r.h + 6.0 }, above } } }
+}
+
+/// The menu of the control before it, drawn only while it is open: `if u.opener("ratio", "9:16") { u.menu("Ratio", [..]) }`.
+/// Arrows, Home, End and letters move, Enter and Space choose, → and ← open and close a submenu, Esc closes.
+pub fn Ui.menu<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str, move items: Vec<MenuItem<M>>, min_w: f32 = 220.0) {
+    if u.v.is_probe && u.queued.len() > 0 { return }
+    u.queued.push(QueuedMenu<M> { label: label.clone(), items: move items, min_w })
+}
+
+/// A right click on what was drawn last, or the Menu key and Shift+F10 while it has the keyboard, opens a menu at the
+/// pointer; whether it is open: `if u.context() { u.menu("Clip", [..]) }`.
+pub fn Ui.context<M: std.Storable + std.Clone>(mut u: Ui<M>) -> bool {
+    let id = u.last
+    let at = u.rect_of(id) ?? ui.Rect.zero()
+    if u.mem.focus == id && u.mem.focus_seen { u.v.key(.F { n: 10 }, ui.Mods { shift: true }, .Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: at.x + 8.0, y: at.y + at.h * 0.5, keyboard: true } } }) }
+    u.v.on_input { move e => match e.kind {
+        .Down { button, .. } => if button == .Right { ui.Reply<Act<M>>.Send(.Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: e.rect.x + e.x, y: e.rect.y + e.y } } }) } else { .Pass }
+        _ => .Pass
+    } }
+    u.menu_of(id)
+}
+
+priv fn marks<M: std.Storable + std.Clone>(items: Vec<MenuItem<M>>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..items.len() { if !items[i].between { out.push(i) } }
+    out
+}
+
+priv fn start<M: std.Storable + std.Clone>(items: Vec<MenuItem<M>>) -> Option<u64> {
+    let among: u64 = 0
+    for i in items { if i.chosen is .Some(_) { among += 1 } }
+    if among > 1 { for i in 0..items.len() { if items[i].chosen == .Some(true) { return .Some(i) } } }
+    for i in 0..items.len() { if !items[i].between && items[i].off is .None { return .Some(i) } }
+    let all = marks(items)
+    if all.len() > 0 { .Some(all[0]) } else { .None }
+}
+
+priv fn stepped(all: Vec<u64>, from: Option<u64>, back: bool) -> Option<u64> {
+    let n = all.len()
+    if n == 0 { return .None }
+    let at: Option<u64> = .None
+    for i in 0..n { if from == .Some(all[i]) { at = .Some(i) } }
+    if at is .Some(i) { .Some(all[if back { (i + n - 1) % n } else { (i + 1) % n }]) } else { .Some(all[if back { n - 1 } else { 0 }]) }
+}
+
+const CAP: Type = Type { size: 11.0, weight: .Medium, ink: MUTED }
+
+fn Ui.menu_size<M: std.Storable + std.Clone>(mut u: Ui<M>, items: Vec<MenuItem<M>>, min_w: f32) -> (f32, f32) {
+    let (w, h) = (min_w, 8.0f32)
+    for i in items {
+        if i.between { h += 9.0; continue }
+        h += 28.0
+        let need = 8.0 + 16.0 + 16.0 + 8.0 + 8.0 + u.width_of(i.label, Type {})
+        if i.hint != "" { need += 24.0 + u.width_of(i.hint, Type { size: 12.0 }) }
+        if i.keys != "" {
+            need += 20.0
+            for c in caps_of(i.keys) { need += 4.0 + std.num.max<f32>(u.width_of(c, CAP) + 10.0, 18.0) }
+        }
+        if i.sub.len() > 0 { need += 22.0 }
+        w = std.num.max<f32>(w, std.f32.ceil(need))
+    }
+    (std.num.min<f32>(w, std.num.min<f32>(420.0, u.mem.w - 16.0)), h)
+}
+
+fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, items: Vec<MenuItem<M>>, x: f32, y: f32, w: f32, h: f32, marked: Option<u64>, open_sub: Option<u64>, sub: bool) {
+    let tall = std.num.min<f32>(h, u.mem.h - 16.0)
+    u.at("$key-at", x, y) { mut u =>
+        u.col(key, Lay { w: .Px(w), h: .Px(tall), radius: 12.0, pad: pad(4.0, 4.0), clip: tall < h }.overlay()) { mut u =>
+            let _ = u.see(Seen { id: u.place().id, key: key.clone(), role: .Menu, name: label.clone() })
+            for i in 0..items.len() {
+                let e = items[i].clone()
+                if e.between {
+                    u.row("", w: .Fill, h: .Px(9.0), pad: pad(8.0, 4.0)) { mut u => u.shape("", w: .Fill, h: .Px(1.0), fill: white(0.08)) }
+                    continue
+                }
+                let here = marked == .Some(i)
+                let act: Act<M> = if e.sub.len() > 0 { .Own { own: .Menu { step: .Sub { index: i, keyboard: false } } } }
+                    else if e.msg is .Some(m) { .Both { own: .CloseMenu { back: false }, msg: m.clone() } } else { .Own { own: .Nothing } }
+                let off = e.off is .Some(_)
+                let stand = Stand { hit: u.child_id("$key-$i").child("hit"), over: false, down: false, focused: false }
+                let how = Hit<M> { role: .MenuItem, off: e.off.clone(), on: e.chosen, value: if e.sub.len() > 0 { "has a submenu" } else { "" } }
+                let ink = if e.danger && !off { DANGER } else { FG }
+                let (g, row) = u.open_control("$key-$i", e.label, Lay { w: .Fill, h: .Px(28.0), radius: 6.0, pad: pad(8.0, 0.0), gap: 8.0, align: .Center, fill: if here { white(0.08) } else { CLEAR } }, stand, move how, move act)
+                u.dimmed(off)
+                u.row("", w: .Px(16.0), h: .Px(16.0), align: .Center, justify: .Center) { mut u =>
+                    if e.chosen == .Some(true) { u.icon(nz.ui.icons.CHECK, size: 15.0, ink: ACCENT) }
+                    else if e.icon is .Some(icon) { u.icon(icon, size: 15.0, ink: if e.danger { DANGER } else { MUTED }) }
+                }
+                u.words(e.label, Type { ink, fit: .Cut })
+                if e.hint != "" { u.words(e.hint, Type { size: 12.0, ink: MUTED }) }
+                if e.keys != "" { u.key_caps(e.keys) }
+                if e.sub.len() > 0 { u.icon(nz.ui.icons.CHEVRON_RIGHT, size: 14.0, ink: MUTED) }
+                u.undim(off)
+                u.shut_control(move g, move row)
+                let index = i
+                u.v.on_input { move ev => match ev.kind {
+                    .Move => if marked == .Some(index) && (sub || open_sub is .None || open_sub == .Some(index)) { ui.Reply<Act<M>>.Pass } else { .Send(.Own { own: if sub { Own.Menu { step: .Mark(index + SUB) } } else { .Menu { step: .Mark(index) } } }) }
+                    _ => .Pass
+                } }
+            }
+        }
+    }
+}
+
+const SUB: u64 = 1000
+
+fn Ui.draw_menu<M: std.Storable + std.Clone>(mut u: Ui<M>) {
+    let .Some(m) = u.mem.menu else { return }
+    if u.queued.len() == 0 { return }
+    let .Some(q) = u.queued.try_remove(0) else { return }
+    let (w, h) = u.menu_size(q.items, q.min_w)
+    let x = std.num.max<f32>(8.0, std.num.min<f32>(if m.end { m.x - w } else { m.x }, u.mem.w - w - 8.0))
+    let top = if m.above { std.num.max<f32>(8.0, m.y - h) } else if m.y + h > u.mem.h - 8.0 { std.num.max<f32>(8.0, u.mem.h - h - 8.0) } else { m.y }
+    let marked = if m.fresh && m.keyboard { start(q.items) } else { m.marked }
+    if !u.v.is_probe {
+        u.frame.first_mark = start(q.items)
+        for i in 0..q.items.len() { if q.items[i].sub.len() > 0 && q.items[i].off is .None { u.frame.submenus.push(i) } }
+    }
+    let layer = u.v.style(ui.Style { overlay: true, fade_enter: true, fade_exit: true })
+    let g = u.v.open_stack("nz-menu", ui.Box { w: .Fill, h: .Fill, style: layer })
+    let p = u.place()
+    let below = p.layer + 1
+    u.places.push(Place { id: u.v.scope_id(), axis: .Stack, ground: PANEL, dims: 0, layer: below, scroller: ui.Id.none(), lit: false, group: ui.Id.none(), ..p })
+    u.frame.layers.push(u.v.scope_id())
+    let clear = u.v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    u.v.button_box("away", "Close the menu", .Fill, .Fill, clear, .Own { own: .CloseMenu { back: false } })
+    u.v.on_input { move e => match e.kind { .Down { .. } => ui.Reply<Act<M>>.Send(.Own { own: .CloseMenu { back: false } }), _ => .Pass } }
+    u.menu_box("menu", q.label, q.items, x, top, w, h, marked, m.sub, false)
+    let in_sub = false
+    if m.sub is .Some(si) && si < q.items.len() && q.items[si].sub.len() > 0 {
+        let inner = q.items[si].sub.clone()
+        let (sw, sh) = u.menu_size(inner, 200.0)
+        let row = u.rect_of(u.v.scope_id().child("menu-at").child("menu").child("menu-$si")) ?? ui.Rect.new(x, top, w, 28.0)
+        let left = row.x + row.w + 220.0 > u.mem.w
+        let sx = std.num.max<f32>(8.0, if left { row.x - 4.0 - sw } else { std.num.min<f32>(row.x + row.w + 4.0, u.mem.w - sw - 8.0) })
+        let sy = std.num.max<f32>(8.0, std.num.min<f32>(row.y - 4.0, u.mem.h - sh - 8.0))
+        u.menu_box("submenu", q.items[si].label, inner, sx, sy, sw, sh, m.sub_marked, .None, true)
+        in_sub = m.sub_marked is .Some(_)
+        if in_sub { u.menu_keys(inner, m.sub_marked, true) }
+    }
+    if !in_sub { u.menu_keys(q.items, marked, false) }
+    u.places.truncate(u.places.len() - 1)
+    u.v.end(move g)
+}
+
+fn Ui.menu_keys<M: std.Storable + std.Clone>(mut u: Ui<M>, items: Vec<MenuItem<M>>, marked: Option<u64>, sub: bool) {
+    let all = marks(items)
+    let none = ui.Mods {}
+    let shift: u64 = if sub { SUB } else { 0 }
+    if stepped(all, marked, false) is .Some(i) { u.v.key(.Down, none, marked_at(i + shift)) }
+    if stepped(all, marked, true) is .Some(i) { u.v.key(.Up, none, marked_at(i + shift)) }
+    if all.len() > 0 {
+        u.v.key(.Home, none, marked_at(all[0] + shift))
+        u.v.key(.End, none, marked_at(all[all.len() - 1] + shift))
+    }
+    let back: Act<M> = if sub { .Own { own: .CloseSub } } else { .Own { own: .CloseMenu { back: true } } }
+    u.v.key(.Escape, none, back.clone())
+    u.v.key(.Left, none, back.clone())
+    u.v.key(.Tab, none, .Own { own: .CloseMenu { back: true } })
+    if marked is .Some(i) && i < items.len() && items[i].off is .None {
+        let act: Act<M> = if items[i].sub.len() > 0 { .Own { own: .Menu { step: .Sub { index: i, keyboard: true } } } }
+            else if items[i].msg is .Some(m) { .Both { own: .CloseMenu { back: true }, msg: m.clone() } } else { .Own { own: .Nothing } }
+        u.v.key(.Enter, none, act.clone())
+        u.v.key(.Space, none, act.clone())
+        if items[i].sub.len() > 0 { u.v.key(.Right, none, move act) }
+    }
+    let at: u64 = 0
+    for k in 0..all.len() { if marked == .Some(all[k]) { at = k + 1 } }
+    let done: Vec<u32> = []
+    for k in 0..all.len() {
+        let i = all[(at + k) % all.len()]
+        let first = std.text.lower(items[i].label)
+        if first == "" { continue }
+        let ch = first_char(first)
+        if done.contains(ch) { continue }
+        done.push(ch)
+        u.v.key(.Char { ch }, none, marked_at(i + shift))
+    }
+}
+
+priv fn marked_at<M: std.Storable + std.Clone>(i: u64) -> Act<M> { .Own { own: .Menu { step: .Mark(i) } } }
+
+priv fn first_char(s: str) -> u32 {
+    for c in s.chars() { return c }
+    0
+}

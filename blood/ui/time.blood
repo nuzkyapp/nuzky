@@ -1,0 +1,161 @@
+namespace nz.ui.time
+
+pub const US: i64 = 1_000_000
+
+fn round(v: f64) -> i64 {
+    let low = std.f64.floor(v)
+    (if v - low >= 0.5 { low + 1.0 } else { low }).to_i64()
+}
+
+/// When frame `index` starts, rounded to the microsecond as the engine renders it (`frame_time_us`).
+pub fn frame_time(index: i64, fps: f64) -> i64 { round((index * US).to_f64() / fps) }
+
+priv fn frame_at(us: i64, fps: f64) -> i64 { round(us.to_f64() * fps / US.to_f64()) }
+
+pub fn nearest_frame(us: i64, fps: f64) -> i64 { frame_time(frame_at(us, fps), fps) }
+
+@derive(Copy, Eq, Show) pub enum Step { Back, On }
+
+/// The frame start after or before `us`, so a playhead between frames lands on the next one.
+pub fn step_frame(us: i64, step: Step, fps: f64) -> i64 {
+    let i = frame_at(us, fps)
+    match step {
+        .On => {
+            while frame_time(i, fps) <= us { i += 1 }
+            while frame_time(i - 1, fps) > us { i -= 1 }
+        }
+        .Back => {
+            while frame_time(i, fps) >= us { i -= 1 }
+            while frame_time(i + 1, fps) < us { i += 1 }
+        }
+    }
+    frame_time(i, fps)
+}
+
+/// The start of the last frame not past `end_us`, so the playhead stays on a frame at the video's end.
+pub fn last_frame(end_us: i64, fps: f64) -> i64 { step_frame(end_us + 1, .Back, fps) }
+
+/// The moment a picture of a whole video shows, just after its start and past a fade in, as the engine's `poster_time`.
+pub fn poster_time(duration_us: i64) -> i64 { std.num.min<i64>(1_500_000, std.f64.floor(duration_us.to_f64() / 10.0).to_i64()) }
+
+/// The seconds between two labels of a ruler `zoom` pixels per second, at least 72 px apart.
+pub fn tick_step(zoom: f64) -> f64 {
+    for s in [0.1f64, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0] { if s * zoom >= 72.0 { return s } }
+    1200.0
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// 00:12.40 style timecode; hours appear only when needed.
+pub fn format_time(us: i64, fraction: bool = true) -> str {
+    let total = std.num.max<i64>(0, us).to_f64() / US.to_f64()
+    let whole = std.f64.floor(total).to_i64()
+    let (h, m, s) = (whole / 3600, whole % 3600 / 60, whole % 60)
+    let base = "${if h > 0 { "$h:" } else { "" }}${two(m)}:${two(s)}"
+    if fraction { "$base.${two(std.f64.floor(total * 100.0).to_i64() % 100)}" } else { base }
+}
+
+/// Length of a video as people read it: 0:48, 12:05, 1:02:30.
+pub fn format_length(us: i64) -> str {
+    let total = round(std.num.max<i64>(0, us).to_f64() / US.to_f64())
+    let (h, m, s) = (total / 3600, total % 3600 / 60, total % 60)
+    if h > 0 { "$h:${two(m)}:${two(s)}" } else { "$m:${two(s)}" }
+}
+
+/// How long something has run, as 2:05; 0:00 before it began.
+pub fn elapsed(start_ms: Option<i64>, now_ms: i64) -> str {
+    let s = if start_ms is .Some(t) { std.num.max<i64>(0, now_ms - t) / 1000 } else { 0 }
+    "${s / 60}:${two(s % 60)}"
+}
+
+/// A length in seconds under a minute (4.8 s), and as a video's length beyond it (1:01); never 0.0 s for what lasts.
+pub fn format_duration(us: i64) -> str {
+    let s = us.to_f64() / US.to_f64()
+    if s > 0.0 && s < 0.05 { return "<0.1 s" }
+    if s < 60.0 { "${nz.ui.numbers.fixed(s, 1)} s" } else { format_length(us) }
+}
+
+/// 6:21.4, or 1:02:03.5 past an hour; with `places` 2, hundredths: 6:21.43.
+pub fn clock(us: i64, places: u64 = 1) -> str {
+    let per: i64 = if places == 2 { 100 } else { 10 }
+    let ticks = round((std.num.max<i64>(0, us) * per).to_f64() / US.to_f64())
+    let (h, m) = (ticks / (3600 * per), ticks % (3600 * per) / (60 * per))
+    let rest = ticks % (60 * per)
+    let part = "${rest % per}"
+    let s = "${two(rest / per)}.${if places == 2 && part.len() < 2 { "0" } else { "" }}$part"
+    if h > 0 { "$h:${two(m)}:$s" } else { "$m:$s" }
+}
+
+/// Reads 6:21.4, 381.4 or 1:02:03 as whole microseconds; anything else is None.
+pub fn parse_clock(text: str) -> Option<i64> {
+    let parts = text.trim().split(":")
+    if parts.len() > 3 { return .None }
+    let total: f64 = 0.0
+    for p in parts {
+        let points: u64 = 0
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if b == 46u8 { points += 1 } else if b < 48 || b > 57 { return .None }
+        }
+        if p.len() == 0 || points > 1 || p.byte(p.len() - 1) == 46u8 { return .None }
+        let n = std.num.parse_f64(if p.byte(0) == 46u8 { "0$p" } else { "$p" }) catch { std.Malformed { .. } => return .None }
+        total = total * 60.0 + n
+    }
+    .Some(round(total * US.to_f64()))
+}
+
+/// 0.03 s under a second, 4.0 s under a minute, 1:30 from there.
+pub fn length_text(us: i64) -> str {
+    if us < 60 * US { "${nz.ui.numbers.fixed(us.to_f64() / US.to_f64(), if us < US { 2 } else { 1 })} s" } else { format_length(us) }
+}
+
+/// The computer's time zone, which the shell reads: the seconds east of Greenwich from each moment on, the oldest first, so
+/// that a day before the clocks changed still reads right.
+pub struct Zone { pub offsets: Vec<(i64, i64)> = [], pub twelve_hours: bool = false }
+
+priv fn Zone.local(z: Zone, ms: i64) -> std.time.DateTime {
+    let offset: i64 = 0
+    for i in 0..z.offsets.len() { if i == 0 || z.offsets[i].0 <= ms { offset = z.offsets[i].1 } }
+    std.time.at_offset(std.time.Timestamp { ns: std.num.clamp<i64>(ms, -9_000_000_000_000, 9_000_000_000_000) * 1_000_000 }, offset)
+}
+
+priv fn Zone.day(z: Zone, ms: i64) -> i64 {
+    let d = z.local(ms)
+    std.time.days_from_civil(d.date)
+}
+
+priv fn month_name(m: std.time.Month) -> str {
+    let names: Vec<str> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    names[m.to_u64() - 1].clone()
+}
+
+priv fn weekday(i: u64) -> str {
+    let names: Vec<str> = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    names[i].clone()
+}
+
+/// The time of day on the computer's own clock, 24 or 12 hours, with the date when it was not today.
+pub fn when(ms: i64, now: i64, zone: Zone) -> str {
+    let at = zone.local(ms)
+    let (h, m) = (at.time.hour.to_i64(), at.time.minute.to_i64())
+    let time = if zone.twelve_hours { "${two(if h % 12 == 0 { 12 } else { h % 12 })}:${two(m)} ${if h < 12 { "AM" } else { "PM" }}" } else { "${two(h)}:${two(m)}" }
+    if zone.day(ms) == zone.day(now) { time } else { "${at.date.day.to_u64()} ${month_name(at.date.month)} $time" }
+}
+
+/// How many midnights lie between `ms` and `now`: 0 today, 1 yesterday.
+pub fn days_ago(ms: i64, now: i64, zone: Zone) -> i64 { zone.day(now) - zone.day(ms) }
+
+/// How long ago something was: "12 min ago", "Yesterday", "Monday", "Sep 28".
+pub fn when_label(ms: i64, now: i64, zone: Zone) -> str {
+    let days = days_ago(ms, now, zone)
+    if days <= 0 {
+        let minutes = std.i64.div_floor(now - ms, 60_000)
+        if minutes < 1 { return "Just now" }
+        return if minutes < 60 { "$minutes min ago" } else { "${minutes / 60} h ago" }
+    }
+    if days == 1 { return "Yesterday" }
+    let at = zone.local(ms)
+    if days < 7 { return weekday(std.i64.rem_floor(zone.day(ms) + 3, 7).to_u64()) }
+    let short = "${month_name(at.date.month)} ${at.date.day.to_u64()}"
+    if at.date.year == zone.local(now).date.year { short } else { "$short, ${at.date.year}" }
+}

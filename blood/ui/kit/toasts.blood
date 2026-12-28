@@ -1,0 +1,113 @@
+namespace nz.ui.kit
+
+@derive(Copy, Eq, Show) pub enum ToastKind { Info, Success, Warning, Error }
+
+/// News in the corner. Info and success go by themselves after 5 s, 7 s with an action; errors, warnings and `sticky`
+/// ones stay until dismissed. Four show at most, routine ones making room first; an identical one is replaced.
+pub struct ToastSpec<M> {
+    pub kind: ToastKind = .Info
+    pub sticky: bool = false
+    /// A button with its message. Once the action no longer applies, `Cmds.retract` its `tag`.
+    pub action: Option<(str, M)> = .None
+    /// A second choice before `action`; both then stand under the text.
+    pub secondary: Option<(str, M)> = .None
+    pub tag: str = ""
+}
+
+struct Toast {
+    id: u64
+    kind: ToastKind
+    text: str
+    sticky: bool
+    tag: str
+    action: Option<str>
+    secondary: Option<str>
+    left_ns: Option<u64>
+}
+
+struct ToastDoes<M> { id: u64, second: bool, msg: M }
+
+const MOST_TOASTS: u64 = 4
+priv const SECOND: u64 = 1_000_000_000
+
+fn Toast.lifetime(kind: ToastKind, sticky: bool, acts: bool) -> Option<u64> {
+    if sticky || kind == .Error || kind == .Warning { .None } else { .Some(if acts { 7 * SECOND } else { 5 * SECOND }) }
+}
+
+fn add_toast(mut all: Vec<Toast>, move t: Toast) -> Vec<u64> {
+    let gone: Vec<u64> = []
+    let same: Option<u64> = .None
+    for i in 0..all.len() { if all[i].text == t.text && all[i].kind == t.kind { same = .Some(i) } }
+    if same is .Some(i) { gone.push(all[i].id); let _ = all.try_remove(i) }
+    while all.len() >= MOST_TOASTS {
+        let at: u64 = 0
+        for i in 0..all.len() { if all[all.len() - 1 - i].left_ns is .Some(_) { at = all.len() - 1 - i } }
+        gone.push(all[at].id)
+        let _ = all.try_remove(at)
+    }
+    all.push(move t)
+    gone
+}
+
+const TOAST_W: f32 = 336.0
+
+/// The toasts, bottom left at `left` and `bottom` px from the window's edges and at most `room` wide: call it once, after
+/// all else a screen draws but its dialogs. F8 goes to the newest, Esc there dismisses it.
+pub fn Ui.toasts<M: std.Storable + std.Clone>(mut u: Ui<M>, left: f32, bottom: f32, room: f32 = TOAST_W) {
+    let n = u.mem.toasts.len()
+    let layer = u.v.style(ui.Style { overlay: true, blocks_input: false })
+    let g = u.v.open_col("nz-toasts", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.End, gap: 8.0, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom }, style: layer })
+    if n > 0 { u.v.key(.F { n: 8 }, ui.Mods {}, .Own { own: .NewestToast }) }
+    let p = u.place()
+    u.places.push(Place { id: u.v.scope_id(), axis: .Col, ground: PANEL, dims: 0, scroller: ui.Id.none(), ..p })
+    if !u.v.is_probe { u.frame.toasts = .Some(u.v.scope_id()) }
+    let w = std.num.min<f32>(TOAST_W, room)
+    for i in 0..n {
+        let t = u.mem.toasts[i].clone()
+        u.toast(t, w, room < TOAST_W, i + 1 == n)
+    }
+    u.places.truncate(u.places.len() - 1)
+    u.v.end(move g)
+}
+
+fn Ui.toast<M: std.Storable + std.Clone>(mut u: Ui<M>, t: Toast, room: f32, narrow: bool, newest: bool) {
+    let look = Type { weight: .Medium, fit: .Wrap }
+    let label = t.action ?? ""
+    let stacked = t.secondary is .Some(_) || (label != "" && (narrow || label.char_count() >= 12) && t.text.char_count() + label.char_count() > 40)
+    let line = match t.kind { .Error => DANGER.fade(0.55), .Warning => WARN.fade(0.55), _ => white(0.1) }
+    let act = Type { weight: .Semibold }
+    let beside = if stacked || label == "" { 0.0 } else { half(u.width_of(label, act) + 12.0) + 10.0 }
+    let fixed = 14.0 + 18.0 + 10.0 + beside + 10.0 + 26.0 + 8.0
+    let words = std.f32.ceil(u.width_of(t.text, look) + 0.5)
+    let w = std.num.min<f32>(room, fixed + words)
+    let id = t.id
+    let key = "toast-$id"
+    u.col(key, Lay { w: .Px(w), min_h: 48.0, radius: 14.0, pad: Edges { top: 8.0, right: 8.0, bottom: 8.0, left: 14.0 }, justify: .Center, ..Lay { line, ..Lay {}.overlay() } }) { mut u =>
+        let box = u.place().id
+        let _ = u.see(Seen { id: box, key: key.clone(), role: .Toast, name: t.text.clone(), value: match t.kind { .Info => "info", .Success => "success", .Warning => "warning", .Error => "error" } })
+        u.v.describe_live_polite()
+        if !u.v.is_probe { u.frame.seen_toasts.push((id, box)) }
+        u.row("line", w: .Fill, gap: 10.0, align: .Center) { mut u =>
+            match t.kind {
+                .Error => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 18.0, ink: DANGER)
+                .Warning => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 18.0, ink: WARN)
+                .Success => u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 18.0, ink: OK)
+                .Info => u.icon(nz.ui.icons.INFO, size: 18.0, ink: MUTED)
+            }
+            u.label(t.text, look)
+            if !stacked && label != "" { u.link_with("act", label, .Own { own: .ToastAct { id, second: false } }, LinkSpec { size: 13.0 }) }
+            let how = Hit<M> { tip: "Dismiss (Esc)", keys: [Key<M> { key: .Escape, act: .Own { own: .Dismiss { id } } }] }
+            let s = u.stand("dismiss", false)
+            let (g, row) = u.open_control("dismiss", "Dismiss", Lay { w: .Px(26.0), h: .Px(26.0), radius: ROUND, align: .Center, justify: .Center, fill: if s.over { white(0.08) } else { CLEAR } }, s, move how, .Own { own: .Dismiss { id } })
+            u.icon(nz.ui.icons.X, size: 14.0, ink: if s.over { FG } else { MUTED })
+            u.shut_control(move g, move row)
+            if newest && !u.v.is_probe { u.frame.keys.push(("nz-newest-toast", s.hit)) }
+        }
+        if stacked {
+            u.row("acts", w: .Fill, gap: 4.0, justify: .End, pad: Edges { top: 4.0 }) { mut u =>
+                if t.secondary is .Some(second) { u.link_with("second", second, .Own { own: .ToastAct { id, second: true } }, LinkSpec { size: 13.0 }) }
+                if label != "" { u.link_with("act", label, .Own { own: .ToastAct { id, second: false } }, LinkSpec { size: 13.0 }) }
+            }
+        }
+    }
+}

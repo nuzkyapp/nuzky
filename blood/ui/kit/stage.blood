@@ -1,0 +1,843 @@
+namespace nz.ui.kit
+
+/// What an update asks for beside changing the state.
+pub struct Cmds<M> { items: Vec<Cmd<M>> = [] }
+
+enum Cmd<M> {
+    Send { msg: M }
+    After { ms: u64, msg: M }
+    Focus { key: str }
+    Unfocus
+    Toast { text: str, spec: ToastSpec<M> }
+    Retract { tag: str }
+    Show { key: str }
+    Copy { text: str }
+    CloseMenu
+    Fullscreen
+    Quit
+}
+
+/// Handles `msg` right after this one.
+pub fn Cmds.send<M>(mut c: Cmds<M>, move msg: M) { c.items.push(.Send { msg: move msg }) }
+/// Sends `msg` once `ms` have passed.
+pub fn Cmds.after<M>(mut c: Cmds<M>, ms: u64, move msg: M) { c.items.push(.After { ms, msg: move msg }) }
+/// Puts the keyboard on the control with this key, also one that only the next frame shows.
+pub fn Cmds.focus<M>(mut c: Cmds<M>, key: str) { c.items.push(.Focus { key: key.clone() }) }
+/// Takes the keyboard from the control that has it.
+pub fn Cmds.unfocus<M>(mut c: Cmds<M>) { c.items.push(.Unfocus) }
+pub fn Cmds.toast<M>(mut c: Cmds<M>, text: str, move spec: ToastSpec<M>) { c.items.push(.Toast { text: text.clone(), spec: move spec }) }
+/// Takes back the toasts with this tag, once what they offer no longer applies.
+pub fn Cmds.retract<M>(mut c: Cmds<M>, tag: str) { c.items.push(.Retract { tag: tag.clone() }) }
+/// Scrolls the control with this key into view.
+pub fn Cmds.show<M>(mut c: Cmds<M>, key: str) { c.items.push(.Show { key: key.clone() }) }
+/// Puts a text on the clipboard.
+pub fn Cmds.copy_text<M>(mut c: Cmds<M>, text: str) { c.items.push(.Copy { text: text.clone() }) }
+pub fn Cmds.close_menu<M>(mut c: Cmds<M>) { c.items.push(.CloseMenu) }
+pub fn Cmds.fullscreen<M>(mut c: Cmds<M>) { c.items.push(.Fullscreen) }
+pub fn Cmds.quit<M>(mut c: Cmds<M>) { c.items.push(.Quit) }
+
+/// A message as the window loop takes it, for `Shell.on_close`, `Shell.fd` and the like.
+pub fn say<M>(move msg: M) -> Act<M> { .Say { msg: move msg } }
+
+/// The window loop with all the kit keeps: focus, drafts, menus, tooltips, toasts and pictures. The app runs one, a test
+/// one without a window.
+pub struct Stage<M> {
+    pub runner: ui.app.Runner<nz.ui.Win, Act<M>>
+    minds: Vec<Memory>
+    frames: Vec<Frame<M>>
+    more: Vec<More<M>>
+    does: Vec<ToastDoes<M>> = []
+    next_toast: u64 = 1
+    beat: u64 = 1
+    fonts_set: Vec<bool> = [false, false]
+    copied: Vec<str> = []
+    quiet: bool = false
+    restless: bool = true
+}
+
+struct More<M> {
+    want_focus: Option<ui.Id> = .None
+    want_key: Option<str> = .None
+    tries: u64 = 0
+    unfocus: bool = false
+    says: Vec<M> = []
+    layers: Vec<ui.Id> = []
+    before: Vec<ui.Id> = []
+    before_menu: ui.Id = ui.Id.none()
+    hover: ui.Id = ui.Id.none()
+    hover_text: str = ""
+    due: Option<u64> = .None
+    warm_until: u64 = 0
+    quiet: bool = false
+    toasts_at: u64 = 0
+    toasts_seen: u64 = 0
+    before_toast: ui.Id = ui.Id.none()
+    keyboard: bool = false
+    gave: ui.Id = ui.Id.none()
+    fresh: ui.Id = ui.Id.none()
+    fresh_until: u64 = 0
+    scrolls: Vec<(ui.Id, f32)> = []
+    show: Option<str> = .None
+    see: Option<ui.Id> = .None
+    move_at: u64 = 0
+}
+
+const TIP_DELAY: u64 = 600_000_000
+const TIP_WARM: u64 = 800_000_000
+
+pub fn Stage.new<M: std.Storable + std.Clone>(headless: bool) -> Stage<M> {
+    Stage<M> {
+        runner: if headless { ui.app.Runner.open_headless<nz.ui.Win, Act<M>>() } else { ui.app.Runner.open<nz.ui.Win, Act<M>>() }
+        minds: [Memory {}, Memory {}]
+        frames: [Frame<M> {}, Frame<M> {}]
+        more: [More<M> {}, More<M> {}]
+    }
+}
+
+/// Makes the app's own fonts known to the system. `inter`, `geist` and `lucide` are the paths of the files.
+pub fn register_fonts(inter: str, geist: str, lucide: str) -> bool needs { nz.sys.Fonts } {
+    nz.sys.Fonts.register(inter) && nz.sys.Fonts.register(geist) && nz.sys.Fonts.register(lucide)
+}
+
+/// One turn: draws what changed, waits for the next event and handles it. False once the app ends. `shell` declares the
+/// windows and what else the loop waits for, `draw` draws one, `update` changes the state.
+@inline
+pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
+    mut g: Stage<M>, mut s: S,
+    shell: |S, mut ui.app.Shell<nz.ui.Win, Act<M>>| -> (),
+    draw: |nz.ui.Win, S, mut Ui<M>| -> (),
+    update: |mut S, move M, mut Cmds<M>| -> (),
+) -> bool needs { ui.WindowHost } {
+    let minds = std.mem.take(mut g.minds)
+    let frames = std.mem.take(mut g.frames)
+    let more = std.mem.take(mut g.more)
+    let wakes = wakes_of(minds, more, g.beat)
+    let owns: Vec<Own> = []
+    let asked: Vec<Cmd<M>> = []
+    let on = g.runner.next(mut s,
+        { s, mut sh =>
+            shell(s, mut sh)
+            declare_wakes(wakes, mut sh)
+        },
+        { win, s, mut v =>
+            let i = win.index()
+            let probe = v.is_probe
+            let u = enter<M>(mut v, mut minds[i], Place { axis: .Stack, ground: BG })
+            let root = u.open(.Stack, "window", Lay { w: .Fill, h: .Fill, fill: BG })
+            draw(win, s, mut u)
+            if u.frame.layers.len() == 0 { u.tab_keys() }
+            u.draw_menu()
+            u.draw_tip()
+            u.shut(move root)
+            let frame = leave(move u, mut v, mut minds[i])
+            if !probe { frames[i] = move frame }
+        },
+        { mut s, move act, mut c =>
+            let said = take_act(move act, mut more, mut owns, mut c)
+            while true {
+                let .Some(msg) = said.pop_front() else { break }
+                let mine = Cmds<M> {}
+                update(mut s, move msg, mut mine)
+                pass_on(move mine, mut said, mut asked, mut c)
+            }
+        })
+    g.minds = move minds
+    g.frames = move frames
+    g.more = move more
+    g.beat += 1
+    g.settle(move owns, move asked)
+    on
+}
+
+fn declare_wakes<M: std.Storable + std.Clone>(wakes: Vec<u64>, mut sh: ui.app.Shell<nz.ui.Win, Act<M>>) {
+    for w in wakes { sh.at("nz-$w", w, .Own { own: .Wake }) }
+}
+
+fn take_act<M: std.Storable + std.Clone>(move act: Act<M>, mut more: Vec<More<M>>, mut owns: Vec<Own>, mut c: ui.Cmds<Act<M>>) -> std.VecDeque<M> {
+    let said: std.VecDeque<M> = std.VecDeque.new<M>()
+    match move act {
+        .Say { msg } => said.push_back(move msg)
+        .Both { own, msg } => { owns.push(move own); said.push_back(move msg) }
+        .Own { own } => {
+            if !(own is .Wake) { owns.push(move own); return said }
+            for i in 0..more.len() {
+                let says = std.mem.take(mut more[i].says)
+                for msg in move says { said.push_back(move msg) }
+                if more[i].want_focus is .Some(id) { c.focus(id); more[i].gave = id; more[i].want_focus = .None }
+                if more[i].unfocus { c.focus(ui.Id.none()); more[i].unfocus = false }
+            }
+        }
+    }
+    said
+}
+
+fn pass_on<M: std.Storable + std.Clone>(move mine: Cmds<M>, mut said: std.VecDeque<M>, mut asked: Vec<Cmd<M>>, mut c: ui.Cmds<Act<M>>) {
+    let Cmds { items } = move mine
+    for cmd in move items {
+        match move cmd {
+            .Send { msg } => said.push_back(move msg)
+            .After { ms, msg } => c.after(std.time.millis(ms.to_i64()), .Say { msg: move msg })
+            .Quit => c.quit()
+            .Fullscreen => c.fullscreen()
+            other => asked.push(move other)
+        }
+    }
+}
+
+fn wakes_of<M: std.Storable + std.Clone>(minds: Vec<Memory>, more: Vec<More<M>>, beat: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..more.len() {
+        if more[i].want_focus is .Some(_) || more[i].unfocus || more[i].says.len() > 0 { out.push(beat) }
+        if more[i].due is .Some(t) { out.push(t) }
+        if more[i].toasts_at > 0 { out.push(more[i].toasts_at) }
+        if more[i].move_at > 0 { out.push(more[i].move_at) }
+    }
+    out
+}
+
+fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own>, move asked: Vec<Cmd<M>>) needs { ui.WindowHost } {
+    let now = g.runner.now_ns()
+    g.restless = false
+    for win in [nz.ui.Win.Main, nz.ui.Win.Preview] {
+        let i = win.index()
+        let .Some(ix) = g.runner.find_slot(win) else { continue }
+        if !g.fonts_set[i] {
+            g.runner.with_window(win) { mut sh =>
+                for f in faces() {
+                    let _ = sh.font(f.slot, f.family, f.weight)
+                    if f.features != "" { let _ = sh.font_features(f.slot, f.features) }
+                }
+            }
+            g.fonts_set[i] = true
+            g.restless = true
+            g.runner.invalidate(win)
+        }
+        let .Some(slot) = g.runner.take_slot(ix) else { continue }
+        let marks: Vec<str> = []
+        for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") { marks.push(name.clone()) } }
+        let again = g.read(i, mut slot.session.scene, now)
+        if again || slot.session.scene.wants_frame_now() { g.restless = true }
+        g.runner.restore_slot(ix, move slot)
+        if again { g.runner.invalidate(win) }
+        g.set_faces(win)
+        for name in marks { if nz.ui.marks.picture(name) is .Some(p) { if g.picture(win, name, p.rgba, p.w, p.h) { g.restless = true } } }
+    }
+    if owns.len() > 0 || asked.len() > 0 { g.restless = true }
+    for own in move owns { g.own(move own, now) }
+    for cmd in move asked { g.ask(move cmd, now) }
+    for m in g.more { if m.want_focus is .Some(_) || m.want_key is .Some(_) || m.unfocus || m.says.len() > 0 { g.restless = true } }
+}
+
+const FIRST_FACE: u64 = 40
+const LAST_FACE: u64 = 250
+
+fn Stage.set_faces<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win) needs { ui.WindowHost } {
+    let i = win.index()
+    let wanted = g.frames[i].faces.clone()
+    for key in wanted {
+        if g.minds[i].faces.contains(key) { continue }
+        let slot = FIRST_FACE + g.minds[i].faces.len()
+        if slot > LAST_FACE { return }
+        let at: u64 = 0
+        for k in 0..key.len() { if key.byte(k) == 58u8 { at = k } }
+        let family = "${key[0..at]}"
+        let weight = "${key[at + 1..key.len()]}"
+        let done = false
+        g.runner.with_window(win) { mut sh =>
+            let own = instance_of(family, weight)
+            done = own != "" && sh.font(slot.to_u8(), own, 0u8) || sh.font(slot.to_u8(), family, system_weight(weight))
+        }
+        g.minds[i].faces.insert(key.clone(), if done { slot.to_u8() } else { 0 })
+        g.restless = true
+        g.runner.invalidate(win)
+    }
+}
+
+priv fn instance_of(family: str, weight: str) -> str {
+    let end = match weight { "100" => "Thin", "200" => "ExtraLight", "300" => "Light", "800" => "ExtraBold", "900" => "Black", _ => return "" }
+    "${family.replace(" ", "")}-$end"
+}
+
+priv fn system_weight(weight: str) -> u8 { match weight { "500" => 1, "600" => 2, "700" | "800" | "900" => 3, _ => 0 } }
+
+fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: ui.Scene<Act<M>>, now: u64) -> bool {
+    let again = false
+    let mind = std.mem.replace(mut g.minds[i], Memory {})
+    let more = std.mem.replace(mut g.more[i], More<M> {})
+    let frame = std.mem.replace(mut g.frames[i], Frame<M> {})
+    mind.now_ns = now
+    let vp = scene.vp()
+    if mind.w != vp.w || mind.h != vp.h { again = true }
+    mind.w = vp.w
+    mind.h = vp.h
+    let was = mind.focus
+    let focus = scene.focused()
+    let typing = false
+    for f in frame.fields { if f.id == focus { typing = true } }
+    if typing != mind.typing { again = true }
+    mind.typing = typing
+    let held = scene.pressed()
+    if !held.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_) { more.keyboard = false }
+    if focus != was {
+        if scene.eph.pointer_focus { more.keyboard = false } else if more.gave != focus && !focus.is_none() { more.keyboard = true }
+        more.gave = ui.Id.none()
+    }
+    let seen = scene.focus_visible() && more.keyboard
+    let pressed = scene.pressed()
+    if mind.focus != focus || mind.focus_seen != seen || mind.pressed != pressed { again = true }
+    mind.pointer = if scene.eph.pointer is .Away { .None } else { .Some((scene.eph.pointer_x, scene.eph.pointer_y)) }
+    mind.focus = focus
+    mind.focus_seen = seen
+    mind.pressed = pressed
+    let rects: Map<u64, ui.Rect> = Map.new()
+    for id in frame.placed {
+        if scene.rect_of(id) is .Some(r) {
+            if mind.rects.lookup(id.bits) != .Some(r) { again = true }
+            rects.insert(id.bits, r)
+        }
+    }
+    mind.rects = move rects
+    let widest: Map<u64, f32> = Map.new()
+    for (id, w) in frame.labels { widest.insert(id.bits, std.num.max<f32>(widest.lookup(id.bits) ?? 63.0, w)) }
+    for (id, _) in frame.labels { if mind.labels.lookup(id.bits) != widest.lookup(id.bits) { again = true } }
+    mind.labels = move widest
+    let anchors: Map<str, ui.Id> = Map.new()
+    for a in frame.asked { for (key, id) in frame.keys { if key == a { anchors.insert(a.clone(), id) } } }
+    for a in frame.asked { if mind.anchors.lookup(a) != anchors.lookup(a) { again = true } }
+    mind.anchors = move anchors
+
+    let said = std.mem.take(mut frame.says)
+    for m in move said { more.says.push(move m) }
+    for id in frame.told { let _ = mind.typed.modify(id) { mut t => t.owed = false } }
+    for (id, top) in frame.tops { mind.tops.insert(id, top); again = true }
+    frame.told.clear()
+    frame.tops.clear()
+    if was != focus {
+        let left = std.mem.take(mut frame.leaving)
+        for l in move left {
+            let Leaving { id, msg } = move l
+            if id == was { more.says.push(move msg) }
+        }
+        let _ = mind.typed.remove(was.bits)
+        for f in frame.fields {
+            if f.id == focus && f.whole {
+                let field = ui.TextField {}
+                field.set(f.text)
+                field.select_all()
+                mind.typed.insert(focus.bits, Typing { field: move field, touched: false })
+                again = true
+                if !more.keyboard { more.fresh = focus; more.fresh_until = now + 400_000_000 }
+            }
+        }
+    }
+    keep_layers(frame, mut mind, mut more)
+    if more.want_key is .Some(key) {
+        let found: Option<ui.Id> = .None
+        for (k, id) in frame.keys { if k == key { found = .Some(id) } }
+        if found is .Some(id) { more.want_focus = .Some(id); more.see = .Some(id); more.want_key = .None } else {
+            more.tries += 1
+            again = true
+            if more.tries > 8 { more.want_key = .None }
+        }
+    }
+    if more.move_at > 0 && now >= more.move_at { again = true }
+    more.move_at = if frame.moving { now + 16_000_000 } else { 0 }
+    let moved = std.mem.take(mut more.scrolls)
+    for (id, dy) in moved { if scroll(mut scene, frame, id, dy, now) { again = true } }
+    let wanted = std.mem.replace(mut more.show, .None)
+    if wanted is .Some(key) {
+        for (k, id) in frame.keys { if k == key { show(mut scene, frame, id, now); again = true } }
+    }
+    if more.see is .Some(id) { show(mut scene, frame, id, now) }
+    more.see = .None
+    let ranges: Map<u64, Reach> = Map.new()
+    for id in frame.scrollers {
+        let reach = reach_of(scene, id)
+        let at = scene.scroll_of(id)
+        let new = Reach { at, view: reach.0, most: reach.1 }
+        if mind.reaches.lookup(id.bits) != .Some(new) { again = true }
+        ranges.insert(id.bits, new)
+    }
+    mind.reaches = move ranges
+    let plays: Map<u64, u64> = Map.new()
+    for id in frame.plays { plays.insert(id, mind.plays.lookup(id) ?? now) }
+    mind.plays = move plays
+    if g.time_toasts(scene, frame, mut mind, mut more, now) { again = true }
+    if show_tip(scene, frame, mut mind, mut more, now) { again = true }
+    if mind.menu is .Some(m) && m.fresh && frame.layers.len() > 0 {
+        mind.menu = .Some(OpenMenu { fresh: false, marked: if m.keyboard { frame.first_mark } else { m.marked }, ..m })
+        again = true
+    }
+    g.minds[i] = move mind
+    g.more[i] = move more
+    g.frames[i] = move frame
+    again
+}
+
+priv fn reach_of<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, id: ui.Id) -> (f32, f32) {
+    let .Some(r) = scene.rect_of(id) else { return (0.0, 0.0) }
+    let .Some(range) = scene.scroll_range(r.x + r.w * 0.5, r.y + r.h * 0.5) else { return (r.h, 0.0) }
+    if range.key != id.bits { return (r.h, 0.0) }
+    (range.height, range.most)
+}
+
+priv fn scroll<M: std.Storable + std.Clone>(mut scene: ui.Scene<Act<M>>, frame: Frame<M>, id: ui.Id, dy: f32, now: u64) -> bool {
+    let most = reach_of(scene, id).1
+    let done = scene.eph.scroll_by(id, dy, most, now)
+    scene.invalidate()
+    done
+}
+
+priv fn show<M: std.Storable + std.Clone>(mut scene: ui.Scene<Act<M>>, frame: Frame<M>, id: ui.Id, now: u64) {
+    let .Some(r) = scene.rect_of(id) else { return }
+    let up = holder(frame, id)
+    let y = r.y
+    for _ in 0..8u64 {
+        let .Some(s) = up else { return }
+        let v = scene.rect_of(s) ?? r
+        let dy = if y < v.y { y - v.y } else if y + r.h > v.y + v.h { y + r.h - v.y - v.h } else { 0.0 }
+        if dy != 0.0 { let _ = scroll(mut scene, frame, s, dy, now); y -= dy }
+        up = holder(frame, s)
+    }
+}
+
+priv fn holder<M>(frame: Frame<M>, id: ui.Id) -> Option<ui.Id> {
+    for (inside, by) in frame.held { if inside == id { return .Some(by) } }
+    .None
+}
+
+priv fn keep_layers<M: std.Storable + std.Clone>(frame: Frame<M>, mut mind: Memory, mut more: More<M>) {
+    let menu = mind.menu is .Some(_)
+    let n = if menu && frame.layers.len() > 0 { frame.layers.len() - 1 } else { frame.layers.len() }
+    while more.layers.len() > 0 {
+        let top = more.layers[more.layers.len() - 1]
+        let there = false
+        for k in 0..n { if frame.layers[k] == top { there = true } }
+        if there { break }
+        let _ = more.layers.try_pop()
+        let back = more.before.try_pop() ?? ui.Id.none()
+        if !back.is_none() && more.want_key is .None { more.want_focus = .Some(back) }
+    }
+    for k in 0..n {
+        let id = frame.layers[k]
+        if more.layers.contains(id) { continue }
+        more.layers.push(id)
+        more.before.push(mind.focus)
+        let key = if k < frame.opens.len() { frame.opens[k].clone() } else { "" }
+        if more.want_key is .Some(_) { continue }
+        if key != "" { more.want_key = .Some(move key); more.tries = 0; continue }
+        for s in frame.stops { if s.layer == (k + 1).to_u32() { more.want_focus = .Some(s.id); break } }
+    }
+}
+
+priv fn holds(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+fn split_shortcut(text: str) -> (str, str) {
+    let n = text.len()
+    if n < 5 || text.byte(n - 1) != 41u8 { return (text.clone(), "") }
+    let at: Option<u64> = .None
+    for i in 0..n - 1 { if text.byte(i) == 40u8 { at = .Some(i) } }
+    let .Some(open) = at else { return (text.clone(), "") }
+    if open < 2 || text.byte(open - 1) != 32u8 { return (text.clone(), "") }
+    let inside = text[open + 1..n - 1].clone()
+    if !is_shortcut(inside) { return (text.clone(), "") }
+    (text[0..open - 1].clone(), move inside)
+}
+
+priv fn key_names() -> Vec<str> { ["Esc", "Delete", "Del", "Space", "Enter", "Tab", "Home", "End", "PgUp", "PgDn", "Backspace", "←", "→", "↑", "↓", "+"] }
+priv fn held_names() -> Vec<str> { ["Ctrl", "Cmd", "Shift", "Alt", "Option"] }
+
+priv fn is_shortcut(text: str) -> bool {
+    let parts = chord_parts(text)
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        if i + 1 < parts.len() {
+            let held = false
+            for h in held_names() { if p == h { held = true } }
+            if !held { return false }
+            continue
+        }
+        for k in key_names() { if p == k { return true } }
+        if p.len() == 1 {
+            let b = p.byte(0)
+            return (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || "+=,./;'`\\[]-".contains(p)
+        }
+        if p.len() >= 2 && p.len() <= 3 && p.byte(0) == 70u8 {
+            for j in 1..p.len() { if p.byte(j) < 48 || p.byte(j) > 57 { return false } }
+            return true
+        }
+    }
+    false
+}
+
+priv fn show_tip<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Frame<M>, mut mind: Memory, mut more: More<M>, now: u64) -> bool {
+    let top = frame.layers.len().to_u32()
+    let shown = mind.tip.clone()
+    if mind.focus_seen {
+        for t in frame.tips {
+            if t.id == mind.focus && t.off {
+                let r = scene.rect_of(t.id) ?? ui.Rect.zero()
+                mind.tip = .Some(ShownTip { id: t.id, text: t.text.clone(), key: "", rect: r, end: .None, lock: t.text == AI_EDITING, hint: true })
+                more.due = .None
+                return !same_tip(shown, mind.tip)
+            }
+        }
+    }
+    let away = scene.eph.pointer is .Away
+    let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
+    let hovered = scene.hovered()
+    let found: Option<u64> = .None
+    if !away {
+        for k in 0..frame.tips.len() {
+            if frame.tips[k].layer < top { continue }
+            if frame.tips[k].id == hovered { found = .Some(k); break }
+            if scene.rect_of(frame.tips[k].id) is .Some(r) && holds(r, x, y) { found = .Some(k) }
+        }
+    }
+    let down = !mind.pressed.is_none() || scene.is_dragging()
+    let .Some(k) = found else {
+        if mind.tip is .Some(_) { more.warm_until = now + TIP_WARM }
+        mind.tip = .None
+        more.hover = ui.Id.none()
+        more.due = .None
+        more.quiet = false
+        return shown is .Some(_)
+    }
+    let t = frame.tips[k].id
+    let text = frame.tips[k].text.clone()
+    if t != more.hover {
+        let warm = mind.tip is .Some(_) || now < more.warm_until
+        more.hover = t
+        if more.quiet && down { more.due = .None } else { more.due = .Some(if warm { now } else { now + TIP_DELAY }); more.quiet = false }
+        mind.tip = .None
+    }
+    if down { more.quiet = true }
+    if more.quiet {
+        if mind.tip is .Some(_) { more.warm_until = now + TIP_WARM }
+        mind.tip = .None
+        more.due = .None
+        return shown is .Some(_)
+    }
+    if mind.tip is .Some(_) || (if more.due is .Some(at) { now >= at } else { false }) {
+        let (words, key) = split_shortcut(text)
+        let end = frame.tips[k].end
+        mind.tip = .Some(ShownTip { id: t, lock: words == AI_EDITING, text: move words, key: move key, rect: scene.rect_of(t) ?? ui.Rect.zero(), end: if end.is_none() { .None } else { scene.rect_of(end) }, hint: false })
+        more.due = .None
+    }
+    !same_tip(shown, mind.tip)
+}
+
+priv fn same_tip(a: Option<ShownTip>, b: Option<ShownTip>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x.id == y.id && x.text == y.text && x.rect == y.rect
+        (.None, .None) => true
+        _ => false
+    }
+}
+
+priv fn Stage.time_toasts<M: std.Storable + std.Clone>(mut g: Stage<M>, scene: ui.Scene<Act<M>>, frame: Frame<M>, mut mind: Memory, mut more: More<M>, now: u64) -> bool {
+    if mind.toasts.len() == 0 { more.toasts_at = 0; more.toasts_seen = now; return false }
+    let paused = false
+    for t in mind.toasts {
+        for s in frame.seen_toasts {
+            if s.0 != t.id { continue }
+            if scene.rect_of(s.1) is .Some(r) && !(scene.eph.pointer is .Away) && holds(r, scene.eph.pointer_x, scene.eph.pointer_y) { paused = true }
+        }
+    }
+    for (key, id) in frame.keys { if id == mind.focus && mind.focus_seen && (key == "dismiss" || key == "nz-newest-toast") { paused = true } }
+    let passed = if more.toasts_seen == 0 || more.toasts_seen > now { 0 } else { now - more.toasts_seen }
+    more.toasts_seen = now
+    more.toasts_at = 0
+    if paused { return false }
+    let soonest: Option<u64> = .None
+    let gone: Vec<u64> = []
+    for i in 0..mind.toasts.len() {
+        if mind.toasts[i].left_ns is .Some(left) {
+            if left <= passed { gone.push(mind.toasts[i].id); continue }
+            mind.toasts[i].left_ns = .Some(left - passed)
+            soonest = .Some(std.num.min<u64>(soonest ?? std.u64.MAX, left - passed))
+        }
+    }
+    for id in gone { drop_toast(mut mind.toasts, id) }
+    if soonest is .Some(left) { more.toasts_at = now + left }
+    gone.len() > 0
+}
+
+priv fn drop_toast(mut all: Vec<Toast>, id: u64) {
+    for i in 0..all.len() { if all[i].id == id { let _ = all.try_remove(i); return } }
+}
+
+fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u64) needs { ui.WindowHost } {
+    let i: u64 = 0
+    match move own {
+        .Nothing | .Wake => return
+        .Keyed => { g.more[i].keyboard = true; return }
+        .Typed { id, field } => g.minds[i].typed.insert(id.bits, Typing { field: move field, touched: true })
+        .Selected { id, field } => {
+            if g.more[i].fresh == id && now < g.more[i].fresh_until { return }
+            let touched = if g.minds[i].typed.get_view(id.bits) is .Some(t) { t.touched } else { false }
+            g.minds[i].typed.insert(id.bits, Typing { field: move field, touched })
+        }
+        .ScrollBy { id, dy } => { g.more[i].scrolls.push((id, dy)) }
+        .Top { id, top } => g.minds[i].tops.insert(id.bits, top)
+        .Clip { id, what, field } => {
+            let text = field.selected().replace("\u{e0ff}", "\n")
+            if what is .Paste {
+                let pasted = g.pasted()
+                if pasted == "" { return }
+                let _ = field.paste(pasted.replace("\r\n", "\n").replace("\n", "\u{e0ff}"))
+            } else {
+                g.put_on_clipboard(text)
+                if what is .Copy { return }
+                let _ = field.cut()
+            }
+            g.minds[i].typed.insert(id.bits, Typing { field: move field, touched: true, owed: true })
+        }
+        .DragFrom { at } => { g.minds[i].drag_from = at; if at is .Some(_) { g.minds[i].drag_was = at } }
+        .ScrollTo { id, y } => if g.minds[i].reaches.lookup(id.bits) is .Some(r) { g.more[i].scrolls.push((id, y - r.at)) }
+        .Stepped { id, text } => {
+            let field = ui.TextField {}
+            field.set(text)
+            field.select_all()
+            g.minds[i].typed.insert(id.bits, Typing { field: move field, touched: false })
+        }
+        .Drop { id } => { let _ = g.minds[i].typed.remove(id.bits); g.frames[i].leaving.clear(); g.more[i].unfocus = true }
+        .Leave => g.more[i].unfocus = true
+        .Focus { id } => { g.more[i].want_focus = .Some(id); g.more[i].keyboard = true }
+        .Step { back } => if next_stop(g.frames[i].stops, g.minds[i].focus, back, g.frames[i].layers.len().to_u32()) is .Some(id) {
+            g.more[i].want_focus = .Some(id)
+            g.more[i].see = .Some(id)
+            g.more[i].keyboard = true
+        }
+        .OpenMenu { menu } => {
+            if g.minds[i].menu is .None { g.more[i].before_menu = g.minds[i].focus }
+            let keyboard = menu.keyboard || g.minds[i].focus_seen
+            g.minds[i].menu = .Some(OpenMenu { keyboard, ..menu })
+            g.more[i].unfocus = true
+        }
+        .Menu { step } => if g.minds[i].menu is .Some(m) {
+            g.minds[i].menu = .Some(match step {
+                .Mark(at) => if at >= SUB { OpenMenu { sub_marked: .Some(at - SUB), ..m } } else {
+                    let opens = g.frames[i].submenus.contains(at)
+                    OpenMenu { marked: .Some(at), sub: if m.sub == .Some(at) || (opens && !m.keyboard) { .Some(at) } else { .None }, sub_marked: .None, ..m }
+                }
+                .Sub { index, keyboard } => OpenMenu { marked: .Some(index), sub: .Some(index), sub_marked: if keyboard { .Some(0) } else { .None }, ..m }
+            })
+        }
+        .CloseSub => if g.minds[i].menu is .Some(m) { g.minds[i].menu = .Some(OpenMenu { sub: .None, sub_marked: .None, ..m }) }
+        .CloseMenu { back } => {
+            g.minds[i].menu = .None
+            let to = g.more[i].before_menu
+            if back && !to.is_none() && g.more[i].want_key is .None { g.more[i].want_focus = .Some(to) }
+        }
+        .Dismiss { id } => {
+            drop_toast(mut g.minds[i].toasts, id)
+            if g.minds[i].focus_seen { if g.minds[i].toasts.len() > 0 { g.more[i].want_key = .Some("nz-newest-toast"); g.more[i].tries = 0 } else { g.more[i].want_focus = .Some(g.more[i].before_toast) } }
+        }
+        .NewestToast => {
+            if g.minds[i].toasts.len() == 0 { return }
+            g.more[i].before_toast = g.minds[i].focus
+            g.more[i].keyboard = true
+            g.more[i].want_key = .Some("nz-newest-toast")
+            g.more[i].tries = 0
+        }
+        .ToastAct { id, second } => {
+            drop_toast(mut g.minds[i].toasts, id)
+            for d in g.does { if d.id == id && d.second == second { g.more[i].says.push(d.msg.clone()) } }
+            g.does.retain { d => d.id != id }
+        }
+    }
+    g.runner.invalidate_all()
+}
+
+priv fn next_stop(stops: Vec<Stop>, from: ui.Id, back: bool, layer: u32) -> Option<ui.Id> {
+    let list: Vec<ui.Id> = []
+    let groups: Vec<ui.Id> = []
+    let at: Option<u64> = .None
+    for s in stops {
+        if s.layer != layer { continue }
+        if s.group.is_none() {
+            if s.id == from { at = .Some(list.len()) }
+            list.push(s.id)
+            continue
+        }
+        if !groups.contains(s.group) {
+            groups.push(s.group)
+            list.push(s.id)
+        }
+        let here = list.len() - 1
+        if s.home { list[here] = s.id }
+        if s.id == from { at = .Some(here) }
+    }
+    let n = list.len()
+    if n == 0 { return .None }
+    let .Some(i) = at else { return .Some(list[if back { n - 1 } else { 0 }]) }
+    .Some(list[if back { (i + n - 1) % n } else { (i + 1) % n }])
+}
+
+fn Stage.put_on_clipboard<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) needs { ui.WindowHost } {
+    if g.quiet { g.copied.push(text.clone()); return }
+    let done = false
+    g.runner.with_window(nz.ui.Win.Main) { mut sh => done = sh.clipboard_write(text) }
+    if !done { g.complain("The clipboard is not available here.") }
+}
+
+fn Stage.pasted<M: std.Storable + std.Clone>(mut g: Stage<M>) -> str needs { ui.WindowHost } {
+    if g.quiet { return g.copied_last() }
+    let out = ""
+    g.runner.with_window(nz.ui.Win.Main) { mut sh => if sh.clipboard_read() is .Some(t) { out = move t } }
+    out
+}
+
+fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now: u64) needs { ui.WindowHost } {
+    match move cmd {
+        .Focus { key } => { g.more[0].want_key = .Some(move key); g.more[0].want_focus = .None; g.more[0].tries = 0 }
+        .Show { key } => g.more[0].show = .Some(move key)
+        .Unfocus => g.more[0].unfocus = true
+        .CloseMenu => g.minds[0].menu = .None
+        .Copy { text } => g.put_on_clipboard(text)
+        .Retract { tag } => {
+            let gone: Vec<u64> = []
+            for t in g.minds[0].toasts { if t.tag == tag { gone.push(t.id) } }
+            for id in gone { drop_toast(mut g.minds[0].toasts, id) }
+        }
+        .Toast { text, spec } => {
+            let ToastSpec { kind, sticky, action, secondary, tag } = move spec
+            let id = g.next_toast
+            g.next_toast += 1
+            let acts = action is .Some(_)
+            let words: Option<str> = .None
+            let second: Option<str> = .None
+            if move action is .Some((label, msg)) { words = .Some(move label); g.does.push(ToastDoes<M> { id, second: false, msg: move msg }) }
+            if move secondary is .Some((label, msg)) { second = .Some(move label); g.does.push(ToastDoes<M> { id, second: true, msg: move msg }) }
+            if g.minds[0].toasts.len() == 0 { g.more[0].toasts_seen = now }
+            let gone = add_toast(mut g.minds[0].toasts, Toast { id, kind, text: move text, sticky, tag: move tag, action: move words, secondary: move second, left_ns: Toast.lifetime(kind, sticky, acts) })
+            g.does.retain { d => !gone.contains(d.id) }
+            g.more[0].toasts_at = now + 1
+        }
+        _ => {}
+    }
+    g.runner.invalidate_all()
+}
+
+/// Gives a window a picture to draw under a name, such as a poster or a thumbnail, as RGBA rows. The renderer holds 256:
+/// `drop_picture` those no longer shown.
+pub fn Stage.picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str, rgba: [u8], w: u64, h: u64) -> bool needs { ui.WindowHost } {
+    let i = win.index()
+    let held = g.minds[i].pictures.lookup(name)
+    let id = ui.ImageId.none()
+    g.runner.with_window(win) { mut sh => id = if held is .Some(old) { sh.replace_image(old, rgba, w, h) } else { sh.upload_image(rgba, w, h) } }
+    if id.is_none() { return false }
+    g.minds[i].pictures.insert(name.clone(), id)
+    g.minds[i].missing.retain { m => m != name }
+    g.runner.invalidate(win)
+    true
+}
+
+pub fn Stage.drop_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str) needs { ui.WindowHost } {
+    let i = win.index()
+    if g.minds[i].pictures.lookup(name) is .Some(id) {
+        g.runner.with_window(win) { mut sh => sh.release_image(id) }
+        let _ = g.minds[i].pictures.remove(name)
+    }
+}
+
+/// Says that there is no picture under a name: it could not be read or drawn.
+pub fn Stage.no_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str) {
+    let i = win.index()
+    if !g.minds[i].missing.contains(name) { g.minds[i].missing.push(name.clone()) }
+    g.runner.invalidate(win)
+}
+
+/// Gives a window the frames of a film for `Ui.film`, side by side in one strip of RGBA rows, each `w` by `h`.
+pub fn Stage.film<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str, strip: [u8], w: u64, h: u64, frames: u64, fps: f32) -> bool needs { ui.WindowHost } {
+    if frames == 0 || strip.len < w * h * frames * 4 { return false }
+    g.drop_film(win, name)
+    for i in 0..frames {
+        let one: Vec<u8> = []
+        for y in 0..h {
+            let from = (y * w * frames + i * w) * 4
+            for k in from..from + w * 4 { one.push(strip[k]) }
+        }
+        if !g.picture(win, nth(name, i), one, w, h) { return false }
+    }
+    g.minds[win.index()].films.insert(name.clone(), (frames, fps))
+    true
+}
+
+/// Lets the frames go: `drop_film` what no longer plays, as each frame is one of the 256 pictures.
+pub fn Stage.drop_film<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, name: str) needs { ui.WindowHost } {
+    if g.minds[win.index()].films.lookup(name) is .Some((n, _)) {
+        for i in 0..n { g.drop_picture(win, nth(name, i)) }
+        let _ = g.minds[win.index()].films.remove(name)
+    }
+}
+
+/// The names of films that play and have no frames yet.
+pub fn Stage.wanted_films<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<str> { g.frames[win.index()].films.clone() }
+
+/// The names of pictures the last frame wanted and has not got.
+pub fn Stage.wanted_pictures<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<str> { g.frames[win.index()].pictures.clone() }
+
+/// Closes the windows.
+pub fn Stage.close<M: std.Storable + std.Clone>(mut g: Stage<M>) needs { ui.WindowHost } { g.runner.close() }
+
+/// For `nz.ui.driver`: keeps what each frame shows, leaves the system's clipboard alone.
+pub fn Stage.record<M: std.Storable + std.Clone>(mut g: Stage<M>) {
+    for m in mut g.minds { m.recording = true }
+    g.quiet = true
+}
+
+/// Shows a problem of a test's surroundings as an error.
+pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
+    let _ = add_toast(mut g.minds[0].toasts, Toast { id: 0, kind: .Error, text: text.clone(), sticky: true, tag: "", action: .None, secondary: .None, left_ns: .None })
+}
+
+/// Whether nothing is left to draw or do at once.
+pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
+
+/// What the main window's last frame shows.
+pub fn Stage.seen<M: std.Storable + std.Clone>(g: Stage<M>) -> Vec<Seen> { g.frames[0].seen.clone() }
+
+pub fn Stage.focus<M: std.Storable + std.Clone>(g: Stage<M>) -> ui.Id { g.minds[0].focus }
+
+pub fn Stage.copied_last<M: std.Storable + std.Clone>(g: Stage<M>) -> str { if g.copied.len() == 0 { "" } else { g.copied[g.copied.len() - 1].clone() } }
+
+pub fn Stage.place_of<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = g.runner.find_slot(nz.ui.Win.Main) else { return ui.Rect.zero() }
+    let .Some(slot) = g.runner.take_slot(ix) else { return ui.Rect.zero() }
+    let r = slot.session.scene.rect_of(id) ?? ui.Rect.zero()
+    g.runner.restore_slot(ix, move slot)
+    r
+}
+
+pub fn Stage.spoken<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) -> str {
+    let .Some(ix) = g.runner.find_slot(nz.ui.Win.Main) else { return "" }
+    let .Some(slot) = g.runner.take_slot(ix) else { return "" }
+    let said = slot.session.scene.a11y.speak(id)
+    g.runner.restore_slot(ix, move slot)
+    said
+}
+
+pub fn Stage.give_focus<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) {
+    if id.is_none() { g.more[0].unfocus = true } else { g.more[0].want_focus = .Some(id); g.more[0].see = .Some(id); g.more[0].keyboard = true }
+    g.runner.invalidate_all()
+}
+
+/// Shows a toast from outside an update, as the shell does with what a job reports.
+pub fn Stage.show_toast<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str, move spec: ToastSpec<M>) needs { ui.WindowHost } {
+    let now = g.runner.now_ns()
+    g.ask(.Toast { text: text.clone(), spec: move spec }, now)
+}
+
+/// Handles a message in the next turn, as if a control had sent it: for what the shell hears from a job or the system.
+pub fn Stage.give<M: std.Storable + std.Clone>(mut g: Stage<M>, move msg: M) {
+    g.more[0].says.push(move msg)
+    g.restless = true
+    g.runner.invalidate_all()
+}
+
+pub fn Stage.scroll_to<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) {
+    g.more[0].see = .Some(id)
+    g.runner.invalidate_all()
+}

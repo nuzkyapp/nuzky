@@ -1,0 +1,136 @@
+/// Which layer of the picture a click lands on, in canvas pixels.
+namespace nz.ui.hit
+
+@derive(Copy, Eq, Show) pub struct Pt { pub x: f64, pub y: f64 }
+
+pub fn pt(x: f64, y: f64) -> Pt { Pt { x, y } }
+
+/// Four corners: top left, top right, bottom right, bottom left.
+@derive(Copy, Eq) pub struct Quad { pub a: Pt, pub b: Pt, pub c: Pt, pub d: Pt }
+
+priv fn length(a: Pt, b: Pt) -> f64 { std.f64.hypot(b.x - a.x, b.y - a.y) }
+
+/// Whether the point is on the same side of every edge.
+pub fn in_quad(p: Pt, q: Quad) -> bool {
+    let sign: f64 = 0.0
+    for (a, b) in [(q.a, q.b), (q.b, q.c), (q.c, q.d), (q.d, q.a)] {
+        let cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+        if cross == 0.0 { continue }
+        let s: f64 = if cross > 0.0 { 1.0 } else { -1.0 }
+        if sign != 0.0 && s != sign { return false }
+        sign = s
+    }
+    true
+}
+
+/// Where `p` lies along the top and left edges, 0 at the top left corner and 1 at the far ends.
+pub fn along_quad(q: Quad, p: Pt) -> Pt {
+    let along = [q.b, q.d]
+    let out = [0.0f64, 0.0]
+    for i in 0..2u64 {
+        let (ex, ey) = (along[i].x - q.a.x, along[i].y - q.a.y)
+        out[i] = ((p.x - q.a.x) * ex + (p.y - q.a.y) * ey) / std.num.max<f64>(1.0e-6, ex * ex + ey * ey)
+    }
+    pt(out[0], out[1])
+}
+
+/// A layer's width and height in canvas pixels.
+pub fn sides_of(frame: Quad) -> Pt { pt(length(frame.a, frame.b), length(frame.a, frame.d)) }
+
+/// The mask's half width and height in canvas pixels over `frame`.
+pub fn mask_half(frame: Quad, m: nz.model.Mask) -> Pt {
+    let s = sides_of(frame)
+    pt(m.width.to_f64() * s.x / 2.0, m.height.to_f64() * s.y / 2.0)
+}
+
+/// `p` from the middle of the mask along its turned axes, in canvas pixels.
+pub fn along_mask(p: Pt, frame: Quad, m: nz.model.Mask) -> Pt {
+    let at = along_quad(frame, p)
+    let s = sides_of(frame)
+    let (dx, dy) = ((at.x - 0.5 - m.x.to_f64()) * s.x, (at.y - 0.5 - m.y.to_f64()) * s.y)
+    let r = m.rotation.to_f64() * std.f64.PI / 180.0
+    pt(dx * std.f64.cos(r) + dy * std.f64.sin(r), dy * std.f64.cos(r) - dx * std.f64.sin(r))
+}
+
+/// Whether a line from the point crosses the shape's sides an odd number of times.
+pub fn inside_corners(p: Pt, corners: Vec<nz.model.XY>) -> bool {
+    let inside = false
+    let n = corners.len()
+    for i in 0..n {
+        let (a, b) = (corners[(i + n - 1) % n], corners[i])
+        let (ax, ay, bx, by) = (a.x.to_f64(), a.y.to_f64(), b.x.to_f64(), b.y.to_f64())
+        if (ay > p.y) != (by > p.y) && p.x < ax + (bx - ax) * (p.y - ay) / (by - ay) { inside = !inside }
+    }
+    inside
+}
+
+fn in_mask(p: Pt, frame: Quad, m: nz.model.Mask) -> bool {
+    let at = along_mask(p, frame, m)
+    let half = mask_half(frame, m)
+    let (hw, hh) = (std.num.max<f64>(half.x, 1.0e-6), std.num.max<f64>(half.y, 1.0e-6))
+    match m.kind {
+        .Heart | .Star | .Path => inside_corners(pt(at.x / hw / 2.0 + 0.5, at.y / hh / 2.0 + 0.5), m.outline())
+        .Linear => at.y <= 0.0
+        .Mirror => std.f64.abs(at.y) <= hh
+        .Rectangle => std.f64.abs(at.x) <= hw && std.f64.abs(at.y) <= hh
+        .Circle => at.x / hw * (at.x / hw) + at.y / hh * (at.y / hh) <= 1.0
+    }
+}
+
+fn in_masks(p: Pt, frame: Quad, masks: Vec<nz.model.Mask>) -> bool {
+    if masks.len() == 0 { return true }
+    let shown = masks[0].mode is .Subtract
+    for m in masks {
+        let covers = in_mask(p, frame, m) != m.invert
+        shown = if m.mode is .Subtract { shown && !covers } else { shown || covers }
+    }
+    shown
+}
+
+/// A shape's kind and a rounded rectangle's corner radius, for clicks.
+@derive(Copy, Eq) pub struct ShapeHit { pub kind: nz.model.ShapeKind, pub radius: f64 = 0.0 }
+
+/// What of a layer lets a click through to the layer below, or catches one beside a thin line.
+pub struct LayerEdge {
+    /// Corner radius as a share of half the shorter visible side.
+    pub radius: f64 = 0.0
+    pub masks: Vec<nz.model.Mask> = []
+    pub shape: Option<ShapeHit> = .None
+}
+
+priv fn widened(q: Quad, min: f64) -> Quad {
+    let grow = [q.b, q.d]
+    let by = [pt(0.0, 0.0), pt(0.0, 0.0)]
+    for i in 0..2u64 {
+        let len = length(q.a, grow[i])
+        if len < min && len > 1.0e-6 {
+            let k = (min - len) / 2.0 / len
+            by[i] = pt((grow[i].x - q.a.x) * k, (grow[i].y - q.a.y) * k)
+        }
+    }
+    let (w, h) = (by[0], by[1])
+    Quad { a: pt(q.a.x - w.x - h.x, q.a.y - w.y - h.y), b: pt(q.b.x + w.x - h.x, q.b.y + w.y - h.y), c: pt(q.c.x + w.x + h.x, q.c.y + w.y + h.y), d: pt(q.d.x - w.x + h.x, q.d.y - w.y + h.y) }
+}
+
+priv fn in_rounded(p: Pt, q: Quad, radius: f64) -> bool {
+    if radius <= 0.0 { return true }
+    let at = along_quad(q, p)
+    let s = sides_of(q)
+    let r = radius * std.num.min<f64>(s.x, s.y) / 2.0
+    let x = std.num.max<f64>(0.0, std.f64.abs(at.x - 0.5) * s.x - s.x / 2.0 + r)
+    let y = std.num.max<f64>(0.0, std.f64.abs(at.y - 0.5) * s.y - s.y / 2.0 + r)
+    std.f64.hypot(x, y) <= r
+}
+
+/// Whether a click at `p` lands on the layer whose visible part is `corners` and whose whole box, before its crop, is `frame`;
+/// a line or an arrow catches one at least `least` pixels across.
+pub fn on_layer(p: Pt, corners: Quad, frame: Quad, edge: LayerEdge, least: f64) -> bool {
+    let box = corners
+    let shaped = true
+    if edge.shape is .Some(s) {
+        if s.kind is .Arrow | .Line { box = widened(corners, least) }
+        if s.kind is .Ellipse { shaped = in_mask(p, frame, nz.model.Mask { kind: .Circle, mode: .Add, width: 1.0, height: 1.0, points: [] }) }
+        if s.kind is .RoundedRectangle { shaped = in_rounded(p, frame, s.radius) }
+    }
+    in_quad(p, box) && in_rounded(p, corners, edge.radius) && in_masks(p, frame, edge.masks) && shaped
+}
