@@ -53,6 +53,9 @@ pub const CLIP_GRAPHIC: Ink = Ink { rgb: 0x8a2e2a }
 /// `white(0.07)` is Tailwind's `white/[.07]`.
 pub fn white(a: f32) -> Ink { Ink { rgb: 0xffffff, a } }
 pub fn black(a: f32) -> Ink { Ink { rgb: 0x000000, a } }
+/// Black that darkens what already stands under it, a picture or a whole window, as `black(a)` does in CSS: the renderer mixes
+/// such colours by their light, where the same part of black leaves more of them.
+pub fn shade(a: f32) -> Ink { black(1.0 - std.f32.pow(1.0 - a, 1.6)) }
 /// The colour at a part of its strength: `FG.fade(0.8)` is `fg/80`.
 pub fn Ink.fade(i: Ink, a: f32) -> Ink { Ink { a: i.a * a, ..i } }
 

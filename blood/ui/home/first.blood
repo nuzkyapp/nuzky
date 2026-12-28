@@ -5,7 +5,7 @@ priv const MOST: f32 = 748.0
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
     let w = std.num.min<f32>(room, MOST)
-    u.col("first-at", w: .Fill, align: .Center) { mut u =>
+    u.col("first-at", w: .Px(room), align: .Center) { mut u =>
         u.col("first", w: .Px(w), align: .Center, pad: nz.ui.kit.Edges { top: 80.0 }) { mut u => ways(mut u) }
         if nz.ui.screens.any(.FirstRun, e) { u.col("first-templates", w: .Px(w), pad: nz.ui.kit.Edges { top: 48.0 }) { mut u => nz.ui.screens.hang(.FirstRun, e, mut u) } }
         u.col("first-drafts", w: .Px(w)) { mut u => nz.ui.home.drafts_list.section(e, mut u, "Continue a CapCut draft", w) }

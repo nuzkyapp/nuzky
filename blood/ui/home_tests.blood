@@ -97,7 +97,8 @@ test "home: collections, rename, duplicate, the Trash with Undo and the keyboard
         t.key("→")
         assert t.d.focused() == card("Croatia day 2")
         t.key("Space")
-        t.key("Shift+Space")
+        assert t.d.state.screens.projects.selection == ["/projects/Croatia day 2.nuzky"]
+        t.key("Space")
         assert t.d.state.screens.projects.selection.is_empty()
         t.key("Ctrl+A")
         assert t.d.text("selected").contains("5 selected")
@@ -133,6 +134,18 @@ test "home: Shift and Cmd select, a card dropped on a collection moves there, an
         t.d.up()
         t.settle()
         assert says(t, "Moved 3 projects to Ski season.")
+        t.key("Esc")
+        t.d.move_to(a.x + 100.0, a.y + 100.0)
+        t.settle()
+        press(mut t, "select-/projects/talk.nuzky")?
+        t.d.move_to(b.x + 100.0, b.y + 100.0)
+        t.settle()
+        let tick = at(mut t, "select-/projects/Morning reel.nuzky")?
+        t.d.move_to(tick.x + 10.0, tick.y + 10.0)
+        t.d.shift_click()
+        t.settle()
+        assert t.d.state.screens.projects.selection.len() == 3 && on_home(t)
+        t.key("Esc")
         assert on_home(t) && t.d.on("row-c1")?.value == "3"
 
         t.backend.on({ r => if r is .Library { .Some(.Hold) } else { .None } })

@@ -72,15 +72,15 @@ priv fn inside(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.librar
         if ring is .Some(off) { u.around(w, h, 10.0, off) }
         u.stack("box", w: .Px(w), h: .Px(h), radius: 10.0, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
             nz.ui.home.poster.picture(mut u, p, w, h, false)
-            if !nz.ui.projects.unreadable(p) && !nz.ui.projects.empty(p) { chips(e, mut u, p, w, running is .Some(_)) }
             if running is .Some((job, x)) { exporting(e, mut u, job, x, w, h) }
+            if !nz.ui.projects.unreadable(p) && !nz.ui.projects.empty(p) { chips(e, mut u, p, w, running is .Some(_)) }
             u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, glass: u.has_picture(nz.ui.projects.poster(p.path)), line: nz.ui.kit.white(if over { 0.35 } else { 0.07 }))
         }
         if look.selected || look.selecting || over || focused { u.at("select-at", 6.0, 6.0) { mut u => check(mut u, p.path, look.selected) } }
     }
     u.row("under", w: .Px(w), h: .Px(35.0), gap: 8.0, align: .Center) { mut u =>
         u.col("words", w: .Px(w - 28.0), h: .Px(35.0), gap: 3.0) { mut u =>
-            if e.screens.projects.renaming == .Some(p.path.clone()) { rename(e, mut u) } else { u.label(p.name, size: 14.0, line: 17.0, weight: .Semibold, fit: .Cut) }
+            if e.screens.projects.renaming == .Some(p.path.clone()) { rename(e, mut u, w - 28.0) } else { u.label(p.name, size: 14.0, line: 17.0, weight: .Semibold, fit: .Cut) }
             let ink = if nz.ui.projects.broken(p) { nz.ui.kit.DANGER } else { nz.ui.kit.MUTED }
             u.row("meta", w: .Fill, h: .Px(15.0)) { mut u =>
                 let look = nz.ui.kit.Type { size: 12.0, line: 15.0, tabular: true, ink }
@@ -104,7 +104,9 @@ priv fn inside(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.librar
 priv fn check(mut u: nz.ui.kit.Ui<nz.ui.Msg>, path: str, on: bool) {
     let lay = nz.ui.kit.Lay { w: .Px(20.0), h: .Px(20.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center }
     if on { lay.fill = nz.ui.kit.ACCENT_STRONG } else { lay.glass = true; lay.fill = nz.ui.kit.black(0.4); lay.line = nz.ui.kit.white(0.7); lay.line_w = 1.5 }
-    u.press("select-$path", if on { "Deselect" } else { "Select" }, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: if on { "Deselect" } else { "Select" }, pass: true }, nz.ui.home.me(.Toggle { path: path.clone(), span: false })) { mut u =>
+    u.card("select-$path", if on { "Deselect" } else { "Select" }, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: if on { "Deselect" } else { "Select" }, pass: true }, nz.ui.home.me(.Toggle { path: path.clone(), span: false }),
+        { t => if t.kind is .Up && t.x >= 0.0 && t.y >= 0.0 && t.x <= t.w && t.y <= t.h { .Some(nz.ui.home.me(.Toggle { path: path.clone(), span: t.shift })) } else { .None } },
+        { k => if k.key is .Enter { .Some(nz.ui.home.me(.Toggle { path: path.clone(), span: k.mods.shift })) } else { .None } }, { x, y => nz.ui.home.me(.CardMenu { path: path.clone(), x, y, end: false, keyboard: false }) }) { mut u =>
         if on { u.tick(12.0, 3.0, nz.ui.kit.white(1.0)) }
     }
 }
@@ -136,8 +138,8 @@ priv fn exporting(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, job: nz.app.a
     let what = if x.w > 0 { "Exporting ${x.w} × ${x.h}" } else { "Exporting sound" }
     let left = nz.ui.export_eta(done, x.started_ms, e.now_ms)
     let narrow = w <= 200.0
-    u.col("card-export", w: .Px(w), h: .Px(h), justify: .Center, gap: 10.0, glass: true, fill: nz.ui.kit.black(0.65), pad: nz.ui.kit.pad(16.0, 0.0)) { mut u =>
-        u.row("export-head", w: .Fill, h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
+    u.col("card-export", w: .Px(w), h: .Px(h), justify: .Center, gap: 10.0, glass: true, fill: nz.ui.kit.shade(0.65), pad: nz.ui.kit.Edges { left: 16.0, right: 10.0, top: 3.0 }) { mut u =>
+        u.row("export-head", w: .Px(w - 32.0), h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
             u.label(if narrow { "Exporting" } else { what }, weight: .Semibold, line: 16.0, tabular: true, fit: .Cut, ink: nz.ui.kit.white(1.0))
             u.label("${nz.ui.time.round(done * 100.0)}%", weight: .Semibold, line: 16.0, mono: true, ink: nz.ui.kit.white(1.0))
         }
@@ -152,9 +154,14 @@ priv fn exporting(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, job: nz.app.a
     u.tip("$what · ${x.name}")
 }
 
-priv fn rename(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    let look = nz.ui.kit.FieldLook { size: 14.0, weight: .Semibold, h: 22.0, radius: 6.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 }, whole: true, alarm: .Some(nz.ui.kit.ACCENT) }
+/// The field's words stand where the name stood, so its box reaches out by its padding on both sides.
+priv fn rename(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    let look = nz.ui.kit.FieldLook { size: 14.0, weight: .Semibold, h: 22.0, w: .Px(w + 12.0), radius: 6.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 }, whole: true, alarm: .Some(nz.ui.kit.ACCENT) }
     let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, nz.ui.projects.me(.EndRename { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, nz.ui.projects.me(.EndRename { keep: false }))]
-    u.field("card-name", "Project name", e.screens.projects.draft, look, move keys) { t => nz.ui.projects.me(.Draft { text: t.clone() }) }
-    u.on_leave("card-name", nz.ui.projects.me(.EndRename { keep: true }))
+    u.stack("rename-at", w: .Fill, h: .Px(22.0)) { mut u =>
+        u.at("rename-in", -6.0, 0.0) { mut u =>
+            u.field("card-name", "Project name", e.screens.projects.draft, look, move keys) { t => nz.ui.projects.me(.Draft { text: t.clone() }) }
+            u.on_leave("card-name", nz.ui.projects.me(.EndRename { keep: true }))
+        }
+    }
 }

@@ -99,11 +99,11 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let m = middle_width(e, mut u)
     let side = std.num.max<f32>(std.num.max<f32>(left, right), 0.0)
     let room = w - left - right
-    let wide = std.num.min<f32>(m.w, std.num.max<f32>(room, 60.0))
+    let wide = std.num.min<f32>(m.w, std.num.max<f32>(room, 0.0))
     let x = if (w - wide) * 0.5 >= side { (w - wide) * 0.5 } else { std.num.max<f32>(left, std.num.min<f32>((w - wide) * 0.5, w - right - wide)) }
     u.stack("top-bar", w: .Fill, h: .Px(nz.ui.layout.TOP_BAR)) { mut u =>
         u.row("top-left-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: start }) { mut u => u.row("top-left", w: .Hug, h: .Px(34.0), gap: 6.0, align: .Center) { mut u => ways(e, mut u) } }
-        u.row("top-middle-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: x }) { mut u => u.row("top-middle", w: .Px(wide), h: .Px(34.0), gap: 8.0, align: .Center) { mut u => middle(e, mut u, m, wide) } }
+        u.row("top-middle-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: x }) { mut u => u.row("top-middle", w: .Px(wide), h: .Px(34.0), gap: 8.0, align: .Center, clip: true) { mut u => middle(e, mut u, m, wide) } }
         u.row("top-right-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.row("top-right", w: .Hug, h: .Px(34.0), gap: 8.0, align: .Center) { mut u => tools(e, mut u) } }
     }
     if u.has_menu("versions") {
@@ -144,7 +144,7 @@ priv fn middle_width(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> Middle 
 
 priv fn middle(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, m: Middle, wide: f32) {
     let .Some(s) = e.snap else { return }
-    let room = std.num.max<f32>(40.0, std.num.min<f32>(m.name_w, wide - (m.w - m.name_w)))
+    let room = std.num.max<f32>(24.0, std.num.min<f32>(m.name_w, wide - (m.w - m.name_w)))
     if e.deliverable is .Cover {
         u.row("cover-name", w: .Px(room), h: .Px(20.0), gap: 6.0, align: .Center) { mut u => u.label("Cover", NAME); u.label("· ${s.project.name}", ink: nz.ui.kit.MUTED, fit: .Cut) }
     } else if e.screens.top.name is .Some(text) {
