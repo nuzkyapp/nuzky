@@ -1,0 +1,16 @@
+/// Asking the person before a model is downloaded.
+namespace nz.app.model_question
+
+@derive(Copy, Eq, Show) pub enum ModelKind { Speech, Vision, Scene, Separation, Enhance, Voice, Object }
+
+/// What the user is asked, sent as `speech-model-question`, `vision-model-question`, `scene-model-question`,
+/// `separation-model-question`, `enhance-model-question`, `voice-model-question` or `object-model-question`; null closes
+/// it.
+@derive(Eq) pub struct ModelQuestion {
+    pub id: str
+    pub kind: ModelKind
+    /// What the download adds up to; for the speech model the app says it, as it picks the model and the language.
+    pub size_mb: Option<u32>
+    /// The voice asked for, with the terms the user has to agree to.
+    pub voice: Option<nz.app.read_aloud.VoiceInfo>
+}

@@ -1,0 +1,4 @@
+namespace nz.app.feedback
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum FeedbackKind { Idea, Message }

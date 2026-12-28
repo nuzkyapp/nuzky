@@ -1,0 +1,87 @@
+/// The models that see and what they made of the clips.
+namespace nz.app.vision
+
+/// The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the face
+/// models of its eye contact, the model of its split sound and their size. Neither when ONNX Runtime cannot load, as the
+/// export then downloads nothing and fails saying why.
+@derive(Copy, Eq) pub struct ExportModels {
+    pub background: bool
+    pub eyes: bool
+    /// The model that splits the sound of clips playing the voice or the background alone.
+    pub separation: bool
+    /// The model that makes the copies of enhanced clips.
+    pub enhance: bool
+    /// The model that follows the objects cut out of clips.
+    pub object: bool
+    pub size_mb: u64
+}
+
+@derive(Eq) pub struct VisionModels {
+    /// Download size of what is missing.
+    pub size_mb: u64
+    pub downloaded: bool
+    /// Why covers cannot run on this computer at all, so nothing should be downloaded.
+    pub unavailable: Option<str>
+}
+
+/// How enhancing the clips of a project is getting on.
+@derive(Eq) pub struct Enhancing {
+    /// Files whose copies wait to be made, whether or not a job works on them now.
+    pub waiting: Vec<str>
+    /// What enhancing each clip asked for takes and came to, whether or not it is on.
+    pub clips: Map<str, EnhancedClip>
+}
+
+@derive(Eq) pub struct EnhancedClip {
+    pub width: u32
+    pub height: u32
+    /// The size of the copy.
+    pub to_width: u32
+    pub to_height: u32
+    /// About how long making what is not made yet takes here, in seconds; 0 once all is made.
+    pub seconds: f64
+    /// How many times steeper the edges became in what is made of it.
+    pub gain: Option<f32>
+    /// Whether that much reads as sharper.
+    pub helps: Option<bool>
+    /// Why this clip cannot be enhanced.
+    pub unfit: Option<str>
+}
+
+/// How following the objects cut out of the clips of a project is getting on.
+@derive(Eq) pub struct Following {
+    /// Files whose objects are not followed through all their clips show, whether or not a job works on them now.
+    pub waiting: Vec<str>
+    /// Those of them the user stopped, or that failed.
+    pub stopped: Vec<str>
+    pub clips: Map<str, FollowedClip>
+}
+
+@derive(Eq) pub struct FollowedClip {
+    /// Parts of the timeline, from and to, where the model is not sure of the outline.
+    pub unsure: Vec<(i64, i64)>
+    /// Parts where it does not see the object.
+    pub gone: Vec<(i64, i64)>
+}
+
+/// What a mark selects in a clip's picture, for the brush.
+@derive(Eq) pub struct ObjectLook {
+    /// The mark in the frame at the playhead. Before the first stroke it is the one saved there, or one that selects again
+    /// what following the object gave the frame; without points when there is neither.
+    pub mark: nz.model.CutoutMark
+    pub width: u32
+    pub height: u32
+    /// Whether the model is sure of the outline.
+    pub sure: bool
+}
+
+/// One picture of a clip before and after enhancing.
+@derive(Copy, Eq) pub struct EnhanceLook { pub width: u32, pub height: u32, pub gain: f32, pub helps: bool }
+
+/// How stabilizing the clips of a project is getting on.
+@derive(Eq) pub struct Stabilizing {
+    /// Files whose camera motion waits to be measured, whether or not a job works on them now.
+    pub waiting: Vec<str>
+    /// What came of the clips asked for that are stabilized and measured, by clip.
+    pub clips: Map<str, nz.engine.stabilize.Stabilized>
+}

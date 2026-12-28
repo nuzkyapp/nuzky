@@ -1,0 +1,13 @@
+/// Help improve Nuzky.
+namespace nz.app.telemetry
+
+/// What Settings › Privacy and the question after an update show.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct TelemetryStatus {
+    pub problems: bool
+    pub conversations: bool
+    /// The person answered the question, sharing or not, so it never asks by itself again.
+    pub asked: bool
+    /// Events sent from this install since it last deleted what it shared.
+    pub sent: u64
+}

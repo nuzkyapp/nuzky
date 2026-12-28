@@ -1,0 +1,75 @@
+/// The projects of the home screen and their collections.
+namespace nz.app.library
+
+@derive(Eq) pub struct Collection { pub id: str, pub name: str }
+
+/// A project on the home screen.
+@derive(Eq) pub struct Entry {
+    pub path: str
+    pub name: str
+    pub modified_ms: u64
+    pub duration_us: i64
+    /// Canvas size; 0 for a project that cannot be read.
+    pub width: u32
+    pub height: u32
+    /// The cover the card shows instead of a frame, in that cover's shape.
+    pub cover: Option<nz.model.ThumbnailFormat>
+    /// The poster cache key: a new one draws its picture again.
+    pub poster: str
+    pub collection: Option<str>
+    /// `broken`: the file cannot be read. `newer`: only the newer Nuzky that saved it can read it. `busy`: another Nuzky
+    /// window or an agent has it open. `missing`: some of its media files are gone. `empty`: nothing on the timeline.
+    pub state: Option<str>
+    pub missing: u64
+    /// Why a broken or newer project cannot be read.
+    pub error: Option<str>
+    /// The folder of the CapCut draft it was opened from.
+    pub imported_from: Option<str>
+    /// When that draft was last saved before it was opened, in milliseconds since 1970.
+    pub draft_modified_ms: Option<i64>
+    /// How many timelines it has; the length and size are those of the open one.
+    pub timelines: u64
+}
+
+@derive(Eq) pub struct Listing {
+    pub projects: Vec<Entry>
+    pub collections: Vec<Collection>
+    /// Set when the collections could not be read.
+    pub notice: Option<str>
+}
+
+/// What Undo needs to bring a deleted collection back.
+@derive(Eq) pub struct DeletedCollection {
+    pub collection: Collection
+    /// Where it was in the list.
+    pub position: u64
+    pub paths: Vec<str>
+}
+
+/// Where words of a search were said: the project and its timeline time.
+@derive(Eq) pub struct SaidHit {
+    pub path: str
+    pub start_us: i64
+    pub before: str
+    pub text: str
+    pub after: str
+}
+
+@derive(Eq) pub struct Said {
+    pub hits: Vec<SaidHit>
+    /// Projects with speech that is not transcribed, so only their names were searched.
+    pub untranscribed: Vec<str>
+    /// How many projects have a transcript to search.
+    pub transcribed: u64
+}
+
+/// A project's picture on its card.
+@derive(Eq) pub struct ProjectPoster {
+    /// A PNG data URL.
+    pub url: str
+    pub width: u32
+    pub height: u32
+    /// A cover drawn before the person is found in its frame or cut out of it. It is not kept on disk, and the home screen
+    /// asks for it again when it lists the projects; it is the same picture until the person's outlines or mask are made.
+    pub provisional: bool
+}

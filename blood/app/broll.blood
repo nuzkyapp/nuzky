@@ -1,0 +1,26 @@
+/// Footage suggested for what is said.
+namespace nz.app.broll
+
+@derive(Eq) pub struct SuggestedBroll {
+    /// Inclusive word numbers of the transcript view.
+    pub from: u64
+    pub to: u64
+    pub start_us: i64
+    pub end_us: i64
+    /// How long the recording shows; shorter than the sentence when the recording is.
+    pub duration_us: i64
+    pub text: str
+    pub asset_id: str
+    pub asset_name: str
+}
+
+@derive(Eq) pub struct BrollSuggestions {
+    /// The transcript key the word numbers belong to; adding is refused once it changed.
+    pub key: str
+    pub items: Vec<SuggestedBroll>
+    /// Silent videos in the project, which B-roll can come from.
+    pub recordings: u64
+}
+
+/// A suggestion the user accepted.
+@derive(Eq) pub struct BrollChoice { pub from: u64, pub to: u64, pub asset_id: str }
