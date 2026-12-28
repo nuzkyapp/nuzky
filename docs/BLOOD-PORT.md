@@ -67,6 +67,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 - `nz.ui.Editor` holds everything the interface knows. A message (`nz.ui.Msg`) changes it, `nz.ui.draw` draws it, and `Editor.take_asked` hands the shell what the backend has to do. Nothing in `nz.ui` waits, reads a clock or a file.
 - **A screen is one file** that declares `pub struct State`. `node blood/ui/screens.mjs` finds it and writes `screens.blood`, the only place that lists screens; nobody edits that by hand. Two people who add a screen each touch no common line but there: take either side of the conflict and run it again. A test fails while the list is old.
 - A screen draws only with `nz.ui.kit`, never with Blood's `ui`, so that the AI lock, the keyboard, tooltips, names for a screen reader and the colours of `DESIGN.md` come with every control. What a control lacks is added to the kit.
+- What Blood's `ui` does not know of the system comes from `blood/shell/native`: the shape of the pointer (`Lay.cursor`), a held key (`Cmds.held`), the keyboard in use (`nz.ui.keys.Keyboard`), how the system writes dates, its contrast and motion settings, and what a control is to a screen reader (`voice.m`). The app driven by tests has no window, so none of it runs there; `Driver` in `nz.ui.driver` stands in for it.
 
 `recovery.blood` is a whole screen in 60 lines, `names.blood` one without a drawing. What a file may hold, all but `State` left out when not needed:
 
