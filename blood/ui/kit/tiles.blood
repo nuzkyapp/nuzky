@@ -27,6 +27,16 @@ pub fn Ui.contained<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
 /// Whether the window has the picture, so that what waits for it can show something else.
 pub fn Ui.has_picture<M: std.Storable + std.Clone>(u: Ui<M>, name: str) -> bool { u.mem.pictures.contains(name) }
 
+/// A text that is slow to make and drawn in every frame: made anew only when `of`, which names all it depends on, is another.
+/// `key` is unique among its siblings.
+pub fn Ui.noted<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, of: str, make: || -> str) -> str {
+    let id = u.child_id(key).bits
+    if u.mem.notes.get_view(id) is .Some(n) { if n.0 == of { return n.1.clone() } }
+    let made = make()
+    u.mem.notes.insert(id, (of.clone(), made.clone()))
+    made
+}
+
 /// Whether it was said that there is no such picture.
 pub fn Ui.has_none<M: std.Storable + std.Clone>(u: Ui<M>, name: str) -> bool { u.mem.missing.contains(name) }
 
