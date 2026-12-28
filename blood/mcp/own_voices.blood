@@ -1,0 +1,85 @@
+/// The voices people made of their own, in Nuzky's data folder: a file each with what the model knows the voice by, and beside it
+/// a few seconds the model itself said in it. Agents and the command line read text with them; making one takes a person at the
+/// microphone of the app (`nz.app.own_voice`). No project, template, sync or report holds these files.
+namespace nz.mcp.own_voices
+
+/// 1 was made for another model and is not read.
+priv const VERSION: u32 = 2
+/// How many numbers the model knows a voice by.
+priv const NUMBERS: u64 = 192
+
+@derive(nz.serde.Serde)
+priv struct Kept {
+    version: u32
+    name: str
+    /// When it was made, in milliseconds since 1970.
+    made_at: u64
+    numbers: Vec<f32>
+}
+
+/// What reading the voices there are takes.
+pub bundle Reading = { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, std.Log }
+
+priv fn folder() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.mcp.join(nz.session.store.data_dir(), "own-voices") }
+
+priv fn path_of(id: str, kind: str) -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.mcp.join(folder(), "$id.$kind") }
+
+priv fn read(id: str) -> Option<(u64, nz.vision.speak.Voice)> needs { Reading } {
+    let .Ok(bytes) = try std.sys.Fs.read(path_of(id, "json")) else { return .None }
+    let kept = match try std.json.decode_bytes<Kept>(bytes) {
+        .Ok(kept) => kept.clone()
+        .Err(bad) => {
+            std.Log.warn("The voice $id cannot be read: ${nz.serde.message(bad, std.text.from_utf8_lossy(bytes))}")
+            return .None
+        }
+    }
+    let clip = path_of(id, "clip")
+    if kept.version != VERSION || kept.numbers.len() != NUMBERS || !nz.mcp.is_file(clip) { return .None }
+    let voice = nz.vision.speak.Voice.own(id, kept.name, nz.vision.speak.Person { numbers: kept.numbers, clip })
+    if voice.is_own() { .Some((kept.made_at, voice)) } else { .None }
+}
+
+/// Those there are, the oldest first.
+pub fn all() -> Vec<nz.vision.speak.Voice> needs { Reading } {
+    let .Ok(files) = try std.sys.Fs.list(folder()) else { return [] }
+    let found: Vec<(u64, nz.vision.speak.Voice)> = []
+    for file in files { if file.name.ends_with(".json") && read(file.name[0..file.name.len() - 5].clone()) is .Some(one) { found.push(one.clone()) } }
+    found.sort_by({ (a: (u64, nz.vision.speak.Voice), b: (u64, nz.vision.speak.Voice)) -> std.Ordering => if a.0 == b.0 { a.1.id.cmp(b.1.id) } else { a.0.cmp(b.0) } })
+    found.map({ one => one.1.clone() })
+}
+
+pub fn find(id: str) -> Option<nz.vision.speak.Voice> needs { Reading } { all().find({ voice => voice.id == id }) }
+
+/// Keeps a voice made in the app as `id`, and answers it.
+pub fn keep(id: str, name: str, made: nz.vision.speak.Made) -> nz.vision.speak.Voice needs { std.sys.Fs, std.sys.Clock, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids }
+    fails { nz.model.Error } {
+    let clip = path_of(id, "clip")
+    let sound = std.bytes.Bytes.with_capacity(made.clip.len() * 4)
+    for sample in made.clip { sound.push_u32_le(sample.to_bits()) }
+    nz.mcp.read_aloud.write_whole(clip, std.bytes.Bytes.into_vec(move sound))?
+    let kept = Kept { version: VERSION, name: name.clone(), made_at: nz.session.history.now_ms(), numbers: made.numbers.clone() }
+    // Written last, so a voice that is there is whole.
+    nz.mcp.read_aloud.write_whole(path_of(id, "json"), std.bytes.of_str(std.json.encode(kept)))?
+    nz.vision.speak.Voice.own(id, name, nz.vision.speak.Person { numbers: kept.numbers, clip })
+}
+
+/// Deletes the voice and what it said that is still in the folder `cache`, also as playing it left it there.
+pub fn remove(id: str, cache: str) needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let (gone, keys): (Vec<str>, Vec<str>) = ([], [])
+    let (speech, sounds) = (nz.mcp.join(cache, "speech"), nz.mcp.join(cache, "pcm"))
+    for name in names_in(speech) {
+        if !name.starts_with("$id-") { continue }
+        let path = nz.mcp.join(speech, name)
+        // As `nz.engine.media.probe` names the source of a sound that is played.
+        if (try nz.sys.Machine.real_path(path)) is .Ok(real) { keys.push(nz.engine.media.file_key(real)) }
+        gone.push(path)
+    }
+    for name in names_in(sounds) { if keys.any({ key => name.contains(key) }) { gone.push(nz.mcp.join(sounds, name)) } }
+    gone.push(path_of(id, "json"))
+    gone.push(path_of(id, "clip"))
+    for path in gone { nz.mcp.read_aloud.remove_if_there(path)? }
+}
+
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    if (try std.sys.Fs.list(folder)) is .Ok(files) { files.map({ file => file.name.clone() }) } else { [] }
+}
