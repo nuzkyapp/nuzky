@@ -362,6 +362,8 @@ test "enhance: the model is asked for first, and one frame is compared under a l
     }
 }
 
+fn ran(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SampleRun { .. } { .Some(.Answer(.SampleRun(nz.app.sample.SampleRun { before_us: 20_000_000, after_us: 19_000_000, words: 0, retakes: 0, pauses: 1, captions: 0 }))) } else { .None } }
+
 fn scripted(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
     match r {
         .OpenSample => .Some(.Hold)
@@ -393,12 +395,20 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         t.backend.begin_run("Tour edit")
         t.settle()
         t.backend.edit([.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 5_000_000, end_us: 6_000_000 }], keep_track_ids: .None }])?
-        t.backend.end_run("run-1", [])
         t.settle()
-        t.d.state.screens.agent.items = [.Run(nz.ui.agent_steps.Run { label: "Cut", changed: true, stopped: false, changes: .None, run_id: .Some("run-1"), cut: true, undone: false })]
-        nz.ui.tour.show(mut t.d.state, .Undo)
-        t.say(.Do(.Nothing))
+        t.backend.end_run("run-1", [nz.session.summary.RunChange { text: "Cut out 1 passage, 1.0 s in total", clip_ids: ["a"], at_us: .Some(5_000_000), timeline_id: .None }])
+        t.settle()
+        assert t.d.text("tour").contains("Watch it edit") && t.d.state.screens.agent.demo
+        t.backend.on(ran)
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("tour").contains("Watch it edit")
+        t.wait(1700)
         assert t.d.text("tour").contains("One Undo takes it all back") && t.d.focused() == "tour-next"
+        t.key("Ctrl+Z")
+        assert t.d.text("tour").contains("Undone. The video is back as it was.")
+        t.click("tour-redo")?
+        assert t.d.text("tour").contains("One Undo takes it all back") && !t.d.shows("tour-redo")
         t.click("tour-next")?
         assert t.d.text("tour").contains("Play the result") && t.d.text("tour").contains("What you see here is exactly what you export.")
         t.key("Space")
