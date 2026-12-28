@@ -35,7 +35,8 @@ priv fn started(dev: bool) -> i32 needs { Working, ui.WindowHost, nz.sys.Fonts }
     let done: Result<(), nz.model.Error> = match first {
         "plugin-sandbox" => try nz.mcp.plugins.sandbox_main()
         "mcp" => try nz.mcp.bridge.run_args(args.view_of()[1..args.len()], cache_dir())
-        "cli" => .Err(failed("NOT_PORTED: the nuzky command does not work in this Nuzky yet"))
+        // What the `nuzky` command starts (blood/cli/command.blood).
+        "cli" => return command_line(args.view_of()[1..args.len()], if dev { Dev.from_vars().command_dirs } else { .None })
         _ => try window(dev, args)
     }
     if done is .Err(why) {
@@ -43,6 +44,12 @@ priv fn started(dev: bool) -> i32 needs { Working, ui.WindowHost, nz.sys.Fonts }
         return 1
     }
     0
+}
+
+priv fn command_line(args: [str], dirs: Option<str>) -> i32 needs { nz.mcp.Host } {
+    let .Err(why) = try nz.cli.run(args, dirs) else { return 0 }
+    std.sys.Stdio.eprintln(nz.cli.told(why))
+    1
 }
 
 /// The app with its windows.

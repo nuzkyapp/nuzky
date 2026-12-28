@@ -154,7 +154,4 @@ fn is_up(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ f =
 fn raise(flag: std.sync.Shared<std.sync.Atomic<bool>>, on: bool) { flag.with({ f => f.store(on, .Release) }) }
 
 /// The folder of prepared media, which another Nuzky on this computer shares.
-pub fn cache_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } {
-    let home = nz.sys.Machine.home() ?? "/tmp"
-    std.path.join(home, "Library/Caches/nuzky")
-}
+pub fn cache_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.cli.cache_dir() }

@@ -27,7 +27,7 @@ class Failed(Exception):
 class App:
     def __init__(self, program, folder=None, env=None):
         program = pathlib.Path(program).resolve()
-        self.program = program / "Contents/MacOS/nuzky" if program.suffix == ".app" else program / "nuzky"
+        self.program = program / "Contents/MacOS/nuzky-app" if program.suffix == ".app" else program / "nuzky-app"
         self.own = folder is None
         self.folder = pathlib.Path(folder or tempfile.mkdtemp(prefix="nz-", dir="/private/tmp"))
         self.data = self.folder / "data"
