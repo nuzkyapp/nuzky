@@ -1,0 +1,86 @@
+/// Nuzky's own effects, transitions and keyframe curves on real files: each draws with no plugin installed and changes the
+/// picture. The Rust tests go on to export them.
+namespace nz.engine.qa.looks
+
+/// One second of an FFmpeg test pattern.
+priv fn source(path: str, pattern: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff(["-f", "lavfi", "-i", "$pattern:rate=25:duration=1", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p"], path)
+}
+
+test "nuzkys own effects draw without plugins" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-looks")?
+        defer dir.close_quiet()
+        let path = dir.join("a.mp4")?
+        source(path, "testsrc2=size=96x64")
+        let plain = nz.engine.qa.project(path, 1_000_000)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        r.use_plugins(.None)
+        let without = nz.engine.qa.drawn(mut r, plain, 360_000)?
+        let all = nz.engine.plugin_effects.built_in()
+        assert all.len() > 10
+        for def in all {
+            let p = plain.clone()
+            let params = nz.serde.Sorted.new<nz.model.EffectValue>()
+            p.tracks[0].clips[0].effects = [nz.model.Effect { plugin: nz.engine.plugin_effects.BUILT_IN, effect: def.id.clone(), name: def.name.clone(), version: "1", params }]
+            let changed = nz.engine.qa.mae(nz.engine.qa.drawn(mut r, p, 360_000)?, without)
+            assert r.skipped_effects().is_empty() && nz.engine.plugin_effects.issues_in(p, .None).is_empty()
+            std.test.assert_msg(changed > 1.0, "${def.id} changes the picture by MAE $changed")
+        }
+    }
+}
+
+priv fn between(mut p: nz.model.Project, kind: nz.model.TransitionKind) { p.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(kind, 400_000)) }
+
+priv fn framing(x: f32, scale: f32) -> nz.model.Transform { nz.model.Transform { x, scale, ..std.Default.default<nz.model.Transform>() } }
+
+test "new transitions and keyframe curves draw as they should" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-motion")?
+        defer dir.close_quiet()
+        let (a, b, wide) = (dir.join("a.mp4")?, dir.join("b.mp4")?, dir.join("bars.mp4")?)
+        source(a, "testsrc2=size=96x64")
+        source(b, "smptebars=size=96x64")
+        source(wide, "smptebars=size=384x256")
+        let p = nz.engine.qa.project(a, 1_000_000)?
+        p.assets.push(nz.engine.media.probe(b, "b")?)
+        let second = nz.engine.qa.clip("second", "b", 1_000_000, 1_000_000)
+        second.keyframes = [.{ t_us: 200_000, transform: framing(0.0, 0.4), ease: .EaseIn }, .{ t_us: 800_000, transform: framing(0.3, 1.0), ease: .Linear }]
+        p.tracks[0].clips.push(second)
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+
+        // Each kind draws its own picture midway.
+        let pictures: Vec<Vec<u8>> = []
+        let kinds: Vec<nz.model.TransitionKind> = [.Dissolve, .SlideRight, .WipeDown, .ZoomOut, .Circle, .Split, .CrossZoom, .WhipRight, .Glitch, .Spin]
+        for kind in kinds {
+            between(mut p, kind)
+            pictures.push(nz.engine.qa.drawn(mut r, p, 1_080_000)?)
+        }
+        for i in 0..kinds.len() { for k in i + 1..kinds.len() { std.test.assert_msg(nz.engine.qa.mae(pictures[i], pictures[k]) > 2.0, "${kinds[i]} and ${kinds[k]} draw alike midway") } }
+
+        // The curve moves the clip elsewhere than an even pace.
+        let eased = nz.engine.qa.drawn(mut r, p, 1_520_000)?
+        let even = p.clone()
+        even.tracks[0].clips[1].keyframes[0].ease = .Linear
+        std.test.assert_msg(nz.engine.qa.mae(eased, nz.engine.qa.drawn(mut r, even, 1_520_000)?) > 2.0, "ease in moves the clip as linear does")
+        // A curve of its own that has the clip past the place it lands on, 1.2 times the way at half the time.
+        let past = p.clone()
+        past.tracks[0].clips[1].keyframes[0].ease = .Curve(.{ x1: 0.2, y1: 1.6, x2: 0.5, y2: 1.2 })
+        std.test.assert_msg(nz.engine.qa.mae(nz.engine.qa.drawn(mut r, past, 1_520_000)?, nz.engine.qa.drawn(mut r, even, 1_800_000)?) > 2.0, "the curve does not overshoot")
+
+        // A preview half the size shows what the export does, only smaller, on wide flat bars where shrinking adds little.
+        let bars = nz.engine.qa.project(wide, 1_000_000)?
+        bars.tracks[0].clips.push(nz.engine.qa.clip("b", "qa-source", 1_000_000, 1_000_000))
+        let small = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move small)
+        let halved: Vec<nz.model.TransitionKind> = [.Spin, .ZoomOut, .SlideDown, .WipeUp, .Circle, .Split, .Blur, .CrossZoom, .WhipLeft, .Glitch]
+        for kind in halved {
+            between(mut bars, kind)
+            let whole = nz.engine.qa.drawn(mut r, bars, 1_080_000)?
+            let error = nz.engine.qa.mae(small.render(bars, 1_080_000, 192, 128, .Exact, false)?, nz.engine.qa.half(whole, 384, 256))
+            std.test.assert_msg(error < 2.0, "$kind draws otherwise in a smaller preview: MAE $error")
+        }
+    }
+}

@@ -1,0 +1,98 @@
+/// Log footage as the renderer the preview and the export share draws it, against the CPU conversion
+/// (`nz.engine.color.apply_to_rgba`, which the Filters tab's tiles use) of the picture FFmpeg decodes from the same file.
+namespace nz.engine.qa.log
+
+priv const W: u64 = 160
+priv const H: u64 = 96
+
+/// Patches of the chart, left to right in two rows of four: black, 18 % grey, 90 % white, four times white; skin, a blue
+/// sky, a saturated red and a saturated green, all scene light in BT.2020.
+priv const PATCHES: [[f64; 3]; 8] = [
+    [0.0, 0.0, 0.0], [0.18, 0.18, 0.18], [0.9, 0.9, 0.9], [3.6, 3.6, 3.6], [0.42, 0.25, 0.17], [0.16, 0.28, 0.55], [0.6, 0.04, 0.03], [0.05, 0.5, 0.04],
+]
+
+/// The middle of a patch, in pixels.
+priv fn centre(patch: u64) -> (u64, u64) { (patch % 4 * W / 4 + W / 8, patch / 4 * (H * 3 / 8) + H * 3 / 16) }
+
+/// The chart: the patches over the top three quarters, a grey ramp from black to eight times white below.
+priv fn scene(x: u64, y: u64) -> [f64; 3] {
+    if y < H * 3 / 4 { return PATCHES[y / (H * 3 / 8) * 4 + x * 4 / W] }
+    let share = x.to_f64() / (W - 1).to_f64()
+    let light = 7.2 * share * share * share
+    [light, light, light]
+}
+
+/// Apple Log's encoding of scene light, from Apple's Apple Log Profile white paper.
+priv fn apple_log(r: f64) -> f64 {
+    let low = -0.05641088
+    if r >= 0.01 { 0.08550479 * std.f64.log2(r + 0.00964052) + 0.69336945 } else if r >= low { 47.28711236 * (r - low) * (r - low) } else { 0.0 }
+}
+
+/// The chart in Apple Log as an iPhone records it: ProRes 422 HQ, 10-bit, BT.2020 primaries and matrix, limited range and no
+/// transfer named, so nothing but the user's choice says it is log.
+priv fn log_video(raw: str, out: str) needs { nz.engine.qa.Tools } fails { std.sys.IoError } {
+    let samples: Vec<u8> = []
+    for y in 0..H { for x in 0..W { for c in scene(x, y) { samples.push_u16_be(std.f64.round(std.f64.clamp(apple_log(c), 0.0, 1.0) * 65535.0).to_u16()) } } }
+    std.sys.Fs.write(raw, samples)?
+    nz.engine.qa.ff([
+        "-f", "rawvideo", "-pix_fmt", "rgb48be", "-s", "${W}x$H", "-framerate", "30", "-stream_loop", "29", "-i", raw.clone(),
+        "-vf", "scale=out_color_matrix=bt2020:out_range=tv:flags=accurate_rnd+full_chroma_int", "-c:v", "prores_ks", "-profile:v", "3",
+        "-pix_fmt", "yuv422p10le", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_range", "tv",
+    ], out)
+}
+
+priv fn at(frame: [u8], place: (u64, u64)) -> [i32; 3] {
+    let i = (place.1 * W + place.0) * 4
+    [frame[i].to_i32(), frame[i + 1].to_i32(), frame[i + 2].to_i32()]
+}
+
+priv fn worst(a: [u8], b: [u8]) -> i32 {
+    let most: i32 = 0
+    for i in 0..a.len() { most = std.num.max(most, (a[i].to_i32() - b[i].to_i32()).abs()) }
+    most
+}
+
+test "apple log shows normal colour in the preview and export renderer" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-log")?
+        defer dir.close_quiet()
+        let video = dir.join("apple-log.mov")?
+        log_video(dir.join("chart.rgb")?, video)?
+        let flat_project = nz.engine.qa.project(video, 1_000_000)?
+        let project = flat_project.clone()
+        project.tracks[0].clips[0].edit_media { mut m => m.log = .AppleLog }
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        let flat = nz.engine.qa.drawn(mut r, flat_project, 500_000)?
+        let converted = nz.engine.qa.drawn(mut r, project, 500_000)?
+        let want = nz.engine.qa.nth(nz.engine.qa.raw(video, []), 0, W * H * 4).to_vec()
+        nz.engine.color.apply_to_rgba(mut want, .AppleLog, .None)
+        let (error, most) = (nz.engine.qa.mae(converted, want), worst(converted, want))
+        std.test.assert_msg(error < 0.5 && most <= 3, "MAE $error, at most $most")
+
+        // As recorded, grey and white sit 50 levels apart and black is lifted; converted they sit where Rec.709 video has
+        // them, and skin, sky, red and green keep their hues.
+        let (flat_black, flat_grey, flat_white) = (at(flat, centre(0))[1], at(flat, centre(1))[1], at(flat, centre(2))[1])
+        std.test.assert_msg(flat_white - flat_grey < 60 && flat_black > 30, "flat $flat_black $flat_grey $flat_white")
+        for (patch, level) in [(0u64, 0i32), (1, 112), (2, 224)] { for c in at(converted, centre(patch)) { std.test.assert_msg((c - level).abs() <= 4, "$c is not $level") } }
+        for c in at(converted, centre(3)) { std.test.assert_msg(c >= 240 && c < 255, "four times white: $c") }
+        let (skin, sky, red, green) = (at(converted, centre(4)), at(converted, centre(5)), at(converted, centre(6)), at(converted, centre(7)))
+        assert skin[0] > skin[1] && skin[1] > skin[2]
+        assert sky[2] > sky[1] && sky[1] > sky[0]
+        assert red[0] > 150 && red[1] < 60 && red[2] < 60
+        assert green[1] > 150 && green[0] < 90 && green[2] < 90
+        // The ramp rises without steps or bands.
+        for x in 0..W - 1 {
+            let step = at(converted, (x + 1, H - 4))[1] - at(converted, (x, H - 4))[1]
+            std.test.assert_msg(step >= 0 && step <= 6, "the ramp steps by $step at $x")
+        }
+
+        // Compare draws the left of the frame as recorded and the right converted, and an export never sets it.
+        r.set_compare(.Some(0.5))
+        let split = nz.engine.qa.drawn(mut r, project, 500_000)?
+        for y in [centre(1).1, H - 4] {
+            assert at(split, (W / 4, y)) == at(flat, (W / 4, y))
+            assert at(split, (W * 3 / 4, y)) == at(converted, (W * 3 / 4, y))
+        }
+    }
+}

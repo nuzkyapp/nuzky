@@ -1,0 +1,227 @@
+/// Split screens and adjustment layers on real files: a split screen shows each clip filling its own cell, as FFmpeg scales
+/// and crops the same picture, without a seam between cells; an adjustment layer grades everything below it as the clips'
+/// own adjustments would and leaves text above it and the time outside it alone. The Rust tests also export each project.
+namespace nz.engine.qa.layout
+
+priv const LENGTH_US: i64 = 400_000
+priv const T: i64 = 120_000
+
+/// A phone video turned a quarter by its display matrix, upright 64 × 96.
+priv fn phone(dir: std.r#test.TempDir) -> str needs { nz.engine.qa.Tools } fails { std.sys.IoError } {
+    let (base, path) = (dir.join("base.mp4")?, dir.join("phone.mp4")?)
+    nz.engine.qa.ff(["-f", "lavfi", "-i", "testsrc2=size=96x64:rate=25:duration=0.4", "-c:v", "libx264", "-crf", "8"], base)
+    nz.engine.qa.ff(["-display_rotation", "90", "-i", base.clone(), "-c", "copy"], path)
+    path
+}
+
+priv fn solid(dir: std.r#test.TempDir, colour: str, size: str) -> str needs { nz.engine.qa.Tools } fails { std.sys.IoError } {
+    let path = dir.join("$colour.mp4")?
+    nz.engine.qa.ff(["-f", "lavfi", "-i", "color=c=$colour:size=$size:rate=25:duration=0.4", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p"], path)
+    path
+}
+
+priv fn sized(path: str, width: u32, height: u32) -> nz.model.Project needs { nz.engine.media.Probing } fails { nz.engine.Error } {
+    let p = nz.engine.qa.project(path, LENGTH_US)?
+    p.canvas.width = width
+    p.canvas.height = height
+    p.canvas.fps = 25
+    p.canvas.background = "#000000"
+    p
+}
+
+priv fn renderer(cache: str) -> nz.engine.render.Renderer needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let r = nz.engine.render.Renderer.new()?
+    r.use_mattes(cache, .Fail)
+    r
+}
+
+priv fn rgb(frame: [u8], w: u64, x: u64, y: u64) -> [i32; 3] {
+    let i = (y * w + x) * 4
+    [frame[i].to_i32(), frame[i + 1].to_i32(), frame[i + 2].to_i32()]
+}
+
+/// The frame at `T` of `path` as FFmpeg draws it through `filter`, `size` bytes.
+priv fn reference(path: str, filter: str, size: u64) -> Vec<u8> needs { nz.engine.qa.Tools } { nz.engine.qa.nth(nz.engine.qa.raw(path, ["-vf", filter.clone()]), 3, size).to_vec() }
+
+test "a split screen fills each cell with its clip without a seam" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-split")?
+        defer dir.close_quiet()
+        let path = phone(dir)?
+        let p = sized(path, 108, 192)?
+        let ids: Vec<str> = ["qa-clip"]
+        for (colour, size) in [("red", "160x90"), ("blue", "90x160")] {
+            p.assets.push(nz.engine.media.probe(solid(dir, colour, size)?, colour)?)
+            ids.push(p.apply(.AddOverlay { asset_id: colour.clone(), start_us: 0, duration_us: .Some(LENGTH_US), transform: .None, anim_in: .None, anim_out: .None })?.select[0].clone())
+        }
+        let _ = p.apply(.SplitScreen { clip_ids: ids, layout: .OneOverTwo })?
+        let r = renderer(dir.join("cache")?)?
+        defer nz.engine.render.Renderer.close(move r)
+        let shown = nz.engine.qa.drawn(mut r, p, T)?
+
+        // The phone video covers the top half as FFmpeg scales it to the width and crops its middle.
+        let top: u64 = 108 * 96 * 4
+        let error = nz.engine.qa.mae(shown.view_of()[0..top], reference(path, "scale=108:162:flags=${nz.engine.qa.SWS_FLAGS},crop=108:96", top))
+        std.test.assert_msg(error < 6.0, "the top cell differs from FFmpeg's scaled and cropped picture: MAE $error")
+        // Every pixel of the bottom half is the red or the blue clip, the line between them included.
+        for y in 96..192u64 {
+            for x in 0..108u64 {
+                let c = rgb(shown, 108, x, y)
+                let (own, other) = if x < 54 { (c[0], c[2]) } else { (c[2], c[0]) }
+                std.test.assert_msg(own > 230 && other < 30 && c[1] < 30, "$x, $y is not its clip")
+            }
+        }
+        // Nothing of the canvas shows between the top cell and the bottom ones.
+        for x in 0..108u64 {
+            let c = rgb(shown, 108, x, 95)
+            std.test.assert_msg(c[0] + c[1] + c[2] > 60, "$x, 95 is dark")
+        }
+    }
+}
+
+priv fn title() -> nz.model.Clip {
+    let style = nz.model.TextStyle {
+        font_family: .None, font_size: 28.0, color: "#ff2020", bold: true, font_weight: .None, background: .Some("#20ff20ff"), max_width: .None, highlight: .None,
+        keywords: .None, shadow: .None, letter_case: .None, align: .Center, max_lines: .None,
+    }
+    let transform = nz.model.Transform { y: 0.3, ..std.Default.default<nz.model.Transform>() }
+    nz.model.Clip.new("title", 0, LENGTH_US, .Text(nz.model.TextClip { text: "Hi", style, transform, words: [] }))
+}
+
+priv fn apart(a: [i32; 3], b: [i32; 3]) -> [i32; 3] { [(a[0] - b[0]).abs(), (a[1] - b[1]).abs(), (a[2] - b[2]).abs()] }
+
+test "an adjustment layer grades every clip below it and nothing above it or after it" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-adjustment")?
+        defer dir.close_quiet()
+        let bare = sized(phone(dir)?, 64, 96)?
+        bare.assets.push(nz.engine.media.probe(solid(dir, "orange", "32x32")?, "orange")?)
+        let pip = bare.apply(.AddPictureInPicture { asset_id: "orange", start_us: 0, duration_us: .Some(LENGTH_US), transform: .None, anim_in: .None, anim_out: .None })?.select[0].clone()
+        let grade = nz.model.Adjust { saturation: -1.0, contrast: 0.4, temperature: 0.5, vignette: 0.3 }
+        // Over the first 200 ms only.
+        let graded = bare.clone()
+        let layer = graded.apply(.AddAdjustment { start_us: 0, duration_us: .Some(200_000), adjust: .Some(grade), effects: .None })?.select[0].clone()
+        let last = graded.tracks.len() - 1
+        assert graded.tracks[last].kind is .Video && graded.tracks[last].name == "Adjustment" && graded.tracks[last].clips[0].id == layer
+        // A title added afterwards goes on a text track above the adjustment layer.
+        let plain = bare.clone()
+        plain.tracks.push(nz.model.Track { id: "titles", kind: .Text, name: "Text", clips: [title()], translation: .None })
+        graded.tracks.push(nz.model.Track { id: "titles", kind: .Text, name: "Text", clips: [title()], translation: .None })
+
+        let r = renderer(dir.join("cache")?)?
+        defer nz.engine.render.Renderer.close(move r)
+        let (without, untitled, with_) = (nz.engine.qa.drawn(mut r, plain, T)?, nz.engine.qa.drawn(mut r, bare, T)?, nz.engine.qa.drawn(mut r, graded, T)?)
+        std.test.assert_msg(nz.engine.qa.mae(with_, without) > 15.0, "the adjustment layer changes the picture")
+
+        // Desaturating and warming are per pixel, so grading each clip on its own gives the same picture, except the vignette,
+        // which on the layer darkens the corners of the whole frame rather than of each clip.
+        let flat = nz.model.Adjust { vignette: 0.0, ..grade }
+        let (each, whole) = (plain.clone(), graded.clone())
+        for track in mut each.tracks { for clip in mut track.clips { let _ = clip.edit_media { mut m => m.adjust = flat } } }
+        for track in mut whole.tracks { for clip in mut track.clips { let _ = clip.edit_adjustment { mut a => a.adjust = flat } } }
+        let error = nz.engine.qa.mae(nz.engine.qa.drawn(mut r, whole, T)?, nz.engine.qa.drawn(mut r, each, T)?)
+        std.test.assert_msg(error < 1.5, "the layer grades otherwise than the clips' own adjustments: MAE $error")
+
+        // The title above keeps its red and green; a pixel it covers only partly takes a little of the grey picture behind it.
+        let covered: u64 = 0
+        for y in 0..96u64 {
+            for x in 0..64u64 {
+                let own = apart(rgb(without, 64, x, y), rgb(untitled, 64, x, y))
+                if own[0] + own[1] + own[2] <= 300 { continue }
+                covered += 1
+                let off = apart(rgb(with_, 64, x, y), rgb(without, 64, x, y))
+                std.test.assert_msg(std.num.max(std.num.max(off[0], off[1]), off[2]) <= 3, "the title at $x, $y is graded")
+            }
+        }
+        std.test.assert_msg(covered > 50, "the title shows on $covered pixels")
+        let texts = nz.engine.render.text_renderer()
+        defer nz.text.TextRenderer.close(move texts)
+        let ids = [b.clip_id.clone() for b in nz.engine.render.layer_bounds(graded, T, mut texts)]
+        assert ids.contains(pip) && !ids.contains(layer)
+
+        // After the layer ends the picture is as without it, and a layer that changes nothing draws nothing.
+        assert nz.engine.qa.drawn(mut r, graded, 280_000)? == nz.engine.qa.drawn(mut r, plain, 280_000)?
+        let neutral = plain.clone()
+        let _ = neutral.apply(.AddAdjustment { start_us: 0, duration_us: .None, adjust: .None, effects: .None })?
+        assert nz.engine.qa.drawn(mut r, neutral, T)? == without
+    }
+}
+
+priv fn rows(frame: [u8], from_: u64, to: u64) -> [u8] from { frame } { frame[from_ * 108 * 4..to * 108 * 4] }
+
+/// A wide video on a vertical canvas: Fade draws it whole across the middle as FFmpeg scales it, over a blurred copy; Stack
+/// draws it over both halves as FFmpeg scales and crops it, with a silent copy of the clip; each replaces the other.
+test "fade and stack lay a wide video out on a vertical canvas" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-reel")?
+        defer dir.close_quiet()
+        let wide = dir.join("wide.mp4")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "testsrc2=size=160x80:rate=25:duration=0.4", "-c:v", "libx264", "-crf", "8"], wide)
+        let p = sized(wide, 160, 80)?
+        let r = renderer(dir.join("cache")?)?
+        defer nz.engine.render.Renderer.close(move r)
+        let _ = p.apply(.SetLayout { width: 108, height: 192, clip_ids: .None, layout: .Fade })?
+        assert (p.canvas.width, p.canvas.height) == (108, 192) && p.canvas.background_blur == 0.5
+        let fade = nz.engine.qa.drawn(mut r, p, T)?
+        // The 2:1 picture is 108 × 54 across the middle, from row 69.
+        let error = nz.engine.qa.mae(rows(fade, 69, 123), reference(wide, "scale=108:54:flags=${nz.engine.qa.SWS_FLAGS}", 108 * 54 * 4))
+        std.test.assert_msg(error < 6.0, "the middle differs from FFmpeg's scaled picture: MAE $error")
+        // Above and below it a soft copy of the picture fills the canvas instead of its black background.
+        for (from_, to) in [(0u64, 66u64), (126, 192)] {
+            let band = rows(fade, from_, to)
+            let sum: u64 = 0
+            for i in 0..band.len { if i % 4 != 3 { sum += band[i].to_u64() } }
+            std.test.assert_msg(sum / (band.len / 4) > 90, "the blurred copy is missing")
+        }
+
+        let _ = p.apply(.SetLayout { width: 108, height: 192, clip_ids: .None, layout: .Stack })?
+        let copies: Vec<nz.model.Clip> = []
+        for i in 1..p.tracks.len() { if p.tracks[i].kind is .Video { for clip in p.tracks[i].clips { copies.push(clip.clone()) } } }
+        assert copies.len() == 1 && copies[0].content is .Media(m) && m.asset_id == "qa-source" && m.source_in_us == 0 && m.volume == 0.0
+        assert copies[0].start_us == p.tracks[0].clips[0].start_us && copies[0].duration_us == p.tracks[0].clips[0].duration_us
+        let stack = nz.engine.qa.drawn(mut r, p, T)?
+        // Each half is the picture scaled to cover 108 × 96 and cropped in the middle.
+        let theirs = reference(wide, "scale=192:96:flags=${nz.engine.qa.SWS_FLAGS},crop=108:96", 108 * 96 * 4)
+        for from_ in [0u64, 96] {
+            let error = nz.engine.qa.mae(rows(stack, from_, from_ + 96), theirs)
+            std.test.assert_msg(error < 6.0, "the half from row $from_ differs from FFmpeg's scaled and cropped picture: MAE $error")
+        }
+
+        // Fade again takes the copy away and shows the picture whole.
+        let _ = p.apply(.SetLayout { width: 108, height: 192, clip_ids: .None, layout: .Fade })?
+        let videos: u64 = 0
+        for track in p.tracks { if track.kind is .Video { videos += 1 } }
+        std.test.assert_msg(videos == 1, "the copy and its track are gone")
+        assert nz.engine.qa.mae(nz.engine.qa.drawn(mut r, p, T)?, fade) < 1.0
+    }
+}
+
+priv fn columns(frame: [u8], from_: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..frame.len / 256 { out.push_bytes(frame[y * 256 + from_ * 4..y * 256 + to * 4]) }
+    out
+}
+
+/// A phone video turned by its display matrix and flipped both ways shows the picture FFmpeg turns and flips, its crop
+/// staying on the same part of the picture.
+test "a flipped phone video is mirrored as ffmpeg mirrors it with its crop" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-flip")?
+        defer dir.close_quiet()
+        let path = phone(dir)?
+        let p = sized(path, 64, 96)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        nz.engine.qa.update(mut p, "qa-clip", "\"flipHorizontal\": true")?
+        let error = nz.engine.qa.mae(nz.engine.qa.drawn(mut r, p, T)?, reference(path, "hflip", 64 * 96 * 4))
+        std.test.assert_msg(error < 6.0, "the flipped picture differs from FFmpeg's hflip: MAE $error")
+
+        // A quarter of the picture's left side cut off shows as the right quarter of the box cut off once it is flipped.
+        nz.engine.qa.update(mut p, "qa-clip", r#""flipVertical": true, "transform": {"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1, "crop": {"left": 0.25}}"#)?
+        let shown = nz.engine.qa.drawn(mut r, p, T)?
+        let error = nz.engine.qa.mae(columns(shown, 0, 46), columns(reference(path, "hflip,vflip", 64 * 96 * 4), 0, 46))
+        std.test.assert_msg(error < 6.0, "the part the crop leaves differs from FFmpeg's flipped picture: MAE $error")
+        let cut = columns(shown, 49, 64)
+        for i in 0..cut.len() { std.test.assert_msg(i % 4 == 3 || cut[i] < 8, "the cut quarter shows at the right, in black") }
+    }
+}
