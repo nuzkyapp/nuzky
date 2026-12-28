@@ -36,7 +36,7 @@ test "a card is drawn once, and one tile that cannot be drawn takes no other wit
             let store = nz.session.transcripts.TranscriptStore.at("$root/transcripts")?
             defer nz.session.transcripts.TranscriptStore.release(move store)
             let as_it_is = nz.app.tiles.TileRequest { scene: .Edits { cmds: [], at_us: 0, from_us: 0, until_us: 0 }, width: 96 }
-            let broken = nz.app.tiles.TileRequest { scene: .Edits { cmds: [.DeleteClips { clip_ids: ["gone"] }], at_us: 0, from_us: 0, until_us: 0 }, width: 96 }
+            let broken = nz.app.tiles.TileRequest { scene: .Edits { cmds: [.AddClip { asset_id: "gone", start_us: .None, track_id: .None }], at_us: 0, from_us: 0, until_us: 0 }, width: 96 }
             let answer = tiles.draw(project, store, "$root/cache", [.Some(broken), .None, .Some(as_it_is)], false)
             defer std.sync.Channel.release(move answer)
             let pictures = answer.recv()?
