@@ -1,0 +1,31 @@
+/// What a person chooses for an export.
+namespace nz.app.export
+
+@derive(Copy, Eq) pub struct ExportRequest {
+    /// Short side in pixels: 720, 1080, 1440 or 2160.
+    pub resolution: u32
+    pub fps: u32
+    /// "high" | "recommended" | "small"
+    pub quality: nz.engine.export.Quality
+    /// Delivery format and -14 LUFS sound level. Resolution must match the preset; YouTube and Shorts accept fps up to 60,
+    /// the others require 30.
+    pub preset: Option<nz.engine.export.Delivery>
+    /// Also save the captions beside the video as `.srt` files, one per language (`subtitles::files`).
+    pub srt: bool
+    /// Also save the YouTube chapters beside the video (`chapters::file_path`).
+    pub chapters: bool
+    /// HDR: 10-bit HEVC in HLG, keeping the light of HDR footage (`ExportOptions::hdr`).
+    pub hdr: bool
+    /// The format of the video; HDR is always HEVC. ProRes takes a path ending in `.mov`.
+    pub codec: nz.engine.encoder.VideoCodec
+    pub encoder: nz.engine.encoder.EncoderChoice
+    /// Bits per second of the picture in place of the quality; not with ProRes.
+    pub bitrate: Option<u32>
+    /// Only the sound, in the format the path's extension names (`ExportOptions::audio_only`); the picture settings are not
+    /// used.
+    pub audio_only: bool
+    /// How loud the sound alone goes out.
+    pub audio_loudness: nz.engine.export.AudioLoudness
+    /// Only this part of the timeline (`ExportOptions::range`); absent is all of it. Takes no `.srt` or chapters.
+    pub range: Option<nz.model.edit.TimeRange>
+}

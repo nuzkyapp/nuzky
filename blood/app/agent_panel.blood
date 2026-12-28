@@ -1,0 +1,33 @@
+/// The AI panel: its chats and what a message carries.
+namespace nz.app.agent_panel
+
+/// A saved chat as the panel lists it.
+@derive(Eq) pub struct ChatSummary {
+    pub id: str
+    pub agent: nz.agent.AgentId
+    pub title: str
+    pub updated_ms: u64
+}
+
+/// A saved chat the panel opened, with what it shows.
+@derive(Eq) pub struct OpenedChat {
+    pub id: str
+    pub agent: nz.agent.AgentId
+    pub items: nz.serde.Value
+    /// Whether the agent has something to go on from: what it said before Nuzky ended it, or a session of its own.
+    pub remembered: bool
+}
+
+/// What went with the message, frozen when it was sent.
+@derive(Eq) pub struct PromptContext {
+    pub selection: Option<Vec<str>>
+    pub playhead_us: Option<i64>
+    pub frame: bool
+    /// Sent from the Your style page: the message is about the creator's style.
+    pub style: bool
+    /// Make a thumbnail in the AI panel: the agent gets the MCP prompt `thumbnail` instead of the label.
+    pub thumbnail: bool
+    /// What a button of Nuzky's asks for, so what the agent needs for it goes with the message.
+    pub task: Option<nz.mcp.known.Task>
+    pub attachments: Vec<nz.app.attachments.Attachment>
+}

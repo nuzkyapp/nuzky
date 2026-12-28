@@ -1,0 +1,26 @@
+/// What the timeline and the preview ask about a project without changing it.
+namespace nz.app.timeline
+
+/// Where a visual layer sits on the canvas at a given time, for selecting and dragging layers directly in the preview.
+@derive(Eq)
+pub struct LayerBounds {
+    pub clip_id: str
+    /// Top-left, top-right, bottom-right, bottom-left of the visible part in canvas pixels.
+    pub corners: [[f32; 2]; 4]
+    /// The same corners of the whole layer, before its crop.
+    pub frame: [[f32; 2]; 4]
+}
+
+/// A kept version of the open project, for the editor's list of versions.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ProjectVersion {
+    /// Stays with the version across restarts.
+    pub index: u64
+    pub label: str
+    /// Unix time in milliseconds.
+    pub at_ms: u64
+    /// The AI agent's run that made it; none for the user's own steps.
+    pub run_id: Option<str>
+    /// The project is this version now; only the newest version with its contents says so.
+    pub current: bool
+}

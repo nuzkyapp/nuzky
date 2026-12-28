@@ -1,0 +1,62 @@
+/// Several agents on one video.
+namespace nz.app.team
+
+@derive(Copy, Eq, Show) pub enum State {
+    Working
+    /// Its work waits while the device does another agent's.
+    Waiting
+    Done
+    Stopped
+    Limit
+    Failed
+}
+
+@derive(Eq) pub struct MemberInfo { pub name: str, pub task: str }
+
+/// A version an agent made, kept among the project's versions.
+@derive(Eq) pub struct Look {
+    pub member: u64
+    pub name: str
+    /// What sets it apart, in a few words.
+    pub about: str
+    /// Its place among the project's versions (`list_history`).
+    pub version: u64
+    /// The conversation of the agent that made it, for the chat to go on with once the user picks it.
+    pub session: str
+    /// The agent finished it; false when it was stopped or failed half way.
+    pub finished: bool
+}
+
+/// What the panel hears about a team, besides the events of a single agent's turn.
+@derive(Eq) pub enum TeamEvent {
+    Team {
+        mode: nz.app.team.plan.Mode
+        members: Vec<MemberInfo>
+    }
+    Member {
+        member: u64
+        event: nz.agent.AgentEvent
+    }
+    MemberState {
+        member: u64
+        state: State
+        message: Option<str>
+    }
+    Looks {
+        looks: Vec<Look>
+    }
+    /// The agents' work is together in the project.
+    Together
+}
+
+namespace nz.app.team.plan
+
+@derive(Copy, Eq, Show) pub enum Mode {
+    /// The agents share one video.
+    Split
+    /// Each agent makes its own version of it.
+    Looks
+}
+
+/// What the user chose beside the message.
+@derive(Copy, Eq) pub struct Ask { pub agents: u64, pub mode: Mode }

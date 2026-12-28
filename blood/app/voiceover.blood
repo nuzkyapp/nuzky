@@ -1,0 +1,28 @@
+/// Recording a voiceover.
+namespace nz.app.voiceover
+
+/// The microphone as the meter shows it, 20 times a second.
+@derive(Copy, Eq) pub struct MicLevel {
+    /// The loudest sample of the last 50 ms in dBFS, -60 at the least.
+    pub peak_db: f32
+    pub warning: Option<MicWarning>
+    /// How long the take being recorded is, in microseconds; null while nothing records.
+    pub recorded_us: Option<i64>
+}
+
+/// What the creator should change before or while recording.
+@derive(Copy, Eq, Show) pub enum MicWarning {
+    /// The voice reached -1 dBFS in the last 2 s, so it may distort.
+    Loud
+    /// Something is said, but its loudest moments stay under -24 dBFS.
+    Quiet
+    /// Nothing at all comes from the microphone, as when the system does not let Nuzky use it.
+    Silent
+}
+
+@derive(Eq) pub struct VoiceoverState {
+    /// The microphone listened to, or null while it is closed.
+    pub microphone: Option<str>
+    /// A take the project refused, as while the AI edits, kept until it is added or deleted.
+    pub unsaved: bool
+}

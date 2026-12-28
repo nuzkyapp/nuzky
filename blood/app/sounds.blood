@@ -1,0 +1,4 @@
+/// The sound library.
+namespace nz.app.sounds
+
+@derive(Copy, Eq) pub struct SoundSettings { pub freesound: bool, pub has_key: bool, pub youtube_rights: bool }

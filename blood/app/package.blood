@@ -1,0 +1,21 @@
+/// What the desktop app does with a project for the person editing it: `crates/core`. The shell turns its requests into
+/// these functions, and their answers and events back.
+Package {
+    name: "nz.app"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nz.account", allow_ffi: true },
+        Dep { name: "nz.agent", allow_ffi: true },
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.interchange", caps: [] },
+        Dep { name: "nz.mcp", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.session", allow_ffi: true },
+        Dep { name: "nz.sys", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["nz_app_*"]
+        common: Link { c_sources: ["native/wake.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
+    }
+}

@@ -1,0 +1,27 @@
+/// Learning the style of the creator.
+namespace nz.app.style
+
+/// A raw recording and the finished video the creator cut from it.
+@derive(Eq) pub struct StylePair { pub recording: str, pub cut: str }
+
+/// How one pair of a style learning job ended, sent as `style-pair`.
+@derive(Eq) pub struct StylePairResult {
+    pub job_id: str
+    pub index: u64
+    /// The share of the finished video's speech found in the recording.
+    pub matched: Option<f32>
+    /// Why nothing was learned from the pair.
+    pub error: Option<str>
+}
+
+/// How one timeline of a style learning job ended, sent as `style-timeline`.
+@derive(Eq) pub struct StyleTimelineResult {
+    pub job_id: str
+    pub index: u64
+    /// The recordings learned from.
+    pub learned: Vec<str>
+    /// Recordings not learned from, each with why.
+    pub skipped: Vec<(str, str)>
+    /// Why nothing was read from the file.
+    pub error: Option<str>
+}
