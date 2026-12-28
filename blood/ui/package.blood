@@ -8,6 +8,7 @@ Package {
     deps: [
         Dep { name: "nz.model", caps: [] }
         Dep { name: "nz.serde", caps: [] }
+        Dep { name: "nz.session", allow_ffi: true }
         Dep { name: "nz.skia", caps: [] }
         Dep { name: "nz.sys", allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

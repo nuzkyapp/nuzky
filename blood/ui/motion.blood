@@ -1,0 +1,73 @@
+/// The slow camera moves of a picture.
+namespace nz.ui.motion
+
+pub const MOTIONS: [(nz.model.edit.MotionKind, str, str); 3] = [
+    (.PushIn, "Push in", "Slowly zoom in"),
+    (.PullOut, "Pull out", "Start zoomed in and slowly zoom out to the clip's framing"),
+    (.KenBurns, "Ken Burns", "Slowly zoom in while drifting right"),
+]
+pub const STRENGTHS: [f64; 3] = [0.06, 0.1, 0.15]
+pub const DEFAULT_STRENGTH: f64 = 0.1
+
+/// A pause this long ends a sentence, as in the engine's emphasis analysis.
+priv const SENTENCE_GAP_US: i64 = 600_000
+
+/// Why the rest of a sentence has no place to start, or None: the playhead has to be over the clip.
+pub fn sentence_blocker(clip: nz.model.Clip, time_us: i64, fps: u32) -> Option<str> {
+    let out = time_us < clip.start_us || time_us.to_f64() > clip.end_us().to_f64() - nz.ui.time.US.to_f64() / fps.to_f64()
+    if out { .Some("Move the playhead over this clip first.") } else { .None }
+}
+
+/// A word of the transcript where it is heard on the timeline.
+@derive(Copy) pub struct Said { pub text: view str, pub start_us: i64, pub end_us: i64 }
+
+priv fn ends_sentence(text: str) -> bool {
+    let t = std.text.trim_end_view(text)
+    t.ends_with(".") || t.ends_with("!") || t.ends_with("?") || t.ends_with("…")
+}
+
+/// From the playhead to the end of the sentence said there, inside the clip; or why not. `untranscribed`: the timeline has
+/// media without a transcript.
+pub fn sentence_range(clip: nz.model.Clip, time_us: i64, words: [Said], untranscribed: bool) -> Result<nz.model.edit.TimeRange, str> {
+    let end = clip.end_us()
+    let last: Option<i64> = .None
+    let first = true
+    let done = false
+    for i in 0..words.len() {
+        let w = words[i]
+        if w.end_us <= time_us || done { continue }
+        if first && w.start_us >= end { break }
+        first = false
+        last = .Some(w.end_us)
+        done = ends_sentence(w.text)
+        for k in i + 1..words.len() { if words[k].end_us > time_us { if words[k].start_us - w.end_us >= SENTENCE_GAP_US { done = true }; break } }
+    }
+    let .Some(until) = last else { return .Err(if untranscribed { "Transcribe the timeline first, so the sentence end is known." } else { "No speech after the playhead in this clip." }) }
+    .Ok(nz.model.edit.TimeRange { start_us: time_us, end_us: std.num.min(end, until) })
+}
+
+/// How many keyframes of the user's own a clip has, which a motion replaces.
+pub fn own_keyframes(clip: nz.model.Clip, canvas: nz.model.Canvas) -> u64 { if nz.ui.keyframes.motion_of(clip, canvas) is .Some(_) { 0 } else { clip.keyframes.len() } }
+
+/// The edits that write the motion over `range`, or the whole clip with None, or without a kind take it off. Keyframes of
+/// the user's own are replaced, starting from the picture at `time_us`.
+pub fn motion_edits(clip: nz.model.Clip, canvas: nz.model.Canvas, time_us: i64, kind: Option<nz.model.edit.MotionKind>, strength: f64, range: Option<nz.model.edit.TimeRange>) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    if own_keyframes(clip, canvas) > 0 { out.push(nz.ui.changed.clip(clip.id, transform: .Some(nz.ui.keyframes.transform_at_playhead(clip, time_us)))) }
+    if clip.keyframes.len() > 0 { out.push(.SetKeyframes { clip_id: clip.id.clone(), keyframes: [] }) }
+    if kind is .Some(k) { out.push(.ApplyMotion { clip_id: .Some(clip.id.clone()), range, kind: k, strength }) }
+    out
+}
+
+/// What a motion did to `own` keyframes of the user's own.
+pub fn replaced_text(own: u64, kind: Option<nz.model.edit.MotionKind>) -> str {
+    let n = "$own keyframe${if own == 1 { "" } else { "s" }}"
+    for (k, label, _) in MOTIONS { if kind == .Some(k) { return "Replaced $n with $label" } }
+    "Removed $n"
+}
+
+/// The part of the timeline the clip's motion runs over, and whether that is less than the whole clip.
+pub fn motion_span(clip: nz.model.Clip) -> (nz.model.edit.TimeRange, bool) {
+    let (from, to) = (clip.keyframes[0].t_us, clip.keyframes[1].t_us)
+    (nz.model.edit.TimeRange { start_us: clip.start_us + from, end_us: clip.start_us + to }, from > 0 || to < clip.duration_us)
+}

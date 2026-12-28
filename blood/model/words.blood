@@ -75,7 +75,7 @@ priv fn letters(w: CaptionWord) -> u64 {
 }
 
 /// The one word a pick other than `Emphasis` marks.
-priv fn picked(words: [CaptionWord], pick: Option<KeywordPick>) -> Option<u64> {
+fn picked(words: [CaptionWord], pick: Option<KeywordPick>) -> Option<u64> {
     let found: Option<u64> = .None
     let most: u64 = 0
     for i in 0..words.len() {

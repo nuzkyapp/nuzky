@@ -1,0 +1,226 @@
+/// The formats, looks, animations and other choices the interface offers, with their names.
+namespace nz.ui.presets
+
+/// A canvas format at 1080p; `canvas_size` gives it at another resolution.
+pub struct Format { pub label: str, pub hint: str, pub width: u32, pub height: u32 }
+
+pub const FORMATS: [Format; 4] = [
+    Format { label: "9:16", hint: "Reels, TikTok, Shorts", width: 1080, height: 1920 },
+    Format { label: "16:9", hint: "YouTube", width: 1920, height: 1080 },
+    Format { label: "1:1", hint: "Square", width: 1080, height: 1080 },
+    Format { label: "4:5", hint: "Instagram feed", width: 1080, height: 1350 },
+]
+
+/// A canvas or format of the same shape at the resolution with this shorter side, in even pixels as the engine keeps it.
+pub fn canvas_size(width: u32, height: u32, short: u32) -> (u32, u32) {
+    let side = std.num.min(width, height).to_f64()
+    let even = [0u32, 0u32]
+    for i in 0u64..2 { even[i] = (2 * nz.ui.time.round((if i == 0 { width } else { height }).to_f64() * short.to_f64() / side / 2.0)).to_u32() }
+    (even[0], even[1])
+}
+
+pub fn same_ratio(a: (u32, u32), b: (u32, u32)) -> bool { a.0.to_u64() * b.1.to_u64() == a.1.to_u64() * b.0.to_u64() }
+
+pub fn format_label(width: u32, height: u32) -> str {
+    for f in FORMATS { if same_ratio((f.width, f.height), (width, height)) { return f.label.clone() } }
+    "${width}×${height}"
+}
+
+/// A style's sizes in canvas pixels times `k`: a preset's on a canvas `k` times 1080p, or back with 1 / `k`.
+pub fn scale_style(style: nz.model.TextStyle, k: f64) -> nz.model.TextStyle {
+    let out = style.clone()
+    if k == 1.0 { return out }
+    out.font_size = (style.font_size.to_f64() * k).to_f32()
+    out.stroke_width = (style.stroke_width.to_f64() * k).to_f32()
+    if style.max_width is .Some(w) { out.max_width = .Some((w.to_f64() * k).to_f32()) }
+    out
+}
+
+/// Where a picture in picture of a `w` × `h` picture lands on the canvas, in canvas pixels: left, top, width and height.
+pub fn pip_box(canvas: nz.model.Canvas, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let short = std.num.min(canvas.width, canvas.height).to_f64()
+    let long = 0.45 * short
+    let (bw, bh) = if w >= h { (long, long * h / w) } else { (long * w / h, long) }
+    let (right, top) = (canvas.width.to_f64() - 0.04 * short, 0.04 * short)
+    if canvas.safe_area() is .Some(a) { right = a.right.to_f64(); top = a.top.to_f64() }
+    (right - bw, top, bw, bh)
+}
+
+/// A split screen's layouts with the names of their tiles; `title` names one whose label is short for its tile. Their cells
+/// are `SplitLayout.cells`; the window of a picture in picture is `pip_box`.
+pub struct SplitChoice { pub layout: nz.model.edit.SplitLayout, pub label: str, pub title: str }
+
+pub const SPLIT_LAYOUTS: [SplitChoice; 7] = [
+    SplitChoice { layout: .SideBySide, label: "Side by side", title: "Side by side" },
+    SplitChoice { layout: .TopAndBottom, label: "Stacked", title: "Stacked" },
+    SplitChoice { layout: .PictureInPicture, label: "Corner", title: "Picture in picture" },
+    SplitChoice { layout: .ThreeColumns, label: "Columns", title: "Columns" },
+    SplitChoice { layout: .ThreeRows, label: "Rows", title: "Rows" },
+    SplitChoice { layout: .OneOverTwo, label: "One over two", title: "One over two" },
+    SplitChoice { layout: .Grid, label: "Grid", title: "Grid" },
+]
+
+/// The settings of a look, in the order the inspector shows them, each from its least to 100.
+@derive(Copy, Eq, Show) pub enum AdjustKey { Exposure, Brightness, Contrast, Highlights, Shadows, Saturation, Temperature, Tint, Fade, Vignette }
+
+pub const ADJUST_ROWS: [(AdjustKey, str, i64); 10] = [
+    (.Exposure, "Exposure", -100), (.Brightness, "Brightness", -100), (.Contrast, "Contrast", -100), (.Highlights, "Highlights", -100), (.Shadows, "Shadows", -100),
+    (.Saturation, "Saturation", -100), (.Temperature, "Temperature", -100), (.Tint, "Tint", -100), (.Fade, "Fade", 0), (.Vignette, "Vignette", 0),
+]
+
+pub fn adjust_of(a: nz.model.Adjust, key: AdjustKey) -> f32 {
+    match key {
+        .Exposure => a.exposure, .Brightness => a.brightness, .Contrast => a.contrast, .Highlights => a.highlights, .Shadows => a.shadows
+        .Saturation => a.saturation, .Temperature => a.temperature, .Tint => a.tint, .Fade => a.fade, .Vignette => a.vignette
+    }
+}
+
+pub fn with_adjust(a: nz.model.Adjust, key: AdjustKey, v: f32) -> nz.model.Adjust {
+    match key {
+        .Exposure => nz.model.Adjust { exposure: v, ..a }, .Brightness => nz.model.Adjust { brightness: v, ..a }, .Contrast => nz.model.Adjust { contrast: v, ..a }
+        .Highlights => nz.model.Adjust { highlights: v, ..a }, .Shadows => nz.model.Adjust { shadows: v, ..a }, .Saturation => nz.model.Adjust { saturation: v, ..a }
+        .Temperature => nz.model.Adjust { temperature: v, ..a }, .Tint => nz.model.Adjust { tint: v, ..a }, .Fade => nz.model.Adjust { fade: v, ..a }, .Vignette => nz.model.Adjust { vignette: v, ..a }
+    }
+}
+
+/// The Text tab's groups of text styles, in the order the file lists them.
+pub fn text_groups(presets: [nz.model.edit.TextPreset]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in presets { if !out.contains(p.group) { out.push(p.group.clone()) } }
+    out
+}
+
+priv fn same_text(a: Option<str>, b: Option<str>) -> bool { std.text.lower(a ?? "") == std.text.lower(b ?? "") }
+
+fn near(a: f32, b: f32) -> bool { (a.to_f64() - b.to_f64()).abs() < 1e-4 }
+
+priv fn same_shadow(a: Option<nz.model.TextShadow>, b: Option<nz.model.TextShadow>) -> bool {
+    if a is .Some(x) {
+        if b is .Some(y) { return std.text.lower(x.color) == std.text.lower(y.color) && near(x.opacity, y.opacity) && near(x.blur, y.blur) && near(x.distance, y.distance) && near(x.angle, y.angle) }
+        return false
+    }
+    b is .None
+}
+
+priv fn picked(k: Option<nz.model.Keywords>) -> (Option<str>, Option<nz.model.KeywordPick>) { if k is .Some(x) { (.Some(x.color.clone()), x.pick) } else { (.None, .None) } }
+
+/// Whether `b` has the look of preset `a`, whatever font it has and, when `a` sets none, its case; a karaoke highlight and
+/// key words count, so Karaoke is not Reel. `b` is on a canvas `unit` times 1080p.
+pub fn same_style(a: nz.model.TextStyle, b: nz.model.TextStyle, unit: f64 = 1.0) -> bool {
+    let (ka, kb) = (picked(a.keywords), picked(b.keywords))
+    (a.font_size.to_f64() * unit - b.font_size.to_f64()).abs() < 0.01
+        && std.text.lower(a.color) == std.text.lower(b.color)
+        && a.weight() == b.weight()
+        && (a.stroke_width.to_f64() * unit - b.stroke_width.to_f64()).abs() < 0.01
+        && std.text.lower(a.stroke_color) == std.text.lower(b.stroke_color)
+        && same_text(a.background, b.background)
+        && same_text(a.highlight, b.highlight)
+        && same_text(ka.0, kb.0)
+        && ka.1 == kb.1
+        && (a.letter_case is .None || a.letter_case == b.letter_case)
+        && a.align == b.align
+        && near(a.box_radius, b.box_radius)
+        && near(a.letter_spacing, b.letter_spacing)
+        && near(a.line_spacing, b.line_spacing)
+        && same_shadow(a.shadow, b.shadow)
+}
+
+/// By kind only: the engine shortens an animation to a short caption.
+priv fn same_animation(a: Option<nz.model.Animation>, b: Option<nz.model.Animation>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return x.kind == y.kind }; return false }
+    b is .None
+}
+
+/// Whether captions in `style` with these animations look like `preset`: its font counts only when it brings one.
+pub fn is_look(preset: nz.model.edit.CaptionPreset, style: nz.model.TextStyle, anim_in: Option<nz.model.Animation>, anim_out: Option<nz.model.Animation>, unit: f64 = 1.0) -> bool {
+    let font = if preset.style.font_family is .Some(f) && f != "" { style.font_family == .Some(f.clone()) } else { true }
+    font && same_style(preset.style, style, unit) && same_animation(preset.anim_in, anim_in) && same_animation(preset.anim_out, anim_out)
+}
+
+/// Which words of a caption the key word colour marks; None are only those marked by hand.
+pub const KEYWORD_PICKS: [(Option<nz.model.KeywordPick>, str, str); 5] = [
+    (.None, "Manual", "Only the words you mark"),
+    (.Some(.Emphasis), "Auto", "Numbers, and names where they are first said"),
+    (.Some(.First), "First", "The first word of every caption"),
+    (.Some(.Last), "Last", "The last word of every caption"),
+    (.Some(.Longest), "Longest", "The longest word of every caption"),
+]
+
+/// The entry and exit animations in the order of their tiles. Typewriter only makes sense for text; the engine treats it as
+/// Fade on media.
+pub const ANIMATIONS: [(nz.model.AnimationKind, str); 16] = [
+    (.Fade, "Fade"), (.ZoomIn, "Zoom in"), (.ZoomOut, "Zoom out"), (.SlideUp, "Slide up"), (.SlideDown, "Slide down"), (.SlideLeft, "Slide left"), (.SlideRight, "Slide right"), (.Pop, "Pop"),
+    (.Typewriter, "Typewriter"), (.Blur, "Blur"), (.Rise, "Rise"), (.Wipe, "Wipe"), (.Bounce, "Bounce"), (.Swing, "Swing"), (.Spin, "Spin"), (.Flip, "Flip"),
+]
+
+pub const DEFAULT_ANIMATION_US: i64 = 500_000
+
+/// The looping animations, with how long a round of each takes until someone changes it.
+pub const LOOPS: [(nz.model.LoopKind, str, i64); 8] = [
+    (.Pulse, "Pulse", 1_200_000), (.Bounce, "Bounce", 800_000), (.Float, "Float", 3_000_000), (.Sway, "Sway", 2_000_000), (.Shake, "Shake", 600_000), (.Jelly, "Jelly", 800_000), (.Blink, "Blink", 1_200_000), (.Spin, "Spin", 4_000_000),
+]
+
+pub const TRANSITIONS: [(nz.model.TransitionKind, str); 25] = [
+    (.Dissolve, "Dissolve"), (.FadeBlack, "Fade to black"), (.FadeWhite, "Flash white"), (.SlideLeft, "Slide left"), (.SlideRight, "Slide right"), (.SlideUp, "Slide up"), (.SlideDown, "Slide down"),
+    (.WipeLeft, "Wipe left"), (.WipeRight, "Wipe right"), (.WipeUp, "Wipe up"), (.WipeDown, "Wipe down"), (.ZoomIn, "Zoom in"), (.ZoomOut, "Zoom out"), (.Spin, "Spin"), (.Blur, "Blur"), (.Circle, "Circle"),
+    (.Split, "Split"), (.CrossZoom, "Cross zoom"), (.WhipLeft, "Whip left"), (.WhipRight, "Whip right"), (.WhipUp, "Whip up"), (.WhipDown, "Whip down"), (.Glitch, "Glitch"), (.Mosaic, "Mosaic"), (.FilmBurn, "Film burn"),
+]
+
+pub const DEFAULT_TRANSITION_US: i64 = 500_000
+
+pub struct Filter { pub id: str, pub label: str, pub adjust: nz.model.Adjust }
+
+pub fn filters() -> Vec<Filter> {
+    let none = nz.model.Adjust {}
+    [
+        Filter { id: "none", label: "None", adjust: none },
+        Filter { id: "vivid", label: "Vivid", adjust: nz.model.Adjust { brightness: 0.03, contrast: 0.15, saturation: 0.35, ..none } },
+        Filter { id: "warm", label: "Warm", adjust: nz.model.Adjust { saturation: 0.1, temperature: 0.35, ..none } },
+        Filter { id: "cool", label: "Cool", adjust: nz.model.Adjust { brightness: 0.02, temperature: -0.35, ..none } },
+        Filter { id: "mono", label: "Mono", adjust: nz.model.Adjust { contrast: 0.2, saturation: -1.0, ..none } },
+        Filter { id: "fade", label: "Fade", adjust: nz.model.Adjust { fade: 0.6, contrast: -0.1, saturation: -0.2, ..none } },
+        Filter { id: "moody", label: "Moody", adjust: nz.model.Adjust { shadows: -0.5, brightness: -0.05, contrast: 0.3, saturation: -0.2, temperature: -0.1, vignette: 0.45, ..none } },
+        Filter { id: "punch", label: "Punch", adjust: nz.model.Adjust { contrast: 0.5, saturation: 0.1, vignette: 0.25, ..none } },
+    ]
+}
+
+pub fn same_adjust(a: nz.model.Adjust, b: nz.model.Adjust) -> bool {
+    for (key, _, _) in ADJUST_ROWS { if (adjust_of(a, key).to_f64() - adjust_of(b, key).to_f64()).abs() >= 0.005 { return false } }
+    true
+}
+
+/// A rough look of an Adjust for preset tiles, on sRGB values: contrast about the middle, then brightness, then saturation,
+/// then multiplied by the tint. The engine does the real grading.
+@derive(Copy, Eq, Show) pub struct TileLook { pub contrast: f64, pub brightness: f64, pub saturation: f64, pub tint: Option<(i64, i64, i64)>, pub vignette: f64 }
+
+pub fn tile_look(a: nz.model.Adjust) -> TileLook {
+    let (t, n) = (a.temperature.to_f64(), a.tint.to_f64())
+    let wb: [f64; 3] = [std.f64.pow(2.0, 1.15 * t + 0.9 * n), std.f64.pow(2.0, 0.15 * t - 0.9 * n), std.f64.pow(2.0, -1.15 * t + 0.9 * n)]
+    let y = 0.2126 * wb[0] + 0.7152 * wb[1] + 0.0722 * wb[2]
+    let gain: [f64; 3] = [std.f64.pow(wb[0] / y, 1.0 / 2.4), std.f64.pow(wb[1] / y, 1.0 / 2.4), std.f64.pow(wb[2] / y, 1.0 / 2.4)]
+    let top = std.f64.max(gain[0], std.f64.max(gain[1], gain[2]))
+    let (fade, high, low) = (a.fade.to_f64(), a.highlights.to_f64(), a.shadows.to_f64())
+    let light = std.f64.pow(2.0, 0.83 * a.exposure.to_f64() + 0.9 * a.brightness.to_f64()) * (1.0 + fade * 0.2) + high * 0.1 + low * 0.1
+    let contrast = (1.0 + 0.55 * a.contrast.to_f64() + high * 0.1 - low * 0.1) * (1.0 - fade * 0.3) / (1.0 + fade * 0.2)
+    let part: [i64; 3] = [nz.ui.time.round(255.0 * gain[0] / top), nz.ui.time.round(255.0 * gain[1] / top), nz.ui.time.round(255.0 * gain[2] / top)]
+    TileLook {
+        contrast: std.f64.max(0.0, contrast), brightness: std.f64.max(0.0, light * top), saturation: 1.0 + a.saturation.to_f64(),
+        tint: if t == 0.0 && n == 0.0 { .None } else { .Some((part[0], part[1], part[2])) }, vignette: a.vignette.to_f64(),
+    }
+}
+
+pub const SPEED_PRESETS: [f32; 5] = [0.5, 1.0, 1.5, 2.0, 3.0]
+
+/// Shapes of a speed ramp, at the speeds they start from; the points' `at` runs from 0, the clip's start, to 1, its end.
+pub fn ramp_presets() -> Vec<(str, Vec<nz.model.SpeedPoint>)> {
+    [
+        ("Slow-mo", points([(0.0, 1.0), (0.4, 0.25), (0.6, 0.25), (1.0, 1.0)])),
+        ("Slow down", points([(0.0, 1.5), (1.0, 0.3)])),
+        ("Speed up", points([(0.0, 0.3), (1.0, 2.0)])),
+        ("Burst in", points([(0.0, 5.0), (0.3, 1.0), (1.0, 1.0)])),
+        ("Burst out", points([(0.0, 1.0), (0.7, 1.0), (1.0, 5.0)])),
+        ("Pulse", points([(0.0, 2.0), (0.3, 0.5), (0.5, 2.0), (0.8, 0.5), (1.0, 2.0)])),
+    ]
+}
+
+priv fn points(all: Vec<(f32, f32)>) -> Vec<nz.model.SpeedPoint> { [nz.model.SpeedPoint { at: p.0, speed: p.1 } for p in all] }
