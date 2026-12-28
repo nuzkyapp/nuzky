@@ -396,6 +396,7 @@ priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>) -> nz.s
     let out = nz.serde.Value.new_object()
     nz.mcp.json.set(mut out, "page", .Text(if s.e.page is .Home { "home" } else { "editor" }))
     nz.mcp.json.set(mut out, "title", .Text(s.title.clone()))
+    nz.mcp.json.set(mut out, "cache", .Text(l.app.cache.clone()))
     nz.mcp.json.set(mut out, "playing", .Bool(s.e.playing))
     nz.mcp.json.set(mut out, "timeUs", .Signed(s.e.time_us))
     nz.mcp.json.set(mut out, "saved", .Bool(s.e.saving is .Saved))
