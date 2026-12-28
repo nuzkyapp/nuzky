@@ -3,7 +3,7 @@
 /// their style (EDIT.md) applies, else the middle one.
 namespace nz.mcp.cut_level
 
-@derive(nz.serde.Serde, Default)
+@derive(nz.serde.Serde, Copy, Default)
 priv struct Saved {
     @nz.serde.Serde(default: true)
     level: Option<u8> = .None

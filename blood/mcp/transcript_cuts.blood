@@ -26,6 +26,7 @@ pub struct Asked {
 /// Where a cut takes something out and where speech is.
 struct Shaped { ranges: Vec<nz.model.edit.TimeRange>, speech: Vec<nz.model.edit.TimeRange> }
 
+@derive(Copy)
 priv struct Fragment { timeline: nz.model.edit.TimeRange, source_start: f64, source_end: f64, owner: Option<u64> }
 
 /// The part of a file the clip `clip` of track `track` plays.

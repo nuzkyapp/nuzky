@@ -131,7 +131,7 @@ priv fn captioned(
 ) -> Vec<Wish> {
     let all: Vec<Wish> = [whole("style", nz.mcp.json.of(style)), whole("animIn", nz.mcp.json.of(anim_in)), whole("animOut", nz.mcp.json.of(anim_out))]
     if clip.content is .Text(t) && segments.any({ s => s.text == t.text }) { all.push(whole("text", nz.mcp.json.text(t.text))) }
-    if transform is .Some(transform) { all.push(patch("transform", nz.mcp.json.of(transform))) }
+    if transform is .Some(place) { all.push(patch("transform", nz.mcp.json.of(place))) }
     all
 }
 

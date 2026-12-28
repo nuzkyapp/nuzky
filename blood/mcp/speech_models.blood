@@ -270,7 +270,7 @@ pub fn download_setup(model: str, speech_size: u64, language: str, cancel: std.s
     needs { nz.mcp.model_download.Downloading, nz.sys.Vars } fails { nz.model.Error } {
     let align = nz.analysis.align_model(language)
     let detector = nz.mcp.transcript.VAD_INTEGRITY.size
-    let timing: u64 = if align is .Some(model) { model.size } else { 0 }
+    let timing: u64 = if align is .Some(helper) { helper.size } else { 0 }
     let total = (speech_size + detector + timing).to_f32()
     let _ = nz.mcp.transcript.download_speech(model, cancel, { value, phase =>
         report(share(value, phase == "Downloading speech model", speech_size, detector, total), .Some(phase.clone()))

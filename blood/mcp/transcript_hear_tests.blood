@@ -4,7 +4,7 @@ namespace nz.mcp.transcript
 priv struct Waiter { lock: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, said: std.sync.Shared<std.sync.Atomic<u64>> }
 
 /// Why it got no turn; empty when it did.
-priv fn wait_for_turn(move w: Waiter) -> str needs { std.sys.Fs, std.sys.Clock } {
+priv fn wait_for_turn(move w: Waiter) -> str needs { std.sys.Fs, std.sys.Clock, std.Log } {
     let Waiter { lock, cancel, said } = move w
     let got = move try recognition_slot(lock, cancel, { waiting => said.with({ s => s.store(if waiting { 1 } else { 2 }, .SeqCst) }) })
     std.sync.Shared.release_atomic(move cancel)
@@ -21,7 +21,7 @@ priv fn wait_for_turn(move w: Waiter) -> str needs { std.sys.Fs, std.sys.Clock }
 }
 
 priv fn waiter(lock: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, said: std.sync.Shared<std.sync.Atomic<u64>>) -> Option<std.sys.Thread<str>>
-    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock } {
+    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.Log } {
     match move std.sys.Thread.spawn(Waiter { lock: lock.clone(), cancel: cancel.share(), said: said.share() }, .{}, { move w => wait_for_turn(move w) }) {
         .Ok(thread) => .Some(move thread)
         .Err(e) => {

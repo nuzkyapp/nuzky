@@ -165,9 +165,9 @@ fn check_language(language: str) fails { nz.model.Error } {
 /// A full style asked for, a preset scaled to the canvas, or none for the translation's own look.
 pub fn asked_look(style: Option<nz.model.TextStyle>, preset: Option<str>, canvas: nz.model.Canvas) -> Option<nz.model.edit.CaptionPreset>
     needs { nz.mcp.caption_styles.Reading } fails { nz.model.Error } {
-    if style is .Some(style) {
+    if style is .Some(asked) {
         if preset is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: give style or style_preset, not both") }
-        return .Some(nz.model.edit.CaptionPreset { name: "", style: style.clone(), anim_in: .None, anim_out: .None })
+        return .Some(nz.model.edit.CaptionPreset { name: "", style: asked.clone(), anim_in: .None, anim_out: .None })
     }
     let .Some(name) = preset else { return .None }
     .Some(nz.mcp.caption_styles.scaled(nz.mcp.caption_styles.find(name)?, canvas))
