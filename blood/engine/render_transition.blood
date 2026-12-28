@@ -4,7 +4,7 @@ namespace nz.engine.render
 priv const TRANSITION_BLUR: f32 = 0.012
 
 /// What one side of a transition shows: its corners, opacity, the part of the frame it takes and the shape it opens in.
-@derive(Copy, Eq) struct Turned { corners: [[f32; 2]; 4], opacity: f32, clip: Option<[f32; 4]>, reveal: Option<nz.engine.gpu.Reveal> }
+@derive(Eq) struct Turned { corners: [[f32; 2]; 4], opacity: f32, clip: Option<[f32; 4]>, reveal: Option<nz.engine.gpu.Reveal> }
 
 /// A clip's part in a transition.
 @derive(Copy, Eq, Show) struct Role { kind: nz.model.TransitionKind, progress: f32, incoming: bool }

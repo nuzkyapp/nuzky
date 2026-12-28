@@ -217,7 +217,7 @@ priv fn Renderer.sweep(mut r: Renderer, s: Sheet) {
 
 /// Lets go of the decoded frames after one that could not be gathered, which its decoders still have, and keeps what was
 /// made of them for the next try.
-priv fn Renderer.forget_footage(mut r: Renderer) { r.keep_made(std.Set.new<u64>()) }
+fn Renderer.forget_footage(mut r: Renderer) { r.keep_made(std.Set.new<u64>()) }
 
 priv fn Renderer.keep_made(mut r: Renderer, move used: Set<u64>) {
     for one in r.solids { used.insert(one.id) }
