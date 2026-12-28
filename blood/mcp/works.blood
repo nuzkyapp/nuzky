@@ -13,6 +13,7 @@ enum Work {
     Segment(nz.mcp.tools.segment_subject.Work)
     Cover(nz.mcp.tools.export_thumbnail.Work)
     Speech(nz.mcp.tools.add_speech.Work)
+    Map(nz.mcp.video_map.Work)
     Whole(nz.mcp.mattes.Whole)
     Few(nz.mcp.mattes.Few)
 }
@@ -28,6 +29,7 @@ priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Val
         .Segment(w) => nz.mcp.tools.segment_subject.work(at, w, cancel)?
         .Cover(w) => nz.mcp.tools.export_thumbnail.work(at, w, cancel)?
         .Speech(w) => nz.mcp.tools.add_speech.work(at, w, cancel)?
+        .Map(w) => nz.mcp.video_map.work(at, w, cancel)?
         .Whole(w) => nz.mcp.mattes.find_all(at, w, cancel)?
         .Few(w) => nz.mcp.mattes.find_few(at, w, cancel)?
     }

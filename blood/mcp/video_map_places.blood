@@ -1,0 +1,294 @@
+namespace nz.mcp.video_map
+
+/// Cells across and down the canvas in which free places are searched.
+priv const CELLS: u64 = 24
+priv const BLURRED: f32 = 0.05
+priv const SHAKES: f32 = 14.0
+/// The longest smiles and laughs named.
+priv const MAX_SMILES: u64 = 6
+/// Cells of a person that a view seldom has before a hand counts as reaching there, and the most: more is someone moving.
+priv const REACHED_LEAST: u64 = 3
+priv const REACHED_MOST: u64 = 24
+priv const MAX_REACHES: u64 = 6
+
+/// Whether a person or, `over_body`, only their face lies at `p` of the canvas in the layer.
+priv fn covered(known: Known, layer: Layer, p: [f32; 2], over_body: bool) -> bool {
+    if within(layer.shown, p) is .None { return false }
+    let .Some((u, v)) = within(layer.whole, p) else { return false }
+    let .Some(look) = known.look(layer.asset, layer.source_us) else { return false }
+    if !over_body && look.person_at(cell_of(u), cell_of(v)) { return true }
+    let .Some(faces) = look.faces else { return false }
+    for f in faces {
+        let r = f.rect
+        if r.x - r.w * 0.15 <= u && u < r.x + r.w * 1.15 && r.y - r.h * 0.3 <= v && v < r.y + r.h * 1.1 { return true }
+    }
+    false
+}
+
+priv fn cell_of(v: f32) -> u64 { std.num.min((v * GRID.to_f32()).to_u64(), GRID - 1) }
+
+/// Whether writing or a thing held lies at `p` of the canvas.
+priv fn on_thing(layer: Layer, said: nz.vision.looks.Said, p: [f32; 2]) -> bool {
+    let .Some((u, v)) = within(layer.whole, p) else { return false }
+    for line in said.texts { if is_on(line.at, u, v) { return true } }
+    if said.held is .Some(held) { is_on(held.at, u, v) } else { false }
+}
+
+priv fn is_on(b: nz.vision.frame.Box, u: f32, v: f32) -> bool { b.x - 0.02 <= u && u < b.x + b.w + 0.02 && b.y - 0.03 <= v && v < b.y + b.h + 0.03 }
+
+/// The largest places of the canvas, as left, top, width and height in per cent, that no face, person, thing held, writing or other
+/// layer covers in more than a few of the samples `among`, inside what Reels and TikTok leave free on a vertical canvas. With
+/// `over_body` a person counts only by their face.
+fn free_places(project: nz.model.Project, known: Known, samples: Vec<Sample>, among: Vec<u64>, told: Vec<(u64, i64)>, over_body: bool) -> Vec<[i64; 4]> {
+    let (w, h, safe) = (project.canvas.width.to_f32(), project.canvas.height.to_f32(), project.canvas.title_safe())
+    let taken = std.Vec.filled<u64>(CELLS * CELLS, 0)
+    for i in among {
+        let picture = samples[i].picture()
+        let said: Option<view nz.vision.looks.Said> = if picture is .Some(layer) { known.written(layer, told) } else { .None }
+        for k in 0..CELLS * CELLS {
+            let p: [f32; 2] = [((k % CELLS).to_f32() + 0.5) / CELLS.to_f32() * w, ((k / CELLS).to_f32() + 0.5) / CELLS.to_f32() * h]
+            let blocked = !(safe.left <= p[0] && p[0] <= safe.right && safe.top <= p[1] && p[1] <= safe.bottom)
+            if !blocked && picture is .Some(layer) && said is .Some(words) { blocked = on_thing(layer, words, p) }
+            if !blocked { for layer in samples[i].layers { if covered(known, layer, p, over_body) { blocked = true; break } } }
+            if !blocked { for r in samples[i].over { if r.x <= p[0] && p[0] < r.x + r.w && r.y <= p[1] && p[1] < r.y + r.h { blocked = true; break } } }
+            if blocked { taken[k] += 1 }
+        }
+    }
+    let few = among.len() / 16
+    let free: Vec<bool> = [n <= few for n in taken]
+    let out: Vec<[i64; 4]> = []
+    for _ in 0..2u64 {
+        let .Some(best) = largest(free) else { break }
+        for row in best[1]..best[1] + best[3] { for column in best[0]..best[0] + best[2] { free[row * CELLS + column] = false } }
+        out.push([share(best[0]), share(best[1]), share(best[2]), share(best[3])])
+    }
+    out
+}
+
+priv fn share(cells: u64) -> i64 { std.f32.round(cells.to_f32() * 100.0 / CELLS.to_f32()).to_i64() }
+
+/// The largest free rectangle that holds a title, as its first column and row, width and height: at least a quarter of the canvas wide
+/// and an eighth high.
+priv fn largest(free: Vec<bool>) -> Option<[u64; 4]> {
+    let best: Option<[u64; 4]> = .None
+    for top in 0..CELLS {
+        let open = std.Vec.filled<bool>(CELLS, true)
+        for bottom in top..CELLS {
+            let from: u64 = 0
+            for column in 0..CELLS + 1 {
+                if column < CELLS {
+                    if !free[bottom * CELLS + column] { open[column] = false }
+                    if open[column] { continue }
+                }
+                let (wide, high) = (column - from, bottom - top + 1)
+                let better = if best is .Some(b) { wide * high > b[2] * b[3] } else { true }
+                if wide >= CELLS / 4 && high >= CELLS / 8 && better { best = .Some([from, top, wide, high]) }
+                from = column + 1
+            }
+        }
+    }
+    best
+}
+
+/// What a viewer would call wrong with the picture of these looks.
+fn faults(looks: Vec<view nz.vision.looks.Look>) -> Vec<str> {
+    let (lights, darks, brights, sharps, drifts): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [], [], [])
+    for l in looks {
+        lights.push(l.light)
+        darks.push(l.dark)
+        brights.push(l.bright)
+        sharps.push(l.sharp)
+        drifts.push(l.drift.to_f32())
+    }
+    let (light, dark, sharp) = (median(lights), median(darks), median(sharps))
+    let out: Vec<str> = []
+    if light < 0.02 { out.push("black") } else if light < 0.1 && dark > 0.4 { out.push("very dark") } else if median(brights) > 0.35 { out.push("overexposed") }
+    // Black and flat colours have nothing to be sharp.
+    if light >= 0.02 && sharp >= std.f32.EPSILON && sharp < BLURRED { out.push("out of focus") }
+    if median(drifts) >= SHAKES { out.push("camera moves fast") }
+    out
+}
+
+/// When other pictures lie over the whole picture of the main track.
+fn hidden(samples: Vec<Sample>, among: Vec<u64>, from: i64, to: i64) -> Option<str> {
+    let (spans, before): (Vec<(i64, i64)>, bool) = ([], false)
+    for k in 0..among.len() {
+        let sample = samples[among[k]]
+        let now = is_hidden(sample)
+        let end = if k + 1 < among.len() { samples[among[k + 1]].t } else { to }
+        let n = spans.len()
+        if now && before && n > 0 { spans[n - 1].1 = end } else if now { spans.push((sample.t, end)) }
+        before = now
+    }
+    let total: i64 = 0
+    for (a, b) in spans { total += b - a }
+    let share = total * 100 / std.num.max(to - from, 1)
+    if share <= 0 { return .None }
+    spans.truncate(12)
+    .Some("other pictures hide the main track $share% of the time: ${std.text.join(spans.map({ s => span(s.0, s.1) }), " ")}")
+}
+
+priv fn is_hidden(sample: Sample) -> bool {
+    let .Some(main) = sample.layers.find_index({ l => l.main }) else { return false }
+    let .Some(top) = sample.picture() else { return false }
+    !top.main && area(top.shown) >= area(sample.layers[main].shown) * 0.8
+}
+
+/// A face seen: its place among those of its picture by size, its edges on the canvas and how far it turns away.
+priv struct Seen { place: u64, edges: [f32; 4], yaw: Option<f32> }
+
+priv fn edges(all: Vec<Seen>, side: u64) -> f32 { median(all.map({ f => f.edges[side] })) }
+
+priv fn face_place(project: nz.model.Project, all: Vec<Seen>) -> str {
+    let (a, b) = (percent(project, edges(all, 0), edges(all, 1)), percent(project, edges(all, 2), edges(all, 3)))
+    "${a.0},${a.1},${b.0 - a.0},${b.1 - a.1}"
+}
+
+/// The face of a setup: where it usually is, how large, and where it looks.
+fn faces(project: nz.model.Project, known: Known, samples: Vec<Sample>, among: Vec<u64>) -> Option<str> {
+    let (found, looked): (Vec<Seen>, u64) = ([], 0)
+    let (w, h) = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    for k in among {
+        let .Some(layer) = samples[k].picture() else { continue }
+        let .Some(look) = known.look(layer.asset, layer.source_us) else { continue }
+        let .Some(faces) = look.faces else { continue }
+        looked += 1
+        let place: u64 = 0
+        for f in faces {
+            // Faces a crop leaves out are not in the picture.
+            let (r, p) = (f.rect, at(layer.whole, f.rect.x + f.rect.w / 2.0, f.rect.y + f.rect.h / 2.0))
+            if within(layer.shown, p) is .None || p[0] < 0.0 || p[0] >= w || p[1] < 0.0 || p[1] >= h { continue }
+            let (a, b) = (at(layer.whole, r.x, r.y), at(layer.whole, r.x + r.w, r.y + r.h))
+            let yaw: Option<f32> = if f.expression is .Some(e) { .Some(e.yaw.abs()) } else { .None }
+            found.push(Seen { place, edges: [a[0], a[1], b[0], b[1]], yaw })
+            place += 1
+        }
+    }
+    let firsts = found.filter({ f => f.place == 0 })
+    if looked == 0 || firsts.len() * 4 < looked { return .None }
+    // Two people stay on their sides, whoever is larger at the moment.
+    if found.filter({ f => f.place == 1 }).len() * 2 >= looked {
+        let (low, high) = (std.f32.MAX, -std.f32.MAX)
+        for f in found {
+            low = std.f32.min(low, centre(f))
+            high = std.f32.max(high, centre(f))
+        }
+        let middle = (low + high) / 2.0
+        let (left, right) = (found.filter({ f => centre(f) < middle }), found.filter({ f => !(centre(f) < middle) }))
+        return .Some("faces ${face_place(project, left)} and ${face_place(project, right)}")
+    }
+    let (turned, known_ways): (u64, u64) = (0, 0)
+    for f in firsts {
+        if f.yaw is .Some(yaw) {
+            known_ways += 1
+            if yaw > 0.35 { turned += 1 }
+        }
+    }
+    let away = if turned * 2 > known_ways { " turned away" } else { "" }
+    .Some("face ${face_place(project, firsts)}$away${if firsts.len() * 4 < looked * 3 { " part of the time" } else { "" }}")
+}
+
+priv fn centre(f: Seen) -> f32 { (f.edges[0] + f.edges[2]) / 2.0 }
+
+/// Where the face of who speaks on the main track usually is, a little larger, from left and top to right and bottom in canvas pixels.
+fn speaker_face(known: Known, samples: Vec<Sample>) -> Option<[f32; 4]> {
+    let (sides, seen): ([Vec<f32>; 4], u64) = ([[], [], [], []], 0)
+    for sample in samples {
+        let .Some(i) = sample.layers.find_index({ l => l.main }) else { continue }
+        let layer = sample.layers[i]
+        let .Some(look) = known.look(layer.asset, layer.source_us) else { continue }
+        seen += 1
+        let .Some(faces) = look.faces else { continue }
+        if faces.is_empty() { continue }
+        let r = faces[0].rect
+        let (a, b) = (at(layer.whole, r.x - r.w * 0.15, r.y - r.h * 0.15), at(layer.whole, r.x + r.w * 1.15, r.y + r.h * 1.15))
+        sides[0].push(a[0])
+        sides[1].push(a[1])
+        sides[2].push(b[0])
+        sides[3].push(b[1])
+    }
+    if sides[0].is_empty() || sides[0].len() * 3 < seen { return .None }
+    .Some([median(sides[0].clone()), median(sides[1].clone()), median(sides[2].clone()), median(sides[3].clone())])
+}
+
+/// Smiles and laughs, from and to: a mouth's corners well above how the faces of its view usually hold them, for a second or more.
+fn smiles(known: Known, samples: Vec<Sample>, setups: Vec<Option<u64>>) -> Vec<(i64, i64)> {
+    let all: Vec<Option<f32>> = [smile(known, sample) for sample in samples]
+    let usual = Map.new<u64, f32>()
+    for s in setups {
+        let .Some(setup) = s else { continue }
+        if usual.contains(setup) { continue }
+        let held: Vec<f32> = []
+        for i in 0..setups.len() { if setups[i] == .Some(setup) && all[i] is .Some(v) { held.push(v) } }
+        usual.insert(setup, if held.len() >= 6 { median(held) } else { std.f32.INFINITY })
+    }
+    let (out, from): (Vec<(i64, i64)>, Option<u64>) = ([], .None)
+    for i in 0..samples.len() + 1 {
+        let smiling = if i < samples.len() && setups[i] is .Some(setup) && all[i] is .Some(v) { v >= (usual.get(setup) ?? std.f32.INFINITY) + 0.3 } else { false }
+        if smiling {
+            if from is .None { from = .Some(i) }
+        } else if from is .Some(first) {
+            if i - first >= 2 { out.push((samples[first].t, samples[i - 1].t)) }
+            from = .None
+        }
+    }
+    out.sort_by_key({ s => s.0 - s.1 })
+    out.truncate(MAX_SMILES)
+    out
+}
+
+priv fn smile(known: Known, sample: Sample) -> Option<f32> {
+    let look = seen(known, sample)?
+    // A camera passing over pictures of people makes them smile.
+    if look.drift > 4 { return .None }
+    let .Some(faces) = look.faces else { return .None }
+    let most: Option<f32> = .None
+    for f in faces { if f.expression is .Some(e) { most = .Some(if most is .Some(m) { std.f32.max(m, e.smile) } else { e.smile }) } }
+    most
+}
+
+/// A hand reaching out: from which sample to which, where on the canvas and over how many cells.
+priv struct Reach { from: u64, to: u64, at: [f32; 2], cells: u64 }
+
+/// When and where a hand reaches out of where the people of a held view usually are: from, to and the place in per cent.
+fn reaches(project: nz.model.Project, known: Known, samples: Vec<Sample>, setup: Setup) -> Vec<(i64, i64, (i64, i64))> {
+    let held: Vec<u64> = []
+    for i in setup.samples { if seen(known, samples[i]) is .Some(look) && look.person is .Some(_) && look.drift <= 2 { held.push(i) } }
+    if held.len() < 8 { return [] }
+    let often = std.Vec.filled<u64>(CELLS_IN_GRID, 0)
+    for i in held { if seen(known, samples[i]) is .Some(look) { for c in 0..CELLS_IN_GRID { if look.person_at(c % GRID, c / GRID) { often[c] += 1 } } } }
+    let (out, near): (Vec<Reach>, f32) = ([], project.canvas.width.to_f32() * 0.2)
+    for i in held {
+        let .Some(layer) = samples[i].picture() else { continue }
+        let .Some(look) = known.look(layer.asset, layer.source_us) else { continue }
+        let reached: Vec<[f32; 2]> = []
+        for c in 0..CELLS_IN_GRID {
+            let p: [f32; 2] = [((c % GRID).to_f32() + 0.5) / GRID.to_f32(), ((c / GRID).to_f32() + 0.5) / GRID.to_f32()]
+            if look.person_at(c % GRID, c / GRID) && often[c] * 5 < held.len() && !is_head(look, p) { reached.push(p) }
+        }
+        let n = reached.len()
+        if n < REACHED_LEAST || n > REACHED_MOST { continue }
+        let (x, y): (f32, f32) = (0.0, 0.0)
+        for p in reached {
+            x += p[0] / n.to_f32()
+            y += p[1] / n.to_f32()
+        }
+        let (place, last) = (at(layer.whole, x, y), out.len())
+        if last > 0 && i - out[last - 1].to <= 2 && away(out[last - 1].at, place) < near {
+            out[last - 1].to = i
+            out[last - 1].cells += n
+        } else { out.push(Reach { from: i, to: i, at: place, cells: n }) }
+    }
+    out.sort_by_key({ r => std.u64.MAX - r.cells })
+    out.truncate(MAX_REACHES)
+    out.map({ r => (samples[r.from].t, samples[r.to].t, percent(project, r.at[0], r.at[1])) })
+}
+
+priv fn is_head(look: nz.vision.looks.Look, p: [f32; 2]) -> bool {
+    let .Some(faces) = look.faces else { return false }
+    for f in faces {
+        let r = f.rect
+        if r.x - r.w <= p[0] && p[0] < r.x + r.w * 2.0 && r.y - r.h <= p[1] && p[1] < r.y + r.h * 1.5 { return true }
+    }
+    false
+}
