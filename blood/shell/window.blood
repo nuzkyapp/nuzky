@@ -320,7 +320,7 @@ priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown
             if scale != s.e.pixels { s.e.pixels = scale; stage.runner.invalidate_all() }
             if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms, s.driven); heed(mut s, mut stage); s.e.came_to_front(); stage.runner.wake_now() }
             s.front = on
-            s.e.front = on
+            s.e.front = on || s.driven
         }
     }
     !(main && l.app.may_close())
