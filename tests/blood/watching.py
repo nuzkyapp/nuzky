@@ -32,7 +32,7 @@ def phone_video():
             assert abs(probe(file)[0] - app.clips()[0]["durationUs"] / SECOND) < 0.1
 
 
-@journey("an iPhone's HEIC photo made of tiles shows whole and upright in the preview, its tile and the export")
+@journey("an iPhone's HEIC photo made of tiles shows whole and upright in the preview and the export")
 def heic_photo():
     from e2e.heic import comparison, heic
     from PIL import Image
@@ -168,7 +168,7 @@ def graphics_fallback():
         alike(app.picture(), frame(app.export("out.mp4"), 1), "the export")
 
 
-@journey("the preview is muted on this computer only, through a restart, and plays faster and backwards without changing the project")
+@journey("the preview is muted on this computer only, through a restart, is drawn in more pixels in full screen, and plays faster and backwards without changing the project")
 def preview_only():
     with Person() as app:
         app.begin(MEDIA / "talk.mp4")
@@ -180,6 +180,11 @@ def preview_only():
         app.reopen()
         app.sees("Unmute the preview")
         app.key("M")
+        small = app.state()["frame"]["height"]
+        app.key("F")
+        app.until("the frame of the full screen", lambda s: s["frame"]["height"] > small * 1.4)
+        app.key("Esc")
+        app.until("the frame of the editor", lambda s: s["frame"]["height"] == small)
 
         def speed(low, high):
             time.sleep(0.7)
@@ -340,4 +345,4 @@ def long_project():
         file = app.export("long.mp4")
         took["export"] = round(time.monotonic() - began)
         assert abs(probe(file)[0] - length / SECOND) < 0.2
-        print(took, flush=True)
+        return ", ".join(f"{what} {value} s" if what != "frames a second" else f"{value} frames a second" for what, value in took.items())

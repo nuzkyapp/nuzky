@@ -56,10 +56,10 @@ def run(name, journey, app, out):
         end(process)
         GOING.discard(process)
     took = time.monotonic() - began
+    lines = (place / "journey.txt").read_text(errors="replace").strip().splitlines() or [""]
     if process.returncode == 0:
         shutil.rmtree(place)
-        return True, f"ok   {name} {took:.0f} s: {journey['proves']}"
-    lines = (place / "journey.txt").read_text(errors="replace").strip().splitlines() or [""]
+        return True, f"ok   {name} {took:.0f} s: {journey['proves']}{lines[-1] and f' ({lines[-1]})'}"
     why = f"longer than {journey['limit']} s" if took >= journey["limit"] else lines[-1]
     shutil.rmtree(place / "app/data/models", ignore_errors=True)
     return False, f"FAIL {name} {took:.0f} s: {why[:500]} ({place})"
@@ -71,7 +71,8 @@ def main(words):
     if words[:1] == ["--one"]:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit("told to stop"))
         try:
-            rig.JOURNEYS[words[1]]["run"]()
+            if said := rig.JOURNEYS[words[1]]["run"]():
+                print(said)
         except Exception as why:
             traceback.print_exc()
             at = traceback.extract_tb(why.__traceback__)

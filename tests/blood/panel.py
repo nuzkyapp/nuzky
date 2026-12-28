@@ -113,7 +113,7 @@ def panel_stop():
         app.sees("Claude Code usage limit reached.", key="ai")
 
 
-@journey("a picture and a video pasted from the clipboard go with the message")
+@journey("a screenshot, a photo and a video pasted from the clipboard go with the message, the pictures upright and no larger than a model takes")
 def panel_paste():
     board = f"nuzky-test-{os.getpid()}"
     script = """ObjC.import('AppKit'); function run(a) { const b = $.NSPasteboard.pasteboardWithName(a[0]); b.clearContents;
@@ -124,18 +124,26 @@ def panel_paste():
         subprocess.run(["osascript", "-l", "JavaScript", "-e", script, board, kind, str(what)], check=True, capture_output=True)
 
     with Panel({"NUZKY_TEST_CLIPBOARD": board}) as app:
+        from PIL import Image
+        turned = Image.Exif()
+        turned[0x0112] = 6
+        Image.new("RGB", (400, 200), (200, 40, 40)).save(app.folder / "portrait-photo.jpg", exif=turned.tobytes())
+        Image.new("RGB", (3000, 1500), (40, 40, 200)).save(app.folder / "screenshot.png")
         app.begin()
-        put("picture", MEDIA / "face-open.png")
+        put("picture", app.folder / "screenshot.png")
         app.click("ai-field")
         app.key("Ctrl+V")
         app.sees("Pasted ", key="ai")
         put("file", MEDIA / "talk.mp4")
         app.key("Ctrl+V")
         app.sees("Pasted ", "talk.mp4", key="ai")
+        put("file", app.folder / "portrait-photo.jpg")
+        app.key("Ctrl+V")
+        app.sees("portrait-photo.jpg", key="ai")
         app.send("What is in what I attached?")
         app.quiet()
-        sent = app.sees("What is in what I attached?", key="ai")
-        assert "picture" in sent
+        app.sees("What is in what I attached?", "and 1 videos", key="ai")
+        assert sorted(app.runs()[-1]["pictures"]) == [[200, 400], [1568, 784]], app.runs()[-1]["pictures"]
 
 
 @journey("chats outlast a restart, and one opened again goes on in the agent's own session")
