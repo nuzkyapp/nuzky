@@ -653,6 +653,9 @@ test "The tour's demo plays one run: its steps follow the edit, the reply counts
         assert !busy(t) && panel(t).contains("Done. I cut 3 long pauses, so the video is 2.5\u{a0}s shorter, and added 2 captions.") && t.d.state.screens.demo.outcome == .Some(.Done)
         t.backend.off()
         t.backend.on({ r => if r is .SampleRun { .. } { .Some(.Fail("the sample is gone")) } else { .None } })
+        // Without a tour the demo ends with its turn.
+        assert !t.d.state.screens.agent.demo
+        t.d.state.screens.agent.demo = true
         t.d.state.screens.agent.draft = nz.ui.demo.REQUEST.clone()
         t.d.redraw()
         t.click("ai-send")?
