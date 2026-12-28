@@ -1,0 +1,651 @@
+namespace nz.graphics.fields
+
+priv const MAX_BEATS: u64 = 16
+priv const MAX_CELLS: u64 = 12
+priv const MAX_THINGS: u64 = 24
+priv const MAX_COPIES: u64 = 60
+
+/// What all beats share, so the fields stand still while what is in them changes.
+@derive(Copy) priv struct Steady {
+    /// The size of the titles, the least any of them needs.
+    size: f32
+    /// Where the words above end, the lowest any of them needs.
+    foot: f32
+    /// Where the video begins in a tall picture and how much of the head stands above that.
+    edge: f32
+    over: f32
+}
+
+priv fn open_steady() -> Steady { Steady { size: std.f32.MAX, foot: 0.0, edge: 0.0, over: std.f32.MAX } }
+
+priv struct Maker {
+    /// What the beats were found to need, and what they are given once it is known.
+    need: Steady
+    given: Steady
+    family: str
+    /// The cut of the font for large words, where it has one of its own.
+    large: str
+    palette: Palette
+    library: Library
+    cues: nz.serde.Sorted<f64>
+    duration: f64
+    canvas: [f32; 2]
+    /// The speaker's head: its middle, its top and its height in canvas pixels.
+    head: [f32; 3]
+    /// How high the head is once the footage is as small as it may be.
+    smallest: f32
+    left: bool
+    order: Vec<str> = []
+}
+
+/// Reads a scene's `fields` and lays its beats out, refusing what it cannot draw with the path of what is wrong.
+fn build(value: nz.serde.Value, clock: nz.graphics.anim.Clock, canvas: [f32; 2], mut fonts: nz.text.Fonts) -> Built needs { nz.text.Type } fails { nz.model.Error } {
+    let spec = Spec.read(value) catch {
+        e => {
+            let end = std.text.find_sub_in(e.message, 0, e.message.len(), ", expected one of") ?? e.message.len()
+            fail bad("fields: ${e.message[0..end]} (they take colors, font, side and beats)")
+        }
+    }
+    if spec.beats.is_empty() || spec.beats.len() > MAX_BEATS { fail bad("fields.beats takes 1 to $MAX_BEATS beats") }
+    let family: str = if spec.font is .Some(f) { f.clone() } else { "Inter" }
+    if !fonts.has_family(family) { fail bad("fields.font: unknown font \"$family\" (fonts: ${std.text.join(fonts.families(), ", ")})") }
+    let (w, h) = (canvas[0], canvas[1])
+    let (head, least): ([f32; 3], f32) = (if h >= w { [0.5, 0.2, 0.26] } else { [0.5, 0.14, 0.42] }, 1.0)
+    if spec.head is .Some(given) {
+        if given.len() != 3 && given.len() != 4 { fail bad("fields.head is the head's middle, its top and its height as shares of the frame") }
+        head = [given[0], given[1], given[2]]
+        if given.len() == 4 { least = std.f32.clamp(given[3], 0.2, 1.0) }
+    }
+    head = [head[0] * w, head[1] * h, std.f32.clamp(head[2], 0.05, 0.9) * h]
+    let left = head[0] >= w * 0.42
+    if spec.side is .Some(side) {
+        if side != "left" && side != "right" { fail bad("fields.side is left or right, not \"$side\"") }
+        left = side == "left"
+    }
+    let colors = spec.colors.clone()
+    if spec.light is .Some(c) { colors.push(c.clone()) }
+    if colors.len() > 4 { colors.truncate(4) }
+    let large = "$family Display"
+    if !fonts.has_family(large) { large = family.clone() }
+    let m = Maker {
+        need: open_steady(), given: open_steady(), family, large, palette: Palette.of(colors)?, library: Library.read(), cues: clock.cues.to_owned(), duration: clock.duration, canvas, head
+        smallest: std.f32.max(head[2] * std.f32.max(least, 0.62), std.f32.min(head[2], 0.2 * h)), left
+    }
+    let _ = m.lay_all(spec.beats, mut fonts)?
+    m.given.size = m.need.size
+    m.need = open_steady()
+    let _ = m.lay_all(spec.beats, mut fonts)?
+    m.given = m.need
+    let beats = m.lay_all(spec.beats, mut fonts)?
+    let last = beats.len()
+    beats.push(m.open(std.f64.max(clock.duration - MOVE_S, beats[last - 1].start + 0.1)))
+    for (alone, beside) in [(0u64, 1u64), (last, last - 1)] {
+        beats[alone].base = beats[beside].base
+        beats[alone].ground = beats[beside].ground
+    }
+    let texts = told(beats, clock.duration)
+    Built {
+        canvas, family: m.large.clone(), palette: m.palette.clone(), shots: spec.shots.clone(), texture: std.f32.clamp(spec.texture ?? 1.0, 0.0, 1.5), head
+        order: m.order.clone(), beats, end: clock.duration, texts
+    }
+}
+
+priv fn says_title(b: Beat, text: str) -> bool { b.title.is_some() && b.title_text == text }
+
+priv fn tell(name: str, text: str, from: f64, until: f64, words: Words, at: [f32; 2]) -> Told {
+    Told { name: name.clone(), text: text.clone(), from, until, rect: [at[0], at[1], at[0] + words.width(), at[1] + words.height()], size: words.size, cut: words.cut }
+}
+
+priv fn told(beats: [Beat], end: f64) -> Vec<Told> {
+    let out: Vec<Told> = []
+    for k in 0..beats.len {
+        let beat = beats[k]
+        if beat.title is .Some(title) && !(k > 0 && says_title(beats[k - 1], beat.title_text)) {
+            let until = end
+            for b in beats[k + 1..beats.len] {
+                if says_title(b, beat.title_text) { continue }
+                until = b.start
+                break
+            }
+            out.push(tell("title of beat $k", beat.title_text, beat.at, until, title.0, title.1))
+        }
+        if k > 0 && beats[k - 1].cell_key == beat.cell_key { continue }
+        let until = end
+        for b in beats[k + 1..beats.len] {
+            if b.cell_key == beat.cell_key { continue }
+            until = b.start
+            break
+        }
+        for n in 0..beat.cells.len() {
+            let cell: view Cell = beat.cells[n]
+            let .Some(words) = cell.words else { continue }
+            out.push(tell("cell ${n + 1} of beat $k", cell.text, (cell.at ?? beat.at) + 0.1 * n.to_f64(), until, words.0, words.1))
+        }
+    }
+    out
+}
+
+fn Maker.clock(m: Maker) -> nz.graphics.anim.Clock from { m } { nz.graphics.anim.Clock { cues: m.cues, duration: m.duration } }
+
+fn Maker.tall(m: Maker) -> bool { m.canvas[1] >= m.canvas[0] }
+
+/// Pixels in the unit sizes are written in: 1/1080 of the shorter side.
+fn Maker.u(m: Maker) -> f32 { std.f32.min(m.canvas[0], m.canvas[1]) / 1080.0 }
+
+fn Maker.needs(mut m: Maker, size: f32, foot: f32) {
+    m.need.size = std.f32.min(m.need.size, size)
+    m.need.foot = std.f32.max(m.need.foot, foot)
+}
+
+/// The whole picture given to the video, before the first beat and after the last.
+fn Maker.open(m: Maker, start: f64) -> Beat {
+    let (w, h) = (m.canvas[0], m.canvas[1])
+    Beat {
+        start, at: start, video: quad([-PAST, -PAST, w + PAST, h + PAST]), base: m.palette.dark, ground: m.palette.dark, things: nz.serde.Sorted.new<Thing>()
+        stage: [0.0, 0.0, w, h]
+    }
+}
+
+fn Maker.words(m: Maker, mut fonts: nz.text.Fonts, text: str, f: Fit) -> Words needs { nz.text.Type } {
+    fit(mut fonts, text, if f.weight == WEIGHT { m.large } else { m.family }, f)
+}
+
+/// Lays out all beats after the picture the video has to itself.
+fn Maker.lay_all(mut m: Maker, all: [nz.serde.Value], mut fonts: nz.text.Fonts) -> Vec<Beat> needs { nz.text.Type } fails { nz.model.Error } {
+    m.order.clear()
+    let beats: Vec<Beat> = [m.open(0.0)]
+    let states = states(all)
+    for k in 0..states.len() {
+        let path = "fields.beats[$k]"
+        let beat = BeatSpec.read(states[k]) catch { e => fail at_path(path, e) }
+        let at = 0.0
+        if beat.at is .Some(when) {
+            at = m.clock().resolve(when) catch { e => fail at_path("$path.at", e) }
+        } else if k > 0 {
+            fail bad("$path: needs at, the word it lands on")
+        }
+        let (was_at, was_start) = (beats[beats.len() - 1].at, beats[beats.len() - 1].start)
+        if k > 0 && at < was_at - MOVE_S {
+            fail bad("$path: comes at ${std.text.fmt_f64_fixed_ties_even(at, 2)} s, before the beat above it; give the beats in their order")
+        }
+        if k > 0 { at = std.f64.max(at, was_start + LEAD_S + 0.25) }
+        beats.push(m.beat(beat, states[k], at, path, mut fonts)?)
+    }
+    beats
+}
+
+/// Lays the beat out.
+fn Maker.beat(
+    mut m: Maker, spec: BeatSpec, state: nz.serde.Value, at: f64, path: str, mut fonts: nz.text.Fonts
+) -> Beat needs { nz.text.Type } fails { nz.model.Error } {
+    let cells: Vec<CellSpec> = []
+    for k in 0..spec.cells.len() { cells.push(CellSpec.read(spec.cells[k]) catch { e => fail at_path("$path.cells[$k]", e) }) }
+    if cells.len() > MAX_CELLS { fail bad("$path: at most $MAX_CELLS cells") }
+    let times: Vec<Option<f64>> = []
+    for k in 0..cells.len() {
+        let time: Option<f64> = .None
+        if cells[k].at is .Some(own) { time = .Some(m.moment(own) catch { e => fail at_path("$path.cells[$k].at", e) }) }
+        times.push(time)
+    }
+    let start = std.f64.max(at - LEAD_S, 0.0)
+    let b = m.lay_out(spec, cells, times, path, mut fonts)?
+    b.start = start
+    b.at = start + std.f64.min(MOVE_S, std.f64.max(at, MOVE_S) - start)
+    if state.get("cells") is .Some(given) && !given.is_null() {
+        b.cell_key = "$given"
+    } else if !b.cells.is_empty() {
+        let c: view Cell = b.cells[0]
+        b.cell_key = "[${c.rect[0]}, ${c.rect[1]}, ${c.rect[2]}, ${c.rect[3]}] [${c.color[0]}, ${c.color[1]}, ${c.color[2]}]"
+    }
+    b.things = m.things(spec, path)?
+    b
+}
+
+fn Maker.moment(m: Maker, at: nz.serde.Value) -> f64 fails { nz.model.Error } { m.clock().resolve(nz.graphics.scene.at_time(at)?)? }
+
+/// Where the head goes under the fields of a tall picture that end at `edge`, `over` of it above them.
+fn Maker.beside(m: Maker, edge: f32, over: f32) -> Aim {
+    let (w, h) = (m.canvas[0], m.canvas[1])
+    Aim { head: [w / 2.0, edge + (if over > 0.0 { -over } else { 10.0 * m.u() })], height: 0.46 * (h - edge), cover: [0.0, edge, w, h] }
+}
+
+/// What a beat puts into the band of the picture the video leaves.
+@derive(Copy) priv struct Content {
+    title: Option<view str>, note: Option<view str>, cells: view Vec<CellSpec>, times: view Vec<Option<f64>>, has_things: bool, path: view str
+}
+
+priv fn some_words(text: Option<str>) -> Option<view str> from { text } {
+    let .Some(t) = text else { return .None }
+    let words = nz.unicode.trim(t)
+    if words.is_empty() { .None } else { .Some(words) }
+}
+
+/// Four corners, when `v` is a list of four pairs of numbers.
+priv fn corners_in(v: nz.serde.Value) -> [[f32; 2]; 4] fails { nz.model.Error } {
+    let out: [[f32; 2]; 4] = [[0.0, 0.0]; 4]
+    let list = nz.graphics.scene.items(v)?
+    if list.len() != 4 { fail bad("invalid length ${list.len()}, expected an array of length 4") }
+    for k in 0..4u64 { out[k] = nz.graphics.scene.pair(list[k])? }
+    out
+}
+
+priv fn near(p: [f32; 2], q: [f32; 2]) -> bool { (p[0] - q[0]).abs() + (p[1] - q[1]).abs() < 0.02 }
+
+/// The share of the picture straight halves given by their corners keep, which get the layout made for halves.
+fn Maker.straight(m: Maker, shape: Option<nz.serde.Value>) -> Option<f32> {
+    let .Some(v) = shape else { return .None }
+    let given: Option<[[f32; 2]; 4]> = try corners_in(v)
+    let c = given?
+    let whole = near(c[2], [1.0, 1.0]) && near(c[3], [c[0][0], 1.0]) && near(c[1], [1.0, c[0][1]])
+    if m.tall() { return if whole && c[0][0] < 0.01 && c[0][1] > 0.05 { .Some(1.0 - c[0][1]) } else { .None } }
+    if whole && m.left && c[0][1] < 0.01 && c[0][0] > 0.05 { .Some(1.0 - c[0][0]) } else { .None }
+}
+
+/// The corners of a video drawn as the scene says, in canvas pixels; one at the edge of the picture goes past it.
+fn Maker.quad_of(m: Maker, v: nz.serde.Value, path: str) -> [[f32; 2]; 4] fails { nz.model.Error } {
+    let given = corners_in(v) catch { e => fail at_path("$path.video", e) }
+    let out: [[f32; 2]; 4] = [[0.0, 0.0]; 4]
+    for k in 0..4u64 {
+        for i in 0..2u64 {
+            let side = m.canvas[i]
+            let at = std.f32.clamp(given[k][i], -1.0, 2.0) * side
+            out[k][i] = if at <= 1.0 { std.f32.min(at, -PAST) } else if at >= side - 1.0 { std.f32.max(at, side + PAST) } else { at }
+        }
+    }
+    for k in 0..4u64 {
+        let (a, b, c) = (out[k], out[(k + 1) % 4], out[(k + 2) % 4])
+        if (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) < 0.0 { fail bad("$path.video: 4 corners clockwise from the top left, without a dent") }
+    }
+    out
+}
+
+fn Maker.lay_out(
+    mut m: Maker, spec: BeatSpec, cells: Vec<CellSpec>, times: Vec<Option<f64>>, path: str, mut fonts: nz.text.Fonts
+) -> Beat needs { nz.text.Type } fails { nz.model.Error } {
+    let base: [f32; 3] = m.palette.dark
+    if spec.color is .Some(name) {
+        let .Some(c) = m.palette.named(name) else { fail bad("$path.color: dark, main, accent, light or #RRGGBB, not \"$name\"") }
+        base = c
+    }
+    let b = Beat { base, ground: base, ..m.open(0.0) }
+    let c = Content { title: some_words(spec.title), note: some_words(spec.note), cells, times, has_things: !spec.things.is_empty(), path }
+    if c.title is .Some(t) { b.title_text = "$t" }
+    if spec.video is .Some(.Text(shape)) && shape == "beam" {
+        if !cells.is_empty() { fail bad("$path: cells need fields beside the video; leave video out or give it as a share") }
+        m.beam(mut b, c, mut fonts)
+        return b
+    }
+    let share = m.straight(spec.video)
+    if share.is_none() && spec.video is .Some(shape) {
+        if shape is .List(points) && points.len() == 4 {
+            b.video = m.quad_of(shape, path)?
+            m.around_quad(mut b, c, mut fonts)?
+            return b
+        }
+        let n = shape.as_f64()
+        if n.is_none() { fail bad("$path.video: \"beam\", the share of the picture it keeps, or 4 corners, not $shape") }
+        share = .Some(std.f32.clamp((n ?? 0.5).to_f32(), 0.0, 1.0))
+    } else if share is .Some(k) {
+        share = .Some(std.f32.clamp(k, 0.0, 1.0))
+    }
+    if m.tall() { m.halves_tall(mut b, c, share, mut fonts)? } else { m.halves_wide(mut b, c, share, mut fonts)? }
+    b
+}
+
+priv fn area(r: [f32; 4]) -> f32 { std.f32.max(r[2] - r[0], 0.0) * std.f32.max(r[3] - r[1], 0.0) }
+
+/// Fields beside a video of any four corners: they get the largest band it leaves.
+fn Maker.around_quad(mut m: Maker, mut b: Beat, c: Content, mut fonts: nz.text.Fonts) needs { nz.text.Type } fails { nz.model.Error } {
+    let (w, h, v) = (m.canvas[0], m.canvas[1], b.video)
+    let cover: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+    for p in v {
+        let (x, y) = (std.f32.clamp(p[0], 0.0, w), std.f32.clamp(p[1], 0.0, h))
+        cover = [std.f32.min(cover[0], x), std.f32.min(cover[1], y), std.f32.max(cover[2], x), std.f32.max(cover[3], y)]
+    }
+    let band: [f32; 4] = [0.0, 0.0, w, std.f32.min(v[0][1], v[1][1])]
+    let others: [[f32; 4]; 3] = [
+        [0.0, 0.0, std.f32.min(v[0][0], v[3][0]), h], [std.f32.max(v[1][0], v[2][0]), 0.0, w, h], [0.0, std.f32.max(v[2][1], v[3][1]), w, h]
+    ]
+    for other in others { if area(other) >= area(band) { band = other } }
+    let slope = (v[1][1] - v[0][1]) / std.f32.max(v[1][0] - v[0][0], 1.0)
+    let middle = (cover[0] + cover[2]) / 2.0
+    let near_edge = v[0][1] + slope * (middle + -0.5 * m.smallest - v[0][0])
+    let far_edge = v[0][1] + slope * (middle + 0.5 * m.smallest - v[0][0])
+    let top = std.f32.max(std.f32.max(near_edge, far_edge), cover[1])
+    let head = std.f32.max(top + 0.04 * (cover[3] - top), std.f32.min(m.head[1], top + 0.1 * h))
+    b.aim = .Some(Aim { head: [middle, head], height: 0.42 * (cover[3] - cover[1]), cover })
+    let _ = m.fill(mut b, band, c, mut fonts)?
+}
+
+fn Maker.halves_tall(mut m: Maker, mut b: Beat, c: Content, share: Option<f32>, mut fonts: nz.text.Fonts) needs { nz.text.Type } fails { nz.model.Error } {
+    let (w, h, head) = (m.canvas[0], m.canvas[1], m.smallest)
+    let above: f32 = if !c.cells.is_empty() { 0.12 } else if c.has_things { 0.14 } else { 0.28 }
+    let over = std.f32.min(above * head, m.given.over)
+    let most = std.f32.clamp(0.69 * h - head + over, 0.36 * h, 0.5 * h)
+    let edge: f32 = 0.0
+    if share is .Some(k) {
+        edge = std.f32.clamp((1.0 - k) * h, 0.0, h)
+    } else {
+        let trial = Beat { base: b.base, ..m.open(0.0) }
+        let used = m.fill(mut trial, [0.0, 0.0, w, most - over], c, mut fonts)?
+        edge = std.f32.max(std.f32.clamp(used + over, 0.3 * h, most), m.given.edge)
+    }
+    m.need.over = std.f32.min(m.need.over, over)
+    if share.is_none() { m.need.edge = std.f32.max(m.need.edge, edge) }
+    let _ = m.fill(mut b, [0.0, 0.0, w, edge - over], c, mut fonts)?
+    let low: f32 = 0.0
+    for cell in b.cells { low = std.f32.max(low, cell.rect[3]) }
+    for cell in mut b.cells { if cell.rect[3] > low - 1.0 { cell.rect[3] = edge } }
+    if share is .Some(k) && k == 1.0 { return }
+    b.room = edge
+    b.aim = .Some(m.beside(edge, over))
+}
+
+fn Maker.halves_wide(mut m: Maker, mut b: Beat, c: Content, share: Option<f32>, mut fonts: nz.text.Fonts) needs { nz.text.Type } fails { nz.model.Error } {
+    let (w, h) = (m.canvas[0], m.canvas[1])
+    let wide = std.f32.round((1.0 - (share ?? 0.568)) * w)
+    let stage: [f32; 4] = if m.left { [0.0, 0.0, wide, h] } else { [w - wide, 0.0, w, h] }
+    let video: [f32; 4] = if m.left { [wide, -PAST, w + PAST, h + PAST] } else { [-PAST, -PAST, w - wide, h + PAST] }
+    let _ = m.fill(mut b, stage, c, mut fonts)?
+    b.video = quad(video)
+    if !(wide > 1.0) { return }
+    let cover: [f32; 4] = [std.f32.max(video[0], 0.0), 0.0, std.f32.min(video[2], w), h]
+    b.aim = .Some(Aim { head: [(cover[0] + cover[2]) / 2.0, m.head[1]], height: 0.44 * h, cover })
+}
+
+fn Maker.beam(m: Maker, mut b: Beat, c: Content, mut fonts: nz.text.Fonts) needs { nz.text.Type } {
+    let (w, h, u) = (m.canvas[0], m.canvas[1], m.u())
+    let margin = 60.0 * u
+    b.beam = true
+    let (middle, near, slope, room): (f32, f32, f32, [f32; 4]) = (w / 2.0, 0.065 * w, 0.335, [margin, 0.1 * h, w - margin, 0.255 * h])
+    if m.tall() {
+        let tall = std.f32.min(0.3 * h, m.head[2])
+        let top = std.f32.min(0.347 * h, 0.69 * h - tall)
+        b.room = top + 0.32 * tall
+        b.aim = .Some(Aim { head: [w / 2.0, top], height: 0.2 * h, cover: [0.0, b.room, w, h] })
+    } else {
+        middle = if m.left { 0.714 * w } else { 0.286 * w }
+        near = 0.102 * w
+        slope = 0.23
+        let cover: [f32; 4] = [std.f32.max(middle - near - slope * h, 0.0), 0.0, std.f32.min(middle + near + slope * h, w), h]
+        b.aim = .Some(Aim { head: [middle, m.head[1]], height: 0.42 * h, cover })
+        room = if m.left { [margin, 0.083 * h, 0.52 * w, 0.42 * h] } else { [0.48 * w, 0.083 * h, w - margin, 0.42 * h] }
+    }
+    let foot = near + slope * (h + PAST)
+    b.video = [[middle - near, -PAST], [middle + near, -PAST], [middle + foot, h + PAST], [middle - foot, h + PAST]]
+    let .Some(title) = c.title else { return }
+    let wide = room[2] - room[0]
+    let words = m.words(mut fonts, "$title", Fit {
+        weight: WEIGHT, room: [wide, room[3] - room[1]], largest: (if m.tall() { 150.0 } else { 160.0 }) * u, smallest: 64.0 * u, lines: 3
+    })
+    let below = room[1] + words.height() + 16.0 * u
+    b.title = .Some((words, [room[0], room[1]]))
+    if c.note is .Some(note) {
+        let said = m.words(mut fonts, "$note", Fit { weight: SMALL_WEIGHT, room: [wide * 0.4, 100.0 * u], largest: 46.0 * u, smallest: 38.0 * u, lines: 2 })
+        b.note = .Some((said, [room[0], below]))
+    }
+}
+
+/// Puts title, note, cells and things into the band of the picture the video leaves, and says how far down they go.
+fn Maker.fill(mut m: Maker, mut b: Beat, band: [f32; 4], c: Content, mut fonts: nz.text.Fonts) -> f32 needs { nz.text.Type } fails { nz.model.Error } {
+    let (u, tall) = (m.u(), m.tall())
+    let margin = (if tall { 60.0 } else { 64.0 }) * u
+    let (left, top, right, bottom) = (band[0], band[1], band[2], band[3])
+    let (wide, high) = (right - left, bottom - top)
+    b.stage = band
+    if wide < 160.0 * u || high < 160.0 * u {
+        if c.title.is_some() || !c.cells.is_empty() { fail bad("${c.path}: the video leaves too little room for words; give it a smaller share") }
+        return bottom
+    }
+    let first = top + (if tall && top < 1.0 { 0.088 * m.canvas[1] } else { 60.0 * u })
+    let (columns, rows) = grid(c.cells, wide > high)
+    let drawn = c.cells.find_index({ one => one.draw.is_some() }).is_some()
+    let numbers = c.cells.find_index({ one => one.value.is_some() }).is_some()
+    let sizes: [f32; 2] = if drawn { [150.0, 240.0] } else if numbers { [120.0, 190.0] } else { [84.0, 132.0] }
+    let (least, each) = (u * sizes[0], u * sizes[1])
+    if c.cells.len() == 1 { each = each * 1.7 }
+    let inner = bottom - first
+    let lines = rows.to_f32()
+    let wanted: f32 = if c.cells.is_empty() {
+        0.0
+    } else if c.title.is_none() {
+        inner
+    } else if tall {
+        std.f32.max(std.f32.min(lines * each, inner * 0.66), std.f32.min(lines * least, inner * 0.75))
+    } else {
+        std.f32.min(0.63 * high, lines * 0.32 * high)
+    }
+    let things = if c.has_things && c.cells.is_empty() { 0.58 * inner } else { 0.0 }
+    let y = first
+    if c.title is .Some(title) {
+        let note_room = if c.note.is_some() { 64.0 * u } else { 0.0 }
+        let foot = 30.0 * u
+        let room: [f32; 2] = [wide - 2.0 * margin, std.f32.max(inner - wanted - things - note_room - foot, 70.0 * u)]
+        let largest = std.f32.min((if tall { 150.0 } else { 170.0 }) * u, m.given.size)
+        let words = m.words(mut fonts, "$title", Fit { weight: WEIGHT, room, largest, smallest: 52.0 * u, lines: 5 })
+        if !tall && c.cells.is_empty() && !c.has_things { y = std.f32.max(top + (high - words.height() - note_room) / 2.0, first) }
+        let (height, size) = (words.height(), words.size)
+        b.title = .Some((words, [left + margin, y]))
+        y += height
+        if c.note is .Some(note) {
+            let said = m.words(mut fonts, "$note", Fit {
+                weight: SMALL_WEIGHT, room: [room[0], 100.0 * u], largest: 46.0 * u, smallest: 38.0 * u, lines: if tall { 1 } else { 2 }
+            })
+            y += 14.0 * u
+            let height = said.height()
+            b.note = .Some((said, [left + margin, y]))
+            y += height
+        }
+        y += foot
+        if !c.cells.is_empty() || c.has_things {
+            m.needs(size, y)
+            y = std.f32.max(y, std.f32.min(m.given.foot, bottom - std.f32.max(wanted, things)))
+        } else {
+            m.needs(size, 0.0)
+        }
+    }
+    if !c.cells.is_empty() {
+        let from = if c.title.is_some() { y } else if tall { first } else { top }
+        let until = if tall { std.f32.min(bottom, from + std.f32.max(lines * each * 1.25, wanted)) } else { bottom }
+        m.cells(mut b, [left, from, right, until], c, (columns, rows), mut fonts)?
+        return until
+    }
+    if c.has_things {
+        b.stage = [left, if c.title.is_some() { y } else { top }, right, bottom]
+        if c.title.is_some() {
+            b.ground = if b.base == m.palette.main || b.base == m.palette.accent { m.palette.dark } else { m.palette.main }
+            b.cells = [Cell { rect: b.stage, color: b.ground }]
+        }
+        return bottom
+    }
+    y + 10.0 * u
+}
+
+priv fn decimals(value: f64) -> u64 {
+    if std.f64.fract(value).abs() < 1e-9 { return 0 }
+    let k: f64 = 1.0
+    for d in 1..4u64 {
+        k = k * 10.0
+        if (std.f64.round(value * k) / k - value).abs() < 1e-9 { return d }
+    }
+    2
+}
+
+/// The columns and rows of cells in a wide or a high band.
+priv fn grid(cells: Vec<CellSpec>, wide: bool) -> (u64, u64) {
+    let n = std.num.max(cells.len(), 1)
+    let drawn = cells.find_index({ c => c.draw.is_some() }).is_some()
+    let beside: [u64; 13] = [1, 1, 2, 3, 2, 3, 3, 4, 4, 3, 4, 4, 4]
+    let under: [u64; 13] = [1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3]
+    let columns = if !drawn { if n <= 5 { 1 } else { 2 } } else if wide { beside[std.num.min(n, 12)] } else { under[std.num.min(n, 12)] }
+    (columns, (n + columns - 1) / columns)
+}
+
+/// Whether all cells are amounts of one kind, which their fields then show.
+priv fn measured(cells: Vec<CellSpec>) -> bool {
+    if cells.len() < 2 { return false }
+    for c in cells {
+        if !(c.value is .Some(v) && v > 0.0) || c.of.is_some() || c.suffix != cells[0].suffix || c.prefix != cells[0].prefix { return false }
+    }
+    true
+}
+
+priv fn cell_color(k: u64, row: u64, columns: u64, measured: bool) -> str {
+    if columns == 1 { return if k % 2 == 0 { "main" } else { "light" } }
+    match (k + (if columns == 4 { 3 * row } else { 0 })) % 4 { 0 => "main", 1 => "dark", 2 => "accent", _ => "light" }
+}
+
+fn Maker.cells(
+    mut m: Maker, mut b: Beat, within: [f32; 4], c: Content, shape: (u64, u64), mut fonts: nz.text.Fonts
+) needs { nz.text.Type } fails { nz.model.Error } {
+    let (left, top, right, bottom) = (within[0], within[1], within[2], within[3])
+    let (columns, rows) = shape
+    let measured = measured(c.cells)
+    let most: f64 = 0.0
+    for one in c.cells { if one.value is .Some(v) { most = std.f64.max(most, v) } }
+    let high = (bottom - top) / rows.to_f32()
+    for k in 0..c.cells.len() {
+        let spec: view CellSpec = c.cells[k]
+        let (row, column) = (k / columns, k % columns)
+        let wide = (right - left) / std.num.min(c.cells.len() - row * columns, columns).to_f32()
+        let rect: [f32; 4] = [left + column.to_f32() * wide, top + row.to_f32() * high, left + (column + 1).to_f32() * wide, top + (row + 1).to_f32() * high]
+        let name: str = if spec.color is .Some(own) { own.clone() } else { cell_color(k, row, columns, measured) }
+        let .Some(color) = m.palette.named(name) else {
+            fail bad("${c.path}.cells[$k].color: dark, main, accent, light or #RRGGBB, not \"$name\"")
+        }
+        let draw: Option<Drawing> = .None
+        if spec.draw is .Some(d) { draw = .Some(read_drawing(Reading { clock: m.clock(), palette: m.palette, library: m.library }, d, "${c.path}.cells[$k].draw")?) }
+        let share: Option<f32> = .None
+        if spec.value is .Some(value) {
+            if spec.of is .Some(of) { if of > 0.0 { share = .Some(std.f64.clamp(value / of, 0.0, 1.0).to_f32()) } } else if measured { share = .Some((value / most).to_f32()) }
+        }
+        let cell = Cell { rect, color, share, text: if spec.text is .Some(t) { t.clone() } else { "" }, draw, at: c.times[k] }
+        m.fill_cell(mut cell, spec, columns, mut fonts)
+        b.cells.push(cell)
+    }
+    m.even_out(mut b, columns, mut fonts)
+}
+
+/// Puts a cell's number, words and drawing into its field.
+fn Maker.fill_cell(m: Maker, mut cell: Cell, spec: CellSpec, columns: u64, mut fonts: nz.text.Fonts) needs { nz.text.Type } {
+    let (u, rect) = (m.u(), cell.rect)
+    let pad: [f32; 2] = [(if columns == 1 { if m.tall() { 60.0f32 } else { 64.0f32 } } else { 26.0f32 }) * u, 22.0 * u]
+    let inside: [f32; 2] = [rect[2] - rect[0] - 2.0 * pad[0], rect[3] - rect[1] - 2.0 * pad[1]]
+    let low = inside[0] > 2.6 * inside[1]
+    let room: [f32; 2] = inside
+    let from: [f32; 2] = [rect[0] + pad[0], rect[1] + pad[1]]
+    if spec.value is .Some(value) {
+        let n = Counted {
+            value, decimals: spec.decimals ?? decimals(value), prefix: if spec.prefix is .Some(p) { p.clone() } else { "" }
+            suffix: if spec.suffix is .Some(s) { s.clone() } else { "" }, at: from
+        }
+        let shown = n.text(value)
+        let size: [f32; 2] = if low { [inside[0] * 0.5, inside[1]] } else { [inside[0], inside[1] * 0.62] }
+        let words = m.words(mut fonts, shown, Fit { weight: WEIGHT, room: size, largest: 320.0 * u, smallest: 30.0 * u, lines: 1 })
+        let wide = number_layout(mut fonts, m.large, shown, words.size).w
+        let fits = std.f32.min(size[0] / std.f32.max(wide, 1.0), 1.0)
+        n.size = words.size * fits
+        let height = words.height()
+        if low {
+            n.at[1] = rect[1] + (rect[3] - rect[1] - height) / 2.0
+            room = [inside[0] - wide * fits - 36.0 * u, inside[1]]
+            from[0] += wide * fits + 36.0 * u
+        } else {
+            room[1] = inside[1] - height - 8.0 * u
+            from[1] += height + 8.0 * u
+        }
+        cell.value = .Some(n)
+    }
+    let drawn = cell.draw.is_some()
+    if !cell.text.is_empty() {
+        let row = drawn && columns == 1
+        let sizes: [f32; 2] = if row { [36.0, 84.0] } else if drawn { [38.0, 48.0] } else if spec.value.is_some() { [30.0, 72.0] } else { [34.0, 112.0] }
+        let own: [f32; 2] = if row { [room[0] - 0.8 * inside[1], room[1]] } else if drawn { [room[0], std.f32.max(room[1] * 0.45, 48.0 * u)] } else { room }
+        let words = m.words(mut fonts, cell.text, Fit {
+            weight: if drawn && !row { SMALL_WEIGHT } else { WEIGHT }, room: own, largest: sizes[1] * u, smallest: sizes[0] * u, lines: if drawn { 2 } else { 3 }
+        })
+        if row || !drawn && (spec.value.is_none() || low) { from[1] = rect[1] + (rect[3] - rect[1] - words.height()) / 2.0 }
+        cell.words = .Some((words, from))
+    }
+    if !drawn { return }
+    let said: [f32; 2] = if cell.words is .Some(w) { [w.1[0] + w.0.width() + 14.0 * u, w.1[1] + w.0.height() + 4.0 * u] } else { [rect[0], rect[1]] }
+    let beside = std.f32.min((rect[2] - said[0]) * 1.1, (rect[3] - rect[1]) * 0.96)
+    let under = std.f32.min((rect[3] - said[1]) * 1.22, (rect[2] - rect[0]) * 0.86)
+    cell.place = if beside >= under {
+        [std.f32.max(rect[2] - 0.5 * beside, said[0] + 0.5 * beside), rect[3] - 0.46 * beside, beside]
+    } else {
+        [rect[2] - 0.56 * under, said[1] + 0.5 * under, under]
+    }
+}
+
+/// A number whose digits are all as wide.
+priv fn number_layout(mut fonts: nz.text.Fonts, family: str, text: str, size: f32) -> nz.graphics.text.TextLayout needs { nz.text.Type } {
+    let run = nz.graphics.text.Run { text: text.clone(), color: [1.0, 1.0, 1.0, 1.0], weight: WEIGHT }
+    nz.graphics.text.lay_out(mut fonts, [run], nz.graphics.text.TextStyle { tnum: true, ..style(family, size, 1.0) }, 1e5, .None)
+}
+
+/// Words of one row of cells read as one list, so they share the smallest size.
+fn Maker.even_out(m: Maker, mut b: Beat, columns: u64, mut fonts: nz.text.Fonts) needs { nz.text.Type } {
+    let (least, any, larger) = (std.f32.MAX, false, false)
+    for c in b.cells {
+        if c.value.is_some() { continue }
+        if c.words is .Some(w) {
+            if any && w.0.size != least { larger = true }
+            least = std.f32.min(least, w.0.size)
+            any = true
+        }
+    }
+    if !larger { return }
+    for c in mut b.cells {
+        if c.value.is_some() { continue }
+        let drawn = c.draw.is_some() && columns > 1
+        let from: Option<[f32; 2]> = if c.words is .Some(w) { .Some(w.1) } else { .None }
+        let .Some(from) = from else { continue }
+        let rect = c.rect
+        let smaller = m.words(mut fonts, c.text, Fit {
+            weight: if drawn { SMALL_WEIGHT } else { WEIGHT }, room: [rect[2] - 2.0 * from[0] + rect[0], rect[3] - rect[1]], largest: least
+            smallest: least * 0.98, lines: 3
+        })
+        if smaller.cut { continue }
+        let y = if drawn { from[1] } else { rect[1] + (rect[3] - rect[1] - smaller.height()) / 2.0 }
+        c.words = .Some((smaller, [from[0], y]))
+    }
+}
+
+/// A number of a thing, or the one Nuzky gives it.
+fn Maker.own(m: Maker, spec: Option<nz.graphics.three.expr.NumSpec>, usual: str, path: str) -> nz.graphics.three.expr.Num fails { nz.model.Error } {
+    let asked = if spec is .Some(s) { s.clone() } else { nz.graphics.three.expr.NumSpec.Text(usual.clone()) }
+    nz.graphics.three.expr.Num.of(asked, m.clock()) catch { e => fail at_path(path, e) }
+}
+
+fn Maker.things(mut m: Maker, spec: BeatSpec, path: str) -> nz.serde.Sorted<Thing> fails { nz.model.Error } {
+    let out = nz.serde.Sorted.new<Thing>()
+    if spec.things.len() > MAX_THINGS { fail bad("$path: at most $MAX_THINGS things; use count for copies") }
+    let ours: Vec<(str, Option<u64>)> = []
+    let taken: u64 = 0
+    for k in 0..spec.things.len() {
+        let at = "$path.things[$k]"
+        let t = ThingSpec.read(spec.things[k]) catch { e => fail at_path(at, e) }
+        let .Some(asked) = t.draw else { fail bad("$at: needs draw (${m.library.names()})") }
+        let draw = read_drawing(Reading { clock: m.clock(), palette: m.palette, library: m.library }, asked, "$at.draw")?
+        let look: Option<[f32; 2]> = .None
+        if t.look is .Some(v) && !(v is .Text(name) && name == "speaker") {
+            look = .Some(nz.graphics.scene.pair(v) catch { _ => fail bad("$at.look: \"speaker\" or [x, y]") })
+        }
+        let (x, y, size) = (m.own(t.x, "px", at)?, m.own(t.y, "py", at)?, m.own(t.size, "pw", at)?)
+        let turn = num(t.turn, 0.0, m.clock()) catch { e => fail at_path(at, e) }
+        let open = num(t.open, 1.0, m.clock()) catch { e => fail at_path(at, e) }
+        let count = std.num.clamp(t.count ?? 1, 1, MAX_COPIES)
+        let id: str = if t.id is .Some(own) { own.clone() } else { "${spec.things[k]}#$k" }
+        if !m.order.contains(id) { m.order.push(id.clone()) }
+        let first: Option<u64> = .None
+        if t.x.is_none() && t.y.is_none() {
+            first = .Some(taken)
+            taken += count
+        }
+        ours.push((id.clone(), first))
+        out.insert(id, Thing { draw, x, y, size, turn, open, count, look, slot: (0, 1) })
+    }
+    for (id, first) in ours { let _ = out.edit(id) { mut t => { t.slot = if first is .Some(place) { (place, taken) } else { (0, t.count) } } } }
+    out
+}

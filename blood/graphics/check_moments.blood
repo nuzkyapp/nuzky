@@ -1,0 +1,154 @@
+namespace nz.graphics.check
+
+/// Moments a graphic is checked at: its keyframes, then every `GRID` seconds, at most `MAX_MOMENTS` in all.
+priv const GRID: f64 = 0.25
+priv const MAX_MOMENTS: u64 = 64
+
+/// A track of a node's own motion: what it changes and how much counts as a change.
+@derive(Copy) struct Change { name: view str, track: view nz.graphics.anim.Track, least: f64 }
+
+priv fn push_changes(name: view str, tracks: Vec<nz.graphics.anim.Track>, least: f64, mut out: Vec<Change>) {
+    for k in 0..tracks.len() { out.push(Change { name, track: tracks[k], least }) }
+}
+
+priv fn push_change(name: view str, track: Option<nz.graphics.anim.Track>, least: f64, mut out: Vec<Change>) {
+    let .Some(one) = track else { return }
+    out.push(Change { name, track: one, least })
+}
+
+/// Every keyframe of the node's own motion.
+priv fn tracks(n: nz.graphics.layout.LNode) -> Vec<Change> from { n } {
+    let m: view nz.graphics.anim.Motion = n.motion
+    let out: Vec<Change> = []
+    push_changes("x", m.x, 8.0, mut out)
+    push_changes("y", m.y, 8.0, mut out)
+    push_changes("rotation", m.rotation, 5.0, mut out)
+    push_changes("scale", m.scale, 0.1, mut out)
+    push_changes("scaleX", m.sx, 0.1, mut out)
+    push_changes("scaleY", m.sy, 0.1, mut out)
+    push_changes("opacity", m.opacity, 0.5, mut out)
+    push_changes("tiltX", m.tilt_x, 5.0, mut out)
+    push_changes("tiltY", m.tilt_y, 5.0, mut out)
+    push_changes("blur", m.blur, 4.0, mut out)
+    push_changes("trim", m.trim, 0.5, mut out)
+    push_change("trim", m.trim_start, 0.5, mut out)
+    for k in 0..m.wipe.len() { out.push(Change { name: "wipe", track: m.wipe[k].0, least: 0.5 }) }
+    push_change("value", m.value, 0.0, mut out)
+    out
+}
+
+/// The spans of time the node's own motion changes it, in order.
+priv fn moves(n: nz.graphics.layout.LNode) -> Vec<(f64, f64)> {
+    let spans: Vec<(f64, f64)> = []
+    for c in tracks(n) {
+        let keys = c.track.keys.view_of()
+        for i in 1..keys.len { if (keys[i].value - keys[i - 1].value).abs() > 1e-9 { spans.push((keys[i - 1].at, keys[i].at)) } }
+    }
+    if n.motion.count is .Some(c) { spans.push((c.at, c.at + c.dur)) }
+    if n.motion.words is .Some(w) && n.content is .Text { tl, .. } { spans.push((w.start, w.end(tl.words.len()))) }
+    spans.sort_by { (a: (f64, f64), b: (f64, f64)) -> Ordering => nz.graphics.anim.order(a.0, b.0) }
+    spans
+}
+
+/// Where the track is farthest from the key before `i` on the way to that key.
+priv fn farthest(track: nz.graphics.anim.Track, i: u64) -> f64 {
+    let (a, b) = (track.keys[i - 1].at, track.keys[i].at)
+    let from = track.keys[i - 1].value
+    let (best, far) = (a, -1.0f64)
+    for step in 0..=32u64 {
+        let t = a + (b - a) * step.to_f64() / 32.0
+        let away = (track.at(t) - from).abs()
+        if away >= far {
+            best = t
+            far = away
+        }
+    }
+    best
+}
+
+priv fn moments(laid: nz.graphics.layout.Laid) -> Vec<f64> {
+    let end = std.f64.max(laid.duration - 1e-3, 0.0)
+    let keys: Vec<f64> = []
+    for n in nodes(laid.root) {
+        for m in moves(n) {
+            keys.push(m.0)
+            keys.push(m.1)
+        }
+        for c in tracks(n) {
+            if !turns_or_goes(c.name) { continue }
+            for i in 1..c.track.keys.len() {
+                let ease = c.track.keys[i].ease
+                if ease == "outBack" || ease == "spring" { keys.push(farthest(c.track, i)) }
+            }
+        }
+    }
+    keys.push(end)
+    let found = deduped([t for t in keys if t >= 0.0 && t <= end])
+    if found.len() > MAX_MOMENTS { found = [found[i] for i in spread_over(found.len(), MAX_MOMENTS)] }
+    let every = std.f64.floor(end / GRID).to_u64().saturating_add(1)
+    let grid = std.num.min(every, MAX_MOMENTS - found.len())
+    let step = if grid < every && grid > 1 { end / (grid - 1).to_f64() } else { GRID }
+    for i in 0..grid { if i.to_f64() * step <= end { found.push(i.to_f64() * step) } }
+    let all = deduped(move found)
+    if all.len() > MAX_MOMENTS { all.truncate(MAX_MOMENTS) }
+    all
+}
+
+priv fn turns_or_goes(name: view str) -> bool {
+    match name { "x" | "y" | "rotation" | "scale" | "scaleX" | "scaleY" | "tiltX" | "tiltY" => true, _ => false }
+}
+
+priv fn deduped(move times: Vec<f64>) -> Vec<f64> {
+    times.sort_by { (a: f64, b: f64) -> Ordering => nz.graphics.anim.order(a, b) }
+    let out: Vec<f64> = []
+    for t in times { if out.is_empty() || !((t - out[out.len() - 1]).abs() < 1e-3) { out.push(t) } }
+    out
+}
+
+/// The places of `count` of `all` things, spread evenly, the first and last among them.
+priv fn spread_over(all: u64, count: u64) -> Vec<u64> {
+    if all <= count || count < 2 { [i for i in 0..std.num.min(all, count)] } else { [i * (all - 1) / (count - 1) for i in 0..count] }
+}
+
+/// What is looked for in a graphic over time.
+enum Holds {
+    /// The text `at` reads whole at its strongest.
+    Reads { n: view nz.graphics.layout.LNode, top: f32 }
+    /// The plate stands whole and nothing in it shows.
+    Bare { n: view nz.graphics.layout.LNode, top: f32 }
+    /// Something in the plate shows.
+    Filled { n: view nz.graphics.layout.LNode }
+    /// The plate stands whole and what shows in it fills little of its room.
+    Sparse { n: view nz.graphics.layout.LNode, top: f32 }
+}
+
+/// Where what is looked for turns between `a` and `b`, to a millisecond.
+fn Graphic.switch(g: Graphic, a: f64, b: f64, what: Holds) -> f64 {
+    let (lo, hi) = (a, b)
+    let at_first = g.holds(what, a)
+    while hi - lo > 1e-3 {
+        let mid = (lo + hi) / 2.0
+        if g.holds(what, mid) == at_first { lo = mid } else { hi = mid }
+    }
+    hi
+}
+
+/// How long it holds over the moments, and when it first does.
+fn Graphic.span_of(g: Graphic, moments: Vec<f64>, what: Holds) -> (f64, Option<f64>) {
+    let marks: Vec<bool> = [g.holds(what, t) for t in moments]
+    let total: f64 = 0.0
+    let first: Option<f64> = if !marks.is_empty() && marks[0] { .Some(moments[0]) } else { .None }
+    for i in 1..moments.len() {
+        let (a, b) = (moments[i - 1], moments[i])
+        if marks[i - 1] && marks[i] {
+            total += b - a
+        } else if marks[i] {
+            let s = g.switch(a, b, what)
+            total += b - s
+            if first.is_none() { first = .Some(s) }
+        } else if marks[i - 1] {
+            total += g.switch(a, b, what) - a
+        }
+    }
+    (total, first)
+}
