@@ -154,5 +154,9 @@ pub fn films(folder: str) needs { ui.WindowHost, nz.sys.Fonts, std.sys.Clock, st
     f.d.hover("icon")?
     f.d.pass(650)
     f.take("tooltip")
+    f.d.motion = false
+    f.d.stage.no_picture(.Main, "still")
+    f.d.redraw()
+    let _ = f.d.shot("$folder/less-motion.png")
     f.d.close()
 }
