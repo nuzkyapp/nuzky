@@ -1,0 +1,52 @@
+namespace nz.mcp.zip
+
+/// What `unzip` and Python make of an archive written here, and what is read of one Python wrote.
+test "an archive opens elsewhere, and a damaged one says so" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (path, media) = ("${dir.path()}/a.zip", "${dir.path()}/media.bin")
+        let bytes = Vec.filled<u8>(2_500_000, 7)
+        bytes[1_300_000] = 9
+        nz.engine.files.write(media, bytes)?
+        nz.mcp.sounds.publish(path, { file => packed(file, media)? })?
+        let script = "import zipfile,sys,zlib\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\nprint([(i.filename,i.file_size) for i in z.infolist()], z.read('template.json').decode())\nw=zipfile.ZipFile(sys.argv[2],'w')\nw.writestr('x.txt','hello')\nf=w.open('big',mode='w',force_zip64=True); f.write(b'z'*10); f.close()\nw.close()\nopen(sys.argv[3],'wb').write(b'junk'+open(sys.argv[2],'rb').read())"
+        let python = std.sys.command("/usr/bin/python3")
+        for arg in ["-I", "-c", script, path.clone(), "${dir.path()}/b.zip", "${dir.path()}/c.zip"] { std.sys.arg(mut python, arg) }
+        let said = std.sys.Process.run(python)?
+        std.test.assert_msg(said.stdout == "[('media/1.bin', 2500000), ('template.json', 12)] {\"format\":1}\n", "${said.stdout} ${said.stderr}")
+
+        for name in ["b.zip", "c.zip"] {
+            std.test.assert_eq(name, all_of("${dir.path()}/$name", "x.txt")?, "hello")
+            std.test.assert_eq(name, all_of("${dir.path()}/$name", "big")?, "zzzzzzzzzz")
+        }
+        let whole = std.sys.Fs.read(path)?
+        whole[100] = 1
+        nz.engine.files.write(path, whole)?
+        std.test.assert_eq("a changed byte", why(path, "media/1.bin"), "Invalid checksum")
+        for len in [0u64, 21, 22, 100, 2_500_100, whole.len() - 1] {
+            nz.engine.files.write(path, whole.view_of()[0..len])?
+            assert why(path, "template.json").starts_with("invalid Zip archive")
+        }
+    }
+}
+
+priv fn packed(file: std.os.Fd, media: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let given = std.sys.Fs.open(media, .Read) catch { e => fail nz.mcp.io(e) }
+    defer std.sys.Fs.close_quiet(move given)
+    let p = Packing.new()
+    p.add_copy(file, "media/1.bin", given)?
+    p.add(file, "template.json", "{\"format\":1}")?
+    p.finish(file)?
+}
+
+priv fn all_of(path: str, name: str) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    let a = Archive.open(std.sys.Fs.open(path, .Read) catch { e => fail nz.mcp.io(e) })?
+    defer Archive.close(move a)
+    let .Some(e) = a.find(name) else { fail nz.mcp.failed("no $name") }
+    let out = std.bytes.Bytes.new()
+    a.read(e, { part => out.push_bytes(part) })?
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn why(path: str, name: str) -> str needs { std.sys.Fs } { nz.mcp.why_of(try all_of(path, name)) }

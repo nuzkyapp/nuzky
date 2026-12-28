@@ -1,0 +1,100 @@
+namespace nz.mcp.reels
+
+priv fn derived_of(project: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>) -> nz.mcp.transcript.Derived {
+    nz.mcp.transcript.Derived.new(project, sources.clone(), [])
+}
+
+priv fn proposal(from: u64, to: u64, title: str) -> ReelProposal { ReelProposal { from, to, title: title.clone(), why: "Why", score: 0.5 } }
+
+test "reel bounds match the plan and allow words inside a sentence" {
+    provide { nz.mcp.Editing, std.sys.SystemFs, std.Log.Null, nz.ff.Ff } {
+        let (project, sources) = nz.mcp.spoken()?
+        let words = sources.get("talk")?
+        for i in 0..words.len() {
+            words[i].start_us = 500_000 + i.to_i64() * 500_000
+            words[i].end_us = words[i].start_us + 400_000
+            words[i].text = std.text.replace(words[i].text, ".", ".“")
+        }
+        sources.insert("talk", words)
+        let derived = derived_of(project, sources)
+        let pause = nz.mcp.transcript.DEFAULT_PAUSE_US
+        project.reel_candidates = plan(project, derived, [proposal(0, 2, "First")], DEFAULT_MAX_DURATION_US, pause)?
+        let original = project.reel_candidates[0].clone()
+        let same = bounds(project, derived, original.id, 0, 2)?
+        assert same.duration_us == original.duration_us && same.hook == original.hook
+        let trimmed = bounds(project, derived, original.id, 1, 1)?
+        assert trimmed.from == 1 && trimmed.to == 1 && trimmed.start_us == 1_000_000 && trimmed.end_us == 1_400_000 && trimmed.hook == "word1"
+        assert trimmed.duration_us == length(project, derived, 1, 1, pause)?
+        assert trimmed.title == original.title && trimmed.why == original.why && trimmed.score == original.score
+        assert project.reel_candidates[0].from == 0
+    }
+}
+
+test "stopping make after the first reel leaves no file or edit" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dir = "${temp.path()}/reels"
+        std.sys.Fs.make_dir_all(dir)?
+        let store = nz.session.transcripts.TranscriptStore.at("${temp.path()}/transcripts")?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let (project, sources) = nz.mcp.spoken()?
+        let derived = derived_of(project, sources)
+        project.reel_candidates = plan(project, derived, [proposal(0, 2, "Reel 0"), proposal(3, 5, "Reel 3")], DEFAULT_MAX_DURATION_US, nz.mcp.transcript.DEFAULT_PAUSE_US)?
+        let (before, ids) = (project.clone(), project.reel_candidates.map({ c => c.id.clone() }))
+        let there = false
+        let stopped = try make("$dir/source.nuzky", project, derived, ids, .Crop, Finish {}, store, dir, { i =>
+            if i == 0 { Result<(), nz.model.Error>.Ok(()) } else {
+                there = nz.mcp.is_file("$dir/source-reel-1.nuzky")
+                Result<(), nz.model.Error>.Err(nz.mcp.failed("CANCELLED: stopped"))
+            }
+        }, { => false })
+        assert stopped is .Err(why) && why.message.starts_with("CANCELLED")
+        assert there && project == before && std.sys.Fs.list(dir)?.is_empty()
+
+        let (made, edits) = make("$dir/source.nuzky", project, derived, ids, .Blur, Finish {}, store, dir, { _ => .Ok(()) }, { => false })?
+        assert made.map({ m => m.path.clone() }) == ["$dir/source-reel-1.nuzky", "$dir/source-reel-2.nuzky"] && edits.len() == 2
+        assert forget(made, project) && std.sys.Fs.list(dir)?.is_empty()
+    } }
+}
+
+/// B-roll before and after the take stays out of a reel, and cropping scales a moving picture too.
+test "a reel drops the clips around its words and crops keyframes" {
+    provide { nz.mcp.Editing, std.sys.SystemFs, std.Log.Null, nz.ff.Ff } {
+        let (project, sources) = nz.mcp.spoken()?
+        let broll = nz.model.Asset {
+            id: "broll", name: "broll", path: "/private/tmp/broll.mov", duration_us: 6_000_000, width: 1920, height: 1080, ..project.assets[0].clone()
+        }
+        let _ = project.apply(.AddAssets { assets: [broll] })?
+        let _ = project.apply(.AddClip { asset_id: "broll", start_us: .Some(0), track_id: .None })?
+        let _ = project.apply(.AddClip { asset_id: "broll", start_us: .None, track_id: .None })?
+        sources.insert("broll", [])
+        // The take plays from 6 s to 16 s between the two pieces of B-roll, split inside word3 (9.5 to 9.9 s).
+        let take = project.tracks[0].clips[1].id.clone()
+        let _ = project.apply(.SplitClip { clip_id: take, at_us: 9_600_000 })?
+        let derived = derived_of(project, sources)
+        let keep = Keeping.span(3, 5, nz.mcp.transcript.DEFAULT_PAUSE_US)
+        let reel = cut(project, derived, keep, false, false, { => false })?.preview.clone()
+        assert reel.tracks[0].clips.all({ c => if c.content is .Media(m) { m.asset_id == "talk" } else { false } })
+        // The words, 80 ms before and 120 ms after them, and two 600 ms pauses down to 300 ms.
+        assert reel.duration_us() == 2_400_000 + 80_000 + 120_000 - 2 * 300_000
+
+        // Locks hold the source, not the reel: a locked title after the words would stay there and make the reel longer.
+        let locked = project.clone()
+        nz.mcp.change(mut locked, "{\"type\":\"addText\",\"startUs\":18000000,\"text\":\"Bye\",\"style\":{\"fontSize\":60.0,\"color\":\"#ffffff\"}}")?
+        for track in mut locked.tracks { track.locked = true }
+        let same = cut(locked, derived, keep, false, false, { => false })?.preview.clone()
+        assert same.duration_us() == reel.duration_us() && same.tracks.all({ t => !t.locked })
+
+        let wide = project.clone()
+        wide.tracks[0].clips[0].keyframes = [nz.model.Keyframe { t_us: 0, transform: std.Default.default<nz.model.Transform>(), ease: .Linear }]
+        frame(mut wide, .Crop)?
+        let fill = (1920.0f32 / 1080.0) / (1080.0f32 / 1920.0)
+        let clip = wide.tracks[0].clips[0].clone()
+        let near = if clip.content is .Media(m) { std.f32.abs(m.transform.scale - fill) < 0.0001 } else { false }
+        assert near && std.f32.abs(clip.keyframes[0].transform.scale - fill) < 0.0001
+    }
+}

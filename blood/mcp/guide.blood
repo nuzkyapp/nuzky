@@ -142,7 +142,7 @@ priv fn section(text: str, topic: Topic) -> Option<str> {
 }
 
 /// The creator's own rules come first: a client may cut instructions short, as Claude Code does after 4,096 characters.
-fn instructions(given: Option<nz.mcp.style.ForAgent>) -> str needs { nz.mcp.Native } {
+fn instructions(given: Option<nz.analysis.style.doc.ForAgent>) -> str needs { nz.mcp.Native } {
     let guide = "${opening()}\n\nThe rest of this guide is in topics, which get_guide lists. Before you first work on one, read it with get_guide(topics), several in one call."
     let .Some(style) = given else { return guide }
     let out = "This creator has their own editing style, and it wins over the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. If this text ends before \"End of the creator's style\", call get_style before you cut, caption or zoom.\n\n"
@@ -159,7 +159,7 @@ fn instructions(given: Option<nz.mcp.style.ForAgent>) -> str needs { nz.mcp.Nati
 }
 
 /// The creator's own rules for covers after the topic about them, where an agent about to make one reads them.
-fn with_covers(topics: Vec<str>, move text: str, given: Option<nz.mcp.style.ForAgent>) -> str {
+fn with_covers(topics: Vec<str>, move text: str, given: Option<nz.analysis.style.doc.ForAgent>) -> str {
     let .Some(style) = given else { return text }
     if style.covers.is_empty() || !topics.contains("cover") { return text }
     "$text\n\n## The creator's own rules for covers and thumbnails\n\nThey win over the guide. A rule that starts with what it is only for holds only there, and there it wins over one that always holds.\n\n${style.covers}"

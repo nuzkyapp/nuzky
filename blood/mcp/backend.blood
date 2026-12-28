@@ -405,9 +405,12 @@ fn Backend.tool_error(b: Backend, message: str) -> ToolResult {
 }
 
 /// The project with the paths of its media from the folder it lies in.
-fn Backend.media_project(b: Backend, project: nz.model.Project) -> nz.model.Project {
+fn Backend.media_project(b: Backend, project: nz.model.Project) -> nz.model.Project { with_full_paths(project, b.project_dir) }
+
+/// `project` with the paths of its media from `dir`, the folder it lies in.
+fn with_full_paths(project: nz.model.Project, dir: str) -> nz.model.Project {
     let whole = project.clone()
-    for asset in mut whole.assets { asset.path = join(b.project_dir, asset.path) }
+    for asset in mut whole.assets { asset.path = join(dir, asset.path) }
     whole
 }
 

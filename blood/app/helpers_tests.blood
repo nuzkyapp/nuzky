@@ -26,7 +26,7 @@ layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
 bundle Bench = {
     std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio,
     std.sys.Threads.Live, std.sys.SystemEnv, std.os.Libc, nz.sys.Sys, nz.sys.Http.Live, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.sys.Keychain.Live,
-    nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.style.Creator.WithoutStyle,
+    nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.style.Creator.Own,
     nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, nz.engine.Kept.Live, nz.mcp.Native, Native, Vars.Apart,
     nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak, nz.vision.Kept.Live,
     nz.mcp.Splitting, nz.vision.separate.Live,

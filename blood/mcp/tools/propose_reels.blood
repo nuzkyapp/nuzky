@@ -61,5 +61,21 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ProposeReels, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("propose_reels") }
+/// The candidates replace those not made yet, as one edit of the run. A retry with the same request_id after a failed save
+/// applies what was planned the first time.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ProposeReels, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("propose_reels", nz.mcp.json.of(args))])
+    if b.apply_again(args.run_id, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    let derived = b.said_in(state.project)
+    nz.mcp.transcript.check_key(state.project, derived, args.transcript_key)?
+    let from = nz.mcp.style.Defaults.read(state.project.template)
+    let pause = if args.shorten_pauses_us is .Some(us) { us } else { from.pause_us() ?? nz.mcp.transcript.DEFAULT_PAUSE_US }
+    let proposed = nz.mcp.reels.plan(state.project, derived, args.candidates, args.max_duration_us ?? nz.mcp.reels.DEFAULT_MAX_DURATION_US, pause)?
+    let candidates = state.project.reel_candidates.filter({ c => c.status is .Made })
+    for c in proposed { candidates.push(c.clone()) }
+    let response = from.note(nz.mcp.json.object([("candidates", nz.mcp.json.of(proposed))]))
+    b.apply_new(nz.mcp.PlannedEdit { run: args.run_id.clone(), request, arguments, edits: [.SetReelCandidates { candidates }], expect: state.unchanged(), response })?
+}

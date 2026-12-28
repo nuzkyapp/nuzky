@@ -196,14 +196,7 @@ priv fn place_effects(mut trial: Trial, ask: nz.mcp.params.MixSound, length: i64
             already.push(nz.mcp.json.object([("at_us", nz.mcp.json.int(moment.at_us)), ("sound", nz.mcp.json.text(asset.name)), ("already_there", nz.mcp.json.flag(true))]))
             continue
         }
-        let known = nz.mcp.sounds.existing(trial.project.assets, id)
-        if known is .None { known = nz.mcp.sounds.existing(assets, id) }
-        let asset = if known is .Some(asset) { asset.clone() } else {
-            if !id.contains(":") { fail nz.mcp.failed("SOUND_UNKNOWN: ${nz.mcp.json.quoted(id)} is none of ${families()}, nor an id from search_sounds") }
-            let made = nz.mcp.sounds.asset(id, cache, { => g.stopped() }, { _ => () })?
-            assets.push(made.clone())
-            made
-        }
+        let asset = sound_of(trial.project, mut assets, id, cache, mut g)?
         let .Some((volume, hit)) = effect_volume(asset, reference + over, cache, mut g)? else { continue }
         let start = moment.at_us - hit.at_us
         let (start_us, source_us) = (std.num.max(start, 0), std.num.max(-start, 0))
@@ -223,6 +216,17 @@ priv fn place_effects(mut trial: Trial, ask: nz.mcp.params.MixSound, length: i64
         trial.apply(edits)?
     }
     (placed, already)
+}
+
+/// The sound `id` as the project or `assets` has it, else fetched and added to those.
+priv fn sound_of(project: nz.model.Project, mut assets: Vec<nz.model.Asset>, id: str, cache: str, mut g: Going) -> nz.model.Asset
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if nz.mcp.sounds.existing(project.assets, id) is .Some(there) { return there.clone() }
+    if nz.mcp.sounds.existing(assets, id) is .Some(there) { return there.clone() }
+    if !id.contains(":") { fail nz.mcp.failed("SOUND_UNKNOWN: ${nz.mcp.json.quoted(id)} is none of ${families()}, nor an id from search_sounds") }
+    let made = nz.mcp.sounds.asset(id, cache, { => g.stopped() }, { _ => () })?
+    assets.push(made.clone())
+    made
 }
 
 /// The clip that plays one of the `same` sounds at `at_us` already.
