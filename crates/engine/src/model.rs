@@ -2748,9 +2748,9 @@ impl Project {
         let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
         let flipped = |c: &Clip| c.flips() != [false; 2];
         let closed = || self.closed().map(|(_, content)| content);
-        let look = self.caption_look.as_ref().map(|look| &look.style);
+        let mut looks = self.caption_look.iter().chain(closed().filter_map(|c| c.caption_look.as_ref()));
         let everything = || clips().chain(closed().flat_map(|c| c.clips()));
-        if everything().any(Clip::needs_format_18) || look.is_some_and(TextStyle::needs_format_18) {
+        if everything().any(Clip::needs_format_18) || looks.any(|look| look.style.needs_format_18()) {
             18
         } else if self.all_tracks().any(|t| t.locked) || clips().chain(closed().flat_map(|c| c.clips())).any(flipped) {
             17

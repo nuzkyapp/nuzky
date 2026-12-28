@@ -368,12 +368,15 @@ fn placement(
             // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
             let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
             let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
-            let ages = style.arrive_from.as_ref().and_then(|_| letter_ages(text, words, t_us - clip.start_us));
+            let mut ages = style.arrive_from.as_ref().and_then(|_| letter_ages(text, words, t_us - clip.start_us));
+            // A typewriter shows more and more of the text as it is laid out whole: key words on a line of their own
+            // would change places as the words around them come.
+            if end < text.len() && (style.arrive_from.is_some() || style.key_line().is_some()) {
+                ages.get_or_insert_with(|| vec![f32::MAX; text.len()])[end..].fill(-1.0);
+            }
             let text = match ages {
-                Some(ages) if end == text.len() => {
-                    text_renderer.render_arriving(text, &style, scale, wrap * scale, spoken, &keys, &ages)
-                }
-                _ => text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys),
+                Some(ages) => text_renderer.render_arriving(text, &style, scale, wrap * scale, spoken, &keys, &ages),
+                None => text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys),
             };
             ((text.image.width as f32 / text.scale, text.image.height as f32 / text.scale), Some(text.image))
         }
@@ -2646,35 +2649,54 @@ fn dimmed(image: Image, dim: f32, tint: [f32; 4]) -> Image {
     Image { data: Arc::new(data), ..image }
 }
 
+/// Whether `point` lies in `quad` or within half a pixel of it.
+fn holds(quad: &Quad, point: [f32; 2]) -> bool {
+    let sides = (0..4).map(|i| {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        let along = [b[0] - a[0], b[1] - a[1]];
+        let long = along[0].hypot(along[1]).max(1e-3);
+        (along[0] * (point[1] - a[1]) - along[1] * (point[0] - a[0])) / long
+    });
+    let (low, high) = sides.fold((f32::MAX, f32::MIN), |(low, high), side| (low.min(side), high.max(side)));
+    low >= -0.5 || high <= 0.5
+}
+
+/// How far a room is carried on past an edge of its picture at most, in shares of the picture.
+const MAX_ROOM: f32 = 2.5;
+
 /// The dimmed room of `layer` carried on past the edges of its picture, mirrored there, where the picture leaves some of
 /// the `w` by `h` frame empty: the person may stand lower or smaller without a bare edge around their room.
 fn room_around(layer: &Layer, w: u32, h: u32) -> Option<Layer> {
     let matte = layer.matte.as_ref().filter(|matte| matte.falloff > 0.0)?;
     let Fill::Footage(room) = &matte.fill else { return None };
     let shown = sub_quad(&layer.corners, layer.mask.map_or(WHOLE, |mask| mask.rect));
-    let reach = |axis: usize, side: u32| {
-        let ends = shown.map(|corner| corner[axis]);
-        ends.iter().copied().fold(f32::MAX, f32::min) <= 0.5
-            && ends.iter().copied().fold(f32::MIN, f32::max) >= side as f32 - 0.5
-    };
-    if reach(0, w) && reach(1, h) {
+    let frame = [[0.0, 0.0], [w as f32, 0.0], [w as f32, h as f32], [0.0, h as f32]];
+    if frame.iter().all(|&corner| holds(&shown, corner)) {
         return None;
     }
-    let (rw, rh) = (room.width as usize, room.height as usize);
-    let (left, top) = (rw / 2, rh / 2);
-    let mirrored = |at: usize, before: usize, side: usize| {
-        let at = at as isize - before as isize;
-        let side = side as isize;
-        (if at < 0 {
-            -1 - at
-        } else if at >= side {
-            2 * side - 1 - at
-        } else {
-            at
-        })
-        .clamp(0, side - 1) as usize
+    // How far past each edge of the picture the frame reaches, in shares of the picture, along both of its sides.
+    let [origin, across, _, down] = layer.corners;
+    let (u, v) = ([across[0] - origin[0], across[1] - origin[1]], [down[0] - origin[0], down[1] - origin[1]]);
+    let share = |p: [f32; 2], side: [f32; 2]| {
+        let long = side[0] * side[0] + side[1] * side[1];
+        ((p[0] - origin[0]) * side[0] + (p[1] - origin[1]) * side[1]) / long.max(1.0)
     };
-    let mut data = Vec::with_capacity(rw * rh * 16);
+    let past = |side: [f32; 2]| {
+        let reach = frame.iter().map(|&p| share(p, side)).map(|s| (-s).max(s - 1.0)).fold(0.0, f32::max);
+        (reach + 0.02).min(MAX_ROOM)
+    };
+    let (mut dx, mut dy) = (past(u), past(v));
+    let sideways = layer.uv_rotation % 180 == 90;
+    if sideways {
+        (dx, dy) = (dy, dx);
+    }
+    let (rw, rh) = (room.width as usize, room.height as usize);
+    let (left, top) = ((dx * rw as f32).ceil() as usize, (dy * rh as f32).ceil() as usize);
+    let mirrored = |at: usize, before: usize, side: usize| {
+        let at = (at as isize - before as isize).rem_euclid(2 * side as isize) as usize;
+        if at < side { at } else { 2 * side - 1 - at }
+    };
+    let mut data = Vec::with_capacity((rw + 2 * left) * (rh + 2 * top) * 4);
     for y in 0..rh + 2 * top {
         let row = mirrored(y, top, rh) * rw;
         for x in 0..rw + 2 * left {
@@ -2683,8 +2705,8 @@ fn room_around(layer: &Layer, w: u32, h: u32) -> Option<Layer> {
         }
     }
     let image = Image::new((rw + 2 * left) as u32, (rh + 2 * top) as u32, Arc::new(data));
-    let (mut dx, mut dy) = (left as f32 / rw as f32, top as f32 / rh as f32);
-    if layer.uv_rotation % 180 == 90 {
+    (dx, dy) = (left as f32 / rw as f32, top as f32 / rh as f32);
+    if sideways {
         (dx, dy) = (dy, dx);
     }
     Some(Layer {

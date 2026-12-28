@@ -15,7 +15,7 @@ use cosmic_text::{
 use crate::gpu::Image;
 use crate::model::{
     CaptionWord, KEYWORD_COLOR, LETTER_SPACING, LINE_SPACING, LetterCase, MAX_CANVAS_SIDE, TextAlign, TextStyle,
-    max_stroke_width, parse_color, unit_of, word_ranges,
+    key_words, max_stroke_width, parse_color, unit_of, word_ranges,
 };
 
 // Physical raster limits also bound legacy files, zoomed text, many lines and cache retention.
@@ -43,10 +43,12 @@ pub static MEASURE: LazyLock<Mutex<TextRenderer>> = LazyLock::new(|| Mutex::new(
 /// Heights are measured on a drawing this small, to within 4 px.
 const MEASURE_SCALE: f32 = 0.25;
 
-/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
-pub fn text_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
+/// How tall `text` draws in `style` with key words as its `words` have them, wrapped at `max_width`, in canvas pixels at
+/// scale 1.
+pub fn text_height(text: &str, words: &[CaptionWord], style: &TextStyle, max_width: f32) -> f32 {
+    let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
     let mut renderer = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let drawn = renderer.render(text, style, MEASURE_SCALE, max_width * MEASURE_SCALE);
+    let drawn = renderer.render_spoken(text, style, MEASURE_SCALE, max_width * MEASURE_SCALE, None, &keys);
     drawn.image.height as f32 / drawn.scale
 }
 
@@ -1085,6 +1087,14 @@ pub fn letter_ages(text: &str, words: &[CaptionWord], t_us: i64) -> Option<Vec<f
         None => from(0..text.len(), 0.0),
     }
     ages.iter().any(|age| *age < LETTER_COLOUR_S + 0.04).then_some(ages)
+}
+
+/// How many lines at least `text` takes when its key words stand on lines of their own.
+pub(crate) fn key_line_parts(text: &str, words: &[CaptionWord], style: &TextStyle) -> usize {
+    if style.key_line().is_none() {
+        return 1;
+    }
+    parts(text, &key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick))).len()
 }
 
 /// `text` in runs of key words and of the words between them, without the spaces around each; key words with only spaces

@@ -4,7 +4,7 @@ import { AlertTriangle, ChevronDown } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { isKeyed } from "../../lib/chromaKey";
 import { cutoutOf } from "../../lib/cutout";
-import { aiLocked, setBackground, useEditor, useJobs } from "../../lib/store";
+import { aiLocked, patchBlur, setBackground, useEditor, useJobs } from "../../lib/store";
 import type { Background, Clip } from "../../lib/types";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
 import { Button, ColorInput, Menu, ProgressBar, Section, Segmented, Slider, lockedProps, useLockReason } from "../ui";
@@ -122,7 +122,7 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
             step={1}
             unit="%"
             format={(v) => String(Math.round(v))}
-            onChange={(v) => set({ ...first, strength: v / 100 }, `${ids.join(",")}:background-blur`)}
+            onChange={(v) => patchBlur(ids, { strength: v / 100 }, `${ids.join(",")}:background-blur`)}
           />
           <Slider
             label="Dim the room"
@@ -133,14 +133,14 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
             step={1}
             unit="%"
             format={(v) => String(Math.round(v))}
-            onChange={(v) => set({ ...first, dim: v / 100 }, `${ids.join(",")}:background-dim`)}
+            onChange={(v) => patchBlur(ids, { dim: v / 100 }, `${ids.join(",")}:background-dim`)}
           />
           {(first.dim ?? 0) > 0 && (
             <ColorInput
               label="Room light"
               value={first.tint ?? ROOM_LIGHT}
               mixed={backgrounds.some((b) => b.type !== "blur" || (b.tint ?? ROOM_LIGHT) !== (first.tint ?? ROOM_LIGHT))}
-              onChange={(tint) => set({ ...first, tint }, `${ids.join(",")}:background-tint`)}
+              onChange={(tint) => patchBlur(ids, { tint }, `${ids.join(",")}:background-tint`)}
             />
           )}
         </>
