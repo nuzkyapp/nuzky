@@ -42,7 +42,7 @@ for line in sys.stdin:
 os._exit(0)
 "#
 
-priv linear struct Server { url: str, child: std.sys.IoChild }
+linear struct Server { url: str, child: std.sys.IoChild }
 
 priv fn Server.new(scripts: [str]) -> Server needs { std.sys.Process } fails { std.sys.IoError } {
     let command = std.sys.command("/usr/bin/env")
@@ -52,6 +52,13 @@ priv fn Server.new(scripts: [str]) -> Server needs { std.sys.Process } fails { s
     child.write_all("[${std.text.join(scripts.to_vec(), ",")}]\n")?
     let port = line_of(mut child)?
     Server { url: "http://127.0.0.1:$port/model.bin", child: move child }
+}
+
+/// A server that has nothing.
+fn Server.not_found() -> Server needs { std.sys.Process } fails { std.sys.IoError } {
+    let answers: Vec<str> = []
+    for _ in 0u64..20 { answers.push(script("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")) }
+    Server.new(answers)?
 }
 
 /// The next line the server says.
@@ -69,7 +76,7 @@ priv fn Server.resumed(mut s: Server) -> str fails { std.sys.IoError } {
     line_of(mut s.child)?
 }
 
-priv fn Server.close(move s: Server) needs { std.sys.Process } {
+fn Server.close(move s: Server) needs { std.sys.Process } {
     let Server { child, .. } = move s
     child.close_stdin()
     let _ = try child.close_exit()

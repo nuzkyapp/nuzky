@@ -322,7 +322,7 @@ priv fn installed_aligner(model: nz.analysis.AlignModel, stop: std.sync.Shared<s
 
 /// The word timing `model` in `dir`, downloaded if it is missing. None when it cannot be had: recognition then goes on as
 /// before, only a stop ends it.
-priv fn aligner(model: nz.analysis.AlignModel, dir: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> ()) -> Option<nz.analysis.Aligner>
+fn aligner(model: nz.analysis.AlignModel, dir: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> ()) -> Option<nz.analysis.Aligner>
     needs { nz.mcp.model_download.Downloading, nz.sys.Vars, std.Log, std.tasks.Tasks } fails { nz.model.Error } {
     let (url, to, integrity) = (nz.mcp.model_download.huggingface(model.url), nz.mcp.join(dir, model.file), integrity_of(model))
     let path = cancel.with({ flag => try nz.mcp.model_download.download(url, to, integrity, flag, { done => stage(.DownloadingAligner(done)) }) })

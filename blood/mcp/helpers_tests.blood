@@ -16,7 +16,7 @@ const THE_ID: str = "0123456789ab"
 bundle Bench = {
     std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio,
     std.sys.Threads.Live, std.sys.SystemEnv, std.os.Libc, nz.sys.Sys, nz.sys.Http.Live, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.sys.Keychain.Live,
-    nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.model.edit.Drawing.None, nz.mcp.style.Creator.WithoutStyle,
+    nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.style.Creator.WithoutStyle,
     nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, nz.engine.Kept.Live, Native,
 }
 
@@ -54,3 +54,36 @@ fn within(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } {
 
 /// Why something failed; empty when it did not.
 fn why_of<T: ?Discard>(result: Result<T, nz.model.Error>) -> str { if result is .Err(why) { why.full() } else { "" } }
+
+/// What editing a project in a test needs.
+bundle Editing = { std.sys.Random.Live, nz.session.RandomIds, nz.model.edit.Drawing.None }
+
+fn change(mut p: nz.model.Project, json: str) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error, std.json.Bad } {
+    let _ = p.apply(std.json.decode<nz.model.edit.EditCmd>(json)?)?
+}
+
+/// Puts a video of `duration_us` with sound on the main track, at its end without a place.
+fn put_recording(mut p: nz.model.Project, id: str, duration_us: i64, start_us: Option<i64>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let asset = nz.model.Asset {
+        id: id.clone(), name: id.clone(), path: "/private/tmp/$id.mov", kind: .Video, duration_us, width: 1080, height: 1920, fps: 30.0, has_audio: true,
+        credit: .None, part: .None, speech: .None,
+    }
+    let _ = p.apply(.AddAssets { assets: [asset] })?
+    let _ = p.apply(.AddClip { asset_id: id.clone(), start_us, track_id: .None })?
+}
+
+fn heard(start_us: i64, end_us: i64, text: str) -> nz.model.speech.Word { nz.model.speech.Word { start_us, end_us, text: text.clone(), probability: 0.95 } }
+
+/// A take of 10 s that says "word0 word1 word2. word3 …", a word every second from 0.5 s, each 0.4 s long.
+fn spoken() -> (nz.model.Project, Map<str, Vec<nz.model.speech.Word>>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let p = nz.model.Project.new("speech test")
+    put_recording(mut p, "talk", 10_000_000, .None)?
+    let words: Vec<nz.model.speech.Word> = []
+    for i in 0i64..8 {
+        let stop = if i % 3 == 2 { "." } else { "" }
+        words.push(heard(500_000 + i * 1_000_000, 900_000 + i * 1_000_000, "word$i$stop"))
+    }
+    let sources = Map.new<str, Vec<nz.model.speech.Word>>()
+    sources.insert("talk", words)
+    (p, sources)
+}

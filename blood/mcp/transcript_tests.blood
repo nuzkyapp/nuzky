@@ -1,0 +1,277 @@
+namespace nz.mcp.transcript
+
+priv fn range(start_us: i64, end_us: i64) -> nz.model.edit.TimeRange { nz.model.edit.TimeRange { start_us, end_us } }
+
+priv fn between(from: u64, to: u64) -> nz.analysis.Between { nz.analysis.Between { from, to } }
+
+priv fn texts(words: Vec<nz.model.speech.TimelineWord>) -> str { std.text.join(words.map({ w => w.text.clone() }), " ") }
+
+priv fn word_named(words: Vec<nz.model.speech.TimelineWord>, text: str) -> nz.model.speech.TimelineWord fails { nz.model.Error } {
+    for w in words { if w.text == text { return w.clone() } }
+    fail nz.mcp.failed("no word $text")
+}
+
+priv fn remove(mut p: nz.model.Project, move ranges: Vec<nz.model.edit.TimeRange>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = p.apply(.RippleDeleteRanges { ranges, keep_track_ids: .None })?
+}
+
+test "a model downloaded whole but not checked is still missing" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/models")?
+        std.sys.write_text("/models/model.gguf.part", std.text.repeat("0", 100))?
+        assert missing_model_bytes("/models/model.gguf", 100) == 1
+        std.sys.Fs.rename("/models/model.gguf.part", "/models/model.gguf")?
+        assert missing_model_bytes("/models/model.gguf", 100) == 0
+    }
+}
+
+test "only cuts of the speaker keep pauses apart" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        remove(mut p, [range(2_000_000, 2_400_000)])?
+        let derived = Derived.new(p, sources, [])
+        assert speech_joins(p, derived) == [2_000_000]
+        // B-roll under a voice-over: the words are another clip's.
+        for w in mut derived.words { w.clip_id = "voice" }
+        assert speech_joins(p, derived).is_empty()
+    }
+}
+
+test "a speaker looking for words is not cut at every pause" {
+    // Pauses of 700, 900 and 700 ms with a word between, a full stop, then a dead pause of 2 s.
+    let words: Vec<nz.model.speech.TimelineWord> = []
+    for (start_us, text) in [(0i64, "yes"), (1_000_000, "this"), (2_200_000, "structure"), (3_200_000, "stands."), (4_200_000, "And"), (6_500_000, "so")] {
+        words.push(nz.model.speech.TimelineWord {
+            start_us, end_us: start_us + 300_000, text: text.clone(), probability: 0.9, clip_id: "clip", asset_id: "asset", source_start_us: start_us,
+        })
+    }
+    let (first, second, third) = (range(400_000, 800_000), range(1_400_000, 2_100_000), range(2_600_000, 3_100_000))
+    let (sentence, dead) = (range(3_700_000, 4_000_000), range(4_700_000, 6_300_000))
+    // Only what lies 1.5 s from another cut goes, or is dead.
+    assert spread_out(words, [], [], [first, second, third, sentence, dead]) == [second, sentence, dead]
+    let four: Vec<nz.model.speech.TimelineWord> = words.clone()
+    four.truncate(4)
+    assert spread_out(four, [], [], [first, second, third]) == [second]
+    // Words that go always go, and nothing beside a cut made before.
+    let said = range(900_000, 1_350_000)
+    assert spread_out(words, [], [], [said, second]) == [said]
+    assert spread_out(words, [], [1_000_000], [first, second]).is_empty()
+    // The silence after the last word goes, and so does the one at a join.
+    let end = range(6_900_000, 7_500_000)
+    assert spread_out(words, [], [6_600_000], [end]) == [end]
+    words[2].clip_id = "other"
+    assert spread_out(words, [], [1_900_000], [second]) == [second]
+}
+
+priv fn delete_words(mut p: nz.model.Project, derived: Derived, from: u64, to: u64, kinds: [Option<nz.model.CutKind>]) -> nz.model.CutKind
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing, std.test.Asserts } fails { nz.model.Error } {
+    let ranges = tight_ranges(p, derived, .Some([between(from, to)]), CUT_LEVELS[2], false, [])?
+    let cuts = cut_kinds(derived, ranges, [], kinds)
+    std.test.assert_eq("cuts", cuts.len(), 1)
+    let kind = cuts[0].kind
+    let _ = p.apply(plan_speech_cut(p, derived, cuts)?.edit.clone())?
+    kind
+}
+
+/// A cut from the transcript keeps its kind and lists the words it took where it lies, also after a later cut moved it, with the
+/// project's corrections; once back, the words read live again and the cut is gone.
+test "a speech cut lists its words where it lies and comes back" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        p.word_corrections.push(nz.model.WordCorrection { asset_id: "talk", source_start_us: 3_500_000, original: "word3", text: "Fixed" })
+        let filler: Option<nz.model.CutKind> = .Some(.Filler)
+        let derived = Derived.new(p, sources.clone(), [])
+        assert delete_words(mut p, derived, 3, 4, [.None, .None, .None, filler, filler, .None, .None, .None])? == .Filler
+        derived = Derived.new(p, sources.clone(), [])
+        let views = cut_views(p, derived)
+        assert views.len() == 1 && views[0].kind == .Filler && views[0].words == ["Fixed", "word4"]
+        assert views[0].at_us == derived.words[2].end_us + AFTER_WORD_US
+
+        // A later cut before it moves it with the words around it; a pause shortened is a pause.
+        assert delete_words(mut p, derived, 0, 0, [])? == .Manual
+        derived = Derived.new(p, sources.clone(), [])
+        views = cut_views(p, derived)
+        assert views.len() == 2 && views[0].words == ["word0"]
+        assert views[1].at_us == derived.words[1].end_us + AFTER_WORD_US
+        assert cut_kinds(derived, [range(0, 100_000)], [], [])[0].kind == .Pause
+
+        let _ = p.apply(.RestoreSpeechCuts { ids: views.map({ v => v.id.clone() }) })?
+        derived = Derived.new(p, sources, [])
+        assert cut_views(p, derived).is_empty() && p.speech_cuts.is_empty()
+        assert texts(derived.words).starts_with("word0 word1 word2. Fixed word4 ")
+        assert p.duration_us() == 10_000_000
+    }
+}
+
+test "pauses and cuts never touch clips without words" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        // B-roll with ambient sound between two takes, and again on an overlay over the end.
+        let _ = p.apply(.SplitClip { clip_id: p.tracks[0].clips[0].id.clone(), at_us: 5_000_000 })?
+        nz.mcp.put_recording(mut p, "broll", 6_000_000, .Some(5_000_000))?
+        let main = p.tracks[0].clips.map({ c => (c.start_us, c.end_us()) })
+        std.test.assert_eq("clips", main, [(0, 5_000_000), (5_000_000, 11_000_000), (11_000_000, 16_000_000)])
+        let overlay = nz.model.Clip { id: "overlay", start_us: 14_000_000, ..p.tracks[0].clips[1].clone() }
+        p.tracks.push(nz.model.Track { id: "over", kind: .Video, name: "Overlay", clips: [overlay], translation: .None })
+        sources.insert("broll", [])
+        let derived = Derived.new(p, sources, [])
+        let found = tight_pauses(p, derived, Tightness.pauses(300_000))?
+        assert found.all({ f => f.end_us <= 5_000_000 || f.start_us >= 11_000_000 && f.end_us <= 16_000_000 })
+        // The take after the B-roll starts with 0.5 s of silence, not the 6.6 s since the last word.
+        assert found.contains(Pause { start_us: 11_000_000, end_us: 11_350_000, gap_us: 500_000, removes_us: 350_000 })
+        for ranges in [found.map({ f => range(f.start_us, f.end_us) }), tight_ranges(p, derived, .Some([between(4, 5)]), CUT_LEVELS[2], false, [])?] {
+            let cut = plan_cut(p, derived, ranges.clone())?
+            let clips = cut.preview.tracks[0].clips
+            let lengths: Vec<i64> = []
+            for c in clips { if c.content is .Media(m) && m.asset_id == "broll" { lengths.push(c.duration_us) } }
+            assert lengths == [6_000_000]
+            let over = cut.preview.tracks[1].clips
+            assert over[over.len() - 1].end_us() - clips[clips.len() - 1].end_us() == 4_000_000
+        }
+    }
+}
+
+/// A second take that speaks from its first moment: shortening the pause between the takes keeps its length next to the last word
+/// of the first take, not as a sliver of its end.
+test "a take that speaks at once leaves no sliver of the take before" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        nz.mcp.put_recording(mut p, "next", 3_000_000, .None)?
+        sources.insert("next", [nz.mcp.heard(0, 400_000, "next0"), nz.mcp.heard(1_000_000, 1_400_000, "next1")])
+        let derived = Derived.new(p, sources, [])
+        for deletes in [false, true] {
+            let delete: Option<Vec<nz.analysis.Between>> = if deletes { .Some([between(7, 7)]) } else { .None }
+            let cut = plan_cut(p, derived, tight_ranges(p, derived, delete, Tightness.pauses(300_000), true, [])?)?
+            assert cut.preview.tracks[0].clips.all({ c => c.duration_us >= 300_000 })
+            let words = nz.model.speech.map_words(cut.preview, derived.sources)
+            let gap = word_named(words, "next0")?.start_us - word_named(words, if deletes { "word6" } else { "word7" })?.end_us
+            std.test.assert_eq("gap", gap, if deletes { AFTER_WORD_US + BEFORE_WORD_US } else { 300_000 })
+        }
+        let cut = plan_cut(p, derived, tight_ranges(p, derived, .None, cut_level(1)?, true, [])?)?
+        let words = nz.model.speech.map_words(cut.preview, derived.sources)
+        assert cut.preview.tracks[0].clips.len() == 2
+        assert word_named(words, "next0")?.start_us - word_named(words, "word7")?.end_us == 800_000
+    }
+}
+
+/// The kept start of a word whose middle lies past the end of its clip is speech too: moving a pause cut onto the join must not
+/// swallow it.
+test "a kept piece of a word at the end of a take is not taken for a sliver" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        remove(mut p, [range(1_000_000, 10_000_000)])?
+        nz.mcp.put_recording(mut p, "next", 3_000_000, .None)?
+        sources.insert("talk", [nz.mcp.heard(200_000, 500_000, "first"), nz.mcp.heard(900_000, 1_300_000, "half")])
+        sources.insert("next", [nz.mcp.heard(0, 400_000, "next0"), nz.mcp.heard(1_000_000, 1_400_000, "next1")])
+        let derived = Derived.new(p, sources, [])
+        // "half" has its middle past the take's end, so only "first" is numbered in the take.
+        assert derived.words.count({ w => w.asset_id == "talk" }) == 1
+        let cut = plan_cut(p, derived, tight_ranges(p, derived, .None, Tightness.pauses(300_000), true, [])?)?
+        let plays = false
+        for c in cut.preview.tracks[0].clips {
+            if c.content is .Media(m) && m.asset_id == "talk" && m.source_in_us <= 900_000 && m.source_in_us + c.duration_us >= 1_000_000 { plays = true }
+        }
+        assert plays
+    }
+}
+
+/// The end of a word that an earlier cut left at the start of a clip, with a pause after it: shortening the pause keeps enough of
+/// it there that no clip of two frames is left.
+test "a kept piece of a word is no clip of its own" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        remove(mut p, [range(2_000_000, 4_500_000)])?
+        // The silence before "channel.", the pause up to the piece, and what is left of the one after it.
+        for (next, pauses) in [(5_140_000i64, 2u64), (6_500_000, 3)] {
+            sources.insert("talk", [
+                nz.mcp.heard(1_170_000, 1_590_000, "channel."), nz.mcp.heard(4_015_000, 4_580_000, "laptop."),
+                nz.mcp.heard(next, next + 260_000, "First"), nz.mcp.heard(next + 320_000, 10_000_000, "we"),
+            ])
+            let derived = Derived.new(p, sources.clone(), [])
+            let ranges = tight_ranges(p, derived, .None, cut_level(DEFAULT_CUT_LEVEL)?, true, [])?
+            std.test.assert_eq("pauses", ranges.len(), pauses)
+            let clips = plan_cut(p, derived, ranges)?.preview.tracks[0].clips.clone()
+            assert clips.all({ c => c.duration_us >= SLIVER_US })
+            assert clips.any({ c => match c.content { .Media(m) => m.source_in_us == 4_500_000, _ => false } })
+        }
+    }
+}
+
+test "every selection preserves whole words and keep equals delete" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        let derived = Derived.new(p, sources.clone(), [])
+        for mask in 0u64..256 {
+            let (keep, delete, left): (Vec<nz.analysis.Between>, Vec<nz.analysis.Between>, Vec<str>) = ([], [], [])
+            for i in 0u64..8 {
+                if (mask >> i) & 1 == 1 {
+                    keep.push(between(i, i))
+                    left.push(derived.words[i].text.clone())
+                } else {
+                    delete.push(between(i, i))
+                }
+            }
+            let ranges = speech_cut(p, derived, Asked { keep: .Some(keep), pause: .Some(PauseCut.every(300_000)) }, [])?.ranges.clone()
+            let other = speech_cut(p, derived, Asked { delete: .Some(delete), pause: .Some(PauseCut.every(300_000)) }, [])?.ranges.clone()
+            assert ranges == other
+            for r in ranges {
+                for edge in [r.start_us, r.end_us] { assert derived.words.all({ w => edge <= w.start_us || edge >= w.end_us }) }
+            }
+            let result = p.clone()
+            remove(mut result, ranges)?
+            let actual = nz.model.speech.map_words(result, sources)
+            assert actual.map({ w => w.text.clone() }) == left
+            assert actual.all({ w => w.end_us - w.start_us == 400_000 })
+        }
+    }
+}
+
+test "shorten pauses and trim edges" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        let derived = Derived.new(p, sources.clone(), [])
+        remove(mut p, tight_ranges(p, derived, .None, Tightness.pauses(300_000), true, [])?)?
+        let words = nz.model.speech.map_words(p, sources)
+        assert words[0].start_us == BEFORE_WORD_US
+        for i in 1..words.len() { assert words[i].start_us - words[i - 1].end_us == 300_000 }
+        assert p.duration_us() - words[words.len() - 1].end_us == AFTER_WORD_US
+    }
+}
+
+test "protect word fragments at clip boundaries and speed" {
+    provide { nz.mcp.Editing } {
+        for speed in [1.0f64, 0.5, 2.0] { for (word_start, word_end) in [(4_800_000i64, 5_400_000i64), (4_600_000, 5_200_000)] { for edge in [false, true] {
+            let (p, sources) = nz.mcp.spoken()?
+            let _ = p.apply(.SplitClip { clip_id: p.tracks[0].clips[0].id.clone(), at_us: 5_000_000 })?
+            for id in p.tracks[0].clips.map({ c => c.id.clone() }) { nz.mcp.change(mut p, "{\"type\":\"updateClip\",\"clipId\":\"$id\",\"speed\":$speed}")? }
+            let words: Vec<nz.model.speech.Word> = []
+            if !edge { words.push(nz.mcp.heard(4_000_000, 4_400_000, "before")) }
+            words.push(nz.mcp.heard(word_start, word_end, "whole"))
+            sources.insert("talk", words)
+            let derived = Derived.new(p, sources, [])
+            if word_start == 4_800_000 { assert derived.words[derived.words.len() - 1].start_us == (5_000_000.0 / speed).to_i64() }
+            let ranges = tight_ranges(p, derived, .None, Tightness.pauses(DEFAULT_PAUSE_US), true, [])?
+            let (from, to) = ((word_start.to_f64() / speed).to_i64(), (word_end.to_f64() / speed).to_i64())
+            assert ranges.all({ r => r.end_us <= from || r.start_us >= to })
+            remove(mut p, ranges)?
+            let audible: i64 = 0
+            for c in p.tracks[0].clips {
+                if c.content is .Media(m) {
+                    let end = m.source_in_us + std.f64.round(c.duration_us.to_f64() * m.speed.to_f64()).to_i64()
+                    audible += std.num.max(std.num.min(end, word_end) - std.num.max(m.source_in_us, word_start), 0)
+                }
+            }
+            std.test.assert_eq("heard of the word", audible, 600_000)
+        } } }
+    }
+}
+
+test "reject overlapping speech instead of cutting a word" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        sources.insert("talk", [nz.mcp.heard(500_000, 1_500_001, "word0"), nz.mcp.heard(1_500_000, 1_900_000, "word1")])
+        let derived = Derived.new(p, sources, [])
+        let why = nz.mcp.why_of(try tight_ranges(p, derived, .Some([between(1, 1)]), Tightness.pauses(300_000), true, []))
+        assert why.contains("OVERLAPPING_SPEECH")
+    }
+}

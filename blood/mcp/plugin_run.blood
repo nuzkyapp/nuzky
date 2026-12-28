@@ -245,8 +245,11 @@ fn start(host: nz.session.host.Host, owner: str, run: Option<str>, mode: Mode, m
 
 priv fn work_on(move job: Job) needs { nz.mcp.Around } {
     let Job { ticket, session, work, memories } = move job
-    let nz.mcp.Memories { session: kept, agent, engine, mcp, fonts } = move memories
-    provide { nz.session.Kept.Over(move kept), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+    let nz.mcp.Memories { session: kept, agent, engine, graphics, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move kept), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
         let cancel = ticket.cancel()
         let progress = ticket.progress()
         let result = try {
