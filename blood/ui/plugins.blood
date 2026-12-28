@@ -95,7 +95,7 @@ pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Plugins(m)) }
 priv const SETTINGS: str = "nuzky.plugins"
 
 /// Reads a value of the backend's as one of ours; None when it is something else.
-pub fn read<T: std.Json>(v: nz.serde.Value) -> Option<T> { let out = std.json.decode<T>(std.json.encode(v)) catch { _ => return .None }; .Some(move out) }
+pub fn read<T: std.Json>(v: nz.serde.Value) -> Option<T> { let out = std.json.decode<T>(std.json.encode(v)) catch { std.json.Bad { .. } => return .None }; .Some(move out) }
 
 /// The plugins' looks of a kind.
 pub fn looks(e: nz.ui.Editor, kind: nz.engine.plugin_effects.EffectKind) -> Vec<nz.ui.effects.Look> {
