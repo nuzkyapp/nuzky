@@ -160,6 +160,14 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .ApplyEdits { cmds, coalesce, expected_epoch, .. } => answer_of(b.apply(cmds, coalesce, expected_epoch))
         .Undo { steps, .. } => { let shown = b.project.undo_steps(steps ?? 1); b.history(shown) }
         .Redo { .. } => { let shown = b.project.redo(); b.history(shown) }
+        .PeekHistory { redo, .. } => match b.project.peek(redo) {
+            .None => .PeekHistory(.None)
+            .Some(peek) => {
+                let project = peek.project.to_owned()
+                let shown = project.show_change(b.project.project)
+                .PeekHistory(.Some(nz.session.HistoryPeek { label: peek.label.to_owned(), ai: peek.key is .Some(key) && key.starts_with("run:"), revision: b.revision, project, shown }))
+            }
+        }
         .OpenTimeline { timeline_id, .. } => {
             let _ = b.project.open(timeline_id) catch { nz.model.Error { message, .. } => return .Failed { message } }
             b.revision += 1

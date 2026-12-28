@@ -15,6 +15,9 @@ pub struct Hit<M> {
     pub keys: Vec<Key<M>> = []
     /// What the second click of a double click does, after the first did what a click does.
     pub twice: Option<M> = .None
+    /// What the wheel over it says, for a control with `twice` or a `hold` that lies on something the wheel moves: the wheel
+    /// reaches only the first of those under the pointer.
+    pub wheel: Option<fn(move Touch) -> M> = .None
     /// The controls that are one stop for Tab, and whether this one is where Tab lands.
     pub group: ui.Id = ui.Id.none()
     pub home: bool = false
@@ -51,7 +54,7 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
 }
 
 fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
-    let Hit { role, off, on, value, tip, space, keys, twice, group, home, skip, ring, ring_radius, size, axis: _ } = move how
+    let Hit { role, off, on, value, tip, space, keys, twice, wheel, group, home, skip, ring, ring_radius, size, axis: _ } = move how
     let outside = u.place()
     let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
         if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
@@ -83,7 +86,11 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
             let Key { key: pressed, shift, act: does } = move k
             u.v.on_key(pressed, ui.Mods { shift }, move does)
         }
-        if twice is .Some(msg) { u.v.on_input { move e => match e.kind { .Down { button, clicks } => if button == .Left && clicks == 2 { ui.Reply<Act<M>>.Send(.Say { msg: msg.clone() }) } else { .Pass }, _ => .Pass } } }
+        if twice is .Some(msg) { u.v.on_input { move e => match e.kind {
+            .Down { button, clicks } => if button == .Left && clicks == 2 { ui.Reply<Act<M>>.Send(.Say { msg: msg.clone() }) } else { .Pass }
+            .Wheel { dx, dy, precise } => if wheel is .Some(say) { .Send(.Say { msg: say(touch_of(e, .Wheel { dx, dy, precise })) }) } else { .Pass }
+            _ => .Pass
+        } } }
     }
     if !u.v.is_probe {
         if !dead || !skip { u.frame.stops.push(Stop { id: s.hit, group, home, layer: outside.layer }) }

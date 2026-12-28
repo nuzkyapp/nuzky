@@ -62,6 +62,8 @@ pub struct State {
     /// The clip the keyboard is on, so that it can move on when the clip is deleted.
     focused: Option<str> = .None
     cut_stop: Option<str> = .None
+    /// The cut the keyboard is on.
+    cut_focused: Option<str> = .None
     menu: Option<str> = .None
     stood: Vec<Stood> = []
     slides: Vec<Slide> = []
@@ -116,7 +118,7 @@ pub enum Msg {
     ClipKey { id: str, press: nz.ui.keys.Press }
     ClipPress { id: str }
     CutPress { id: str }
-    CutFocus { id: str }
+    CutFocus { id: Option<str> }
     Focused { id: Option<str> }
     Nudge { id: str, back: bool, second: bool }
     Restack { ids: Vec<str>, id: str, up: bool }
@@ -211,7 +213,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.screens.timeline.following = false
             if edge_scroll(mut e) { let o = e.screens.timeline.pointer; follow(mut e, o.x, o.y); keep_following(mut e) }
         }
-        .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x, zooms, shift)
+        .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x - e.screens.timeline.at.x, zooms, shift)
         .Pinch { by, x } => zoom_at(mut e, 1.0 + by, x - e.screens.timeline.at.x)
         .BarTo { across, start, at } => bar_to(mut e, across, start, at)
         .BarDone => e.screens.timeline.bar = .None
@@ -221,7 +223,10 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .ClipKey { id, press } => clip_key(mut e, id, press)
         .ClipPress { id } => e.select([id])
         .CutPress { id } => press_cut(mut e, id)
-        .CutFocus { id } => e.screens.timeline.cut_stop = .Some(id)
+        .CutFocus { id } => {
+            if id is .Some(own) { e.screens.timeline.cut_stop = .Some(own.clone()) }
+            e.screens.timeline.cut_focused = id
+        }
         .Focused { id } => {
             if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()) }
             e.screens.timeline.focused = id
