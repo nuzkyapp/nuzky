@@ -286,6 +286,8 @@ pub struct Editor {
     pub changed: Map<str, u64> = Map.new()
     /// Whether keys were used last rather than the pointer, so a control that goes hands the keyboard on.
     pub by_keyboard: bool = false
+    /// The tags of the toasts that show, as of the last message of the window.
+    pub toasts: Vec<str> = []
     /// Changes of one caption's look or place go to every caption of its track.
     pub all_captions: bool = true
     /// Jobs whose failure a screen tells itself, so the frame does not.

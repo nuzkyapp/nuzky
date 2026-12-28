@@ -88,7 +88,11 @@ fn Ui.held<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id, value: str) -> ui.
 
 /// A text field that sends its text at each change. `Enter` and the arrow keys go to `keys`; Esc is the window's.
 @inline
-pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str| -> M) {
+pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str| -> M) { u.paste_field(key, name, value, look, move keys, { t, _ => on(t) }) }
+
+/// The same that also tells whether what was pasted is now all of its text, for a field that acts on a pasted link at once.
+@inline
+pub fn Ui.paste_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str, bool| -> M) {
     let off = either(u.locked_by(), look.off)
     let dead = off is .Some(_)
     u.dimmed(dead)
@@ -102,7 +106,11 @@ pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
         let next = f.clone()
         let _ = next.apply_change(change)
         if next.value == f.value { Act<M>.Own { own: .Typed { id: hit, field: move next } } }
-        else { let text = next.value.clone(); .Both { own: .Typed { id: hit, field: move next }, msg: on(text) } }
+        else {
+            let text = next.value.clone()
+            let whole = change.operation is .Paste && std.text.trim(text) != "" && std.text.trim(text) == std.text.trim(change.text)
+            .Both { own: .Typed { id: hit, field: move next }, msg: on(text, whole) }
+        }
     }
     u.name_field(name)
     if dead { u.v.describe(ui.DISABLED, "") }
