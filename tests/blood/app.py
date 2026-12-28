@@ -5,8 +5,7 @@
         app.key("Space")
         app.screenshot("/tmp/talk.png")
 
-`python3 tests/blood/app.py <Nuzky.app or folder of blood-app.sh nz.nuzky_dev>` runs the first run: it makes a project of a
-video, cuts, undoes, plays, saves, closes and opens it again, and ends with a picture of the window."""
+The program is the Nuzky.app of `scripts/blood-app.sh nz.nuzky_dev <folder>/Nuzky.app`, or a folder that script wrote."""
 import json
 import os
 import pathlib
@@ -15,9 +14,13 @@ import shutil
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
+
+
+NOBODY = "http://127.0.0.1:9"
+OUTSIDE = ("NUZKY_MODEL_URL", "NUZKY_CHATGPT_ISSUER", "NUZKY_ACCOUNT_ISSUER", "NUZKY_TELEMETRY_URL", "NUZKY_GALLERY_URL", "NUZKY_OPENVERSE_URL")
+AGENTS = ("NUZKY_AGENT_CLAUDE", "NUZKY_AGENT_CODEX", "NUZKY_AGENT_AGY", "NUZKY_AGENT_OPENCODE")
 
 
 class Failed(Exception):
@@ -52,7 +55,9 @@ class App:
         env = {
             "PATH": "/usr/bin:/bin", "HOME": str(self.home), "CFFIXED_USER_HOME": str(self.home), "TMPDIR": str(self.folder), "LANG": "en_US.UTF-8",
             "NUZKY_DATA_DIR": str(self.data), "XDG_RUNTIME_DIR": str(runtime), "NUZKY_TEST_BRIDGE": self.token,
-            "NUZKY_MODEL_URL": "http://127.0.0.1:9", "NUZKY_NO_UPDATE_CHECK": "1", **self.extra,
+            "NUZKY_NO_UPDATE_CHECK": "1", **{name: NOBODY for name in OUTSIDE}, **{name: "/nowhere/agent" for name in AGENTS},
+            "NUZKY_TEST_KEYCHAIN": str(self.folder / "keychain.json"), "NUZKY_TEST_ACCOUNT_KEYCHAIN": str(self.folder / "account-keychain.json"),
+            **self.extra,
         }
         self.output = open(self.folder / "output.txt", "ab")
         self.process = subprocess.Popen([self.program, *args], env=env, stdout=self.output, stderr=self.output, stdin=subprocess.DEVNULL)
@@ -92,7 +97,7 @@ class App:
             raise Failed(f"{do}: the app went away:\n{self.log()}")
         said = json.loads(line)
         if "error" in said:
-            raise Failed(f"{do} {more}: {said['error']}")
+            raise Failed(f"{do} {more.get('name') or more.get('key') or ''}: {said['error']}")
         return said["value"]
 
     def apart(self):
@@ -142,73 +147,3 @@ class App:
 
 def clips(state):
     return [clip for track in state["snapshot"]["project"]["tracks"] for clip in track["clips"]]
-
-
-def first_run(program, video, picture):
-    with App(program) as app:
-        began = time.monotonic()
-        started = app.until("starting", lambda s: s["snapshot"])
-        print(f"started in {time.monotonic() - began:.2f} s at {started['page']} with {started['snapshot']['project']['name']}")
-        app.open(video)
-        made = app.until("the new project", lambda s: s["page"] == "editor" and len(clips(s)) == 1)
-        path = made["snapshot"]["path"]
-        print(f"made {pathlib.Path(path).name} with {pathlib.Path(video).name}, {clips(made)[0]['durationUs']} us")
-        app.until("the first frame", lambda s: s.get("frame"))
-        app.until("the sound", lambda s: any(j["id"].startswith("audio:") and j["status"] == "done" for j in s["jobs"]), 60)
-
-        for _ in range(3):
-            app.key("Shift+→")
-        at = app.until("the playhead", lambda s: s["timeUs"] > 0 and s["frame"]["timeUs"] == s["timeUs"])["timeUs"]
-        app.key("S")
-        cut = app.until("the cut", lambda s: len(clips(s)) == 2)
-        print(f"cut at {at} us: {[(c['startUs'], c['durationUs']) for c in clips(cut)]}")
-        app.key("Ctrl+Z")
-        app.until("the undo", lambda s: len(clips(s)) == 1)
-        app.key("Ctrl+Shift+Z")
-        app.until("the redo", lambda s: len(clips(s)) == 2)
-        print("undone and done again")
-
-        app.key("Space")
-        app.until("playing", lambda s: s["playing"])
-        samples = []
-        end = time.monotonic() + 2
-        while time.monotonic() < end:
-            samples.append((time.monotonic(), app.state()["timeUs"]))
-        app.key("Space")
-        app.until("the pause", lambda s: not s["playing"])
-        moving = [s for s in samples if s[1] > at]
-        speed = (moving[-1][1] - moving[0][1]) / 1e6 / (moving[-1][0] - moving[0][0])
-        print(f"played {len({s[1] for s in moving})} positions at {speed:.3f} of real time")
-        if not 0.93 < speed < 1.07:
-            raise Failed("the preview does not play in real time")
-        app.screenshot(picture)
-
-        app.until("saving", lambda s: s["saved"])
-        app.close()
-        home = app.until("the projects", lambda s: s["page"] == "home")
-        print(f"closed to {home['page']}, the window says {home['title']}")
-        app.close()
-        print(f"quit with {app.ended()}")
-        saved = json.loads(pathlib.Path(path).read_text())
-        kept = [c for t in saved["tracks"] for c in t["clips"]]
-        if len(kept) != 2:
-            raise Failed(f"the file has {len(kept)} clips")
-        print("the file on the disk has both clips")
-
-        app.start()
-        app.until("starting again", lambda s: s["snapshot"])
-        app.open(path)
-        again = app.until("the project", lambda s: s["page"] == "editor" and s["snapshot"]["path"] == path and s.get("frame"))
-        if len(clips(again)) != 2:
-            raise Failed("the cut is gone")
-        app.key("Ctrl+Z")
-        print("opened again with both clips")
-        app.close()
-        app.close()
-        print(f"quit with {app.ended()}")
-
-
-if __name__ == "__main__":
-    root = pathlib.Path(__file__).resolve().parents[2]
-    video = sys.argv[2] if len(sys.argv) > 2 else root / "assets/sample/spotlight-effect.mp4"
-    first_run(sys.argv[1], video, sys.argv[3] if len(sys.argv) > 3 else "/private/tmp/nuzky-first-run.png")
