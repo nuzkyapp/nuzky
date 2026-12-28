@@ -399,9 +399,21 @@
    {
     "description": "The clip's own picture blurred behind the person, 0 (lightest) to 1 (strongest).",
     "properties": {
+     "dim": {
+      "description": "How far the room's light is turned down, 0 to 1.",
+      "format": "float",
+      "type": "number"
+     },
      "strength": {
       "format": "float",
       "type": "number"
+     },
+     "tint": {
+      "description": "`#rrggbb` of the light left in it.",
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "type": {
       "const": "blur",
@@ -3943,6 +3955,31 @@
   ],
   "type": "string"
  },
+ "KeyLine": {
+  "properties": {
+   "size": {
+    "description": "Times the font size, 1 to 4.",
+    "format": "float",
+    "type": "number"
+   },
+   "upper": {
+    "type": "boolean"
+   },
+   "weight": {
+    "format": "uint16",
+    "maximum": 65535,
+    "minimum": 0,
+    "type": [
+     "integer",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "size"
+  ],
+  "type": "object"
+ },
  "Keyframe": {
   "properties": {
    "ease": {
@@ -3995,6 +4032,17 @@
    "color": {
     "description": "`#rrggbb` fill of the key words.",
     "type": "string"
+   },
+   "line": {
+    "anyOf": [
+     {
+      "$ref": "#/$defs/KeyLine"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "Key words on a line of their own."
    },
    "pick": {
     "anyOf": [
@@ -5380,6 +5428,13 @@
     "$ref": "#/$defs/TextAlign",
     "description": "Where the lines of a text with several lines line up; the layer stays where it is."
    },
+   "arriveFrom": {
+    "description": "`#rrggbb` the letters sharpen out of one by one, each word as it is said.",
+    "type": [
+     "string",
+     "null"
+    ]
+   },
    "background": {
     "default": null,
     "description": "`#rrggbbaa` box behind the text.",
@@ -5514,6 +5569,12 @@
      {
       "type": "null"
      }
+    ]
+   },
+   "arriveFrom": {
+    "type": [
+     "string",
+     "null"
     ]
    },
    "background": {

@@ -44,6 +44,9 @@ static const uint8_t how_to_3d_file[] = {
 static const uint8_t colour_fields_file[] = {
 #embed "../../../skills/nuzky-edit/colour-fields.md"
 };
+static const uint8_t noir_file[] = {
+#embed "../../../skills/nuzky-edit/noir.md"
+};
 static const uint8_t visual_plan_file[] = {
 #embed "../../../skills/nuzky-edit/visual-plan.md"
 };
@@ -85,6 +88,7 @@ static const struct {
     {"graphics-3d", graphics_3d_file, sizeof graphics_3d_file},
     {"how-to-3d", how_to_3d_file, sizeof how_to_3d_file},
     {"colour-fields", colour_fields_file, sizeof colour_fields_file},
+    {"noir", noir_file, sizeof noir_file},
     {"visual-plan", visual_plan_file, sizeof visual_plan_file},
     {"plugin-guide", plugin_guide_file, sizeof plugin_guide_file},
     {"thumbnail-presets", thumbnail_presets_file, sizeof thumbnail_presets_file},
