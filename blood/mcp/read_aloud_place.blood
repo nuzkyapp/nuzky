@@ -13,7 +13,7 @@ pub fn keep(made: Made, asked: str, voice: nz.vision.speak.Voice, transcripts: n
     std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e).context("Creating $folder") }
     let path = nz.mcp.join(folder, "voiceover-${nz.model.edit.Ids.new_id()}.wav")
     let sound = std.sys.Fs.read(made.path) catch { e => fail nz.mcp.io(e).context("Writing $path. Free some disk space and try again") }
-    std.sys.Fs.write(path, sound) catch { e => {
+    nz.engine.files.write(path, sound) catch { e => {
         nz.mcp.discard(path)
         fail nz.mcp.io(e).context("Writing $path. Free some disk space and try again")
     } }

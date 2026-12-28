@@ -44,13 +44,6 @@ pub shareable service Machine {
 priv const SIGINT: i32 = 2
 priv const SIGKILL: i32 = 9
 
-priv fn home_set() -> Option<str> needs { Sys } {
-    provide { std.mem.Arena } {
-        let name = std.ffi.CStr.from_str("HOME") catch { std.Malformed { .. } => return .None }
-        text_of(Sys.vars_get(name))
-    }
-}
-
 pub layer Machine.Live: Machine needs { Sys } {
     fn locale() -> Option<str> { text_of(Sys.machine_locale()) }
     fn memory() -> Option<u64> {
@@ -84,8 +77,7 @@ pub layer Machine.Live: Machine needs { Sys } {
         }
     }
     fn home() -> Option<str> {
-        let home = home_set() ?? ""
-        if home.is_empty() { home = text_of(Sys.machine_home()) ?? "" }
+        let home = text_of(Sys.machine_home()) ?? ""
         if home.is_empty() { .None } else { .Some(home) }
     }
     fn group_of(pid: u32) -> Option<u32> {

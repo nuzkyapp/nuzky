@@ -22,7 +22,7 @@ priv fn keep_png(rgba: [u8], w: u32, h: u32, name: str, cache_dir: str) -> str n
     std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
     let path = nz.mcp.join(folder, "$name-${nz.model.edit.Ids.new_id()}.png")
     let png = nz.engine.enhance.png(rgba, w, h) catch { why => fail why.to_model() }
-    std.sys.Fs.write(path, png) catch { e => fail nz.mcp.io(e) }
+    nz.engine.files.write(path, png) catch { e => fail nz.mcp.io(e) }
     path
 }
 

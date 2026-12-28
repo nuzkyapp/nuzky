@@ -402,7 +402,8 @@ pub fn sandbox_main() needs { Sandboxing } fails { nz.model.Error } {
 /// Reads the task; what it was read from is gone before the script starts.
 priv fn given_task() -> Task needs { std.sys.Stdio } fails { nz.model.Error } {
     let given = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch { e => fail nz.mcp.io(e) }
-    std.json.decode_bytes<Task>(given.view_of()) catch { e => fail nz.mcp.failed(nz.serde.message(e, given.view_of())) }
+    if nz.serde.syntax_error(given.view_of()) is .Some(why) { fail nz.mcp.failed(why) }
+    std.json.decode_bytes<Task>(given.view_of()) catch { e => fail nz.mcp.failed(nz.serde.explained(e, given.view_of())) }
 }
 
 /// Checks what the script asked for on the project and plans its tools.
