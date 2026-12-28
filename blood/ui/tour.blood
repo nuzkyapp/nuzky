@@ -40,6 +40,8 @@ pub struct State {
     edited: Option<str> = .None
     /// How long the video was when the step began.
     length: i64 = 0
+    /// The part of the step was scrolled into view, once it was there.
+    seen: bool = false
     serial: u64 = 0
 }
 
@@ -53,6 +55,8 @@ pub enum Msg {
     /// The edit's card was shown long enough.
     Watched { serial: u64 }
     FirstWord
+    /// The part the step points at came to show.
+    Seen
     /// The AI panel stands over the inspector while the step points at it.
     ClearInspector
     ConnectAi
@@ -164,6 +168,7 @@ fn show(mut e: nz.ui.Editor, step: Step) {
     e.screens.tour.undone = false
     e.screens.tour.word = .None
     e.screens.tour.length = e.duration_us()
+    e.screens.tour.seen = false
     if step is .Undo { follow_undo(mut e) }
     if step != .Duck { give_back_panel(mut e) }
     clear_inspector(mut e)
@@ -230,6 +235,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .End => end(mut e)
         .Redo => e.redo()
         .Watched { serial } => if serial == e.screens.tour.serial && e.screens.tour.step == .Some(.Watch) { show(mut e, if changed(e) { .Undo } else { .Play }) }
+        .Seen => if e.screens.tour.step is .Some(step) && !e.screens.tour.seen { e.screens.tour.seen = true; let part = target(e, step).key.clone(); e.cmds.show(part) }
         .ClearInspector => clear_inspector(mut e)
         .ConnectAi => { end(mut e); e.act(.GetSetUp { step: "ai" }) }
         .OwnVideo => { end(mut e); nz.ui.opening.pick(mut e, .Videos) }
@@ -273,10 +279,11 @@ priv fn agent_done(mut e: nz.ui.Editor) {
     }
     let run: Option<str> = .None
     for it in e.screens.agent.items { if it is .Run(r) { run = r.run_id.clone() } }
+    e.screens.tour.edited = run
     match e.screens.demo.outcome {
         .Some(.Stopped) => { e.screens.tour.stopped = true; take_keyboard(mut e) }
         .Some(.Failed) => show(mut e, .Ask)
-        _ => { e.screens.tour.edited = run; e.cmds.after(WATCH_AFTER_MS, me(.Watched { serial: e.screens.tour.serial })) }
+        _ => e.cmds.after(WATCH_AFTER_MS, me(.Watched { serial: e.screens.tour.serial }))
     }
 }
 
@@ -350,6 +357,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let t = target(e, step)
     let video = u.where_is("video-shown")
     let at = u.where_is(t.key)
+    if at is .Some(_) && !e.screens.tour.seen { u.tell(me(.Seen)) }
     let card = u.where_is("tour-card")
     // A dialog, a menu or the launcher over the editor owns the keys now: the tour steps aside and comes back after.
     if u.is_covered() && !e.play.full { return }

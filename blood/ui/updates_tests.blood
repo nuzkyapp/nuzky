@@ -429,6 +429,25 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         assert t.d.focused() == "tour-done"
         t.key("Esc")
         assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "" && !t.d.state.screens.agent.demo
+
+        t.backend.on(scripted)
+        t.say(nz.ui.tour.me(.Begin))
+        t.d.focus("ai-field")
+        t.key("Enter")
+        t.wait(800)
+        t.backend.begin_run("Tour edit")
+        t.settle()
+        t.backend.edit([.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 1_000_000, end_us: 1_500_000 }], keep_track_ids: .None }])?
+        t.settle()
+        t.backend.end_run("run-2", [nz.session.summary.RunChange { text: "Cut out 1 passage, 0.5 s in total", clip_ids: ["a"], at_us: .Some(1_000_000), timeline_id: .None }])
+        t.settle()
+        t.backend.on({ r => if r is .SampleRun { .. } { .Some(.Fail("CANCELLED: stopped")) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("tour").contains("You stopped it. What it changed so far stays")
+        t.click("tour-next")?
+        t.key("Ctrl+Z")
+        assert t.d.text("tour").contains("Undone. The video is back as it was.") && t.d.shows("tour-redo")
     }
 }
 
