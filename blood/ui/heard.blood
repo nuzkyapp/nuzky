@@ -8,6 +8,7 @@ fn Editor.hear(mut e: Editor, move event: nz.app.api.Event) {
             .Project => {
                 if transport.playing { e.close_item() }
                 e.playing = transport.playing
+                if e.awaits_later_seek(transport) { return }
                 e.time_us = transport.t_us
                 e.generation = .Some(transport.generation)
                 e.play.rate = transport.rate
