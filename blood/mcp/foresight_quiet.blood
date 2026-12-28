@@ -1,0 +1,369 @@
+/// Where a cut can go without cutting through a voice.
+namespace nz.mcp.foresight
+
+/// A cut is quiet when the sound right at it is this far under the speech around it, or within `ROOM_DB` of the quietest moment
+/// there, as a noisy room or street never gets quieter.
+priv const QUIET_DB: f64 = 20.0
+priv const ROOM_DB: f64 = 6.0
+/// A cut this close to the speech around it goes through the voice. The edges are already where it is quietest, so an agent has
+/// nothing to gain from hearing one that is only not silent.
+priv const VOICE_DB: f64 = 10.0
+/// How far an edge of a cut moves to find quiet.
+priv const SETTLE_US: i64 = 250_000
+/// What a cut must still take after its edges moved, to be worth making.
+priv const SHORTEST_CUT_US: i64 = 150_000
+/// How much sound on each side of a pause says how loud the speech and the room are: enough to hold a word, however much of the
+/// pause a slow pace keeps.
+priv const BESIDE_US: i64 = 1_000_000
+/// Pauses each thread listens to at least; an hour of talk has hundreds, and the Transcript panel waits for them.
+priv const LEAST_PER_THREAD: u64 = 8
+
+/// What listening on several threads needs.
+pub bundle Listening = { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff }
+
+/// Whether the sound of every heard file is prepared, so its level can be read.
+priv fn sound_ready(project: nz.model.Project, cache: str) -> bool needs { std.sys.Fs } {
+    let heard = nz.mcp.transcript.heard_assets(project)
+    for asset in project.assets {
+        if !heard.contains(asset.id) || !nz.model.audio.has_audio(asset) { continue }
+        if !nz.mcp.exists(nz.engine.audio.pcm_path(cache, asset)) { return false }
+    }
+    true
+}
+
+priv fn percentile(levels: Vec<f64>, percent: u64) -> f64 {
+    if levels.is_empty() { return 0.0 }
+    let sorted = levels.clone()
+    sorted.sort()
+    sorted[(sorted.len() - 1) * percent / 100]
+}
+
+/// How loud the speech among `levels` is.
+priv fn loud_level(levels: Vec<f64>) -> f64 { percentile(levels, 95) }
+
+priv fn quietest_of(levels: [f64]) -> f64 {
+    let least = std.f64.INFINITY
+    for level in levels { if level < least { least = level } }
+    least
+}
+
+/// The loudest level that is quiet beside `levels`.
+priv fn quiet_level(levels: Vec<f64>) -> f64 { std.f64.max(loud_level(levels) - QUIET_DB, quietest_of(levels) + ROOM_DB) }
+
+/// Whether `level` is a voice beside `levels`, rather than only not silent.
+priv fn in_voice(level: f64, levels: Vec<f64>) -> bool { level > quiet_level(levels) && level > loud_level(levels) - VOICE_DB }
+
+/// `ranges` with each edge that lies in sound moved to the nearest quiet moment beside it, or else the quietest: word times end
+/// before a drawn out word does and start after a breath. An edge only moves into what the cut takes, so nothing more goes, and
+/// never reaches one of `words`, a hesitation of `gone` or the join of two clips.
+pub fn settled(
+    project: nz.model.Project, words: [nz.model.speech.TimelineWord], gone: [nz.model.edit.TimeRange], move ranges: Vec<nz.model.edit.TimeRange>, cache: str,
+) -> Vec<nz.model.edit.TimeRange> needs { nz.engine.audio.Mixing } {
+    if ranges.is_empty() || !sound_ready(project, cache) { return ranges }
+    let around = Around.of(project, words, gone)
+    let speech = nz.mcp.inputs.Speech.of(project, cache)
+    let out: Vec<nz.model.edit.TimeRange> = []
+    for r in ranges {
+        let moved = nz.model.edit.TimeRange { start_us: around.quiet(mut speech, r.start_us, true), end_us: around.quiet(mut speech, r.end_us, false) }
+        out.push(if moved.end_us - moved.start_us >= SHORTEST_CUT_US { moved } else { r })
+    }
+    nz.mcp.inputs.Speech.close(move speech)
+    out
+}
+
+/// What an edge of a cut may not cross.
+priv struct Around {
+    end: i64
+    /// Where words and hesitations are.
+    said: Vec<(i64, i64)>
+    /// Where clips of any kind and where those of footage start and end.
+    edges: Set<i64>
+    footage: Vec<i64>
+}
+
+priv fn Around.of(project: nz.model.Project, words: [nz.model.speech.TimelineWord], gone: [nz.model.edit.TimeRange]) -> Around {
+    let around = Around { end: project.duration_us(), said: [], edges: Set.new<i64>(), footage: [] }
+    for w in words { around.said.push((w.start_us, w.end_us)) }
+    for g in gone { around.said.push((g.start_us, g.end_us)) }
+    for track in project.tracks {
+        for clip in track.clips {
+            for at in [clip.start_us, clip.end_us()] {
+                let _ = around.edges.insert(at)
+                if clip.content is .Media(_) { around.footage.push(at) }
+            }
+        }
+    }
+    around
+}
+
+/// Where the edge at `t` lies in quiet; the rest of the cut lies after it or, for its end, before it.
+priv fn Around.quiet(a: Around, mut speech: nz.mcp.inputs.Speech, t: i64, after: bool) -> i64 needs { nz.engine.audio.Mixing } {
+    if t <= 0 || t >= a.end || a.edges.contains(t) { return t }
+    let (low, high): (i64, i64) = (0, a.end)
+    for (start, end) in a.said {
+        if end <= t { low = std.num.max(low, end) }
+        if start >= t { high = std.num.min(high, start) }
+    }
+    for edge in a.footage {
+        if edge <= t { low = std.num.max(low, edge) }
+        if edge >= t { high = std.num.min(high, edge) }
+    }
+    low = if after { t } else { std.num.max(low, t - SETTLE_US) }
+    high = if after { std.num.min(high, t + SETTLE_US) } else { t }
+    let from = std.num.max(t - 300_000, 0)
+    let power: Option<Vec<f64>> = try speech.power(from, std.num.min(t + 300_000, a.end))
+    let .Some(power) = power else { return t }
+    let levels = nz.mcp.inputs.levels(power)
+    let limit = quiet_level(levels)
+    let here = ((t - from) / nz.mcp.inputs.LEVEL_BLOCK_US).to_u64()
+    if here >= levels.len() || levels[here] <= limit { return t }
+    let (near, least): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0..levels.len() {
+        let at = from + i.to_i64() * nz.mcp.inputs.LEVEL_BLOCK_US
+        if at < low || at > high { continue }
+        if least is .None || levels[i] < levels[least ?? 0] { least = .Some(i) }
+        if levels[i] <= limit && (near is .None || steps(i, here) < steps(near ?? 0, here)) { near = .Some(i) }
+    }
+    if near is .Some(i) { return from + i.to_i64() * nz.mcp.inputs.LEVEL_BLOCK_US }
+    if least is .Some(i) && levels[i] <= levels[here] - 3.0 { from + i.to_i64() * nz.mcp.inputs.LEVEL_BLOCK_US } else { t }
+}
+
+priv fn steps(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// `delete` with each range that would cut through a voice moved along the words to where the same text goes between two quiet
+/// moments: of "And one is, and one is" either "And one is" or "one is, and" can go, and what is left reads the same. A range
+/// without such a place stays, and ranges that touch are one cut, so they move as one.
+pub fn in_quiet(project: nz.model.Project, words: [nz.model.speech.TimelineWord], delete: Vec<nz.analysis.Between>, cache: str) -> Vec<nz.analysis.Between>
+    needs { nz.engine.audio.Mixing } {
+    if delete.any({ r => r.from > r.to || r.to >= words.len }) || !sound_ready(project, cache) { return delete.clone() }
+    let sorted = delete.clone()
+    sorted.sort_by_key({ r => (r.from, r.to) })
+    let moved: Vec<nz.analysis.Between> = []
+    for r in sorted {
+        let last = moved.len()
+        if last > 0 && r.from <= moved[last - 1].to + 1 { moved[last - 1].to = std.num.max(moved[last - 1].to, r.to) } else { moved.push(r) }
+    }
+    let gaps = Voices { voiced: Map.new<u64, bool>(), end: project.duration_us() }
+    let speech = nz.mcp.inputs.Speech.of(project, cache)
+    for i in 0..moved.len() {
+        if gaps.are_clear(mut speech, words, moved[i]) { continue }
+        for place in elsewhere(words, moved, i) {
+            if gaps.are_clear(mut speech, words, place) {
+                moved[i] = place
+                break
+            }
+        }
+    }
+    nz.mcp.inputs.Speech.close(move speech)
+    moved
+}
+
+/// Where else the same text could go in place of range `i`, the nearest first. Up to words that go anyway: beside them the two
+/// would be one cut, and past them other words would be left.
+priv fn elsewhere(words: [nz.model.speech.TimelineWord], moved: Vec<nz.analysis.Between>, i: u64) -> Vec<nz.analysis.Between> {
+    let (from, to) = (moved[i].from, moved[i].to)
+    let places: Vec<nz.analysis.Between> = []
+    for k in 1..=from {
+        let r = nz.analysis.Between { from: from - k, to: to - k }
+        if !is_same(words, r.from, r.to + 1) || !is_free(moved, i, r) { break }
+        places.push(r)
+    }
+    for k in 1..words.len - to {
+        let r = nz.analysis.Between { from: from + k, to: to + k }
+        if !is_same(words, r.from - 1, r.to) || !is_free(moved, i, r) { break }
+        places.push(r)
+    }
+    places.sort_by_key({ r => steps(r.from, from) })
+    places
+}
+
+priv fn is_same(words: [nz.model.speech.TimelineWord], a: u64, b: u64) -> bool {
+    a < words.len && b < words.len && words[a].clip_id == words[b].clip_id && nz.unicode.trim(words[a].text) == nz.unicode.trim(words[b].text)
+}
+
+priv fn is_free(moved: Vec<nz.analysis.Between>, i: u64, r: nz.analysis.Between) -> bool {
+    for j in 0..moved.len() { if j != i && !(moved[j].to + 1 < r.from || r.to + 1 < moved[j].from) { return false } }
+    true
+}
+
+/// The gaps between words that were listened to.
+priv struct Voices { voiced: Map<u64, bool>, end: i64 }
+
+priv fn Voices.are_clear(mut v: Voices, mut speech: nz.mcp.inputs.Speech, words: [nz.model.speech.TimelineWord], r: nz.analysis.Between) -> bool
+    needs { nz.engine.audio.Mixing } { !v.is_voiced(mut speech, words, r.from) && !v.is_voiced(mut speech, words, r.to + 1) }
+
+/// Whether a voice fills all of the gap before word `i`, so no edge there lies in quiet.
+priv fn Voices.is_voiced(mut v: Voices, mut speech: nz.mcp.inputs.Speech, words: [nz.model.speech.TimelineWord], i: u64) -> bool needs { nz.engine.audio.Mixing } {
+    if i == 0 || i >= words.len || words[i - 1].clip_id != words[i].clip_id { return false }
+    if v.voiced.lookup(i) is .Some(known) { return known }
+    let (end, start) = (words[i - 1].end_us, words[i].start_us)
+    let (a, b) = (std.num.min(end, start), std.num.max(end, start))
+    let from = std.num.max(a - BESIDE_US, 0)
+    let power: Option<Vec<f64>> = try speech.power(from, std.num.min(b + BESIDE_US, v.end))
+    let found = if power is .Some(power) {
+        let levels = nz.mcp.inputs.levels(power)
+        let first = std.num.min(((a - from) / nz.mcp.inputs.LEVEL_BLOCK_US).to_u64(), levels.len())
+        let last = std.num.min(((b - from) / nz.mcp.inputs.LEVEL_BLOCK_US).to_u64() + 1, levels.len())
+        let quietest = quietest_of(levels.view_of()[first..last])
+        quietest != std.f64.INFINITY && in_voice(quietest, levels)
+    } else { false }
+    v.voiced.insert(i, found)
+    found
+}
+
+/// What a pause is listened to with: only the clips that say the words, so music beside them is no voice.
+priv struct Ear {
+    speaking: nz.model.Project
+    cache: str
+    /// Where the words and the hesitations that go are.
+    taken: Vec<nz.model.edit.TimeRange>
+    /// Where the clips that say the words are.
+    spans: Vec<(i64, i64)>
+    end: i64
+}
+
+/// What `ranges` cut once no pause among them is cut in the middle of a voice, such as an "uh" recognition did not write: the
+/// louder edge moves further into the pause until both sides meet in quiet, or else clear of the voice, and none is a pause
+/// without room for that, which stays whole. A range that takes one of `words` or a hesitation of `gone` was chosen, so it is cut
+/// as asked.
+pub fn clear_of_voice(
+    project: nz.model.Project, words: [nz.model.speech.TimelineWord], gone: [nz.model.edit.TimeRange], ranges: [nz.model.edit.TimeRange], cache: str,
+) -> Vec<Option<nz.model.edit.TimeRange>> needs { Listening } {
+    let as_asked: Vec<Option<nz.model.edit.TimeRange>> = []
+    for r in ranges { as_asked.push(.Some(r)) }
+    if ranges.len == 0 || !sound_ready(project, cache) { return as_asked }
+    let ear = Ear { speaking: project.clone(), cache: cache.clone(), taken: [], spans: [], end: project.duration_us() }
+    let speaks = nz.mcp.transcript.clips_of(words)
+    for t in 0..ear.speaking.tracks.len() { ear.speaking.tracks[t].clips.retain({ c => speaks.contains(c.id) }) }
+    for track in ear.speaking.tracks { for clip in track.clips { ear.spans.push((clip.start_us, clip.end_us())) } }
+    for w in words { ear.taken.push(nz.model.edit.TimeRange { start_us: w.start_us, end_us: w.end_us }) }
+    for g in gone { ear.taken.push(g) }
+    let threads = nz.ff.processors().to_u64()
+    let share = std.num.max((ranges.len + threads - 1) / threads, LEAST_PER_THREAD)
+    if ranges.len <= share { return ear.listen(ranges) }
+    listen_apart(ear, ranges, share)
+}
+
+priv linear struct Listener { ear: std.sync.Shared<Ear>, ranges: Vec<nz.model.edit.TimeRange>, kept: nz.engine.Handle }
+
+priv fn listen_apart(move ear: Ear, ranges: [nz.model.edit.TimeRange], share: u64) -> Vec<Option<nz.model.edit.TimeRange>> needs { Listening } {
+    let shared = std.sync.Shared.new(ear)
+    let threads = std.Vec.new_linear<std.sys.Thread<Vec<Option<nz.model.edit.TimeRange>>>>()
+    let out: Vec<Option<nz.model.edit.TimeRange>> = []
+    let from: u64 = 0
+    while from < ranges.len {
+        let to = std.num.min(from + share, ranges.len)
+        let part = Listener { ear: shared.share(), ranges: ranges[from..to].to_vec(), kept: nz.engine.Kept.share() }
+        match move std.sys.Thread.spawn(move part, .{ name: .Some("nuzky-listen") }, { move part => listen(move part) }) {
+            .Ok(thread) => threads.push_linear(move thread)
+            .Err(refused) => {
+                // Without a thread this one listens, once those before it are done, so the answers stay in their order.
+                while !threads.is_empty_linear() { if move threads.try_remove(0) is .Some(t) { out.append_move(std.sys.Thread.join(move t)) } }
+                let std.sys.Thread.SpawnError { arg, .. } = move refused
+                out.append_move(listen(move arg))
+            }
+        }
+        from = to
+    }
+    std.Vec.drain_with(move threads, { move t => out.append_move(std.sys.Thread.join(move t)) })
+    std.sync.Shared.release(move shared)
+    out
+}
+
+priv fn listen(move part: Listener) -> Vec<Option<nz.model.edit.TimeRange>> needs { std.sys.Fs } {
+    let Listener { ear, ranges, kept } = move part
+    let heard = provide { nz.engine.Kept.Over(move kept) } { ear.with({ ear => ear.listen(ranges) }) }
+    std.sync.Shared.release(move ear)
+    heard
+}
+
+priv fn Ear.listen(e: Ear, ranges: [nz.model.edit.TimeRange]) -> Vec<Option<nz.model.edit.TimeRange>> needs { nz.engine.audio.Mixing } {
+    let speech = nz.mcp.inputs.Speech.of(e.speaking, e.cache)
+    let out: Vec<Option<nz.model.edit.TimeRange>> = []
+    for r in ranges { out.push(e.clear(mut speech, r)) }
+    nz.mcp.inputs.Speech.close(move speech)
+    out
+}
+
+/// The level of all of `parts` together, in dBFS.
+priv fn level(parts: [[f64; 2]]) -> f64 {
+    let sum: f64 = 0.0
+    for part in parts { sum += part[0] + part[1] }
+    10.0 * std.f64.log10(std.f64.max(sum / (parts.len * 2).to_f64(), 1e-12))
+}
+
+/// The levels of `power`, which starts at `from`, where a clip speaks: elsewhere there is no room to hear either, only the silence
+/// of the mix.
+priv fn Ear.heard(e: Ear, power: Vec<f64>, from: i64) -> Vec<f64> {
+    let spoken: Vec<f64> = []
+    for i in 0..power.len() {
+        let t = from + i.to_i64() * nz.mcp.inputs.LEVEL_BLOCK_US
+        if e.spans.any({ s => s.0 <= t && t < s.1 }) { spoken.push(power[i]) }
+    }
+    nz.mcp.inputs.levels(spoken)
+}
+
+priv fn Ear.clear(e: Ear, mut speech: nz.mcp.inputs.Speech, r: nz.model.edit.TimeRange) -> Option<nz.model.edit.TimeRange> needs { nz.engine.audio.Mixing } {
+    if e.taken.any({ t => t.start_us < r.end_us && r.start_us < t.end_us }) { return .Some(r) }
+    let (from, to) = (std.num.max(r.start_us - BESIDE_US, 0), std.num.min(r.end_us + BESIDE_US, e.end))
+    let before: Option<Vec<f64>> = try speech.power(from, r.start_us)
+    let after: Option<Vec<f64>> = try speech.power(r.end_us, to)
+    let .Some(before) = before else { return .Some(r) }
+    let .Some(after) = after else { return .Some(r) }
+    let beside = e.heard(before, from)
+    beside.append_move(e.heard(after, r.end_us))
+    let loud = loud_level(beside)
+    let quiet = std.f64.max(loud - QUIET_DB, percentile(beside, 10) + ROOM_DB)
+    let outside = std.f64.max(quiet, loud - VOICE_DB)
+    let n = before.len()
+    if beside.is_empty() || level([[before[n - 2], before[n - 1]], [after[0], after[1]]]) <= outside { return .Some(r) }
+    let power: Option<Vec<f64>> = try speech.power(from, to)
+    let .Some(power) = power else { return .Some(r) }
+    e.meet_in_quiet(power, r, from, quiet, outside)
+}
+
+priv fn block_at(t: i64, from: i64, most: u64) -> u64 { std.num.min((std.num.max(t - from, 0) / nz.mcp.inputs.LEVEL_BLOCK_US).to_u64(), most) }
+
+/// `r` with its edges moved into the pause until they meet no louder than `quiet`, or else than `outside`, by the `power` from
+/// `from` on.
+priv fn Ear.meet_in_quiet(e: Ear, power: Vec<f64>, r: nz.model.edit.TimeRange, from: i64, quiet: f64, outside: f64) -> Option<nz.model.edit.TimeRange> {
+    let (first, last) = (block_at(r.start_us, from, power.len()), block_at(r.end_us, from, power.len()))
+    // No edge leaves its clip, or a sliver of it would stay beside the cut.
+    let (next, previous): (Option<i64>, Option<i64>) = (.None, .None)
+    for (start, end) in e.spans {
+        for edge in [start, end] {
+            if edge >= r.start_us && edge < (next ?? std.i64.MAX) { next = .Some(edge) }
+            if edge <= r.end_us && edge > (previous ?? std.i64.MIN) { previous = .Some(edge) }
+        }
+    }
+    let furthest = std.num.min(if next is .Some(t) { block_at(t, from, power.len()) } else { last }, last)
+    let nearest = std.num.max(if previous is .Some(t) { block_at(t, from, power.len()) } else { first }, first)
+    let (a, b) = (first, last)
+    let outside_voice: Option<nz.model.edit.TimeRange> = .None
+    loop {
+        let range = nz.model.edit.TimeRange {
+            start_us: if a == first { r.start_us } else { from + a.to_i64() * nz.mcp.inputs.LEVEL_BLOCK_US },
+            end_us: if b == last { r.end_us } else { from + b.to_i64() * nz.mcp.inputs.LEVEL_BLOCK_US },
+        }
+        if range.end_us - range.start_us < SHORTEST_CUT_US { return outside_voice }
+        let left = [power[a - 2], power[a - 1]]
+        let right = [power[b], power[b + 1]]
+        let (ends, starts) = (level([left]), level([right]))
+        let (left_moves, right_moves) = (a < furthest, b > nearest)
+        // A take that breaks off in its voice where its clip ends did so before, so only the other side counts.
+        let met = if ends >= starts {
+            if left_moves { level([left, right]) } else { starts }
+        } else {
+            if right_moves { level([left, right]) } else { ends }
+        }
+        if met <= quiet { return .Some(range) }
+        if met <= outside && outside_voice is .None { outside_voice = .Some(range) }
+        if left_moves && (ends >= starts || !right_moves) {
+            a += 1
+        } else if right_moves {
+            b -= 1
+        } else {
+            return .Some(outside_voice ?? range)
+        }
+    }
+}

@@ -64,5 +64,77 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.GetTranscript, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_transcript") }
+/// Claude Code keeps a text result over 50,000 characters in a file, which an agent with only Nuzky's tools cannot read, so a
+/// page of the transcript stays under it.
+priv const MAX_CHARS: u64 = 45_000
+
+/// The word a cursor goes on from.
+priv fn word_of(cursor: str, key: str) -> u64 fails { nz.model.Error } {
+    let dot: Option<u64> = try cursor.find(".")
+    if dot is .Some(at) && nz.mcp.json.whole_number(nz.engine.owned(cursor[0..at])) is .Some(word) {
+        if cursor[at + 1..cursor.len()] == key { return word }
+        fail nz.mcp.failed("SPEECH_CHANGED: the transcript changed since this cursor; start again without cursor")
+    }
+    fail nz.mcp.failed("INVALID_ARGUMENTS: cursor is not a next_cursor from get_transcript")
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.GetTranscript, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let limit = args.limit ?? 100
+    if limit < 1 || limit > 500 { fail nz.mcp.failed("INVALID_ARGUMENTS: limit is 1 to 500") }
+    let derived = b.said_in(state.project)
+    let key = nz.mcp.transcript.word_key(state.project, derived.words)
+    let every_word = !(args.detail is .Some(.Sentences))
+    let range: Option<nz.model.edit.TimeRange> = if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None }
+    let sentences = nz.mcp.transcript.read_sentences(derived, nz.mcp.transcript.sped_pauses(state.project, derived), range, every_word)?
+    if args.cursor is .Some(cursor) {
+        let from = word_of(cursor, key)?
+        sentences.retain({ s => s.from >= from })
+    }
+    let (count, size) = (0u64, 0u64)
+    let most = if args.limit is .Some(_) || args.cursor is .Some(_) { limit } else { std.u64.MAX }
+    while count < std.num.min(sentences.len(), most) {
+        size += std.json.encode(sentences[count].text).len() + 1
+        if count > 0 && size > MAX_CHARS { break }
+        count += 1
+    }
+    let next: Option<str> = if count < sentences.len() { .Some("${sentences[count].from}.$key") } else { .None }
+    // A cut belongs to the page of the sentence after it.
+    let from_us = if args.cursor is .Some(_) && !sentences.is_empty() { sentences[0].start_us } else { std.i64.MIN }
+    let to_us = if count < sentences.len() { sentences[count].start_us } else { std.i64.MAX }
+    let said: Vec<nz.serde.Value> = []
+    for i in 0..count { said.push(nz.mcp.json.text(sentences[i].text)) }
+    let cuts: Vec<nz.serde.Value> = []
+    for c in nz.mcp.transcript.cut_views(state.project, derived) {
+        let asked = if range is .Some(r) { r.start_us <= c.at_us && c.at_us <= r.end_us } else { true }
+        if !asked || c.at_us < from_us || c.at_us >= to_us { continue }
+        cuts.push(nz.mcp.json.object([
+            ("id", nz.mcp.json.text(c.id)),
+            ("kind", nz.mcp.json.of(c.kind)),
+            ("at_us", nz.mcp.json.int(c.at_us)),
+            ("duration_us", nz.mcp.json.int(c.duration_us)),
+            ("text", nz.mcp.json.text(std.text.join(c.words, " "))),
+        ]))
+    }
+    let unavailable: Vec<nz.serde.Value> = []
+    for u in derived.unavailable {
+        unavailable.push(nz.mcp.json.object([("asset_id", nz.mcp.json.text(u.asset_id)), ("kind", nz.mcp.json.of(u.kind)), ("reason", nz.mcp.json.text(u.reason))]))
+    }
+    let result = nz.mcp.json.object([
+        ("untranscribed", nz.mcp.json.texts(derived.untranscribed)),
+        ("unavailable", .List(unavailable)),
+        ("next_cursor", nz.mcp.json.or_null(next)),
+        (if every_word { "words" } else { "sentences" }, .List(said)),
+        ("transcript_key", nz.mcp.json.text(key)),
+        ("cuts", .List(cuts)),
+        ("cut_level", nz.mcp.json.of(nz.mcp.cut_level.current()?)),
+    ])
+    match try nz.mcp.glossary.list() {
+        .Ok(names) => nz.mcp.json.set(mut result, "names", nz.mcp.json.texts(names))
+        .Err(why) => {
+            nz.mcp.json.set(mut result, "names", .List([]))
+            nz.mcp.json.set(mut result, "names_error", nz.mcp.json.text(why.full()))
+        }
+    }
+    result
+}

@@ -47,5 +47,204 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Transcribe, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("transcribe") }
+/// Which language a file is recognised in. The user's choice takes a transcript already there only from a wrong language to that
+/// of the speech, as in the app.
+priv struct Language { asked: Option<str>, again: bool, chosen: str }
+
+priv fn Language.of(l: Language, stored: Option<nz.session.transcripts.Record>) -> str {
+    if l.asked is .Some(language) { return language.clone() }
+    if stored is .Some(record) && !l.again && l.chosen != "auto" && record.language != "auto" {
+        let mistaken = if record.mistaken_for() is .Some(spoken) { spoken == l.chosen } else { false }
+        if !mistaken { return record.language.clone() }
+    }
+    l.chosen.clone()
+}
+
+/// The files to recognise and those whose file or transcript cannot be read.
+priv fn chosen(b: nz.mcp.Backend, project: nz.model.Project, ids: Option<Vec<str>>) -> (Vec<nz.model.Asset>, Vec<nz.serde.Value>)
+    needs { std.sys.Fs } fails { nz.model.Error } {
+    let (assets, skipped): (Vec<nz.model.Asset>, Vec<nz.serde.Value>) = ([], [])
+    if ids is .Some(ids) {
+        for id in ids {
+            let .Some(asset) = project.asset(id) else { fail nz.mcp.failed("UNKNOWN_ASSET: $id") }
+            if !assets.any({ a => a.id == id }) { assets.push(asset.to_owned()) }
+        }
+        return (assets, skipped)
+    }
+    let heard = nz.mcp.transcript.heard_assets(project)
+    for asset in project.assets {
+        if !heard.contains(asset.id) { continue }
+        match try b.host.transcripts.get(asset) {
+            .Ok(.Some(_)) => {}
+            .Ok(.None) => assets.push(asset.clone())
+            .Err(why) => skipped.push(nz.mcp.json.object([("asset_id", nz.mcp.json.text(asset.id)), ("error", nz.mcp.json.text(why.full()))]))
+        }
+    }
+    (assets, skipped)
+}
+
+/// Recognising the files, as a thread gets it.
+priv linear struct Work {
+    ticket: nz.session.jobs.Ticket
+    memories: nz.mcp.Memories
+    store: nz.session.transcripts.TranscriptStore
+    held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>
+    cache: str
+    assets: Vec<nz.model.Asset>
+    skipped: Vec<nz.serde.Value>
+    unchanged: Vec<nz.serde.Value>
+    language: Language
+    model: str
+    /// None while the app has yet to ask the user for a model.
+    files: Option<nz.mcp.transcript.Installed>
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Transcribe, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (assets, skipped) = chosen(b, b.media_project(state.project), args.asset_ids)?
+    let model = args.model.clone() ?? nz.mcp.transcript.best_model()
+    let files: Option<nz.mcp.transcript.Installed> = .None
+    if !assets.is_empty() {
+        match try nz.mcp.transcript.models(model) {
+            .Ok(found) => { files = .Some(found.clone()) }
+            .Err(why) => {
+                // The app asks the user inside the job, so the agent waits for the answer instead of retrying.
+                if args.model is .Some(_) || !nz.mcp.transcript.can_ask() || !why.message.starts_with("MODEL_MISSING") { fail why.clone() }
+                if b.held.with_mutex({ mut held => held.model_refused.clone() }) is .Some(reason) { fail nz.mcp.failed(reason) }
+            }
+        }
+    }
+    let language = Language { asked: args.language.clone(), again: args.again, chosen: nz.mcp.speech_models.picked_language() ?? "auto" }
+    let (left, unchanged): (Vec<nz.model.Asset>, Vec<nz.serde.Value>) = ([], [])
+    for asset in assets {
+        let stored: Option<nz.session.transcripts.Record> = if args.again || files is .None { .None } else { known(b.host.transcripts, asset) }
+        if stored is .Some(record) && nz.mcp.transcript.same_again(b.host.transcripts, asset, record, args.model, language.of(stored)) {
+            unchanged.push(nz.mcp.json.object([
+                ("asset_id", nz.mcp.json.text(asset.id)), ("words", nz.mcp.json.count(record.words.len())), ("language", nz.mcp.json.text(record.language)),
+            ]))
+        } else {
+            left.push(asset.clone())
+        }
+    }
+    if left.is_empty() && !unchanged.is_empty() {
+        return nz.mcp.json.object([
+            ("status", nz.mcp.json.text("done")), ("unchanged", .List(unchanged)), ("note", nz.mcp.json.text(nz.mcp.transcript.SAME_AGAIN)),
+        ])
+    }
+    let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
+    let (ticket, job) = b.host.reserve(b.client.id, run, "transcription", state.stamp)?
+    let work = Work {
+        ticket: move ticket, memories: nz.mcp.Memories.take(), store: b.host.transcripts.share(), held: b.held.share(), cache: b.host.cache_dir.clone(),
+        assets: left, skipped, unchanged, language, model, files,
+    }
+    match move std.sys.Thread.spawn(move work, .{ name: .Some("nuzky-transcription") }, { move w => work_apart(move w) }) {
+        .Ok(thread) => b.host.jobs.adopt(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let Work { ticket, memories, store, held, .. } = move arg
+            nz.mcp.Memories.release(move memories)
+            nz.session.transcripts.TranscriptStore.release(move store)
+            std.sync.Shared.release_mutex(move held)
+            nz.session.jobs.Ticket.finish(move ticket, .Err(nz.mcp.io(error).context("Starting a job")))
+        }
+    }
+    job
+}
+
+/// The transcript stored of `asset`, when it can be read.
+priv fn known(store: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset) -> Option<nz.session.transcripts.Record> needs { std.sys.Fs } {
+    match try store.get(asset) { .Ok(record) => record.clone(), .Err(_) => .None }
+}
+
+priv fn work_apart(move w: Work) needs { nz.mcp.Around } {
+    let Work { ticket, memories, store, held, cache, assets, skipped, unchanged, language, model, files } = move w
+    let nz.mcp.Memories { session, agent, engine, mcp, fonts } = move memories
+    let todo = Todo { cache, assets, skipped, unchanged, language, model, files }
+    let result = provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp),
+        nz.mcp.fonts.Installed.Over(move fonts),
+    } { try recognise_all(mut ticket, store, held, todo) }
+    nz.session.transcripts.TranscriptStore.release(move store)
+    std.sync.Shared.release_mutex(move held)
+    nz.session.jobs.Ticket.finish(move ticket, result)
+}
+
+priv struct Todo {
+    cache: str
+    assets: Vec<nz.model.Asset>
+    skipped: Vec<nz.serde.Value>
+    unchanged: Vec<nz.serde.Value>
+    language: Language
+    model: str
+    files: Option<nz.mcp.transcript.Installed>
+}
+
+priv fn recognise_all(
+    mut ticket: nz.session.jobs.Ticket, store: nz.session.transcripts.TranscriptStore, held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, move todo: Todo,
+) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    ticket.begin()?
+    let progress = ticket.progress()
+    defer nz.session.jobs.Progress.release(move progress)
+    let cancel = ticket.cancel()
+    defer std.sync.Shared.release_atomic(move cancel)
+    if todo.files is .None && !todo.assets.is_empty() {
+        if (try nz.mcp.transcript.ask_for_model(cancel, progress)) is .Err(why) {
+            // Declined, stopped or failed: this agent's next call says so at once instead of asking again.
+            if why.message.starts_with("MODEL_") { held.with_mutex({ mut held => { held.model_refused = .Some(why.full()) } }) }
+            fail why.clone()
+        }
+        todo.model = nz.mcp.transcript.best_model()
+        todo.files = .Some(nz.mcp.transcript.models(todo.model)?)
+    }
+    let total: f64 = 0.0
+    for asset in todo.assets { total += weight(asset) }
+    let (recognised, seen, done): (Vec<nz.serde.Value>, Set<str>, f64) = ([], Set.new<str>(), 0.0)
+    for asset in todo.assets {
+        nz.mcp.transcript.check_cancel(cancel)?
+        let share = Share { done, weight: weight(asset), total }
+        progress.set("transcribing", share.at(0.0))
+        if !seen.insert(store.fingerprint(asset)?) {
+            recognised.push(nz.mcp.json.object([("asset_id", nz.mcp.json.text(asset.id)), ("reused", nz.mcp.json.flag(true))]))
+        } else {
+            let .Some(files) = todo.files else { fail nz.mcp.failed("MODEL_MISSING: transcription model") }
+            let asking = nz.mcp.transcript.Asking { model: todo.model.clone(), files: files.clone(), language: todo.language.of(known(store, asset)) }
+            let record = nz.mcp.transcript.recognise(store, asset, todo.cache, asking, cancel, { stage => tell(progress, share, stage) }, { _ => () })?
+            recognised.push(said_of(asset, record))
+        }
+        done += weight(asset)
+    }
+    let result = nz.mcp.json.object([("assets", .List(recognised)), ("skipped", .List(todo.skipped.clone()))])
+    if !todo.unchanged.is_empty() {
+        nz.mcp.json.set(mut result, "unchanged", .List(todo.unchanged.clone()))
+        nz.mcp.json.set(mut result, "note", nz.mcp.json.text(nz.mcp.transcript.SAME_AGAIN))
+    }
+    result
+}
+
+priv fn weight(asset: nz.model.Asset) -> f64 { std.num.max(asset.duration_us, 1).to_f64() }
+
+/// How much of the whole job is done, by the length of the files.
+@derive(Copy)
+priv struct Share { done: f64, weight: f64, total: f64 }
+
+priv fn Share.at(s: Share, part: f32) -> Option<f32> { .Some(((s.done + s.weight * part.to_f64()) / s.total).to_f32()) }
+
+priv fn tell(progress: nz.session.jobs.Progress, share: Share, stage: nz.mcp.transcript.Stage) needs { std.sys.Clock } {
+    match stage {
+        .Waiting => progress.set("waiting_for_other_transcription", share.at(0.0))
+        .Recognising(part) => progress.set("transcribing", share.at(part * 0.5))
+        .DownloadingAligner(_) => progress.set("downloading_word_timing_model", share.at(0.5))
+        .Aligning(part) => progress.set("measuring_word_times", share.at(0.5 + part * 0.5))
+    }
+}
+
+priv fn said_of(asset: nz.model.Asset, record: nz.session.transcripts.Record) -> nz.serde.Value {
+    let said = nz.mcp.json.object([
+        ("asset_id", nz.mcp.json.text(asset.id)),
+        ("words", nz.mcp.json.count(record.words.len())),
+        ("language", nz.mcp.json.text(record.language)),
+        ("word_times", nz.mcp.json.text(if record.alignment is .Some(_) { "measured" } else { "estimated" })),
+    ])
+    if record.mistaken_for() is .Some(spoken) { nz.mcp.json.set(mut said, "sounds_like", nz.mcp.json.text(spoken.to_owned())) }
+    said
+}

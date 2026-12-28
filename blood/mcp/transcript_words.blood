@@ -1,0 +1,460 @@
+/// Where the words of a project's files are on its timeline, what its transcript cuts took and how both read.
+namespace nz.mcp.transcript
+
+/// Why the words of a heard file do not show.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum UnavailableKind {
+    /// The file is gone from where the project has it; relinking it brings its words back.
+    Missing
+    /// The file or its stored transcript is there but cannot be read.
+    Unreadable
+    /// The project corrected words of the file, but no transcript on this computer matches the file as it is now: it
+    /// changed since it was transcribed, or the project comes from another computer.
+    Changed
+}
+
+/// A heard file whose words do not show. Its stored transcript and the project's corrections of it stay, and show again once
+/// the file reads as it did when it was transcribed.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct UnavailableTranscript {
+    pub asset_id: str
+    pub kind: UnavailableKind
+    /// What happened, in one sentence for the person.
+    pub reason: str
+}
+
+priv fn unreadable(asset: nz.model.Asset, error: nz.model.Error) -> UnavailableTranscript needs { std.sys.Fs } {
+    let name = asset.name.clone()
+    let why = if error.causes.is_empty() { error.message.clone() } else { error.causes[error.causes.len() - 1].clone() }
+    let gone = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(asset.path)) { .Ok(_) => false, .Err(e) => e.kind is .NotFound }
+    let kind: UnavailableKind = if gone { .Missing } else { .Unreadable }
+    let reason = if gone {
+        "$name is missing, so its words don't show. Relink it to bring them back."
+    } else if error.message.starts_with("MEDIA_") {
+        "Nuzky can't read $name, so its words don't show: $why"
+    } else {
+        "The transcript of $name can't be read, so its words don't show: $why"
+    }
+    UnavailableTranscript { asset_id: asset.id.clone(), kind, reason }
+}
+
+priv fn changed(asset: nz.model.Asset, corrections: u64) -> UnavailableTranscript {
+    let corrected = if corrections == 1 { "1 corrected word" } else { "$corrections corrected words" }
+    UnavailableTranscript {
+        asset_id: asset.id.clone(),
+        kind: .Changed,
+        reason: "No transcript on this computer matches ${asset.name} as it is now, so its words and $corrected don't show.",
+    }
+}
+
+/// Silence in the file after which a finished sentence is not gone on with, though recognition wrote on in small letters, as it
+/// does when someone else answers.
+priv const NEW_SENTENCE_PAUSE_US: i64 = 1_000_000
+
+/// The words of a project's heard files and where they are on its timeline.
+@derive(Default)
+pub struct Derived {
+    /// The words of each heard file, as the project's corrections read them.
+    pub sources: Map<str, Vec<nz.model.speech.Word>>
+    pub words: Vec<nz.model.speech.TimelineWord>
+    /// Heard files without words, those of `unavailable` included.
+    pub untranscribed: Vec<str>
+    pub unavailable: Vec<UnavailableTranscript>
+    /// What corrected words were recognised as, by asset, start in the file and corrected text.
+    pub originals: Map<(str, i64, str), str>
+    /// The language recognised in each heard file.
+    pub languages: Map<str, str>
+    /// Some heard file's word times are recognition's estimates, not measured in its sound.
+    pub estimated: bool
+}
+
+/// The recognised words of `sources` with the project's corrections, placed on its timeline. A correction applies to the word
+/// with its start and recognised text only, never to another word, and is matched against what was recognised, so
+/// corrections never chain.
+pub fn Derived.new(project: nz.model.Project, move sources: Map<str, Vec<nz.model.speech.Word>>, move untranscribed: Vec<str>) -> Derived {
+    let originals = Map.new<(str, i64, str), str>()
+    if !project.word_corrections.is_empty() {
+        let corrections = Map.new<(str, i64, str), str>()
+        for c in project.word_corrections { corrections.insert((c.asset_id.clone(), c.source_start_us, c.original.clone()), c.text.clone()) }
+        sources.for_each_mut { asset, mut words =>
+            for word in mut words {
+                if corrections.get_view((asset.clone(), word.start_us, word.text.clone())) is .Some(text) {
+                    let corrected = text.to_owned()
+                    originals.insert((asset.clone(), word.start_us, corrected.clone()), word.text.clone())
+                    word.text = corrected
+                }
+            }
+        }
+    }
+    let words = nz.model.speech.map_words(project, sources)
+    Derived { sources, words, untranscribed, originals, ..std.Default.default<Derived>() }
+}
+
+/// The same files and corrections on another timeline or after an edit of this one.
+fn Derived.on(d: Derived, project: nz.model.Project) -> Derived { Derived { words: nz.model.speech.map_words(project, d.sources), ..d.clone() } }
+
+/// The attempts at a sentence, filler words and unfinished sentences among the words. It looks at all of them each time.
+pub fn Derived.retakes(d: Derived) -> nz.analysis.Retakes { nz.analysis.retakes(d.words, d.languages) }
+
+/// What `word` was recognised as, when the user corrected it.
+pub fn Derived.original(d: Derived, word: nz.model.speech.TimelineWord) -> Option<str> {
+    if d.originals.is_empty() { return .None }
+    d.originals.lookup((word.asset_id.clone(), word.source_start_us, word.text.clone()))
+}
+
+priv fn has_text(text: str) -> bool { !nz.unicode.trim(text).is_empty() }
+
+priv fn text_of(word: nz.model.speech.TimelineWord) -> view str from { word } { word.text }
+
+fn language_of(words: [nz.model.speech.TimelineWord]) -> nz.analysis.Language {
+    let texts: Vec<view str> = []
+    for i in 0..words.len { texts.push(text_of(words[i])) }
+    nz.analysis.Language.of(texts)
+}
+
+/// Whether word `i` goes on from the word before it in the file, with nothing said between them there.
+priv fn Derived.goes_on(d: Derived, i: u64) -> bool {
+    let word = d.words[i]
+    let k = i
+    while k > 0 && d.words[k - 1].asset_id != word.asset_id { k -= 1 }
+    if k == 0 { return false }
+    let from = d.words[k - 1].source_start_us
+    if from > word.source_start_us { return false }
+    if d.sources.get_view(word.asset_id) is .Some(said) {
+        for w in said { if from < w.start_us && w.start_us < word.source_start_us && has_text(w.text) { return false } }
+    }
+    true
+}
+
+/// Whether word `i` follows a finished sentence and a long pause in the file.
+priv fn Derived.after_pause(d: Derived, i: u64, language: nz.analysis.Language) -> bool {
+    let word = d.words[i]
+    let .Some(said) = d.sources.get_view(word.asset_id) else { return false }
+    let before: Option<u64> = .None
+    for k in 0..said.len() {
+        if said[k].start_us >= word.source_start_us || !has_text(said[k].text) { continue }
+        if before is .Some(b) && said[b].start_us > said[k].start_us { continue }
+        before = .Some(k)
+    }
+    let .Some(b) = before else { return false }
+    word.source_start_us - said[b].end_us >= NEW_SENTENCE_PAUSE_US && nz.analysis.finishes(said[b].text, language)
+}
+
+/// The words as captions show them: one that opens a sentence only because a cut took the words before it, that opens the
+/// video, or that follows a finished sentence and a long pause in the file, gets a capital. A corrected word keeps the form it
+/// was given, and any other that goes on from the word before it in the file keeps the form recognised, so what follows
+/// "např." stays small.
+pub fn Derived.caption_words(d: Derived) -> Vec<nz.model.speech.TimelineWord> {
+    let language = language_of(d.words)
+    let words = d.words.clone()
+    for i in 0..words.len() {
+        let opens = i == 0 || nz.analysis.finishes(d.words[i - 1].text, language) && (!d.goes_on(i) || d.after_pause(i, language))
+        if !opens || d.original(d.words[i]) is .Some(_) { continue }
+        let .Some(text) = nz.analysis.capitalised(d.words[i].text) else { continue }
+        // Turkish has a capital of its own for "i".
+        let spoken = d.languages.get_view(d.words[i].asset_id)
+        let turkish = if spoken is .Some(l) { l == "tr" || l == "az" } else { false }
+        if turkish && d.words[i].text.starts_with("i") { continue }
+        words[i].text = text
+    }
+    words
+}
+
+/// The words of `project`'s heard files as `store` has them.
+pub fn derive(project: nz.model.Project, store: nz.session.transcripts.TranscriptStore) -> Derived needs { std.sys.Fs } {
+    let sources = Map.new<str, Vec<nz.model.speech.Word>>()
+    let languages = Map.new<str, str>()
+    let untranscribed: Vec<str> = []
+    let unavailable: Vec<UnavailableTranscript> = []
+    let estimated = false
+    let heard = heard_assets(project)
+    // A cut may have taken every clip of a file; the words it took still read struck through.
+    let cut = cut_assets(project)
+    for asset in project.assets {
+        let plays = heard.contains(asset.id)
+        if !plays && !cut.contains(asset.id) { continue }
+        match try store.get(asset) {
+            .Ok(.Some(record)) => {
+                if plays {
+                    languages.insert(asset.id.clone(), record.language.clone())
+                    if record.alignment is .None { estimated = true }
+                }
+                sources.insert(asset.id.clone(), record.words.clone())
+            }
+            .Ok(.None) => if plays {
+                let corrections = project.word_corrections.count({ c => c.asset_id == asset.id })
+                if corrections > 0 { unavailable.push(changed(asset, corrections)) }
+                untranscribed.push(asset.id.clone())
+            }
+            .Err(why) => if plays {
+                unavailable.push(unreadable(asset, why))
+                untranscribed.push(asset.id.clone())
+            }
+        }
+    }
+    Derived { languages, unavailable, estimated, ..Derived.new(project, sources, untranscribed) }
+}
+
+priv fn cut_assets(project: nz.model.Project) -> Set<str> {
+    let all = Set.new<str>()
+    for cut in project.speech_cuts {
+        for taken in cut.tracks {
+            for clip in taken.track.clips {
+                if clip.content is .Media(m) && nz.model.speech.is_heard(project, taken.track, clip) { let _ = all.insert(m.asset_id.clone()) }
+            }
+        }
+    }
+    all
+}
+
+/// A transcript cut as the transcript shows it: where it lies now, why it was made, how long it was and the words it took, as
+/// the project's corrections read them.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CutView {
+    pub id: str
+    pub kind: nz.model.CutKind
+    pub at_us: i64
+    pub duration_us: i64
+    pub words: Vec<str>
+}
+
+/// The cuts that can come back, in timeline order; one whose surroundings were cut away or moved is left out.
+pub fn cut_views(project: nz.model.Project, derived: Derived) -> Vec<CutView> needs { nz.model.edit.Ids } {
+    held_cuts(project, derived).map({ held => held.view_.clone() })
+}
+
+/// A word a transcript cut took, timed on the timeline from where the cut starts, as a played word would be.
+struct CutWord {
+    start_us: i64
+    end_us: i64
+    text: str
+    probability: f32
+    asset_id: str
+    clip_id: str
+    source_start_us: i64
+}
+
+/// A cut that can come back with the words it took in the order they were said, once each.
+struct HeldCut { view_: CutView, said: Vec<CutWord> }
+
+priv fn said_in(project: nz.model.Project, derived: Derived, cut: nz.model.SpeechCut) -> Vec<CutWord> {
+    let said: Vec<CutWord> = []
+    let seen = Set.new<(str, i64)>()
+    for taken in cut.tracks {
+        for clip in taken.track.clips {
+            if !nz.model.speech.is_heard(project, taken.track, clip) { continue }
+            let .Media(m) = clip.content else { continue }
+            let .Some(words) = derived.sources.get_view(m.asset_id) else { continue }
+            let .Some(map) = nz.model.retime.Retime.of(clip) else { continue }
+            let (a, b) = (map.source_at(0.0), map.source_at(clip.duration_us.to_f64()))
+            let from = clip.start_us - taken.lead_us
+            for word in nz.model.speech.ByMiddle.new(words.view_of()).within(std.f64.min(a, b), std.f64.max(a, b)) {
+                if !seen.insert((m.asset_id.clone(), word.start_us)) { continue }
+                let start = from + std.f64.round(map.offset_of(word.start_us.to_f64())).to_i64()
+                let end = from + std.f64.round(map.offset_of(word.end_us.to_f64())).to_i64()
+                said.push(CutWord {
+                    start_us: std.num.min(start, end),
+                    end_us: std.num.max(start, end),
+                    text: nz.unicode.trim(word.text).to_owned(),
+                    probability: word.probability,
+                    asset_id: m.asset_id.clone(),
+                    clip_id: clip.id.clone(),
+                    source_start_us: word.start_us,
+                })
+            }
+        }
+    }
+    said.sort_by_key({ w => w.start_us })
+    said
+}
+
+/// The cuts that can come back, in timeline order.
+fn held_cuts(project: nz.model.Project, derived: Derived) -> Vec<HeldCut> needs { nz.model.edit.Ids } {
+    if project.speech_cuts.is_empty() { return [] }
+    let places = project.speech_cut_places()
+    let held: Vec<HeldCut> = []
+    for i in 0..project.speech_cuts.len() {
+        let cut = project.speech_cuts[i]
+        let .Some(at_us) = places[i] else { continue }
+        let said = said_in(project, derived, cut)
+        let words: Vec<str> = said.map({ w => w.text.clone() })
+        held.push(HeldCut { view_: CutView { id: cut.id.clone(), kind: cut.kind, at_us, duration_us: cut.duration_us, words }, said })
+    }
+    held.sort_by_key({ h => h.view_.at_us })
+    // Cuts made one after another lie at one place, in the order bringing them back together puts them.
+    let shared: Vec<str> = []
+    for k in 0..held.len() {
+        let at = held[k].view_.at_us
+        if k > 0 && held[k - 1].view_.at_us == at || k + 1 < held.len() && held[k + 1].view_.at_us == at { shared.push(held[k].view_.id.clone()) }
+    }
+    if !shared.is_empty() {
+        let starts = project.restored_starts(shared)
+        held.sort_by_key({ h => (h.view_.at_us, starts.lookup(h.view_.id) ?? std.i64.MAX) })
+    }
+    held
+}
+
+/// What the retake analysis says each word is when deleted: an earlier attempt, a filler word, or neither.
+pub fn word_kinds(derived: Derived) -> Vec<Option<nz.model.CutKind>> {
+    let kinds = Vec.filled<Option<nz.model.CutKind>>(derived.words.len(), .None)
+    if kinds.is_empty() { return kinds }
+    let found = derived.retakes()
+    for filler in found.fillers { mark(mut kinds, filler.from, filler.to, .Filler) }
+    for group in found.groups { for r in group.delete { mark(mut kinds, r.from, r.to, .Retake) } }
+    for u in found.unfinished { mark(mut kinds, u.from, u.to, .Retake) }
+    kinds
+}
+
+priv fn mark(mut kinds: Vec<Option<nz.model.CutKind>>, from: u64, to: u64, kind: nz.model.CutKind) {
+    for i in from..=std.num.min(to, kinds.len() - 1) { kinds[i] = .Some(kind) }
+}
+
+/// Each range with why it is cut: the kind of the words deleted in it (`kinds`, by word; `Manual` where it says none), else a
+/// hesitation in it, else a pause shortened.
+pub fn cut_kinds(
+    derived: Derived, ranges: [nz.model.edit.TimeRange], hesitations: [Hesitation], kinds: [Option<nz.model.CutKind>],
+) -> Vec<nz.model.edit.SpeechCutRange> {
+    let out: Vec<nz.model.edit.SpeechCutRange> = []
+    for r in ranges {
+        let kind: Option<nz.model.CutKind> = .None
+        for i in 0..derived.words.len() {
+            let w = derived.words[i]
+            if r.start_us > w.start_us || w.end_us > r.end_us { continue }
+            let of_word: nz.model.CutKind = if i < kinds.len() { kinds[i] ?? .Manual } else { .Manual }
+            let weightier = if kind is .Some(known) { weight(of_word) >= weight(known) } else { true }
+            if weightier { kind = .Some(of_word) }
+        }
+        let voiced = false
+        for h in hesitations { if r.start_us <= h.start_us && h.end_us <= r.end_us { voiced = true } }
+        out.push(nz.model.edit.SpeechCutRange { start_us: r.start_us, end_us: r.end_us, kind: kind ?? if voiced { .Hesitation } else { .Pause } })
+    }
+    out
+}
+
+priv fn weight(kind: nz.model.CutKind) -> u64 { match kind { .Manual => 2, .Retake => 1, _ => 0 } }
+
+/// Word indices also change on re-recognition, even when the timeline layout stays put. Comparable within one process only.
+pub fn word_key(project: nz.model.Project, words: [nz.model.speech.TimelineWord]) -> str {
+    let said = ""
+    for w in words { said.push("${w.asset_id.len()} ${w.asset_id} ${w.source_start_us} ${w.start_us} ${w.end_us} ${w.text.len()} ${w.text}\n") }
+    "${nz.model.speech.speech_layout_key(project)}:${hashed(said)}"
+}
+
+/// 16 hex digits that tell texts apart.
+fn hashed(text: str) -> str {
+    let out = ""
+    std.text.push_hex_u64(mut out, std.hash.xxh64(text, 0), 16)
+    out
+}
+
+/// The sentences and clauses of `words`: one ends after a mark or at a pause of 600 ms.
+pub fn sentences(words: [nz.model.speech.TimelineWord]) -> Vec<nz.analysis.Between> {
+    let all: Vec<nz.analysis.Between> = []
+    let from: u64 = 0
+    for i in 0..words.len() {
+        let last = i + 1 >= words.len() || words[i + 1].start_us - words[i].end_us >= SENTENCE_GAP_US
+        if last || ends_clause(words[i].text) {
+            all.push(nz.analysis.Between { from, to: i })
+            from = i + 1
+        }
+    }
+    all
+}
+
+priv fn ends_clause(text: str) -> bool {
+    let bare = nz.unicode.trim_end(text)
+    if bare.ends_with("…") { return true }
+    if bare.is_empty() { return false }
+    match bare.byte(bare.len() - 1) { '.' | ',' | '!' | '?' | ';' | ':' => true, _ => false }
+}
+
+/// The words as plugins read them in `ctx.words`.
+pub fn plugin_words(words: [nz.model.speech.TimelineWord]) -> Vec<nz.serde.Value> {
+    let all: Vec<nz.serde.Value> = []
+    for i in 0..words.len() {
+        all.push(nz.mcp.json.object([
+            ("i", nz.mcp.json.count(i)),
+            ("start_us", nz.mcp.json.int(words[i].start_us)),
+            ("end_us", nz.mcp.json.int(words[i].end_us)),
+            ("text", nz.mcp.json.text(words[i].text)),
+            ("p", nz.serde.Value.from_f64(words[i].probability.to_f64())),
+        ]))
+    }
+    all
+}
+
+/// A sentence as an agent reads it.
+struct Sentence { from: u64, start_us: i64, text: str }
+
+/// The sentences in `range`. With `every_word` each word has a line of its own, `i start_us-end_us text`, so it is said once and
+/// beside its time, and a sentence also counts as in `range` for the pause after it; without, a sentence is
+/// `from-to start_us-end_us text`. Words that follow one another on one line made Claude take a neighbour's time.
+fn read_sentences(derived: Derived, sped: [SpedPause], range: Option<nz.model.edit.TimeRange>, every_word: bool) -> Vec<Sentence>
+    fails { nz.model.Error } {
+    if range is .Some(r) && (r.start_us < 0 || r.end_us <= r.start_us) { fail nz.mcp.failed("INVALID_RANGE: expected [start_us,end_us)") }
+    let words = derived.words.view_of()
+    let all: Vec<Sentence> = []
+    for one in sentences(words) {
+        let (start_us, end_us) = (words[one.from].start_us, words[one.to].end_us)
+        let until = if every_word { pause_end(words, one.to) ?? end_us } else { end_us }
+        if range is .Some(r) && (start_us >= r.end_us || until <= r.start_us) { continue }
+        let text = ""
+        if !every_word { text.push("${one.from}-${one.to} $start_us-$end_us") }
+        for i in one.from..=one.to {
+            if every_word {
+                if i > one.from { text.push("\n") }
+                text.push(marked(words, sped, i))
+            } else {
+                text.push(" ")
+                text.push(nz.unicode.trim(words[i].text))
+            }
+        }
+        all.push(Sentence { from: one.from, start_us, text })
+    }
+    all
+}
+
+/// Where the pause after word `i` ends, when it is a pause.
+priv fn pause_end(words: [nz.model.speech.TimelineWord], i: u64) -> Option<i64> {
+    if i + 1 >= words.len() || words[i + 1].start_us - words[i].end_us < PAUSE_GAP_US { return .None }
+    .Some(words[i + 1].start_us)
+}
+
+priv const UNSURE: f64 = 0.6
+
+priv fn marked(words: [nz.model.speech.TimelineWord], sped: [SpedPause], i: u64) -> str {
+    let word = words[i]
+    let text = "$i ${word.start_us}-${word.end_us}"
+    if word.probability.to_f64() < UNSURE { text.push("?${std.text.fmt_f32_fixed_ties_even(word.probability, 2)}") }
+    text.push(" ${nz.unicode.trim(word.text)}")
+    let end = pause_end(words, i) ?? return text
+    let speed = ""
+    for s in sped {
+        if word.end_us > s.start_us || s.end_us > end { continue }
+        speed = ", sped up ${nz.model.display_f32(std.f32.round(s.speed * 100.0) / 100.0)}x"
+        break
+    }
+    text.push(" (pause ${end - word.end_us}$speed)")
+    text
+}
+
+/// The language most heard files of `project` were recognised in, which names the captions of the speech.
+pub fn heard_language(project: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore) -> Option<str> needs { std.sys.Fs } {
+    spoken_language(derive(project, transcripts))
+}
+
+/// `heard_language` of a transcript already read. The same language wins a tie every time.
+pub fn spoken_language(derived: Derived) -> Option<str> {
+    let counts: Vec<(str, u64)> = []
+    for language in derived.languages.values_view() {
+        if language == "auto" { continue }
+        if counts.find_index({ c => c.0 == language }) is .Some(i) { counts[i].1 += 1 } else { counts.push((language.clone(), 1u64)) }
+    }
+    counts.sort()
+    let most: Option<(str, u64)> = .None
+    for i in 0..counts.len() {
+        let better = if most is .Some(m) { counts[i].1 > m.1 } else { true }
+        if better { most = .Some(counts[i].clone()) }
+    }
+    if most is .Some(m) { .Some(m.0.clone()) } else { .None }
+}

@@ -141,5 +141,157 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.EditTranscript, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("edit_transcript") }
+/// How much of the text left an answer shows.
+priv const PREVIEW_CHARS: u64 = 400
+
+priv fn between(ranges: Option<Vec<nz.mcp.params.Pair<u64>>>) -> Option<Vec<nz.analysis.Between>> {
+    let .Some(ranges) = ranges else { return .None }
+    let all: Vec<nz.analysis.Between> = []
+    for r in ranges { all.push(nz.analysis.Between { from: r.a, to: r.b }) }
+    .Some(all)
+}
+
+/// The pauses and margins of a cut: what the user asks for, then the step they chose in the Transcript panel, then the creator's
+/// style, then the kind of video.
+priv struct Tight { pauses: nz.mcp.transcript.PauseCut, margins: nz.mcp.transcript.Margins, padding: nz.mcp.transcript.Padding, chosen: Option<u8> }
+
+priv fn tight(args: nz.mcp.params.EditTranscript, project: nz.model.Project, mut from: nz.mcp.style.Defaults) -> Tight
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let level = nz.mcp.cut_level.current()?
+    let of_the_panel = args.pace is .None && args.shorten_pauses_us is .None && level.source is .Chosen
+    let paced: Option<nz.mcp.pacing.Paced> = if args.pace is .Some(pace) {
+        .Some(nz.mcp.pacing.cut_at(pace))
+    } else if of_the_panel {
+        .Some(nz.mcp.pacing.cut_at_level(level))
+    } else { .None }
+    let pauses = if args.shorten_pauses_us is .Some(us) {
+        nz.mcp.transcript.PauseCut.worth_a_cut(us)
+    } else if paced is .Some(p) {
+        p.pauses
+    } else {
+        nz.mcp.pacing.by_meaning(from.pause_us() ?? nz.mcp.pacing.default_us(project, args.reel))
+    }
+    let padding = nz.mcp.transcript.Padding { before: args.keep_before_word_us, after: args.keep_after_word_us }
+    if paced is .None {
+        if padding.before is .None { padding.before = from.keep_before_word_us() }
+        if padding.after is .None { padding.after = from.keep_after_word_us() }
+    }
+    for kept in [padding.before, padding.after] {
+        if kept is .Some(us) && (us < 0 || us > 1_000_000) {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: keep_before_word_us and keep_after_word_us must be from 0 to 1000000")
+        }
+    }
+    let margins = if paced is .Some(p) { p.margins } else { nz.mcp.transcript.USUAL_MARGINS }
+    Tight { pauses, margins, padding, chosen: if of_the_panel { .Some(level.level) } else { .None } }
+}
+
+/// The ranges to cut: words where the voice leaves room, pauses that hold no voice, and every edge in quiet.
+priv fn cut_ranges(
+    b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, project: nz.model.Project, derived: nz.mcp.transcript.Derived, tight: Tight,
+    hesitations: Vec<nz.mcp.transcript.Hesitation>,
+) -> Vec<nz.model.edit.TimeRange> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (media, cache) = (b.media_project(project), b.host.cache_dir.clone())
+    let gone: Vec<nz.model.edit.TimeRange> = []
+    for h in hesitations { gone.push(nz.model.edit.TimeRange { start_us: h.start_us, end_us: h.end_us }) }
+    let delete: Option<Vec<nz.analysis.Between>> = if between(args.delete) is .Some(named) { .Some(nz.mcp.foresight.in_quiet(media, derived.words, named, cache)) } else { .None }
+    // Pauses that speed up are left to the second edit; the jump a short cut makes does not apply to them.
+    let pause: Option<nz.mcp.transcript.PauseCut> = if args.speed_up_pauses is .None { .Some(tight.pauses) } else { .None }
+    let asked = nz.mcp.transcript.Asked { delete, keep: between(args.keep), pause, padding: tight.padding, margins: tight.margins }
+    let ranges = nz.mcp.transcript.paced_cut(project, derived, asked, hesitations)?
+    if pause is .Some(p) && p.by_meaning {
+        let cuttable: Vec<nz.model.edit.TimeRange> = []
+        let clear = nz.mcp.foresight.clear_of_voice(media, derived.words, gone, ranges, cache)
+        for i in 0..ranges.len() { if clear[i] is .Some(_) { cuttable.push(ranges[i]) } }
+        // Cuts made before count too, or cutting again would take what was left on purpose.
+        ranges = nz.mcp.transcript.spread_out(derived.words, hesitations, nz.mcp.transcript.speech_joins(project, derived), cuttable)
+    }
+    ranges = nz.mcp.foresight.settled(media, derived.words, gone, ranges, cache)
+    let out: Vec<nz.model.edit.TimeRange> = []
+    for r in nz.mcp.foresight.clear_of_voice(media, derived.words, gone, ranges, cache) { if r is .Some(r) { out.push(r) } }
+    out
+}
+
+priv fn preview_of(words: Vec<nz.model.speech.TimelineWord>) -> str {
+    let (out, left) = ("", PREVIEW_CHARS)
+    for i in 0..words.len() {
+        for c in "${if i > 0 { " " } else { "" }}${nz.unicode.trim(words[i].text)}".chars() {
+            if left == 0 { return out }
+            out.push_char(c)
+            left -= 1
+        }
+    }
+    out
+}
+
+/// A plan with what it answers and, for its look and sound, the timeline it leads to.
+priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.session.SessionState) -> nz.mcp.PlannedEdit
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let derived = b.said_in(state.project)
+    nz.mcp.transcript.check_key(state.project, derived, args.transcript_key)?
+    let before = state.project.duration_us()
+    let after = args.delete_hesitations ?? std.Vec.new<u64>()
+    let hesitations: Vec<nz.mcp.transcript.Hesitation> = if after.is_empty() { [] } else {
+        nz.mcp.transcript.pick_hesitations(nz.mcp.transcript.hesitations(b.media_project(state.project), derived, b.host.cache_dir), after)?
+    }
+    let from = nz.mcp.style.Defaults.read(state.project.template)
+    let tight = tight(args, state.project, mut from)?
+    if args.speed_up_pauses is .Some(s) && !(s > 1.0 && s <= 10.0) { fail nz.mcp.failed("INVALID_ARGUMENTS: speed_up_pauses is more than 1 and at most 10") }
+    let ranges = cut_ranges(b, args, state.project, derived, tight, hesitations)?
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    let (project, words, cut): (nz.model.Project, Vec<nz.model.speech.TimelineWord>, Vec<nz.model.edit.TimeRange>) = (state.project.clone(), derived.words.clone(), [])
+    if !ranges.is_empty() || args.speed_up_pauses is .None {
+        // Each cut says why it was made, as the retake analysis reads its words, so it can come back by kind.
+        let cuts = nz.mcp.transcript.cut_kinds(derived, ranges, hesitations, nz.mcp.transcript.word_kinds(derived))
+        let nz.mcp.transcript.Cut { edit, ranges: made, preview, words: left } = nz.mcp.transcript.plan_speech_cut(state.project, derived, cuts)?
+        edits.push(edit)
+        project = preview
+        words = left
+        cut = made
+    }
+    let sped_up = nz.serde.Value.Null
+    if args.speed_up_pauses is .Some(speed) {
+        let now = nz.mcp.transcript.Derived.new(project, derived.sources.clone(), [])
+        let every = nz.mcp.transcript.PauseCut { rings_out: true, ..nz.mcp.transcript.PauseCut.every(tight.pauses.keep_us) }
+        let pauses = nz.mcp.transcript.pause_ranges(project, now, every, tight.padding)?
+        if !pauses.is_empty() {
+            let nz.mcp.transcript.SpeedUp { edit, ranges: faster, preview, saved_us } = nz.mcp.transcript.plan_speed_up(project, now, pauses, speed)?
+            sped_up = nz.mcp.json.object([("ranges", nz.mcp.json.of(faster)), ("speed", nz.mcp.json.of(speed)), ("saved_us", nz.mcp.json.int(saved_us))])
+            edits.push(edit)
+            project = preview
+            words = nz.model.speech.map_words(project, derived.sources)
+        }
+        if edits.is_empty() { fail nz.mcp.failed("NOTHING_TO_CUT: no deleted words and no pauses over shorten_pauses_us") }
+    }
+    let key = nz.mcp.transcript.word_key(project, nz.model.speech.map_words(project, derived.sources))
+    let response = nz.mcp.json.object([
+        ("duration_us", nz.mcp.json.object([("before", nz.mcp.json.int(before)), ("after", nz.mcp.json.int(project.duration_us()))])),
+        ("removed_us", nz.mcp.json.int(before - project.duration_us())),
+        ("ranges", nz.mcp.json.of(cut)),
+        ("preview_text", nz.mcp.json.text(preview_of(words))),
+        ("transcript_key", nz.mcp.json.text(key)),
+        ("revision", nz.mcp.json.count(state.stamp.revision)),
+        ("dry_run", nz.mcp.json.flag(args.dry_run)),
+    ])
+    if !sped_up.is_null() { nz.mcp.json.set(mut response, "sped_up", sped_up) }
+    if tight.chosen is .Some(level) { nz.mcp.json.set(mut response, "cut_level", nz.mcp.json.count(level.to_u64())) }
+    let cuts = b.foresee(state.project, b.media_project(project), derived, words)?
+    if args.dry_run && nz.mcp.json.has(cuts, "hide_jumps") {
+        nz.mcp.json.set(mut cuts, "jumps", nz.mcp.json.text("rough_cut with the same delete hides these itself; hide_jumps is only for a cut made step by step"))
+    }
+    nz.mcp.json.set(mut response, "cuts", cuts)
+    nz.mcp.PlannedEdit {
+        run: args.run_id.clone() ?? "", request: args.request_id.clone() ?? "", arguments: nz.mcp.json.of(args), edits, expect: nz.mcp.same_words(state),
+        response: nz.mcp.style.Defaults.note(from, response),
+    }
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    // A dry run plans the cut before a run is open and changes nothing.
+    if args.dry_run { return plan(b, args, state)?.response }
+    let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required unless dry_run is true") }
+    nz.mcp.owns_run(state, run)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    if b.apply_again(run, request, nz.mcp.json.of(args), "transcript arguments")? is .Some(answer) { return answer.clone() }
+    b.apply_new(nz.mcp.PlannedEdit { request, ..plan(b, args, state)? })?
+}
