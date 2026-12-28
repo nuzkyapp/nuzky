@@ -1,0 +1,233 @@
+/// The offscreen compositor that the preview and the export share.
+namespace nz.engine.gpu
+
+/// The part of the output a layer shows during a transition: within `radius` output pixels of `centre`, measured both
+/// ways (a circle) or only across (a band down the centre), or only beyond it when `outside`.
+@derive(Copy, Eq, Show) pub struct Reveal { pub centre: [f32; 2], pub radius: f32, pub band: bool, pub outside: bool }
+
+/// A shape a layer draws instead of its image, filling the layer's whole quad.
+@derive(Copy, Eq, Show)
+pub struct Vector {
+    pub kind: nz.model.ShapeKind
+    /// Straight RGBA; transparent for none.
+    pub fill: [f32; 4]
+    pub stroke: [f32; 4]
+    /// Output pixels.
+    pub stroke_width: f32
+    /// A rounded rectangle's corner radius as a share of half its shorter side.
+    pub radius: f32
+}
+
+/// The person cut out of a layer by a matte, over a fill.
+@derive(Eq, Show)
+pub struct Matte {
+    /// The person in alpha, covering the layer's image in its orientation; `.None` fills what the layer's own key left
+    /// see-through.
+    pub alpha: Option<nz.engine.pictures.Shown>
+    pub fill: Fill
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fill {
+    /// The layer's own picture blurred, in the layer image's orientation; graded with the person.
+    Footage(nz.engine.pictures.Shown)
+    /// Straight RGBA, shown as picked.
+    Color([f32; 4])
+    /// An upright picture shown as picked; `scale` maps the layer's upright (u, v) about the centre into it.
+    Picture { image: nz.engine.pictures.Shown, scale: [f32; 2] }
+}
+
+/// The visible part of a layer and how its edge is drawn.
+@derive(Copy, Eq, Show)
+pub struct Mask {
+    /// Left, top, right and bottom edges of the visible part, in 0..1 of the quad.
+    pub rect: [f32; 4]
+    /// Share of half the shorter visible side, 0 to 1; it scales with the quad, as in a zoom transition.
+    pub radius: f32
+    /// Output pixels, outside the edge.
+    pub border: f32 = 0.0
+    /// Straight RGBA.
+    pub border_color: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    /// Opacity of the shadow, 0 for none.
+    pub shadow: f32 = 0.0
+    /// Output pixels.
+    pub shadow_blur: f32 = 0.0
+}
+
+/// The part `rect` with corners rounded by `radius`, without a border or shadow.
+fn Mask.plain(rect: [f32; 4], radius: f32) -> Mask { Mask { rect, radius } }
+
+/// What a layer's colour goes through before its adjustments: its log profile's conversion, then the user's LUT mixed
+/// over it at a strength from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct ClipColor {
+    pub log: nz.model.LogProfile = .None
+    /// The number `Pictures.keep_lut` gave it, and its strength.
+    pub lut: Option<(u64, f32)> = .None
+}
+
+/// One plugin effect drawn over a layer's image (`nz.engine.plugin_effects`).
+@derive(Eq, Show)
+pub struct EffectPass {
+    pub key: u64
+    /// The layer's upright size in canvas pixels, the same in the preview and the export.
+    pub size: [f32; 2]
+    /// The upright texels the effects draw, the same for each effect of a layer: `whole_grid`, or fewer in a preview that
+    /// cannot keep up.
+    pub grid: [u32; 2]
+    /// The texels an export draws, and the preview when it draws the frame whole, so a pattern of canvas pixels comes out
+    /// alike.
+    pub whole_grid: [u32; 2]
+    /// The upright pixels the layer takes in the output; a smaller output gets the effects' picture shrunk to it.
+    pub shown: [u32; 2]
+    /// Seconds since the clip started, on the timeline.
+    pub time: f32
+    /// The clip's length on the timeline in seconds.
+    pub duration: f32
+    pub seed: u32
+    /// The part of the layer the canvas shows, upright: left, top, width and height, 0..1.
+    pub frame: [f32; 4]
+    pub params: [f32; 16]
+    /// It belongs to a built-in transition, so an HDR export keeps the light of the picture under it.
+    pub transition: bool
+}
+
+/// One plugin transition at a moment, over the whole frame.
+@derive(Eq, Show)
+pub struct LookPass {
+    pub key: u64
+    /// The canvas in its own pixels, the same in the preview and the export.
+    pub size: [f32; 2]
+    /// 0 on the outgoing clip to 1 on the incoming one.
+    pub progress: f32
+    /// Seconds since the transition started.
+    pub time: f32
+    pub duration: f32
+    pub seed: u32
+    pub params: [f32; 16]
+}
+
+@derive(Eq)
+pub struct Layer {
+    /// `.None` is a picture of nothing, as for a layer that draws a shape.
+    pub image: Option<nz.engine.pictures.Shown>
+    /// Output pixel positions of the top-left, top-right, bottom-right, bottom-left corners.
+    pub corners: [[f32; 2]; 4]
+    /// Clockwise rotation of the image inside the quad (0, 90, 180, 270).
+    pub uv_rotation: u32 = 0
+    /// Mirrors the rotated image left to right.
+    pub mirror: bool = false
+    /// Where the picture is taken from to stand steady: the matrix of `nz.engine.stabilize.Warp`, by rows. Its matte and
+    /// the footage behind the person go with it.
+    pub warp: Option<[f32; 6]> = .None
+    pub opacity: f32 = 1.0
+    pub adjust: nz.model.Adjust = nz.model.Adjust {}
+    pub blur: f32 = 0.0
+    pub clip: Option<[f32; 4]> = .None
+    pub reveal: Option<Reveal> = .None
+    pub transfer: nz.gpu.Transfer = .Sdr
+    pub mask: Option<Mask> = .None
+    /// The clip's masks, over the whole layer before the crop.
+    pub shape_masks: nz.model.Masks = nz.model.Masks { list: [] }
+    pub matte: Option<Matte> = .None
+    /// Taken out of the image before anything else is done to it.
+    pub key: Option<nz.engine.key.Key> = .None
+    /// Plugin effects the image goes through first, in order; each must be prepared (`Gpu.prepare_effect`).
+    pub effects: Vec<EffectPass> = []
+    pub color: ClipColor = ClipColor {}
+    /// A shape drawn in place of `image`, which is then not read.
+    pub vector: Option<Vector> = .None
+}
+
+pub enum Draw {
+    Layer(Layer)
+    /// Both layers contribute premultiplied colour to a transparent intermediate.
+    Transition { from_: Layer, to: Layer }
+    /// A plugin's transition from the picture of the first side to that of the second, each drawn bottom to top.
+    Look { from_: Vec<Layer>, to: Vec<Layer>, pass: LookPass }
+    /// An adjustment layer: everything drawn before it, background included, becomes the picture of this layer, whose own
+    /// image is not read, and it draws that picture adjusted over it at its opacity.
+    Adjustment(Layer)
+}
+
+/// Where the image point shown at `(u, v)` of the quad lies in the texture, for an image rotated clockwise by `rotation`
+/// and then mirrored.
+fn texture_uv(u: f32, v: f32, rotation: u32, mirror: bool) -> [f32; 2] {
+    let across = if mirror { 1.0 - u } else { u }
+    match rotation % 360 {
+        90 => [v, 1.0 - across]
+        180 => [1.0 - across, 1.0 - v]
+        270 => [1.0 - v, across]
+        _ => [across, v]
+    }
+}
+
+/// An upright size in the image's own orientation, as its textures keep it.
+priv fn upright(l: Layer, size: [u32; 2]) -> (u32, u32) {
+    let (x, y) = (std.num.max(size[0], 1), std.num.max(size[1], 1))
+    if l.uv_rotation % 180 == 90 { (y, x) } else { (x, y) }
+}
+
+priv fn warped(m: [f32; 6], at: [f32; 2]) -> [f32; 2] { [m[0] * at[0] + m[1] * at[1] + m[2], m[3] * at[0] + m[4] * at[1] + m[5]] }
+
+/// Where in the texture the point `at` of a steadied layer is taken from; `.None` for a layer shown as recorded.
+priv fn recorded(l: Layer, at: [f32; 2]) -> Option<[f32; 2]> {
+    let from_ = warped(l.warp?, at)
+    .Some(texture_uv(from_[0], from_[1], l.uv_rotation, l.mirror))
+}
+
+/// The part of its picture, `size` texels in the image's own orientation, that shows on an output of this size: left, top,
+/// width and height. Its blur reads that much farther.
+priv fn part_shown(l: Layer, output: (u32, u32), size: (u32, u32)) -> [u32; 4] {
+    let (corner, right, down) = (l.corners[0], l.corners[1], l.corners[3])
+    let across: [f32; 2] = [right[0] - corner[0], right[1] - corner[1]]
+    let along: [f32; 2] = [down[0] - corner[0], down[1] - corner[1]]
+    let area = across[0] * along[1] - across[1] * along[0]
+    if !area.is_finite() || area.abs() < 1.0 { return [0, 0, size.0, size.1] }
+    let low: [f32; 2] = [std.f32.MAX, std.f32.MAX]
+    let high: [f32; 2] = [std.f32.MIN, std.f32.MIN]
+    let (out_w, out_h) = (output.0.to_f32(), output.1.to_f32())
+    let ends: [[f32; 2]; 4] = [[0.0, 0.0], [out_w, 0.0], [0.0, out_h], [out_w, out_h]]
+    for end in ends {
+        let from_: [f32; 2] = [end[0] - corner[0], end[1] - corner[1]]
+        let u = (from_[0] * along[1] - from_[1] * along[0]) / area
+        let v = (across[0] * from_[1] - across[1] * from_[0]) / area
+        let at = texture_uv(u, v, l.uv_rotation, l.mirror)
+        for axis in 0..2u64 {
+            low[axis] = std.f32.min(low[axis], at[axis])
+            high[axis] = std.f32.max(high[axis], at[axis])
+        }
+    }
+    let shown = l.texture_size()
+    let (left, width) = span(low[0], high[0], size.0, reach(l.blur, size.0, shown.0))
+    let (top, height) = span(low[1], high[1], size.1, reach(l.blur, size.1, shown.1))
+    [left, top, width, height]
+}
+
+/// A blur's taps lie up to twice its length away in the picture as shown, and each reads the texels around it.
+priv fn reach(blur: f32, side: u32, shown: u32) -> f32 {
+    let each = side.to_f32() / std.num.max(shown, 1).to_f32()
+    2.0 * blur * each + 4.0 * std.f32.max(each, 1.0)
+}
+
+priv fn span(low: f32, high: f32, side: u32, reach: f32) -> (u32, u32) {
+    let all = side.to_f32()
+    let from_ = nz.engine.clamped(std.f32.floor(low * all - reach), 0.0, all - 1.0).to_u32()
+    let to = nz.engine.clamped(std.f32.ceil(high * all + reach), from_.to_f32() + 1.0, all).to_u32()
+    (from_, to - from_)
+}
+
+/// The texels the layer draws from: its image's, or the result of its effects, no larger than it is shown.
+pub fn Layer.texture_size(l: Layer) -> (u32, u32) {
+    if l.effects.is_empty() { return if l.image is .Some(image) { (image.width, image.height) } else { (1, 1) } }
+    let (grid, shown) = (upright(l, l.effects[0].grid), upright(l, l.effects[0].shown))
+    (std.num.min(shown.0, grid.0), std.num.min(shown.1, grid.1))
+}
+
+namespace nz.engine.render
+
+/// A layer that shows `image` over all of an output of `w` × `h`.
+fn solid(image: Option<nz.engine.pictures.Shown>, w: u32, h: u32) -> nz.engine.gpu.Layer {
+    let (right, bottom) = (w.to_f32(), h.to_f32())
+    nz.engine.gpu.Layer { image, corners: [[0.0, 0.0], [right, 0.0], [right, bottom], [0.0, bottom]] }
+}

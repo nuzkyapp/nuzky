@@ -1,0 +1,188 @@
+/// Chroma key: takes a green or blue screen out of a clip's picture (`nz.model.ChromaKey`), and finds the screen's colour
+/// in the footage.
+///
+/// The GPU draws the key into a texture of the frame's own size before the clip's effects, colour and mask, so all of them
+/// work on the cut-out picture, in the preview and in export alike. It looks at colour apart from brightness: the colour
+/// difference of a pixel, split into how far it goes towards the screen's own hue and how far beside it. In a pixel where a
+/// strand of hair covers part of the screen, the share along the screen's hue is the share of screen in it, so the same
+/// number says how see-through the pixel is and how much of the screen's colour to take out.
+namespace nz.engine.key
+
+priv const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722]
+
+/// The least colour difference a screen colour needs: below it, grey, black and white have no hue to take out.
+priv const MIN_CHROMA: f32 = 0.04
+
+/// A layer's key, ready for the GPU.
+@derive(Copy, Eq, Show)
+pub struct Key {
+    /// The screen's colour, SDR.
+    pub color: [f32; 3]
+    pub strength: f32
+    pub softness: f32
+    pub spill: f32
+}
+
+/// `.None` when there is nothing to take out: no key, or a colour without a hue.
+pub fn Key.of(key: nz.model.ChromaKey) -> Option<Key> {
+    let .Color { color, strength, softness, spill } = key else { return .None }
+    let c = nz.model.parse_color(color)
+    let rgb: [f32; 3] = [c[0], c[1], c[2]]
+    if !has_hue(rgb) { return .None }
+    .Some(Key { color: rgb, strength: share(strength), softness: share(softness), spill: share(spill) })
+}
+
+priv fn share(x: f32) -> f32 { nz.engine.clamped(x, 0.0, 1.0) }
+
+/// What the shader gets. `transfer` is the frame's, 0 SDR, 1 PQ or 2 HLG; `hdr` draws HDR footage as HLG instead of SDR.
+fn Key.uniform(k: Key, transfer: f32, hdr: bool) -> Vec<f32> {
+    let gone = 1.1 - 0.7 * k.strength
+    let whole = 0.95 * gone * std.f32.pow(1.0 - k.softness, 2.5)
+    let shadows = std.f32.min(k.strength / 0.4, 1.0)
+    [k.color[0], k.color[1], k.color[2], transfer, whole, gone, k.spill, if hdr { 1.0 } else { 0.0 }, shadows * shadows, 0.0, 0.0, 0.0]
+}
+
+/// Whether a colour has a hue the key can take out.
+pub fn has_hue(rgb: [f32; 3]) -> bool {
+    let c = chroma(rgb)
+    std.f32.hypot(c[0], c[1]) >= MIN_CHROMA
+}
+
+/// BT.709 colour difference, -0.5..0.5 each.
+priv fn chroma(rgb: [f32; 3]) -> [f32; 2] {
+    let y = LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2]
+    [(rgb[2] - y) / 1.8556, (rgb[0] - y) / 1.5748]
+}
+
+/// The longer side of the picture a screen's colour is looked for in.
+priv const LOOK_SIDE: f32 = 320.0
+/// The share of the picture, its edges counting more, that a colour needs to be a screen.
+priv const MIN_SHARE: f32 = 0.12
+/// Hues are counted in steps of this many degrees, each with its neighbours.
+priv const HUE_STEP: u64 = 5
+priv const BINS: u64 = 360 / HUE_STEP
+/// How far a screen's shades turn from its commonest hue, in degrees.
+priv const HUE_REACH: f32 = 12.0
+
+/// What looking at a clip's picture needs.
+pub bundle Looking = { std.sys.Fs, std.sys.Clock, std.Log, nz.ff.Ff }
+
+/// The upright picture of a source at one time, in SDR as the preview shows it before the clip's own colour.
+priv struct Look { width: u64, height: u64, pixels: Vec<[f32; 3]> }
+
+priv fn look(cache_dir: str, clip: nz.model.Clip, asset: nz.model.Asset, t_us: i64) -> Look needs { Looking } fails { nz.engine.Error } {
+    let decoder = nz.engine.proxy.open_decoder(cache_dir, asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let still = asset.kind is .Image
+    let at = if still { 0 } else { std.num.clamp(nz.model.retime.source_time(clip, t_us), 0, std.num.max(asset.duration_us - 1, 0)) }
+    if at > 0 { decoder.seek(at)? }
+    let (shown, next) = decoder.frame_covering(at, .None, .None)?
+    defer nz.engine.media.drop_picture(move shown)
+    defer nz.engine.media.drop_picture(move next)
+    if shown is .None { std.mem.swap(mut shown, mut next) }
+    let k = LOOK_SIDE / std.num.max(std.num.max(asset.width, asset.height), 1).to_f32()
+    let display = (asset.width.to_f32() * k, asset.height.to_f32() * k)
+    let size = nz.engine.media.decode_size(decoder.source_size(), asset.rotation, display, std.u32.MAX)
+    let small = if shown is .Some(picture) {
+        decoder.convert(picture, size.0, size.1)?
+    } else {
+        fail nz.engine.Error.new("${asset.name} has no picture there")
+    }
+    let (rgba, width, height) = nz.engine.media.orient(small.image.data, small.image.width, small.image.height, asset)
+    let logged = clip.content is .Media(m) && !(m.log is .None)
+    let transfer: nz.gpu.Transfer = if logged { .Sdr } else { small.transfer }
+    let pixels = Vec.with_capacity<[f32; 3]>(rgba.len() / 4)
+    for i in 0..rgba.len() / 4 {
+        let rgb: [f32; 3] = [rgba[i * 4].to_f32() / 255.0, rgba[i * 4 + 1].to_f32() / 255.0, rgba[i * 4 + 2].to_f32() / 255.0]
+        pixels.push(nz.gpu.hdr.hdr_to_sdr(rgb, transfer))
+    }
+    Look { width: width.to_u64(), height: height.to_u64(), pixels }
+}
+
+priv fn clip_of(project: nz.model.Project, clip_id: str) -> (view nz.model.Clip, view nz.model.Asset) from { project } fails { nz.engine.Error } {
+    let .Some(clip) = project.clip(clip_id) else { fail nz.engine.Error.new("Unknown clip $clip_id") }
+    if project.clip_asset(clip) is .Some(asset) && !(asset.kind is .Audio) { return (clip, asset) }
+    fail nz.engine.Error.new("Only video and image clips have a screen to remove")
+}
+
+/// The colour of the green or blue screen behind the subject of a clip, `#rrggbb`, looked for near its start, middle and
+/// end; `.None` when no such colour covers enough of the picture.
+pub fn find_screen(cache_dir: str, project: nz.model.Project, clip_id: str) -> Option<str> needs { Looking } fails { nz.engine.Error } {
+    let (clip, asset) = clip_of(project, clip_id)?
+    let shares: Vec<i64> = if asset.kind is .Image { [0] } else { [10, 50, 90] }
+    let looks: Vec<Look> = []
+    for share in shares { looks.push(look(cache_dir, clip, asset, clip.start_us + clip.duration_us * share / 100)?) }
+    .Some(hex(screen_in(looks)?))
+}
+
+/// The clip's colour around a point of its whole upright picture, 0..1 each way, at a timeline time, `#rrggbb`. The point is
+/// on the picture as recorded, which is how the renderer shows a clip while its colour is picked, stabilized or not.
+pub fn pick_color(cache_dir: str, project: nz.model.Project, clip_id: str, t_us: i64, at: [f32; 2]) -> str needs { Looking } fails { nz.engine.Error } {
+    for x in at { if !(x >= 0.0 && x <= 1.0) { fail nz.engine.Error.new("The point is outside the picture") } }
+    let (clip, asset) = clip_of(project, clip_id)?
+    let seen = look(cache_dir, clip, asset, t_us)?
+    let x = std.num.min((at[0] * seen.width.to_f32()).to_u64(), seen.width - 1)
+    let y = std.num.min((at[1] * seen.height.to_f32()).to_u64(), seen.height - 1)
+    let patch: Vec<[f32; 3]> = []
+    for py in y.saturating_sub(1)..std.num.min(y + 2, seen.height) {
+        for px in x.saturating_sub(1)..std.num.min(x + 2, seen.width) { patch.push(seen.pixels[py * seen.width + px]) }
+    }
+    hex(median(patch))
+}
+
+priv fn hex(rgb: [f32; 3]) -> str {
+    let out: str = "#"
+    for v in rgb { std.text.push_hex_u64(mut out, nz.engine.clamped(std.f32.round(v * 255.0), 0.0, 255.0).to_u64(), 2) }
+    out
+}
+
+priv fn median(pixels: Vec<[f32; 3]>) -> [f32; 3] {
+    let out: [f32; 3] = [0.0, 0.0, 0.0]
+    for c in 0..3u64 {
+        let values = [p[c] for p in pixels]
+        values.sort()
+        if values.len() > 0 { out[c] = values[values.len() / 2] }
+    }
+    out
+}
+
+/// A pixel that may be a screen: its colour, hue in degrees, strength of colour and weight.
+@derive(Copy) priv struct Found { rgb: [f32; 3], hue: f32, strength: f32, weight: f32 }
+
+priv fn screen_in(looks: Vec<Look>) -> Option<[f32; 3]> {
+    let hues = Vec.filled<f32>(BINS, 0.0)
+    let total: f32 = 0.0
+    let found: Vec<Found> = []
+    for look in looks {
+        for i in 0..look.pixels.len() {
+            let rgb = look.pixels[i]
+            let x = (i % look.width).to_f32() / look.width.to_f32() * 2.0 - 1.0
+            let y = 1.0 - (i / look.width).to_f32() / look.height.to_f32() * 2.0
+            let weight = 1.0 + 2.0 * share(std.f32.max(x.abs(), y))
+            total += weight
+            let c = chroma(rgb)
+            let strength = std.f32.hypot(c[0], c[1])
+            if strength < 0.07 || std.f32.max(rgb[1], rgb[2]) <= rgb[0] * 1.25 { continue }
+            let hue = (std.f32.atan2(c[1], c[0]) * 57.29578).rem_euclid(360.0)
+            let bin = std.num.min(hue.to_u64() / HUE_STEP, BINS - 1)
+            hues[bin] = hues[bin] + weight
+            found.push(Found { rgb, hue, strength, weight })
+        }
+    }
+    let (commonest, most): (u64, f32) = (0, -1.0)
+    for i in 0..BINS {
+        let here = hues[(i + BINS - 1) % BINS] + hues[i] + hues[(i + 1) % BINS]
+        if here >= most {
+            commonest = i
+            most = here
+        }
+    }
+    let centre = (commonest * HUE_STEP).to_f32() + HUE_STEP.to_f32() / 2.0
+    found.retain({ f => ((f.hue - centre + 180.0).rem_euclid(360.0) - 180.0).abs() <= HUE_REACH })
+    let covered: f32 = 0.0
+    for f in found { covered += f.weight }
+    if covered < MIN_SHARE * total || found.is_empty() { return .None }
+    found.sort_by { (a: Found, b: Found) -> Ordering => a.strength.cmp(b.strength) }
+    let first = found.len() * 2 / 5
+    .Some(median([found[i].rgb for i in first..std.num.max(found.len() * 9 / 10, first + 1)]))
+}

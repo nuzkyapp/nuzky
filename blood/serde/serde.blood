@@ -13,7 +13,7 @@ namespace nz.serde
 /// - `flatten`: the field's own keys stand among those of the struct.
 /// - `present`: on `Option<Option<T>>`, a key given as null is `.Some(.None)` and one left out is `.None`.
 /// - `tag`: on an enum, the key that holds the variant's name.
-/// - `deny`: on a struct, a key it does not know fails.
+/// - `deny`: on a struct, or an enum with a tag, a key it does not know fails.
 /// - `plain`: on a struct or enum, names stay as they are written instead of camelCase.
 pub struct Attrs {
     pub skip: bool = false,
