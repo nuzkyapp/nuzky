@@ -25,6 +25,8 @@ pub struct AreaLook {
     pub off: Option<str> = .None
     /// Its whole text is selected when the keyboard comes to it.
     pub whole: bool = false
+    /// The caret stands at the start when the keyboard comes to it, for a file that is read from its top; at the end otherwise.
+    pub from_start: bool = false
     /// Its words can be read but not changed; it looks like any other.
     pub read_only: bool = false
 }
@@ -163,6 +165,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
         u.frame.told.push(hit.bits)
     }
     let f = u.held(hit, owed ?? inner.clone())
+    if look.from_start && !u.mem.typed.contains(hit.bits) { f.select(0, 0) }
     let wide = if u.rect_of(box) is .Some(r) { r.w } else { 0.0 }
     let room = std.num.max<f32>(20.0, wide - look.pad.left - look.pad.right - (if look.h > 0.0 { 0.0 } else { 1.0 }))
     let laid = u.lay_out(hit, f.value, type, room)
