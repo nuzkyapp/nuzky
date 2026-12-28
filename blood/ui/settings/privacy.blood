@@ -143,7 +143,7 @@ fn local(e: nz.ui.Editor) -> Vec<Row> {
 }
 
 priv fn rows(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, all: Vec<Row>) {
-    nz.ui.settings.parts.box(mut u, key) { mut u => for i in 0..all.len() {
+    nz.ui.settings.parts.box(mut u, key) { mut u => u.col("clipped", w: .Fill, radius: 9.0, clip: true) { mut u => for i in 0..all.len() {
         if i > 0 { nz.ui.settings.parts.rule(mut u) }
         let r: view Row = all[i]
         let id = "privacy-${std.text.lower(r.title).replace(" ", "-").replace(",", "")}"
@@ -152,7 +152,7 @@ priv fn rows(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, all: Vec<Row>) {
             let over = u.is_over(id)
             u.press(id, "${r.title}: ${r.state}. Show in ${pane.title()}", nz.ui.kit.Lay { fill: if over { nz.ui.kit.white(0.04) } else { nz.ui.kit.CLEAR }, ..lay }, nz.ui.kit.Hit<nz.ui.Msg> { ring: -2.0 }, nz.ui.settings.window.me(.To { pane, target: target.clone() })) { mut u => said(mut u, r) }
         } else { u.row(id, lay) { mut u => said(mut u, r) } }
-    } }
+    } } }
 }
 
 priv fn said(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Row) {
