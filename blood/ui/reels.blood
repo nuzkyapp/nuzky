@@ -150,7 +150,7 @@ priv fn show_best(mut e: nz.ui.Editor) {
         for i in order { if best is .None && p.reel_candidates[i].status != .Rejected { best = .Some(p.reel_candidates[i].id.clone()) } }
         if best is .None && !order.is_empty() { best = .Some(p.reel_candidates[order[0]].id.clone()) }
     }
-    if best is .Some(id) { choose(mut e, id.clone()) }
+    if best is .Some(id) { choose(mut e, id) }
 }
 
 /// Shows a reel in the preview, from its start.

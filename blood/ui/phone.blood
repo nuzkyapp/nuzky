@@ -1,0 +1,426 @@
+/// The page a phone opens while sharing: it hears how the editor stands, at most every quarter of a second, and what it asks
+/// for is done here as if it was clicked here. The shell serves the page and lets through only what its script can ask.
+namespace nz.ui.phone
+
+/// The export the page started, and what it makes.
+struct Made { id: str, width: u32, height: u32, duration_us: i64 }
+
+/// A file from the page on its way to the timeline; `key` once its import began.
+struct Adding { path: str, key: Option<u64> = .None }
+
+pub struct State {
+    adding: Vec<Adding> = []
+    export: Option<Made> = .None
+    /// The projects by the places the page names them with, so it never learns where they are on this computer.
+    projects: Vec<str> = []
+    /// What the page was told last.
+    told: str = ""
+    turn: u64 = 0
+}
+
+pub enum Msg {
+    Tick { turn: u64 }
+    Told
+    Export { width: u32, height: u32, duration_us: i64 }
+    Started { width: u32, height: u32, duration_us: i64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Phone(m)) }
+
+/// How often the page hears what changed.
+priv const EVERY_MS: u64 = 250
+
+/// What the page's script asks for.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "action")
+enum Action {
+    Add { path: str }
+    Send { text: str }
+    Choose { id: str, label: str }
+    Seek { us: i64 }
+    Stop
+    Export
+    Play
+    Undo
+    Redo
+    Split { clip_id: str }
+    Duplicate { clip_id: str }
+    DetachAudio { clip_id: str }
+    Delete { clip_id: str }
+    Agent { agent: str }
+    Model { slug: Option<str> }
+    Effort { effort: str }
+    NewChat
+    Chats
+    OpenChat { id: str }
+    NewProject { format: str }
+    OpenProject { id: str }
+}
+
+@derive(nz.serde.Serde, Eq, Show) struct PageStep { title: str, status: nz.ui.agent_steps.Status }
+
+/// The conversation as the page shows it: words, steps, choices and what each run changed.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "kind")
+enum PageItem {
+    User { text: str }
+    Agent { text: str }
+    Steps { steps: Vec<PageStep> }
+    Options { id: str, question: Option<str>, options: Vec<str>, chosen: Option<str>, open: bool }
+    Run { label: str, changes: Vec<str>, stopped: bool, undone: bool }
+    Note { text: str }
+    Error { text: str }
+}
+
+@derive(nz.serde.Serde, Eq, Show) struct Can { split: bool, duplicate: bool, detach_audio: bool, delete: bool }
+
+/// Why a clip cannot be changed so now; what works is left out.
+@derive(nz.serde.Serde, Eq, Show) struct Why {
+    @nz.serde.Serde(skip: true) split: Option<str> = .None
+    @nz.serde.Serde(skip: true) duplicate: Option<str> = .None
+    @nz.serde.Serde(skip: true) detach_audio: Option<str> = .None
+    @nz.serde.Serde(skip: true) delete: Option<str> = .None
+}
+
+@derive(nz.serde.Serde, Eq, Show) struct PageClip { id: str, kind: str, thumb: Option<str>, label: str, start_us: i64, duration_us: i64, can: Can, why: Why }
+@derive(nz.serde.Serde, Eq, Show) struct PageTrack { id: str, kind: nz.model.TrackKind, captions: bool, main: bool, clips: Vec<PageClip> }
+@derive(nz.serde.Serde, Eq, Show) struct PageAgent { id: str, name: str, ready: bool, note: str }
+@derive(nz.serde.Serde, Eq, Show) struct PageModel { slug: str, name: str }
+@derive(nz.serde.Serde, Eq, Show) struct PageEffort { id: str, short: str, hint: str }
+@derive(nz.serde.Serde, Eq, Show) struct PageChat { id: str, title: str, agent: str, when: str }
+@derive(nz.serde.Serde, Eq, Show) struct PageProject { id: str, name: str, duration_us: i64, when: str, state: str }
+@derive(nz.serde.Serde, Eq, Show) struct PageExport { width: u32, height: u32, duration_us: i64 }
+
+@derive(nz.serde.Serde, Eq, Show) struct Page {
+    project: str
+    duration_us: i64
+    time_us: i64
+    clips: Vec<str>
+    adding: Vec<str>
+    agent: str
+    working: bool
+    stopping: bool
+    send_blocked: Option<str>
+    lock: Option<str>
+    read_only: bool
+    items: Vec<PageItem>
+    export_blocked: Option<str>
+    export_id: Option<str>
+    exporting: Option<f64>
+    export_error: Option<str>
+    exported: Option<PageExport>
+    playing: bool
+    can_undo: bool
+    can_redo: bool
+    edit_blocked: Option<str>
+    tracks: Vec<PageTrack>
+    agents: Vec<PageAgent>
+    agent_id: str
+    models: Vec<PageModel>
+    model: Option<str>
+    own_default: Option<str>
+    models_loading: bool
+    efforts: Vec<PageEffort>
+    effort: Option<str>
+    chats: Option<Vec<PageChat>>
+    chat_id: Option<str>
+    projects: Vec<PageProject>
+}
+
+priv fn length(p: nz.model.Project) -> i64 { p.duration_us() }
+
+/// Why the page cannot edit now: the lock the editor's own controls show.
+priv fn edit_blocked(e: nz.ui.Editor) -> Option<str> { if e.snap is .Some(s) && s.read_only { .Some(nz.ui.READ_ONLY) } else if e.ai_run is .Some(_) { .Some(nz.ui.kit.AI_EDITING) } else { .None } }
+
+priv fn export_blocked(e: nz.ui.Editor) -> Option<str> {
+    let none = if e.project() is .Some(p) { length(p) == 0 } else { true }
+    if none { return .Some("Add a video first") }
+    if e.ai_run is .Some(_) { return .Some("Export when the AI is done") }
+    if e.exports.job is .Some(id) { if e.job(id) is .Some(j) && j.status == "running" { return .Some("Exporting") } }
+    .None
+}
+
+/// Changes when an agent puts another file under the same media item, so the page never shows a kept picture of the old one.
+@overflow(wrap)
+priv fn file_version(a: nz.model.Asset) -> str {
+    let h: u64 = 14695981039346656037
+    let of = "${a.path}|${a.duration_us}|${a.width}|${a.height}"
+    for i in 0..of.len() { h = (h ^ of.byte(i).to_u64()) * 1099511628211 }
+    "$h"
+}
+
+/// An id as a part of an address.
+priv fn in_address(id: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 46 || b == 95 || b == 126 { out.push_byte(b) }
+        else { let (high, low) = ((b / 16u8).to_u64(), (b % 16u8).to_u64()); out.push("%${hex[high..high + 1]}${hex[low..low + 1]}") }
+    }
+    out
+}
+
+priv fn clip_of(e: nz.ui.Editor, p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip, locked: Option<str>) -> PageClip {
+    let sound = t.kind is .Audio
+    let media: Option<nz.model.Asset> = if c.content is .Media(m) { if p.asset(m.asset_id) is .Some(a) { .Some(a.to_owned()) } else { .None } } else { .None }
+    let (kind, label): (str, str) = match c.content {
+        .Text(x) => ("text", x.text.clone())
+        .Adjustment(_) => ("adjustment", "Adjustment")
+        .Shape(s) => ("shape", nz.ui.shapes.name(s.kind))
+        .Graphic(g) => ("graphic", nz.ui.graphics.name(g.scene))
+        .Media(_) => (if sound { "audio" } else if media is .Some(a) { nz.ui.export_options.name_of(a.kind) } else { "video" }, if media is .Some(a) { a.name.clone() } else { "" })
+    }
+    let thumb: Option<str> = if !sound && media is .Some(a) && !(a.kind is .Audio) { .Some("/thumb/${in_address(a.id)}?v=${file_version(a)}") } else { .None }
+    let all = locked.clone()
+    if all is .None && t.locked { all = .Some("${if t.name == "" { "This track" } else { t.name.clone() }} is locked. Unlock it in Nuzky on the computer to change its clips.") }
+    let why = Why { split: all.clone(), duplicate: all.clone(), detach_audio: all.clone(), delete: all.clone() }
+    if all is .None {
+        if !nz.ui.project.can_split_clip(c, e.time_us, p.canvas.fps) { why.split = .Some("Move the playhead into this clip to split it") }
+        why.detach_audio = nz.ui.project.detach_blocker(p, c)
+    }
+    let can = Can { split: why.split is .None, duplicate: why.duplicate is .None, detach_audio: why.detach_audio is .None, delete: why.delete is .None }
+    PageClip { id: c.id.clone(), kind, thumb, label, start_us: c.start_us, duration_us: c.duration_us, can, why: move why }
+}
+
+priv fn tracks(e: nz.ui.Editor) -> Vec<PageTrack> {
+    let out: Vec<PageTrack> = []
+    let .Some(p) = e.project() else { return out }
+    let locked = edit_blocked(e)
+    for t in nz.ui.project.display_tracks(p) { out.push(PageTrack { id: t.id.clone(), kind: t.kind, captions: t.is_captions(), main: t.id == nz.model.edit.MAIN_TRACK, clips: [clip_of(e, p, t, c, locked) for c in t.clips] }) }
+    out
+}
+
+/// How many of the newest things said the page shows.
+priv const SHOWN: u64 = 60
+
+priv fn items(e: nz.ui.Editor) -> Vec<PageItem> {
+    let all: view Vec<nz.ui.agent_steps.Item> = e.screens.agent.items
+    let past = e.screens.agent.past ?? 0
+    let out: Vec<PageItem> = []
+    for i in std.num.max<u64>(all.len(), SHOWN) - SHOWN..all.len() {
+        match all[i] {
+            .User(s) => out.push(.User { text: s.text.clone() })
+            .Agent(s) => if std.text.trim(s.text) != "" { out.push(.Agent { text: s.text.clone() }) }
+            .Steps(s) => out.push(.Steps { steps: [PageStep { title: x.title.clone(), status: x.status } for x in s.steps] })
+            .Options(o) => out.push(.Options { id: o.id.clone(), question: o.question.clone(), options: [x.label.clone() for x in o.options], chosen: o.chosen.clone(), open: i >= past && o.chosen is .None })
+            .Run(r) => out.push(.Run { label: r.label.clone(), changes: if r.changes is .Some(all) { [x.text.clone() for x in all] } else { [] }, stopped: r.stopped, undone: r.undone })
+            .Stopped => out.push(.Note { text: "Stopped" })
+            .Team(t) => out.push(.Steps { steps: [PageStep { title: "${m.name}: ${nz.ui.agent_team.member_line(m)}", status: if m.state.at_work() { .Running } else if m.state is .Done { .Done } else if m.state is .Stopped | .Interrupted { .Stopped } else { .Failed } } for m in t.members] })
+            .Looks(l) => {
+                let name = ""
+                if l.used is .Some(u) { for x in l.looks { if x.version == u.version { name = x.name.clone() } } }
+                out.push(.Note { text: if l.used is .Some(_) { "In the project: $name" } else { "${l.looks.len()} versions are ready. Pick one on the computer." } })
+            }
+            .Error(p) => out.push(.Error { text: nz.ui.plain.text(p.message) })
+        }
+    }
+    out
+}
+
+/// The AI panel's agents as its menu lists them, with what it says beside each.
+priv fn agents(e: nz.ui.Editor) -> Vec<PageAgent> {
+    let out: Vec<PageAgent> = []
+    if e.screens.agent.agents is .Some(all) { for a in all { out.push(PageAgent { id: nz.ui.agent.key_of(a.id), name: nz.ui.agent.name(e, a.id), ready: a.path is .Some(_), note: if a.path is .Some(_) { a.version.clone() ?? "Installed" } else { "Not installed" } }) } }
+    let ready = nz.ui.chatgpt.plan_ready(e)
+    out.push(PageAgent { id: "chatgpt", name: "ChatGPT", ready, note: if ready { "Signed in" } else if nz.ui.chatgpt.is_signed_in(e) { "Plan not allowed" } else { "Not signed in" } })
+    out
+}
+
+priv fn projects(e: nz.ui.Editor) -> Vec<PageProject> {
+    let open = if e.snap is .Some(s) { s.path.clone() } else { "" }
+    let out: Vec<PageProject> = []
+    let .Some(all) = e.screens.projects.projects else { return out }
+    for p in all {
+        let state = if p.path == open { "open" } else if nz.ui.projects.busy(p) { "busy" } else if nz.ui.projects.unreadable(p) { p.state.clone() ?? "broken" } else { "ok" }
+        let when = match state { "open" => "Open now", "busy" => "In use elsewhere", _ => if nz.ui.projects.unreadable(p) { nz.ui.projects.unreadable_label(p) } else { nz.ui.time.when_label(p.modified_ms.to_i64(), e.now_ms, e.zone) } }
+        out.push(PageProject { id: "p${(e.screens.phone.projects.find_index({ x => x == p.path }) ?? 0) + 1}", name: p.name.clone(), duration_us: p.duration_us, when, state })
+    }
+    out
+}
+
+priv fn page(e: nz.ui.Editor) -> Page {
+    let agent = nz.ui.agent.picked(e)
+    let a: view nz.ui.agent.State = e.screens.agent
+    let project = ""
+    if e.snap is .Some(s) {
+        project = s.project.name.clone()
+        // A project with several timelines says which one the phone works on.
+        if s.timelines.len() > 1 { for t in s.timelines { if t.open { project = "${s.project.name} · ${t.name}" } } }
+    }
+    let made = e.screens.phone.export
+    let job: Option<nz.app.api.JobEvent> = if made is .Some(m) { if e.job(m.id) is .Some(j) { .Some(j.to_owned()) } else { .None } } else { .None }
+    let done = job is .Some(j) && j.status == "done"
+    let r = nz.ui.models.resolved(e, agent)
+    let list = nz.ui.models.of(e, agent)
+    Page {
+        project
+        duration_us: if e.project() is .Some(p) { length(p) } else { 0 }
+        time_us: e.time_us
+        clips: if e.project() is .Some(p) { [c.id.clone() for c in nz.ui.project.main_clips(p)] } else { [] }
+        adding: [nz.ui.import_text.file_name(x.path) for x in e.screens.phone.adding]
+        agent: nz.ui.agent.name(e, agent)
+        working: nz.ui.agent.is_busy(e)
+        stopping: a.status is .Stopping
+        send_blocked: if a.status is .Working { nz.ui.agent.steer_blocked(e) } else { nz.ui.agent.blocked(e, false) }
+        lock: e.ai_run.clone()
+        read_only: e.snap is .Some(s) && s.read_only
+        items: items(e)
+        export_blocked: export_blocked(e)
+        export_id: if made is .Some(m) { .Some(m.id.clone()) } else { .None }
+        exporting: if job is .Some(j) && j.status == "running" { .Some(j.progress.to_f64()) } else { .None }
+        export_error: if job is .Some(j) && j.status == "failed" { .Some(nz.ui.plain.text(j.message.clone() ?? "The export failed")) } else { .None }
+        exported: if done && made is .Some(m) { .Some(PageExport { width: m.width, height: m.height, duration_us: m.duration_us }) } else { .None }
+        playing: e.playing
+        can_undo: e.snap is .Some(s) && s.can_undo
+        can_redo: e.snap is .Some(s) && s.can_redo
+        edit_blocked: edit_blocked(e)
+        tracks: tracks(e)
+        agents: agents(e)
+        agent_id: nz.ui.agent.key_of(agent)
+        models: if list is .Some(all) { [PageModel { slug: m.slug.clone(), name: m.display_name.clone() } for m in all] } else { [] }
+        model: if r.model is .Some(m) { .Some(m.slug.clone()) } else { .None }
+        own_default: if nz.ui.models.own_default(agent) { .Some(nz.ui.models.own_default_label(agent)) } else { .None }
+        models_loading: list is .None && nz.ui.models.failure(e, agent) is .None
+        efforts: [PageEffort { id: x.clone(), short: nz.ui.models.effort_short(x), hint: nz.ui.models.effort_hint(x) } for x in r.efforts]
+        effort: r.effort
+        chats: if a.chats is .Some(all) { .Some([PageChat { id: c.id.clone(), title: c.title.clone(), agent: nz.ui.agent.name(e, c.agent), when: nz.ui.time.when_label(c.updated_ms.to_i64(), e.now_ms, e.zone) } for c in all]) } else { .None }
+        chat_id: a.chat.clone()
+        projects: projects(e)
+    }
+}
+
+/// Tells the page how the editor stands, when that is news.
+priv fn tell(mut e: nz.ui.Editor) {
+    if e.screens.projects.projects is .Some(all) {
+        let new: Vec<str> = [p.path.clone() for p in all if !e.screens.phone.projects.contains(p.path)]
+        for path in move new { e.screens.phone.projects.push(move path) }
+    }
+    let now = std.json.encode(page(e))
+    if now == e.screens.phone.told { return }
+    e.screens.phone.told = now.clone()
+    e.ask_app(.RemotePublish { state: now }, me(.Told))
+}
+
+/// One file of the page at a time, in the order they came, each after the last clip once the AI is not editing.
+priv fn add_next(mut e: nz.ui.Editor) {
+    if e.screens.phone.adding.is_empty() { return }
+    if e.screens.phone.adding[0].key is .Some(key) {
+        if e.importing.any({ i => i.key == key }) { return }
+        let _ = e.screens.phone.adding.try_remove(0)
+        add_next(mut e)
+        return
+    }
+    if e.ai_run is .Some(_) { return }
+    let end: i64 = 0
+    if e.project() is .Some(p) { for c in nz.ui.project.main_clips(p) { end = std.num.max<i64>(end, c.start_us + c.duration_us) } }
+    let path = e.screens.phone.adding[0].path.clone()
+    e.screens.phone.adding[0].key = .Some(e.screens.assets.next)
+    nz.ui.assets.import(mut e, [path], .Some(nz.ui.drop.Target { track_id: .Some(nz.model.edit.MAIN_TRACK), start_us: end }), true)
+}
+
+/// Exports with the settings the Export dialog used last, in H.264, into a new file in the videos folder.
+priv fn export(mut e: nz.ui.Editor) {
+    if export_blocked(e) is .Some(_) { return }
+    let .Some(s) = e.snap else { return }
+    let o = options(e, s.project.canvas)
+    let (width, height) = nz.ui.export_options.output_size(s.project.canvas, o.resolution)
+    e.ask_for(.RemoteExportPath { name: s.project.name.clone() }, me(.Export { width, height, duration_us: length(s.project) }))
+}
+
+priv fn options(e: nz.ui.Editor, c: nz.model.Canvas) -> nz.app.export.ExportRequest { nz.ui.export_options.start_options(c, nz.ui.export_options.saved(e.stored), .None) }
+
+/// An action on the clip the page names, as if it was selected and pressed here.
+priv fn on_clip(mut e: nz.ui.Editor, id: str, move what: nz.ui.Act) {
+    let free = edit_blocked(e) is .None && e.project() is .Some(p) && nz.ui.project.find(p, id) is .Some(f) && !f.track.locked
+    if !free { return }
+    e.act(.Select { ids: [id.clone()] })
+    e.act(move what)
+}
+
+priv fn clip(e: nz.ui.Editor, id: str) -> Option<nz.model.Clip> { if e.project() is .Some(p) { if p.clip(id) is .Some(c) { return .Some(c.to_owned()) } }; .None }
+
+priv fn agent_of(id: str) -> Option<nz.agent.AgentId> { for (a, name) in nz.ui.models.AGENTS { if name == id { return .Some(a) } }; .None }
+
+/// While the AI edits, the editor would ask here what to do with its changes, which the page cannot answer.
+fn act(mut e: nz.ui.Editor, move a: Action) {
+    let agent = nz.ui.agent.picked(e)
+    match move a {
+        .Add { path } => { e.screens.phone.adding.push(Adding { path }); add_next(mut e) }
+        .Send { text } => nz.ui.agent.say_from_page(mut e, text)
+        .Choose { id, label } => nz.ui.agent.choose_from_page(mut e, id, label)
+        .Seek { us } => e.seek(us)
+        .Stop => nz.ui.agent.stop(mut e)
+        .Export => export(mut e)
+        .Play => e.toggle_play()
+        .Undo => e.act(.Undo)
+        .Redo => e.act(.Redo)
+        // The playhead may have left the clip since the page drew it; the editor would then split the main track instead.
+        .Split { clip_id } => if clip(e, clip_id) is .Some(c) && e.project() is .Some(p) && nz.ui.project.can_split_clip(c, e.time_us, p.canvas.fps) { on_clip(mut e, clip_id, .Split) }
+        .Duplicate { clip_id } => on_clip(mut e, clip_id, .Duplicate)
+        .DetachAudio { clip_id } => if clip(e, clip_id) is .Some(c) && e.project() is .Some(p) && nz.ui.project.detach_blocker(p, c) is .None { on_clip(mut e, clip_id, .DetachAudio { clip_ids: [clip_id.clone()] }) }
+        .Delete { clip_id } => on_clip(mut e, clip_id, .Delete)
+        .Agent { agent } => if agent_of(agent) is .Some(to) && agents(e).any({ x => x.id == agent && x.ready }) { nz.ui.agent.choose_agent(mut e, to) }
+        .Model { slug } => {
+            let there = if slug is .Some(s) { nz.ui.models.of(e, agent) is .Some(all) && all.any({ m => m.slug == s }) } else { nz.ui.models.own_default(agent) }
+            if there { nz.ui.models.update(mut e, .Model { agent, slug }) }
+        }
+        .Effort { effort } => if nz.ui.models.resolved(e, agent).efforts.contains(effort) { nz.ui.models.update(mut e, .Effort { agent, effort }) }
+        .NewChat => nz.ui.agent.new_chat(mut e)
+        .Chats => nz.ui.agent.load_chats(mut e)
+        .OpenChat { id } => if e.screens.agent.chats is .Some(all) && all.any({ c => c.id == id }) { nz.ui.agent.update(mut e, .OpenChat { id, epoch: e.epoch() }) }
+        .NewProject { format } => if e.ai_run is .None { for f in nz.ui.presets.FORMATS { if f.label == format { nz.ui.opening.new_project(mut e, f.width, f.height) } } }
+        .OpenProject { id } => {
+            if e.ai_run is .Some(_) { return }
+            let path: Option<str> = .None
+            for i in 0..e.screens.phone.projects.len() { if "p${i + 1}" == id { path = .Some(e.screens.phone.projects[i].clone()) } }
+            if path is .Some(of) { if nz.ui.projects.entry(e, of) is .Some(p) && nz.ui.projects.blocked(p) is .None { nz.ui.opening.open(mut e, p.path, p.name) } }
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Tick { turn } = m else { return }
+    if turn != e.screens.phone.turn { return }
+    add_next(mut e)
+    if e.screens.share.sharing is .None { if !e.screens.phone.adding.is_empty() { e.cmds.after(EVERY_MS, me(.Tick { turn })) }; return }
+    tell(mut e)
+    e.cmds.after(EVERY_MS, me(.Tick { turn }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Export { width, height, duration_us } => match move answer {
+            .RemoteExportPath(path) => {
+                let .Some(p) = e.project() else { return }
+                let file = nz.app.api.ExportFile { timeline_id: .None, path, options: options(e, p.canvas) }
+                e.exports.job = .None
+                e.ask_for(.StartExports { files: [move file], replace_existing: false, replace_credits: false, replace_captions: false, replace_chapters: false, expected_epoch: e.epoch() }, me(.Started { width, height, duration_us }))
+            }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Started { width, height, duration_us } => match move answer {
+            .StartExports(id) => { e.exports.job = .Some(id.clone()); e.screens.phone.export = .Some(Made { id, width, height, duration_us }) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Shared => {
+            e.screens.phone.told = ""
+            e.screens.phone.turn += 1
+            if e.screens.agent.agents is .None { nz.ui.agent.look(mut e) }
+            update(mut e, .Tick { turn: e.screens.phone.turn })
+        }
+        .Event(what) => if what is .RemoteAction { action } {
+            let asked = std.json.decode<Action>(action) catch { std.json.Bad { .. } => return }
+            act(mut e, move asked)
+        }
+        _ => ()
+    }
+}

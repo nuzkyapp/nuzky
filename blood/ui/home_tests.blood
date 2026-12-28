@@ -400,6 +400,63 @@ test "share: the dialog shows the code and the link, who is connected, and stops
     }
 }
 
+fn told(t: nz.ui.rig.Test) -> str { if t.backend.last({ r => r is .RemotePublish { .. } }) is .Some(r) && r is .RemotePublish { state } { state.clone() } else { "" } }
+
+fn page_asks(mut t: nz.ui.rig.Test, action: str) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } { t.backend.send(.RemoteAction { action: action.clone() }); t.settle(); t.wait(300) }
+
+@timeout(ms: 60000)
+test "share: the phone's page hears how the editor stands and what it asks for is done as if clicked here" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.click("share")?
+        t.click("share-done")?
+        assert told(t).contains("\"project\":\"Talk\"") && told(t).contains("\"name\":\"Croatia day 2\"") && !told(t).contains("/projects/")
+        assert told(t).contains("\"why\":{\"split\":\"Move the playhead into this clip to split it\"")
+        let clips = nz.ui.project.main_clips(t.backend.project.project).len()
+        page_asks(mut t, "{\"action\":\"seek\",\"us\":1000000}")
+        assert t.d.state.time_us == 1_000_000 && told(t).contains("\"timeUs\":1000000")
+        let id = nz.ui.project.main_clips(t.backend.project.project)[0].id.clone()
+        page_asks(mut t, "{\"action\":\"split\",\"clipId\":\"$id\"}")
+        assert nz.ui.project.main_clips(t.backend.project.project).len() == clips + 1 && told(t).contains("\"canUndo\":true")
+        page_asks(mut t, "{\"action\":\"undo\"}")
+        assert nz.ui.project.main_clips(t.backend.project.project).len() == clips
+        let times = t.backend.count({ r => r is .RemotePublish { .. } })
+        t.wait(600)
+        assert t.backend.count({ r => r is .RemotePublish { .. } }) == times
+
+        t.backend.on({ r => match r { .RemoteExportPath { .. } => .Some(.Answer(.RemoteExportPath("/movies/Talk.mp4"))), .StartExports { .. } => .Some(.Answer(.StartExports("export:9"))), _ => .None } })
+        page_asks(mut t, "{\"action\":\"export\"}")
+        assert t.backend.last({ r => r is .StartExports { .. } }) is .Some(r) && r is .StartExports { files, .. } && files[0].path == "/movies/Talk.mp4" && files[0].options.codec is .H264
+        t.backend.job("export:9", "running", progress: 0.5)
+        t.settle()
+        t.wait(300)
+        assert told(t).contains("\"exportId\":\"export:9\"") && told(t).contains("\"exporting\":0.5") && told(t).contains("\"exportBlocked\":\"Exporting\"")
+
+        t.backend.run = .Some("Cutting")
+        t.backend.send(.RunChanged { label: .Some("Cutting") })
+        t.settle()
+        page_asks(mut t, "{\"action\":\"add\",\"path\":\"/uploads/clip.mp4\"}")
+        page_asks(mut t, "{\"action\":\"openProject\",\"id\":\"p2\"}")
+        assert told(t).contains("\"adding\":[\"clip.mp4\"]") && open_name(t) == "Talk" && t.backend.count({ r => r is .ImportMedia { .. } }) == 0
+        t.backend.run = .None
+        t.backend.send(.RunChanged { label: .None })
+        t.settle()
+        t.wait(600)
+        assert t.backend.count({ r => r is .ImportMedia { .. } }) == 1 && told(t).contains("\"adding\":[]")
+        page_asks(mut t, "{\"action\":\"openProject\",\"id\":\"p2\"}")
+        assert open_name(t) == "Croatia day 2"
+
+        t.backend.send(.RemoteStopped { why: "" })
+        t.settle()
+        let last = t.backend.count({ r => r is .RemotePublish { .. } })
+        t.say(.Do(.Seek { t_us: 2_000_000 }))
+        t.wait(600)
+        assert t.backend.count({ r => r is .RemotePublish { .. } }) == last
+    }
+}
+
 @timeout(ms: 60000)
 test "switch_work: another project shows none of the work of the one before" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {

@@ -95,6 +95,7 @@ pub struct Screens {
     pub panel_tools: nz.ui.panel.tools.State = nz.ui.panel.tools.State {}
     pub panel_transcript: nz.ui.panel.transcript.State = nz.ui.panel.transcript.State {}
     pub panel_transitions: nz.ui.panel.transitions.State = nz.ui.panel.transitions.State {}
+    pub phone: nz.ui.phone.State = nz.ui.phone.State {}
     pub plugin_runs: nz.ui.plugin_runs.State = nz.ui.plugin_runs.State {}
     pub plugins: nz.ui.plugins.State = nz.ui.plugins.State {}
     pub preview: nz.ui.preview.State = nz.ui.preview.State {}
@@ -223,6 +224,7 @@ pub enum Msg {
     PanelTools(nz.ui.panel.tools.Msg)
     PanelTranscript(nz.ui.panel.transcript.Msg)
     PanelTransitions(nz.ui.panel.transitions.Msg)
+    Phone(nz.ui.phone.Msg)
     PluginRuns(nz.ui.plugin_runs.Msg)
     Plugins(nz.ui.plugins.Msg)
     Preview(nz.ui.preview.Msg)
@@ -344,6 +346,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .PanelTools(own) => nz.ui.panel.tools.update(mut e, move own)
         .PanelTranscript(own) => nz.ui.panel.transcript.update(mut e, move own)
         .PanelTransitions(own) => nz.ui.panel.transitions.update(mut e, move own)
+        .Phone(own) => nz.ui.phone.update(mut e, move own)
         .PluginRuns(own) => nz.ui.plugin_runs.update(mut e, move own)
         .Plugins(own) => nz.ui.plugins.update(mut e, move own)
         .Preview(own) => nz.ui.preview.update(mut e, move own)
@@ -430,6 +433,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .PanelEffects(own) => nz.ui.panel.effects.answered(mut e, move own, move answer)
         .PanelText(own) => nz.ui.panel.text.answered(mut e, move own, move answer)
         .PanelTools(own) => nz.ui.panel.tools.answered(mut e, move own, move answer)
+        .Phone(own) => nz.ui.phone.answered(mut e, move own, move answer)
         .Plugins(own) => nz.ui.plugins.answered(mut e, move own, move answer)
         .Preview(own) => nz.ui.preview.answered(mut e, move own, move answer)
         .PreviewWindow(own) => nz.ui.preview_window.answered(mut e, move own, move answer)
@@ -567,6 +571,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.panel.tools.heard(mut e, news)
     nz.ui.panel.transcript.heard(mut e, news)
     nz.ui.panel.transitions.heard(mut e, news)
+    nz.ui.phone.heard(mut e, news)
     nz.ui.plugin_runs.heard(mut e, news)
     nz.ui.plugins.heard(mut e, news)
     nz.ui.preview.heard(mut e, news)
