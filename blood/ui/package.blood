@@ -6,6 +6,8 @@ Package {
     caps: []
     test_caps: [.Fs, .Clock, .Stdio, .Env]
     deps: [
+        Dep { name: "nz.account", allow_ffi: true }
+        Dep { name: "nz.agent", allow_ffi: true }
         Dep { name: "nz.app", allow_ffi: true }
         Dep { name: "nz.mcp", allow_ffi: true }
         Dep { name: "nz.model", caps: [] }

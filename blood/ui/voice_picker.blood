@@ -75,20 +75,28 @@ priv fn in_order(all: Vec<nz.app.read_aloud.VoiceInfo>, name: str) -> Vec<nz.app
     out
 }
 
+/// What stands beside the lists, whose rows begin 4 px further left.
+@inline
+priv fn inset(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) { u.col(key, w: .Fill, pad: nz.ui.kit.Edges { left: 4.0 }) { mut u => body(mut u) } }
+
 priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
 
 /// `picked` is the voice that reads now, empty while none is.
 pub fn picker(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, voices: Vec<nz.app.read_aloud.VoiceInfo>, picked: str) {
     let voice = nz.ui.read_aloud.voice_info(e, picked)
     let open = e.screens.voice_picker.open
-    u.row("voice-head", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { bottom: 6.0 }) { mut u =>
+    u.row("voice-head", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { left: 4.0, bottom: 6.0 }) { mut u =>
         u.label("Voice", nz.ui.kit.Type { heading: true, ..SMALL })
         u.space()
         for v in voices { if nz.ui.voice_terms.plays(e, v) { u.press("voice-playing", "Stop ${v.name}", nz.ui.kit.Lay { w: .Hug, h: .Px(16.0) }, nz.ui.kit.Hit<nz.ui.Msg> {}, nz.ui.sound_preview.me(.Stop)) { mut u => u.label("Stop ${v.name}", nz.ui.kit.Type { weight: .Medium, ink: nz.ui.kit.ACCENT, ..SMALL }) } } }
     }
-    if picked != "" || !open { now(e, mut u, voice, open) }
+    if picked != "" || !open { inset(mut u, "now") { mut u => now(e, mut u, voice, open) } }
     if open { u.col("voices", w: .Fill, pad: nz.ui.kit.Edges { top: if picked == "" { 0.0 } else { 8.0 } }) { mut u => list(e, mut u, voices, picked) }; return }
     let .Some(v) = voice else { return }
+    inset(mut u, "about") { mut u => about(mut u, v) }
+}
+
+priv fn about(mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.read_aloud.VoiceInfo) {
     if v.not_here is .Some(why) { u.col("voice-not-here", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => nz.ui.microphone.warning(mut u, "why", "$why Pick another voice.", nz.ui.kit.MUTED, nz.ui.icons.INFO) } }
     if v.caution is .Some(text) { u.col("voice-caution", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label(text, nz.ui.kit.Type { fit: .Wrap, ..SMALL }) } }
     if v.own { u.col("voice-own", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label("Where you publish it, say that a computer made the voice.", nz.ui.kit.Type { ink: nz.ui.kit.FG, fit: .Wrap, ..SMALL }) } }
@@ -108,12 +116,12 @@ priv fn now(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, voice: Option<nz.ap
         let name: str = if voice is .Some(v) { v.name.clone() } else { "A voice this Nuzky does not have" }
         let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = if open { [nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.Toggle))] } else { [] }
         u.press("voices-toggle", name, nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 8.0, align: .Center, radius: 8.0, pad: nz.ui.kit.Edges { left: if heard { 4.0 } else { 10.0 }, right: 10.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" }, ring: -2.0, keys: move keys }, me(.Toggle)) { mut u =>
-            u.label(name, weight: .Medium, line: 19.5)
+            u.label(name, weight: .Medium)
             if voice is .Some(v) {
                 let about: Vec<str> = [v.sounds.clone(), language(v)]
                 if !v.own { about.push(if v.natural { "natural" } else { "light" }) }
                 about.retain { t => t != "" }
-                u.label(std.text.join(about, ", "), size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+                u.label(std.text.join(about, ", "), size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
             } else { u.space() }
             u.icon(if open { nz.ui.icons.CHEVRON_UP } else { nz.ui.icons.CHEVRON_DOWN }, size: 14.0, ink: nz.ui.kit.MUTED)
         }
@@ -124,41 +132,43 @@ priv fn list(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, voices: Vec<nz.app
     let languages: Vec<str> = []
     for v in voices { let l = language(v); if !languages.contains(l) { languages.push(l) } }
     let name = shown(e)
-    u.segments("voice-language", "Language", name, [nz.ui.kit.opt(l, l) for l in languages]) { id => me(.Language { name: id.clone() }) }
+    inset(mut u, "languages") { mut u => u.segments("voice-language", "Language", name, [nz.ui.kit.opt(l, l) for l in languages]) { id => me(.Language { name: id.clone() }) } }
     let all = in_order(voices, name)
     let refused: Option<str> = .None
     for v in voices { if v.natural && language(v) == name && refused is .None { refused = v.not_here.clone() } }
     let (natural, own, light): (Vec<nz.app.read_aloud.VoiceInfo>, Vec<nz.app.read_aloud.VoiceInfo>, Vec<nz.app.read_aloud.VoiceInfo>) = ([], [], [])
     for v in all { if v.natural { natural.push(v.clone()) } else if v.own { own.push(v.clone()) } else { light.push(v.clone()) } }
     let body = nz.ui.kit.Type { fit: .Wrap, ..SMALL }
-    if refused is .Some(why) { kind(mut u, "natural", "Natural voices", "") ; u.label(why, body) }
+    if refused is .Some(why) { kind(mut u, "natural", "Natural voices", "") ; inset(mut u, "natural-why") { mut u => u.label(why, body) } }
     else if natural.len() > 0 {
         kind(mut u, "natural", "Natural voices", there(natural[0]))
         let one = if natural[0].download_mb > 0 && !natural[0].started { "One download brings all ${natural.len()}. " } else { "" }
-        u.label("They sound like a person and work on this Mac. $one${nz.ui.voice_terms.needs_of(natural[0])}", body)
+        inset(mut u, "natural-says") { mut u => u.label("They sound like a person and work on this Mac. $one${nz.ui.voice_terms.needs_of(natural[0])}", body) }
         rows(e, mut u, "natural-rows", natural, all, picked, false)
     }
     if name == "English" && e.screens.own_voice.setup is .Some(x) {
         kind(mut u, "own", "Your own voice", if x.not_here is .None && x.download_mb > 0 { "${nz.ui.numbers.megabytes(x.download_mb.to_f64())} download" } else { "" })
-        if x.not_here is .Some(why) { u.label(why, body) } else {
-            u.label("A computer voice that sounds like you, from half a minute of reading into the microphone.", body)
-            u.shape("own-gap", w: .Fill, h: .Px(8.0))
-            u.button("own-voice-open", if own.len() > 0 { "Make another…" } else { "Make your own voice…" }, nz.ui.own_voice.me(.Open), h: 28.0, size: 12.0, side: .Some(10.0), icon: .Some(nz.ui.icons.MIC), icon_size: 13.0)
+        if x.not_here is .Some(why) { inset(mut u, "own-why") { mut u => u.label(why, body) } } else {
+            inset(mut u, "own-says") { mut u =>
+                u.label("A computer voice that sounds like you, from half a minute of reading into the microphone.", body)
+                u.shape("own-gap", w: .Fill, h: .Px(8.0))
+                u.button("own-voice-open", if own.len() > 0 { "Make another…" } else { "Make your own voice…" }, nz.ui.own_voice.me(.Open), h: 28.0, size: 12.0, side: .Some(10.0), icon: .Some(nz.ui.icons.MIC), icon_size: 13.0)
+            }
             rows(e, mut u, "own-rows", own, all, picked, false)
         }
     }
     if light.len() > 0 {
         kind(mut u, "light", "Light voices", "")
-        u.label("They sound more like a computer${if light.any({ v => v.caution is .Some(_) }) { " and get some words wrong" } else { "" }}, but work on any computer.", body)
+        inset(mut u, "light-says") { mut u => u.label("They sound more like a computer${if light.any({ v => v.caution is .Some(_) }) { " and get some words wrong" } else { "" }}, but work on any computer.", body) }
         rows(e, mut u, "light-rows", light, all, picked, true)
     }
 }
 
 priv fn kind(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, title: str, aside: str) {
-    u.row("$key-head", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 10.0, bottom: 2.0 }) { mut u =>
-        u.label(title, size: 12.0, line: 18.0, weight: .Semibold, heading: true)
+    u.row("$key-head", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { left: 4.0, top: 10.0, bottom: 2.0 }) { mut u =>
+        u.label(title, size: 12.0, weight: .Semibold, heading: true)
         u.space()
-        if aside != "" { u.label(aside, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true) }
+        if aside != "" { u.label(aside, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
     }
 }
 
@@ -179,11 +189,11 @@ priv fn rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, some: Ve
                 keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Go { voice: before })))
                 keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Go { voice: after })))
                 u.press("voice-$id", v.name, nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 4.0, right: 6.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), ring: -2.0, keys: move keys }, nz.ui.read_aloud.me(.Pick { voice: id.clone() })) { mut u =>
-                    u.label(v.name, weight: .Medium, line: 19.5)
+                    u.label(v.name, weight: .Medium)
                     let about: Vec<str> = [v.sounds.clone(), accent(v)]
                     about.retain { t => t != "" }
-                    u.label(std.text.join(about, ", "), size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Cut)
-                    if size { u.label(there(v), size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true) }
+                    u.label(std.text.join(about, ", "), size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+                    if size { u.label(there(v), size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
                     if on { u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.ACCENT) }
                 }
             }

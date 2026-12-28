@@ -556,12 +556,12 @@ test "a picture dragged over the frame goes over the video or in its corner, and
         t.say(nz.ui.drop.me(.Drag { asset_id: "photo", x: at.0, y: at.1 }))
         assert t.d.text("preview-drop") == "Overlay Picture in picture"
         let clips = t.backend.project.project.tracks.len()
-        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: at.0, y: at.1 }))
+        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: at.0, y: at.1, still: false }))
         assert !t.d.shows("preview-drop") && t.backend.project.project.tracks.len() >= clips
         assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(.ApplyEdits { cmds, .. }) && cmds[0] is .AddOverlay { asset_id, start_us, .. } && asset_id == "photo" && start_us == 3_000_000
         let corner = point(t, 0.7, 0.2)
         t.say(nz.ui.drop.me(.Drag { asset_id: "photo", x: corner.0, y: corner.1 }))
-        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: corner.0, y: corner.1 }))
+        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: corner.0, y: corner.1, still: false }))
         assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(.ApplyEdits { cmds, .. }) && cmds[0] is .AddPictureInPicture { .. }
         t.say(nz.ui.drop.me(.Drag { asset_id: "song", x: at.0, y: at.1 }))
         assert !t.d.shows("preview-drop")
@@ -591,7 +591,7 @@ test "an empty shot of a template names what belongs there and takes a file, a p
         assert t.d.text("preview-drop") == "Too short for “Your opener”" && !t.d.shows("empty-shot")
         t.say(nz.ui.drop.me(.Drag { asset_id: "photo", x: at.0, y: at.1 }))
         assert t.d.text("preview-drop") == "Your opener"
-        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: at.0, y: at.1 }))
+        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: at.0, y: at.1, still: false }))
         assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(.ApplyEdits { cmds, .. }) && cmds[0] is .ReplaceClip { clip_id, asset_id, .. } && clip_id == "a" && asset_id == "photo"
     }
 }

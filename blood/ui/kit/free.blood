@@ -344,5 +344,8 @@ pub fn Ui.on_leave<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, move msg
 /// Whether the keyboard is on the control `key` of this container, however it came there.
 pub fn Ui.holds_focus<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> bool { u.mem.focus == u.child_id(key).child("hit") }
 
+/// The same for a `stop` of this container.
+pub fn Ui.on_stop<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> bool { u.mem.focus == u.child_id("put-$key").child(key).child("hit") }
+
 /// Whether anything at all has the keyboard.
 pub fn Ui.knows_focus<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { !u.mem.focus.is_none() }

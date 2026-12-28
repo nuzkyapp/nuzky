@@ -13,6 +13,7 @@ pub struct Screens {
     pub chroma_key: nz.ui.chroma_key.State = nz.ui.chroma_key.State {}
     pub clicks: nz.ui.clicks.State = nz.ui.clicks.State {}
     pub color_picker: nz.ui.color_picker.State = nz.ui.color_picker.State {}
+    pub commands: nz.ui.commands.State = nz.ui.commands.State {}
     pub countdown: nz.ui.countdown.State = nz.ui.countdown.State {}
     pub crop_ui: nz.ui.crop_ui.State = nz.ui.crop_ui.State {}
     pub cut_settings: nz.ui.cut_settings.State = nz.ui.cut_settings.State {}
@@ -36,6 +37,7 @@ pub struct Screens {
     pub inspector_transform: nz.ui.inspector.transform.State = nz.ui.inspector.transform.State {}
     pub luts: nz.ui.luts.State = nz.ui.luts.State {}
     pub mask_ui: nz.ui.mask_ui.State = nz.ui.mask_ui.State {}
+    pub models: nz.ui.models.State = nz.ui.models.State {}
     pub move_sweep: nz.ui.move_sweep.State = nz.ui.move_sweep.State {}
     pub names: nz.ui.names.State = nz.ui.names.State {}
     pub object: nz.ui.object.State = nz.ui.object.State {}
@@ -88,6 +90,7 @@ pub enum Msg {
     ChromaKey(nz.ui.chroma_key.Msg)
     Clicks(nz.ui.clicks.Msg)
     ColorPicker(nz.ui.color_picker.Msg)
+    Commands(nz.ui.commands.Msg)
     CropUi(nz.ui.crop_ui.Msg)
     Cutting(nz.ui.cutting.Msg)
     Drop(nz.ui.drop.Msg)
@@ -109,6 +112,7 @@ pub enum Msg {
     InspectorTransform(nz.ui.inspector.transform.Msg)
     Luts(nz.ui.luts.Msg)
     MaskUi(nz.ui.mask_ui.Msg)
+    Models(nz.ui.models.Msg)
     MoveSweep(nz.ui.move_sweep.Msg)
     Names(nz.ui.names.Msg)
     Object(nz.ui.object.Msg)
@@ -159,6 +163,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .ChromaKey(own) => nz.ui.chroma_key.update(mut e, move own)
         .Clicks(own) => nz.ui.clicks.update(mut e, move own)
         .ColorPicker(own) => nz.ui.color_picker.update(mut e, move own)
+        .Commands(own) => nz.ui.commands.update(mut e, move own)
         .CropUi(own) => nz.ui.crop_ui.update(mut e, move own)
         .Cutting(own) => nz.ui.cutting.update(mut e, move own)
         .Drop(own) => nz.ui.drop.update(mut e, move own)
@@ -180,6 +185,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .InspectorTransform(own) => nz.ui.inspector.transform.update(mut e, move own)
         .Luts(own) => nz.ui.luts.update(mut e, move own)
         .MaskUi(own) => nz.ui.mask_ui.update(mut e, move own)
+        .Models(own) => nz.ui.models.update(mut e, move own)
         .MoveSweep(own) => nz.ui.move_sweep.update(mut e, move own)
         .Names(own) => nz.ui.names.update(mut e, move own)
         .Object(own) => nz.ui.object.update(mut e, move own)
@@ -229,6 +235,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Chapters(own) => nz.ui.chapters.answered(mut e, move own, move answer)
         .ChromaKey(own) => nz.ui.chroma_key.answered(mut e, move own, move answer)
         .Clicks(own) => nz.ui.clicks.answered(mut e, move own, move answer)
+        .Commands(own) => nz.ui.commands.answered(mut e, move own, move answer)
         .Cutting(own) => nz.ui.cutting.answered(mut e, move own, move answer)
         .Faces(own) => nz.ui.faces.answered(mut e, move own, move answer)
         .Follow(own) => nz.ui.follow.answered(mut e, move own, move answer)
@@ -237,6 +244,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .InspectorCurve(own) => nz.ui.inspector.curve.answered(mut e, move own, move answer)
         .InspectorMotion(own) => nz.ui.inspector.motion.answered(mut e, move own, move answer)
         .Luts(own) => nz.ui.luts.answered(mut e, move own, move answer)
+        .Models(own) => nz.ui.models.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
         .Object(own) => nz.ui.object.answered(mut e, move own, move answer)
         .OwnVoice(own) => nz.ui.own_voice.answered(mut e, move own, move answer)

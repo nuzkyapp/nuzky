@@ -62,6 +62,9 @@ pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Voiceover(m)) }
 
 pub fn shows(e: nz.ui.Editor) -> bool { e.voiceover is .Some(_) }
 
+/// The room at the sides of the panel; what scrolls has its bar in it.
+pub const SIDE: f32 = 14.0
+
 priv const COUNT_FROM: u64 = 3
 
 priv fn unmute(mut e: nz.ui.Editor) { e.ask(.SetPreviewMuted { muted: e.play.muted }) }
@@ -214,6 +217,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             e.take_from_us = from_us
             e.take_us = 0
             e.screens.voiceover.seeks = e.seeks
+            nz.ui.timeline.show_recording(mut e)
         }
         .Stopped { keep, recorded, why } => {
             match move answer {
@@ -345,8 +349,8 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         if used != e.screens.panel_library.used { u.tell(nz.ui.panel.library.me(.Used { on: used })) }
         if e.take is .Countdown | .Recording { u.only_keys(take_keys(e, me(if counting { .Cancel } else { .Stop { keep: true } }), if counting { me(.Cancel) } else { .Do(.Nothing) })) }
         else if sampling { u.only_keys(nz.ui.own_voice.keys(e)) }
-        u.locked("voiceover-in", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.pad(14.0, 0.0) }) { mut u =>
-            u.row("voiceover-head", w: .Fill, h: .Px(48.0), gap: 8.0, align: .Center) { mut u =>
+        u.locked("voiceover-in", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
+            u.row("voiceover-head", w: .Fill, h: .Px(48.0), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u =>
                 if taking || sampling {
                     u.pulse("dot", 8.0, nz.ui.kit.DANGER)
                     u.label("Recording", weight: .Semibold, heading: true)
@@ -363,7 +367,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             }
             if !taking && !counting && !own {
                 u.unlocked { mut u =>
-                    u.col("whose", w: .Fill, pad: nz.ui.kit.Edges { bottom: 12.0 }) { mut u =>
+                    u.col("whose", w: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, bottom: 12.0 }) { mut u =>
                         u.segments("whose-voice", "Whose voice", if makes is .Read { "read" } else { "record" }, [nz.ui.kit.Opt { tip: "Say it yourself into the microphone", ..nz.ui.kit.opt("record", "Record") }, nz.ui.kit.Opt { tip: "A voice on this computer reads your text", ..nz.ui.kit.opt("read", "Read aloud") }]) { id => me(.Mode { id: id.clone() }) }
                     }
                 }
@@ -377,7 +381,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 @inline
 pub fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
     if u.place_of("voiceover-foot") is .Some(r) { if r.h != e.library_foot { u.tell(nz.ui.panel.library.me(.Foot { h: r.h })) } }
-    u.col("voiceover-foot", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0, bottom: 14.0 }) { mut u => body(mut u) }
+    u.col("voiceover-foot", w: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, top: 12.0, bottom: 14.0 }) { mut u => body(mut u) }
 }
 
 /// The project's script, in a field as tall as `h`. While it has the keyboard it shows what was typed, not the confirmed
@@ -391,13 +395,13 @@ pub fn script(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, h: f32, label: st
 /// The look of the text the person writes, to say or to have read.
 pub fn area(h: f32, hint: str) -> nz.ui.kit.AreaLook { nz.ui.kit.AreaLook { hint: hint.clone(), size: 15.0, line: 22.0, h, hint_ink: nz.ui.kit.MUTED, pad: nz.ui.kit.Edges { left: 13.0, right: 13.0, top: 11.0, bottom: 11.0 } } }
 
-/// The text as the person reads it into the microphone: large, not editable, scrolled with the wheel or the arrow keys.
-pub fn reading(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, none: str) {
-    u.col("reading-in", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+/// The text as the person reads it into the microphone, its paragraphs `gap` apart: large, not editable, scrolled with the wheel or the arrow keys.
+pub fn reading(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, none: str, gap: f32 = 0.0) {
+    u.col("reading-in", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, top: 16.0 }) { mut u =>
         let at: nz.ui.kit.Spot = if u.place_of("reading-box") is .Some(r) { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: r.h } } else { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }
         u.stack("reading-box", w: .Fill, h: .Fill) { mut u =>
             u.stop("voiceover-reading", "Script", at, nz.ui.kit.Hit<nz.ui.Msg> { value: text.clone(), free: true }, 8.0, .Do(.Nothing)) { _ => .None }
-            u.scroll("reading-text", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u =>
+            u.scroll("reading-text", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap }, true) { mut u =>
                 let look = nz.ui.kit.Type { size: 19.0, line: 30.0, fit: .Wrap }
                 if text == "" { u.label(none, nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..look }) }
                 for line in text.split("\n") { if line == "" { u.shape("", w: .Fill, h: .Px(30.0)) } else { u.label(line, look) } }
@@ -421,11 +425,11 @@ priv fn recorder(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let lock = u.lock_reason()
     let taking = e.take is .Recording | .Stopping
     let counting = e.take is .Countdown
-    nz.ui.microphone.draw_in(e, mut u, taking || counting)
+    u.col("mic-in", w: .Fill, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u => nz.ui.microphone.draw_in(e, mut u, taking || counting) }
     if taking || counting { reading(mut u, if e.project() is .Some(p) { p.script.clone() } else { "" }, "No script. Say what you like while the video plays.") }
     else {
         let h: f32 = if u.place_of("script-room") is .Some(r) { r.h } else { 200.0 }
-        u.col("script-room", w: .Fill, h: .Fill) { mut u => script(e, mut u, std.num.max<f32>(44.0, h - 38.0), "Script", "Paste or write what you'll say") }
+        u.col("script-room", w: .Fill, h: .Fill, pad: nz.ui.kit.pad(SIDE, 0.0)) { mut u => script(e, mut u, std.num.max<f32>(44.0, h - 38.0), "Script", "Paste or write what you'll say") }
     }
     foot(e, mut u) { mut u =>
         let quiet = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
@@ -445,7 +449,7 @@ priv fn recorder(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             u.label("Starts at ${nz.ui.time.format_time(if counting { e.take_from_us } else { e.time_us })}. The video plays without sound while you record.", nz.ui.kit.Type { tabular: false, ..quiet })
             u.shape("gap", w: .Fill, h: .Px(8.0))
             if counting { u.unlocked { mut u => u.button("cancel-voiceover", "Cancel", me(.Cancel), pill: true, w: .Fill, h: 36.0) } }
-            else { u.drawn_button("record-voiceover", "Record", me(.Record), look: .Primary, pill: true, w: .Fill, h: 36.0, gap: 8.0, off: why_not(e)) { mut u => record_dot(mut u); u.label("Record", weight: .Semibold, ink: nz.ui.kit.white(1.0)) } }
+            else { u.drawn_button("record-voiceover", "Record", me(.Record), look: .Primary, pill: true, w: .Fill, h: 36.0, gap: 6.5, off: why_not(e)) { mut u => record_dot(mut u); u.label("Record", weight: .Semibold, ink: nz.ui.kit.white(1.0)) } }
         }
     }
 }
