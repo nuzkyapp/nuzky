@@ -118,6 +118,7 @@ test "The panel opens as a column, sends with the selection and the frame, locks
         tool(mut t, "1", "get_state", .Running)
         t.settle()
         assert t.d.state.lock() is .Some(_) && panel(t).contains("Read the project") && t.d.text("ai-working").contains("Working") && t.d.shows("ai-stop")
+        assert t.d.text("run-label") == "Claude is editing"
         assert keys(t, "copy-reply").is_empty()
         for i in 1u64..4 { tool(mut t, "$i", "get_state", .Done) }
         tool(mut t, "4", "inspect_frames", .Done, "{\"times_us\":[0,1000000]}")
