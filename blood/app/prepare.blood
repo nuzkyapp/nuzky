@@ -70,7 +70,7 @@ priv fn Sound.of_clip(s: Sound, clip: nz.model.Clip) -> Vec<nz.engine.audio.Chai
     let (all, blocks) = nz.engine.audio.chains(clip)
     let work: Vec<nz.engine.audio.Chain> = []
     for made in all {
-        let chain = if s is .Split { nz.engine.audio.Chain { stem: made.stem, dereverb: false, clean_voice: false } } else { made.clone() }
+        let chain = if s is .Split { nz.engine.audio.Chain { stem: made.stem, dereverb: false, clean_voice: false } } else { made }
         let asked = match s {
             .Split => !(chain.stem is .Full)
             .Voice => !chain.dereverb && chain.clean_voice
@@ -78,7 +78,7 @@ priv fn Sound.of_clip(s: Sound, clip: nz.model.Clip) -> Vec<nz.engine.audio.Chai
             .Level => blocks
         }
         if !asked { continue }
-        if s is .Dereverb && work.is_empty() { work.push(nz.engine.audio.Chain { clean_voice: false, ..chain.clone() }) }
+        if s is .Dereverb && work.is_empty() { work.push(nz.engine.audio.Chain { clean_voice: false, ..chain }) }
         work.push(chain)
     }
     work
@@ -94,7 +94,7 @@ pub fn Sound.wanted(s: Sound, project: nz.model.Project) -> Map<str, Vec<nz.engi
             let work = s.of_clip(clip)
             if work.is_empty() { continue }
             let known = wanted.get(m.asset_id) ?? []
-            for chain in work { if !known.contains(chain) { known.push(chain.clone()) } }
+            for chain in work { if !known.contains(chain) { known.push(chain) } }
             let _ = wanted.insert(m.asset_id.clone(), known)
         }
     }
@@ -117,9 +117,9 @@ pub fn Sound.to_prepare(s: Sound, project: nz.model.Project, cache: str, jobs: n
         for chain in chains {
             if !(s is .Split) && !(chain.stem is .Full) && !nz.engine.stems.split(cache, asset) { continue }
             let made = chain.path(cache, asset)
-            let path = if s is .Level { nz.engine.level.blocks_path(made) } else { made.clone() }
+            let path = if s is .Level { nz.engine.level.blocks_path(made) } else { made }
             if nz.engine.files.exists(path) || failed.contains(path) || s is .Level && !nz.engine.files.exists(made) { continue }
-            work.push(SoundStep { chain: chain.clone(), path })
+            work.push(SoundStep { chain, path })
         }
         if !work.is_empty() { files.push((asset.clone(), work)) }
     }
@@ -144,32 +144,34 @@ pub fn Sound.make(
     report: (f32) -> (),
 ) needs { nz.engine.audio.Preparing } fails { nz.model.Error } {
     for index in 0..work.len() {
-        let chain = work[index].chain.clone()
-        if !needed(chain) { continue }
+        if !is_needed(work[index].chain, { chain => needed(chain) }) { continue }
         making = work[index].path.clone()
         nz.app.jobs.check_cancelled(cancel)?
-        let (before, of) = (index.to_f32(), work.len().to_f32())
-        s.step(chain, cache, asset, cancel, { => needed(chain) }, { part => report((before + part) / of) })?
+        s.step(work, index, cache, asset, cancel, { chain => needed(chain) }, { part => report(part) })?
     }
     nz.app.jobs.check_cancelled(cancel)?
 }
 
-/// Makes or measures `chain` of `asset`.
+priv fn is_needed(chain: nz.engine.audio.Chain, needed: (nz.engine.audio.Chain) -> bool) -> bool { needed(chain) }
+
+/// Makes or measures the step `index`.
 priv fn Sound.step(
     s: Sound,
-    chain: nz.engine.audio.Chain,
+    work: [SoundStep],
+    index: u64,
     cache: str,
     asset: nz.model.Asset,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
-    needed: () -> bool,
+    needed: (nz.engine.audio.Chain) -> bool,
     report: (f32) -> (),
 ) needs { nz.engine.audio.Preparing } fails { nz.model.Error } {
-    let asked = std.sys.Clock.now()
+    let chain = work[index].chain
+    let watch = Watch { asked: std.sys.Clock.now(), before: index.to_f32(), of: work.len().to_f32() }
     try {
         if s is .Level {
-            let _ = nz.engine.level.ensure_blocks(chain.path(cache, asset), { part => go_on(mut asked, cancel, { => needed() })?; report(part) })?
+            measure(chain.path(cache, asset), chain, mut watch, cancel, { c => needed(c) }, { part => report(part) })?
         } else {
-            let _ = chain.ensure(cache, asset, { part => go_on(mut asked, cancel, { => needed() })?; report(part) })?
+            make_chain(chain, cache, asset, mut watch, cancel, { c => needed(c) }, { part => report(part) })?
         }
     } catch {
         nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
@@ -177,13 +179,41 @@ priv fn Sound.step(
     }
 }
 
-priv fn go_on(mut asked: u64, cancel: std.sync.Shared<std.sync.Atomic<bool>>, needed: () -> bool) needs { std.sys.Clock } fails { nz.model.Error } {
+/// When a step was last asked about, and which part of the work it is.
+@derive(Copy) priv struct Watch { asked: u64, before: f32, of: f32 }
+
+priv fn measure(made: str, chain: nz.engine.audio.Chain, mut watch: Watch, cancel: std.sync.Shared<std.sync.Atomic<bool>>, needed: (nz.engine.audio.Chain) -> bool, report: (f32) -> ())
+    needs { nz.engine.level.Measuring } fails { nz.engine.Error, nz.model.Error } {
+    let _ = nz.engine.level.ensure_blocks(made, { part => watch.go_on(chain, part, cancel, { c => needed(c) }, { p => report(p) })? })?
+}
+
+priv fn make_chain(
+    chain: nz.engine.audio.Chain,
+    cache: str,
+    asset: nz.model.Asset,
+    mut watch: Watch,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    needed: (nz.engine.audio.Chain) -> bool,
+    report: (f32) -> (),
+) needs { nz.engine.audio.Preparing } fails { nz.engine.Error, nz.model.Error } {
+    let _ = chain.ensure(cache, asset, { part => watch.go_on(chain, part, cancel, { c => needed(c) }, { p => report(p) })? })?
+}
+
+priv fn Watch.go_on(
+    mut w: Watch,
+    chain: nz.engine.audio.Chain,
+    part: f32,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    needed: (nz.engine.audio.Chain) -> bool,
+    report: (f32) -> (),
+) needs { std.sys.Clock } fails { nz.model.Error } {
     let now = std.sys.Clock.now()
-    if now - asked > ASK_EVERY_NS {
-        asked = now
-        if !needed() { cancel.with({ c => c.store(true, .Relaxed) }) }
+    if now - w.asked > ASK_EVERY_NS {
+        w.asked = now
+        if !needed(chain) { cancel.with({ c => c.store(true, .Relaxed) }) }
     }
     nz.app.jobs.check_cancelled(cancel)?
+    report((w.before + part) / w.of)
 }
 
 /// A video whose preview may need a proxy.

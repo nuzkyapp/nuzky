@@ -147,7 +147,8 @@ priv const OTHER_VOICE: str = "Waiting for another natural voice to finish"
 priv const TRYING: str = "Trying it out"
 priv const NOT_HEARD: str = "NOTHING_HEARD: Nuzky did not hear you read. Check the microphone and read the text again."
 
-/// Makes the voice of whoever said `text` in `sample` and answers it.
+/// Makes the voice of whoever said `text` in `sample` and answers it. Its sample is there at once, and a voice that cannot
+/// speak does not stay.
 pub fn make(
     move sample: nz.app.voiceover.Sample,
     text: OwnVoiceText,
@@ -159,7 +160,6 @@ pub fn make(
     let made = recorded(sample, text, cancel, { at, phase => report(at, .Some(phase.clone())) })?
     nz.app.jobs.check_cancelled(cancel)?
     report(0.8, .Some(TRYING))
-    // Its sample is there at once, and a voice that cannot speak does not stay.
     let id = "${nz.model.OWN_VOICE}${nz.model.edit.Ids.new_id()}"
     match try tried(id, made, cache, cancel, { at, phase => report(at, .Some(phase.clone())) }) {
         .Ok(voice) => voice
@@ -229,7 +229,8 @@ priv const MISHEARD: [f32; 2] = [0.25, 0.35]
 priv const MISHEARD_WORD: f32 = 0.34
 
 /// Checks that the words heard are the text, the sentence that agrees above all, and answers where that starts and ends. It
-/// compares letters, as a recogniser parts words otherwise than they are written.
+/// compares letters, as a recogniser parts words otherwise than they are written. "Not" may come right before what is nearest
+/// to the sentence that agrees, so a few letters before it count too.
 fn said(text: OwnVoiceText, heard: Vec<nz.model.speech.Word>) -> (i64, i64) fails { nz.model.Error } {
     let (spoken, of): (Vec<u32>, Vec<u64>) = ([], [])
     for i in 0..heard.len() {
@@ -239,7 +240,6 @@ fn said(text: OwnVoiceText, heard: Vec<nz.model.speech.Word>) -> (i64, i64) fail
     }
     if spoken.is_empty() { fail failed(NOT_HEARD) }
     let agrees = nearest(plain(text.agrees), spoken)
-    // "Not" may come right before what is nearest to the sentence.
     let sentence = spoken.slice(agrees.from - std.num.min(agrees.from, 8), agrees.to)
     let letters_said = ""
     for c in sentence { letters_said.push_scalar(c) }

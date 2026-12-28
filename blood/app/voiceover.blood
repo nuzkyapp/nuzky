@@ -284,12 +284,12 @@ priv struct Metering {
     silence: Option<std.time.Duration>
 }
 
-/// Opens the microphone for the meter, unless it is open, and answers its name; `start` records from it. The window hears its level
-/// 20 times a second, and that it went away, also once it gave nothing for `silence`, as when a call takes a phone's microphone
-/// without a word to the stream.
+/// Opens the microphone for the meter, unless it is open, and answers its name; `start` records from it. The window hears its
+/// level 20 times a second, and that it went away, also once it gave nothing for `silence`, as when a call takes a phone's
+/// microphone without a word to the stream. The system may take a moment to start the microphone, so nothing is locked
+/// meanwhile.
 pub fn Recorder.open(r: Recorder, events: nz.app.Events, silence: Option<std.time.Duration>) -> str needs { Opening } fails { nz.model.Error } {
     if r.microphone() is .Some(name) { return name }
-    // The system may take a moment to start the microphone, so nothing is locked meanwhile.
     let gone = std.sync.Channel.unbounded<()>()
     let opened = try nz.preview.microphone.open(std.sync.Shared.new_atomic(false), gone.sink())
     let source = match move opened {
@@ -453,7 +453,8 @@ priv fn meters(move m: Metering) needs { std.sys.Fs, std.sys.Clock, nz.app.Nativ
     Metering.release(move m)
 }
 
-/// Meters what `read` adds to a list and writes it into the take while one records. `lost` hears that nothing came for `silence`.
+/// Meters what `read` adds to a list and writes it into the take while one records. `lost` hears that nothing came for
+/// `silence`. The wait counts from the first sound, as a Bluetooth microphone takes a moment to start.
 fn meter(
     rate: u32,
     into: Into,
@@ -466,7 +467,6 @@ fn meter(
     let block = std.num.max(rate.to_u64() / BLOCKS_PER_SECOND, 1)
     let meter = Meter {}
     let (pending, new): (Vec<f32>, Vec<f32>) = ([], [])
-    // Bluetooth microphones take a moment to start, so the wait counts from the first sound.
     let heard: Option<u64> = .None
     while !stop.with({ s => s.load(.Acquire) }) {
         new.clear()

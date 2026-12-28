@@ -40,7 +40,8 @@ priv fn called(path: str, names: [str]) needs { nz.session.Editing, std.sys.Thre
     for name in names { let _ = session.edit([.RenameProject { name: name.clone() }], .None, std.Default.default<nz.session.Expect>())? }
 }
 
-/// An untitled project emptied after it had clips still has them in its versions, so it stays.
+/// An untitled project emptied after it had clips still has them in its versions, so it stays, also when it was emptied without a
+/// version because a write of the versions failed.
 test "an emptied project with earlier versions is not cleared away" {
     provide { nz.app.Bench } {
         let root = nz.app.make_folder()?
@@ -53,8 +54,6 @@ test "an emptied project with earlier versions is not cleared away" {
             open_and_close(path)?
         }
         called(emptied, ["Holiday", nz.model.UNTITLED_PROJECT])?
-        // An older project with only one version, as it opened with its clips, emptied without a version: a write of the
-        // versions failed, for example.
         nz.session.store.create(older, nz.model.Project.new("Holiday"))?
         open_and_close(older)?
         nz.session.store.save(older, nz.model.Project.new(nz.model.UNTITLED_PROJECT))?

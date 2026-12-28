@@ -177,6 +177,8 @@ test "fade and stack lay a wide video out on a vertical canvas as the export doe
             for i in 0..band.len { if i % 4 != 3 { sum += band[i].to_u64() } }
             std.test.assert_msg(sum / (band.len / 4) > 90, "the blurred copy is missing")
         }
+        let error = nz.engine.qa.mae(nz.engine.qa.exported_at(p, dir, T)?, fade)
+        std.test.assert_msg(error < 4.0, "the Fade export differs from the preview: MAE $error")
 
         let _ = p.apply(.SetLayout { width: 108, height: 192, clip_ids: .None, layout: .Stack })?
         let copies: Vec<nz.model.Clip> = []

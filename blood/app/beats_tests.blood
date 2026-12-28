@@ -1,0 +1,65 @@
+namespace nz.app.beats
+
+priv fn main_clips(host: nz.session.host.Host) -> Vec<nz.model.Clip> needs { nz.session.Editing } fails { nz.model.Error } { host.session.state()?.project.tracks[0].clips.clone() }
+
+/// Two 20 s takes, a 60 s song whose beat is steady from its fifth beat and drops at its thirteenth, and a title.
+priv fn opened(dir: str) -> nz.session.host.Host needs { nz.session.Host } fails { nz.model.Error, std.sys.IoError, std.json.Bad } {
+    let project = nz.model.Project.new("beats")
+    let red = nz.model.Asset { duration_us: 20_000_000, ..nz.app.transcript.file(dir, "red", .Video)? }
+    let blue = nz.model.Asset { duration_us: 20_000_000, ..nz.app.transcript.file(dir, "blue", .Video)? }
+    let song = nz.model.Asset { duration_us: 60_000_000, ..nz.app.transcript.file(dir, "song", .Audio)? }
+    let _ = project.apply(.AddAssets { assets: [red, blue, song] })?
+    for id in ["red", "blue"] { let _ = project.apply(.AddClip { asset_id: id.clone(), start_us: .None, track_id: .None })? }
+    let _ = project.apply(.AddClip { asset_id: "song", start_us: .Some(0), track_id: .None })?
+    let style = std.json.decode<nz.model.TextStyle>("{\"fontSize\":60.0,\"color\":\"#ffffff\"}")?
+    let _ = project.apply(.AddText { start_us: 39_000_000, text: "Hi", style, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None })?
+    nz.app.transcript.opened(dir, project)?
+}
+
+priv fn heard() -> nz.analysis.Beats {
+    let beats_us: Vec<i64> = []
+    for i in 0i64..90 { beats_us.push(333_333 + i * 600_000) }
+    nz.analysis.Beats {
+        bpm: 100.0, confidence: 0.9, beats_us: beats_us.clone(), first_downbeat: 0, steady_from_us: beats_us[4],
+        drops: [nz.analysis.BeatDrop { beat: 12, at_us: beats_us[12], rise_db: 9.0 }],
+        sections: [nz.analysis.Section { beat: 0, at_us: beats_us[0], level_db: -20.0 }],
+    }
+}
+
+/// Another rhythm takes the place of the cut it follows, so one undo leads back to the video before both.
+@timeout(ms: 60000)
+test "another rhythm replaces the cut so one undo leads back" {
+    provide { nz.app.Bench, nz.app.awaited.Beats.StandIn } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = opened(dir)?
+        defer nz.session.host.Host.release(move host)
+        let cuts = BeatCuts.new()
+        defer BeatCuts.release(move cuts)
+        let project = host.session.state()?.project.clone()
+        let song_clip: str = ""
+        for track in project.tracks { if track.kind is .Audio { song_clip = track.clips[0].id.clone() } }
+        assert plans(cuts, host, song_clip)? is .None
+        assert nz.app.why_of(try cut(cuts, host, song_clip, .Fast, false)).starts_with("BEATS_UNKNOWN")
+        cuts.remember(host.cache_dir, song(project, song_clip)?, heard())
+        let original = main_clips(host)?
+
+        let _ = cut(cuts, host, song_clip, .Fast, false)?
+        let fast = main_clips(host)?
+        assert plans(cuts, host, song_clip)? is .Some(shown) && shown.current == .Some(CurrentCut { rhythm: .Fast, newest: true })
+        let _ = cut(cuts, host, song_clip, .Calm, false)?
+        let calm = main_clips(host)?
+        assert calm.len() < fast.len()
+        let _ = host.session.undo()?
+        assert main_clips(host)? == original
+
+        let .Some(p) = plans(cuts, host, song_clip)? else { fail failed("no plans") }
+        assert p.steady && p.current is .None && p.videos == 2 && p.pictures == 0 && p.bpm == 100.0
+        assert p.beat_from_us == .Some(2_733_333) && p.builds_drop_us == .Some(7_533_333) && p.footage_end_us == 40_000_000 && p.song_end_us == 60_000_000
+        assert p.rhythms.map({ r => r.rhythm }) == [Rhythm.Calm, Rhythm.Builds, Rhythm.Fast]
+        assert p.rhythms[2].clips == fast.len() && p.rhythms[0].clips == calm.len() && p.rhythms.all({ r => r.error is .None && r.past_end.titles == 1 })
+        assert p.song.first_bar == 0 && p.song.beats_us.len() == 86 && !p.song.drops[0].beat_starts
+    } }
+}

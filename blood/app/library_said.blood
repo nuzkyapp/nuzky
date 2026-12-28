@@ -44,7 +44,7 @@ fn SaidBefore.release(move s: SaidBefore) {
 }
 
 /// What searching takes.
-pub bundle Searching = { nz.session.network.Reading }
+pub bundle Searching = { nz.session.network.Reading, std.tasks.Tasks }
 
 /// Lowercase without accents and punctuation, so "Západ," finds "zapad".
 pub fn fold(text: str) -> str {
@@ -136,8 +136,10 @@ pub fn Library.search(l: Library, query: str, collection: Option<str>) -> Said n
         paths.push((path.clone(), at))
     }
     paths.sort_by({ (a: (str, u64), b: (str, u64)) -> Ordering => b.1.cmp(a.1) })
-    for one in paths {
-        if !l.hear(one.0, transcripts_changed) { continue }
+    let heard = nz.app.jobs.several(paths.len(), nz.sys.Machine.threads(), { i => l.hear(paths[i].0, transcripts_changed) })
+    for i in 0..paths.len() {
+        if !heard[i] { continue }
+        let one: view (str, u64) = paths[i]
         l.said.with_mutex({ mut s => if s.projects.find_index({ p => p.path == one.0 }) is .Some(i) { found_in(s.projects[i], tokens, mut said) } })
     }
     said

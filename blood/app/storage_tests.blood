@@ -42,13 +42,11 @@ test "clearing keeps the open project and work in progress and never leaves the 
             "$cache/posters/0011223344556677-1.png", "$cache/youtube/abc/picture.mp4",
         ]
         for one in goes { put(one, 1000)? }
-        // Another Nuzky process extracts this sound now, into a part file beside it.
         let busy_peaks = "$cache/pcm/busy.9-9-0000000000000000.v4.p1.peaks"
         put(busy_peaks, 7)?
         put("$cache/pcm/.nuzky-pcm-x.part", 7)?
         let lock = held("$cache/pcm/busy.9-9-0000000000000000.v4.f32.lock")?
         defer std.sys.Fs.close_quiet(move lock)
-        // The build scripts' folder in ~/.cache/nuzky on Linux, and a link out of the cache.
         put("$cache/deps/ffmpeg/lib.a", 100)?
         std.sys.Fs.symlink(outside, "$cache/pcm/link.f32")?
 

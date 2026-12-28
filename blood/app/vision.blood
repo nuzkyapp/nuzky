@@ -204,13 +204,13 @@ priv fn models_to_get(project: nz.model.Project, cache: str) -> Vec<Needed> need
 
 /// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye contact and the
 /// camera's motion of its stabilized ones and copies its enhanced ones, downloading the models first when they need them, so an
-/// export or a cover has them as the preview shows them. A person in a 3D scene does without what they hold when the subject model
-/// cannot be had.
+/// export or a cover has them as the preview shows them. A person in a 3D scene does without what they hold when the subject
+/// model cannot be had. The copies take far longer than the rest, so they are a phase of their own. Models that could not run
+/// are not downloaded.
 pub fn prepare_mattes(project: nz.model.Project, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
     needs { Downloading } fails { nz.model.Error } {
     if nz.engine.matte.prepared(cache, project) && !nz.engine.matte.held_unseen(cache, project) { return }
     let sets = models_to_get(project, cache)
-    // Models that could not run are not worth downloading.
     if !sets.is_empty() && (try nz.vision.runtime.require()) is .Err(why) {
         sets.retain({ n => n != .Mask })
         if !sets.is_empty() { fail model(why) }
@@ -225,7 +225,6 @@ pub fn prepare_mattes(project: nz.model.Project, cache: str, cancel: std.sync.Sh
         }
     }
     nz.engine.matte.look_again()
-    // The copies take far longer than the rest, so they are a phase of their own.
     let rest = nz.engine.enhance.off(project)
     let person = !nz.engine.matte.missing(cache, project).is_empty() || !nz.engine.eyes.missing(cache, project).is_empty()
     let phase = if !nz.engine.object.missing(cache, project).is_empty() { "Following the object" } else if person { "Finding the person" } else {
@@ -284,7 +283,8 @@ pub fn following(project: nz.model.Project, cache: str, clip_ids: Vec<str>, stop
 }
 
 /// What `mark`, or what the clip has at `t_us` of the timeline without one, selects in the picture there: the look and the
-/// outline's alpha over the whole upright picture.
+/// outline's alpha over the whole upright picture. Two playheads on one frame of the file mean one mark. Without any mark it
+/// reads the frame and loads the model, so the first stroke finds them ready.
 pub fn look_at_object(
     project: nz.model.Project,
     cache: str,
@@ -299,7 +299,6 @@ pub fn look_at_object(
     let marks: Vec<nz.model.CutoutMark> = if nz.engine.object.marks_of(clip) is .Some(own) { own.to_vec() } else { [] }
     let given = mark.clone()
     if given is .None {
-        // Two playheads on one frame of the file mean one mark.
         let near = nz.engine.object.near_us(asset)
         for own in marks { if given is .None && std.num.max(own.at_us - at_us, at_us - own.at_us) <= near { given = .Some(own.clone()) } }
     }
@@ -311,7 +310,6 @@ pub fn look_at_object(
             let look = ObjectLook { mark: nz.model.CutoutMark { at_us, add, remove: [] }, width: found.width, height: found.height, sure: true }
             return (look, found.alpha.clone())
         }
-        // The first stroke finds the frame read and the model loaded.
         let models = nz.analysis.models_dir()
         if nz.vision.models.missing(nz.vision.models.object(), models).is_empty() {
             if cancel.with({ c => try nz.vision.object.warm(asset, at_us, models, c) }) is .Err(why) { fail model(why) }

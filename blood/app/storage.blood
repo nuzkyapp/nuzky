@@ -394,7 +394,7 @@ priv fn protected(dir: str, keep: [str]) -> Vec<str> needs { std.sys.Fs } {
 }
 
 priv fn is_held(lock: str) -> bool needs { std.sys.Fs } {
-    let file: std.os.Fd = std.sys.Fs.open(lock, std.sys.OpenHow.ReadWrite) catch { _ => return false }
+    let file: std.os.Fd = std.sys.Fs.open(lock, std.sys.OpenHow.ReadWrite) catch { std.sys.IoError { .. } => return false }
     defer std.sys.Fs.close_quiet(move file)
     match try std.sys.Fs.lock(file, std.os.FlockMode.ExclusiveNonBlocking) { .Ok(_) => false, .Err(e) => e.kind is .WouldBlock }
 }
