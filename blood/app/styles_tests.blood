@@ -33,8 +33,9 @@ priv fn evidence_of(key: str, matched: Option<f32>) -> nz.mcp.style.Evidence {
 
 /// Videos and timelines by their names, without media.
 layer Videos.StandIn: Videos {
-    fn video(path: str, _hearing: nz.mcp.style.Hearing, _store: nz.session.transcripts.TranscriptStore, _cache: str, _cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (nz.mcp.transcript.Stage) -> ()) -> nz.mcp.style.Video
+    fn video(move held: Held, path: str, _hearing: nz.mcp.style.Hearing, _store: nz.session.transcripts.TranscriptStore, _cache: str, _cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (nz.mcp.transcript.Stage) -> ()) -> nz.mcp.style.Video
         fails { nz.model.Error } {
+        Held.release(move held)
         stage(.Waiting)
         stage(.Recognising(0.5))
         stage(.DownloadingAligner(0.5))
@@ -45,8 +46,9 @@ layer Videos.StandIn: Videos {
         }
         nz.mcp.style.Video { asset, record }
     }
-    fn compare(recording: nz.mcp.style.Video, cut: nz.mcp.style.Video, _store: nz.session.transcripts.TranscriptStore, _cache: str, _cancelled: () -> bool) -> nz.mcp.style.Evidence
+    fn compare(move held: Held, recording: nz.mcp.style.Video, cut: nz.mcp.style.Video, _store: nz.session.transcripts.TranscriptStore, _cache: str, _cancelled: () -> bool) -> nz.mcp.style.Evidence
         fails { nz.model.Error } {
+        Held.release(move held)
         if cut.asset.name == "other" { fail nz.model.Error.new("NO_MATCH: too little of it is there") }
         evidence_of("${recording.asset.name}+${cut.asset.name}", .Some(0.9))
     }
@@ -57,8 +59,9 @@ layer Videos.StandIn: Videos {
             error: if path == "broken" { .Some("Not a timeline") } else { .None },
         }
     }
-    fn timeline_lessons(path: str, _store: nz.session.transcripts.TranscriptStore, _cancelled: () -> bool, video: (str) -> Result<nz.mcp.style.Video, nz.model.Error>) -> Vec<(str, Result<nz.mcp.style.Evidence, str>)>
+    fn timeline_lessons(move held: Held, path: str, _store: nz.session.transcripts.TranscriptStore, _cancelled: () -> bool, video: (str) -> Result<nz.mcp.style.Video, nz.model.Error>) -> Vec<(str, Result<nz.mcp.style.Evidence, str>)>
         fails { nz.model.Error } {
+        Held.release(move held)
         let first = video("$path-1")?
         let second = video("$path-2")?
         [
@@ -66,8 +69,9 @@ layer Videos.StandIn: Videos {
             (second.asset.name.clone(), .Err("not on this computer")),
         ]
     }
-    fn measure(path: str, name: Option<str>, _hearing: nz.mcp.style.Hearing, _cache: str, _cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (nz.mcp.style.Measuring) -> ()) -> nz.analysis.style.Template
+    fn measure(move held: Held, path: str, name: Option<str>, _hearing: nz.mcp.style.Hearing, _cache: str, _cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (nz.mcp.style.Measuring) -> ()) -> nz.analysis.style.Template
         fails { nz.model.Error } {
+        Held.release(move held)
         progress(.Words(.Recognising(1.0)))
         progress(.Picture(1.0))
         fail nz.model.Error.new("NO_PICTURE: ${name ?? path}")

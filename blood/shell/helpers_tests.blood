@@ -27,7 +27,7 @@ bundle Bench = {
     nz.session.Migrations.Own, std.Log.Null, nz.mcp.style.Creator.Own, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native,
     nz.analysis.native.Speech, std.tasks.PoolTasks, nz.mcp.Native, nz.app.Native, Native, Vars.Apart,
     nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak, nz.vision.Kept.Live,
-    nz.mcp.Splitting, nz.vision.separate.Live,
+    nz.mcp.Splitting, nz.vision.separate.Live, nz.app.style.Videos.Here,
 }
 
 fn make_folder() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -84,7 +84,7 @@ fn Whole.new(own: str, dev: Dev, servers: nz.app.Servers) -> Whole needs { Worki
             let app = App {
                 state: state.share(), open: std.sync.Shared.new_mutex(move project), held: std.sync.Shared.new_mutex(move held), closing: move closing,
                 jobs: nz.app.jobs.Jobs.new(), library: nz.app.library.Library.new(state, cache, true, true), tiles: nz.app.tiles.Tiles.new(state), events: inbox.events(),
-                awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(), player: std.sync.Shared.new_mutex(Player.new(drawn.sink(), bell.share())),
+                awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(), panels: Panels.new(), player: std.sync.Shared.new_mutex(Player.new(drawn.sink(), bell.share())),
                 flags: std.sync.Shared.new_mutex(Flags {}), texts: std.sync.Shared.new_mutex(Option<nz.text.TextRenderer>.None),
                 outside: Outside.new(dev, bell.share()), access: move access, cache, driven: true,
             }
@@ -103,7 +103,7 @@ fn Whole.new(own: str, dev: Dev, servers: nz.app.Servers) -> Whole needs { Worki
     }
 }
 
-priv fn begun(o: Opening, path: str) -> Opened needs { nz.mcp.Host } fails { nz.model.Error } {
+priv fn begun(o: Opening, path: str) -> Opened needs { nz.mcp.Host, nz.app.Native } fails { nz.model.Error } {
     nz.session.store.create(path, nz.model.Project.new("Talk"))?
     o.open(path, false)?
 }

@@ -3,7 +3,7 @@
 namespace nz.app.zooms
 
 /// A sentence said with emphasis, proposed for a punch-in.
-@derive(Eq) pub struct SuggestedZoom {
+@derive(nz.serde.Serde, Eq) pub struct SuggestedZoom {
     /// Inclusive word numbers of the transcript view.
     pub from: u64
     pub to: u64
@@ -13,7 +13,7 @@ namespace nz.app.zooms
     pub scale: f64
 }
 
-@derive(Eq) pub struct ZoomSuggestions {
+@derive(nz.serde.Serde, Eq) pub struct ZoomSuggestions {
     /// The transcript key the word numbers belong to; applying is refused once it changed.
     pub key: str
     pub zooms: Vec<SuggestedZoom>

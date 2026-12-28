@@ -12,7 +12,7 @@ pub bundle Remembering = { nz.mcp.Remembering }
 
 /// The part of `Working` that is the same for every thread.
 pub bundle Around = {
-    nz.mcp.Around, nz.preview.Output, nz.graphics.Libraries, nz.vision.separate.Models, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, nz.app.diagnostics.AskComputer, Native,
+    nz.mcp.Around, nz.preview.Output, nz.preview.CoreAudio, nz.graphics.Libraries, nz.vision.separate.Models, nz.app.style.Videos, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, nz.app.diagnostics.AskComputer, Native,
 }
 
 /// The system's Trash.
@@ -37,7 +37,7 @@ pub layer HomeTrash: nz.app.library.Trash needs { std.sys.Fs, nz.sys.Machine } {
 
 /// What the entry of a program provides besides a layer of `nz.preview.Output` and one of `nz.app.library.Trash`, and `Keeping` in a `provide` inside.
 pub bundle Live = {
-    nz.mcp.Live, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Computers, Native, ui.WindowHost, std.sys.SystemEnv,
+    nz.mcp.Live, nz.preview.CoreAudio, nz.app.style.Videos.Here, nz.app.Native, nz.app.diagnostics.Log, Computers, Native, ui.WindowHost, std.sys.SystemEnv,
 }
 
 /// The layers with state.
@@ -48,6 +48,8 @@ linear struct Held {
     listener: Option<nz.mcp.ipc.Listener>
     /// Raised once the project is let go: its events no longer reach the window.
     stopped: std.sync.Shared<std.sync.Atomic<bool>>
+    /// When to learn the creator's style from their edits of an AI's cut.
+    learn_at: Option<u64> = .None
 }
 
 /// A project that was let go of and closes on threads of its own, once its jobs ended.
@@ -74,6 +76,8 @@ struct Flags {
     close_again: bool = false
     /// Files whose sound could not be read, by the path of its cache; not tried again until the app starts anew.
     audio_failed: Set<str> = Set.new<str>()
+    /// What could not be found or made of files, by their path, except for objects; not tried again until the app starts anew.
+    people_failed: Vec<(nz.app.prepare.People, str)> = []
     /// Files whose objects are not followed: following failed, or the person stopped it.
     objects_skipped: Set<str> = Set.new<str>()
     /// Preview copies not to make, by their path: of video that decodes fast enough, that failed or that the person stopped.
@@ -103,6 +107,7 @@ pub linear struct App {
     pub awake: Awake
     /// The agents of the AI panel, which work on the open project only.
     pub panel: nz.app.agent_panel.AgentPanel
+    panels: Panels
     player: std.sync.Shared<std.sync.Mutex<Player>>
     flags: std.sync.Shared<std.sync.Mutex<Flags>>
     /// Measures where layers lie and knows the fonts; made when first asked for.
@@ -118,13 +123,13 @@ pub linear struct App {
 pub fn App.share(a: App) -> App {
     App {
         state: a.state.share(), open: a.open.share(), held: a.held.share(), closing: a.closing.share(), jobs: a.jobs.share(), library: a.library.share(), tiles: a.tiles.share(), events: a.events.share(),
-        awake: a.awake.share(), panel: a.panel.share(), player: a.player.share(), flags: a.flags.share(), texts: a.texts.share(), outside: a.outside.share(), access: a.access.share(),
+        awake: a.awake.share(), panel: a.panel.share(), panels: a.panels.share(), player: a.player.share(), flags: a.flags.share(), texts: a.texts.share(), outside: a.outside.share(), access: a.access.share(),
         cache: a.cache.clone(), driven: a.driven,
     }
 }
 
 pub fn App.release(move a: App) needs { Working } {
-    let App { state, open, held, closing, jobs, library, tiles, events, awake, panel, player, flags, texts, outside, access, .. } = move a
+    let App { state, open, held, closing, jobs, library, tiles, events, awake, panel, panels, player, flags, texts, outside, access, .. } = move a
     nz.app.State.release(move state)
     std.sync.Shared.release_mutex_with(move open) { move p => nz.app.jobs.Project.release(move p) }
     std.sync.Shared.release_mutex_with(move held) { move h => Held.release(move h) }
@@ -135,6 +140,7 @@ pub fn App.release(move a: App) needs { Working } {
     nz.app.Events.release(move events)
     Awake.release(move awake)
     nz.app.agent_panel.AgentPanel.release(move panel)
+    Panels.release(move panels)
     std.sync.Shared.release_mutex_with(move player) { move p => Player.release(move p) }
     std.sync.Shared.release_mutex(move flags)
     std.sync.Shared.release_mutex_with(move texts) { move t => if move t is .Some(r) { nz.text.TextRenderer.close(move r) } }

@@ -50,7 +50,7 @@ fn Outside.release(move o: Outside) needs { nz.app.Native } {
     nz.shell.remote.Picture.release(move picture)
 }
 
-/// Opens a web page or a folder in the person's own program for it. Tests get it written into a file, or refused: nothing of
+/// Opens a web page, a folder or a file in the person's own program for it. Tests get it written into a file, or refused: nothing of
 /// theirs opens on the desktop.
 fn App.open_outside(a: App, target: str) needs { std.sys.Fs, Native } fails { nz.model.Error } {
     if a.outside.dev.opened is .Some(path) {
@@ -60,8 +60,10 @@ fn App.open_outside(a: App, target: str) needs { std.sys.Fs, Native } fails { nz
         return
     }
     if a.driven { fail failed("Tests open nothing on the desktop: $target") }
-    if Native.open(target, target.starts_with("https://")) == 0 { fail failed("The system could not open $target") }
+    if Native.open(target, is_address(target)) == 0 { fail failed("The system could not open $target") }
 }
+
+priv fn is_address(target: str) -> bool { target.starts_with("https://") || target.starts_with("x-apple.systempreferences:") }
 
 /// Opens the page of a sign-in in the browser.
 fn App.open_browser(a: App, url: str) -> Result<(), nz.model.Error> needs { Working } {

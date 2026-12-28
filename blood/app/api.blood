@@ -11,7 +11,7 @@ namespace nz.app.api
     InDiskImage
 }
 
-@derive(Eq) pub struct ZoomsApplied { pub snapshot: nz.session.Snapshot, pub changed: bool, pub skipped: u64 }
+@derive(nz.serde.Serde, Eq) pub struct ZoomsApplied { pub snapshot: nz.session.Snapshot, pub changed: bool, pub skipped: u64 }
 
 @derive(Eq) pub struct SavedReport { pub name: str, pub open_error: Option<str> }
 
@@ -30,7 +30,7 @@ namespace nz.app.api
 
 @derive(Eq) pub struct Sharing { pub url: str, pub qr: str }
 
-@derive(Copy, Eq) pub struct PreviewStarted { pub duration_us: i64 }
+@derive(nz.serde.Serde, Copy, Eq) pub struct PreviewStarted { pub duration_us: i64 }
 
 @derive(Eq) pub struct ImportedKeys { pub program: KeysProgram, pub keys: std.BTreeMap<str, Vec<str>> }
 
@@ -80,14 +80,14 @@ namespace nz.app.api
     pub update_note: Option<str>
 }
 
-@derive(Eq) pub struct ImportResult {
+@derive(nz.serde.Serde, Eq) pub struct ImportResult {
     pub snapshot: nz.session.Snapshot
     pub added: Vec<str>
     pub failed: Vec<ImportFailure>
     pub silent: Vec<ImportFailure>
 }
 
-@derive(Eq) pub struct ImportFailure { pub path: str, pub error: str }
+@derive(nz.serde.Serde, Eq) pub struct ImportFailure { pub path: str, pub error: str }
 
 @derive(Eq) pub struct RelinkResult { pub snapshot: nz.session.Snapshot, pub relinked: Vec<str> }
 
@@ -103,26 +103,26 @@ namespace nz.app.api
 
 @derive(Eq) pub struct FontFamilies { pub bundled: Vec<str>, pub system: Vec<str> }
 
-@derive(Eq) pub struct CapCutDraft { pub path: str, pub name: str, pub modified_ms: i64, pub duration_us: Option<i64> }
+@derive(nz.serde.Serde, Eq) pub struct CapCutDraft { pub path: str, pub name: str, pub modified_ms: i64, pub duration_us: Option<i64> }
 
 @derive(Copy, Eq, Show) pub enum FileDialog { Files, Folder, Save }
 
-@derive(Eq) pub struct ScreenWindow { pub id: u32, pub app: str, pub title: str }
+@derive(nz.serde.Serde, Eq) pub struct ScreenWindow { pub id: u32, pub app: str, pub title: str }
 
-@derive(Eq) pub struct ScreenRecording { pub started_ms: f64, pub window: Option<ScreenWindow>, pub ended: bool }
+@derive(nz.serde.Serde, Eq) pub struct ScreenRecording { pub started_ms: f64, pub window: Option<ScreenWindow>, pub ended: bool }
 
-@derive(Eq) pub struct TranscriptCut { pub snapshot: nz.session.Snapshot, pub start_us: i64, pub removed_us: i64 }
+@derive(nz.serde.Serde, Eq) pub struct TranscriptCut { pub snapshot: nz.session.Snapshot, pub start_us: i64, pub removed_us: i64 }
 
-@derive(Eq) pub struct TakeChosen {
+@derive(nz.serde.Serde, Eq) pub struct TakeChosen {
     pub snapshot: nz.session.Snapshot
     pub start_us: i64
     pub restored_us: i64
     pub removed_us: i64
 }
 
-@derive(Eq) pub struct WordFix { pub i: u64, pub text: str, pub expected: str }
+@derive(nz.serde.Serde, Eq) pub struct WordFix { pub i: u64, pub text: str, pub expected: str }
 
-@derive(Eq) pub struct WordsCorrected { pub snapshot: nz.session.Snapshot, pub captions: u64 }
+@derive(nz.serde.Serde, Eq) pub struct WordsCorrected { pub snapshot: nz.session.Snapshot, pub captions: u64 }
 
 @derive(Copy, Eq) pub struct PreviewProject { pub duration_us: i64, pub width: u32, pub height: u32 }
 
@@ -135,20 +135,20 @@ namespace nz.app.api
 
 @derive(Copy, Eq) pub struct Destination { pub bytes: u64, pub modified_ms: Option<u64> }
 
-@derive(Eq) pub struct RecordedClicks { pub asset_id: str, pub clicks: u64 }
+@derive(nz.serde.Serde, Eq) pub struct RecordedClicks { pub asset_id: str, pub clicks: u64 }
 
-@derive(Eq) pub struct ZoomedOnClicks { pub snapshot: Option<nz.session.Snapshot>, pub zooms: u64, pub clicks: u64 }
+@derive(nz.serde.Serde, Eq) pub struct ZoomedOnClicks { pub snapshot: Option<nz.session.Snapshot>, pub zooms: u64, pub clicks: u64 }
 
-@derive(Eq) pub struct VideoPreview { pub url: str, pub width: u32, pub height: u32, pub duration_us: i64, pub fps: f64 }
+@derive(nz.serde.Serde, Eq) pub struct VideoPreview { pub url: str, pub width: u32, pub height: u32, pub duration_us: i64, pub fps: f64 }
 
-@derive(Eq) pub struct BeatCutDone {
+@derive(nz.serde.Serde, Eq) pub struct BeatCutDone {
     pub snapshot: nz.session.Snapshot
     pub clips: u64
     pub repeated: u64
     pub captions_removed: u64
 }
 
-@derive(Eq) pub struct JobEvent {
+@derive(nz.serde.Serde, Eq) pub struct JobEvent {
     pub id: str
     pub kind: str
     pub label: str
@@ -159,7 +159,7 @@ namespace nz.app.api
     pub output: Option<str>
 }
 
-@derive(Eq) pub struct ExportFile { pub timeline_id: Option<str>, pub path: str, pub options: nz.app.export.ExportRequest }
+@derive(nz.serde.Serde, Eq) pub struct ExportFile { pub timeline_id: Option<str>, pub path: str, pub options: nz.app.export.ExportRequest }
 
 /// A picture ready for `ui.Window.upload_image`, decoded off the window's thread: straight RGBA.
 @derive(Eq) pub struct Picture { pub width: u32, pub height: u32, pub rgba: Vec<u8> }
@@ -523,7 +523,7 @@ namespace nz.app.api
     ShowPluginFolder { id: Option<str> }
     GalleryPlugins { refresh: bool }
     GalleryPreview { id: str, look: str }
-    InstallGalleryPlugin { id: str, key: str, replacing: Option<nz.app.awaited.GalleryPluginState> }
+    InstallGalleryPlugin { id: str, key: str, replacing: Option<nz.mcp.plugin_gallery.State> }
     CancelGalleryInstall
     ListLuts
     ImportLut { path: str }
@@ -775,9 +775,9 @@ namespace nz.app.api
     EffectIssues(Vec<nz.engine.plugin_effects.EffectIssue>)
     PreviewPlugin(nz.serde.Value)
     RunPlugin(nz.serde.Value)
-    GalleryPlugins(Vec<nz.app.awaited.GalleryEntry>)
+    GalleryPlugins(Vec<nz.mcp.plugin_gallery.Entry>)
     GalleryPreview(Picture)
-    InstallGalleryPlugin(Vec<nz.app.awaited.GalleryEntry>)
+    InstallGalleryPlugin(Vec<nz.mcp.plugin_gallery.Entry>)
     ListLuts(Vec<nz.app.luts.LutInfo>)
     ImportLut(nz.app.luts.LutInfo)
     ColorPreviews(Option<Vec<Option<Picture>>>)
@@ -855,7 +855,8 @@ namespace nz.app.api
     FilesOpened { paths: Vec<str> }
     /// Two fingers pinch the trackpad at a point of the window; `by` of 0.1 spreads them by a tenth.
     Pinched { x: f32, y: f32, by: f32 }
-    /// How much of a download came, in percent. `of` says which: "update".
+    /// How far, from 0 to 1, what is no job came: `of` is "sound" for a download of the sound library, whose `id` is the sound or
+    /// "yt-dlp", "youtube-video" for the video in the dialog and "gallery-plugin" for a plugin being installed. For "update" it is in percent.
     Progress { of: str, id: str, progress: f32 }
     SoundPreviewEnded { id: str }
     VoiceoverAsking

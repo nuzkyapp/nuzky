@@ -2,11 +2,13 @@
 /// the windows.
 namespace nz.shell
 
-/// Which engine a frame or an event is of: the project's or a media item's.
+/// The engines: the project's, a media item's and the one of a video from YouTube.
 pub linear struct Player {
     project: Option<nz.preview.Engine> = .None
     /// The media item played in place of the project, with its file.
     item: Option<nz.preview.Engine> = .None
+    /// The downloaded video in the dialog of YouTube.
+    youtube: Option<nz.preview.Engine> = .None
     /// The frames nobody showed yet.
     frames: std.sync.Sink<Drawn>
     bell: Bell
@@ -18,9 +20,10 @@ pub struct Drawn { pub of: nz.app.api.Source, pub frame: nz.preview.Frame }
 fn Player.new(move frames: std.sync.Sink<Drawn>, move bell: Bell) -> Player { Player { frames: move frames, bell: move bell } }
 
 fn Player.release(move p: Player) needs { nz.app.Native, nz.engine.Kept } {
-    let Player { project, item, frames, bell } = move p
+    let Player { project, item, youtube, frames, bell } = move p
     if move project is .Some(e) { nz.preview.Engine.close(move e) }
     if move item is .Some(e) { nz.preview.Engine.close(move e) }
+    if move youtube is .Some(e) { nz.preview.Engine.close(move e) }
     std.sync.Sink.release(move frames)
     Bell.release(move bell)
 }
@@ -30,6 +33,25 @@ pub fn App.tell_player(a: App, move order: nz.preview.Order) { a.player.with_mut
 
 /// The same for the media item shown in its place.
 pub fn App.tell_item(a: App, move order: nz.preview.Order) { a.player.with_mutex({ mut p => if p.item is .Some(e) { e.order(move order) } }) }
+
+/// The same for the video in the dialog of YouTube.
+fn App.tell_youtube(a: App, move order: nz.preview.Order) { a.player.with_mutex({ mut p => if p.youtube is .Some(e) { e.order(move order) } }) }
+
+/// Why the video in the dialog cannot be drawn, for a dialog that started listening after it was said.
+fn App.youtube_error(a: App) -> Option<str> { a.player.with_mutex({ mut p => if p.youtube is .Some(e) { e.error() } else { .None } }) }
+
+fn App.has_youtube(a: App) -> bool { a.player.with_mutex({ mut p => p.youtube is .Some(_) }) }
+
+fn App.close_youtube(a: App) needs { nz.engine.Kept } {
+    let gone = a.player.with_mutex({ mut p => std.mem.replace(mut p.youtube, .None) })
+    if move gone is .Some(e) { nz.preview.Engine.close(move e) }
+}
+
+fn App.start_video(a: App, project: nz.model.Project) needs { Working } fails { nz.model.Error } {
+    let engine = a.engine_of(.Youtube, project)?
+    let before = a.player.with_mutex({ mut p => std.mem.replace(mut p.youtube, .Some(move engine)) })
+    if move before is .Some(old) { nz.preview.Engine.close(move old) }
+}
 
 /// The preview's position and why it shows nothing, when it does not.
 fn App.playing(a: App) -> (nz.preview.Transport, Option<str>) {

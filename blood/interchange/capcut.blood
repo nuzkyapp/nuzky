@@ -29,8 +29,14 @@ pub fn default_folder() -> Option<str> needs { std.sys.Env } {
     let base = if std.path.host_flavor() is .Windows { std.sys.Env.var("LOCALAPPDATA")? } else {
         nz.interchange.path.join(std.sys.home_dir()?, "Movies")
     }
-    for part in ["CapCut", "User Data", "Projects", "com.lveditor.draft"] { base = nz.interchange.path.join(base, part) }
-    .Some(base)
+    .Some(folder_in(base))
+}
+
+/// The same in the folder CapCut puts its own in, the Movies of the user on a Mac.
+pub fn folder_in(base: str) -> str {
+    let folder = base.clone()
+    for part in ["CapCut", "User Data", "Projects", "com.lveditor.draft"] { folder = nz.interchange.path.join(folder, part) }
+    folder
 }
 
 priv fn modified(path: str) -> Option<i64> needs { std.sys.Fs } {

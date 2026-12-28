@@ -23,7 +23,7 @@ pub shareable service Machine {
     /// The path of an existing file or folder as the disk writes it: absolute, without links and in the case it was
     /// made with, so every program names the file alike.
     fn real_path(path: str) -> str from {} fails { std.sys.IoError }
-    /// The person's home folder: what `HOME` says, else the one the system has for them.
+    /// The home folder of the person: the one `HOME` names, so a program started with another keeps to it, else the system's.
     fn home() -> Option<str>
     /// The process group a process is in.
     fn group_of(pid: u32) -> Option<u32>
