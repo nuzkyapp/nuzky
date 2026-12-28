@@ -1,0 +1,179 @@
+/// The crop chosen in the preview, which reaches the project once it is done.
+namespace nz.ui.crop_ui
+
+@derive(Copy) struct Shaped { crop: nz.ui.crop.Cut, ratio: nz.ui.crop.Ratio }
+
+pub struct Cropping {
+    pub clip_id: str
+    /// Quarter turns clockwise the picture shows at.
+    pub turns: u8
+    /// Of the picture as recorded, as the project keeps it, so a flip meanwhile leaves it on the same part.
+    pub crop: nz.ui.crop.Cut
+    pub ratio: nz.ui.crop.Ratio
+    /// The crop the clip had when this one opened.
+    start: nz.ui.crop.Cut
+    /// The playhead when the crop opened or last changed, where a crop that changes between keyframes is written.
+    time_us: i64
+    /// What each drag and choice of a ratio started from, the last one at the end.
+    past: Vec<Shaped> = []
+}
+
+pub struct State { pub at: Option<Cropping> = .None, drag: Option<Drag> = .None }
+
+@derive(Copy) struct Drag { grip: nz.ui.crop.Grip, from: nz.ui.crop.Cut, x: f64, y: f64, moved: bool }
+
+pub enum Msg {
+    /// Crops this video or picture in the preview.
+    Start { clip_id: str }
+    Open { clip_id: str }
+    Ratio { to: nz.ui.crop.Ratio }
+    Finish
+    Cancel
+    Undo
+    /// The pointer over the picture, in points on a picture `w` by `h` of them.
+    Down { grip: nz.ui.crop.Grip, x: f64, y: f64 }
+    Move { x: f64, y: f64, w: f64, h: f64, hold: bool }
+    Up
+    /// In shares of the picture.
+    Nudge { x: f64, y: f64 }
+    Grow { by: f64 }
+    /// A crop typed in the inspector while the preview shows the crop.
+    Type { crop: nz.ui.crop.Cut }
+    Put { clip_id: str, time_us: i64, crop: nz.ui.crop.Cut }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.CropUi(m)) }
+
+/// The file of a video or picture clip, which the preview can crop.
+pub fn croppable(e: nz.ui.Editor, clip_id: str) -> Option<nz.model.Asset> {
+    if e.snap is .Some(s) {
+        if s.project.clip(clip_id) is .Some(clip) {
+            if s.project.clip_asset(clip) is .Some(a) { if !(a.kind is .Audio) && a.width > 0 && a.height > 0 { return .Some(a.to_owned()) } }
+        }
+    }
+    .None
+}
+
+/// The shape of the whole picture while it is cropped, which the preview's frame takes.
+pub fn aspect(e: nz.ui.Editor) -> Option<f64> {
+    let .Some(at) = e.screens.crop_ui.at else { return .None }
+    let .Some(asset) = croppable(e, at.clip_id) else { return .None }
+    let (w, h) = nz.ui.crop.turned_size(asset, at.turns)
+    .Some(w / h)
+}
+
+/// The open crop on the sides where the picture shows it.
+pub fn seen(e: nz.ui.Editor) -> Option<nz.ui.crop.Cut> {
+    let .Some(at) = e.screens.crop_ui.at else { return .None }
+    let .Some(p) = e.project() else { return .None }
+    let .Some(clip) = p.clip(at.clip_id) else { return .None }
+    .Some(nz.ui.crop.seen(at.crop, clip.flips(), at.turns))
+}
+
+/// Whether the pointer holds a part of the crop, which then shows its thirds.
+pub fn held(e: nz.ui.Editor) -> bool { e.screens.crop_ui.drag is .Some(_) }
+
+priv const SNAP_PX: f64 = 6.0
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Start { clip_id } => {
+            if e.screens.crop_ui.at is .Some(at) && at.clip_id == clip_id { return }
+            if croppable(e, clip_id) is .Some(_) && !e.locked() { e.when_paused(me(.Open { clip_id })) }
+        }
+        .Open { clip_id } => open(mut e, clip_id)
+        .Ratio { to } => change(mut e, true, .Some(to), { now, share => if share is .Some(s) { nz.ui.crop.ratio_crop(now, s) } else { now } })
+        .Finish => { finish(mut e); e.hand_keyboard("crop") }
+        .Cancel => { e.screens.crop_ui = State {}; e.hand_keyboard("crop") }
+        .Undo => undo(mut e)
+        .Down { grip, x, y } => if seen(e) is .Some(from) { e.screens.crop_ui.drag = .Some(Drag { grip, from, x, y, moved: false }) }
+        .Move { x, y, w, h, hold } => {
+            let .Some(d) = e.screens.crop_ui.drag else { return }
+            let f = d.from
+            change(mut e, !d.moved, .None, { _, share => nz.ui.crop.drag_crop(f, d.grip, ((x - d.x) / w, (y - d.y) / h), (SNAP_PX / w, SNAP_PX / h), if share is .Some(_) { share } else if hold { .Some(f.width() / f.height()) } else { .None }) })
+            e.screens.crop_ui.drag = .Some(Drag { moved: true, ..d })
+        }
+        .Up => e.screens.crop_ui.drag = .None
+        .Nudge { x, y } => change(mut e, true, .None, { now, _ => nz.ui.crop.drag_crop(now, nz.ui.crop.Grip { x: 0, y: 0 }, (x, y), (0.0, 0.0), .None) })
+        .Grow { by } => change(mut e, true, .None, { now, _ => nz.ui.crop.resize_crop(now, by) })
+        .Type { crop } => {
+            let .Some(at) = std.mem.take(mut e.screens.crop_ui.at) else { return }
+            at.past.push(Shaped { crop: at.crop, ratio: at.ratio })
+            at.crop = crop
+            at.ratio = .Free
+            at.time_us = e.time_us
+            e.screens.crop_ui.at = .Some(move at)
+        }
+        .Put { .. } => ()
+    }
+}
+
+priv fn open(mut e: nz.ui.Editor, clip_id: str) {
+    if croppable(e, clip_id) is .None { return }
+    let .Some(at_us) = e.go_over(clip_id) else { return }
+    e.select([clip_id.clone()])
+    e.close_item()
+    e.choose_only(.Crop)
+    let made: Option<Cropping> = .None
+    if e.snap is .Some(s) {
+        if s.project.clip(clip_id) is .Some(clip) {
+            if s.project.clip_asset(clip) is .Some(asset) {
+                let t = nz.ui.keyframes.transform_at_playhead(clip, at_us)
+                let (crop, turns) = (nz.ui.crop.of(t.crop), nz.ui.crop.turns_of(t.rotation))
+                made = .Some(Cropping { clip_id: clip_id.clone(), turns, crop, start: crop, time_us: at_us, ratio: nz.ui.crop.ratio_of(nz.ui.crop.seen(crop, clip.flips(), turns), asset, turns) })
+            }
+        }
+    }
+    e.screens.crop_ui = State { at: move made }
+    e.cmds.unfocus()
+}
+
+/// Changes the crop as the preview shows it. `step`: Undo comes back to how it was before.
+priv fn change(mut e: nz.ui.Editor, step: bool, chosen: Option<nz.ui.crop.Ratio>, build: (nz.ui.crop.Cut, Option<f64>) -> nz.ui.crop.Cut) {
+    let .Some(now) = seen(e) else { return }
+    let .Some(at) = std.mem.take(mut e.screens.crop_ui.at) else { return }
+    let ratio = chosen ?? at.ratio
+    let share: Option<f64> = if croppable(e, at.clip_id) is .Some(asset) { nz.ui.crop.share_ratio(ratio, asset, at.turns) } else { .None }
+    let flips = if e.snap is .Some(s) { if s.project.clip(at.clip_id) is .Some(c) { c.flips() } else { nz.model.Flips { horizontal: false, vertical: false } } } else { nz.model.Flips { horizontal: false, vertical: false } }
+    if step { at.past.push(Shaped { crop: at.crop, ratio: at.ratio }) }
+    at.crop = nz.ui.crop.recorded(build(now, share), flips, at.turns)
+    at.ratio = ratio
+    at.time_us = e.time_us
+    e.screens.crop_ui.at = .Some(move at)
+}
+
+priv fn undo(mut e: nz.ui.Editor) {
+    let .Some(at) = std.mem.take(mut e.screens.crop_ui.at) else { return }
+    if at.past.try_pop() is .Some(last) { at.crop = last.crop; at.ratio = last.ratio }
+    e.screens.crop_ui.at = .Some(move at)
+}
+
+/// Closes the crop and puts it on the clip as one step, or nothing when it is as it was.
+pub fn finish(mut e: nz.ui.Editor) {
+    let .Some(at) = std.mem.take(mut e.screens.crop_ui.at) else { return }
+    e.screens.crop_ui.drag = .None
+    if croppable(e, at.clip_id) is .None || nz.ui.crop.same_crop(at.crop, at.start) || e.ai_run is .Some(_) || e.comparing is .Some(_) { return }
+    e.edit_from(me(.Put { clip_id: at.clip_id.clone(), time_us: at.time_us, crop: at.crop }), nz.ui.Edit {})
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Put { clip_id, time_us, crop } = m else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    if p.clip(clip_id) is .Some(clip) { .Edit(nz.ui.crop.crop_edits(clip, p, time_us, crop)) } else { .Nothing }
+}
+
+/// The key's action: crops the one selected video or picture, or puts the open crop on it.
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, _held: bool) -> bool {
+    let open = e.screens.crop_ui.at is .Some(_)
+    if a is .Undo && open { undo(mut e); return true }
+    if a is .Redo && open { return true }
+    if !(a is .Crop) || !(e.deliverable is .Video) || e.comparing is .Some(_) || e.play.full { return false }
+    if open { finish(mut e) } else if e.selection.len() == 1 { update(mut e, .Start { clip_id: e.selection[0].clone() }) }
+    true
+}
+
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if e.screens.crop_ui.at is .None { return false }
+    update(mut e, .Cancel)
+    true
+}

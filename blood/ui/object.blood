@@ -1,0 +1,360 @@
+/// Marking an object in the preview with a brush, so that it is cut out of the clip and followed through it.
+namespace nz.ui.object
+
+/// What the brush selects in the frame at the playhead: the outline's alpha over the whole upright picture.
+@derive(Eq) pub struct Selected { pub width: u64, pub height: u64, pub alpha: Vec<u8>, pub sure: bool, pub serial: u64 }
+
+pub struct Marking {
+    pub clip_id: str
+    /// The brush takes parts away instead of adding them.
+    pub taking: bool = false
+    /// The mark of the frame at `at_us` of the timeline, None while it is read.
+    pub mark: Option<nz.model.CutoutMark> = .None
+    pub at_us: i64
+    pub selected: Option<Selected> = .None
+    /// The marks before each stroke made since the brush came to this frame, for Undo.
+    pub before: Vec<nz.model.CutoutMark> = []
+    /// Whether the brush had marked this frame before it came back to it.
+    kept: bool = false
+    /// Marks changed since the brush was opened, by their time in the file.
+    changed: Vec<nz.model.CutoutMark> = []
+    pub busy: bool = true
+    pub problem: Option<str> = .None
+}
+
+/// Whether the model can run and is installed, and its size.
+@derive(Eq, Show) pub struct Model { pub size_mb: u64, pub downloaded: bool, pub unavailable: Option<str> }
+
+pub struct State {
+    pub marking: Option<Marking> = .None
+    /// Where the brush stands, in shares of the frame, and the stroke being painted.
+    pub brush: nz.ui.hit.Pt = nz.ui.hit.Pt { x: 0.5, y: 0.5 }
+    pub line: Vec<nz.ui.hit.Pt> = []
+    pub line_takes: bool = false
+    other: bool = false
+    pressed: bool = false
+    /// The clip whose brush opens once the model is downloaded.
+    wanted: Option<str> = .None
+    pub model: Option<Model> = .None
+    /// How far following the object of the watched clip is and where it needs a look.
+    pub following: nz.ui.settled.Settled<nz.app.vision.Following> = unasked()
+    watched: Option<str> = .None
+    asked: u64 = 0
+    follows: u64 = 0
+    serial: u64 = 0
+}
+
+fn unasked() -> nz.ui.settled.Settled<nz.app.vision.Following> { nz.ui.settled.Settled<nz.app.vision.Following> {} }
+
+pub enum Msg {
+    /// Opens the brush over the clip at `at_us`, else at the playhead or the clip's start.
+    Start { clip_id: str, at_us: Option<i64> }
+    Open { clip_id: str, at_us: Option<i64> }
+    Look { asked: u64, mark: Option<nz.model.CutoutMark>, kept: bool }
+    Ask { asked: u64, mark: Option<nz.model.CutoutMark>, kept: bool }
+    /// The brush in shares of the frame; `other` is Alt held, for the other of adding and taking away.
+    Down { x: f64, y: f64, other: bool }
+    Move { x: f64, y: f64 }
+    Up
+    Leave
+    Nudge { x: f64, y: f64 }
+    Mark { other: bool }
+    Taking { on: bool }
+    TakeBack
+    Finish
+    Cancel
+    /// Cuts the object out as it is marked.
+    Cut { clip_id: str, marks: Vec<nz.model.CutoutMark> }
+    /// Keeps the object and takes the rest out, or the other way round.
+    Remove { clip_id: str, remove: bool }
+    Clear { clip_id: str }
+    /// Goes on following after Stop or a failure.
+    Again { clip_id: str }
+    /// Downloads the model, after which the brush opens on the clip when it is still the one selected.
+    Download { clip_id: Option<str> }
+    Model
+    Follow
+    Rested
+    Quiet
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Object(m)) }
+
+priv fn media(e: nz.ui.Editor, clip_id: str) -> Option<nz.model.Clip> { if e.snap is .Some(s) { if s.project.clip(clip_id) is .Some(c) { return .Some(c.to_owned()) } }; .None }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Start { clip_id, at_us } => if !e.locked() { e.when_paused(me(.Open { clip_id, at_us })) }
+        .Open { clip_id, at_us } => {
+            let .Some(clip) = media(e, clip_id) else { return }
+            if at_us is .Some(t) && clip.contains(t) && t != e.time_us { e.seek(t) } else { let _ = e.go_over(clip_id) }
+            if e.selection.len() != 1 || e.selection[0] != clip_id { e.select([clip_id.clone()]) }
+            e.choose_only(.Object)
+            e.screens.object.wanted = .None
+            e.screens.object.brush = nz.ui.hit.pt(0.5, 0.5)
+            e.screens.object.line = []
+            e.screens.object.marking = .Some(Marking { clip_id, at_us: e.time_us })
+            e.cmds.unfocus()
+            nz.ui.preview.look(mut e)
+            read_frame(mut e)
+        }
+        .Look { asked, mark, kept } => {
+            if asked != e.screens.object.asked { return }
+            let .Some(at) = e.screens.object.marking else { return }
+            e.ask_for(.LookAtObject { clip_id: at.clip_id.clone(), t_us: at.at_us, mark: mark.clone(), expected_epoch: e.epoch() }, me(.Ask { asked, mark, kept }))
+        }
+        .Down { x, y, other } => {
+            let .Some(at) = e.screens.object.marking else { return }
+            if at.mark is .None { return }
+            let takes = at.taking != other
+            e.screens.object.line = [nz.ui.hit.pt(x, y)]
+            e.screens.object.line_takes = takes
+            e.screens.object.other = other
+            e.screens.object.pressed = true
+            e.screens.object.brush = nz.ui.hit.pt(x, y)
+        }
+        .Move { x, y } => {
+            e.screens.object.brush = nz.ui.hit.pt(x, y)
+            if e.screens.object.pressed { e.screens.object.line.push(nz.ui.hit.pt(x, y)) }
+        }
+        .Up => if e.screens.object.pressed { e.screens.object.pressed = false; paint(mut e, e.screens.object.line.clone(), e.screens.object.other) }
+        .Leave => { e.screens.object.pressed = false; e.screens.object.line = [] }
+        .Nudge { x, y } => { let b = e.screens.object.brush; e.screens.object.brush = nz.ui.hit.pt(std.num.clamp<f64>(b.x + x, 0.0, 1.0), std.num.clamp<f64>(b.y + y, 0.0, 1.0)) }
+        .Mark { other } => { let b = e.screens.object.brush; paint(mut e, [b], other) }
+        .Taking { on } => with(mut e) { mut m => m.taking = on }
+        .TakeBack => take_back(mut e)
+        .Finish => finish(mut e)
+        .Cancel => { stop(mut e); e.hand_keyboard("mark-object") }
+        .Remove { clip_id, remove } => e.edit_from(me(.Remove { clip_id, remove }), nz.ui.Edit {})
+        .Clear { clip_id } => if !e.locked() { stop(mut e); e.edit_from(me(.Clear { clip_id }), nz.ui.Edit {}) }
+        .Again { clip_id } => again(mut e, clip_id)
+        .Download { clip_id } => { e.screens.object.wanted = clip_id; e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some("object") }, me(.Quiet)) }
+        .Rested => if e.screens.object.following.due(e.now_ms, e.screens.object.follows + 1) is .Some(id) {
+            e.screens.object.follows += 1
+            e.ask_for(.Following { clip_ids: [id], expected_epoch: e.epoch() }, me(.Follow))
+        }
+        _ => ()
+    }
+}
+
+priv fn with(mut e: nz.ui.Editor, change: (mut Marking) -> ()) {
+    let .Some(m) = std.mem.take(mut e.screens.object.marking) else { return }
+    change(mut m)
+    e.screens.object.marking = .Some(move m)
+}
+
+/// Ends marking without a change.
+pub fn stop(mut e: nz.ui.Editor) {
+    e.screens.object.asked += 1
+    if e.screens.object.marking is .None { return }
+    e.screens.object.marking = .None
+    e.screens.object.line = []
+    e.screens.object.pressed = false
+    e.ask(.StopLookingAtObjects)
+}
+
+/// Shows what is selected in the frame at the playhead already: its mark, or what following the object gave it.
+priv fn read_frame(mut e: nz.ui.Editor) {
+    let at = e.time_us
+    with(mut e) { mut m => m.at_us = at; m.mark = .None; m.selected = .None; m.before = []; m.kept = false; m.busy = true; m.problem = .None }
+    look(mut e, .None, false)
+}
+
+priv fn look(mut e: nz.ui.Editor, move mark: Option<nz.model.CutoutMark>, kept: bool) {
+    e.screens.object.asked += 1
+    e.when_idle(me(.Look { asked: e.screens.object.asked, mark: move mark, kept }))
+}
+
+/// Adds what the brush went over, points of the frame, to the selection or takes it away.
+priv fn paint(mut e: nz.ui.Editor, move line: Vec<nz.ui.hit.Pt>, other: bool) {
+    let .Some(m) = e.screens.object.marking else { return }
+    let .Some(mark) = m.mark.clone() else { return }
+    let taking = m.taking != other
+    let .Some(l) = nz.ui.preview.layer(e, m.clip_id) else { return }
+    let .Some(s) = e.snap else { return }
+    let .Some(clip) = s.project.clip(m.clip_id) else { return }
+    let frame = nz.ui.flip.recorded_frame(l.frame, clip.flips())
+    let (w, h) = (s.project.canvas.width.to_f64(), s.project.canvas.height.to_f64())
+    let on = [nz.ui.hit.along_quad(frame, nz.ui.hit.pt(p.x * w, p.y * h)) for p in line]
+    if e.locked() { e.screens.object.line = []; return }
+    let points = nz.ui.cutout.stroke_points(on)
+    if points.is_empty() { problem(mut e, "Paint inside the clip"); return }
+    if taking && mark.add.is_empty() { problem(mut e, "Nothing is selected yet. Add the object first"); return }
+    with(mut e) { mut m => m.before.push(mark.clone()) }
+    apply(mut e, nz.ui.cutout.with_stroke(mark, points, taking))
+}
+
+priv fn problem(mut e: nz.ui.Editor, text: str) { e.screens.object.line = []; with(mut e) { mut m => m.problem = .Some(text.clone()) } }
+
+priv fn apply(mut e: nz.ui.Editor, move mark: nz.model.CutoutMark) {
+    with(mut e) { mut m =>
+        m.changed.retain { c => c.at_us != mark.at_us }
+        if !(m.before.is_empty() && !m.kept) { m.changed.push(mark.clone()) }
+        m.mark = .Some(mark.clone())
+        m.busy = true
+        m.problem = .None
+    }
+    look(mut e, .Some(move mark), false)
+}
+
+priv fn take_back(mut e: nz.ui.Editor) {
+    let last: Option<nz.model.CutoutMark> = .None
+    with(mut e) { mut m => last = m.before.try_pop() }
+    if move last is .Some(mark) { apply(mut e, move mark) }
+}
+
+/// Why Done does nothing yet, or None when it saves.
+pub fn why_not_done(e: nz.ui.Editor) -> Option<str> {
+    let .Some(m) = e.screens.object.marking else { return .None }
+    if m.changed.is_empty() { return .Some("Paint over the object first") }
+    let some = false
+    if media(e, m.clip_id) is .Some(clip) { for k in merged(clip, m.changed) { if !k.add.is_empty() { some = true } } }
+    if some { .None } else { .Some("Select the object in one frame at least") }
+}
+
+priv fn merged(clip: nz.model.Clip, changed: Vec<nz.model.CutoutMark>) -> Vec<nz.model.CutoutMark> {
+    let out: Vec<nz.model.CutoutMark> = []
+    if nz.ui.cutout.of(clip) is .Some(now) {
+        for m in now.marks {
+            let again = false
+            for c in changed { if c.at_us == m.at_us { again = true } }
+            if !again { out.push(m.clone()) }
+        }
+    }
+    for c in changed { out.push(c.clone()) }
+    out.retain { m => !m.add.is_empty() || !m.remove.is_empty() }
+    out.sort_by { (a: nz.model.CutoutMark, b: nz.model.CutoutMark) -> Ordering => a.at_us.cmp(b.at_us) }
+    out
+}
+
+/// Cuts the object out as it is marked, as one undo step, and starts following it.
+priv fn finish(mut e: nz.ui.Editor) {
+    let .Some(m) = e.screens.object.marking else { return }
+    if m.busy || why_not_done(e) is .Some(_) { return }
+    let (clip_id, marks) = (m.clip_id.clone(), m.changed.clone())
+    if e.locked() { return }
+    stop(mut e)
+    e.hand_keyboard("mark-object")
+    let what = me(.Cut { clip_id, marks })
+    e.edit_from(what.clone(), nz.ui.Edit { then: .Some(move what) })
+}
+
+priv fn again(mut e: nz.ui.Editor, clip_id: str) {
+    let path: Option<str> = .None
+    if e.snap is .Some(s) { if s.project.clip(clip_id) is .Some(c) { if s.project.clip_asset(c) is .Some(a) { path = .Some(a.path.clone()) } } }
+    if path is .Some(p) { e.ask_app(.FollowObjectAgain { path: p.clone() }, me(.Quiet)) }
+}
+
+/// Reads whether the model is here, for the section that offers it.
+pub fn read_model(mut e: nz.ui.Editor) { e.ask_app(.VisionModels { set: .Some("object") }, me(.Model)) }
+
+/// How far the model's download is, None while none runs.
+pub fn downloading(e: nz.ui.Editor) -> Option<f32> {
+    for j in e.jobs { if j.status == "running" && is_model(j) { return .Some(j.progress) } }
+    .None
+}
+
+priv fn is_model(j: nz.app.api.JobEvent) -> bool { j.kind == "object-model" || j.kind == "vision-models" && j.label == "Object model" }
+
+/// Follows how far following the object of this clip is, None to stop; call it whenever the section's clip changes.
+pub fn watch(mut e: nz.ui.Editor, clip_id: Option<str>) { e.screens.object.watched = clip_id.clone(); ask_again(mut e) }
+
+/// Every tenth of the way, so parts it is not sure of show while it goes on.
+priv fn ask_again(mut e: nz.ui.Editor) {
+    let steps: u64 = 0
+    for j in e.jobs { if j.kind == "object" { steps += if j.status == "running" { (j.progress * 10.0).to_u64() } else { 100 } } }
+    let revision = e.step().revision
+    if e.screens.object.following.want(e.screens.object.watched, "$revision $steps", e.epoch() ?? "", e.now_ms, 200) { e.cmds.after(200, me(.Rested)) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Ask { asked, mark, kept } => {
+            if asked != e.screens.object.asked { return }
+            match move answer {
+                .LookAtObject((look, picture)) => {
+                    if mark is .None {
+                        let own: Option<nz.model.CutoutMark> = .None
+                        if e.screens.object.marking is .Some(m) { for c in m.changed { if c.at_us == look.mark.at_us { own = .Some(c.clone()) } } }
+                        if move own is .Some(o) {
+                            let .Some(m) = e.screens.object.marking else { return }
+                            e.ask_for(.LookAtObject { clip_id: m.clip_id.clone(), t_us: m.at_us, mark: .Some(o.clone()), expected_epoch: e.epoch() }, me(.Ask { asked, mark: .Some(o), kept: true }))
+                            return
+                        }
+                    }
+                    e.screens.object.serial += 1
+                    let serial = e.screens.object.serial
+                    let selected: Option<Selected> = if look.width > 0 { .Some(Selected { width: look.width.to_u64(), height: look.height.to_u64(), alpha: alpha_of(picture), sure: look.sure, serial }) } else { .None }
+                    with(mut e) { mut m => if kept { m.kept = true }; m.mark = .Some(look.mark.clone()); m.selected = selected.clone(); m.busy = false }
+                    e.screens.object.line = []
+                }
+                .Failed { message } => { with(mut e) { mut m => m.busy = false; m.problem = .Some(nz.ui.plain.text(message)) }; e.screens.object.line = [] }
+                _ => ()
+            }
+        }
+        .Cut { clip_id, .. } => if !(answer is .Failed { .. }) { again(mut e, clip_id) }
+        .Model => {
+            e.screens.object.model = if move answer is .VisionModels(m) { .Some(Model { size_mb: m.size_mb, downloaded: m.downloaded, unavailable: m.unavailable.clone() }) } else { .None }
+            let ready = e.screens.object.model is .Some(m) && m.downloaded
+            if e.screens.object.model is .None { return }
+            if std.mem.take(mut e.screens.object.wanted) is .Some(id) { if ready && e.selection.len() == 1 && e.selection[0] == id { update(mut e, .Start { clip_id: id.clone(), at_us: .None }) } }
+        }
+        .Follow => e.screens.object.following.answered(e.screens.object.follows, e.epoch() ?? "", if move answer is .Following(f) { .Some(move f) } else { .None })
+        .Quiet => if answer is .Failed { message } { e.error(message) }
+        _ => ()
+    }
+}
+
+/// The outline is the alpha of the picture.
+priv fn alpha_of(p: nz.app.api.Picture) -> Vec<u8> {
+    let n = p.width.to_u64() * p.height.to_u64()
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(p.rgba[i * 4 + 3]) }
+    out
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let (id, to): (str, nz.model.Cutout) = match m {
+        .Cut { clip_id, marks } => {
+            let .Some(clip) = p.clip(clip_id) else { return .Nothing }
+            (clip_id.clone(), .Object { marks: merged(clip, marks), remove: nz.ui.cutout.of(clip) is .Some(now) && now.remove })
+        }
+        .Remove { clip_id, remove } => {
+            let .Some(clip) = p.clip(clip_id) else { return .Nothing }
+            let .Some(now) = nz.ui.cutout.of(clip) else { return .Nothing }
+            (clip_id.clone(), .Object { marks: now.marks.clone(), remove })
+        }
+        .Clear { clip_id } => {
+            let .Some(clip) = p.clip(clip_id) else { return .Nothing }
+            if nz.ui.cutout.of(clip) is .None { return .Nothing }
+            (clip_id.clone(), .None)
+        }
+        _ => return .Nothing
+    }
+    .Edit([nz.ui.changed.clip(id, cutout: .Some(to))])
+}
+
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, _held: bool) -> bool {
+    if a is .Undo && e.screens.object.marking is .Some(_) { take_back(mut e); return true }
+    false
+}
+
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if e.screens.object.marking is .None { return false }
+    update(mut e, .Cancel)
+    true
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { stop(mut e); e.screens.object.wanted = .None; ask_again(mut e) }
+        .Moved => { let elsewhere = if e.screens.object.marking is .Some(m) { m.at_us != e.time_us } else { false }; if elsewhere { read_frame(mut e) } }
+        .Revised => ask_again(mut e)
+        .Job(j) => {
+            if j.status != "running" && (is_model(j) || j.kind == "export") && e.screens.object.model is .Some(_) { read_model(mut e) }
+            if j.kind == "object" { ask_again(mut e) }
+        }
+        _ => ()
+    }
+}
