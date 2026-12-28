@@ -10,7 +10,7 @@ python3 tests/blood/run.py <folder>/Nuzky.app crop masks   # some
 python3 tests/blood/run.py --list
 ```
 
-Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no window, plays nothing and reaches no server outside this computer. Every journey has a home, data and time limit of its own; those that measure time run last and alone. One that fails leaves a folder named in its line: `journey.txt`, `failed.png` with the window and `failed.txt` with its words.
+Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no window, plays nothing and reaches no server outside this computer. Every journey has a home, data and time limit of its own; those that measure time run last and alone. `smooth_playback` needs a computer that is not busy with anything else: when frames are missing, its line says how busy it was. One that fails leaves a folder named in its line: `journey.txt`, `failed.png` with the window and `failed.txt` with its words.
 
 - `app.py` starts the app and speaks to `blood/shell/drive.blood`.
 - `rig.py` has `Person` (what somebody does and sees), `Agent` (an agent of their own over `nuzky mcp`), pictures and sound compared, and servers in the place of the network.

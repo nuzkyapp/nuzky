@@ -340,14 +340,19 @@ def phone_ai():
             end = time.monotonic() + seconds
             while not ((s := page.state()) and fits(s)):
                 assert time.monotonic() < end, f"{what} does not show on the page: {json.dumps(s, ensure_ascii=False)[:1200]}"
-                time.sleep(0.2)
+                time.sleep(0.5)
             return s
 
+        page.act(action="send", text="slow")
+        shows("the slow agent", lambda s: s["working"] and s["lock"])
+        began = time.monotonic()
+        page.act(action="stop")
+        shows("the stop", lambda s: not s["working"] and not s["lock"], 15)
+        assert time.monotonic() - began < 10
         page.act(action="send", text="cut the pause")
-        shows("the agent at work", lambda s: s["working"] or s["lock"], 30)
-        done = shows("the run", lambda s: not s["working"] and not s["lock"] and any(i["kind"] == "run" for i in s["items"]))
-        run = next(i for i in done["items"] if i["kind"] == "run")
-        assert done["items"][0] == {"kind": "user", "text": "cut the pause"} and run["label"] == "Tighten the start" and run["changes"], done["items"]
+        done = shows("the run", lambda s: not s["working"] and not s["lock"] and any(i["kind"] == "run" and i["label"] == "Tighten the start" for i in s["items"]))
+        run = next(i for i in done["items"] if i["kind"] == "run" and i["label"] == "Tighten the start")
+        assert {"kind": "user", "text": "cut the pause"} in done["items"] and run["changes"], done["items"]
         assert sum(c["durationUs"] for c in app.clips("main")) == length - 2_000_000
         app.sees("cut the pause", key="ai")
         page.act(action="send", text="options")
@@ -356,9 +361,3 @@ def phone_ai():
         assert choice["options"] == ["The first take", "The last take"], choice
         page.act(action="choose", id=choice["id"], label="The last take")
         shows("what was chosen", lambda s: not s["working"] and any(i["kind"] == "options" and i["chosen"] == "The last take" for i in s["items"]))
-        page.act(action="send", text="slow")
-        shows("the slow agent", lambda s: s["working"] and s["lock"])
-        began = time.monotonic()
-        page.act(action="stop")
-        shows("the stop", lambda s: not s["working"] and not s["lock"], 15)
-        assert time.monotonic() - began < 10
