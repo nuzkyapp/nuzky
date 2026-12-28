@@ -1,0 +1,131 @@
+/// The colour picker every colour in the app opens, in place of the system's: a field of one hue, the hues and the colour's
+/// hex. A control opens it with `open`; each new colour goes to `colored` of the screen whose message was given with it.
+namespace nz.ui.color_picker
+
+pub const PLACE: nz.ui.Place = .Over
+pub const ORDER: i64 = 10
+
+/// What it is open on: the control's key, which it stands under, what the colour is called, and the message of who gets it.
+pub struct Open {
+    anchor: str
+    name: str
+    about: nz.ui.Msg
+    /// Kept beside the colour, as a grey or a black has no hue of its own to come back to.
+    hue: f64
+    full: f64
+    light: f64
+    /// The two digits of an alpha the colour came with.
+    alpha: str
+    typed: str
+}
+
+pub struct State { pub at: Option<Open> = .None }
+
+pub enum Msg { Field { full: f64, light: f64 }, Hue { hue: f64 }, Typed { text: str }, Close }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.ColorPicker(m)) }
+
+/// Opens it under the control `anchor` on `value`. The same control closes it again.
+pub fn open(mut e: nz.ui.Editor, anchor: str, name: str, value: str, move about: nz.ui.Msg) {
+    if e.screens.color_picker.at is .Some(o) && o.anchor == anchor { e.screens.color_picker.at = .None; return }
+    let ink = nz.ui.kit.Ink.from_hex(value) ?? nz.ui.kit.STAGE
+    let (hue, full, light) = parts_of(ink.rgb)
+    e.screens.color_picker.at = .Some(Open { anchor: anchor.clone(), name: name.clone(), about: move about, hue, full, light, alpha: if value.len() > 7 { value[7..value.len()].clone() } else { "" }, typed: hex_of(ink.rgb) })
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.color_picker.at is .Some(_) }
+
+const W: f32 = 216.0
+const H: f32 = 132.0
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(o) = e.screens.color_picker.at else { return }
+    let here = nz.ui.kit.Ink { rgb: rgb_of(o.hue, o.full, o.light) }
+    u.popover("color-picker", o.name, o.anchor, me(.Close), nz.ui.kit.PopoverSpec { w: W + 24.0, h: .Some(230.0), end: true, focus: "color-field" }) { mut u =>
+        u.col("parts", w: .Fill, gap: 10.0) { mut u =>
+            let (full, light) = (o.full, o.light)
+            let how = nz.ui.kit.Hit<nz.ui.Msg> {
+                role: .Slider, value: "saturation ${percent(full)}, brightness ${percent(light)}", ring: 1.0, ring_radius: .Some(8.0),
+                keys: [nz.ui.kit.on_key(.Left, field(full - 0.02, light)), nz.ui.kit.on_key(.Right, field(full + 0.02, light)), nz.ui.kit.on_key(.Down, field(full, light - 0.02)), nz.ui.kit.on_key(.Up, field(full, light + 0.02))],
+            }
+            u.grab("color-field", "Saturation and brightness", nz.ui.kit.Lay { w: .Px(W), h: .Px(H), radius: 8.0 }, move how, .Do(.Nothing), { d => if d.kind is .End | .Cancel { Option<nz.ui.Msg>.None } else { .Some(field(((d.x - d.box.x) / W).to_f64(), 1.0 - ((d.y - d.box.y) / H).to_f64())) } }) { mut u =>
+                u.stack("plot", w: .Px(W), h: .Px(H)) { mut u =>
+                    u.shaded("shade", W, H, 18, 11) { x, y => nz.ui.kit.Ink { rgb: rgb_of(o.hue, x.to_f64(), 1.0 - y.to_f64()) } }
+                    u.at("ring", full.to_f32() * W - 7.0, (1.0 - light).to_f32() * H - 7.0) { mut u => u.shape("ring", w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, fill: here, line: nz.ui.kit.white(1.0), line_w: 2.0, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: 0.5 }) }
+                }
+            }
+            u.range("color-hue", "Hue", o.hue, nz.ui.kit.Range { min: 0.0, max: 360.0, unit: "°" }, nz.ui.kit.RangeLook { tint: HUES.to_vec() }) { v => me(.Hue { hue: v }) }
+            u.row("hex-row", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.shape("now", w: .Px(32.0), h: .Px(26.0), radius: 6.0, fill: here, line: nz.ui.kit.white(0.18))
+                u.field("color-hex", "Hex", o.typed, nz.ui.kit.FieldLook { h: 26.0, size: 12.0, radius: 6.0, whole: true, tabular: true }, [nz.ui.kit.on_key(.Enter, me(.Close))]) { t => me(.Typed { text: t.clone() }) }
+            }
+        }
+    }
+}
+
+const HUES: [nz.ui.kit.Ink; 7] = [
+    nz.ui.kit.Ink { rgb: 0xff0000 }, nz.ui.kit.Ink { rgb: 0xffff00 }, nz.ui.kit.Ink { rgb: 0x00ff00 }, nz.ui.kit.Ink { rgb: 0x00ffff }, nz.ui.kit.Ink { rgb: 0x0000ff }, nz.ui.kit.Ink { rgb: 0xff00ff }, nz.ui.kit.Ink { rgb: 0xff0000 },
+]
+
+fn percent(v: f64) -> str { "${nz.ui.time.round(v * 100.0)}%" }
+fn unit(v: f64) -> f64 { std.f64.max(0.0, std.f64.min(1.0, v)) }
+fn field(full: f64, light: f64) -> nz.ui.Msg { me(.Field { full: unit(full), light: unit(light) }) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Some(o) = std.mem.take(mut e.screens.color_picker.at) else { return }
+    match m {
+        .Close => return
+        .Field { full, light } => { o.full = full; o.light = light }
+        .Hue { hue } => o.hue = hue
+        .Typed { text } => {
+            o.typed = text.clone()
+            let asked = if text.starts_with("#") { text.clone() } else { "#$text" }
+            let .Some(ink) = nz.ui.kit.Ink.from_hex(std.text.lower(asked.trim())) else { e.screens.color_picker.at = .Some(move o); return }
+            let (hue, full, light) = parts_of(ink.rgb)
+            if full > 0.0 { o.hue = hue }
+            o.full = full
+            o.light = light
+        }
+    }
+    let hex = hex_of(rgb_of(o.hue, o.full, o.light))
+    if !(m is .Typed { .. }) { o.typed = hex.clone() }
+    let about = o.about.clone()
+    let whole = "$hex${o.alpha}"
+    e.screens.color_picker.at = .Some(move o)
+    if about is .To(own) { nz.ui.screens.colored(mut e, own, whole) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .RunBegan | .Opened | .Selected | .WentHome { e.screens.color_picker.at = .None } }
+
+fn hex_of(rgb: u32) -> str {
+    let out = "#"
+    for i in 0..6u32 {
+        let d = ((rgb >> ((5 - i) * 4)) & 15u32).to_u8()
+        out.push_byte(if d < 10 { 48 + d } else { 87 + d })
+    }
+    out
+}
+
+/// The colour of a hue in degrees, how full it is and how light.
+fn rgb_of(hue: f64, full: f64, light: f64) -> u32 {
+    let h = hue / 60.0
+    let out: u32 = 0
+    for (k, shift) in [(5.0f64, 16u32), (3.0, 8), (1.0, 0)] {
+        let at = k + h
+        let turn = at - std.f64.floor(at / 6.0) * 6.0
+        let v = light - light * full * std.f64.max(0.0, std.f64.min(1.0, std.f64.min(turn, 4.0 - turn)))
+        out = out | (nz.ui.time.round(v * 255.0).to_u32() << shift)
+    }
+    out
+}
+
+fn parts_of(rgb: u32) -> (f64, f64, f64) {
+    let r = ((rgb >> 16u32) & 255u32).to_f64() / 255.0
+    let g = ((rgb >> 8u32) & 255u32).to_f64() / 255.0
+    let b = (rgb & 255u32).to_f64() / 255.0
+    let (most, least) = (std.f64.max(r, std.f64.max(g, b)), std.f64.min(r, std.f64.min(g, b)))
+    let d = most - least
+    if d == 0.0 { return (0.0, 0.0, most) }
+    let h = if most == r { (g - b) / d } else if most == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    ((if h < 0.0 { h + 6.0 } else { h }) * 60.0, d / most, most)
+}

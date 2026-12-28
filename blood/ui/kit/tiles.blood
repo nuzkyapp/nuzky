@@ -47,17 +47,6 @@ pub fn Ui.shade<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: 
     u.v.spacer_styled(key, .Fixed { pt: w }, .Fixed { pt: h }, u.v.style(ui.Style { gradient: .Some(ui.Gradient { from: to.fade(0.0).color(), to: to.color(), vertical: true }) }))
 }
 
-/// The controls inside work although those around them rest: `LockReason.Provider value={null}`, for what changes only what
-/// a list shows, or stops work.
-@inline
-pub fn Ui.unlocked<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
-    let held = std.mem.take(mut u.lock)
-    let g = u.open(.Col, key, lay)
-    if u.goes_in() { body(mut u) }
-    u.shut(move g)
-    u.lock = move held
-}
-
 /// Why the controls here rest, None while they work: `useLockReason`.
 pub fn Ui.lock_reason<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> { u.locked_by() }
 

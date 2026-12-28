@@ -144,6 +144,10 @@ pub struct CheckSpec {
     pub mixed: bool = false
     /// A read-only value at the right end, such as the gain it gives.
     pub detail: str = ""
+    /// A small sign before the value at the right end, such as a warning, and what the value says when pointed at. Both are
+    /// for a switch in a row.
+    pub detail_icon: Option<(Icon, Ink)> = .None
+    pub detail_tip: str = ""
     pub off: Option<str> = .None
     pub tip: str = ""
     /// Only a screen reader hears the label, where the row around it says what it is.
@@ -199,7 +203,13 @@ pub fn Ui.toggle_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label:
     u.dimmed(dead)
     let (g, row) = u.open_control(key, label, Lay { w: .Fill, h: .Px(26.0), gap: 8.0, align: .Center }, Stand { focused: false, ..s }, move how, .Say { msg: move msg })
     u.words(label, Type { line: 16.0, fit: .Cut, ink: if (on || spec.mixed) && !locked { FG } else { MUTED } })
-    if spec.detail != "" { u.label(spec.detail, size: 12.0, ink: MUTED, tabular: true) }
+    if spec.detail != "" {
+        u.row("detail", gap: 4.0, align: .Center) { mut u =>
+            if spec.detail_icon is .Some(sign) { u.icon(sign.0, size: 12.0, ink: sign.1) }
+            u.label(spec.detail, size: 12.0, ink: MUTED, tabular: true)
+        }
+        if !dead { u.tip(spec.detail_tip) }
+    }
     u.switch_track(on || spec.mixed, if spec.mixed { 7.0 } else if on { 14.0 } else { 0.0 }, s.focused)
     u.shut_control(move g, move row)
     u.undim(dead)

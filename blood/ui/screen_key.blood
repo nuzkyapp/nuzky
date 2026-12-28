@@ -1,0 +1,35 @@
+/// What a chroma key is and whether it takes anything out.
+namespace nz.ui.screen_key
+
+/// The colour a key takes out and how, as `nz.model.ChromaKey.Color`; the amounts start where the engine fills them in.
+@derive(Eq, Show) pub struct ScreenKey { pub color: str, pub strength: f32 = 0.5, pub softness: f32 = 0.5, pub spill: f32 = 0.5 }
+
+/// A common green cloth, for a clip whose screen isn't found, until the user picks its colour.
+pub const COMMON_GREEN: str = "#00b140"
+
+@derive(Copy, Eq, Show) pub enum Amount { Strength, Softness, Spill }
+
+pub const AMOUNTS: [(Amount, str, str); 3] = [
+    (.Strength, "Strength", "More clears shadows and folds of the screen, less keeps clothes and hair near its color"),
+    (.Softness, "Softness", "How gradually the edge fades"),
+    (.Spill, "Remove tint", "Takes the screen's light off hair, skin and clothes. Less keeps clothes near the screen's color as they are."),
+]
+
+pub fn of(clip: nz.model.Clip) -> Option<ScreenKey> {
+    let .Media(m) = clip.content else { return .None }
+    if m.chroma_key is .Color { color, strength, softness, spill } { .Some(ScreenKey { color: color.clone(), strength, softness, spill }) } else { .None }
+}
+
+pub fn ScreenKey.key(k: ScreenKey) -> nz.model.ChromaKey { .Color { color: k.color.clone(), strength: k.strength, softness: k.softness, spill: k.spill } }
+
+/// Whether a colour has a hue the key can take out, as the engine decides.
+pub fn has_hue(color: str) -> bool {
+    let .Some(ink) = nz.ui.kit.Ink.from_hex(color) else { return false }
+    let part = [0.0f64, 0.0, 0.0]
+    for i in 0u64..3 { part[i] = ((ink.rgb >> ((2 - i) * 8).to_u32()) & 255u32).to_f64() / 255.0 }
+    let y = 0.2126 * part[0] + 0.7152 * part[1] + 0.0722 * part[2]
+    std.f64.hypot((part[2] - y) / 1.8556, (part[0] - y) / 1.5748) >= 0.04
+}
+
+/// Whether a chroma key cuts the subject out of the clip, so its background needs no person's outline.
+pub fn is_keyed(clip: nz.model.Clip) -> bool { of(clip) is .Some(k) && has_hue(k.color) }

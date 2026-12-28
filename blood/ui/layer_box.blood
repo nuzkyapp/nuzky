@@ -1,0 +1,183 @@
+/// The box around a layer in the preview and what dragging it by an edge does, in canvas pixels. A box is its corners from the
+/// top left, clockwise as the layer sees itself.
+namespace nz.ui.layer_box
+
+/// Each edge handle sits in the middle of its edge of the box, between these corners.
+pub const EDGE_CORNERS: [(nz.ui.crop.Edge, u64, u64); 4] = [(.Top, 0, 1), (.Right, 1, 2), (.Bottom, 2, 3), (.Left, 3, 0)]
+
+priv fn ends_of(edge: nz.ui.crop.Edge) -> (u64, u64) { match edge { .Top => (0, 1), .Right => (1, 2), .Bottom => (2, 3), .Left => (3, 0) } }
+
+pub fn corner(q: nz.ui.hit.Quad, i: u64) -> nz.ui.hit.Pt { match i { 0 => q.a, 1 => q.b, 2 => q.c, _ => q.d } }
+
+/// The quad with each corner changed.
+@inline
+pub fn each(q: nz.ui.hit.Quad, change: |nz.ui.hit.Pt| -> nz.ui.hit.Pt) -> nz.ui.hit.Quad {
+    let out = [q.a, q.b, q.c, q.d]
+    for i in 0u64..4 { out[i] = change(out[i]) }
+    nz.ui.hit.Quad { a: out[0], b: out[1], c: out[2], d: out[3] }
+}
+
+pub fn quad(points: [[f32; 2]; 4]) -> nz.ui.hit.Quad {
+    let at = [nz.ui.hit.pt(0.0, 0.0), nz.ui.hit.pt(0.0, 0.0), nz.ui.hit.pt(0.0, 0.0), nz.ui.hit.pt(0.0, 0.0)]
+    for i in 0u64..4 { at[i] = nz.ui.hit.pt(points[i][0].to_f64(), points[i][1].to_f64()) }
+    nz.ui.hit.Quad { a: at[0], b: at[1], c: at[2], d: at[3] }
+}
+
+pub fn centre_of(q: nz.ui.hit.Quad) -> nz.ui.hit.Pt { nz.ui.hit.pt((q.a.x + q.c.x) / 2.0, (q.a.y + q.c.y) / 2.0) }
+
+/// The point of a quad at these shares of its top and left edges.
+pub fn within(q: nz.ui.hit.Quad, u: f64, v: f64) -> nz.ui.hit.Pt { nz.ui.hit.pt(q.a.x + u * (q.b.x - q.a.x) + v * (q.d.x - q.a.x), q.a.y + u * (q.b.y - q.a.y) + v * (q.d.y - q.a.y)) }
+
+/// The part of a quad between the crop's edges.
+pub fn crop_quad(q: nz.ui.hit.Quad, c: nz.ui.crop.Cut) -> nz.ui.hit.Quad {
+    nz.ui.hit.Quad { a: within(q, c.left, c.top), b: within(q, 1.0 - c.right, c.top), c: within(q, 1.0 - c.right, 1.0 - c.bottom), d: within(q, c.left, 1.0 - c.bottom) }
+}
+
+pub fn rotate_about(p: nz.ui.hit.Pt, c: nz.ui.hit.Pt, deg: f64) -> nz.ui.hit.Pt {
+    let r = deg * std.f64.PI / 180.0
+    let (dx, dy) = (p.x - c.x, p.y - c.y)
+    nz.ui.hit.pt(c.x + dx * std.f64.cos(r) - dy * std.f64.sin(r), c.y + dx * std.f64.sin(r) + dy * std.f64.cos(r))
+}
+
+/// An angle in degrees as the same turn from -180 up to 180.
+pub fn half_turn(deg: f64) -> f64 { deg - std.f64.floor((deg + 180.0) / 360.0) * 360.0 }
+
+/// How far each corner moves per unit of a gesture.
+@derive(Copy) pub struct Pull { pub by: [nz.ui.hit.Pt; 4] }
+
+pub fn pull(x: f64, y: f64) -> Pull { let p = nz.ui.hit.pt(x, y); Pull { by: [p, p, p, p] } }
+
+priv fn along(p: nz.ui.hit.Pt, down: bool) -> f64 { if down { p.y } else { p.x } }
+
+/// A point of the box along one axis and how far it moves per unit of the gesture.
+@derive(Copy) struct Feature { at: f64, rate: f64 }
+
+/// The box's outermost points along an axis, plus its centre when moving.
+priv fn features(q: nz.ui.hit.Quad, vel: Pull, down: bool, centre: bool) -> Vec<Feature> {
+    let (lo, hi) = (0u64, 0u64)
+    for i in 1u64..4 {
+        if along(corner(q, i), down) < along(corner(q, lo), down) { lo = i }
+        if along(corner(q, i), down) > along(corner(q, hi), down) { hi = i }
+    }
+    let out = [Feature { at: along(corner(q, lo), down), rate: along(vel.by[lo], down) }, Feature { at: along(corner(q, hi), down), rate: along(vel.by[hi], down) }].to_vec()
+    if centre { out.push(Feature { at: along(centre_of(q), down), rate: (along(vel.by[0], down) + along(vel.by[2], down)) / 2.0 }) }
+    out
+}
+
+/// The edges and middle of the frame along an axis.
+priv fn frame_lines(size: nz.ui.hit.Pt, down: bool) -> [f64; 3] { let s = along(size, down); [0.0, s / 2.0, s] }
+
+/// How far to take the gesture so a box point lands on a frame line, moving no corner more than `tol`; 0 when none is that
+/// close. The limit is on the corners, not the point: an edge near the pivot of a scale would need a large change to reach a
+/// line.
+pub fn snap_by(q: nz.ui.hit.Quad, vel: Pull, size: nz.ui.hit.Pt, tol: f64, centre: bool) -> f64 {
+    let reach: f64 = 0.0
+    for v in vel.by { reach = std.num.max<f64>(reach, std.f64.hypot(v.x, v.y)) }
+    let (by, best) = (0.0f64, tol)
+    for down in [false, true] {
+        for f in features(q, vel, down, centre) {
+            if std.f64.abs(f.rate) <= 1.0e-9 { continue }
+            for l in frame_lines(size, down) {
+                let step = (l - f.at) / f.rate
+                if std.f64.abs(step) * reach < best { best = std.f64.abs(step) * reach; by = step }
+            }
+        }
+    }
+    by
+}
+
+/// Frame lines in canvas pixels: `x` vertical, `y` horizontal.
+@derive(Eq, Show) pub struct Guides { pub x: Vec<f64> = [], pub y: Vec<f64> = [] }
+
+/// The frame lines a point moved by the gesture sits on, where a guide shows.
+pub fn guides_of(q: nz.ui.hit.Quad, vel: Pull, size: nz.ui.hit.Pt, centre: bool) -> Guides {
+    let out = Guides {}
+    for down in [false, true] {
+        let points = features(q, vel, down, centre)
+        for l in frame_lines(size, down) {
+            let on = false
+            for f in points { if f.rate != 0.0 && std.f64.abs(f.at - l) < 0.01 { on = true } }
+            if on { if down { out.y.push(l) } else { out.x.push(l) } }
+        }
+    }
+    out
+}
+
+/// An edge of a layer's box held at `from`: the box, the whole layer before its crop, and its crop and place then.
+@derive(Copy) pub struct EdgeDrag {
+    pub edge: nz.ui.crop.Edge
+    pub corners: nz.ui.hit.Quad
+    pub frame: nz.ui.hit.Quad
+    pub crop: nz.ui.crop.Cut
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub from: nz.ui.hit.Pt
+}
+
+pub struct Cropped { pub crop: nz.ui.crop.Cut, pub corners: nz.ui.hit.Quad, pub guides: Guides }
+
+/// The crop with the dragged edge taken along to `to`, snapping to the lines of a frame of `size` within `tol`. The edge moves
+/// as far as the pointer, which may hold it beside its place; the picture itself stays put.
+pub fn crop_drag(d: EdgeDrag, to: nz.ui.hit.Pt, size: nz.ui.hit.Pt, tol: f64) -> Cropped {
+    let (now, was) = (nz.ui.hit.along_quad(d.frame, to), nz.ui.hit.along_quad(d.frame, d.from))
+    let at = match d.edge {
+        .Left => d.crop.left + now.x - was.x, .Right => d.crop.right - now.x + was.x
+        .Top => d.crop.top + now.y - was.y, .Bottom => d.crop.bottom - now.y + was.y
+    }
+    let across = d.edge is .Left | .Right
+    let (a, b) = (d.frame.a, if across { d.frame.b } else { d.frame.d })
+    let sign = if d.edge is .Left | .Top { 1.0 } else { -1.0 }
+    let vel = pull(0.0, 0.0)
+    let (from, until) = ends_of(d.edge)
+    for i in [from, until] { vel.by[i] = nz.ui.hit.pt(sign * (b.x - a.x), sign * (b.y - a.y)) }
+    let by = snap_by(crop_quad(d.frame, d.crop.with_side(d.edge, at)), vel, size, tol, false)
+    let next = nz.ui.crop.with_edge(d.crop, d.edge, if by != 0.0 { at + by } else { nz.ui.time.round(at * 1000.0).to_f64() / 1000.0 })
+    let corners = crop_quad(d.frame, next)
+    Cropped { crop: next, corners, guides: guides_of(corners, vel, size, false) }
+}
+
+/// A shape's width and height in canvas pixels before its scale.
+@derive(Copy, Eq, Show) pub struct ShapeSize { pub width: f64, pub height: f64 }
+
+pub struct Stretched { pub x: f64, pub y: f64, pub size: ShapeSize, pub corners: nz.ui.hit.Quad, pub frame: nz.ui.hit.Quad, pub guides: Guides }
+
+/// The whole shape grown by `f` along an axis, its middle moved so that the edge across from the held one stays put.
+priv fn grown(frame: nz.ui.hit.Quad, across: bool, axis: nz.ui.hit.Pt, shift: f64, f: f64) -> nz.ui.hit.Quad {
+    let out = [frame.a, frame.b, frame.c, frame.d]
+    for i in 0u64..4 {
+        let end = if across { i == 1 || i == 2 } else { i >= 2 }
+        let by = shift + (if end { 1.0 } else { -1.0 }) * (f - 1.0) / 2.0
+        out[i] = nz.ui.hit.pt(out[i].x + by * axis.x, out[i].y + by * axis.y)
+    }
+    nz.ui.hit.Quad { a: out[0], b: out[1], c: out[2], d: out[3] }
+}
+
+/// A shape of the size `shape` stretched by its edge to `to`: the dragged visible edge follows the pointer along the shape's
+/// own axis and the visible edge across from it stays put. The whole shape grows, its crop keeping its shares.
+pub fn stretch_drag(d: EdgeDrag, shape: ShapeSize, to: nz.ui.hit.Pt, size: nz.ui.hit.Pt, tol: f64) -> Stretched {
+    let across = d.edge is .Left | .Right
+    let (now, was) = (nz.ui.hit.along_quad(d.frame, to), nz.ui.hit.along_quad(d.frame, d.from))
+    let sign = if d.edge is .Right | .Bottom { 1.0 } else { -1.0 }
+    let far_end = if across { d.frame.b } else { d.frame.d }
+    let axis = nz.ui.hit.pt(far_end.x - d.frame.a.x, far_end.y - d.frame.a.y)
+    let (near, far) = if across { (d.crop.left, d.crop.right) } else { (d.crop.top, d.crop.bottom) }
+    let shown = std.num.max<f64>(1.0e-6, 1.0 - near - far)
+    let anchor = 0.5 - (if sign > 0.0 { near } else { far })
+    let vel = pull(0.0, 0.0)
+    let (from, until) = ends_of(d.edge)
+    for i in [from, until] { vel.by[i] = nz.ui.hit.pt(sign * shown * axis.x, sign * shown * axis.y) }
+    let f = 1.0 + sign * (if across { now.x - was.x } else { now.y - was.y }) / shown
+    f += snap_by(crop_quad(grown(d.frame, across, axis, sign * (f - 1.0) * anchor, f), d.crop), vel, size, tol, false)
+    let side = if across { shape.width } else { shape.height }
+    let most = nz.model.edit.limits().max_shape_side.to_f64() * std.num.min<f64>(size.x, size.y)
+    let length = std.num.max<f64>(1.0, std.num.min<f64>(most, nz.ui.time.round(side * f).to_f64()))
+    f = length / side
+    let shift = sign * (f - 1.0) * anchor
+    let frame = grown(d.frame, across, axis, shift, f)
+    let corners = crop_quad(frame, d.crop)
+    Stretched {
+        x: d.x + shift * axis.x / size.x, y: d.y + shift * axis.y / size.y
+        size: if across { ShapeSize { width: length, height: shape.height } } else { ShapeSize { width: shape.width, height: length } }
+        corners, frame, guides: guides_of(corners, vel, size, false)
+    }
+}

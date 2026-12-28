@@ -132,7 +132,7 @@ priv fn Backend.scripted(b: Backend, r: nz.app.api.Request) -> Option<Reply> {
 
 priv fn Backend.transport(mut b: Backend) {
     b.generation += 1
-    b.events.push(.Transport { of: .Project, transport: nz.app.awaited.Transport { playing: b.playing, t_us: b.time_us, rate: if b.playing { b.rate } else { 1.0 }, generation: b.generation } })
+    b.events.push(.Transport { of: .Project, transport: nz.preview.Transport { playing: b.playing, t_us: b.time_us, rate: if b.playing { b.rate } else { 1.0 }, generation: b.generation } })
 }
 
 priv fn Backend.apply(mut b: Backend, cmds: Vec<nz.model.edit.EditCmd>, coalesce: Option<str>, epoch: Option<str>) -> Result<nz.session.Snapshot, str> needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
@@ -156,7 +156,7 @@ priv fn Backend.history(mut b: Backend, shown: Option<nz.model.timelines.Shown>)
 priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
     match r {
         .Boot => .Boot(nz.app.api.Boot {
-            limits: nz.model.edit.limits(), snapshot: b.snapshot([], .None), preview_url: "", transport: nz.app.awaited.Transport { playing: false, t_us: 0, rate: 1.0, generation: 0 }, engine_error: .None, startup_notice: .None,
+            limits: nz.model.edit.limits(), snapshot: b.snapshot([], .None), preview_url: "", transport: nz.preview.Transport { playing: false, t_us: 0, rate: 1.0, generation: 0 }, engine_error: .None, startup_notice: .None,
             version: "0.1.0", update_checks: false, update_way: .Nuzky, allow_programs: .None, crashed: false, telemetry: nz.app.telemetry.TelemetryStatus { problems: false, conversations: false, asked: true, sent: 0 }, update_note: .None,
         })
         .ApplyEdit { cmd, coalesce, expected_epoch, .. } => answer_of(b.apply([cmd.clone()], coalesce, expected_epoch))

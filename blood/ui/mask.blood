@@ -1,0 +1,249 @@
+/// A clip's masks, for the inspector and the preview. A mask here is as the clip's box shows it once its picture is flipped.
+namespace nz.ui.mask
+
+/// A shape with its name and what it does, in the order every list offers them.
+pub struct MaskShape { pub kind: nz.model.MaskKind, pub label: str, pub title: str }
+
+pub const SHAPES: [MaskShape; 7] = [
+    MaskShape { kind: .Circle, label: "Circle", title: "Everything inside a circle" },
+    MaskShape { kind: .Rectangle, label: "Rectangle", title: "Everything inside a rectangle" },
+    MaskShape { kind: .Linear, label: "Linear", title: "Everything on one side of a line" },
+    MaskShape { kind: .Mirror, label: "Mirror", title: "A band across the picture" },
+    MaskShape { kind: .Heart, label: "Heart", title: "Everything inside a heart" },
+    MaskShape { kind: .Star, label: "Star", title: "Everything inside a star" },
+    MaskShape { kind: .Path, label: "Draw", title: "Draw your own shape, point by point" },
+]
+
+pub fn name(kind: nz.model.MaskKind) -> str {
+    if kind is .Path { return "Drawn shape" }
+    for s in SHAPES { if s.kind == kind { return s.label.clone() } }
+    ""
+}
+
+pub fn has_width(kind: nz.model.MaskKind) -> bool { !(kind is .Linear | .Mirror) }
+pub fn has_height(kind: nz.model.MaskKind) -> bool { !(kind is .Linear) }
+
+pub fn too_many(count: u64) -> Option<str> { let most = nz.model.edit.limits().max_masks; if count >= most { .Some("a clip has at most $most masks") } else { .None } }
+
+/// A new mask: round, half the picture's shorter side across, in its middle.
+pub fn new_mask(kind: nz.model.MaskKind, asset: nz.model.Asset) -> nz.model.Mask {
+    let (w, h) = (asset.width.to_f64(), asset.height.to_f64())
+    let short = std.num.min<f64>(w, h)
+    nz.model.Mask { kind, mode: .Add, width: (0.5 * short / w).to_f32(), height: (0.5 * short / h).to_f32(), points: [] }
+}
+
+/// The mask where the clip's box shows it, on the same part of the picture and turned the other way. Twice gives it back.
+pub fn flip(move m: nz.model.Mask, flips: nz.model.Flips) -> nz.model.Mask {
+    if !flips.horizontal && !flips.vertical { return m }
+    let out = (move m).flipped(flips)
+    if out.rotation > 180.0 || out.rotation < -180.0 { out.rotation = nz.ui.layer_box.half_turn(out.rotation.to_f64()).to_f32() }
+    out
+}
+
+/// The clip's masks at a moment, as its box shows them.
+pub fn shown(clip: nz.model.Clip, time_us: i64) -> Vec<nz.model.Mask> {
+    let flips = clip.flips()
+    let out: Vec<nz.model.Mask> = []
+    for m in nz.ui.keyframes.transform_at_playhead(clip, time_us).masks.list { out.push(flip(m.clone(), flips)) }
+    out
+}
+
+/// Gives the clip's own transform and every keyframe the masks `change` makes of theirs, so which masks there are, their
+/// shapes and what they do are the same through the whole clip while their place, size, turn and feather can move.
+priv fn everywhere(clip: nz.model.Clip, change: (move Vec<nz.model.Mask>) -> Vec<nz.model.Mask>) -> Vec<nz.model.edit.EditCmd> {
+    nz.ui.keyframes.transform_edits(clip, .None, { move t => t.masks.list = change(std.mem.take(mut t.masks.list)); t })
+}
+
+pub fn add(clip: nz.model.Clip, m: nz.model.Mask) -> Vec<nz.model.edit.EditCmd> { everywhere(clip, { move all => all.push(flip(m.clone(), clip.flips())); all }) }
+
+pub fn remove(clip: nz.model.Clip, index: u64) -> Vec<nz.model.edit.EditCmd> { everywhere(clip, { move all => let _ = all.try_remove(index); all }) }
+
+pub fn change(clip: nz.model.Clip, index: u64, to: (move nz.model.Mask) -> nz.model.Mask) -> Vec<nz.model.edit.EditCmd> {
+    let flips = clip.flips()
+    everywhere(clip, { move all => if index < all.len() { all[index] = flip(to(flip(all[index].clone(), flips)), flips) }; all })
+}
+
+pub fn move_to(clip: nz.model.Clip, from: u64, to: u64) -> Vec<nz.model.edit.EditCmd> {
+    everywhere(clip, { move all => if all.try_remove(from) is .Some(m) { all.insert(std.num.min(to, all.len()), m.clone()) ?? () }; all })
+}
+
+/// Another shape in the mask's place and size.
+pub fn with_shape(clip: nz.model.Clip, index: u64, kind: nz.model.MaskKind) -> Vec<nz.model.edit.EditCmd> { change(clip, index, { move m => m.points = []; m.kind = kind; m }) }
+pub fn with_mode(clip: nz.model.Clip, index: u64, mode: nz.model.MaskMode) -> Vec<nz.model.edit.EditCmd> { change(clip, index, { move m => m.mode = mode; m }) }
+pub fn with_invert(clip: nz.model.Clip, index: u64, invert: bool) -> Vec<nz.model.edit.EditCmd> { change(clip, index, { move m => m.invert = invert; m }) }
+
+/// What a keyframe can hold of a mask; None leaves it.
+@derive(Copy, Eq, Show) pub struct Values { pub x: Option<f32> = .None, pub y: Option<f32> = .None, pub width: Option<f32> = .None, pub height: Option<f32> = .None, pub rotation: Option<f32> = .None, pub feather: Option<f32> = .None }
+
+/// All of them as this mask has them.
+pub fn values_of(m: nz.model.Mask) -> Values { Values { x: .Some(m.x), y: .Some(m.y), width: .Some(m.width), height: .Some(m.height), rotation: .Some(m.rotation), feather: .Some(m.feather) } }
+
+/// The transform with the mask at `index` changed; the values are those the box of a clip with `flips` shows.
+pub fn with_values(move t: nz.model.Transform, index: u64, v: Values, flips: nz.model.Flips) -> nz.model.Transform {
+    if index < t.masks.list.len() {
+        let m = flip(t.masks.list[index].clone(), flips)
+        m.x = v.x ?? m.x; m.y = v.y ?? m.y; m.width = v.width ?? m.width; m.height = v.height ?? m.height
+        m.rotation = v.rotation ?? m.rotation; m.feather = v.feather ?? m.feather
+        t.masks.list[index] = flip(move m, flips)
+    }
+    t
+}
+
+/// The picture's sides in shares of the shorter one, in which a mask's width and height read.
+pub fn sides(asset: nz.model.Asset) -> (f64, f64) {
+    let short = std.num.max(1u32, std.num.min(asset.width, asset.height)).to_f64()
+    (asset.width.to_f64() / short, asset.height.to_f64() / short)
+}
+
+/// The point from the mask's centre along its turned axes, in canvas pixels over `frame`.
+pub fn point(frame: nz.ui.hit.Quad, m: nz.model.Mask, sx: f64, sy: f64) -> nz.ui.hit.Pt {
+    let s = nz.ui.hit.sides_of(frame)
+    let r = m.rotation.to_f64() * std.f64.PI / 180.0
+    let u = 0.5 + m.x.to_f64() + (sx * std.f64.cos(r) - sy * std.f64.sin(r)) / std.num.max<f64>(s.x, 1.0e-6)
+    let v = 0.5 + m.y.to_f64() + (sx * std.f64.sin(r) + sy * std.f64.cos(r)) / std.num.max<f64>(s.y, 1.0e-6)
+    nz.ui.layer_box.within(frame, u, v)
+}
+
+/// The mask's edge: closed outlines, or lines reaching past the layer.
+pub struct Outline { pub closed: bool, pub lines: Vec<Vec<nz.ui.hit.Pt>> }
+
+pub fn outline(frame: nz.ui.hit.Quad, m: nz.model.Mask) -> Outline {
+    let half = nz.ui.hit.mask_half(frame, m)
+    let (hw, hh) = (half.x, half.y)
+    if !has_width(m.kind) {
+        let far = std.f64.hypot(frame.c.x - frame.a.x, frame.c.y - frame.a.y) * (2.0 + std.f64.abs(m.x.to_f64()) + std.f64.abs(m.y.to_f64()))
+        let line = [point(frame, m, -far, 0.0), point(frame, m, far, 0.0)]
+        if m.kind is .Linear { return Outline { closed: false, lines: [line.to_vec()] } }
+        return Outline { closed: false, lines: [[point(frame, m, -far, -hh), point(frame, m, far, -hh)], [point(frame, m, -far, hh), point(frame, m, far, hh)]] }
+    }
+    let out: Vec<nz.ui.hit.Pt> = []
+    match m.kind {
+        .Rectangle => { for (x, y) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] { out.push(point(frame, m, x, y)) } }
+        .Circle => { for i in 0u64..64 { let t = i.to_f64() * std.f64.PI / 32.0; out.push(point(frame, m, hw * std.f64.cos(t), hh * std.f64.sin(t))) } }
+        _ => { for c in m.outline() { out.push(point(frame, m, (2.0 * c.x.to_f64() - 1.0) * hw, (2.0 * c.y.to_f64() - 1.0) * hh)) } }
+    }
+    Outline { closed: true, lines: [out] }
+}
+
+priv const LEAST_SIZE: f64 = 0.01
+priv const SMALLEST: f64 = 0.0001
+priv const MOST_SIZE: f64 = 4.0
+priv const MOST_OFFSET: f64 = 2.0
+
+priv fn tidy(v: f64) -> f32 { (nz.ui.time.round(v * 100_000.0).to_f64() / 100_000.0).to_f32() }
+priv fn within(v: f64, lo: f64, hi: f64) -> f64 { std.num.min<f64>(hi, std.num.max<f64>(lo, v)) }
+
+/// The path with its corners at `points`, given in its box as they are but free to leave it: the box follows them, so the
+/// shape stays where they put it. `size` is the layer's.
+priv fn boxed(m: nz.model.Mask, points: [nz.ui.hit.Pt], size: nz.ui.hit.Pt) -> nz.model.Mask {
+    let (left, right, top, bottom) = (1.0e9f64, -1.0e9f64, 1.0e9f64, -1.0e9f64)
+    for p in points { left = std.num.min<f64>(left, p.x); right = std.num.max<f64>(right, p.x); top = std.num.min<f64>(top, p.y); bottom = std.num.max<f64>(bottom, p.y) }
+    let r = m.rotation.to_f64() * std.f64.PI / 180.0
+    let dx = ((left + right) / 2.0 - 0.5) * m.width.to_f64() * size.x
+    let dy = ((top + bottom) / 2.0 - 0.5) * m.height.to_f64() * size.y
+    let at: Vec<nz.model.XY> = []
+    for p in points { at.push(nz.model.XY { x: within((p.x - left) / (right - left), 0.0, 1.0).to_f32(), y: within((p.y - top) / (bottom - top), 0.0, 1.0).to_f32() }) }
+    nz.model.Mask {
+        kind: .Path
+        x: (m.x.to_f64() + (dx * std.f64.cos(r) - dy * std.f64.sin(r)) / size.x).to_f32()
+        y: (m.y.to_f64() + (dx * std.f64.sin(r) + dy * std.f64.cos(r)) / size.y).to_f32()
+        width: (m.width.to_f64() * (right - left)).to_f32(), height: (m.height.to_f64() * (bottom - top)).to_f32()
+        points: at, ..m.clone()
+    }
+}
+
+/// `boxed`, or None when the points would make it a line or larger than a mask can be.
+priv fn through(m: nz.model.Mask, points: [nz.ui.hit.Pt], size: nz.ui.hit.Pt) -> Option<nz.model.Mask> {
+    if points.len < 3 { return .None }
+    let next = boxed(m, points, size)
+    for (side, was) in [(next.width.to_f64(), m.width.to_f64()), (next.height.to_f64(), m.height.to_f64())] { if !(side >= std.num.min<f64>(LEAST_SIZE, was) && side <= MOST_SIZE) { return .None } }
+    .Some(next)
+}
+
+/// Gives the path at `index` these corners in every keyframe alike, as `held`, the one they were moved in, takes them; None
+/// when it cannot take them.
+pub fn reshape(clip: nz.model.Clip, index: u64, held: nz.model.Mask, points: [nz.ui.hit.Pt], size: nz.ui.hit.Pt) -> Option<Vec<nz.model.edit.EditCmd>> {
+    if through(held, points, size) is .None { return .None }
+    .Some(change(clip, index, { move m =>
+        let next = boxed(m, points, size)
+        next.width = within(next.width.to_f64(), SMALLEST, MOST_SIZE).to_f32()
+        next.height = within(next.height.to_f64(), SMALLEST, MOST_SIZE).to_f32()
+        next
+    }))
+}
+
+/// Gives the mask at `index` the shape `drawn` where `held` is now, moving, growing and turning from there as it did.
+pub fn redraw(clip: nz.model.Clip, index: u64, held: nz.model.Mask, drawn: nz.model.Mask) -> Vec<nz.model.edit.EditCmd> {
+    change(clip, index, { move m =>
+        nz.model.Mask {
+            kind: drawn.kind, points: drawn.points.clone()
+            x: within(drawn.x.to_f64() + m.x.to_f64() - held.x.to_f64(), -MOST_OFFSET, MOST_OFFSET).to_f32()
+            y: within(drawn.y.to_f64() + m.y.to_f64() - held.y.to_f64(), -MOST_OFFSET, MOST_OFFSET).to_f32()
+            width: within(drawn.width.to_f64() * m.width.to_f64() / held.width.to_f64(), SMALLEST, MOST_SIZE).to_f32()
+            height: within(drawn.height.to_f64() * m.height.to_f64() / held.height.to_f64(), SMALLEST, MOST_SIZE).to_f32()
+            rotation: drawn.rotation + m.rotation - held.rotation, ..m
+        }
+    })
+}
+
+/// The mask drawn through points of the picture, each a share of its width and height; None for too few or a line.
+pub fn drawn(points: [nz.ui.hit.Pt]) -> Option<nz.model.Mask> { through(nz.model.Mask { kind: .Path, mode: .Add, width: 1.0, height: 1.0, points: [] }, points, nz.ui.hit.pt(1.0, 1.0)) }
+
+/// What a drag of a mask holds: the mask itself, a corner, one side, its turn, its soft edge, or a corner of a path.
+@derive(Copy, Eq, Show) pub enum Grip { Move, Corner, Width, Height, Rotate, Feather, Point(u64) }
+
+/// The corners of the path with the one at `index` taken from `from` to `to`, free to leave its box.
+pub fn path_points(frame: nz.ui.hit.Quad, base: nz.model.Mask, index: u64, from: nz.ui.hit.Pt, to: nz.ui.hit.Pt) -> Vec<nz.ui.hit.Pt> {
+    let (a, b) = (nz.ui.hit.along_mask(from, frame, base), nz.ui.hit.along_mask(to, frame, base))
+    let half = nz.ui.hit.mask_half(frame, base)
+    let out = corners_of(base)
+    if index < out.len() { let p = out[index]; out[index] = nz.ui.hit.pt(p.x + (b.x - a.x) / (2.0 * half.x), p.y + (b.y - a.y) / (2.0 * half.y)) }
+    out
+}
+
+/// A path's own corners in its box.
+pub fn corners_of(m: nz.model.Mask) -> Vec<nz.ui.hit.Pt> { [nz.ui.hit.pt(p.x.to_f64(), p.y.to_f64()) for p in m.points] }
+
+priv fn sized(base: nz.model.Mask, across: f64, down: f64) -> nz.model.Mask {
+    let (w, h) = (base.width.to_f64(), base.height.to_f64())
+    nz.model.Mask { width: tidy(within(w * across, std.num.min<f64>(LEAST_SIZE, w), MOST_SIZE)), height: tidy(within(h * down, std.num.min<f64>(LEAST_SIZE, h), MOST_SIZE)), ..base.clone() }
+}
+
+/// The mask taken from `from` to `to`, in canvas pixels; its middle lands on the picture's within `tol`. With `steps` it
+/// turns by 15 degrees.
+pub fn drag(frame: nz.ui.hit.Quad, base: nz.model.Mask, grip: Grip, from: nz.ui.hit.Pt, to: nz.ui.hit.Pt, tol: f64, steps: bool) -> nz.model.Mask {
+    let size = nz.ui.hit.sides_of(frame)
+    let (a, b) = (nz.ui.hit.along_mask(from, frame, base), nz.ui.hit.along_mask(to, frame, base))
+    match grip {
+        .Point(i) => through(base, path_points(frame, base, i, from, to), size) ?? base.clone()
+        .Move => {
+            let (now, was) = (nz.ui.hit.along_quad(frame, to), nz.ui.hit.along_quad(frame, from))
+            let (x, y) = (base.x.to_f64() + now.x - was.x, base.y.to_f64() + now.y - was.y)
+            nz.model.Mask {
+                x: if std.f64.abs(x) * size.x < tol { 0.0 } else { tidy(within(x, -MOST_OFFSET, MOST_OFFSET)) }
+                y: if std.f64.abs(y) * size.y < tol { 0.0 } else { tidy(within(y, -MOST_OFFSET, MOST_OFFSET)) }, ..base.clone()
+            }
+        }
+        .Rotate => {
+            let turned = base.rotation.to_f64() + (std.f64.atan2(b.y, b.x) - std.f64.atan2(a.y, a.x)) * 180.0 / std.f64.PI
+            let rotation = nz.ui.layer_box.half_turn(turned)
+            let to: f64 = if steps { nz.ui.time.round(rotation / 15.0).to_f64() * 15.0 } else { nz.ui.time.round(rotation * 10.0).to_f64() / 10.0 }
+            nz.model.Mask { rotation: to.to_f32(), ..base.clone() }
+        }
+        .Feather => nz.model.Mask { feather: tidy(within(base.feather.to_f64() + 2.0 * (b.y - a.y) / std.num.min<f64>(size.x, size.y), 0.0, 1.0)), ..base.clone() }
+        .Corner => {
+            let wanted = std.f64.hypot(b.x, b.y) / std.num.max<f64>(1.0e-6, std.f64.hypot(a.x, a.y))
+            let (w, h) = (base.width.to_f64(), base.height.to_f64())
+            let by = within(wanted, std.num.min<f64>(1.0, LEAST_SIZE / std.num.min<f64>(w, h)), MOST_SIZE / std.num.max<f64>(w, h))
+            sized(base, by, by)
+        }
+        .Width | .Height => {
+            let half = nz.ui.hit.mask_half(frame, base)
+            let across = grip is .Width
+            let (h, s, e) = if across { (half.x, a.x, b.x) } else { (half.y, a.y, b.y) }
+            let sign: f64 = if s > 0.0 { 1.0 } else if s < 0.0 { -1.0 } else { 0.0 }
+            let by = std.num.max<f64>(0.0, h + sign * (e - s)) / std.num.max<f64>(1.0e-6, h)
+            if across { sized(base, by, 1.0) } else { sized(base, 1.0, by) }
+        }
+    }
+}

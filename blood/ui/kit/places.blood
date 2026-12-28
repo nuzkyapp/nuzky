@@ -143,6 +143,20 @@ pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     if says != "" { let _ = u.see(Seen { id: u.last, key: key.clone(), role: .Image, name: says.clone() }) } else { u.v.decorative() }
 }
 
+/// The same filling a box of another shape, its middle showing: `object-cover`. `ratio` is the picture's own shape, width by
+/// height; until it is here `icon` stands on what is under it, as it does for good when there is none.
+pub fn Ui.cover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, icon: Icon) {
+    u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
+        if u.mem.pictures.lookup(name) is .None {
+            if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
+            u.row("icon", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) }
+        } else {
+            let (wide, tall) = if ratio * h >= w { (h * ratio, h) } else { (w, w / ratio) }
+            u.at("shown", (w - wide) * 0.5, (h - tall) * 0.5) { mut u => u.picture("whole", name, wide, tall) }
+        }
+    }
+}
+
 fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, alpha: f32, scale: f32, down: f32, shown: f32) {
     let .Some(id) = u.mem.pictures.lookup(name) else { u.picture(key, name, w, h); return }
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
@@ -201,4 +215,23 @@ pub fn Ui.paint_ink<M: std.Storable + std.Clone>(u: Ui<M>, ink: Ink) -> ui.Color
 pub fn Ui.triangles<M: std.Storable + std.Clone>(mut u: Ui<M>, points: Vec<(f32, f32, f32, f32, f32, f32)>, ink: Ink) {
     let c = u.paint_ink(ink)
     for (ax, ay, bx, by, cx, cy) in points { u.v.tri(ui.engine.tri_solid(ax, ay, bx, by, cx, cy, c, 1.0, ui.engine.NO_CLIP, 0u32)) }
+}
+
+/// Fills a box with colours that run into each other, such as the field and the hues of a colour picker: `ink` says the
+/// colour at a point, both from 0 to 1. `across` and `down` are into how many parts it is divided.
+@inline
+pub fn Ui.shaded<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, across: u64, down: u64, ink: |f32, f32| -> Ink) {
+    let g = u.open(.Stack, key, Lay { w: .Px(w), h: .Px(h) })
+    let row = across + 1
+    let inks: Vec<ui.Color> = []
+    for j in 0..=down { for i in 0..=across { inks.push(ink(i.to_f32() / across.to_f32(), j.to_f32() / down.to_f32()).color()) } }
+    let (dx, dy) = (w / across.to_f32(), h / down.to_f32())
+    for j in 0..down {
+        for i in 0..across {
+            let (x, y, at) = (i.to_f32() * dx, j.to_f32() * dy, j * row + i)
+            u.v.tri(ui.engine.tri_inst(x, y, x + dx, y, x, y + dy, inks[at], inks[at + 1], inks[at + row], 1.0, ui.engine.NO_CLIP, 0u32))
+            u.v.tri(ui.engine.tri_inst(x + dx, y, x + dx, y + dy, x, y + dy, inks[at + 1], inks[at + row + 1], inks[at + row], 1.0, ui.engine.NO_CLIP, 0u32))
+        }
+    }
+    u.shut(move g)
 }

@@ -80,6 +80,8 @@ pub fn Lay.track(l: Lay) -> Lay { Lay { fill: white(0.045), line: white(0.05), .
     footer: ui.Id = ui.Id.none()
     group: ui.Id = ui.Id.none()
     scroller: ui.Id = ui.Id.none()
+    /// Locked and faded as one, so nothing inside fades once more.
+    whole: bool = false
     count: u64 = 0
 }
 
@@ -368,6 +370,7 @@ pub fn Ui.locked<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, why: Optio
     let depth = u.lock.len()
     if why is .Some(text) { u.lock.push(text.clone()) }
     let g = u.open(.Col, key, lay)
+    if why is .Some(_) && u.place().dims > 0 { u.places[u.places.len() - 1].whole = true }
     defer { u.shut(move g); u.lock.truncate(depth) }
     if u.goes_in() { body(mut u) }
 }
@@ -375,6 +378,18 @@ pub fn Ui.locked<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, why: Optio
 fn Ui.locked_by<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> {
     if u.lock.len() == 0 { .None } else { .Some(u.lock[u.lock.len() - 1].clone()) }
 }
+
+/// The controls inside work although those around them are locked: what stops work in the background changes nothing in the
+/// project, so an agent's run leaves it usable.
+@inline
+pub fn Ui.unlocked<M: std.Storable + std.Clone>(mut u: Ui<M>, body: |mut Ui<M>| -> ()) {
+    let kept = std.mem.take(mut u.lock)
+    body(mut u)
+    u.lock = move kept
+}
+
+/// Whether the controls drawn here are locked.
+pub fn Ui.is_locked<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.lock.len() > 0 }
 
 /// A text without a control of its own.
 pub fn Ui.label<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) { u.label_in(text, look, .None) }
@@ -424,6 +439,19 @@ pub fn Ui.icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, look: Icon
     u.v.decorative()
     u.last = u.v.scope_id()
     u.v.end(move g)
+}
+
+/// The icon with its inside filled, as `fill="currentColor"`: Play, Square and Diamond, whose outline the icon font has alone.
+pub fn Ui.solid_icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, size: f32, ink: Ink) {
+    let corners: Vec<(f32, f32)> = if icon == nz.ui.icons.PLAY { [(5.0, 4.0), (20.5, 12.0), (5.0, 20.0)] } else if icon == nz.ui.icons.DIAMOND { [(2.6, 12.0), (12.0, 2.6), (21.4, 12.0), (12.0, 21.4)] } else { [(3.5, 3.5), (20.5, 3.5), (20.5, 20.5), (3.5, 20.5)] }
+    let k = size / 24.0
+    u.stack("", w: .Px(size), h: .Px(size)) { mut u =>
+        for i in 2..corners.len() {
+            let (a, b, c) = (corners[0], corners[i - 1], corners[i])
+            u.triangles([(a.0 * k, a.1 * k, b.0 * k, b.1 * k, c.0 * k, c.1 * k)], ink)
+        }
+        u.icon(icon, size: size, ink: ink)
+    }
 }
 
 /// The room left between two children: `flex-1` of nothing, or a fixed gap.

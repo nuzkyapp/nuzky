@@ -1,0 +1,60 @@
+namespace nz.preview.microphone
+
+/// The environment with a file in place of the microphone.
+layer Fake(move file: str): nz.sys.Vars {
+    fn var(name: str) -> Option<str> { if name == "NUZKY_FAKE_MICROPHONE" { .Some(file.clone()) } else { .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+/// Puts a file of `n` samples from `first` on, each a step of 2^-16 above the last, in the place of the one there.
+priv fn put(path: str, first: u64, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.with_capacity(n * 4)
+    for i in first..first + n { bytes.push_u32_le((i.to_f32() / 65536.0).to_bits()) }
+    nz.engine.files.write("$path.new", bytes.view_of())?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+/// Reads until there are `count` samples.
+priv fn heard(m: Microphone, count: u64) -> Vec<f32> needs { std.sys.Clock } {
+    let all: Vec<f32> = []
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while all.len() < count && std.sys.Clock.now() < until {
+        let _ = m.read(mut all)
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    all
+}
+
+test "the stand in plays its file over again in real time and a new file from its start" {
+    provide { nz.engine.Live, std.sys.SystemEnv, nz.preview.CoreAudio, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-mic")?
+        defer dir.close_quiet()
+        let path = dir.join("mic.f32")?
+        put(path, 0, 1000)?
+        provide { Fake(path.clone()) } {
+            let lost = std.sync.Channel.unbounded<()>()
+            defer std.sync.Channel.release(move lost)
+            let started = std.sys.Clock.now()
+            let m = open(std.sync.Shared.new_atomic(false), lost.sink())?
+            defer Microphone.close(move m)
+            assert m.name == "Test microphone" && m.rate == 48_000
+            let sound = heard(m, 4_800)
+            // 4,800 samples are 100 ms.
+            assert std.sys.Clock.now() - started >= 100_000_000
+            for i in 0..sound.len() { assert sound[i] == (i % 1000).to_f32() / 65536.0 }
+            put(path, 30_000, 500)?
+            let after = heard(m, 9_600)
+            let first = after.find_index({ s => s >= 30_000.0 / 65536.0 }) ?? after.len()
+            assert first < after.len() && after[first] == 30_000.0 / 65536.0
+            for i in first..after.len() { assert after[i] == (30_000 + (i - first) % 500).to_f32() / 65536.0 }
+        }
+    }
+}
+
+test "every channel of a microphone counts and a refusal says what to do" {
+    assert mono([0.5f32, 0.25, 1.0, -1.0], 2) == [0.375f32, 0.0].to_vec()
+    assert mono([0.5f32, 0.25], 1) == [0.5f32, 0.25].to_vec()
+    assert refusal(-10847).message.starts_with("MIC_PERMISSION: ")
+    assert refusal(-10876).message.starts_with("MIC_MISSING: ")
+    assert refusal(-50).message == "Nuzky could not open the microphone (Core Audio error -50). Check it in the system's sound settings and try again."
+}

@@ -49,7 +49,7 @@ pub fn picker(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
     }
     let first = ""
     if q.catalog is .Some(c) { if found.len() > 0 { first = nz.ui.stickers.toned(e, c.groups[found[0].0].items[found[0].1]) } }
-    u.unlocked("emoji", nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
+    u.unlocked { mut u => u.col("emoji", w: .Fill, h: .Fill) { mut u =>
         u.row("emoji-head", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 8.0 }) { mut u =>
             let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.First { key: "" }))]
             let newest = q.results is .Some(r) && r.query == q.query
@@ -60,7 +60,7 @@ pub fn picker(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
         let (cols, w) = nz.ui.kit.columns(room - 20.0, CELL, GAP)
         if !searching { buttons(e, mut u, groups, cols, w) }
         u.locked("emoji-list-at", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u => list(e, mut u, groups, found, searching, cols, w) }
-    }
+    } }
 }
 
 priv fn swatch(mut u: nz.ui.kit.Ui<nz.ui.Msg>, tone: u8) { u.shape("tone", w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, fill: nz.ui.emoji.tones()[tone.to_u64()].color, line: nz.ui.kit.white(0.18)) }

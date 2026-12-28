@@ -1,0 +1,513 @@
+namespace nz.preview
+
+/// Longest preview side in pixels.
+priv const MAX_PREVIEW_SIDE: f32 = 1280.0
+/// How long before a frame is due the preview draws it while playing: longer than drawing a frame usually takes, so it
+/// reaches the screen in time, and not much longer, so an edit or a seek shows soon.
+priv const AHEAD_NS: u64 = 40_000_000
+/// How long a paused frame waits for its video before the preview handles what came meanwhile and waits again.
+priv const PATIENCE_NS: u64 = 500_000_000
+/// How long nothing changes before a paused picture drawn simply is drawn whole: longer than between the steps of a dragged
+/// slider or playhead, so a slow graphics card is free for the next one.
+priv const SETTLED_NS: u64 = 150_000_000
+priv const REOPEN_AFTER_NS: u64 = 2_000_000_000
+priv const SLOW_NS: u64 = 40_000_000
+/// The preview's playback speed stays within these, as faster sound cannot be followed and slower barely moves.
+priv const MAX_RATE: f64 = 4.0
+priv const MIN_RATE: f64 = 0.25
+
+/// How a frame is drawn: at `shows_us` of the timeline, for the playhead at `t_us`.
+@derive(Copy) struct Plan {
+    t_us: i64
+    shows_us: i64
+    due_ns: u64
+    width: u32
+    height: u32
+    level: u64
+    simpler: Option<nz.engine.render.Simpler>
+    wait: nz.engine.render.Wait
+    playing: bool
+}
+
+/// What a renderer gets for one frame.
+linear struct Shot {
+    project: std.sync.Shared<nz.model.Project>
+    plan: Plan
+    reverse: bool
+    compare: Option<f32>
+    unkeyed: Option<nz.engine.render.Whole>
+}
+
+/// What the preview thread asks of the renderer: to be opened anew, to read the fonts again or to draw.
+linear enum Ask { Open, Fonts, Draw(Shot) }
+
+/// `skipped` are the plugin effects the frame was drawn without; the rest is what it was made of.
+struct Answer {
+    made: Result<Vec<u8>, nz.engine.Error>
+    skipped: Vec<str> = []
+    gpu_ns: u64 = 0
+    effects: nz.engine.render.EffectWork = nz.engine.render.EffectWork {}
+    three: bool = false
+}
+
+priv linear struct State {
+    inbox: std.sync.Channel<Msg>
+    said: std.sync.Shared<std.sync.Mutex<Said>>
+    muted: std.sync.Shared<std.sync.Atomic<bool>>
+    events: std.sync.Sink<Event>
+    screen: Screen
+    cache_dir: str
+    project: std.sync.Shared<nz.model.Project>
+    playing: Playing
+    end_us: i64
+    canvas: (u32, u32)
+    fps: u32
+    t_us: i64 = 0
+    box_size: (u32, u32)
+    window_box: Option<(u32, u32)> = .None
+    /// The output while playing, else empty.
+    audio: Vec<AudioOut>
+    /// When playback last went on with another output, after the device it played on was lost.
+    reopened: Option<u64> = .None
+    dirty: bool = true
+    /// The last paused frame was still decoding, so it is asked for again.
+    decoding: bool = false
+    compare: Option<f32> = .None
+    unkeyed: Option<nz.engine.render.Whole> = .None
+    /// The timeline time of the last frame drawn while playing, which may be ahead of the sound.
+    drawn: Option<i64> = .None
+    /// Microseconds of the clock minus the sound's time over the speed, smoothed over the frames drawn while playing.
+    pace: Option<f64> = .None
+    /// When a paused picture drawn simply is drawn whole, unless something changes before.
+    whole_at: Option<u64> = .None
+    generation: u32 = 0
+    /// Frames in a row that failed to draw.
+    failed: u32 = 0
+    skipped: Vec<str> = []
+    sound_failed: bool = false
+    detail: nz.preview.pace.Pace = nz.preview.pace.Pace {}
+    three: bool = false
+}
+
+/// Works until the inbox is closed. `card` is the renderer.
+fn run(move job: Job, card: (move Ask) -> Answer from { card }) needs { Sounding } {
+    let s = State.new(move job)
+    let open = s.opened(card(.Open))
+    while true {
+        let msgs = std.Vec.new_linear<Msg>()
+        let closed = s.wait(mut msgs)
+        if closed {
+            std.Vec.drain_with(move msgs) { move m => Msg.release(move m) }
+            break
+        }
+        if !open && any_asks(msgs) { open = s.opened(card(.Open)) }
+        if s.take(move msgs, open) && open { let _ = card(.Fonts) }
+        if !open { continue }
+        if s.plan() is .Some(plan) {
+            let started = std.sys.Clock.now()
+            s.show(plan, card(.Draw(s.shot(plan))), started)
+        }
+    }
+    State.close(move s)
+}
+
+priv fn any_asks(msgs: Vec<Msg>) -> bool {
+    for m in msgs.view_linear() { if m.asks_for_a_picture() { return true } }
+    false
+}
+
+priv fn State.new(move job: Job) -> State {
+    let Job { inbox, said, muted, events, screen, project, cache_dir } = move job
+    let playing = Playing.new(project.share())
+    let s = State {
+        inbox: move inbox, said: move said, muted: move muted, events: move events, screen: move screen, cache_dir, project: move project,
+        playing: move playing, end_us: 0, canvas: (0, 0), fps: 1, box_size: (540, 960), audio: std.Vec.new_linear<AudioOut>(),
+    }
+    s.measure()
+    s
+}
+
+priv fn State.close(move s: State) needs { Output } {
+    s.silence()
+    let State { inbox, said, muted, events, screen, project, playing, audio, .. } = move s
+    std.sync.Channel.close_drain(move inbox) { move m => Msg.release(move m) }
+    std.sync.Shared.release_mutex(move said)
+    std.sync.Shared.release_atomic(move muted)
+    std.sync.Sink.release(move events)
+    Screen.release(move screen)
+    std.sync.Shared.release(move project)
+    Playing.release(move playing)
+    std.Vec.drain_with(move audio) { move a => AudioOut.close(move a) }
+}
+
+/// Reads what the loop asks of the project again and again.
+priv fn State.measure(mut s: State) {
+    let (end_us, canvas, fps) = s.project.with() { p => (p.duration_us(), (p.canvas.width, p.canvas.height), p.canvas.fps) }
+    s.end_us = end_us
+    s.canvas = canvas
+    s.fps = std.num.max(fps, 1)
+}
+
+priv fn State.tell(s: State, move event: Event) { let _ = s.events.send(move event) }
+
+priv fn State.report(s: State, error: Option<str>) {
+    s.said.with_mutex() { mut said => said.error = error.clone() }
+    s.tell(.Error(error.clone()))
+}
+
+priv fn State.emit(s: State) {
+    let playing = s.plays()
+    let transport = Transport { playing, t_us: s.t_us, rate: if playing { s.rate() } else { 1.0 }, generation: s.generation }
+    s.said.with_mutex() { mut said => said.transport = transport }
+    s.tell(.Transport(transport))
+}
+
+/// Whether the renderer opened; says why when it did not.
+priv fn State.opened(s: State, answer: Answer) -> bool needs { std.Log } {
+    let .Err(e) = answer.made else { return true }
+    std.Log.error("Preview renderer failed: ${e.full()}")
+    s.report(.Some(failure(e)))
+    false
+}
+
+/// What the preview says in place of the picture: why it cannot draw it and what to do.
+fn failure(error: nz.engine.Error) -> str {
+    if error.kind is .DecodeStalled { return error.message.clone() }
+    let card = error.kind is .GpuTimeout | .GpuLost | .GpuRefused | .GpuStopped
+    let why = if card { "The graphics card fails to draw the picture. Update the graphics driver" } else { error.full() }
+    while why.ends_with(".") { why = why[0..why.len() - 1].clone() }
+    "$why. Nuzky tries again when you move the playhead or change the project."
+}
+
+priv fn State.plays(s: State) -> bool { !s.audio.is_empty_linear() }
+
+/// The speed playback goes at; there has to be some.
+priv fn State.rate(s: State) -> f64 { s.audio.view_linear()[0].rate }
+
+priv fn State.now_us(s: State) -> i64 needs { Output, std.sys.Clock } { s.audio.view_linear()[0].now_us() }
+
+priv fn State.silence(mut s: State) needs { Output } {
+    std.Vec.drain_with(std.mem.replace(mut s.audio, std.Vec.new_linear<AudioOut>())) { move a => AudioOut.close(move a) }
+}
+
+/// Stops playback with the playhead where it is heard. The speed it played at.
+priv fn State.stop(mut s: State) -> f64 needs { Output, std.sys.Clock } {
+    let rate = s.rate()
+    s.t_us = std.num.clamp(s.now_us(), 0, std.num.max(s.end_us, 0))
+    s.silence()
+    rate
+}
+
+priv fn State.sound(mut s: State, rate: f64) needs { Sounding } {
+    s.silence()
+    s.audio.push_linear(AudioOut.start(s.playing.share(), s.t_us, rate, s.cache_dir, s.muted.share()))
+}
+
+/// Starts playback at `rate` from the playhead, from the start when forwards at the end, from the end when backwards at the
+/// start. Answers whether it plays.
+priv fn State.play(mut s: State, rate: f64) -> bool needs { Sounding } {
+    if s.end_us <= 0 { return false }
+    let frame = (1_000_000.0 / s.fps.to_f64()).to_i64()
+    if rate > 0.0 && s.t_us >= s.end_us - frame { s.t_us = 0 } else if rate < 0.0 && s.t_us <= frame { s.t_us = s.end_us }
+    s.sound(rate)
+    true
+}
+
+/// Waits for messages, while playing only until the next frame has to be drawn. Answers whether nobody sends any more.
+priv fn State.wait(s: State, mut msgs: Vec<Msg>) -> bool needs { Output, std.sys.Clock } {
+    let first: Result<Msg, std.sync.RecvTimeoutError> = if s.plays() {
+        let wait: u64 = 4_000_000
+        if s.next_frame() is .Some(next) { wait = std.num.min(s.until(next.1).saturating_sub(AHEAD_NS), 50_000_000) }
+        s.inbox.recv_timeout(wait)
+    } else if s.decoding {
+        s.inbox.recv_timeout(0)
+    } else if s.whole_at is .Some(at) {
+        s.inbox.recv_timeout(at.saturating_sub(std.sys.Clock.now()))
+    } else {
+        match move (try s.inbox.recv()) {
+            .Ok(m) => .Ok(move m)
+            .Err(_) => .Err(.Closed)
+        }
+    }
+    match move first {
+        .Ok(m) => {
+            msgs.push_linear(move m)
+            let _ = s.inbox.drain(mut msgs)
+            false
+        }
+        .Err(.Timeout) => false
+        .Err(.Closed) => true
+    }
+}
+
+/// Does what the messages say and follows the sound. Answers whether the fonts are to be read again.
+priv fn State.take(mut s: State, move msgs: Vec<Msg>, open: bool) -> bool needs { Sounding } {
+    let (changed, fonts) = (false, false)
+    std.Vec.drain_with(move msgs) { move m =>
+        if m is .Fonts { fonts = true }
+        if s.handle(move m, open) { changed = true }
+    }
+    if s.follow() { changed = true }
+    if changed {
+        s.generation = if s.generation == std.u32.MAX { 0 } else { s.generation + 1 }
+        s.drawn = .None
+        s.pace = .None
+        if s.plays() { s.detail.plays(s.three) }
+        s.emit()
+    }
+    fonts
+}
+
+/// Answers whether playing or the position changed.
+priv fn State.handle(mut s: State, move m: Msg, open: bool) -> bool needs { Sounding } {
+    match move m {
+        .Project(project) => {
+            s.playing.set(project.share())
+            std.sync.Shared.release(std.mem.replace(mut s.project, move project))
+            s.measure()
+            s.dirty = true
+            false
+        }
+        .Seek(t) => {
+            s.t_us = std.num.clamp(t, 0, std.num.max(s.end_us, 0))
+            if s.plays() { s.sound(s.rate()) }
+            s.dirty = true
+            true
+        }
+        .Play => {
+            if !open { return false }
+            if !s.plays() { return s.play(1.0) }
+            if s.rate() == 1.0 { return false }
+            let _ = s.stop()
+            let _ = s.play(1.0)
+            s.dirty = true
+            true
+        }
+        .PlayAt(asked) => {
+            let rate = if asked.is_finite() { std.num.clamp(asked, -MAX_RATE, MAX_RATE) } else { 1.0 }
+            if !open || rate.abs() < MIN_RATE { return false }
+            if s.plays() { let _ = s.stop() }
+            let _ = s.play(rate)
+            s.dirty = true
+            true
+        }
+        .Pause => {
+            if !s.plays() { return false }
+            let _ = s.stop()
+            s.dirty = true
+            true
+        }
+        .Resize(w, h) => {
+            s.box_size = (std.num.max(w, 32), std.num.max(h, 32))
+            s.dirty = true
+            false
+        }
+        .WindowBox(size) => {
+            s.window_box = if size is .Some(b) { .Some((std.num.max(b.0, 32), std.num.max(b.1, 32))) } else { .None }
+            s.dirty = true
+            false
+        }
+        .Redraw => {
+            s.dirty = true
+            false
+        }
+        .Fonts => {
+            s.dirty = true
+            false
+        }
+        .Compare(split) => {
+            s.compare = split
+            s.dirty = true
+            false
+        }
+        .Unkeyed(clip) => {
+            s.unkeyed = clip
+            s.dirty = true
+            false
+        }
+    }
+}
+
+/// Follows the sound: to another output when its own is gone, and to the end. Answers whether playing or the position
+/// changed otherwise than by going on.
+priv fn State.follow(mut s: State) -> bool needs { Sounding } {
+    let changed = false
+    if s.plays() && s.audio.view_linear()[0].lost() {
+        let rate = s.stop()
+        let now = std.sys.Clock.now()
+        // A device lost again at once has nothing to play on, so playback pauses instead of trying for ever.
+        let again = if s.reopened is .Some(at) { now - at > REOPEN_AFTER_NS } else { true }
+        s.reopened = .Some(now)
+        if again { let _ = s.play(rate) }
+        s.dirty = true
+        changed = true
+    }
+    let fails = if s.plays() { s.audio.view_linear()[0].failed } else { s.sound_failed }
+    if fails && !s.sound_failed { s.tell(.SoundFailed) }
+    s.sound_failed = fails
+    if s.plays() {
+        let now = s.now_us()
+        if if s.rate() < 0.0 { now <= 0 } else { now >= s.end_us } {
+            s.silence()
+            s.t_us = std.num.clamp(now, 0, std.num.max(s.end_us, 0))
+            s.dirty = true
+            changed = true
+        } else {
+            s.t_us = now
+        }
+    }
+    changed
+}
+
+/// The frame to draw now, if any. Playing draws each frame once, ahead of its time, and the screen shows it when it is due.
+priv fn State.plan(mut s: State) -> Option<Plan> needs { Output, std.sys.Clock } {
+    let playing = s.plays()
+    let now = std.sys.Clock.now()
+    let (t_us, due_ns, settled) = (s.t_us, now, false)
+    if playing {
+        let next = s.next_frame()?
+        if s.until(next.1) > AHEAD_NS { return .None }
+        t_us = next.0
+        due_ns = s.due_at(next.1)
+        s.drawn = .Some(t_us)
+    } else {
+        settled = !s.dirty && s.whole_at is .Some(at) && at <= now
+        if !s.dirty && !settled { return .None }
+    }
+    let level = if settled { 0 } else { s.detail.level(playing) }
+    let canvas = s.canvas
+    if !playing && s.unkeyed is .Some(whole) && s.project.with({ p => canvas_of(whole, p) }) is .Some(stage) { canvas = stage }
+    let ((width, height), simpler) = nz.preview.pace.drawn_at(level, render_size(canvas, s.box_size, s.window_box))
+    s.decoding = false
+    s.whole_at = .None
+    .Some(Plan {
+        t_us, shows_us: at_end(s.end_us, t_us), due_ns, width, height, level, simpler, playing,
+        wait: if playing { .Ready } else { .Within { ns: PATIENCE_NS } },
+    })
+}
+
+priv fn canvas_of(whole: nz.engine.render.Whole, project: nz.model.Project) -> Option<(u32, u32)> {
+    let stage = whole.stage(project)?
+    .Some((stage.canvas.width, stage.canvas.height))
+}
+
+priv fn State.shot(s: State, plan: Plan) -> Shot {
+    let project = s.project.share()
+    if !plan.playing && s.unkeyed is .Some(whole) {
+        if s.project.with({ p => whole.stage(p) }) is .Some(stage) { std.sync.Shared.release(std.mem.replace(mut project, std.sync.Shared.new(stage))) }
+    }
+    Shot { project: move project, plan, reverse: plan.playing && s.rate() < 0.0, compare: s.compare, unkeyed: s.unkeyed.clone() }
+}
+
+/// Hands on what the renderer made of the plan, learns from how long it took and says when it fails.
+priv fn State.show(mut s: State, plan: Plan, move answer: Answer, started: u64) needs { std.sys.Clock, std.Log } {
+    let Answer { made, skipped, gpu_ns, effects, three } = move answer
+    match move made {
+        .Ok(rgba) => {
+            s.screen.publish(Frame {
+                width: plan.width, height: plan.height, flags: if plan.playing { FLAG_PLAYING } else { 0 }, t_us: plan.t_us, due_ns: plan.due_ns,
+                generation: s.generation, rgba,
+            })
+            if skipped != s.skipped {
+                s.tell(.EffectsSkipped(skipped.clone()))
+                s.skipped = skipped
+            }
+            if s.said.with_mutex({ mut said => said.error is .Some(_) }) { s.report(.None) }
+            let now = std.sys.Clock.now()
+            if now - started > SLOW_NS { std.Log.debug("Slow preview frame: ${(now - started) / 1_000_000} ms") }
+            let drawn = nz.preview.pace.Drawn { whole_ns: now - started, gpu_ns, effects, three }
+            s.three = three
+            if plan.playing {
+                s.detail.played(drawn, (1e9 / s.fps.to_f64() / std.f64.max(s.rate().abs(), 1.0)).to_u64())
+            } else {
+                s.detail.stood(drawn, plan.level)
+                if plan.level > 0 { s.whole_at = .Some(now + SETTLED_NS) }
+            }
+            s.dirty = false
+            s.failed = 0
+        }
+        .Err(e) => {
+            if e.kind is .FramePending {
+                // The picture shown stays until the frame is decoded; the next turn asks for it again.
+                s.decoding = true
+                s.dirty = true
+                return
+            }
+            std.Log.error("Preview render failed: ${e.full()}")
+            s.failed += 1
+            // A frame may fail once, as when the GPU was lost; the next one says whether it lasts.
+            let lasts = s.failed > 1 || e.kind is .DecodeStalled
+            if lasts {
+                let why: Option<str> = .Some(failure(e))
+                if s.said.with_mutex({ mut said => said.error != why }) { s.report(why) }
+            }
+            s.dirty = !lasts
+            s.decoding = !lasts && !plan.playing
+        }
+    }
+}
+
+/// The next frame to draw while playing and when the sound reaches it, both in timeline time: the frame after the last one
+/// drawn, or the frame at the sound's time when that one is due already or nothing was drawn yet. `.None` while the sound
+/// has not started moving after the first frame, and backwards after the first frame of the timeline.
+priv fn State.next_frame(s: State) -> Option<(i64, i64)> needs { Output, std.sys.Clock } {
+    let now = s.now_us()
+    let .Some(drawn) = s.drawn else { return .Some((now, now)) }
+    if now == s.audio.view_linear()[0].start_us { return .None }
+    let backward = s.rate() < 0.0
+    let next = frame_after(drawn, s.fps, !backward)?
+    let late = if backward { next.1 > now } else { next.1 < now }
+    .Some(if late { (now, now) } else { next })
+}
+
+/// The start of frame `index`, rounded to the microsecond as an export draws it.
+@overflow(wrap)
+fn frame_time_us(index: i64, fps: u32) -> i64 { (2 * index * 1_000_000 + fps.to_i64()) / (2 * fps.to_i64()) }
+
+/// The frame after the one at `t_us`, or before it backwards, at `fps`, and when it is due. Frames are drawn at the times
+/// export draws them, so the preview shows the same pictures. Backwards the frame before is due as soon as the sound leaves
+/// the start of the one at `t_us`. `.None` backwards from the first frame.
+@overflow(wrap)
+fn frame_after(t_us: i64, fps: u32, forward: bool) -> Option<(i64, i64)> {
+    let index = nz.engine.audio.div_floor((2 * t_us + 1) * fps.to_i64() - 1, 2_000_000)
+    let (here, after) = (frame_time_us(index, fps), frame_time_us(index + 1, fps))
+    if forward { return .Some((after, after)) }
+    if index > 0 { .Some((frame_time_us(index - 1, fps), here)) } else { .None }
+}
+
+/// How long until the sound reaches timeline time `t_us`, in nanoseconds.
+priv fn State.until(s: State, t_us: i64) -> u64 needs { Output, std.sys.Clock } {
+    (std.f64.max((t_us - s.now_us()).to_f64() / s.rate(), 0.0) * 1000.0).to_u64()
+}
+
+/// When the sound reaches timeline time `t_us`. The sound's clock moves in steps of its buffers and, on a busy computer, now
+/// and then runs a buffer ahead for a moment, which would show a frame a refresh early; smoothed over the last frames, it
+/// follows only lasting changes, and at once one larger than a frame or two, as when the sound stalled.
+priv fn State.due_at(mut s: State, t_us: i64) -> u64 needs { Output, std.sys.Clock } {
+    let offset = (std.sys.Clock.now() / 1000).to_f64() - s.now_us().to_f64() / s.rate()
+    let smooth = offset
+    if s.pace is .Some(was) && (offset - was).abs() < 40_000.0 { smooth = was + (offset - was) * 0.05 }
+    s.pace = .Some(smooth)
+    (std.f64.max(t_us.to_f64() / s.rate() + smooth, 0.0) * 1000.0).to_u64()
+}
+
+/// The playhead may rest on the very end, where no clip plays; the preview then keeps the last frame.
+pub fn last_frame_at_end(project: nz.model.Project, t_us: i64) -> i64 { at_end(project.duration_us(), t_us) }
+
+priv fn at_end(end: i64, t_us: i64) -> i64 { if end > 0 && t_us >= end { end - 1 } else { t_us } }
+
+priv fn preview_size(canvas: (u32, u32), room: (u32, u32)) -> (u32, u32) {
+    let (cw, ch) = (canvas.0.to_f32(), canvas.1.to_f32())
+    let scale = std.f32.min(std.f32.min(room.0.to_f32() / cw, room.1.to_f32() / ch), MAX_PREVIEW_SIDE / std.f32.max(cw, ch))
+    (even(cw * scale), even(ch * scale))
+}
+
+priv fn even(v: f32) -> u32 { std.num.max(std.f32.round(v).to_u32(), 32) / 2 * 2 }
+
+/// One frame serves the editor's preview and the preview window, so it is drawn for the larger of them.
+fn render_size(canvas: (u32, u32), editor: (u32, u32), window: Option<(u32, u32)>) -> (u32, u32) {
+    let own = preview_size(canvas, editor)
+    let .Some(room) = window else { return own }
+    let other = preview_size(canvas, room)
+    if other.0 > own.0 { other } else { own }
+}

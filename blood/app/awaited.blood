@@ -11,16 +11,6 @@ namespace nz.app.awaited
     pub unavailable: Option<str>
 }
 
-/// For nz.preview.
-@derive(Copy, Eq) pub struct Transport {
-    pub playing: bool
-    pub t_us: i64
-    /// The speed it plays at, below zero backwards; 1 when paused.
-    pub rate: f64
-    /// Counts the changes of playing and position; frames carry it, so a frame drawn before a change can be told.
-    pub generation: u32
-}
-
 /// For nz.mcp.transcript. How tight the Transcript panel cuts, as its slider from Natural to Aggressive sets it: the pause length, the silence a
 /// pause after a sentence keeps, and the silence kept before and after a word next to a cut.
 @derive(Copy, Eq) pub struct Tightness {

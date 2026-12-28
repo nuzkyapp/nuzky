@@ -28,15 +28,15 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let part = e.screens.stickers.part
     let room = if u.where_is("text-tab") is .Some(r) { r.w } else { 315.0 }
     u.col("text-tab", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
-        u.unlocked("text-parts-at", nz.ui.kit.Lay { w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 10.0 } }) { mut u =>
-            let chosen = ""
-            for (p, id, _) in PARTS { if p == part { chosen = id.clone() } }
+        let chosen = ""
+        for (p, id, _) in PARTS { if p == part { chosen = id.clone() } }
+        u.unlocked { mut u => u.col("text-parts-at", w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 10.0 }) { mut u =>
             u.segments("text-parts", "Text", chosen, [nz.ui.kit.opt(p.1, p.2) for p in PARTS], track: .SmallTabs) { id =>
                 let to = nz.ui.stickers.Part.Text
                 for (p, own, _) in PARTS { if own == id { to = p } }
                 nz.ui.stickers.me(.Show { part: to })
             }
-        }
+        } }
         match part {
             .Text => styles(e, mut u, room)
             .Stickers => stickers(e, mut u, room)

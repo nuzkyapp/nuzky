@@ -1,0 +1,118 @@
+/// The project's own settings, which the inspector shows while nothing is selected.
+namespace nz.ui.inspector.project
+
+pub struct State {}
+
+pub enum Msg { Ratio { label: str }, Rate { fps: str }, Behind { blur: bool }, Blur { v: f64 }, Color { hex: str }, Pick, Music { add: bool } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorProject(m)) }
+
+/// The frame rates a video can have.
+pub const FRAME_RATES: [u32; 5] = [24, 25, 30, 50, 60]
+const DEFAULT_BLUR: f32 = 0.5
+const BLUR: str = "canvas-blur"
+const COLOR: str = "canvas-bg"
+
+pub fn facts(s: nz.session.Snapshot) -> nz.ui.inspector.header.Facts {
+    let title = "Project"
+    if s.timelines.len() > 1 { for t in s.timelines { if t.open { title = t.name.clone() } } }
+    nz.ui.inspector.header.Facts { icon: nz.ui.icons.FILM, title, detail: "${nz.ui.time.format_length(s.project.duration_us())} · ${s.project.canvas.fps} fps" }
+}
+
+fn part(mut u: nz.ui.kit.Ui<nz.ui.Msg>, label: str) { u.label(label, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED) }
+
+/// Everything but the sounds, which only open Audio.
+pub fn settings(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let c: view nz.model.Canvas = p.canvas
+    u.section("format", "") { mut u =>
+        u.col("ratio-row", w: .Fill, gap: 4.0) { mut u =>
+            part(mut u, "Aspect ratio")
+            let options: Vec<nz.ui.kit.Opt> = []
+            let chosen = ""
+            for f in nz.ui.presets.FORMATS {
+                options.push(nz.ui.kit.Opt { id: f.label.clone(), label: f.label.clone(), tip: f.hint.clone() })
+                if nz.ui.presets.same_ratio((f.width, f.height), (c.width, c.height)) { chosen = f.label.clone() }
+            }
+            u.segments("ratio", "Aspect ratio", chosen, options) { id => me(.Ratio { label: id.clone() }) }
+        }
+        u.col("rate-row", w: .Fill, gap: 4.0) { mut u =>
+            part(mut u, "Frame rate")
+            let rate = ""
+            for f in FRAME_RATES { if f == c.fps { rate = "$f" } }
+            u.segments("rate", "Frame rate", rate, [nz.ui.kit.Opt { id: "$f", label: "$f", tip: "$f fps" } for f in FRAME_RATES], nz.ui.kit.SegmentSpec { compact: true }) { id => me(.Rate { fps: id.clone() }) }
+        }
+        u.row("size-row", w: .Fill, h: .Px(28.0), gap: 8.0, align: .Center, justify: .Between) { mut u =>
+            part(mut u, "Size")
+            u.label("${c.width} × ${c.height}", tabular: true)
+        }
+    }
+    let blur = c.background_blur > 0.0
+    u.section("background", "Background") { mut u =>
+        u.segments("behind", "Background", if blur { "blur" } else { "color" }, [
+            nz.ui.kit.Opt { id: "color", label: "Color", tip: "Fill empty space with a color" },
+            nz.ui.kit.Opt { id: "blur", label: "Blur", tip: "Fill empty space with a blurred copy of the video" },
+        ]) { id => me(.Behind { blur: id == "blur" }) }
+        if blur {
+            u.slider("blur", "Strength", e.dragged(BLUR, c.background_blur.to_f64() * 100.0), nz.ui.kit.Range { min: 5.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole) }, nz.ui.kit.RowSpec {}) { v => me(.Blur { v }) }
+        } else {
+            u.color_row("canvas-color", "Color", e.typed(COLOR, c.background), me(.Pick))
+        }
+    }
+}
+
+pub fn music(p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let sounds = nz.ui.project_status.sounds(p)
+    let n = sounds.len()
+    u.section("music", "Music") { mut u =>
+        u.row("sounds", w: .Fill, h: .Px(28.0), gap: 8.0, align: .Center) { mut u =>
+            u.label(if n == 1 { sounds[0] } else if n > 0 { "$n sounds" } else { "None" }, ink: if n > 0 { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, fit: .Cut)
+            if n > 0 { u.button("music-button", "Edit", me(.Music { add: false }), look: .Plain, h: 28.0, side: .Some(10.0), size: 12.0, name: "Edit music", tip: "Open the sounds in the project") }
+            else { u.button("music-button", "Add", me(.Music { add: true }), look: .Plain, h: 28.0, side: .Some(10.0), size: 12.0, name: "Add music", tip: "Open free music in Audio") }
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Ratio { .. } | .Rate { .. } | .Behind { .. } => e.edit_from(me(move m), nz.ui.Edit {})
+        .Blur { v } => { e.drag_to(BLUR, v); e.edit_from(me(.Blur { v }), nz.ui.Edit { coalesce: BLUR }) }
+        .Color { hex } => { e.type_into(COLOR, hex); e.edit_from(me(.Color { hex: hex.clone() }), nz.ui.Edit { coalesce: COLOR }) }
+        .Pick => {
+            let now = if e.project() is .Some(p) { p.canvas.background.clone() } else { "" }
+            nz.ui.color_picker.open(mut e, "canvas-color", "Color", now, me(.Pick))
+        }
+        .Music { add } => {
+            e.audio_tab = if add { .Music } else { .Project }
+            e.open_library(.Audio)
+            e.cmds.focus(if add { "music-search" } else { "audio" })
+        }
+    }
+}
+
+pub fn colored(mut e: nz.ui.Editor, _about: Msg, hex: str) { update(mut e, .Color { hex: hex.clone() }) }
+
+/// Each from the canvas as it is when the edit goes out, so a ratio and a frame rate chosen right after it both stay.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let c: view nz.model.Canvas = p.canvas
+    let (width, height) = (c.width, c.height)
+    let cmd: nz.model.edit.EditCmd = match m {
+        .Ratio { label } => {
+            let to: Option<(u32, u32)> = .None
+            for f in nz.ui.presets.FORMATS { if f.label == label && !nz.ui.presets.same_ratio((f.width, f.height), (width, height)) { to = .Some(nz.ui.presets.canvas_size(f.width, f.height, std.num.min(width, height))) } }
+            let .Some(size) = to else { return .Nothing }
+            .SetCanvas { width: size.0, height: size.1, background: .None, background_blur: .None, fps: .None }
+        }
+        .Rate { fps } => {
+            let to: Option<u32> = .None
+            for f in FRAME_RATES { if "$f" == fps && f != c.fps { to = .Some(f) } }
+            if to is .None { return .Nothing }
+            .SetCanvas { width, height, background: .None, background_blur: .None, fps: to }
+        }
+        .Behind { blur } => .SetCanvas { width, height, background: .None, background_blur: .Some(if blur { DEFAULT_BLUR } else { 0.0 }), fps: .None }
+        .Blur { v } => .SetCanvas { width, height, background: .None, background_blur: .Some((v / 100.0).to_f32()), fps: .None }
+        .Color { hex } => .SetCanvas { width, height, background: .Some(hex.clone()), background_blur: .None, fps: .None }
+        _ => return .Nothing
+    }
+    .Edit([cmd])
+}
