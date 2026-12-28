@@ -91,7 +91,7 @@ fn way(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz.u
         u.label(if files { nz.ui.gallery.REFUSED } else { "Nuzky won’t install this plugin. Something in it isn’t allowed in plugins." }, quiet)
         return
     }
-    if p.state is .Newer { u.label("This plugin needs a newer Nuzky.", quiet); return }
+    if p.state is .Newer { u.label("This plugin needs a newer Nuzky.", quiet); nz.ui.updates.update_button(e, mut u, 32.0, 13.0, 14.0, .Fill); return }
     let own: str = if nz.ui.plugins.find(e, p.id) is .Some(mine) { nz.ui.plugins.name_of(mine) } else { p.name.clone() }
     let note = match p.state {
         .Update => "You have ${if p.installed_version is .Some(v) { "version $v" } else { "an older version" }}. Updating replaces it."

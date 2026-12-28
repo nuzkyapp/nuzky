@@ -7,9 +7,10 @@ namespace nz.ui.kit
 /// How far the dim's box reaches past the window, so that its own corners are never in view.
 priv const FAR_OUT: f32 = 6000.0
 
-/// Dims the window but for `light` and takes the presses beside it. While it is drawn Tab goes round the controls in `stops`,
-/// places of the window, alone. Call it at the end of the window's drawing, before what stands over it.
-pub fn Ui.spotlight<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, light: Option<Light>, dim: f32, stops: Vec<Spot>) {
+/// Dims the window but for `light` and takes the presses beside it. While it is drawn Tab goes round the controls of `card`,
+/// the place of what is drawn over the dim, and those in the light, alone. Call it at the end of the window's drawing, before
+/// the card.
+pub fn Ui.spotlight<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, light: Option<Light>, dim: f32, card: Spot) {
     let (w, h) = (u.mem.w, u.mem.h)
     u.stack(key, w: .Fill, h: .Fill) { mut u =>
         let dark = black(dim)
@@ -32,7 +33,7 @@ pub fn Ui.spotlight<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, light: 
             }
         }
     }
-    if !u.v.is_probe { u.frame.fence = stops.clone() }
+    if !u.v.is_probe { u.frame.fence = .Some((card, if light is .Some(l) { .Some(l.at) } else { .None }, u.frame.stops.len())) }
 }
 
 /// Whether a dialog, a popover or a menu was open over the window in the last frame.

@@ -360,7 +360,12 @@ test "plugins_gallery: read only once it opens, each row says how it stands here
         t.backend.on(gallery_newer)
         t.click("plugin-tabs/installed")?
         t.click("plugin-tabs/gallery")?
-        assert t.d.text("gallery-problem").contains("This gallery needs a newer Nuzky") && !t.d.shows("gallery-again")
+        assert t.d.text("gallery-problem").contains("This gallery needs a newer Nuzky") && !t.d.shows("gallery-again") && !t.d.shows("update-nuzky")
+        t.d.state.updates.checks = true
+        t.d.state.screens.updates.latest = .Some("99.0.0")
+        t.d.state.screens.updates.can_install = true
+        t.d.redraw()
+        assert t.d.on("update-nuzky")?.name == "Update to Nuzky 99.0.0"
     }
 }
 

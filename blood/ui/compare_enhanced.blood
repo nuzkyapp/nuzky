@@ -49,7 +49,7 @@ pub fn shows(e: nz.ui.Editor) -> bool { e.screens.enhance.comparing is .Some(_) 
 priv fn model(e: nz.ui.Editor) -> Option<nz.app.vision.VisionModels> { e.screens.vision_models.enhance.clone() }
 
 /// Draws the pictures once the model is here, and stops when the dialog closes or shows another picture.
-priv fn look(mut e: nz.ui.Editor) {
+fn follow(mut e: nz.ui.Editor) {
     let of = if e.screens.enhance.comparing is .Some(c) { "${c.clip_id}@${c.at_us}" } else { "" }
     if of != e.screens.compare_enhanced.of {
         leave(mut e)
@@ -91,7 +91,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         }
         _ => ()
     }
-    look(mut e)
+    follow(mut e)
 }
 
 /// Moves the picture in its frame, not past its edges.
@@ -149,7 +149,7 @@ pub fn wanted(mut e: nz.ui.Editor, picture: str) {
     e.pictures.give(picture, found)
 }
 
-pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Job(_) | .Revised | .Opened { if e.screens.enhance.comparing is .Some(_) || e.screens.compare_enhanced.of != "" { look(mut e) } } }
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Job(_) | .Revised | .Opened { if e.screens.enhance.comparing is .Some(_) || e.screens.compare_enhanced.of != "" { follow(mut e) } } }
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let .Some(c) = e.screens.enhance.comparing else { return }

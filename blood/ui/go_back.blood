@@ -79,9 +79,9 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 part(mut u, "projects", "Your projects", "They all stay. One that uses something Nuzky ${s.chosen} doesn't know opens there only to look at, or not at all, until you update again. Nothing in it is lost.", 20.0)
                 part(mut u, "updates", "Updates", afterwards(s.chosen, s.can_install, e.screens.updates.auto), 16.0)
                 if s.command_stays && !nz.ui.updates.has_command(s.chosen) {
-                    let text = "Remove the `nuzky` command in Settings › General first, as it would only open Nuzky ${s.chosen}'s window."
+                    let parts: Vec<nz.ui.kit.Stretch> = [nz.ui.kit.Stretch { text: "Remove the ", ink: nz.ui.kit.MUTED }, nz.ui.kit.Stretch { text: "nuzky", ink: nz.ui.kit.MUTED, mono: true }, nz.ui.kit.Stretch { text: " command in Settings › General first, as it would only open Nuzky ${s.chosen}'s window.", ink: nz.ui.kit.MUTED }]
                     let w = std.num.min<f32>(480.0, ww - 48.0) - 48.0
-                    u.col("command", w: .Fill, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u => u.sheet("text", nz.ui.kit.sheet_id(text, w), w, { mut u, mut t => let (h, _) = u.set(mut t, nz.ui.ai.stretches(text, nz.ui.kit.MUTED), 0.0, 0.0, w, line: 18.0); t.w = w; t.h = h }) { _ => nz.ui.Msg.Do(.Nothing) } }
+                    u.col("command", w: .Fill, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u => u.sheet("text", nz.ui.kit.sheet_id("command ${s.chosen}", w), w, { mut u, mut t => let (h, _) = u.set(mut t, parts, 0.0, 0.0, w, line: 18.0); t.w = w; t.h = h }) { _ => nz.ui.Msg.Do(.Nothing) } }
                 }
                 u.footer { mut u =>
                     u.button("back-cancel", "Cancel", me(.Close), pill: true)

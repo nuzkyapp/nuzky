@@ -576,7 +576,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Audio { to } => { forget_last(mut e); e.screens.exporting.audio = to; nz.ui.export_options.keep_audio(mut e.stored, to) }
         .Shows { run } => e.screens.exporting.recap_run = run
         .EndCard => { let on = !e.screens.exporting.end_card; e.screens.exporting.end_card = on; e.stored.set(END_CARD, if on { "on" } else { "off" }) }
-        .Advanced => { let open = !e.screens.exporting.advanced; e.screens.exporting.advanced = open; if open { e.cmds.show("export-encoder") } }
+        .Advanced => { let open = !e.screens.exporting.advanced; e.screens.exporting.advanced = open; if open { e.cmds.show("export-advanced-all") } }
         .ByHand { on } => if e.project() is .Some(p) {
             let m = made(e)
             let (w, h) = nz.ui.export_options.output_size(p.canvas, m.o.resolution)

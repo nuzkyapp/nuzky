@@ -49,7 +49,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             let at: Option<i64> = if e.project() is .Some(p) && p.clip(clip_id) is .Some(c) { .Some(if c.contains(e.time_us) { e.time_us } else { c.start_us + c.duration_us / 2 }) } else { .None }
             if at is .Some(at_us) { e.screens.enhance.on = e.timeline(); e.screens.enhance.comparing = .Some(Comparing { clip_id, at_us }) }
         }
-        .CloseCompare => e.screens.enhance.comparing = .None
+        .CloseCompare => { e.screens.enhance.comparing = .None; nz.ui.compare_enhanced.follow(mut e) }
         .Fit { .. } => ()
     }
 }
@@ -109,8 +109,8 @@ pub fn seconds_left(e: nz.ui.Editor, ids: Vec<str>) -> Option<f64> {
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
-        .Revised => if e.screens.enhance.on != e.timeline() { e.screens.enhance.asking = .None; e.screens.enhance.comparing = .None }
-        .Opened => { e.screens.enhance.asking = .None; e.screens.enhance.comparing = .None }
+        .Revised => if e.screens.enhance.on != e.timeline() { e.screens.enhance.asking = .None; e.screens.enhance.comparing = .None; nz.ui.compare_enhanced.follow(mut e) }
+        .Opened => { e.screens.enhance.asking = .None; e.screens.enhance.comparing = .None; nz.ui.compare_enhanced.follow(mut e) }
         .Job(j) => {
             if !(j.kind is "enhance" | "object") { return }
             let was: Option<(i64, f32)> = .None

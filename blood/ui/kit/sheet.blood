@@ -4,7 +4,7 @@ namespace nz.ui.kit
 
 /// A stretch of a paragraph in one look. `code`: on a light plate, a point smaller; `link`: its address, which `Ui.sheet` gives
 /// back when it is pressed, with `tip` as its tooltip. `gap`: room after it in `Ui.mixed`, in place of a space, and
-/// `struck`: with a line of this colour through it there. `mono`: in Geist Mono, half a point smaller, such as a path.
+/// `struck`: with a line of this colour through it there. `mono`: in Geist Mono, half a point smaller, such as a path or a command's name.
 pub struct Stretch { pub text: str, pub mono: bool = false, pub gap: f32 = 0.0, pub struck: Option<Ink> = .None, pub weight: Weight = .Regular, pub ink: Ink = FG, pub code: bool = false, pub link: Option<str> = .None, pub tip: str = "" }
 
 /// A piece of one line in one look: `from` is where it starts in the text of the sheet.

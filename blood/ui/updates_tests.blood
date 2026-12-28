@@ -109,7 +109,7 @@ test "updates: Update downloads with Stop, restarts by itself only when left alo
 
         t.backend.on(held)
         t.say(nz.ui.updates.me(.Install))
-        t.click("text")?
+        t.click("tab-text")?
         t.backend.off()
         t.backend.off()
         t.backend.off()
@@ -156,7 +156,7 @@ test "updates: a bad signature offers a bug report, and the restarted Nuzky says
         t.d.click_named(.Button, "What's new")?
         t.settle()
         assert t.d.shows("whats-new") && t.d.text("shown").contains("What's new in Nuzky 0.1.22-alpha")
-        t.key("Down")
+        t.key("↓")
         assert t.d.text("shown").contains("What's new in Nuzky 0.1.21-alpha") && t.d.focused() == "notes-0.1.21-alpha"
         t.click("notes-fixes")?
         assert t.d.shows("fix-0")
@@ -194,12 +194,12 @@ test "go_back: the menu goes back to one of the last three versions and offers n
         assert t.d.names(.Radio) == ["Nuzky 0.1.21-alpha", "Nuzky 0.1.20-alpha", "Nuzky 0.1.19-alpha"] && t.d.focused() == "back-0.1.21-alpha"
         assert dialog.contains("You have Nuzky 0.1.22-alpha.") && dialog.contains("They all stay.") && dialog.contains("Its automatic check waits a day")
         assert t.d.text("command").contains("nuzky")
-        t.key("Down")
+        t.key("↓")
         assert t.d.on("back-go")?.name == "Go back to Nuzky 0.1.20-alpha"
         t.key("Esc")
         assert !t.d.shows("go-back") && t.backend.count({ r => r is .DownloadUpdate { .. } }) == 0
         t.say(nz.ui.go_back.me(.Choose))
-        t.key("Down")
+        t.key("↓")
         t.key("Enter")
         t.wait(200)
         assert t.backend.last({ r => r is .DownloadUpdate { .. } }) is .Some(asked) && asked is .DownloadUpdate { back_to: .Some("0.1.20-alpha") }
@@ -272,8 +272,8 @@ test "keys: the question puts another editor's keys in place and says which key 
         t.d.state.keys_due = true
         editor(mut t)
         assert t.d.shows("keys-question") && t.d.on("keys-nuzky")?.on == .Some(true)
-        t.key("Down")
-        t.key("Down")
+        t.key("↓")
+        t.key("↓")
         assert t.d.focused() == "keys-capcut"
         t.key("Enter")
         assert !t.d.shows("keys-question") && t.d.state.keys.preset is .Capcut && said(t, "Keys like CapCut.") && said(t, "splits.")
@@ -351,7 +351,7 @@ test "enhance: the model is asked for first, and one frame is compared under a l
         t.say(nz.ui.vision_models.me(.Check { set: .Enhance }))
         assert t.d.text("enhance-dialog").contains("Edges are 2.4× sharper. The whole clip takes about 45 s.") && t.d.shows("wipe")
         t.d.focus("divider")
-        t.key("Left")
+        t.key("←")
         assert t.d.on("divider")?.value == "45 % before"
         t.click("enhance-zoom/fit")?
         t.key("Esc")
@@ -361,6 +361,8 @@ test "enhance: the model is asked for first, and one frame is compared under a l
         assert !t.d.shows("enhance-dialog") && t.d.state.project() is .Some(p) && p.clip("a") is .Some(c) && nz.ui.enhance.is_on(c.to_owned())
     }
 }
+
+fn ran(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .SampleRun { .. } { .Some(.Answer(.SampleRun(nz.app.sample.SampleRun { before_us: 20_000_000, after_us: 19_000_000, words: 0, retakes: 0, pauses: 1, captions: 0 }))) } else { .None } }
 
 fn scripted(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
     match r {
@@ -379,22 +381,34 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         editor(mut t)
         t.d.state.screens.agent.draft = "my own words"
         t.say(nz.ui.tour.me(.Begin))
+        t.key("Esc")
+        assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "my own words"
+        t.say(nz.ui.tour.me(.Begin))
         assert t.d.text("tour").contains("1 of 8") && t.d.text("tour").contains("Ask the AI to edit") && t.d.state.screens.agent.draft == nz.ui.demo.REQUEST && t.d.focused() == "ai-field"
         t.d.click("tab-text")?
         t.settle()
         assert t.d.state.tab is .Media && t.d.shows("tour")
+        t.d.focus("ai-field")
         t.key("Enter")
         assert t.d.text("tour").contains("Watch it edit")
         t.wait(800)
         t.backend.begin_run("Tour edit")
         t.settle()
         t.backend.edit([.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 5_000_000, end_us: 6_000_000 }], keep_track_ids: .None }])?
-        t.backend.end_run("run-1", [])
         t.settle()
-        t.d.state.screens.agent.items = [.Run(nz.ui.agent_steps.Run { label: "Cut", changed: true, stopped: false, changes: .None, run_id: .Some("run-1"), cut: true, undone: false })]
-        nz.ui.tour.show(mut t.d.state, .Undo)
-        t.say(.Do(.Nothing))
+        t.backend.end_run("run-1", [nz.session.summary.RunChange { text: "Cut out 1 passage, 1.0 s in total", clip_ids: ["a"], at_us: .Some(5_000_000), timeline_id: .None }])
+        t.settle()
+        assert t.d.text("tour").contains("Watch it edit") && t.d.state.screens.agent.demo
+        t.backend.on(ran)
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("tour").contains("Watch it edit")
+        t.wait(1700)
         assert t.d.text("tour").contains("One Undo takes it all back") && t.d.focused() == "tour-next"
+        t.key("Ctrl+Z")
+        assert t.d.text("tour").contains("Undone. The video is back as it was.")
+        t.click("tour-redo")?
+        assert t.d.text("tour").contains("One Undo takes it all back") && !t.d.shows("tour-redo")
         t.click("tour-next")?
         assert t.d.text("tour").contains("Play the result") && t.d.text("tour").contains("What you see here is exactly what you export.")
         t.key("Space")
@@ -412,7 +426,7 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         t.key("Tab")
         assert t.d.focused() == "tour-done"
         t.key("Esc")
-        assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "my own words" && !t.d.state.screens.agent.demo
+        assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "" && !t.d.state.screens.agent.demo
     }
 }
 
