@@ -52,7 +52,7 @@ fn App.report_bug(a: App, description: str) -> nz.app.api.SavedReport needs { Wo
 fn App.show_bug_report(a: App) needs { std.sys.Fs, Native } fails { nz.model.Error } {
     let saved = a.outside.report.with_mutex({ mut last => last.clone() })
     let .Some(path) = saved else { fail failed("No report was saved yet") }
-    if a.outside.dev.opened is .Some(_) { a.open_outside("reveal $path")? } else { show_in_folder(path)? }
+    a.show_in_folder(path)?
 }
 
 fn App.end_with_signals(a: App, marker: str) needs { Working } {

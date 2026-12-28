@@ -270,7 +270,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .TerminalCommandOutlives => .TerminalCommandOutlives(nz.cli.command.outlives_this_version(a.outside.dev.command_dirs))
         .SetTerminalCommand { on } => .SetTerminalCommand(a.set_terminal_command(on)?)
 
-        .ShowInFolder { path } => { show_in_folder(path)?; .Done }
+        .ShowInFolder { path } => { a.show_in_folder(path)?; .Done }
         .CheckForUpdate => .CheckForUpdate(a.check_for_update()?)
         .OpenReleasePage { version } => { a.open_release_page(version)?; .Done }
         .DownloadUpdate { back_to } => .DownloadUpdate(a.download_update(back_to)?)

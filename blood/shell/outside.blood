@@ -50,6 +50,9 @@ fn Outside.release(move o: Outside) needs { nz.app.Native } {
     nz.shell.remote.Picture.release(move picture)
 }
 
+/// Whether a test uses the app, which then opens nothing in other programs.
+fn App.is_tested(a: App) -> bool { a.driven || a.outside.dev.opened is .Some(_) }
+
 /// Opens a web page, a folder or a file in the person's own program for it. Tests get it written into a file, or refused: nothing of
 /// theirs opens on the desktop.
 fn App.open_outside(a: App, target: str) needs { std.sys.Fs, Native } fails { nz.model.Error } {

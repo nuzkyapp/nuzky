@@ -58,12 +58,14 @@ fn destination(path: str) -> Option<nz.app.api.Destination> needs { std.sys.Fs }
 }
 
 /// Opens a file an export wrote in the app the system opens it with, and no other file.
-fn App.open_export(a: App, path: str) needs { Native } fails { nz.model.Error } {
+fn App.open_export(a: App, path: str) needs { std.sys.Fs, Native } fails { nz.model.Error } {
     if !a.flags({ mut f => f.exported.contains(path) }) { fail failed("Nuzky opens only the files it exported.") }
+    if a.is_tested() { return a.open_outside(path)? }
     if Native.open(path, false) == 0 { fail failed("The system has no app that opens this file.") }
 }
 
-fn show_in_folder(path: str) needs { Native } fails { nz.model.Error } {
+fn App.show_in_folder(a: App, path: str) needs { std.sys.Fs, Native } fails { nz.model.Error } {
+    if a.is_tested() { return a.open_outside("reveal $path")? }
     if Native.reveal(path) == 0 { fail failed("The file is no longer there.") }
 }
 
