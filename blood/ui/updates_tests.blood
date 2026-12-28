@@ -203,6 +203,8 @@ test "go_back: the menu goes back to one of the last three versions and offers n
         t.key("Enter")
         t.wait(200)
         assert t.backend.last({ r => r is .DownloadUpdate { .. } }) is .Some(asked) && asked is .DownloadUpdate { back_to: .Some("0.1.20-alpha") }
+        // Its own Enter is no work it would cut into.
+        assert restarts(t) == 1
         assert t.d.state.stored.text("nuzky.updates") is .Some(kept) && kept.contains("\"by\":\"0.1.20-alpha\"") && kept.contains("\"latest\":null")
     }
 }

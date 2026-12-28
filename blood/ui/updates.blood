@@ -47,6 +47,8 @@ pub enum Msg {
     /// Drops the earlier version that waits for a restart.
     Stay
     Downloaded { version: str }
+    /// The package is here: whether to restart into it by itself is known once this message says what the hands did.
+    Here { version: str }
     ReleasePage { version: Option<str> }
     Menu { x: f32, y: f32, above: bool }
 }
@@ -251,6 +253,12 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .ReleasePage { version } => e.ask_app(.OpenReleasePage { version: version.clone() }, me(.ReleasePage { version }))
         .Menu { x, y, above } => e.cmds.open_menu("updates", nz.ui.kit.MenuPlace { x, y, above, keyboard: e.by_keyboard })
         .Downloaded { .. } => ()
+        .Here { version } => {
+            if !(e.screens.updates.install is .Ready) || restart_blocker(e) is .Some(_) { return }
+            if left_alone(e) { restart(mut e); return }
+            e.cmds.focus_next("update-button")
+            e.cmds.toast("Nuzky $version is ready.", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Restart now", me(.Restart))), tag: TOAST })
+        }
     }
 }
 
@@ -286,10 +294,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
                 return
             }
             e.screens.updates.install = .Ready
-            if restart_blocker(e) is .Some(_) { return }
-            if left_alone(e) { restart(mut e); return }
-            e.cmds.focus_next("update-button")
-            e.cmds.toast("Nuzky $version is ready.", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Restart now", me(.Restart))), tag: TOAST })
+            e.cmds.after(1, me(.Here { version: version.clone() }))
         }
         .Saved => ended(mut e, .Ready, move answer)
         .Restart => ended(mut e, .Installed, move answer)
