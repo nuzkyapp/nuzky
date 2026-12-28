@@ -176,7 +176,7 @@ class Person(App):
         """The frame the preview shows, cut out of the window as the person sees it, with nothing selected over it."""
         if self.state()["selection"]:
             self.key("Esc")
-        self.until("the frame of the playhead", lambda s: s["playing"] or s["frame"] and s["frame"]["timeUs"] == s["timeUs"])
+        self.until("the frame of the playhead", lambda s: s["playing"] or s.get("frame", {}).get("timeUs") == s["timeUs"])
         return self.look("preview-frame" if window == "main" else "frame", window)
 
     def pace(self, seconds=3):

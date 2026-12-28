@@ -180,11 +180,11 @@ def preview_only():
         app.reopen()
         app.sees("Unmute the preview")
         app.key("M")
-        small = app.state()["frame"]["height"]
+        small = app.until("the frame", lambda s: s.get("frame"))["frame"]["height"]
         app.key("F")
-        app.until("the frame of the full screen", lambda s: s["frame"]["height"] > small * 1.4)
+        app.until("the frame of the full screen", lambda s: s.get("frame", {}).get("height", 0) > small * 1.4)
         app.key("Esc")
-        app.until("the frame of the editor", lambda s: s["frame"]["height"] == small)
+        app.until("the frame of the editor", lambda s: s.get("frame", {}).get("height") == small)
 
         def speed(low, high):
             time.sleep(0.7)
@@ -328,7 +328,7 @@ def long_project():
         ruler = app.find("ruler")
         for k, share in enumerate((0.2, 0.8, 0.5)):
             before = app.state()["timeUs"]
-            timed(f"seek {k + 1}", 3, lambda s: s["timeUs"] != before and s["frame"]["timeUs"] == s["timeUs"], lambda: app.ask("click", x=ruler["x"] + ruler["width"] * share, y=ruler["y"] + ruler["height"] / 2))
+            timed(f"seek {k + 1}", 3, lambda s: s["timeUs"] != before and s.get("frame", {}).get("timeUs") == s["timeUs"], lambda: app.ask("click", x=ruler["x"] + ruler["width"] * share, y=ruler["y"] + ruler["height"] / 2))
         count = len(app.clips("main"))
         timed("a cut", 3, lambda s: len(app.clips("main")) == count + 1, lambda: app.key("S"))
         timed("its undo", 3, lambda s: len(app.clips("main")) == count, lambda: app.key("Ctrl+Z"))
