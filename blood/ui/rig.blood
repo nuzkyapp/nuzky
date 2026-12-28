@@ -38,6 +38,8 @@ pub struct Backend {
     /// The thumbnails of media items by id, and what every other picture asked of the backend shows, such as a tile's.
     pub thumbs: Vec<(str, nz.app.api.Picture)> = []
     pub frame: Option<nz.app.api.Picture> = .None
+    /// The projects of the home screen, its collections and drafts.
+    pub shelf: Shelf = Shelf {}
     styles: Vec<nz.model.edit.CaptionPreset> = []
     relinked: Option<Vec<str>> = .None
     generation: u32 = 0
@@ -179,6 +181,7 @@ priv fn Backend.imports(mut b: Backend, paths: Vec<str>) -> nz.app.api.Answer {
 
 /// What the real backend would answer, as far as it matters to the interface.
 priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    if b.shelved(r) is .Some(answer) { return answer.clone() }
     match r {
         .Boot => .Boot(nz.app.api.Boot {
             limits: nz.model.edit.limits(), snapshot: b.snapshot([], .None), preview_url: "", transport: .{ playing: false, t_us: 0, rate: 1.0, generation: 0 }, engine_error: .None, startup_notice: .None,

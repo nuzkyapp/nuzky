@@ -137,11 +137,10 @@ priv fn number_after(text: str, start: str) -> Option<u64> {
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.share
     u.dialog("share-dialog", "Edit from your phone", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: 560.0, scrim: 0.55, focus: if s.error is .Some(_) { "share-again" } else { "share-done" } }) { mut u =>
-        u.row("share-head", w: .Fill, h: .Px(32.0), gap: 12.0, pad: nz.ui.kit.Edges { bottom: 0.0 }) { mut u =>
-            u.label("Edit from your phone", size: 17.0, line: 22.0, weight: .Semibold, heading: true, fit: .Cut)
-            u.icon_button("share-close", "Close", nz.ui.icons.X, me(.Close), round: true)
+        u.stack("share-head", w: .Fill, h: .Px(48.0)) { mut u =>
+            u.label("Edit from your phone", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+            u.put("share-close-at", nz.ui.kit.Spot { x: 488.0, y: -4.0, w: 32.0, h: 32.0 }, nz.ui.kit.Lay {}) { mut u => u.icon_button("share-close", "Close", nz.ui.icons.X, me(.Close), round: true) }
         }
-        u.shape("", w: .Px(1.0), h: .Px(10.0))
         if s.error is .Some(why) {
             u.col("share-error", w: .Fill, gap: 12.0) { mut u =>
                 u.row("share-why", w: .Fill, gap: 8.0) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 16.0, ink: nz.ui.kit.DANGER); u.label(why, fit: .Wrap) }
@@ -164,9 +163,9 @@ priv fn code(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State) {
         u.col("share-words", w: .Fill, h: .Fill, gap: 8.0) { mut u =>
             u.label("Scan the code with your phone's camera", weight: .Semibold)
             u.label("Or send the link to someone. They need to be on the same Wi-Fi as this computer.", small)
-            u.row("share-link", w: .Fill, h: .Px(28.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+            u.row("share-link", w: .Fill, h: .Px(32.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
                 let url = if s.sharing is .Some(x) { x.url.clone() } else { "…" }
-                u.row("share-url", h: .Px(23.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: nz.ui.kit.white(0.055)) { mut u => u.label(url, size: 12.0, tabular: true, max_w: 180.0) }
+                u.row("share-url", h: .Px(23.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: nz.ui.kit.white(0.055)) { mut u => u.label(url, size: 12.0, tabular: true, max_w: 194.0) }
                 u.button("share-copy", "Copy link", me(.Copy), pill: true, h: 28.0, size: 12.0, side: .Some(12.0), off: if s.sharing is .None { .Some("The link is being made…") } else { .None })
             }
             let said = who(s.pages)

@@ -41,7 +41,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, first: bool) {
             let h: view nz.app.library.SaidHit = all[i]
             let .Some(p) = nz.ui.projects.entry(e, h.path) else { continue }
             let at = nz.ui.time.format_length(h.start_us)
-            u.row("said-at-$i", w: .Fill, pad: nz.ui.kit.Edges { bottom: 2.0 }) { mut u =>
+            u.row("said-at-$i", w: .Fill, pad: nz.ui.kit.Edges { bottom: if i + 1 < all.len() { 2.0 } else { 0.0 } }) { mut u =>
                 u.press("said-$i", "${p.name} ${h.text}", nz.ui.kit.Lay { w: .Fill, h: .Px(52.0), radius: 8.0, gap: 12.0, align: .Center, fill: if u.is_over("said-$i") { nz.ui.kit.white(0.06) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Open ${p.name} at $at" }, nz.ui.opening.me(.Open { path: p.path.clone(), name: p.name.clone(), at_us: .Some(h.start_us) })) { mut u =>
                     u.stack("thumb", w: .Px(40.0), h: .Px(40.0), radius: 6.0, fill: nz.ui.kit.STAGE, clip: true) { mut u => nz.ui.home.poster.picture(mut u, p, 40.0, 40.0, true) }
                     u.col("words", w: .Fill, h: .Hug) { mut u =>

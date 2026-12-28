@@ -421,13 +421,14 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
     // The renderer sets the lines of one text at the font's own distance, so a text that wraps is painted line by line once
     // its width is known; the text itself stands under them unseen, for a screen reader.
     let lines: Vec<(u64, u64)> = []
-    if look.fit == .Wrap && look.max_w == 0.0 { if u.rect_of(u.v.id_at("t", ix)) is .Some(r) { if r.w > 0.0 { lines = u.wrapped(text, look, r.w) } } }
+    let room: f32 = 0.0
+    if look.fit == .Wrap && look.max_w == 0.0 { if u.rect_of(u.v.id_at("t", ix)) is .Some(r) { if r.w > 0.0 { room = r.w; lines = u.wrapped(text, look, r.w) } } }
     let n = lines.len()
     if n > 0 { h = .Fixed { pt: n.to_f32() * look.height() }; st = u.v.style(ui.Style { font, color: .Some(ui.Color.clear()) }) }
     let g = u.v.open_col_at("t", ix, ui.Box { w, h })
     if n > 0 && !u.v.is_probe {
         let c = u.shown(ink, p.ground).color()
-        for i in 0..n { let _ = u.v.paint_text(text[lines[i].0..lines[i].1], ui.PaintText { at: ui.Rect.new(0.0, i.to_f32() * look.height(), 10000.0, look.height()), color: c, font: ui.Font { align: ui.TextAlign.Left, ..font } }) }
+        for i in 0..n { let _ = u.v.paint_text(text[lines[i].0..lines[i].1], ui.PaintText { at: ui.Rect.new(0.0, i.to_f32() * look.height(), if look.side == .Left { 10000.0 } else { room }, look.height()), color: c, font: ui.Font { align: if look.side == .Left { ui.TextAlign.Left } else { font.align }, ..font } }) }
     }
     u.v.text_box("t", text, .Fill, if n > 0 { .Fill } else if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
     if look.heading { u.v.describe_heading() }

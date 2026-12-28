@@ -78,9 +78,9 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened | .RunB
 
 /// A capsule of the top bar drawn by hand; `held`: what it opens is open.
 @inline
-pub fn capsule(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, pad: nz.ui.kit.Edges, move how: nz.ui.kit.Hit<nz.ui.Msg>, held: bool, move msg: nz.ui.Msg, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+pub fn capsule(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, gap: f32, pad: nz.ui.kit.Edges, move how: nz.ui.kit.Hit<nz.ui.Msg>, held: bool, move msg: nz.ui.Msg, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
     let off = how.off is .Some(_)
-    let lay = nz.ui.kit.Lay { h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 7.0, align: .Center, justify: .Center, pad, dim: if off { 0.4 } else { 1.0 } }.top_bar()
+    let lay = nz.ui.kit.Lay { h: .Px(34.0), radius: nz.ui.kit.ROUND, gap, align: .Center, justify: .Center, pad, dim: if off { 0.4 } else { 1.0 } }.top_bar()
     if held || !off && u.is_over(key) { lay.fill = nz.ui.kit.white(0.13) }
     u.press(key, name, lay, move how, move msg) { mut u => body(mut u) }
 }
@@ -118,7 +118,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 
 priv fn ways(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let open = e.launcher_open
-    capsule(mut u, "projects", "Projects", nz.ui.kit.pad(12.5, 0.0), nz.ui.kit.Hit<nz.ui.Msg> { tip: e.keys.with("Projects", .Projects), value: if open { "expanded" } else { "" } }, open, nz.ui.home.me(.Launch { text: "" })) { mut u =>
+    capsule(mut u, "projects", "Projects", 7.0, nz.ui.kit.pad(12.5, 0.0), nz.ui.kit.Hit<nz.ui.Msg> { tip: e.keys.with("Projects", .Projects), value: if open { "expanded" } else { "" } }, open, nz.ui.home.me(.Launch { text: "" })) { mut u =>
         u.icon(nz.ui.icons.LAYOUT_GRID, size: 15.0)
         u.label("Projects", weight: .Medium)
     }

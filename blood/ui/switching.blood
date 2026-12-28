@@ -19,7 +19,7 @@ pub fn choice(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, ask: nz.ui.openin
     let verb = if ask.starts { "start" } else { "open" }
     let size: f32 = if dialog { 17.0 } else { 13.0 }
     u.col("switch-in", w: .Fill, gap: 8.0) { mut u =>
-        u.row("switch-title", w: .Fill, gap: 8.0) { mut u =>
+        u.row("switch-title", w: .Fill, gap: 8.0, align: .Center) { mut u =>
             u.icon(nz.ui.icons.SPARKLES, size: if dialog { 17.0 } else { 14.0 }, ink: nz.ui.kit.ACCENT)
             u.label("Stop the AI edit and ${ask.what}?", size: size, weight: .Semibold, heading: true, fit: .Wrap)
         }

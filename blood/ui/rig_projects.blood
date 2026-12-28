@@ -1,0 +1,137 @@
+/// The stand-in backend's projects: `Backend.shelf` holds what the home screen lists, and opening, starting, copying and
+/// trashing change it as the library does. A path that ends in "newer.nuzky" was saved by a newer Nuzky, one that ends in
+/// "server.nuzky" has media on a server.
+namespace nz.ui.rig
+
+pub struct Shelf {
+    pub projects: Vec<nz.app.library.Entry> = []
+    pub collections: Vec<nz.app.library.Collection> = []
+    pub drafts: Vec<nz.app.api.CapCutDraft> = []
+    pub versions: Vec<nz.app.timeline.ProjectVersion> = []
+    /// The projects themselves, by path; one that is not here opens empty.
+    pub kept: Vec<(str, nz.model.Project)> = []
+    /// What did not come over with a draft that is opened.
+    pub left_out: Vec<str> = []
+    trash: Vec<nz.app.library.Entry> = []
+    made: u64 = 0
+}
+
+/// A project on the shelf: edited `hours` ago, seen from `NOW_MS`.
+pub fn entry(name: str, hours: u64, state: str = "", collection: Option<str> = .None) -> nz.app.library.Entry {
+    nz.app.library.Entry { path: "/projects/$name.nuzky", name: name.clone(), modified_ms: NOW_MS.to_u64() - hours * 3_600_000, duration_us: 20_000_000, width: 1080, height: 1920, poster: "k", collection: collection.clone(), state: if state == "" { .None } else { .Some(state.clone()) }, timelines: 1 }
+}
+
+/// Noon on 28 December 2026, UTC.
+pub const NOW_MS: i64 = 1_798_459_200_000
+
+priv fn failed(text: str) -> nz.app.api.Answer { .Failed { message: text.clone() } }
+
+/// Puts another project in the place of the open one.
+priv fn Backend.enter(mut b: Backend, path: str, move p: nz.model.Project, read_only: bool) {
+    let was = std.mem.replace(mut b.project, nz.model.edit.Editor.new(move p))
+    let old = b.path.clone()
+    b.shelf.kept.retain { k => k.0 != old }
+    b.shelf.kept.push((old, was.project.clone()))
+    b.shelf.made += 1
+    b.path = path.clone()
+    b.epoch = "epoch-${b.shelf.made + 1}"
+    b.revision = 1
+    b.run = .None
+    b.read_only = read_only
+    b.playing = false
+    b.time_us = 0
+}
+
+priv fn Backend.started(mut b: Backend, move p: nz.model.Project) {
+    b.shelf.made += 1
+    let path = "/projects/new-${b.shelf.made}.nuzky"
+    let _ = try b.shelf.projects.insert(0, nz.app.library.Entry { path: path.clone(), name: p.name.clone(), modified_ms: NOW_MS.to_u64(), duration_us: p.duration_us(), width: p.canvas.width, height: p.canvas.height, poster: "k", collection: .None, state: .None, timelines: 1 })
+    b.enter(path, move p, false)
+}
+
+fn Backend.shelved(mut b: Backend, r: nz.app.api.Request) -> Option<nz.app.api.Answer> needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    match r {
+        .Library => .Some(.Library(nz.app.library.Listing { projects: b.shelf.projects.clone(), collections: b.shelf.collections.clone(), notice: .None }))
+        .ProjectPoster { .. } => .Some(.ProjectPoster(if b.frame is .Some(p) { .Some(nz.app.api.ProjectPicture { picture: p.clone(), provisional: false }) } else { .None }))
+        .StyleCapcutDrafts { .. } => .Some(.StyleCapcutDrafts(b.shelf.drafts.clone()))
+        .CapcutDraftCover { .. } => .Some(.CapcutDraftCover(b.frame.clone()))
+        .ListVersions { .. } => .Some(.ListVersions(b.shelf.versions.clone()))
+        .SearchSaid { .. } => .Some(.SearchSaid(nz.app.library.Said { hits: [], untranscribed: [], transcribed: 0 }))
+        .RenameProject { path, name } => { for p in mut b.shelf.projects { if p.path == path { p.name = name.clone() } }; .Some(.Done) }
+        .DuplicateProject { path } => {
+            let copy = "${path[0..path.len() - 6]} copy.nuzky"
+            let at = b.shelf.projects.find_index({ p => p.path == path }) ?? 0
+            let made = nz.app.library.Entry { path: copy.clone(), name: "${b.shelf.projects[at].name} copy", state: .None, modified_ms: NOW_MS.to_u64(), ..b.shelf.projects[at].clone() }
+            let _ = try b.shelf.projects.insert(0, move made)
+            .Some(.DuplicateProject(copy))
+        }
+        .TrashProjects { paths } => {
+            for p in b.shelf.projects { if paths.contains(p.path) { b.shelf.trash.push(p.clone()) } }
+            b.shelf.projects.retain { p => !paths.contains(p.path) }
+            .Some(.Done)
+        }
+        .RestoreProjects { paths } => {
+            for p in b.shelf.trash { if paths.contains(p.path) { b.shelf.projects.push(p.clone()) } }
+            b.shelf.trash.retain { p => !paths.contains(p.path) }
+            .Some(.Done)
+        }
+        .CreateCollection { name } => {
+            b.shelf.made += 1
+            let made = nz.app.library.Collection { id: "made-${b.shelf.made}", name: name.clone() }
+            b.shelf.collections.push(made.clone())
+            .Some(.CreateCollection(made))
+        }
+        .RenameCollection { id, name } => { for c in mut b.shelf.collections { if c.id == id { c.name = name.clone() } }; .Some(.Done) }
+        .DeleteCollection { id } => {
+            let at = b.shelf.collections.find_index({ c => c.id == id }) ?? 0
+            let c = b.shelf.collections[at].clone()
+            b.shelf.collections.retain { c => c.id != id }
+            let paths: Vec<str> = []
+            for p in mut b.shelf.projects { if p.collection == .Some(id.clone()) { p.collection = .None; paths.push(p.path.clone()) } }
+            .Some(.DeleteCollection(nz.app.library.DeletedCollection { collection: c, position: at, paths }))
+        }
+        .RestoreCollection { deleted } => {
+            let _ = try b.shelf.collections.insert(deleted.position, deleted.collection.clone())
+            for p in mut b.shelf.projects { if deleted.paths.contains(p.path) { p.collection = .Some(deleted.collection.id.clone()) } }
+            .Some(.Done)
+        }
+        .SetCollection { paths, collection } => { for p in mut b.shelf.projects { if paths.contains(p.path) { p.collection = collection.clone() } }; .Some(.Done) }
+        .ProjectServers { .. } => .Some(.ProjectServers(["media.example.com"]))
+        .OpenProject { path, read_only, allow_servers } => {
+            let looks = read_only == .Some(true)
+            if path.ends_with("newer.nuzky") && !looks { return .Some(failed("NEWER_PROJECT: “From the future” was saved by Nuzky 9.0.0 with things this Nuzky does not know.")) }
+            if path.ends_with("server.nuzky") && allow_servers is .None { return .Some(failed("NETWORK_MEDIA: This project uses media on a server.")) }
+            let name = nz.ui.opening.project_name(path)
+            for p in b.shelf.projects { if p.path == path { name = p.name.clone() } }
+            let p = nz.model.Project.new(name)
+            for k in b.shelf.kept { if k.0 == path { p = k.1.clone() } }
+            b.enter(path, move p, looks)
+            .Some(.OpenProject(b.snapshot([], .None)))
+        }
+        .NewProject { width, height } => {
+            let p = nz.model.Project.new("Untitled project")
+            p.canvas.width = width
+            p.canvas.height = height
+            b.started(move p)
+            .Some(.NewProject(b.snapshot([], .None)))
+        }
+        .NewProjectFromMedia { paths } => {
+            for path in paths { if path.contains("missing") { return .Some(failed("None of those files could be opened: $path")) } }
+            b.started(nz.model.Project { name: "talk", ..sample() })
+            .Some(.NewProjectFromMedia(nz.app.api.ImportResult { snapshot: b.snapshot([], .None), added: ["talk"], failed: [], silent: [] }))
+        }
+        .OpenSample => { b.started(nz.model.Project { name: "Sample video", ..sample() }); .Some(.OpenSample(nz.app.api.ImportResult { snapshot: b.snapshot([], .None), added: ["talk"], failed: [], silent: [] })) }
+        .OpenCapcutDraft { path } => {
+            let name = ""
+            for d in b.shelf.drafts { if d.path == path { name = d.name.clone() } }
+            if name.contains("JianYing") { return .Some(failed("DRAFT_ENCRYPTED: JianYing encrypts its drafts, so Nuzky cannot open this one. Export the video there and start a project from it.")) }
+            b.started(nz.model.Project { name, imported: .Some(nz.model.Imported { editor: "CapCut", path: path.clone(), modified_ms: NOW_MS, left_out: b.shelf.left_out.clone() }), ..sample() })
+            b.shelf.projects[0].imported_from = .Some(path.clone())
+            b.shelf.projects[0].draft_modified_ms = .Some(NOW_MS)
+            .Some(.OpenCapcutDraft(b.snapshot([], .None)))
+        }
+        .RemoteStart => .Some(.RemoteStart(nz.app.api.Sharing { url: "http://192.168.1.2:4000/?k=secret", qr: "<svg viewBox=\"0 0 20 20\"><path d=\"M4 4h4v4H4V4M8 8h4v4H8V8\"/></svg>" }))
+        .ExportFormats { .. } => .Some(.ExportFormats([]))
+        _ => .None
+    }
+}

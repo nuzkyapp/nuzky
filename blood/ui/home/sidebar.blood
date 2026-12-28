@@ -35,7 +35,7 @@ priv fn keys_of(e: nz.ui.Editor) -> Vec<str> {
 /// What stands at the right end of a row.
 enum End { Nothing, Count { n: u64 }, News { n: u64, says: str }, Words { text: str, says: str } }
 
-struct Look { icon: nz.ui.kit.Icon, on: bool = false, over: bool = false, dropping: bool = false }
+struct Look { icon: nz.ui.kit.Icon, quiet: bool = false, on: bool = false, over: bool = false, dropping: bool = false }
 
 priv fn ups_and_downs(rows: Vec<str>, key: str) -> Vec<nz.ui.kit.Key<nz.ui.Msg>> {
     let out: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
@@ -54,8 +54,9 @@ priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, rows: Vec<str>, key: str, name: str,
     let said = match end { .News { says, .. } => says.clone(), .Words { says, .. } => says.clone(), .Count { n } => "$n", .Nothing => "" }
     let how = nz.ui.kit.Hit<nz.ui.Msg> { on: if look.on { .Some(true) } else { .None }, value: said, keys: move keys }
     u.press(key, name, nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), radius: 8.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill, line: if look.over { nz.ui.kit.ACCENT } else { nz.ui.kit.CLEAR } }, how, move msg) { mut u =>
-        u.icon(look.icon, size: 16.0, ink: if look.over { nz.ui.kit.ACCENT } else if look.on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) })
-        u.label(name, weight: if look.on && !look.over { .Semibold } else { .Medium }, ink: if look.on || look.over || look.dropping { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.87) }, fit: .Cut)
+        let rest = if look.quiet && !u.pointed() { nz.ui.kit.MUTED } else { nz.ui.kit.FG }
+        u.icon(look.icon, size: 16.0, ink: if look.quiet { rest } else if look.over { nz.ui.kit.ACCENT } else if look.on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) })
+        u.label(name, weight: if look.on && !look.over { .Semibold } else { .Medium }, ink: if look.quiet { rest } else if look.on || look.over || look.dropping { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.87) }, fit: .Cut)
         match end {
             .Nothing => ()
             .Count { n } => u.label("$n", size: 12.0, weight: .Medium, tabular: true, ink: nz.ui.kit.MUTED)
@@ -110,12 +111,12 @@ priv fn collections(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, rows: Vec<s
     if list.drag is .Some(d) && d.over != over { u.tell(nz.ui.home.me(.Over { id: over })) }
     if list.creating is .Some(_) { name_field(e, mut u, "New collection name") }
     else if s.collections.is_empty() {
-        row(mut u, rows, "row-new", "New collection", Look { icon: nz.ui.icons.FOLDER_PLUS }, .Nothing, nz.ui.home.me(.NewCollection { paths: [] }))
+        row(mut u, rows, "row-new", "New collection", Look { icon: nz.ui.icons.FOLDER_PLUS, quiet: true }, .Nothing, nz.ui.home.me(.NewCollection { paths: [] }))
     }
 }
 
 priv fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, rows: Vec<str>) {
-    nz.ui.screens.hang(.HomeFoot, e, mut u)
+    if nz.ui.screens.any(.HomeFoot, e) { nz.ui.screens.hang(.HomeFoot, e, mut u) } else if e.version != "" { u.row("version", w: .Fill, h: .Px(32.0), align: .Center, pad: nz.ui.kit.pad(10.0, 0.0)) { mut u => u.label("Nuzky ${e.version}", size: 12.0, ink: nz.ui.kit.MUTED) } }
     u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
     let steps: End = if e.screens.home.setup_steps is .Some((done, of)) && done < of { .Words { text: "$done of $of", says: if of - done == 1 { "1 step left" } else { "${of - done} steps left" } } } else { .Nothing }
     row(mut u, rows, "row-setup", "Get set up", Look { icon: nz.ui.icons.LIST_CHECKS }, move steps, .Do(.GetSetUp { step: "" }))

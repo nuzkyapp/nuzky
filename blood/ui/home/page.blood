@@ -9,8 +9,9 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let drafts = e.screens.projects.page is .Drafts
     let first = nz.ui.home.first_run(e)
     head(e, mut u, first)
-    let room = if u.place_of("home-list") is .Some(r) { r.w } else { u.size().0 - 240.0 }
-    let w = room - nz.ui.home.LEFT - nz.ui.home.RIGHT - u.gutter("home-list")
+    let list_key = if drafts { "drafts-list" } else { "home-list" }
+    let room = if u.place_of(list_key) is .Some(r) { r.w } else { u.size().0 - 240.0 }
+    let w = room - nz.ui.home.LEFT - nz.ui.home.RIGHT - u.gutter(list_key)
     let list: Vec<Row> = []
     let groups = if drafts || first { [] } else { nz.ui.home.groups(e) }
     let (cols, card_w) = nz.ui.home.columns(u, w)
@@ -23,7 +24,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     }
     let heights: Vec<f32> = []
     for i in 0..list.len() { heights.push(match list[i] { .Title { first, .. } => 16.0 + 12.0 + (if first { 0.0 } else { 8.0 }), .Cards { .. } => nz.ui.home.card.height(card_w) + 20.0 }) }
-    u.scroll("home-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: nz.ui.home.LEFT, right: nz.ui.home.RIGHT, bottom: 96.0 } }, true) { mut u =>
+    u.scroll(list_key, nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: nz.ui.home.LEFT, right: nz.ui.home.RIGHT, bottom: 96.0 } }, false) { mut u =>
         if drafts { nz.ui.home.drafts_list.page(e, mut u, w); return }
         if first { nz.ui.home.first.draw(e, mut u, w); return }
         if e.screens.projects.projects is .None { waiting(e, mut u, cols, card_w); return }

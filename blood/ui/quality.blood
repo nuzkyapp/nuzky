@@ -84,7 +84,7 @@ pub fn chip(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let (w, h) = nz.ui.export_options.output_size(p.canvas, o.resolution)
     let name = nz.ui.export_options.resolution_name(o.resolution)
     let open = e.screens.quality.open
-    nz.ui.top.capsule(mut u, "quality", "Quality: $name, ${o.fps} fps", nz.ui.kit.pad(14.0, 0.0), nz.ui.kit.Hit<nz.ui.Msg> { off: e.lock(), tip: "Exports at $w × $h, ${o.fps} fps", value: if open { "expanded" } else { "" } }, open, me(.Open { open: !open })) { mut u =>
+    nz.ui.top.capsule(mut u, "quality", "Quality: $name, ${o.fps} fps", 6.0, nz.ui.kit.pad(14.0, 0.0), nz.ui.kit.Hit<nz.ui.Msg> { off: e.lock(), tip: "Exports at $w × $h, ${o.fps} fps", value: if open { "expanded" } else { "" } }, open, me(.Open { open: !open })) { mut u =>
         u.label("$name ${o.fps}", weight: .Medium, tabular: true)
         u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: nz.ui.kit.MUTED)
     }
@@ -102,7 +102,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let made = o
     if offer is .Some(x) && x.unavailable is .Some(_) { made.codec = .H264; made.encoder = .Software }
     let (w, h) = nz.ui.export_options.output_size(canvas, o.resolution)
-    u.popover("quality-popover", "Quality", "quality", me(.Open { open: false }), nz.ui.kit.PopoverSpec { w: 288.0, end: true, gap: 8.0, solid: true, focus: if e.by_keyboard { "resolution/${o.resolution}" } else { "" } }) { mut u =>
+    u.popover("quality-popover", "Quality", "quality", me(.Open { open: false }), nz.ui.kit.PopoverSpec { w: 288.0, end: true, gap: 8.0, solid: true, focus: if e.by_keyboard { "quality-size/${o.resolution}" } else { "" } }) { mut u =>
         u.locked("quality-in", e.lock(), nz.ui.kit.Lay { w: .Fill, gap: 8.0 }) { mut u =>
             u.row("size", w: .Fill, h: .Px(15.0), align: .Center, justify: .Between) { mut u =>
                 u.label("Resolution", size: 12.0, ink: nz.ui.kit.MUTED)
@@ -113,11 +113,11 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 let (sw, sh) = nz.ui.export_options.output_size(canvas, short)
                 shorts.push(nz.ui.kit.Opt { tip: "$label: $sw × $sh${would(canvas, made, short, o.fps, length, offer)}", ..nz.ui.kit.opt("$short", nz.ui.export_options.resolution_name(short)) })
             }
-            u.segments("resolution", "Resolution", "${o.resolution}", shorts) { id => me(.Resolution { short: number(id) }) }
+            u.segments("quality-size", "Resolution", "${o.resolution}", shorts) { id => me(.Resolution { short: number(id) }) }
             u.row("rate-words", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.label("Frame rate", size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED) }
             let rates: Vec<nz.ui.kit.Opt> = []
             for fps in nz.ui.export_options.FRAME_RATES { rates.push(nz.ui.kit.Opt { tip: "$fps fps${would(canvas, made, o.resolution, fps, length, offer)}", ..nz.ui.kit.opt("$fps", "$fps") }) }
-            u.segments("rate", "Frame rate", "${o.fps}", rates) { id => me(.Rate { fps: number(id) }) }
+            u.segments("quality-rate", "Frame rate", "${o.fps}", rates) { id => me(.Rate { fps: number(id) }) }
         }
         u.col("estimate-at", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
             u.shape("estimate-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.08))
