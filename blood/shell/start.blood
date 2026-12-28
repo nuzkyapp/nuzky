@@ -61,10 +61,11 @@ fn App.boot(a: App) -> nz.app.api.Boot needs { Working } fails { nz.model.Error 
     nz.app.telemetry.booted(a.state)
     let snap = a.open.with_mutex({ mut p => snapshot(p, [])? })
     let (transport, engine_error) = a.playing()
+    let update_note = a.take_note()
     .{
         limits: nz.model.edit.limits(), snapshot: snap, preview_url: "", transport, engine_error,
         startup_notice: a.flags({ mut f => f.startup_notice.clone() }), version: VERSION, update_checks: updates_enabled(), update_way: update_way(),
-        allow_programs: .None, crashed: nz.app.diagnostics.crashed_before(a.state), telemetry: nz.app.telemetry.status(a.state), update_note: a.take_note(),
+        allow_programs: .None, crashed: nz.app.diagnostics.crashed_before(a.state), telemetry: nz.app.telemetry.status(a.state), update_note,
     }
 }
 
