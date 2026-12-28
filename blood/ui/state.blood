@@ -306,9 +306,6 @@ pub fn Editor.stop_run_then(mut e: Editor, discard: bool, move then: Msg) {
 /// Whether the user took back the run that just ended, asked once per run.
 fn Editor.run_was_discarded(mut e: Editor) -> bool { std.mem.replace(mut e.discarding, false) }
 
-/// What the last run changed, once.
-pub fn Editor.take_run_told(mut e: Editor) -> Option<RunTold> { std.mem.take(mut e.run_told) }
-
 /// Reads again which media files are gone, as a folder renamed while the project was open leaves them.
 pub fn Editor.refresh_missing(mut e: Editor) { if e.snap is .Some(s) { e.ask_for(.MissingMedia { expected_epoch: .Some(s.session_epoch.clone()) }, .Inner(.Missing { revision: s.revision })) } }
 

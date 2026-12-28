@@ -14,7 +14,6 @@ pub struct State {
 pub enum Msg {
     /// Asks for the windows to record, or on Linux starts at once: the desktop asks itself.
     Choose
-    CloseChoice
     Record { window: Option<nz.app.api.ScreenWindow> }
     /// Ends it; with `keep` it goes to Media, else it is deleted.
     Stop { keep: bool }
@@ -35,7 +34,6 @@ pub fn blocker(e: nz.ui.Editor) -> Option<str> { if e.screens.screen.recording i
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Choose => if nz.ui.system.mac() { e.ask_app(.ScreenWindows, me(.Choose)) } else { update(mut e, .Record { window: .None }) }
-        .CloseChoice => e.screens.screen.windows = .None
         .Record { window } => { e.screens.screen.windows = .None; e.ask_app(.ScreenRecordStart { window: window.clone() }, me(.Record { window })) }
         .Stop { keep } => {
             if e.screens.screen.recording is .None || e.screens.screen.stopping { return }
@@ -76,7 +74,6 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
                 _ => { e.screens.screen.recording = .None; if !keep { e.news("Recording deleted") } }
             }
         }
-        _ => ()
     }
 }
 

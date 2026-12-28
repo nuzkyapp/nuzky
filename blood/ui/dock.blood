@@ -137,9 +137,6 @@ pub fn is_shared(e: nz.ui.Editor) -> bool { let l = layout(e); l.open && l.mode 
 /// Whether the inspector is what the shared column shows, under a header of the panel's.
 pub fn hosts_inspector(e: nz.ui.Editor) -> bool { is_shared(e) && e.screens.dock.column is .Inspector && !(e.deliverable is .Reels) }
 
-/// Whether the inspector is on screen, shared or in a column of its own.
-pub fn shows_inspector(e: nz.ui.Editor) -> bool { !(e.deliverable is .Reels) && (!is_shared(e) || e.screens.dock.column is .Inspector) }
-
 /// Lets the library fold or unfold beside the panel.
 fn sync(mut e: nz.ui.Editor) { nz.ui.panel.library.fold(mut e, layout(e).folded) }
 

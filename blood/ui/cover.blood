@@ -197,9 +197,6 @@ fn enter(mut e: nz.ui.Editor, format: Option<nz.model.ThumbnailFormat>) {
     nz.ui.vision_models.update(mut e, .Check { set: .Cover })
 }
 
-/// Opens the editor on a format, from wherever it is asked for.
-pub fn open_on(mut e: nz.ui.Editor, format: nz.model.ThumbnailFormat) { e.deliver(.Cover); if open(e) && e.screens.cover.format != format { switch(mut e, format) } }
-
 /// Leaves the editor; the playhead and the clip selection come back as they were.
 fn leave(mut e: nz.ui.Editor) {
     clear(mut e)

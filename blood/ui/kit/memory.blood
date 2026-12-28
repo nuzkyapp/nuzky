@@ -22,8 +22,6 @@ pub enum Own {
     Mark { id: ui.Id, from: u64, to: u64, down: bool }
     MarkDone { id: ui.Id }
     CopyMarked { text: str }
-    /// Scrolls a scroller by a distance.
-    ScrollBy { id: ui.Id, dy: f32 }
     ScrollTo { id: ui.Id, y: f32 }
     /// What a drag started from, such as the size of a pane.
     DragFrom { at: Option<f32> }

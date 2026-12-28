@@ -30,7 +30,6 @@ pub enum Msg {
 fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorPlugin(m)) }
 
 priv const PREVIEW_DELAY_MS: u64 = 300
-priv const LONGEST_TEXT: u64 = 500
 priv const OUTSIDE: str = "Works outside the project, so the preview can’t show it"
 
 fn shown(e: nz.ui.Editor) -> Option<nz.mcp.plugins.Plugin> { if e.screens.plugins.open is .Some(id) { nz.ui.plugins.find(e, id) } else { .None } }

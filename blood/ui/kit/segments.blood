@@ -239,15 +239,6 @@ fn Ui.switch_track<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool, knob: f3
     u.shut(move g)
 }
 
-/// A radio button and what stands beside it, one of a group: `body` draws the row right of the ring.
-@inline
-pub fn Ui.radio<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, on: bool, move msg: M, body: |mut Ui<M>| -> ()) {
-    u.press(key, name, Lay { w: .Fill, gap: 8.0, align: .Start, cursor: .Pointer }, Hit<M> { role: .Radio, on: .Some(on), space: true }, move msg) { mut u =>
-        u.shape("", w: .Px(14.0), h: .Px(14.0), radius: ROUND, line: if on { ACCENT } else { SUBTLE }, line_w: if on { 4.0 } else { 1.5 })
-        body(mut u)
-    }
-}
-
 /// A colour as a swatch, its hex and a chevron in one control; `msg` opens the picker: `ColorInput`.
 pub fn Ui.color_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, value: str, move msg: M, mixed: bool = false, name: str = "") {
     let off = u.locked_by()

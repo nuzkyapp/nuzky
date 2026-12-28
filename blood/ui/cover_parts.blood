@@ -46,9 +46,6 @@ pub fn first_format(p: nz.model.Project) -> nz.model.ThumbnailFormat { if p.thum
 /// The last frame time a cover can have: the frame shown when the playhead rests on the end.
 pub fn last_frame(p: nz.model.Project) -> i64 { std.num.max<i64>(0, p.duration_us() - std.f64.ceil(1_000_000.0 / p.canvas.fps.to_f64()).to_i64()) }
 
-/// Whether the cover's frame was cut out of the video, so there is none to draw until another is chosen.
-pub fn frame_gone(p: nz.model.Project, cover: nz.model.Thumbnail) -> bool { cover.image is .None && cover.time_us >= p.duration_us() }
-
 /// The frame a cover at the playhead `time_us` takes, for the draft shown and the cover made from it alike.
 pub fn frame_at(p: nz.model.Project, time_us: i64) -> i64 { std.num.min(time_us, last_frame(p)) }
 

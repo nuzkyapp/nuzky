@@ -50,7 +50,6 @@ enum Cmd<M> {
     Enter { name: str }
     Copy { text: str }
     Paste { key: str }
-    CloseMenu
     OpenMenu { menu: OpenMenu }
     Open { key: str }
     Fullscreen
@@ -95,7 +94,6 @@ pub fn Cmds.copy_text<M>(mut c: Cmds<M>, text: str) { c.items.push(.Copy { text:
 /// Puts the text of the clipboard into the text area with this key while it has the keyboard, for one whose Cmd+V asked first
 /// what else the clipboard holds.
 pub fn Cmds.paste<M>(mut c: Cmds<M>, key: str) { c.items.push(.Paste { key: key.clone() }) }
-pub fn Cmds.close_menu<M>(mut c: Cmds<M>) { c.items.push(.CloseMenu) }
 pub fn Cmds.fullscreen<M>(mut c: Cmds<M>) { c.items.push(.Fullscreen) }
 pub fn Cmds.quit<M>(mut c: Cmds<M>) { c.items.push(.Quit) }
 
@@ -148,10 +146,10 @@ struct More<M> {
     quiet: bool = false
     toasts_at: u64 = 0
     toasts_seen: u64 = 0
-    /// The focus is where the pointer put it and no key was pressed since.
-    by_pointer: bool = false
     before_toast: ui.Id = ui.Id.none()
     keyboard: bool = false
+    /// The focus is where the pointer put it and no key was pressed since.
+    by_pointer: bool = false
     gave: ui.Id = ui.Id.none()
     fresh: ui.Id = ui.Id.none()
     fresh_until: u64 = 0
@@ -390,10 +388,10 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     if reads != mind.reads { again = true }
     mind.reads = reads
     if mind.laid.len() > 8 { let there: Set<u64> = Set.new(); for f in frame.fields { let _ = there.insert(f.id.bits) }; mind.laid.retain { id, _ => there.contains(id) } }
-    if more.by_pointer && !scene.eph.pointer_focus && focus == was && !focus.is_none() { more.keyboard = true }
-    more.by_pointer = scene.eph.pointer_focus
     if mind.sheets.len() > frame.sheets.len() { let used: Set<u64> = Set.new(); for id in frame.sheets { let _ = used.insert(id) }; mind.sheets.retain { id, _ => used.contains(id) } }
     let held = scene.pressed()
+    if more.by_pointer && !scene.eph.pointer_focus && focus == was && !focus.is_none() { more.keyboard = true }
+    more.by_pointer = scene.eph.pointer_focus
     if !held.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_) { more.keyboard = false }
     if focus != was {
         if scene.eph.pointer_focus { more.keyboard = false } else if more.gave != focus && !focus.is_none() { more.keyboard = true }
@@ -783,7 +781,6 @@ fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u
             let touched = if g.minds[i].typed.get_view(id.bits) is .Some(t) { t.touched } else { false }
             g.minds[i].typed.insert(id.bits, Typing { field: move field, touched })
         }
-        .ScrollBy { id, dy } => { g.more[i].scrolls.push((id, dy)) }
         .Top { id, top } => g.minds[i].tops.insert(id.bits, top)
         .Mark { id, from, to, down } => { g.minds[i].marked = .Some(Marked { id, from, to, down }); g.more[i].unfocus = true }
         .MarkDone { id } => if g.minds[i].marked is .Some(m) { if m.id == id { g.minds[i].marked = .Some(Marked { down: false, ..m }) } }
@@ -933,7 +930,6 @@ fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now
             for id in gone { drop_toast(mut g.minds[0].toasts, id) }
         }
         .Unfocus => g.more[0].unfocus = true
-        .CloseMenu => g.minds[0].menu = .None
         .OpenMenu { menu } => g.own(.OpenMenu { menu }, now)
         .Open { key } => {
             for (name, id) in g.frames[0].keys.clone() { if name == key {

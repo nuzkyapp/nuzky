@@ -67,13 +67,6 @@ pub fn rotated(all: Vec<str>) -> Vec<str> {
     [all[(i + n - 1) % n].clone() for i in 0..n]
 }
 
-/// Whether the clips all show at some moment; clips one after another leave the other parts of a layout empty.
-pub fn play_together(p: nz.model.Project, ids: [str]) -> bool {
-    let (start, end) = (std.i64.MIN, std.i64.MAX)
-    for id in ids { if p.clip(id) is .Some(c) { start = std.num.max(start, c.start_us); end = std.num.min(end, c.end_us()) } }
-    start < end
-}
-
 pub const UNDER_ALL: str = "a main-track clip shows under every other track, so it can't go in the corner window"
 
 /// Whether the layout would put a main-track clip in the corner window, where it cannot show.
