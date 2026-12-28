@@ -35,7 +35,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
 pub fn draw_in(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: Option<str>, w: f32, h: f32, radius: f32, waiting: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
     u.stack("export-frame", w: .Px(w), h: .Px(h), radius: radius, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
         let there = name is .Some(n) && u.has_picture(n)
-        if name is .Some(n) { if there { u.contained("frame", n, w, h) } else { u.want(n) } }
+        if name is .Some(n) { if there { u.row("whole", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.contained("frame", n, w, h) } } else { u.want(n) } }
         if !there { u.row("waiting", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => waiting(mut u) } }
         u.shape("edge", w: .Fill, h: .Fill, radius: radius, line: nz.ui.kit.white(0.08), glass: there)
     }

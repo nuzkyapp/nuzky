@@ -646,7 +646,9 @@ priv fn show_tip<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Fr
     let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
     let hovered = scene.hovered()
     let found: Option<u64> = .None
-    if !away {
+    // What waits under a spotlight's dim says nothing.
+    let dimmed = if frame.fence is .Some((card, light, _)) { top == 0 && !within(card, x, y) && !(light is .Some(l) && within(l, x, y)) } else { false }
+    if !away && !dimmed {
         for k in 0..frame.tips.len() {
             if frame.tips[k].layer < top { continue }
             if frame.tips[k].id == hovered { found = .Some(k); break }

@@ -80,7 +80,7 @@ priv fn form(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, w: f32, tall: f32) {
     u.label("Report a bug", TITLE)
     u.col("ask", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0, bottom: 6.0 }) { mut u => u.label("What happened?", size: 12.0, ink: nz.ui.kit.MUTED) }
     u.stack("text-at", w: .Fill, h: .Px(90.0)) { mut u =>
-        if u.has_focus("bug-report-text") { u.outline(-2.0, -2.0, w + 4.0, 94.0, nz.ui.kit.ACCENT, 2.0, 10.0) }
+        if u.takes_text("bug-report-text") { u.outline(-2.0, -2.0, w + 4.0, 94.0, nz.ui.kit.ACCENT, 2.0, 10.0) }
         u.text_area("bug-report-text", "What happened?", s.text, nz.ui.kit.AreaLook { hint: "What did you do, and what went wrong?", line: 18.0, h: 90.0, hint_ink: nz.ui.kit.SUBTLE }, []) { t => me(.Type { text: t.clone() }) }
     }
     u.col("holds-at", w: .Fill, pad: nz.ui.kit.Edges { top: 14.0 }) { mut u =>
