@@ -24,6 +24,9 @@ namespace nz.shell
 
 priv const MIN_TOKEN: u64 = 32
 priv const SETTLE_NS: u64 = 60_000_000_000
+/// A window that nobody sees gets no ticks of a display, which end what the pointer left while the content moved under it. After so
+/// many turns without rest it gets one.
+priv const TICK_AFTER: u64 = 50
 
 /// A request on its way to the loop, with where its answer goes.
 struct Command { ask: nz.serde.Value, reply: std.sync.Sink<str> }
@@ -50,6 +53,7 @@ struct Acting {
     win: nz.ui.Win
     steps: std.VecDeque<Step>
     calm: u64 = 0
+    restless: u64 = 0
     until: u64
 }
 
@@ -310,8 +314,14 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
     match step {
         .Settle => {
             a.calm = if stage.rests() && !s.e.is_waiting() { a.calm + 1 } else { 0 }
+            a.restless = if stage.rests() { 0 } else { a.restless + 1 }
+            if a.restless == TICK_AFTER {
+                a.restless = 0
+                for win in [nz.ui.Win.Main, nz.ui.Win.Preview] { if stage.is_open(win) { post(mut stage, win, ui.engine.EV_TICK, 0, 0, 0) } }
+            }
             if a.calm < 3 { return .None }
             a.calm = 0
+            a.restless = 0
         }
         .Wait { until } => {
             let there = find(stage, a.win, key) is .Some(_)

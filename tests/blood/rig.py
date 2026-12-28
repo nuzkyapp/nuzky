@@ -44,11 +44,11 @@ def place():
 
 
 class Person(App):
-    """The app with a home of its own, and what a person does in it. `models` are there from the start."""
+    """The app with a home of its own, and what a person does in it. `models` are there from the start; `name` tells computers apart."""
 
-    def __init__(self, models=(), env=None):
+    def __init__(self, models=(), env=None, name="app"):
         self.place = place()
-        super().__init__(os.environ["NUZKY_APP"], self.place / "app", env)
+        super().__init__(os.environ["NUZKY_APP"], self.place / name, env)
         self.extra.setdefault("NUZKY_OPENED_URLS", str(self.folder / "opened.txt"))
         self.seen = []
         there = self.data / "models"
@@ -58,10 +58,11 @@ class Person(App):
 
     def __exit__(self, kind, *_):
         if kind:
+            failed = "failed" if self.folder.name == "app" else f"failed-{self.folder.name}"
             with contextlib.suppress(Exception):
-                self.screenshot(self.place / "failed.png")
+                self.screenshot(self.place / f"{failed}.png")
             with contextlib.suppress(Exception):
-                (self.place / "failed.txt").write_text(self.outline() + "\n\n" + self.log())
+                (self.place / f"{failed}.txt").write_text(self.outline() + "\n\n" + self.log())
         self.kill()
 
     def begin(self, *media):
@@ -169,7 +170,7 @@ class Person(App):
             self.key("Shift+→")
         for _ in range(round(us % SECOND * fps / SECOND)):
             self.key("→")
-        return self.until("the playhead", lambda s: s["frame"]["timeUs"] == s["timeUs"] and abs(s["timeUs"] - us) < SECOND / fps)["timeUs"]
+        return self.until("the playhead", lambda s: s.get("frame", {}).get("timeUs") == s["timeUs"] and abs(s["timeUs"] - us) < SECOND / fps)["timeUs"]
 
     def picture(self, window="main"):
         """The frame the preview shows, cut out of the window as the person sees it, with nothing selected over it."""

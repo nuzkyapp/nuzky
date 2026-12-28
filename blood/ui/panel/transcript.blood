@@ -242,9 +242,9 @@ priv fn regions(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, tall: f32, sugg
     let above: f32 = 0.0
     for key in ["transcript-tools", "transcript-intro", "zooms-in", "broll-in", "transcript-bar"] { if u.place_of(key) is .Some(r) { if key != "transcript-intro" || suggested { above += r.h } } }
     let used: Region = .None
-    if suggested && nz.ui.zooms.marked(e) is .Some(n) { u.col("zooms-in", w: .Fill) { mut u => zoom_bar(e, mut u, n); if u.is_used() { used = .Zooms } } }
-    if suggested && nz.ui.broll.shown(e) is .Some(_) { u.col("broll-in", w: .Fill) { mut u => nz.ui.broll.bar(e, mut u); if u.is_used() { used = .Broll } } }
-    if e.screens.chapters.open { u.col("chapters-in", w: .Fill) { mut u => nz.ui.chapter_list.bar(e, mut u, std.num.min<f32>(tall * 0.6, std.num.max<f32>(80.0, tall - above - 36.0))); if u.is_used() { used = .Chapters } } }
+    if suggested && nz.ui.zooms.marked(e) is .Some(n) { u.col("zooms-in", w: .Fill) { mut u => let on = u.used { mut u => zoom_bar(e, mut u, n) }; if on { used = .Zooms } } }
+    if suggested && nz.ui.broll.shown(e) is .Some(_) { u.col("broll-in", w: .Fill) { mut u => let on = u.used { mut u => nz.ui.broll.bar(e, mut u) }; if on { used = .Broll } } }
+    if e.screens.chapters.open { u.col("chapters-in", w: .Fill) { mut u => let on = u.used { mut u => nz.ui.chapter_list.bar(e, mut u, std.num.min<f32>(tall * 0.6, std.num.max<f32>(80.0, tall - above - 36.0))) }; if on { used = .Chapters } } }
     if used != e.screens.panel_transcript.inside { u.tell(me(.In { bar: used })) }
 }
 

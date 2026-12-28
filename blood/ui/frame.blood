@@ -156,9 +156,10 @@ priv fn panes(e: Editor, z: nz.ui.layout.Sizes, ai: Option<nz.ui.dock.Mode>, mut
     }
 }
 
-/// The editor's keys. The kit keeps them from working while a text is typed or a dialog or menu is open over them.
+/// The editor's keys. The kit keeps them from working while a dialog or menu is open over them, and all but a few with a modifier
+/// while a text is typed.
 fn bindings(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
-    u.shortcut("Ctrl+,", .Do(.OpenSettings { pane: .None, target: .None }))
+    u.shortcut("Ctrl+,", .Do(.OpenSettings { pane: .None, target: .None }), true)
     if !e.keys_work() { return }
     for a in nz.ui.keys.ACTIONS {
         let with_modifier = a is .AiPanel | .Projects

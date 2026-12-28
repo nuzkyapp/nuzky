@@ -34,6 +34,13 @@ test "settings: panes by click and arrows, the palette finds a row and lights it
         let t = nz.ui.rig.over(move b, 1440.0, 900.0)
         defer t.close()
         t.say(.Do(.Page { page: .Editor }))
+        t.click("project-name")?
+        t.key("Ctrl+,")
+        assert title(t).starts_with("General")
+        t.key("Esc")
+        t.key("Ctrl+J")
+        assert t.d.state.library_folded && !t.d.state.library_open
+        t.key("Ctrl+J")
         t.click("settings")?
         assert title(t).starts_with("General") && t.d.focused() == "settings-tab-general"
         t.key("↓")
@@ -430,6 +437,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.backend.job("speech-model:setup", "done", .{})
         t.settle()
         assert t.d.text("setup-tab-captions").contains("Done") && t.d.text("setup-head").contains("1 of 4 done")
+        assert t.d.state.screens.speech.models.any({ m => m.id == "small" && m.downloaded })
         t.backend.job("speech-model:setup", "failed", message: .Some("The word timing model could not be downloaded."))
         t.settle()
         assert says(t, "The word timing model could not be downloaded.")
@@ -448,6 +456,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.key("Enter")
         t.settle()
         assert t.d.text("step-foot") == "Balanced is removed. Captions now use Most accurate." && t.d.focused() == "model-small" && t.d.state.screens.speech.model == "large-v3-turbo-q5_0"
+        assert t.d.state.screens.speech.models.any({ m => m.id == "small" && !m.downloaded })
     }
 }
 

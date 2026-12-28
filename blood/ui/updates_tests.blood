@@ -79,6 +79,7 @@ test "updates: the sidebar and the editor say when a newer version is out, and C
 }
 
 fn held(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Hold) } else { .None } }
+fn held_restart(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .RestartToUpdate { .. } { .Some(.Hold) } else { .None } }
 fn cancelled(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("CANCELLED: the update was stopped")) } else { .None } }
 fn unsigned(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("UPDATE_SIGNATURE: The update's signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.")) } else { .None } }
 fn offline(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .DownloadUpdate { .. } { .Some(.Fail("UPDATE_NETWORK: Couldn't download the update. Try again later.")) } else { .None } }
@@ -124,9 +125,14 @@ test "updates: Update downloads with Stop, restarts by itself only when left alo
         assert t.d.text("update-waiting").contains("Restart when the export finishes") && !t.d.shows("update-button") && !said(t, "is ready")
         t.backend.job("export:1", "cancelled", kind: "export")
         t.settle()
+        t.d.state.select(["a"])
+        t.d.redraw()
+        t.backend.on(held_restart)
         t.click("update-button")?
         t.wait(200)
         assert restarts(t) == 1 && t.d.text("update-progress").contains("Installing update…")
+        for key in ["Delete", "S", "Backspace", "Q"] { t.key(key) }
+        assert t.backend.count({ r => r is .ApplyEdits { .. } }) == 0
         assert t.backend.last({ r => r is .RestartToUpdate { .. } }) is .Some(asked) && asked is .RestartToUpdate { note } && note.contains("\"from\":\"0.1.22-alpha\"") && note.contains("\"view\":\"editor\"")
     }
 }
@@ -429,6 +435,25 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         assert t.d.focused() == "tour-done"
         t.key("Esc")
         assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "" && !t.d.state.screens.agent.demo
+
+        t.backend.on(scripted)
+        t.say(nz.ui.tour.me(.Begin))
+        t.d.focus("ai-field")
+        t.key("Enter")
+        t.wait(800)
+        t.backend.begin_run("Tour edit")
+        t.settle()
+        t.backend.edit([.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 1_000_000, end_us: 1_500_000 }], keep_track_ids: .None }])?
+        t.settle()
+        t.backend.end_run("run-2", [nz.session.summary.RunChange { text: "Cut out 1 passage, 0.5 s in total", clip_ids: ["a"], at_us: .Some(1_000_000), timeline_id: .None }])
+        t.settle()
+        t.backend.on({ r => if r is .SampleRun { .. } { .Some(.Fail("CANCELLED: stopped")) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("tour").contains("You stopped it. What it changed so far stays")
+        t.click("tour-next")?
+        t.key("Ctrl+Z")
+        assert t.d.text("tour").contains("Undone. The video is back as it was.") && t.d.shows("tour-redo")
     }
 }
 
