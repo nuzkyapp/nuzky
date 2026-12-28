@@ -51,9 +51,20 @@ priv fn worst_error(source: str, proxy: str, scale: str, transfer: nz.gpu.Transf
     worst
 }
 
-/// The drawn half of the Rust test, with the preview reading the proxy and the export never, needs the renderer.
-test "proxy keeps the frame times colours and orientation" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+/// Draws the project from its proxy and closes its decoder, so the file can be replaced afterwards.
+priv fn compare_preview(cache: str, p: nz.model.Project, mut original: nz.engine.render.Renderer) needs { nz.engine.render.Rendering, std.test.Asserts } fails { nz.engine.Error } {
+    let preview = nz.engine.render.Renderer.new()?
+    defer nz.engine.render.Renderer.close(move preview)
+    preview.use_proxies(cache)
+    for t in [0i64, 100_000, 433_333, 1_000_000, 2_650_000] {
+        let error = mae(preview.render(p, t, 270, 480, .Exact, false)?, original.render(p, t, 270, 480, .Exact, false)?)
+        std.test.assert_msg(error < 2.0, "preview at $t us differs from the original's by MAE $error")
+    }
+}
+
+/// The preview reads the proxy and a renderer for saved frames and exports never does. The Rust test also exports the clip.
+test "proxy keeps the frame times colours and orientation and only the preview reads it" {
+    provide { Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-proxy")?
         defer dir.close_quiet()
         let clip = dir.join("phone.mov")?
@@ -91,6 +102,27 @@ test "proxy keeps the frame times colours and orientation" {
         std.test.assert_msg(worst < 2.5, "proxy pixels differ from FFmpeg's original by MAE $worst")
         let asset = project.assets[0]
         assert (asset.width, asset.height, asset.rotation) == (1440, 2560, 90)
+
+        // The preview from the proxy shows what it shows from the original: turned upright and tone mapped.
+        let original = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move original)
+        compare_preview(cache, project, mut original)?
+
+        // Swap in a proxy that is plainly another picture: the preview shows it, a saved frame still shows the file.
+        let magenta = dir.join("magenta.mp4")?
+        ff(["-f", "lavfi", "-i", "color=magenta:s=192x108:r=30:d=3", "-c:v", "libx264"], magenta)
+        let before = original.render(project, 1_000_000, 270, 480, .Exact, false)?
+        std.sys.Fs.rename(magenta, made)?
+        let fresh = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move fresh)
+        fresh.use_proxies(cache)
+        let shown = fresh.render(project, 1_000_000, 270, 480, .Exact, false)?
+        let centre: u64 = (240 * 270 + 135) * 4
+        assert shown[centre] > 200 && shown[centre + 1] < 60 && shown[centre + 2] > 200
+        let saved = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move saved)
+        saved.use_mattes(cache, .Fail)
+        assert saved.render(project, 1_000_000, 270, 480, .Exact, false)? == before
     }
 }
 

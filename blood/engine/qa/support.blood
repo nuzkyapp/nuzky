@@ -152,6 +152,9 @@ fn project(path: str, duration: i64) -> nz.model.Project needs { nz.engine.media
 /// What a test that edits a project and draws it needs.
 bundle Drawing = { nz.engine.render.Rendering, nz.model.edit.Ids, nz.model.edit.Drawing, Tools }
 
+/// What a test that draws provides, beside `nz.model.edit.Ids.Counting` for one that edits.
+bundle Painting = { nz.engine.render.Live, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null, nz.graphics.Draws }
+
 /// Applies an edit written as JSON and answers the clips it selects.
 fn edit(mut p: nz.model.Project, command: str) -> Vec<str> needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
     let cmd = std.json.decode<nz.model.edit.EditCmd>(command) catch { e => fail nz.model.Error.new("$command: $e") }
@@ -167,6 +170,16 @@ fn update(mut p: nz.model.Project, clip_id: str, change: str) needs { nz.model.e
 fn drawn(mut r: nz.engine.render.Renderer, p: nz.model.Project, t_us: i64) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
     r.render(p, t_us, p.canvas.width, p.canvas.height, .Exact, false)?
 }
+
+/// Writes a picture of `w` × `h` whose colour at each place `one` answers, as a PPM.
+fn write_ppm(path: str, w: u64, h: u64, one: (u64, u64) -> [u8; 3]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.of_str("P6\n$w $h\n255\n")
+    for y in 0..h { for x in 0..w { for v in one(x, y) { out.push(v) } } }
+    std.sys.Fs.write(path, out)?
+}
+
+/// The frame `i` of raw pictures of `size` bytes each.
+fn nth(frames: [u8], i: u64, size: u64) -> [u8] from { frames } { frames[i * size..(i + 1) * size] }
 
 /// The mean difference of two pictures in levels of 255.
 fn mae(a: [u8], b: [u8]) -> f64 {
