@@ -109,7 +109,7 @@ test "updates: Update downloads with Stop, restarts by itself only when left alo
 
         t.backend.on(held)
         t.say(nz.ui.updates.me(.Install))
-        t.click("text")?
+        t.click("tab-text")?
         t.backend.off()
         t.backend.off()
         t.backend.off()
@@ -156,7 +156,7 @@ test "updates: a bad signature offers a bug report, and the restarted Nuzky says
         t.d.click_named(.Button, "What's new")?
         t.settle()
         assert t.d.shows("whats-new") && t.d.text("shown").contains("What's new in Nuzky 0.1.22-alpha")
-        t.key("Down")
+        t.key("↓")
         assert t.d.text("shown").contains("What's new in Nuzky 0.1.21-alpha") && t.d.focused() == "notes-0.1.21-alpha"
         t.click("notes-fixes")?
         assert t.d.shows("fix-0")
@@ -194,12 +194,12 @@ test "go_back: the menu goes back to one of the last three versions and offers n
         assert t.d.names(.Radio) == ["Nuzky 0.1.21-alpha", "Nuzky 0.1.20-alpha", "Nuzky 0.1.19-alpha"] && t.d.focused() == "back-0.1.21-alpha"
         assert dialog.contains("You have Nuzky 0.1.22-alpha.") && dialog.contains("They all stay.") && dialog.contains("Its automatic check waits a day")
         assert t.d.text("command").contains("nuzky")
-        t.key("Down")
+        t.key("↓")
         assert t.d.on("back-go")?.name == "Go back to Nuzky 0.1.20-alpha"
         t.key("Esc")
         assert !t.d.shows("go-back") && t.backend.count({ r => r is .DownloadUpdate { .. } }) == 0
         t.say(nz.ui.go_back.me(.Choose))
-        t.key("Down")
+        t.key("↓")
         t.key("Enter")
         t.wait(200)
         assert t.backend.last({ r => r is .DownloadUpdate { .. } }) is .Some(asked) && asked is .DownloadUpdate { back_to: .Some("0.1.20-alpha") }
@@ -272,8 +272,8 @@ test "keys: the question puts another editor's keys in place and says which key 
         t.d.state.keys_due = true
         editor(mut t)
         assert t.d.shows("keys-question") && t.d.on("keys-nuzky")?.on == .Some(true)
-        t.key("Down")
-        t.key("Down")
+        t.key("↓")
+        t.key("↓")
         assert t.d.focused() == "keys-capcut"
         t.key("Enter")
         assert !t.d.shows("keys-question") && t.d.state.keys.preset is .Capcut && said(t, "Keys like CapCut.") && said(t, "splits.")
@@ -351,7 +351,7 @@ test "enhance: the model is asked for first, and one frame is compared under a l
         t.say(nz.ui.vision_models.me(.Check { set: .Enhance }))
         assert t.d.text("enhance-dialog").contains("Edges are 2.4× sharper. The whole clip takes about 45 s.") && t.d.shows("wipe")
         t.d.focus("divider")
-        t.key("Left")
+        t.key("←")
         assert t.d.on("divider")?.value == "45 % before"
         t.click("enhance-zoom/fit")?
         t.key("Esc")
@@ -383,6 +383,7 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         t.d.click("tab-text")?
         t.settle()
         assert t.d.state.tab is .Media && t.d.shows("tour")
+        t.d.focus("ai-field")
         t.key("Enter")
         assert t.d.text("tour").contains("Watch it edit")
         t.wait(800)
