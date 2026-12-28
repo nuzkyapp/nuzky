@@ -1,0 +1,19 @@
+/// The templates on the first start, where there is no project yet.
+namespace nz.ui.templates.first
+
+pub const PLACE: nz.ui.Place = .FirstRun
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.templates.list is .Some(all) && all.len() > 0 }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(all) = e.screens.templates.list else { return }
+    let w = u.room()
+    if w <= 0.0 { return }
+    u.col("first-start", w: .Fill) { mut u =>
+        nz.ui.templates.title(mut u, "Or start from a template")
+        nz.ui.templates.card.grid(e, mut u, all, 0, w)
+    }
+    nz.ui.templates.menu(e, mut u)
+}

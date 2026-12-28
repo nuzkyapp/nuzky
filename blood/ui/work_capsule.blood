@@ -81,7 +81,7 @@ pub fn show(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         if tip != "" { u.tip(tip) }
         return
     }
-    let open = match j.kind { "cover" => "Show the cover", "transcript" => "Show transcript", "style" => "Show learning", _ => "Show captions" }
+    let open = match j.kind { "cover" => "Show the cover", "transcript" => "Show transcript", "style" => if e.screens.cut_like.job == .Some(j.id.clone()) { "Show the video being measured" } else { "Show learning" }, _ => "Show captions" }
     let over = u.is_over("work")
     let lay = nz.ui.kit.Lay { w: .Hug, h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0) }.top_bar()
     if over { lay.fill = nz.ui.kit.white(0.13) }

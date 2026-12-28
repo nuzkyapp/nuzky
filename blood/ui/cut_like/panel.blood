@@ -1,0 +1,127 @@
+/// The steps of measuring a finished video: choosing it, the work, what it taught, and the style as adding would make it.
+namespace nz.ui.cut_like
+
+priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+
+/// Draws the step `w` wide and at most `most` tall. A preview made in the other panel is not this one's to confirm.
+pub fn panel(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, mode: nz.ui.style_text.Mode, w: f32, most: f32) {
+    let s: view State = e.screens.cut_like
+    if is_running(e) { measuring(e, mut u); return }
+    if s.view is .Some(v) {
+        if s.preview is .Some(p) && p.mode == mode { previewed(e, mut u, v, p, w, most); return }
+        if s.error is .None { measured(e, mut u, v, mode, w, most); return }
+    }
+    choose(e, mut u, mode, w)
+}
+
+/// A file or a YouTube link to measure.
+priv fn choose(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, mode: nz.ui.style_text.Mode, w: f32) {
+    let s: view State = e.screens.cut_like
+    let link = std.text.trim(s.link) != ""
+    u.col("choose", w: .Fill, gap: 16.0, align: .Center, pad: nz.ui.kit.pad(24.0, 24.0)) { mut u =>
+        u.col("says", w: .Px(460.0)) { mut u => u.label("Nuzky measures how a finished video is cut, here on this computer: its shots, pauses, zooms, captions and music. Nothing of the video itself goes into yours.", ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center) }
+        u.button(MAIN, "Choose a video…", me(.Pick { mode }), look: .Primary, pill: true)
+        u.row("link-row", w: .Px(420.0), gap: 8.0, align: .Center) { mut u =>
+            u.field("cut-link", "Link to a YouTube video", s.link, nz.ui.kit.FieldLook { hint: "Or paste a YouTube link", icon: .Some(nz.ui.icons.LINK_2), pad: nz.ui.kit.Edges { left: 32.0, right: 8.0 } }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Measure { mode }))]) { t => me(.Link { text: t.clone() }) }
+            u.button("measure", "Measure", me(.Measure { mode }), off: if link { .None } else { .Some("Paste a link first") })
+        }
+        if s.rights is .Some(_) { u.col("rights-at", w: .Px(w - 48.0), pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => nz.ui.youtube.rights(mut u, me(.Rights { agree: false }), me(.Rights { agree: true })) } }
+        if s.error is .Some(why) { u.col("problem-at", w: .Px(w - 48.0), pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => problem(mut u, why, s.installing) } }
+    }
+}
+
+priv fn problem(mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: str, installing: Option<f32>) {
+    if nz.ui.ytdlp.needed(why) { nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Video, outdated: why.starts_with("YTDLP_OUTDATED"), installing, install: me(.Install) }); return }
+    u.row("problem", w: .Fill, gap: 8.0) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+        u.label(nz.ui.plain.text(why), size: 12.0, fit: .Wrap)
+    }
+}
+
+/// The video while it is measured: its phase and percentage, and Stop.
+priv fn measuring(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.cut_like
+    let name = if s.source is .Some(x) { x.name.clone() } else { "The video" }
+    let (phase, progress): (Option<str>, f64) = if s.job is .Some(id) && e.job(id) is .Some(j) { (j.phase.clone(), j.progress.to_f64()) } else { (.None, 0.0) }
+    u.row("measuring", w: .Fill, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(0.0, 8.0)) { mut u =>
+        u.icon(nz.ui.icons.FILM, size: 16.0, ink: nz.ui.kit.MUTED)
+        u.label(name, weight: .Medium, fit: .Cut)
+        u.tip(name)
+        nz.ui.learn.running(mut u, phase, progress, "Measuring $name", 240.0)
+    }
+    nz.ui.learn.foot(mut u, "Keeps running if you close this.") { mut u => u.button(MAIN, "Stop", me(.Stop), pill: true) }
+}
+
+/// What the video taught, each thing with a checkbox, and what it could not measure.
+priv fn measured(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.TemplateView, mode: nz.ui.style_text.Mode, w: f32, most: f32) {
+    let s: view State = e.screens.cut_like
+    let off = left_out(e, mode)
+    let added = is_added(e, mode)
+    let kept: u64 = 0
+    for r in v.rules { if !off.contains(r.title) { kept += 1 } }
+    let wait: Option<str> = if kept == 0 { .Some("Turn on at least one thing") } else if s.busy { .Some("Reading your style") } else { .None }
+    let current: Option<str> = if e.project() is .Some(p) && p.template is .Some(t) { .Some(t.name.clone()) } else { .None }
+    let note = if added { "Added to your style." } else if mode is .Project && current is .Some(name) && name != v.name { "Replaces $name as this project's template." } else { "" }
+    u.row("measured", w: .Fill, gap: 12.0, align: .Center, pad: nz.ui.kit.Edges { bottom: 12.0 }) { mut u =>
+        let about = nz.ui.style_text.measured_text(v)
+        let look = nz.ui.kit.Type { tabular: true, ..SMALL }
+        let room = w - 16.0 - 12.0 * 4.0 - std.f32.ceil(u.width_of(about, look)) - std.f32.ceil(u.width_of("Choose another…", size: 12.0, weight: .Medium)) - 21.0
+        u.icon(nz.ui.icons.FILM, size: 16.0, ink: nz.ui.kit.MUTED)
+        u.label(v.name, weight: .Semibold, max_w: std.num.max<f32>(room, 40.0))
+        u.tip(v.name)
+        u.label(about, look)
+        u.space()
+        u.button("another", "Choose another…", me(.Another), h: 28.0, size: 12.0, side: .Some(10.0))
+    }
+    let tall = std.num.max<f32>(most - 40.0 - nz.ui.learn.FOOT - nz.ui.learn.foot_more(mut u, note, w, 310.0), 80.0)
+    u.scroll("teaches", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: tall }, true) { mut u =>
+        u.says("What it teaches")
+        for i in 0..v.rules.len() {
+            let r: view nz.mcp.style.TemplateLesson = v.rules[i]
+            let on = !off.contains(r.title)
+            if i > 0 { u.shape("line-$i", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06)) }
+            u.col("lesson-$i", w: .Fill, pad: nz.ui.kit.pad(0.0, 8.0)) { mut u =>
+                u.check_row("teach-${r.title}", r.title, on, me(.Rule { title: r.title.clone(), on: !on, mode })) { mut u =>
+                    u.col("about", w: .Fill) { mut u =>
+                        u.label(r.title, weight: .Medium, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+                        u.label(r.summary, nz.ui.kit.Type { fit: .Wrap, ..SMALL })
+                    }
+                }
+            }
+        }
+        for i in 0..v.unmeasured.len() {
+            u.row("gap-$i", w: .Fill, gap: 12.0, pad: nz.ui.kit.Edges { top: if i == 0 { 20.0 } else { 8.0 }, bottom: 8.0 }) { mut u =>
+                u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.MINUS_CIRCLE, size: 16.0, ink: nz.ui.kit.MUTED) }
+                u.col("about", w: .Fill) { mut u =>
+                    u.label(v.unmeasured[i].title, ink: nz.ui.kit.MUTED)
+                    u.label(v.unmeasured[i].why, nz.ui.kit.Type { fit: .Wrap, ..SMALL })
+                }
+            }
+        }
+    }
+    nz.ui.learn.foot(mut u, note) { mut u =>
+        u.locked("measured-lock", e.lock(), nz.ui.kit.Lay { w: .Hug }) { mut u =>
+            u.row("ways", gap: 8.0) { mut u =>
+                if mode is .Project {
+                    u.button("to-style", "Add to my style…", me(.Preview { mode }), pill: true, off: wait.clone())
+                    u.button(MAIN, "Use for this project", me(.Use), look: .Primary, pill: true, off: wait.clone())
+                } else { u.button(MAIN, "Add to my style…", me(.Preview { mode }), look: if added { .Secondary } else { .Primary }, pill: true, off: wait.clone()) }
+            }
+        }
+    }
+}
+
+/// The style as adding would make it, and what changes, before it is added.
+priv fn previewed(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.mcp.style.TemplateView, p: Preview, w: f32, most: f32) {
+    let says = nz.ui.style_text.adding_text(v, p.leave_out, p.replaces)
+    let note = "Versions on Your style can bring back the style as it was."
+    let over = u.mixed_h([nz.ui.kit.Stretch { text: says.clone() }], w, line: 16.25) + 12.0
+    u.col("adding", w: .Fill, pad: nz.ui.kit.Edges { bottom: 12.0 }) { mut u => u.label(says, fit: .Wrap) }
+    let room = most - over - 21.0 - nz.ui.learn.FOOT - nz.ui.learn.foot_more(mut u, note, w, 230.0)
+    let tall = nz.ui.learn.area_h(mut u, p.text, w, room)
+    nz.ui.learn.edit_md(mut u, "EDIT.md as it would be", p.text, std.num.max<f32>(tall, 139.0))
+    nz.ui.learn.foot(mut u, note) { mut u =>
+        u.button("cut-back", "Back", me(.Back), pill: true)
+        u.locked("add-lock", e.lock(), nz.ui.kit.Lay { w: .Hug }) { mut u => u.button(MAIN, "Add to my style", me(.Add), look: .Primary, pill: true, off: if e.screens.cut_like.busy { .Some("Adding to your style") } else { .None }) }
+    }
+}

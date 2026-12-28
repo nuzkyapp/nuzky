@@ -1,15 +1,28 @@
-/// Who is signed in to the Nuzky account, and when Your style and the caption styles last synced with it.
+/// Who is signed in to the Nuzky account, signing in, and when Your style and the caption styles last synced with it. The backend
+/// keeps the tokens; this knows only who is signed in. A sign-in goes on while Settings is closed and reports in a toast then.
 namespace nz.ui.account
+
+@derive(Copy, Eq, Show) pub enum Doing { SigningIn, SigningOut }
 
 pub struct State {
     /// None until it is known, and in a build without the account.
     pub status: Option<nz.account.Status> = .None
     pub sync: Option<nz.app.sync.SyncStatus> = .None
+    pub doing: Option<Doing> = .None
+    /// What went wrong last, in plain words.
+    pub error: Option<str> = .None
+    /// Each sign-in's number; a later one, or Cancel, makes an earlier one's answer stale.
+    attempt: u64 = 0
 }
 
-pub enum Msg { Check, Synced }
+pub enum Msg { Check, Synced, SignIn { provider: nz.account.Provider, another: bool, attempt: u64 }, Cancel, Cancelled }
 
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Account(m)) }
+
+/// The message that signs in through the browser, with an account of the person's choice when `another`.
+pub fn sign_in(provider: nz.account.Provider, another: bool = false) -> nz.ui.Msg { me(.SignIn { provider, another, attempt: 0 }) }
+
+pub fn is_signed_in(e: nz.ui.Editor) -> bool { e.screens.account.status is .Some(s) && s is .SignedIn { .. } }
 
 /// The letter of the round picture of an account.
 pub fn initial(name: Option<str>, email: str) -> str {
@@ -17,12 +30,59 @@ pub fn initial(name: Option<str>, email: str) -> str {
     if from == "" { "" } else { std.text.upper("${from[0..from.next_grapheme(0)]}") }
 }
 
-pub fn update(mut e: nz.ui.Editor, move m: Msg) { match m { .Check => e.ask_app(.AccountStatus { renew: false }, me(.Check)), .Synced => e.ask_app(.SyncStatus, me(.Synced)) } }
+/// The account's words for what the shared sign-in code reports; the rest reads as anywhere else.
+priv const WORDS: [(str, str); 3] = [
+    ("SIGN_IN_DENIED:", "Signing in was cancelled in the browser. Choose Continue with Google or Continue with email to try again."),
+    ("SIGN_IN_TIMEOUT:", "Nuzky stopped waiting for the browser after 5 minutes. Sign in again when you're ready."),
+    ("KEYCHAIN_UNAVAILABLE:", "Nuzky keeps your sign-in in the system keychain and couldn't use it. Allow Nuzky when the system asks. On Linux, start GNOME Keyring or KWallet, then restart Nuzky."),
+]
+
+pub fn plain(message: str) -> str { for (code, said) in WORDS { if message.contains(code) { return said.clone() } }; nz.ui.plain.text(message) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Check => e.ask_app(.AccountStatus { renew: false }, me(.Check))
+        .Synced => e.ask_app(.SyncStatus, me(.Synced))
+        .SignIn { provider, another, .. } => {
+            e.screens.account.attempt += 1
+            e.screens.account.doing = .Some(.SigningIn)
+            e.screens.account.error = .None
+            e.ask_app(.AccountSignIn { provider, another_account: another }, me(.SignIn { provider, another, attempt: e.screens.account.attempt }))
+        }
+        .Cancel => { e.screens.account.attempt += 1; e.screens.account.doing = .None; e.ask_app(.AccountCancelSignIn, me(.Cancelled)) }
+        .Cancelled => ()
+    }
+}
+
+/// A sign-in cancelled too late to stop it happened all the same, so what is stored then shows.
+priv fn signed_in(mut e: nz.ui.Editor, mine: bool, move answer: nz.app.api.Answer) {
+    let shown = e.settings.shows(.Account)
+    match move answer {
+        .AccountSignIn(status) => {
+            if !mine { update(mut e, .Check); return }
+            let who = if status is .SignedIn { email, .. } { email.clone() } else { "" }
+            e.screens.account.doing = .None
+            e.screens.account.status = .Some(status)
+            if !shown && who != "" { e.cmds.toast("Signed in to Nuzky as $who.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+        }
+        .Failed { message } => {
+            if !mine { return }
+            e.screens.account.doing = .None
+            if message.starts_with("CANCELLED") { return }
+            let text = plain(message)
+            e.screens.account.error = .Some(text.clone())
+            if !shown { e.say_error(text) }
+        }
+        _ => if mine { e.screens.account.doing = .None }
+    }
+}
 
 pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match about {
         .Check => if move answer is .AccountStatus(status) { e.screens.account.status = .Some(status) }
         .Synced => if move answer is .SyncStatus(sync) { e.screens.account.sync = .Some(sync) }
+        .SignIn { attempt, .. } => signed_in(mut e, attempt == e.screens.account.attempt, move answer)
+        _ => ()
     }
 }
 
@@ -31,5 +91,23 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Started => { update(mut e, .Check); update(mut e, .Synced) }
         .Event(what) => if what is .SyncChanged { status } { e.screens.account.sync = .Some(status.clone()) }
         _ => ()
+    }
+}
+
+/// Google's own Sign in with Google button in its dark format, as Google's branding guidelines ask.
+pub fn google_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, h: f32, size: f32, w: nz.ui.kit.Len = .Hug) {
+    let over = u.is_over(key)
+    u.press(key, "Continue with Google", nz.ui.kit.Lay { w, h: .Px(h), radius: nz.ui.kit.ROUND, gap: 10.0, align: .Center, justify: .Center, pad: nz.ui.kit.Edges { left: 12.0, right: 16.0 }, fill: nz.ui.kit.Ink { rgb: if over { 0x1f1f20 } else { 0x131314 } }, line: nz.ui.kit.Ink { rgb: 0x8e918f } }, nz.ui.kit.Hit<nz.ui.Msg> {}, sign_in(.Google)) { mut u =>
+        nz.ui.marks.mark(mut u, .Google, 18.0, nz.ui.kit.FG)
+        u.label("Continue with Google", size: size, weight: .Medium, ink: nz.ui.kit.Ink { rgb: 0xe3e3e3 })
+    }
+}
+
+/// The row while the browser signs in.
+pub fn waiting(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, h: f32) {
+    u.row(key, w: .Fill, h: .Px(h), gap: 10.0, align: .Center) { mut u =>
+        u.spinner(16.0)
+        u.label("Continue in your browser…", fit: .Cut)
+        u.button("cancel-sign-in", "Cancel", me(.Cancel), pill: true)
     }
 }

@@ -1,0 +1,241 @@
+/// Save as a template: its name, which shots wait for new footage, and what stays or goes.
+namespace nz.ui.save_template
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {
+    /// The project it is about, by its file, while the dialog is open.
+    pub path: Option<str> = .None
+    suggested: str = ""
+    /// The name as typed; None while the suggested one stands.
+    typed: Option<str> = .None
+    pub plan: Option<nz.mcp.templates.TemplatePlan> = .None
+    /// The shots left empty, by their places in the plan, and what belongs in each.
+    pub empty: Vec<u64> = []
+    names: Vec<str> = []
+    pub error: Option<str> = .None
+    pub busy: bool = false
+}
+
+pub enum Msg {
+    Open { path: str, name: str }
+    Close
+    Planned { path: str }
+    Name { text: str }
+    Check { at: u64, on: bool }
+    Shot { at: u64, text: str }
+    Save
+    Saved { path: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SaveTemplate(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.save_template.path is .Some(_) }
+
+priv const MOST: u64 = 80
+
+priv fn own(e: nz.ui.Editor, name: str) -> bool { if e.screens.templates.list is .Some(all) { all.any({ t => !t.built_in && std.text.lower(t.name) == std.text.lower(name) }) } else { false } }
+
+/// `name`, or with the first number that makes it free among the person's templates.
+pub fn free_name(e: nz.ui.Editor, name: str) -> str {
+    if !own(e, name) { return name.clone() }
+    let n: u64 = 2
+    while own(e, "$name $n") { n += 1 }
+    "$name $n"
+}
+
+/// Saving a video made from a template must not replace it by default; its name typed here does, and says so.
+pub fn name(e: nz.ui.Editor) -> str { let s: view State = e.screens.save_template; s.typed ?? free_name(e, s.suggested) }
+
+/// Why it cannot be saved now.
+pub fn blocked(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.save_template
+    if std.text.trim(name(e)) == "" { return .Some("Give the template a name") }
+    let .Some(plan) = s.plan else { return .Some("Reading the project") }
+    if plan.clips.is_empty() { return .Some("The project has no video or picture") }
+    if s.empty.is_empty() { return .Some("Check at least one shot, so there is a place for new footage") }
+    if s.busy { .Some("Saving the template") } else { .None }
+}
+
+priv fn open(mut e: nz.ui.Editor, path: str, called: str) {
+    e.screens.save_template = State { path: .Some(path.clone()), suggested: called.clone() }
+    nz.ui.templates.load(mut e)
+    e.ask_app(.TemplatePlan { path: path.clone() }, me(.Planned { path: path.clone() }))
+}
+
+priv fn save(mut e: nz.ui.Editor) {
+    if blocked(e) is .Some(_) { return }
+    let called = "${std.text.trim(name(e))}"
+    let s: view State = e.screens.save_template
+    let (.Some(path), .Some(plan)) = (s.path.clone(), s.plan.clone()) else { return }
+    let shots: Vec<nz.mcp.templates.EmptyClip> = []
+    for i in 0..plan.clips.len() {
+        if !s.empty.contains(i) { continue }
+        let text = "${std.text.trim(s.names[i])}"
+        shots.push(nz.mcp.templates.EmptyClip { clip_id: plan.clips[i].clip_ids[0].clone(), name: if text == "" { .None } else { .Some(text) } })
+    }
+    let replace = own(e, called)
+    e.screens.save_template.busy = true
+    e.screens.save_template.error = .None
+    e.ask_app(.SaveTemplate { path: path.clone(), name: called, empty: move shots, replace }, me(.Saved { path }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open { path, name } => open(mut e, path, name)
+        .Close => e.screens.save_template = State {}
+        .Name { text } => e.screens.save_template.typed = .Some(nz.ui.style.page.short(text, MOST))
+        .Check { at, on } => { e.screens.save_template.empty.retain { i => i != at }; if on { e.screens.save_template.empty.push(at) } }
+        .Shot { at, text } => if at < e.screens.save_template.names.len() { e.screens.save_template.names[at] = nz.ui.style.page.short(text, MOST) }
+        .Save => save(mut e)
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Planned { path } => {
+            if e.screens.save_template.path != .Some(path) { return }
+            match move answer {
+                .TemplatePlan(plan) => {
+                    e.screens.save_template.empty = []
+                    for i in 0..plan.clips.len() { if plan.clips[i].empty { e.screens.save_template.empty.push(i) } }
+                    e.screens.save_template.names = [c.shot_name.clone() ?? "" for c in plan.clips]
+                    e.screens.save_template.plan = .Some(plan)
+                }
+                .Failed { message } => e.screens.save_template.error = .Some(nz.ui.plain.text(message))
+                _ => ()
+            }
+        }
+        .Saved { path } => {
+            let here = e.screens.save_template.path == .Some(path)
+            match move answer {
+                .SaveTemplate(t) => {
+                    if here { e.screens.save_template = State {} }
+                    nz.ui.templates.load(mut e)
+                    e.cmds.toast("Saved “${t.name}” as a template", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Show", nz.ui.templates.me(.Show { id: t.id.clone() }))) })
+                }
+                .Failed { message } => if here { e.screens.save_template.busy = false; e.screens.save_template.error = .Some(nz.ui.plain.text(message)) }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .SaveTemplate { path } => {
+            let called = if nz.ui.projects.entry(e, path) is .Some(p) { p.name } else { nz.ui.opening.project_name(path) }
+            open(mut e, path, called)
+        }
+        .Command { id } => if id == "saveTemplate" { if e.snap is .Some(s) { let (path, called) = (s.path.clone(), s.project.name.clone()); open(mut e, path, called) } }
+        _ => ()
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.save_template
+    let (ww, wh) = u.size()
+    let w = std.num.min<f32>(520.0, ww - 48.0)
+    let inner = w - 48.0
+    let small = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+    let called = name(e)
+    let shown = "${std.text.trim(called)}"
+    let taken = own(e, shown)
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Save))]
+    u.dialog("save-as-template", "Save as a template", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, scrim: 0.55, focus: "template-called" }) { mut u =>
+        nz.ui.learn.titled(mut u, "Save as a template", "save-template-close", inner, me(.Close))
+        u.label("Name", small)
+        u.shape("name-gap", w: .Fill, h: .Px(6.0))
+        u.field("template-called", "Name", called, nz.ui.kit.FieldLook { whole: true, pad: nz.ui.kit.Edges { left: 11.0, right: 11.0 } }, move keys) { t => me(.Name { text: t.clone() }) }
+        if taken { u.row("replaces", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u => u.icon(nz.ui.icons.TRIANGLE_ALERT, size: 13.0, ink: nz.ui.kit.WARN); u.label("This replaces your template “$shown”.", size: 12.0, fit: .Cut) } }
+        u.row("footage", w: .Fill, align: .Baseline, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+            u.label("New footage each time", weight: .Semibold, heading: true)
+            u.space()
+            if s.plan is .Some(p) { if p.clips.len() > 0 { u.label("${s.empty.len()} of ${p.clips.len()}", nz.ui.kit.Type { tabular: true, ..small }) } }
+        }
+        u.col("footage-says", w: .Fill, pad: nz.ui.kit.Edges { top: 2.0, bottom: 8.0 }) { mut u => u.label("Checked shots are left empty. Name what belongs there, so you know what to film.", nz.ui.kit.Type { fit: .Wrap, ..small }) }
+        let rest = 44.0 + 53.0 + (if taken { 21.0 } else { 0.0 }) + 63.25 + 52.0 + keeps_h(mut u, s, inner) + (if s.error is .Some(_) { 72.0 } else { 0.0 })
+        let most = std.num.max<f32>(88.0, wh - 48.0 - 48.0 - rest)
+        shots(mut u, s, inner, most)
+        if s.plan is .Some(p) { keeps(mut u, p) }
+        if s.error is .Some(why) { u.col("save-error", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => u.notice("save-problem", why) { mut _u => } } }
+        u.row("save-foot", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+            u.button("cancel-template", "Cancel", me(.Close), pill: true)
+            u.button("save-the-template", if s.busy { "Saving…" } else if taken { "Replace template" } else { "Save template" }, me(.Save), look: .Primary, pill: true, off: blocked(e))
+        }
+    }
+}
+
+priv const ROW: f32 = 48.0
+
+priv fn shots(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, w: f32, most: f32) {
+    let n: u64 = if s.plan is .Some(p) { p.clips.len() } else { 3 }
+    let tall = std.num.clamp<f32>(n.to_f32() * ROW, 88.0, most)
+    u.stack("shots-at", w: .Fill, h: .Px(tall)) { mut u =>
+        u.put("shots-in", nz.ui.kit.Spot { x: -8.0, y: 0.0, w: w + 16.0, h: tall }, nz.ui.kit.Lay {}) { mut u =>
+            u.scroll("shots", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u =>
+                let .Some(p) = s.plan else {
+                    if s.error is .None { for i in 0..3u64 { u.col("wait-$i", w: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, bottom: 4.0 }) { mut u => u.skeleton("box", .Fill, .Px(44.0), 8.0) } } }
+                    return
+                }
+                let heights: Vec<f32> = [ROW for _ in p.clips]
+                u.long_list("clips", heights, 0.0) { mut u, i => shot(mut u, s, p.clips[i], i) }
+            }
+        }
+    }
+}
+
+priv fn shot(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, c: nz.mcp.templates.PlannedClip, i: u64) {
+    let on = s.empty.contains(i)
+    let before: u64 = 0
+    for k in s.empty { if k < i { before += 1 } }
+    let when = "${nz.ui.time.format_duration(c.duration_us)} at ${nz.ui.time.clock(c.start_us)}"
+    let look = nz.ui.kit.Type { size: 11.0, tabular: true, ink: nz.ui.kit.MUTED }
+    u.row("shot-$i", w: .Fill, h: .Px(ROW), gap: 12.0, align: .Center, pad: nz.ui.kit.pad(8.0, 4.0)) { mut u =>
+        u.checkbox("new", "${c.name}, $when, is new each time", on, me(.Check { at: i, on: !on }), bare: true)
+        let picture = nz.ui.pictures.thumb(c.asset_id)
+        let shown = u.has_picture(picture)
+        if shown { u.stack("thumb", w: .Px(36.0), h: .Px(36.0), radius: 6.0, clip: true, fill: nz.ui.kit.STAGE) { mut u => u.cropped("picture", picture, 36.0, 36.0) } } else if !u.has_none(picture) { u.want(picture) }
+        u.col("words", w: .Fill) { mut u =>
+            if on { u.field("belongs", "What belongs in the shot of ${c.name}", if i < s.names.len() { s.names[i] } else { "" }, nz.ui.kit.FieldLook { hint: "Shot ${before + 1}", h: 24.0, radius: 6.0, pad: nz.ui.kit.Edges { left: 7.0, right: 7.0 } }, []) { t => me(.Shot { at: i, text: t.clone() }) } }
+            else { u.row("stays", h: .Px(24.0), align: .Center) { mut u => u.label("Stays in the template") } }
+            u.row("where", w: .Fill, gap: 4.0) { mut u =>
+                let wide = std.f32.ceil(u.width_of("· $when", look)) + 1.0
+                u.label(c.name, nz.ui.kit.Type { max_w: std.num.max<f32>(u.room() - wide - 4.0, 30.0), ..look })
+                u.label("· $when", look)
+            }
+        }
+    }
+}
+
+priv fn left(line: str) -> str { if line == "" { "Left out: " } else { let first = line.next_grapheme(0); "Left out: ${std.text.lower("${line[0..first]}")}${line[first..line.len()]}" } }
+
+priv const LINE: nz.ui.kit.Setting = nz.ui.kit.Setting { size: 12.0, line: 15.0 }
+
+priv fn staying(p: nz.mcp.templates.TemplatePlan) -> Vec<nz.ui.kit.Stretch> { [nz.ui.kit.Stretch { text: "Stays: ", ink: nz.ui.kit.MUTED }, nz.ui.kit.Stretch { text: std.text.join(p.stays, ", ") }] }
+
+/// How tall `keeps` comes out.
+priv fn keeps_h(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, w: f32) -> f32 {
+    let .Some(p) = s.plan else { return 0.0 }
+    let h: f32 = 10.0
+    if p.stays.len() > 0 { h += u.mixed_h(staying(p), w, LINE) + 6.0 }
+    for l in p.left_out { h += u.mixed_h([nz.ui.kit.Stretch { text: left(l) }], w - 20.0, LINE) + 6.0 }
+    if h > 10.0 { h } else { 0.0 }
+}
+
+/// What the template keeps of the project, and what it leaves out.
+priv fn keeps(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.templates.TemplatePlan) {
+    if p.stays.is_empty() && p.left_out.is_empty() { return }
+    u.col("keeps", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+        let w = std.num.max<f32>(u.room(), 100.0)
+        if p.stays.len() > 0 { u.mixed("stays", staying(p), w, LINE) }
+        for i in 0..p.left_out.len() {
+            u.row("left-$i", w: .Fill, gap: 6.0) { mut u =>
+                u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.CIRCLE_MINUS, size: 14.0, ink: nz.ui.kit.MUTED) }
+                u.label(left(p.left_out[i]), size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            }
+        }
+    }
+}

@@ -1,0 +1,112 @@
+/// A template with its picture; a click starts a project of it. The cards of a group are one stop for Tab, and the arrows move by
+/// where they sit.
+namespace nz.ui.templates.card
+
+pub fn shot_count(t: nz.mcp.templates.TemplateInfo) -> str { nz.ui.beat_text.plural(t.shots.len(), "shot") }
+
+/// `group`: 0 for the person's own, 1 for Nuzky's.
+pub fn grid(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, all: Vec<nz.mcp.templates.TemplateInfo>, group: u64, w: f32) {
+    let (cols, card_w) = nz.ui.home.columns(u, w)
+    let ids: Vec<str> = [t.id.clone() for t in all]
+    let stop = all.find_index({ t => t.id == e.screens.templates.stops[group] }) ?? 0
+    u.col("grid-$group", w: .Fill, gap: nz.ui.home.GAP) { mut u =>
+        for r in 0..(all.len() + cols - 1) / cols {
+            u.row("row-$r", w: .Fill, gap: nz.ui.home.GAP) { mut u => for i in r * cols..std.num.min<u64>(all.len(), r * cols + cols) { draw_card(e, mut u, all[i], ids, i, cols, i == stop, card_w) } }
+        }
+    }
+}
+
+priv fn keys(t: nz.mcp.templates.TemplateInfo, ids: Vec<str>, at: u64, cols: u64, corner: Option<nz.ui.kit.Spot>) -> Vec<nz.ui.kit.Key<nz.ui.Msg>> {
+    let out: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
+    let (n, i, c) = (ids.len().to_i64(), at.to_i64(), cols.to_i64())
+    let steps: [(ui.KeyIn, i64); 6] = [(.Right, 1), (.Left, -1), (.Down, c), (.Up, -c), (.Home, -i), (.End, n - 1 - i)]
+    for (k, by) in steps { let to = std.num.clamp<i64>(i + by, 0, n - 1); out.push(nz.ui.kit.on_key<nz.ui.Msg>(k, nz.ui.templates.me(.Focus { id: ids[to.to_u64()].clone() }))) }
+    if !t.built_in && t.error is .None { out.push(nz.ui.kit.on_key<nz.ui.Msg>(.F { n: 2 }, nz.ui.templates.me(.StartRename { id: t.id.clone() }))) }
+    if corner is .Some(r) { out.push(nz.ui.kit.on_shift<nz.ui.Msg>(.F { n: 10 }, nz.ui.templates.me(.Menu { id: t.id.clone(), x: r.x + 12.0, y: r.y + 24.0 }))) }
+    out
+}
+
+/// The line under the name: its shape and song, or what keeps it from opening.
+priv fn meta(t: nz.mcp.templates.TemplateInfo) -> str {
+    if t.error is .Some(_) { return "Can't be opened" }
+    "${nz.ui.presets.format_label(t.width, t.height)}${if t.music is .Some(m) { ", music $m" } else { "" }}"
+}
+
+priv fn draw_card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.mcp.templates.TemplateInfo, ids: Vec<str>, at: u64, cols: u64, home: bool, w: f32) {
+    let s: view nz.ui.templates.State = e.screens.templates
+    let key = "template-${t.id}"
+    let h = w / nz.ui.home.card.BOX
+    let broken = t.error is .Some(_)
+    let opening = s.opening == .Some(t.id.clone())
+    let menu = u.has_menu("template") && s.menu == t.id
+    let lacks = std.text.join(t.missing, " ")
+    let says = "${t.name}, ${if broken { "can't be opened" } else { "${shot_count(t)}, ${nz.ui.time.format_length(t.duration_us)}, ${meta(t)}" }}${if lacks != "" { ", $lacks" } else { "" }}"
+    let why = if t.error is .Some(x) { nz.ui.plain.text(x) } else { std.text.join(t.missing, "\n") }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { tip: if why != "" { why } else { "Start a video from “${t.name}”" }, value: if opening { "opening" } else { "" }, bare: true, space: true, group: u.child_group("templates"), home, keys: keys(t, ids, at, cols, u.where_is(key)) }
+    let id = t.id.clone()
+    u.press(key, says, nz.ui.kit.Lay { w: .Px(w), h: .Px(h + nz.ui.home.card.UNDER) }, how, nz.ui.templates.me(.Start { id: id.clone() })) { mut u =>
+        let (over, focused) = (u.pointed(), u.has_keyboard())
+        u.col("template-in", w: .Fill, h: .Fill, gap: 10.0) { mut u =>
+            u.stack("box-at", w: .Px(w), h: .Px(h)) { mut u =>
+                if menu || focused { u.around(w, h, 10.0, 2.0) }
+                u.stack("box", w: .Px(w), h: .Px(h), radius: 10.0, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
+                    let picture = nz.ui.templates.poster(t.id)
+                    u.shape("ground", w: .Fill, h: .Fill, fill: nz.ui.kit.white(0.04))
+                    if u.has_picture(picture) { u.cropped("poster", picture, w, h, 0.3) } else if !broken && !u.has_none(picture) { u.want(picture) }
+                    if !broken { chips(mut u, t, w) }
+                    if opening {
+                        u.col("opening-at", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u =>
+                            u.row("opening", h: .Px(22.0), radius: 6.0, gap: 4.0, align: .Center, glass: true, fill: nz.ui.kit.black(0.65), pad: nz.ui.kit.pad(7.0, 0.0)) { mut u => u.spinner(11.0, nz.ui.kit.white(1.0)); u.label("Opening…", size: 11.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
+                        }
+                    }
+                    u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, glass: u.has_picture(picture), line: nz.ui.kit.white(if over { 0.35 } else { 0.07 }))
+                }
+            }
+            under(e, mut u, t, w, menu)
+        }
+    }
+    u.on_right_click { x, y => nz.ui.templates.me(.Menu { id: id.clone(), x, y }) }
+}
+
+/// How many shots it takes and its length, on the picture's bottom corners; the length goes over the other where both do not fit.
+priv fn chips(mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.mcp.templates.TemplateInfo, w: f32) {
+    let (shots, long) = (shot_count(t), nz.ui.time.format_time(t.duration_us, false))
+    let wraps = nz.ui.home.poster.chip_w(mut u, shots, false, false) + nz.ui.home.poster.chip_w(mut u, long, false, true) + 4.0 > w - 20.0
+    u.col("chips", w: .Fill, h: .Fill, justify: .End, gap: 4.0, pad: nz.ui.kit.pad(10.0, 10.0)) { mut u =>
+        if wraps { nz.ui.home.poster.chip(mut u, "length", long, .None, true) }
+        u.row("chip-row", w: .Fill, h: .Px(22.0), align: .Center) { mut u =>
+            nz.ui.home.poster.chip(mut u, "shots", shots)
+            if !wraps { u.space(); nz.ui.home.poster.chip(mut u, "length", long, .None, true) }
+        }
+    }
+}
+
+priv fn under(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.mcp.templates.TemplateInfo, w: f32, menu: bool) {
+    let s: view nz.ui.templates.State = e.screens.templates
+    let broken = t.error is .Some(_)
+    let look = nz.ui.kit.Type { size: 12.0, line: 15.0, tabular: true, ink: if broken { nz.ui.kit.DANGER } else { nz.ui.kit.MUTED } }
+    u.row("under", w: .Px(w), h: .Px(35.0), gap: 8.0, align: .Center) { mut u =>
+        u.col("words", w: .Px(w - 28.0), h: .Px(35.0), gap: 3.0, justify: .Center) { mut u =>
+            if s.renaming == .Some(t.id.clone()) {
+                u.field("template-name", "Template name", s.draft, nz.ui.kit.FieldLook { h: 24.0, radius: 6.0, whole: true, alarm: .Some(nz.ui.kit.ACCENT), pad: nz.ui.kit.Edges { left: 7.0, right: 7.0 } }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, nz.ui.templates.me(.EndRename { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, nz.ui.templates.me(.EndRename { keep: false }))]) { x => nz.ui.templates.me(.Draft { text: x.clone() }) }
+                u.on_leave("template-name", nz.ui.templates.me(.EndRename { keep: true }))
+            } else { u.label(t.name, size: 14.0, line: 17.0, weight: .Semibold, fit: .Cut) }
+            u.row("meta", w: .Fill, h: .Px(15.0), gap: 4.0, align: .Center) { mut u =>
+                if t.missing.len() > 0 { u.icon(nz.ui.icons.TRIANGLE_ALERT, size: 12.0, ink: nz.ui.kit.WARN) }
+                if t.missing.len() > 1 { u.label("${t.missing.len()} things missing here", nz.ui.kit.Type { fit: .Cut, ..look }) }
+                else if t.missing.len() == 1 { u.label(t.missing[0], nz.ui.kit.Type { fit: .Cut, ..look }) }
+                else if broken { u.label(meta(t), nz.ui.kit.Type { fit: .Cut, ..look }) }
+                else {
+                    u.label(nz.ui.presets.format_label(t.width, t.height), look)
+                    if t.music is .Some(m) { u.row("song", w: .Fill, h: .Px(15.0), gap: 4.0, align: .Center, pad: nz.ui.kit.Edges { left: 4.0 }) { mut u => u.icon(nz.ui.icons.MUSIC_2, size: 11.0, ink: nz.ui.kit.MUTED); u.label(m, nz.ui.kit.Type { fit: .Cut, ..look }) } }
+                }
+            }
+        }
+        let key = "template-more-${t.id}"
+        let (x, y): (f32, f32) = if u.where_is(key) is .Some(r) { (r.x, r.y + r.h + 4.0) } else { (0.0, 0.0) }
+        let lit = menu || u.is_over(key)
+        u.press(key, "More", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "More", pass: true }, nz.ui.templates.me(.Menu { id: t.id.clone(), x, y })) { mut u =>
+            u.icon(nz.ui.icons.ELLIPSIS, size: 16.0, ink: if lit { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+        }
+    }
+}
