@@ -1,9 +1,36 @@
-/// What Nuzky keeps on the disk.
+/// What Nuzky keeps on disk, by group, and clearing the groups Nuzky makes again on its own. Clearing touches only the named
+/// folders of Nuzky's cache, never source media, projects or the data folder. It keeps what the open project uses, so the
+/// preview, waveforms and filmstrips go on as they were, and leaves work another Nuzky process is doing.
 namespace nz.app.storage
+
+/// The prepared 48 kHz sound with its peaks, loudness blocks, voice and background, cleaned and echo-free versions, and
+/// downloaded sounds not added yet.
+priv const SOUND: [str; 6] = ["pcm", "stems", "voice", "dereverb", "sounds", "speech"]
+/// Preview copies of heavy video, filmstrips, outlines of the person and of objects, measured eyes and camera motion, cover
+/// masks, project cards, pictures sent to agents and what agents are told the files show.
+priv const PICTURES: [str; 10] = ["proxy", "strips", "matte", "object", "eyes", "motion", "masks", "posters", "attachments", "looks"]
+priv const YOUTUBE: [str; 1] = ["youtube"]
+/// The sharper copies of enhanced clips, apart as they are large and take minutes to make again.
+priv const ENHANCED: [str; 1] = ["enhanced"]
+priv const HOUR_NS: i64 = 3_600_000_000_000
+/// A file being written is never removed under its writer; one left from a crash goes once it is this old.
+priv const UNFINISHED_AGE_NS: i64 = 24 * HOUR_NS
+/// What Nuzky prepares from a project's media, each file named after the one it was made from (`nz.engine.media.file_key`). One
+/// with another name, as the phone's filmstrips have, stays until the cache is cleared.
+priv const PREPARED: [str; 12] = ["pcm", "stems", "voice", "dereverb", "proxy", "strips", "matte", "held", "object", "eyes", "motion", "enhanced"]
+/// How long what was prepared for a deleted project stays, so one put back soon opens as it was.
+priv const UNUSED_AGE_NS: i64 = 14 * 24 * HOUR_NS
+/// How long a preview copy stays after the last project that shows its video was open (`nz.engine.proxy.used`).
+priv const COPY_UNUSED_AGE_NS: i64 = 30 * 24 * HOUR_NS
+/// All preview copies together take at most this, about three hours of video, and at most a tenth of the disk space there would
+/// be without them.
+priv const COPIES_AT_MOST: u64 = 20_000_000_000
+/// A copy used this recently may be open in another Nuzky process, as one an agent runs.
+priv const COPY_IN_USE_NS: i64 = HOUR_NS
 
 @derive(Copy, Eq, Show) pub enum StorageGroupId { Sound, Pictures, Youtube, Enhanced, Models, Data }
 
-@derive(Eq) pub struct StorageGroup {
+@derive(Eq, Show) pub struct StorageGroup {
     pub id: StorageGroupId
     pub bytes: u64
     /// Part of `bytes` that Clear keeps, as the open project uses it.
@@ -14,4 +41,402 @@ namespace nz.app.storage
     pub path: Option<str>
 }
 
-@derive(Eq) pub struct StorageUsage { pub groups: Vec<StorageGroup> }
+@derive(Eq, Show) pub struct StorageUsage { pub groups: Vec<StorageGroup> }
+
+/// Why a group cannot be cleared now, as a sentence that says what to do; the first one of a group is shown.
+@derive(Eq, Show) pub struct Blocked { pub group: StorageGroupId, pub reason: str }
+
+/// What may be using the cache now, as the app sees it.
+pub struct Busy {
+    /// The AI is editing the open project.
+    pub editing: bool
+    /// The kinds of the jobs that run, of the app and of the agents.
+    pub jobs: Vec<str>
+    /// A sound is downloading.
+    pub downloading_sound: bool
+    /// Video from YouTube is open.
+    pub youtube_open: bool
+}
+
+/// What measuring takes.
+pub bundle Measuring = { std.sys.Fs, nz.sys.Vars, nz.sys.Machine }
+
+/// What clearing takes.
+pub bundle Clearing = { Measuring, std.sys.Clock, std.Log }
+
+/// Why each group cannot be cleared while `busy`.
+pub fn blocked(busy: Busy) -> Vec<Blocked> {
+    let blocked: Vec<Blocked> = []
+    if busy.editing {
+        let groups: [StorageGroupId; 4] = [.Sound, .Pictures, .Youtube, .Enhanced]
+        for group in groups { blocked.push(Blocked { group, reason: "Wait for the AI to finish editing. It may be using these files." }) }
+    }
+    let worked: [StorageGroupId; 3] = [.Sound, .Pictures, .Enhanced]
+    for group in worked { if job_blocks(group, busy.jobs) is .Some(reason) { blocked.push(Blocked { group, reason: reason.clone() }) } }
+    if busy.downloading_sound { blocked.push(Blocked { group: .Sound, reason: "Wait for the sound to finish downloading." }) }
+    if busy.youtube_open {
+        let reason = "Close Video from YouTube first. It uses these downloads."
+        blocked.push(Blocked { group: .Youtube, reason: reason.clone() })
+        blocked.push(Blocked { group: .Sound, reason })
+    }
+    blocked
+}
+
+priv fn reason_of(blocked: [Blocked], group: StorageGroupId) -> Option<str> {
+    for one in blocked { if one.group == group { return .Some(one.reason.clone()) } }
+    .None
+}
+
+/// `STORAGE_BUSY:` with what to wait for, when something uses `group` now.
+pub fn check_free(group: StorageGroupId, blocked: [Blocked]) fails { nz.model.Error } {
+    if reason_of(blocked, group) is .Some(reason) { fail nz.model.Error.new("STORAGE_BUSY: $reason") }
+}
+
+/// What Nuzky keeps, by group, with what Clear keeps and why it cannot clear a group now.
+pub fn measure_all(state: nz.app.State, cache: str, blocked: [Blocked], keep: [str]) -> StorageUsage needs { Measuring } {
+    state.walking.with_mutex({ mut _ => usage(cache, blocked, keep) })
+}
+
+/// Clears `group` but what `keep` names and what is still being written, and returns the usage after it. Files another program
+/// holds open, as Windows refuses to remove, stay and are still counted.
+pub fn clear_group(state: nz.app.State, cache: str, group: StorageGroupId, blocked: [Blocked], keep: [str]) -> StorageUsage needs { Clearing } {
+    let (folders, name): (Vec<str>, str) = match group {
+        .Sound => (SOUND.to_vec(), "sound")
+        .Pictures => (PICTURES.to_vec(), "pictures")
+        .Youtube => (YOUTUBE.to_vec(), "youtube")
+        .Enhanced => (ENHANCED.to_vec(), "enhanced")
+        .Models | .Data => ([], "")
+    }
+    let left = state.walking.with_mutex({ mut _ =>
+        clear(cache, folders, keep)
+        usage(cache, blocked, keep)
+    })
+    std.Log.log(.Info, "action", "storage cleared $name")
+    left
+}
+
+/// A file may claim any time, so this stops at the longest there is.
+priv fn since(now: i64, at: i64) -> i64 { std.i64.saturating_sub(now, at) }
+
+/// A file prepared from the media with this key.
+priv struct Made { path: str, bytes: u64, at: i64, source: str }
+
+/// Removes what Nuzky prepared from media of projects deleted in Nuzky, once no project was seen using that media for
+/// `UNUSED_AGE_NS`, and files a crash left unfinished; answers the bytes that came free. Any project of `listed`, and any other
+/// opened on this computer, that names the media keeps it, in an unfinished AI edit or an earlier version too, and one that is
+/// away or damaged keeps what it was seen to use. Nothing goes while one of `listed` is neither readable nor recorded.
+pub fn sweep(state: nz.app.State, cache: str, listed: () -> Result<Vec<str>, nz.model.Error>) -> u64 needs { Clearing } fails { nz.model.Error } {
+    let (prepared, freed) = state.walking.with_mutex({ mut _ => crash_left(cache) })
+    let now = std.sys.Clock.wall().ns
+    let notes = nz.session.used.notes(cache)
+    if !notes.any({ note => since(now, note.at.ns) > UNUSED_AGE_NS }) { return freed }
+    let projects = listed()?
+    freed + state.walking.with_mutex({ mut _ => swept(cache, now, notes, prepared, projects)? })
+}
+
+/// Removes what a crash left unfinished, and answers what was prepared, with the bytes that came free.
+priv fn crash_left(cache: str) -> (Vec<Made>, u64) needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let now = std.sys.Clock.wall().ns
+    let prepared: Vec<Made> = []
+    let freed: u64 = 0
+    for folder in PREPARED {
+        for file in walk(nz.session.files.join(cache, folder)) {
+            match prepared_of(name_of(file.path)) {
+                .Some(.Unfinished) => if since(now, file.at) > UNFINISHED_AGE_NS { freed += remove(file.path, file.bytes) }
+                .Some(.From(source)) => prepared.push(Made { path: file.path.clone(), bytes: file.bytes, at: file.at, source: source.clone() })
+                .None => {}
+            }
+        }
+    }
+    (prepared, freed)
+}
+
+priv fn swept(cache: str, now: i64, notes: [nz.session.used.Note], prepared: [Made], listed: [str]) -> u64
+    needs { std.sys.Fs, std.Log, nz.sys.Machine } fails { nz.model.Error } {
+    let used = in_use(listed, nz.session.used.records(cache))?
+    let freed: u64 = 0
+    for note in notes {
+        if used.contains(note.media) || note.projects.any({ project => nz.session.files.exists(project) }) {
+            nz.session.used.still_used(cache, note.media)?
+        } else if since(now, note.at.ns) > UNUSED_AGE_NS {
+            for made in prepared { if made.source == note.media && made.at <= note.at.ns { freed += remove(made.path, made.bytes) } }
+            nz.session.used.forget(cache, note.media)
+        }
+    }
+    freed
+}
+
+/// The bytes that came free.
+priv fn remove(path: str, bytes: u64) -> u64 needs { std.sys.Fs, std.Log } {
+    match try nz.session.files.remove_file(path) {
+        .Ok(_) => bytes
+        .Err(e) => {
+            std.Log.warn("Kept $path: ${nz.session.files.io(e).message}")
+            0
+        }
+    }
+}
+
+/// Removes the preview copies no project used for `COPY_UNUSED_AGE_NS`, then the longest unused ones while all of them take more
+/// than their share of the disk; answers the bytes that came free. `keep` gives the names the open project uses (`kept`), asked
+/// again before each removal as another project may open meanwhile, and none when that is not known, which ends the removing.
+/// Copies being made or used within the last hour stay, as do those from a time ahead of the clock.
+pub fn trim_copies(state: nz.app.State, cache: str, keep: () -> Option<Vec<str>>) -> u64 needs { Clearing } {
+    let copies = nz.session.files.join(cache, "proxy")
+    let free = nz.mcp.model_download.free_bytes(copies) ?? std.u64.MAX / 2
+    trim(state, copies, { all => std.num.min(COPIES_AT_MOST, (free + all) / 10) }, { => keep() })
+}
+
+fn trim(state: nz.app.State, copies: str, at_most: (u64) -> u64, keep: () -> Option<Vec<str>>) -> u64 needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let now = std.sys.Clock.wall().ns
+    let found: Vec<Found> = []
+    for file in state.walking.with_mutex({ mut _ => walk(copies) }) { if prepared_of(name_of(file.path)) is .Some(.From(_)) { found.push(file.clone()) } }
+    found.sort_by({ a, b => if a.at == b.at { std.text.cmp(a.path, b.path) } else { a.at.cmp(b.at) } })
+    let left: u64 = 0
+    for file in found { left += file.bytes }
+    let most = at_most(left)
+    let freed: u64 = 0
+    for file in found {
+        let unused = since(now, file.at)
+        if unused < COPY_IN_USE_NS || unused < COPY_UNUSED_AGE_NS && left <= most { break }
+        let .Some(names) = keep() else { break }
+        let gone = state.walking.with_mutex({ mut _ => if starts_with_one(name_of(file.path), protected(copies, names)) { 0 } else { remove(file.path, file.bytes) } })
+        left -= gone
+        freed += gone
+    }
+    if freed > 0 { std.Log.info("freed $freed bytes of preview copies unused for the longest") }
+    freed
+}
+
+/// All media the projects use, by its key.
+priv fn in_use(listed: [str], records: [nz.session.used.Record]) -> Set<str> needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let used = std.Set.new<str>()
+    let projects = listed.to_vec()
+    for record in records { projects.push(record.project.clone()) }
+    for project in projects {
+        let (media, whole) = nz.session.used.media_of(project)
+        for one in media { let _ = used.insert(one.clone()) }
+        if whole { continue }
+        let real = real(project)
+        let .Some(at) = records.find_index({ record => record.project == project || record.project == real }) else {
+            fail nz.model.Error.new("$project cannot be read")
+        }
+        for one in records[at].media { let _ = used.insert(one.clone()) }
+    }
+    used
+}
+
+/// What the name of a file in the folders of `PREPARED` says, exactly as Nuzky writes it.
+@derive(Eq, Show) enum Prepared {
+    /// Made from the media with this key.
+    From(str)
+    /// Being written, or left by a crash.
+    Unfinished
+}
+
+/// A name with a space is one the Finder gave a copy.
+fn prepared_of(name: str) -> Option<Prepared> {
+    if name.contains(" ") { return .None }
+    let endings: [str; 8] = ["f32", "peaks", "blocks", "mp4", "png", "bin", "gain", "json"]
+    let start: u64 = 0
+    while start < name.len() && name.byte(start) == '.' { start += 1 }
+    let parts = name[start..name.len()].clone().split(".")
+    let source = source_of(parts[0])
+    if source is .None && parts.len() > 1 { source = source_of(parts[1]) }
+    let whole = name.split(".")
+    let ending = whole[whole.len() - 1].clone()
+    if ending == "part" { return if source is .Some(_) || name.starts_with(".nuzky-") { .Some(.Unfinished) } else { .None } }
+    if source is .Some(key) && endings.any({ one => one == ending }) { .Some(.From(key.clone())) } else { .None }
+}
+
+/// The key of the media that ends `part` when it is a whole `nz.engine.media.file_key`: size, time and path, or `missing` and
+/// path.
+priv fn source_of(part: str) -> Option<str> {
+    let pieces = part.split("-")
+    if pieces.len() < 2 { return .None }
+    let key = pieces[pieces.len() - 1].clone()
+    let known = if pieces.len() == 2 { pieces[0] == "missing" } else { digits(pieces[0]) && time(part[pieces[0].len() + 1..part.len() - key.len() - 1]) }
+    if known && key.len() == 16 && all_bytes(key, { b => b >= '0' && b <= '9' || b >= 'a' && b <= 'f' }) { .Some(key) } else { .None }
+}
+
+priv fn time(text: str) -> bool { text == "unknown" || digits(if text.starts_with("pre") { text[3..text.len()] } else { text }) }
+
+priv fn digits(text: str) -> bool { !text.is_empty() && all_bytes(text, { b => b >= '0' && b <= '9' }) }
+
+priv fn all_bytes(text: str, is_one: (u8) -> bool) -> bool {
+    for i in 0..text.len() { if !is_one(text.byte(i)) { return false } }
+    true
+}
+
+/// Whether a job of `kind` may read or write the group. A kind not named here may use every group, so a new kind of job is safe
+/// before anyone thinks of it.
+priv fn uses(kind: str, group: StorageGroupId) -> bool {
+    match kind {
+        "speech-model" | "models" | "vision-models" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice"
+        | "screen-recording" | "voiceover" | "signIn" | "account" | "soundSearch" | "library" => false
+        "audio" | "split" | "split-sound" | "speech" | "voice" | "dereverb" | "level" => group is .Sound
+        "enhance" | "enhance-look" | "cover-mask" | "cover-pick" | "faces" | "reframe" | "follow" => !(group is .Sound)
+        "proxy" | "matte" | "object" | "glance" | "eyes" | "stabilize" | "posters" | "thumbs" | "still" | "filmstrip" | "map" => group is .Pictures
+        _ => true
+    }
+}
+
+/// A running job that may read or write the group, named in the words the UI uses.
+priv fn job_blocks(group: StorageGroupId, kinds: [str]) -> Option<str> {
+    let .Some(at) = kinds.find_index({ kind => uses(kind, group) }) else { return .None }
+    let uses = match group { .Sound => "the prepared sound", .Enhanced => "these copies", _ => "these pictures" }
+    let what = match kinds[at] {
+        "export" | "cover-export" => "the export"
+        "captions" | "transcript" | "transcription" => "speech recognition"
+        "style" => "learning your style"
+        "audio" | "split" | "split-sound" | "speech" | "voice" | "dereverb" | "level" => "Nuzky to finish preparing the sound"
+        "proxy" => "the preview copy of your video"
+        "object" => "Nuzky to finish following the object"
+        "matte" | "glance" | "cover-mask" | "cover-pick" => "Nuzky to finish finding the person"
+        "eyes" => "Nuzky to finish measuring the eyes"
+        "stabilize" => "Nuzky to finish measuring the camera's motion"
+        "enhance" | "enhance-look" => "Nuzky to finish enhancing"
+        "map" => "Nuzky to finish looking at your videos"
+        "posters" | "thumbs" | "still" | "filmstrip" => "Nuzky to finish drawing the pictures"
+        _ => "the analysis"
+    }
+    .Some("Wait for $what${if what.starts_with("Nuzky") { "" } else { " to finish" }}. It uses $uses.")
+}
+
+/// The start of every cache file name made from the assets: their sound by id and file revision, their preview copy and person
+/// outlines by file revision. Both come from the engine's own paths, so they follow its naming.
+pub fn kept(cache: str, assets: [nz.model.Asset]) -> Vec<str> needs { std.sys.Fs } {
+    let keep: Vec<str> = []
+    for asset in assets {
+        if nz.engine.files.file_stem(nz.engine.audio.pcm_path(cache, asset)) is .Some(stem) { keep.push("$stem.") }
+        if asset.kind is .Audio { continue }
+        let proxy = name_of(nz.engine.proxy.proxy_path(cache, asset.path))
+        keep.push("${proxy.split(".")[0]}.")
+    }
+    keep
+}
+
+priv fn usage(cache: str, blocked: [Blocked], keep: [str]) -> StorageUsage needs { Measuring } {
+    let data = real(nz.session.store.data_dir())
+    let models = real(nz.analysis.models_dir())
+    let models_bytes = size(models)
+    let inside = std.path.is_under_in(std.path.host_flavor(), models, data)
+    let data_bytes = size(data)
+    let others = if inside { data_bytes - std.num.min(models_bytes, data_bytes) } else { data_bytes }
+    StorageUsage {
+        groups: [
+            cleared(.Sound, cache, SOUND, blocked, keep),
+            cleared(.Pictures, cache, PICTURES, blocked, keep),
+            cleared(.Youtube, cache, YOUTUBE, blocked, keep),
+            cleared(.Enhanced, cache, ENHANCED, blocked, keep),
+            StorageGroup { id: .Models, bytes: models_bytes, kept_bytes: 0, blocked: .None, path: .Some(models) },
+            StorageGroup { id: .Data, bytes: others, kept_bytes: 0, blocked: .None, path: .Some(data) },
+        ],
+    }
+}
+
+/// The folder itself may be a link (a moved Library folder); what is inside it is walked without following any.
+priv fn real(dir: str) -> str needs { nz.sys.Machine } {
+    let found: Option<str> = try nz.sys.Machine.real_path(dir)
+    found ?? dir.clone()
+}
+
+priv fn cleared(id: StorageGroupId, cache: str, folders: [str], blocked: [Blocked], keep: [str]) -> StorageGroup needs { std.sys.Fs } {
+    let (bytes, kept_bytes) = measure(cache, folders, keep)
+    StorageGroup { id, bytes, kept_bytes, blocked: reason_of(blocked, id), path: .None }
+}
+
+/// Bytes in `folders` of the cache, and those of them clearing keeps.
+fn measure(cache: str, folders: [str], keep: [str]) -> (u64, u64) needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    let kept: u64 = 0
+    for folder in folders {
+        for file in walk(nz.session.files.join(cache, folder)) {
+            bytes += file.bytes
+            if starts_with_one(name_of(file.path), keep) { kept += file.bytes }
+        }
+    }
+    (bytes, kept)
+}
+
+priv fn starts_with_one(name: str, starts: [str]) -> bool { starts.any({ start => name.starts_with(start) }) }
+
+/// Removes every file in `folders` of the cache but those starting with a `keep` prefix, those whose lock another writer holds,
+/// lock files and files still being written. Errors leave a file where it is. The folders themselves stay, as writers expect
+/// them.
+fn clear(cache: str, folders: [str], keep: [str]) needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let now = std.sys.Clock.wall().ns
+    for folder in folders {
+        let root = nz.session.files.join(cache, folder)
+        let protected = protected(root, keep)
+        let dirs: Vec<str> = []
+        for file in walk_with_dirs(root, mut dirs) {
+            let name = name_of(file.path)
+            let unfinished = (name.contains(".part") || name.ends_with(".tmp")) && since(now, file.at) < UNFINISHED_AGE_NS
+            if name.ends_with(".lock") || unfinished || starts_with_one(name, protected) { continue }
+            let _ = remove(file.path, file.bytes)
+        }
+        dirs.reverse()
+        for dir in dirs { std.sys.Fs.remove(dir) ?? () }
+    }
+}
+
+/// `keep`, and the start of the files whose lock in `dir` is held, by a job of this app or another Nuzky process. A lock
+/// `X.f32.lock` guards `X.f32` and what is made beside it, as its peaks `X.p1.peaks`.
+priv fn protected(dir: str, keep: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let protected = keep.to_vec()
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if !entry.name.ends_with(".lock") || !is_held(nz.session.files.join(dir, entry.name)) { continue }
+        let target = entry.name[0..entry.name.len() - 5].clone()
+        protected.push((nz.engine.files.file_stem(target) ?? target).to_owned())
+    }
+    protected
+}
+
+priv fn is_held(lock: str) -> bool needs { std.sys.Fs } {
+    let file: std.os.Fd = std.sys.Fs.open(lock, std.sys.OpenHow.ReadWrite) catch { _ => return false }
+    defer std.sys.Fs.close_quiet(move file)
+    match try std.sys.Fs.lock(file, std.os.FlockMode.ExclusiveNonBlocking) { .Ok(_) => false, .Err(e) => e.kind is .WouldBlock }
+}
+
+priv fn name_of(path: str) -> str { (nz.session.files.file_name(path) ?? "").to_owned() }
+
+/// The bytes of every file under `dir`.
+pub fn size(dir: str) -> u64 needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    for file in walk(dir) { bytes += file.bytes }
+    bytes
+}
+
+/// A file, and when it was last changed in nanoseconds since 1970.
+@derive(Eq, Show) priv struct Found { path: str, bytes: u64, at: i64 }
+
+priv fn walk(dir: str) -> Vec<Found> needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    walk_with_dirs(dir, mut dirs)
+}
+
+/// Every regular file under `dir`, adding the folders under it to `dirs`, each after the one it is in. Links are neither followed
+/// nor reported, so nothing outside `dir` is reached; nor is `dir` itself when it is a link.
+priv fn walk_with_dirs(dir: str, mut dirs: Vec<str>) -> Vec<Found> needs { std.sys.Fs } {
+    let files: Vec<Found> = []
+    if !((try std.sys.Fs.lstat(dir)) is .Ok(about) && about.kind is .Dir) { return files }
+    look_in(dir, mut files, mut dirs)
+    let next: u64 = 0
+    while next < dirs.len() {
+        look_in(dirs[next].clone(), mut files, mut dirs)
+        next += 1
+    }
+    files
+}
+
+priv fn look_in(dir: str, mut files: Vec<Found>, mut dirs: Vec<str>) needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let path = nz.session.files.join(dir, entry.name)
+        match entry.kind {
+            .Dir => dirs.push(path)
+            .File => if (try std.sys.Fs.lstat(path)) is .Ok(about) { files.push(Found { path, bytes: about.len, at: about.modified.ns }) }
+            _ => {}
+        }
+    }
+}
