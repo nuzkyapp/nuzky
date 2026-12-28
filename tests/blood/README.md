@@ -14,6 +14,7 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. The journeys of `
 
 - `app.py` starts the app and speaks to `blood/shell/drive.blood`.
 - `rig.py` has `Person` (what somebody does and sees), `Agent` (an agent of their own over `nuzky mcp`), pictures and sound compared, and servers in the place of the network.
+- `window.m` runs the app's own native code for windows and the menu bar over Blood's window code, in windows nobody sees; the journey `window` builds it with `clang`. `bugs.py` has the app meet bugs of its own.
 - A journey is a function with `@journey("what it proves")` in one of the files `run.py` lists. It presses what a person presses where that is what it proves, and otherwise asks the app with `req`, as its panels do.
 
 ## Where each flow of tests/e2e is covered
