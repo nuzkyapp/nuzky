@@ -12,6 +12,7 @@ Package {
     test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "image", source: .Blood },
+        Dep { name: "nz.analysis", allow_ffi: true },
         Dep { name: "nz.engine", allow_ffi: true },
         Dep { name: "nz.ff", allow_ffi: true },
         Dep { name: "nz.foreign", allow_ffi: true },
@@ -21,13 +22,16 @@ Package {
         Dep { name: "nz.serde", caps: [] },
         Dep { name: "nz.sys", allow_ffi: true },
         Dep { name: "nz.text", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
     ]
     ffi: Ffi {
-        symbols: ["nz_ort_*", "nz_vision_*", "sinf", "cosf", "atan2f", "expf", "hypotf"]
+        symbols: ["nz_ort_*", "nz_vision_*", "nz_espeak_*", "sinf", "cosf", "atan2f", "expf", "hypotf", "logf", "log1pf", "powf", "tanhf", "sin", "cos"]
         common: Link {
-            c_sources: ["native/ort.c", "native/files.c"]
+            c_sources: ["native/ort.c", "native/files.c", "native/espeak.c"]
             include_dirs: ["vendor/include"]
             c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["espeak-ng", "ucd"]
+            lib_dirs: ["vendor/lib"]
         }
     }
 }

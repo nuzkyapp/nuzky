@@ -1,0 +1,362 @@
+/// Written text as a voice reads it: pieces it says in one breath, their words, and the phonemes of each word from eSpeak
+/// NG's rules, in the order the voice models take them.
+namespace nz.vision.speak.words
+
+/// A piece of the text said at once, and whether a new paragraph starts after it.
+struct Piece { text: view str, ends_paragraph: bool }
+
+/// What a voice says one after another: the phonemes of a word, a pause mark such as a comma, or the space between words.
+@derive(Eq, Show)
+struct Sound {
+    phonemes: str
+    /// Which word of the piece it belongs to; none for marks and spaces.
+    word: Option<u64>
+}
+
+/// How much of a text a voice says at once, in characters.
+@derive(Copy)
+struct Breath {
+    /// Shorter sentences are read together with the next one of their paragraph: the voices say a few at once best.
+    fill: u64
+    /// But not past this. Longer sentences are read in parts, broken where they pause.
+    longest: u64
+}
+
+priv fn is_mark(c: u32) -> bool { c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':' || c == '…' }
+
+/// Czech abbreviations a name or a number follows, so the dot after them ends no sentence.
+priv const CZECH_SHORT: str = "dr ing mgr bc prof doc judr mudr phdr např tj tzv mj ul nám č čp str sv tel max min cca resp popř příp vč hl obr kap čl odst r s o a"
+
+/// The same in English, where a name follows, and those only a number does.
+priv const ENGLISH_SHORT: str = "mr mrs ms dr prof st mt ft gen sen rep gov lt col sgt capt rev hon vs"
+priv const ENGLISH_BEFORE_NUMBER: str = "no nos vol fig p pp ch sec art approx est"
+
+/// Whether the word is one of those in `known`, which are parted by spaces.
+fn among(known: str, word: str) -> bool {
+    for one in std.text.split_views(known, " ") { if one == word { return true } }
+    false
+}
+
+/// Whether every character of `text` is one.
+fn every(text: str, is: (u32) -> bool) -> bool {
+    for c in text.chars() { if !is(c) { return false } }
+    true
+}
+
+/// Whether a character of `text` is one.
+fn any(text: str, is: (u32) -> bool) -> bool {
+    for c in text.chars() { if is(c) { return true } }
+    false
+}
+
+fn first_char(text: str) -> Option<u32> { if text.is_empty() { .None } else { .Some(text.decode_char(0).c) } }
+
+fn count_chars(text: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) { if b & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+/// Whether the sentence goes on after the dot `before` ends with: after an abbreviation, in Czech in a date, such as 24. 12.
+/// 2026, and in English after an initial, as in J. Smith or U.S. Army.
+priv fn goes_on(before: str, after: str, language: str) -> bool {
+    let start = nz.unicode.trim_end(before)
+    if !start.ends_with(".") { return false }
+    let whole: view str = start[0..start.len() - 1]
+    let word: view str = whole[last_part(whole)..whole.len()]
+    let digit = if first_char(nz.unicode.trim_start(after)) is .Some(c) { c >= '0' && c <= '9' } else { false }
+    let small = nz.unicode.to_lowercase(word)
+    match language {
+        "cs" => word.len() >= 1 && word.len() <= 2 && every(word, { c => c >= '0' && c <= '9' }) && digit || among(CZECH_SHORT, small)
+        "en" => {
+            let initial = word.len() == 1 && word != "I" && every(word, { c => c < 128 && nz.unicode.char.is_alphabetic(c) })
+            initial || among(ENGLISH_SHORT, small) || digit && among(ENGLISH_BEFORE_NUMBER, small)
+        }
+        _ => false
+    }
+}
+
+/// Where what follows the last space, bracket or dot of `text` starts.
+priv fn last_part(text: str) -> u64 {
+    let (at, from_): (u64, u64) = (0, 0)
+    while at < text.len() {
+        let next = text.decode_char(at)
+        at += next.len
+        if next.c == '(' || next.c == '.' || nz.unicode.char.is_whitespace(next.c) { from_ = at }
+    }
+    from_
+}
+
+/// The sentences of `text` in `language`, short ones together.
+fn pieces(text: view str, language: str, breath: Breath) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    let from_: u64 = 0
+    while from_ <= text.len() {
+        let to = std.text.find_byte_from(text, from_, { b => b == '\n' || b == '\r' }) ?? text.len()
+        let whole: view str = text[from_..to]
+        let paragraph: view str = nz.unicode.trim(whole)
+        from_ = to + 1
+        if paragraph.is_empty() { continue }
+        let start: u64 = 0
+        let ends = sentence_ends(paragraph, language)
+        for i in 0..ends.len() {
+            let end = ends[i]
+            let short_yet = trimmed_length(paragraph[start..end]) < breath.fill
+            if short_yet && i + 1 < ends.len() && trimmed_length(paragraph[start..ends[i + 1]]) <= breath.longest { continue }
+            for part in short(paragraph[start..end], language, breath.longest) { pieces.push(Piece { text: part, ends_paragraph: false }) }
+            start = end
+        }
+        if !pieces.is_empty() { pieces[pieces.len() - 1].ends_paragraph = true }
+    }
+    pieces
+}
+
+priv fn trimmed_length(text: str) -> u64 { count_chars(nz.unicode.trim(text)) }
+
+priv fn ends_sentence(c: u32) -> bool { c == '.' || c == '!' || c == '?' || c == '…' }
+
+priv fn closes(c: u32) -> bool {
+    is_mark(c) || c == '"' || c == '”' || c == '“' || c == '’' || c == '\'' || c == ')' || c == '»' || c == '«'
+}
+
+/// Where the sentences of a paragraph end. A dot ends one only before a capital, a digit or a quote, so "approx. five" stays
+/// whole.
+priv fn sentence_ends(text: str, language: str) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let mark = text.decode_char(at)
+        at += mark.len
+        if !ends_sentence(mark.c) { continue }
+        while at < text.len() && closes(text.decode_char(at).c) { at += text.decode_char(at).len }
+        if at >= text.len() { break }
+        if !nz.unicode.char.is_whitespace(text.decode_char(at).c) { continue }
+        let starts = if first_char(nz.unicode.trim_start(text[at..text.len()])) is .Some(c) { !nz.unicode.char.is_lowercase(c) } else { false }
+        if mark.c != '.' || starts && !goes_on(text[0..at], text[at..text.len()], language) { ends.push(at) }
+    }
+    ends.push(text.len())
+    ends
+}
+
+/// The same text in shorter pieces, about halves.
+fn Piece.halves(p: Piece, language: str) -> Vec<Piece> {
+    let parts = short(p.text, language, (count_chars(p.text) + 1) / 2 + 1)
+    let pieces: Vec<Piece> = []
+    for i in 0..parts.len() { pieces.push(Piece { text: parts[i], ends_paragraph: p.ends_paragraph && i + 1 == parts.len() }) }
+    pieces
+}
+
+/// `sentence` in parts of at most `longest` characters, broken after a comma or another pause where there is one, else
+/// between words.
+priv fn short(sentence: view str, language: str, longest: u64) -> Vec<view str> {
+    let parts: Vec<view str> = []
+    let rest: view str = nz.unicode.trim(sentence)
+    while count_chars(rest) > longest {
+        let (at, last, pause): (u64, Option<u64>, Option<u64>) = (0, .None, .None)
+        let reach = byte_of(rest, longest)
+        while at < reach {
+            let next = rest.decode_char(at)
+            if at > 0 && nz.unicode.char.is_whitespace(next.c) {
+                last = .Some(at)
+                if at > reach / 3 && is_mark(last_char(rest[0..at])) && !goes_on(rest[0..at], rest[at..rest.len()], language) { pause = .Some(at) }
+            }
+            at += next.len
+        }
+        let cut = pause ?? last ?? reach
+        let part: view str = nz.unicode.trim(rest[0..cut])
+        if !part.is_empty() { parts.push(part) }
+        rest = nz.unicode.trim(rest[cut..rest.len()])
+    }
+    if !rest.is_empty() { parts.push(rest) }
+    parts
+}
+
+/// Where the character `n` of `text` starts.
+priv fn byte_of(text: str, n: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 0..n {
+        if at >= text.len() { break }
+        at += text.decode_char(at).len
+    }
+    at
+}
+
+/// The last character; 0 for no text.
+fn last_char(text: str) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    let at = text.len()
+    while at > 0 {
+        at -= 1
+        if bytes[at] & 0xc0 != 0x80 { return text.decode_char(at).c }
+    }
+    0
+}
+
+/// Reads one language aloud as phonemes.
+struct Reader { priv language: str, priv data: str }
+
+fn Reader.new(language: str, data: str) -> Reader needs { std.sys.Fs, std.sys.Random, nz.vision.native.Data } fails { nz.engine.Error } {
+    Reader { language: language.clone(), data: pronunciations(data)? }
+}
+
+/// The words of `piece` as they are written, and what the voice says. Of words said as one, such as "of the", the first has
+/// the sound.
+fn Reader.read(r: Reader, piece: str) -> (Vec<str>, Vec<Sound>) needs { nz.vision.native.Espeak } fails { nz.engine.Error } {
+    let text: Vec<u32> = []
+    for c in piece.chars() {
+        let letter: u32 = c
+        text.push(letter)
+    }
+    let written = written_words(text)
+    let (words, sounds): (Vec<str>, Vec<Sound>) = ([], [])
+    let (next, after): (u64, u64) = (0, 0)
+    for part in r.said(piece)? {
+        let index: u64 = 0
+        while index + 1 < written.len() && written[index + 1].0 <= part.at { index += 1 }
+        mark(mut sounds, text, after, part.at)
+        after = std.num.max(after, part.at + part.length)
+        while next <= index && next < written.len() {
+            write(mut words, written[next].1)
+            next += 1
+        }
+        let phonemes = without_flags(part.phonemes)
+        if phonemes.is_empty() { continue }
+        if !sounds.is_empty() && sounds[sounds.len() - 1].phonemes != " " { sounds.push(Sound { phonemes: " ", word: .None }) }
+        sounds.push(Sound { phonemes, word: if words.is_empty() { .None } else { .Some(words.len() - 1) } })
+    }
+    mark(mut sounds, text, after, text.len())
+    while next < written.len() {
+        write(mut words, written[next].1)
+        next += 1
+    }
+    (words, sounds)
+}
+
+/// The words of a text with the character each starts at.
+priv fn written_words(text: [u32]) -> Vec<(u64, str)> {
+    let words: Vec<(u64, str)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        if nz.unicode.char.is_whitespace(text[at]) {
+            at += 1
+            continue
+        }
+        let (from_, word) = (at, "")
+        while at < text.len() && !nz.unicode.char.is_whitespace(text[at]) {
+            std.text.push_scalar(mut word, text[at])
+            at += 1
+        }
+        words.push((from_, word))
+    }
+    words
+}
+
+/// A word as eSpeak NG says it, and the characters of the text it is said for.
+priv struct Part { phonemes: str, at: u64, length: u64 }
+
+priv fn Reader.said(r: Reader, piece: str) -> Vec<Part> needs { nz.vision.native.Espeak } fails { nz.engine.Error } {
+    let plain = ""
+    // eSpeak NG would take these for commands, or for the end of the text.
+    for c in piece.chars() { std.text.push_scalar(mut plain, if c < ' ' && c != '\n' && c != '\r' && c != '\t' { ' ' } else { c }) }
+    let (bytes, numbers): (u64, u64) = (piece.len() * 16 + 1024, piece.len() * 4 + 64)
+    while true {
+        let phonemes = std.Vec.zeroed_u8(bytes)
+        let places = std.Vec.filled<i32>(numbers, 0)
+        let found: [u64; 2] = [0, 0]
+        let code: i32 = 0
+        provide { std.mem.Arena } {
+            code = nz.vision.native.Espeak.read(
+                nz.vision.net.c_text(r.data)?, nz.vision.net.c_text(r.language)?, nz.vision.net.c_text(plain)?, mut phonemes.view_of_mut(), mut places.view_of_mut(),
+                mut found,
+            )
+        }
+        if code == -1 { fail nz.engine.Error.new("Reading ${r.language}: the pronunciation rules in ${r.data} cannot be read") }
+        if code == -2 { fail nz.engine.Error.new("Reading ${r.language}: there are no pronunciation rules for it") }
+        if code < 0 { fail nz.engine.Error.new("Reading “$piece”: eSpeak NG does not take this text") }
+        if found[0] <= bytes && found[1] <= numbers {
+            phonemes.truncate(found[0])
+            places.truncate(found[1])
+            return parts(std.text.from_utf8_lossy(phonemes), places)
+        }
+        bytes = std.num.max(bytes, found[0])
+        numbers = std.num.max(numbers, found[1])
+    }
+    []
+}
+
+priv fn parts(phonemes: str, places: [i32]) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    let (word, clause): (str, bool) = ("", false)
+    for c in phonemes.chars() {
+        if c == ' ' || c == '\n' && clause {
+            let i = 2 * parts.len()
+            if i + 1 >= places.len() { break }
+            parts.push(Part { phonemes: word, at: (std.num.max(places[i], 1) - 1).to_u64(), length: std.num.max(places[i + 1], 0).to_u64() })
+            word = ""
+        } else if c != '\n' {
+            std.text.push_scalar(mut word, c)
+        }
+        clause = c != '\n'
+    }
+    parts
+}
+
+/// Adds a word as it is written; a dash or another mark alone stays with the word before it.
+priv fn write(mut words: Vec<str>, word: str) {
+    if !words.is_empty() && !any(word, { c => nz.unicode.char.is_alphanumeric(c) }) {
+        words[words.len() - 1].push(" $word")
+    } else {
+        words.push(word.clone())
+    }
+}
+
+/// Adds the pause mark the text holds between two words, from the character `from_` to `to`; they come after a word only.
+priv fn mark(mut sounds: Vec<Sound>, text: [u32], from_: u64, to: u64) {
+    for i in from_..std.num.max(std.num.min(to, text.len()), from_) {
+        if !is_mark(text[i]) { continue }
+        if !sounds.is_empty() && sounds[sounds.len() - 1].word.is_some() {
+            sounds.push(Sound { phonemes: std.text.from_scalar(if text[i] == '…' { '.' } else { text[i] }), word: .None })
+        }
+        return
+    }
+}
+
+/// eSpeak names the language of a foreign word in brackets around it: "(fr)" and "(en)".
+priv fn without_flags(phonemes: str) -> str {
+    let (said, inside) = ("", false)
+    for c in phonemes.chars() {
+        if c == '(' {
+            inside = true
+        } else if c == ')' {
+            inside = false
+        } else if !inside {
+            std.text.push_scalar(mut said, c)
+        }
+    }
+    nz.unicode.trim(said).to_owned()
+}
+
+/// eSpeak NG's data for English, the voice of Britain and that of America.
+priv const FILES: [str; 7] = ["phontab", "phonindex", "phondata", "intonations", "en_dict", "lang/gmw/en", "lang/gmw/en-US"]
+
+/// The folder with eSpeak NG's pronunciation rules, written there the first time: its reader opens them as files.
+priv fn pronunciations(data: str) -> str needs { std.sys.Fs, std.sys.Random, nz.vision.native.Data } fails { nz.engine.Error } {
+    let folder = nz.engine.files.join(data, "espeak-ng-1.53.0-ee9fa7cc")
+    let all = true
+    for name in FILES { all = all && nz.engine.files.is_file(nz.engine.files.join(folder, name)) }
+    if all { return folder }
+    std.sys.Fs.remove_tree(folder) ?? ()
+    let part = nz.engine.files.join(data, "espeak-ng.${nz.engine.new_id()?}.part")
+    defer discard(part)
+    std.sys.Fs.make_dir_all(nz.engine.files.join(part, "lang/gmw")) catch { e => fail nz.engine.Error.from_io(e).within("Creating $part") }
+    for name in FILES {
+        nz.engine.files.write(nz.engine.files.join(part, name), nz.vision.speak.built_in("espeak-ng/$name")) catch { e => fail nz.engine.Error.from_io(e).within("Writing the pronunciation rules") }
+    }
+    std.sys.Fs.rename(part, folder) catch {
+        // Another reader may have written it meanwhile.
+        e => if !nz.engine.files.is_file(nz.engine.files.join(folder, "phontab")) { fail nz.engine.Error.from_io(e).within("Writing the pronunciation rules") }
+    }
+    folder
+}
+
+priv fn discard(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }

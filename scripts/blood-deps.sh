@@ -128,10 +128,10 @@ build_onnxruntime() {
 }
 
 # eSpeak NG only to turn text into phonemes: no sound output, no other synthesizers, and callbacks on the calling
-# thread. Of its data what English reads.
+# thread. Of its data what English reads. The commit is the one the Rust app's espeak-ng crate has its data from.
 build_espeak() {
-  source_of https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz \
-    bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23 espeak
+  source_of https://github.com/espeak-ng/espeak-ng/archive/ee9fa7cc4704d683020526f47a9655f14c8d5f4c.tar.gz \
+    b51ff07f2f41bfd25617bbb7c205578d6e28731ef6b7a0bd462edc0d2ddec3dc espeak # 1.53.0-dev
   # A SONIC_LIB that is set keeps CMake from cloning one.
   cmake -S espeak -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DUSE_LIBPCAUDIO=OFF -DUSE_MBROLA=OFF -DUSE_ASYNC=OFF -DUSE_KLATT=OFF -DUSE_SPEECHPLAYER=OFF -DUSE_LIBSONIC=OFF \
