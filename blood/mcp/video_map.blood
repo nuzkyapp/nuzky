@@ -275,24 +275,30 @@ priv fn hear(asset: nz.model.Asset, cache: str, cancel: std.sync.Atomic<bool>) n
     }
 }
 
-/// Puts moments in words, each a file by its place and a time in it; one the scene model fails on is not tried again. The model's memory
-/// is held only meanwhile.
+/// Puts moments in words, each a file by its place and a time in it. The model's memory is held only meanwhile.
 priv fn tell_all(project: nz.model.Project, wanted: Vec<(u64, i64)>, cache: str, models: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ())
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let teller = nz.vision.looks.Teller.new()
-    defer nz.vision.looks.Teller.close(move teller)
-    for i in 0..wanted.len() {
-        progress(i.to_f32() / wanted.len().to_f32())
-        let asset = project.assets[wanted[i].0]
-        if is_untold(asset) || is_unreadable(asset) { continue }
-        let told = try nz.vision.looks.Teller.tell(mut teller, asset, wanted[i].1, cache, models, cancel)
-        nz.session.jobs.check_cancel(cancel)?
-        if told is .Err(why) {
-            std.Log.warn("The video map does not say what ${asset.name} shows: ${why.full()}")
-            let key = key_of(asset)
-            nz.mcp.remembered({ mut m => m.map.untold.push(key.clone()) })
+    let done = try {
+        for i in 0..wanted.len() {
+            progress(i.to_f32() / wanted.len().to_f32())
+            tell(mut teller, project.assets[wanted[i].0], wanted[i].1, cache, models, cancel)?
         }
     }
+    nz.vision.looks.Teller.close(move teller)
+    done?
+}
+
+/// Puts one moment in words; a file the scene model fails on is not tried again.
+priv fn tell(mut teller: nz.vision.looks.Teller, asset: nz.model.Asset, t: i64, cache: str, models: str, cancel: std.sync.Atomic<bool>)
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if is_untold(asset) || is_unreadable(asset) { return }
+    let told = try nz.vision.looks.Teller.tell(mut teller, asset, t, cache, models, cancel)
+    nz.session.jobs.check_cancel(cancel)?
+    let .Err(why) = told else { return }
+    std.Log.warn("The video map does not say what ${asset.name} shows: ${why.full()}")
+    let key = key_of(asset)
+    nz.mcp.remembered({ mut m => m.map.untold.push(key.clone()) })
 }
 
 /// Whether the faces and free places of the timeline or the writing of the first added pictures are still not known.
