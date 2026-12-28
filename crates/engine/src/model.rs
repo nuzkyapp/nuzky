@@ -10,7 +10,7 @@ use crate::timelines::Timeline;
 
 /// The newest project format this Nuzky reads and writes. A project's file says the oldest format that holds it
 /// (`Project::format`), so Nuzky 0.1.15, which reads format 1 only, still opens every project that needs nothing newer.
-pub const PROJECT_VERSION: u32 = 17;
+pub const PROJECT_VERSION: u32 = 18;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -1097,6 +1097,17 @@ pub struct Adjust {
 }
 
 impl Clip {
+    /// Whether it uses what only format 18 keeps.
+    fn needs_format_18(&self) -> bool {
+        match &self.content {
+            ClipContent::Media { background, .. } => {
+                matches!(background, Background::Blur { dim, tint, .. } if *dim != 0.0 || tint.is_some())
+            }
+            ClipContent::Text { style, .. } => style.needs_format_18(),
+            _ => false,
+        }
+    }
+
     /// Its own transform and those of its keyframes.
     pub fn transforms(&self) -> impl Iterator<Item = &Transform> {
         self.own_transform().into_iter().chain(self.keyframes.iter().map(|k| &k.transform))
@@ -2128,7 +2139,18 @@ pub enum Background {
     #[default]
     None,
     /// The clip's own picture blurred behind the person, 0 (lightest) to 1 (strongest).
-    Blur { strength: f32 },
+    Blur {
+        strength: f32,
+        /// Turns the light in the room down, 0 (as recorded) to 1 (nearly night): what is behind the person gets dark
+        /// and loses its colours, and the light on the person falls off towards the bottom of the picture, so white
+        /// text reads there.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        dim: f32,
+        /// `#rrggbb` of the light left in a dimmed room; left out, a cool blue grey.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        tint: Option<String>,
+    },
     /// `#rrggbb` behind the person.
     Color { color: String },
     /// An image of the project behind the person, covering the clip's picture.
@@ -2139,6 +2161,14 @@ pub enum Background {
 impl Background {
     pub fn is_none(&self) -> bool {
         *self == Background::None
+    }
+
+    /// How far the room's light is turned down.
+    pub fn dim(&self) -> f32 {
+        match self {
+            Background::Blur { dim, .. } if dim.is_finite() => dim.clamp(0.0, 1.0),
+            _ => 0.0,
+        }
     }
 }
 
@@ -2411,6 +2441,11 @@ pub struct TextStyle {
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub even_lines: bool,
+    /// `#rrggbb` the letters sharpen out of, one after another, into their own colour: each word of a caption as it is
+    /// said, a text without word times from its start. `None` shows the whole text at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub arrive_from: Option<String>,
 }
 
 /// Where the lines of a text line up.
@@ -2512,7 +2547,32 @@ pub struct Keywords {
     /// projects saved before there was a choice have it.
     #[serde(default = "emphasis")]
     pub pick: Option<KeywordPick>,
+    /// Puts the key words on a line of their own, larger than the words around them; `None` leaves them in the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub line: Option<KeyLine>,
 }
+
+/// How key words on a line of their own are drawn. Key words next to each other share the line.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyLine {
+    /// Times the text's font size, 1 to 4; a line wider than the text may be is drawn smaller.
+    pub size: f32,
+    /// 100 to 900 in steps of 100; left out, the text's own weight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub weight: Option<u16>,
+    /// Draws them in capitals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub upper: bool,
+}
+
+/// How much larger than the text a key word's own line may be.
+pub const KEY_LINE_SIZE: std::ops::RangeInclusive<f32> = 1.0..=4.0;
 
 fn emphasis() -> Option<KeywordPick> {
     Some(KeywordPick::Emphasis)
@@ -2558,6 +2618,24 @@ pub const LETTER_SPACING: std::ops::RangeInclusive<f32> = -0.5..=2.0;
 pub const LINE_SPACING: std::ops::RangeInclusive<f32> = -0.6..=3.0;
 
 impl TextStyle {
+    fn needs_format_18(&self) -> bool {
+        self.arrive_from.is_some() || self.keywords.as_ref().is_some_and(|k| k.line.is_some())
+    }
+
+    /// The style of a key word on a line of its own.
+    pub(crate) fn key_line(&self) -> Option<TextStyle> {
+        let line = self.keywords.as_ref()?.line.as_ref()?;
+        let size =
+            if line.size.is_finite() { line.size.clamp(*KEY_LINE_SIZE.start(), *KEY_LINE_SIZE.end()) } else { 1.0 };
+        Some(TextStyle {
+            font_size: self.font_size * size,
+            font_weight: line.weight.or(self.font_weight),
+            letter_case: if line.upper { LetterCase::Upper } else { self.letter_case },
+            max_lines: Some(1),
+            ..self.clone()
+        })
+    }
+
     pub fn weight(&self) -> u16 {
         self.font_weight.unwrap_or(if self.bold { 700 } else { 400 })
     }
@@ -2670,7 +2748,11 @@ impl Project {
         let changed = |c: &Clip| crate::sound_effects::Effects::of(c).is_some();
         let flipped = |c: &Clip| c.flips() != [false; 2];
         let closed = || self.closed().map(|(_, content)| content);
-        if self.all_tracks().any(|t| t.locked) || clips().chain(closed().flat_map(|c| c.clips())).any(flipped) {
+        let look = self.caption_look.as_ref().map(|look| &look.style);
+        let everything = || clips().chain(closed().flat_map(|c| c.clips()));
+        if everything().any(Clip::needs_format_18) || look.is_some_and(TextStyle::needs_format_18) {
+            18
+        } else if self.all_tracks().any(|t| t.locked) || clips().chain(closed().flat_map(|c| c.clips())).any(flipped) {
             17
         } else if !self.timelines.is_empty() {
             16

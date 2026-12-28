@@ -15,6 +15,8 @@ import { JobRow } from "./MediaSections";
 type Kind = Background["type"];
 
 const DEFAULT_BLUR = 0.5;
+/** The light left in a dimmed room that has no color of its own, as the engine draws it. */
+const ROOM_LIGHT = "#99b8eb";
 const DEFAULT_COLOR = "#1c1c1e";
 const NONE: Background = { type: "none" };
 
@@ -110,17 +112,38 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
         ]}
       />
       {kind === "blur" && first.type === "blur" && (
-        <Slider
-          label="Strength"
-          mixed={backgrounds.some((b) => b.type !== "blur" || b.strength !== first.strength)}
-          value={first.strength * 100}
-          min={5}
-          max={100}
-          step={1}
-          unit="%"
-          format={(v) => String(Math.round(v))}
-          onChange={(v) => set({ type: "blur", strength: v / 100 }, `${ids.join(",")}:background-blur`)}
-        />
+        <>
+          <Slider
+            label="Strength"
+            mixed={backgrounds.some((b) => b.type !== "blur" || b.strength !== first.strength)}
+            value={first.strength * 100}
+            min={5}
+            max={100}
+            step={1}
+            unit="%"
+            format={(v) => String(Math.round(v))}
+            onChange={(v) => set({ ...first, strength: v / 100 }, `${ids.join(",")}:background-blur`)}
+          />
+          <Slider
+            label="Dim the room"
+            mixed={backgrounds.some((b) => b.type !== "blur" || (b.dim ?? 0) !== (first.dim ?? 0))}
+            value={(first.dim ?? 0) * 100}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            format={(v) => String(Math.round(v))}
+            onChange={(v) => set({ ...first, dim: v / 100 }, `${ids.join(",")}:background-dim`)}
+          />
+          {(first.dim ?? 0) > 0 && (
+            <ColorInput
+              label="Room light"
+              value={first.tint ?? ROOM_LIGHT}
+              mixed={backgrounds.some((b) => b.type !== "blur" || (b.tint ?? ROOM_LIGHT) !== (first.tint ?? ROOM_LIGHT))}
+              onChange={(tint) => set({ ...first, tint }, `${ids.join(",")}:background-tint`)}
+            />
+          )}
+        </>
       )}
       {kind === "color" && first.type === "color" && (
         <ColorInput

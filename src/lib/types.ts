@@ -184,6 +184,16 @@ export type Background = {
 } | {
   "type": "blur",
   strength: number,
+  /**
+   * Turns the light in the room down, 0 (as recorded) to 1 (nearly night): what is behind the person gets dark
+   * and loses its colours, and the light on the person falls off towards the bottom of the picture, so white
+   * text reads there.
+   */
+  dim?: number,
+  /**
+   * `#rrggbb` of the light left in a dimmed room; left out, a cool blue grey.
+   */
+  tint?: string | null,
 } | {
   "type": "color",
   color: string,
@@ -1795,6 +1805,24 @@ export type JobEvent = {
   output: string | null,
 };
 
+/**
+ * How key words on a line of their own are drawn. Key words next to each other share the line.
+ */
+export type KeyLine = {
+  /**
+   * Times the text's font size, 1 to 4; a line wider than the text may be is drawn smaller.
+   */
+  size: number,
+  /**
+   * 100 to 900 in steps of 100; left out, the text's own weight.
+   */
+  weight?: number | null,
+  /**
+   * Draws them in capitals.
+   */
+  upper?: boolean,
+};
+
 export type Keyframe = {
   tUs: number,
   transform: Transform,
@@ -1824,6 +1852,10 @@ export type Keywords = {
    * projects saved before there was a choice have it.
    */
   pick: KeywordPick | null,
+  /**
+   * Puts the key words on a line of their own, larger than the words around them; `None` leaves them in the text.
+   */
+  line?: KeyLine | null,
 };
 
 /**
@@ -3724,6 +3756,11 @@ export type TextStyle = {
    * made with it.
    */
   evenLines?: boolean,
+  /**
+   * `#rrggbb` the letters sharpen out of, one after another, into their own colour: each word of a caption as it is
+   * said, a text without word times from its start. `None` shows the whole text at once.
+   */
+  arriveFrom?: string | null,
 };
 
 /**
@@ -3751,6 +3788,7 @@ export type TextStylePatch = {
   align?: TextAlign,
   boxRadius?: number,
   maxLines?: number | null,
+  arriveFrom?: string | null,
 };
 
 /**

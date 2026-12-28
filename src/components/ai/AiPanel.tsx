@@ -33,7 +33,7 @@ import {
   ScanEye,
   ScanFace,
   Scissors,
-  Brush, Sparkles,
+  Brush, Contrast, Sparkles,
   Speech,
   Square,
   SquarePen,
@@ -762,10 +762,14 @@ function Failure({ message, cmd }: { message: string; cmd?: ReactNode }) {
 }
 
 const CUT_LIKE = "Cut like a video you like…";
+const NOIR = "Edit it in the Noir look";
+const NOIR_REQUEST = "Edit the whole video in the Noir look, with #E8152E as the accent";
 const STARTERS: [ReactNode, string][] = [
   [<Scissors size={14} />, "Cut retakes and long pauses"],
   [<Captions size={14} />, "Add captions"],
   [<Download size={14} />, "Make a reel and export it"],
+  // The accent stands in the field, so it can be changed before it is sent.
+  [<Contrast size={14} />, NOIR],
   // Puts its chip in the field rather than its text: the agent then gets the MCP prompt `thumbnail`.
   [<ImageIcon size={14} />, "Make a thumbnail"],
   // Opens Cut like a video, which measures a video the user likes and puts the request in the field.
@@ -858,7 +862,7 @@ function Empty() {
               : (e) => {
                   if (text === "Make a thumbnail") makeThumbnail();
                   else if (text === CUT_LIKE) return openTemplate();
-                  else useAgent.setState({ draft: text === DRAFT_STARTER[1] ? FINISH_DRAFT : text === FILL_STARTER[1] ? FILL_WITH_AI : text });
+                  else useAgent.setState({ draft: text === DRAFT_STARTER[1] ? FINISH_DRAFT : text === FILL_STARTER[1] ? FILL_WITH_AI : text === NOIR ? NOIR_REQUEST : text });
                   // The field of this panel: the editor's stays mounted behind the home screen.
                   e.currentTarget.closest("aside")?.querySelector("textarea")?.focus();
                 }

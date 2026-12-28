@@ -238,6 +238,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         p.apply(EditCmd::AddText {
             start_us: 0,

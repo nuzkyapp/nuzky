@@ -271,6 +271,11 @@ pub(crate) const SKILLS: &[Skill] = &[
         "someone calmly explains a few ideas or calmly presents or reviews a product, as for a company site; no how-to; else only when the user or their style asks for colour fields",
         &["apply_edits"]
     ),
+    skill!(
+        "noir",
+        "the Noir look by name, or a talking head in a dark room with large glowing words, words behind the head, one accent",
+        &["build_captions", "apply_motion", "apply_edits"]
+    ),
     skill!("visual-plan", "a richer or more dynamic edit of the whole video", &["inspect_image", "frame_sheet"]),
 ];
 

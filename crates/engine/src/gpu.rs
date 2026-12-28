@@ -526,7 +526,14 @@ fn sample_straight(t: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
 
 // How much of the person covers `uv`: the matte's alpha, at about the frame's own size, filtered between its pixels.
 fn person(uv: vec2<f32>) -> f32 {
-    return sample_straight(matte_tex, uv).a;
+    let a = sample_straight(matte_tex, uv).a;
+    // The outline's soft rim holds the light of the room as recorded, which glows around them once the room is dark.
+    return mix(a, smoothstep(0.55, 1.0, a), min(layer.color.w * 1.5, 1.0));
+}
+
+// The share of its light the person's picture keeps at a height, 0 at its top.
+fn lit(y: f32) -> f32 {
+    return (1.0 - 0.28 * layer.color.w) * (1.0 - layer.color.w * smoothstep(0.3, 0.85, y));
 }
 
 // The fill behind the person at a point, premultiplied.
@@ -586,6 +593,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
                     let a = person(in.recorded + offset);
                     let fill = fill_at(in.recorded + offset, in.layer_uv + offset) * (1.0 - a);
                     tap *= a;
+                    tap = vec4<f32>(tap.rgb * lit(in.layer_uv.y), tap.a);
                     if picked {
                         picked_fill += fill / 25.0;
                     } else {
@@ -597,6 +605,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         }
     } else if matte && layer.matte.w == 0.0 {
         person_a = person(in.recorded);
+        c = vec4<f32>(c.rgb * lit(in.layer_uv.y), c.a);
         if layer.matte.x < 1.5 {
             // The blurred footage is the clip's own picture: tone mapped and adjusted with the person.
             c = c * person_a + fill_at(in.recorded, in.layer_uv) * (1.0 - person_a);
@@ -1031,6 +1040,8 @@ pub struct Matte {
     /// left see-through.
     pub alpha: Option<Image>,
     pub fill: Fill,
+    /// How far the light on the person is turned down, most towards the bottom of their picture, 0 to 1.
+    pub falloff: f32,
 }
 
 #[derive(Clone)]
@@ -1833,7 +1844,7 @@ impl Gpu {
                 layer.color.log.is_some() as u8 as f32,
                 layer.color.lut.as_ref().map_or(0.0, |(_, strength)| strength.clamp(0.0, 1.0)),
                 layer.color.lut.is_some() as u8 as f32,
-                0.0,
+                layer.matte.as_ref().map_or(0.0, |m| m.falloff),
             ],
             log_rows: layer.color.log.as_ref().map_or([[0.0; 4]; 3], |log| log.to_2020.map(|[a, b, c]| [a, b, c, 0.0])),
             cutout,
@@ -2813,7 +2824,7 @@ mod tests {
         gpu.prepare_effect(1, &shader).unwrap();
         let grey = |v: u8, a: u8| Image::new(1, 1, Arc::new(vec![v, v, v, a]));
         // Nobody in the matte, so all that shows is the footage.
-        let matte = Matte { alpha: Some(grey(0, 0)), fill: Fill::Footage(grey(150, 255)) };
+        let matte = Matte { alpha: Some(grey(0, 0)), fill: Fill::Footage(grey(150, 255)), falloff: 0.0 };
         let mut layer = Layer {
             transfer: Transfer::Hlg,
             matte: Some(Box::new(matte)),
