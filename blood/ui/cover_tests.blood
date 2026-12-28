@@ -68,7 +68,8 @@ test "thumbnail: the playhead chooses the frame, Pick for me finds others, and a
         assert t.d.shows("cover-stage") && !t.backend.playing && cover(t) is .None && t.d.on("deliver/cover")?.on == .Some(true)
         assert t.d.on("make-cover-ai")?.off is .None && t.d.text("cover-frames").contains("Finds frames with open eyes and a sharp face.")
         t.key("Space")
-        assert !t.backend.playing
+        t.key("↑")
+        assert !t.backend.playing && cover(t) is .None && t.d.state.time_us == 18_000_000
         // The playhead is the frame, one undo step for each gesture.
         t.say(.Do(.Seek { t_us: 2_000_000 }))
         assert time(t) == 2_000_000

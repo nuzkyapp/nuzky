@@ -106,7 +106,10 @@ test "reels: the AI's moments show up live, two are checked, one is trimmed by w
 
         t.click("reel-r2")?
         assert t.d.state.time_us == 50_000_000
-        t.d.focus("reel-text-keys")
+        let beside = t.d.place("reel-text-keys")?
+        t.d.move_to(beside.x + beside.w - 4.0, beside.y + beside.h - 4.0)
+        t.d.press_here()
+        t.settle()
         t.key("Shift+←")
         t.key("Shift+←")
         assert of(t, "r2") == (100, 138) && t.d.text("reel").contains("15.6 s once cut")
@@ -230,6 +233,10 @@ test "reels: the cards and the bar work from the keyboard, a reel stops where it
         assert t.backend.project.project.tracks[0].clips.len() == 1
         t.key("Home")
         assert t.d.state.time_us >= 10_000_000 && t.d.state.time_us < 11_000_000
+        t.key("Ctrl+J")
+        assert t.d.shows("ai-field")
+        t.key("Ctrl+J")
+        assert !t.d.shows("ai-field")
         t.click("deliver/video")?
         assert !t.backend.playing && t.d.state.time_us == 7_000_000 && t.d.state.selection == ["a"]
     }
