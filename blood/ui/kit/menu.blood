@@ -13,15 +13,17 @@ pub struct MenuItem<M> {
     pub danger: bool = false
     /// Whether it is the current choice of several.
     pub chosen: Option<bool> = .None
+    /// The outline of a format in place of an icon, by its width and height.
+    pub format: Option<(u32, u32)> = .None
     msg: Option<M> = .None
     sub: Vec<MenuItem<M>> = []
     between: bool = false
 }
 
-pub struct ItemSpec { pub icon: Option<Icon> = .None, pub keys: str = "", pub hint: str = "", pub off: Option<str> = .None, pub danger: bool = false }
+pub struct ItemSpec { pub icon: Option<Icon> = .None, pub keys: str = "", pub hint: str = "", pub off: Option<str> = .None, pub danger: bool = false, pub format: Option<(u32, u32)> = .None }
 
 pub fn item<M: std.Storable + std.Clone>(label: str, move msg: M, spec: ItemSpec = ItemSpec {}) -> MenuItem<M> {
-    MenuItem<M> { label: label.clone(), icon: spec.icon, keys: spec.keys.clone(), hint: spec.hint.clone(), off: spec.off.clone(), danger: spec.danger, msg: .Some(move msg) }
+    MenuItem<M> { label: label.clone(), icon: spec.icon, keys: spec.keys.clone(), hint: spec.hint.clone(), off: spec.off.clone(), danger: spec.danger, format: spec.format, msg: .Some(move msg) }
 }
 
 /// One of several, checked when it is the current one.
@@ -32,7 +34,7 @@ pub fn choice<M: std.Storable + std.Clone>(label: str, chosen: bool, move msg: M
 }
 
 pub fn submenu<M: std.Storable + std.Clone>(label: str, move items: Vec<MenuItem<M>>, spec: ItemSpec = ItemSpec {}) -> MenuItem<M> {
-    MenuItem<M> { label: label.clone(), icon: spec.icon, off: spec.off.clone(), sub: move items }
+    MenuItem<M> { label: label.clone(), icon: spec.icon, format: spec.format, off: spec.off.clone(), sub: move items }
 }
 
 /// The line between groups.
@@ -44,15 +46,15 @@ fn QueuedMenu.wrapped<C: std.Storable + std.Clone, M: std.Storable + std.Clone>(
     let QueuedMenu { label, items, min_w } = move q
     let out: Vec<MenuItem<M>> = []
     for i in move items {
-        let MenuItem { label: l, icon, keys, hint, off, danger, chosen, msg, sub, between } = move i
+        let MenuItem { label: l, icon, keys, hint, off, danger, chosen, format, msg, sub, between } = move i
         let below: Vec<MenuItem<M>> = []
         for s in move sub {
-            let MenuItem { label: l2, icon: i2, keys: k2, hint: h2, off: o2, danger: d2, chosen: c2, msg: m2, sub: _, between: b2 } = move s
+            let MenuItem { label: l2, icon: i2, keys: k2, hint: h2, off: o2, danger: d2, chosen: c2, format: f2, msg: m2, sub: _, between: b2 } = move s
             let to: Option<M> = match move m2 { .Some(m) => .Some(wrap(move m)), .None => .None }
-            below.push(MenuItem<M> { label: move l2, icon: i2, keys: move k2, hint: move h2, off: move o2, danger: d2, chosen: c2, msg: move to, between: b2 })
+            below.push(MenuItem<M> { label: move l2, icon: i2, keys: move k2, hint: move h2, off: move o2, danger: d2, chosen: c2, format: f2, msg: move to, between: b2 })
         }
         let to: Option<M> = match move msg { .Some(m) => .Some(wrap(move m)), .None => .None }
-        out.push(MenuItem<M> { label: move l, icon, keys: move keys, hint: move hint, off: move off, danger, chosen, msg: move to, sub: move below, between })
+        out.push(MenuItem<M> { label: move l, icon, keys: move keys, hint: move hint, off: move off, danger, chosen, format, msg: move to, sub: move below, between })
     }
     QueuedMenu<M> { label: move label, items: move out, min_w }
 }
@@ -149,6 +151,7 @@ fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
                 u.dimmed(off)
                 u.row("", w: .Px(16.0), h: .Px(16.0), align: .Center, justify: .Center) { mut u =>
                     if e.chosen == .Some(true) { u.icon(nz.ui.icons.CHECK, size: 15.0, ink: ACCENT) }
+                    else if e.format is .Some((w, h)) { u.format_shape(w, h, 14.0, MUTED) }
                     else if e.icon is .Some(icon) { u.icon(icon, size: 15.0, ink: if e.danger { DANGER } else { MUTED }) }
                 }
                 u.words(e.label, Type { ink, fit: .Cut })

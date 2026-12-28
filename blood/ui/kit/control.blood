@@ -13,6 +13,8 @@ pub struct Hit<M> {
     pub space: bool = false
     /// Keys of its own while it has the keyboard.
     pub keys: Vec<Key<M>> = []
+    /// What the second click of a double click does, after the first did what a click does.
+    pub twice: Option<M> = .None
     /// The controls that are one stop for Tab, and whether this one is where Tab lands.
     pub group: ui.Id = ui.Id.none()
     pub home: bool = false
@@ -49,7 +51,7 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
 }
 
 fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
-    let Hit { role, off, on, value, tip, space, keys, group, home, skip, ring, ring_radius, size, axis: _ } = move how
+    let Hit { role, off, on, value, tip, space, keys, twice, group, home, skip, ring, ring_radius, size, axis: _ } = move how
     let outside = u.place()
     let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
         if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
@@ -81,6 +83,7 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
             let Key { key: pressed, shift, act: does } = move k
             u.v.on_key(pressed, ui.Mods { shift }, move does)
         }
+        if twice is .Some(msg) { u.v.on_input { move e => match e.kind { .Down { button, clicks } => if button == .Left && clicks == 2 { ui.Reply<Act<M>>.Send(.Say { msg: msg.clone() }) } else { .Pass }, _ => .Pass } } }
     }
     if !u.v.is_probe {
         if !dead || !skip { u.frame.stops.push(Stop { id: s.hit, group, home, layer: outside.layer }) }
@@ -217,6 +220,8 @@ pub struct ButtonSpec {
     pub side: Option<f32> = .None
     pub weight: Option<Weight> = .None
     pub gap: f32 = 6.0
+    /// The corners: 8, or a capsule in a pill.
+    pub radius: Option<f32> = .None
 }
 
 @derive(Copy) struct Skin { lay: Lay, ink: Ink, weight: Weight }
@@ -268,7 +273,7 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     let w = half(inner + side * 2.0)
     let wide: Option<f32> = match spec.w { .Hug | .Auto => .Some(w), .Px(pt) => .Some(pt), .Fill => .None }
     how.size = if wide is .Some(pt) { .Some((pt, spec.h)) } else { .None }
-    let lay = Lay { w: if wide is .Some(pt) { Len.Px(pt) } else { .Fill }, h: .Px(spec.h), radius: if spec.pill { ROUND } else { 8.0 }, gap: spec.gap, align: .Center, justify: .Center, ..skin.lay }
+    let lay = Lay { w: if wide is .Some(pt) { Len.Px(pt) } else { .Fill }, h: .Px(spec.h), radius: spec.radius ?? (if spec.pill { ROUND } else { 8.0 }), gap: spec.gap, align: .Center, justify: .Center, ..skin.lay }
     if s.down { lay.fill = lay.fill.over(u.place().ground).brightness(0.9) }
     u.dimmed(off)
     let (g, row) = u.open_control(key, if spec.name == "" { label } else { spec.name }, lay, s, move how, move act)
@@ -415,4 +420,10 @@ pub fn Ui.bars<M: std.Storable + std.Clone>(mut u: Ui<M>, lit: u64) {
     u.row("", h: .Px(12.0), gap: 2.0, align: .End) { mut u =>
         for i in 0..3u64 { u.shape("b$i", w: .Px(3.0), h: .Px(5.0 + i.to_f32() * 3.0), radius: 1.0, fill: if i < lit { FG.fade(0.85) } else { white(0.2) }) }
     }
+}
+
+/// The outline of a picture of this format, its longer side `size`: `FormatShape`.
+pub fn Ui.format_shape<M: std.Storable + std.Clone>(mut u: Ui<M>, width: u32, height: u32, size: f32, ink: Ink) {
+    let scale = size / std.num.max<u32>(1, std.num.max(width, height)).to_f32()
+    u.shape("", w: .Px(std.f32.round(width.to_f32() * scale)), h: .Px(std.f32.round(height.to_f32() * scale)), radius: 2.0, line: ink, line_w: 1.5)
 }
