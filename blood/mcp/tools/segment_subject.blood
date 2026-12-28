@@ -36,5 +36,67 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.SegmentSubject, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("segment_subject") }
+/// The picture the job masks: the frame at `time_us`, or the project's image.
+struct Work { project: nz.model.Project, time_us: i64, image: Option<str> }
+
+fn phase(p: nz.vision.mask.Phase) -> str {
+    match p { .Rendering => "rendering", .Waiting => "waiting_for_other_mask", .Loading => "loading_model", .Segmenting => "segmenting" }
+}
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.mask(), .Vision)?
+    let mask = if w.image is .Some(id) { of_image(at, w.project, id, cancel)? } else { of_frame(at, w, cancel)? }
+    nz.mcp.json.object([
+        ("time_us", nz.mcp.json.int(w.time_us)), ("image", nz.mcp.json.or_null(w.image)), ("mask_path", nz.mcp.json.text(mask.path)),
+        ("width", nz.mcp.json.count(mask.width.to_u64())), ("height", nz.mcp.json.count(mask.height.to_u64())),
+        ("subject_box", nz.mcp.json.of(mask.subject_box)), ("subject_share", nz.mcp.json.of(mask.subject_share)),
+        ("person", nz.mcp.json.flag(mask.person)), ("cached", nz.mcp.json.flag(mask.cached)),
+    ])
+}
+
+priv fn of_frame(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.vision.Mask needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.prepare_mattes(at, nz.engine.enhance.around(w.project, w.time_us), cancel)?
+    nz.vision.segment_subject(w.project, w.time_us, nz.analysis.models_dir(), at.cache, cancel, { p => at.progress.set(phase(p), .None) }) catch {
+        why => fail why.to_model()
+    }
+}
+
+priv fn of_image(at: nz.mcp.works.At, project: nz.model.Project, id: str, cancel: std.sync.Atomic<bool>) -> nz.vision.Mask needs { nz.mcp.Host } fails { nz.model.Error } {
+    at.progress.set("rendering", .None)
+    let (rgba, size) = drawn(project, id, .None)?
+    nz.vision.segment_picture(rgba, size, nz.analysis.models_dir(), at.cache, cancel, { p => at.progress.set(phase(p), .None) }) catch { why => fail why.to_model() }
+}
+
+/// An image of the project as Nuzky draws it, no longer on its long side than `within`.
+fn drawn(project: nz.model.Project, id: str, within: Option<u32>) -> (Vec<u8>, (u32, u32)) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let r = nz.engine.render.Renderer.new() catch { why => fail why.to_model().context("Starting frame renderer") }
+    let most = within ?? r.max_texture_dimension()
+    let still = move try nz.engine.thumbnail.still_within(mut r, project, id, most)
+    nz.engine.render.Renderer.close(move r)
+    let held = match move still { .Ok(held) => move held, .Err(why) => fail why.to_model() }
+    let (rgba, size) = (held.with({ picture => picture.data.clone() }), (held.shown.width, held.shown.height))
+    nz.engine.pictures.Held.close(move held)
+    (rgba, size)
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.SegmentSubject, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let (time_us, image): (i64, Option<str>) = match (args.time_us, args.format) {
+        (.Some(t), .None) => (t, .None)
+        (.None, .Some(format)) => {
+            let cover = nz.mcp.thumbnails.of(project, format)?
+            (cover.time_us, cover.image.clone())
+        }
+        _ => fail nz.mcp.failed("INVALID_ARGUMENTS: pass time_us or format, not both")
+    }
+    if image is .Some(id) && project.asset(id) is .Some(picture) {
+        if !nz.mcp.is_file(picture.path) { fail nz.mcp.failed("MEDIA_MISSING: ${picture.path}") }
+    } else {
+        let (start, end) = nz.mcp.activity.timeline_range(project, .None)?
+        if time_us < start || time_us >= end { fail nz.mcp.failed("INVALID_RANGE: time_us must be inside 0..$end") }
+        nz.mcp.media.check_media(project)?
+    }
+    b.check_models(nz.vision.models.mask(), .Vision)?
+    b.start_work(state, "segment", .Segment(Work { project, time_us, image }))?
+}

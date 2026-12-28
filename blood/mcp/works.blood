@@ -8,6 +8,12 @@ enum Work {
     Follow(nz.mcp.tools.follow_object.Work)
     Reframe(nz.mcp.tools.reframe.Work)
     SplitVoice(nz.mcp.tools.split_voice.Work)
+    Enhance(nz.mcp.tools.enhance_clip.Work)
+    Mark(nz.mcp.tools.mark_object.Work)
+    Segment(nz.mcp.tools.segment_subject.Work)
+    Cover(nz.mcp.tools.export_thumbnail.Work)
+    Whole(nz.mcp.mattes.Whole)
+    Few(nz.mcp.mattes.Few)
 }
 
 priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
@@ -16,6 +22,12 @@ priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Val
         .Follow(w) => nz.mcp.tools.follow_object.work(at, w, cancel)?
         .Reframe(w) => nz.mcp.tools.reframe.work(at, w, cancel)?
         .SplitVoice(w) => nz.mcp.tools.split_voice.work(at, w, cancel)?
+        .Enhance(w) => nz.mcp.tools.enhance_clip.work(at, w, cancel)?
+        .Mark(w) => nz.mcp.tools.mark_object.work(at, w, cancel)?
+        .Segment(w) => nz.mcp.tools.segment_subject.work(at, w, cancel)?
+        .Cover(w) => nz.mcp.tools.export_thumbnail.work(at, w, cancel)?
+        .Whole(w) => nz.mcp.mattes.find_all(at, w, cancel)?
+        .Few(w) => nz.mcp.mattes.find_few(at, w, cancel)?
     }
 }
 
@@ -124,4 +136,10 @@ fn Backend.start_work(b: Backend, state: nz.session.SessionState, kind: str, mov
 /// Before a tool starts its job: fails when it cannot have the models it needs (`nz.mcp.vision_models.check`).
 fn Backend.check_models(b: Backend, needed: Vec<nz.vision.models.Model>, sort: nz.mcp.vision_models.Sort) needs { Host } fails { nz.model.Error } {
     nz.mcp.vision_models.check(b.held, needed, sort)?
+}
+
+/// The edit `value` says as an agent would send it.
+fn edit_of(value: nz.serde.Value) -> nz.model.edit.EditCmd fails { nz.model.Error } {
+    let text = nz.mcp.json.encode(value)
+    std.json.decode<nz.model.edit.EditCmd>(text) catch { bad => fail failed(nz.serde.message(bad, text)) }
 }

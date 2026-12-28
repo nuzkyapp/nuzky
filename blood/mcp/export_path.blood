@@ -1,0 +1,9 @@
+namespace nz.mcp
+
+/// Where a video, a picture or a timeline the agent exports goes: a name alone into the user's Videos folder, as from the app,
+/// when the project is in Nuzky's own folder, which systems hide, else beside the project.
+fn Backend.export_path(b: Backend, path: str) -> str needs { nz.sys.Vars, nz.sys.Machine, std.sys.Fs } {
+    let own = (try nz.sys.Machine.real_path(nz.session.store.data_dir())).ok()
+    let inside = if own is .Some(folder) { b.project_dir == folder || b.project_dir.starts_with("$folder/") } else { false }
+    if inside && !path.starts_with("/") { join(nz.agent.videos(), path) } else { b.resolve(path) }
+}

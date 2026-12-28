@@ -19,6 +19,8 @@ struct Held {
     model_refused: Option<str> = .None
     /// Why this agent cannot have the other models, by what they are for.
     refused: Vec<(nz.mcp.vision_models.Sort, str)> = []
+    /// The jobs that find the person only in the frames a picture shows.
+    glances: Vec<nz.mcp.mattes.Glance> = []
     /// What calls that bring media into the open run prepared.
     prepared: Vec<Prepared> = []
 }

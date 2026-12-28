@@ -1,0 +1,125 @@
+/// Pictures that wait for a person's outline, a followed object, measured eyes or a steadied camera: the jobs that make them and
+/// how long a tool waits.
+namespace nz.mcp.mattes
+
+/// The job that finds the person only in the frames a picture shows, by the revision and the times it is for.
+struct Glance { revision: u64, times: Vec<i64>, job: str }
+
+/// Finds everything the project shows.
+struct Whole { project: nz.model.Project }
+
+/// Finds only what the frames at `times` show.
+struct Few { project: nz.model.Project, times: Vec<i64> }
+
+fn find_all(at: nz.mcp.works.At, w: Whole, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.prepare_mattes(at, w.project, cancel)?
+    nz.mcp.json.object([("prepared", nz.mcp.json.flag(true)), ("stabilized", nz.mcp.media.stabilized(w.project, at.cache))])
+}
+
+fn find_few(at: nz.mcp.works.At, w: Few, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.vision.matte.prepare_at(w.project, w.times, at.cache, nz.analysis.models_dir(), cancel, { p => at.progress.set("finding_the_person", .Some(p)) }) catch {
+        why => fail why.to_model()
+    }
+    nz.mcp.json.object([("prepared", nz.mcp.json.flag(true))])
+}
+
+/// Whether the clip has colour fields that were added before the speaker's head could be found.
+priv fn unmeasured_fields(clip: nz.model.Clip) -> bool {
+    let .Graphic(g) = clip.content else { return false }
+    if !nz.model.scene.wants_head(g.scene) { return false }
+    let fields = nz.mcp.json.copy(g.scene, "fields")
+    fields.get("head") is .None && fields.get("shots") is .None
+}
+
+namespace nz.mcp
+
+/// How long a tool that answers with a picture waits for a person's outline.
+priv const MATTES_WITHIN: std.time.Duration = std.time.Duration { ns: 45_000_000_000 }
+
+/// What finding the outlines of a picture came to.
+priv enum Awaited { Ready, Waits(nz.mcp.outline.Outline) }
+
+/// Waits a while for the outlines a picture of the frames at `times` shows, so an agent that asked for several pictures at once gets
+/// them instead of an error for each. They are found first; those of the rest of the project follow in the background, which the
+/// preview and an export wait for.
+fn Backend.await_mattes(b: Backend, project: nz.model.Project, state: nz.session.SessionState, times: Vec<i64>, mut turn: Option<nz.session.turns.Turn>)
+    needs { Host } fails { nz.model.Error } {
+    let cache = b.host.cache_dir.clone()
+    let measuring = !nz.engine.eyes.missing(cache, project).is_empty() || !nz.engine.stabilize.missing(cache, project).is_empty()
+    if b.mattes_ready(project, times, measuring) { return }
+    let .Waits(waits) = b.require_mattes(project, state)? else { return }
+    let few: Option<str> = if measuring || b.speakers_unmeasured(project) { .None } else { b.glance(project, state, times) }
+    let job = few.clone() ?? b.host.jobs.running_id(nz.session.jobs.MATTE) ?? ""
+    if job.is_empty() { fail failed(waits.why()) }
+    let waited = b.closed.with({ closed => try b.host.jobs.wait_for(mut turn, b.client.id, job, MATTES_WITHIN, closed) })
+    if b.mattes_ready(project, times, measuring) { return }
+    if few is .Some(own) && waited is .Ok(now) && nz.mcp.json.says(now, "status", "running") { fail failed(b.outline(own).why()) }
+    if b.require_mattes(project, state)? is .Waits(still) { fail failed(still.why()) }
+}
+
+priv fn Backend.mattes_ready(b: Backend, project: nz.model.Project, times: Vec<i64>, measuring: bool) -> bool needs { Host } {
+    let cache = b.host.cache_dir.clone()
+    !measuring && !b.speakers_unmeasured(project) && nz.engine.matte.missing_at(cache, project, times).is_empty()
+        && nz.engine.object.missing_at(cache, project, times).is_empty()
+}
+
+/// Whether colour fields wait for outlines this computer can make: they are laid out by the speaker's whole shots when the run ends,
+/// so a look at single frames is not enough for them.
+fn Backend.speakers_unmeasured(b: Backend, project: nz.model.Project) -> bool needs { Host } {
+    for track in project.tracks {
+        if track.hidden { continue }
+        for clip in track.clips {
+            if !nz.mcp.mattes.unmeasured_fields(clip) || nz.engine.matte.missing_in(b.host.cache_dir, project, [(clip.start_us, clip.end_us())]).is_empty() { continue }
+            return nz.vision.models.missing(nz.vision.models.background(), nz.analysis.models_dir()).is_empty()
+        }
+    }
+    false
+}
+
+/// The job that finds the person only in the frames at `times`, started unless it runs. None when it ended without them or cannot
+/// start, such as while the app still asks the user for the models.
+priv fn Backend.glance(b: Backend, project: nz.model.Project, state: nz.session.SessionState, times: Vec<i64>) -> Option<str> needs { Host } {
+    let (cache, models) = (b.host.cache_dir.clone(), nz.analysis.models_dir())
+    let person = !nz.engine.matte.missing_at(cache, project, times).is_empty()
+    if person && !nz.vision.models.missing(nz.vision.models.background(), models).is_empty() { return .None }
+    let object = !nz.engine.object.missing_at(cache, project, times).is_empty()
+    if object && !nz.vision.models.missing(nz.vision.models.object(), models).is_empty() { return .None }
+    b.held.with_mutex({ mut held =>
+        if held.glances.find({ g => g.revision == state.stamp.revision && g.times == times }) is .Some(known) {
+            return if b.runs_now_as(known.job) { .Some(known.job.clone()) } else { .None }
+        }
+        held.glances.retain({ g => b.runs_now_as(g.job) })
+        let work = nz.mcp.works.Work.Few(nz.mcp.mattes.Few { project: project.clone(), times: times.clone() })
+        let .Ok(job) = try b.start_work(state, nz.session.jobs.GLANCE, work) else { return .None }
+        let id = (job.text("job_id") ?? "").to_owned()
+        held.glances.push(nz.mcp.mattes.Glance { revision: state.stamp.revision, times: times.clone(), job: id.clone() })
+        .Some(id)
+    })
+}
+
+/// Whether the job, whoever's it is, still runs.
+priv fn Backend.runs_now_as(b: Backend, job: str) -> bool needs { std.sys.Clock } {
+    if (try b.host.jobs.get_for(.None, job, false)) is .Ok(now) { nz.mcp.json.says(now, "status", "running") } else { false }
+}
+
+/// How far the job that finds the person is.
+priv fn Backend.outline(b: Backend, job: str) -> nz.mcp.outline.Outline needs { std.sys.Clock } {
+    let now = b.host.jobs.get_for(.None, job, false) ?? nz.serde.Value.Null
+    let progress = if now.get("progress") is .Some(p) { p.as_f64() ?? 0.0 } else { 0.0 }
+    let done: Option<u32> = if nz.mcp.json.says(now, "phase", "waiting_for_user") { .None } else { .Some((progress * 100.0).to_u32()) }
+    nz.mcp.outline.Outline { job: job.clone(), done }
+}
+
+/// The job that finds the person in the frames the project's backgrounds show, when some are not found yet; a running one is named
+/// again instead of starting the work twice.
+priv fn Backend.require_mattes(b: Backend, whole: nz.model.Project, state: nz.session.SessionState) -> Awaited needs { Host } fails { nz.model.Error } {
+    // A copy of an enhanced clip takes minutes; a look at the frames shows the original until it is made.
+    let (project, cache) = (nz.engine.enhance.off(whole), b.host.cache_dir.clone())
+    if nz.engine.matte.prepared(cache, project) { return .Ready }
+    if !nz.engine.matte.missing(cache, project).is_empty() { b.check_models(nz.vision.models.background(), .Vision)? }
+    if !nz.engine.object.missing(cache, project).is_empty() { b.check_models(nz.vision.models.object(), .Object)? }
+    if !nz.engine.eyes.missing(cache, project).is_empty() { b.check_models(nz.vision.models.eyes(), .Vision)? }
+    if b.host.jobs.running_id(nz.session.jobs.MATTE) is .Some(running) { return .Waits(b.outline(running)) }
+    let job = b.start_work(state, nz.session.jobs.MATTE, .Whole(nz.mcp.mattes.Whole { project }))?
+    .Waits(b.outline((job.text("job_id") ?? "").to_owned()))
+}
