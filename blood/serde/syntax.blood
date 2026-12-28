@@ -14,6 +14,9 @@ pub fn syntax_error(bytes: [u8]) -> Option<str> {
 pub fn explained(failure: std.json.Bad, bytes: [u8]) -> str {
     let why = message(failure, bytes)
     let at = std.num.min(failure.at, bytes.len())
+    // serde_json never gets to say what else stands where a variant's name should.
+    if failure.expected.starts_with("enum ") && why.starts_with("invalid type: ") { return next_place(bytes, std.json.skip_ws(bytes, at), "expected value") ?? why }
+    if why.starts_with("unknown variant ") { return place_of(bytes, named_before(bytes, at, why), why) ?? why }
     let key = why.starts_with("duplicate field ") || why.starts_with("unknown field ")
     if key {
         while at > 0 && bytes[at - 1] != ':' { at -= 1 }
@@ -27,6 +30,18 @@ pub fn explained(failure: std.json.Bad, bytes: [u8]) -> str {
         }
     }
     place_of(bytes, at, why) ?? why
+}
+
+/// Where the variant that `why` names in its first backticks ends, looking back from `at`; `at` when it is not written there as it is.
+priv fn named_before(bytes: [u8], at: u64, why: str) -> u64 {
+    let parts = why.split("`")
+    let name = std.json.encode(parts[1])
+    let end = at
+    while end >= name.len() {
+        if bytes[end - name.len()..end] == std.bytes.of_str(name) { return end }
+        end -= 1
+    }
+    at
 }
 
 /// `why` at the place already read up to.

@@ -61,21 +61,6 @@ fn show_in_folder(path: str) needs { Native } fails { nz.model.Error } {
     if Native.reveal(path) == 0 { fail failed("The file is no longer there.") }
 }
 
-/// Opens a web page, a folder or a file in the person's own program for it. Without a window nothing opens: what would have
-/// goes into the file `NUZKY_OPENED_URLS` names.
-fn App.open_outside(a: App, target: str) needs { Native, std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
-    if a.driven {
-        let .Some(path) = nz.sys.Vars.var("NUZKY_OPENED_URLS") else { return }
-        let file = std.sys.Fs.open(path, .Append) catch { e => fail nz.session.files.io(e) }
-        defer std.sys.Fs.close_quiet(move file)
-        std.sys.Fs.write_all(file, "$target\n") catch { e => fail nz.session.files.io(e) }
-        return
-    }
-    if Native.open(target, is_address(target)) == 0 { fail failed("Nothing on this computer opens $target.") }
-}
-
-priv fn is_address(target: str) -> bool { target.starts_with("https://") || target.starts_with("x-apple.systempreferences:") }
-
 /// The interface's settings on this computer.
 priv const UI_SETTINGS: str = "ui-settings.json"
 

@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NuzkyCommit</key>
+	<string>@COMMIT@</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleDisplayName</key>
@@ -48,7 +50,7 @@
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
-	<string>nuzky</string>
+	<string>nuzky-app</string>
 	<key>CFBundleIconFile</key>
 	<string>Nuzky</string>
 	<key>CFBundleIdentifier</key>

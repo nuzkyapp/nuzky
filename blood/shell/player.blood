@@ -99,7 +99,7 @@ priv fn App.engine_of(a: App, of: nz.app.api.Source, project: nz.model.Project) 
         .Ok(engine) => {
             let (frames, bell) = a.player.with_mutex({ mut p => (p.frames.share(), p.bell.share()) })
             a.carry(of, move screen, move frames, move bell, said.with_receiver({ r => r.share() }))
-            a.report(of, move said)
+            a.tell_of(of, move said)
             move engine
         }
         .Err(why) => {
@@ -115,13 +115,15 @@ priv linear struct Carrier {
     screen: nz.preview.Screen
     frames: std.sync.Sink<Drawn>
     bell: Bell
+    /// Where the phone finds the project's frames.
+    picture: nz.shell.remote.Picture
     /// Closed once the engine is gone.
     engine: std.sync.Receiver<nz.preview.Event>
 }
 
 priv fn App.carry(a: App, of: nz.app.api.Source, move screen: nz.preview.Screen, move frames: std.sync.Sink<Drawn>, move bell: Bell, move engine: std.sync.Receiver<nz.preview.Event>)
     needs { std.sys.Threads, std.sys.Clock, nz.app.Native, std.Log } {
-    let carrier = Carrier { of, screen: move screen, frames: move frames, bell: move bell, engine: move engine }
+    let carrier = Carrier { of, screen: move screen, frames: move frames, bell: move bell, picture: a.outside.picture.share(), engine: move engine }
     match move std.sys.Thread.spawn(move carrier, .{ name: .Some("preview-frames") }, { move c => carries(move c) }) {
         .Ok(thread) => a.leave(move thread)
         .Err(e) => {
@@ -133,16 +135,18 @@ priv fn App.carry(a: App, of: nz.app.api.Source, move screen: nz.preview.Screen,
 }
 
 priv fn Carrier.release(move c: Carrier) needs { nz.app.Native } {
-    let Carrier { screen, frames, bell, engine, .. } = move c
+    let Carrier { screen, frames, bell, picture, engine, .. } = move c
     nz.preview.Screen.release(move screen)
     std.sync.Sink.release(move frames)
     Bell.release(move bell)
+    nz.shell.remote.Picture.release(move picture)
     std.sync.Receiver.release(move engine)
 }
 
 priv fn carries(move c: Carrier) needs { std.sys.Clock, nz.app.Native } {
     while !c.engine.is_closed() {
         if c.screen.next(200_000_000) is .Some(frame) {
+            if c.of is .Project { c.picture.see(frame, std.sys.Clock.now()) }
             if c.frames.send(Drawn { of: c.of, frame: move frame }) is .Err(_) { break }
             c.bell.ring()
         }
@@ -150,11 +154,11 @@ priv fn carries(move c: Carrier) needs { std.sys.Clock, nz.app.Native } {
     Carrier.release(move c)
 }
 
-priv linear struct Reports { of: nz.app.api.Source, said: std.sync.Channel<nz.preview.Event>, events: nz.app.Events }
+priv linear struct Reports { of: nz.app.api.Source, said: std.sync.Channel<nz.preview.Event>, events: nz.app.Events, state: nz.app.State }
 
 /// Passes on what the preview says until its engine is gone.
-priv fn App.report(a: App, of: nz.app.api.Source, move said: std.sync.Channel<nz.preview.Event>) needs { std.sys.Threads, nz.app.Native, std.Log } {
-    let reports = Reports { of, said: move said, events: a.events.share() }
+priv fn App.tell_of(a: App, of: nz.app.api.Source, move said: std.sync.Channel<nz.preview.Event>) needs { std.sys.Threads, std.sys.Fs, nz.app.Native, std.Log } {
+    let reports = Reports { of, said: move said, events: a.events.share(), state: a.state.share() }
     match move std.sys.Thread.spawn(move reports, .{ name: .Some("preview-events") }, { move r => tells(move r) }) {
         .Ok(thread) => a.leave(move thread)
         .Err(e) => {
@@ -165,16 +169,21 @@ priv fn App.report(a: App, of: nz.app.api.Source, move said: std.sync.Channel<nz
     }
 }
 
-priv fn tells_no_more(move r: Reports) needs { nz.app.Native } {
-    let Reports { said, events, .. } = move r
+priv fn tells_no_more(move r: Reports) needs { std.sys.Fs, nz.app.Native } {
+    let Reports { said, events, state, .. } = move r
+    nz.app.State.release(move state)
     std.sync.Channel.release(move said)
     nz.app.Events.release(move events)
 }
 
-priv fn tells(move r: Reports) needs { nz.app.Native } {
+priv fn tells(move r: Reports) needs { std.sys.Fs, nz.app.Native } {
     loop {
         let event = r.said.recv() catch { std.sync.ChannelClosed { .. } => break }
         r.events.emit(match move event {
+            .DrawsWith(card) => {
+                nz.app.diagnostics.set_graphics(r.state, card)
+                continue()
+            }
             .Transport(transport) => .Transport { of: r.of, transport }
             .Error(message) => .EngineError { of: r.of, message: move message }
             .EffectsSkipped(names) => .EffectsSkipped { names: move names }

@@ -1,0 +1,28 @@
+/// The open project as a timeline for another editor, from the export dialog.
+namespace nz.shell
+
+/// What exporting the open project for `format` to `path` would write and leave out, without writing anything.
+fn App.timeline_export_plan(a: App, format: nz.interchange.Format, path: str) -> nz.mcp.editors.Exported needs { Working } fails { nz.model.Error } {
+    let (project, folder, speech) = a.to_edit_elsewhere(.None)?
+    nz.mcp.editors.plan(project, folder, format, path, speech)?
+}
+
+/// Writes the open project for `format` to `path`, with its captions beside it as `.srt`. A file that is there is replaced only as
+/// `replacing` says; otherwise OUTPUT_EXISTS names those that are there.
+fn App.export_timeline(a: App, format: nz.interchange.Format, path: str, replacing: nz.mcp.editors.Replacing, epoch: Option<str>) -> nz.mcp.editors.Exported
+    needs { Working } fails { nz.model.Error } {
+    did("export timeline")
+    let (project, folder, speech) = a.to_edit_elsewhere(epoch)?
+    nz.mcp.editors.export(project, folder, format, path, speech, replacing)?
+}
+
+/// The project, its folder and the language of its speech.
+priv fn App.to_edit_elsewhere(a: App, epoch: Option<str>) -> (nz.model.Project, str, Option<str>) needs { Working } fails { nz.model.Error } {
+    let (host, path) = a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        (p.host.share(), p.path.clone())
+    })
+    defer nz.session.host.Host.release(move host)
+    let project = host.session.state()?.project
+    (project, std.path.parent(path) ?? "", nz.mcp.transcript.heard_language(project, host.transcripts))
+}

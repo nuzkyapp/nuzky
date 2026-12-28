@@ -1,0 +1,142 @@
+/// Putting a downloaded version in the place of this one.
+namespace nz.shell
+
+/// Whether this copy can install another version itself; otherwise only the installers on GitHub can.
+fn App.can_install(a: App) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if a.outside.dev.updates is .Some(_) { if a.outside.dev.installed is .Some(folder) { return nz.agent.is_dir(folder) } }
+    !a.driven && app_folder() is .Some(_)
+}
+
+/// The app this program is in, none for a build from source, whose folder the updater would replace.
+fn app_folder() -> Option<str> needs { std.sys.Process } {
+    let path: Option<str> = try std.sys.Process.self_path()
+    let inside = path?.find("/Contents/MacOS/") catch { std.NotFound { .. } => return .None }
+    if path?[0..inside].ends_with(".app") { .Some(path?[0..inside].clone()) } else { .None }
+}
+
+/// The signature is checked again, as the package waited in memory since it was downloaded.
+fn App.install(a: App, release: Release, package: [u8]) needs { Working } fails { Trouble } {
+    if a.outside.dev.updates is .Some(_) {
+        let .Some(folder) = a.outside.dev.installed.clone() else { fail Trouble.NoPackage { why: "invalid updater binary format" } }
+        a.check_package(release, package)?
+        let until = std.sys.Clock.now() + 60_000_000_000
+        while nz.engine.files.is_file("$folder/hold") && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(50)) }
+        if nz.engine.files.is_file("$folder/refuse") { fail Trouble.Other { why: "ShellExecuteW failed with code 5" } }
+        std.sys.Fs.write("$folder/installed", package.to_vec()) catch { e => fail trouble_of(e) }
+        return
+    }
+    let .Some(app) = app_folder() else { fail Trouble.NoPackage { why: "invalid updater binary format" } }
+    a.check_package(release, package)?
+    replace_app(app, package)?
+}
+
+priv fn trouble_of(e: std.sys.IoError) -> Trouble {
+    let why = nz.session.files.io(e).full()
+    if e.kind is .Denied | .NotPermitted { .Folder { why } } else { .Other { why } }
+}
+
+/// Unpacks `package`, a `.tar.gz` that holds one app, and puts it where `app` is. The app is moved with renames, which work only
+/// within one disk, so it is unpacked in the folder for temporary files when that is on the same one, else beside the app.
+fn replace_app(app: str, package: [u8]) needs { Working } fails { Trouble } {
+    let there = std.sys.Fs.lstat(app) catch { e => fail trouble_of(e) }
+    let place: Option<str> = .None
+    for folder in [nz.sys.Vars.var("TMPDIR") ?? "/tmp", std.path.parent(app) ?? "/"] {
+        let found: Option<std.sys.Stat> = try std.sys.Fs.stat(folder)
+        if place is .None && found is .Some(one) && one.dev == there.dev { place = .Some(folder.clone()) }
+    }
+    let .Some(root) = place else { fail Trouble.Folder { why: "temp directory is not on the same mount point as the app" } }
+    let work = std.path.join(root, "nuzky-update-${nz.model.edit.Ids.new_id()}")
+    std.sys.Fs.create_dir_mode(work, 0o700) catch { e => fail trouble_of(e) }
+    let made = try replace_within(app, package, work)
+    if !(made is .Err(.Left { .. })) { let _ = try std.sys.Fs.remove_tree(work) }
+    made?
+}
+
+priv fn replace_within(app: str, package: [u8], work: str) needs { Working } fails { Trouble } {
+    let (archive, staged, backup) = ("$work/package.tar.gz", "$work/new.app", "$work/before.app")
+    std.sys.Fs.write(archive, package.to_vec()) catch { e => fail trouble_of(e) }
+    std.sys.Fs.create_dir_mode(staged, 0o755) catch { e => fail trouble_of(e) }
+    let unpack = std.sys.command("/usr/bin/tar")
+    unpack.args = ["-xzpf", archive.clone(), "-C", staged.clone(), "--strip-components", "1"]
+    let _ = std.sys.Process.run(unpack) catch {
+        std.sys.IoError { kind, .. } => fail Trouble.Other { why: "Cannot unpack the update: $kind" }
+        std.sys.Nonzero { .. } => fail Trouble.Other { why: "Cannot unpack the update" }
+    }
+    if !nz.agent.is_dir("$staged/Contents/MacOS") { fail Trouble.NoPackage { why: "binary for the current target not found in the archive" } }
+    opened_to_all(staged) catch { e => fail trouble_of(e) }
+    let error = Native.swap(staged, app)
+    let denied = error == std.os.EACCES || error == std.os.EPERM
+    if error != 0 && !denied {
+        if (try moved_over(app, staged, backup)) is .Err(why) {
+            if why.kind is .Denied | .NotPermitted { denied = true } else { fail left_or(app, backup, trouble_of(why)) }
+        }
+    }
+    if denied {
+        let room = Vec.filled<u8>(1024, 0)
+        let n = Native.run_script("do shell script ${script_text(privileged(app, staged, backup))} with administrator privileges", mut room.slice_mut(0, 1024))
+        if n >= 0 {
+            std.Log.error("failed to move the new app into place: ${std.text.from_utf8_lossy(room.view_of()[0..n.to_u64()])}")
+            fail left_or(app, backup, .Folder { why: "Failed to move the new app into place" })
+        }
+    }
+    let touch = std.sys.command("/usr/bin/touch")
+    touch.args = [app.clone()]
+    let _: Option<std.sys.Output> = try std.sys.Process.run(touch)
+}
+
+/// The folder becomes the app's own, which every user of the computer has to be able to open, whatever the archive says of it.
+priv fn opened_to_all(path: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let folder = std.sys.Fs.open(path, .Read)?
+    let _ = try std.os.fchmod(folder.borrow().raw_fd(), 0o755)
+    std.sys.Fs.close_quiet(move folder)
+}
+
+/// Moves the new app into the place of the old one where the disk cannot exchange two folders, and undoes the first half when the
+/// second fails.
+priv fn moved_over(app: str, staged: str, backup: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.rename(app, backup)?
+    if (try std.sys.Fs.rename(staged, app)) is .Err(why) {
+        let _ = try std.sys.Fs.rename(backup, app)
+        fail why
+    }
+}
+
+/// When the app never made it back to its place, `backup` is the only copy left, in a folder macOS empties on its own, so it is
+/// moved beside its place, or home when that cannot be written to.
+fn left_or(app: str, backup: str, trouble: Trouble) -> Trouble needs { std.sys.Fs, nz.sys.Machine } {
+    if (try std.sys.Fs.lstat(app)).is_ok() || (try std.sys.Fs.lstat(backup)).is_err() { return trouble.clone() }
+    let name = "${std.path.file_name(app) ?? "Nuzky.app"}".replace(".app", " (previous version).app")
+    for folder in [std.path.parent(app) ?? "/", nz.sys.Machine.home() ?? "/tmp"] {
+        let kept = std.path.join(folder, name)
+        if (try std.sys.Fs.lstat(kept)).is_ok() { continue }
+        if (try std.sys.Fs.rename(backup, kept)).is_ok() { return .Left { path: kept } }
+    }
+    .Left { path: backup.clone() }
+}
+
+fn in_quotes(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+priv fn script_text(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// The shell has no command that exchanges two folders, but `osascript` can call the one of the system.
+priv const SWAP: str = "function run(argv) {\n  ObjC.import(\"stdio\");\n  return $$.renamex_np(argv[0], argv[1], 2) === 0 ? \"swapped\" : \"failed\";\n}"
+
+/// What the administrator runs: the same exchange, and where the disk cannot, the same moves, which run only once it is known not
+/// to have happened, since after it they would put the previous app back.
+fn privileged(app: str, staged: str, backup: str) -> str {
+    let (swap, target, new, old) = (in_quotes(SWAP), in_quotes(app), in_quotes(staged), in_quotes(backup))
+    "case \"$$(/usr/bin/osascript -l JavaScript -e $swap $new $target 2>/dev/null)\" in swapped) rm -rf $new;; failed) mv -f $target $old && { mv -f $new $target || { mv -f $old $target; exit 1; }; } && rm -rf $old;; *) exit 1;; esac"
+}
+
+/// Opens the app again once this one has let go of everything. By the system and not by its own path, as the program of another version
+/// may go by another name.
+fn start_again() needs { std.sys.Process, std.Log } {
+    let .Some(app) = app_folder() else { return }
+    let command = std.sys.command("/usr/bin/open")
+    command.args = ["-n", app]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    match move try std.sys.spawn_io(command, options) {
+        .Ok(child) => let_run(move child)
+        .Err(e) => std.Log.error("Cannot start the updated Nuzky: ${e.kind}")
+    }
+}

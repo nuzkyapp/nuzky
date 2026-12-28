@@ -39,6 +39,21 @@ pub shareable extern service Native {
     fn arguments(mut out: [u8]) -> u64 = "nz_shell_arguments"
     fn forget_variable(name: [u8]) = "nz_shell_forget_variable"
 
+    fn commit(mut out: [u8]) -> u64 = "nz_shell_commit"
+    fn remote_file(name: [u8], mut out: [u8]) -> u64 = "nz_shell_remote_file"
+
+    fn blake2b(data: [u8], mut out: [u8]) -> bool = "nz_shell_blake2b"
+    fn signed(key: [u8], text: [u8], signature: [u8]) -> bool = "nz_shell_signed"
+    fn swap(one: [u8], other: [u8]) -> i32 = "nz_shell_swap"
+    fn run_script(source: [u8], mut why: [u8]) -> i64 = "nz_shell_run_script"
+    fn local_address() -> u32 = "nz_shell_local_address"
+    fn socket_patience(fd: i32, read_s: i32, write_s: i32) = "nz_shell_socket_patience"
+
+    fn watch_signals(marker: [u8]) -> bool = "nz_shell_watch_signals"
+    fn next_signal() -> i32 = "nz_shell_next_signal"
+    fn stop_signals() = "nz_shell_stop_signals"
+    fn end_by(signal: i32) = "nz_shell_end_by"
+
     fn microphone() -> i32 = "nz_shell_microphone"
     fn ask_for_microphone(within_s: f64) = "nz_shell_ask_for_microphone"
 

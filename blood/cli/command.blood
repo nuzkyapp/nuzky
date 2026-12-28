@@ -1,0 +1,316 @@
+/// The `nuzky` command in the user's terminal, which starts the installed app as `nuzky-app cli`, so both are always one version.
+/// The .deb, the .rpm, the AUR package and Homebrew bring the command themselves. For the rest Settings or `nuzky command add` puts
+/// it where terminals look: a link to the launcher in the macOS app, or a small script that starts the AppImage or the Flatpak.
+/// Another program called nuzky is never touched.
+///
+/// `dirs`, for a development build only, names the folder the command goes to and, after it, the terminal's `PATH`, which is that
+/// folder when nothing follows, so tests never touch the user's own.
+namespace nz.cli.command
+
+/// In every script that starts Nuzky, so Nuzky knows it from another program's.
+priv const MARK: str = "# Starts Nuzky, the video editor: https://nuzky.app"
+priv const FROM_SOURCE: str = "This Nuzky was built from source, so it has no command to add"
+/// The longest a script that starts Nuzky may be.
+priv const LONGEST: u64 = 4096
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum State {
+    /// `nuzky` in a new terminal runs this copy.
+    Ready
+    Missing
+    /// It is there, in a folder terminals do not look in.
+    NotOnPath
+    /// `nuzky` runs another copy of Nuzky, or one that is gone.
+    AnotherNuzky
+    AnotherProgram
+    /// Flatpak: the user runs `Status.by_hand` in a terminal.
+    ByHand
+    /// The macOS app runs from its disk image, where a link to it would soon lead nowhere.
+    InDiskImage
+}
+
+@derive(Eq, Show)
+pub struct Status {
+    pub state: State
+    /// The command found, or where it would go.
+    pub path: Option<str>
+    /// Whether `add` would make `nuzky` run this copy.
+    pub addable: bool
+    /// Whether `remove` can take it back; what a package brought goes with the package.
+    pub removable: bool
+    pub by_hand: Option<Vec<str>>
+}
+
+/// What looking at the command takes, and what changing it does.
+pub bundle Looking = { nz.sys.Host, nz.agent.Kept }
+pub bundle Changing = { Looking, nz.model.edit.Ids }
+
+priv fn failed(why: str) -> nz.model.Error { nz.model.Error.new(why) }
+
+/// None for a build from source.
+pub fn status(dirs: Option<str>) -> Option<Status> needs { Looking } {
+    if nz.agent.sandbox() is .Some(inside) { return .Some(Status { state: .ByHand, path: .None, addable: false, removable: false, by_hand: .Some(by_hand(inside.id)) }) }
+    let install = Install.of_this(dirs)?
+    .Some(install.status(terminal_path(dirs)))
+}
+
+/// Whether `nuzky` in a terminal would open the window of an earlier Nuzky, from before the command, that took this copy's place:
+/// the script that starts the AppImage stays as it is.
+pub fn outlives_this_version(dirs: Option<str>) -> bool needs { Looking } {
+    let .Some(install) = Install.of_this(dirs) else { return false }
+    install.outlives({ => terminal_path(dirs) })
+}
+
+pub fn add(dirs: Option<str>) -> str needs { Changing } fails { nz.model.Error } {
+    let .Some(install) = Install.of_this(dirs) else { fail failed(FROM_SOURCE) }
+    if install.in_disk_image() { fail failed("Move Nuzky to Applications and open it from there, then add the command") }
+    install.add()?
+    let at = install.at()
+    let folder = folder_of(at)
+    if nz.agent.sandbox().is_some() { return "Added $at. If a new terminal doesn't find nuzky, add $folder to your PATH." }
+    let now = install.status(terminal_path(dirs))
+    if now.state is .Ready { return "nuzky runs this Nuzky, from $at." }
+    if now.state is .AnotherNuzky | .AnotherProgram && now.path is .Some(first) { return "Added $at, but your terminal finds $first first." }
+    "Added $at. Open a new terminal; if it doesn't find nuzky, add $folder to your PATH."
+}
+
+pub fn remove(dirs: Option<str>) -> str needs { Changing } fails { nz.model.Error } {
+    let .Some(install) = Install.of_this(dirs) else { fail failed(FROM_SOURCE) }
+    install.remove()?
+    "Removed ${install.at()}."
+}
+
+/// An AppImage of another version is often another file, so the command follows the one that was started last.
+pub fn follow_this_appimage() needs { Changing } fails { nz.model.Error } {
+    if nz.agent.sandbox().is_some() || nz.sys.Vars.var("APPIMAGE") is .None { return }
+    let .Some(install) = Install.of_this(.None) else { return }
+    if !(install is .Script { .. }) { return }
+    let at = install.at()
+    let runs_an_appimage = if script(at) is .Some(text) { nz.unicode.trim_end(text).ends_with("' cli \"$$@\"") } else { false }
+    if runs_an_appimage && install.owner(at) is .AnotherNuzky { install.add()? }
+}
+
+priv fn by_hand(id: str) -> Vec<str> { ["flatpak", "run", "--filesystem=~/.local/bin:create", "--command=nuzky", id.clone(), "command", "add"] }
+
+/// How this copy came onto the computer.
+enum Install {
+    Package { command: str }
+    Link { launcher: str, at: str }
+    Script { text: str, at: str }
+}
+
+@derive(Copy, Eq, Show)
+enum Owner { Nobody, ThisNuzky, AnotherNuzky, AnotherProgram }
+
+fn Install.of_this(dirs: Option<str>) -> Option<Install> needs { Looking } {
+    let path: Option<str> = try std.sys.Process.self_path()
+    let exe = real(path?)?
+    if stand_in(dirs) is .Some(place) { return .Some(.Script { text: starts([exe, "cli"]), at: join(place.0, "nuzky") }) }
+    if std.os.target() is .MacOs {
+        let launcher = join(folder_of(folder_of(exe)), "Resources/bin/nuzky")
+        return if nz.engine.files.is_file(launcher) { .Some(.Link { launcher, at: "/usr/local/bin/nuzky" }) } else { .None }
+    }
+    let at = join(nz.sys.Machine.home()?, ".local/bin/nuzky")
+    if nz.agent.sandbox() is .Some(inside) {
+        return .Some(.Script { text: "#!/bin/sh\n$MARK\nexec flatpak run --filesystem=host --filesystem=/tmp --command=nuzky ${inside.id} \"$$@\"\n", at })
+    }
+    if exe.starts_with("/usr/") || exe.starts_with("/opt/") {
+        let command = "/usr/bin/nuzky"
+        return if script(command) is .Some(_) { .Some(.Package { command }) } else { .None }
+    }
+    let folder = nz.sys.Vars.var("APPDIR") ?? ""
+    if folder.is_empty() || !exe.starts_with("$folder/") { return .None }
+    .Some(.Script { text: starts([nz.sys.Vars.var("APPIMAGE")?, "cli"]), at })
+}
+
+/// Where the command is or goes.
+fn Install.at(i: Install) -> str { match i { .Package { command } => command.clone(), .Link { at, .. } | .Script { at, .. } => at.clone() } }
+
+fn Install.owner(i: Install, file: str) -> Owner needs { std.sys.Fs, nz.sys.Machine } {
+    if (try std.sys.Fs.lstat(file)).is_err() { return .Nobody }
+    let link: Option<str> = try std.sys.Fs.read_link(file)
+    let target = real(file) ?? link ?? file.clone()
+    let mine = match i {
+        .Link { launcher, .. } => real(launcher) == .Some(target.clone())
+        .Script { text, .. } => script(file) == .Some(text.clone())
+        .Package { command } => real(command) == .Some(target.clone())
+    }
+    if mine { .ThisNuzky } else if target.ends_with("/Contents/Resources/bin/nuzky") || script(file) is .Some(_) { .AnotherNuzky } else { .AnotherProgram }
+}
+
+fn Install.status(i: Install, path: str) -> Status needs { std.sys.Fs, nz.sys.Machine } {
+    let at = i.at()
+    let placed = i.owner(at)
+    let found = first_on(path)
+    let owner: Option<Owner> = if found is .Some(file) { .Some(i.owner(file)) } else { .None }
+    let state: State = if owner is .Some(.ThisNuzky) { .Ready }
+        else if owner is .Some(.AnotherNuzky) || owner is .None && placed is .AnotherNuzky { .AnotherNuzky }
+        else if owner is .Some(.AnotherProgram) || owner is .None && placed is .AnotherProgram { .AnotherProgram }
+        else if placed is .ThisNuzky { .NotOnPath }
+        else if i.in_disk_image() { .InDiskImage }
+        else { .Missing }
+    let package = i is .Package { .. }
+    let elsewhere = if found is .Some(file) { file != at } else { false }
+    let addable = match state {
+        .Missing => !package
+        .AnotherNuzky => !package && !elsewhere && placed is .AnotherNuzky && !i.in_disk_image()
+        _ => false
+    }
+    Status { state, path: .Some(found ?? at), addable, removable: !package && placed is .ThisNuzky && !(state is .AnotherProgram), by_hand: .None }
+}
+
+fn Install.outlives(i: Install, path: () -> str) -> bool needs { std.sys.Fs, nz.sys.Machine } {
+    i is .Script { .. } && i.owner(i.at()) is .ThisNuzky && i.status(path()).removable
+}
+
+fn Install.add(i: Install) needs { Changing } fails { nz.model.Error } {
+    let at = i.at()
+    let owner = i.owner(at)
+    if owner is .ThisNuzky { return }
+    if owner is .AnotherProgram { fail failed("Another program is already at $at. Nuzky left it as it was") }
+    let replace = owner is .AnotherNuzky
+    let put: Result<(), nz.model.Error> = match i {
+        .Script { text, .. } => try put_script(text, at, replace)
+        .Link { launcher, .. } => try put_link(launcher, at, replace)
+        .Package { .. } => .Ok(())
+    }
+    if put is .Err(why) { fail why.clone().context("Cannot add $at") }
+}
+
+fn Install.remove(i: Install) needs { Changing } fails { nz.model.Error } {
+    let at = i.at()
+    if i is .Package { .. } { fail failed("$at came with the package Nuzky was installed from and goes with it") }
+    match i.owner(at) {
+        .Nobody => {}
+        .ThisNuzky | .AnotherNuzky => if (try take_away(at)) is .Err(why) { fail why.context("Cannot remove $at") }
+        .AnotherProgram => fail failed("$at is another program. Nuzky left it as it was")
+    }
+}
+
+/// A disk image and the place macOS runs a quarantined app from cannot be written to.
+fn Install.in_disk_image(i: Install) -> bool needs { nz.sys.Machine } { if i is .Link { launcher, .. } { nz.sys.Machine.read_only(launcher) } else { false } }
+
+/// The folder and the `PATH` in `dirs`.
+priv fn stand_in(dirs: Option<str>) -> Option<(str, str)> {
+    let parts = dirs? .split(":")
+    let at = parts[0].clone()
+    let path = parts.slice(1, parts.len())
+    .Some((at.clone(), if path.is_empty() { at } else { std.text.join(path, ":") }))
+}
+
+/// What a new terminal looks for programs in.
+priv fn terminal_path(dirs: Option<str>) -> str needs { Looking } { if stand_in(dirs) is .Some(place) { place.1.clone() } else { nz.agent.terminal_path() } }
+
+priv fn first_on(path: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in path.split(":") {
+        let file = join(dir, "nuzky")
+        if nz.agent.executable(file) { return .Some(file) }
+    }
+    .None
+}
+
+/// The text of a script that starts Nuzky; none for any other file.
+priv fn script(file: str) -> Option<str> needs { std.sys.Fs } {
+    let about: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))
+    if about?.len > LONGEST { return .None }
+    let text = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let lines = text.lines()
+    if lines.len() > 1 && lines[1] == MARK { .Some(text) } else { .None }
+}
+
+priv fn real(path: str) -> Option<str> needs { nz.sys.Machine } {
+    let found: Option<str> = try nz.sys.Machine.real_path(path)
+    found
+}
+
+priv fn join(folder: str, name: str) -> str { nz.session.files.join(folder, name) }
+priv fn folder_of(path: str) -> str { path[0..path.rfind("/") ?? 0].clone() }
+
+priv fn quoted(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+fn starts(program: [str]) -> str {
+    let words = quoted(program[0])
+    for i in 1..program.len() { words.push(" ${program[i]}") }
+    "#!/bin/sh\n$MARK\nexec $words \"$$@\"\n"
+}
+
+priv fn io(e: std.sys.IoError) -> nz.model.Error { nz.session.files.io(e) }
+
+priv fn put_script(text: str, at: str, replace: bool) needs { Changing } fails { nz.model.Error } {
+    let folder = folder_of(at)
+    std.sys.Fs.make_dir_all(folder) catch { e => fail io(e) }
+    let new = join(folder, ".nuzky-${nz.model.edit.Ids.new_id()}")
+    let put = try written(text, new, at, replace)
+    let _ = try std.sys.Fs.remove(new)
+    if put is .Err(e) { fail io(e) }
+}
+
+priv fn written(text: str, new: str, at: str, replace: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0o755)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+    if replace { std.sys.Fs.rename(new, at)? } else { std.sys.Fs.link_os(std.path.OsPath.from_str(new), std.path.OsPath.from_str(at))? }
+}
+
+priv fn put_link(launcher: str, at: str, replace: bool) needs { Looking } fails { nz.model.Error } {
+    let direct = try linked(launcher, at, replace)
+    let .Err(why) = direct else { return }
+    if !(why.kind is .Denied | .NotPermitted | .NotFound) { fail io(why) }
+    let (folder, new, old) = (quoted(folder_of(at)), quoted(launcher), quoted(at))
+    let link = if replace { "[ -L $old ] && ln -sfh $new $old" } else { "mkdir -p $folder && [ ! -e $old ] && ln -s $new $old" }
+    as_administrator(link, "Nuzky wants to add the nuzky command, so you can use it in Terminal.")?
+}
+
+priv fn linked(launcher: str, at: str, replace: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if replace { std.sys.Fs.remove(at)? }
+    std.sys.Fs.symlink(launcher, at)?
+}
+
+priv fn take_away(at: str) needs { Looking } fails { nz.model.Error } {
+    let .Err(why) = try std.sys.Fs.remove(at) else { return }
+    if !(std.os.target() is .MacOs) || !(why.kind is .Denied | .NotPermitted) { fail io(why) }
+    let old = quoted(at)
+    as_administrator("[ -L $old ] && rm $old", "Nuzky wants to remove the nuzky command.")?
+}
+
+/// Runs a shell command once macOS has asked for the password, in its own dialog.
+priv fn as_administrator(command: str, why: str) needs { Looking } fails { nz.model.Error } {
+    let args: Vec<str> = []
+    for line in ["on run {what, why}", "do shell script what with prompt why with administrator privileges", "end run"] {
+        args.push("-e")
+        args.push("$line")
+    }
+    args.push(command.clone())
+    args.push(why.clone())
+    let output = nz.agent.run("/usr/bin/osascript", args, [], .None, std.time.seconds(3600)) catch { e => fail io(e) }
+    let .Some(done) = output else { fail failed("macOS did not answer") }
+    if done.status is .Code { code } && code == 0 { return }
+    let said = std.text.from_utf8_lossy(done.stderr.view_of())
+    if said.contains("(-128)") { fail failed("macOS needs your password for it, and the question was closed") }
+    fail failed("${nz.unicode.trim(said)}")
+}
+
+/// `path`, the variable of Windows, with `folder` at its end, so a program that is there already keeps its name; none when it is in
+/// it.
+fn with_folder(path: str, folder: str) -> Option<str> {
+    if path.split(";").any({ dir => same_folder(dir, folder) }) { return .None }
+    .Some(if path.is_empty() { folder.clone() } else { "$path;$folder" })
+}
+
+/// `path` without `folder`, every other part as it was; none when it is not in it.
+fn without_folder(path: str, folder: str) -> Option<str> {
+    let kept = path.split(";")
+    kept.retain({ dir => !same_folder(dir, folder) })
+    let left = std.text.join(kept, ";")
+    if left != path { .Some(left) } else { .None }
+}
+
+priv fn same_folder(a: str, b: str) -> bool { plain(a) == plain(b) }
+
+priv fn plain(dir: str) -> str {
+    let text = nz.unicode.trim(dir).to_owned()
+    while text.starts_with("\"") { text = text[1..text.len()].clone() }
+    while text.ends_with("\"") { text = text[0..text.len() - 1].clone() }
+    while text.ends_with("\\") { text = text[0..text.len() - 1].clone() }
+    nz.unicode.to_lowercase(text)
+}

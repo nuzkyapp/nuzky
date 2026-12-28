@@ -266,6 +266,11 @@ place_foreign() {
 place_text() { cp -c "$2"/lib/*.a "$3"/lib/*.a "$1/"; }
 place_analysis() { cp -c "$2"/lib/*.a "$1/"; }
 place_mcp() { cp -c "$2"/lib/*.a "$1/"; }
+# OpenSSL, which comes with FFmpeg: it checks the signatures of updates.
+place_shell() {
+  cp -c "$2/lib/libcrypto.3.dylib" "$1/libcrypto.dylib"
+  rm -r "$1/../include"
+}
 place_vision() { cp -c "$2"/lib/*.dylib "$3"/lib/*.a "$1/"; }
 
 if [ "${1:-}" = --build ]; then
@@ -278,7 +283,7 @@ fi
 mkdir -p "$DEPS"
 exec 9> "$DEPS/.lock"
 lockf -s 9
-[ $# -gt 0 ] || set -- ff gpu foreign text analysis vision mcp
+[ $# -gt 0 ] || set -- ff gpu foreign text analysis vision mcp shell
 for package in "$@"; do
   case $package in
     ff) vendor ff ffmpeg ;;
@@ -288,6 +293,7 @@ for package in "$@"; do
     analysis) vendor analysis whisper ;;
     vision) vendor vision onnxruntime espeak ;;
     mcp) vendor mcp quickjs ;;
-    *) echo "no package $package takes a library: ff, gpu, foreign, text, analysis, vision, mcp" >&2; exit 1 ;;
+    shell) vendor shell ffmpeg ;;
+    *) echo "no package $package takes a library: ff, gpu, foreign, text, analysis, vision, mcp, shell" >&2; exit 1 ;;
   esac
 done
