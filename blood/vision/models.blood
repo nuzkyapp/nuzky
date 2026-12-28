@@ -230,6 +230,11 @@ pub fn missing(models: [Model], dir: str) -> Vec<Model> needs { std.sys.Fs } { [
 /// `MODEL_MISSING` naming what is not installed; nothing here downloads.
 pub fn require(models: [Model], dir: str) needs { nz.vision.Host } fails { nz.engine.Error } {
     nz.vision.runtime.require()?
+    installed(models, dir)?
+}
+
+/// Fails with `MODEL_MISSING` naming what is not installed.
+fn installed(models: [Model], dir: str) needs { std.sys.Fs } fails { nz.engine.Error } {
     let missing = missing(models, dir)
     if missing.is_empty() { return }
     let total: u64 = 0

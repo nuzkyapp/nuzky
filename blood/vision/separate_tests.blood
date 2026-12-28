@@ -1,0 +1,51 @@
+namespace nz.vision.separate
+
+priv fn tone(i: u64, hz: f32) -> f32 { std.f32.sin(std.f32.TAU * hz * i.to_f32() / 48_000.0) }
+
+/// A mask of one gives the sound back on the same samples, through both rates and the model's transform.
+@timeout(ms: 120000)
+test "an_open_mask_gives_the_sound_back_in_place" {
+    provide { nz.vision.native.Maths } {
+        let window: Vec<f32> = []
+        for i in 0..WINDOW_48K {
+            window.push(0.4 * tone(i, 220.0) + 0.1 * tone(i, 9_000.0))
+            window.push(0.3 * tone(i, 1_000.0))
+        }
+        let transform = Transform.new()
+        let spectrum = transform.forward(window)
+        let open: Vec<f32> = [if i % 2 == 0 { 1.0 } else { 0.0 } for i in 0..spectrum.len()]
+        let back = transform.inverse(spectrum, open)
+        let off: f32 = 0.0
+        for i in 48_000..window.len() - 48_000 { off = std.f32.max(off, (back[i] - window[i]).abs()) }
+        std.test.assert_msg(off < 0.001, "$off")
+    }
+}
+
+layer Models.Fixture: Models { fn dir() -> str { nz.vision.qa.MODELS } }
+
+/// The model runs where the engine prepares sound and leaves speech in the voice.
+@tag("models") @timeout(ms: 280000)
+test "speech goes into the voice and silence nowhere" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, Models.Fixture } {
+        provide { Live } {
+            let folder = nz.vision.qa.folder("split")?
+            defer folder.close_quiet()
+            let (path, cache) = (folder.join("speech.wav")?, folder.join("cache")?)
+            nz.engine.qa.ff(["-t", "6", "-i", nz.vision.qa.fixture("speech.wav"), "-ac", "2"], path)
+            let asset = nz.engine.media.probe(path, "s")?
+            let told: f32 = 0.0
+            let voice = nz.engine.stems.ensure_stem(cache, asset, .Voice, { p => told = std.f32.max(told, p) })?
+            assert told > 0.5 && nz.engine.stems.split(cache, asset)
+            let (all, own) = (nz.engine.audio.Pcm.open(nz.engine.audio.pcm_path(cache, asset))?, nz.engine.audio.Pcm.open(voice)?)
+            defer nz.engine.audio.Pcm.close(move all)
+            defer nz.engine.audio.Pcm.close(move own)
+            let (loud, off): (f64, f64) = (0.0, 0.0)
+            for i in 0..nz.engine.audio.Sound.count(all.samples()) {
+                let (a, b) = (nz.engine.audio.Sound.at(all.samples(), i).to_f64(), nz.engine.audio.Sound.at(own.samples(), i).to_f64())
+                loud += a * a
+                off += (a - b) * (a - b)
+            }
+            std.test.assert_msg(loud > 0.0 && off < loud * 0.05, "$off of $loud is not in the voice")
+        }
+    }
+}

@@ -1,0 +1,60 @@
+/// The scene model on the sample video built into Nuzky (assets/sample, CC BY): a woman on a chair with a dog in her lap, a
+/// laptop and a cup on the desk.
+namespace nz.vision.scene
+
+priv fn sample() -> nz.model.Asset needs { nz.engine.media.Probing } fails { nz.engine.Error } { nz.engine.media.probe("assets/sample/spotlight-effect.mp4", "sample")? }
+
+/// Token numbers from Hugging Face's `tokenizers` 0.23.3 with the pinned tokenizer.json.
+@tag("models") @timeout(ms: 60000)
+test "prompts_encode_as_hugging_face_encodes_them" {
+    provide { std.sys.Host } {
+        let tokens = nz.vision.florence.Tokenizer.load(nz.vision.models.FLORENCE_TOKENIZER.path(nz.vision.qa.MODELS))?
+        let cases: Vec<(str, Vec<i64>)> = [
+            ("Describe in detail what is shown in the image.", [0, 47066, 21700, 11, 4617, 99, 16, 2343, 11, 5, 2274, 4, 2]),
+            ("Locate dog in the image.", [0, 574, 22486, 2335, 11, 5, 2274, 4, 2]),
+            ("Locate the red car  in the image.", [0, 574, 22486, 5, 1275, 512, 1437, 11, 5, 2274, 4, 2]),
+            ("Locate Žluťoučký kůň's 3D-printed   mug!! in the image.", [
+                0, 574, 22486, 2742, 10809, 6487, 1277, 8210, 1438, 4955, 330, 3849, 10809, 449, 1277, 10965, 1277, 23133, 18, 155, 495, 12, 36818,
+                1437, 1437, 20148, 12846, 11, 5, 2274, 4, 2,
+            ]),
+            ("Locate  dogs\tand\ncats  in the image.", [0, 574, 22486, 1437, 3678, 50117, 463, 50118, 19295, 1437, 11, 5, 2274, 4, 2]),
+        ]
+        for one in cases { std.test.assert_msg(tokens.encode(one.0) == one.1, "${one.0}: ${tokens.encode(one.0)}") }
+        let decoded = tokens.decode([0, 2335, 50572, 50882, 50963, 51267, 2])
+        assert nz.unicode.trim(decoded.text) == "dog" && decoded.locs == [303, 613, 694, 998]
+    }
+}
+
+@tag("models") @timeout(ms: 280000)
+test "the_sample_is_described_and_its_dog_followed_but_no_elephant" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
+        let (asset, go, models) = (sample()?, std.sync.Atomic.new<bool>(false), nz.vision.qa.MODELS)
+        let text = nz.unicode.to_lowercase(describe(asset, [10_000_000], models, go, { _ => () })?[0])
+        std.test.assert_msg(text.contains("dog") && (text.contains("woman") || text.contains("person")) && text.contains("laptop"), text)
+
+        let times: Vec<i64> = [2_000_000, 10_000_000, 25_000_000, 40_000_000]
+        let dog = track(asset, times, "dog", models, go, { _ => () })?
+        assert dog.len() == times.len()
+        let named: u64 = 0
+        for seen in dog {
+            std.test.assert_msg(seen.matches, "$seen")
+            // In her lap: the lower middle of the picture.
+            let at = seen.at.centre()
+            std.test.assert_msg(at.x >= 0.35 && at.x < 0.65 && at.y >= 0.6 && at.y < 0.95, "$seen")
+            if seen.seen == "dog" { named += 1 }
+        }
+        std.test.assert_msg(named >= 3, "$dog")
+        // Asked for what is not there, the model still finds a region, and names it otherwise.
+        for words in ["elephant", "red car", "a guitar"] {
+            for seen in track(asset, [2_000_000, 10_000_000], words, models, go, { _ => () })? { std.test.assert_msg(!seen.matches, "$words: $seen") }
+        }
+    }
+}
+
+@tag("models") @timeout(ms: 120000)
+test "stop_ends_a_track_at_once" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
+        let stopped = try track(sample()?, [1_000_000], "dog", nz.vision.qa.MODELS, std.sync.Atomic.new<bool>(true), { _ => () })
+        assert stopped is .Err(e) && e.full().starts_with("CANCELLED")
+    }
+}

@@ -1,0 +1,271 @@
+/// The person mattes of clips with a background (`nz.engine.matte`), made with Robust Video Matting: the engine decodes and
+/// stores them, this runs the model.
+namespace nz.vision.matte
+
+/// How long whoever waits for another thread's work sleeps before it looks again.
+priv const LOOK_AGAIN_NS: u64 = 50_000_000
+
+/// Makes every matte the project's backgrounds show that is not made yet and follows the objects cut out of its clips
+/// (`nz.vision.object`), then measures the eyes its clips with eye contact show (`nz.vision.eyes`), the camera motion of its
+/// stabilized clips and the copies of its enhanced ones, file by file; `progress` gets 0..1. Fails with `MODEL_MISSING`
+/// before a file's work when the person, object or face models are not installed.
+pub fn prepare(
+    project: nz.model.Project, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let work = Work {
+        mattes: nz.engine.matte.missing(cache_dir, project),
+        objects: nz.engine.object.missing(cache_dir, project),
+        eyes: nz.engine.eyes.missing(cache_dir, project),
+        motion: nz.engine.stabilize.missing(cache_dir, project),
+        copies: nz.engine.enhance.missing(cache_dir, project),
+    }
+    let after_objects = work.mattes.len() + work.objects.len()
+    find_people(work, cache_dir, models_dir, cancel, { p => progress(p) })?
+    follow_objects(work, cache_dir, models_dir, cancel, { p => progress(p) })?
+    measure_eyes(work, after_objects, cache_dir, models_dir, cancel, { p => progress(p) })?
+    measure_motion(work, after_objects + work.eyes.len(), cache_dir, cancel, { p => progress(p) })?
+    enhance(work, after_objects + work.eyes.len() + work.motion.len(), cache_dir, models_dir, cancel, { p => progress(p) })?
+}
+
+/// What each part of the preparation has to make.
+priv struct Work {
+    mattes: Vec<nz.engine.matte.Wanted>
+    objects: Vec<(nz.model.Asset, Vec<nz.engine.object.Track>)>
+    eyes: Vec<nz.engine.matte.Wanted>
+    motion: Vec<nz.engine.matte.Wanted>
+    copies: Vec<nz.engine.matte.Wanted>
+}
+
+/// How far all of it is once `done` files are made and `p` of the next.
+priv fn Work.share(w: Work, done: u64, p: f32) -> f32 {
+    (done.to_f32() + p) / (w.mattes.len() + w.objects.len() + w.eyes.len() + w.motion.len() + w.copies.len()).to_f32()
+}
+
+priv fn find_people(
+    w: Work, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    for i in 0..w.mattes.len() { prepare_file(w.mattes[i].asset, w.mattes[i].chunks, cache_dir, models_dir, cancel, { p => progress(w.share(i, p)) })? }
+}
+
+priv fn follow_objects(
+    w: Work, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    for i in 0..w.objects.len() {
+        nz.vision.object.prepare_file(w.objects[i].0, w.objects[i].1, cache_dir, models_dir, cancel, { p => progress(w.share(w.mattes.len() + i, p)) })?
+    }
+}
+
+priv fn measure_eyes(
+    w: Work, before: u64, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    for i in 0..w.eyes.len() {
+        nz.vision.eyes.prepare_file(w.eyes[i].asset, w.eyes[i].chunks, cache_dir, models_dir, cancel, { p => progress(w.share(before + i, p)) })?
+    }
+}
+
+priv fn measure_motion(
+    w: Work, before: u64, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    for i in 0..w.motion.len() {
+        nz.engine.stabilize.prepare(cache_dir, w.motion[i].asset, w.motion[i].chunks, { p =>
+            nz.vision.net.check_cancel(cancel)?
+            progress(w.share(before + i, p))
+        })?
+    }
+}
+
+priv fn enhance(
+    w: Work, before: u64, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    if w.copies.is_empty() { return }
+    let asked = nz.vision.enhance.await_copies(w.copies)
+    defer nz.vision.enhance.stop_awaiting(asked)
+    for i in 0..w.copies.len() {
+        nz.vision.enhance.make_file(w.copies[i].asset, w.copies[i].chunks, cache_dir, models_dir, cancel, { p =>
+            progress(w.share(before + i, p))
+            true
+        })?
+    }
+}
+
+priv fn glances() -> u64 needs { nz.vision.Kept } { nz.vision.kept { mut s => s.glances } }
+
+/// Leaves the processor to the pictures someone waits for.
+fn give_way(cancel: std.sync.Atomic<bool>) needs { nz.vision.Kept, std.sys.Clock } fails { nz.engine.Error } {
+    while glances() > 0 {
+        nz.vision.net.check_cancel(cancel)?
+        std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS))
+    }
+    nz.vision.net.check_cancel(cancel)?
+}
+
+/// Whether this thread may find the person in the frame of `path` at `at_us`: nobody else does so now.
+priv fn claim(path: str, at_us: i64) -> bool needs { nz.vision.Kept } {
+    nz.vision.kept { mut s =>
+        let free = true
+        for c in s.claimed { if c.1 == at_us && c.0 == path { free = false } }
+        if free { s.claimed.push((path.clone(), at_us)) }
+        free
+    }
+}
+
+priv fn unclaim(path: str, at_us: i64) needs { nz.vision.Kept } { nz.vision.kept { mut s => s.claimed.retain({ c => c.1 != at_us || c.0 != path }) } }
+
+/// A look takes about as long as the mattes of two or three frames with those before them.
+priv const LOOK: u64 = 3
+
+/// Makes only the mattes the timeline's frames at `times` show, while the rest, made meanwhile, waits for them.
+pub fn prepare_at(
+    project: nz.model.Project, times: [i64], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let files = nz.engine.matte.missing_at(cache_dir, project, times)
+    follow_objects_at(nz.engine.object.missing_at(cache_dir, project, times), cache_dir, models_dir, cancel, { p => progress(p) })?
+    if files.is_empty() { return }
+    nz.vision.models.require(nz.vision.models.background(), models_dir)?
+    nz.vision.kept { mut s => s.glances += 1 }
+    defer nz.vision.kept { mut s => s.glances -= 1 }
+    glance_at(files, cache_dir, models_dir, cancel, { p => progress(p) })?
+}
+
+priv fn follow_objects_at(
+    objects: Vec<(nz.model.Asset, Vec<nz.engine.object.Track>)>, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    for i in 0..objects.len() {
+        nz.vision.object.prepare_file(objects[i].0, objects[i].1, cache_dir, models_dir, cancel, { p => progress((i.to_f32() + p) / objects.len().to_f32()) })?
+    }
+}
+
+priv fn glance_at(
+    files: Vec<nz.engine.matte.Glance>, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let (all, done): (u64, u64) = (0, 0)
+    // The place of a file and a time in it.
+    let frames: Vec<(u64, i64)> = []
+    for i in 0..files.len() {
+        all += files[i].at_us.len() + files[i].looks.len() * (LOOK + 1)
+        for at in files[i].at_us { frames.push((i, at)) }
+        for look in files[i].looks { frames.push((i, nz.engine.matte.held_at_us(files[i].asset, look))) }
+    }
+    let person = Person.new(models_dir)
+    let glanced = try {
+        while !frames.is_empty() {
+            let others: Vec<(u64, i64)> = []
+            for (file, at) in frames {
+                nz.vision.net.check_cancel(cancel)?
+                if !glanced(files[file].asset, at, mut person, cache_dir, cancel)? {
+                    others.push((file, at))
+                    continue
+                }
+                done += 1
+                progress(done.to_f32() / all.to_f32())
+            }
+            frames = others
+            if !frames.is_empty() { std.sys.Clock.sleep(std.time.nanos(LOOK_AGAIN_NS)) }
+        }
+    }
+    Person.close(move person)
+    glanced?
+    let subjects = nz.vision.mask.Cutter.new()
+    defer nz.vision.mask.Cutter.close(move subjects)
+    for file in files {
+        for look in file.looks {
+            find_held(file.asset, look, mut subjects, cache_dir, models_dir, cancel)?
+            done += LOOK
+            progress(done.to_f32() / all.to_f32())
+        }
+    }
+}
+
+/// Makes the matte of one frame, unless another picture makes it now. One that another made meanwhile is there already.
+priv fn glanced(
+    asset: nz.model.Asset, at: i64, mut person: Person, cache_dir: str, cancel: std.sync.Atomic<bool>,
+) -> bool needs { nz.vision.Host } fails { nz.engine.Error } {
+    if !claim(asset.path, at) { return false }
+    defer unclaim(asset.path, at)
+    nz.engine.matte.glance(
+        cache_dir, asset, at, { rgba, size, first => person.alpha(rgba, size, first, cancel)? }, { => nz.vision.net.check_cancel(cancel)? },
+    )?
+    true
+}
+
+/// The person model, loaded for the first picture that needs it.
+priv linear struct Person { models_dir: str, model: Vec<nz.vision.nets.Matting> }
+
+priv fn Person.new(models_dir: str) -> Person { Person { models_dir: models_dir.clone(), model: std.Vec.new_linear<nz.vision.nets.Matting>() } }
+
+priv fn Person.close(move p: Person) needs { nz.vision.native.Onnx } {
+    let Person { model, .. } = move p
+    std.Vec.drain_with(move model) { move m => nz.vision.nets.Matting.close(move m) }
+}
+
+priv fn Person.alpha(mut p: Person, rgba: [u8], size: (u32, u32), first: bool, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    if p.model.len_linear() == 0 { p.model.push_linear(nz.vision.nets.Matting.load(p.models_dir)?) }
+    p.model[0].alpha(rgba, size, first, cancel)?
+}
+
+/// Makes the `chunks` of one file's matte, as `nz.engine.matte.missing` names them.
+pub fn prepare_file(
+    asset: nz.model.Asset, chunks: [i64], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.background(), models_dir)?
+    let (held, outlines): (Vec<i64>, Vec<i64>) = ([], [c for c in chunks if c >= 0])
+    for part in chunks { if nz.engine.matte.held_look(part) is .Some(look) { held.push(look) } }
+    // What the person holds is told from them, so their outline there comes first.
+    for look in held {
+        let outline = nz.engine.matte.held_outline(asset, look)
+        if !outlines.contains(outline) { outlines.push(outline) }
+    }
+    outlines.sort()
+    let share: f32 = if held.is_empty() { 1.0 } else { 0.6 }
+    outline_person(asset, outlines, cache_dir, models_dir, cancel, { p => progress(p * share) })?
+    hold(asset, held, cache_dir, models_dir, cancel, { p => progress(share + (1.0 - share) * p) })?
+}
+
+priv fn outline_person(
+    asset: nz.model.Asset, chunks: [i64], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let model = nz.vision.nets.Matting.load(models_dir)?
+    defer nz.vision.nets.Matting.close(move model)
+    nz.engine.matte.prepare(cache_dir, asset, chunks, { rgba, size, first => model.alpha(rgba, size, first, cancel)? }, { p =>
+        give_way(cancel)?
+        progress(p)
+    })?
+}
+
+priv fn hold(
+    asset: nz.model.Asset, held: [i64], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let subjects = nz.vision.mask.Cutter.new()
+    defer nz.vision.mask.Cutter.close(move subjects)
+    for k in 0..held.len() {
+        // Its memory goes to the picture that is waited for.
+        if glances() > 0 { nz.vision.mask.Cutter.close(std.mem.replace(mut subjects, nz.vision.mask.Cutter.new())) }
+        give_way(cancel)?
+        find_held(asset, held[k], mut subjects, cache_dir, models_dir, cancel)?
+        progress((k + 1).to_f32() / held.len().to_f32())
+    }
+}
+
+/// Finds what the person holds in one look, where this computer can.
+priv fn find_held(
+    asset: nz.model.Asset, look: i64, mut subjects: nz.vision.mask.Cutter, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>,
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.net.check_cancel(cancel)?
+    let able = subjects.loaded() || (try nz.vision.models.require(nz.vision.models.mask(), models_dir)) is .Ok(_)
+    nz.engine.matte.prepare_held(cache_dir, asset, look, { rgba, size =>
+        if able { standing_out(mut subjects, rgba, size, cache_dir, models_dir, cancel)? } else { .None }
+    })?
+}
+
+priv fn standing_out(
+    mut subjects: nz.vision.mask.Cutter, rgba: [u8], size: (u32, u32), cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>,
+) -> Option<Vec<u8>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    match try subjects.alpha(rgba, size, models_dir, cache_dir, cancel) {
+        .Ok(alpha) => .Some(alpha.clone())
+        .Err(e) => {
+            nz.vision.net.check_cancel(cancel)?
+            std.Log.error("Finding what the person holds failed: ${e.full()}")
+            .None
+        }
+    }
+}
