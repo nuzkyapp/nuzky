@@ -2,11 +2,11 @@
 /// changed.
 namespace nz.ui.kit
 
-pub struct TextLink { pub size: f32 = 12.0, pub after: Option<Icon> = .None, pub value: str = "", pub tip: str = "" }
+pub struct TextLink { pub size: f32 = 12.0, pub weight: Weight = .Regular, pub after: Option<Icon> = .None, pub value: str = "", pub tip: str = "" }
 
 /// An `accent` link that stands in a text or under one, underlined under the pointer: `text-accent hover:underline`.
 pub fn Ui.text_link<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move msg: M, spec: TextLink = TextLink {}) {
-    let look = Type { size: spec.size, ink: ACCENT }
+    let look = Type { size: spec.size, weight: spec.weight, ink: ACCENT }
     let words = std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0
     let w = words + (if spec.after is .Some(_) { 15.0 } else { 0.0 })
     let h = std.f32.ceil(look.height())

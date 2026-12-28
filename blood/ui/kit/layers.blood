@@ -11,6 +11,8 @@ pub struct DialogSpec {
     pub top: Option<f32> = .None
     pub h: Len = .Hug
     pub line: Ink = CLEAR
+    /// A ground of its own in place of a dialog's, without the light at its top and cut to its corners.
+    pub fill: Option<Ink> = .None
     pub scrim: f32 = 0.45
     /// The key of the control that takes the keyboard; the first one when left out.
     pub focus: str = ""
@@ -53,6 +55,7 @@ fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, align: ui.Align.Center, justify: if spec.top is .Some(_) { ui.Justify.Start } else { ui.Justify.Center }, pad: ui.Insets { left: 0.0, top: spec.top ?? 0.0, right: 0.0, bottom: 0.0 } })
     let lay = Lay { w: .Px(spec.w), h: spec.h, radius: spec.radius, pad: spec.pad }.solid()
     if spec.line.a > 0.0 { lay.line = spec.line }
+    if spec.fill is .Some(ink) { lay.fill = ink; lay.shine = CLEAR; lay.shadow = Shadow { dy: 24.0, blur: 64.0, a: 0.5 }; lay.clip = true }
     let g = u.open(.Col, key, lay)
     let box = u.place().id
     let at = u.see(Seen { id: box, key: key.clone(), role: .Dialog, name: name.clone() })

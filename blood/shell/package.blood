@@ -36,10 +36,10 @@ Package {
     ffi: Ffi {
         symbols: ["nz_shell_*"]
         macos: Link {
-            c_sources: ["native/awake.c", "native/clipboard.m", "native/dialogs.m", "native/files.m", "native/microphone.m", "native/queue.m", "native/remote.c", "native/screen.m", "native/signals.c", "native/update.m", "native/window.m"]
+            c_sources: ["native/awake.c", "native/clipboard.m", "native/dialogs.m", "native/files.m", "native/microphone.m", "native/page_storage.c", "native/queue.m", "native/remote.c", "native/screen.m", "native/signals.c", "native/update.m", "native/window.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AVFoundation", "AppKit", "CoreGraphics", "Foundation", "IOKit", "QuartzCore", "UniformTypeIdentifiers"]
-            libs: ["crypto"]
+            libs: ["crypto", "sqlite3"]
             lib_dirs: ["vendor/lib"]
         }
     }

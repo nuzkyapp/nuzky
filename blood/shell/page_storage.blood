@@ -1,0 +1,116 @@
+/// The settings of the interface as the app before this one kept them, in the storage of its page. They have the same names and the
+/// same JSON as in `nz.ui.stored`, so whoever comes from that app keeps everything: panel sizes, keys, saved layouts and curves, the
+/// last export's choices. It is only read: a copy of its files is opened, so going back to the old app finds them as it left them.
+namespace nz.shell.page_storage
+
+/// The name the system's WebKit keeps the old app's data under.
+const APP: str = "app.nuzky"
+priv const FILE: str = "localstorage.sqlite3"
+/// More than this no page keeps: WebKit stops at 5 MB.
+priv const MOST: u64 = 64_000_000
+
+/// The files that may hold it under `home`: WebKit keeps a folder for each origin, whose name says nothing, with a file that names it.
+priv fn files(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = nz.session.files.join(home, "Library/WebKit/$APP/WebsiteData")
+    let out: Vec<str> = []
+    let origins = "$all/Default"
+    for top in names(origins) { for own in names("$origins/$top") {
+        let folder = "$origins/$top/$own"
+        let origin: Option<Vec<u8>> = try std.sys.Fs.read("$folder/origin")
+        if origin is .Some(bytes) && names_page(bytes) { out.push("$folder/LocalStorage/$FILE") }
+    } }
+    out.push("$all/LocalStorage/tauri_localhost_0.localstorage")
+    out
+}
+
+priv fn names(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    let out: Vec<str> = [e.name.clone() for e in all]
+    out.sort()
+    out
+}
+
+/// Whether the origin is the app's page, `tauri://localhost`, and not what a page of the web left there.
+priv fn names_page(origin: [u8]) -> bool { holds(origin, "tauri") && holds(origin, "localhost") }
+
+priv fn holds(bytes: [u8], word: str) -> bool {
+    let n = word.len()
+    if bytes.len() < n { return false }
+    for from in 0..bytes.len() - n + 1 {
+        let same = true
+        for i in 0..n { if bytes[from + i] != word.byte(i) { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// What the old app kept, empty when it never ran here. `scratch` is a folder of its own that is gone afterwards.
+fn read(home: str, scratch: str) -> std.BTreeMap<str, str> needs { std.sys.Fs, std.Log, Native } {
+    let out = std.BTreeMap.new<str, str>()
+    for file in files(home) {
+        if (try std.sys.Fs.lstat(file)) is .Err(_) { continue }
+        let found = try copied(file, scratch)
+        let _ = try std.sys.Fs.remove_tree(scratch)
+        match found {
+            .Ok(rows) => { for (key, value) in rows { if key.starts_with("nuzky.") { let _ = out.insert(key.clone(), value.clone()) } } }
+            .Err(why) => std.Log.warn("The settings of the Nuzky before this one cannot be read: ${why.full()}")
+        }
+        if !out.is_empty() { return out }
+    }
+    out
+}
+
+/// The rows of a copy of the file and of what WebKit wrote beside it and has not moved in yet.
+priv fn copied(file: str, scratch: str) -> Vec<(str, str)> needs { std.sys.Fs, Native } fails { nz.model.Error } {
+    let _ = try std.sys.Fs.remove_tree(scratch)
+    std.sys.Fs.make_dir_all(scratch) catch { e => fail nz.session.files.io(e) }
+    let own = "$scratch/$FILE"
+    let _ = std.sys.Fs.copy_file(file, own) catch { e => fail nz.session.files.io(e) }
+    if (try std.sys.Fs.lstat("$file-wal")) is .Ok(_) { let _ = std.sys.Fs.copy_file("$file-wal", "$own-wal") catch { e => fail nz.session.files.io(e) } }
+    let room: u64 = 0
+    for _ in 0..3u64 {
+        let bytes = Vec.filled<u8>(room, 0)
+        let n = Native.page_storage(own, mut bytes.slice_mut(0, room))
+        if n < 0 { fail nz.model.Error.new("SQLite says ${-n}") }
+        if n.to_u64() <= room { return rows(bytes[0..n.to_u64()])? }
+        if n.to_u64() > MOST { break }
+        room = n.to_u64()
+    }
+    fail nz.model.Error.new("its storage is too large")
+}
+
+priv fn rows(bytes: [u8]) -> Vec<(str, str)> fails { nz.model.Error } {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let key = part(bytes, mut at)?
+        let value = part(bytes, mut at)?
+        out.push((std.text.from_utf8_lossy(key.view_of()), wide(value.view_of())))
+    }
+    out
+}
+
+priv fn part(bytes: [u8], mut at: u64) -> Vec<u8> fails { nz.model.Error } {
+    if at + 4 > bytes.len() { fail nz.model.Error.new("a row is cut short") }
+    let n: u64 = 0
+    for i in 0u64..4 { n = n | bytes[at + i].to_u64() << (i * 8).to_u32() }
+    if n > bytes.len() - at - 4 { fail nz.model.Error.new("a row is cut short") }
+    let out = bytes[at + 4..at + 4 + n].to_vec()
+    at += 4 + n
+    out
+}
+
+/// WebKit writes a value in UTF-16; half a pair, which a page may keep, becomes a replacement character.
+priv fn wide(bytes: [u8]) -> str {
+    let out = ""
+    let n = bytes.len() / 2
+    let i: u64 = 0
+    while i < n {
+        let unit = bytes[2 * i].to_u32() | bytes[2 * i + 1].to_u32() << 8
+        i += 1
+        if unit < 0xd800 || unit > 0xdfff { std.text.push_scalar(mut out, unit); continue }
+        let next: u32 = if i < n { bytes[2 * i].to_u32() | bytes[2 * i + 1].to_u32() << 8 } else { 0 }
+        if unit <= 0xdbff && next >= 0xdc00 && next <= 0xdfff { std.text.push_scalar(mut out, 0x10000 + (unit - 0xd800 << 10) + (next - 0xdc00)); i += 1 } else { std.text.push_scalar(mut out, 0xfffd) }
+    }
+    out
+}

@@ -1,0 +1,133 @@
+/// Settings › Storage: how much of the disk Nuzky takes, and Clear for what it makes again by itself.
+namespace nz.ui.settings.storage
+
+pub struct State {
+    usage: Option<nz.app.storage.StorageUsage> = .None
+    error: Option<str> = .None
+    clearing: Option<nz.app.storage.StorageGroupId> = .None
+    /// How much each Clear took away.
+    cleared: Vec<(nz.app.storage.StorageGroupId, u64)> = []
+    /// The jobs that ran when it was measured.
+    jobs: str = ""
+}
+
+pub enum Msg { Measure, Clear { group: nz.app.storage.StorageGroupId, before: u64 } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsStorage(m)) }
+
+pub fn opened(mut e: nz.ui.Editor) { e.screens.settings_storage = State { jobs: jobs(e) }; e.ask_app(.StorageUsage, me(.Measure)) }
+
+priv fn jobs(e: nz.ui.Editor) -> str { let out = ""; for j in e.jobs { out.push("${j.id}:${j.status},") }; out }
+
+/// A job that starts or ends changes what may be cleared.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if !(news is .Job(_)) || !e.settings.shows(.Storage) { return }
+    let now = jobs(e)
+    if now == e.screens.settings_storage.jobs { return }
+    e.screens.settings_storage.jobs = now
+    e.ask_app(.StorageUsage, me(.Measure))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Measure => e.ask_app(.StorageUsage, me(.Measure))
+        .Clear { group, before } => {
+            e.screens.settings_storage.clearing = .Some(group)
+            e.screens.settings_storage.error = .None
+            e.ask_app(.ClearStorage { group }, me(.Clear { group, before }))
+        }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Clear { .. } { e.screens.settings_storage.clearing = .None }
+    match move answer {
+        .StorageUsage(now) => e.screens.settings_storage.usage = .Some(now)
+        .ClearStorage(now) => if about is .Clear { group, before } {
+            let left: u64 = 0
+            for g in now.groups { if g.id == group { left = g.bytes } }
+            e.screens.settings_storage.cleared.retain { c => c.0 != group }
+            e.screens.settings_storage.cleared.push((group, if before > left { before - left } else { 0 }))
+            e.screens.settings_storage.usage = .Some(now)
+        }
+        .Failed { message } => e.screens.settings_storage.error = .Some(nz.ui.plain.text(message))
+        _ => ()
+    }
+}
+
+priv fn words(id: nz.app.storage.StorageGroupId) -> (str, str) {
+    match id {
+        .Sound => ("Prepared sound of your videos", "Made again when a video plays or exports")
+        .Pictures => ("Preview copies, cut-outs and project pictures", "Made again as you work")
+        .Youtube => ("Videos from YouTube", "What Nuzky downloaded to cut a part from")
+        .Enhanced => ("Enhanced copies of clips", "Take a while to make again")
+        .Models => ("Models", "Remove one in Models")
+        .Data => ("Projects, sounds, plugins and your style", "Never cleared here")
+    }
+}
+
+priv fn key_of(id: nz.app.storage.StorageGroupId) -> str { match id { .Sound => "sound", .Pictures => "pictures", .Youtube => "youtube", .Enhanced => "enhanced", .Models => "models", .Data => "data" } }
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.settings_storage
+    let line = nz.ui.kit.Type { size: 12.0, fit: .Wrap }
+    nz.ui.settings.parts.part(e, mut u, "storage-part", "storage", "") { mut u =>
+        let .Some(usage) = s.usage else {
+            if s.error is .Some(why) { nz.ui.settings.parts.told(mut u, "storage-problem", nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, "Couldn't measure the storage: $why", line) } else { nz.ui.settings.parts.waits(mut u, "measuring", "Measuring…", 15.0) }
+            return
+        }
+        let total: u64 = 0
+        for g in usage.groups { total += g.bytes }
+        u.col("in", w: .Fill, gap: 16.0) { mut u =>
+            u.label("${nz.ui.settings.parts.format_bytes(total)} on this computer", tabular: true)
+            nz.ui.settings.parts.box(mut u, "groups") { mut u => for i in 0..usage.groups.len() { row(e, mut u, usage.groups[i], i == 0) } }
+            if s.error is .Some(why) { nz.ui.settings.parts.told(mut u, "storage-problem", nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, why, line) }
+            u.label("Clear keeps what the open project uses and never touches your videos. Nuzky makes the rest again when it needs it.", nz.ui.settings.parts.QUIET)
+        }
+    }
+}
+
+priv const END: f32 = 108.0
+
+priv fn size(mut u: nz.ui.kit.Ui<nz.ui.Msg>, bytes: u64) { u.row("size", w: .Px(64.0), justify: .End) { mut u => u.label(if bytes == 0 { "Empty" } else { nz.ui.settings.parts.format_bytes(bytes) }, tabular: true) } }
+
+priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, g: nz.app.storage.StorageGroup, first: bool) {
+    let s: view State = e.screens.settings_storage
+    let (title, detail) = words(g.id)
+    let id = key_of(g.id)
+    let lay = nz.ui.kit.Lay { w: .Fill, min_h: if first { 60.0 } else { 59.0 }, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0) }
+    if !first { nz.ui.settings.parts.rule(mut u) }
+    if g.id is .Models {
+        let over = u.is_over("storage-$id")
+        u.press("storage-$id", "$title, ${nz.ui.settings.parts.format_bytes(g.bytes)}. Show in Models", nz.ui.kit.Lay { fill: if over { nz.ui.kit.white(0.04) } else { nz.ui.kit.CLEAR }, ..lay }, nz.ui.kit.Hit<nz.ui.Msg> { ring: -2.0 }, nz.ui.settings.window.me(.To { pane: .Models, target: "speech" })) { mut u =>
+            u.col("words", w: .Fill, gap: 2.0) { mut u => u.label(title, weight: .Semibold); u.label(detail, nz.ui.settings.parts.QUIET) }
+            size(mut u, g.bytes)
+            u.row("end", w: .Px(END), justify: .End) { mut u => u.icon(nz.ui.icons.CHEVRON_RIGHT, size: 15.0, ink: nz.ui.kit.MUTED) }
+        }
+        return
+    }
+    let kept = if g.kept_bytes > 0 { "${nz.ui.settings.parts.format_bytes(g.kept_bytes)} kept for the open project" } else { "" }
+    let cleared: Option<u64> = .None
+    for c in s.cleared { if c.0 == g.id { cleared = .Some(c.1) } }
+    u.row("storage-$id", lay) { mut u =>
+        u.col("words", w: .Fill, gap: 2.0) { mut u =>
+            u.label(title, weight: .Semibold)
+            if cleared is .Some(n) {
+                u.row("cleared", w: .Fill, gap: 4.0, align: .Center) { mut u =>
+                    u.tick(12.0, 3.0, nz.ui.kit.OK)
+                    u.label("Cleared ${nz.ui.settings.parts.format_bytes(n)}${if kept == "" { "" } else { " · $kept" }}", size: 12.0, tabular: true, fit: .Cut)
+                }
+            } else { u.label(if kept == "" { detail } else { "$detail · $kept" }, nz.ui.kit.Type { tabular: true, ..nz.ui.settings.parts.QUIET }) }
+            if g.blocked is .Some(why) && !(g.id is .Data) { u.label(why, size: 12.0, fit: .Wrap) }
+        }
+        size(mut u, g.bytes)
+        u.row("end", w: .Px(END), justify: .End) { mut u =>
+            if g.id is .Data {
+                if g.path is .Some(path) { u.button("show-data", "Show in folder", .Do(.ShowInFolder { path: path.clone() }), nz.ui.settings.parts.small()) }
+            } else {
+                let off: Option<str> = if g.blocked is .Some(why) { .Some(why.clone()) } else if s.clearing is .Some(_) { .Some("Clearing…") } else if g.bytes <= g.kept_bytes { .Some("Nothing to clear") } else { .None }
+                u.button("clear-$id", if s.clearing == .Some(g.id) { "Clearing…" } else { "Clear" }, me(.Clear { group: g.id, before: g.bytes }), nz.ui.settings.parts.small_off(off))
+            }
+        }
+    }
+}

@@ -1,0 +1,67 @@
+/// Settings › General: which Nuzky this is and its updates, the ways to get started again, and the command for a terminal.
+namespace nz.ui.settings.general
+
+pub struct State {}
+
+pub enum Msg {
+    AutoCheck { on: bool }
+    /// Closes Settings and goes on with a command of the launcher, by its id.
+    Go { id: str }
+    SetUp
+    Keys
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsGeneral(m)) }
+
+pub fn opened(mut e: nz.ui.Editor) { nz.ui.settings.terminal.opened(mut e) }
+
+priv const UPDATES: str = "nuzky.updates"
+
+/// Whether this copy looks for a newer version by itself.
+pub fn checks_by_itself(e: nz.ui.Editor) -> bool { e.updates.checks && !(e.stored.json(UPDATES) is .Some(v) && v.get("auto") is .Some(auto) && auto is .Bool(false)) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .AutoCheck { on } => {
+            let kept = e.stored.json(UPDATES) ?? nz.serde.Value.new_object()
+            nz.mcp.json.set(mut kept, "auto", .Bool(on))
+            e.stored.set(UPDATES, nz.mcp.json.encode(kept))
+        }
+        .Go { id } => { e.settings.close(); e.tell(.Command { id }) }
+        .SetUp => { e.settings.close(); nz.ui.setup.open(mut e, "") }
+        .Keys => { e.settings.close(); e.keys_question = true }
+    }
+}
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    updates(e, mut u)
+    let (done, _) = nz.ui.setup.counts(e)
+    let small = nz.ui.settings.parts.small()
+    nz.ui.settings.parts.group(e, mut u, "started", "", "Getting started", "") { mut u =>
+        nz.ui.settings.parts.item(e, mut u, "setup-row", nz.ui.settings.parts.Item { title: "Get set up", detail: "$done of ${nz.ui.setup.STEPS.len()} done", first: true, id: "setup" }) { mut u => u.button("open-setup", "Open", me(.SetUp), small) }
+        nz.ui.settings.parts.item(e, mut u, "tour-row", nz.ui.settings.parts.Item { title: "Take the tour", detail: "On a new copy of the sample video", id: "tour" }) { mut u => u.button("start-tour", "Start", me(.Go { id: "tour" }), small) }
+        nz.ui.settings.parts.item(e, mut u, "keys-row", nz.ui.settings.parts.Item { title: "Keys from another editor", detail: "Keys like ${e.keys.preset.name()}", id: "keys-question" }) { mut u => u.button("ask-keys", "Ask again", me(.Keys), small) }
+    }
+    nz.ui.settings.terminal.section(e, mut u)
+}
+
+priv fn updates(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let enabled = e.updates.checks
+    let (notes, earlier) = (e.screens.commands.no_notes is .None, e.screens.commands.no_earlier is .None)
+    nz.ui.settings.parts.group(e, mut u, "updates", "updates", "Updates", "") { mut u =>
+        let title = "Nuzky ${e.version}"
+        if !enabled { nz.ui.settings.parts.fact(e, mut u, "version", nz.ui.settings.parts.Item { title, detail: if e.updates.way is .Flathub { "Flathub updates this copy, in your software app or with flatpak update." } else { "This copy doesn't update itself." }, first: true }) }
+        if enabled {
+            let auto = checks_by_itself(e)
+            nz.ui.settings.parts.item(e, mut u, "auto-row", nz.ui.settings.parts.Item { title: "Check automatically", detail: "Once a day. Nuzky reads only the newest version number.", id: "auto-update" }) { mut u => u.toggle("auto-update-switch", "Check for updates automatically", auto, me(.AutoCheck { on: !auto })) }
+        }
+        if !notes && !earlier { return }
+        nz.ui.settings.parts.rule(mut u)
+        u.row("update-links", w: .Fill, gap: 16.0, pad: nz.ui.kit.pad(14.0, 8.0)) { mut u =>
+            if notes { link(mut u, "whats-new", "What's new in this version…", me(.Go { id: "whatsNew" })) }
+            if earlier { link(mut u, "go-back", "Go back to an earlier version…", me(.Go { id: "goBack" })) }
+        }
+    }
+}
+
+priv fn link(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, move does: nz.ui.Msg) { u.text_link(key, label, move does, weight: .Medium) }

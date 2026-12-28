@@ -118,7 +118,8 @@ priv fn collections(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, rows: Vec<s
 priv fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, rows: Vec<str>) {
     if nz.ui.screens.any(.HomeFoot, e) { nz.ui.screens.hang(.HomeFoot, e, mut u) } else if e.version != "" { u.row("version", w: .Fill, h: .Px(32.0), align: .Center, pad: nz.ui.kit.pad(10.0, 0.0)) { mut u => u.label("Nuzky ${e.version}", size: 12.0, ink: nz.ui.kit.MUTED) } }
     u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
-    let steps: End = if e.screens.home.setup_steps is .Some((done, of)) && done < of { .Words { text: "$done of $of", says: if of - done == 1 { "1 step left" } else { "${of - done} steps left" } } } else { .Nothing }
+    let (done, left) = nz.ui.setup.counts(e)
+    let steps: End = if left > 0 { .Words { text: "$done of ${nz.ui.setup.STEPS.len()}", says: if left == 1 { "1 step left" } else { "$left steps left" } } } else { .Nothing }
     row(mut u, rows, "row-setup", "Get set up", Look { icon: nz.ui.icons.LIST_CHECKS }, move steps, .Do(.GetSetUp { step: "" }))
     row(mut u, rows, "row-tour", "Take the tour", Look { icon: nz.ui.icons.COMPASS }, .Nothing, nz.ui.home.me(.Tour))
     row(mut u, rows, "row-settings", "Settings", Look { icon: nz.ui.icons.SETTINGS }, .Words { text: nz.ui.keys.compact("Ctrl+,"), says: "" }, .Do(.OpenSettings { pane: .None, target: .None }))

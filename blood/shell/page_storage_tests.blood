@@ -1,0 +1,41 @@
+/// `fixtures/page-storage` was written by the system's WebKit for a page at `tauri://localhost`, as the old app's was; most of it is
+/// still in the file beside the database, as when the app has just quit.
+namespace nz.shell.page_storage
+
+priv fn there(home: str, folder: str, origin: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = "$home/Library/WebKit/app.nuzky/WebsiteData/Default/$folder/$folder"
+    std.sys.Fs.make_dir_all("$own/LocalStorage")?
+    if origin == "" { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/origin", "$own/origin")? } else { std.sys.Fs.write("$own/origin", std.text.to_bytes(origin))? }
+    for name in ["localstorage.sqlite3", "localstorage.sqlite3-wal"] { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/$name", "$own/LocalStorage/$name")? }
+    own
+}
+
+test "whoever comes from the old app keeps their settings, and its storage stays as it is" {
+    provide { nz.shell.Bench } {
+        let own = nz.shell.make_folder()?
+        defer nz.shell.remove_folder()
+        let scratch = "$own/scratch"
+        assert read("$own/nobody", scratch).is_empty()
+        let _ = there("$own/web", "aaa", "https nuzky.app")?
+        assert read("$own/web", scratch).is_empty()
+
+        let file = "${there("$own/home", "bbb", "")?}/LocalStorage/localstorage.sqlite3"
+        let before = [std.sys.Fs.read(file)?, std.sys.Fs.read("$file-wal")?]
+        let kept = read("$own/home", scratch)
+        assert kept.len() == 13 && !kept.contains("other")
+        assert before == [std.sys.Fs.read(file)?, std.sys.Fs.read("$file-wal")?]
+        assert std.sys.Fs.list("$own/home/Library/WebKit/app.nuzky/WebsiteData/Default/bbb/bbb/LocalStorage")?.len() == 2
+        assert (try std.sys.Fs.lstat(scratch)) is .Err(_)
+
+        let e = nz.ui.Editor.new(nz.ui.stored.Stored.new(kept.clone()))
+        e.receive(.Answered { id: 1, answer: .Failed { message: "" } })
+        assert e.used_before && !e.keys_due
+        assert e.settings.pane is .Models
+        assert e.keys.preset is .Capcut && e.keys.of(.Split) == ["Ctrl+B"]
+        let layouts = nz.ui.layout_parts.read(e.stored)
+        assert layouts.items.len() == 1 && layouts.items[0].name == "Půl na půl 🎬"
+        assert kept.get_cloned("nuzky.timelineViews") is .Some(views) && views.contains("projekt číslo 59.nuzky") && nz.serde.parse(views) is .Object(_)
+        assert nz.ui.models.choice(e, .Claude) == nz.ui.models.Choice { model: .Some("opus"), effort: .Some("high") }
+        assert !nz.ui.settings.general.checks_by_itself(e)
+    }
+}

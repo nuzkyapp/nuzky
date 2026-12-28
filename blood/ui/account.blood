@@ -8,6 +8,7 @@ pub struct State {
     /// None until it is known, and in a build without the account.
     pub status: Option<nz.account.Status> = .None
     pub sync: Option<nz.app.sync.SyncStatus> = .None
+    pub checking: bool = false
     pub doing: Option<Doing> = .None
     /// What went wrong last, in plain words.
     pub error: Option<str> = .None
@@ -15,7 +16,20 @@ pub struct State {
     attempt: u64 = 0
 }
 
-pub enum Msg { Check, Synced, SignIn { provider: nz.account.Provider, another: bool, attempt: u64 }, Cancel, Cancelled }
+pub enum Msg {
+    /// `renew`: as Settings does; the sidebar of the projects only reads what is stored, without the network.
+    Check { renew: bool }
+    Synced
+    SignIn { provider: nz.account.Provider, another: bool, attempt: u64 }
+    Cancel
+    Cancelled
+    SignOut
+    /// Opens the account's page in the browser.
+    Manage
+    SyncNow
+    /// Another half a minute passed while Settings shows when it last synced.
+    Tick
+}
 
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Account(m)) }
 
@@ -39,17 +53,40 @@ priv const WORDS: [(str, str); 3] = [
 
 pub fn plain(message: str) -> str { for (code, said) in WORDS { if message.contains(code) { return said.clone() } }; nz.ui.plain.text(message) }
 
+/// One check at a time: a renewal rotates the refresh token, so a second one at once would use a spent token.
+pub fn check(mut e: nz.ui.Editor, renew: bool) {
+    if e.screens.account.checking { return }
+    e.screens.account.checking = true
+    e.ask_app(.AccountStatus { renew }, me(.Check { renew }))
+}
+
+/// The main action takes the keyboard when what the pane shows changes, unless the person is on another of its rows.
+priv fn to_main(mut e: nz.ui.Editor) {
+    if !e.settings.shows(.Account) { return }
+    let key = if e.screens.account.doing == .Some(.SigningIn) { "cancel-sign-in" } else if is_signed_in(e) { nz.ui.settings.account.MAIN } else { "google" }
+    e.cmds.focus_next(key)
+}
+
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match m {
-        .Check => e.ask_app(.AccountStatus { renew: false }, me(.Check))
+        .Check { renew } => check(mut e, renew)
+        .SignOut => { e.screens.account.doing = .Some(.SigningOut); e.screens.account.error = .None; e.ask_app(.AccountSignOut, me(.SignOut)) }
+        .Manage => { e.screens.account.error = .None; e.ask_app(.AccountManage, me(.Manage)) }
+        .SyncNow => {
+            let was = e.screens.account.sync.clone() ?? nz.app.sync.SyncStatus { syncing: false, synced_ms: .None, error: .None }
+            e.screens.account.sync = .Some(nz.app.sync.SyncStatus { syncing: true, ..was })
+            e.ask(.SyncNow)
+        }
+        .Tick => nz.ui.settings.account.tick(mut e)
         .Synced => e.ask_app(.SyncStatus, me(.Synced))
         .SignIn { provider, another, .. } => {
             e.screens.account.attempt += 1
             e.screens.account.doing = .Some(.SigningIn)
             e.screens.account.error = .None
             e.ask_app(.AccountSignIn { provider, another_account: another }, me(.SignIn { provider, another, attempt: e.screens.account.attempt }))
+            to_main(mut e)
         }
-        .Cancel => { e.screens.account.attempt += 1; e.screens.account.doing = .None; e.ask_app(.AccountCancelSignIn, me(.Cancelled)) }
+        .Cancel => { e.screens.account.attempt += 1; e.screens.account.doing = .None; e.ask_app(.AccountCancelSignIn, me(.Cancelled)); to_main(mut e) }
         .Cancelled => ()
     }
 }
@@ -59,7 +96,7 @@ priv fn signed_in(mut e: nz.ui.Editor, mine: bool, move answer: nz.app.api.Answe
     let shown = e.settings.shows(.Account)
     match move answer {
         .AccountSignIn(status) => {
-            if !mine { update(mut e, .Check); return }
+            if !mine { check(mut e, false); return }
             let who = if status is .SignedIn { email, .. } { email.clone() } else { "" }
             e.screens.account.doing = .None
             e.screens.account.status = .Some(status)
@@ -79,16 +116,25 @@ priv fn signed_in(mut e: nz.ui.Editor, mine: bool, move answer: nz.app.api.Answe
 
 pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match about {
-        .Check => if move answer is .AccountStatus(status) { e.screens.account.status = .Some(status) }
+        .Check { .. } => {
+            e.screens.account.checking = false
+            match move answer { .AccountStatus(status) => { e.screens.account.status = .Some(status); to_main(mut e) }, .Failed { message } => e.screens.account.error = .Some(plain(message)), _ => () }
+        }
         .Synced => if move answer is .SyncStatus(sync) { e.screens.account.sync = .Some(sync) }
-        .SignIn { attempt, .. } => signed_in(mut e, attempt == e.screens.account.attempt, move answer)
+        .SignIn { attempt, .. } => { signed_in(mut e, attempt == e.screens.account.attempt, move answer); to_main(mut e) }
+        .SignOut => {
+            if e.screens.account.doing == .Some(.SigningOut) { e.screens.account.doing = .None }
+            match move answer { .AccountSignOut(status) => e.screens.account.status = .Some(status), .Failed { message } => e.screens.account.error = .Some(plain(message)), _ => () }
+            to_main(mut e)
+        }
+        .Manage => if answer is .Failed { message } { e.screens.account.error = .Some(plain(message)) }
         _ => ()
     }
 }
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
-        .Started => { update(mut e, .Check); update(mut e, .Synced) }
+        .Started => { check(mut e, false); update(mut e, .Synced) }
         .Event(what) => if what is .SyncChanged { status } { e.screens.account.sync = .Some(status.clone()) }
         _ => ()
     }

@@ -1,0 +1,18 @@
+/// Settings › Sounds & YouTube: where the sound library searches, the Freesound key, and yt-dlp for music from YouTube.
+namespace nz.ui.settings.sounds
+
+pub fn opened(mut e: nz.ui.Editor) { nz.ui.freesound.open(mut e); nz.ui.setup.music.opened(mut e) }
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    nz.ui.settings.parts.group(e, mut u, "library", "", "Sound library", nz.ui.freesound.SEARCH_SENDS) { mut u =>
+        nz.ui.settings.parts.fact(e, mut u, "openverse", nz.ui.settings.parts.Item { title: "Openverse", detail: nz.ui.freesound.OPENVERSE, first: true })
+        nz.ui.settings.parts.lit_col(e, mut u, "freesound-part", "freesound") { mut u =>
+            nz.ui.settings.parts.rule(mut u)
+            u.col("in", w: .Fill, gap: 8.0, pad: nz.ui.kit.pad(14.0, 12.0)) { mut u =>
+                u.label("Freesound", weight: .Semibold)
+                nz.ui.freesound.draw_key(e, mut u)
+            }
+        }
+    }
+    nz.ui.settings.models.step(e, mut u, "ytdlp", "Music from YouTube", .Music)
+}

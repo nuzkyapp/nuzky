@@ -1,0 +1,65 @@
+/// Settings › AI: the ChatGPT account, the agents outside Nuzky, the agent's pointer and how Your style learns.
+namespace nz.ui.settings.ai
+
+pub struct State {
+    /// Whether Your style learns by itself, once it is read.
+    learns: Option<bool> = .None
+    learn_error: Option<str> = .None
+}
+
+pub enum Msg { Learning, Learn { on: bool }, Style }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsAi(m)) }
+
+pub fn opened(mut e: nz.ui.Editor) {
+    e.screens.settings_ai = State {}
+    e.ask_app(.StyleSettings, me(.Learning))
+    nz.ui.settings.chatgpt.opened(mut e)
+    nz.ui.settings.agents.opened(mut e)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Learn { on } => { e.screens.settings_ai.learn_error = .None; e.ask_app(.SetStyleSettings { settings: nz.mcp.style.StyleSettings { learn_from_edits: on } }, me(.Learn { on })) }
+        .Style => { e.settings.close(); nz.ui.style.open(mut e) }
+        .Learning => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move _about: Msg, move answer: nz.app.api.Answer) {
+    match move answer {
+        .StyleSettings(s) | .SetStyleSettings(s) => e.screens.settings_ai.learns = .Some(s.learn_from_edits)
+        .Failed { message } => e.screens.settings_ai.learn_error = .Some(nz.ui.plain.text(message))
+        _ => ()
+    }
+}
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    nz.ui.settings.parts.part(e, mut u, "chatgpt", "chatgpt", "ChatGPT account") { mut u => nz.ui.settings.chatgpt.section(e, mut u) }
+    nz.ui.settings.parts.part(e, mut u, "agents", "agents", "Agents outside Nuzky") { mut u => nz.ui.settings.agents.section(e, mut u) }
+    let pointer = nz.ui.agent_cursor.is_enabled(e)
+    nz.ui.settings.parts.group(e, mut u, "pointer", "agent-pointer", "While an agent edits", "") { mut u =>
+        nz.ui.settings.parts.item(e, mut u, "show-pointer", nz.ui.settings.parts.Item { title: "Show the agent's pointer", detail: "A pointer with the agent's name acts out each change on the timeline", first: true }) { mut u =>
+            u.toggle("agent-pointer-switch", "Show the agent's pointer", pointer, nz.ui.agent_cursor.me(.Enable { on: !pointer }))
+        }
+    }
+    nz.ui.settings.parts.group(e, mut u, "style", "", "Your style", "") { mut u =>
+        learning(e, mut u)
+        nz.ui.settings.parts.item(e, mut u, "your-style", nz.ui.settings.parts.Item { title: "Your style", detail: rules(e) }) { mut u => u.button("open-style", "Open Your style", me(.Style), nz.ui.settings.parts.small()) }
+    }
+}
+
+/// "12 rules · 1 suggestion waits".
+priv fn rules(e: nz.ui.Editor) -> str {
+    let .Some(v) = e.screens.style.view else { return "The rules the AI follows when it edits" }
+    let n = v.suggestions.len()
+    "${nz.ui.usage.counted(v.own.len() + v.rules.len(), "rule")}${if n == 0 { "" } else if n == 1 { " · 1 suggestion waits" } else { " · $n suggestions wait" }}"
+}
+
+/// Whether Your style learns by itself from exports and from changes to a kept AI cut; Learn my style… works either way.
+priv fn learning(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.settings_ai
+    let detail = if s.learn_error is .Some(why) { why.clone() } else if s.learns == .Some(false) { "Off. Your style learns only when you choose Learn my style…" } else { "After each export Nuzky reads what you kept and cut. Nothing leaves this computer." }
+    let i = nz.ui.settings.parts.Item { title: "Learn from my edits", detail, first: true, id: "learn" }
+    if s.learns is .Some(on) { nz.ui.settings.parts.item(e, mut u, "learn-row", i) { mut u => u.toggle("learn-switch", "Learn from my edits", on, me(.Learn { on: !on })) } } else { nz.ui.settings.parts.fact(e, mut u, "learn-row", i) }
+}

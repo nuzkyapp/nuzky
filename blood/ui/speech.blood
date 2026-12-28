@@ -95,7 +95,8 @@ pub enum Msg {
     UseModel { id: str, job: str }
     /// The answers these wait for.
     Follow { picks: u64, language: str, then: Option<Box<Wanted>> }
-    Kept
+    /// `then` follows once the pick is kept, so what is asked then knows of it.
+    Kept { then: Option<Box<nz.ui.Msg>> }
     Go { what: Box<Wanted> }
     Going { what: Box<Wanted> }
     Weak { job: str, message: str }
@@ -124,18 +125,18 @@ pub fn follow(mut e: nz.ui.Editor, move then: Option<Box<Wanted>>) {
     let language = e.screens.speech.language.clone()
     if e.screens.speech.unsaved { if then is .Some(what) { e.when_idle(me(.Go { what: what.clone() })) }; return }
     if e.stored.text(OLD_MODEL_KEY) is .Some(old) {
-        for m in MODELS { if m == old { e.ask_app(.PickSpeechModel { model: old.clone(), language: language.clone() }, me(.Kept)) } }
+        for m in MODELS { if m == old { e.ask_app(.PickSpeechModel { model: old.clone(), language: language.clone() }, me(.Kept { then: .None })) } }
         e.stored.remove(OLD_MODEL_KEY)
     }
     e.ask_app(.SpeechSetup { language: language.clone() }, me(.Follow { picks: e.screens.speech.picks, language, then }))
 }
 
 /// Picks the model for Captions, Transcript and agents and remembers it.
-pub fn set_model(mut e: nz.ui.Editor, id: str) {
+pub fn set_model(mut e: nz.ui.Editor, id: str, move then: Option<Box<nz.ui.Msg>> = .None) {
     e.screens.speech.picks += 1
     e.screens.speech.saving += 1
     e.screens.speech.model = id.clone()
-    e.ask_app(.PickSpeechModel { model: id.clone(), language: e.screens.speech.language.clone() }, me(.Kept))
+    e.ask_app(.PickSpeechModel { model: id.clone(), language: e.screens.speech.language.clone() }, me(.Kept { then: move then }))
 }
 
 /// The style new captions start from: the first built-in one, in the font the captions there have.
@@ -284,10 +285,11 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             _ => ()
         }
         .Spoken => e.screens.speech.spoken = if move answer is .SpeechLanguage(code) { code } else { .None }
-        .Kept => {
+        .Kept { then } => {
             if e.screens.speech.saving > 0 { e.screens.speech.saving -= 1 }
             if answer is .Failed { message } { e.screens.speech.unsaved = true; e.error(message) } else { e.screens.speech.unsaved = false }
             if e.screens.speech.saving == 0 { for what in std.mem.take(mut e.screens.speech.held) { follow(mut e, .Some(Box.new(what.clone()))) } }
+            if move then is .Some(next) { e.say_next(next.take()) }
         }
         .Follow { picks, language, then } => {
             if move answer is .SpeechSetup(setup) {

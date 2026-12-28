@@ -117,6 +117,24 @@ pub struct Screens {
     pub save_template: nz.ui.save_template.State = nz.ui.save_template.State {}
     pub saved_layouts: nz.ui.saved_layouts.State = nz.ui.saved_layouts.State {}
     pub screen: nz.ui.screen.State = nz.ui.screen.State {}
+    pub settings_agents: nz.ui.settings.agents.State = nz.ui.settings.agents.State {}
+    pub settings_ai: nz.ui.settings.ai.State = nz.ui.settings.ai.State {}
+    pub settings_chatgpt: nz.ui.settings.chatgpt.State = nz.ui.settings.chatgpt.State {}
+    pub settings_general: nz.ui.settings.general.State = nz.ui.settings.general.State {}
+    pub settings_keyboard: nz.ui.settings.keyboard.State = nz.ui.settings.keyboard.State {}
+    pub settings_names: nz.ui.settings.names.State = nz.ui.settings.names.State {}
+    pub settings_plugins: nz.ui.settings.plugins.State = nz.ui.settings.plugins.State {}
+    pub settings_privacy: nz.ui.settings.privacy.State = nz.ui.settings.privacy.State {}
+    pub settings_storage: nz.ui.settings.storage.State = nz.ui.settings.storage.State {}
+    pub settings_terminal: nz.ui.settings.terminal.State = nz.ui.settings.terminal.State {}
+    pub settings_voices: nz.ui.settings.voices.State = nz.ui.settings.voices.State {}
+    pub settings_window: nz.ui.settings.window.State = nz.ui.settings.window.State {}
+    pub setup: nz.ui.setup.State = nz.ui.setup.State {}
+    pub setup_ai: nz.ui.setup.ai.State = nz.ui.setup.ai.State {}
+    pub setup_captions: nz.ui.setup.captions.State = nz.ui.setup.captions.State {}
+    pub setup_command: nz.ui.setup.command.State = nz.ui.setup.command.State {}
+    pub setup_music: nz.ui.setup.music.State = nz.ui.setup.music.State {}
+    pub setup_vision: nz.ui.setup.vision.State = nz.ui.setup.vision.State {}
     pub share: nz.ui.share.State = nz.ui.share.State {}
     pub shared_looks: nz.ui.shared_looks.State = nz.ui.shared_looks.State {}
     pub sound_effects: nz.ui.sound_effects.State = nz.ui.sound_effects.State {}
@@ -255,6 +273,24 @@ pub enum Msg {
     SaveTemplate(nz.ui.save_template.Msg)
     SavedLayouts(nz.ui.saved_layouts.Msg)
     Screen(nz.ui.screen.Msg)
+    SettingsAgents(nz.ui.settings.agents.Msg)
+    SettingsAi(nz.ui.settings.ai.Msg)
+    SettingsChatgpt(nz.ui.settings.chatgpt.Msg)
+    SettingsGeneral(nz.ui.settings.general.Msg)
+    SettingsKeyboard(nz.ui.settings.keyboard.Msg)
+    SettingsNames(nz.ui.settings.names.Msg)
+    SettingsPlugins(nz.ui.settings.plugins.Msg)
+    SettingsPrivacy(nz.ui.settings.privacy.Msg)
+    SettingsStorage(nz.ui.settings.storage.Msg)
+    SettingsTerminal(nz.ui.settings.terminal.Msg)
+    SettingsVoices(nz.ui.settings.voices.Msg)
+    SettingsWindow(nz.ui.settings.window.Msg)
+    Setup(nz.ui.setup.Msg)
+    SetupAi(nz.ui.setup.ai.Msg)
+    SetupCaptions(nz.ui.setup.captions.Msg)
+    SetupCommand(nz.ui.setup.command.Msg)
+    SetupMusic(nz.ui.setup.music.Msg)
+    SetupVision(nz.ui.setup.vision.Msg)
     Share(nz.ui.share.Msg)
     SharedLooks(nz.ui.shared_looks.Msg)
     SoundEffects(nz.ui.sound_effects.Msg)
@@ -387,6 +423,24 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .SaveTemplate(own) => nz.ui.save_template.update(mut e, move own)
         .SavedLayouts(own) => nz.ui.saved_layouts.update(mut e, move own)
         .Screen(own) => nz.ui.screen.update(mut e, move own)
+        .SettingsAgents(own) => nz.ui.settings.agents.update(mut e, move own)
+        .SettingsAi(own) => nz.ui.settings.ai.update(mut e, move own)
+        .SettingsChatgpt(own) => nz.ui.settings.chatgpt.update(mut e, move own)
+        .SettingsGeneral(own) => nz.ui.settings.general.update(mut e, move own)
+        .SettingsKeyboard(own) => nz.ui.settings.keyboard.update(mut e, move own)
+        .SettingsNames(own) => nz.ui.settings.names.update(mut e, move own)
+        .SettingsPlugins(own) => nz.ui.settings.plugins.update(mut e, move own)
+        .SettingsPrivacy(own) => nz.ui.settings.privacy.update(mut e, move own)
+        .SettingsStorage(own) => nz.ui.settings.storage.update(mut e, move own)
+        .SettingsTerminal(own) => nz.ui.settings.terminal.update(mut e, move own)
+        .SettingsVoices(own) => nz.ui.settings.voices.update(mut e, move own)
+        .SettingsWindow(own) => nz.ui.settings.window.update(mut e, move own)
+        .Setup(own) => nz.ui.setup.update(mut e, move own)
+        .SetupAi(own) => nz.ui.setup.ai.update(mut e, move own)
+        .SetupCaptions(own) => nz.ui.setup.captions.update(mut e, move own)
+        .SetupCommand(own) => nz.ui.setup.command.update(mut e, move own)
+        .SetupMusic(own) => nz.ui.setup.music.update(mut e, move own)
+        .SetupVision(own) => nz.ui.setup.vision.update(mut e, move own)
         .Share(own) => nz.ui.share.update(mut e, move own)
         .SharedLooks(own) => nz.ui.shared_looks.update(mut e, move own)
         .SoundEffects(own) => nz.ui.sound_effects.update(mut e, move own)
@@ -480,6 +534,19 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Said(own) => nz.ui.said.answered(mut e, move own, move answer)
         .SaveTemplate(own) => nz.ui.save_template.answered(mut e, move own, move answer)
         .Screen(own) => nz.ui.screen.answered(mut e, move own, move answer)
+        .SettingsAgents(own) => nz.ui.settings.agents.answered(mut e, move own, move answer)
+        .SettingsAi(own) => nz.ui.settings.ai.answered(mut e, move own, move answer)
+        .SettingsChatgpt(own) => nz.ui.settings.chatgpt.answered(mut e, move own, move answer)
+        .SettingsKeyboard(own) => nz.ui.settings.keyboard.answered(mut e, move own, move answer)
+        .SettingsNames(own) => nz.ui.settings.names.answered(mut e, move own, move answer)
+        .SettingsPlugins(own) => nz.ui.settings.plugins.answered(mut e, move own, move answer)
+        .SettingsPrivacy(own) => nz.ui.settings.privacy.answered(mut e, move own, move answer)
+        .SettingsStorage(own) => nz.ui.settings.storage.answered(mut e, move own, move answer)
+        .SettingsTerminal(own) => nz.ui.settings.terminal.answered(mut e, move own, move answer)
+        .SettingsVoices(own) => nz.ui.settings.voices.answered(mut e, move own, move answer)
+        .SetupAi(own) => nz.ui.setup.ai.answered(mut e, move own, move answer)
+        .SetupCaptions(own) => nz.ui.setup.captions.answered(mut e, move own, move answer)
+        .SetupMusic(own) => nz.ui.setup.music.answered(mut e, move own, move answer)
         .Share(own) => nz.ui.share.answered(mut e, move own, move answer)
         .SharedLooks(own) => nz.ui.shared_looks.answered(mut e, move own, move answer)
         .SoundPreview(own) => nz.ui.sound_preview.answered(mut e, move own, move answer)
@@ -624,6 +691,11 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.reframe.heard(mut e, news)
     nz.ui.save_template.heard(mut e, news)
     nz.ui.screen.heard(mut e, news)
+    nz.ui.settings.storage.heard(mut e, news)
+    nz.ui.settings.window.heard(mut e, news)
+    nz.ui.setup.heard(mut e, news)
+    nz.ui.setup.captions.heard(mut e, news)
+    nz.ui.setup.vision.heard(mut e, news)
     nz.ui.share.heard(mut e, news)
     nz.ui.sound_effects.heard(mut e, news)
     nz.ui.sound_preview.heard(mut e, news)
@@ -716,6 +788,8 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.ai.shows(e) { nz.ui.ai.draw(e, mut u) }
         }
         .Dialog => {
+            if nz.ui.settings.window.shows(e) { nz.ui.settings.window.draw(e, mut u) }
+            if nz.ui.setup.shows(e) { nz.ui.setup.draw(e, mut u) }
             if nz.ui.cut_like.shows(e) { nz.ui.cut_like.draw(e, mut u) }
             if nz.ui.history.shows(e) { nz.ui.history.draw(e, mut u) }
             if nz.ui.learn.shows(e) { nz.ui.learn.draw(e, mut u) }
@@ -821,7 +895,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
         .Ai => nz.ui.ai.shows(e)
-        .Dialog => nz.ui.cut_like.shows(e) || nz.ui.history.shows(e) || nz.ui.learn.shows(e) || nz.ui.network_media.shows(e) || nz.ui.newer_project.shows(e) || nz.ui.opened_draft.shows(e) || nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e) || nz.ui.save_template.shows(e) || nz.ui.share.shows(e) || nz.ui.sound_rights.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.style.compare.shows(e) || nz.ui.style.reset.shows(e) || nz.ui.switching.shows(e) || nz.ui.voice_question.shows(e) || nz.ui.youtube.shows(e)
+        .Dialog => nz.ui.cut_like.shows(e) || nz.ui.history.shows(e) || nz.ui.learn.shows(e) || nz.ui.network_media.shows(e) || nz.ui.newer_project.shows(e) || nz.ui.opened_draft.shows(e) || nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e) || nz.ui.save_template.shows(e) || nz.ui.settings.window.shows(e) || nz.ui.setup.shows(e) || nz.ui.share.shows(e) || nz.ui.sound_rights.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.style.compare.shows(e) || nz.ui.style.reset.shows(e) || nz.ui.switching.shows(e) || nz.ui.voice_question.shows(e) || nz.ui.youtube.shows(e)
         .FirstRun => nz.ui.templates.first.shows(e)
         .Frame => nz.ui.countdown.shows(e) || nz.ui.reels.crop_guide.shows(e)
         .Home => nz.ui.home.shows(e)

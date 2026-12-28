@@ -366,9 +366,11 @@ priv fn installed(mut e: nz.ui.Editor, finish: bool, url: str, error: Option<str
     let waits = e.screens.sounds.link.waits_for_ytdlp() || error is .Some(_) && e.screens.sounds.link.url == url
     if move answer is .Failed { message } {
         e.screens.sounds.install_error = .Some(message.clone())
-        if waits && !message.starts_with("CANCELLED") { e.screens.sounds.link.error = .Some(message) }
+        if waits && !message.starts_with("CANCELLED") { e.screens.sounds.link.error = .Some(message.clone()) }
+        nz.ui.setup.music.ended(mut e, .Some(message))
         return
     }
+    nz.ui.setup.music.ended(mut e, .None)
     let wish = std.mem.take(mut e.screens.sounds.after_ytdlp)
     let next: Option<Wish> = if finish { move wish } else { .None }
     if waits {
