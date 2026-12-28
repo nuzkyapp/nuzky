@@ -213,9 +213,13 @@ test "plugin_autorun: a pass after an import has one Undo, and an export waits f
         assert t.d.text("plugin-row-title-card").contains("After import · Before export · Puts a title") && t.d.text("plugin-row-add-logo").contains("After import · Puts your logo") && !t.d.text("plugin-row-slow-check").contains("import")
         assert t.d.state.stored.text("nuzky.plugins") is .Some(kept) && kept.contains("\"auto\":{\"export\":[\"title-card\"],\"import\":[\"title-card\",\"add-logo\",\"mark\"]}")
 
+        t.d.state.importing.push(nz.ui.Importing { key: 7, name: "slow.mov", kind: .Video })
         t.d.state.tell(.Imported { asset_ids: ["x"] })
         t.d.state.tell(.Imported { asset_ids: ["y"] })
-        t.settle()
+        t.wait(200)
+        assert runs(t).is_empty()
+        t.d.state.importing = []
+        t.wait(300)
         assert runs(t) == ["add-logo", "mark", "title-card"] && cards(t) == 1
         assert said(t, "Plugins ran after import. Mark: changed the project. Title card: added a title.") && said(t, "Add logo failed after import: the logo file is missing. Nothing changed.")
         assert t.toasts().len() == 2

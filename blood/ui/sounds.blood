@@ -67,6 +67,9 @@ pub struct State {
     pub shown: Option<nz.mcp.sounds.Kind> = .None
     assets: u64 = 0
     open: bool = false
+    /// When a button took the place of the one pressed: + and Stop, or Make and Stop. The second click of a double click lands
+    /// on the other and must do nothing.
+    swapped_ms: i64 = -1000
     /// The sound whose + shows without the pointer over it, as the tour points at it.
     pub pointed_at: Option<str> = .None
 }
@@ -191,7 +194,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .More { kind } => search(mut e, kind, e.screens.sounds.search(kind).query.clone(), e.screens.sounds.search(kind).page + 1)
         .Toggle { id } => toggle(mut e, id)
         .Add { id } => { let at = here(e); add(mut e, id, at) }
-        .Cancel { id } => e.ask(.SoundCancel { id })
+        .Cancel { id } => if id == "yt-dlp" || !just_swapped(e) { if id == "make-sound" { e.screens.sounds.swapped_ms = e.now_ms }; e.ask(.SoundCancel { id }) }
         .OpenPage { url } => e.ask_app(.OpenSoundPage { url: url.clone() }, me(.OpenPage { url }))
         .TypeLink { text, pasted } => {
             let first = e.screens.sounds.link_text == ""
@@ -207,7 +210,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         }
         .Install { finish } => install(mut e, finish)
         .Make { kind, description, seconds } => {
-            if e.screens.sounds.making is .Some(_) { return }
+            if e.screens.sounds.making is .Some(_) || just_swapped(e) { return }
+            e.screens.sounds.swapped_ms = e.now_ms
             e.screens.sounds.making = .Some(Making { kind, description: description.clone(), started_ms: e.now_ms })
             e.screens.sounds.not_made = .None
             e.cmds.after(1000, me(.Tick))
@@ -219,6 +223,9 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         _ => ()
     }
 }
+
+priv const DOUBLE_MS: i64 = 500
+priv fn just_swapped(e: nz.ui.Editor) -> bool { let since = e.now_ms - e.screens.sounds.swapped_ms; since >= 0 && since < DOUBLE_MS }
 
 /// Each search counts against Openverse's limit, so typing waits for a pause.
 priv const REST_MS: u64 = 600
@@ -315,6 +322,7 @@ priv fn offer_own(mut e: nz.ui.Editor, id: str, message: str, move wanted: Optio
 pub fn add(mut e: nz.ui.Editor, id: str, at_us: i64) {
     if e.locked() || e.screens.sounds.adding.contains(id) { return }
     e.screens.sounds.adding.push(id.clone())
+    e.screens.sounds.swapped_ms = e.now_ms
     e.ask_app(.SoundAdd { id: id.clone(), start_us: at_us, expected_epoch: e.epoch() }, me(.Added { id: id.clone(), at_us, epoch: e.epoch() }))
 }
 
