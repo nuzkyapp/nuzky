@@ -37,6 +37,7 @@ pub shareable extern service Native {
     fn stands(preview: bool, ids: [u64], codes: [u32]) = "nz_shell_stands"
     fn announce(text: [u8], urgent: bool) = "nz_shell_announce"
     fn reduced_motion() -> bool = "nz_shell_reduced_motion"
+    fn more_contrast() -> bool = "nz_shell_more_contrast"
     fn date_words(mut out: [u8]) -> u64 = "nz_shell_date_words"
     fn screen(mut w: f64, mut h: f64) = "nz_shell_screen"
 

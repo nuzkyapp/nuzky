@@ -116,6 +116,8 @@ pub struct Stage<M> {
     restless: bool = true
     /// Nothing moves by itself: the system asks for less motion.
     pub still: bool = false
+    /// The system asks for more contrast.
+    pub contrast: bool = false
     gesture: u64 = 0
     /// What `Cmds.held` says of the messages of this turn: the driver of a test holds a key with it.
     pub holding: Held = .No
@@ -356,6 +358,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     let frame = std.mem.replace(mut g.frames[i], Frame<M> {})
     mind.now_ns = now
     mind.still = g.still
+    mind.contrast = g.contrast
     let vp = scene.vp()
     if mind.w != vp.w || mind.h != vp.h { again = true }
     mind.w = vp.w

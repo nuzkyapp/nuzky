@@ -53,6 +53,8 @@ pub const ROUND: f32 = 9999.0
     /// The opacity of a box over a picture with all in it, for what shows only under the pointer; `dim` is for the rest.
     pub fade: f32 = 1.0
     pub clip: bool = false
+    /// Stands over what is behind it, as a bar or a menu, so its edge is clear where the system asks for more contrast.
+    pub floats: bool = false
     /// The shape of the pointer over the box and what is in it.
     pub cursor: Cursor = .Auto
 }
@@ -61,15 +63,24 @@ pub const ROUND: f32 = 9999.0
 @derive(Copy, Eq, Show) pub struct Shadow { pub dy: f32 = 0.0, pub blur: f32 = 0.0, pub a: f32 = 0.0 }
 
 /// The floating capsule of the top bar, the transport and the timeline's tools: DESIGN.md's `bar`.
-pub fn Lay.bar(l: Lay) -> Lay { Lay { fill: white(0.075), line: white(0.07), shine: white(0.1), shadow: Shadow { dy: 4.0, blur: 12.0, a: 0.25 }, ..l } }
+pub fn Lay.bar(l: Lay) -> Lay { Lay { fill: white(0.075), line: white(0.07), shine: white(0.1), shadow: Shadow { dy: 4.0, blur: 12.0, a: 0.25 }, floats: true, ..l } }
 /// The same in the top bar, which sits on `bg`: a fainter light and no shadow.
-pub fn Lay.top_bar(l: Lay) -> Lay { Lay { fill: white(0.075), line: white(0.09), shine: white(0.05), ..l } }
+pub fn Lay.top_bar(l: Lay) -> Lay { Lay { fill: white(0.075), line: white(0.09), shine: white(0.05), floats: true, ..l } }
 /// Menus, popovers and toasts: `overlay`. The CSS blurs what shines through its last 2 %, which nobody can see, so this is solid.
-pub fn Lay.overlay(l: Lay) -> Lay { Lay { fill: Ink { rgb: 0x242429 }, line: white(0.1), shine: white(0.12), shadow: Shadow { dy: 18.0, blur: 50.0, a: 0.55 }, ..l } }
+pub fn Lay.overlay(l: Lay) -> Lay { Lay { fill: Ink { rgb: 0x242429 }, line: white(0.1), shine: white(0.12), shadow: Shadow { dy: 18.0, blur: 50.0, a: 0.55 }, floats: true, ..l } }
 /// Dialogs: `overlay overlay-solid`.
 pub fn Lay.solid(l: Lay) -> Lay { Lay { fill: Ink { rgb: 0x1c1c1f }, ..l.overlay() } }
 /// The recessed track of a segmented control.
 pub fn Lay.track(l: Lay) -> Lay { Lay { fill: white(0.045), line: white(0.05), ..l } }
+
+/// The line around panes and what floats where the system asks for more contrast.
+const CLEAR_EDGE: Ink = white(0.35)
+
+/// How it looks with more contrast.
+fn Lay.sharp(l: Lay) -> Lay {
+    if !l.floats { return l }
+    Lay { fill: if l.fill == (Ink { rgb: 0x242429 }) { Ink { rgb: 0x2a2a2f } } else { l.fill }, line: CLEAR_EDGE, shine: CLEAR, shadow: Shadow {}, cursor: if l.cursor == .Auto { .Default } else { l.cursor }, ..l }
+}
 
 @derive(Copy, Eq) enum Axis { Row, Col, Stack }
 
@@ -247,7 +258,8 @@ fn Ui.see<M: std.Storable + std.Clone>(mut u: Ui<M>, move s: Seen) -> Option<u64
     .Some(u.frame.seen.len() - 1)
 }
 
-fn Ui.open<M: std.Storable + std.Clone>(mut u: Ui<M>, axis: Axis, key: str, l: Lay) -> ui.Group {
+fn Ui.open<M: std.Storable + std.Clone>(mut u: Ui<M>, axis: Axis, key: str, lay: Lay) -> ui.Group {
+    let l = if u.mem.contrast { lay.sharp() } else { lay }
     let outside = u.place()
     let ix = outside.count
     u.places[u.places.len() - 1].count = ix + 1

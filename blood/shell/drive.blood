@@ -6,9 +6,9 @@
 ///
 /// `do` is one of
 /// - `find` with `key`, `name` and `role`, each optional: what the last frame shows of it, with its place;
-/// - `click`, `double_click`, `right_click` and `hover` with `key`, or `x` and `y`;
+/// - `click`, `double_click`, `right_click` and `hover` with `key`, or `x` and `y`; `hover` answers the pointer's shape;
 /// - `drag` with `key` or `x` and `y`, and `dx` and `dy`; `wheel` with `dy`;
-/// - `key` with `chord`, such as "Ctrl+Z"; `type` with `text`;
+/// - `key` with `chord`, such as "Ctrl+Z", held until the system repeated it `times`; `type` with `text`;
 /// - `text` with `key`: the words in it; `outline`: the frame in words;
 /// - `state`: the project, the playhead, the jobs and what waits for an answer;
 /// - `screenshot` with `path`, of the window's picture as a PNG;
@@ -59,6 +59,7 @@ struct Acting {
     Press { down: bool, right: bool }
     Settle
     Wait { until: u64 }
+    Holds(nz.ui.kit.Held)
 }
 
 /// The secret the tests gave, taken out of the environment before any other thread exists.
@@ -271,7 +272,17 @@ priv fn begin(ask: nz.serde.Value, move reply: std.sync.Sink<str>, now: u64) -> 
             steps.push_back(.Press { down: false, right: false })
         }
         "wheel" => steps.push_back(.Post { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: sixteenths(-(number(ask, "dy") ?? 0.0)) })
-        "key" => if nz.ui.driver.key_event(word(ask, "chord")) is .Some((mods, code)) { steps.push_back(.Post { kind: ui.engine.EV_KEY, mods, a: code, b: 0 }) }
+        "key" => if nz.ui.driver.key_event(word(ask, "chord")) is .Some((mods, code)) {
+            steps.push_back(.Post { kind: ui.engine.EV_KEY, mods, a: code, b: 0 })
+            let times = (number(ask, "times") ?? 0.0).to_u64()
+            if times > 0 {
+                steps.push_back(.Settle)
+                steps.push_back(.Holds(if word(ask, "chord") == "Space" { .Space } else { .Other }))
+                for _ in 0..times { steps.push_back(.Post { kind: ui.engine.EV_KEY, mods: mods | ui.engine.MOD_REPEAT, a: code, b: 0 }) }
+                steps.push_back(.Settle)
+                steps.push_back(.Holds(.No))
+            }
+        }
         "type" => for c in word(ask, "text").chars() {
             let ch: u32 = c
             steps.push_back(if ch == 32 { .Post { kind: ui.engine.EV_KEY, mods: 0, a: 32, b: 0 } } else { .Post { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: ch.to_i32() } })
@@ -306,6 +317,7 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
             if !come && now < until { return .None }
             if key != "" && !come { return .Some(told_error("$key ${if gone { "still shows" } else { "does not show" }}: ${outline(stage, a.win)}")) }
         }
+        .Holds(how) => stage.holding = how
         .Ask => {
             if d.answered is .Some(said) {
                 let whole = said.clone()
@@ -410,7 +422,8 @@ priv fn Loop.finished(mut l: Loop, a: Acting, mut d: Drive, mut s: Shown, mut st
             ("home", nz.mcp.json.text(nz.sys.Machine.home() ?? "")), ("cache", nz.mcp.json.text(l.app.cache)), ("data", nz.mcp.json.text(nz.session.store.data_dir())),
         ]))
         "events" => value(.List(std.mem.take(mut d.events)))
-        "click" | "double_click" | "right_click" | "hover" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" => value(.Null)
+        "hover" => value(.Text("${stage.cursor(a.win).name()}"))
+        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" => value(.Null)
         other => told_error("the driver does not know $other")
     }
 }
@@ -422,6 +435,7 @@ priv fn described(mut stage: nz.ui.kit.Stage<nz.ui.Msg>, win: nz.ui.Win, at: nz.
     nz.mcp.json.set(mut out, "role", .Text(at.role.name().clone()))
     nz.mcp.json.set(mut out, "name", .Text(at.name.clone()))
     nz.mcp.json.set(mut out, "value", .Text(at.value.clone()))
+    nz.mcp.json.set(mut out, "spoken", .Text(if win == .Main { stage.spoken(at.id) } else { "" }))
     nz.mcp.json.set(mut out, "off", if at.off is .Some(why) { .Text(why.clone()) } else { .Null })
     nz.mcp.json.set(mut out, "on", if at.on is .Some(on) { .Bool(on) } else { .Null })
     nz.mcp.json.set(mut out, "x", .Float(r.x.to_f64()))

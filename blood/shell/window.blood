@@ -85,8 +85,9 @@ fn Loop.run(mut l: Loop, fonts: Fonts) needs { Working, ui.WindowHost, nz.sys.Fo
     }
     let s = Shown {
         e: nz.ui.Editor.new(stored_settings()), size: first_size(driven), events: l.inbox.fd(), bell: l.bell.watched(), driven,
-        still: driven || Native.reduced_motion(),
+        still: driven
     }
+    heed(mut s, mut stage)
     s.e.now_ms = wall_ms()
     s.e.zone = zone(s.e.now_ms, driven)
     s.e.home = nz.sys.Machine.home()
@@ -136,6 +137,15 @@ priv fn zone(now: i64, driven: bool) -> nz.ui.time.Zone needs { std.sys.Clock, N
         from = next
     }
     nz.ui.time.Zone { offsets: move offsets, words: if driven { nz.ui.time.Words {} } else { date_words() } }
+}
+
+/// Takes what the person set in the system for everything they see: less motion, more contrast.
+priv fn heed(mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Native } {
+    if s.driven { return }
+    s.still = Native.reduced_motion()
+    stage.still = s.still
+    stage.contrast = Native.more_contrast()
+    stage.runner.invalidate_all()
 }
 
 /// What the keys of the person's keyboard type.
@@ -308,7 +318,7 @@ priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown
     for what in said {
         if what is .Changed { focused: on, scale, .. } {
             if scale != s.e.pixels { s.e.pixels = scale; stage.runner.invalidate_all() }
-            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms, s.driven); s.e.came_to_front(); stage.runner.wake_now() }
+            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms, s.driven); heed(mut s, mut stage); s.e.came_to_front(); stage.runner.wake_now() }
             s.front = on
             s.e.front = on
         }

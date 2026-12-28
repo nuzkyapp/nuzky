@@ -372,6 +372,8 @@ void nz_shell_show_preview(void) {
 
 bool nz_shell_reduced_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 
+bool nz_shell_more_contrast(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast; }
+
 /* How days and times are written, each text ended by a zero: days in the system's first language, times by the hours the
    person set. Six patterns, both halves of the day, then the short and the whole names of the months. */
 uint64_t nz_shell_date_words(uint8_t *out, size_t room) {

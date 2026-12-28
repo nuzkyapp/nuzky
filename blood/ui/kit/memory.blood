@@ -211,6 +211,7 @@ pub struct Memory {
     cursor: Cursor = .Default
     /// A screen reader listens.
     heard: bool = false
+    contrast: bool = false
     types: nz.ui.keys.Keyboard = nz.ui.keys.Keyboard {}
 }
 

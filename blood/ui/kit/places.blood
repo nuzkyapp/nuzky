@@ -97,7 +97,7 @@ pub fn Ui.pane<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, bo
     let inner = u.open(.Col, "in", Lay { w: .Fill, h: .Fill, gap: lay.gap, pad: lay.pad, align: lay.align, justify: lay.justify })
     if u.goes_in() { body(mut u) }
     u.shut(move inner)
-    if lay.fill != STAGE { u.shape("edge", w: .Fill, h: .Fill, radius: 12.0, line: white(0.07)) }
+    if lay.fill != STAGE { u.shape("edge", w: .Fill, h: .Fill, radius: 12.0, line: if u.mem.contrast { CLEAR_EDGE } else { white(0.07) }) }
     u.shut(move g)
 }
 
