@@ -37,6 +37,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.nuzky`, `nz.nuzky_dev` | New: the app as it is released, and the one tests drive, which has no window and no sound |
+| `nz.preview_stacks` | `crates/preview/examples/preview_stacks.rs`: a program that measures the preview |
 | `nz.ui_gallery` | New: a program that draws every control of `nz.ui.kit` in every state into pictures |
 | `nz.app_proof` | New: a program with one project whose jobs meet bugs, to see that the app survives them |
 | `nz.blackbox` | `crates/cli/tests` |
