@@ -1,0 +1,13 @@
+/// The menus of the transport, which lie over the whole window.
+namespace nz.ui.preview.menus
+
+pub const PLACE: nz.ui.Place = .Over
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { (e.ratio_open || e.screens.preview.speed_open) && e.page is .Editor && nz.ui.preview.shows(e) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    nz.ui.preview.ratio.menu(e, mut u)
+    nz.ui.preview.speed.menu(e, mut u)
+}

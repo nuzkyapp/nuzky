@@ -19,11 +19,13 @@ pub fn follow(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.
             let .Some(b) = box else { return }
             let (x, y, w, h) = ((b.x * k).to_f32(), (b.y * k).to_f32(), (b.w * k).to_f32(), (b.h * k).to_f32())
             let dark = nz.ui.kit.black(0.5)
-            u.tint(0.0, 0.0, f.w, y, dark)
-            u.tint(0.0, y + h, f.w, f.h - y - h, dark)
-            u.tint(0.0, y, x, h, dark)
-            u.tint(x + w, y, f.w - x - w, h, dark)
-            u.outline(x - 0.75, y - 0.75, w + 1.5, h + 1.5, nz.ui.kit.FG, 1.5)
+            u.stack("dim", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+                u.tint(0.0, 0.0, f.w, y, dark)
+                u.tint(0.0, y + h, f.w, f.h - y - h, dark)
+                u.tint(0.0, y, x, h, dark)
+                u.tint(x + w, y, f.w - x - w, h, dark)
+                u.outline(x - 0.75, y - 0.75, w + 1.5, h + 1.5, nz.ui.kit.FG, 1.5)
+            }
         }
     }
     let .Some(b) = box else { return }

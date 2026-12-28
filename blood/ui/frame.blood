@@ -74,7 +74,7 @@ priv fn editor(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
             }
         }
         u.shape("gap", w: .Fill, h: .Px(nz.ui.layout.GAP))
-        u.col("timeline", w: .Fill, h: .Px(z.timeline), pad: nz.ui.kit.Edges { left: nz.ui.layout.MARGIN, right: nz.ui.layout.MARGIN, bottom: nz.ui.layout.MARGIN }) { mut u => nz.ui.screens.hang(.Timeline, e, mut u) }
+        u.col("timeline", w: .Fill, h: .Px(z.timeline + nz.ui.layout.MARGIN), pad: nz.ui.kit.Edges { left: nz.ui.layout.MARGIN, right: nz.ui.layout.MARGIN, bottom: nz.ui.layout.MARGIN }) { mut u => nz.ui.screens.hang(.Timeline, e, mut u) }
     }
 }
 

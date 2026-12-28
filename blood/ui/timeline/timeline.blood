@@ -62,6 +62,8 @@ pub struct State {
     /// The clip the keyboard is on, so that it can move on when the clip is deleted.
     focused: Option<str> = .None
     cut_stop: Option<str> = .None
+    /// The cut the keyboard is on.
+    cut_focused: Option<str> = .None
     menu: Option<str> = .None
     stood: Vec<Stood> = []
     slides: Vec<Slide> = []
@@ -116,7 +118,7 @@ pub enum Msg {
     ClipKey { id: str, press: nz.ui.keys.Press }
     ClipPress { id: str }
     CutPress { id: str }
-    CutFocus { id: str }
+    CutFocus { id: Option<str> }
     Focused { id: Option<str> }
     Nudge { id: str, back: bool, second: bool }
     Restack { ids: Vec<str>, id: str, up: bool }
@@ -211,7 +213,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.screens.timeline.following = false
             if edge_scroll(mut e) { let o = e.screens.timeline.pointer; follow(mut e, o.x, o.y); keep_following(mut e) }
         }
-        .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x, zooms, shift)
+        .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x - e.screens.timeline.at.x, zooms, shift)
         .Pinch { by, x } => zoom_at(mut e, 1.0 + by, x - e.screens.timeline.at.x)
         .BarTo { across, start, at } => bar_to(mut e, across, start, at)
         .BarDone => e.screens.timeline.bar = .None
@@ -221,7 +223,10 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .ClipKey { id, press } => clip_key(mut e, id, press)
         .ClipPress { id } => e.select([id])
         .CutPress { id } => press_cut(mut e, id)
-        .CutFocus { id } => e.screens.timeline.cut_stop = .Some(id)
+        .CutFocus { id } => {
+            if id is .Some(own) { e.screens.timeline.cut_stop = .Some(own.clone()) }
+            e.screens.timeline.cut_focused = id
+        }
         .Focused { id } => {
             if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()) }
             e.screens.timeline.focused = id
@@ -250,7 +255,9 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Cover(c) => cover_update(mut e, move c)
         .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
         .TransitionIn { clip_id, transition } => e.add_transition(clip_id, transition.kind, transition.look)
-        .ImportOverlay | .Replace { .. } | .Fill { .. } | .Relink { .. } | .EditSpeech { .. } | .SplitSound { .. } => ()
+        .ImportOverlay | .Replace { .. } | .Fill { .. } | .Relink { .. } => ()
+        .EditSpeech { clip_id } => nz.ui.inspector.speech.update(mut e, .Edit { clip_id })
+        .SplitSound { clip_ids } => nz.ui.split_sound.update(mut e, .Split { clip_ids })
         .Voiceover => if e.voiceover is .Some(_) { e.close_voiceover() } else { e.open_voiceover(.None) }
     }
     peek_sync(mut e)
@@ -523,6 +530,18 @@ fn show_moved_lane(mut e: nz.ui.Editor, was: Vec<Stood>) {
             let l = places(e, p)
             for r in l.rows { if r.lane is .Track { index } { if p.tracks[index].id == f.track.id { top = .Some(into_view(l, r)) } } }
             break
+        }
+    }
+    if top is .Some(t) { e.screens.timeline.top = t }
+}
+
+/// Scrolls the lane of a clip into view, up or down only.
+pub fn show_lane(mut e: nz.ui.Editor, id: str) {
+    let top: Option<f64> = .None
+    if drawn(e) is .Some(p) {
+        if p.find_clip(id) is .Some((ti, _)) {
+            let l = places(e, p)
+            if l.row_of(ti) is .Some(r) { top = .Some(most(0.0, into_view(l, r))) }
         }
     }
     if top is .Some(t) { e.screens.timeline.top = t }

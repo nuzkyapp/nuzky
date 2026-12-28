@@ -106,7 +106,7 @@ priv fn knob(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, at: nz.
     }
     if says == "" { return }
     u.at("$key-value-at", std.num.max<f32>(0.0, f.x + at.x.to_f32() + 14.0), std.num.max<f32>(0.0, f.y + at.y.to_f32() - 9.0)) { mut u =>
-        u.veiled("$key-value", nz.ui.kit.Lay { h: .Px(18.0), radius: 6.0, align: .Center, fill: nz.ui.kit.black(0.75), pad: nz.ui.kit.pad(6.0, 0.0) }) { mut u => u.label(says, size: 11.0, weight: .Medium, tabular: true) }
+        u.veiled("$key-value", nz.ui.kit.Lay { w: .Hug, h: .Px(18.0), radius: 6.0, align: .Center, fill: nz.ui.kit.black(0.75), pad: nz.ui.kit.pad(6.0, 0.0) }) { mut u => u.label(says, size: 11.0, weight: .Medium, tabular: true) }
     }
 }
 
@@ -125,7 +125,7 @@ priv fn points(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, m: nz
             let (x, y) = nz.ui.preview.layers.place(f, mid, 14.0, 14.0)
             u.at("insert-at-$i", x, y) { mut u =>
                 let over = u.is_over("mask-insert-$i")
-                u.press("mask-insert-$i", "Add a point after point ${i + 1}", nz.ui.kit.Lay { w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if over { nz.ui.kit.FG } else { nz.ui.kit.Ink { rgb: 0x202022 } }, line: nz.ui.kit.FG }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Add a point here" }, nz.ui.mask_ui.me(.InsertPoint { index: i })) { mut u => u.icon(nz.ui.icons.PLUS, size: 9.0, ink: if over { nz.ui.kit.black(1.0) } else { nz.ui.kit.FG }) }
+                u.press("mask-insert-$i", "Add a point after point ${i + 1}", nz.ui.kit.Lay { w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if over { nz.ui.kit.FG } else { nz.ui.kit.Ink { rgb: 0x202022 } }, line: nz.ui.kit.FG }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Add a point here" }, nz.ui.mask_ui.me(.InsertPoint { index: i })) { mut u => u.sign(.Plus, 9.0, if over { nz.ui.kit.black(1.0) } else { nz.ui.kit.FG }) }
             }
         }
     }

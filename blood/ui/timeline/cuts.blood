@@ -45,7 +45,7 @@ fn cut_bands(main: [nz.model.Clip], l: Places, marks: Vec<CutMark>, h: f32, mut 
 fn cut_marks(e: nz.ui.Editor, main: [nz.model.Clip], l: Places, marks: Vec<CutMark>, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     for k in marks {
         let c: view nz.model.Clip = main[k.index]
-        if k.quiet && !u.has_focus("cut-${c.id}") { continue }
+        if k.quiet && e.screens.timeline.cut_focused != .Some(c.id.clone()) { continue }
         let broken = e.screens.timeline.missing_looks.contains(c.id)
         let (icon, fill, line, ink) = if c.transition_in is .Some(t) {
             let icon = if broken { nz.ui.icons.ALERT_TRIANGLE } else if t.look is .Some(_) { nz.ui.icons.PUZZLE } else { transition_icon(t.kind) }
@@ -124,7 +124,7 @@ fn chapter_band(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.ki
             let (at, room) = title_room(inside, w)
             u.put("segment-$i", nz.ui.kit.Spot { x: from, y: 4.0, w, h: 15.0 }, nz.ui.kit.Lay { clip: true, radius: 4.0 }) { mut u =>
                 let over = u.v.hover_within(u.child_id("chapter-$i"))
-                u.press("chapter-$i", c.title, nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 4.0, fill: if here { nz.ui.kit.ACCENT.fade(0.22) } else { nz.ui.kit.white(if over { 0.14 } else { 0.08 }) } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "${c.time} · ${c.title} · ${nz.ui.time.format_duration(next - start)}", axis: .Stack, twice: .Some(nz.ui.chapters.me(.Open { focus: .Some(i) })), keys: [nz.ui.kit.on_key(.F { n: 2 }, nz.ui.chapters.me(.Open { focus: .Some(i) }))] }, .Do(.Seek { t_us: start })) { mut u =>
+                u.press("chapter-$i", c.title, nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 4.0, fill: if here { nz.ui.kit.ACCENT.fade(0.22) } else { nz.ui.kit.white(if over { 0.14 } else { 0.08 }) } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "${c.time} · ${c.title} · ${nz.ui.time.format_duration(next - start)}", axis: .Stack, wheel: .Some(pane_wheel), twice: .Some(nz.ui.chapters.me(.Open { focus: .Some(i) })), keys: [nz.ui.kit.on_key(.F { n: 2 }, nz.ui.chapters.me(.Open { focus: .Some(i) }))] }, .Do(.Seek { t_us: start })) { mut u =>
                     u.stack("", w: .Fill, h: .Fill) { mut u => u.write(nz.ui.kit.Spot { x: at, y: 0.6, w: room, h: 13.75 }, c.title, nz.ui.kit.Type { size: 11.0, ink: if here || over { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) } }) }
                 }
             }

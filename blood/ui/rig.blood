@@ -10,6 +10,9 @@
 ///
 /// `t.d` is the driver of `nz.ui.driver`; after an act through it call `t.settle()`, which `click`, `key` and `say` here do.
 /// Without a window, `Backend.serve(mut e)` answers an `Editor` alone.
+///
+/// The preview has no picture until `t.backend.draws = .Some(nz.ui.rig.colours)`, or another function that draws the project
+/// at a time; `t.show(frame)` sends one frame as the engine would.
 namespace nz.ui.rig
 
 pub enum Reply {
@@ -37,6 +40,9 @@ pub struct Backend {
     script: Vec<fn(nz.app.api.Request) -> Option<Reply>> = []
     log: Vec<nz.app.api.Request> = []
     held: Vec<nz.ui.Asked> = []
+    /// Draws the frame the preview shows at a time of the timeline; without it none comes.
+    pub draws: Option<fn(nz.model.Project, i64) -> nz.preview.Frame> = .None
+    frames: Vec<nz.preview.Frame> = []
     events: Vec<nz.app.api.Event> = []
 }
 
@@ -163,6 +169,14 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .ApplyEdits { cmds, coalesce, expected_epoch, .. } => answer_of(b.apply(cmds, coalesce, expected_epoch))
         .Undo { steps, .. } => { let shown = b.project.undo_steps(steps ?? 1); b.history(shown) }
         .Redo { .. } => { let shown = b.project.redo(); b.history(shown) }
+        .PeekHistory { redo, .. } => match b.project.peek(redo) {
+            .None => .PeekHistory(.None)
+            .Some(peek) => {
+                let project = peek.project.to_owned()
+                let shown = project.show_change(b.project.project)
+                .PeekHistory(.Some(nz.session.HistoryPeek { label: peek.label.to_owned(), ai: peek.key is .Some(key) && key.starts_with("run:"), revision: b.revision, project, shown }))
+            }
+        }
         .OpenTimeline { timeline_id, .. } => {
             let _ = b.project.open(timeline_id) catch { nz.model.Error { message, .. } => return .Failed { message } }
             b.revision += 1
@@ -184,6 +198,7 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .PlayAt { rate } => { b.playing = true; b.rate = rate; b.transport(); .Done }
         .Pause => { b.playing = false; b.transport(); .Done }
         .Seek { t_us } => { b.time_us = t_us; b.transport(); .Done }
+        .LayerBounds { t_us } => { b.draw(t_us); .LayerBounds(layers(b.project.project, t_us)) }
         .SourcePreviewOpen { .. } => .SourcePreviewOpen(nz.app.api.VideoPreview { url: "", width: 1920, height: 1080, duration_us: 60_000_000, fps: 30.0 })
         .SettingsSetAside => .SettingsSetAside([])
         .SpeechCardNotice => .SpeechCardNotice(false)
@@ -213,6 +228,66 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
     }
 }
 
+/// Sends the frame at a time, as the engine does once the project changed or the playhead moved.
+priv fn Backend.draw(mut b: Backend, t_us: i64) {
+    let .Some(draws) = b.draws else { return }
+    let drawn = draws(b.project.project, t_us)
+    b.frames.push(nz.preview.Frame { width: drawn.width, height: drawn.height, flags: 0, t_us, due_ns: 0, generation: b.generation, rgba: drawn.rgba.clone() })
+}
+
+/// A frame of the canvas's shape, 360 pixels on its shorter side, whose red grows to the right and green down, so a colour
+/// says which point of it it is.
+pub fn colours(p: nz.model.Project, _t_us: i64) -> nz.preview.Frame {
+    let k = 360.0 / std.num.min(p.canvas.width, p.canvas.height).to_f64()
+    painted((p.canvas.width.to_f64() * k).to_u32(), (p.canvas.height.to_f64() * k).to_u32(), { x, y => [(x * 255.0).to_u8(), (y * 255.0).to_u8(), 60] })
+}
+
+/// A paused frame whose pixels `at` paints, from their places in shares of it.
+pub fn painted(width: u32, height: u32, at: (f64, f64) -> [u8; 3]) -> nz.preview.Frame {
+    let rgba: Vec<u8> = []
+    for y in 0..height { for x in 0..width {
+        for v in at((x.to_f64() + 0.5) / width.to_f64(), (y.to_f64() + 0.5) / height.to_f64()) { rgba.push(v) }
+        rgba.push(255)
+    } }
+    nz.preview.Frame { width, height, flags: 0, t_us: 0, due_ns: 0, generation: 0, rgba }
+}
+
+/// Where the engine would draw the layers at a time, bottom to top: exactly for pictures and shapes, roughly for texts.
+pub fn layers(p: nz.model.Project, t_us: i64) -> Vec<nz.app.timeline.LayerBounds> {
+    let out: Vec<nz.app.timeline.LayerBounds> = []
+    let (cw, ch) = (p.canvas.width.to_f64(), p.canvas.height.to_f64())
+    for t in p.tracks {
+        if t.hidden || t.kind is .Audio { continue }
+        for c in t.clips {
+            if !c.contains(t_us) { continue }
+            let (w, h): (f64, f64) = match c.content {
+                .Media(_) => {
+                    let .Some(a) = p.clip_asset(c) else { continue }
+                    let fit = std.num.min<f64>(cw / a.width.to_f64(), ch / a.height.to_f64())
+                    (a.width.to_f64() * fit, a.height.to_f64() * fit)
+                }
+                .Shape(s) => (s.style.width.to_f64(), std.num.max<f64>(s.style.height.to_f64(), s.style.stroke_width.to_f64()))
+                .Text(x) => (x.text.char_count().to_f64() * x.style.font_size.to_f64() * 0.55, x.style.font_size.to_f64() * 1.2)
+                .Graphic(_) => (cw, ch)
+                .Adjustment(_) => continue
+            }
+            let at = nz.ui.keyframes.transform_at_playhead(c, t_us)
+            let mid = nz.ui.hit.pt(cw * (0.5 + at.x.to_f64()), ch * (0.5 + at.y.to_f64()))
+            let (hw, hh) = (w * at.scale.to_f64() / 2.0, h * at.scale.to_f64() / 2.0)
+            let square = nz.ui.hit.Quad { a: nz.ui.hit.pt(mid.x - hw, mid.y - hh), b: nz.ui.hit.pt(mid.x + hw, mid.y - hh), c: nz.ui.hit.pt(mid.x + hw, mid.y + hh), d: nz.ui.hit.pt(mid.x - hw, mid.y + hh) }
+            let frame = nz.ui.layer_box.each(square, { q => nz.ui.layer_box.rotate_about(q, mid, at.rotation.to_f64()) })
+            out.push(nz.app.timeline.LayerBounds { clip_id: c.id.clone(), corners: points(nz.ui.layer_box.crop_quad(frame, nz.ui.crop.of(at.crop).flipped(c.flips()))), frame: points(frame) })
+        }
+    }
+    out
+}
+
+priv fn points(q: nz.ui.hit.Quad) -> [[f32; 2]; 4] {
+    let out: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+    for i in 0u64..4 { let p = nz.ui.layer_box.corner(q, i); out[i] = [p.x.to_f32(), p.y.to_f32()] }
+    out
+}
+
 /// A window of the app that nobody sees, over a stand-in backend.
 pub struct Test { pub d: nz.ui.driver.Driver<nz.ui.Editor, nz.ui.Msg>, pub backend: Backend }
 
@@ -239,6 +314,9 @@ pub fn Test.settle(mut t: Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.mod
     for _ in 0..50u64 {
         t.backend.serve(mut t.d.state)
         t.d.send(.Do(.Nothing))
+        let drawn = std.mem.take(mut t.backend.frames)
+        for f in move drawn { let now = t.d.stage.runner.now_ns(); nz.ui.take_frame(mut t.d.state, .Project, move f, now) }
+        let _ = nz.ui.serve_frames(mut t.d.state, mut t.d.stage, t.d.stage.runner.now_ns())
         nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
         t.d.settle()
         nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
@@ -263,6 +341,14 @@ pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.
         t.d.turn()
         std.sys.Clock.sleep(std.time.millis(4))
     }
+    t.settle()
+}
+
+/// Sends a drawn frame to a player, due now, and shows it.
+pub fn Test.show(mut t: Test, of: nz.app.api.Source, move frame: nz.preview.Frame) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let now = t.d.stage.runner.now_ns()
+    frame.due_ns = now
+    nz.ui.take_frame(mut t.d.state, of, move frame, now)
     t.settle()
 }
 

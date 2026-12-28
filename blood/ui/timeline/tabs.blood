@@ -163,7 +163,8 @@ priv fn drag_tab(mut e: nz.ui.Editor, id: str, x: f32, phase: ui.DragKind) {
         }
         .End => {
             let .Some(d) = std.mem.take(mut e.screens.timeline.tabs.drag) else { return }
-            if d.to is .Some(to) { if index_of(e, d.id) != .Some(to) { e.cmds.send(.Do(.MoveTimeline { id: d.id.clone(), index: to })) } }
+            let .Some(to) = d.to else { e.open_timeline(d.id); return }
+            if index_of(e, d.id) != .Some(to) { e.cmds.send(.Do(.MoveTimeline { id: d.id.clone(), index: to })) }
         }
         _ => e.screens.timeline.tabs.drag = .None
     }
@@ -227,6 +228,8 @@ priv fn tab_width(t: nz.model.timelines.TimelineInfo, mut u: nz.ui.kit.Ui<nz.ui.
 
 fn tabs_height(e: nz.ui.Editor, compact: bool) -> f32 { if !(e.deliverable is .Cover) && e.snap is .Some(s) && s.timelines.len() > 1 { if compact { 28.0 } else { 32.0 } } else { 0.0 } }
 
+priv fn strip_wheel(move t: nz.ui.kit.Touch) -> nz.ui.Msg { tab(.Scroll { by: if t.kind is .Wheel { dx, dy, .. } { if dx != 0.0 { dx } else { dy } } else { 0.0 } }) }
+
 fn tabs(e: nz.ui.Editor, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let .Some(s) = e.snap else { return }
     let st: view Tabs = e.screens.timeline.tabs
@@ -260,7 +263,7 @@ fn tabs(e: nz.ui.Editor, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                             let off = if t.open { Option<str>.None } else { switch.clone() }
                             let faded = off is .Some(_)
                             let id = t.id.clone()
-                            let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(t.open), off: off.clone(), tip: "${t.name} · ${nz.ui.presets.format_label(t.width, t.height)} · ${nz.ui.time.format_time(t.duration_us)}", group: u.child_group("tabs"), home: t.open, twice: .Some(tab(.Rename { id: id.clone(), keyboard: false })), ring: -2.0 }
+                            let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(t.open), off: off.clone(), tip: "${t.name} · ${nz.ui.presets.format_label(t.width, t.height)} · ${nz.ui.time.format_time(t.duration_us)}", group: u.child_group("tabs"), home: t.open, twice: .Some(tab(.Rename { id: id.clone(), keyboard: false })), wheel: .Some(strip_wheel), ring: -2.0 }
                             let ink = if t.open || over && !faded { nz.ui.kit.FG } else { nz.ui.kit.MUTED.fade(if faded { 0.5 } else { 1.0 }) }
                             u.hold("tab-$id", t.name, nz.ui.kit.Lay { w: .Px(wide - (if t.open { 20.0 } else { 0.0 })), h: .Px(24.0), radius: 6.0, gap: 6.0, pad: nz.ui.kit.Edges { left: 8.0, right: if t.open { 2.0 } else { 8.0 } }, align: .Center }, move how, tab(.Open { id: id.clone() }),
                                 { d => Option<nz.ui.Msg>.Some(tab(.Drag { id: id.clone(), x: d.x - d.box.x + left, phase: d.kind })) },
@@ -282,7 +285,7 @@ fn tabs(e: nz.ui.Editor, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 at += wide + 2.0
             }
         }
-        u.on_wheel { t => if t.kind is .Wheel { dx, dy, .. } { nz.ui.kit.Took<nz.ui.Msg>.Say(tab(.Scroll { by: if dx != 0.0 { dx } else { dy } })) } else { .No } }
+        u.on_wheel { t => nz.ui.kit.Took<nz.ui.Msg>.Say(strip_wheel(t)) }
         if cut {
             if u.icon_opener("all-timelines", "All timelines", nz.ui.icons.LIST, size: 14.0, box: 24.0) {
                 u.menu("All timelines", [nz.ui.kit.choice(t.name, t.open, tab(.Open { id: t.id.clone() }), hint: nz.ui.time.format_time(t.duration_us), off: if t.open { Option<str>.None } else { switch.clone() }) for t in s.timelines])
