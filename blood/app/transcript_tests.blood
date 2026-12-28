@@ -39,6 +39,7 @@ priv fn lengths(host: nz.session.host.Host) -> Vec<i64> needs { nz.session.Editi
     all
 }
 
+/// A voice memo of the user's own over the talk, whose own sound is turned off.
 @timeout(ms: 60000)
 test "word and pause cuts cut a voice over kept in place with the picture" {
     provide { nz.app.Bench } { provide {
@@ -49,7 +50,6 @@ test "word and pause cuts cut a voice over kept in place with the picture" {
         let host = fixture(dir)?
         defer nz.session.host.Host.release(move host)
         let talk = project(host)?.tracks[0].clips[0].id.clone()
-        // A voice memo of the user's own over the talk, whose own sound is turned off.
         let voice = file(dir, "voice.m4a", .Audio)?
         store_words(host.transcripts, voice)?
         edit(host, [.AddAssets { assets: [voice] }, .AddClip { asset_id: "voice.m4a", start_us: .Some(0), track_id: .None }, updated(talk, "\"volume\":0")?])?
@@ -114,6 +114,8 @@ test "remove pauses leaves a voice in a pause whole and a pause the user picks g
     } }
 }
 
+/// The first cut keeps 0.12 s after its last word. Q over the first second and double speed then move the words without
+/// recognising again.
 @timeout(ms: 60000)
 test "edits and undo keep the transcript and word cuts leave music in place" {
     provide { nz.app.Bench } { provide {
@@ -129,14 +131,12 @@ test "edits and undo keep the transcript and word cuts leave music in place" {
         let done = cut(host, first.key, deleting(2, 3), pauses(), .None)?
         let after_cut = now(host)?
         std.test.assert_eq("left", after_cut.words.len(), 6)
-        // The cut keeps 0.12 s after w1; w4 now follows it.
         std.test.assert_eq("start", done.start_us, 1_900_000 + 120_000)
         assert after_cut.words[2].text == "w4" && after_cut.words[2].start_us == 4_500_000 - done.removed_us
         for track in project(host)?.tracks { if track.keep_in_place { assert track.clips[0].start_us == 0 && track.clips[0].duration_us == 10 * S } }
         let stale = try cut(host, first.key, deleting(0, 0), pauses(), .None)
         assert stale is .Err(why) && explain(why).starts_with("The transcript changed")
 
-        // Q over the first second and double speed: the words follow without recognising again.
         edit(host, [.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: 0, end_us: S }], keep_track_ids: .None }])?
         let after_q = now(host)?
         std.test.assert_eq("first word", after_q.words[0].text, "w1")

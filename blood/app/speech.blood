@@ -85,9 +85,9 @@ priv fn in_use(kind: str) -> Option<str> {
 }
 
 /// Deletes a downloaded speech model as `nz.mcp.speech_models.remove` does. Refused while speech is recognised, by a job of
-/// `jobs`, one of the kinds `others` (the agents' jobs) or another Nuzky process, or while a model downloads.
+/// `jobs`, one of the kinds `others` (the agents' jobs) or another Nuzky process, or while a model downloads. The jobs are held
+/// while the files go, so no recognition or download in this app starts in between.
 pub fn remove_speech_model(jobs: nz.app.jobs.Jobs, others: [str], id: str) -> Vec<SpeechModel> needs { nz.mcp.speech_models.Choosing } fails { nz.model.Error } {
-    // Held while the files go, so no recognition or download in this app starts in between.
     jobs.running.with_mutex({ mut running =>
         for r in running { if in_use(nz.app.jobs.kind(r.id)) is .Some(why) { fail failed(why) } }
         for kind in others { if in_use(kind) is .Some(why) { fail failed(why) } }
@@ -96,8 +96,8 @@ pub fn remove_speech_model(jobs: nz.app.jobs.Jobs, others: [str], id: str) -> Ve
     speech_models()
 }
 
-pub fn speech_setup(language: str) -> SpeechSetup needs { nz.mcp.speech_models.Choosing } {
-    let language = nz.mcp.speech_models.likely(language)
+pub fn speech_setup(asked: str) -> SpeechSetup needs { nz.mcp.speech_models.Choosing } {
+    let language = nz.mcp.speech_models.likely(asked)
     let align = nz.analysis.align_model(language)
     let folder = nz.analysis.models_dir()
     let models: Vec<SpeechSetupModel> = []
@@ -256,8 +256,10 @@ pub bundle Recognising = { nz.mcp.Host, nz.vision.Host, nz.app.Native }
 
 priv const SWITCHED: str = "Another project was opened, so the speech recognition result was not applied."
 
-/// Recognises `assets` of the project `open` reaches, storing each transcript in `store`, and then, for captions, makes them from
-/// the words as one undo step. `heard` gets the words as they are recognised. Answers what the job ends with.
+/// Recognises `assets` of the project `open` reaches, storing each transcript in `store`, and then, for captions, makes them
+/// from the words as one undo step. `heard` gets the words as they are recognised. Answers what the job ends with. Recognition
+/// goes on without the word timing model, for example offline, and says so. Edits made meanwhile that move the speech refuse
+/// the captions.
 pub fn run_speech(
     open: nz.app.jobs.Open,
     store: nz.session.transcripts.TranscriptStore,
@@ -280,7 +282,6 @@ pub fn run_speech(
             }
         }
     }
-    // Recognition goes on without the word timing model, for example offline; say so.
     let note = if !estimated { "" } else if request.timing is .Installed {
         ". Word times are estimated: the word timing model is not downloaded"
     } else {
@@ -300,7 +301,6 @@ pub fn run_speech(
     report(1.0, .Some("Grouping captions"))
     let (edit, count) = prepared_captions(state.project, derived, captions, scope.ranges, cache, cancel)?
     nz.app.jobs.check_cancelled(cancel)?
-    // Edits made meanwhile that move the speech refuse the captions through the speech layout key.
     let _ = open.edit(SWITCHED, [edit], state.same_speech()) catch { why => fail if why.message == SWITCHED { why.clone() } else { why.clone().context("Applying captions") } }
     let clips = if captions.clip_ids is .Some(ids) { " to ${nz.app.jobs.count_label(ids.len(), "clip", "clips")}" } else { "" }
     "${nz.app.jobs.count_label(count, "caption", "captions")}$clips$note$advice"
@@ -310,7 +310,8 @@ pub fn run_speech(
 priv const PLACE_WITHIN_MS: u64 = 6_000
 
 /// The edit that makes the captions asked for from the words, over `ranges` or the whole video, and how many it makes. Those
-/// without a height of their own go where they hide no face, no text in the picture and none of the project's titles.
+/// without a height of their own go where they hide no face, no text in the picture and none of the project's titles. Looking
+/// is a help, not a condition: when it fails or takes too long, they go to the usual place.
 priv fn prepared_captions(
     project: nz.model.Project,
     derived: nz.mcp.transcript.Derived,
@@ -325,7 +326,6 @@ priv fn prepared_captions(
     let (edit, count) = nz.mcp.transcript.caption_edit(of, project, nz.mcp.transcript.Making { look, grouping: grouping(project, asked.max_words) })?
     let has_height = placed(edit) is .Some(place) && !(place.y is .None)
     if has_height { return (edit, count) }
-    // Looking is a help, not a condition: when it fails or takes too long, they go to the usual place.
     match cancel.with({ c => try nz.vision.caption_place.caption_height(project, edit, nz.analysis.models_dir(), PLACE_WITHIN_MS, c) }) {
         .Ok(.Some(y)) => (at_height(edit, y), count)
         .Ok(.None) => (edit, count)
@@ -357,8 +357,8 @@ priv fn at_height(move edit: nz.model.edit.EditCmd, y: f32) -> nz.model.edit.Edi
 
 priv fn length(asset: nz.model.Asset) -> f64 { std.num.max(asset.duration_us, 1).to_f64() }
 
-/// Recognises each file once, in its own time, storing every transcript as soon as it is ready. True when a file's words were to be
-/// measured but kept Whisper's estimates.
+/// Recognises each file once, in its own time, storing every transcript as soon as it is ready. True when a file's words were
+/// to be measured but kept Whisper's estimates. The same file imported twice is recognised once.
 priv fn recognise(
     open: nz.app.jobs.Open,
     store: nz.session.transcripts.TranscriptStore,
@@ -384,7 +384,6 @@ priv fn recognise(
     for asset in assets { total += length(asset) }
     for asset in assets {
         nz.app.jobs.check_cancelled(cancel)?
-        // The same file imported twice is recognised once.
         if recognised.insert(store.fingerprint(asset)?) {
             let part = Part { done, weight: length(asset), total, heard: if request.timing is .Off { 1.0 } else { 0.5 } }
             report(part.at(0.0), .Some("Recognising speech"))

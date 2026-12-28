@@ -107,11 +107,11 @@ priv fn check_idle(running: Vec<nz.app.jobs.Running>, others: [str]) fails { nz.
     for kind in others { if in_use(kind) is .Some(why) { fail failed(why) } }
 }
 
-/// Removes the voice and those that share its model, to free their space. Refused while a text is read aloud, by a job of `jobs` or
-/// one of the kinds `others` (the agents' jobs), or while a voice downloads.
+/// Removes the voice and those that share its model, to free their space. Refused while a text is read aloud, by a job of
+/// `jobs` or one of the kinds `others` (the agents' jobs), or while a voice downloads. The jobs are held while the files go, so
+/// nothing starts to read with them in between.
 pub fn remove(jobs: nz.app.jobs.Jobs, others: [str], id: str, cache: str) needs { nz.app.awaited.Voices } fails { nz.model.Error } {
     let voice = nz.app.awaited.Voices.voice(id)?
-    // Held while the files go, so nothing starts to read with them in between.
     jobs.running.with_mutex({ mut running =>
         check_idle(running, others)?
         nz.app.awaited.Voices.remove(voice, cache)?

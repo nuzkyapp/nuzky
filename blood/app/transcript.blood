@@ -70,11 +70,12 @@ pub fn view(host: nz.session.host.Host, level: u8, speed: Option<f32>) -> Transc
     TranscriptView { level, ..view_at(host, nz.mcp.transcript.cut_level(level)?, speed)? }
 }
 
+/// Without words, or with voices overlapping so that no pause can be cut, there are no pauses to show. Fillers are counted in
+/// words, those in an attempt that goes anyway left out.
 fn view_at(host: nz.session.host.Host, tightness: nz.mcp.transcript.Tightness, speed: Option<f32>) -> TranscriptView
     needs { Cutting } fails { nz.model.Error } {
     let project = host.session.state()?.project.clone()
     let derived = nz.mcp.transcript.derive(project, host.transcripts)
-    // Without words, or with voices overlapping so that no pause can be cut, there are none to show.
     let pauses = nz.mcp.transcript.tight_pauses(project, derived, tightness) ?? []
     if speed is .None {
         let cut = nz.mcp.foresight.clear_of_voice(project, derived.words, [], spans(pauses), host.cache_dir)
@@ -93,7 +94,6 @@ fn view_at(host: nz.session.host.Host, tightness: nz.mcp.transcript.Tightness, s
     let attempts: Vec<nz.analysis.Between> = []
     for group in found.groups { attempts.append_copy(group.delete) }
     for u in found.unfinished { attempts.push(nz.analysis.Between { from: u.from, to: u.to }) }
-    // Words; a filler in an attempt that goes anyway is not counted twice.
     let fillers: u64 = 0
     for f in found.fillers { if !attempts.any({ a => a.from <= f.from && f.to <= a.to }) { fillers += f.to + 1 - f.from } }
     let words: Vec<Word> = Vec.with_capacity(derived.words.len())
@@ -130,8 +130,9 @@ priv fn spans(pauses: Vec<nz.mcp.transcript.Pause>) -> Vec<nz.model.edit.TimeRan
 
 priv const UNTRANSCRIBED: str = "TRANSCRIPT_MISSING: transcribe every heard clip first"
 
-/// What "Remove retakes and pauses" cuts: what the retake analysis suggests deleting, as for agents, the `hesitations` and every
-/// pause longer than the pause length of `tightness`, none in the middle of a voice.
+/// What "Remove retakes and pauses" cuts: what the retake analysis suggests deleting, as for agents, the `hesitations` and
+/// every pause longer than the pause length of `tightness`, none in the middle of a voice. Fails while a heard clip has no
+/// transcript, as it could hold the attempt worth keeping.
 fn retake_ranges(
     project: nz.model.Project,
     derived: nz.mcp.transcript.Derived,
@@ -139,7 +140,6 @@ fn retake_ranges(
     hesitations: Vec<nz.mcp.transcript.Hesitation>,
     cache: str,
 ) -> Vec<nz.model.edit.TimeRange> needs { nz.mcp.foresight.Listening } fails { nz.model.Error } {
-    // An untranscribed clip could hold the attempt worth keeping.
     if !derived.untranscribed.is_empty() { fail failed(UNTRANSCRIBED) }
     let delete = derived.retakes().suggested_delete.clone()
     let ranges = nz.mcp.transcript.tight_ranges(project, derived, .Some(delete), tightness, true, hesitations)?
@@ -179,6 +179,7 @@ priv struct Rough {
     removed_us: i64 = 0
 }
 
+/// With `speed` the words go first; the pauses left between the words that stay then play faster.
 priv fn rough_cut(
     project: nz.model.Project,
     derived: nz.mcp.transcript.Derived,
@@ -193,7 +194,6 @@ priv fn rough_cut(
         let made = planned(project, derived, ranges, hesitations, kinds)?
         return Rough { edits: [made.plan.edit.clone()], cuts: made.shown, start_us: made.plan.ranges[0].start_us, removed_us: made.removed_us }
     }
-    // The words go first; the pauses left between the words that stay then play faster.
     if !derived.untranscribed.is_empty() { fail failed(UNTRANSCRIBED) }
     let delete = derived.retakes().suggested_delete.clone()
     let ranges = nz.mcp.transcript.tight_ranges(project, derived, .Some(delete), tightness, false, hesitations)?
@@ -224,7 +224,8 @@ priv fn sped_up(
     rough
 }
 
-/// Applies the cut as one user edit at `tightness`, speeding pauses up `speed` times instead of cutting them.
+/// Applies the cut as one user edit at `tightness`, speeding pauses up `speed` times instead of cutting them. Words the user
+/// deletes are their own cut.
 pub fn cut(host: nz.session.host.Host, key: str, target: Target, tightness: nz.mcp.transcript.Tightness, speed: Option<f32>) -> Applied
     needs { Cutting } fails { nz.model.Error } {
     let state = host.session.state()?
@@ -236,7 +237,6 @@ pub fn cut(host: nz.session.host.Host, key: str, target: Target, tightness: nz.m
             let rough = rough_cut(state.project, derived, tightness, found, speed, host.cache_dir)?
             apply(host, state, rough.edits.clone(), rough.start_us, rough.removed_us)?
         }
-        // Words the user deletes are their own cut.
         .Words { delete, hesitations } => {
             let sounds = nz.mcp.transcript.pick_hesitations(found, hesitations)?
             let ranges = nz.mcp.transcript.tight_ranges(state.project, derived, .Some(delete.clone()), tightness, false, sounds)?

@@ -110,12 +110,12 @@ pub fn begin(host: nz.session.host.Host) -> (str, Vec<nz.model.Asset>) needs { T
     (host.session.begin_run(LABEL)?.run_id.clone(), samples)
 }
 
-/// What "Remove retakes and pauses" in the Transcript tab cuts with pauses of `PAUSE_US`, then after `breath` captions of what is
-/// left, in the run `begin` opened. The session lock is held only while each edit is applied, so the timeline shows both.
+/// What "Remove retakes and pauses" in the Transcript tab cuts with pauses of `PAUSE_US`, then after `breath` captions of what
+/// is left, in the run `begin` opened. The session lock is held only while each edit is applied, so the timeline shows both.
+/// Stop, or another project opening, ends the run and keeps what it had done.
 pub fn run(host: nz.session.host.Host, run_id: str, samples: Vec<nz.model.Asset>, breath: std.time.Duration) -> SampleRun needs { Touring } fails { nz.model.Error } {
     let before = host.session.state()?.project.clone()
     if (try edited(host, run_id, samples, breath)) is .Err(why) {
-        // Stop, or another project opening, ended the run, keeping what it had done.
         if (try host.session.check_run(run_id)) is .Err(_) { fail failed("CANCELLED: the edit was stopped") }
         let _ = host.session.end_run(run_id, .Discard)?
         fail why.clone()

@@ -472,7 +472,7 @@ priv fn look_at_picture(path: str, from_: i64, to: i64, need: Need, cancelled: (
 
 /// `loudest_db` is the loudest block of about 21 ms in dBFS, `.None` without any sound in the range. `ended` says that the
 /// sound ends at least `SILENCE_MIN_US` before the range does.
-priv struct Heard { loudest_db: Option<f64>, ended: bool }
+@derive(Copy) priv struct Heard { loudest_db: Option<f64>, ended: bool }
 
 /// The loudness of the blocks of a range while it is decoded.
 priv struct Listening {
@@ -529,7 +529,7 @@ priv fn hear(path: str, from_: i64, to: i64, cancelled: () -> bool) -> Heard nee
     let l = Listening { from_, to, time_base: stream.time_base.to_f64(), origin: input.start_us() }
     // A little early, since a seek in sound can land on the packet after.
     let at = nz.ff.rescale(nz.engine.media.saturating_add(std.num.max(from_ - 100_000, 0), l.origin), .{ num: 1, den: 1_000_000 }, stream.time_base, true)
-    if (try nz.ff.Input.seek(mut input, .Some(stream.index), std.i64.MIN, at, at)) is .Err(_) { let _ = try nz.ff.Input.seek(mut input, .None, std.i64.MIN, 0, std.i64.MAX) }
+    if (try nz.ff.Input.seek(mut input, .Some(stream.index), std.i64.MIN, at, at)) is .Err(_) { nz.ff.Input.seek(mut input, .None, std.i64.MIN, 0, std.i64.MAX) ?? () }
     let done = false
     while !done && nz.ff.Input.next(mut input, mut packet) {
         if cancelled() { fail stopped() }
@@ -537,7 +537,7 @@ priv fn hear(path: str, from_: i64, to: i64, cancelled: () -> bool) -> Heard nee
         while (try nz.ff.Decoder.receive(mut decoder, mut frame)) == .Ok(.Done) { if l.take(frame) { done = true } }
     }
     if !done {
-        let _ = try nz.ff.Decoder.send(mut decoder, .None)
+        let _ = nz.ff.Decoder.send(mut decoder, .None) ?? .Done
         while (try nz.ff.Decoder.receive(mut decoder, mut frame)) == .Ok(.Done) { let _ = l.take(frame) }
     }
     if l.count > 0 { l.end_block() }

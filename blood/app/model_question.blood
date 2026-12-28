@@ -135,7 +135,6 @@ pub bundle Asking = { std.sys.Clock, nz.model.edit.Ids, nz.app.Native, nz.app.aw
 /// Blocks an agent's transcription job until the speech model is installed, asking the user first.
 pub fn ask_speech(state: nz.app.State, events: nz.app.Events, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: nz.session.jobs.Progress)
     needs { Asking, nz.mcp.speech_models.Choosing } fails { nz.model.Error } {
-    // Installed meanwhile, by another agent's answer or a panel.
     if hears() { return }
     ask(state, events, .{ kind: .Speech }, { => hears() }, cancel, progress)?
 }
@@ -149,7 +148,8 @@ pub fn answer_speech(state: nz.app.State, events: nz.app.Events, move asked: nz.
     nz.mcp.transcript.ModelAsk.release(move asked)
 }
 
-/// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the user first.
+/// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the user first. A
+/// question open for another tool's models may download fewer than this one needs; then it asks again.
 pub fn ask_vision(
     state: nz.app.State,
     events: nz.app.Events,
@@ -159,7 +159,6 @@ pub fn ask_vision(
 ) needs { Asking, std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
     let voice = nz.vision.speak.voice_of(needed)
     let kind = kind_of(needed, voice.is_some())
-    // A question open for another tool's models may download fewer than this one needs; then it asks again.
     loop {
         let missing = nz.vision.models.missing(needed, nz.analysis.models_dir())
         if missing.is_empty() { return }
@@ -214,6 +213,9 @@ priv fn join(state: nz.app.State, events: nz.app.Events, wanted: Wanted) -> Wait
 /// How often a job that waits looks whether its question ended.
 priv const LOOK: std.time.Duration = std.time.Duration { ns: 100_000_000 }
 
+/// Waits for the answer to the question it asks or joins. The download's own job shows its percentage; this one's would make
+/// remaining_s the download's alone. Models downloaded meanwhile by a panel, Get set up or the cover editor leave nothing to
+/// ask.
 fn ask(
     state: nz.app.State,
     events: nz.app.Events,
@@ -229,10 +231,8 @@ fn ask(
             leave(state, events, waiting)
             break .Some("CANCELLED: job cancelled")
         }
-        // Downloaded meanwhile by a panel, Get set up or the cover editor: nothing is left to ask.
         let here = installed()
         let downloading = look(state, events, waiting, here)
-        // The download's own job shows its percentage; this one's would make remaining_s the download's alone.
         progress.set(if downloading { wanted.kind.phase() } else { "waiting_for_user" }, .None)
         if waiting.outcome.get() is .None { std.sys.Clock.sleep(LOOK) }
         continue()
@@ -325,9 +325,10 @@ pub fn ModelKind.not_started(k: ModelKind, state: nz.app.State, message: str) {
     })
 }
 
-/// The user's answer to question `id`: Not now tells the agents; Download registers the download in `jobs` and answers it for the
-/// shell to run. For the speech model Download names the `model` the app uses. None when the question was answered already or no
-/// agent waits for it any more.
+/// The user's answer to question `id`: Not now tells the agents; Download registers the download in `jobs` and answers it for
+/// the shell to run. For the speech model Download names the `model` the app uses. None when the question was answered already
+/// or no agent waits for it any more. While another download of the same models runs, such as the cover editor's, the question
+/// stays until it ends.
 pub fn answer(state: nz.app.State, events: nz.app.Events, jobs: nz.app.jobs.Jobs, id: str, download: bool, model: Option<str>) -> Option<Download>
     needs { nz.app.Native, nz.app.awaited.Voices } fails { nz.model.Error } {
     state.rounds.with_mutex({ mut rounds =>
@@ -341,7 +342,6 @@ pub fn answer(state: nz.app.State, events: nz.app.Events, jobs: nz.app.jobs.Jobs
         let voice = rounds[i].voice.clone()
         if voice is .Some(v) && !nz.app.awaited.Voices.agreed(v) { fail failed("TERMS_NOT_AGREED: Agree to the terms of the voice ${v.name} first.") }
         let job_id = if kind is .Voice && voice is .Some(v) { nz.app.read_aloud.download_job(v) } else { "${kind.job().0}:$id" }
-        // Another download of the same models runs, e.g. the cover editor's: the question stays until it ends.
         let registered = jobs.register(job_id)
         let .Some(cancel) = move registered else {
             show(events, kind, .Some(rounds[i].question.clone()))
