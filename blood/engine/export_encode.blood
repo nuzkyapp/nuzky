@@ -1,0 +1,227 @@
+/// Drawing the frames of an export while a thread of its own encodes them.
+namespace nz.engine.export
+
+/// The drawing side of the way from the renderer to the writer. The writer asks for each frame before it gets it, so at most
+/// two exist at once: the one being written and the next, made meanwhile.
+linear struct Making { frames: std.sync.Sink<Vec<u8>>, asked: std.sync.Channel<()>, stopped: std.sync.Shared<std.sync.Mutex<Option<nz.engine.Error>>> }
+
+/// The writing side.
+linear struct Taking { frames: std.sync.Channel<Vec<u8>>, ask: std.sync.Sink<()>, stopped: std.sync.Shared<std.sync.Mutex<Option<nz.engine.Error>>> }
+
+fn hand_over() -> (Making, Taking) {
+    let frames = std.sync.Channel.new<Vec<u8>>(1)
+    let asked = std.sync.Channel.new<()>(1)
+    let stopped = std.sync.Shared.new_mutex<Option<nz.engine.Error>>(.None)
+    let making = Making { frames: frames.sink(), asked: move asked, stopped: stopped.share() }
+    let ask = making.asked.sink()
+    (move making, Taking { frames: move frames, ask: move ask, stopped: move stopped })
+}
+
+fn Making.close(move m: Making) {
+    let Making { frames, asked, stopped } = move m
+    std.sync.Sink.release(move frames)
+    std.sync.Channel.release(move asked)
+    std.sync.Shared.release_mutex(move stopped)
+}
+
+fn Taking.close(move t: Taking) {
+    let Taking { frames, ask, stopped } = move t
+    frames.close()
+    std.sync.Channel.release(move frames)
+    std.sync.Sink.release(move ask)
+    std.sync.Shared.release_mutex(move stopped)
+}
+
+/// Gives each frame with its index to `write` until no more come or `write` fails, which ends the making too.
+fn Taking.each(t: Taking, write: (u64, move Vec<u8>) -> Result<(), nz.engine.Error>) {
+    let index: u64 = 0
+    while t.ask.send(()) is .Ok(_) {
+        let .Ok(frame) = (try t.frames.recv()) else { return }
+        if write(index, move frame) is .Err(e) {
+            std.sync.Shared.with_mutex(t.stopped) { mut stopped => stopped = .Some(e.clone()) }
+            return
+        }
+        index += 1
+    }
+}
+
+/// Makes frames `0..count` in order and hands each to `writer`, a thread that takes them with `Taking.each`, so making the
+/// next one overlaps writing the one before. Answers what the thread ends with, and the first error of either side, which
+/// ends both; so does `cancelled`, before a frame that is not being written yet.
+fn overlap<W: ?Discard + std.Portable>(
+    count: u64, cancelled: () -> bool, move making: Making, move writer: std.sys.Thread<W>, make: (u64) -> Result<Vec<u8>, nz.engine.Error>,
+) -> (W, Result<(), nz.engine.Error>) {
+    let made: Result<(), nz.engine.Error> = .Ok(())
+    let made_first = false
+    for i in 0..count {
+        if cancelled() {
+            made = .Err(stopped())
+            break
+        }
+        match make(i) {
+            .Ok(frame) => {
+                if (try making.asked.recv()) is .Err(_) { break }
+                if cancelled() {
+                    made = .Err(stopped())
+                    break
+                }
+                if making.frames.send(frame) is .Err(_) { break }
+            }
+            .Err(e) => {
+                made_first = std.sync.Shared.with_mutex(making.stopped) { mut stopped => stopped is .None }
+                made = .Err(e)
+                break
+            }
+        }
+    }
+    let stopped = making.stopped.share()
+    Making.close(move making)
+    let written = std.sys.Thread.join(move writer)
+    let failed = std.sync.Shared.with_mutex(stopped) { mut s => std.mem.take(mut s) }
+    std.sync.Shared.release_mutex(move stopped)
+    if failed is .Some(e) && !made_first { return (move written, .Err(e)) }
+    (move written, made)
+}
+
+priv fn stopped() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: export cancelled") }
+
+/// What the thread that writes a video owns: the file, its sound and the check of both.
+priv linear struct Writer {
+    file: VideoWriter
+    sound: Sound
+    watch: nz.engine.check.Watch
+    project: std.sync.Shared<nz.model.Project>
+    fps: u32
+    first_frame: u64
+    first_sample: i64
+    total_samples: i64
+}
+
+priv fn Writer.close(move w: Writer) -> nz.engine.check.Watch needs { nz.ff.Ff } {
+    let Writer { file, sound, watch, project, .. } = move w
+    VideoWriter.close(move file)
+    Sound.close(move sound)
+    std.sync.Shared.release(move project)
+    watch
+}
+
+/// Writes frame `i` and the sound up to the next.
+priv fn Writer.write(mut w: Writer, project: nz.model.Project, i: u64, move pixels: Vec<u8>) needs { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff } fails { nz.engine.Error } {
+    let (wide, high, _) = w.file.target.size
+    w.watch.frame(i, pixels, wide, high, w.file.target.hdr)
+    w.file.frame(i, mut pixels)?
+    let next = nz.engine.audio.us_to_samples(frame_time_us(w.first_frame + i + 1, w.fps)) - w.first_sample
+    let (first, total) = (w.first_sample, w.total_samples)
+    write_sound_until(mut w.file, mut w.sound, mut w.watch, project, std.num.min(next, total), first, total)?
+}
+
+priv fn write_sound_until(
+    mut file: VideoWriter, mut sound: Sound, mut watch: nz.engine.check.Watch, project: nz.model.Project, until: i64, first: i64, total: i64,
+) needs { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff } fails { nz.engine.Error } {
+    file.sound_until(until) { pos, mix =>
+        sound.fill(project, first + pos, mut mix)
+        let in_part = std.num.clamp(total - pos, 0, (mix.len() / 2).to_i64()).to_u64() * 2
+        for k in in_part..mix.len() { mix[k] = 0.0 }
+        watch.sound(pos, mix)
+    }?
+}
+
+priv linear struct Job { writer: Writer, taking: Taking, kept: nz.engine.Handle }
+
+priv fn written(move job: Job) -> Writer needs { std.sys.Fs, std.sys.Threads, nz.ff.Ff } {
+    let Job { writer, taking, kept } = move job
+    let project = writer.project.share()
+    provide { nz.engine.Kept.Over(move kept) } { write_all(mut writer, project, taking) }
+    std.sync.Shared.release(move project)
+    Taking.close(move taking)
+    writer
+}
+
+priv fn write_all(mut writer: Writer, project: std.sync.Shared<nz.model.Project>, taking: Taking) needs { nz.engine.audio.Mixing, std.sys.Threads, nz.ff.Ff } {
+    std.sync.Shared.with(project) { p => taking.each() { i, move pixels => try writer.write(p, i, move pixels) } }
+}
+
+priv fn encode(
+    project: nz.model.Project, cache_dir: str, out: str, options: ExportOptions, cancel: std.sync.Atomic<bool>, progress: (ExportProgress) -> (), span: (i64, i64),
+) -> nz.engine.check.Measured needs { Exporting } fails { nz.engine.Error } {
+    let fps = export_fps(project, options)
+    if fps == 0 || fps > 240 { fail nz.engine.Error.new("Export frame rate must be between 1 and 240") }
+    let renderer = nz.engine.render.Renderer.with_range(options.hdr)?
+    defer nz.engine.render.Renderer.close(move renderer)
+    renderer.use_mattes(cache_dir, .Fail)
+    renderer.wait_for_effects()
+    let (w, h) = output_size(project, options, renderer.max_texture_dimension())?
+    let first_frame = frame_count(span.0, fps)
+    let total_frames = std.num.max(frame_count(span.1, fps) - first_frame, 1)
+    let first_sample = nz.engine.audio.us_to_samples(span.0)
+    let total_samples = nz.engine.audio.us_to_samples(span.1) - first_sample
+    let target = nz.engine.encoder.Target { codec: options.video_codec(), hdr: options.hdr, size: (w, h, fps) }
+    let .Some(name) = target.encoder(options.encoder) else { fail target.missing() }
+    if options.delivery is .Some(delivery) && target.codec is .H264 && !(options.encoder is .Hardware) && name != "libx264" {
+        fail nz.engine.Error.new("${delivery.label()} needs the libx264 encoder, which this FFmpeg build does not have")
+    }
+    let render_start = if options.delivery is .Some(_) { LOUDNESS_SHARE } else { 0.0 }
+    let gain = if options.delivery is .Some(delivery) {
+        plan_gain(project, cache_dir, (first_sample, first_sample + total_samples), delivery.loudness(), cancel, { f => progress(ExportProgress { phase: .Loudness, frame: 0, total_frames, fraction: f * LOUDNESS_SHARE }) })?
+    } else {
+        0.0
+    }
+    let rate: nz.engine.encoder.Rate = if options.bitrate is .Some(bits) { .Bits(bits) } else { .Quality(options.crf) }
+    let file = VideoWriter.create(out, .{ target, name, rate, speed: options.preset.clone() })?
+    let mixers = nz.engine.audio.Mixers.one(cache_dir)
+    let sound = if options.delivery is .Some(_) { Sound.leveled(move mixers, project, gain, first_sample) } else { Sound.held(move mixers, project, first_sample) }
+    let shown = if target.codec.is_transparent() { without_background(project) } else { project.clone() }
+    let (making, taking) = hand_over()
+    let job = Job {
+        writer: .{ file: move file, sound: move sound, watch: nz.engine.check.Watch.new(fps, span.0, span.1 - span.0), project: std.sync.Shared.new(shown.clone()), fps, first_frame, first_sample, total_samples },
+        taking: move taking, kept: nz.engine.Kept.share(),
+    }
+    let thread = match move std.sys.Thread.spawn(move job, .{ name: .Some("export-write") }, { move job => written(move job) }) {
+        .Ok(thread) => thread
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Making.close(move making)
+            Job.close(move arg)
+            fail nz.engine.Error.from_io(error)
+        }
+    }
+    let (writer, done) = overlap(total_frames, { => cancel.load(.Relaxed) }, move making, move thread, { i =>
+        let frame = try renderer.render_until(shown, frame_time_us(first_frame + i, fps), w, h, .Exact, true, cancel)
+        if frame is .Ok(_) {
+            progress(ExportProgress { phase: .Rendering, frame: i + 1, total_frames, fraction: render_start + (1.0 - render_start) * (i + 1).to_f32() / total_frames.to_f32() })
+        }
+        frame
+    })
+    if done is .Err(e) {
+        let _ = Writer.close(move writer)
+        fail e.clone()
+    }
+    let measured = nz.engine.check.Watch.finish(Writer.finish(move writer)?)
+    measured.drawn_without = renderer.effects_drawn_without()
+    measured.transparent = target.codec.is_transparent()
+    measured
+}
+
+/// Ends the file and answers what was seen and heard in it.
+priv fn Writer.finish(move w: Writer) -> nz.engine.check.Watch needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let Writer { file, sound, watch, project, .. } = move w
+    Sound.close(move sound)
+    std.sync.Shared.release(move project)
+    VideoWriter.finish(move file)?
+    watch
+}
+
+priv fn Job.close(move j: Job) needs { nz.ff.Ff } {
+    let Job { writer, taking, kept } = move j
+    let _ = Writer.close(move writer)
+    Taking.close(move taking)
+    nz.engine.Handle.release(move kept)
+}
+
+/// `project` on a canvas that is see-through where no clip covers it.
+priv fn without_background(project: nz.model.Project) -> nz.model.Project {
+    let clear = project.clone()
+    clear.canvas.background = "#00000000"
+    clear.canvas.background_blur = 0.0
+    clear
+}

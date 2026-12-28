@@ -1,0 +1,399 @@
+/// Exports of videos whose every frame carries its number (`nz.engine.qa.coded`): each source frame shows exactly when the
+/// timeline says, none is missing, shown twice or out of order, and the sound stays with the picture.
+///
+/// Most take small pictures through each kind of edit. The ones tagged `slow` go through every combination of frame rates,
+/// every transition, every preset and a long timeline.
+namespace nz.engine.qa.coded
+
+/// H.264 with B-frames and a keyframe every two seconds, and sound no encoder moved.
+priv const H264: [str; 13] = ["-c:v", "libx264", "-preset", "veryfast", "-g", "60", "-bf", "3", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest"]
+
+/// The exact time of picture `n`.
+priv fn at(n: u64, fps: u32) -> f64 { n.to_f64() * 1e6 / fps.to_f64() }
+
+/// What the tests of this file need.
+bundle Benching = { nz.engine.qa.Drawing, nz.engine.stems.Separator }
+
+/// A folder and what is wrong with the files exported to it.
+priv struct Bench { dir: str, failures: Vec<str> = [] }
+
+priv fn coded(b: Bench, name: str, half: Half, first: u64, frames: u64) -> Coded needs { nz.engine.qa.Tools } fails { std.sys.IoError } {
+    let video = Coded.new("${b.dir}/$name", half, first, .Steady { num: 30, den: 1 }, frames)
+    video.write(in_box(video.path, H264))?
+    video
+}
+
+/// FFmpeg refuses PCM in a file named `.mp4`, but not in the same boxes under the name QuickTime has for them.
+priv fn in_box(path: str, codec: [str]) -> Vec<str> { if path.ends_with(".mp4") && codec.any({ arg => arg == "pcm_s16le" }) { nz.engine.qa.joined([codec.to_vec(), ["-f", "mov"]]) } else { codec.to_vec() } }
+
+/// Exports `p` and keeps what is wrong with the file.
+priv fn check(mut b: Bench, name: str, p: nz.model.Project, options: nz.engine.export.ExportOptions, expected: Expected) needs { Benching } fails { nz.engine.Error } {
+    let out = "${b.dir}/$name"
+    let _ = nz.engine.qa.exported(p, "${b.dir}/cache", out, options) catch { e => fail e.within(name) }
+    for fault in expected.check(name, out) { b.failures.push(fault.clone()) }
+}
+
+priv fn none_wrong(b: Bench) needs { std.test.Asserts } { std.test.assert_msg(b.failures.is_empty(), "${b.failures.len()} faults:\n${std.text.join(b.failures, "\n")}") }
+
+/// The videos one after another on the main track, on a canvas of their size.
+priv fn timeline(videos: [Coded], fps: u32) -> nz.model.Project needs { nz.engine.qa.Drawing } fails { nz.engine.Error, nz.model.Error } {
+    let p = nz.model.Project.new("Frames QA")
+    for i in 0..videos.len() {
+        p.assets.push(nz.engine.media.probe(videos[i].path, "video-$i")?)
+        let _ = nz.engine.qa.edit(mut p, "{\"type\": \"addClip\", \"assetId\": \"video-$i\"}")?
+    }
+    p.canvas.width = videos[0].size.0
+    p.canvas.height = videos[0].size.1
+    p.canvas.fps = fps
+    p
+}
+
+/// Changes the clip at `index` of the main track by the fields of an edit, written as JSON.
+priv fn change(mut p: nz.model.Project, index: u64, fields: str) needs { nz.engine.qa.Drawing } fails { nz.model.Error } {
+    let _ = nz.engine.qa.edit(mut p, "{\"clipId\": \"${p.tracks[0].clips[index].id}\", $fields}")?
+}
+
+/// Cuts pictures `from_` up to `to` out and closes the gap.
+priv fn cut(mut p: nz.model.Project, from_: u64, to: u64) needs { nz.engine.qa.Drawing } fails { nz.model.Error } {
+    let (start, end) = (nz.engine.export.frame_time_us(from_, p.canvas.fps), nz.engine.export.frame_time_us(to, p.canvas.fps))
+    let _ = nz.engine.qa.edit(mut p, "{\"type\": \"rippleDeleteRanges\", \"ranges\": [{\"startUs\": $start, \"endUs\": $end}]}")?
+}
+
+priv fn expected(move pieces: Vec<Piece>, fps: u32) -> Expected {
+    let length: f64 = 0.0
+    for piece in pieces { length = std.f64.max(length, piece.start + piece.length) }
+    Expected { pieces, fps, length, sound_within: 1_500.0 }
+}
+
+/// Pictures `start` up to `end` of the timeline show the video from its picture `from_` on.
+priv fn piece(video: Coded, start: u64, end: u64, from_: u64) -> Piece { Piece.new(video, at(start, 30), at(end - start, 30), at(from_, 30)) }
+
+/// The faults of the good file with one thing broken by FFmpeg.
+priv fn broken(b: Bench, e: Expected, name: str, args: [str]) -> Vec<Fault> needs { nz.engine.qa.Tools } {
+    let out = "${b.dir}/$name"
+    nz.engine.qa.ff(nz.engine.qa.joined([["-i", "${b.dir}/good.mp4"], args.to_vec(), ["-c:v", "libx264", "-preset", "ultrafast"]]), out)
+    e.faults(Played.read(out))
+}
+
+/// Which picture of the good file each picture of the broken one shows, but for picture `one`, which shows `other`, and the
+/// other way round when they swap; -1 leaves one out.
+priv fn shuffled(one: i64, other: i64, swap: bool) -> str {
+    let order: Vec<str> = []
+    for i in 0..60i64 { order.push(if i == one { "$other" } else if swap && i == other { "$one" } else { "$i" }) }
+    "shuffleframes=${std.text.join(order, " ")}"
+}
+
+priv fn numbered(n: u64) -> Shot { Shot { halves: [.Number { n }, .Nothing] } }
+
+/// The check itself: files broken by FFmpeg in one place each, and the faults it has to name.
+@tag("slow")
+@timeout(ms: 280000)
+test "a broken export is told picture by picture" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-broken")?
+        defer dir.close_quiet()
+        let b = Bench { dir: dir.path().clone() }
+        let video = coded(b, "source.mkv", .Top, 0, 60)?
+        let e = expected([piece(video, 0, 60, 0)], 30)
+        let _ = nz.engine.qa.exported(timeline([video.clone()], 30)?, "${b.dir}/cache", "${b.dir}/good.mp4", nz.engine.qa.quick())?
+        assert e.faults(Played.read("${b.dir}/good.mp4")).is_empty()
+
+        let faults = broken(b, e, "dropped.mp4", ["-vf", "${shuffled(20, -1, false)},setpts=N/30/TB", "-c:a", "copy"])
+        assert faults == [.Missing { shot: numbered(20), at: 20 }]
+        let faults = broken(b, e, "stuck.mp4", ["-vf", shuffled(33, 32, false), "-c:a", "copy"])
+        assert faults == [.Repeated { shot: numbered(32), at: 33 }, .Missing { shot: numbered(33), at: 33 }]
+        let faults = broken(b, e, "swapped.mp4", ["-vf", shuffled(40, 41, true), "-c:a", "copy"])
+        assert faults.len() == 1 && faults[0] is .Swapped { shot, at, wanted } && (at == wanted + 1 || wanted == at + 1) && (shot == numbered(40) || shot == numbered(41))
+        let faults = broken(b, e, "smudged.mp4", ["-vf", "drawbox=x=40:y=0:w=20:h=24:color=gray:t=fill:enable='eq(n,25)'", "-c:a", "copy"])
+        assert faults == [.Foreign { shot: Shot { halves: [.Garbled, .Nothing] }, at: 25 }, .Missing { shot: numbered(25), at: 25 }]
+
+        let faults = broken(b, e, "late.mp4", ["-af", "adelay=40:all=1", "-c:a", "aac"])
+        assert faults.len() == 5
+        for fault in faults { assert fault is .Sound { by, .. } && (by - 40_000).abs() < 1_000 }
+        // Sound that runs 1 % slow is further off with every mark.
+        let off: Vec<i64> = []
+        for fault in broken(b, e, "drift.mp4", ["-af", "asetrate=47520,aresample=48000", "-c:a", "aac"]) { if fault is .Sound { by, .. } { off.push(by) } }
+        assert off.len() >= 4 && (off[off.len() - 1] - 17_000).abs() < 3_000
+        for i in 1..off.len() { assert off[i - 1] <= off[i] }
+    }
+}
+
+@timeout(ms: 120000)
+test "cut moved and trimmed clips show every frame once" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-cuts")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        let (a, b) = (coded(bench, "a.mp4", .Top, 0, 90)?, coded(bench, "b.mp4", .Bottom, 500, 60)?)
+        let p = timeline([a.clone(), b.clone()], 30)?
+        p.canvas.width = SIZE.0 + 1
+        p.canvas.height = SIZE.1 + 1
+        // Pictures 20 to 40 of the first video go, then 31 to 32 of what is left, one alone, and the start of the second.
+        cut(mut p, 20, 41)?
+        cut(mut p, 31, 32)?
+        cut(mut p, 68, 75)?
+        let cuts: Vec<Piece> = [piece(a, 0, 20, 0), piece(a, 20, 31, 41), piece(a, 31, 68, 53), piece(b, 68, 121, 7)]
+        check(mut bench, "cut.mp4", p, nz.engine.qa.quick(), expected(cuts, 30))?
+
+        // The last clip split in the middle and its end moved to the front.
+        let second = p.tracks[0].clips.len() - 1
+        change(mut p, second, "\"type\": \"splitClip\", \"atUs\": ${nz.engine.export.frame_time_us(100, 30)}")?
+        change(mut p, second + 1, "\"type\": \"moveClip\", \"trackId\": \"main\", \"startUs\": 0")?
+        let moved: Vec<Piece> = [piece(b, 0, 21, 39), piece(a, 21, 41, 0), piece(a, 41, 52, 41), piece(a, 52, 89, 53), piece(b, 89, 121, 7)]
+        check(mut bench, "moved.mp4", p, nz.engine.qa.quick(), expected(moved, 30))?
+        none_wrong(bench)
+    }
+}
+
+@timeout(ms: 180000)
+test "faster slower ramped and backwards clips show the frames of their moment" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-speed")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        let video = coded(bench, "source.mp4", .Top, 0, 90)?
+        // Sound that keeps its pitch is put together from pieces of 21 ms moved to fit each other; a click can fall between.
+        let hummed = Coded { path: "${bench.dir}/hum.mp4", mark: 60_000.0, ..video.clone() }
+        hummed.write(in_box(hummed.path, H264))?
+        for (name, fields, speeds, backwards) in [
+            ("twice.mp4", "\"speed\": 2.0, \"keepPitch\": false", (2.0f64, 2.0f64), false),
+            ("twice-pitch.mp4", "\"speed\": 2.0", (2.0, 2.0), false),
+            ("half.mp4", "\"speed\": 0.5, \"keepPitch\": false", (0.5, 0.5), false),
+            ("ramp.mp4", "\"ramp\": [{\"at\": 0.0, \"speed\": 2.0}, {\"at\": 1.0, \"speed\": 0.5}]", (2.0, 0.5), false),
+            ("backwards.mp4", "\"reverse\": true", (1.0, 1.0), true),
+        ] {
+            let hums = name.contains("pitch")
+            let shown = if hums { hummed.clone() } else { video.clone() }
+            let p = timeline([shown.clone()], 30)?
+            // Pictures 10 to 69, so the clip starts and ends inside its file.
+            cut(mut p, 70, 90)?
+            cut(mut p, 0, 10)?
+            change(mut p, 0, "\"type\": \"updateClip\", $fields")?
+            let one = Piece.new(shown, 0.0, at(60, 30) / ((speeds.0 + speeds.1) / 2.0), at(10, 30))
+            one.speeds = speeds
+            one.backwards = backwards
+            let e = expected([one], 30)
+            if hums { e.sound_within = 12_000.0 }
+            check(mut bench, name, p, nz.engine.qa.quick(), e)?
+        }
+        none_wrong(bench)
+    }
+}
+
+/// A cut in the middle of a video of a rate, exported at `fps`.
+priv fn rate(mut b: Bench, name: str, timing: Timing, fps: u32) needs { Benching } fails { nz.engine.Error, nz.model.Error, std.sys.IoError } {
+    let video = Coded.new("${b.dir}/$name", .Top, 0, timing, two_seconds(timing))
+    video.write(nz.engine.qa.joined([H264.to_vec(), ["-c:a", if name.ends_with(".mp4") { "aac" } else { "pcm_s16le" }]]))?
+    let p = timeline([video.clone()], fps)?
+    let whole = std.f64.ceil(video.duration() / 1e6 * fps.to_f64()).to_u64()
+    let (from_, to) = (whole / 3, whole / 3 + 7)
+    cut(mut p, whole - 5, whole)?
+    cut(mut p, from_, to)?
+    let pieces: Vec<Piece> = [Piece.new(video, 0.0, at(from_, fps), 0.0), Piece.new(video, at(from_, fps), at(whole - 5 - to, fps), at(to, fps))]
+    check(mut b, "$name-at-$fps.mp4", p, nz.engine.qa.quick(), expected(pieces, fps))?
+}
+
+/// The frames in two seconds.
+priv fn two_seconds(t: Timing) -> u64 { match t { .Steady { num, den } => ((2 * num + den - 1) / den).to_u64(), .Phone => 60 } }
+
+/// The rates cameras, phones and screen recorders write, a cut in the middle and an export at 30 and 60 pictures. Matroska and
+/// WebM keep times in whole milliseconds.
+@timeout(ms: 240000)
+test "every source frame rate keeps its frames and sound in time" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-rates")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        for (name, num, den, fps) in [
+            ("29.97.mp4", 30_000u32, 1001u32, 30u32), ("23.976.mov", 24_000, 1001, 30), ("25.mp4", 25, 1, 30), ("59.94.mp4", 60_000, 1001, 30), ("30.mkv", 30, 1, 30),
+            ("60.mkv", 60, 1, 60), ("29.97.mkv", 30_000, 1001, 30),
+        ] { rate(mut bench, name, .Steady { num, den }, fps)? }
+        rate(mut bench, "phone.mov", .Phone, 30)?
+        none_wrong(bench)
+    }
+}
+
+/// Two clips of 45 pictures, joined by 12 pictures of a transition.
+priv fn joined_by(a: Coded, b: Coded, kind: str) -> (nz.model.Project, Expected) needs { nz.engine.qa.Drawing } fails { nz.engine.Error, nz.model.Error } {
+    let p = timeline([a.clone(), b.clone()], 30)?
+    let length = at(45, 30)
+    cut(mut p, 45, 75)?
+    change(mut p, 1, "\"type\": \"setTransition\", \"transition\": {\"kind\": \"$kind\", \"durationUs\": 400000}")?
+    let fade = Fade { from_: length - 200_000.0, to: length + 200_000.0, black: kind == "fadeBlack" }
+    let (first, second) = (Piece.new(a, 0.0, length, 0.0), Piece.new(b, length, length, at(15, 30)))
+    first.fade_out = .Some(fade)
+    second.fade_in = .Some(fade)
+    (p, expected([first, second], 30))
+}
+
+/// A dissolve shows both clips at once and each has to go on frame by frame; so has what is left of them in a fade through
+/// black.
+@timeout(ms: 120000)
+test "both clips play on through a transition" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-transitions")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        let (a, b) = (coded(bench, "a.mp4", .Top, 0, 60)?, coded(bench, "b.mp4", .Bottom, 500, 60)?)
+        for kind in ["dissolve", "fadeBlack"] {
+            let (p, e) = joined_by(a, b, kind)?
+            check(mut bench, "$kind.mp4", p, nz.engine.qa.quick(), e)?
+        }
+        none_wrong(bench)
+    }
+}
+
+/// Phone footage in HLG, which an HDR export needs.
+priv const HLG: [str; 12] = [
+    "-c:v", "libx265", "-preset", "veryfast", "-x265-params", "pools=1:frame-threads=1:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+    "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-c:a", "aac",
+]
+
+priv fn whole(v: Coded) -> Expected { expected([piece(v, 0, 45, 0)], 30) }
+
+@timeout(ms: 240000)
+test "every export format holds the same frames and sound" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-formats")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        let video = coded(bench, "source.mp4", .Top, 0, 45)?
+        let p = timeline([video.clone()], 30)?
+        for offer in nz.engine.export.format_offers(p, nz.engine.qa.quick())? {
+            for (there, encoder) in [(offer.software, nz.engine.encoder.EncoderChoice.Software), (offer.hardware, .Hardware)] {
+                if !there { continue }
+                // At its fastest, SVT-AV1 leaves holes in squares this sharp, also when FFmpeg runs it; the app never asks for it.
+                let preset = if offer.codec is .Av1 { "medium" } else { "ultrafast" }
+                check(mut bench, "${offer.codec}-$encoder.${offer.codec.ext()}", p, .{ codec: offer.codec, encoder, preset, ..nz.engine.qa.quick() }, whole(video))?
+            }
+        }
+        check(mut bench, "half-size.mp4", p, .{ resolution: .Some(SIZE.1 / 2), ..nz.engine.qa.quick() }, whole(video))?
+        for ext in ["wav", "flac", "m4a", "mp3"] { check(mut bench, "sound.$ext", p, .{ audio_only: true, ..nz.engine.qa.quick() }, whole(video))? }
+        if nz.engine.qa.has_encoder("libx265") {
+            let hdr = Coded.new("${bench.dir}/hlg.mov", .Top, 0, .Steady { num: 30, den: 1 }, 45)
+            hdr.write(HLG)?
+            check(mut bench, "hdr.mp4", timeline([hdr.clone()], 30)?, .{ hdr: true, ..nz.engine.qa.quick() }, whole(hdr))?
+        }
+        none_wrong(bench)
+    }
+}
+
+/// Every rate a file and an export meet at, at the speeds people pick. Whole milliseconds are too coarse to say when the frames
+/// of a phone start.
+priv fn every_pair_of_frame_rates(dir: str, container: str) needs { Benching } fails { nz.engine.Error, nz.model.Error, std.sys.IoError } {
+    let bench = Bench { dir: dir.clone() }
+    let timings: Vec<Timing> = [
+        .Steady { num: 24_000, den: 1001 }, .Steady { num: 24, den: 1 }, .Steady { num: 25, den: 1 }, .Steady { num: 30_000, den: 1001 }, .Steady { num: 30, den: 1 },
+        .Steady { num: 50, den: 1 }, .Steady { num: 60_000, den: 1001 }, .Steady { num: 60, den: 1 }, .Steady { num: 120, den: 1 },
+    ]
+    if container == "mp4" { timings.push(.Phone) }
+    for timing in timings {
+        let name = match timing { .Steady { num, den } => "$num-$den", .Phone => "phone" }
+        let video = Coded.new("$dir/$name.$container", .Top, 0, timing, two_seconds(timing))
+        video.write(in_box(video.path, H264))?
+        for fps in [24u32, 25, 30, 50, 60] {
+            for (speed, backwards) in [(1.0f64, false), (1.5, false), (2.0, false), (0.5, false), (1.0, true), (2.0, true)] {
+                let p = timeline([video.clone()], fps)?
+                let (from_, to) = (fps.to_u64() / 3, fps.to_u64() * 5 / 3)
+                cut(mut p, to, fps.to_u64() * 21 / 10)?
+                cut(mut p, 0, from_)?
+                if backwards { change(mut p, 0, "\"type\": \"updateClip\", \"reverse\": true")? }
+                change(mut p, 0, "\"type\": \"updateClip\", \"speed\": $speed, \"keepPitch\": false")?
+                let one = Piece.new(video, 0.0, at(to - from_, fps) / speed, at(from_, fps))
+                one.speeds = (speed, speed)
+                one.backwards = backwards
+                check(mut bench, "$name-$container-at-$fps-${speed}x${if backwards { "-back" } else { "" }}.mp4", p, nz.engine.qa.quick(), expected([one], fps))?
+            }
+        }
+    }
+    none_wrong(bench)
+}
+
+@tag("slow")
+@timeout(ms: 1200000)
+test "every pair of frame rates at every speed from mp4" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-mp4")?
+        defer dir.close_quiet()
+        every_pair_of_frame_rates(dir.path(), "mp4")?
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1200000)
+test "every pair of frame rates at every speed from matroska" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-mkv")?
+        defer dir.close_quiet()
+        every_pair_of_frame_rates(dir.path(), "mkv")?
+    }
+}
+
+/// Both clips around every transition, and through those that leave the pictures where they are.
+@tag("slow")
+@timeout(ms: 600000)
+test "every transition leaves the frames around it alone" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-every-transition")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        let (a, b) = (coded(bench, "a.mp4", .Top, 0, 60)?, coded(bench, "b.mp4", .Bottom, 500, 60)?)
+        for one in nz.model.TransitionKind.all() {
+            let kind = std.json.encode(one).replace("\"", "")
+            let (p, e) = joined_by(a, b, kind)?
+            if kind != "dissolve" && kind != "fadeBlack" { e.moving = .Some((at(39, 30), at(51, 30))) }
+            check(mut bench, "$kind.mp4", p, nz.engine.qa.quick(), e)?
+        }
+        none_wrong(bench)
+    }
+}
+
+@tag("slow")
+@timeout(ms: 1200000)
+test "every delivery preset keeps the frames and sound" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-presets")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        for delivery in nz.engine.export.Delivery.ALL {
+            let (w, h) = delivery.aspect()
+            let side = 256 / std.num.max(w, h)
+            let video = Coded { size: (w * side / 2 * 2, h * side / 2 * 2), ..Coded.new("${bench.dir}/$delivery.mov", .Top, 0, .Steady { num: 60, den: 1 }, 90) }
+            video.write(H264)?
+            let p = timeline([video.clone()], 60)?
+            p.canvas.width = w * 120
+            p.canvas.height = h * 120
+            let e = expected([Piece.new(video, 0.0, 1_500_000.0, 0.0)], delivery.fps() ?? 60)
+            check(mut bench, "$delivery.mp4", p, .{ delivery: .Some(delivery), ..nz.engine.qa.quick() }, e)?
+        }
+        none_wrong(bench)
+    }
+}
+
+/// Three minutes in a hundred cuts of odd lengths, whose rounded times must not add up.
+@tag("slow")
+@timeout(ms: 1200000)
+test "a long cut video stays exact to the end" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-frames-long")?
+        defer dir.close_quiet()
+        let bench = Bench { dir: dir.path().clone() }
+        let video = coded(bench, "source.mp4", .Top, 0, 900)?
+        let p = timeline([video.clone()], 30)?
+        for _ in 1..10u64 { let _ = nz.engine.qa.edit(mut p, "{\"type\": \"addClip\", \"assetId\": \"video-0\"}")? }
+        // From the end, so the times of the earlier cuts hold: of every 90 pictures the last 7 to 43 go.
+        let kept = [83 - i * 17 % 37 for i in 0..100u64]
+        for back in 0..100u64 {
+            let i = 99 - back
+            cut(mut p, i * 90 + kept[i], (i + 1) * 90)?
+        }
+        let pieces: Vec<Piece> = []
+        let start: u64 = 0
+        for i in 0..100u64 {
+            pieces.push(piece(video, start, start + kept[i], i * 90 % 900))
+            start += kept[i]
+        }
+        check(mut bench, "long.mp4", p, nz.engine.qa.quick(), expected(pieces, 30))?
+        none_wrong(bench)
+    }
+}
