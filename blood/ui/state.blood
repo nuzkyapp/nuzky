@@ -39,6 +39,7 @@ priv fn Editor.run(mut e: Editor) {
             continue
         }
         nz.ui.preview.keep(mut e)
+        nz.ui.cover.keep(mut e)
         nz.ui.inspector.plugin.keep(mut e)
         nz.ui.inspector.gallery.keep(mut e)
         if !e.pump() { break }

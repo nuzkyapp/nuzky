@@ -1,0 +1,823 @@
+/// The cover editor: which cover is open, its frame, texts and images, finding its frame and cutting the person out. The
+/// playhead is the cover's frame while it is open. What it draws is in `cover/`.
+namespace nz.ui.cover
+
+/// What is selected on the open cover.
+@derive(Copy, Eq, Show) pub enum Part { Frame, Text(u64), Image(u64) }
+
+/// The playhead and clip selection from before the editor opened, given back when it closes.
+struct Before { time_us: i64, selection: Vec<str> }
+
+/// What Pick for me found last, for either format, in the project and timeline it was picked in.
+struct Picks { epoch: str = "", on: str = "", candidates: Vec<nz.app.cover.CoverCandidate> = [] }
+
+/// The project and the cover's frame when Pick for me started; a frame chosen meanwhile is kept.
+struct PickFrom { epoch: str, on: str, format: nz.model.ThumbnailFormat, time_us: Option<i64> }
+
+/// The project as the editor last looked at it, to tell what moved the playhead.
+@derive(Copy) struct Seen { time_us: i64, revision: u64, cover_us: Option<i64>, playing: bool }
+
+/// The cover the canvas asked for.
+@derive(Eq) struct Wants { epoch: str, revision: u64, format: nz.model.ThumbnailFormat, width: u32, masks: u64, draft: Option<nz.model.Thumbnail>, effects: str }
+
+/// A part held by the pointer. `key` makes all it changes one undo step.
+struct Gesture { part: Part, held: nz.ui.layer_box.Held, key: str, moved: bool = false }
+
+/// Its box as the pointer has it, until the canvas shows it there.
+pub struct Live { pub corners: nz.ui.hit.Quad, pub guides: nz.ui.layer_box.Guides }
+
+pub struct State {
+    pub format: nz.model.ThumbnailFormat = .Cover9x16
+    pub selected: Option<Part> = .None
+    before: Option<Before> = .None
+    picks: Picks = Picks {}
+    /// The jobs this editor started: picking frames, cutting the person out, the model download.
+    pub pick_job: Option<str> = .None
+    pub mask_job: Option<str> = .None
+    pub models_job: Option<str> = .None
+    /// The cover export the Export dialog started, with the format it writes, so Retry after a failure writes the same cover;
+    /// with the dialog closed its end is a toast.
+    pub export_job: Option<str> = .None
+    pub export_format: Option<nz.model.ThumbnailFormat> = .None
+    /// Why the last pick or cut-out failed, until another one starts.
+    pub failed: Option<str> = .None
+    /// The last failure was a cover model that could not be loaded: downloading them again repairs it.
+    pub damaged: bool = false
+    pick_from: Option<PickFrom> = .None
+    /// Pick for me kept the frame chosen while it ran, for this format.
+    pub kept: Option<nz.model.ThumbnailFormat> = .None
+    /// Counts finished cut-outs, so the canvas looks for the new one in the cache.
+    pub masks: u64 = 0
+    starting_models: bool = false
+    /// The project and the timeline the editor opened on.
+    of: (str, str) = nowhere()
+    seen: Option<Seen> = .None
+    /// The playhead time the editor set itself, which is not the user choosing a frame.
+    synced: Option<i64> = .None
+    /// Frames the playhead chose that are not in the project yet; their snapshots must not move it back.
+    choosing: u64 = 0
+    /// The size of the area the cover lies in, in points, and what was drawn there last.
+    pub area: nz.ui.preview.stage.Area = nz.ui.preview.stage.Area {}
+    pub view: Option<nz.app.cover.CoverView> = .None
+    pub view_error: Option<str> = .None
+    /// The revision and the format the canvas shows.
+    pub drawn: Option<(u64, nz.model.ThumbnailFormat)> = .None
+    wants: Option<Wants> = .None
+    busy: bool = false
+    turn: u64 = 0
+    masks_shown: Option<u64> = .None
+    /// The pictures a cut-out was tried for, so one that fails is not started over and over.
+    tried: Vec<str> = []
+    due_mask: Option<(u64, str)> = .None
+    mask_turn: u64 = 0
+    gesture: Option<Gesture> = .None
+    pub live: Option<Live> = .None
+    serial: u64 = 0
+    settles: Option<u64> = .None
+    /// The text just added, whose words the first key replaces.
+    pub fresh: Option<u64> = .None
+    pub picture_open: bool = false
+    pub position_open: bool = false
+}
+
+priv fn nowhere() -> (str, str) { ("", "") }
+
+/// What a change does to a cover, worked out from the cover as it is when the edit goes out.
+pub enum What {
+    /// Takes the frame at the time of the change, also instead of the image the cover was made from.
+    Frame
+    AddText
+    AddImage { asset_id: str }
+    Words { at: u64, text: str }
+    Style { at: u64, change: nz.ui.text_style.Change }
+    /// The look of a preset, by its name.
+    Preset { at: u64, name: str }
+    Behind { at: u64, on: bool }
+    Place { part: Part, to: nz.model.edit.TransformPatch }
+    /// The frame and a text back to the middle, an image back to its corner.
+    Reset { part: Part }
+    Remove { part: Part }
+    Duplicate { at: u64 }
+    Look { look: nz.ui.cover_parts.Look }
+    Blur { to: f32 }
+    Dim { to: f32 }
+    Paint { color: str }
+    /// The line around the person, on or off.
+    Line { on: bool }
+    LineColor { color: str }
+    LineWidth { to: f32 }
+}
+
+/// A change of the cover of `format`; without one yet, the cover the editor shows at `time_us` is made with it.
+pub struct Change { pub format: nz.model.ThumbnailFormat, pub time_us: i64, pub what: What }
+
+/// Which colour of the cover a row shows.
+@derive(Copy, Eq, Show) pub enum Paint { Ground, Line }
+
+pub enum Msg {
+    Format { to: nz.model.ThumbnailFormat }
+    Select { part: Option<Part> }
+    /// The part is on a cover that is made first when there is none.
+    SelectPart { part: Part }
+    /// Changes the open cover. `key` joins the steps of one drag or stay in a field, and `at` is what a slider shows.
+    Set { what: What, key: str, at: Option<f64> }
+    Edited(Box<Change>)
+    Chosen
+    RemoveCover { format: nz.model.ThumbnailFormat }
+    /// Opens the colour picker under a row.
+    Pick { paint: Paint, name: str, now: str }
+    ImportImage
+    Imported { keys: Vec<u64> }
+    UseFrame
+    /// Pick for me.
+    PickFrame { format: nz.model.ThumbnailFormat }
+    Candidate { time_us: i64 }
+    CutOut
+    CutOutLater { turn: u64 }
+    /// Downloads the cover models; `line` turns on what they were asked for.
+    Models
+    Turn { what: What, key: str }
+    Stop { job: str }
+    Export
+    Sized { w: f32, h: f32 }
+    Drawn { turn: u64, masks: u64, revision: u64, format: nz.model.ThumbnailFormat }
+    /// The pointer over the cover, in its pixels; `k` is how many points one of them has.
+    Down { at: nz.ui.hit.Pt, k: f64, steps: bool }
+    Hold { mode: nz.ui.layer_box.Mode, at: nz.ui.hit.Pt }
+    Move { at: nz.ui.hit.Pt, k: f64, steps: bool }
+    Up
+    Settled { serial: u64 }
+    Still { picture: str }
+    FoldPicture
+    FoldPosition
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Cover(m)) }
+/// The message of a control that changes the open cover at once.
+pub fn set(move what: What, key: str = "") -> nz.ui.Msg { me(.Set { what: move what, key: key.clone(), at: .None }) }
+
+pub fn open(e: nz.ui.Editor) -> bool { e.deliverable is .Cover }
+
+/// What makes the changes of a control of the cover of `format` one undo step, and names what it shows meanwhile.
+pub fn key_of(format: nz.model.ThumbnailFormat, what: str) -> str { "cover:${nz.ui.cover_parts.format_of(format).key}:$what" }
+
+fn models(e: nz.ui.Editor) -> Option<view nz.app.vision.VisionModels> from { e } { if e.screens.vision_models.cover is .Some(m) { .Some(m) } else { .None } }
+/// Whether the models that cut the person out are here.
+fn can_cut_out(e: nz.ui.Editor) -> bool { models(e) is .Some(m) && m.downloaded }
+
+/// The cover being edited, the project's or the one the editor offers at the playhead before there is any, and whether it is
+/// that draft. None without a video.
+pub fn shown(e: nz.ui.Editor, format: nz.model.ThumbnailFormat) -> Option<(nz.model.Thumbnail, bool)> {
+    let p = e.project()?
+    if p.duration_us() <= 0 { return .None }
+    if p.thumbnail(format) is .Some(t) { return .Some((t.to_owned(), false)) }
+    .Some((nz.ui.cover_parts.draft(format, p, nz.ui.cover_parts.frame_at(p, e.time_us), can_cut_out(e)), true))
+}
+
+/// The cover the project has, without its draft.
+pub fn made(e: nz.ui.Editor, format: nz.model.ThumbnailFormat) -> Option<view nz.model.Thumbnail> from { e } { if e.project() is .Some(p) { p.thumbnail(format) } else { .None } }
+
+priv fn place(e: nz.ui.Editor) -> (str, str) { if e.snap is .Some(s) { (s.session_epoch.clone(), nz.ui.timeline_views.open_id(s)) } else { nowhere() } }
+
+priv fn look(e: nz.ui.Editor) -> Option<Seen> {
+    let .Some(s) = e.snap else { return .None }
+    let cover_us: Option<i64> = if s.project.thumbnail(e.screens.cover.format) is .Some(t) { .Some(t.time_us) } else { .None }
+    .Some(Seen { time_us: e.time_us, revision: s.revision, cover_us, playing: e.playing })
+}
+
+/// Opens on `format`, else on the 9:16 cover, or the YouTube one when only it exists.
+fn enter(mut e: nz.ui.Editor, format: Option<nz.model.ThumbnailFormat>) {
+    let first = if format is .Some(f) { f } else if e.project() is .Some(p) { nz.ui.cover_parts.first_format(p) } else { return }
+    if e.playing { e.ask(.Pause) }
+    if e.screens.cover.before is .None { e.screens.cover.before = .Some(Before { time_us: e.time_us, selection: e.selection.clone() }) }
+    e.screens.cover.tried = []
+    e.screens.cover.of = place(e)
+    e.select([])
+    switch(mut e, first)
+    nz.ui.vision_models.update(mut e, .Check { set: .Cover })
+}
+
+/// Opens the editor on a format, from wherever it is asked for.
+pub fn open_on(mut e: nz.ui.Editor, format: nz.model.ThumbnailFormat) { e.deliver(.Cover); if open(e) && e.screens.cover.format != format { switch(mut e, format) } }
+
+/// Leaves the editor; the playhead and the clip selection come back as they were.
+fn leave(mut e: nz.ui.Editor) {
+    clear(mut e)
+    e.ask(.CoverClose)
+    if std.mem.take(mut e.screens.cover.before) is .Some(b) { e.seek(b.time_us); e.select(b.selection.clone()) }
+}
+
+/// Shows another format; the playhead goes to its frame.
+priv fn switch(mut e: nz.ui.Editor, format: nz.model.ThumbnailFormat) {
+    clear(mut e)
+    e.screens.cover.format = format
+    show_frame(mut e)
+    e.screens.cover.seen = look(e)
+    tell_timeline(mut e)
+}
+
+priv fn clear(mut e: nz.ui.Editor) {
+    e.screens.cover.selected = .None
+    e.screens.cover.fresh = .None
+    e.screens.cover.view = .None
+    e.screens.cover.view_error = .None
+    e.screens.cover.drawn = .None
+    e.screens.cover.wants = .None
+    e.screens.cover.turn += 1
+    drop_gesture(mut e)
+}
+
+priv fn drop_gesture(mut e: nz.ui.Editor) {
+    e.screens.cover.gesture = .None
+    e.screens.cover.live = .None
+    e.screens.cover.settles = .None
+}
+
+/// Moves the playhead to the cover's frame, or before it has one, to that of the other format's cover.
+priv fn show_frame(mut e: nz.ui.Editor) {
+    let at: Option<i64> = if e.project() is .Some(p) {
+        let f = e.screens.cover.format
+        if p.thumbnail(f) is .Some(t) { .Some(t.time_us) } else if p.thumbnail(nz.ui.cover_parts.other(f)) is .Some(t) { .Some(t.time_us) } else { .None }
+    } else { .None }
+    if at is .Some(to) { e.seek(to); e.screens.cover.synced = .Some(e.time_us) }
+}
+
+/// In the cover editor the playhead is the cover's frame. Moving it chooses the frame, one undo step for each gesture; a
+/// frame changed by undo, a candidate or an agent moves the playhead.
+priv fn follow(mut e: nz.ui.Editor) {
+    let .Some(now) = look(e) else { return }
+    let before = std.mem.replace(mut e.screens.cover.seen, .Some(now)) ?? now
+    let format = e.screens.cover.format
+    // A cover made from an image has no frame: the playhead moves freely and Use frame takes the one it shows.
+    if made(e, format) is .Some(t) && t.image is .Some(_) { if now.time_us != before.time_us { e.screens.cover.synced = .None }; return }
+    if now.cover_us is .Some(at) && now.cover_us != before.cover_us && e.screens.cover.choosing == 0 {
+        if (at - now.time_us).abs() > 1 { show_frame(mut e) }
+        return
+    }
+    // A new snapshot can clamp the playhead to a shorter video; that is no frame the user chose either.
+    if now.revision != before.revision || now.time_us == before.time_us || e.screens.cover.synced == .Some(now.time_us) { return }
+    e.screens.cover.synced = .None
+    // Playback stopped as the editor opened: where it stopped is no frame the user chose.
+    if now.playing || before.playing { show_frame(mut e); return }
+    // The frame stays the agent's; the playhead goes back to it and the lock says why.
+    if e.locked() { show_frame(mut e); return }
+    choose_frame(mut e, format, now.time_us, "frame")
+}
+
+/// Sets the cover's frame, also instead of the image it was made from, making the cover when there is none.
+pub fn choose_frame(mut e: nz.ui.Editor, format: nz.model.ThumbnailFormat, time_us: i64, key: str = "") {
+    e.screens.cover.choosing += 1
+    e.edit_from(me(.Edited(Box.new(Change { format, time_us, what: .Frame }))), nz.ui.Edit { coalesce: if key == "" { "" } else { key_of(format, key) }, then: .Some(me(.Chosen)) })
+}
+
+/// Changes the open cover as one undo step for each gesture or focus session.
+priv fn change(mut e: nz.ui.Editor, move what: What, key: str) {
+    let format = e.screens.cover.format
+    let m = me(.Edited(Box.new(Change { format, time_us: e.time_us, what: move what })))
+    e.edit_from(m.clone(), nz.ui.Edit { coalesce: if key == "" { "" } else { key_of(format, key) }, then: .Some(m) })
+}
+
+/// Changes the style of a text of a cover, for the section of texts the inspector shares.
+pub fn restyle(mut e: nz.ui.Editor, at: u64, move by: nz.ui.text_style.Change, key: str) {
+    let format = e.screens.cover.format
+    e.edit_from(me(.Edited(Box.new(Change { format, time_us: e.time_us, what: .Style { at, change: move by } }))), nz.ui.Edit { coalesce: key.clone() })
+}
+
+priv fn placed(mut t: nz.model.Thumbnail, part: Part, by: (mut nz.model.Transform) -> ()) -> bool {
+    match part {
+        .Frame => by(mut t.frame)
+        .Text(i) => { if i >= t.texts.len() { return false }; by(mut t.texts[i].transform) }
+        .Image(i) => { if i >= t.overlays.len() { return false }; by(mut t.overlays[i].transform) }
+    }
+    true
+}
+
+/// The cover with the change, None when it no longer applies or changes nothing.
+fn Change.on(c: Change, p: nz.model.Project, can_cut_out: bool) -> Option<nz.model.Thumbnail> {
+    let at = nz.ui.cover_parts.frame_at(p, c.time_us)
+    let has = p.thumbnail(c.format) is .Some(_)
+    let t: nz.model.Thumbnail = if p.thumbnail(c.format) is .Some(own) { own.to_owned() } else { nz.ui.cover_parts.draft(c.format, p, at, can_cut_out) }
+    let (texts, images) = (t.texts.len(), t.overlays.len())
+    match c.what {
+        .Frame => { if has { if t.time_us == at && t.image is .None { return .None }; t.image = .None; t.time_us = at } }
+        .AddText => t.texts.push(nz.ui.cover_parts.new_text(t, p)?)
+        .AddImage { asset_id } => t.overlays.push(nz.model.ThumbnailOverlay { asset_id: asset_id.clone(), transform: nz.ui.cover_parts.overlay_place(c.format, p.asset(asset_id)?) })
+        .Words { at: i, text } => { if i >= texts { return .None }; t.texts[i].text = text.clone() }
+        .Style { at: i, change } => { if i >= texts { return .None }; t.texts[i].style = nz.ui.text_style.changed(t.texts[i].style, change, t.texts[i].transform.scale.to_f64()) }
+        .Preset { at: i, name } => {
+            if i >= texts { return .None }
+            for look in nz.ui.cover_parts.presets() { if look.name == name { t.texts[i].style = nz.ui.cover_parts.cover_look(c.format, look, t.texts[i].style) } }
+        }
+        .Behind { at: i, on } => { if i >= texts { return .None }; t.texts[i].behind = on }
+        .Place { part, to } => if !placed(mut t, part, { mut own => to.apply(mut own) }) { return .None }
+        .Reset { part } => {
+            let back = nz.ui.cover_parts.plain()
+            if part is .Image(i) { if i < images { back = nz.ui.cover_parts.overlay_place(c.format, p.asset(t.overlays[i].asset_id)?) } }
+            if !placed(mut t, part, { mut own => own.x = back.x; own.y = back.y; own.scale = back.scale; own.rotation = back.rotation; own.opacity = back.opacity }) { return .None }
+        }
+        .Remove { part } => {
+            if !has { return .None }
+            match part {
+                .Frame => return .None
+                .Text(i) => if i < texts { let _ = t.texts.try_remove(i) } else { return .None }
+                .Image(i) => if i < images { let _ = t.overlays.try_remove(i) } else { return .None }
+            }
+        }
+        .Duplicate { at: i } => {
+            if !has || i >= texts { return .None }
+            let again = t.texts[i].clone()
+            again.transform.y += 0.06
+            t.texts.push(again)
+        }
+        .Look { look } => t.background = nz.ui.cover_parts.with_look(t.background, look)
+        .Blur { to } => t.background.blur = to
+        .Dim { to } => t.background.dim = to
+        .Paint { color } => t.background.color = color.clone()
+        .Line { on } => t.outline = if on { .Some(nz.ui.cover_parts.new_outline(c.format)) } else { .None }
+        .LineColor { color } => t.outline = .Some(nz.model.ThumbnailOutline { color: color.clone(), width: if t.outline is .Some(o) { o.width } else { return .None } })
+        .LineWidth { to } => t.outline = .Some(nz.model.ThumbnailOutline { color: if t.outline is .Some(o) { o.color.clone() } else { return .None }, width: to })
+    }
+    .Some(t)
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    match m {
+        .Edited(change) => { let c: view Change = change.view(); if c.on(p, can_cut_out(e)) is .Some(thumbnail) { .Edit([.SetThumbnail { thumbnail }]) } else { .Nothing } }
+        .RemoveCover { format } => .Edit([.RemoveThumbnail { format }])
+        _ => .Nothing
+    }
+}
+
+/// What follows once a change of the open cover is in the project.
+priv fn edited(mut e: nz.ui.Editor, c: Change) {
+    if !open(e) || c.format != e.screens.cover.format { return }
+    let (texts, images): (u64, u64) = if made(e, c.format) is .Some(t) { (t.texts.len(), t.overlays.len()) } else { return }
+    match c.what {
+        .AddText => if texts > 0 {
+            e.screens.cover.selected = .Some(.Text(texts - 1))
+            e.screens.cover.fresh = .Some(texts - 1)
+            e.cmds.focus("cover-words")
+        }
+        .AddImage { .. } => if images > 0 { e.screens.cover.selected = .Some(.Image(images - 1)); e.cmds.focus("cover-size") }
+        .Duplicate { .. } => if texts > 0 { e.screens.cover.selected = .Some(.Text(texts - 1)) }
+        .Remove { part } => {
+            e.screens.cover.selected = .None
+            e.screens.cover.fresh = .None
+            e.news_undo(if part is .Image(_) { "Image removed from the cover" } else { "Text removed from the cover" })
+        }
+        _ => ()
+    }
+}
+
+/// Selects a text or an image on the cover; one on the cover not made yet makes it first, so the inspector can edit it.
+priv fn select_part(mut e: nz.ui.Editor, part: Part) {
+    let format = e.screens.cover.format
+    if made(e, format) is .Some(_) { select(mut e, .Some(part)); return }
+    choose_frame(mut e, format, e.time_us)
+    e.when_idle(me(.Select { part: .Some(part) }))
+}
+
+priv fn select(mut e: nz.ui.Editor, part: Option<Part>) {
+    if part != e.screens.cover.selected { e.screens.cover.fresh = .None }
+    e.screens.cover.selected = part
+}
+
+/// Export in the cover editor: a cover not made yet is made as the editor shows it, as one undo step, then the dialog opens
+/// on it.
+priv fn export_now(mut e: nz.ui.Editor) {
+    let format = e.screens.cover.format
+    if made(e, format) is .None { choose_frame(mut e, format, e.time_us) }
+    e.when_idle(.Do(.OpenExport))
+}
+
+/// Downloads the cover models without picking, for Behind person and the like; after a damaged model all of them are checked.
+/// A download already running is the one to wait for.
+pub fn download_models(mut e: nz.ui.Editor) {
+    if e.screens.cover.starting_models || runs(e, e.screens.cover.models_job) { return }
+    let repair = e.screens.cover.damaged
+    e.screens.cover.starting_models = true
+    e.screens.cover.failed = .None
+    e.screens.cover.damaged = false
+    e.ask_app(.StartVisionModels { repair: .Some(repair), set: .None }, me(.Models))
+}
+
+fn runs(e: nz.ui.Editor, id: Option<str>) -> bool { if id is .Some(own) { if e.job(own) is .Some(j) { j.status == "running" } else { false } } else { false } }
+
+/// Finds the person in the frame or the image of the open cover, once for each picture, when the cover cuts them out.
+priv fn cut_out(mut e: nz.ui.Editor) {
+    if runs(e, e.screens.cover.mask_job) { return }
+    let time_us = if e.screens.cover.view is .Some(v) { v.time_us } else { return }
+    let image: Option<str> = if made(e, e.screens.cover.format) is .Some(t) { t.image.clone() } else { .None }
+    e.screens.cover.failed = .None
+    e.ask_for(.StartCoverMask { time_us, image, expected_epoch: e.epoch() }, me(.CutOut))
+}
+
+priv fn pick(mut e: nz.ui.Editor, format: nz.model.ThumbnailFormat) {
+    if e.locked() { return }
+    let time_us: Option<i64> = if made(e, format) is .Some(t) { .Some(t.time_us) } else { .None }
+    let (epoch, on) = place(e)
+    e.screens.cover.failed = .None
+    e.screens.cover.kept = .None
+    e.screens.cover.pick_from = .Some(PickFrom { epoch, on, format, time_us })
+    e.ask_for(.StartCoverPick { format, expected_epoch: e.epoch() }, me(.PickFrame { format }))
+}
+
+/// Why a cover job failed, in plain words; a model that does not load is damaged and is downloaded again.
+priv fn fail_with(mut e: nz.ui.Editor, message: str) {
+    e.screens.cover.damaged = names_model(message)
+    e.screens.cover.failed = .Some(if e.screens.cover.damaged { "A cover model is damaged. Download the cover models again." } else { nz.ui.plain.text(message) })
+}
+
+/// Whether it says "Loading <file>.onnx".
+priv fn names_model(message: str) -> bool {
+    let at = message.find("Loading ") catch { std.NotFound { .. } => return false }
+    let rest = "${message[at + 8..message.len()]}"
+    let end = rest.find("\n") catch { std.NotFound { .. } => rest.len() }
+    let line = "${rest[0..end]}"
+    line.contains(".onnx") && !line.starts_with(".onnx")
+}
+
+/// How the jobs of covers end: Pick for me sets the best frame, a cut-out redraws the cover, a download checks the models
+/// again.
+priv fn on_job(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    if j.status == "running" { return }
+    let id: Option<str> = .Some(j.id.clone())
+    let message = (j.message ?? "").clone()
+    if j.kind is "matte" | "eyes" | "stabilize" | "enhance" | "object" && j.status == "done" { e.screens.cover.masks += 1 }
+    if id == e.screens.cover.export_job && !e.exports.open {
+        if j.status == "done" { e.cmds.toast("Cover exported", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: if j.output is .Some(path) { .Some(("Show in folder", .Do(.ShowInFolder { path: path.clone() }))) } else { .None } }) }
+        if j.status == "failed" { e.error_with("Cover export failed: ${nz.ui.plain.text(message)}", "Details", .Do(.ShowExport)) } else { e.screens.cover.export_job = .None }
+    }
+    if id == e.screens.cover.pick_job || id == e.screens.cover.mask_job { nz.ui.vision_models.update(mut e, .Check { set: .Cover }) }
+    if j.kind == "vision-models" && j.label == "Cover models" && open(e) { e.tell_itself(j.id) }
+    if id == e.screens.cover.models_job {
+        e.screens.cover.models_job = .None
+        if j.status == "failed" { fail_with(mut e, message) } else { e.screens.cover.failed = .None; e.screens.cover.damaged = false }
+    }
+    if id == e.screens.cover.mask_job {
+        e.screens.cover.mask_job = .None
+        e.screens.cover.masks += 1
+        if j.status == "failed" { fail_with(mut e, message) }
+    }
+    if id != e.screens.cover.pick_job { return }
+    e.screens.cover.pick_job = .None
+    e.screens.cover.masks += 1
+    if j.status == "failed" { fail_with(mut e, message); return }
+    if j.status != "done" { return }
+    let .Some(output) = j.output else { return }
+    let found = std.json.decode<nz.app.cover.CoverPick>(output) catch { std.json.Bad { .. } => return }
+    picked(mut e, move found)
+}
+
+priv fn picked(mut e: nz.ui.Editor, move found: nz.app.cover.CoverPick) {
+    let .Some(from) = std.mem.take(mut e.screens.cover.pick_from) else { return }
+    let (epoch, on) = place(e)
+    // Picked in a project that is no longer open: its frames belong there.
+    if from.epoch != epoch { return }
+    let best: Option<i64> = if found.candidates.is_empty() { .None } else { .Some(found.candidates[0].time_us) }
+    for c in e.screens.cover.picks.candidates { e.pictures.forget(still(c.time_us)) }
+    e.screens.cover.picks = Picks { epoch, on: from.on.clone(), candidates: nz.ui.cover_parts.good_frames(found.candidates) }
+    tell_timeline(mut e)
+    let .Some(at) = best else { return }
+    // Another timeline is open by now: the frames are not of its video, and wait on theirs.
+    if from.on != on {
+        let there: Option<str> = .None
+        if e.snap is .Some(s) { for t in s.timelines { if t.id == from.on { there = .Some(t.name.clone()) } } }
+        if there is .Some(name) { e.news("Frames for the cover of “$name” are ready. Open it to choose one.") }
+        return
+    }
+    let now: Option<i64> = if made(e, found.format) is .Some(t) { .Some(t.time_us) } else { .None }
+    if now != (if from.format == found.format { from.time_us } else { now }) { e.screens.cover.kept = .Some(found.format); return }
+    choose_frame(mut e, found.format, at)
+    if open(e) && e.screens.cover.format == found.format { e.seek(at); e.screens.cover.synced = .Some(e.time_us) }
+}
+
+/// The frames Pick for me found in the open timeline, best first, for either format: a frame good for one is a frame to
+/// consider for the other.
+pub fn candidates(e: nz.ui.Editor) -> Option<view Vec<nz.app.cover.CoverCandidate>> from { e } {
+    let here = place(e)
+    if e.screens.cover.picks.candidates.is_empty() || here.0 != e.screens.cover.picks.epoch || here.1 != e.screens.cover.picks.on { return .None }
+    .Some(e.screens.cover.picks.candidates)
+}
+
+/// The name of a candidate's picture.
+pub fn still(time_us: i64) -> str { "cover-still:$time_us" }
+
+/// "0:07.4 · 82 · Eyes open, sharp", as its tile and its dot on the ruler say.
+pub fn says(c: nz.app.cover.CoverCandidate, format: nz.model.ThumbnailFormat) -> str { "${nz.ui.time.format_time(c.time_us)} · ${nz.ui.time.round(c.score.to_f64() * 100.0)} · ${nz.ui.cover_parts.reason(c, format)}" }
+
+/// Puts the found frames on the timeline's ruler.
+priv fn tell_timeline(mut e: nz.ui.Editor) {
+    let format = e.screens.cover.format
+    let dots: Vec<nz.ui.timeline.Candidate> = []
+    if candidates(e) is .Some(all) { for c in all { dots.push(nz.ui.timeline.Candidate { time_us: c.time_us, says: says(c, format) }) } }
+    e.screens.timeline.candidates = move dots
+}
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if !picture.starts_with("cover-still:") { return }
+    let url: Option<str> = .None
+    for c in e.screens.cover.picks.candidates { if still(c.time_us) == picture { url = .Some(c.still.clone()) } }
+    if url is .Some(of) { e.ask_app(.ReadPicture { url: of.clone() }, me(.Still { picture: picture.clone() })) } else { e.pictures.give(picture, .None) }
+}
+
+/// Where the cover lies in the area.
+pub fn fit(e: nz.ui.Editor) -> nz.ui.preview.stage.Fit {
+    let f = nz.ui.cover_parts.format_of(e.screens.cover.format)
+    nz.ui.preview.stage.Fit.of_shape(e.screens.cover.area, f.width.to_f64() / f.height.to_f64())
+}
+
+/// Asks the engine for the cover one request at a time; a change while one is drawn asks again once it is done. Called after
+/// whatever changed.
+fn keep(mut e: nz.ui.Editor) {
+    if !open(e) { return }
+    let format = e.screens.cover.format
+    let image = made(e, format) is .Some(t) && t.image is .Some(_)
+    if image != e.screens.timeline.cover_from_image { e.screens.timeline.cover_from_image = image }
+    let f = fit(e)
+    let .Some((cover, draft)) = shown(e, format) else { return }
+    if f.w > 0.0 && !e.screens.cover.busy {
+        // In steps, so resizing the window does not ask for a new cover on every pixel.
+        let most = nz.ui.cover_parts.format_of(format).width.to_f32()
+        let width = std.f32.clamp(std.f32.ceil(f.w * e.pixels / 32.0) * 32.0, 16.0, most).to_u32()
+        let (epoch, revision): (str, u64) = if e.snap is .Some(s) { (s.session_epoch.clone(), s.revision) } else { return }
+        let masks = e.screens.cover.masks
+        let wants: Option<Wants> = .Some(Wants { epoch, revision, format, width, masks, draft: if draft { .Some(cover) } else { .None }, effects: nz.ui.effect_issues.version(e) })
+        if wants != e.screens.cover.wants {
+            e.screens.cover.busy = true
+            e.ask_for(.CoverView { format, width, refresh_mask: e.screens.cover.masks_shown != .Some(masks), draft: if wants is .Some(w) { w.draft.clone() } else { .None } }, me(.Drawn { turn: e.screens.cover.turn, masks, revision, format }))
+            e.screens.cover.wants = move wants
+        }
+    }
+    keep_cut_out(mut e)
+}
+
+/// How long the picture rests before the person is cut out of it.
+priv const REST_MS: u64 = 500
+
+/// The person is cut out a moment after the picture stops changing, when the models are there.
+priv fn keep_cut_out(mut e: nz.ui.Editor) {
+    let due: Option<(u64, str)> = .None
+    if e.screens.cover.view is .Some(v) && v.mask_missing && can_cut_out(e) && e.ai_run is .None && working(e) is .None && !e.screens.cover.tried.contains(v.source) {
+        due = .Some((if e.screens.cover.drawn is .Some(d) { d.0 } else { 0 }, v.source.clone()))
+    }
+    if due == e.screens.cover.due_mask { return }
+    e.screens.cover.mask_turn += 1
+    if due is .Some(_) { e.cmds.after(REST_MS, me(.CutOutLater { turn: e.screens.cover.mask_turn })) }
+    e.screens.cover.due_mask = move due
+}
+
+/// The job the chip on the cover follows: cutting the person out, or the download of the models.
+pub fn working(e: nz.ui.Editor) -> Option<view nz.app.api.JobEvent> from { e } {
+    for i in 0..e.jobs.len() {
+        let id: Option<str> = .Some(e.jobs[i].id.clone())
+        if e.jobs[i].status == "running" && (id == e.screens.cover.mask_job || id == e.screens.cover.models_job) { return .Some(e.jobs[i]) }
+    }
+    .None
+}
+
+/// Why the cover cannot be drawn; a missing image on it can also be taken off.
+priv fn view_error(e: nz.ui.Editor, text: str, format: nz.model.ThumbnailFormat) -> str {
+    let missing = "MEDIA_MISSING: "
+    if text.starts_with(missing) {
+        let name = nz.ui.export_folder.file_name("${text[missing.len()..text.len()]}")
+        if e.project() is .Some(p) { if p.thumbnail(format) is .Some(t) { for o in t.overlays { if p.asset(o.asset_id) is .Some(a) && a.name == name { return "$name is missing. Put the file back where it was, or take the image off the cover." } } } }
+    }
+    nz.ui.plain.text(text)
+}
+
+/// A part of the cover where the canvas shows it: its visible part and the whole of it, in thumbnail pixels.
+pub struct Layer { pub part: Part, pub corners: nz.ui.hit.Quad, pub frame: nz.ui.hit.Quad }
+
+/// The parts in the order the cover is drawn, so a click takes what is on top: texts behind the person, then images, then the
+/// rest.
+pub fn layers(e: nz.ui.Editor) -> Vec<Layer> {
+    let out: Vec<Layer> = []
+    let .Some(v) = e.screens.cover.view else { return out }
+    let .Some((cover, draft)) = shown(e, e.screens.cover.format) else { return out }
+    if !draft { out.push(Layer { part: .Frame, corners: nz.ui.layer_box.quad(v.frame[0]), frame: nz.ui.layer_box.quad(v.frame[1]) }) }
+    for under in [true, false] {
+        for i in 0..v.bounds.len() {
+            let behind = !v.mask_missing && i < cover.texts.len() && cover.texts[i].behind
+            if behind == under { if v.bounds[i] is .Some(q) { out.push(Layer { part: .Text(i), corners: nz.ui.layer_box.quad(q), frame: nz.ui.layer_box.quad(q) }) } }
+        }
+        if under { for i in 0..v.overlays.len() { if v.overlays[i] is .Some(q) { out.push(Layer { part: .Image(i), corners: nz.ui.layer_box.quad(q[0]), frame: nz.ui.layer_box.quad(q[1]) }) } } }
+    }
+    out
+}
+
+/// A thin line of a part still catches a click this wide, in points.
+priv const MIN_HIT: f64 = 20.0
+
+priv fn press(mut e: nz.ui.Editor, at: nz.ui.hit.Pt, k: f64) {
+    let all = layers(e)
+    let hit: Option<Part> = .None
+    for l in all { if nz.ui.hit.on_layer(at, l.corners, l.frame, nz.ui.hit.LayerEdge {}, MIN_HIT / k) { hit = .Some(l.part) } }
+    let .Some(part) = hit else { select(mut e, .None); return }
+    if part is .Frame { select(mut e, .Some(part)) } else if e.screens.cover.selected != .Some(part) { select_part(mut e, part) }
+    e.free_keyboard()
+    if e.ai_run is .None { begin(mut e, .Move, part, at) }
+}
+
+/// Whether the parts of the cover can be moved now.
+pub fn free(e: nz.ui.Editor) -> bool { e.ai_run is .None && !(e.snap is .Some(s) && s.read_only) }
+
+priv fn begin(mut e: nz.ui.Editor, mode: nz.ui.layer_box.Mode, part: Part, at: nz.ui.hit.Pt) {
+    let .Some((cover, _)) = shown(e, e.screens.cover.format) else { return }
+    let t: nz.model.Transform = match part {
+        .Frame => cover.frame.clone()
+        .Text(i) => if i < cover.texts.len() { cover.texts[i].transform.clone() } else { return }
+        .Image(i) => if i < cover.overlays.len() { cover.overlays[i].transform.clone() } else { return }
+    }
+    let box: Option<(nz.ui.hit.Quad, nz.ui.hit.Quad)> = .None
+    for l in layers(e) { if l.part == part { box = .Some((l.corners, l.frame)) } }
+    let .Some((corners, frame)) = box else { return }
+    let held = nz.ui.layer_box.Held { mode, corners, frame, x: t.x.to_f64(), y: t.y.to_f64(), scale: t.scale.to_f64(), rotation: t.rotation.to_f64(), crop: nz.ui.crop.of(t.crop), start: at }
+    drop_gesture(mut e)
+    e.screens.cover.serial += 1
+    e.screens.cover.gesture = .Some(Gesture { part, held, key: "drag:${e.screens.cover.serial}" })
+}
+
+priv fn drag(mut e: nz.ui.Editor, at: nz.ui.hit.Pt, k: f64, steps: bool) {
+    let .Some(g) = std.mem.take(mut e.screens.cover.gesture) else { return }
+    let f = nz.ui.cover_parts.format_of(e.screens.cover.format)
+    let h = g.held
+    if h.mode is .Move && !g.moved && std.f64.hypot(at.x - h.start.x, at.y - h.start.y) * k < nz.ui.layer_box.SHAKE_PX { e.screens.cover.gesture = .Some(move g); return }
+    let to = h.solve(at, steps, k, nz.ui.hit.pt(f.width.to_f64(), f.height.to_f64()))
+    g.moved = true
+    let patch: nz.model.edit.TransformPatch = std.Default.default()
+    match to.change {
+        .Place { x, y } => { patch.x = .Some(x.to_f32()); patch.y = .Some(y.to_f32()) }
+        .Scale(v) => patch.scale = .Some(v.to_f32())
+        .Turn(v) => patch.rotation = .Some(v.to_f32())
+        _ => ()
+    }
+    e.screens.cover.live = .Some(Live { corners: to.corners, guides: to.guides })
+    change(mut e, .Place { part: g.part, to: patch }, g.key)
+    e.screens.cover.gesture = .Some(move g)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Format { to } => if to != e.screens.cover.format { switch(mut e, to) }
+        .Select { part } => select(mut e, part)
+        .SelectPart { part } => select_part(mut e, part)
+        .Set { what, key, at } => {
+            if at is .Some(v) { e.drag_to(key_of(e.screens.cover.format, key), v) }
+            if what is .Words { text, .. } { e.screens.cover.fresh = .None; e.type_into(key_of(e.screens.cover.format, key), text) }
+            change(mut e, move what, key)
+        }
+        .RemoveCover { format } => { let m = me(.RemoveCover { format }); e.edit_from(m.clone(), nz.ui.Edit { then: .Some(m) }) }
+        .Pick { paint, name, now } => nz.ui.color_picker.open(mut e, if paint is .Ground { "cover-color" } else { "cover-line-color" }, name, now, me(.Pick { paint, name: name.clone(), now: now.clone() }))
+        .ImportImage => if !e.locked() { nz.ui.assets.ask_files(mut e, "Images", nz.ui.assets.images(), false, me(.ImportImage)) }
+        .UseFrame => choose_frame(mut e, e.screens.cover.format, e.time_us)
+        .PickFrame { format } => pick(mut e, format)
+        .Candidate { time_us } => {
+            if e.locked() { return }
+            choose_frame(mut e, e.screens.cover.format, time_us)
+            e.seek(time_us)
+            e.screens.cover.synced = .Some(e.time_us)
+        }
+        .CutOut => cut_out(mut e)
+        .CutOutLater { turn } => {
+            if turn != e.screens.cover.mask_turn { return }
+            let .Some((_, source)) = std.mem.take(mut e.screens.cover.due_mask) else { return }
+            e.screens.cover.tried.push(source)
+            cut_out(mut e)
+        }
+        .Models => download_models(mut e)
+        .Turn { what, key } => { change(mut e, move what, key); download_models(mut e) }
+        .Stop { job } => e.ask(.CancelJob { id: job })
+        .Export => export_now(mut e)
+        .Sized { w, h } => e.screens.cover.area = nz.ui.preview.stage.Area { w, h }
+        .Down { at, k, .. } => press(mut e, at, k)
+        .Hold { mode, at } => if e.screens.cover.selected is .Some(part) && free(e) { begin(mut e, mode, part, at) }
+        .Move { at, k, steps } => drag(mut e, at, k, steps)
+        .Up => {
+            let .Some(g) = std.mem.take(mut e.screens.cover.gesture) else { return }
+            if !g.moved { e.screens.cover.live = .None; return }
+            if std.mem.take(mut e.screens.cover.live) is .Some(l) { l.guides = nz.ui.layer_box.Guides {}; e.screens.cover.live = .Some(move l) }
+            e.when_idle(me(.Settled { serial: e.screens.cover.serial }))
+        }
+        .Settled { serial } => {
+            if serial != e.screens.cover.serial || e.screens.cover.gesture is .Some(_) { return }
+            let now: u64 = if e.snap is .Some(s) { s.revision } else { 0 }
+            if e.screens.cover.drawn is .Some(d) && d.0 >= now { e.screens.cover.live = .None } else { e.screens.cover.settles = .Some(now) }
+        }
+        .FoldPicture => {
+            let on = picture_open(e)
+            e.screens.cover.picture_open = !on
+            if on && e.screens.cover.selected == .Some(.Frame) { e.screens.cover.selected = .None }
+        }
+        .FoldPosition => e.screens.cover.position_open = !e.screens.cover.position_open
+        _ => ()
+    }
+}
+
+/// Clicking the picture on the cover selects it, which opens its zoom and position.
+pub fn picture_open(e: nz.ui.Editor) -> bool { e.screens.cover.picture_open || e.screens.cover.selected == .Some(.Frame) }
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
+    let .Pick { paint, .. } = about else { return }
+    let key = if paint is .Ground { "color" } else { "outlineColor" }
+    e.type_into(key_of(e.screens.cover.format, key), hex)
+    change(mut e, if paint is .Ground { .Paint { color: hex.clone() } } else { .LineColor { color: hex.clone() } }, key)
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Edited(c) => if !(answer is .Failed { .. }) { edited(mut e, c.view()) }
+        .Chosen => if e.screens.cover.choosing > 0 { e.screens.cover.choosing -= 1 }
+        .RemoveCover { format } => if !(answer is .Failed { .. }) { e.news_undo("${title(format)} removed") }
+        .Drawn { turn, masks, revision, format } => {
+            e.screens.cover.busy = false
+            if turn != e.screens.cover.turn || !open(e) { return }
+            match move answer {
+                .CoverView(found) => {
+                    let (view, picture) = move found
+                    e.pictures.give(CANVAS, .Some(move picture))
+                    e.screens.cover.masks_shown = .Some(masks)
+                    e.screens.cover.view = .Some(move view)
+                    e.screens.cover.view_error = .None
+                    e.screens.cover.drawn = .Some((revision, format))
+                    if e.screens.cover.settles is .Some(at) && revision >= at && e.screens.cover.gesture is .None { e.screens.cover.settles = .None; e.screens.cover.live = .None }
+                }
+                .Failed { message } => e.screens.cover.view_error = .Some(view_error(e, message, format))
+                _ => ()
+            }
+        }
+        .ImportImage => {
+            let paths = nz.ui.assets.picked(mut e, move answer)
+            if paths.is_empty() || e.locked() { return }
+            let keys = nz.ui.assets.announce(mut e, paths)
+            e.ask_for(.ImportMedia { paths, expected_epoch: e.epoch() }, me(.Imported { keys }))
+        }
+        .Imported { keys } => {
+            let added = nz.ui.assets.took(mut e, keys, move answer)
+            if !added.is_empty() { change(mut e, .AddImage { asset_id: added[0].clone() }, "") }
+        }
+        .PickFrame { .. } => match move answer {
+            .StartCoverPick(id) => { e.screens.cover.pick_job = .Some(id.clone()); if e.ended(id) is .Some(j) { on_job(mut e, j) } }
+            .Failed { message } => { e.screens.cover.damaged = false; e.screens.cover.failed = .Some(nz.ui.plain.text(message)) }
+            _ => ()
+        }
+        .CutOut => match move answer {
+            .StartCoverMask(id) => { e.screens.cover.mask_job = .Some(id.clone()); if e.ended(id) is .Some(j) { on_job(mut e, j) } }
+            .Failed { message } => { e.screens.cover.damaged = false; e.screens.cover.failed = .Some(nz.ui.plain.text(message)) }
+            _ => ()
+        }
+        .Models => {
+            e.screens.cover.starting_models = false
+            match move answer {
+                .StartVisionModels(id) => { e.screens.cover.models_job = .Some(id.clone()); if e.ended(id) is .Some(j) { on_job(mut e, j) } }
+                .Failed { message } => { e.screens.cover.failed = .Some(nz.ui.plain.text(message)); e.screens.agent.cover_waits = .None }
+                _ => ()
+            }
+        }
+        .Still { picture } => { let read: Option<nz.app.api.Picture> = if move answer is .ReadPicture(p) { p } else { .None }; e.pictures.give(picture, move read) }
+        _ => ()
+    }
+}
+
+/// The name of the picture on the canvas.
+pub const CANVAS: str = "cover-canvas"
+
+pub fn title(format: nz.model.ThumbnailFormat) -> str { if format is .Cover9x16 { "Cover" } else { "YouTube thumbnail" } }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened | .Revised | .Moved | .Played | .Paused => {
+            if news is .Opened { e.screens.cover.busy = false; e.screens.cover.choosing = 0 }
+            if !open(e) { return }
+            // Another project or timeline opened: its editor starts on the video, and what was picked belongs to the one before.
+            if place(e) != e.screens.cover.of {
+                clear(mut e)
+                e.screens.cover.before = .None
+                e.deliverable = .Video
+                e.ask(.CoverClose)
+                return
+            }
+            follow(mut e)
+        }
+        .RunBegan => drop_gesture(mut e)
+        .Job(j) => on_job(mut e, j)
+        .ExportDialog { open: false } => if e.screens.cover.export_job is .Some(id) { if e.ended(id) is .Some(_) { e.screens.cover.export_job = .None } }
+        .Command { id } => if id == "exportCover" { export_now(mut e) }
+        _ => ()
+    }
+}
+
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {
+    if !open(e) { return false }
+    if a is .Export { if !held { export_now(mut e) }; return true }
+    if a is .Delete { if e.screens.cover.selected is .Some(part) { if part is .Text(_) | .Image(_) { change(mut e, .Remove { part }, ""); return true } } }
+    false
+}
+
+/// Esc clears what is selected on the cover, then closes the editor.
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if !open(e) { return false }
+    if e.screens.cover.selected is .Some(_) { select(mut e, .None) } else { e.deliver(.Video) }
+    true
+}

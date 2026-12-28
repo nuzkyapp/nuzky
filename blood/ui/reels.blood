@@ -1,0 +1,485 @@
+/// Reels from a long video: the moments found in it, the one shown and trimmed, and finding and making them. The list, the
+/// words of the reel shown and the bar that plays it are in `reels/`.
+namespace nz.ui.reels
+
+priv const FRAMING_KEY: str = "nuzky.reelFraming"
+priv const FINISH_KEY: str = "nuzky.reelFinish"
+
+/// Bounds asked for and not in the project yet.
+@derive(Eq, Show) pub struct Trim { pub id: str, pub from: u64, pub to: u64 }
+
+/// What finding reels without an AI does now: the video's transcript first when it has none.
+@derive(Copy, Eq, Show) pub enum Stage { Transcript, Reels }
+
+/// Nuzky is finding reels without an AI; `job` is the one it is in, once it has its id.
+pub struct Here { pub stage: Stage, pub job: Option<str> = .None, turn: u64 }
+
+/// What looked for reels last.
+@derive(Copy, Eq, Show) pub enum Looked { Ai, Here }
+
+/// A step of what each reel gets once made.
+@derive(Copy, Eq, Show) pub enum Step { Clean, Captions, Zooms }
+
+/// The playhead and clip selection from before, given back when the reels close.
+pub struct Before { pub time_us: i64, pub selection: Vec<str> }
+
+/// The reels to make and the project they were asked for in.
+@derive(Eq) struct Wanted { ids: Vec<str>, epoch: str }
+
+pub struct State {
+    /// The reel in the preview and the trim pane.
+    pub current: Option<str> = .None
+    framing: Option<nz.mcp.reels.Framing> = .None
+    finish: Option<nz.mcp.reels.Finish> = .None
+    before: Option<Before> = .None
+    pub trim: Option<Trim> = .None
+    /// Find reels sent its message and the agent is answering it.
+    pub finding: bool = false
+    pub here: Option<Here> = .None
+    /// Why finding them without an AI failed, until another search starts.
+    pub here_failed: Option<str> = .None
+    /// What looked last in this session, so an empty list means it found nothing.
+    pub searched: Option<Looked> = .None
+    /// The job that makes reels.
+    pub job: Option<str> = .None
+    /// Why the last make failed, until another starts.
+    pub failed: Option<str> = .None
+    /// The word of the trim pane the keyboard is on.
+    pub caret: Option<u64> = .None
+    turn: u64 = 0
+    asked: u64 = 0
+    /// Trims being measured, which Make waits for.
+    measuring: u64 = 0
+    waits: Option<Wanted> = .None
+    starting: bool = false
+    last_us: i64 = 0
+    /// The project and the timeline the reels are of.
+    of: (str, str) = nowhere()
+}
+
+priv fn nowhere() -> (str, str) { ("", "") }
+
+pub enum Msg {
+    Choose { id: str }
+    /// Plays the reel to its end, from its start when it stopped there, or pauses.
+    Toggle
+    Start
+    Ending
+    Status { id: str, to: nz.model.ReelStatus }
+    PickAll
+    Bounds { id: str, from: u64, to: u64, turn: u64 }
+    Trimmed { turn: u64, to: Box<nz.model.ReelCandidate> }
+    Find
+    FindHere
+    StopHere
+    Begin { turn: u64 }
+    Framing { to: nz.mcp.reels.Framing }
+    Finish { step: Step }
+    Make
+    MakeNow(Box<Wanted>)
+    StopMaking
+    Open { id: str, exporting: bool }
+    /// The made reel is open; `path` and `name` are those of the long video.
+    Opened { title: str, exporting: bool, path: str, name: str }
+    Back { path: str, name: str }
+    /// Shows the reels of a project just made of a long video, with the keyboard on Find reels.
+    OpenToFind
+    /// A word of the trim pane: a click plays from it, with `extend` the nearer end of the reel goes to it.
+    Word { at: u64, extend: bool }
+    /// Another word for the keyboard, one further or back, or the reel's first or last.
+    Caret { at: u64 }
+    /// Moves the start or the end of the reel by a word.
+    Move { end: bool, on: bool }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Reels(m)) }
+
+pub fn open(e: nz.ui.Editor) -> bool { e.deliverable is .Reels }
+
+/// The reel shown.
+pub fn current(e: nz.ui.Editor) -> Option<view nz.model.ReelCandidate> from { e } {
+    let id = if e.screens.reels.current is .Some(c) { c.clone() } else { return .None }
+    if e.project() is .Some(p) { nz.ui.reel_rules.candidate(p, id) } else { .None }
+}
+
+/// The video's words as they play now, None until they are read.
+pub fn words(e: nz.ui.Editor) -> Option<view Vec<nz.app.transcript.Word>> from { e } { if e.screens.speech.view is .Some(v) { .Some(v.words) } else { .None } }
+
+pub fn untranscribed(e: nz.ui.Editor) -> bool { e.screens.speech.view is .Some(v) && !v.untranscribed.is_empty() }
+
+pub fn framing(e: nz.ui.Editor) -> nz.mcp.reels.Framing { e.screens.reels.framing ?? (if e.stored.text(FRAMING_KEY) == .Some("blur") { nz.mcp.reels.Framing.Blur } else { .Crop }) }
+
+/// What each reel gets once made: every step the user did not turn off.
+pub fn finish(e: nz.ui.Editor) -> nz.mcp.reels.Finish {
+    if e.screens.reels.finish is .Some(f) { return f }
+    let out = nz.mcp.reels.Finish { clean: true, captions: true, zooms: true }
+    let .Some(kept) = e.stored.json(FINISH_KEY) else { return out }
+    if kept.get("clean") is .Some(.Bool(on)) { out.clean = on }
+    if kept.get("captions") is .Some(.Bool(on)) { out.captions = on }
+    if kept.get("zooms") is .Some(.Bool(on)) { out.zooms = on }
+    out
+}
+
+/// Opens on the best reel; the playhead and the selection come back on closing.
+fn enter(mut e: nz.ui.Editor) {
+    if e.playing { e.ask(.Pause) }
+    if e.screens.reels.before is .None { e.screens.reels.before = .Some(Before { time_us: e.time_us, selection: e.selection.clone() }) }
+    e.screens.reels.failed = .None
+    e.screens.reels.of = place(e)
+    e.select([])
+    show_best(mut e)
+    // Says whether media files of the video are missing.
+    nz.ui.projects.refresh(mut e)
+    nz.ui.speech.read_view(mut e)
+}
+
+fn leave(mut e: nz.ui.Editor) {
+    if e.playing { e.ask(.Pause) }
+    e.screens.reels.trim = .None
+    if std.mem.take(mut e.screens.reels.before) is .Some(b) { e.seek(b.time_us); e.select(b.selection.clone()) }
+}
+
+/// Shows the best reel not rejected, when the one shown is gone or there was none.
+priv fn show_best(mut e: nz.ui.Editor) {
+    let best: Option<str> = .None
+    if e.project() is .Some(p) {
+        let order = nz.ui.reel_rules.best_first(p)
+        for i in order { if best is .None && p.reel_candidates[i].status != .Rejected { best = .Some(p.reel_candidates[i].id.clone()) } }
+        if best is .None && !order.is_empty() { best = .Some(p.reel_candidates[order[0]].id.clone()) }
+    }
+    if best is .Some(id) { choose(mut e, id.clone()) }
+}
+
+/// Shows a reel in the preview, from its start.
+priv fn choose(mut e: nz.ui.Editor, id: str) {
+    e.screens.reels.current = .Some(id.clone())
+    e.screens.reels.trim = .None
+    e.screens.reels.caret = .None
+    e.cmds.show("reel-$id")
+    let start: Option<i64> = if current(e) is .Some(c) { .Some(c.start_us) } else { .None }
+    if start is .Some(at) { e.seek(at) }
+}
+
+priv fn toggle(mut e: nz.ui.Editor) {
+    // A reel is judged at the pace it will be watched.
+    if e.playing { e.ask(.Pause); return }
+    let again: Option<i64> = if current(e) is .Some(c) && e.time_us == c.end_us { .Some(c.start_us) } else { .None }
+    if again is .Some(at) { e.seek(at) }
+    e.ask(.Play)
+}
+
+/// The last seconds of the reel, to hear how it ends.
+priv fn play_ending(mut e: nz.ui.Editor) {
+    let from: Option<i64> = if current(e) is .Some(c) { .Some(std.num.max(c.start_us, c.end_us - nz.ui.reel_rules.ENDING_US)) } else { .None }
+    let .Some(at) = from else { return }
+    e.seek(at)
+    if !e.playing { e.ask(.Play) }
+}
+
+/// Why Find reels cannot ask the AI panel's agent now.
+pub fn find_blocked(e: nz.ui.Editor) -> Option<str> {
+    let why = nz.ui.agent.work_blocked(e)
+    if e.screens.agent.agents is .Some(_) && !nz.ui.agent.any(e) { return why }
+    if e.screens.reels.here is .Some(_) { .Some("Wait until Nuzky finishes looking, or stop it") } else { why }
+}
+
+/// Why Nuzky cannot look for reels without an AI now.
+pub fn here_blocked(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.reels
+    if s.here is .Some(_) { return .Some("Nuzky is already looking") }
+    if s.finding { return .Some("Wait until your AI finishes looking") }
+    // Reels found meanwhile would change the project under the ones being made.
+    if s.job is .Some(_) { return .Some("Wait until the reels are made") }
+    if nz.ui.speech.blocker(e) is .Some(silent) { return .Some(silent) }
+    if words(e) is .None { return .Some((e.screens.speech.view_error ?? "Wait until the transcript is read").clone()) }
+    if nz.ui.speech.running(e) is .Some(_) { .Some(nz.ui.speech.BUSY) } else { .None }
+}
+
+/// Finds reels on this computer from the words and the sound, transcribing the video first when it has no transcript.
+priv fn find_here(mut e: nz.ui.Editor) { if here_blocked(e) is .None && !e.locked() { begin(mut e, if untranscribed(e) { .Transcript } else { .Reels }) } }
+
+priv fn begin(mut e: nz.ui.Editor, stage: Stage) {
+    e.screens.reels.turn += 1
+    let turn = e.screens.reels.turn
+    e.screens.reels.here = .Some(Here { stage, turn })
+    e.screens.reels.here_failed = .None
+    e.screens.reels.failed = .None
+    e.when_idle(me(.Begin { turn }))
+}
+
+priv fn looks(e: nz.ui.Editor, turn: u64) -> bool { e.screens.reels.here is .Some(h) && h.turn == turn }
+
+/// Recognition for the search `turn` started as `job`, or did not start, which a toast told.
+fn transcribing(mut e: nz.ui.Editor, turn: u64, job: Option<str>) {
+    if !looks(e, turn) { if job is .Some(id) { e.ask(.CancelJob { id: id.clone() }) }; return }
+    if job is .Some(id) { e.screens.reels.here = .Some(Here { stage: .Transcript, job: .Some(id.clone()), turn }); if e.ended(id) is .Some(j) { on_search(mut e, j) } } else { e.screens.reels.here = .None }
+}
+
+priv fn on_search(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    let .Some(h) = e.screens.reels.here else { return }
+    let stage = h.stage
+    if h.job != .Some(j.id.clone()) || j.status == "running" { return }
+    let message = (j.message ?? "").clone()
+    if stage is .Transcript {
+        if j.status == "done" { begin(mut e, .Reels); return }
+        e.screens.reels.here = .None
+        // A model that is poor in the language has a toast of its own, which offers a better one.
+        if j.status == "failed" && !message.contains("MODEL_WEAK") { e.screens.reels.here_failed = .Some("Couldn't look for reels, as the video has no transcript: ${nz.ui.plain.text(message)}") }
+        return
+    }
+    e.screens.reels.here = .None
+    if j.status == "failed" { e.screens.reels.here_failed = .Some(nz.ui.reel_rules.find_error(message)) }
+    if j.status != "done" { return }
+    e.screens.reels.searched = .Some(.Here)
+    let kept = e.project() is .Some(p) && !p.reel_candidates.is_empty()
+    if j.output == .Some("0") && kept { e.news("Nuzky found no moment that stands on its own, so the reels stay as they were.") }
+}
+
+/// The reels Make would make now.
+pub fn picked(e: nz.ui.Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.project() is .Some(p) { for c in p.reel_candidates { if c.status is .Picked && !nz.ui.reel_rules.moved(c, words(e)) { out.push(c.id.clone()) } } }
+    out
+}
+
+priv fn make(mut e: nz.ui.Editor) {
+    let ids = picked(e)
+    let s: view State = e.screens.reels
+    if ids.is_empty() || s.job is .Some(_) || s.here is .Some(_) || s.starting || e.locked() { return }
+    e.screens.reels.starting = true
+    e.screens.reels.waits = .Some(Wanted { ids, epoch: e.epoch() ?? "" })
+    go_on(mut e)
+}
+
+/// Picks and trims made just before are part of what is made.
+priv fn go_on(mut e: nz.ui.Editor) {
+    if e.screens.reels.measuring > 0 { return }
+    if std.mem.take(mut e.screens.reels.waits) is .Some(w) { e.when_idle(me(.MakeNow(Box.new(w)))) }
+}
+
+/// What the job that makes reels says it made.
+@derive(nz.serde.Serde) priv struct Made { reels: Vec<nz.mcp.reels.MadeReel>, unlisted: Option<str> }
+
+priv fn on_made(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    if e.screens.reels.job != .Some(j.id.clone()) || j.status == "running" { return }
+    e.screens.reels.job = .None
+    e.screens.reels.failed = if j.status == "failed" { .Some(nz.ui.reel_rules.make_error(j.message ?? "")) } else { .None }
+    if j.status != "done" { return }
+    let of = std.json.decode<Made>(j.output ?? "") catch { std.json.Bad { .. } => Made { reels: [], unlisted: .None } }
+    let made = if of.reels.len() == 1 { "Made 1 reel" } else { "Made ${of.reels.len()} reels" }
+    let skipped = nz.ui.reel_rules.left_out(of.reels)
+    let left = if skipped.is_empty() { "" } else { " Left out: ${std.text.join(skipped, "; ")}." }
+    if of.unlisted is .Some(why) {
+        e.cmds.toast("$made beside the long video, but your projects list could not be updated ($why). Open them with Open file… on the home screen.$left", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning })
+    } else if left != "" { e.cmds.toast("$made.$left", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }) } else { e.cmds.toast(made, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+}
+
+/// Moves the reel to start at word `from` and end at word `to`. The engine measures how long it is once cut; a burst of keys
+/// is one undo step.
+priv fn set_bounds(mut e: nz.ui.Editor, id: str, from: u64, to: u64) {
+    e.screens.reels.asked += 1
+    e.screens.reels.measuring += 1
+    e.screens.reels.trim = .Some(Trim { id: id.clone(), from, to })
+    e.ask_for(.ReelBounds { id: id.clone(), from, to }, me(.Bounds { id: id.clone(), from, to, turn: e.screens.reels.asked }))
+}
+
+priv fn measured(mut e: nz.ui.Editor, turn: u64) {
+    if e.screens.reels.measuring > 0 { e.screens.reels.measuring -= 1 }
+    if turn == e.screens.reels.asked { e.screens.reels.trim = .None }
+    go_on(mut e)
+}
+
+/// The words of the reel shown that are its first and last, also while a trim is on its way.
+pub fn bounds(e: nz.ui.Editor) -> Option<(u64, u64)> {
+    let c = current(e)?
+    if e.screens.reels.trim is .Some(t) && t.id == c.id { .Some((t.from, t.to)) } else { .Some((c.from, c.to)) }
+}
+
+/// The words the trim pane shows around the reel, None while its words moved.
+pub fn shown(e: nz.ui.Editor) -> Option<(u64, u64)> {
+    let c = current(e)?
+    let all = words(e)?
+    let p = e.project()?
+    if nz.ui.reel_rules.fits(c, all) { .Some(nz.ui.reel_rules.reach(p, all, c.id, c.from, c.to)) } else { .None }
+}
+
+priv fn word_at(e: nz.ui.Editor, i: u64) -> Option<(i64, i64)> { if words(e) is .Some(all) { if i < all.len() { .Some((all[i].start_us, all[i].end_us)) } else { .None } } else { .None } }
+
+/// Puts an end of the reel at a word and the playhead where it can be heard: at the new start, or a little before the end.
+priv fn trim_to(mut e: nz.ui.Editor, from: u64, to: u64, end: bool) {
+    if bounds(e) == .Some((from, to)) { return }
+    let id: str = if current(e) is .Some(c) { if c.status is .Made { return }; c.id.clone() } else { return }
+    let (.Some(first), .Some(last)) = (word_at(e, from), word_at(e, to)) else { return }
+    set_bounds(mut e, id, from, to)
+    e.seek(if end { std.num.max(first.0, last.1 - nz.ui.reel_rules.ENDING_US) } else { first.0 })
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Choose { id } => if e.screens.reels.current != .Some(id.clone()) { choose(mut e, id) }
+        .Toggle => toggle(mut e)
+        .Start => { let at: Option<i64> = if current(e) is .Some(c) { .Some(c.start_us) } else { .None }; if at is .Some(to) { e.seek(to) } }
+        .Ending => play_ending(mut e)
+        .Status { id, to } => e.edit_from(me(.Status { id, to }), nz.ui.Edit {})
+        .PickAll => e.edit_from(me(.PickAll), nz.ui.Edit {})
+        .Find => {
+            if find_blocked(e) is .Some(_) || e.locked() { return }
+            e.screens.reels.here_failed = .None
+            e.screens.reels.finding = nz.ui.agent.find_with_ai(mut e, nz.ui.reel_rules.FIND, .Reels)
+        }
+        .FindHere => find_here(mut e)
+        .StopHere => if std.mem.take(mut e.screens.reels.here) is .Some(h) { if h.job is .Some(id) { e.ask(.CancelJob { id: id.clone() }) } }
+        .Begin { turn } => {
+            let .Some(h) = e.screens.reels.here else { return }
+            let stage = h.stage
+            if h.turn != turn { return }
+            if stage is .Transcript { nz.ui.speech.start(mut e, nz.ui.speech.Wanted { for_reels: .Some(turn) }) } else { e.ask_for(.StartFindReels { expected_epoch: e.epoch() }, me(.Begin { turn })) }
+        }
+        .Framing { to } => { e.screens.reels.framing = .Some(to); e.stored.set(FRAMING_KEY, if to is .Blur { "blur" } else { "crop" }) }
+        .Finish { step } => {
+            let f = finish(e)
+            match step { .Clean => f.clean = !f.clean, .Captions => f.captions = !f.captions, .Zooms => f.zooms = !f.zooms }
+            e.screens.reels.finish = .Some(f)
+            e.stored.set(FINISH_KEY, std.json.encode(f))
+        }
+        .Make => make(mut e)
+        .MakeNow(w) => {
+            let Wanted { ids, epoch } = w.take()
+            // Another project opened meanwhile; its reels were not asked for.
+            if e.epoch() != .Some(epoch) { return }
+            e.screens.reels.failed = .None
+            e.ask_for(.StartMakeReels { ids, canvas: .Some(framing(e)), finish: .Some(finish(e)), expected_epoch: e.epoch() }, me(.Make))
+        }
+        .StopMaking => if e.screens.reels.job is .Some(id) { e.ask(.CancelJob { id: id.clone() }) }
+        .Open { id, exporting } => open_reel(mut e, id, exporting)
+        .Opened { title, exporting, path, name } => {
+            if exporting { e.exports.open = true; e.exports.preset = .Some("reels") }
+            e.cmds.toast("Opened the reel “$title”", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Back to reels", me(.Back { path, name }))) })
+        }
+        .Back { path, name } => nz.ui.opening.open(mut e, path, name, .None, .Some(.Do(.Deliver { what: .Reels })))
+        .OpenToFind => { e.deliver(.Reels); if open(e) { e.cmds.focus("find-reels") } }
+        .Word { at, extend } => {
+            e.screens.reels.caret = .Some(at)
+            if !extend { if word_at(e, at) is .Some(w) { e.seek(w.0) }; return }
+            let .Some((from, to)) = bounds(e) else { return }
+            if e.locked() { return }
+            // The nearer end goes to the word: before the reel or in its first half its start, else its end.
+            if at < from || at <= to && at - from < to - at { trim_to(mut e, at, to, false) } else { trim_to(mut e, from, at, true) }
+        }
+        .Caret { at } => { e.screens.reels.caret = .Some(at); if word_at(e, at) is .Some(w) { e.seek(w.0) } }
+        .Move { end, on } => {
+            let (.Some((lo, hi)), .Some((from, to))) = (shown(e), bounds(e)) else { return }
+            if e.locked() { return }
+            if end { trim_to(mut e, from, std.num.max(from, std.num.min(hi, if on { to + 1 } else if to > 0 { to - 1 } else { 0 })), true) }
+            else { trim_to(mut e, std.num.max(lo, std.num.min(to, if on { from + 1 } else if from > 0 { from - 1 } else { 0 })), to, false) }
+        }
+        _ => ()
+    }
+}
+
+/// Opens a made reel's project, with the Export dialog on Reels & TikTok when `exporting`; a toast leads back to the long
+/// video's reels.
+priv fn open_reel(mut e: nz.ui.Editor, id: str, exporting: bool) {
+    let (path, title, back): (str, str, (str, str)) = if e.snap is .Some(s) {
+        let .Some(c) = nz.ui.reel_rules.candidate(s.project, id) else { return }
+        let .Some(own) = c.project_path else { return }
+        (own.clone(), c.title.clone(), (s.path.clone(), s.project.name.clone()))
+    } else { return }
+    nz.ui.opening.open(mut e, path, title, .None, .Some(me(.Opened { title: title.clone(), exporting, path: back.0, name: back.1 })))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Bounds { id, turn, .. } => match move answer {
+            .ReelBounds(c) => {
+                // A newer change is on its way and measures again.
+                if turn != e.screens.reels.asked { measured(mut e, turn); return }
+                let done = me(.Trimmed { turn, to: Box.new(c) })
+                e.edit_from(done.clone(), nz.ui.Edit { coalesce: "reel-bounds:$id", then: .Some(done) })
+            }
+            .Failed { message } => { measured(mut e, turn); e.error(message) }
+            _ => measured(mut e, turn)
+        }
+        .Trimmed { turn, .. } => measured(mut e, turn)
+        .Begin { turn } => match move answer {
+            .StartFindReels(job) => {
+                // Stopped before the job had its id.
+                if !looks(e, turn) { e.ask(.CancelJob { id: job }); return }
+                e.screens.reels.here = .Some(Here { stage: .Reels, job: .Some(job.clone()), turn })
+                if e.ended(job) is .Some(j) { on_search(mut e, j) }
+            }
+            .Failed { message } => if looks(e, turn) { e.screens.reels.here = .None; e.screens.reels.here_failed = .Some(nz.ui.reel_rules.find_error(message)) }
+            _ => ()
+        }
+        .Make => {
+            e.screens.reels.starting = false
+            match move answer {
+                .StartMakeReels(job) => { e.screens.reels.job = .Some(job.clone()); if e.ended(job) is .Some(j) { on_made(mut e, j) } }
+                .Failed { message } => e.screens.reels.failed = .Some(nz.ui.reel_rules.make_error(message))
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    match m {
+        .Status { id, to } => if nz.ui.reel_rules.candidate(p, id) is .Some(c) && c.status != .Made { .Edit([.UpdateReelCandidate { candidate: nz.model.ReelCandidate { status: to, ..c.to_owned() } }]) } else { .Nothing }
+        .PickAll => .Edit([.UpdateReelCandidate { candidate: nz.model.ReelCandidate { status: .Picked, ..c.clone() } } for c in p.reel_candidates if c.status is .Proposed])
+        .Trimmed { to, .. } => {
+            let at: view nz.model.ReelCandidate = to.view()
+            let .Some(c) = nz.ui.reel_rules.candidate(p, at.id) else { return .Nothing }
+            if c.status is .Made { return .Nothing }
+            .Edit([.UpdateReelCandidate { candidate: nz.model.ReelCandidate { from: at.from, to: at.to, start_us: at.start_us, end_us: at.end_us, hook: at.hook.clone(), duration_us: at.duration_us, ..c.to_owned() } }])
+        }
+        _ => .Nothing
+    }
+}
+
+priv fn place(e: nz.ui.Editor) -> (str, str) { if e.snap is .Some(s) { (s.session_epoch.clone(), nz.ui.timeline_views.open_id(s)) } else { nowhere() } }
+
+/// The reels are of the timeline they were found on, and so is a search without an AI; its transcript goes on, as every
+/// timeline shows it. Reels still being made for a project that closed could not be marked made.
+priv fn follow_place(mut e: nz.ui.Editor) {
+    let now = place(e)
+    if now == e.screens.reels.of { return }
+    let was = std.mem.replace(mut e.screens.reels.of, now.clone())
+    if was.0 == "" { return }
+    let s: view State = e.screens.reels
+    let searching: Option<str> = if s.here is .Some(h) && h.stage is .Reels { h.job.clone() } else { .None }
+    if searching is .Some(id) { e.ask(.CancelJob { id: id.clone() }) }
+    let away = was.0 != now.0
+    let (job, failed) = (e.screens.reels.job.clone(), e.screens.reels.failed.clone())
+    if away { if job is .Some(id) { e.ask(.CancelJob { id: id.clone() }) } }
+    e.screens.reels = State {
+        framing: e.screens.reels.framing, finish: e.screens.reels.finish, finding: e.screens.reels.finding, job: if away { .None } else { job }, failed: if away { .None } else { failed }
+        turn: e.screens.reels.turn, asked: e.screens.reels.asked + 1, last_us: e.time_us, of: now
+    }
+    if open(e) { e.deliverable = .Video }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened | .Revised => {
+            follow_place(mut e)
+            // The agent's first reels show at once, and so does another one when the reel shown goes.
+            if open(e) && current(e) is .None { show_best(mut e) }
+        }
+        .Moved => {
+            let before = std.mem.replace(mut e.screens.reels.last_us, e.time_us)
+            if !open(e) || !e.playing { return }
+            // Playback stops where the reel ends, once it gets there from inside it.
+            let end: Option<i64> = if current(e) is .Some(c) { .Some(c.end_us) } else { .None }
+            if end is .Some(at) { if before < at && e.time_us >= at { e.ask(.Pause); e.seek(at) } }
+        }
+        .Job(j) => {
+            if j.kind == "reels" { on_made(mut e, j) }
+            if j.kind is "reels-find" | "transcript" { on_search(mut e, j) }
+        }
+        // Finding ends with the agent's answer; an empty list from then on means nothing was found.
+        .AgentDone => if e.screens.reels.finding { e.screens.reels.finding = false; e.screens.reels.searched = .Some(.Ai) }
+        _ => ()
+    }
+}

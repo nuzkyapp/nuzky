@@ -1,0 +1,248 @@
+/// What covers start with and where their parts go.
+namespace nz.ui.cover_parts
+
+/// The two covers a project has: its name on the buttons, the short one where they are narrow, and what it is called in a
+/// sentence.
+pub struct Format { pub id: nz.model.ThumbnailFormat, pub key: str, pub label: str, pub short: str, pub noun: str, pub width: u32, pub height: u32 }
+
+pub fn format_of(id: nz.model.ThumbnailFormat) -> Format {
+    match id {
+        .Cover9x16 => Format { id, key: "cover_9x16", label: "9:16 Cover", short: "9:16", noun: "cover", width: 1080, height: 1920 }
+        .Youtube16x9 => Format { id, key: "youtube_16x9", label: "16:9 YouTube", short: "16:9", noun: "YouTube thumbnail", width: 1280, height: 720 }
+    }
+}
+pub fn formats() -> Vec<Format> { [format_of(.Cover9x16), format_of(.Youtube16x9)] }
+
+/// A text look for covers, shared with the engine's agents. Unlike text presets they carry their font.
+@derive(nz.serde.Serde, Eq) pub struct Preset { pub name: str, pub behind: bool, pub style: nz.model.TextStyle }
+
+/// The looks of assets/presets/thumbnails.json.
+const PRESETS: str = r##"[
+{"name":"Big","behind":true,"style":{"fontFamily":"Anton","fontSize":300,"color":"#ffffff","bold":false,"strokeWidth":0,"strokeColor":"#000000","background":null}},
+{"name":"Yellow box","behind":false,"style":{"fontFamily":"Montserrat","fontSize":88,"color":"#111111","bold":true,"strokeWidth":0,"strokeColor":"#000000","background":"#ffe14d"}},
+{"name":"Outlined","behind":false,"style":{"fontFamily":"Anton","fontSize":170,"color":"#ffffff","bold":false,"strokeWidth":14,"strokeColor":"#000000","background":null}}
+]"##
+
+pub fn presets() -> Vec<Preset> { std.json.decode<Vec<Preset>>(PRESETS) catch { std.json.Bad { .. } => [] } }
+
+/// The look a new text starts in: in front it reads over any picture.
+const FIRST_LOOK: str = "Outlined"
+
+/// The most images a cover takes, as the engine allows.
+pub const MAX_OVERLAYS: u64 = 10
+/// A text the person covers more of than this gets a warning: the hook should still read at a glance.
+pub const COVERED_TOO_MUCH: f32 = 0.3
+/// Said when no frame Pick for me found has a face.
+pub const NO_FACE: str = "No face found in this video. These are the sharpest, best-lit frames."
+
+/// The largest size a cover's text is drawn at, in thumbnail pixels.
+pub fn max_text_size(format: nz.model.ThumbnailFormat) -> f64 { if format is .Cover9x16 { 400.0 } else { 300.0 } }
+
+pub fn other(format: nz.model.ThumbnailFormat) -> nz.model.ThumbnailFormat { if format is .Cover9x16 { .Youtube16x9 } else { .Cover9x16 } }
+
+/// The cover the editor opens on: the 9:16 one, or the YouTube one when only it exists.
+pub fn first_format(p: nz.model.Project) -> nz.model.ThumbnailFormat { if p.thumbnail(.Cover9x16) is .None && p.thumbnail(.Youtube16x9) is .Some(_) { .Youtube16x9 } else { .Cover9x16 } }
+
+/// The last frame time a cover can have: the frame shown when the playhead rests on the end.
+pub fn last_frame(p: nz.model.Project) -> i64 { std.num.max<i64>(0, p.duration_us() - std.f64.ceil(1_000_000.0 / p.canvas.fps.to_f64()).to_i64()) }
+
+/// Whether the cover's frame was cut out of the video, so there is none to draw until another is chosen.
+pub fn frame_gone(p: nz.model.Project, cover: nz.model.Thumbnail) -> bool { cover.image is .None && cover.time_us >= p.duration_us() }
+
+/// The frame a cover at the playhead `time_us` takes, for the draft shown and the cover made from it alike.
+pub fn frame_at(p: nz.model.Project, time_us: i64) -> i64 { std.num.min(time_us, last_frame(p)) }
+
+/// Whether a cover of `format` is a YouTube thumbnail of a vertical video, laid out with the person beside the text.
+priv fn beside_person(format: nz.model.ThumbnailFormat, p: nz.model.Project) -> bool { format is .Youtube16x9 && p.canvas.height > p.canvas.width }
+
+fn plain() -> nz.model.Transform { std.Default.default() }
+
+/// A YouTube thumbnail of a vertical video is laid out as agents lay it out: the frame larger, on the left third, its top at
+/// the top so the cut of the shoulders falls below the bottom edge, and the hook over the other two thirds. With the person
+/// cut out, the frame blurred and dimmed fills the rest and a white line goes round them.
+priv fn wide_frame() -> nz.model.Transform { nz.model.Transform { scale: 1.4, x: (-1.0f64 / 6.0).to_f32(), y: 0.2, ..plain() } }
+priv const WIDE_X: f64 = 0.16666666666666666
+priv const WIDE_Y: f64 = -0.1
+priv const WIDE_MAX: f32 = 760.0
+
+/// The line around the person as it starts when turned on.
+pub fn new_outline(format: nz.model.ThumbnailFormat) -> nz.model.ThumbnailOutline { nz.model.ThumbnailOutline { color: "#ffffff", width: if format is .Youtube16x9 { 10.0 } else { 14.0 } } }
+
+/// What is behind the person: the frame as filmed or blurred, or a colour. Blurred and Color need the person cut out.
+@derive(Copy, Eq, Show) pub enum Look { Filmed, Blurred, Color }
+
+pub fn look_of(b: nz.model.ThumbnailBackground) -> Look { if !b.picture { .Color } else if b.blur > 0.0 || b.dim > 0.0 { .Blurred } else { .Filmed } }
+
+/// The background in this look, in the colour it had.
+pub fn with_look(b: nz.model.ThumbnailBackground, look: Look) -> nz.model.ThumbnailBackground {
+    let (picture, blur, dim): (bool, f32, f32) = match look { .Filmed => (true, 0.0, 0.0), .Blurred => (true, 1.0, 0.2), .Color => (false, 0.0, 0.0) }
+    nz.model.ThumbnailBackground { picture, blur, dim, color: b.color.clone() }
+}
+
+/// A new cover from the frame at `time_us`: the frame fills the thumbnail as it would on the canvas.
+priv fn new_cover(format: nz.model.ThumbnailFormat, p: nz.model.Project, time_us: i64, can_cut_out: bool) -> nz.model.Thumbnail {
+    let wide = beside_person(format, p)
+    let cut_out = wide && can_cut_out
+    nz.model.Thumbnail {
+        format, time_us, image: .None, frame: if wide { wide_frame() } else { plain() }
+        background: nz.model.ThumbnailBackground { blur: if cut_out { 1.0 } else { 0.0 }, dim: if cut_out { 0.2 } else { 0.0 } }
+        texts: [], outline: if cut_out { .Some(new_outline(format)) } else { .None }, overlays: []
+    }
+}
+
+/// How far above or below the middle of a cover texts taken over from the other format are put at most.
+priv const TEXT_REACH: f64 = 0.4
+
+/// How far down a cover of `format` each text of `from` stands, drawn `k` times as large. Going to one `place` across the
+/// cover, they start there and stand under each other as they did, at least a line apart; without one they stay where they
+/// were, and only those that would now run into the text above move down.
+priv fn text_rows(from: nz.model.Thumbnail, format: nz.model.ThumbnailFormat, k: f64, place: Option<f64>) -> Vec<f64> {
+    let texts: view Vec<nz.model.ThumbnailText> = from.texts
+    let n = texts.len()
+    if n == 0 { return [] }
+    let height = format_of(format).height.to_f64()
+    let grown = k * format_of(from.format).height.to_f64() / height
+    let size: Vec<f64> = [t.style.font_size.to_f64() * t.transform.scale.to_f64() * k for t in texts]
+    let ys: Vec<f64> = [t.transform.y.to_f64() for t in texts]
+    let order: Vec<(f64, u64)> = [(ys[i], i) for i in 0..n]
+    order.sort_by { (a: (f64, u64), b: (f64, u64)) -> Ordering => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+    let down: Vec<f64> = [0.0f64 for _ in 0..n]
+    for i in 1..n {
+        let (above, text) = (order[i - 1].1, order[i].1)
+        let line = 1.25 * (size[above] + size[text]) / 2.0 / height
+        let by = ys[text] - ys[above]
+        down[text] = down[above] + (if place is .Some(_) { std.num.max<f64>(line, by * grown) } else { std.num.max<f64>(by, std.num.min<f64>(line, by * grown)) })
+    }
+    let (least, most) = (ys[order[0].1], ys[order[n - 1].1])
+    let start = place ?? least
+    let (top, bottom) = (std.num.min<f64>(start, -TEXT_REACH), std.num.max<f64>(if place is .Some(_) { start } else { most }, TEXT_REACH))
+    let all: f64 = 0.0
+    for d in down { all = std.num.max<f64>(all, d) }
+    let first = std.num.max<f64>(top, std.num.min<f64>(start, bottom - all))
+    [first + d * (if all > 0.0 { std.num.min<f64>(1.0, (bottom - top) / all) } else { 1.0 }) for d in down]
+}
+
+/// The cover the editor offers before there is one, from the frame at `time_us`: with the other format's texts and outline
+/// when it has a cover, sized and placed for this format. `can_cut_out`: the models that cut the person out are here.
+pub fn draft(format: nz.model.ThumbnailFormat, p: nz.model.Project, time_us: i64, can_cut_out: bool) -> nz.model.Thumbnail {
+    let out = new_cover(format, p, time_us, can_cut_out)
+    let .Some(from) = p.thumbnail(other(format)) else { return out }
+    let wide = beside_person(format, p)
+    let k: f64 = if format is .Youtube16x9 { 2.0 / 3.0 } else { 1.5 }
+    // Beside the person on a YouTube thumbnail, where nothing covers them; at the top of a cover; else where they were.
+    let place: Option<(f64, f64)> = if wide { .Some((WIDE_X, WIDE_Y)) } else if format is .Cover9x16 { .Some((0.0, -0.22)) } else { .None }
+    let rows = text_rows(from, format, k, if place is .Some(at) { .Some(at.1) } else { .None })
+    if out.outline is .None { out.outline = from.outline.clone() }
+    // In this format's corner, as large for its size as they were.
+    for o in from.overlays {
+        let .Some(a) = p.asset(o.asset_id) else { continue }
+        let scale = o.transform.scale.to_f64() * side_scale(format, a) / side_scale(from.format, a)
+        let t: view nz.model.Transform = o.transform
+        out.overlays.push(nz.model.ThumbnailOverlay { asset_id: o.asset_id.clone(), transform: nz.model.Transform { rotation: t.rotation, opacity: t.opacity, crop: t.crop, ..overlay_place(format, a, .Some(scale)) } })
+    }
+    for i in 0..from.texts.len() {
+        let t = from.texts[i].clone()
+        if wide { t.behind = false }
+        if place is .Some(at) { t.transform.x = at.0.to_f32() }
+        t.transform.y = rows[i].to_f32()
+        t.style.font_size = nz.ui.time.round(t.style.font_size.to_f64() * k).to_f32()
+        t.style.stroke_width = (t.style.stroke_width.to_f64() * k).to_f32()
+        t.style.max_width = if wide { .Some(WIDE_MAX) } else { .None }
+        out.texts.push(move t)
+    }
+    out
+}
+
+/// A text in the look of `preset`, sized for the format: on a cover in the lower middle, on a YouTube thumbnail of a vertical
+/// video (`wide`) beside the person.
+pub fn preset_text(format: nz.model.ThumbnailFormat, preset: Preset, wide: bool = false) -> nz.model.ThumbnailText {
+    // The presets are sized for the 1080 px wide cover; a YouTube thumbnail is seen smaller, about two thirds.
+    let k: f64 = if format is .Youtube16x9 { 2.0 / 3.0 } else { 1.0 }
+    let style = preset.style.clone()
+    style.font_size = nz.ui.time.round(preset.style.font_size.to_f64() * k).to_f32()
+    style.stroke_width = (preset.style.stroke_width.to_f64() * k).to_f32()
+    if wide { style.max_width = .Some(WIDE_MAX) }
+    // Under the face of a talking head and inside the Reels safe area.
+    let (x, y): (f64, f64) = if wide { (WIDE_X, WIDE_Y) } else { (0.0, if format is .Youtube16x9 { -0.2 } else { 0.12 }) }
+    nz.model.ThumbnailText { text: "YOUR HOOK", style, transform: nz.model.Transform { x: x.to_f32(), y: y.to_f32(), ..plain() }, behind: false }
+}
+
+/// A text to type over, in front of the person: where new texts start, or a line lower for each that still stands there.
+pub fn new_text(cover: nz.model.Thumbnail, p: nz.model.Project) -> Option<nz.model.ThumbnailText> {
+    let all = presets()
+    let at = all.find_index({ x => x.name == FIRST_LOOK })?
+    let text = preset_text(cover.format, all[at], beside_person(cover.format, p))
+    let line = 1.25 * text.style.font_size.to_f64() / format_of(cover.format).height.to_f64()
+    let (x, y) = (text.transform.x.to_f64(), text.transform.y.to_f64())
+    while y + line < 0.5 {
+        let stands = false
+        for t in cover.texts { if std.f64.abs(t.transform.x.to_f64() - x) < 0.01 && std.f64.abs(t.transform.y.to_f64() - y) < line / 2.0 { stands = true } }
+        if !stands { break }
+        y += line
+    }
+    text.transform.y = y.to_f32()
+    .Some(text)
+}
+
+/// `style` in the look of `preset`, which keeps the text's font, case and where it wraps, as text presets do.
+pub fn cover_look(format: nz.model.ThumbnailFormat, preset: Preset, style: nz.model.TextStyle) -> nz.model.TextStyle {
+    let look = preset_text(format, preset).style
+    look.font_family = style.font_family.clone()
+    if look.letter_case is .None { look.letter_case = style.letter_case }
+    look.max_width = style.max_width
+    look
+}
+
+/// The scale at which an image's longer side is as long as the thumbnail's shorter side; scale 1 fits it inside the thumbnail.
+priv fn side_scale(format: nz.model.ThumbnailFormat, a: nz.model.Asset) -> f64 {
+    let f = format_of(format)
+    let (w, h) = (std.num.max<u32>(a.width, 1).to_f64(), std.num.max<u32>(a.height, 1).to_f64())
+    std.num.min(f.width, f.height).to_f64() / (std.num.max<f64>(w, h) * std.num.min<f64>(f.width.to_f64() / w, f.height.to_f64() / h))
+}
+
+/// Where an image goes on a cover: in the top right corner, on a 9:16 cover inside the Reels safe area, clear of the top bar
+/// and the like and comment rail. By default it covers as much as a square a fifth of the thumbnail's shorter side, so a wide
+/// logo stays readable, but is no longer than two fifths of it.
+pub fn overlay_place(format: nz.model.ThumbnailFormat, a: nz.model.Asset, scale: Option<f64> = .None) -> nz.model.Transform {
+    let f = format_of(format)
+    let (fw, fh) = (f.width.to_f64(), f.height.to_f64())
+    let (w, h) = (std.num.max<u32>(a.width, 1).to_f64(), std.num.max<u32>(a.height, 1).to_f64())
+    let pixels = std.num.min<f64>(fw / w, fh / h)
+    let side = std.num.min<f64>(fw, fh)
+    let s = scale ?? std.num.min<f64>(0.2 * side / (std.f64.sqrt(w * h) * pixels), 0.4 * side_scale(format, a))
+    let fit = pixels * s
+    let (right, top) = if format is .Cover9x16 { (876.0f64, 274.0f64) } else { (fw - 32.0, 32.0f64) }
+    nz.model.Transform { scale: s.to_f32(), x: ((right - w * fit / 2.0) / fw - 0.5).to_f32(), y: ((top + h * fit / 2.0) / fh - 0.5).to_f32(), ..plain() }
+}
+
+/// How many of the frames Pick for me found are worth showing: those far worse than the best (a blink beside open eyes) are
+/// left out.
+pub fn good_frames(picks: Vec<nz.app.cover.CoverCandidate>) -> Vec<nz.app.cover.CoverCandidate> {
+    if picks.is_empty() { return [] }
+    let least = picks[0].score.to_f64() * 0.4
+    [c.clone() for c in picks if c.score.to_f64() >= least]
+}
+
+priv const PART_WORDS: [(str, str, f64); 6] = [
+    ("eyes_open", "eyes open", 0.8), ("smile", "smiling", 0.5), ("facing", "facing you", 0.75), ("sharpness", "sharp", 0.6), ("exposure", "well lit", 0.7), ("mouth", "mouth at rest", 0.8),
+]
+
+/// The candidate's strongest parts in plain words, at most three: "Eyes open, sharp, smiling".
+pub fn reason(c: nz.app.cover.CoverCandidate, format: nz.model.ThumbnailFormat) -> str {
+    let found: Vec<(f64, u64, str)> = []
+    let framing = if format is .Cover9x16 { "framing_9x16" } else { "framing_16x9" }
+    for i in 0u64..7 {
+        let (key, word, min): (str, str, f64) = if i < 6 { PART_WORDS[i].clone() } else { (framing.clone(), "well framed", 0.7) }
+        let have = part(c, key) ?? 0.0
+        if have >= min { found.push((have - min, i, word)) }
+    }
+    found.sort_by { (a: (f64, u64, str), b: (f64, u64, str)) -> Ordering => if a.0 > b.0 { Ordering.Less } else if a.0 < b.0 { .Greater } else { a.1.cmp(b.1) } }
+    let words: Vec<str> = []
+    if c.face && (part(c, "eyes_open") ?? 1.0) < 0.4 { words.push("eyes closed") }
+    for i in 0..std.num.min<u64>(3, found.len()) { words.push(found[i].2.clone()) }
+    if words.is_empty() { return if c.face { "Face visible" } else { "No face, the clearest picture" } }
+    let text = std.text.join(words, ", ")
+    "${std.text.upper(text[0..1])}${text[1..text.len()]}"
+}
+
+priv fn part(c: nz.app.cover.CoverCandidate, key: str) -> Option<f64> { if c.parts.get(key) is .Some(v) { .Some(v.to_f64()) } else { .None } }
