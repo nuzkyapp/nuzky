@@ -1,0 +1,5 @@
+namespace nz.shell
+
+test "the page keeps the room it is designed for" {
+    for (room, wanted) in [((1440.0f64, 900.0f64), 1.0f64), ((1024.0, 640.0), 1.0), ((960.0, 1040.0), 0.9375), ((1093.0, 560.0), 0.875)] { assert drawn_at(room) == wanted }
+}

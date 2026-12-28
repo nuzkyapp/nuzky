@@ -49,7 +49,7 @@ priv fn claude_listed(path: str) -> Option<Vec<nz.account.chatgpt.Model>> needs 
         "--strict-mcp-config", "--tools", "", "--disable-slash-commands", "--no-session-persistence",
     ]
     let request = "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n"
-    let output = nz.agent.run_with_input(path, args, [], .None, .Some(request), ASKED) catch { _ => return .None }
+    let output = nz.agent.run_with_input(path, args, [], .None, .Some(request), ASKED) catch { std.sys.IoError { .. } => return .None }
     let models = claude_models(std.text.from_utf8_lossy(output? .stdout.view_of()))?
     if models.is_empty() { .None } else { .Some(models) }
 }
