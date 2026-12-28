@@ -15,6 +15,7 @@ Package {
         Dep { name: "nz.serde", caps: [] },
         Dep { name: "nz.session", allow_ffi: true },
         Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
         Dep { name: "nz.unicode", caps: [] },
     ]
     ffi: Ffi {

@@ -7,7 +7,6 @@ test "project work being stopped leaves its slot" {
     for id in ["transcript:a", "reframe:a", "export:a", "vision-models:a"] { run(jobs, id) }
     assert started(jobs) == Vec.new<str>()
     jobs.cancel_all_but([])
-    // An export or a download keeps its slot until it ends.
     assert started(jobs) == ["captions:b", "style:b", "reframe:b"]
     assert !free(jobs, "transcript:a")
 }
@@ -36,7 +35,6 @@ test "the sound of many files is decoded a few at a time" {
     jobs.unregister("audio:0")
     run(jobs, "audio:50")
     assert !free(jobs, "audio:51")
-    // A file that left the project holds nobody up.
     assert jobs.cancel("audio:1")
     run(jobs, "audio:51")
 }

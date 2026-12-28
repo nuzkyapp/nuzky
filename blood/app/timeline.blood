@@ -40,6 +40,15 @@ fn last_frame_at_end(project: nz.model.Project, t_us: i64) -> i64 {
     if end > 0 && t_us >= end { end - 1 } else { t_us }
 }
 
+/// Layers the preview shows at `t_us`, bottom to top, with animations and keyframes applied.
+pub fn layers(project: nz.model.Project, t_us: i64, mut text: nz.text.TextRenderer) -> Vec<LayerBounds> needs { nz.engine.render.Placing } {
+    let out: Vec<LayerBounds> = []
+    for at in nz.engine.render.layer_bounds(project, last_frame_at_end(project, t_us), mut text) {
+        out.push(LayerBounds { clip_id: at.clip_id.clone(), corners: at.shown, frame: at.whole })
+    }
+    out
+}
+
 /// The newest `limit` versions, newest first.
 pub fn versions(session: nz.session.ProjectSession, limit: u64) -> Vec<ProjectVersion> needs { nz.session.Editing } fails { nz.model.Error } {
     let list = session.list_history(std.num.clamp(limit, 1, nz.session.MAX_VERSIONS))?

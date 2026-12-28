@@ -1,6 +1,6 @@
 /// Shows that the app survives a bug in a job and notes one that ends it. Build it with
 /// `scripts/blood-app.sh nz.app_proof <folder>` and run `<folder>/nuzky` with `NUZKY_DATA_DIR` set to a folder of its own and
-/// `NUZKY_PROOF` to `job`, `main`, `crash` or nothing.
+/// `NUZKY_PROOF` to `job`, `locked`, `main`, `crash` or nothing.
 Package {
     name: "nz.app_proof"
     version: "0.1.0"

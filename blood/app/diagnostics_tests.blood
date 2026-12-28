@@ -106,7 +106,6 @@ test "a report names no file from the log" {
         assert full.contains(" ERROR ui: Cannot read ….MP4: Invalid data\n")
         assert full.contains(" ERROR job: Transcribing … failed: no speech\n")
         assert !full.contains("C0177") && !full.contains("C0179") && !full.contains("57bf68c32edb")
-        // The older log stays aside.
         assert std.sys.Fs.read_text("$dir/with-names.log")? == older
     }
 }
@@ -118,7 +117,6 @@ test "a marker nobody holds means the last run crashed" {
         let dir = temp.path()
         let state = nz.app.State.new()
         defer nz.app.State.release(move state)
-        // Another Nuzky that is still open holds its file; one that crashed left its file unheld.
         let open = std.sys.Fs.open("$dir/${RUNNING}1", .Truncate)?
         defer std.sys.Fs.close_quiet(move open)
         std.sys.Fs.lock(open, .Exclusive)?
@@ -129,7 +127,6 @@ test "a marker nobody holds means the last run crashed" {
         assert std.sys.Fs.exists("$dir/${RUNNING}1")?
         assert !std.sys.Fs.exists("$dir/${RUNNING}2")?
         assert own == "$dir/$RUNNING${std.sys.Process.pid()}" && std.sys.Fs.exists(own)?
-        // Quitting is not a crash.
         quit(state)
         assert !std.sys.Fs.exists(own)?
     }

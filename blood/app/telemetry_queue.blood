@@ -251,7 +251,6 @@ fn send_round(state: nz.app.State, computer: nz.app.diagnostics.Computer) needs 
         let .Some(now) = allows(state) else { break }
         let events: Vec<nz.serde.Value> = []
         for event in all[n].events { if allowed(now, event) { events.push(event.clone()) } }
-        // Delete what was sent, meanwhile, made this a new install; the old one's events go nowhere.
         if events.is_empty() || now.install != settings.install {
             all[n].remove()
             continue

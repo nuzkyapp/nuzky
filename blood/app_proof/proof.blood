@@ -94,6 +94,7 @@ priv fn renamed(job: Job) -> str needs { Around, Native } fails { nz.model.Error
         let edited = try session.edit([.RenameProject { name: job.asked.clone() }], .None, nz.session.Expect {})
         nz.session.ProjectSession.release(move session)
         let _ = edited?
+        if job.asked == "locked" { say("${byte_at(job.asked, 10)}") }
         p.show_change(job.open)
     })
     let state = job.open.state("another project is open")?
