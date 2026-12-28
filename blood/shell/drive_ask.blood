@@ -1,0 +1,302 @@
+/// Requests tests make in the place of the interface, by the name and arguments of `nz.app.api.Request`, for the parts of the app
+/// whose panels they do not click through: `{"do": "ask", "name": "FindBeats", "args": {"clip_id": ".."}}`. They run as those of the
+/// interface do, and the value is the answer as the command of the Rust app gave it; a picture is its size.
+namespace nz.shell
+
+priv fn given<T: std.Json>(a: nz.serde.Value, key: str) -> T fails { nz.model.Error } {
+    std.json.decode<T>(nz.mcp.json.encode(nz.mcp.json.copy(a, key))) catch { bad => fail failed("$key: $bad") }
+}
+
+priv fn pairs(a: nz.serde.Value, key: str) -> Vec<[u64; 2]> fails { nz.model.Error } {
+    let out: Vec<[u64; 2]> = []
+    for pair in given<Vec<Vec<u64>>>(a, key)? { if pair.len() == 2 { out.push([pair[0], pair[1]]) } }
+    out
+}
+
+priv fn four(a: nz.serde.Value, key: str) -> [f32; 4] fails { nz.model.Error } {
+    let all = given<Vec<f32>>(a, key)?
+    if all.len() != 4 { fail failed("$key: not four numbers") }
+    [all[0], all[1], all[2], all[3]]
+}
+
+/// The request called `name` with the arguments `a`.
+fn request_of(name: str, a: nz.serde.Value) -> nz.app.api.Request fails { nz.model.Error } {
+    match name {
+        "StartExports" => .StartExports { files: given(a, "files")?, replace_existing: given(a, "replace_existing")?, replace_credits: given(a, "replace_credits")?, replace_captions: given(a, "replace_captions")?, replace_chapters: given(a, "replace_chapters")?, expected_epoch: given(a, "expected_epoch")? }
+        "FollowObjectAgain" => .FollowObjectAgain { path: given(a, "path")? }
+        "SoundLibrary" => .SoundLibrary
+        "SoundDownloaded" => .SoundDownloaded
+        "SoundMake" => .SoundMake { description: given(a, "description")?, kind: given(a, "kind")?, seconds: given(a, "seconds")? }
+        "SoundSearch" => .SoundSearch { query: given(a, "query")?, kind: given(a, "kind")?, page: given(a, "page")? }
+        "SoundLink" => .SoundLink { url: given(a, "url")? }
+        "InstallYtdlp" => .InstallYtdlp
+        "YtdlpDownloaded" => .YtdlpDownloaded
+        "ConfirmYoutubeRights" => .ConfirmYoutubeRights
+        "SoundPreview" => .SoundPreview { id: given(a, "id")? }
+        "SoundStop" => .SoundStop
+        "SoundCancel" => .SoundCancel { id: given(a, "id")? }
+        "SoundAdd" => .SoundAdd { id: given(a, "id")?, start_us: given(a, "start_us")?, expected_epoch: given(a, "expected_epoch")? }
+        "SoundCredits" => .SoundCredits { expected_epoch: given(a, "expected_epoch")? }
+        "SoundSettings" => .SoundSettings
+        "SetSoundSettings" => .SetSoundSettings { freesound: given(a, "freesound")?, key: given(a, "key")? }
+        "OpenSoundPage" => .OpenSoundPage { url: given(a, "url")? }
+        "YoutubeVideoLink" => .YoutubeVideoLink { url: given(a, "url")? }
+        "YoutubeVideoFetch" => .YoutubeVideoFetch { id: given(a, "id")? }
+        "YoutubeVideoCancel" => .YoutubeVideoCancel
+        "YoutubeVideoAdd" => .YoutubeVideoAdd { video: given(a, "video")?, part: given(a, "part")?, add_id: given(a, "add_id")?, expected_epoch: given(a, "expected_epoch")? }
+        "YoutubeVideoStopAdd" => .YoutubeVideoStopAdd { add_id: given(a, "add_id")? }
+        "YoutubePreviewClose" => .YoutubePreviewClose
+        "YoutubePreviewPlay" => .YoutubePreviewPlay
+        "YoutubePreviewError" => .YoutubePreviewError
+        "YoutubePreviewPause" => .YoutubePreviewPause
+        "YoutubePreviewSeek" => .YoutubePreviewSeek { t_us: given(a, "t_us")? }
+        "YoutubePreviewResize" => .YoutubePreviewResize { width: given(a, "width")?, height: given(a, "height")? }
+        "YoutubeFilmstrip" => .YoutubeFilmstrip { from_us: given(a, "from_us")?, interval_us: given(a, "interval_us")?, count: given(a, "count")? }
+        "ScreenWindows" => .ScreenWindows
+        "ScreenRecording" => .ScreenRecording
+        "ScreenRecordStart" => .ScreenRecordStart { window: given(a, "window")? }
+        "ScreenRecordStop" => .ScreenRecordStop { keep: given(a, "keep")?, take_shape: given(a, "take_shape")?, expected_epoch: given(a, "expected_epoch")? }
+        "Voices" => .Voices
+        "VoiceSample" => .VoiceSample { voice: given(a, "voice")?, id: given(a, "id")? }
+        "AgreeToVoiceTerms" => .AgreeToVoiceTerms { voice: given(a, "voice")? }
+        "StartVoiceDownload" => .StartVoiceDownload { voice: given(a, "voice")? }
+        "RemoveVoice" => .RemoveVoice { voice: given(a, "voice")? }
+        "StartSpeechPreview" => .StartSpeechPreview { text: given(a, "text")?, voice: given(a, "voice")? }
+        "SpeechPlay" => .SpeechPlay { sound: given(a, "sound")?, id: given(a, "id")? }
+        "StartSpeech" => .StartSpeech { text: given(a, "text")?, voice: given(a, "voice")?, start_us: given(a, "start_us")?, clip_id: given(a, "clip_id")?, captions: given(a, "captions")?, expected_epoch: given(a, "expected_epoch")? }
+        "NoVoiceFor" => .NoVoiceFor { text: given(a, "text")?, voice: given(a, "voice")? }
+        "SpeechCaptioned" => .SpeechCaptioned { clip_id: given(a, "clip_id")? }
+        "OwnVoiceText" => .OwnVoiceText
+        "OwnVoiceSetup" => .OwnVoiceSetup
+        "StartOwnVoiceDownload" => .StartOwnVoiceDownload
+        "RemoveOwnVoiceModel" => .RemoveOwnVoiceModel
+        "OwnVoiceRecordStart" => .OwnVoiceRecordStart
+        "OwnVoiceRecordDiscard" => .OwnVoiceRecordDiscard
+        "StartOwnVoice" => .StartOwnVoice
+        "VoiceoverOpen" => .VoiceoverOpen
+        "VoiceoverClose" => .VoiceoverClose
+        "VoiceoverState" => .VoiceoverState
+        "VoiceoverRecordStart" => .VoiceoverRecordStart { start_us: given(a, "start_us")? }
+        "VoiceoverRecordStop" => .VoiceoverRecordStop { keep: given(a, "keep")?, expected_epoch: given(a, "expected_epoch")? }
+        "SuggestBroll" => .SuggestBroll
+        "AddBroll" => .AddBroll { key: given(a, "key")?, choices: given(a, "choices")?, expected_epoch: given(a, "expected_epoch")? }
+        "SourcePreviewOpen" => .SourcePreviewOpen { asset_id: given(a, "asset_id")? }
+        "SourcePreviewClose" => .SourcePreviewClose
+        "SourcePreviewPlay" => .SourcePreviewPlay
+        "SourcePreviewPause" => .SourcePreviewPause
+        "SourcePreviewSeek" => .SourcePreviewSeek { t_us: given(a, "t_us")? }
+        "SourcePreviewResize" => .SourcePreviewResize { width: given(a, "width")?, height: given(a, "height")? }
+        "OpenSample" => .OpenSample
+        "SampleRun" => .SampleRun { expected_epoch: given(a, "expected_epoch")? }
+        "RecapInfo" => .RecapInfo { run_id: given(a, "run_id")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartRecap" => .StartRecap { out: given(a, "out")?, run_id: given(a, "run_id")?, end_card: given(a, "end_card")?, replace_existing: given(a, "replace_existing")?, replace_credits: given(a, "replace_credits")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartCaptions" => .StartCaptions { request: given(a, "request")?, any_model: given(a, "any_model")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartReframe" => .StartReframe { width: given(a, "width")?, height: given(a, "height")?, clip_ids: given(a, "clip_ids")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartSplitSound" => .StartSplitSound { clip_ids: given(a, "clip_ids")?, expected_epoch: given(a, "expected_epoch")? }
+        "StemsMissing" => .StemsMissing
+        "StartFollow" => .StartFollow { clip_id: given(a, "clip_id")?, at_us: given(a, "at_us")?, r#region: four(a, "region")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartFaceCheck" => .StartFaceCheck { expected_epoch: given(a, "expected_epoch")? }
+        "SpeechModels" => .SpeechModels
+        "RemoveSpeechModel" => .RemoveSpeechModel { id: given(a, "id")? }
+        "SpeechSetup" => .SpeechSetup { language: given(a, "language")? }
+        "PickSpeechLanguage" => .PickSpeechLanguage { language: given(a, "language")? }
+        "PickSpeechModel" => .PickSpeechModel { model: given(a, "model")?, language: given(a, "language")? }
+        "SpeechCardNotice" => .SpeechCardNotice
+        "UseSpeechCard" => .UseSpeechCard
+        "StartSpeechSetup" => .StartSpeechSetup { model: given(a, "model")?, language: given(a, "language")? }
+        "VisionModels" => .VisionModels { set: given(a, "set")? }
+        "StartVisionModels" => .StartVisionModels { repair: given(a, "repair")?, set: given(a, "set")? }
+        "ExportModels" => .ExportModels { expected_epoch: given(a, "expected_epoch")? }
+        "StartTranscript" => .StartTranscript { model: given(a, "model")?, language: given(a, "language")?, refresh: given(a, "refresh")?, any_model: given(a, "any_model")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartStyleLearning" => .StartStyleLearning { pairs: given(a, "pairs")? }
+        "StartTimelineLearning" => .StartTimelineLearning { paths: given(a, "paths")? }
+        "StartTemplateLearning" => .StartTemplateLearning { path: given(a, "path")?, link: given(a, "link")? }
+        "AnswerModelQuestion" => .AnswerModelQuestion { id: given(a, "id")?, download: given(a, "download")?, model: given(a, "model")? }
+        "CoverView" => .CoverView { format: given(a, "format")?, width: given(a, "width")?, refresh_mask: given(a, "refresh_mask")?, draft: given(a, "draft")? }
+        "CoverClose" => .CoverClose
+        "StartCoverPick" => .StartCoverPick { format: given(a, "format")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartCoverMask" => .StartCoverMask { time_us: given(a, "time_us")?, image: given(a, "image")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartCoverExport" => .StartCoverExport { format: given(a, "format")?, path: given(a, "path")?, replace_existing: given(a, "replace_existing")?, expected_epoch: given(a, "expected_epoch")? }
+        "TranscriptView" => .TranscriptView { level: given(a, "level")?, speed: given(a, "speed")? }
+        "TranscriptText" => .TranscriptText { timed: given(a, "timed")?, expected_epoch: given(a, "expected_epoch")? }
+        "SaveTranscript" => .SaveTranscript { path: given(a, "path")?, timed: given(a, "timed")?, replace_existing: given(a, "replace_existing")?, expected_epoch: given(a, "expected_epoch")? }
+        "ChapterList" => .ChapterList
+        "SpeechLanguage" => .SpeechLanguage
+        "CutWords" => .CutWords { key: given(a, "key")?, delete: pairs(a, "delete")?, hesitations: given(a, "hesitations")?, level: given(a, "level")?, expected_epoch: given(a, "expected_epoch")? }
+        "RemovePauses" => .RemovePauses { key: given(a, "key")?, level: given(a, "level")?, only: given(a, "only")?, hesitations: given(a, "hesitations")?, sped: given(a, "sped")?, speed: given(a, "speed")?, expected_epoch: given(a, "expected_epoch")? }
+        "RemoveRetakes" => .RemoveRetakes { key: given(a, "key")?, level: given(a, "level")?, speed: given(a, "speed")?, expected_epoch: given(a, "expected_epoch")? }
+        "ChooseTake" => .ChooseTake { key: given(a, "key")?, group: given(a, "group")?, take: given(a, "take")?, level: given(a, "level")?, speed: given(a, "speed")?, expected_epoch: given(a, "expected_epoch")? }
+        "CutLevel" => .CutLevel
+        "SetCutLevel" => .SetCutLevel { level: given(a, "level")? }
+        "CorrectWords" => .CorrectWords { key: given(a, "key")?, corrections: given(a, "corrections")?, expected_epoch: given(a, "expected_epoch")? }
+        "RecordedClicks" => .RecordedClicks
+        "ZoomOnClicks" => .ZoomOnClicks { clip_ids: given(a, "clip_ids")?, fresh: given(a, "fresh")?, expected_epoch: given(a, "expected_epoch")? }
+        "StartZoomSuggestions" => .StartZoomSuggestions { expected_epoch: given(a, "expected_epoch")? }
+        "ApplyZooms" => .ApplyZooms { key: given(a, "key")?, zooms: given(a, "zooms")?, expected_epoch: given(a, "expected_epoch")? }
+        "FindBeats" => .FindBeats { clip_id: given(a, "clip_id")?, expected_epoch: given(a, "expected_epoch")? }
+        "BeatPlans" => .BeatPlans { clip_id: given(a, "clip_id")?, expected_epoch: given(a, "expected_epoch")? }
+        "CutToBeat" => .CutToBeat { clip_id: given(a, "clip_id")?, rhythm: given(a, "rhythm")?, keep_video_sound: given(a, "keep_video_sound")?, expected_epoch: given(a, "expected_epoch")? }
+        "ReelBounds" => .ReelBounds { id: given(a, "id")?, from: given(a, "from")?, to: given(a, "to")? }
+        "StartFindReels" => .StartFindReels { expected_epoch: given(a, "expected_epoch")? }
+        "StartMakeReels" => .StartMakeReels { ids: given(a, "ids")?, canvas: given(a, "canvas")?, finish: given(a, "finish")?, expected_epoch: given(a, "expected_epoch")? }
+        "ListPlugins" => .ListPlugins
+        "EffectIssues" => .EffectIssues
+        "PreviewPlugin" => .PreviewPlugin { id: given(a, "id")?, values: nz.mcp.json.copy(a, "values"), selection: given(a, "selection")?, playhead_us: given(a, "playhead_us")? }
+        "CancelPluginPreview" => .CancelPluginPreview
+        "RunPlugin" => .RunPlugin { id: given(a, "id")?, values: nz.mcp.json.copy(a, "values"), action: given(a, "action")?, selection: given(a, "selection")?, playhead_us: given(a, "playhead_us")?, expected_epoch: given(a, "expected_epoch")?, file: given(a, "file")? }
+        "RemovePlugin" => .RemovePlugin { id: given(a, "id")? }
+        "AllowPluginAccess" => .AllowPluginAccess { id: given(a, "id")?, key: given(a, "key")? }
+        "RevokePluginAccess" => .RevokePluginAccess { id: given(a, "id")? }
+        "ShowPluginFolder" => .ShowPluginFolder { id: given(a, "id")? }
+        "GalleryPlugins" => .GalleryPlugins { refresh: given(a, "refresh")? }
+        "GalleryPreview" => .GalleryPreview { id: given(a, "id")?, look: given(a, "look")? }
+        "InstallGalleryPlugin" => .InstallGalleryPlugin { id: given(a, "id")?, key: given(a, "key")?, replacing: given(a, "replacing")? }
+        "CancelGalleryInstall" => .CancelGalleryInstall
+        "StyleView" => .StyleView
+        "StyleAct" => .StyleAct { action: given(a, "action")? }
+        "StyleVersion" => .StyleVersion { index: given(a, "index")? }
+        "RewriteStyle" => .RewriteStyle { agent: given(a, "agent")?, model: given(a, "model")? }
+        "StyleIsOld" => .StyleIsOld
+        "StyleSettings" => .StyleSettings
+        "SetStyleSettings" => .SetStyleSettings { settings: given(a, "settings")? }
+        "StyleReadTimelines" => .StyleReadTimelines { paths: given(a, "paths")? }
+        "StyleCapcutDrafts" => .StyleCapcutDrafts { folder: given(a, "folder")? }
+        "CapcutDraftCover" => .CapcutDraftCover { path: given(a, "path")? }
+        "StyleUseLearned" => .StyleUseLearned { job_id: given(a, "job_id")? }
+        "TemplateView" => .TemplateView { job_id: given(a, "job_id")? }
+        "TemplatePreview" => .TemplatePreview { job_id: given(a, "job_id")?, leave_out: given(a, "leave_out")? }
+        "TemplateAddToStyle" => .TemplateAddToStyle { job_id: given(a, "job_id")?, leave_out: given(a, "leave_out")?, seen: given(a, "seen")? }
+        "TemplateForProject" => .TemplateForProject { job_id: given(a, "job_id")?, leave_out: given(a, "leave_out")? }
+        "CancelJob" => .CancelJob { id: given(a, "id")? }
+        "ApplyEdits" => .ApplyEdits { cmds: given(a, "cmds")?, coalesce: given(a, "coalesce")?, expected_revision: given(a, "expected_revision")?, expected_speech_layout_key: given(a, "expected_speech_layout_key")?, timeline_id: given(a, "timeline_id")?, expected_epoch: given(a, "expected_epoch")? }
+        "ImportMedia" => .ImportMedia { paths: given(a, "paths")?, expected_epoch: given(a, "expected_epoch")? }
+        "Undo" => .Undo { expected_epoch: given(a, "expected_epoch")?, steps: given(a, "steps")? }
+        "OpenProject" => .OpenProject { path: given(a, "path")?, read_only: given(a, "read_only")?, allow_servers: given(a, "allow_servers")? }
+        _ => fail failed("the driver does not ask $name")
+    }
+}
+
+priv fn size_of(p: nz.app.api.Picture) -> nz.serde.Value { nz.mcp.json.object([("width", nz.mcp.json.count(p.width.to_u64())), ("height", nz.mcp.json.count(p.height.to_u64()))]) }
+
+/// The answer for a test: `{"value"}` or `{"error"}`.
+fn told_answer(answer: nz.app.api.Answer) -> str {
+    let said = match answer {
+        .Failed { message } => return told_error(message)
+        .Done => nz.serde.Value.Null
+        .StartExports(id) | .StartVoiceDownload(id) | .StartSpeechPreview(id) | .StartSpeech(id) | .StartOwnVoiceDownload(id)
+        | .StartOwnVoice(id) | .VoiceoverOpen(id) | .StartRecap(id) | .StartCaptions(id) | .StartReframe(id) | .StartSplitSound(id)
+        | .StartFollow(id) | .StartFaceCheck(id) | .StartSpeechSetup(id) | .StartVisionModels(id) | .StartTranscript(id)
+        | .StartStyleLearning(id) | .StartTimelineLearning(id) | .StartTemplateLearning(id) | .StartCoverPick(id) | .StartCoverMask(id)
+        | .StartCoverExport(id) | .TranscriptText(id) | .StartZoomSuggestions(id) | .StartFindReels(id) | .StartMakeReels(id) => nz.mcp.json.text(id)
+        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .Undo(snap) | .OpenProject(snap) => snap.json()
+        .ScreenRecordStop(snap) | .VoiceoverRecordStop(snap) => if snap is .Some(s) { s.json() } else { nz.serde.Value.Null }
+        .PreviewPlugin(it) | .RunPlugin(it) => it.clone()
+        .SoundLibrary(it) => nz.mcp.json.of(it)
+        .SoundDownloaded(it) => nz.mcp.json.of(it)
+        .SoundMake(it) => nz.mcp.json.of(it)
+        .SoundSearch(it) => nz.mcp.json.of(it)
+        .SoundLink(it) => nz.mcp.json.of(it)
+        .YtdlpDownloaded(it) => nz.mcp.json.of(it)
+        .ConfirmYoutubeRights(it) => nz.mcp.json.of(it)
+        .SoundPreview(it) => nz.mcp.json.of(it)
+        .SoundCredits(it) => nz.mcp.json.of(it)
+        .SoundSettings(it) => nz.mcp.json.of(it)
+        .SetSoundSettings(it) => nz.mcp.json.of(it)
+        .YoutubeVideoLink(it) => nz.mcp.json.of(it)
+        .YoutubeVideoFetch(it) => nz.mcp.json.of(it)
+        .YoutubePreviewError(it) => nz.mcp.json.of(it)
+        .ScreenWindows(it) => nz.mcp.json.of(it)
+        .ScreenRecording(it) => nz.mcp.json.of(it)
+        .ScreenRecordStart(it) => nz.mcp.json.of(it)
+        .Voices(it) => nz.mcp.json.of(it)
+        .VoiceSample(it) => nz.mcp.json.of(it)
+        .RemoveVoice(it) => nz.mcp.json.of(it)
+        .SpeechPlay(it) => nz.mcp.json.of(it)
+        .NoVoiceFor(it) => nz.mcp.json.of(it)
+        .SpeechCaptioned(it) => nz.mcp.json.of(it)
+        .OwnVoiceText(it) => nz.mcp.json.of(it)
+        .OwnVoiceSetup(it) => nz.mcp.json.of(it)
+        .VoiceoverState(it) => nz.mcp.json.of(it)
+        .SuggestBroll(it) => nz.mcp.json.of(it)
+        .SourcePreviewOpen(it) => nz.mcp.json.of(it)
+        .OpenSample(it) => nz.mcp.json.of(it)
+        .SampleRun(it) => nz.mcp.json.of(it)
+        .RecapInfo(it) => nz.mcp.json.of(it)
+        .StemsMissing(it) => nz.mcp.json.of(it)
+        .SpeechModels(it) => nz.mcp.json.of(it)
+        .RemoveSpeechModel(it) => nz.mcp.json.of(it)
+        .SpeechSetup(it) => nz.mcp.json.of(it)
+        .SpeechCardNotice(it) => nz.mcp.json.of(it)
+        .VisionModels(it) => nz.mcp.json.of(it)
+        .ExportModels(it) => nz.mcp.json.of(it)
+        .TranscriptView(it) => nz.mcp.json.of(it)
+        .ChapterList(it) => nz.mcp.json.of(it)
+        .SpeechLanguage(it) => nz.mcp.json.of(it)
+        .CutWords(it) => nz.mcp.json.of(it)
+        .RemovePauses(it) => nz.mcp.json.of(it)
+        .RemoveRetakes(it) => nz.mcp.json.of(it)
+        .ChooseTake(it) => nz.mcp.json.of(it)
+        .CutLevel(it) => nz.mcp.json.of(it)
+        .SetCutLevel(it) => nz.mcp.json.of(it)
+        .CorrectWords(it) => nz.mcp.json.of(it)
+        .RecordedClicks(it) => nz.mcp.json.of(it)
+        .ZoomOnClicks(it) => nz.mcp.json.of(it)
+        .ApplyZooms(it) => nz.mcp.json.of(it)
+        .FindBeats(it) => nz.mcp.json.of(it)
+        .BeatPlans(it) => nz.mcp.json.of(it)
+        .CutToBeat(it) => nz.mcp.json.of(it)
+        .ReelBounds(it) => nz.mcp.json.of(it)
+        .ListPlugins(it) => nz.mcp.json.of(it)
+        .EffectIssues(it) => nz.mcp.json.of(it)
+        .GalleryPlugins(it) => nz.mcp.json.of(it)
+        .InstallGalleryPlugin(it) => nz.mcp.json.of(it)
+        .StyleView(it) => nz.mcp.json.of(it)
+        .StyleAct(it) => nz.mcp.json.of(it)
+        .StyleVersion(it) => nz.mcp.json.of(it)
+        .RewriteStyle(it) => nz.mcp.json.of(it)
+        .StyleIsOld(it) => nz.mcp.json.of(it)
+        .StyleSettings(it) => nz.mcp.json.of(it)
+        .SetStyleSettings(it) => nz.mcp.json.of(it)
+        .StyleReadTimelines(it) => nz.mcp.json.of(it)
+        .StyleCapcutDrafts(it) => nz.mcp.json.of(it)
+        .StyleUseLearned(it) => nz.mcp.json.of(it)
+        .TemplateView(it) => nz.mcp.json.of(it)
+        .TemplatePreview(it) => nz.mcp.json.of(it)
+        .TemplateAddToStyle(it) => nz.mcp.json.of(it)
+        .TemplateForProject(it) => nz.mcp.json.of(it)
+        .ImportMedia(it) => nz.mcp.json.of(it)
+        .GalleryPreview(p) => size_of(p)
+        .CapcutDraftCover(p) => if p is .Some(shown) { size_of(shown) } else { nz.serde.Value.Null }
+        .CoverView(it) => nz.mcp.json.object([("width", nz.mcp.json.count(it.0.width.to_u64())), ("timeUs", nz.mcp.json.int(it.0.time_us)), ("maskMissing", nz.mcp.json.flag(it.0.mask_missing)), ("picture", size_of(it.1))])
+        .YoutubeFilmstrip(strip) => nz.mcp.json.object([("picture", size_of(strip.picture)), ("frameWidth", nz.mcp.json.count(strip.frame_width.to_u64())), ("intervalUs", nz.mcp.json.int(strip.interval_us)), ("count", nz.mcp.json.count(strip.count.to_u64()))])
+        _ => nz.mcp.json.text("answered")
+    }
+    value(said)
+}
+
+/// An event for a test, by its name; none for those the state says already.
+fn told_event(event: nz.app.api.Event) -> Option<(str, nz.serde.Value)> {
+    .Some(match event {
+        .Job { job } => ("Job", nz.mcp.json.of(job))
+        .ProjectChanged { snapshot } => ("ProjectChanged", nz.mcp.json.count(snapshot.revision))
+        .TranscriptsChanged => ("TranscriptsChanged", nz.serde.Value.Null)
+        .AudioReady { asset_id } => ("AudioReady", nz.mcp.json.text(asset_id))
+        .RunChanged { label } => ("RunChanged", nz.mcp.json.or_null(label))
+        .RunSummary { run_id, changes, changed, cut } => ("RunSummary", nz.mcp.json.object([("runId", nz.mcp.json.text(run_id)), ("changes", nz.mcp.json.of(changes)), ("changed", nz.mcp.json.flag(changed)), ("cut", nz.mcp.json.flag(cut))]))
+        .ModelQuestion { kind, question } => ("ModelQuestion", nz.mcp.json.object([("kind", nz.mcp.json.text("$kind")), ("id", if question is .Some(q) { nz.mcp.json.text(q.id) } else { nz.serde.Value.Null })]))
+        .SpeechHeard { words } => ("SpeechHeard", nz.mcp.json.of(words))
+        .StylePair { result } => ("StylePair", nz.mcp.json.of(result))
+        .StyleTimeline { result } => ("StyleTimeline", nz.mcp.json.object([("learned", nz.mcp.json.texts(result.learned)), ("skipped", nz.mcp.json.texts([one.1.clone() for one in result.skipped])), ("error", nz.mcp.json.or_null(result.error))]))
+        .StyleChanged => ("StyleChanged", nz.serde.Value.Null)
+        .CutLevelChanged => ("CutLevelChanged", nz.serde.Value.Null)
+        .PluginsChanged => ("PluginsChanged", nz.serde.Value.Null)
+        .Progress { of, id, progress } => ("Progress", nz.mcp.json.object([("of", nz.mcp.json.text(of)), ("id", nz.mcp.json.text(id)), ("progress", nz.serde.Value.Float(progress.to_f64()))]))
+        .SoundPreviewEnded { id } => ("SoundPreviewEnded", nz.mcp.json.text(id))
+        .Transport { of, transport } => if of is .Project { return .None } else { ("Transport", nz.mcp.json.object([("of", nz.mcp.json.text("$of")), ("playing", nz.mcp.json.flag(transport.playing)), ("tUs", nz.mcp.json.int(transport.t_us))])) }
+        .EngineError { of, message } => ("EngineError", nz.mcp.json.object([("of", nz.mcp.json.text("$of")), ("message", nz.mcp.json.or_null(message))]))
+        .VoiceoverLevel { .. } => ("VoiceoverLevel", nz.serde.Value.Null)
+        .VoiceoverMicrophoneLost => ("VoiceoverMicrophoneLost", nz.serde.Value.Null)
+        .ScreenRecordingEnded => ("ScreenRecordingEnded", nz.serde.Value.Null)
+        _ => return .None
+    })
+}

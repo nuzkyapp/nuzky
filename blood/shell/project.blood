@@ -11,7 +11,7 @@ linear struct Opened {
 }
 
 fn Held.release(move h: Held) needs { nz.mcp.Host } {
-    let Held { listener, stopped } = move h
+    let Held { listener, stopped, .. } = move h
     if move listener is .Some(l) { std.sys.Thread.join(move nz.mcp.ipc.Listener.close(move l)) }
     std.sync.Shared.release_atomic(move stopped)
 }
@@ -113,12 +113,13 @@ pub fn snapshot(p: nz.app.jobs.Project, move select: Vec<str>) -> nz.session.Sna
     p.host.session.snapshot(move select, p.bridge_error)?
 }
 
-/// Lets go of a project: its jobs are stopped, and it closes once they ended.
+/// Lets go of a project: its jobs are stopped, and it closes once they ended. Edits waiting to be learned are learned now.
 fn let_go(closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>, move p: nz.app.jobs.Project, move h: Held, move also: Option<std.sys.Thread<()>>) needs { nz.mcp.Host } {
     raise(h.stopped, true)
     let nz.app.jobs.Project { host, path, .. } = move p
-    let Held { listener, stopped } = move h
+    let Held { listener, stopped, learn_at } = move h
     let threads = std.Vec.new_linear<std.sys.Thread<()>>()
+    if learn_at is .Some(_) { if move nz.app.style.learn_edits(host) is .Some(t) { threads.push_linear(move t) } }
     if move also is .Some(t) { threads.push_linear(move t) }
     if move listener is .Some(l) { threads.push_linear(nz.mcp.ipc.Listener.close(move l)) }
     std.sync.Shared.release_atomic(move stopped)
@@ -224,6 +225,7 @@ fn App.start_pump(a: App, move events: std.sync.Channel<nz.session.SessionEvent>
 
 /// Keeps a thread that ends by itself, to be joined once it has.
 fn App.leave(a: App, move thread: std.sys.Thread<()>) {
+    let _ = still_closing(a.closing, "")
     let threads = std.Vec.new_linear<std.sys.Thread<()>>()
     threads.push_linear(move thread)
     a.closing.with_mutex({ mut all => all.push_linear(Closing { path: "", threads: move threads }) })
@@ -245,6 +247,7 @@ priv fn pumps(move p: Pump) needs { Around } {
         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
     } {
         while !is_up(stopped) {
+            app.learn_when_due(stopped)
             match events.recv_timeout(100_000_000) {
                 .Ok(event) => if !app.follow(event, epoch) { break }
                 .Err(why) => if !(why is .Timeout) { break }
@@ -253,6 +256,24 @@ priv fn pumps(move p: Pump) needs { Around } {
         std.sync.Channel.release(move events)
         std.sync.Shared.release_atomic(move stopped)
         App.release(move app)
+    }
+}
+
+/// Learns from the person's edits of an AI's cut once they rested for a while.
+priv fn App.learn_when_due(a: App, stopped: std.sync.Shared<std.sync.Atomic<bool>>) needs { Working } {
+    let now = std.sys.Clock.now()
+    let due = a.held.with_mutex({ mut h =>
+        let is_due = !is_up(stopped) && h.learn_at is .Some(at) && at <= now
+        if is_due { h.learn_at = .None }
+        is_due
+    })
+    if !due { return }
+    match move try a.host() {
+        .Ok(host) => {
+            if move nz.app.style.learn_edits(host) is .Some(thread) { a.leave(move thread) }
+            nz.session.host.Host.release(move host)
+        }
+        .Err(why) => std.Log.warn("Cannot learn from the edits: ${why.full()}")
     }
 }
 
@@ -267,6 +288,10 @@ priv fn App.follow(a: App, event: nz.session.SessionEvent, epoch: str) -> bool n
         .TranscriptsChanged => a.events.emit(.TranscriptsChanged)
         .Changed { origin, .. } => {
             let told = origin is .User | .Opened
+            if origin is .User | .Undo | .Redo | .Restore {
+                let at = std.sys.Clock.now() + nz.app.style.LEARN_AFTER.ns.to_u64()
+                a.held.with_mutex({ mut h => { h.learn_at = .Some(at) } })
+            }
             let now = a.open.with_mutex({ mut p =>
                 if p.epoch != epoch { return Option<nz.model.Project>.None }
                 let snap: Option<nz.session.Snapshot> = try snapshot(p, [])
@@ -281,7 +306,7 @@ priv fn App.follow(a: App, event: nz.session.SessionEvent, epoch: str) -> bool n
             a.prepare_media(project)
         }
         .Saved { revision, error } => a.events.emit(.Saved { revision, error: error.clone() })
-        .RunSummary { changes, step, changed, .. } => a.events.emit(.RunSummary { run_id: step.clone(), changes: changes.clone(), changed, cut: false })
+        .RunSummary { changes, step, changed, .. } => a.tell_run(step, epoch, changes, changed)
         .Tool { name } => a.events.emit(.AgentTool { name: name.clone() })
         .Run(run) => {
             let label: Option<str> = if run is .Some(r) { .Some(r.label.clone()) } else { .None }
@@ -296,7 +321,7 @@ priv fn App.follow(a: App, event: nz.session.SessionEvent, epoch: str) -> bool n
     a.is_open(epoch)
 }
 
-priv fn App.is_open(a: App, epoch: str) -> bool { a.open.with_mutex({ mut p => p.epoch == epoch }) }
+fn App.is_open(a: App, epoch: str) -> bool { a.open.with_mutex({ mut p => p.epoch == epoch }) }
 
 priv fn label_of(kind: str) -> str {
     match kind {

@@ -2,7 +2,7 @@
 namespace nz.app.cover
 
 /// One frame worth a cover, for the filmstrip of the cover editor.
-@derive(Eq, Show) pub struct CoverCandidate {
+@derive(nz.serde.Serde, Eq, Show) pub struct CoverCandidate {
     pub time_us: i64
     pub score: f32
     /// Each 0..1, higher is better: sharpness and exposure, and with a face eyes_open, mouth, facing, smile, framing_9x16
@@ -14,7 +14,7 @@ namespace nz.app.cover
 }
 
 /// What Pick for me found, as the `output` of its job: candidates best first.
-@derive(Eq, Show) pub struct CoverPick { pub format: nz.model.ThumbnailFormat, pub candidates: Vec<CoverCandidate> }
+@derive(nz.serde.Serde, Eq, Show) pub struct CoverPick { pub format: nz.model.ThumbnailFormat, pub candidates: Vec<CoverCandidate> }
 
 /// What finding and masking the person takes.
 pub bundle Finding = { nz.app.vision.Downloading }

@@ -39,7 +39,7 @@ pub fn add_edits(existing: Option<str>, move downloaded: Option<nz.model.Asset>,
     cmds
 }
 
-@derive(Copy, Eq, Show) pub struct SoundSettings { pub freesound: bool, pub has_key: bool, pub youtube_rights: bool }
+@derive(nz.serde.Serde, Copy, Eq, Show) pub struct SoundSettings { pub freesound: bool, pub has_key: bool, pub youtube_rights: bool }
 
 pub fn settings() -> SoundSettings needs { nz.mcp.sounds.Settling } {
     let settings = nz.mcp.sounds.settings()

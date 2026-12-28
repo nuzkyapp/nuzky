@@ -1,0 +1,287 @@
+/// Record screen in Media: the whole screen or one window, recorded by macOS's own `screencapture` into Nuzky's folder while the
+/// person works in another app, and added to the project's media when they stop. Only their click starts it, and macOS shows that
+/// the screen is being recorded. Where the pointer was and where it clicked is kept beside the recording (`nz.engine.pointer`),
+/// for zooms on the clicks.
+namespace nz.shell
+
+priv struct Recording {
+    child: nz.agent.Piped
+    path: str
+    shown: nz.app.api.ScreenRecording
+    /// How often each window was in front, for naming a recording of the whole screen after what it showed.
+    seen: std.sync.Shared<std.sync.Mutex<Vec<Front>>>
+    done: std.sync.Shared<std.sync.Atomic<bool>>
+    /// Follows the pointer until `done`.
+    pointer: std.sys.Thread<nz.engine.pointer.Pointer>
+}
+
+@derive(Eq) struct Front { app: str, title: str, times: u64 }
+
+/// A finished recording the project refused, kept until it is added or deleted.
+@derive(Eq) struct Unsaved { asset: nz.model.Asset, shown: nz.app.api.ScreenRecording }
+
+pub linear struct ScreenRecorder {
+    priv current: std.sync.Shared<std.sync.Mutex<Option<Recording>>>
+    priv unsaved: std.sync.Shared<std.sync.Mutex<Option<Unsaved>>>
+}
+
+fn ScreenRecorder.new() -> ScreenRecorder { ScreenRecorder { current: std.sync.Shared.new_mutex(Option<Recording>.None), unsaved: std.sync.Shared.new_mutex(Option<Unsaved>.None) } }
+
+fn ScreenRecorder.share(s: ScreenRecorder) -> ScreenRecorder { ScreenRecorder { current: s.current.share(), unsaved: s.unsaved.share() } }
+
+fn ScreenRecorder.release(move s: ScreenRecorder) needs { Working } {
+    let ScreenRecorder { current, unsaved } = move s
+    std.sync.Shared.release_mutex_with(move current) { move r => if move r is .Some(left) { let _ = finish(move left) } }
+    std.sync.Shared.release_mutex(move unsaved)
+}
+
+fn ScreenRecorder.recording(s: ScreenRecorder) -> bool { s.shown() is .Some(_) }
+
+fn ScreenRecorder.shown(s: ScreenRecorder) -> Option<nz.app.api.ScreenRecording> {
+    let running = s.current.with_mutex({ mut now => if now is .Some(r) { Option.Some(r.shown.clone()) } else { Option<nz.app.api.ScreenRecording>.None } })
+    if running is .Some(_) { return running }
+    s.unsaved.with_mutex({ mut left => if left is .Some(u) { Option.Some(u.shown.clone()) } else { Option<nz.app.api.ScreenRecording>.None } })
+}
+
+/// Stops the recording, as quitting does, and deletes it: it was never added to a project.
+fn ScreenRecorder.quit(s: ScreenRecorder) needs { Working } {
+    let running = s.current.with_mutex({ mut now => std.mem.replace(mut now, .None) })
+    if move running is .Some(r) { delete(finish(move r).0) }
+    if s.unsaved.with_mutex({ mut left => std.mem.replace(mut left, .None) }) is .Some(u) { delete(u.asset.path) }
+}
+
+/// Deletes a recording and its pointer.
+priv fn delete(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+    std.sys.Fs.remove(nz.engine.pointer.sidecar(path)) ?? ()
+}
+
+priv const RECORDING_ALREADY: str = "RECORDING: the screen is already being recorded"
+priv const SCREEN_REFUSED: str = "SCREEN_PERMISSION: Allow Nuzky in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and open Nuzky again."
+priv const SCREEN_SETTINGS: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+priv const NOT_RECORDED: str = "The screen could not be recorded. Check that Nuzky may record the screen in System Settings › Privacy & Security."
+priv const NOTHING_RECORDED: str = "Nothing was recorded. Check that Nuzky may record the screen in System Settings › Privacy & Security."
+
+/// What stands in for `screencapture` in tests, which needs no permission.
+priv fn App.stand_in(a: App, name: str) -> Option<str> needs { nz.sys.Vars } { if a.driven { nz.sys.Vars.var(name) } else { .None } }
+
+/// The first time, macOS asks the person whether Nuzky may record the screen; later the settings open.
+priv fn App.may_record(a: App) needs { Working } fails { nz.model.Error } {
+    if a.stand_in("NUZKY_SCREENCAPTURE") is .Some(_) { return }
+    if a.driven { fail failed(SCREEN_REFUSED) }
+    if Native.may_record() { return }
+    if !Native.ask_to_record() { a.open_outside(SCREEN_SETTINGS) ?? () }
+    fail failed(SCREEN_REFUSED)
+}
+
+/// The windows of other apps, frontmost first. Asking for them is where macOS first asks the person to allow recording, before
+/// they pick what to record.
+fn App.screen_windows(a: App) -> Vec<nz.app.api.ScreenWindow> needs { Working } fails { nz.model.Error } {
+    a.may_record()?
+    windows()
+}
+
+/// Smaller ones are no windows to record.
+priv const SMALLEST_WINDOW: f64 = 100.0
+
+/// Ordinary windows of other apps. Their titles are empty until Nuzky may record the screen: macOS hides them before that.
+fn windows() -> Vec<nz.app.api.ScreenWindow> needs { Native, std.sys.Process } {
+    let own = std.sys.Process.pid().to_i64()
+    let out: Vec<nz.app.api.ScreenWindow> = []
+    for i in 0..Native.windows() {
+        let (layer, pid, id): (i64, i64, i64) = (0, 0, 0)
+        let (w, h): (f64, f64) = (0.0, 0.0)
+        if !Native.window(i, mut layer, mut pid, mut id, mut w, mut h) { continue }
+        let app = window_text(i, false)
+        if layer == 0 && pid != own && w >= SMALLEST_WINDOW && h >= SMALLEST_WINDOW && !app.is_empty() { out.push(.{ id: id.to_u32(), app, title: window_text(i, true) }) }
+    }
+    out
+}
+
+priv fn window_text(i: u64, title: bool) -> str needs { Native } {
+    let out = Vec.filled<u8>(1024, 0)
+    let n = Native.window_text(i, title, mut out.slice_mut(0, 1024))
+    std.text.from_utf8_lossy(out.view_of()[0..std.num.min(n, 1024)])
+}
+
+/// The recording starts this long after `screencapture` does, as measured on macOS 27 on an M-series Mac.
+priv const FIRST_FRAME_NS: u64 = 120_000_000
+/// A refusal, such as a window that closed, comes at once.
+priv const REFUSED_WITHIN_NS: u64 = 600_000_000
+
+/// Starts recording the whole screen, or `window`, until `ScreenRecordStop`. When it ends by itself, such as from the system's own
+/// Stop, `ScreenRecordingEnded` says so.
+fn App.start_recording(a: App, window: Option<nz.app.api.ScreenWindow>) -> nz.app.api.ScreenRecording needs { Working } fails { nz.model.Error } {
+    a.may_record()?
+    if a.panels.screen.recording() { fail failed(RECORDING_ALREADY) }
+    a.panels.screen.current.with_mutex({ mut now =>
+        if now is .Some(_) { fail failed(RECORDING_ALREADY) }
+        let started = a.record(window)?
+        let shown = started.shown.clone()
+        let none = std.mem.replace(mut now, .Some(move started))
+        if move none is .Some(r) { let _ = finish(move r) }
+        shown
+    })
+}
+
+priv fn App.record(a: App, window: Option<nz.app.api.ScreenWindow>) -> Recording needs { Working } fails { nz.model.Error } {
+    let folder = nz.session.files.join(nz.session.store.data_dir(), "recordings")
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.session.files.io(e) }
+    let path = nz.session.files.join(folder, "screen-${nz.model.edit.Ids.new_id()}.mov")
+    let command = nz.agent.user_command(a.stand_in("NUZKY_SCREENCAPTURE") ?? "/usr/sbin/screencapture")
+    command.add(["-x", "-v"])
+    // Without its shadow, the picture is the window, so the pointer can be placed on it.
+    if window is .Some(w) { command.add(["-o", "-l${w.id}"]) }
+    command.add([path.clone()])
+    let child = nz.agent.Piped.start(command, true) catch { e => fail failed("Nuzky could not start recording the screen (${nz.session.files.io(e).message})") }
+    let first_frame = std.sys.Clock.now() + FIRST_FRAME_NS
+    let until = std.sys.Clock.now() + REFUSED_WITHIN_NS
+    while std.sys.Clock.now() < until {
+        if child.exit() is .Some(_) {
+            let (out, said) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+            while child.errors { child.read(mut out, mut said, 50) }
+            nz.agent.Piped.close(move child)
+            std.sys.Fs.remove(path) ?? ()
+            let why = nz.unicode.trim(std.text.from_utf8_lossy(said.view_of())).to_owned()
+            fail failed(if why.is_empty() { NOT_RECORDED } else { "The screen could not be recorded: $why" })
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let shown = nz.app.api.ScreenRecording { started_ms: std.sys.Clock.wall().ns.to_f64() / 1e6, window: window.clone(), ended: false }
+    let done = std.sync.Shared.new_atomic(false)
+    let follow = Following { first_frame, window: if window is .Some(w) { .Some(w.id) } else { .None }, stand_in: a.stand_in("NUZKY_FAKE_POINTER"), done: done.share() }
+    match move std.sys.Thread.spawn(move follow, .{ name: .Some("screen-pointer") }, { move f => follow_pointer(move f) }) {
+        .Ok(pointer) => {
+            a.send_quietly("screen-watch", .WatchScreen { done: done.share() })
+            Recording { child: move child, path, shown, seen: std.sync.Shared.new_mutex(Vec.new<Front>()), done: move done, pointer: move pointer }
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Following { done: unused, .. } = move arg
+            std.sync.Shared.release_atomic(move unused)
+            std.sync.Shared.release_atomic(move done)
+            nz.agent.Piped.kill(move child)
+            std.sys.Fs.remove(path) ?? ()
+            fail nz.session.files.io(error)
+        }
+    }
+}
+
+/// Once a second: which window is in front, and whether the recording ended by itself.
+fn App.watch_screen(a: App, move done: std.sync.Shared<std.sync.Atomic<bool>>) needs { Working } {
+    while !is_up(done) {
+        let front = windows()
+        let ended = a.panels.screen.current.with_mutex({ mut now =>
+            let running = std.mem.replace(mut now, .None)
+            let .Some(r) = move running else { return true }
+            if !front.is_empty() { r.seen.with_mutex({ mut seen => saw(mut seen, front[0]) }) }
+            let over = r.child.exit() is .Some(_)
+            let none = std.mem.replace(mut now, .Some(move r))
+            if move none is .Some(other) { let _ = finish(move other) }
+            over
+        })
+        if ended {
+            a.events.emit(.ScreenRecordingEnded)
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    std.sync.Shared.release_atomic(move done)
+}
+
+fn saw(mut seen: Vec<Front>, front: nz.app.api.ScreenWindow) {
+    for one in mut seen { if one.app == front.app && one.title == front.title { one.times += 1; return } }
+    seen.push(.{ app: front.app.clone(), title: front.title.clone(), times: 1 })
+}
+
+priv const FINISH_WITHIN_NS: u64 = 20_000_000_000
+
+/// Ends `screencapture` with Ctrl+C so it finishes the file, or kills it when it does not. Answers the file, the pointer kept
+/// while it recorded and what it was named after. On macOS 27 a key on its input no longer ends it, and it records on.
+priv fn finish(move r: Recording) -> (str, nz.engine.pointer.Pointer, str) needs { std.sys.Process, std.sys.Clock, nz.sys.Machine } {
+    let Recording { child, path, shown, seen, done, pointer } = move r
+    raise(done, true)
+    if child.exit() is .None { nz.agent.signal(child.pid, false) }
+    let until = std.sys.Clock.now() + FINISH_WITHIN_NS
+    let ended = false
+    while !ended && std.sys.Clock.now() < until {
+        ended = child.exit() is .Some(_)
+        if !ended { std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    if ended { nz.agent.Piped.close(move child) } else { nz.agent.Piped.kill(move child) }
+    let followed = std.sys.Thread.join(move pointer)
+    std.sync.Shared.release_atomic(move done)
+    let name = seen.with_mutex({ mut all => recording_name(shown.window, all) })
+    std.sync.Shared.release_mutex(move seen)
+    (path, followed, name)
+}
+
+priv fn window_name(app: str, title: str) -> str {
+    let shown = nz.unicode.trim(title)
+    if shown.is_empty() || shown == app { app.clone() } else { "$app · $shown" }
+}
+
+/// What the recording showed: the window recorded, else the window in front most of the time.
+fn recording_name(window: Option<nz.app.api.ScreenWindow>, seen: Vec<Front>) -> str {
+    if window is .Some(w) { return window_name(w.app, w.title) }
+    let best: Option<(str, u64)> = .None
+    for one in seen {
+        let times: u64 = 0
+        for other in seen { if other.app == one.app { times += other.times } }
+        let better = if best is .Some(b) { times > b.1 || times == b.1 && one.app < b.0 } else { true }
+        if better { best = .Some((one.app.clone(), times)) }
+    }
+    let .Some((app, _)) = best else { return "Screen recording" }
+    let title: Option<(str, u64)> = .None
+    for one in seen {
+        if one.app != app { continue }
+        let better = if title is .Some(t) { one.times > t.1 || one.times == t.1 && one.title < t.0 } else { true }
+        if better { title = .Some((one.title.clone(), one.times)) }
+    }
+    window_name(app, if title is .Some(t) { t.0 } else { "" })
+}
+
+/// The recorded file as an asset named after what it showed; none when nothing was recorded.
+priv fn recorded(move r: Recording) -> Option<Unsaved> needs { Working } {
+    let shown = nz.app.api.ScreenRecording { ended: true, ..r.shown.clone() }
+    let (path, pointer, name) = finish(move r)
+    let found = try nz.engine.media.probe(path, nz.model.edit.Ids.new_id())
+    if found is .Ok(asset) && asset.kind is .Video {
+        // Without its pointer the recording is still a recording, only without zooms on its clicks.
+        if !pointer.moves.is_empty() && (try pointer.save(path)) is .Err(_) { std.sys.Fs.remove(nz.engine.pointer.sidecar(path)) ?? () }
+        return .Some(Unsaved { asset: nz.model.Asset { name, ..asset.clone() }, shown })
+    }
+    std.sys.Fs.remove(path) ?? ()
+    .None
+}
+
+/// Stops the recording. `keep` adds it to the project's media as one undo step; otherwise it is deleted. With `take_shape` a project
+/// still empty takes the recording's shape in the same step. When the project refuses it, as while the AI edits, it is kept for
+/// another Stop.
+fn App.stop_recording(a: App, keep: bool, take_shape: bool, epoch: Option<str>) -> Option<nz.session.Snapshot> needs { Working } fails { nz.model.Error } {
+    let running = a.panels.screen.current.with_mutex({ mut now => std.mem.replace(mut now, .None) })
+    let was_running = running is .Some(_)
+    let left = if move running is .Some(r) { recorded(move r) } else { a.panels.screen.unsaved.with_mutex({ mut u => std.mem.replace(mut u, .None) }) }
+    let .Some(unsaved) = left else {
+        if keep && was_running { fail failed(NOTHING_RECORDED) }
+        return .None
+    }
+    if !keep {
+        delete(unsaved.asset.path)
+        return .None
+    }
+    let edits: Vec<nz.model.edit.EditCmd> = [.AddAssets { assets: [unsaved.asset.clone()] }]
+    if take_shape && (try a.project()) is .Ok(open) {
+        if nz.session.store.first_canvas(open, unsaved.asset) is .Some(shape) { edits.push(shape.clone()) }
+    }
+    match try a.edit(edits, .None, nz.session.Expect {}, epoch) {
+        .Ok(snap) => {
+            a.prepare_media(snap.project)
+            .Some(snap)
+        }
+        .Err(why) => {
+            a.panels.screen.unsaved.with_mutex({ mut u => { u = .Some(unsaved.clone()) } })
+            fail why.clone()
+        }
+    }
+}

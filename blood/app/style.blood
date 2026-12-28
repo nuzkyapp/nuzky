@@ -4,10 +4,10 @@
 namespace nz.app.style
 
 /// A raw recording and the finished video the creator cut from it.
-@derive(Eq) pub struct StylePair { pub recording: str, pub cut: str }
+@derive(nz.serde.Serde, Eq) pub struct StylePair { pub recording: str, pub cut: str }
 
 /// How one pair of a style learning job ended, sent as `style-pair`.
-@derive(Eq) pub struct StylePairResult {
+@derive(nz.serde.Serde, Eq) pub struct StylePairResult {
     pub job_id: str
     pub index: u64
     /// The share of the finished video's speech found in the recording.

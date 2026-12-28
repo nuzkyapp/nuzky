@@ -1,0 +1,45 @@
+/// The recap of an edit: what it would show, its export, and the count of what a run of an agent cut.
+namespace nz.shell
+
+fn App.recap_info(a: App, run_id: Option<str>, epoch: Option<str>) -> nz.app.recap.RecapInfo needs { Working } fails { nz.model.Error } {
+    let host = a.host(epoch)?
+    defer nz.session.host.Host.release(move host)
+    nz.app.recap.info(host, run_id)?
+}
+
+fn App.start_recap(a: App, out: str, run_id: Option<str>, options: nz.engine.recap.RecapOptions, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    nz.app.export.check_destination(out, options.replace_existing)?
+    let host = a.host(epoch)?
+    defer nz.session.host.Host.release(move host)
+    let (recap, _) = nz.app.recap.build(host, run_id)?
+    nz.app.recap.check_sources(recap, host.session.state()?.project, out)?
+    if !options.replace_credits { nz.app.export.check_credits(recap.after, out)? }
+    a.open.with_mutex({ mut p => same(p, .Some(host.session.stamp().session_epoch))? })
+    a.start_job("recap", .{ id: new_job("export"), kind: "export", label: "Exporting ${name_of(out)}", work: .Recap { recap, out: out.clone(), options } }, "An export is already running", "Starting the export")?
+}
+
+fn App.write_recap(a: App, move recap: nz.engine.recap.Recap, out: str, options: nz.engine.recap.RecapOptions, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let note = nz.app.recap.render(move recap, a.cache, out, options, stop, { at, phase => progress.at(at, phase) }, { => a.refresh_people() })?
+    progress.note(note)
+    out.clone()
+}
+
+/// Says at once that a run ended with `changes`, and a moment later also what its cut removed, which reads the history and the
+/// transcripts and must not hold up the end of the run.
+fn App.tell_run(a: App, run_id: str, epoch: str, changes: Vec<nz.session.summary.RunChange>, changed: bool) needs { Working } {
+    let count = nz.app.recap.Count.start(a.state, run_id)
+    a.events.emit(.RunSummary { run_id: run_id.clone(), changes: changes.clone(), changed, cut: false })
+    a.send_quietly("run-count", .Count { count, run_id: run_id.clone(), epoch: epoch.clone(), changes: changes.clone(), changed })
+}
+
+/// Another project opened meanwhile has its own runs.
+fn App.count_run(a: App, count: nz.app.recap.Count, run_id: str, epoch: str, changes: Vec<nz.session.summary.RunChange>, changed: bool) needs { Working } {
+    let opened = try a.host(.Some(epoch.clone()))
+    let host = match move opened { .Ok(host) => move host, .Err(_) => return }
+    let counted = try nz.app.recap.run_changes(host, run_id, changes.clone())
+    nz.session.host.Host.release(move host)
+    match counted {
+        .Ok((lines, cut)) => if a.is_open(epoch) { count.tell(a.state, a.events, .RunSummary { run_id: run_id.clone(), changes: lines.clone(), changed, cut }) }
+        .Err(why) => std.Log.warn("Cannot count what run $run_id cut: ${why.full()}")
+    }
+}

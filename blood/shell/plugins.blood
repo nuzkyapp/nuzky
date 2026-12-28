@@ -1,0 +1,175 @@
+/// The plugins of the person, their previews and runs, and the gallery they come from.
+namespace nz.shell
+
+fn plugins_folder() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } { nz.mcp.plugins.dir()? }
+
+/// The plugin effects on the open project's clips that this computer draws without, and why.
+fn App.effect_issues(a: App) -> Vec<nz.engine.plugin_effects.EffectIssue> needs { Working } fails { nz.model.Error } { nz.engine.plugin_effects.issues(a.project()?) }
+
+/// What a run of the plugin with these values would do. Another preview stops this one. The rows and tools come also with an
+/// error, so the panel can offer them again when a chosen one is gone.
+fn App.preview_plugin(a: App, asked: nz.mcp.plugins.Asked) -> nz.serde.Value needs { Working } fails { nz.model.Error } {
+    a.stop_errands("plugin-preview")
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    let preview = a.errand(new_job("plugin-preview"), "The plugin is already being previewed", { stop => stop.with({ s => try nz.mcp.plugins.dry_run_in_app(host, asked, s) }) })?
+    let valid = nz.mcp.json.yes(preview, "valid")
+    let project = if valid { nz.mcp.json.copy(preview, "project") } else { nz.serde.Value.Null }
+    if valid { with_safe_area(mut project)? }
+    nz.mcp.json.object([
+        ("project", project), ("error", if valid { nz.serde.Value.Null } else { nz.mcp.json.copy(preview, "error") }),
+        ("items", nz.mcp.json.copy(preview, "items")), ("tools", nz.mcp.json.copy(preview, "tools")),
+    ])
+}
+
+/// As the snapshot draws it, so the app compares the two like for like.
+priv fn with_safe_area(mut project: nz.serde.Value) fails { nz.model.Error } {
+    let read = std.json.decode<nz.model.Project>(nz.mcp.json.encode(project)) catch { bad => fail failed("The plugin's project cannot be read: $bad") }
+    let canvas = nz.mcp.json.copy(project, "canvas")
+    nz.mcp.json.set(mut canvas, "safeArea", nz.mcp.json.of(read.canvas.safe_area()))
+    nz.mcp.json.set(mut project, "canvas", move canvas)
+}
+
+/// Runs the plugin as one undo step and answers the snapshot, none when nothing changed, with its message. `file` is what the
+/// pressed button asked the person for.
+fn App.run_plugin(a: App, asked: nz.mcp.plugins.Asked, file: Option<str>, epoch: Option<str>) -> nz.serde.Value needs { Working } fails { nz.model.Error } {
+    let (host, opened, started) = a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let started = nz.mcp.plugins.run_in_app(p.host, asked, file)?
+        (p.host.share(), p.epoch.clone(), started)
+    })
+    let ended = try job_ended(host, started)
+    nz.session.host.Host.release(move host)
+    let job = ended?
+    if !nz.mcp.json.says(job, "status", "done") { fail failed(if job.text("error") is .Some(why) { why.to_owned() } else { "CANCELLED: plugin stopped" }) }
+    let result = nz.mcp.json.copy(job, "result")
+    let after = nz.serde.Value.Null
+    if nz.mcp.json.yes(result, "changed") { after = a.open.with_mutex({ mut p => same(p, .Some(opened))?; snapshot(p, [])? }).json() }
+    nz.mcp.json.object([("snapshot", after), ("message", nz.mcp.json.copy(result, "message"))])
+}
+
+priv fn job_ended(host: nz.session.host.Host, started: nz.serde.Value) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } {
+    let id = if started.text("job_id") is .Some(id) { id.to_owned() } else { fail failed("INTERNAL_ERROR: the plugin's job has no id") }
+    let job = started.clone()
+    while nz.mcp.json.says(job, "status", "running") {
+        std.sys.Clock.sleep(std.time.millis(100))
+        job = host.jobs.get(id, false)?
+    }
+    job
+}
+
+/// The folder of an installed plugin.
+fn plugin_folder(id: str) -> str needs { nz.sys.Vars, nz.sys.Machine, std.sys.Fs } fails { nz.model.Error } {
+    let named = if nz.session.files.file_name(id) is .Some(name) { name == id } else { false }
+    let folder = nz.session.files.join(plugins_folder()?, id)
+    if !named || !nz.agent.is_dir(folder) { fail failed("PLUGIN_NOT_FOUND: no plugin ${nz.unicode.quoted(id)}") }
+    folder
+}
+
+/// Lets the plugin, as it is while `key` still names it, reach the person's files, the internet and other programs. Only their
+/// click in the app does this: no agent's tool and no plugin can.
+fn App.allow_plugin(a: App, id: str, key: str) needs { Working } fails { nz.model.Error } {
+    nz.mcp.plugin_system.allow(id, key)?
+    a.events.emit(.PluginsChanged)
+}
+
+/// Takes the access back, so it must be allowed again before the next run. A run already going was allowed when it started and
+/// finishes; Stop ends it sooner.
+fn App.revoke_plugin(a: App, id: str) needs { Working } fails { nz.model.Error } {
+    nz.mcp.plugin_system.forget(id)?
+    a.events.emit(.PluginsChanged)
+}
+
+priv fn to_trash(path: str) needs { nz.app.library.Trash } fails { nz.model.Error } { nz.app.library.Trash.to_trash(path, path)? }
+
+fn App.remove_plugin(a: App, id: str) needs { Working } fails { nz.model.Error } {
+    to_trash(plugin_folder(id)?)?
+    if (try nz.mcp.plugin_system.forget(id)) is .Err(why) { std.Log.warn("The access allowed to $id stays recorded: ${why.full()}") }
+    if (try nz.mcp.plugin_gallery.forget(plugins_folder()?, id)) is .Err(why) { std.Log.warn("The gallery's record still names $id: ${why.full()}") }
+    a.events.emit(.PluginsChanged)
+}
+
+/// The gallery's plugins and what installing each would do here. `refresh` reads the gallery's list again, which the Gallery does
+/// each time it opens; otherwise the list read last is shown again.
+fn App.gallery_plugins(a: App, refresh: bool) -> Vec<nz.mcp.plugin_gallery.Entry> needs { Working } fails { nz.model.Error } {
+    let known = if refresh { Option<nz.mcp.plugin_gallery.Gallery>.None } else { a.notes({ mut n => n.gallery.clone() }) }
+    let gallery = if known is .Some(g) { g.clone() } else {
+        let read = nz.mcp.plugin_gallery.fetch() catch {
+            why => {
+                std.Log.warn("Reading the plugin gallery failed: ${why.full()}")
+                fail why.clone()
+            }
+        }
+        a.notes({ mut n => { n.gallery = .Some(read.clone()) } })
+        read
+    }
+    nz.mcp.plugin_gallery.entries(gallery, plugins_folder()?)
+}
+
+priv fn App.gallery(a: App) -> nz.mcp.plugin_gallery.Gallery fails { nz.model.Error } { a.notes({ mut n => n.gallery.clone() }) ?? fail failed("GALLERY_GONE: Open the Gallery again.") }
+
+/// The picture of one of a plugin's looks in the gallery as last read, for a tile. Only while the person browses it.
+fn App.gallery_picture(a: App, id: str, look: str) -> nz.app.api.Picture needs { Working } fails { nz.model.Error } {
+    let jpeg = nz.mcp.plugin_gallery.preview(a.gallery()?, id, look)?
+    picture_of("data:image/jpeg;base64,${std.enc.base64_str(jpeg, .Standard)}") ?? fail failed("The picture of the plugin could not be drawn")
+}
+
+/// Installs a plugin of the gallery as last read, if its entry is still the one with `key` the person saw, its old folder to the
+/// Trash when `replacing` names the state they agreed to replace. Runs none of the plugin's code.
+fn App.install_plugin(a: App, id: str, key: str, replacing: Option<nz.mcp.plugin_gallery.State>) -> Vec<nz.mcp.plugin_gallery.Entry> needs { Working } fails { nz.model.Error } {
+    let gallery = a.gallery()?
+    let folder = plugins_folder()?
+    let shown: f32 = 0.0
+    a.errand("gallery-install", "GALLERY_INSTALLING: Another plugin is installing. Wait for it to finish.", { stop =>
+        try nz.mcp.plugin_gallery.install(gallery, id, key, replacing, folder, { path => try to_trash(path) }, { => is_up(stop) }, { done =>
+            let whole = (done * 100.0).to_u32().to_f32() / 100.0
+            if whole > shown {
+                shown = whole
+                a.events.emit(.Progress { of: "gallery-plugin", id: id.clone(), progress: whole })
+            }
+        })
+    })?
+    a.events.emit(.PluginsChanged)
+    nz.mcp.plugin_gallery.entries(gallery, folder)
+}
+
+fn App.show_plugin_folder(a: App, id: Option<str>) needs { Working } fails { nz.model.Error } {
+    if id is .Some(one) { a.open_outside(plugin_folder(one)?)?; return }
+    let folder = plugins_folder()?
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.session.files.io(e) }
+    a.open_outside(folder)?
+}
+
+priv const PLUGINS_LOOK_NS: u64 = 500_000_000
+
+/// When each file of the plugins was last changed. The plugin's own files too: an editor that rewrites plugin.js in place leaves
+/// the folder's time alone.
+priv fn plugin_times() -> Vec<(str, i64)> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let out: Vec<(str, i64)> = []
+    let .Ok(folder) = try plugins_folder() else { return out }
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let plugin = nz.session.files.join(folder, entry.name)
+        let effects = nz.session.files.join(plugin, "effects")
+        let files: Vec<str> = [plugin.clone(), nz.session.files.join(plugin, "plugin.json"), nz.session.files.join(plugin, "plugin.js"), effects.clone()]
+        for effect in std.sys.Fs.list(effects) ?? [] { files.push(nz.session.files.join(effects, effect.name)) }
+        for path in files {
+            let there: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+            if there is .Some(s) { out.push((path.clone(), s.modified.ns)) }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Says when plugins changed, whoever changed them, until the app ends. A changed effect shows in the paused preview at once.
+fn App.watch_plugins(a: App) needs { Working } {
+    let last = plugin_times()
+    while a.state.goes_on(PLUGINS_LOOK_NS) {
+        let now = plugin_times()
+        if now != last {
+            last = now
+            a.events.emit(.PluginsChanged)
+            a.tell_player(.Redraw)
+        }
+    }
+}

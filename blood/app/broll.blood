@@ -2,7 +2,7 @@
 /// as agents find it and added as one undo step.
 namespace nz.app.broll
 
-@derive(Eq) pub struct SuggestedBroll {
+@derive(nz.serde.Serde, Eq) pub struct SuggestedBroll {
     /// Inclusive word numbers of the transcript view.
     pub from: u64
     pub to: u64
@@ -15,7 +15,7 @@ namespace nz.app.broll
     pub asset_name: str
 }
 
-@derive(Eq) pub struct BrollSuggestions {
+@derive(nz.serde.Serde, Eq) pub struct BrollSuggestions {
     /// The transcript key the word numbers belong to; adding is refused once it changed.
     pub key: str
     pub items: Vec<SuggestedBroll>
@@ -24,7 +24,7 @@ namespace nz.app.broll
 }
 
 /// A suggestion the user accepted.
-@derive(Eq) pub struct BrollChoice { pub from: u64, pub to: u64, pub asset_id: str }
+@derive(nz.serde.Serde, Eq) pub struct BrollChoice { pub from: u64, pub to: u64, pub asset_id: str }
 
 /// Each recording the speaker names, over the words that name it.
 pub fn suggest(host: nz.session.host.Host) -> BrollSuggestions needs { nz.session.Editing } fails { nz.model.Error } {

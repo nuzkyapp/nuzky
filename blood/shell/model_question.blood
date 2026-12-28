@@ -1,0 +1,81 @@
+/// The questions an agent's job asks when it needs models that are not installed, and the download the answer starts.
+namespace nz.shell
+
+/// The person's answer to question `id`: Download starts the download as a job with Stop, for the speech model of the `model` the
+/// app uses; Not now tells the agents.
+fn App.answer_model_question(a: App, id: str, download: bool, model: Option<str>) needs { Working } fails { nz.model.Error } {
+    let answered = nz.app.model_question.answer(a.state, a.events, a.jobs, id, download, model)?
+    let .Some(asked) = move answered else { return }
+    let (kind, label) = asked.kind.job()
+    let job = Job { id: asked.job_id.clone(), kind, label, work: .Answered(asked.share()), after: .Answered(asked.share()) }
+    let stop = asked.cancel.share()
+    let of = asked.kind
+    nz.app.model_question.Download.release(move asked)
+    let id = job.id.clone()
+    if (try a.send("model-question", .Job { job: move job, name: "model-question", stop: move stop })) is .Err(why) {
+        a.jobs.unregister(id)
+        let told = why.clone().context("Starting the download")
+        of.not_started(a.state, told.full())
+        fail told
+    }
+}
+
+fn download_asked(move asked: nz.app.model_question.Download, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let made = try asked.run({ at, phase => progress.at(at, phase) })
+    nz.app.model_question.Download.release(move asked)
+    made?
+}
+
+/// What a job of an agent asks the person for.
+enum Wish { Speech(nz.mcp.transcript.ModelAsk), Models(nz.mcp.vision_models.ModelsAsk) }
+
+fn Wish.release(move w: Wish) {
+    match move w {
+        .Speech(asked) => nz.mcp.transcript.ModelAsk.release(move asked)
+        .Models(asked) => nz.mcp.vision_models.ModelsAsk.release(move asked)
+    }
+}
+
+/// Where the wishes come in.
+enum Wishes { Speech(std.sync.Channel<nz.mcp.transcript.ModelAsk>), Models(std.sync.Channel<nz.mcp.vision_models.ModelsAsk>) }
+
+fn Wishes.release(move w: Wishes) {
+    match move w {
+        .Speech(asks) => std.sync.Channel.close_drain(move asks, { move asked => nz.mcp.transcript.ModelAsk.release(move asked) })
+        .Models(asks) => std.sync.Channel.close_drain(move asks, { move asked => nz.mcp.vision_models.ModelsAsk.release(move asked) })
+    }
+}
+
+/// Has the agents' tools ask the person for the models they need.
+fn App.ask_for_models(a: App) needs { Working } {
+    let (speech, models) = (std.sync.Channel.unbounded<nz.mcp.transcript.ModelAsk>(), std.sync.Channel.unbounded<nz.mcp.vision_models.ModelsAsk>())
+    nz.mcp.transcript.ask_for_model_with(speech.sink())
+    nz.mcp.vision_models.ask_for_models_with(models.sink())
+    a.send_quietly("model-wishes", .Hear(.Speech(move speech)))
+    a.send_quietly("model-wishes", .Hear(.Models(move models)))
+}
+
+priv const LOOK_NS: u64 = 500_000_000
+
+/// The next one that comes within half a second.
+priv fn Wishes.next(w: Wishes) -> Option<Wish> {
+    match w {
+        .Speech(asks) => match move asks.recv_timeout(LOOK_NS) { .Ok(asked) => .Some(.Speech(move asked)), .Err(_) => .None }
+        .Models(asks) => match move asks.recv_timeout(LOOK_NS) { .Ok(asked) => .Some(.Models(move asked)), .Err(_) => .None }
+    }
+}
+
+/// Grants each wish on a thread of its own, as it waits for the person, until the app ends.
+fn App.hear(a: App, move wishes: Wishes) needs { Working } {
+    while a.state.goes_on(0) {
+        if move wishes.next() is .Some(wish) { a.send_quietly("model-wish", .Grant(move wish)) }
+    }
+    Wishes.release(move wishes)
+}
+
+fn App.grant(a: App, move wish: Wish) needs { Working } {
+    match move wish {
+        .Speech(asked) => nz.app.model_question.answer_speech(a.state, a.events, move asked)
+        .Models(asked) => nz.app.model_question.answer_vision(a.state, a.events, move asked)
+    }
+}
