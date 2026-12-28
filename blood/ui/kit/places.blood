@@ -136,7 +136,7 @@ pub fn Ui.splitter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, s: Split
         .Down { clicks, .. } => if clicks >= 2 && still { ui.Reply<Act<M>>.Send(.Say { msg: reset.clone() }) } else { .Pass }
         _ => .Pass
     } }
-    let row = u.open_inside(lay, at, .Row, ground)
+    let row = u.open_inside("Resize ${s.what}", lay, at, .Row, ground)
     let ink = if at.down || at.focused { ACCENT } else if at.over { white(0.3) } else { CLEAR }
     u.shape("grip", w: .Px(if s.beside { 4.0 } else { 40.0 }), h: .Px(if s.beside { 40.0 } else { 4.0 }), radius: ROUND, fill: ink)
     u.shut_control(move g, move row)

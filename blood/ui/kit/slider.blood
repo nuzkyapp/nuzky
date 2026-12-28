@@ -52,7 +52,7 @@ pub fn Ui.range<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
             }
         }
     }
-    let inner = u.open_inside(lay, s, .Stack, under)
+    let inner = u.open_inside(name, lay, s, .Stack, under)
     if w > 0.0 {
         let ground = u.place().ground
         let quiet = dead && !locked

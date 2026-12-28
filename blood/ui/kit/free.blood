@@ -334,7 +334,7 @@ pub fn Ui.hold<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
         }
         match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Say { msg: move m }), .None => .Pass }
     }
-    let inner = u.open_inside(lay, s, .Row, ground)
+    let inner = u.open_inside(name, lay, s, .Row, ground)
     if u.goes_in() { body(mut u) }
     u.shut_control(move g, move inner)
 }

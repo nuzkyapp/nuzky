@@ -156,7 +156,7 @@ priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, box: Opti
                 for (y, time) in l.times { u.write(nz.ui.kit.Spot { x: SIDE, y, w: TIME, h: LINE }, time, nz.ui.kit.Type { size: 11.0, line: LINE, tabular: true, ink: nz.ui.kit.MUTED }) }
                 for b in l.bits { if b.y >= top - 200.0 && b.y <= top + view + 200.0 && b.i < words.len() { word(mut u, b, words[b.i].text, from, to, now == .Some(b.i), s.over == .Some(b.i), caret == .Some(b.i)) } }
                 let over = s.over
-                u.touch("reel-touch", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.max<f32>(l.h, view)) }) { t =>
+                u.touch("reel-touch", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.max<f32>(l.h, view)), cursor: if over is .Some(_) { .Pointer } else { .Default } }) { t =>
                     let i = at_point(l, t.x, t.y)
                     match t.kind {
                         .Down { .. } => if i is .Some(at) { nz.ui.kit.Took<nz.ui.Msg>.Say(nz.ui.reels.me(.Word { at, extend: t.shift })) } else { .No }

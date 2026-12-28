@@ -75,7 +75,7 @@ fn Ui.stand<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, off: bool) -> S
 fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, ui.Group) {
     let axis = how.axis
     let (g, ground) = u.open_hit(key, name, lay, s, move how, move act)
-    let inner = u.open_inside(lay, s, axis, ground)
+    let inner = u.open_inside(name, lay, s, axis, ground)
     (move g, move inner)
 }
 
@@ -108,7 +108,6 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     else if on is .Some(is_on) { u.v.describe(if is_on { ui.CHECKED } else { 0u8 }, value) }
     else if value != "" { u.v.describe(0u8, value) }
     u.voice(s.hit, role, on)
-    if !u.v.is_probe { u.called = "$name" }
     if !dead {
         let hears = !u.mem.captured
         if space && hears { u.v.on_key(.Space, ui.Mods {}, act.clone()) }
@@ -152,19 +151,21 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     (move g, fill)
 }
 
-fn Ui.open_inside<M: std.Storable + std.Clone>(mut u: Ui<M>, lay: Lay, s: Stand, axis: Axis, ground: Ink) -> ui.Group {
+fn Ui.open_inside<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str, lay: Lay, s: Stand, axis: Axis, ground: Ink) -> ui.Group {
     let outside = u.place()
     u.v.spacer_styled("own-ring", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 }, u.v.style(ui.Style { focus_for: s.hit }))
     let inside = Lay { w: if lay.w is .Hug | .Auto && outside.axis != .Col { Len.Hug } else if lay.w == .Hug { .Hug } else { .Fill }, h: if lay.h is .Hug | .Auto { .Hug } else { .Fill }, gap: lay.gap, pad: lay.pad, align: lay.align, justify: lay.justify }
     let ib = inside.box(.Stack)
     let inner = if axis == .Col { u.v.open_col("in", ib) } else if axis == .Stack { u.v.open_stack("in", ib) } else { u.v.open_row("in", ib) }
     u.places.push(Place { id: s.hit, axis, ground, count: 0, lit: s.over, inside: true, ..outside })
+    u.called.push("$name")
     inner
 }
 
 fn Ui.shut_control<M: std.Storable + std.Clone>(mut u: Ui<M>, move g: ui.Group, move inner: ui.Group) {
     u.last = u.place().id
     u.places.truncate(u.places.len() - 1)
+    u.called.truncate(u.called.len() - 1)
     u.v.end(move inner)
     u.v.end(move g)
 }
@@ -201,7 +202,7 @@ pub fn Ui.grab<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
             .None => .None
         } }
     }
-    let inner = u.open_inside(lay, s, axis, ground)
+    let inner = u.open_inside(name, lay, s, axis, ground)
     if u.goes_in() { body(mut u) }
     u.shut_control(move g, move inner)
 }
@@ -222,7 +223,7 @@ pub fn Ui.key_catcher<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
         let means: Option<M> = if p is .Some(press) && !u.mem.captured { heard(press) } else { .None }
         match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Both { own: .Keyed, msg: move m }), .None => .Pass }
     }
-    let inner = u.open_inside(lay, s, axis, ground)
+    let inner = u.open_inside(name, lay, s, axis, ground)
     if u.goes_in() { body(mut u) }
     u.shut_control(move g, move inner)
 }

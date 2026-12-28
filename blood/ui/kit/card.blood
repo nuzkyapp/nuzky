@@ -21,7 +21,7 @@ pub fn Ui.card<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
         let means: Option<M> = if kind is .Some(k) { on(touch_of(e, k)) } else if asks { .Some(menu(e.rect.x + e.x, e.rect.y + e.y)) } else { match e.kind { .Key { key: pressed, .. } => if quiet { .None } else { heard(nz.ui.keys.Press { key: pressed, mods: e.mods }) }, _ => .None } }
         match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Say { msg: move m }), .None => if kind is .Some(.Down { .. }) { .Take } else { .Pass } }
     }
-    let inner = u.open_inside(lay, s, axis, ground)
+    let inner = u.open_inside(name, lay, s, axis, ground)
     if u.goes_in() { body(mut u) }
     u.shut_control(move g, move inner)
 }
