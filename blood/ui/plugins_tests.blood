@@ -102,6 +102,7 @@ test "plugin_panel: values fit what the plugin takes, its rows belong to the pro
         let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
         b.plugins = [panel()]
         b.on(previews)
+        b.on({ r => if r is .PreviewPlugin { .. } { .Some(.Hold) } else { .None } })
         let t = open(move b, .Plugins)
         defer t.close()
         t.click("plugin-title-tools")?
@@ -112,6 +113,7 @@ test "plugin_panel: values fit what the plugin takes, its rows belong to the pro
         t.say(nz.ui.plugins.me(.SetValue { id: "title-tools", input: "custom", value: Box.new(nz.serde.Value.Bool(true)) }))
         assert values(t).contains("\"text\":\"\"") && values(t).contains("\"long\":3.0")
         assert nz.ui.plugins.shown_inputs(t.backend.plugins[0], nz.ui.plugins.values_of(t.d.state, t.backend.plugins[0])).contains("ending")
+        t.backend.off()
         t.say(nz.ui.plugins.me(.Preview { id: "title-tools", key: "one" }))
         assert nz.ui.plugins.rows_of(t.d.state, "title-tools", "text") is .Some(rows) && rows.len() == 1 && rows[0].label == "<img src=x>"
         assert values(t).contains("\"text\":\"w1\"") && t.d.state.screens.plugins.preview is .Some(p) && nz.ui.plugins.tools_line(p.tools, false) == .Some("Adds captions and zooms")
