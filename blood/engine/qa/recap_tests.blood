@@ -1,0 +1,67 @@
+/// The recap of a cut video written to a file, over one that is there and stopped partway.
+namespace nz.engine.qa.recaps
+
+priv const S: i64 = 1_000_000
+
+priv const SAID: str = "Dneska vám ukážu jak natočit video na mobil za deset minut potřebujete jen telefon a okno Okno je vaše nejlepší světlo postavte se k němu čelem a kameru dejte do výšky očí"
+
+/// The first `length` of a 20 s vertical talking-head take with a 440 Hz tone, without `cuts`, with the built-in swish.
+priv fn recap(take: str, length: i64, cuts: [(i64, i64)]) -> nz.engine.recap.Recap needs { nz.engine.qa.Drawing } fails { nz.engine.Error, nz.model.Error } {
+    let before = nz.model.Project.new("Recap QA")
+    before.assets.push(nz.engine.media.probe(take, "take")?)
+    before.tracks[0].clips.push(nz.engine.qa.clip("take-clip", "take", 0, length))
+    let after = before.clone()
+    let ranges = ["{\"startUs\": ${c.0}, \"endUs\": ${c.1}}" for c in cuts]
+    let _ = nz.engine.qa.edit(mut after, "{\"type\": \"rippleDeleteRanges\", \"ranges\": [${std.text.join(ranges, ", ")}]}")?
+    let words: Vec<nz.engine.recap.RecapWord> = []
+    for text in std.text.split(SAID, " ") {
+        let start = words.len().to_i64() * 600_000
+        if start + 400_000 > length { break }
+        let removed = cuts.any({ c => c.0 <= start + 200_000 && start + 200_000 < c.1 })
+        words.push(.{ start_us: start, end_us: start + 400_000, text: text.clone(), removed })
+    }
+    let shown: Vec<nz.engine.recap.RecapCut> = []
+    for c in cuts {
+        let inside: u64 = 0
+        for w in words { if c.0 <= w.start_us + 200_000 && w.start_us + 200_000 < c.1 { inside += 1 } }
+        shown.push(.{ start_us: c.0, end_us: c.1, words: inside, retakes: 0 })
+    }
+    .{ before, after, cuts: shown, words, transcribed: true, swish: .Some(nz.engine.media.probe("assets/sounds/swish-tiny.ogg", "swish-tiny")?) }
+}
+
+@timeout(ms: 180000)
+test "recap replaces files only when asked and stops when cancelled" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-recap")?
+        defer dir.close_quiet()
+        let (take, cache) = (dir.join("take.mp4")?, dir.join("cache")?)
+        nz.engine.qa.ff([
+            "-loop", "1", "-framerate", "30", "-i", "site/public/media/ugc.jpg", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=20", "-vf", "scale=270:480", "-t", "20",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+        ], take)
+        let long = recap(take, 20 * S, [(2 * S, 4 * S), (10 * S, 12_500_000)])?
+        let never = std.sync.Atomic.new(false)
+        let out = dir.join("existing.mp4")?
+        std.sys.write_text(out, "someone's video")?
+        assert (try nz.engine.recap.render(long, cache, out, .{}, never, { _ => {} })) is .Err(e) && e.message.contains("OUTPUT_EXISTS")
+        assert std.sys.Fs.read_text(out)? == "someone's video"
+
+        let cancel = std.sync.Atomic.new(false)
+        let fresh = dir.join("cancelled.mp4")?
+        let stopped = try nz.engine.recap.render(long, cache, fresh, .{}, cancel, { p => if p > 0.1 { cancel.store(true, .Relaxed) } })
+        assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+        assert !std.sys.Fs.exists(fresh)? && nz.engine.qa.parts_in(dir.path())?.is_empty()
+
+        let notes = dir.join("existing.credits.txt")?
+        std.sys.write_text(notes, "someone's notes")?
+        let credited = recap(take, 2 * S, [(S / 2, S)])?
+        credited.after.assets[0].credit = .Some(.{
+            source: "youtube", id: "take", title: "Take", author: "Someone", license: .CcBy, license_version: "4.0",
+            license_url: "https://creativecommons.org/licenses/by/4.0/", url: "",
+        })
+        assert (try nz.engine.recap.render(credited, cache, out, .{ replace_existing: true }, never, { _ => {} })) is .Err(e) && e.message.contains("OUTPUT_EXISTS")
+        assert std.sys.Fs.read_text(notes)? == "someone's notes"
+        let _ = nz.engine.recap.render(credited, cache, out, .{ replace_existing: true, replace_credits: true }, never, { _ => {} })?
+        assert std.sys.Fs.read_text(notes)?.contains("Someone")
+    }
+}
