@@ -444,6 +444,15 @@ test "screens-topbar-export and screens-shell: the switch says why, a card shows
         t.key("→")
         assert t.d.place("inspector")?.w == inspector + 6.0
 
+        t.click("ask-ai")?
+        assert t.d.on("ask-ai")?.on == .Some(true) && t.d.shows("ai-edge")
+        let narrow = t.d.place("inspector")?.w
+        t.d.drag("inspector-edge", 20.0, 0.0)?
+        t.settle()
+        assert t.d.place("inspector")?.w == narrow - 20.0
+        t.click("ask-ai")?
+        assert t.d.on("ask-ai")?.on == .Some(false) && !t.d.shows("ai-edge")
+
         t.click("project-name")?
         t.d.type_text("Morning run")
         t.key("Enter")

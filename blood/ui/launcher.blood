@@ -6,8 +6,6 @@ namespace nz.ui.launcher
 pub const PLACE: nz.ui.Place = .Over
 
 pub struct State {
-    /// What the launcher calls the AI panel's agent, such as Claude; None until one is there, when it asks "AI".
-    pub agent: Option<str> = .None
     query: str = ""
     active: u64 = 0
     /// The row whose reason lights up after Enter, until its turn passes.
@@ -43,9 +41,8 @@ priv const HINT: str = "Search projects, actions and settings"
 
 /// Opens it with `text` already typed, such as the letter typed on the home screen.
 pub fn open(mut e: nz.ui.Editor, text: str = "") {
-    let agent = e.screens.launcher.agent.clone()
     e.launcher_open = true
-    e.screens.launcher = State { agent: move agent, turn: e.screens.launcher.turn + 1 }
+    e.screens.launcher = State { turn: e.screens.launcher.turn + 1 }
     nz.ui.said.clear(mut e, .Launcher)
     nz.ui.projects.refresh(mut e)
     e.cmds.send(nz.ui.plugins.me(.Load))
@@ -291,7 +288,12 @@ priv fn face(e: nz.ui.Editor, w: What) -> Face {
         .Command(c) => Face { title: c.label.clone(), sub: nz.ui.commands.why(e, c) ?? c.detail, keys: if c.key is .Some(a) { let own = e.keys.of(a); if own.is_empty() { "" } else { own[0].clone() } } else { "" } }
         .Setting(s) => Face { title: s.label.clone(), sub: "Settings · ${s.pane.title()}", keys: if s.keys.is_empty() { "" } else { s.keys[0].clone() } }
         .Hit { hit, of } => Face { title: of.name.clone(), end: nz.ui.time.format_length(hit.start_us) }
-        .Ask => Face { title: "Ask ${e.screens.launcher.agent ?? "AI"}: “${std.text.trim(e.screens.launcher.query)}”", sub: if e.snap is .None { "Open a project first." } else { "" }, keys: "Ctrl+Enter" }
+        .Ask => {
+            let named = nz.ui.agent.any(e)
+            let who = if named { nz.ui.agent.name(e, nz.ui.agent.picked(e)).replace(" Code", "") } else { "AI" }
+            let sub = if e.snap is .None { "Open a project first." } else if named && nz.ui.agent.blocked(e, false) is .Some(reason) { nz.ui.commands.with_period(reason) } else { "" }
+            Face { title: "Ask $who: “${std.text.trim(e.screens.launcher.query)}”", sub, keys: "Ctrl+Enter" }
+        }
     }
 }
 
@@ -306,7 +308,7 @@ priv fn thumb(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.library.Entry) {
     }
 }
 
-priv fn lead(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What) {
+priv fn lead(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What) {
     match w {
         .Continue(p) => thumb(mut u, p)
         .Project(p) => thumb(mut u, p)
@@ -316,7 +318,7 @@ priv fn lead(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What) {
         .Plugin(_) => tile(mut u, nz.ui.icons.PUZZLE)
         .Command(c) => tile(mut u, c.icon)
         .Setting(s) => tile(mut u, s.pane.icon())
-        .Ask => tile(mut u, nz.ui.icons.SPARKLES, true)
+        .Ask => if nz.ui.agent.any(e) { nz.ui.ai.mark(mut u, nz.ui.agent.picked(e), 20.0) } else { tile(mut u, nz.ui.icons.SPARKLES, true) }
     }
 }
 
@@ -332,7 +334,7 @@ priv fn option(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What, at: u64
     let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), pass: true, value: if f.sub == "" { f.end.clone() } else { f.sub.clone() }, tip: if !says && off { reason ?? "" } else { "" } }
     u.press("option-$at", f.title, nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 8.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: if on { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off && !says { 0.6 } else { 1.0 } }, how, me(.Choose { at })) { mut u =>
         let dim: f32 = if off && says { 0.6 } else { 1.0 }
-        u.row("lead", w: .Hug, h: .Hug, dim: dim) { mut u => lead(mut u, w) }
+        u.row("lead", w: .Hug, h: .Hug, dim: dim) { mut u => lead(e, mut u, w) }
         let ends = f.end != "" || f.chevron
         let keyed = f.keys != "" && !(on && !off)
         let right = (if ends { u.width_of(f.end, size: 12.0, tabular: true) + (if f.chevron { 22.0 } else { 0.0 }) + 12.0 } else { 0.0 }) + (if keyed { 60.0 } else { 0.0 }) + (if on && !off { 38.0 } else { 0.0 })

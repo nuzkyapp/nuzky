@@ -235,9 +235,9 @@ priv fn deliver(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 
 /// Opens and closes the AI panel: "Ask AI" while closed, "AI" in `accent` while open.
 priv fn ai(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    let open = e.ai_open
-    let tip = if open { e.keys.with("Close AI", .AiPanel) } else { "${e.keys.with("Open AI", .AiPanel)}${if e.ai_working { ". It is still working." } else { "" }}" }
-    ask_ai(mut u, open, e.ai_working, tip, .Key { action: .AiPanel, held: false })
+    let (open, working) = (nz.ui.dock.saved(e).open, nz.ui.agent.is_busy(e))
+    let tip = if open { e.keys.with("Close AI", .AiPanel) } else { "${e.keys.with("Open AI", .AiPanel)}${if working { ". It is still working." } else { "" }}" }
+    ask_ai(mut u, open, working, tip, .Key { action: .AiPanel, held: false })
 }
 
 /// The button of the AI panel, here and beside Your style.

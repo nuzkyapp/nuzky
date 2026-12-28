@@ -24,8 +24,12 @@ const MIRROR: str = "timeline-mirror:"
     /// While a fade handle is dragged, the fades it would set.
     fades: Option<(i64, i64)> = .None
     hovered: bool = false
-    /// How far it still has to slide.
+    /// How far it still has to slide, along the lane and across it, and how much wider it still is.
     slide: f64 = 0.0
+    down: f32 = 0.0
+    wider: f64 = 0.0
+    /// How much of it shows while it appears.
+    shown: f32 = 1.0
 }
 
 fn plain(text: str) -> str { if text.contains("\n") { text.replace("\n", " ") } else { text.clone() } }
@@ -105,7 +109,7 @@ fn icon_of(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip) -> nz.ui.ki
 fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track, c: nz.model.Clip, key: str, s: Shown, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let view: f64 = (l.w - HEADER_COL).to_f64()
     let x = l.x(s.start_us) - HEADER_COL.to_f64() + CLIP_INSET.to_f64() + s.slide
-    let w = l.clip_w(s.duration_us)
+    let w = most(2.0, l.clip_w(s.duration_us) + s.wider)
     let (from, to) = (most(x, -16.0), least(x + w, view + 16.0))
     if to <= from { return }
     let off = from - x
@@ -115,11 +119,11 @@ fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track,
     let caption = c.content is .Text(_) && t.is_captions()
     let tone = tone_of(p, t, c, s.selected)
     let fill = if caption && !s.selected { tone.fade(0.55).over(nz.ui.kit.PANEL) } else { tone }
-    let dim: f32 = if s.ghost { 0.85 } else { 1.0 }
+    let dim: f32 = if s.ghost { 0.85 } else { s.shown }
     let faint: f32 = if t.hidden { 0.4 } else if s.dimmed { 0.35 } else { 1.0 }
     let shadow = if s.ghost { nz.ui.kit.Shadow { dy: 4.0, blur: 12.0, a: 0.5 } } else { nz.ui.kit.Shadow {} }
     let room = most(0.0, least(w, view - x))
-    u.put(key, nz.ui.kit.Spot { x: from.to_f32(), y: 0.0, w: (to - from).to_f32(), h }, nz.ui.kit.Lay { fill, radius: 7.0, clip: true, dim, shadow }) { mut u =>
+    u.put(key, nz.ui.kit.Spot { x: from.to_f32(), y: s.down, w: (to - from).to_f32(), h }, nz.ui.kit.Lay { fill, radius: 7.0, clip: true, dim, shadow }) { mut u =>
         if c.content is .Media(m) {
             if asset is .Some(a) {
                 if !sound && !empty { pictures(e, l, a, m, s, c, h, off, view - x, mut u) }

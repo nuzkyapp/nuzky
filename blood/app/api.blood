@@ -38,6 +38,10 @@ namespace nz.app.api
 
 @derive(Copy, Eq, Show) pub enum ConnectAgent { ClaudeCode, Codex, Antigravity }
 
+/// What the system's clipboard holds that a message can carry: files copied in the Finder, or a picture such as a screenshot,
+/// as PNG.
+pub struct ClipboardMedia { pub paths: Vec<str> = [], pub picture: Option<Vec<u8>> = .None }
+
 @derive(Copy, Eq) pub struct AgentAccess { pub on: bool, pub at_launch: bool }
 
 @derive(Eq) pub struct ConnectCommand { pub program: str, pub args: Vec<str> }
@@ -500,6 +504,8 @@ namespace nz.app.api
     AgentModels { agent: nz.agent.AgentId }
     AgentAttachFile { path: str }
     AgentAttachPasted { name: Option<str>, bytes: Vec<u8> }
+    /// The pictures and videos on the system's clipboard; text is not among them.
+    ClipboardMedia
     ReelBounds { id: str, from: u64, to: u64 }
     StartFindReels { expected_epoch: Option<str> }
     StartMakeReels {
@@ -772,6 +778,7 @@ namespace nz.app.api
     AgentModels(Vec<nz.account.chatgpt.Model>)
     AgentAttachFile(nz.app.attachments.Attachment)
     AgentAttachPasted(nz.app.attachments.Attachment)
+    ClipboardMedia(ClipboardMedia)
     ReelBounds(nz.model.ReelCandidate)
     StartFindReels(str)
     StartMakeReels(str)

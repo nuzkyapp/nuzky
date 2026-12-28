@@ -1,0 +1,130 @@
+/// Several agents on one message: what the AI panel shows of them.
+namespace nz.ui.agent_team
+
+/// `Limit`: it reached the limit of the user's plan. `Waiting`: its work waits while the device does another agent's.
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum State { Working, Waiting, Done, Stopped, Limit, Failed, Interrupted }
+
+pub fn State.at_work(s: State) -> bool { s is .Working | .Waiting }
+
+/// An agent on a copy: what the first agent asked of it, why it stopped in its own words, and what it said and did.
+@derive(nz.serde.Serde, Eq, Show) pub struct Member {
+    pub name: str
+    pub task: str
+    pub state: State
+    pub message: Option<str>
+    @nz.serde.Serde(default: true) pub items: Vec<nz.ui.agent_steps.Item>
+}
+
+@derive(nz.serde.Serde, Eq, Show) pub struct Team {
+    pub mode: nz.app.team.plan.Mode
+    pub members: Vec<Member>
+    /// When the agents started and ended, in ms.
+    pub at: i64
+    pub ended_at: Option<i64>
+}
+
+/// A version an agent made that was put in the project, by its run, with what that changed; `undone` once it was taken back.
+@derive(nz.serde.Serde, Eq, Show) pub struct Used {
+    pub version: u64
+    pub changes: Option<Vec<nz.session.summary.RunChange>>
+    pub run_id: Option<str>
+    @nz.serde.Serde(skip: true, default: true) pub undone: bool
+}
+
+@derive(nz.serde.Serde, Eq, Show) pub struct Looks { pub looks: Vec<nz.app.team.Look>, pub used: Option<Used> }
+
+/// An agent's items with its news, as the panel builds the first agent's.
+priv fn said(mut items: Vec<nz.ui.agent_steps.Item>, event: nz.agent.AgentEvent) {
+    match event {
+        .Tool { id, name, status, input } => if !nz.ui.agent_steps.is_hidden(nz.ui.agent_steps.tool_name(name)) { nz.ui.agent_steps.with_call(mut items, nz.ui.agent_steps.Call { id: id.clone(), name: name.clone(), status, input: input.clone() }) }
+        .Text { text } => {
+            let n = items.len()
+            let before: Option<str> = if n > 0 { if items[n - 1] is .Agent(s) { .Some(s.text.clone()) } else { .None } } else { .None }
+            if before is .Some(old) { items[n - 1] = .Agent(nz.ui.agent_steps.Said { text: "$old$text", ended: false }) } else { items.push(.Agent(nz.ui.agent_steps.Said { text: text.clone(), ended: false })) }
+        }
+        _ => ()
+    }
+}
+
+/// The place of the last team in the conversation.
+fn place(items: [nz.ui.agent_steps.Item]) -> Option<u64> {
+    let n = items.len()
+    for i in 0..n { if items[n - 1 - i] is .Team(_) { return .Some(n - 1 - i) } }
+    .None
+}
+
+/// The conversation after a team's event, `now` in ms.
+pub fn with_team(mut items: Vec<nz.ui.agent_steps.Item>, event: nz.app.team.TeamEvent, now: i64) {
+    if event is .Team { mode, members } {
+        items.push(.Team(Team { mode, members: [Member { name: m.name.clone(), task: m.task.clone(), state: .Waiting, message: .None, items: [] } for m in members], at: now, ended_at: .None }))
+        return
+    }
+    let .Some(at) = place(items.view_of()) else { return }
+    let .Team(old) = items[at] else { return }
+    let team = old.clone()
+    match event {
+        .Member { member, event } => if member < team.members.len() { said(mut team.members[member].items, event) }
+        .MemberState { member, state, message } => if member < team.members.len() {
+            let next: State = match state { .Working => .Working, .Waiting => .Waiting, .Done => .Done, .Stopped => .Stopped, .Limit => .Limit, .Failed => .Failed }
+            // News of a wait can come after the agent ended.
+            if team.members[member].state.at_work() || !next.at_work() {
+                team.members[member].state = next
+                team.members[member].message = message.clone()
+                if !next.at_work() { nz.ui.agent_steps.settle(mut team.members[member].items, if next is .Done { .Done } else { .Stopped }) }
+            }
+        }
+        _ => team.end(now, .Stopped)
+    }
+    items[at] = .Team(move team)
+    if event is .Looks { looks } { items.push(.Looks(Looks { looks: looks.clone(), used: .None })) }
+}
+
+/// The agents that still seemed at work when their message ended `how`.
+fn Team.end(mut t: Team, now: i64, how: State) {
+    if t.ended_at is .Some(_) { return }
+    t.ended_at = .Some(now)
+    for i in 0..t.members.len() {
+        if !t.members[i].state.at_work() { continue }
+        t.members[i].state = how
+        nz.ui.agent_steps.settle(mut t.members[i].items, if how is .Interrupted { .Interrupted } else { .Stopped })
+    }
+}
+
+/// The conversation once its message ended: no agent of it works any more.
+pub fn end_teams(mut items: Vec<nz.ui.agent_steps.Item>, now: i64, how: State) {
+    for i in 0..items.len() {
+        let .Team(old) = items[i] else { continue }
+        if old.ended_at is .Some(_) { continue }
+        let team = old.clone()
+        team.end(now, how)
+        items[i] = .Team(move team)
+    }
+}
+
+/// What an agent does now, or how it ended.
+pub fn member_line(m: Member) -> str {
+    match m.state {
+        .Waiting => return if m.items.len() > 0 { "Waiting for its turn on this device" } else { "Waiting to start" }
+        .Limit => return "Reached the usage limit. The others go on."
+        .Failed => return "Stopped with an error. The others go on."
+        .Stopped => return "Stopped"
+        .Interrupted => return "Interrupted"
+        .Done => return "Done"
+        .Working => ()
+    }
+    let last: Option<nz.ui.agent_steps.Step> = .None
+    let running: Option<nz.ui.agent_steps.Step> = .None
+    for it in m.items { if it is .Steps(s) { for x in s.steps { last = .Some(x.clone()); if x.status is .Running { running = .Some(x.clone()) } } } }
+    let shown = if running is .Some(_) { running } else { last }
+    if shown is .Some(x) { if x.detail is .Some(d) && d != "" { "${x.title} · $d" } else { x.title.clone() } } else { "Starting" }
+}
+
+pub fn mode_name(m: nz.app.team.plan.Mode) -> str { match m { .Split => "Split the work", .Looks => "Different looks" } }
+pub fn mode_line(m: nz.app.team.plan.Mode) -> str { match m { .Split => "One video, made together", .Looks => "A version from each, you pick one" } }
+
+/// What a message costs against one agent, as docs/AI-ARCHITECTURE.md measured it: each look is a whole edit, and up to twice
+/// as much as one agent makes of a short message, while parts of one video share it.
+pub fn cost_of(a: nz.app.team.plan.Ask) -> str { match a.mode { .Looks => "about ${a.agents} to ${2 * a.agents}×", .Split => "about 1.5 to 2.5×" } }
+
+/// What went with the message, under it.
+pub fn context_of(a: nz.app.team.plan.Ask) -> str { "${a.agents} agents · ${mode_name(a.mode)}" }

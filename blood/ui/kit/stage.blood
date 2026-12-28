@@ -36,6 +36,7 @@ enum Cmd<M> {
     Quieten
     Enter { name: str }
     Copy { text: str }
+    Paste { key: str }
     CloseMenu
     OpenMenu { menu: OpenMenu }
     Open { key: str }
@@ -76,6 +77,9 @@ pub fn Cmds.quieten<M>(mut c: Cmds<M>) { c.items.push(.Quieten) }
 pub fn Cmds.enter<M>(mut c: Cmds<M>, name: str) { c.items.push(.Enter { name: name.clone() }) }
 /// Puts a text on the clipboard.
 pub fn Cmds.copy_text<M>(mut c: Cmds<M>, text: str) { c.items.push(.Copy { text: text.clone() }) }
+/// Puts the text of the clipboard into the text area with this key while it has the keyboard, for one whose Cmd+V asked first
+/// what else the clipboard holds.
+pub fn Cmds.paste<M>(mut c: Cmds<M>, key: str) { c.items.push(.Paste { key: key.clone() }) }
 pub fn Cmds.close_menu<M>(mut c: Cmds<M>) { c.items.push(.CloseMenu) }
 pub fn Cmds.fullscreen<M>(mut c: Cmds<M>) { c.items.push(.Fullscreen) }
 pub fn Cmds.quit<M>(mut c: Cmds<M>) { c.items.push(.Quit) }
@@ -276,7 +280,7 @@ fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own
         }
         let .Some(slot) = g.runner.take_slot(ix) else { continue }
         let marks: Vec<str> = []
-        for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") { marks.push(name.clone()) } }
+        for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("pointer:") { marks.push(name.clone()) } }
         let again = g.read(i, mut slot.session.scene, now)
         if again && !g.more[i].only_moves || slot.session.scene.wants_frame_now() && !g.frames[i].moving { g.restless = true }
         g.runner.restore_slot(ix, move slot)
@@ -344,6 +348,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     for t in frame.stops { if t.id == focus { on_stop = true } }
     if on_stop != mind.on_stop { again = true }
     mind.on_stop = on_stop
+    if mind.sheets.len() > frame.sheets.len() { let used: Set<u64> = Set.new(); for id in frame.sheets { let _ = used.insert(id) }; mind.sheets.retain { id, _ => used.contains(id) } }
     let held = scene.pressed()
     if !held.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_) { more.keyboard = false }
     if focus != was {
@@ -354,6 +359,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     let pressed = scene.pressed()
     let holds_on = !pressed.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_)
     if more.held && !holds_on || !holds_on && focus != was { g.gesture += 1 }
+    if holds_on && !more.held { mind.marked = .None }
     more.held = holds_on
     if mind.focus != focus || mind.focus_seen != seen || mind.pressed != pressed { again = true }
     mind.pointer = if scene.eph.pointer is .Away { .None } else { .Some((scene.eph.pointer_x, scene.eph.pointer_y)) }
@@ -478,7 +484,8 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         let new = Reach { at, view: reach.0, most: reach.1 }
         if mind.reaches.lookup(id.bits) != .Some(new) { again = true }
         if frame.sticks.contains(id) && new.most > new.at {
-            let stays = if mind.reaches.lookup(id.bits) is .Some(old) { old.most - old.at < AT_END } else { true }
+            let went_up = mind.reaches.lookup(id.bits) is .Some(old) && new.at < old.at - 0.5
+            let stays = if mind.reaches.lookup(id.bits) is .Some(old) { old.most - old.at < AT_END && !went_up } else { true }
             if stays { more.scrolls.push((id, new.most - new.at)); again = true }
         }
         ranges.insert(id.bits, new)
@@ -709,6 +716,9 @@ fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u
         }
         .ScrollBy { id, dy } => { g.more[i].scrolls.push((id, dy)) }
         .Top { id, top } => g.minds[i].tops.insert(id.bits, top)
+        .Mark { id, from, to, down } => { g.minds[i].marked = .Some(Marked { id, from, to, down }); g.more[i].unfocus = true }
+        .MarkDone { id } => if g.minds[i].marked is .Some(m) { if m.id == id { g.minds[i].marked = .Some(Marked { down: false, ..m }) } }
+        .CopyMarked { text } => g.put_on_clipboard(text)
         .Clip { id, what, field } => {
             let text = field.selected().replace("\u{e0ff}", "\n")
             if what is .Paste {
@@ -843,6 +853,11 @@ fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now
             } }
         }
         .Copy { text } => g.put_on_clipboard(text)
+        .Paste { key } => for (name, id) in g.frames[0].keys.clone() { if name == key && id == g.minds[0].focus {
+            let field = ui.TextField {}
+            if g.minds[0].typed.get_view(id.bits) is .Some(t) { field = t.field.clone() } else { for f in g.frames[0].fields { if f.id == id { field.set(f.text) } } }
+            g.own(.Clip { id, what: .Paste, field }, now)
+        } }
         .Retract { tag } => {
             let gone: Vec<u64> = []
             for t in g.minds[0].toasts { if t.tag == tag { gone.push(t.id) } }

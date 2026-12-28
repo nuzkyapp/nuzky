@@ -38,6 +38,10 @@ pub fn mark<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, brand: Brand, s
     u.picture("mark", "mark:$id:${size}:${ink.rgb}", size, size)
 }
 
+/// An agent's pointer of `size` points, drawn at `shown`: its shape in `ink` with a dark edge, so it reads over bright footage
+/// and dark panes alike. The tip of the arrow, or the middle of another shape, lies 2 or 14 points in from its corner.
+pub fn pointer<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, shape: str, size: f32, shown: f32, ink: nz.ui.kit.Ink) { u.picture("pointer", "pointer:$shape:${size}:${ink.rgb}", shown, shown) }
+
 /// A mask's shape as a small drawing, what it shows filled: what is around it when `outside`.
 pub fn mask<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, kind: nz.model.MaskKind, size: f32, ink: nz.ui.kit.Ink, outside: bool = false) {
     let id = match kind { .Circle => "circle", .Rectangle => "rectangle", .Linear => "linear", .Mirror => "mirror", .Heart => "heart", .Star => "star", .Path => "path" }
@@ -63,6 +67,18 @@ pub fn picture(name: str) -> Option<Picture> {
     } else if parts[0] == "mask-in" || parts[0] == "mask-out" {
         let under = if parts.len() > 4 { (std.num.parse_f64(parts[4]) catch { std.Malformed { .. } => 0.0 }).to_u32() } else { 0u32 }
         glyph(mut map, id, parts[0] == "mask-out", rgb, under, size * 2.0 / 20.0)
+    } else if parts[0] == "pointer" {
+        if id == "arrow" {
+            let d = "M2 2 L2 20.5 L6.6 16.2 L9.7 23.4 L12.9 22 L9.9 15 L16.2 15 Z"
+            edge(mut map, d, 0x000000, 0.18, 3.4, 0.0, 1.0)
+            fill(mut map, d, rgb, 1.0, 2.0)
+            edge(mut map, d, DARK, 1.0, 1.5, 0.0, 0.0)
+        } else {
+            let d = drawn(id)
+            edge(mut map, d, 0x000000, 0.18, if id == "hand" || id == "grab" { 5.4 } else { 6.4 }, 2.0, 1.0)
+            edge(mut map, d, DARK, 1.0, if id == "hand" || id == "grab" { 3.6 } else { 4.6 }, 2.0, 0.0)
+            edge(mut map, d, rgb, 1.0, 2.2, 2.0, 0.0)
+        }
     } else { return .None }
     .Some(Picture { rgba: straight(map.data), w: px.to_u64(), h: px.to_u64() })
 }
@@ -93,6 +109,22 @@ priv fn fill(mut map: nz.skia.Pixmap, d: str, rgb: u32, a: f32, k: f32, even: bo
 
 priv fn stroke(mut map: nz.skia.Pixmap, d: str, rgb: u32, k: f32) {
     if path_of(d) is .Some(p) { map.stroke_path(p, paint(rgb, 1.0), nz.skia.Stroke { width: 1.5, line_cap: .Round, line_join: .Round }, nz.skia.Transform.from_scale(k, k), .None) }
+}
+
+priv const DARK: u32 = 0x0a0a0b
+
+/// The outline of a pointer's shape, two pixels for a point, `at` points in from the corner and `down` lower.
+priv fn edge(mut map: nz.skia.Pixmap, d: str, rgb: u32, a: f32, wide: f32, at: f32, down: f32) {
+    if path_of(d) is .Some(p) { map.stroke_path(p, paint(rgb, a), nz.skia.Stroke { width: wide, line_cap: .Round, line_join: .Round }, nz.skia.Transform.from_translate(at, at + down).post_scale(2.0, 2.0), .None) }
+}
+
+priv fn drawn(id: str) -> str {
+    match id {
+        "scissors" => "M9 6a3 3 0 1 1 -6 0a3 3 0 1 1 6 0M9 18a3 3 0 1 1 -6 0a3 3 0 1 1 6 0M8.12 8.12 12 12M20 4 8.12 15.88M14.8 14.8 20 20"
+        "resize" => "M12 5v14M7.5 8.5 4 12l3.5 3.5M16.5 8.5 20 12l-3.5 3.5"
+        "hand" => "M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-6-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"
+        _ => "M18 11.5V9a2 2 0 0 0-4 0v1.4M14 10V8a2 2 0 0 0-4 0v2M10 9.9V9a2 2 0 0 0-4 0v5M6 14a2 2 0 0 0-4 0M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-4a8 8 0 0 1-8-8 2 2 0 1 1 4 0"
+    }
 }
 
 priv fn corners(id: str, x: f32, y: f32, w: f32, h: f32) -> str {

@@ -19,6 +19,8 @@ pub struct AreaLook {
     /// The edge keeps its colour with the keyboard in it, where the caret shows it.
     pub still: bool = false
     pub off: Option<str> = .None
+    /// Its words can be read but not changed; it looks like any other.
+    pub read_only: bool = false
 }
 
 priv const BREAK: str = "\u{e0ff}"
@@ -168,13 +170,16 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     }
     if !dead && !u.mem.captured {
         for k in move keys {
-            let Key { key: pressed, shift, act } = move k
-            u.v.on_key(pressed, ui.Mods { shift }, move act)
+            let mods = k.mods()
+            let Key { key: pressed, act, .. } = move k
+            u.v.on_key(pressed, mods, move act)
         }
         let pad = look.pad
+        let fixed = look.read_only
         u.v.on_input { move e =>
             let next = f.clone()
             let does = area_input(e, mut next, rows, top, shown, tall, pad)
+            if fixed && does is .Changed { return .Take }
             match does {
                 .Leave => ui.Reply<Act<M>>.Pass
                 .Seen => .Send(.Own { own: .Selected { id: hit, field: move next } })

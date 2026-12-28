@@ -1,0 +1,130 @@
+/// What an agent wrote in Markdown, set as text whose words can be selected. A link to a file on this computer shows the file in
+/// its folder; any other shows its address after the text.
+namespace nz.ui.ai
+
+const SAID: nz.ui.kit.Ink = nz.ui.kit.Ink { rgb: 0xe6e6e9 }
+
+/// The stretches of one line of Markdown, whose plain words are in `ink`.
+pub fn stretches(text: str, ink: nz.ui.kit.Ink) -> Vec<nz.ui.kit.Stretch> {
+    let out: Vec<nz.ui.kit.Stretch> = []
+    for part in nz.ui.markdown.inline(text) {
+        match part {
+            .Plain { text } => out.push(nz.ui.kit.Stretch { text: text.clone(), ink })
+            .Strong { text } => out.push(nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.FG, weight: .Semibold })
+            .Em { text } => out.push(nz.ui.kit.Stretch { text: text.clone(), ink })
+            .Code { text } => out.push(nz.ui.kit.Stretch { text: text.clone(), ink, code: true })
+            .Link { text, dest } => if nz.ui.markdown.local_file(dest) is .Some(path) { out.push(nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.ACCENT, link: .Some(path.clone()), tip: path }) } else {
+                out.append_move(stretches(text, ink))
+                out.push(nz.ui.kit.Stretch { text: " (${nz.ui.markdown.link_address(dest)})", ink })
+            }
+        }
+    }
+    out
+}
+
+/// The text of a cell as it is measured, without its marks.
+priv fn plain(text: str) -> str { let out = ""; for s in stretches(text, SAID) { out.push(s.text) }; out }
+
+/// Draws Markdown `w` wide, its plain words in `ink`.
+pub fn markdown(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, w: f32, ink: nz.ui.kit.Ink = SAID) {
+    u.sheet(key, nz.ui.kit.sheet_id(text, w, ink.rgb.to_u64()), w, { mut u, mut s => set(mut u, mut s, text, w, ink) }) { to => me(.ShowFile { path: to.clone() }) }
+}
+
+/// A text without Markdown, such as the user's own message, as wide as it needs up to `w`.
+pub fn plain_words(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, w: f32, how: nz.ui.kit.Setting, ink: nz.ui.kit.Ink) {
+    u.sheet(key, nz.ui.kit.sheet_id(text, w, (how.size * 100.0).to_u64() + ink.rgb.to_u64() * 7), w, { mut u, mut s =>
+        let (h, long) = u.set(mut s, [nz.ui.kit.Stretch { text: text.clone(), ink }], 0.0, 0.0, w, how)
+        s.h = h
+        s.w = std.num.min<f32>(w, std.f32.ceil(long + 0.5))
+    }) { _to => .Do(.Nothing) }
+}
+
+const BLOCKS: f32 = 8.0
+const LINE: f32 = 20.0
+
+fn set(mut u: nz.ui.kit.Ui<nz.ui.Msg>, mut s: nz.ui.kit.Sheet, text: str, w: f32, ink: nz.ui.kit.Ink) {
+    let y: f32 = 0.0
+    let first = true
+    for block in nz.ui.markdown.blocks(text) {
+        if !first { y += BLOCKS; s.next("\n\n") }
+        first = false
+        match block {
+            .Code { text } => {
+                let (h, _) = u.set(mut s, [nz.ui.kit.Stretch { text: text.clone(), ink }], 8.0, y + 6.0, w - 16.0, size: 12.0, line: 18.0, mono: true)
+                s.plate(nz.ui.kit.Spot { x: 0.0, y, w, h: h + 12.0 }, nz.ui.kit.white(0.06), 6.0)
+                y += h + 12.0
+            }
+            .Text { text, heading } => {
+                let runs = stretches(text, if heading { nz.ui.kit.FG } else { ink })
+                if heading { for r in mut runs { r.weight = .Semibold } }
+                let (h, _) = u.set(mut s, runs, 0.0, y, w)
+                y += h
+            }
+            .List { items, start } => {
+                for i in 0..items.len() {
+                    if i > 0 { y += 4.0; s.next() }
+                    let mark = if start is .Some(n) { "${n + i}." } else { "•" }
+                    let long = u.width_of(mark, tabular: true)
+                    let _ = u.set(mut s, [nz.ui.kit.Stretch { text: mark, ink: nz.ui.kit.MUTED }], if start is .Some(_) { 20.0 - 6.0 - long } else { 5.0 }, y, 60.0, tabular: true)
+                    s.next(" ")
+                    let (h, _) = u.set(mut s, stretches(items[i], ink), 20.0, y, w - 20.0)
+                    y += h
+                }
+            }
+            .Table { head, rows, align } => y += table(mut u, mut s, y, w, head, rows, align, ink)
+        }
+    }
+    s.w = w
+    s.h = y
+}
+
+/// Short columns keep to one line and long ones share the rest; how tall the table came out.
+priv fn table(mut u: nz.ui.kit.Ui<nz.ui.Msg>, mut s: nz.ui.kit.Sheet, top: f32, w: f32, head: Vec<str>, rows: Vec<Vec<str>>, align: Vec<nz.ui.markdown.Align>, ink: nz.ui.kit.Ink) -> f32 {
+    let n = head.len()
+    let gap: f32 = 12.0
+    let whole: Vec<bool> = []
+    let needs: Vec<f32> = []
+    let least: Vec<f32> = []
+    for c in 0..n {
+        let short = head[c].char_count() <= 16
+        let wide = u.width_of(plain(head[c]), size: 12.0, weight: .Medium)
+        let word: f32 = 0.0
+        for r in rows {
+            let cell = if c < r.len() { r[c].clone() } else { "" }
+            if cell.char_count() > 16 { short = false }
+            let text = plain(cell)
+            wide = std.num.max<f32>(wide, u.width_of(text, tabular: true) + (if cell.contains("`") { 8.0 } else { 0.0 }))
+            for part in text.split(" ") { word = std.num.max<f32>(word, u.width_of(part, tabular: true)) }
+        }
+        whole.push(short)
+        needs.push(std.f32.ceil(wide) + 1.0)
+        least.push(if short { std.f32.ceil(wide) + 1.0 } else { std.num.min<f32>(std.f32.ceil(word) + 1.0, wide + 1.0) })
+    }
+    let room = w - gap * (n.to_f32() - 1.0)
+    let total: f32 = 0.0
+    for x in needs { total += x }
+    let widths = needs.clone()
+    if total > room {
+        let (kept, wants): (f32, f32) = (0.0, 0.0)
+        for c in 0..n { kept += least[c]; wants += needs[c] - least[c] }
+        for c in 0..n { widths[c] = least[c] + (if wants > 0.0 { std.num.max<f32>(0.0, room - kept) * (needs[c] - least[c]) / wants } else { 0.0 }) }
+    } else if n > 0 { for c in 0..n { widths[c] = needs[c] + (room - total) * needs[c] / std.num.max<f32>(total, 1.0) } }
+    let y = top
+    for r in 0..rows.len() + 1 {
+        if r > 0 { s.plate(nz.ui.kit.Spot { x: 0.0, y, w, h: 1.0 }, nz.ui.kit.white(0.06)); y += 1.0 + 6.0; s.next() }
+        let tall: f32 = 0.0
+        let x: f32 = 0.0
+        for c in 0..n {
+            if c > 0 { s.next("\t") }
+            let cell = if r == 0 { head[c].clone() } else if c < rows[r - 1].len() { rows[r - 1][c].clone() } else { "" }
+            let side: nz.ui.kit.Side = match align[c] { .Left => .Left, .Center => .Center, .Right => .Right }
+            let runs = stretches(cell, if r == 0 { nz.ui.kit.MUTED } else { ink })
+            if r == 0 { for x in mut runs { if x.weight == .Regular { x.weight = .Medium } } }
+            let (h, _) = u.set(mut s, runs, x, y, widths[c], size: if r == 0 { 12.0 } else { 13.0 }, line: LINE, side: side, tabular: true)
+            tall = std.num.max<f32>(tall, h)
+            x += widths[c] + gap
+        }
+        y += tall + 6.0
+    }
+    y - top
+}
