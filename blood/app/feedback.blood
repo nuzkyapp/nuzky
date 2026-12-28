@@ -1,4 +1,81 @@
+/// The addresses of Nuzky's issue forms, filled in with what Nuzky knows, and the system as a bug report names it. Nothing is
+/// sent: the person opens the form in their browser, reads it and submits it themselves.
 namespace nz.app.feedback
+
+priv const X_PROFILE: str = "https://x.com/mach_builds"
+priv const NEW_ISSUE: str = "https://github.com/nuzkyapp/nuzky/issues/new"
+/// GitHub refuses addresses much longer than this.
+priv const MAX_URL: u64 = 7000
+/// Each byte of a description takes up to three characters of the address.
+priv const MAX_DESCRIPTION: u64 = 1200
 
 @derive(nz.serde.Serde, Copy, Eq, Show)
 pub enum FeedbackKind { Idea, Message }
+
+/// The idea form or the X profile.
+pub fn feedback_url(kind: FeedbackKind, version: str) -> str {
+    match kind {
+        .Idea => form([("template", "feature_request.yml"), ("version", version.clone())])
+        .Message => X_PROFILE
+    }
+}
+
+/// The forms in .github/ISSUE_TEMPLATE take these fields from the address by their ids.
+priv fn form(fields: [(str, str)]) -> str {
+    let parts: Vec<str> = []
+    for (name, value) in fields { parts.push("$name=${nz.account.oauth.encode(value).replace("%20", "+")}") }
+    "$NEW_ISSUE?${std.text.join(parts, "&")}"
+}
+
+/// The bug report form with the description and a summary of the report filled in. A long description is cut and the summary
+/// loses lines from its end until the address fits; the report the person attaches holds them whole.
+pub fn bug_url(version: str, description: str, summary: Vec<str>) -> str needs { std.sys.Fs, nz.app.Native } {
+    let whole = nz.unicode.trim(description)
+    let said = "$whole"
+    if whole.len() > MAX_DESCRIPTION {
+        let end = MAX_DESCRIPTION
+        while (whole.byte(end) & 0xC0) == 0x80 { end -= 1 }
+        said = "${whole[0..end]}…"
+    }
+    let system = system()
+    let n = summary.len()
+    loop {
+        let lines: Vec<str> = []
+        for i in 0..n { lines.push(summary[i].clone()) }
+        let url = form([
+            ("template", "bug_report.yml"), ("version", version.clone()), ("system", system.clone()), ("what-happened", said.clone()),
+            ("diagnostics", std.text.join(lines, "\n")),
+        ])
+        if url.len() <= MAX_URL || n == 0 { break url }
+        n -= 1
+    }
+}
+
+/// The system as a person reading a bug report wants it, with its version where the system says it.
+pub fn system() -> str needs { std.sys.Fs, nz.app.Native } {
+    let name = match std.os.target() { .Linux => linux(), .MacOs => macos(), .Windows => "Windows", .Wasm => "wasm" }
+    "$name · ${if nz.app.Native.arm64() == 1 { "aarch64" } else { "x86_64" }}"
+}
+
+priv fn linux() -> str needs { std.sys.Fs } {
+    for line in nz.app.diagnostics.lines(text_at("/etc/os-release")) {
+        if line.starts_with("PRETTY_NAME=") {
+            let shown = "${line["PRETTY_NAME=".len()..line.len()].trim()}"
+            while shown.starts_with("\"") || shown.starts_with("'") { shown = shown[1..shown.len()] }
+            while shown.ends_with("\"") || shown.ends_with("'") { shown = shown[0..shown.len() - 1] }
+            return "Linux ($shown)"
+        }
+    }
+    "Linux"
+}
+
+priv fn macos() -> str needs { std.sys.Fs } {
+    let plist = text_at("/System/Library/CoreServices/SystemVersion.plist")
+    let .Some((_, after)) = nz.app.diagnostics.cut(plist, "<key>ProductVersion</key>") else { return "macOS" }
+    let .Some((_, version)) = nz.app.diagnostics.cut(after, "<string>") else { return "macOS" }
+    "macOS ${(nz.app.diagnostics.cut(version, "</string>") ?? (version, "")).0.trim()}"
+}
+
+priv fn text_at(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}

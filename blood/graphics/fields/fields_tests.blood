@@ -1,0 +1,122 @@
+namespace nz.graphics.fields
+
+priv fn json(text: str) -> nz.serde.Value fails { std.json.Bad } { nz.serde.parse(std.bytes.of_str(text))? }
+
+priv fn beats_of(text: str) -> Vec<nz.serde.Value> fails { std.json.Bad } { if json(text)? is .List(all) { all.clone() } else { [] } }
+
+/// The fields with `beats` in the colours of the tests.
+priv fn story(beats: str) -> str { "{\"colors\": [\"#14213A\", \"#8E6BA8\", \"#C9783F\"], \"font\": \"Literata\", \"head\": [0.5, 0.1, 0.3], \"beats\": $beats}" }
+
+priv fn made(beats: str, canvas: [f32; 2]) -> Built needs { nz.text.Type } fails { nz.model.Error, std.json.Bad } {
+    let value = json(story(beats))?
+    let cues = nz.serde.Sorted.new<f64>()
+    cues.insert("two", 3.0)
+    cues.insert("then", 6.0)
+    let fonts = nz.text.Fonts.bundled()
+    defer nz.text.Fonts.close(move fonts)
+    build(value, nz.graphics.anim.Clock { cues, duration: 10.0 }, canvas, mut fonts)?
+}
+
+priv const SHAPES: [[f32; 2]; 3] = [[1080.0, 1920.0], [1920.0, 1080.0], [1080.0, 1080.0]]
+
+test "what was never there can be gone" {
+    let beats = beats_of(r#"[{"cells": [{"text": "a"}], "things": [{"id": "new", "gone": true}, {"id": "head", "draw": "head"}]},
+        {"at": 1, "cells": [{"id": "x", "gone": true}], "things": [{"id": "old", "gone": true}]}]"#)?
+    for state in states(beats) {
+        assert state.get("cells") is .Some(cells) && "$cells" == r#"[{"text":"a"}]"#
+        assert state.get("things") is .Some(things) && "$things" == r#"[{"draw":"head","id":"head"}]"#
+    }
+}
+
+test "a beat changes only what it names" {
+    let all = states(beats_of(r#"[{"title": "Nine", "things": [{"id": "form", "count": 9, "draw": "document"}]},
+        {"at": 1, "title": "Two", "things": [{"id": "form", "count": 2}]}, {"at": 2, "things": [{"id": "pen", "draw": "key"}]},
+        {"at": 3, "clear": true, "things": [{"id": "pen", "count": 3}]}]"#)?)
+    assert all[1].get("things") is .Some(things) && "$things" == r#"[{"count":2,"draw":"document","id":"form"}]"#
+    assert list_in(all[2], "things") is .Some(both) && both.len() == 2
+    assert all[2].text("title") is .Some(title) && title == "Two"
+    assert all[3].get("things") is .Some(pens) && "$pens" == r#"[{"count":3,"draw":"key","id":"pen"}]"#
+    assert all[3].get("title").is_none()
+}
+
+test "words twice as long stay whole inside their fields and off the head" {
+    let long = "Každý zaměstnanec stráví vyplňováním formulářů průměrně devět pracovních dní v roce"
+    let scenes: Vec<str> = [
+        "[{\"title\": \"$long\"}]"
+        "[{\"title\": \"$long\", \"note\": \"Průzkum mezi 1 200 firmami\", \"things\": [{\"draw\": \"document\", \"count\": 9}]}]"
+        "[{\"title\": \"$long\", \"cells\": [{\"text\": \"Delší otevírací doba ve všech pobočkách\"}, {\"text\": \"Reklamace vyřídíme nejpozději do tří dnů\"}, {\"text\": \"Jedna faktura za celý měsíc\"}]}]"
+        r#"[{"title": "Cena", "cells": [{"value": 26540, "suffix": " Kč", "text": "dosavadní cena jedné objednávky"}, {"value": 6130, "suffix": " Kč", "text": "nová cena"}]}]"#
+        r#"[{"video": "beam", "title": "Rozhoduje jenom jeden člověk z celé firmy"}]"#
+    ]
+    provide { nz.text.Type } {
+        for canvas in SHAPES {
+            for scene in scenes {
+                let built = made(scene, canvas)?
+                let beat: view Beat = built.beats[1]
+                let head = if beat.aim is .Some(aim) { aim.head[1] } else { canvas[1] }
+                for t in built.told() {
+                    let where_ = "${canvas[0]}x${canvas[1]} ${t.name}"
+                    std.test.assert_msg(!t.cut, where_)
+                    std.test.assert_msg(t.rect[0] >= 0.0 && t.rect[1] >= 0.0 && t.rect[2] <= canvas[0] && t.rect[3] <= canvas[1], where_)
+                    std.test.assert_msg(canvas[1] < canvas[0] || t.rect[3] <= head + 1.0, where_)
+                    for c in beat.cells {
+                        if !c.text.is_empty() && c.text == t.text { std.test.assert_msg(t.rect[2] <= c.rect[2] && t.rect[3] <= c.rect[3], where_) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "words read on every field of any brand" {
+    let brands: Vec<Vec<str>> = [
+        ["#2A1B3D", "#8E6BA8", "#C9783F"], ["#000000", "#FFFFFF", "#FF0000"], ["#777777", "#808080", "#7F7F7F"], ["#FFD400", "#00C2A8", "#F2A93B"]
+    ]
+    for colors in brands {
+        let p = Palette.of(colors)?
+        for field in [p.dark, p.main, p.accent, p.light] { assert contrast(p.on(field), field) >= CONTRAST }
+    }
+}
+
+/// What a beat after a beam comes to.
+priv fn after_beam(beat: str) -> nz.serde.Value fails { std.json.Bad } { states(beats_of("[{\"video\": \"beam\", \"title\": \"a\"}, $beat]")?)[1].clone() }
+
+test "cells end a beam unless their beat asks for it" {
+    assert after_beam(r#"{"at": 1, "cells": [{"text": "b"}]}"#)?.get("video").is_none()
+    assert after_beam(r#"{"at": 1, "title": "b"}"#)?.text("video") is .Some(kept) && kept == "beam"
+    assert after_beam(r#"{"at": 1, "video": 0.6, "cells": [{"text": "b"}]}"#)?.get("video") is .Some(share) && share.as_f64() == .Some(0.6)
+    let asked = after_beam(r#"{"at": 1, "video": "beam", "cells": [{"text": "b"}]}"#)?
+    provide { nz.text.Type } {
+        let why = try { let _ = made("[$asked]", SHAPES[0])?; "" } catch { nz.model.Error { message, .. } => message.clone(), _ => ? }
+        assert why.contains("cells need fields beside the video")
+    }
+}
+
+/// The footage has to reach every edge of the video at each moment, or the frame under it shows.
+test "the video fills its field while it moves" {
+    let beats = r#"[{"title": "Teď"}, {"at": "two", "video": "beam", "title": "Světlo"},
+        {"at": "then", "clear": true, "title": "A dál", "cells": [{"text": "a", "draw": "clock"}, {"text": "b", "draw": "cup"}]}]"#
+    provide { nz.text.Type } {
+        for canvas in SHAPES {
+            let built = made(beats, canvas)?
+            let (w, h) = (canvas[0], canvas[1])
+            for frame in 0..300u64 {
+                let t = frame.to_f64() / 30.0
+                let p = built.push(t, [0.0, 0.0, w, h], [0.0, 0.0, w, h], .Unknown)
+                let shares = built.shares(t)
+                let (v, room) = (built.video(shares), built.room(shares))
+                let left = std.f32.max(std.f32.min(v[0][0], v[3][0]), 0.0)
+                let right = std.f32.min(std.f32.max(v[1][0], v[2][0]), w)
+                assert p[0] <= left + 1.0 && p[0] + w * p[2] >= right - 1.0
+                assert p[1] <= std.f32.max(room, 0.0) + 1.0 && p[1] + h * p[2] >= h - 1.0
+            }
+        }
+    }
+}
+
+test "a shot told without a height moves the footage and does not stop Nuzky" {
+    provide { nz.text.Type } {
+        let built = made(r#"[{"title": "Teď", "video": 0}]"#, SHAPES[0])?
+        for v in built.push(1.0, [0.0, 0.0, 1080.0, 1920.0], [0.0, 0.0, 1080.0, 1920.0], .Head([540.0, 400.0, 0.0])) { assert v.is_finite() }
+    }
+}

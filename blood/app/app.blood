@@ -8,10 +8,26 @@ pub shareable extern service Native {
     fn wake(end: i32) = "nz_app_wake"
     fn wake_clear(end: i32) = "nz_app_wake_clear"
     fn wake_close(end: i32) = "nz_app_wake_close"
+
+    fn keep(state: u64) = "nz_app_keep"
+    fn kept() -> u64 = "nz_app_kept"
+    fn kept_done() = "nz_app_kept_done"
+
+    fn crash_install(marker: i32) = "nz_app_crash_install"
+    @c_symbol("nz_app_crash_note") fn crash_note() -> std.ffi.CFn<fn(std.ffi.CStr) -> ()>
+    fn crash_trap(said: std.ffi.CStr) = "nz_app_crash_trap"
+
+    fn arm64() -> i32 = "nz_app_arm64"
+    fn touch(file: i32) = "nz_app_touch"
+
+    fn thread_name() -> u64 = "nz_app_thread_name"
+    fn thread_watch(thread: u64) = "nz_app_thread_watch"
+    fn thread_said(thread: u64, mut out: [u8]) -> u64 = "nz_app_thread_said"
+    fn joined(thread: u64) -> i32 = "nz_app_joined"
 }
 
 /// The end the window's loop watches is 0, the end that wakes it 1.
-struct Pipe { ends: [i32; 2] }
+@derive(Copy) struct Pipe { ends: [i32; 2] }
 
 /// Where any thread sends what the window has to know. `share` gives another handle, as for a thread; each is released.
 pub struct Events {

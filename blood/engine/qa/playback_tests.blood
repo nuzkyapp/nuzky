@@ -1,0 +1,69 @@
+namespace nz.engine.qa.playback
+
+test "cut pieces of one file share a decoder and show the right frames" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pieces")?
+        defer dir.close_quiet()
+        let path = dir.join("counter.mp4")?
+        nz.engine.qa.counter(path, "25", 6.0, 25)
+        let (times, truth) = (nz.engine.qa.pts(path), nz.engine.qa.raw(path, []))
+        let p = nz.engine.qa.project(path, 6_000_000)?
+        let ranges: Vec<nz.model.edit.TimeRange> = [.{ start_us: 400_000 + k * 600_000, end_us: 600_000 + k * 600_000 } for k in 0..9i64]
+        let _ = p.apply(.RippleDeleteRanges { ranges, keep_track_ids: .None })?
+        assert p.tracks[0].clips.len() == 10
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        for playing in [false, true] {
+            let t: i64 = 0
+            while t < p.duration_us() {
+                let frame = r.render(p, t, 96, 64, if playing { .Ready } else { .Exact }, playing)?
+                // Playback also prefetches the pieces starting within the next second: up to three here.
+                std.test.assert_msg(r.decoders() <= (if playing { 4 } else { 1 }), "${r.decoders()} decoders at $t")
+                if !playing {
+                    let source = nz.model.retime.source_time(nz.engine.render.visible_clips(p.tracks[0], t)[0], t)
+                    let error = nz.engine.qa.mae(frame, nz.engine.qa.nth(truth, nz.engine.qa.place_at(times, source), 96 * 64 * 4))
+                    std.test.assert_msg(error < 3.0, "at $t, source $source: MAE $error")
+                }
+                t += 80_000
+            }
+        }
+    }
+}
+
+/// How many pixels are red at `at` after playing backwards from `from_`.
+priv fn red_after(p: nz.model.Project, from_: i64, at: i64) -> u64 needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let r = nz.engine.render.Renderer.new()?
+    defer nz.engine.render.Renderer.close(move r)
+    r.set_reverse(true)
+    let t = from_ - (from_ - at) % 40_000
+    while t > at {
+        let _ = r.render(p, t, 192, 128, .Ready, true)?
+        std.sys.Clock.sleep(std.time.millis(40))
+        t -= 40_000
+    }
+    let frame = r.render(p, at, 192, 128, .Ready, true)?
+    let n: u64 = 0
+    for i in 0..frame.len() / 4 { if frame[i * 4] > 150 && frame[i * 4 + 2] < 100 { n += 1 } }
+    n
+}
+
+/// Playing backwards across a cut into another file shows that file's last frame at once, as playing forwards shows the next
+/// file's first frame: its decoder read it while the clip after the cut played.
+test "playing backwards across a cut shows the earlier file at once" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-backwards")?
+        defer dir.close_quiet()
+        for colour in ["red", "blue"] {
+            nz.engine.qa.ff(["-f", "lavfi", "-i", "color=c=$colour:size=96x64:rate=25:duration=3", "-c:v", "libx264", "-g", "25", "-pix_fmt", "yuv420p"], dir.join("$colour.mp4")?)
+        }
+        let p = nz.engine.qa.project(dir.join("red.mp4")?, 3_000_000)?
+        p.tracks[0].clips.push(nz.engine.qa.clip("qa-blue-clip", "qa-blue", 3_000_000, 3_000_000))
+        p.assets.push(nz.engine.media.probe(dir.join("blue.mp4")?, "qa-blue")?)
+        let red = red_after(p, 5_000_000, 2_960_000)?
+        std.test.assert_msg(red * 10 > 192 * 128 * 9, "$red pixels are red at the cut")
+        // A 2 s wipe shows the earlier file a second before the cut, from the wipe's first frame backwards.
+        p.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(.WipeLeft, 2_000_000))
+        red = red_after(p, 5_500_000, 3_960_000)?
+        std.test.assert_msg(red > 100, "$red pixels are red where the wipe starts")
+    }
+}

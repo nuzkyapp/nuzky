@@ -1,0 +1,322 @@
+/// Where the speaker's head is in the main footage, for graphics that make room for it.
+namespace nz.engine.render
+
+/// What looking for heads asks of the computer.
+pub bundle Watching = { Placing, Lettering, nz.graphics.Pictures, std.tasks.Tasks }
+
+/// Words of a 3D scene that lie on the speaker's head or right against it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct OnHead {
+    @nz.serde.Serde(rename: "clip_id")
+    pub clip_id: str
+    pub node: str
+    @nz.serde.Serde(rename: "time_us")
+    pub time_us: i64
+    pub message: str
+}
+
+/// Words of the 3D scenes shown at `times` that touch the speaker's head, each once, as far as the outlines in `cache_dir`
+/// tell where the head is.
+@overflow(wrap)
+pub fn on_heads(project: nz.model.Project, cache_dir: str, times: [i64]) -> Vec<OnHead> needs { Watching } {
+    let out: Vec<OnHead> = []
+    let mattes = nz.engine.matte.Mattes.new(cache_dir)
+    defer nz.engine.matte.Mattes.close(move mattes)
+    let texts = text_renderer()
+    defer nz.text.TextRenderer.close(move texts)
+    let (cw, ch) = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    for t_us in times {
+        let scenes: Vec<nz.model.Clip> = []
+        for track in project.tracks {
+            if track.hidden { continue }
+            for clip in track.clips { if clip.contains(t_us) && nz.model.scene.has_three(clip) { scenes.push(clip.clone()) } }
+        }
+        if scenes.is_empty() { continue }
+        let .Some(whole) = person_top(project, mut mattes, mut texts, t_us, 0.11) else { continue }
+        for clip in scenes {
+            let .Some(now) = words_and_person(project, clip, t_us) else { continue }
+            let .Some(soon) = words_and_person(project, clip, t_us + 100_000) else { continue }
+            let head = whole
+            if now.person is .Some(stands) {
+                head = stands.box(whole)
+            } else if nz.model.scene.holds_person(clip) || (now.panel is .Some(panel) && hides(panel, whole)) {
+                continue
+            }
+            for word in now.words {
+                let r = word.1
+                let near = nz.engine.clamped((r[3] - r[1]) * 0.35, 0.008, 0.03)
+                let across = std.f32.min(r[2], head[2]) - std.f32.max(r[0], head[0])
+                let into = r[3] + near - head[1]
+                if !stays(soon.words, word) || across < 0.1 * (head[2] - head[0]) || into <= 0.0 || r[1] > head[3] { continue }
+                if out.find_index({ o => o.clip_id == clip.id && o.node == word.0 }) is .Some(_) { continue }
+                let units = std.text.fmt_f32_fixed_ties_even(into * ch / std.f32.min(cw, ch) * 10.0, 1)
+                out.push(OnHead {
+                    clip_id: clip.id.clone(), node: word.0.clone(), time_us: t_us,
+                    message: "touches the speaker's head: move it and what it stands on up by $units, or make the speaker smaller",
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Whether a word is at the same place among `words`.
+priv fn stays(words: Vec<(str, [f32; 4])>, word: (str, [f32; 4])) -> bool {
+    for other in words {
+        if other.0 != word.0 { continue }
+        let still = true
+        for i in 0..4u64 { if !((other.1[i] - word.1[i]).abs() < 0.01) { still = false } }
+        if still { return true }
+    }
+    false
+}
+
+/// Whether `panel` covers all of `head` that is on the frame.
+fn hides(panel: [f32; 4], head: [f32; 4]) -> bool {
+    let at: [f32; 4] = [nz.engine.clamped(head[0], 0.0, 1.0), nz.engine.clamped(head[1], 0.0, 1.0), nz.engine.clamped(head[2], 0.0, 1.0), nz.engine.clamped(head[3], 0.0, 1.0)]
+    panel[0] <= at[0] && panel[1] <= at[1] && panel[2] >= at[2] && panel[3] >= at[3]
+}
+
+/// The corners of the footage's frame where a scene shows it: the lower left, lower right and upper left.
+@derive(Copy) priv struct Stands { low: [f32; 2], right: [f32; 2], up: [f32; 2] }
+
+priv fn Stands.at(s: Stands, x: f32, y: f32) -> [f32; 2] {
+    [
+        s.low[0] + (s.right[0] - s.low[0]) * x + (s.up[0] - s.low[0]) * (1.0 - y),
+        s.low[1] + (s.right[1] - s.low[1]) * x + (s.up[1] - s.low[1]) * (1.0 - y),
+    ]
+}
+
+/// Where the scene shows a box of the footage's frame.
+priv fn Stands.box(s: Stands, r: [f32; 4]) -> [f32; 4] { around_two(s.at(r[0], r[1]), s.at(r[2], r[3])) }
+
+priv fn around_two(a: [f32; 2], b: [f32; 2]) -> [f32; 4] { [std.f32.min(a[0], b[0]), std.f32.min(a[1], b[1]), std.f32.max(a[0], b[0]), std.f32.max(a[1], b[1])] }
+
+/// Where a scene shows its words and the speaker, as shares of the frame. `panel` is the part of the frame whose footage the
+/// scene's own background hides.
+struct OnScene { words: Vec<(str, [f32; 4])>, person: Option<Stands>, panel: Option<[f32; 4]> }
+
+priv fn on_frame(view: nz.graphics.three.Projection, part: [f32; 4], p: [f32; 3]) -> Option<[f32; 2]> {
+    let at = view.place(p)?
+    .Some([part[0] + at[0] * part[2], part[1] + at[1] * part[3]])
+}
+
+fn words_and_person(project: nz.model.Project, clip: nz.model.Clip, t_us: i64) -> Option<OnScene> needs { Placing, nz.graphics.Pictures, std.tasks.Tasks } {
+    let .Some(frame) = nz.graphics.three_at(project, clip, t_us, 0.05, 1) else { return .None }
+    let seen = scene_seen(project, clip, frame)
+    nz.graphics.three.Frame.close(move frame)
+    .Some(seen)
+}
+
+priv fn scene_seen(project: nz.model.Project, clip: nz.model.Clip, frame: nz.graphics.three.Frame) -> OnScene {
+    let part = frame.view
+    let view = nz.graphics.three.projection(frame, project.canvas.width.to_f32() * part[2] / (project.canvas.height.to_f32() * part[3]))
+    let out = OnScene { words: [], person: .None, panel: .None }
+    let looked = false
+    for m in frame.marks {
+        let corners: Vec<[f32; 2]> = []
+        for c in m.corners { if on_frame(view, part, c) is .Some(at) { corners.push(at) } }
+        let whole = corners.len() == m.corners.len()
+        if m.person {
+            if !looked && whole && corners.len() == 4 { out.person = .Some(Stands { low: corners[0], right: corners[1], up: corners[3] }) }
+            looked = true
+        } else if m.opacity > 0.5 && whole && !corners.is_empty() {
+            let r: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+            for c in corners { r = [std.f32.min(r[0], c[0]), std.f32.min(r[1], c[1]), std.f32.max(r[2], c[0]), std.f32.max(r[3], c[1])] }
+            out.words.push((m.name.clone(), r))
+        }
+    }
+    if frame.background[3] * frame.opacity > 0.95 && !nz.model.scene.behind_person(clip) {
+        let (left, top, right, bottom) = (part[0], part[1], part[0] + part[2], part[1] + part[3])
+        let (across, down) = (frame.feather * part[2], frame.feather * part[3])
+        out.panel = .Some([
+            if left <= 0.001 { left } else { left + across }, if top <= 0.001 { top } else { top + down },
+            if right >= 0.999 { right } else { right - across }, if bottom >= 0.999 { bottom } else { bottom - down },
+        ])
+    }
+    out
+}
+
+/// The clip of the main footage at `t_us`, its file and the time of the file it shows.
+priv fn footage_at(project: nz.model.Project, t_us: i64) -> Option<(VisibleClip, view nz.model.Asset, i64)> from { project } {
+    let shown = shown_clips(main_track(project)?, t_us)
+    if shown.is_empty() { return .None }
+    let asset = project.clip_asset(shown[0].clip)?
+    let source_t: i64 = if asset.kind is .Image { 0 } else { std.num.min(nz.model.retime.source_time(shown[0].clip, t_us), asset.duration_us - 1) }
+    .Some((shown[0], asset, source_t))
+}
+
+/// The box of the uppermost `share` of the footage's height that shows the person.
+priv fn person_top(project: nz.model.Project, mut mattes: nz.engine.matte.Mattes, mut texts: nz.text.TextRenderer, t_us: i64, share: f32) -> Option<[f32; 4]> needs { Placing, std.sys.Fs } {
+    let (visible, asset, source_t) = footage_at(project, t_us)?
+    if visible.transition is .Some(_) { return .None }
+    let .Some(matte) = mattes.alpha(asset.path, source_t, source_t) else { return .None }
+    defer nz.engine.pictures.Held.close(move matte)
+    let shown = asset.to_owned()
+    let (rotation, mirror) = nz.model.flipped_orientation(asset.rotation, asset.mirror, visible.clip.flips())
+    shown.rotation = rotation
+    shown.mirror = mirror
+    let ((w, h), pixels) = nz.engine.matte.upright_pixels((matte.shown.width, matte.shown.height), shown)
+    let place = placement(project, visible, t_us, 1.0, mut texts)?
+    let crop = nz.model.Crop.visible(place.pose.transform.crop)
+    let (top, deep, a, b) = matte.with({ image => outlined(image.data, pixels, w, h, crop[1], share) })?
+    let q = placement_quad(project, place, 1.0)
+    // The quad holds the whole picture; the crop only hides what is beyond it.
+    let at: [[f32; 2]; 2] = [[a.to_f32(), top.to_f32()], [b.to_f32() + 1.0, deep.to_f32() + 1.0]]
+    for i in 0..2u64 {
+        let (u, v) = (nz.engine.clamped(at[i][0] / w.to_f32(), crop[0], crop[2]), nz.engine.clamped(at[i][1] / h.to_f32(), crop[1], crop[3]))
+        at[i] = [
+            (q[0][0] + (q[1][0] - q[0][0]) * u + (q[3][0] - q[0][0]) * v) / project.canvas.width.to_f32(),
+            (q[0][1] + (q[1][1] - q[0][1]) * u + (q[3][1] - q[0][1]) * v) / project.canvas.height.to_f32(),
+        ]
+    }
+    .Some(around_two(at[0], at[1]))
+}
+
+/// The first and last pixel of the person in row `y`.
+priv fn row_of(data: [u8], pixels: [u32], w: u32, y: u32) -> Option<(u32, u32)> {
+    let first: Option<u32> = .None
+    let last: u32 = 0
+    for x in 0..w {
+        if data[pixels[(y * w + x).to_u64()].to_u64() * 4 + 3] > 127 {
+            first = .Some(first ?? x)
+            last = x
+        }
+    }
+    .Some((first?, last))
+}
+
+/// The rows from the top of the person down to `share` of the picture, and how far they reach to the left and right.
+priv fn outlined(data: [u8], pixels: [u32], w: u32, h: u32, from_: f32, share: f32) -> Option<(u32, u32, u32, u32)> {
+    let top = (from_ * h.to_f32()).to_u32()
+    while top < h {
+        if row_of(data, pixels, w, top) is .Some(r) && r.1 - r.0 >= std.num.max(w / 100, 2) { break }
+        top += 1
+    }
+    if top >= h { return .None }
+    let deep = std.num.min(top + (h.to_f32() * share).to_u32(), h - 1)
+    let (a, b): (u32, u32) = (std.u32.MAX, 0)
+    for y in top..=deep {
+        if row_of(data, pixels, w, y) is .Some(r) {
+            a = std.num.min(a, r.0)
+            b = std.num.max(b, r.1)
+        }
+    }
+    .Some((top, deep, a, b))
+}
+
+/// How close two looks at a head are to be of one shot: its place as shares of the frame, and its size.
+priv const SHOT_MOVE: f32 = 0.06
+priv const SHOT_GROWTH: f32 = 1.35
+/// How often a shot is looked for.
+priv const SHOT_LOOK_US: i64 = 500_000
+
+priv fn alike(a: Option<nz.graphics.fields.Head>, b: Option<nz.graphics.fields.Head>) -> bool {
+    let .Some(one) = a else { return b is .None }
+    let .Some(other) = b else { return false }
+    (one.x - other.x).abs() < SHOT_MOVE && (one.top - other.top).abs() < SHOT_MOVE && std.f32.max(one.height / other.height, other.height / one.height) < SHOT_GROWTH
+}
+
+/// A shot while it is looked through: its start, its looks and the time of the last of them.
+priv struct Looks { start: i64, seen: Vec<(i64, Option<nz.graphics.fields.Head>)>, end: i64 }
+
+priv fn Looks.shot(l: Looks, clip: nz.model.Clip, asset_id: str) -> nz.graphics.fields.Shot {
+    let walk = [(nz.model.retime.source_time(clip, one.0), one.1) for one in l.seen]
+    walk.sort_by_key { one => one.0 }
+    nz.graphics.fields.Shot {
+        asset_id: asset_id.clone(), source_us: nz.model.retime.source_time(clip, l.start), head: nz.graphics.fields.Head.of([one.1 for one in l.seen]),
+        walk: nz.graphics.fields.Shot.walk(walk), long_us: l.end - l.start,
+    }
+}
+
+/// The shots of the main footage in the parts of the timeline `ranges`, each with the speaker's head in it before colour fields
+/// move it, as far as the outlines in `cache_dir` tell.
+@overflow(wrap)
+pub fn shots_over(project: nz.model.Project, cache_dir: str, ranges: [(i64, i64)]) -> Vec<nz.graphics.fields.Shot> needs { Watching } {
+    let p = project.clone()
+    for track in mut p.tracks { track.clips.retain({ clip => !nz.model.scene.has_fields(clip) }) }
+    let mattes = nz.engine.matte.Mattes.new(cache_dir)
+    defer nz.engine.matte.Mattes.close(move mattes)
+    let texts = text_renderer()
+    defer nz.text.TextRenderer.close(move texts)
+    let shots: Vec<nz.graphics.fields.Shot> = []
+    let .Some(main) = main_track(p) else { return shots }
+    let frame = std.num.max(std.f64.ceil(p.frame_duration_us()).to_i64(), 1)
+    for clip in main.clips {
+        let .Media(m) = clip.content else { continue }
+        for range in ranges {
+            let (from_, to) = (std.num.max(range.0, clip.start_us), std.num.min(range.1, clip.end_us()))
+            let now: Option<Looks> = .None
+            let t = from_
+            while t < to {
+                let here = t
+                t += SHOT_LOOK_US
+                let .Some(seen) = head_in(p, mut mattes, mut texts, here) else { continue }
+                let .Some(open) = std.mem.take(mut now) else {
+                    now = .Some(Looks { start: from_, seen: [(here, seen)], end: here })
+                    continue
+                }
+                let known = open.seen[open.seen.len() - 1].1
+                let cut: Option<i64> = if alike(known, seen) { .None } else { cut_between(p, mut mattes, mut texts, known, open.end, here, frame) }
+                if cut is .Some(start) {
+                    shots.push(open.shot(clip, m.asset_id))
+                    now = .Some(Looks { start, seen: [(here, seen)], end: here })
+                } else {
+                    open.seen.push((here, seen))
+                    open.end = here
+                    now = .Some(open)
+                }
+            }
+            if now is .Some(last) { shots.push(last.shot(clip, m.asset_id)) }
+        }
+    }
+    shots
+}
+
+/// Where between two looks the shot ends whose head is `known`: at the first frame unlike it. `.None` where one frame is much
+/// like the next, as it was the head that moved.
+@overflow(wrap)
+priv fn cut_between(p: nz.model.Project, mut mattes: nz.engine.matte.Mattes, mut texts: nz.text.TextRenderer, known: Option<nz.graphics.fields.Head>, from_: i64, to: i64, frame: i64) -> Option<i64> needs { Placing, std.sys.Fs } {
+    let (low, high) = (from_, to)
+    while high - low > frame {
+        let middle = (low + high) / 2
+        let same = if head_in(p, mut mattes, mut texts, middle) is .Some(seen) { alike(known, seen) } else { true }
+        if same { low = middle } else { high = middle }
+    }
+    let .Some(before) = head_in(p, mut mattes, mut texts, low) else { return .None }
+    let .Some(after) = head_in(p, mut mattes, mut texts, high) else { return .None }
+    if alike(before, after) { .None } else { .Some(high) }
+}
+
+/// The speaker's head at `t_us`, `.Some(.None)` in a shot without one and `.None` while the outline is not made.
+priv fn head_in(p: nz.model.Project, mut mattes: nz.engine.matte.Mattes, mut texts: nz.text.TextRenderer, t_us: i64) -> Option<Option<nz.graphics.fields.Head>> needs { Placing, std.sys.Fs } {
+    let (visible, asset, source_t) = footage_at(p, t_us)?
+    if mattes.nobody(asset.path) { return .Some(.None) }
+    let .Some(held) = mattes.alpha(asset.path, source_t, source_t) else { return .None }
+    nz.engine.pictures.Held.close(move held)
+    let (cw, ch) = (p.canvas.width.to_f32(), std.num.max(p.canvas.height, 1).to_f32())
+    let crown = person_top(p, mut mattes, mut texts, t_us, 0.01)
+    let found: Option<[f32; 4]> = .None
+    for step in 4..=60u32 {
+        let .Some(r) = person_top(p, mut mattes, mut texts, t_us, step.to_f32() * 0.01) else { continue }
+        // A head is about three quarters as wide as high; its shoulders below make the outline wider than that. A body cut
+        // off by the frame's edge is as wide at its top as below, a head is round.
+        let round = crown is .Some(c) && c[2] - c[0] < 0.8 * (r[2] - r[0])
+        if (r[2] - r[0]) * (cw / ch) <= 1.25 * (r[3] - r[1]) && round {
+            found = .Some(r)
+            break
+        }
+    }
+    let place = placement(p, visible, t_us, 1.0, mut texts)?
+    let t = place.pose.transform
+    let own = place.size.1 * t.scale / ch
+    let .Some(r) = found else { return .Some(.None) }
+    let (middle, height) = ((r[0] + r[2]) / 2.0, (r[3] - r[1]) / 0.6)
+    // Someone the frame leaves out, or a scrap of an outline, is no speaker.
+    if !(middle >= 0.0 && middle <= 1.0 && height > 0.12 * std.f32.min(own, 1.0)) { return .Some(.None) }
+    let wide_own = place.size.0 * t.scale / std.f32.max(cw, 1.0)
+    let (from_x, from_y) = (0.5 + t.x - wide_own / 2.0, 0.5 + t.y - own / 2.0)
+    .Some(.Some(nz.graphics.fields.Head {
+        x: middle, top: r[1], height, least: std.f32.min(cw / (place.size.0 * t.scale), 1.0), within: [(middle - from_x) / wide_own, (r[1] - from_y) / own, height / own],
+    }))
+}

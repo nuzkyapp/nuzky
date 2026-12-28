@@ -1,0 +1,127 @@
+/// What Help improve Nuzky keeps of the AI panel.
+namespace nz.app.telemetry
+
+/// Why an AI turn failed, cut to this many characters.
+priv const REASON_CHARS: u64 = 300
+
+struct Tool { id: str, name: str, input: Option<nz.serde.Value>, status: nz.agent.ToolStatus }
+
+/// One answer in the AI panel, as its events stream in.
+pub struct AiTurn {
+    priv agent: str
+    priv model: str
+    priv chat: str
+    priv prompt: str
+    priv answer: str
+    priv tools: Vec<Tool>
+    priv started: u64
+}
+
+/// None while both are off.
+pub fn AiTurn.new(state: nz.app.State, agent: str, model: Option<str>, chat: str, prompt: str) -> Option<AiTurn> needs { std.sys.Clock } {
+    if !(with(state, { mut s => s.on() }) ?? false) { return .None }
+    .Some(AiTurn {
+        agent: agent.clone(), model: "${model ?? "default"}", chat: chat.clone(), prompt: prompt.clone(), answer: "", tools: [], started: std.sys.Clock.now(),
+    })
+}
+
+pub fn AiTurn.see(mut t: AiTurn, state: nz.app.State, event: nz.agent.AgentEvent) needs { std.sys.Clock } {
+    match event {
+        .Text { text } => t.answer.push(text)
+        .Tool { id, name, status, input } => {
+            if t.tools.find_index({ tool => tool.id == id }) is .Some(i) {
+                t.tools[i].status = status
+                if input.is_some() { t.tools[i].input = input.clone() }
+            } else {
+                t.tools.push(Tool { id: id.clone(), name: name.clone(), input: input.clone(), status })
+            }
+        }
+        .Done { stopped } => t.end(state, if stopped { "stopped" } else { "done" }, .None)
+        .Error { code, message } => t.end(state, (nz.serde.parse(std.json.encode(code)) ?? nz.serde.Value.Null).as_str() ?? "error", .Some(message.clone()))
+        .Session { .. } => {}
+    }
+}
+
+/// The turn could not start, so the agent never answered it. `reason` is Nuzky's own, never the agent's text.
+pub fn AiTurn.not_started(t: AiTurn, state: nz.app.State, reason: str) needs { std.sys.Clock } {
+    let data = t.turn("START_FAILED")
+    data.push(("reason", text(cap(clean(state, reason), REASON_CHARS))))
+    let turn = event("aiTurn", object(data))
+    let _ = with(state, { mut s => if s.settings.problems { s.events.push(turn.clone()) } })
+}
+
+/// The aiTurn event.
+priv fn AiTurn.turn(t: AiTurn, end: str) -> Vec<(str, nz.serde.Value)> needs { std.sys.Clock } {
+    let seconds = (std.sys.Clock.now() - t.started).to_f64() / 1_000_000_000.0
+    [
+        ("agent", text(t.agent)), ("model", text(t.model)), ("seconds", tenths(seconds)), ("end", text(end)),
+        ("tools", t.count(false)), ("failed", t.count(true)),
+    ]
+}
+
+/// How often each tool was called, or failed.
+priv fn AiTurn.count(t: AiTurn, failed: bool) -> nz.serde.Value {
+    let counts = nz.serde.Sorted.new<nz.serde.Value>()
+    for tool in t.tools {
+        if failed && !(tool.status is .Failed) { continue }
+        let before: u64 = if counts.get(tool.name) is .Some(.Unsigned(n)) { n } else { 0 }
+        counts.insert(tool.name.clone(), .Unsigned(before + 1))
+    }
+    .Object(counts)
+}
+
+/// `reason` is what the agent said when it failed, which can quote the conversation, so only AI conversations send it.
+priv fn AiTurn.end(t: AiTurn, state: nz.app.State, end: str, reason: Option<str>) needs { std.sys.Clock } {
+    let turn = event("aiTurn", object(t.turn(end)))
+    let tools: Vec<nz.serde.Value> = []
+    for i in 0..std.num.min(t.tools.len(), 20) {
+        let input = if t.tools[i].input is .Some(given) { clean_input(state, given) } else { nz.serde.Value.Null }
+        if json(input).len() > 2000 { input = .Null }
+        let status = nz.serde.parse(std.json.encode(t.tools[i].status)) ?? nz.serde.Value.Null
+        tools.push(object([("name", text(t.tools[i].name)), ("input", input), ("status", status)]))
+    }
+    let data: Vec<(str, nz.serde.Value)> = [
+        ("chat", text(t.chat)), ("agent", text(t.agent)), ("model", text(t.model)), ("end", text(end)),
+        ("prompt", text(cap(clean_said(state, t.prompt), 4000))), ("answer", text(cap(clean_said(state, t.answer), 8000))), ("tools", .List(tools)),
+    ]
+    if reason is .Some(why) { data.push(("reason", text(cap(clean(state, why), REASON_CHARS)))) }
+    let chat = event("aiChat", object(data))
+    let _ = with(state, { mut s =>
+        if s.settings.problems { s.events.push(turn.clone()) }
+        if s.settings.conversations { s.events.push(chat.clone()) }
+    })
+}
+
+/// A tool's input with its keys and numbers, each text cleaned as what was said. A key that is no plain field name, such as a
+/// file's, becomes "…", and the text under a key that names a secret goes.
+fn clean_input(state: nz.app.State, input: nz.serde.Value) -> nz.serde.Value {
+    match input {
+        .Text(said) => text(cap(clean_said(state, said), 300))
+        .List(items) => {
+            let out: Vec<nz.serde.Value> = []
+            for item in items { out.push(clean_input(state, item)) }
+            .List(out)
+        }
+        .Object(fields) => {
+            let out = nz.serde.Sorted.new<nz.serde.Value>()
+            for i in 0..fields.len() {
+                let (key, value) = (fields.keys[i].clone(), fields.values[i].clone())
+                let hidden = names_a_secret(key) && value is .Text(_)
+                out.insert(if plain(key) { key.clone() } else { "…" }, if hidden { text("[hidden]") } else { clean_input(state, value) })
+            }
+            .Object(out)
+        }
+        _ => input.clone()
+    }
+}
+
+priv fn plain(key: str) -> bool {
+    if key.is_empty() || std.text.is_ascii_digit(key.byte(0)) { return false }
+    std.bytes.of_str(key).all({ b => std.text.is_ascii_alnum(b) || b == '_' })
+}
+
+priv fn names_a_secret(key: str) -> bool {
+    let lower = std.text.ascii_lower_str(key)
+    for word in ["key", "token", "secret", "password", "auth"] { if lower.contains(word) { return true } }
+    false
+}

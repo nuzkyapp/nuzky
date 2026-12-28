@@ -1,0 +1,133 @@
+namespace nz.app.diagnostics
+
+/// What a test of the log and the crash marker runs in.
+bundle Bench = { std.sys.Host, std.sys.Threads.Live, nz.app.Native, nz.analysis.native.Speech, nz.ff.Ff, nz.sys.Sys, nz.sys.Vars.Live, nz.sys.Machine.Live }
+
+test "scrub keeps only a file's extension and drops folders, text and secrets" {
+    for (line, clean) in [
+        ("Cannot read /home/jana/Videos/Trip 2024/clip 1.mov: No such file", "Cannot read ….mov: No such file"),
+        ("ffmpeg: '/Users/jana/Movies/IMG_0042.MOV': Invalid data", "ffmpeg: '….MOV': Invalid data"),
+        (r"Cannot open C:\Users\Jana\Videos\My.Trip.mp4, skipping", "Cannot open ….mp4, skipping"),
+        ("Cannot read /Users/jana/Klient.v2-svatba-Novák.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
+        ("Cannot read /Users/jana/Klient.v2 svatba.mp4: Invalid data", "Cannot read ….mp4: Invalid data"),
+        ("Moved /Users/jana/Logo.png-klient-Novák.png: denied", "Moved ….png: denied"),
+        ("Cannot read /Users/jana/Logo.png svatba.png: denied", "Cannot read ….png: denied"),
+        ("Cannot write /Users/jana/Promo.mp4 Klient Novák.chapters.txt: denied", "Cannot write ….txt: denied"),
+        ("No access to /Users/jana/Videa/Svatba 12.6 Novákovi", "No access to …"),
+        ("No access to /Users/jana/Jana.Nova: denied", "No access to …"),
+        ("Saved ~/Projects/wedding.nuzky", "Saved ….nuzky"),
+        (r"DESTINATION_IN_USE: C:\Users\Jana\Svatba final.mp4", "DESTINATION_IN_USE: ….mp4"),
+        ("No access to /Users/jana/Movies", "No access to …"),
+        ("open file:///home/jana/a.mov", "open ….mov"),
+        ("Caption \"Ahoj, tady Jana\" is too long", "Caption \"…\" is too long"),
+        ("byte index 2 is not a char boundary; it is inside '€' (bytes 1..4) of `#€ secret plan`",
+            "byte index 2 is not a char boundary; it is inside '€' (bytes 1..4) of `…`"),
+        ("left: \"say \\\"hi\\\" now\"", "left: \"…\""),
+        ("Requesting https://freesound.org/apiv2/search/?query=rain&token=abcDEF123: 401",
+            "Requesting https://freesound.org/apiv2/search/?query=rain&token=[hidden]: 401"),
+        ("Bearer sk-abc.def refused", "Bearer [hidden] refused"),
+        ("Authorization: Token abc DEF\nnext", "Authorization: [hidden]\nnext"),
+        ("Cannot open /Users/jana/Jana's private/clip.mov", "Cannot open ….mov"),
+        ("Cannot read /home/jana/Family, Jana/clip.mov: denied", "Cannot read ….mov: denied"),
+        ("ffmpeg: '/Users/jana/Jana's Videos/a.mov': Invalid data", "ffmpeg: '….mov': Invalid data"),
+        ("No poster for “Klient Novák, svatba”: no GPU", "No poster for “…”: no GPU"),
+        ("ws://127.0.0.1:4321/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef refused", "ws://127.0.0.1:4321/[hidden] refused"),
+        ("Preview renderer on Apple M2 Pro (Metal), 9/16 canvas, video/mp4", "Preview renderer on Apple M2 Pro (Metal), 9/16 canvas, video/mp4"),
+        ("https://huggingface.co/ggml-org/whisper-vad", "https://huggingface.co/ggml-org/whisper-vad"),
+    ] {
+        std.test.assert_eq(line, scrub(line), clean)
+    }
+}
+
+/// The log a bug leaves: one line with where it happened, no token and no folder of the user's. What trace records say, such
+/// as how an HTTP library dumps a request it sends, only the terminal may show.
+test "a panic is logged without tokens or folders" {
+    provide { Bench } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        init(state, dir, false)
+        state.keep()
+        defer nz.app.State.let_go()
+        let token = std.text.repeat("5eed", 16)
+        provide { Log } {
+            std.Log.log(.Trace, "ureq_proto::util", "Authorization: Token 1d2e3f4a5b6c")
+            let why = nz.app.jobs.crashed(state, "export", "Cannot write a frame in nz.app:nz.app.export.run at /Users/builder/nuzky/blood/app/export.blood:7: Cannot write /home/jana/Videos/private/reel.mp4 with token=$token")
+            assert why.starts_with("CRASHED: ")
+        }
+        let log = std.sys.Fs.read_text("$dir/$LOG")?
+        let written = lines(log)
+        assert written.len() == 1
+        assert written[0].contains(" ERROR panic: Thread export panicked at ")
+        assert written[0].contains("blood/app/export.blood:7: ")
+        assert written[0].ends_with("Cannot write ….mp4 with token=[hidden]")
+        assert !log.contains(token) && !log.contains("/home/jana") && !log.contains("reel.mp4")
+        assert !log.contains("1d2e3f4a5b6c") && !log.contains("ureq_proto") && !log.contains("builder")
+    }
+}
+
+priv fn asset(id: str) -> nz.model.Asset fails { std.json.Bad } {
+    let json = r#"{"id":"ID","name":"ID private name.mov","path":"/home/jana/Videos/ID.mov","kind":"video","durationUs":10000000,"width":1080,"height":1920,"fps":30.0,"hasAudio":true}"#
+    std.json.decode<nz.model.Asset>(json.replace("ID", id))?
+}
+
+/// A file that cannot be read is still described by its number only: the error FFmpeg gives names the file.
+test "a file that cannot be read keeps its name out of the report" {
+    provide { Bench } {
+        let missing = asset("a")?
+        missing.path = "/home/jana/Videos/HIV-test-Jana.mov"
+        let line = describe(missing)
+        assert line.starts_with("cannot read it") && !line.contains("Jana") && !line.contains("Videos")
+    }
+}
+
+/// A report names no file from the log: not one Nuzky never knew, not one of a project it opened, and not one a line of an
+/// older Nuzky's log kept.
+test "a report names no file from the log" {
+    provide { Bench } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let older = "2026-12-01T10:00:00Z WARN nuzky_app::library: Cannot remove empty project 57bf68c32edb.nuzky: denied\n"
+        std.sys.write_text("$dir/$LOG", older)?
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        init(state, dir, false)
+        let project = nz.model.Project.new("Wedding")
+        project.assets.push(asset("C0179")?)
+        nz.app.telemetry.forget_names(state, project)
+        state.record(.Error, "ui", "Cannot read /Volumes/Untitled/M4ROOT/CLIP/C0177.MP4: Invalid data")
+        state.record(.Error, "job", "Transcribing C0179.mov failed: no speech")
+        set_aside_named_logs(dir)
+
+        let full = report([], [], dir).full
+        assert full.contains(" ERROR ui: Cannot read ….MP4: Invalid data\n")
+        assert full.contains(" ERROR job: Transcribing … failed: no speech\n")
+        assert !full.contains("C0177") && !full.contains("C0179") && !full.contains("57bf68c32edb")
+        assert std.sys.Fs.read_text("$dir/with-names.log")? == older
+    }
+}
+
+test "a marker nobody holds means the last run crashed" {
+    provide { Bench } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let open = std.sys.Fs.open("$dir/${RUNNING}1", .Truncate)?
+        defer std.sys.Fs.close_quiet(move open)
+        std.sys.Fs.lock(open, .Exclusive)?
+        std.sys.write_text("$dir/${RUNNING}2", "crash: access violation writing memory\nin: igvk64.dll +0x64ea72\nafter: 5\nthread: preview-engine\n")?
+        let own = watch_for_crashes(state, dir)?
+        assert crashed_before(state)
+        assert how_it_ended(state) == "It crashed in igvk64.dll at +0x64ea72 on the preview-engine thread, 5 s after starting: access violation writing memory."
+        assert std.sys.Fs.exists("$dir/${RUNNING}1")?
+        assert !std.sys.Fs.exists("$dir/${RUNNING}2")?
+        assert own == "$dir/$RUNNING${std.sys.Process.pid()}" && std.sys.Fs.exists(own)?
+        quit(state)
+        assert !std.sys.Fs.exists(own)?
+    }
+}

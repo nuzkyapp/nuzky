@@ -34,3 +34,6 @@ namespace nz.app.sync
     /// after it.
     pub seen: str
 }
+
+/// Syncs soon, a few seconds after the last call.
+pub fn nudge(state: nz.app.State) { state.nudged.with_mutex({ mut nudged => { nudged = true } }) }

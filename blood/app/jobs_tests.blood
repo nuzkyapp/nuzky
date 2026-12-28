@@ -1,0 +1,40 @@
+namespace nz.app.jobs
+
+/// The project opened next starts its own work at once, while the last one's is still stopping.
+test "project work being stopped leaves its slot" {
+    let jobs = Jobs.new()
+    defer Jobs.release(move jobs)
+    for id in ["transcript:a", "reframe:a", "export:a", "vision-models:a"] { run(jobs, id) }
+    assert started(jobs) == Vec.new<str>()
+    jobs.cancel_all_but([])
+    assert started(jobs) == ["captions:b", "style:b", "reframe:b"]
+    assert !free(jobs, "transcript:a")
+}
+
+priv fn run(jobs: Jobs, id: str) needs { std.test.Asserts } {
+    let stop = jobs.register(id)
+    std.test.assert_eq(id, stop.is_some(), true)
+    if move stop is .Some(flag) { std.sync.Shared.release_atomic(move flag) }
+}
+
+priv fn free(jobs: Jobs, id: str) -> bool { jobs.running.with_mutex({ mut all => !busy(all.view_of(), id) }) }
+
+priv fn started(jobs: Jobs) -> Vec<str> {
+    let ids: Vec<str> = []
+    for id in ["captions:b", "style:b", "reframe:b", "export:b", "vision-models:b"] { if free(jobs, id) { ids.push(id.clone()) } }
+    ids
+}
+
+/// macOS lets an app open 256 files, so decoding the sound of 100 imported ones at once left some without it.
+test "the sound of many files is decoded a few at a time" {
+    let jobs = Jobs.new()
+    defer Jobs.release(move jobs)
+    let running: u64 = 0
+    for file in 0..100u64 { if free(jobs, "audio:$file") { run(jobs, "audio:$file"); running += 1 } }
+    assert running == SOUNDS_AT_ONCE
+    jobs.unregister("audio:0")
+    run(jobs, "audio:50")
+    assert !free(jobs, "audio:51")
+    assert jobs.cancel("audio:1")
+    run(jobs, "audio:51")
+}

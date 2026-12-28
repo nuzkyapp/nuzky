@@ -1,0 +1,235 @@
+/// What the preview, saved frames and the export draw of footage, against FFmpeg's pictures of the same files.
+namespace nz.engine.qa.drawn
+
+priv fn pixel(frame: [u8], i: u64) -> [u8; 3] { [frame[i * 4], frame[i * 4 + 1], frame[i * 4 + 2]] }
+
+/// The preview keeps one renderer across projects; a copied project keeps its clip ids.
+test "preview decodes new media after a clip is relinked" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-relink")?
+        defer dir.close_quiet()
+        let (blue, red, broken) = (dir.join("blue.mp4")?, dir.join("red.mp4")?, dir.join("broken.mp4")?)
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=blue:s=64x64:r=25:d=0.2", "-c:v", "libx264"], blue)
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=0.2", "-c:v", "libx264"], red)
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        let p = nz.engine.qa.project(blue, 200_000)?
+        let before = pixel(nz.engine.qa.drawn(mut r, p, 0)?, 32 * 64 + 32)
+        assert before[2] > 200 && before[0] < 50
+        p.assets[0].path = red
+        let after = pixel(nz.engine.qa.drawn(mut r, p, 0)?, 32 * 64 + 32)
+        assert after[0] > 200 && after[2] < 50
+        // The decoder of the old file goes at once, not after idling, even when the new file fails.
+        assert r.decoders() == 1
+        std.sys.Fs.write(broken, std.bytes.of_str("not a video"))?
+        p.assets[0].path = broken
+        assert (try nz.engine.qa.drawn(mut r, p, 0)) is .Err(_)
+        assert r.decoders() == 1
+    }
+}
+
+/// A picture file that is gone fails an exact frame by its name, while playback goes on without it.
+test "a missing image fails an exact frame but the preview survives" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-missing")?
+        defer dir.close_quiet()
+        let path = dir.join("deleted-image.ppm")?
+        nz.engine.qa.write_ppm(path, 2, 2) { x, y => [(x * 90).to_u8(), (y * 90).to_u8(), 7] }?
+        let p = nz.engine.qa.project(path, 100_000)?
+        p.canvas.width = 64
+        p.canvas.height = 64
+        std.sys.Fs.remove(path)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        assert (try nz.engine.qa.drawn(mut r, p, 0)) is .Err(e) && e.message.contains("deleted-image.ppm")
+        assert r.render(p, 0, 64, 64, .Ready, false)?.len() == 64 * 64 * 4
+    }
+}
+
+/// What Apple's SDR conversion shows for the HLG patches: avconvert -p PresetHighestQuality on macOS 27.0.1, read back from
+/// the centres of its BT.709 patches.
+priv const APPLE: [[f64; 3]; 8] = [
+    [55.0, 55.0, 55.0], [98.0, 98.0, 98.0], [155.0, 155.0, 155.0], [190.0, 190.0, 190.0], [232.0, 232.0, 232.0], [131.0, 102.0, 93.0], [198.0, 180.0, 150.0], [177.0, 25.0, 40.0],
+]
+
+priv fn patch(frame: [u8], i: u64) -> [f64; 3] {
+    let sum: [f64; 3] = [0.0, 0.0, 0.0]
+    for y in 20..60u64 { for x in i * 80 + 20..i * 80 + 60 { for c in 0..3u64 { sum[c] += frame[(y * 640 + x) * 4 + c].to_f64() } } }
+    [sum[0] / 1600.0, sum[1] / 1600.0, sum[2] / 1600.0]
+}
+
+test "hlg and pq sources are tone mapped like apples hlg conversion" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hdr")?
+        defer dir.close_quiet()
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        for transfer in ["arib-std-b67", "smpte2084"] {
+            let path = dir.join("$transfer.mov")?
+            nz.engine.qa.hdr.phone_clip(dir.join("$transfer.ppm")?, path, transfer)?
+            let frame = nz.engine.qa.drawn(mut r, nz.engine.qa.project(path, 200_000)?, 0)?
+            for i in 0..7u64 { for c in 0..3u64 { std.test.assert_msg((patch(frame, i)[c] - APPLE[i][c]).abs() <= 8.0, "$transfer patch $i: ${patch(frame, i)[c]}, Apple ${APPLE[i][c]}") } }
+            // Highlights above reference white keep their steps instead of all clipping to white.
+            std.test.assert_msg(patch(frame, 4)[1] - patch(frame, 3)[1] > 20.0, "$transfer: the highlights clip")
+            // Apple shows this red more saturated, with less green and blue than a plain conversion to BT.709 gives. It must
+            // still show as bright and stay a red.
+            let red = patch(frame, 7)
+            std.test.assert_msg((red[0] - APPLE[7][0]).abs() <= 10.0 && red[1] < 60.0 && red[2] < 60.0, "$transfer: red is ${red[0]}, ${red[1]}, ${red[2]}")
+        }
+    }
+}
+
+/// The gradient over black with FFmpeg's alpha `a`, 0 to 255 of X and Y, the pixel's top-left corner.
+priv fn ffmpeg_mask(source: str, a: str) -> Vec<u8> needs { nz.engine.qa.Tools } {
+    nz.engine.qa.raw(source, ["-filter_complex", "color=black:s=320x180[bg];[0]format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='$a'[fg];[bg][fg]overlay=format=auto", "-frames:v", "1"])
+}
+
+priv fn mask(kind: nz.model.MaskKind, width: f32, height: f32) -> nz.model.Mask { nz.model.Mask { kind, width, height, mode: .Add, points: [] } }
+
+priv fn masked(mut p: nz.model.Project, move list: Vec<nz.model.Mask>) { let _ = p.tracks[0].clips[0].edit_media { mut m => m.transform.masks = nz.model.Masks { list: list.clone() } } }
+
+priv fn check(what: str, ours: [u8], theirs: [u8], most: f64) needs { std.test.Asserts } {
+    let error = nz.engine.qa.mae(ours, theirs)
+    std.test.assert_msg(error < most, "$what: pixel MAE=$error")
+}
+
+/// The Rust test goes on to export the last of them.
+test "masks alone and together match ffmpeg in the preview" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-masks")?
+        defer dir.close_quiet()
+        let source = dir.join("gradient.png")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=black:s=320x180,format=rgb24,geq=r='X*255/W':g='Y*255/H':b=128", "-frames:v", "1"], source)
+        let p = nz.engine.qa.project(source, 200_000)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+
+        // A round circle of radius 48 px right of and above the middle, cut to the pixel, and half as large at half the size.
+        let tall: f32 = 0.3 * 320.0 / 180.0
+        masked(mut p, [.{ x: 0.1, y: -0.1, ..mask(.Circle, 0.3, tall) }])
+        let ours = nz.engine.qa.drawn(mut r, p, 0)?
+        check("circle", ours, ffmpeg_mask(source, "255*lte(hypot(X+0.5-192,Y+0.5-72),48)"), 1.0)
+        check("circle at half size", r.render(p, 0, 160, 90, .Exact, false)?, nz.engine.qa.half(ours, 320, 180), 2.0)
+
+        // A rectangle 160 × 72 px turned 30° clockwise, inverted: the picture shows only around it.
+        masked(mut p, [.{ rotation: 30.0, invert: true, ..mask(.Rectangle, 0.5, 0.4) }])
+        let (c, s) = (std.f64.cos(std.f64.PI / 6.0), std.f64.sin(std.f64.PI / 6.0))
+        let inside = "lte(abs((X+0.5-160)*$c+(Y+0.5-90)*$s),80)*lte(abs((Y+0.5-90)*$c-(X+0.5-160)*$s),36)"
+        check("inverted turned rectangle", nz.engine.qa.drawn(mut r, p, 0)?, ffmpeg_mask(source, "255*(1-$inside)"), 1.5)
+
+        // A linear mask with half the shorter side of feather: the top shows, fading out over 90 px around the middle.
+        masked(mut p, [.{ feather: 0.5, ..mask(.Linear, 0.5, 0.5) }])
+        let t = "clip((Y+0.5-45)/90,0,1)"
+        check("linear with feather", nz.engine.qa.drawn(mut r, p, 0)?, ffmpeg_mask(source, "255*(1-$t*$t*(3-2*$t))"), 1.0)
+
+        let triangle = nz.model.Mask { mode: .Subtract, points: [.{ x: 0.0, y: 0.0 }, .{ x: 1.0, y: 0.0 }, .{ x: 0.0, y: 1.0 }], ..mask(.Path, 0.5, 0.4) }
+        masked(mut p, [mask(.Circle, 0.3, tall), triangle, .{ rotation: 90.0, ..mask(.Mirror, 0.5, 0.1) }])
+        let cut = "lte(hypot(X+0.5-160,Y+0.5-90),48)*(1-gte(X+0.5,80)*gte(Y+0.5,54)*lte((X+0.5-80)/160+(Y+0.5-54)/72,1))"
+        check("circle less a triangle and a band", nz.engine.qa.drawn(mut r, p, 0)?, ffmpeg_mask(source, "255*max($cut,lte(abs(X+0.5-160),9))"), 1.0)
+
+        // Without a mask the clip shows whole again.
+        masked(mut p, [])
+        check("no mask", nz.engine.qa.drawn(mut r, p, 0)?, nz.engine.qa.raw(source, ["-vf", "format=rgba"]), 0.5)
+    }
+}
+
+/// Upright, turned 90° and turned 90° with a mirror, as a front camera saves selfies.
+test "crop follows the picture as shown after exif rotation and mirroring" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-crop")?
+        defer dir.close_quiet()
+        let source = dir.join("gradient.jpg")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=black:s=96x64,format=rgb24,geq=r='X*255/W':g='Y*255/H':b=128", "-frames:v", "1", "-q:v", "2"], source)
+        let jpeg = nz.engine.qa.read(source)
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        for orientation in [1u8, 6, 5] {
+            let path = dir.join("orientation-$orientation.jpg")?
+            std.sys.Fs.write(path, nz.engine.qa.with_exif_orientation(jpeg, orientation))?
+            let p = nz.engine.qa.project(path, 200_000)?
+            p.tracks[0].clips[0].edit_media { mut m => m.transform.crop = .Some(.{ left: 0.25, top: 0.125, right: 0.125, bottom: 0.25 }) }
+            let (w, h) = (p.canvas.width, p.canvas.height)
+            let filter = "crop=${w * 5 / 8}:${h * 5 / 8}:${w / 4}:${h / 8},pad=$w:$h:${w / 4}:${h / 8}:black"
+            check("orientation $orientation", nz.engine.qa.drawn(mut r, p, 0)?, nz.engine.qa.raw(path, ["-frames:v", "1", "-vf", filter]), 3.0)
+        }
+    }
+}
+
+/// On grey, so the black outline shows like it does over a video. The preview is that of a vertical video beside the library,
+/// the inspector and the AI panel in a 1080p window. Only the rows of the caption are compared: the plain frame around it
+/// would hide any difference.
+test "captions in a small preview match the export scaled down by ffmpeg" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-small-captions")?
+        defer dir.close_quiet()
+        let (grey, export, reference) = (dir.join("grey.png")?, dir.join("export.rgba")?, dir.join("reference.rgba")?)
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=0x808080:s=1080x1920", "-frames:v", "1"], grey)
+        let p = nz.engine.qa.project(grey, 1_000_000)?
+        let _ = nz.engine.qa.edit(mut p, r##"{"type": "addCaptions", "segments": [{"startUs": 0, "endUs": 1000000, "text": "Poslední dva", "words": []}],
+            "style": {"fontSize": 110, "color": "#ffffff", "bold": true, "strokeWidth": 11, "strokeColor": "#000000"}, "transform": {"scale": 1}}"##)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        std.sys.Fs.write(export, r.render(p, 500_000, 1080, 1920, .Exact, true)?)?
+        let preview = r.render(p, 500_000, 296, 526, .Exact, false)?
+        nz.engine.qa.ff(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "1080x1920", "-i", export.clone(), "-vf", "scale=296:526:flags=area", "-f", "rawvideo", "-pix_fmt", "rgba"], reference)
+        let theirs = nz.engine.qa.read(reference)
+        let row: u64 = 296 * 4
+        let (first, last): (u64, u64) = (526, 0)
+        for y in 0..526u64 {
+            for x in 0..296u64 {
+                if (theirs[y * row + x * 4].to_i32() - 128).abs() > 40 {
+                    first = std.num.min(first, y)
+                    last = y
+                }
+            }
+        }
+        assert first < last
+        check("caption", preview.view_of()[first * row..(last + 1) * row], theirs.view_of()[first * row..(last + 1) * row], 4.0)
+    }
+}
+
+/// A freeze frame is the frame its video showed at the playhead, HDR tone mapped, turned and mirrored as an iPhone selfie is,
+/// and stays that frame for its whole length while the video around it moves. Frozen during its entry animation, it holds the
+/// size and fade it had there.
+test "a freeze frame shows the frame its video showed at the playhead" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-freeze")?
+        defer dir.close_quiet()
+        let (stored, path) = (dir.join("stored.mp4")?, dir.join("selfie.mp4")?)
+        nz.engine.qa.ff([
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=2", "-vf", "format=yuv420p10le", "-c:v", "libx265",
+            "-x265-params", "pools=1:frame-threads=1:log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited",
+        ], stored)
+        nz.engine.qa.ff(["-display_rotation", "90", "-display_hflip", "-i", stored.clone(), "-c", "copy"], path)
+        let original = nz.engine.qa.project(path, 2_000_000)?
+        original.tracks[0].clips[0].anim_in = .Some(.{ kind: .ZoomOut, duration_us: 1_500_000 })
+        let frozen = original.clone()
+        let _ = frozen.apply(.FreezeFrame { clip_id: "qa-clip", at_us: 1_016_000, duration_us: .None })?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        let shown = nz.engine.qa.drawn(mut r, original, 1_016_000)?
+        let later = nz.engine.qa.drawn(mut r, original, 1_500_000)?
+        std.test.assert_msg(nz.engine.qa.mae(shown, later) > 5.0, "the video moves, so a held frame can be told apart")
+        for t in [1_016_000i64, 2_500_000, 3_990_000] { std.test.assert_msg(nz.engine.qa.drawn(mut r, frozen, t)? == shown, "at $t the freeze shows another frame") }
+        check("after the freeze the video plays on from where it stopped", nz.engine.qa.drawn(mut r, frozen, 4_500_000)?, later, 1.0)
+    }
+}
+
+/// Filling the portrait canvas shows the panorama 12 800 px wide, past the 8192 px a texture may have.
+test "panorama zoomed past the gpu texture limit renders downscaled" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-panorama")?
+        defer dir.close_quiet()
+        let path = dir.join("panorama.jpg")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=red:s=20000x3000", "-frames:v", "1"], path)
+        let p = nz.engine.qa.project(path, 200_000)?
+        p.canvas.width = 1080
+        p.canvas.height = 1920
+        p.tracks[0].clips[0].edit_media { mut m => m.transform.scale = (1920.0 / 3000.0) / (1080.0 / 20000.0) }
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        assert r.max_texture_dimension() < 12_800
+        let frame = nz.engine.qa.drawn(mut r, p, 0)?
+        for i in 0..frame.len() / 4 { assert frame[i * 4] > 250 && frame[i * 4 + 1] < 5 && frame[i * 4 + 2] < 5 }
+    }
+}
