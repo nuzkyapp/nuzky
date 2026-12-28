@@ -12,7 +12,7 @@ pub bundle Remembering = { nz.mcp.Remembering }
 
 /// The part of `Working` that is the same for every thread.
 pub bundle Around = {
-    nz.mcp.Around, nz.preview.Output, nz.preview.CoreAudio, nz.graphics.Libraries, nz.vision.separate.Models, nz.app.style.Videos, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, Native,
+    nz.mcp.Around, nz.preview.Output, nz.preview.CoreAudio, nz.graphics.Libraries, nz.vision.separate.Models, nz.app.style.Videos, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, nz.app.diagnostics.AskComputer, Native,
 }
 
 /// The system's Trash.
@@ -36,7 +36,9 @@ pub layer HomeTrash: nz.app.library.Trash needs { std.sys.Fs, nz.sys.Machine } {
 }
 
 /// What the entry of a program provides besides a layer of `nz.preview.Output` and one of `nz.app.library.Trash`, and `Keeping` in a `provide` inside.
-pub bundle Live = { nz.mcp.Live, nz.preview.CoreAudio, nz.app.style.Videos.Here, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv }
+pub bundle Live = {
+    nz.mcp.Live, nz.preview.CoreAudio, nz.app.style.Videos.Here, nz.app.Native, nz.app.diagnostics.Log, Computers, Native, ui.WindowHost, std.sys.SystemEnv,
+}
 
 /// The layers with state.
 pub bundle Keeping = { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
@@ -80,6 +82,8 @@ struct Flags {
     objects_skipped: Set<str> = Set.new<str>()
     /// Preview copies not to make, by their path: of video that decodes fast enough, that failed or that the person stopped.
     proxy_skipped: Set<str> = Set.new<str>()
+    /// An update was installed: the app ends, and starts again once it has let go of everything.
+    starts_again: bool = false
     /// The files exports wrote since Nuzky started, the only ones `OpenExport` opens.
     exported: Vec<str> = []
     /// What was said about settings files kept aside, until the interface asks.
@@ -108,6 +112,7 @@ pub linear struct App {
     flags: std.sync.Shared<std.sync.Mutex<Flags>>
     /// Measures where layers lie and knows the fonts; made when first asked for.
     texts: std.sync.Shared<std.sync.Mutex<Option<nz.text.TextRenderer>>>
+    outside: Outside
     /// Whether agents outside of the app may attach to it.
     pub access: std.sync.Shared<std.sync.Atomic<bool>>
     pub cache: str
@@ -118,13 +123,13 @@ pub linear struct App {
 pub fn App.share(a: App) -> App {
     App {
         state: a.state.share(), open: a.open.share(), held: a.held.share(), closing: a.closing.share(), jobs: a.jobs.share(), library: a.library.share(), tiles: a.tiles.share(), events: a.events.share(),
-        awake: a.awake.share(), panel: a.panel.share(), panels: a.panels.share(), player: a.player.share(), flags: a.flags.share(), texts: a.texts.share(), access: a.access.share(),
+        awake: a.awake.share(), panel: a.panel.share(), panels: a.panels.share(), player: a.player.share(), flags: a.flags.share(), texts: a.texts.share(), outside: a.outside.share(), access: a.access.share(),
         cache: a.cache.clone(), driven: a.driven,
     }
 }
 
 pub fn App.release(move a: App) needs { Working } {
-    let App { state, open, held, closing, jobs, library, tiles, events, awake, panel, panels, player, flags, texts, access, .. } = move a
+    let App { state, open, held, closing, jobs, library, tiles, events, awake, panel, panels, player, flags, texts, outside, access, .. } = move a
     nz.app.State.release(move state)
     std.sync.Shared.release_mutex_with(move open) { move p => nz.app.jobs.Project.release(move p) }
     std.sync.Shared.release_mutex_with(move held) { move h => Held.release(move h) }
@@ -139,6 +144,7 @@ pub fn App.release(move a: App) needs { Working } {
     std.sync.Shared.release_mutex_with(move player) { move p => Player.release(move p) }
     std.sync.Shared.release_mutex(move flags)
     std.sync.Shared.release_mutex_with(move texts) { move t => if move t is .Some(r) { nz.text.TextRenderer.close(move r) } }
+    Outside.release(move outside)
     std.sync.Shared.release_atomic(move access)
 }
 

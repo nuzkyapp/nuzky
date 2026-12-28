@@ -133,7 +133,6 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
         .Opened => e.screens.demo.turn = Turn {}
         .Revised => follow(mut e)
-        // A Stop pressed while the run was still opening stops it as soon as it is open.
         .RunBegan => if e.screens.demo.turn.on && e.screens.demo.turn.cancelled && e.screens.demo.turn.epoch == e.epoch() { e.act(.StopRun { discard: false }) }
         .RunEnded { .. } => end(mut e, false)
         _ => ()
@@ -196,13 +195,11 @@ fn broke(mut e: nz.ui.Editor, text: str, why: str) {
     e.screens.demo.turn = Turn {}
     let items = std.mem.take(mut e.screens.agent.items)
     let from = nz.ui.agent_steps.turn_start(items.view_of())
-    // What it changed before failing stays with its card; otherwise nothing of the turn stays.
     let changed = false
     for i in from..items.len() { if items[i] is .Run(_) { changed = true } }
     if changed { nz.ui.agent_steps.settle(mut items, .Failed) } else { items.truncate(from); if from > 0 && items[from - 1] is .User(_) { items.truncate(from - 1) } }
     e.screens.agent.items = move items
     e.screens.agent.draft = if changed { "" } else { text.clone() }
-    // With its card the tour goes on to it; without, it asks again.
     e.screens.demo.outcome = .Some(if changed { .Done } else { .Failed })
     e.screens.agent.status = .Idle
     e.say_error("The sample edit didn't run. ${nz.ui.plain.text(why)}")

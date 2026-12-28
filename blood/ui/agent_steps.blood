@@ -224,7 +224,8 @@ pub fn turn_start(items: [Item]) -> u64 {
 }
 
 /// The conversation with a tool call's news. A call is one step for as long as it lasts, also when something else was shown
-/// meanwhile, and a failed one goes once the agent has done the same work after all.
+/// meanwhile, and a failed one goes once the agent has done the same work after all. A step still running stays where it is
+/// when the user sent another message meanwhile.
 pub fn with_call(mut items: Vec<Item>, call: Call, stopping: bool = false) {
     let from = turn_start(items.view_of())
     let status = status_of(call, stopping)
@@ -233,11 +234,9 @@ pub fn with_call(mut items: Vec<Item>, call: Call, stopping: bool = false) {
     let known = false
     for i in 0..items.len() {
         let .Steps(s) = items[i] else { continue }
-        // A step still running stays where it is when the user sent another message meanwhile.
         let at: Option<u64> = s.steps.find_index { x => x.id == call.id && (i >= from || x.status is .Running) }
         let .Some(k) = at else { continue }
         known = true
-        // Updates may come without the input; what the first one said stays.
         if call.input is .None { step.title = s.steps[k].title.clone() }
         if detail is .None { step.detail = s.steps[k].detail.clone() }
         let next = s.steps.clone()
@@ -280,16 +279,15 @@ pub fn settle(mut items: Vec<Item>, running: Status) {
 priv fn apart(s: Status) -> bool { s is .Retrying | .Skipped | .Failed }
 
 /// The steps as rows: the same step several times in a row is one that says how many times; one that did not work keeps its
-/// own.
+/// own. Every search shows what it searched for, so only a repeat of the same search joins its row. Calls can run side by
+/// side, so the row runs until every one of them is done.
 pub fn grouped(steps: [Step]) -> Vec<Row> {
     let rows: Vec<Row> = []
     for s in steps {
         let n = rows.len()
-        // Every search shows what it searched for, so only a repeat of the same search joins its row.
         let joins = n > 0 && rows[n - 1].step.title == s.title && !apart(rows[n - 1].step.status) && !apart(s.status) && !(s.title == SEARCHING && rows[n - 1].step.detail != s.detail)
         if !joins { rows.push(Row { step: s.clone(), times: 1 }); continue }
         let last = rows[n - 1].step.status
-        // Calls can run side by side, so the row runs until every one of them is done.
         let status: Status = if last is .Running || s.status is .Running { .Running } else if last is .Stopped || s.status is .Stopped { .Stopped } else if last is .Interrupted || s.status is .Interrupted { .Interrupted } else { s.status }
         rows[n - 1] = Row { step: Step { id: rows[n - 1].step.id.clone(), status, title: s.title.clone(), detail: s.detail.clone() }, times: rows[n - 1].times + 1 }
     }

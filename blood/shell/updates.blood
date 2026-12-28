@@ -1,0 +1,412 @@
+/// Whether a newer Nuzky was released, and installing it when the user asks. The check reads only the version from `latest.json`
+/// on the newest published GitHub release. Update downloads the package that file names for this kind of install and keeps it only
+/// when its signature matches the key built into Nuzky; `restart_to_update` installs it and restarts, when the user chooses
+/// Restart to update or left Nuzky alone while it downloaded. Going back to an earlier version takes the same way with the
+/// `latest.json` of that version's own release. Nothing is downloaded, installed or restarted without the user's click.
+namespace nz.shell
+
+/// GitHub serves this from the newest release that is neither a draft nor a prerelease, so publishing a draft is what tells
+/// installed copies about it.
+const LATEST_JSON: str = "https://github.com/nuzkyapp/nuzky/releases/latest/download/latest.json"
+/// What's new and Download from GitHub open this fixed page, never an address from the file.
+priv const RELEASE_PAGE: str = "https://github.com/nuzkyapp/nuzky/releases/latest"
+/// An earlier version's page: this and its tag.
+priv const TAG_PAGE: str = "https://github.com/nuzkyapp/nuzky/releases/tag/"
+/// `latest.json` names the package of each kind of install; only the release's own downloads are taken.
+priv const PACKAGES: str = "https://github.com/nuzkyapp/nuzky/releases/download/"
+/// The public half of the key the release job signs with, as in `src-tauri/tauri.conf.json`.
+const PUBLIC_KEY: str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUxQjg5OEMzQzZGOEM3REQKUldUZHgvakd3NWk0VWJKUGtiMHcxVHNSTWkzcWhqU1U3RTBZWWlZL200ME9teXpjSHlLR1Z0Q3UK"
+
+/// The name the updater goes by at GitHub.
+priv const UPDATER: str = "tauri-plugin-updater/2.14.1"
+/// The file holds a version and a date; anything this big is not it.
+priv const MAX_BYTES: u64 = 65_536
+priv const MAX_PACKAGE: u64 = 1 << 30
+
+/// Errors that trying again cannot fix; the installers on GitHub can.
+priv const FINAL: [str; 4] = ["UPDATE_NO_PACKAGE", "UPDATE_SIGNATURE", "UPDATE_SOURCE", "UPDATE_FOLDER"]
+
+/// `NUZKY_NO_UPDATE_CHECK=1` keeps update checks off the network, for tests and packagers. Flathub has its own version of each
+/// release, some time after GitHub, and updates its copies itself.
+fn updates_enabled() -> bool needs { nz.sys.Vars, std.sys.Fs, nz.agent.Kept } { nz.sys.Vars.var("NUZKY_NO_UPDATE_CHECK") != .Some("1") && update_way() != .Flathub }
+
+/// How this copy gets another version, where that is not Nuzky's own updater or a build of the user's.
+fn update_way() -> nz.app.api.Way needs { std.sys.Fs, nz.agent.Kept } {
+    if nz.agent.sandbox() is .Some(inside) { if inside.flathub { .Flathub } else { .FlatpakFile } } else { .Nuzky }
+}
+
+/// A version as `latest.json` or a tag writes it, with or without its `v`.
+fn version_of(text: str) -> Option<semver.Version> {
+    let bare: view str = if text.starts_with("v") { text[1..text.len()] } else { text }
+    let read: Option<semver.Version> = try semver.Version.parse(bare.to_owned())
+    read
+}
+
+/// `version` when Nuzky can go back to it from `current`: a version older than this one.
+fn earlier(version: str, current: str) -> Option<str> {
+    let asked: Option<semver.Version> = try semver.Version.parse(version)
+    let now: Option<semver.Version> = try semver.Version.parse(current)
+    if asked?.cmp_precedence(now?) is .Less { .Some(version.clone()) } else { .None }
+}
+
+/// The released version when it is newer than `current`. Other fields are ignored, so a later release can add what an in-app
+/// installer needs without silencing this version.
+fn newer(json: str, current: str) -> Option<str> fails { nz.model.Error } {
+    let file = nz.serde.parse(std.bytes.of_str(json)) catch { bad => fail failed(nz.serde.syntax_error(std.bytes.of_str(json)) ?? "$bad").context("Reading latest.json") }
+    let .Text(said) = nz.mcp.json.copy(file, "version") else { fail failed("missing field `version`").context("Reading latest.json") }
+    let text = if said.starts_with("v") { said[1..said.len()].clone() } else { said.clone() }
+    if text.len() > 32 { fail failed("Released version is too long") }
+    let released = semver.Version.parse(text) catch { why => fail failed("$why").context("Reading the released version") }
+    let .Some(now) = version_of(current) else { fail failed("This Nuzky has no version") }
+    if released.cmp_precedence(now) is .Greater { .Some(released.to_str()) } else { .None }
+}
+
+/// The newer version, none when this one is the latest.
+fn App.check_for_update(a: App) -> Option<nz.app.api.Found> needs { Working } fails { nz.model.Error } {
+    if !updates_enabled() { fail failed("UPDATES_OFF: update checks are turned off") }
+    match try a.look_for_update() {
+        .Ok(found) => if found is .Some(version) { .Some(.{ version: version.clone(), can_install: a.can_install() }) } else { .None }
+        .Err(why) => {
+            std.Log.warn("Update check failed: ${why.full()}")
+            fail failed(why.full())
+        }
+    }
+}
+
+priv fn App.look_for_update(a: App) -> Option<str> needs { Working } fails { nz.model.Error } {
+    let ours = a.outside.dev.updates.clone()
+    let options = nz.sys.HttpOptions { https_only: ours.is_none(), max_redirects: 5, user_agent: "Nuzky/$VERSION", total_ms: 10_000 }
+    let answer = nz.sys.send(options, .{ url: ours ?? LATEST_JSON }, MAX_BYTES) catch {
+        nz.sys.HttpError.TooLarge { .. } => fail failed("latest.json is too big")
+        e => fail e.error().context("Requesting latest.json")
+    }
+    if answer.head.status >= 400 { fail failed("http status: ${answer.head.status}").context("Requesting latest.json") }
+    newer(std.text.from_utf8_lossy(answer.body.view_of()), VERSION)?
+}
+
+/// A package of a release for this kind of install.
+struct Release { version: str, url: str, signature: str }
+
+/// Where installing an update is. The downloaded package waits here for the restart, so it is never downloaded twice.
+enum Stage {
+    None
+    Downloading
+    /// Downloaded, its signature checked.
+    Ready { release: Release, package: Vec<u8> }
+    Installing
+    /// The new version is in place; it runs from the next start.
+    Installed
+}
+
+/// Why an update did not come or was not installed.
+enum Trouble {
+    Signature { why: str }
+    NoPackage { why: str }
+    /// The server was not reached.
+    Offline { why: str }
+    /// It answered with an error, or the answer broke off.
+    Network { why: str }
+    /// Nuzky may not change the folder it is in.
+    Folder { why: str }
+    /// The Nuzky before is now at `path`.
+    Left { path: str }
+    Other { why: str }
+}
+
+fn Trouble.told(t: Trouble) -> str {
+    match t {
+        .Signature { why } | .NoPackage { why } | .Offline { why } | .Network { why } | .Folder { why } | .Other { why } => why.clone()
+        .Left { path } => "failed to install the update and to restore the previous app, which was left at $path"
+    }
+}
+
+/// The package that is downloaded and installed, as messages name it: the update, or the earlier version to go back to.
+struct Package { back_to: Option<str> }
+
+fn Package.of(back_to: Option<str>) -> Package { Package { back_to: if back_to is .Some(version) { .Some("Nuzky $version") } else { .None } } }
+
+fn Package.name(p: Package) -> str { p.back_to.clone() ?? "the update" }
+fn Package.subject(p: Package) -> str { p.back_to.clone() ?? "The update" }
+/// What GitHub has the installers of.
+fn Package.installer(p: Package) -> str { p.back_to.clone() ?? "the new version" }
+
+/// For a build from source, a development build, or a release without a package for this kind of install.
+fn Package.no_package(p: Package) -> str {
+    "UPDATE_NO_PACKAGE: Nuzky can't ${if p.back_to is .Some(_) { "replace" } else { "update" }} this copy by itself. Download ${p.installer()} from GitHub."
+}
+
+/// What happened, as the interface shows it, with the details only in the log. The code says whether trying again can help
+/// (`UPDATE_NETWORK`, `UPDATE_FAILED`) or only the installer from GitHub (`FINAL`).
+fn Package.failure(p: Package, trouble: Trouble) -> nz.model.Error needs { std.Log } {
+    let (name, subject) = (p.name(), p.subject())
+    std.Log.warn("Installing $name failed: ${trouble.told()}")
+    failed(match trouble {
+        .Signature { .. } => "UPDATE_SIGNATURE: $subject's signature doesn't match, so Nuzky didn't install it. Your copy is unchanged."
+        .NoPackage { .. } => p.no_package()
+        .Offline { .. } => "UPDATE_NETWORK: Couldn't download $name. Check your internet connection and try again."
+        .Network { .. } => "UPDATE_NETWORK: Couldn't download $name. Try again later."
+        .Folder { .. } => "UPDATE_FOLDER: Nuzky can't replace itself where it is. Move it to Applications, or download ${p.installer()} from GitHub."
+        .Left { path } => "UPDATE_FOLDER: $subject wasn't installed, and the previous Nuzky is now at $path. Download ${p.installer()} from GitHub."
+        .Other { .. } => "UPDATE_FAILED: Couldn't install $name. Try again."
+    })
+}
+
+/// Only the release's own downloads, by an address that leads nowhere else.
+fn trusted(url: str, tested: bool) -> bool {
+    if tested && url.starts_with("http://127.0.0.1:") { return true }
+    if !url.starts_with(PACKAGES) { return false }
+    for part in url[PACKAGES.len()..url.len()].clone().split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !(std.text.is_ascii_alnum(c) || c == '.' || c == '-' || c == '_' || c == '+') { return false }
+        }
+    }
+    true
+}
+
+/// What `latest.json` calls this kind of install.
+priv fn targets() -> [str; 2] needs { nz.app.Native } { if nz.app.Native.arm64() == 1 { ["darwin-aarch64-app", "darwin-aarch64"] } else { ["darwin-x86_64-app", "darwin-x86_64"] } }
+
+/// The package `file` names for one of `targets`, when its version is newer than this one, or is `back_to`.
+fn release_in(file: nz.serde.Value, targets: [str], back_to: Option<str>) -> Option<Release> fails { Trouble } {
+    let said = if file.text("version") is .Some(text) { text.to_owned() } else { fail Trouble.Other { why: "missing field `version`" } }
+    let .Some(version) = version_of(said) else { fail Trouble.Other { why: "`$said` is no version" } }
+    let wanted = if back_to is .Some(earlier) { version_of(earlier) == .Some(version.clone()) } else if version_of(VERSION) is .Some(now) { version.cmp_precedence(now) is .Greater } else { false }
+    if !wanted { return .None }
+    let platforms = nz.mcp.json.copy(file, "platforms")
+    for target in targets {
+        let one = nz.mcp.json.copy(platforms, target)
+        if one.text("url") is .Some(url) && one.text("signature") is .Some(signature) {
+            return .Some(Release { version: version.to_str(), url: url.to_owned(), signature: signature.to_owned() })
+        }
+    }
+    fail Trouble.NoPackage { why: "None of the fallback platforms `${named(targets)}` were found in the response `platforms` object" }
+}
+
+priv fn named(targets: [str]) -> str {
+    let all: Vec<str> = []
+    for target in targets { all.push(target.clone()) }
+    std.text.join(all, ", ")
+}
+
+priv fn App.is_test(a: App) -> bool { a.outside.dev.updates is .Some(_) }
+
+priv fn App.updater(a: App) -> nz.sys.HttpOptions { nz.sys.HttpOptions { https_only: !a.is_test(), max_redirects: 10, user_agent: UPDATER } }
+
+/// Asks for the release's file: that of the newest release, or of the earlier version `back_to`.
+priv fn App.release_for(a: App, back_to: Option<str>) -> Option<Release> needs { Working } fails { Trouble } {
+    let url = if a.outside.dev.updates is .Some(ours) {
+        if back_to is .Some(version) { ours.replace("/latest.json", "/v$version/latest.json") } else { ours.clone() }
+    } else if back_to is .Some(version) { "${PACKAGES}v$version/latest.json" } else { LATEST_JSON }
+    let stop = a.outside.stop.share()
+    defer std.sync.Shared.release_atomic(move stop)
+    let r = match move try nz.sys.open_unless(a.updater(), .{ url, headers: [("Accept", "application/json")] }, { => is_up(stop) }) {
+        .Ok(opened) => { let .Some(r) = move opened else { return .None }; move r }
+        .Err(e) => fail unreached(e)
+    }
+    defer nz.sys.Http.close(move r)
+    let status = nz.sys.Http.head(r).status
+    if status == 204 { return .None }
+    if status < 200 || status > 299 { fail Trouble.Network { why: "Could not fetch a valid release JSON from the remote" } }
+    let body = nz.sys.read_unless(mut r, 4 << 20, { => is_up(stop) }) catch { e => fail Trouble.Network { why: "$e" } }
+    let file = nz.serde.parse(body ?? []) catch { bad => fail Trouble.Network { why: "error decoding response body: $bad" } }
+    release_in(file, targets(), back_to)?
+}
+
+priv fn unreached(e: nz.sys.HttpError) -> Trouble { if e.offline() { .Offline { why: "$e" } } else { .Network { why: "$e" } } }
+
+/// Downloads the package and keeps it only when its signature is right; none once it was stopped.
+priv fn App.fetched(a: App, release: Release) -> Option<Vec<u8>> needs { Working } fails { Trouble } {
+    let stop = a.outside.stop.share()
+    defer std.sync.Shared.release_atomic(move stop)
+    let r = match move try nz.sys.open_unless(a.updater(), .{ url: release.url.clone(), headers: [("Accept", "application/octet-stream")] }, { => is_up(stop) }) {
+        .Ok(opened) => { let .Some(r) = move opened else { return .None }; move r }
+        .Err(e) => fail unreached(e)
+    }
+    defer nz.sys.Http.close(move r)
+    let head = nz.sys.Http.head(r)
+    if head.status < 200 || head.status > 299 { fail Trouble.Network { why: "Download request failed with status: ${head.status}" } }
+    let total: Option<u64> = if head.header("content-length") is .Some(n) { nz.mcp.json.whole_number(n) } else { .None }
+    let body = std.bytes.Bytes.new()
+    let shown: u64 = 0
+    loop {
+        if is_up(stop) { return .None }
+        let came = nz.sys.Http.read(mut r, mut body, 100) catch { e => fail Trouble.Network { why: "$e" } }
+        if body.len() > MAX_PACKAGE { fail Trouble.Network { why: "The package is too big" } }
+        if total is .Some(all) && all > 0 {
+            let percent = std.num.min(body.len() * 100 / all, 100)
+            if percent > shown {
+                shown = percent
+                a.events.emit(.Progress { of: "update", id: "", progress: percent.to_f32() / 100.0 })
+            }
+        }
+        if came is .Some(0) { break }
+        continue()
+    }
+    let package = body.into_vec()
+    a.check_package(release, package)?
+    .Some(package)
+}
+
+fn App.check_package(a: App, release: Release, package: [u8]) needs { Native } fails { Trouble } {
+    let key = if a.is_test() { a.outside.dev.update_key.clone() ?? PUBLIC_KEY } else { PUBLIC_KEY }
+    nz.shell.signature.check(package, release.signature, key, release.version) catch { why => fail Trouble.Signature { why: why.full() } }
+}
+
+/// Downloads the newest release for this kind of install, or with `back_to` that earlier one, and checks its signature. The
+/// package then waits for `restart_to_update`. `Event.Progress` tells how much of it came. Answers its version, at once
+/// when it is already downloaded.
+fn App.download_update(a: App, back_to: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    if !updates_enabled() { fail failed("UPDATES_OFF: update checks are turned off") }
+    let back: Option<str> = if back_to is .Some(version) { .Some(earlier(version, VERSION) ?? fail failed("UPDATE_FAILED: That isn't an earlier version.")) } else { .None }
+    let what = Package.of(back)
+    let able = a.can_install()
+    let have = a.outside.stage.with_mutex({ mut stage =>
+        match stage {
+            .None => {}
+            .Ready { release, .. } => if earlier(release.version, VERSION) == back { return Result<Option<str>, nz.model.Error>.Ok(.Some(release.version.clone())) }
+            _ => return Result<Option<str>, nz.model.Error>.Err(failed("UPDATE_BUSY: The update is already being downloaded or installed."))
+        }
+        if !able { return Result<Option<str>, nz.model.Error>.Err(failed(what.no_package())) }
+        raise(a.outside.stop, false)
+        stage = .Downloading
+        Result<Option<str>, nz.model.Error>.Ok(.None)
+    })?
+    if have is .Some(version) { return version }
+    let made = try a.downloaded(what, back)
+    let stopped = is_up(a.outside.stop)
+    a.outside.stage.with_mutex({ mut stage => { stage = .None } })
+    if stopped { fail failed("CANCELLED: the update was stopped") }
+    if made? is .Some((release, package)) {
+        let version = release.version.clone()
+        a.outside.stage.with_mutex({ mut stage => { stage = .Ready { release, package } } })
+        return version
+    }
+    if back is .Some(_) { fail what.failure(.Network { why: "The release's file names another version than the release" }) }
+    fail failed("UPDATE_LATEST: Nuzky $VERSION is the latest version.")
+}
+
+priv fn App.downloaded(a: App, what: Package, back: Option<str>) -> Option<(Release, Vec<u8>)> needs { Working } fails { nz.model.Error } {
+    let found = a.release_for(back) catch { why => fail what.failure(why) }
+    let .Some(release) = found else { return .None }
+    if !trusted(release.url, a.is_test()) {
+        std.Log.warn("Update refused: its package is at ${release.url}")
+        fail failed("UPDATE_SOURCE: ${what.subject()} isn't on Nuzky's GitHub releases, so it wasn't downloaded. Download ${what.installer()} from GitHub instead.")
+    }
+    let package = a.fetched(release) catch { why => fail what.failure(why) }
+    if package is .Some(bytes) { .Some((release, bytes)) } else { .None }
+}
+
+/// Stops the download, or drops the earlier version that waits for a restart. An update stays: a Stop that comes just as it
+/// finished downloading would leave the interface offering a restart into nothing.
+fn App.cancel_update(a: App) {
+    a.outside.stage.with_mutex({ mut stage =>
+        let drops = stage is .Ready { release, .. } && earlier(release.version, VERSION) is .Some(_)
+        if stage is .Downloading { raise(a.outside.stop, true) }
+        if drops { stage = .None }
+    })
+}
+
+/// Whether an install is under way; the window then stays open, so quitting doesn't cut it short.
+fn App.installing(a: App) -> bool { a.outside.stage.with_mutex({ mut stage => stage is .Installing }) }
+
+/// Saves the project, installs the downloaded update and restarts into it; refused while work runs that restarting would cancel.
+/// `note` is for the interface of the next start (`take_note`). Answers true when work started while it installed: Nuzky then goes
+/// on, and the new version starts with the next restart.
+fn App.restart_to_update(a: App, note: str) -> bool needs { Working } fails { nz.model.Error } {
+    let work = a.restart_blocker()
+    let taken = a.outside.stage.with_mutex({ mut stage =>
+        if !(stage is .Ready { .. } | .Installed) { return Result<Stage, nz.model.Error>.Err(failed("UPDATE_BUSY: The update isn't downloaded yet.")) }
+        if work is .Some(what) { return Result<Stage, nz.model.Error>.Err(failed("UPDATE_BUSY: Restart when $what finishes.")) }
+        if stage is .Installed { return Result<Stage, nz.model.Error>.Ok(.Installed) }
+        Result<Stage, nz.model.Error>.Ok(std.mem.replace(mut stage, .Installing))
+    })?
+    if taken is .Ready { release, package } {
+        if (try a.save_for_update()) is .Err(why) {
+            a.outside.stage.with_mutex({ mut stage => { stage = taken.clone() } })
+            fail why.clone()
+        }
+        write_note(note)
+        match try a.install(release, package) {
+            .Ok(_) => a.outside.stage.with_mutex({ mut stage => { stage = .Installed } })
+            .Err(trouble) => {
+                remove_note()
+                let why = Package.of(earlier(release.version, VERSION)).failure(trouble)
+                let again = true
+                for code in FINAL { if why.message.starts_with(code) { again = false } }
+                a.outside.stage.with_mutex({ mut stage => { stage = if again { taken.clone() } else { Stage.None } } })
+                fail why
+            }
+        }
+        did("update installed")
+    }
+    if a.restart_blocker() is .Some(_) {
+        remove_note()
+        return true
+    }
+    a.save_for_update()?
+    write_note(note)
+    did("restarting to update")
+    if !a.driven { a.leave_for_update() }
+    false
+}
+
+/// Quits as with Cmd+Q; the program then starts itself again.
+priv fn App.leave_for_update(a: App) needs { nz.app.Native } {
+    a.flags({ mut f => f.starts_again = true })
+    a.outside.bell.ring()
+}
+
+/// What restarting would cut short, in the words the interface uses.
+fn App.restart_blocker(a: App) -> Option<str> needs { std.sys.Fs, std.Log, nz.session.Migrations } {
+    let run = a.open.with_mutex({ mut p => (try p.host.session.state()) is .Ok(s) && s.open_run is .Some(_) })
+    if run || a.panel.working() { return .Some("an AI edit") }
+    work_of(a.running_kinds())
+}
+
+priv fn downloads_a_model(kind: str) -> bool {
+    kind == "speech-model" || kind == "vision-models" || kind == "scene-model" || kind == "separation-model" || kind == "enhance-model" || kind == "object-model"
+        || kind == "voice-model"
+}
+
+fn work_of(kinds: Vec<str>) -> Option<str> {
+    if kinds.any({ k => k == "export" || k == "cover-export" }) { return .Some("the export") }
+    if kinds.any({ k => k == "captions" || k == "transcript" || k == "transcription" }) { return .Some("speech recognition") }
+    if kinds.any({ k => downloads_a_model(k) }) { return .Some("the model download") }
+    if kinds.any({ k => k == "style" }) { return .Some("learning your style") }
+    if kinds.any({ k => k == "voiceover" }) { return .Some("the voiceover recording") }
+    if kinds.any({ k => !starts_again(k) }) { .Some("the analysis") } else { .None }
+}
+
+priv fn App.save_for_update(a: App) needs { Working } fails { nz.model.Error } {
+    if a.open.with_mutex({ mut p => try p.host.session.disconnect() }) is .Err(why) {
+        std.Log.error("Cannot save the project before updating: ${why.full()}")
+        fail failed("UPDATE_SAVE: Nuzky didn't update, as it couldn't save your project. Check that the disk has free space, then try again.")
+    }
+}
+
+/// Left by the Nuzky that restarted to update, for the one it started. Its project is saved, and its view, the version it updated
+/// from and the AI panel's draft go to the new one.
+priv fn note_path() -> str needs { nz.sys.Vars, nz.sys.Machine } { std.path.join(nz.session.store.data_dir(), "update-note.json") }
+
+priv fn write_note(note: str) needs { std.sys.Fs, std.Log, nz.sys.Vars, nz.sys.Machine } {
+    if (try std.sys.write_text(note_path(), note)) is .Err(why) { std.Log.warn("Cannot keep what the restarted Nuzky shows: ${why.kind}") }
+}
+
+priv fn remove_note() needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } { let _ = try std.sys.Fs.remove(note_path()) }
+
+/// The note the Nuzky before this one left when it restarted to update. It ended for the update, not by a crash.
+fn App.take_note(a: App) -> Option<str> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let note: Option<str> = try { .Some(std.sys.Fs.read_text(note_path())?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    if note is .None { return .None }
+    remove_note()
+    nz.app.diagnostics.ended_for_update(a.state)
+    note
+}
+
+fn App.open_release_page(a: App, version: Option<str>) needs { std.sys.Fs, Native } fails { nz.model.Error } {
+    let .Some(text) = version else { a.open_outside(RELEASE_PAGE)?; return }
+    let tag = semver.Version.parse(text) catch { why => fail failed("$why") }
+    a.open_outside("${TAG_PAGE}v${tag.to_str()}")?
+}

@@ -53,7 +53,7 @@ fn place(items: [nz.ui.agent_steps.Item]) -> Option<u64> {
     .None
 }
 
-/// The conversation after a team's event, `now` in ms.
+/// The conversation after a team's event, `now` in ms. News of a wait can come after the agent ended.
 pub fn with_team(mut items: Vec<nz.ui.agent_steps.Item>, event: nz.app.team.TeamEvent, now: i64) {
     if event is .Team { mode, members } {
         items.push(.Team(Team { mode, members: [Member { name: m.name.clone(), task: m.task.clone(), state: .Waiting, message: .None, items: [] } for m in members], at: now, ended_at: .None }))
@@ -66,7 +66,6 @@ pub fn with_team(mut items: Vec<nz.ui.agent_steps.Item>, event: nz.app.team.Team
         .Member { member, event } => if member < team.members.len() { said(mut team.members[member].items, event) }
         .MemberState { member, state, message } => if member < team.members.len() {
             let next: State = match state { .Working => .Working, .Waiting => .Waiting, .Done => .Done, .Stopped => .Stopped, .Limit => .Limit, .Failed => .Failed }
-            // News of a wait can come after the agent ended.
             if team.members[member].state.at_work() || !next.at_work() {
                 team.members[member].state = next
                 team.members[member].message = message.clone()

@@ -1,0 +1,48 @@
+/// Templates: the Templates page of the home screen, Save as template and new projects made from one.
+namespace nz.shell
+
+/// The project at `path` as it is now, with the open one's latest edits.
+priv fn App.project_at(a: App, path: str) -> nz.model.Project needs { Working } fails { nz.model.Error } {
+    if nz.app.library.key(a.current_path()) == nz.app.library.key(path) { return a.project()? }
+    let project = nz.session.store.load(path)?
+    nz.session.network.check(project)?
+    project
+}
+
+/// The picture of a template's card; none when it cannot be drawn.
+fn App.template_poster(a: App, id: str) -> Option<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
+    if nz.app.templates.poster(a.library, id)? is .Some(url) { picture_of(url) } else { .None }
+}
+
+/// What saving the project at `path` as a template would keep and leave out.
+fn App.template_plan(a: App, path: str) -> nz.mcp.templates.TemplatePlan needs { Working } fails { nz.model.Error } { nz.mcp.templates.plan(a.project_at(path)?)? }
+
+/// Keeps the project at `path` as a template with the clips `empty` as its empty shots; TEMPLATE_EXISTS while the name is taken and
+/// `replace` is not set.
+fn App.save_template(a: App, path: str, name: str, empty: [nz.mcp.templates.EmptyClip], replace: bool) -> nz.mcp.templates.TemplateInfo needs { Working } fails { nz.model.Error } {
+    did("save a template")
+    nz.app.templates.save(a.library, a.project_at(path)?, name, empty, replace)?
+}
+
+/// A new project of the template, opened at once with its shots empty.
+fn App.new_project_from_template(a: App, id: str) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    did("new project from a template")
+    let (name, timeline) = nz.mcp.templates.timeline(id)?
+    a.open_created(nz.mcp.templates.project(name, move timeline)?)?
+}
+
+fn import_template(path: str) -> nz.mcp.templates.TemplateInfo needs { Working } fails { nz.model.Error } {
+    did("open a template file")
+    nz.mcp.templates.import(path)?
+}
+
+/// Writes the template to `path`, which the person chose in the system's save panel.
+fn export_template(id: str, path: str) needs { Working } fails { nz.model.Error } {
+    did("save a template to a file")
+    nz.mcp.templates.export(id, path)?
+}
+
+fn trash_template(id: str) needs { Working } fails { nz.model.Error } {
+    did("move a template to the Trash")
+    for file in nz.mcp.templates.files(id)? { nz.app.library.Trash.to_trash(file, file)? }
+}

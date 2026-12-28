@@ -215,7 +215,6 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Resize { sides, dx, dy, start } => {
             if start { e.screens.dock.sizing = .Some(layout(e).float); return }
             let .Some(f) = e.screens.dock.sizing else { return }
-            // A dragged left or top edge moves that edge and keeps the opposite one where it is.
             let w = std.num.max<f32>(FLOAT_MIN_W, f.w + (if sides.right { dx } else if sides.left { -dx } else { 0.0 }))
             let h = std.num.max<f32>(FLOAT_MIN_H, f.h + (if sides.bottom { dy } else if sides.top { -dy } else { 0.0 }))
             let (x, y) = (if sides.left { f.x + f.w - w } else { f.x }, if sides.top { f.y + f.h - h } else { f.y })

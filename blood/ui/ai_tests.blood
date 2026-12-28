@@ -121,7 +121,6 @@ test "The panel opens as a column, sends with the selection and the frame, locks
         assert !toasted(t, "AI edit done")
         t.click("steps-fold")?
         assert panel(t).contains("Read the project") && panel(t).contains("3 times") && panel(t).contains("00:00 · 00:01")
-        // One Copy for the whole reply, under its card, and one beside the message.
         t.d.click_named(.Button, "Copy message")?
         t.settle()
         assert t.d.copied() == "Cut the pause at the start and add captions" && t.d.named(.Button, "Copied") is .Some(_)
@@ -165,9 +164,12 @@ test "Model and effort stay Claude Code's own until picked, and go with the next
         assert t.d.named(.Button, "The first take") is .Some(o) && o.off is .Some(_)
         says(mut t, "Right.")
         done(mut t)
-
-        // At the end of a long conversation nothing offers a way down; scrolled up, a button leads back.
         for i in 0u64..12 { send(mut t, "Message $i"); says(mut t, "Answer $i\n\nwith a second paragraph"); done(mut t) }
+        assert !t.d.shows("ai-latest")
+        send(mut t, "And now?")
+        for i in 0u64..20 { says(mut t, "A line\n\n"); if i % 5 == 0 { tool(mut t, "g$i", "get_state", .Done) }; t.backend.serve(mut t.d.state); t.d.turn() }
+        t.settle()
+        done(mut t)
         assert !t.d.shows("ai-latest")
         t.d.hover("ai-conversation")?
         t.d.wheel(-900.0)
@@ -270,7 +272,6 @@ test "Codex: a message that stops it goes next in the same chat, one that must w
         t.d.state.screens.agent.draft = ""
         t.backend.begin_run("Slow edit")
         t.settle()
-        // Stop of the run, in the timeline.
         t.say(.Do(.StopRun { discard: false }))
         t.backend.send(.RunSummary { run_id: "run-3", changes: [], changed: false, cut: false })
         done(mut t, true)
@@ -421,12 +422,10 @@ test "A run the agent takes back itself offers no Undo and says so, and only the
         t.backend.begin_run("Cut")
         t.settle()
         t.backend.end_run("run-2", [line("Cut out 1 passage, 2.0 s in total", ["a"], .Some(0)), line("Added 1 caption", ["w1"], .Some(0))])
-        // It takes its last edit back, so the card lists what stays.
         t.backend.send(.RunSummary { run_id: "run-2", changes: [line("Cut out 1 passage, 2.0 s in total", ["a"], .Some(0))], changed: true, cut: false })
         done(mut t)
         let both = keys(t, "run-undo-")
         assert both.len() == 2 && t.d.on(both[0])?.off is .Some(_) && t.d.on(both[1])?.off is .None
-        // Undo and Redo anywhere take the run back and make it again.
         t.backend.undo_run = .Some("run-1")
         t.backend.redo_run = .Some("run-2")
         t.backend.edit([.RenameProject { name: "Talk" }])?
@@ -579,7 +578,6 @@ test "The panel moves: docked left, over the editor, beside the inspector in one
         assert t.d.shows("ai-field")
         t.key("Ctrl+J")
         assert !t.d.shows("ai")
-        // A narrow window has no room for a column at an edge.
         t.d.resize(1024.0, 640.0)
         t.settle()
         t.key("Ctrl+J")
@@ -681,7 +679,6 @@ test "The agent's pointer acts out a cut on the timeline it holds back, looks wh
         t.backend.end_run("run-1", [])
         t.wait(2500)
         assert !t.d.state.screens.agent_cursor.shown && t.d.state.screens.timeline.touched is .None
-        // Turned off in Settings it stays away, and playing shows everything at once.
         t.backend.begin_run("Again")
         t.wait(600)
         assert t.d.state.screens.agent_cursor.shown

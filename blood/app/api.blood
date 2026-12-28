@@ -40,7 +40,7 @@ namespace nz.app.api
 
 /// What the system's clipboard holds that a message can carry: files copied in the Finder, or a picture such as a screenshot,
 /// as PNG.
-pub struct ClipboardMedia { pub paths: Vec<str> = [], pub picture: Option<Vec<u8>> = .None }
+@derive(Eq) pub struct ClipboardMedia { pub paths: Vec<str> = [], pub picture: Option<Vec<u8>> = .None }
 
 @derive(Copy, Eq) pub struct AgentAccess { pub on: bool, pub at_launch: bool }
 
@@ -867,7 +867,7 @@ pub struct ClipboardMedia { pub paths: Vec<str> = [], pub picture: Option<Vec<u8
     /// Two fingers pinch the trackpad at a point of the window; `by` of 0.1 spreads them by a tenth.
     Pinched { x: f32, y: f32, by: f32 }
     /// How far, from 0 to 1, what is no job came: `of` is "sound" for a download of the sound library, whose `id` is the sound or
-    /// "yt-dlp", "youtube-video" for the video in the dialog and "gallery-plugin" for a plugin being installed.
+    /// "yt-dlp", "youtube-video" for the video in the dialog, "gallery-plugin" for a plugin being installed and "update" for an update.
     Progress { of: str, id: str, progress: f32 }
     SoundPreviewEnded { id: str }
     VoiceoverAsking
