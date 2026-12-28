@@ -138,7 +138,7 @@ pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             u.segments("cover-export-kind", "File type", if s.is_png { "png" } else { "jpg" }, [nz.ui.kit.opt("png", "PNG"), nz.ui.kit.Opt { tip: "Under 2 MB, as YouTube needs", ..nz.ui.kit.opt("jpg", "JPEG") }]) { id => me(.Kind { png: id == "png" }) }
         }
     }
-    if !made { u.notice("no-cover", "There is no ${nz.ui.cover_parts.format_of(s.format).noun} yet. Make it in the cover editor first.") { mut u => () } }
+    if !made { u.notice("no-cover", "There is no ${nz.ui.cover_parts.format_of(s.format).noun} yet. Make it in the cover editor first.") { mut _u => () } }
     let why: Option<str> = if s.error is .Some(w) { .Some(w.clone()) } else if failed_here(e) is .Some((_, w)) { .Some(w.clone()) } else { .None }
     if why is .Some(text) { nz.ui.exporting.failure(mut u, "Export failed: ${nz.ui.plain.text(text)}", "", false) }
 }

@@ -10,6 +10,8 @@ pub struct Cmds<M> {
     pub keyboard: bool = false
     /// Whether a control or a key sent the message, rather than a wait that ended or the shell.
     pub by_hand: bool = false
+    /// Counts what the person's hands did: every press and every key that did something, also one that only moved the keyboard.
+    pub hands: u64 = 0
     /// Whether a dialog, a popover or a menu is open over the window.
     pub covered: bool = false
     /// The tags of the toasts that show.
@@ -110,6 +112,7 @@ pub struct Stage<M> {
     /// Nothing moves by itself: the system asks for less motion.
     pub still: bool = false
     gesture: u64 = 0
+    hands: u64 = 0
 }
 
 struct More<M> {
@@ -184,6 +187,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let owns: Vec<Own> = []
     let asked: Vec<Cmd<M>> = []
     let gesture = g.gesture
+    let hands = g.hands
     let keyboard = more[0].keyboard
     let covered = more[0].layers.len() > 0 || minds[0].menu is .Some(_)
     let toasts: Vec<str> = []
@@ -208,10 +212,11 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
         },
         { mut s, move act, mut c =>
             let by_hand = !(act is .Own { .. } | .Both { own: .Later, .. })
+            if !(act is .Own { own: .Wake } | .Both { own: .Later, .. }) { hands += 1 }
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture, keyboard, by_hand, covered, toasts: toasts.clone() }
+                let mine = Cmds<M> { gesture, keyboard, by_hand, hands, covered, toasts: toasts.clone() }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -219,6 +224,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     g.minds = move minds
     g.frames = move frames
     g.more = move more
+    g.hands = hands
     g.beat += 1
     g.settle(move owns, move asked)
     on
@@ -369,7 +375,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     let pressed = scene.pressed()
     let holds_on = !pressed.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_)
     if more.held && !holds_on || !holds_on && focus != was { g.gesture += 1 }
-    if holds_on && !more.held { mind.marked = .None }
+    if holds_on && !more.held { mind.marked = .None; g.hands += 1 }
     more.held = holds_on
     if mind.focus != focus || mind.focus_seen != seen || mind.pressed != pressed { again = true }
     mind.pointer = if scene.eph.pointer is .Away { .None } else { .Some((scene.eph.pointer_x, scene.eph.pointer_y)) }
