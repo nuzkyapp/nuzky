@@ -453,10 +453,13 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let grouped: Vec<[usize; 2]> = groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
     // What is given up right before the speaker says it again goes; what may be given up is for review.
     let apart = |a: &[usize; 2], b: &[usize; 2]| a[1] < b[0] || b[1] < a[0];
+    // Where a group already cuts the attempt that says the words again, they are said only here.
+    let repeat_stays = |cut: &[usize; 2]| !grouped.iter().any(|g| (g[0]..=g[1]).contains(&(cut[1] + 1)));
     let trailing = trailing_off(words).into_iter().filter(|cut| grouped.iter().all(|other| apart(cut, other)));
-    let (mut again, trailing): (Vec<_>, Vec<_>) = trailing.partition(|&cut| said_again(words, cut));
+    let (mut again, trailing): (Vec<_>, Vec<_>) =
+        trailing.partition(|&cut| said_again(words, cut) && repeat_stays(&cut));
     let clear = |cut: &[usize; 2], taken: &[[usize; 2]]| grouped.iter().chain(taken).all(|other| apart(cut, other));
-    let twice: Vec<_> = said_twice(words).into_iter().filter(|cut| clear(cut, &again)).collect();
+    let twice: Vec<_> = said_twice(words).into_iter().filter(|cut| clear(cut, &again) && repeat_stays(cut)).collect();
     again.extend(twice);
     again.sort_unstable();
     let first = |r: &Review| [r.sentences[0].from, r.sentences[0].to];
@@ -806,7 +809,7 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
     // A later attempt that stops two words or more before the earlier one ends is cut short, and the
     // earlier one is kept.
     // One that says something of its own on the way is no repetition cut short.
-    let cut_short = later.broken || long.words.len() - found.end >= 2;
+    let cut_short = long.words.len() - found.end >= if later.broken { 1 } else { 2 };
     let lost: &[usize] = match flipped {
         false => &found.dropped,
         true if cut_short => &[],
@@ -1322,6 +1325,11 @@ mod tests {
             ("Mikrofon dejte k puse.", 900_000),
         ]);
         assert_eq!(found.suggested_delete, [[4, 7]], "{found:#?}");
+        let found = one(&[("Dneska vám ukážu kameru…", 900_000), ("Dneska vám ukážu kamer-", 900_000)]);
+        assert_eq!(found.suggested_delete, [[4, 7]], "{found:#?}");
+        let found =
+            one(&[("Kamera musí stát pevně na stativu.", 900_000), ("Kamera musí stát na stativu ven-", 900_000)]);
+        assert!(found.suggested_delete.is_empty(), "{found:#?}");
         let found = one(&[("Tohle auto automaticky brzdí.", 900_000), ("Tohle automaticky brzdí samo.", 900_000)]);
         assert!(found.suggested_delete.is_empty(), "{found:#?}");
     }
