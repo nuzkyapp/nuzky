@@ -5,7 +5,7 @@ namespace nz.app.vision
 /// The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the face
 /// models of its eye contact, the model of its split sound and their size. Neither when ONNX Runtime cannot load, as the
 /// export then downloads nothing and fails saying why.
-@derive(Copy, Eq) pub struct ExportModels {
+@derive(nz.serde.Serde, Copy, Eq) pub struct ExportModels {
     pub background: bool
     pub eyes: bool
     /// The model that splits the sound of clips playing the voice or the background alone.
@@ -17,7 +17,7 @@ namespace nz.app.vision
     pub size_mb: u64
 }
 
-@derive(Eq) pub struct VisionModels {
+@derive(nz.serde.Serde, Eq) pub struct VisionModels {
     /// Download size of what is missing.
     pub size_mb: u64
     pub downloaded: bool

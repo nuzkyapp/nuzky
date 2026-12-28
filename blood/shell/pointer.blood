@@ -1,0 +1,101 @@
+/// Where the pointer is and clicks while the screen is recorded.
+namespace nz.shell
+
+/// What the thread that follows the pointer gets.
+struct Following {
+    /// When the recording starts, by the clock.
+    first_frame: u64
+    /// The window recorded, none for the whole screen.
+    window: Option<u32>
+    /// A file that stands in for the pointer in tests.
+    stand_in: Option<str>
+    done: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+@derive(Copy) struct Area { x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0 }
+
+/// Where the point is on it, in fractions from its top left.
+fn Area.share_of(a: Area, x: f64, y: f64) -> (f32, f32) { (((x - a.x) / std.f64.max(a.w, 1.0)).to_f32(), ((y - a.y) / std.f64.max(a.h, 1.0)).to_f32()) }
+
+/// The pointer is looked at sixty times a second; clicks come from AppKit as they happen.
+priv const EVERY_MS: i64 = 16
+/// A window may be moved while it is recorded.
+priv const LOOK_AT_WINDOW_NS: u64 = 250_000_000
+
+/// Moves shorter than this are none.
+priv const STILL: f32 = 0.0001
+
+/// Notes where the pointer is among `moves`. The last look is kept when it starts to move after resting, so that it is not read as
+/// moving all along.
+fn moved(mut moves: Vec<(i64, f32, f32)>, mut last: Option<(i64, f32, f32)>, now: (i64, f32, f32)) {
+    let before: Option<(i64, f32, f32)> = if moves.is_empty() { .None } else { .Some(moves[moves.len() - 1]) }
+    let moves_now = if before is .Some(b) { (b.1 - now.1).abs() > STILL || (b.2 - now.2).abs() > STILL } else { true }
+    if moves_now {
+        if last is .Some(rest) && before is .Some(b) && b.0 < rest.0 { moves.push(rest) }
+        moves.push(now)
+    }
+    last = .Some(now)
+}
+
+priv fn main_display() -> Area needs { Native } {
+    let a = Area {}
+    Native.main_display(mut a.x, mut a.y, mut a.w, mut a.h)
+    a
+}
+
+/// What is recorded, in screen points: the window where it is now, or the main display.
+priv fn recorded_area(window: Option<u32>) -> Option<Area> needs { Native } {
+    let .Some(id) = window else { return .Some(main_display()) }
+    let a = Area {}
+    if Native.window_place(id, mut a.x, mut a.y, mut a.w, mut a.h) { .Some(a) } else { .None }
+}
+
+priv struct Follow { area: Option<Area>, height: f64, since: i64, uptime: f64, last: Option<(i64, f32, f32)>, pointer: nz.engine.pointer.Pointer }
+
+priv fn Follow.look(mut f: Follow, t: i64) needs { Native } {
+    let .Some(area) = f.area else { return }
+    let (at, x, y): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    while Native.next_click(mut at, mut x, mut y) {
+        let (px, py) = area.share_of(x, f.height - y)
+        f.pointer.clicks.push((f.since + ((at - f.uptime) * 1e6).to_i64(), px, py))
+    }
+    Native.pointer(mut x, mut y)
+    let (px, py) = area.share_of(x, f.height - y)
+    moved(mut f.pointer.moves, mut f.last, (t, px, py))
+}
+
+/// Microseconds of the recording, below zero before its first frame.
+priv fn since(first_frame: u64, now: u64) -> i64 { (now.to_i64() - first_frame.to_i64()) / 1000 }
+
+/// In microseconds from the first frame and fractions of the recorded area, until `done`. AppKit gives an app the clicks of other
+/// apps without any permission, and never its own, so coming back to Nuzky to stop leaves no click.
+fn follow_pointer(move f: Following) -> nz.engine.pointer.Pointer needs { Native, std.sys.Clock, std.sys.Fs } {
+    let Following { first_frame, window, stand_in, done } = move f
+    if stand_in is .Some(path) {
+        while !is_up(done) { std.sys.Clock.sleep(std.time.millis(50)) }
+        std.sync.Shared.release_atomic(move done)
+        return nz.engine.pointer.read(std.sys.Fs.read(path) ?? []) ?? nz.engine.pointer.Pointer { version: 0, moves: [], clicks: [] }
+    }
+    let uptime: f64 = 0.0
+    Native.follow_pointer(true, mut uptime)
+    let follow = Follow {
+        area: recorded_area(window), height: main_display().h, since: since(first_frame, std.sys.Clock.now()), uptime, last: .None,
+        pointer: .{ version: nz.engine.pointer.VERSION, moves: [], clicks: [] },
+    }
+    let looked = std.sys.Clock.now()
+    while !is_up(done) {
+        std.sys.Clock.sleep(std.time.millis(EVERY_MS))
+        let now = std.sys.Clock.now()
+        if window is .Some(_) && (Native.has_clicks() || now - looked >= LOOK_AT_WINDOW_NS) {
+            if recorded_area(window) is .Some(area) { follow.area = .Some(area) }
+            looked = now
+        }
+        follow.look(since(first_frame, now))
+    }
+    std.sync.Shared.release_atomic(move done)
+    Native.follow_pointer(false, mut uptime)
+    follow.look(since(first_frame, std.sys.Clock.now()))
+    let pointer = follow.pointer.clone()
+    pointer.clicks.sort_by({ (a: (i64, f32, f32), b: (i64, f32, f32)) -> Ordering => a.0.cmp(b.0) })
+    pointer
+}

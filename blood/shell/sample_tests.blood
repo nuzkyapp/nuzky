@@ -1,0 +1,151 @@
+namespace nz.shell
+
+/// The sample as `App.open_sample` opens it.
+priv fn sample_opened(o: Opening, own: str) -> Opened needs { nz.mcp.Host, nz.app.Native } fails { nz.model.Error } {
+    let transcripts = nz.session.transcripts.TranscriptStore.open()?
+    let installed = try nz.app.sample.install("$own/data", transcripts)
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+    let path = "$own/sample.nuzky"
+    nz.session.store.create(path, nz.session.store.project_from_media(nz.app.sample.PROJECT, [installed?])?)?
+    o.open(path, false)?
+}
+
+/// The tour's edit as `App.run_sample` makes it.
+priv fn tour(p: nz.app.jobs.Project, breath_ms: i64) -> nz.app.sample.SampleRun needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (run_id, samples) = begin_tour(p, .None)?
+    nz.app.sample.run(p.host, run_id, samples, std.time.millis(breath_ms))?
+}
+
+priv fn captions_of(project: nz.model.Project) -> u64 { project.tracks.filter({ t => t.is_captions() }).len() }
+
+/// Whether the style would learn from the project as it is.
+priv fn learns(host: nz.session.host.Host, edited: bool) -> bool needs { nz.mcp.style.Taking } fails { nz.model.Error } {
+    nz.mcp.style.moment(host.session, host.session.state()?.project.clone(), false, edited)? is .Some(_)
+}
+
+@timeout(ms: 120000)
+test "the tour edit cuts and captions the sample as one run that one undo takes back" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let current = sample_opened(o, own)?
+        defer end_project(o, move current)
+        let host: view nz.session.host.Host = current.project.host
+        let original = host.session.state()?.project
+        assert original.name == nz.app.sample.PROJECT && original.canvas.width == 1920 && original.canvas.height == 1080
+
+        let done = tour(current.project, 0)?
+        let state = host.session.state()?
+        let edited = state.project
+        assert state.open_run is .None
+        assert done.before_us == original.duration_us() && done.after_us == edited.duration_us()
+        assert done.after_us < done.before_us - 3_000_000 && done.pauses >= 10
+        assert done.words == 0 && done.retakes == 0
+        let card = nz.session.summary.summarize(original, edited)
+        assert card.any({ c => c.text == "Added ${done.captions} captions" })
+        assert done.captions >= 20
+        let .Some(credits) = nz.engine.credits.credits(edited) else { fail failed("no credits") }
+        assert credits.starts_with("Video:\n\"Stop Performing") && credits.contains("by Dianne Glavaš")
+        assert credits.ends_with("licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/). Cut.\n")
+
+        assert !learns(host, false)?
+        let _ = host.session.undo()?
+        assert host.session.state()?.project == original
+        let _ = host.session.redo()?
+        let _ = host.session.edit([.RippleDeleteRanges { ranges: [.{ start_us: 0, end_us: 500_000 }], keep_track_ids: .None }], .None, nz.session.Expect {})?
+        assert !learns(host, true)? && !learns(host, false)?
+    } }
+}
+
+/// Stops the run of the tour once its cut shows, as Stop in the top bar does.
+priv struct Stopper { host: nz.session.host.Host, before_us: i64, memories: nz.mcp.Memories }
+
+priv fn stops(move s: Stopper) -> str needs { nz.mcp.Around } {
+    let Stopper { host, before_us, memories } = move s
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        while (try host.session.state()) is .Ok(state) && state.project.duration_us() == before_us { std.sys.Clock.sleep(std.time.millis(20)) }
+        let ended = why_of(try host.end_open_run(.Keep))
+        nz.session.host.Host.release(move host)
+        ended
+    }
+}
+
+@timeout(ms: 120000)
+test "stop ends the tour edit with what it did" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let current = sample_opened(o, own)?
+        defer end_project(o, move current)
+        let host: view nz.session.host.Host = current.project.host
+        let original = host.session.state()?.project
+        let stopper = Stopper { host: host.share(), before_us: original.duration_us(), memories: nz.mcp.Memories.take() }
+        let started = std.sys.Thread.spawn(move stopper, .{}, { move s => stops(move s) })
+        let ended = why_of(try tour(current.project, 10_000))
+        let stop = match move started {
+            .Ok(thread) => std.sys.Thread.join(move thread)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                stops(move arg)
+            }
+        }
+        std.test.assert_eq("the stop", stop, "")
+        std.test.assert_msg(ended.starts_with("CANCELLED"), ended)
+        let state = host.session.state()?
+        assert state.open_run is .None && captions_of(state.project) == 0
+        let _ = host.session.undo()?
+        assert host.session.state()?.project == original
+    } }
+}
+
+@timeout(ms: 120000)
+test "opening another project stops the tour edit before it starts" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let current = sample_opened(o, own)?
+        let host = current.project.host.share()
+        defer nz.session.host.Host.release(move host)
+        let refused = why_of(try begin_tour(current.project, .Some("another")))
+        let begun = try begin_tour(current.project, .Some(current.project.epoch.clone()))
+        std.test.assert_eq("the switch", switch_away(o, move current), "")
+        assert refused.starts_with("EPOCH_CHANGED")
+        let (run_id, samples) = begun?
+        let ended = why_of(try nz.app.sample.run(host, run_id, samples, std.time.millis(0)))
+        std.test.assert_msg(ended.starts_with("CANCELLED"), ended)
+        assert host.session.state()?.open_run is .None
+        let kept = nz.session.store.load("$own/sample.nuzky")?
+        assert kept.name == nz.app.sample.PROJECT && kept.duration_us() == samples[0].duration_us && captions_of(kept) == 0
+    } }
+}
+
+@timeout(ms: 120000)
+test "the tour edit is only for the sample and never inside another run" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let path = "$own/talk.nuzky"
+        let talk = nz.model.Asset { id: "talk", name: "talk.mp4", path: "$own/talk.mp4", kind: .Video, duration_us: 5_000_000, width: 1920, height: 1080, fps: 30.0, has_audio: true, ..std.Default.default<nz.model.Asset>() }
+        nz.session.store.create(path, nz.session.store.project_from_media("Talk", [talk])?)?
+        let current = o.open(path, false)?
+        defer end_project(o, move current)
+        let refused = why_of(try tour(current.project, 0))
+        std.test.assert_msg(refused.starts_with("NOT_SAMPLE"), refused)
+        let agent = current.project.host.session.begin_run("Agent")?.run_id
+        let busy = why_of(try tour(current.project, 0))
+        std.test.assert_msg(busy.starts_with("RUN_ACTIVE"), busy)
+        let _ = current.project.host.session.end_run(agent, .Keep)?
+    } }
+}

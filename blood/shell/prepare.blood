@@ -1,0 +1,156 @@
+/// What is prepared of the open project's media without anybody asking for it. Work no clip needs any more stops: a setting
+/// turned off, the clip deleted, another project opened. What failed is not tried again until the app starts anew.
+namespace nz.shell
+
+/// Reads the sound of every media item once into the cache that playing, waveforms, exports and captions use, a few files at
+/// a time, those on the timeline first; prepares the sound clips play with their Voice settings, makes the preview copies of
+/// heavy video and looks for what clips show of people.
+pub fn App.prepare_media(a: App, project: nz.model.Project) needs { Working } {
+    let failed = a.flags({ mut f => f.audio_failed.clone() })
+    for (asset, path) in nz.app.prepare.sound_to_decode(project, a.cache, failed) {
+        a.prepare("audio", .{
+            id: "audio:${asset.id}", kind: "audio", label: "Preparing audio for ${asset.name}",
+            work: .Sound { asset: asset.clone() }, after: .Sound { asset_id: asset.id.clone(), path: path.clone() },
+        })
+    }
+    a.prepare_steps(project)
+    a.make_copies(project)
+    a.look_for_people(project)
+}
+
+/// Starts a job unless its file is being prepared already or has to wait for another.
+priv fn App.prepare(a: App, name: str, move job: Job) needs { Working } { let _ = try a.start_job(name, move job, "", "") }
+
+/// The sound clips play with their Voice settings, a job per file and kind. Each job looks at the open project again once it is
+/// done, so measuring follows the sound it measures.
+fn App.prepare_steps(a: App, project: nz.model.Project) needs { Working } {
+    for sound in nz.app.prepare.Sound.ALL {
+        let failed = a.flags({ mut f => f.audio_failed.clone() })
+        for (asset, steps) in sound.to_prepare(project, a.cache, a.jobs, failed) {
+            a.prepare(sound.kind(), .{
+                id: "${sound.kind()}:${asset.id}", kind: "audio", label: "${sound.label()} in ${asset.name}",
+                after: .Steps { path: steps[0].path.clone() }, work: .Steps { sound, asset: asset.clone(), steps: steps.clone() },
+            })
+        }
+    }
+}
+
+/// The preview copy of each video this computer does not play smoothly from the original, one at a time.
+fn App.make_copies(a: App, project: nz.model.Project) needs { Working } {
+    let skipped = a.flags({ mut f => f.proxy_skipped.clone() })
+    for heavy in nz.app.prepare.proxies_to_make(project, a.cache, a.jobs, skipped) {
+        a.prepare("preview-proxy", .{
+            id: "proxy:${heavy.asset.path}", kind: "proxy", label: "Preparing preview of ${heavy.asset.name}",
+            work: .Copy(heavy.clone()), after: .Copy { path: heavy.path.clone() },
+        })
+    }
+}
+
+/// Finds the person in the frames that clips with a background show, measures eyes and the camera's motion, follows objects
+/// and makes enhanced copies, one file at a time of each. The preview shows clips as recorded until then and switches as parts
+/// get done. Nothing starts while the models are missing.
+fn App.look_for_people(a: App, project: nz.model.Project) needs { Working } {
+    for what in nz.app.prepare.People.ALL { a.look_for(project, what) }
+}
+
+fn App.look_for(a: App, project: nz.model.Project, what: nz.app.prepare.People) needs { Working } {
+    a.try_again(project, what)
+    let failed = a.flags({ mut f =>
+        if what is .Objects { return f.objects_skipped.clone() }
+        let paths = Set.new<str>()
+        for one in f.people_failed { if one.0 == what { let _ = paths.insert(one.1.clone()) } }
+        paths
+    })
+    let name = match what { .Mattes => "person-matte", .Eyes => "eye-measure", .Motion => "camera-motion", .Copies => "enhance", .Objects => "object-follow" }
+    for (asset, parts) in what.to_prepare(a.state, project, a.cache, a.jobs, failed) {
+        a.prepare(name, .{
+            id: "${what.kind()}:${asset.path}", kind: what.kind(), label: what.label(asset.name),
+            after: .People { what, path: asset.path.clone() }, work: .People { what, asset: asset.clone(), parts: parts.clone() },
+        })
+    }
+}
+
+/// Turned off, a clip whose copy or measuring failed is tried again once it is on.
+priv fn App.try_again(a: App, project: nz.model.Project, what: nz.app.prepare.People) needs { Working } {
+    let needed = match what {
+        .Copies => nz.engine.enhance.needed(project)
+        .Motion => nz.engine.stabilize.needed(project)
+        .Mattes | .Eyes | .Objects => return
+    }
+    a.flags({ mut f => f.people_failed.retain({ one => one.0 != what || needed.any({ file => file.asset.path == one.1 }) }) })
+}
+
+/// After an export or a recap got models or found the person, also when it stopped partway: the open project's preview finds
+/// the person with them, and a paused one shows what was found.
+fn App.refresh_people(a: App) needs { Working } {
+    if (try a.project()) is .Ok(open) { a.look_for_people(open) }
+    a.tell_player(.Redraw)
+}
+
+/// Goes on following the object of a file after the person stopped it or it failed.
+fn App.follow_object_again(a: App, path: str) needs { Working } fails { nz.model.Error } {
+    a.flags({ mut f => { let _ = f.objects_skipped.remove(path) } })
+    a.look_for_people(a.project()?)
+}
+
+/// Whether the work of a job is needed once its turn came. Video that decodes fast enough needs no copy, and a file that cannot
+/// be read shows its error in the preview.
+fn App.is_wanted(a: App, work: Work, stop: std.sync.Shared<std.sync.Atomic<bool>>) -> bool needs { Working } {
+    let .Copy(heavy) = work else { return true }
+    if !(nz.engine.proxy.wanted(heavy.asset.path) ?? false) {
+        a.flags({ mut f => { let _ = f.proxy_skipped.insert(heavy.path.clone()) } })
+        return false
+    }
+    !stop.with({ s => nz.engine.plays.smoothly(a.cache, heavy.asset.path, heavy.at_once, s) })
+}
+
+fn App.decode_sound(a: App, asset: nz.model.Asset, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let _ = nz.engine.audio.ensure_pcm(a.cache, asset, { done =>
+        nz.app.jobs.check_cancelled(stop)?
+        progress.at(done, .None)
+    }) catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        _ => ?
+    }
+}
+
+fn App.make_steps(a: App, sound: nz.app.prepare.Sound, asset: nz.model.Asset, steps: Vec<nz.app.prepare.SoundStep>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let making = steps[0].path.clone()
+    let made = try sound.make(steps, a.cache, asset, stop, { chain =>
+        let wanted: Option<Vec<nz.engine.audio.Chain>> = if (try a.project()) is .Ok(open) { try sound.wanted(open).get(asset.id) } else { .None }
+        if wanted is .Some(chains) { chains.contains(chain) } else { false }
+    }, mut making, { done => progress.at(done, .None) })
+    if made is .Err(why) {
+        if !is_up(stop) { a.flags({ mut f => { let _ = f.audio_failed.insert(making.clone()) } }) }
+        fail why.clone()
+    }
+}
+
+fn App.make_copy(a: App, heavy: nz.app.prepare.Heavy, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    try {
+        let _ = nz.engine.proxy.ensure_proxy(a.cache, heavy.asset.path, { done =>
+            nz.app.jobs.check_cancelled(stop)?
+            progress.at(done, .None)
+        })?
+    } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+}
+
+/// A paused preview shows the parts done so far this often.
+priv const REDRAW_NS: u64 = 1_000_000_000
+
+/// "nobody" when there is no person in the file.
+fn App.prepare_people(a: App, what: nz.app.prepare.People, asset: nz.model.Asset, parts: nz.app.prepare.Parts, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> Option<str> needs { Working } fails { nz.model.Error } {
+    let drawn = std.sys.Clock.now()
+    let found = what.prepare(a.state, asset, parts, a.cache, stop, { done =>
+        progress.at(done, .None)
+        if what.outdated(a.state, asset, parts, a.cache) { raise(stop, true) }
+        if std.sys.Clock.now() - drawn > REDRAW_NS {
+            drawn = std.sys.Clock.now()
+            a.tell_player(.Redraw)
+        }
+    })?
+    if found { .None } else { .Some("nobody") }
+}

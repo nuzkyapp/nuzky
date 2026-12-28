@@ -21,7 +21,7 @@ namespace nz.app.voiceover
     Silent
 }
 
-@derive(Eq) pub struct VoiceoverState {
+@derive(nz.serde.Serde, Eq) pub struct VoiceoverState {
     /// The microphone listened to, or null while it is closed.
     pub microphone: Option<str>
     /// A take the project refused, as while the AI edits, kept until it is added or deleted.

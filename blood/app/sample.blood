@@ -4,7 +4,7 @@
 namespace nz.app.sample
 
 /// What the tour's edit did, counted as the run's card counts it.
-@derive(Copy, Eq) pub struct SampleRun {
+@derive(nz.serde.Serde, Copy, Eq) pub struct SampleRun {
     pub before_us: i64
     pub after_us: i64
     /// Words cut out, those of retakes included.

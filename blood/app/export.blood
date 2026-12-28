@@ -3,7 +3,7 @@
 namespace nz.app.export
 
 /// What a person chooses for an export.
-@derive(Copy, Eq, Show) pub struct ExportRequest {
+@derive(nz.serde.Serde, Copy, Eq, Show) pub struct ExportRequest {
     /// Short side in pixels: 720, 1080, 1440 or 2160.
     pub resolution: u32
     pub fps: u32

@@ -1,0 +1,26 @@
+/// Making a person's own voice for Read aloud: the sample the microphone keeps in memory and the jobs. Only the panel asks for
+/// these; agents and the command line have no such tool.
+namespace nz.shell
+
+/// Downloads what making a voice needs, going on where it stopped before.
+fn App.start_own_voice_download(a: App) -> str needs { Working } fails { nz.model.Error } {
+    a.start_job("voice-model", .{ id: nz.app.own_voice.DOWNLOAD_JOB, kind: "voice-model", label: "Your own voice", work: .OwnVoiceDownload }, "Another voice is downloading. Wait until it is done, then download this one.", "Starting the download of the voice")?
+}
+
+/// Starts keeping what the open microphone hears, in memory alone.
+fn App.start_own_voice_sample(a: App) needs { Working } fails { nz.model.Error } {
+    let _ = a.panels.own_voices.shown()?
+    a.panels.voiceover.start_sample()?
+    did("own voice record")
+}
+
+/// Ends the recording and makes a voice of it; the job's output is the voice as JSON.
+fn App.start_own_voice(a: App) -> str needs { Working } fails { nz.model.Error } {
+    let .Some(sample) = a.panels.voiceover.end_sample() else { fail failed("NOTHING_HEARD: Nothing was recorded. Read the text again.") }
+    let text = a.panels.own_voices.shown()?
+    a.start_job("own-voice", .{ id: new_job("own-voice"), kind: "own-voice", label: "Making your voice", work: .OwnVoice { sample, text } }, "Another voice is being made", "Starting to make your voice")?
+}
+
+fn App.make_own_voice(a: App, move sample: nz.app.voiceover.Sample, text: nz.app.own_voice.OwnVoiceText, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    std.json.encode(nz.app.read_aloud.VoiceInfo.from_voice(nz.app.own_voice.make(move sample, text, a.cache, stop, { at, phase => progress.at(at, phase) })?))
+}

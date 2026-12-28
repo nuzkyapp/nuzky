@@ -1,0 +1,87 @@
+/// The sound library: search, listening to a sound before it is added, adding it at the playhead, credits and the settings.
+/// Searching and downloading are in `nz.mcp.sounds`, shared with agents.
+namespace nz.shell
+
+priv const SOUND_PROGRESS: str = "sound"
+
+/// Has ChatGPT make the sound `description` asks for, into the library; `SoundCancel` with "make-sound" stops it.
+fn App.make_sound(a: App, description: str, kind: nz.mcp.sounds.Kind, seconds: f64) -> nz.mcp.sounds.Sound needs { Working } fails { nz.model.Error } {
+    a.errand("sound:make-sound", "BUSY: ChatGPT is already making a sound", { stop => try nz.mcp.sounds.make(description, kind, seconds, { => is_up(stop) }) })?
+}
+
+/// Downloads yt-dlp for music from YouTube links; `SoundCancel` with "yt-dlp" stops it.
+fn App.install_ytdlp(a: App) needs { Working } fails { nz.model.Error } {
+    let last: f32 = -1.0
+    a.errand("sound:yt-dlp", "BUSY: yt-dlp is already downloading", { stop =>
+        stop.with({ s => try nz.mcp.youtube.install(s, { done => a.tell_progress(SOUND_PROGRESS, "yt-dlp", done, mut last) }) })
+    })?
+}
+
+/// Plays a sound of the library through the timeline's own mixer, downloading it first when needed. A new one, `SoundStop` or
+/// its end stops it; at the end `SoundPreviewEnded` names it.
+fn App.preview_sound(a: App, id: str) -> nz.app.api.PreviewStarted needs { Working } fails { nz.model.Error } {
+    let last: f32 = -1.0
+    a.play_file(id, { stop =>
+        match try nz.mcp.sounds.fetch(id, a.cache, { => is_up(stop) }, { done => a.tell_progress(SOUND_PROGRESS, id, done, mut last) }) { .Ok((path, _)) => .Ok(path), .Err(why) => .Err(why) }
+    })?
+}
+
+/// Plays the sound in the file `find` answers as `preview_sound` does, under the name `id`.
+fn App.play_file(a: App, id: str, find: (std.sync.Shared<std.sync.Atomic<bool>>) -> Result<str, nz.model.Error>) -> nz.app.api.PreviewStarted needs { Working } fails { nz.model.Error } {
+    a.stop_errands("sound-preview")
+    let errand = new_job("sound-preview")
+    let registered = a.panels.errands.register(errand)
+    let .Some(stop) = move registered else { fail failed(OTHER_SOUND) }
+    let ready: Result<(nz.model.Project, i64), nz.model.Error> = match find(stop) { .Ok(path) => try nz.app.sounds.preview_project(path, a.cache, stop), .Err(why) => .Err(why.clone()) }
+    let started: Result<i64, nz.model.Error> = match move ready {
+        .Err(why) => .Err(move why)
+        .Ok((project, duration_us)) => if is_up(stop) { .Err(failed(OTHER_SOUND)) } else {
+            match try a.send("sound-preview", .Play { id: id.clone(), errand: errand.clone(), project: move project, duration_us, stop: stop.share() }) { .Ok(_) => .Ok(duration_us), .Err(why) => .Err(why) }
+        }
+    }
+    std.sync.Shared.release_atomic(move stop)
+    match started {
+        .Ok(duration_us) => .{ duration_us }
+        .Err(why) => {
+            a.panels.errands.unregister(errand)
+            fail why.clone()
+        }
+    }
+}
+
+priv const OTHER_SOUND: str = "CANCELLED: another sound is playing"
+
+/// The clock of the sound goes on this long after its end, until the last of it left the speakers.
+priv const LAST_US: i64 = 150_000
+
+fn App.play_out(a: App, id: str, errand: str, project: nz.model.Project, duration_us: i64, move stop: std.sync.Shared<std.sync.Atomic<bool>>) needs { Working } {
+    let out = nz.preview.AudioOut.start(nz.preview.Playing.new(std.sync.Shared.new(project.clone())), 0, 1.0, a.cache, std.sync.Shared.new_atomic(false))
+    while !is_up(stop) && out.now_us() < duration_us + LAST_US { std.sys.Clock.sleep(std.time.millis(30)) }
+    nz.preview.AudioOut.close(move out)
+    if !is_up(stop) { a.events.emit(.SoundPreviewEnded { id: id.clone() }) }
+    a.panels.errands.unregister(errand)
+    std.sync.Shared.release_atomic(move stop)
+}
+
+/// Adds the sound at `start_us` on a sound track as one undo step, downloading it first when needed. One the project already has
+/// gets another clip of the same asset.
+fn App.add_sound(a: App, id: str, start_us: i64, epoch: Option<str>) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let here = a.here()?
+    let existing = nz.app.sounds.existing(a.project()?, id)
+    let asset: Option<nz.model.Asset> = .None
+    if existing is .None {
+        let last: f32 = -1.0
+        asset = .Some(a.errand("sound:$id", "BUSY: this sound is already being added", { stop =>
+            try nz.mcp.sounds.asset(id, a.cache, { => is_up(stop) }, { done => a.tell_progress(SOUND_PROGRESS, id, done, mut last) })
+        })?)
+    }
+    let snap = a.edit(nz.app.sounds.add_edits(existing, move asset, start_us), .None, here, epoch)?
+    a.prepare_media(snap.project)
+    snap
+}
+
+/// Opens a sound's page or licence in the browser; only web pages open.
+fn App.open_sound_page(a: App, url: str) needs { Native, std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
+    if !url.starts_with("https://") || nz.unicode.split_whitespace(url).len() != 1 || nz.unicode.trim(url).len() != url.len() { fail failed("Only web pages open from the sound library") }
+    a.open_outside(url)?
+}

@@ -134,7 +134,11 @@ fn App.filmstrip(a: App, asset_id: str) -> Option<nz.app.api.FilmstripPicture> n
     let .Some(asset) = project.asset(asset_id) else { return .None }
     let made = nz.app.thumbs.filmstrip(a.cache, asset) catch { e => fail nz.engine.Error.to_model(move e) }
     let .Some(strip) = made else { return .None }
-    let .Some(picture) = picture_of(strip.url) else { fail failed("The frames of ${asset.name} could not be drawn") }
+    .Some(strip_picture(strip) ?? fail failed("The frames of ${asset.name} could not be drawn"))
+}
+
+fn strip_picture(strip: nz.app.thumbs.Filmstrip) -> Option<nz.app.api.FilmstripPicture> {
+    let picture = picture_of(strip.url)?
     .Some(.{ picture, frame_width: strip.frame_width, frame_height: strip.frame_height, interval_us: strip.interval_us, count: strip.count })
 }
 

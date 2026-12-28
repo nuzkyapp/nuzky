@@ -1,0 +1,19 @@
+/// Playing a media item of the project without adding it to the timeline.
+namespace nz.shell
+
+/// Opens an asset as the player `Item`, whose engine goes on when another one is opened after it.
+fn App.preview_source(a: App, asset_id: str) -> nz.app.api.VideoPreview needs { Working } fails { nz.model.Error } {
+    let open = a.project()?
+    let .Some(asset) = open.asset(asset_id) else { fail failed("Unknown asset") }
+    let project = nz.app.source_preview.project(asset.to_owned())?
+    let goes_on = a.player.with_mutex({ mut p =>
+        if p.item is .Some(e) {
+            e.order(.Show(project.clone()))
+            e.order(.Pause)
+            e.order(.Seek(0))
+        }
+        p.item is .Some(_)
+    })
+    if !goes_on { a.start_item(project)? }
+    .{ url: "", width: project.canvas.width, height: project.canvas.height, duration_us: project.duration_us(), fps: project.canvas.fps.to_f64() }
+}

@@ -1,0 +1,84 @@
+/// Covers and YouTube thumbnails: the cover the editor shows and the jobs that pick its frame, mask the person and export it.
+namespace nz.shell
+
+/// The cover of `format` `width` pixels wide, as the export draws it. `draft` draws a cover that is not in the project, such as the
+/// one the editor offers before there is any. `refresh_mask` looks for the mask in the cache again, once a job made it.
+fn App.cover_view(a: App, format: nz.model.ThumbnailFormat, width: u32, refresh_mask: bool, draft: Option<nz.model.Thumbnail>) -> (nz.app.cover.CoverView, nz.app.api.Picture) needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    if draft is .Some(other) { project = nz.app.cover.with_draft(project, format, other.clone())? }
+    let (view_, rgba) = a.panels.covers.with_mutex({ mut c => c.view(project, format, width, refresh_mask, a.cache)? })
+    let (w, h) = (view_.width, view_.height)
+    (view_, .{ width: w, height: h, rgba })
+}
+
+/// Frees the renderer when the cover editor closes.
+fn App.close_cover(a: App) needs { Working } {
+    let gone = a.panels.covers.with_mutex({ mut c => std.mem.replace(mut c, nz.app.cover.Covers.new()) })
+    nz.app.cover.Covers.close(move gone)
+}
+
+/// The project as it is now, for a job; the models have to run here.
+priv fn App.cover_project(a: App, epoch: Option<str>) -> nz.model.Project needs { Working } fails { nz.model.Error } {
+    let project = a.project(epoch)?
+    nz.app.cover.check_project(project)?
+    project
+}
+
+priv fn App.start_cover_job(a: App, kind: str, label: str, busy: str, move work: Work) -> str needs { Working } fails { nz.model.Error } {
+    a.start_job(kind, .{ id: new_job(kind), kind: "cover", label: label.clone(), work: move work }, busy, "Starting the cover job")?
+}
+
+priv fn download_for_cover(set: Vec<nz.vision.models.Model>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let got = stop.with({ s => try nz.mcp.vision_models.download_models(set, false, "Downloading cover models", s, { at, phase => progress.at(at, .Some(phase.clone())) }) })
+    got?
+}
+
+/// Pick for me: downloads the models on first use, picks the best frames of the whole timeline for `format` and masks the person
+/// in the best one, so text can go behind them at once.
+fn App.start_cover_pick(a: App, format: nz.model.ThumbnailFormat, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let project = a.cover_project(epoch)?
+    let gone = nz.app.cover.missing(project, .None)
+    if !gone.is_empty() { fail failed("MEDIA_MISSING: ${gone[0]}") }
+    a.start_cover_job("cover-pick", "Picking a cover frame", "A cover frame is already being picked", .CoverPick { project, format })?
+}
+
+fn App.pick_cover(a: App, project: nz.model.Project, format: nz.model.ThumbnailFormat, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    download_for_cover(nz.vision.models.all(), stop, progress)?
+    let pick = nz.app.cover.pick(project, format, a.cache, true, stop, { at, phase => progress.at(at, phase) }, { w, h, rgba => jpeg_url(w, h, rgba) })?
+    if !pick.candidates.is_empty() { let _ = nz.app.cover.mask(project, .Frame(pick.candidates[0].time_us), a.cache, false, stop, { at, phase => progress.at(at, phase) })? }
+    std.json.encode(pick)
+}
+
+priv fn jpeg_url(width: u32, height: u32, rgba: [u8]) -> Result<str, nz.model.Error> needs { nz.ff.Ff } {
+    match try nz.engine.thumbnail.encode_rgba(rgba, width, height, .Jpeg) {
+        .Ok(bytes) => .Ok("data:image/jpeg;base64,${std.enc.base64_str(bytes, .Standard)}")
+        .Err(why) => .Err(why.to_model())
+    }
+}
+
+/// Masks the person in the timeline's frame at `time_us`, or in the project image `image` a cover is made from, downloading the
+/// mask model on first use.
+fn App.start_cover_mask(a: App, time_us: i64, image: Option<str>, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let project = a.cover_project(epoch)?
+    let of: nz.app.cover.MaskOf = if image is .Some(id) { .Image(id.clone()) } else { .Frame(time_us) }
+    nz.app.cover.check_mask(project, of)?
+    a.start_cover_job("cover-mask", "Finding the person", "The person is already being found", .CoverMask { project, of })?
+}
+
+fn App.mask_cover(a: App, project: nz.model.Project, of: nz.app.cover.MaskOf, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    download_for_cover(nz.vision.models.mask(), stop, progress)?
+    std.json.encode(nz.app.cover.mask(project, of, a.cache, true, stop, { at, phase => progress.at(at, phase) })?)
+}
+
+/// Writes the cover of `format` at its full size to `path`, a `.png` or `.jpg` file. Without `replace` an existing one is kept and
+/// this fails with DESTINATION_EXISTS.
+fn App.start_cover_export(a: App, format: nz.model.ThumbnailFormat, path: str, replace: bool, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let export = nz.app.cover.CoverExport.prepare(a.project(epoch)?, format, path, replace)?
+    a.start_cover_job("cover-export", "Exporting ${name_of(export.out)}", "A cover is already being exported", .CoverExport(export))?
+}
+
+fn App.export_cover(a: App, export: nz.app.cover.CoverExport, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let written = export.run(a.cache, stop, { at, phase => progress.at(at, phase) })?
+    progress.note(written.note)
+    export.out.clone()
+}
