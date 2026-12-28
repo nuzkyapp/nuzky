@@ -430,6 +430,8 @@ namespace nz.app.api
     CoverClose
     /// The picture of a PNG or JPEG data URL, such as the still of a frame Pick for me found.
     ReadPicture { url: str }
+    /// A text style on a few words, by the name `nz.ui.swatch` gives its picture.
+    StyleSample { name: str }
     StartCoverPick { format: nz.model.ThumbnailFormat, expected_epoch: Option<str> }
     StartCoverMask { time_us: i64, image: Option<str>, expected_epoch: Option<str> }
     StartCoverExport { format: nz.model.ThumbnailFormat, path: str, replace_existing: bool, expected_epoch: Option<str> }
@@ -739,6 +741,8 @@ namespace nz.app.api
     CoverView((nz.app.cover.CoverView, Picture))
     /// None for one that cannot be read.
     ReadPicture(Option<Picture>)
+    /// None for a name that says no style.
+    StyleSample(Option<Picture>)
     StartCoverPick(str)
     StartCoverMask(str)
     StartCoverExport(str)

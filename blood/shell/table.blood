@@ -238,6 +238,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .CoverView { format, width, refresh_mask, draft } => .CoverView(a.cover_view(format, width, refresh_mask, draft)?)
         .CoverClose => { a.close_cover(); .Done }
         .ReadPicture { url } => .ReadPicture(picture_of(url))
+        .StyleSample { name } => .StyleSample(a.style_sample(name))
         .StartCoverPick { format, expected_epoch } => .StartCoverPick(a.start_cover_pick(format, expected_epoch)?)
         .StartCoverMask { time_us, image, expected_epoch } => .StartCoverMask(a.start_cover_mask(time_us, image, expected_epoch)?)
         .StartCoverExport { format, path, replace_existing, expected_epoch } => .StartCoverExport(a.start_cover_export(format, path, replace_existing, expected_epoch)?)
