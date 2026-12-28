@@ -110,6 +110,8 @@ struct More<M> {
     show: Option<str> = .None
     see: Option<ui.Id> = .None
     move_at: u64 = 0
+    /// What moves by itself has to be drawn anew. The window rests all the same: nobody waits for it.
+    moves: bool = false
     held: bool = false
 }
 
@@ -251,7 +253,7 @@ fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own
         let again = g.read(i, mut slot.session.scene, now)
         if again || slot.session.scene.wants_frame_now() { g.restless = true }
         g.runner.restore_slot(ix, move slot)
-        if again { g.runner.invalidate(win) }
+        if again || g.more[i].moves { g.runner.invalidate(win) }
         g.set_faces(win)
         for name in marks { if nz.ui.marks.picture(name) is .Some(p) { if g.picture(win, name, p.rgba, p.w, p.h) { g.restless = true } } }
     }
@@ -414,7 +416,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         }
         if first is .Some(id) { more.want_focus = .Some(id); more.keyboard = true; more.enter = .None } else { more.tries += 1; again = true; if more.tries > 8 { more.enter = .None } }
     }
-    if more.move_at > 0 && now >= more.move_at { again = true }
+    more.moves = more.move_at > 0 && now >= more.move_at
     more.move_at = if frame.moving { now + 16_000_000 } else { 0 }
     let rolls = std.mem.take(mut more.rolls)
     for (key, y) in move rolls {

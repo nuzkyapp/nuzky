@@ -305,7 +305,7 @@ pub fn Test.close(mut t: Test) needs { ui.WindowHost } { t.d.close() }
 pub fn Test.settle(mut t: Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
     for _ in 0..50u64 {
         t.backend.serve(mut t.d.state)
-        t.d.send(.Do(.Nothing))
+        t.d.stage.give(.Do(.Nothing))
         let drawn = std.mem.take(mut t.backend.frames)
         for f in move drawn { let now = t.d.stage.runner.now_ns(); nz.ui.take_frame(mut t.d.state, .Project, move f, now) }
         let _ = nz.ui.serve_frames(mut t.d.state, mut t.d.stage, t.d.stage.runner.now_ns())

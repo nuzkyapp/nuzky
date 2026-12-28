@@ -168,7 +168,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             if d.points.len() < nz.model.edit.limits().max_mask_points { d.points.push(at) }
             e.screens.mask_ui.drawing = .Some(move d)
         }
-        .TakeBack => take_back(mut e)
+        .TakeBack => { e.free_keyboard(); take_back(mut e) }
         .Finish => finish(mut e)
         .Cancel => cancel(mut e)
         .Down { grip, at } => hold(mut e, grip, at)
