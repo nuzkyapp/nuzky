@@ -167,7 +167,7 @@ fn Lettering.spelled(l: Lettering, vars: nz.graphics.three.expr.Vars, mut fonts:
     let text = c.format.format(c.value.at(vars).to_f64() * c.shown.at(vars).to_f64())
     let key = std.hash.wyhash(std.bytes.of_str(text), l.id)
     if !k.spelled.contains(key) {
-        let letters = l.letters(text, mut fonts, mut k) catch { _ => [] }
+        let letters = l.letters(text, mut fonts, mut k) catch { nz.model.Error { .. } => [] }
         spell(mut k, key, letters)
     }
     .Some(key)

@@ -111,7 +111,7 @@ priv fn spread_over(all: u64, count: u64) -> Vec<u64> {
 }
 
 /// What is looked for in a graphic over time.
-enum Holds {
+@derive(Copy) enum Holds {
     /// The text `at` reads whole at its strongest.
     Reads { n: view nz.graphics.layout.LNode, top: f32 }
     /// The plate stands whole and nothing in it shows.

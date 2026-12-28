@@ -212,7 +212,7 @@ pub struct Env {
 
 /// A body in the scene when the shutter opens and when it closes, and what it looks like. `pull` is how far each corner of
 /// a box is pulled out, with 1 behind that.
-@derive(Copy) pub struct Instance {
+pub struct Instance {
     pub opens: [[f32; 4]; 3]
     pub closes: [[f32; 4]; 3]
     pub color: [f32; 4]

@@ -27,7 +27,7 @@ fn Gather.takes(mut g: Gather, triangles: u64) -> bool {
     !g.over
 }
 
-fn Gather.add(mut g: Gather, key: BatchKey, body: Body, i: Instance) {
+fn Gather.add(mut g: Gather, key: BatchKey, body: Body, move i: Instance) {
     g.total += 1
     if !g.batches.is_empty() {
         let last = g.batches.len() - 1
@@ -39,7 +39,7 @@ fn Gather.add(mut g: Gather, key: BatchKey, body: Body, i: Instance) {
 }
 
 /// Where an object's container is when the shutter opens and when it closes, and what its expressions read then.
-@derive(Copy) priv struct Moment { opens: [[f32; 4]; 3], closes: [[f32; 4]; 3], now: nz.graphics.three.expr.Vars, then: nz.graphics.three.expr.Vars }
+priv struct Moment { opens: [[f32; 4]; 3], closes: [[f32; 4]; 3], now: nz.graphics.three.expr.Vars, then: nz.graphics.three.expr.Vars }
 
 priv fn of_copy(o: Object, v: nz.graphics.three.expr.Vars, i: u64) -> nz.graphics.three.expr.Vars {
     let out = nz.graphics.three.expr.Vars { parent: v.i, ..v }
@@ -116,8 +116,8 @@ fn Object.show(o: Object, mut at: Moment, i: u64, clear: bool, mut fonts: nz.tex
     match o.kind {
         .Group => {}
         .Person(b) => {
-            let k = 1.0 / PERSON_ROOM
-            let corners = nz.graphics.three.corners(at.opens, [b.low[0] * k, b.low[1] * k], [b.high[0] * k, b.high[1] * k, b.high[2] * k])
+            let part = 1.0 / PERSON_ROOM
+            let corners = nz.graphics.three.corners(at.opens, [b.low[0] * part, b.low[1] * part], [b.high[0] * part, b.high[1] * part, b.high[2] * part])
             g.marks.push(Mark { name: o.name.clone(), person: true, corners, opacity: o.material.opacity.at(at.now) })
             o.put(b, at, i, [0.0, 0.0, 0.0, 0.0], mut g)
         }
@@ -250,8 +250,8 @@ fn Instance.write(i: Instance, mut out: Vec<f32>) {
 }
 
 priv fn start_of(b: Built, t: f64) -> Moment {
-    let now = nz.graphics.three.expr.Vars { t, end: b.end, n: 1.0 }
-    Moment { opens: still(), closes: still(), now, then: nz.graphics.three.expr.Vars { t: t + SHUTTER, ..now } }
+    let (now, then) = (nz.graphics.three.expr.Vars { t, end: b.end, n: 1.0 }, nz.graphics.three.expr.Vars { t: t + SHUTTER, end: b.end, n: 1.0 })
+    Moment { opens: still(), closes: still(), now, then }
 }
 
 fn Built.eye(b: Built, v: nz.graphics.three.expr.Vars) -> Eye {
@@ -296,7 +296,7 @@ fn Gather.batches(mut g: Gather, k: Kit, b: Built, mut instances: Vec<f32>) -> V
         let key = one.key
         if key.layer == .Clear { one.list.sort_by { (x: Instance, y: Instance) -> Ordering => nz.graphics.anim.order(x.opens[2][3].to_f64(), y.opens[2][3].to_f64()) } }
         let .Some(body) = g.body(k, key.mesh) else { continue }
-        for i in one.list { i.write(mut instances) }
+        for i in 0..one.list.len() { one.list[i].write(mut instances) }
         out.push_linear(move Batch {
             body: one.body, mesh: move body, first: first.to_u32(), count: one.list.len().to_u32()
             picture: if key.picture == 0 { .None } else { .Some(b.names[key.picture.to_u64() - 1].clone()) }
