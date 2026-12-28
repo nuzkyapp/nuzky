@@ -16,6 +16,8 @@ pub struct State {
     asked: Option<(str, str)> = .None
     /// The model just removed, whose sentence waits for what is used now.
     leaving: Option<(str, str, bool)> = .None
+    /// The download began already.
+    running: bool = false
 }
 
 pub enum Msg {
@@ -113,7 +115,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             _ => ()
         }
         .Card => if answer is .Failed { message } { failed(mut e, message) } else { read_setup(mut e); e.cmds.focus_next("model-${e.screens.speech.model}") }
-        .Download => if answer is .Failed { message } { e.screens.setup_captions.error = .Some(nz.ui.plain.text(message)) } else { e.cmds.focus_next("step-stop") }
+        .Download => if answer is .Failed { message } { e.screens.setup_captions.error = .Some(nz.ui.plain.text(message)) }
         _ => ()
     }
 }
@@ -130,7 +132,13 @@ priv fn gone(e: nz.ui.Editor, name: str, used: bool, setup: nz.app.speech.Speech
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     let .Job(j) = news else { return }
     if j.kind != "speech-model" { return }
-    if j.status == "running" { if j.progress == 0.0 && shown(e) { read(mut e) }; return }
+    let began = j.status == "running" && !e.screens.setup_captions.running
+    if j.id == JOB { e.screens.setup_captions.running = j.status == "running" }
+    if j.status == "running" {
+        if j.progress == 0.0 && shown(e) { read(mut e) }
+        if began && j.id == JOB && shown(e) { e.cmds.focus_next("step-stop") }
+        return
+    }
     if j.id == JOB {
         if j.status == "done" { nz.ui.setup.finish(mut e, .Captions) }
         if j.status == "failed" && nz.ui.setup.shows_step(e, .Captions) { e.tell_itself(j.id) }

@@ -2,7 +2,8 @@
 namespace nz.ui.setup.vision
 
 /// The last download of them that ran, also one the cover editor started, and whether one was asked for here.
-pub struct State { job: Option<str> = .None, asked: bool = false }
+/// `running`: the download began already.
+pub struct State { job: Option<str> = .None, asked: bool = false, running: bool = false }
 
 pub enum Msg { Download }
 
@@ -17,7 +18,7 @@ pub fn opened(mut e: nz.ui.Editor) { e.screens.setup_vision.asked = false; look(
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match m {
-        .Download => { e.screens.setup_vision.asked = true; nz.ui.cover.download_models(mut e); e.cmds.focus_next("step-stop") }
+        .Download => { e.screens.setup_vision.asked = true; nz.ui.cover.download_models(mut e) }
     }
 }
 
@@ -31,6 +32,9 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     if j.kind != "vision-models" || j.label != "Cover models" { return }
     e.screens.setup_vision.job = .Some(j.id.clone())
     if j.status == "failed" && shown(e) { e.tell_itself(j.id) }
+    let began = j.status == "running" && !e.screens.setup_vision.running
+    e.screens.setup_vision.running = j.status == "running"
+    if began && shown(e) { e.cmds.focus_next("step-stop") }
     if j.status != "running" && shown(e) { e.cmds.focus_next(if j.status == "done" { "setup-next" } else { "step-way" }) }
 }
 
