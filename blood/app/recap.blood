@@ -49,11 +49,10 @@ pub fn Count.tell(c: Count, state: nz.app.State, events: nz.app.Events, move eve
 
 /// The lines `changes` of the run `run_id` with what its cut removed, after the line about the length, and whether it cut
 /// something a recap can show. It reads the history and the transcripts, so it may take a moment. Fails when the run changed
-/// nothing or is not kept.
+/// nothing or is not kept. Of several timelines each line starts with its timeline's name.
 pub fn run_changes(host: nz.session.host.Host, run_id: str, move changes: Vec<nz.session.summary.RunChange>) -> (Vec<nz.session.summary.RunChange>, bool)
     needs { Counting } fails { nz.model.Error } {
     let (before, after) = host.session.run_pair(run_id)?
-    // Of several timelines each line starts with its timeline's name.
     let (timeline_id, named): (Option<str>, str) = if after.has_timelines() {
         let (id, name) = after.open_timeline()
         (.Some(id), "$name: ")
@@ -112,8 +111,9 @@ pub fn check_sources(recap: nz.engine.recap.Recap, now: nz.model.Project, out: s
 pub bundle Rendering = { nz.app.split.Splitting, nz.mcp.sounds.Library, nz.engine.export.Exporting }
 
 /// Writes the recap to `out` with its three sounds, once the person behind its clip backgrounds is found; `prepared` runs after
-/// finding them, also when that stopped partway, so the preview can use what was found. Answers what the recap says it was drawn
-/// without.
+/// finding them, also when that stopped partway, so the preview can use what was found. Answers what the recap says it was
+/// drawn without. The effects and LUTs it names are those of what it shows: the main track of the recording and the start of
+/// the finished cut.
 pub fn render(
     move recap: nz.engine.recap.Recap,
     cache: str,
@@ -137,7 +137,6 @@ pub fn render(
         nz.engine.hold.again_after_hold(c, { => try nz.engine.recap.render(recap, cache, out, options, c, { p => report(p, .Some("Rendering recap")) }) })
     })
     let drawn_without = match drawn { .Ok(names) => names.clone(), .Err(why) => fail why.clone().to_model() }
-    // The recording shows its main track alone, and the finished cut only its start.
     let start: Vec<nz.model.Track> = []
     for track in recap.after.tracks {
         if track.hidden { continue }

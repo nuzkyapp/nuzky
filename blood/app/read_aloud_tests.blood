@@ -34,7 +34,6 @@ test "speech goes in as one undo step, takes its text out of the script and neve
         let _ = host.session.undo()?
         std.test.assert_eq("script back", host.session.state()?.project.script, " Hello there ")
 
-        // Another project was opened meanwhile: nothing goes in.
         open.now.with_mutex({ mut p => { p.epoch = "another" } })
         std.test.assert_eq("switched", nz.app.why_of(try put(open, request, .At(0), voice, made, "$dir/cache", cancel)), SWITCHED)
         std.test.assert_eq("untouched", host.session.state()?.project.script, " Hello there ")

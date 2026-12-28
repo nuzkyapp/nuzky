@@ -235,13 +235,13 @@ priv fn continued(after: nz.model.Project) -> u64 {
     same
 }
 
-/// What each rhythm would cut; none while the song's beat is not known yet.
+/// What each rhythm would cut; none while the song's beat is not known yet. Picking a rhythm replaces the newest cut, so while
+/// the last cut is the newest step the counts are those of the video before it.
 pub fn plans(cuts: BeatCuts, host: nz.session.host.Host, clip_id: str) -> Option<BeatPlans> needs { Planning } fails { nz.model.Error } {
     let state = host.session.state()?
     let asset = song(state.project, clip_id)?
     let .Some(beats) = cuts.beats(host.cache_dir, asset) else { return .None }
     let last = cuts.last(host, state.project, state.stamp.session_epoch, clip_id)
-    // Picking a rhythm replaces the newest cut, so the counts are those of the video before it.
     let base = if last is .Some(l) && l.1 { l.0.before.clone() } else { state.project.clone() }
     let music = nz.app.awaited.Beats.music_clip(base, .Some(clip_id.clone()))?
     let .Media(m) = music.content else { fail failed("INVALID_PROJECT: the music plays no file") }
@@ -313,8 +313,9 @@ pub fn plans(cuts: BeatCuts, host: nz.session.host.Host, clip_id: str) -> Option
 /// Where the timeline plays the time `s` of the song's file.
 priv fn shown_at(music: nz.model.Clip, retime: nz.model.retime.Retime, s: i64) -> i64 { music.start_us + std.f64.round(retime.offset_of(s.to_f64())).to_i64() }
 
-/// Cuts the main track to the song in `rhythm` as one undo step. While this clip's last cut is the newest step the new cut takes its
-/// place, so one undo still leads back to the video before both.
+/// Cuts the main track to the song in `rhythm` as one undo step. While this clip's last cut is the newest step the new cut
+/// takes its place, so one undo still leads back to the video before both. The cut gives its clips new ids, so it is known by
+/// the project it made, unless an edit came in after it.
 pub fn cut(cuts: BeatCuts, host: nz.session.host.Host, clip_id: str, rhythm: Rhythm, keep_sound: bool) -> BeatCut needs { Planning } fails { nz.model.Error } {
     let state = host.session.state()?
     let asset = song(state.project, clip_id)?
@@ -329,7 +330,6 @@ pub fn cut(cuts: BeatCuts, host: nz.session.host.Host, clip_id: str, rhythm: Rhy
         host.session.edit(plan.edits.clone(), .None, state.unchanged())?
     }
     let captions = captions_removed(base, planned)
-    // The cut gives its clips new ids, so it is known by the project it made, unless an edit came in after it.
     let after = host.session.state()?
     let kept: Option<LastCut> = .None
     if after.stamp.revision == done.stamp.revision {

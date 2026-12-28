@@ -28,7 +28,6 @@ test "only a recording of the whole text with its consent becomes a voice" {
             assert first is .Ok(at) && at.0 == 400_000
             let misheard = hears(text, std.text.replace(whole, "this app", "the sap"))
             assert misheard is .Ok(_)
-            // A sentence read again after a slip.
             let again = text.reads[0..std.num.min(text.reads.find(".") ?? text.reads.len(), text.reads.find("?") ?? text.reads.len()) + 1].clone()
             assert hears(text, "$whole $again") is .Ok(_)
             for other in [

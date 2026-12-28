@@ -58,6 +58,8 @@ priv fn shown(inbox: nz.app.Inbox) -> str needs { std.sys.Clock, nz.app.Native, 
     all[0].clone()
 }
 
+/// In turn: not now for two jobs at once, a download that fails, a model that comes another way, and the only job that waits
+/// stops.
 @timeout(ms: 60000)
 test "jobs that need one model wait for one answer and hear how its download ended" {
     provide { nz.app.Bench, nz.app.awaited.Voices.StandIn } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
@@ -80,13 +82,11 @@ test "jobs that need one model wait for one answer and hear how its download end
 
         let ends = std.sync.Channel.unbounded<str>()
         defer std.sync.Channel.release(move ends)
-        // A channel closes once its last sink goes, as when every job so far has ended.
         let open = ends.sink()
         defer std.sync.Sink.release(move open)
         let threads = std.Vec.new_linear<std.sys.Thread<()>>()
         defer join_all(move threads, cancel)
 
-        // Not now, for both.
         for _ in 0..2 { need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() }) }
         let id = shown(inbox)
         assert nz.app.within(5_000, { => state.rounds.with_mutex({ mut rounds => rounds.len() == 1 && rounds[0].waiting == 2 }) })
@@ -97,7 +97,6 @@ test "jobs that need one model wait for one answer and hear how its download end
         }
         std.test.assert_eq("closed", shown(inbox), "")
 
-        // A download that fails.
         need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() })
         let again = shown(inbox)
         let started = answer(state, events, jobs, again, true, .Some("large-v3-turbo-q5_0"))?
@@ -110,7 +109,6 @@ test "jobs that need one model wait for one answer and hear how its download end
         std.test.assert_eq("closed for the download", shown(inbox), "")
         std.test.assert_eq("told", ended(ends).split(" Do not call")[0].clone(), "MODEL_MISSING: the speech model could not be downloaded ($why).")
 
-        // The model comes another way.
         need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() })
         assert shown(inbox) != ""
         std.sys.Fs.make_dir_all("$own/data/models")?
@@ -119,7 +117,6 @@ test "jobs that need one model wait for one answer and hear how its download end
         std.test.assert_eq("came another way", ended(ends), "installed")
         std.test.assert_eq("closed by itself", shown(inbox), "")
 
-        // The only job that waits stops.
         std.sys.Fs.remove("$own/data/models/${nz.analysis.VAD_MODEL}")?
         need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() })
         assert shown(inbox) != ""

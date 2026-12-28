@@ -38,14 +38,12 @@ test "the app makes a reel as one undo and never during a run" {
         assert !nz.session.files.exists(reel)
         let _ = host.session.end_run(run, .Keep)?
 
-        // An edit made meanwhile refuses the mark, so the reel goes again.
         let state = host.session.state()?
         let refused = try make(host, state, [id.clone()], .Crop, nz.mcp.reels.Finish {}, { _ => .Ok(()) }, { => false }, { _, _ => .Err(nz.model.Error.new("STALE_REVISION")) })
         assert nz.app.why_of(refused) == "STALE_REVISION" && !nz.session.files.exists(reel)
 
         std.test.assert_eq("made", made(host, [id])?[0].path, reel)
         assert first(host)?.status == .Made
-        // Finding again keeps the one made.
         let _ = find(open, host.session.state()?, host.transcripts, host.cache_dir, { => false }, { _, _ => () })?
         assert host.session.state()?.project.reel_candidates.map({ c => c.status }) == [nz.model.ReelStatus.Made, nz.model.ReelStatus.Proposed]
         let _ = host.session.undo()?
