@@ -1,0 +1,187 @@
+/// Plugins with full access as the app runs them for the person, which no client outside can ask for. The plugin's process is the
+/// program `NUZKY_BIN` names, as in blood/blackbox. They need ffmpeg.
+namespace nz.cli
+
+priv fn own_folder() -> str needs { std.sys.Process } { "/private/tmp/nz-cli-plugins-${std.sys.Process.pid()}" }
+
+priv layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
+    fn var(name: str) -> Option<str> { if name == "NUZKY_DATA_DIR" { .Some("${own_folder()}/data") } else { .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [std.sys.EnvEntryBytes { key: std.bytes.Bytes.from_vec(std.bytes.of_str("PATH")), value: std.bytes.Bytes.from_vec(std.bytes.of_str("/usr/bin:/bin")) }] }
+}
+
+priv bundle Desk = {
+    std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio, std.sys.Threads.Live,
+    std.sys.SystemEnv, std.os.Libc, nz.sys.Sys, nz.sys.Http.Live, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.sys.Keychain.Live,
+    nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws,
+    nz.mcp.style.Creator.Own, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks,
+    nz.engine.Kept.Live, nz.mcp.Native, nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths,
+    nz.vision.native.Espeak, nz.vision.Kept.Live, nz.mcp.Splitting, nz.vision.separate.Live, Vars.Apart,
+}
+
+/// A new project beside a 4 s phone-sized video.
+priv fn opened(own: str) -> nz.session.host.Host needs { nz.mcp.Host, std.sys.Env, std.test.Asserts } fails { nz.model.Error, std.sys.IoError, std.sys.Nonzero } {
+    let program = std.sys.Env.var("NUZKY_BIN") ?? ""
+    std.test.assert_msg(program.starts_with("/"), "NUZKY_BIN has to name the nuzky to test by an absolute path, not \"$program\"")
+    nz.mcp.plugins.use_sandbox_program(program)
+    let _ = try std.sys.Fs.remove_tree(own)
+    std.sys.Fs.make_dir_all("$own/data")?
+    let take = "$own/take.mov"
+    let command = std.sys.command("ffmpeg")
+    command.args = [
+        "-v", "error", "-f", "lavfi", "-i", "color=s=108x192:r=30:d=4", "-f", "lavfi", "-i", "aevalsrc=0.125*sin(2*PI*440*t):s=48000:c=stereo:d=4",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-shortest", "-c:a", "aac", take.clone(),
+    ]
+    let _ = std.sys.Process.run(command)?
+    let path = "$own/project.nuzky"
+    nz.session.write_json_atomic(path, nz.model.Project.new("Sound"))?
+    nz.session.host.Host.new(nz.session.ProjectSession.open(path, .Write, .None)?, "$own/cache")?
+}
+
+priv fn edit(host: nz.session.host.Host, json: str) needs { nz.mcp.Host } fails { nz.model.Error, std.json.Bad } {
+    let _ = host.session.edit([std.json.decode<nz.model.edit.EditCmd>(json)?], .None, .{})?
+}
+
+/// Puts the video on the main track, split into clips of 0.5, 2.5, 0.3 and 0.7 s.
+priv fn split_take(host: nz.session.host.Host, own: str) needs { nz.mcp.Host } fails { nz.model.Error, nz.engine.Error, std.json.Bad } {
+    let _ = host.session.edit([.AddAssets { assets: [nz.engine.media.probe("$own/take.mov", "take")?] }], .None, .{})?
+    edit(host, "{\"type\":\"addClip\",\"assetId\":\"take\"}")?
+    let clip = host.session.state()?.project.tracks[0].clips[0].id.clone()
+    for at in [3_300_000i64, 3_000_000, 500_000] { edit(host, "{\"type\":\"splitClip\",\"clipId\":\"$clip\",\"atUs\":$at}")? }
+}
+
+priv fn asked(id: str) -> nz.mcp.plugins.Asked { .{ id: id.clone(), inputs: nz.serde.Sorted.new<nz.serde.Value>(), action: .None, selection: .Some([]), playhead_us: .Some(0) } }
+
+/// The finished job, polled as the app's job events would report it.
+priv fn finished(host: nz.session.host.Host, job: nz.serde.Value, within_ms: u64) -> nz.serde.Value needs { std.sys.Clock, std.test.Asserts } fails { nz.model.Error } {
+    let until = std.sys.Clock.now() + within_ms * 1_000_000
+    let id = (job.text("job_id") ?? "").to_owned()
+    loop {
+        let status = host.jobs.get(id, false)?
+        if status.text("status") != .Some("running") { break status }
+        std.test.assert_msg(std.sys.Clock.now() < until, "the plugin still runs")
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+priv fn why_of<T: ?Discard>(result: Result<T, nz.model.Error>) -> str { if result is .Err(why) { why.full() } else { "" } }
+
+priv fn listed(id: str) -> nz.mcp.plugins.Plugin needs { nz.mcp.Host } fails { nz.model.Error } {
+    for plugin in nz.mcp.plugins.list()? { if plugin.id == id { return plugin.clone() } }
+    fail nz.model.Error.new("$id is not installed")
+}
+
+/// Start, end and first frame of every clip on the video tracks, and the first file named.
+priv fn cuts_of(text: str) -> (Vec<(i64, i64, i64)>, str) needs { std.test.Asserts } fails { nz.model.Error, std.Malformed, std.Overflow } {
+    let (cuts, file): (Vec<(i64, i64, i64)>, str) = ([], "")
+    let open: Vec<str> = []
+    let s = xml.Scanner.new()
+    s.push(text)
+    s.finish()
+    loop {
+        let step = s.next() catch { _ => fail nz.model.Error.new("not well-formed XML at byte ${s.offset()}") }
+        let .Token { token } = step else { break }
+        let name = std.text.from_utf8_lossy(token.qualified(s.buffer()))
+        if token.kind is .StartTag { open.push(name.clone()) }
+        if token.kind is .EndTag { std.test.assert_eq("closing tag", open.pop() ?? "", name) }
+        if token.kind is .Text && open.len() > 0 {
+            let at = std.text.join(open, "/")
+            let said = xml.decode(token.content(s.buffer()))
+            if at.ends_with("/pathurl") && file.is_empty() { file = said.clone() }
+            let tag = std.text.strip_prefix(at, "xmeml/sequence/media/video/track/clipitem/") ?? continue
+            if tag == "start" { cuts.push((std.num.parse_i64(said)?, 0, 0)) }
+            if tag == "end" { cuts[cuts.len() - 1].1 = std.num.parse_i64(said)? }
+            if tag == "in" { cuts[cuts.len() - 1].2 = std.num.parse_i64(said)? }
+        }
+        continue()
+    }
+    assert open.is_empty()
+    (cuts, file)
+}
+
+/// The Export XML example of the guide: it writes the file its button asked for only once the person allowed this version, never in a
+/// preview, the XML names every media clip at its frame and file, and a changed script needs allowing again.
+@timeout(ms: 120000)
+test "a plugin with full access exports XML once it is allowed" {
+    provide { Desk } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
+        let own = own_folder()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        let host = opened(own)?
+        defer nz.session.host.Host.release(move host)
+        split_take(host, own)?
+        let example = "skills/nuzky-plugin/examples/export-xml"
+        let saved = nz.mcp.plugins.save(nz.mcp.json.read(std.sys.Fs.read_text("$example/plugin.json")?), std.sys.Fs.read_text("$example/plugin.js")?, .Some(std.sys.Fs.read_text("$example/README.md")?))?
+        std.test.assert_eq("saved", saved.status, "ok")
+        let target = "$own/timeline.xml"
+        let before = host.session.state()?.project
+        assert !listed("export-xml")?.allowed
+
+        let refused = why_of(try nz.mcp.plugins.run_in_app(host, asked("export-xml"), .Some(target.clone())))
+        std.test.assert_msg(refused.starts_with("PLUGIN_NOT_ALLOWED: Export XML has full access"), refused)
+        let cancel = std.sync.Atomic.new(false)
+        let dry = nz.mcp.plugins.dry_run_in_app(host, asked("export-xml"), cancel)?
+        assert nz.mcp.json.yes(dry, "valid") && nz.mcp.json.encode(nz.mcp.json.copy(dry, "edits")) == "[]"
+
+        let key = listed("export-xml")?.access_key ?? ""
+        nz.mcp.plugin_system.allow("export-xml", key)?
+        assert listed("export-xml")?.allowed
+        let without = why_of(try nz.mcp.plugins.run_in_app(host, asked("export-xml"), .None))
+        std.test.assert_msg(without.starts_with("PLUGIN_NEEDS_FILE"), without)
+        assert !std.sys.Fs.exists(target)?
+
+        let done = finished(host, nz.mcp.plugins.run_in_app(host, asked("export-xml"), .Some(target.clone()))?, 20_000)?
+        std.test.assert_eq("status", done.text("status") ?? "", "done")
+        std.test.assert_eq("message", nz.mcp.json.copy(done, "result").text("message") ?? "", "Saved timeline.xml.")
+        assert host.session.state()?.project == before
+        let (cuts, file) = cuts_of(std.sys.Fs.read_text(target)?)?
+        assert cuts == [(0, 15, 0), (15, 90, 15), (90, 99, 90), (99, 120, 99)]
+        std.test.assert_eq("file", file, "file://localhost$own/take.mov")
+
+        std.sys.Fs.remove(target)?
+        nz.mcp.plugin_system.forget("export-xml")?
+        assert !listed("export-xml")?.allowed
+        let revoked = why_of(try nz.mcp.plugins.run_in_app(host, asked("export-xml"), .Some(target.clone())))
+        std.test.assert_msg(revoked.starts_with("PLUGIN_NOT_ALLOWED"), revoked)
+        assert !std.sys.Fs.exists(target)?
+        nz.mcp.plugin_system.allow("export-xml", key)?
+        assert listed("export-xml")?.allowed
+
+        let script = "$own/data/plugins/export-xml/plugin.js"
+        std.sys.write_text(script, "${std.sys.Fs.read_text(script)?}\n// changed\n")?
+        assert !listed("export-xml")?.allowed
+        let changed = why_of(try nz.mcp.plugins.run_in_app(host, asked("export-xml"), .Some(target.clone())))
+        std.test.assert_msg(changed.starts_with("PLUGIN_NOT_ALLOWED"), changed)
+        assert why_of(try nz.mcp.plugin_system.allow("export-xml", key)).starts_with("PLUGIN_CHANGED")
+    } }
+}
+
+/// Stop ends a plugin with full access within seconds, with the program it started and that program's own children.
+@timeout(ms: 120000)
+test "stopping a plugin with full access ends the programs it started" {
+    provide { Desk } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
+        let own = own_folder()
+        defer { let _ = try std.sys.Fs.remove_tree(own) }
+        let host = opened(own)?
+        defer nz.session.host.Host.release(move host)
+        split_take(host, own)?
+        let (started, marker) = ("$own/started", "$own/still-running")
+        let manifest = nz.mcp.json.read("{\"nuzkyPlugin\":3,\"id\":\"sleeper\",\"name\":\"Sleeper\",\"description\":\"Waits\",\"version\":\"1.0.0\",\"fullAccess\":true}")
+        let script = "function run(ctx) { if (ctx.preview) return []; nuzky.exec('sh', ['-c', 'touch $started; sleep 3; touch $marker']); return []; }"
+        let saved = nz.mcp.plugins.save(manifest, script, .None)?
+        nz.mcp.plugin_system.allow("sleeper", saved.access_key ?? "")?
+        let before = host.session.state()?.project
+        let job = nz.mcp.plugins.run_in_app(host, asked("sleeper"), .None)?
+        let until = std.sys.Clock.now() + 10_000_000_000
+        while !std.sys.Fs.exists(started)? {
+            std.test.assert_msg(std.sys.Clock.now() < until, "the plugin never started its program")
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        let stopping = std.sys.Clock.now()
+        host.stop_run()?
+        let stopped = finished(host, job, 2_000)?
+        std.test.assert_eq("status", stopped.text("status") ?? "", "cancelled")
+        assert std.sys.Clock.now() - stopping < 2_000_000_000
+        assert host.session.state()?.project == before
+        std.sys.Clock.sleep(std.time.millis(4_000))
+        std.test.assert_msg(!std.sys.Fs.exists(marker)?, "the program the plugin started ran on after Stop")
+    } }
+}

@@ -22,6 +22,7 @@ Package {
         Dep { name: "nz.text", allow_ffi: true },
         Dep { name: "nz.unicode", caps: [] },
         Dep { name: "nz.vision", allow_ffi: true },
+        Dep { name: "xml", source: .Blood },
     ]
     ffi: Ffi {}
 }
