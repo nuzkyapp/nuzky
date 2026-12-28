@@ -73,13 +73,13 @@ fn forget_strip(mut e: nz.ui.Editor) {
 
 fn edge_of(c: Chooser, g: Grip) -> i64 { match g { .Playhead => c.time_us, .Start => c.start_us, .End => c.end_us } }
 
+/// A handle moves as far as the pointer does, wherever on it the pointer caught it.
 fn touched(mut e: nz.ui.Editor, t: Touch) {
     let .Some(c) = e.screens.youtube.chooser() else { return }
     let v = view_of(e.screens.youtube, c)
     let w = wide(e)
     match t {
         .Down { grip, x } => {
-            // A handle moves as far as the pointer does, wherever on it the pointer caught it.
             let off = if grip is .Playhead { 0.0 } else { (edge_of(c, grip).to_f64() - v.start_us) / v.length_us * w - x }
             if grip is .Playhead { e.cmds.unfocus() }
             e.screens.youtube.strip.drag = .Some(Drag { grip, x, off, rest_at: x, at_us: 0.0 })
@@ -139,7 +139,7 @@ fn draw_strip(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Chooser, wide:
     let v = view_of(s, c)
     let w = wide.to_f64()
     let dragging = s.strip.drag is .Some(_)
-    u.stack("strip", w: .Px(wide), h: .Px(72.0)) { mut u =>
+    u.stack("strip", w: .Px(wide), h: .Px(70.0)) { mut u =>
         let step = 1800.0e6f64
         for k in 0..STEPS.len() { let one = STEPS[STEPS.len() - 1 - k] * 1.0e6; if one / v.length_us * w >= 64.0 { step = one } }
         let t = std.f64.ceil(v.start_us / step) * step

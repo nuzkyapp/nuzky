@@ -5,12 +5,12 @@ priv const PAD: f32 = 24.0
 
 priv fn muted(size: f32 = 12.0) -> nz.ui.kit.Type { nz.ui.kit.Type { size, ink: nz.ui.kit.MUTED } }
 
+/// Once a video downloads, a press that misses the dialog does nothing, as it would throw away the download and the chosen part.
 fn draw_dialog(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.youtube
     let (win_w, win_h) = u.size()
     let w = std.num.min<f32>(720.0, win_w - 48.0)
     let tall = std.num.clamp<f32>(win_h - 458.0, 160.0, 360.0)
-    // Once a video downloads, a press that misses the dialog would throw away the download and the chosen part.
     u.dialog("youtube-dialog", "Video from YouTube", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, scrim: 0.55, focus: FIELD, firm: s.video is .Some(_) }) { mut u =>
         u.row("head", w: .Fill, h: .Px(32.0), gap: 8.0, align: .Center) { mut u =>
             nz.ui.marks.mark(mut u, .Youtube, 20.0, nz.ui.marks.Brand.Youtube.color())
@@ -37,8 +37,8 @@ fn draw_dialog(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         match s.step {
             .Rights => { rights(mut u); return }
             .Failed { error } => trouble(e, mut u, error)
-            .Download { progress } => waiting(mut u, tall, .Some(progress))
-            .Stopped => waiting(mut u, tall, .None)
+            .Download { progress } => waiting(mut u, w - PAD * 2.0, tall, .Some(progress))
+            .Stopped => waiting(mut u, w - PAD * 2.0, tall, .None)
             .Ready(c) => { chooser(e, mut u, c, w - PAD * 2.0, tall); return }
             _ => ()
         }
@@ -65,7 +65,7 @@ priv fn rights(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.col("rights", w: .Fill, radius: 12.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
         u.label("YouTube videos are yours to clear", weight: .Semibold)
         u.col("words", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u =>
-            u.label("Nuzky downloads the video you link with yt-dlp on this computer.", words)
+            u.label("Nuzky downloads the video you link with ${nz.ui.ytdlp.NAME} on this computer.", words)
             u.label("You're responsible for having the rights to use it in your video and for following YouTube's Terms of Service. A video that uses someone else's footage or music can be muted, blocked or demonetized.", words)
         }
         u.row("ways", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
@@ -84,19 +84,27 @@ priv fn trouble(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, error: str) {
 }
 
 /// The place of the preview while the video downloads, or once that was stopped.
-priv fn waiting(mut u: nz.ui.kit.Ui<nz.ui.Msg>, tall: f32, progress: Option<f32>) {
+priv fn waiting(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, tall: f32, progress: Option<f32>) {
     u.shape("", w: .Fill, h: .Px(12.0))
-    u.col("downloading", w: .Fill, h: .Px(tall), gap: 12.0, align: .Center, justify: .Center, fill: nz.ui.kit.STAGE, line: nz.ui.kit.white(0.07)) { mut u =>
+    stage(mut u, w, tall) { mut u => u.col("downloading", w: .Fill, h: .Px(tall), gap: 12.0, align: .Center, justify: .Center) { mut u =>
         let .Some(share) = progress else {
             u.label("The download stopped.", muted(13.0))
             u.button("download-again", "Download again", me(.Again), pill: true)
             return
         }
         let loading = share < 1.0
-        if loading { u.row("how-far", gap: 4.0) { mut u => u.label("Downloading video"); u.label("${std.f32.round(share * 100.0).to_i64()}%", ink: nz.ui.kit.MUTED, tabular: true) } } else { u.label("Preparing the preview…") }
+        if loading { u.row("how-far", w: .Hug, gap: 4.0) { mut u => u.label("Downloading video"); u.label("${std.f32.round(share * 100.0).to_i64()}%", ink: nz.ui.kit.MUTED, tabular: true) } } else { u.label("Preparing the preview…") }
         u.col("bar", w: .Px(240.0)) { mut u => u.progress("video-progress", if loading { "Downloading the video" } else { "Preparing the preview" }, if loading { share.to_f64() } else { 0.0 }) }
-        u.shape("", w: .Px(1.0), h: .Px(0.0))
-        u.button("stop-video", "Stop", me(.Stop), pill: true)
+        u.col("stop-at", w: .Hug, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.button("stop-video", "Stop", me(.Stop), pill: true) }
+    } }
+}
+
+/// The black place of the preview, with its outline around it.
+@inline
+priv fn stage(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, tall: f32, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.stack("stage", w: .Fill, h: .Px(tall), fill: nz.ui.kit.STAGE) { mut u =>
+        u.paint(nz.ui.kit.Spot { x: -1.0, y: -1.0, w: w + 2.0, h: tall + 2.0 }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { line: nz.ui.kit.white(0.07).over(nz.ui.kit.PANEL) })
+        body(mut u)
     }
 }
 
@@ -109,7 +117,7 @@ priv fn chooser(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Chooser, w: 
     keys(mut u, c, on_start || on_end)
     if s.wide != w || s.tall != tall { u.tell(me(.Sized { w, h: tall })) }
     u.shape("", w: .Fill, h: .Px(12.0))
-    u.stack("stage", w: .Fill, h: .Px(tall), fill: nz.ui.kit.STAGE, line: nz.ui.kit.white(0.07)) { mut u =>
+    stage(mut u, w, tall) { mut u =>
         let aspect = c.width.to_f32() / c.height.to_f32()
         let (fw, fh) = if w / tall > aspect { (tall * aspect, tall) } else { (w, w / aspect) }
         if s.shown { u.at("frame-at", (w - fw) * 0.5, (tall - fh) * 0.5) { mut u => let _ = u.video("frame", FRAME, fw, fh) } }
