@@ -314,7 +314,17 @@ fn Ui.undim<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {
     u.places[ix].dims = u.places[ix].dims - 1
 }
 
-@derive(Copy, Eq, Show) pub enum Look { Primary, Secondary, Ghost, Plain, Danger, Bar, Accent }
+@derive(Copy, Eq, Show) pub enum Look {
+    Primary
+    Secondary
+    Ghost
+    Plain
+    Danger
+    Bar
+    Accent
+    /// Words in `accent` without a box until the pointer is over them, such as Fix with AI.
+    Words
+}
 
 pub struct ButtonSpec {
     pub look: Look = .Secondary
@@ -362,6 +372,7 @@ fn Look.skin(l: Look, over: bool, off: bool) -> Skin {
         }
         .Secondary => Skin { lay: Lay { fill: white(if over { 0.14 } else { 0.09 }), ..edge }, ink: FG, weight: .Medium }
         .Ghost => Skin { lay: Lay { fill: if over { white(0.08) } else { CLEAR } }, ink: if over { FG } else { MUTED }, weight: .Medium }
+        .Words => Skin { lay: Lay { fill: if over { white(0.08) } else { CLEAR } }, ink: ACCENT, weight: .Medium }
         .Plain => Skin { lay: Lay { fill: white(if over { 0.12 } else { 0.06 }) }, ink: FG, weight: .Medium }
         .Danger => Skin { lay: Lay { fill: DANGER.fade(if over { 0.25 } else { 0.15 }), line: DANGER.fade(0.4) }, ink: DANGER, weight: .Medium }
         .Bar => {

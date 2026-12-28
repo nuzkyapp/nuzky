@@ -38,6 +38,9 @@ pub fn Pictures.give(mut p: Pictures, name: str, move picture: Option<nz.app.api
     p.fresh.push((name.clone(), move picture))
 }
 
+/// Lets a picture go, so it is asked for again when it shows, also one there was none of.
+pub fn Pictures.forget(mut p: Pictures, name: str) { p.gone.push(name.clone()) }
+
 /// Gives the frames of a film (`Ui.film`) under a name, side by side in one picture.
 pub fn Pictures.give_film(mut p: Pictures, name: str, move film: nz.app.api.TilePicture) { p.films.push((name.clone(), move film)) }
 
@@ -47,9 +50,6 @@ pub fn Pictures.is_played(p: Pictures, name: str) -> bool { p.films_now.contains
 
 /// Takes back that a picture was asked for, so that it is asked for again when it shows.
 pub fn Pictures.unask(mut p: Pictures, name: str) { p.asking.retain { n => n != name } }
-
-/// Lets a picture go, so that it is asked for again when it shows.
-pub fn Pictures.forget(mut p: Pictures, name: str) { p.gone.push(name.clone()) }
 
 fn Pictures.forget_asset(mut p: Pictures, id: str) {
     for n in [thumb(id), strip(id)] { p.asking.retain { a => a != n }; p.waiting.retain { a => a != n }; p.gone.push(n.clone()) }

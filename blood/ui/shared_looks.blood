@@ -1,0 +1,371 @@
+/// The looks of the gallery in the tabs of effects, filters and transitions: nothing is read until the person asks, and a
+/// click adds one and puts it on what the tab names. A project's missing effects come from here as well.
+namespace nz.ui.shared_looks
+
+pub struct State {
+    /// The person asked to see the gallery in the tabs, which stays so until Nuzky closes; nothing is read before.
+    pub browsing: bool = false
+    /// The gallery's part of the open tab has to come into view once its list is there.
+    jump: bool = false
+    /// The look added last, whose failure shows under the tiles, and where it goes.
+    tried: Option<Adding> = .None
+    /// The pictures as they came, frames one under another, by `Look.picture`; the ones shown longest ago go first.
+    sheets: Vec<(str, Option<nz.app.api.Picture>)> = []
+    asking: Vec<str> = []
+    waiting: Vec<str> = []
+    missing: Option<Missing> = .None
+}
+
+/// A look of a plugin of the gallery.
+@derive(Eq, Show) pub struct Look {
+    pub plugin: str
+    /// What the person was shown of its plugin; its picture is kept under it.
+    pub key: str
+    pub id: str
+    pub name: str
+    pub author: str
+    pub license: str
+    pub description: str
+    pub size: u64
+    pub preview: bool
+    pub kind: nz.engine.plugin_effects.EffectKind
+}
+
+/// `clip_id`: the clip it goes on, or that begins at the cut.
+@derive(Eq) struct Adding { look: Look, clip_id: str, epoch: Option<str> }
+
+/// The effects a project lacks, while the gallery is asked for them.
+struct Missing { issues: Vec<nz.engine.plugin_effects.EffectIssue>, left: Vec<str> = [], stopped: bool = false, listed: bool = false, added: Vec<str> = [], gone: Vec<str> = [] }
+
+pub enum Msg {
+    Browse
+    Jump
+    Add { kind: nz.engine.plugin_effects.EffectKind, plugin: str, look: str, clip_id: str }
+    /// Adds the look tried last once more.
+    Again
+    Preview { name: str }
+    /// Looks for effects the project lacks in the gallery and adds those it has; `keys` as `nz.ui.effect_issues.issue_key`.
+    GetMissing { keys: Vec<str> }
+    StopMissing
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SharedLooks(m)) }
+
+fn Look.picture(l: Look) -> str { "$PREFIX${l.key}/${l.id}" }
+priv const PREFIX: str = "shared:"
+/// A preview is frames of this shape, one under another.
+priv const FRAME: (u32, u32) = (320, 180)
+priv const AT_ONCE: u64 = 4
+priv const KEPT: u64 = 60
+
+/// The gallery's looks of one kind that are not on this computer. One whose plugin has a script stays in the Plugins tab, which
+/// says what it does.
+pub fn looks(e: nz.ui.Editor, kind: nz.engine.plugin_effects.EffectKind) -> Vec<Look> {
+    let out: Vec<Look> = []
+    let .Some(all) = e.screens.gallery.list else { return out }
+    for p in all {
+        if !p.only_looks || !(p.state is .Available) { continue }
+        for l in p.looks { if l.kind == kind { out.push(Look { plugin: p.id.clone(), key: p.key.clone(), id: l.id.clone(), name: l.name.clone(), author: p.author.clone(), license: p.license.clone(), description: p.description.clone(), size: p.size, preview: l.preview, kind }) } }
+    }
+    out
+}
+
+priv fn words(kind: nz.engine.plugin_effects.EffectKind) -> str { match kind { .Effect => "effects", .Color => "colour looks", .Transition => "transitions" } }
+
+priv const LINK: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.Ink { rgb: 0x2997ff } }
+
+pub fn link_w(mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> f32 { u.width_of("Browse gallery", LINK) + 4.0 }
+
+/// At the top of a tab, as the gallery itself comes after everything the tab already has.
+pub fn gallery_link(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let w = link_w(mut u)
+    u.unlocked { mut u =>
+        let fill = if u.is_over("browse-gallery") { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }
+        u.press("browse-gallery", "Browse gallery", nz.ui.kit.Lay { w: .Px(w), h: .Px(24.0), radius: 8.0, align: .Center, justify: .End, fill }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Looks other people shared, read from GitHub" }, me(.Jump)) { mut u => u.label("Browse gallery", LINK) }
+    }
+}
+
+/// The key of the section, for `Cmds.show`.
+pub const SECTION: str = "shared-looks"
+
+/// The looks of the gallery under the tab's own. `blocked` says why none can be put on `clip_id` now.
+pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.engine.plugin_effects.EffectKind, blocked: Option<str>, clip_id: str, room: f32) {
+    u.col(SECTION, w: .Fill, gap: 8.0) { mut u =>
+        u.called(SECTION)
+        u.row("shared-title", w: .Fill, h: .Px(24.0), align: .Center) { mut u => u.label("From the gallery", weight: .Semibold, heading: true) }
+        body(e, mut u, kind, blocked, clip_id, room)
+        if e.screens.shared_looks.tried is .Some(t) { if t.look.kind == kind { if e.screens.gallery.failed is .Some((id, why)) { if id == t.look.plugin { trouble(mut u, "shared-failed", why, true, me(.Again)) } } } }
+    }
+}
+
+priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.engine.plugin_effects.EffectKind, blocked: Option<str>, clip_id: str, room: f32) {
+    if !e.screens.shared_looks.browsing {
+        u.unlocked { mut u => u.button("browse-shared", "Browse ${words(kind)}", me(.Browse), w: .Fill, tip: "Reads the list from GitHub") }
+        return
+    }
+    if e.screens.gallery.error is .Some(why) { trouble(mut u, "shared-error", why, false, nz.ui.gallery.me(.Load { refresh: true })); return }
+    let (cols, w) = nz.ui.kit.columns(room, 112.0, 8.0)
+    let tall = std.f32.round(w * 9.0 / 16.0 * 2.0) / 2.0
+    if e.screens.gallery.list is .None {
+        u.col("shared-loading", w: .Fill, gap: 12.0) { mut u =>
+            u.says("Loading the gallery")
+            for r in 0..(4 + cols - 1) / cols { u.row("line-$r", gap: 8.0) { mut u => for i in r * cols..std.num.min<u64>(4, r * cols + cols) { u.col("wait-$i", w: .Px(w), gap: 6.0) { mut u =>
+                u.skeleton("picture", .Px(w), .Px(tall), 10.0)
+                u.skeleton("name", .Px(w * 2.0 / 3.0), .Px(12.0), 4.0)
+            } } } }
+        }
+        return
+    }
+    let all = looks(e, kind)
+    if all.is_empty() {
+        let had = false
+        if e.screens.gallery.list is .Some(list) { for p in list { if p.state is .Installed | .Update | .Changed { for l in p.looks { if l.kind == kind { had = true } } } } }
+        u.label(if had { "You have all the ${words(kind)} of the gallery." } else { "The gallery has no ${words(kind)} yet." }, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        return
+    }
+    u.col("shared-tiles", w: .Fill, gap: 12.0) { mut u =>
+        for r in 0..(all.len() + cols - 1) / cols {
+            u.row("line-$r", gap: 8.0) { mut u => for i in r * cols..std.num.min<u64>(all.len(), r * cols + cols) { tile(e, mut u, all[i], blocked, clip_id, w, tall) } }
+        }
+    }
+}
+
+priv fn tile(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Look, blocked: Option<str>, clip_id: str, w: f32, tall: f32) {
+    let now = e.screens.gallery.installing.clone()
+    let mine = now is .Some(x) && x.0 == l.plugin
+    let why: Option<str> = if u.lock_reason() is .Some(lock) { .Some(lock) } else if blocked is .Some(b) { .Some(b.clone()) } else if now is .Some(_) && !mine { .Some("Another one is being added") } else { .None }
+    let licence = if l.license == "" { "No licence given" } else { l.license.clone() }
+    let size = nz.ui.gallery.size(l.size)
+    let about = "by ${if l.author == "" { "an unnamed author" } else { l.author }}, $licence, $size"
+    let key = "shared-${l.plugin}-${l.id}"
+    let dead = why is .Some(_)
+    u.stack("$key-tile", w: .Px(w), h: .Px(tall + 51.0)) { mut u =>
+        let how = nz.ui.kit.Hit<nz.ui.Msg> { off: why.clone(), free: true, tip: "Add ${l.name} $about${if l.description == "" { "" } else { ". ${l.description}" }}", ring_radius: .Some(10.0) }
+        u.press(key, "Add ${l.name} $about", nz.ui.kit.Lay { w: .Px(w), h: .Px(tall + 51.0), dim: if dead { 0.4 } else { 1.0 } }, move how, if mine { .Do(.Nothing) } else { me(.Add { kind: l.kind, plugin: l.plugin.clone(), look: l.id.clone(), clip_id: clip_id.clone() }) }) { mut u =>
+            let over = u.pointed()
+            let plays = u.plays() && !dead
+            u.col("in", w: .Px(w), gap: 6.0) { mut u =>
+                u.col("frame", w: .Px(w), h: .Px(tall), radius: 10.0, fill: nz.ui.kit.BG, line: nz.ui.kit.white(if over && !dead { 0.3 } else { 0.08 }), pad: nz.ui.kit.pad(1.0, 1.0)) { mut u => u.stack("picture", w: .Px(w - 2.0), h: .Px(tall - 2.0), radius: 9.0, clip: true) { mut u =>
+                    let name = l.picture()
+                    if !l.preview || u.has_none(name) { u.row("none", w: .Fill, h: .Fill, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.06)) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: nz.ui.kit.MUTED) } }
+                    else if !u.has_picture(name) { u.want(name); u.skeleton("wait", .Fill, .Fill, 0.0) }
+                    else { u.film("look", name, w - 2.0, tall - 2.0, plays && moves(e, l)) }
+                } }
+                u.col("words", w: .Fill) { mut u =>
+                    let small = nz.ui.kit.Type { size: 11.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Cut }
+                    u.label(l.name, nz.ui.kit.Type { ink: nz.ui.kit.FG, ..small })
+                    u.row("who", w: .Fill, gap: 6.0) { mut u => u.label(l.author, small); u.label(size, nz.ui.kit.Type { fit: .Hug, tabular: true, ..small }) }
+                    u.label(licence, small)
+                }
+            }
+        }
+        if mine { if now is .Some(x) {
+            u.col("$key-adding", w: .Px(w), h: .Px(tall), radius: 10.0, glass: true, fill: nz.ui.kit.black(0.6), justify: .Between, pad: nz.ui.kit.pad(6.0, 6.0)) { mut u =>
+                u.unlocked { mut u => u.row("stop-row", w: .Fill, justify: .End) { mut u => u.icon_button("stop-shared", "Stop adding ${l.name}", nz.ui.icons.X, nz.ui.gallery.me(.Stop), box: 24.0, size: 14.0) } }
+                u.progress("shared-progress", "Adding ${l.name}", x.1.to_f64() / 100.0)
+            }
+        } }
+    }
+}
+
+/// Whether the look's picture has more than one frame to play; a colour split into before and after rests.
+priv fn moves(e: nz.ui.Editor, l: Look) -> bool {
+    let name = l.picture()
+    for (own, sheet) in e.screens.shared_looks.sheets { if own == name { if sheet is .Some(p) { let n = frames_of(p); return n > 1 && !(l.kind is .Color && n == 2) } } }
+    false
+}
+
+priv fn trouble(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, install: bool, move again: nz.ui.Msg) {
+    let p = nz.ui.gallery.problem(text, install)
+    u.col(key, w: .Fill, gap: 8.0) { mut u =>
+        u.row("why", w: .Fill, gap: 6.0) { mut u =>
+            u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(if text.starts_with("OFFLINE") { nz.ui.icons.WIFI_OFF } else { nz.ui.icons.ALERT_CIRCLE }, size: 14.0, ink: nz.ui.kit.WARN) }
+            u.lead("${p.title}.", p.detail, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED })
+        }
+        if p.retry { u.button("shared-again", "Try again", move again, h: 28.0, size: 12.0) }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Browse => browse(mut e)
+        .Jump => { e.screens.shared_looks.jump = true; e.cmds.show_top(SECTION); if e.screens.shared_looks.browsing { if e.screens.gallery.list is .Some(_) || e.screens.gallery.error is .Some(_) { e.screens.shared_looks.jump = false } } else { browse(mut e) } }
+        .Add { kind, plugin, look, clip_id } => { for l in looks(e, kind) { if l.plugin == plugin && l.id == look { add(mut e, l, clip_id); return } } }
+        .Again => if std.mem.take(mut e.screens.shared_looks.tried) is .Some(t) { add(mut e, t.look, t.clip_id) }
+        .GetMissing { keys } => get_missing(mut e, nz.ui.effect_issues.of(e, keys))
+        .StopMissing => if std.mem.take(mut e.screens.shared_looks.missing) is .Some(m) { m.stopped = true; e.screens.shared_looks.missing = .Some(move m); e.ask(.CancelGalleryInstall) }
+        _ => ()
+    }
+}
+
+priv fn browse(mut e: nz.ui.Editor) { e.screens.shared_looks.browsing = true; nz.ui.gallery.load(mut e, true) }
+
+priv fn add(mut e: nz.ui.Editor, l: Look, clip_id: str) {
+    if e.screens.gallery.installing is .Some(_) { return }
+    e.screens.shared_looks.tried = .Some(Adding { look: l.clone(), clip_id: clip_id.clone(), epoch: e.epoch() })
+    nz.ui.gallery.install(mut e, l.plugin, .None, .Look)
+}
+
+/// The install someone here asked for is over, and the plugins were read again when it did install. The tile of what was added
+/// leaves the gallery, so the keyboard goes on from the next one.
+fn installed(mut e: nz.ui.Editor, id: str, by: nz.ui.gallery.For, ok: bool) {
+    if by is .Missing { got(mut e, id, ok); return }
+    if !ok { return }
+    let .Some(t) = e.screens.shared_looks.tried.clone() else { return }
+    if t.look.plugin != id || t.epoch != e.epoch() { return }
+    let key = "$id/${t.look.id}"
+    let there = false
+    for l in e.screens.plugins.looks { if l.plugin == id && l.id == t.look.id && l.error is .None { there = true } }
+    if !there { return }
+    if t.look.kind is .Transition { e.say_next(nz.ui.panel.transitions.me(.Put { clip_id: t.clip_id, kind: .Some(.Dissolve), look: key.clone() })) }
+    else if t.clip_id != "" { e.say_next(nz.ui.panel.effects.me(.Put { clip_id: t.clip_id, look: key.clone(), off: false })) }
+    e.cmds.show(match t.look.kind { .Effect => "effect-$key", .Color => "colour-$key", .Transition => "look-$key" })
+    for l in looks(e, t.look.kind) { if l.plugin != id { e.hand_keyboard("shared-${l.plugin}-${l.id}"); break } }
+}
+
+/// The gallery's list is here, or why it is not. A picture that failed is asked for again only with a new list.
+fn listed(mut e: nz.ui.Editor) {
+    if std.mem.replace(mut e.screens.shared_looks.jump, false) { e.cmds.show_top(SECTION) }
+    for (name, sheet) in e.screens.shared_looks.sheets { if sheet is .None { e.pictures.forget(name) } }
+    e.screens.shared_looks.sheets.retain { s => s.1 is .Some(_) }
+    if e.screens.shared_looks.missing is .Some(m) && !m.listed { fetch(mut e) }
+}
+
+priv const WORKING: str = "missing-looks"
+
+priv fn names(issues: Vec<nz.engine.plugin_effects.EffectIssue>) -> Vec<str> { let out: Vec<str> = []; for i in issues { if !out.contains(i.name) { out.push(i.name.clone()) } }; out }
+
+priv fn get_missing(mut e: nz.ui.Editor, issues: Vec<nz.engine.plugin_effects.EffectIssue>) {
+    if e.screens.shared_looks.missing is .Some(_) || issues.is_empty() { return }
+    if e.screens.gallery.installing is .Some(_) { e.news("Another one is being added. Try again when it is done."); return }
+    e.cmds.toast("Getting ${std.text.join(names(issues), ", ")} from the gallery…", nz.ui.kit.ToastSpec<nz.ui.Msg> { sticky: true, tag: WORKING.clone(), action: .Some(("Stop", me(.StopMissing))) })
+    e.screens.shared_looks.missing = .Some(Missing { issues: issues.clone() })
+    nz.ui.gallery.load(mut e, true)
+}
+
+priv fn give_up(mut e: nz.ui.Editor, issues: Vec<nz.engine.plugin_effects.EffectIssue>, text: str, install: bool) {
+    let p = nz.ui.gallery.problem(text, install)
+    e.cmds.toast(std.text.trim("${p.title}. ${p.detail}").clone(), nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Error, action: .Some(("Try again", me(.GetMissing { keys: [nz.ui.effect_issues.issue_key(i) for i in issues] }))) })
+}
+
+/// Goes through the plugins the project lacks, once the list is there and after each install. One with a script, or that would
+/// replace what is here, takes the person's word: its page opens, which says what it does.
+priv fn fetch(mut e: nz.ui.Editor) {
+    let .Some(m) = std.mem.take(mut e.screens.shared_looks.missing) else { return }
+    if !m.listed {
+        m.listed = true
+        for i in m.issues { if !m.left.contains(i.plugin) { m.left.push(i.plugin.clone()) } }
+        if m.stopped { e.cmds.retract(WORKING); return }
+        if e.screens.gallery.list is .None { e.cmds.retract(WORKING); give_up(mut e, m.issues, e.screens.gallery.error.clone() ?? "GALLERY_FAILED:", false); return }
+    }
+    while !m.stopped {
+        let .Some(id) = m.left.try_remove(0) else { break }
+        let own: Vec<str> = [i.name.clone() for i in m.issues if i.plugin == id]
+        let .Some(p) = nz.ui.gallery.find(e, id) else { for n in own { m.gone.push(n.clone()) }; continue }
+        if !p.only_looks || !(p.state is .Available | .Update | .Installed) {
+            e.cmds.retract(WORKING)
+            e.open_library(.Plugins)
+            nz.ui.gallery.show_tab(mut e, .Gallery)
+            nz.ui.gallery.open(mut e, .Some(id))
+            return
+        }
+        if p.state is .Installed {
+            let older: Option<str> = .None
+            for i in m.issues { if i.plugin == id && i.installed is .Some(_) && older is .None { older = .Some(i.name.clone()) } }
+            if older is .Some(name) { e.news("The gallery has version ${p.version} of $name too.") } else { for n in own { m.added.push(n.clone()) } }
+            continue
+        }
+        e.screens.shared_looks.missing = .Some(move m)
+        nz.ui.gallery.install(mut e, id, if p.state is .Available { .None } else { .Some(p.state) }, .Missing)
+        return
+    }
+    e.cmds.retract(WORKING)
+    let (added, gone) = (unique(m.added), unique(m.gone))
+    if !added.is_empty() { e.cmds.toast("Added ${std.text.join(added, ", ")}.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    if !gone.is_empty() { e.cmds.toast("The gallery doesn't have ${std.text.join(gone, ", ")}. Ask whoever made this project for the plugin.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }) }
+}
+
+priv fn unique(all: Vec<str>) -> Vec<str> { let out: Vec<str> = []; for x in all { if !out.contains(x) { out.push(x.clone()) } }; out }
+
+priv fn got(mut e: nz.ui.Editor, id: str, ok: bool) {
+    let .Some(m) = std.mem.take(mut e.screens.shared_looks.missing) else { return }
+    if ok { for i in m.issues { if i.plugin == id { m.added.push(i.name.clone()) } } }
+    else if e.screens.gallery.failed is .Some((_, why)) { e.cmds.retract(WORKING); give_up(mut e, m.issues, why, true); return }
+    else { m.stopped = true }
+    e.screens.shared_looks.missing = .Some(move m)
+    fetch(mut e)
+}
+
+/// Reads a look's picture once, a few at a time.
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if !picture.starts_with(PREFIX) { return }
+    for (name, sheet) in e.screens.shared_looks.sheets { if name == picture { let still: Option<nz.app.api.Picture> = if sheet is .Some(p) { .Some(rest_of(p, is_color(e, picture))) } else { .None }; e.pictures.give(picture, move still); return } }
+    if e.screens.shared_looks.asking.contains(picture) || e.screens.shared_looks.waiting.contains(picture) { return }
+    e.screens.shared_looks.waiting.push(picture.clone())
+    ask_next(mut e)
+}
+
+priv fn look_of(e: nz.ui.Editor, picture: str) -> Option<(str, Look)> {
+    let kinds: [nz.engine.plugin_effects.EffectKind; 3] = [.Effect, .Color, .Transition]
+    for kind in kinds { for l in looks(e, kind) { if l.picture() == picture { return .Some((l.plugin.clone(), l.clone())) } } }
+    .None
+}
+
+priv fn is_color(e: nz.ui.Editor, picture: str) -> bool { look_of(e, picture) is .Some(l) && l.1.kind is .Color }
+
+priv fn ask_next(mut e: nz.ui.Editor) {
+    while e.screens.shared_looks.asking.len() < AT_ONCE {
+        let .Some(name) = e.screens.shared_looks.waiting.try_remove(0) else { return }
+        let .Some((plugin, l)) = look_of(e, name) else { e.pictures.give(name, .None); continue }
+        e.screens.shared_looks.asking.push(name.clone())
+        e.ask_app(.GalleryPreview { id: plugin, look: l.id }, me(.Preview { name }))
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Preview { name } = about else { return }
+    e.screens.shared_looks.asking.retain { n => n != name }
+    let sheet: Option<nz.app.api.Picture> = match move answer {
+        .GalleryPreview(p) => if p.width > 0 && p.height > 0 { .Some(p) } else { .None }
+        .Failed { message } => { e.ask(.LogUiError { message: "gallery_preview: $message" }); .None }
+        _ => .None
+    }
+    let still: Option<nz.app.api.Picture> = if sheet is .Some(p) { .Some(rest_of(p, is_color(e, name))) } else { .None }
+    e.screens.shared_looks.sheets.push((name.clone(), move sheet))
+    while e.screens.shared_looks.sheets.len() > KEPT { let _ = e.screens.shared_looks.sheets.try_remove(0) }
+    e.pictures.give(name, move still)
+    ask_next(mut e)
+}
+
+priv fn frames_of(p: nz.app.api.Picture) -> u64 { std.num.max<u64>(1, std.f64.round(p.height.to_f64() / p.width.to_f64() * FRAME.0.to_f64() / FRAME.1.to_f64()).to_u64()) }
+
+priv fn frame_of(p: nz.app.api.Picture, i: u64) -> [u8] from { p } {
+    let tall = p.height.to_u64() / frames_of(p)
+    let row = p.width.to_u64() * 4
+    p.rgba[i * tall * row..(i + 1) * tall * row]
+}
+
+/// What a tile shows at rest: the middle frame, or a colour split into before and after.
+priv fn rest_of(p: nz.app.api.Picture, color: bool) -> nz.app.api.Picture {
+    let n = frames_of(p)
+    let tall = p.height.to_u64() / n
+    let rgba = if color && n == 2 { nz.ui.before_after.halves(frame_of(p, 0), frame_of(p, 1), p.width.to_u64(), tall) } else { frame_of(p, n / 2).to_vec() }
+    nz.app.api.Picture { width: p.width, height: tall.to_u32(), rgba }
+}
+
+/// The frames beside each other, as a film has them.
+pub fn wanted_film(mut e: nz.ui.Editor, film: str) {
+    if !film.starts_with(PREFIX) { return }
+    let made: Option<nz.app.api.TilePicture> = .None
+    for (name, sheet) in e.screens.shared_looks.sheets {
+        if name != film { continue }
+        let .Some(p) = sheet else { continue }
+        let n = frames_of(p)
+        let (w, tall) = (p.width.to_u64() * 4, p.height.to_u64() / n)
+        let rgba: Vec<u8> = []
+        for y in 0..tall { for i in 0..n { rgba.append_copy(frame_of(p, i)[y * w..(y + 1) * w].to_vec()) } }
+        let fps: f32 = if look_of(e, film) is .Some(l) && l.1.kind is .Transition { 13.0 } else { 8.0 }
+        made = .Some(nz.app.api.TilePicture { picture: nz.app.api.Picture { width: p.width * n.to_u32(), height: tall.to_u32(), rgba }, at_us: 0, frames: n.to_u32(), fps })
+    }
+    if move made is .Some(t) { e.pictures.give_film(film, move t) }
+}

@@ -885,3 +885,8 @@ namespace nz.app.api
     FilesLeft
     Answered { id: u64, answer: Answer }
 }
+
+/// What `Event.Progress` tells of: a sound or yt-dlp itself, a video from YouTube, a plugin of the gallery.
+pub const SOUND_PROGRESS: str = "sound"
+pub const VIDEO_PROGRESS: str = "youtube-video"
+pub const GALLERY_PROGRESS: str = "gallery-plugin"

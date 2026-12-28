@@ -1,0 +1,506 @@
+/// The sound library: the built-in sounds, free ones found online, songs from YouTube links and sounds ChatGPT makes, with
+/// their previews, downloads and credits. The Audio tab draws it.
+namespace nz.ui.sounds
+
+/// What was searched for online and what came of it.
+pub struct Search {
+    pub query: str = ""
+    pub sounds: Vec<nz.mcp.sounds.Sound> = []
+    pub page: u32 = 0
+    pub more: bool = false
+    /// "Openverse" or "Freesound", once results came.
+    pub found_by: Option<str> = .None
+    pub loading: bool = false
+    pub error: Option<str> = .None
+}
+
+/// A pasted YouTube link and the video it points at, once looked up.
+pub struct Link { pub url: str = "", pub sound: Option<nz.mcp.sounds.Sound> = .None, pub loading: bool = false, pub error: Option<str> = .None }
+
+fn Link.waits_for_ytdlp(l: Link) -> bool { l.error is .Some(e) && e.starts_with("YTDLP_") }
+
+/// What ChatGPT makes now, one sound at a time.
+@derive(Eq, Show) pub struct Making { pub kind: nz.mcp.sounds.Kind, pub description: str, pub started_ms: i64 }
+
+/// Why the last sound was not made, under the words it was asked with.
+@derive(Eq, Show) pub struct NotMade { pub kind: nz.mcp.sounds.Kind, pub description: str, pub text: str }
+
+/// Where and in which project a sound was asked for.
+@derive(Eq, Show) struct Asked { at_us: i64, epoch: Option<str> }
+
+/// What the person asked of the linked song when their own yt-dlp could not get it, done once Nuzky has its own: adding it
+/// where it was asked, else playing it.
+struct Wish { id: str, add: Option<Asked> }
+
+pub struct State {
+    pub built_in: Vec<nz.mcp.sounds.Sound> = []
+    /// Songs from YouTube links and sounds ChatGPT made, already in the sound library, from any project.
+    pub downloaded: Vec<nz.mcp.sounds.Sound> = []
+    pub making: Option<Making> = .None
+    pub not_made: Option<NotMade> = .None
+    pub music: Search = Search {}
+    pub effect: Search = Search {}
+    /// Counts the searches of each kind, so the answer to an older one is dropped, and the rests of typing.
+    music_searches: u64 = 0
+    effect_searches: u64 = 0
+    typed: u64 = 0
+    /// How far downloads are, from 0 to 1, by the sound's id or "yt-dlp".
+    pub progress: Vec<(str, f32)> = []
+    /// Sounds being added to the timeline.
+    pub adding: Vec<str> = []
+    pub link: Link = Link {}
+    /// What stands in the link field.
+    pub link_text: str = ""
+    links: u64 = 0
+    /// The link waiting for the person to read, once, that the music's rights are theirs.
+    pub rights_for: Option<str> = .None
+    rights_read: bool = false
+    /// yt-dlp is downloading.
+    pub installing: bool = false
+    /// Why the last yt-dlp download ended without it; `CANCELLED: …` when it was stopped.
+    pub install_error: Option<str> = .None
+    after_ytdlp: Option<Wish> = .None
+    after_link: Option<Wish> = .None
+    /// Whether Codex, which reaches ChatGPT, is on this computer; None until known.
+    pub codex: Option<bool> = .None
+    /// The kind of sound the library shows now, and how many media items the project had when the kept songs were read.
+    pub shown: Option<nz.mcp.sounds.Kind> = .None
+    assets: u64 = 0
+    open: bool = false
+    /// When a button took the place of the one pressed: + and Stop, or Make and Stop. The second click of a double click lands
+    /// on the other and must do nothing.
+    swapped_ms: i64 = -1000
+    /// The sound whose + shows without the pointer over it, as the tour points at it.
+    pub pointed_at: Option<str> = .None
+}
+
+pub enum Msg {
+    /// The library shows this kind of sound.
+    Seen { kind: nz.mcp.sounds.Kind }
+    ShowTab { tab: nz.ui.AudioTab }
+    BuiltIn
+    Downloaded
+    Agents
+    /// Something was typed in the search: it searches once typing rests. `now`: at once.
+    Type { kind: nz.mcp.sounds.Kind, text: str, now: bool }
+    Rested { kind: nz.mcp.sounds.Kind, typed: u64 }
+    Again { kind: nz.mcp.sounds.Kind }
+    More { kind: nz.mcp.sounds.Kind }
+    Found { kind: nz.mcp.sounds.Kind, search: u64, page: u32 }
+    /// Plays the sound, or stops it when it is the one playing.
+    Toggle { id: str }
+    /// Adds the sound at the playhead, downloading it first when needed.
+    Add { id: str }
+    Added { id: str, at_us: i64, epoch: Option<str> }
+    /// Stops a download: of a sound, of yt-dlp ("yt-dlp") or what ChatGPT makes ("make-sound").
+    Cancel { id: str }
+    OpenPage { url: str }
+    TypeLink { text: str, pasted: bool }
+    OpenLink
+    ClearLink
+    /// Looks the present link up again.
+    LinkAgain
+    RightsKnown { link: u64 }
+    Linked { link: u64 }
+    AnswerRights { agree: bool }
+    RightsAgreed { url: str }
+    /// Downloads yt-dlp; `finish` also does what was asked of the song that needed it.
+    Install { finish: bool }
+    Installed { finish: bool, url: str, error: Option<str> }
+    Make { kind: nz.mcp.sounds.Kind, description: str, seconds: f64 }
+    Made { kind: nz.mcp.sounds.Kind, description: str }
+    /// The keyboard goes to the search, where a sound for ChatGPT is described.
+    Describe
+    /// Another second passed while ChatGPT makes a sound.
+    Tick
+    Credits
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Sounds(m)) }
+
+pub fn State.search(s: State, kind: nz.mcp.sounds.Kind) -> view Search from { s } { if kind is .Music { s.music } else { s.effect } }
+
+fn State.count(s: State, kind: nz.mcp.sounds.Kind) -> u64 { if kind is .Music { s.music_searches } else { s.effect_searches } }
+
+/// The sound under this id, from wherever the library shows it.
+pub fn find(e: nz.ui.Editor, id: str) -> Option<nz.mcp.sounds.Sound> {
+    let s: view State = e.screens.sounds
+    if s.link.sound is .Some(x) { if x.id == id { return .Some(x.clone()) } }
+    for x in s.built_in { if x.id == id { return .Some(x.clone()) } }
+    for x in s.downloaded { if x.id == id { return .Some(x.clone()) } }
+    for x in s.music.sounds { if x.id == id { return .Some(x.clone()) } }
+    for x in s.effect.sounds { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// How far a download is, 0 when none runs.
+pub fn progress(e: nz.ui.Editor, id: str) -> f32 { for p in e.screens.sounds.progress { if p.0 == id { return p.1 } }; 0.0 }
+
+pub fn made_by_chatgpt(s: nz.mcp.sounds.Sound) -> bool { s.id.starts_with("openai:") }
+
+/// Music from YouTube and sounds ChatGPT made have no credit; their files in the library are named after them.
+priv fn kept_id(path: str) -> Option<str> {
+    let name = nz.ui.import_text.file_name(path)
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return .None }
+    let stem = "${name[0..dot]}"
+    for from in ["youtube", "openai"] {
+        if stem.starts_with("$from-") {
+            let id = "${stem[from.len() + 1..stem.len()]}"
+            if id != "" && (from != "youtube" || id.len() == 11) { return .Some("$from:$id") }
+        }
+    }
+    .None
+}
+
+/// The library's sounds the project already has, by id. A credited video, such as the tour's sample from YouTube, is no sound.
+pub fn in_project(e: nz.ui.Editor) -> Set<str> {
+    let out: Set<str> = Set.new()
+    let .Some(p) = e.project() else { return out }
+    for a in p.assets {
+        if !(a.kind is .Audio) { continue }
+        if a.credit is .Some(c) { let _ = out.insert("${c.source}:${c.id}"); continue }
+        if kept_id(a.path) is .Some(id) { let _ = out.insert(id) }
+    }
+    out
+}
+
+/// The words as the title of a sound made from them has them: on one line and cut, as `nz.agent.make_sound` does.
+pub fn as_title(words: str) -> str {
+    let one = ""
+    for w in words.split_whitespace() { if one != "" { one.push(" ") }; one.push(w) }
+    let out = ""
+    let n: u64 = 0
+    for c in one.chars() { if n == 80 { break }; out.push_char(c); n += 1 }
+    std.text.trim_end(out).clone()
+}
+
+/// Whether the library with sounds to search is in view, whatever kind it shows.
+priv fn in_view(e: nz.ui.Editor) -> bool { e.shows_tab(.Audio) && !(e.audio_tab is .Project) && e.voiceover is .None }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Seen { kind } => show(mut e, kind)
+        .ShowTab { tab } => { if e.audio_tab != tab { e.audio_tab = tab; leave(mut e) } }
+        .Type { kind, text, now } => {
+            e.screens.sounds.typed += 1
+            let words = std.text.trim(text)
+            let (empty, enough) = (words == "", words.char_count() >= 2)
+            if now || empty { search(mut e, kind, text, 1); return }
+            if kind is .Music { e.screens.sounds.music.query = text } else { e.screens.sounds.effect.query = text }
+            if enough { e.cmds.after(REST_MS, me(.Rested { kind, typed: e.screens.sounds.typed })) }
+        }
+        .Rested { kind, typed } => if typed == e.screens.sounds.typed { search(mut e, kind, e.screens.sounds.search(kind).query.clone(), 1) }
+        .Again { kind } => search(mut e, kind, e.screens.sounds.search(kind).query.clone(), 1)
+        .More { kind } => search(mut e, kind, e.screens.sounds.search(kind).query.clone(), e.screens.sounds.search(kind).page + 1)
+        .Toggle { id } => toggle(mut e, id)
+        .Add { id } => { let at = here(e); add(mut e, id, at) }
+        .Cancel { id } => if id == "yt-dlp" || !just_swapped(e) { if id == "make-sound" { e.screens.sounds.swapped_ms = e.now_ms }; e.ask(.SoundCancel { id }) }
+        .OpenPage { url } => e.ask_app(.OpenSoundPage { url: url.clone() }, me(.OpenPage { url }))
+        .TypeLink { text, pasted } => {
+            let first = e.screens.sounds.link_text == ""
+            e.screens.sounds.link_text = text.clone()
+            if pasted && first { let url = std.text.trim(text).clone(); open_link(mut e, url) }
+        }
+        .OpenLink => open_link(mut e, e.screens.sounds.link_text.clone())
+        .ClearLink => { e.screens.sounds.link_text = ""; open_link(mut e, "") }
+        .LinkAgain => open_link(mut e, e.screens.sounds.link.url.clone())
+        .AnswerRights { agree } => {
+            let .Some(url) = std.mem.take(mut e.screens.sounds.rights_for) else { return }
+            if agree { e.ask_app(.ConfirmYoutubeRights, me(.RightsAgreed { url })) }
+        }
+        .Install { finish } => install(mut e, finish)
+        .Make { kind, description, seconds } => {
+            if e.screens.sounds.making is .Some(_) || just_swapped(e) { return }
+            e.screens.sounds.swapped_ms = e.now_ms
+            e.screens.sounds.making = .Some(Making { kind, description: description.clone(), started_ms: e.now_ms })
+            e.screens.sounds.not_made = .None
+            e.cmds.after(1000, me(.Tick))
+            e.ask_app(.SoundMake { description: description.clone(), kind, seconds }, me(.Made { kind, description }))
+        }
+        .Describe => e.cmds.focus(nz.ui.panel.sound_library.SEARCH)
+        .Tick => if e.screens.sounds.making is .Some(_) { e.cmds.after(1000, me(.Tick)) }
+        .Credits => e.ask_for(.SoundCredits { expected_epoch: e.epoch() }, me(.Credits))
+        _ => ()
+    }
+}
+
+priv const DOUBLE_MS: i64 = 500
+priv fn just_swapped(e: nz.ui.Editor) -> bool { let since = e.now_ms - e.screens.sounds.swapped_ms; since >= 0 && since < DOUBLE_MS }
+
+/// Each search counts against Openverse's limit, so typing waits for a pause.
+priv const REST_MS: u64 = 600
+
+/// Where sound added now starts.
+priv fn here(e: nz.ui.Editor) -> i64 { if e.project() is .Some(p) { nz.ui.sound_place.sound_start(p, e.time_us) } else { 0 } }
+
+priv fn show(mut e: nz.ui.Editor, kind: nz.mcp.sounds.Kind) {
+    if e.screens.sounds.shown == .Some(kind) { return }
+    leave(mut e)
+    e.screens.sounds.shown = .Some(kind)
+    if e.screens.sounds.built_in.is_empty() { e.ask_app(.SoundLibrary, me(.BuiltIn)) }
+    if e.screens.sounds.codex is .None { e.ask_app(.AgentList, me(.Agents)) }
+    read_downloaded(mut e)
+}
+
+/// The library went out of view: what played there stops, and what was typed no longer searches.
+priv fn leave(mut e: nz.ui.Editor) {
+    if e.screens.sounds.shown is .None { return }
+    e.screens.sounds.shown = .None
+    e.screens.sounds.typed += 1
+    e.screens.panel_audio = nz.ui.panel.audio.State {}
+    nz.ui.sound_preview.stop(mut e)
+}
+
+priv fn read_downloaded(mut e: nz.ui.Editor) {
+    e.screens.sounds.assets = if e.project() is .Some(p) { p.assets.len() } else { 0 }
+    e.ask_app(.SoundDownloaded, me(.Downloaded))
+}
+
+priv fn take_search(mut e: nz.ui.Editor, kind: nz.mcp.sounds.Kind) -> Search { if kind is .Music { std.mem.replace(mut e.screens.sounds.music, Search {}) } else { std.mem.replace(mut e.screens.sounds.effect, Search {}) } }
+
+/// Page 1 replaces the results, a later page adds to them. The answer to an older search is dropped.
+pub fn search(mut e: nz.ui.Editor, kind: nz.mcp.sounds.Kind, query: str, page: u32) {
+    if kind is .Music { e.screens.sounds.music_searches += 1 } else { e.screens.sounds.effect_searches += 1 }
+    let words = std.text.trim(query).clone()
+    let now = take_search(mut e, kind)
+    if words == "" { now = Search { query: query.clone() } }
+    else {
+        now.query = query.clone()
+        now.loading = true
+        now.error = .None
+        if page == 1 { now.sounds = []; now.page = 0; now.more = false }
+        e.ask_app(.SoundSearch { query: words, kind, page }, me(.Found { kind, search: e.screens.sounds.count(kind), page }))
+    }
+    if kind is .Music { e.screens.sounds.music = move now } else { e.screens.sounds.effect = move now }
+}
+
+priv fn found(mut e: nz.ui.Editor, kind: nz.mcp.sounds.Kind, page: u32, move answer: nz.app.api.Answer) {
+    let now = take_search(mut e, kind)
+    now.loading = false
+    match move answer {
+        .SoundSearch(p) => {
+            let nz.mcp.sounds.Page { sounds, more, r#service: by } = move p
+            if page == 1 { now.sounds = [] }
+            now.sounds.append_move(move sounds)
+            now.page = page
+            now.more = more
+            now.found_by = .Some(by)
+        }
+        .Failed { message } => now.error = .Some(message)
+        _ => ()
+    }
+    if kind is .Music { e.screens.sounds.music = move now } else { e.screens.sounds.effect = move now }
+}
+
+/// Lets go of the effects found online, as they came from another service than the next ones, and searches again.
+pub fn changed_service(mut e: nz.ui.Editor) {
+    e.screens.sounds.effect.sounds = []
+    e.screens.sounds.effect.page = 0
+    e.screens.sounds.effect.found_by = .None
+    let query = e.screens.sounds.effect.query.clone()
+    if std.text.trim(query) != "" { search(mut e, .Effect, query, 1) }
+}
+
+/// Plays the sound, or stops it when it is the one playing.
+pub fn toggle(mut e: nz.ui.Editor, id: str) { if nz.ui.sound_preview.plays(e, id) { nz.ui.sound_preview.stop(mut e) } else { nz.ui.sound_preview.play(mut e, id, .SoundPreview { id: id.clone() }) } }
+
+/// Whether the library takes care of a sound that would not play: the linked song offers Nuzky's yt-dlp in its place.
+pub fn takes_failure(mut e: nz.ui.Editor, id: str, message: str) -> bool { offer_own(mut e, id, message, .None) }
+
+/// When the person's own yt-dlp could not download the linked song, the link offers Nuzky's copy in its place. A double click
+/// plays and adds at once; whichever fails second still counts, and adding wins.
+priv fn offer_own(mut e: nz.ui.Editor, id: str, message: str, move wanted: Option<Asked>) -> bool {
+    if !message.starts_with("YTDLP_OUTDATED") { return false }
+    let offered = e.screens.sounds.after_ytdlp is .Some(w) && w.id == id && e.screens.sounds.link.error is .Some(why) && why.starts_with("YTDLP_OUTDATED")
+    let linked = e.screens.sounds.link.sound is .Some(s) && s.id == id
+    if !linked && !offered { return false }
+    if !offered || wanted is .Some(_) { e.screens.sounds.after_ytdlp = .Some(Wish { id: id.clone(), add: move wanted }) }
+    e.screens.sounds.link = Link { url: e.screens.sounds.link.url.clone(), error: .Some(message.clone()) }
+    true
+}
+
+pub fn add(mut e: nz.ui.Editor, id: str, at_us: i64) {
+    if e.locked() || e.screens.sounds.adding.contains(id) { return }
+    e.screens.sounds.adding.push(id.clone())
+    e.screens.sounds.swapped_ms = e.now_ms
+    e.ask_app(.SoundAdd { id: id.clone(), start_us: at_us, expected_epoch: e.epoch() }, me(.Added { id: id.clone(), at_us, epoch: e.epoch() }))
+}
+
+/// Looks up the video of a YouTube link; the first time, the person reads whose the music's rights are.
+pub fn open_link(mut e: nz.ui.Editor, url: str) {
+    let text = std.text.trim(url).clone()
+    let linked: Option<str> = if e.screens.sounds.link.sound is .Some(s) { .Some(s.id.clone()) } else { .None }
+    if linked is .Some(_) && text == e.screens.sounds.link.url { return }
+    if e.screens.sounds.installing && e.screens.sounds.link.waits_for_ytdlp() { e.ask(.SoundCancel { id: "yt-dlp" }) }
+    if linked is .Some(id) {
+        if e.screens.sounds.adding.contains(id) { e.ask(.SoundCancel { id: id.clone() }) }
+        if nz.ui.sound_preview.plays(e, id) { nz.ui.sound_preview.stop(mut e) }
+    }
+    e.screens.sounds.links += 1
+    e.screens.sounds.after_link = .None
+    if text == "" { e.screens.sounds.link = Link {}; e.screens.sounds.rights_for = .None; return }
+    if text != e.screens.sounds.link.url { e.screens.sounds.link_text = text.clone() }
+    e.screens.sounds.link = Link { url: text, loading: true }
+    if e.screens.sounds.rights_read { look_up(mut e) } else { e.ask_app(.SoundSettings, me(.RightsKnown { link: e.screens.sounds.links })) }
+}
+
+priv fn look_up(mut e: nz.ui.Editor) { e.ask_app(.SoundLink { url: e.screens.sounds.link.url.clone() }, me(.Linked { link: e.screens.sounds.links })) }
+
+priv fn link_failed(mut e: nz.ui.Editor, message: str) { e.screens.sounds.link = Link { url: e.screens.sounds.link.url.clone(), error: .Some(message.clone()) } }
+
+/// Downloads yt-dlp and looks a link waiting for it up again. Music's own download then plays or adds the song when that is
+/// what failed; one from Get set up drops that request, as nobody there asked for the song. Stopped, the link still offers
+/// the download.
+pub fn install(mut e: nz.ui.Editor, finish: bool) {
+    if e.screens.sounds.installing { return }
+    let url = e.screens.sounds.link.url.clone()
+    let same: Option<str> = if e.screens.sounds.install_error == e.screens.sounds.link.error { e.screens.sounds.install_error.clone() } else { .None }
+    e.screens.sounds.installing = true
+    e.screens.sounds.install_error = .None
+    e.ask_app(.InstallYtdlp, me(.Installed { finish, url, error: same }))
+}
+
+priv fn installed(mut e: nz.ui.Editor, finish: bool, url: str, error: Option<str>, move answer: nz.app.api.Answer) {
+    e.screens.sounds.installing = false
+    set_progress(mut e, "yt-dlp", 0.0)
+    let waits = e.screens.sounds.link.waits_for_ytdlp() || error is .Some(_) && e.screens.sounds.link.url == url
+    if move answer is .Failed { message } {
+        e.screens.sounds.install_error = .Some(message.clone())
+        if waits && !message.starts_with("CANCELLED") { e.screens.sounds.link.error = .Some(message) }
+        return
+    }
+    let wish = std.mem.take(mut e.screens.sounds.after_ytdlp)
+    let next: Option<Wish> = if finish { move wish } else { .None }
+    if waits {
+        open_link(mut e, e.screens.sounds.link.url.clone())
+        e.screens.sounds.after_link = move next
+    } else { grant(mut e, move next) }
+}
+
+/// Does what was asked of the linked song before Nuzky had its yt-dlp.
+priv fn grant(mut e: nz.ui.Editor, move wish: Option<Wish>) {
+    let .Some(w) = move wish else { return }
+    if !(e.screens.sounds.link.sound is .Some(s) && s.id == w.id) { return }
+    match w.add {
+        .None => toggle(mut e, w.id)
+        .Some(asked) => if asked.epoch == e.epoch() { add(mut e, w.id, asked.at_us) }
+    }
+}
+
+priv fn set_progress(mut e: nz.ui.Editor, id: str, share: f32) {
+    e.screens.sounds.progress.retain { p => p.0 != id }
+    if share > 0.0 { e.screens.sounds.progress.push((id.clone(), share)) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .BuiltIn => match move answer {
+            .SoundLibrary(all) => e.screens.sounds.built_in = move all
+            .Failed { message } => e.error("The built-in sound effects could not be read: $message")
+            _ => ()
+        }
+        .Downloaded => match move answer {
+            .SoundDownloaded(all) => e.screens.sounds.downloaded = move all
+            .Failed { message } => e.error("The sounds you added before could not be read: $message")
+            _ => ()
+        }
+        .Agents => if move answer is .AgentList(all) {
+            let there = false
+            for a in all { if a.id is .Codex && a.path is .Some(_) { there = true } }
+            e.screens.sounds.codex = .Some(there)
+        }
+        .Found { kind, search: n, page } => if n == e.screens.sounds.count(kind) { found(mut e, kind, page, move answer) }
+        .Added { id, at_us, epoch } => {
+            e.screens.sounds.adding.retain { a => a != id }
+            set_progress(mut e, id, 0.0)
+            match move answer {
+                .SoundAdd(s) => e.set_snap(move s, .Kept)
+                .Failed { message } => {
+                    if message.contains("CANCELLED") || offer_own(mut e, id, message, .Some(Asked { at_us, epoch })) { return }
+                    let title: str = if find(e, id) is .Some(s) { s.title.clone() } else { "the sound" }
+                    e.error("Could not add $title: $message")
+                }
+                _ => ()
+            }
+        }
+        .OpenPage { .. } => if answer is .Failed { message } { e.error(message) }
+        .RightsKnown { link } => {
+            if link != e.screens.sounds.links { return }
+            match move answer {
+                .SoundSettings(s) => {
+                    if s.youtube_rights { e.screens.sounds.rights_read = true; look_up(mut e); return }
+                    let url = e.screens.sounds.link.url.clone()
+                    e.screens.sounds.link = Link { url: url.clone() }
+                    e.screens.sounds.rights_for = .Some(url)
+                }
+                .Failed { message } => link_failed(mut e, message)
+                _ => ()
+            }
+        }
+        .Linked { link } => {
+            if link != e.screens.sounds.links { return }
+            let wish = std.mem.take(mut e.screens.sounds.after_link)
+            match move answer {
+                .SoundLink(s) => { e.screens.sounds.link = Link { url: e.screens.sounds.link.url.clone(), sound: .Some(move s) }; grant(mut e, move wish) }
+                .Failed { message } => link_failed(mut e, message)
+                _ => ()
+            }
+        }
+        .RightsAgreed { url } => match move answer {
+            .ConfirmYoutubeRights(s) => { e.screens.sounds.rights_read = s.youtube_rights; open_link(mut e, url) }
+            .Failed { message } => e.screens.sounds.link = Link { url, error: .Some(message) }
+            _ => ()
+        }
+        .Installed { finish, url, error } => installed(mut e, finish, url, error, move answer)
+        .Made { kind, description } => made(mut e, kind, description, move answer)
+        .Credits => match move answer {
+            .SoundCredits(.Some(text)) if text != "" => {
+                e.cmds.copy_text(text)
+                e.cmds.toast("Credits copied. Paste them into the video's description.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success })
+            }
+            .SoundCredits(_) => e.news("Nothing in the video needs credit.")
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// The sound leads the ones ChatGPT made in the library, to be played and added like any other. The row says why one was not
+/// made only under the words that failed; a toast does where it no longer shows them.
+priv fn made(mut e: nz.ui.Editor, kind: nz.mcp.sounds.Kind, description: str, move answer: nz.app.api.Answer) {
+    e.screens.sounds.making = .None
+    match move answer {
+        .SoundMake(s) => {
+            let title = s.title.clone()
+            e.screens.sounds.downloaded.retain { d => d.id != s.id }
+            let rest = std.mem.take(mut e.screens.sounds.downloaded)
+            e.screens.sounds.downloaded = [move s]
+            e.screens.sounds.downloaded.append_move(move rest)
+            e.cmds.toast("ChatGPT made “$title”. Play it in the sound library.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success })
+        }
+        .Failed { message } => {
+            if message.starts_with("CANCELLED") { return }
+            let here = e.page is .Editor && e.screens.sounds.shown == .Some(kind) && std.text.trim(e.screens.sounds.search(kind).query) == description
+            if here { e.screens.sounds.not_made = .Some(NotMade { kind, description: description.clone(), text: message }) }
+            else { e.error("ChatGPT did not make “$description”: $message") }
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Library | .Voiceover | .WentHome | .EnteredEditor => {
+            let open = e.shows_tab(.Audio)
+            if open && !e.screens.sounds.open && e.audio_tab is .Project && !has_sound(e) { e.audio_tab = .Music }
+            e.screens.sounds.open = open
+            if !in_view(e) { leave(mut e) }
+        }
+        .Revised => if e.screens.sounds.shown is .Some(_) { if e.project() is .Some(p) { if p.assets.len() != e.screens.sounds.assets { read_downloaded(mut e) } } }
+        .Event(what) => if what is .Progress { of, id, progress: share } { if of == nz.app.api.SOUND_PROGRESS { set_progress(mut e, id, share) } }
+        _ => ()
+    }
+}
+
+priv fn has_sound(e: nz.ui.Editor) -> bool { if e.project() is .Some(p) { for a in p.assets { if a.kind is .Audio { return true } } }; false }

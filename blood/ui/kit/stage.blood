@@ -10,6 +10,8 @@ pub struct Cmds<M> {
     pub keyboard: bool = false
     /// Whether a control or a key sent the message, rather than a wait that ended or the shell.
     pub by_hand: bool = false
+    /// The tags of the toasts that show.
+    pub toasts: Vec<str> = []
 }
 
 /// Adds what was asked for elsewhere, after the rest.
@@ -29,7 +31,7 @@ enum Cmd<M> {
     PressToast { label: str, other: M }
     Toast { text: str, spec: ToastSpec<M> }
     Retract { tag: str }
-    Show { key: str }
+    Show { key: str, top: bool }
     Scroll { key: str, y: f32 }
     ScrollPart { key: str, part: f32 }
     FocusNext { key: str }
@@ -63,7 +65,9 @@ pub fn Cmds.press_toast<M>(mut c: Cmds<M>, label: str, move other: M) { c.items.
 /// Takes back the toasts with this tag, once what they offer no longer applies.
 pub fn Cmds.retract<M>(mut c: Cmds<M>, tag: str) { c.items.push(.Retract { tag: tag.clone() }) }
 /// Scrolls the control with this key into view.
-pub fn Cmds.show<M>(mut c: Cmds<M>, key: str) { c.items.push(.Show { key: key.clone() }) }
+pub fn Cmds.show<M>(mut c: Cmds<M>, key: str) { c.items.push(.Show { key: key.clone(), top: false }) }
+/// Scrolls the control with this key to the top of what scrolls it, as far as that goes.
+pub fn Cmds.show_top<M>(mut c: Cmds<M>, key: str) { c.items.push(.Show { key: key.clone(), top: true }) }
 /// Scrolls the `Ui.scroll` with this key so that `y` of what is in it is at its top; 0 is its start.
 pub fn Cmds.scroll<M>(mut c: Cmds<M>, key: str, y: f32) { c.items.push(.Scroll { key: key.clone(), y }) }
 /// Scrolls the `Ui.scroll` with this key by a part of what of it is in view, up when below 0.
@@ -137,7 +141,7 @@ struct More<M> {
     enter: Option<str> = .None
     cell: Option<(ui.Id, u64)> = .None
     pointed: Option<(ui.Id, Option<M>)> = .None
-    show: Option<str> = .None
+    show: Option<(str, bool)> = .None
     see: Option<ui.Id> = .None
     move_at: u64 = 0
     /// The last frame is drawn again only for what moves by itself.
@@ -179,6 +183,8 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let asked: Vec<Cmd<M>> = []
     let gesture = g.gesture
     let keyboard = more[0].keyboard
+    let toasts: Vec<str> = []
+    for t in minds[0].toasts { if t.tag != "" { toasts.push(t.tag.clone()) } }
     let on = g.runner.next(mut s,
         { s, mut sh =>
             shell(s, mut sh)
@@ -202,7 +208,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture, keyboard, by_hand }
+                let mine = Cmds<M> { gesture, keyboard, by_hand, toasts: toasts.clone() }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -470,11 +476,12 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     for (key, part) in move parts { for (name, id) in frame.named { if name == key { more.scrolls.push((id, reach_of(scene, id).0 * part)) } } }
     let moved = std.mem.take(mut more.scrolls)
     for (id, dy) in moved { if scroll(mut scene, frame, id, dy, now) { again = true } }
-    let wanted = if again { Option<str>.None } else { std.mem.replace(mut more.show, .None) }
-    if wanted is .Some(key) {
-        for (k, id) in frame.keys { if k == key { show(mut scene, frame, id, now); again = true } }
+    let wanted = if again { Option<(str, bool)>.None } else { std.mem.replace(mut more.show, .None) }
+    if wanted is .Some((key, top)) {
+        for (k, id) in frame.keys { if k == key { show(mut scene, frame, id, top, now); again = true } }
+        for (k, id) in frame.named { if k == key { show(mut scene, frame, id, top, now); again = true } }
     }
-    if more.see is .Some(id) { show(mut scene, frame, id, now) }
+    if more.see is .Some(id) { show(mut scene, frame, id, false, now) }
     more.see = .None
     let ranges: Map<u64, Reach> = Map.new()
     let gutters: Set<u64> = Set.new()
@@ -523,15 +530,17 @@ priv fn scroll<M: std.Storable + std.Clone>(mut scene: ui.Scene<Act<M>>, frame: 
     done
 }
 
-priv fn show<M: std.Storable + std.Clone>(mut scene: ui.Scene<Act<M>>, frame: Frame<M>, id: ui.Id, now: u64) {
+priv fn show<M: std.Storable + std.Clone>(mut scene: ui.Scene<Act<M>>, frame: Frame<M>, id: ui.Id, top: bool, now: u64) {
     let .Some(r) = scene.rect_of(id) else { return }
     let up = holder(frame, id)
     let y = r.y
+    let first = top
     for _ in 0..8u64 {
         let .Some(s) = up else { return }
         let v = scene.rect_of(s) ?? r
-        let dy = if y < v.y { y - v.y } else if y + r.h > v.y + v.h { y + r.h - v.y - v.h } else { 0.0 }
+        let dy = if first || y < v.y { y - v.y } else if y + r.h > v.y + v.h { y + r.h - v.y - v.h } else { 0.0 }
         if dy != 0.0 { let _ = scroll(mut scene, frame, s, dy, now); y -= dy }
+        first = false
         up = holder(frame, s)
     }
 }
@@ -831,7 +840,7 @@ fn Stage.pasted<M: std.Storable + std.Clone>(mut g: Stage<M>) -> str needs { ui.
 fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now: u64) needs { ui.WindowHost } {
     match move cmd {
         .Focus { key, other } => { g.more[0].want_key = .Some(move key); g.more[0].want_other = move other; g.more[0].want_focus = .None; g.more[0].tries = 0 }
-        .Show { key } => g.more[0].show = .Some(move key)
+        .Show { key, top } => g.more[0].show = .Some((move key, top))
         .Enter { name } => { g.more[0].enter = .Some(move name); g.more[0].tries = 0 }
         .Scroll { key, y } => g.more[0].rolls.push((move key, y))
         .ScrollPart { key, part } => g.more[0].parts.push((move key, part))
