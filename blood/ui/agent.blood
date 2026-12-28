@@ -825,7 +825,7 @@ pub fn make_cover(mut e: nz.ui.Editor) {
     if e.screens.vision_models.cover is .Some(m) && !m.downloaded { e.screens.agent.cover_waits = e.epoch(); get_cover_models(mut e) } else { start_cover(mut e) }
 }
 
-pub fn get_cover_models(mut e: nz.ui.Editor) { if nz.ui.vision_models.download(e, .Cover) is .None { e.act(.DownloadModels { set: "" }) } }
+pub fn get_cover_models(mut e: nz.ui.Editor) { if nz.ui.vision_models.download(e, .Cover) is .None { nz.ui.cover.download_models(mut e) } }
 
 priv fn start_cover(mut e: nz.ui.Editor) {
     // The agent may have started answering while the models downloaded.

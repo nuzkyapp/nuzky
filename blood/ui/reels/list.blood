@@ -1,0 +1,375 @@
+/// The reels in the timeline's place: the moments found in the long video, to check, reject and make.
+namespace nz.ui.reels.list
+
+pub const PLACE: nz.ui.Place = .Timeline
+
+pub struct State {}
+
+priv const GAP: f32 = 8.0
+/// The narrowest card and what stands beside its words.
+priv const LEAST: f32 = 320.0
+priv const THUMB_W: f32 = 56.0
+priv const THUMB_H: f32 = 100.0
+
+priv const TITLE: nz.ui.kit.Type = nz.ui.kit.Type { weight: .Semibold, line: 18.0 }
+priv const HOOK: nz.ui.kit.Type = nz.ui.kit.Type { line: 18.0, ink: nz.ui.kit.Ink { rgb: 0xf2f2f5, a: 0.9 } }
+priv const WHY: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
+priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, tabular: true, ink: nz.ui.kit.MUTED }
+
+priv const STALE: str = "Its words moved since it was found. Find again proposes it anew."
+
+pub fn shows(e: nz.ui.Editor) -> bool { nz.ui.reels.open(e) }
+
+priv fn me(move m: nz.ui.reels.Msg) -> nz.ui.Msg { nz.ui.reels.me(move m) }
+
+/// The media files of the long video that are missing, as the list of projects counts them.
+priv fn missing(e: nz.ui.Editor) -> u64 {
+    let path: str = if e.snap is .Some(s) { s.path.clone() } else { return 0 }
+    if e.screens.projects.projects is .Some(all) { for p in all { if p.path == path { return p.missing } } }
+    0
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = e.project() else { return }
+    let gone = missing(e)
+    let s: view nz.ui.reels.State = e.screens.reels
+    u.pane("reels", w: .Fill, h: .Fill, clip: true) { mut u =>
+        u.says("Reels from a long video")
+        u.locked("reels-in", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
+            head(e, p, gone, mut u)
+            if gone > 0 {
+                let (is, it, was) = if gone == 1 { ("is", "it", "it was") } else { ("are", "them", "they were") }
+                line(mut u, "missing", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, nz.ui.kit.FG, "${nz.ui.usage.counted(gone, "media file")} $is missing. Put $it back where $was to play and make reels.")
+            }
+            let failed: Option<str> = if s.failed is .Some(why) { .Some(why.clone()) } else { s.here_failed.clone() }
+            if failed is .Some(why) { line(mut u, "failed", nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, nz.ui.kit.DANGER, why) }
+            if p.reel_candidates.is_empty() { none(e, mut u) } else { cards(e, p, mut u) }
+        }
+    }
+}
+
+priv fn line(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, sign: nz.ui.kit.Icon, tint: nz.ui.kit.Ink, ink: nz.ui.kit.Ink, text: str) {
+    u.row(key, w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { left: 12.0, right: 12.0, bottom: 8.0 }) { mut u =>
+        u.col("", w: .Px(14.0), pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(sign, size: 14.0, ink: tint) }
+        u.label(text, size: 12.0, ink: ink, fit: .Wrap)
+    }
+}
+
+/// What was found and how to find it again at the left, what each reel gets and Make at the right; in a narrow pane the right
+/// part goes on in a second row instead of running past the edge.
+priv fn head(e: nz.ui.Editor, p: nz.model.Project, gone: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let n = p.reel_candidates.len()
+    let picked = nz.ui.reels.picked(e).len()
+    let room = if u.place_of("head") is .Some(r) { r.w - 24.0 } else { 2000.0 }
+    let two = n > 0 && u.room_of("reels-found", 300.0) + 8.0 + u.room_of("reels-make", 560.0) > room
+    let blocker: Option<str> = if gone > 0 { .Some("Put the missing media back first") } else if e.screens.reels.here is .Some(_) { .Some("Wait until Nuzky finishes looking for reels, or stop it") } else { .None }
+    u.col("head", w: .Fill, min_h: 44.0, gap: 6.0, pad: nz.ui.kit.pad(12.0, 8.0)) { mut u =>
+        u.row("first", w: .Fill, min_h: 28.0, align: .Center) { mut u =>
+            u.row("reels-found", w: .Hug, gap: 8.0, align: .Center) { mut u => found(e, n, picked, mut u) }
+            u.space()
+            if n > 0 && !two { u.row("reels-make", w: .Hug, gap: 8.0, align: .Center) { mut u => making(e, picked, blocker, mut u) } }
+        }
+        if two { u.row("second", w: .Fill, align: .Center) { mut u => u.space(); u.row("reels-make", w: .Hug, gap: 8.0, align: .Center) { mut u => making(e, picked, blocker, mut u) } } }
+    }
+}
+
+priv fn found(e: nz.ui.Editor, n: u64, picked: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.label("Reels", weight: .Semibold, heading: true)
+    if n == 0 { return }
+    u.label("$n${if picked > 0 { " · $picked checked" } else { "" }}", ink: nz.ui.kit.MUTED, tabular: true)
+    if e.screens.reels.here is .Some(_) { search(e, mut u, 260.0) }
+    else if e.screens.reels.finding { u.row("finding", gap: 6.0, align: .Center) { mut u => u.spinner(14.0); u.label("Finding reels…", size: 12.0, ink: nz.ui.kit.MUTED) } }
+    else { again(e, mut u) }
+}
+
+/// How far finding reels without an AI is, with Stop, which works while an AI edits too.
+priv fn search(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    let .Some(h) = e.screens.reels.here else { return }
+    let first = h.stage is .Transcript
+    let what = if first { "Transcribing the video first" } else { "Finding reels" }
+    let (progress, phase): (f64, str) = if h.job is .Some(id) { if e.job(id) is .Some(j) { (j.progress.to_f64(), if first { (j.phase ?? what).clone() } else { what.clone() }) } else { (0.0, what.clone()) } } else { (0.0, what.clone()) }
+    far(mut u, "search", w, phase, what, progress, "stop-finding", "Stop looking. The reels stay as they are.", me(.StopHere), true)
+}
+
+/// What a job does and how far it is over its bar, with Stop.
+priv fn far(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, w: f32, says: str, name: str, progress: f64, stop: str, tip: str, move msg: nz.ui.Msg, always: bool) {
+    u.row(key, w: .Px(w), gap: 8.0, align: .Center) { mut u =>
+        u.col("far", w: .Fill, gap: 4.0) { mut u =>
+            u.label("$says${if progress > 0.0 { " · ${nz.ui.time.round(progress * 100.0)}%" } else { "" }}", size: 12.0, tabular: true, fit: .Cut)
+            u.progress("bar", name, progress)
+        }
+        let look = nz.ui.kit.ButtonSpec { pill: true, h: 24.0, size: 12.0, side: .Some(10.0), tip: tip.clone() }
+        if always { u.unlocked { mut u => u.button(stop, "Stop", msg.clone(), look) } } else { u.button(stop, "Stop", msg.clone(), look) }
+    }
+}
+
+/// Whether one of the AI panel's agents can be asked; true until they are read.
+priv fn has_ai(e: nz.ui.Editor) -> bool { e.screens.agent.agents is .None || nz.ui.agent.any(e) }
+
+/// The ways to have an AI find reels, for who has none here yet.
+priv fn ai_ways() -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    [
+        nz.ui.kit.item<nz.ui.Msg>("ChatGPT account…", me(.OpenChatGpt), icon: .Some(nz.ui.icons.SPARKLES)),
+        nz.ui.kit.item<nz.ui.Msg>("Connect an agent in a terminal…", .Do(.OpenSettings { pane: .Some(.Ai), target: .Some("agents") }), icon: .Some(nz.ui.icons.PLUG)),
+        nz.ui.kit.item<nz.ui.Msg>("Look for Claude Code and Codex again", nz.ui.agent.me(.Look), icon: .Some(nz.ui.icons.REFRESH_CW)),
+    ]
+}
+
+/// Find again, by the AI when there is one, and a menu with the other way.
+priv fn again(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ai = has_ai(e)
+    let (asked, here) = (nz.ui.reels.find_blocked(e), nz.ui.reels.here_blocked(e))
+    u.row("again", align: .Center) { mut u =>
+        u.button("find-again", "Find again", if ai { me(.Find) } else { me(.FindHere) }, nz.ui.kit.ButtonSpec {
+            look: .Words, h: 28.0, side: .Some(8.0), size: 12.0, icon: .Some(if ai { nz.ui.icons.SPARKLES } else { nz.ui.icons.AUDIO_LINES }), icon_size: 14.0
+            off: if ai { asked.clone() } else { here.clone() }, tip: "${if ai { "Ask your AI again" } else { "Look again on this computer" }}. Reels not made yet are replaced."
+        })
+        let ways = "Other ways to find reels"
+        if u.opener("other-ways", "", nz.ui.kit.ButtonSpec { look: .Ghost, w: .Px(24.0), h: 28.0, side: .Some(0.0), icon: .Some(nz.ui.icons.CHEVRON_DOWN), icon_size: 14.0, name: ways.clone(), tip: ways.clone(), end: true }) {
+            let items = if ai { [
+                nz.ui.kit.item<nz.ui.Msg>("With your AI", me(.Find), icon: .Some(nz.ui.icons.SPARKLES), off: asked),
+                nz.ui.kit.item<nz.ui.Msg>("Without AI, on this computer", me(.FindHere), icon: .Some(nz.ui.icons.AUDIO_LINES), off: here),
+            ].to_vec() } else { ai_ways() }
+            u.menu("Find reels again", move items, 260.0)
+        }
+    }
+}
+
+/// What each reel gets, how it fills 9:16, and Make.
+priv fn making(e: nz.ui.Editor, picked: u64, blocker: Option<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    finish(e, mut u)
+    u.label("9:16", size: 12.0, ink: nz.ui.kit.MUTED)
+    let options: Vec<nz.ui.kit.Opt> = [
+        nz.ui.kit.Opt { id: "crop", label: "Center crop", tip: "The middle of the picture fills the frame; its sides are cut off" },
+        nz.ui.kit.Opt { id: "blur", label: "Blurred background", tip: "The whole picture, over a blurred copy of it" },
+    ]
+    u.segments("reel-framing", "How the reels fill 9:16", if nz.ui.reels.framing(e) is .Blur { "blur" } else { "crop" }, options, w: .Px(248.0)) { id => me(.Framing { to: if id == "blur" { .Blur } else { .Crop } }) }
+    let running: Option<(str, f64)> = if e.screens.reels.job is .Some(id) { if e.job(id) is .Some(j) && j.status == "running" { .Some(((j.phase ?? "Making reels").clone(), j.progress.to_f64())) } else { .None } } else { .None }
+    if running is .Some((phase, progress)) { far(mut u, "making", 260.0, phase, "Making reels", progress, "stop-making", "Stop. Reels made so far are removed.", me(.StopMaking), false); return }
+    let off: Option<str> = if blocker is .Some(why) { .Some(why.clone()) } else if picked == 0 { .Some("Check the reels to make") } else { .None }
+    u.button("make-reels", if picked > 0 { "Make ${nz.ui.usage.counted(picked, "reel")}" } else { "Make reels" }, me(.Make), look: .Primary, pill: true, off: off)
+}
+
+/// What each reel gets once made, as a menu of steps to turn on and off.
+priv fn finish(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let f = nz.ui.reels.finish(e)
+    let on: u64 = 0
+    for one in [f.clean, f.captions, f.zooms] { if one { on += 1 } }
+    let says = if on == 3 { "all" } else { "$on of 3" }
+    let look = nz.ui.kit.Type { size: 12.0, weight: .Medium }
+    let w = std.f32.ceil((u.width_of("Each reel gets", look) + u.width_of(" $says", nz.ui.kit.Type { tabular: true, ..look }) + 24.0 + 6.0 + 14.0) * 2.0) / 2.0
+    let over = u.is_over("each-reel") && !u.is_locked()
+    let lay = nz.ui.kit.Lay { w: .Px(w), h: .Px(28.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(if over { 0.14 } else { 0.09 }), line: nz.ui.kit.white(0.07), shine: nz.ui.kit.white(0.07), dim: if u.is_locked() { 0.4 } else { 1.0 } }
+    let open = u.press_menu("each-reel", "Each reel gets $says", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "What each reel gets once made" }) { mut u =>
+        u.row("words", nz.ui.kit.Lay {}) { mut u => u.label("Each reel gets", look); u.label(" $says", nz.ui.kit.Type { ink: nz.ui.kit.MUTED, tabular: true, ..look }) }
+        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: nz.ui.kit.MUTED)
+    }
+    if open {
+        u.menu("Each reel gets", [
+            nz.ui.kit.choice<nz.ui.Msg>("Remove retakes and fillers", f.clean, me(.Finish { step: .Clean })),
+            nz.ui.kit.choice<nz.ui.Msg>("Captions in your style", f.captions, me(.Finish { step: .Captions })),
+            nz.ui.kit.choice<nz.ui.Msg>("Zooms on what is said with emphasis", f.zooms, me(.Finish { step: .Zooms })),
+        ], 260.0)
+    }
+}
+
+/// A reel as its card says it. Found without an AI, a reel is named by the words it opens with, so they stand there once.
+struct Said { named: bool, hook: u64, why: u64, stale: bool }
+
+priv fn lines(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, look: nz.ui.kit.Type, w: f32, most: u64) -> u64 { std.num.clamp<u64>(u.lines(text, look, w), 1, most) }
+
+/// What stands at the right of a card's first row.
+priv fn length_w(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.ReelCandidate) -> f32 { std.f32.ceil(u.width_of(nz.ui.time.format_duration(c.duration_us), SMALL)) + (if c.duration_us > nz.ui.reel_rules.LIMIT_US { 16.0 } else { 0.0 }) }
+
+priv fn title_w(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.ReelCandidate, w: f32) -> f32 { w - length_w(mut u, c) - 8.0 - (if c.status is .Rejected { 0.0 } else { 24.0 }) }
+
+priv fn measure(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.ReelCandidate, stale: bool, w: f32) -> (Said, f32) {
+    let start = if c.title.ends_with("…") { "${c.title[0..c.title.len() - "…".len()]}" } else { c.title.clone() }
+    let named = c.hook.starts_with(start)
+    let hook = if named { lines(mut u, "“${c.hook}”", TITLE, title_w(mut u, c, w), 3) } else { lines(mut u, "“${c.hook}”", HOOK, w, 2) }
+    let why = if stale { u.lines(STALE, WHY, w - 18.0) } else if c.why == "" { 0 } else { lines(mut u, c.why, WHY, w, 2) }
+    let first: f32 = if named { hook.to_f32() * 18.0 } else { 18.0 }
+    let h = first + (if named { 0.0 } else { 4.0 + hook.to_f32() * 18.0 }) + (if why > 0 { 4.0 + why.to_f32() * 16.0 } else { 0.0 }) + 4.0 + 28.0
+    (Said { named, hook, why, stale }, std.num.max<f32>(THUMB_H, h) + 20.0)
+}
+
+/// The cards are one tab stop: arrows move between them and show each in the preview.
+priv fn cards(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let order = nz.ui.reel_rules.best_first(p)
+    let n = order.len()
+    let all = if u.place_of("reel-cards") is .Some(r) { r.w } else { 0.0 }
+    u.scroll("reel-cards", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, bottom: 8.0 } }, true) { mut u =>
+        if all <= 0.0 { return }
+        let (columns, w) = nz.ui.kit.columns(all - 16.0, LEAST, GAP)
+        let inner = w - 20.0 - THUMB_W - 12.0
+        let words = nz.ui.reels.words(e)
+        let said: Vec<Said> = []
+        let rows: Vec<f32> = []
+        let at: u64 = 0
+        for i in 0..n {
+            let c: view nz.model.ReelCandidate = p.reel_candidates[order[i]]
+            if e.screens.reels.current == .Some(c.id.clone()) { at = i }
+            let (one, h) = measure(mut u, c, nz.ui.reel_rules.moved(c, words), inner)
+            said.push(move one)
+            if i % columns == 0 { rows.push(h) } else { let last = rows.len() - 1; rows[last] = std.num.max<f32>(rows[last], h) }
+        }
+        let heights: Vec<f32> = [rows[r] + (if r + 1 < rows.len() { GAP } else { 0.0 }) for r in 0..rows.len()]
+        u.long_list("reel-rows", heights, 0.0) { mut u, r =>
+            u.row("reel-row-$r", w: .Fill, h: .Px(heights[r]), gap: GAP) { mut u =>
+                for i in r * columns..std.num.min<u64>(n, (r + 1) * columns) {
+                    let c: view nz.model.ReelCandidate = p.reel_candidates[order[i]]
+                    card(e, mut u, c, said[i], i == at && e.screens.reels.current == .Some(c.id.clone()), nz.ui.kit.Cell { at: i, per_row: columns, of: n }, i == at, w, rows[r], inner)
+                }
+            }
+        }
+    }
+}
+
+priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.ReelCandidate, s: Said, on: bool, cell: nz.ui.kit.Cell, home: bool, w: f32, h: f32, inner: f32) {
+    let id = c.id.clone()
+    let key = "reel-$id"
+    let (made, rejected, picked) = (c.status is .Made, c.status is .Rejected, c.status is .Picked)
+    let name = "${c.title}, ${nz.ui.time.format_duration(c.duration_us)}${if made { ", made" } else if rejected { ", rejected" } else if picked { ", checked" } else { "" }}"
+    let line = if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if u.is_over(key) { 0.16 } else { 0.06 }) }
+    let lay = nz.ui.kit.Lay { w: .Px(w), h: .Px(h), radius: 12.0, gap: 12.0, pad: nz.ui.kit.pad(10.0, 10.0), fill: if on { nz.ui.kit.RAISED } else { nz.ui.kit.white(0.055) }, line, line_w: if on { 2.0 } else { 1.0 } }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), group: u.child_group("reel-card"), home, cell: .Some(cell), ring: 3.0, focused: .Some(me(.Choose { id: id.clone() })) }
+    let show = me(.Choose { id: id.clone() })
+    let lock = u.is_locked()
+    u.unlocked { mut u =>
+        u.card(key, name, lay, move how, show.clone(), { t => if t.kind is .Down { .. } { .Some(show.clone()) } else { .None } }, { p => key_of(p, id, c.status, lock) }, { _x, _y => show.clone() }) { mut u =>
+            u.stack("reel-thumb", w: .Px(THUMB_W), h: .Px(THUMB_H)) { mut u =>
+                u.dashed("edge", THUMB_W, THUMB_H, 7.0, nz.ui.kit.white(0.15))
+                u.col("in", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.FILM, size: 14.0, ink: nz.ui.kit.MUTED) }
+            }
+            u.locked("reel-words", e.lock(), nz.ui.kit.Lay { w: .Px(inner), h: .Fill, gap: 4.0, dim: if rejected { 0.45 } else { 1.0 } }) { mut u => about(mut u, c, s, inner) }
+        }
+    }
+}
+
+/// What a card says, from its title down to what can be done with it.
+priv fn about(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.ReelCandidate, s: Said, w: f32) {
+    let id = c.id.clone()
+    let (made, rejected) = (c.status is .Made, c.status is .Rejected)
+    let long = c.duration_us > nz.ui.reel_rules.LIMIT_US
+    let score = nz.ui.time.round(c.score.to_f64() * 100.0)
+    let wide = title_w(mut u, c, w)
+    u.row("reel-first", w: .Fill, gap: 8.0, align: if s.named { .Start } else { .Center }) { mut u =>
+        if made { u.icon(nz.ui.icons.CHECK, size: 16.0, ink: nz.ui.kit.OK) }
+        else if !rejected {
+            u.checkbox("check-$id", "Make “${c.title}”", c.status is .Picked && !s.stale, me(.Status { id: id.clone(), to: if c.status is .Picked { .Proposed } else { .Picked } }), bare: true, off: if s.stale { .Some("Its words moved since it was found") } else { .None })
+        }
+        u.col("reel-title", w: .Px(wide), h: .Px(if s.named { s.hook.to_f32() * 18.0 } else { 18.0 })) { mut u =>
+            if s.named { u.two_inks("“${c.hook}”", "", s.hook, wide, TITLE, nz.ui.kit.FG) } else { u.label(c.title, nz.ui.kit.Type { fit: .Cut, ..TITLE }); u.tip(c.title) }
+        }
+        u.space()
+        u.row("reel-length", h: .Px(18.0), gap: 4.0, align: .Center) { mut u =>
+            if long { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 12.0, ink: nz.ui.kit.WARN) }
+            u.label(nz.ui.time.format_duration(c.duration_us), nz.ui.kit.Type { ink: if long { nz.ui.kit.WARN } else { nz.ui.kit.MUTED }, ..SMALL })
+            u.tip(if long { "Longer than 60 s once cut. Trim it, or make it anyway." } else { "How long the reel is once cut" })
+        }
+    }
+    if !s.named { u.two_inks("“${c.hook}”", "", s.hook, w, HOOK, HOOK.ink) }
+    if s.stale {
+        u.row("reel-stale", w: .Fill, gap: 6.0) { mut u =>
+            u.col("", w: .Px(12.0), pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 12.0, ink: nz.ui.kit.WARN) }
+            u.label(STALE, nz.ui.kit.Type { ink: nz.ui.kit.FG, fit: .Wrap, ..WHY })
+        }
+    } else if s.why > 0 { u.two_inks(c.why, "", s.why, w, WHY, WHY.ink) }
+    u.space_down()
+    u.row("reel-foot", w: .Fill, h: .Px(28.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+        if made {
+            u.label("Made", SMALL)
+            if c.project_path is .Some(path) { u.tip(path) }
+            u.space()
+            // A made reel opens even while the AI edits; switching asks about its changes first.
+            u.unlocked { mut u =>
+                u.button("open-$id", "Open", me(.Open { id: id.clone(), exporting: false }), pill: true, h: 24.0, size: 12.0, side: .Some(10.0))
+                u.button("export-$id", "Export…", me(.Open { id: id.clone(), exporting: true }), pill: true, h: 24.0, size: 12.0, side: .Some(10.0), tip: "Open it with Export on Reels & TikTok")
+            }
+            return
+        }
+        u.row("reel-score", gap: 6.0, align: .Center) { mut u =>
+            u.bars(if c.score >= 0.75 { 3 } else if c.score >= 0.5 { 2 } else { 1 })
+            u.label("$score", SMALL)
+            if rejected { u.label("· Rejected", SMALL) }
+        }
+        u.tip("Score $score of 100: how well it should work on its own")
+        u.space()
+        u.button("reject-$id", if rejected { "Restore" } else { "Reject" }, me(.Status { id: id.clone(), to: if rejected { .Proposed } else { .Rejected } }), look: .Ghost, h: 24.0, size: 12.0, side: .Some(8.0))
+    }
+}
+
+/// The keys of a card: Space plays the reel, Enter checks it, restores it or opens the made one, Delete rejects or restores it,
+/// Ctrl+A checks every proposed one and Ctrl+E exports the made one.
+priv fn key_of(p: nz.ui.keys.Press, id: str, status: nz.model.ReelStatus, _lock: bool) -> Option<nz.ui.Msg> {
+    let mod = p.mods.cmd || p.mods.ctrl
+    let (made, rejected) = (status is .Made, status is .Rejected)
+    match p.key {
+        .Space => .Some(me(.Toggle))
+        .Enter => if mod { .None } else if made { .Some(me(.Open { id: id.clone(), exporting: false })) } else { .Some(me(.Status { id: id.clone(), to: if rejected || status is .Picked { .Proposed } else { .Picked } })) }
+        .Delete | .Backspace => if made { .Some(.Do(.Nothing)) } else { .Some(me(.Status { id: id.clone(), to: if rejected { .Proposed } else { .Rejected } })) }
+        .Char { ch } => if ch == 32 { .Some(me(.Toggle)) } else if mod && (ch == 97 || ch == 65) { .Some(me(.PickAll)) } else if mod && made && (ch == 101 || ch == 69) { .Some(me(.Open { id: id.clone(), exporting: true })) } else { .None }
+        _ => .None
+    }
+}
+
+@inline
+priv fn empty(mut u: nz.ui.kit.Ui<nz.ui.Msg>, sign: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)>, title: str, text: str, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col("no-reels", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u =>
+        u.col("says", w: .Px(440.0), gap: 4.0, align: .Center, pad: nz.ui.kit.pad(16.0, 24.0)) { mut u =>
+            if sign is .Some((icon, ink)) { u.icon(icon, size: 20.0, ink: ink) } else { u.spinner(20.0) }
+            u.col("title", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.label(title, size: 15.0, weight: .Semibold, side: .Center, fit: .Wrap) }
+            u.label(text, ink: nz.ui.kit.MUTED, side: .Center, fit: .Wrap)
+            u.row("actions", w: .Hug, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => actions(mut u) }
+        }
+    }
+}
+
+priv fn with_ai(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.button("find-reels", "Find reels", me(.Find), look: .Primary, pill: true, icon: .Some(nz.ui.icons.SPARKLES), off: nz.ui.reels.find_blocked(e))
+}
+
+/// `first`: it is the way here, as there is no AI.
+priv fn without(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, first: bool) {
+    let tip = if nz.ui.reels.untranscribed(e) { "Transcribes the video first" } else { "" }
+    u.button(if first { "find-reels" } else { "find-here" }, if first { "Find reels" } else { "Find without AI" }, me(.FindHere), nz.ui.kit.ButtonSpec { look: if first { .Primary } else { .Secondary }, pill: true, icon: .Some(nz.ui.icons.AUDIO_LINES), off: nz.ui.reels.here_blocked(e), tip })
+}
+
+priv fn use_ai(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if u.opener("use-ai", "Use an AI", pill: true, after: .Some(nz.ui.icons.CHEVRON_DOWN), after_size: .Some(14.0), after_ink: .Some(nz.ui.kit.MUTED), end: true) { u.menu("Use an AI", ai_ways(), 260.0) }
+}
+
+/// What to do while there are no reels: find them, wait for whoever looks, or why nothing was found.
+priv fn none(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.reels.State = e.screens.reels
+    let ai = has_ai(e)
+    let quiet: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)> = .Some((nz.ui.icons.GALLERY_VERTICAL_END, nz.ui.kit.MUTED))
+    if s.finding { empty(mut u, .None, "Finding reels", "Your AI is reading the transcript. Reels show up here as soon as it proposes them.") { mut _u => }; return }
+    if s.here is .Some(h) {
+        let first = h.stage is .Transcript
+        empty(mut u, .None, if first { "Transcribing the video" } else { "Finding reels" }, if first { "Nuzky needs the words first, then it looks for reels in them. You can go on editing meanwhile." } else { "Nuzky is going through the words and the sound of the video." }) { mut u => search(e, mut u, 300.0) }
+        return
+    }
+    let items = e.screens.agent.items.len()
+    let broke = items > 0 && e.screens.agent.items[items - 1] is .Error(_)
+    if s.searched == .Some(.Ai) && broke && ai {
+        empty(mut u, .Some((nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER)), "The AI stopped before finding reels", "The AI panel says why and what to do next. Nuzky can also look without it.") { mut u => with_ai(e, mut u); without(e, mut u, false) }
+        return
+    }
+    if s.searched == .Some(.Ai) && ai {
+        empty(mut u, quiet, "No reels found", "Your AI found no moment that works on its own. Tell it in the AI panel what to look for, such as “3 tips, 30 s each”.") { mut u =>
+            u.button("open-ai", "Open the AI panel", me(.OpenAi), pill: true)
+            without(e, mut u, false)
+        }
+        return
+    }
+    if s.searched == .Some(.Here) {
+        empty(mut u, quiet, "No reels found", "Nuzky found no stretch of 15 to 60 seconds that starts and ends cleanly. An AI understands what is said, so it may still find some.") { mut u => if ai { with_ai(e, mut u) } else { use_ai(mut u) } }
+        return
+    }
+    if !ai {
+        empty(mut u, quiet, "No reels yet", "Nuzky picks moments on this computer by how they start, end and sound, and you choose which to make. An AI picks better: it understands what is said and names each reel.") { mut u => without(e, mut u, true); use_ai(mut u) }
+        return
+    }
+    empty(mut u, quiet, "No reels yet", "Your AI understands what is said, picks the moments that work on their own and names them. Without it, Nuzky goes only by how they start, end and sound.") { mut u => with_ai(e, mut u); without(e, mut u, false) }
+}

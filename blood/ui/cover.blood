@@ -214,6 +214,7 @@ priv fn switch(mut e: nz.ui.Editor, format: nz.model.ThumbnailFormat) {
     show_frame(mut e)
     e.screens.cover.seen = look(e)
     tell_timeline(mut e)
+    nz.ui.timeline.cover_sync(mut e)
 }
 
 priv fn clear(mut e: nz.ui.Editor) {
@@ -779,6 +780,15 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
         _ => ()
     }
 }
+
+/// Said where the person cannot be cut out.
+pub const CANNOT_CUT_OUT: str = "Cutting out the person doesn't work on this computer"
+
+/// Whether the pointer holds a part.
+pub fn holds(e: nz.ui.Editor) -> bool { e.screens.cover.gesture is .Some(_) }
+
+/// The share of a text of the cover on screen that the person covers, 0 until the person is cut out.
+pub fn covered(e: nz.ui.Editor, at: u64) -> f32 { if e.screens.cover.view is .Some(v) && !v.mask_missing && at < v.hidden.len() { v.hidden[at] } else { 0.0 } }
 
 /// The name of the picture on the canvas.
 pub const CANVAS: str = "cover-canvas"

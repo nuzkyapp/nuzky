@@ -22,6 +22,9 @@ pub struct Screens {
     pub commands: nz.ui.commands.State = nz.ui.commands.State {}
     pub countdown: nz.ui.countdown.State = nz.ui.countdown.State {}
     pub cover: nz.ui.cover.State = nz.ui.cover.State {}
+    pub cover_frames: nz.ui.cover.frames.State = nz.ui.cover.frames.State {}
+    pub cover_inspector: nz.ui.cover.inspector.State = nz.ui.cover.inspector.State {}
+    pub cover_stage: nz.ui.cover.stage.State = nz.ui.cover.stage.State {}
     pub crop_ui: nz.ui.crop_ui.State = nz.ui.crop_ui.State {}
     pub cut_settings: nz.ui.cut_settings.State = nz.ui.cut_settings.State {}
     pub cutting: nz.ui.cutting.State = nz.ui.cutting.State {}
@@ -103,6 +106,9 @@ pub struct Screens {
     pub read_aloud: nz.ui.read_aloud.State = nz.ui.read_aloud.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
     pub reels: nz.ui.reels.State = nz.ui.reels.State {}
+    pub reels_crop_guide: nz.ui.reels.crop_guide.State = nz.ui.reels.crop_guide.State {}
+    pub reels_list: nz.ui.reels.list.State = nz.ui.reels.list.State {}
+    pub reels_trim: nz.ui.reels.trim.State = nz.ui.reels.trim.State {}
     pub reframe: nz.ui.reframe.State = nz.ui.reframe.State {}
     pub said: nz.ui.said.State = nz.ui.said.State {}
     pub saved_layouts: nz.ui.saved_layouts.State = nz.ui.saved_layouts.State {}
@@ -227,6 +233,7 @@ pub enum Msg {
     ReadAloud(nz.ui.read_aloud.Msg)
     Recovery(nz.ui.recovery.Msg)
     Reels(nz.ui.reels.Msg)
+    ReelsTrim(nz.ui.reels.trim.Msg)
     Reframe(nz.ui.reframe.Msg)
     Said(nz.ui.said.Msg)
     SavedLayouts(nz.ui.saved_layouts.Msg)
@@ -347,6 +354,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .ReadAloud(own) => nz.ui.read_aloud.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
         .Reels(own) => nz.ui.reels.update(mut e, move own)
+        .ReelsTrim(own) => nz.ui.reels.trim.update(mut e, move own)
         .Reframe(own) => nz.ui.reframe.update(mut e, move own)
         .Said(own) => nz.ui.said.update(mut e, move own)
         .SavedLayouts(own) => nz.ui.saved_layouts.update(mut e, move own)
@@ -670,16 +678,20 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
         }
         .Frame => {
             if nz.ui.countdown.shows(e) { nz.ui.countdown.draw(e, mut u) }
+            if nz.ui.reels.crop_guide.shows(e) { nz.ui.reels.crop_guide.draw(e, mut u) }
         }
         .Home => {
             if nz.ui.home.shows(e) { nz.ui.home.draw(e, mut u) }
         }
         .Inspector => {
+            if nz.ui.cover.inspector.shows(e) { nz.ui.cover.inspector.draw(e, mut u) }
             if nz.ui.inspector.shows(e) { nz.ui.inspector.draw(e, mut u) }
             if nz.ui.inspector.gallery.shows(e) { nz.ui.inspector.gallery.draw(e, mut u) }
             if nz.ui.inspector.plugin.shows(e) { nz.ui.inspector.plugin.draw(e, mut u) }
         }
         .Instead => {
+            if nz.ui.cover.frames.shows(e) { nz.ui.cover.frames.draw(e, mut u) }
+            if nz.ui.reels.trim.shows(e) { nz.ui.reels.trim.draw(e, mut u) }
             if nz.ui.voiceover.shows(e) { nz.ui.voiceover.draw(e, mut u) }
         }
         .Library => {
@@ -701,6 +713,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.timeline_tip.shows(e) { nz.ui.timeline_tip.draw(e, mut u) }
         }
         .Preview => {
+            if nz.ui.cover.stage.shows(e) { nz.ui.cover.stage.draw(e, mut u) }
             if nz.ui.preview.shows(e) { nz.ui.preview.draw(e, mut u) }
         }
         .Rail => {
@@ -719,6 +732,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.panel.transitions.shows(e) { nz.ui.panel.transitions.draw(e, mut u) }
         }
         .Timeline => {
+            if nz.ui.reels.list.shows(e) { nz.ui.reels.list.draw(e, mut u) }
             if nz.ui.timeline.shows(e) { nz.ui.timeline.draw(e, mut u) }
             if nz.ui.versions.shows(e) { nz.ui.versions.draw(e, mut u) }
         }
@@ -737,16 +751,16 @@ pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
         .Ai => nz.ui.ai.shows(e)
         .Dialog => nz.ui.history.shows(e) || nz.ui.network_media.shows(e) || nz.ui.newer_project.shows(e) || nz.ui.opened_draft.shows(e) || nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e) || nz.ui.share.shows(e) || nz.ui.sound_rights.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.switching.shows(e) || nz.ui.voice_question.shows(e) || nz.ui.youtube.shows(e)
-        .Frame => nz.ui.countdown.shows(e)
+        .Frame => nz.ui.countdown.shows(e) || nz.ui.reels.crop_guide.shows(e)
         .Home => nz.ui.home.shows(e)
-        .Inspector => nz.ui.inspector.shows(e) || nz.ui.inspector.gallery.shows(e) || nz.ui.inspector.plugin.shows(e)
-        .Instead => nz.ui.voiceover.shows(e)
+        .Inspector => nz.ui.cover.inspector.shows(e) || nz.ui.inspector.shows(e) || nz.ui.inspector.gallery.shows(e) || nz.ui.inspector.plugin.shows(e)
+        .Instead => nz.ui.cover.frames.shows(e) || nz.ui.reels.trim.shows(e) || nz.ui.voiceover.shows(e)
         .Library => true
         .Over => nz.ui.agent_cursor.shows(e) || nz.ui.ai.menus.shows(e) || nz.ui.color_picker.shows(e) || nz.ui.cut_settings.shows(e) || nz.ui.dock.shows(e) || nz.ui.drop.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.inspector.text.shows(e) || nz.ui.launcher.shows(e) || nz.ui.preview.menus.shows(e) || nz.ui.quality.shows(e) || nz.ui.sound_sources.shows(e) || nz.ui.timeline_tip.shows(e)
-        .Preview => nz.ui.preview.shows(e)
+        .Preview => nz.ui.cover.stage.shows(e) || nz.ui.preview.shows(e)
         .Rail => true
         .Tab => nz.ui.panel.audio.shows(e) || nz.ui.panel.captions.shows(e) || nz.ui.panel.effects.shows(e) || nz.ui.panel.filters.shows(e) || nz.ui.panel.media.shows(e) || nz.ui.panel.plugins.shows(e) || nz.ui.panel.text.shows(e) || nz.ui.panel.tools.shows(e) || nz.ui.panel.transcript.shows(e) || nz.ui.panel.transitions.shows(e)
-        .Timeline => nz.ui.timeline.shows(e) || nz.ui.versions.shows(e)
+        .Timeline => nz.ui.reels.list.shows(e) || nz.ui.timeline.shows(e) || nz.ui.versions.shows(e)
         .Top => true
         .Window => true
         _ => false

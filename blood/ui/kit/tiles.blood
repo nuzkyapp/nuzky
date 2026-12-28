@@ -219,6 +219,9 @@ pub fn Ui.two_inks<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, tail: s
     }
 }
 
+/// How many lines a text takes in `w` px, for `two_inks`.
+pub fn Ui.lines<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, w: f32) -> u64 { u.wrapped(text, look, w).len() }
+
 /// 1, or 2 for a text wider than `w`.
 pub fn Ui.lines_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32, look: Type) -> u64 { if u.width_of(text, look) > w { 2 } else { 1 } }
 

@@ -1,0 +1,136 @@
+/// The library's place in the cover editor. Until there is a cover, Make it with AI leads: the agent picks the frame and writes
+/// the hook. Then Pick for me and the frames it found.
+namespace nz.ui.cover.frames
+
+pub const PLACE: nz.ui.Place = .Instead
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { nz.ui.cover.open(e) }
+
+priv fn me(move m: nz.ui.cover.Msg) -> nz.ui.Msg { nz.ui.cover.me(move m) }
+priv const NOTE: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    // Either cover: the AI makes both, so it no longer leads once one is made by hand.
+    let made = e.project() is .Some(p) && !p.thumbnails.is_empty()
+    u.pane("cover-frames", w: .Fill, h: .Fill, clip: true) { mut u =>
+        u.says("Cover frames")
+        u.row("frames-head", w: .Fill, h: .Px(47.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 16.0, right: 8.0 }) { mut u =>
+            u.label("Frames", weight: .Semibold, heading: true)
+            u.space()
+            if made { u.locked("again", e.lock(), nz.ui.kit.Lay {}) { mut u => with_ai(e, mut u, false) } }
+        }
+        u.shape("frames-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        let wide: f32 = if u.place_of("frames-scroll") is .Some(r) { r.w } else { 0.0 }
+        let bar = u.gutter("frames-scroll")
+        u.scroll("frames-scroll", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 12.0, right: 16.0 + bar, bottom: 16.0, left: 16.0 } }, false) { mut u =>
+            u.locked("frames", e.lock(), nz.ui.kit.Lay { w: .Fill, gap: 12.0 }) { mut u => inside(e, mut u, made, wide - 32.0 - bar) }
+        }
+    }
+}
+
+priv fn with_ai(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, first: bool) {
+    let look = if first { nz.ui.kit.ButtonSpec { look: .Primary, w: .Fill, icon: .Some(nz.ui.icons.SPARKLES) } } else { nz.ui.kit.ButtonSpec { look: .Words, h: 28.0, gap: 4.0, side: .Some(8.0), size: 12.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0 } }
+    look.off = nz.ui.agent.cover_blocked(e)
+    look.tip = "Your AI agent picks the frame, writes the hook and places it"
+    u.button("make-cover-ai", "Make it with AI", nz.ui.agent.me(.MakeCover), look)
+}
+
+/// The job shown here: picking a frame, or the download of the models the AI waits for.
+priv fn working(e: nz.ui.Editor) -> Option<view nz.app.api.JobEvent> from { e } {
+    for i in 0..e.jobs.len() {
+        let id: Option<str> = .Some(e.jobs[i].id.clone())
+        if e.jobs[i].status == "running" && (id == e.screens.cover.pick_job || waits(e) && id == e.screens.cover.models_job) { return .Some(e.jobs[i]) }
+    }
+    .None
+}
+
+priv fn waits(e: nz.ui.Editor) -> bool { e.screens.agent.cover_waits is .Some(_) }
+
+priv fn inside(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, made: bool, room: f32) {
+    let s: view nz.ui.cover.State = e.screens.cover
+    let found = nz.ui.cover.candidates(e)
+    let job = working(e)
+    if job is .Some(j) {
+        u.col("picking", w: .Fill, gap: 8.0) { mut u =>
+            u.row("says", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.label("${j.phase ?? j.label}${if j.progress > 0.0 { " · ${nz.ui.time.round(j.progress.to_f64() * 100.0)}%" } else { "" }}", size: 12.0, tabular: true, fit: .Cut)
+                u.button("stop-picking", "Stop", me(.Stop { job: j.id.clone() }), pill: true, h: 24.0, size: 12.0, side: .Some(10.0))
+            }
+            u.progress("bar", j.label, j.progress.to_f64())
+            if waits(e) { u.label("Then the AI makes the cover.", NOTE) }
+        }
+    } else {
+        let image = nz.ui.cover.made(e, s.format) is .Some(t) && t.image is .Some(_)
+        let models = nz.ui.cover.models(e)
+        u.col("ways", w: .Fill, gap: 6.0) { mut u =>
+            if !made {
+                with_ai(e, mut u, true)
+                let why: str = nz.ui.agent.cover_blocked(e) ?? "Picks the frame and writes the hook from what is said in the video."
+                u.col("about-ai", w: .Fill, pad: nz.ui.kit.Edges { bottom: 6.0 }) { mut u => u.label(why, NOTE) }
+            }
+            // Prominent once there is a cover, until it has found frames; then picking again is the rarer step.
+            let leads = made && found is .None && !image
+            let off: Option<str> = if models is .Some(m) && m.unavailable is .Some(_) { .Some("Finding faces doesn't work on this computer. Click the timeline to choose a frame.") } else { .None }
+            u.button("pick-frame", if found is .Some(_) { "Pick again" } else { "Pick for me" }, me(.PickFrame { format: s.format }), look: if leads { .Primary } else { .Secondary }, w: .Fill, icon: .Some(nz.ui.icons.SCAN_FACE), off: off)
+            if image { u.label("The cover is an image. Choosing a frame replaces it.", NOTE) } else if found is .None { u.label("Finds frames with open eyes and a sharp face.", NOTE) }
+            if models is .Some(m) && !m.downloaded && m.unavailable is .None { u.label("First use downloads the cover models (${m.size_mb} MB).", NOTE) }
+        }
+    }
+    if s.failed is .Some(why) && job is .None {
+        u.col("cover-failed", w: .Fill, gap: 8.0) { mut u =>
+            u.row("why", w: .Fill, gap: 6.0) { mut u =>
+                u.col("", w: .Px(14.0), pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+                u.label(why, nz.ui.kit.Type { ink: nz.ui.kit.DANGER, ..NOTE })
+            }
+            if s.damaged { u.button("models-again", "Download again", me(.Models), pill: true, h: 24.0, size: 12.0, side: .Some(10.0)) }
+        }
+    }
+    if found is .Some(all) {
+        let faces = false
+        for c in all { if c.face { faces = true } }
+        if !faces { u.label(nz.ui.cover_parts.NO_FACE, NOTE) }
+        if s.kept == .Some(s.format) { u.label("Kept the frame you chose. The best one is first.", NOTE) }
+        if room > 0.0 { grid(e, mut u, all, room) }
+    }
+}
+
+priv fn grid(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, all: Vec<nz.app.cover.CoverCandidate>, room: f32) {
+    let .Some(p) = e.project() else { return }
+    let format = e.screens.cover.format
+    let time: Option<i64> = if nz.ui.cover.shown(e, format) is .Some((t, _)) { .Some(t.time_us) } else { .None }
+    let near = 500_000.0 / p.canvas.fps.to_f64()
+    let current: Option<u64> = .None
+    for i in 0..all.len() { if current is .None && time is .Some(at) && (all[i].time_us - at).abs().to_f64() < near { current = .Some(i) } }
+    let (columns, w) = nz.ui.kit.columns(room, 96.0, 8.0)
+    let h = (w - 2.0) * p.canvas.height.to_f32() / p.canvas.width.to_f32() + 2.0
+    u.col("cover-grid", w: .Fill, gap: 12.0) { mut u =>
+        for r in 0..(all.len() + columns - 1) / columns {
+            u.row("row-$r", w: .Fill, gap: 8.0) { mut u =>
+                for i in r * columns..std.num.min<u64>(all.len(), (r + 1) * columns) {
+                    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(current == .Some(i)), tip: nz.ui.cover.says(all[i], format), home: i == (current ?? 0), cell: .Some(nz.ui.kit.Cell { at: i, per_row: columns, of: all.len() }), group: u.child_group("candidate"), axis: .Col, ring_radius: .Some(10.0) }
+                    tile(mut u, all[i], nz.ui.cover_parts.reason(all[i], format), current == .Some(i), w, h, move how)
+                }
+            }
+        }
+    }
+}
+
+priv fn tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.app.cover.CoverCandidate, reason: str, chosen: bool, w: f32, h: f32, move how: nz.ui.kit.Hit<nz.ui.Msg>) {
+    let key = "candidate-${c.time_us}"
+    let over = u.is_over(key) && !u.is_locked()
+    let time = nz.ui.time.format_time(c.time_us)
+    u.press(key, "$time, $reason", nz.ui.kit.Lay { w: .Px(w), h: .Px(h + 18.0), gap: 4.0, radius: 10.0 }, move how, me(.Candidate { time_us: c.time_us })) { mut u =>
+        u.stack("still", w: .Px(w), h: .Px(h), radius: 10.0, fill: nz.ui.kit.BG, clip: true) { mut u =>
+            u.at("picture-at", 1.0, 1.0) { mut u => u.stack("in", w: .Px(w - 2.0), h: .Px(h - 2.0), radius: 9.0, clip: true) { mut u => u.cropped("picture", nz.ui.cover.still(c.time_us), w - 2.0, h - 2.0) } }
+            if chosen { u.outline(-1.0, -1.0, w + 2.0, h + 2.0, nz.ui.kit.ACCENT, 2.0, 11.0) } else { u.outline(0.0, 0.0, w, h, nz.ui.kit.white(if over { 0.3 } else { 0.08 }), 1.0, 10.0) }
+            let look = nz.ui.kit.Type { size: 11.0, line: 16.0, tabular: true }
+            let short = "${time[0..time.len() - 1]}"
+            let tw = std.f32.ceil(u.width_of(short, look)) + 8.0
+            u.at("time-at", w - 5.0 - tw, h - 5.0 - 16.0) { mut u => u.veiled("time", w: .Px(tw), h: .Px(16.0), radius: 4.0, fill: nz.ui.kit.black(0.6), align: .Center, justify: .Center) { mut u => u.label(short, look) } }
+            if chosen { u.at("check-at", w - 5.0 - 16.0, 5.0) { mut u => u.row("check", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.ACCENT_STRONG, align: .Center, justify: .Center, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.tick(11.0, 3.0, nz.ui.kit.white(1.0)) } } }
+        }
+        u.label(reason, size: 11.0, line: 14.0, ink: if chosen { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, fit: .Cut)
+    }
+}

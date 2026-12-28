@@ -84,6 +84,8 @@ pub enum Msg {
     Back { path: str, name: str }
     /// Shows the reels of a project just made of a long video, with the keyboard on Find reels.
     OpenToFind
+    OpenAi
+    OpenChatGpt
     /// A word of the trim pane: a click plays from it, with `extend` the nearer end of the reel goes to it.
     Word { at: u64, extend: bool }
     /// Another word for the keyboard, one further or back, or the reel's first or last.
@@ -131,6 +133,7 @@ fn enter(mut e: nz.ui.Editor) {
     // Says whether media files of the video are missing.
     nz.ui.projects.refresh(mut e)
     nz.ui.speech.read_view(mut e)
+    if e.screens.agent.agents is .None { nz.ui.agent.look(mut e) }
 }
 
 fn leave(mut e: nz.ui.Editor) {
@@ -358,7 +361,10 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         }
         .Back { path, name } => nz.ui.opening.open(mut e, path, name, .None, .Some(.Do(.Deliver { what: .Reels })))
         .OpenToFind => { e.deliver(.Reels); if open(e) { e.cmds.focus("find-reels") } }
+        .OpenAi => nz.ui.dock.open(mut e)
+        .OpenChatGpt => nz.ui.chatgpt.open(mut e)
         .Word { at, extend } => {
+            e.cmds.focus("reel-text-keys")
             e.screens.reels.caret = .Some(at)
             if !extend { if word_at(e, at) is .Some(w) { e.seek(w.0) }; return }
             let .Some((from, to)) = bounds(e) else { return }

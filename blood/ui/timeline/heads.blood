@@ -27,12 +27,16 @@ priv fn frame_gone(p: nz.model.Project) -> bool {
 
 priv const COVER_PICTURE: str = "timeline-cover"
 
-/// Asks for the cover once the project settled, drawn by the engine as in the export. While the cover's editor is open it
-/// waits, so the two do not take turns decoding their frames.
+/// Asks for the cover once the project settled, drawn by the engine as in the export. While the cover's editor shows the other
+/// format it waits, so the two do not take turns decoding their frames.
 fn cover_sync(mut e: nz.ui.Editor) {
     let wants = ""
-    if e.snap is .Some(s) { if cover_format(s.project) is .Some(f) { if !(e.deliverable is .Cover) { wants = "${s.session_epoch}:${s.revision}:$f" } } }
-    if e.deliverable is .Cover || wants == e.screens.timeline.cover.wants { return }
+    if e.snap is .Some(s) { if cover_format(s.project) is .Some(f) {
+        if e.deliverable is .Cover && e.screens.cover.format != f { return }
+        // A finished cut-out changes the cover, and so does an effect that starts or stops drawing.
+        wants = "${s.session_epoch}:${s.revision}:$f:${e.screens.cover.masks}:${nz.ui.effect_issues.version(e)}"
+    } }
+    if wants == e.screens.timeline.cover.wants { return }
     e.screens.timeline.cover.wants = wants.clone()
     e.screens.timeline.cover.serial += 1
     if wants == "" { e.screens.timeline.cover.shows = false; return }
