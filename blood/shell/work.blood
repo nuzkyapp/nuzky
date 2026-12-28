@@ -1,0 +1,118 @@
+/// What the jobs of the app do: a line of `App.work` for each. Whoever adds a job adds a variant, its line and a function in
+/// the file of its part.
+namespace nz.shell
+
+/// The project a job was started for and the timeline that was open then.
+@derive(Eq) struct Origin { epoch: str, timeline: str }
+
+/// The work of a job with all it was given when it started.
+enum Work {
+    Sound { asset: nz.model.Asset }
+    Steps { sound: nz.app.prepare.Sound, asset: nz.model.Asset, steps: Vec<nz.app.prepare.SoundStep> }
+    Copy(nz.app.prepare.Heavy)
+    People { what: nz.app.prepare.People, asset: nz.model.Asset, parts: nz.app.prepare.Parts }
+
+    Exports(Vec<nz.app.export.Export>)
+    Recap { recap: nz.engine.recap.Recap, out: str, options: nz.engine.recap.RecapOptions }
+
+    SpeechSetup { model: str, speech_size: u64, language: str }
+    VisionModels { set: Option<str>, repair: bool }
+    Answered(nz.app.model_question.Download)
+    Speech { at: Origin, assets: Vec<nz.model.Asset>, request: nz.app.speech.SpeechRequest }
+    Reframe { at: Origin, view: nz.session.SessionState, size: (u32, u32), clip_ids: Option<Vec<str>> }
+    SplitSound { at: Origin, view: nz.session.SessionState, clip_ids: Vec<str> }
+    Follow { at: Origin, view: nz.session.SessionState, clip_id: str, at_us: i64, box: nz.vision.frame.Box }
+    FaceCheck { view: nz.session.SessionState }
+
+    Pairs { id: str, pairs: Vec<nz.app.style.StylePair> }
+    Timelines { id: str, paths: Vec<str> }
+    Template { id: str, path: Option<str>, link: Option<str> }
+
+    CoverPick { project: nz.model.Project, format: nz.model.ThumbnailFormat }
+    CoverMask { project: nz.model.Project, of: nz.app.cover.MaskOf }
+    CoverExport(nz.app.cover.CoverExport)
+
+    Zooms { at: Origin, view: nz.session.SessionState }
+    Beats { asset: nz.model.Asset }
+    FindReels { at: Origin, view: nz.session.SessionState }
+    MakeReels { at: Origin, view: nz.session.SessionState, ids: Vec<str>, framing: nz.mcp.reels.Framing, finish: nz.mcp.reels.Finish }
+
+    VoiceDownload(nz.vision.speak.Voice)
+    Listen(nz.app.read_aloud.Request)
+    ReadAloud { at: Origin, request: nz.app.read_aloud.Request, place: nz.mcp.read_aloud.Place }
+    OwnVoiceDownload
+    OwnVoice { sample: nz.app.voiceover.Sample, text: nz.app.own_voice.OwnVoiceText }
+}
+
+fn Work.release(move w: Work) {
+    match move w {
+        .Exports(files) => std.Vec.drain_with(move files, { move e => nz.app.export.Export.release(move e) })
+        .Answered(download) => nz.app.model_question.Download.release(move download)
+        .Sound { .. } | .Steps { .. } | .Copy(_) | .People { .. } | .Recap { .. } | .SpeechSetup { .. } | .VisionModels { .. } | .Speech { .. }
+        | .Reframe { .. } | .SplitSound { .. } | .Follow { .. } | .FaceCheck { .. } | .Pairs { .. } | .Timelines { .. } | .Template { .. }
+        | .CoverPick { .. } | .CoverMask { .. } | .CoverExport(_) | .Zooms { .. } | .Beats { .. } | .FindReels { .. } | .MakeReels { .. }
+        | .VoiceDownload(_) | .Listen(_) | .ReadAloud { .. } | .OwnVoiceDownload | .OwnVoice { .. } => ()
+    }
+}
+
+/// Does the work of a job and answers the output its window hears.
+fn App.work(a: App, move work: Work, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> Option<str> needs { Working } fails { nz.model.Error } {
+    match move work {
+        .Sound { asset } => { a.decode_sound(asset, stop, progress)?; .None }
+        .Steps { sound, asset, steps } => { a.make_steps(sound, asset, steps, stop, progress)?; .None }
+        .Copy(heavy) => { a.make_copy(heavy, stop, progress)?; .None }
+        .People { what, asset, parts } => a.prepare_people(what, asset, parts, stop, progress)?
+
+        .Exports(files) => .Some(a.export(move files, stop, progress)?)
+        .Recap { recap, out, options } => .Some(a.write_recap(move recap, out, options, stop, progress)?)
+
+        .SpeechSetup { model, speech_size, language } => { set_speech_up(model, speech_size, language, stop, progress)?; .None }
+        .VisionModels { set, repair } => { nz.app.vision.download(set, repair, stop, { at, phase => progress.at(at, phase) })?; .None }
+        .Answered(download) => { download_asked(move download, progress)?; .None }
+        .Speech { at, assets, request } => .Some(a.recognise(at, assets, request, stop, progress)?)
+        .Reframe { at, view, size, clip_ids } => .Some(a.reframe(at, view, size, clip_ids, stop, progress)?)
+        .SplitSound { at, view, clip_ids } => .Some(a.split_sound(at, view, clip_ids, stop, progress)?)
+        .Follow { at, view, clip_id, at_us, box } => .Some(a.follow_box(at, view, clip_id, at_us, box, stop, progress)?)
+        .FaceCheck { view } => .Some(check_faces(view, stop, progress)?)
+
+        .Pairs { id, pairs } => { a.learn_pairs(id, pairs, stop, progress)?; .None }
+        .Timelines { id, paths } => .Some(a.learn_timelines(id, paths, stop, progress)?)
+        .Template { id, path, link } => { a.measure_template(id, path, link, stop, progress)?; .None }
+
+        .CoverPick { project, format } => .Some(a.pick_cover(project, format, stop, progress)?)
+        .CoverMask { project, of } => .Some(a.mask_cover(project, of, stop, progress)?)
+        .CoverExport(export) => .Some(a.export_cover(export, stop, progress)?)
+
+        .Zooms { at, view } => .Some(a.find_zooms(at, view, stop, progress)?)
+        .Beats { asset } => { a.listen_for_beats(asset, stop, progress)?; .None }
+        .FindReels { at, view } => .Some(a.find_reels(at, view, stop, progress)?)
+        .MakeReels { at, view, ids, framing, finish } => .Some(a.make_reels(at, view, ids, framing, finish, stop, progress)?)
+
+        .VoiceDownload(voice) => { download_voice(voice, stop, progress)?; .None }
+        .Listen(request) => .Some(a.listen(request, stop, progress)?)
+        .ReadAloud { at, request, place } => .Some(a.read_aloud(at, request, place, stop, progress)?)
+        .OwnVoiceDownload => { nz.app.own_voice.download(stop, { at, phase => progress.at(at, phase) })?; .None }
+        .OwnVoice { sample, text } => .Some(a.make_own_voice(move sample, text, stop, progress)?)
+    }
+}
+
+/// How the work of a job reaches the project it was started for. It is released.
+fn App.opened(a: App, at: Origin) -> nz.app.jobs.Open { nz.app.jobs.Open { now: a.open.share(), epoch: at.epoch.clone(), timeline: at.timeline.clone(), events: a.events.share() } }
+
+/// The open project as a job starts with it.
+fn App.view(a: App, epoch: Option<str>) -> (Origin, nz.session.SessionState) needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let (timeline, _) = p.host.session.timeline()
+        (Origin { epoch: p.epoch.clone(), timeline }, p.host.session.state()?)
+    })
+}
+
+/// Fails unless the models can run on this computer.
+fn models_run() needs { nz.vision.Host } fails { nz.model.Error } { nz.vision.runtime.require() catch { why => fail why.clone().to_model() } }
+
+/// The step a job made, for its output.
+fn told_step(mut out: nz.serde.Value, step: Option<nz.session.Stamp>) {
+    nz.mcp.json.set(mut out, "revision", if step is .Some(s) { nz.mcp.json.count(s.revision) } else { nz.serde.Value.Null })
+    nz.mcp.json.set(mut out, "sessionEpoch", if step is .Some(s) { nz.mcp.json.text(s.session_epoch) } else { nz.serde.Value.Null })
+}

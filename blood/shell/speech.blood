@@ -1,0 +1,122 @@
+/// Recognising speech, the models Nuzky downloads, and the jobs that place, split or check clips by what is seen or heard.
+namespace nz.shell
+
+fn App.agents_jobs(a: App) -> Vec<str> { a.open.with_mutex({ mut p => p.host.jobs.running() }) }
+
+/// Refused while speech is recognised, here or in another Nuzky, or a model downloads.
+fn App.remove_speech_model(a: App, id: str) -> Vec<nz.app.speech.SpeechModel> needs { Working } fails { nz.model.Error } {
+    nz.app.speech.remove_speech_model(a.jobs, a.agents_jobs(), id)?
+}
+
+fn App.start_speech_setup(a: App, model: str, asked: str) -> str needs { Working } fails { nz.model.Error } {
+    let language = nz.mcp.speech_models.likely(asked)
+    let speech_size = nz.mcp.speech_models.check_setup(model, language)?
+    a.start_job("speech-model-setup", .{ id: "speech-model:setup", kind: "speech-model", label: "Speech model", work: .SpeechSetup { model: model.clone(), speech_size, language } }, "The speech model is already downloading", "Starting the speech model download")?
+}
+
+fn set_speech_up(model: str, speech_size: u64, language: str, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let made = stop.with({ s => try nz.mcp.speech_models.download_setup(model, speech_size, language, s, { at, phase => progress.at(at, phase) }) })
+    made?
+}
+
+fn App.start_vision_models(a: App, repair: bool, move set: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    models_run()?
+    let (label, _) = nz.app.vision.set_label(set)
+    a.start_job("vision-models", .{ id: new_job("vision-models"), kind: "vision-models", label, work: .VisionModels { set, repair }, after: .Models }, "The cover models are already downloading", "Starting the cover model download")?
+}
+
+/// What an export of the open project would download first.
+fn App.export_models(a: App, epoch: Option<str>) -> nz.app.vision.ExportModels needs { Working } fails { nz.model.Error } { nz.app.vision.export_models(a.project(epoch)?, a.cache) }
+
+/// Files of the open project whose clips play the voice or the background alone and that are not split here yet.
+fn App.stems_missing(a: App) -> Vec<str> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let waiting = nz.engine.stems.missing(a.cache, project)
+    [asset.id.clone() for asset in waiting]
+}
+
+fn App.start_speech(a: App, move request: nz.app.speech.SpeechRequest, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    nz.app.speech.check_request(request)?
+    let (at, view) = a.view(epoch)?
+    let assets = request.assets(view.project)?
+    let (kind, label) = (request.kind(), request.label())
+    a.start_job(kind, .{ id: new_job(kind), kind: kind.clone(), label, work: .Speech { at, assets, request } }, "Speech recognition is already running", "Starting speech recognition")?
+}
+
+fn App.recognise(a: App, at: Origin, assets: Vec<nz.model.Asset>, request: nz.app.speech.SpeechRequest, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let host = a.host(.Some(at.epoch.clone())) catch { _ => fail failed("Another project was opened, so the speech recognition result was not applied.") }
+    let (store, cache) = (host.transcripts.share(), host.cache_dir.clone())
+    nz.session.host.Host.release(move host)
+    defer nz.session.transcripts.TranscriptStore.release(move store)
+    let open = a.opened(at)
+    defer nz.app.jobs.Open.release(move open)
+    nz.app.speech.run_speech(open, store, cache, assets, request, stop, { at, phase => progress.at(at, phase) }, { words => a.events.emit(.SpeechHeard { words: words.clone() }) })?
+}
+
+fn App.start_reframe(a: App, width: u32, height: u32, move clip_ids: Option<Vec<str>>, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (at, view) = a.view(epoch)?
+    models_run()?
+    a.start_job("reframe", .{ id: new_job("reframe"), kind: "reframe", label: "Following the face", work: .Reframe { at, view, size: (width, height), clip_ids } }, "Reframe is already running", "Starting reframe")?
+}
+
+fn App.reframe(a: App, at: Origin, view: nz.session.SessionState, size: (u32, u32), clip_ids: Option<Vec<str>>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    nz.app.vision.download_face_model(stop, { at, phase => progress.at(at, phase) })?
+    let open = a.opened(at)
+    defer nz.app.jobs.Open.release(move open)
+    let (found, step) = nz.app.vision.reframe(open, view, size, clip_ids, stop, { at, phase => progress.at(at, phase) })?
+    let out = nz.mcp.json.object([
+        ("width", nz.mcp.json.count(size.0.to_u64())), ("height", nz.mcp.json.count(size.1.to_u64())),
+        ("followed", nz.mcp.json.count(found.followed.len())), ("centred", nz.mcp.json.count(found.centred.len())),
+    ])
+    told_step(mut out, step)
+    nz.mcp.json.encode(out)
+}
+
+/// The model is downloaded first when it is missing, which the app asked the person about.
+fn App.start_split_sound(a: App, move clip_ids: Vec<str>, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (at, view) = a.view(epoch)?
+    models_run()?
+    a.start_job("split-sound", .{ id: new_job("split-sound"), kind: "split-sound", label: "Splitting voice and background", work: .SplitSound { at, view, clip_ids } }, "Another sound is being split", "Starting to split the sound")?
+}
+
+fn App.split_sound(a: App, at: Origin, view: nz.session.SessionState, clip_ids: Vec<str>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let open = a.opened(at)
+    defer nz.app.jobs.Open.release(move open)
+    let (step, clips) = nz.app.split.split_sound(open, view, clip_ids, a.cache, stop, { at, phase => progress.at(at, phase) })?
+    let out = nz.mcp.json.object([("clips", nz.mcp.json.texts(clips))])
+    told_step(mut out, .Some(step))
+    nz.mcp.json.encode(out)
+}
+
+/// Follows what the person boxed in a video clip's picture at `at_us`: left, top, width and height in fractions of the upright
+/// picture.
+fn App.start_follow(a: App, clip_id: str, at_us: i64, asked: [f32; 4], epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (at, view) = a.view(epoch)?
+    a.start_job("follow", .{ id: new_job("follow"), kind: "follow", label: "Following", work: .Follow { at, view, clip_id: clip_id.clone(), at_us, box: .{ x: asked[0], y: asked[1], w: asked[2], h: asked[3] } } }, "Following is already running", "Starting to follow")?
+}
+
+fn App.follow_box(a: App, at: Origin, view: nz.session.SessionState, clip_id: str, at_us: i64, box: nz.vision.frame.Box, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let open = a.opened(at)
+    defer nz.app.jobs.Open.release(move open)
+    let (followed, step) = nz.app.vision.follow(open, view, clip_id, at_us, box, stop, { at, phase => progress.at(at, phase) })?
+    let out = nz.mcp.json.object([
+        ("clipId", nz.mcp.json.text(clip_id)), ("keyframes", nz.mcp.json.count(followed.keyframes)),
+        ("foundUs", nz.mcp.json.int(followed.found_us)), ("lostUs", nz.mcp.json.int(followed.lost_us)),
+    ])
+    told_step(mut out, step)
+    nz.mcp.json.encode(out)
+}
+
+fn App.start_face_check(a: App, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (_, view) = a.view(epoch)?
+    models_run()?
+    a.start_job("faces", .{ id: new_job("faces"), kind: "faces", label: "Looking for faces", work: .FaceCheck { view } }, "Face check is already running", "Starting face check")?
+}
+
+fn check_faces(view: nz.session.SessionState, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    nz.app.vision.download_face_model(stop, { at, phase => progress.at(at, phase) })?
+    let covered = nz.app.vision.face_check(view.project, stop, { at, phase => progress.at(at, phase) })?
+    let out = nz.mcp.json.object([("covered", nz.mcp.json.of(covered))])
+    told_step(mut out, .Some(view.stamp.clone()))
+    nz.mcp.json.encode(out)
+}

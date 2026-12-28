@@ -289,6 +289,16 @@ pub struct Download {
     priv model: Option<str>
 }
 
+/// Another handle on it, for the thread that downloads.
+pub fn Download.share(d: Download) -> Download {
+    Download { kind: d.kind, job_id: d.job_id.clone(), cancel: d.cancel.share(), question: d.question.clone(), voice: d.voice.clone(), vision: d.vision.clone(), model: d.model.clone() }
+}
+
+pub fn Download.release(move d: Download) {
+    let Download { cancel, .. } = move d
+    std.sync.Shared.release_atomic(move cancel)
+}
+
 /// The face and person models, or the scene model, it downloads; none for the speech model.
 pub fn Download.models(d: Download) -> [nz.vision.models.Model] { d.vision.view_of() }
 

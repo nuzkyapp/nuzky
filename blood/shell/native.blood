@@ -38,6 +38,21 @@ pub shareable extern service Native {
     fn resources(mut out: [u8]) -> u64 = "nz_shell_resources"
     fn arguments(mut out: [u8]) -> u64 = "nz_shell_arguments"
     fn forget_variable(name: [u8]) = "nz_shell_forget_variable"
+
+    fn microphone() -> i32 = "nz_shell_microphone"
+    fn ask_for_microphone(within_s: f64) = "nz_shell_ask_for_microphone"
+
+    fn may_record() -> bool = "nz_shell_may_record"
+    fn ask_to_record() -> bool = "nz_shell_ask_to_record"
+    fn windows() -> u64 = "nz_shell_windows"
+    fn window(i: u64, mut layer: i64, mut pid: i64, mut number: i64, mut w: f64, mut h: f64) -> bool = "nz_shell_window"
+    fn window_text(i: u64, title: bool, mut out: [u8]) -> u64 = "nz_shell_window_text"
+    fn window_place(number: u32, mut x: f64, mut y: f64, mut w: f64, mut h: f64) -> bool = "nz_shell_window_place"
+    fn main_display(mut x: f64, mut y: f64, mut w: f64, mut h: f64) = "nz_shell_main_display"
+    fn follow_pointer(on: bool, mut uptime: f64) = "nz_shell_follow_pointer"
+    fn pointer(mut x: f64, mut y: f64) = "nz_shell_pointer"
+    fn has_clicks() -> bool = "nz_shell_has_clicks"
+    fn next_click(mut at: f64, mut x: f64, mut y: f64) -> bool = "nz_shell_next_click"
 }
 
 /// What the system said to the windows since the loop last asked.

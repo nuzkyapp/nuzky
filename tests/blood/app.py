@@ -50,7 +50,7 @@ class App:
         runtime.chmod(0o700)
         self.token = secrets.token_hex(32)
         env = {
-            "PATH": "/usr/bin:/bin", "HOME": str(self.home), "TMPDIR": str(self.folder), "LANG": "en_US.UTF-8",
+            "PATH": "/usr/bin:/bin", "HOME": str(self.home), "CFFIXED_USER_HOME": str(self.home), "TMPDIR": str(self.folder), "LANG": "en_US.UTF-8",
             "NUZKY_DATA_DIR": str(self.data), "XDG_RUNTIME_DIR": str(runtime), "NUZKY_TEST_BRIDGE": self.token,
             "NUZKY_MODEL_URL": "http://127.0.0.1:9", "NUZKY_NO_UPDATE_CHECK": "1", **self.extra,
         }
@@ -70,10 +70,11 @@ class App:
                 time.sleep(0.02)
         else:
             raise Failed(f"the app did not listen:\n{self.log()}")
-        cache = self.state().get("cache")
-        if not cache or not pathlib.Path(cache).resolve().is_relative_to(self.home.resolve()):
+        try:
+            self.apart()
+        except Failed:
             self.kill()
-            raise Failed(f"the app uses the folder {cache} and not a home of its own; build it again")
+            raise
 
     def log(self):
         return (self.folder / "output.txt").read_text(errors="replace")[-6000:]
@@ -93,6 +94,13 @@ class App:
         if "error" in said:
             raise Failed(f"{do} {more}: {said['error']}")
         return said["value"]
+
+    def apart(self):
+        """Fails unless the app keeps to its own home, before a test does anything in it."""
+        paths = self.ask("paths")
+        for name, path in paths.items():
+            if not path.startswith(str(self.folder)):
+                raise Failed(f"the app's {name} is {path}, outside of {self.folder}")
 
     def state(self):
         return self.ask("state")

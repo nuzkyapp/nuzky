@@ -110,7 +110,14 @@ priv fn Loop.after(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.M
     l.bell.quiet()
     l.hear_system(mut s, mut stage)
     let heard = l.inbox.take()
-    for event in move heard { stage.give(.Heard(Box.new(move event))) }
+    let driver = std.mem.replace(mut l.driver, .None)
+    if move driver is .Some(d) {
+        for event in move heard { if !d.hear(event) { stage.give(.Heard(Box.new(move event))) } }
+        let none = std.mem.replace(mut l.driver, .Some(move d))
+        if move none is .Some(other) { Drive.release(move other) }
+    } else {
+        for event in move heard { stage.give(.Heard(Box.new(move event))) }
+    }
     l.serve(mut s, mut stage)
     l.show_frames(mut s, mut stage)
     nz.ui.serve_pictures(mut s.e, mut stage)

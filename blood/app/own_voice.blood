@@ -5,14 +5,14 @@
 namespace nz.app.own_voice
 
 /// The text a person reads to make their voice.
-@derive(Eq) pub struct OwnVoiceText {
+@derive(nz.serde.Serde, Eq) pub struct OwnVoiceText {
     /// The sentence in which they agree, which comes first.
     pub agrees: str
     pub reads: str
 }
 
 /// What making a voice and reading with it needs.
-@derive(Eq) pub struct OwnVoiceSetup {
+@derive(nz.serde.Serde, Eq) pub struct OwnVoiceSetup {
     pub size_mb: u32
     pub download_mb: u32
     /// What of its model alone is here, which Settings removes.
