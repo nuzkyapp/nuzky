@@ -148,6 +148,8 @@ struct More<M> {
     quiet: bool = false
     toasts_at: u64 = 0
     toasts_seen: u64 = 0
+    /// The focus is where the pointer put it and no key was pressed since.
+    by_pointer: bool = false
     before_toast: ui.Id = ui.Id.none()
     keyboard: bool = false
     gave: ui.Id = ui.Id.none()
@@ -388,6 +390,8 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     if reads != mind.reads { again = true }
     mind.reads = reads
     if mind.laid.len() > 8 { let there: Set<u64> = Set.new(); for f in frame.fields { let _ = there.insert(f.id.bits) }; mind.laid.retain { id, _ => there.contains(id) } }
+    if more.by_pointer && !scene.eph.pointer_focus && focus == was && !focus.is_none() { more.keyboard = true }
+    more.by_pointer = scene.eph.pointer_focus
     if mind.sheets.len() > frame.sheets.len() { let used: Set<u64> = Set.new(); for id in frame.sheets { let _ = used.insert(id) }; mind.sheets.retain { id, _ => used.contains(id) } }
     let held = scene.pressed()
     if !held.is_none() || scene.is_dragging() || scene.eph.input_grip is .Some(_) { more.keyboard = false }
