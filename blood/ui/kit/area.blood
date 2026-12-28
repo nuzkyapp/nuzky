@@ -31,19 +31,26 @@ pub struct AreaLook {
     pub read_only: bool = false
 }
 
-priv const BREAK: str = "\u{e0ff}"
+const BREAK: str = "\u{e0ff}"
 
 struct Row { from: u64, to: u64, stops: Vec<(u64, f32)> }
 
 @derive(Copy, Eq) enum Clip { Copy, Cut, Paste }
 
-fn Ui.rows<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, room: f32) -> Vec<Row> {
+/// The lines of `text` in `room`, from the line that starts at `from`. `known`: where lines start in the rest that did not change;
+/// at the first of them it stops and answers how many of `known` come before.
+fn Ui.rows_from<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, room: f32, from: u64, known: Vec<u64>) -> (Vec<Row>, Option<u64>) {
     let out: Vec<Row> = []
     let n = text.len()
-    let row = Row { from: 0, to: 0, stops: [(0, 0.0)] }
+    let row = Row { from, to: from, stops: [(from, 0.0)] }
     let x: f32 = 0.0
-    let i: u64 = 0
+    let i = from
+    let next_known: u64 = 0
     while i <= n {
+        if i == row.from {
+            while next_known < known.len() && known[next_known] < i { next_known += 1 }
+            if next_known < known.len() && known[next_known] == i { return (out, .Some(next_known)) }
+        }
         if i == n || text[i..n].starts_with(BREAK) {
             row.to = i
             out.push(move row)
@@ -56,13 +63,13 @@ fn Ui.rows<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, roo
         let end = i
         let gap = text.byte(i) == 32u8
         while end < n && (text.byte(end) == 32u8) == gap && !text[end..n].starts_with(BREAK) { end = text.next_grapheme(end) }
-        let word = text[i..end].clone()
-        let wide = u.width_of(word, look)
+        let wide = u.width_of(text[i..end], look)
         if !gap && x > 0.0 && x + wide > room {
             row.to = i
             out.push(move row)
             row = Row { from: i, to: i, stops: [(i, 0.0)] }
             x = 0.0
+            continue
         }
         let widths: Vec<f32> = []
         let sum: f32 = 0.0
@@ -89,31 +96,81 @@ fn Ui.rows<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, roo
         }
         i = end
     }
-    out
+    (out, .None)
 }
 
-/// The lines of a text area, kept while its text, look and width stay. `sure`: broken twice the same, as a word measured for the
-/// first time has only a rough width.
-struct Laid { text: str, look: (f32, bool), room: f32, rows: Vec<Row>, sure: bool }
+/// The lines of a text area, kept while its text, look and width stay. `loose`: the part set only once so far, as a word measured
+/// for the first time has only a rough width.
+struct Laid { text: str, look: (f32, bool), room: f32, rows: Vec<Row>, loose: Option<(u64, u64)> }
 
-priv fn Laid.fits(l: Laid, text: str, look: Type, room: f32) -> bool { l.room == room && l.look == (look.size, look.mono) && l.text == text }
-
-priv fn same_rows(a: Vec<Row>, b: Vec<Row>) -> bool {
+fn same_rows(a: [Row], b: [Row]) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if a[i].to != b[i].to || x_of(a[i], a[i].to) != x_of(b[i], b[i].to) { return false } }
     true
 }
 
-priv fn Ui.lay_out<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, look: Type, room: f32) -> Laid {
-    let before: Option<Laid> = if u.mem.laid.contains(id.bits) { u.mem.laid.remove(id.bits) } else { .None }
-    let known = before is .Some(l) && l.fits(text, look, room)
-    if move before is .Some(l) {
-        if known && l.sure { return l }
-        let rows = u.rows(text, look, room)
-        let sure = known && same_rows(l.rows, rows)
-        return Laid { text: text.clone(), look: (look.size, look.mono), room, rows: move rows, sure }
+/// How many bytes two texts have in common at their start, and after those at their end.
+priv fn shared_ends(a: [u8], b: [u8]) -> (u64, u64) {
+    let most = std.num.min(a.len(), b.len())
+    let head: u64 = 0
+    while head < most && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < most - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    (head, tail)
+}
+
+/// Whether a line that starts here starts with a whole word, and so would again.
+priv fn starts_word(text: str, at: u64) -> bool { at == 0 || text.byte(at - 1) == 32u8 || at >= BREAK.len() && text[0..at].ends_with(BREAK) }
+
+/// Sets the lines around what changed since `l` anew and keeps those before and after them: a letter typed into a long text
+/// moves the words of a line or two.
+priv fn Ui.lay_again<M: std.Storable + std.Clone>(mut u: Ui<M>, move l: Laid, text: str, look: Type, room: f32) -> Laid {
+    let Laid { text: old, look: looked, rows, loose, .. } = move l
+    let same = old == text
+    let (head, tail) = if same { (text.len(), 0u64) } else { shared_ends(old, text) }
+    let (first, last) = (head, old.len() - tail)
+    if loose is .Some((a, b)) { first = std.num.min(first, a); last = if same { b } else { std.num.max(last, b) } }
+    let at = rows.len() - 1
+    while at > 0 && rows[at].from > first { at -= 1 }
+    if at > 0 { at -= 1 }
+    while at > 0 && !starts_word(old, rows[at].from) { at -= 1 }
+    let start = rows[at].from
+    let known: Vec<u64> = []
+    let nth: Vec<u64> = []
+    for i in at + 1..rows.len() { if rows[i].from >= last && starts_word(old, rows[i].from) { known.push(rows[i].from + text.len() - old.len()); nth.push(i) } }
+    let (fresh, met) = u.rows_from(text, look, room, start, known)
+    let rest = if met is .Some(k) { nth[k] } else { rows.len() }
+    let sure = same && same_rows(rows.view_of()[at..rest], fresh.view_of())
+    let end = if rest < rows.len() { rows[rest].from + text.len() - old.len() } else { text.len() }
+    let out: Vec<Row> = []
+    let i: u64 = 0
+    for row in move rows {
+        if i == at { out.append_move(std.mem.take(mut fresh)) }
+        if i < at { out.push(move row) } else if i >= rest { out.push(moved(move row, old.len(), text.len())) }
+        i += 1
     }
-    Laid { text: text.clone(), look: (look.size, look.mono), room, rows: u.rows(text, look, room), sure: false }
+    Laid { text: text.clone(), look: looked, room, rows: move out, loose: if sure { .None } else { .Some((start, end)) } }
+}
+
+/// A line of a text that was `was` bytes long and is `now`, past what changed.
+priv fn moved(move r: Row, was: u64, now: u64) -> Row {
+    if was == now { return r }
+    r.from = r.from + now - was
+    r.to = r.to + now - was
+    for s in mut r.stops { s.0 = s.0 + now - was }
+    r
+}
+
+fn Ui.lay_out<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, look: Type, room: f32) -> Laid {
+    let looked = (look.size, look.mono)
+    let before: Option<Laid> = if u.mem.laid.contains(id.bits) { u.mem.laid.remove(id.bits) } else { .None }
+    if move before is .Some(l) {
+        if l.room == room && l.look == looked {
+            if l.loose is .None && l.text == text { return l }
+            return u.lay_again(move l, text, look, room)
+        }
+    }
+    Laid { text: text.clone(), look: looked, room, rows: u.rows_from(text, look, room, 0, []).0, loose: .Some((0, text.len())) }
 }
 
 priv fn row_of(rows: Vec<Row>, at: u64) -> u64 {
