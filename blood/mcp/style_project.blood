@@ -166,7 +166,6 @@ priv fn evidence_without(
             places[i] = .Some(nz.analysis.style.Place { piece, start_us: word.start_us, end_us: word.end_us })
         }
     }
-    // Every word, each file in one piece: the recording as it was, nothing cut.
     if clips.len() <= files.len() && places.all({ p => p is .Some(_) }) { return .None }
     let cut_words = derived.words.map({ w =>
         nz.model.speech.Word { start_us: w.start_us, end_us: w.end_us, text: w.text.clone(), probability: w.probability }
@@ -227,7 +226,6 @@ priv fn project_picture(project: nz.model.Project, heard: Set<str>) -> nz.analys
             let .Text(t) = clip.content else { continue }
             picture.captions.push(nz.analysis.style.Caption { start_us: clip.start_us, end_us: clip.end_us(), words: nz.unicode.split_whitespace(t.text).len() })
             heights.push(0.5 + t.transform.y)
-            // The size viewers see: keyframes set the scale drawn, and animations come and go.
             looks.push(look_of(t.style, nz.model.effects.framing_at(clip, clip.start_us + clip.duration_us / 2).scale * to_reel))
         }
     }
@@ -238,7 +236,6 @@ priv fn project_picture(project: nz.model.Project, heard: Set<str>) -> nz.analys
         picture.caption_band = .Some(nz.analysis.style.Band { top: middle, bottom: middle })
     }
     picture.look = nz.analysis.style.CaptionLook.most_common(looks)
-    // The picture of the recording: video clips, which a detached sound clip is not.
     let shown: Vec<nz.model.Clip> = []
     if project.tracks.len() > 0 {
         for clip in project.tracks[0].clips {

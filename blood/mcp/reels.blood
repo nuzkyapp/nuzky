@@ -56,28 +56,34 @@ priv fn ends_sentence(words: Vec<nz.model.speech.TimelineWord>, i: u64) -> bool 
 }
 
 /// What a reel keeps of the transcript: its words, with pauses longer than `pause_us` shortened, and the hesitations cut.
-struct Keeping { words: Vec<nz.analysis.Between>, pause_us: i64, hesitations: Vec<nz.mcp.transcript.Hesitation> = [] }
+struct Keeping {
+    words: Vec<nz.analysis.Between>
+    pause_us: i64
+    hesitations: Vec<nz.mcp.transcript.Hesitation> = []
+    /// Shortens every longer pause, also one that loses too little to be worth a cut.
+    every_pause: bool = false
+    /// Looks at the picture too, so no sliver of another shot stays at the edges.
+    picture: bool = false
+}
 
 fn Keeping.span(from: u64, to: u64, pause_us: i64) -> Keeping { Keeping { words: [nz.analysis.Between { from, to }], pause_us } }
 
 /// The cut that keeps only the words of `keep` as edit_transcript keep does. The reel is a project of its own, so the locks of
 /// the source hold no track back in it. That cut leaves clips without speech alone, so those before and after the clips that play
-/// the kept words go too. With `picture` it also looks at the picture where the reel starts and ends and keeps no silent sliver
-/// of a shot before or after an original cut there; `cancelled` stops that. The pauses it shortens are not looked at: reading
+/// the kept words go too. Where `keep` asks for it, it also looks at the picture where the reel starts and ends and keeps no
+/// silent sliver of a shot before or after an original cut there; `cancelled` stops that. The pauses it shortens are not looked at: reading
 /// the picture around each of them decoded about the whole reel, 25 s for a minute of 4K HEVC.
-fn cut(
-    source: nz.model.Project, derived: nz.mcp.transcript.Derived, keep: Keeping, every_pause: bool, picture: bool, cancelled: () -> bool,
-) -> nz.mcp.transcript.Cut needs { Cutting } fails { nz.model.Error } {
+fn cut(source: nz.model.Project, derived: nz.mcp.transcript.Derived, keep: Keeping, cancelled: () -> bool) -> nz.mcp.transcript.Cut
+    needs { Cutting } fails { nz.model.Error } {
     let project = source.clone()
     for track in mut project.tracks { track.locked = false }
-    let pauses = if every_pause { nz.mcp.transcript.PauseCut.every(keep.pause_us) } else { nz.mcp.transcript.PauseCut.worth_a_cut(keep.pause_us) }
+    let pauses = if keep.every_pause { nz.mcp.transcript.PauseCut.every(keep.pause_us) } else { nz.mcp.transcript.PauseCut.worth_a_cut(keep.pause_us) }
     let shaped = nz.mcp.transcript.speech_cut(project, derived, nz.mcp.transcript.Asked { keep: .Some(keep.words.clone()), pause: .Some(pauses) }, keep.hesitations)?
     let cut = nz.mcp.transcript.plan_cut(project, derived, shaped.ranges.clone())?
     let speech = speaking(cut.preview, derived)
     let .Some((start, end)) = speech.span else { return cut }
     let reel = nz.mcp.transcript.Derived { sources: derived.sources.clone(), words: cut.words.clone(), ..std.Default.default<nz.mcp.transcript.Derived>() }
-    // Speech on a track that keeps its place would drift from the picture cut under it.
-    if picture && !speech.in_place && nz.mcp.transcript.heard_span(cut.preview, reel) is .Some(heard) {
+    if keep.picture && !speech.in_place && nz.mcp.transcript.heard_span(cut.preview, reel) is .Some(heard) {
         let sliver = nz.mcp.transcript.SLIVER_US
         let windows: Vec<nz.model.edit.TimeRange> = [
             nz.model.edit.TimeRange { start_us: start + 1, end_us: std.num.min(start + sliver, heard.0 + 1) },
@@ -96,6 +102,7 @@ fn cut(
 }
 
 /// Where the clips that say something start and end, and whether one is on a track that keeps its place.
+@derive(Copy)
 priv struct Speaking { span: Option<(i64, i64)>, in_place: bool }
 
 /// A clip playing any part of a word counts, so a word split across two clips keeps both pieces.
@@ -198,7 +205,7 @@ pub fn bounds(project: nz.model.Project, derived: nz.mcp.transcript.Derived, id:
 
 /// How long the reel of the words from `from` to `to` is.
 priv fn length(project: nz.model.Project, derived: nz.mcp.transcript.Derived, from: u64, to: u64, pause_us: i64) -> i64 needs { Cutting } fails { nz.model.Error } {
-    cut(project, derived, Keeping.span(from, to, pause_us), false, false, { => false })?.preview.duration_us()
+    cut(project, derived, Keeping.span(from, to, pause_us), { => false })?.preview.duration_us()
 }
 
 priv fn numbers(from: u64, to: u64) -> Vec<u64> {
@@ -290,9 +297,7 @@ pub fn find(project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache
         progress(0.9 + 0.1 * i.to_f32() / moments.len().to_f32())
         let moment = moments[i].clone()
         let duration_us = length(project, derived, moment.from, moment.to, pause_us)?
-        // The cut keeps a little silence around the words that the search did not count.
         if duration_us > DEFAULT_MAX_DURATION_US { continue }
-        // The whole sentence, also where a pause in it would end the hook of a reel an agent proposes.
         let hook = said(derived.words, numbers(moment.from, moment.opens_to))
         let proposal = ReelProposal { from: moment.from, to: moment.to, title: said_title(hook), why: why(moment.reasons), score: moment.score }
         found.push(candidate(derived.words, proposal, hook, duration_us, pause_us))

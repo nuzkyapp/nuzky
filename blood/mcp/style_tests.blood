@@ -76,7 +76,6 @@ test "learning suggests, and accepting all writes what the CLI writes" {
         std.test.assert_eq("learning alone never writes the style", file(store), "(none)")
         assert view.suggestions.len() >= 4 && view.versions.is_empty()
         assert view.suggestions.all({ s => !s.update && s.confidence.videos == 1 && s.confidence.of == 1 })
-        // One video backs a rule as much as the moments it was seen at.
         let restart = view.suggestions.find({ s => s.title == "Restarted sentences" })
         let captions = view.suggestions.find({ s => s.title == "Captions" })
         assert restart is .Some(s) && s.confidence.level == Level.Medium && s.moments.len() == 3 && s.moments[0].video == "talk.mov"
@@ -91,19 +90,15 @@ test "learning suggests, and accepting all writes what the CLI writes" {
         assert view.suggestions.is_empty() && view.versions[0].label.starts_with("Accepted ")
         assert view.rules.all({ r => r.confidence is .Some(_) && r.state == RuleState.Backed })
 
-        // The same video learned again with a few more milliseconds of pause is no news; a much longer pause is, and only for
-        // Pauses.
         view = add(store, evidence("talk", 130_000))?
         assert view.suggestions.is_empty() && view.sources.len() == 1
         view = add(store, evidence("talk", 400_000))?
         assert titles(view) == ["Pauses"]
         let changes = view.suggestions[0].changes.clone()
         assert view.suggestions[0].update && changes[0].from == .Some("120 ms") && changes[0].to == .Some("400 ms")
-        // The accepted rule is not backed by what learning finds now; the others still are.
         assert rule(view, "Pauses").confidence is .None && rule(view, "Pauses").state == RuleState.ChangeSuggested
         assert rule(view, "Restarted sentences").confidence is .Some(_) && rule(view, "Restarted sentences").state == RuleState.Backed
         std.test.assert_eq("a suggestion changes nothing until accepted", file(store), cli)
-        // Rejected, the change no longer waits and the style keeps the rule as it was accepted.
         view = store.act(.Reject { title: "Pauses" })?
         assert rule(view, "Pauses").confidence is .None && rule(view, "Pauses").state == RuleState.Kept
         std.test.assert_eq("rejecting changes no text", file(store), cli)
@@ -154,13 +149,11 @@ test "a template adds its rules over the same ones and keeps the rest" {
         std.test.assert_eq("what was shown is what is written", file(store), preview.text)
         std.test.assert_eq("label", view.versions[0].label, "Learned from reel.mp4")
         assert rule(view, "Zoom").state == RuleState.FromTemplate && rule(view, "Zoom").template == .Some("reel.mp4")
-        // The creator's own video still finds 120 ms pauses, so learning suggests going back to them.
         assert rule(view, "Pauses").state == RuleState.ChangeSuggested && rule(view, "Restarted sentences").state == RuleState.Backed
         assert view.own == ["Never cut my sign-off."]
 
         let nothing = try store.adding_template(template(), ["Pauses", "Zoom", "Music under the voice"])
         assert nz.mcp.why_of(nothing).starts_with("NOTHING_KEPT")
-        // Undo is a version like any other.
         view = store.act(.Restore { index: preview.version })?
         assert !file(store).contains("Punch in") && view.versions[0].label.starts_with("Restored: ")
     }
@@ -180,7 +173,6 @@ test "own rules and hand edits outlive learning" {
         let text = file(store)
         assert text.find("## Your rules")? < text.find("## Settings")?
 
-        // The creator sets a pause and the silence around cuts by hand: learning leaves those rules alone from then on.
         let padded = std.text.replace(text, "|---|---|\n", "|---|---|\n$PADDING")
         let edited = std.text.replace(padded, "| edit_transcript shorten_pauses_us | 120000 |", "| edit_transcript shorten_pauses_us | 250000 |")
         assert edited != text
@@ -192,8 +184,6 @@ test "own rules and hand edits outlive learning" {
         assert view.suggestions.is_empty()
         std.test.assert_eq("the text stays", file(store), edited)
 
-        // Learning from given files replaces the learned rules and keeps the creator's own, over the version the creator saw
-        // only.
         let learned = learned_from([evidence("talk", 120_000)])
         let (preview, shown) = store.replacing(learned)?
         assert shown == view.version
@@ -220,7 +210,6 @@ test "a change outside Nuzky is a version, and any version comes back" {
         let outside = std.text.replace(learned, "cut every earlier attempt", "cut each earlier attempt")
         assert outside != learned
         write(edit_md, outside)?
-        // Edited while Nuzky was closed: the version says when, so a newer change on another computer wins over it.
         let touch = std.sys.command("/usr/bin/touch")
         std.sys.arg(mut touch, "-t")
         std.sys.arg(mut touch, "202611120304.05")
@@ -240,28 +229,24 @@ test "a change outside Nuzky is a version, and any version comes back" {
         assert !file(store).contains("## Pauses")
         assert view.not_learned.any({ n => n.title == "Pauses" && n.reason == Frozen.Removed })
 
-        // A write that stopped after its version is finished by the next change...
         let after = file(store)
         write(edit_md, learned)?
         write("${dir.path()}/style/writing", "${view.version}")?
         view = store.view()?
         std.test.assert_eq("finished", file(store), after)
         assert !nz.mcp.exists("${dir.path()}/style/writing") && view.versions[0].label == "Removed Pauses"
-        // ...while the same text put back by hand is the creator's change.
         write(edit_md, learned)?
         view = store.view()?
         assert view.versions[0].label == "Changed outside Nuzky" && file(store) == learned
         let _ = store.act(.Restore { index: view.versions[1].index })?
         std.test.assert_eq("restored again", file(store), after)
 
-        // The style before any change comes back too, and what was learned stays.
         view = store.act(.Restore { index: 0 })?
         std.test.assert_eq("no style", file(store), "(none)")
         assert !view.sources.is_empty() && !view.suggestions.is_empty() && view.versions[0].label == "Restored: No style yet"
         let _ = store.act(.Restore { index: view.versions[1].index })?
         std.test.assert_eq("back", file(store), after)
 
-        // A version cut short by a full disk does not swallow the next one.
         let versions = "${dir.path()}/style/versions.jsonl"
         write(versions, "${std.sys.Fs.read_text(versions)?}{\"index\":99,\"lab")?
         let _ = store.act(own(.None, "Keep it short.", .None))?
@@ -302,7 +287,6 @@ test "a style in an older form is rewritten once and comes back in one step" {
         let version = 7u64
         assert waiting == .Some((7, ["Covers for Northwind: logo at the top.", "Captions on one line.", "(Podcasts) Never cut a guest who still talks."]))
 
-        // An agent already reads it by today's form, without what was only measured, while the file stays.
         let agent = store.for_agent()
         assert agent is .Some(a) && a.learned.starts_with("Always keep my intro.\n") && !a.learned.contains("Nuzky measured")
         assert agent is .Some(a) && a.own.contains("Captions on one line.") && a.learned.contains("Shorten pauses longer than about 190 ms")
@@ -313,7 +297,6 @@ test "a style in an older form is rewritten once and comes back in one step" {
         let own = nz.mcp.json.encode(nz.mcp.json.copy(read, "own_text"))
         assert own.contains("who still talks.") && own.contains("Northwind pays for blue.")
 
-        // Without an AI the learned rules change alone, once, and the creator's own still wait for one.
         let first = store.shared()?
         assert store.rewrite(version, .None)?
         assert store.only_rewritten_since(first)?
@@ -329,7 +312,6 @@ test "a style in an older form is rewritten once and comes back in one step" {
         version = store.view()?.version
         assert !store.rewrite(version, .None)?
 
-        // A pause the creator asks for is said the same in Settings and in the rule.
         let _ = store.act_for_agent(.SetValue { name: "edit_transcript shorten_pauses_us", value: "250000" })?
         text = file(store)
         assert text.contains("longer than about 250 ms") && text.contains("shorten_pauses_us | 250000 |")
@@ -337,7 +319,6 @@ test "a style in an older form is rewritten once and comes back in one step" {
         assert next == version + 1
         version = next
         let asked = store.shared()?
-        // An AI's failures count for the rules, whatever else of the style changes meanwhile.
         store.tried(rules)?
         let fewer = rules.slice(1, rules.len())
         assert store.tries(rules) == 1 && store.tries(fewer) == 0
@@ -353,7 +334,6 @@ test "a style in an older form is rewritten once and comes back in one step" {
         let now = store.for_agent()
         assert now is .Some(a) && a.covers.contains("logo") && !a.own.contains("logo")
 
-        // Reverted, the pause is what it was before that change, not the same rule in its old form.
         let _ = store.act(.Revert { title: "Pauses" })?
         text = file(store)
         assert text.contains("longer than about 190 ms") && text.contains("shorten_pauses_us | 190000 |")
@@ -392,7 +372,6 @@ test "an agent changes the rule there is, and a value goes to Settings" {
         assert why(try set(store, "build_captions max_words", "a few")).contains("cannot be")
         assert why(try set(store, "Colour", "red")).contains("no value Colour")
 
-        // Rules the creator put under a heading of their own change like any other.
         let text = std.text.replace(file(store), "- **Captions:**", "### Look\n\n- **Captions:**")
         let _ = store.act(.SetText { text, base_version: store.view()?.version })?
         view = store.act(own(.Some(0), "Captions in yellow.", .None))?

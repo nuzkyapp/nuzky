@@ -67,7 +67,6 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.MeasureTemplate, state: nz.session
             nz.session.jobs.Ticket.finish(move ticket, .Err(nz.mcp.io(error).context("Starting a job")))
         }
     }
-    // Answered at once, it still names its job, which use_template takes.
     let answer = b.answer_job(job, mut turn)?
     if answer.get("template") is .Some(_) { nz.mcp.json.set(mut answer, "job_id", nz.mcp.json.copy(job, "job_id")) }
     answer
