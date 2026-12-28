@@ -12,10 +12,11 @@ priv fn upright(path: str) -> (nz.model.Asset, Vec<u8>) needs { nz.engine.media.
     (asset, turned.0)
 }
 
-/// What a file's display matrix or EXIF asks for is probed, and a frame turned by it is FFmpeg's. How the renderer turns it
-/// is checked with the renderer.
-test "rotation display matrices are probed as ffmpeg turns them" {
-    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+/// What a file's display matrix or EXIF asks for is probed, and a frame turned by it, by the renderer too, is FFmpeg's.
+test "rotation display matrices match ffmpeg autorotate" {
+    provide { Painting } {
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
         let dir = std.r#test.TempDir.with_prefix("nuzky-rotation")?
         defer dir.close_quiet()
         let source = dir.join("base.mp4")?
@@ -26,8 +27,9 @@ test "rotation display matrices are probed as ffmpeg turns them" {
             let (asset, got) = upright(path)?
             assert (asset.width, asset.height) == (if angle == 180 { (96u32, 64u32) } else { (64u32, 96u32) })
             assert asset.rotation == (360 - angle) % 360 && !asset.mirror
-            let error = mae(got, raw(path, ["-frames:v", "1"]))
-            std.test.assert_msg(error < 1.0, "rotation $angle: pixel MAE=$error")
+            let theirs = raw(path, ["-frames:v", "1"])
+            let (error, shown) = (mae(got, theirs), mae(drawn(mut r, project(path, 200_000)?, 0)?, theirs))
+            std.test.assert_msg(error < 1.0 && shown < 3.0, "rotation $angle: pixel MAE=$error, drawn $shown")
         }
     }
 }
@@ -41,8 +43,10 @@ fn with_exif_orientation(jpeg: [u8], orientation: u8) -> Vec<u8> {
 }
 
 /// Orientations 2, 4, 5 and 7 mirror, as front cameras ask for.
-test "exif orientation of still images is probed as ffmpeg turns them" {
-    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+test "exif orientation of still images matches ffmpeg autorotate" {
+    provide { Painting } {
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
         let dir = std.r#test.TempDir.with_prefix("nuzky-exif")?
         defer dir.close_quiet()
         let source = dir.join("source.jpg")?
@@ -55,17 +59,21 @@ test "exif orientation of still images is probed as ffmpeg turns them" {
             let (asset, got) = upright(path)?
             let size = if rotation % 180 == 90 { (64u32, 96u32) } else { (96u32, 64u32) }
             std.test.assert_msg((asset.width, asset.height, asset.rotation, asset.mirror) == (size.0, size.1, rotation, mirror), "orientation $orientation: $asset")
-            let error = mae(got, raw(path, ["-frames:v", "1"]))
-            std.test.assert_msg(error < 1.0, "orientation $orientation: pixel MAE=$error")
+            let theirs = raw(path, ["-frames:v", "1"])
+            let (error, shown) = (mae(got, theirs), mae(drawn(mut r, project(path, 200_000)?, 0)?, theirs))
+            std.test.assert_msg(error < 1.0 && shown < 3.0, "orientation $orientation: pixel MAE=$error, drawn $shown")
         }
     }
 }
 
 /// An RGB image has no YUV matrix. One 720 px or taller was once converted through BT.601 and back through BT.709, which
 /// drew a screenshot's purple (254, 0, 253) as (255, 39, 255). Thumbnails and the preview decode at the size they show,
-/// often smaller than the file.
-test "saturated png colours decode as ffmpeg decodes them" {
-    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+/// often smaller than the file; on a canvas half its size the preview and saved frames scale it. The Rust test goes on to
+/// export it.
+test "saturated png colours match ffmpeg in preview and thumbnails" {
+    provide { Painting } {
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
         let dir = std.r#test.TempDir.with_prefix("nuzky-png-colours")?
         defer dir.close_quiet()
         let colours: [[u64; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [254, 0, 253]]
@@ -80,6 +88,13 @@ test "saturated png colours decode as ffmpeg decodes them" {
                     let ours = middles(first_frame(path, (cw.to_u32(), ch.to_u32()))?.data, cw, ch)
                     std.test.assert_msg(near(ours, theirs, 1), "${w}x$h $pixel decoded at ${cw}x$ch: $ours, FFmpeg $theirs")
                 }
+                let timeline = project(path, 200_000)?
+                timeline.canvas.width = (w / 2).to_u32()
+                timeline.canvas.height = (h / 2).to_u32()
+                timeline.canvas.background = "#000000"
+                let shown = middles(drawn(mut r, timeline, 0)?, w / 2, h / 2)
+                let on_black = middles(raw(path, ["-filter_complex", "color=black:s=${w}x$h,format=rgba[bg];[bg][0:v]overlay=format=rgb:shortest=1", "-frames:v", "1"]), w, h)
+                std.test.assert_msg(near(shown, on_black, 1), "${w}x$h $pixel drawn: $shown, FFmpeg $on_black")
             }
         }
         let video: Vec<str> = ["-vf", "scale=out_color_matrix=bt709", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-c:v", "libx264"]

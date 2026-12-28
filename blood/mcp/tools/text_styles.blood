@@ -45,5 +45,5 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.TextStyles, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("text_styles") }
+fn run(_b: nz.mcp.Backend, args: nz.mcp.params.TextStyles, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { nz.mcp.caption_styles.text_styles(args, state.project.canvas)? }

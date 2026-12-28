@@ -65,5 +65,65 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Analyze, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("analyze") }
+/// Pure computation over stored words, so it answers at once instead of as a job.
+priv fn retakes(b: nz.mcp.Backend, state: nz.session.SessionState) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let derived = b.said_in(state.project)
+    nz.mcp.zooms.transcribed(derived)?
+    let result = nz.mcp.findings.retakes(derived.retakes())
+    let takes = nz.mcp.takes.takes(state.project, derived)
+    nz.mcp.json.set(mut result, "takes_key", nz.mcp.json.text(nz.mcp.takes.takes_key(state.project, derived, takes)))
+    // Before any cut the takes are the groups again, in the same order.
+    if !state.project.speech_cuts.is_empty() { nz.mcp.json.set(mut result, "takes", nz.mcp.findings.takes(takes)) }
+    nz.mcp.json.set(mut result, "transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words)))
+    result
+}
+
+/// Stored words and the prepared sound of their files, so it answers at once too.
+priv fn fillers(b: nz.mcp.Backend, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    nz.mcp.zooms.transcribed(derived)?
+    b.prepare_sound(project, state, "analyze", mut turn)?
+    let hesitations: Vec<nz.serde.Value> = []
+    for h in nz.mcp.transcript.hesitations(project, derived, b.host.cache_dir) {
+        hesitations.push(nz.mcp.json.object([
+            ("after_word", nz.mcp.json.count(h.after_word)), ("start_us", nz.mcp.json.int(h.start_us)), ("end_us", nz.mcp.json.int(h.end_us)),
+        ]))
+    }
+    nz.mcp.json.object([
+        ("fillers", nz.mcp.findings.fillers(derived.retakes().fillers)),
+        ("hesitations", .List(hesitations)),
+        ("time_basis", nz.mcp.json.text("timeline")),
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words))),
+    ])
+}
+
+/// Reads stored words and the prepared sound of their files, so it answers at once too.
+priv fn emphasis(b: nz.mcp.Backend, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    if derived.untranscribed.is_empty() { b.prepare_sound(project, state, "analyze", mut turn)? }
+    let from = nz.mcp.style.Defaults.read(state.project.template)
+    let zooms = nz.mcp.zooms.suggest(project, derived, b.host.cache_dir, from.punch_in())?
+    nz.mcp.style.Defaults.note(from, nz.mcp.json.object([
+        ("zooms", nz.mcp.json.of(zooms)),
+        ("time_basis", nz.mcp.json.text("timeline")),
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words))),
+    ]))
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Analyze, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let whole = args.asset_id is .None
+    match args.kind {
+        .Retakes => if whole { retakes(b, state)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: retakes reads the whole timeline; omit asset_id") }
+        .Emphasis => if whole { emphasis(b, state, mut turn)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: emphasis reads the whole timeline; omit asset_id") }
+        .Fillers if whole => fillers(b, state, mut turn)?
+        kind => {
+            let name = if nz.mcp.json.of(kind) is .Text(name) { name.clone() } else { "" }
+            fail nz.mcp.not_ported("analyze(kind: \"$name\")${if whole { "" } else { " of a file" }}")
+        }
+    }
+}

@@ -1,0 +1,174 @@
+namespace nz.graphics.three
+
+/// What a body is, without its measures.
+enum Shape { Plane, Sphere, Capsule, Cylinder, Cone, Torus, Extrude(str), Tube { path: Vec<[f32; 3]>, closed: bool } }
+
+/// A shape's measures as written: radius, radiusTop, height, tube, depth and bevel, then the sides of its size.
+struct Measured { shape: Shape, dims: Vec<Option<nz.graphics.three.expr.Num>>, sides: Vec<nz.graphics.three.expr.Num> }
+
+priv fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
+
+/// `{:.0}` and the like of Rust.
+priv fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+
+/// Copies of nearly one size share a body, so a crowd or a growing one makes a few dozen, not thousands.
+priv fn near(v: f32, rounded: bool) -> f32 {
+    if !rounded || v <= 0.0 { return v }
+    let step = std.f32.exp2(std.f32.floor(std.f32.log2(v))) / 32.0
+    std.f32.round(v / step) * step
+}
+
+fn Measured.side(m: Measured, at: u64, usual: f32, vars: nz.graphics.three.expr.Vars, rounded: bool) -> f32 {
+    if m.sides.is_empty() { return usual }
+    std.f32.clamp(near(m.sides[if at < m.sides.len() { at } else { 0 }].at(vars), rounded), 0.0, 1000.0)
+}
+
+fn Measured.at(m: Measured, vars: nz.graphics.three.expr.Vars, rounded: bool, mut k: Kit) -> Body needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let given: [Option<f32>; 6] = [.None, .None, .None, .None, .None, .None]
+    for i in 0..m.dims.len() {
+        let .Some(dim) = m.dims[i] else { continue }
+        let v = near(dim.at(vars), rounded)
+        if !rounded && !(v >= 0.0 && v <= 1000.0) { fail bad("${(["radius", "radiusTop", "height", "tube", "depth", "bevel"])[i]} is 0 to 1000") }
+        given[i] = .Some(std.f32.clamp(v, 0.0, 1000.0))
+    }
+    let (r, h) = (given[0] ?? 0.5, given[2] ?? 1.0)
+    match m.shape {
+        .Plane => {
+            let w = m.side(0, 1.0, vars, rounded)
+            flat_plane(w, m.side(1, w, vars, rounded), mut k)
+        }
+        .Sphere => {
+            let key = key_of(2, [r])
+            known(mut k, key) ?? keep(mut k, .Some(key), nz.graphics.three.mesh.lathe(nz.graphics.three.mesh.capsule(r, 0.0), nz.graphics.three.mesh.around(r)))
+        }
+        .Capsule => {
+            let key = key_of(3, [r, h])
+            known(mut k, key) ?? keep(mut k, .Some(key), nz.graphics.three.mesh.lathe(nz.graphics.three.mesh.capsule(r, h), nz.graphics.three.mesh.around(r)))
+        }
+        .Cylinder => cylinder(given[1] ?? r, r, h, given[5] ?? std.f32.min(h, r) * 0.06, mut k)
+        .Cone => cylinder(given[1] ?? 0.0, r, h, given[5] ?? std.f32.min(h, r) * 0.06, mut k)
+        .Torus => {
+            let tube = given[3] ?? r * 0.3
+            let key = key_of(5, [r, tube])
+            known(mut k, key) ?? keep(mut k, .Some(key), nz.graphics.three.mesh.torus(r, tube))
+        }
+        .Extrude(d) => {
+            let across = std.f32.max(m.side(0, 2.0, vars, rounded), 0.001)
+            let (depth, bevel) = (given[4] ?? across * 0.2, given[5] ?? across * 0.02)
+            let key = std.hash.wyhash(std.bytes.of_str(d), key_of(6, [across, depth, bevel]))
+            if known(mut k, key) is .Some(b) { return b }
+            keep(mut k, .Some(key), nz.graphics.three.mesh.extrude(drawn(d, across)?, depth, bevel, 4))
+        }
+        .Tube { path, closed } => {
+            let thick = given[0] ?? 0.1
+            let key = key_of(if closed { 8 } else { 7 }, [thick])
+            for p in path { key = key_of(key, [p[0], p[1], p[2]]) }
+            known(mut k, key) ?? keep(mut k, .Some(key), nz.graphics.three.mesh.tube(path, thick, closed))
+        }
+    }
+}
+
+priv fn flat_plane(w: f32, h: f32, mut k: Kit) -> Body {
+    let key = key_of(1, [w, h])
+    known(mut k, key) ?? keep(mut k, .Some(key), nz.graphics.three.mesh.plane(w, h))
+}
+
+priv fn cylinder(top: f32, r: f32, h: f32, bevel: f32, mut k: Kit) -> Body {
+    let key = key_of(4, [top, r, h, bevel])
+    known(mut k, key) ?? keep(
+        mut k, .Some(key), nz.graphics.three.mesh.lathe(nz.graphics.three.mesh.cylinder(top, r, h, bevel), nz.graphics.three.mesh.around(std.f32.max(top, r)))
+    )
+}
+
+priv fn formula(at: Triple, cells: u64, vars: nz.graphics.three.expr.Vars) -> nz.graphics.three.mesh.Mesh {
+    nz.graphics.three.mesh.grid(cells, cells, nz.graphics.three.mesh.FACE) { u, v => at.at(nz.graphics.three.expr.Vars { u: u.to_f64(), v: v.to_f64(), ..vars }) }
+}
+
+/// Text is laid out this many u to the em, then scaled to its size.
+priv const EM: f32 = 100.0
+
+priv fn style_of(family: str, align: str) -> nz.graphics.text.TextStyle fails { nz.model.Error } {
+    let families = nz.text.bundled_families()
+    if !families.contains(family) { fail bad("unknown font \"$family\" (fonts: ${std.text.join(families, ", ")})") }
+    let share: f32 = match align {
+        "left" => 0.0
+        "center" => 0.5
+        "right" => 1.0
+        other => fail bad("bad align \"$other\" (left, center, right)")
+    }
+    nz.graphics.text.TextStyle {
+        family: family.clone(), size: EM, min_size: EM, max_lines: 20, tracking: 0.0, line_height: 1.05, align: share, tnum: false, balance: false, ellipsis: false
+    }
+}
+
+/// A glyph's outlines at `EM`, y up from its baseline.
+priv fn outline(mut fonts: nz.text.Fonts, glyph: nz.text.Glyph) -> Vec<Vec<Vec<[f32; 2]>>> needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let path = nz.skia.bez.BezPath.new()
+    for s in fonts.outline(glyph.physical((0.0, 0.0), 1.0).0) {
+        match s.verb {
+            0 => path.move_to(point(s.a))
+            1 => path.line_to(point(s.a))
+            2 => path.quad_to(point(s.a), point(s.b))
+            3 => path.curve_to(point(s.a), point(s.b), point(s.c))
+            _ => path.close_path()
+        }
+    }
+    nz.graphics.three.mesh.shapes(nz.graphics.three.mesh.contours(path, 0.05, false))?
+}
+
+priv fn point(p: (f32, f32)) -> nz.skia.bez.Point { nz.skia.bez.Point.new(p.0.to_f64(), p.1.to_f64()) }
+
+/// An SVG path centred on 0 with its longer side `across`, y up.
+priv fn drawn(d: str, across: f32) -> Vec<Vec<Vec<[f32; 2]>>> needs { nz.foreign.Native } fails { nz.model.Error } {
+    let path = nz.skia.bez.BezPath.from_svg(d) catch { nz.skia.bez.Error { message } => fail bad("bad path d: $message") }
+    let b = path.bounding_box()
+    let side = std.f64.max(b.width(), b.height())
+    if !side.is_finite() || side <= 0.0 || path.elements().len > 4000 { fail bad("the path d is empty or too long") }
+    let middle = b.center()
+    path.apply_affine(nz.skia.bez.Affine.scale(across.to_f64() / side).mul(nz.skia.bez.Affine.translate(-middle.x, -middle.y)))
+    let found = nz.graphics.three.mesh.shapes(nz.graphics.three.mesh.contours(path, across.to_f64() * 0.0006, true))?
+    if found.is_empty() { fail bad("the path d encloses nothing") }
+    found
+}
+
+/// The outlines of a letter of `wide` u, `k` times as large and turned about its own middle.
+priv fn letter_shapes(mut fonts: nz.text.Fonts, glyph: nz.text.Glyph, k: f32) -> Vec<Vec<Vec<[f32; 2]>>> needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let shapes = outline(mut fonts, glyph)?
+    let middle = glyph.w * k / 2.0
+    [[[[p[0] * k - middle, p[1] * k] for p in ring] for ring in shape] for shape in shapes]
+}
+
+/// The bodies of `text` and where they stand.
+fn Lettering.letters(l: Lettering, text: str, mut fonts: nz.text.Fonts, mut k: Kit) -> Vec<Letter> needs { nz.graphics.Libraries } fails { nz.model.Error } {
+    let run = nz.graphics.text.Run { text: text.clone(), color: [1.0, 1.0, 1.0, 1.0], weight: l.weight }
+    let room = if l.max_width is .Some(w) { w / l.size * EM } else { 1e6 }
+    let tl = nz.graphics.text.lay_out(mut fonts, [run], l.style, room, .None)
+    let wide = std.f32.max(tl.w, 1.0)
+    let fits = if l.width is .Some(width) { width / l.size * EM / wide } else { std.f32.min(room / wide, 1.0) }
+    let size = l.size / EM * fits
+    let out: Vec<Letter> = []
+    for g in tl.glyphs {
+        let glyph = g.glyph.physical((0.0, 0.0), 1.0).0
+        let key = std.hash.wymix(glyph.font.to_u64() << 32 | glyph.id.to_u64() << 16 | glyph.weight.to_u64(), key_of(9, [size, l.depth, l.bevel]))
+        let body = if known(mut k, key) is .Some(b) { b } else {
+            let shapes = letter_shapes(mut fonts, g.glyph, size)?
+            keep(mut k, .Some(key), nz.graphics.three.mesh.extrude(shapes, l.depth, l.bevel, 5))
+        }
+        if body.indices == 0 { continue }
+        out.push(Letter { body, at: [(g.glyph.x + g.dx + g.glyph.w / 2.0 - tl.w / 2.0) * size, (tl.h / 2.0 - g.baseline) * size], color: out.len() })
+    }
+    out
+}
+
+/// The key of the line a text with a value shows now, spelled by then; `.None` for one that never changes. A line whose
+/// letters have no outlines shows nothing.
+fn Lettering.spelled(l: Lettering, vars: nz.graphics.three.expr.Vars, mut fonts: nz.text.Fonts, mut k: Kit) -> Option<u64> needs { nz.graphics.Libraries } {
+    let .Some(c) = l.value else { return .None }
+    let text = c.format.format(c.value.at(vars).to_f64() * c.shown.at(vars).to_f64())
+    let key = std.hash.wyhash(std.bytes.of_str(text), l.id)
+    if !k.spelled.contains(key) {
+        let letters = l.letters(text, mut fonts, mut k) catch { nz.model.Error { .. } => [] }
+        spell(mut k, key, letters)
+    }
+    .Some(key)
+}

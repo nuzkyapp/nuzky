@@ -14,8 +14,8 @@ priv const MAX_FAILED: u64 = 1024
 /// Halved copies stop at this long side.
 priv const MIN_LEVEL_SIDE: u32 = 32
 
-/// A decoded picture in premultiplied alpha, then each half the size of the one before.
-pub struct Picture { pub levels: Vec<nz.skia.Pixmap> }
+/// A decoded picture in premultiplied alpha, then each half the size of the one before. `id` names no other one.
+pub struct Picture { pub id: u64, pub levels: Vec<nz.skia.Pixmap> }
 
 priv fn Picture.bytes(p: Picture) -> u64 {
     let out: u64 = 0
@@ -24,7 +24,7 @@ priv fn Picture.bytes(p: Picture) -> u64 {
 }
 
 /// A picture under the id of its asset.
-linear struct Loaded { id: str, picture: std.sync.Shared<Picture> }
+pub linear struct Loaded { pub id: str, pub picture: std.sync.Shared<Picture> }
 
 fn Loaded.close(move l: Loaded) {
     let Loaded { picture, .. } = move l
@@ -175,7 +175,7 @@ priv fn decode(asset: nz.model.Asset, side: u32) -> Option<Picture> needs { nz.g
         let half = halve(last)
         levels.push(half)
     }
-    .Some(Picture { levels })
+    .Some(Picture { id: std.sync.next_unique_id(), levels })
 }
 
 priv fn premultiply(mut data: Vec<u8>) {

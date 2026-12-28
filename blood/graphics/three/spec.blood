@@ -1,0 +1,169 @@
+/// What an agent writes under a scene's `three`. Unknown fields are errors, as in the rest of the scene.
+namespace nz.graphics.three.spec
+
+/// The light along edges: its strength, or its colour.
+@derive(Eq) pub enum Rim { Strength(f32), Color(str) }
+
+/// One number for every axis, or one for each.
+@derive(Eq) pub enum Sides { Each(Vec<nz.graphics.three.expr.NumSpec>), One(nz.graphics.three.expr.NumSpec) }
+
+@derive(Copy, Eq, Show) pub enum Front { Person }
+
+pub struct ThreeSpec {
+    pub camera: nz.serde.Value = .Null
+    pub lights: Option<Vec<nz.serde.Value>> = .None
+    pub env: nz.serde.Value = .Null
+    pub objects: Vec<nz.serde.Value> = []
+    pub floor: Option<PlaneSpec> = .None
+    pub wall: Option<PlaneSpec> = .None
+    pub background: Option<str> = .None
+    pub background_to: Option<str> = .None
+    pub background_mix: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub background_opacity: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub dim: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub glow: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub vignette: Option<f32> = .None
+    pub opacity: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub view: Option<[f32; 4]> = .None
+    /// Who stays in front of the scene: the person in the main footage.
+    pub front: Option<Front> = .None
+    pub feather: Option<f32> = .None
+}
+
+pub struct CameraSpec {
+    pub position: Option<Sides> = .None
+    pub target: Option<Sides> = .None
+    pub fov: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub roll: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub focus: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub aperture: Option<nz.graphics.three.expr.NumSpec> = .None
+}
+
+pub struct LightSpec {
+    pub kind: str = ""
+    /// A name `updateGraphic` finds it by.
+    pub id: Option<str> = .None
+    pub position: Option<Sides> = .None
+    pub target: Option<Sides> = .None
+    pub color: Option<str> = .None
+    pub color_to: Option<str> = .None
+    pub color_mix: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub intensity: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub angle: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub soft: Option<f32> = .None
+    pub haze: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub shadow: Option<bool> = .None
+}
+
+pub struct EnvSpec {
+    pub top: Option<str> = .None
+    pub side: Option<str> = .None
+    pub bottom: Option<str> = .None
+    pub rim: Option<Rim> = .None
+    pub rim_intensity: Option<f32> = .None
+    pub intensity: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub footage: Option<f32> = .None
+    pub shade: Option<f32> = .None
+    pub boxes: Option<Vec<BoxSpec>> = .None
+}
+
+pub struct BoxSpec {
+    pub position: [f32; 3] = [0.0, 0.0, 0.0]
+    pub size: [f32; 2] = [0.0, 0.0]
+    pub color: Option<str> = .None
+    pub intensity: Option<f32> = .None
+}
+
+/// A floor or a wall; the number alone is where it is.
+pub struct PlaneSpec {
+    pub at: nz.graphics.three.expr.NumSpec
+    pub color: Option<str> = .None
+    pub shadow: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub size: Option<f32> = .None
+    pub roughness: Option<f32> = .None
+}
+
+pub struct MotionSpec { pub position: Option<Sides> = .None, pub rotation: Option<Sides> = .None, pub scale: Option<Sides> = .None }
+
+pub struct Points {
+    /// A wall of pieces of different widths: its width and height.
+    pub tiles: Option<[f32; 2]> = .None
+    pub rows: Option<u64> = .None
+    pub columns: Option<u64> = .None
+    pub gap: Option<f32> = .None
+    /// How much the widths of tiles differ, 0..1.
+    pub uneven: Option<f32> = .None
+    pub text: Option<str> = .None
+    pub d: Option<str> = .None
+    pub size: Option<f32> = .None
+    pub font: Option<str> = .None
+    pub weight: Option<u16> = .None
+}
+
+pub struct ObjectSpec {
+    pub kind: str = ""
+    pub id: Option<str> = .None
+    pub motion: MotionSpec = MotionSpec {}
+    /// The body turns its front to this point.
+    pub look_at: Option<Sides> = .None
+    pub count: Option<u64> = .None
+    /// A copy is drawn only where this is not 0.
+    pub shown: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub each: Option<MotionSpec> = .None
+    pub points: Option<Points> = .None
+    pub stand: Option<bool> = .None
+    pub shadow: Option<bool> = .None
+    pub vary: Option<f64> = .None
+    pub children: Vec<nz.serde.Value> = []
+
+    pub text: Option<str> = .None
+    pub value: Option<nz.graphics.three.expr.NumSpec> = .None
+    /// How much of the value shows, 0..1, so a changed value still counts up.
+    pub count_up: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub decimals: Option<u32> = .None
+    pub separator: Option<str> = .None
+    pub prefix: Option<str> = .None
+    pub suffix: Option<str> = .None
+    pub font: Option<str> = .None
+    pub weight: Option<u16> = .None
+    pub align: Option<str> = .None
+    pub tracking: Option<f32> = .None
+    pub line_height: Option<f32> = .None
+    pub max_width: Option<f32> = .None
+    pub width: Option<f32> = .None
+    /// How much the scene's lamps change the light on the person, 0..1.
+    pub light: Option<nz.graphics.three.expr.NumSpec> = .None
+    /// The part of the frame that stays whole around the person, such as the chair they sit in: left, top, right and
+    /// bottom as shares of the frame.
+    pub keep: Option<[f32; 4]> = .None
+
+    pub size: Option<Sides> = .None
+    pub depth: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub bevel: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub radius: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub radius_top: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub height: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub tube: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub d: Option<str> = .None
+    pub path: Option<Vec<Vec<f32>>> = .None
+    pub closed: Option<bool> = .None
+    pub surface: Option<Vec<nz.graphics.three.expr.NumSpec>> = .None
+    pub cells: Option<u64> = .None
+
+    pub color: Option<str> = .None
+    pub colors: Option<Vec<str>> = .None
+    /// The colour it turns to as `colorMix` goes from 0 to 1.
+    pub color_to: Option<str> = .None
+    pub color_mix: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub side_color: Option<str> = .None
+    pub metalness: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub roughness: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub emissive: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub clearcoat: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub glass: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub opacity: Option<nz.graphics.three.expr.NumSpec> = .None
+    pub grain: Option<f32> = .None
+    pub grain_size: Option<f32> = .None
+    pub map: Option<str> = .None
+    pub shader: Option<str> = .None
+}

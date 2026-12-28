@@ -10,6 +10,8 @@ priv const OPEN: str = "open"
 const LONGEST_WAIT_S: u64 = nz.agent.LONGEST_WAIT_S
 /// What needs no run of its own and may take long, or refuses one: a run Nuzky opened is kept before it.
 const AFTER_A_RUN: [str; 6] = ["export_video", "export_timeline", "export_thumbnail", "rough_cut", "transcribe", "undo_to"]
+/// Those that hand the cut on, so the agent first hears of a word it cut through.
+const HANDS_ON: [str; 2] = ["export_video", "export_timeline"]
 /// Tools that take a run's id for that run alone.
 priv const OF_ONE_RUN: [str; 2] = ["end_run", "undo_run"]
 
@@ -51,6 +53,14 @@ fn works_in_a_run(name: str) -> bool needs { nz.mcp.Native, nz.mcp.Kept } {
 struct Kept {
     /// The run Nuzky opened for it, which Nuzky ends.
     run: Option<str> = .None
+    /// The agent heard which words the cuts go through, and Nuzky opened no run since.
+    heard: bool = false
+    /// The cuts through words it was told of.
+    told: Vec<nz.mcp.waveform.CutThrough> = []
+    /// The cuts through words that were there before Claude Code in a terminal began its change.
+    before: Option<Vec<nz.mcp.waveform.CutThrough>> = .None
+    /// Those its changes made since its last export.
+    made: Vec<nz.mcp.waveform.CutThrough> = []
 }
 
 fn names_a_run(arguments: nz.serde.Value) -> bool { nz.mcp.json.has(arguments, "run_id") && !nz.mcp.json.says(arguments, "run_id", OPEN) }
@@ -96,7 +106,10 @@ fn Backend.enter_run(b: Backend, name: str, mut arguments: nz.serde.Value, mut s
         if b.host.jobs.gone(b.client.id) { fail failed("RUN_STOPPED: run was stopped by the user") }
         let run = b.begin_run(nz.mcp.panel.label(name), .None)?.run_id
         let _ = runs.insert(run.clone())
-        b.kept.with_mutex({ mut kept => { kept.run = .Some(run.clone()) } })
+        b.kept.with_mutex({ mut kept =>
+            kept.run = .Some(run.clone())
+            kept.heard = false
+        })
         state = b.host.session.state()?
         mine = .Some(run)
     }
@@ -104,10 +117,12 @@ fn Backend.enter_run(b: Backend, name: str, mut arguments: nz.serde.Value, mut s
 }
 
 /// Keeps the run Nuzky opened before a call that needs none, so the editor is free while it goes on. Gives the answer
-/// instead of the call when there is one.
+/// instead of the call when an export would hand on a cut through a word the agent has not heard of.
 fn Backend.leave_run(b: Backend, name: str, arguments: nz.serde.Value, mut state: nz.session.SessionState) -> Option<nz.serde.Value>
     needs { Host } fails { nz.model.Error } {
     let waits = name == "job" && nz.mcp.json.says(arguments, "action", "wait")
+    let hands_on = nz.mcp.rules.is_in(nz.mcp.panel.HANDS_ON, name)
+    if !b.of_the_panel() && hands_on { return b.not_exported(b.made_and_left()) }
     if !b.of_the_panel() || !(waits || nz.mcp.rules.is_in(nz.mcp.panel.AFTER_A_RUN, name)) { return .None }
     if waits {
         let left = b.runs.try_with_mutex({ mut _runs =>
@@ -120,7 +135,8 @@ fn Backend.leave_run(b: Backend, name: str, arguments: nz.serde.Value, mut state
     } else {
         b.keep_mine(mut state)?
     }
-    .None
+    if !hands_on || b.kept.with_mutex({ mut kept => std.mem.replace(mut kept.heard, true) }) { return .None }
+    b.not_exported(b.unheard_cuts_through_words())
 }
 
 /// Keeps the open run when Nuzky opened it.

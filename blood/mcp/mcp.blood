@@ -27,6 +27,8 @@ struct Remembered {
     found: Vec<nz.mcp.plugin_data.Known> = []
     /// The program that runs plugins, when it is not this one.
     sandbox: Option<str> = .None
+    /// Where a transcription asks for the speech model it lacks; none where nobody can be asked.
+    ask_for_model: Option<std.sync.Sink<nz.mcp.transcript.ModelAsk>> = .None
 }
 
 /// One for the process, made in `main` and in each test. `share` gives another handle; each is released.
@@ -38,7 +40,19 @@ pub fn Memory.share(m: Memory) -> Memory { Memory { held: m.held.share() } }
 
 pub fn Memory.release(move m: Memory) {
     let Memory { held } = move m
-    std.sync.Shared.release_mutex(move held)
+    std.sync.Shared.release_mutex_with(move held, { move remembered =>
+        let Remembered { ask_for_model, .. } = move remembered
+        if move ask_for_model is .Some(ask) { std.sync.Sink.release(move ask) }
+    })
+}
+
+fn Memory.ask_for_model_with(m: Memory, move ask: std.sync.Sink<nz.mcp.transcript.ModelAsk>) {
+    let before = m.held.with_mutex({ mut remembered => remembered.ask_with(move ask) })
+    if move before is .Some(old) { std.sync.Sink.release(move old) }
+}
+
+priv fn Remembered.ask_with(mut r: Remembered, move ask: std.sync.Sink<nz.mcp.transcript.ModelAsk>) -> Option<std.sync.Sink<nz.mcp.transcript.ModelAsk>> {
+    std.mem.replace(mut r.ask_for_model, .Some(move ask))
 }
 
 /// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with what it is started with, and

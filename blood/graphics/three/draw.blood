@@ -1,0 +1,532 @@
+namespace nz.graphics.three
+
+/// Of what a scene is drawn into.
+pub const COLOR: nz.gpu.Format = .Rgba16Float
+priv const SMOOTH: u32 = 4
+/// Samples handed to the GPU at once: a system ends an app whose work holds the GPU for seconds, as a heavy scene does on a
+/// phone or an old computer.
+priv const AT_ONCE: u32 = 4
+priv const AROUND_SIDE: u32 = 128
+priv const AROUND_LEVELS: u32 = 7
+/// Halvings of a view 1080 pixels across its shorter side for its glow; others get as many as end at the same size, so the
+/// glow spreads equally far over a small preview and a large export.
+priv const GLOW_LEVELS: f32 = 6.0
+/// The most pixels a scene is drawn with; a larger layer shows it enlarged.
+priv const MAX_PIXELS: f32 = 8.4e6
+/// Frames a body or picture stays on the GPU after it was last drawn.
+priv const KEEP: u64 = 240
+/// Bytes of bodies the GPU keeps beyond those of the frame it draws.
+priv const KEEP_BYTES: u64 = 128 * 1024 * 1024
+
+/// A texture with the view of all of it.
+@derive(Copy) pub struct Surface { pub texture: nz.gpu.Texture, pub view: nz.gpu.View, pub size: (u32, u32) }
+
+/// Where a scene is drawn. `below` is the frame under the layer, HLG when `hlg`, and `person` the person of the main footage
+/// alone over the whole frame. The layer's corner and its right and down edges are shares of the frame, `size` the pixels
+/// it is shown with. The layers of a frame that hold a scene take the slots 0, 1 and so on.
+pub struct Canvas {
+    pub below: Option<nz.gpu.View>
+    pub hlg: bool
+    pub person: Option<nz.gpu.View>
+    pub corner: [f32; 2]
+    pub right: [f32; 2]
+    pub down: [f32; 2]
+    pub size: (u32, u32)
+    pub slot: u64
+}
+
+@derive(Copy, Eq, Hash) enum Paint { Solid, Clear, Glass }
+
+/// What a view of one size is drawn with.
+struct Targets {
+    size: (u32, u32)
+    color: Surface
+    depth: Surface
+    solid: Surface
+    whole: Surface
+    sum: Surface
+    light: Surface
+    down: Vec<Surface>
+    up: Vec<Surface>
+}
+
+/// The shadow maps, one layer for each lamp and one for the sky.
+struct Shadows { layers: u32, side: u32, texture: nz.gpu.Texture, all: nz.gpu.View, each: Vec<nz.gpu.View> }
+
+/// A body on the GPU.
+@derive(Copy) struct Loaded { vertices: nz.gpu.Buffer, indices: nz.gpu.Buffer, count: u32, bytes: u64, used: u64, fleeting: bool }
+
+@derive(Copy) struct Shown { surface: Surface, used: u64 }
+
+@derive(Copy) struct Layouts { globals: nz.gpu.Layout, picture: nz.gpu.Layout, caster: nz.gpu.Layout, post: nz.gpu.Layout, depth: nz.gpu.Layout }
+
+struct Lines {
+    shadow: nz.gpu.Pipeline
+    outline: nz.gpu.Pipeline
+    planes: nz.gpu.Pipeline
+    haze: nz.gpu.Pipeline
+    lens: nz.gpu.Pipeline
+    around: nz.gpu.Pipeline
+    copy: nz.gpu.Pipeline
+    down: nz.gpu.Pipeline
+    bright: nz.gpu.Pipeline
+    up: nz.gpu.Pipeline
+    finish: nz.gpu.Pipeline
+}
+
+/// Draws 3D scenes on one device: the bodies with their shadows, glass, beams and glow, several times over with everything
+/// moved a little, averaged into one picture the compositor then places as a layer. All it holds goes with the device.
+pub struct Three {
+    priv layouts: Layouts
+    priv lines: Lines
+    priv bodies: Map<(Paint, u64), nz.gpu.Pipeline>
+    priv smooth: nz.gpu.Sampler
+    priv compare: nz.gpu.Sampler
+    priv blank: nz.gpu.View
+    priv around: nz.gpu.View
+    priv around_levels: Vec<nz.gpu.View>
+    priv shadows: Option<Shadows> = .None
+    priv targets: Vec<Targets> = []
+    priv outputs: Vec<Surface> = []
+    priv meshes: Map<u64, Loaded> = Map.new()
+    priv pictures: Map<u64, Shown> = Map.new()
+    priv clock: u64 = 0
+}
+
+priv fn refused(e: nz.gpu.Error) -> nz.model.Error {
+    let why = match e { .Refused { why } => why.clone(), .Lost { why } => why.clone(), other => other.message() }
+    nz.model.Error.new("the GPU cannot draw 3D: $why")
+}
+
+/// The numbers of a vertex and of an instance, as the shaders take them.
+priv fn buffers() -> Vec<nz.gpu.VertexLayout> {
+    let rows: Vec<(u32, u64, u32)> = []
+    for k in 0..11u64 { rows.push((4 + k.to_u32(), k * 16, 4)) }
+    [
+        nz.gpu.VertexLayout { stride: nz.graphics.three.mesh.VERTEX_FLOATS * 4, per_instance: false, floats: [(0, 0, 3), (1, 12, 3), (2, 24, 2), (3, 32, 1)] }
+        nz.gpu.VertexLayout { stride: INSTANCE_FLOATS * 4, per_instance: true, floats: rows }
+    ]
+}
+
+priv fn body_line(d: nz.gpu.Device, l: Layouts, hook: str, paint: Paint) -> nz.gpu.Pipeline needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    let (fs, blend, write): (str, nz.gpu.Blend, bool) = match paint { .Solid => ("nuzky_fs", .Replace, true), .Clear => ("nuzky_fs", .Over, false), .Glass => ("nuzky_glass", .Over, true) }
+    d.pipeline([l.globals, l.picture], scene_source(hook), nz.gpu.PipelineOptions {
+        vs: "nuzky_vs", fs: .Some(fs), format: .Some(COLOR), blend, strip: false, samples: SMOOTH, depth: .Some(nz.gpu.DepthState { write }), vertices: buffers()
+    })?
+}
+
+priv fn caster_line(d: nz.gpu.Device, l: Layouts, fs: Option<str>) -> nz.gpu.Pipeline needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    d.pipeline([l.caster, l.picture], SHADOW, nz.gpu.PipelineOptions {
+        vs: "vs", fs: fs.clone(), format: .None, strip: false, depth: .Some(nz.gpu.DepthState { write: true, constant_bias: 2, slope_bias: 1.5 }), vertices: buffers()
+    })?
+}
+
+/// A pipeline over the whole of what it draws into.
+priv fn whole_line(d: nz.gpu.Device, layouts: [nz.gpu.Layout], wgsl: str, vs: str, fs: str, blend: nz.gpu.Blend) -> nz.gpu.Pipeline needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    d.pipeline(layouts, wgsl, nz.gpu.PipelineOptions { vs: vs.clone(), fs: .Some(fs.clone()), format: .Some(COLOR), blend, strip: false })?
+}
+
+priv fn lines(d: nz.gpu.Device, l: Layouts) -> Lines needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    let (scene, post) = (scene_source(PLAIN), "$POST${nz.gpu.hdr.WGSL}")
+    Lines {
+        shadow: caster_line(d, l, .None)?, outline: caster_line(d, l, .Some("fs"))?
+        planes: d.pipeline([l.globals], scene, nz.gpu.PipelineOptions {
+            vs: "nuzky_plane_vs", fs: .Some("nuzky_plane_fs"), format: .Some(COLOR), blend: .Over, samples: SMOOTH, depth: .Some(nz.gpu.DepthState { write: false })
+        })?
+        haze: whole_line(d, [l.globals, l.depth], scene, "nuzky_whole_vs", "nuzky_haze", .Constant)?
+        lens: whole_line(d, [l.globals, l.depth], scene, "nuzky_whole_vs", "nuzky_lens", .Constant)?
+        around: whole_line(d, [l.post], post, "vs", "around", .Replace)?, copy: whole_line(d, [l.post], post, "vs", "copy", .Constant)?
+        down: whole_line(d, [l.post], post, "vs", "down", .Replace)?, bright: whole_line(d, [l.post], post, "vs", "bright", .Replace)?
+        up: whole_line(d, [l.post], post, "vs", "up", .Replace)?, finish: whole_line(d, [l.post], post, "vs", "finish", .Replace)?
+    }
+}
+
+priv fn surface(d: nz.gpu.Device, size: (u32, u32), samples: u32, format: nz.gpu.Format) -> Surface needs { nz.gpu.Wgpu } {
+    let texture = d.texture(.{ size: (size.0, size.1, 1), format, samples, drawn: true })
+    Surface { texture, view: d.view(texture, .None, .None), size }
+}
+
+priv fn free(d: nz.gpu.Device, s: Surface) needs { nz.gpu.Wgpu } {
+    d.free_view(s.view)
+    d.free_texture(s.texture)
+}
+
+/// The parts that do not depend on a scene; fails on a GPU that cannot draw 3D.
+pub fn Three.new(d: nz.gpu.Device) -> Three needs { nz.gpu.Wgpu } fails { nz.model.Error } {
+    let picture: nz.gpu.Entry = .Texture { dimension: .D2, filterable: true }
+    let layouts = Layouts {
+        globals: d.layout([.Uniform, .Depth { dimension: .D2Array, multisampled: false }, .Comparison, picture, picture, .Filtering, picture])
+        picture: d.layout([picture]), caster: d.layout([.Uniform, .Filtering])
+        post: d.layout([.Uniform, picture, picture, picture, .Filtering, picture]), depth: d.layout([.Depth { dimension: .D2, multisampled: true }])
+    }
+    let bodies = Map.new<(Paint, u64), nz.gpu.Pipeline>()
+    let made = try {
+        for paint in [Paint.Solid, Paint.Clear, Paint.Glass] { bodies.insert((paint, 0u64), body_line(d, layouts, PLAIN, paint)?) }
+        lines(d, layouts)?
+    }
+    let lines = match made { .Ok(l) => l, .Err(e) => fail refused(e) }
+    let blank = d.texture(.{ size: (1, 1, 1), format: .Rgba8 })
+    d.write_texture(blank, 0, 0, [0, 0, 0, 0])
+    let around = d.texture(.{ size: (AROUND_SIDE, AROUND_SIDE, 1), format: COLOR, mips: AROUND_LEVELS, drawn: true })
+    d.check() catch { e => fail refused(e) }
+    Three {
+        layouts, lines, bodies, smooth: d.sampler(false), compare: d.sampler(true), blank: d.view(blank, .None, .None), around: d.view(around, .None, .None)
+        around_levels: [d.view(around, .Some(k), .None) for k in 0..AROUND_LEVELS]
+    }
+}
+
+/// Makes the pipelines of a frame's own material code; fails with what the GPU says of it.
+pub fn Three.prepare(mut t: Three, d: nz.gpu.Device, shaders: [Shader]) needs { nz.gpu.Wgpu } fails { nz.model.Error } {
+    for s in shaders {
+        if t.bodies.contains((Paint.Solid, s.key)) { continue }
+        for paint in [Paint.Glass, Paint.Clear, Paint.Solid] {
+            let line = body_line(d, t.layouts, s.source, paint) catch { e => fail refused(e) }
+            t.bodies.insert((paint, s.key), line)
+        }
+    }
+}
+
+/// What a frame made for itself, which goes once its commands are recorded.
+priv struct Used { binds: Vec<nz.gpu.Bind> = [], buffers: Vec<nz.gpu.Buffer> = [], surfaces: Vec<Surface> = [] }
+
+fn Used.free(mut u: Used, d: nz.gpu.Device) needs { nz.gpu.Wgpu } {
+    for b in u.binds { d.free_bind(b) }
+    for b in u.buffers { d.free_buffer(b) }
+    for s in u.surfaces { free(d, s) }
+    u = Used {}
+}
+
+fn Used.uniform(mut u: Used, d: nz.gpu.Device, numbers: [f32]) -> nz.gpu.Resource needs { nz.gpu.Wgpu } {
+    let buffer = d.uniform_f32(numbers)
+    u.buffers.push(buffer)
+    .Uniform { buffer }
+}
+
+fn Used.bind(mut u: Used, d: nz.gpu.Device, l: nz.gpu.Layout, resources: [nz.gpu.Resource]) -> nz.gpu.Bind needs { nz.gpu.Wgpu } {
+    let entries: Vec<(u32, nz.gpu.Resource)> = []
+    for i in 0..resources.len { entries.push((i.to_u32(), resources[i])) }
+    let made = d.bind(l, entries)
+    u.binds.push(made)
+    made
+}
+
+priv fn seen(view: nz.gpu.View) -> nz.gpu.Resource { .Texture { view } }
+
+/// What the passes after the bodies read besides their pictures.
+priv struct Post {
+    rect: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    background: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    mood: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    overlay: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    step: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+
+fn Three.post_group(t: Three, d: nz.gpu.Device, mut u: Used, p: Post, pictures: [nz.gpu.View; 4]) -> nz.gpu.Bind needs { nz.gpu.Wgpu } {
+    let numbers: Vec<f32> = []
+    for row in [p.rect, p.background, p.mood, p.overlay, p.step] { push_row(mut numbers, row) }
+    let uniform = u.uniform(d, numbers)
+    u.bind(d, t.layouts.post, [uniform, seen(pictures[0]), seen(pictures[1]), seen(pictures[2]), .Sampler { sampler: t.smooth }, seen(pictures[3])])
+}
+
+/// Fills all of `view` with what `line` draws.
+priv fn fill(mut e: nz.gpu.Encoder, line: nz.gpu.Pipeline, group: nz.gpu.Bind, view: nz.gpu.View) needs { nz.gpu.Wgpu } {
+    let pass = nz.gpu.Encoder.pass(mut e, .{ color: .Some((view, .None, .Some([0.0, 0.0, 0.0, 0.0]))) })
+    nz.gpu.Pass.draw(mut pass, line, group, 3)
+    nz.gpu.Pass.end(move pass)
+}
+
+/// The footage below, small and in linear light, with ever blurrier copies.
+fn Three.see_around(t: Three, d: nz.gpu.Device, mut e: nz.gpu.Encoder, on: Canvas, mut u: Used) needs { nz.gpu.Wgpu } {
+    let .Some(below) = on.below else { return }
+    let side = AROUND_SIDE.to_f32()
+    let first = t.post_group(d, mut u, Post { step: [1.0 / side, 1.0 / side, if on.hlg { 1.0 } else { 0.0 }, 0.0] }, [below, t.blank, t.blank, t.blank])
+    fill(mut e, t.lines.around, first, t.around_levels[0])
+    for k in 1..t.around_levels.len() {
+        let texel = (1u32 << (k - 1).to_u32()).to_f32() / side
+        let group = t.post_group(d, mut u, Post { step: [texel, texel, 0.0, 0.0] }, [t.around_levels[k - 1], t.blank, t.blank, t.blank])
+        fill(mut e, t.lines.down, group, t.around_levels[k])
+    }
+}
+
+/// The textures a view of `size` is drawn with. A graphic that changes size every frame does not keep those of each.
+fn Three.target(mut t: Three, d: nz.gpu.Device, size: (u32, u32)) -> u64 needs { nz.gpu.Wgpu } {
+    if t.targets.find_index({ x => x.size == size }) is .Some(at) { return at }
+    if t.targets.len() >= 2 {
+        let gone = t.targets.remove(0) ?? return 0
+        for s in [gone.color, gone.depth, gone.solid, gone.whole, gone.sum, gone.light] { free(d, s) }
+        for s in gone.down { free(d, s) }
+        for s in gone.up { free(d, s) }
+    }
+    let down: Vec<Surface> = []
+    let side = size
+    let levels = std.f32.round(std.f32.log2(std.num.min(size.0, size.1).to_f32() / 1080.0)) + GLOW_LEVELS
+    for _ in 0..std.f32.clamp(levels, 2.0, 9.0).to_u64() {
+        side = (std.num.max(side.0 / 2, 1), std.num.max(side.1 / 2, 1))
+        down.push(surface(d, side, 1, COLOR))
+    }
+    let up: Vec<Surface> = [surface(d, down[k].size, 1, COLOR) for k in 0..down.len() - 1]
+    t.targets.push(Targets {
+        size, color: surface(d, size, SMOOTH, COLOR), depth: surface(d, size, SMOOTH, .Depth32Float), solid: surface(d, size, 1, COLOR)
+        whole: surface(d, size, 1, COLOR), sum: surface(d, size, 1, COLOR), light: surface(d, size, 1, COLOR), down, up
+    })
+    t.targets.len() - 1
+}
+
+/// Room for `maps` shadow maps of `side` pixels.
+fn Three.shadow_maps(mut t: Three, d: nz.gpu.Device, maps: u32, side: u32) needs { nz.gpu.Wgpu } {
+    if t.shadows is .Some(s) {
+        if s.layers >= maps && s.side == side { return }
+        d.free_view(s.all)
+        for v in s.each { d.free_view(v) }
+        d.free_texture(s.texture)
+    }
+    let layers = std.num.max(maps, 2)
+    let texture = d.texture(.{ dimension: .D2Array, size: (side, side, layers), format: .Depth32Float, drawn: true })
+    t.shadows = .Some(Shadows { layers, side, texture, all: d.view(texture, .None, .None), each: [d.view(texture, .None, .Some(k)) for k in 0..layers] })
+}
+
+/// Brings the frame's bodies and pictures to the GPU and lets go of those long unused.
+fn Three.load(mut t: Three, d: nz.gpu.Device, frame: Frame) needs { nz.gpu.Wgpu } {
+    let now = t.clock
+    for b in frame.batches.view_linear() {
+        let id = b.body.id
+        if !t.meshes.contains(id) {
+            let made = b.mesh.with({ m =>
+                Loaded { vertices: d.vertices_f32(m.vertices), indices: d.indices(m.indices), count: m.indices.len().to_u32(), bytes: m.bytes(), used: now, fleeting: m.fleeting }
+            })
+            t.meshes.insert(id, made)
+        }
+        let _ = t.meshes.modify(id) { mut m => { m.used = now } }
+    }
+    for p in frame.pictures.view_linear() {
+        let id = p.picture.with({ one => one.id })
+        if !t.pictures.contains(id) { t.pictures.insert(id, Shown { surface: p.picture.with({ one => mipped(d, one) }), used: now }) }
+        let _ = t.pictures.modify(id) { mut s => { s.used = now } }
+    }
+    let idle: Vec<(u64, u64, u64)> = []
+    let kept: u64 = 0
+    for (id, m) in t.meshes.entries() {
+        if m.used + (if m.fleeting { 1 } else { KEEP }) <= now {
+            t.unload(d, id)
+        } else if m.used < now {
+            idle.push((m.used, id, m.bytes))
+            kept += m.bytes
+        }
+    }
+    idle.sort()
+    for (_, id, bytes) in idle {
+        if kept <= KEEP_BYTES { break }
+        t.unload(d, id)
+        kept -= bytes
+    }
+    for (id, s) in t.pictures.entries() {
+        if s.used + KEEP > now { continue }
+        free(d, s.surface)
+        let _ = t.pictures.remove(id)
+    }
+}
+
+fn Three.unload(mut t: Three, d: nz.gpu.Device, id: u64) needs { nz.gpu.Wgpu } {
+    let .Some(m) = t.meshes.remove(id) else { return }
+    d.free_buffer(m.vertices)
+    d.free_buffer(m.indices)
+}
+
+/// The picture with those of its halved copies that have the size a GPU gives them: they round up, a GPU rounds down.
+priv fn mipped(d: nz.gpu.Device, p: nz.graphics.image.Picture) -> Surface needs { nz.gpu.Wgpu } {
+    let (w, h) = (p.levels[0].width, p.levels[0].height)
+    let levels: u32 = 0
+    for l in p.levels {
+        if l.width != std.num.max(w >> levels, 1) || l.height != std.num.max(h >> levels, 1) { break }
+        levels += 1
+    }
+    let texture = d.texture(.{ size: (w, h, 1), format: .Rgba8, mips: levels })
+    for k in 0..levels { d.write_texture(texture, k, 0, p.levels[k.to_u64()].data) }
+    Surface { texture, view: d.view(texture, .None, .None), size: (w, h) }
+}
+
+/// The picture a scene of `slot` is drawn into, the size of its layer.
+fn Three.output(mut t: Three, d: nz.gpu.Device, on: Canvas) -> Surface needs { nz.gpu.Wgpu } {
+    let size = (std.num.max(on.size.0, 1), std.num.max(on.size.1, 1))
+    if on.slot >= t.outputs.len() {
+        t.outputs.push(surface(d, size, 1, COLOR))
+        return t.outputs[t.outputs.len() - 1]
+    }
+    if t.outputs[on.slot].size != size {
+        free(d, t.outputs[on.slot])
+        t.outputs[on.slot] = surface(d, size, 1, COLOR)
+    }
+    t.outputs[on.slot]
+}
+
+/// The bind groups and buffers all samples of a frame share.
+priv struct Bound { size: (u32, u32), instances: Option<nz.gpu.Buffer>, pictures: Map<str, nz.gpu.Bind>, plain: nz.gpu.Bind, depth: nz.gpu.Bind }
+
+/// Which bodies a pass draws and how.
+@derive(Copy) priv enum Which { Shadows, Of { layer: Layering, paint: Paint } }
+
+fn Three.bodies_in(t: Three, mut pass: nz.gpu.Pass, frame: Frame, b: Bound, group: nz.gpu.Bind, which: Which) needs { nz.gpu.Wgpu } {
+    let .Some(instances) = b.instances else { return }
+    for batch in frame.batches.view_linear() {
+        let .Some(body) = t.meshes.lookup(batch.body.id) else { continue }
+        let picture: Option<nz.gpu.Bind> = if batch.picture is .Some(id) { b.pictures.lookup(id) } else { .None }
+        let line = t.lines.shadow
+        match which {
+            .Shadows => {
+                if !batch.shadow { continue }
+                if picture.is_some() { line = t.lines.outline }
+            }
+            .Of { layer, paint } => {
+                if batch.layer != layer { continue }
+                line = t.bodies.lookup((paint, batch.shader ?? 0)) ?? (t.bodies.lookup((paint, 0u64)) ?? line)
+            }
+        }
+        nz.gpu.Pass.draw_indexed(mut pass, line, [group, picture ?? b.plain], [body.vertices, instances], body.indices, body.count, (batch.first, batch.count))
+    }
+}
+
+/// Draws `frame` and returns its picture, straight alpha, the size of the layer; the next frame of its slot takes its
+/// place. `e` holds the rest of the commands afterwards. Fails when the GPU stops on the way.
+pub fn Three.draw(mut t: Three, d: nz.gpu.Device, mut e: nz.gpu.Encoder, on: Canvas, frame: Frame) -> Surface needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    t.clock += 1
+    let u = Used {}
+    let (w, h) = (std.f32.max(on.size.0.to_f32() * frame.view[2], 1.0), std.f32.max(on.size.1.to_f32() * frame.view[3], 1.0))
+    let k = std.f32.min(std.f32.sqrt(MAX_PIXELS / (w * h)), 1.0) * frame.detail
+    let size = (std.num.max(std.f32.round(w * k).to_u32(), 8), std.num.max(std.f32.round(h * k).to_u32(), 8))
+    let at = t.target(d, size)
+    let maps: u32 = 1
+    for l in frame.lights { if l.shadow { maps += 1 } }
+    t.shadow_maps(d, maps, frame.shadow_side)
+    t.load(d, frame)
+    t.see_around(d, mut e, on, mut u)
+    let output = t.output(d, on)
+    let b = t.bound(d, on, frame, at, mut u)
+    let n = std.num.max(frame.samples, 1)
+    for s in 0..n {
+        if s > 0 && s % AT_ONCE == 0 {
+            let so_far = std.mem.replace(mut e, d.encoder())
+            d.submit(move so_far)?
+        }
+        t.sample(d, mut e, on, frame, b, at, s, n, mut u)
+    }
+    t.finish(d, mut e, frame, at, output, mut u)
+    u.free(d)
+    output
+}
+
+fn Three.bound(t: Three, d: nz.gpu.Device, on: Canvas, frame: Frame, at: u64, mut u: Used) -> Bound needs { nz.gpu.Wgpu } {
+    let instances: Option<nz.gpu.Buffer> = .None
+    if !frame.instances.is_empty() {
+        let buffer = d.vertices_f32(frame.instances)
+        u.buffers.push(buffer)
+        instances = .Some(buffer)
+    }
+    let pictures = Map.new<str, nz.gpu.Bind>()
+    for p in frame.pictures.view_linear() {
+        let .Some(s) = t.pictures.lookup(p.picture.with({ one => one.id })) else { continue }
+        pictures.insert(p.id.clone(), u.bind(d, t.layouts.picture, [seen(s.surface.view)]))
+    }
+    if on.person is .Some(view) { pictures.insert(PERSON.clone(), u.bind(d, t.layouts.picture, [seen(view)])) }
+    Bound {
+        size: t.targets[at].size, instances, pictures, plain: u.bind(d, t.layouts.picture, [seen(t.blank)])
+        depth: u.bind(d, t.layouts.depth, [seen(t.targets[at].depth.view)])
+    }
+}
+
+fn Three.sample(
+    t: Three, d: nz.gpu.Device, mut e: nz.gpu.Encoder, on: Canvas, frame: Frame, b: Bound, at: u64, s: u32, n: u32, mut u: Used
+) needs { nz.gpu.Wgpu } {
+    let .Some(shadows) = t.shadows else { return }
+    let to: view Targets = t.targets[at]
+    let clear: Option<[f32; 4]> = .Some([0.0, 0.0, 0.0, 0.0])
+    let first: Option<[f32; 4]> = if s == 0 { clear } else { .None }
+    let sampled = sample_of(on, frame, b.size, s, n)
+    let uniform = u.uniform(d, sampled.globals)
+    let below = seen(on.below ?? t.blank)
+    let behind = [uniform, seen(shadows.all), .Sampler { sampler: t.compare }, below, seen(t.around), .Sampler { sampler: t.smooth }]
+    let main = u.bind(d, t.layouts.globals, [behind[0], behind[1], behind[2], behind[3], behind[4], behind[5], seen(t.blank)])
+    for k in 0..sampled.casters.len() {
+        let numbers: Vec<f32> = []
+        for row in sampled.casters[k] { push_row(mut numbers, row) }
+        push_row(mut numbers, [sampled.shutter, 0.0, 0.0, 0.0])
+        let caster = u.uniform(d, numbers)
+        let group = u.bind(d, t.layouts.caster, [caster, .Sampler { sampler: t.smooth }])
+        let pass = nz.gpu.Encoder.pass(mut e, .{ color: .None, depth: .Some((shadows.each[k], .Some(1.0))) })
+        t.bodies_in(mut pass, frame, b, group, .Shadows)
+        nz.gpu.Pass.end(move pass)
+    }
+    let glass = frame.batches.find_index({ x => x.layer == .Glass }).is_some()
+    let pass = nz.gpu.Encoder.pass(mut e, .{ color: .Some((to.color.view, .Some(to.solid.view), clear)), depth: .Some((to.depth.view, .Some(1.0))) })
+    t.bodies_in(mut pass, frame, b, main, .Of { layer: .Solid, paint: .Solid })
+    if frame.wall.is_some() { nz.gpu.Pass.draw_instances(mut pass, t.lines.planes, [main], 4, (1, 1)) }
+    if frame.floor.is_some() { nz.gpu.Pass.draw_instances(mut pass, t.lines.planes, [main], 4, (0, 1)) }
+    if !glass { t.bodies_in(mut pass, frame, b, main, .Of { layer: .Clear, paint: .Clear }) }
+    nz.gpu.Pass.end(move pass)
+    let shown = to.solid.view
+    if glass {
+        let through = u.bind(d, t.layouts.globals, [behind[0], behind[1], behind[2], behind[3], behind[4], behind[5], seen(to.solid.view)])
+        let pass = nz.gpu.Encoder.pass(mut e, .{ color: .Some((to.color.view, .Some(to.whole.view), .None)), depth: .Some((to.depth.view, .None)) })
+        t.bodies_in(mut pass, frame, b, through, .Of { layer: .Glass, paint: .Glass })
+        t.bodies_in(mut pass, frame, b, through, .Of { layer: .Clear, paint: .Clear })
+        nz.gpu.Pass.end(move pass)
+        shown = to.whole.view
+    }
+    let weight = 1.0 / n.to_f32()
+    let blurred = frame.eyes[0].aperture > 0.0 || frame.eyes[1].aperture > 0.0
+    let adding = if blurred {
+        u.bind(d, t.layouts.globals, [behind[0], behind[1], behind[2], behind[3], behind[4], behind[5], seen(shown)])
+    } else {
+        t.post_group(d, mut u, Post {}, [shown, t.blank, t.blank, t.blank])
+    }
+    let sum = nz.gpu.Encoder.pass(mut e, .{ color: .Some((to.sum.view, .None, first)) })
+    nz.gpu.Pass.blend_constant(mut sum, weight)
+    if blurred { nz.gpu.Pass.draw_instances(mut sum, t.lines.lens, [adding, b.depth], 3, (0, 1)) } else { nz.gpu.Pass.draw(mut sum, t.lines.copy, adding, 3) }
+    nz.gpu.Pass.end(move sum)
+    let hazy = frame.lights.find_index({ l => l.haze > 0.0 }).is_some()
+    if s > 0 && !hazy { return }
+    let light = nz.gpu.Encoder.pass(mut e, .{ color: .Some((to.light.view, .None, first)) })
+    if hazy {
+        nz.gpu.Pass.blend_constant(mut light, weight)
+        nz.gpu.Pass.draw_instances(mut light, t.lines.haze, [main, b.depth], 3, (0, 1))
+    }
+    nz.gpu.Pass.end(move light)
+}
+
+priv fn texel_of(s: Surface) -> [f32; 4] { [1.0 / s.size.0.to_f32(), 1.0 / s.size.1.to_f32(), 0.0, 0.0] }
+
+/// The glow of what is bright, then the picture as the layer shows it.
+fn Three.finish(t: Three, d: nz.gpu.Device, mut e: nz.gpu.Encoder, frame: Frame, at: u64, output: Surface, mut u: Used) needs { nz.gpu.Wgpu } {
+    let to: view Targets = t.targets[at]
+    let blank = t.blank
+    let first = t.post_group(d, mut u, Post { step: texel_of(to.sum) }, [to.sum.view, to.light.view, blank, blank])
+    fill(mut e, t.lines.bright, first, to.down[0].view)
+    for k in 1..to.down.len() {
+        let group = t.post_group(d, mut u, Post { step: texel_of(to.down[k - 1]) }, [to.down[k - 1].view, blank, blank, blank])
+        fill(mut e, t.lines.down, group, to.down[k].view)
+    }
+    let missing = GLOW_LEVELS - to.down.len().to_f32()
+    let level = to.up.len()
+    while level > 0 {
+        level -= 1
+        let below: Surface = if level + 1 == to.up.len() { to.down[level + 1] } else { to.up[level + 1] }
+        let step = texel_of(to.down[level + 1])
+        step[3] = if level == 0 { std.f32.max(1.0 + missing, 0.0) } else { 1.0 }
+        let group = t.post_group(d, mut u, Post { step }, [to.down[level].view, below.view, blank, blank])
+        fill(mut e, t.lines.up, group, to.up[level].view)
+    }
+    let (over, over_at): (nz.gpu.View, [f32; 4]) = (blank, [0.0, 0.0, 0.0, 0.0])
+    if frame.overlay is .Some(o) {
+        let texture = d.texture(.{ size: (o.width, o.height, 1), format: .Rgba8 })
+        o.with({ image => d.write_texture(texture, 0, 0, image.data) })
+        let made = Surface { texture, view: d.view(texture, .None, .None), size: (o.width, o.height) }
+        u.surfaces.push(made)
+        over = made.view
+        over_at = frame.overlay_at
+    }
+    let last = Post {
+        rect: frame.view, background: frame.background, mood: [frame.dim, frame.feather, frame.glow / GLOW_LEVELS, frame.opacity], overlay: over_at
+        step: [frame.seconds, 0.0, frame.vignette, 0.0]
+    }
+    let group = t.post_group(d, mut u, last, [to.sum.view, to.light.view, to.up[0].view, over])
+    fill(mut e, t.lines.finish, group, output.view)
+}

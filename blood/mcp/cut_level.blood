@@ -1,0 +1,92 @@
+/// How tight the Transcript panel cuts: the step of its slider from Natural to Aggressive. The step the creator chooses stays
+/// in Nuzky's data folder for every project; until they choose, the step closest to the pauses and margins in the Settings of
+/// their style (EDIT.md) applies, else the middle one.
+namespace nz.mcp.cut_level
+
+@derive(nz.serde.Serde, Default)
+priv struct Saved {
+    @nz.serde.Serde(default: true)
+    level: Option<u8> = .None
+}
+
+/// Where the step in use comes from.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum CutLevelSource {
+    /// The creator moved the slider, or an agent set it for them.
+    Chosen
+    /// Closest to the pauses and margins of the creator's style.
+    Style
+    Default
+}
+
+/// The step in use, 1 (Natural) to 5 (Aggressive), and what it cuts.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct CutLevel {
+    pub level: u8
+    pub source: CutLevelSource
+    pub tightness: nz.mcp.transcript.Tightness
+}
+
+pub fn path() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    nz.mcp.data_file("cut-level.json", "CUT_LEVEL_UNWRITABLE: this computer has no folder for Nuzky's data")?
+}
+
+pub fn current() -> CutLevel needs { nz.sys.Host, std.Log, nz.model.edit.Ids } fails { nz.model.Error } {
+    let saved = nz.session.read_settings<Saved>(path()?, "How tight transcript cuts are") ?? Saved {}
+    if saved.level is .Some(level) && (try nz.mcp.transcript.cut_level(level)) is .Ok(tightness) {
+        return CutLevel { level, source: .Chosen, tightness }
+    }
+    let style: Option<str> = try { .Some(std.sys.Fs.read_text(nz.mcp.style.style_path())?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    if style is .Some(text) && from_style(text) is .Some(level) {
+        return CutLevel { level, source: .Style, tightness: nz.mcp.transcript.cut_level(level)? }
+    }
+    let level = nz.mcp.transcript.DEFAULT_CUT_LEVEL
+    CutLevel { level, source: .Default, tightness: nz.mcp.transcript.cut_level(level)? }
+}
+
+/// Keeps `level` as the creator's choice for every project.
+pub fn set(level: u8) -> CutLevel needs { nz.sys.Host, std.Log, nz.model.edit.Ids } fails { nz.model.Error } {
+    let file = path()?
+    let _ = nz.mcp.transcript.cut_level(level)?
+    let unsaved = "CUT_LEVEL_UNWRITABLE: how tight cuts are could not be saved"
+    nz.mcp.make_folder_of(file) catch { why => fail why.context(unsaved) }
+    nz.session.write_json_atomic(file, Saved { level: .Some(level) }) catch { why => fail why.context(unsaved) }
+    current()?
+}
+
+priv fn row(rows: [(str, str)], name: str, most: i64) -> Option<i64> {
+    for (known, value) in rows {
+        if known != name { continue }
+        let n = nz.mcp.style.whole(nz.unicode.trim(value))?
+        return if n >= 0 && n <= most { .Some(n) } else { .None }
+    }
+    .None
+}
+
+priv fn off(wanted: Option<i64>, at: i64, from: i64, to: i64) -> f64 {
+    if wanted is .Some(value) { std.num.max(value - at, at - value).to_f64() / (from - to).to_f64() } else { 0.0 }
+}
+
+/// The step closest to the style's pause length and margins, counting each by how far apart the slider's ends set it; none
+/// when the style sets none of them.
+priv fn from_style(text: str) -> Option<u8> {
+    let rows = nz.mcp.style.settings(text)
+    let pause = row(rows, "edit_transcript shorten_pauses_us", 10_000_000)
+    let before = row(rows, "edit_transcript keep_before_word_us", 1_000_000)
+    let after = row(rows, "edit_transcript keep_after_word_us", 1_000_000)
+    if pause is .None && before is .None && after is .None { return .None }
+    let levels = nz.mcp.transcript.CUT_LEVELS
+    let (natural, aggressive) = (levels[0], levels[levels.len() - 1])
+    let (best, least) = (0u64, std.f64.INFINITY)
+    for i in 0..levels.len() {
+        let step = levels[i]
+        let far = off(pause, step.pause_us, natural.pause_us, aggressive.pause_us)
+            + off(before, step.before_word_us, natural.before_word_us, aggressive.before_word_us)
+            + off(after, step.after_word_us, natural.after_word_us, aggressive.after_word_us)
+        if far < least {
+            best = i
+            least = far
+        }
+    }
+    .Some((best + 1).to_u8())
+}

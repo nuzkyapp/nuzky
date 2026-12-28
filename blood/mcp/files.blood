@@ -53,3 +53,14 @@ fn io(e: std.sys.IoError) -> nz.model.Error {
     }
     nz.model.Error.new("${e.kind.message()} (os error $code)")
 }
+
+/// The file `name` in Nuzky's data folder; `why` says what it is for where there is no such folder.
+fn data_file(name: str, why: str) -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let .Some(dir) = nz.session.store.known_data_dir() else { fail failed(why) }
+    join(dir, name)
+}
+
+/// Makes the folder `path` lies in.
+fn make_folder_of(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    std.sys.Fs.make_dir_all(parent(path) ?? "") catch { e => fail io(e) }
+}

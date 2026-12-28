@@ -1,0 +1,151 @@
+namespace nz.graphics.three
+
+/// What a scene knows of a body without holding it.
+@derive(Copy, Eq) pub struct Body { pub id: u64, pub low: [f32; 3], pub high: [f32; 3], pub vertices: u64, pub indices: u64 }
+
+fn Body.of(m: nz.graphics.three.mesh.Mesh) -> Body { Body { id: m.id, low: m.low, high: m.high, vertices: m.count(), indices: m.indices.len() } }
+
+/// A letter of a line: its body, where its middle stands, and the turn it takes in the line's colours.
+@derive(Copy) struct Letter { body: Body, at: [f32; 2], color: u64 }
+
+priv const MAX_MESHES: u64 = 512
+priv const MAX_MESH_BYTES: u64 = 96 * 1024 * 1024
+/// Lines of numbers that change, spelled in letters, kept at once.
+priv const MAX_SPELLED: u64 = 1024
+
+/// `key` names what it was made of while the kit may give it to whoever asks for the same; `pins` are the scenes and
+/// lines that need it.
+priv linear struct Slot { body: Body, key: Option<u64>, used: u64, pins: u64, mesh: std.sync.Shared<nz.graphics.three.mesh.Mesh> }
+
+priv fn Slot.close(move s: Slot) {
+    let Slot { mesh, .. } = move s
+    std.sync.Shared.release(move mesh)
+}
+
+/// What all 3D scenes share: the bodies made so far, so the letters and boxes of a scene are built once, the lines of
+/// numbers that change, and the shader that the code of materials is checked in.
+linear struct Kit {
+    /// In the order they were made, which is that of their ids.
+    priv slots: Vec<Slot>
+    priv keys: Map<u64, u64>
+    priv bytes: u64
+    priv clock: u64
+    /// The clock when the frame being worked out began: what it used stays until it ends.
+    priv frame_from: u64
+    priv spelled: Map<u64, Vec<Letter>>
+    priv host: Option<nz.foreign.shaders.Host>
+}
+
+fn Kit.new() -> Kit {
+    Kit { slots: std.Vec.new_linear<Slot>(), keys: Map.new(), bytes: 0, clock: 0, frame_from: std.u64.MAX, spelled: Map.new(), host: .None }
+}
+
+fn Kit.close(move k: Kit) {
+    let Kit { slots, .. } = move k
+    std.Vec.drain_with(move slots) { move s => Slot.close(move s) }
+}
+
+priv fn bytes_of(b: Body) -> u64 { (b.vertices * nz.graphics.three.mesh.VERTEX_FLOATS + b.indices) * 4 }
+
+priv fn place(k: Kit, id: u64) -> Option<u64> {
+    let slots = k.slots.view_linear()
+    let (low, high) = (0u64, slots.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if slots[mid].body.id < id { low = mid + 1 } else { high = mid }
+    }
+    if low < slots.len() && slots[low].body.id == id { .Some(low) } else { .None }
+}
+
+/// The body made of what `key` names, when it is still there.
+priv fn known(mut k: Kit, key: u64) -> Option<Body> {
+    k.clock += 1
+    let id = k.keys.lookup(key)?
+    let at = place(k, id)?
+    k.slots[at].used = k.clock
+    .Some(k.slots.view_linear()[at].body)
+}
+
+/// Keeps a new body, under `key` when others may ask for the same.
+priv fn keep(mut k: Kit, key: Option<u64>, move mesh: nz.graphics.three.mesh.Mesh) -> Body {
+    let body = Body.of(mesh)
+    let used = k.clock
+    k.slots.push_linear(move Slot { body, key, used, pins: 0, mesh: std.sync.Shared.new(move mesh) })
+    let .Some(named) = key else { return body }
+    k.keys.insert(named, body.id)
+    k.bytes += bytes_of(body)
+    while k.keys.len() > MAX_MESHES || (k.bytes > MAX_MESH_BYTES && k.keys.len() > 1) {
+        let (oldest, at): (u64, Option<u64>) = (std.u64.MAX, .None)
+        let slots = k.slots.view_linear()
+        for i in 0..slots.len() {
+            if slots[i].key.is_none() || slots[i].body.id == body.id || slots[i].used >= oldest { continue }
+            oldest = slots[i].used
+            at = .Some(i)
+        }
+        let .Some(at) = at else { break }
+        forget(mut k, at)
+    }
+    body
+}
+
+/// Whoever asks for the body `at` is of gets a new one from now on. It goes once nothing needs it.
+priv fn forget(mut k: Kit, at: u64) {
+    if k.slots.view_linear()[at].key is .Some(key) { let _ = k.keys.remove(key) }
+    k.bytes -= bytes_of(k.slots.view_linear()[at].body)
+    k.slots[at].key = .None
+    sweep(mut k, at)
+}
+
+/// Lets go of the body `at` when nobody can use it any more.
+priv fn sweep(mut k: Kit, at: u64) {
+    let s = k.slots.view_linear()[at]
+    if s.key.is_some() || s.pins > 0 || s.used >= k.frame_from { return }
+    if move std.Vec.try_remove(mut k.slots, at) is .Some(gone) { Slot.close(move gone) }
+}
+
+priv fn pin(mut k: Kit, id: u64) { if place(k, id) is .Some(at) { k.slots[at].pins += 1 } }
+
+fn Kit.unpin(mut k: Kit, ids: [u64]) {
+    for id in ids {
+        let .Some(at) = place(k, id) else { continue }
+        k.slots[at].pins -= 1
+        sweep(mut k, at)
+    }
+}
+
+priv fn begin_frame(mut k: Kit) {
+    k.clock += 1
+    k.frame_from = k.clock
+}
+
+priv fn end_frame(mut k: Kit) {
+    k.frame_from = std.u64.MAX
+    let at = k.slots.len_linear()
+    while at > 0 {
+        at -= 1
+        sweep(mut k, at)
+    }
+}
+
+/// A hold on the body for a frame.
+priv fn held(k: Kit, id: u64) -> Option<std.sync.Shared<nz.graphics.three.mesh.Mesh>> {
+    let at = place(k, id)?
+    .Some(k.slots.view_linear()[at].mesh.share())
+}
+
+/// Keeps the letters of a line under `key`.
+priv fn spell(mut k: Kit, key: u64, move letters: Vec<Letter>) {
+    if k.spelled.len() >= MAX_SPELLED {
+        let before = std.mem.replace(mut k.spelled, Map.new<u64, Vec<Letter>>())
+        for line in before.values_view() { for l in line { k.unpin([l.body.id]) } }
+    }
+    for l in letters { pin(mut k, l.body.id) }
+    k.spelled.insert(key, letters)
+}
+
+/// Names what a body is made of: what kind it is and its measures.
+priv fn key_of(kind: u64, measures: [f32]) -> u64 {
+    let h = kind
+    for m in measures { h = std.hash.wymix(h ^ m.to_bits().to_u64(), 0xe703_7ed1_a0b4_28db) ^ h.rotate_left(29) }
+    h
+}

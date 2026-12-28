@@ -1,0 +1,118 @@
+namespace nz.graphics.three
+
+/// Columns of a matrix that takes the world to what the GPU cuts off at.
+priv fn multiply(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let out: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for c in 0..4u64 { for r in 0..4u64 { out[c][r] = a[0][r] * b[c][0] + a[1][r] * b[c][1] + a[2][r] * b[c][2] + a[3][r] * b[c][3] } }
+    out
+}
+
+priv fn inverse(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let a: [[f64; 8]; 4] = [[0.0; 8]; 4]
+    for r in 0..4u64 {
+        for c in 0..4u64 { a[r][c] = m[c][r].to_f64() }
+        a[r][r + 4] = 1.0
+    }
+    for k in 0..4u64 {
+        let best = k
+        for r in k + 1..4u64 { if a[r][k].abs() >= a[best][k].abs() { best = r } }
+        let (row, other) = (a[best], a[k])
+        a[best] = other
+        a[k] = row
+        let by = if a[k][k].abs() < 1e-30 { 1e-30 } else { a[k][k] }
+        for c in 0..8u64 { a[k][c] = a[k][c] / by }
+        for r in 0..4u64 {
+            if r == k { continue }
+            let times = a[r][k]
+            for c in 0..8u64 { a[r][c] = a[r][c] - times * a[k][c] }
+        }
+    }
+    let out: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for c in 0..4u64 { for r in 0..4u64 { out[c][r] = a[r][c + 4].to_f32() } }
+    out
+}
+
+/// Two axes across `d`: right and up.
+priv fn across(d: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let right = nz.graphics.three.mesh.unit(nz.graphics.three.mesh.cross(d, if d[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }))
+    (right, nz.graphics.three.mesh.cross(right, d))
+}
+
+/// The world as seen from `eye` along `ahead`, x right, y up, z towards the eye.
+priv fn view_from(eye: [f32; 3], right: [f32; 3], up: [f32; 3], ahead: [f32; 3]) -> [[f32; 4]; 4] {
+    let back = nz.graphics.three.mesh.mul(ahead, -1.0)
+    let dot = [-nz.graphics.three.mesh.dot(right, eye), -nz.graphics.three.mesh.dot(up, eye), -nz.graphics.three.mesh.dot(back, eye)]
+    [[right[0], up[0], back[0], 0.0], [right[1], up[1], back[1], 0.0], [right[2], up[2], back[2], 0.0], [dot[0], dot[1], dot[2], 1.0]]
+}
+
+/// A window [left, right, bottom, top] one unit ahead of the eye.
+priv fn perspective(window: [f32; 4], near: f32, far: f32) -> [[f32; 4]; 4] {
+    let (l, r, b, t) = (window[0], window[1], window[2], window[3])
+    [
+        [2.0 / (r - l), 0.0, 0.0, 0.0], [0.0, 2.0 / (t - b), 0.0, 0.0]
+        [(r + l) / (r - l), (t + b) / (t - b), far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]
+    ]
+}
+
+priv fn orthographic(half: f32, near: f32, far: f32) -> [[f32; 4]; 4] {
+    [[1.0 / half, 0.0, 0.0, 0.0], [0.0, 1.0 / half, 0.0, 0.0], [0.0, 0.0, 1.0 / (near - far), 0.0], [0.0, 0.0, near / (near - far), 1.0]]
+}
+
+/// Point `k` of `n` spread evenly over a disc of radius 1.
+priv fn disc(k: u32, n: u32, turn: f32) -> [f32; 2] {
+    let r = std.f32.sqrt((k.to_f32() + 0.5) / n.to_f32())
+    let a = k.to_f32() * 2.3999632 + turn
+    [r * std.f32.cos(a), r * std.f32.sin(a)]
+}
+
+priv fn radians(degrees: f32) -> f32 { degrees * 0.017453292 }
+
+/// The camera of one sample: its matrix, where it stands and how far the shutter is.
+priv struct Shot { vp: [[f32; 4]; 4], position: [f32; 3], shutter: f32 }
+
+priv fn mixed(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k] }
+
+priv fn reach_of(c: Option<Catcher>) -> f32 { if c is .Some(plane) { plane.size * 1.5 } else { 0.0 } }
+
+/// The camera for sample `s` of `n`, moved over its lens unless it is `sharp`.
+priv fn look(frame: Frame, aspect: f32, size: [f32; 2], s: u32, n: u32, sharp: bool) -> Shot {
+    let shutter = (((s * 5 + 2) % n).to_f32() + 0.5) / n.to_f32()
+    let (a, b) = (frame.eyes[0], frame.eyes[1])
+    let (from, to) = if sharp { (0.0f32, 0.0f32) } else { (a.aperture, b.aperture) }
+    let e = Eye {
+        position: mixed(a.position, b.position, shutter), target: mixed(a.target, b.target, shutter), fov: a.fov + (b.fov - a.fov) * shutter
+        roll: a.roll + (b.roll - a.roll) * shutter, focus: a.focus + (b.focus - a.focus) * shutter, aperture: from + (to - from) * shutter
+    }
+    let ahead = nz.graphics.three.mesh.unit(nz.graphics.three.mesh.sub(e.target, e.position))
+    let (right0, up0) = across(ahead)
+    let (sin, cos) = (std.f32.sin(radians(e.roll)), std.f32.cos(radians(e.roll)))
+    let right = nz.graphics.three.mesh.add(nz.graphics.three.mesh.mul(right0, cos), nz.graphics.three.mesh.mul(up0, sin))
+    let up = nz.graphics.three.mesh.sub(nz.graphics.three.mesh.mul(up0, cos), nz.graphics.three.mesh.mul(right0, sin))
+    let half = std.f32.tan(radians(e.fov / 2.0))
+    let (w, h) = (half * std.f32.max(aspect, 1.0), half * std.f32.max(1.0 / aspect, 1.0))
+    let spot = disc((s * 7 + 3) % n, n, 1.0)
+    let lens: [f32; 2] = [spot[0] * e.aperture / 2.0, spot[1] * e.aperture / 2.0]
+    let (dx, dy) = (lens[0] / e.focus, lens[1] / e.focus)
+    let moved = nz.graphics.three.mesh.add(nz.graphics.three.mesh.mul(right, lens[0]), nz.graphics.three.mesh.mul(up, lens[1]))
+    let position = nz.graphics.three.mesh.add(e.position, moved)
+    let (jx, jy) = (
+        (std.f32.fract(s.to_f32() * 0.7548777 + 0.5) - 0.5) * 2.0 * w / size[0], (std.f32.fract(s.to_f32() * 0.5698403 + 0.5) - 0.5) * 2.0 * h / size[1]
+    )
+    let away = nz.graphics.three.mesh.length(nz.graphics.three.mesh.sub(position, frame.centre))
+    let far = away + std.f32.max(std.f32.max(frame.radius, reach_of(frame.floor)), reach_of(frame.wall)) + 50.0
+    let window: [f32; 4] = [-w - dx + jx, w - dx + jx, -h - dy + jy, h - dy + jy]
+    Shot { vp: multiply(perspective(window, 0.1, far), view_from(position, right, up, ahead)), position, shutter }
+}
+
+/// Where points of a scene show in its view.
+@derive(Copy) pub struct Projection { priv vp: [[f32; 4]; 4] }
+
+pub fn projection(frame: Frame, aspect: f32) -> Projection { Projection { vp: look(frame, aspect, [1000.0, 1000.0], 0, 1, true).vp } }
+
+/// Where `p` shows, 0..1 from the view's top left; `.None` behind the camera.
+pub fn Projection.place(v: Projection, p: [f32; 3]) -> Option<[f32; 2]> {
+    let w = v.row(3, p)
+    if w > 0.05 { .Some([v.row(0, p) / w / 2.0 + 0.5, 0.5 - v.row(1, p) / w / 2.0]) } else { .None }
+}
+
+fn Projection.row(v: Projection, r: u64, p: [f32; 3]) -> f32 { v.vp[0][r] * p[0] + v.vp[1][r] * p[1] + v.vp[2][r] * p[2] + v.vp[3][r] }

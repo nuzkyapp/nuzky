@@ -1,0 +1,119 @@
+namespace nz.engine.qa.color
+
+/// One still image filling a canvas of its own size, drawn as saved frames are.
+priv fn still(mut r: nz.engine.render.Renderer, path: str, adjust: nz.model.Adjust) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let p = nz.engine.qa.project(path, 1_000_000)?
+    p.tracks[0].clips[0].edit_media { mut m => m.adjust = adjust }
+    nz.engine.qa.drawn(mut r, p, 0)?
+}
+
+/// 256 greys from black to white.
+priv fn ramp(dir: std.r#test.TempDir) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = dir.join("ramp.ppm")?
+    nz.engine.qa.write_ppm(path, 256, 16) { x, _ => [x.to_u8(), x.to_u8(), x.to_u8()] }?
+    path
+}
+
+priv fn rgb(frame: [u8], x: u64) -> [i32; 3] {
+    let at = (4 * 256 + x) * 4
+    [frame[at].to_i32(), frame[at + 1].to_i32(), frame[at + 2].to_i32()]
+}
+
+priv fn none() -> nz.model.Adjust { std.Default.default() }
+
+/// Brightness, shadows and white balance once added a constant or mixed towards one: +50 brightness drew black as 51 grey,
+/// -50 drew white as 204, and warming drew black as brown.
+test "light and colour controls keep black and white" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-controls")?
+        defer dir.close_quiet()
+        let path = ramp(dir)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        for amount in [-0.5f32, 0.5] {
+            let controls: Vec<(str, nz.model.Adjust)> = [
+                ("temperature", .{ temperature: amount, ..none() }), ("tint", .{ tint: amount, ..none() }),
+                ("brightness", .{ brightness: amount, ..none() }), ("shadows", .{ shadows: amount, ..none() }),
+            ]
+            for (name, adjust) in controls {
+                let frame = still(mut r, path, adjust)?
+                std.test.assert_msg(rgb(frame, 0) == [0, 0, 0], "$name $amount: black")
+                // A white balance leaves white faintly tinted, but as light as before.
+                let white = rgb(frame, 255)
+                let luma = 0.2126 * white[0].to_f32() + 0.7152 * white[1].to_f32() + 0.0722 * white[2].to_f32()
+                std.test.assert_msg(luma >= 250.0, "$name $amount: white is $luma")
+            }
+        }
+    }
+}
+
+/// Hue in degrees in OKLab, where equal angles look like equal turns of colour.
+priv fn oklab_hue(rgb: [i32; 3]) -> f64 {
+    let c: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 {
+        let v = rgb[i].to_f64() / 255.0
+        c[i] = if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+    }
+    let l = std.f64.cbrt(0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2])
+    let m = std.f64.cbrt(0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2])
+    let s = std.f64.cbrt(0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2])
+    let green_red = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    let blue_yellow = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    std.f64.atan2(blue_yellow, green_red) * 180.0 / std.f64.PI
+}
+
+/// Temperature once kept the picture's brightness by moving green against red and blue, so warming turned skin towards red
+/// and cooling towards olive: at +/-50 this skin's hue moved by -7 and +9 degrees.
+test "temperature keeps the hue of skin" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-skin")?
+        defer dir.close_quiet()
+        let path = dir.join("skin.ppm")?
+        nz.engine.qa.write_ppm(path, 8, 8) { _, _ => [153, 112, 79] }?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        for amount in [-0.5f32, 0.5] {
+            let frame = still(mut r, path, .{ temperature: amount, ..none() })?
+            let shown: [i32; 3] = [frame[0].to_i32(), frame[1].to_i32(), frame[2].to_i32()]
+            std.test.assert_msg((shown[0] - 153).abs() >= 10, "temperature $amount left the skin as it was")
+            let moved = oklab_hue(shown) - oklab_hue([153, 112, 79])
+            std.test.assert_msg(moved.abs() <= 6.0, "temperature $amount moved the hue by $moved degrees")
+        }
+    }
+}
+
+priv fn each_control(amount: f32) -> Vec<(str, nz.model.Adjust)> {
+    let controls: Vec<(str, nz.model.Adjust)> = [
+        ("exposure", .{ exposure: amount, ..none() }), ("brightness", .{ brightness: amount, ..none() }), ("contrast", .{ contrast: amount, ..none() }),
+        ("highlights", .{ highlights: amount, ..none() }), ("shadows", .{ shadows: amount, ..none() }), ("saturation", .{ saturation: amount, ..none() }),
+        ("temperature", .{ temperature: amount, ..none() }), ("tint", .{ tint: amount, ..none() }),
+    ]
+    // Fade only goes up from 0.
+    if amount > 0.0 { controls.push(("fade", .{ fade: amount, ..none() })) }
+    controls
+}
+
+/// At full strength every control still draws darker greys darker and keeps neighbouring greys apart. Contrast and brightness
+/// once clipped: contrast +100 drew a quarter of the greys as black, so dark hair and clothes went flat. Exposure is left out
+/// of the second part, as more light than white holds is white; vignette darkens by place.
+test "every control keeps a grey ramp in order" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-ramp")?
+        defer dir.close_quiet()
+        let path = ramp(dir)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        for amount in [-1.0f32, 1.0] {
+            for (name, adjust) in each_control(amount) {
+                let frame = still(mut r, path, adjust)?
+                let flat: u64 = 1
+                for x in 1..256u64 {
+                    let (was, now) = (rgb(frame, x - 1), rgb(frame, x))
+                    std.test.assert_msg(now[0] >= was[0] && now[1] >= was[1] && now[2] >= was[2], "$name $amount falls at $x")
+                    flat = if now == was { flat + 1 } else { 1 }
+                    std.test.assert_msg(name == "exposure" || flat <= 8, "$name $amount: $flat greys up to $x all draw alike")
+                }
+            }
+        }
+    }
+}

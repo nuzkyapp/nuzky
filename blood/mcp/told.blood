@@ -1,0 +1,677 @@
+/// What apply_edits tells the agent about its batch: where each clip is now, and every value that is not as the batch asked.
+/// Each clip is compared with what it would be had Nuzky done exactly as it was told, so a value it limited, chose or ignored
+/// comes out as a difference. What is as it was sent is only counted.
+namespace nz.mcp.told
+
+/// More clips than this are given as how many and where on each track.
+priv const MAX_ROWS: u64 = 24
+/// Values Nuzky set that take more than this are left out, with the clips that have them named.
+priv const MAX_CHARS: u64 = 2_500
+/// A part of a graphic's scene longer than this is named without its value.
+priv const MAX_SCENE_CHARS: u64 = 300
+/// How many clips a new one is compared with to find the one it came from.
+priv const MAX_ORIGINS: u64 = 6
+/// Fields that follow from others the answer gives, or that no agent sets.
+priv const NOT_TOLD: [str; 10] = ["type", "id", "startUs", "durationUs", "sourceInUs", "sceneUs", "offsetUs", "words", "cues", "reading"]
+/// What a clip has beside its content.
+priv const OF_THE_CLIP: [str; 11] = [
+    "id", "startUs", "durationUs", "animIn", "animOut", "animLoop", "keyframes", "transitionIn", "effects", "layer", "reading",
+]
+/// The fields of updateClip that a clip keeps under the same name.
+priv const FIELDS: [str; 32] = [
+    "transform", "volume", "text", "style", "speed", "keepPitch", "reverse", "ramp", "adjust", "fadeInUs", "fadeOutUs", "cleanVoice",
+    "dereverb", "normalize", "leveler", "shape", "duckDb", "voiceEffect", "equalizer", "room", "mono", "background", "eyeContact",
+    "flipHorizontal", "flipVertical", "stabilize", "enhance", "log", "lut", "chromaKey", "cutout", "shapeStyle",
+]
+
+/// What an edit asks of a clip: a whole field, parts of one that keeps the rest, or places in a graphic's scene.
+priv enum Wish {
+    Whole { field: str, value: nz.serde.Value }
+    Parts { field: str, value: nz.serde.Value }
+    Places(nz.serde.Sorted<nz.serde.Value>)
+}
+
+priv fn whole(field: str, move value: nz.serde.Value) -> Wish { .Whole { field: field.clone(), value } }
+
+/// Asks for the field when the edit gave one.
+priv fn given<T: std.Json>(mut wishes: Vec<Wish>, field: str, value: Option<T>) { if value is .Some(x) { wishes.push(whole(field, nz.mcp.json.of(x))) } }
+
+priv fn patch(field: str, move value: nz.serde.Value) -> Wish {
+    let kept = nz.serde.Value.new_object()
+    if value is .Object(m) { for i in 0..m.len() { if !m.values[i].is_null() { nz.mcp.json.set(mut kept, m.keys[i], m.values[i].clone()) } } }
+    .Parts { field: field.clone(), value: kept }
+}
+
+/// Where a new clip goes and how it moves, of what its edit gave.
+priv fn placed(
+    mut wishes: Vec<Wish>, transform: Option<nz.model.Transform>, anim_in: Option<nz.model.Animation>, anim_out: Option<nz.model.Animation>,
+) {
+    given(mut wishes, "transform", transform)
+    given(mut wishes, "animIn", anim_in)
+    given(mut wishes, "animOut", anim_out)
+}
+
+/// What `edit` asks of `clip`; `made`: this edit put the clip there.
+priv fn wishes(edit: nz.model.edit.EditCmd, clip: nz.model.Clip, made: bool) -> Vec<Wish> {
+    let all: Vec<Wish> = []
+    match edit {
+        .UpdateClip { clip_id, .. } => if clip_id == clip.id && nz.mcp.json.of(edit) is .Object(fields) {
+            // A shape without corners, border and shadow is how one is taken off.
+            let plain = nz.mcp.json.of(nz.model.Shape {})
+            for i in 0..fields.len() {
+                let name = fields.keys[i].clone()
+                if fields.values[i].is_null() || !nz.mcp.rules.is_in(FIELDS, name) { continue }
+                let value = if fields.values[i] == plain { nz.serde.Value.Null } else { fields.values[i].clone() }
+                all.push(whole(if name == "shapeStyle" { "style" } else { name }, value))
+            }
+        }
+        .SetAnimation { clip_id, slot, animation } => if clip_id == clip.id {
+            all.push(whole(if slot is .In { "animIn" } else { "animOut" }, nz.mcp.json.of(animation)))
+        }
+        .SetLoop { clip_id, r#loop } => if clip_id == clip.id { all.push(whole("animLoop", nz.mcp.json.of(r#loop))) }
+        .SetTransition { clip_id, transition } => if clip_id == clip.id { all.push(whole("transitionIn", nz.mcp.json.of(transition))) }
+        .SetKeyframes { clip_id, keyframes } => if clip_id == clip.id {
+            let sorted = keyframes.clone()
+            sorted.sort_by_key({ k => k.t_us })
+            all.push(whole("keyframes", nz.mcp.json.of(sorted)))
+        }
+        .SetEffects { clip_id, effects } => if clip_id == clip.id { all.push(whole("effects", nz.mcp.json.of(effects))) }
+        .ReplaceClip { clip_id, asset_id, .. } => if clip_id == clip.id { all.push(whole("assetId", nz.mcp.json.text(asset_id))) }
+        .UpdateGraphic { clip_id, scene, set, values, .. } => if clip_id == clip.id {
+            if scene is .Some(scene) { all.push(whole("scene", scene.clone())) }
+            if set is .Some(set) { all.push(.Places(set.clone())) }
+            if values is .Some(values) { all.push(.Parts { field: "values", value: nz.mcp.json.of(values) }) }
+        }
+        .RestyleTrack { style, transform, .. } => {
+            if style is .Some(style) { all.push(.Parts { field: "style", value: nz.mcp.json.of(style) }) }
+            if transform is .Some(transform) { all.push(patch("transform", nz.mcp.json.of(transform))) }
+        }
+        .AddClip { asset_id, .. } => if made { all.push(whole("assetId", nz.mcp.json.text(asset_id))) }
+        .AddOverlay { asset_id, transform, anim_in, anim_out, .. } => if made {
+            all.push(whole("assetId", nz.mcp.json.text(asset_id)))
+            placed(mut all, transform, anim_in, anim_out)
+        }
+        .AddPictureInPicture { asset_id, transform, anim_in, anim_out, .. } => if made {
+            all.push(whole("assetId", nz.mcp.json.text(asset_id)))
+            placed(mut all, transform, anim_in, anim_out)
+        }
+        .AddSticker { asset_id, transform, .. } => if made {
+            all.push(whole("assetId", nz.mcp.json.text(asset_id)))
+            given(mut all, "transform", transform)
+        }
+        .AddText { text, style, transform, anim_in, anim_out, .. } => if made {
+            all.push(whole("text", nz.mcp.json.text(text)))
+            all.push(whole("style", nz.mcp.json.of(style)))
+            placed(mut all, transform, anim_in, anim_out)
+        }
+        .AddShape { kind, style, transform, .. } => if made {
+            all.push(whole("kind", nz.mcp.json.of(kind)))
+            given(mut all, "style", style)
+            given(mut all, "transform", transform)
+        }
+        .AddGraphic { scene, values, transform, .. } => if made {
+            all.push(whole("scene", scene.clone()))
+            given(mut all, "values", values)
+            given(mut all, "transform", transform)
+        }
+        .AddAdjustment { adjust, effects, .. } => if made {
+            given(mut all, "adjust", adjust)
+            given(mut all, "effects", effects)
+        }
+        .AddCaptions { segments, style, anim_in, anim_out, transform, .. } => if made { all = captioned(clip, segments, style, anim_in, anim_out, transform) }
+        .ReplaceCaptions { segments, style, anim_in, anim_out, transform, .. } => if made { all = captioned(clip, segments, style, anim_in, anim_out, transform) }
+        _ => {}
+    }
+    all
+}
+
+priv fn captioned(
+    clip: nz.model.Clip, segments: Vec<nz.model.edit.CaptionSegment>, style: nz.model.TextStyle, anim_in: Option<nz.model.Animation>,
+    anim_out: Option<nz.model.Animation>, transform: Option<nz.model.edit.TransformPatch>,
+) -> Vec<Wish> {
+    let all: Vec<Wish> = [whole("style", nz.mcp.json.of(style)), whole("animIn", nz.mcp.json.of(anim_in)), whole("animOut", nz.mcp.json.of(anim_out))]
+    if clip.content is .Text(t) && segments.any({ s => s.text == t.text }) { all.push(whole("text", nz.mcp.json.text(t.text))) }
+    if transform is .Some(transform) { all.push(patch("transform", nz.mcp.json.of(transform))) }
+    all
+}
+
+/// The clip's fields and its content's together, as the project saves them.
+priv fn flat(clip: nz.model.Clip) -> nz.serde.Value {
+    let fields = nz.mcp.json.of(clip)
+    if nz.mcp.json.remove(mut fields, "content") is .Some(.Object(content)) { extend(mut fields, content) }
+    let _ = fields.edit("style", { mut style => { let _ = nz.mcp.json.remove(mut style, "evenLines") } })
+    fields
+}
+
+priv fn extend(mut fields: nz.serde.Value, more: nz.serde.Sorted<nz.serde.Value>) { for i in 0..more.len() { nz.mcp.json.set(mut fields, more.keys[i], more.values[i].clone()) } }
+
+/// `fields` as the project would save them: without what no such clip has and what is as it starts.
+priv fn saved(fields: nz.serde.Value) -> nz.serde.Value {
+    let .Object(m) = fields else { return fields.clone() }
+    let (clip, content) = (nz.serde.Value.new_object(), nz.serde.Value.new_object())
+    for i in 0..m.len() {
+        if nz.mcp.rules.is_in(OF_THE_CLIP, m.keys[i]) {
+            nz.mcp.json.set(mut clip, m.keys[i], m.values[i].clone())
+        } else {
+            nz.mcp.json.set(mut content, m.keys[i], m.values[i].clone())
+        }
+    }
+    nz.mcp.json.set(mut clip, "content", content)
+    match try std.json.decode<nz.model.Clip>(std.json.encode(clip)) { .Ok(clip) => flat(clip), .Err(_) => fields.clone() }
+}
+
+/// A clip like `clip` before anything is set on it.
+priv fn new_like(clip: nz.model.Clip) -> nz.serde.Value {
+    let (kind, own) = match clip.content {
+        .Media(_) => ("media", "{\"assetId\":\"\",\"sourceInUs\":0}")
+        .Text(_) => ("text", "{\"text\":\"\",\"style\":{\"fontSize\":0.0,\"color\":\"\"}}")
+        .Adjustment(_) => ("adjustment", "{}")
+        .Shape(_) => ("shape", "{}")
+        .Graphic(_) => ("graphic", "{\"scene\":{},\"sceneUs\":0}")
+    }
+    let fields = nz.mcp.json.read(own)
+    if clip.content is .Shape(s) {
+        nz.mcp.json.set(mut fields, "kind", nz.mcp.json.of(s.kind))
+        nz.mcp.json.set(mut fields, "style", nz.mcp.json.of(s.style))
+    }
+    if nz.mcp.json.read("{\"id\":\"\",\"startUs\":0,\"durationUs\":0}") is .Object(shared) { extend(mut fields, shared) }
+    nz.mcp.json.set(mut fields, "type", nz.mcp.json.text(kind))
+    let bare = saved(fields)
+    if clip.content is .Shape(_) { let _ = nz.mcp.json.remove(mut bare, "style") }
+    bare
+}
+
+priv const VIDEO: str = "{\"id\":\"\",\"startUs\":0,\"durationUs\":0,\"type\":\"media\",\"assetId\":\"\",\"sourceInUs\":0}"
+
+/// Whether a clip without `field` ignores `asked`: a video clip would keep it.
+priv fn ignored(field: str, asked: nz.serde.Value) -> bool {
+    if field is "text" | "style" { return true }
+    let video = nz.mcp.json.read(VIDEO)
+    nz.mcp.json.set(mut video, field, asked.clone())
+    let .Some(kept) = saved(video).get(field) else { return false }
+    let nothing = match kept { .Float(f) => f == 0.0, .Bool(on) => !on, _ => false }
+    !nz.mcp.compact.is_usual(field, kept) && !nothing
+}
+
+priv fn is_object(v: nz.serde.Value) -> bool { v is .Object(_) }
+
+/// Every value of `now` that differs from `then`, by its path; what is gone is null.
+priv fn differences(at: str, then: nz.serde.Value, now: nz.serde.Value, mut out: nz.serde.Value) {
+    if then == now { return }
+    if then is .Object(a) && now is .Object(b) {
+        let keys = a.keys.clone()
+        for key in b.keys { if a.get(key) is .None { keys.push(key.clone()) } }
+        for key in keys { differences(if at.is_empty() { key.clone() } else { "$at.$key" }, nz.mcp.json.copy(then, key), nz.mcp.json.copy(now, key), mut out) }
+        return
+    }
+    if then is .List(a) && now is .List(b) && a.len() == b.len() && b.all({ held => is_object(held) }) {
+        for k in 0..a.len() { differences("$at[$k]", a[k], b[k], mut out) }
+        return
+    }
+    nz.mcp.json.set(mut out, at, now.clone())
+}
+
+/// The name of the field a path begins with.
+priv fn head_of(path: str) -> str {
+    let end: u64 = 0
+    while end < path.len() && !(path.byte(end) == '.' || path.byte(end) == '[') { end += 1 }
+    nz.engine.owned(path[0..end])
+}
+
+/// `path` as the steps to a place in a value.
+priv fn steps(path: str) -> Vec<nz.serde.Step> {
+    let all: Vec<nz.serde.Step> = []
+    for step in path.replace("[", ".").replace("]", "").split(".") {
+        if nz.mcp.json.whole_number(step) is .Some(n) { all.push(.Item(n)) } else { all.push(.Key(step.clone())) }
+    }
+    all
+}
+
+/// An edit of the batch and whether it made the clip asked about.
+@derive(Copy)
+priv struct About { edit: u64, made: bool }
+
+/// What about `clip` is not as the edits asked, had it been `then` before them.
+priv fn not_as_asked(move then: nz.serde.Value, clip: nz.model.Clip, asked: [nz.model.edit.EditCmd], about: [About]) -> nz.serde.Value {
+    let named: Vec<str> = []
+    for a in about {
+        for wish in wishes(asked[a.edit], clip, a.made) {
+            match wish {
+                .Whole { field, value } => {
+                    named.push(field.clone())
+                    nz.mcp.json.set(mut then, field, value.clone())
+                }
+                .Parts { field, value } => {
+                    let kept = if then.get(field) is .Some(held) { held.to_owned() } else { nz.serde.Value.new_object() }
+                    if value is .Object(parts) { extend(mut kept, parts) }
+                    nz.mcp.json.set(mut then, field, kept)
+                }
+                .Places(places) => {
+                    let scene = if then.get("scene") is .Some(held) { held.to_owned() } else { nz.serde.Value.new_object() }
+                    // The engine refused the whole batch if a path were wrong.
+                    for i in 0..places.len() { let _ = try nz.model.scene.set(mut scene, places.keys[i], places.values[i].clone()) }
+                    nz.mcp.json.set(mut then, "scene", scene)
+                }
+            }
+        }
+    }
+    let now = flat(clip)
+    let found = nz.serde.Value.new_object()
+    differences("", saved(then), now, mut found)
+    for field in named {
+        if now.get(field) is .Some(_) || found.get(field) is .Some(_) || !nz.mcp.json.has(then, field) { continue }
+        if ignored(field, nz.mcp.json.copy(then, field)) { nz.mcp.json.set(mut found, field, nz.serde.Value.Null) }
+    }
+    let out = nz.serde.Value.new_object()
+    if found is .Object(m) {
+        for i in 0..m.len() {
+            let path = m.keys[i].clone()
+            if nz.mcp.rules.is_in(NOT_TOLD, head_of(path)) || is_as_source(asked, about, path, m.values[i]) { continue }
+            let long = path.starts_with("scene") && nz.mcp.json.encode(m.values[i]).len() > MAX_SCENE_CHARS
+            nz.mcp.json.set(mut out, path, if long { nz.mcp.json.text("set by Nuzky; read it with get_state(clip_ids)") } else { m.values[i].clone() })
+        }
+    }
+    let loose = loose_cues(clip, asked, about)
+    if !loose.is_empty() { nz.mcp.json.set(mut out, "cues", nz.mcp.json.text("nothing plays at ${std.text.join(loose, ", ")}, so no cut moves them")) }
+    out
+}
+
+/// Whether the clip whose attributes an edit pasted has `value` there.
+priv fn is_as_source(asked: [nz.model.edit.EditCmd], about: [About], path: str, value: nz.serde.Value) -> bool {
+    for a in about {
+        if asked[a.edit] is .PasteAttributes { source, .. } {
+            let whole = flat(source.clip)
+            let same = if whole.at(steps(path)) is .Some(held) { held == value } else { value.is_null() }
+            if same { return true }
+        }
+    }
+    false
+}
+
+/// The cues given that nothing plays at.
+priv fn loose_cues(clip: nz.model.Clip, asked: [nz.model.edit.EditCmd], about: [About]) -> Vec<str> {
+    let gave = false
+    for a in about {
+        match asked[a.edit] {
+            .AddGraphic { cues: .Some(_), .. } => { gave = true }
+            .UpdateGraphic { cues: .Some(_), .. } => { gave = true }
+            _ => {}
+        }
+    }
+    let loose: Vec<str> = []
+    if gave && clip.content is .Graphic(g) { for cue in g.cues { if cue.asset_id.is_empty() { loose.push(cue.name.clone()) } } }
+    loose
+}
+
+/// Whether `edit` puts something new on the timeline, rather than a piece or a copy of what is there.
+priv fn puts_new(edit: nz.model.edit.EditCmd) -> bool {
+    match edit {
+        .AddClip { .. } | .AddOverlay { .. } | .AddPictureInPicture { .. } | .AddSticker { .. } | .AddText { .. } => true
+        .AddShape { .. } | .AddGraphic { .. } | .AddAdjustment { .. } | .AddCaptions { .. } | .ReplaceCaptions { .. } => true
+        _ => false
+    }
+}
+
+/// Whether both show the same thing, as the pieces of one clip do.
+priv fn is_alike(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    if a.content is .Media(x) && b.content is .Media(y) { return x.asset_id == y.asset_id }
+    if a.content is .Text(x) && b.content is .Text(y) { return x.style == y.style }
+    if a.content is .Shape(x) && b.content is .Shape(y) { return x.kind == y.kind && x.style == y.style }
+    if a.content is .Graphic(x) && b.content is .Graphic(y) { return x.scene == y.scene }
+    if a.content is .Adjustment(x) && b.content is .Adjustment(y) { return x.adjust == y.adjust }
+    false
+}
+
+/// Whether `piece` can be a part of `whole`, as after a cut through it.
+priv fn is_part_of(whole: nz.model.Clip, piece: nz.model.Clip) -> bool {
+    if whole.content is .Media(a) && piece.content is .Media(b) {
+        let length = (whole.duration_us.to_f64() * a.speed.to_f64()).to_i64()
+        return a.asset_id == b.asset_id && b.source_in_us >= a.source_in_us && b.source_in_us <= a.source_in_us + length
+    }
+    if whole.content is .Text(a) && piece.content is .Text(b) { return a.text.contains(b.text) }
+    false
+}
+
+/// The clips a new one may have come from, as they were before the batch and are after it: never one made beside it, which would
+/// hide what Nuzky chose for both, and none for an edit that puts something new there.
+priv fn origins(
+    before: nz.model.Project, after: nz.model.Project, track_id: str, clip: nz.model.Clip, edit: Option<u64>, asked: [nz.model.edit.EditCmd],
+    named: Set<str>, made: Map<str, u64>,
+) -> Vec<nz.model.Clip> {
+    let all: Vec<nz.model.Clip> = []
+    if edit is .Some(k) {
+        if puts_new(asked[k]) { return all }
+        if asked[k] is .PasteClips { clips, .. } { for copied in clips { all.push(copied.clip.clone()) } }
+        if asked[k] is .ReplaceMainClips { clips } { for held in clips { all.push(held.clone()) } }
+    }
+    let wholes: Vec<nz.model.Clip> = []
+    for tracks in [before.tracks_beside(after), after.tracks_beside(before)] {
+        for track in tracks {
+            for c in track.clips {
+                if made.contains(c.id) { continue }
+                if named.contains(c.id) { all.push(c.clone()) }
+                if track.id == track_id && is_part_of(c, clip) { wholes.push(c.clone()) }
+            }
+        }
+    }
+    all.append_move(wholes)
+    let same: Vec<nz.model.Clip> = all.filter({ c => c.content == clip.content })
+    let best = if same.is_empty() { all } else { same }
+    best.truncate(MAX_ORIGINS)
+    best
+}
+
+priv fn strings(value: nz.serde.Value, mut out: Set<str>) {
+    match value {
+        .Text(text) => { let _ = out.insert(text.clone()) }
+        .List(list) => for held in list { strings(held, mut out) }
+        .Object(m) => for held in m.values { strings(held, mut out) }
+        _ => {}
+    }
+}
+
+priv fn source_in(clip: nz.model.Clip) -> Option<i64> { if clip.content is .Media(m) { .Some(m.source_in_us) } else { .None } }
+
+priv fn row(track_id: str, clip: nz.model.Clip) -> nz.serde.Value {
+    let row: Vec<nz.serde.Value> = [
+        nz.mcp.json.text(clip.id), nz.mcp.json.text(track_id), nz.mcp.json.int(clip.start_us), nz.mcp.json.int(clip.duration_us),
+    ]
+    let source = source_in(clip) ?? 0
+    if source != 0 { row.push(nz.mcp.json.int(source)) }
+    .List(row)
+}
+
+/// Where a clip lies.
+priv struct Lies { track: str, id: str, start: i64, end: i64 }
+
+priv fn lies(track_id: str, clip: nz.model.Clip) -> Lies { Lies { track: track_id.clone(), id: clip.id.clone(), start: clip.start_us, end: clip.end_us() } }
+
+/// `[track_id, how many clips, startUs of the first, end of the last]` for each track.
+priv fn on_tracks(clips: [Lies]) -> nz.serde.Value {
+    let tracks: Vec<(Lies, u64)> = []
+    for c in clips {
+        if tracks.find_index({ on => on.0.track == c.track }) is .Some(i) {
+            tracks[i].0.start = std.num.min(tracks[i].0.start, c.start)
+            tracks[i].0.end = std.num.max(tracks[i].0.end, c.end)
+            tracks[i].1 += 1
+        } else {
+            tracks.push((c.clone(), 1u64))
+        }
+    }
+    let rows: Vec<nz.serde.Value> = []
+    for on in tracks { rows.push(.List([nz.mcp.json.text(on.0.track), nz.mcp.json.count(on.1), nz.mcp.json.int(on.0.start), nz.mcp.json.int(on.0.end)])) }
+    .List(rows)
+}
+
+/// Whether `edit` asked for `gone`, a clip of the track, to go.
+priv fn is_asked_away(edit: nz.model.edit.EditCmd, track_id: str, gone: nz.model.Clip) -> bool {
+    if edit is .DeleteClips { clip_ids } { return clip_ids.contains(gone.id) }
+    if edit is .ReplaceCaptions { track_id: of, ranges, .. } && of == track_id {
+        return if ranges is .Some(ranges) { ranges.any({ r => r.start_us <= gone.start_us && gone.start_us < r.end_us }) } else { true }
+    }
+    false
+}
+
+/// Whether `edit` says where the clip `id` goes or how long it is, so the answer says where it is even when a limit left it as it
+/// was.
+priv fn is_placing(edit: nz.model.edit.EditCmd, id: str) -> bool {
+    match edit {
+        .TrimClip { clip_id, .. } => clip_id == id
+        .MoveClip { clip_id, .. } => clip_id == id
+        .ReplaceClip { clip_id, .. } => clip_id == id
+        .MoveClips { clip_ids, .. } => clip_ids.contains(id.clone())
+        _ => false
+    }
+}
+
+/// Whether the edit is about the project's timelines rather than what is on the open one.
+fn on_timelines(edit: nz.model.edit.EditCmd) -> bool {
+    match edit {
+        .AddTimeline { .. } | .DuplicateTimeline { .. } | .RenameTimeline { .. } | .MoveTimeline { .. } => true
+        .DeleteTimeline { .. } | .OpenTimeline { .. } | .CopyClipsToTimeline { .. } => true
+        _ => false
+    }
+}
+
+/// The canvas as it is, when the batch asked for another.
+priv fn canvas_not_as_asked(after: nz.model.Project, asked: [nz.model.edit.EditCmd]) -> Option<nz.serde.Value> {
+    let last: Option<u64> = .None
+    for i in 0..asked.len {
+        // Another timeline, which the batch may have opened since, has a canvas of its own.
+        if on_timelines(asked[i]) { return .None }
+        if asked[i] is .SetCanvas { .. } { last = .Some(i) }
+    }
+    let (set, canvas) = (nz.mcp.json.of(asked[last?]), nz.mcp.json.of(after.canvas))
+    let limited: Vec<(str, nz.serde.Value)> = []
+    for field in ["width", "height", "background", "backgroundBlur", "fps"] {
+        if nz.mcp.json.has(set, field) && nz.mcp.json.copy(set, field) != nz.mcp.json.copy(canvas, field) { limited.push((field.clone(), nz.mcp.json.copy(canvas, field))) }
+    }
+    if limited.is_empty() { .None } else { .Some(nz.mcp.json.object(limited)) }
+}
+
+/// Values Nuzky set, and the clips it set them on.
+priv struct Set_ { values: nz.serde.Value, on: Vec<Lies> }
+
+/// What is gathered of a batch.
+priv struct Gathered {
+    created: Vec<(u64, nz.serde.Value)> = []
+    changed: Vec<nz.serde.Value> = []
+    shifted: Vec<Lies> = []
+    /// `[track_id, first clip, its startUs]`, how many clips and how far they moved.
+    moved: Vec<(nz.serde.Value, i64, i64)> = []
+    as_sent: u64 = 0
+    set: nz.serde.Sorted<Set_>
+}
+
+/// The batch as the agent sent it, with what each edit names.
+priv struct Batch { asked: Vec<nz.model.edit.EditCmd>, names: Vec<Set<str>>, by_name: Map<str, Vec<u64>>, restyles: Vec<(u64, str)>, made: Map<str, u64>, added: u64 }
+
+priv fn Batch.of(asked: Vec<nz.model.edit.EditCmd>, made: Map<str, u64>, added: u64) -> Batch {
+    let batch = Batch { asked: asked.clone(), names: [], by_name: Map.new<str, Vec<u64>>(), restyles: [], made: made.clone(), added }
+    for k in 0..asked.len() {
+        let said = Set.new<str>()
+        strings(nz.mcp.json.of(asked[k]), mut said)
+        for name in said.items_view() { batch.by_name.push_entry(name.clone(), k) }
+        batch.names.push(said)
+        if asked[k] is .RestyleTrack { track_id, .. } { batch.restyles.push((k, track_id.clone())) }
+    }
+    batch
+}
+
+/// Which edit the agent sent made the clip.
+priv fn Batch.made_by(b: Batch, id: str) -> Option<u64> {
+    let edit = b.made.lookup(id)?
+    if edit >= b.added { .Some(edit - b.added) } else { .None }
+}
+
+/// The edits about a clip of the track, which was on track `was_on` before.
+priv fn Batch.about(b: Batch, id: str, track_id: str, was_on: Option<str>) -> Vec<u64> {
+    let about = b.by_name.lookup(id) ?? std.Vec.new<u64>()
+    let made = b.made_by(id)
+    for (k, styled) in b.restyles {
+        let here = if was_on is .Some(on) { on == styled } else if made is .Some(m) { m < k && track_id == styled } else { false }
+        if here { about.push(k) }
+    }
+    if made is .Some(k) { about.push(k) }
+    about.sort()
+    about.dedup()
+    about
+}
+
+/// Where a clip was before the batch.
+priv struct Was { track: str, clip: nz.model.Clip }
+
+/// Tells what became of the batch `asked`; `added` edits were put before it.
+fn told(
+    before: nz.model.Project, after: nz.model.Project, outcome: nz.model.edit.EditOutcome, asked: Vec<nz.model.edit.EditCmd>, added: u64,
+) -> nz.serde.Value {
+    let batch = Batch.of(asked, outcome.made_by, added)
+    let old = Map.new<str, Was>()
+    for track in before.tracks_beside(after) { for clip in track.clips { old.insert(clip.id.clone(), Was { track: track.id.clone(), clip: clip.clone() }) } }
+    let g = Gathered { set: nz.serde.Sorted.new<Set_>() }
+    for track in after.tracks_beside(before) {
+        let goes_on = false
+        for i in 0..track.clips.len() { goes_on = gather(mut g, batch, before, after, old, track, i, goes_on) }
+    }
+    // In the order of the edits that made them, so the agent knows which is which.
+    g.created.sort_by_key({ c => c.0 })
+    let told = nz.serde.Value.new_object()
+    let created: Vec<nz.serde.Value> = []
+    for c in g.created { created.push(c.1.clone()) }
+    put_rows(mut told, "created", created)
+    put_rows(mut told, "changed", g.changed)
+    if g.moved.len() > MAX_ROWS {
+        nz.mcp.json.set(mut told, "moved_on", on_tracks(g.shifted))
+    } else if !g.moved.is_empty() {
+        let rows: Vec<nz.serde.Value> = []
+        for (run, clips, by) in g.moved { if run is .List(first) { rows.push(.List([first[0].clone(), first[1].clone(), first[2].clone(), nz.mcp.json.int(clips), nz.mcp.json.int(by)])) } }
+        nz.mcp.json.set(mut told, "moved", .List(rows))
+    }
+    if g.as_sent > 0 { nz.mcp.json.set(mut told, "changed_as_sent", nz.mcp.json.count(g.as_sent)) }
+    put_gone(mut told, outcome.removed, old, asked)
+    if canvas_not_as_asked(after, asked) is .Some(canvas) { nz.mcp.json.set(mut told, "canvas_set_by_nuzky", canvas.clone()) }
+    put_set(mut told, g.set.values)
+    told
+}
+
+/// Notes what became of clip `i` of `track`; whether it only moved along, as the one after it may have with it.
+priv fn gather(
+    mut g: Gathered, batch: Batch, before: nz.model.Project, after: nz.model.Project, old: Map<str, Was>, track: nz.model.Track, i: u64, went_on: bool,
+) -> bool {
+    let clip = track.clips[i]
+    let was = old.get_view(clip.id)
+    let (was_on, same): (Option<str>, bool) = if was is .Some(w) { (.Some(w.track.clone()), w.track == track.id && w.clip == clip) } else { (.None, false) }
+    let made = batch.made_by(clip.id)
+    let about = batch.about(clip.id, track.id, was_on)
+    if same && about.is_empty() { return false }
+    if was is .Some(w) && !same && w.track == track.id && batch.by_name.get_view(clip.id) is .None && clip == (nz.model.Clip { start_us: clip.start_us, ..w.clip.clone() }) {
+        let by = clip.start_us - w.clip.start_us
+        let last = g.moved.len()
+        if went_on && last > 0 && g.moved[last - 1].2 == by {
+            g.moved[last - 1].1 += 1
+        } else {
+            g.moved.push((.List([nz.mcp.json.text(track.id), nz.mcp.json.text(clip.id), nz.mcp.json.int(clip.start_us)]), 1, by))
+        }
+        g.shifted.push(lies(track.id, clip))
+        return true
+    }
+    let edits: Vec<About> = about.map({ k => About { edit: k, made: made == .Some(k) } })
+    let values = if was is .Some(w) { not_as_asked(flat(w.clip), clip, batch.asked, edits) } else { of_new(batch, before, after, track, i, made, mut edits) }
+    let quiet = if values is .Object(m) { m.len() == 0 } else { true }
+    if !quiet {
+        let key = nz.mcp.json.encode(values)
+        if g.set.get(key) is .None { g.set.insert(key.clone(), Set_ { values, on: [] }) }
+        let _ = g.set.edit(key, { mut set => set.on.push(lies(track.id, clip)) })
+    }
+    if was is .Some(w) {
+        let stays = w.track == track.id && w.clip.start_us == clip.start_us && w.clip.duration_us == clip.duration_us && source_in(w.clip) == source_in(clip)
+        if !stays || edits.any({ a => is_placing(batch.asked[a.edit], clip.id) }) { g.changed.push(row(track.id, clip)) } else if quiet && !same { g.as_sent += 1 }
+    } else {
+        g.created.push((made ?? std.u64.MAX, row(track.id, clip)))
+    }
+    false
+}
+
+/// What about a clip that was not there before is not as asked.
+priv fn of_new(
+    batch: Batch, before: nz.model.Project, after: nz.model.Project, track: nz.model.Track, i: u64, made: Option<u64>, mut edits: Vec<About>,
+) -> nz.serde.Value {
+    let clip = track.clips[i]
+    let named = if made is .Some(k) { batch.names[k].clone() } else { Set.new<str>() }
+    let from = origins(before, after, track.id, clip, made, batch.asked, named, batch.made)
+    // A piece of a clip the batch itself put there is as the edit that put it there asked.
+    if from.is_empty() && made is .Some(cut) && !puts_new(batch.asked[cut]) {
+        let put: Option<u64> = .None
+        for other in track.clips {
+            if other.id == clip.id || !is_alike(other, clip) { continue }
+            if batch.made_by(other.id) is .Some(k) && k < cut && puts_new(batch.asked[k]) && (put is .None || k > (put ?? 0)) { put = .Some(k) }
+        }
+        if put is .Some(k) { edits.push(About { edit: k, made: true }) }
+    }
+    if from.is_empty() { return not_as_asked(new_like(clip), clip, batch.asked, edits) }
+    let (best, least): (nz.serde.Value, u64) = (nz.serde.Value.new_object(), std.u64.MAX)
+    for origin in from {
+        let told = not_as_asked(flat(origin), clip, batch.asked, edits)
+        let size = if told is .Object(m) { m.len() } else { 0 }
+        if size < least {
+            least = size
+            best = told
+        }
+    }
+    best
+}
+
+priv fn put_rows(mut told: nz.serde.Value, field: str, rows: Vec<nz.serde.Value>) {
+    if rows.len() <= MAX_ROWS { return nz.mcp.json.set(mut told, field, .List(rows.clone())) }
+    let all: Vec<Lies> = []
+    for row in rows {
+        let .List(cells) = row else { continue }
+        let (start, long) = (whole_of(cells[2]), whole_of(cells[3]))
+        all.push(Lies { track: (cells[1].as_str() ?? "").to_owned(), id: "", start, end: start + long })
+    }
+    nz.mcp.json.set(mut told, "${field}_on", on_tracks(all))
+}
+
+priv fn whole_of(v: nz.serde.Value) -> i64 { match v { .Unsigned(n) => n.to_i64(), .Signed(n) => n, _ => 0 } }
+
+/// The clips that went, apart from those the batch asked to go.
+priv fn put_gone(mut told: nz.serde.Value, removed: Vec<str>, old: Map<str, Was>, asked: Vec<nz.model.edit.EditCmd>) {
+    let (gone, as_sent): (Vec<Lies>, u64) = ([], 0)
+    for id in removed {
+        let .Some(was) = old.get_view(id) else { continue }
+        if asked.any({ edit => is_asked_away(edit, was.track, was.clip) }) { as_sent += 1 } else { gone.push(lies(was.track, was.clip)) }
+    }
+    if gone.len() > MAX_ROWS {
+        nz.mcp.json.set(mut told, "removed_on", on_tracks(gone))
+    } else if !gone.is_empty() {
+        nz.mcp.json.set(mut told, "removed", ids_of(gone))
+    }
+    if as_sent > 0 { nz.mcp.json.set(mut told, "removed_as_sent", nz.mcp.json.count(as_sent)) }
+}
+
+priv fn ids_of(clips: [Lies]) -> nz.serde.Value {
+    let ids: Vec<nz.serde.Value> = []
+    for c in clips { ids.push(nz.mcp.json.text(c.id)) }
+    .List(ids)
+}
+
+priv fn put_set(mut told: nz.serde.Value, found: [Set_]) {
+    let all: Vec<Set_> = found.to_vec()
+    all.sort_by { a, b => b.on.len().cmp(a.on.len()) }
+    let (set, also, chars): (Vec<nz.serde.Value>, Vec<Lies>, u64) = ([], [], 0)
+    for one in all {
+        let on = if one.on.len() <= MAX_ROWS { ids_of(one.on) } else { on_tracks(one.on) }
+        // The answer is counted with its 32-bit numbers written in full, as they leave the engine.
+        chars += nz.mcp.json.encode(.List([in_full(one.values), on.clone()])).len()
+        if chars > MAX_CHARS { for c in one.on { also.push(c.clone()) } } else { set.push(.List([one.values.clone(), on])) }
+    }
+    if !set.is_empty() { nz.mcp.json.set(mut told, "set_by_nuzky", .List(set)) }
+    if !also.is_empty() { nz.mcp.json.set(mut told, "set_by_nuzky_omitted", ids_of(also)) }
+}
+
+/// The values with every 32-bit number as a 64-bit one; a graphic's own numbers have 64 bits already.
+priv fn in_full(values: nz.serde.Value) -> nz.serde.Value {
+    let .Object(m) = values else { return values.clone() }
+    let out = nz.serde.Value.new_object()
+    for i in 0..m.len() {
+        let own = m.keys[i].starts_with("scene") || m.keys[i].starts_with("values")
+        nz.mcp.json.set(mut out, m.keys[i], if own { m.values[i].clone() } else { widened(m.values[i].clone()) })
+    }
+    out
+}
+
+priv fn widened(move value: nz.serde.Value) -> nz.serde.Value {
+    match move value {
+        .Float(f) => .Float(f.to_f32().to_f64())
+        .List(list) => {
+            let all: Vec<nz.serde.Value> = []
+            for held in list { all.push(widened(held.clone())) }
+            .List(all)
+        }
+        .Object(m) => {
+            for i in 0..m.len() { m.values[i] = widened(m.values[i].clone()) }
+            .Object(m)
+        }
+        other => other
+    }
+}

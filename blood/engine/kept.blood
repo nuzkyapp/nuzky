@@ -5,6 +5,8 @@ pub linear struct State {
     /// Windows decodes on the processor until Nuzky quits.
     card_avoided: bool = false,
     gate: nz.engine.hold.Gate = nz.engine.hold.Gate {},
+    /// The folder of the fonts the user added.
+    added_fonts: Option<str> = .None,
     /// Lines about graphics cards the log has already.
     logged: Vec<str> = [],
     effects: nz.engine.plugin_effects.Shelf = nz.engine.plugin_effects.Shelf {},

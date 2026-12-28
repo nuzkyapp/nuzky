@@ -1,0 +1,282 @@
+/// Captions of the speech, made from the words of the transcript.
+namespace nz.mcp.transcript
+
+/// The time the clips `ids` take on the timeline, the clips captions are made for.
+pub fn clip_ranges(project: nz.model.Project, ids: [str]) -> Vec<nz.model.edit.TimeRange> fails { nz.model.Error } {
+    if ids.len == 0 { fail nz.mcp.failed("NO_CLIPS: name at least one clip to caption") }
+    let ranges: Vec<nz.model.edit.TimeRange> = []
+    for id in ids {
+        let found: Option<nz.model.edit.TimeRange> = .None
+        for track in project.tracks {
+            if track.is_captions() || found is .Some(_) { continue }
+            for clip in track.clips { if clip.id == id { found = .Some(nz.model.edit.TimeRange { start_us: clip.start_us, end_us: clip.end_us() }) } }
+        }
+        let .Some(range) = found else { fail nz.mcp.failed("CLIP_NOT_FOUND: $id. Select the clips again") }
+        ranges.push(range)
+    }
+    nz.model.edit.merge_ranges(ranges)
+}
+
+/// The words captions are made of: `keys` says which are key (`nz.analysis.key_words`), in their order, and with `scope` only
+/// those that start in it are captioned.
+pub struct Captioned {
+    pub words: Vec<nz.model.speech.TimelineWord>
+    pub keys: Vec<bool> = []
+    pub scope: Option<Vec<nz.model.edit.TimeRange>> = .None
+}
+
+/// How new captions look, how much each holds and where they go.
+pub struct Making {
+    pub look: nz.model.edit.CaptionPreset
+    pub grouping: nz.analysis.CaptionGrouping
+    pub place: nz.model.edit.TransformPatch = nz.model.edit.TransformPatch { x: .None, y: .None, scale: .None, rotation: .None, opacity: .None }
+}
+
+/// Which range of the scope holds `t`; none outside it, and 0 without a scope.
+priv fn range_at(scope: Option<Vec<nz.model.edit.TimeRange>>, t: i64) -> Option<u64> {
+    if scope is .Some(ranges) { ranges.find_index({ r => r.start_us <= t && t < r.end_us }) } else { .Some(0) }
+}
+
+/// Whether `next` goes on with the speech of `clip`: right after it from later in the same file, as a cut pause leaves it, so a
+/// caption may run over the cut between them.
+priv fn speaks_on(clip: nz.model.Clip, next: nz.model.Clip, frame_us: i64) -> bool {
+    let .Media(a) = clip.content else { return false }
+    let .Media(b) = next.content else { return false }
+    let source_end = a.source_in_us + (clip.duration_us.to_f64() * a.speed.to_f64()).to_i64()
+    !a.reverse && !b.reverse && a.asset_id == b.asset_id && clip.reading == next.reading && next.start_us - clip.end_us() < frame_us
+        && b.source_in_us + frame_us >= source_end
+}
+
+/// Which clips of a track are captioned together, from the first up to the one after the last.
+priv fn runs_of(track: nz.model.Track, frame_us: i64) -> Vec<(u64, u64)> {
+    let runs: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 1..=track.clips.len() {
+        if i < track.clips.len() && speaks_on(track.clips[i - 1], track.clips[i], frame_us) { continue }
+        if i > from { runs.push((from, i)) }
+        from = i
+    }
+    runs
+}
+
+/// How wide texts draw, each measured once.
+priv struct Measured { widths: Map<str, f32>, style: nz.model.TextStyle }
+
+priv fn Measured.width(mut m: Measured, text: str) -> f32 needs { nz.mcp.fonts.Installed, nz.text.Type } {
+    if m.widths.lookup(text) is .Some(known) { return known }
+    let width = nz.mcp.fonts.line_width(text, m.style)
+    m.widths.insert(text.clone(), width)
+    width
+}
+
+/// The edit that makes captions, replacing the captions track when there is one, and how many it makes. With a scope the
+/// captions starting there are replaced and the others kept, so new captions end with their range and leave room for a kept
+/// caption that reaches in. What the place leaves out is where the captions they replace were moved to, else the layout of the
+/// canvas.
+pub fn caption_edit(of: Captioned, project: nz.model.Project, move making: Making) -> (nz.model.edit.EditCmd, u64)
+    needs { nz.mcp.fonts.Installed, nz.text.Type } fails { nz.model.Error } {
+    let Making { look, grouping, place: asked } = move making
+    if grouping.max_words == 0 || grouping.max_chars == 0 { fail nz.mcp.failed("INVALID_GROUPING: caption limits must be positive") }
+    let frame_us = std.f64.ceil(project.frame_duration_us()).to_i64()
+    let place = placed(asked, project, of.scope)
+    let usual = nz.model.edit.caption_layout(project.canvas).scale
+    let lines: Option<u8> = if look.style.max_lines is .Some(lines) { .Some(lines) } else { grouping.max_lines }
+    let wrap = nz.analysis.Wrap {
+        max_width: nz.mcp.caption_choices.wrap_width(look.style, project.canvas, place.scale ?? usual),
+        max_lines: if lines is .Some(n) { n.to_u64() } else { std.u64.MAX },
+    }
+    let said = Said.of(of)
+    let measured = Measured { widths: Map.new<str, f32>(), style: look.style.clone() }
+    let segments: Vec<nz.model.edit.CaptionSegment> = []
+    for track in project.tracks {
+        for run in runs_of(track, frame_us) {
+            segments.append_move(caption_run(said, project, track, run, grouping, wrap, frame_us, mut measured))
+        }
+    }
+    let speech: Vec<u64> = []
+    for t in 0..project.tracks.len() { if project.tracks[t].is_speech_captions() { speech.push(t) } }
+    if speech.len() > 1 { fail nz.mcp.failed("AMBIGUOUS_CAPTIONS: multiple caption tracks of the speech; use explicit replaceCaptions") }
+    if of.scope is .Some(_) {
+        for t in speech { for clip in project.tracks[t].clips { if range_at(of.scope, clip.start_us) is .None { leave_room(mut segments, clip) } } }
+        segments.retain({ s => s.end_us - s.start_us >= frame_us && range_at(of.scope, s.start_us) is .Some(_) })
+        if segments.is_empty() { fail nz.mcp.failed("NO_CAPTIONS: no speech in the selected clips") }
+    }
+    segments.sort_by_key({ s => s.start_us })
+    let count = segments.len()
+    if count == 0 { fail nz.mcp.failed("NO_CAPTIONS: no transcript words in retained media") }
+    let nz.model.edit.CaptionPreset { style, anim_in, anim_out, .. } = move look
+    let transform: Option<nz.model.edit.TransformPatch> = if place == NOWHERE { .None } else { .Some(place) }
+    if speech.is_empty() { return (.AddCaptions { segments, style, anim_in, anim_out, transform, translation: .None }, count) }
+    let track_id = project.tracks[speech[0]].id.clone()
+    (.ReplaceCaptions { track_id, segments, style, anim_in, anim_out, transform, ranges: of.scope.clone() }, count)
+}
+
+const NOWHERE: nz.model.edit.TransformPatch = nz.model.edit.TransformPatch { x: .None, y: .None, scale: .None, rotation: .None, opacity: .None }
+
+/// Ends or starts captions where a kept one lies.
+priv fn leave_room(mut segments: Vec<nz.model.edit.CaptionSegment>, clip: nz.model.Clip) {
+    for s in mut segments {
+        if clip.start_us <= s.start_us { s.start_us = std.num.max(s.start_us, clip.end_us()) } else { s.end_us = std.num.min(s.end_us, clip.start_us) }
+    }
+}
+
+/// The words in scope, by the clip that says them.
+priv struct Said { of: Captioned, by_clip: Map<str, Vec<u64>>, language: nz.analysis.Language }
+
+priv fn Said.of(of: Captioned) -> Said {
+    let by_clip = Map.new<str, Vec<u64>>()
+    for i in 0..of.words.len() { if range_at(of.scope, of.words[i].start_us) is .Some(_) { by_clip.push_entry(of.words[i].clip_id.clone(), i) } }
+    Said { of: Captioned { words: of.words.clone(), keys: of.keys.clone(), scope: of.scope.clone() }, by_clip, language: language_of(of.words) }
+}
+
+priv fn Said.is_key(s: Said, i: u64) -> bool { i < s.of.keys.len() && s.of.keys[i] }
+
+/// The captions of the clips `run` of `track`.
+priv fn caption_run(
+    said: Said, project: nz.model.Project, track: nz.model.Track, run: (u64, u64), grouping: nz.analysis.CaptionGrouping, wrap: nz.analysis.Wrap,
+    frame_us: i64, mut measured: Measured,
+) -> Vec<nz.model.edit.CaptionSegment> needs { nz.mcp.fonts.Installed, nz.text.Type } {
+    let words: Vec<u64> = []
+    for c in run.0..run.1 {
+        let clip = track.clips[c]
+        if clip.duration_us < frame_us { continue }
+        if said.by_clip.get_view(clip.id) is .Some(all) { for i in all { words.push(i) } }
+    }
+    if words.is_empty() { return [] }
+    let cuts: Vec<i64> = []
+    for c in run.0 + 1..run.1 { cuts.push(track.clips[c].start_us) }
+    let (first_us, last_us) = (track.clips[run.0].start_us, track.clips[run.1 - 1].end_us())
+    let reading = reading_of(project, track.clips[run.0])
+    let out: Vec<nz.model.edit.CaptionSegment> = []
+    let from: u64 = 0
+    // Each range of the scope is captioned on its own, so no caption runs from one into the next.
+    for i in 1..=words.len() {
+        let here = range_at(said.of.scope, said.of.words[words[from]].start_us)
+        if i < words.len() && range_at(said.of.scope, said.of.words[words[i]].start_us) == here { continue }
+        let (start, end) = (first_us, last_us)
+        if said.of.scope is .Some(ranges) && here is .Some(k) {
+            start = std.num.max(ranges[k].start_us, first_us)
+            end = std.num.min(ranges[k].end_us, last_us)
+        }
+        let part = words.slice(from, i)
+        from = i
+        let spoken: Vec<nz.model.speech.Word> = []
+        for k in part {
+            let w = said.of.words[k]
+            spoken.push(nz.model.speech.Word { start_us: w.start_us, end_us: w.end_us, text: w.text.clone(), probability: w.probability })
+        }
+        let grouped = nz.analysis.group_words(spoken, cuts, grouping, said.language, frame_us, .Some(wrap), { text => measured.width(text) })
+        for segment in mut grouped {
+            segment.reading = reading.clone()
+            mark_keys(mut segment, said, part)
+            segment.end_us = std.num.min(segment.end_us, end)
+            // The engine enforces a one-frame minimum; borrow time before a short tail word.
+            segment.start_us = std.num.max(std.num.min(segment.start_us, segment.end_us - frame_us), start)
+        }
+        grouped.retain({ s => s.end_us > s.start_us })
+        out.append_move(grouped)
+    }
+    out
+}
+
+/// The reading aloud a clip belongs to, when its file is one.
+priv fn reading_of(project: nz.model.Project, clip: nz.model.Clip) -> Option<str> {
+    let .Media(m) = clip.content else { return .None }
+    let asset = project.asset(m.asset_id)?
+    if asset.speech is .None { return .None }
+    let id = clip.reading_id()?
+    .Some(id.to_owned())
+}
+
+/// A part of a word split over captions starts inside that word, which `part` names.
+priv fn mark_keys(mut segment: nz.model.edit.CaptionSegment, said: Said, part: [u64]) {
+    for word in mut segment.words {
+        let (low, high) = (0u64, part.len)
+        while low < high {
+            let mid = low + (high - low) / 2
+            if said.of.words[part[mid]].start_us <= word.start_us { low = mid + 1 } else { high = mid }
+        }
+        let own = said.of.words[part[if low > 0 { low - 1 } else { 0 }]]
+        word.key = false
+        for k in part { if said.is_key(k) && said.of.words[k].start_us == own.start_us && said.of.words[k].clip_id == own.clip_id { word.key = true } }
+    }
+}
+
+/// `place` with what it leaves out from the captions of the speech there, when they were moved off their layout or some of them
+/// stay beside the ones made for `scope`, so all of them share one place; without captions, where the project's template has
+/// them.
+priv fn placed(move place: nz.model.edit.TransformPatch, project: nz.model.Project, scope: Option<Vec<nz.model.edit.TimeRange>>) -> nz.model.edit.TransformPatch {
+    let at = project.tracks.find_index({ t => t.is_speech_captions() })
+    let was = if at is .Some(t) {
+        let some_stay = project.tracks[t].clips.any({ c => range_at(scope, c.start_us) is .None })
+        let known = placement(project.tracks[t]) ?? return place
+        if !some_stay && nz.mcp.caption_choices.unmoved(known, project.canvas) { return place }
+        known
+    } else if project.caption_look is .Some(look) {
+        let t = look.transform
+        nz.model.edit.TransformPatch { x: .Some(t.x), y: .Some(t.y), scale: .Some(t.scale), rotation: .Some(t.rotation), opacity: .None }
+    } else {
+        return place
+    }
+    nz.model.edit.TransformPatch {
+        x: either(place.x, was.x), y: either(place.y, was.y), scale: either(place.scale, was.scale), rotation: either(place.rotation, was.rotation),
+        opacity: either(place.opacity, was.opacity),
+    }
+}
+
+/// The first that says something.
+fn either(a: Option<f32>, b: Option<f32>) -> Option<f32> { if a is .Some(_) { a } else { b } }
+
+/// Where the captions of `track` sit, so captions made again land there: the place most of its captions without keyframes
+/// share, so one caption moved alone does not move them all. Hidden captions have no say in the opacity, so one hidden on its
+/// own, even where it ties or is the only one without keyframes, hides none.
+fn placement(track: nz.model.Track) -> Option<nz.model.edit.TransformPatch> {
+    let places: Vec<[f32; 4]> = []
+    let opacities: Vec<f32> = []
+    for clip in track.clips {
+        let .Text(t) = clip.content else { continue }
+        if !clip.keyframes.is_empty() { continue }
+        places.push([t.transform.x, t.transform.y, t.transform.scale, t.transform.rotation])
+        if t.transform.opacity > 0.0 { opacities.push(t.transform.opacity) }
+    }
+    let at = most_common(places)?
+    .Some(nz.model.edit.TransformPatch {
+        x: .Some(at[0]), y: .Some(at[1]), scale: .Some(at[2]), rotation: .Some(at[3]), opacity: most_common(opacities),
+    })
+}
+
+/// The value most of `values` share, the earliest on a tie.
+priv fn most_common<T: std.Eq + std.Copy>(values: [T]) -> Option<T> {
+    let (best, most): (Option<T>, u64) = (.None, 0)
+    for value in values {
+        let same: u64 = 0
+        for other in values { if other == value { same += 1 } }
+        if same > most {
+            most = same
+            best = .Some(value)
+        }
+    }
+    best
+}
+
+/// The texts of the captions `edit` makes, one after another, so an agent need not read the project to see them; the start of
+/// them when they are long.
+fn caption_texts(edit: nz.model.edit.EditCmd) -> str {
+    match edit {
+        .AddCaptions { segments, .. } => texts_of(segments)
+        .ReplaceCaptions { segments, .. } => texts_of(segments)
+        _ => ""
+    }
+}
+
+priv const MOST_TEXT: u64 = 2_000
+
+priv fn texts_of(segments: [nz.model.edit.CaptionSegment]) -> str {
+    let texts = ""
+    for segment in segments {
+        if texts.len() + segment.text.len() > MOST_TEXT { return "$texts | …" }
+        if !texts.is_empty() { texts.push(" | ") }
+        texts.push(segment.text)
+    }
+    texts
+}

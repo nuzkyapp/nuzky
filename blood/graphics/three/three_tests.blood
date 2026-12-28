@@ -1,0 +1,255 @@
+namespace nz.graphics.three
+
+priv const TALL: [f32; 2] = [1080.0, 1920.0]
+
+/// A scene on its own, with what it is built and shown with.
+priv linear struct Trial { fonts: nz.text.Fonts, kit: Kit, scene: Built }
+
+priv fn json(text: str) -> nz.serde.Value fails { std.json.Bad } { nz.serde.parse(std.bytes.of_str(text))? }
+
+priv fn theme() -> nz.graphics.scene.Theme { nz.graphics.scene.Theme {} }
+
+priv fn trial(three: str) -> Trial needs { nz.graphics.Libraries } fails { nz.model.Error, std.json.Bad } {
+    let value = json(three)?
+    let cues = nz.serde.Sorted.new<f64>()
+    cues.insert("word", 1.0)
+    let (fonts, kit) = (nz.text.Fonts.bundled(), Kit.new())
+    let made = try build(value, theme(), nz.graphics.anim.Clock { cues, duration: 4.0 }, TALL, mut fonts, mut kit)
+    match move made {
+        .Ok(scene) => Trial { fonts: move fonts, kit: move kit, scene: move scene }
+        .Err(e) => {
+            fonts.close()
+            Kit.close(move kit)
+            fail nz.model.Error.new(e.message)
+        }
+    }
+}
+
+fn Trial.close(move t: Trial) needs { nz.text.Type } {
+    let Trial { fonts, kit, .. } = move t
+    fonts.close()
+    Kit.close(move kit)
+}
+
+fn Trial.at(mut t: Trial, seconds: f64) -> Frame needs { nz.graphics.Libraries } { t.scene.frame(seconds, mut t.fonts, mut t.kit) }
+
+/// The instances of a frame.
+fn Trial.count(mut t: Trial, seconds: f64) -> u64 needs { nz.graphics.Libraries } {
+    let frame = t.at(seconds)
+    let n = frame.count()
+    Frame.close(move frame)
+    n
+}
+
+fn Trial.kinds(mut t: Trial) -> Vec<str> needs { nz.graphics.Libraries } {
+    let found = t.scene.findings(TALL, false, Captions { step_us: 1, boxes: [] }, mut t.fonts, mut t.kit)
+    ["${f.kind} ${f.node}" for f in found]
+}
+
+/// Why a scene is refused; empty when it is not.
+priv fn refusal(three: str) -> str needs { nz.graphics.Libraries } fails { std.json.Bad } {
+    let made = try { trial(three)? } catch { nz.model.Error { message, .. } => return message.clone(), _ => ? }
+    Trial.close(move made)
+    ""
+}
+
+/// The number `k` of the instance `i`.
+priv fn number(f: Frame, i: u64, k: u64) -> f32 { f.instances[i * INSTANCE_FLOATS + k] }
+
+test "a czech word becomes a letter body each and a line fills its width" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let t = trial(r#"{"objects": [{"type": "text", "text": "Žluťoučký kůň", "width": 8}]}"#)?
+        let frame = t.at(0.0)
+        let (low, high) = (std.f32.MAX, std.f32.MIN)
+        for c in frame.marks[0].corners {
+            low = std.f32.min(low, c[0])
+            high = std.f32.max(high, c[0])
+        }
+        let bodies = frame.count()
+        Frame.close(move frame)
+        Trial.close(move t)
+        assert bodies == 12
+        assert (high - low - 8.0).abs() < 0.4
+    }
+}
+
+priv const CURTAIN: str = r#"{"type": "cylinder", "count": 26, "radius": 0.46, "height": 28, "position": ["-8.6+i*0.69", 0, "-3.4+0.25*mod(i,2)"]}"#
+
+priv fn spotlight(from: str) -> str { "{\"type\": \"text\", \"text\": \"SPOTLIGHT\", \"width\": 8, \"scale\": \"out($from, 0.1)\"}" }
+
+/// Whether the scene is said to show nothing but its backdrop.
+priv fn bare(objects: Vec<str>) -> bool needs { nz.graphics.Libraries } fails { nz.model.Error, std.json.Bad } {
+    let t = trial("{\"background\": \"#1C0F18\", \"objects\": [${std.text.join(objects, ", ")}]}")?
+    let kinds = t.kinds()
+    Trial.close(move t)
+    kinds.contains("empty_plate scene")
+}
+
+test "a backdrop without anything in it is told and a scene that is full from the start is not" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        assert bare([CURTAIN, spotlight("0.3")])?
+        assert !(bare([CURTAIN, spotlight("0")])?)
+        let lamp = r#"{"type": "group", "position": [-4, 7, 1], "children": [{"type": "cylinder", "radius": 0.6, "count": 9}, {"type": "sphere", "radius": 0.6, "count": 9}]}"#
+        assert bare([CURTAIN, lamp, spotlight("0.3")])?
+        let crowd = r#"{"type": "capsule", "count": 19, "height": 1.5, "position": ["rnd(1)*8-4", "rnd(2)*10-5", 0]}"#
+        assert !(bare([CURTAIN, crowd, spotlight("2")])?)
+        assert !(bare([CURTAIN, r#"{"type": "person"}"#, spotlight("2")])?)
+    }
+}
+
+test "a scene that asks for too much is refused before it is made" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let nested = r#"{"type": "group"}"#
+        for _ in 0..3u64 { nested = "{\"type\": \"group\", \"count\": 5000, \"children\": [$nested]}" }
+        assert refusal("{\"objects\": [$nested]}")?.contains("too much for one frame")
+        let flags = r#""type": "surface", "surface": ["u*4", "v*4", "sin(t+u*6)"], "cells": 200, "count": 5000"#
+        assert refusal("{\"objects\": [{$flags}]}")?.contains("too much for one frame")
+        for unseen in ["opacity", "scale"] {
+            let started = std.perf.now_ns()
+            let _ = refusal("{\"objects\": [{$flags, \"$unseen\": 0}]}")?
+            assert std.perf.now_ns() - started < 2_000_000_000
+        }
+        let deep = "${"max(i,1,2,3,4,5,6,".repeat(8)}1${")".repeat(8)}"
+        assert refusal("{\"objects\": [{\"type\": \"sphere\", \"radius\": \"$deep\"}]}")?.contains("at once")
+    }
+}
+
+test "letters fade one by one" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let t = trial(r#"{"objects": [{"type": "text", "text": "SPOTLIGHT", "opacity": "i < t*4 ? 0 : 1"}]}"#)?
+        let shown: Vec<u64> = [t.count(0.0), t.count(0.6), t.count(3.0)]
+        Trial.close(move t)
+        assert shown == [9, 6, 0]
+    }
+}
+
+test "motion follows its cue and a number counts up to its value" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let t = trial(r#"{"objects": [{"type": "sphere", "position": ["5*step(word, t)", 0, 0]}, {"type": "text", "value": 1200, "countUp": "linear(word, 1)"}]}"#)?
+        let seen: Vec<(f32, u64)> = []
+        for at in [0.5f64, 3.0] {
+            let frame = t.at(at)
+            let ball = frame.batches.find_index({ b => (b.body.high[1] - 0.5).abs() < 1e-3 }) ?? 0
+            seen.push((number(frame, frame.batches.view_linear()[ball].first.to_u64(), 3), frame.count()))
+            Frame.close(move frame)
+        }
+        Trial.close(move t)
+        assert seen == [(0.0, 2), (5.0, 6)]
+    }
+}
+
+test "a wall has uneven pieces and only some carry a detail" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let t = trial(r#"{"objects": [{"type": "box", "points": {"tiles": [10, 6], "rows": 6, "columns": 4}, "position": ["px", "py", 0], "size": ["pw", "ph", 0.5], "children": [{"type": "sphere", "radius": 0.1, "if": "rnd(1) < 0.5"}]}]}"#)?
+        let frame = t.at(0.0)
+        let (all, radius) = (frame.count(), frame.radius)
+        let widths = Set.new<u32>()
+        let boxes: u64 = 0
+        for i in 0..all {
+            if number(frame, i, 43) <= 0.5 { continue }
+            boxes += 1
+            let _ = widths.insert(number(frame, i, 40).to_bits())
+        }
+        Frame.close(move frame)
+        Trial.close(move t)
+        assert boxes >= 18 && boxes <= 30 && all - boxes > 2 && all - boxes < boxes
+        assert widths.len() > boxes / 2
+        assert (radius - 5.9).abs() < 0.3
+    }
+}
+
+test "copies differ in size by an expression and share a few bodies" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let t = trial(r#"{"objects": [{"type": "group", "count": 200, "position": ["i", 0, 0], "children": [{"type": "sphere", "radius": "0.5+0.5*rnd(1)"}]}, {"type": "cylinder", "radius": "1+t", "height": 2}, {"type": "sphere", "radius": "max(0, t-2)"}]}"#)?
+        let frame = t.at(1.0)
+        let (all, bodies) = (frame.count(), frame.batches.len_linear())
+        let widest: f32 = 0.0
+        for b in frame.batches.view_linear() { widest = std.f32.max(widest, b.body.high[0]) }
+        Frame.close(move frame)
+        Trial.close(move t)
+        assert all == 201
+        assert bodies >= 8 && bodies <= 36
+        assert (widest - 2.0).abs() < 0.05
+    }
+}
+
+test "a front turns to the point it looks at" {
+    let m = facing(placed([1.0, 2.0, 0.0], [30.0, 10.0, 5.0], [2.0, 2.0, 2.0]), [1.0, 2.0, 9.0])
+    assert (m[2][2] - 2.0).abs() < 1e-4 && m[0][2].abs() < 1e-4 && m[1][1] > 1.99
+}
+
+test "a broken scene names what is wrong" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let cases: Vec<(str, str)> = [
+            (r#"{"objects": [{"type": "sphere", "radios": 2}]}"#, "unknown field `radios`")
+            (r#"{"objects": [{"type": "group", "children": [{"type": "blob"}]}]}"#, "three.objects[0].children[0]")
+            (r#"{"objects": [{"type": "sphere", "position": ["foo", 0, 0]}]}"#, "unknown name \"foo\"")
+            (r#"{"objects": [{"type": "text", "text": "a", "font": "Comic Sans"}]}"#, "unknown font")
+            (r#"{"objects": [{"type": "sphere", "count": 5000, "radius": 2, "children": [{"type": "sphere"}]}]}"#, "at most")
+            (r#"{"objects": [{"type": "box", "shader": "fn surface(s: Surface) -> Surface { loop {} return s; }"}]}"#, "loops")
+            (r#"{"lights": [{"type": "neon"}]}"#, "three.lights[0]")
+            (r#"{"objects": [{"type": "box", "vary": "x"}, {"type": "sphere", "map": 1}]}"#, "three.objects[1].map")
+            (r#"{"env": {"top": 0.5}}"#, "three.env.top: invalid type")
+            (r#"{"objects": [{"type": "box", "size": {"w": 1}}]}"#, "three.objects[0].size: write a number")
+        ]
+        for c in cases {
+            let why = refusal(c.0)?
+            std.test.assert_msg(why.contains(c.1), why)
+        }
+    }
+}
+
+test "a material reads no texture and no setting of nuzky" {
+    provide { nz.foreign.Native } {
+        let kit = Kit.new()
+        defer Kit.close(move kit)
+        let cases: Vec<(str, str)> = [
+            ("fn surface(s: Surface) -> Surface { var o = s; o.color = nuzky.eye.xyz; return o; }", "cannot use")
+            ("fn surface(s: Surface) -> Surface { var o = s; o.color = nuzky_behind(s.uv, 0.0); return o; }", "call only")
+            ("fn surface(s: Surface) -> Surface { return s", "expected"), ("fn other(s: Surface) -> Surface { return s; }", "surface")
+        ]
+        for c in cases {
+            let why = try { kit.check_shader(c.0)?; "" } catch { nz.model.Error { message, .. } => message.clone() }
+            std.test.assert_msg(!why.is_empty() && why.contains(c.1), why)
+        }
+        kit.check_shader("fn surface(s: Surface) -> Surface { var o = s; o.color *= nuzky_noise3(s.position * 4.0); return o; }")?
+    }
+}
+
+test "findings name words past the edge and a speaker in the air" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let t = trial(r#"{"objects": [{"type": "text", "id": "title", "text": "Too wide here", "size": 4}, {"type": "text", "text": "fits", "size": 1.5}, {"type": "person", "scale": 0.7}]}"#)?
+        let kinds = t.kinds()
+        Trial.close(move t)
+        assert kinds == ["outside_view title", "person_cut person"]
+    }
+}
+
+test "bodies nothing needs any more go, and those of a scene stay" {
+    provide { nz.text.Type, nz.foreign.Native } {
+        let t = trial(r#"{"objects": [{"type": "text", "text": "ab"}, {"type": "sphere", "radius": "0.1+t"}, {"type": "text", "value": "t*1000"}]}"#)?
+        for k in 0..1200u64 { let _ = t.count(k.to_f64() * 0.5) }
+        let kept = t.kit.slots.len_linear()
+        t.scene.forget(mut t.kit)
+        Trial.close(move t)
+        assert kept > 10 && kept <= MAX_MESHES + 8
+    }
+}
+
+/// Text of the Rust source between two marks.
+priv fn between(path: str, from: str, to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let text = std.sys.Fs.read_text("crates/engine/src/graphics/$path")?
+    if from.is_empty() { return text }
+    std.text.split_once(std.text.split_once(text, from)?.after, to)?.before
+}
+
+test "the shaders and ready drawings are those of the Rust engine" {
+    provide { std.sys.Host } {
+        assert SCENE == between("three/three.wgsl", "", "")?
+        assert POST == between("three/post.wgsl", "", "")?
+        assert SHADOW == between("three/draw.rs", "const SHADOW: &str = r#\"", "\"#;")?
+        assert CROWN == between("three/crown.rs", "const WGSL: &str = r#\"", "\"#;")?
+        assert nz.graphics.fields.FIELDS == between("fields/fields.wgsl", "", "")?
+        assert nz.graphics.fields.LIBRARY == between("fields/library.json", "", "")?
+    }
+}
