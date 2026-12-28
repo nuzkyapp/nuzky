@@ -481,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_tracks_save_in_format_17_and_a_file_without_the_lock_opens_unlocked() {
+    fn locked_tracks_save_in_format_17_and_letters_that_sharpen_in_18_and_neither_as_before() {
         let mut project = read(OLD.as_bytes()).unwrap().project;
         assert!(project.tracks.iter().all(|t| !t.locked));
         let lock = |on: bool| crate::edit::EditCmd::UpdateTrack {
@@ -498,6 +498,14 @@ mod tests {
         assert!(opened.project.tracks[1].locked && !opened.migrated() && !opened.newer());
         project.apply(lock(false)).unwrap();
         assert_eq!(serde_json::to_value(Saved::new(&project)).unwrap(), today());
+
+        // Nuzky before format 18 would save such a text without its look.
+        let restyle = serde_json::json!({"type": "restyleTrack", "trackId": "t", "style": {"arriveFrom": "#e8152e"}});
+        project.apply(serde_json::from_value(restyle).unwrap()).unwrap();
+        let saved = serde_json::to_value(Saved::new(&project)).unwrap();
+        assert_eq!(saved["version"], 18);
+        let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(opened.project.format() == 18 && !opened.migrated() && !opened.newer());
     }
 
     #[test]
