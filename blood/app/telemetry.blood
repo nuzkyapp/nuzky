@@ -132,7 +132,7 @@ priv fn run(move state: nz.app.State) needs { Sending } {
     let going = state.goes_on(std.num.max(first, passed) - passed)
     while going {
         nz.app.rest.wait(state)
-        let sent = nz.app.jobs.catching<nz.app.State, ()>(state, "telemetry", state.share(), { move w => w.answer({ move given => round(move given) }) })
+        let sent = nz.app.jobs.catching<nz.app.State, ()>("telemetry", state.share(), { move w => w.answer({ move given => round(move given) }) })
         let _ = sent.is_ok()
         going = state.goes_on(every)
     }

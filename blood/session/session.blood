@@ -136,6 +136,8 @@ pub struct HistoryPeek {
 priv struct Idle {
     stop: std.sync.Channel<()>
     worker: Option<std.sys.Thread<()>>
+    /// A bug ended a thread with a handle, so no release is the last one.
+    lost: bool = false
 }
 
 /// One open project. `share` gives another handle, as for a thread; each is released, and the last one ends an open run
@@ -339,13 +341,25 @@ pub fn ProjectSession.share(s: ProjectSession) -> ProjectSession { ProjectSessio
 pub fn ProjectSession.release(move s: ProjectSession) needs { Saving } {
     let ProjectSession { inner, idle } = move s
     std.sync.Shared.release_mutex_with(move idle, { move last =>
-        let Idle { stop, worker } = move last
+        let Idle { stop, worker, .. } = move last
         let _ = stop.try_send(())
         if move worker is .Some(thread) { std.sys.Thread.join(move thread) }
         std.sync.Channel.release(move stop)
         inner.with_mutex({ mut open => open.close() })
     })
     release_inner(move inner)
+}
+
+/// Notes that a bug ended a thread that had a handle, which is never released.
+pub fn ProjectSession.lost_a_handle(s: ProjectSession) { s.idle.with_mutex({ mut idle => { idle.lost = true } }) }
+
+/// Closes the project when no release will be the last one. Handles still in use then find it without its writer and lock.
+fn ProjectSession.close_if_lost(s: ProjectSession) needs { Saving } {
+    let lost = s.idle.with_mutex({ mut idle =>
+        if idle.lost { let _ = idle.stop.try_send(()) }
+        idle.lost
+    })
+    if lost { s.inner.with_mutex({ mut open => open.close() }) }
 }
 
 fn release_inner(move inner: std.sync.Shared<std.sync.Mutex<Inner>>) needs { std.sys.Fs } {

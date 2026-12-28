@@ -21,7 +21,7 @@ fn App.run_beside(a: App, id: u64, move request: nz.app.api.Request) needs { Wor
 priv fn watched(move t: Task<Beside>) needs { Around } {
     let id = t.given.id
     let left = t.app.witness()
-    let made = nz.app.jobs.catching<Task<Beside>, nz.app.api.Answer>(left.state, "request", move t, { move w => w.answer({ move t => serve(move t) }) })
+    let made = nz.app.jobs.catching<Task<Beside>, nz.app.api.Answer>("request", move t, { move w => w.answer({ move t => serve(move t) }) })
     left.events.emit(.Answered { id, answer: match move made { .Ok(answer) => move answer, .Err(why) => .Failed { message: why.full() } } })
     Witness.release(move left)
 }

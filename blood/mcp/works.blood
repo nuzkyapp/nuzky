@@ -127,25 +127,59 @@ fn start(host: nz.session.host.Host, refusals: std.sync.Shared<std.sync.Mutex<nz
     job
 }
 
+/// What the work of a job makes of `given`, or that a bug ended it. `entry` is written as for `nz.sys.traps.caught`.
+fn guarded<A: std.Portable + ?Discard>(kind: str, move given: A, entry: (move nz.sys.traps.Work<A, Result<nz.serde.Value, nz.model.Error>>) -> ()) -> Result<nz.serde.Value, nz.model.Error>
+    needs { nz.sys.Machine, std.sys.Threads, std.Log } {
+    ended(nz.sys.traps.caught<A, Result<nz.serde.Value, nz.model.Error>>("nuzky-$kind", move given, entry))
+}
+
+/// `guarded` for work that has a handle on the project, of which `session` is another one.
+fn guarded_in<A: std.Portable + ?Discard>(
+    move session: nz.session.ProjectSession, kind: str, move given: A, entry: (move nz.sys.traps.Work<A, Result<nz.serde.Value, nz.model.Error>>) -> (),
+) -> Result<nz.serde.Value, nz.model.Error> needs { nz.sys.Machine, std.sys.Threads, std.Log, nz.session.Saving } {
+    let caught = nz.sys.traps.caught<A, Result<nz.serde.Value, nz.model.Error>>("nuzky-$kind", move given, entry)
+    if caught.is_err() { session.lost_a_handle() }
+    nz.session.ProjectSession.release(move session)
+    ended(caught)
+}
+
+priv fn ended(caught: Result<Result<nz.serde.Value, nz.model.Error>, str>) -> Result<nz.serde.Value, nz.model.Error> {
+    match caught {
+        .Ok(result) => result.clone()
+        .Err(_) => .Err(nz.mcp.failed("JOB_FAILED: worker panicked"))
+    }
+}
+
+priv struct Inside { begun: Result<(), nz.model.Error>, at: At, memories: nz.mcp.Memories, work: Work }
+
+/// The ticket stays here, so whatever ends the work, the job ends too and gives back its turn.
 priv fn run(move a: Apart) needs { nz.mcp.Around } {
     let Apart { ticket, session, transcripts, held, memories, cache, dir, work } = move a
+    let begun = try ticket.begin()
+    let kept = session.share()
+    let at = At { session: move session, transcripts: move transcripts, held: move held, cancel: ticket.cancel(), progress: ticket.progress(), cache, dir }
+    let result = guarded_in(move kept, ticket.kind(), move Inside { begun, at: move at, memories: move memories, work }, { move w => w.answer({ move i => inside(move i) }) })
+    nz.session.jobs.Ticket.finish(move ticket, result)
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.mcp.Around } {
+    let Inside { begun, at, memories, work } = move i
     let nz.mcp.Memories { session: kept, agent, engine, graphics, vision, mcp, fonts } = move memories
     provide {
         nz.session.Kept.Over(move kept), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
     } {
-        let at = At { session: move session, transcripts: move transcripts, held: move held, cancel: ticket.cancel(), progress: ticket.progress(), cache, dir }
-        let begun = try ticket.begin()
+        nz.sys.traps.meet_a_bug("job")
         let result: Result<nz.serde.Value, nz.model.Error> = if begun is .Err(why) { .Err(why.clone()) } else {
             at.cancel.with({ cancel => try Work.run(work, at, cancel) })
         }
         let At { session, transcripts, held, cancel, progress, .. } = move at
         nz.session.jobs.Progress.release(move progress)
         std.sync.Shared.release_atomic(move cancel)
-        nz.session.jobs.Ticket.finish(move ticket, result)
         std.sync.Shared.release_mutex(move held)
         nz.session.transcripts.TranscriptStore.release(move transcripts)
         nz.session.ProjectSession.release(move session)
+        result
     }
 }
 

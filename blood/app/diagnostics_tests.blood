@@ -54,8 +54,8 @@ test "a panic is logged without tokens or folders" {
         let token = std.text.repeat("5eed", 16)
         provide { Log } {
             std.Log.log(.Trace, "ureq_proto::util", "Authorization: Token 1d2e3f4a5b6c")
-            let why = nz.app.jobs.crashed(state, "export", "Cannot write a frame in nz.app:nz.app.export.run at /Users/builder/nuzky/blood/app/export.blood:7: Cannot write /home/jana/Videos/private/reel.mp4 with token=$token")
-            assert why.starts_with("CRASHED: ")
+            let why = nz.sys.traps.noted("export", "Cannot write a frame in nz.app:nz.app.export.run at /Users/builder/nuzky/blood/app/export.blood:7: Cannot write /home/jana/Videos/private/reel.mp4 with token=$token")
+            assert why.starts_with("Cannot write a frame in nz.app")
         }
         let log = std.sys.Fs.read_text("$dir/$LOG")?
         let written = lines(log)

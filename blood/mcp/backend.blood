@@ -51,6 +51,8 @@ pub struct Backend {
     wait_within: Option<std.time.Duration>
     /// How wide the frames that come with a finished export are; inspect_frames' own width without it.
     frame_width: Option<u32>
+    /// The line of the copies' heavy work, for one call, which `answer` gives back what a bug left of it.
+    turns: Option<nz.session.turns.Turns>
 }
 
 /// What a wait for an export lasts for the panel's agent that did not say how long it lets a tool take.
@@ -95,6 +97,7 @@ pub fn Backend.shared(move host: nz.session.host.Host, project: str, move client
             answer_within: .None,
             wait_within: .None,
             frame_width: .None,
+            turns: .None,
         }
         .Err(why) => {
             nz.session.host.Host.release(move host)
@@ -125,11 +128,13 @@ pub fn Backend.share(b: Backend) -> Backend {
         answer_within: b.answer_within,
         wait_within: b.wait_within,
         frame_width: b.frame_width,
+        turns: if b.turns is .Some(line) { .Some(line.share()) } else { .None },
     }
 }
 
 pub fn Backend.release(move b: Backend) needs { nz.session.Editing } {
-    let Backend { host, runs, closed, held, kept, alone, .. } = move b
+    let Backend { host, runs, closed, held, kept, alone, turns, .. } = move b
+    if move turns is .Some(line) { nz.session.turns.Turns.release(move line) }
     nz.session.host.Host.release(move host)
     std.sync.Shared.release_mutex(move runs)
     std.sync.Shared.release_atomic(move closed)
@@ -174,11 +179,45 @@ pub fn Backend.call(b: Backend, name: str, move arguments: nz.serde.Value) -> To
     nz.mcp.limits.tool_result(result)
 }
 
-/// The call as a client gets it: a failure is the tool's error result.
+priv struct Call { backend: Backend, name: str, arguments: nz.serde.Value, memories: Memories }
+
+/// The call as a client gets it: a failure, or a bug, is the tool's error result.
 pub fn Backend.answer(b: Backend, name: str, move arguments: nz.serde.Value) -> ToolResult needs { Host } {
-    match try b.call(name, arguments) {
-        .Ok(result) => result
-        .Err(why) => b.tool_error(why.full())
+    let turns: Option<nz.session.turns.Turns> = if move b.host.jobs.turns() is .Some(line) { .Some(nz.session.turns.Turns.counted(move line)) } else { .None }
+    let backend = b.share()
+    if turns is .Some(line) {
+        let none = std.mem.replace(mut backend.turns, .Some(line.share()))
+        if move none is .Some(other) { nz.session.turns.Turns.release(move other) }
+    }
+    let call = Call { backend: move backend, name: name.clone(), arguments, memories: Memories.take() }
+    let answered = nz.sys.traps.caught<Call, ToolResult>("nuzky-tool", move call, { move w => w.answer({ move c => called(move c) }) })
+    if move turns is .Some(line) {
+        if answered.is_err() { line.give_back() }
+        nz.session.turns.Turns.release(move line)
+    }
+    match answered {
+        .Ok(result) => result.clone()
+        .Err(_) => {
+            b.host.session.lost_a_handle()
+            b.tool_error("TOOL_FAILED: worker panicked")
+        }
+    }
+}
+
+priv fn called(move c: Call) -> ToolResult needs { Around } {
+    let Call { backend, name, arguments, memories } = move c
+    let Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        nz.sys.traps.meet_a_bug("tool")
+        let result = match try backend.call(name, arguments) {
+            .Ok(result) => result.clone()
+            .Err(why) => backend.tool_error(why.full())
+        }
+        Backend.release(move backend)
+        result
     }
 }
 
@@ -245,9 +284,11 @@ fn Backend.call_inner(b: Backend, name: str, arguments: nz.serde.Value) -> ToolR
     done?
 }
 
+priv fn Backend.line(b: Backend) -> Option<nz.session.turns.Turns> { if b.turns is .Some(line) { .Some(line.share()) } else { b.host.jobs.turns() } }
+
 /// On a copy of the project, a tool that renders or decodes while the agent waits first waits for its turn.
 priv fn Backend.turn_for(b: Backend, name: str) -> Option<nz.session.turns.Turn> needs { std.sys.Clock } fails { nz.model.Error } {
-    let .Some(turns) = b.host.jobs.turns() else { return .None }
+    let .Some(turns) = b.line() else { return .None }
     defer nz.session.turns.Turns.release(move turns)
     if nz.mcp.rules.is_in(nz.mcp.rules.NOT_ON_A_COPY, name) {
         fail failed("NOT_ON_A_COPY: you work on your own copy of the project, so $name is not for you; Nuzky puts your work together with the others' and the user exports it")

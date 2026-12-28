@@ -264,7 +264,7 @@ priv fn App.run_job(a: App, move job: Job, name: str, move stop: std.sync.Shared
     }
     let report = Reporter.new(a, id, kind, label)
     let task = Task.of(a, Errand.Work { work: move work, stop: stop.share(), progress: report.progress.share() })
-    let caught = nz.app.jobs.catching<Task<Errand>, Result<Option<str>, nz.model.Error>>(a.state, name, move task, { move w => w.answer({ move t => does(move t) }) })
+    let caught = nz.app.jobs.catching<Task<Errand>, Result<Option<str>, nz.model.Error>>(name, move task, { move w => w.answer({ move t => does(move t) }) })
     let made: Result<Option<str>, nz.model.Error> = match move caught { .Ok(done) => move done, .Err(why) => .Err(move why) }
     let cancelled = is_up(stop)
     std.sync.Shared.release_atomic(move stop)

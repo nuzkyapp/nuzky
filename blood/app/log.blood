@@ -45,12 +45,18 @@ pub layer Log: std.Log needs { Logging } {
     fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         let .Some(state) = nz.app.State.kept() else { return }
         state.record(level, if target.is_empty() { "nuzky" } else { target.clone() }, msg)
+        if target == "panic" { nz.app.telemetry.panic(state, said_of(fields, "thread"), said_of(fields, "place"), said_of(fields, "message")) }
         nz.app.State.release(move state)
     }
     fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
     fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
         let _ = std.log.SpanOpen.into_parts(move open)
     }
+}
+
+priv fn said_of(fields: [std.log.Field], key: str) -> str {
+    for f in fields { if f is .Str(k, text) { if k == key { return text.to_owned() } } }
+    ""
 }
 
 fn nz.app.State.hears(state: nz.app.State, level: std.log.Level, target: str) -> bool {

@@ -1,0 +1,108 @@
+/// The preview's renderer on a thread of its own, so that a bug while it draws ends that thread alone: the preview says so and
+/// goes on with a new one.
+namespace nz.preview
+
+/// How long a painter that says nothing is trusted before it is looked at.
+priv const LOOK_NS: u64 = 100_000_000
+
+linear struct Painter {
+    asks: std.sync.Sink<Ask>
+    answers: std.sync.Channel<Answer>
+    thread: std.sys.Thread<()>
+    number: u64
+}
+
+/// What the painter's thread owns.
+linear struct Easel {
+    asks: std.sync.Channel<Ask>
+    answers: std.sync.Sink<Answer>
+    events: std.sync.Sink<Event>
+    options: RendererOptions
+    kept: nz.engine.Handle
+    graphics: nz.graphics.Handle
+    number: u64
+}
+
+fn Easel.release(move e: Easel) needs { Around } {
+    let Easel { asks, answers, events, kept, graphics, .. } = move e
+    std.sync.Channel.close_drain(move asks) { move ask => Ask.release(move ask) }
+    std.sync.Sink.release(move answers)
+    std.sync.Sink.release(move events)
+    nz.engine.Handle.release(move kept)
+    nz.graphics.Handle.release(move graphics)
+}
+
+/// None when the system gives no thread.
+fn Painter.start(options: RendererOptions, events: std.sync.Sink<Event>) -> Option<Painter> needs { Around, nz.engine.Kept, nz.graphics.Kept } {
+    let asks = std.sync.Channel.unbounded<Ask>()
+    let answers = std.sync.Channel.unbounded<Answer>()
+    let to = asks.sink()
+    let number = nz.sys.Machine.thread_number()
+    let easel = Easel { asks: move asks, answers: answers.sink(), events: events.share(), options: options.clone(), kept: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share(), number }
+    match move std.sys.Thread.spawn(move easel, .{ name: .Some("preview-engine") }, { move e => paints(move e) }) {
+        .Ok(thread) => .Some(Painter { asks: move to, answers: move answers, thread: move thread, number })
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Easel.release(move arg)
+            std.sync.Sink.release(move to)
+            std.sync.Channel.release(move answers)
+            std.Log.error("Cannot start the preview's renderer: ${error.kind}")
+            .None
+        }
+    }
+}
+
+priv fn paints(move e: Easel) needs { Around } {
+    let Easel { asks, answers, events, options, kept, graphics, number } = move e
+    nz.sys.Machine.thread_watch(number)
+    provide { nz.engine.Kept.Over(move kept), nz.graphics.Kept.Over(move graphics) } {
+        let open = std.Vec.new_linear<nz.engine.render.Renderer>()
+        while move (try asks.recv()) is .Ok(ask) { let _ = answers.send(answered(mut open, options, events, move ask)) }
+        std.Vec.drain_with(move open) { move r => nz.engine.render.Renderer.close(move r) }
+    }
+    std.sync.Channel.close_drain(move asks) { move ask => Ask.release(move ask) }
+    std.sync.Sink.release(move answers)
+    std.sync.Sink.release(move events)
+}
+
+/// What the renderer answers, or none when a bug ended its thread.
+fn Painter.ask(p: Painter, move ask: Ask) -> Option<Answer> {
+    if move p.asks.send(move ask) is .Err(refused) {
+        match move refused { .Closed { item } => Ask.release(move item), .Full { item } => Ask.release(move item) }
+        return .None
+    }
+    while true {
+        let gone = std.sys.Thread.is_finished(p.thread)
+        match move p.answers.recv_timeout(LOOK_NS) {
+            .Ok(answer) => return .Some(move answer)
+            .Err(_) => if gone { return .None }
+        }
+    }
+    .None
+}
+
+/// Ends the painter and waits until its renderer is gone. What the bug said that ended it before, if one did.
+fn Painter.end(move p: Painter) -> Option<str> needs { nz.sys.Machine, std.Log } {
+    let Painter { asks, answers, thread, number } = move p
+    asks.close()
+    std.sync.Sink.release(move asks)
+    let trapped = nz.sys.traps.joined(move thread)
+    std.sync.Channel.release(move answers)
+    if trapped { .Some(nz.sys.traps.bug("preview-engine", number)) } else { .None }
+}
+
+/// Does what the preview asks with a painter, and takes a new one after a bug. `painter` holds one or none.
+fn painted(mut painter: Vec<Painter>, options: RendererOptions, events: std.sync.Sink<Event>, move ask: Ask) -> Answer needs { Around, nz.engine.Kept, nz.graphics.Kept } {
+    if painter.is_empty_linear() {
+        if move Painter.start(options, events) is .Some(p) { painter.push_linear(move p) } else {
+            Ask.release(move ask)
+            return Answer { made: .Err(nz.engine.Error.new("The preview's renderer did not start")) }
+        }
+    }
+    let opens = ask is .Open
+    let done = painter.view_linear()[0].ask(move ask)
+    if move done is .Some(answer) { return move answer }
+    let why = "unknown error"
+    std.Vec.drain_with(std.mem.replace(mut painter, std.Vec.new_linear<Painter>())) { move p => if Painter.end(move p) is .Some(said) { why = said } }
+    if opens { Answer { made: .Err(nz.engine.Error.new(why)) } } else { Answer { made: .Ok([]), bug: .Some(why) } }
+}

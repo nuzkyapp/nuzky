@@ -122,7 +122,7 @@ priv linear struct Carrier {
 }
 
 priv fn App.carry(a: App, of: nz.app.api.Source, move screen: nz.preview.Screen, move frames: std.sync.Sink<Drawn>, move bell: Bell, move engine: std.sync.Receiver<nz.preview.Event>)
-    needs { std.sys.Threads, std.sys.Clock, nz.app.Native, std.Log } {
+    needs { std.sys.Threads, std.sys.Clock, nz.sys.Machine, nz.app.Native, std.Log } {
     let carrier = Carrier { of, screen: move screen, frames: move frames, bell: move bell, picture: a.outside.picture.share(), engine: move engine }
     match move std.sys.Thread.spawn(move carrier, .{ name: .Some("preview-frames") }, { move c => carries(move c) }) {
         .Ok(thread) => a.leave(move thread)
@@ -157,7 +157,7 @@ priv fn carries(move c: Carrier) needs { std.sys.Clock, nz.app.Native } {
 priv linear struct Reports { of: nz.app.api.Source, said: std.sync.Channel<nz.preview.Event>, events: nz.app.Events, state: nz.app.State }
 
 /// Passes on what the preview says until its engine is gone.
-priv fn App.tell_of(a: App, of: nz.app.api.Source, move said: std.sync.Channel<nz.preview.Event>) needs { std.sys.Threads, std.sys.Fs, nz.app.Native, std.Log } {
+priv fn App.tell_of(a: App, of: nz.app.api.Source, move said: std.sync.Channel<nz.preview.Event>) needs { std.sys.Threads, std.sys.Fs, nz.sys.Machine, nz.app.Native, std.Log } {
     let reports = Reports { of, said: move said, events: a.events.share(), state: a.state.share() }
     match move std.sys.Thread.spawn(move reports, .{ name: .Some("preview-events") }, { move r => tells(move r) }) {
         .Ok(thread) => a.leave(move thread)

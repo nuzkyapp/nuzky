@@ -18,6 +18,8 @@ pub struct Dev {
     installed: Option<str>
     /// The folder the terminal's command goes to and, after it, the terminal's `PATH`.
     command_dirs: Option<str>
+    /// The file in which a test asks for a bug: `preview`, `tool` or `job`, met once there.
+    bugs: Option<str>
 }
 
 /// For the entry of a development build only.
@@ -31,6 +33,7 @@ fn Dev.from_vars() -> Dev needs { nz.sys.Vars } {
         update_key: nz.sys.Vars.var("NUZKY_UPDATE_PUBKEY"),
         installed: nz.sys.Vars.var("NUZKY_UPDATE_INSTALL"),
         command_dirs: nz.sys.Vars.var("NUZKY_COMMAND_DIRS"),
+        bugs: nz.sys.Vars.var("NUZKY_TEST_BUGS"),
     }
 }
 

@@ -56,6 +56,13 @@ pub shareable extern service Sys {
     fn digest_update(d: DigestHandle, bytes: [u8]) = "nz_digest_update"
     fn digest_finish(d: DigestHandle, @ptr mut out: [u8]) = "nz_digest_finish"
 
+    fn traps_number() -> u64 = "nz_traps_number"
+    fn traps_watch(thread: u64) = "nz_traps_watch"
+    fn traps_said(thread: u64, mut out: [u8]) -> u64 = "nz_traps_said"
+    fn traps_joined(thread: u64) -> i32 = "nz_traps_joined"
+    fn traps_provoke(file: std.ffi.CStr) = "nz_traps_provoke"
+    fn traps_provoked() -> Option<Held> = "nz_traps_provoked"
+
     fn fonts_register(path: [u8]) -> i32 = "nz_fonts_register"
 }
 

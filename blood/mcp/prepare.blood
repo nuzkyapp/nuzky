@@ -41,17 +41,24 @@ fn Backend.prepare_assets(b: Backend, assets: Vec<nz.model.Asset>, state: nz.ses
 
 priv fn prepare(move p: Preparing) needs { Around } {
     let Preparing { ticket, assets, cache } = move p
-    let result = try prepared(mut ticket, assets, cache)
-    nz.session.jobs.Ticket.finish(move ticket, result)
+    let begun = try ticket.begin()
+    let given = Decoding { begun, progress: ticket.progress(), cancel: ticket.cancel(), assets, cache }
+    nz.session.jobs.Ticket.finish(move ticket, nz.mcp.works.guarded("sound", move given, { move w => w.answer({ move d => try prepared(move d) }) }))
 }
 
-priv fn prepared(mut ticket: nz.session.jobs.Ticket, assets: Vec<nz.model.Asset>, cache: str) -> nz.serde.Value needs { std.sys.Clock, nz.engine.audio.Caching }
-    fails { nz.model.Error } {
-    ticket.begin()?
-    let progress = ticket.progress()
+priv struct Decoding {
+    begun: Result<(), nz.model.Error>
+    progress: nz.session.jobs.Progress
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    assets: Vec<nz.model.Asset>
+    cache: str
+}
+
+priv fn prepared(move d: Decoding) -> nz.serde.Value needs { std.sys.Clock, nz.engine.audio.Caching } fails { nz.model.Error } {
+    let Decoding { begun, progress, cancel, assets, cache } = move d
     defer nz.session.jobs.Progress.release(move progress)
-    let cancel = ticket.cancel()
     defer std.sync.Shared.release_atomic(move cancel)
+    begun?
     let ids: Vec<str> = []
     for i in 0..assets.len() {
         progress.set("preparing_audio", .Some(i.to_f32() / assets.len().to_f32()))

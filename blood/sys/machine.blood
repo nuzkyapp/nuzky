@@ -37,6 +37,17 @@ pub shareable service Machine {
     fn update(mut d: Digest, bytes: [u8])
     /// The checksum, also to let go of a digest nobody needs any more.
     fn finish(move d: Digest) -> [u8; 32]
+    /// For `nz.sys.traps`: a number for a thread that is about to start.
+    fn thread_number() -> u64
+    /// Keeps what a trap that ends the calling thread says, under its number.
+    fn thread_watch(number: u64)
+    /// What was kept, once.
+    fn thread_said(number: u64) -> Option<str>
+    /// Joins the thread boxed at `at`; whether a trap ended it.
+    fn thread_trapped(at: u64) -> bool
+    /// Names the file in which a test asks for bugs. Only a development build calls it.
+    fn provoke_bugs(file: str)
+    fn provoked_bugs() -> Option<str>
     /// RSASSA-PKCS1-v1_5 with SHA-256, for a key of 2048 to 8192 bits.
     fn verify_rs256(modulus: [u8], exponent: [u8], signed: [u8], signature: [u8]) -> bool
 }
@@ -45,6 +56,16 @@ priv const SIGINT: i32 = 2
 priv const SIGKILL: i32 = 9
 
 pub layer Machine.Live: Machine needs { Sys } {
+    fn thread_number() -> u64 { Sys.traps_number() }
+    fn thread_watch(number: u64) { Sys.traps_watch(number) }
+    fn thread_said(number: u64) -> Option<str> {
+        let out = Vec.filled<u8>(1024, 0)
+        let n = Sys.traps_said(number, mut out.slice_mut(0, 1024))
+        if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(out.view_of()[0..n])) }
+    }
+    fn thread_trapped(at: u64) -> bool { Sys.traps_joined(at) != 0 }
+    fn provoke_bugs(file: str) { provide { std.mem.Arena } { Sys.traps_provoke(std.ffi.CStr.from_str(file) catch { std.Malformed { .. } => return }) } }
+    fn provoked_bugs() -> Option<str> { text_of(Sys.traps_provoked()) }
     fn locale() -> Option<str> { text_of(Sys.machine_locale()) }
     fn memory() -> Option<u64> {
         let bytes = Sys.machine_memory()

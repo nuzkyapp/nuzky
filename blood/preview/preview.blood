@@ -157,7 +157,7 @@ fn Wires.release(move w: Wires) {
 pub fn Engine.start(move events: std.sync.Sink<Event>, move screen: Screen, move project: std.sync.Shared<nz.model.Project>, options: RendererOptions) -> Engine needs { Host } fails { nz.model.Error } {
     let (wires, job) = wired(move events, move screen, move project, options.cache_dir)
     let drawing = Drawing { job: move job, options: options.clone(), kept: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share() }
-    match move std.sys.Thread.spawn(move drawing, .{ name: .Some("preview-engine") }, { move d => draws(move d) }) {
+    match move std.sys.Thread.spawn(move drawing, .{ name: .Some("preview") }, { move d => draws(move d) }) {
         .Ok(thread) => Wires.engine(move wires, move thread)
         .Err(refused) => {
             let std.sys.Thread.SpawnError { arg, error } = move refused
@@ -184,15 +184,15 @@ priv fn draws(move d: Drawing) needs { Around } {
     provide { nz.engine.Kept.Over(move kept), nz.graphics.Kept.Over(move graphics) } { draw_with(move job, options) }
 }
 
-priv fn draw_with(move job: Job, options: RendererOptions) needs { Host } {
-    let open = std.Vec.new_linear<nz.engine.render.Renderer>()
+priv fn draw_with(move job: Job, options: RendererOptions) needs { Around, nz.engine.Kept, nz.graphics.Kept } {
+    let painter = std.Vec.new_linear<Painter>()
     let events = job.events.share()
-    run(move job) { move ask => answered(mut open, options, events, move ask) }
+    run(move job) { move ask => painted(mut painter, options, events, move ask) }
     std.sync.Sink.release(move events)
-    std.Vec.drain_with(move open) { move r => nz.engine.render.Renderer.close(move r) }
+    std.Vec.drain_with(move painter) { move p => let _ = Painter.end(move p) }
 }
 
-priv fn answered(mut open: Vec<nz.engine.render.Renderer>, options: RendererOptions, events: std.sync.Sink<Event>, move ask: Ask) -> Answer needs { Host } {
+fn answered(mut open: Vec<nz.engine.render.Renderer>, options: RendererOptions, events: std.sync.Sink<Event>, move ask: Ask) -> Answer needs { Host } {
     match move ask {
         .Open => {
             std.Vec.drain_with(std.mem.replace(mut open, std.Vec.new_linear<nz.engine.render.Renderer>())) { move r => nz.engine.render.Renderer.close(move r) }
@@ -218,6 +218,7 @@ priv fn answered(mut open: Vec<nz.engine.render.Renderer>, options: RendererOpti
                 renderer.set_compare(compare)
                 renderer.set_unkeyed(unkeyed)
                 renderer.set_simpler(plan.simpler)
+                nz.sys.traps.meet_a_bug("preview")
                 answer.made = project.with() { p => try renderer.render(p, plan.shows_us, plan.width, plan.height, plan.wait, plan.playing) }
                 answer.skipped = renderer.skipped_effects()
                 answer.gpu_ns = renderer.drawing_ns()
@@ -281,9 +282,6 @@ pub fn Engine.error(e: Engine) -> Option<str> { e.said.with_mutex() { mut s => s
 pub fn Engine.set_muted(e: Engine, muted: bool) { raise(e.muted, muted) }
 
 pub fn Engine.muted(e: Engine) -> bool { is_up(e.muted) }
-
-/// Whether the preview thread is gone although nobody closed it, which only a bug does in a program built as a library.
-pub fn Engine.stopped(e: Engine) -> bool { std.sys.Thread.is_finished(e.thread) }
 
 /// Ends the preview without waiting for the frame it draws.
 pub fn Engine.close(move e: Engine) needs { nz.engine.Kept } { nz.engine.leave(Engine.told_to_end(move e)) }

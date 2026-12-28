@@ -60,7 +60,7 @@ priv fn work(state: nz.app.State, what: str) needs { Around, std.sys.Threads, Na
     for asked in ["First", "a bug", "Second", "a mistake"] {
         let given = Job { open: open.share(), asked: if asked == "a bug" { what.clone() } else { asked.clone() } }
         if asked == "a bug" && what.is_empty() { Job.release(move given); continue }
-        let made = nz.app.jobs.catching<Job, Result<str, nz.model.Error>>(state, "export", move given, { move w => w.answer({ move job => rename(move job) }) })
+        let made = nz.app.jobs.catching<Job, Result<str, nz.model.Error>>("export", move given, { move w => w.answer({ move job => rename(move job) }) })
         match made {
             .Ok(.Ok(name)) => say("$asked: the project is called $name")
             .Ok(.Err(e)) => say("$asked: ${e.full()}")

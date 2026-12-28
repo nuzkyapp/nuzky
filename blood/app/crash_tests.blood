@@ -10,7 +10,7 @@ priv const CHILD: str = r#"
 #include <string.h>
 #include <unistd.h>
 void nz_app_crash_install(int32_t file);
-void nz_app_signal_stack(void) {}
+void nz_traps_signal_stack(void) {}
 static void quit(int number) { (void)number; _exit(77); }
 static void *work(void *nothing) {
   pthread_setname_np("preview-engine");

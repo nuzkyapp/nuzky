@@ -41,9 +41,21 @@ linear struct Shot {
 /// What the preview thread asks of the renderer: to be opened anew, to read the fonts again or to draw.
 linear enum Ask { Open, Fonts, Draw(Shot) }
 
-/// `skipped` are the plugin effects the frame was drawn without; the rest is what it was made of.
+fn Ask.release(move ask: Ask) {
+    match move ask {
+        .Open | .Fonts => {}
+        .Draw(shot) => {
+            let Shot { project, .. } = move shot
+            std.sync.Shared.release(move project)
+        }
+    }
+}
+
+/// `bug` is what a bug said that ended the renderer, which has to be opened anew. `skipped` are the plugin effects the frame
+/// was drawn without; the rest is what it was made of.
 struct Answer {
     made: Result<Vec<u8>, nz.engine.Error>
+    bug: Option<str> = .None
     skipped: Vec<str> = []
     gpu_ns: u64 = 0
     effects: nz.engine.render.EffectWork = nz.engine.render.EffectWork {}
@@ -101,11 +113,18 @@ fn run(move job: Job, card: (move Ask) -> Answer from { card }) needs { Sounding
             break
         }
         if !open && any_asks(msgs) { open = s.opened(card(.Open)) }
-        if s.take(move msgs, open) && open { let _ = card(.Fonts) }
+        let bug: Option<str> = .None
+        if s.take(move msgs, open) && open { bug = card(.Fonts).bug }
         if !open { continue }
-        if s.plan() is .Some(plan) {
+        if bug is .None && s.plan() is .Some(plan) {
             let started = std.sys.Clock.now()
-            s.show(plan, card(.Draw(s.shot(plan))), started)
+            let answer = card(.Draw(s.shot(plan)))
+            bug = answer.bug.clone()
+            if bug is .None { s.show(plan, move answer, started) }
+        }
+        if bug is .Some(why) {
+            s.tripped(why)
+            open = s.opened(card(.Open))
         }
     }
     State.close(move s)
@@ -168,6 +187,16 @@ priv fn State.opened(s: State, answer: Answer) -> bool needs { std.Log } {
     std.Log.error("Preview renderer failed: ${e.full()}")
     s.report(.Some(failure(e)))
     false
+}
+
+/// Says that a bug ended the renderer. Playback stops and nothing is drawn until the next message, so a bad frame cannot loop.
+priv fn State.tripped(mut s: State, why: str) needs { Output } {
+    s.report(.Some("Rendering failed ($why). Change the project or move the playhead to try again."))
+    s.silence()
+    s.dirty = false
+    s.decoding = false
+    s.whole_at = .None
+    s.emit()
 }
 
 /// What the preview says in place of the picture: why it cannot draw it and what to do.
