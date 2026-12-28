@@ -239,10 +239,11 @@ test "splitting voice and background asks before its model is downloaded, shows 
         t.click("tabs/audio")?
         t.click("split-sound")?
         assert t.d.state.screens.split_sound.asking is .Some(a) && a.size_mb == 219
-        t.say(nz.ui.split_sound.me(.Answer { download: false }))
+        assert t.d.text("split-sound-model").contains("It is a one-time download of 219 MB.")
+        t.click("not-now")?
         assert t.d.state.screens.split_sound.asking is .None && t.backend.count({ r => r is .StartSplitSound { .. } }) == 0
         t.click("split-sound")?
-        t.say(nz.ui.split_sound.me(.Answer { download: true }))
+        t.click("download")?
         t.backend.job("split-sound:1", "running", progress: 0.42)
         t.settle()
         assert t.d.text("splitting").starts_with("Splitting voice and background · 42%")
@@ -254,14 +255,14 @@ test "splitting voice and background asks before its model is downloaded, shows 
 
         t.backend.on({ r => if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:2"))) } else { .None } })
         t.click("split-sound")?
-        t.say(nz.ui.split_sound.me(.Answer { download: true }))
+        t.click("download")?
         t.backend.job("split-sound:2", "failed", message: .Some("the sound cannot be read"))
         t.settle()
         assert t.toasts() == ["The sound could not be split: the sound cannot be read"]
 
         t.backend.on({ r => if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:3"))) } else { .None } })
         t.say(.To(.Timeline(.SplitSound { clip_ids: ["a"] })))
-        t.say(nz.ui.split_sound.me(.Answer { download: true }))
+        t.click("download")?
         t.backend.edit([.SplitSound { clip_id: "a" }])?
         t.settle()
         let p = t.backend.project.project.clone()

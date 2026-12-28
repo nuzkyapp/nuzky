@@ -399,6 +399,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
     match place {
         .Dialog => {
             if nz.ui.recovery.shows(e) { nz.ui.recovery.draw(e, mut u) }
+            if nz.ui.split_sound.shows(e) { nz.ui.split_sound.draw(e, mut u) }
             if nz.ui.voice_question.shows(e) { nz.ui.voice_question.draw(e, mut u) }
         }
         .Frame => {
@@ -450,7 +451,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 /// Whether anything shows in a place, so that the frame can leave it out.
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
-        .Dialog => nz.ui.recovery.shows(e) || nz.ui.voice_question.shows(e)
+        .Dialog => nz.ui.recovery.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.voice_question.shows(e)
         .Frame => nz.ui.countdown.shows(e)
         .Inspector => nz.ui.inspector.shows(e)
         .Instead => nz.ui.voiceover.shows(e)
