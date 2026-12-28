@@ -453,8 +453,13 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
     let grouped: Vec<[usize; 2]> = groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
     // What is given up right before the speaker says it again goes; what may be given up is for review.
     let apart = |a: &[usize; 2], b: &[usize; 2]| a[1] < b[0] || b[1] < a[0];
-    // Where a group already cuts the attempt that says the words again, they are said only here.
-    let repeat_stays = |cut: &[usize; 2]| !grouped.iter().any(|g| (g[0]..=g[1]).contains(&(cut[1] + 1)));
+    // Of the attempt a group keeps only what that attempt itself says again may go: the others go already.
+    let kept: Vec<[usize; 2]> =
+        groups.iter().map(|g| &g.sentences[g.keep]).map(|attempt| [attempt.from, attempt.to]).collect();
+    let repeat_stays = |cut: &[usize; 2]| {
+        let again = (cut[1] + 1..words.len()).find(|&k| !sound(&words[k]));
+        kept.iter().all(|k| apart(cut, k) || again.is_some_and(|again| (k[0]..=k[1]).contains(&again)))
+    };
     let trailing = trailing_off(words).into_iter().filter(|cut| grouped.iter().all(|other| apart(cut, other)));
     let (mut again, trailing): (Vec<_>, Vec<_>) =
         trailing.partition(|&cut| said_again(words, cut) && repeat_stays(&cut));
@@ -646,7 +651,8 @@ fn trailing_off(words: &[TimelineWord]) -> Vec<[usize; 2]> {
 /// only trail off, some go on after a pause: "KDE's window manager is going to have… Wayland support."
 fn said_again(words: &[TimelineWord], [from, to]: [usize; 2]) -> bool {
     let said = |from: usize, to: usize| {
-        let words = words[from..=to].iter().filter(|w| !sound(w)).map(|w| token(&w.text));
+        let whole = words[from..=to].iter().filter(|w| !sound(w)).take_while(|w| !w.text.trim_end().ends_with('-'));
+        let words = whole.map(|w| token(&w.text));
         words.filter(|t| !t.is_empty()).collect::<Vec<_>>()
     };
     let given_up = said(from, to);
@@ -1327,6 +1333,13 @@ mod tests {
         assert_eq!(found.suggested_delete, [[4, 7]], "{found:#?}");
         let found = one(&[("Dneska vám ukážu kameru…", 900_000), ("Dneska vám ukážu kamer-", 900_000)]);
         assert_eq!(found.suggested_delete, [[4, 7]], "{found:#?}");
+        let found = one(&[
+            ("Dneska vám ukážu kameru…", 700_000),
+            ("Ehm…", 700_000),
+            ("Dneska vám, ehm, ukážu kameru.", 900_000),
+            ("Mikrofon dejte blízko.", 900_000),
+        ]);
+        assert!(!found.suggested_delete.iter().any(|cut| cut[0] == 0), "{found:#?}");
         let found =
             one(&[("Kamera musí stát pevně na stativu.", 900_000), ("Kamera musí stát na stativu ven-", 900_000)]);
         assert!(found.suggested_delete.is_empty(), "{found:#?}");
