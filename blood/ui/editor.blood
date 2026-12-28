@@ -16,7 +16,17 @@ pub enum Msg {
     Heard(Box<nz.app.api.Event>)
     /// A message of a screen.
     To(nz.ui.screens.Msg)
+    /// Something of the window itself, which the shell handles.
+    Shell(FromWindow)
     Inner(Inner)
+}
+
+/// What the window's loop tells the shell through the messages of its windows.
+@derive(Copy, Eq, Show) pub enum FromWindow {
+    /// Something waits for the loop: an event, a frame, files from the Finder.
+    Woke
+    CloseAsked(Win)
+    Changed { win: Win, focused: bool, scale: f32 }
 }
 
 /// What the editor sends to itself.

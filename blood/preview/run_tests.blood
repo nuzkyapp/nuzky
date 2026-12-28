@@ -82,10 +82,10 @@ fn act(move project: nz.model.Project, act: Act, card: Card, events: std.sync.Ch
         .Ok(thread) => Wires.engine(move wires, move thread)
         .Err(refused) => {
             let std.sys.Thread.SpawnError { arg, .. } = move refused
-            let Acted { job, kept, card, .. } = move arg
+            let Acted { job, kept, card: other, .. } = move arg
             Job.release(move job)
             nz.engine.Handle.release(move kept)
-            Card.release(move card)
+            Card.release(move other)
             Wires.release(move wires)
             fail nz.model.Error.new("no thread")
         }
@@ -95,7 +95,6 @@ fn act(move project: nz.model.Project, act: Act, card: Card, events: std.sync.Ch
 /// Adds what the preview says about errors to `heard` until there are `count`, and for a moment longer, for one too many.
 priv fn said(events: std.sync.Channel<Event>, mut heard: Vec<Option<str>>, count: u64) needs { std.sys.Clock, std.test.Asserts } {
     let until = std.sys.Clock.now() + 10_000_000_000
-    let late = false
     while true {
         let wait: u64 = if heard.len() < count { until.saturating_sub(std.sys.Clock.now()) } else { 100_000_000 }
         match events.recv_timeout(wait) {

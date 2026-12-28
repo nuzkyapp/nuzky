@@ -1,0 +1,36 @@
+namespace nz.preview
+
+priv fn numbered(t_us: i64) -> Frame { Frame { width: 1, height: 1, flags: 0, t_us, due_ns: 0, generation: 0, rgba: [0, 0, 0, 0] } }
+
+/// The times of the frames until the one at 5.
+priv fn takes(move s: Screen) -> Vec<i64> needs { std.sys.Clock } {
+    let seen: Vec<i64> = []
+    while seen.is_empty() || seen[seen.len() - 1] != 5 { if s.next(1_000_000_000) is .Some(f) { seen.push(f.t_us) } }
+    Screen.release(move s)
+    seen
+}
+
+test "whoever waits for a frame gets the newest one once" {
+    provide { std.sys.Clock.Live, std.sys.Threads.Live } {
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        screen.publish(numbered(1))
+        screen.publish(numbered(2))
+        assert screen.take() is .Some(f) && f.t_us == 2
+        assert screen.take() is .None
+        let started = std.sys.Clock.now()
+        assert screen.next(30_000_000) is .None
+        assert std.sys.Clock.now() - started >= 30_000_000
+        let thread = match move std.sys.Thread.spawn(screen.share(), .{}, { move s => takes(move s) }) {
+            .Ok(t) => move t
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                Screen.release(move arg)
+                fail error
+            }
+        }
+        for t in 3..6i64 { screen.publish(numbered(t)) }
+        let seen = std.sys.Thread.join(move thread)
+        for i in 1..seen.len() { assert seen[i] > seen[i - 1] }
+    }
+}

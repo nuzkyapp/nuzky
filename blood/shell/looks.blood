@@ -1,0 +1,113 @@
+/// What the interface asks about the picture of clips: how preparing it is getting on, single pictures of it, and tiles.
+namespace nz.shell
+
+fn App.stabilizing(a: App, clip_ids: Vec<str>, epoch: Option<str>) -> nz.app.vision.Stabilizing needs { Working } fails { nz.model.Error } {
+    nz.app.vision.stabilizing(a.project(epoch)?, a.cache, clip_ids)
+}
+
+fn App.enhancing(a: App, clip_ids: Vec<str>, epoch: Option<str>) -> nz.app.vision.Enhancing needs { Working } fails { nz.model.Error } {
+    nz.app.vision.enhancing(a.project(epoch)?, a.cache, clip_ids)
+}
+
+fn App.following(a: App, clip_ids: Vec<str>, epoch: Option<str>) -> nz.app.vision.Following needs { Working } fails { nz.model.Error } {
+    let stopped = a.flags({ mut f => f.objects_skipped.clone() })
+    nz.app.vision.following(a.project(epoch)?, a.cache, clip_ids, stopped)
+}
+
+/// One picture of a clip before and after enhancing, one under the other. `CancelJob` with "enhance-look:" and `job` stops it.
+fn App.look_at_enhanced(a: App, job: str, clip_id: str, at_us: i64, epoch: Option<str>) -> (nz.app.vision.EnhanceLook, nz.app.api.Picture) needs { Working } fails { nz.model.Error } {
+    let project = a.project(epoch)?
+    let id = "enhance-look:$job"
+    let .Some(cancel) = a.jobs.register(id) else { fail failed("Another picture is being enhanced. Try again in a moment.") }
+    let made = try nz.app.vision.look_at_enhanced(project, a.cache, clip_id, at_us, cancel)
+    a.jobs.unregister(id)
+    std.sync.Shared.release_atomic(move cancel)
+    let (look, pictures) = made?
+    (look, .{ width: look.width, height: look.height * 2, rgba: pictures })
+}
+
+/// What a mark of the brush selects at `t_us` of the timeline, or what the clip has there without one. The outline is the
+/// opacity of a white picture.
+fn App.look_at_object(a: App, clip_id: str, t_us: i64, mark: Option<nz.model.CutoutMark>, epoch: Option<str>) -> (nz.app.vision.ObjectLook, nz.app.api.Picture) needs { Working } fails { nz.model.Error } {
+    let project = a.project(epoch)?
+    let never = std.sync.Shared.new_atomic(false)
+    let made = try nz.app.vision.look_at_object(project, a.cache, clip_id, t_us, mark, never)
+    std.sync.Shared.release_atomic(move never)
+    let (look, alpha) = made?
+    let rgba = Vec.filled<u8>(alpha.len() * 4, 255)
+    for i in 0..alpha.len() { rgba[i * 4 + 3] = alpha[i] }
+    let (width, height) = (look.width, look.height)
+    (look, .{ width, height, rgba })
+}
+
+/// Pictures of tiles drawn by the renderer the preview and the export use, in order; none for one that cannot be drawn, so one
+/// tile never takes the others down with it.
+fn App.draw_tiles(a: App, move requests: Vec<Option<nz.app.tiles.TileRequest>>, motion: bool, epoch: Option<str>) -> Vec<Option<nz.app.api.TilePicture>> needs { Working } fails { nz.model.Error } {
+    let host = a.host(epoch)?
+    defer nz.session.host.Host.release(move host)
+    let state = host.session.state()?
+    let answer = a.tiles.draw(state.project, host.transcripts, a.cache, move requests, motion)
+    let drawn: Result<Vec<Option<nz.app.tiles.TileFrame>>, std.sync.ChannelClosed> = try answer.recv()
+    std.sync.Channel.release(move answer)
+    let .Ok(frames) = drawn else { fail failed("Tile pictures could not be drawn") }
+    let out: Vec<Option<nz.app.api.TilePicture>> = []
+    for frame in frames {
+        let shown: Option<nz.app.api.TilePicture> = .None
+        if frame is .Some(f) {
+            if picture_of(f.url) is .Some(picture) { shown = .Some(.{ picture, at_us: f.at_us, frames: f.frames, fps: f.fps }) }
+        }
+        out.push(move shown)
+    }
+    out
+}
+
+/// The pictures one tile plays while it is pointed at.
+fn App.play_tile(a: App, request: nz.app.tiles.TileRequest, epoch: Option<str>) -> Option<nz.app.api.TilePicture> needs { Working } fails { nz.model.Error } {
+    let made = a.draw_tiles([.Some(request.clone())], true, epoch)?
+    if made.is_empty() { .None } else { made[0].clone() }
+}
+
+/// What is no request is none.
+fn tile_requests(values: Vec<nz.serde.Value>) -> Vec<Option<nz.app.tiles.TileRequest>> needs { std.Log } {
+    let out: Vec<Option<nz.app.tiles.TileRequest>> = []
+    for v in values {
+        let read: Option<nz.app.tiles.TileRequest> = try std.json.decode<nz.app.tiles.TileRequest>(nz.mcp.json.encode(v))
+        if read is .None { std.Log.warn("Not a tile request") }
+        out.push(move read)
+    }
+    out
+}
+
+fn App.list_luts(a: App) -> Vec<nz.app.luts.LutInfo> needs { Working } fails { nz.model.Error } { nz.app.luts.list(a.state, nz.app.luts.dir()?)? }
+
+/// A paused preview draws again, so a clip whose LUT just came or went shows as the export will.
+fn App.import_lut(a: App, path: str) -> nz.app.luts.LutInfo needs { Working } fails { nz.model.Error } {
+    did("import a LUT")
+    let info = nz.app.luts.import(a.state, nz.app.luts.dir()?, path)?
+    a.tell_player(.Redraw)
+    info
+}
+
+/// Moves the LUT's file to the Trash and takes it off the list; clips that use it draw without it.
+fn App.remove_lut(a: App, id: str) needs { Working } fails { nz.model.Error } {
+    did("remove a LUT")
+    let removed = try nz.app.luts.remove(a.state, nz.app.luts.dir()?, id, { file =>
+        match try nz.app.library.Trash.to_trash(file, file) {
+            .Ok(_) => .Ok(())
+            .Err(why) => .Err(failed("Couldn't move the LUT to the ${nz.app.library.trash_name()}: ${why.full()}."))
+        }
+    })
+    a.tell_player(.Redraw)
+    removed?
+}
+
+/// The thumbnail of a media item in each look, none for a look whose LUT is not in the library.
+fn App.color_previews(a: App, asset_id: str, looks: Vec<nz.app.luts.Look>) -> Option<Vec<Option<nz.app.api.Picture>>> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let .Some(asset) = project.asset(asset_id) else { return .None }
+    let made = nz.app.luts.previews(a.state, a.cache, asset, looks.view_of())?
+    let .Some(urls) = made else { return .None }
+    let out: Vec<Option<nz.app.api.Picture>> = []
+    for url in urls { out.push(if url is .Some(u) { picture_of(u) } else { .None }) }
+    .Some(out)
+}

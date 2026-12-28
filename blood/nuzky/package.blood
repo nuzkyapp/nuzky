@@ -1,0 +1,23 @@
+/// Nuzky, the desktop app. `scripts/blood-app.sh nz.nuzky <folder>/Nuzky.app --release` builds it.
+Package {
+    name: "nz.nuzky"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nz.analysis", allow_ffi: true },
+        Dep { name: "nz.app", allow_ffi: true },
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.foreign", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.graphics", allow_ffi: true },
+        Dep { name: "nz.mcp", allow_ffi: true },
+        Dep { name: "nz.preview", allow_ffi: true },
+        Dep { name: "nz.session", allow_ffi: true },
+        Dep { name: "nz.shell", allow_ffi: true },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
+        Dep { name: "nz.vision", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+    ffi: Ffi { symbols: ["nuzky_*"] }
+}

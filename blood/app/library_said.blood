@@ -1,0 +1,184 @@
+/// Search through what was said in the projects.
+namespace nz.app.library
+
+priv const MAX_HITS_PER_PROJECT: u64 = 3
+priv const MAX_HITS: u64 = 30
+priv const CONTEXT_BEFORE: u64 = 5
+priv const CONTEXT_AFTER: u64 = 6
+/// A search for fewer letters finds nothing.
+priv const FEWEST_LETTERS: u64 = 2
+
+/// Where words of a search were said: the project and its timeline time.
+@derive(Eq, Show) pub struct SaidHit {
+    pub path: str
+    pub start_us: i64
+    pub before: str
+    pub text: str
+    pub after: str
+}
+
+@derive(Eq, Show) pub struct Said {
+    pub hits: Vec<SaidHit>
+    /// Projects with speech that is not transcribed, so only their names were searched.
+    pub untranscribed: Vec<str>
+    /// How many projects have a transcript to search.
+    pub transcribed: u64
+}
+
+struct SpokenWord { folded: str, text: str, start_us: i64 }
+
+/// When a project's file and the transcripts were last changed, and the size of the file.
+@derive(Copy, Eq) struct SpokenStamp { modified: u64, size: u64, transcripts: u64 }
+
+/// The words on a project's timeline, as of its file and the transcripts at `stamp`.
+struct Spoken { path: str, stamp: SpokenStamp, words: Vec<SpokenWord>, transcribed: bool, untranscribed: bool }
+
+/// The words of the projects searched before, and the transcripts they are from, once they were asked for.
+struct SaidBefore { projects: Vec<Spoken>, store: Option<nz.session.transcripts.TranscriptStore>, asked: bool }
+
+fn SaidBefore.new() -> SaidBefore { SaidBefore { projects: [], store: .None, asked: false } }
+
+fn SaidBefore.release(move s: SaidBefore) {
+    let SaidBefore { store, .. } = move s
+    if move store is .Some(open) { nz.session.transcripts.TranscriptStore.release(move open) }
+}
+
+/// What searching takes.
+pub bundle Searching = { nz.session.network.Reading, std.tasks.Tasks }
+
+/// Lowercase without accents and punctuation, so "Západ," finds "zapad".
+pub fn fold(text: str) -> str {
+    let out = ""
+    for c: u32 in nz.unicode.nfd(text).chars() {
+        if nz.unicode.char.is_combining_mark(c) { continue }
+        for low: u32 in nz.unicode.char.to_lowercase(c).chars() { if nz.unicode.char.is_alphanumeric(low) { out.push(std.text.from_scalar(low)) } }
+    }
+    out
+}
+
+priv fn Library.transcripts(l: Library) -> Option<nz.session.transcripts.TranscriptStore> needs { Searching } {
+    let known: Option<Option<nz.session.transcripts.TranscriptStore>> = l.said.with_mutex({ mut s =>
+        if !s.asked { return .None }
+        .Some(if s.store is .Some(open) { .Some(open.share()) } else { .None })
+    })
+    if move known is .Some(store) { return move store }
+    let opened: Option<nz.session.transcripts.TranscriptStore> = match move try nz.session.transcripts.TranscriptStore.open() {
+        .Ok(store) => .Some(move store)
+        .Err(why) => {
+            std.Log.error("Transcripts unavailable for search: ${why.full()}")
+            .None
+        }
+    }
+    let ours: Option<nz.session.transcripts.TranscriptStore> = if opened is .Some(store) { .Some(store.share()) } else { .None }
+    let before = l.said.with_mutex({ mut s =>
+        s.asked = true
+        std.mem.replace(mut s.store, std.mem.take(mut opened))
+    })
+    if move before is .Some(old) { nz.session.transcripts.TranscriptStore.release(move old) }
+    if move opened is .Some(left) { nz.session.transcripts.TranscriptStore.release(move left) }
+    move ours
+}
+
+/// Reads the words on the timeline of the project at `path` unless they are there as its file and the transcripts are now; false
+/// for a project that cannot be searched.
+priv fn Library.hear(l: Library, path: str, transcripts_changed: u64) -> bool needs { Searching } {
+    let .Ok(about) = (try nz.session.files.metadata(path)) else { return false }
+    let stamp = SpokenStamp { modified: modified(about), size: about.len, transcripts: transcripts_changed }
+    if l.said.with_mutex({ mut s => s.projects.any({ one => one.path == path && one.stamp == stamp }) }) { return true }
+    let .Ok(project) = (try nz.session.store.load(path)) else { return false }
+    if (try nz.session.validate(project)).is_err() || (try nz.session.network.check(project)).is_err() { return false }
+    let heard = nz.mcp.transcript.heard_assets(project)
+    let sources = std.Map.new<str, Vec<nz.model.speech.Word>>()
+    let untranscribed: Vec<str> = []
+    let store = l.transcripts()
+    if store is .Some(open) {
+        for asset in project.assets {
+            if !heard.contains(asset.id) { continue }
+            match try open.get(asset) {
+                .Ok(.Some(record)) => { let _ = sources.insert(asset.id.clone(), record.words.clone()) }
+                .Ok(.None) => untranscribed.push(asset.id.clone())
+                .Err(_) => {}
+            }
+        }
+    }
+    if move store is .Some(open) { nz.session.transcripts.TranscriptStore.release(move open) }
+    let derived = nz.mcp.transcript.Derived.new(project, sources, untranscribed)
+    let words: Vec<SpokenWord> = []
+    for word in derived.words {
+        let folded = fold(word.text)
+        if !folded.is_empty() { words.push(SpokenWord { folded, text: nz.unicode.trim(word.text).to_owned(), start_us: word.start_us }) }
+    }
+    let spoken = Spoken { path: path.clone(), stamp, words, transcribed: derived.sources.len() > 0, untranscribed: !derived.untranscribed.is_empty() }
+    l.said.with_mutex({ mut s =>
+        s.projects.retain({ one => one.path != path })
+        s.projects.push(move spoken)
+    })
+    true
+}
+
+/// Where the words of `query` were said, in the projects of `collection` (all without one), newest first.
+pub fn Library.search(l: Library, query: str, collection: Option<str>) -> Said needs { Searching } {
+    let tokens: Vec<str> = []
+    let letters: u64 = 0
+    for part in nz.unicode.split_whitespace(query) {
+        let token = fold(part)
+        for _ in token.chars() { letters += 1 }
+        if !token.is_empty() { tokens.push(token) }
+    }
+    let said = Said { hits: [], untranscribed: [], transcribed: 0 }
+    if letters < FEWEST_LETTERS { return said }
+    let (index, _) = l.shown_index()
+    let transcripts_changed = changed_at(nz.session.files.join(nz.session.store.data_dir(), "transcripts"))
+    let paths: Vec<(str, u64)> = []
+    for path in l.paths(index) {
+        if collection is .Some(id) && !(index.members.get(path) is .Some(own) && own == id) { continue }
+        let at = changed_at(path)
+        paths.push((path.clone(), at))
+    }
+    paths.sort_by({ (a: (str, u64), b: (str, u64)) -> Ordering => b.1.cmp(a.1) })
+    let heard = nz.app.jobs.several(paths.len(), nz.sys.Machine.threads(), { i => l.hear(paths[i].0, transcripts_changed) })
+    for i in 0..paths.len() {
+        if !heard[i] { continue }
+        let one: view (str, u64) = paths[i]
+        l.said.with_mutex({ mut s => if s.projects.find_index({ p => p.path == one.0 }) is .Some(i) { found_in(s.projects[i], tokens, mut said) } })
+    }
+    said
+}
+
+priv fn changed_at(path: str) -> u64 needs { std.sys.Fs } { if (try nz.session.files.metadata(path)) is .Ok(about) { modified(about) } else { 0 } }
+
+priv fn found_in(spoken: Spoken, tokens: [str], mut said: Said) {
+    if spoken.untranscribed { said.untranscribed.push(spoken.path.clone()) }
+    if spoken.transcribed { said.transcribed += 1 }
+    let count = spoken.words.len()
+    let found: u64 = 0
+    let start: u64 = 0
+    while start + tokens.len <= count && found < MAX_HITS_PER_PROJECT && said.hits.len() < MAX_HITS {
+        if is_said(spoken.words, start, tokens) {
+            let end = start + tokens.len
+            said.hits.push(SaidHit {
+                path: spoken.path.clone(),
+                start_us: spoken.words[start].start_us,
+                before: words_of(spoken.words, start - std.num.min(start, CONTEXT_BEFORE), start),
+                text: words_of(spoken.words, start, end),
+                after: words_of(spoken.words, end, std.num.min(end + CONTEXT_AFTER, count)),
+            })
+            found += 1
+        }
+        start += 1
+    }
+}
+
+/// The last word of a search may be only begun.
+priv fn is_said(words: [SpokenWord], start: u64, tokens: [str]) -> bool {
+    for i in 0..tokens.len {
+        let word: view str = words[start + i].folded
+        if !(if i + 1 == tokens.len { word.starts_with(tokens[i]) } else { word == tokens[i] }) { return false }
+    }
+    true
+}
+
+priv fn words_of(words: [SpokenWord], from_: u64, to: u64) -> str {
+    let texts: Vec<str> = [words[i].text.clone() for i in from_..to]
+    std.text.join(texts, " ")
+}

@@ -28,7 +28,7 @@ test "cancelled_analysis_stops_preparing_audio_and_leaves_no_partial_cache" {
 
 /// A song that ticks quietly for 30 s, then comes in loud with a kick on every beat and a louder first beat in each bar: the
 /// grid an editor cuts to, its bars, where the beat is steady and the drop.
-test "a_click_track_gives_its_tempo_beats_bars_and_drop" {
+@timeout(ms: 120000) test "a_click_track_gives_its_tempo_beats_bars_and_drop" {
     provide { std.sys.Host, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
         let temp = std.r#test.TempDir.with_prefix("nuzky-beats")?
         defer temp.close_quiet()

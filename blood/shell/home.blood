@@ -1,0 +1,88 @@
+/// The home screen's library: its projects, collections and pictures, and the room Nuzky takes on the disk.
+namespace nz.shell
+
+fn App.current_path(a: App) -> str { a.open.with_mutex({ mut p => p.path.clone() }) }
+
+fn App.poster(a: App, path: str) -> Option<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
+    if a.library.poster(path)? is .Some(made) { picture_of(made.url) } else { .None }
+}
+
+/// The frame a card of the timeline would show, as it is now; none when it cannot be drawn.
+fn App.export_picture(a: App, timeline_id: str, epoch: str) -> Option<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
+    let project = a.open.with_mutex({ mut p =>
+        same(p, .Some(epoch.clone()))?
+        let state = p.host.session.state_on(timeline_id)?
+        state.project
+    })
+    if a.library.picture_url(project) is .Some(url) { picture_of(url) } else { .None }
+}
+
+/// For a project that is not open here; the open one is renamed through the editor.
+fn App.rename_project(a: App, path: str, name: str) needs { Working } fails { nz.model.Error } {
+    if nz.app.library.key(path) == a.current_path() { fail failed("Rename the open project in the editor.") }
+    a.library.rename(path, name)?
+}
+
+fn App.duplicate_project(a: App, path: str) -> str needs { Working } fails { nz.model.Error } {
+    let open: Option<nz.model.Project> = if nz.app.library.key(path) == a.current_path() { .Some(a.project()?) } else { .None }
+    a.library.duplicate(path, move open)?
+}
+
+/// What is needed to say what may be cleared, taken at once: why each group cannot be now, and the names of what the open
+/// project uses.
+priv fn App.in_use(a: App) -> (Vec<nz.app.storage.Blocked>, Vec<str>) needs { Working } {
+    let state: Option<nz.session.SessionState> = a.open.with_mutex({ mut p => try p.host.session.state() })
+    let editing = a.panel.working() || state is .Some(s) && s.open_run is .Some(_)
+    let keep = if state is .Some(s) { nz.app.storage.kept(a.cache, s.project.assets.view_of()) } else { [] }
+    (nz.app.storage.blocked(.{ editing, jobs: a.running_kinds(), downloading_sound: false, youtube_open: false }), keep)
+}
+
+fn App.storage_usage(a: App) -> nz.app.storage.StorageUsage needs { Working } {
+    let (blocked, keep) = a.in_use()
+    nz.app.storage.measure_all(a.state, a.cache, blocked.view_of(), keep.view_of())
+}
+
+/// Clears one group Nuzky makes again by itself and answers the usage after it. `STORAGE_BUSY:` says what to wait for.
+fn App.clear_storage(a: App, group: nz.app.storage.StorageGroupId) -> nz.app.storage.StorageUsage needs { Working } fails { nz.model.Error } {
+    let (blocked, keep) = a.in_use()
+    nz.app.storage.check_free(group, blocked.view_of())?
+    nz.app.storage.clear_group(a.state, a.cache, group, blocked.view_of(), keep.view_of())
+}
+
+/// `tidy` on a thread of its own.
+fn App.start_tidying(a: App) needs { Working } {
+    match move std.sys.Thread.spawn(Task.of(a, ()), .{ name: .Some("tidying") }, { move t => tidies(move t) }) {
+        .Ok(thread) => a.leave(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Task { app, memories, .. } = move arg
+            Memories.release(move memories)
+            App.release(move app)
+        }
+    }
+}
+
+priv fn tidies(move t: Task<()>) needs { Around } {
+    let Task { app, memories, .. } = move t
+    let Memories { rest, vision } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
+    } {
+        app.tidy()
+        App.release(move app)
+    }
+}
+
+/// Removes what was prepared from media of deleted projects, preview copies unused for long and what a team of agents left,
+/// beside the start of the app.
+fn App.tidy(a: App) needs { Working } {
+    nz.app.team.copies.sweep()
+    match try nz.app.storage.sweep(a.state, a.cache, { => try nz.app.library.known_projects() }) {
+        .Ok(0) => ()
+        .Ok(bytes) => std.Log.info("freed $bytes bytes of prepared media no project uses")
+        .Err(why) => std.Log.warn("Prepared media no project uses stays: ${why.full()}")
+    }
+    let _ = nz.app.storage.trim_copies(a.state, a.cache, { => if (try a.project()) is .Ok(p) { .Some(nz.app.storage.kept(a.cache, p.assets.view_of())) } else { .None } })
+}

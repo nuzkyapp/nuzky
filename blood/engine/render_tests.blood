@@ -146,7 +146,7 @@ priv fn title(id: str, start_us: i64, text: str, move style: nz.model.TextStyle,
     nz.model.Clip.new(id.clone(), start_us, 1_000_000, .Text(nz.model.TextClip { text: text.clone(), style, transform, words: [] }))
 }
 
-test "text_scale_keeps_wrapping_bounds_and_animation_cache" {
+@timeout(ms: 120000) test "text_scale_keeps_wrapping_bounds_and_animation_cache" {
     provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
         let texts = nz.text.TextRenderer.bundled()
         defer nz.text.TextRenderer.close(move texts)

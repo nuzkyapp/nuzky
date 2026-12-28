@@ -1,0 +1,21 @@
+/// One running Nuzky for a data folder: a second start brings the first one to the front, hands it the files it was given and
+/// ends. A Nuzky with another data folder is another Nuzky.
+namespace nz.shell
+
+/// Held by the running Nuzky; the system gives it away once the process ends, however it ends.
+fn claim(paths: Vec<str>) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs, std.sys.Process, nz.sys.Vars, nz.sys.Machine, Native } fails { nz.model.Error } {
+    let folder = nz.session.store.data_dir()
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.session.files.io(e) }
+    let who = std.path.join(folder, "app.pid")
+    let lock = std.sys.Fs.try_lock_path(std.path.join(folder, "app.lock")) catch { e => fail nz.session.files.io(e) }
+    if move lock is .Some(mine) {
+        let _ = try std.sys.write_text(who, "${std.sys.Process.pid()}")
+        return .Some(move mine)
+    }
+    let first: Option<i64> = try std.num.parse_i64((std.sys.Fs.read_text(who) ?? "").trim())
+    if first is .Some(pid) {
+        for path in paths { let _ = Native.hand_over(pid.to_i32(), path) }
+        let _ = Native.bring_forward(pid.to_i32())
+    }
+    .None
+}

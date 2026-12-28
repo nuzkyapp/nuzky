@@ -41,7 +41,7 @@ pub fn safe_name(name: str, fallback: str) -> str {
 
 /// Asks where to save a file that goes beside the exports, named `file`: the captions alone and the transcript. The answer
 /// comes to `about` as `Answer.PickSavePath`; give it to `picked`.
-pub fn ask(mut e: nz.ui.Editor, file: str, name: str, move extensions: Vec<str>, move about: nz.ui.Msg) { e.ask_for(.PickSavePath { file: file.clone(), name: name.clone(), extensions: move extensions, folder: last(e) }, move about) }
+pub fn ask(mut e: nz.ui.Editor, file: str, move extensions: Vec<str>, move about: nz.ui.Msg) { e.ask_for(.PickSavePath { title: .None, folder: last(e), name: file.clone(), extensions: move extensions }, move about) }
 
 /// The path chosen, whose folder is remembered; None when the dialog was closed. A Flatpak gets a file outside the folders it
 /// sees in a folder made for that file alone, which takes no other export.

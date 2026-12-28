@@ -63,6 +63,7 @@ test "zoom-job: Suggest zooms turns into Stop, also under the AI's lock, and lan
         assert t.d.focused() == "zoom-apply" && t.d.text("zoom-bar").contains("1 sentence marked") && t.d.state.screens.transcript_text.zoom_of[6] == .Some(0) && t.d.state.screens.transcript_text.zoom_of[2] is .None
         t.key("Esc")
         assert !t.d.shows("zoom-bar") && t.d.focused() == "suggest-zooms"
+        t.d.state.jobs = []
         t.key("Enter")
         t.backend.job("zooms:1", "failed", message: .Some("MEDIA_MISSING: /media/talk.mp4")); t.settle()
         assert t.toasts().any({ s => s == "Suggest zooms failed: talk.mp4 is missing. Relink it in Media, then try again." })
