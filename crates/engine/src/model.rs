@@ -2141,12 +2141,10 @@ pub enum Background {
     /// The clip's own picture blurred behind the person, 0 (lightest) to 1 (strongest).
     Blur {
         strength: f32,
-        /// Turns the light in the room down, 0 (as recorded) to 1 (nearly night): what is behind the person gets dark
-        /// and loses its colours, and the light on the person falls off towards the bottom of the picture, so white
-        /// text reads there.
+        /// How far the room's light is turned down, 0 to 1.
         #[serde(default, skip_serializing_if = "is_zero")]
         dim: f32,
-        /// `#rrggbb` of the light left in a dimmed room; left out, a cool blue grey.
+        /// `#rrggbb` of the light left in it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         tint: Option<String>,
@@ -2441,8 +2439,7 @@ pub struct TextStyle {
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub even_lines: bool,
-    /// `#rrggbb` the letters sharpen out of, one after another, into their own colour: each word of a caption as it is
-    /// said, a text without word times from its start. `None` shows the whole text at once.
+    /// `#rrggbb` the letters sharpen out of one by one, each word as it is said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub arrive_from: Option<String>,
@@ -2547,25 +2544,22 @@ pub struct Keywords {
     /// projects saved before there was a choice have it.
     #[serde(default = "emphasis")]
     pub pick: Option<KeywordPick>,
-    /// Puts the key words on a line of their own, larger than the words around them; `None` leaves them in the text.
+    /// Key words on a line of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub line: Option<KeyLine>,
 }
 
-/// How key words on a line of their own are drawn. Key words next to each other share the line.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyLine {
-    /// Times the text's font size, 1 to 4; a line wider than the text may be is drawn smaller.
+    /// Times the font size, 1 to 4.
     pub size: f32,
-    /// 100 to 900 in steps of 100; left out, the text's own weight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub weight: Option<u16>,
-    /// Draws them in capitals.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub upper: bool,

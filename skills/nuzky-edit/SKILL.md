@@ -381,7 +381,7 @@ Footage recorded in a camera's log profile looks flat and grey. When the user sa
 
 ## Blur or replace what is behind a person
 
-To blur or replace what is behind a talking head, set with `apply_edits` `{"type":"updateClip","clipId":…,"background":{"type":"blur","strength":0.5}}` on every clip of it (`"dim":0.8` beside `strength` turns the light in the room down and cools it, `tint` its colour, so the speaker stands out and white text reads on them), or `{"type":"color","color":"#1c1c1e"}`, `{"type":"image","assetId":…}` of an imported image, `{"type":"none"}` to undo; a colour with alpha 00 leaves only the person over the tracks below. The person is found once per file in the background: inspect_frames answers MATTE_NOT_READY with a job to wait on with `job` action `wait`, export_video does it itself. It cuts out people, hair included, close up or in a wide shot; check the edges with inspect_frames.
+To blur or replace what is behind a talking head, set with `apply_edits` `{"type":"updateClip","clipId":…,"background":{"type":"blur","strength":0.5}}` on every clip of it (`"dim":0.8` darkens and cools the room too), or `{"type":"color","color":"#1c1c1e"}`, `{"type":"image","assetId":…}` of an imported image, `{"type":"none"}` to undo; a colour with alpha 00 leaves only the person over the tracks below. The person is found once per file in the background: inspect_frames answers MATTE_NOT_READY with a job to wait on with `job` action `wait`, export_video does it itself. It cuts out people, hair included, close up or in a wide shot; check the edges with inspect_frames.
 
 ## Green and blue screens
 
