@@ -76,6 +76,8 @@ pub struct Stage<M> {
     copied: Vec<str> = []
     quiet: bool = false
     restless: bool = true
+    /// Nothing moves by itself: the system asks for less motion.
+    pub still: bool = false
     gesture: u64 = 0
 }
 
@@ -297,6 +299,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     let more = std.mem.replace(mut g.more[i], More<M> {})
     let frame = std.mem.replace(mut g.frames[i], Frame<M> {})
     mind.now_ns = now
+    mind.still = g.still
     let vp = scene.vp()
     if mind.w != vp.w || mind.h != vp.h { again = true }
     mind.w = vp.w

@@ -216,8 +216,9 @@ pub fn Ui.alone<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, body: |mut 
     u.shut(move g)
 }
 
-/// Whether a control that Enter presses has the keyboard, so that a screen leaves the key to it.
-pub fn Ui.on_control<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.on_stop }
+/// Whether the keyboard went to a control that Enter presses, so that a screen leaves the key to it. A control that was only
+/// clicked does not keep the key.
+pub fn Ui.on_control<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.on_stop && u.mem.focus_seen }
 
 /// The circle that turns while something works: lucide's loader.
 pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink = ACCENT) {
@@ -228,7 +229,7 @@ pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink
     let r = size * 9.0 / 24.0
     u.v.canvas("spin-$ix", ui.Size { w: size, h: size }) { mut p, _ => p.arc(ui.canvas.Pt.new(size * 0.5, size * 0.5), r, turn * std.f32.TAU, turn * std.f32.TAU + 5.0, ui.canvas.StrokeStyle { width: size / 12.0, ink: c, caps: ui.CAP_ROUND }) }
     u.v.decorative()
-    if !u.v.is_probe { u.frame.moving = true }
+    if !u.v.is_probe && !u.mem.still { u.frame.moving = true }
 }
 
 /// A light that passes over a black box while what belongs there is on its way.
@@ -242,7 +243,7 @@ pub fn Ui.shimmer<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, alp
         let light = 1.0 - std.f32.abs((i.to_f32() + 0.5) * step - 200.0) / 200.0
         if b > a { u.tint(a, 0.0, b - a, h, Ink { rgb: 0x2e2e33, a: light }.over(Ink { rgb: 0x232326 }).fade(alpha).over(STAGE)) }
     }
-    if !u.v.is_probe { u.frame.moving = true }
+    if !u.v.is_probe && !u.mem.still { u.frame.moving = true }
 }
 
 /// Names the open container for a screen reader, for a drawing without words.
