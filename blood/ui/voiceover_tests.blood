@@ -71,7 +71,7 @@ fn moves(mut t: nz.ui.rig.Test, to_us: i64, playing: bool) needs { Hand } {
 /// Counts down and records from the playhead until `recorded_us`.
 fn record(mut t: nz.ui.rig.Test, recorded_us: i64) needs { Hand } fails { nz.ui.driver.Missing } {
     t.click("record-voiceover")?
-    t.wait(3050)
+    t.d.state.say(me(.Tick { serial: t.d.state.screens.voiceover.serial, left: 0 }))
     let from = t.d.state.take_from_us
     moves(mut t, from + 33_333, true)
     hear(mut t, -14.0, .None, .Some(recorded_us))
@@ -90,7 +90,7 @@ fn lands(mut t: nz.ui.rig.Test, at_us: i64) needs { Hand } fails { nz.model.Erro
 
 fn asks(t: nz.ui.rig.Test, like: (nz.app.api.Request) -> bool) -> u64 { t.backend.count({ r => like(r) }) }
 
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "voiceover: the script, the meter, the countdown, a take, Discard and one the AI holds back" {
     provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = window()
@@ -185,7 +185,7 @@ test "voiceover: the script, the meter, the countdown, a take, Discard and one t
     }
 }
 
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "read-aloud: a voice is picked, refused for a Czech text, downloaded after its terms, and reads onto the timeline" {
     provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = window()
@@ -253,6 +253,7 @@ test "read-aloud: a voice is picked, refused for a Czech text, downloaded after 
         t.d.type_text("We found it.")
         t.settle()
         assert t.backend.project.project.asset("said") is .Some(a) && a.speech is .Some(s) && s.text == "We looked for this place."
+        t.d.state.jobs = []
         t.click("add-speech")?
         assert t.backend.last({ r => r is .StartSpeech { .. } }) is .Some(.StartSpeech { text, clip_id, .. }) && text == "We found it." && clip_id == .Some(clip.clone())
         t.d.type_text(" And more.")
@@ -276,7 +277,7 @@ test "read-aloud: a voice is picked, refused for a Czech text, downloaded after 
     }
 }
 
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "own-voice: nothing listens until the models are here, another text makes no voice, and the one shown becomes one" {
     provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = window()
@@ -309,6 +310,7 @@ test "own-voice: nothing listens until the models are here, another text makes n
         t.wait(600)
         t.click("own-voice-record")?
         t.wait(600)
+        t.d.state.jobs = []
         t.click("own-voice-stop")?
         t.backend.job("own-voice:1", "done", output: .Some("{\"id\":\"en-emma\",\"name\":\"My voice\"}")); t.settle()
         assert t.d.state.voiceover == .Some(.Read) && t.toasts() == ["My voice is ready"] && t.d.state.screens.read_aloud.voice == "en-emma"

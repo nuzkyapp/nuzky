@@ -217,6 +217,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             e.take_from_us = from_us
             e.take_us = 0
             e.screens.voiceover.seeks = e.seeks
+            nz.ui.timeline.show_recording(mut e)
         }
         .Stopped { keep, recorded, why } => {
             match move answer {

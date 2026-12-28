@@ -540,6 +540,13 @@ pub fn show_lane(mut e: nz.ui.Editor, clip_id: str) {
     if top is .Some(t) { e.screens.timeline.top = t }
 }
 
+/// Scrolls to the lane on which the take being recorded grows.
+pub fn show_recording(mut e: nz.ui.Editor) {
+    let top: Option<f64> = .None
+    if e.project() is .Some(p) { let l = places(e, p); for r in l.rows { if r.lane is .Recording { top = .Some(into_view(l, r)) } } }
+    if top is .Some(t) { e.screens.timeline.top = t }
+}
+
 /// The scroll at which the lane shows whole, clear of the ruler.
 priv fn into_view(l: Places, r: Row) -> f64 {
     let (at, end) = (l.y(r), l.y(r) + r.h)

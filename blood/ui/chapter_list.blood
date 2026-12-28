@@ -114,7 +114,8 @@ pub fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, most: f32) {
                     if loading { u.label("$stored chapters", look) } else if all.is_empty() { u.label("Chapters for YouTube", look) } else if listed < all.len() {
                         u.label("$listed ", look)
                         u.label("of ${all.len()}", nz.ui.kit.Type { weight: .Regular, ink: nz.ui.kit.MUTED, ..look })
-                        u.label(" chapters", look)
+                        // In the narrowest library the button beside it needs the room of the word.
+                        if u.room() == 0.0 || u.width_of("$listed of ${all.len()} chapters", look) < u.room() { u.label(" chapters", look) }
                     } else { u.label("${all.len()} chapters", look) }
                 }
                 if !all.is_empty() { u.button("copy-chapters", "Copy for YouTube", me(.Copy), h: 28.0, size: 12.0, side: .Some(10.0), off: if ready { .None } else { .Some((problem ?? "").clone()) }) }

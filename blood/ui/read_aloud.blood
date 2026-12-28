@@ -449,7 +449,7 @@ priv fn buttons(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: Draft, voi
         let deaf: Option<str> = if voice is .None { .Some("Pick a voice first") } else if voice is .Some(v) && v.not_here is .Some(why) { .Some(why.clone()) } else if no is .Some(r) { .Some(r.why.clone()) } else if std.text.trim(now.text) == "" { .Some("Write what the voice should say first") } else { .None }
         u.unlocked { mut u =>
             u.drawn_button("listen", if playing { "Stop" } else { "Listen" }, if playing { nz.ui.sound_preview.me(.Stop) } else { me(.Listen) }, pill: true, h: 36.0, side: .Some(14.0), off: if playing { .None } else { deaf }) { mut u =>
-                if playing && e.screens.sound_preview.loading { u.spinner(13.0, nz.ui.kit.FG) } else if playing { u.solid_icon(nz.ui.icons.SQUARE, 11.0, nz.ui.kit.FG) } else { u.solid_icon(nz.ui.icons.PLAY, 12.0, nz.ui.kit.FG) }
+                if playing && e.screens.sound_preview.loading { u.spinner(13.0, nz.ui.kit.FG) } else if playing { u.solid_icon(nz.ui.icons.SQUARE, 11.0, nz.ui.kit.FG) } else { u.sign(.Play, 12.0, nz.ui.kit.FG) }
                 u.label(if playing { "Stop" } else { "Listen" }, weight: .Medium)
             }
         }

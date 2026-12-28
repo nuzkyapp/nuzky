@@ -37,6 +37,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.ui_gallery` | New: a program that draws every control of `nz.ui.kit` in every state into pictures |
+| `nz.ui_flows` | New, tests alone: flows of `tests/e2e` that need a real session, such as cutting by the transcript. `desk_tests.blood` answers the window of `nz.ui.rig` with the code of `nz.app` that the shell calls |
 | `nz.app_proof` | New: a program with one project whose jobs meet bugs, to see that the app survives them |
 | `nz.blackbox` | `crates/cli/tests` |
 
@@ -84,7 +85,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 - **Asking the backend.** `e.ask_for(request, about)` for what is about the open project: the answer is dropped once another one is open. `e.ask_app(request, about)` for everything else, `e.ask(request)` when nobody waits. A request that changes the project carries `e.epoch()`.
 - **Changing the project.** `e.edit(cmds, coalesce: .., then: ..)` queues an edit; edits, undo and redo run one at a time. When the edit depends on the project, use `e.edit_from(message, ..)` and work it out in `due`. Another command that answers a snapshot goes through `e.run_in_turn(message)`, never `ask_for`. Edits with one `coalesce` within one drag or one stay in a field are one undo step.
 - **Never waiting.** Before such an edit call `e.type_into(key, text)` or `e.drag_to(key, value)` with the same key, and draw `e.typed(key, ..)` or `e.dragged(key, ..)`: the control follows the hand and goes back to the project's value once the edit is in or was refused.
-- **Tests** run a screen over `nz.ui.rig`: `rig.open(rig.sample())` is the app without a window over a stand-in backend, which applies edits with the real rules of `nz.model` and answers the rest from rules given with `backend.on`. A flow of `tests/e2e` becomes such a test; `nz.ui.driver` clicks, types and reads what a frame shows.
+- **Tests** run a screen over `nz.ui.rig`: `rig.open(rig.sample())` is the app without a window over a stand-in backend, which applies edits with the real rules of `nz.model` and answers the rest from rules given with `backend.on`. A flow that needs what the backend really does, such as where a cut lands, goes into `nz.ui_flows`. A flow of `tests/e2e` becomes such a test; `nz.ui.driver` clicks, types and reads what a frame shows.
 - `blood build nz.ui_gallery.main -o gallery && ./gallery <folder>` draws every control; look there before a new one is made.
 - The icons are the font of Lucide 1.52.0 (ISC), `blood/ui/fonts`.
 

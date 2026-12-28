@@ -173,7 +173,9 @@ fn heard(mut t: nz.ui.rig.Test, host: nz.session.host.Host) needs { Using } fail
 fn point(mut t: nz.ui.rig.Test, host: nz.session.host.Host, i: u64, times: u64) needs { Using } fails { nz.ui.driver.Missing } {
     let (x, y) = middle(mut t, i)?
     t.d.move_to(x, y)
-    for _ in 0..times { t.d.press_here() }
+    // Without settling between, so that a slow computer still counts them as one series.
+    for _ in 0..times { t.d.down(); t.d.up() }
+    t.d.settle()
     settle(mut t, host)
 }
 

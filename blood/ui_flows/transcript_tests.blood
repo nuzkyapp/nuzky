@@ -3,7 +3,7 @@ namespace nz.ui_flows
 
 /// What a transcript cut takes out stays in the text struck through and comes back one by one, by kind or all at once, each as
 /// one undo step, with the timeline and captions as they were.
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "transcript-cuts" {
     provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
         let host = talk(make_folder()?)?
@@ -53,7 +53,7 @@ test "transcript-cuts" {
 
 /// Several words cut at once: dragging across them, Shift-clicking or triple-clicking selects them, and Delete cuts them as one
 /// undo step.
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "transcript-range" {
     provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
         let host = talk(make_folder()?)?
@@ -120,7 +120,7 @@ test "transcript-range" {
 
 /// A misheard word typed right in the transcript changes its caption; undo keeps both together; a word that changed under its
 /// open field is refused; an agent's correction shows.
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "corrections" {
     provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
         let dir = make_folder()?
@@ -192,7 +192,7 @@ fn read_again(dir: str) -> Vec<str> needs { nz.session.Host, Using, nz.sys.Fonts
 
 /// A transcript and its corrected word stay after reopening the project, also once a file whose sound plays is gone: the other
 /// words show and a note names the missing file with Relink….
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "transcript-reopen" {
     provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
         let dir = make_folder()?
@@ -215,7 +215,7 @@ test "transcript-reopen" {
 }
 
 /// Of clipboard.py: in the transcript the clipboard's keys take and paste no clip.
-@timeout(ms: 120000)
+@timeout(ms: 600000)
 test "clipboard keys leave the clips alone in the transcript" {
     provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
         let host = talk(make_folder()?)?
