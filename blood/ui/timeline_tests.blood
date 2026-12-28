@@ -430,7 +430,7 @@ test "overlay-lane: the empty lane above the main track says where a picture goe
         t.d.state.asset_drag = .Some(nz.ui.AssetDrag { asset_id: "red", x, y })
         t.d.redraw()
         assert t.d.text("overlay-lane") == "Drop to put it over the video"
-        t.say(nz.ui.drop.me(.Let { asset_id: "red", x, y }))
+        t.say(nz.ui.drop.me(.Let { asset_id: "red", x, y, still: false }))
         assert t.backend.project.project.tracks.len() == 2 && (t.backend.project.project.tracks[1].clips[0].start_us - 2_000_000).abs() < 40_000 && !t.d.shows("overlay-lane")
         t.key("Ctrl+Z")
         t.click("overlay-button")?
@@ -589,7 +589,7 @@ test "insert: media dropped on a cut goes in there and pushes the captions after
         t.d.state.asset_drag = .Some(nz.ui.AssetDrag { asset_id: "red", x: a.x + a.w, y: a.y + 30.0 })
         t.d.redraw()
         assert t.d.shows("drop-line")
-        t.say(nz.ui.drop.me(.Let { asset_id: "red", x: a.x + a.w, y: a.y + 30.0 }))
+        t.say(nz.ui.drop.me(.Let { asset_id: "red", x: a.x + a.w, y: a.y + 30.0, still: false }))
         assert order(t).len() == 3 && order(t)[0] == "a" && order(t)[2] == "b"
         let pushed = clip(t, order(t)[1]).duration_us
         assert stands(t, "w1").1 == 200_000 && stands(t, "w2").1 == 8_200_000 + pushed
@@ -819,6 +819,9 @@ test "relink: clips whose file is gone say so, and their menu looks for it" {
         pick(mut t, "Relink media…")?
         assert t.backend.last({ r => r is .PickFiles { .. } }) is .Some(.PickFiles { title, .. }) && title == .Some("Where is talk.mp4 now?")
         assert t.backend.last({ r => r is .RelinkMedia { .. } }) is .Some(.RelinkMedia { asset_id, path, .. }) && asset_id == "talk" && path == "/moved/talk.mp4"
+        assert !t.d.on("clip-a")?.name.contains("missing")
+        t.key("Ctrl+Z")
+        assert t.d.on("clip-a")?.name.contains("missing")
         run(mut t, "Edit")
         right_click(mut t, "a")?
         assert t.d.named(.MenuItem, "Relink media…") is .Some(i) && i.off == .Some(nz.ui.kit.AI_EDITING)

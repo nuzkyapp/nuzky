@@ -68,9 +68,8 @@ test "exif orientation of still images matches ffmpeg autorotate" {
 
 /// An RGB image has no YUV matrix. One 720 px or taller was once converted through BT.601 and back through BT.709, which
 /// drew a screenshot's purple (254, 0, 253) as (255, 39, 255). Thumbnails and the preview decode at the size they show,
-/// often smaller than the file; on a canvas half its size the preview and saved frames scale it. The Rust test goes on to
-/// export it.
-test "saturated png colours match ffmpeg in preview and thumbnails" {
+/// often smaller than the file; on a canvas half its size the preview, saved frames and the export scale it.
+test "saturated png colours match ffmpeg in preview thumbnails and export" {
     provide { Painting } {
         let r = nz.engine.render.Renderer.new()?
         defer nz.engine.render.Renderer.close(move r)
@@ -95,6 +94,11 @@ test "saturated png colours match ffmpeg in preview and thumbnails" {
                 let shown = middles(drawn(mut r, timeline, 0)?, w / 2, h / 2)
                 let on_black = middles(raw(path, ["-filter_complex", "color=black:s=${w}x$h,format=rgba[bg];[bg][0:v]overlay=format=rgb:shortest=1", "-frames:v", "1"]), w, h)
                 std.test.assert_msg(near(shown, on_black, 1), "${w}x$h $pixel drawn: $shown, FFmpeg $on_black")
+                let out = dir.join("${w}x$h-$pixel.mp4")?
+                let _ = exported(timeline, dir.join("cache")?, out, quick())?
+                let written = middles(raw(out, ["-frames:v", "1"]), w / 2, h / 2)
+                let through = middles(raw(path, ["-filter_complex", "color=black:s=${w}x$h,format=rgba[bg];[bg][0:v]overlay=format=rgb:shortest=1,$THROUGH_YUV", "-frames:v", "1"]), w, h)
+                std.test.assert_msg(near(written, through, 3), "${w}x$h $pixel exported: $written, FFmpeg $through")
             }
         }
         let video: Vec<str> = ["-vf", "scale=out_color_matrix=bt709", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-c:v", "libx264"]

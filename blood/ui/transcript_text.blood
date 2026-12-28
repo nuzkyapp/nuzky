@@ -1,0 +1,644 @@
+/// The transcript as text. Click a word to jump there, drag or Shift-click to select a range, triple-click to select its
+/// sentence; Delete cuts it from the timeline unless something keeps it from that. ← and → move word by word (Shift extends),
+/// Esc clears. Double-click a word, or F2 with one word selected, to correct it. K makes the selected words key words in the
+/// captions that show them, or plain again; R brings struck-through cuts back.
+namespace nz.ui.transcript_text
+
+/// The height of a line, and what the text keeps free above, below and beside it.
+priv const LINE: f32 = 22.0
+priv const SIDE: f32 = 14.0
+priv const TOP: f32 = 12.0
+priv const BOTTOM: f32 = 24.0
+/// The column of the paragraphs' times.
+priv const TIME: f32 = 40.0
+/// Where a letter's baseline lies in a line of 13 px text, and how far lower 11 px text stands on it than alone.
+priv const BASE: f32 = 15.73
+priv const SMALLER: f32 = 0.73
+/// How far above and below the part in view lines are drawn.
+priv const NEAR: f32 = 88.0
+/// The hint line with its margin, and the text's height with its padding and two lines.
+priv const HINT: f32 = 22.0
+priv const ROOM: f32 = 80.0
+/// The third click of a triple click falls on the field the second one opened, within this time.
+priv const CLICKS_MS: u64 = 500
+
+priv const MORE: str = "Drag across words or Shift-click one to select more; triple-click selects the sentence"
+
+/// The word being corrected, as the field opened on it: a transcript read again meanwhile may say otherwise, and the
+/// correction must then be refused, not land on the new text.
+struct Editing { at: u64, i: u64, shown: str, text: str, fresh: bool = true }
+
+/// A token or a part of one on one line: its place, the space before it on that line, and which part of the token's text.
+@derive(Copy) struct Bit { t: u64, x: f32, y: f32, w: f32, gap: f32, from: u64, to: u64 }
+/// The radio button of a take.
+@derive(Copy) struct Choice { g: u64, k: u64, x: f32, y: f32 }
+/// Why a take is the best, or what keeps it from that, after its words.
+struct Note { x: f32, y: f32, w: f32, text: str, best: bool }
+/// How far a suggested zoom goes, before its first word.
+struct Mark { x: f32, y: f32, zoom: u64 }
+
+/// Where everything stands, worked out once for the words, the width and the field that is open.
+struct Laid { serial: u64 = 0, w: f32 = 0.0, field: f32 = 0.0, h: f32 = 0.0, bits: Vec<Bit> = [], choices: Vec<Choice> = [], notes: Vec<Note> = [], marks: Vec<Mark> = [], times: Vec<(f32, str)> = [] }
+
+pub struct State {
+    pub tokens: Vec<nz.ui.transcript.Token> = []
+    paras: Vec<nz.ui.transcript.Paragraph> = []
+    /// The suggested zoom each token lies in.
+    zoom_of: Vec<Option<u64>> = []
+    /// The caption words said in each token.
+    captions: Vec<Vec<nz.ui.keywords.WordRef>> = []
+    /// Counts what changed the text's lines.
+    serial: u64 = 1
+    /// The token a selection began on and the one it reaches to.
+    pub selected: Option<(u64, u64)> = .None
+    editing: Option<Editing> = .None
+    dragging: bool = false
+    over: Option<u64> = .None
+    /// The token to scroll to, and the one playing that was scrolled to last.
+    reveal: Option<u64> = .None
+    followed: Option<u64> = .None
+    laid: Laid = Laid {}
+    /// A word asked for elsewhere, by its start on the timeline, until the transcript shows it.
+    wanted: Option<i64> = .None
+    opened: u64 = 0
+}
+
+@derive(Copy, Eq, Show) pub enum Way { Left, Right, Home, End }
+
+pub enum Msg {
+    Press { at: Option<u64>, shift: bool }
+    Twice { at: u64 }
+    Sentence { at: Option<u64> }
+    Drag { at: u64 }
+    Release
+    Over { at: Option<u64> }
+    /// ← and →, Home and End.
+    Step { to: Way, extend: bool }
+    Go
+    Play
+    Edit
+    Type { text: str }
+    Done { keep: bool }
+    Settled { opened: u64 }
+    Clear
+    Delete
+    Restore
+    KeyWord
+    Lay { at: Box<Laid> }
+    Reveal { y: Option<f32> }
+    Follow { at: Option<u64>, y: Option<f32> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.TranscriptText(m)) }
+
+/// The first and the last token selected.
+pub fn range(e: nz.ui.Editor) -> Option<(u64, u64)> {
+    let s: view State = e.screens.transcript_text
+    let (a, b) = s.selected?
+    if a >= s.tokens.len() || b >= s.tokens.len() { return .None }
+    .Some((std.num.min(a, b), std.num.max(a, b)))
+}
+
+/// Selects nothing.
+pub fn clear(mut e: nz.ui.Editor) { e.screens.transcript_text.selected = .None; e.screens.transcript_text.editing = .None }
+
+/// Selects the word that starts there and plays from it, ready for Delete, once the transcript shows it; the tour picks the
+/// first word.
+pub fn pick(mut e: nz.ui.Editor, start_us: i64) { e.screens.transcript_text.wanted = .Some(start_us); find_wanted(mut e) }
+
+priv fn find_wanted(mut e: nz.ui.Editor) {
+    let .Some(at) = e.screens.transcript_text.wanted else { return }
+    let found: Option<u64> = e.screens.transcript_text.tokens.find_index({ t => t.kind is .Word && t.start_us == at })
+    let .Some(i) = found else { return }
+    e.screens.transcript_text.wanted = .None
+    e.screens.transcript_text.selected = .Some((i, i))
+    e.screens.transcript_text.reveal = .Some(i)
+    e.seek(at)
+}
+
+/// The text follows the transcript, the cuts it shows, the suggested zooms and the captions' key words.
+pub fn follow(mut e: nz.ui.Editor) {
+    let tokens: Vec<nz.ui.transcript.Token> = if e.screens.speech.view is .Some(v) { nz.ui.transcript.tokenize(v, e.screens.speech.show_cuts) } else { [] }
+    if tokens != e.screens.transcript_text.tokens {
+        nz.ui.cutting.arrived(mut e)
+        // Indices change with the words or the pause length; a corrected word keeps them, and so does one being corrected.
+        if !nz.ui.transcript.same_shape(tokens, e.screens.transcript_text.tokens) { clear(mut e) }
+        e.screens.transcript_text.paras = nz.ui.transcript.layout(tokens, nz.ui.transcript.take_rows(tokens))
+        e.screens.transcript_text.tokens = move tokens
+        e.screens.transcript_text.serial += 1
+        e.screens.transcript_text.over = .None
+    }
+    follow_zooms(mut e)
+    follow_captions(mut e)
+    find_wanted(mut e)
+}
+
+pub fn follow_zooms(mut e: nz.ui.Editor) {
+    let zooms = nz.ui.zooms.shown(e)
+    let next: Vec<Option<u64>> = []
+    for t in e.screens.transcript_text.tokens { let at: Option<u64> = if zooms.is_empty() { .None } else { zooms.find_index({ z => t.start_us >= z.start_us && t.end_us <= z.end_us }) }; next.push(at) }
+    if next != e.screens.transcript_text.zoom_of { e.screens.transcript_text.zoom_of = move next; e.screens.transcript_text.serial += 1 }
+}
+
+priv fn follow_captions(mut e: nz.ui.Editor) {
+    let spans: Vec<nz.ui.keywords.Span> = []
+    for t in e.screens.transcript_text.tokens { spans.push(if t.kind is .Word { nz.ui.keywords.Span { start_us: t.start_us, end_us: t.end_us } } else { nz.ui.keywords.Span { start_us: 0, end_us: 0 } }) }
+    let said: Vec<Vec<nz.ui.keywords.WordRef>> = if e.project() is .Some(p) { nz.ui.keywords.caption_words_in(p.tracks, spans) } else { [] }
+    e.screens.transcript_text.captions = move said
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { let serial = e.screens.transcript_text.serial + 1; e.screens.transcript_text = State { serial } }
+        .Revised => if e.shows_tab(.Transcript) { follow_captions(mut e) }
+        .Library => if e.shows_tab(.Transcript) { follow(mut e) }
+        _ => ()
+    }
+}
+
+priv fn seek_to(mut e: nz.ui.Editor, i: u64) { if i < e.screens.transcript_text.tokens.len() { e.seek(e.screens.transcript_text.tokens[i].start_us) } }
+
+/// Opens the word for correcting, unless the AI is editing: then the notice says so.
+priv fn start_edit(mut e: nz.ui.Editor, at: u64) {
+    if at >= e.screens.transcript_text.tokens.len() || !(e.screens.transcript_text.tokens[at].kind is .Word) || e.locked() { return }
+    let (i, shown) = (e.screens.transcript_text.tokens[at].i, e.screens.transcript_text.tokens[at].text.clone())
+    e.screens.transcript_text.selected = .Some((at, at))
+    e.screens.transcript_text.editing = .Some(Editing { at, i, text: shown.clone(), shown })
+    e.screens.transcript_text.opened += 1
+    e.cmds.after(CLICKS_MS, me(.Settled { opened: e.screens.transcript_text.opened }))
+    e.cmds.focus("transcript-word")
+}
+
+/// Closes the field; what was typed corrects the word when it is `keep`.
+priv fn finish(mut e: nz.ui.Editor, keep: bool) {
+    let .Some(x) = std.mem.take(mut e.screens.transcript_text.editing) else { return }
+    let typed = std.text.trim(x.text).clone()
+    if !keep || typed == "" || typed == x.shown { return }
+    if e.screens.speech.view is .Some(v) { let key = v.key.clone(); nz.ui.cutting.update(mut e, .Correct { key, i: x.i, text: typed, shown: x.shown.clone() }) }
+}
+
+/// Cuts the selected tokens; the playhead lands on the cut, where what followed them now starts.
+priv fn delete(mut e: nz.ui.Editor) {
+    let .Some((lo, hi)) = range(e) else { return }
+    let all: view Vec<nz.ui.transcript.Token> = e.screens.transcript_text.tokens
+    let only_cuts = true
+    let (words, hesitations, pauses, sped): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [], [])
+    for i in lo..=hi {
+        match all[i].kind { .Word => words.push(all[i].i), .Hesitation => hesitations.push(all[i].i), .Pause => pauses.push(all[i].i), .Sped => sped.push(all[i].i), .Cut => () }
+        if !(all[i].kind is .Cut) { only_cuts = false }
+    }
+    let said = nz.ui.transcript.token_counts(all.view_of()[lo..hi + 1])
+    if only_cuts { e.news("Struck-through words are cut already. Restore brings them back (R)."); return }
+    if nz.ui.panel.transcript.blocker(e) is .Some(why) { e.news("$why."); return }
+    let .Some(v) = e.screens.speech.view else { return }
+    let in_view = nz.ui.cutting.seen(v)
+    nz.ui.cutting.update(mut e, if words.len() > 0 { .Words { in_view, from: words[0], to: words[words.len() - 1], hesitations, said } } else { .Picked { in_view, pauses, hesitations, sped, said } })
+}
+
+/// The cuts among the selected tokens.
+priv fn struck(e: nz.ui.Editor) -> Vec<nz.mcp.transcript.CutView> { if range(e) is .Some((lo, hi)) { nz.ui.transcript.distinct_cuts(e.screens.transcript_text.tokens.view_of()[lo..hi + 1]) } else { [] } }
+
+/// The caption words under the selection, and whether all of them are key.
+priv fn under(e: nz.ui.Editor) -> (Vec<nz.ui.keywords.WordRef>, bool) {
+    let out: Vec<nz.ui.keywords.WordRef> = []
+    let all = true
+    if range(e) is .Some((lo, hi)) { for i in lo..std.num.min(hi + 1, e.screens.transcript_text.captions.len()) { for w in e.screens.transcript_text.captions[i] { if !w.key { all = false }; out.push(w.clone()) } } }
+    let any = out.len() > 0
+    (out, all && any)
+}
+
+priv fn bring_back(mut e: nz.ui.Editor, cuts: Vec<nz.mcp.transcript.CutView>) {
+    if e.locked() { return }
+    if nz.ui.cutting.restore(e, cuts) is .Some(m) { e.cmds.send(m) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Press { at, shift } => {
+            e.cmds.focus("transcript")
+            let .Some(i) = at else { return }
+            e.screens.transcript_text.dragging = true
+            if shift && range(e) is .Some(_) && e.screens.transcript_text.selected is .Some((anchor, _)) { e.screens.transcript_text.selected = .Some((anchor, i)); return }
+            e.screens.transcript_text.selected = .Some((i, i))
+            seek_to(mut e, i)
+        }
+        .Twice { at } => {
+            let cut = e.screens.transcript_text.tokens[at].cut.clone()
+            if cut is .Some(c) { bring_back(mut e, [c.clone()]) } else { e.screens.transcript_text.dragging = false; start_edit(mut e, at) }
+        }
+        .Sentence { at } => {
+            let from: Option<u64> = if e.screens.transcript_text.editing is .Some(x) { .Some(x.at) } else { at }
+            let .Some(i) = from else { return }
+            e.screens.transcript_text.editing = .None
+            e.cmds.focus("transcript")
+            if i >= e.screens.transcript_text.tokens.len() { return }
+            let (lo, hi) = nz.ui.transcript.sentence_at(e.screens.transcript_text.tokens, i)
+            e.screens.transcript_text.selected = .Some((lo, hi))
+            seek_to(mut e, lo)
+        }
+        .Drag { at } => if e.screens.transcript_text.dragging && e.screens.transcript_text.selected is .Some((anchor, _)) { e.screens.transcript_text.selected = .Some((anchor, at)) }
+        .Release => e.screens.transcript_text.dragging = false
+        .Over { at } => e.screens.transcript_text.over = at
+        .Step { to, extend } => {
+            let n = e.screens.transcript_text.tokens.len()
+            if n == 0 { return }
+            let live = range(e) is .Some(_)
+            let now: Option<u64> = if live && e.screens.transcript_text.selected is .Some((_, focus)) { .Some(focus) } else { nz.ui.transcript.token_at(e.screens.transcript_text.tokens, e.time_us) }
+            let i: u64 = match to {
+                .Home => 0
+                .End => n - 1
+                .Right => if now is .Some(at) { std.num.min(at + 1, n - 1) } else { 0 }
+                .Left => if now is .Some(at) { if at > 0 { at - 1 } else { 0 } } else { n - 1 }
+            }
+            let anchor: u64 = if extend && live && e.screens.transcript_text.selected is .Some((a, _)) { a } else { i }
+            e.screens.transcript_text.selected = .Some((anchor, i))
+            e.screens.transcript_text.reveal = .Some(i)
+            if !extend { seek_to(mut e, i) }
+        }
+        .Go => if range(e) is .Some(_) && e.screens.transcript_text.selected is .Some((_, focus)) { seek_to(mut e, focus) }
+        .Play => e.toggle_play()
+        .Edit => if range(e) is .Some((lo, hi)) && lo == hi { start_edit(mut e, lo) }
+        .Type { text } => if std.mem.take(mut e.screens.transcript_text.editing) is .Some(x) {
+            x.text = if text.char_count() > nz.ui.transcript.MAX_WORD_CHARS { x.text.clone() } else { text }
+            x.fresh = false
+            e.screens.transcript_text.editing = .Some(move x)
+        }
+        .Done { keep } => { let open = e.screens.transcript_text.editing is .Some(_); finish(mut e, keep); if open { e.cmds.focus("transcript") } }
+        .Settled { opened } => if opened == e.screens.transcript_text.opened { if std.mem.take(mut e.screens.transcript_text.editing) is .Some(x) { x.fresh = false; e.screens.transcript_text.editing = .Some(move x) } }
+        .Clear => e.screens.transcript_text.selected = .None
+        .Delete => delete(mut e)
+        .Restore => bring_back(mut e, struck(e))
+        .KeyWord => {
+            let (words, all) = under(e)
+            if words.is_empty() { e.news("No caption shows these words. Generate captions first.") } else { e.cmds.send(.Do(.MarkWords { words, key: !all })) }
+        }
+        .Lay { at } => e.screens.transcript_text.laid = at.take()
+        .Reveal { y } => { e.screens.transcript_text.reveal = .None; if y is .Some(to) { e.cmds.scroll("transcript-words", to) } }
+        .Follow { at, y } => { e.screens.transcript_text.followed = at; if y is .Some(to) { e.cmds.scroll("transcript-words", to) } }
+    }
+}
+
+/// Words, and cut passages of words, break lines between them; a chip never starts a line on its own.
+priv fn wraps(t: nz.ui.transcript.Token) -> bool { t.kind is .Word || t.kind is .Cut && t.text != "" }
+
+priv fn length(us: i64) -> str { nz.ui.time.format_duration(us) }
+
+priv fn chip_text(t: nz.ui.transcript.Token) -> str {
+    match t.kind {
+        .Pause => length(t.gap_us)
+        .Sped => nz.ui.transcript.speed_text(t.speed)
+        .Hesitation => "Hesitation ${length(t.end_us - t.start_us)}"
+        _ => if t.cut is .Some(c) { if c.kind is .Hesitation { "Hesitation ${length(c.duration_us)}" } else { length(c.duration_us) } } else { "" }
+    }
+}
+
+/// What a token is to a screen reader and in its tooltip.
+priv fn says(t: nz.ui.transcript.Token, zoom: Option<f64>, key: bool) -> (str, str) {
+    match t.kind {
+        .Word => {
+            let more = ""
+            if zoom is .Some(z) { more.push(", Suggested zoom ${nz.ui.transcript.zoom_label(z)}") }
+            if key { more.push(", Key word") }
+            ("${t.text}$more", if t.original is .Some(o) { "Recognised as “$o”" } else { "" })
+        }
+        .Pause => ("Pause, ${length(t.gap_us)}", "Pause of ${length(t.gap_us)}")
+        .Sped => ("Pause sped up ${nz.ui.transcript.speed_text(t.speed)}, ${length(t.gap_us)}", "Pause sped up ${nz.ui.transcript.speed_text(t.speed)}: ${length(t.gap_us)} now plays in ${length(t.end_us - t.start_us)}. Delete cuts it.")
+        .Hesitation => ("Hesitation, ${length(t.end_us - t.start_us)}", "Hesitation of ${length(t.end_us - t.start_us)}, a sound such as “um” or “eee” that is not in the text")
+        .Cut => if t.cut is .Some(c) { let label = nz.ui.transcript.cut_label(c); (label.clone(), "$label. Double-click to restore.") } else { ("", "") }
+    }
+}
+
+priv const WORDS: nz.ui.kit.Type = nz.ui.kit.Type { size: 13.0, line: 22.0 }
+priv const CHIP: nz.ui.kit.Type = nz.ui.kit.Type { size: 11.0, line: 22.0, tabular: true }
+
+/// Places words and chips line by line, breaking where a space may.
+struct Pen { x0: f32, room: f32, x: f32, y: f32, unit: Vec<Atom> = [] }
+@derive(Copy) struct Atom { bit: Bit, pre: f32, zoom: Option<u64>, note: bool = false }
+
+priv fn Pen.put(mut p: Pen, mut out: Laid, move note: Option<(str, bool)>) {
+    if p.unit.is_empty() { return }
+    let need: f32 = 0.0
+    for i in 0..p.unit.len() { need += p.unit[i].pre + p.unit[i].bit.w + (if i > 0 { p.unit[i].bit.gap } else { 0.0 }) }
+    let starts = p.x <= p.x0
+    if !starts && p.x + p.unit[0].bit.gap + need > p.x0 + p.room + 0.05 { p.x = p.x0; p.y += LINE; starts = true }
+    for i in 0..p.unit.len() {
+        let a = p.unit[i]
+        let gap = if i == 0 && starts { 0.0 } else { a.bit.gap }
+        p.x += gap
+        if a.zoom is .Some(z) { out.marks.push(Mark { x: p.x, y: p.y, zoom: z }) }
+        p.x += a.pre
+        if a.note { if note is .Some((text, best)) { out.notes.push(Note { x: p.x, y: p.y, w: a.bit.w, text: text.clone(), best }) } }
+        else { out.bits.push(Bit { x: p.x, y: p.y, gap, ..a.bit }) }
+        p.x += a.bit.w
+    }
+    p.unit.clear()
+}
+
+priv fn flow(s: State, zooms: Vec<nz.ui.zooms.Suggested>, field: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>, run: nz.ui.transcript.Run, x0: f32, room: f32, y: f32, move note: Option<(str, bool)>, mut out: Laid) -> f32 {
+    let space = u.width_of(" ", WORDS)
+    let p = Pen { x0, room, x: x0, y }
+    for i in run.from..=run.to {
+        let t: view nz.ui.transcript.Token = s.tokens[i]
+        let zoom: Option<u64> = if s.zoom_of[i] is .Some(z) { if i > run.from && s.zoom_of[i - 1] == .Some(z) { .None } else { .Some(z) } } else { .None }
+        let pre: f32 = if zoom is .Some(z) { 17.0 + u.width_of(nz.ui.transcript.zoom_label(zooms[z].scale), CHIP) } else { 0.0 }
+        let gap = if i > run.from { space } else { 0.0 }
+        if wraps(t) && i > run.from { p.put(mut out, .None) }
+        if s.editing is .Some(x) && x.at == i { p.unit.push(Atom { bit: Bit { t: i, x: 0.0, y: 0.0, w: field, gap, from: 0, to: 0 }, pre, zoom }); continue }
+        if !wraps(t) {
+            let chip = u.width_of(chip_text(t), CHIP) + (match t.kind { .Pause => 8.0f32, .Sped => 21.0, _ => 10.0 })
+            p.unit.push(Atom { bit: Bit { t: i, x: 0.0, y: 0.0, w: chip, gap, from: 0, to: 0 }, pre, zoom })
+            continue
+        }
+        let from: u64 = 0
+        while from < t.text.len() {
+            let to = from
+            while to < t.text.len() && t.text.byte(to) != 32u8 { to += 1 }
+            if from > 0 { p.put(mut out, .None) }
+            p.unit.push(Atom { bit: Bit { t: i, x: 0.0, y: 0.0, w: u.width_of(t.text[from..to], WORDS), gap: if from > 0 { space } else { gap }, from, to }, pre: if from == 0 { pre } else { 0.0 }, zoom: if from == 0 { zoom } else { .None } })
+            from = to + 1
+        }
+    }
+    if note is .Some((text, _)) { p.unit.push(Atom { bit: Bit { t: run.to, x: 0.0, y: 0.0, w: u.width_of(text, CHIP), gap: 6.0, from: 0, to: 0 }, pre: 0.0, zoom: .None, note: true }) }
+    p.put(mut out, note)
+    p.y + LINE
+}
+
+priv fn lay(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, field: f32) -> Laid {
+    let s: view State = e.screens.transcript_text
+    let out = Laid { serial: s.serial, w, field }
+    let zooms = nz.ui.zooms.shown(e)
+    let (x0, room) = (SIDE + TIME, std.num.max<f32>(40.0, w - 2.0 * SIDE - TIME))
+    let y = TOP
+    for para in s.paras {
+        out.times.push((y, nz.ui.time.format_time(s.tokens[para.from].start_us, false)))
+        for b in para.blocks {
+            match b {
+                .Text(run) => y = flow(s, zooms, field, mut u, run, x0, room, y, .None, mut out)
+                .Takes(group) => {
+                    let known: Option<view nz.mcp.takes.TakeGroup> = if e.screens.speech.view is .Some(v) { v.takes.get_view(group.g) } else { .None }
+                    let .Some(takes) = known else { continue }
+                    y += 4.0
+                    for row in group.rows {
+                        if row.k >= takes.takes.len() { continue }
+                        out.choices.push(Choice { g: group.g, k: row.k, x: x0, y: y + 4.0 })
+                        let issues = nz.ui.transcript.take_issues(takes.takes[row.k])
+                        let note: Option<(str, bool)> = if row.k == takes.best { .Some(("Best · ${takes.why}", true)) } else if issues != "" { .Some((issues, false)) } else { .None }
+                        y = flow(s, zooms, field, mut u, row.run, x0 + 22.0, room - 22.0, y, move note, mut out)
+                    }
+                    y += 4.0
+                }
+            }
+        }
+        y += 12.0
+    }
+    out.h = y + BOTTOM
+    out
+}
+
+/// The token at a point of the text.
+priv fn at_point(l: Laid, x: f32, y: f32) -> Option<u64> {
+    for b in l.bits { if y >= b.y && y < b.y + LINE && x >= b.x && x < b.x + b.w { return .Some(b.t) } }
+    .None
+}
+
+/// Where the text has to scroll so that the line at `y` shows, None when it does.
+priv fn to_show(y: f32, at: f32, view: f32) -> Option<f32> { if y < at { .Some(y) } else if y + LINE > at + view { .Some(y + LINE - view) } else { .None } }
+
+/// The text and, while something is selected, the bar that deletes it. `room` is how wide both are.
+pub fn text(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let s: view State = e.screens.transcript_text
+    let ch = u.width_of("0", WORDS)
+    let field: f32 = if s.editing is .Some(x) { std.num.max<u64>(x.text.char_count(), 2).to_f32() * ch + ch + 4.0 } else { 0.0 }
+    if s.editing is .Some(_) && e.lock() is .Some(_) { u.tell(me(.Done { keep: false })) }
+    let list: Option<nz.ui.kit.Spot> = u.place_of("transcript-box")
+    if s.laid.serial != s.serial || s.laid.w != room || s.laid.field != field {
+        let now = lay(e, mut u, room, field)
+        body(e, mut u, now, list)
+        u.tell(me(.Lay { at: Box.new(now) }))
+    } else { body(e, mut u, s.laid, list) }
+    if range(e) is .Some((lo, hi)) { bar(e, mut u, lo, hi, if list is .Some(r) { r.h } else { 0.0 }) } else if e.library_foot != 0.0 { u.tell(nz.ui.panel.library.me(.Foot { h: 0.0 })) }
+}
+
+priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, list: Option<nz.ui.kit.Spot>) {
+    let s: view State = e.screens.transcript_text
+    let live = range(e)
+    let focus: Option<u64> = if live is .Some(_) && s.selected is .Some((_, f)) { .Some(f) } else { .None }
+    let active = nz.ui.transcript.token_at(s.tokens, e.time_us)
+    let zooms = nz.ui.zooms.shown(e)
+    let spoken: str = if focus is .Some(f) { let z: Option<f64> = if s.zoom_of[f] is .Some(n) { .Some(zooms[n].scale) } else { .None }; says(s.tokens[f], z, key_of(s, f) != "").0 } else { "" }
+    let (picked, one, cuts) = (live is .Some(_), live is .Some((a, b)) && a == b, struck(e).len() > 0)
+    u.stack("transcript-box", w: .Fill, h: .Fill) { mut u =>
+        let at: nz.ui.kit.Spot = if list is .Some(r) { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: r.h } } else { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: l.w, h: 100.0 } }
+        u.stop("transcript", "Transcript", at, nz.ui.kit.Hit<nz.ui.Msg> { value: spoken, ring: -2.0 }, 0.0, .Do(.Nothing)) { p => key_of_press(p, picked, one, cuts) }
+        u.scroll("transcript-words", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u =>
+            let (from, view) = u.scrolled()
+            if s.reveal is .Some(i) { u.tell(me(.Reveal { y: if place(l, i) is .Some(y) { to_show(y, from, view) } else { .None } })) }
+            else if e.playing && active != s.followed { let y: Option<f32> = if active is .Some(i) { place(l, i) } else { .None }; u.tell(me(.Follow { at: active, y: if y is .Some(to) { to_show(to, from, view) } else { .None } })) }
+            u.stack("transcript-lines", w: .Fill, h: .Px(l.h)) { mut u =>
+                let (top, end) = (from - NEAR, from + view + NEAR)
+                for (y, time) in l.times { if y >= top && y <= end { u.write(nz.ui.kit.Spot { x: SIDE, y, w: TIME, h: LINE }, time, nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..CHIP }) } }
+                for b in l.bits { if b.y >= top && b.y <= end { token(s, zooms, mut u, b, live, active) } }
+                for m in l.marks {
+                    if m.y < top || m.y > end || m.zoom >= zooms.len() { continue }
+                    u.glyph(m.x, m.y + 6.0, nz.ui.icons.ZOOM_IN, size: 11.0, ink: nz.ui.kit.ACCENT)
+                    u.write(nz.ui.kit.Spot { x: m.x + 13.0, y: m.y + SMALLER, w: 40.0, h: LINE }, nz.ui.transcript.zoom_label(zooms[m.zoom].scale), nz.ui.kit.Type { ink: nz.ui.kit.ACCENT, ..CHIP })
+                }
+                for n in l.notes { if n.y >= top && n.y <= end { u.write(nz.ui.kit.Spot { x: n.x, y: n.y + SMALLER, w: n.w + 2.0, h: LINE }, n.text, nz.ui.kit.Type { ink: if n.best { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }, ..CHIP }) } }
+                let over = s.over
+                u.touch("transcript-touch", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.max<f32>(l.h, view)) }) { t =>
+                    let i = at_point(l, t.x, t.y)
+                    match t.kind {
+                        .Down { clicks } => if clicks == 2 && i is .Some(at) { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Twice { at })) } else if clicks == 3 { .Say(me(.Sentence { at: i })) } else { .Say(me(.Press { at: i, shift: t.shift })) }
+                        .Move => if s.dragging { if i is .Some(at) && focus != .Some(at) { .Say(me(.Drag { at })) } else { .Yes } } else if i != over { .Say(me(.Over { at: i })) } else { .No }
+                        .Up | .Cancel => .Say(me(.Release))
+                        .Leave => if over is .Some(_) { .Say(me(.Over { at: .None })) } else { .No }
+                        _ => .No
+                    }
+                }
+                if over is .Some(i) && i < s.tokens.len() { u.tip(says(s.tokens[i], .None, false).1) }
+                takes(e, mut u, l, top, end)
+                if s.editing is .Some(x) { if first_of(l, x.at) is .Some(b) { word_field(mut u, x, b) } }
+            }
+        }
+    }
+}
+
+priv fn first_of(l: Laid, i: u64) -> Option<Bit> { for b in l.bits { if b.t == i { return .Some(b) } }; .None }
+priv fn place(l: Laid, i: u64) -> Option<f32> { if first_of(l, i) is .Some(b) { .Some(b.y) } else { .None } }
+
+priv fn key_of_press(p: nz.ui.keys.Press, picked: bool, one: bool, cuts: bool) -> Option<nz.ui.Msg> {
+    if p.mods.cmd || p.mods.ctrl || p.mods.opt { return .None }
+    let extend = p.mods.shift
+    match p.key {
+        .Delete | .Backspace => .Some(me(.Delete))
+        .Left => .Some(me(.Step { to: .Left, extend }))
+        .Right => .Some(me(.Step { to: .Right, extend }))
+        .Home => .Some(me(.Step { to: .Home, extend }))
+        .End => .Some(me(.Step { to: .End, extend }))
+        .Space => .Some(me(.Play))
+        .F { n } => if n == 2 && one { .Some(me(.Edit)) } else { .None }
+        .Escape => if picked { .Some(me(.Clear)) } else { .None }
+        .Enter => if picked { .Some(me(.Go)) } else { .None }
+        .Char { ch } => if ch == 32 { .Some(me(.Play)) } else if (ch == 107 || ch == 75) && picked { .Some(me(.KeyWord)) } else if (ch == 114 || ch == 82) && cuts { .Some(me(.Restore)) } else { .None }
+        _ => .None
+    }
+}
+
+/// The key word colour of a token that a caption shows as a key word, else empty.
+priv fn key_of(s: State, i: u64) -> str {
+    if i < s.captions.len() { for w in s.captions[i] { if w.key { return w.color.clone() } } }
+    ""
+}
+
+priv fn token(s: State, zooms: Vec<nz.ui.zooms.Suggested>, mut u: nz.ui.kit.Ui<nz.ui.Msg>, b: Bit, live: Option<(u64, u64)>, active: Option<u64>) {
+    let i = b.t
+    let t: view nz.ui.transcript.Token = s.tokens[i]
+    let (lo, hi): (u64, u64) = live ?? (1, 0)
+    let selected = i >= lo && i <= hi
+    let playing = active == .Some(i)
+    let over = s.over == .Some(i)
+    let zoomed = s.zoom_of[i] is .Some(_)
+    // The space between two selected tokens is filled too, so the selection reads as one band.
+    let inside = b.from > 0
+    let band = nz.ui.kit.ACCENT.fade(0.3)
+    if b.gap > 0.0 {
+        if selected && (i > lo || inside) { u.paint(nz.ui.kit.Spot { x: b.x - b.gap, y: b.y + 3.0, w: b.gap, h: 16.0 }, band) }
+        if zoomed && (inside || i > 0 && s.zoom_of[i - 1] == s.zoom_of[i]) { u.paint(nz.ui.kit.Spot { x: b.x - b.gap, y: b.y + 19.5, w: b.gap, h: 2.0 }, nz.ui.kit.ACCENT.fade(0.6)) }
+    }
+    if s.editing is .Some(x) && x.at == i { return }
+    let quiet = nz.ui.kit.MUTED
+    if !wraps(t) { chip(mut u, t, b, selected, playing, over); return }
+    let box = nz.ui.kit.Spot { x: b.x, y: b.y + 3.0, w: b.w, h: 16.0 }
+    let words = t.text[b.from..b.to]
+    let key = if t.kind is .Word { key_of(s, i) } else { "" }
+    let ink = nz.ui.kit.FG.fade(0.9)
+    let fill = nz.ui.kit.CLEAR
+    if t.kind is .Cut { ink = if selected { nz.ui.kit.FG } else { quiet } }
+    if selected {
+        fill = band
+        if t.kind is .Word { ink = nz.ui.kit.FG }
+        if playing { fill = nz.ui.kit.ACCENT; ink = nz.ui.kit.black(1.0) }
+    } else {
+        if over { fill = nz.ui.kit.RAISED }
+        if playing { ink = nz.ui.kit.ACCENT }
+    }
+    let line: Option<nz.ui.kit.Ink> = .None
+    if key != "" {
+        let color = nz.ui.kit.Ink.from_hex(key) ?? nz.ui.kit.FG
+        if selected && playing { fill = color; ink = if nz.ui.keywords.black_on_key(key) { nz.ui.kit.black(1.0) } else { nz.ui.kit.white(1.0) } }
+        else if !playing { if nz.ui.keywords.key_as_text(key) { ink = color } else { line = .Some(if nz.ui.keywords.key_line(key) is .Some(_) { color } else { ink }) } }
+    }
+    if fill.a > 0.0 {
+        let square = selected && (i != lo || i != hi)
+        u.paint(box, fill, radius: if square { 0.0 } else { 2.0 })
+    }
+    if zoomed { u.paint(nz.ui.kit.Spot { x: b.x, y: b.y + 19.5, w: b.w, h: 2.0 }, nz.ui.kit.ACCENT.fade(0.6)) }
+    else if line is .Some(c) { u.paint(nz.ui.kit.Spot { x: b.x, y: b.y + 19.5, w: b.w, h: 2.0 }, c) }
+    else if t.original is .Some(_) { let x: f32 = 0.0; while x + 1.0 <= b.w { u.paint(nz.ui.kit.Spot { x: b.x + x, y: b.y + 18.5, w: 1.0, h: 1.0 }, quiet); x += 2.0 } }
+    u.write(nz.ui.kit.Spot { x: b.x, y: b.y, w: b.w + 3.0, h: LINE }, words, nz.ui.kit.Type { ink, ..WORDS })
+    if t.kind is .Cut {
+        let from = if inside && b.gap > 0.0 { b.x - b.gap } else { b.x }
+        u.paint(nz.ui.kit.Spot { x: from, y: b.y + BASE - 5.0, w: b.x + b.w - from, h: 1.0 }, ink)
+    }
+}
+
+/// A pause, a hesitation or what a cut without words took out, by its length.
+priv fn chip(mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.ui.transcript.Token, b: Bit, selected: bool, playing: bool, over: bool) {
+    let box = nz.ui.kit.Spot { x: b.x, y: b.y + 4.0, w: b.w, h: 15.5 }
+    let cut = t.kind is .Cut
+    let hesitates = t.kind is .Hesitation || t.cut is .Some(c) && c.kind is .Hesitation
+    let ink = if selected { if playing { nz.ui.kit.black(1.0) } else { nz.ui.kit.FG } } else if playing { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }
+    let bare = cut || hesitates
+    let fill = if selected { if playing { nz.ui.kit.ACCENT } else { nz.ui.kit.ACCENT.fade(0.3) } } else if bare { if over { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR } } else if over { nz.ui.kit.LINE } else { nz.ui.kit.RAISED }
+    let edge = if !bare || selected { nz.ui.kit.CLEAR } else if cut { nz.ui.kit.white(0.15) } else { nz.ui.kit.white(0.25) }
+    if fill.a > 0.0 || edge.a > 0.0 && !hesitates { u.paint(box, fill, radius: 4.0, line: if hesitates { nz.ui.kit.CLEAR } else { edge }) }
+    if hesitates && edge.a > 0.0 { u.dashes(box, 4.0, edge) }
+    let x = b.x + (if bare { 5.0f32 } else { 4.0 })
+    if t.kind is .Sped { u.glyph(x, b.y + 6.0, nz.ui.icons.GAUGE, size: 11.0, ink: ink) }
+    let from = if t.kind is .Sped { x + 13.0 } else { x }
+    let text = chip_text(t)
+    let wide = b.x + b.w - from
+    u.write(nz.ui.kit.Spot { x: from, y: b.y + SMALLER, w: wide, h: LINE }, text, nz.ui.kit.Type { ink, ..CHIP })
+    if cut { u.paint(nz.ui.kit.Spot { x: b.x + 5.0, y: b.y + BASE - 4.5, w: b.w - 10.0, h: 1.0 }, ink) }
+}
+
+/// A sentence said more than once has a radio button for each take, which keeps it and cuts the others. The take that stays
+/// is checked, or until the others are cut the best one.
+priv fn takes(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, top: f32, end: f32) {
+    let .Some(v) = e.screens.speech.view else { return }
+    let blocked = nz.ui.panel.transcript.blocker(e)
+    for c in l.choices {
+        if c.y < top || c.y > end || c.g >= v.takes.len() { continue }
+        let group: view nz.mcp.takes.TakeGroup = v.takes[c.g]
+        if c.k >= group.takes.len() { continue }
+        let (n, best, stays) = (group.takes.len(), c.k == group.best, group.kept == .Some(c.k))
+        let checked = c.k == (group.kept ?? group.best)
+        let issues = nz.ui.transcript.take_issues(group.takes[c.k])
+        let name = "Take ${c.k + 1} of $n${if best { ", best: ${group.why}" } else if issues != "" { ", $issues" } else { "" }}"
+        let msg: nz.ui.Msg = if stays { .Do(.Nothing) } else { nz.ui.cutting.me(.Take { in_view: nz.ui.cutting.Seen { key: v.takes_key.clone(), ..nz.ui.cutting.seen(v) }, g: c.g, k: c.k, of: n }) }
+        u.put("take-${c.g}-${c.k}-at", nz.ui.kit.Spot { x: c.x, y: c.y, w: 14.0, h: 14.0 }, nz.ui.kit.Lay {}) { mut u =>
+            let over = u.is_over("take-${c.g}-${c.k}")
+            let lay = nz.ui.kit.Lay { w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, line: if checked { nz.ui.kit.ACCENT } else if over { nz.ui.kit.MUTED } else { nz.ui.kit.SUBTLE }, line_w: if checked { 4.0 } else { 1.5 } }
+            u.press("take-${c.g}-${c.k}", name, lay, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(checked), space: true, off: blocked.clone(), tip: if stays { "This take stays" } else { "Keep take ${c.k + 1} of $n and cut the others" } }, move msg) { mut u => () }
+        }
+    }
+}
+
+/// The word being corrected, in place: Enter or leaving the field saves, Esc cancels.
+priv fn word_field(mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: Editing, b: Bit) {
+    u.put("transcript-field", nz.ui.kit.Spot { x: b.x + 2.0, y: b.y + 2.0, w: b.w - 4.0, h: 18.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.RAISED, radius: 2.0 }) { mut u =>
+        u.field("transcript-word", "Correct “${x.shown}”", x.text, nz.ui.kit.FieldLook { bare: true, whole: true, h: 18.0, pad: nz.ui.kit.Edges { left: 2.0, right: 2.0 } }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Done { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.Done { keep: false }))]) { text => me(.Type { text: text.clone() }) }
+        u.on_leave("transcript-word", me(.Done { keep: true }))
+        if x.fresh {
+            let at = x.at
+            u.touch("transcript-third", nz.ui.kit.Lay { w: .Fill, h: .Fill }) { t => if t.kind is .Down { clicks } && clicks == 3 { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Sentence { at: .Some(at) })) } else { .No } }
+        }
+    }
+}
+
+/// What the selection is, and what can be done with it. Toasts stand over it, so an Undo toast never covers Delete.
+priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, lo: u64, hi: u64, list: f32) {
+    let s: view State = e.screens.transcript_text
+    if u.place_of("transcript-bar") is .Some(r) { if r.h != e.library_foot { u.tell(nz.ui.panel.library.me(.Foot { h: r.h })) } }
+    let uncut: Vec<nz.ui.transcript.Token> = []
+    for i in lo..=hi { if !(s.tokens[i].kind is .Cut) { uncut.push(s.tokens[i].clone()) } }
+    let cuts = struck(e)
+    let (words, all) = under(e)
+    let captioned = s.captions.any({ c => !c.is_empty() })
+    let blocked = nz.ui.panel.transcript.blocker(e)
+    let us: i64 = 0
+    for c in cuts { us += c.duration_us }
+    if uncut.len() > 0 { us = uncut[uncut.len() - 1].end_us - uncut[0].start_us }
+    let parts: Vec<str> = []
+    if uncut.len() > 0 { parts.push(nz.ui.transcript.token_counts(uncut)) }
+    if cuts.len() > 0 { parts.push(nz.ui.transcript.cut_count(cuts.len(), nz.ui.transcript.one_kind(cuts))) }
+    let summary = "${std.text.join(parts, ", ")} · ${length(us)}"
+    // The line on how to select more shows only while the text keeps two lines beside it, counted with the line, so it does
+    // not come and go.
+    let had = u.place_of("transcript-hint") is .Some(_)
+    let hinted = lo == hi && (list == 0.0 || list - (if had { 0.0 } else { HINT }) >= ROOM)
+    u.col("transcript-bar", w: .Fill, fill: nz.ui.kit.PANEL) { mut u =>
+        u.shape("transcript-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        u.col("in", w: .Fill, pad: nz.ui.kit.pad(14.0, 8.0)) { mut u =>
+            if hinted { u.col("hint", w: .Fill, pad: nz.ui.kit.Edges { bottom: 6.0 }) { mut u => u.label("Drag or Shift-click to select more words", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Cut); u.tip(MORE) } }
+            u.row("actions", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.label(summary, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
+                u.tip(if lo == hi { MORE } else { summary })
+                if cuts.len() > 0 { u.button("restore-words", "Restore", me(.Restore), h: 28.0, side: .Some(10.0), icon: .Some(nz.ui.icons.ROTATE_CCW), icon_size: 14.0, tip: "Bring the struck-through words back onto the timeline (R)") }
+                if captioned && uncut.len() > 0 { key_button(mut u, words, all) }
+                if uncut.len() > 0 { u.button("delete-words", "Delete", me(.Delete), look: .Danger, h: 28.0, icon: .Some(nz.ui.icons.TRASH_2), icon_size: 14.0, off: blocked, tip: "Cut from the timeline (Delete)") }
+            }
+        }
+        if hinted { u.stack("transcript-hint", w: .Fill, h: .Px(0.0)) { mut u => () } }
+    }
+}
+
+/// Pressed, it is tinted in the key word colour with a line inside it, as a chosen chip, its label in that colour when it reads.
+priv fn key_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, words: Vec<nz.ui.keywords.WordRef>, all: bool) {
+    let off: Option<str> = if words.is_empty() { .Some("No caption shows these words") } else { .None }
+    if !all { u.button("key-word", "Key word", me(.KeyWord), h: 28.0, side: .Some(10.0), off: off, tip: "Show as key words in the captions (K)"); return }
+    let color = nz.ui.kit.Ink.from_hex(words[0].color) ?? nz.ui.kit.FG
+    u.press("key-word", "Key word", nz.ui.kit.Lay { h: .Px(28.0), w: .Hug, radius: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: color.fade(0.18), line: color.fade(0.5) }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(true), tip: "Show plain in the captions (K)" }, me(.KeyWord)) { mut u =>
+        u.label("Key word", weight: .Medium, ink: if nz.ui.keywords.key_as_text(words[0].color) { color } else { nz.ui.kit.FG })
+    }
+}

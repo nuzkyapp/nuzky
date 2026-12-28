@@ -1,0 +1,22 @@
+namespace nz.app.recap
+
+priv fn said(run_id: str) -> nz.app.api.Event { .AgentTool { name: run_id.clone() } }
+
+test "an older count done last says nothing" {
+    provide { nz.app.Bench } {
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let inbox = nz.app.Inbox.new()?
+        defer nz.app.Inbox.release(move inbox)
+        let events = inbox.events()
+        defer nz.app.Events.release(move events)
+        let (first, other) = (Count.start(state, "counted-run"), Count.start(state, "another-run"))
+        let second = Count.start(state, "counted-run")
+        second.tell(state, events, said("second"))
+        first.tell(state, events, said("first"))
+        other.tell(state, events, said("other"))
+        let heard: Vec<str> = []
+        for event in inbox.take() { if event is .AgentTool { name } { heard.push(name.clone()) } }
+        assert heard == ["second", "other"]
+    }
+}

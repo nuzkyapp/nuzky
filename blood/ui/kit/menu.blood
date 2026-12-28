@@ -17,15 +17,17 @@ pub struct MenuItem<M> {
     pub chosen: Option<bool> = .None
     /// The outline of a format in place of an icon, by its width and height.
     pub format: Option<(u32, u32)> = .None
+    /// The shape of a mask in place of an icon.
+    pub mask: Option<nz.model.MaskKind> = .None
     msg: Option<M> = .None
     sub: Vec<MenuItem<M>> = []
     between: bool = false
 }
 
-pub struct ItemSpec { pub icon: Option<Icon> = .None, pub dot: Option<Ink> = .None, pub keys: str = "", pub hint: str = "", pub off: Option<str> = .None, pub danger: bool = false, pub format: Option<(u32, u32)> = .None }
+pub struct ItemSpec { pub icon: Option<Icon> = .None, pub dot: Option<Ink> = .None, pub keys: str = "", pub hint: str = "", pub off: Option<str> = .None, pub danger: bool = false, pub format: Option<(u32, u32)> = .None, pub mask: Option<nz.model.MaskKind> = .None }
 
 pub fn item<M: std.Storable + std.Clone>(label: str, move msg: M, spec: ItemSpec = ItemSpec {}) -> MenuItem<M> {
-    MenuItem<M> { label: label.clone(), icon: spec.icon, dot: spec.dot, keys: spec.keys.clone(), hint: spec.hint.clone(), off: spec.off.clone(), danger: spec.danger, format: spec.format, msg: .Some(move msg) }
+    MenuItem<M> { label: label.clone(), icon: spec.icon, dot: spec.dot, keys: spec.keys.clone(), hint: spec.hint.clone(), off: spec.off.clone(), danger: spec.danger, format: spec.format, mask: spec.mask, msg: .Some(move msg) }
 }
 
 /// One of several, checked when it is the current one.
@@ -67,6 +69,26 @@ fn Ui.opens<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, above: bool) -
     if u.menu_of(id) { return .Own { own: .CloseMenu { back: true } } }
     let r = u.rect_of(id) ?? ui.Rect.zero()
     .Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: r.x, y: if above { r.y - 6.0 } else { r.y + r.h + 6.0 }, above } } }
+}
+
+/// A control drawn by hand that opens a menu under it, their right edges on one line; whether it is open:
+/// `if u.press_menu(..) { .. } { u.menu(..) }`.
+@inline
+pub fn Ui.press_menu<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, body: |mut Ui<M>| -> ()) -> bool {
+    let (open, act) = u.opens_under(key)
+    let how_now = u.under_lock(move how)
+    let s = u.stand(key, how_now.off is .Some(_))
+    let (g, inner) = u.open_control(key, name, lay, s, move how_now, move act)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+    open
+}
+
+fn Ui.opens_under<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> (bool, Act<M>) {
+    let id = u.child_id(key).child("hit")
+    if u.menu_of(id) { return (true, .Own { own: .CloseMenu { back: true } }) }
+    let r = u.rect_of(id) ?? ui.Rect.zero()
+    (false, .Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: r.x + r.w, y: r.y + r.h + 4.0, end: true } } })
 }
 
 /// The menu of the control before it, drawn only while it is open: `if u.opener("ratio", "9:16") { u.menu("Ratio", [..]) }`.
@@ -157,6 +179,7 @@ fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
                     if e.chosen == .Some(true) { u.icon(nz.ui.icons.CHECK, size: 15.0, ink: ACCENT) }
                     else if e.dot is .Some(ink) { u.shape("dot", w: .Px(14.0), h: .Px(14.0), radius: ROUND, fill: ink, line: white(0.18)) }
                     else if e.format is .Some((w, h)) { u.format_shape(w, h, 14.0, MUTED) }
+                    else if e.mask is .Some(kind) { nz.ui.marks.mask(mut u, kind, 16.0, MUTED) }
                     else if e.icon is .Some(icon) { u.icon(icon, size: size, ink: if e.danger { DANGER } else { MUTED }) }
                 }
                 u.words(e.label, Type { ink, fit: .Cut })

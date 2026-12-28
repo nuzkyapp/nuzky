@@ -2,6 +2,8 @@
 /// asking for the model that finds the voice.
 namespace nz.ui.split_sound
 
+pub const PLACE: nz.ui.Place = .Dialog
+
 /// The model is missing: for which clips, and what its download adds up to.
 pub struct Asking { pub clip_ids: Vec<str>, pub size_mb: u64 }
 
@@ -13,8 +15,6 @@ pub struct State {
     pub asking: Option<Asking> = .None
     /// What the last split did, offered for Undo while it is the newest step.
     pub done: Option<nz.ui.Done> = .None
-    /// The clip on its new track, for the timeline to scroll down to.
-    pub shown: Option<str> = .None
     /// Between a click and the job's id, when a second click would start another.
     starting: bool = false
 }
@@ -119,8 +119,19 @@ fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
     if j.status != "done" { return }
     let out = nz.serde.parse(text) catch { std.json.Bad { .. } => return }
     if out.text("sessionEpoch") is .Some(epoch) { if e.epoch() != .Some(epoch.to_owned()) { return } }
-    if out.get("clips") is .Some(clips) { if clips.as_list() is .Some(all) { if all.len() > 1 { if all[1].as_str() is .Some(id) { e.screens.split_sound.shown = .Some(id.to_owned()) } } } }
+    if out.get("clips") is .Some(clips) { if clips.as_list() is .Some(all) { if all.len() > 1 { if all[1].as_str() is .Some(id) { nz.ui.timeline.show_lane(mut e, id) } } } }
     let revision: u64 = if out.get("revision") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
     let step = e.step()
     if step.revision == revision { e.screens.split_sound.done = .Some(nz.ui.Done { step: move step, text: DONE }) } else { e.cmds.toast(DONE, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.split_sound.asking is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(a) = e.screens.split_sound.asking else { return }
+    let asked = nz.ui.download_dialog.Asked {
+        title: "Download the voice separation model?"
+        text: "Nuzky finds the voice with it on this computer, so your sound stays here. It is a one-time download of ${a.size_mb} MB. The sound splits as soon as it is downloaded."
+    }
+    nz.ui.download_dialog.draw_question(e, mut u, "split-sound-model", asked, me(.Answer { download: true }), me(.Answer { download: false }))
 }

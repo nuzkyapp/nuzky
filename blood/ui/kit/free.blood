@@ -239,7 +239,7 @@ pub fn Ui.stop<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, a
     how.size = .Some((at.w, at.h))
     let (g, _) = u.open_hit(key, name, Lay { w: .Px(at.w), h: .Px(at.h) }, s, move how, .Say { msg: move msg })
     let hit = u.v.scope_id().child("hit")
-    if u.mem.focus == hit {
+    if u.mem.focus == hit && !u.mem.captured {
         u.v.on_input { move e =>
             let p: Option<nz.ui.keys.Press> = match e.kind {
                 .Key { key: pressed, .. } => .Some(nz.ui.keys.Press { key: pressed, mods: e.mods })
@@ -310,6 +310,7 @@ pub fn Ui.hold<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     let dead = how_now.off is .Some(_)
     let twice = std.mem.replace(mut how_now.twice, .None)
     let wheel = how_now.wheel
+    let quiet = u.mem.captured
     let s = u.stand(key, dead)
     let (g, ground) = u.open_hit(key, name, lay, s, move how_now, .Say { msg: move msg })
     if !dead {
@@ -321,7 +322,7 @@ pub fn Ui.hold<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     u.v.on_input { move e =>
         let means: Option<M> = match e.kind {
             .Down { button, clicks } => if button == .Right { .Some(menu(e.rect.x + e.x, e.rect.y + e.y)) } else if button == .Left && clicks == 2 && !dead { twice.clone() } else { .None }
-            .Key { key: pressed, .. } => heard(nz.ui.keys.Press { key: pressed, mods: e.mods })
+            .Key { key: pressed, .. } => if quiet { .None } else { heard(nz.ui.keys.Press { key: pressed, mods: e.mods }) }
             .Wheel { dx, dy, precise } => if wheel is .Some(say) { .Some(say(touch_of(e, .Wheel { dx, dy, precise }))) } else { .None }
             _ => .None
         }

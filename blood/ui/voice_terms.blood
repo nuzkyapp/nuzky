@@ -1,0 +1,71 @@
+/// What to know of a voice: how it sounds, what it asks of the computer and its terms.
+namespace nz.ui.voice_terms
+
+/// The name a sample plays under.
+fn sample_id(voice: str) -> str { "voice:$voice" }
+
+pub fn plays(e: nz.ui.Editor, v: nz.app.read_aloud.VoiceInfo) -> bool { nz.ui.sound_preview.plays(e, sample_id(v.id)) }
+
+/// Has a voice say its sample, which comes with Nuzky or is made when a person's own voice is, or stops it.
+pub fn toggle(mut e: nz.ui.Editor, voice: str) {
+    let id = sample_id(voice)
+    if nz.ui.sound_preview.plays(e, id) { nz.ui.sound_preview.stop(mut e); return }
+    nz.ui.sound_preview.play(mut e, id, .VoiceSample { voice: voice.clone(), id: id.clone() })
+}
+
+/// A sample never plays on beside the name of another voice.
+pub fn stop_sample(mut e: nz.ui.Editor) { if e.screens.sound_preview.playing is .Some(id) { if id.starts_with(sample_id("")) { nz.ui.sound_preview.stop(mut e) } } }
+
+priv fn says(e: nz.ui.Editor, v: nz.app.read_aloud.VoiceInfo) -> str { if plays(e, v) { "Stop the sample of ${v.name}" } else { "Play a sample of ${v.name}" } }
+
+priv fn sign(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, on: bool, ink: nz.ui.kit.Ink, playing: nz.ui.kit.Ink) {
+    if on && e.screens.sound_preview.loading { u.spinner(14.0, ink) } else if on { u.solid_icon(nz.ui.icons.SQUARE, 11.0, playing) } else { u.solid_icon(nz.ui.icons.PLAY, 13.0, ink) }
+}
+
+/// The round button before a voice's name.
+pub fn sample(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, v: nz.app.read_aloud.VoiceInfo) {
+    let (on, over) = (plays(e, v), u.is_over(key))
+    let ink = if over { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) }
+    let fill = if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }
+    u.press(key, says(e, v), nz.ui.kit.Lay { w: .Px(32.0), h: .Px(32.0), radius: 8.0, align: .Center, justify: .Center, fill }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: says(e, v), ring: -2.0 }, nz.ui.read_aloud.me(.Sample { voice: v.id.clone() })) { mut u => sign(e, mut u, on, ink, nz.ui.kit.ACCENT) }
+}
+
+/// What the natural voices ask of the computer, said before anything is downloaded.
+pub fn needs_of(v: nz.app.read_aloud.VoiceInfo) -> str { "While one reads, it uses about ${nz.ui.numbers.megabytes(v.memory_mb.to_f64()).replace(".0", "")} of memory, so close other large apps." }
+
+/// What to know of a voice before it is downloaded: what to expect, how it sounds, and its terms. `failed`: the browser did
+/// not open the licence at this address, and `copied` whether the address was copied since.
+pub fn details(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.read_aloud.VoiceInfo, failed: Option<str>, copied: bool) {
+    let quiet = nz.ui.kit.FG.fade(0.85)
+    let body = nz.ui.kit.Type { line: 19.5, ink: quiet, fit: .Wrap }
+    let small = nz.ui.kit.Type { size: 12.0, line: 18.0, ink: quiet, fit: .Wrap }
+    u.col("voice-details", w: .Fill, gap: 12.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+        if v.natural { u.label("While one reads, it uses about ${std.f64.round(v.memory_mb.to_f64() / 1000.0).to_i64()} GB of memory, so close other large apps.", body) }
+        if v.caution is .Some(text) { u.label(text, body) }
+        let on = plays(e, v)
+        u.drawn_button("hear-voice", says(e, v), nz.ui.read_aloud.me(.Sample { voice: v.id.clone() }), h: 28.0, side: .Some(10.0)) { mut u =>
+            sign(e, mut u, on, nz.ui.kit.FG, nz.ui.kit.FG)
+            u.label(if on { "Stop" } else { "Hear ${v.name}" }, size: 12.0, weight: .Medium)
+        }
+        if v.terms is .Some(t) {
+            u.col("terms", w: .Fill) { mut u =>
+                u.label("Terms of this voice", nz.ui.kit.Type { weight: .Medium, ink: nz.ui.kit.FG, ..small })
+                u.shape("g1", w: .Fill, h: .Px(2.0))
+                u.label("${t.duty} What it says is your responsibility.", small)
+                u.shape("g2", w: .Fill, h: .Px(8.0))
+                u.label("Never use it for:", small)
+                u.shape("g3", w: .Fill, h: .Px(2.0))
+                for i in 0..t.forbidden.len() {
+                    u.row("use-$i", w: .Fill) { mut u =>
+                        u.row("dot", w: .Px(16.0), h: .Px(18.0), align: .Center, justify: .Center) { mut u => u.shape("", w: .Px(4.0), h: .Px(4.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.MUTED) }
+                        u.label(t.forbidden[i], small)
+                    }
+                }
+                u.shape("g4", w: .Fill, h: .Px(8.0))
+                u.label("This is a summary. What counts is the ${t.name} licence.", small)
+                u.link("voice-licence", "${t.name} licence", nz.ui.read_aloud.me(.Licence { inside: true }), weight: .Medium)
+                if failed is .Some(url) { nz.ui.web_page.failed(mut u, url, copied, nz.ui.read_aloud.me(.CopyLicence { url: url.clone() })) }
+            }
+        }
+    }
+}

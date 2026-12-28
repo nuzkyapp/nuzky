@@ -28,7 +28,7 @@ pub fn heard_clips(project: nz.model.Project) -> Vec<view nz.model.Clip> from { 
 }
 
 fn check_cancel(cancel: std.sync.Atomic<bool>) -> () fails { nz.engine.Error } {
-    if cancel.load(.Relaxed) { fail nz.engine.Error.new("CANCELLED: export cancelled") }
+    if cancel.load(.Relaxed) { fail stopped() }
 }
 
 /// Writes `out` through a temporary `.nuzky-part-*` file beside it with the extension `ext`, so rename stays on the same

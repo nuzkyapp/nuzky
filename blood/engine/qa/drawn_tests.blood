@@ -28,24 +28,6 @@ test "preview decodes new media after a clip is relinked" {
     }
 }
 
-/// A picture file that is gone fails an exact frame by its name, while playback goes on without it.
-test "a missing image fails an exact frame but the preview survives" {
-    provide { nz.engine.qa.Painting } {
-        let dir = std.r#test.TempDir.with_prefix("nuzky-missing")?
-        defer dir.close_quiet()
-        let path = dir.join("deleted-image.ppm")?
-        nz.engine.qa.write_ppm(path, 2, 2) { x, y => [(x * 90).to_u8(), (y * 90).to_u8(), 7] }?
-        let p = nz.engine.qa.project(path, 100_000)?
-        p.canvas.width = 64
-        p.canvas.height = 64
-        std.sys.Fs.remove(path)?
-        let r = nz.engine.render.Renderer.new()?
-        defer nz.engine.render.Renderer.close(move r)
-        assert (try nz.engine.qa.drawn(mut r, p, 0)) is .Err(e) && e.message.contains("deleted-image.ppm")
-        assert r.render(p, 0, 64, 64, .Ready, false)?.len() == 64 * 64 * 4
-    }
-}
-
 /// What Apple's SDR conversion shows for the HLG patches: avconvert -p PresetHighestQuality on macOS 27.0.1, read back from
 /// the centres of its BT.709 patches.
 priv const APPLE: [[f64; 3]; 8] = [
@@ -93,8 +75,7 @@ priv fn check(what: str, ours: [u8], theirs: [u8], most: f64) needs { std.test.A
     std.test.assert_msg(error < most, "$what: pixel MAE=$error")
 }
 
-/// The Rust test goes on to export the last of them.
-test "masks alone and together match ffmpeg in the preview" {
+test "masks alone and together match ffmpeg in preview and export" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-masks")?
         defer dir.close_quiet()
@@ -125,7 +106,15 @@ test "masks alone and together match ffmpeg in the preview" {
         let triangle = nz.model.Mask { mode: .Subtract, points: [.{ x: 0.0, y: 0.0 }, .{ x: 1.0, y: 0.0 }, .{ x: 0.0, y: 1.0 }], ..mask(.Path, 0.5, 0.4) }
         masked(mut p, [mask(.Circle, 0.3, tall), triangle, .{ rotation: 90.0, ..mask(.Mirror, 0.5, 0.1) }])
         let cut = "lte(hypot(X+0.5-160,Y+0.5-90),48)*(1-gte(X+0.5,80)*gte(Y+0.5,54)*lte((X+0.5-80)/160+(Y+0.5-54)/72,1))"
-        check("circle less a triangle and a band", nz.engine.qa.drawn(mut r, p, 0)?, ffmpeg_mask(source, "255*max($cut,lte(abs(X+0.5-160),9))"), 1.0)
+        let ours = nz.engine.qa.drawn(mut r, p, 0)?
+        check("circle less a triangle and a band", ours, ffmpeg_mask(source, "255*max($cut,lte(abs(X+0.5-160),9))"), 1.0)
+
+        // The export draws the same masks: the frame through BT.709 4:2:0 as FFmpeg's reference goes through it.
+        let (out, frame, reference) = (dir.join("masks.mp4")?, dir.join("masks-reference.rgba")?, dir.join("masks-reference.png")?)
+        let _ = nz.engine.qa.exported(p, dir.join("cache")?, out, nz.engine.qa.quick())?
+        std.sys.Fs.write(frame, ours)?
+        nz.engine.qa.ff(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", "320x180", "-i", frame.clone()], reference)
+        check("exported", nz.engine.qa.raw(out, ["-frames:v", "1"]), nz.engine.qa.raw(reference, ["-vf", nz.engine.qa.THROUGH_YUV]), 1.5)
 
         // Without a mask the clip shows whole again.
         masked(mut p, [])

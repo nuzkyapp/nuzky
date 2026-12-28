@@ -1,5 +1,8 @@
 namespace nz.ui.numbers
 
+/// A number of megabytes as people read a size: "115 MB", "7.5 GB".
+pub fn megabytes(mb: f64) -> str { if mb >= 1000.0 { "${fixed(mb / 1000.0, 1)} GB" } else { "${std.f64.round(mb).to_i64()} MB" } }
+
 /// Accepts "12,5", "50 %" and "-3" alike; NaN for what is no number.
 pub fn parse(s: str) -> f64 {
     let out = ""

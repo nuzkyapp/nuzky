@@ -1,6 +1,6 @@
 /// Person mattes with a stand-in for the person model: a white square moving fast over black is the person. A phone-style
 /// file (HEVC stored sideways with a rotation, uneven frame times) shows whether each frame gets its own matte the right
-/// way round, and a cut-up timeline whether exactly the chunks clips show are made. The Rust tests also export with them.
+/// way round, and a cut-up timeline whether exactly the chunks clips show are made.
 namespace nz.engine.qa.matte
 
 /// Bright cells in the left half of the upright picture are the person, so a picture the model gets the wrong way round, or
@@ -84,6 +84,9 @@ test "every frame of a turned phone video gets its own matte" {
         defer nz.engine.render.Renderer.close(move preview)
         assert (try nz.engine.qa.drawn(mut strict, project, 0)) is .Err(e) && e.message.starts_with("MATTE_MISSING")
         assert wrong_pixels(nz.engine.qa.drawn(mut preview, project, 0)?, xs[0]) > 1000
+        let out = dir.join("out.mp4")?
+        assert nz.engine.qa.export_refusal(project, cache, out, .{}).starts_with("MATTE_MISSING")
+        assert !std.sys.Fs.exists(out)? && nz.engine.qa.parts_in(dir.path())?.is_empty()
         prepare(cache, project)?
         assert nz.engine.matte.missing(cache, project).is_empty() && nz.engine.matte.prepared(cache, project)
         assert times.len() >= 50 && times.len() == xs.len()
@@ -101,6 +104,15 @@ test "every frame of a turned phone video gets its own matte" {
         let small: Vec<u8> = []
         for y in 0..640u64 { for x in 0..360u64 { small.push_bytes(big.view_of()[(y * 2 * 720 + x * 2) * 4..(y * 2 * 720 + x * 2) * 4 + 4]) } }
         assert wrong_pixels(small, xs[11]) == 0
+
+        // The export has the background on the frame it shows: at each time the source frame at or before it.
+        let _ = nz.engine.qa.exported(project, cache, out, .{})?
+        let (frames, written) = (nz.engine.qa.raw(out, ["-vf", "scale=360:640"]), nz.engine.qa.pts(out))
+        for k in [5u64, 40, 77] {
+            let wrong = wrong_pixels(nz.engine.qa.nth(frames, k, 360 * 640 * 4), xs[shown(times, written[k])])
+            // H.264 rings a little around the square's sharp corners.
+            std.test.assert_msg(wrong < 40, "export frame $k: $wrong wrong pixels")
+        }
     }
 }
 

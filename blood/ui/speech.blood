@@ -15,13 +15,15 @@ pub const BUSY: str = "Wait for speech recognition to finish"
 
 /// The models the app downloads, smallest first.
 priv const MODELS: [str; 3] = ["base", "small", "large-v3-turbo-q5_0"]
-priv const PAUSE_SPEEDS: [f64; 4] = [2.0, 3.0, 4.0, 6.0]
+/// How many times faster pauses can play instead of being cut.
+pub const PAUSE_SPEEDS: [f64; 4] = [2.0, 3.0, 4.0, 6.0]
 priv const DEFAULT_CUT_LEVEL: u8 = 3
 
 priv const LANGUAGE_KEY: str = "nuzky.speechLanguage"
 /// Where versions before 23 Dec 2026 kept the pick, which now stays in Nuzky's data folder for agents too.
 priv const OLD_MODEL_KEY: str = "nuzky.speechModel"
 priv const PAUSE_SPEED_KEY: str = "nuzky.pauseSpeed"
+priv const SHOW_CUTS_KEY: str = "nuzky.showCuts"
 
 /// What recognition was asked for: captions in a look, over some clips or the whole video, or the transcript, of every heard
 /// file with `refresh`. `any_model` goes on with a model that writes nonsense in the language heard.
@@ -49,8 +51,16 @@ pub struct State {
     pub missing_mb: Option<u32> = .None
     /// The language the captions' speech was recognised in, by code.
     pub spoken: Option<str> = .None
+    /// The step of the slider from Natural (1) to Aggressive (5) the transcript's pauses and cuts follow, and where it comes from.
     pub cut_level: Option<u8> = .None
+    pub cut_source: Option<nz.mcp.cut_level.CutLevelSource> = .None
+    /// Removing pauses plays them this many times faster instead; None cuts them.
     pub pause_speed: Option<f64> = .None
+    /// Cut words stay in the transcript, struck through.
+    pub show_cuts: bool = true
+    /// The words the running recognition has found so far, in timeline order, and in which timeline.
+    pub heard: Vec<nz.app.speech.HeardWord> = []
+    heard_in: str = ""
     /// The timeline's speech as last read for the open project, or why it could not be.
     pub view: Option<nz.app.transcript.TranscriptView> = .None
     pub view_error: Option<str> = .None
@@ -60,6 +70,8 @@ pub struct State {
     picks: u64 = 0
     saving: u64 = 0
     unsaved: bool = false
+    /// Moves of the slider that are still being saved: a step read meanwhile is older than they are.
+    levels: u64 = 0
     held: Vec<Wanted> = []
     /// What each job was asked for and in which project, so Try again repeats it there.
     asked: Vec<(str, Wanted, str)> = []
@@ -88,6 +100,12 @@ pub enum Msg {
     Weak { job: str, message: str }
     Level
     View { at: str }
+    /// How tight the cuts are, kept for every project; `before` is where the step before came from.
+    SetLevel { level: u8 }
+    LevelKept { before: Option<nz.mcp.cut_level.CutLevelSource> }
+    /// Cuts pauses (None) or speeds them up, for every project.
+    PauseSpeed { speed: Option<f64> }
+    ShowCuts { on: bool }
 }
 
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Speech(m)) }
@@ -221,7 +239,27 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             if move again is .Some(what) { what.any_model = what.any_model || any_model; start(mut e, move what) }
         }
         .UseModel { id, job } => { set_model(mut e, id); update(mut e, .Retry { job, any_model: false }) }
+        .SetLevel { level } => {
+            let (now, before) = (e.screens.speech.cut_level, e.screens.speech.cut_source)
+            if now == .Some(level) && before == .Some(.Chosen) { return }
+            e.screens.speech.cut_level = .Some(level)
+            e.screens.speech.cut_source = .Some(.Chosen)
+            e.screens.speech.levels += 1
+            e.ask_app(.SetCutLevel { level }, me(.LevelKept { before }))
+            read_view(mut e)
+        }
+        .PauseSpeed { speed } => {
+            e.stored.set(PAUSE_SPEED_KEY, if speed is .Some(x) { nz.ui.numbers.short(x, 0) } else { "cut" })
+            e.screens.speech.pause_speed = speed
+            read_view(mut e)
+        }
+        .ShowCuts { on } => {
+            e.stored.set(SHOW_CUTS_KEY, if on { "1" } else { "0" })
+            e.screens.speech.show_cuts = on
+            nz.ui.transcript_text.follow(mut e)
+        }
         .Go { what } => {
+            e.screens.speech.heard = []
             let q: view State = e.screens.speech
             let (model, language) = (q.model.clone(), q.language.clone())
             let w = what.view().to_owned()
@@ -267,9 +305,17 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             _ => ()
         }
         .Weak { job, message } => offer_better(mut e, job, message, if move answer is .SpeechModels(all) { all } else { [] })
-        .Level => match move answer {
-            .CutLevel(l) => { e.screens.speech.cut_level = .Some(l.level); read_view(mut e) }
-            _ => if e.screens.speech.cut_level is .None { e.screens.speech.cut_level = .Some(DEFAULT_CUT_LEVEL); read_view(mut e) }
+        .Level => {
+            if e.screens.speech.levels > 0 { return }
+            match move answer {
+                .CutLevel(l) => { e.screens.speech.cut_level = .Some(l.level); e.screens.speech.cut_source = .Some(l.source) }
+                _ => if e.screens.speech.cut_level is .None { e.screens.speech.cut_level = .Some(DEFAULT_CUT_LEVEL); e.screens.speech.cut_source = .Some(.Default) }
+            }
+            read_view(mut e)
+        }
+        .LevelKept { before } => {
+            if e.screens.speech.levels > 0 { e.screens.speech.levels -= 1 }
+            if answer is .Failed { message } { e.screens.speech.cut_source = before; e.say_error("Couldn't keep how tight cuts are for next time: ${nz.ui.plain.text(message)}") }
         }
         .View { at } => {
             e.screens.speech.reading = .None
@@ -277,10 +323,15 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             if here {
                 e.screens.speech.viewed = at
                 match move answer {
-                    .TranscriptView(v) => { e.screens.speech.view = .Some(v); e.screens.speech.view_error = .None }
+                    .TranscriptView(v) => {
+                        e.screens.speech.view_error = .None
+                        let same = e.screens.speech.view is .Some(old) && old == v
+                        if !same { e.screens.speech.view = .Some(v) }
+                    }
                     .Failed { message } => { e.screens.speech.view = .None; e.screens.speech.view_error = .Some(nz.ui.plain.text(message)) }
                     _ => ()
                 }
+                nz.ui.transcript_text.follow(mut e)
             }
             read_view(mut e)
         }
@@ -348,6 +399,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Started => {
             if e.stored.text(LANGUAGE_KEY) is .Some(kept) { for (code, _) in LANGUAGES { if code == kept { e.screens.speech.language = code.clone(); e.ask(.PickSpeechLanguage { language: code.clone() }) } } }
             if e.stored.text(PAUSE_SPEED_KEY) is .Some(kept) { let v = nz.ui.numbers.parse(kept); for s in PAUSE_SPEEDS { if s == v { e.screens.speech.pause_speed = .Some(v) } } }
+            e.screens.speech.show_cuts = e.stored.text(SHOW_CUTS_KEY) != .Some("0")
             follow(mut e, .None)
             e.ask_app(.CutLevel, me(.Level))
         }
@@ -355,6 +407,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
             e.screens.speech.view = .None
             e.screens.speech.view_error = .None
             e.screens.speech.viewed = ""
+            e.screens.speech.heard = []
             e.screens.speech.spoken = .None
             for a in e.screens.speech.asked { e.cmds.retract("speech-retry:${a.0}") }
             follow_selection(mut e, true)
@@ -373,8 +426,25 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Event(what) => match what {
             .TranscriptsChanged | .AudioReady { .. } => { e.screens.speech.stored += 1; e.ask_for(.SpeechLanguage, me(.Spoken)); read_view(mut e) }
             .CutLevelChanged => e.ask_app(.CutLevel, me(.Level))
+            .SpeechHeard { words } => hear(mut e, words)
             _ => ()
         }
         _ => ()
     }
 }
+
+/// The next file may play before the one read so far, and one file in several places.
+priv fn hear(mut e: nz.ui.Editor, said: nz.app.speech.HeardWords) {
+    if said.session_epoch != (e.epoch() ?? "") { return }
+    if e.screens.speech.heard_in != said.timeline_id { e.screens.speech.heard = [] }
+    e.screens.speech.heard_in = said.timeline_id.clone()
+    for w in said.words {
+        let at = e.screens.speech.heard.len()
+        while at > 0 && e.screens.speech.heard[at - 1].start_us > w.start_us { at -= 1 }
+        e.screens.speech.heard.push(w.clone())
+        for k in at + 1..e.screens.speech.heard.len() { let i = e.screens.speech.heard.len() + at - k; e.screens.speech.heard.swap(i, i - 1) }
+    }
+}
+
+/// Whether words of the running recognition were found in the open timeline.
+pub fn hears(e: nz.ui.Editor) -> bool { e.screens.speech.heard.len() > 0 && e.snap is .Some(s) && nz.ui.timeline_views.open_id(s) == e.screens.speech.heard_in }

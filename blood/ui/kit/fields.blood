@@ -94,7 +94,7 @@ pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
     u.dimmed(dead)
     let (g, hit, style, font) = u.open_field(key, name, value, look, off)
     let f = u.held(hit, value)
-    f.read_only = dead
+    f.read_only = dead || u.mem.captured
     if look.whole && !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: value.clone(), whole: true }) }
     else if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: value.clone(), whole: false }) }
     let spec = ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }
@@ -107,6 +107,7 @@ pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
     u.name_field(name)
     if dead { u.v.describe(ui.DISABLED, "") }
     for k in move keys {
+        if u.mem.captured { break }
         let Key { key: pressed, shift, act } = move k
         u.v.on_key(pressed, ui.Mods { shift }, move act)
     }
@@ -189,7 +190,7 @@ pub fn Ui.number<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
     u.dimmed(dead && !look.bare)
     let (g, _, style, font) = u.open_field(key, name, shown, look, off)
     let f = u.held(hit, shown)
-    f.read_only = dead
+    f.read_only = dead || u.mem.captured
     if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: move rest, whole: true }) }
     u.v.text_field("hit", "", f, ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }) { move change =>
         let next = f.clone()
@@ -200,6 +201,7 @@ pub fn Ui.number<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
     if dead { u.v.describe(ui.DISABLED, "") }
     if !dead {
         for k in move keys {
+            if u.mem.captured { break }
             let Key { key: pressed, shift, act } = move k
             u.v.on_key(pressed, ui.Mods { shift }, move act)
         }
