@@ -142,8 +142,8 @@ def old_and_damaged():
         app.sees("Old trip", "Made next year", "Needs a newer Nuzky", "Damaged file")
         file = folder / "old.nuzky"
         before = file.read_bytes()
-        app.open(file)
-        app.at_work(app.until("the old project", lambda s: s["page"] == "editor" and s["snapshot"]["path"] == str(file)))
+        app.path = file
+        app.reopen()
         assert file.read_bytes() == before
         app.fill("project-name", "Old trip, edited")
         app.until("the name", lambda s: s["snapshot"]["project"]["name"] == "Old trip, edited")
@@ -168,8 +168,7 @@ def after_a_restart():
         time.sleep(1.5)
         app.leave()
         app.again()
-        app.open(app.path)
-        app.at_work(app.until("the project", lambda s: s["page"] == "editor" and s["snapshot"]["path"] == str(app.path)))
+        app.reopen()
         s = app.until("the place it was left at", lambda s: s["timeUs"] == 2 * SECOND)
         assert s["snapshot"]["project"]["canvas"]["height"] == 1920 and len(clips(s)) == 2
         assert [(t["height"], t["clips"]) for t in s["snapshot"]["timelines"]] == [(1080, 1), (1920, 2)], s["snapshot"]["timelines"]

@@ -65,13 +65,13 @@ def motion_graphic():
         plain = app.picture()
         app.saved()
         with Agent(app) as agent, agent.run("Add a lower third") as run:
-            made = agent.call("apply_edits", run_id=run, request_id="add", edits=[{"type": "addGraphic", "startUs": SECOND, "durationUs": 5 * SECOND, "scene": LOWER_THIRD}])["created"][0]
+            made = agent.call("apply_edits", run_id=run, request_id="add", edits=[{"type": "addGraphic", "startUs": SECOND, "durationUs": 5 * SECOND, "scene": LOWER_THIRD}])["created"][0][0]
             agent.call("apply_edits", run_id=run, request_id="count", edits=[{"type": "addGraphic", "startUs": 7 * SECOND, "durationUs": 5 * SECOND, "scene": GUIDE_COUNTER, "values": {"count": 98765}, "cues": [{"name": "twelve", "timeUs": 7_500_000}]}])
         app.until("the graphic", lambda s: any(c["id"] == made for c in clips(s)) and not s["snapshot"]["openRunLabel"])
-        shown = app.picture()
         corner, rest = (0, 0.7, 0.45, 1), (0.5, 0, 1, 0.6)
-        assert changed(plain, shown, corner) > 0.1 and changed(plain, shown, rest) < 0.01
-        app.click(f"clip-{made}")
+        shown = app.becomes(lambda p: changed(plain, p, corner) > 0.1, "the lower third")
+        assert changed(plain, shown, rest) < 0.01
+        app.pick(made)
         app.sees("Name", "Role", key="inspector")
         app.named("Name", "field")
         app.key("Ctrl+A")

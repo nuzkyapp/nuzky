@@ -1,6 +1,6 @@
 """Faces, people and objects in the picture, and covers."""
 from app import clips
-from rig import FACES, MEDIA, SECOND, Agent, Person, alike, ffmpeg, frame, journey, models_served, place
+from rig import FACES, MEDIA, SECOND, Agent, Person, agree, alike, ffmpeg, frame, journey, models_served, place
 
 GREEN = {"type": "color", "color": "#00ff00"}
 OBJECT = ("edgetam-vision-encoder.onnx", "edgetam-mask-decoder.onnx", "edgetam-memory-attention.onnx", "edgetam-memory-encoder.onnx")
@@ -27,14 +27,28 @@ COVER = ("yunet-2026may.onnx", "face-landmarks-v2.onnx", "face-blendshapes-v2.on
 PEOPLE = ("rvm-mobilenetv3.onnx", "yunet-2026may.onnx", "face-landmarks-v2.onnx")
 
 
-@journey("a wide talking head is reframed to 9:16 and followed, and text over the face is looked for", needs=FACES)
+@journey("a wide talking head reframed to 9:16 stays whole in the free middle of the frame all along, one undo brings the wide one back, and text over the face is looked for", limit=180, needs=FACES)
 def reframe():
+    from e2e.reframe import SAFE, faces
     with Person(models=FACES) as app:
         clip = clips(app.begin(MEDIA / "wide-head.mp4"))[0]["id"]
         now = dict(expected_epoch=app.epoch)
-        done = app.job(app.req("StartReframe", width=1080, height=1920, clip_ids=None, **now))["output"]
-        assert done["followed"] + done["centred"] == 1, done
-        app.until("the tall canvas", lambda s: s["snapshot"]["project"]["canvas"]["width"] == 1080 and clips(s)[0]["keyframes"])
+        app.edit({"type": "splitClip", "clipId": clip, "atUs": 7 * SECOND})
+        app.key("Esc")
+        app.click("ratio")
+        app.click("place-9:16")
+        app.click("layout-fill")
+        app.sees("Reframed 2 clips", seconds=60)
+        tall = app.until("the tall canvas", lambda s: s["snapshot"]["project"]["canvas"]["height"] == 1920)["snapshot"]["project"]
+        assert [len(c["keyframes"]) // 2 for c in tall["tracks"][0]["clips"]] == [1, 0], "the picture does not follow the face once and hold still after the cut"
+        outside = [(at, left, right) for at, left, right in faces(tall) if left < 0 or right > 1080 or not SAFE[0] < (left + right) / 2 < SAFE[1]]
+        assert not outside, f"the face leaves the frame at {outside}"
+        app.named("Done", "button")
+        agree(app, app.export("tall.mp4"), 2 * SECOND, 5_500_000, 8 * SECOND, most=0.04)
+        app.key("Ctrl+Z")
+        app.until("the wide canvas", lambda s: s["snapshot"]["project"]["canvas"]["width"] == 1920 and not clips(s)[0]["keyframes"])
+        app.key("Ctrl+Shift+Z")
+        app.until("the tall canvas", lambda s: s["snapshot"]["project"]["canvas"]["width"] == 1080)
         follow = app.job(app.req("StartFollow", clip_id=clip, at_us=SECOND, region=[0.4, 0.2, 0.2, 0.3], **now))["output"]
         assert follow["clipId"] == clip and follow["foundUs"] > 0, follow
         assert "covered" in app.job(app.req("StartFaceCheck", **now))["output"]

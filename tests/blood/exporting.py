@@ -1,9 +1,10 @@
 """Files written, and that they show and play what the preview does."""
+import contextlib
 import json
 import os
 import subprocess
 
-from app import clips
+from app import Failed, clips
 from rig import ASK_FIRST, EXPORT, MEDIA, SAMPLE, SECOND, Person, agree, alike, frame, journey, place, probe, samples
 
 TITLE = {"type": "addText", "startUs": 0, "text": "Morning RUN", "style": {"fontSize": 160, "color": "#ffe14d"}}
@@ -32,6 +33,25 @@ def exports():
         assert sorted(p.name for p in out.iterdir()) == ["a.mp4", "one.mp4", "two.mp4"]
         seconds, streams = probe(out / "two.mp4")
         assert (streams["video"]["width"], streams["video"]["height"]) == (720, 1280) and abs(seconds - clips(app.state())[0]["durationUs"] / SECOND) < 0.1
+
+
+@journey("quitting while an export runs asks first, and Quit leaves no unfinished file")
+def quit_while_exporting():
+    with Person() as app:
+        out = place() / "out"
+        out.mkdir()
+        app.begin(MEDIA / "talk.mp4")
+
+        id = app.req("StartExports", files=[{"path": str(out / "long.mp4"), "options": {**EXPORT, "resolution": 2160, "fps": 60, "quality": "high"}}], expected_epoch=app.epoch, **ASK_FIRST)
+        app.event("Job", lambda j: j["id"] == id and j["progress"] > 0)
+        assert list(out.iterdir()), "it writes nowhere"
+        app.close()
+        app.until("the projects", lambda s: s["page"] == "home")
+        app.close()
+        app.sees("An export is still running.")
+        with contextlib.suppress(Failed):
+            app.click("quitting/quit")
+        assert app.ended() == 0 and not list(out.iterdir()), list(out.iterdir())
 
 
 @journey("a recap shows the video before and after the cut, as long as it says")

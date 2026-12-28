@@ -73,15 +73,21 @@ class Person(App):
         before = self.state()["snapshot"]["sessionEpoch"]
         self.open(*paths)
         s = self.until("the project", lambda s: s["page"] == "editor" and s["snapshot"]["sessionEpoch"] != before and len(clips(s)) >= count, 60)
-        return self.at_work(s)
-
-    def at_work(self, s):
-        self.epoch, self.path = s["snapshot"]["sessionEpoch"], pathlib.Path(s["snapshot"]["path"])
-        self.project = s["snapshot"]["project"]
+        self.at_work(s)
         for asset in self.project["assets"]:
             if asset.get("hasAudio"):
                 self.event("AudioReady", lambda v: v == asset["id"], 60)
         return s
+
+    def at_work(self, s):
+        """Goes on in the project that `s` shows."""
+        self.epoch, self.path = s["snapshot"]["sessionEpoch"], pathlib.Path(s["snapshot"]["path"])
+        self.project = s["snapshot"]["project"]
+
+    def reopen(self):
+        """Opens the project once more, as after a restart."""
+        self.open(self.path)
+        self.at_work(self.until("the project", lambda s: s["page"] == "editor" and s["snapshot"]["path"] == str(self.path) and s.get("frame")))
 
     def again(self, *args):
         """Starts the app again with the same data, and opens the project from before."""
@@ -157,7 +163,7 @@ class Person(App):
 
     def go(self, us):
         """Moves the playhead by its keys, a second and a frame at a time."""
-        self.key("Home")
+        self.click("go-start")
         fps = self.state()["snapshot"]["project"]["canvas"]["fps"]
         for _ in range(us // SECOND):
             self.key("Shift+→")
@@ -171,6 +177,31 @@ class Person(App):
             self.key("Esc")
         self.until("the frame of the playhead", lambda s: s["playing"] or s["frame"] and s["frame"]["timeUs"] == s["timeUs"])
         return self.look("preview-frame" if window == "main" else "frame", window)
+
+    def pace(self, seconds=3):
+        """How fast the playhead goes against the clock, by the quickest answers at the start and the end: a busy computer answers late."""
+        samples, began = [], time.monotonic()
+        while (asked := time.monotonic()) < began + seconds + 1:
+            state = self.state()
+            assert state["playing"], "it does not play"
+            samples.append((time.monotonic() - asked, asked, state["timeUs"] / SECOND))
+        first = min(s for s in samples if s[1] < began + 1)
+        last = min(s for s in samples if s[1] >= samples[-1][1] - 1)
+        return (last[2] - first[2]) / (last[1] - first[1])
+
+    def becomes(self, fits, what, seconds=40):
+        """Waits for the preview to show what `fits`, as after an agent's edit whose shaders are new to this computer; answers the picture."""
+        end = time.monotonic() + seconds
+        while not fits(shown := self.picture()):
+            if time.monotonic() > end:
+                raise Failed(f"{what} does not show in the preview")
+            time.sleep(0.1)
+        return shown
+
+    def pick(self, clip):
+        """Clicks a clip on the timeline once it is there: the agent's pointer holds back what it acts out."""
+        self.shows(f"clip-{clip}")
+        self.click(f"clip-{clip}")
 
     def look(self, key, window="main"):
         """What shows where the control `key` is."""
@@ -374,13 +405,13 @@ def of_the_moment(shown, path, seconds, what):
     assert here <= min(before, after), f"{what} is another frame: {here:.2f} off, the frame before {before:.2f}, the one after {after:.2f}"
 
 
-def agree(app, file, *times, start=0):
-    """Fails unless the preview, the engine and the exported `file`, which begins at `start`, show the same at these times; answers what the preview shows."""
+def agree(app, file, *times, most=0.02):
+    """Fails unless the preview, the engine and the exported `file` show the same at these times; answers what the preview shows."""
     shown = []
     for us in times:
         shown.append(app.go(us) is not None and app.picture())
-        alike(shown[-1], app.drawn(us), f"the preview at {us / SECOND} s against the engine")
-        alike(shown[-1], frame(file, (us - start) / SECOND), f"the export at {us / SECOND} s")
+        alike(shown[-1], app.drawn(us), f"the preview at {us / SECOND} s against the engine", most)
+        alike(shown[-1], frame(file, us / SECOND), f"the export at {us / SECOND} s", most)
     return shown
 
 
@@ -453,7 +484,7 @@ def gallery(*names):
 
 KEPT_AS = {"face_detection_yunet_2026may.onnx": "yunet-2026may.onnx", "vision_encoder.onnx": "edgetam-vision-encoder.onnx", "mask_decoder_tokens.onnx": "edgetam-mask-decoder.onnx",
            "memory_attention.onnx": "edgetam-memory-attention.onnx", "memory_encoder.onnx": "edgetam-memory-encoder.onnx", "model_uint8f16.onnx": "kokoro-82m-v1.0-uint8f16.onnx",
-           "af_heart.bin": "voice-en-heart.bin", "2xNomosUni_compact_multijpg.safetensors": "2x-nomosuni-compact-multijpg.safetensors",
+           "af_heart.bin": "voice-en-heart.bin", "rvm_mobilenetv3_fp32.onnx": "rvm-mobilenetv3.onnx", "2xNomosUni_compact_multijpg.safetensors": "2x-nomosuni-compact-multijpg.safetensors",
            "2xNomosUni_compact_otf_medium.safetensors": "2x-nomosuni-compact-otf-medium.safetensors"}
 
 

@@ -36,6 +36,52 @@ def plugins():
         assert (app.home / ".Trash/vhs").is_dir() and len(app.req("ListPlugins")) == 1
 
 
+@journey("a plugin with full access runs only once it is allowed, again after its script changes, and writes the timeline where the person chose without touching the project")
+def full_access():
+    with Person() as app:
+        shutil.copytree(EXAMPLES / "export-xml", app.data / "plugins/export-xml")
+        app.begin(MEDIA / "talk.mp4")
+        before, out = app.saved(), place() / "timeline.xml"
+        this = lambda: next(p for p in app.req("ListPlugins") if p["id"] == "export-xml")
+        run = dict(id="export-xml", values={}, action="save", selection=[], playhead_us=0, file=str(out), expected_epoch=app.epoch)
+        app.click("tab-plugins")
+        app.named("Export XML")
+        app.sees("Full access: it can read, change and delete your files", key="inspector")
+        app.refuses("", "RunPlugin", **run)
+        assert not this()["allowed"] and not list(place().glob("*.xml"))
+        app.req("AllowPluginAccess", id="export-xml", key=this()["accessKey"])
+        app.req("RunPlugin", **run)
+        assert "talk.mp4" in out.read_text() and app.saved() == before and not app.state()["snapshot"]["canUndo"]
+        script = app.data / "plugins/export-xml/plugin.js"
+        script.write_text(script.read_text() + "\n// changed\n")
+        app.event("PluginsChanged")
+        assert not this()["allowed"]
+        app.refuses("", "RunPlugin", **{**run, "file": str(place() / "again.xml")})
+        assert not (place() / "again.xml").exists()
+
+
+@journey("a plugin turned on for imports runs by itself on the next new project, one toast says what it did, and its undo takes it all back")
+def runs_after_import():
+    from e2e.plugins import AUTO_PLUGINS
+    with Person() as app:
+        shutil.copytree(EXAMPLES / "remove-pauses", app.data / "plugins/remove-pauses")
+        name, description, script = AUTO_PLUGINS["title-card"]
+        (app.data / "plugins/title-card").mkdir()
+        (app.data / "plugins/title-card/plugin.json").write_text(json.dumps({"nuzkyPlugin": 2, "id": "title-card", "name": name, "version": "1.0.0", "description": description}))
+        (app.data / "plugins/title-card/plugin.js").write_text(script)
+        assert len(clips(app.begin(MEDIA / "talk.mp4"))) == 1
+        app.click("tab-plugins")
+        for plugin in ("Remove pauses", "Title card"):
+            app.named(plugin)
+            app.shows("run-after-import")
+            app.click("run-after-import")
+        app.opens(MEDIA / "reel-1.mp4")
+        app.until("the plugins' work", lambda s: len(app.clips("main")) > 1 and any(c["content"].get("text") == "Title card" for c in clips(s)))
+        app.sees("Plugins ran after import. Remove pauses: removed", "Title card: added a title.")
+        app.named("Undo", "button")
+        app.until("the video as imported", lambda s: len(clips(s)) == 1)
+
+
 @journey("the project is saved as a template, goes to a file and back, and starts a new project with its shots empty")
 def templates():
     with Person() as app:

@@ -1,7 +1,6 @@
 """The timeline and the inspector over real media."""
 import json
 import shutil
-import time
 
 from app import Failed, clips
 from rig import MEDIA, ROOT, SAMPLE, SECOND, Person, journey
@@ -24,21 +23,18 @@ def first_run():
         app.until("the undo", lambda s: len(clips(s)) == 1)
         app.key("Ctrl+Shift+Z")
         app.until("the redo", lambda s: len(clips(s)) == 2)
+        app.click("tab-captions")
         app.key("Space")
         app.until("playing", lambda s: s["playing"] and s["timeUs"] > at + SECOND)
-        samples, end = [], time.monotonic() + 3
-        while time.monotonic() < end:
-            samples.append((time.monotonic(), app.state()["timeUs"]))
+        speed = app.pace()
+        assert 0.93 < speed < 1.07, f"it plays at {speed:.3f} of real time"
         app.key("Space")
         app.until("the pause", lambda s: not s["playing"])
-        speed = (samples[-1][1] - samples[0][1]) / SECOND / (samples[-1][0] - samples[0][0])
-        assert 0.93 < speed < 1.07, f"it plays at {speed:.3f} of real time"
         app.leave()
         assert len([c for t in json.loads(app.path.read_text())["tracks"] for c in t["clips"]]) == 2
         app.again()
         assert len(app.clips()) == 2
-        app.open(app.path)
-        app.until("the project", lambda s: s["page"] == "editor" and s["snapshot"]["path"] == str(app.path) and s.get("frame"))
+        app.reopen()
         app.leave()
 
 

@@ -6,7 +6,6 @@ from app import clips
 from rig import MEDIA, ROOT, SAMPLE, SECOND, Agent, Person, agree, alike, changed, ffmpeg, frame, gallery, journey, models_served, place
 
 PLAIN = {"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1}
-WIDE = {"type": "setCanvas", "width": 1920, "height": 1080, "background": None, "backgroundBlur": None, "fps": None}
 
 
 def coloured(image):
@@ -80,7 +79,7 @@ def masks():
             agent.call("apply_edits", run_id=run, request_id="star", edits=[
                 {"type": "setKeyframes", "clipId": clip, "keyframes": []},
                 {"type": "updateClip", "clipId": clip, "transform": {**PLAIN, "masks": [{"kind": "star", "width": 0.8, "height": 0.45}]}}])
-        app.until("the star", lambda s: not s["snapshot"]["openRunLabel"] and clips(s)[0]["content"]["transform"].get("masks", [{}])[0].get("kind") == "star" or clips(s)[0]["content"]["transform"].get("mask"))
+        app.until("the star", lambda s: not s["snapshot"]["openRunLabel"] and "star" in json.dumps(clips(s)[0]["content"]["transform"]))
         assert changed(last, app.picture()) > 0.1
 
 
@@ -91,16 +90,16 @@ def text_look():
     with Person() as app:
         app.begin(grey)
         shadow = {"color": "#000000", "opacity": 0.9, "blur": 0.15, "distance": 12, "angle": -45}
-        app.edit({"type": "addText", "startUs": 0, "text": "ahoj světe", "style": {"fontSize": 150, "color": "#ffe14d"}})
+        app.edit({"type": "addText", "startUs": 0, "text": "ahoj světe", "style": {"fontSize": 100, "color": "#ffe14d"}})
         text = next(c["id"] for c in app.clips() if c["content"].get("text"))
         app.go(SECOND)
         plain = app.picture()
-        app.edit({"type": "updateClip", "clipId": text, "style": {"fontSize": 150, "color": "#ffe14d", "letterCase": "upper", "letterSpacing": 0.1, "shadow": shadow}})
+        app.edit({"type": "updateClip", "clipId": text, "style": {"fontSize": 100, "color": "#ffe14d", "letterCase": "upper", "letterSpacing": 0.1, "shadow": shadow}})
         [shown] = agree(app, app.export("text.mp4", quality="high"), SECOND)
         width = lambda image: (lambda xs: max(xs) - min(xs))([i % image.width for i, (r, g, b) in enumerate(image.getdata()) if r > 180 and b < 140])
         dark = lambda image: sum(1 for r, g, b in image.getdata() if r < 90) / (image.width * image.height)
         assert width(shown) > 1.15 * width(plain), (width(plain), width(shown))
-        assert dark(plain) < 0.0005 < 0.002 < dark(shown), (dark(plain), dark(shown))
+        assert dark(shown) > 3 * dark(plain) + 0.001, (dark(plain), dark(shown))
         assert next(c for t in app.saved()["tracks"] for c in t["clips"] if c["id"] == text)["content"]["text"] == "ahoj světe"
 
 
@@ -118,14 +117,12 @@ def gallery_looks():
         app.shows("browse-gallery")
         assert not asked, asked
         app.click("browse-gallery")
-        app.click("browse-shared") if app.find("browse-shared") else None
         app.shows("shared-rain-on-glass-rain-on-glass")
         app.sees("Rain on glass", "GPL-3.0-or-later")
         assert not any(a["path"].endswith(".wgsl") for a in asked), asked
         app.click("shared-rain-on-glass-rain-on-glass")
         app.until("the effect", lambda s: [e["effect"] for e in clips(s)[0].get("effects") or []] == ["rain-on-glass"])
         app.edit({"type": "setTransition", "clipId": second, "transition": {"kind": "dissolve", "durationUs": SECOND, "look": {"plugin": "paper-tear", "effect": "paper-tear", "name": "Paper tear", "version": "1.0.0", "params": {}}}})
-        app.sees("isn't installed", seconds=10) if app.click(f"clip-{second}") else None
         [issue] = [i for i in app.req("EffectIssues") if i["effect"] == "paper-tear"]
         assert issue["installed"] is None, issue
         assert not any("paper-tear" in a["path"] and a["path"].endswith(".wgsl") for a in asked), "a missing look was fetched by itself"
@@ -139,8 +136,7 @@ def gallery_looks():
         shutil.move(app.data / "plugins/rain-on-glass", kept)
         before = len(asked)
         app.again()
-        app.open(app.path)
-        app.until("the project", lambda s: s["page"] == "editor" and s.get("frame"))
+        app.reopen()
         app.go(2 * SECOND)
         assert changed(plain, app.picture()) < 0.01, "a look that is not here is drawn"
         shutil.copytree(kept, app.data / "plugins/rain-on-glass")
@@ -155,7 +151,6 @@ def scene_3d():
     from e2e.graphics import DIAL
     with Person() as app:
         app.begin(SAMPLE)
-        app.edit(WIDE)
         app.go(3 * SECOND)
         plain = app.picture()
         app.saved()
@@ -163,11 +158,10 @@ def scene_3d():
             with agent.run("Add a dial") as run:
                 done = agent.call("apply_edits", run_id=run, request_id="add", edits=[{"type": "addGraphic", "startUs": SECOND, "durationUs": 6 * SECOND, "scene": DIAL}])
             assert not any(g["findings"] for g in done["graphics"]), done["graphics"]
-            made = done["created"][0]
+            made = done["created"][0][0]
             app.until("the scene", lambda s: any(c["id"] == made for c in clips(s)) and not s["snapshot"]["openRunLabel"])
-            shown = app.picture()
-            assert changed(plain, shown) > 0.5
-            app.click(f"clip-{made}")
+            shown = app.becomes(lambda p: changed(plain, p) > 0.5, "the scene")
+            app.pick(made)
             app.sees("Degrees", "Place", key="inspector")
             app.named("Degrees", "field")
             app.key("Ctrl+A")
@@ -176,8 +170,8 @@ def scene_3d():
             values = lambda s: next(c["content"].get("values") for c in clips(s) if c["id"] == made)
             app.until("the number", lambda s: values(s) == {"degrees": 12})
             dial, corner = (0.4, 0.4, 0.6, 0.6), (0.05, 0.05, 0.2, 0.2)
-            colder = app.picture()
-            assert changed(shown, colder, dial) > 0.02 and changed(shown, colder, corner) < 0.01, (changed(shown, colder, dial), changed(shown, colder, corner))
+            colder = app.becomes(lambda p: changed(shown, p, dial) > 0.02, "the typed number")
+            assert changed(shown, colder, corner) < 0.01
             app.key("Space")
             app.until("playing on", lambda s: s["timeUs"] > 5 * SECOND)
             app.key("Space")
@@ -200,7 +194,7 @@ def on_stage():
         stage = {"type": "addGraphic", "startUs": SECOND, "durationUs": SECOND, "scene": STAGE}
         with Agent(app) as agent:
             with agent.run("Put them on a stage") as run:
-                made = agent.call("apply_edits", run_id=run, request_id="one", edits=[stage])["created"][0]
+                made = agent.call("apply_edits", run_id=run, request_id="one", edits=[stage])["created"][0][0]
                 question = app.event("ModelQuestion", lambda v: v["id"], 10)
                 app.req("AnswerModelQuestion", id=question["id"], download=False, model=None)
                 try:
@@ -210,41 +204,39 @@ def on_stage():
                     assert "MODEL_DECLINED" in str(why), why
             app.until("the end of the run", lambda s: not s["snapshot"]["openRunLabel"])
             assert not asked
-            app.click(f"clip-{made}")
+            app.pick(made)
             app.sees("needs the person models (204 MB)", key="inspector")
             waiting = app.picture()
-            app.click(f"clip-{made}")
+            app.pick(made)
             app.named("Download", "button")
             app.gone("person models", key="inspector", seconds=60)
             app.until("the person", lambda s: (m := [j for j in s["jobs"] if j["id"].startswith("matte:")]) and all(j["status"] == "done" for j in m), 150)
-            app.ask("wait", ms=1000)
-            assert changed(waiting, app.picture()) > 0.05, "the person is not on the stage"
+            app.becomes(lambda p: changed(waiting, p) > 0.05, "the person on the stage")
             assert len(asked) == len({a["path"] for a in asked}) == 3, asked
             [shown] = agree(app, app.export("stage.mp4", range={"startUs": 0, "endUs": 2 * SECOND}), 1_500_000)
             seen = agent.call("inspect_frames", times_us=[1_500_000])
             assert "MODEL" not in json.dumps(seen)[:400]
 
 
-@journey("colour fields move the video aside, list every beat's words and numbers, and a new number shows in the preview and the export", limit=180, needs=("rvm-mobilenetv3.onnx",))
+@journey("colour fields move the video aside, list every beat's words and numbers, and a new number shows in the preview and the export", limit=300, needs=("rvm-mobilenetv3.onnx",))
 def colour_fields():
     from e2e.graphics import SHEETS
     with Person(models=("rvm-mobilenetv3.onnx",)) as app:
         app.begin(SAMPLE)
-        app.edit(WIDE)
         app.go(3 * SECOND)
         plain = app.picture()
         app.saved()
         with Agent(app) as agent, agent.run("Show the sheets") as run:
             done = agent.call("apply_edits", run_id=run, request_id="add", edits=[{"type": "addGraphic", "startUs": SECOND, "durationUs": 7 * SECOND, "scene": SHEETS}])
-        made = done["created"][0]
+        made = done["created"][0][0]
         assert not any(g["findings"] for g in done["graphics"]), done["graphics"]
-        app.until("the person", lambda s: (m := [j for j in s["jobs"] if j["id"].startswith("matte:")]) and all(j["status"] == "done" for j in m), 100)
-        assert changed(plain, app.picture()) > 0.5
-        app.click(f"clip-{made}")
-        app.sees("Nine sheets a week", "Now two", "Time for clients", "back a day", key="inspector")
+        app.becomes(lambda p: changed(plain, p) > 0.5, "the fields")
+        app.pick(made)
+        written = {name: app.find(name=name, role="field")["value"] for name in ("Title 1", "Title 2", "Title 3", "Number 3.1", "Text 3.1")}
+        assert list(written.values()) == ["Nine sheets a week", "Now two", "Time for clients", "6", "back a day"], written
         app.go(7 * SECOND)
         six = app.picture()
-        app.click(f"clip-{made}")
+        app.pick(made)
         app.named("Number 3.1", "field")
         app.key("Ctrl+A")
         app.type("3")

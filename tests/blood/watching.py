@@ -4,7 +4,7 @@ import os
 import time
 
 from app import clips
-from rig import MEDIA, SAMPLE, SECOND, Person, alike, ffmpeg, frame, journey, of_the_moment, place, probe
+from rig import MEDIA, ROOT, SAMPLE, SECOND, Person, alike, ffmpeg, frame, journey, of_the_moment, place, probe
 
 
 def add(app, *names):
@@ -177,18 +177,14 @@ def preview_only():
         app.sees("Unmute the preview", key=None)
         app.leave()
         app.again()
-        app.open(app.path)
-        app.until("the project", lambda s: s["page"] == "editor" and s.get("frame"))
+        app.reopen()
         app.sees("Unmute the preview")
         app.key("M")
 
         def speed(low, high):
             time.sleep(0.7)
-            a, at = app.state(), time.monotonic()
-            time.sleep(1.5)
-            b, end = app.state(), time.monotonic()
-            now = (b["timeUs"] - a["timeUs"]) / SECOND / (end - at)
-            assert a["playing"] and b["playing"] and low < now < high, f"it plays at {now:.2f}, not {low} to {high}"
+            now = app.pace(1)
+            assert low < now < high, f"it plays at {now:.2f}, not {low} to {high}"
 
         app.key("L")
         speed(0.9, 1.1)
@@ -247,7 +243,7 @@ def relink():
     (trip / "day 2").mkdir(parents=True)
     for name, colour in (("a.mp4", "red"), ("b.mp4", "green"), ("day 2/c.mp4", "blue")):
         ffmpeg("-f", "lavfi", "-i", f"color=c={colour}:s=640x360:r=30:d=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", trip / name)
-    ffmpeg("-f", "lavfi", "-i", "color=red:s=640x360:r=30:d=1", place() / "short.mp4")
+    ffmpeg("-f", "lavfi", "-i", "color=red:s=640x360:r=30:d=1", "-f", "lavfi", "-i", "sine=duration=1", "-shortest", place() / "short.mp4")
 
     def colour(image):
         channels = image.getpixel((image.width // 2, image.height // 2))
@@ -284,3 +280,64 @@ def relink():
         missing(3)
         app.key("Ctrl+Shift+Z")
         missing(0)
+
+
+@journey("ten minutes of a phone's talk in hundreds of pieces, with captions, pictures over it and a song, opens, seeks, scrubs, plays in real time and exports", limit=900, alone=True)
+def long_project():
+    """Says how long each took; the limits are what nobody would wait for, on a busy computer too."""
+    minutes, took = 10, {}
+    stored, talk, photo = place() / "stored.mov", place() / "talk.mov", place() / "photo.png"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=30", "-vf", "noise=alls=10:allf=t", "-c:v", "libx265", "-preset", "ultrafast", "-b:v", "8M", "-x265-params", "log-level=error:keyint=60",
+           "-tag:v", "hvc1", "-pix_fmt", "yuv420p", stored)
+    ffmpeg("-stream_loop", minutes * 2 - 1, "-display_rotation", "-90", "-i", stored, "-stream_loop", minutes * 60 // 12, "-i", MEDIA / "speech.wav", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-ar", "48000",
+           "-t", minutes * 60, talk)
+    stored.unlink()
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1080x1350,hue=h=40", "-frames:v", "1", photo)
+    with Person() as app:
+        app.begin(talk, photo, ROOT / "assets/sounds/dancing.ogg")
+        asset = {a["name"]: a["id"] for a in app.project["assets"]}
+        extra = [c["id"] for c in app.clips() if c["content"].get("assetId") != asset["talk.mov"]]
+        if extra:
+            app.edit({"type": "deleteClips", "clipIds": extra})
+        pieces = 300
+        app.edit({"type": "rippleDeleteRanges", "keepTrackIds": None, "ranges": [{"startUs": 1_600_000 + k * 2 * SECOND, "endUs": 2 * SECOND + k * 2 * SECOND} for k in range(pieces - 1)]})
+        length = max(c["startUs"] + c["durationUs"] for c in app.clips("main"))
+        app.edit({"type": "addCaptions", "style": {"fontSize": 72.0, "color": "#ffffff"}, "segments": [{"startUs": k * SECOND, "endUs": (k + 1) * SECOND, "text": f"Caption {k}"} for k in range(length // SECOND)]},
+                 {"type": "addClip", "assetId": asset["dancing.ogg"], "startUs": 0, "trackId": None},
+                 *[{"type": "addOverlay", "assetId": asset["photo.png"], "startUs": length * k // 12, "durationUs": 4 * SECOND} for k in range(12)])
+        assert len(app.clips()) > 750, len(app.clips())
+        app.until("the copy for the preview", lambda s: not any(j["status"] == "running" for j in s["jobs"]), 400)
+
+        def timed(what, most, ready, *does):
+            began = time.monotonic()
+            for do in does:
+                do()
+            app.until(what, ready, 60)
+            took[what] = round(time.monotonic() - began, 2)
+            assert took[what] < most, took
+
+        app.leave()
+        app.again()
+        timed("opening", 8, lambda s: s["page"] == "editor" and s["snapshot"]["path"] == str(app.path) and s.get("frame"), lambda: app.open(app.path))
+        app.reopen()
+        ruler = app.find("ruler")
+        for k, share in enumerate((0.2, 0.8, 0.5)):
+            before = app.state()["timeUs"]
+            timed(f"seek {k + 1}", 3, lambda s: s["timeUs"] != before and s["frame"]["timeUs"] == s["timeUs"], lambda: app.ask("click", x=ruler["x"] + ruler["width"] * share, y=ruler["y"] + ruler["height"] / 2))
+        count = len(app.clips("main"))
+        timed("a cut", 3, lambda s: len(app.clips("main")) == count + 1, lambda: app.key("S"))
+        timed("its undo", 3, lambda s: len(app.clips("main")) == count, lambda: app.key("Ctrl+Z"))
+        app.key("Space")
+        app.until("playing", lambda s: s["playing"])
+        shown = app.state()["framesShown"]
+        began = time.monotonic()
+        speed = app.pace(8)
+        rate = (app.state()["framesShown"] - shown) / (time.monotonic() - began)
+        took["frames a second"] = round(rate, 1)
+        assert 0.95 < speed < 1.05 and rate > 24, (speed, took)
+        app.key("Space")
+        began = time.monotonic()
+        file = app.export("long.mp4")
+        took["export"] = round(time.monotonic() - began)
+        assert abs(probe(file)[0] - length / SECOND) < 0.2
+        print(took, flush=True)

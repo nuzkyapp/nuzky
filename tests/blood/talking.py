@@ -50,6 +50,10 @@ def captions():
         app.until("the captions", lambda s: len(app.clips()) > 5)
         said = " ".join(c["content"].get("text", "") for c in app.clips()).lower()
         assert all(w in said for w in ("welcome back", "short video", "captions", "follow along")), said
+        app.export("said.mp4", srt=True)
+        written = (place() / "said.srt").read_text()
+        first = app.clips("text")[0]
+        assert written.startswith("1\n00:00:0") and first["content"]["text"].split("\n")[0] in written and written.count(" --> ") == len(app.clips("text")), written[:300]
 
 
 @journey("a reel proposed from a long video is trimmed by words and made into a project of its own, cleaned and captioned", limit=300, needs=SPEECH)
@@ -230,7 +234,7 @@ def first_reel():
         app.click("tab-transcript")
         app.click("remove-retakes")
         s = app.until("the cut", lambda s: len([c for t in s["snapshot"]["project"]["tracks"] if t["id"] == "main" for c in t["clips"]]) > 1, 30)
-        app.sees("retake", "2 filler words", "pauses over 0.5 s")
+        app.sees("retake", f"{sum(t[1] == 'filler' for t in truths)} filler words", "pauses over 0.5 s")
         state = s["snapshot"]["project"]
         cuts = reel.check_cut(judge, state, {state["assets"][0]["id"]: 1}, truths, 0.6)
         kept = app.req("TranscriptView", level=3, speed=None)["words"]
