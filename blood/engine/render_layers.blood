@@ -9,6 +9,13 @@ priv const ALPHA_SHRINK_MAX_PIXELS: u64 = 16_777_216
 /// The longest side of the grid a clip's effects draw on.
 priv const MAX_EFFECT_SIDE: u32 = 4096
 
+/// How a playing 3D scene is drawn, simplest first: the pictures averaged into one, the share of the view's sides it is drawn
+/// at and the side of its shadow maps. A paused frame drawn whole and an export always take `THREE_STILL`.
+const THREE_PLAYING: [(u32, f32, u32); 5] = [(2, 0.5, 1024), (2, 0.75, 1024), (2, 1.0, 1024), (4, 1.0, 1024), (8, 1.0, 2048)]
+priv const THREE_STILL: (u32, f32, u32) = (32, 1.0, 2048)
+/// What stands for a file among a frame's effects when it is a 3D scene.
+const THREE: str = "three"
+
 /// What a frame is asked for: its time, output pixels per canvas pixel, and how it waits for video.
 @derive(Copy) struct Moment { t_us: i64, k: f32, wait: Wait, playing: bool, stop: view std.sync.Atomic<bool> }
 
@@ -29,6 +36,9 @@ priv struct Pictured {
     color: nz.engine.gpu.ClipColor = nz.engine.gpu.ClipColor {}
     vector: Option<nz.engine.gpu.Vector> = .None
     fields: Option<nz.engine.gpu.Fields> = .None
+    three: Option<u64> = .None
+    /// The part of the clip's place the picture has: left, top, right and bottom, 0..1.
+    part: [f32; 4] = WHOLE
 }
 
 /// Whether the layer shows nothing where its subject is not.
@@ -72,10 +82,10 @@ fn Renderer.layer_for(mut r: Renderer, project: nz.model.Project, visible: Visib
     let .Some(p) = made else { return .None }
     let whole = r.is_unkeyed(clip.id)
     let layer = nz.engine.gpu.Layer {
-        image: p.image, corners, uv_rotation: p.uv_rotation, mirror: p.mirror, warp: p.warp, opacity: transform.opacity, adjust: p.adjust,
+        image: p.image, corners: nz.model.render.sub_quad(corners, p.part), uv_rotation: p.uv_rotation, mirror: p.mirror, warp: p.warp, opacity: transform.opacity, adjust: p.adjust,
         transfer: p.transfer, mask: layer_mask(project, clip, transform, at.k),
         shape_masks: if whole { nz.model.Masks { list: [] } } else { transform.masks.clone() }
-        matte: p.matte, key: p.key, effects: p.effects, color: p.color, vector: p.vector, fields: p.fields,
+        matte: p.matte, key: p.key, effects: p.effects, color: p.color, vector: p.vector, fields: p.fields, three: p.three,
     }
     // Under the picture, a shadow would darken the track below wherever the key took the screen out, or around an object.
     if (layer.key is .Some(_) && layer.matte is .None) || unfilled(layer) {
@@ -96,25 +106,52 @@ fn Renderer.lettering(mut r: Renderer, text: nz.text.Drawn) -> Option<nz.engine.
     .Some(shown)
 }
 
-/// The picture of a motion graphic.
+/// The picture of a motion graphic, or its 3D scene.
 priv fn Renderer.graphic(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, scale: f32, size: (f32, f32), at: Moment) -> Option<Pictured> needs { Rendering } {
     let fits = (r.max_texture_dimension() - 1).to_f32() / std.f32.max(std.f32.max(size.0, size.1), 1.0)
-    let .Some(drawn) = nz.graphics.picture(project, clip, at.t_us, std.f32.min(raster_scale(at.k * scale), fits)) else { return .None }
+    let px = std.f32.min(raster_scale(at.k * scale), fits)
+    if nz.model.scene.has_three(clip) && clip.content is .Graphic(g) { return r.three_of(project, clip, g.scene, px, at) }
+    let .Some(drawn) = nz.graphics.picture(project, clip, at.t_us, px) else { return .None }
     .Some(Pictured { image: .Some(r.pictures.keep(nz.engine.pictures.Held.drawn(move drawn))) })
 }
 
-/// The colour fields of a graphic, whose pictures this renderer then keeps.
+/// The colour fields of a graphic, which the pictures keep while the frame is drawn.
 priv fn Renderer.fields_of(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, at: Moment) -> Option<Pictured> needs { Rendering } {
-    let .Some(f) = nz.graphics.fields_at(project, clip, at.t_us, at.k) else { return .None }
-    let (over, ink): (Option<(nz.engine.pictures.Shown, [f32; 4])>, Option<(nz.engine.pictures.Shown, [f32; 4])>) = (.None, .None)
-    if f.over is .Some(things) { over = .Some((r.pictures.keep(nz.engine.pictures.Held.drawn(things.share())), f.over_at)) }
-    if f.ink is .Some(words) { ink = .Some((r.pictures.keep(nz.engine.pictures.Held.drawn(words.share())), f.ink_at)) }
-    let fields = nz.engine.gpu.Fields {
-        canvas: f.canvas, seconds: f.seconds, fields: f.fields.clone(), video: f.video, room: f.room, overhang: f.overhang, close: f.close, faceless: f.faceless,
-        dim: f.dim, shade: f.shade, texture: f.texture, apart: f.apart, footage: .None, over, ink, ground: .None,
+    let .Some(frame) = nz.graphics.fields_at(project, clip, at.t_us, at.k) else { return .None }
+    .Some(Pictured { image: .None, fields: .Some(nz.engine.gpu.Fields { frame: r.pictures.keep_fields(move frame) }) })
+}
+
+/// The 3D scene of a graphic, or the flat part alone, which still says what the graphic is about, when the scene cannot be
+/// drawn or rests. Paused, a scene too slow to play at all is still drawn, however long it takes.
+priv fn Renderer.three_of(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, scene: nz.serde.Value, scale: f32, at: Moment) -> Option<Pictured> needs { Rendering } {
+    let name = "the 3D part of ${nz.model.scene.name(scene)}"
+    let key = nz.engine.plugin_effects.seed("$name$scene").to_u64()
+    let resting = r.three_rest.contains(key)
+    let live = (at.playing || (r.simpler is .Some(_) && !resting)) && at.wait != .Exact
+    let (samples, detail, shadow_side) = if live { THREE_PLAYING[r.three_level] } else { THREE_STILL }
+    r.three_live = live
+    let .Some(frame) = nz.graphics.three_at(project, clip, at.t_us, scale, samples) else { return .None }
+    frame.detail = detail
+    frame.shadow_side = shadow_side
+    let stopped = nz.engine.plugin_effects.broken(key) is .Some(_) || (!r.waits && nz.engine.plugin_effects.slow(key) is .Some(_))
+    let why: Option<str> = .None
+    if !stopped && !(live && resting) {
+        match r.gpu.prepare_three(frame.shaders) {
+            .Ok(_) => {
+                r.frame_effects.push(FrameEffect { key, name, file: THREE })
+                return .Some(Pictured { image: .None, three: .Some(r.pictures.keep_three(move frame)) })
+            }
+            .Err(fault) => { why = .Some(fault) }
+        }
     }
-    nz.graphics.fields.Frame.close(move f)
-    .Some(Pictured { image: .None, fields: .Some(fields) })
+    if why is .Some(fault) { nz.engine.plugin_effects.mark_broken(key, fault) }
+    if stopped || why is .Some(_) { r.skip(name) }
+    let flat: Option<nz.engine.pictures.Shown> = .None
+    if frame.overlay is .Some(overlay) { flat = .Some(r.pictures.keep(nz.engine.pictures.Held.drawn(overlay.share()))) }
+    let place = frame.overlay_at
+    nz.graphics.three.Frame.close(move frame)
+    if flat is .None { return .None }
+    .Some(Pictured { image: flat, part: [place[0], place[1], place[0] + place[2], place[1] + place[3]] })
 }
 
 /// Long side of the footage in the texture of colour fields.

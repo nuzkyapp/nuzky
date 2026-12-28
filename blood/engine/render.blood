@@ -204,6 +204,11 @@ pub linear struct Renderer {
     holding: bool = false
     /// Draws the person of a clip whose object is taken out, without that object, in front of a graphic.
     in_front: bool = false
+    /// The step of `THREE_PLAYING` this GPU keeps up with, and whether this frame has such a scene.
+    three_level: u64 = 3
+    three_live: bool = false
+    /// Scenes this GPU cannot play even at their simplest: they rest while playing and are whole in a still or an export.
+    three_rest: Set<u64> = std.Set.new<u64>()
     late: u64 = 0
     /// The user's plugins, whose effects clips may name; `.None` draws every clip without its effects.
     plugins: Option<str>
@@ -283,7 +288,7 @@ pub fn Renderer.reload_fonts(mut r: Renderer) needs { Rendering } {
 pub fn Renderer.set_simpler(mut r: Renderer, simpler: Option<Simpler>) { r.simpler = simpler }
 
 /// What the effects of the last frame cost, and whether it had a 3D scene.
-pub fn Renderer.drew(r: Renderer) -> (EffectWork, bool) { (r.effect_work, false) }
+pub fn Renderer.drew(r: Renderer) -> (EffectWork, bool) { (r.effect_work, r.frame_effects.find_index({ one => one.file == THREE }) is .Some(_)) }
 
 /// Whether the timeline plays backwards in the preview, so decoders read ahead towards the start.
 pub fn Renderer.set_reverse(mut r: Renderer, reverse: bool) { r.reverse = reverse }

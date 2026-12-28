@@ -130,6 +130,25 @@ priv fn own_effect(id: str, name: str, progress: f32) -> nz.model.Effect {
     nz.model.Effect { plugin: nz.engine.plugin_effects.BUILT_IN.clone(), effect: id.clone(), name: name.clone(), version: "", params }
 }
 
+/// The frame without its 3D scenes.
+fn without_scenes(move draws: Vec<nz.engine.gpu.Draw>) -> Vec<nz.engine.gpu.Draw> {
+    let out: Vec<nz.engine.gpu.Draw> = []
+    for draw in move draws {
+        out.push(match move draw {
+            .Layer(l) => .Layer(flat(l))
+            .Adjustment(l) => .Adjustment(flat(l))
+            .Transition { from_, to } => .Transition { from_: flat(from_), to: flat(to) }
+            .Look { from_, to, pass } => .Look { from_: [flat(l.clone()) for l in from_], to: [flat(l.clone()) for l in to], pass }
+        })
+    }
+    out
+}
+
+priv fn flat(move layer: nz.engine.gpu.Layer) -> nz.engine.gpu.Layer {
+    layer.three = .None
+    layer
+}
+
 /// The frame without the effects that failed, and a plugin's transition among them as a dissolve of what its two sides show.
 fn without_effects(move draws: Vec<nz.engine.gpu.Draw>, w: u32, h: u32) -> Vec<nz.engine.gpu.Draw> {
     let out: Vec<nz.engine.gpu.Draw> = []

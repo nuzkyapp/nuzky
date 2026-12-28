@@ -32,6 +32,8 @@ priv linear struct Drawing {
     adjusted: u64 = 0
     effects: u64 = 0
     keys: u64 = 0
+    /// How many 3D scenes it has.
+    scenes: u64 = 0
     binds: Vec<nz.gpu.Bind> = []
     buffers: Vec<nz.gpu.Buffer> = []
 }
@@ -48,9 +50,11 @@ pub linear struct Gpu {
     priv effect_lines: Map<u64, nz.gpu.Pipeline>
     /// The shaders of the effects prepared so far, for a device that takes over in the middle of a frame.
     pub effect_shaders: Map<u64, str>
-    /// The passes of colour fields and of a rounded head, once a frame had them.
-    priv fields: Option<Line>
-    priv crown: Option<Line>
+    /// The passes of 3D scenes, or why this device has none, of colour fields and of a rounded head, once a frame had them.
+    priv three: Option<nz.graphics.three.Three>
+    priv three_fault: Option<str>
+    priv fields: Option<nz.graphics.fields.Fields>
+    priv crown: Option<nz.graphics.three.Crown>
     /// The pictures drawn on the way to a frame: below each adjustment layer, of a transition and of a person.
     priv adjusted: Vec<Surface>
     /// The keyed picture of each layer with a key in a frame.
@@ -169,7 +173,7 @@ priv fn on_device(move d: nz.gpu.Device, hdr: bool, quick: bool) -> Result<Gpu, 
     match made {
         .Ok(l) => .Ok(Gpu {
             device: move d, over: l.over, additive: l.additive, shrink: l.shrink, key: l.key, layout: l.layout, effect_layout: l.effect_layout,
-            effect_lines: Map.new<u64, nz.gpu.Pipeline>(), effect_shaders: Map.new<u64, str>(), fields: .None, crown: .None, adjusted: [], keyed: [], effect_targets: [],
+            effect_lines: Map.new<u64, nz.gpu.Pipeline>(), effect_shaders: Map.new<u64, str>(), three: .None, three_fault: .None, fields: .None, crown: .None, adjusted: [], keyed: [], effect_targets: [],
             look: .None, target: .None, textures: [], luts: [], curves: [], blank, blank_curve, blank_lut, hdr,
             integers: if hdr { halves_as_integers() } else { [] }, quick,
         })
@@ -532,7 +536,7 @@ priv fn submit(mut g: Gpu, size: (u32, u32), background: [f32; 4], layers: [Draw
 }
 
 /// The commands that draw the frame into the target.
-priv fn encode(mut g: Gpu, mut d: Drawing, size: (u32, u32), background: [f32; 4], layers: [Draw], pictures: nz.engine.pictures.Pictures) -> () needs { nz.gpu.Wgpu, nz.engine.Kept } fails { nz.engine.Error } {
+priv fn encode(mut g: Gpu, mut d: Drawing, size: (u32, u32), background: [f32; 4], layers: [Draw], pictures: nz.engine.pictures.Pictures) -> () needs { nz.gpu.Wgpu, nz.engine.Kept, std.Log } fails { nz.engine.Error } {
     let behind = output_color(background, g.hdr)
     let nothing: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     let groups: Vec<nz.gpu.Bind> = []
@@ -542,9 +546,9 @@ priv fn encode(mut g: Gpu, mut d: Drawing, size: (u32, u32), background: [f32; 4
         match draw {
             .Layer(l) => {
                 let scene: Option<Surface> = .None
-                if l.fields is .Some(_) {
+                if l.fields is .Some(_) || l.three is .Some(_) {
                     let below = drawn_below(mut g, mut d, mut groups, behind, plain, size, pictures)?
-                    scene = scene_of(mut g, mut d, l, below, pictures)?
+                    scene = scene_of(mut g, mut d, l, below, plain, pictures)?
                 }
                 let own = l.clone()
                 if l.fields is .Some(_) { own.transfer = plain.transfer }
@@ -571,10 +575,10 @@ priv fn encode(mut g: Gpu, mut d: Drawing, size: (u32, u32), background: [f32; 4
             }
             .Transition { from_, to } => {
                 let (first, second): (Option<Surface>, Option<Surface>) = (.None, .None)
-                if from_.fields is .Some(_) || to.fields is .Some(_) {
+                if from_.fields is .Some(_) || to.fields is .Some(_) || from_.three is .Some(_) || to.three is .Some(_) {
                     let below = drawn_below(mut g, mut d, mut groups, behind, plain, size, pictures)?
-                    first = scene_of(mut g, mut d, from_, below, pictures)?
-                    second = scene_of(mut g, mut d, to, below, pictures)?
+                    first = scene_of(mut g, mut d, from_, below, plain, pictures)?
+                    second = scene_of(mut g, mut d, to, below, plain, pictures)?
                 }
                 let pair: Vec<nz.gpu.Bind> = [layer_group(mut g, mut d, from_, first, size, false, pictures)?]
                 pair.push(layer_group(mut g, mut d, to, second, size, false, pictures)?)
@@ -596,14 +600,6 @@ priv fn drawn_below(mut g: Gpu, mut d: Drawing, mut groups: Vec<nz.gpu.Bind>, be
     groups.clear()
     groups.push(layer_group(mut g, mut d, plain, .Some(below), size, true, pictures)?)
     below
-}
-
-/// The picture of the colour fields of a layer over `below`; `.None` for a layer without them.
-priv fn scene_of(mut g: Gpu, mut d: Drawing, l: Layer, below: Surface, pictures: nz.engine.pictures.Pictures) -> Option<Surface> needs { nz.gpu.Wgpu, nz.engine.Kept } fails { nz.engine.Error } {
-    let .Some(fields) = l.fields else { return .None }
-    let person: Option<Surface> = .None
-    if l.person is .Some(one) { person = .Some(standing(mut g, mut d, one.view(), below.size, pictures)?) }
-    .Some(draw_fields(mut g, mut d, fields, person, below, pictures)?)
 }
 
 /// One side of a plugin's transition as a picture of the whole frame.
