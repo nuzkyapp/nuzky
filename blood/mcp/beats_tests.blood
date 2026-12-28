@@ -1,0 +1,112 @@
+namespace nz.mcp.beats
+
+priv fn file(id: str, kind: nz.model.AssetKind, duration_us: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: id.clone(), name: id.clone(), path: "/$id", kind, duration_us, width: 1080, height: 1920, fps: 30.0, has_audio: true, credit: .None, part: .None,
+        speech: .None,
+    }
+}
+
+/// Two 20 s takes on the main track, a 60 s song from 0 s on a music track and three titles, with the titles' ids. The second title runs
+/// across the end of the main track at 40 s, the third starts after it.
+priv fn opened() -> (nz.model.Project, Vec<str>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error, std.json.Bad } {
+    let p = nz.model.Project.new("beat test")
+    let _ = p.apply(.AddAssets { assets: [file("red", .Video, 20_000_000), file("blue", .Video, 20_000_000), file("song", .Audio, 60_000_000)] })?
+    for id in ["red", "blue"] { let _ = p.apply(.AddClip { asset_id: id.clone(), start_us: .None, track_id: .None })? }
+    let _ = p.apply(.AddClip { asset_id: "song", start_us: .Some(0), track_id: .None })?
+    let titles: Vec<str> = []
+    for start_us in [2_000_000i64, 39_000_000, 45_000_000] {
+        let style = std.json.decode<nz.model.TextStyle>("{\"fontSize\":60.0,\"color\":\"#ffffff\"}")?
+        titles.push(p.apply(.AddText { start_us, text: "Hi", style, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None })?.select[0].clone())
+    }
+    (p, titles)
+}
+
+/// 100 BPM from 0.333 s; steady from beat 4, bars on beats 0, 4, 8..., a drop at beat 12.
+priv fn heard() -> nz.analysis.Beats {
+    let at: Vec<i64> = [333_333 + i * 600_000 for i in 0i64..90]
+    nz.analysis.Beats {
+        bpm: 100.0, confidence: 0.9, steady_from_us: at[4], first_downbeat: 0, drops: [nz.analysis.BeatDrop { beat: 12, at_us: at[12], rise_db: 9.0 }],
+        sections: [nz.analysis.Section { beat: 0, at_us: at[0], level_db: -20.0 }], beats_us: at.clone(),
+    }
+}
+
+priv fn at_frame(t: i64) -> i64 { std.f64.round(std.f64.round(t.to_f64() * 30.0 / 1e6) * 1e6 / 30.0).to_i64() }
+
+priv fn clip_of(p: nz.model.Project, id: str) -> nz.model.Clip fails { nz.model.Error } {
+    if p.clip(id) is .Some(clip) { clip.to_owned() } else { fail nz.mcp.failed("no clip $id") }
+}
+
+test "the default cut holds the intro then cuts bars then beats on frames" {
+    provide { nz.mcp.Editing } {
+        let (p, titles) = opened()?
+        let before = p.clone()
+        let plan = plan(p, heard(), std.Default.default<Options>())?
+        let b = heard().beats_us
+        // The footage ends at 40 s, so the video ends on the last bar line before it, beat 64.
+        let expected: Vec<i64> = [0, at_frame(b[4]), at_frame(b[8])]
+        for i in 12u64..64 { expected.push(at_frame(b[i])) }
+        assert plan.cut_us == expected
+        assert plan.end_us == at_frame(b[64])
+        for edit in plan.edits { let _ = p.apply(edit.clone())? }
+        let main = p.tracks[0].clips.clone()
+        assert main.map({ c => c.start_us }) == plan.cut_us && main[main.len() - 1].end_us() == plan.end_us
+        // Taking turns, the first take fills more of the pieces and runs out three pieces before the end, where the second goes on where it
+        // stopped rather than showing footage again.
+        for i in 0..main.len() {
+            let .Media(m) = main[i].content else { fail failed("no footage") }
+            assert m.volume == 0.0
+            if i + 4 >= main.len() { assert m.asset_id == "blue" }
+            if i > 0 && i + 4 < main.len() && main[i - 1].content is .Media(last) { assert last.asset_id != m.asset_id }
+        }
+        assert plan.repeated == 0 && plan.warnings[0].starts_with("no other shot was long enough, so 3 of")
+        for title in titles {
+            let was = clip_of(before, title)?
+            let now = clip_of(p, title)?
+            assert now.start_us == was.start_us && now.duration_us == was.duration_us
+        }
+        let song = clip_of(p, plan.music_clip_id)?
+        assert song.start_us == 0 && song.end_us() == plan.end_us && song.content is .Media(m) && m.fade_out_us == 2_000_000
+        let answer = report(before, p, plan)?
+        assert nz.mcp.json.copy(nz.mcp.json.copy(answer, "music"), "trimmed_to_us") == nz.mcp.json.int(plan.end_us)
+        assert nz.mcp.json.copy(answer, "steady_from_us") == nz.mcp.json.int(b[4])
+    }
+}
+
+priv fn failed(why: str) -> nz.model.Error { nz.mcp.failed(why) }
+
+/// The clips beside the main track and the song, as JSON.
+priv fn others(p: nz.model.Project, song: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for i in 1..p.tracks.len() { for clip in p.tracks[i].clips { if clip.id != song { all.push(std.json.encode(clip)) } } }
+    all
+}
+
+/// A video overlay, a title fading in and a caption run across the end of the old footage at 40 s, and the cover shows the frame at 10 s.
+/// The cut to 50 s replaces only the main track: everything else keeps its time, its keyframes and its length, so the video ends where the
+/// cut does. Only the caption of the old footage's speech goes.
+test "the cut leaves overlays, keyframes and the cover frame where they are" {
+    provide { nz.mcp.Editing } {
+        let (p, titles) = opened()?
+        let overlay = p.apply(.AddPictureInPicture {
+            asset_id: "red", start_us: 39_000_000, duration_us: .Some(3_000_000), transform: .None, anim_in: .None, anim_out: .None,
+        })?.select[0].clone()
+        nz.mcp.change(mut p, "{\"type\":\"setKeyframes\",\"clipId\":\"${titles[1]}\",\"keyframes\":[{\"tUs\":0,\"transform\":{\"x\":0,\"y\":0,\"scale\":1,\"rotation\":0,\"opacity\":0},\"ease\":\"linear\"},{\"tUs\":1500000,\"transform\":{\"x\":0,\"y\":0,\"scale\":1,\"rotation\":0,\"opacity\":1},\"ease\":\"linear\"}]}")?
+        nz.mcp.change(mut p, "{\"type\":\"setThumbnail\",\"thumbnail\":{\"format\":\"cover_9x16\",\"timeUs\":10000000}}")?
+        nz.mcp.change(mut p, "{\"type\":\"addCaptions\",\"segments\":[{\"startUs\":1000000,\"endUs\":3000000,\"text\":\"said\",\"words\":[]},{\"startUs\":43000000,\"endUs\":44000000,\"text\":\"later\",\"words\":[]}],\"style\":{\"fontSize\":60.0,\"color\":\"#ffffff\"}}")?
+        let before = p.clone()
+        let plan = plan(p, heard(), Options { end_us: .Some(50_000_000), ..std.Default.default<Options>() })?
+        for edit in plan.edits { let _ = p.apply(edit.clone())? }
+        let main = p.tracks[0].clips.clone()
+        assert main.map({ c => c.start_us }) == plan.cut_us && main[main.len() - 1].end_us() == plan.end_us
+        let said = ""
+        for t in before.tracks { if t.is_captions() { said = t.clips[0].id.clone() } }
+        let kept = others(before, plan.music_clip_id)
+        kept.retain({ clip => !clip.contains("\"id\":\"$said\"") })
+        assert others(p, plan.music_clip_id) == kept && kept.any({ clip => clip.contains("\"id\":\"$overlay\"") })
+        assert p.thumbnails[0].time_us == 10_000_000 && p.duration_us() == plan.end_us
+        let answer = report(before, p, plan)?
+        assert nz.mcp.json.copy(answer, "removed") == nz.mcp.json.texts([said])
+        assert nz.mcp.json.encode(nz.mcp.json.copy(answer, "warnings")).contains("1 captions of the old footage")
+    }
+}
