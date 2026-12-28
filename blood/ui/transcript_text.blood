@@ -263,7 +263,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Play => e.toggle_play()
         .Edit => if range(e) is .Some((lo, hi)) && lo == hi { start_edit(mut e, lo) }
         .Type { text } => if std.mem.take(mut e.screens.transcript_text.editing) is .Some(x) {
-            x.text = if text.char_count() > nz.ui.transcript.MAX_WORD_CHARS { x.text.clone() } else { text }
+            x.text = nz.ui.style.page.short(text, nz.ui.transcript.MAX_WORD_CHARS)
             x.fresh = false
             e.screens.transcript_text.editing = .Some(move x)
         }

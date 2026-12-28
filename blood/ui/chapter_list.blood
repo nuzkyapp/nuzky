@@ -42,8 +42,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Close => close(mut e)
         .Type { i, text } => {
             let next = drafts(e)
-            if i >= next.len() || text.char_count() > nz.ui.transcript.MAX_CHAPTER_TITLE { return }
-            next[i] = text.clone()
+            if i >= next.len() { return }
+            next[i] = nz.ui.style.page.short(text, nz.ui.transcript.MAX_CHAPTER_TITLE)
             e.screens.chapter_list.drafts = .Some((std.text.join(titles(e), "\n"), next))
         }
         .Enter => e.cmds.unfocus()
