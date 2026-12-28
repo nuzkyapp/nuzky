@@ -29,5 +29,20 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ImportWebImage, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("import_web_image") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ImportWebImage, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let found = nz.mcp.web_image.fetch(args.url, { => b.is_stopped(args.run_id) })?
+    let (fetched, url) = match found {
+        .Page { pictures } => return nz.mcp.json.object([("asset_id", nz.serde.Value.Null), ("pictures", nz.mcp.json.texts(pictures))])
+        .Picture { asset, url } => (asset.clone(), url.clone())
+    }
+    // A picture the project has already goes through the edit as well, which changes nothing but saves, so a save that failed
+    // the first time is retried.
+    let asset = state.project.assets.find({ a => a.path == fetched.path }) ?? fetched
+    let result = b.host.session.apply_edits(args.run_id, nz.model.edit.Ids.new_id(), [.AddAssets { assets: [asset.clone()] }], state.unchanged())?
+    nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(result.stamp.revision)), ("asset_id", nz.mcp.json.text(asset.id)), ("name", nz.mcp.json.text(asset.name)),
+        ("width", nz.mcp.json.count(asset.width.to_u64())), ("height", nz.mcp.json.count(asset.height.to_u64())), ("url", nz.mcp.json.text(url)),
+    ])
+}

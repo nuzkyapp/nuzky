@@ -5,6 +5,8 @@ namespace nz.mcp
 pub shareable extern service Native {
     fn file_size(name: [u8]) -> i64 = "nz_mcp_file_size"
     fn file_read(name: [u8], mut out: [u8]) = "nz_mcp_file_read"
+    fn library_size(name: [u8]) -> i64 = "nz_mcp_library_size"
+    fn library_read(name: [u8], from_: u64, mut out: [u8]) = "nz_mcp_library_read"
 }
 
 /// What Rust keeps in statics, for as long as the process runs. A unit that needs more adds a field with its start here.
@@ -15,18 +17,47 @@ struct Remembered {
     models: Vec<nz.mcp.model_download.Whole> = []
     /// The tools that work in a run.
     in_a_run: Vec<str> = []
+    /// Sounds that a search or a lookup found, so previewing and adding one needs no second request.
+    sounds: Vec<nz.mcp.sounds.Sound> = []
+    /// What yt-dlp printed for the latest video looked up.
+    lookup: Option<nz.mcp.videos.Lookup> = .None
+    /// The stickers, read once.
+    stickers: Option<std.sync.Shared<nz.mcp.stickers.StickerCatalog>> = .None
+    /// Who runs yt-dlp, which every thread that does has to know.
+    ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>
+    /// The thread that brings Nuzky's own yt-dlp up to date.
+    updating: Option<nz.mcp.youtube.Updating> = .None
+    /// Pictures still being drawn that nobody waits for any more.
+    drawings: Vec<nz.mcp.web_image.Drawing>
+}
+
+priv fn Remembered.new(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Remembered {
+    Remembered { ytdlp: move ytdlp, drawings: Vec.new_linear() }
+}
+
+priv fn Remembered.end(move r: Remembered) {
+    let Remembered { stickers, ytdlp, updating, drawings, .. } = move r
+    if move stickers is .Some(catalog) { std.sync.Shared.release(move catalog) }
+    if move updating is .Some(update) { nz.mcp.youtube.Updating.end(move update) }
+    drawings.drain_with({ move drawing => nz.mcp.web_image.Drawing.end(move drawing) })
+    std.sync.Shared.release_mutex(move ytdlp)
 }
 
 /// One for the process, made in `main` and in each test. `share` gives another handle; each is released.
 pub struct Memory { priv held: std.sync.Shared<std.sync.Mutex<Remembered>> }
 
-pub fn Memory.new() -> Memory { Memory { held: std.sync.Shared.new_mutex(Remembered {}) } }
+pub fn Memory.new() -> Memory { Memory.beside(std.sync.Shared.new_mutex(nz.mcp.youtube.Runs {})) }
+
+/// A memory of its own for work that outlasts its caller, which knows only who runs yt-dlp.
+fn Memory.beside(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Memory {
+    Memory { held: std.sync.Shared.new_mutex(Remembered.new(move ytdlp)) }
+}
 
 pub fn Memory.share(m: Memory) -> Memory { Memory { held: m.held.share() } }
 
 pub fn Memory.release(move m: Memory) {
     let Memory { held } = move m
-    std.sync.Shared.release_mutex(move held)
+    std.sync.Shared.release_mutex_with(move held, { move r => Remembered.end(move r) })
 }
 
 /// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with what it is started with, and
@@ -55,7 +86,7 @@ pub bundle Host = { Around, Remembering }
 /// The part of `Host` that is the same for every thread.
 pub bundle Around = {
     nz.sys.Host, std.Log, nz.model.edit.Ids, nz.model.edit.Drawing, nz.session.Migrations, nz.engine.media.Reading, nz.text.Type,
-    nz.mcp.style.Creator, Native, std.os.Libc,
+    nz.mcp.style.Creator, Native, nz.foreign.Native, std.os.Libc,
 }
 
 /// The part of `Host` with state, which a thread provides again for itself over what `Memories` holds:
@@ -170,4 +201,4 @@ pub fn ToolResult.from_json(v: nz.serde.Value) -> Option<ToolResult> {
 }
 
 /// What `main` provides for `Host` besides `std.Log`, `nz.model.edit.Drawing`, `nz.mcp.style.Creator` and `Remembering`.
-pub bundle Live = { nz.session.Live, nz.ff.Ff, nz.text.Type, Native, std.os.Libc }
+pub bundle Live = { nz.session.Live, nz.ff.Ff, nz.text.Type, Native, nz.foreign.Native, std.os.Libc }

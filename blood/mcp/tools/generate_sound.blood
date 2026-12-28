@@ -35,5 +35,46 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.GenerateSound, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("generate_sound") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.GenerateSound, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let run: Option<str> = if state.open_run is .Some(run) { .Some(run.run_id.clone()) } else { .None }
+    let (ticket, job) = b.host.reserve(b.client.id, run, "sound", state.stamp)?
+    let work = Making { ticket: move ticket, args: args.clone(), agent: nz.agent.Kept.memory(), mcp: nz.mcp.Kept.memory() }
+    match move std.sys.Thread.spawn(move work, .{ name: .Some("nuzky-sound") }, { move w => make(move w) }) {
+        .Ok(worker) => b.host.jobs.adopt(move worker)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Making { ticket, agent, mcp, .. } = move arg
+            std.sync.Shared.release_mutex(move agent)
+            nz.mcp.Memory.release(move mcp)
+            ticket.finish(.Err(nz.mcp.io(error).context("JOB_FAILED: starting thread")))
+        }
+    }
+    b.answer_job(job, mut turn)?
+}
+
+priv struct Making {
+    ticket: nz.session.jobs.Ticket
+    args: nz.mcp.params.GenerateSound
+    agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    mcp: nz.mcp.Memory
+}
+
+priv fn make(move m: Making) needs { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.mcp.Native, nz.ff.Ff } {
+    let Making { ticket, args, agent, mcp } = move m
+    let begun = try ticket.begin()
+    let cancel = ticket.cancel()
+    let progress = ticket.progress()
+    progress.set("making_sound", .None)
+    let made: Result<nz.mcp.sounds.Sound, nz.model.Error> = provide { nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp) } {
+        if begun is .Err(why) { .Err(why.clone()) } else {
+            try nz.mcp.sounds.make(args.description, args.kind, args.seconds, { => cancel.with({ c => c.load(.SeqCst) }) })
+        }
+    }
+    nz.session.jobs.Progress.release(move progress)
+    std.sync.Shared.release_atomic(move cancel)
+    ticket.finish(match made {
+        .Ok(sound) => .Ok(nz.mcp.json.object([("sound", nz.mcp.json.of(sound))]))
+        .Err(why) => .Err(why.clone())
+    })
+}

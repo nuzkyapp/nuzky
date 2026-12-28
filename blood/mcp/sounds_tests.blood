@@ -1,0 +1,90 @@
+namespace nz.mcp.sounds
+
+test "every built-in sound is embedded as its manifest says" {
+    provide { nz.mcp.Native, nz.sys.Sys, nz.sys.Machine.Live } {
+        let (all, songs) = (built_in(""), 0u64)
+        for p in packed() {
+            let bytes = nz.mcp.embedded.whole(p.file) ?? []
+            std.test.assert_eq(p.file, nz.sys.sha256(bytes), p.sha256)
+        }
+        for s in all { if s.kind is .Music { songs += 1 } }
+        assert all.len() == packed().len() && all.len() > 40
+        assert built_in("WHOOSH").len() > 0 && built_in("WHOOSH").all({ s => s.category == .Some("Whoosh") || s.title.contains("hoosh") })
+        assert songs == moods().len()
+        assert moods() == ["upbeat", "calm", "inspiring", "playful", "tense"]
+        assert of_mood("Calm") == .Some("nuzky:into-the-mist")
+    }
+}
+
+priv fn audio(license: str, version: str, deed: str) -> OpenverseAudio {
+    OpenverseAudio {
+        id: "b386828e-b628-45f6-b900-6441a49cc977",
+        title: .Some("Lofy"),
+        creator: .Some("macouno"),
+        license: license.clone(),
+        license_version: .Some(version.clone()),
+        license_url: .Some(deed.clone()),
+        foreign_landing_url: .Some("https://www.jamendo.com/track/317391"),
+        url: .Some("https://prod-1.storage.jamendo.com/?trackid=317391&format=mp32"),
+        duration: .Some(160_000),
+        source: .Some("wikimedia_audio"),
+        filetype: .Some("mp32"),
+    }
+}
+
+/// Whatever the catalogue claims, only CC0 1.0 and CC BY with its own deed ever show.
+test "only CC0 and CC BY pass" {
+    let by = audio("by", "3.0", "https://creativecommons.org/licenses/by/3.0/")
+    let ok = from_openverse(by, .Music, false)
+    assert ok is .Some(s) && s.license == .Some(.CcBy) && s.license_version == "3.0" && s.duration_us == 160_000_000
+    assert ok is .Some(s) && s.provider == "Wikimedia Commons" && file_name(s) == "openverse-b386828e-b628-45f6-b900-6441a49cc977.mp3"
+    assert from_openverse(OpenverseAudio { source: .Some("jamendo"), ..by.clone() }, .Music, false) is .None
+    assert from_openverse(audio("cc0", "1.0", "https://creativecommons.org/publicdomain/zero/1.0/"), .Effect, false) is .Some(_)
+    for (license, version, deed) in [
+        ("by-nc", "3.0", "https://creativecommons.org/licenses/by-nc/3.0/"),
+        ("by-nd", "4.0", "https://creativecommons.org/licenses/by-nd/4.0/"),
+        ("by-sa", "4.0", "https://creativecommons.org/licenses/by-sa/4.0/"),
+        ("sampling+", "1.0", "https://creativecommons.org/licenses/sampling+/1.0/"),
+        ("pdm", "1.0", "https://creativecommons.org/publicdomain/mark/1.0/"),
+        // A label that disagrees with the deed it links.
+        ("by", "4.0", "https://creativecommons.org/licenses/by-nc/4.0/"),
+        ("cc0", "1.0", "https://creativecommons.org/licenses/by-nc/4.0/"),
+        ("by", "4.0", "https://example.org/licenses/by/4.0/"),
+        ("by", "9.9", "https://creativecommons.org/licenses/by/9.9/"),
+        ("by", "3.0", "https://creativecommons.org/licenses/by/4.0/"),
+    ] {
+        std.test.assert_msg(from_openverse(audio(license, version, deed), .Music, false) is .None, "$license $deed")
+    }
+    let four = audio("by", "4.0", "https://creativecommons.org/licenses/by/4.0/")
+    // CC BY needs someone to credit, and links the app would open or download must be web addresses.
+    assert from_openverse(OpenverseAudio { creator: .None, ..four.clone() }, .Music, false) is .None
+    assert from_openverse(OpenverseAudio { url: .Some("file:///etc/passwd"), ..four }, .Music, false) is .None
+}
+
+/// Why getting the sound at `address/name.mp3` failed when it was stopped after 300 ms, and how long that took.
+priv fn stopped_early(folder: str, address: str, name: str) -> (str, u64) needs { Library } {
+    provide { nz.mcp.Vars.Of("$folder/data", address.clone()) } {
+        let sound = built_in("whoosh")[0].clone()
+        let theirs = Sound { id: "openverse:$name", provider: "Jamendo", file: "$address/$name.mp3", ..sound }
+        let began = std.sys.Clock.now()
+        let got = try download(theirs, "$folder/$name/sounds/$name.mp3", { => std.sys.Clock.now() - began > 300_000_000 }, { _ => })
+        (nz.mcp.why_of(got), std.sys.Clock.now() - began)
+    }
+}
+
+/// Neither a server that accepts and then says nothing nor one that keeps sending holds up a stop, and nothing is left
+/// behind.
+test "a server never holds up a stop" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "sounds-stop")?
+        defer temp.close_quiet()
+        let site = nz.mcp.Site.new()?
+        defer nz.mcp.Site.close(move site)
+        for name in ["silent", "steady"] {
+            let (why, took) = stopped_early("${temp.path()}", site.address, name)
+            std.test.assert_msg(why.starts_with("CANCELLED") && took < 1_000_000_000, "$name: $why after $took")
+            let left: Vec<std.sys.DirEntry> = std.sys.Fs.list("${temp.path()}/$name/sounds") ?? []
+            assert left.is_empty()
+        }
+    } }
+}

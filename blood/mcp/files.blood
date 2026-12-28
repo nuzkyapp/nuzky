@@ -49,3 +49,10 @@ fn io(e: std.sys.IoError) -> nz.model.Error {
     }
     nz.model.Error.new("${e.kind.message()} (os error $code)")
 }
+
+/// Removes what may be there.
+fn discard(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .Dir, .Err(_) => false }
+}

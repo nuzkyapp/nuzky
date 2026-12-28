@@ -51,5 +51,34 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.AddSound, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("add_sound") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.AddSound, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    if args.at_us < 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: at_us must not be negative") }
+    if args.rights_confirmed == .Some(true) && args.id.starts_with("youtube:") { nz.mcp.sounds.confirm_youtube_rights()? }
+    let request_id = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let asked = nz.mcp.json.text(args.id)
+    let known = b.prepared("add_sound", args.run_id, request_id, asked, "another sound")?
+    let prepared = if known is .Some(known) { known.clone() } else {
+        let edits: Vec<nz.model.edit.EditCmd> = []
+        let there = nz.mcp.sounds.existing(state.project.assets, args.id)
+        let asset_id = if there is .Some(asset) { asset.id.clone() } else {
+            let asset = nz.mcp.sounds.asset(args.id, b.host.cache_dir, { => b.is_stopped(args.run_id) }, { _ => })?
+            let id = asset.id.clone()
+            edits.push(.AddAssets { assets: [asset] })
+            id
+        }
+        edits.push(.AddClip { asset_id: asset_id.clone(), start_us: .Some(args.at_us), track_id: .None })
+        let made = nz.mcp.Prepared { tool: "add_sound", run_id: args.run_id.clone(), request_id, asked, asset_id, edits, expect: state.unchanged() }
+        b.keep_prepared(made)
+        made
+    }
+    let result = b.apply_prepared_call(prepared)?
+    let project = b.host.session.state()?.project
+    let .Some(asset) = project.asset(prepared.asset_id) else { fail nz.mcp.failed("Added sound is missing") }
+    let answer = nz.mcp.placed(result, nz.mcp.added(result, prepared.asset_id))
+    nz.mcp.json.set(mut answer, "asset_id", nz.mcp.json.text(prepared.asset_id))
+    nz.mcp.json.set(mut answer, "needs_credit", nz.mcp.json.flag(asset.credit is .Some(c) && c.license is .CcBy))
+    nz.mcp.json.set(mut answer, "credit", nz.mcp.json.of(asset.credit))
+    answer
+}

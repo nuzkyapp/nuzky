@@ -13,6 +13,8 @@ pub struct Client {
 struct Held {
     /// The edits of the last batch that was refused, so its `fix` need not send them again.
     rejected: Option<nz.serde.Value> = .None
+    /// What calls that bring media into the open run prepared.
+    prepared: Vec<Prepared> = []
 }
 
 /// `share` gives another handle, as for a thread; each is released.

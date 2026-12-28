@@ -17,7 +17,7 @@ bundle Bench = {
     std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio,
     std.sys.Threads.Live, std.sys.SystemEnv, std.os.Libc, nz.sys.Sys, nz.sys.Http.Live, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.sys.Keychain.Live,
     nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.model.edit.Drawing.None, nz.mcp.style.Creator.WithoutStyle,
-    nz.ff.Ff, nz.text.Type, Native,
+    nz.ff.Ff, nz.text.Type, Native, nz.foreign.Native,
 }
 
 fn new_agent_memory() -> std.sync.Shared<std.sync.Mutex<nz.agent.Memory>> { std.sync.Shared.new_mutex(nz.agent.Memory.new()) }
