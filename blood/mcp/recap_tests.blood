@@ -1,0 +1,62 @@
+namespace nz.mcp.recap
+
+priv fn takes(ids: Vec<str>) -> nz.model.Project needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let p = nz.model.Project.new("Takes")
+    for id in ids { nz.mcp.put_recording(mut p, id, 10_000_000, .None)? }
+    p
+}
+
+priv fn words(text: str) -> Vec<nz.model.speech.Word> {
+    let all: Vec<nz.model.speech.Word> = []
+    for word in nz.unicode.split_whitespace(text) {
+        let at = all.len().to_i64() * 500_000
+        all.push(nz.model.speech.Word { start_us: at, end_us: at + 200_000, text: word.to_owned(), probability: 1.0 })
+    }
+    all
+}
+
+priv fn derived(p: nz.model.Project, words: Vec<nz.model.speech.Word>) -> nz.mcp.transcript.Derived {
+    let said = Map.new<str, Vec<nz.model.speech.Word>>()
+    said.insert("take", words.clone())
+    nz.mcp.transcript.Derived.new(p, said, [])
+}
+
+priv fn delete(p: nz.model.Project, ranges: Vec<(i64, i64)>) -> nz.model.Project needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let cut = p.clone()
+    let _ = cut.apply(.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: r.0, end_us: r.1 } for r in ranges], keep_track_ids: .None })?
+    cut
+}
+
+test "a recap counts the attempts that went, not the one that was kept" {
+    provide { nz.mcp.Editing } {
+        let p = takes(["take"])?
+        let w = words("Dneska vám ukážu video. Dneska vám ukážu video.")
+        let d = derived(p, w)
+        let groups = nz.analysis.retakes(d.words, d.languages).groups
+        assert groups.len() == 1 && groups[0].keep == 1
+        let r = build(p.clone(), delete(p, [(2_000_000, 4_000_000)])?, d)
+        assert r.totals().retakes == .Some(1)
+        assert line(r.totals()) == .Some("Removed 4 words and 1 retake")
+        let whole = build(p.clone(), delete(p, [(0, 4_000_000)])?, d)
+        assert whole.totals().retakes == .Some(0)
+    }
+}
+
+test "a recap follows speed and footage played twice and joins cuts that touch" {
+    provide { nz.mcp.Editing } {
+        let p = takes(["take"])?
+        let _ = p.tracks[0].clips[0].edit_media({ mut m =>
+            m.source_in_us = 1_000_000
+            m.speed = 2.0
+        })
+        p.tracks[0].clips[0].duration_us = 4_000_000
+        let repeated = p.tracks[0].clips[0].clone()
+        repeated.id = "repeated"
+        repeated.start_us = 4_000_000
+        p.tracks[0].clips.push(repeated)
+        let r = build(p.clone(), delete(p, [(0, 1_000_000), (4_000_000, 5_000_000)])?, derived(p, []))
+        assert [(c.start_us, c.end_us) for c in r.cuts] == [(0i64, 1_000_000i64), (4_000_000i64, 5_000_000i64)]
+        let gone = build(p.clone(), nz.model.Project.new("empty"), derived(p, []))
+        assert gone.cuts.len() == 1 && gone.cuts[0].start_us == 0 && gone.cuts[0].end_us == 8_000_000
+    }
+}

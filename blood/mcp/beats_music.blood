@@ -1,0 +1,47 @@
+/// The song the cuts of a project go to.
+namespace nz.mcp.beats
+
+/// Under this the sound has no beat worth cutting to.
+pub const MIN_CONFIDENCE: f64 = 0.3
+
+/// The song to cut to, as the places of its track and of its clip there: the clip named, else the only clip on an audio track
+/// that keeps its place.
+pub fn music_clip(project: nz.model.Project, id: Option<str>) -> (u64, u64) fails { nz.model.Error } {
+    let (track, clip) = if id is .Some(asked) {
+        project.find_clip(asked) ?? fail nz.mcp.failed("UNKNOWN_CLIP: $asked")
+    } else {
+        only_song(project)?
+    }
+    let there = project.tracks[track].clips[clip]
+    let sound = if project.clip_asset(there) is .Some(asset) { nz.model.audio.has_audio(asset) } else { false }
+    if !(project.tracks[track].kind is .Audio) || !sound {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: music_clip_id must name a clip with sound on an audio track")
+    }
+    (track, clip)
+}
+
+priv fn only_song(project: nz.model.Project) -> (u64, u64) fails { nz.model.Error } {
+    let (songs, sounds): (Vec<(u64, u64)>, Vec<(u64, u64)>) = ([], [])
+    for t in 0..project.tracks.len() {
+        for c in 0..project.tracks[t].clips.len() {
+            if nz.model.edit.stays_in_place(project.tracks[t]) { songs.push((t, c)) }
+            if project.tracks[t].kind is .Audio { sounds.push((t, c)) }
+        }
+    }
+    if songs.len() == 1 { return songs[0] }
+    if !songs.is_empty() { fail nz.mcp.failed("MUSIC_AMBIGUOUS: several songs; pass music_clip_id, one of: ${listed(project, songs)}") }
+    if !sounds.is_empty() {
+        fail nz.mcp.failed("MUSIC_MISSING: no song on a music track; pass music_clip_id of one of these audio clips: ${listed(project, sounds)}")
+    }
+    fail nz.mcp.failed("MUSIC_MISSING: add the song first with add_sound or import_media")
+}
+
+priv fn listed(project: nz.model.Project, found: Vec<(u64, u64)>) -> str {
+    let all: Vec<str> = []
+    for (t, c) in found {
+        let clip = project.tracks[t].clips[c]
+        let name = if clip.content is .Media(m) { if project.asset(m.asset_id) is .Some(asset) { asset.name.clone() } else { m.asset_id.clone() } } else { "" }
+        all.push("${clip.id} ($name, at ${clip.start_us} us)")
+    }
+    std.text.join(all, ", ")
+}

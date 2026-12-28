@@ -261,3 +261,32 @@ priv fn off(from: i64, to: i64, t: i64) -> i64 {
 }
 
 priv fn tenths(level: f64) -> nz.serde.Value { nz.serde.Value.from_f64(std.f64.round(level * 10.0) / 10.0) }
+
+/// The frames of `part` at `times` of its file, as labelled sheets, each `width` pixels wide.
+fn frame_sheet(part: Part, times: Vec<i64>, width: u32) -> Vec<Vec<u8>> needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let (w, h) = (std.num.max(part.asset.width, 1).to_u64(), part.asset.height.to_u64())
+    let long = std.num.max((width.to_u64() * std.num.max(part.asset.width.to_u64(), h) / w).to_u32(), 16)
+    let source = nz.vision.source.Source.new(part.asset, long) catch { why => fail why.to_model() }
+    defer nz.vision.source.Source.close(move source)
+    let (fw, fh) = source.size()
+    let sheets = nz.mcp.media.Sheets.new(times.len(), fw, fh)?
+    for time in times {
+        let frame = source.frame(time) catch { why => fail why.to_model() }
+        sheets.lay(frame.rgba, time)?
+    }
+    sheets.finish()
+}
+
+/// Up to `max` times of `part` that look unlike each other, the first of each shot, spread over the whole part.
+fn shots(part: Part, max: u64, cancelled: () -> bool) -> Vec<i64> needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    if part.is_image() || part.range.1 - part.range.0 <= 1 { return [part.range.0] }
+    let source = nz.vision.source.Source.new(part.asset, 64) catch { why => fail why.to_model() }
+    let cursor = nz.mcp.activity.Cursor.new("", 0, part.range, nz.mcp.activity.DEFAULT_MIN_CHANGE)
+    let found = try nz.mcp.activity.changes(source.project(), cursor, std.u64.MAX, cancelled)
+    nz.vision.source.Source.close(move source)
+    let times = found?.times.clone()
+    if times.len() <= max { return times }
+    let picked: Vec<i64> = [times[i * (times.len() - 1) / std.num.max(max - 1, 1)] for i in 0..max]
+    picked.dedup()
+    picked
+}

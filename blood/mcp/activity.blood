@@ -1,0 +1,301 @@
+/// Where something happens on the timeline, read from tiny renders and the mix, so an agent looks at frames only where the picture
+/// changes.
+namespace nz.mcp.activity
+
+/// Long side of the compared renders, the size scene analysis decodes at.
+priv const LOOK_SIDE: u32 = 64
+priv const LOOK_EVERY_US: i64 = 250_000
+/// Looks per activity call, so a long range samples more sparsely instead of taking longer.
+priv const MAX_LOOKS: i64 = 240
+priv const MOTION_US: i64 = 100_000
+priv const MIN_STEP_US: i64 = 10_000
+priv const PEAKS: u64 = 6
+/// Candidates per changes range; a longer range spaces them further apart.
+priv const MAX_CANDIDATES: i64 = 120
+/// A candidate is kept when it differs from each of the last kept frames.
+priv const HISTORY: u64 = 4
+const DEFAULT_MIN_CHANGE: u32 = 16
+priv const MIX_FRAMES: i64 = 48_000
+
+/// Renders the timeline at a size small enough to compare cheaply.
+priv linear struct Looker { renderer: nz.engine.render.Renderer, width: u32, height: u32 }
+
+priv fn looker(project: nz.model.Project) -> Looker needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let (w, h) = (std.num.max(project.canvas.width, 1), std.num.max(project.canvas.height, 1))
+    let (width, height) = if w >= h { (LOOK_SIDE, LOOK_SIDE * h / w) } else { (LOOK_SIDE * w / h, LOOK_SIDE) }
+    let renderer = nz.engine.render.Renderer.new() catch { why => fail why.to_model().context("Starting frame renderer") }
+    Looker { renderer: move renderer, width: std.num.max(width, 9), height: std.num.max(height, 8) }
+}
+
+priv fn put_away(move l: Looker) needs { nz.engine.render.Rendering } {
+    let Looker { renderer, .. } = move l
+    nz.engine.render.Renderer.close(move renderer)
+}
+
+priv fn look(mut l: Looker, project: nz.model.Project, t_us: i64, cancelled: () -> bool) -> Vec<u8>
+    needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    if cancelled() { fail nz.mcp.failed("CANCELLED: looking at the timeline cancelled") }
+    l.renderer.render(project, t_us, l.width, l.height, .Exact, false) catch { why => fail why.to_model().context("Rendering the timeline") }
+}
+
+/// The part of the timeline to read, in how many steps, and how often each step is looked at.
+@derive(Copy) priv struct Grid { start: i64, end: i64, n: i64, step: i64, per_step: i64, every: i64 }
+
+/// From when to when step `i` goes.
+priv fn bucket(g: Grid, i: i64) -> (i64, i64) { (g.start + i * g.step, if i + 1 == g.n { g.end } else { g.start + (i + 1) * g.step }) }
+
+/// The biggest jump between consecutive looks in each step and when it showed, and how much each step moves.
+priv struct Seen { change: Vec<(f32, i64)>, motion: Vec<f32> }
+
+/// Curves of picture change, motion and loudness in `points` steps of `range`, with their peaks.
+fn activity(
+    project: nz.model.Project, cache: str, range: (i64, i64), points: u64, cancelled: () -> bool, progress: (f32) -> (),
+) -> nz.serde.Value needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let (start, end) = range
+    let n = std.num.max(std.num.min(points.to_i64(), (end - start) / MIN_STEP_US), 1)
+    let step = (end - start) / n
+    let per_step = std.num.max(std.num.min(step / LOOK_EVERY_US, std.num.max(MAX_LOOKS / n, 1)), 1)
+    let grid = Grid { start, end, n, step, per_step, every: step / per_step }
+    // Where the picture changes does not depend on what is behind a person, which would need their outline made.
+    let plain = nz.engine.matte.without_backgrounds(project)
+    let l = looker(plain)?
+    let watched = try watch(mut l, plain, grid, cancelled, progress)
+    put_away(move l)
+    let seen = watched?
+    let loudness = levels(plain, cache, grid, cancelled)?
+    let (change, motion, starts, jumps): (Vec<f64>, Vec<f64>, Vec<i64>, Vec<i64>) = ([], [], [], [])
+    for i in 0..n.to_u64() {
+        change.push(percent(seen.change[i].0))
+        motion.push(percent(seen.motion[i]))
+        starts.push(bucket(grid, i.to_i64()).0)
+        jumps.push(seen.change[i].1)
+    }
+    nz.mcp.json.object([
+        ("range_us", .List([nz.mcp.json.int(start), nz.mcp.json.int(end)])),
+        ("points", nz.mcp.json.int(n)),
+        ("step_us", nz.mcp.json.int(step)),
+        ("look_every_us", nz.mcp.json.int(grid.every)),
+        ("change", numbers(change)),
+        ("motion", numbers(motion)),
+        ("loudness_db", numbers(loudness)),
+        ("peaks", nz.mcp.json.object([
+            ("change", peaks(change, jumps, std.f64.max(3.0 * median(change), 2.0))),
+            ("motion", peaks(motion, starts, std.f64.max(2.0 * median(motion), 1.0))),
+            ("loudness_db", peaks(loudness, starts, median(loudness) + 6.0)),
+        ])),
+    ])
+}
+
+priv fn watch(mut l: Looker, project: nz.model.Project, g: Grid, cancelled: () -> bool, progress: (f32) -> ()) -> Seen
+    needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let motion_us = std.num.max(std.num.min(MOTION_US, g.every / 2), 1)
+    let last = project.duration_us() - 1
+    let previous: Vec<u8> = if g.start - g.every >= 0 { look(mut l, project, g.start - g.every, { => cancelled() })? } else { [] }
+    let seen = Seen { change: [], motion: [] }
+    for i in 0i64..g.n {
+        progress(i.to_f32() / g.n.to_f32())
+        let from = bucket(g, i).0
+        let (most, moving): ((f32, i64), f32) = ((0.0, from), 0.0)
+        for j in 0i64..g.per_step {
+            let t = from + j * g.every
+            let picture = look(mut l, project, t, { => cancelled() })?
+            if !previous.is_empty() {
+                let jump = nz.engine.check.picture_difference(previous, picture)
+                if jump > most.0 { most = (jump, t) }
+            }
+            let moved = look(mut l, project, std.num.min(t + motion_us, last), { => cancelled() })?
+            moving += nz.engine.check.picture_difference(picture, moved) / g.per_step.to_f32()
+            previous = picture
+        }
+        seen.change.push(most)
+        seen.motion.push(moving)
+    }
+    seen
+}
+
+/// How loud each step sounds, in whole dBFS.
+priv fn levels(project: nz.model.Project, cache: str, g: Grid, cancelled: () -> bool) -> Vec<f64> needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let mixer = nz.engine.audio.Mixer.new(cache)
+    defer nz.engine.audio.Mixer.close(move mixer)
+    let buffer = Vec.filled<f32>((MIX_FRAMES * 2).to_u64(), 0.0)
+    let all: Vec<f64> = []
+    for i in 0i64..g.n {
+        let (from, until) = bucket(g, i)
+        let (at, to) = (nz.engine.audio.us_to_samples(from), nz.engine.audio.us_to_samples(until))
+        let (frames, power) = (to - at, 0.0f64)
+        while at < to {
+            if cancelled() { fail nz.mcp.failed("CANCELLED: activity cancelled") }
+            let count = std.num.min(to - at, MIX_FRAMES)
+            mixer.mix(project, at, mut buffer.slice_mut(0, (count * 2).to_u64()))
+            let sum = 0.0f64
+            for k in 0..(count * 2).to_u64() { sum += buffer[k].to_f64() * buffer[k].to_f64() }
+            power += sum
+            at += count
+        }
+        let rms = power / (std.num.max(frames, 1).to_f64() * 2.0)
+        all.push(std.f64.round(std.f64.max(10.0 * std.f64.log10(std.f64.max(rms, 1e-12)), -120.0)))
+    }
+    all
+}
+
+priv fn percent(v: f32) -> f64 { std.f64.round(v.to_f64() * 1000.0) / 10.0 }
+
+/// Whole values without a decimal point, which saves a few characters per point.
+priv fn number(value: f64) -> nz.serde.Value { if std.f64.trunc(value) == value { nz.mcp.json.int(value.to_i64()) } else { .Float(value) } }
+
+priv fn numbers(values: Vec<f64>) -> nz.serde.Value { .List(values.map({ v => number(v) })) }
+
+priv fn median(values: Vec<f64>) -> f64 {
+    let sorted = values.clone()
+    sorted.sort()
+    sorted[sorted.len() / 2]
+}
+
+/// The strongest local maxima at or above `floor`, in time order.
+priv fn peaks(values: Vec<f64>, times: Vec<i64>, floor: f64) -> nz.serde.Value {
+    let found: Vec<u64> = []
+    for i in 0..values.len() {
+        let v = values[i]
+        if v >= floor && (i == 0 || values[i - 1] <= v) && (i + 1 == values.len() || values[i + 1] < v) { found.push(i) }
+    }
+    found.sort_by { a, b => values[b].cmp(values[a]) }
+    found.truncate(PEAKS)
+    found.sort()
+    .List(found.map({ i => nz.mcp.json.object([("t_us", nz.mcp.json.int(times[i])), ("value", number(values[i]))]) }))
+}
+
+/// Where a changes scan continues: its grid of candidates, how far it got and the hashes of the last kept frames, so the next page
+/// repeats none of them.
+@derive(Eq, Show)
+struct Cursor {
+    session_epoch: str
+    revision: u64
+    start: i64
+    end: i64
+    every: i64
+    index: i64 = 0
+    min_change: u32
+    history: Vec<u64> = []
+}
+
+fn Cursor.new(session_epoch: str, revision: u64, range: (i64, i64), min_change: u32) -> Cursor {
+    Cursor { session_epoch: session_epoch.clone(), revision, start: range.0, end: range.1, every: candidate_every(range.0, range.1), min_change }
+}
+
+fn Cursor.encode(c: Cursor) -> str {
+    let out = "${c.session_epoch}.${c.revision}.${c.start}.${c.end}.${c.every}.${c.index}.${c.min_change}"
+    for kept in c.history {
+        out.push(".")
+        for i in 0..16u64 { out.push_byte(std.enc.hex_digit_lower(kept >> (60 - i * 4) & 15)) }
+    }
+    out
+}
+
+/// Only a cursor this session handed out for the project as it is now; anything else could skip new pictures or scan far more
+/// candidates than a page allows.
+fn Cursor.decode(text: str, session_epoch: str, revision: u64) -> Cursor fails { nz.model.Error } {
+    let .Some(cursor) = read(text) else { fail nz.mcp.failed("INVALID_ARGUMENTS: cursor is not a next value from inspect_frames") }
+    if cursor.session_epoch != session_epoch || cursor.revision != revision {
+        fail nz.mcp.failed("STALE_REVISION: the project changed since this cursor; scan the range again without cursor")
+    }
+    cursor
+}
+
+priv fn read(text: str) -> Option<Cursor> {
+    let parts: Vec<str> = []
+    for part in std.text.split(text, ".") { parts.push("$part") }
+    if parts.len() < 7 || parts.len() > 7 + HISTORY { return .None }
+    let (revision, min_change) = (whole(parts[1])?, whole(parts[6])?)
+    let cursor = Cursor {
+        session_epoch: parts[0].clone(), revision: std.num.max(revision, 0).to_u64(), start: whole(parts[2])?, end: whole(parts[3])?,
+        every: whole(parts[4])?, index: whole(parts[5])?, min_change: std.num.clamp(min_change, 0, 64).to_u32(),
+    }
+    for i in 7..parts.len() { cursor.history.push(hash_of(parts[i])?) }
+    let own = revision >= 0 && min_change >= 0 && min_change < 64 && cursor.start >= 0 && cursor.start < cursor.end
+        && cursor.every == candidate_every(cursor.start, cursor.end) && cursor.index >= 0 && cursor.index <= MAX_CANDIDATES
+    if own { .Some(cursor) } else { .None }
+}
+
+priv fn whole(text: str) -> Option<i64> { try { .Some(std.num.parse_i64(text)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } }
+
+priv fn hash_of(text: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64_radix(text, 16)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// Candidates 0.25 s apart, further apart when a range would hold more than `MAX_CANDIDATES`.
+priv fn candidate_every(start: i64, end: i64) -> i64 { std.num.max(LOOK_EVERY_US, (end - start - 1) / MAX_CANDIDATES + 1) }
+
+struct Changes { times: Vec<i64>, skipped: u64, next: Option<str> }
+
+/// Up to `max` frames of the cursor's range that look unlike the frames kept before them.
+fn changes(project: nz.model.Project, move cursor: Cursor, max: u64, cancelled: () -> bool) -> Changes
+    needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    if cursor.end > project.duration_us() { fail nz.mcp.failed("INVALID_RANGE: the cursor reaches past the timeline") }
+    let plain = nz.engine.matte.without_backgrounds(project)
+    let l = looker(plain)?
+    let found = try scan(mut l, plain, cursor, max, cancelled)
+    put_away(move l)
+    found?
+}
+
+priv fn scan(mut l: Looker, project: nz.model.Project, move cursor: Cursor, max: u64, cancelled: () -> bool) -> Changes
+    needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let found = Changes { times: [], skipped: 0, next: .None }
+    while true {
+        let t = cursor.start + cursor.index * cursor.every
+        if t >= cursor.end { break }
+        let hash = dhash(look(mut l, project, t, { => cancelled() })?, l.width.to_u64(), l.height.to_u64())
+        let unlike = true
+        for kept in cursor.history { if ones(kept ^ hash) <= cursor.min_change { unlike = false } }
+        if !unlike { found.skipped += 1 } else {
+            if found.times.len() == max {
+                found.next = .Some(cursor.encode())
+                break
+            }
+            found.times.push(t)
+            cursor.history.push(hash)
+            if cursor.history.len() > HISTORY { let _ = cursor.history.try_remove(0) }
+        }
+        cursor.index += 1
+    }
+    found
+}
+
+priv fn ones(bits: u64) -> u32 {
+    let (left, count): (u64, u32) = (bits, 0)
+    while left != 0 {
+        left = left & (left - 1)
+        count += 1
+    }
+    count
+}
+
+/// From where to where cell `cell` of `cells` goes over `size` pixels.
+priv fn span(cell: u64, cells: u64, size: u64) -> (u64, u64) {
+    let from = cell * size / cells
+    (from, std.num.max((cell + 1) * size / cells, from + 1))
+}
+
+/// Difference hash: whether each of 9×8 cells of mean luma is darker than its right neighbour. Pictures that look alike differ in few
+/// of the 64 bits.
+priv fn dhash(rgba: [u8], width: u64, height: u64) -> u64 {
+    let hash: u64 = 0
+    for row in 0..8u64 {
+        let (y0, y1) = span(row, 8, height)
+        let left: f32 = 0.0
+        for col in 0..9u64 {
+            let (x0, x1) = span(col, 9, width)
+            let sum: f32 = 0.0
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = (y * width + x) * 4
+                    sum += 0.299 * rgba[p].to_f32() + 0.587 * rgba[p + 1].to_f32() + 0.114 * rgba[p + 2].to_f32()
+                }
+            }
+            let cell = sum / ((y1 - y0) * (x1 - x0)).to_f32()
+            if col > 0 { hash = hash << 1 | (if left < cell { 1u64 } else { 0u64 }) }
+            left = cell
+        }
+    }
+    hash
+}

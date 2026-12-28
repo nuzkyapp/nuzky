@@ -1,4 +1,5 @@
-/// What analyze found, as an agent reads it: each thing once and only what is not as usual.
+/// What analyze found, as an agent reads it: each thing once, only what is not as usual, and of a long file as much as one answer
+/// can hold, with how to ask for the rest.
 namespace nz.mcp.findings
 
 /// Words by get_transcript's numbers, which give their times.
@@ -60,5 +61,116 @@ priv fn take(t: nz.mcp.takes.Take) -> nz.serde.Value {
     for (field, count) in [("fillers", t.fillers), ("stutters", t.stutters), ("pauses", t.pauses)] {
         if count > 0 { nz.mcp.json.set(mut told, field, nz.mcp.json.count(count)) }
     }
+    told
+}
+
+/// Levels an answer gives unless the agent asks for a narrower window, and the most it gives.
+priv const USUAL_LEVELS: i64 = 600
+priv const MOST_LEVELS: i64 = 3_000
+/// Windows this short show a clap or a shout that a wide window evens out.
+const SHORT_WINDOW_US: i64 = 100_000
+priv const WINDOWS_US: [i64; 9] = [SHORT_WINDOW_US, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 30_000_000, 60_000_000]
+priv const LOUD_MOMENTS: u64 = 5
+
+/// The part of a file `range_us` asks for, its whole when left out.
+fn part(duration_us: i64, range_us: Option<nz.mcp.params.Pair<i64>>) -> (i64, i64) fails { nz.model.Error } {
+    let .Some(asked) = range_us else { return (0, duration_us) }
+    if asked.a < 0 || asked.a >= asked.b || asked.b > duration_us {
+        fail nz.mcp.failed("INVALID_RANGE: range_us is a half-open range of the file's own microseconds inside 0..$duration_us")
+    }
+    (asked.a, asked.b)
+}
+
+/// The windows an agent gets levels of: `first..last`, counted from the start of the file.
+@derive(Copy, Eq, Show)
+struct Windows { us: i64, first: i64, last: i64 }
+
+priv fn over(range: (i64, i64), us: i64) -> Windows { Windows { us, first: range.0 / us, last: (range.1 + us - 1) / us } }
+
+fn windows(range: (i64, i64), window_us: Option<i64>) -> Windows fails { nz.model.Error } {
+    let .Some(us) = window_us else {
+        for usual in WINDOWS_US {
+            let found = over(range, usual)
+            if found.last - found.first <= USUAL_LEVELS { return found }
+        }
+        return over(range, (range.1 - range.0) / (USUAL_LEVELS - 1) + 1)
+    }
+    if us < 10_000 || us > 3_600_000_000 { fail nz.mcp.failed("INVALID_ARGUMENTS: loudness window_us must be 10000..=3600000000") }
+    let found = over(range, us)
+    let count = found.last - found.first
+    if count > MOST_LEVELS {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: window_us $us gives $count values here, at most $MOST_LEVELS an answer; ask for a part of the file with range_us or give a wider window_us")
+    }
+    found
+}
+
+fn needs_short(windows: Windows) -> bool { windows.us > SHORT_WINDOW_US }
+
+priv fn whole(level: f32) -> nz.serde.Value { nz.mcp.json.int(std.f32.round(level).to_i64()) }
+
+priv fn tenth(level: f32) -> nz.serde.Value { .Float(std.f64.round(level.to_f64() * 10.0) / 10.0) }
+
+priv fn among(last: i64, all: u64) -> u64 { std.num.min(std.num.max(last, 0).to_u64(), all) }
+
+/// `levels` are those of the whole file in `windows`, and `short` in windows of a tenth of a second.
+fn loudness(windows: Windows, levels: Vec<f32>, short: Option<Vec<f32>>, program: nz.analysis.ProgramLoudness, duration_us: i64) -> nz.serde.Value {
+    let dbfs: Vec<nz.serde.Value> = []
+    for i in among(windows.first, levels.len())..among(windows.last, levels.len()) { dbfs.push(whole(levels[i])) }
+    let (start, end) = (windows.first * windows.us, std.num.min(windows.last * windows.us, duration_us))
+    let found = nz.mcp.json.object([
+        ("window_us", nz.mcp.json.int(windows.us)),
+        ("range_us", .List([nz.mcp.json.int(start), nz.mcp.json.int(end)])),
+        ("dbfs", .List(dbfs)),
+        ("integrated_lufs", if program.integrated_lufs is .Some(lufs) { tenth(lufs) } else { nz.serde.Value.Null }),
+        ("true_peak_dbtp", tenth(program.true_peak_dbtp)),
+    ])
+    if short is .Some(short) {
+        let order: Vec<u64> = [i for i in among(start / SHORT_WINDOW_US, short.len())..among(end / SHORT_WINDOW_US, short.len())]
+        order.sort_by { a, b => short[b].cmp(short[a]) }
+        let (loudest, apart): (Vec<u64>, u64) = ([], (windows.us / SHORT_WINDOW_US).to_u64())
+        for at in order {
+            if loudest.len() == LOUD_MOMENTS || short[at] <= -100.0 { break }
+            if loudest.all({ other => (if other > at { other - at } else { at - other }) >= apart }) { loudest.push(at) }
+        }
+        let moments: Vec<nz.serde.Value> = []
+        for at in loudest { moments.push(.List([nz.mcp.json.int(at.to_i64() * SHORT_WINDOW_US), whole(short[at])])) }
+        nz.mcp.json.set(mut found, "loudest", .List(moments))
+        nz.mcp.json.set(mut found, "omitted", nz.mcp.json.text("shorter windows: give window_us, with range_us for a part of the file"))
+    }
+    found
+}
+
+/// Beats an answer lists without being asked for them, and the most it lists.
+priv const FEW_BEATS: u64 = 64
+priv const MOST_BEATS: u64 = 1_000
+
+/// Those in `range` of the file, which only an agent that asked for a part gives.
+fn beats(found: nz.analysis.Beats, range: Option<(i64, i64)>) -> nz.serde.Value {
+    let all = found.beats_us.view_of()
+    let told = nz.mcp.json.object([
+        ("bpm", .Float(found.bpm)),
+        ("confidence", .Float(found.confidence)),
+        ("beats", nz.mcp.json.count(all.len())),
+        ("first_downbeat", nz.mcp.json.count(found.first_downbeat)),
+        ("first_downbeat_us", if found.first_downbeat < all.len() { nz.mcp.json.int(all[found.first_downbeat]) } else { nz.serde.Value.Null }),
+        ("steady_from_us", nz.mcp.json.int(found.steady_from_us)),
+        ("drops", nz.mcp.json.of(found.drops)),
+        ("sections", nz.mcp.json.of(found.sections)),
+    ])
+    if range is .None && all.len() > FEW_BEATS {
+        nz.mcp.json.set(mut told, "omitted", nz.mcp.json.text("beats_us: ask again with range_us for the times of the beats in a part of the file"))
+        return told
+    }
+    let (start, end) = range ?? (std.i64.MIN, std.i64.MAX)
+    let first = 0u64
+    while first < all.len() && all[first] < start { first += 1 }
+    let last = first
+    while last < all.len() && all[last] < end { last += 1 }
+    let listed = std.num.min(last, first + MOST_BEATS)
+    let times: Vec<nz.serde.Value> = []
+    for i in first..listed { times.push(nz.mcp.json.int(all[i])) }
+    nz.mcp.json.set(mut told, "first_listed", nz.mcp.json.count(first))
+    nz.mcp.json.set(mut told, "beats_us", .List(times))
+    if listed < last { nz.mcp.json.set(mut told, "omitted", nz.mcp.json.text("beats_us from ${all[listed]}: ask again with range_us from there")) }
     told
 }

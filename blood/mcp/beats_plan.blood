@@ -1,0 +1,466 @@
+/// The cut of the main track to the beat of a song: where each piece starts, which footage fills it, and the edits of existing commands
+/// that make it. Titles, overlays and the music keep their time.
+namespace nz.mcp.beats
+
+/// A cut planned against the project as it is.
+@derive(Eq, Show)
+pub struct Plan {
+    pub edits: Vec<nz.model.edit.EditCmd>
+    /// Where each new main-track clip starts, the first at 0.
+    pub cut_us: Vec<i64>
+    pub end_us: i64
+    pub music_clip_id: str
+    pub trimmed_to_us: Option<i64>
+    pub fade_out_us: i64
+    pub shots_used: u64
+    pub repeated: u64
+    pub warnings: Vec<str>
+    /// The song's beat on the timeline, for the answer.
+    pub song: nz.serde.Value
+}
+
+/// A piece is at least this many frames long; a cut closer to another is left out.
+priv const MIN_FRAMES: i64 = 2
+/// The music fades out over its last bar, at most this long.
+priv const MAX_FADE_US: i64 = 2_000_000
+/// A last section this much quieter than the one before is the song's quiet ending, which the video does not run into.
+priv const QUIET_END_DB: f64 = 12.0
+
+/// The music clip as it lies on the timeline.
+@derive(Copy) priv struct Music { start_us: i64, end_us: i64, source_in_us: i64, speed: f64 }
+
+priv fn Music.on_timeline(m: Music, s: i64) -> i64 { m.start_us + std.f64.round((s - m.source_in_us).to_f64() / m.speed).to_i64() }
+
+/// Whether the song's time `s` is heard on the timeline.
+priv fn Music.plays(m: Music, s: i64) -> bool { s >= m.source_in_us && m.on_timeline(s) < m.end_us }
+
+/// A beat by its index in the song and its time on the timeline.
+@derive(Copy) priv struct At { beat: u64, us: i64 }
+
+/// The frame nearest to a time.
+priv fn frame_of(us: i64, fps: u32) -> i64 {
+    let (t, rate) = (std.num.max(us, 0), fps.to_i64())
+    t / 1_000_000 * rate + (2 * (t % 1_000_000) * rate + 1_000_000) / 2_000_000
+}
+
+priv fn time_of(frame: i64, fps: u32) -> i64 { nz.engine.export.frame_time_us(std.num.max(frame, 0).to_u64(), fps) }
+
+/// From which beat on the picture changes how often, and whether it changes at that beat too.
+@derive(Copy) priv struct Rhythm { from: u64, every: Every, cut: bool }
+
+priv fn rhythm_of(beats: nz.analysis.Beats, options: Options, steady: u64) -> Vec<Rhythm> fails { nz.model.Error } {
+    let all: Vec<Rhythm> = [Rhythm { from: 0, every: .None, cut: false }]
+    if options.every is .None && options.changes.is_empty() {
+        all.push(Rhythm { from: steady, every: .Bar, cut: true })
+        // A drop where the beat comes in only ends the intro.
+        for drop in beats.drops {
+            if drop.beat < steady + 4 { continue }
+            all.push(Rhythm { from: drop.beat, every: .Beat, cut: true })
+            break
+        }
+    } else {
+        let changes: Vec<Rhythm> = []
+        for change in options.changes {
+            let beat = match change.from {
+                .Beat(beat) => {
+                    if beat >= beats.beats_us.len() { fail nz.mcp.failed("INVALID_ARGUMENTS: beat $beat is past the song's last beat") }
+                    beat
+                }
+                .Drop => {
+                    if beats.drops.is_empty() { fail nz.mcp.failed("NO_DROP: the song has no drop; start the change at a beat index") }
+                    beats.drops[0].beat
+                }
+            }
+            changes.push(Rhythm { from: beat, every: change.every, cut: true })
+        }
+        // A change holds until the next one, so the rhythm from where the beat is steady only leads up to the first.
+        if changes.all({ c => c.from > steady }) { all.push(Rhythm { from: steady, every: options.every ?? Every.Bar, cut: true }) }
+        for change in changes { all.push(change) }
+    }
+    all.sort_by_key({ r => r.from })
+    all
+}
+
+priv fn is_down(beat: u64, first: u64) -> bool { beat >= first && (beat - first) % 4 == 0 }
+
+/// Whether the picture changes at beat `i`; `down` is the first beat that starts a bar.
+priv fn cuts_at(rhythm: Vec<Rhythm>, down: u64, i: u64) -> bool {
+    let now = rhythm[0]
+    for r in rhythm { if r.from <= i { now = r } }
+    let first_bar = now.from + (down % 4 + 4 - now.from % 4) % 4
+    let bars: u64 = match now.every {
+        .Beat => return true
+        .TwoBeats => return i == now.from && now.cut || (i - now.from) % 2 == 0
+        .Bar => 1
+        .TwoBars => 2
+        .FourBars => 4
+        .None => 0
+    }
+    let on_bar = bars > 0 && is_down(i, down) && i >= first_bar && (i - first_bar) / 4 % bars == 0
+    i == now.from && now.cut || on_bar
+}
+
+/// The cut of the main track to `beats`, the analysis of the music clip's file.
+pub fn plan(project: nz.model.Project, beats: nz.analysis.Beats, options: Options) -> Plan needs { nz.model.edit.Ids } fails { nz.model.Error } {
+    let (track, place) = music_clip(project, options.music_clip_id)?
+    let song = project.tracks[track].clips[place]
+    let .Media(playing) = song.content else { fail nz.mcp.failed("INVALID_ARGUMENTS: music_clip_id must name a clip with sound on an audio track") }
+    let music = Music { start_us: song.start_us, end_us: song.end_us(), source_in_us: playing.source_in_us, speed: playing.speed.to_f64() }
+    if nz.model.retime.is_retimed(song) {
+        fail nz.mcp.failed("NO_STEADY_BEAT: the music plays backwards or on a speed ramp, so its beat is not steady; cut to it at one speed forwards")
+    }
+    let .Some(main) = project.tracks.find_index({ t => t.id == nz.model.edit.MAIN_TRACK }) else { fail nz.mcp.failed("INVALID_PROJECT: no main track") }
+    let fps = std.num.max(project.canvas.fps, 1)
+    let mapped: Vec<At> = []
+    for i in 0..beats.beats_us.len() { if music.plays(beats.beats_us[i]) { mapped.push(At { beat: i, us: music.on_timeline(beats.beats_us[i]) }) } }
+    if mapped.is_empty() { fail nz.mcp.failed("NO_STEADY_BEAT: the part of the song on the timeline has no beat") }
+    let steady = beats.beats_us.find_index({ b => b == beats.steady_from_us }) ?? 0
+    let rhythm = rhythm_of(beats, options, steady)?
+    let sources = sources_of(project, project.tracks[main], options.shots)?
+    let end = end_of(beats, options, music, mapped, sources, fps)?
+
+    let frames: Vec<i64> = [0]
+    for m in mapped {
+        let f = frame_of(m.us, fps)
+        if cuts_at(rhythm, beats.first_downbeat, m.beat) && f < end && f - frames[frames.len() - 1] >= MIN_FRAMES { frames.push(f) }
+    }
+    if frames.len() > 1 && end - frames[frames.len() - 1] < MIN_FRAMES { frames.truncate(frames.len() - 1) }
+    let warnings: Vec<str> = []
+    let came_in = mapped.find_index({ m => m.beat == steady })
+    let bar_lines: Vec<i64> = []
+    for m in mapped { if is_down(m.beat, beats.first_downbeat) { bar_lines.push(frame_of(m.us, fps)) } }
+    let steady_frame: Option<i64> = if came_in is .Some(i) { .Some(frame_of(mapped[i].us, fps)) } else { .None }
+    frames = filled(frames, end, bar_lines, steady_frame, sources, fps, mut warnings)
+    let cut_us: Vec<i64> = [time_of(f, fps) for f in frames]
+    let end_us = time_of(end, fps)
+    let pieces: Vec<(i64, i64)> = []
+    for i in 0..cut_us.len() { pieces.push((cut_us[i], (if i + 1 < cut_us.len() { cut_us[i + 1] } else { end_us }) - cut_us[i])) }
+
+    let footage = fill(sources, pieces, options.keep_video_sound)?
+    if footage.repeated > 0 {
+        warnings.push("footage repeats: ${footage.repeated} of ${pieces.len()} pieces show footage shown before; give more shots or an earlier end_us")
+    }
+    if sources.len() == 1 && pieces.len() > 1 {
+        warnings.push("only one shot: each piece continues where the last stopped, so the cuts do not show; give more shots")
+    } else if footage.continued > 0 {
+        warnings.push("no other shot was long enough, so ${footage.continued} of ${pieces.len()} pieces continue the shot before them and those cuts do not show; give more or longer shots")
+    }
+    if came_in is .Some(i) && mapped[i].us >= end_us {
+        warnings.push("the beat comes in at ${mapped[i].us} us, after the end at $end_us us, so nothing is cut to it; give end_us or more shots")
+    }
+    if project.thumbnails.any({ t => t.image is .None }) {
+        warnings.push("a cover shows a frame of the timeline, which now shows other footage there; choose its frame again")
+    }
+
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    if !project.tracks[track].keep_in_place {
+        edits.push(.UpdateTrack { track_id: project.tracks[track].id.clone(), muted: .None, hidden: .None, keep_in_place: .Some(true), locked: .None })
+    }
+    edits.push(.ReplaceMainClips { clips: footage.clips.clone() })
+    let captions = old_captions(project, project.tracks[main])
+    if !captions.is_empty() { edits.push(.DeleteClips { clip_ids: captions }) }
+    let (trimmed_to_us, fade_out_us): (Option<i64>, i64) = (.None, 0)
+    if music.end_us > end_us {
+        let beat_us = 60e6 / std.f64.max(beats.bpm, 1.0) / music.speed
+        let fade = std.num.min((4.0 * beat_us).to_i64(), MAX_FADE_US)
+        edits.push(.TrimClip { clip_id: song.id.clone(), start_us: music.start_us, duration_us: end_us - music.start_us, source_in_us: .None })
+        edits.push(nz.mcp.clip_update(song.id, [("fadeOutUs", nz.mcp.json.int(fade))])?)
+        trimmed_to_us = .Some(end_us)
+        fade_out_us = std.num.min(fade, (end_us - music.start_us) / 2)
+    }
+    Plan {
+        edits, cut_us, end_us, music_clip_id: song.id.clone(), trimmed_to_us, fade_out_us, shots_used: footage.used, repeated: footage.repeated, warnings,
+        song: song_on_timeline(beats, music),
+    }
+}
+
+/// The captions of the main track's old speech.
+priv fn old_captions(project: nz.model.Project, main: nz.model.Track) -> Vec<str> {
+    let (old_end, all): (i64, Vec<str>) = (0, [])
+    for clip in main.clips { old_end = std.num.max(old_end, clip.end_us()) }
+    for t in project.tracks {
+        if !t.is_captions() { continue }
+        for clip in t.clips { if clip.start_us < old_end { all.push(clip.id.clone()) } }
+    }
+    all
+}
+
+/// The frame the video ends on: as asked, else on the last bar the footage reaches before a quiet ending of the song.
+priv fn end_of(beats: nz.analysis.Beats, options: Options, music: Music, mapped: Vec<At>, sources: Vec<Source>, fps: u32) -> i64 fails { nz.model.Error } {
+    let (target, cap): (i64, i64) = if options.end_us is .Some(asked) {
+        if asked <= 0 || asked > music.end_us {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: end_us must be inside the song, which ends at ${music.end_us} us")
+        }
+        (asked, music.end_us)
+    } else {
+        let limit = music.end_us
+        if footage_us(sources) is .Some(all) { limit = std.num.min(limit, all) }
+        let n = beats.sections.len()
+        if n >= 2 {
+            let (before, last) = (beats.sections[n - 2], beats.sections[n - 1])
+            if last.level_db <= before.level_db - QUIET_END_DB && last.at_us > music.source_in_us { limit = std.num.min(limit, music.on_timeline(last.at_us)) }
+        }
+        let last_bar = limit
+        for m in mapped { if is_down(m.beat, beats.first_downbeat) && m.us > 0 && m.us <= limit { last_bar = m.us } }
+        (last_bar, limit)
+    }
+    let end = frame_of(target, fps)
+    while end > 0 && time_of(end, fps) > cap { end -= 1 }
+    if time_of(end, fps) <= music.start_us {
+        fail nz.mcp.failed("MUSIC_AFTER_END: the song starts at ${music.start_us} us, after the footage ends at ${time_of(end, fps)} us; give end_us or more shots")
+    }
+    if end < MIN_FRAMES { fail nz.mcp.failed("INVALID_ARGUMENTS: the cut would be shorter than $MIN_FRAMES frames") }
+    end
+}
+
+/// How long all the footage plays; none with a picture in it, which never runs out.
+priv fn footage_us(sources: Vec<Source>) -> Option<i64> {
+    let all: i64 = 0
+    for s in sources { all += ((s.to? - s.from).to_f64() / s.speed).to_i64() }
+    .Some(all)
+}
+
+/// `planned` with more cuts in the pieces no shot is long enough for: such a piece changes every 2^n bars instead, the longest pieces
+/// the shots can fill, counted back from where it ends.
+priv fn filled(
+    planned: Vec<i64>, end: i64, bar_lines: Vec<i64>, steady_frame: Option<i64>, sources: Vec<Source>, fps: u32, mut warnings: Vec<str>,
+) -> Vec<i64> {
+    let frames: Vec<i64> = []
+    for n in 0..planned.len() {
+        let (from, to) = (planned[n], if n + 1 < planned.len() { planned[n + 1] } else { end })
+        frames.push(from)
+        if fits_some(sources, from, to, fps) { continue }
+        let inside: Vec<i64> = []
+        for f in bar_lines { if f - from >= MIN_FRAMES && to - f >= MIN_FRAMES { inside.push(f) } }
+        let bars = 1u64
+        while bars < inside.len() { bars *= 2 }
+        let cuts = every_bars(inside, bars)
+        while bars > 1 && !all_fit(sources, from, cuts, to, fps) {
+            bars /= 2
+            cuts = every_bars(inside, bars)
+        }
+        if cuts.is_empty() { continue }
+        let piece = if from == 0 && steady_frame == .Some(to) { "the intro" } else { "the piece from ${time_of(from, fps)} us" }
+        let s = if bars == 1 { "" } else { "s" }
+        warnings.push("no shot is as long as $piece until ${time_of(to, fps)} us, so it changes every $bars bar$s there; a shot that long keeps it one piece")
+        for cut in cuts { frames.push(cut) }
+    }
+    frames
+}
+
+/// Each `bars`th of the bar lines `inside`, counted back from the end.
+priv fn every_bars(inside: Vec<i64>, bars: u64) -> Vec<i64> {
+    let (cuts, back): (Vec<i64>, u64) = ([], bars)
+    while back <= inside.len() {
+        cuts.push(inside[inside.len() - back])
+        back += bars
+    }
+    cuts.reverse()
+    cuts
+}
+
+priv fn all_fit(sources: Vec<Source>, from: i64, cuts: Vec<i64>, to: i64, fps: u32) -> bool {
+    let start = from
+    for cut in cuts {
+        if !fits_some(sources, start, cut, fps) { return false }
+        start = cut
+    }
+    fits_some(sources, start, to, fps)
+}
+
+/// Whether a shot is long enough to play from frame `from` to frame `to`.
+priv fn fits_some(sources: Vec<Source>, from: i64, to: i64, fps: u32) -> bool {
+    let duration = (time_of(to, fps) - time_of(from, fps)).to_f64()
+    sources.any({ s => if s.to is .Some(end) { std.f64.ceil(duration * s.speed).to_i64() <= end - s.from } else { true } })
+}
+
+/// The song's beat, drops and sections where the timeline has them, each section from where the clip starts at the earliest.
+priv fn song_on_timeline(beats: nz.analysis.Beats, music: Music) -> nz.serde.Value {
+    let (drops, sections): (Vec<nz.serde.Value>, Vec<nz.serde.Value>) = ([], [])
+    for d in beats.drops {
+        if !music.plays(d.at_us) { continue }
+        drops.push(nz.mcp.json.object([("beat", nz.mcp.json.count(d.beat)), ("at_us", nz.mcp.json.int(music.on_timeline(d.at_us))), ("rise_db", .Float(d.rise_db))]))
+    }
+    for n in 0..beats.sections.len() {
+        let s = beats.sections[n]
+        let over = n + 1 < beats.sections.len() && beats.sections[n + 1].at_us <= music.source_in_us
+        if music.on_timeline(s.at_us) >= music.end_us || over { continue }
+        sections.push(nz.mcp.json.object([
+            ("beat", nz.mcp.json.count(s.beat)), ("at_us", nz.mcp.json.int(std.num.max(music.on_timeline(s.at_us), music.start_us))), ("level_db", .Float(s.level_db)),
+        ]))
+    }
+    nz.mcp.json.object([
+        ("bpm", .Float(std.f64.round(beats.bpm * music.speed * 100.0) / 100.0)),
+        ("confidence", .Float(beats.confidence)),
+        ("steady_from_us", if music.plays(beats.steady_from_us) { nz.mcp.json.int(music.on_timeline(beats.steady_from_us)) } else { nz.serde.Value.Null }),
+        ("drops", .List(drops)),
+        ("sections", .List(sections)),
+    ])
+}
+
+/// Footage a piece plays: `from..to` of its file, without an end for a picture, which never runs out.
+priv struct Source { from: i64, to: Option<i64>, speed: f64, content: nz.model.ClipContent }
+
+/// The footage: the shots given, else the main track's clips in order, each keeping its look and speed.
+priv fn sources_of(project: nz.model.Project, main: nz.model.Track, shots: Option<Vec<Shot>>) -> Vec<Source> fails { nz.model.Error } {
+    let found: Vec<Source> = []
+    if shots is .Some(shots) {
+        if shots.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: give at least one shot, or leave shots out") }
+        for shot in shots {
+            let .Some(asset) = project.asset(shot.asset_id) else { fail nz.mcp.failed("UNKNOWN_ASSET: ${shot.asset_id}") }
+            if asset.kind is .Audio { fail nz.mcp.failed("INVALID_ARGUMENTS: shot ${shot.asset_id} is a sound, not footage") }
+            let to = shot.source_out_us ?? if asset.part is .Some(part) { part.end_us } else { asset.duration_us }
+            if !(asset.kind is .Image) && !(shot.source_in_us >= 0 && shot.source_in_us < to && to <= asset.duration_us) {
+                fail nz.mcp.failed("INVALID_ARGUMENTS: shot ${shot.asset_id} must lie inside its file, 0..${asset.duration_us} us")
+            }
+            found.push(source(project, shot.asset_id, shot.source_in_us, to, look_of(main, asset))?)
+        }
+    } else {
+        for clip in main.clips {
+            if clip.is_freeze() { continue }
+            let .Media(m) = clip.content else { continue }
+            let to = m.source_in_us + std.f64.round(clip.duration_us.to_f64() * m.speed.to_f64()).to_i64()
+            found.push(source(project, m.asset_id, m.source_in_us, to, clip.content.clone())?)
+        }
+    }
+    if found.is_empty() { fail nz.mcp.failed("NO_FOOTAGE: the main track is empty; pass shots") }
+    found
+}
+
+/// How the main track shows the file already, else as a new clip shows it.
+priv fn look_of(main: nz.model.Track, asset: nz.model.Asset) -> nz.model.ClipContent {
+    for clip in main.clips { if !clip.is_freeze() && clip.content is .Media(m) && m.asset_id == asset.id { return clip.content.clone() } }
+    nz.model.edit.media(asset, std.Default.default(), .None)
+}
+
+/// The pieces are new clips that play their shot forwards at its average speed.
+priv fn source(project: nz.model.Project, asset_id: str, from: i64, to: i64, move content: nz.model.ClipContent) -> Source fails { nz.model.Error } {
+    let .Some(asset) = project.asset(asset_id) else { fail nz.mcp.failed("UNKNOWN_ASSET: $asset_id") }
+    let speed = 1.0f64
+    let clip = nz.model.Clip.new("", 0, 0, content)
+    let _ = clip.edit_media({ mut m =>
+        speed = m.speed.to_f64()
+        m.reverse = false
+        m.ramp = []
+    })
+    let end: Option<i64> = if asset.kind is .Image { .None } else { .Some(std.num.min(to, asset.duration_us)) }
+    Source { from, to: end, speed, content: clip.content.clone() }
+}
+
+/// The main track's new clips, how many shots they play, how many show footage shown before and how many go on with the shot before them.
+priv struct Footage { clips: Vec<nz.model.Clip>, used: u64, repeated: u64, continued: u64 }
+
+/// Main-track clips for the pieces: the shots in turn, each continuing where it stopped, never the same shot twice in a row while another
+/// can fill the piece. When none can, the same shot goes on; when every shot has run out they all start again.
+priv fn fill(sources: Vec<Source>, pieces: Vec<(i64, i64)>, keep_sound: bool) -> Footage fails { nz.model.Error } {
+    let cursor: Vec<i64> = [s.from for s in sources]
+    let (next, previous, wrapped): (u64, Option<u64>, bool) = (0, .None, false)
+    let made = Footage { clips: [], used: 0, repeated: 0, continued: 0 }
+    let used = Set.new<u64>()
+    for (start, duration) in pieces {
+        let found = pick(sources, cursor, next, previous, duration)
+        if found is .None {
+            for k in 0..sources.len() { cursor[k] = sources[k].from }
+            wrapped = true
+            found = pick(sources, cursor, next, previous, duration)
+        }
+        let .Some(k) = found else {
+            fail nz.mcp.failed("SHOT_TOO_SHORT: no shot is long enough for a piece of $duration us; give longer shots or cut more often")
+        }
+        let clip = nz.model.Clip.new("", start, duration, sources[k].content.clone())
+        let from = cursor[k]
+        let _ = clip.edit_media({ mut m =>
+            m.source_in_us = from
+            if !keep_sound { m.volume = 0.0 }
+            m.fade_in_us = 0
+            m.fade_out_us = 0
+        })
+        cursor[k] += need(sources[k], duration)
+        if wrapped { made.repeated += 1 }
+        if previous == .Some(k) { made.continued += 1 }
+        let _ = used.insert(k)
+        next = k + 1
+        previous = .Some(k)
+        made.clips.push(clip)
+    }
+    made.used = used.len()
+    made
+}
+
+/// How much of its file a shot takes for `duration`.
+priv fn need(s: Source, duration: i64) -> i64 { if s.to is .None { 0 } else { std.f64.ceil(duration.to_f64() * s.speed).to_i64() } }
+
+/// The first shot from `next` on that fills `duration`, another than the previous one when one can.
+priv fn pick(sources: Vec<Source>, cursor: Vec<i64>, next: u64, previous: Option<u64>, duration: i64) -> Option<u64> {
+    let n = sources.len()
+    for other in [true, false] {
+        for o in 0..n {
+            let k = (next + o) % n
+            if other && n > 1 && previous == .Some(k) { continue }
+            let fits = if sources[k].to is .Some(to) { cursor[k] + need(sources[k], duration) <= to } else { true }
+            if fits { return .Some(k) }
+        }
+    }
+    .None
+}
+
+/// Fails unless `after`, the project the plan left, took the planned cuts.
+pub fn check(after: nz.model.Project, plan: Plan) fails { nz.model.Error } {
+    let .Some(main) = after.tracks.find_index({ t => t.id == nz.model.edit.MAIN_TRACK }) else { fail nz.mcp.failed("Main track is missing") }
+    let clips = after.tracks[main].clips.view_of()
+    let same = clips.len() == plan.cut_us.len() && !clips.is_empty() && clips[clips.len() - 1].end_us() == plan.end_us
+    for i in 0..clips.len() { if same && clips[i].start_us != plan.cut_us[i] { same = false } }
+    if !same { fail nz.mcp.failed("EDIT_REJECTED: the main track did not take the planned cuts") }
+}
+
+/// The answer, from the project as the plan left it, which has to have every piece where planned.
+pub fn report(before: nz.model.Project, after: nz.model.Project, plan: Plan) -> nz.serde.Value fails { nz.model.Error } {
+    check(after, plan)?
+    let (kept, past): (Set<str>, Vec<str>) = (Set.new<str>(), [])
+    for t in after.tracks {
+        if t.id == nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips {
+            let _ = kept.insert(clip.id.clone())
+            if clip.id != plan.music_clip_id && clip.end_us() > plan.end_us { past.push(clip.id.clone()) }
+        }
+    }
+    let (removed, captions): (Vec<str>, u64) = ([], 0)
+    for t in before.tracks {
+        if t.id == nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips {
+            if kept.contains(clip.id) { continue }
+            removed.push(clip.id.clone())
+            if t.is_captions() { captions += 1 }
+        }
+    }
+    let warnings = plan.warnings.clone()
+    if captions > 0 {
+        warnings.push("$captions captions of the old footage's speech were removed with it; build_captions makes captions again if the new sound has speech")
+    }
+    if !past.is_empty() { warnings.push("these clips run past the new end at ${plan.end_us} us: ${std.text.join(past, ", ")}") }
+    let answer = plan.song.clone()
+    for (key, value) in [
+        ("time_basis", nz.mcp.json.text("timeline")),
+        ("cut_us", nz.mcp.json.of(plan.cut_us)),
+        ("end_us", nz.mcp.json.int(plan.end_us)),
+        ("duration_us", nz.mcp.json.object([("before", nz.mcp.json.int(before.duration_us())), ("after", nz.mcp.json.int(after.duration_us()))])),
+        ("shots_used", nz.mcp.json.count(plan.shots_used)),
+        ("repeated", nz.mcp.json.count(plan.repeated)),
+        ("removed", nz.mcp.json.texts(removed)),
+        ("music", nz.mcp.json.object([
+            ("clip_id", nz.mcp.json.text(plan.music_clip_id)), ("trimmed_to_us", nz.mcp.json.of(plan.trimmed_to_us)), ("fade_out_us", nz.mcp.json.int(plan.fade_out_us)),
+        ])),
+        ("warnings", nz.mcp.json.texts(warnings)),
+    ] { nz.mcp.json.set(mut answer, key, value.clone()) }
+    answer
+}
+
+namespace nz.mcp
+
+/// The edit that changes only `fields` of a clip.
+fn clip_update(clip_id: str, move fields: Vec<(str, nz.serde.Value)>) -> nz.model.edit.EditCmd fails { nz.model.Error } {
+    let edit = nz.mcp.json.object(fields)
+    nz.mcp.json.set(mut edit, "type", nz.mcp.json.text("updateClip"))
+    nz.mcp.json.set(mut edit, "clipId", nz.mcp.json.text(clip_id))
+    edit_of(edit)?
+}
