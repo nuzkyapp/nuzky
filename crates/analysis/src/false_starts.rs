@@ -94,15 +94,141 @@ pub(crate) struct FalseStart {
     pub said_again: bool,
 }
 
-/// The clauses of `words` given up, in order and apart from each other.
-pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
-    let said: Vec<Said> = words
+/// Words that open a clause whatever stands before them.
+const OPENERS: &[&str] =
+    &["unless", "until", "although", "because", "if", "that", "že", "aby", "protože", "když", "jestli"];
+const PRONOUNS: &[&str] = &["i", "we", "he", "she", "they", "ja", "my", "on", "ona", "oni"];
+/// "I think" and the like after a comma go on with the clause before it.
+const ASIDES: &[&str] = &["know", "mean", "think", "guess", "suppose", "believe", "say", "would", "should"];
+/// Fewest words, and letters in them, that are no phrase said twice for effect.
+const TWICE_WORDS: usize = 3;
+const TWICE_LETTERS: usize = 8;
+
+/// Words a cut takes without losing any, in order and apart from each other, inclusive: said once more right after, letter
+/// for letter, where the speaker broke off ("I didn't I didn't notice", "It's just… It's just"), or a bare "And so we,"
+/// before "and then we do". Said twice for effect, whole clauses on both sides, they stay.
+pub(crate) fn said_twice(words: &[TimelineWord]) -> Vec<[usize; 2]> {
+    let said = spoken(words);
+    let same: Vec<String> = said.iter().map(|s| exact(&s.word.text)).collect();
+    let mut found: Vec<[usize; 2]> = Vec::new();
+    for again in 1..said.len() {
+        let free = found.last().map_or(0, |f| said.partition_point(|s| s.at <= f[1]));
+        let start = (free.max(again.saturating_sub(GIVEN_UP_WORDS))..again).find(|&k| {
+            let n = again - k;
+            let repeated = same[k..again].iter().eq(same[again..].iter().take(n));
+            let goes_on = found.last().is_some_and(|f| k > 0 && f[1] >= said[k - 1].at);
+            repeated && broke_off(&said, k, again, goes_on)
+                || n > TWICE_WORDS - 1
+                    && same[k..again - 1].iter().eq(same[again..].iter().take(n - 1))
+                    && left_open(&said, k, again)
+                || only_subject(&said, k, again)
+        });
+        if let Some(k) = start.filter(|&k| said[k].word.asset_id == said[again].word.asset_id) {
+            found.push([said[k].at, said[again].at - 1]);
+        }
+    }
+    found
+}
+
+fn exact(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Whether the words from `start`, said again whole from `again`, are a slip and not said twice for effect. `third`: the
+/// words before them are one already.
+fn broke_off(said: &[Said], start: usize, again: usize, third: bool) -> bool {
+    let (first, last, n) = (&said[start], &said[again - 1], again - start);
+    if said[start..again - 1].iter().any(|s| s.ends_sentence() && !s.trails_off()) {
+        return false;
+    }
+    if last.trails_off() {
+        return true;
+    }
+    let Some(goes_on) = said.get(again + n) else { return false };
+    if last.ends_sentence() || goes_on.word.asset_id != first.word.asset_id {
+        return false;
+    }
+    let before = start.checked_sub(1).map(|k| &said[k]);
+    let opens = third
+        || OPENERS.contains(&exact(&first.word.text).as_str())
+        || before.is_none_or(|b| {
+            b.has_punctuation() || b.is_one_of(JOINS) || first.word.start_us - b.word.end_us >= BREAK_US
+        });
+    let letters: usize = said[start..again].iter().map(|s| s.token.chars().count()).sum();
+    let long = n >= TWICE_WORDS && letters >= TWICE_LETTERS;
+    let unfinished = last.needs_another() || last.is_one_of(SELDOM_LAST) || last.token.ends_with("nt");
+    let echo = said[again + n - 1].has_punctuation();
+    opens && !echo && if last.has_punctuation() { long } else { n >= 2 && (long || unfinished) }
+}
+
+/// "It's not an" before "it's not a", "I think he's" before "I think he knows": the words from `start` are said again but
+/// for the last, which is an article or half a verb and asks for more.
+fn left_open(said: &[Said], start: usize, again: usize) -> bool {
+    let last = &said[again - 1];
+    let half =
+        ["'s", "'re", "'ve", "'ll", "'d", "'m"].iter().any(|end| last.word.text.replace('’', "'").ends_with(end));
+    let before = start.checked_sub(1).map(|k| &said[k]);
+    let runs_on = said[start..again + (again - start - 1)].iter().all(|s| !s.has_punctuation());
+    runs_on
+        && (last.is_one_of(ARTICLES) || exact(&last.word.text) == "a" && last.word.text.is_ascii() || half)
+        && before.is_none_or(|b| b.has_punctuation() || b.is_one_of(JOINS))
+}
+
+/// "And so we," given up for "and then we do": a subject alone, which the new start says again.
+fn only_subject(said: &[Said], start: usize, again: usize) -> bool {
+    let bare = |from: usize| {
+        let joins =
+            said[from..].iter().take(3).take_while(|s| s.is_one_of(JOINS) || s.is_one_of(&["then", "pak"])).count();
+        (joins, said.get(from + joins).filter(|s| s.is_one_of(PRONOUNS)).map(|s| s.token.as_str()))
+    };
+    let ((joins, subject), (_, next)) = (bare(start), bare(again));
+    joins > 0
+        && start + joins + 1 == again
+        && subject.is_some()
+        && subject == next
+        && start.checked_sub(1).is_none_or(|k| said[k].ends_sentence())
+        && !said[again - 1].ends_sentence()
+        && said[again - 1].stops_before(&said[again])
+}
+
+/// A sentence that stops on a word no clause ends on, where another begins: "We lived there for, I slept there five
+/// nights." Inclusive words. The words given up may hold something said nowhere else, and "the one I'm looking for, I
+/// told him" stops alike.
+pub(crate) fn stopped_short(words: &[TimelineWord]) -> Vec<[usize; 2]> {
+    let said = spoken(words);
+    let mut found = Vec::new();
+    let mut from = 0;
+    for k in 0..said.len().saturating_sub(2) {
+        let (last, next, then) = (&said[k], &said[k + 1], &said[k + 2]);
+        let comma = last.word.text.trim_end().ends_with(',');
+        let clause = next.is_one_of(PRONOUNS) && !then.is_one_of(ASIDES)
+            || next.is_one_of(JOINS) && (then.is_one_of(PRONOUNS) || then.is_one_of(&["then", "pak"]));
+        let open = last.needs_another()
+            || last.is_one_of(LINKS) && !last.is_one_of(LISTS) && last.token != "that"
+            || last.is_one_of(PRONOUNS) && said[from..k].iter().all(|s| s.is_one_of(JOINS));
+        if comma && clause && open && k + 1 - from <= GIVEN_UP_WORDS && last.word.asset_id == next.word.asset_id {
+            found.push([said[from].at, last.at]);
+        }
+        if last.has_punctuation() || last.word.asset_id != next.word.asset_id {
+            from = k + 1;
+        }
+    }
+    found
+}
+
+fn spoken(words: &[TimelineWord]) -> Vec<Said<'_>> {
+    words
         .iter()
         .enumerate()
         .filter(|(_, w)| !sound(w))
         .map(|(at, word)| Said { at, word, token: token(&word.text) })
         .filter(|s| !s.token.is_empty())
-        .collect();
+        .collect()
+}
+
+/// The clauses of `words` given up, in order and apart from each other.
+pub(crate) fn false_starts(words: &[TimelineWord]) -> Vec<FalseStart> {
+    let said = spoken(words);
     let mut found: Vec<FalseStart> = Vec::new();
     for again in 1..said.len() {
         let free = found.last().map_or(0, |f| said.partition_point(|s| s.at <= f.to));
@@ -274,6 +400,37 @@ mod tests {
         }
     }
 
+    /// Taken from real talk (docs/research/2026-12-28-retakes.md): what is cut is said again right after.
+    #[test]
+    fn words_said_twice_by_a_slip_go_and_those_said_twice_on_purpose_stay() {
+        let cut = |text: &str| {
+            let words = said(text);
+            let texts =
+                |[from, to]: [usize; 2]| words[from..=to].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            said_twice(&words).into_iter().map(texts).collect::<Vec<_>>()
+        };
+        for (text, gone) in [
+            ("We fly jets. And so we, and then we do other things.", vec!["And so we,"]),
+            ("Contact. I didn't I didn't I didn't notice it.", vec!["I didn't", "I didn't"]),
+            ("I think he's I think he knows about it.", vec!["I think he's"]),
+            ("So it's just... It's just they're crazy.", vec!["it's just..."]),
+            ("Prohráli to, to už... To už nezachráníte.", vec!["to už..."]),
+        ] {
+            assert_eq!(cut(text), gone, "{text}");
+        }
+        for text in [
+            "And so we, as a team, decided to go.",
+            "Take the pictures, take the pictures.",
+            "I know what I want to do, what I want to do is help.",
+            "More and more and more people do it.",
+            "If you can you can try it for free.",
+            "KDE's window manager is going to have... Wayland support.",
+            "We'll see. We'll see.",
+        ] {
+            assert_eq!(cut(text), Vec::<String>::new(), "{text}");
+        }
+    }
+
     #[test]
     fn a_list_an_echo_and_a_repeated_phrase_stay() {
         for text in [
@@ -346,6 +503,7 @@ mod tests {
             "The best camera for beginners | The best camera for professionals costs more.",
         ] {
             assert_eq!(cut(text), Vec::<String>::new(), "{text}");
+            assert_eq!(said_twice(&said(text)), Vec::<[usize; 2]>::new(), "{text}");
         }
     }
 }
