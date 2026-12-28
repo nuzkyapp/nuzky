@@ -1,0 +1,27 @@
+namespace nz.vision.speak.natural
+
+priv const RATE: u32 = 48_000
+
+/// Seconds of a tone, or of quiet, added to `out`.
+priv fn tone(mut out: Vec<f32>, seconds: f64) { for i in 0..(seconds * RATE.to_f64()).to_u64() { out.push((i.to_f32() * 0.05).sin() * 0.3) } }
+priv fn quiet(mut out: Vec<f32>, seconds: f64) { out.append_move(std.Vec.filled<f32>((seconds * RATE.to_f64()).to_u64(), 0.0)) }
+
+/// A voice that stops for seconds in the middle of a sentence would leave a hole in the video, and captions after it would
+/// come late.
+test "a long pause is shortened and the words after it move with the sound" {
+    let samples: Vec<f32> = []
+    tone(mut samples, 0.5)
+    quiet(mut samples, 4.0)
+    tone(mut samples, 0.5)
+    quiet(mut samples, 0.2)
+    tone(mut samples, 0.5)
+    let words: Vec<nz.vision.speak.Heard> = [.At(0.0, 0.45), .At(4.5, 4.9), .Lost, .At(5.2, 5.7)]
+    let (sound, spans) = finished(Take { sound: Sound { samples, rate: RATE }, words, lost: 1, unlike: false }, ['.', ' ', ' ', '.'])
+    let length = sound.len().to_f64() / RATE.to_f64()
+    std.test.assert_msg((length - 2.2).abs() < 0.05, "$length")
+    std.test.assert_msg((spans[1].start.to_f64() / 48_000.0 - 1.0).abs() < 0.03 && (spans[3].start.to_f64() / 48_000.0 - 1.7).abs() < 0.03, "$spans")
+    for i in 1..spans.len() { std.test.assert_msg(spans[i - 1].end <= spans[i].start, "$spans") }
+    let loud: f32 = 0.0
+    for s in sound.view_of()[spans[1].start + 200..spans[1].start + 2_000] { loud = std.f32.max(loud, s.abs()) }
+    std.test.assert_msg(loud > 0.05, "the word is where its span says")
+}

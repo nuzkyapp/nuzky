@@ -23,6 +23,7 @@ Package {
         Dep { name: "nz.sys", allow_ffi: true },
         Dep { name: "nz.text", allow_ffi: true },
         Dep { name: "nz.unicode", caps: [] },
+        Dep { name: "gguf", source: .Blood },
     ]
     ffi: Ffi {
         symbols: ["nz_ort_*", "nz_vision_*", "nz_espeak_*", "sinf", "cosf", "atan2f", "expf", "hypotf", "logf", "log1pf", "powf", "tanhf", "sin", "cos"]

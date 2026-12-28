@@ -12,7 +12,7 @@ priv fn defined(signal: [f32], bin: u64) -> (f64, f64) {
 }
 
 test "a transform is what its definition says and comes back" {
-    for length in [768u64, 960, 2048, 8192] {
+    for length in [736u64, 768, 960, 2048, 2208, 8192] {
         let rng = nz.engine.qa.Rng { at: 5 }
         let signal: Vec<f32> = [(rng.next() >> 40).to_f32() / 8_388_608.0 - 1.0 for _ in 0..length]
         let fft = Fft.new(length)

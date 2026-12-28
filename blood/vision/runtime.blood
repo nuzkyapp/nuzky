@@ -28,10 +28,7 @@ pub fn require() needs { nz.vision.Host } fails { nz.engine.Error } {
 }
 
 priv fn load() needs { nz.vision.Host } fails { nz.engine.Error } {
-    let program = match said(4096, { mut out => nz.vision.native.Data.program(mut out) }) {
-        .Some(path) => nz.engine.media.real_path(path) catch { e => fail nz.engine.Error.new("finding Nuzky: ${nz.engine.files.system_text(e.kind)}") }
-        .None => fail nz.engine.Error.new("finding Nuzky: the system does not say where it is")
-    }
+    let program = program()?
     let own = development_library()
     let places = candidates(program, nz.sys.Vars.var("NUZKY_ONNXRUNTIME"), own)
     for path in places {
@@ -50,6 +47,17 @@ priv fn load() needs { nz.vision.Host } fails { nz.engine.Error } {
     let hint = if own.is_some() { "run `bash scripts/blood-deps.sh vision`" } else { "reinstall Nuzky" }
     fail nz.engine.Error.new("ONNX Runtime $RUNTIME_VERSION is missing (${places[0]}); $hint")
 }
+
+/// The running program, without links on the way to it.
+fn program() -> str needs { nz.sys.Machine, nz.vision.native.Data } fails { nz.engine.Error } {
+    match said(4096, { mut out => nz.vision.native.Data.program(mut out) }) {
+        .Some(path) => nz.engine.media.real_path(path) catch { e => fail nz.engine.Error.new("finding Nuzky: ${nz.engine.files.system_text(e.kind)}") }
+        .None => fail nz.engine.Error.new("finding Nuzky: the system does not say where it is")
+    }
+}
+
+/// Whether this was built without optimisation, for work on Nuzky itself.
+fn in_development() -> bool needs { nz.vision.native.Data } { development_library().is_some() }
 
 /// Where the library may be, in order: an explicit override (then only there), the installed app's own copy beside the
 /// program, and for a development build the copy `scripts/blood-deps.sh` keeps.

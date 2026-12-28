@@ -1,0 +1,247 @@
+/// Supertonic 3 by Supertone, on ONNX Runtime: how long the text takes, the text as vectors, sound codes made from noise in a
+/// few steps, and the sound. The networks answer no times of words, but the one that makes the codes looks at the letters it
+/// is saying, so its file is read with what three of its heads look at as further answers.
+namespace nz.vision.speak.supertonic
+
+const RATE: u32 = 44_100
+/// Samples of a frame of codes, and the codes in it.
+priv const HOP: u64 = 3072
+priv const CODES: u64 = 144
+/// The authors' settings for their own app.
+priv const STEPS: u64 = 8
+priv const SPEED: f32 = 1.05
+/// Where the codes network keeps what it looks at, and the head there that follows the letters.
+priv const HEADS: [(str, u64); 3] = [
+    ("/vector_estimator/vector_field/main_blocks.9/attn/Softmax_output_0", 6),
+    ("/vector_estimator/vector_field/main_blocks.15/attn/Softmax_output_0", 5),
+    ("/vector_estimator/vector_field/main_blocks.21/attn/Softmax_output_0", 7),
+]
+/// How much a frame looks past the text when it looks at none of its letters.
+priv const PAST: f32 = 0.02
+
+priv const SPEECH_STYLE: [i64; 3] = [1, 50, 256]
+priv const LENGTH_STYLE: [i64; 3] = [1, 8, 16]
+
+linear struct Supertonic {
+    priv length: nz.vision.net.Net
+    priv text: nz.vision.net.Net
+    priv codes: nz.vision.net.Net
+    priv sound: nz.vision.net.Net
+    /// The number of each letter by its code point, below zero for those it does not know.
+    priv letters: Vec<i64>
+    priv speech_style: Vec<f32>
+    priv length_style: Vec<f32>
+}
+
+priv fn json(path: str) -> nz.serde.Value needs { std.sys.Fs } fails { nz.engine.Error } {
+    let bytes = nz.vision.speak.read_file(path)?
+    nz.serde.parse(bytes) catch { e => fail nz.engine.Error.new(nz.serde.explained(e, bytes)).within("$path is damaged") }
+}
+
+priv fn style_part(style: nz.serde.Value, name: str, shape: [i64]) -> Vec<f32> fails { nz.engine.Error } {
+    let values: Vec<f32> = []
+    if style.get(name) is .Some(part) { if part.get("data") is .Some(data) { flatten(data, mut values) } }
+    let size: i64 = 1
+    for d in shape { size *= d }
+    if values.len() != size.to_u64() { fail nz.engine.Error.new("The voice's style is damaged") }
+    values
+}
+
+priv fn flatten(value: nz.serde.Value, mut out: Vec<f32>) {
+    if value.as_list() is .Some(list) {
+        for one in list { flatten(one, mut out) }
+    } else if value.as_f64() is .Some(number) {
+        out.push(number.to_f32())
+    }
+}
+
+/// What to put behind an ONNX file for its graph to also answer the values `HEADS` name, which it computes on the way. The
+/// format is protocol buffers, where a message that comes twice is one with the lists of both: `ModelProto.graph` is field 7,
+/// `GraphProto.output` field 12 and `ValueInfoProto.name` field 1.
+priv fn answers() -> Vec<u8> {
+    let graph: Vec<u8> = []
+    for (name, _) in HEADS {
+        let value: Vec<u8> = []
+        nz.vision.lean.put(mut value, 1, std.bytes.of_str(name))
+        nz.vision.lean.put(mut graph, 12, value)
+    }
+    let out: Vec<u8> = []
+    nz.vision.lean.put(mut out, 7, graph)
+    out
+}
+
+fn Supertonic.load(style: str, models: str) -> Supertonic needs { nz.vision.Host } fails { nz.engine.Error } {
+    let paths: Vec<str> = [model.path(models) for model in nz.vision.speak.supertonic()]
+    let known = json(paths[4])?
+    let .Some(list) = known.as_list() else { fail nz.engine.Error.new("The voice's letters are damaged") }
+    let letters: Vec<i64> = [match n { .Unsigned(n) if n <= 0x7fff_ffff => n.to_i64(), _ => -1 } for n in list]
+    let style = json(style)?
+    let codes = nz.vision.speak.read_file(paths[2])?
+    codes.push_bytes(answers())
+    let speech_style = style_part(style, "style_ttl", SPEECH_STYLE)?
+    let length_style = style_part(style, "style_dp", LENGTH_STYLE)?
+    let length = nz.vision.net.Net.open(paths[0], .{})?
+    errdefer nz.vision.net.Net.close(move length)
+    let text = nz.vision.net.Net.open(paths[1], .{})?
+    errdefer nz.vision.net.Net.close(move text)
+    let made = nz.vision.net.Net.of(codes, .{})?
+    errdefer nz.vision.net.Net.close(move made)
+    let sound = nz.vision.net.Net.open(paths[3], .{})?
+    Supertonic { length: move length, text: move text, codes: move made, sound: move sound, letters, speech_style, length_style }
+}
+
+fn Supertonic.close(move s: Supertonic) needs { nz.vision.native.Onnx } {
+    let Supertonic { length, text, codes, sound, .. } = move s
+    nz.vision.net.Net.close(move length)
+    nz.vision.net.Net.close(move text)
+    nz.vision.net.Net.close(move codes)
+    nz.vision.net.Net.close(move sound)
+}
+
+/// A letter for the network, with the word it is of.
+priv struct Written { numbers: Vec<i64>, owners: Vec<Option<u64>> }
+
+priv fn Written.put(mut w: Written, known: [i64], text: str, owner: Option<u64>) {
+    for c in text.chars() {
+        let at: u32 = c
+        if at.to_u64() < known.len() && known[at.to_u64()] >= 0 {
+            w.numbers.push(known[at.to_u64()])
+            w.owners.push(owner)
+        }
+    }
+}
+
+/// The sound of `said`, and where each of its spoken words is in it.
+fn Supertonic.say(
+    s: Supertonic, said: nz.vision.speak.letters.Said, seed: u64, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> (Vec<f32>, Vec<nz.vision.speak.follow.Span>) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let places = said.places()
+    // Letters and the marks over them apart, as the networks know them, each with the word it is of.
+    let w = Written { numbers: [], owners: [] }
+    w.put(s.letters, "<cs>", .None)
+    let at: u64 = 0
+    while at < said.text.len() {
+        let next = said.text.decode_char(at)
+        let c: u32 = match next.c { '–' | '—' | '‑' => '-', '“' | '”' | '„' => '"', '‘' | '’' | '‚' => '\'', other => other }
+        w.put(s.letters, nz.unicode.nfkd(std.text.from_scalar(c)), places.find_index({ place => place.start <= at && at < place.end }))
+        at += next.len
+    }
+    w.put(s.letters, "</cs>", .None)
+    let count = w.numbers.len()
+    let mask = std.Vec.filled<f32>(count, 1.0)
+
+    let seconds = s.first_of(s.length, ["text_ids", "style_dp", "text_mask"], w.numbers, LENGTH_STYLE, s.length_style, mask, cancel)?
+    if seconds.is_empty() || !seconds[0].is_finite() || seconds[0] / SPEED <= 0.0 { fail nz.engine.Error.new("The voice said nothing") }
+    let samples = (seconds[0] / SPEED * RATE.to_f32()).to_u64()
+    let frames = std.num.max((samples + HOP - 1) / HOP, 1)
+    let text = s.first_of(s.text, ["text_ids", "style_ttl", "text_mask"], w.numbers, SPEECH_STYLE, s.speech_style, mask, cancel)?
+    let width = text.len() / count
+
+    let chance = nz.vision.speak.chance.Chance { state: seed }
+    let codes: Vec<f32> = []
+    for _ in 0..CODES * frames { codes.push(chance.normal()) }
+    let shown = std.Vec.filled<f32>(frames, 1.0)
+    let looks: Vec<Vec<f32>> = []
+    for step in 0..STEPS {
+        let last = step + 1 == STEPS
+        let values = std.Vec.new_linear<nz.vision.net.Value>()
+        defer nz.vision.net.close_all(move values)
+        values.push_linear(nz.vision.net.Value.floats([1, CODES.to_i64(), frames.to_i64()], codes)?)
+        values.push_linear(nz.vision.net.Value.floats([1, width.to_i64(), count.to_i64()], text)?)
+        values.push_linear(nz.vision.net.Value.floats(SPEECH_STYLE, s.speech_style)?)
+        values.push_linear(nz.vision.net.Value.floats([1, 1, frames.to_i64()], shown)?)
+        values.push_linear(nz.vision.net.Value.floats([1, 1, count.to_i64()], mask)?)
+        values.push_linear(nz.vision.net.Value.floats([1], [step.to_f32()])?)
+        values.push_linear(nz.vision.net.Value.floats([1], [STEPS.to_f32()])?)
+        let outputs = s.codes.run_all(["noisy_latent", "text_emb", "style_ttl", "latent_mask", "text_mask", "current_step", "total_step"], values.view_linear(), cancel)?
+        defer nz.vision.net.close_all(move outputs)
+        codes = outputs.view_linear()[0].read()?.data
+        if last {
+            for i in 0..HEADS.len() {
+                let look = outputs.view_linear()[outputs.len_linear() - HEADS.len() + i].read()?
+                // Heads, then with the text and without it, then frames, then letters.
+                if look.shape.len() != 4 || look.shape[3] != count.to_i64() { fail nz.engine.Error.new("The voice looks at its text otherwise") }
+                let from_ = HEADS[i].1 * look.shape[1].to_u64() * frames * count
+                looks.push(look.data.view_of()[from_..from_ + frames * count].to_vec())
+            }
+        }
+        progress((step + 1).to_f32() / (STEPS + 1).to_f32())
+    }
+    let sound = s.sounded(codes, frames, cancel)?
+    sound.truncate(samples)
+    let reading = reading_of(looks, w.owners, places.len(), frames)
+    let spans = nz.vision.speak.follow.spans(reading, HOP.to_f64() / RATE.to_f64(), nz.vision.speak.letters_at(said.text, places), sound, RATE.to_u64())
+    (sound, spans)
+}
+
+/// The first answer of a network that reads the letters, a style and which letters count.
+priv fn Supertonic.first_of(
+    _s: Supertonic, net: nz.vision.net.Net, names: [str], numbers: [i64], shape: [i64], style: [f32], mask: [f32], cancel: std.sync.Atomic<bool>,
+) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let count = numbers.len().to_i64()
+    let values = std.Vec.new_linear<nz.vision.net.Value>()
+    defer nz.vision.net.close_all(move values)
+    values.push_linear(nz.vision.net.Value.whole([1, count], numbers)?)
+    values.push_linear(nz.vision.net.Value.floats(shape, style)?)
+    values.push_linear(nz.vision.net.Value.floats([1, 1, count], mask)?)
+    let outputs = net.run_all(names, values.view_linear(), cancel)?
+    defer nz.vision.net.close_all(move outputs)
+    outputs.view_linear()[0].read()?.data
+}
+
+priv fn Supertonic.sounded(s: Supertonic, codes: [f32], frames: u64, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let values = std.Vec.new_linear<nz.vision.net.Value>()
+    defer nz.vision.net.close_all(move values)
+    values.push_linear(nz.vision.net.Value.floats([1, CODES.to_i64(), frames.to_i64()], codes)?)
+    let outputs = s.sound.run_all(["latent"], values.view_linear(), cancel)?
+    defer nz.vision.net.close_all(move outputs)
+    outputs.view_linear()[0].read()?.data
+}
+
+/// How much each frame looks at each word, from how much three heads look at each letter.
+priv fn reading_of(looks: [Vec<f32>], owners: [Option<u64>], words: u64, frames: u64) -> nz.vision.speak.follow.Reading {
+    let reading = nz.vision.speak.follow.Reading.new(words + 1)
+    reading.looks = std.Vec.filled<f32>(frames * (words + 1), 0.0)
+    let (count, width) = (owners.len(), words + 1)
+    for head in looks {
+        for frame in 0..frames {
+            for letter in 0..count {
+                if owners[letter] is .Some(word) { reading.looks[frame * width + word] += head[frame * count + letter] }
+            }
+        }
+    }
+    let most: f32 = 0.0
+    for look in reading.looks { most = std.f32.max(most, look) }
+    most = std.f32.max(most, 0.000_000_001)
+    for frame in 0..frames {
+        let (first, sum): (u64, f32) = (frame * width, 0.0)
+        for i in first..first + words { reading.looks[i] /= most }
+        reading.looks[first + words] = PAST
+        for i in first..first + width { sum += reading.looks[i] }
+        for i in first..first + width { reading.looks[i] /= sum }
+    }
+    reading
+}
+
+/// Reads `pieces` one after another; none for one without words.
+fn read(
+    pieces: [nz.vision.speak.words.Piece], style: str, models: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<Option<nz.vision.speak.Said>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let czech = nz.vision.speak.letters.Letters.new("cs")
+    defer nz.vision.speak.letters.Letters.close(move czech)
+    let voice = Supertonic.load(style, models)?
+    defer Supertonic.close(move voice)
+    let share = nz.vision.speak.Share.new(pieces, 0.0, 1.0)
+    let all: Vec<Option<nz.vision.speak.Said>> = []
+    for i in 0..pieces.len() {
+        nz.vision.net.check_cancel(cancel)?
+        let text = czech.read(pieces[i].text)?
+        if text.places().is_empty() {
+            all.push(.None)
+        } else {
+            let (samples, words) = voice.say(text, nz.vision.speak.SEED, cancel, { part => progress(share.at(i, part)) })?
+            all.push(.Some(.{ samples, spans: nz.vision.speak.written_spans(text, words), written: text.written.clone() }))
+        }
+    }
+    all
+}

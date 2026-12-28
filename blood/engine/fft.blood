@@ -1,4 +1,4 @@
-/// The Fourier transform of real sound, for lengths made of 2, 3 and 5.
+/// The Fourier transform of real sound, fastest for lengths made of 2, 3 and 5.
 namespace nz.engine.fft
 
 /// The lower half of a transform and its middle: `length / 2 + 1` values.
@@ -53,8 +53,8 @@ fn Spectrum.add_product(mut s: Spectrum, a: Spectrum, b: Spectrum) {
 }
 
 /// One pass over the sound: `radix` parts of `length` values become one, for `stride` transforms side by side. `re` and
-/// `im` turn the parts after the first, one part after another.
-priv struct Stage { radix: u64, length: u64, stride: u64, re: Vec<f32>, im: Vec<f32> }
+/// `im` turn the parts after the first, one part after another; `roots` are the turns of a radix without a pass of its own.
+priv struct Stage { radix: u64, length: u64, stride: u64, re: Vec<f32>, im: Vec<f32>, roots: Vec<(f32, f32)> = [] }
 
 /// A transform of one length, both ways, with the room it works in.
 struct Fft {
@@ -69,13 +69,13 @@ struct Fft {
     priv bi: Vec<f32>,
 }
 
-/// `length` is a multiple of 8 made of 2, 3 and 5.
+/// `length` is a multiple of 8. A prime factor over 5 takes as many steps as its square.
 fn Fft.new(length: u64) -> Fft requires length > 0 && length % 8 == 0 {
     let half = length / 2
     let stages: Vec<Stage> = []
     let (left, stride) = (half, 1u64)
     while left > 1 {
-        let radix: u64 = if left % 4 == 0 { 4 } else if left % 2 == 0 { 2 } else if left % 3 == 0 { 3 } else { 5 }
+        let radix: u64 = if left % 4 == 0 { 4 } else if left % 2 == 0 { 2 } else { odd_factor(left) }
         let part = left / radix
         let (re, im) = (std.Vec.with_capacity<f32>(part * (radix - 1)), std.Vec.with_capacity<f32>(part * (radix - 1)))
         for j in 1..radix {
@@ -85,7 +85,14 @@ fn Fft.new(length: u64) -> Fft requires length > 0 && length % 8 == 0 {
                 im.push(sin.to_f32())
             }
         }
-        stages.push(Stage { radix, length: part, stride, re, im })
+        let roots: Vec<(f32, f32)> = []
+        if radix > 5 {
+            for k in 0..radix {
+                let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * k.to_f64() / radix.to_f64())
+                roots.push((cos.to_f32(), sin.to_f32()))
+            }
+        }
+        stages.push(Stage { radix, length: part, stride, re, im, roots })
         left = part
         stride *= radix
     }
@@ -97,6 +104,15 @@ fn Fft.new(length: u64) -> Fft requires length > 0 && length % 8 == 0 {
     }
     let room = std.Vec.filled<f32>(half, 0.0)
     Fft { length, stages, turn_re, turn_im, ar: room.clone(), ai: room.clone(), br: room.clone(), bi: room }
+}
+
+priv fn odd_factor(n: u64) -> u64 {
+    let factor: u64 = 3
+    while factor * factor <= n {
+        if n % factor == 0 { return factor }
+        factor += 2
+    }
+    n
 }
 
 fn Fft.bins(f: Fft) -> u64 { f.length / 2 + 1 }
@@ -168,7 +184,8 @@ priv fn pass(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
         4 => if s.stride == 1 { first_four(s, xr, xi, mut yr, mut yi) } else { four(s, xr, xi, mut yr, mut yi) }
         2 => two(s, xr, xi, mut yr, mut yi)
         3 => three(s, xr, xi, mut yr, mut yi)
-        _ => five(s, xr, xi, mut yr, mut yi)
+        5 => five(s, xr, xi, mut yr, mut yi)
+        _ => other(s, xr, xi, mut yr, mut yi)
     }
 }
 
@@ -297,6 +314,25 @@ priv fn five(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
             store(turned(x3, w3), mut yr, mut yi, (5 * p + 3) * stride + q)
             store(turned(x4, w4), mut yr, mut yi, (5 * p + 4) * stride + q)
             q += 4
+        }
+    }
+}
+
+/// Any radix, each value of it from all parts.
+priv fn other(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let (n, stride, radix) = (s.length, s.stride, s.radix)
+    for p in 0..n {
+        for k in 0..radix {
+            let q: u64 = 0
+            while q < stride {
+                let sum = load(xr, xi, p * stride + q)
+                for j in 1..radix {
+                    let (re, im) = s.roots[j * k % radix]
+                    sum = plus(sum, turned(load(xr, xi, (p + j * n) * stride + q), Lanes { re: std.simd.f32x4.splat(re), im: std.simd.f32x4.splat(im) }))
+                }
+                store(if k == 0 { sum } else { turned(sum, twiddle(s, p + (k - 1) * n)) }, mut yr, mut yi, (radix * p + k) * stride + q)
+                q += 4
+            }
         }
     }
 }
