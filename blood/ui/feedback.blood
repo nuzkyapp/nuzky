@@ -26,4 +26,8 @@ pub fn button(mut u: nz.ui.kit.Ui<Msg>) {
 }
 
 /// Under a failure: the log says what went wrong, for a bug report.
-pub fn logs_link<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, move msg: M) { u.link("open-logs", "Open logs folder", move msg) }
+pub fn logs_link<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, move msg: M) {
+    u.stack("open-logs-line", w: .Fill, h: .Px(19.0)) { mut u =>
+        u.put("open-logs-at", nz.ui.kit.Spot { x: -6.0, y: 0.0, w: 160.0, h: 19.0 }, nz.ui.kit.Lay {}) { mut u => u.link("open-logs", "Open logs folder", msg.clone()) }
+    }
+}

@@ -17,7 +17,7 @@ fn says(t: nz.ui.rig.Test, words: str) -> bool { for x in t.toasts() { if x.cont
 fn show(mut t: nz.ui.rig.Test, pane: nz.ui.settings.Pane, target: str = "") needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(.Do(.OpenSettings { pane: .Some(pane), target: if target == "" { .None } else { .Some(target.clone()) } })); t.settle(); t.settle() }
 
 fn title(t: nz.ui.rig.Test) -> str { t.d.text("settings-head") }
-fn window(t: nz.ui.rig.Test) -> str { t.d.text("settings-window") }
+fn window(t: nz.ui.rig.Test) -> str { t.d.text("settings-window").replace("  ", " ") }
 
 fn studio(name: Option<str> = .None) -> nz.account.Status { .SignedIn { email: "studio@example.com", name: name.clone() } }
 
@@ -335,7 +335,7 @@ test "models: names, voices and the graphics card in Settings" {
         t.d.focus("add-name")
         t.d.type_text("Codex")
         t.key("Enter")
-        assert t.d.text("names").contains("Codex") && t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky", "Codex"]) && t.d.on("add-name")?.value == ""
+        assert t.d.text("settings-body/names").contains("Codex") && t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky", "Codex"]) && t.d.on("add-name")?.value == ""
         t.d.click_named(.Button, "Spell “Codex” differently")?
         t.settle()
         assert t.d.focused() == "name-edit"
@@ -378,7 +378,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = over(nz.ui.rig.computer())
         defer t.close()
-        assert t.d.text("row-setup").contains("0 of 4")
+        assert t.d.on("row-setup")?.value == "4 steps left"
         t.d.focus("row-setup")
         t.key("Enter")
         t.settle()
@@ -395,6 +395,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.key("Tab")
         assert t.d.focused() == "setup-language"
         t.key("Tab")
+        if t.d.focused() != "model-large-v3-turbo-q5_0" { std.sys.Stdio.eprintln("ZZ ${t.d.state.screens.speech.model} ${t.d.state.screens.speech.language}\n${t.d.outline()}") }
         assert t.d.focused() == "model-large-v3-turbo-q5_0"
         t.key("↑")
         t.settle()
@@ -435,7 +436,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.click("setup-tab-captions")?
         assert t.d.text("setup-next") == "Next" && !t.d.shows("setup-skip") && t.d.text("card-small").contains("Downloaded")
         t.key("Esc")
-        assert !t.d.shows("setup-panel") && t.d.text("row-setup").contains("1 of 4")
+        assert !t.d.shows("setup-panel") && t.d.on("row-setup")?.value == "3 steps left"
 
         let kept = t.d.state.stored.take_changed() ?? std.BTreeMap.new<str, str>()
         assert kept.get_cloned("nuzky.setup") == .Some("{\"states\":{\"captions\":\"done\"},\"current\":\"captions\"}")
@@ -491,10 +492,13 @@ test "setup: vision, yt-dlp and the AI, connected, failed and skipped" {
         assert card.contains("Backed up ~/.claude.json") && card.contains("Added Nuzky and turned on Agent access") && card.contains("Claude Code sees Nuzky 1 s") && card.contains("restart it so it sees Nuzky")
         assert t.d.text("setup-head").contains("3 of 4 done")
 
-        t.click("setup-tab-ai")?
-        t.say(nz.ui.setup.me(.Skip))
+        t.close()
+
+        t = over(nz.ui.rig.computer())
         t.backend.on({ r => if r is .PickFiles { .. } { .Some(.Answer(.PickFiles(["/v/talk.mp4"]))) } else { .None } })
+        t.say(.Do(.GetSetUp { step: "ai" }))
         t.settle()
+        t.click("setup-skip")?
         t.click("step-way")?
         t.settle()
         assert t.d.state.page is .Editor && t.d.state.shows_tab(.Transcript) && !t.d.shows("setup-panel")

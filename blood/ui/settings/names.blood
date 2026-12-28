@@ -67,7 +67,7 @@ pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         let n: u64 = if known.names is .Some(all) { all.len() } else { 0 }
         if known.names is .Some(all) { for i in 0..n {
             if i > 0 { nz.ui.settings.parts.rule(mut u) }
-            u.row("name-$i", w: .Fill, min_h: if i > 0 { 39.0 } else { 40.0 }, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(14.0, 4.0)) { mut u =>
+            u.row("name-$i", w: .Fill, min_h: if i > 0 { 39.0 } else { 40.0 }, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(14.0, 6.0)) { mut u =>
                 let name = all[i].clone()
                 let edited: Option<str> = if s.editing is .Some((from, to)) { if from == name { .Some(to.clone()) } else { .None } } else { .None }
                 if edited is .Some(to) {

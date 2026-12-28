@@ -8,8 +8,9 @@ pub const ORDER: i64 = -5
 
 /// How long a row that was asked for stays lit.
 pub const LIT_MS: i64 = 2400
-/// Some rows show only once what they read has come.
-priv const PATIENCE_MS: u64 = 1000
+/// Some rows show only once what they read has come: how often to look again and how long after each look.
+priv const LOOKS: u64 = 20
+priv const LOOK_MS: u64 = 50
 
 pub struct State {
     /// The row that was asked for, and since when it is lit.
@@ -31,7 +32,8 @@ pub enum Msg {
     Arrived
     /// The row asked for is drawn now.
     Found { target: str }
-    GiveUp { ask: u64 }
+    /// Gives up on the row asked for after `left` more looks.
+    Look { ask: u64, left: u64 }
     /// The palette finds settings, so its key leaves Settings for it.
     Palette
 }
@@ -45,7 +47,6 @@ fn tab_key(p: nz.ui.settings.Pane) -> str { "settings-tab-${p.id()}" }
 priv fn go(mut e: nz.ui.Editor, pane: nz.ui.settings.Pane, target: Option<str>) {
     e.settings.choose(mut e.stored, pane)
     e.settings.target = target.clone()
-    e.cmds.scroll("settings-body", 0.0)
 }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
@@ -62,7 +63,9 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.cmds.show(target)
             e.cmds.enter(target)
         }
-        .GiveUp { ask } => if ask == e.screens.settings_window.asks && e.settings.target is .Some(_) { e.settings.target = .None; e.cmds.focus(tab_key(e.settings.pane)) }
+        .Look { ask, left } => if ask == e.screens.settings_window.asks && e.settings.target is .Some(_) {
+            if left > 0 { e.cmds.after(LOOK_MS, me(.Look { ask, left: left - 1 })) } else { e.settings.target = .None; e.cmds.focus(tab_key(e.settings.pane)) }
+        }
         .Palette => { e.settings.close(); nz.ui.launcher.open(mut e) }
     }
 }
@@ -86,10 +89,10 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     let now: Option<nz.ui.settings.Pane> = if e.settings.open { .Some(e.settings.pane) } else { .None }
     let was = std.mem.replace(mut e.screens.settings_window.shown, now)
     if now is .None { nz.ui.voice_terms.stop_sample(mut e); e.screens.settings_window = State {}; return }
-    if now != was { if now is .Some(pane) { opened(mut e, pane) } }
+    if now != was { e.cmds.scroll("settings-body", 0.0); if now is .Some(pane) { opened(mut e, pane) } }
     if e.settings.target is .Some(_) {
         e.screens.settings_window.asks += 1
-        e.cmds.after(PATIENCE_MS, me(.GiveUp { ask: e.screens.settings_window.asks }))
+        e.cmds.after(LOOK_MS, me(.Look { ask: e.screens.settings_window.asks, left: LOOKS }))
     }
 }
 
