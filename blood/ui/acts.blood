@@ -66,6 +66,9 @@ pub enum Act {
     TranslateWithAi { language: str }
     /// Stops what the AI panel's agent does now.
     StopAi
+    /// The voiceover panel as it was used last, or to make this.
+    OpenVoiceover { makes: Option<Narration> }
+    CloseVoiceover
     OpenExport
     /// The export dialog on Recap, of this AI run or with an empty id of everything since the import.
     OpenRecap { run_id: str }
@@ -194,6 +197,8 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .StopAi => e.tell(.StopAi)
         .AskAi { text } => e.tell(.AskAi { text })
         .TranslateWithAi { language } => if e.translate_blocked is .None { e.tell(.TranslateWithAi { language }) }
+        .OpenVoiceover { makes } => e.open_voiceover(makes)
+        .CloseVoiceover => e.close_voiceover()
         .OpenExport => e.open_export()
         .OpenRecap { run_id } => { e.exports.open = true; e.exports.recap = .Some(run_id) }
         .OpenSettings { pane, target } => e.settings.show(mut e.stored, pane, target)
@@ -264,6 +269,26 @@ pub fn Editor.open_library(mut e: Editor, tab: Tab) { e.tab = tab; e.library_ope
 
 /// Opens the library tab that does some work with the keyboard on the control with this key, or on the tab itself without one.
 pub fn Editor.open_place(mut e: Editor, tab: Tab, key: str = "") { e.open_library(tab); e.cmds.focus(if key == "" { nz.ui.panel.rail.key_of(tab) } else { key }) }
+priv const NARRATION: str = "nuzky.voiceoverMode"
+
+/// Shows the voiceover in the library's place, as `makes`, which is remembered, or as it was used last. The screen that
+/// draws it opens the microphone and the like once it hears `News.Voiceover`.
+pub fn Editor.open_voiceover(mut e: Editor, makes: Option<Narration>) {
+    if !(e.take is .None) { return }
+    let to = makes ?? (if e.stored.text(NARRATION) == .Some("read") { Narration.Read } else { Narration.Record })
+    if makes is .Some(m) { e.stored.set(NARRATION, if m is .Record { "record" } else { "read" }) }
+    if e.voiceover == .Some(to) { return }
+    // The countdown shows over the timeline's picture, which an item shown from the library would hide.
+    if e.voiceover is .None { e.close_item() }
+    e.voiceover = .Some(to)
+    e.tell(.Voiceover)
+}
+
+pub fn Editor.close_voiceover(mut e: Editor) {
+    if e.voiceover is .None || !(e.take is .None) { return }
+    e.voiceover = .None
+    e.tell(.Voiceover)
+}
 
 /// Selects the cut before `clip_id` and opens the Transitions tab on it.
 pub fn Editor.open_cut(mut e: Editor, clip_id: str) { e.select_cut(.Some(clip_id.clone())); e.open_library(.Transitions) }

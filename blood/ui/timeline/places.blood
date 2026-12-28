@@ -1,0 +1,218 @@
+/// Where everything of the timeline stands: the one computation that its drawing and its gestures share.
+namespace nz.ui.timeline
+
+const US: f64 = 1_000_000.0
+/// The column of the track headers, and the room before time 0 in each band.
+const HEADER_COL: f32 = 146.0
+const LANE_PAD: f32 = 7.0
+const HEADER_W: f32 = 153.0
+const RULER_H: f32 = 37.0
+const TICKS_BOTTOM: f32 = 4.0
+const BAND_H: f32 = 24.0
+const ROW_GAP: f32 = 6.0
+const OVERLAY_LANE_H: f32 = 20.0
+const RECORDING_H: f32 = 58.0
+/// Clips stand this far in from each end, so every cut shows.
+const CLIP_INSET: f32 = 1.5
+/// The width of a trim handle.
+const EDGE: f32 = 9.0
+const BAR: f32 = 10.0
+const SNAP_PX: f64 = 8.0
+
+fn larger(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn smaller(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn most(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+fn whole(v: f64) -> i64 { nz.ui.time.round(v) }
+
+@derive(Copy, Eq, Show) enum Lane {
+    /// A track, by its place in the project.
+    Track { index: u64 }
+    /// The empty lane right above the main track, which takes media over the video.
+    Overlay
+    /// Where a sound dropped below the tracks goes.
+    NewSound
+    /// The take being recorded.
+    Recording
+}
+
+@derive(Copy, Eq, Show) struct Point { x: f32 = 0.0, y: f32 = 0.0 }
+
+/// A lane: `y` is the top of its band from the top of the lanes, `h` the band's height.
+@derive(Copy, Eq, Show) struct Row { lane: Lane, y: f32, h: f32 }
+
+struct Places {
+    rows: Vec<Row>
+    zoom: f64
+    left: f64
+    top: f64
+    /// The room of the ruler and the lanes with the headers, without the scroll bars.
+    w: f32
+    h: f32
+    /// Where the lanes start, under the ruler and the chapters.
+    lanes_top: f32
+    /// How tall the lanes are, and how wide with the room to scroll on past the end.
+    tall: f32
+    wide: f64
+    across: bool
+    down: bool
+}
+
+/// Where a time stands, from the left edge of the timeline.
+fn Places.x(l: Places, us: i64) -> f64 { HEADER_W.to_f64() + us.to_f64() / US * l.zoom - l.left }
+fn Places.px(l: Places, us: i64) -> f64 { us.to_f64() / US * l.zoom }
+fn Places.time_at(l: Places, x: f32) -> f64 { most(0.0, (x.to_f64() + l.left - HEADER_W.to_f64()) / l.zoom * US) }
+/// Where the band of a lane stands, from the top edge of the timeline.
+fn Places.y(l: Places, r: Row) -> f32 { l.lanes_top + r.y - l.top.to_f32() }
+/// How much of the lanes shows beside the headers.
+fn Places.shown(l: Places) -> f32 { l.w - HEADER_W }
+fn Places.snap_us(l: Places) -> i64 { (SNAP_PX / l.zoom * US).to_i64() }
+fn Places.row_of(l: Places, index: u64) -> Option<Row> {
+    for r in l.rows { if r.lane is .Track { index: at } && at == index { return .Some(r) } }
+    .None
+}
+fn Places.overlay(l: Places) -> Option<Row> {
+    for r in l.rows { if r.lane is .Overlay { return .Some(r) } }
+    .None
+}
+/// The width a clip is drawn at.
+fn Places.clip_w(l: Places, duration_us: i64) -> f64 { most(2.0, l.px(duration_us) - 2.0 * CLIP_INSET.to_f64()) }
+
+/// How wide the ends of a clip are that trim it: a quarter of a short clip, so its middle still moves it.
+fn trim_zone(w: f64) -> f64 { least(EDGE.to_f64(), w / 4.0) }
+
+fn row_height(t: nz.model.Track, compact: bool) -> f32 {
+    if t.id == nz.model.edit.MAIN_TRACK { return if compact { 56.0 } else { 70.0 } }
+    match t.kind {
+        .Video => if compact { 34.0 } else { 40.0 }
+        .Audio => if compact { 40.0 } else { 58.0 }
+        .Text => if compact { 28.0 } else { 36.0 }
+    }
+}
+
+/// The tracks in the order they stand in: pictures and texts above the main track, sound below.
+fn display_order(p: nz.model.Project) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = p.tracks.len()
+    for i in 0..n { if !(p.tracks[n - 1 - i].kind is .Audio) { out.push(n - 1 - i) } }
+    for i in 0..n { if p.tracks[i].kind is .Audio { out.push(i) } }
+    out
+}
+
+fn has_overlay_lane(p: nz.model.Project) -> bool {
+    for t in p.tracks { if t.kind is .Video && t.id != nz.model.edit.MAIN_TRACK { return false } }
+    true
+}
+
+/// Everything in its place for the project `p`, the open one or what the lanes show in its stead.
+fn places(e: nz.ui.Editor, p: nz.model.Project) -> Places {
+    let s: view State = e.screens.timeline
+    let view = view_now(e)
+    let rows: Vec<Row> = []
+    let y: f32 = 0.0
+    let drag_new: Option<nz.model.TrackKind> = if s.drag is .Some(d) && d.moved && d.mode is .Move && d.moving.target is .New && !d.on_lane { kind_of(p, d.moving.track_id) } else { .None }
+    if drag_new is .Some(k) && !(k is .Audio) { y += 2.0 }
+    let lane = !(e.deliverable is .Cover) && s.peek_shown(e) is .None && has_overlay_lane(p)
+    for i in display_order(p) {
+        if lane && p.tracks[i].id == nz.model.edit.MAIN_TRACK {
+            rows.push(Row { lane: .Overlay, y: y + ROW_GAP * 0.5, h: OVERLAY_LANE_H })
+            y += OVERLAY_LANE_H + ROW_GAP
+        }
+        let h = row_height(p.tracks[i], s.compact)
+        rows.push(Row { lane: .Track { index: i }, y: y + ROW_GAP * 0.5, h })
+        y += h + ROW_GAP
+    }
+    if drag_new is .Some(.Audio) { let h: f32 = if s.compact { 40.0 } else { 58.0 }; rows.push(Row { lane: .NewSound, y, h }); y += h + ROW_GAP }
+    if e.take is .Recording | .Stopping { rows.push(Row { lane: .Recording, y: y + ROW_GAP * 0.5, h: RECORDING_H }); y += RECORDING_H + ROW_GAP }
+    let lanes_top = RULER_H + (if band_shown(e) { BAND_H } else { 0.0 })
+    let end = nz.ui.project.content_end(p)
+    if e.project() is .Some(own) { end = std.num.max(end, nz.ui.project.content_end(own)) }
+    let content = end.to_f64() / US * view.zoom
+    let across = false
+    let down = false
+    let (w, h) = (s.w, s.h)
+    for _ in 0..2u64 {
+        let shown = (w - HEADER_W).to_f64()
+        across = most(view.left + shown, content + shown / 2.0) > shown + 0.5
+        h = s.h - (if across { BAR } else { 0.0 })
+        down = lanes_top + y > h + 0.5
+        w = s.w - (if down { BAR } else { 0.0 })
+    }
+    let shown = (w - HEADER_W).to_f64()
+    let top = least(view.top, most(0.0, (lanes_top + y - h).to_f64()))
+    Places { rows: move rows, zoom: view.zoom, left: view.left, top, w, h, lanes_top, tall: y, wide: most(view.left + shown, content + shown / 2.0), across, down }
+}
+
+/// Where a time stands from the right edge of the headers, as what is drawn in the lanes counts.
+fn Places.at(l: Places, us: i64) -> f32 { (l.x(us) - HEADER_COL.to_f64()).to_f32() }
+
+fn kind_of(p: nz.model.Project, track_id: str) -> Option<nz.model.TrackKind> {
+    for t in p.tracks { if t.id == track_id { return .Some(t.kind) } }
+    .None
+}
+
+/// The zoom and how far the lanes are scrolled: what the state kept, moved on when the zoom changed since, so that the time
+/// under the pointer or the playhead stays where it was.
+@derive(Copy, Eq, Show) struct Viewed { left: f64, top: f64, zoom: f64 }
+
+fn view_now(e: nz.ui.Editor) -> Viewed {
+    let s: view State = e.screens.timeline
+    if s.zoom == e.zoom || s.zoom <= 0.0 { return Viewed { left: s.left, top: s.top, zoom: e.zoom } }
+    let shown = most(0.0, (s.w - HEADER_W).to_f64())
+    let t = e.time_us.to_f64() / US
+    let px = t * s.zoom - s.left
+    let (at, from) = s.anchor ?? (t, if px >= 0.0 && px <= shown { px } else { shown / 2.0 })
+    Viewed { left: most(0.0, at * e.zoom - from), top: s.top, zoom: e.zoom }
+}
+
+/// How far the lanes can scroll to the right.
+fn most_left(l: Places) -> f64 { most(0.0, l.wide - l.shown().to_f64()) }
+
+/// A main-track clip, or several moved together, as the drag in progress would leave them: neighbours move live.
+@derive(Copy, Eq, Show) struct Timing { start_us: i64, duration_us: i64 }
+
+struct MainLayout {
+    /// Of each clip of the main track by its place there; None for one on its way.
+    timing: Vec<Option<Timing>>
+    slot_us: Option<i64>
+}
+
+/// The main track while something is dragged: a moved clip, or the selected ones moved together, open a slot where they
+/// would go in and the gaps they left close; a trim of the end moves everything after it with the edge. A trim of the start
+/// leaves the track still, so the edge stays under the pointer as in CapCut; the gap closes when it lands.
+fn main_layout(p: nz.model.Project, d: Drag, min_us: i64) -> Option<MainLayout> {
+    if !d.moved { return .None }
+    let main = nz.ui.project.main_clips(p)
+    let on_main = d.moving.track_id == nz.model.edit.MAIN_TRACK
+    if d.mode is .Move {
+        let to_main = if d.moving.target is .Track { id } { id == nz.model.edit.MAIN_TRACK } else { d.moving.target is .Same && on_main }
+        if !on_main && !to_main { return .None }
+        let moving: Vec<str> = if d.moving.block.is_empty() { [d.moving.clip_id.clone()] } else { d.moving.block.clone() }
+        let r = drag_result(d, min_us)
+        let (from, floor) = if d.moving.block.is_empty() { (r.start_us, 0i64) } else { (nz.ui.moves.block_start(p, d.moving), nz.ui.moves.block_floor(p, d.moving)) }
+        let slot = nz.ui.moves.main_slot(p, moving, from, floor)
+        let length: i64 = if d.moving.block.is_empty() { d.clip.duration_us } else { nz.ui.moves.block_length(p, moving) }
+        let out: Vec<Option<Timing>> = []
+        let t: i64 = 0
+        let k: u64 = 0
+        for i in 0..main.len() {
+            if nz.ui.project.has(moving, main[i].id) { out.push(.None); continue }
+            if k == slot.at && to_main { t += length }
+            out.push(.Some(Timing { start_us: t, duration_us: main[i].duration_us }))
+            t += main[i].duration_us
+            k += 1
+        }
+        return .Some(MainLayout { timing: move out, slot_us: if to_main { .Some(slot.slot_us) } else { .None } })
+    }
+    if !on_main || !(d.mode is .TrimR) { return .None }
+    let r = drag_result(d, min_us)
+    let shift = r.duration_us - d.clip.duration_us
+    let out: Vec<Option<Timing>> = []
+    for i in 0..main.len() {
+        let own = main[i].id == d.clip.id
+        out.push(.Some(Timing { start_us: if !own && main[i].start_us > d.clip.start_us { main[i].start_us + shift } else { main[i].start_us }, duration_us: if own { r.duration_us } else { main[i].duration_us } }))
+    }
+    .Some(MainLayout { timing: move out, slot_us: .None })
+}
+
+fn MainLayout.of(m: MainLayout, index: u64) -> Option<Timing> { if index < m.timing.len() { m.timing[index] } else { .None } }

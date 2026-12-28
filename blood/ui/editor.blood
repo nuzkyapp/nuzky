@@ -74,6 +74,10 @@ enum Inner {
 /// How far a voiceover's take is; while one runs the preview keeps its speed and its timeline.
 @derive(Copy, Eq, Show) pub enum Take { None, Countdown, Recording, Stopping }
 
+/// What the voiceover panel makes: the person's own voice from the microphone, a voice that reads their text, or a voice made
+/// of their own.
+@derive(Copy, Eq, Show) pub enum Narration { Record, Read, Own }
+
 /// Until the editor has a project: starting, or why starting failed, with the projects to open instead.
 pub enum Start {
     Starting
@@ -211,6 +215,11 @@ pub struct Editor {
     pub launcher_open: bool = false
     pub deliverable: Deliverable = .Video
     pub take: Take = .None
+    /// The voiceover panel in the library's place, while it is open, and what it makes.
+    pub voiceover: Option<Narration> = .None
+    /// Where on the timeline the take starts, and how much of it is recorded.
+    pub take_from_us: i64 = 0
+    pub take_us: i64 = 0
     /// The models an agent needs and Nuzky asks whether to download, at most one of a kind.
     pub questions: Vec<nz.app.model_question.ModelQuestion> = []
     /// The downloads the user agreed to for an agent.
@@ -339,6 +348,8 @@ pub enum News {
     Played
     Paused
     Selected
+    /// The voiceover panel opened, changed what it makes or closed (`Editor.voiceover`).
+    Voiceover
     RunBegan
     /// `discarded`: its changes were taken back.
     RunEnded { label: str, discarded: bool }

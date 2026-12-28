@@ -1,0 +1,33 @@
+/// What Undo or Redo would change, in words over its button while it is pointed at. It lies over the toasts and the preview.
+namespace nz.ui.timeline_tip
+
+pub const PLACE: nz.ui.Place = .Over
+pub const ORDER: i64 = 90
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.page is .Editor && nz.ui.timeline.shows(e) && e.screens.timeline.peek_shown(e) is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(k) = e.screens.timeline.peek_shown(e) else { return }
+    let .Some(at) = u.where_is(if k.redo { "redo" } else { "undo" }) else { return }
+    let word = if k.redo { "Redo" } else { "Undo" }
+    let title = "${if k.found.ai { "$word AI run" } else { word }}${if k.found.label != "" { " · ${k.found.label}" } else { "" }}"
+    let keys = e.keys.shown(if k.redo { .Redo } else { .Undo })
+    let lines = nz.ui.timeline.peek_lines(e, k)
+    let head = nz.ui.kit.Type { size: 12.0, weight: .Semibold }
+    let body = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.FG.fade(0.85) }
+    let wide = u.width_of(title, head) + 12.0 + u.width_of(keys, nz.ui.kit.Type { size: 12.0 }) + (if k.found.ai { 18.0 } else { 0.0 })
+    for l in lines { wide = std.num.max<f32>(wide, u.width_of(l, body)) }
+    let w = std.num.min<f32>(320.0, std.f32.ceil(wide) + 25.0)
+    u.col("history-peek-room", w: .Fill, h: .Px(std.num.max<f32>(0.0, at.y - 8.0)), justify: .End, pad: nz.ui.kit.Edges { left: at.x }) { mut u =>
+        u.col("history-peek", w: .Px(w), radius: 8.0, fill: nz.ui.kit.RAISED, line: nz.ui.kit.white(0.1), shadow: nz.ui.kit.Shadow { dy: 8.0, blur: 24.0, a: 0.5 }, pad: nz.ui.kit.pad(12.0, 8.0), gap: 2.0) { mut u =>
+            u.row("", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+                if k.found.ai { u.icon(nz.ui.icons.SPARKLES, size: 12.0, ink: nz.ui.kit.ACCENT) }
+                u.label(title, nz.ui.kit.Type { fit: .Cut, ..head })
+                u.label(keys, size: 12.0, ink: nz.ui.kit.MUTED)
+            }
+            for l in lines { u.label(l, nz.ui.kit.Type { fit: .Wrap, ..body }) }
+        }
+    }
+}
