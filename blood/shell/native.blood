@@ -43,6 +43,7 @@ pub shareable extern service Native {
 
     fn follow_display(on: bool) = "nz_shell_follow_display"
     fn ticked(mut age_ns: u64) -> bool = "nz_shell_ticked"
+    fn thread_ns() -> u64 = "nz_shell_thread_ns"
 
     fn bring_forward(pid: i32) -> bool = "nz_shell_bring_forward"
     fn hand_over(pid: i32, path: [u8]) -> bool = "nz_shell_hand_over"

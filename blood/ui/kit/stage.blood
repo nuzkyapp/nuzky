@@ -128,6 +128,8 @@ pub struct Stage<M> {
     pub holding: Held = .No
     told: Vec<(str, bool)> = []
     hands: u64 = 0
+    /// How many times a window was drawn, for who measures: a text whose width is not known yet makes it draw again.
+    pub draws: u64 = 0
 }
 
 struct More<M> {
@@ -210,6 +212,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let covered = more[0].layers.len() > 0 || minds[0].menu is .Some(_)
     let toasts: Vec<str> = []
     for t in minds[0].toasts { if t.tag != "" { toasts.push(t.tag.clone()) } }
+    let draws: u64 = 0
     let on = g.runner.next(mut s,
         { s, mut sh =>
             shell(s, mut sh)
@@ -218,6 +221,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
         { win, s, mut v =>
             let i = win.index()
             let probe = v.is_probe
+            draws += 1
             let u = enter<M>(mut v, mut minds[i], Place { axis: .Stack, ground: BG })
             let root = u.open(.Stack, "window", Lay { w: .Fill, h: .Fill, fill: BG })
             draw(win, s, mut u)
@@ -244,6 +248,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     g.frames = move frames
     g.more = move more
     g.hands = hands
+    g.draws += draws
     g.beat += 1
     g.settle(move owns, move asked)
     on
