@@ -54,6 +54,7 @@ enum Inner {
     Shown
     Missing { revision: u64 }
     ReportSent
+    Window { w: f32, h: f32 }
 }
 
 /// A step of the undo history, for a button that takes it back only while it is still the newest one.
@@ -285,6 +286,8 @@ pub struct Editor {
     pub preview_full: bool = false
     /// The projects whose format the person picked, which their first screen recording leaves alone, by path.
     pub formats_picked: Vec<str> = []
+    /// How large the main window is, in points, as last drawn.
+    pub window: (f32, f32)
     /// How many pixels of the screen a point of the window has; the shell keeps it up to date too.
     pub pixels: f32 = 2.0
     /// The revision at which each clip, track and media item last changed, by id.
@@ -423,6 +426,11 @@ pub enum News {
     Shared
     /// Save as a template was asked for, for the project of this file.
     SaveTemplate { path: str }
+    /// The AI panel's agent finished its answer or stopped.
+    AgentDone
+    /// What the run changed, counted once more: right before it ends, and again when the cut took longer to measure or the
+    /// agent took back part of it.
+    RunTold { told: RunTold }
     /// A command of the launcher that a screen of its own does, by its id in `nz.ui.commands`.
     Command { id: str }
     /// The export dialog opened or closed.
@@ -443,7 +451,7 @@ pub enum News {
 
 /// An editor before its first project. `stored` is what this computer kept (`Stored.new`).
 pub fn Editor.new(move stored: nz.ui.stored.Stored) -> Editor {
-    let e = Editor { stored, scrolled: (0.0, 0.0) }
+    let e = Editor { stored, scrolled: (0.0, 0.0), window: (1440.0, 900.0) }
     e.used_before = e.stored.used_before()
     e.play = nz.ui.playing.read(e.stored)
     e.settings = nz.ui.settings.read(e.stored)

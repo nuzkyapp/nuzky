@@ -78,6 +78,7 @@ priv fn take(mut e: nz.ui.Editor) {
     if e.screens.versions.using { return }
     e.screens.versions.using = true
     let v = e.screens.versions.versions[i].clone()
+    nz.ui.agent.puts_in(mut e, .Some(v.version))
     e.ask_app(.AgentUseLook { chat: e.screens.versions.chat.clone(), version: v.version, session: .Some(v.session), expected_epoch: e.epoch() ?? "" }, me(.Use))
 }
 
@@ -121,7 +122,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
         }
         .Use => match move answer {
             .AgentUseLook(snap) => { e.set_snap(snap, .Kept); close(mut e) }
-            .Failed { message } => { e.screens.versions.using = false; e.error(nz.ui.plain.text(message)) }
+            .Failed { message } => { e.screens.versions.using = false; nz.ui.agent.puts_in(mut e, .None); e.error(nz.ui.plain.text(message)) }
             _ => e.screens.versions.using = false
         }
         _ => ()

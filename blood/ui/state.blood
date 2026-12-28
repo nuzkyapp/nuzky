@@ -7,6 +7,7 @@ pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.by_keyboard = c.keyboard
     e.toasts = c.toasts.clone()
     if c.by_hand { nz.ui.move_sweep.before(mut e, m) }
+    if c.by_hand && nz.ui.agent_cursor.by_hand(mut e, m) { c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {})); return }
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))
@@ -323,6 +324,7 @@ priv fn Editor.inner(mut e: Editor, move i: Inner) {
         .BackTo { epoch } => e.back_to_view(epoch)
         .AskKeys => if e.keys_due && !e.keys_question && e.settled() { e.keys_question = true }
         .WaveAgain { key } => e.wave_again(key)
+        .Window { w, h } => { e.window = (w, h); nz.ui.dock.sync(mut e); nz.ui.agent_cursor.resized(mut e) }
         _ => ()
     }
 }
@@ -332,7 +334,7 @@ priv fn Editor.inner_answered(mut e: Editor, move i: Inner, move answer: nz.app.
         .Boot => e.booted(move answer)
         .StartWith { .. } => e.started(move answer)
         .Projects => if e.start is .Failed { error, busy, .. } { if move answer is .ListProjects(all) { e.start = .Failed { error: error.clone(), busy, projects: move all } } }
-        .Stopped => match move answer { .StopRun(s) => e.set_snap(move s, .Kept), .Failed { message } => e.error(message), _ => () }
+        .Stopped => match move answer { .StopRun(s) => { e.set_snap(move s, .Kept); e.page = .Editor; e.launcher_open = false }, .Failed { message } => e.error(message), _ => () }
         .Thumb { asset_id, path } => e.took_thumb(asset_id, path, move answer)
         .Strip { asset_id, path } => e.took_strip(asset_id, path, move answer)
         .Wave { key, first, last, generation } => e.took_wave(key, first, last, generation, move answer)

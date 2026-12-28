@@ -197,10 +197,16 @@ priv fn clips(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, room: 
     let marks = if peek is .None { marks_ahead(e) } else { Option<view Map<str, nz.ui.step_peek.Mark>>.None }
     let chosen: Set<str> = Set.new()
     for id in e.selection { let _ = chosen.insert(id.clone()) }
-    let slides: Map<str, f64> = Map.new()
+    let slides: Map<str, Slide> = Map.new()
     if !s.slides.is_empty() {
-        let part = 1.0 - eased((u.played("slide-${s.slide_serial}", true) ?? 1.0).to_f64() / 0.2)
-        for x in s.slides { slides.insert(x.clip_id.clone(), x.from * part) }
+        let since = (u.played("slide-${s.slide_serial}", true) ?? 1.0).to_f64()
+        let part = 1.0 - (if s.slide_long > 0 { dragged_by(since * 1000.0 / s.slide_long.to_f64()) } else { eased(since / 0.2) })
+        for x in s.slides { slides.insert(x.clip_id.clone(), Slide { clip_id: "", from: x.from * part, down: x.down * part.to_f32(), wider: x.wider * part }) }
+    }
+    let coming: Map<str, f64> = Map.new()
+    if !s.appearing.is_empty() {
+        let since = (u.played("appear-${s.slide_serial}", true) ?? 1.0).to_f64() * 1000.0
+        for x in s.appearing { coming.insert(x.clip_id.clone(), curve((since - x.after_ms.to_f64()) / APPEAR_MS.to_f64(), 0.0, 0.0, 0.58, 1.0)) }
     }
     let media = dragged_media(e)
     let target = if media is .Some(m) { target_at(e, p, l, m) } else { Option<Target>.None }
@@ -229,9 +235,11 @@ priv fn clips(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, room: 
                             if is_carried(d, c.id) { continue }
                             if on_main { if layout is .Some(m) { if m.of(i) is .Some(at) { look.start_us = at.start_us; look.duration_us = at.duration_us } } }
                         } else if s.drag is .Some(d) { if d.moved && d.mode.fades() && d.clip.id == c.id { if c.content is .Media(m) { let us = drag_fade(d); look.fades = .Some(if d.mode is .FadeIn { (us, m.fade_out_us) } else { (m.fade_in_us, us) }) } } }
-                        if slides.len() > 0 { look.slide = slides.lookup(c.id) ?? 0.0 }
+                        if s.unseen.contains(c.id) { continue }
+                        if slides.len() > 0 { if slides.lookup(c.id) is .Some(by) { look.slide = by.from; look.down = by.down; look.wider = by.wider } }
+                        if coming.len() > 0 { if coming.lookup(c.id) is .Some(part) { look.shown = part.to_f32(); look.down = 3.0 * (1.0 - part.to_f32()) } }
                         let x = l.x(look.start_us) + look.slide
-                        if x + l.px(look.duration_us) < from || x > to { continue }
+                        if x + l.px(look.duration_us) + look.wider < from || x > to { continue }
                         look.follows = goes_on(t, i, look.start_us)
                         clip_view(e, p, l, t, c, "c-${c.id}", look, r.h, mut u)
                     }

@@ -41,6 +41,15 @@ pub fn tenth(v: f64) -> str { nz.ui.numbers.fixed(v, 1) }
 
 /// Shows the Text tab, where its style is, the next time a caption is in the inspector.
 pub fn show_caption_text(mut e: nz.ui.Editor) { e.screens.inspector.choose(.Caption, .Text) }
+/// Shows a clip's tab by the tab's id, as a click on it does.
+fn show_page(mut e: nz.ui.Editor, clip_id: str, id: str) {
+    let to: Option<(nz.ui.project.Kind, Page)> = .None
+    if e.project() is .Some(p) { if nz.ui.project.find(p, clip_id) is .Some(f) {
+        let facts = nz.ui.project.clip_facts(p, f)
+        for t in [Page.Video, Page.Color, Page.Speed, Page.Animation, Page.Audio, Page.Text, Page.Shape, Page.Graphic, Page.Transform] { if page_id(t) == id { to = .Some((facts.kind, t)) } }
+    } }
+    if to is .Some((kind, page)) { e.screens.inspector.choose(kind, page) }
+}
 /// Shows the Color tab, where the effects' settings are, the next time a video or picture is in the inspector.
 pub fn show_adjust(mut e: nz.ui.Editor) { e.screens.inspector.choose(.Video, .Color); e.screens.inspector.choose(.Image, .Color) }
 /// Opens a section, as a command that leads to it does; `more` when it stands under More.

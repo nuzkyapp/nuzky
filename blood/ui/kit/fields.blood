@@ -119,8 +119,9 @@ pub fn Ui.paste_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
     if dead { u.v.describe(ui.DISABLED, "") }
     for k in move keys {
         if u.mem.captured { break }
-        let Key { key: pressed, shift, act } = move k
-        u.v.on_key(pressed, ui.Mods { shift }, move act)
+        let mods = k.mods()
+        let Key { key: pressed, act, .. } = move k
+        u.v.on_key(pressed, mods, move act)
     }
     u.shut_field(move g, hit)
     u.undim(dead)
@@ -237,8 +238,9 @@ pub fn Ui.number<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
     if !dead {
         for k in move keys {
             if u.mem.captured { break }
-            let Key { key: pressed, shift, act } = move k
-            u.v.on_key(pressed, ui.Mods { shift }, move act)
+            let mods = k.mods()
+        let Key { key: pressed, act, .. } = move k
+            u.v.on_key(pressed, mods, move act)
         }
     }
     u.shut_field(move g, hit)

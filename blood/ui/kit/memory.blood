@@ -18,6 +18,10 @@ pub enum Own {
     Top { id: ui.Id, top: u64 }
     /// Cmd+C, X and V in a text area, whose text the clipboard then changes.
     Clip { id: ui.Id, what: Clip, field: ui.TextField }
+    /// The pointer selects words of a sheet.
+    Mark { id: ui.Id, from: u64, to: u64, down: bool }
+    MarkDone { id: ui.Id }
+    CopyMarked { text: str }
     /// Scrolls a scroller by a distance.
     ScrollBy { id: ui.Id, dy: f32 }
     ScrollTo { id: ui.Id, y: f32 }
@@ -148,6 +152,7 @@ pub struct Frame<M> {
     held: Vec<(ui.Id, ui.Id)> = []
     pins: Vec<Pin> = []
     faces: Vec<str> = []
+    sheets: Vec<u64> = []
 }
 
 /// Rows `h` tall pinned at the top of the scroller `by`, over what `held` lists from `from` to `to`.
@@ -186,6 +191,8 @@ pub struct Memory {
     /// The window's keys are taken by `Ui.only_keys`, so nothing else hears one.
     captured: bool = false
     on_stop: bool = false
+    sheets: Map<u64, Sheet> = Map.new()
+    marked: Option<Marked> = .None
 }
 
 @derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }

@@ -1,0 +1,120 @@
+/// The ChatGPT sign-in as Settings › AI and the AI panel show it. The backend keeps the tokens; this knows only who is signed
+/// in. A sign-in goes on while Settings is closed and reports in a toast then.
+namespace nz.ui.chatgpt
+
+@derive(Copy, Eq, Show) pub enum Doing { SigningIn, SigningOut }
+
+pub struct State {
+    /// None until the first check answers.
+    pub status: Option<nz.account.chatgpt.Status> = .None
+    pub checking: bool = false
+    pub doing: Option<Doing> = .None
+    /// What went wrong last, in plain words.
+    pub error: Option<str> = .None
+    /// Each sign-in's number; a later one, or Cancel, makes an earlier one's answer stale.
+    attempt: u64 = 0
+}
+
+pub enum Msg {
+    /// `renew`: as Settings does; the AI panel only reads what is stored, so opening it needs no network.
+    Check { renew: bool }
+    SignIn { another: bool, attempt: u64 }
+    Cancel
+    SignOut
+    /// Continue with ChatGPT from outside Settings: Settings opens to show the sign-in going on, with Cancel.
+    Continue
+    /// Settings › AI at the ChatGPT account.
+    Open
+    Cancelled
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Chatgpt(m)) }
+
+/// The message that signs in, with an account of the person's choice when `another`.
+pub fn sign_in(another: bool = false) -> nz.ui.Msg { me(.SignIn { another, attempt: 0 }) }
+
+/// Signed in, and ChatGPT lets Nuzky use the plan: the AI panel can run on it.
+pub fn plan_ready(e: nz.ui.Editor) -> bool { e.screens.chatgpt.status is .Some(s) && s is .SignedIn { plan, .. } && plan }
+
+pub fn is_signed_in(e: nz.ui.Editor) -> bool { e.screens.chatgpt.status is .Some(s) && s is .SignedIn { .. } }
+
+/// The account signed in with, empty when ChatGPT did not say.
+pub fn email(e: nz.ui.Editor) -> str { if e.screens.chatgpt.status is .Some(s) { if s is .SignedIn { email, .. } { return email.clone() ?? "" } }; "" }
+
+priv fn shown(e: nz.ui.Editor) -> bool { e.settings.shows(.Ai) }
+
+/// Settings › AI at the ChatGPT account.
+pub fn open(mut e: nz.ui.Editor) { e.screens.chatgpt.error = .None; e.settings.show(mut e.stored, .Some(.Ai), .Some("chatgpt")) }
+
+/// One check at a time: a renewal rotates the refresh token, so a second one at once would use a spent token.
+pub fn check(mut e: nz.ui.Editor, renew: bool) {
+    if e.screens.chatgpt.checking { return }
+    e.screens.chatgpt.checking = true
+    e.ask_app(.ChatgptStatus { renew }, me(.Check { renew }))
+}
+
+priv fn begin(mut e: nz.ui.Editor, another: bool) {
+    e.screens.chatgpt.attempt += 1
+    e.screens.chatgpt.doing = .Some(.SigningIn)
+    e.screens.chatgpt.error = .None
+    e.ask_app(.ChatgptSignIn { another_account: another }, me(.SignIn { another, attempt: e.screens.chatgpt.attempt }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Check { renew } => check(mut e, renew)
+        .SignIn { another, .. } => begin(mut e, another)
+        .Cancel => { e.screens.chatgpt.attempt += 1; e.screens.chatgpt.doing = .None; e.ask_app(.ChatgptCancelSignIn, me(.Cancelled)) }
+        .SignOut => { e.screens.chatgpt.doing = .Some(.SigningOut); e.screens.chatgpt.error = .None; e.ask_app(.ChatgptSignOut, me(.SignOut)) }
+        .Continue => { begin(mut e, false); open(mut e) }
+        .Open => open(mut e)
+        .Cancelled => ()
+    }
+}
+
+priv fn took(mut e: nz.ui.Editor, move s: nz.account.chatgpt.Status) { e.screens.chatgpt.status = .Some(s); nz.ui.agent.follow(mut e) }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match about {
+        .Check { .. } => {
+            e.screens.chatgpt.checking = false
+            match move answer { .ChatgptStatus(s) => took(mut e, s), .Failed { message } => e.screens.chatgpt.error = .Some(nz.ui.plain.text(message)), _ => () }
+        }
+        .SignIn { attempt, .. } => {
+            let mine = attempt == e.screens.chatgpt.attempt
+            match move answer {
+                .ChatgptSignIn(s) => {
+                    // Cancelled too late to stop it: the sign-in happened, so what is stored now shows.
+                    if !mine { check(mut e, true); return }
+                    let (said, plan) = if s is .SignedIn { email, plan } { (Option<str>.Some(email.clone() ?? ""), plan) } else { (Option<str>.None, false) }
+                    e.screens.chatgpt.doing = .None
+                    took(mut e, s)
+                    if shown(e) { return }
+                    if said is .Some(who) {
+                        if plan { e.cmds.toast("Signed in to ChatGPT${if who == "" { "" } else { " as $who" }}.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+                        else { e.cmds.toast("Signed in, but Nuzky can't use your ChatGPT plan yet. Open Settings › AI to allow it.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }) }
+                    }
+                }
+                .Failed { message } => {
+                    if !mine { return }
+                    let quiet = message.starts_with("CANCELLED")
+                    let text = nz.ui.plain.text(message)
+                    e.screens.chatgpt.doing = .None
+                    e.screens.chatgpt.error = if quiet { .None } else { .Some(text.clone()) }
+                    if !quiet && !shown(e) { e.say_error(text) }
+                }
+                _ => if mine { e.screens.chatgpt.doing = .None }
+            }
+        }
+        .SignOut => {
+            // A sign-in started meanwhile keeps its own state.
+            if e.screens.chatgpt.doing is .Some(.SigningOut) { e.screens.chatgpt.doing = .None }
+            match move answer {
+                .ChatgptSignOut(s) => took(mut e, s)
+                .Failed { message } => { let text = nz.ui.plain.text(message); e.screens.chatgpt.error = .Some(text.clone()); if !shown(e) { e.say_error("Signing out of ChatGPT failed. $text") } }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}

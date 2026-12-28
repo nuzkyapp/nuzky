@@ -269,6 +269,9 @@ pub fn Ui.place_of<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> Optio
     if u.rect_of(id) is .Some(r) { .Some(Spot { x: r.x, y: r.y, w: r.w, h: r.h }) } else { .None }
 }
 
+/// Whether the system asks for less motion.
+pub fn Ui.is_still<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.still }
+
 /// Draws the window anew at the next frame of the screen, for what moves by itself.
 pub fn Ui.keep_moving<M: std.Storable + std.Clone>(mut u: Ui<M>) { if !u.v.is_probe { u.frame.moving = true } }
 

@@ -304,6 +304,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
 
         .AgentAttachFile { .. } => not_ported("AgentAttachFile")?
         .AgentAttachPasted { .. } => not_ported("AgentAttachPasted")?
+        .ClipboardMedia => not_ported("ClipboardMedia")?
 
         .ReelBounds { id, from, to } => .ReelBounds(a.reel_bounds(id, from, to)?)
         .StartFindReels { expected_epoch } => .StartFindReels(a.start_find_reels(expected_epoch)?)

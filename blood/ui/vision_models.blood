@@ -2,8 +2,9 @@
 /// after any download, an export and a reframe, which get what they need themselves.
 namespace nz.ui.vision_models
 
-/// `Background` finds the person of a clip's background, `Person` also what they hold in a 3D scene.
-@derive(Copy, Eq, Show) pub enum Set { Face, Eyes, Background, Person, Enhance }
+/// `Background` finds the person of a clip's background, `Person` also what they hold in a 3D scene, and
+/// `Cover` faces and the person.
+@derive(Copy, Eq, Show) pub enum Set { Face, Eyes, Background, Person, Enhance, Cover }
 
 pub struct State {
     pub face: Option<nz.app.vision.VisionModels> = .None
@@ -11,6 +12,7 @@ pub struct State {
     pub background: Option<nz.app.vision.VisionModels> = .None
     pub person: Option<nz.app.vision.VisionModels> = .None
     pub enhance: Option<nz.app.vision.VisionModels> = .None
+    pub cover: Option<nz.app.vision.VisionModels> = .None
     asked: Vec<Set> = []
 }
 
@@ -18,7 +20,7 @@ pub enum Msg { Check { set: Set }, Get { set: Set } }
 
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.VisionModels(m)) }
 
-fn Set.id(s: Set) -> str { match s { .Face => "face", .Eyes => "eyes", .Background => "background", .Person => "person", .Enhance => "enhance" } }
+fn Set.id(s: Set) -> str { match s { .Face => "face", .Eyes => "eyes", .Background => "background", .Person => "person", .Enhance => "enhance", .Cover => "" } }
 
 pub fn State.of(s: State, set: Set) -> Option<view nz.app.vision.VisionModels> from { s } {
     match set {
@@ -27,6 +29,7 @@ pub fn State.of(s: State, set: Set) -> Option<view nz.app.vision.VisionModels> f
         .Background => if s.background is .Some(m) { .Some(m) } else { .None }
         .Person => if s.person is .Some(m) { .Some(m) } else { .None }
         .Enhance => if s.enhance is .Some(m) { .Some(m) } else { .None }
+        .Cover => if s.cover is .Some(m) { .Some(m) } else { .None }
     }
 }
 
@@ -39,6 +42,9 @@ fn Set.brought_by(s: Set, j: nz.app.api.JobEvent) -> bool {
         _ => j.label is "Face models" | "Cover models" | "Face and person models" || s is .Face && j.label == "Face model"
     }
 }
+
+/// What a request names the set by; None is all of a cover's.
+fn Set.asked(s: Set) -> Option<str> { if s is .Cover { .None } else { .Some(s.id()) } }
 
 /// The running download that brings the models of a set: its own and those with the same files.
 pub fn download(e: nz.ui.Editor, set: Set) -> Option<view nz.app.api.JobEvent> from { e } {
@@ -53,9 +59,9 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match m {
         .Check { set } => {
             if !e.screens.vision_models.asked.contains(set) { e.screens.vision_models.asked.push(set) }
-            e.ask_app(.VisionModels { set: .Some(set.id()) }, me(.Check { set }))
+            e.ask_app(.VisionModels { set: set.asked() }, me(.Check { set }))
         }
-        .Get { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some(set.id()) }, me(.Get { set }))
+        .Get { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: set.asked() }, me(.Get { set }))
     }
 }
 
@@ -68,6 +74,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
         .Background => e.screens.vision_models.background = status
         .Person => e.screens.vision_models.person = status
         .Enhance => e.screens.vision_models.enhance = status
+        .Cover => e.screens.vision_models.cover = status
     }
 }
 

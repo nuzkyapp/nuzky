@@ -52,13 +52,18 @@ pub struct Hit<M> {
 @derive(Copy, Eq, Show) pub struct Cell { pub at: u64, pub per_row: u64, pub of: u64 }
 
 /// A key of a control and what it does.
-pub struct Key<M> { pub key: ui.KeyIn, pub shift: bool = false, act: Act<M> }
+pub struct Key<M> { pub key: ui.KeyIn, pub shift: bool = false, pub cmd: bool = false, act: Act<M> }
 
 /// A key that sends a message while the control has the keyboard.
 pub fn on_key<M: std.Storable + std.Clone>(key: ui.KeyIn, move msg: M) -> Key<M> { Key<M> { key, act: .Say { msg: move msg } } }
 
 /// The same with Shift.
 pub fn on_shift<M: std.Storable + std.Clone>(key: ui.KeyIn, move msg: M) -> Key<M> { Key<M> { key, shift: true, act: .Say { msg: move msg } } }
+
+/// The same with Cmd, or Ctrl elsewhere.
+pub fn on_cmd<M: std.Storable + std.Clone>(key: ui.KeyIn, move msg: M) -> Key<M> { Key<M> { key, cmd: true, act: .Say { msg: move msg } } }
+
+fn Key.mods<M>(k: Key<M>) -> ui.Mods { ui.Mods { shift: k.shift, cmd: k.cmd } }
 
 @derive(Copy) struct Stand { hit: ui.Id, over: bool, down: bool, focused: bool }
 
@@ -108,8 +113,9 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
         if space && hears { u.v.on_key(.Space, ui.Mods {}, act.clone()) }
         for k in move keys {
             if !hears { break }
-            let Key { key: pressed, shift, act: does } = move k
-            u.v.on_key(pressed, ui.Mods { shift }, move does)
+            let mods = k.mods()
+            let Key { key: pressed, act: does, .. } = move k
+            u.v.on_key(pressed, mods, move does)
         }
         if cell is .Some(c) && c.of > 0 && hears {
             let end = c.of - 1
@@ -513,7 +519,8 @@ pub fn Ui.chip<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
     u.undim(off)
 }
 
-pub struct LinkSpec { pub size: f32 = 12.0, pub weight: Weight = .Semibold, pub off: Option<str> = .None, pub tip: str = "" }
+/// `room`: what the plate under the pointer takes beside the words, none for a link that starts a line of a text.
+pub struct LinkSpec { pub size: f32 = 12.0, pub weight: Weight = .Semibold, pub off: Option<str> = .None, pub tip: str = "", pub room: f32 = 6.0 }
 
 /// An `accent` text button, as a toast's action, Open logs folder or What's new: 6 px of room around the words.
 pub fn Ui.link<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, move msg: M, spec: LinkSpec = LinkSpec {}) {
@@ -525,7 +532,7 @@ fn Ui.link_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str,
     let off = how.off is .Some(_)
     let s = u.stand(key, off)
     let look = Type { size: spec.size, weight: spec.weight, ink: ACCENT }
-    let (w, h) = (half(u.width_of(label, look) + 12.0), look.height() + 4.0)
+    let (w, h) = (half(u.width_of(label, look) + spec.room * 2.0), look.height() + 4.0)
     how.size = .Some((w, h))
     u.dimmed(off)
     let (g, row) = u.open_control(key, label, Lay { w: .Px(w), h: .Px(h), radius: 6.0, align: .Center, justify: .Center, fill: if s.over { white(0.08) } else { CLEAR } }, s, move how, move act)

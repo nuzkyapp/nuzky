@@ -1,0 +1,118 @@
+/// How the lanes go from the project an agent's pointer held to the one they draw next: the clips travel from where the pointer
+/// found them, and new ones wait until it puts them in.
+namespace nz.ui.timeline
+
+/// How a held project is let go. `widths`: clips whose length changed grow or shrink to it, as an edge dragged in a trim.
+/// `hide_added`: new clips stay hidden until `show_added`. `lifted`: the clip the pointer drags, and where its left edge and its top
+/// were in the window, so that one taken to another track goes there with it.
+struct Release { ms: i64 = 0, widths: bool = false, hide_added: bool = false, lifted: Option<(str, f64, f32)> = .None }
+
+struct Appearing { clip_id: str, after_ms: i64 }
+
+/// CSS's `cubic-bezier(0.45, 0, 0.25, 1)`: how far a clip and the pointer dragging it have got.
+fn dragged_by(share: f64) -> f64 { curve(share, 0.45, 0.0, 0.25, 1.0) }
+
+/// A curve of CSS at a share of its time.
+fn curve(share: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    if share <= 0.0 { return 0.0 }
+    if share >= 1.0 { return 1.0 }
+    let (lo, hi) = (0.0f64, 1.0f64)
+    for _ in 0..24u64 {
+        let t = (lo + hi) / 2.0
+        let left = 1.0 - t
+        if 3.0 * left * left * t * x1 + 3.0 * left * t * t * x2 + t * t * t < share { lo = t } else { hi = t }
+    }
+    let t = (lo + hi) / 2.0
+    let left = 1.0 - t
+    3.0 * left * left * t * y1 + 3.0 * left * t * t * y2 + t * t * t
+}
+
+/// Where a clip stands in the window in what the lanes draw now, or None when its track has no row.
+fn stands(e: nz.ui.Editor, id: str) -> Option<nz.ui.kit.Spot> {
+    let p = drawn(e)?
+    let l = places(e, p)
+    let at = e.screens.timeline.at
+    for i in 0..p.tracks.len() { for c in p.tracks[i].clips { if c.id == id {
+        let r = l.row_of(i)?
+        return .Some(nz.ui.kit.Spot { x: at.x + l.x(c.start_us).to_f32() + CLIP_INSET, y: at.y + l.y(r), w: l.clip_w(c.duration_us).to_f32(), h: r.h })
+    } } }
+    .None
+}
+
+/// Where a new clip's frames were in the project held, so it slides from there.
+priv fn origin(from: nz.model.Project, c: nz.model.Clip, track_id: str) -> Option<f64> {
+    let .Media(m) = c.content else { return .None }
+    for t in from.tracks { if t.id == track_id { for o in t.clips {
+        let .Media(x) = o.content else { continue }
+        let speed = x.speed.to_f64()
+        if x.asset_id == m.asset_id && speed > 0.0 && m.source_in_us >= x.source_in_us && m.source_in_us.to_f64() < x.source_in_us.to_f64() + o.duration_us.to_f64() * speed { return .Some(o.start_us.to_f64() + (m.source_in_us - x.source_in_us).to_f64() / speed) }
+    } } }
+    .None
+}
+
+/// Lets the lanes draw what comes after `from`: the open project, or `next` while the pointer has more to act out.
+fn let_out(mut e: nz.ui.Editor, from: nz.model.Project, next: Option<nz.model.Project>, how: Release) {
+    e.screens.timeline.held = next.clone()
+    let slides: Vec<Slide> = []
+    let unseen: Set<str> = Set.new()
+    let at = e.screens.timeline.at
+    if drawn(e) is .Some(p) {
+        let l = places(e, p)
+        let was: Map<str, (u64, u64)> = Map.new()
+        for ti in 0..from.tracks.len() { for ci in 0..from.tracks[ti].clips.len() { was.insert(from.tracks[ti].clips[ci].id.clone(), (ti, ci)) } }
+        for i in 0..p.tracks.len() { let t: view nz.model.Track = p.tracks[i]; for c in t.clips {
+            let .Some((ti, ci)) = was.lookup(c.id) else {
+                match origin(from, c, t.id) {
+                    .None => if how.hide_added { let _ = unseen.insert(c.id.clone()) }
+                    .Some(start) => { let by = (start - c.start_us.to_f64()) / US * l.zoom; if how.ms > 0 && std.f64.abs(by) >= 1.0 { slides.push(Slide { clip_id: c.id.clone(), from: by }) } }
+                }
+                continue
+            }
+            if how.ms == 0 { continue }
+            if how.lifted is .Some((id, x, y)) { if id == c.id {
+                if l.row_of(i) is .Some(r) { slides.push(Slide { clip_id: id.clone(), from: x - (at.x.to_f64() + l.x(c.start_us) + CLIP_INSET.to_f64()), down: y - (at.y + l.y(r)) }) }
+                continue
+            } }
+            if from.tracks[ti].id != t.id { continue }
+            let a: view nz.model.Clip = from.tracks[ti].clips[ci]
+            let by = (a.start_us - c.start_us).to_f64() / US * l.zoom
+            let wider = if how.widths { l.clip_w(a.duration_us) - l.clip_w(c.duration_us) } else { 0.0 }
+            if std.f64.abs(by) >= 1.0 || wider != 0.0 { slides.push(Slide { clip_id: c.id.clone(), from: by, wider }) }
+        } }
+    }
+    e.screens.timeline.slide_serial += 1
+    e.screens.timeline.slide_ms = e.now_ms
+    e.screens.timeline.slide_long = how.ms
+    e.screens.timeline.slides = move slides
+    e.screens.timeline.unseen = move unseen
+    e.screens.timeline.appearing = []
+    if how.ms > 0 { e.cmds.after(how.ms.to_u64() + 20, me(.Slid { serial: e.screens.timeline.slide_serial })) }
+    remember(mut e)
+}
+
+/// How long a clip put in takes to appear.
+const APPEAR_MS: i64 = 180
+
+/// Puts in the clips that waited hidden for the pointer, left to right.
+fn show_added(mut e: nz.ui.Editor, at_once: bool) {
+    let hidden = std.mem.replace(mut e.screens.timeline.unseen, Set.new())
+    if at_once || hidden.is_empty() { return }
+    let all: Vec<(i64, str)> = []
+    if drawn(e) is .Some(p) { for t in p.tracks { for c in t.clips { if hidden.contains(c.id) { all.push((c.start_us, c.id.clone())) } } } }
+    all.sort_by { (a: (i64, str), b: (i64, str)) -> Ordering => a.0.cmp(b.0) }
+    let gap = std.num.min<f64>(30.0, 400.0 / most(1.0, all.len().to_f64()))
+    let late: Vec<Appearing> = []
+    for i in 0..all.len() { late.push(Appearing { clip_id: all[i].1.clone(), after_ms: (i.to_f64() * gap).to_i64() }) }
+    e.screens.timeline.slide_serial += 1
+    e.cmds.after((all.len().to_f64() * gap).to_u64() + APPEAR_MS.to_u64() + 20, me(.Slid { serial: e.screens.timeline.slide_serial }))
+    e.screens.timeline.appearing = move late
+}
+
+/// Shows everything as it is now at once.
+fn drop_hold(mut e: nz.ui.Editor) {
+    e.screens.timeline.held = .None
+    e.screens.timeline.slides = []
+    e.screens.timeline.unseen = Set.new()
+    e.screens.timeline.appearing = []
+    remember(mut e)
+}

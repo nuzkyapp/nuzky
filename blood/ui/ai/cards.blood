@@ -1,0 +1,407 @@
+/// The cards of the conversation: what a run changed, what went wrong and what to do about it, the models an agent waits for,
+/// and signing in to ChatGPT.
+namespace nz.ui.ai
+
+/// Negative numbers with a true minus.
+fn minus(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let before = if i == 0 { 32u8 } else { text.byte(i - 1) }
+        if text.byte(i) != 45u8 || !(before <= 32u8 || before == 40u8) || i + 1 >= text.len() || text.byte(i + 1) < 48u8 || text.byte(i + 1) > 57u8 { continue }
+        out.push(text[from..i])
+        out.push("\u{2212}")
+        from = i + 1
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// Keeps each number on one line with its unit: "1.40 s".
+fn with_units(text: str) -> str {
+    let out = text.clone()
+    for unit in ["ms", "s", "dB"] {
+        let from: u64 = 0
+        while true {
+            let at = out.find_from(" $unit", from) catch { std.NotFound { .. } => break }
+            let end = at + 1 + unit.len()
+            let number = at > 0 && out.byte(at - 1) >= 48u8 && out.byte(at - 1) <= 57u8
+            let whole = end == out.len() || !(out.byte(end) >= 48u8 && out.byte(end) <= 57u8 || out.byte(end) >= 65u8 && out.byte(end) <= 90u8 || out.byte(end) >= 97u8 && out.byte(end) <= 122u8)
+            if number && whole { out = "${out[0..at]}\u{a0}${out[at + 1..out.len()]}" }
+            from = end
+        }
+    }
+    out
+}
+
+/// A line of what a run changed: pressed, it selects the clips it is about and goes to where they are.
+fn change_row(e: nz.ui.Editor, key: str, c: nz.session.summary.RunChange, undone: bool, past: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let there = false
+    if e.project() is .Some(p) { for id in c.clip_ids { if !there && p.clip(id) is .Some(_) { there = true } } }
+    let elsewhere = c.timeline_id is .Some(id) && e.snap is .Some(s) && s.timelines.any({ t => t.id == id && !t.open })
+    // The clips and times of an earlier visit may be gone since.
+    let goes = !undone && !past && (elsewhere || there || c.at_us is .Some(_))
+    let ink = if undone { nz.ui.kit.FG.fade(0.45) } else { nz.ui.kit.SECONDARY }
+    // A time says where a change is; one at the very start says nothing the list does not.
+    let time: Option<str> = if c.at_us is .Some(at) && at >= 500_000 { .Some(nz.ui.time.format_time(at)) } else { .None }
+    let small = nz.ui.kit.Type { size: 12.0, line: 15.0, tabular: true, ink: if undone { ink } else { nz.ui.kit.TERTIARY } }
+    let text = with_units(minus(c.text))
+    let lay = nz.ui.kit.Lay { w: .Px(w), radius: 6.0, gap: 8.0, align: .Start, pad: nz.ui.kit.Edges { top: 2.0, bottom: 2.0, left: 29.0, right: 6.0 }, fill: if goes && u.is_over(key) { nz.ui.kit.white(0.06) } else { nz.ui.kit.CLEAR } }
+    if goes { u.press(key, c.text, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Show it on the timeline" }, me(.Go { timeline: c.timeline_id.clone(), ids: c.clip_ids.clone(), at_us: c.at_us })) { mut u => u.label(text, size: 12.0, line: 15.0, ink: ink, fit: .Wrap); if time is .Some(t) { u.label(t, small) } } }
+    else { u.row(key, lay) { mut u => u.label(text, size: 12.0, line: 15.0, ink: ink, fit: .Wrap); if time is .Some(t) { u.label(t, small) } } }
+}
+
+/// The rows reach 6 px past the rest of a card on both sides, so a card holds them in a box of its own.
+fn changes(e: nz.ui.Editor, all: Vec<nz.session.summary.RunChange>, undone: bool, past: bool, w: f32, gap: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.col("changes", w: .Fill, gap: gap) { mut u =>
+        for i in 0..all.len() { change_row(e, "change-$i", all[i], undone, past, w, mut u) }
+    }
+}
+
+/// The 24 px capsule of a card.
+priv fn pill(tip: str, icon: nz.ui.kit.Icon, size: f32, gap: f32, off: Option<str>) -> nz.ui.kit.ButtonSpec { nz.ui.kit.ButtonSpec { look: .Plain, pill: true, h: 24.0, size: 12.0, side: .Some(9.0), icon: .Some(icon), icon_size: size, gap, off: off.clone(), tip: tip.clone() } }
+
+/// `past`: from an earlier visit, which this session's Undo cannot take back; Versions can.
+fn run_card(e: nz.ui.Editor, i: u64, r: nz.ui.agent_steps.Run, past: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let newest = e.snap is .Some(s) && s.undo_run is .Some(_) && s.undo_run == r.run_id
+    let locked = e.ai_run is .Some(_) || e.comparing is .Some(_)
+    let label = if r.undone { "Undone: ${r.label}" } else if r.stopped { "Stopped: ${r.label}" } else { r.label.clone() }
+    u.col("run-card-$i", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.white(0.04), line: nz.ui.kit.white(0.04), pad: nz.ui.kit.pad(7.0, 13.0)) { mut u =>
+        u.row("head", w: .Fill, h: .Px(if r.changed && !r.undone && !past { 24.0 } else { 16.25 }), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
+            if r.undone { u.icon(nz.ui.icons.UNDO_2, size: 15.0, ink: nz.ui.kit.MUTED) } else if r.stopped { u.icon(nz.ui.icons.CIRCLE_STOP, size: 15.0, ink: nz.ui.kit.MUTED) } else { u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 15.0, ink: nz.ui.kit.OK) }
+            u.label(label, weight: .Semibold, fit: .Cut)
+            u.tip(label)
+            if r.changed && !r.undone && !past { if r.run_id is .Some(id) {
+                let off: Option<str> = if locked { .Some("Finish what is open first.") } else if !newest { .Some("Later changes are on top of this. Undo them first.") } else { .None }
+                u.button("run-undo-$i", "Undo", .Do(.UndoRun { run_id: id.clone() }), pill("Undo everything the AI did for this message", nz.ui.icons.UNDO_2, 12.0, 5.0, off))
+            } }
+        }
+        let said = r.changes is .Some(all) && all.len() > 0
+        if r.changes is .Some(all) && said { changes(e, all, r.undone, past, w - 14.0, 4.0, mut u) } else if !r.changed && !past { u.row("nothing", pad: nz.ui.kit.pad(6.0, 0.0)) { mut u => u.label("Nothing in the project changed.", size: 12.0, ink: nz.ui.kit.MUTED) } }
+        if r.run_id is .Some(id) && r.cut && !r.undone {
+            u.row("recap", pad: nz.ui.kit.Edges { left: 29.0, top: 2.0 }) { mut u => u.button("run-recap-$i", "Export recap…", .Do(.OpenRecap { run_id: id.clone() }), pill("A short vertical video of how this run cut the video", nz.ui.icons.CLAPPERBOARD, 13.0, 6.0, .None)) }
+        }
+    }
+}
+
+priv const COMMANDS: [(nz.agent.AgentId, str); 4] = [(.Claude, "claude"), (.Codex, "codex"), (.Opencode, "opencode"), (.Antigravity, "agy")]
+priv fn command_of(agent: nz.agent.AgentId) -> str { for (a, c) in COMMANDS { if a == agent { return c.clone() } }; "" }
+priv fn install_page(agent: nz.agent.AgentId) -> nz.app.api.WebPage { match agent { .Codex => .CodexSetup, .Opencode => .OpenCodeSetup, .Antigravity => .AntigravitySetup, _ => .ClaudeCodeSetup } }
+
+/// What stands in a sentence as a word to type: `code`.
+priv fn typed(text: str) -> nz.ui.kit.Stretch { nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.FG.fade(0.85), code: true } }
+priv fn said(text: str) -> nz.ui.kit.Stretch { nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.FG.fade(0.85) } }
+
+/// A problem as the card says it: the sign, the title, what to do and the buttons that do it.
+@derive(Copy, Eq) priv enum Does { SignIn, Retry, Switch, Usage, Account, Install, Afresh }
+priv struct Telling { warns: bool, brand: bool = false, title: str, body: Vec<nz.ui.kit.Stretch>, rest: str = "", does: Vec<Does> = [], command: Option<str> = .None }
+
+/// The first line of what went wrong and what to do; `more`: the agent's own lines, behind Details.
+priv fn failure(message: str, command: str) -> (Vec<nz.ui.kit.Stretch>, str) {
+    let whole = "${message.trim()}"
+    let end = whole.find("\n") catch { std.NotFound { .. } => whole.len() }
+    let body: Vec<nz.ui.kit.Stretch> = [said("${whole[0..end]} ")]
+    if command == "" { body.push(said("Try again.")) } else { body.push(said("Try again; if it keeps failing, run ")); body.push(typed(command)); body.push(said(" in a terminal to see why.")) }
+    (body, if end < whole.len() { "${whole[end + 1..whole.len()]}" } else { "" })
+}
+
+priv fn telling(e: nz.ui.Editor, p: nz.ui.agent_steps.Problem) -> Telling {
+    let agent = nz.ui.agent.picked(e)
+    let name = nz.ui.agent.name(e, agent)
+    let command = command_of(agent)
+    let kept: Vec<nz.ui.kit.Stretch> = [said(if p.retry is .Some(_) { p.message.clone() } else { "${p.message} Your message is still here." })]
+    if p.code is .SessionGone {
+        return Telling { warns: true, title: if agent is .ChatGpt { "This chat is too long for ChatGPT" } else { "$name no longer has this chat" }, body: [said(if agent is .ChatGpt { p.message.clone() } else { "It clears old chats after a while, so it can't pick this one up. Start a new chat with your message; this one stays here to read." })], does: [.Afresh] }
+    }
+    if agent is .ChatGpt {
+        return match p.code {
+            .NotSignedIn => Telling { warns: false, title: "ChatGPT isn't signed in.", body: kept, does: [.SignIn, .Retry, .Switch] }
+            // OpenAI asks to keep ChatGPT's identity on its usage-limit message.
+            .UsageLimit => Telling { warns: true, brand: true, title: "ChatGPT can't run on your plan right now.", body: kept, does: [.Usage, .Retry, .Switch] }
+            .PlanUnavailable => Telling { warns: true, title: "Nuzky can't use your ChatGPT plan.", body: kept, does: [.Account, .Switch] }
+            _ => { let (body, rest) = failure(p.message, ""); Telling { warns: false, title: "ChatGPT stopped with an error.", body, rest, does: [.Retry] } }
+        }
+    }
+    match p.code {
+        .NotSignedIn => {
+            let how: Vec<nz.ui.kit.Stretch> = match agent {
+                .Antigravity => [typed(command), said(" and sign in with Google")]
+                .Codex => [typed("codex login"), said(" and choose Sign in with ChatGPT")]
+                .Opencode => [typed("opencode auth login"), said(" and sign in to a provider (its free models work only in OpenCode itself)")]
+                _ => [typed(command), said(" and sign in")]
+            }
+            let body: Vec<nz.ui.kit.Stretch> = [said("Open a terminal, run ")]
+            body.append_move(move how)
+            body.push(said(". Your message is still here."))
+            Telling { warns: false, title: "$name isn't signed in.", body, does: [.Retry, .Switch] }
+        }
+        .UsageLimit => Telling { warns: true, title: "$name usage limit reached.", body: [said("${p.message} The limit comes from your plan, not from Nuzky. Your message is still here.")], does: [.Switch] }
+        .NotInstalled => if e.allow_programs is .Some(allow) { Telling { warns: false, title: "${nz.ui.agent.missing(e, agent)}.", body: [said("To let it, run this in a terminal, then quit and open Nuzky again. Your message is still here.")], does: [.Switch], command: .Some(allow.clone()) } }
+            else { Telling { warns: false, title: "$name isn't installed.", body: [said("Install it and sign in from a terminal. Your message is still here.")], does: [.Install] } }
+        _ => { let (body, rest) = failure(p.message, command); Telling { warns: false, title: "$name stopped with an error.", body, rest, does: [.Retry] } }
+    }
+}
+
+/// `last`: the conversation ends with it. `at`: its place in the conversation, None for one that stands alone.
+fn problem(e: nz.ui.Editor, at: Option<u64>, p: nz.ui.agent_steps.Problem, last: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let t = telling(e, p)
+    let agent = nz.ui.agent.picked(e)
+    let other: Option<nz.agent.AgentId> = .None
+    if e.screens.agent.agents is .Some(all) { for a in all { if other is .None && a.id != agent && a.path is .Some(_) { other = .Some(a.id) } } }
+    if other is .None && !(agent is .ChatGpt) && nz.ui.chatgpt.plan_ready(e) { other = .Some(.ChatGpt) }
+    let id = "${at ?? 0}"
+    let room = w - 24.0 - 28.0
+    u.row("problem", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+        u.col("sign", w: .Px(20.0), pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => if t.brand { nz.ui.marks.mark(mut u, .ChatGpt, 16.0, nz.ui.kit.WARN) } else { u.icon(if t.warns { nz.ui.icons.ALERT_TRIANGLE } else { nz.ui.icons.ALERT_CIRCLE }, size: 16.0, ink: if t.warns { nz.ui.kit.WARN } else { nz.ui.kit.DANGER }) } }
+        u.col("told", w: .Fill, gap: 2.0) { mut u =>
+            u.label(t.title, weight: .Semibold, line: 18.0, fit: .Wrap)
+            let open = e.screens.ai.turned.contains("details:$id")
+            stretch_text(mut u, "body", t.body, room, if open || t.rest == "" { 0u64 } else { 3 })
+            if t.rest != "" {
+                if open { u.col("details", w: .Fill, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u => u.scroll("details-in", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: 160.0, radius: 6.0, fill: nz.ui.kit.white(0.06), pad: nz.ui.kit.pad(8.0, 6.0) }, false) { mut u => plain_words(mut u, "text", t.rest, room - 16.0, nz.ui.kit.Setting { size: 11.0, line: 16.0, mono: true }, nz.ui.kit.MUTED) } } }
+                else { u.row("details", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.link("problem-details-$id", "Details", me(.Turn { key: "details:$id" }), weight: .Regular, room: 0.0) } }
+            }
+            if t.command is .Some(c) { command_box(e, "allow-$id", c, room, mut u) }
+            if t.does.len() > 0 {
+                u.col("ways", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+                    let rows: Vec<Vec<Does>> = [[]]
+                    let x: f32 = 0.0
+                    for d in t.does {
+                        if d is .Switch && other is .None { continue }
+                        let long = u.width_of(says(e, d, other), size: 12.0, weight: .Semibold) + 44.0
+                        if x > 0.0 && x + long > room { rows.push([]); x = 0.0 }
+                        let k = rows.len() - 1
+                        rows[k].push(d)
+                        x += long
+                    }
+                    for k in 0..rows.len() { u.row("ways-$k", gap: 6.0) { mut u => for d in rows[k] { way(e, d, at, other, mut u) } } }
+                }
+            }
+        }
+    }
+}
+
+priv fn says(e: nz.ui.Editor, d: Does, other: Option<nz.agent.AgentId>) -> str {
+    match d { .SignIn => "Sign in…", .Retry => "Try again", .Switch => "Ask ${nz.ui.agent.name(e, other ?? .ChatGpt)} instead", .Usage => "Manage usage", .Account => "ChatGPT account…", .Install => "Install", .Afresh => "New chat with this message" }
+}
+
+priv fn way(e: nz.ui.Editor, d: Does, at: Option<u64>, other: Option<nz.agent.AgentId>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let label = says(e, d, other)
+    let id = "${at ?? 0}"
+    let spec = nz.ui.kit.ButtonSpec { h: 28.0, size: 12.0, side: .Some(10.0) }
+    match d {
+        .SignIn => u.button("chatgpt-sign-in", label, nz.ui.chatgpt.me(.Continue), nz.ui.kit.ButtonSpec { look: .Primary, ..spec })
+        .Retry => u.button("try-again-$id", label, nz.ui.agent.me(.Again { index: at }), spec)
+        .Switch => u.button("ask-other", label, nz.ui.agent.me(.Pick { agent: other ?? .ChatGpt }), nz.ui.kit.ButtonSpec { look: .Ghost, tip: "Starts a new conversation; your message stays", ..spec })
+        .Usage => u.button("problem-usage", label, me(.Web { page: .ChatGptUsage }), nz.ui.kit.ButtonSpec { look: .Primary, after: .Some(nz.ui.icons.EXTERNAL_LINK), after_size: .Some(12.0), ..spec })
+        .Account => u.button("chatgpt-account", label, nz.ui.chatgpt.me(.Open), nz.ui.kit.ButtonSpec { look: .Primary, ..spec })
+        .Install => u.button("install-agent", label, me(.Web { page: install_page(nz.ui.agent.picked(e)) }), nz.ui.kit.ButtonSpec { after: .Some(nz.ui.icons.EXTERNAL_LINK), after_size: .Some(12.0), ..spec })
+        .Afresh => u.button("new-chat-with-this", label, nz.ui.agent.me(.Afresh { index: at ?? 0 }), nz.ui.kit.ButtonSpec { look: .Primary, ..spec })
+    }
+}
+
+/// Text of several looks at the size of a card, 12 px on 18; `most` lines when it is not 0.
+fn stretch_text(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, runs: Vec<nz.ui.kit.Stretch>, w: f32, most: u64 = 0) {
+    let all = ""
+    for r in runs { all.push(r.text) }
+    u.stack("$key-in", w: .Fill, max_h: if most > 0 { most.to_f32() * 18.0 } else { 0.0 }, clip: most > 0) { mut u =>
+        u.sheet(key, nz.ui.kit.sheet_id(all, w, 12), w, { mut u, mut s => let (h, _) = u.set(mut s, runs, 0.0, 0.0, w, nz.ui.kit.Setting { size: 12.0, line: 18.0 }); s.h = h }) { _to => .Do(.Nothing) }
+    }
+}
+
+/// A command to run in a terminal, with Copy.
+fn command_box(e: nz.ui.Editor, key: str, command: str, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.col("$key-box", w: .Fill, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u =>
+        u.row("command", w: .Fill, gap: 4.0, radius: 8.0, fill: nz.ui.kit.black(0.25), line: nz.ui.kit.white(0.08), pad: nz.ui.kit.Edges { top: 4.0, bottom: 4.0, left: 10.0, right: 4.0 }) { mut u =>
+            u.col("code", w: .Fill, pad: nz.ui.kit.pad(0.0, 4.0)) { mut u => plain_words(mut u, "text", command, w - 42.0, nz.ui.kit.Setting { size: 11.5, line: 16.0, mono: true }, nz.ui.kit.FG) }
+            copy_button(e, "copy-$key", "Copy the command", command, true, mut u)
+        }
+    }
+}
+
+const QUESTIONS: [nz.app.model_question.ModelKind; 6] = [.Vision, .Scene, .Separation, .Enhance, .Object, .Voice]
+
+priv fn model_look(kind: nz.app.model_question.ModelKind) -> (nz.ui.kit.Icon, str) {
+    match kind {
+        .Scene => (nz.ui.icons.SCAN_EYE, "Downloading the scene model")
+        .Separation => (nz.ui.icons.AUDIO_WAVEFORM, "Downloading the voice separation model")
+        .Enhance => (nz.ui.icons.SPARKLES, "Downloading the enhancing model")
+        .Object => (nz.ui.icons.BRUSH, "Downloading the object model")
+        .Voice => (nz.ui.icons.SPEECH, "Downloading the voice")
+        _ => (nz.ui.icons.SCAN_FACE, "Downloading face and person models")
+    }
+}
+
+/// What each model is called, and why an agent needs it and where it runs.
+pub fn model_needs(kind: nz.app.model_question.ModelKind) -> (str, str) {
+    match kind {
+        .Speech => ("the speech model", "The AI needs to know what is said in your video. Nuzky recognises speech on this computer with a speech model")
+        .Vision => ("the face and person models", "The AI needs them to find faces and cut out the person, for covers, reframing and backgrounds. They run on this computer")
+        .Scene => ("the scene model", "The AI needs it to see what is in your clips and to follow what you name in them. It runs on this computer")
+        .Separation => ("the voice separation model", "The AI needs it to split the voice from the music or noise behind it. It runs on this computer")
+        .Enhance => ("the enhancing model", "The AI needs it to make small or old footage sharper and larger. It runs on this computer")
+        .Object => ("the object model", "The AI needs it to cut an object out of your clip. It runs on this computer")
+        .Voice => ("a voice", "The AI needs it to read a commentary aloud. The voice speaks on this computer")
+    }
+}
+
+pub fn question_title(q: nz.app.model_question.ModelQuestion) -> str {
+    if q.voice is .Some(v) { return if v.natural { "Download the natural voices?" } else { "Download the voice ${v.name}?" } }
+    "Download ${model_needs(q.kind).0}?"
+}
+
+/// Whether the conversation asks for this model itself: not for a voice whose terms would not fit there, which a dialog asks.
+pub fn asks_here(e: nz.ui.Editor, q: nz.app.model_question.ModelQuestion) -> bool { !(q.kind is .Speech) && nz.ui.dock.layout(e).open && e.page is .Editor && !e.play.full && !e.screens.ai.listing && !nz.ui.dock.hosts_inspector(e) && !(q.voice is .Some(v) && v.terms is .Some(_)) }
+
+/// An agent's job waits for a model: Download here, and the agent goes on once it is in.
+fn question(e: nz.ui.Editor, kind: nz.app.model_question.ModelKind, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (icon, downloading) = model_look(kind)
+    for q in e.questions {
+        if q.kind != kind || q.voice is .Some(v) && v.terms is .Some(_) { continue }
+        u.row("question", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+            u.col("sign", w: .Px(20.0), pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(icon, size: 16.0, ink: nz.ui.kit.ACCENT) }
+            u.col("told", w: .Fill, gap: 2.0) { mut u =>
+                u.label(question_title(q), weight: .Semibold, line: 18.0, fit: .Wrap)
+                u.label("${model_needs(kind).1}, a one-time download.", size: 12.0, line: 18.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+                if q.voice is .Some(v) { nz.ui.voice_terms.details(e, mut u, v, .None, false) }
+                u.row("ways", gap: 6.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+                    u.button("model-download", "Download ${nz.ui.numbers.megabytes((q.size_mb ?? 0).to_f64())}", me(.Answer { kind, download: true }), look: .Primary, h: 28.0, size: 12.0, side: .Some(10.0))
+                    u.button("model-not-now", "Not now", me(.Answer { kind, download: false }), look: .Ghost, h: 28.0, size: 12.0, side: .Some(10.0))
+                }
+            }
+        }
+        return
+    }
+    for (of, id) in e.model_jobs {
+        if of != kind { continue }
+        let .Some(job) = e.job(id) else { continue }
+        if job.status != "running" { continue }
+        u.col("downloading", w: .Fill, gap: 6.0, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+            u.row("line", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.spinner(13.0)
+                u.label(downloading, size: 12.0, fit: .Cut)
+                if job.progress > 0.0 { u.label("${nz.ui.time.round(job.progress.to_f64() * 100.0)}%", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
+                u.button("model-stop", "Stop", me(.StopDownload { job: id.clone() }), h: 24.0, size: 12.0, side: .Some(8.0), tip: "The AI goes on without ${if kind is .Vision { "them" } else { "it" }}")
+            }
+            u.progress("bar", downloading, job.progress.to_f64())
+        }
+        return
+    }
+}
+
+/// Answers what an agent's job waits for.
+pub fn answer(mut e: nz.ui.Editor, kind: nz.app.model_question.ModelKind, download: bool, model: Option<str> = .None) {
+    let at: Option<u64> = e.questions.find_index { q => q.kind == kind }
+    let .Some(i) = at else { return }
+    let q = e.questions[i].clone()
+    e.questions.retain { x => x.id != q.id }
+    if download && q.voice is .Some(v) && v.terms is .Some(_) { e.ask(.AgreeToVoiceTerms { voice: v.id.clone() }) }
+    let begin = match kind { .Vision => "vision-models", .Scene => "scene-model", .Separation => "separation-model", .Enhance => "enhance-model", .Object => "object-model", .Voice => "voice-model", .Speech => "" }
+    if download && begin != "" {
+        e.model_jobs.retain { j => j.0 != kind }
+        e.model_jobs.push((kind, "$begin:${if q.voice is .Some(v) { v.id.clone() } else { q.id.clone() }}"))
+        e.cmds.focus_next("model-stop")
+    } else { e.cmds.focus_next("ai-field") }
+    e.ask_app(.AnswerModelQuestion { id: q.id.clone(), download, model: model.clone() }, me(.Answer { kind, download }))
+}
+
+/// ChatGPT chosen but not ready: signing in, or allowing the plan, is the way on. Without an agent installed, how to get one or
+/// Gemini too.
+fn sign_in(e: nz.ui.Editor, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let signed = nz.ui.chatgpt.is_signed_in(e)
+    let quiet = nz.ui.kit.Type { size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+    u.col("sign-in", w: .Fill, pad: nz.ui.kit.pad(4.0, 0.0)) { mut u =>
+        u.label(if signed { "Allow Nuzky to use your ChatGPT plan" } else { "Use your ChatGPT plan" }, size: 15.0, weight: .Semibold, heading: true, fit: .Wrap)
+        u.col("why", w: .Fill, pad: nz.ui.kit.Edges { top: 6.0, bottom: 12.0 }) { mut u => u.label(if signed { "Continue with ChatGPT and allow it when the browser asks. If a work or school workspace blocks it, sign out in ChatGPT account… and use a personal account." } else { "Sign in with ChatGPT, and ChatGPT edits your video right here. What it uses counts toward your ChatGPT plan's usage limits." }, quiet) }
+        continue_button(mut u)
+        if e.allow_programs is .Some(allow) {
+            u.col("allow", w: .Fill, pad: nz.ui.kit.Edges { top: 24.0 }) { mut u =>
+                u.label("Or use Claude Code, Codex, OpenCode or Gemini here. Flatpak keeps Nuzky from starting programs on your computer. To let it, run this in a terminal, then quit and open Nuzky again.", quiet)
+                command_box(e, "allow", allow, w - 8.0, mut u)
+            }
+            return
+        }
+        let .Some(all) = e.screens.agent.agents else { return }
+        if all.any({ a => a.path is .Some(_) }) { return }
+        u.col("others", w: .Fill, pad: nz.ui.kit.Edges { top: 24.0 }) { mut u =>
+            u.col("", w: .Fill, pad: nz.ui.kit.Edges { bottom: 6.0 }) { mut u => u.label("Or use Claude Code, Codex, OpenCode or Gemini: install one, sign in from your terminal, then check again.", quiet) }
+            for a in all {
+                u.shape("line-${a.id.name()}", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+                u.row("agent-${a.id.name()}", w: .Fill, h: .Px(35.0), gap: 10.0, align: .Center) { mut u =>
+                    mark(mut u, a.id)
+                    u.label(nz.ui.agent.name(e, a.id))
+                    u.space()
+                    let key = "install-${a.id.name()}"
+                    let over = u.is_over(key)
+                    u.press(key, "Install ${nz.ui.agent.name(e, a.id)}", nz.ui.kit.Lay { h: .Px(28.0), radius: 8.0, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> {}, me(.Web { page: install_page(a.id) })) { mut u =>
+                        u.words("Install", nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT })
+                        u.icon(nz.ui.icons.EXTERNAL_LINK, size: 12.0, ink: nz.ui.kit.ACCENT)
+                    }
+                }
+            }
+            u.row("again", pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.button("check-agents", "Check again", nz.ui.agent.me(.Look), icon: .Some(nz.ui.icons.REFRESH_CW), icon_size: 13.0, h: 28.0, size: 12.0, side: .Some(10.0)) }
+        }
+    }
+}
+
+/// OpenAI's button to continue with ChatGPT, as its Sign in with ChatGPT guidelines have it.
+pub fn continue_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, msg: nz.ui.Msg = nz.ui.chatgpt.me(.Continue)) {
+    let ink = nz.ui.kit.Ink { rgb: 0x000000 }
+    u.press("continue-chatgpt", "Continue with ChatGPT", nz.ui.kit.Lay { w: .Px(242.0), h: .Px(45.0), radius: 12.0, gap: 12.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(1.0) }, nz.ui.kit.Hit<nz.ui.Msg> {}, msg.clone()) { mut u =>
+        nz.ui.marks.mark(mut u, .ChatGpt, 21.0, ink)
+        u.words("Continue with ChatGPT", nz.ui.kit.Type { size: 15.0, line: 18.0, weight: .Medium, ink })
+    }
+}
+
+priv const CUT_LIKE: str = "Cut like a video you like…"
+priv const THUMBNAIL: str = "Make a thumbnail"
+priv const FINISH: str = "Finish this draft in my style"
+priv const FILL: str = "Fill the empty shots"
+/// What Finish this draft in my style puts in the field.
+pub const FINISH_DRAFT: str = "Finish this draft in my style. It came from CapCut: keep what I edited there, the captions, titles and zooms included, and carry on where I stopped. Tell me what did not come over and what you did about it."
+
+/// The empty conversation: how it works, and starting points for the field.
+fn empty(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let w = r.w - 32.0
+    let small = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+    let live = "Edits show up live. One Undo takes back all it did for a message, unless you edit in between."
+    // The tour's request is already in the field, and no agent runs, so nothing here asks for one.
+    if is_demo(e, about) { u.col("how", w: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, bottom: 8.0 }) { mut u => u.label(live, small) }; return }
+    if e.screens.agent.agents_error is .Some(why) { problem(e, .None, nz.ui.agent_steps.Problem { code: .AgentFailed, message: why.clone(), retry: .None, retry_attachments: [], retry_task: .None }, true, w, mut u); return }
+    if e.screens.agent.agents is .None { u.col("how", w: .Fill, pad: nz.ui.kit.pad(4.0, 0.0)) { mut u => u.label("Looking for your AI…", small) }; return }
+    if nz.ui.agent.picked(e) is .ChatGpt && !nz.ui.chatgpt.plan_ready(e) {
+        let (_, view) = u.scrolled()
+        u.col("middle", w: .Fill, min_h: view - 24.0, justify: .Center) { mut u => sign_in(e, w, mut u) }
+        return
+    }
+    let style = about is .Style
+    let rows: Vec<(nz.ui.kit.Icon, str)> = []
+    if !style { if e.project() is .Some(p) { if p.imported is .Some(_) { rows.push((nz.ui.icons.SPARKLES, FINISH)) } else if nz.ui.shots.empty_shots(p).len() > 0 { rows.push((nz.ui.icons.LAYOUT_TEMPLATE, FILL)) } } }
+    let usual: Vec<(nz.ui.kit.Icon, str)> = if style { [(nz.ui.icons.MESSAGE_SQUARE_TEXT, "What do you cut in my videos, and why?"), (nz.ui.icons.MESSAGE_SQUARE_TEXT, "Never cut my sign-off at the end"), (nz.ui.icons.MESSAGE_SQUARE_TEXT, "Leave my pauses a bit longer")] }
+        else { [(nz.ui.icons.SCISSORS, "Cut retakes and long pauses"), (nz.ui.icons.CAPTIONS, "Add captions"), (nz.ui.icons.DOWNLOAD, "Make a reel and export it"), (nz.ui.icons.IMAGE, THUMBNAIL), (nz.ui.icons.CLAPPERBOARD, CUT_LIKE)] }
+    rows.append_move(move usual)
+    let blocked = e.ai_run is .Some(_)
+    u.col("start", w: .Fill, gap: 2.0) { mut u =>
+        u.col("how", w: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, bottom: 8.0 }) { mut u => u.label(if style { "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." } else { live }, small) }
+        for i in 0..rows.len() {
+            let (icon, text) = rows[i].clone()
+            let key = "starter-$i"
+            let over = !blocked && u.is_over(key)
+            u.press(key, text, nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), radius: 6.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if blocked { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { off: if blocked { .Some("Another agent is editing") } else { .None }, tip: "Put this in the field, to send or change" }, me(.Starter { text: text.clone() })) { mut u =>
+                u.icon(icon, size: 14.0, ink: nz.ui.kit.MUTED)
+                u.words(text, nz.ui.kit.Type {})
+            }
+        }
+    }
+}
+
+/// A starting point goes in the field to send or change, not straight to the agent. Make a thumbnail puts its chip there
+/// instead: the agent then gets the MCP prompt `thumbnail`. Cut like a video measures one the user likes and puts the request
+/// in the field.
+fn start_with(mut e: nz.ui.Editor, text: str) {
+    if e.ai_run is .Some(_) { return }
+    if text == CUT_LIKE { e.tell(.Command { id: "cutLike" }); return }
+    if text == THUMBNAIL { nz.ui.agent.make_thumbnail(mut e); return }
+    e.screens.agent.draft = if text == FINISH { FINISH_DRAFT.clone() } else if text == FILL { nz.ui.panel.shots.FILL_WITH_AI.clone() } else { text.clone() }
+    e.cmds.focus("ai-field")
+}

@@ -40,6 +40,14 @@ pub struct Backend {
     pub frame: Option<nz.app.api.Picture> = .None
     /// The projects of the home screen, its collections and drafts.
     pub shelf: Shelf = Shelf {}
+    /// The agents this computer has, none until a test installs some, and the models each names.
+    pub agents: Vec<nz.agent.AgentInfo> = []
+    pub models: Vec<nz.account.chatgpt.Model> = []
+    pub chatgpt: nz.account.chatgpt.Status = .SignedOut { email: .None, notice: .None }
+    pub chats: Vec<nz.app.agent_panel.ChatSummary> = []
+    /// The run Undo would take back and the one Redo would make again.
+    pub undo_run: Option<str> = .None
+    pub redo_run: Option<str> = .None
     styles: Vec<nz.model.edit.CaptionPreset> = []
     relinked: Option<Vec<str>> = .None
     generation: u32 = 0
@@ -92,9 +100,35 @@ pub fn Backend.job(mut b: Backend, id: str, status: str, move said: Said) {
 pub fn Backend.snapshot(b: Backend, move select: Vec<str>, shown: Option<nz.model.timelines.Shown>) -> nz.session.Snapshot {
     nz.session.Snapshot {
         project: b.project.project.clone(), timelines: b.project.project.list_timelines(), shown: shown.clone(), revision: b.revision, session_epoch: b.epoch.clone(),
-        open_run_label: b.run.clone(), open_run_agent: .None, recovery: b.recovery, can_undo: b.project.can_undo(), can_redo: b.project.can_redo(), undo_run: .None, redo_run: .None,
+        open_run_label: b.run.clone(), open_run_agent: .None, recovery: b.recovery, can_undo: b.project.can_undo(), can_redo: b.project.can_redo(), undo_run: b.undo_run.clone(), redo_run: b.redo_run.clone(),
         path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: b.missing.clone(),
     }
+}
+
+/// Something the AI panel's agent says or does, in the conversation the panel sent a message in last.
+pub fn Backend.agent(mut b: Backend, move event: nz.agent.AgentEvent) {
+    let .Some(sent) = b.last({ r => r is .AgentSend { .. } }) else { return }
+    if sent is .AgentSend { chat, .. } { b.events.push(.Agent { chat: chat.clone(), event }) }
+}
+
+/// The same of a team of agents.
+pub fn Backend.team(mut b: Backend, move event: nz.app.team.TeamEvent) {
+    let .Some(sent) = b.last({ r => r is .AgentSend { .. } }) else { return }
+    if sent is .AgentSend { chat, .. } { b.events.push(.Team { chat: chat.clone(), event }) }
+}
+
+/// An agent opens a run, which locks the project.
+pub fn Backend.begin_run(mut b: Backend, label: str) { b.run = .Some(label.clone()); b.events.push(.RunChanged { label: .Some(label.clone()) }) }
+
+/// The open run ends, kept, with what it changed.
+pub fn Backend.end_run(mut b: Backend, id: str, changes: Vec<nz.session.summary.RunChange>) {
+    b.run = .None
+    b.revision += 1
+    b.undo_run = .Some(id.clone())
+    b.redo_run = .None
+    b.events.push(.ProjectChanged { snapshot: b.snapshot([], .None) })
+    b.events.push(.RunSummary { run_id: id.clone(), changes: changes.clone(), changed: changes.len() > 0, cut: false })
+    b.events.push(.RunChanged { label: .None })
 }
 
 /// An edit of an agent, or of another window: the project changes and says so.
@@ -161,6 +195,8 @@ priv fn answer_of(r: Result<nz.session.Snapshot, str>) -> nz.app.api.Answer { ma
 priv fn Backend.history(mut b: Backend, shown: Option<nz.model.timelines.Shown>) -> nz.app.api.Answer {
     if shown is .None { return .Failed { message: "NOTHING_TO_UNDO" } }
     b.revision += 1
+    let undone = std.mem.replace(mut b.undo_run, b.redo_run.clone())
+    b.redo_run = undone
     .Undo(b.snapshot([], shown))
 }
 
@@ -261,6 +297,12 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .Filmstrip { .. } => .Filmstrip(.None)
         .Waveform { .. } => .Waveform(.None)
         .ExportDestination { .. } => .ExportDestination(.None)
+        .AgentList => .AgentList(b.agents.clone())
+        .AgentModels { .. } => .AgentModels(b.models.clone())
+        .AgentChats => .AgentChats(b.chats.clone())
+        .AgentJobs => .AgentJobs([])
+        .ChatgptStatus { .. } => .ChatgptStatus(b.chatgpt.clone())
+        .ClipboardMedia => .ClipboardMedia(nz.app.api.ClipboardMedia { paths: [], picture: .None })
         _ => .Done
     }
 }
