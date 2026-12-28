@@ -30,6 +30,8 @@ pub struct Backend {
     pub run: Option<str> = .None
     pub recovery: bool = false
     pub read_only: bool = false
+    /// The media whose files are gone, by id.
+    pub missing: Vec<str> = []
     pub playing: bool = false
     pub time_us: i64 = 0
     pub rate: f64 = 1.0
@@ -87,7 +89,7 @@ pub fn Backend.snapshot(b: Backend, move select: Vec<str>, shown: Option<nz.mode
     nz.session.Snapshot {
         project: b.project.project.clone(), timelines: b.project.project.list_timelines(), shown: shown.clone(), revision: b.revision, session_epoch: b.epoch.clone(),
         open_run_label: b.run.clone(), open_run_agent: .None, recovery: b.recovery, can_undo: b.project.can_undo(), can_redo: b.project.can_redo(), undo_run: .None, redo_run: .None,
-        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: [],
+        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: b.missing.clone(),
     }
 }
 
@@ -203,7 +205,7 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .SettingsSetAside => .SettingsSetAside([])
         .SpeechCardNotice => .SpeechCardNotice(false)
         .ListProjects => .ListProjects([])
-        .MissingMedia { .. } => .MissingMedia([])
+        .MissingMedia { .. } => .MissingMedia(b.missing.clone())
         .Thumbnail { asset_id } => {
             for (id, p) in b.thumbs { if id == asset_id { return .Thumbnail(.Some(p.clone())) } }
             .Thumbnail(.None)

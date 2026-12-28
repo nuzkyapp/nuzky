@@ -137,12 +137,7 @@ pub enum Msg {
     Mirrored { name: str }
     Overlay { asset_id: str }
     ImportOverlay
-    /// Other media in a clip, in the empty shot of a clip and after it, or in the place of a file that is gone, from a dialog.
-    Replace { clip_id: str }
-    Fill { clip_id: str }
-    Relink { asset_id: str }
     EditSpeech { clip_id: str }
-    SplitSound { clip_ids: Vec<str> }
     TransitionIn { clip_id: str, transition: nz.model.Transition }
     Voiceover
 }
@@ -255,7 +250,12 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Cover(c) => cover_update(mut e, move c)
         .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
         .TransitionIn { clip_id, transition } => e.add_transition(clip_id, transition.kind, transition.look)
-        .ImportOverlay | .Replace { .. } | .Fill { .. } | .Relink { .. } | .EditSpeech { .. } | .SplitSound { .. } => ()
+        .ImportOverlay => if !e.locked() { nz.ui.assets.ask_files(mut e, "Video and images", nz.ui.assets.pictures(), true, me(.ImportOverlay)) }
+        .EditSpeech { clip_id } => {
+            e.select([clip_id])
+            e.open_voiceover(.Some(.Read))
+            e.cmds.focus("speech-text")
+        }
         .Voiceover => if e.voiceover is .Some(_) { e.close_voiceover() } else { e.open_voiceover(.None) }
     }
     peek_sync(mut e)
@@ -723,6 +723,10 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             e.select(move kept)
         }
         .AskPeek { serial } => if serial == e.screens.timeline.peek_serial { if move answer is .PeekHistory(.Some(found)) { took_peek(mut e, move found) } }
+        .ImportOverlay => {
+            let paths = nz.ui.assets.picked(mut e, move answer)
+            nz.ui.assets.import(mut e, paths, .Some(nz.ui.drop.Target { start_us: e.time_us, over: .Some(.Overlay) }), true)
+        }
         .Mirrored { name } => e.pictures.give(name, if move answer is .Filmstrip(.Some(f)) { mirrored(name, move f) } else { .None })
         .Cover(c) => cover_answered(mut e, move c, move answer)
         _ => ()
@@ -732,6 +736,9 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
 pub fn wanted(mut e: nz.ui.Editor, picture: str) {
     if picture.starts_with(MIRROR) { if mirror_of(picture) is .Some((_, asset_id)) { e.ask_for(.Filmstrip { asset_id }, me(.Mirrored { name: picture.clone() })) } }
 }
+
+/// Where media dropped at a point of the window lands on the timeline.
+pub fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> { landed(e, x, y, media) }
 
 /// Esc ends a drag or the preview of an undo before it does anything else.
 pub fn escape(mut e: nz.ui.Editor) -> bool {

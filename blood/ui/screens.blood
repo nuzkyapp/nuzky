@@ -306,6 +306,7 @@ fn gathered(mut e: nz.ui.Editor) {
 fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
     if nz.ui.panel.shots.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }
     if nz.ui.preview.shows(e) && nz.ui.preview.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }
+    if nz.ui.timeline.shows(e) && nz.ui.timeline.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }
     .None
 }
 
