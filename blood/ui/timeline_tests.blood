@@ -656,6 +656,12 @@ test "edit: zoom with the wheel, split and delete with keys, trim both edges wit
         assert t.d.state.screens.timeline.left > 80.0 && std.f64.abs(under - 100.0 / 60.0) < 0.05
         t.d.held = ui.Mods {}
         t.say(.Do(.Zoom { zoom: 60.0 }))
+        let lane = t.d.place("clip-a")?
+        t.backend.send(.Pinched { x: lane.x + 100.0, y: lane.y + 30.0, by: 0.1 })
+        t.backend.send(.Pinched { x: 700.0, y: 200.0, by: 0.1 })
+        t.settle()
+        assert std.f64.abs(t.d.state.zoom - 60.0 * std.f64.exp(0.1)) < 0.01
+        t.say(.Do(.Zoom { zoom: 60.0 }))
 
         t.say(.Do(.Seek { t_us: 2_000_000 }))
         let a = t.d.place("clip-a")?

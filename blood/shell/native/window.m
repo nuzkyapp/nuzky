@@ -50,6 +50,7 @@ static BOOL dropped(NSView *view, SEL cmd, id<NSDraggingInfo> drag) {
 
 static void pinched(NSView *view, SEL cmd, NSEvent *event) {
   (void)cmd;
+  if (view.window != named[0]) return;
   NSPoint at = [view convertPoint:event.locationInWindow fromView:nil];
   nz_shell_say(NZ_PINCHED, at.x, view.isFlipped ? at.y : view.bounds.size.height - at.y, (int64_t)(event.magnification * 1e6), nil);
 }
