@@ -803,7 +803,8 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
         true => &found.unsaid,
     };
     let only_later = flipped && !found.dropped.is_empty();
-    if found.meaning.is_empty() && found.swapped.is_empty() && lost.is_empty() && !only_later {
+    let name = short_name(earlier, later, words).filter(|_| !flipped);
+    if found.meaning.is_empty() && found.swapped.is_empty() && lost.is_empty() && !only_later && name.is_none() {
         let end = |s: &Sentence| words[s.to].text.trim_end().chars().last().filter(|c| matches!(c, '.' | '!' | '?'));
         let (a, b) = (end(earlier), end(later));
         if a.is_some() && b.is_some() && long.words.len() - short.words.len() <= 1 {
@@ -829,12 +830,23 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
             let (e, l) = if flipped { (said(long, l), said(short, s)) } else { (said(short, s), said(long, l)) };
             format!("a {what} differs: the earlier says {e}, the later {l}")
         })
-        .chain(lost.iter().map(|&k| format!("only the earlier says {}", said(earlier, Some(k)))))
+        .chain(lost.iter().copied().chain(name).map(|k| format!("only the earlier says {}", said(earlier, Some(k)))))
         .chain(
             found.dropped.iter().filter(|_| flipped).map(|&k| format!("only the later says {}", said(later, Some(k)))),
         )
         .collect();
     Relation::Differs(reasons.join("; "))
+}
+
+/// A name too short for a content word that only `earlier` says: "They didn't go to L.A. They didn't go to San Francisco."
+fn short_name(earlier: &Sentence, later: &Sentence, words: &[TimelineWord]) -> Option<usize> {
+    (1..earlier.words.len()).find(|&k| {
+        let (at, said) = &earlier.words[k];
+        let capital = words[*at].text.trim_start().starts_with(char::is_uppercase);
+        let before = words[earlier.words[k - 1].0].text.trim_end();
+        let i = matches!(said.as_str(), "i" | "im" | "ive" | "id" | "ill");
+        capital && !i && !content(said) && !before.ends_with(':') && !later.words.iter().any(|(_, word)| word == said)
+    })
 }
 
 /// How a sentence lines up with the start of a longer one.
@@ -1290,6 +1302,7 @@ mod tests {
     fn a_short_sentence_said_twice_a_question_and_a_later_word_of_its_own_are_not_cut() {
         for sentences in [
             [("This is much.", 900_000), ("This is much.", 900_000)],
+            [("They didn't go to L.A.", 900_000), ("They didn't go to San Francisco.", 900_000)],
             [("It is unit seven.", 900_000), ("What is unit seven?", 900_000)],
             [
                 ("The nerve for the posterior third It's the big long word.", 1_200_000),
