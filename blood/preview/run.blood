@@ -17,7 +17,7 @@ priv const MAX_RATE: f64 = 4.0
 priv const MIN_RATE: f64 = 0.25
 
 /// How a frame is drawn: at `shows_us` of the timeline, for the playhead at `t_us`.
-@derive(Copy) struct Plan {
+struct Plan {
     t_us: i64
     shows_us: i64
     due_ns: u64
@@ -198,9 +198,12 @@ priv fn State.stop(mut s: State) -> f64 needs { Output, std.sys.Clock } {
     rate
 }
 
+/// Plays from the playhead on in place of what played. That ends only afterwards, as stopping a device and starting it again
+/// takes much longer than going on.
 priv fn State.sound(mut s: State, rate: f64) needs { Sounding } {
-    s.silence()
-    s.audio.push_linear(AudioOut.start(s.playing.share(), s.t_us, rate, s.cache_dir, s.muted.share()))
+    let next = std.Vec.new_linear<AudioOut>()
+    next.push_linear(AudioOut.start(s.playing.share(), s.t_us, rate, s.cache_dir, s.muted.share()))
+    std.Vec.drain_with(std.mem.replace(mut s.audio, move next)) { move a => AudioOut.close(move a) }
 }
 
 /// Starts playback at `rate` from the playhead, from the start when forwards at the end, from the end when backwards at the
@@ -396,7 +399,7 @@ priv fn State.shot(s: State, plan: Plan) -> Shot {
     if !plan.playing && s.unkeyed is .Some(whole) {
         if s.project.with({ p => whole.stage(p) }) is .Some(stage) { std.sync.Shared.release(std.mem.replace(mut project, std.sync.Shared.new(stage))) }
     }
-    Shot { project: move project, plan, reverse: plan.playing && s.rate() < 0.0, compare: s.compare, unkeyed: s.unkeyed.clone() }
+    Shot { project: move project, plan: plan.clone(), reverse: plan.playing && s.rate() < 0.0, compare: s.compare, unkeyed: s.unkeyed.clone() }
 }
 
 /// Hands on what the renderer made of the plan, learns from how long it took and says when it fails.

@@ -67,7 +67,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Copying => e.ask_for(.TranscriptText { timed: false, expected_epoch: e.epoch() }, me(.Copying))
         .Save { timed } => {
             let name: str = if e.snap is .Some(s) { nz.ui.export_folder.safe_name(s.project.name, "Nuzky") } else { "Nuzky" }
-            nz.ui.export_folder.ask(mut e, "$name transcript.txt", "Text", ["txt"], me(.Place { timed }))
+            nz.ui.export_folder.ask(mut e, "$name transcript.txt", ["txt"], me(.Place { timed }))
         }
         .Saving { path, timed, asked } => e.ask_for(.SaveTranscript { path: path.clone(), timed, replace_existing: asked, expected_epoch: e.epoch() }, me(.Saved { path }))
         .Restored { .. } | .Named { .. } | .Place { .. } | .Saved { .. } => ()

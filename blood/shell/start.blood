@@ -1,0 +1,125 @@
+/// Starting: the project used last, or a new one, and what the interface has to know once a launch.
+namespace nz.shell
+
+/// The most recent project that opens, with a notice when a newer one could not, as while an agent edits it. A new project is
+/// made only when none opens, so a busy one does not leave a new empty file behind at every start.
+fn initial_project(with: Opening) -> (Opened, Option<str>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (opened, notice) = open_recent(with, nz.session.store.recent())
+    if move opened is .Some(project) { return (move project, notice) }
+    let path = nz.session.store.new_project_path()
+    nz.session.store.create(path, nz.model.Project.new(UNTITLED))?
+    (with.open(path, false)?, notice)
+}
+
+pub const UNTITLED: str = "Untitled project"
+
+/// What opening a project takes of the app, which does not exist before the first one is open.
+struct Opening {
+    closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>
+    access: std.sync.Shared<std.sync.Atomic<bool>>
+    awake: Awake
+    cache: str
+}
+
+fn Opening.open(o: Opening, path: str, read_only: bool) -> Opened needs { nz.mcp.Host } fails { nz.model.Error } { Opened.open(o.closing, o.access, o.awake, o.cache, path, read_only)? }
+
+fn open_recent(with: Opening, move recent: nz.session.store.Recent) -> (Option<Opened>, Option<str>) needs { nz.mcp.Host } {
+    let skipped: Option<(str, nz.model.Error)> = .None
+    while true {
+        let .Some(project) = recent.next_project() else { break }
+        match move try with.open(project.path, false) {
+            .Ok(opened) => return (.Some(move opened), if skipped is .Some(s) { .Some(skipped_notice(s.0, .Some(project.name), s.1)) } else { .None })
+            .Err(why) => {
+                std.Log.warn("Cannot open ${project.path}: ${why.full()}")
+                if skipped is .None { skipped = .Some((project.name.clone(), why)) }
+            }
+        }
+    }
+    (.None, if skipped is .Some(s) { .Some(skipped_notice(s.0, .None, s.1)) } else { .None })
+}
+
+/// Why the most recent project did not open, which one did instead and what to do.
+fn skipped_notice(name: str, instead: Option<str>, error: nz.model.Error) -> str {
+    let other: Option<str> = if instead is .Some(n) { .Some("“$n” opened instead.") } else { .None }
+    let text = error.message
+    let (why, advice) = if text == nz.session.store.BUSY {
+        ("is open in another Nuzky window or an AI agent is editing it", "Close it there, then open it from Projects.")
+    } else if text.starts_with("NEWER_PROJECT:") {
+        ("was saved by a newer Nuzky", "Update Nuzky to edit it, or open it from Projects to look at it or edit a copy.")
+    } else if text.starts_with("NEWER_FORMAT:") {
+        ("was saved by a newer Nuzky that this one can't read", "Update Nuzky to open it.")
+    } else if text.starts_with("NETWORK_MEDIA:") {
+        ("uses media on another computer", "Open it from Projects to say whether Nuzky may connect.")
+    } else {
+        return "“$name” could not be opened (${error.full()}). ${other ?? "A new project opened instead."}"
+    }
+    "“$name” $why, so ${other ?? "a new project opened instead."} $advice"
+}
+
+/// What the interface starts with.
+fn App.boot(a: App) -> nz.app.api.Boot needs { Working } fails { nz.model.Error } {
+    nz.app.telemetry.booted(a.state)
+    let snap = a.open.with_mutex({ mut p => snapshot(p, [])? })
+    let (transport, engine_error) = a.playing()
+    .{
+        limits: nz.model.edit.limits(), snapshot: snap, preview_url: "", transport, engine_error,
+        startup_notice: a.flags({ mut f => f.startup_notice.clone() }), version: VERSION, update_checks: false, update_way: .Nuzky,
+        allow_programs: .None, crashed: nz.app.diagnostics.crashed_before(a.state), telemetry: nz.app.telemetry.status(a.state), update_note: .None,
+    }
+}
+
+fn App.new_project(a: App, width: u32, height: u32) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    did("new project")
+    a.panel.stop()
+    let project = nz.model.Project.new(UNTITLED)
+    project.canvas.width = width & 0xffff_fffe
+    project.canvas.height = height & 0xffff_fffe
+    a.open_created(project)?
+}
+
+/// Writes a new project and opens it.
+pub fn App.open_created(a: App, project: nz.model.Project) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let path = nz.session.store.new_project_path()
+    nz.session.store.create(path, project)?
+    a.panel.stop()
+    a.open_project(path, false)?
+}
+
+fn App.new_project_from_media(a: App, paths: Vec<str>) -> nz.app.api.ImportResult needs { Working } fails { nz.model.Error } {
+    did("new project from ${paths.len()} files")
+    let Read { assets, failed, silent } = read_media(paths)?
+    if assets.is_empty() {
+        fail nz.model.Error.new("None of those files could be opened: ${std.text.join([f.error.clone() for f in failed], "; ")}")
+    }
+    let added = [one.id.clone() for one in assets]
+    let snap = a.open_created(nz.session.store.project_from_media(UNTITLED, assets)?)?
+    .{ snapshot: snap, added, failed, silent }
+}
+
+priv fn real_path(path: str) -> Option<str> needs { nz.sys.Machine } {
+    let found: Option<str> = try nz.sys.Machine.real_path(path)
+    found
+}
+
+/// A new project of the CapCut draft in the folder `path`, opened at once; the draft stays as it was. The snapshot's project
+/// says what did not come over.
+fn App.open_capcut_draft(a: App, path: str) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let .Some(draft) = real_path(path) else { fail failed("The draft $path is not there any more.") }
+    let nz.app.api.FontFamilies { bundled, system } = a.fonts()
+    bundled.append_move(move system)
+    a.open_created(nz.mcp.import.capcut_draft(draft, bundled.view_of())?)?
+}
+
+/// Opens the project at `path`; the open one just answers again. `read_only` opens one a newer Nuzky saved, which opening it to
+/// edit refuses with NEWER_PROJECT, to look at. `servers` are what `ProjectServers` gave, once the person agreed to connect.
+fn App.go_to_project(a: App, path: str, read_only: bool, servers: Option<Vec<str>>) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    did("open project")
+    let .Some(there) = real_path(path) else { fail failed("$path is not there any more.") }
+    if servers is .Some(allowed) { nz.session.network.allow(allowed.clone())? }
+    let same = a.open.with_mutex({ mut p => if p.path == there { Option<nz.session.Snapshot>.Some(snapshot(p, [])?) } else { Option<nz.session.Snapshot>.None } })
+    if move same is .Some(snap) { return snap }
+    a.panel.stop()
+    let snap = a.open_project(there, read_only)?
+    a.library.remember(there)
+    snap
+}

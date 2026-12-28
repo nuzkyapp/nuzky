@@ -1,0 +1,35 @@
+namespace nz.app.luts
+
+priv fn identity() -> str {
+    let text = "LUT_3D_SIZE 2\n"
+    for b in 0..2 { for g in 0..2 { for r in 0..2 { text.push("$r $g $b\n") } } }
+    text
+}
+
+test "importing copies the lut under its hash and keeps its name" {
+    provide { nz.app.Bench } {
+        let root = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let (picked, dir) = ("$root/picked", "$root/luts")
+        std.sys.Fs.make_dir_all(picked)?
+        let file = "$picked/Teal Orange.cube"
+        std.sys.Fs.write_atomic(file, identity())?
+        let info = import(state, dir, file)?
+        assert info.name == "Teal Orange" && nz.model.color.is_lut_id(info.id)
+        assert std.sys.Fs.read_text("$dir/${info.id}.cube")? == identity()
+
+        let again = "$picked/Copy.cube"
+        let _ = std.sys.Fs.copy_file(file, again)?
+        assert import(state, dir, again)? == info
+        assert read_index(dir)? == [info.clone()]
+
+        let broken = "$picked/Broken.cube"
+        std.sys.Fs.write_atomic(broken, "LUT_3D_SIZE 2\n0 0 0\n")?
+        let refused = try import(state, dir, broken)
+        assert nz.app.why_of(refused).contains("cut short")
+        assert read_index(dir)?.len() == 1
+        std.test.assert_msg(std.sys.Fs.list(dir)?.len() == 2, "only the LUT and the index")
+    }
+}

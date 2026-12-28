@@ -1,15 +1,18 @@
-/// Small moving pictures of looks on the footage.
+/// Pictures of tiles drawn by the renderer the preview and the export use: a caption style, an animation or another look as clicking
+/// the tile would leave the project, small and in the canvas's shape. A thread of its own draws them one after another, off the
+/// window's thread, and frees its renderer after a while without requests. A picture is kept by what it shows, so a tile asked
+/// again for the same picture gets it at once.
 namespace nz.app.tiles
 
 /// The look a caption style gives, as Generate takes it.
-@derive(nz.serde.Serde, Eq) pub struct TileLook {
+@derive(nz.serde.Serde, Eq, Show) pub struct TileLook {
     pub style: nz.model.TextStyle
     pub anim_in: Option<nz.model.Animation>
     pub anim_out: Option<nz.model.Animation>
 }
 
 /// What a tile shows.
-@derive(nz.serde.Serde, Eq)
+@derive(nz.serde.Serde, Eq, Show)
 @nz.serde.Serde(tag: "type")
 pub enum TileScene {
     /// The project with `cmds` applied, as clicking the tile would leave it, at `at_us`; pointed at, it plays from
@@ -20,8 +23,569 @@ pub enum TileScene {
     Captions { look: TileLook, at_us: i64, max_words: Option<u8>, clip_ids: Option<Vec<str>> }
 }
 
-@derive(nz.serde.Serde, Eq) pub struct TileRequest {
+@derive(nz.serde.Serde, Eq, Show) pub struct TileRequest {
     pub scene: TileScene
     /// Pixels across; the height follows the canvas.
     pub width: u32
+}
+
+/// A tile's picture: a JPEG data URL, at `at_us` of the project it shows, as the export draws that frame. Pointed at, `frames`
+/// pictures side by side, `fps` a second.
+@derive(Eq, Show) pub struct TileFrame { pub url: str, pub at_us: i64, pub frames: u32, pub fps: f32 }
+
+/// The longest side a tile's picture is drawn at.
+priv const MAX_SIDE: u32 = 960
+/// The longest side of each picture a tile plays: up to `MAX_MOTION_FRAMES` of them make one image.
+priv const MAX_MOTION_SIDE: u32 = 480
+priv const LEAST_WIDTH: u32 = 32
+/// The longest a tile plays, and about how many pictures a second: as many as the smoothest of these that fits
+/// `MAX_MOTION_FRAMES`, so a short move plays smoothly and a long one still draws quickly.
+priv const MAX_MOTION_US: i64 = 4_000_000
+priv const MOTION_FPS: [u32; 2] = [30, 15]
+priv const MAX_MOTION_FRAMES: i64 = 60
+/// How long a caption style tile plays: a caption and those after it.
+priv const CAPTIONS_MOTION_US: i64 = 3_000_000
+/// Where the sample video's tile is: "spotlight effect", the first words long enough to show a style.
+priv const SAMPLE_AT_US: i64 = 590_000
+/// About 40 MB of pictures are kept.
+priv const KEPT_BYTES: u64 = 40_000_000
+priv const IDLE_NS: u64 = 30_000_000_000
+/// A plugin effect that holds the GPU longer is dropped, as in the preview.
+priv const GPU_PATIENCE_NS: u64 = 2_000_000_000
+/// Many small pictures side by side take a lower quality than one picture alone.
+priv const STILL_QUALITY: i32 = 3
+priv const MOTION_QUALITY: i32 = 6
+
+/// The thread that draws tiles, started with the first request and again after `forget`. `share` gives another handle; each is
+/// released.
+pub struct Tiles { priv state: nz.app.State, priv asks: std.sync.Shared<std.sync.Mutex<Option<std.sync.Sink<Job>>>> }
+
+priv struct Asked {
+    project: nz.model.Project
+    store: nz.session.transcripts.TranscriptStore
+    cache: str
+    requests: Vec<Option<TileRequest>>
+    motion: bool
+}
+
+/// The requests of one question and the pictures of those drawn so far.
+priv struct Job { asked: std.sync.Shared<Asked>, drawn: Vec<Option<TileFrame>>, reply: std.sync.Sink<Vec<Option<TileFrame>>> }
+
+priv fn drop_asked(move asked: std.sync.Shared<Asked>) {
+    std.sync.Shared.release_with(move asked) { move a =>
+        let Asked { store, .. } = move a
+        nz.session.transcripts.TranscriptStore.release(move store)
+    }
+}
+
+priv fn Job.drop(move j: Job) {
+    let Job { asked, reply, .. } = move j
+    drop_asked(move asked)
+    std.sync.Sink.release(move reply)
+}
+
+/// What drawing tiles takes.
+pub bundle Painting = { nz.engine.render.Rendering, nz.sys.Notices, nz.mcp.fonts.Installed, nz.app.sample.Installing, nz.app.diagnostics.Logging }
+
+pub fn Tiles.new(state: nz.app.State) -> Tiles { Tiles { state: state.share(), asks: std.sync.Shared.new_mutex(Option<std.sync.Sink<Job>>.None) } }
+
+pub fn Tiles.share(t: Tiles) -> Tiles { Tiles { state: t.state.share(), asks: t.asks.share() } }
+
+pub fn Tiles.release(move t: Tiles) needs { std.sys.Fs } {
+    let Tiles { state, asks } = move t
+    nz.app.State.release(move state)
+    std.sync.Shared.release_mutex_with(move asks) { move a => if move a is .Some(sink) { std.sync.Sink.release(move sink) } }
+}
+
+/// Asks for the pictures of `requests` of `project` in order, the pictures a tile plays with `motion`; the answer arrives in the
+/// channel once they are drawn, none for one that cannot be drawn, as of a missing file, or that is not a request, so one tile
+/// never takes the others down with it. The channel closes without an answer when nothing can draw.
+pub fn Tiles.draw(
+    t: Tiles,
+    move project: nz.model.Project,
+    store: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    move requests: Vec<Option<TileRequest>>,
+    motion: bool,
+) -> std.sync.Channel<Vec<Option<TileFrame>>> needs { Painting } {
+    let answer = std.sync.Channel.new<Vec<Option<TileFrame>>>(1)
+    let asked = std.sync.Shared.new(Asked { project, store: store.share(), cache: cache.clone(), requests, motion })
+    let job = Job { asked: move asked, drawn: [], reply: answer.sink() }
+    let asks: Option<std.sync.Sink<Job>> = t.asks.with_mutex({ mut a =>
+        if a is .None {
+            let none = std.mem.replace(mut a, start(t.state))
+            if move none is .Some(old) { std.sync.Sink.release(move old) }
+        }
+        if a is .Some(sink) { .Some(sink.share()) } else { .None }
+    })
+    match move asks {
+        .Some(sink) => {
+            match move sink.send(move job) { .Ok(_) => {}, .Err(.Full { item }) => Job.drop(move item), .Err(.Closed { item }) => Job.drop(move item) }
+            std.sync.Sink.release(move sink)
+        }
+        .None => Job.drop(move job)
+    }
+    move answer
+}
+
+/// Lets go of the renderer and the pictures kept, once what was asked before is drawn; the next request starts anew.
+pub fn Tiles.forget(t: Tiles) {
+    let old = t.asks.with_mutex({ mut a => std.mem.take(mut a) })
+    if move old is .Some(sink) { std.sync.Sink.release(move sink) }
+}
+
+/// What a thread that draws provides again for itself.
+priv struct Memory { engine: nz.engine.Handle, graphics: nz.graphics.Handle, fonts: nz.mcp.fonts.Fonts }
+
+priv fn Memory.take() -> Memory needs { nz.engine.Kept, nz.graphics.Kept, nz.mcp.fonts.Installed } {
+    Memory { engine: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share(), fonts: nz.mcp.fonts.Installed.fonts() }
+}
+
+priv struct Painter { asks: std.sync.Channel<Job>, state: nz.app.State, memory: Memory }
+
+priv fn start(state: nz.app.State) -> Option<std.sync.Sink<Job>> needs { Painting } {
+    let asks = std.sync.Channel.unbounded<Job>()
+    let sink = asks.sink()
+    match move std.sys.Thread.spawn(Painter { asks: move asks, state: state.share(), memory: Memory.take() }, .{ name: .Some("nuzky-tiles") }, { move p => paint_all(move p) }) {
+        .Ok(thread) => {
+            nz.engine.leave(move thread)
+            .Some(move sink)
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Painter { asks, state, memory: Memory { engine, graphics, fonts } } = move arg
+            std.sync.Channel.close_drain(move asks) { move j => Job.drop(move j) }
+            nz.app.State.release(move state)
+            nz.engine.Handle.release(move engine)
+            nz.graphics.Handle.release(move graphics)
+            nz.mcp.fonts.Fonts.release(move fonts)
+            std.sync.Sink.release(move sink)
+            std.Log.error("Cannot start the tile renderer: ${nz.session.files.io(error).message}")
+            .None
+        }
+    }
+}
+
+/// What a painting thread uses besides what is kept, which it provides again.
+priv bundle Around = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.sys.Notices, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native,
+    nz.text.Type, nz.graphics.Pictures, nz.model.edit.Ids, std.tasks.Tasks, nz.app.diagnostics.Logging, nz.app.sample.Installing,
+}
+
+/// What one of its threads uses with what is kept.
+priv bundle Within = { Around, nz.engine.Kept, nz.graphics.Kept, nz.graphics.Stage, nz.model.edit.Drawing, nz.mcp.fonts.Installed }
+
+priv fn paint_all(move p: Painter) needs { Around } {
+    let Painter { asks, state, memory: Memory { engine, graphics, fonts } } = move p
+    provide {
+        nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics), nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.fonts.Installed.Over(move fonts),
+    } { watch(asks, state) }
+    std.sync.Channel.close_drain(move asks) { move j => Job.drop(move j) }
+    nz.app.State.release(move state)
+}
+
+priv struct Round {
+    first: Option<Job>
+    asks: std.sync.Receiver<Job>
+    /// The question being answered, which outlives a bug in the drawing.
+    drawing: std.sync.Shared<std.sync.Mutex<Option<Job>>>
+    state: nz.app.State
+    memory: Memory
+}
+
+/// Draws until nobody asks any more. A tile that trips the renderer gets no picture and the others still do: the thread that drew
+/// it ended, and another one with a renderer of its own goes on.
+priv fn watch(asks: std.sync.Channel<Job>, state: nz.app.State) needs { Within } {
+    let drawing = std.sync.Shared.new_mutex(Option<Job>.None)
+    let first: Option<Job> = .None
+    while true {
+        let round = Round { first: std.mem.take(mut first), asks: asks.with_receiver({ r => r.share() }), drawing: drawing.share(), state: state.share(), memory: Memory.take() }
+        let ended = nz.app.jobs.catching(state, "nuzky-tiles", move round, { move w => w.answer({ move r => paint(move r) }) })
+        if ended is .Ok(_) { break }
+        std.Log.warn("A tile picture cannot be drawn: the renderer failed")
+        let left = drawing.with_mutex({ mut d => std.mem.take(mut d) })
+        if move left is .Some(tripped) {
+            tripped.drawn.push(.None)
+            let none = std.mem.replace(mut first, .Some(move tripped))
+            if move none is .Some(old) { Job.drop(move old) }
+        }
+    }
+    if move first is .Some(left) { Job.drop(move left) }
+    drop_drawing(move drawing)
+}
+
+priv fn drop_drawing(move drawing: std.sync.Shared<std.sync.Mutex<Option<Job>>>) {
+    std.sync.Shared.release_mutex_with(move drawing) { move d => if move d is .Some(left) { Job.drop(move left) } }
+}
+
+priv fn paint(move r: Round) needs { Around } {
+    let Round { first, asks, drawing, state, memory: Memory { engine, graphics, fonts } } = move r
+    provide {
+        nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics), nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        let w = Worker.new()
+        if move first is .Some(job) { w.answer(move job, drawing, state) }
+        while true {
+            match move asks.recv_timeout(IDLE_NS) {
+                .Ok(job) => w.answer(move job, drawing, state)
+                .Err(.Timeout) => w.rest()
+                .Err(_) => break
+            }
+        }
+        Worker.close(move w)
+    }
+    std.sync.Receiver.release(move asks)
+    drop_drawing(move drawing)
+    nz.app.State.release(move state)
+}
+
+/// What a tile draws: the project, the frame of its still and the stretch it plays, and a key for all of it.
+priv struct Shot { project: nz.model.Project, at_us: i64, from_us: i64, until_us: i64, key: u64 }
+
+/// Words to make captions from, with the project they are said in.
+priv struct Words {
+    project: nz.model.Project
+    words: Vec<nz.model.speech.TimelineWord>
+    keys: Vec<bool>
+    /// The sample's words start at a fixed place, not at the playhead.
+    at_us: Option<i64>
+    /// Where Generate would caption: the selected clips, or the whole video.
+    ranges: Option<Vec<nz.model.edit.TimeRange>>
+    seed: u64
+}
+
+/// The words over some clips, once they were looked for; none when there are none.
+priv struct WordsOver { clip_ids: Option<Vec<str>>, words: Option<Words> }
+
+priv struct KeptFrame { key: u64, frame: TileFrame }
+
+priv linear struct Worker {
+    /// One, once a tile was drawn.
+    renderers: Vec<nz.engine.render.Renderer>
+    /// The oldest first.
+    kept: Vec<KeptFrame>
+    bytes: u64
+    /// Which words of a transcript are key, by its `word_key`; finding them reads the sound.
+    keys: Option<(str, Vec<bool>)>
+    /// When the renderer last failed to start, so the tiles after it do not each wait for it to fail again.
+    failed: Option<u64>
+}
+
+priv fn Worker.new() -> Worker { Worker { renderers: std.Vec.new_linear<nz.engine.render.Renderer>(), kept: [], bytes: 0, keys: .None, failed: .None } }
+
+/// Lets go of the renderer.
+priv fn Worker.rest(mut w: Worker) needs { nz.engine.render.Rendering } {
+    std.Vec.drain_with(std.mem.replace(mut w.renderers, std.Vec.new_linear<nz.engine.render.Renderer>())) { move r => nz.engine.render.Renderer.close(move r) }
+}
+
+priv fn Worker.close(move w: Worker) needs { nz.engine.render.Rendering } {
+    let Worker { renderers, .. } = move w
+    std.Vec.drain_with(move renderers) { move r => nz.engine.render.Renderer.close(move r) }
+}
+
+/// Draws what is left of the question, which stays in `drawing` meanwhile.
+priv fn Worker.answer(mut w: Worker, move job: Job, drawing: std.sync.Shared<std.sync.Mutex<Option<Job>>>, state: nz.app.State) needs { Within } {
+    let asked = job.asked.share()
+    let first = job.drawn.len()
+    let waiting: Option<Job> = .Some(move job)
+    let none = drawing.with_mutex({ mut d => std.mem.replace(mut d, std.mem.take(mut waiting)) })
+    if move none is .Some(old) { Job.drop(move old) }
+    if move waiting is .Some(left) { Job.drop(move left) }
+    asked.with({ a => w.draw_from(a, first, drawing, state) })
+    drop_asked(move asked)
+    let done = drawing.with_mutex({ mut d => std.mem.take(mut d) })
+    if move done is .Some(job) {
+        let _ = job.reply.send(job.drawn.clone())
+        Job.drop(move job)
+    }
+}
+
+/// Person outlines made since a frame was drawn change it, as they do the preview's.
+priv fn Worker.draw_from(mut w: Worker, a: Asked, first: u64, drawing: std.sync.Shared<std.sync.Mutex<Option<Job>>>, state: nz.app.State) needs { Within } {
+    let waiting = nz.app.cover.waiting(a.project, a.cache)
+    let heard: Vec<WordsOver> = []
+    for i in first..a.requests.len() {
+        let frame: Option<TileFrame> = if a.requests[i] is .Some(request) { w.tile(a, request, waiting, mut heard, state) } else { .None }
+        drawing.with_mutex({ mut d => if d is .Some(_) { push_drawn(mut d, frame) } })
+    }
+}
+
+priv fn push_drawn(mut d: Option<Job>, frame: Option<TileFrame>) {
+    if move std.mem.take(mut d) is .Some(job) {
+        job.drawn.push(frame.clone())
+        let none = std.mem.replace(mut d, .Some(move job))
+        if move none is .Some(old) { Job.drop(move old) }
+    }
+}
+
+priv fn Worker.tile(mut w: Worker, a: Asked, request: TileRequest, waiting: u64, mut heard: Vec<WordsOver>, state: nz.app.State) -> Option<TileFrame> needs { Within } {
+    let shot = match request.scene {
+        .Edits { cmds, at_us, from_us, until_us } => try edits_shot(a.project, waiting, cmds, at_us, (from_us, until_us))
+        .Captions { look, at_us, max_words, clip_ids } => {
+            if !heard.any({ h => h.clip_ids == clip_ids }) { heard.push(w.words_over(a, waiting, clip_ids, state)) }
+            let at = heard.find_index({ h => h.clip_ids == clip_ids }) ?? 0
+            try captions_shot(heard[at].words, look, at_us, max_words, clip_ids)
+        }
+    }
+    let made: Result<TileFrame, nz.model.Error> = match shot { .Ok(shot) => try w.picture(shot, request.width, a.motion, a.cache), .Err(why) => .Err(why) }
+    match made {
+        .Ok(frame) => .Some(frame)
+        .Err(why) => {
+            std.Log.warn("A tile picture cannot be drawn: ${why.full()}")
+            .None
+        }
+    }
+}
+
+priv fn Worker.words_over(mut w: Worker, a: Asked, waiting: u64, clip_ids: Option<Vec<str>>, state: nz.app.State) -> WordsOver needs { Within } {
+    match try w.words(a, waiting, clip_ids, state) {
+        .Ok(words) => WordsOver { clip_ids: clip_ids.clone(), words: .Some(words) }
+        .Err(why) => {
+            std.Log.warn("No words for caption tiles: ${why.full()}")
+            WordsOver { clip_ids: clip_ids.clone(), words: .None }
+        }
+    }
+}
+
+/// The project's words when it has a picture and Generate would caption it from transcripts already there, over the clips
+/// `clip_ids` or the whole video, else the sample's in a project of its canvas.
+priv fn Worker.words(mut w: Worker, a: Asked, waiting: u64, clip_ids: Option<Vec<str>>, state: nz.app.State) -> Words needs { Within } fails { nz.model.Error } {
+    if !has_picture(a.project) { return sample_words(state, a.project, a.store)? }
+    let derived = nz.mcp.transcript.derive(a.project, a.store)
+    let .Ok(scope) = (try nz.app.speech.caption_scope(a.project, clip_ids)) else { return sample_words(state, a.project, a.store)? }
+    if !scope.ready(derived) || !derived.words.any({ word => is_said(word.start_us, scope.ranges) }) { return sample_words(state, a.project, a.store)? }
+    let key = nz.mcp.transcript.word_key(a.project, derived.words)
+    let keys: Vec<bool> = if w.keys is .Some(known) && known.0 == key {
+        known.1.clone()
+    } else {
+        let energy = nz.analysis.prepared_word_energy(a.project, derived.words, derived.sources, a.cache) catch { nz.engine.Error { .. } => no_energy(derived.words.len()) }
+        nz.analysis.key_words(derived.words, energy)
+    }
+    w.keys = .Some((key.clone(), keys.clone()))
+    let seed = hash(["$waiting", std.json.encode(a.project), key])
+    Words { project: a.project.clone(), words: derived.caption_words(), keys, at_us: .None, ranges: scope.ranges.clone(), seed }
+}
+
+priv fn is_said(t_us: i64, ranges: Option<Vec<nz.model.edit.TimeRange>>) -> bool {
+    if ranges is .Some(all) { all.any({ r => r.start_us <= t_us && t_us < r.end_us }) } else { true }
+}
+
+priv fn no_energy(words: u64) -> Vec<nz.analysis.Energy> { [nz.analysis.Energy {} for _ in 0..words] }
+
+/// The tile's picture, drawn unless one of the same shot at this size is kept.
+priv fn Worker.picture(mut w: Worker, shot: Shot, width: u32, motion: bool, cache: str) -> TileFrame needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let (across, high) = size(shot.project, width, if motion { MAX_MOTION_SIDE } else { MAX_SIDE })
+    let key = hash(["${shot.key}", "$across", "$high", "$motion"])
+    if w.kept.find_index({ k => k.key == key }) is .Some(i) { return w.kept[i].frame.clone() }
+    let frame = w.render(shot, (across, high), motion, cache)?
+    w.keep(key, frame)
+    frame
+}
+
+/// A renderer in which a clip whose person is not found yet shows as recorded, as in the preview.
+priv fn Worker.open_renderer(mut w: Worker, cache: str) needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    if w.renderers.len_linear() > 0 { return }
+    let now = std.sys.Clock.now()
+    if w.failed is .Some(at) && now - at < IDLE_NS { fail nz.model.Error.new("the tile renderer could not start") }
+    let r = nz.engine.render.Renderer.new() catch {
+        e => {
+            w.failed = .Some(now)
+            fail e.to_model().context("Starting the tile renderer")
+        }
+    }
+    r.use_proxies(cache)
+    r.use_mattes(cache, .Original)
+    r.set_gpu_timeout(GPU_PATIENCE_NS)
+    w.renderers.push_linear(move r)
+}
+
+priv fn Worker.render(mut w: Worker, shot: Shot, size: (u32, u32), motion: bool, cache: str) -> TileFrame needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    w.open_renderer(cache)?
+    let (across, high) = size
+    let times: Vec<i64> = if motion { motion_times(shot.project, shot.from_us, shot.until_us) } else { [shot.at_us] }
+    let count = times.len().to_u32()
+    let row = across.to_u64() * 4
+    let sprite = Vec.filled<u8>(row * count.to_u64() * high.to_u64(), 0)
+    for i in 0..times.len() {
+        let rgba = nz.engine.render.Renderer.render(mut w.renderers[0], shot.project, times[i], across, high, .Exact, false) catch { e => fail e.to_model() }
+        for y in 0..high.to_u64() {
+            let at = y * row * count.to_u64() + i * row
+            let _ = std.slice.copy_from(mut sprite.slice_mut(at, at + row), rgba.view_of()[y * row..(y + 1) * row])
+        }
+    }
+    let jpeg = nz.engine.thumbnail.jpeg(sprite, across * count, high, if motion { MOTION_QUALITY } else { STILL_QUALITY }) catch { e => fail e.to_model() }
+    let step = step(shot.project, std.i64.saturating_sub(shot.until_us, shot.from_us))
+    let fps = if motion { std.num.max(shot.project.canvas.fps, 1).to_f32() / step.to_f32() } else { 0.0 }
+    TileFrame { url: nz.app.thumbs.data_url("jpeg", jpeg), at_us: shot.at_us, frames: count, fps }
+}
+
+priv fn Worker.keep(mut w: Worker, key: u64, frame: TileFrame) {
+    w.bytes += frame.url.len()
+    w.kept.push(KeptFrame { key, frame: frame.clone() })
+    while w.bytes > KEPT_BYTES {
+        let .Some(old) = w.kept.try_remove(0) else { break }
+        w.bytes -= old.frame.url.len()
+    }
+}
+
+priv fn hash(parts: [str]) -> u64 {
+    let hash = nz.session.hash.FNV_OFFSET
+    for part in parts {
+        nz.session.hash.hash_bytes(mut hash, part)
+        nz.session.hash.hash_bytes(mut hash, "\n")
+    }
+    hash
+}
+
+/// The picture's size for a tile `width` pixels across, in the canvas's shape, at most `side` on its longer side, both even.
+priv fn size(project: nz.model.Project, width: u32, side: u32) -> (u32, u32) {
+    let (cw, ch) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let w = std.num.min(std.num.clamp(width, LEAST_WIDTH, side).to_f32(), side.to_f32() * cw / ch)
+    (even(w), even(w * ch / cw))
+}
+
+priv fn even(length: f32) -> u32 { std.num.max((length / 2.0).round().to_u32() * 2, 16) }
+
+/// The index of the export's first frame at or after `t_us`.
+fn frame_from(t_us: i64, fps: u32) -> u64 {
+    let index = (std.num.max(t_us, 0).to_f64() * fps.to_f64() / 1e6).floor().to_u64()
+    if nz.engine.export.frame_time_us(index, fps) >= t_us { index } else { index + 1 }
+}
+
+/// The export's first frame at or after `t_us`, so a tile shows a frame the export draws and never one before what it is about; the
+/// last frame for a time past the end.
+fn on_frame(project: nz.model.Project, t_us: i64) -> i64 {
+    let fps = std.num.max(project.canvas.fps, 1)
+    let end = project.duration_us()
+    let t = nz.engine.export.frame_time_us(frame_from(t_us, fps), fps)
+    if end > 0 && t >= end { nz.engine.export.frame_time_us(std.num.max(frame_from(end, fps), 1) - 1, fps) } else { t }
+}
+
+/// How many of the project's frames a tile's motion of `length_us` steps over (`MOTION_FPS`).
+fn step(project: nz.model.Project, length_us: i64) -> u64 {
+    let length = std.num.clamp(length_us, 0, MAX_MOTION_US)
+    let fps = if length * MOTION_FPS[0].to_i64() <= MAX_MOTION_FRAMES * 1_000_000 { MOTION_FPS[0] } else { MOTION_FPS[1] }
+    ((std.num.max(project.canvas.fps, 1) + fps - 1) / fps).to_u64()
+}
+
+/// The export's frames a tile plays from `from_us` to `until_us`, at most `MAX_MOTION_US` of them.
+fn motion_times(project: nz.model.Project, from_us: i64, until_us: i64) -> Vec<i64> {
+    let fps = std.num.max(project.canvas.fps, 1)
+    let end = std.num.max(project.duration_us(), 1)
+    let from_ = std.num.clamp(from_us, 0, end - 1)
+    let until = std.num.clamp(until_us, from_, std.num.min(from_ + MAX_MOTION_US, end))
+    let step = step(project, std.i64.saturating_sub(until_us, from_us))
+    let times: Vec<i64> = []
+    let n = frame_from(from_, fps)
+    while true {
+        let t = nz.engine.export.frame_time_us(n, fps)
+        if t >= until { break }
+        times.push(t)
+        n += step
+    }
+    if times.is_empty() { [on_frame(project, from_)] } else { times }
+}
+
+/// The key names the project after `cmds`, not the edits: once one tile of a list is chosen, the others would leave the project as
+/// they would have before, so their pictures stay.
+priv fn edits_shot(base: nz.model.Project, waiting: u64, cmds: Vec<nz.model.edit.EditCmd>, at_us: i64, window: (i64, i64)) -> Shot
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing, nz.engine.plugin_effects.Judge } fails { nz.model.Error } {
+    let project = nz.app.timeline.with_edits(base, cmds.clone())?
+    let key = hash(["$waiting", std.json.encode(project), nz.engine.plugin_effects.stamp(project), "$at_us", "${window.0}", "${window.1}"])
+    let at = on_frame(project, at_us)
+    Shot { project, at_us: at, from_us: window.0, until_us: window.1, key }
+}
+
+/// The project shows a video or picture somewhere.
+priv fn has_picture(project: nz.model.Project) -> bool {
+    for track in project.tracks {
+        if track.hidden { continue }
+        for clip in track.clips { if clip.content is .Media(m) && project.asset(m.asset_id) is .Some(asset) && !(asset.kind is .Audio) { return true } }
+    }
+    false
+}
+
+/// The sample video, put into Nuzky's data when it is not there.
+priv fn sample(state: nz.app.State, store: nz.session.transcripts.TranscriptStore) -> nz.model.Asset needs { Within } fails { nz.model.Error } {
+    let known = state.sample.with_mutex({ mut s => s.clone() })
+    if known is .Some(asset) && nz.engine.files.is_file(asset.path) { return asset.clone() }
+    let .Some(data) = nz.engine.data_dir() else { fail nz.model.Error.new("Nuzky has no folder for its data") }
+    let asset = nz.app.sample.install(data, store)?
+    state.sample.with_mutex({ mut s => s = .Some(asset.clone()) })
+    asset
+}
+
+/// The sample video filling a project of `project`'s canvas, with its words.
+priv fn sample_words(state: nz.app.State, project: nz.model.Project, store: nz.session.transcripts.TranscriptStore) -> Words needs { Within } fails { nz.model.Error } {
+    let asset = sample(state, store)?
+    let scene = nz.model.Project.new("Sample video")
+    scene.canvas = project.canvas.clone()
+    scene.canvas.background = "#000000"
+    scene.canvas.background_blur = 0.0
+    let (across, high) = nz.model.render.fitted(scene, asset)
+    let cover = std.num.max(scene.canvas.width.to_f32() / across, scene.canvas.height.to_f32() / high)
+    let _ = scene.apply(.AddAssets { assets: [asset.clone()] })?
+    let _ = scene.apply(.AddClip { asset_id: asset.id.clone(), start_us: .Some(0), track_id: .None })?
+    if scene.tracks.is_empty() || scene.tracks[0].clips.is_empty() { fail nz.model.Error.new("the sample clip was not added") }
+    let _ = scene.tracks[0].clips[0].edit_media { mut m => m.transform.scale = cover }
+    let derived = nz.mcp.transcript.derive(scene, store)
+    let keys = nz.analysis.key_words(derived.words, no_energy(derived.words.len()))
+    let seed = hash(["sample", std.json.encode(scene.canvas), asset.path])
+    Words { project: scene, words: derived.caption_words(), keys, at_us: .Some(SAMPLE_AT_US), ranges: .None, seed }
+}
+
+/// The captions Generate would make, all of them so they group as Generate groups them, and the clips Generate leaves, merged where
+/// the engine merges them; the tile shows and plays only from the one said at `at_us` or next. With `clip_ids` only over those
+/// clips, as Generate for them.
+priv fn captions_shot(heard: Option<Words>, look: TileLook, at_us: i64, max_words: Option<u8>, clip_ids: Option<Vec<str>>) -> Shot needs { Within } fails { nz.model.Error } {
+    let .Some(words) = heard else { fail nz.model.Error.new("no words") }
+    let grouping = nz.app.speech.grouping(words.project, max_words)
+    let at = words.at_us ?? at_us
+    let captioned = nz.mcp.transcript.Captioned { words: words.words.clone(), keys: words.keys.clone(), scope: words.ranges.clone() }
+    let preset = nz.model.edit.CaptionPreset { name: "", style: look.style.clone(), anim_in: look.anim_in, anim_out: look.anim_out }
+    let (cmd, _) = nz.mcp.transcript.caption_edit(captioned, words.project, nz.mcp.transcript.Making { look: preset, grouping })?
+    let project = words.project.clone()
+    let _ = project.apply(cmd)?
+    let .Some(caption) = shown_caption(project, at) else { fail nz.model.Error.new("no caption was made") }
+    let (from_, until) = (caption.start_us, caption.start_us + CAPTIONS_MOTION_US)
+    let still = still_time(caption, look.anim_in, look.anim_out, project.frame_duration_us())
+    let key = hash(["${words.seed}", "$from_", std.json.encode(look), std.json.encode(clip_ids.clone() ?? []), "${clip_ids is .Some(_)}", "$grouping"])
+    let shown = frame_in(std.num.max(project.canvas.fps, 1), still, caption.start_us, caption.end_us())
+    Shot { project, at_us: shown, from_us: from_, until_us: until, key }
+}
+
+/// The caption said at `at_us` or next, else the last one.
+priv fn shown_caption(project: nz.model.Project, at_us: i64) -> Option<nz.model.Clip> {
+    let next: Option<nz.model.Clip> = .None
+    let last: Option<nz.model.Clip> = .None
+    for track in project.tracks {
+        if !track.is_speech_captions() { continue }
+        for clip in track.clips {
+            if clip.end_us() > at_us && (if next is .Some(n) { clip.start_us < n.start_us } else { true }) { next = .Some(clip.clone()) }
+            if if last is .Some(l) { clip.start_us >= l.start_us } else { true } { last = .Some(clip.clone()) }
+        }
+    }
+    if next is .Some(_) { next } else { last }
+}
+
+/// The export's frame nearest `t_us` among those that show `start_us..end_us`, the first at or after `t_us` when one does, so a
+/// caption a frame long is still the one shown; `t_us` on its own frame when none does.
+fn frame_in(fps: u32, t_us: i64, start_us: i64, end_us: i64) -> i64 {
+    let (first, after) = (frame_from(start_us, fps), frame_from(end_us, fps))
+    let at = frame_from(t_us, fps)
+    nz.engine.export.frame_time_us(if first >= after { at } else { std.num.clamp(at, first, after - 1) }, fps)
+}
+
+/// When a caption shows settled: past its entry and before its exit, in the middle of its second word, which karaoke lights, or of
+/// its first.
+fn still_time(caption: nz.model.Clip, anim_in: Option<nz.model.Animation>, anim_out: Option<nz.model.Animation>, frame_us: f64) -> i64 {
+    let middle = caption.start_us + caption.duration_us / 2
+    let said = middle
+    if caption.content is .Text(text) && !text.words.is_empty() {
+        let word = text.words[std.num.min(1, text.words.len() - 1)].clone()
+        said = caption.start_us + (word.start_us + word.end_us) / 2
+    }
+    let low = caption.start_us + (if anim_in is .Some(a) { a.duration_us } else { 0 })
+    let high = caption.end_us() - (if anim_out is .Some(a) { a.duration_us } else { 0 }) - frame_us.ceil().to_i64()
+    if low > high { middle } else { std.num.clamp(said, low, high) }
 }

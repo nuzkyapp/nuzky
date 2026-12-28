@@ -1,0 +1,98 @@
+namespace nz.shell
+
+/// The Objective-C glue in `native/`: only calls, no decisions. Everything about windows is for the main thread.
+pub shareable extern service Native {
+    fn listen(end: i32) = "nz_shell_listen"
+    fn said(mut x: f64, mut y: f64, mut number: i64, mut length: u64) -> i32 = "nz_shell_said"
+    fn take(mut out: [u8]) = "nz_shell_take"
+
+    fn awake_hold(reason: [u8], mut id: u32) -> i32 = "nz_shell_awake_hold"
+    fn awake_release(id: u32) = "nz_shell_awake_release"
+
+    fn trash(path: [u8], mut why: [u8]) -> u64 = "nz_shell_trash"
+    fn open(what: [u8], address: bool) -> i32 = "nz_shell_open"
+    fn reveal(path: [u8]) -> i32 = "nz_shell_reveal"
+
+    fn pick_files(id: i64, title: [u8], folder: [u8], extensions: [u8], folders: bool, several: bool, grace_s: f64) = "nz_shell_pick_files"
+    fn pick_save(id: i64, title: [u8], folder: [u8], name: [u8], extensions: [u8], grace_s: f64) = "nz_shell_pick_save"
+
+    fn prepare() = "nz_shell_prepare"
+    fn adopt(title: [u8], preview: bool) -> bool = "nz_shell_adopt"
+    fn settle_buttons() = "nz_shell_settle_buttons"
+    fn full_screen() -> bool = "nz_shell_full_screen"
+    fn maximize() = "nz_shell_maximize"
+    fn quit_asked() -> bool = "nz_shell_quit_asked"
+    fn key_repeats() -> bool = "nz_shell_key_repeats"
+    fn preview_place(mut x: f64, mut y: f64, mut w: f64, mut h: f64) -> bool = "nz_shell_preview_place"
+    fn put_preview(x: f64, y: f64) = "nz_shell_put_preview"
+    fn show_preview() = "nz_shell_show_preview"
+    fn reduced_motion() -> bool = "nz_shell_reduced_motion"
+    fn twelve_hours() -> bool = "nz_shell_twelve_hours"
+    fn screen(mut w: f64, mut h: f64) = "nz_shell_screen"
+
+    fn follow_display(on: bool) = "nz_shell_follow_display"
+    fn ticked(mut age_ns: u64) -> bool = "nz_shell_ticked"
+
+    fn bring_forward(pid: i32) -> bool = "nz_shell_bring_forward"
+    fn hand_over(pid: i32, path: [u8]) -> bool = "nz_shell_hand_over"
+    fn resources(mut out: [u8]) -> u64 = "nz_shell_resources"
+    fn arguments(mut out: [u8]) -> u64 = "nz_shell_arguments"
+    fn forget_variable(name: [u8]) = "nz_shell_forget_variable"
+}
+
+/// What the system said to the windows since the loop last asked.
+@derive(Eq, Show)
+pub enum Said {
+    FilesOver { x: f32, y: f32, paths: Vec<str> }
+    FilesDropped { x: f32, y: f32, paths: Vec<str> }
+    FilesLeft
+    FilesOpened { paths: Vec<str> }
+    /// The dialog `id` closed; no paths when the person cancelled it.
+    Picked { id: u64, paths: Vec<str> }
+    DialogHidden
+    Pinched { x: f32, y: f32, by: f32 }
+}
+
+/// The oldest thing said, none when nothing waits.
+fn next_said() -> Option<Said> needs { Native } {
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    let number: i64 = 0
+    let length: u64 = 0
+    let kind = Native.said(mut x, mut y, mut number, mut length)
+    if kind == 0 { return .None }
+    let bytes = Vec.filled<u8>(length, 0)
+    Native.take(mut bytes.slice_mut(0, length))
+    let paths = texts(bytes.view_of())
+    let (at_x, at_y) = (x.to_f32(), y.to_f32())
+    match kind {
+        1 => .Some(.FilesOver { x: at_x, y: at_y, paths })
+        2 => .Some(.FilesDropped { x: at_x, y: at_y, paths })
+        3 => .Some(.FilesLeft)
+        4 => .Some(.FilesOpened { paths })
+        5 => .Some(.Picked { id: number.to_u64(), paths })
+        6 => .Some(.DialogHidden)
+        _ => .Some(.Pinched { x: at_x, y: at_y, by: (number.to_f64() / 1000000.0).to_f32() })
+    }
+}
+
+/// What the program was started with, without its name.
+fn arguments() -> Vec<str> needs { Native } {
+    let none = Vec.filled<u8>(0, 0)
+    let length = Native.arguments(mut none.slice_mut(0, 0))
+    let bytes = Vec.filled<u8>(length, 0)
+    let _ = Native.arguments(mut bytes.slice_mut(0, length))
+    texts(bytes.view_of())
+}
+
+/// Texts that each end with a zero.
+priv fn texts(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            out.push(std.text.from_utf8_lossy(bytes[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}

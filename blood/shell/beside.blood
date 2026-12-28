@@ -1,0 +1,42 @@
+/// Requests that take a while, each on a thread of its own.
+namespace nz.shell
+
+priv struct Beside { id: u64, request: nz.app.api.Request }
+
+/// Runs a request beside the window and answers it. A bug in it is its answer and leaves the project alone.
+fn App.run_beside(a: App, id: u64, move request: nz.app.api.Request) needs { Working } {
+    let task = Task.of(a, Beside { id, request: move request })
+    match move std.sys.Thread.spawn(move task, .{ name: .Some("request") }, { move t => watched(move t) }) {
+        .Ok(thread) => a.leave(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Task { app, memories, .. } = move arg
+            Memories.release(move memories)
+            App.release(move app)
+            a.events.emit(.Answered { id, answer: .Failed { message: "Nuzky could not start this: ${error.kind}" } })
+        }
+    }
+}
+
+priv fn watched(move t: Task<Beside>) needs { Around } {
+    let id = t.given.id
+    let left = t.app.witness()
+    let made = nz.app.jobs.catching<Task<Beside>, nz.app.api.Answer>(left.state, "request", move t, { move w => w.answer({ move t => serve(move t) }) })
+    left.events.emit(.Answered { id, answer: match move made { .Ok(answer) => move answer, .Err(why) => .Failed { message: why.full() } } })
+    Witness.release(move left)
+}
+
+priv fn serve(move t: Task<Beside>) -> nz.app.api.Answer needs { Around } {
+    let Task { app, given, memories } = move t
+    let Beside { request, .. } = move given
+    let Memories { rest, vision } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
+    } {
+        let made = answer(app, move request)
+        App.release(move app)
+        made
+    }
+}

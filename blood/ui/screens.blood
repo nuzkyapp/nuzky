@@ -40,6 +40,7 @@ pub struct Screens {
     pub move_sweep: nz.ui.move_sweep.State = nz.ui.move_sweep.State {}
     pub names: nz.ui.names.State = nz.ui.names.State {}
     pub object: nz.ui.object.State = nz.ui.object.State {}
+    pub opening: nz.ui.opening.State = nz.ui.opening.State {}
     pub own_voice: nz.ui.own_voice.State = nz.ui.own_voice.State {}
     pub panel_captions: nz.ui.panel.captions.State = nz.ui.panel.captions.State {}
     pub panel_effects: nz.ui.panel.effects.State = nz.ui.panel.effects.State {}
@@ -57,6 +58,7 @@ pub struct Screens {
     pub preview: nz.ui.preview.State = nz.ui.preview.State {}
     pub preview_menus: nz.ui.preview.menus.State = nz.ui.preview.menus.State {}
     pub preview_window: nz.ui.preview_window.State = nz.ui.preview_window.State {}
+    pub quitting: nz.ui.quitting.State = nz.ui.quitting.State {}
     pub read_aloud: nz.ui.read_aloud.State = nz.ui.read_aloud.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
     pub reframe: nz.ui.reframe.State = nz.ui.reframe.State {}
@@ -114,6 +116,7 @@ pub enum Msg {
     MoveSweep(nz.ui.move_sweep.Msg)
     Names(nz.ui.names.Msg)
     Object(nz.ui.object.Msg)
+    Opening(nz.ui.opening.Msg)
     OwnVoice(nz.ui.own_voice.Msg)
     PanelCaptions(nz.ui.panel.captions.Msg)
     PanelEffects(nz.ui.panel.effects.Msg)
@@ -130,6 +133,7 @@ pub enum Msg {
     Plugins(nz.ui.plugins.Msg)
     Preview(nz.ui.preview.Msg)
     PreviewWindow(nz.ui.preview_window.Msg)
+    Quitting(nz.ui.quitting.Msg)
     ReadAloud(nz.ui.read_aloud.Msg)
     Recovery(nz.ui.recovery.Msg)
     Reframe(nz.ui.reframe.Msg)
@@ -186,6 +190,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .MoveSweep(own) => nz.ui.move_sweep.update(mut e, move own)
         .Names(own) => nz.ui.names.update(mut e, move own)
         .Object(own) => nz.ui.object.update(mut e, move own)
+        .Opening(own) => nz.ui.opening.update(mut e, move own)
         .OwnVoice(own) => nz.ui.own_voice.update(mut e, move own)
         .PanelCaptions(own) => nz.ui.panel.captions.update(mut e, move own)
         .PanelEffects(own) => nz.ui.panel.effects.update(mut e, move own)
@@ -202,6 +207,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Plugins(own) => nz.ui.plugins.update(mut e, move own)
         .Preview(own) => nz.ui.preview.update(mut e, move own)
         .PreviewWindow(own) => nz.ui.preview_window.update(mut e, move own)
+        .Quitting(own) => nz.ui.quitting.update(mut e, move own)
         .ReadAloud(own) => nz.ui.read_aloud.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
         .Reframe(own) => nz.ui.reframe.update(mut e, move own)
@@ -243,6 +249,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Models(own) => nz.ui.models.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
         .Object(own) => nz.ui.object.answered(mut e, move own, move answer)
+        .Opening(own) => nz.ui.opening.answered(mut e, move own, move answer)
         .OwnVoice(own) => nz.ui.own_voice.answered(mut e, move own, move answer)
         .PanelCaptions(own) => nz.ui.panel.captions.answered(mut e, move own, move answer)
         .PanelEffects(own) => nz.ui.panel.effects.answered(mut e, move own, move answer)
@@ -329,6 +336,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.mask_ui.heard(mut e, news)
     nz.ui.move_sweep.heard(mut e, news)
     nz.ui.object.heard(mut e, news)
+    nz.ui.opening.heard(mut e, news)
     nz.ui.own_voice.heard(mut e, news)
     nz.ui.panel.captions.heard(mut e, news)
     nz.ui.panel.filters.heard(mut e, news)
@@ -340,6 +348,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.plugins.heard(mut e, news)
     nz.ui.preview.heard(mut e, news)
     nz.ui.preview_window.heard(mut e, news)
+    nz.ui.quitting.heard(mut e, news)
     nz.ui.read_aloud.heard(mut e, news)
     nz.ui.reframe.heard(mut e, news)
     nz.ui.screen.heard(mut e, news)
@@ -412,6 +421,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.recovery.shows(e) { nz.ui.recovery.draw(e, mut u) }
             if nz.ui.split_sound.shows(e) { nz.ui.split_sound.draw(e, mut u) }
             if nz.ui.voice_question.shows(e) { nz.ui.voice_question.draw(e, mut u) }
+            if nz.ui.quitting.shows(e) { nz.ui.quitting.draw(e, mut u) }
         }
         .Frame => {
             if nz.ui.countdown.shows(e) { nz.ui.countdown.draw(e, mut u) }
@@ -463,7 +473,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 /// Whether anything shows in a place, so that the frame can leave it out.
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
-        .Dialog => nz.ui.recovery.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.voice_question.shows(e)
+        .Dialog => nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.voice_question.shows(e)
         .Frame => nz.ui.countdown.shows(e)
         .Inspector => nz.ui.inspector.shows(e)
         .Instead => nz.ui.voiceover.shows(e)

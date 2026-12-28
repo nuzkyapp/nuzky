@@ -191,14 +191,17 @@ uint64_t nz_sound_last(sound *s) { return atomic_load_explicit(&s->last_ns, memo
 uint64_t nz_sound_latency(sound *s) { return atomic_load_explicit(&s->latency_ns, memory_order_relaxed); }
 int32_t nz_sound_gone(sound *s) { return atomic_load(&s->gone); }
 
+void nz_sound_stop(sound *s) {
+    if (!s->unit) return;
+    AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &DEFAULT_OUTPUT, s->queue, s->listener);
+    dispatch_sync(s->queue, ^{});
+    dispatch_release(s->queue);
+    Block_release(s->listener);
+    unit_end(s->unit);
+    s->unit = NULL;
+}
+
 void nz_sound_close(sound *s) {
-    if (s->unit) {
-        AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &DEFAULT_OUTPUT, s->queue, s->listener);
-        dispatch_sync(s->queue, ^{});
-        dispatch_release(s->queue);
-        Block_release(s->listener);
-        unit_end(s->unit);
-    }
     free(s->ring.samples);
     free(s);
 }

@@ -1,0 +1,40 @@
+/// The preview in a window of its own, to move to another screen or show full screen. It shows the frames of the editor's
+/// preview, so both stay on the same frame; its keys go to the editor.
+namespace nz.shell
+
+/// The size the window first opens in.
+priv const FIRST_SIZE: (f64, f64) = (960.0, 600.0)
+
+/// Where the window was when it last closed, and its size, so it opens there again until Nuzky quits.
+@derive(Copy) struct Place { x: f64, y: f64, w: f64, h: f64 }
+
+/// Opens the window, or brings it forward when it is open.
+fn App.show_preview_window(a: App) needs { Native, nz.app.Native } {
+    let was = a.flags({ mut f => std.mem.replace(mut f.preview_window, true) })
+    if was && !a.driven { Native.show_preview() }
+    a.events.emit(.PreviewWindow { open: true })
+}
+
+/// Lets the window go; frames are then drawn for the editor's preview alone again.
+fn App.close_preview_window(a: App) needs { Native, nz.app.Native } {
+    let was = a.flags({ mut f => { f.preview_placed = false; std.mem.replace(mut f.preview_window, false) } })
+    if !was { return }
+    if a.driven { a.after_preview_window(); return }
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    let (w, h) = FIRST_SIZE
+    if Native.preview_place(mut x, mut y, mut w, mut h) { a.flags({ mut f => { f.preview_place = .Some(Place { x, y, w, h }) } }) }
+    a.after_preview_window()
+}
+
+priv fn App.after_preview_window(a: App) needs { nz.app.Native } {
+    a.tell_player(.WindowBox(.None))
+    a.events.emit(.PreviewWindow { open: false })
+}
+
+fn App.preview_window_boot(a: App) -> nz.app.api.PreviewWindowBoot needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    let (transport, engine_error) = a.playing()
+    .{ preview_url: "", transport, engine_error, project: shape(a.project()?) }
+}
+
+/// The size the preview window opens in.
+fn App.preview_size(a: App) -> (f64, f64) { if a.flags({ mut f => f.preview_place }) is .Some(p) { (p.w, p.h) } else { FIRST_SIZE } }
