@@ -46,7 +46,7 @@ pub fn open(mut e: nz.ui.Editor, text: str = "") {
     e.screens.launcher = State { agent: move agent, turn: e.screens.launcher.turn + 1 }
     nz.ui.said.clear(mut e, .Launcher)
     nz.ui.projects.refresh(mut e)
-    e.cmds.send(nz.ui.plugins.me(.Load))
+    nz.ui.plugins.load(mut e)
     e.cmds.focus("palette-search")
     if text != "" { typed(mut e, text) }
 }

@@ -90,8 +90,6 @@ pub enum Act {
     /// Video, Reels or Cover, where the project has it.
     Deliver { what: Deliverable }
     ReportBug
-    /// Turns the camera's motion ("stabilize") or enhancing ("enhance") of the clips of this file off, which stops the work.
-    StopPreparing { kind: str, path: str }
     /// Sends the report of the crash the last run ended with.
     SendReport
     /// The export dialog, with what went wrong.
@@ -221,7 +219,6 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .Deliver { what } => if e.deliverable_blocker(what) is .None { e.deliverable = what }
         .ReportBug => e.reporting = true
         .SendReport => { e.crash_report = false; e.cmds.retract("crash"); e.ask_app(.SendReport { description: "" }, .Inner(.ReportSent)) }
-        .StopPreparing { kind, path } => e.stop_preparing(kind, [path])
         .ShowExport => e.exports.open = true
         .Ask { request } => e.ask_app(request.take(), .Inner(.Quiet))
     }
