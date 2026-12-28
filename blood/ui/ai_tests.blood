@@ -44,12 +44,17 @@ fn last(t: nz.ui.rig.Test) -> Sent {
     Sent { chat: "", text: "(nothing sent)", model: .None, effort: .None, context: nz.app.agent_panel.PromptContext { selection: .None, playhead_us: .None, frame: false, style: false, thumbnail: false, task: .None, attachments: [] }, team: .None, agent: .Claude }
 }
 
+/// Has the window take the waits that news of the shell asked for, as the app does, and is no press or key of a person.
+fn nothing_by_hand() -> nz.ui.Msg { nz.ui.agent_cursor.me(.Gone { serial: 0 }) }
+
 /// Lets time pass until it holds of the editor, without waiting for what moves by itself to end; whether it came to that.
 fn until(mut t: nz.ui.rig.Test, ms: u64, ready: fn(nz.ui.Editor) -> bool) -> bool needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
     let end = std.sys.Clock.now() + ms * 1_000_000
     while std.sys.Clock.now() < end {
         t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        let news = !t.backend.events.is_empty() || t.d.state.is_asking()
         t.backend.serve(mut t.d.state)
+        if news { t.d.stage.give(nothing_by_hand()) }
         t.d.turn()
         if ready(t.d.state) { return true }
         std.sys.Clock.sleep(std.time.millis(4))
