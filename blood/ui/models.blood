@@ -14,6 +14,12 @@ pub fn effort_label(effort: str) -> str {
     "${nz.unicode.to_uppercase(effort[0..first])}${effort[first..effort.len()]}"
 }
 
+/// The name as the control of the effort has it.
+pub fn effort_short(effort: str) -> str { for (id, _, short, _) in EFFORTS { if id == effort { return short.clone() } }; effort_label(effort) }
+
+/// What the level is for.
+pub fn effort_hint(effort: str) -> str { for (id, _, _, hint) in EFFORTS { if id == effort { return hint.clone() } }; "${effort_label(effort)} effort." }
+
 /// None sends none, so the agent's own default applies.
 @derive(Eq, Show) pub struct Choice { pub model: Option<str> = .None, pub effort: Option<str> = .None }
 
@@ -82,6 +88,9 @@ pub fn resolved(e: nz.ui.Editor, agent: nz.agent.AgentId) -> Resolved {
 
 /// The agent's models, None while they are not loaded.
 pub fn of(e: nz.ui.Editor, agent: nz.agent.AgentId) -> Option<Vec<nz.account.chatgpt.Model>> { for l in e.screens.models.lists { if l.0 == agent { return .Some(l.1.clone()) } }; .None }
+
+/// Why the agent's models did not load.
+pub fn failure(e: nz.ui.Editor, agent: nz.agent.AgentId) -> Option<str> { for l in e.screens.models.errors { if l.0 == agent { return .Some(l.1.clone()) } }; .None }
 
 /// ChatGPT signed out: its list belonged to the account.
 pub fn forget_chatgpt(mut e: nz.ui.Editor) { e.screens.models.chatgpt_for = .None; drop(mut e, .ChatGpt) }

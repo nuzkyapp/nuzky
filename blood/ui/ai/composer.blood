@@ -1,0 +1,276 @@
+/// The field to write in: the chips of what goes with the message, what still runs, the words, and the row with the model, the
+/// agents, Stop and Send.
+namespace nz.ui.ai
+
+priv const INNER: f32 = 12.0
+
+fn composer(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let demo = is_demo(e, about)
+    let agent = nz.ui.agent.picked(e)
+    let plan = agent is .ChatGpt && nz.ui.chatgpt.plan_ready(e)
+    let w = r.w - INNER * 2.0
+    u.col("composer", w: .Fill, pad: nz.ui.kit.Edges { left: INNER, right: INNER, top: 4.0, bottom: 12.0 }) { mut u =>
+        if e.ai_run is .Some(run) && !nz.ui.agent.is_busy(e) { other_run(run, mut u) }
+        if plan && !demo { using_plan(mut u) }
+        u.col("ai-box", w: .Fill, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.08), gap: 10.0, pad: nz.ui.kit.Edges { top: 11.0, right: 11.0, bottom: 9.0, left: 13.0 }) { mut u =>
+            if about is .Style { u.row("about", h: .Px(22.0), radius: 6.0, gap: 6.0, align: .Center, fill: nz.ui.kit.white(0.08), pad: nz.ui.kit.pad(8.0, 0.0)) { mut u => u.icon(nz.ui.icons.SCISSORS, size: 12.0, ink: nz.ui.kit.MUTED); u.label("Your style", size: 12.0) }; u.tip("Messages here are about your style, for all your videos") }
+            if !demo { chips(e, about, w - 24.0, mut u) }
+            cover_models(e, about, mut u)
+            left_running(e, mut u)
+            field(e, about, demo, plan, mut u)
+            tools(e, about, demo, plan, w - 24.0, mut u)
+        }
+    }
+}
+
+/// An agent outside the panel, such as one in a terminal, is editing: the panel waits, and Stop in the timeline stops it.
+priv fn other_run(label: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let shown = if label.starts_with(nz.ui.PLUGIN_RUN) { "${label[nz.ui.PLUGIN_RUN.len()..label.len()]}" } else { label.clone() }
+    u.col("other-run", w: .Fill, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u =>
+        u.row("card", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+            u.col("sign", w: .Px(20.0)) { mut u => u.icon(nz.ui.icons.INFO, size: 16.0, ink: nz.ui.kit.ACCENT) }
+            u.col("told", w: .Fill) { mut u =>
+                u.label("Another agent is editing.", weight: .Semibold, line: 18.0, fit: .Wrap)
+                u.label("$shown. Wait until it finishes, or stop it with Stop in the timeline.", size: 12.0, line: 18.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+            }
+        }
+    }
+}
+
+priv fn using_plan(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.row("plan", h: .Px(21.0), gap: 6.0, align: .Start, pad: nz.ui.kit.Edges { left: 4.0, right: 4.0 }) { mut u =>
+        u.row("words", h: .Px(15.0), gap: 6.0, align: .Center) { mut u =>
+            nz.ui.marks.mark(mut u, .ChatGpt, 12.0, nz.ui.kit.MUTED)
+            u.label("Using ChatGPT plan", size: 12.0, ink: nz.ui.kit.MUTED)
+            u.label("·", size: 12.0, ink: nz.ui.kit.MUTED)
+            u.press("manage-usage", "Manage usage", nz.ui.kit.Lay { h: .Px(15.0) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Review and limit what Nuzky uses, in ChatGPT's settings" }, me(.Web { page: .ChatGptUsage })) { mut u => u.words("Manage usage", nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.ACCENT, hover: .Some(nz.ui.kit.ACCENT_LIGHT) }) }
+        }
+    }
+}
+
+/// A thing that goes with the message, with × to leave it out.
+priv struct Chip { key: str, icon: nz.ui.kit.Icon, size: f32 = 12.0, picture: str = "", text: str, tail: str = "", tip: str = "", tabular: bool = false, says: str, does: nz.ui.Msg, off: Option<str> = .None, loading: bool = false }
+
+priv const CHIP: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.SECONDARY }
+
+priv fn dont(what: str) -> str { "Don't send $what" }
+
+priv fn chips_of(e: nz.ui.Editor, about: nz.ui.agent.About) -> Vec<Chip> {
+    let s: view nz.ui.agent.State = e.screens.agent
+    let of_project = about is .Project
+    let out: Vec<Chip> = []
+    for i in 0..s.attachments.len() {
+        let a: view nz.app.attachments.Attachment = s.attachments[i]
+        out.push(Chip { key: "attachment-$i", icon: if a.kind is .Video { nz.ui.icons.FILM } else { nz.ui.icons.IMAGE }, picture: if a.preview is .Some(_) { preview_of(a) } else { "" }, text: a.name.clone(), tip: a.name.clone(), says: dont(a.name), does: nz.ui.agent.me(.Detach { path: a.path.clone() }) })
+    }
+    if s.attaching > 0 { out.push(Chip { key: "adding", icon: nz.ui.icons.LOADER_2, text: "Adding…", says: "", does: .Do(.Nothing), loading: true }) }
+    if !of_project { return out }
+    let .Some(p) = e.project() else { return out }
+    if p.template is .Some(t) {
+        let stop = "Stop cutting like ${t.name} in this project"
+        out.push(Chip { key: "template", icon: nz.ui.icons.CLAPPERBOARD, text: "Like ${t.name}", tip: "The AI follows ${t.name} here: ${std.text.join(t.summaries, "; ")}", says: stop, does: nz.ui.agent.me(.StopUsing { name: t.name.clone() }), off: e.lock() })
+    }
+    if s.thumbnail { out.push(Chip { key: "thumbnail", icon: nz.ui.icons.IMAGE, text: "Make a thumbnail", says: dont("Make a thumbnail"), does: nz.ui.agent.me(.Thumbnail { on: false }) }) }
+    let n = e.selection.len()
+    if n > 0 && !s.drop_selection {
+        let (text, tail, tip) = ("$n clips", "", "")
+        let (from, to, found): (i64, i64, u64) = (std.i64.MAX, 0, 0)
+        for id in e.selection { if p.clip(id) is .Some(c) { found += 1; from = std.num.min(from, c.start_us); to = std.num.max(to, c.end_us()); if n == 1 { text = nz.ui.agent.clip_name(p, c); tip = text.clone() } } }
+        if n > 1 && found > 0 { tail = "· ${nz.ui.time.format_time(from, false)}–${nz.ui.time.format_time(to, false)}" }
+        out.push(Chip { key: "selection", icon: nz.ui.icons.FILM, size: 11.0, text, tail, tip, says: dont("the selected clips"), does: nz.ui.agent.me(.DropSelection) })
+    }
+    // Whole seconds while playing.
+    let at = nz.ui.time.format_time(e.time_us, !e.playing)
+    if s.frame && nz.ui.agent.sees_pictures(nz.ui.agent.picked(e)) { out.push(Chip { key: "frame", icon: nz.ui.icons.IMAGE, size: 11.0, text: "Frame $at", tabular: true, says: dont("the frame"), does: nz.ui.agent.me(.Frame { on: false }) }) }
+    else if !s.drop_playhead { out.push(Chip { key: "playhead", icon: nz.ui.icons.LOCATE_FIXED, size: 11.0, text: at, tabular: true, says: dont("the playhead"), does: nz.ui.agent.me(.DropPlayhead) }) }
+    out
+}
+
+/// The most a name in a chip takes.
+priv const NAME_MOST: f32 = 160.0
+
+priv fn chips(e: nz.ui.Editor, about: nz.ui.agent.About, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let all = chips_of(e, about)
+    if all.is_empty() { return }
+    let rows: Vec<Vec<u64>> = [[]]
+    let x: f32 = 0.0
+    for i in 0..all.len() {
+        let c: view Chip = all[i]
+        let long = 7.0 + (if c.picture != "" { 16.0 } else { c.size }) + 5.0 + std.num.min<f32>(NAME_MOST, u.width_of(c.text, nz.ui.kit.Type { tabular: c.tabular, ..CHIP })) + (if c.tail == "" { 0.0 } else { 5.0 + u.width_of(c.tail, nz.ui.kit.Type { tabular: true, ..CHIP }) }) + 22.0
+        if x > 0.0 && x + long > w { rows.push([]); x = 0.0 }
+        let k = rows.len() - 1
+        rows[k].push(i)
+        x += long + 6.0
+    }
+    let tall = rows.len().to_f32() * 28.0 - 6.0
+    let body = nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.min<f32>(76.0, tall)), gap: 6.0 }
+    u.scroll("chips", body, false) { mut u => for k in 0..rows.len() { u.row("chips-$k", w: .Fill, gap: 6.0) { mut u => for i in rows[k] { chip(all[i], mut u) } } } }
+}
+
+priv fn chip(c: Chip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.row("chip-${c.key}", h: .Px(22.0), radius: 6.0, gap: 5.0, align: .Center, fill: nz.ui.kit.white(0.08), pad: nz.ui.kit.Edges { left: if c.loading { 8.0 } else { 7.0 }, right: if c.loading { 8.0 } else { 0.0 } }) { mut u =>
+        if c.loading { u.spinner(12.0, nz.ui.kit.MUTED); u.label(c.text, size: 12.0, ink: nz.ui.kit.MUTED); return }
+        if c.picture != "" { u.stack("shot", w: .Px(16.0), h: .Px(16.0), radius: 3.0, clip: true) { mut u => u.cropped("picture", c.picture, 16.0, 16.0) } } else { u.icon(c.icon, size: c.size, ink: nz.ui.kit.MUTED) }
+        u.label(c.text, nz.ui.kit.Type { tabular: c.tabular, max_w: NAME_MOST, ..CHIP })
+        u.tip(c.tip)
+        if c.tail != "" { u.label(c.tail, nz.ui.kit.Type { tabular: true, ink: nz.ui.kit.TERTIARY, ..CHIP }) }
+        let key = "drop-${c.key}"
+        let ink = if c.off is .None && u.is_over(key) { nz.ui.kit.FG } else { nz.ui.kit.TERTIARY }
+        u.press(key, c.says, nz.ui.kit.Lay { w: .Px(17.0), h: .Px(22.0), align: .Center, dim: if c.off is .Some(_) { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: c.says.clone(), off: c.off.clone(), ring: -2.0, ring_radius: .Some(4.0) }, c.does.clone()) { mut u => u.icon(nz.ui.icons.X, size: 11.0, ink: ink) }
+    }
+}
+
+/// Make a thumbnail needs the cover models first.
+priv fn cover_models(e: nz.ui.Editor, about: nz.ui.agent.About, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(m) = e.screens.vision_models.cover else { return }
+    if nz.ui.agent.is_busy(e) || !e.screens.agent.thumbnail || !(about is .Project) || m.downloaded || m.unavailable is .Some(_) { return }
+    let ink = nz.ui.kit.FG.fade(0.85)
+    u.row("cover-models", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        if nz.ui.vision_models.download(e, .Cover) is .Some(job) {
+            u.spinner(13.0)
+            u.label("Downloading cover models ${nz.ui.time.round(job.progress.to_f64() * 100.0)}%", size: 12.0, ink: ink, tabular: true, fit: .Cut)
+            u.button("stop-cover-models", "Stop", me(.StopDownload { job: job.id.clone() }), h: 24.0, size: 12.0, side: .Some(8.0))
+        } else {
+            u.label("Needs the cover models first (${m.size_mb} MB, once).", size: 12.0, ink: ink, fit: .Wrap)
+            u.button("get-cover-models", "Download", me(.CoverModels), h: 24.0, size: 12.0, side: .Some(8.0))
+        }
+    }
+}
+
+/// What the agent left running when its turn ended, or why it failed since.
+priv fn left_running(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if nz.ui.agent.is_busy(e) { return }
+    let (running, first, failed, stopping): (u64, str, str, bool) = (0, "", "", true)
+    for j in e.screens.agent.jobs {
+        if j.status == "running" { if running == 0 { first = nz.ui.agent.job_text(j) }; running += 1; if !j.cancelling { stopping = false } }
+        if j.status == "failed" && failed == "" { failed = nz.ui.agent.job_text(j) }
+    }
+    if running == 0 && failed == "" { return }
+    u.row("agent-jobs", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        let ink = nz.ui.kit.FG.fade(0.85)
+        if running > 0 {
+            u.spinner(13.0)
+            u.label("$first${if running > 1 { " · ${running - 1} more" } else { "" }}", size: 12.0, ink: ink, tabular: true, fit: .Cut)
+            u.button("stop-jobs", "Stop", nz.ui.agent.me(.Stop), h: 24.0, size: 12.0, side: .Some(8.0), off: if stopping { .Some("Stopping…") } else { .None }, tip: "Stop what the agent started. It can start it again when you ask.")
+        } else {
+            u.icon(nz.ui.icons.ALERT_CIRCLE, size: 13.0, ink: nz.ui.kit.DANGER)
+            u.label(failed, size: 12.0, ink: ink, fit: .Cut)
+            u.tip(failed)
+        }
+    }
+}
+
+/// How many agents work on the message now, 0 for one.
+fn several(e: nz.ui.Editor) -> u64 { if working_team(e) is .Some(i) { if e.screens.agent.items[i] is .Team(t) { return t.members.len() } }; 0 }
+
+priv fn hint(e: nz.ui.Editor, about: nz.ui.agent.About, demo: bool, plan: bool) -> str {
+    let s: view nz.ui.agent.State = e.screens.agent
+    let busy = nz.ui.agent.is_busy(e)
+    let agent = nz.ui.agent.picked(e)
+    let name = nz.ui.agent.name(e, agent)
+    let team = several(e)
+    if demo { return if busy { "" } else { "After the tour, ask your own AI here" } }
+    if team > 0 { return "Tell all $team agents more…" }
+    if busy { return "Tell $name more while it works…" }
+    if nz.ui.agent.blocked(e, s.thumbnail) == .Some("Start a new chat to send this") { return "$name can't continue this chat" }
+    if s.past is .Some(_) && about is .Project { return "Continue with $name" }
+    if agent is .ChatGpt && !plan { return "Sign in to ChatGPT to start" }
+    if s.thumbnail && about is .Project { return "Add a note, e.g. the hook (optional)" }
+    if about is .Style { return "What should change in how you edit?" }
+    if s.items.is_empty() { "Ask $name to edit…" } else { "Ask for another change…" }
+}
+
+priv fn field(e: nz.ui.Editor, about: nz.ui.agent.About, demo: bool, plan: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key(.Enter, me(.Submit { about })), nz.ui.kit.on_cmd(.Char { ch: 118 }, nz.ui.agent.me(.Paste))]
+    let name = if demo { "Request to the AI demo" } else { "Message to ${nz.ui.agent.name(e, nz.ui.agent.picked(e))}" }
+    let clear = nz.ui.kit.CLEAR
+    u.text_area("ai-field", name, e.screens.agent.draft, nz.ui.kit.AreaLook { hint: hint(e, about, demo, plan), line: 19.0, most: 8, pad: nz.ui.kit.Edges {}, fill: clear, line_ink: clear, radius: 0.0, still: true, read_only: demo }, keys) { text => nz.ui.agent.me(.Type { text: text.clone() }) }
+}
+
+/// The row under the words: attach, the frame, the model and the agents while it rests, how long it works, Stop and Send.
+priv fn tools(e: nz.ui.Editor, about: nz.ui.agent.About, demo: bool, plan: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.agent.State = e.screens.agent
+    let agent = nz.ui.agent.picked(e)
+    let name = nz.ui.agent.name(e, agent)
+    let sees = nz.ui.agent.sees_pictures(agent)
+    let busy = nz.ui.agent.is_busy(e)
+    let ready = plan || !(agent is .ChatGpt) && nz.ui.agent.is_installed(e, agent)
+    let blocked: Option<str> = if demo { nz.ui.demo.blocked(e) } else if busy { nz.ui.agent.steer_blocked(e) } else { nz.ui.agent.blocked(e, s.thumbnail) }
+    let typed = s.draft.trim() != "" || s.attachments.len() > 0
+    u.row("ai-tools", w: .Fill, h: .Px(28.0), gap: 2.0, align: .Center) { mut u =>
+        let room = w
+        if !demo { u.icon_button("ai-attach", if sees { "Attach pictures or videos. You can also paste them into the field." } else { "$name can't see pictures here" }, nz.ui.icons.PLUS, nz.ui.agent.me(.AttachFiles), box: 28.0, size: 15.0, quiet: true, off: !sees); room -= 30.0 }
+        if about is .Project && !demo {
+            let on = s.frame && sees
+            let says = if !sees { "$name can't see the frame here" } else if s.frame { "Don't show the agent the frame at the playhead" } else { "Show the agent the frame at the playhead" }
+            if on {
+                u.press("ai-frame", says, nz.ui.kit.Lay { h: .Px(28.0), radius: 8.0, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: nz.ui.kit.ACCENT.fade(0.18) }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(true), tip: says.clone() }, nz.ui.agent.me(.Frame { on: false })) { mut u =>
+                    u.icon(nz.ui.icons.IMAGE, size: 15.0, ink: nz.ui.kit.ACCENT)
+                    u.words("Frame", nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT })
+                }
+                room -= 76.0
+            } else { u.icon_button("ai-frame", says, nz.ui.icons.IMAGE, nz.ui.agent.me(.Frame { on: true }), box: 28.0, size: 15.0, quiet: true, off: !sees, on: .Some(false)); room -= 30.0 }
+        }
+        if ready && !busy && !demo {
+            let team = about is .Project
+            let why = if e.screens.ai.why is .Some(text) { std.num.min<f32>(120.0, u.width_of(text, size: 12.0) + 10.0) } else { 0.0 }
+            model_button(e, room - 32.0 - (if team { 42.0 } else { 0.0 }) - why, mut u)
+            if team { team_button(e, mut u) }
+        }
+        if e.screens.ai.why is .Some(text) { u.row("why-row", w: .Fill, justify: .End, pad: nz.ui.kit.Edges { left: 6.0, right: 8.0 }) { mut u => u.label(text, size: 12.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Cut, side: .Right) } }
+        else {
+            u.space()
+            let asks = about is .Project && e.questions.any { q => !(q.kind is .Speech) }
+            if busy && !asks {
+                u.row("ai-working", gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u =>
+                    u.spinner(13.0, nz.ui.kit.TERTIARY)
+                    u.label(if s.status is .Stopping { "Stopping…" } else { "Working · ${nz.ui.time.elapsed(s.started_ms, e.now_ms)}" }, size: 12.0, weight: .Medium, ink: nz.ui.kit.TERTIARY, tabular: true)
+                }
+            }
+        }
+        if busy {
+            let team = several(e)
+            let tip = if team > 0 { "Stop all agents. What they did so far stays, and Undo takes it back." } else { "Stop the agent. What it did so far stays, and Undo takes it back." }
+            stop_button(e, if team > 0 { "Stop all" } else { "Stop" }, tip, demo, mut u)
+        }
+        if !busy || typed {
+            let how = if !busy { "Send (Enter)" } else if agent is .Codex | .Opencode { "Send now (Enter). $name stops its current step and goes on with this, or answers it next when it has not started yet" } else { "Send now (Enter). $name takes it after its current step" }
+            let empty = !typed && !(s.thumbnail && !busy)
+            let off: Option<str> = if blocked is .Some(_) { blocked } else if empty { .Some("Type a message first") } else { .None }
+            send_button(if busy { "Send now" } else { "Send" }, how, off, about, mut u)
+        }
+    }
+}
+
+priv fn stop_button(e: nz.ui.Editor, label: str, tip: str, demo: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let stopping = e.screens.agent.status is .Stopping
+    let over = !stopping && u.is_over("ai-stop")
+    u.press("ai-stop", label, nz.ui.kit.Lay { h: .Px(28.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(11.0, 0.0), fill: nz.ui.kit.white(if over { 0.14 } else { 0.09 }), dim: if stopping { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone(), off: if stopping { .Some("Stopping…") } else { .None } }, if demo { nz.ui.demo.me(.Stop) } else { nz.ui.agent.me(.Stop) }) { mut u =>
+        u.icon(nz.ui.icons.SQUARE, size: 10.0)
+        u.words(label, nz.ui.kit.Type { size: 12.0, weight: .Semibold })
+    }
+}
+
+priv fn send_button(name: str, tip: str, off: Option<str>, about: nz.ui.agent.About, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let dead = off is .Some(_)
+    let over = !dead && u.is_over("ai-send")
+    let fill = if dead { nz.ui.kit.white(0.08) } else if over { nz.ui.kit.Ink { rgb: 0x0064c8 } } else { nz.ui.kit.ACCENT_STRONG }
+    u.press("ai-send", name, nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill }, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone(), off: off.clone() }, me(.Submit { about })) { mut u => u.icon(nz.ui.icons.ARROW_UP, size: 15.0, ink: if dead { nz.ui.kit.TERTIARY } else { nz.ui.kit.white(1.0) }) }
+}
+
+/// The agent, model and effort the panel sends with, at most `most` wide: a long model name gives way first.
+priv fn model_button(e: nz.ui.Editor, most: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let agent = nz.ui.agent.picked(e)
+    let with = nz.ui.models.resolved(e, agent)
+    let called = nz.ui.ai.menus.model_name(e)
+    let effort = if with.effort is .Some(x) { nz.ui.models.effort_short(x) } else { "" }
+    let open = nz.ui.ai.menus.is_open(e, .Model)
+    let lit = open || u.is_over("ai-model")
+    let small = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.SECONDARY }
+    let rest = 16.0 + 6.0 + 13.0 + (if effort == "" { 0.0 } else { 15.0 + u.width_of(effort, small) })
+    u.press("ai-model", "Model: $called${if with.effort is .Some(x) { ", effort: ${nz.ui.models.effort_label(x)}" } else { "" }}", nz.ui.kit.Lay { h: .Px(28.0), radius: 8.0, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Choose the agent, model and effort", value: if open { "expanded" } else { "has a menu" } }, nz.ui.ai.menus.me(.Toggle { which: .Model })) { mut u =>
+        u.words(called, nz.ui.kit.Type { max_w: std.num.max<f32>(24.0, most - rest), ..small })
+        if effort != "" { u.shape("dot", w: .Px(3.0), h: .Px(3.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.SUBTLE); u.words(effort, small) }
+        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: nz.ui.kit.TERTIARY)
+    }
+}

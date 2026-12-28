@@ -60,8 +60,10 @@ nz_bytes *nz_machine_real_path(const char *path, int32_t *error) {
   return out;
 }
 
-/* The home folder the system has for the person. */
+/* The person's home folder: HOME, as dirs::home_dir reads it, else the one the system has for them. */
 nz_bytes *nz_machine_home(void) {
+  const char *set = getenv("HOME");
+  if (set && *set) return nz_bytes_of(set, strlen(set));
   char text[4096];
   struct passwd entry, *found = NULL;
   if (getpwuid_r(getuid(), &entry, text, sizeof text, &found) || !found || !found->pw_dir) return NULL;

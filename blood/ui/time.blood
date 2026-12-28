@@ -142,6 +142,19 @@ pub fn when(ms: i64, now: i64, zone: Zone) -> str {
     if zone.day(ms) == zone.day(now) { time } else { "${at.date.day.to_u64()} ${month_name(at.date.month)} $time" }
 }
 
+/// The time of day with seconds: 09:15:02.
+pub fn clock_time(ms: i64, zone: Zone) -> str {
+    let t = zone.local(ms).time
+    let h = t.hour.to_i64()
+    "${two(if zone.twelve_hours { if h % 12 == 0 { 12 } else { h % 12 } } else { h })}:${two(t.minute.to_i64())}:${two(t.second.to_i64())}${if zone.twelve_hours { if h < 12 { " AM" } else { " PM" } } else { "" }}"
+}
+
+/// "Today 10:42", "Yesterday 21:47", "Monday 09:15", "Sep 28 18:02".
+pub fn day_and_time(ms: i64, now: i64, zone: Zone) -> str {
+    let day = if days_ago(ms, now, zone) <= 0 { "Today" } else { when_label(ms, now, zone) }
+    "$day ${when(ms, ms, zone)}"
+}
+
 /// How many midnights lie between `ms` and `now`: 0 today, 1 yesterday.
 pub fn days_ago(ms: i64, now: i64, zone: Zone) -> i64 { zone.day(now) - zone.day(ms) }
 

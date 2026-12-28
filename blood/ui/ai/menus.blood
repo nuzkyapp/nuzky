@@ -1,0 +1,311 @@
+/// The menus of the AI panel: where it sits, the agent, the model with its effort, and how many agents work on a message.
+namespace nz.ui.ai.menus
+
+pub const PLACE: nz.ui.Place = .Over
+pub const ORDER: i64 = 5
+
+@derive(Copy, Eq, Show) pub enum Which { Place, Agent, Model, Team }
+
+pub struct State { open: Option<Which> = .None }
+
+pub enum Msg {
+    Toggle { which: Which }
+    Close
+    Put { mode: nz.ui.dock.Mode }
+    /// `stays`: the menu of the model stays open to pick one of the agent's.
+    Agent { agent: nz.agent.AgentId, stays: bool }
+    Account
+    Connect
+    /// Puts the keyboard on another part of the menu.
+    Go { key: str }
+    /// Scrolls the models so that the chosen one stands in the middle.
+    Center
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.AiMenus(m)) }
+
+pub fn is_open(e: nz.ui.Editor, which: Which) -> bool { e.screens.ai_menus.open == .Some(which) }
+
+pub fn toggle(mut e: nz.ui.Editor, which: Which) {
+    if is_open(e, which) { e.screens.ai_menus.open = .None; return }
+    e.screens.ai_menus.open = .Some(which)
+    if which is .Model { e.cmds.after(20, me(.Center)) }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.ai_menus.open is .Some(_) && e.page is .Editor && nz.ui.dock.layout(e).open }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Toggle { which } => toggle(mut e, which)
+        .Close => e.screens.ai_menus.open = .None
+        .Put { mode } => { e.screens.ai_menus.open = .None; nz.ui.dock.update(mut e, .Choose { mode }) }
+        .Agent { agent, stays } => {
+            let ready = !(agent is .ChatGpt) || nz.ui.chatgpt.plan_ready(e)
+            nz.ui.agent.update(mut e, .Pick { agent })
+            if stays && ready { e.cmds.after(20, me(.Center)) } else { e.screens.ai_menus.open = .None }
+        }
+        .Account => { e.screens.ai_menus.open = .None; nz.ui.chatgpt.open(mut e) }
+        .Connect => { e.screens.ai_menus.open = .None; e.settings.show(mut e.stored, .Some(.Ai), .Some("agents")) }
+        .Go { key } => e.cmds.focus(key)
+        .Center => if is_open(e, .Model) { let (y, h) = chosen_at(e); e.cmds.scroll("model-list", std.num.max<f32>(0.0, y - (list_h(e) - h) * 0.5)) }
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened | .WentHome | .AgentDone { e.screens.ai_menus.open = .None } }
+
+priv const ROW: f32 = 32.0
+
+/// A row of a menu, 32 high unless it has a second line; `on`: whether it is the one of several that holds.
+@inline
+priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, on: Option<bool>, off: Option<str>, tall: bool, move keys: Vec<nz.ui.kit.Key<nz.ui.Msg>>, move msg: nz.ui.Msg, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let dead = off is .Some(_)
+    let over = !dead && (u.is_over(key) || u.has_focus(key))
+    let home = on == .Some(true)
+    u.press(key, name, nz.ui.kit.Lay { w: .Fill, h: if tall { .Hug } else { .Px(ROW) }, radius: 6.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .MenuItem, on, off: off.clone(), space: true, keys, group: u.child_group("rows"), home, ring: -2.0 }, move msg) { mut u =>
+        u.row("check", w: .Px(16.0), justify: .Center) { mut u => if on == .Some(true) { u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.ACCENT) } }
+        body(mut u)
+    }
+}
+
+priv fn between(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str) { u.row(key, w: .Fill, h: .Px(9.0), pad: nz.ui.kit.pad(6.0, 4.0)) { mut u => u.shape("", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.08)) } }
+
+priv const TEXT: nz.ui.kit.Type = nz.ui.kit.Type {}
+priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(which) = e.screens.ai_menus.open else { return }
+    match which {
+        .Place => places(e, mut u)
+        .Agent => agents(e, mut u)
+        .Model => models(e, mut u)
+        .Team => team(e, mut u)
+    }
+}
+
+priv fn spec(w: f32, focus: str) -> nz.ui.kit.PopoverSpec { nz.ui.kit.PopoverSpec { w, pad: nz.ui.kit.pad(4.0, 4.0), gap: 8.0, menu: true, focus: focus.clone() } }
+
+priv const MODES: [(nz.ui.dock.Mode, str); 4] = [(.Right, "dock-right"), (.Left, "dock-left"), (.Inspector, "dock-inspector"), (.Float, "dock-float")]
+
+priv fn places(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let d = nz.ui.dock.layout(e)
+    let focus = ""
+    for (m, key) in MODES { if m == d.mode { focus = key.clone() } }
+    u.popover("dock-menu", "Panel place", "ai-grip", me(.Close), spec(288.0, focus)) { mut u =>
+        let ids: Vec<str> = [k.clone() for (_, k) in MODES]
+        for i in 0..MODES.len() {
+            let (mode, key) = MODES[i].clone()
+            let off: Option<str> = if mode is .Left | .Right && !d.side_fits { .Some(nz.ui.dock.TOO_NARROW) } else { .None }
+            let keys = u.list_keys(ids, i, true) { _to => Option<nz.ui.Msg>.None }
+            row(mut u, key, mode.label(), .Some(mode == d.mode), off.clone(), false, move keys, me(.Put { mode })) { mut u => u.words(mode.label(), nz.ui.kit.Type { ink: if off is .Some(_) { nz.ui.kit.MUTED } else { nz.ui.kit.FG }, ..TEXT }) }
+        }
+    }
+}
+
+priv fn agents(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now = nz.ui.agent.picked(e)
+    let busy = nz.ui.agent.is_busy(e)
+    let shared = nz.ui.dock.is_shared(e)
+    let wait = "Wait for the answer, or stop it"
+    let all: Vec<(nz.agent.AgentId, str, Option<str>)> = []
+    if e.screens.agent.agents is .Some(list) { for a in list {
+        let there = a.path is .Some(_)
+        let note = if there { a.version.clone() ?? "Installed" } else if e.allow_programs is .Some(_) { "Kept out by Flatpak" } else { "Not installed" }
+        all.push((a.id, note, if !there { .Some(nz.ui.agent.missing(e, a.id)) } else if busy { .Some(wait.clone()) } else { .None }))
+    } }
+    let known = e.screens.chatgpt.status is .Some(_)
+    all.push((.ChatGpt, if nz.ui.chatgpt.plan_ready(e) { "Signed in" } else if nz.ui.chatgpt.is_signed_in(e) { "Plan not allowed" } else if known { "Not signed in" } else { "" }, if busy { .Some(wait.clone()) } else { .None }))
+    let ids: Vec<str> = ["agent-${a.0.name()}" for a in all]
+    ids.push("agent-account")
+    ids.push("agent-connect")
+    let n = all.len()
+    u.popover("agent-menu", "Agent", if shared { "column-ai" } else { "ai-agent" }, me(.Close), spec(288.0, "agent-${now.name()}")) { mut u =>
+        for i in 0..n {
+            let (id, note, off) = all[i].clone()
+            let name = nz.ui.agent.name(e, id)
+            let keys = u.list_keys(ids, i, true) { _to => Option<nz.ui.Msg>.None }
+            row(mut u, ids[i], "$name $note", .Some(id == now), off.clone(), false, move keys, me(.Agent { agent: id, stays: false })) { mut u =>
+                nz.ui.ai.mark(mut u, id)
+                u.words(name, nz.ui.kit.Type { fit: .Cut, ink: if off is .Some(_) { nz.ui.kit.MUTED } else { nz.ui.kit.FG }, ..TEXT })
+                u.words(note, SMALL)
+            }
+        }
+        between(mut u, "line")
+        let first = u.list_keys(ids, n, true) { _to => Option<nz.ui.Msg>.None }
+        row(mut u, "agent-account", "ChatGPT account…", .None, .None, false, move first, me(.Account)) { mut u => nz.ui.marks.mark(mut u, .ChatGpt, 14.0, nz.ui.kit.MUTED); u.words("ChatGPT account…", TEXT) }
+        let second = u.list_keys(ids, n + 1, true) { _to => Option<nz.ui.Msg>.None }
+        row(mut u, "agent-connect", "Connect an agent outside Nuzky…", .None, .None, false, move second, me(.Connect)) { mut u => u.icon(nz.ui.icons.PLUG, size: 14.0, ink: nz.ui.kit.MUTED); u.words("Connect an agent outside Nuzky…", TEXT) }
+    }
+}
+
+/// What the button of the model says: without a model Claude Code, OpenCode and Gemini use their own setting, and so does Codex
+/// when its list didn't load.
+pub fn model_name(e: nz.ui.Editor) -> str {
+    let agent = nz.ui.agent.picked(e)
+    if nz.ui.models.resolved(e, agent).model is .Some(m) { return m.display_name.clone() }
+    let failed = nz.ui.models.failure(e, agent) is .Some(_)
+    if nz.ui.models.own_default(agent) || agent is .Codex && failed { "Default" } else if failed { "No models" } else { "Loading models…" }
+}
+
+/// OpenCode names a model `provider/model`; the other agents name no provider.
+priv fn provider_of(name: str) -> str { let at = name.find("/") catch { std.NotFound { .. } => return "" }; "${name[0..at]}" }
+
+priv const TALL: f32 = 284.0
+priv const EFFORT_H: f32 = 72.0
+
+priv fn has_efforts(e: nz.ui.Editor) -> bool { nz.ui.models.resolved(e, nz.ui.agent.picked(e)).efforts.len() > 0 }
+
+/// How tall the menu is: it never grows past the top of the panel.
+priv fn menu_h(e: nz.ui.Editor) -> f32 { std.num.max<f32>(184.0, std.num.min<f32>(TALL, room_over(e) - 24.0)) }
+
+priv fn room_over(e: nz.ui.Editor) -> f32 {
+    let d = nz.ui.dock.layout(e)
+    (if d.mode is .Float { d.float.h } else { e.window.1 - nz.ui.layout.TOP_BAR - nz.ui.layout.MARGIN }) - 52.0
+}
+
+priv fn list_h(e: nz.ui.Editor) -> f32 { menu_h(e) - (if has_efforts(e) { EFFORT_H } else { 0.0 }) }
+
+/// Where the chosen model stands in the list and how tall it is.
+priv fn chosen_at(e: nz.ui.Editor) -> (f32, f32) {
+    let agent = nz.ui.agent.picked(e)
+    let picked = nz.ui.models.resolved(e, agent).model
+    let y: f32 = 4.0
+    if nz.ui.models.own_default(agent) { if picked is .None { return (y, ROW) }; y += ROW }
+    let before = ""
+    if nz.ui.models.of(e, agent) is .Some(all) { for m in all {
+        let by = provider_of(m.display_name)
+        if by != before { y += 28.0; before = by }
+        if picked is .Some(p) && p.slug == m.slug { return (y, ROW) }
+        y += ROW
+    } }
+    (0.0, ROW)
+}
+
+/// The model's menu: the agents beside the chosen one's models, over the effort.
+priv fn models(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let agent = nz.ui.agent.picked(e)
+    let d = nz.ui.dock.layout(e)
+    let panel = if d.mode is .Float { d.float.w } else if d.mode is .Inspector { (if nz.ui.frame_inspector(e) is .Some(r) { r.w } else { 332.0 }) - nz.ui.layout.MARGIN } else { d.width }
+    let w = std.num.min<f32>(344.0, panel - 48.0 + 16.0)
+    let with = nz.ui.models.resolved(e, agent)
+    let tall = menu_h(e)
+    let focus = if with.model is .Some(m) { "model-${m.slug}" } else if nz.ui.models.own_default(agent) { "model-default" } else { "rail-${agent.name()}" }
+    u.popover("model-menu", "Model", "ai-attach", me(.Close), nz.ui.kit.PopoverSpec { above: true, dx: -8.0, ..spec(w, focus) }) { mut u =>
+        u.col("menu-in", w: .Fill, h: .Px(tall)) { mut u =>
+            u.row("halves", w: .Fill, h: .Fill) { mut u =>
+                rail(e, focus, mut u)
+                u.col("", h: .Fill, pad: nz.ui.kit.pad(0.0, 4.0)) { mut u => u.shape("", w: .Px(1.0), h: .Fill, fill: nz.ui.kit.white(0.08)) }
+                list(e, with.model, w - 8.0 - 93.0, mut u)
+            }
+            if with.efforts.len() > 0 {
+                u.col("effort", w: .Fill, h: .Px(EFFORT_H), pad: nz.ui.kit.Edges { left: 4.0, right: 4.0, bottom: 4.0 }) { mut u =>
+                    u.col("", w: .Fill, h: .Px(9.0), pad: nz.ui.kit.pad(0.0, 4.0)) { mut u => u.shape("", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.08)) }
+                    u.row("says", w: .Fill, h: .Px(27.0), gap: 12.0, pad: nz.ui.kit.Edges { left: 4.0, right: 4.0, top: 4.0 }) { mut u =>
+                        u.label("Effort", size: 12.0, line: 16.0, weight: .Medium)
+                        u.label(if with.effort is .Some(x) { nz.ui.models.effort_hint(x) } else { "Uses your Claude Code setting." }, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Cut, side: .Right)
+                    }
+                    let opts: Vec<nz.ui.kit.Opt> = [nz.ui.kit.Opt { id: x.clone(), label: nz.ui.models.effort_short(x), tip: nz.ui.models.effort_label(x) } for x in with.efforts]
+                    u.segments("effort-of", "Effort", with.effort ?? "", opts, nz.ui.kit.SegmentSpec { compact: true }) { x => nz.ui.models.me(.Effort { agent, effort: x.clone() }) }
+                }
+            }
+        }
+    }
+}
+
+/// The agents of the model menu, one stop for Tab: ↑ and ↓ move between them, → goes to the models.
+priv fn rail(e: nz.ui.Editor, to: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now = nz.ui.agent.picked(e)
+    let ready: Vec<nz.agent.AgentId> = []
+    if e.screens.agent.agents is .Some(all) { for a in all { if a.path is .Some(_) { ready.push(a.id) } } }
+    ready.push(.ChatGpt)
+    let ids: Vec<str> = ["rail-${a.name()}" for a in ready]
+    u.scroll("rail", nz.ui.kit.Lay { w: .Px(92.0), h: .Fill, pad: nz.ui.kit.pad(4.0, 4.0) }, false) { mut u =>
+        let group = u.child_group("rail")
+        for i in 0..ready.len() {
+            let id = ready[i]
+            let on = id == now
+            let signs = id is .ChatGpt && !nz.ui.chatgpt.plan_ready(e)
+            let tip = if on { "" } else { "${if signs { "Opens signing in to ChatGPT and starts" } else { "Starts" }} a new chat${if nz.ui.agent.left_running(e) { ", and stops what the agent is still doing" } else { "" }}. Your message stays." }
+            let keys = u.list_keys(ids, i, true) { _to => Option<nz.ui.Msg>.None }
+            keys.push(nz.ui.kit.on_key(.Right, me(.Go { key: if to.starts_with("rail-") { "model-again" } else { to.clone() } })))
+            let name = if id is .Claude { "Claude" } else { nz.ui.agent.name(e, id) }
+            let ink = if on || u.is_over(ids[i]) { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.7) }
+            let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(ROW), radius: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0) }
+            if on { lay.fill = nz.ui.kit.white(0.15); lay.shine = nz.ui.kit.white(0.1); lay.shadow = nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: 0.4 } }
+            u.press(ids[i], name, lay, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip, group, home: on, keys, ring: -2.0 }, me(.Agent { agent: id, stays: true })) { mut u => u.words(name, nz.ui.kit.Type { weight: if on { .Medium } else { .Regular }, ink, max_w: 72.0 }) }
+        }
+    }
+}
+
+/// The chosen agent's models, under their provider when they name one. ← goes to the agents.
+priv fn list(e: nz.ui.Editor, picked: Option<nz.account.chatgpt.Model>, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let agent = nz.ui.agent.picked(e)
+    let all = nz.ui.models.of(e, agent)
+    let failed = nz.ui.models.failure(e, agent)
+    let own = nz.ui.models.own_default(agent)
+    let ids: Vec<str> = []
+    if own { ids.push("model-default") }
+    if failed is .Some(_) { ids.push("model-again") } else if all is .Some(list) { for m in list { ids.push("model-${m.slug}") } }
+    let back = nz.ui.kit.on_key(.Left, me(.Go { key: "rail-${agent.name()}" }))
+    u.scroll("model-list", nz.ui.kit.Lay { w: .Px(w), h: .Fill, pad: nz.ui.kit.pad(4.0, 4.0) }, true) { mut u =>
+        let at: u64 = 0
+        if own {
+            let keys = u.list_keys(ids, 0, true) { _to => Option<nz.ui.Msg>.None }
+            keys.push(back.clone())
+            row(mut u, "model-default", "Default", .Some(picked is .None), .None, false, move keys, nz.ui.models.me(.Model { agent, slug: .None })) { mut u => u.words("Default", TEXT) }
+            u.tip(nz.ui.models.own_default_label(agent))
+            at = 1
+        }
+        if failed is .Some(why) {
+            u.row("failed", w: .Fill, gap: 6.0, pad: nz.ui.kit.pad(8.0, 6.0)) { mut u =>
+                u.col("", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 13.0, ink: nz.ui.kit.DANGER) }
+                u.label(why, size: 12.0, line: 17.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+            }
+            let keys = u.list_keys(ids, at, true) { _to => Option<nz.ui.Msg>.None }
+            keys.push(back.clone())
+            row(mut u, "model-again", "Try again", .None, .None, false, move keys, nz.ui.models.me(.Load { agent, account: if agent is .ChatGpt { e.screens.models.chatgpt_for.clone() } else { .None } })) { mut u => u.words("Try again", TEXT) }
+        } else if all is .Some(list) {
+            let before = ""
+            for i in 0..list.len() {
+                let m: view nz.account.chatgpt.Model = list[i]
+                let by = provider_of(m.display_name)
+                if by != before { u.row("by-$i", w: .Fill, h: .Px(28.0), pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, top: 8.0, bottom: 4.0 }) { mut u => u.label(by, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Cut) }; before = by.clone() }
+                let name = if by == "" { m.display_name.clone() } else { "${m.display_name[by.len() + 1..m.display_name.len()]}" }
+                let keys = u.list_keys(ids, at + i, true) { _to => Option<nz.ui.Msg>.None }
+                keys.push(back.clone())
+                row(mut u, "model-${m.slug}", name, .Some(picked is .Some(p) && p.slug == m.slug), .None, false, move keys, nz.ui.models.me(.Model { agent, slug: .Some(m.slug.clone()) })) { mut u => u.words(name, nz.ui.kit.Type { fit: .Cut, ..TEXT }) }
+                u.tip(m.display_name)
+            }
+        } else { u.row("loading", w: .Fill, h: .Px(ROW), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0)) { mut u => u.spinner(14.0); u.label("Loading models…", SMALL) } }
+    }
+}
+
+/// How many agents the next message goes to, how they work and what it costs.
+priv fn team(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let n = e.screens.agent.count
+    let mode = nz.ui.agent.team_mode(e)
+    u.popover("team-menu", "Agents", "ai-attach", me(.Close), nz.ui.kit.PopoverSpec { above: true, ..spec(268.0, "") }) { mut u =>
+        u.col("agents", w: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, top: 6.0, bottom: 4.0 }) { mut u => u.label("Agents", size: 12.0, weight: .Semibold, ink: nz.ui.kit.MUTED) }
+        u.col("count-in", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 4.0 }) { mut u =>
+            let opts: Vec<nz.ui.kit.Opt> = []
+            for i in 1u64..=nz.app.team.plan.MOST_AGENTS { opts.push(nz.ui.kit.Opt { id: "$i", label: "$i", tip: if i == 1 { "1 agent" } else { "$i agents" } }) }
+            u.segments("team-count", "Agents", "$n", opts, nz.ui.kit.SegmentSpec { compact: true }) { x => nz.ui.agent.me(.Count { n: (x.byte(0) - 48u8).to_u64() }) }
+        }
+        between(mut u, "line")
+        let ids: Vec<str> = ["team-split", "team-looks"]
+        let modes: [nz.app.team.plan.Mode; 2] = [.Split, .Looks]
+        for i in 0u64..2 {
+            let m = modes[i]
+            let keys = u.list_keys(ids, i, true) { _to => Option<nz.ui.Msg>.None }
+            let off: Option<str> = if n == 1 { .Some("Choose two or more agents first") } else { .None }
+            row(mut u, ids[i], nz.ui.agent_team.mode_name(m), .Some(n > 1 && m == mode), off.clone(), true, move keys, nz.ui.agent.me(.Team { mode: m })) { mut u =>
+                u.col("lines", w: .Fill, gap: 2.0, pad: nz.ui.kit.pad(0.0, 6.0)) { mut u =>
+                    u.label(nz.ui.agent_team.mode_name(m), ink: if off is .Some(_) { nz.ui.kit.MUTED } else { nz.ui.kit.FG })
+                    u.label(nz.ui.agent_team.mode_line(m), size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED)
+                }
+            }
+        }
+        u.col("cost", w: .Fill, min_h: 38.0, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, top: 4.0, bottom: 6.0 }) { mut u =>
+            u.label(if n > 1 { "Uses ${nz.ui.agent_team.cost_of(nz.app.team.plan.Ask { agents: n, mode })} as much of your Claude plan as one agent." } else { "More agents use more of your Claude plan." }, size: 12.0, line: 16.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+        }
+    }
+}
