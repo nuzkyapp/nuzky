@@ -3,6 +3,8 @@ namespace nz.ui
 
 /// What a control anywhere can ask of the editor. Screens may call the methods behind it from their `update` as well.
 pub enum Act {
+    /// Lets the window draw what changed without a message.
+    Nothing
     Undo
     Redo
     /// Takes the step back while it is still the newest one.
@@ -123,6 +125,7 @@ pub enum ClipChange {
 
 fn Editor.act(mut e: Editor, move a: Act) {
     match move a {
+        .Nothing => ()
         .Undo => e.undo()
         .Redo => e.redo()
         .UndoStep { step } => if !e.locked() { e.plan(.Undo { step: .Some(move step) }) }

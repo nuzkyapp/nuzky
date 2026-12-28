@@ -24,6 +24,9 @@ priv fn Editor.send(mut e: Editor, move request: nz.app.api.Request, move about:
 /// The requests made since the last call, in order, for the shell to run; each is answered with `Event.Answered`.
 pub fn Editor.take_asked(mut e: Editor) -> Vec<Asked> { std.mem.take(mut e.asked) }
 
+/// Whether requests wait for the shell to take them.
+pub fn Editor.is_asking(e: Editor) -> bool { !e.asked.is_empty() }
+
 /// Whether `about` still waits for its answer, by the test `same`.
 pub fn Editor.waits(e: Editor, same: (Msg) -> bool) -> bool {
     for w in e.waiting { if w.about is .Some(m) { if same(m) { return true } } }
