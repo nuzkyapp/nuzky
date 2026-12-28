@@ -1,0 +1,189 @@
+namespace nz.ui.youtube
+
+const FIELD: str = "video-link"
+priv const PAD: f32 = 24.0
+
+priv fn muted(size: f32 = 12.0) -> nz.ui.kit.Type { nz.ui.kit.Type { size, ink: nz.ui.kit.MUTED } }
+
+fn draw_dialog(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.youtube
+    let (win_w, win_h) = u.size()
+    let w = std.num.min<f32>(720.0, win_w - 48.0)
+    let tall = std.num.clamp<f32>(win_h - 458.0, 160.0, 360.0)
+    // Once a video downloads, a press that misses the dialog would throw away the download and the chosen part.
+    u.dialog("youtube", "Video from YouTube", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, scrim: 0.55, focus: FIELD, firm: s.video is .Some(_) }) { mut u =>
+        u.row("head", w: .Fill, h: .Px(32.0), gap: 8.0, align: .Center) { mut u =>
+            nz.ui.marks.mark(mut u, .Youtube, 20.0, nz.ui.marks.Brand.Youtube.color())
+            u.label("Video from YouTube", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+            u.space()
+            u.stack("close-at", w: .Px(24.0), h: .Px(32.0)) { mut u => u.icon_button("close-youtube", "Close (Esc)", nz.ui.icons.X, me(.Close), round: true) }
+        }
+        u.shape("", w: .Fill, h: .Px(16.0))
+        nz.ui.panel.sound_library.link_field(mut u, FIELD, "Link to a YouTube video", "Paste a link to a YouTube video", s.text, [nz.ui.kit.on_key(.Enter, me(.Go))], me(.Clear), false) { t, pasted => me(.Type { text: t.clone(), pasted }) }
+        if s.step is .LookUp {
+            u.row("looking", w: .Fill, h: .Px(30.0), align: .End, justify: .Between) { mut u =>
+                u.says("Looking up the video")
+                u.skeleton("a", .Px((w - PAD * 2.0) * 0.5), .Px(14.0), 4.0)
+                u.skeleton("b", .Px((w - PAD * 2.0) * 0.2), .Px(12.0), 4.0)
+            }
+        }
+        if s.video is .Some(v) {
+            u.row("video", w: .Fill, gap: 24.0, align: .Baseline, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+                u.label(v.title, weight: .Semibold, fit: .Cut)
+                u.tip(v.title)
+                u.label("${v.channel} · ${nz.ui.time.format_length(v.duration_us)}", nz.ui.kit.Type { tabular: true, max_w: (w - PAD * 2.0) * 0.6, ..muted() })
+            }
+        }
+        match s.step {
+            .Rights => { rights(mut u); return }
+            .Failed { error } => trouble(e, mut u, error)
+            .Download { progress } => waiting(mut u, tall, .Some(progress))
+            .Stopped => waiting(mut u, tall, .None)
+            .Ready(c) => { chooser(e, mut u, c, w - PAD * 2.0, tall); return }
+            _ => ()
+        }
+        foot(mut u) { mut u =>
+            u.space()
+            u.button("youtube-cancel", "Cancel", me(.Close), pill: true)
+            u.button("youtube-import", "Import", me(.Import), look: .Primary, pill: true, off: .Some("The video is not downloaded yet"))
+        }
+    }
+}
+
+@inline
+priv fn foot(mut u: nz.ui.kit.Ui<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col("foot", w: .Fill, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+        u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        u.row("foot-in", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u => body(mut u) }
+    }
+}
+
+/// Asked once before the first link: the rights to a video are the person's to check.
+priv fn rights(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let words = nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap }
+    u.shape("", w: .Fill, h: .Px(16.0))
+    u.col("rights", w: .Fill, radius: 12.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
+        u.label("YouTube videos are yours to clear", weight: .Semibold)
+        u.col("words", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u =>
+            u.label("Nuzky downloads the video you link with yt-dlp on this computer.", words)
+            u.label("You're responsible for having the rights to use it in your video and for following YouTube's Terms of Service. A video that uses someone else's footage or music can be muted, blocked or demonetized.", words)
+        }
+        u.row("ways", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+            u.button("video-refuse", "Cancel", me(.Answer { agree: false }), pill: true)
+            u.button("video-agree", "I understand", me(.Answer { agree: true }), look: .Primary, pill: true)
+        }
+    }
+}
+
+priv fn trouble(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, error: str) {
+    u.col("trouble", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+        if nz.ui.ytdlp.needed(error) { nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Video, outdated: error.starts_with("YTDLP_OUTDATED"), installing: e.screens.youtube.installing, install: me(.Install) }); return }
+        let hopeless = error.starts_with("INVALID_LINK") || error.starts_with("PLAYLIST") || error.starts_with("SOUND_UNAVAILABLE")
+        nz.ui.panel.sound_library.problem(mut u, "video-alert", error.starts_with("OFFLINE"), problem(error), if hopeless { .None } else { .Some(me(.Go)) })
+    }
+}
+
+/// The place of the preview while the video downloads, or once that was stopped.
+priv fn waiting(mut u: nz.ui.kit.Ui<nz.ui.Msg>, tall: f32, progress: Option<f32>) {
+    u.shape("", w: .Fill, h: .Px(12.0))
+    u.col("downloading", w: .Fill, h: .Px(tall), gap: 12.0, align: .Center, justify: .Center, fill: nz.ui.kit.STAGE, line: nz.ui.kit.white(0.07)) { mut u =>
+        let .Some(share) = progress else {
+            u.label("The download stopped.", muted(13.0))
+            u.button("download-again", "Download again", me(.Again), pill: true)
+            return
+        }
+        let loading = share < 1.0
+        if loading { u.row("how-far", gap: 4.0) { mut u => u.label("Downloading video"); u.label("${std.f32.round(share * 100.0).to_i64()}%", ink: nz.ui.kit.MUTED, tabular: true) } } else { u.label("Preparing the preview…") }
+        u.col("bar", w: .Px(240.0)) { mut u => u.progress("video-progress", if loading { "Downloading the video" } else { "Preparing the preview" }, if loading { share.to_f64() } else { 0.0 }) }
+        u.shape("", w: .Px(1.0), h: .Px(0.0))
+        u.button("stop-video", "Stop", me(.Stop), pill: true)
+    }
+}
+
+priv fn cap(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str) { u.row(key, radius: 5.0, fill: nz.ui.kit.white(0.055), pad: nz.ui.kit.pad(5.0, 2.0)) { mut u => u.label(text, size: 11.0, line: 13.0, weight: .Medium, ink: nz.ui.kit.MUTED) } }
+
+priv fn chooser(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Chooser, w: f32, tall: f32) {
+    let s: view State = e.screens.youtube
+    let on_start = u.has_way(["strip", "part-start-at", "part-start"])
+    let on_end = u.has_way(["strip", "part-end-at", "part-end"])
+    keys(mut u, c, on_start || on_end)
+    if s.wide != w || s.tall != tall { u.tell(me(.Sized { w, h: tall })) }
+    u.shape("", w: .Fill, h: .Px(12.0))
+    u.stack("stage", w: .Fill, h: .Px(tall), fill: nz.ui.kit.STAGE, line: nz.ui.kit.white(0.07)) { mut u =>
+        let aspect = c.width.to_f32() / c.height.to_f32()
+        let (fw, fh) = if w / tall > aspect { (tall * aspect, tall) } else { (w, w / aspect) }
+        if s.shown { u.at("frame-at", (w - fw) * 0.5, (tall - fh) * 0.5) { mut u => let _ = u.video("frame", FRAME, fw, fh) } }
+        u.says("Preview of ${if s.video is .Some(v) { v.title.clone() } else { "the video" }}")
+        if s.preview_error is .Some(why) {
+            u.col("no-preview", w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, glass: true, fill: nz.ui.kit.black(0.8), pad: nz.ui.kit.pad(24.0, 24.0)) { mut u =>
+                u.label("The preview is unavailable", weight: .Medium, ink: nz.ui.kit.DANGER)
+                u.label("$why You can still choose the part by its times and import it.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center)
+            }
+        }
+    }
+    u.shape("", w: .Fill, h: .Px(12.0))
+    u.row("transport", w: .Fill, h: .Px(32.0), gap: 10.0, align: .Center) { mut u =>
+        let name = if c.playing { "Pause (Space)" } else { "Play (Space)" }
+        u.press("play-video", name, nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.FG }, nz.ui.kit.Hit<nz.ui.Msg> { tip: name.clone() }, me(.Play)) { mut u =>
+            if c.playing { u.solid_icon(nz.ui.icons.PAUSE, 13.0, nz.ui.kit.black(1.0)) } else { u.row("", pad: nz.ui.kit.Edges { left: 1.0 }) { mut u => u.solid_icon(nz.ui.icons.PLAY, 13.0, nz.ui.kit.black(1.0)) } }
+        }
+        u.row("times", gap: 3.0) { mut u =>
+            u.label(nz.ui.time.clock(c.time_us), size: 12.0, weight: .Medium, tabular: true)
+            u.label("/ ${nz.ui.time.clock(c.duration_us)}", nz.ui.kit.Type { tabular: true, ..muted() })
+        }
+    }
+    u.shape("", w: .Fill, h: .Px(4.0))
+    draw_strip(e, mut u, c, w)
+    part(mut u, c)
+    foot(mut u) { mut u =>
+        u.row("hints", w: .Fill, gap: 12.0, align: .Center) { mut u =>
+            u.row("h-play", gap: 4.0, align: .Center) { mut u => cap(mut u, "k", "Space"); u.label("Play", muted(11.0)) }
+            u.row("h-part", gap: 4.0, align: .Center) { mut u => cap(mut u, "i", "I"); cap(mut u, "o", "O"); u.label("Start and end", muted(11.0)) }
+            u.row("h-step", gap: 4.0, align: .Center) { mut u => cap(mut u, "l", "←"); cap(mut u, "r", "→"); u.label(if on_start { "Move start" } else if on_end { "Move end" } else { "Step" }, muted(11.0)) }
+        }
+        u.button("youtube-cancel", "Cancel", me(.Close), pill: true)
+        u.button("youtube-import", if c.whole() { "Import whole video" } else { "Import ${nz.ui.time.length_text(c.end_us - c.start_us)}" }, me(.Import), look: .Primary, pill: true, off: if e.lock() is .Some(_) { .Some(nz.ui.kit.AI_EDITING) } else { .None })
+    }
+}
+
+/// The keys of the chooser while no text is typed. A handle of the part keeps its arrows, and a button that the keyboard went to
+/// its Space and Enter.
+priv fn keys(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Chooser, on_handle: bool) {
+    let on_button = u.on_control() && !on_handle
+    if !on_button {
+        u.shortcut("Space", me(.Play))
+        u.shortcut("Enter", me(.Import))
+    }
+    u.shortcut("I", me(.MarkStart))
+    u.shortcut("O", me(.MarkEnd))
+    if on_handle { return }
+    u.shortcut("←", me(.Seek { us: c.time_us - c.frame_us }))
+    u.shortcut("→", me(.Seek { us: c.time_us + c.frame_us }))
+    u.shortcut("Shift+←", me(.Seek { us: c.time_us - US }))
+    u.shortcut("Shift+→", me(.Seek { us: c.time_us + US }))
+    u.shortcut("Home", me(.Seek { us: 0 }))
+    u.shortcut("End", me(.Seek { us: c.duration_us }))
+}
+
+fn said(v: f64) -> str { nz.ui.time.clock(nz.ui.time.round(v)) }
+fn heard_time(t: str) -> f64 { if nz.ui.time.parse_clock(t) is .Some(us) { us.to_f64() } else { std.f64.NAN } }
+
+/// The part by its times, which can be typed.
+priv fn part(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: Chooser) {
+    u.row("part", w: .Fill, h: .Px(40.0), gap: 10.0, align: .End) { mut u =>
+        u.row("times", h: .Px(28.0), gap: 10.0, align: .Center) { mut u =>
+            let look = nz.ui.kit.FieldLook { w: .Px(76.0), ..nz.ui.kit.number_look() }
+            u.row("from", gap: 6.0, align: .Center) { mut u =>
+                u.label("Start", muted())
+                u.number("start-time", "Start of the part", c.start_us.to_f64(), nz.ui.kit.Range { min: 0.0, max: (c.duration_us - c.frame_us).to_f64(), step: 100_000.0, format: .Some(said), parse: .Some(heard_time) }, look) { v => me(.TypeStart { us: nz.ui.time.round(v) }) }
+            }
+            u.row("to", gap: 6.0, align: .Center) { mut u =>
+                u.label("End", muted())
+                u.number("end-time", "End of the part", c.end_us.to_f64(), nz.ui.kit.Range { min: c.frame_us.to_f64(), max: c.duration_us.to_f64(), step: 100_000.0, format: .Some(said), parse: .Some(heard_time) }, look) { v => me(.TypeEnd { us: nz.ui.time.round(v) }) }
+            }
+            u.label(nz.ui.time.length_text(c.end_us - c.start_us), size: 12.0, tabular: true)
+        }
+        u.space()
+        if !c.whole() { u.button("whole-video", "Use whole video", me(.Whole), pill: true, h: 28.0, size: 12.0) }
+    }
+}

@@ -1,83 +1,167 @@
-/// The effects and transitions of the open project that this computer draws without, or in another version than the project was
-/// made with.
+/// The effects of the open project that this computer draws without, or draws by another version than it was made with: what
+/// is said about them once a project, and the rows of the inspector.
 namespace nz.ui.effect_issues
 
 pub struct State {
     pub issues: Vec<nz.engine.plugin_effects.EffectIssue> = []
-    /// The plugin the gallery adds now and how far that is, from 0 to 1. The gallery's screen keeps it.
-    pub adding: Option<(str, f64)> = .None
-    of: str = ""
+    epoch: Option<str> = .None
+    /// The tag of the toast that names each issue, by `issue_key`, so each is said once a project.
+    toasted: Vec<(str, str)> = []
+    serial: u64 = 0
     asked: u64 = 0
+    /// What the next answer warns about, every issue or those named, kept when a newer request overtakes the one asked.
+    warn_all: bool = false
+    warn_names: Vec<str> = []
+    /// The effects the project has, to ask again only once they changed.
+    effects: str = ""
 }
 
 pub enum Msg {
-    Found { asked: u64 }
-    /// Asks the gallery for the look of this issue, or stops it.
-    Get { issue: Box<nz.engine.plugin_effects.EffectIssue> }
-    Stop
+    Loaded { request: u64, epoch: Option<str> }
+    /// Has the AI fix the broken ones among these.
+    Fix { keys: Vec<str> }
 }
 
-fn me(move m: Msg) -> nz.ui.Msg { .To(.EffectIssues(m)) }
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.EffectIssues(m)) }
 
-/// Why the effect `look` of a plugin is not drawn on this clip as the project was made.
+/// What tells an issue from another of the same effect.
+pub fn issue_key(i: nz.engine.plugin_effects.EffectIssue) -> str { "${if i.installed is .Some(_) { "version ${i.version}" } else if i.broken is .Some(_) { "broken" } else if i.slow is .Some(_) { "slow" } else { "missing" }}:${i.plugin}/${i.effect}" }
+
+/// The issues with these keys, as they are now.
+pub fn of(e: nz.ui.Editor, keys: Vec<str>) -> Vec<nz.engine.plugin_effects.EffectIssue> { [i.clone() for i in e.screens.effect_issues.issues if keys.contains(issue_key(i))] }
+
+/// Why the effect `on` of a plugin is not drawn on this clip as the project was made.
 pub fn on_clip(e: nz.ui.Editor, clip_id: str, on: nz.model.Effect) -> Option<view nz.engine.plugin_effects.EffectIssue> from { e } {
     let all: view Vec<nz.engine.plugin_effects.EffectIssue> = e.screens.effect_issues.issues
     for i in 0..all.len() { if all[i].plugin == on.plugin && all[i].effect == on.effect && !all[i].transition && all[i].clip_ids.contains(clip_id) { return .Some(e.screens.effect_issues.issues[i]) } }
     .None
 }
 
-/// What the buttons of an issue's row do.
-pub fn ways(e: nz.ui.Editor, i: nz.engine.plugin_effects.EffectIssue) -> nz.ui.inspector.issue.Ways {
-    let plugin = i.plugin.clone()
-    if e.screens.plugins.list is .Some(all) { for p in all { if p.id == i.plugin { if p.manifest is .Some(m) { plugin = m.name.clone() } } } }
-    nz.ui.inspector.issue.Ways {
-        fix: .Do(.AskAi { text: "Fix the effect “${i.name}” of the Nuzky plugin “$plugin” (${i.plugin}). Nuzky says: ${i.broken ?? ""}" })
-        get: me(.Get { issue: Box.new(i.clone()) })
-        stop: me(.Stop)
-        adding: e.screens.effect_issues.adding.clone()
-    }
+/// Changes when a plugin's files change or an effect of the project stops or starts drawing, so a picture drawn with effects
+/// outside the preview, such as the cover, is asked for again.
+pub fn version(e: nz.ui.Editor) -> str {
+    let keys: Vec<str> = [issue_key(i) for i in e.screens.effect_issues.issues]
+    "${e.screens.plugins.changes}:${std.text.join(keys, ",")}"
 }
 
-/// Names every effect of the project, so what it draws without is asked again only when they change.
-fn effects_of(e: nz.ui.Editor) -> str {
-    let out = e.epoch() ?? ""
-    let .Some(p) = e.project() else { return out }
+/// The warning about effects the video plays without, all for the same reason.
+pub fn drawn_without(issues: Vec<nz.engine.plugin_effects.EffectIssue>) -> str {
+    let one = issues.len() == 1
+    let who = nz.ui.usage.listed([i.name.clone() for i in issues])
+    let it = if one { "it" } else { "them" }
+    if issues[0].newer { return "$who ${if one { "needs" } else { "need" }} a newer Nuzky, so the video plays and exports without $it. Update Nuzky to see $it." }
+    if issues[0].slow is .Some(_) { return "$who ${if one { "is" } else { "are" }} too slow for the preview on this computer, so the preview plays without $it. An export still has $it." }
+    if issues[0].broken is .Some(_) { return "$who ${if one { "has an error" } else { "have errors" }}, so the video plays without $it." }
+    "$who ${if one { "isn't" } else { "aren't" }} installed on this computer, so the video plays and exports without $it."
+}
+
+/// The AI asked to fix broken effects, with what Nuzky says about each file and line.
+pub fn fix_text(e: nz.ui.Editor, broken: Vec<nz.engine.plugin_effects.EffectIssue>) -> str {
+    let lines: Vec<str> = []
+    for i in broken {
+        let name: str = if nz.ui.plugins.find(e, i.plugin) is .Some(p) { nz.ui.plugins.name_of(p) } else { i.plugin.clone() }
+        lines.push("Fix the effect “${i.name}” of the Nuzky plugin “$name” (${i.plugin}). Nuzky says: ${i.broken ?? ""}")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Whether an open toast already names every effect an export was drawn without, so another would only say it again.
+pub fn told(e: nz.ui.Editor) -> bool {
+    if e.screens.effect_issues.issues.is_empty() { return false }
+    for i in e.screens.effect_issues.issues {
+        let open = false
+        for (k, tag) in e.screens.effect_issues.toasted { if k == issue_key(i) && e.toasts.contains(tag) { open = true } }
+        if i.slow is .Some(_) || !open { return false }
+    }
+    true
+}
+
+/// Asks which effects of the open project this computer draws without. `names` are those the preview now draws without, to
+/// warn about; `all` warns about each one not named yet.
+pub fn load(mut e: nz.ui.Editor, all: bool, names: Vec<str>) {
+    if e.snap is .None { return }
+    if all { e.screens.effect_issues.warn_all = true }
+    for n in names { e.screens.effect_issues.warn_names.push(n.clone()) }
+    e.screens.effect_issues.asked += 1
+    e.ask_for(.EffectIssues, me(.Loaded { request: e.screens.effect_issues.asked, epoch: e.epoch() }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if m is .Fix { keys } { let broken = of(e, keys); if !broken.is_empty() { let text = fix_text(e, broken); e.tell(.SendToAi { text }) } }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Loaded { request, epoch } = about else { return }
+    if request != e.screens.effect_issues.asked { return }
+    let .EffectIssues(issues) = move answer else { return }
+    let all = std.mem.replace(mut e.screens.effect_issues.warn_all, false)
+    let names = std.mem.take(mut e.screens.effect_issues.warn_names)
+    if e.screens.effect_issues.epoch != epoch { e.screens.effect_issues.epoch = epoch; e.screens.effect_issues.toasted = [] }
+    e.screens.effect_issues.issues = issues
+    correct(mut e)
+    announce(mut e, [i.clone() for i in e.screens.effect_issues.issues if all || names.contains(i.name)])
+}
+
+/// Takes back a toast once an effect it names is there again, and says the ones still left anew.
+priv fn correct(mut e: nz.ui.Editor) {
+    let now: Vec<str> = [issue_key(i) for i in e.screens.effect_issues.issues]
+    let wrong: Vec<str> = []
+    for (k, tag) in e.screens.effect_issues.toasted { if !now.contains(k) && !wrong.contains(tag) { wrong.push(tag.clone()) } }
+    if wrong.is_empty() { return }
+    let open: Vec<str> = [t.clone() for t in wrong if e.toasts.contains(t)]
+    for t in open { e.cmds.retract(t) }
+    let (again, kept): (Vec<str>, Vec<(str, str)>) = ([], [])
+    for (k, tag) in e.screens.effect_issues.toasted {
+        if !now.contains(k) { continue }
+        if open.contains(tag) { again.push(k.clone()) } else { kept.push((k.clone(), tag.clone())) }
+    }
+    e.screens.effect_issues.toasted = move kept
+    announce(mut e, of(e, again))
+}
+
+priv fn announce(mut e: nz.ui.Editor, issues: Vec<nz.engine.plugin_effects.EffectIssue>) {
+    let fresh: Vec<nz.engine.plugin_effects.EffectIssue> = []
+    for i in issues { let k = issue_key(i); let known = false; for t in e.screens.effect_issues.toasted { if t.0 == k { known = true } }; if !known { fresh.push(i.clone()) } }
+    let missing = [i.clone() for i in fresh if nz.ui.inspector.issue.is_missing(i)]
+    let broken = [i.clone() for i in fresh if i.broken is .Some(_)]
+    warn(mut e, missing, .Some(("Get from gallery", nz.ui.shared_looks.me(.GetMissing { keys: [issue_key(i) for i in missing] }))))
+    warn(mut e, [i.clone() for i in fresh if i.newer], .None)
+    warn(mut e, [i.clone() for i in fresh if i.slow is .Some(_)], .None)
+    warn(mut e, broken, .Some(("Fix with AI", me(.Fix { keys: [issue_key(i) for i in broken] }))))
+    for i in fresh { if i.installed is .Some(_) { let tag = next_tag(mut e); e.cmds.toast(i.message, nz.ui.kit.ToastSpec<nz.ui.Msg> { tag: tag.clone() }); e.screens.effect_issues.toasted.push((issue_key(i), tag)) } }
+}
+
+priv fn next_tag(mut e: nz.ui.Editor) -> str { e.screens.effect_issues.serial += 1; "effects-${e.screens.effect_issues.serial}" }
+
+priv fn warn(mut e: nz.ui.Editor, about: Vec<nz.engine.plugin_effects.EffectIssue>, move action: Option<(str, nz.ui.Msg)>) {
+    if about.is_empty() { return }
+    let tag = next_tag(mut e)
+    for i in about { e.screens.effect_issues.toasted.push((issue_key(i), tag.clone())) }
+    e.cmds.toast(drawn_without(about), nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning, action: move action, tag })
+}
+
+/// The effects on the project's clips and cuts, in one text.
+priv fn effects_of(p: nz.model.Project) -> str {
+    let out = ""
     for t in p.tracks { for c in t.clips {
-        for x in c.effects { out.push(" ${c.id} ${x.plugin}/${x.effect} ${x.version}") }
-        if c.transition_in is .Some(own) { if own.look is .Some(x) { out.push(" ${c.id} ${x.plugin}/${x.effect} ${x.version}") } }
+        for x in c.effects { out.push("${c.id} ${x.plugin}/${x.effect} ${x.version};") }
+        if c.transition_in is .Some(cut) { if cut.look is .Some(x) { out.push("${c.id} ${x.plugin}/${x.effect} ${x.version};") } }
     } }
     out
 }
 
-fn load(mut e: nz.ui.Editor) {
-    e.screens.effect_issues.asked += 1
-    e.ask_for(.EffectIssues, me(.Found { asked: e.screens.effect_issues.asked }))
-}
-
-pub fn update(mut e: nz.ui.Editor, move m: Msg) {
-    match move m {
-        .Get { issue } => e.tell(.GetLooks { issues: [issue.take()] })
-        .Stop => e.tell(.StopLooks)
-        .Found { .. } => ()
-    }
-}
-
-pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
-    if about is .Found { asked } && asked == e.screens.effect_issues.asked { if move answer is .EffectIssues(all) { e.screens.effect_issues.issues = all } }
-}
-
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
-        .Opened => { let asked = e.screens.effect_issues.asked; e.screens.effect_issues = State { asked, adding: e.screens.effect_issues.adding.clone() }; look(mut e) }
-        .Revised => look(mut e)
-        .Event(what) => if what is .PluginsChanged | .EffectsSkipped { .. } { load(mut e) }
+        .Opened => { e.screens.effect_issues.effects = if e.project() is .Some(p) { effects_of(p) } else { "" }; load(mut e, true, []) }
+        .Revised => {
+            let now = if e.project() is .Some(p) { effects_of(p) } else { "" }
+            if now != e.screens.effect_issues.effects { e.screens.effect_issues.effects = now; load(mut e, false, []) }
+        }
+        .Event(what) => match what {
+            .PluginsChanged => load(mut e, false, [])
+            .EffectsSkipped { names } => if !names.is_empty() { load(mut e, false, names) }
+            _ => ()
+        }
         _ => ()
     }
-}
-
-fn look(mut e: nz.ui.Editor) {
-    let of = effects_of(e)
-    if of == e.screens.effect_issues.of { return }
-    e.screens.effect_issues.of = of
-    load(mut e)
 }

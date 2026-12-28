@@ -18,8 +18,6 @@ pub struct State {
     shown: u64 = 0
     /// The clip an agent's pointer is on, shown in place of the user's selection.
     pub pointed: Option<str> = .None
-    /// Another screen has the inspector's place, such as a plugin's settings.
-    pub away: bool = false
 }
 
 pub enum Msg {
@@ -275,7 +273,7 @@ fn pictures_shown(e: nz.ui.Editor, ids: Vec<str>, several: bool) -> Pictures {
 /// Opens a section, as a control that leads to it does.
 pub fn open(mut e: nz.ui.Editor, part: Part) { if !is_open(e, part) { update(mut e, .Fold { part }) } }
 
-pub fn shows(e: nz.ui.Editor) -> bool { !e.screens.inspector.away && !(e.deliverable is .Cover) }
+pub fn shows(e: nz.ui.Editor) -> bool { !(e.deliverable is .Cover) && !nz.ui.inspector.plugin.shows(e) && !nz.ui.inspector.gallery.shows(e) }
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.pane("inspector", w: .Fill, h: .Fill) { mut u =>

@@ -1,0 +1,42 @@
+/// Where online sounds come from, and the person's own Freesound key: opened from the sliders button beside the search.
+namespace nz.ui.sound_sources
+
+pub const PLACE: nz.ui.Place = .Over
+
+pub struct State { pub open: bool = false }
+
+pub enum Msg { Toggle, Close }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SoundSources(m)) }
+
+/// The key of the button that opens it.
+pub const BUTTON: str = "sound-sources"
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.sound_sources.open && e.screens.sounds.shown is .Some(_) }
+
+priv fn rule(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.shape("", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07)) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.popover("sources", "Where to search", BUTTON, me(.Close), nz.ui.kit.PopoverSpec { end: true, gap: 8.0, focus: nz.ui.kit.NOWHERE }) { mut u =>
+        u.col("all", w: .Fill, gap: 12.0) { mut u =>
+            u.label("Where to search", weight: .Semibold)
+            u.col("openverse", w: .Fill, gap: 4.0) { mut u =>
+                u.label("Openverse")
+                u.label(nz.ui.freesound.OPENVERSE, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            }
+            rule(mut u)
+            nz.ui.freesound.draw_key(e, mut u)
+            rule(mut u)
+            u.label(nz.ui.freesound.SEARCH_SENDS, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Toggle => { e.screens.sound_sources.open = !e.screens.sound_sources.open; if e.screens.sound_sources.open { nz.ui.freesound.open(mut e) } }
+        .Close => e.screens.sound_sources.open = false
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Library | .Voiceover | .WentHome { if e.screens.sounds.shown is .None { e.screens.sound_sources.open = false } } }

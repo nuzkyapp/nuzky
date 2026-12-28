@@ -76,7 +76,7 @@ fn effect(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.Clip, ind
         }
         let drawn = true
         if nz.ui.effect_issues.on_clip(e, c.id, on) is .Some(issue) {
-            nz.ui.inspector.issue.row(mut u, issue, nz.ui.effect_issues.ways(e, issue))
+            nz.ui.inspector.issue.row(mut u, issue, nz.ui.inspector.issue.ways(e, issue))
             drawn = issue.installed is .Some(_) || issue.slow is .Some(_)
         }
         if drawn { for l in all { if nz.ui.effects.same(on, l) { for p in l.params { setting(e, mut u, at, on, p) } } } }

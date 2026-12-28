@@ -484,10 +484,15 @@ pub fn Ui.icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, look: Icon
     u.v.end(move g)
 }
 
-/// The icon with its inside filled, as `fill="currentColor"`: Play, Square and Diamond, whose outline the icon font has alone.
+/// The icon with its inside filled, as `fill="currentColor"`: Play, Pause, Square and Diamond, whose outline the icon font has
+/// alone.
 pub fn Ui.solid_icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, size: f32, ink: Ink) {
     let corners: Vec<(f32, f32)> = if icon == nz.ui.icons.PLAY { [(5.5, 2.4), (22.0, 12.0), (5.5, 21.6)] } else if icon == nz.ui.icons.DIAMOND { [(1.7, 12.0), (12.0, 1.7), (22.3, 12.0), (12.0, 22.3)] } else { [(3.5, 3.5), (20.5, 3.5), (20.5, 20.5), (3.5, 20.5)] }
     let k = size / 24.0
+    if icon == nz.ui.icons.PAUSE {
+        u.row("", w: .Px(size), h: .Px(size), align: .Center, justify: .Center, gap: 2.0 * k) { mut u => for i in 0..2u64 { u.shape("bar-$i", w: .Px(7.0 * k), h: .Px(20.0 * k), radius: 2.0 * k, fill: ink) } }
+        return
+    }
     u.stack("", w: .Px(size), h: .Px(size)) { mut u =>
         for i in 2..corners.len() {
             let (a, b, c) = (corners[0], corners[i - 1], corners[i])

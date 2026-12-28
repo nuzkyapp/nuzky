@@ -12,6 +12,7 @@ pub fn section(e: nz.ui.Editor, p: nz.model.Project, clip_id: str, mut u: nz.ui.
             u.locked("settings", e.lock(), nz.ui.kit.Lay { w: .Fill }) { mut u =>
                 u.section("transition", "") { mut u =>
                     if on is .Some(t) {
+                        if t.look is .Some(_) { for i in e.screens.effect_issues.issues { if i.transition && i.clip_ids.contains(clip_id) { nz.ui.inspector.issue.row(mut u, i, nz.ui.inspector.issue.ways(e, i)) } } }
                         nz.ui.panel.transitions.length(e, mut u, clip_id, t.duration_us, nz.ui.panel.transitions.most_us(p, clip_id))
                         u.button("remove-transition", "Remove transition", .Do(.Delete), w: .Fill, look: .Danger, icon: .Some(nz.ui.icons.TRASH_2), icon_size: 14.0, tip: e.keys.with("Remove transition", .Delete))
                     } else {

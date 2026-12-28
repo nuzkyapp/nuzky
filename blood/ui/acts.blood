@@ -63,6 +63,8 @@ pub enum Act {
     OpenYoutube
     /// Opens the AI panel with a request in its field.
     AskAi { text: str }
+    /// Sends a request to the AI panel's agent.
+    SendToAi { text: str }
     TranslateWithAi { language: str }
     /// Stops what the AI panel's agent does now.
     StopAi
@@ -198,6 +200,7 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .OpenYoutube => e.tell(.OpenYoutube)
         .StopAi => e.tell(.StopAi)
         .AskAi { text } => e.tell(.AskAi { text })
+        .SendToAi { text } => e.tell(.SendToAi { text })
         .TranslateWithAi { language } => if e.translate_blocked is .None { e.tell(.TranslateWithAi { language }) }
         .OpenVoiceover { makes } => e.open_voiceover(makes)
         .CloseVoiceover => e.close_voiceover()

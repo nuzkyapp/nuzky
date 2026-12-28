@@ -13,3 +13,86 @@ pub fn toggle(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, on: bool, mo
 
 /// A label over a control.
 pub fn label(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) { u.label(text, size: 12.0, weight: .Medium, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+
+
+/// One setting of a plugin. `rows` is what a list of the plugin's own finding offers, None while the plugin is still looking.
+struct Asked { plugin: str, input: nz.mcp.plugins.Input, value: nz.serde.Value, rows: Option<Vec<nz.ui.plugins.Row>> = .None }
+
+const LONGEST_LIST: f32 = 184.0
+
+fn input(mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: Asked) {
+    let key = "input-${a.input.id()}"
+    let (plugin, id) = (a.plugin.clone(), a.input.id())
+    match a.input {
+        .Number { label: name, min, max, step, unit, .. } => {
+            let range = nz.ui.kit.Range { min: 0.0 + min, max: 0.0 + max, step: 0.0 + step, unit: if unit is .Some(t) { t.clone() } else { "" } }
+            u.slider(key, name, a.value.as_f64() ?? range.min, range) { v => put(plugin, id, nz.serde.Value.from_f64(v)) }
+        }
+        .Toggle { label: name, .. } => { let on = a.value == nz.serde.Value.Bool(true); toggle(mut u, key, name, on, put(plugin, id, nz.mcp.json.flag(!on))) }
+        .Choice { label: name, options, .. } => choice(mut u, key, name, a, options)
+        .Multi { label: name, options, .. } => several(mut u, key, name, a, options)
+        .Text { label: name, .. } => u.col("$key-row", w: .Fill, gap: 6.0) { mut u =>
+            label(mut u, name)
+            u.field(key, name, "${a.value.as_str() ?? ""}", nz.ui.kit.FieldLook { h: 28.0 }, []) { text => put(plugin, id, nz.mcp.json.text(shortest(text))) }
+        }
+        .Color { label: name, .. } => { let now = "${a.value.as_str() ?? ""}"; u.color_row(key, name, now.clone(), .To(.InspectorPlugin(.Pick { id: plugin.clone(), input: id.clone(), label: name.clone(), now }))) }
+    }
+}
+
+fn put(plugin: str, id: str, move value: nz.serde.Value) -> nz.ui.Msg { nz.ui.plugins.me(.SetValue { id: plugin.clone(), input: id.clone(), value: Box.new(move value) }) }
+
+/// A text as long as a plugin takes.
+fn shortest(text: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() { if n < 500 { out.push_char(c) }; n += 1 }
+    out
+}
+
+fn offered(a: Asked, options: nz.mcp.plugins.Options) -> Option<Vec<(str, str)>> {
+    match options {
+        .Fixed(all) => .Some([(o.value.clone(), o.label.clone()) for o in all])
+        .Dynamic => if a.rows is .Some(rows) { .Some([(r.value.clone(), r.label.clone()) for r in rows]) } else { .None }
+    }
+}
+
+fn looking(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) { u.label(text, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED) }
+
+fn choice(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, a: Asked, options: nz.mcp.plugins.Options) {
+    let (plugin, id) = (a.plugin.clone(), a.input.id())
+    let now = "${a.value.as_str() ?? ""}"
+    u.col("$key-row", w: .Fill, gap: 6.0) { mut u =>
+        label(mut u, name)
+        let .Some(all) = offered(a, options) else { looking(mut u, "Looking…"); return }
+        let found = options is .Dynamic
+        if !found && all.len() <= 4 { u.segments(key, name, now, [nz.ui.kit.opt(o.0, o.1) for o in all]) { to => put(plugin, id, nz.mcp.json.text(to)) }; return }
+        let none = if all.is_empty() { "None found." } else { "Choose…" }
+        let shown = none.clone()
+        for o in all { if o.0 == now { shown = o.1.clone() } }
+        if !u.chooser(key, name, shown, if all.is_empty() { .Some("None found.") } else { .None }) { return }
+        let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+        if found { items.push(nz.ui.kit.choice<nz.ui.Msg>(none, now == "", put(plugin, id, nz.mcp.json.text("")))) }
+        for o in all { items.push(nz.ui.kit.choice<nz.ui.Msg>(o.1, o.0 == now, put(plugin, id, nz.mcp.json.text(o.0)))) }
+        u.menu(name, items)
+    }
+}
+
+fn several(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, a: Asked, options: nz.mcp.plugins.Options) {
+    let (plugin, id) = (a.plugin.clone(), a.input.id())
+    let checked: Vec<str> = []
+    if a.value.as_list() is .Some(all) { for v in all { if v.as_str() is .Some(t) { checked.push("$t") } } }
+    u.col("$key-row", w: .Fill, gap: 8.0) { mut u =>
+        label(mut u, name)
+        let .Some(all) = offered(a, options) else { looking(mut u, "Looking…"); return }
+        if all.is_empty() { looking(mut u, "None found."); return }
+        let need = all.len().to_f32() * 24.0 - 4.0
+        u.scroll("$key-list", nz.ui.kit.Lay { w: .Fill, h: .Px(std.num.min<f32>(need, LONGEST_LIST)), gap: 8.0, pad: nz.ui.kit.Edges { top: 2.0, bottom: 2.0 } }, false) { mut u =>
+            for o in all {
+                let on = checked.contains(o.0)
+                let to: Vec<str> = [c.clone() for c in checked if c != o.0]
+                if !on { to.push(o.0.clone()) }
+                u.checkbox("$key-${o.0}", o.1, on, put(plugin, id, nz.mcp.json.texts(to)))
+            }
+        }
+    }
+}

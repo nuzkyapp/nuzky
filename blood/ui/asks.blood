@@ -76,6 +76,12 @@ pub fn Editor.run_in_turn(mut e: Editor, move what: Msg) {
     e.put(Queued { what: .From(move what), key: .None, epoch: e.epoch(), then: [after] })
 }
 
+/// The same for a command whose failure its screen tells in words of its own: `answered` gets it.
+pub fn Editor.run_quietly(mut e: Editor, move what: Msg) {
+    let after = what.clone()
+    e.put(Queued { what: .From(move what), key: .None, epoch: e.epoch(), then: [after], quiet: true })
+}
+
 /// Handles `then` once every edit made before it is in the project or was refused.
 pub fn Editor.when_idle(mut e: Editor, move then: Msg) { e.put(Queued { what: .Rest, key: .None, epoch: e.epoch(), then: [move then] }) }
 
@@ -141,7 +147,7 @@ priv fn Editor.tell_failed(mut e: Editor, move then: Vec<Msg>, message: str) { f
 fn Editor.pump(mut e: Editor) -> bool {
     if e.running is .Some(_) { return false }
     let .Some(next) = e.queue.try_remove(0) else { return false }
-    let Queued { what, key, epoch, on, then } = move next
+    let Queued { what, key, epoch, on, then, quiet } = move next
     let open = if e.snap is .Some(s) { nz.ui.timeline_views.open_id(s) } else { "" }
     let elsewhere: Option<str> = if on is .Some(id) && id != open { .Some(id.clone()) } else { .None }
     let plan: Option<Plan> = .None
@@ -169,7 +175,8 @@ fn Editor.pump(mut e: Editor) -> bool {
             let id = e.next
             e.next += 1
             e.asked.push(Asked { id, request: move r })
-            e.running = .Some(Running { id, then: move then, plan: move plan, key: sent })
+            e.changed_before = e.edited_at()
+            e.running = .Some(Running { id, then: move then, plan: move plan, key: sent, quiet })
         }
     }
     true
@@ -194,9 +201,9 @@ fn Editor.take_answer(mut e: Editor, id: u64, move answer: nz.app.api.Answer) {
 
 priv fn Editor.edited(mut e: Editor, move answer: nz.app.api.Answer) {
     let .Some(r) = std.mem.take(mut e.running) else { return }
-    let Running { then, plan, .. } = move r
+    let Running { then, plan, quiet, .. } = move r
     if answer is .Failed { message } {
-        if message.starts_with("RUN_ACTIVE") { e.notice_run() } else if !message.starts_with("EPOCH_CHANGED") { e.error(message) }
+        if quiet { () } else if message.starts_with("RUN_ACTIVE") { e.notice_run() } else if !message.starts_with("EPOCH_CHANGED") { e.error(message) }
         e.tell_failed(move then, message)
         return
     }

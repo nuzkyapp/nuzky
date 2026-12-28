@@ -467,6 +467,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     let wanted = if again { Option<str>.None } else { std.mem.replace(mut more.show, .None) }
     if wanted is .Some(key) {
         for (k, id) in frame.keys { if k == key { show(mut scene, frame, id, now); again = true } }
+        for (k, id) in frame.named { if k == key { show(mut scene, frame, id, now); again = true } }
     }
     if more.see is .Some(id) { show(mut scene, frame, id, now) }
     more.see = .None
