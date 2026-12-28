@@ -664,6 +664,7 @@ def launcher(r):
 
     clips = r.track()
     r.s.run('window.__nuzky.store.getState().select([arguments[0]])', clips[0]['id'])
+    r.seek(clips[0]['startUs'] + clips[0]['durationUs'] // 2)
     r.key('k', ctrlKey=True)
     wait(lambda: r.s.run("return !!document.querySelector('[role=combobox]')"), 5)
     r.s.run(TYPE, '[role=combobox]', 'konec')

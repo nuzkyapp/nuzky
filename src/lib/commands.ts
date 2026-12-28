@@ -778,19 +778,21 @@ export function distance(a: string, b: string): number {
   return d[a.length][b.length];
 }
 
-type SearchWord = { word: string; /** What it scores typed whole. */ whole: 4 | 5 };
+type SearchWord = { word: string; /** What it scores typed whole. */ whole: 3 | 4 | 5 };
 const searchWords = (c: Command): SearchWord[] => {
   const strong = c.terms.split(" ").filter((term) => !term.includes("-"));
   const joined = c.terms.split(" ").filter((term) => term.includes("-"));
   return [
     ...wordsOf([c.label, ...strong].join(" ")).map((word) => ({ word, whole: 5 as const })),
-    ...wordsOf([c.detail, ...joined].join(" ")).map((word) => ({ word, whole: 4 as const })),
+    ...wordsOf(joined.join(" ")).map((word) => ({ word, whole: 4 as const })),
+    ...wordsOf(c.detail).map((word) => ({ word, whole: 3 as const })),
   ];
 };
 
 /**
- * How well a typed word matches a word of the command: 5 the word, or 4 when it only says where the command lives or
- * means it only with others, 3 its start, 2 inside it, 1 its start with a typo (one from four letters, two from eight), 0 not at all.
+ * How well a typed word matches a word of the command: 5 the word, 4 when it means the command only with others, 3 when
+ * it only says where the command lives or what it does, 3 its start, 2 inside it, 1 its start with a typo (one from four
+ * letters, two from eight), 0 not at all.
  */
 function wordScore(typed: string, { word, whole }: SearchWord): number {
   if (word === typed) return whole;
