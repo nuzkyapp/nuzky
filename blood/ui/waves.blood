@@ -16,7 +16,10 @@ pub struct Block { pub peaks: Vec<u8>, pub complete: bool, shown: u64 }
 
 struct Sound { blocks: Map<u64, Block>, generation: u64 = 0, asking: Vec<u64> = [], delay_ms: u64 = 250, again: bool = false }
 
-pub struct Waves { sounds: Map<str, Sound> = Map.new(), views: Vec<View> = [], clock: u64 = 0 }
+/// The waveforms one part of the window shows.
+struct Shown { by: str, views: Vec<View> }
+
+pub struct Waves { sounds: Map<str, Sound> = Map.new(), views: Vec<View> = [], parts: Vec<Shown> = [], clock: u64 = 0 }
 
 /// What the waveform of a clip's sound is kept under: its file, and which part of it the clip plays.
 pub fn key(asset_id: str, stem: nz.model.Stem = .Full) -> str { match stem { .Full => asset_id.clone(), .Voice => "$asset_id#voice", .Background => "$asset_id#background" } }
@@ -43,8 +46,12 @@ priv fn Waves.shows(w: Waves, key: str, block: u64) -> bool {
 /// A run of blocks to ask for.
 @derive(Eq, Show) struct Run { key: str, first: u64, last: u64, generation: u64 }
 
-/// Says which waveforms are on screen now, all of them, and answers what to load for them.
-fn Waves.show(mut w: Waves, move views: Vec<View>) -> Vec<Run> {
+/// Says which waveforms the part `by` of the window shows now, all of them, and answers what to load for them.
+fn Waves.show(mut w: Waves, move own: Vec<View>, by: str) -> Vec<Run> {
+    w.parts.retain { p => p.by != by }
+    if !own.is_empty() { w.parts.push(Shown { by: by.clone(), views: move own }) }
+    let views: Vec<View> = []
+    for p in w.parts { for v in p.views { views.push(v.clone()) } }
     if w.views == views { return [] }
     w.views = move views
     w.clock += 1

@@ -42,7 +42,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let at = e.screens.tiles.at_us
     let target: Option<view nz.model.Clip> = if nz.ui.effect_target(s.project, e.selection, at) is .Some(id) { s.project.clip(id) } else { .None }
     let .Some(clip) = target else {
-        u.empty("no-clips", nz.ui.icons.APERTURE, "No clips yet", "Put a video or photo on the main track to try effects on it.", nz.ui.kit.EmptySpec {}) { mut u => () }
+        u.empty("no-clips", nz.ui.icons.APERTURE, "No clips yet", "Put a video or photo on the main track to try effects on it.", nz.ui.kit.EmptySpec {}) { mut _u => () }
         return
     }
     let moment = e.screens.panel_effects.moment

@@ -523,7 +523,7 @@ namespace nz.app.api
     ShowPluginFolder { id: Option<str> }
     GalleryPlugins { refresh: bool }
     GalleryPreview { id: str, look: str }
-    InstallGalleryPlugin { id: str, key: str, replacing: Option<nz.app.awaited.GalleryPluginState> }
+    InstallGalleryPlugin { id: str, key: str, replacing: Option<nz.mcp.plugin_gallery.State> }
     CancelGalleryInstall
     ListLuts
     ImportLut { path: str }
@@ -775,9 +775,9 @@ namespace nz.app.api
     EffectIssues(Vec<nz.engine.plugin_effects.EffectIssue>)
     PreviewPlugin(nz.serde.Value)
     RunPlugin(nz.serde.Value)
-    GalleryPlugins(Vec<nz.app.awaited.GalleryEntry>)
+    GalleryPlugins(Vec<nz.mcp.plugin_gallery.Entry>)
     GalleryPreview(Picture)
-    InstallGalleryPlugin(Vec<nz.app.awaited.GalleryEntry>)
+    InstallGalleryPlugin(Vec<nz.mcp.plugin_gallery.Entry>)
     ListLuts(Vec<nz.app.luts.LutInfo>)
     ImportLut(nz.app.luts.LutInfo)
     ColorPreviews(Option<Vec<Option<Picture>>>)
@@ -855,6 +855,7 @@ namespace nz.app.api
     FilesOpened { paths: Vec<str> }
     /// Two fingers pinch the trackpad at a point of the window; `by` of 0.1 spreads them by a tenth.
     Pinched { x: f32, y: f32, by: f32 }
+    /// A download, 0 to 1: `of` is one of the names below, `id` the sound, "yt-dlp", the video or the plugin of the gallery.
     Progress { of: str, id: str, progress: f32 }
     SoundPreviewEnded { id: str }
     VoiceoverAsking
@@ -872,3 +873,8 @@ namespace nz.app.api
     FilesLeft
     Answered { id: u64, answer: Answer }
 }
+
+/// What `Event.Progress` tells of: a sound or yt-dlp itself, a video from YouTube, a plugin of the gallery.
+pub const SOUND_PROGRESS: str = "sound-progress"
+pub const VIDEO_PROGRESS: str = "youtube-video-progress"
+pub const GALLERY_PROGRESS: str = "gallery-progress"

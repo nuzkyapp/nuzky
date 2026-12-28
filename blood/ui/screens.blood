@@ -66,6 +66,7 @@ pub struct Screens {
     pub screen: nz.ui.screen.State = nz.ui.screen.State {}
     pub sound_effects: nz.ui.sound_effects.State = nz.ui.sound_effects.State {}
     pub sound_preview: nz.ui.sound_preview.State = nz.ui.sound_preview.State {}
+    pub sounds: nz.ui.sounds.State = nz.ui.sounds.State {}
     pub speech: nz.ui.speech.State = nz.ui.speech.State {}
     pub split_sound: nz.ui.split_sound.State = nz.ui.split_sound.State {}
     pub stickers: nz.ui.stickers.State = nz.ui.stickers.State {}
@@ -142,6 +143,7 @@ pub enum Msg {
     Screen(nz.ui.screen.Msg)
     SoundEffects(nz.ui.sound_effects.Msg)
     SoundPreview(nz.ui.sound_preview.Msg)
+    Sounds(nz.ui.sounds.Msg)
     Speech(nz.ui.speech.Msg)
     SplitSound(nz.ui.split_sound.Msg)
     Stickers(nz.ui.stickers.Msg)
@@ -217,6 +219,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Screen(own) => nz.ui.screen.update(mut e, move own)
         .SoundEffects(own) => nz.ui.sound_effects.update(mut e, move own)
         .SoundPreview(own) => nz.ui.sound_preview.update(mut e, move own)
+        .Sounds(own) => nz.ui.sounds.update(mut e, move own)
         .Speech(own) => nz.ui.speech.update(mut e, move own)
         .SplitSound(own) => nz.ui.split_sound.update(mut e, move own)
         .Stickers(own) => nz.ui.stickers.update(mut e, move own)
@@ -267,6 +270,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Reframe(own) => nz.ui.reframe.answered(mut e, move own, move answer)
         .Screen(own) => nz.ui.screen.answered(mut e, move own, move answer)
         .SoundPreview(own) => nz.ui.sound_preview.answered(mut e, move own, move answer)
+        .Sounds(own) => nz.ui.sounds.answered(mut e, move own, move answer)
         .Speech(own) => nz.ui.speech.answered(mut e, move own, move answer)
         .SplitSound(own) => nz.ui.split_sound.answered(mut e, move own, move answer)
         .Stickers(own) => nz.ui.stickers.answered(mut e, move own, move answer)
@@ -358,6 +362,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.screen.heard(mut e, news)
     nz.ui.sound_effects.heard(mut e, news)
     nz.ui.sound_preview.heard(mut e, news)
+    nz.ui.sounds.heard(mut e, news)
     nz.ui.speech.heard(mut e, news)
     nz.ui.split_sound.heard(mut e, news)
     nz.ui.stickers.heard(mut e, news)
