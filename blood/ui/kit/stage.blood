@@ -895,9 +895,6 @@ pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
 /// Whether nothing is left to draw or do at once, but for what moves by itself, such as a playing picture.
 pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
 
-/// Whether something moves by itself, such as a playing picture, so frames never stop.
-pub fn Stage.moves<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { for m in g.more { if m.move_at > 0 { return true } }; false }
-
 /// What the main window's last frame shows.
 pub fn Stage.seen<M: std.Storable + std.Clone>(g: Stage<M>) -> Vec<Seen> { g.frames[0].seen.clone() }
 

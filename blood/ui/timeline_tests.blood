@@ -217,6 +217,7 @@ fn right_click(mut t: nz.ui.rig.Test, id: str) needs { ui.WindowHost, nz.model.e
 }
 fn smaller(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 fn pick(mut t: nz.ui.rig.Test, label: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } { t.d.click_named(.MenuItem, label)?; t.settle() }
+fn tabs(t: nz.ui.rig.Test) -> Vec<str> { let all = t.d.names(.Tab); all[nz.ui.panel.rail.TABS.len()..all.len()].to_vec() }
 fn slid(t: nz.ui.rig.Test) -> Vec<str> { [s.clip_id.clone() for s in t.d.state.screens.timeline.slides] }
 fn volume(c: nz.model.Clip) -> f32 { if c.content is .Media(m) { m.volume } else { -1.0 } }
 fn turn(c: nz.model.Clip) -> f32 { if c.own_transform() is .Some(x) { x.rotation } else { -1.0 } }
@@ -237,7 +238,7 @@ test "timelines: a second timeline brings the tabs; each keeps its place, clips 
         t.say(.Do(.Zoom { zoom: 20.0 }))
         t.click("new-timeline")?
         pick(mut t, "Duplicate in 9:16")?
-        assert t.d.names(.Tab) == ["Timeline 1", "Timeline 1 copy"] && t.d.state.time_us == 0
+        assert tabs(t) == ["Timeline 1", "Timeline 1 copy"] && t.d.state.time_us == 0
         let copy = t.d.state.timeline()
         assert t.d.on("tab-$copy")?.on == .Some(true) && t.d.state.project() is .Some(p) && p.canvas.width == 1080 && p.canvas.height == 1920
 
@@ -246,7 +247,7 @@ test "timelines: a second timeline brings the tabs; each keeps its place, clips 
         assert t.d.focused() == "timeline-name"
         t.d.type_text("Short")
         t.key("Enter")
-        assert t.d.names(.Tab) == ["Timeline 1", "Short"] && t.d.focused() != "tab-$copy"
+        assert tabs(t) == ["Timeline 1", "Short"] && t.d.focused() != "tab-$copy"
 
         let second = nz.ui.project.main_clips(t.backend.project.project)[1].id.clone()
         t.say(.Do(.Select { ids: [second] }))
@@ -280,13 +281,13 @@ test "timelines: a second timeline brings the tabs; each keeps its place, clips 
         assert menu.y + menu.h <= t.d.place("tab-$copy")?.y
         assert t.d.names(.MenuItem) == ["Rename", "Duplicate", "Duplicate in", "Export…", "Move left", "Move right", "Delete"] && t.d.named(.MenuItem, "Move right") is .Some(m) && m.off == .Some("It is the last")
         pick(mut t, "Move left")?
-        assert t.d.names(.Tab) == ["Short", "Timeline 1"]
+        assert tabs(t) == ["Short", "Timeline 1"]
         t.d.drag("tab-$copy", 160.0, 0.0)?
         t.settle()
-        assert t.d.names(.Tab) == ["Timeline 1", "Short"]
+        assert tabs(t) == ["Timeline 1", "Short"]
         t.d.focus("tab-$copy")
         t.key("Alt+←")
-        assert t.d.names(.Tab) == ["Short", "Timeline 1"]
+        assert tabs(t) == ["Short", "Timeline 1"]
         t.d.focus("tab-$copy")
         t.key("F2")
         assert t.d.focused() == "timeline-name"
