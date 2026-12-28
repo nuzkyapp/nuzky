@@ -302,6 +302,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .AgentJobs => not_ported("AgentJobs")?
         .AgentModels { .. } => not_ported("AgentModels")?
 
+        .ClipboardMedia => .ClipboardMedia(a.clipboard_media())
         .AgentAttachFile { .. } => not_ported("AgentAttachFile")?
         .AgentAttachPasted { .. } => not_ported("AgentAttachPasted")?
 
