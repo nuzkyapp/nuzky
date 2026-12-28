@@ -135,7 +135,7 @@ fn found(e: nz.ui.Editor, clip_id: str, p: nz.app.beats.BeatPlans, song: str, mu
             u.col("details", w: .Fill, gap: 4.0) { mut u =>
                 for i in 0..all.details.len() {
                     u.row("d$i", w: .Fill) { mut u =>
-                        u.row("", w: .Px(16.0), h: .Px(17.0), align: .Center, justify: .Center, pad: nz.ui.kit.Edges { right: 3.0 }) { mut u => u.shape("dot", w: .Px(4.0), h: .Px(4.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.MUTED) }
+                        u.row("", w: .Px(16.0), h: .Px(18.5), align: .Center, pad: nz.ui.kit.Edges { left: 0.85 }) { mut u => u.shape("dot", w: .Px(4.5), h: .Px(4.5), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.MUTED) }
                         line(mut u, all.details[i])
                     }
                 }
