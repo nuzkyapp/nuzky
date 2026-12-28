@@ -1,0 +1,197 @@
+/// Exports in HDR: the light of HLG and PQ footage, SDR at reference white, and every kind of layer in HLG.
+namespace nz.engine.qa.hdr
+
+/// SDR BT.709 colours of a screen recording or a title: white, mid grey, black, red, skin.
+priv const SDR: [[u8; 3]; 5] = [[255, 255, 255], [128, 128, 128], [0, 0, 0], [255, 0, 0], [200, 150, 120]]
+priv const W: u64 = 640
+priv const H: u64 = 80
+
+/// SDR BT.709 shown at HDR reference white in HLG BT.2020 (BT.2408): BT.1886 display light, 1 at 203 nits of HLG's 1000, without
+/// HLG's OOTF, then its OETF.
+priv fn sdr_to_hlg(rgb: [u8; 3]) -> [f64; 3] {
+    let to_2020: [[f64; 3]; 3] = [[0.6274, 0.3293, 0.0433], [0.0691, 0.9195, 0.0114], [0.0164, 0.0880, 0.8956]]
+    let display: [f64; 3] = [0.0, 0.0, 0.0]
+    for r in 0..3u64 { for c in 0..3u64 { display[r] += to_2020[r][c] * std.f64.pow(rgb[c].to_f64() / 255.0, 2.4) * 0.203 } }
+    let y = std.f64.max(0.2627 * display[0] + 0.678 * display[1] + 0.0593 * display[2], 1e-6)
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    for c in 0..3u64 {
+        let e = display[c] * std.f64.pow(y, -1.0 / 6.0)
+        out[c] = if e <= 1.0 / 12.0 { std.f64.sqrt(3.0 * e) } else { 0.17883277 * std.f64.ln(12.0 * e - 0.28466892) + 0.55991073 }
+    }
+    out
+}
+
+/// A phone's clip of the patches in a folder.
+priv fn phone(dir: std.r#test.TempDir, transfer: str) -> str needs { nz.engine.qa.Tools } fails { std.sys.IoError } {
+    let path = dir.join("$transfer.mov")?
+    phone_clip(dir.join("$transfer.ppm")?, path, transfer)?
+    path
+}
+
+/// An SDR screen recording of the `SDR` colours side by side, 8-bit H.264 BT.709.
+priv fn sdr_clip(dir: std.r#test.TempDir) -> str needs { nz.engine.qa.Tools } fails { std.sys.IoError } {
+    let (source, path) = (dir.join("sdr.ppm")?, dir.join("sdr.mp4")?)
+    nz.engine.qa.write_ppm(source, W, H) { x, _ => SDR[x * 5 / W] }?
+    nz.engine.qa.ff([
+        "-loop", "1", "-i", source.clone(), "-t", "1", "-r", "30", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-qp", "0",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+    ], path)
+    path
+}
+
+/// The frame of `video` at `at` seconds, 16-bit RGB of its own signal, read through its BT.2020 matrix.
+priv fn frame(video: str, at: f64) -> Vec<u8> needs { nz.engine.qa.Tools } {
+    let out = "$video.rgb48"
+    nz.engine.qa.ff([
+        "-ss", "$at", "-i", video.clone(), "-frames:v", "1", "-vf", "scale=in_color_matrix=bt2020:in_range=tv:flags=accurate_rnd+full_chroma_int,format=rgb48le", "-f", "rawvideo",
+    ], out)
+    let bytes = nz.engine.qa.read(out)
+    assert bytes.len() == W * H * 6
+    bytes
+}
+
+/// The mean colour of a 20 × 20 square around `x` in the middle of the frame, 0 to 1.
+priv fn around(frame: [u8], x: u64) -> [f64; 3] {
+    let sum: [f64; 3] = [0.0, 0.0, 0.0]
+    for y in H / 2 - 10..H / 2 + 10 { for px in x - 10..x + 10 { for c in 0..3u64 { sum[c] += std.bytes.load_u16_le(frame, (y * W + px) * 6 + c * 2).to_f64() } } }
+    [sum[0] / 400.0 / 65535.0, sum[1] / 400.0 / 65535.0, sum[2] / 400.0 / 65535.0]
+}
+
+priv fn off(a: [f64; 3], b: [f64; 3]) -> f64 { std.f64.max(std.f64.max((a[0] - b[0]).abs(), (a[1] - b[1]).abs()), (a[2] - b[2]).abs()) }
+
+priv fn says(c: [f64; 3]) -> str { "${c[0]} ${c[1]} ${c[2]}" }
+
+priv fn hdr_options() -> nz.engine.export.ExportOptions { .{ crf: 4, hdr: true, ..nz.engine.qa.quick() } }
+
+@timeout(ms: 120000)
+test "hdr export keeps the light of hlg and pq and puts sdr at reference white" {
+    provide { nz.engine.qa.Painting } {
+        if !nz.engine.qa.has_encoder("libx265") { return }
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hdr-export")?
+        defer dir.close_quiet()
+        let p = nz.engine.qa.project(phone(dir, "arib-std-b67")?, 1_000_000)?
+        p.canvas.fps = 30
+        // Mid grey behind the SDR clip, which shows at half size.
+        p.canvas.background = "#808080"
+        p.assets.push(nz.engine.media.probe(phone(dir, "smpte2084")?, "pq")?)
+        p.assets.push(nz.engine.media.probe(sdr_clip(dir)?, "sdr")?)
+        p.tracks[0].clips.push(nz.engine.qa.clip("pq", "pq", 1_000_000, 1_000_000))
+        let sdr = nz.engine.qa.clip("sdr", "sdr", 2_000_000, 1_000_000)
+        sdr.edit_media { mut m => m.transform.scale = 0.5 }
+        p.tracks[0].clips.push(sdr)
+        std.test.assert_msg(nz.engine.export.hdr_footage(p) == [p.assets[0].name.clone(), p.assets[1].name.clone()], "the HLG and PQ clips are HDR")
+        let out = dir.join("hdr.mp4")?
+        let _ = nz.engine.qa.exported(p, dir.join("cache")?, out, hdr_options())?
+
+        // 10-bit HEVC with the sample entry Apple's players read, tagged as HLG BT.2020, as iPhones record HDR.
+        let video = nz.engine.qa.stream(nz.engine.qa.info(out), "video")
+        for (key, want) in [
+            ("codec_name", "hevc"), ("codec_tag_string", "hvc1"), ("profile", "Main 10"), ("pix_fmt", "yuv420p10le"), ("color_transfer", "arib-std-b67"),
+            ("color_primaries", "bt2020"), ("color_space", "bt2020nc"), ("color_range", "tv"),
+        ] { std.test.assert_eq_str(key, nz.engine.qa.text_at(video, [key.clone()]), want) }
+
+        for (what, at, tolerance) in [("HLG", 0.5f64, 0.012f64), ("PQ", 1.5, 0.02)] {
+            let f = frame(out, at)
+            for i in 0..8u64 {
+                let got = around(f, i * 80 + 40)
+                std.test.assert_msg(off(got, PATCHES[i]) <= tolerance, "$what patch $i: ${says(got)}, want ${says(PATCHES[i])}")
+            }
+            // Highlights above reference white stay above it instead of being tone mapped to SDR.
+            std.test.assert_msg(around(f, 4 * 80 + 40)[1] > 0.9, "$what highlights stay HDR")
+        }
+        let f = frame(out, 2.5)
+        // The SDR clip covers the middle half of the canvas: 320 × 40 pixels from (160, 20), 64 for each colour.
+        for i in 0..5u64 {
+            let (got, want) = (around(f, 160 + i * 64 + 32), sdr_to_hlg(SDR[i]))
+            std.test.assert_msg(off(got, want) <= 0.012, "SDR colour $i: ${says(got)}, want ${says(want)}")
+        }
+        std.test.assert_msg((sdr_to_hlg([255, 255, 255])[1] - 0.75).abs() < 0.002, "SDR white is HDR reference white, 75 % HLG")
+        let (got, want) = (around(f, 60), sdr_to_hlg([128, 128, 128]))
+        std.test.assert_msg(off(got, want) <= 0.012, "the canvas colour: ${says(got)}, want ${says(want)}")
+    }
+}
+
+/// The sound of a phone's HDR clip kept on an audio track after its picture was replaced shows no HDR.
+test "hdr export refuses a video without hdr footage" {
+    provide { nz.engine.qa.Painting } {
+        if !nz.engine.qa.has_encoder("libx265") { return }
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hdr-export-sdr")?
+        defer dir.close_quiet()
+        let p = nz.engine.qa.project(sdr_clip(dir)?, 500_000)?
+        p.assets.push(nz.engine.media.probe(phone(dir, "arib-std-b67")?, "phone")?)
+        p.tracks.push(nz.engine.qa.audio_track("sound", [nz.engine.qa.clip("sound", "phone", 0, 500_000)]))
+        assert nz.engine.export.hdr_footage(p).is_empty()
+        let out = dir.join("refused.mp4")?
+        std.test.assert_eq_str("why", nz.engine.qa.export_refusal(p, dir.join("cache")?, out, hdr_options()), "HDR_UNAVAILABLE: No clip in this video was filmed in HDR. Export in SDR.")
+        assert !std.sys.Fs.exists(out)?
+    }
+}
+
+@timeout(ms: 120000)
+test "hdr export draws dissolves blurred backgrounds crops and text" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        if !nz.engine.qa.has_encoder("libx265") { return }
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hdr-export-layers")?
+        defer dir.close_quiet()
+        let p = nz.engine.qa.project(phone(dir, "arib-std-b67")?, 1_000_000)?
+        p.canvas.fps = 30
+        // The phone clip at half size and cropped, over its own blurred picture, which is HDR too.
+        p.canvas.background_blur = 0.5
+        p.tracks[0].clips[0].edit_media { mut m =>
+            m.transform.scale = 0.5
+            m.transform.crop = .Some(.{ left: 0.0, top: 0.0, right: 0.625, bottom: 0.0 })
+        }
+        p.assets.push(nz.engine.media.probe(sdr_clip(dir)?, "sdr")?)
+        let sdr = nz.engine.qa.clip("sdr", "sdr", 1_000_000, 1_000_000)
+        sdr.transition_in = .Some(nz.model.Transition.new(.Dissolve, 400_000))
+        p.tracks[0].clips.push(sdr)
+        let _ = nz.engine.qa.edit(mut p, r##"{"type": "addText", "startUs": 0, "text": "HDR", "style": {"fontSize": 60, "color": "#ffffff"}}"##)?
+        // An adjustment layer over the first second grades the HLG picture below it in HLG, without converting it again.
+        let _ = nz.engine.qa.edit(mut p, r#"{"type": "addAdjustment", "startUs": 0, "durationUs": 1000000, "adjust": {"saturation": -1.0}}"#)?
+        let out = dir.join("layers.mp4")?
+        let _ = nz.engine.qa.exported(p, dir.join("cache")?, out, hdr_options())?
+
+        let f = frame(out, 0.5)
+        let brightest: u16 = 0
+        for i in 0..W * H { brightest = std.num.max(brightest, std.bytes.load_u16_le(f, i * 6 + 2)) }
+        // The crop leaves the phone's greys up to reference white, so the white text is the brightest: reference white too.
+        std.test.assert_msg((brightest.to_f64() / 65535.0 - 0.75).abs() <= 0.02, "white text at HDR reference white: brightest $brightest of 65535")
+        let reference = around(f, 260)
+        std.test.assert_msg(off(reference, [0.75, 0.75, 0.75]) <= 0.015, "the phone's 75 % grey under the adjustment layer: ${says(reference)}")
+        // The blurred picture shows left of the clip, which takes the middle half.
+        let behind = around(f, 60)
+        for c in 0..3u64 { std.test.assert_msg(behind[c] >= 0.15 && behind[c] < 0.75, "the blurred phone clip behind it: ${says(behind)}") }
+        // Midway through the dissolve the phone's 25 % grey blends with the SDR clip's mid grey there, 0.447 in HLG.
+        let mid = around(frame(out, 1.0), 180)[1]
+        std.test.assert_msg(mid >= 0.29 && mid < 0.41, "the dissolve blends HDR and SDR in HLG: $mid")
+    }
+}
+
+/// Transitions that draw one of Nuzky's own effects over the clips, on HLG and PQ footage: the light stays as recorded where
+/// they start and, for those that only move the picture, all the way.
+@timeout(ms: 180000)
+test "hdr export keeps the light through transitions that draw an effect" {
+    provide { nz.engine.qa.Painting } {
+        if !nz.engine.qa.has_encoder("libx265") { return }
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hdr-export-transitions")?
+        defer dir.close_quiet()
+        for transfer in ["arib-std-b67", "smpte2084"] {
+            let p = nz.engine.qa.project(phone(dir, transfer)?, 500_000)?
+            p.canvas.fps = 30
+            p.tracks[0].clips.push(nz.engine.qa.clip("second", "qa-source", 500_000, 500_000))
+            for (kind, times) in [(nz.model.TransitionKind.WhipUp, 2u64), (.WhipDown, 2), (.Mosaic, 2), (.FilmBurn, 1), (.Glitch, 1)] {
+                p.tracks[0].clips[1].transition_in = .Some(nz.model.Transition.new(kind, 400_000))
+                let out = dir.join("$transfer-$kind.mp4")?
+                let _ = nz.engine.qa.exported(p, dir.join("cache")?, out, hdr_options())?
+                for i in 0..times {
+                    let at: f64 = if i == 0 { 0.34 } else { 0.5 }
+                    let f = frame(out, at)
+                    for k in 0..8u64 {
+                        let shown = around(f, k * 80 + 40)
+                        std.test.assert_msg(off(shown, PATCHES[k]) <= 0.02, "$transfer $kind at $at s: ${says(PATCHES[k])} shows as ${says(shown)}")
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,112 @@
+namespace nz.engine.check
+
+priv fn solid(w: u64, h: u64, rgb: [u8; 3]) -> Vec<u8> {
+    let out = std.Vec.with_capacity<u8>(w * h * 4)
+    for _ in 0..w * h { for v in [rgb[0], rgb[1], rgb[2], 255] { out.push(v) } }
+    out
+}
+
+test "a frame with a caption on black is black and a dim one is not" {
+    let frame = solid(1080, 1920, [0, 0, 0])
+    // A white caption over 1 % of the picture.
+    for y in 1500..1540u64 { for x in 300..780u64 { for c in 0..3u64 { frame[(y * 1080 + x) * 4 + c] = 255 } } }
+    let watch = Watch.new(30, 0, 1_000_000)
+    watch.frame(0, frame, 1080, 1920, false)
+    watch.frame(1, solid(1080, 1920, [40, 40, 40]), 1080, 1920, false)
+    assert Watch.finish(move watch).black == [(0, 1)]
+}
+
+priv fn frozen(fps: u32, frames: [u8]) -> Vec<(u64, u64)> {
+    let watch = Watch.new(fps, 0, nz.engine.export.frame_time_us(frames.len(), fps))
+    for i in 0..frames.len() { watch.frame(i, solid(64, 36, [frames[i], 100, 100]), 64, 36, false) }
+    Watch.finish(move watch).frozen
+}
+
+test "a frozen picture needs half a second and three frames" {
+    // 15 frames at 30 fps hold 0.5 s; 14 do not.
+    let held = [(i * 20).to_u8() for i in 0..10u64]
+    for _ in 0..14u64 { held.push(200) }
+    held.push(10)
+    assert frozen(30, held).is_empty()
+    held.insert(10, 200)?
+    assert frozen(30, held) == [(10, 25)]
+    // At 4 fps two frames last half a second and are still not a frozen picture; three are.
+    assert frozen(4, [0, 50, 50, 100]).is_empty()
+    assert frozen(4, [0, 50, 50, 50]) == [(1, 4)]
+}
+
+/// A project of `count` clips of a second of one file, cut into each other.
+priv fn clips_of_one_file(count: i64) -> nz.model.Project needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let p = nz.model.Project.new("t")
+    let _ = nz.engine.qa.edit(mut p, r#"{"type": "addAssets", "assets": [{"id": "v", "name": "v", "path": "/tmp/v", "kind": "video", "durationUs": 1000000, "width": 1080, "height": 1920, "fps": 30.0, "hasAudio": false, "rotation": 0}]}"#)?
+    let _ = nz.engine.qa.edit(mut p, r#"{"type": "addClip", "assetId": "v"}"#)?
+    let one = p.tracks[0].clips[0].clone()
+    p.tracks[0].clips = [nz.model.Clip { id: "c$i", start_us: i * 1_000_000, ..one.clone() } for i in 0..count]
+    p
+}
+
+priv fn flat(pages: [Vec<i64>]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for page in pages { for t in page { out.push(t) } }
+    out
+}
+
+/// What is listed of a video of `clips` clips under a title, whose frames change as told.
+priv fn listed(clips: i64, changes: [(u64, f32)], found: [Finding]) -> (Vec<Vec<i64>>, Option<LeftOut>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let p = clips_of_one_file(clips)?
+    let _ = nz.engine.qa.edit(mut p, r##"{"type": "addText", "startUs": 90500000, "text": "Title", "style": {"fontSize": 60, "color": "#ffffff"}}"##)?
+    let frames = clips.to_u64() * 30
+    let changed = std.Vec.filled<f32>(frames, 0.01)
+    for one in changes { changed[one.0] = one.1 }
+    look_times(p, Measured { fps: 30, frames, duration_us: clips * 1_000_000, changed }, found)
+}
+
+test "a long video lists what may be wrong first and counts the cuts left out" {
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let (all, none) = listed(17, [], [])?
+        std.test.assert_msg(flat(all).len() == 32 && none is .None, "both sides of 16 cuts")
+
+        // A jump at 40 s, a flash of another shot ending at 70 s and a black stretch from 20.2 s.
+        let black = Finding { kind: .Black, start_us: 20_200_000, end_us: 20_800_000, cause: .None }
+        let (pages, out) = listed(111, [(1200, 0.3), (2097, 0.9)], [black])?
+        let .Some(left_out) = out else { return std.test.fail_msg("no cuts left out") }
+        let frames = flat(pages)
+        assert pages.len() == 2 && left_out.cuts == 95 && left_out.risky == 0
+        // The title from 90.5 s to 93.5 s is seen at its middle cut.
+        assert frames.view_of()[0..8] == [20_200_000, 20_766_667, 39_966_667, 40_000_000, 69_966_667, 70_000_000, 91_966_667, 92_000_000]
+        for t in left_out.cuts_us { std.test.assert_msg(!frames.contains(t), "$t is listed and left out") }
+
+        // Three frames of the speaker between two pictures over them, at 55.5 s.
+        let covered = clips_of_one_file(111)?
+        let overlay = covered.tracks[0].clone()
+        overlay.id = "overlay"
+        overlay.clips.truncate(2)
+        overlay.clips[0].start_us = 54_500_000
+        overlay.clips[0].duration_us = 1_000_000
+        overlay.clips[1].start_us = 55_600_000
+        covered.tracks.push(overlay)
+        let changed = std.Vec.filled<f32>(3330, 0.01)
+        changed[1665] = 0.4
+        changed[1668] = 0.4
+        let (pages, _) = look_times(covered, Measured { fps: 30, frames: 3330, duration_us: 111_000_000, changed }, [])
+        std.test.assert_msg(pages[0][0] == 55_466_667 && pages[0][1] == 55_500_000, "the frame before the flash and the flash")
+
+        let (pages, out) = listed(111, [(cut * 30, 0.2 + cut.to_f32() / 1000.0) for cut in 1..111u64], [])?
+        std.test.assert_msg(pages[0].contains(109_000_000), "the largest jumps first")
+        let .Some(left_out) = out else { return std.test.fail_msg("no cuts left out") }
+        assert flat(pages).len() == 32 && left_out.cuts == 94 && left_out.risky == 94 && left_out.cuts_us.len() == 94
+    }
+}
+
+test "stopping stops the check of a long silent video of many clips" {
+    provide { nz.engine.Live, std.Log.Null, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let p = clips_of_one_file(7200)?
+        let duration_us: i64 = 7_200_000_000
+        let measured = Measured { fps: 30, frames: 216_000, duration_us, silent: [(0, duration_us / 1_000_000 * 48_000)] }
+        let since = std.sys.Clock.now()
+        let stopped = try review(p, measured, { => true }, { _ => {} })
+        assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+        let took = (std.sys.Clock.now() - since) / 1_000_000
+        std.test.assert_msg(took < 1000, "took $took ms")
+    }
+}

@@ -1,0 +1,205 @@
+/// Which frames of an export are worth a look.
+namespace nz.engine.check
+
+/// Frame times in each page to look at, as many as `inspect_frames` shows at once.
+pub const LOOK_PAGE: u64 = 16
+/// With this many cuts or fewer the frames around every one are listed.
+priv const ALL_CUTS: u64 = 16
+/// Of more cuts, the ones listed beside findings that already take many frames.
+priv const MIN_CUTS: u64 = 6
+/// Times listed of the cuts left out; the count tells of all of them.
+priv const MAX_LEFT_OUT: u64 = 200
+
+/// With this share of the picture changed the camera or the place is another too, which reads as a new shot.
+pub const OTHER_PICTURE: f32 = 0.6
+/// With this share the speaker jumps within one shot.
+pub const MOVED: f32 = 0.13
+/// Under this share a cut within one shot changes no more than a talking head moves from frame to frame.
+priv const STILL: f32 = 0.02
+/// Another picture this close to a cut is left over from the shot beside it.
+priv const FLASH_US: i64 = 200_000
+
+/// The cuts of a long video whose frames are not in `Review.frame_time_us`.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct LeftOut {
+    pub cuts: u64
+    /// How many of them look like a jump or a flash.
+    pub risky: u64
+    pub how: str
+    /// The first frame after each, the risky ones first, at most 200.
+    pub cuts_us: Vec<i64>
+}
+
+priv const HOW: str = "frame_time_us leaves these cuts out; the first risky of cuts_us may jump or flash. When the frames you saw show something wrong, or the user asks, look at more with inspect_frames(export_job_id, times_us): a time of cuts_us is the frame after the cut, 1000 less the one before it"
+
+/// Sorts and leaves each only once.
+priv fn ascending(mut values: Vec<u64>) {
+    values.sort_unstable()
+    values.dedup()
+}
+
+/// Whether the ascending `values` hold `x`.
+priv fn has(values: Vec<u64>, x: u64) -> bool { (try values.binary_search(x)) is .Ok(_) }
+
+/// The timeline frames of a file: from `first` up to `last`.
+@derive(Copy) priv struct Span { first: u64, last: u64, fps: u32 }
+
+priv fn Span.time(s: Span, frame: u64) -> i64 { nz.engine.export.frame_time_us(frame - s.first, s.fps) }
+
+/// The frames before and after each cut that are in the file.
+priv fn Span.around(s: Span, cuts: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for at in cuts {
+        if at > 0 && at - 1 >= s.first { out.push(at - 1) }
+        if at < s.last { out.push(at) }
+    }
+    ascending(mut out)
+    out
+}
+
+priv fn Span.pages(s: Span, frames: [u64]) -> Vec<Vec<i64>> {
+    let out: Vec<Vec<i64>> = []
+    for i in 0..frames.len() {
+        if i % LOOK_PAGE == 0 { out.push([]) }
+        let page = out.len() - 1
+        out[page].push(s.time(frames[i]))
+    }
+    out
+}
+
+/// Frame times worth a look in the file, in pages, and the cuts they leave out; none in a file of sound alone. `found` is in
+/// timeline time.
+priv fn look_times(project: nz.model.Project, measured: Measured, found: [Finding]) -> (Vec<Vec<i64>>, Option<LeftOut>) {
+    let (fps, start) = (measured.fps, measured.start_us)
+    let first = nz.engine.export.frame_count(start, fps)
+    let span = Span { first, last: first + measured.frames, fps }
+    let at_findings: Vec<u64> = []
+    for finding in found {
+        for t in [finding.start_us, finding.end_us - 1] {
+            let at = nz.engine.export.frame_count(t + 1 + nz.model.retime.NEAR_US, fps)
+            if at > first && at <= span.last { at_findings.push(at - 1) }
+        }
+    }
+    ascending(mut at_findings)
+    let cuts = shown_cuts(project, measured, span)
+    if cuts.len() <= ALL_CUTS { return (span.pages(joined(at_findings, span.around(cuts))), .None) }
+
+    let most = std.num.max(ALL_CUTS.saturating_sub(at_findings.len() / 2), MIN_CUTS)
+    let risky = risky_cuts(project, measured, cuts, first)
+    let chosen: Vec<u64> = []
+    for i in 0..std.num.min(risky.len(), most / 2) { chosen.push(risky[i].1) }
+    add_titled(mut chosen, project, cuts, most / 4, fps)
+    let foremost = joined(at_findings, span.around(chosen))
+    let rest = [at for at in cuts if !chosen.contains(at)]
+    let more = most - chosen.len()
+    let sample = [rest[(2 * k + 1) * rest.len() / (2 * more)] for k in 0..more]
+    ascending(mut sample)
+    let listed = foremost.clone()
+    for frame in span.around(sample) { if !has(foremost, frame) { listed.push(frame) } }
+
+    let (jumping, others): (Vec<u64>, Vec<u64>) = ([], [])
+    for at in rest {
+        if has(sample, at) { continue }
+        if risky.find_index({ one => one.1 == at && one.0 >= MOVED }) is .Some(_) { jumping.push(at) } else { others.push(at) }
+    }
+    let (count, risks) = (jumping.len() + others.len(), jumping.len())
+    for at in others { jumping.push(at) }
+    let cuts_us: Vec<i64> = []
+    for at in jumping { if at < span.last && cuts_us.len() < MAX_LEFT_OUT { cuts_us.push(span.time(at)) } }
+    (span.pages(listed), .Some(LeftOut { cuts: count, risky: risks, how: HOW, cuts_us }))
+}
+
+priv fn joined(a: [u64], b: [u64]) -> Vec<u64> {
+    let out = a.to_vec()
+    for x in b { out.push(x) }
+    ascending(mut out)
+    out
+}
+
+/// The cuts of the video tracks inside the file. Each is the first frame after it, which a file that ends there does not have.
+priv fn shown_cuts(project: nz.model.Project, measured: Measured, span: Span) -> Vec<u64> {
+    let start = measured.start_us
+    let cuts: Vec<u64> = []
+    for track in project.tracks {
+        if track.hidden || !(track.kind is .Video) { continue }
+        for clip in track.clips {
+            if !(clip.content is .Media(_)) { continue }
+            for edge in [clip.start_us, clip.end_us()] {
+                if edge <= start || edge >= start + measured.duration_us { continue }
+                let at = nz.engine.export.frame_count(edge, span.fps)
+                if at >= span.first && at <= span.last { cuts.push(at) }
+            }
+        }
+    }
+    ascending(mut cuts)
+    cuts
+}
+
+/// Adds the middle cut under each of the first `most` titles that none of the chosen lies under. A title is looked at once: it
+/// can run off the picture or hide what is under it.
+priv fn add_titled(mut chosen: Vec<u64>, project: nz.model.Project, cuts: [u64], most: u64, fps: u32) {
+    let titled: u64 = 0
+    for track in project.tracks {
+        if track.hidden || track.is_captions() { continue }
+        for clip in track.clips {
+            if titled >= most { return }
+            if !(clip.content is .Text(_) | .Graphic(_)) { continue }
+            let (from_, to) = (nz.engine.export.frame_count(clip.start_us, fps), nz.engine.export.frame_count(clip.end_us(), fps))
+            let over = [at for at in cuts if at >= from_ && at < to]
+            if over.is_empty() || over.find_index({ at => chosen.contains(at) }) is .Some(_) { continue }
+            chosen.push(over[over.len() / 2])
+            titled += 1
+        }
+    }
+}
+
+/// The `cuts`, each the first timeline frame after it, that look like a mistake, worst first: a flash of another picture
+/// beside the cut or between it and the next, then jumps within one shot, where the same file plays on at the same size, by
+/// how much of the picture they change. `first` is the file's first frame.
+priv fn risky_cuts(project: nz.model.Project, measured: Measured, cuts: Vec<u64>, first: u64) -> Vec<(f32, u64)> {
+    let fps = measured.fps
+    let (one_shot, blended): (Vec<u64>, Vec<u64>) = ([], [])
+    if nz.engine.render.main_track(project) is .Some(main) {
+        for i in 0..main.clips.len() {
+            let clip = main.clips[i]
+            // A transition changes the whole picture beside its cut on purpose.
+            if clip.transition_in is .Some(_) {
+                blended.push(nz.engine.export.frame_count(clip.start_us, fps))
+            } else if i > 0 && main.clips[i - 1].end_us() == clip.start_us && same_framing(main.clips[i - 1], clip) {
+                one_shot.push(nz.engine.export.frame_count(clip.start_us, fps))
+            }
+        }
+    }
+    ascending(mut one_shot)
+    ascending(mut blended)
+    let near = nz.engine.export.frame_count(FLASH_US, fps)
+    let risky: Vec<(f32, u64)> = []
+    for at in cuts {
+        let share = changed(measured, at, first)
+        let (within, between) = (false, false)
+        for frame in at.saturating_sub(near)..=at + near {
+            let there = changed(measured, frame, first)
+            if there >= OTHER_PICTURE && !has(cuts, frame) { within = true }
+            if share >= MOVED && frame > at && there >= MOVED && has(cuts, frame) { between = true }
+        }
+        let flash = !has(blended, at) && (within || between)
+        if flash {
+            risky.push((1.0, at))
+        } else if has(one_shot, at) && share >= STILL && share < OTHER_PICTURE {
+            risky.push((share, at))
+        }
+    }
+    risky.sort_by() { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
+    risky
+}
+
+/// How much of the picture changes at a timeline frame; 0 outside the file.
+priv fn changed(measured: Measured, frame: u64, first: u64) -> f32 {
+    if frame < first || frame - first >= measured.changed.len() { 0.0 } else { measured.changed[frame - first] }
+}
+
+/// Whether both clips show the same file at the same size.
+priv fn same_framing(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    a.content is .Media(x) && b.content is .Media(y) && x.asset_id == y.asset_id && (x.transform.scale / std.f32.max(y.transform.scale, 1e-3) - 1.0).abs() <= 0.01
+}
