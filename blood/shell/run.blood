@@ -66,7 +66,10 @@ priv fn window(dev: bool, args: Vec<str>) needs { Working, ui.WindowHost, nz.sys
     if watched is .Err(why) { std.Log.warn("Cannot tell whether Nuzky crashed: ${why.full()}") }
     nz.sys.Notices.show()
     nz.app.telemetry.init(state, version())
-    let ended = try shown(state, token, files, if dev { Dev.from_vars() } else { std.Default.default<Dev>() }, if watched is .Ok(path) { .Some(path.clone()) } else { .None })
+    let given = if dev { Dev.from_vars() } else { std.Default.default<Dev>() }
+    if given.bugs is .Some(file) { nz.sys.Machine.provoke_bugs(file) }
+    if nz.app.diagnostics.crashed_before(state) { nz.engine.media.avoid_graphics_card() }
+    let ended = try shown(state, token, files, given, if watched is .Ok(path) { .Some(path.clone()) } else { .None })
     nz.app.diagnostics.quit(state)
     nz.app.telemetry.quit(state)
     nz.app.State.let_go()
