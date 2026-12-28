@@ -1,0 +1,46 @@
+namespace nz.app.library
+
+/// The layers drawing needs besides [[nz.app.Bench]].
+bundle Studio = { nz.app.Bench, nz.engine.render.Photos }
+
+/// A second of words on black, which needs no media.
+priv fn titled(text: str) -> nz.model.Project needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error, std.json.Bad } {
+    let project = nz.model.Project.new(text)
+    let style = r##"{"fontSize": 200, "color": "#ffffff", "bold": true, "strokeWidth": 0, "strokeColor": "#000000"}"##
+    let words: nz.model.edit.EditCmd = std.json.decode("{\"type\": \"addText\", \"text\": \"$text\", \"startUs\": 0, \"durationUs\": 1000000, \"style\": $style}")?
+    let _ = project.apply(words)?
+    project
+}
+
+test "a card is drawn once, and one tile that cannot be drawn takes no other with it" {
+    provide { Studio } {
+        let memory = nz.app.agent_memory()
+        provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(move memory), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()) } {
+            let root = nz.app.make_folder()?
+            defer nz.app.remove_folder()
+            let state = nz.app.State.new()
+            defer nz.app.State.release(move state)
+            let path = "$root/titled.nuzky"
+            let project = titled("Ahoj")?
+            nz.session.store.create(path, project)?
+            let l = Library.new(state, "$root/cache", false, false)
+            defer Library.release(move l)
+            let .Some(card) = l.poster(path)? else { assert false; return }
+            let kept = std.sys.Fs.list("$root/cache/posters")?
+            assert card.width == 202 && card.height == 360 && !card.provisional && kept.len() == 1
+            let drawn = std.sys.Fs.stat("$root/cache/posters/${kept[0].name}")?.modified
+            assert l.poster(path)? == .Some(card.clone()) && std.sys.Fs.stat("$root/cache/posters/${kept[0].name}")?.modified == drawn
+
+            let tiles = nz.app.tiles.Tiles.new(state)
+            defer nz.app.tiles.Tiles.release(move tiles)
+            let store = nz.session.transcripts.TranscriptStore.at("$root/transcripts")?
+            defer nz.session.transcripts.TranscriptStore.release(move store)
+            let as_it_is = nz.app.tiles.TileRequest { scene: .Edits { cmds: [], at_us: 0, from_us: 0, until_us: 0 }, width: 96 }
+            let broken = nz.app.tiles.TileRequest { scene: .Edits { cmds: [.DeleteClips { clip_ids: ["gone"] }], at_us: 0, from_us: 0, until_us: 0 }, width: 96 }
+            let answer = tiles.draw(project, store, "$root/cache", [.Some(broken), .None, .Some(as_it_is)], false)
+            defer std.sync.Channel.release(move answer)
+            let pictures = answer.recv()?
+            assert pictures.len() == 3 && pictures[0] is .None && pictures[1] is .None && pictures[2] is .Some(p) && p.url.starts_with("data:image/jpeg;base64,")
+        }
+    }
+}

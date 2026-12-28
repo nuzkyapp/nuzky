@@ -103,7 +103,7 @@ pub struct Library {
 pub bundle Indexing = { nz.session.network.Reading, std.sys.Clock }
 
 /// What listing the projects takes.
-pub bundle Shelving = { nz.session.Saving, nz.foreign.Native, nz.engine.Kept }
+pub bundle Shelving = { nz.session.Saving, nz.foreign.Native, nz.engine.Kept, std.tasks.Tasks }
 
 /// `cache` is Nuzky's cache, where posters are kept and person outlines are found.
 pub fn Library.new(state: nz.app.State, cache: str, chats: bool, remove_empty: bool) -> Library {
@@ -309,12 +309,13 @@ fn Library.paths(l: Library, index: Index) -> Vec<str> needs { std.sys.Fs, nz.sy
     paths
 }
 
-/// The projects, the last changed first.
+/// The projects, the last changed first, read side by side, as long ones take a while.
 pub fn Library.list(l: Library, current: str) -> Listing needs { Shelving } {
     let (index, notice) = l.shown_index()
     let projects_dir = key(nz.session.store.projects_dir())
+    let paths = l.paths(index)
     let projects: Vec<Entry> = []
-    for path in l.paths(index) { if l.entry(path, current, projects_dir, index) is .Some(entry) { projects.push(entry.clone()) } }
+    for found in nz.app.jobs.several(paths.len(), nz.sys.Machine.threads(), { i => l.entry(paths[i], current, projects_dir, index) }) { if found is .Some(entry) { projects.push(entry.clone()) } }
     projects.sort_by({ a, b => b.modified_ms.cmp(a.modified_ms) })
     Listing { projects, collections: index.collections.clone(), notice }
 }
