@@ -131,7 +131,14 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     }
 }
 
-pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .WentHome && shows(e) { nz.ui.style.load(mut e) } }
+/// The person comes to the page: a file opened as text before and left as it was closes, since the style may have changed.
+pub fn enter(mut e: nz.ui.Editor) {
+    e.screens.style_page.editing = .None
+    if e.screens.style_page.text is .Some(t) && t.text == t.opened { e.screens.style_page.text = .None }
+    nz.ui.style.load(mut e)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .WentHome && shows(e) { enter(mut e) } }
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.style_page
