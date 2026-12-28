@@ -1,0 +1,278 @@
+/// The sound effects of a mix, whose hit falls on what the picture does.
+namespace nz.mcp.mix
+
+priv const SNAP_US: i64 = 250_000
+/// Effects chosen by Nuzky keep this distance, or less when the user wants many.
+priv const APART_US: i64 = 2_500_000
+/// The hit of a long recording, such as applause, is looked for in its beginning.
+priv const HIT_WITHIN: u64 = 250
+
+/// The families of sounds, by what a sound stands for: the built-in sounds that do, and how loud the loudest tenth of a second is against
+/// the voice.
+priv const NAMES: [str; 8] = ["whoosh", "swish", "pop", "click", "hit", "boom", "glitch", "ding"]
+priv const SOUNDS: [str; 8] = [
+    "whoosh swoosh swish-short", "swish-tiny swipe-in swish-tiny-2", "bubble-pop tap wood-tap", "click click-sharp tap", "soft-hit punch", "boom",
+    "glitch glitch-2", "ding success bell",
+]
+priv const OVER_VOICE_LU: [f64; 8] = [-5.0, -9.0, -6.0, -8.0, -2.0, -2.0, -7.0, -7.0]
+priv const OTHER_OVER_VOICE_LU: f64 = -6.0
+
+/// The place of the family called `name`.
+priv fn family_of(name: str) -> Option<u64> {
+    for i in 0..NAMES.len() { if NAMES[i] == name { return .Some(i) } }
+    .None
+}
+
+priv fn sounds_of(family: u64) -> Vec<str> { nz.unicode.split_whitespace(SOUNDS[family]).map({ s => "nuzky:$s" }) }
+
+priv fn families() -> str {
+    let all: Vec<str> = []
+    for i in 0..NAMES.len() { all.push(NAMES[i].clone()) }
+    std.text.join(all, ", ")
+}
+
+/// Something the picture does that a sound may land on.
+@derive(Eq, Show)
+struct Moment { at_us: i64, what: str, family: str, weight: u8 }
+
+struct Placed { asset: str, start_us: i64, said: nz.serde.Value }
+
+/// What moves in the picture: transitions, hits over it, and graphics, pictures and titles as they come in.
+priv fn moments(project: nz.model.Project) -> Vec<Moment> {
+    let found: Vec<Moment> = []
+    for index in 0..project.tracks.len() {
+        let track = project.tracks[index]
+        if track.hidden || track.is_captions() { continue }
+        for clip in track.clips {
+            if index == 0 && clip.transition_in is .Some(t) && t.look is .None && transition_family(t.kind) is .Some(family) {
+                found.push(Moment { at_us: clip.start_us, what: "${name_of(t.kind)} transition", family: family.clone(), weight: 3 })
+            }
+            let hit: Option<(str, str)> = .None
+            for effect in clip.effects {
+                match effect.effect {
+                    "flash" | "punch" | "shake" | "zoom-blur" => { hit = .Some((effect.effect.clone(), "hit")) }
+                    "glitch" | "rgb-split" => { hit = .Some((effect.effect.clone(), "glitch")) }
+                    _ => continue
+                }
+                break
+            }
+            if clip.content is .Adjustment(_) && hit is .Some(h) {
+                found.push(Moment { at_us: clip.start_us, what: h.0.clone(), family: h.1.clone(), weight: 4 })
+            } else if index > 0 && !(track.kind is .Audio) && entrance(clip) is .Some(moment) { found.push(moment.clone()) }
+        }
+    }
+    let length = length_us(project)
+    found.retain({ m => m.at_us < length })
+    found.sort_by_key({ m => m.at_us })
+    found
+}
+
+priv fn transition_family(kind: nz.model.TransitionKind) -> Option<str> {
+    match kind {
+        .SlideLeft | .SlideRight | .SlideUp | .SlideDown | .ZoomIn | .ZoomOut | .Spin | .CrossZoom | .WhipLeft | .WhipRight | .WhipUp | .WhipDown =>
+            .Some("whoosh")
+        .WipeLeft | .WipeRight | .WipeUp | .WipeDown | .Circle | .Split => .Some("swish")
+        .Glitch | .Mosaic => .Some("glitch")
+        .Dissolve | .FadeBlack | .FadeWhite | .Blur | .FilmBurn => .None
+    }
+}
+
+/// A thing that comes in over the picture. It is there once a third of its entrance has played.
+priv fn entrance(clip: nz.model.Clip) -> Option<Moment> {
+    if clip.content is .Graphic(g) && g.offset_us == 0 {
+        let (family, at_us) = graphic_entrance(g.scene)?
+        if at_us >= clip.duration_us { return .None }
+        return .Some(Moment { at_us: clip.start_us + at_us, what: "graphic comes in", family, weight: 2 })
+    }
+    let animation = clip.anim_in?
+    let family = match animation.kind {
+        .Pop | .Bounce | .ZoomIn | .ZoomOut | .Swing | .Flip => "pop"
+        .SlideUp | .SlideDown | .SlideLeft | .SlideRight | .Rise | .Wipe | .Spin => "swish"
+        .Typewriter | .Fade | .Blur => return .None
+    }
+    .Some(Moment { at_us: clip.start_us + animation.duration_us / 3, what: "${name_of(animation.kind)} entrance", family, weight: 1 })
+}
+
+/// The first entrance of a graphic's scene that moves, by its preset, and when it lands.
+priv fn graphic_entrance(scene: nz.serde.Value) -> Option<(str, i64)> {
+    let found: Vec<(f64, str)> = []
+    entrances(scene, mut found)
+    if found.is_empty() { return .None }
+    let first = 0u64
+    for i in 1..found.len() { if found[i].0 < found[first].0 { first = i } }
+    .Some((found[first].1.clone(), (found[first].0 * 1e6).to_i64()))
+}
+
+priv fn entrances(node: nz.serde.Value, mut found: Vec<(f64, str)>) {
+    match node {
+        .Object(fields) => {
+            if fields.get("enter") is .Some(enter) {
+                let preset = if enter is .Text(name) { name.clone() } else { (enter.text("preset") ?? "").to_owned() }
+                let family = match preset { "pop" => "pop", "rise" | "drop" | "slide" | "grow" | "wipe" => "swish", _ => "" }
+                if !family.is_empty() && enter.text("at") is .None { found.push((number(enter, "at", 0.0) + number(enter, "dur", 0.6) / 3.0, family)) }
+            }
+            for held in fields.values { entrances(held, mut found) }
+        }
+        .List(items) => for item in items { entrances(item, mut found) }
+        _ => {}
+    }
+}
+
+priv fn number(v: nz.serde.Value, key: str, otherwise: f64) -> f64 { if v.get(key) is .Some(held) { held.as_f64() ?? otherwise } else { otherwise } }
+
+priv fn near(a: i64, b: i64, within: i64) -> bool { std.num.max(a - b, b - a) < within }
+
+/// The moments that get a sound when nobody chose them: the strongest first, apart from each other and from the sounds already there, and no
+/// more than `per_min` a minute.
+priv fn chosen(move moments: Vec<Moment>, there: Vec<i64>, length: i64, per_min: f64) -> Vec<Moment> {
+    moments.sort_by_key({ m => (255 - m.weight, m.at_us) })
+    let wanted = std.num.max(std.f64.round(length.to_f64() / 60e6 * per_min).to_u64(), 1)
+    let most = if wanted > there.len() { wanted - there.len() } else { 0 }
+    let apart = std.num.min(APART_US, (36e6 / per_min).to_i64())
+    let chosen: Vec<Moment> = []
+    for m in moments {
+        if chosen.len() >= most || there.any({ at => near(at, m.at_us, apart) }) || chosen.any({ c => near(c.at_us, m.at_us, apart) }) { continue }
+        chosen.push(m.clone())
+    }
+    chosen.sort_by_key({ m => m.at_us })
+    chosen
+}
+
+/// The moments that get a sound, each with the sound asked for.
+priv fn wanted_sounds(project: nz.model.Project, ask: nz.mcp.params.MixSound, length: i64) -> Vec<(Moment, str)> fails { nz.model.Error } {
+    let (moments, wanted): (Vec<Moment>, Vec<(Moment, str)>) = (moments(project), [])
+    for effect in ask.effects {
+        if effect.at_us < 0 || effect.at_us >= length { fail nz.mcp.failed("INVALID_RANGE: at_us must be inside 0..$length") }
+        let near: Vec<(i64, str)> = [(m.at_us, m.what.clone()) for m in moments]
+        if !project.tracks.is_empty() {
+            let cuts = project.tracks[0].clips.view_of()
+            for i in 1..std.num.max(cuts.len(), 1) { near.push((cuts[i].start_us, "cut")) }
+        }
+        let best: (i64, i64, str) = (SNAP_US + 1, effect.at_us, "")
+        for (at, what) in near {
+            let off = std.num.max(at - effect.at_us, effect.at_us - at)
+            if off < best.0 { best = (off, at, what.clone()) }
+        }
+        wanted.push((Moment { at_us: best.1, what: best.2.clone(), family: "", weight: 0 }, nz.unicode.trim(effect.sound).to_owned()))
+    }
+    if ask.auto_effects is .Some(per_min) && per_min > 0.0 {
+        let there: Vec<i64> = []
+        for on in sounding(project) {
+            let asset = project.assets[on.asset]
+            if project.tracks[on.track].kind is .Audio && asset.kind is .Audio && asset.duration_us < SONG_US { there.push(project.tracks[on.track].clips[on.clip].start_us) }
+        }
+        for w in wanted { there.push(w.0.at_us) }
+        moments.retain({ m => ask.effect_kinds.is_empty() || ask.effect_kinds.contains(m.family) })
+        for m in chosen(moments, there, length, per_min) { wanted.push((m.clone(), m.family.clone())) }
+    }
+    wanted.sort_by_key({ w => w.0.at_us })
+    wanted
+}
+
+/// Puts the sounds in: those placed, and what to say of those that were there already.
+priv fn place_effects(mut trial: Trial, ask: nz.mcp.params.MixSound, length: i64, voice_lufs: Option<f64>, cache: str, mut g: Going) -> (Vec<Placed>, Vec<nz.serde.Value>)
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let wanted = wanted_sounds(trial.project, ask, length)?
+    let (reference, over_db) = (voice_lufs ?? ALONE_LUFS - 4.0, ask.effects_db ?? 0.0)
+    let lane = nz.model.edit.Ids.new_id()
+    let (assets, clips, placed): (Vec<nz.model.Asset>, Vec<nz.model.edit.CopiedClip>, Vec<Placed>) = ([], [], [])
+    let already: Vec<nz.serde.Value> = []
+    let used = Vec.filled<u64>(NAMES.len(), 0)
+    for (moment, sound) in wanted {
+        g.check()?
+        let family = family_of(std.text.ascii_lower_str(sound))
+        let same: Vec<str> = if family is .Some(f) { sounds_of(f) } else { [sound.clone()] }
+        let id = same[0].clone()
+        if family is .Some(f) {
+            id = same[used[f] % same.len()].clone()
+            used[f] += 1
+        }
+        let over = (if family is .Some(f) { OVER_VOICE_LU[f] } else { OTHER_OVER_VOICE_LU }) + over_db
+        if there_already(trial.project, same, moment.at_us) is .Some(on) {
+            let (clip_id, asset) = (trial.project.tracks[on.track].clips[on.clip].id.clone(), trial.project.assets[on.asset].clone())
+            if ask.effects_db is .Some(_) && effect_volume(asset, reference + over, cache, mut g)? is .Some(found) {
+                let _ = trial.set({ clip => clip.id == clip_id }, { _, d => (found.0, d) })?
+            }
+            already.push(nz.mcp.json.object([("at_us", nz.mcp.json.int(moment.at_us)), ("sound", nz.mcp.json.text(asset.name)), ("already_there", nz.mcp.json.flag(true))]))
+            continue
+        }
+        let known = nz.mcp.sounds.existing(trial.project.assets, id)
+        if known is .None { known = nz.mcp.sounds.existing(assets, id) }
+        let asset = if known is .Some(asset) { asset.clone() } else {
+            if !id.contains(":") { fail nz.mcp.failed("SOUND_UNKNOWN: ${nz.mcp.json.quoted(id)} is none of ${families()}, nor an id from search_sounds") }
+            let made = nz.mcp.sounds.asset(id, cache, { => g.stopped() }, { _ => () })?
+            assets.push(made.clone())
+            made
+        }
+        let .Some((volume, hit)) = effect_volume(asset, reference + over, cache, mut g)? else { continue }
+        let start = moment.at_us - hit.at_us
+        let (start_us, source_us) = (std.num.max(start, 0), std.num.max(-start, 0))
+        let piece = Piece { start_us, source_us, length_us: std.num.min(asset.duration_us - source_us, length - start_us) }
+        let said = nz.mcp.json.object([("at_us", nz.mcp.json.int(moment.at_us)), ("sound", nz.mcp.json.text(asset.name))])
+        if !moment.what.is_empty() { nz.mcp.json.set(mut said, "on", nz.mcp.json.text(moment.what)) }
+        if asset.credit is .Some(credit) && credit.license is .CcBy { nz.mcp.json.set(mut said, "needs_credit", nz.mcp.json.of(credit)) }
+        clips.push(copied(asset, piece, (volume, 0.0), lane, false))
+        placed.push(Placed { asset: asset.id.clone(), start_us, said })
+    }
+    if !clips.is_empty() {
+        let edits: Vec<nz.model.edit.EditCmd> = []
+        if !assets.is_empty() { edits.push(.AddAssets { assets }) }
+        let at_us = clips[0].clip.start_us
+        for copy in clips { at_us = std.num.min(at_us, copy.clip.start_us) }
+        edits.push(.PasteClips { clips, at_us, unit: .None })
+        trial.apply(edits)?
+    }
+    (placed, already)
+}
+
+/// The clip that plays one of the `same` sounds at `at_us` already.
+priv fn there_already(project: nz.model.Project, same: Vec<str>, at_us: i64) -> Option<On> needs { nz.mcp.Host } {
+    let ids: Vec<str> = []
+    for id in same { if nz.mcp.sounds.existing(project.assets, id) is .Some(asset) { ids.push(asset.id.clone()) } }
+    if ids.is_empty() { return .None }
+    for on in sounding(project) {
+        let clip = project.tracks[on.track].clips[on.clip]
+        if project.tracks[on.track].kind is .Audio && ids.contains(project.assets[on.asset].id) && clip.contains(at_us) { return .Some(on) }
+    }
+    .None
+}
+
+/// Where a sound hits.
+@derive(Copy, Eq, Show)
+struct Hit {
+    at_us: i64
+    /// Loudness of the loudest tenth of a second.
+    lufs: f64
+    peak: f32
+}
+
+/// How loud to play an effect so that it hits at `target_lufs`, and where it hits.
+priv fn effect_volume(asset: nz.model.Asset, target_lufs: f64, cache: str, mut g: Going) -> Option<(f32, Hit)> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let pcm = prepared_pcm(cache, asset, mut g)?
+    let .Some(found) = hit(blocks(pcm, mut g)?) else { return .None }
+    let volume = nz.engine.loudness.db_to_gain(target_lufs - found.lufs)
+    .Some((std.f32.min(std.f32.min(volume, 0.7 / std.f32.max(found.peak, 0.01)), 4.0), found))
+}
+
+/// The mean power of blocks `from..to`.
+priv fn power(blocks: Vec<[f32; 2]>, from: u64, to: u64) -> f64 {
+    let sum = 0.0f64
+    for i in from..to { sum += blocks[i][0].to_f64() }
+    sum / (to - from).to_f64()
+}
+
+/// The first moment about as loud as its loudest, which is the attack of a knock and the middle of a whoosh.
+priv fn hit(blocks: Vec<[f32; 2]>) -> Option<Hit> {
+    let n = std.num.min(blocks.len(), HIT_WITHIN)
+    let (smooth, loudest): (Vec<f64>, f64) = ([], 0.0)
+    for at in 0..n {
+        smooth.push(power(blocks, if at > 0 { at - 1 } else { 0 }, std.num.min(at + 2, n)))
+        loudest = std.f64.max(loudest, smooth[at])
+    }
+    if loudest <= 1e-9 { return .None }
+    let at = smooth.find_index({ s => s >= loudest / 2.0 })?
+    let (window, most, peak): (u64, f64, f32) = (std.num.min(10, n), 0.0, 0.0)
+    for from in 0..=n - window { most = std.f64.max(most, power(blocks, from, from + window)) }
+    for i in 0..n { peak = std.f32.max(peak, blocks[i][1]) }
+    .Some(Hit { at_us: at.to_i64() * 10_000 + 5_000, lufs: nz.engine.loudness.lufs(most), peak })
+}

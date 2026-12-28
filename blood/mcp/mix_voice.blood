@@ -1,0 +1,243 @@
+/// What each recorded voice of a mix needs.
+namespace nz.mcp.mix
+
+/// Noise this far under the voice does not disturb.
+priv const QUIET_ROOM_LU: f64 = 28.0
+/// A steady tone is heard in the pauses when it is this close under the voice.
+priv const TONE_UNDER_DB: f64 = 45.0
+priv const MAINS_OFF_HZ: f64 = 0.4
+/// Close, dry speech dies away in 0.2 to 0.4 s; from here a room is heard to ring.
+priv const RINGING_S: f64 = 0.6
+priv const DRIFT_LU: f64 = 8.0
+priv const CLIPS_PER_MIN: f64 = 20.0
+/// Takes are matched when they differ by this much.
+priv const TAKES_LU: f64 = 3.0
+/// The beat of a song is this sure; speech stays under 0.05, with music under it about 0.3.
+priv const SONG_BEAT: f64 = 0.5
+
+struct Voice {
+    asset: str
+    name: str
+    problems: Vec<str>
+    /// Settings of its clips to turn on, by their names in updateClip.
+    set: Vec<(str, nz.serde.Value)>
+    speech_lufs: f64
+}
+
+/// How a kind reads in JSON, such as `cleanVoice`.
+fn name_of<T: std.Json>(kind: T) -> str { if nz.mcp.json.of(kind) is .Text(name) { name.clone() } else { "" } }
+
+/// Whether a sound file is a song, also one somebody sings in, which the voice check takes for speech.
+priv fn is_song(asset: nz.model.Asset, asked: Option<str>, cache: str, mut g: Going) -> bool needs { nz.mcp.Host } {
+    if !(asset.kind is .Audio) || asset.duration_us < SONG_US { return false }
+    if asked == .Some(asset.id.clone()) { return true }
+    if (try nz.analysis.beats_cancellable(asset, cache, { => g.stopped() })) is .Ok(beats) { beats.confidence >= SONG_BEAT } else { false }
+}
+
+/// The speakers of the timeline and what they need, and whether somebody balanced their volumes by hand.
+fn voices(project: nz.model.Project, asked: Option<str>, cache: str, mut g: Going) -> (Vec<Voice>, bool) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (voices, leveled_by_hand): (Vec<Voice>, bool) = ([], false)
+    for asset in project.assets {
+        let clips: Vec<nz.model.Clip> = []
+        for t in project.tracks {
+            for clip in t.clips { if asset_of(clip) == asset.id && nz.model.speech.is_heard(project, t, clip) && ducking(clip) <= 0.0 { clips.push(clip.clone()) } }
+        }
+        if clips.is_empty() { continue }
+        g.check()?
+        let split = clips.all({ clip => clip.content is .Media(m) && m.stem is .Voice })
+        let path = nz.engine.stems.stem_path(cache, asset, if split { .Voice } else { .Full })
+        let pcm = nz.engine.audio.Pcm.open(path) catch { why => fail why.to_model() }
+        let found = nz.analysis.voice_check(pcm.samples())
+        nz.engine.audio.Pcm.close(move pcm)
+        let .Some(check) = found else { continue }
+        if is_song(asset, asked, cache, mut g) { continue }
+        if clips.any({ clip => volume_of(clip) != 1.0 }) { leveled_by_hand = true }
+        let (problems, set) = needs_of(check, nz.engine.audio.sound_only_in(cache, asset))
+        set.retain({ s => !clips.all({ clip => has(clip, s.0) }) })
+        voices.push(Voice { asset: asset.id.clone(), name: asset.name.clone(), problems, set, speech_lufs: check.speech_lufs })
+    }
+    // Volumes set by hand are the balance somebody chose; measured from the files, matching them would undo it.
+    if !leveled_by_hand { match_takes(project, mut voices) }
+    for voice in mut voices { if voice.set.is_empty() { voice.problems.retain({ p => p.starts_with("clipped") || p.starts_with("whine") }) } }
+    (voices, leveled_by_hand)
+}
+
+priv fn match_takes(project: nz.model.Project, mut voices: Vec<Voice>) {
+    let (quietest, loudest) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for voice in voices {
+        quietest = std.f64.min(quietest, voice.speech_lufs)
+        loudest = std.f64.max(loudest, voice.speech_lufs)
+    }
+    let (apart, faint) = (loudest - quietest >= TAKES_LU, quietest < FAINT_LUFS)
+    if !apart && !faint { return }
+    for voice in mut voices {
+        let level = std.text.fmt_f64_fixed_ties_even(voice.speech_lufs, 0)
+        let why = if apart { "$level LUFS, takes differ by ${std.text.fmt_f64_fixed_ties_even(loudest - quietest, 0)} LU" } else { "quiet, $level LUFS" }
+        let matched = true
+        for on in sounding(project) {
+            let clip = project.tracks[on.track].clips[on.clip]
+            if asset_of(clip) == voice.asset && !is_background(clip) && !has(clip, "normalize") { matched = false }
+        }
+        if matched { continue }
+        voice.problems.push(why)
+        voice.set.push(("normalize", nz.mcp.json.flag(true)))
+    }
+}
+
+/// Raises voices that are still quiet, `lufs`, once they are clean.
+priv fn raise(mut voices: Vec<Voice>, lufs: f64) {
+    for i in 0..voices.len() {
+        if voices[i].set.any({ s => s.0 == "normalize" }) { continue }
+        voices[i].problems.push("quiet, ${std.text.fmt_f64_fixed_ties_even(lufs, 0)} LUFS")
+        voices[i].set.push(("normalize", nz.mcp.json.flag(true)))
+    }
+}
+
+/// Whether the clip already has a voice setting on.
+priv fn has(clip: nz.model.Clip, setting: str) -> bool {
+    let .Media(m) = clip.content else { return true }
+    match setting {
+        "cleanVoice" => m.clean_voice
+        "dereverb" => m.dereverb > 0.0
+        "normalize" => m.normalize
+        "leveler" => m.leveler > 0.0
+        "mono" => !(m.mono is .Off)
+        _ => false
+    }
+}
+
+/// What is wrong with a recording, in words, and the least that fixes it.
+fn needs_of(check: nz.analysis.VoiceCheck, only_in: Option<nz.model.Mono>) -> (Vec<str>, Vec<(str, nz.serde.Value)>) {
+    let (problems, set): (Vec<str>, Vec<(str, nz.serde.Value)>) = ([], [])
+    if only_in is .Some(side) {
+        problems.push("only in the ${if side is .Left { "left" } else { "right" }} ear")
+        put(mut set, "mono", nz.mcp.json.of(side))
+    }
+    if check.noise_under_lu is .Some(noise) && noise < QUIET_ROOM_LU {
+        problems.push("noise only ${std.text.fmt_f64_fixed_ties_even(noise, 0)} dB under the voice")
+        put(mut set, "cleanVoice", nz.mcp.json.flag(true))
+    }
+    let audible = check.speech_lufs - TONE_UNDER_DB
+    if check.spectrum is .Some(spectrum) {
+        if spectrum.hum is .Some(hum) && is_on_mains(hum, audible) {
+            problems.push("${hum.mains_hz} Hz mains hum")
+            put(mut set, "cleanVoice", nz.mcp.json.flag(true))
+        }
+        if !spectrum.whine.is_empty() && spectrum.whine[0].level_db > audible {
+            problems.push("whine at ${std.text.fmt_f64_fixed_ties_even(spectrum.whine[0].hz, 0)} Hz, stays quieter but heard")
+            put(mut set, "cleanVoice", nz.mcp.json.flag(true))
+        }
+    }
+    if check.reverb_s is .Some(reverb) && reverb >= RINGING_S {
+        problems.push("ringing room, ${std.text.fmt_f64_fixed_ties_even(reverb, 1)} s")
+        put(mut set, "dereverb", .Float(if reverb >= 0.8 { 0.8 } else { 0.5 }))
+    }
+    if check.drift_lu >= DRIFT_LU {
+        problems.push("loudness drifts by ${std.text.fmt_f64_fixed_ties_even(check.drift_lu, 0)} LU")
+        put(mut set, "leveler", .Float(0.5))
+    }
+    if check.clipped_per_min >= CLIPS_PER_MIN { problems.push("clipped by the microphone, which nothing here repairs") }
+    (problems, set)
+}
+
+priv fn put(mut set: Vec<(str, nz.serde.Value)>, name: str, move value: nz.serde.Value) {
+    if !set.any({ s => s.0 == name }) { set.push((name.clone(), value)) }
+}
+
+/// Music has tones near the mains' too, but not on two of its harmonics exactly.
+priv fn is_on_mains(hum: nz.analysis.Hum, audible: f64) -> bool {
+    let (mains, exact) = (hum.mains_hz.to_f64(), 0u64)
+    for tone in hum.harmonics {
+        if tone.level_db > audible && std.f64.abs(tone.hz - std.f64.round(tone.hz / mains) * mains) <= MAINS_OFF_HZ { exact += 1 }
+    }
+    exact >= 2
+}
+
+/// The music or noise split from a voice, which its voice settings would bring up to the voice's level.
+priv fn is_background(clip: nz.model.Clip) -> bool { clip.content is .Media(m) && m.stem is .Background }
+
+/// The edits that turn on what the voices need where their clips do not have it.
+priv fn voice_edits(project: nz.model.Project, voices: Vec<Voice>) -> Vec<nz.model.edit.EditCmd> fails { nz.model.Error } {
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    for voice in voices {
+        if voice.set.is_empty() { continue }
+        for on in sounding(project) {
+            let clip = project.tracks[on.track].clips[on.clip]
+            if asset_of(clip) != voice.asset || ducking(clip) > 0.0 || is_background(clip) { continue }
+            let missing: Vec<(str, nz.serde.Value)> = []
+            for s in voice.set { if !has(clip, s.0) { missing.push((s.0.clone(), s.1.clone())) } }
+            if !missing.is_empty() { edits.push(nz.mcp.clip_update(clip.id, missing)?) }
+        }
+    }
+    edits
+}
+
+priv fn said_voices(voices: Vec<Voice>) -> nz.serde.Value {
+    if voices.is_empty() { return nz.mcp.json.text("nobody speaks") }
+    let troubled: Vec<nz.serde.Value> = []
+    for voice in voices {
+        if voice.problems.is_empty() { continue }
+        let set = nz.mcp.json.object([])
+        for s in voice.set { nz.mcp.json.set(mut set, s.0, s.1.clone()) }
+        troubled.push(nz.mcp.json.object([
+            ("file", nz.mcp.json.text(voice.name)), ("problems", nz.mcp.json.text(std.text.join(voice.problems, "; "))), ("set", set),
+        ]))
+    }
+    if troubled.is_empty() { nz.mcp.json.text("clean, nothing to set") } else { .List(troubled) }
+}
+
+/// The sound of a file as a clip plays it, not made yet; for a long recording that takes minutes.
+struct Missing { asset: nz.model.Asset, chain: nz.engine.audio.Chain, measured: bool }
+
+/// Every cache the timeline plays that is not there.
+fn missing(project: nz.model.Project, cache: str) -> Vec<Missing> needs { std.sys.Fs } {
+    let found: Vec<Missing> = []
+    for on in sounding(project) {
+        let asset = project.assets[on.asset]
+        let (chains, measured) = nz.engine.audio.chains(project.tracks[on.track].clips[on.clip])
+        for chain in chains {
+            let path = chain.path(cache, asset)
+            if nz.mcp.exists(path) && (!measured || nz.mcp.exists(nz.engine.level.blocks_path(path))) { continue }
+            if found.any({ m => m.asset.id == asset.id && m.chain == chain && m.measured == measured }) { continue }
+            found.push(Missing { asset: asset.clone(), chain, measured })
+        }
+    }
+    found
+}
+
+/// Sounds a mix plays, to be made by a job.
+struct Making { missing: Vec<Missing> }
+
+fn make(at: nz.mcp.works.At, w: Making, _cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let count = w.missing.len()
+    for i in 0..count {
+        let sound = w.missing[i]
+        try {
+            let path = sound.chain.ensure(at.cache, sound.asset, { done =>
+                at.progress.set("preparing_audio", .Some((i.to_f32() + done) / count.to_f32()))
+                nz.mcp.transcript.check_cancel(at.cancel)?
+            })?
+            if sound.measured { let _ = nz.engine.level.ensure_blocks(path, { _ => nz.mcp.transcript.check_cancel(at.cancel)? })? }
+        } catch {
+            nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+            nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+        }
+    }
+    nz.mcp.json.object([("prepared", nz.mcp.json.count(count))])
+}
+
+namespace nz.mcp
+
+/// Makes the sounds a mix plays as a job, waited for here while a client is sure to wait too.
+fn Backend.prepare_mix(b: Backend, move missing: Vec<nz.mcp.mix.Missing>, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>)
+    needs { Host } fails { nz.model.Error } {
+    if missing.is_empty() { return }
+    let job = b.start_work(state, "analysis", .MixSounds(nz.mcp.mix.Making { missing }))?
+    let id = (job.text("job_id") ?? "").to_owned()
+    let within = b.answer_within ?? std.time.seconds(20)
+    let ended = b.closed.with({ closed => try b.host.jobs.wait_for(mut turn, b.client.id, id, within, closed) })
+    let now = ended?
+    if nz.mcp.json.says(now, "status", "done") { return }
+    if now.text("error") is .Some(why) { fail failed(why.to_owned()) }
+    fail failed("AUDIO_NOT_READY: preparing the voice as job $id; wait with job action wait until done, then call mix_sound again with the same arguments")
+}

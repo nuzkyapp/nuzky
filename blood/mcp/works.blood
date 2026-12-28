@@ -14,6 +14,16 @@ enum Work {
     Cover(nz.mcp.tools.export_thumbnail.Work)
     Whole(nz.mcp.mattes.Whole)
     Few(nz.mcp.mattes.Few)
+    MixSounds(nz.mcp.mix.Making)
+    Activity(nz.mcp.tools.activity.Work)
+    Describe(nz.mcp.tools.describe_clip.Work)
+    Analyze(nz.mcp.tools.analyze.Work)
+    Still(nz.mcp.still.Work)
+    CoverFrames(nz.mcp.analyzed.CoverFrames)
+    CoveredFaces(nz.mcp.analyzed.CoveredFaces)
+    FillFrame(nz.mcp.screens.FillFrame)
+    Outlines(nz.mcp.screens.Outlines)
+    FaceModels
 }
 
 priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
@@ -28,6 +38,16 @@ priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Val
         .Cover(w) => nz.mcp.tools.export_thumbnail.work(at, w, cancel)?
         .Whole(w) => nz.mcp.mattes.find_all(at, w, cancel)?
         .Few(w) => nz.mcp.mattes.find_few(at, w, cancel)?
+        .MixSounds(w) => nz.mcp.mix.make(at, w, cancel)?
+        .Activity(w) => nz.mcp.tools.activity.work(at, w, cancel)?
+        .Describe(w) => nz.mcp.tools.describe_clip.work(at, w, cancel)?
+        .Analyze(w) => nz.mcp.tools.analyze.work(at, w, cancel)?
+        .Still(w) => nz.mcp.still.work(at, w, cancel)?
+        .CoverFrames(w) => nz.mcp.analyzed.cover_frames(at, w, cancel)?
+        .CoveredFaces(w) => nz.mcp.analyzed.covered_faces(at, w, cancel)?
+        .FillFrame(w) => nz.mcp.screens.fill_frame(at, w, cancel)?
+        .Outlines(w) => nz.mcp.screens.outlines(at, w, cancel)?
+        .FaceModels => nz.mcp.vision_models.face_models(at)?
     }
 }
 
@@ -129,6 +149,17 @@ namespace nz.mcp
 fn Backend.start_work(b: Backend, state: nz.session.SessionState, kind: str, move work: nz.mcp.works.Work) -> nz.serde.Value
     needs { Host } fails { nz.model.Error } {
     let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
+    b.order(run, state, kind, work)?
+}
+
+/// As [[Backend.start_work]], in the run `run_id`.
+fn Backend.start_work_in(b: Backend, run_id: str, state: nz.session.SessionState, kind: str, move work: nz.mcp.works.Work) -> nz.serde.Value
+    needs { Host } fails { nz.model.Error } {
+    b.order(.Some(run_id.clone()), state, kind, work)?
+}
+
+priv fn Backend.order(b: Backend, move run: Option<str>, state: nz.session.SessionState, kind: str, move work: nz.mcp.works.Work) -> nz.serde.Value
+    needs { Host } fails { nz.model.Error } {
     let order = nz.mcp.works.Order { owner: b.client.id.clone(), run, kind: kind.clone(), stamp: state.stamp.clone(), dir: b.project_dir.clone() }
     nz.mcp.works.start(b.host, b.held, order, work)?
 }

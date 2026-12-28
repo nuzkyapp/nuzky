@@ -143,3 +143,9 @@ pub fn download_models(list: [nz.vision.models.Model], repair: bool, phase: str,
     }
     nz.engine.matte.look_again()
 }
+
+/// Gets the models that see faces, for a tool that goes on without them.
+fn face_models(at: nz.mcp.works.At) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    ensure(at, nz.vision.models.eyes(), .Vision)?
+    nz.mcp.json.object([])
+}

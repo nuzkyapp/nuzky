@@ -24,7 +24,7 @@ fn find_few(at: nz.mcp.works.At, w: Few, cancel: std.sync.Atomic<bool>) -> nz.se
 }
 
 /// Whether the clip has colour fields that were added before the speaker's head could be found.
-priv fn unmeasured_fields(clip: nz.model.Clip) -> bool {
+fn unmeasured_fields(clip: nz.model.Clip) -> bool {
     let .Graphic(g) = clip.content else { return false }
     if !nz.model.scene.wants_head(g.scene) { return false }
     let fields = nz.mcp.json.copy(g.scene, "fields")
@@ -108,6 +108,13 @@ priv fn Backend.outline(b: Backend, job: str) -> nz.mcp.outline.Outline needs { 
     let progress = if now.get("progress") is .Some(p) { p.as_f64() ?? 0.0 } else { 0.0 }
     let done: Option<u32> = if nz.mcp.json.says(now, "phase", "waiting_for_user") { .None } else { .Some((progress * 100.0).to_u32()) }
     nz.mcp.outline.Outline { job: job.clone(), done }
+}
+
+/// Whether the outlines the project shows now are being made, started here unless they were already.
+fn Backend.prepares_mattes(b: Backend) -> bool needs { Host } {
+    let .Ok(now) = (try b.host.session.state()) else { return false }
+    let ready = if (try b.require_mattes(b.media_project(now.project), now)) is .Ok(awaited) { awaited is .Ready } else { false }
+    !ready && b.host.jobs.running_id(nz.session.jobs.MATTE).is_some()
 }
 
 /// The job that finds the person in the frames the project's backgrounds show, when some are not found yet; a running one is named

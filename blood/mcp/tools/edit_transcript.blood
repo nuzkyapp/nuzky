@@ -223,8 +223,8 @@ priv fn preview_of(words: Vec<nz.model.speech.TimelineWord>) -> str {
     out
 }
 
-/// A plan with what it answers and, for its look and sound, the timeline it leads to.
-priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.session.SessionState) -> nz.mcp.PlannedEdit
+/// The cut and what it answers, with how its cuts will sound and look when `foresee`.
+fn plan(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.session.SessionState, foresee: bool) -> nz.mcp.PlannedEdit
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let derived = b.said_in(state.project)
     nz.mcp.transcript.check_key(state.project, derived, args.transcript_key)?
@@ -274,11 +274,13 @@ priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.se
     ])
     if !sped_up.is_null() { nz.mcp.json.set(mut response, "sped_up", sped_up) }
     if tight.chosen is .Some(level) { nz.mcp.json.set(mut response, "cut_level", nz.mcp.json.count(level.to_u64())) }
-    let cuts = b.foresee(state.project, b.media_project(project), derived, words, .At { run: args.run_id.clone() })?
-    if args.dry_run && nz.mcp.json.has(cuts, "hide_jumps") {
-        nz.mcp.json.set(mut cuts, "jumps", nz.mcp.json.text("rough_cut with the same delete hides these itself; hide_jumps is only for a cut made step by step"))
+    if foresee {
+        let cuts = b.foresee(state.project, b.media_project(project), derived, words, .At { run: args.run_id.clone() })?
+        if args.dry_run && nz.mcp.json.has(cuts, "hide_jumps") {
+            nz.mcp.json.set(mut cuts, "jumps", nz.mcp.json.text("rough_cut with the same delete hides these itself; hide_jumps is only for a cut made step by step"))
+        }
+        nz.mcp.json.set(mut response, "cuts", cuts)
     }
-    nz.mcp.json.set(mut response, "cuts", cuts)
     nz.mcp.PlannedEdit {
         run: args.run_id.clone() ?? "", request: args.request_id.clone() ?? "", arguments: nz.mcp.json.of(args), edits, expect: nz.mcp.same_words(state),
         response: nz.mcp.style.Defaults.note(from, response),
@@ -288,10 +290,10 @@ priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.se
 fn run(b: nz.mcp.Backend, args: nz.mcp.params.EditTranscript, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     // A dry run plans the cut before a run is open and changes nothing.
-    if args.dry_run { return plan(b, args, state)?.response }
+    if args.dry_run { return plan(b, args, state, true)?.response }
     let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required unless dry_run is true") }
     nz.mcp.owns_run(state, run)?
     let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
     if b.apply_again(run, request, nz.mcp.json.of(args), "transcript arguments")? is .Some(answer) { return answer.clone() }
-    b.apply_new(nz.mcp.PlannedEdit { request, ..plan(b, args, state)? })?
+    b.apply_new(nz.mcp.PlannedEdit { request, ..plan(b, args, state, true)? })?
 }

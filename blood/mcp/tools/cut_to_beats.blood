@@ -105,5 +105,47 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.CutToBeats, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("cut_to_beats") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.CutToBeats, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.dry_run { return plan(b, args, state, mut turn)?.response.clone() }
+    let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required unless dry_run is true") }
+    nz.mcp.owns_run(state, run)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("cut_to_beats", nz.mcp.json.of(args))])
+    if b.apply_again(run, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    b.apply_new(nz.mcp.PlannedEdit { run: run.clone(), request, arguments, ..plan(b, args, state, mut turn)? })?
+}
+
+priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.CutToBeats, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.mcp.PlannedEdit
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let options = nz.mcp.beats.Options {
+        music_clip_id: args.music_clip_id.clone(), every: args.every, changes: args.changes.clone() ?? [], shots: args.shots.clone(), end_us: args.end_us,
+        keep_video_sound: args.video_sound is .Some(.Keep),
+    }
+    let (track, clip) = nz.mcp.beats.music_clip(project, options.music_clip_id)?
+    let asset = if project.clip_asset(project.tracks[track].clips[clip]) is .Some(asset) { asset.to_owned() } else { fail nz.mcp.failed("UNKNOWN_ASSET: the song's file") }
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+    b.prepare_assets([asset.clone()], state, "cut_to_beats", mut turn)?
+    // Stop in the app ends the run, and with it the analysis.
+    let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
+    let beats = nz.analysis.beats_cancellable(asset, b.host.cache_dir, { => b.has_stopped(run) }) catch { why => fail why.to_model() }
+    if beats.confidence < nz.mcp.beats.MIN_CONFIDENCE {
+        fail nz.mcp.failed("NO_STEADY_BEAT: this sound has no steady beat to cut to (confidence ${beats.confidence}); choose another song")
+    }
+    let plan = nz.mcp.beats.plan(state.project, beats, options)?
+    let preview = state.project.clone()
+    for edit in plan.edits { let _ = preview.apply(edit.clone()) catch { why => fail nz.mcp.failed("EDIT_REJECTED: ${why.full()}") } }
+    nz.session.validate(preview)?
+    let response = nz.mcp.beats.report(state.project, preview, plan)?
+    nz.mcp.json.set(mut response, "dry_run", nz.mcp.json.flag(args.dry_run))
+    nz.mcp.PlannedEdit { run: "", request: "", arguments: nz.serde.Value.Null, edits: plan.edits.clone(), expect: state.unchanged(), response }
+}
+
+namespace nz.mcp
+
+/// Whether the client went away or `run` ended.
+fn Backend.has_stopped(b: Backend, run: Option<str>) -> bool needs { Host } {
+    if b.is_closed() { return true }
+    if run is .Some(id) { (try b.host.session.check_run(id)).is_err() } else { false }
+}
