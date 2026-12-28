@@ -30,14 +30,14 @@ pub struct Backend {
     pub run: Option<str> = .None
     pub recovery: bool = false
     pub read_only: bool = false
+    /// The media whose files are gone, by id; relinking one brings all back.
+    pub missing: Vec<str> = []
     pub playing: bool = false
     pub time_us: i64 = 0
     pub rate: f64 = 1.0
     /// The thumbnails of media items by id, and what every other picture asked of the backend shows, such as a tile's.
     pub thumbs: Vec<(str, nz.app.api.Picture)> = []
     pub frame: Option<nz.app.api.Picture> = .None
-    /// The media whose file is gone; relinking one brings all back.
-    pub missing: Vec<str> = []
     styles: Vec<nz.model.edit.CaptionPreset> = []
     relinked: Option<Vec<str>> = .None
     generation: u32 = 0

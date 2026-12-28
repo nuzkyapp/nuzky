@@ -280,10 +280,10 @@ priv fn slot_mark(p: nz.model.Project, l: Places, d: Drag, slot: i64, h: f32, mu
 }
 
 /// Over the empty lane above the main track: where a video or picture that is dragged goes over the video.
-priv fn overlay_lane(e: nz.ui.Editor, p: nz.model.Project, l: Places, media: Option<Media>, landing: Option<Landing>, y: f32, h: f32, view: f32, empty: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+priv fn overlay_lane(e: nz.ui.Editor, p: nz.model.Project, l: Places, media: Option<Dragged>, landing: Option<Landing>, y: f32, h: f32, view: f32, empty: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.timeline
     let carried = s.drag is .Some(d) && d.moved && d.mode is .Move && kind_of(p, d.moving.track_id) == .Some(.Video)
-    let sound = media is .Some(m) && m.kind == .Some(.Audio)
+    let sound = media is .Some(m) && m.media is .Some(x) && x.kind is .Audio
     let offered = !empty && (media is .Some(_) && !sound || carried)
     let lit = !held_back(e) && (landing is .Some(at) && at.over && !sound || s.drag is .Some(d) && d.on_lane)
     u.put("overlay-lane", nz.ui.kit.Spot { x: LANE_PAD, y, w: view - LANE_PAD - 4.0, h }, nz.ui.kit.Lay { radius: 6.0, fill: if offered && lit { nz.ui.kit.ACCENT.fade(0.15) } else { nz.ui.kit.CLEAR } }) { mut u =>

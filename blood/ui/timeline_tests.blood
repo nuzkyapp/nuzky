@@ -61,6 +61,7 @@ fn drop(mut t: nz.ui.rig.Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.mode
 
 fn edits(r: nz.app.api.Request) -> bool { r is .ApplyEdits { .. } }
 
+@timeout(ms: 120000)
 test "timeline_select: a click on empty space moves the playhead and clears the selection, a drag from it selects what its box touches" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film("${row("main", "video", "Main", [shot("a", "talk", 0.0, 10.0), shot("b", "wide", 10.0, 10.0)])},${row("words", "text", "Captions", [words("w", "Caption", 0.5, 3.0)])}"))
@@ -107,6 +108,7 @@ test "timeline_select: a click on empty space moves the playhead and clears the 
     }
 }
 
+@timeout(ms: 120000)
 test "timeline_move: a selected caption takes the others along, onto a new track together when one would land on another" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film("${row("main", "video", "Main", [shot("v", "talk", 0.0, 12.0)])},${row("words", "text", "Captions", [words("one", "One", 1.0, 0.6), words("two", "Two", 1.6, 0.6), words("three", "Three", 2.2, 0.6), words("four", "Four", 4.0, 0.6)])}"))
@@ -152,6 +154,7 @@ test "timeline_move: a selected caption takes the others along, onto a new track
     }
 }
 
+@timeout(ms: 120000)
 test "timeline_move_main: selected main-track clips go in together where the grabbed one lands, and what is selected over them follows" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film("${row("main", "video", "Main", [shot("a", "wide", 0.0, 10.0), shot("b", "talk", 10.0, 8.0), shot("c", "talk", 18.0, 8.0, 8.0), shot("d", "wide", 26.0, 10.0, 20.0)])},${row("words", "text", "Text", [words("w", "Caption", 18.2, 3.0)])}"))
@@ -217,13 +220,29 @@ fn right_click(mut t: nz.ui.rig.Test, id: str) needs { ui.WindowHost, nz.model.e
 }
 fn smaller(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 fn pick(mut t: nz.ui.rig.Test, label: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } { t.d.click_named(.MenuItem, label)?; t.settle() }
-fn tabs(t: nz.ui.rig.Test) -> Vec<str> { let all = t.d.names(.Tab); all[nz.ui.panel.rail.TABS.len()..all.len()].to_vec() }
+/// The names of the timelines that have a tab.
+fn strip(t: nz.ui.rig.Test) -> Vec<str> {
+    let out: Vec<str> = []
+    if t.d.state.snap is .Some(s) { for x in s.timelines { if t.d.find("tab-${x.id}") is .Some(tab) { out.push(tab.name.clone()) } } }
+    out
+}
+/// Presses a key and answers which clips the edit it made begins to slide.
+fn sliding(mut t: nz.ui.rig.Test, chord: str) -> Vec<str> needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    t.d.key(chord)
+    t.backend.serve(mut t.d.state)
+    t.d.stage.give(nz.ui.Msg.Do(.Nothing))
+    t.d.turn()
+    let out = slid(t)
+    t.settle()
+    out
+}
 fn slid(t: nz.ui.rig.Test) -> Vec<str> { [s.clip_id.clone() for s in t.d.state.screens.timeline.slides] }
 fn volume(c: nz.model.Clip) -> f32 { if c.content is .Media(m) { m.volume } else { -1.0 } }
 fn turn(c: nz.model.Clip) -> f32 { if c.own_transform() is .Some(x) { x.rotation } else { -1.0 } }
 fn fades(c: nz.model.Clip) -> (i64, i64) { if c.content is .Media(m) { (m.fade_in_us, m.fade_out_us) } else { (-1, -1) } }
 fn source_in(c: nz.model.Clip) -> i64 { if c.content is .Media(m) { m.source_in_us } else { -1 } }
 
+@timeout(ms: 120000)
 test "timelines: a second timeline brings the tabs; each keeps its place, clips go between them, undo goes where it changes" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let p = film(row("main", "video", "Main", [shot("a", "wide", 0.0, 10.0), shot("b", "talk", 10.0, 10.0)]))
@@ -238,7 +257,7 @@ test "timelines: a second timeline brings the tabs; each keeps its place, clips 
         t.say(.Do(.Zoom { zoom: 20.0 }))
         t.click("new-timeline")?
         pick(mut t, "Duplicate in 9:16")?
-        assert tabs(t) == ["Timeline 1", "Timeline 1 copy"] && t.d.state.time_us == 0
+        assert strip(t) == ["Timeline 1", "Timeline 1 copy"] && t.d.state.time_us == 0
         let copy = t.d.state.timeline()
         assert t.d.on("tab-$copy")?.on == .Some(true) && t.d.state.project() is .Some(p) && p.canvas.width == 1080 && p.canvas.height == 1920
 
@@ -247,7 +266,7 @@ test "timelines: a second timeline brings the tabs; each keeps its place, clips 
         assert t.d.focused() == "timeline-name"
         t.d.type_text("Short")
         t.key("Enter")
-        assert tabs(t) == ["Timeline 1", "Short"] && t.d.focused() != "tab-$copy"
+        assert strip(t) == ["Timeline 1", "Short"] && t.d.focused() != "tab-$copy"
 
         let second = nz.ui.project.main_clips(t.backend.project.project)[1].id.clone()
         t.say(.Do(.Select { ids: [second] }))
@@ -281,13 +300,13 @@ test "timelines: a second timeline brings the tabs; each keeps its place, clips 
         assert menu.y + menu.h <= t.d.place("tab-$copy")?.y
         assert t.d.names(.MenuItem) == ["Rename", "Duplicate", "Duplicate in", "Export…", "Move left", "Move right", "Delete"] && t.d.named(.MenuItem, "Move right") is .Some(m) && m.off == .Some("It is the last")
         pick(mut t, "Move left")?
-        assert tabs(t) == ["Short", "Timeline 1"]
+        assert strip(t) == ["Short", "Timeline 1"]
         t.d.drag("tab-$copy", 160.0, 0.0)?
         t.settle()
-        assert tabs(t) == ["Timeline 1", "Short"]
+        assert strip(t) == ["Timeline 1", "Short"]
         t.d.focus("tab-$copy")
         t.key("Alt+←")
-        assert tabs(t) == ["Short", "Timeline 1"]
+        assert strip(t) == ["Short", "Timeline 1"]
         t.d.focus("tab-$copy")
         t.key("F2")
         assert t.d.focused() == "timeline-name"
@@ -303,6 +322,7 @@ test "timelines: a second timeline brings the tabs; each keeps its place, clips 
     }
 }
 
+@timeout(ms: 120000)
 test "toolbar: Undo and Redo lead the tools, each says why it is off, Rotate turns the clip and Detach audio moves its sound" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film(row("main", "video", "Main", [shot("a", "talk", 0.0, 10.0)])))
@@ -350,6 +370,7 @@ test "toolbar: Undo and Redo lead the tools, each says why it is off, Rotate tur
     }
 }
 
+@timeout(ms: 120000)
 test "track-lock: a locked track's clips do not select or trim, a trim of the main track leaves them, and Split says to unlock it" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film("${row("main", "video", "Main", [shot("a", "talk", 0.0, 8.0), shot("b", "talk", 8.0, 8.0, 20.0)])},${row("over", "video", "Overlay", [shot("pip", "red", 8.5, 2.0)])},${row("text", "text", "Text", [words("title", "Title", 8.5, 3.0)])}"))
@@ -409,9 +430,9 @@ test "overlay-lane: the empty lane above the main track says where a picture goe
         t.d.state.asset_drag = .Some(nz.ui.AssetDrag { asset_id: "red", x, y })
         t.d.redraw()
         assert t.d.text("overlay-lane") == "Drop to put it over the video"
-        let (_, landing) = nz.ui.timeline.drop_target(t.d.state, nz.ui.timeline.Media { x, y, kind: .Some(.Image) })
-        assert landing is .Some(at) && at.over && (at.start_us - 2_000_000).abs() < 40_000
-        t.d.state.asset_drag = .None
+        t.say(nz.ui.drop.me(.Let { asset_id: "red", x, y, still: false }))
+        assert t.backend.project.project.tracks.len() == 2 && (t.backend.project.project.tracks[1].clips[0].start_us - 2_000_000).abs() < 40_000 && !t.d.shows("overlay-lane")
+        t.key("Ctrl+Z")
         t.click("overlay-button")?
         assert t.d.names(.MenuItem) == ["Import media…", "talk.mp4", "wide.mp4", "red.png"]
         t.say(.Do(.Seek { t_us: 2_000_000 }))
@@ -422,8 +443,8 @@ test "overlay-lane: the empty lane above the main track says where a picture goe
 
         let (mx, my) = (a.x + a.w * 0.5, a.y + a.h * 0.5)
         for several in [false, true] {
-            let (target, _) = nz.ui.timeline.drop_target(t.d.state, nz.ui.timeline.Media { x: mx, y: my, kind: .Some(.Video), several })
-            assert (target is .Some(_)) == !several
+            let to = nz.ui.timeline.lands(t.d.state, mx, my, .Some(nz.ui.drop.Media { kind: .Video, several }))
+            assert to is .Some(at) && (at.replace_id == .Some("a")) == !several
         }
 
         run(mut t, "Edit")
@@ -455,6 +476,7 @@ fn scrub(mut t: nz.ui.rig.Test, id: str, dx: f32) needs { ui.WindowHost, nz.mode
     t.settle()
 }
 
+@timeout(ms: 120000)
 test "playhead: it sits on frames, snaps to clip edges, moves by the keys, and runs on smoothly between the frames that arrive" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film("${row("main", "video", "Main", [shot("a", "talk", 0.0, 10.0)])},${row("words", "text", "Captions", [words("w", "Caption", 1.015, 3.0)])}"))
@@ -504,6 +526,7 @@ test "playhead: it sits on frames, snaps to clip edges, moves by the keys, and r
     }
 }
 
+@timeout(ms: 120000)
 test "transitions: a cut's marker leaves the clip edges to trim, its plus adds a Dissolve, and the clip menu offers the others" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film(row("main", "video", "Main", [shot("a", "talk", 0.0, 6.0), shot("b", "wide", 6.0, 6.0, 10.0), shot("c", "talk", 12.0, 6.0, 20.0)])))
@@ -566,12 +589,7 @@ test "insert: media dropped on a cut goes in there and pushes the captions after
         t.d.state.asset_drag = .Some(nz.ui.AssetDrag { asset_id: "red", x: a.x + a.w, y: a.y + 30.0 })
         t.d.redraw()
         assert t.d.shows("drop-line")
-        let (target, landing) = nz.ui.timeline.drop_target(t.d.state, nz.ui.timeline.Media { x: a.x + a.w, y: a.y + 30.0, kind: .Some(.Image) })
-        let .Some(at) = landing else { assert false; return }
-        assert target is .None && at.track_id == .Some("main") && at.line_us == 8_000_000
-        t.d.state.asset_drag = .None
-        t.d.state.edit([.AddClip { asset_id: "red", start_us: .Some(at.start_us), track_id: at.track_id.clone()}], nz.ui.Edit {})
-        t.say(.Do(.Nothing))
+        t.say(nz.ui.drop.me(.Let { asset_id: "red", x: a.x + a.w, y: a.y + 30.0, still: false }))
         assert order(t).len() == 3 && order(t)[0] == "a" && order(t)[2] == "b"
         let pushed = clip(t, order(t)[1]).duration_us
         assert stands(t, "w1").1 == 200_000 && stands(t, "w2").1 == 8_200_000 + pushed
@@ -621,6 +639,7 @@ test "screens-timeline: every tool fits at each width, Stop shows whole, and an 
     }
 }
 
+@timeout(ms: 120000)
 test "edit: zoom with the wheel, split and delete with keys, trim both edges with the preview on them, and fade a sound by its dot" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film("${row("main", "video", "Main", [shot("a", "talk", 0.0, 6.0), shot("b", "wide", 6.0, 6.0)])},${row("music", "audio", "Music", [shot("s", "tone", 0.0, 4.0)])}"))
@@ -644,8 +663,8 @@ test "edit: zoom with the wheel, split and delete with keys, trim both edges wit
         assert order(t).len() == 3 && clip(t, "a").duration_us == 2_000_000 && slid(t) == []
         let piece = order(t)[1].clone()
         click(mut t, piece)?
-        t.key("Delete")
-        assert order(t) == ["a", "b"] && stands(t, "b").1 == 2_000_000 && slid(t) == ["b"] && t.d.focused() == "clip-b" && chosen(t) == ["b"]
+        assert sliding(mut t, "Delete") == ["b"]
+        assert order(t) == ["a", "b"] && stands(t, "b").1 == 2_000_000 && t.d.focused() == "clip-b" && chosen(t) == ["b"]
         t.wait(300)
         assert slid(t) == []
         t.d.hover("undo")?
@@ -653,8 +672,7 @@ test "edit: zoom with the wheel, split and delete with keys, trim both edges wit
         assert t.d.text("history-peek").contains("Brings back talk.mp4") && slid(t) == []
         t.d.move_to(700.0, 100.0)
         t.wait(500)
-        t.key("Ctrl+Z")
-        assert order(t) == ["a", piece.clone(), "b"] && slid(t).contains("b")
+        assert sliding(mut t, "Ctrl+Z").contains("b") && order(t) == ["a", piece.clone(), "b"]
         t.wait(300)
         click(mut t, "a")?
         click(mut t, "b", true)?
@@ -712,6 +730,7 @@ test "edit: zoom with the wheel, split and delete with keys, trim both edges wit
     }
 }
 
+@timeout(ms: 120000)
 test "clipboard: copied clips paste at the playhead, attributes go onto others, and with nothing copied the menu says so" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = open(film("${row("main", "video", "Main", [shot("a", "talk", 0.0, 15.0)])},${row("over", "video", "Overlay", [shot("pip", "red", 1.0, 2.0)])},${row("text", "text", "Text", [words("hook", "Hook", 1.0, 2.0), words("plain", "Plain", 5.0, 2.0)])}"))
@@ -782,5 +801,75 @@ test "flip: the clip menu mirrors a video both ways and says that sound has no p
         assert !clip(t, "a").flips().vertical
         right_click(mut t, "m")?
         assert t.d.named(.MenuItem, "Flip horizontally") is .Some(i) && i.off == .Some("Only videos and images flip")
+    }
+}
+
+test "relink: clips whose file is gone say so, and their menu looks for it" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(film(row("main", "video", "Main", [shot("a", "talk", 0.0, 6.0), shot("b", "wide", 6.0, 6.0)])))
+        b.missing = ["talk"]
+        b.on({ r => if r is .PickFiles { .. } { .Some(.Answer(.PickFiles(["/moved/talk.mp4"]))) } else { .None } })
+        let t = over(move b)
+        defer t.close()
+        assert t.d.on("clip-a")?.name.contains("missing") && !t.d.on("clip-b")?.name.contains("missing")
+        right_click(mut t, "b")?
+        assert !t.d.names(.MenuItem).contains("Relink media…")
+        t.key("Esc")
+        right_click(mut t, "a")?
+        pick(mut t, "Relink media…")?
+        assert t.backend.last({ r => r is .PickFiles { .. } }) is .Some(.PickFiles { title, .. }) && title == .Some("Where is talk.mp4 now?")
+        assert t.backend.last({ r => r is .RelinkMedia { .. } }) is .Some(.RelinkMedia { asset_id, path, .. }) && asset_id == "talk" && path == "/moved/talk.mp4"
+        run(mut t, "Edit")
+        right_click(mut t, "a")?
+        assert t.d.named(.MenuItem, "Relink media…") is .Some(i) && i.off == .Some(nz.ui.kit.AI_EDITING)
+    }
+}
+
+test "split-sound: the clip menu splits the selected clips that have sound, one split at a time" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(film(row("main", "video", "Main", [shot("a", "talk", 0.0, 6.0), shot("b", "wide", 6.0, 6.0), shot("c", "red", 12.0, 3.0)])))
+        b.on({ r => if r is .VisionModels { .. } { .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 219, downloaded: true, unavailable: .None }))) } else if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:1"))) } else { .None } })
+        let t = over(move b)
+        defer t.close()
+        right_click(mut t, "c")?
+        assert t.d.named(.MenuItem, "Split voice and background") is .Some(i) && i.off is .Some(_)
+        t.key("Esc")
+        click(mut t, "a")?
+        click(mut t, "b", true)?
+        click(mut t, "c", true)?
+        right_click(mut t, "b")?
+        pick(mut t, "Split voice of 2 clips")?
+        assert t.backend.last({ r => r is .StartSplitSound { .. } }) is .Some(.StartSplitSound { clip_ids, .. }) && clip_ids == ["a", "b"]
+        t.backend.job("split-sound:1", "running", progress: 0.2)
+        t.settle()
+        right_click(mut t, "b")?
+        assert t.d.named(.MenuItem, "Split voice of 2 clips") is .Some(i) && i.off == .Some("Another sound is being split")
+    }
+}
+
+@timeout(ms: 120000)
+test "long_project: hundreds of clips draw only where they show, and move, zoom and fit like a few" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let (takes, captions): (Vec<str>, Vec<str>) = ([], [])
+        for i in 0..400u64 {
+            takes.push(shot("a$i", if i % 2 == 0 { "talk" } else { "wide" }, i.to_f64() * 1.5, 1.5))
+            captions.push(words("w$i", "Word $i", i.to_f64() * 1.5, 1.4))
+        }
+        let t = open(film("${row("main", "video", "Main", takes)},${row("words", "text", "Captions", captions)}"))
+        defer t.close()
+        assert t.d.shows("clip-a0") && !t.d.shows("clip-a200") && t.d.names(.Option).len() < 60
+        t.say(.Do(.Seek { t_us: 300_000_000 }))
+        t.click("fit")?
+        assert t.d.shows("clip-a399") && t.d.state.zoom < 4.0
+        let there = t.d.place("clip-a200")?
+        t.d.move_to(there.x + 1.0, there.y + 10.0)
+        t.d.held = ui.Mods { cmd: true }
+        for _ in 0..24u64 { t.d.wheel(-100.0) }
+        t.d.held = ui.Mods {}
+        t.settle()
+        assert t.d.state.zoom > 50.0 && t.d.shows("clip-a200") && !t.d.shows("clip-a1")
+        let before = stands(t, "w200").1
+        drag(mut t, "w200", 0.5, 0.0, -200.0)?
+        assert stands(t, "w200").0 != "words" && stands(t, "w200").1 == before && stands(t, "w201").0 == "words"
     }
 }

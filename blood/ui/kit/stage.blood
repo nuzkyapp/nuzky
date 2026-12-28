@@ -112,6 +112,8 @@ struct More<M> {
     show: Option<str> = .None
     see: Option<ui.Id> = .None
     move_at: u64 = 0
+    /// The last frame is drawn again only for what moves by itself.
+    only_moves: bool = false
     held: bool = false
 }
 
@@ -251,12 +253,10 @@ fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own
         let .Some(slot) = g.runner.take_slot(ix) else { continue }
         let marks: Vec<str> = []
         for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") { marks.push(name.clone()) } }
-        let moves = g.more[i].move_at > 0
-        let plays = moves && now >= g.more[i].move_at
         let again = g.read(i, mut slot.session.scene, now)
-        if again || !moves && slot.session.scene.wants_frame_now() { g.restless = true }
+        if again && !g.more[i].only_moves || slot.session.scene.wants_frame_now() && !g.frames[i].moving { g.restless = true }
         g.runner.restore_slot(ix, move slot)
-        if again || plays { g.runner.invalidate(win) }
+        if again { g.runner.invalidate(win) }
         g.set_faces(win)
         for name in marks { if nz.ui.marks.picture(name) is .Some(p) { if g.picture(win, name, p.rgba, p.w, p.h) { g.restless = true } } }
     }
@@ -419,6 +419,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         }
         if first is .Some(id) { more.want_focus = .Some(id); more.keyboard = true; more.enter = .None } else { more.tries += 1; again = true; if more.tries > 8 { more.enter = .None } }
     }
+    let turns = more.move_at > 0 && now >= more.move_at
     more.move_at = if frame.moving { now + 16_000_000 } else { 0 }
     let rolls = std.mem.take(mut more.rolls)
     for (key, y) in move rolls {
@@ -457,7 +458,8 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     g.minds[i] = move mind
     g.more[i] = move more
     g.frames[i] = move frame
-    again
+    g.more[i].only_moves = turns && !again
+    again || turns
 }
 
 priv fn reach_of<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, id: ui.Id) -> (f32, f32) {
@@ -892,7 +894,7 @@ pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
     let _ = add_toast(mut g.minds[0].toasts, Toast { id: 0, kind: .Error, text: text.clone(), sticky: true, tag: "", action: .None, secondary: .None, left_ns: .None })
 }
 
-/// Whether nothing is left to draw or do at once, but for what moves by itself, such as a playing picture.
+/// Whether nothing is left to draw or do but what moves by itself, such as the playhead or a spinner.
 pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
 
 /// What the main window's last frame shows.

@@ -256,8 +256,8 @@ pub fn Driver.click<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<
 
 pub fn Driver.double_click<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) needs { ui.WindowHost } fails { Missing } {
     d.hover(key)?
-    d.press_here()
-    d.press_here()
+    for _ in 0..2u64 { d.down(); d.up() }
+    d.settle()
 }
 
 pub fn Driver.right_click<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, key: str) needs { ui.WindowHost } fails { Missing } {

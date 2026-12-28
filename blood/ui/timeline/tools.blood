@@ -110,7 +110,7 @@ priv fn edit_tools(e: nz.ui.Editor, p: nz.model.Project, f: Fits, mut u: nz.ui.k
                 tool(mut u, "detach-audio", if locked { "Detach audio: the AI is editing" } else { says }, nz.ui.icons.MUSIC_2, "", f.labels, ids.is_empty(), false, false, 35.0, .Do(.DetachAudio { clip_ids: ids.clone() }))
                 let replace = nz.ui.replace_blocker(p, e.selection)
                 let why: Option<str> = if replace is .Some(text) { .Some(std.text.lower(text)) } else { .None }
-                tool(mut u, "replace-media", why_or(e, "Replace media", why, "Replace media…"), nz.ui.icons.ROTATE_CW, "", f.labels, replace is .Some(_), false, false, 35.0, me(.Replace { clip_id: if none { "" } else { e.selection[0].clone() } }))
+                tool(mut u, "replace-media", why_or(e, "Replace media", why, "Replace media…"), nz.ui.icons.ROTATE_CW, "", f.labels, replace is .Some(_), false, false, 35.0, replacing(p, if none { "" } else { e.selection[0].clone() }, false))
             }
             if f.snap {
                 divider(mut u)
