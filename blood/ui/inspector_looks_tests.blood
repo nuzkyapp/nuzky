@@ -255,7 +255,7 @@ test "background" {
         t.click("clip-behind/image")?
         assert background_of(t, "a") is .Image { asset_id } && asset_id == "photo"
         t.click("clip-behind/none")?
-        assert t.d.names(.Toast) == []
+        assert background_of(t, "a") is .None && t.toasts().len() == 1 && t.toasts()[0].contains("choose None for its background to export it")
     }
 }
 
@@ -400,7 +400,7 @@ test "pip" {
 }
 
 const LOWER_THIRD: str = r##"{"name":"Lower third","inputs":{"name":"name","jobTitle":"role"},"root":{"type":"plate","children":[{"type":"text","id":"name","text":"Dianne Glavaš"},{"type":"text","id":"role","text":"Creativity coach"}]}}"##
-const COUNTER: str = r##"{"name":"Counter","inputs":{"count":"count","label":"label"},"root":{"type":"group","children":[{"type":"text","id":"count","value":12400},{"type":"text","id":"label","text":"customers in a year"}]}}"##
+const COUNTER: str = r##"{"name":"Counter","inputs":{"count":"count","label":"label"},"root":{"type":"group","children":[{"type":"number","id":"count","value":12400},{"type":"text","id":"label","text":"customers in a year"}]}}"##
 const DIAL: str = r##"{"name":"Weather dial","inputs":{"degrees":"degrees","place":"place"},"three":{"objects":[{"type":"text","id":"degrees","value":31,"suffix":" °C"},{"type":"text","id":"place","text":"Příbram"}]}}"##
 const STAGE: str = r##"{"name":"Stage","three":{"objects":[{"type":"box"},{"type":"person"}]}}"##
 const SHEETS: str = r##"{"name":"Nine sheets to two","fields":{"colors":["#14213A","#2E6A78","#E0A13A"],"font":"Literata","beats":[{"title":"Nine sheets a week","things":[{"id":"sheet","draw":"document","count":9}]},{"at":2.5,"title":"Now two","things":[{"id":"sheet","count":2}]},{"at":4.5,"clear":true,"title":"Time for clients","cells":[{"value":6,"of":8,"suffix":" h","text":"back a day"}]}]}}"##
@@ -465,7 +465,6 @@ test "graphics" {
         assert !t.d.shows("input-name") && !t.d.shows("tabs-row")
 
         let counter = graphic(mut t, COUNTER)?
-        let _ = dbg("${t.d.on("input-count")?.value} ${t.d.on("input-label")?.value}")
         assert t.d.on("input-count")?.value == "12400" && t.d.on("input-label")?.value == "customers in a year"
         nz.ui.inspector_tests.number(mut t, "input-count", "98,765")?
         assert values(t, counter) == r#"{"count":98765}"# || values(t, counter) == r#"{"count":98765.0}"#
@@ -551,8 +550,8 @@ fn preview(then: Option<nz.model.Project>, error: str) -> nz.ui.rig.Reply {
     .Answer(.PreviewPlugin(nz.mcp.json.object([("project", project), ("error", if error == "" { nz.serde.Value.Null } else { nz.mcp.json.text(error) }), ("items", nz.mcp.json.object([("text", nz.serde.Value.List([row]))])), ("tools", nz.mcp.json.texts([]))])))
 }
 
-/// The sample after "Remove short clips": without its second clip.
-fn shortened() -> nz.model.Project { let p = nz.ui.rig.sample(); let _ = p.tracks[0].clips.try_pop(); p }
+/// The sample after "Remove short clips": without its second clip and what is said in it.
+fn shortened() -> nz.model.Project { let p = nz.ui.rig.sample(); for i in [0u64, 2] { let _ = p.tracks[i].clips.try_pop() }; p }
 
 fn plugged(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
     match r {
@@ -601,8 +600,8 @@ test "plugins" {
 
         open_plugin(mut t, "remove-short-clips")
         assert t.d.text("header").contains("Remove short clips Deletes clips shorter") && t.d.shows("input-minSeconds") && t.d.on("input-tracks/main")?.on == .Some(true)
-        assert t.d.text("outcome").contains("Removes talk.mp4.") && t.d.text("outcome").contains("Marked on the timeline.")
-        assert t.d.state.screens.timeline.ahead is .Some(a) && a.marks.len() == 1 && t.backend.project.project.tracks[0].clips.len() == 2
+        assert t.d.text("outcome").contains("Removes 2 clips.") && t.d.text("outcome").contains("Marked on the timeline.")
+        assert t.d.state.screens.timeline.ahead is .Some(a) && a.marks.len() == 2 && t.backend.project.project.tracks[0].clips.len() == 2
         let asked = t.backend.count({ r => r is .PreviewPlugin { .. } })
         t.d.focus("input-minSeconds")
         for _ in 0..4u64 { t.d.key("→") }
@@ -612,7 +611,7 @@ test "plugins" {
 
         t.click("action-run")?
         assert t.d.on("action-run")?.name == "Running…" && t.d.on("action-run")?.off is .Some(_) && runs(t) == 1
-        ends(mut t, [.DeleteClips { clip_ids: ["b"] }], true)?
+        ends(mut t, [.DeleteClips { clip_ids: ["b", "w2"] }], true)?
         assert t.toasts()[0].contains("Removed 1 clip.") && t.backend.project.project.tracks[0].clips.len() == 1
         t.wait(400)
         assert t.d.text("outcome") == "Nothing left to change." && t.d.on("action-run")?.off == .Some("Nothing left to change.")
@@ -688,8 +687,8 @@ test "plugin_panel" {
 
         t.click("run-after-import")?
         t.backend.epoch = "epoch-2"
-        t.backend.revision += 1
-        t.backend.send(.ProjectChanged { snapshot: t.backend.snapshot([], .None) })
+        t.d.state.open_project(t.backend.snapshot([], .None))
+        t.say(.Do(.Nothing))
         t.settle()
         assert !t.d.shows("action-name")
         t.backend.on({ r => if r is .PreviewPlugin { .. } { .Some(.Answer(.PreviewPlugin(nz.mcp.json.object([("project", nz.serde.Value.Null), ("error", nz.serde.Value.Null), ("items", nz.mcp.json.object([("text", nz.serde.Value.List([]))])), ("tools", nz.mcp.json.texts([]))])))) } else { .None } })
@@ -724,7 +723,7 @@ test "plugin_full_access" {
         t.click("action-save")?
         t.click("ask-go")?
         assert t.backend.last({ r => r is .AllowPluginAccess { .. } }) is .Some(.AllowPluginAccess { key, .. }) && key == "v1"
-        assert t.backend.last({ r => r is .PickSavePath { .. } }) is .Some(.PickSavePath { name, .. }) && name == "Talk.xml"
+        assert t.backend.last({ r => r is .PickSavePath { .. } }) is .Some(.PickSavePath { name, .. }) && name == "talk.xml"
         assert t.backend.last({ r => r is .RunPlugin { .. } }) is .Some(.RunPlugin { file, .. }) && file == .Some("/tmp/timeline.xml")
         ends(mut t, [], false)?
         assert t.toasts() == ["Saved timeline.xml."]
