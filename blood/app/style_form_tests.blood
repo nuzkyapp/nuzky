@@ -31,7 +31,6 @@ test "rewritten rules are kept only when nothing is lost or made up" {
             assert wrong.contains(why)
         }
 
-        // A wrong answer is asked about once more, with what was wrong; a second one leaves the rules alone.
         let asked: Vec<str> = []
         let bad = GOOD.replace("159 px", "160 px")
         let second = tidy(own(), { text =>
@@ -39,14 +38,12 @@ test "rewritten rules are kept only when nothing is lost or made up" {
             .Ok(if asked.len() == 1 { bad.clone() } else { GOOD.clone() })
         })?
         assert second.len() == 2 && asked.len() == 2 && asked[1].contains("\"159\" of rule 2 is gone")
-        // A client a rule starts with is no sentence's first word: dropped, it is asked about.
         assert read(own(), GOOD).doubts.is_empty()
         let client: Vec<str> = ["Northwind: logo at the top right."]
         let lost = r#"{"rules":[{"from":[0],"topic":"covers","only_for":null,"text":"Put the logo at the top right."}]}"#
         let found = lost.replace("null", "\"Northwind\"")
         assert read(client, lost).doubts[0].contains("starts with \"Northwind\"")
         assert read(client, found).doubts.is_empty()
-        // The doubt is asked about beside what is plainly wrong, and one that comes up only then refuses the answer.
         asked.clear()
         let broken = lost.replace("top right", "top 40 px right")
         let third = tidy(client, { text =>

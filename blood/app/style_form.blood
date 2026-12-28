@@ -69,7 +69,6 @@ priv fn with_lock(state: nz.app.State, who: Option<nz.agent.Asked>, version: u64
         let _ = nz.app.awaited.Styles.rewrite(version, .None)?
         return .Rewritten
     }
-    // After an AI failed the style stays whole as it was until it is tried again.
     if state.style_failed.with({ f => f.load(.Relaxed) }) { return .NeedsAi }
     let may_ask = nz.app.awaited.Styles.tries(own) < TRIES && edits_with_ai()?
     if who is .Some(ai) && may_ask {
@@ -81,7 +80,6 @@ priv fn with_lock(state: nz.app.State, who: Option<nz.agent.Asked>, version: u64
         }
         let made = rules?
         let done = try nz.app.awaited.Styles.rewrite(version, .Some(made))
-        // Changed by the creator or another computer meanwhile: that one is looked at anew.
         if done is .Err(why) && why.message.starts_with("STYLE_CHANGED") { return .Later }
         let _ = done?
         return .Rewritten
@@ -113,9 +111,7 @@ fn tidy(own: Vec<str>, ask: (str) -> Result<str, nz.model.Error>) -> Vec<str> ne
     for what in asked { listed.push("- $what\n") }
     let again = "$question\n\nYou answered:\n$first\n\nCheck it against this and give the whole answer again, corrected where it is wrong:\n$listed"
     let read_again = read(own, ask(again)?)
-    // Asked about a doubt, the AI has decided it knowingly; one it was not asked about stays one.
     let still = read_again.wrong.len() + read_again.doubts.count({ doubt => !asked.contains(doubt) })
-    // What was wrong quotes the creator's rules, which stay out of the log.
     if still > 0 { fail nz.model.Error.new("REWRITE_REFUSED: the AI's rewritten rules lost or added $still things") }
     read_again.rules
 }
@@ -262,7 +258,6 @@ priv fn lead(rule: str) -> Option<str> {
 priv fn says_all(text: str, words: str) -> bool {
     let said = plain(text)
     for word in parts_of(words, { c => nz.unicode.char.is_alphanumeric(c) }) {
-        // A short word says nothing, such as "for", but a short name in capitals does.
         let n = count_chars(word)
         let capitals = true
         for c: u32 in word.chars() { if !nz.unicode.char.is_uppercase(c) { capitals = false } }
@@ -325,7 +320,6 @@ priv fn Fact.said(f: Fact) -> str {
 priv fn Fact.in_text(f: Fact, text: str) -> bool {
     let said = plain(text)
     if !(f.kind is .Exact) { return said.contains(f.text) }
-    // A whole number or name, so "2" is not found in "28".
     let number = true
     for c: u32 in f.text.chars() { if !(c >= 0x30 && c <= 0x39 || c == 0x2e || c == 0x2c) { number = false } }
     if !number { return said.contains(f.text) }
@@ -394,7 +388,6 @@ fn facts(text: str) -> Vec<Fact> {
             n += 1
         }
         if digit && !inner {
-            // Each number of "80–95" or "1080×1920" on its own, with what names it: a colour stays whole.
             if bare.starts_with("#") {
                 out.push(Fact { kind: .Exact, text: nz.unicode.to_lowercase(bare) })
             } else {

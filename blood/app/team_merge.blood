@@ -132,7 +132,6 @@ fn both(base: nz.serde.Value, mine: nz.serde.Value, theirs: nz.serde.Value) -> n
     for keys in [b.keys.clone(), m.keys.clone(), t.keys.clone()] {
         for key in keys {
             if merged.get(key) is .Some(_) { continue }
-            // A field left out reads as null, which every optional field takes as none.
             let value = both(nz.mcp.json.copy(base, key), nz.mcp.json.copy(mine, key), nz.mcp.json.copy(theirs, key))
             if !value.is_null() { merged.insert(key.clone(), value) }
         }
@@ -205,7 +204,6 @@ priv fn Merge.merge_clip(mut m: Merge, on: str, clip: nz.model.Clip, theirs: nz.
 
 /// What the agent did to a track the base has: clips changed, split, removed or added.
 priv fn Merge.known_track(mut m: Merge, part: Part, before: nz.model.Track, after: Option<nz.model.Track>) needs { nz.model.edit.Ids } {
-    // A new clip is a piece of the base clip it covers most, or an addition where the base had none.
     let pieces = std.Vec.from_fn(before.clips.len(), { _ => std.Vec.new<nz.model.Clip>() })
     let additions: Vec<nz.model.Clip> = []
     if after is .Some(track) {

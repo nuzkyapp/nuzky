@@ -19,11 +19,8 @@ pub fn cli_request(agent: nz.agent.AgentId, nuzky: Vec<str>, path: str, owner: s
     let info = nz.agent.find(agent)
     let .Some(exe) = info.path else { fail failed("NOT_INSTALLED: ${agent.name()} is not installed.") }
     if nuzky.is_empty() { fail failed("Finding the Nuzky executable") }
-    // The bridge attaches to this window's project by its path: `--current` names whatever project the window opened last made
-    // current, which may be another Nuzky window's.
     let args = nuzky.slice(1, nuzky.len())
     for one in ["mcp", "--project", "$path", "--allow-write"] { args.push("$one") }
-    // The agent's own `nuzky mcp` reads the creator's style itself, so it needs the same data folder.
     let env: Vec<(str, str)> = []
     for name in ["XDG_RUNTIME_DIR", "NUZKY_DATA_DIR"] { if nz.sys.Vars.var(name) is .Some(value) { env.push(("$name", value.clone())) } }
     env.push((nz.mcp.bridge.CONVERSATION_VAR.clone(), owner.clone()))

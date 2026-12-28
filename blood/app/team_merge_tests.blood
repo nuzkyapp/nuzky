@@ -55,8 +55,6 @@ test "two halves and the sound come together on as few tracks as one author woul
     provide { std.sys.Random.Live, nz.session.RandomIds, std.Log.Null } {
         let plain = captions("c1", "c2")
         let base = project([], [main_track(""), plain.clone()])?
-        // The first splits its clip for a zoom, the second restyles a caption of its half and steadies its clip, which raises
-        // the format of the project.
         let zoom = ",\"transform\":{\"x\":0.0,\"y\":0.0,\"scale\":1.3,\"rotation\":0.0,\"opacity\":1.0}"
         let zoomed = track("main", "video", [media("a", "talk", [0, 8, 0], ""), media("a2", "talk", [8, 12, 8], zoom), media("b", "talk", [20, 20, 30], "")])
         let first = project([asset("w1", "audio", "/whoosh.wav")], [

@@ -181,7 +181,6 @@ pub fn plan(written: Option<str>, ask: Ask, project: nz.model.Project) -> Plan n
 priv fn parts(mut shares: Vec<Share>, agents: u64, project: nz.model.Project) {
     let duration = project.duration_us()
     let timed = shares.count({ share => share.range.is_some() })
-    // Only one agent can have the whole video: what two did to it at once would not fit together.
     let whole = shares.find_index({ share => share.range.is_none() })
     let kept: Vec<Share> = []
     for i in 0..shares.len() { if shares[i].range.is_some() || whole == .Some(i) { kept.push(shares[i].clone()) } }
@@ -213,7 +212,6 @@ priv fn parts(mut shares: Vec<Share>, agents: u64, project: nz.model.Project) {
     for i in 0..last {
         let .Some(range) = shares[i].range else { continue }
         let wanted = std.num.clamp(range.end_us, from_, duration)
-        // Only as far as leaves each part about as long as planned.
         let reach = std.num.min((wanted - from_) / 4, 3_000_000)
         let near: Option<i64> = .None
         for cut in cuts {

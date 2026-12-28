@@ -359,7 +359,6 @@ pub fn AgentPanel.follow(p: AgentPanel, chat: str, session: str) {
     p.chats.with_mutex({ mut chats =>
         let .Some(i) = place(chats.view_linear(), chat) else { return }
         if forked is .Some(said) {
-            // A history of its own: the earlier turn may still hold the other.
             let own = std.sync.Shared.new_mutex(said.clone())
             std.sync.Shared.release_mutex(move std.mem.replace(mut chats[i].history, move own))
         } else if chats[i].resumable {
@@ -381,7 +380,6 @@ pub fn AgentPanel.stop(p: AgentPanel) needs { nz.app.team.Ending } {
         if active is .Some(a) && working { a.turn.stop() }
         working
     })
-    // Between turns Stop and edit is about another agent, so what the panel's agent left running stays.
     if working { p.stop_jobs() }
 }
 
@@ -425,7 +423,6 @@ pub fn AgentPanel.stop_kind(p: AgentPanel, kind: str) { p.jobs.with_mutex({ mut 
 
 /// Refuses a message while the agent answers one; otherwise the count of stops so far, for `started`.
 pub fn AgentPanel.begin(p: AgentPanel) -> u64 fails { nz.model.Error } {
-    // Another project opening, or Stop, while this starts must stop it once it runs.
     let stops = p.stops.with({ stops => stops.load(.Acquire) })
     if p.working() { fail failed(BUSY) }
     stops
@@ -502,7 +499,6 @@ pub fn AgentPanel.on_event(p: AgentPanel, chat: str, event: nz.agent.AgentEvent)
             false
         }
         .Error { .. } => {
-            // A turn that never got going leaves no conversation to resume, so the next one starts it afresh.
             let session = new_id()
             p.chats.with_mutex({ mut chats =>
                 let .Some(i) = place(chats.view_linear(), chat) else { return }
@@ -546,7 +542,6 @@ pub fn AgentPanel.steer(p: AgentPanel, host: nz.session.host.Host, turn: str, pr
         if active is .Some(a) && a.id == turn && a.turn.running() {
             if a.turn.steer(prompt) {
                 host.session.new_message()
-                // The agent reads it once the call it is on answers, which a wait for a job else does minutes later.
                 host.jobs.message()
                 Steered.Taken
             } else if a.turn.resumable() {
@@ -591,7 +586,6 @@ pub fn AgentPanel.stop_turn(p: AgentPanel, host: () -> nz.session.host.Host, tur
     let open = host()
     let ended = try open.stop_run()
     nz.session.host.Host.release(move open)
-    // The agent stops even when ending the run failed, e.g. on a full disk.
     p.stop()
     unless_over(ended)?
 }
@@ -624,7 +618,6 @@ pub fn AgentPanel.open_chat(p: AgentPanel, project: str, chat: str) -> OpenedCha
     if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Err(e) && e.kind is .NotFound { fail failed("CHAT_GONE: This chat is no longer saved.") }
     let saved = read<SavedChat>(path)?
     let items = saved.items ?? .Null
-    // Its file may predate a turn another project's opening cut short.
     let fresh = Chat {
         id: chat.clone(),
         agent: saved.agent ?? .Claude,

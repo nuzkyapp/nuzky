@@ -231,7 +231,6 @@ test "agents share one video, which the first one looks over" {
         let agents = s.sessions()?
         std.test.assert_eq("agents", agents.len(), 3)
         assert s.works(agents[0]) && s.works(agents[1])
-        // Two work at once, so the third waits; a message of the user's reaches those at work, and it once it starts.
         assert !nz.session.files.exists("$own/args-${agents[2]}")
         assert s.host.session.state()?.open_run is .Some(run) && run.label == "3 agents share the work"
         std.test.assert_eq("steered", s.panel.steer(s.host, "turn-1", nz.agent.Message.new("Bigger titles"))?, "taken")
@@ -245,7 +244,6 @@ test "agents share one video, which the first one looks over" {
         assert args.contains("--fork-session") && args.contains("/nuzky/app") && args.contains("agent-copies")
         s.let_go(agents[1])?
         s.let_go(agents[2])?
-        // The first agent goes on in its own conversation once their work is together.
         let first = s.panel.conversation_now("chat", "")
         let .Some(talk) = move first else { fail failed("no chat") }
         let session = talk.session.clone()
@@ -268,7 +266,6 @@ test "agents share one video, which the first one looks over" {
             if !heard.contains(line) { std.test.fail_msg("no $line in\n$heard") }
         }
         assert nz.app.within(5000, { => copies_left(own) == 0 })
-        // One undo takes back what they all did.
         let _ = s.host.session.undo()?
         std.test.assert_eq("undone", titles(s.host.session.state()?.project), "")
     } }
@@ -291,7 +288,6 @@ test "each agent makes a version, and the picked one goes in as one step" {
         s.write(0, "LOUD", 3)?
         s.write(1, "calm", 3)?
         s.let_go(agents[0])?
-        // One is stopped half way; what it did stays a version.
         s.panel.stop_member(1)
         assert nz.app.within(8000, { => !s.panel.working() })
         std.test.assert_eq("project", titles(s.host.session.state()?.project), "")
@@ -333,7 +329,6 @@ test "stop keeps what the agents did, unlocks the project and leaves nothing beh
         s.write(0, "Hello", 3)?
         assert nz.app.why_of(try s.panel.begin()).starts_with("AGENT_BUSY")
         s.panel.stop_turn({ => s.host.share() }, .Some("turn-1"))?
-        // The project is unlocked at once, whatever the agents still do.
         assert s.host.session.state()?.open_run is .None
         std.test.assert_eq("kept", titles(s.host.session.state()?.project), "Hello@3")
         assert nz.app.within(3000, { => !s.panel.working() })

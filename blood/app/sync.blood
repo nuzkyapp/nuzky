@@ -260,9 +260,9 @@ pub fn start(state: nz.app.State, events: nz.app.Events) -> Option<std.sys.Threa
     }
 }
 
+/// A bug ends syncing until Nuzky starts again, as what it held then stays held.
 priv fn go_on(move w: Work) needs { Syncing } {
     nudge(w.state)
-    // A bug ends syncing until Nuzky starts again, as what it held then stays held.
     while wait(w.state) && w.state.goes_on(SETTLE_NS) {
         nz.app.rest.wait(w.state)
         w.state.nudged.with_mutex({ mut nudged => { nudged = false } })
@@ -458,19 +458,18 @@ priv fn computer(state: nz.app.State) -> str needs { nz.sys.Host } {
     name
 }
 
+/// Syncs the style, `kept` being what both had last. A `kept` newer than the account's is forgotten, as after the account was
+/// restored. Once the account has all the creator changed here and only Nuzky rewrote the style since, it counts as old as the
+/// change it rewrites, so any later change of the creator's, on whatever computer, is newer.
 priv fn Desk.sync_style(d: Desk, mut kept: Option<KeptStyle>, move remote: nz.account.Remote) needs { Restoring } fails { nz.model.Error } {
     for _ in 0..ATTEMPTS {
-        // The account lost what this computer synced, as after a restore: start afresh.
         if kept is .Some(k) && k.revision > remote.revision { kept = .None }
         let local = nz.app.awaited.Styles.shared()?
-        // Whether all the creator changed here is in the account, and since then only Nuzky rewrote the style.
         let (sent, base) = (false, 0u64)
         let mine_changed = !local.is_default()
         if kept is .Some(k) {
             base = k.revision
             sent = nz.app.awaited.Styles.only_rewritten_since(k.content)?
-            // As old as the change it rewrites, so on every computer a change of the creator's made since, also one the
-            // account does not have yet, is newer.
             if sent { local.at_ms = k.content.at_ms.saturating_add(1) }
             mine_changed = !local.same(k.content)
         }
@@ -483,7 +482,6 @@ priv fn Desk.sync_style(d: Desk, mut kept: Option<KeptStyle>, move remote: nz.ac
         if !mine_changed && !theirs_changed { return }
         if theirs is .Some(style) && theirs_changed {
             if style.same(local) {
-                // With the time of the creator's change, which a style taken here does not have.
                 kept = .Some(KeptStyle { revision: remote.revision, content: style.clone() })
                 return
             }
@@ -523,15 +521,14 @@ priv fn values(styles: [nz.model.edit.CaptionPreset]) -> Vec<nz.serde.Value> {
     all
 }
 
-/// True when this computer's caption styles changed.
+/// Syncs My caption styles and says whether they changed here. When they started anew, as after a damaged file was kept aside,
+/// nothing the account has is taken as deleted here. When they change while the merge is sent, the next attempt merges what the
+/// account then has against the list this computer had, so a style renamed or deleted meanwhile stays so.
 priv fn Desk.sync_captions(d: Desk, mut kept: Option<KeptCaptions>, move remote: nz.account.Remote) -> bool needs { Restoring } fails { nz.model.Error } {
-    // What the next attempt merges against when writing here was refused: the list this computer had.
     let base: Option<Vec<nz.serde.Value>> = .None
     for _ in 0..ATTEMPTS {
         if kept is .Some(k) && k.revision > remote.revision { kept = .None }
         let local = nz.mcp.caption_styles.list()?
-        // As on a new computer when My styles started anew here, as when a damaged file was kept aside: what the account has is
-        // not taken as deleted here.
         let fresh = nz.mcp.caption_styles.started_anew()?
         let (had, held): (Option<u64>, Vec<nz.serde.Value>) = if kept is .Some(k) { (.Some(k.revision), k.content.clone()) } else { (.None, []) }
         let theirs: Vec<nz.serde.Value> = if remote.body is .Some(value) && remote.revision > 0 {
@@ -557,8 +554,6 @@ priv fn Desk.sync_captions(d: Desk, mut kept: Option<KeptCaptions>, move remote:
             nz.mcp.caption_styles.synced()?
             return changes
         }
-        // Changed here meanwhile: the account has the merge, so merge again against the list this computer had then. What came
-        // from the account stays, and this computer's new change, a style renamed or deleted since, applies to it.
         base = .Some(values(local))
         remote = nz.account.Remote { revision: remote.revision, body: .Some(nz.mcp.json.object([("styles", .List(merged))])) }
     }

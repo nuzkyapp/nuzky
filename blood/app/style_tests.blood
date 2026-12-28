@@ -65,7 +65,6 @@ test "the user's edits of an AI's cut teach on a thread of their own" {
         let thread = learn_edits(host)
         if move thread is .Some(learning) { std.sys.Thread.join(move learning) }
         let run = (try host.session.begin_run("an agent's")).is_ok()
-        // Not while an agent edits.
         let none = learn_edits(host)
         if move none is .Some(learning) { std.sys.Thread.join(move learning) }
         nz.session.host.Host.release(move host)

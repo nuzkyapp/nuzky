@@ -65,7 +65,6 @@ test "a chat is saved without its pictures, listed and opened again" {
             history.push(nz.mcp.json.read("{\"type\":\"input_image\",\"image_url\":\"data:private\"}"))
         })
         Conversation.release(move talk)
-        // Another model does not get the reasoning of the one before.
         Conversation.release(move panel.conversation(host, path, "one", .ChatGpt, .Some("b"), true))
         panel.save_chat("one", "Cut it", nz.mcp.json.read("[1]"))?
         let saved = std.sys.Fs.read_text("${chats_dir(path)}/one.json")?
@@ -80,7 +79,6 @@ test "a chat is saved without its pictures, listed and opened again" {
         let opened = later.open_chat(path, "one")?
         assert opened.remembered && opened.items == nz.mcp.json.read("[1]") && opened.agent == .ChatGpt
         assert nz.app.why_of(try later.open_chat(path, "two")) == "CHAT_GONE: This chat is no longer saved."
-        // Another account hears nothing of it.
         forget_saved([chats_dir(path)], .ChatGpt) ?? ()
         std.sys.Fs.remove("${chats_dir(path)}/broken.json")?
         let other = AgentPanel.new()

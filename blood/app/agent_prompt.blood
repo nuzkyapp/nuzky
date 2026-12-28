@@ -45,7 +45,6 @@ priv fn two_digits(number: str) -> str { if number.len() < 2 { "0$number" } else
 
 /// The message as the agent gets it: the user's words, then what they had selected.
 fn prompt(said: str, context: PromptContext, project: nz.model.Project, reader: Reader) -> str needs { nz.mcp.Host } {
-    // What the user typed beside Make a thumbnail are their wishes.
     let text = if context.thumbnail {
         nz.mcp.thumbnail_prompt(if nz.unicode.trim(said).is_empty() { "none" } else { said }, reader.styled)
     } else {
@@ -64,7 +63,6 @@ fn prompt(said: str, context: PromptContext, project: nz.model.Project, reader: 
             lines.push("[Nuzky] The user points at the frame at the playhead: look at it with inspect_frames at $at µs.")
         }
     }
-    // A frame the user chose stays: the prompt would otherwise pick one anew.
     if context.thumbnail { for cover in project.thumbnails { about_cover(cover, project, mut lines) } }
     for attached in context.attachments {
         lines.push(match attached.kind {

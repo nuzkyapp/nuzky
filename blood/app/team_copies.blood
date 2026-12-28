@@ -39,12 +39,11 @@ priv fn locked(path: str, how: std.sys.OpenHow) -> std.os.Fd needs { std.sys.Fs 
     move file
 }
 
-/// Lets go of the copies and removes them.
+/// Lets go of the copies and removes them. The lock goes first, as Windows removes no file that is open, and it tries for two
+/// seconds, as a copy that closes at this moment can still write its file into the folder.
 pub fn Copies.close(move c: Copies) needs { std.sys.Fs, std.sys.Clock, std.Log } {
     let Copies { path, lock } = move c
-    // Windows removes no file that is open.
     std.sys.Fs.close_quiet(move lock)
-    // A copy that closes at this moment can still write its file into the folder.
     for left in 0..40u64 {
         let removed = try std.sys.Fs.remove_tree(path)
         if removed is .Ok(_) || !nz.session.files.stands(path) { return }
@@ -56,7 +55,8 @@ pub fn Copies.close(move c: Copies) needs { std.sys.Fs, std.sys.Clock, std.Log }
     }
 }
 
-/// Removes the copies of teams whose Nuzky ended before it could.
+/// Removes the copies of teams whose Nuzky ended before it could. A folder without a lock counts only after an hour: another Nuzky
+/// may have made it a moment ago.
 pub fn sweep() needs { std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Vars, nz.sys.Machine } { sweep_in(folder()) }
 
 fn sweep_in(parent: str) needs { std.sys.Fs, std.sys.Clock, std.Log } {
@@ -72,7 +72,6 @@ fn sweep_in(parent: str) needs { std.sys.Fs, std.sys.Clock, std.Log } {
                 std.sys.Fs.close_quiet(move lock)
                 free
             }
-            // Made a moment ago by another Nuzky, which locks it next, or left without its lock long ago.
             .Err(_) => std.sys.Clock.wall().ns - meta.modified.ns > 3_600_000_000_000
         }
         if !ours { continue }

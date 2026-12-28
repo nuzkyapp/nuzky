@@ -153,7 +153,6 @@ priv fn with_smaller_pictures(move answer: nz.serde.Value) -> nz.serde.Value nee
 /// The base64 PNG `data` as Anthropic takes it, with its type; none when it is small enough as it is.
 fn smaller_picture(data: str) -> Option<(str, str)> needs { nz.ff.Ff } fails { nz.engine.Error } {
     let bytes = std.enc.base64_decode_vec(data, .Standard) catch { std.Malformed { .. } => fail nz.engine.Error.new("Not base64") }
-    // A PNG begins with its size, bit depth and kind of colour.
     if bytes.len() < 26 { fail nz.engine.Error.new("Not a picture") }
     let (width, height) = (number(bytes, 16), number(bytes, 20))
     if std.num.max(width, height) <= CLAUDE_SIDE && data.len() <= CLAUDE_CHARS { return .None }

@@ -163,7 +163,6 @@ test "two computers end with the same styles, and a restored one goes to both" {
         b.sign_in()?
         assert waits_for_account(b.state)
 
-        // What was here first goes up.
         let _ = nz.mcp.caption_styles.save(style("Mine", WHITE)?)?
         nz.app.awaited.add_version(nz.app.awaited.written("cut tight", 100, "Edited by hand"))
         run(b.state, b.events)
@@ -175,7 +174,6 @@ test "two computers end with the same styles, and a restored one goes to both" {
         run(b.state, b.events)
         assert b.kept(CAPTIONS).len() == 1 && b.kept(STYLE).len() == 1
 
-        // The other computer's change comes down, also one made while this one sends its own.
         let theirs = nz.app.awaited.written("cut loose", 200, "On the other")
         b.other(STYLE, nz.mcp.json.of(theirs), false)
         b.other(CAPTIONS, captions([("Mine", WHITE), ("Theirs", "#00ff00")])?, false)
@@ -189,7 +187,6 @@ test "two computers end with the same styles, and a restored one goes to both" {
         std.test.assert_eq("merged", here()?, "Theirs #0000ff, Yours #ffffff")
         std.test.assert_eq("stored", b.kept(CAPTIONS).len(), 4)
 
-        // A newer change here wins over an older one there, which stays in the history.
         nz.app.awaited.add_version(nz.app.awaited.written("cut mine", 400, "Edited by hand"))
         b.other(STYLE, nz.mcp.json.of(nz.app.awaited.written("cut old", 300, "On the other")), false)
         run(b.state, b.events)
@@ -216,7 +213,6 @@ test "two computers end with the same styles, and a restored one goes to both" {
         std.test.assert_eq("undone", here()?, "Theirs #0000ff, Yours #ffffff")
         assert told == 2 && nz.app.why_of(try revision(b.state, CAPTIONS, 9)).starts_with("NOT_KEPT")
 
-        // What a newer Nuzky keeps there is left alone, and the user hears why nothing syncs.
         b.other(STYLE, nz.mcp.json.read("{\"text\":{\"made\":\"later\"}}"), false)
         run(b.state, b.events)
         assert b.heard().1.error == .Some("Another device synced with a newer Nuzky. Update Nuzky to keep syncing.")
@@ -235,7 +231,6 @@ test "syncing starts at once, hears of changes and ends when told" {
         let syncing = start(b.state, b.events)
         let watching = nz.app.style.watch(b.state, b.events)
         let first = nz.app.within(8000, { => status(b.state).synced_ms.is_some() })
-        // A change of the style, whoever makes it, goes up a few seconds later.
         nz.app.awaited.add_version(nz.app.awaited.written("cut tight", 100, "Edited by hand"))
         let second = nz.app.within(8000, { => b.kept(STYLE).len() == 1 })
         let style_changed = false

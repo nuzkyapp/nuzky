@@ -5,7 +5,6 @@ test "copies go with their team, and a crashed team's at the next start" {
         let temp = std.r#test.TempDir.new()?
         defer temp.close_quiet()
         let parent = "${temp.path()}/deeper/agent-copies"
-        // A crash lets go of the lock and removes nothing.
         let Copies { path: left, lock } = within(parent)?
         std.sys.Fs.close_quiet(move lock)
         std.sys.write_text("$left/1.nuzky", "{}")?

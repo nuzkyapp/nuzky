@@ -10,7 +10,6 @@ pub fn frame(cache: str, asset: nz.model.Asset, height: f32, max_side: u32) -> O
     if asset.kind is .Audio || asset.width == 0 { return .None }
     let decoder = nz.engine.proxy.open_decoder(cache, asset.path)?
     defer nz.engine.media.VideoDecoder.close(move decoder)
-    // From the part the user chose, when the file has more around it.
     let (from_, length) = if asset.part is .Some(p) { (p.start_us, p.end_us - p.start_us) } else { (0i64, asset.duration_us) }
     let target = if asset.kind is .Image { 0i64 } else { from_ + std.num.min(length / 10, 1_000_000) }
     decoder.seek(target)?

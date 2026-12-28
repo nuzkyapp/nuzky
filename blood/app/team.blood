@@ -318,7 +318,6 @@ pub fn Team.see(t: Team, event: nz.agent.AgentEvent, copies: (Option<str>) -> ()
                     phase = .Over
                     .Some(stopped)
                 } else {
-                    // From here Stop is the team's, also before the first of the others starts.
                     phase = .Copies
                     .None
                 }
@@ -385,7 +384,6 @@ priv fn Team.try_work(t: Team, panel: nz.app.agent_panel.AgentPanel, host: nz.se
     }
     let label = if t.ask.mode is .Split { "${t.ask.agents} agents share the work" } else { "Making ${t.ask.agents} versions" }
     let run = host.session.begin_panel_run(label, .None, t.shell.owner)?.run_id
-    // The copies are of the open timeline alone; what comes of them goes back in its place (`Project.with_open`).
     let whole = host.session.state()?.project
     let base = whole.only(whole.open_timeline().0)?
     let plan = nz.app.team.plan.plan(written, t.ask, base)
@@ -524,7 +522,9 @@ priv fn Team.follow(t: Team, host: nz.session.host.Host, run: str, first: str, p
     failure
 }
 
-/// Puts together what the agents made and ends the message, or has the first agent go on with it.
+/// Puts together what the agents made and ends the message, or has the first agent go on with it. A stop until `together` is up is
+/// seen here; a later one finds the message in the first agent's hands. Only a version that was lost ends looks with an error, as
+/// an agent's own end shows in its tab.
 priv fn Team.conclude(t: Team, panel: nz.app.agent_panel.AgentPanel, host: nz.session.host.Host, move failure: Option<nz.agent.AgentEvent>) needs { Working } {
     let finished = t.finish()
     let .Some(done) = finished else {
@@ -538,12 +538,10 @@ priv fn Team.conclude(t: Team, panel: nz.app.agent_panel.AgentPanel, host: nz.se
     if done.lost is .Some(message) { failure = .Some(agent_failed(message)) }
     if done.made == 0 || t.ask.mode is .Looks {
         t.over()
-        // An agent's own end shows in its tab; only a version that was lost ends the message with an error.
         let shown = done.made == 0 || done.lost.is_some()
         t.end(panel, if shown { failure ?? .Done { stopped: false } } else { .Done { stopped: false } })
         return
     }
-    // A Stop until now is seen here; a later one finds the message in the first agent's hands.
     let stopped = t.phase.with_mutex({ mut phase =>
         let stopped = is_up(t.stopped)
         if !stopped {
@@ -598,7 +596,6 @@ priv fn Team.start(t: Team, i: u64, first: str, plan: nz.app.team.plan.Plan, mov
         if work.is_empty_linear() || work[0].members[i].ended is .Some(_) { return .None }
         .Some(Waiting { host: work[0].members[i].host.share(), session: work[0].members[i].session.clone(), told: work[0].told.clone() })
     })
-    // Stopped before it began.
     let .Some(waiting) = move waits else {
         std.sync.Sink.release(move events)
         return .Some(.Done { stopped: true })
@@ -617,7 +614,6 @@ priv fn Team.start(t: Team, i: u64, first: str, plan: nz.app.team.plan.Plan, mov
         .Ok(begun) => {
             let late: Option<Started> = t.work.with_mutex({ mut work =>
                 if work.is_empty_linear() || work[0].members[i].ended is .Some(_) { return .Some(move begun) }
-                // Sent while it started.
                 for message in work[0].told.view_of()[heard..] { let _ = begun.turn.steer(message) }
                 std.mem.replace(mut work[0].members[i].started, .Some(move begun))
             })
@@ -676,11 +672,9 @@ priv fn close(move s: Started) needs { Leaving } {
 }
 
 priv fn Team.member_event(t: Team, i: u64, event: nz.agent.AgentEvent) needs { nz.app.Native } {
-    // It ends with its state.
     if !(event is .Text { .. } | .Tool { .. }) { return }
     t.work.with_mutex({ mut work =>
         if work.is_empty_linear() { return }
-        // The words before a tool are not its last ones.
         if event is .Text { text } { work[0].members[i].said.push(text) } else { work[0].members[i].said = "" }
     })
     t.shell.emit(.Member { member: i, event: event.clone() })
@@ -695,7 +689,6 @@ priv fn Team.member_ended(t: Team, i: u64, event: nz.agent.AgentEvent) needs { n
     t.work.with_mutex({ mut work =>
         if work.is_empty_linear() { return }
         work[0].members[i].ended = .Some(state)
-        // Kept at once, so a crash while the others work does not lose it.
         if t.ask.mode is .Looks { work[0].keep_look(i) }
     })
     t.shell.emit(.MemberState { member: i, state, message })
@@ -760,7 +753,6 @@ priv fn Team.finish_once(t: Team) -> Option<Finished> needs { Ending } {
     let .Some(work) = move taken else { return .None }
     for i in 0..work.members.len_linear() {
         if work.members[i].started is .Some(started) { started.turn.stop() }
-        // Its late calls are refused, so what is read below is all it did.
         let _ = try work.members[i].host.stop_run()
     }
     let finished = work.collect(t.ask.mode)
@@ -839,16 +831,15 @@ priv fn Work.collect(mut w: Work, mode: nz.app.team.plan.Mode) -> Finished needs
     done
 }
 
-/// Lets go of the copies: their agents and jobs first, then their files.
+/// Lets go of the copies: their agents and jobs first, then their files, as a session writes its file while it closes. Every agent
+/// was told to stop by then, so the times they get for it run side by side.
 priv fn leave(move w: Work) needs { Leaving } {
     let Work { host, members, copies, .. } = move w
     nz.session.host.Host.release(move host)
-    // Every agent was told to stop, so the times they get for it run side by side.
     members.drain_with({ move member =>
         let Member { host, started, .. } = move member
         host.jobs.begin_shutdown()
         if move started is .Some(one) { close(move one) }
-        // A session writes its file as it closes, which must not come after the folder is gone.
         nz.session.host.Host.release(move host)
     })
     nz.app.team.copies.Copies.close(move copies)

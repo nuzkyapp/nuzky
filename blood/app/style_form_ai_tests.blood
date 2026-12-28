@@ -32,14 +32,12 @@ test "an old style is rewritten once by the AI the user edits with" {
         let good = r#"{"rules":[{"from":[0],"topic":"captions","only_for":null,"text":"Keep captions on one line, except in podcasts."}]}"#
         nz.app.awaited.add_version(nz.app.awaited.written("- Captions always on one line, except in podcasts.", 5, "Edited by hand"))
         answer(folder, good)?
-        // An agent only installed on the computer is never sent the style unasked.
         assert rewrite(state, who)? is .NeedsAi && !std.sys.Fs.exists("$folder/asked")?
 
         nz.app.awaited.add_version(nz.app.awaited.written("- Captions always on one line, except in podcasts.", 5, "Edited by hand"))
         std.sys.Fs.make_dir_all("$folder/data/chats/0123")?
         answer(folder, "I would rather not")?
         assert nz.app.why_of(try rewrite(state, who)).starts_with("REWRITE_REFUSED")
-        // After a failure it waits for the next start of Nuzky.
         answer(folder, good)?
         assert rewrite(state, who)? is .NeedsAi && std.sys.Fs.exists("$folder/data/tried")?
 

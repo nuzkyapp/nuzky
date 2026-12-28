@@ -24,7 +24,6 @@ priv const WHITE: str = "#ffffff"
 
 test "merging keeps what each side added, changed or deleted" {
     let base = values(all([("A", WHITE), ("B", WHITE), ("C", WHITE)])?)
-    // Here: A changed, C deleted, D added. There: B changed, E added.
     let local = all([("A", "#ff0000"), ("B", WHITE), ("D", WHITE)])?
     let remote = values(all([("A", WHITE), ("B", "#00ff00"), ("C", WHITE), ("E", WHITE)])?)
     let (merged, mine) = merge(base, local, remote)
@@ -38,7 +37,6 @@ test "merging a style changed on both sides keeps this computer's" {
     let base = values(all([("A", WHITE)])?)
     let (merged, _) = merge(base, all([("A", "#ff0000")])?, values(all([("A", "#00ff00")])?))
     std.test.assert_eq("both", names(merged), "A #ff0000")
-    // Deleted there but changed here, it comes back.
     let (back, _) = merge(base, all([("A", "#ff0000")])?, [])
     std.test.assert_eq("back", names(back), "A #ff0000")
 }
@@ -50,19 +48,16 @@ priv fn shared(at_ms: u64, label: str, rewritten: bool) -> nz.app.awaited.Shared
 
 test "of two computers that rewrote the same style the account's stays" {
     let (by_ai, by_code) = (nz.app.awaited.REWRITTEN, nz.app.awaited.REARRANGED)
-    // This computer took the style later than the other one, which says nothing of whose is newer.
     let here = shared(90, by_ai, true)?
     assert newer(shared(11, by_ai, true)?, here, true)
     assert !newer(shared(11, by_code, false)?, here, true)
     assert newer(shared(50, "Edited by hand", false)?, here, true)
     assert newer(shared(95, by_code, false)?, here, true)
-    // A change made here before it was rewritten, which the account never got, is newer than an old style there.
     assert !newer(shared(50, "Edited by hand", false)?, here, false)
     assert newer(shared(95, "Edited by hand", false)?, here, false)
 }
 
 test "a style renamed here while the merge was sent stays renamed" {
-    // The account has [A, B, D] from merging [A, D] here with B from there; D was renamed E meanwhile.
     let sent_from = values(all([("A", WHITE), ("D", WHITE)])?)
     let (merged, mine) = merge(sent_from, all([("A", WHITE), ("E", WHITE)])?, values(all([("A", WHITE), ("B", WHITE), ("D", WHITE)])?))
     std.test.assert_eq("merged", names(merged), "A #ffffff, B #ffffff, E #ffffff")

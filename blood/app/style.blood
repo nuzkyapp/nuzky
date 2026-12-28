@@ -315,7 +315,6 @@ priv fn taken(host: nz.session.host.Host) -> Option<nz.app.awaited.Moment> needs
 /// `seen` it was shown over; a style changed since is never replaced unseen. What it learned is kept from then on, as learning
 /// from videos keeps it.
 pub fn use_learned(evidence: [nz.app.awaited.Evidence], seen: u64) -> nz.app.awaited.StyleView needs { nz.app.awaited.Styles } fails { nz.model.Error } {
-    // One key per recording of a timeline file: "timeline:<file>:<recording>".
     let projects = Set.new<str>()
     for e in evidence {
         let parted: Option<std.text.Pair> = try e.key.rsplit_once(":")

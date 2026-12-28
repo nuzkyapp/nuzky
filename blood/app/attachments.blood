@@ -34,7 +34,6 @@ priv fn made(cache: str, path: str) -> str needs { Preparing } fails { nz.engine
     nz.session.hash.hash_bytes(mut hash, path)
     let numbers: Vec<u8> = []
     numbers.push_u64_le(meta.len)
-    // The time is 16 bytes long.
     numbers.push_u64_le(meta.modified.ns.to_u64())
     numbers.push_u64_le(0)
     nz.session.hash.hash_bytes(mut hash, numbers)
