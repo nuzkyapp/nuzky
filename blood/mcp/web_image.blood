@@ -229,18 +229,21 @@ priv fn name(url: std.url.Url) -> str {
 
 /// The SVG as a PNG, drawn on a thread of its own: a stop is felt at once, also while a drawing made to take long goes on.
 priv fn rasterize(svg: [u8], cancelled: () -> bool) -> Vec<u8> needs { nz.mcp.Kept, nz.foreign.Native, std.sys.Threads, std.sys.Clock } fails { nz.model.Error } {
-    let thread = match move std.sys.Thread.spawn(svg.to_vec(), .{ name: .Some("nuzky-web-svg") }, { move svg => try png_of(svg) }) {
+    let memory = nz.mcp.Kept.memory()
+    defer nz.mcp.Memory.release(move memory)
+    let left = memory.held.with_mutex({ mut m => m.drawings.share() })
+    let thread = match move std.sys.Thread.spawn(Drawing { svg: svg.to_vec(), left: move left }, .{ name: .Some("nuzky-web-svg") }, { move d => draw(move d) }) {
         .Ok(thread) => move thread
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, .. } = move e
-            return png_of(arg)?
+            let Drawing { left, .. } = move arg
+            Drawings.end(move left)
+            return png_of(svg)?
         }
     }
     while !std.sys.Thread.is_finished(thread) {
         if cancelled() {
-            let memory = nz.mcp.Kept.memory()
-            defer nz.mcp.Memory.release(move memory)
-            memory.held.with_mutex({ mut m => m.drawings.push_linear(Drawing { thread: move thread }) })
+            memory.held.with_mutex({ mut m => m.drawings.leave(move thread) })
             fail nz.mcp.sounds.stopped_download()
         }
         std.sys.Clock.sleep(std.time.millis(5))
@@ -249,13 +252,36 @@ priv fn rasterize(svg: [u8], cancelled: () -> bool) -> Vec<u8> needs { nz.mcp.Ke
     drawn?
 }
 
-/// A picture nobody waits for any more, still being drawn.
-struct Drawing { thread: std.sys.Thread<Result<Vec<u8>, nz.model.Error>> }
+priv struct Drawing { svg: Vec<u8>, left: Drawings }
 
-fn Drawing.end(move d: Drawing) {
-    let Drawing { thread } = move d
-    let _ = std.sys.Thread.join(move thread)
+priv fn draw(move d: Drawing) -> Result<Vec<u8>, nz.model.Error> needs { nz.foreign.Native, std.sys.Clock } {
+    let Drawing { svg, left } = move d
+    let png = try png_of(svg)
+    let Drawings { threads } = move left
+    std.sync.Shared.release_mutex_with(move threads, { move all =>
+        // Nobody is left to wait for this thread: the program is ending, and this thread cannot wait for itself.
+        while all.len_linear() > 0 { std.sys.Clock.sleep(std.time.seconds(3600)) }
+        drop(move all)
+    })
+    png
 }
+
+/// The threads of drawings nobody waits for any more. Every thread that draws holds a handle, so the end of the program never
+/// waits for one that is still at it.
+struct Drawings { threads: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<Result<Vec<u8>, nz.model.Error>>>>> }
+
+fn Drawings.new() -> Drawings { Drawings { threads: std.sync.Shared.new_mutex(Vec.new_linear<std.sys.Thread<Result<Vec<u8>, nz.model.Error>>>()) } }
+
+priv fn Drawings.share(d: Drawings) -> Drawings { Drawings { threads: d.threads.share() } }
+
+priv fn Drawings.leave(d: Drawings, move thread: std.sys.Thread<Result<Vec<u8>, nz.model.Error>>) { d.threads.with_mutex({ mut all => all.push_linear(move thread) }) }
+
+fn Drawings.end(move d: Drawings) {
+    let Drawings { threads } = move d
+    std.sync.Shared.release_mutex_with(move threads, { move all => drop(move all) })
+}
+
+priv fn drop(move all: Vec<std.sys.Thread<Result<Vec<u8>, nz.model.Error>>>) { all.drain_with({ move thread => { let _ = std.sys.Thread.join(move thread) } }) }
 
 priv const FIND_PNG: str = "Find a PNG of it."
 

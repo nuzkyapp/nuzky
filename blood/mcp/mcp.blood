@@ -28,18 +28,18 @@ struct Remembered {
     /// The thread that brings Nuzky's own yt-dlp up to date.
     updating: Option<nz.mcp.youtube.Updating> = .None
     /// Pictures still being drawn that nobody waits for any more.
-    drawings: Vec<nz.mcp.web_image.Drawing>
+    drawings: nz.mcp.web_image.Drawings
 }
 
 priv fn Remembered.new(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Remembered {
-    Remembered { ytdlp: move ytdlp, drawings: Vec.new_linear() }
+    Remembered { ytdlp: move ytdlp, drawings: nz.mcp.web_image.Drawings.new() }
 }
 
 priv fn Remembered.end(move r: Remembered) {
     let Remembered { stickers, ytdlp, updating, drawings, .. } = move r
     if move stickers is .Some(catalog) { std.sync.Shared.release(move catalog) }
     if move updating is .Some(update) { nz.mcp.youtube.Updating.end(move update) }
-    drawings.drain_with({ move drawing => nz.mcp.web_image.Drawing.end(move drawing) })
+    nz.mcp.web_image.Drawings.end(move drawings)
     std.sync.Shared.release_mutex(move ytdlp)
 }
 
