@@ -14,6 +14,12 @@ pub fn Held.new(move image: nz.gpu.Image, transfer: nz.gpu.Transfer) -> Held {
     Held { shown, image: std.sync.Shared.new(move image) }
 }
 
+/// A hold on a picture a graphic drew, under the number it has there, as frames where nothing moves share one.
+fn Held.drawn(move d: nz.graphics.Drawn) -> Held {
+    let shown = Shown { id: d.id, width: d.width, height: d.height, texels: .Rgba8, transfer: .Sdr }
+    Held { shown, image: nz.graphics.Drawn.into_image(move d) }
+}
+
 /// Another hold on the same picture.
 pub fn Held.share(h: Held) -> Held { Held { shown: h.shown, image: h.image.share() } }
 

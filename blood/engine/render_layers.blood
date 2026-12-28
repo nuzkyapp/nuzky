@@ -1,0 +1,510 @@
+/// What a clip draws at a moment: its picture and everything done to it.
+namespace nz.engine.render
+
+/// A background image is decoded once, at most this many pixels on its longer side.
+priv const PICTURE_MAX_SIDE: u32 = 2048
+/// The largest transparent picture converted at its full size to be shrunk by alpha, a 4096 px square logo; a larger one is
+/// scaled like an opaque one, which bounds the memory it takes.
+priv const ALPHA_SHRINK_MAX_PIXELS: u64 = 16_777_216
+/// The longest side of the grid a clip's effects draw on.
+priv const MAX_EFFECT_SIDE: u32 = 4096
+
+/// What a frame is asked for: its time, output pixels per canvas pixel, and how it waits for video.
+@derive(Copy) struct Moment { t_us: i64, k: f32, wait: Wait, playing: bool, stop: view std.sync.Atomic<bool> }
+
+/// A picture the decoder gave, and its time in the file.
+@derive(Copy) struct Footage { t_us: i64, shown: nz.engine.pictures.Shown }
+
+/// What a clip's picture is and how it is drawn.
+priv struct Pictured {
+    image: Option<nz.engine.pictures.Shown>
+    uv_rotation: u32 = 0
+    mirror: bool = false
+    adjust: nz.model.Adjust = nz.model.Adjust {}
+    transfer: nz.gpu.Transfer = .Sdr
+    warp: Option<[f32; 6]> = .None
+    matte: Option<nz.engine.gpu.Matte> = .None
+    key: Option<nz.engine.key.Key> = .None
+    effects: Vec<nz.engine.gpu.EffectPass> = []
+    color: nz.engine.gpu.ClipColor = nz.engine.gpu.ClipColor {}
+    vector: Option<nz.engine.gpu.Vector> = .None
+}
+
+/// Whether the layer shows nothing where its subject is not.
+fn unfilled(layer: nz.engine.gpu.Layer) -> bool {
+    layer.matte is .Some(m) && m.fill is .Color(c) && c[3] <= 0.0
+}
+
+/// Output pixels per canvas pixel that video is read for in a frame drawn at `k` of them.
+fn Renderer.read_scale(r: Renderer, project: nz.model.Project, k: f32) -> f32 {
+    if r.simpler is .Some(simpler) { simpler.whole_width.to_f32() / std.num.max(project.canvas.width, 1).to_f32() } else { k }
+}
+
+/// A picture and its layer for a clip, or `.None` when it draws nothing now.
+fn Renderer.layer_for(mut r: Renderer, project: nz.model.Project, visible: VisibleClip, at: Moment) -> Option<nz.engine.gpu.Layer> needs { Rendering } fails { nz.engine.Error } {
+    let clip = visible.clip
+    let .Some(place) = placement(project, visible, at.t_us, at.k, mut r.texts) else { return .None }
+    let corners = placement_quad(project, place, at.k)
+    let transform = place.pose.transform
+    let made: Option<Pictured> = match clip.content {
+        .Media(m) => r.footage(project, visible, m, place, at)?
+        .Text(_) => if place.text is .Some(text) { .Some(Pictured { image: r.lettering(text) }) } else { .None }
+        .Graphic(_) => r.graphic(project, clip, transform.scale, place.size, at)
+        .Shape(s) => {
+            let style = s.style.bounded(s.kind, project.canvas)
+            let fill: [f32; 4] = if style.fill is .Some(color) { nz.model.parse_color(color) } else { [0.0; 4] }
+            .Some(Pictured {
+                image: .None
+                vector: .Some(nz.engine.gpu.Vector {
+                    kind: s.kind, fill, stroke: nz.model.parse_color(style.stroke_color), stroke_width: style.stroke_width * at.k, radius: style.radius,
+                })
+            })
+        }
+        .Adjustment(_) => .None
+    }
+    let .Some(p) = made else { return .None }
+    let whole = r.is_unkeyed(clip.id)
+    let layer = nz.engine.gpu.Layer {
+        image: p.image, corners, uv_rotation: p.uv_rotation, mirror: p.mirror, warp: p.warp, opacity: transform.opacity, adjust: p.adjust,
+        transfer: p.transfer, mask: layer_mask(project, clip, transform, at.k),
+        shape_masks: if whole { nz.model.Masks { list: [] } } else { transform.masks.clone() }
+        matte: p.matte, key: p.key, effects: p.effects, color: p.color, vector: p.vector,
+    }
+    // Under the picture, a shadow would darken the track below wherever the key took the screen out, or around an object.
+    if (layer.key is .Some(_) && layer.matte is .None) || unfilled(layer) {
+        if layer.mask is .Some(mask) { layer.mask = .Some(nz.engine.gpu.Mask { shadow: 0.0, ..mask }) }
+    }
+    if layer.vector is .None { layer.blur = place.pose.blur * long_side(layer) }
+    .Some(layer)
+}
+
+fn Renderer.is_unkeyed(r: Renderer, clip_id: str) -> bool { r.unkeyed is .Some(whole) && whole.clip_id == clip_id }
+
+/// The pixels of a drawn text, copied the first time a frame shows it.
+fn Renderer.lettering(mut r: Renderer, text: nz.text.Drawn) -> Option<nz.engine.pictures.Shown> {
+    if r.lettered.lookup(text.id) is .Some(shown) { return .Some(shown) }
+    let image = r.texts.picture(text)?
+    let shown = r.pictures.keep(nz.engine.pictures.Held.new(nz.gpu.Image { width: image.width, height: image.height, data: image.data.clone() }, .Sdr))
+    r.lettered.insert(text.id, shown)
+    .Some(shown)
+}
+
+/// The picture of a motion graphic.
+priv fn Renderer.graphic(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, scale: f32, size: (f32, f32), at: Moment) -> Option<Pictured> needs { Rendering } {
+    let fits = (r.max_texture_dimension() - 1).to_f32() / std.f32.max(std.f32.max(size.0, size.1), 1.0)
+    let .Some(drawn) = nz.graphics.picture(project, clip, at.t_us, std.f32.min(raster_scale(at.k * scale), fits)) else { return .None }
+    .Some(Pictured { image: .Some(r.pictures.keep(nz.engine.pictures.Held.drawn(move drawn))) })
+}
+
+/// How a file is read for a clip at a moment.
+@derive(Copy) struct Reading { source_t: i64, way: nz.engine.worker.Way, patience: Option<nz.engine.worker.Patience> }
+
+/// The picture of a video or image clip and all that is done to it.
+priv fn Renderer.footage(mut r: Renderer, project: nz.model.Project, visible: VisibleClip, m: nz.model.MediaClip, place: Placement, at: Moment) -> Option<Pictured> needs { Rendering } fails { nz.engine.Error } {
+    let clip = visible.clip
+    let .Some(asset) = project.asset(m.asset_id) else { return .None }
+    let camera = r.camera(project, clip)
+    let source_t: i64 = if asset.kind is .Image { 0 } else { source_of(clip, asset, at.t_us) }
+    let backward = plays_backward(clip) != r.reverse
+    let patience: Option<nz.engine.worker.Patience> = match at.wait {
+        .Ready => .None
+        .Exact => .Some(.{ stop: at.stop, within_ns: .None })
+        .Within { ns } => .Some(.{ stop: at.stop, within_ns: .Some(ns) })
+    }
+    let read_k = r.read_scale(project, at.k)
+    let how = Reading { source_t, way: nz.engine.worker.Way { playing: at.playing, backward }, patience }
+    let .Some(first) = r.read(project, clip, asset, read_k, r.steadied(camera), how)? else { return .None }
+    let warp: Option<[f32; 6]> = .None
+    if camera is .Some(found) {
+        if found is .Missing && !r.shows_original() { fail nz.engine.Error.new("MOTION_MISSING: the camera motion in ${asset.name} is not measured yet") }
+        if r.prepared.len_linear() > 0 && r.prepared.view_linear()[0].cameras.warp_of(found, first.t_us) is .Some(by) { warp = .Some(by.flipped(clip.flips()).m) }
+    }
+    let frame = if m.eye_contact && asset.kind is .Video { r.eyes_for(project, asset, source_t, first)? } else { first }
+    let picking = r.is_unkeyed(clip.id)
+    let key: Option<nz.engine.key.Key> = if picking { .None } else { nz.engine.key.Key.of(m.chroma_key) }
+    let matte: Option<nz.engine.gpu.Matte> = .None
+    if picking {
+        // Masks lie on the steady picture; a colour or an object is looked for in the recorded one.
+        if !(r.unkeyed is .Some(whole) && whole.steady) { warp = .None }
+    } else if m.cutout is .Object { .. } && !r.in_front {
+        // A key takes out what Blur would blur.
+        let background = if key is .Some(_) && m.background is .Blur { .. } { nz.model.Background.None } else { m.background.clone() }
+        matte = r.object_for(project, asset, source_t, frame, m.cutout, background, place.size)?
+    } else if key is .Some(_) {
+        if r.fill_for(project, asset, m.background, place.size)? is .Some(fill) { matte = .Some(nz.engine.gpu.Matte { alpha: .None, fill }) }
+    } else if !(m.background is .None) {
+        matte = r.matte_for(project, asset, source_t, frame, m.background, place.size)?
+        if r.in_front && matte is .Some(person) {
+            // The person comes back in front of a graphic without the object taken out of the clip.
+            let .Some(kept) = r.kept_of(asset, m.cutout, source_t, frame)? else { return .None }
+            let alpha: Option<nz.engine.pictures.Shown> = if person.alpha is .Some(own) { r.both(own, kept) } else { .None }
+            matte = .Some(nz.engine.gpu.Matte { alpha, fill: person.fill })
+        }
+    }
+    let glitch: Option<nz.model.Effect> = if visible.transition is .Some(role) { transition_glitch(role) } else { .None }
+    let effects = r.effect_passes(clip, glitch, place.size, frame_on(project, clip, place.size, at.t_us), place.pose.transform.scale, at.k, read_k, at.t_us)
+    let (uv_rotation, mirror) = nz.model.flipped_orientation(asset.rotation, asset.mirror, clip.flips())
+    .Some(Pictured {
+        image: .Some(frame.shown), uv_rotation, mirror, adjust: m.adjust
+        // A log profile says how the picture encodes light, whatever its file's metadata claims.
+        transfer: if m.log is .None { frame.shown.transfer } else { .Sdr }
+        warp, matte, key, effects, color: nz.engine.gpu.ClipColor { log: m.log, lut: r.lut(m.lut) }
+    })
+}
+
+/// The time of the file a video clip shows at `t_us`.
+priv fn source_of(clip: nz.model.Clip, asset: nz.model.Asset, t_us: i64) -> i64 {
+    std.num.min(nz.model.retime.source_time(clip, t_us), std.num.max(asset.duration_us - 1, 0))
+}
+
+priv fn plays_backward(clip: nz.model.Clip) -> bool { clip.content is .Media(m) && m.reverse && m.speed > 0.0 }
+
+/// The clip's frame at a time of its file; `.None` when none is ready and none is waited for, or when the file does not
+/// decode and the rest of the frame may show without it. A copy made while the clip plays takes over once its decoder has a
+/// picture. A stable size avoids flushing the decoder's queue on every animation frame.
+priv fn Renderer.read(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset, k: f32, steadied: f32, how: Reading) -> Option<Footage> needs { Rendering } fails { nz.engine.Error } {
+    let side = r.max_texture_dimension()
+    let copy = r.enhanced(project, clip, asset)
+    if copy is .Some(_) && how.patience is .None {
+        let i = r.reader(clip.id, asset.path, copy, false)?
+        let early = r.readers[i].worker.get(how.source_t, decode_resolution(project, clip, asset, k, side, steadied, true), how.way, .None)
+        if !let_go(move early) { copy = .None }
+    }
+    let size = decode_resolution(project, clip, asset, k, side, steadied, copy is .Some(_))
+    let i = r.reader(clip.id, asset.path, copy, how.patience is .Some(_))?
+    let got = r.readers[i].worker.get(how.source_t, size, how.way, how.patience)
+    let broken: Option<str> = if how.patience is .Some(_) { r.readers.view_linear()[i].worker.error() } else { .None }
+    if broken is .Some(why) {
+        let _ = let_go(move got)
+        if r.shows_original() { return .None }
+        fail nz.engine.Error.new("Cannot decode ${asset.path}: $why")
+    }
+    let frame = match move got {
+        .Ok(frame) => move frame
+        .Err(why) => fail missed(why, asset, how.source_t)
+    }
+    if how.way.playing && !r.readers.view_linear()[i].worker.exact { r.late += 1 }
+    let .Some(ready) = move frame else { return .None }
+    let shown = r.pictures.keep(ready.held.share())
+    let t_us = ready.t_us
+    nz.engine.worker.Frame.close(move ready)
+    .Some(Footage { t_us, shown })
+}
+
+/// Closes what a decoder gave, and answers whether that was a frame.
+priv fn let_go(move got: Result<Option<nz.engine.worker.Frame>, nz.engine.worker.Missed>) -> bool {
+    match move got {
+        .Ok(.Some(frame)) => {
+            nz.engine.worker.Frame.close(move frame)
+            true
+        }
+        .Ok(.None) => false
+        .Err(_) => false
+    }
+}
+
+priv fn missed(why: nz.engine.worker.Missed, asset: nz.model.Asset, source_t: i64) -> nz.engine.Error {
+    match why {
+        .Stopped => nz.engine.Error.new("CANCELLED: stopped while ${asset.name} was decoding")
+        .Pending => nz.engine.Error { kind: .FramePending, message: "the picture is still decoding" }
+        .Stalled => nz.engine.Error {
+            kind: .DecodeStalled
+            message: "${asset.name} stopped decoding at ${seconds(source_t)} s: no picture came for ${nz.engine.worker.STALL_NS / 1_000_000_000} s. If the file is on an external, network or cloud drive, copy it to this computer, then try again."
+        }
+    }
+}
+
+/// Seconds with two decimals.
+fn seconds(us: i64) -> str { std.text.fmt_f64_fixed_ties_even(us.to_f64() / 1e6, 2) }
+
+/// Starts the decoders of the clips that come into view next.
+fn Renderer.prefetch(mut r: Renderer, project: nz.model.Project, t_us: i64, k: f32) needs { Rendering } fails { nz.engine.Error } {
+    let side = r.max_texture_dimension()
+    for track in project.tracks {
+        for next in upcoming(track, t_us, r.reverse) {
+            let clip = next.clip
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if asset.kind is .Audio || asset.width == 0 || asset.height == 0 { continue }
+            let steadied = r.steadied(r.camera(project, clip))
+            let copy = r.enhanced(project, clip, asset)
+            let size = decode_resolution(project, clip, asset, k, side, steadied, copy is .Some(_))
+            let i = r.reader(clip.id, asset.path, copy, false)?
+            let way = nz.engine.worker.Way { playing: false, backward: plays_backward(clip) != r.reverse }
+            let _ = let_go(r.readers[i].worker.get(source_of(clip, asset, next.first), size, way, .None))
+        }
+    }
+}
+
+/// `frame` with its eyes turned back towards the lens (`nz.engine.eyes`); as recorded while they are not measured, when the
+/// renderer may.
+priv fn Renderer.eyes_for(mut r: Renderer, project: nz.model.Project, asset: nz.model.Asset, source_t: i64, frame: Footage) -> Footage needs { std.sys.Fs } fails { nz.engine.Error } {
+    let shown = nz.engine.eyes.shown_of(project, asset)
+    let found: nz.engine.eyes.Found = if r.prepared.len_linear() > 0 { r.prepared[0].eyes.find(asset.path, shown, source_t, frame.t_us) } else { .Missing }
+    let .Eyes { frame: eyes, reference } = found else {
+        if found is .Nothing || r.shows_original() { return frame }
+        fail nz.engine.Error.new("EYES_MISSING: the eyes in ${asset.name} at ${seconds(frame.t_us)} s are not measured yet")
+    }
+    let .Some(shifts) = nz.engine.eyes.shifts(eyes, reference) else { return frame }
+    let key = (frame.shown.id, shifts[0].to_bits(), shifts[1].to_bits())
+    if r.eye_fixed.lookup(key) is .Some(fixed) { return Footage { t_us: frame.t_us, shown: fixed } }
+    let .Some(moved) = r.pictures.with(frame.shown, { image => nz.engine.eyes.correct(image, eyes, shifts, asset.rotation, asset.mirror) }) else { return frame }
+    let fixed = r.pictures.keep(nz.engine.pictures.Held.new(moved, frame.shown.transfer))
+    r.eye_fixed.insert(key, fixed)
+    Footage { t_us: frame.t_us, shown: fixed }
+}
+
+/// The person of `frame` and what shows behind them, for a layer of upright `size`; `.None` draws the frame as recorded,
+/// when no person is in the file, or while its matte is not made, when the renderer may.
+priv fn Renderer.matte_for(mut r: Renderer, project: nz.model.Project, asset: nz.model.Asset, source_t: i64, frame: Footage, background: nz.model.Background, size: (f32, f32)) -> Option<nz.engine.gpu.Matte> needs { Rendering } fails { nz.engine.Error } {
+    let some = r.prepared.len_linear() > 0
+    if some && r.prepared.view_linear()[0].mattes.nobody(asset.path) { return .None }
+    let found: Option<nz.engine.pictures.Held> = if some { r.prepared[0].mattes.alpha(asset.path, source_t, frame.t_us) } else { .None }
+    let .Some(person) = move found else {
+        if r.shows_original() { return .None }
+        fail nz.engine.Error.new("MATTE_MISSING: the person's outline in ${asset.name} at ${seconds(frame.t_us)} s is not prepared yet")
+    }
+    if r.holding {
+        let holding = r.prepared[0].mattes.with_held(asset.path, frame.t_us, person)
+        nz.engine.pictures.Held.close(std.mem.replace(mut person, move holding))
+    }
+    let alpha = r.pictures.keep(move person)
+    let .Some(fill) = r.fill_behind(project, asset, frame, alpha, background, size)? else { return .None }
+    .Some(nz.engine.gpu.Matte { alpha: .Some(alpha), fill })
+}
+
+/// What shows of `background` around the part of `frame` that `alpha` keeps.
+priv fn Renderer.fill_behind(mut r: Renderer, project: nz.model.Project, asset: nz.model.Asset, frame: Footage, alpha: nz.engine.pictures.Shown, background: nz.model.Background, size: (f32, f32)) -> Option<nz.engine.gpu.Fill> needs { Rendering } fails { nz.engine.Error } {
+    let .Blur { strength } = background else { return r.fill_for(project, asset, background, size)? }
+    let radius = std.f32.round(1.0 + nz.engine.clamped(strength, 0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).to_u64()
+    let key = (frame.shown.id, alpha.id, radius)
+    if r.behind.lookup(key) is .Some(made) { return .Some(.Footage(made)) }
+    let blurred = r.pictures.with(frame.shown, { image => r.pictures.with(alpha, { matte => person_left_out(image, matte, radius) }) })
+    let .Some(.Some(room)) = blurred else { return .None }
+    let made = r.pictures.keep(nz.engine.pictures.Held.new(room, frame.shown.transfer))
+    r.behind.insert(key, made)
+    .Some(.Footage(made))
+}
+
+/// What of `frame` stays under the clip's cutout; `.None` while its outline is not made, when the renderer may.
+priv fn Renderer.kept_of(mut r: Renderer, asset: nz.model.Asset, cutout: nz.model.Cutout, source_t: i64, frame: Footage) -> Option<nz.engine.pictures.Shown> needs { std.sys.Fs } fails { nz.engine.Error } {
+    if r.prepared.len_linear() > 0 {
+        let seen = r.prepared[0].objects.shown(asset, cutout, source_t, frame.t_us)
+        let gone = seen.is_gone()
+        if move nz.engine.object.Shown.kept(move seen) is .Some(held) { return .Some(r.pictures.keep(move held)) }
+        if gone { return .Some(if cutout is .Object { remove, .. } && remove { r.solids[2] } else { r.solids[0] }) }
+        if r.shows_original() { return .None }
+    }
+    fail nz.engine.Error.new("OBJECT_MISSING: the object in ${asset.name} at ${seconds(frame.t_us)} s is not followed yet")
+}
+
+/// The object of `frame`, or the rest of it, and what shows in place of what is gone: the clip's background, or nothing.
+/// `.None` draws the frame as recorded while the outline is not made, when the renderer may.
+priv fn Renderer.object_for(mut r: Renderer, project: nz.model.Project, asset: nz.model.Asset, source_t: i64, frame: Footage, cutout: nz.model.Cutout, background: nz.model.Background, size: (f32, f32)) -> Option<nz.engine.gpu.Matte> needs { Rendering } fails { nz.engine.Error } {
+    let .Some(alpha) = r.kept_of(asset, cutout, source_t, frame)? else { return .None }
+    let fill = r.fill_behind(project, asset, frame, alpha, background, size)?
+    .Some(nz.engine.gpu.Matte { alpha: .Some(alpha), fill: fill ?? nz.engine.gpu.Fill.Color([0.0; 4]) })
+}
+
+/// The outline `a` where `b` lets it through.
+priv fn Renderer.both(mut r: Renderer, a: nz.engine.pictures.Shown, b: nz.engine.pictures.Shown) -> Option<nz.engine.pictures.Shown> {
+    let joined = r.pictures.with(a, { one => r.pictures.with(b, { other => nz.engine.object.both(one, other) }) })
+    let .Some(.Some(image)) = joined else { return .None }
+    .Some(r.pictures.keep(nz.engine.pictures.Held.new(image, .Sdr)))
+}
+
+/// The colour or image picked to show behind the subject of a layer of upright `size`; `.None` for the others. An image
+/// covers the whole layer, so a crop or a move of the crop does not move it.
+priv fn Renderer.fill_for(mut r: Renderer, project: nz.model.Project, asset: nz.model.Asset, background: nz.model.Background, size: (f32, f32)) -> Option<nz.engine.gpu.Fill> needs { Rendering } fails { nz.engine.Error } {
+    match background {
+        .None => .None
+        .Blur { .. } => .None
+        .Color { color } => .Some(.Color(nz.model.parse_color(color)))
+        .Image { asset_id } => {
+            let found: Option<nz.engine.pictures.Shown> = if project.asset(asset_id) is .Some(picture) { r.picture(picture) } else { .None }
+            if found is .Some(image) {
+                let (layer, picture) = (size.0 / std.f32.max(size.1, 1e-3), image.width.to_f32() / image.height.to_f32())
+                let scale: [f32; 2] = if picture > layer { [layer / picture, 1.0] } else { [1.0, picture / layer] }
+                return .Some(.Picture { image, scale })
+            }
+            if !r.shows_original() { fail nz.engine.Error.new("Cannot decode the background image of ${asset.name}") }
+            .Some(.Color(nz.model.parse_color(project.canvas.background)))
+        }
+    }
+}
+
+/// Forgets the decoded images `project` no longer shows behind a person or on a cover. The images on covers stay while a
+/// frame is drawn, so choosing another frame for a cover does not decode them again.
+fn Renderer.keep_pictures(mut r: Renderer, project: nz.model.Project) needs { std.sys.Fs } {
+    if r.images.is_empty() { return }
+    let shown: Set<str> = std.Set.new<str>()
+    for track in project.tracks {
+        for clip in track.clips {
+            if clip.content is .Media(m) && m.background is .Image { asset_id } && project.asset(asset_id) is .Some(asset) { shown.insert(nz.engine.media.file_key(asset.path)) }
+        }
+    }
+    for thumbnail in project.thumbnails {
+        for overlay in thumbnail.overlays { if project.asset(overlay.asset_id) is .Some(asset) { shown.insert(nz.engine.media.file_key(asset.path)) } }
+    }
+    r.images.retain({ key, _ => shown.contains(key) })
+}
+
+/// A background image or one on a cover, upright, at most `PICTURE_MAX_SIDE` pixels on its longer side, its transparency
+/// kept; decoded once.
+fn Renderer.picture(mut r: Renderer, asset: nz.model.Asset) -> Option<nz.engine.pictures.Shown> needs { nz.engine.media.Reading } {
+    let key = nz.engine.media.file_key(asset.path)
+    if r.images.lookup(key) is .Some(shown) { return .Some(shown) }
+    match try decode_picture(asset, PICTURE_MAX_SIDE) {
+        .Ok(image) => {
+            let shown = r.pictures.keep(nz.engine.pictures.Held.new(image, .Sdr))
+            r.images.insert(key, shown)
+            .Some(shown)
+        }
+        .Err(e) => {
+            std.Log.warn("Cannot decode the image ${asset.path}: ${e.full()}")
+            .None
+        }
+    }
+}
+
+/// The image file of `asset` upright, at most `max_side` pixels on its longer side, its transparency kept. Scaled as
+/// straight colour, a transparent edge would turn dark, so one is averaged by alpha, as covers shrink.
+fn decode_picture(asset: nz.model.Asset, max_side: u32) -> nz.gpu.Image needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let .Some(first) = decoder.next_frame()? else { fail nz.engine.Error.new("no picture") }
+    defer nz.engine.media.Picture.close(move first)
+    let facts = first.frame.facts()
+    let long = std.num.max(facts.width, facts.height)
+    let alpha = nz.ff.pixel(facts.format) is .Some(pixel) && pixel.alpha
+    let image = if alpha && long > max_side && facts.width.to_u64() * facts.height.to_u64() <= ALPHA_SHRINK_MAX_PIXELS {
+        let full = decoder.convert(first, facts.width, facts.height)?
+        nz.engine.thumbnail.shrink(full.image, ((long + max_side - 1) / max_side).to_u64())
+    } else {
+        let k = std.f32.min(max_side.to_f32() / long.to_f32(), 1.0)
+        decoder.convert(first, std.f32.round(facts.width.to_f32() * k).to_u32(), std.f32.round(facts.height.to_f32() * k).to_u32())?.image
+    }
+    let (data, width, height) = nz.engine.media.orient(image.data, image.width, image.height, asset)
+    nz.gpu.Image { width, height, data }
+}
+
+/// The clip's LUT from the LUT library, read again only when its file changes; `.None` draws the clip without it while the
+/// file is missing or broken, as `nz.engine.color.missing_luts` reports.
+fn Renderer.lut(mut r: Renderer, lut: nz.model.Lut) -> Option<(u64, f32)> needs { std.sys.Fs, std.Log } {
+    let .File { id, strength, .. } = lut else { return .None }
+    let .Some(dir) = r.luts else { return .None }
+    let file = nz.engine.color.lut_file(dir, id)?
+    let stamp: Option<(u64, i64)> = if (try nz.engine.files.metadata(file)) is .Ok(stat) { .Some((stat.len, stat.modified.ns)) } else { .None }
+    let known = r.lut_files.lookup(id)
+    let share = nz.engine.clamped(strength, 0.0, 1.0)
+    if known is .Some(before) {
+        if before.stamp == stamp { return .Some((before.id?, share)) }
+        if before.id is .Some(old) { r.pictures.drop_lut(old) }
+    }
+    let made: Option<u64> = .None
+    if stamp is .Some(_) {
+        match nz.engine.color.read_cube(file) {
+            .Ok(cube) => { made = .Some(r.pictures.keep_lut(cube)) }
+            .Err(why) => std.Log.warn("Drawing without the LUT $id: $why")
+        }
+    }
+    r.lut_files.insert(id.clone(), KnownLut { stamp, id: made })
+    .Some((made?, share))
+}
+
+/// The clip's effects that draw on this computer; the others are skipped by name. `size` is the clip's in canvas pixels,
+/// `frame` the part of it the canvas shows, `scale` its transform's, `k` output pixels per canvas pixel and `whole_k` those
+/// of the whole frame.
+///
+/// Their grid does not depend on the output, so the preview shows what the export does, only smaller. A clip scaled up gets
+/// a finer one, in powers of two so a zoom does not make new textures every frame.
+@overflow(wrap)
+fn Renderer.effect_passes(mut r: Renderer, clip: nz.model.Clip, transition: Option<nz.model.Effect>, size: (f32, f32), frame: [f32; 4], scale: f32, k: f32, whole_k: f32, t_us: i64) -> Vec<nz.engine.gpu.EffectPass> needs { Rendering } {
+    if clip.effects.is_empty() && transition is .None { return [] }
+    let finer = power_above(nz.engine.clamped(scale, 1.0, 4.0))
+    let most = std.num.min(MAX_EFFECT_SIDE, r.max_texture_dimension()).to_f32()
+    let side = std.f32.min(most / (std.f32.max(size.0, size.1) * finer), 1.0)
+    let shown: [u32; 2] = [std.num.max(std.f32.ceil(size.0 * scale * k).to_u32(), 1), std.num.max(std.f32.ceil(size.1 * scale * k).to_u32(), 1)]
+    let coarser: f32 = 1.0
+    if r.simpler is .Some(simpler) {
+        let wanted = shown[0].to_f32() * simpler.effects / std.f32.max(size.0 * finer * side, 1.0)
+        coarser = std.f32.pow(2.0, std.f32.ceil(std.f32.log2(nz.engine.clamped(wanted, 1.0 / 64.0, 1.0)) * 2.0) / 2.0)
+    }
+    let whole_grid: [u32; 2] = [texels(size.0 * finer * side), texels(size.1 * finer * side)]
+    let grid: [u32; 2] = [texels(size.0 * finer * side * coarser), texels(size.1 * finer * side * coarser)]
+    let each = finer * side / std.f32.max(scale * whole_k, 1e-3)
+    let all: Vec<nz.model.Effect> = [clip.effects[i].clone() for i in 0..std.num.min(clip.effects.len(), nz.model.MAX_CLIP_EFFECTS)]
+    let own = all.len()
+    if transition is .Some(effect) { all.push(effect.clone()) }
+    let passes: Vec<nz.engine.gpu.EffectPass> = []
+    for i in 0..all.len() {
+        let .Some(loaded) = r.drawable_effect(all[i], false) else { continue }
+        passes.push(nz.engine.gpu.EffectPass {
+            key: loaded.key, size: [size.0, size.1], grid, whole_grid, shown, time: std.num.max(t_us - clip.start_us, 0).to_f32() / 1e6,
+            duration: std.num.max(clip.duration_us, 0).to_f32() / 1e6, seed: nz.engine.plugin_effects.seed(clip.id), frame,
+            params: loaded.def.pack(all[i].params), transition: i >= own,
+        })
+        r.effect_work.passes += 1.0
+        r.effect_work.texels += each * each
+    }
+    passes
+}
+
+priv fn texels(n: f32) -> u32 { std.num.max(std.f32.round(n).to_u32(), 1) }
+
+/// The smallest power of two that is no less than `x`.
+priv fn power_above(x: f32) -> f32 { std.f32.pow(2.0, std.f32.ceil(std.f32.log2(x))) }
+
+/// The effect as one of the frame's; one that does not draw on this computer is skipped.
+fn Renderer.drawable_effect(mut r: Renderer, effect: nz.model.Effect, transition: bool) -> Option<nz.engine.plugin_effects.Loaded> needs { Rendering } {
+    let name = nz.engine.plugin_effects.display_name(effect)
+    let found: Option<nz.engine.plugin_effects.Loaded> = match nz.engine.plugin_effects.find_for(r.plugins, effect, transition) {
+        .Some(.Ready(loaded)) => .Some(loaded)
+        .Some(.Slow { loaded, .. }) => if r.waits { .Some(loaded) } else { .None }
+        _ => .None
+    }
+    let .Some(loaded) = found else {
+        r.skip(name)
+        return .None
+    }
+    let file = "effects/${effect.effect}.wgsl"
+    if r.gpu.prepare_effect(loaded.key, loaded.shader) is .Err(why) {
+        nz.engine.plugin_effects.mark_broken(loaded.key, "$file: $why")
+        r.skip(name)
+        return .None
+    }
+    r.frame_effects.push(FrameEffect { key: loaded.key, name, file })
+    .Some(loaded)
+}
+
+/// The plugin's transition over the cut at `t_us`, when it draws on this computer; without one the cut has the plain
+/// transition beside it.
+fn Renderer.look_pass(mut r: Renderer, project: nz.model.Project, track: nz.model.Track, t_us: i64) -> Option<nz.engine.gpu.LookPass> needs { Rendering } {
+    let (i, progress) = nz.model.effects.transition_at(track, t_us)?
+    let .Some(transition) = track.clips[i].transition_in else { return .None }
+    let .Some(look) = transition.look else { return .None }
+    if track.clips[i - 1].content is .Graphic(_) || track.clips[i].content is .Graphic(_) { return .None }
+    let loaded = r.drawable_effect(look, true)?
+    let duration = transition.duration_us.to_f32() / 1e6
+    .Some(nz.engine.gpu.LookPass {
+        key: loaded.key, size: [project.canvas.width.to_f32(), project.canvas.height.to_f32()], progress, time: progress * duration, duration,
+        seed: nz.engine.plugin_effects.seed(track.clips[i].id), params: loaded.def.pack(look.params),
+    })
+}
+
+/// What the adjustment layer `clip` does to the picture drawn below it at `t_us`, as a layer covering the output that the
+/// GPU draws from that picture; `.None` while it changes nothing.
+fn Renderer.adjustment_for(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, transition: Option<nz.model.Effect>, t_us: i64, k: f32, w: u32, h: u32) -> Option<nz.engine.gpu.Layer> needs { Rendering } {
+    let .Adjustment(a) = clip.content else { return .None }
+    let opacity = nz.engine.clamped(nz.model.effects.transform_at(clip, t_us).0.opacity, 0.0, 1.0)
+    if opacity <= 0.0 { return .None }
+    let canvas = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    let effects = r.effect_passes(clip, transition, canvas, WHOLE, 1.0, k, r.read_scale(project, k), t_us)
+    let color = nz.engine.gpu.ClipColor { lut: r.lut(a.lut) }
+    if a.adjust == std.Default.default<nz.model.Adjust>() && color.lut is .None && effects.is_empty() { return .None }
+    let layer = solid(.None, w, h)
+    layer.opacity = opacity
+    layer.adjust = a.adjust
+    layer.effects = effects
+    layer.color = color
+    .Some(layer)
+}

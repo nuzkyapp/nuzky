@@ -1,0 +1,35 @@
+namespace nz.engine.thumbnail
+
+/// Averages `step` × `step` blocks; the GPU's bilinear filter then only has to shrink by less than two. Colour is weighted by
+/// alpha, so the transparent pixels around a logo do not darken its edge; opaque blocks average as plainly.
+fn shrink(image: nz.gpu.Image, step: u64) -> nz.gpu.Image {
+    if step <= 1 { return image.clone() }
+    let (sw, sh) = (image.width.to_u64(), image.height.to_u64())
+    let (w, h) = ((sw + step - 1) / step, (sh + step - 1) / step)
+    let data = std.Vec.zeroed_u8(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let (red, green, blue, alpha): (u64, u64, u64, u64) = (0, 0, 0, 0)
+            let count: u64 = 0
+            for sy in y * step..std.num.min((y + 1) * step, sh) {
+                for sx in x * step..std.num.min((x + 1) * step, sw) {
+                    let i = (sy * sw + sx) * 4
+                    let a = image.data[i + 3].to_u64()
+                    red += image.data[i].to_u64() * a
+                    green += image.data[i + 1].to_u64() * a
+                    blue += image.data[i + 2].to_u64() * a
+                    alpha += a
+                    count += 1
+                }
+            }
+            let to = (y * w + x) * 4
+            if alpha > 0 {
+                data[to] = ((red + alpha / 2) / alpha).to_u8()
+                data[to + 1] = ((green + alpha / 2) / alpha).to_u8()
+                data[to + 2] = ((blue + alpha / 2) / alpha).to_u8()
+            }
+            data[to + 3] = ((alpha + count / 2) / count).to_u8()
+        }
+    }
+    nz.gpu.Image { width: w.to_u32(), height: h.to_u32(), data }
+}
