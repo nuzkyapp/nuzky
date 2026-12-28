@@ -68,7 +68,7 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     for o in options {
         let chosen = o.id == value
         let look = Type { size, weight: segment_weight(spec.track, chosen), tabular: !tabs }
-        let need = half((if o.label == "" { 0.0 } else { u.width_of(o.label, look) }) + (if o.icon is .Some(_) { if o.label == "" { 15.0 } else { 21.0 } } else { 0.0 }) + (if o.dot { 10.0 } else { 0.0 }) + side * 2.0)
+        let need = half((if o.label == "" { 0.0 } else { u.width_of(o.label, look) }) + (if o.icon is .Some(_) { if o.label == "" { 15.0 } else { 21.0 } } else { 0.0 }) + (if o.dot { 16.0 } else { 0.0 }) + side * 2.0)
         needs.push(need)
     }
     let g = u.open(.Row, key, lay)
@@ -91,7 +91,7 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
         let w: Len = if bar { .Px(needs[i]) } else if widths.len() == n { .Px(widths[i]) } else { .Fill }
         if w is .Px(pt) { how.size = .Some((pt, h)) }
         u.dimmed(dead)
-        let lit = Lay { w, h: .Px(h), radius: plate, gap: if o.dot { 4.0 } else { 6.0 }, align: .Center, justify: .Center }
+        let lit = Lay { w, h: .Px(h), radius: plate, gap: if o.dot { 10.0 } else { 6.0 }, align: .Center, justify: .Center }
         if chosen {
             lit.fill = white(0.15)
             if !bar { lit.shine = white(0.1); lit.shadow = Shadow { dy: 1.0, blur: 3.0, a: 0.4 } }
@@ -99,7 +99,7 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
         let (box, row) = u.open_control(o.id, if o.name == "" { o.label } else { o.name }, lit, s, move how, .Say { msg: on(o.id) })
         let ink = if chosen || s.over { FG } else { MUTED }
         if o.icon is .Some(icon) { u.icon(icon, size: 15.0, ink: ink) }
-        if o.label != "" { u.words(o.label, Type { size, weight: segment_weight(spec.track, chosen), tabular: !tabs, ink, max_w: if widths.len() == n { widths[i] - side * 2.0 + 1.0 - (if o.dot { 10.0 } else { 0.0 }) } else { 0.0 } }) }
+        if o.label != "" { u.words(o.label, Type { size, weight: segment_weight(spec.track, chosen), tabular: !tabs, ink, max_w: if widths.len() == n { widths[i] - side * 2.0 + 1.0 - (if o.dot { 16.0 } else { 0.0 }) } else { 0.0 } }) }
         if o.dot { u.shape("dot", w: .Px(6.0), h: .Px(6.0), radius: ROUND, fill: ACCENT) }
         u.shut_control(move box, move row)
         u.undim(dead)

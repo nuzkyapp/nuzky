@@ -56,7 +56,7 @@ fn rows(e: nz.ui.Editor, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     }
     let long = if slot is .Loop { now ?? nz.ui.presets.DEFAULT_ANIMATION_US } else { std.num.min(now ?? nz.ui.presets.DEFAULT_ANIMATION_US, most_us) }
     let id = c.id.clone()
-    u.pinned("presets", PINNED, { mut u =>
+    u.pinned("presets", PINNED, 12.0, { mut u =>
         u.col("pinned-rows", w: .Fill, gap: 10.0) { mut u =>
             u.segments("animation-slot", "Animation slot", slot_id(slot), slots(c)) { to => me(.Show { slot: if to == "in" { Slot.In } else if to == "out" { .Out } else { .Loop } }) }
             let (least, most): (f64, f64) = if slot is .Loop { (nz.model.MIN_LOOP_ROUND_US.to_f64() / 1.0e6, nz.model.MAX_LOOP_ROUND_US.to_f64() / 1.0e6) } else { (0.1, most_us.to_f64() / 1.0e6) }

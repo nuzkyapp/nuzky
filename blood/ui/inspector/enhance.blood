@@ -109,6 +109,7 @@ pub fn follow(mut e: nz.ui.Editor, ids: Vec<str>) {
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     if !(m is .Rested) { return }
+    if e.screens.inspector_enhance.found.left(e.now_ms) is .Some(ms) { e.cmds.after(ms, me(.Rested)); return }
     let serial = e.screens.inspector_enhance.serial + 1
     let .Some(key) = e.screens.inspector_enhance.found.due(e.now_ms, serial) else { return }
     e.screens.inspector_enhance.serial = serial

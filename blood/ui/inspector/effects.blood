@@ -38,7 +38,7 @@ fn add_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.Clip, all: Vec<view nz
     let why = "Add effect: a clip has at most ${nz.ui.effects.MOST} effects"
     let off: Option<str> = if full { .Some(why.clone()) } else { .None }
     let open = false
-    u.faded("add-dim", full || u.is_locked(), w: .Hug) { mut u =>
+    u.faded("add-dim", full || u.is_locked(), w: .Hug, h: .Px(24.0)) { mut u =>
         open = u.press_menu("add-effect", if full { why } else { "Add effect" }, nz.ui.kit.Lay { h: .Px(24.0), radius: 8.0 }, nz.ui.kit.Hit<nz.ui.Msg> { off: off.clone() }) { mut u =>
             u.row("face", h: .Px(24.0), radius: 8.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if u.pointed() { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }) { mut u =>
                 u.icon(nz.ui.icons.PLUS, size: 13.0, ink: nz.ui.kit.ACCENT)

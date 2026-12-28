@@ -130,7 +130,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Clear { clip_id } => if !e.locked() { stop(mut e); e.edit_from(me(.Clear { clip_id }), nz.ui.Edit {}) }
         .Again { clip_id } => again(mut e, clip_id)
         .Download { clip_id } => { e.screens.object.wanted = clip_id; e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some("object") }, me(.Quiet)) }
-        .Rested => if e.screens.object.following.due(e.now_ms, e.screens.object.follows + 1) is .Some(id) {
+        .Rested => if e.screens.object.following.left(e.now_ms) is .Some(ms) { e.cmds.after(ms, me(.Rested)) } else if e.screens.object.following.due(e.now_ms, e.screens.object.follows + 1) is .Some(id) {
             e.screens.object.follows += 1
             e.ask_for(.Following { clip_ids: [id], expected_epoch: e.epoch() }, me(.Follow))
         }

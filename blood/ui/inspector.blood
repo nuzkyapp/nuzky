@@ -83,7 +83,7 @@ pub fn summary_of(parts: Vec<str>, between: str = ", ") -> str {
 }
 
 /// A line that says why something is as it is, after a sign.
-pub fn status(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, ink: nz.ui.kit.Ink = nz.ui.kit.WARN, line: f32 = 16.0) {
+pub fn status(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, ink: nz.ui.kit.Ink = nz.ui.kit.WARN, line: f32 = 0.0) {
     u.row(key, w: .Fill, gap: 6.0) { mut u =>
         u.col("", w: .Px(14.0), pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: ink) }
         u.label(text, size: 12.0, line: line, ink: nz.ui.kit.MUTED, fit: .Wrap)

@@ -14,15 +14,15 @@ pub fn Ui.scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, 
     u.shut(move outer)
 }
 
-/// Rows `h` tall that stay in view at the top of the scroller while `under` scrolls beneath them: `sticky top-0`. What the
+/// Rows `h` tall that stay in view at the top of the scroller while `under`, `gap` below them, scrolls beneath them: `sticky top-0`. What the
 /// keyboard goes to under them stops below them.
 @inline
-pub fn Ui.pinned<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, h: f32, over: |mut Ui<M>| -> (), under: |mut Ui<M>| -> ()) {
+pub fn Ui.pinned<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, h: f32, gap: f32, over: |mut Ui<M>| -> (), under: |mut Ui<M>| -> ()) {
     let g = u.open(.Stack, key, Lay { w: .Fill })
     let down = u.pinned_at(h)
     if u.goes_in() {
         let from = u.frame.held.len()
-        u.col("under", w: .Fill, pad: Edges { top: h }) { mut u => under(mut u) }
+        u.col("under", w: .Fill, pad: Edges { top: h + gap }) { mut u => under(mut u) }
         u.pin(h, from)
         u.col("over-at", w: .Fill, pad: Edges { top: down }) { mut u =>
             u.stack("over", w: .Fill, h: .Px(h)) { mut u =>
