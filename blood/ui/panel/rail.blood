@@ -37,7 +37,6 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 let on = shown == .Some(tab)
                 let keys = u.list_keys(ids, i, true) { to => if e.library_folded { Option<nz.ui.Msg>.None } else { .Some(me(.Choose { tab: TABS[to].0, keyboard: true })) } }
                 keys.push(nz.ui.kit.on_key(.Enter, me(.Choose { tab, keyboard: true })))
-                keys.push(nz.ui.kit.on_key(.Space, me(.Choose { tab, keyboard: true })))
                 let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), keys, group: u.child_group("rail"), home: tab == (shown ?? .Media), ring: -2.0, ring_radius: .Some(10.0) }
                 u.press("tab-$id", name, nz.ui.kit.Lay { w: .Fill, h: .Px(h), radius: 10.0, align: .Center, justify: .Center, fill: if on { nz.ui.kit.white(0.12) } else { nz.ui.kit.CLEAR } }, how, me(.Choose { tab, keyboard: false })) { mut u =>
                     u.col("words", w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: if small { 2.0 } else { 5.0 }) { mut u =>
