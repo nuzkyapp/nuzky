@@ -598,7 +598,7 @@ fn Editor.planned(mut e: Editor, plan: Plan, answer: nz.app.api.Answer) {
 }
 
 /// Clips with keyframes keep their motion, and the toast says so.
-priv fn Editor.zoomed(mut e: Editor, sentences: u64, changed: bool, skipped: u64) {
+fn Editor.zoomed(mut e: Editor, sentences: u64, changed: bool, skipped: u64) {
     let clips = "$skipped clip${if skipped == 1 { "" } else { "s" }} with keyframes"
     if !changed { e.news("Nothing zoomed: the sentences lie on $clips, which keep their own motion."); return }
     e.news_undo("Zoomed in on ${nz.ui.usage.counted(sentences, "sentence")}${if skipped > 0 { "; $clips kept their own motion" } else { "" }}")

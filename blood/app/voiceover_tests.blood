@@ -1,0 +1,148 @@
+namespace nz.app.voiceover
+
+/// What the thread of the test's meter gets.
+priv struct Heard {
+    sound: std.sync.Shared<std.sync.Mutex<Vec<f32>>>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    told: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+priv fn Heard.release(move h: Heard) {
+    let Heard { sound, stop, told } = move h
+    std.sync.Shared.release_mutex(move sound)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_atomic(move told)
+}
+
+priv fn listens(move h: Heard) needs { std.sys.Fs, std.sys.Clock } {
+    let into = Into.new()
+    meter(48_000, into, h.stop, .Some(std.time.millis(60)), { mut new =>
+        let got = h.sound.with_mutex({ mut waiting => std.mem.replace(mut waiting, []) })
+        new.append_copy(got)
+        got.len()
+    }, { _ => () }, { => { let _ = h.told.with({ t => t.fetch_add(1, .AcqRel) }) } })
+    Into.release(move into)
+    Heard.release(move h)
+}
+
+test "a microphone that stops giving sound is lost once and only after it gave some" {
+    provide { nz.app.Bench } {
+        let sound = std.sync.Shared.new_mutex(Vec.new<f32>())
+        defer std.sync.Shared.release_mutex(move sound)
+        let stop = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move stop)
+        let told = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move told)
+        let started = std.sys.Thread.spawn(Heard { sound: sound.share(), stop: stop.share(), told: told.share() }, .{}, { move h => listens(move h) })
+        let metering = match move started { .Ok(thread) => move thread, .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            Heard.release(move arg)
+            fail failed("no thread")
+        } }
+        std.sys.Clock.sleep(std.time.millis(150))
+        std.test.assert_eq("while starting", told.with({ t => t.load(.Acquire) }), 0)
+        sound.with_mutex({ mut waiting => waiting.push(0.1) })
+        std.sys.Clock.sleep(std.time.millis(300))
+        stop.with({ s => s.store(true, .Release) })
+        std.sys.Thread.join(move metering)
+        std.test.assert_eq("lost", told.with({ t => t.load(.Acquire) }), 1)
+    }
+}
+
+test "a finished take is a wav that ffmpeg reads at its length" {
+    provide { nz.app.Bench } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let take = Take.at("$dir/take.wav", 0, 44_100, "", "")?
+        let tone: Vec<f32> = []
+        for n in 0u64..44_100 * 3 / 2 { tone.push(0.5 * std.f32.sin(n.to_f32() * 0.06)) }
+        take.write(tone)
+        let (written, length) = Take.finish(move take)?
+        std.test.assert_eq("length", length, 1_500_000)
+        let asset = nz.engine.media.probe(written, "a")?
+        assert asset.kind is .Audio && (asset.duration_us - 1_500_000).abs() < 1_000
+    }
+}
+
+/// The environment of the tests with a file in place of the microphone.
+priv layer WithMicrophone: nz.sys.Vars needs { std.sys.Process } {
+    fn var(name: str) -> Option<str> {
+        match name {
+            "NUZKY_DATA_DIR" => .Some("${nz.app.own_folder()}/data")
+            "NUZKY_FAKE_MICROPHONE" => .Some("${nz.app.own_folder()}/mic.f32")
+            _ => .None
+        }
+    }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+/// Waits until the meter shows a recording of at least `us`, and answers its levels.
+priv fn levels(inbox: nz.app.Inbox, us: i64) -> Vec<MicLevel> needs { std.sys.Clock, nz.app.Native } {
+    let all: Vec<MicLevel> = []
+    let _ = nz.app.within(10_000, { =>
+        for event in inbox.take() { if event is .VoiceoverLevel { level } { all.push(level) } }
+        all.any({ l => (l.recorded_us ?? 0) >= us })
+    })
+    all
+}
+
+priv fn known(host: nz.session.host.Host) -> Result<Vec<nz.model.Asset>, nz.model.Error> needs { nz.session.Editing } {
+    match try host.session.state() { .Ok(s) => .Ok(s.project.assets.clone()), .Err(why) => .Err(why.clone()) }
+}
+
+/// A take goes where it started as one undo step, waits while the project refuses it, never lands in another project, and is gone
+/// once discarded. What is said for a voice of one's own stays in memory.
+@timeout(ms: 60000)
+test "a take is added, kept while refused, or gone" {
+    provide { nz.app.Bench, nz.preview.CoreAudio } { provide {
+        WithMicrophone, nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        nz.app.transcript.write_f32("$dir/mic.f32", Vec.filled<f32>(4_800, 0.95))?
+        let host = nz.app.transcript.fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        let inbox = nz.app.Inbox.new()?
+        defer nz.app.Inbox.release(move inbox)
+        let events = inbox.events()
+        defer nz.app.Events.release(move events)
+        let recorder = Recorder.new()
+        defer Recorder.release(move recorder)
+        let (project, timeline) = ("$dir/project.nuzky", host.session.timeline().0)
+        assert nz.app.why_of(try recorder.start(0, project, timeline)).contains("its microphone was closed")
+        std.test.assert_eq("microphone", recorder.open(events, .None)?, "Test microphone")
+        std.test.assert_eq("open already", recorder.open(events, .None)?, "Test microphone")
+        assert recorder.state() == VoiceoverState { microphone: .Some("Test microphone"), unsaved: false }
+
+        recorder.start(2_000_000, project, timeline)?
+        assert recorder.recording() && nz.app.why_of(try recorder.start(0, project, timeline)).contains("already being recorded")
+        assert levels(inbox, 500_000).any({ l => l.warning == .Some(.Loud) && l.peak_db > -1.0 })
+        let refused = try recorder.settle<u64>(recorder.end(), true, project, { => known(host) }, { _, _ => .Err(failed("RUN_ACTIVE")) })
+        assert nz.app.why_of(refused) == "RUN_ACTIVE" && recorder.state().unsaved && recorder.recording()
+        assert nz.app.why_of(try recorder.start(0, project, timeline)).contains("Add or discard the last voiceover first")
+        let elsewhere = try recorder.settle<u64>(.None, true, "$dir/other.nuzky", { => known(host) }, { _, _ => .Ok(1) })
+        assert nz.app.why_of(elsewhere).contains("recorded in another project, project. Open it")
+        let added = recorder.settle<u64>(.None, true, project, { => known(host) }, { edits, expect =>
+            match try host.session.edit(edits.clone(), .None, expect) { .Ok(e) => .Ok(e.stamp.revision), .Err(why) => .Err(why.clone()) }
+        })?
+        let now = host.session.state()?
+        let voice = now.project.assets[now.project.assets.len() - 1].clone()
+        assert added == .Some(now.stamp.revision) && voice.name == "Voiceover" && voice.duration_us >= 500_000 && !recorder.recording()
+        assert now.project.tracks.any({ t => t.clips.any({ c => c.start_us == 2_000_000 && c.duration_us == voice.duration_us }) })
+        std.test.assert_eq("the next one", take_name(now.project.assets), "Voiceover 2")
+        let _ = host.session.undo()?
+        std.test.assert_eq("undone", host.session.state()?.project.assets.len(), 2)
+
+        recorder.start(0, project, timeline)?
+        let _ = levels(inbox, 300_000)
+        assert recorder.settle<u64>(recorder.end(), false, project, { => known(host) }, { _, _ => .Ok(1) })? is .None
+        recorder.start_sample()?
+        let _ = levels(inbox, 300_000)
+        let .Some(sample) = recorder.end_sample() else { fail failed("no sample") }
+        assert sample.sound.len() >= 14_400 && recorder.end_sample() is .None
+        recorder.start(0, project, timeline)?
+        recorder.quit()
+        assert recorder.microphone() is .None && !recorder.recording()
+        std.test.assert_eq("only the added one is left", std.sys.Fs.list("$dir/data/recordings")?.len(), 1)
+    } }
+}

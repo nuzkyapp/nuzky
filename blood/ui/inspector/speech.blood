@@ -1,35 +1,26 @@
 /// What a clip read aloud says and whose voice says it, changed in the voiceover panel.
 namespace nz.ui.inspector.speech
 
-/// The voices, None until they are read; `edit` is the clip whose text the voiceover panel has to open with.
-pub struct State { voices: Option<Vec<nz.app.read_aloud.VoiceInfo>> = .None, asked: bool = false, pub edit: Option<str> = .None }
+/// The clip the voices were asked for, so that a failed reading is tried again on the next one.
+pub struct State { asked: str = "" }
 
-pub enum Msg { Voices, Edit { clip_id: str } }
+pub enum Msg { Edit { clip_id: str } }
 
 fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorSpeech(m)) }
 
 pub fn section(e: nz.ui.Editor, id: str, s: nz.model.Speech, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.section("speech", "Speech") { mut u =>
         u.stack("said", w: .Fill, max_h: 72.0, clip: true) { mut u => u.label(s.text, line: 18.0, fit: .Wrap) }
-        if e.screens.inspector_speech.voices is .Some(all) { for v in all { if v.id == s.voice { u.label("${v.name} · ${v.speaks}", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) } } }
+        if nz.ui.read_aloud.voice_info(e, s.voice) is .Some(v) { u.label("${v.name} · ${v.speaks}", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
         if s.voice.starts_with("own-") { u.label("A computer voice, not a person speaking. Say so where you publish it.", size: 12.0, line: 16.0, fit: .Wrap) }
         u.button("edit-speech", "Change text or voice…", me(.Edit { clip_id: id.clone() }), w: .Fill, icon: .Some(nz.ui.icons.PEN_LINE), icon_size: 14.0)
     }
 }
 
-pub fn follow(mut e: nz.ui.Editor) {
-    if e.screens.inspector_speech.asked { return }
-    e.screens.inspector_speech.asked = true
-    e.ask_app(.Voices, me(.Voices))
+pub fn follow(mut e: nz.ui.Editor, id: str) {
+    if e.screens.read_aloud.voices is .Some(_) || e.screens.inspector_speech.asked == id { return }
+    e.screens.inspector_speech.asked = id.clone()
+    nz.ui.read_aloud.load(mut e)
 }
 
-pub fn update(mut e: nz.ui.Editor, move m: Msg) {
-    if move m is .Edit { clip_id } {
-        e.select([clip_id.clone()])
-        e.screens.inspector_speech.edit = .Some(move clip_id)
-    }
-}
-
-pub fn answered(mut e: nz.ui.Editor, move _about: Msg, move answer: nz.app.api.Answer) {
-    if move answer is .Voices(all) { e.screens.inspector_speech.voices = .Some(move all) } else { e.screens.inspector_speech.asked = false }
-}
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { let .Edit { clip_id } = move m; nz.ui.read_aloud.edit_speech(mut e, clip_id) }

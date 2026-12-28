@@ -102,12 +102,14 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     else if on is .Some(is_on) { u.v.describe(if is_on { ui.CHECKED } else { 0u8 }, value) }
     else if value != "" { u.v.describe(0u8, value) }
     if !dead {
-        if space { u.v.on_key(.Space, ui.Mods {}, act.clone()) }
+        let hears = !u.mem.captured
+        if space && hears { u.v.on_key(.Space, ui.Mods {}, act.clone()) }
         for k in move keys {
+            if !hears { break }
             let Key { key: pressed, shift, act: does } = move k
             u.v.on_key(pressed, ui.Mods { shift }, move does)
         }
-        if cell is .Some(c) && c.of > 0 {
+        if cell is .Some(c) && c.of > 0 && hears {
             let end = c.of - 1
             for (key, to) in [(ui.KeyIn.Left, if c.at > 0 { c.at - 1 } else { 0u64 }), (.Right, std.num.min<u64>(c.at + 1, end)), (.Up, if c.at >= c.per_row { c.at - c.per_row } else { 0u64 }), (.Down, std.num.min<u64>(c.at + c.per_row, end)), (.Home, 0u64), (.End, end)] {
                 u.v.on_key(key, ui.Mods {}, .Own { own: .Cell { grid: group, to } })
@@ -208,7 +210,7 @@ pub fn Ui.key_catcher<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
             .Text { text } => typed_key(text, e.mods)
             _ => .None
         }
-        let means: Option<M> = if p is .Some(press) { heard(press) } else { .None }
+        let means: Option<M> = if p is .Some(press) && !u.mem.captured { heard(press) } else { .None }
         match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Both { own: .Keyed, msg: move m }), .None => .Pass }
     }
     let inner = u.open_inside(lay, s, axis, ground)

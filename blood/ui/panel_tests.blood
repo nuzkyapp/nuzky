@@ -101,7 +101,7 @@ fn view(words: u64, untranscribed: bool) -> nz.app.transcript.TranscriptView {
     let all: Vec<nz.app.transcript.Word> = [nz.app.transcript.Word { i, start_us: i.to_i64() * 500_000, end_us: i.to_i64() * 500_000 + 300_000, text: "word", original: .None } for i in 0..words]
     nz.app.transcript.TranscriptView {
         key: "k", words: all, pauses: [], sped: [], hesitations: [], untranscribed: if untranscribed { ["talk"] } else { [] }, unavailable: [], retakes: 2, fillers: 1, cuts: [], takes: [], takes_key: "", level: 3,
-        tightness: nz.app.awaited.Tightness { pause_us: 500_000, sentence_pause_us: 200_000, before_word_us: 80_000, after_word_us: 80_000 }, pause_speed: .None, rough_cuts: 0, rough_pauses: 0, rough_cut_us: 0, rough_cut_error: .None,
+        tightness: nz.mcp.transcript.Tightness { pause_us: 500_000, sentence_pause_us: 200_000, before_word_us: 80_000, after_word_us: 80_000 }, pause_speed: .None, rough_cuts: 0, rough_pauses: 0, rough_cut_us: 0, rough_cut_error: .None,
     }
 }
 

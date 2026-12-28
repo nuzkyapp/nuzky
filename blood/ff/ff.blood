@@ -154,6 +154,7 @@ pub shareable extern service Ff {
     priv fn scaler() -> Option<Scaler> = "sws_alloc_context"
     priv fn scaler_set(s: Scaler, name: std.ffi.CStr, value: i64) -> i32 = "nz_ff_set_int"
     priv fn scaler_init(s: Scaler) -> i32 = "nz_ff_scaler_init"
+    priv fn scaler_threads(s: Scaler) -> i32 = "nz_ff_scaler_threads"
     priv fn scaler_spaces(s: Scaler, from_: i32, from_full: i32, to: i32, to_full: i32) = "nz_ff_scaler_spaces"
     priv fn scale(s: Scaler, to: Frame, from_: Frame) -> i32 = "sws_scale_frame"
     priv fn free_scaler(s: Scaler) = "sws_freeContext"

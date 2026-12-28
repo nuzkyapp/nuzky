@@ -1,0 +1,157 @@
+namespace nz.engine.export
+
+priv fn three_white(mut mp4: VideoWriter) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    for i in 0..3u64 {
+        let white = std.Vec.filled<u8>(640 * 360 * 8, 255)
+        mp4.frame(i, mut white)?
+    }
+}
+
+/// The encoder of an iPhone, which takes 10 bits in another layout than libx265.
+test "videotoolbox writes hdr in ten bits" {
+    provide { nz.engine.Live, std.sys.SystemEnv, std.Log.Null } {
+        if nz.ff.encoder(["hevc_videotoolbox"]) is .None { return }
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hdr")?
+        defer dir.close_quiet()
+        let out = dir.join("out.mp4")?
+        let target = nz.engine.encoder.Target { codec: .Hevc, hdr: true, size: (640, 360, 30) }
+        let mp4 = VideoWriter.create(out, .{ target, name: "hevc_videotoolbox", rate: .Quality(Quality.Recommended.crf()), speed: "medium" })?
+        let drawn = try three_white(mut mp4)
+        VideoWriter.finish(move mp4)?
+        drawn?
+        assert nz.engine.media.is_hdr(out)?
+        let decoder = nz.engine.media.VideoDecoder.open(out)?
+        defer nz.engine.media.VideoDecoder.close(move decoder)
+        let .Some(shown) = decoder.next_frame()? else { return std.test.fail_msg("no frame") }
+        defer nz.engine.media.Picture.close(move shown)
+        assert shown.frame.facts().format == "yuv420p10le"
+        let (row, rows) = shown.frame.plane(0)
+        let luma = std.Vec.zeroed_u8(row * rows)
+        shown.frame.read_plane(0, mut luma.slice_mut(0, row * rows))
+        let first = std.bytes.load_u16_le(luma, 0)
+        std.test.assert_msg(first >= 932 && first <= 948, "white is 940 in 10 bits, not $first")
+    }
+}
+
+test "yuv on several threads is the one pass conversion" {
+    provide { nz.ff.Ff } {
+        let (w, h): (u32, u32) = (1920, 1080)
+        // Noise, so a band edge that filtered or rounded chroma differently would show.
+        let seed: u32 = 1
+        let noise = std.Vec.zeroed_u8(1920 * 1080 * 4)
+        for i in 0..noise.len() {
+            seed = seed ^ (seed & 0x7FFFF) << 13
+            seed = seed ^ seed >> 17
+            seed = seed ^ (seed & 0x7FFFFFF) << 5
+            noise[i] = (seed & 255).to_u8()
+        }
+        let rgba = nz.ff.Frame.video("rgba", w, h)?
+        defer nz.ff.Frame.close(move rgba)
+        nz.ff.Frame.write_plane(mut rgba, 0, noise)
+        let one_pass = nz.ff.Scaler.new(.{
+            from_format: "rgba", from_size: (w, h), to_format: "yuv420p", to_size: (w, h), flags: nz.ff.scale.BICUBIC, threads: 1,
+            from_space: (nz.ff.space.DEFAULT, true), to_space: (nz.ff.space.ITU709, false),
+        })?
+        defer nz.ff.Scaler.close(move one_pass)
+        let several = to_yuv(w, h, "yuv420p", false)?
+        defer nz.ff.Scaler.close(move several)
+        // A machine with one core converts on one thread; the pixels must match either way.
+        std.test.assert_msg(several.threads() > 1 || nz.ff.processors() == 1, "the conversion runs on one thread")
+        assert one_pass.threads() == 1
+        let (expected, got) = (nz.ff.Frame.video("yuv420p", w, h)?, nz.ff.Frame.video("yuv420p", w, h)?)
+        defer nz.ff.Frame.close(move expected)
+        defer nz.ff.Frame.close(move got)
+        nz.ff.Scaler.run(mut one_pass, rgba, mut expected)?
+        nz.ff.Scaler.run(mut several, rgba, mut got)?
+        for plane in 0..3u32 { std.test.assert_msg(plane_of(got, plane) == plane_of(expected, plane), "plane $plane differs") }
+    }
+}
+
+priv fn plane_of(f: nz.ff.Frame, plane: u32) -> Vec<u8> needs { nz.ff.Ff } {
+    let (row, rows) = f.plane(plane)
+    let bytes = std.Vec.zeroed_u8(row * rows)
+    f.read_plane(plane, mut bytes.slice_mut(0, row * rows))
+    bytes
+}
+
+/// What the writer of a test does with the frames, each holding its number: notes them, and at `at` waits a little, then
+/// cancels or fails.
+priv linear struct Noting { taking: Taking, cancel: std.sync.Shared<std.sync.Atomic<bool>>, at: u64, waits: bool, cancels: bool, fails: bool }
+
+priv fn noted(move given: Noting) -> Vec<(u64, u8)> needs { std.sys.Clock } {
+    let Noting { taking, cancel, at, waits, cancels, fails } = move given
+    let written: Vec<(u64, u8)> = []
+    taking.each() { i, move frame =>
+        written.push((i, frame[0]))
+        if i == at && waits { std.sys.Clock.sleep(std.time.millis(100)) }
+        if i == at && cancels { std.sync.Shared.with(cancel) { on => on.store(true, .Relaxed) } }
+        if i == at && fails { .Err(nz.engine.Error.new("disk full")) } else { .Ok(()) }
+    }
+    std.sync.Shared.release_atomic(move cancel)
+    Taking.close(move taking)
+    written
+}
+
+/// Hands `count` frames over, of which making the one at `broken` fails.
+priv fn handed(count: u64, broken: Option<u64>, at: u64, waits: bool, cancels: bool, fails: bool) -> (Vec<(u64, u8)>, Result<(), nz.engine.Error>) needs { std.sys.Threads, std.sys.Clock } fails { std.sys.IoError } {
+    let cancel = std.sync.Shared.new_atomic(false)
+    let (making, taking) = hand_over()
+    let job = Noting { taking: move taking, cancel: cancel.share(), at, waits, cancels, fails }
+    let writer = match move std.sys.Thread.spawn(move job, .{}, { move job => noted(move job) }) {
+        .Ok(thread) => thread
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let _ = noted(move arg)
+            Making.close(move making)
+            std.sync.Shared.release_atomic(move cancel)
+            fail error
+        }
+    }
+    let done = handed_to(count, broken, cancel, move making, move writer)
+    std.sync.Shared.release_atomic(move cancel)
+    done
+}
+
+priv fn handed_to(
+    count: u64, broken: Option<u64>, cancel: std.sync.Shared<std.sync.Atomic<bool>>, move making: Making, move writer: std.sys.Thread<Vec<(u64, u8)>>,
+) -> (Vec<(u64, u8)>, Result<(), nz.engine.Error>) {
+    overlap(count, { => std.sync.Shared.with(cancel) { on => on.load(.Relaxed) } }, move making, move writer, { i => if broken == .Some(i) { .Err(nz.engine.Error.new("decoding failed")) } else { .Ok([(i * 10).to_u8()]) } })
+}
+
+priv fn failure(r: Result<(), nz.engine.Error>) -> str { if r is .Err(e) { e.message.clone() } else { "" } }
+
+test "overlap writes in order and stops at cancel or either sides error" {
+    provide { std.sys.Threads.Live, std.sys.Clock.Live } {
+        let (written, done) = handed(5, .None, 99, false, false, false)?
+        assert done is .Ok(_) && written == [(0, 0), (1, 10), (2, 20), (3, 30), (4, 40)]
+        // Cancelled while item 4 waits to be handed over: the writer must not write it.
+        let (written, done) = handed(10, .None, 3, true, true, false)?
+        assert failure(done).starts_with("CANCELLED") && [one.0 for one in written] == [0, 1, 2, 3]
+        assert failure(handed(10, .None, 2, false, false, true)?.1) == "disk full"
+        assert failure(handed(10, .Some(2), 99, false, false, false)?.1) == "decoding failed"
+        // Making fails while the writer is busy with the frame before; the writer failing after it does not hide it.
+        assert failure(handed(10, .Some(2), 1, true, false, true)?.1) == "decoding failed"
+    }
+}
+
+/// The playhead snaps to round(134 / 30 s) = 4 466 667 µs; the frame must not be 4 466 666.
+test "frames start on the rounded times cuts are made at" {
+    assert frame_time_us(134, 30) == 4_466_667
+    assert frame_time_us(1, 30) == 33_333
+    assert frame_time_us(30, 30) == 1_000_000
+    assert frame_time_us(1, 24) == 41_667
+}
+
+test "frame count covers frames that start before the end" {
+    assert frame_count(0, 30) == 0
+    assert frame_count(1, 30) == 0
+    assert frame_count(91_900_000, 30) == 2757
+    // A timeline ending on a frame's time has no frame at the end itself, also where cuts rounded it up.
+    assert frame_count(4_466_667, 30) == 134
+    assert frame_count(4_466_668, 30) == 134
+    assert frame_count(4_470_000, 30) == 135
+    for d in [33_333i64, 33_334, 1_000_000, 4_466_666, 4_466_667, 91_900_000] {
+        let n = frame_count(d, 30)
+        std.test.assert_msg(frame_time_us(n - 1, 30) < d && frame_time_us(n, 30) >= d - nz.model.retime.NEAR_US, "$d")
+    }
+}

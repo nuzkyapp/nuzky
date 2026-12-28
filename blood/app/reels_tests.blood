@@ -1,0 +1,53 @@
+namespace nz.app.reels
+
+priv fn first(host: nz.session.host.Host) -> nz.model.ReelCandidate needs { nz.session.Editing } fails { nz.model.Error } { host.session.state()?.project.reel_candidates[0].clone() }
+
+priv fn made(host: nz.session.host.Host, ids: Vec<str>) -> Vec<nz.app.awaited.MadeReel> needs { nz.session.Editing, nz.app.awaited.Reels } fails { nz.model.Error } {
+    let state = host.session.state()?
+    make(host, state, ids, .Crop, nz.mcp.reels.Finish {}, { _ => .Ok(()) }, { => false }, { edits, expect =>
+        match try host.session.edit(edits.clone(), .None, expect) { .Ok(_) => .Ok(()), .Err(why) => .Err(why.clone()) }
+    })?
+}
+
+/// The app finds and makes a reel as agents do, as one undo step, and never while an agent's run holds the project.
+@timeout(ms: 60000)
+test "the app makes a reel as one undo and never during a run" {
+    provide { nz.app.Bench, nz.app.awaited.Reels.StandIn } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let inbox = nz.app.Inbox.new()?
+        defer nz.app.Inbox.release(move inbox)
+        let host = nz.app.transcript.fixture(dir)?
+        let epoch = host.session.stamp().session_epoch
+        let open = nz.app.jobs.Open {
+            now: std.sync.Shared.new_mutex(nz.app.jobs.Project { host: host.share(), path: "$dir/project.nuzky", epoch: epoch.clone() }), epoch,
+            timeline: host.session.timeline().0, events: inbox.events(),
+        }
+        defer nz.app.jobs.Open.release(move open)
+        defer nz.session.host.Host.release(move host)
+        let read = host.session.state()?
+        std.test.assert_eq("found", find(open, read, host.transcripts, host.cache_dir, { => false }, { _, _ => () })?, 1)
+        let id = first(host)?.id.clone()
+        let reel = "$dir/project-reel-1.nuzky"
+
+        let run = host.session.begin_run("Agent")?.run_id.clone()
+        assert nz.app.why_of(try made(host, [id.clone()])).starts_with("RUN_ACTIVE")
+        assert nz.app.why_of(try find(open, read, host.transcripts, host.cache_dir, { => false }, { _, _ => () })).starts_with("RUN_ACTIVE")
+        assert !nz.session.files.exists(reel)
+        let _ = host.session.end_run(run, .Keep)?
+
+        let state = host.session.state()?
+        let refused = try make(host, state, [id.clone()], .Crop, nz.mcp.reels.Finish {}, { _ => .Ok(()) }, { => false }, { _, _ => .Err(nz.model.Error.new("STALE_REVISION")) })
+        assert nz.app.why_of(refused) == "STALE_REVISION" && !nz.session.files.exists(reel)
+
+        std.test.assert_eq("made", made(host, [id])?[0].path, reel)
+        assert first(host)?.status == .Made
+        let _ = find(open, host.session.state()?, host.transcripts, host.cache_dir, { => false }, { _, _ => () })?
+        assert host.session.state()?.project.reel_candidates.map({ c => c.status }) == [nz.model.ReelStatus.Made, nz.model.ReelStatus.Proposed]
+        let _ = host.session.undo()?
+        let _ = host.session.undo()?
+        assert first(host)?.status == .Proposed && nz.session.files.exists(reel)
+    } }
+}

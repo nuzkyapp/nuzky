@@ -1,0 +1,52 @@
+/// How tight the cuts of the transcript are and what happens to pauses, in a popover beside the prominent cut, so the text
+/// keeps the panel's height.
+namespace nz.ui.cut_settings
+
+pub const PLACE: nz.ui.Place = .Over
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.panel_transcript.tuning && e.shows_tab(.Transcript) && e.voiceover is .None && e.screens.speech.view is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let q: view nz.ui.speech.State = e.screens.speech
+    let .Some(v) = q.view else { return }
+    let level = nz.ui.panel.transcript.step(e, v)
+    let name = nz.ui.transcript.CUT_LEVEL_NAMES[level]
+    let from = nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 287.0, h: 0.0 }
+    if u.where_is("cut-summary") is .Some(r) { from = r }
+    let w: f32 = if u.where_is("cut-settings") is .Some(r) { r.x + r.w - from.x } else { from.w }
+    let over = "Pauses over ${nz.ui.time.format_duration(v.tightness.pause_us)}"
+    u.popover("cut-tuning", "How tight cuts are", "cut-summary", nz.ui.panel.transcript.me(.Tune { on: false }), nz.ui.kit.PopoverSpec { w, gap: 4.0, solid: true, focus: "cut-level" }) { mut u =>
+        u.locked("cut-tuning-in", e.lock(), nz.ui.kit.Lay { w: .Fill, gap: 12.0 }) { mut u =>
+            u.row("level", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.label("Natural", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+                u.range("cut-level", "How tight cuts are", (level + 1).to_f64(), nz.ui.kit.Range { min: 1.0, max: 5.0 }, nz.ui.kit.RangeLook { says: name.clone(), tip: "$name: ${nz.ui.transcript.tightness_text(v.tightness)}${if q.cut_source is .Some(.Style) { ". Set from your style" } else { "" }}" }, { x => nz.ui.speech.me(.SetLevel { level: x.to_u8() }) })
+                u.label("Aggressive", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+            }
+            if q.cut_source is .Some(.Chosen) { u.label("AI cuts this way too", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED) }
+            u.row("pauses", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.label(over, size: 12.0, line: 18.0, tabular: true, ink: nz.ui.kit.MUTED)
+                u.space()
+                let all: Vec<nz.ui.kit.Opt> = [nz.ui.kit.Opt { tip: "Cut the pauses out", ..nz.ui.kit.opt("0", "Cut") }]
+                for x in nz.ui.speech.PAUSE_SPEEDS { let n = nz.ui.numbers.short(x, 0); all.push(nz.ui.kit.Opt { tip: "Play the pauses ${n}x faster instead, so the picture never jumps", ..nz.ui.kit.opt(n, "${n}x") }) }
+                u.segments("pause-speed", "Pauses", nz.ui.numbers.short(q.pause_speed ?? 0.0, 0), all, track: .Bar) { id => nz.ui.panel.transcript.me(.PauseSpeed { id: id.clone() }) }
+            }
+            u.row("pauses-now", w: .Fill, justify: .End) { mut u => remove(e, mut u, v) }
+        }
+    }
+}
+
+/// Every pause at once, without the retakes.
+priv fn remove(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.transcript.TranscriptView) {
+    let (n, us) = nz.ui.transcript.removable_pauses(v)
+    let speed = e.screens.speech.pause_speed
+    let over = nz.ui.time.format_duration(v.tightness.pause_us)
+    let faster: str = if speed is .Some(x) { nz.ui.transcript.speed_text(x.to_f32()) } else { "" }
+    let label = if n == 0 { if faster != "" { "Speed up pauses" } else { "Remove pauses" } } else {
+        let pauses = nz.ui.usage.counted(n, "pause")
+        if speed is .Some(x) { "Speed up $pauses $faster · ${nz.ui.time.format_duration(us - std.f64.round(us.to_f64() / x).to_i64())}" } else { "Remove $pauses · ${nz.ui.time.format_duration(us)}" }
+    }
+    let why: Option<str> = if nz.ui.panel.transcript.blocker(e) is .Some(w) { .Some(w) } else if n == 0 { .Some(nz.ui.transcript.no_pauses(v)) } else { .None }
+    u.button("remove-pauses", label, nz.ui.cutting.me(.Pauses { in_view: nz.ui.cutting.seen(v), n }), h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(if faster != "" { nz.ui.icons.GAUGE } else { nz.ui.icons.SCISSORS }), icon_size: 14.0, off: why, tip: if faster != "" { "Play every pause over $over $faster faster, keeping its pitch, so the picture never jumps" } else { "Shorten every pause to $over" })
+}

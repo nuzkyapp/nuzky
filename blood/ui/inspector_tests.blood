@@ -239,10 +239,11 @@ test "splitting voice and background asks before its model is downloaded, shows 
         t.click("tabs/audio")?
         t.click("split-sound")?
         assert t.d.state.screens.split_sound.asking is .Some(a) && a.size_mb == 219
-        t.say(nz.ui.split_sound.me(.Answer { download: false }))
+        assert t.d.text("split-sound-model").contains("It is a one-time download of 219 MB.")
+        t.click("not-now")?
         assert t.d.state.screens.split_sound.asking is .None && t.backend.count({ r => r is .StartSplitSound { .. } }) == 0
         t.click("split-sound")?
-        t.say(nz.ui.split_sound.me(.Answer { download: true }))
+        t.click("download")?
         t.backend.job("split-sound:1", "running", progress: 0.42)
         t.settle()
         assert t.d.text("splitting").starts_with("Splitting voice and background · 42%")
@@ -254,10 +255,41 @@ test "splitting voice and background asks before its model is downloaded, shows 
 
         t.backend.on({ r => if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:2"))) } else { .None } })
         t.click("split-sound")?
-        t.say(nz.ui.split_sound.me(.Answer { download: true }))
+        t.click("download")?
         t.backend.job("split-sound:2", "failed", message: .Some("the sound cannot be read"))
         t.settle()
         assert t.toasts() == ["The sound could not be split: the sound cannot be read"]
+
+        t.backend.on({ r => if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:3"))) } else { .None } })
+        t.say(nz.ui.split_sound.me(.Split { clip_ids: ["a"] }))
+        t.click("download")?
+        t.backend.edit([.SplitSound { clip_id: "a" }])?
+        t.settle()
+        let p = t.backend.project.project.clone()
+        let split: Vec<str> = []
+        for track in p.tracks { for c in track.clips { if c.content is .Media(m) && !(m.stem is .Full) { split.push(c.id.clone()) } } }
+        assert split.len() == 2
+        t.backend.job("split-sound:3", "done", output: .Some("{\"revision\":${t.d.state.step().revision},\"sessionEpoch\":\"${t.d.state.epoch() ?? ""}\",\"clips\":[\"${split[0]}\",\"${split[1]}\"]}"))
+        t.settle()
+        assert t.d.state.screens.split_sound.done is .Some(d) && d.text == "Voice and background are on their own tracks"
+        t.key("Ctrl+Z")
+        t.settle()
+        assert t.d.state.screens.split_sound.done is .None && media(t, "a") is .Some(m) && m.stem is .Full && t.backend.project.project.tracks.len() == p.tracks.len() - 2
+    }
+}
+
+test "a clip read aloud says whose voice it is and opens its text in the reading panel" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let project = nz.ui.rig.sample()
+        project.assets[2].speech = .Some(nz.model.Speech { text: "Welcome to Lisbon.", voice: "en-heart" })
+        let b = nz.ui.rig.Backend.new(move project)
+        b.on({ r => if r is .Voices { .Some(.Answer(.Voices([nz.app.read_aloud.VoiceInfo { id: "en-heart", name: "Heart", speaks: "English, American", sounds: "Woman", natural: true, memory_mb: 0, not_here: .None, optional: false, caution: .None, terms: .None, size_mb: 0, download_mb: 0, started: false, model: "", own: false }]))) } else { .None } })
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "m")
+        assert t.d.text("speech").contains("Welcome to Lisbon.") && t.d.text("speech").contains("Heart · English, American")
+        t.click("edit-speech")?
+        assert t.d.state.voiceover == .Some(.Read) && t.d.state.selection == ["m"]
     }
 }
 

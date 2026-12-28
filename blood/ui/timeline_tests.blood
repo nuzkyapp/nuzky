@@ -819,6 +819,9 @@ test "relink: clips whose file is gone say so, and their menu looks for it" {
         pick(mut t, "Relink media…")?
         assert t.backend.last({ r => r is .PickFiles { .. } }) is .Some(.PickFiles { title, .. }) && title == .Some("Where is talk.mp4 now?")
         assert t.backend.last({ r => r is .RelinkMedia { .. } }) is .Some(.RelinkMedia { asset_id, path, .. }) && asset_id == "talk" && path == "/moved/talk.mp4"
+        assert !t.d.on("clip-a")?.name.contains("missing")
+        t.key("Ctrl+Z")
+        assert t.d.on("clip-a")?.name.contains("missing")
         run(mut t, "Edit")
         right_click(mut t, "a")?
         assert t.d.named(.MenuItem, "Relink media…") is .Some(i) && i.off == .Some(nz.ui.kit.AI_EDITING)
