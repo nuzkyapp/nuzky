@@ -34,6 +34,10 @@ test "settings: panes by click and arrows, the palette finds a row and lights it
         let t = nz.ui.rig.over(move b, 1440.0, 900.0)
         defer t.close()
         t.say(.Do(.Page { page: .Editor }))
+        t.click("project-name")?
+        t.key("Ctrl+,")
+        assert title(t).starts_with("General")
+        t.key("Esc")
         t.click("settings")?
         assert title(t).starts_with("General") && t.d.focused() == "settings-tab-general"
         t.key("↓")
