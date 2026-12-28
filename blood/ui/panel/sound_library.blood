@@ -166,7 +166,7 @@ priv fn link_result(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, has: Set<st
 pub fn problem(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, offline: bool, text: str, move again: Option<nz.ui.Msg>) {
     u.row(key, w: .Fill, gap: 8.0) { mut u =>
         u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => if offline { u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED) } else { u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.WARN) } }
-        u.label(text, note())
+        u.passage("words", [nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.MUTED }], size: 12.0, line: 15.0)
         if move again is .Some(m) { u.button("try-again", "Try again", move m, h: 28.0, size: 12.0) }
     }
 }

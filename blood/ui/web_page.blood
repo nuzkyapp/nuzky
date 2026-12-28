@@ -15,7 +15,7 @@ pub fn failed<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, url: str, cop
     u.row("browser-failed", w: .Fill, gap: 6.0) { mut u =>
         u.col("", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) }
         u.col("words", w: .Fill) { mut u =>
-            u.label(failure(url), size: 12.0, line: 18.0, fit: .Wrap)
+            u.passage("why", [nz.ui.kit.Stretch { text: failure(url) }], size: 12.0, line: 18.0)
             u.link("copy-link", if copied { "Copied" } else { "Copy link" }, copy.clone(), weight: .Medium)
         }
     }
