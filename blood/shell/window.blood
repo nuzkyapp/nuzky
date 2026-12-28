@@ -33,7 +33,7 @@ struct Shown {
     quits: bool = false
 }
 
-priv fn told(what: nz.ui.FromWindow) -> nz.ui.kit.Act<nz.ui.Msg> { nz.ui.kit.say<nz.ui.Msg>(.Shell(what)) }
+priv fn told(what: nz.ui.FromWindow) -> nz.ui.kit.Act<nz.ui.Msg> { nz.ui.kit.from_shell<nz.ui.Msg>(.Shell(what)) }
 
 priv fn declare(s: Shown, mut sh: ui.app.Shell<nz.ui.Win, nz.ui.kit.Act<nz.ui.Msg>>) {
     let motion = if s.still { ui.MotionPref.Instant } else { ui.MotionPref.Full }

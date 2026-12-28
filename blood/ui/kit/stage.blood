@@ -102,6 +102,9 @@ pub fn Cmds.quit<M>(mut c: Cmds<M>) { c.items.push(.Quit) }
 /// A message as the window loop takes it, for `Shell.on_close`, `Shell.fd` and the like.
 pub fn say<M>(move msg: M) -> Act<M> { .Say { msg: move msg } }
 
+/// The same for what the shell sends by itself, such as a tick of its clock: not a deed of the person's hands.
+pub fn from_shell<M>(move msg: M) -> Act<M> { .Both { own: .Later, msg: move msg } }
+
 /// The window loop with all the kit keeps: focus, drafts, menus, tooltips, toasts and pictures. The app runs one, a test
 /// one without a window.
 pub struct Stage<M> {
