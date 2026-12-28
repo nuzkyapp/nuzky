@@ -149,7 +149,7 @@ test "style" {
         t.d.type_text(rule)
         type_key(mut t, s, "Enter")
         assert (file_text() ?? "").contains("- $rule") && t.d.on("own-draft")?.value == "" && t.d.named(.Option, rule) is .Some(_)
-        tap(mut t, s, "own-0/change")?
+        tap(mut t, s, "rule-0/change")?
         assert t.d.focused() == "own-edit"
         type_key(mut t, s, "Ctrl+A")
         t.d.type_text("Keep the sentence where I name the product.")
@@ -192,6 +192,7 @@ test "style" {
         assert t.d.on("edit-md")?.value == before && t.d.focused() == "edit-md" && !t.d.shows("style-text")
         t.d.type_text("Kept by hand.")
         t.settle()
+        assert t.d.on("edit-md")?.value == "Kept by hand.$before"
         let _ = style_store().act(.SetOwn { index: .None, text: "Keep my intro.", was: .None, topic: .None, only_for: .None, beside: .None })?
         t.backend.send(.StyleChanged)
         follow(mut t, s)
