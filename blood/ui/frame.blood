@@ -30,7 +30,7 @@ pub fn draw(win: Win, e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
     if win is .Preview { nz.ui.screens.hang(.Window, e, mut u); return }
     if !(e.start is .Ready) { starting(e, mut u); return }
     if e.page is .Home { nz.ui.screens.hang(.Home, e, mut u) } else { editor(e, mut u) }
-    keys(e, mut u)
+    bindings(e, mut u)
     nz.ui.screens.hang(.Over, e, mut u)
     let home = e.page is .Home
     u.toasts(if home { 268.0 } else { nz.ui.layout.MARGIN + nz.ui.layout.RAIL + nz.ui.layout.GAP + 12.0 }, if home { 18.0 } else { sizes(e, u.size()).timeline + 18.0 })
@@ -60,7 +60,7 @@ priv fn editor(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
 }
 
 /// The editor's keys. The kit keeps them from working while a text is typed or a dialog or menu is open over them.
-priv fn keys(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
+priv fn bindings(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
     u.shortcut("Ctrl+,", .Do(.OpenSettings { pane: .None, target: .None }))
     if !e.keys_work() { return }
     for a in nz.ui.keys.ACTIONS {

@@ -1,0 +1,44 @@
+/// The camera log profiles Nuzky converts, and what gives a clip colour of its own.
+namespace nz.ui.looks
+
+pub struct Profile { pub log: nz.model.LogProfile, pub label: str, pub name: str, pub recorded_on: str = "" }
+pub struct LogGroup { pub name: str, pub profiles: Vec<Profile> }
+
+/// Grouped as the Filters tab lists them.
+pub fn log_groups() -> Vec<LogGroup> {
+    [
+        LogGroup { name: "Phones", profiles: [
+            Profile { log: .AppleLog, label: "Apple Log", name: "Apple Log", recorded_on: "iPhone 15 Pro and 16 Pro" },
+            Profile { log: .AppleLog2, label: "Apple Log 2", name: "Apple Log 2", recorded_on: "iPhone 17 Pro and later" },
+            Profile { log: .XiaomiLog, label: "Xiaomi Log", name: "Xiaomi Log" },
+        ] },
+        LogGroup { name: "Sony", profiles: [
+            Profile { log: .SLog3Cine, label: "S-Log3 Cine", name: "Sony S-Log3 · S-Gamut3.Cine" },
+            Profile { log: .SLog3, label: "S-Log3", name: "Sony S-Log3 · S-Gamut3" },
+            Profile { log: .SLog2, label: "S-Log2", name: "Sony S-Log2" },
+        ] },
+        LogGroup { name: "Canon", profiles: [
+            Profile { log: .CanonLog3, label: "Canon Log 3", name: "Canon Log 3" },
+            Profile { log: .CanonLog2, label: "Canon Log 2", name: "Canon Log 2" },
+        ] },
+        LogGroup { name: "Panasonic, Fujifilm, Nikon, Leica", profiles: [
+            Profile { log: .VLog, label: "V-Log", name: "Panasonic V-Log" },
+            Profile { log: .FLog, label: "F-Log", name: "Fujifilm F-Log" },
+            Profile { log: .FLog2, label: "F-Log2", name: "Fujifilm F-Log2" },
+            Profile { log: .NLog, label: "N-Log", name: "Nikon N-Log" },
+            Profile { log: .LLog, label: "L-Log", name: "Leica L-Log" },
+        ] },
+        LogGroup { name: "DJI, Blackmagic, ARRI", profiles: [
+            Profile { log: .DLog, label: "D-Log", name: "DJI D-Log" },
+            Profile { log: .BlackmagicFilm5, label: "Blackmagic", name: "Blackmagic Film Gen 5" },
+            Profile { log: .LogC3, label: "LogC3", name: "ARRI LogC3" },
+            Profile { log: .LogC4, label: "LogC4", name: "ARRI LogC4" },
+        ] },
+    ]
+}
+
+/// What is known of a profile, None for the picture as recorded.
+pub fn profile_of(log: nz.model.LogProfile) -> Option<Profile> {
+    for g in move log_groups() { for p in move g.profiles { if p.log == log { return .Some(p) } } }
+    .None
+}

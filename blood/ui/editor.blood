@@ -57,6 +57,9 @@ enum Inner {
 
 @derive(Copy, Eq, Show) pub enum Tab { Media, Audio, Text, Captions, Transcript, Transitions, Effects, Filters, Plugins, Tools }
 
+/// The parts of the library's Audio tab: the sounds in the project, free music and sound effects.
+@derive(Copy, Eq, Show) pub enum AudioTab { Project, Music, Effects }
+
 /// The home screen with every project, or the editor of the open project behind it.
 @derive(Copy, Eq, Show) pub enum Page { Home, Editor }
 
@@ -197,6 +200,7 @@ pub struct Editor {
     pub importing: Vec<Importing> = []
     pub exports: Exports = Exports {}
     pub tab: Tab = .Media
+    pub audio_tab: AudioTab = .Project
     /// The library opened over the preview from its rail, while the AI panel takes the library's room.
     pub library_open: bool = false
     pub ratio_open: bool = false

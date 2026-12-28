@@ -1,0 +1,34 @@
+/// The top of the inspector: what is selected, in a name and a line of facts.
+namespace nz.ui.inspector.header
+
+pub struct Facts {
+    pub icon: nz.ui.kit.Icon
+    pub title: str
+    pub detail: str
+    /// What the tooltip of the line says beyond it; the line itself when left out.
+    pub more: str = ""
+    /// The media item whose thumbnail stands in place of the icon, and its shape, width by height.
+    pub picture: Option<(str, f32)> = .None
+}
+
+@inline
+pub fn draw_header(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: Facts, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let pictured = f.picture is .Some(_)
+    u.row("header", w: .Fill, h: .Px(46.0), gap: if pictured { 8.0 } else { 10.0 }, align: .Center, pad: nz.ui.kit.Edges { top: 10.0, left: 10.0, right: 6.0 }) { mut u =>
+        if f.picture is .Some(of) {
+            u.stack("picture", w: .Px(36.0), h: .Px(36.0), radius: 8.0, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
+                u.cover("thumb", nz.ui.pictures.thumb(of.0), 36.0, 36.0, of.1, f.icon)
+                u.shape("edge", w: .Fill, h: .Fill, radius: 8.0, line: nz.ui.kit.white(0.12))
+            }
+        } else {
+            u.row("icon", w: .Px(32.0), h: .Px(32.0), radius: 8.0, fill: nz.ui.kit.white(0.08), line: nz.ui.kit.white(0.08), align: .Center, justify: .Center) { mut u => u.icon(f.icon, size: 16.0) }
+        }
+        u.col("names", w: .Fill, gap: 2.0) { mut u =>
+            u.label(f.title, size: if pictured { 14.0 } else { 15.0 }, line: if pictured { 18.0 } else { 20.0 }, weight: .Semibold, fit: .Cut)
+            u.tip(f.title)
+            u.label(f.detail, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
+            u.tip(if f.more == "" { f.detail } else { f.more })
+        }
+        u.row("actions", gap: 2.0, align: .Center) { mut u => actions(mut u) }
+    }
+}

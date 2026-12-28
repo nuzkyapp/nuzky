@@ -54,6 +54,12 @@ ${arm("due", "due(e, own, epoch)", "_ => .Nothing")}
     }
 }
 
+fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
+    match about {
+${arm("colored", "colored(mut e, own, hex)")}
+    }
+}
+
 fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
 ${each("heard", (s) => `${s.space}.heard(mut e, news)`)}
 }
