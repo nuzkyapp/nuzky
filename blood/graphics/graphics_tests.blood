@@ -14,9 +14,12 @@ priv layer Pattern: Pictures {
     fn is_file(path: str) -> bool { path.starts_with("/pattern/") }
 }
 
-bundle Program = { nz.sys.Live, nz.text.Type, std.tasks.PoolTasks, Kept.Live, Pattern, Draws }
+/// A frame without other clips.
+priv layer Bare: Stage { fn boxes(_project: nz.model.Project, _ids: [str], _t_us: i64) -> Vec<[f32; 4]> { [] } }
 
-bundle Edits = { Kept, nz.text.Type, Pictures, std.tasks.Tasks, nz.model.edit.Ids, nz.model.edit.Drawing }
+bundle Program = { nz.sys.Live, nz.text.Type, nz.foreign.Native, std.tasks.PoolTasks, Kept.Live, Pattern, Bare, Draws }
+
+bundle Edits = { Kept, Libraries, Pictures, std.tasks.Tasks, nz.model.edit.Ids, nz.model.edit.Drawing }
 
 priv fn json(text: str) -> nz.serde.Value fails { std.json.Bad } { nz.serde.parse(std.bytes.of_str(text))? }
 
@@ -237,14 +240,14 @@ priv const REFERENCE: [u64; 6] = [
     0x13a395dbe3b4ae37, 0x96283d03eaac23a6, 0x7df85b6203d08d60, 0x6cbf109adf6bf4c6, 0xbdefedd98e384c4f, 0xc8f02b5b53863e96
 ]
 
-priv fn digests(move job: (Handle, nz.model.Project, nz.model.Clip)) -> Vec<u64> needs { nz.text.Type, std.tasks.Tasks } {
+priv fn digests(move job: (Handle, nz.model.Project, nz.model.Clip)) -> Vec<u64> needs { Libraries, std.tasks.Tasks } {
     let (handle, p, c) = move job
     provide { Kept.Over(move handle), Pattern } {
         [digest(p, c, t) for t in [100_000i64, 450_000, 900_000, 1_300_000, 2_600_000, 3_900_000]]
     }
 }
 
-priv fn digest(p: nz.model.Project, c: nz.model.Clip, t_us: i64) -> u64 needs { Kept, Pictures, nz.text.Type, std.tasks.Tasks } {
+priv fn digest(p: nz.model.Project, c: nz.model.Clip, t_us: i64) -> u64 needs { Kept, Pictures, Libraries, std.tasks.Tasks } {
     let drawn = picture(p, c, t_us, 0.5)
     let out: u64 = 0
     if move drawn is .Some(d) {

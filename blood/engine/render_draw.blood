@@ -66,6 +66,7 @@ priv fn Renderer.gather(mut r: Renderer, project: nz.model.Project, at: Moment, 
                 let crop = nz.model.Crop.visible(shown_at(first.clip, at.t_us).crop)
                 s.draws.push(.Layer(r.background(layer, crop, project.canvas.background_blur, mut s)))
             }
+            if layer.fields is .Some(_) { r.settle_fields(project, first.clip, mut layer, at, mut s)? }
             s.draws.push(.Layer(layer))
         }
     }
@@ -74,6 +75,32 @@ priv fn Renderer.gather(mut r: Renderer, project: nz.model.Project, at: Moment, 
         if r.needed.contains(r.readers.view_linear()[i].clip_id) { r.readers[i].worker.last_used_ns = drawn }
     }
     if at.playing { r.prefetch(project, at.t_us, r.read_scale(project, at.k))? }
+}
+
+/// Puts the speaker in front of the colour fields of a layer and their footage into its texture.
+priv fn Renderer.settle_fields(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, mut layer: nz.engine.gpu.Layer, at: Moment, mut s: Sheet) needs { Rendering } fails { nz.engine.Error } {
+    let .Some(found) = layer.fields else { return }
+    let fields = found.clone()
+    let held = nz.model.scene.holds_person(clip)
+    let person: Option<nz.engine.gpu.Layer> = if held || nz.model.scene.behind_person(clip) { r.person_in_front(project, held, at)? } else { .None }
+    let outline: Option<nz.engine.pictures.Shown> = if person is .Some(one) && one.matte is .Some(m) { m.alpha } else { .None }
+    if fields.overhang < 1.0 || footage_hidden(project, clip, at.t_us) {
+        person = .None
+    } else {
+        let alone = person is .None && !fields.faceless
+        fields.room -= fields.overhang * (if alone { 1.0 } else { near_transition(project, at.t_us) })
+        if fields.faceless { person = .None }
+    }
+    if r.ground(project, if fields.close > 0.42 { 2 } else { 1 }, outline, at, mut s.blurred)? is .Some(ground) {
+        fields.ground = .Some(ground.0)
+        if project.canvas.background_blur <= 0.0 {
+            let corners = ground.1
+            for i in 0..4u64 { corners[i] = [corners[i][0] / at.k, corners[i][1] / at.k] }
+            fields.footage = .Some(corners)
+        }
+    }
+    layer.fields = .Some(fields)
+    layer.person = if person is .Some(one) { .Some(std.Box.new(one.clone())) } else { .None }
 }
 
 /// Both clips of a transition, or the plugin's look between them.
@@ -190,24 +217,33 @@ priv fn layers_of(draws: [nz.engine.gpu.Draw], each: (nz.engine.gpu.Layer) -> ()
     }
 }
 
+/// The pictures a layer draws from, and in `behind` a frame and outline whose room behind the person it shows.
+priv fn note_pictures(l: nz.engine.gpu.Layer, mut used: Set<u64>, mut behind: Set<(u64, u64)>) {
+    if l.image is .Some(image) { let _ = used.insert(image.id) }
+    if l.matte is .Some(m) {
+        if m.alpha is .Some(alpha) { let _ = used.insert(alpha.id) }
+        match m.fill {
+            .Footage(room) => {
+                let _ = used.insert(room.id)
+                if l.image is .Some(image) && m.alpha is .Some(alpha) { let _ = behind.insert((image.id, alpha.id)) }
+            }
+            .Picture { image, .. } => { let _ = used.insert(image.id) }
+            .Color(_) => {}
+        }
+    }
+    if l.fields is .Some(fields) {
+        if fields.over is .Some(over) { let _ = used.insert(over.0.id) }
+        if fields.ink is .Some(ink) { let _ = used.insert(ink.0.id) }
+        if fields.ground is .Some(ground) { let _ = used.insert(ground.id) }
+    }
+    if l.person is .Some(person) { note_pictures(person.view(), mut used, mut behind) }
+}
+
 /// Lets go of the pictures this frame does not draw, and of what was made from them.
 priv fn Renderer.sweep(mut r: Renderer, s: Sheet) {
     let used: Set<u64> = std.Set.new<u64>()
     let behind: Set<(u64, u64)> = std.Set.new<(u64, u64)>()
-    layers_of(s.draws, { l => {
-        if l.image is .Some(image) { used.insert(image.id) }
-        if l.matte is .Some(m) {
-            if m.alpha is .Some(alpha) { used.insert(alpha.id) }
-            match m.fill {
-                .Footage(room) => {
-                    used.insert(room.id)
-                    if l.image is .Some(image) && m.alpha is .Some(alpha) { let _ = behind.insert((image.id, alpha.id)) }
-                }
-                .Picture { image, .. } => { let _ = used.insert(image.id) }
-                .Color(_) => {}
-            }
-        }
-    } })
+    layers_of(s.draws, { l => note_pictures(l, mut used, mut behind) })
     r.blurred.retain({ key, _ => s.blurred.contains(key) })
     r.behind.retain({ key, _ => behind.contains((key.0, key.1)) })
     r.eye_fixed.retain({ _, fixed => used.contains(fixed.id) })

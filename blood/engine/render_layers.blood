@@ -28,6 +28,7 @@ priv struct Pictured {
     effects: Vec<nz.engine.gpu.EffectPass> = []
     color: nz.engine.gpu.ClipColor = nz.engine.gpu.ClipColor {}
     vector: Option<nz.engine.gpu.Vector> = .None
+    fields: Option<nz.engine.gpu.Fields> = .None
 }
 
 /// Whether the layer shows nothing where its subject is not.
@@ -49,7 +50,13 @@ fn Renderer.layer_for(mut r: Renderer, project: nz.model.Project, visible: Visib
     let made: Option<Pictured> = match clip.content {
         .Media(m) => r.footage(project, visible, m, place, at)?
         .Text(_) => if place.text is .Some(text) { .Some(Pictured { image: r.lettering(text) }) } else { .None }
-        .Graphic(_) => r.graphic(project, clip, transform.scale, place.size, at)
+        .Graphic(_) => if nz.model.scene.has_fields(clip) {
+            let (w, h) = (project.canvas.width.to_f32() * at.k, project.canvas.height.to_f32() * at.k)
+            corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+            r.fields_of(project, clip, at)
+        } else {
+            r.graphic(project, clip, transform.scale, place.size, at)
+        }
         .Shape(s) => {
             let style = s.style.bounded(s.kind, project.canvas)
             let fill: [f32; 4] = if style.fill is .Some(color) { nz.model.parse_color(color) } else { [0.0; 4] }
@@ -68,7 +75,7 @@ fn Renderer.layer_for(mut r: Renderer, project: nz.model.Project, visible: Visib
         image: p.image, corners, uv_rotation: p.uv_rotation, mirror: p.mirror, warp: p.warp, opacity: transform.opacity, adjust: p.adjust,
         transfer: p.transfer, mask: layer_mask(project, clip, transform, at.k),
         shape_masks: if whole { nz.model.Masks { list: [] } } else { transform.masks.clone() }
-        matte: p.matte, key: p.key, effects: p.effects, color: p.color, vector: p.vector,
+        matte: p.matte, key: p.key, effects: p.effects, color: p.color, vector: p.vector, fields: p.fields,
     }
     // Under the picture, a shadow would darken the track below wherever the key took the screen out, or around an object.
     if (layer.key is .Some(_) && layer.matte is .None) || unfilled(layer) {
@@ -94,6 +101,77 @@ priv fn Renderer.graphic(mut r: Renderer, project: nz.model.Project, clip: nz.mo
     let fits = (r.max_texture_dimension() - 1).to_f32() / std.f32.max(std.f32.max(size.0, size.1), 1.0)
     let .Some(drawn) = nz.graphics.picture(project, clip, at.t_us, std.f32.min(raster_scale(at.k * scale), fits)) else { return .None }
     .Some(Pictured { image: .Some(r.pictures.keep(nz.engine.pictures.Held.drawn(move drawn))) })
+}
+
+/// The colour fields of a graphic, whose pictures this renderer then keeps.
+priv fn Renderer.fields_of(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, at: Moment) -> Option<Pictured> needs { Rendering } {
+    let .Some(f) = nz.graphics.fields_at(project, clip, at.t_us, at.k) else { return .None }
+    let (over, ink): (Option<(nz.engine.pictures.Shown, [f32; 4])>, Option<(nz.engine.pictures.Shown, [f32; 4])>) = (.None, .None)
+    if f.over is .Some(things) { over = .Some((r.pictures.keep(nz.engine.pictures.Held.drawn(things.share())), f.over_at)) }
+    if f.ink is .Some(words) { ink = .Some((r.pictures.keep(nz.engine.pictures.Held.drawn(words.share())), f.ink_at)) }
+    let fields = nz.engine.gpu.Fields {
+        canvas: f.canvas, seconds: f.seconds, fields: f.fields.clone(), video: f.video, room: f.room, overhang: f.overhang, close: f.close, faceless: f.faceless,
+        dim: f.dim, shade: f.shade, texture: f.texture, apart: f.apart, footage: .None, over, ink, ground: .None,
+    }
+    nz.graphics.fields.Frame.close(move f)
+    .Some(Pictured { image: .None, fields: .Some(fields) })
+}
+
+/// Long side of the footage in the texture of colour fields.
+priv const GROUND_SIZE: f32 = 240.0
+
+/// The picture of the main footage, small, blurred and upright, for the texture of colour fields, and the corners of the
+/// footage on the output. `outline` is that of the speaker, whom the texture leaves out: their head would show in the fields
+/// as a ghost.
+fn Renderer.ground(mut r: Renderer, project: nz.model.Project, soft: u64, outline: Option<nz.engine.pictures.Shown>, at: Moment, mut used: Vec<(u64, u64)>) -> Option<(nz.engine.pictures.Shown, [[f32; 2]; 4])> needs { Rendering } fails { nz.engine.Error } {
+    let .Some(main) = main_track(project) else { return .None }
+    let shown = visible_clips(main, at.t_us)
+    if shown.is_empty() { return .None }
+    let .Some(asset) = project.clip_asset(shown[0]) else { return .None }
+    let clip = shown[0].to_owned()
+    clip.edit_media { mut m =>
+        m.background = .None
+        m.cutout = .None
+    }
+    let .Some(layer) = r.layer_for(project, VisibleClip { clip, transition: .None }, at)? else { return .None }
+    let .Some(image) = layer.image else { return .None }
+    let key = (image.id, std.u64.MAX - soft - (if outline is .Some(_) { 8 } else { 0 }))
+    used.push(key)
+    if r.blurred.lookup(key) is .Some(made) { return .Some((made, layer.corners)) }
+    let how = Blur { size: GROUND_SIZE, radius: soft, samples: 2 }
+    let small: Option<Option<nz.gpu.Image>> = r.pictures.with(image, { whole =>
+        if outline is .Some(person) {
+            r.pictures.with(person, { matte => without_speaker(shrink_blur(whole, .Some(matte), how), whole, matte) })
+        } else {
+            .Some(shrink_blur(whole, .None, how))
+        }
+    })
+    let .Some(.Some(found)) = small else { return .None }
+    let (data, width, height) = nz.engine.media.orient(found.data, found.width, found.height, asset)
+    let made = r.pictures.keep(nz.engine.pictures.Held.new(nz.gpu.Image { width, height, data }, .Sdr))
+    r.blurred.insert(key, made)
+    .Some((made, layer.corners))
+}
+
+/// The person of the main footage cut out of it, to draw again over a graphic they stand in front of; `.None` during a
+/// transition, where nobody was found, and while their outline is not made, when the renderer may. What only looks at the
+/// timeline, such as the search for covered faces, reads no outlines and waits for none.
+fn Renderer.person_in_front(mut r: Renderer, project: nz.model.Project, held: bool, at: Moment) -> Option<nz.engine.gpu.Layer> needs { Rendering } fails { nz.engine.Error } {
+    if r.prepared.len_linear() == 0 { return .None }
+    let .Some(main) = main_track(project) else { return .None }
+    let shown = visible_clips(main, at.t_us)
+    if shown.len() != 1 { return .None }
+    let clip = shown[0].to_owned()
+    let .Media(m) = shown[0].content else { return .None }
+    let keyed = nz.engine.key.Key.of(m.chroma_key) is .Some(_)
+    if !keyed { clip.edit_media { mut own => own.background = .Color { color: "#00000000" } } }
+    r.in_front = m.cutout is .Object { remove, .. } && remove && !keyed
+    r.holding = held
+    let found = try r.layer_for(project, VisibleClip { clip, transition: .None }, at)
+    r.holding = false
+    r.in_front = false
+    let .Some(layer) = found? else { return .None }
+    if layer.matte is .None && layer.key is .None { .None } else { .Some(layer) }
 }
 
 /// How a file is read for a clip at a moment.

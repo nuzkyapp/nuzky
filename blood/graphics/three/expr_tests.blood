@@ -1,0 +1,29 @@
+namespace nz.graphics.three.expr
+
+priv fn at(text: str, t: f64) -> f64 fails { nz.model.Error } {
+    let cues = nz.serde.Sorted.new<f64>()
+    cues.insert("price", 2.0)
+    Expr.parse(text, cues)?.eval(Vars { t, end: 5.0, i: 3.0, n: 10.0 })
+}
+
+test "expressions follow the usual rules" {
+    let cases: Vec<(str, f64, f64)> = [
+        ("1 + 2 * 3", 0.0, 7.0), ("-(2 - 5) * 2 ** 2", 0.0, 12.0), ("i < 5 ? 10 : 20", 0.0, 10.0)
+        ("i > 5 ? 10 : i == 3 ? 30 : 40", 0.0, 30.0), ("clamp(t)", 7.0, 1.0), ("mix(1, 3, 0.5) + end", 0.0, 7.0), ("1 / 0", 0.0, 0.0)
+        ("Math.sin(0) + 1e-1", 0.0, 0.1), ("[4, 9, 2+1, 7][i] * 2", 0.0, 14.0), ("[4, 9][i]", 0.0, 9.0)
+    ]
+    for c in cases { std.test.assert_msg(at(c.0, c.1)? == c.2, c.0) }
+}
+
+test "eases start at their cue" {
+    assert at("out(price, 0.5)", 1.9)? == 0.0
+    assert at("out(price - 1, 0.5)", 1.5)? == 1.0
+    assert at("spring(price, 1)", 2.3)? > 0.5
+}
+
+test "a broken expression is refused" {
+    let cues = nz.serde.Sorted.new<f64>()
+    let deep = "${"(".repeat(500)}1${")".repeat(500)}"
+    let long = std.text.join(Vec.filled<str>(400, "i"), "+")
+    for text in ["1 2", "sin(1, 2)", "pow(2)", deep, long] { assert (try Expr.parse(text, cues)) is .Err(_) }
+}

@@ -1,0 +1,338 @@
+namespace nz.graphics.three
+
+@derive(Copy, Eq, Hash) priv struct BatchKey { layer: Layering, mesh: u64, picture: u32, shader: u32, shadow: bool }
+
+/// The instances of one body in one look.
+priv struct Gathered { key: BatchKey, body: Body, list: Vec<Instance> }
+
+/// What a frame holds so far.
+priv struct Gather {
+    batches: Vec<Gathered> = []
+    places: Map<BatchKey, u64> = Map.new()
+    total: u64 = 0
+    marks: Vec<Mark> = []
+    low: [f32; 3] = [std.f32.MAX; 3]
+    high: [f32; 3] = [std.f32.MIN; 3]
+    visits: u64 = 0
+    triangles: u64 = 0
+    /// The scene asked for more than one frame may hold; the rest of it is left out.
+    over: bool = false
+    /// Surfaces made for this frame alone.
+    fleeting: Vec<nz.graphics.three.mesh.Mesh> = []
+}
+
+/// Whether a body of so many triangles still fits the frame.
+fn Gather.takes(mut g: Gather, triangles: u64) -> bool {
+    g.over = g.over || g.total >= MAX_INSTANCES || g.triangles + triangles > MAX_TRIANGLES
+    !g.over
+}
+
+fn Gather.add(mut g: Gather, key: BatchKey, body: Body, i: Instance) {
+    g.total += 1
+    if !g.batches.is_empty() {
+        let last = g.batches.len() - 1
+        if g.batches[last].key == key { return g.batches[last].list.push(i) }
+    }
+    if g.places.lookup(key) is .Some(at) { return g.batches[at].list.push(i) }
+    g.places.insert(key, g.batches.len())
+    g.batches.push(Gathered { key, body, list: [i] })
+}
+
+/// Where an object's container is when the shutter opens and when it closes, and what its expressions read then.
+@derive(Copy) priv struct Moment { opens: [[f32; 4]; 3], closes: [[f32; 4]; 3], now: nz.graphics.three.expr.Vars, then: nz.graphics.three.expr.Vars }
+
+priv fn of_copy(o: Object, v: nz.graphics.three.expr.Vars, i: u64) -> nz.graphics.three.expr.Vars {
+    let out = nz.graphics.three.expr.Vars { parent: v.i, ..v }
+    if o.count > 1 {
+        out.i = i.to_f64()
+        out.n = o.count.to_f64()
+    }
+    if o.vary is .Some(vary) {
+        out.vary = vary
+        out.copy = i.to_f64()
+    }
+    if o.points is .Some(points) {
+        let (p, tile) = points[i]
+        out.point = [p[0].to_f64(), p[1].to_f64(), p[2].to_f64()]
+        out.tile = [tile[0].to_f64(), tile[1].to_f64()]
+    }
+    out
+}
+
+/// The letters of the line `key`, or those that never change.
+priv fn letters_of(text: Lettering, k: Kit, key: Option<u64>) -> view Vec<Letter> from { text, k } {
+    if key is .Some(named) && k.spelled.get_view(named) is .Some(found) { found } else { text.still }
+}
+
+priv fn moved(at: [f32; 2]) -> [[f32; 4]; 3] { [[1.0, 0.0, 0.0, at[0]], [0.0, 1.0, 0.0, at[1]], [0.0, 0.0, 1.0, 0.0]] }
+
+fn Object.gather(o: Object, within: Moment, mut fonts: nz.text.Fonts, mut k: Kit, mut g: Gather) needs { nz.graphics.Libraries } {
+    for i in 0..o.count {
+        g.visits += 1
+        g.over = g.over || g.visits > MAX_VISITS
+        if g.over { return }
+        let at = Moment { opens: still(), closes: still(), now: of_copy(o, within.now, i), then: of_copy(o, within.then, i) }
+        if o.shown is .Some(shown) && shown.at(at.now) == 0.0 { continue }
+        at.opens = compose(within.opens, o.motion.at(at.now))
+        at.closes = compose(within.closes, o.motion.at(at.then))
+        if o.look is .Some(look) {
+            at.opens = facing(at.opens, look.at(at.now))
+            at.closes = facing(at.closes, look.at(at.then))
+        }
+        let clear = !(o.kind is .Text(_)) && o.material.opacity.at(at.now) <= 0.002
+        if (flattened(at.opens) && flattened(at.closes)) || (clear && o.children.is_empty()) { continue }
+        o.show(mut at, i, clear, mut fonts, mut k, mut g)
+        for child in o.children { child.gather(at, mut fonts, mut k, mut g) }
+    }
+}
+
+/// Puts the copy `i` into the frame, without what it holds. A body is charged for before it is known to show, as making
+/// it is the work.
+fn Object.show(o: Object, mut at: Moment, i: u64, clear: bool, mut fonts: nz.text.Fonts, mut k: Kit, mut g: Gather) needs { nz.graphics.Libraries } {
+    let line: Option<u64> = .None
+    let made: Option<Body> = .None
+    if o.kind is .Text(text) {
+        line = text.spelled(at.now, mut fonts, mut k)
+        g.visits += 8 + letters_of(text, k, line).len()
+    }
+    if o.kind is .Varied(body) {
+        made = try body.at(at.now, true, mut k)
+        if made is .Some(b) { g.visits += b.indices / 300 }
+    }
+    if o.stand {
+        let low: f32 = match o.kind {
+            .Mesh(b) => b.low[1]
+            .Varied(_) => if made is .Some(b) { b.low[1] } else { 0.0 }
+            .Text(text) => lowest(letters_of(text, k, line))
+            .Box { size, .. } => -size.y.at(at.now) / 2.0
+            .Person(b) => b.low[1] / PERSON_ROOM
+            .Group | .Surface { .. } => 0.0
+        }
+        let up = moved([0.0, -low])
+        at.opens = compose(at.opens, up)
+        at.closes = compose(at.closes, up)
+    }
+    if clear { return }
+    match o.kind {
+        .Group => {}
+        .Person(b) => {
+            let k = 1.0 / PERSON_ROOM
+            let corners = nz.graphics.three.corners(at.opens, [b.low[0] * k, b.low[1] * k], [b.high[0] * k, b.high[1] * k, b.high[2] * k])
+            g.marks.push(Mark { name: o.name.clone(), person: true, corners, opacity: o.material.opacity.at(at.now) })
+            o.put(b, at, i, [0.0, 0.0, 0.0, 0.0], mut g)
+        }
+        .Mesh(b) => o.put(b, at, i, [0.0, 0.0, 0.0, 0.0], mut g)
+        .Varied(_) => { if made is .Some(b) { o.put(b, at, i, [0.0, 0.0, 0.0, 0.0], mut g) } }
+        .Box { corners, size, own } => {
+            let sides = size.at(at.now)
+            let deep = corners.high[2] * 2.0
+            let pull: [f32; 3] = [pulled(sides[0], own, own), pulled(sides[1], own, own), pulled(sides[2], deep, own)]
+            o.put(corners, at, i, [pull[0], pull[1], pull[2], 1.0], mut g)
+        }
+        .Surface { at: formula_at, cells } => {
+            if !g.takes(cells * cells * 2) { return }
+            let mesh = formula(formula_at, cells, at.now)
+            mesh.fleeting = true
+            let b = Body.of(mesh)
+            g.fleeting.push(move mesh)
+            o.put(b, at, i, [0.0, 0.0, 0.0, 0.0], mut g)
+        }
+        .Text(text) => o.put_letters(letters_of(text, k, line), at, i, mut g)
+    }
+}
+
+/// How far a corner of a box that is `own` wide goes out for a side of `side`; `most` bounds how far it goes in.
+priv fn pulled(side: f32, own: f32, most: f32) -> f32 { std.f32.max((std.f32.clamp(side, 0.0, 1000.0) - own) / 2.0, -most * 0.45) }
+
+priv fn lowest(letters: Vec<Letter>) -> f32 {
+    let low: f32 = 0.0
+    for l in letters { low = std.f32.min(low, l.at[1]) }
+    low
+}
+
+/// The front corners of a box in the scene.
+priv fn corners(at: [[f32; 4]; 3], low: [f32; 2], high: [f32; 3]) -> Vec<[f32; 3]> {
+    [apply(at, [low[0], low[1], high[2]]), apply(at, [high[0], low[1], high[2]]), apply(at, [high[0], high[1], high[2]]), apply(at, [low[0], high[1], high[2]])]
+}
+
+fn Object.put_letters(o: Object, letters: Vec<Letter>, at: Moment, i: u64, mut g: Gather) {
+    let mark = Mark { name: o.name.clone(), person: false, corners: [], opacity: o.material.opacity.at(at.now) }
+    for l in letters {
+        let (low, high) = (l.body.low, l.body.high)
+        for c in corners(at.opens, [low[0] + l.at[0], low[1] + l.at[1]], [high[0] + l.at[0], high[1] + l.at[1], high[2]]) { mark.corners.push(c) }
+    }
+    g.marks.push(mark)
+    for n in 0..letters.len() {
+        let l = letters[n]
+        let (count, parent) = (letters.len().to_f64(), i.to_f64())
+        let now = nz.graphics.three.expr.Vars { i: n.to_f64(), n: count, parent, ..at.now }
+        let then = nz.graphics.three.expr.Vars { i: n.to_f64(), n: count, parent, ..at.then }
+        let there = moved(l.at)
+        let (opens, closes) = (compose(at.opens, there), compose(at.closes, there))
+        if o.each is .Some(each) {
+            opens = compose(opens, each.at(now))
+            closes = compose(closes, each.at(then))
+        }
+        o.put(l.body, Moment { opens, closes, now, then }, l.color, [0.0, 0.0, 0.0, 0.0], mut g)
+    }
+}
+
+priv fn all_finite(m: [[f32; 4]; 3]) -> bool {
+    for r in 0..3u64 { for c in 0..4u64 { if !m[r][c].is_finite() { return false } } }
+    true
+}
+
+/// `c` as the copy these are the numbers of has it: a crowd in one shade reads as a stamp.
+priv fn shaded(c: [f32; 4], vars: nz.graphics.three.expr.Vars) -> [f32; 4] {
+    let light = 1.0 + own_shade(vars, 1.0) * 0.6
+    let warm = own_shade(vars, 2.0) * 0.3
+    [c[0] * light * (1.0 + warm), c[1] * light, c[2] * light * (1.0 - warm), c[3]]
+}
+
+priv fn own_shade(vars: nz.graphics.three.expr.Vars, which: f64) -> f32 {
+    (nz.graphics.three.expr.hash(vars.copy, which, 91.0) - 0.5).to_f32() * 2.0 * vars.vary.to_f32()
+}
+
+priv fn share(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+
+/// Adds the body `b` in the colour of the turn `i`.
+fn Object.put(o: Object, b: Body, at: Moment, i: u64, pull: [f32; 4], mut g: Gather) {
+    let m: view Material = o.material
+    let vars = at.now
+    let opacity = share(m.opacity.at(vars))
+    if opacity <= 0.002 || b.indices == 0 || (flattened(at.opens) && flattened(at.closes)) || !all_finite(at.opens) || !all_finite(at.closes) { return }
+    if !g.takes(b.indices / 3) { return }
+    g.triangles += b.indices / 3
+    let person = o.kind is .Person(_)
+    let base = shaded(turned(m.colors[i % m.colors.len()], m.turns, vars), vars)
+    let edge = if m.edge is .Some(own) { shaded(own, vars) } else { base }
+    let glass = share(m.glass.at(vars))
+    let made = Instance {
+        opens: at.opens, closes: at.closes, color: [base[0], base[1], base[2], opacity * base[3]]
+        edge: if person { m.keep ?? [2.0, 2.0, 2.0, 2.0] } else { [edge[0], edge[1], edge[2], std.f32.clamp(m.emissive.at(vars), 0.0, 50.0)] }
+        mat: [share(if person { m.light.at(vars) } else { m.metalness.at(vars) }), share(m.roughness.at(vars)), share(m.clearcoat.at(vars)), glass]
+        more: [m.grain, m.grain_size, vars.i.to_f32(), if person { 2.0 } else if m.picture > 0 { 1.0 } else { 0.0 }], pull
+    }
+    let (low, high) = (nz.graphics.three.mesh.sub(b.low, [pull[0], pull[1], pull[2]]), nz.graphics.three.mesh.add(b.high, [pull[0], pull[1], pull[2]]))
+    for corner in 0..8u64 {
+        let p = apply(at.opens, [if corner & 4 == 0 { low[0] } else { high[0] }, if corner & 2 == 0 { low[1] } else { high[1] }, if corner & 1 == 0 { low[2] } else { high[2] }])
+        g.low = nz.graphics.three.mesh.least(g.low, p)
+        g.high = nz.graphics.three.mesh.most(g.high, p)
+    }
+    let layer: Layering = if glass > 0.01 { .Glass } else if person || made.color[3] < 0.995 { .Clear } else { .Solid }
+    g.add(BatchKey { layer, mesh: b.id, picture: m.picture, shader: m.shader, shadow: o.shadow && opacity > 0.5 }, b, made)
+}
+
+priv fn rank(l: Layering) -> u64 { match l { .Solid => 0, .Glass => 1, .Clear => 2 } }
+
+/// The order batches are drawn in.
+priv fn drawn_before(names: Vec<str>, a: BatchKey, b: BatchKey) -> Ordering {
+    if a.layer != b.layer { return rank(a.layer).cmp(rank(b.layer)) }
+    if a.mesh != b.mesh { return a.mesh.cmp(b.mesh) }
+    if a.picture != b.picture {
+        if a.picture == 0 || b.picture == 0 { return a.picture.cmp(b.picture) }
+        return names[a.picture.to_u64() - 1].cmp(names[b.picture.to_u64() - 1])
+    }
+    if a.shader != b.shader { return a.shader.cmp(b.shader) }
+    (if a.shadow { 1u64 } else { 0u64 }).cmp(if b.shadow { 1 } else { 0 })
+}
+
+priv fn push_row(mut out: Vec<f32>, row: [f32; 4]) { for v in row { out.push(v) } }
+
+fn Instance.write(i: Instance, mut out: Vec<f32>) {
+    for row in i.opens { push_row(mut out, row) }
+    for row in i.closes { push_row(mut out, row) }
+    push_row(mut out, i.color)
+    push_row(mut out, i.edge)
+    push_row(mut out, i.mat)
+    push_row(mut out, i.more)
+    push_row(mut out, i.pull)
+}
+
+priv fn start_of(b: Built, t: f64) -> Moment {
+    let now = nz.graphics.three.expr.Vars { t, end: b.end, n: 1.0 }
+    Moment { opens: still(), closes: still(), now, then: nz.graphics.three.expr.Vars { t: t + SHUTTER, ..now } }
+}
+
+fn Built.eye(b: Built, v: nz.graphics.three.expr.Vars) -> Eye {
+    let c = b.camera
+    let (position, target) = (c.position.at(v), c.target.at(v))
+    let focus = if c.focus is .Some(f) { f.at(v) } else { nz.graphics.three.mesh.length(nz.graphics.three.mesh.sub(target, position)) }
+    Eye {
+        position, target, fov: std.f32.clamp(c.fov.at(v), 2.0, 120.0), roll: c.roll.at(v), focus: std.f32.max(focus, 0.1)
+        aperture: std.f32.clamp(c.aperture.at(v), 0.0, 5.0)
+    }
+}
+
+fn Lamp.at(l: Lamp, v: nz.graphics.three.expr.Vars) -> Light {
+    let k = std.f32.clamp(l.intensity.at(v), 0.0, 100.0)
+    let color = turned(l.color, l.turns, v)
+    Light {
+        kind: l.kind, position: l.position.at(v), target: l.target.at(v), color: [color[0] * k, color[1] * k, color[2] * k]
+        angle: std.f32.clamp(l.angle.at(v), 1.0, 150.0), soft: l.soft, haze: std.f32.clamp(l.haze.at(v), 0.0, 10.0), shadow: l.shadow
+    }
+}
+
+priv fn catcher(p: Option<Plane>, v: nz.graphics.three.expr.Vars, radius: f32) -> Option<Catcher> {
+    let .Some(plane) = p else { return .None }
+    let size = std.f32.clamp(plane.size ?? std.f32.max(radius * 3.0, VIEW * 1.5), 0.5, 500.0)
+    .Some(Catcher { at: plane.at.at(v), color: plane.color, strength: share(plane.strength.at(v)), size, roughness: plane.roughness })
+}
+
+/// The body `id`, kept or made for this frame.
+fn Gather.body(mut g: Gather, k: Kit, id: u64) -> Option<std.sync.Shared<nz.graphics.three.mesh.Mesh>> {
+    let at = g.fleeting.find_index({ m => m.id == id }) ?? return held(k, id)
+    let mesh = std.Vec.remove(mut g.fleeting, at) catch { std.NotFound { .. } => return .None }
+    .Some(std.sync.Shared.new(move mesh))
+}
+
+/// Hands the batches of a frame their bodies, in the order they are drawn, and lays their instances one after another.
+fn Gather.batches(mut g: Gather, k: Kit, b: Built, mut instances: Vec<f32>) -> Vec<Batch> {
+    let out = std.Vec.new_linear<Batch>()
+    let all = std.mem.take(mut g.batches)
+    all.sort_by { (x: Gathered, y: Gathered) -> Ordering => drawn_before(b.names, x.key, y.key) }
+    let first: u64 = 0
+    for one in mut all {
+        let key = one.key
+        if key.layer == .Clear { one.list.sort_by { (x: Instance, y: Instance) -> Ordering => nz.graphics.anim.order(x.opens[2][3].to_f64(), y.opens[2][3].to_f64()) } }
+        let .Some(body) = g.body(k, key.mesh) else { continue }
+        for i in one.list { i.write(mut instances) }
+        out.push_linear(move Batch {
+            body: one.body, mesh: move body, first: first.to_u32(), count: one.list.len().to_u32()
+            picture: if key.picture == 0 { .None } else { .Some(b.names[key.picture.to_u64() - 1].clone()) }
+            shader: if key.shader == 0 { .None } else { .Some(b.shaders[key.shader.to_u64() - 1].key) }, layer: key.layer, shadow: key.shadow
+        })
+        first += one.list.len()
+    }
+    move out
+}
+
+/// The scene `t` seconds in.
+fn Built.frame(b: Built, t: f64, mut fonts: nz.text.Fonts, mut k: Kit) -> Frame needs { nz.graphics.Libraries } {
+    let start = start_of(b, t)
+    let now = start.now
+    let g = Gather {}
+    begin_frame(mut k)
+    for o in b.objects { o.gather(start, mut fonts, mut k, mut g) }
+    let (centre, radius): ([f32; 3], f32) = ([0.0, 0.0, 0.0], 5.0)
+    if g.low[0] <= g.high[0] {
+        centre = nz.graphics.three.mesh.mul(nz.graphics.three.mesh.add(g.low, g.high), 0.5)
+        radius = std.f32.clamp(nz.graphics.three.mesh.length(nz.graphics.three.mesh.sub(g.high, g.low)) / 2.0, 0.5, 400.0)
+    }
+    let instances = Vec.with_capacity<f32>(g.total * INSTANCE_FLOATS)
+    let batches = g.batches(k, b, mut instances)
+    end_frame(mut k)
+    let background: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if b.background is .Some(own) {
+        let c = turned(own.color, b.background_turns, now)
+        background = [c[0], c[1], c[2], c[3] * share(own.opacity.at(now))]
+    }
+    Frame {
+        batches: move batches, instances, eyes: [b.eye(now), b.eye(start.then)], lights: [l.at(now) for l in b.lamps], env: b.env.clone()
+        env_intensity: std.f32.clamp(b.env_intensity.at(now), 0.0, 20.0), floor: catcher(b.floor, now, radius), wall: catcher(b.wall, now, radius)
+        background, dim: share(b.dim.at(now)), glow: std.f32.clamp(b.glow.at(now), 0.0, 4.0), vignette: b.vignette, opacity: share(b.opacity.at(now))
+        view: b.view, feather: b.feather, seconds: t.to_f32(), centre, radius, shaders: b.shaders.clone()
+        pictures: std.Vec.new_linear<nz.graphics.image.Loaded>(), overlay: .None, overlay_at: [0.0, 0.0, 0.0, 0.0], marks: std.mem.take(mut g.marks)
+        over: g.over, samples: 16, shadow_side: 2048, detail: 1.0
+    }
+}

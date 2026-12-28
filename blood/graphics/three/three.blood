@@ -1,0 +1,335 @@
+/// The 3D part of a motion graphic, a scene's `three`: bodies, extruded text, materials, lamps and a camera, written in
+/// the words of three.js as plain data. Numbers may be keyframes or expressions, so an agent can program motion, swarms and
+/// surfaces without a project ever holding code that runs. A frame is worked out here on the CPU and drawn by the
+/// compositor's own device, over the footage the scene mirrors and bends.
+namespace nz.graphics.three
+
+/// The shorter side of the view at depth 0 with the camera an agent gets when it sets none, in scene units.
+pub const VIEW: f32 = 10.0
+pub const MAX_LIGHTS: u64 = 6
+pub const MAX_BOXES: u64 = 6
+/// What a frame may hold: more is refused when the graphic is added.
+pub const MAX_INSTANCES: u64 = 20_000
+pub const MAX_TRIANGLES: u64 = 3_000_000
+/// Copies and letters looked at in one frame, those that show nothing and groups among them.
+priv const MAX_VISITS: u64 = 60_000
+/// How long the shutter stays open, in seconds: half a frame at 30 a second.
+priv const SHUTTER: f64 = 1.0 / 60.0
+
+/// The picture of the person cut out of the main footage, as a material names it.
+pub const PERSON: str = "@person"
+/// How much wider and higher than the frame that picture is.
+pub const PERSON_ROOM: f32 = 1.4
+
+priv fn still() -> [[f32; 4]; 3] { [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }
+
+priv fn compose(a: [[f32; 4]; 3], b: [[f32; 4]; 3]) -> [[f32; 4]; 3] {
+    let out: [[f32; 4]; 3] = [[0.0; 4]; 3]
+    for r in 0..3u64 {
+        for c in 0..4u64 { out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c] + (if c == 3 { a[r][3] } else { 0.0 }) }
+    }
+    out
+}
+
+priv fn apply(m: [[f32; 4]; 3], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3], m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3]
+        m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3]
+    ]
+}
+
+/// Moved, then turned about x, y and z in degrees as three.js does, then scaled.
+priv fn placed(position: [f32; 3], rotation: [f32; 3], scale: [f32; 3]) -> [[f32; 4]; 3] {
+    let (x, y, z) = (radians(rotation[0]), radians(rotation[1]), radians(rotation[2]))
+    let (sx, cx, sy, cy) = (std.f32.sin(x), std.f32.cos(x), std.f32.sin(y), std.f32.cos(y))
+    let (sz, cz) = (std.f32.sin(z), std.f32.cos(z))
+    [
+        [cy * cz * scale[0], -cy * sz * scale[1], sy * scale[2], position[0]]
+        [(cx * sz + sx * cz * sy) * scale[0], (cx * cz - sx * sz * sy) * scale[1], -sx * cy * scale[2], position[1]]
+        [(sx * sz - cx * cz * sy) * scale[0], (sx * cz + cx * sz * sy) * scale[1], cx * cy * scale[2], position[2]]
+    ]
+}
+
+/// Three numbers of a scene.
+struct Triple { x: nz.graphics.three.expr.Num, y: nz.graphics.three.expr.Num, z: nz.graphics.three.expr.Num }
+
+fn Triple.of(v: [f64; 3]) -> Triple {
+    Triple { x: nz.graphics.three.expr.Num.Const(v[0]), y: nz.graphics.three.expr.Num.Const(v[1]), z: nz.graphics.three.expr.Num.Const(v[2]) }
+}
+
+fn Triple.at(t: Triple, vars: nz.graphics.three.expr.Vars) -> [f32; 3] { [t.x.at(vars), t.y.at(vars), t.z.at(vars)] }
+
+struct Motion { position: Triple, rotation: Triple, scale: Triple }
+
+fn Motion.at(m: Motion, vars: nz.graphics.three.expr.Vars) -> [[f32; 4]; 3] { placed(m.position.at(vars), m.rotation.at(vars), m.scale.at(vars)) }
+
+/// A colour something turns to, and how far it has.
+struct Turn { to: [f32; 4], mix: nz.graphics.three.expr.Num }
+
+priv fn turned(from: [f32; 4], turn: Option<Turn>, vars: nz.graphics.three.expr.Vars) -> [f32; 4] {
+    let .Some(t) = turn else { return from }
+    let k = std.f32.clamp(t.mix.at(vars), 0.0, 1.0)
+    [from[0] + (t.to[0] - from[0]) * k, from[1] + (t.to[1] - from[1]) * k, from[2] + (t.to[2] - from[2]) * k, from[3] + (t.to[3] - from[3]) * k]
+}
+
+struct Material {
+    colors: Vec<[f32; 4]>
+    turns: Option<Turn>
+    light: nz.graphics.three.expr.Num
+    /// The part of the frame that stays whole around the person: left, top, right and bottom, 0..1.
+    keep: Option<[f32; 4]>
+    edge: Option<[f32; 4]>
+    metalness: nz.graphics.three.expr.Num
+    roughness: nz.graphics.three.expr.Num
+    emissive: nz.graphics.three.expr.Num
+    clearcoat: nz.graphics.three.expr.Num
+    glass: nz.graphics.three.expr.Num
+    opacity: nz.graphics.three.expr.Num
+    grain: f32
+    grain_size: f32
+    /// The place of its picture in `Built.names` and of its code in `Built.shaders`, both from 1 on; 0 for none.
+    picture: u32
+    shader: u32
+}
+
+/// A number a text shows, how much of it shows and how it is written.
+struct Counted { value: nz.graphics.three.expr.Num, shown: nz.graphics.three.expr.Num, format: nz.graphics.layout.NumFmt }
+
+struct Lettering {
+    id: u64
+    text: str
+    weight: u16
+    style: nz.graphics.text.TextStyle
+    size: f32
+    max_width: Option<f32>
+    depth: f32
+    bevel: f32
+    value: Option<Counted>
+    /// The line is as wide as this.
+    width: Option<f32>
+    /// The letters of a text without a value.
+    still: Vec<Letter> = []
+}
+
+enum Kind {
+    Group
+    /// A box of any size: one mesh of its corners, pulled apart in the shader.
+    Box { corners: Body, size: Triple, own: f32 }
+    Person(Body)
+    Mesh(Body)
+    /// A body whose measures differ between copies or change.
+    Varied(Measured)
+    Surface { at: Triple, cells: u64 }
+    Text(Lettering)
+}
+
+struct Object {
+    name: str
+    kind: Kind
+    count: u64
+    motion: Motion
+    each: Option<Motion>
+    material: Material
+    points: Option<Vec<([f32; 3], [f32; 2])>>
+    look: Option<Triple>
+    shown: Option<nz.graphics.three.expr.Num>
+    stand: bool
+    shadow: bool
+    /// How much the shades of its copies differ.
+    vary: Option<f64>
+    children: Vec<Object>
+}
+
+struct Camera {
+    position: Triple
+    target: Triple
+    fov: nz.graphics.three.expr.Num
+    roll: nz.graphics.three.expr.Num
+    focus: Option<nz.graphics.three.expr.Num>
+    aperture: nz.graphics.three.expr.Num
+}
+
+struct Lamp {
+    kind: LampKind
+    position: Triple
+    target: Triple
+    color: [f32; 4]
+    turns: Option<Turn>
+    intensity: nz.graphics.three.expr.Num
+    angle: nz.graphics.three.expr.Num
+    soft: f32
+    haze: nz.graphics.three.expr.Num
+    shadow: bool
+}
+
+@derive(Copy, Eq, Show) pub enum LampKind { Directional, Spot, Point }
+
+struct Plane { at: nz.graphics.three.expr.Num, color: Option<[f32; 4]>, strength: nz.graphics.three.expr.Num, size: Option<f32>, roughness: f32 }
+
+struct Background { color: [f32; 4], opacity: nz.graphics.three.expr.Num }
+
+/// The code of a material, a `fn surface(s: Surface) -> Surface`, and the number that names it.
+@derive(Eq) pub struct Shader { pub key: u64, pub source: str }
+
+/// A scene's `three`, checked, with its bodies made.
+pub struct Built {
+    priv camera: Camera
+    priv lamps: Vec<Lamp>
+    priv env: Env
+    priv env_intensity: nz.graphics.three.expr.Num
+    priv floor: Option<Plane>
+    priv wall: Option<Plane>
+    priv background: Option<Background>
+    priv background_turns: Option<Turn>
+    priv dim: nz.graphics.three.expr.Num
+    priv glow: nz.graphics.three.expr.Num
+    priv vignette: f32
+    priv opacity: nz.graphics.three.expr.Num
+    priv view: [f32; 4]
+    priv feather: f32
+    priv objects: Vec<Object>
+    priv end: f64
+    pub shaders: Vec<Shader>
+    /// The pictures its materials show, the person among them.
+    priv names: Vec<str>
+    /// The bodies it needs kept.
+    priv pins: Vec<u64>
+}
+
+pub struct Env {
+    pub top: [f32; 4]
+    pub side: [f32; 4]
+    pub bottom: [f32; 4]
+    /// Light along the edges of bodies, and its strength.
+    pub rim: [f32; 4]
+    pub footage: f32
+    pub shade: f32
+    pub boxes: Vec<SoftBox>
+}
+
+/// Half its width and height as seen from the scene are tangents.
+@derive(Copy, Eq) pub struct SoftBox { pub dir: [f32; 3], pub half: [f32; 2], pub color: [f32; 3] }
+
+/// A body in the scene when the shutter opens and when it closes, and what it looks like. `pull` is how far each corner of
+/// a box is pulled out, with 1 behind that.
+@derive(Copy) pub struct Instance {
+    pub opens: [[f32; 4]; 3]
+    pub closes: [[f32; 4]; 3]
+    pub color: [f32; 4]
+    pub edge: [f32; 4]
+    pub mat: [f32; 4]
+    pub more: [f32; 4]
+    pub pull: [f32; 4]
+}
+
+/// The numbers of an instance as the GPU reads them, in the order of its fields.
+pub const INSTANCE_FLOATS: u64 = 44
+
+pub linear struct Batch {
+    pub body: Body
+    pub mesh: std.sync.Shared<nz.graphics.three.mesh.Mesh>
+    pub first: u32
+    pub count: u32
+    pub picture: Option<str>
+    /// The key of its own code.
+    pub shader: Option<u64>
+    pub layer: Layering
+    pub shadow: bool
+}
+
+@derive(Copy, Eq, Hash, Show) pub enum Layering { Solid, Glass, Clear }
+
+@derive(Copy, Eq) pub struct Eye { pub position: [f32; 3], pub target: [f32; 3], pub fov: f32, pub roll: f32, pub focus: f32, pub aperture: f32 }
+
+@derive(Copy, Eq) pub struct Light {
+    pub kind: LampKind
+    pub position: [f32; 3]
+    pub target: [f32; 3]
+    pub color: [f32; 3]
+    /// Degrees across the whole cone.
+    pub angle: f32
+    pub soft: f32
+    pub haze: f32
+    pub shadow: bool
+}
+
+/// A floor or a wall that takes shadows.
+@derive(Copy, Eq) pub struct Catcher { pub at: f32, pub color: Option<[f32; 4]>, pub strength: f32, pub size: f32, pub roughness: f32 }
+
+/// Something of the scene that has to be seen: words, or the person.
+pub struct Mark { pub name: str, pub person: bool, pub corners: Vec<[f32; 3]>, pub opacity: f32 }
+
+/// One moment of a 3D scene, ready to draw. `Frame.close` lets go of it.
+pub linear struct Frame {
+    pub batches: Vec<Batch>
+    /// `INSTANCE_FLOATS` for each instance.
+    pub instances: Vec<f32>
+    /// When the shutter opens and when it closes.
+    pub eyes: [Eye; 2]
+    pub lights: Vec<Light>
+    pub env: Env
+    pub env_intensity: f32
+    pub floor: Option<Catcher>
+    pub wall: Option<Catcher>
+    pub background: [f32; 4]
+    pub dim: f32
+    pub glow: f32
+    /// How much the corners of a scene with a background of its own darken.
+    pub vignette: f32
+    pub opacity: f32
+    pub view: [f32; 4]
+    pub feather: f32
+    pub seconds: f32
+    pub centre: [f32; 3]
+    pub radius: f32
+    pub shaders: Vec<Shader>
+    pub pictures: Vec<nz.graphics.image.Loaded>
+    /// The scene's 2D picture and its place in the layer: left, top, width and height, 0..1.
+    pub overlay: Option<nz.graphics.Drawn>
+    pub overlay_at: [f32; 4]
+    /// Each text and the person, by id or words, with the box around it in the scene.
+    pub marks: Vec<Mark>
+    /// Some of the scene is left out: it asked for more than a frame may hold.
+    pub over: bool
+    /// Pictures averaged for this frame.
+    pub samples: u32
+    /// Pixels along a side of its shadow maps.
+    pub shadow_side: u32
+    /// The share of the view's sides it is drawn at; the layer shows it at full size.
+    pub detail: f32
+}
+
+pub fn Frame.close(move f: Frame) {
+    let Frame { batches, pictures, overlay, .. } = move f
+    std.Vec.drain_with(move batches) { move b =>
+        let Batch { mesh, .. } = move b
+        std.sync.Shared.release(move mesh)
+    }
+    std.Vec.drain_with(move pictures) { move p => nz.graphics.image.Loaded.close(move p) }
+    if move overlay is .Some(d) { nz.graphics.Drawn.close(move d) }
+}
+
+pub fn Frame.count(f: Frame) -> u64 { f.instances.len() / INSTANCE_FLOATS }
+
+/// Whether any of its bodies shows a picture.
+fn Frame.shows_pictures(f: Frame) -> bool { f.batches.find_index({ b => b.picture.is_some() }).is_some() }
+
+/// Whether nothing drawn at `m` has a size.
+priv fn flattened(m: [[f32; 4]; 3]) -> bool {
+    let most: f32 = 0.0
+    for c in 0..3u64 { most = std.f32.max(most, m[0][c].abs() + m[1][c].abs() + m[2][c].abs()) }
+    most < 1e-4
+}
+
+/// `m` turned so its front, z, points at `to`, as large as it was.
+priv fn facing(m: [[f32; 4]; 3], to: [f32; 3]) -> [[f32; 4]; 3] {
+    let at: [f32; 3] = [m[0][3], m[1][3], m[2][3]]
+    let ahead = nz.graphics.three.mesh.unit(nz.graphics.three.mesh.sub(to, at))
+    let right = nz.graphics.three.mesh.unit(nz.graphics.three.mesh.cross(if ahead[1].abs() < 0.98 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, -1.0] }, ahead))
+    let up = nz.graphics.three.mesh.cross(ahead, right)
+    let size: [f32; 3] = [0.0, 0.0, 0.0]
+    for c in 0..3u64 { size[c] = nz.graphics.three.mesh.length([m[0][c], m[1][c], m[2][c]]) }
+    let out: [[f32; 4]; 3] = [[0.0; 4]; 3]
+    for r in 0..3u64 { out[r] = [right[r] * size[0], up[r] * size[1], ahead[r] * size[2], at[r]] }
+    out
+}

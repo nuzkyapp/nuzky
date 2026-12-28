@@ -1,0 +1,401 @@
+namespace nz.graphics.three.spec
+
+priv fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
+
+priv fn text(v: nz.serde.Value) -> Option<str> fails { nz.model.Error } { nz.graphics.scene.some_text(v)? }
+priv fn float(v: nz.serde.Value) -> Option<f32> fails { nz.model.Error } { nz.graphics.scene.some_float(v)? }
+priv fn flag(v: nz.serde.Value) -> Option<bool> fails { nz.model.Error } { nz.graphics.scene.some_flag(v)? }
+priv fn count(v: nz.serde.Value) -> Option<u64> fails { nz.model.Error } { nz.graphics.scene.some_whole(v, std.u64.MAX, "usize")? }
+priv fn num(v: nz.serde.Value) -> Option<nz.graphics.three.expr.NumSpec> fails { nz.model.Error } { nz.graphics.three.expr.NumSpec.some(v)? }
+
+/// `e` in the words of a 3D scene, where numbers may be expressions.
+priv fn said(e: str) -> str {
+    if e.contains("untagged enum") { return "write a number, keyframes [{\"at\":…,\"value\":…}] or an expression in quotes" }
+    if e.contains("invalid type: string") && e.contains("f32") { return "takes a plain number here, no expression" }
+    e.clone()
+}
+
+/// The error of the field `key` under `path`.
+priv fn blamed(path: str, key: str, e: nz.model.Error) -> nz.model.Error {
+    let why = said(e.message)
+    if why.starts_with("unknown field") { bad("$path: $why") } else { bad("$path.$key: $why") }
+}
+
+/// Whether `name` is another way to write the field after it in `names`.
+priv fn is_alias(name: str, names: [str]) -> bool {
+    if name == "pos" || name == "rot" { return true }
+    if name != "lookAt" { return false }
+    for other in names { if other == "target" { return true } }
+    false
+}
+
+/// The fields of `v`, which may stand as a list of their values.
+priv fn fields(v: nz.serde.Value, what: str, names: [str], needed: u64) -> nz.serde.Sorted<nz.serde.Value> fails { nz.model.Error } {
+    let own: Vec<str> = [n.clone() for n in names if !is_alias(n, names)]
+    nz.graphics.scene.fields_of(v, what, own, needed)?
+}
+
+/// A field written under both of its names.
+priv fn once(m: nz.serde.Sorted<nz.serde.Value>, names: [str]) fails { nz.model.Error } {
+    for i in 0..names.len {
+        if is_alias(names[i], names) && m.find(names[i]).is_some() && m.find(names[i + 1]).is_some() { fail bad("duplicate field `${names[i + 1]}`") }
+    }
+}
+
+/// The fields of the spec at `path`; its own errors name the path.
+priv fn fields_at(v: nz.serde.Value, path: str, what: str, names: [str]) -> nz.serde.Sorted<nz.serde.Value> fails { nz.model.Error } {
+    if v.is_null() { return nz.serde.Sorted.new<nz.serde.Value>() }
+    match try fields(v, what, names, 0) { .Ok(m) => m, .Err(e) => fail bad("$path: ${said(e.message)}") }
+}
+
+priv fn once_at(m: nz.serde.Sorted<nz.serde.Value>, path: str, names: [str]) fails { nz.model.Error } {
+    match try once(m, names) { .Ok(_) => {}, .Err(e) => fail bad("$path: ${e.message}") }
+}
+
+priv fn nums(v: nz.serde.Value) -> Vec<nz.graphics.three.expr.NumSpec> fails { nz.model.Error } {
+    let out: Vec<nz.graphics.three.expr.NumSpec> = []
+    for item in nz.graphics.scene.items(v)? { out.push(nz.graphics.three.expr.NumSpec.read(item)?) }
+    out
+}
+
+priv fn sides(v: nz.serde.Value) -> Option<Sides> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    let each: Option<Vec<nz.graphics.three.expr.NumSpec>> = try nums(v)
+    if move each is .Some(all) { return .Some(Sides.Each(move all)) }
+    match try nz.graphics.three.expr.NumSpec.read(v) { .Ok(one) => .Some(Sides.One(one)), .Err(_) => fail nz.graphics.scene.no_variant("Sides") }
+}
+
+priv fn rim(v: nz.serde.Value) -> Option<Rim> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    if v is .Text(color) { return .Some(Rim.Color(color.clone())) }
+    match try nz.graphics.scene.float(v) { .Ok(x) => .Some(Rim.Strength(x)), .Err(_) => fail nz.graphics.scene.no_variant("Rim") }
+}
+
+priv fn front(v: nz.serde.Value) -> Option<Front> fails { nz.model.Error } {
+    let named: str = match v {
+        .Null => return .None
+        .Text(name) => name.clone()
+        .Object(m) => {
+            if m.keys.len() != 1 { fail bad("invalid value: map, expected map with a single key") }
+            if !m.values[0].is_null() { fail nz.graphics.scene.wrong(m.values[0], "unit") }
+            m.keys[0].clone()
+        }
+        _ => fail nz.graphics.scene.wrong(v, "string or map")
+    }
+    if named != "person" { fail bad("unknown variant `$named`, expected `person`") }
+    .Some(.Person)
+}
+
+priv fn plane(v: nz.serde.Value) -> Option<PlaneSpec> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    let at: Option<nz.graphics.three.expr.NumSpec> = try nz.graphics.three.expr.NumSpec.read(v)
+    if move at is .Some(at) { return .Some(PlaneSpec { at }) }
+    match try plane_fields(v) { .Ok(p) => .Some(p), .Err(_) => fail nz.graphics.scene.no_variant("PlaneSpec") }
+}
+
+priv fn plane_fields(v: nz.serde.Value) -> PlaneSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["at", "color", "shadow", "size", "roughness"]
+    let m = fields(v, "PlaneFull", names, 1)?
+    let .Some(at) = m.get("at") else { fail nz.graphics.scene.missing("at") }
+    let p = PlaneSpec { at: nz.graphics.three.expr.NumSpec.read(at)? }
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "at" => {}
+            "color" => { p.color = text(held)? }
+            "shadow" => { p.shadow = num(held)? }
+            "size" => { p.size = float(held)? }
+            "roughness" => { p.roughness = float(held)? }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    p
+}
+
+priv fn softbox(v: nz.serde.Value) -> BoxSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["position", "size", "color", "intensity"]
+    let m = fields(v, "BoxSpec", names, 2)?
+    let b = BoxSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "position" => {
+                let p = nz.graphics.scene.numbers(held, 3)?
+                b.position = [p[0], p[1], p[2]]
+            }
+            "size" => { b.size = nz.graphics.scene.pair(held)? }
+            "color" => { b.color = text(held)? }
+            "intensity" => { b.intensity = float(held)? }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    for name in ["position", "size"] { if m.find(name).is_none() { fail nz.graphics.scene.missing(name) } }
+    b
+}
+
+priv fn motion(v: nz.serde.Value) -> Option<MotionSpec> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    let names: Vec<str> = ["pos", "position", "rot", "rotation", "scale"]
+    let m = fields(v, "MotionSpec", names, 0)?
+    let out = MotionSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "pos" | "position" => { out.position = sides(held)? }
+            "rot" | "rotation" => { out.rotation = sides(held)? }
+            "scale" => { out.scale = sides(held)? }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    once(m, names)?
+    .Some(out)
+}
+
+priv fn points(v: nz.serde.Value) -> Option<Points> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    let names: Vec<str> = ["tiles", "rows", "columns", "gap", "uneven", "text", "d", "size", "font", "weight"]
+    let m = fields(v, "Points", names, 0)?
+    let p = Points {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "tiles" => { p.tiles = nz.graphics.scene.some_pair(held)? }
+            "rows" => { p.rows = count(held)? }
+            "columns" => { p.columns = count(held)? }
+            "gap" => { p.gap = float(held)? }
+            "uneven" => { p.uneven = float(held)? }
+            "text" => { p.text = text(held)? }
+            "d" => { p.d = text(held)? }
+            "size" => { p.size = float(held)? }
+            "font" => { p.font = text(held)? }
+            "weight" => { p.weight = nz.graphics.scene.some_u16(held)? }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    .Some(p)
+}
+
+priv fn some_four(v: nz.serde.Value) -> Option<[f32; 4]> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(nz.graphics.scene.four(v)?) } }
+
+priv fn values(v: nz.serde.Value) -> Vec<nz.serde.Value> fails { nz.model.Error } { nz.graphics.scene.items(v)?.to_owned() }
+
+pub fn ThreeSpec.read(v: nz.serde.Value) -> ThreeSpec fails { nz.model.Error } {
+    let names: Vec<str> = [
+        "camera", "lights", "env", "objects", "floor", "wall", "background", "backgroundTo", "backgroundMix", "backgroundOpacity", "dim", "glow"
+        "vignette", "opacity", "view", "front", "feather"
+    ]
+    let m = fields_at(v, "three", "ThreeSpec", names)?
+    let s = ThreeSpec {}
+    for i in 0..m.len() {
+        match try s.set(m.keys[i], m.values[i], names) { .Ok(_) => {}, .Err(e) => fail blamed("three", m.keys[i], e) }
+    }
+    s
+}
+
+fn ThreeSpec.set(mut s: ThreeSpec, key: str, held: nz.serde.Value, names: [str]) fails { nz.model.Error } {
+    match key {
+        "camera" => { s.camera = held.clone() }
+        "lights" => { s.lights = if held.is_null() { .None } else { .Some(values(held)?) } }
+        "env" => { s.env = held.clone() }
+        "objects" => { s.objects = values(held)? }
+        "floor" => { s.floor = plane(held)? }
+        "wall" => { s.wall = plane(held)? }
+        "background" => { s.background = text(held)? }
+        "backgroundTo" => { s.background_to = text(held)? }
+        "backgroundMix" => { s.background_mix = num(held)? }
+        "backgroundOpacity" => { s.background_opacity = num(held)? }
+        "dim" => { s.dim = num(held)? }
+        "glow" => { s.glow = num(held)? }
+        "vignette" => { s.vignette = float(held)? }
+        "opacity" => { s.opacity = num(held)? }
+        "view" => { s.view = some_four(held)? }
+        "front" => { s.front = front(held)? }
+        "feather" => { s.feather = float(held)? }
+        other => fail nz.graphics.scene.unknown_field(other, names)
+    }
+}
+
+pub fn CameraSpec.read(v: nz.serde.Value, path: str) -> CameraSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["pos", "position", "lookAt", "target", "fov", "roll", "focus", "aperture"]
+    let m = fields_at(v, path, "CameraSpec", names)?
+    let c = CameraSpec {}
+    for i in 0..m.len() {
+        match try c.set(m.keys[i], m.values[i], names) { .Ok(_) => {}, .Err(e) => fail blamed(path, m.keys[i], e) }
+    }
+    once_at(m, path, names)?
+    c
+}
+
+fn CameraSpec.set(mut c: CameraSpec, key: str, held: nz.serde.Value, names: [str]) fails { nz.model.Error } {
+    match key {
+        "pos" | "position" => { c.position = sides(held)? }
+        "lookAt" | "target" => { c.target = sides(held)? }
+        "fov" => { c.fov = num(held)? }
+        "roll" => { c.roll = num(held)? }
+        "focus" => { c.focus = num(held)? }
+        "aperture" => { c.aperture = num(held)? }
+        other => fail nz.graphics.scene.unknown_field(other, names)
+    }
+}
+
+pub fn LightSpec.read(v: nz.serde.Value, path: str) -> LightSpec fails { nz.model.Error } {
+    let names: Vec<str> = [
+        "type", "id", "pos", "position", "lookAt", "target", "color", "colorTo", "colorMix", "intensity", "angle", "soft", "haze", "shadow"
+    ]
+    let m = fields_at(v, path, "LightSpec", names)?
+    let l = LightSpec {}
+    for i in 0..m.len() {
+        match try l.set(m.keys[i], m.values[i], names) { .Ok(_) => {}, .Err(e) => fail blamed(path, m.keys[i], e) }
+    }
+    once_at(m, path, names)?
+    l
+}
+
+fn LightSpec.set(mut l: LightSpec, key: str, held: nz.serde.Value, names: [str]) fails { nz.model.Error } {
+    match key {
+        "type" => { l.kind = nz.graphics.scene.text(held)? }
+        "id" => { l.id = text(held)? }
+        "pos" | "position" => { l.position = sides(held)? }
+        "lookAt" | "target" => { l.target = sides(held)? }
+        "color" => { l.color = text(held)? }
+        "colorTo" => { l.color_to = text(held)? }
+        "colorMix" => { l.color_mix = num(held)? }
+        "intensity" => { l.intensity = num(held)? }
+        "angle" => { l.angle = num(held)? }
+        "soft" => { l.soft = float(held)? }
+        "haze" => { l.haze = num(held)? }
+        "shadow" => { l.shadow = flag(held)? }
+        other => fail nz.graphics.scene.unknown_field(other, names)
+    }
+}
+
+pub fn EnvSpec.read(v: nz.serde.Value, path: str) -> EnvSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["top", "side", "bottom", "rim", "rimIntensity", "intensity", "footage", "shade", "boxes"]
+    let m = fields_at(v, path, "EnvSpec", names)?
+    let e = EnvSpec {}
+    for i in 0..m.len() {
+        match try e.set(m.keys[i], m.values[i], names) { .Ok(_) => {}, .Err(why) => fail blamed(path, m.keys[i], why) }
+    }
+    e
+}
+
+fn EnvSpec.set(mut e: EnvSpec, key: str, held: nz.serde.Value, names: [str]) fails { nz.model.Error } {
+    match key {
+        "top" => { e.top = text(held)? }
+        "side" => { e.side = text(held)? }
+        "bottom" => { e.bottom = text(held)? }
+        "rim" => { e.rim = rim(held)? }
+        "rimIntensity" => { e.rim_intensity = float(held)? }
+        "intensity" => { e.intensity = num(held)? }
+        "footage" => { e.footage = float(held)? }
+        "shade" => { e.shade = float(held)? }
+        "boxes" => {
+            if held.is_null() { return }
+            let boxes: Vec<BoxSpec> = []
+            for one in nz.graphics.scene.items(held)? { boxes.push(softbox(one)?) }
+            e.boxes = .Some(boxes)
+        }
+        other => fail nz.graphics.scene.unknown_field(other, names)
+    }
+}
+
+priv fn object_names() -> Vec<str> {
+    [
+        "type", "id", "pos", "position", "rot", "rotation", "scale", "lookAt", "count", "if", "each", "points", "stand", "shadow", "vary"
+        "children", "text", "value", "countUp", "decimals", "separator", "prefix", "suffix", "font", "weight", "align", "tracking", "lineHeight"
+        "maxWidth", "width", "light", "keep", "size", "depth", "bevel", "radius", "radiusTop", "height", "tube", "d", "path", "closed", "surface"
+        "cells", "color", "colors", "colorTo", "colorMix", "sideColor", "metalness", "roughness", "emissive", "clearcoat", "glass", "opacity"
+        "grain", "grainSize", "map", "shader"
+    ]
+}
+
+pub fn ObjectSpec.read(v: nz.serde.Value, path: str) -> ObjectSpec fails { nz.model.Error } {
+    let names = object_names()
+    let m = fields_at(v, path, "ObjectSpec", names)?
+    let o = ObjectSpec {}
+    for i in 0..m.len() {
+        match try o.set(m.keys[i], m.values[i], names) { .Ok(_) => {}, .Err(e) => fail blamed(path, m.keys[i], e) }
+    }
+    once_at(m, path, names)?
+    o
+}
+
+fn ObjectSpec.set(mut o: ObjectSpec, key: str, held: nz.serde.Value, names: [str]) fails { nz.model.Error } {
+    match key {
+        "type" => { o.kind = nz.graphics.scene.text(held)? }
+        "id" => { o.id = text(held)? }
+        "pos" | "position" => { o.motion.position = sides(held)? }
+        "rot" | "rotation" => { o.motion.rotation = sides(held)? }
+        "scale" => { o.motion.scale = sides(held)? }
+        "lookAt" => { o.look_at = sides(held)? }
+        "count" => { o.count = count(held)? }
+        "if" => { o.shown = num(held)? }
+        "each" => { o.each = motion(held)? }
+        "points" => { o.points = points(held)? }
+        "stand" => { o.stand = flag(held)? }
+        "shadow" => { o.shadow = flag(held)? }
+        "vary" => { o.vary = nz.graphics.scene.some_double(held)? }
+        "children" => { o.children = values(held)? }
+        "text" => { o.text = text(held)? }
+        "value" => { o.value = num(held)? }
+        "countUp" => { o.count_up = num(held)? }
+        "decimals" => { o.decimals = nz.graphics.scene.some_u32(held)? }
+        "separator" => { o.separator = text(held)? }
+        "prefix" => { o.prefix = text(held)? }
+        "suffix" => { o.suffix = text(held)? }
+        "font" => { o.font = text(held)? }
+        "weight" => { o.weight = nz.graphics.scene.some_u16(held)? }
+        "align" => { o.align = text(held)? }
+        "tracking" => { o.tracking = float(held)? }
+        "lineHeight" => { o.line_height = float(held)? }
+        "maxWidth" => { o.max_width = float(held)? }
+        "width" => { o.width = float(held)? }
+        "light" => { o.light = num(held)? }
+        "keep" => { o.keep = some_four(held)? }
+        "color" => { o.color = text(held)? }
+        "colors" => {
+            if held.is_null() { return }
+            let colors: Vec<str> = []
+            for c in nz.graphics.scene.items(held)? { colors.push(nz.graphics.scene.text(c)?) }
+            o.colors = .Some(colors)
+        }
+        "colorTo" => { o.color_to = text(held)? }
+        "colorMix" => { o.color_mix = num(held)? }
+        "sideColor" => { o.side_color = text(held)? }
+        "metalness" => { o.metalness = num(held)? }
+        "roughness" => { o.roughness = num(held)? }
+        "emissive" => { o.emissive = num(held)? }
+        "clearcoat" => { o.clearcoat = num(held)? }
+        "glass" => { o.glass = num(held)? }
+        "opacity" => { o.opacity = num(held)? }
+        "grain" => { o.grain = float(held)? }
+        "grainSize" => { o.grain_size = float(held)? }
+        "map" => { o.map = text(held)? }
+        "shader" => { o.shader = text(held)? }
+        _ => { o.set_body(key, held, names)? }
+    }
+}
+
+/// The measures of a body.
+fn ObjectSpec.set_body(mut o: ObjectSpec, key: str, held: nz.serde.Value, names: [str]) fails { nz.model.Error } {
+    match key {
+        "size" => { o.size = sides(held)? }
+        "depth" => { o.depth = num(held)? }
+        "bevel" => { o.bevel = num(held)? }
+        "radius" => { o.radius = num(held)? }
+        "radiusTop" => { o.radius_top = num(held)? }
+        "height" => { o.height = num(held)? }
+        "tube" => { o.tube = num(held)? }
+        "d" => { o.d = text(held)? }
+        "path" => {
+            if held.is_null() { return }
+            let path: Vec<Vec<f32>> = []
+            for p in nz.graphics.scene.items(held)? { path.push(nz.graphics.scene.floats(p)?) }
+            o.path = .Some(path)
+        }
+        "closed" => { o.closed = flag(held)? }
+        "surface" => { o.surface = if held.is_null() { .None } else { .Some(nums(held)?) } }
+        "cells" => { o.cells = count(held)? }
+        other => fail nz.graphics.scene.unknown_field(other, names)
+    }
+}

@@ -1,0 +1,270 @@
+namespace nz.graphics.fields
+
+priv const MAX_PARTS: u64 = 200
+priv const MAX_PART_COPIES: u64 = 200
+priv const MAX_DEPTH: u64 = 4
+
+priv fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
+
+/// `e` as the error of what stands at `path`.
+priv fn at_path(path: str, e: nz.model.Error) -> nz.model.Error { bad("$path: ${e.message}") }
+
+/// The ready drawings by their names.
+struct Library { drawings: nz.serde.Sorted<nz.serde.Value> }
+
+fn Library.read() -> Library {
+    let drawings = nz.serde.Sorted.new<nz.serde.Value>()
+    if (try nz.serde.parse(std.bytes.of_str(LIBRARY))) is .Ok(.Object(m)) { drawings = m.clone() }
+    Library { drawings }
+}
+
+fn Library.names(l: Library) -> str { "${std.text.join(l.drawings.keys, ", ")}, eye" }
+
+fn Library.parts(l: Library, name: str) -> Option<view Vec<nz.serde.Value>> from { l } {
+    let held = l.drawings.get(name)?
+    held.as_list()
+}
+
+/// The colours a field's drawings and words are made of.
+@derive(Copy, Eq) struct Tones { field: [f32; 3], text: [f32; 3], accent: [f32; 3], paper: [f32; 3] }
+
+@derive(Copy, Eq) enum Tone {
+    /// That much of the colour of the field's text over the field.
+    Text(f32)
+    Accent
+    Field
+    Shade
+    Plain([f32; 3])
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k] }
+
+fn Tones.of(t: Tones, tone: Tone) -> [f32; 3] {
+    match tone {
+        .Text(k) => mix(t.field, t.text, k)
+        .Accent => t.accent
+        .Field => t.field
+        .Shade => mix(t.field, [0.0, 0.0, 0.0], 0.3)
+        .Plain(c) => c
+    }
+}
+
+enum Shape {
+    Path(nz.skia.bez.BezPath)
+    Rect(Vec<nz.graphics.three.expr.Num>)
+    Circle(Vec<nz.graphics.three.expr.Num>)
+    Text { text: str, value: Option<nz.graphics.three.expr.Num>, size: nz.graphics.three.expr.Num }
+    Group(Vec<Part>)
+}
+
+/// A part of a drawing in a box of 0 to 100.
+struct Part {
+    id: Option<str>
+    shape: Shape
+    tone: Tone
+    stroke: Option<nz.graphics.three.expr.Num>
+    trim: Option<nz.graphics.three.expr.Num>
+    x: nz.graphics.three.expr.Num
+    y: nz.graphics.three.expr.Num
+    turn: nz.graphics.three.expr.Num
+    scale: nz.graphics.three.expr.Num
+    scale_x: nz.graphics.three.expr.Num
+    scale_y: nz.graphics.three.expr.Num
+    pivot: Option<Vec<nz.graphics.three.expr.Num>>
+    count: u64
+    inside: Option<str>
+    shown: nz.graphics.three.expr.Num
+}
+
+/// A drawing as one beat has it.
+enum Drawing { Parts(Vec<Part>), Eye }
+
+struct PartSpec {
+    id: Option<str> = .None
+    d: Option<str> = .None
+    rect: Option<Vec<nz.graphics.three.expr.NumSpec>> = .None
+    circle: Option<Vec<nz.graphics.three.expr.NumSpec>> = .None
+    text: Option<str> = .None
+    value: Option<nz.graphics.three.expr.NumSpec> = .None
+    size: Option<nz.graphics.three.expr.NumSpec> = .None
+    parts: Option<Vec<nz.serde.Value>> = .None
+    tone: Option<nz.serde.Value> = .None
+    stroke: Option<nz.graphics.three.expr.NumSpec> = .None
+    trim: Option<nz.graphics.three.expr.NumSpec> = .None
+    x: Option<nz.graphics.three.expr.NumSpec> = .None
+    y: Option<nz.graphics.three.expr.NumSpec> = .None
+    turn: Option<nz.graphics.three.expr.NumSpec> = .None
+    scale: Option<nz.graphics.three.expr.NumSpec> = .None
+    scale_x: Option<nz.graphics.three.expr.NumSpec> = .None
+    scale_y: Option<nz.graphics.three.expr.NumSpec> = .None
+    pivot: Option<Vec<nz.graphics.three.expr.NumSpec>> = .None
+    count: Option<u64> = .None
+    opacity: Option<nz.graphics.three.expr.NumSpec> = .None
+    inside: Option<str> = .None
+    shown: Option<nz.graphics.three.expr.NumSpec> = .None
+}
+
+priv fn some_num(v: nz.serde.Value) -> Option<nz.graphics.three.expr.NumSpec> fails { nz.model.Error } { nz.graphics.three.expr.NumSpec.some(v)? }
+
+priv fn some_nums(v: nz.serde.Value) -> Option<Vec<nz.graphics.three.expr.NumSpec>> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    let out: Vec<nz.graphics.three.expr.NumSpec> = []
+    for item in nz.graphics.scene.items(v)? { out.push(nz.graphics.three.expr.NumSpec.read(item)?) }
+    .Some(out)
+}
+
+priv fn some_list(v: nz.serde.Value) -> Option<Vec<nz.serde.Value>> fails { nz.model.Error } {
+    if v.is_null() { .None } else { .Some(nz.graphics.scene.items(v)?.to_owned()) }
+}
+
+priv fn some_value(v: nz.serde.Value) -> Option<nz.serde.Value> { if v.is_null() { .None } else { .Some(v.clone()) } }
+
+priv fn some_count(v: nz.serde.Value) -> Option<u64> fails { nz.model.Error } { nz.graphics.scene.some_whole(v, std.u64.MAX, "usize")? }
+
+fn PartSpec.read(v: nz.serde.Value) -> PartSpec fails { nz.model.Error } {
+    let names: Vec<str> = [
+        "id", "d", "rect", "circle", "text", "value", "size", "parts", "tone", "stroke", "trim", "x", "y", "turn", "scale", "scaleX", "scaleY"
+        "pivot", "count", "opacity", "inside", "if"
+    ]
+    let m = nz.graphics.scene.fields_of(v, "PartSpec", names, 0)?
+    let p = PartSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "id" => { p.id = nz.graphics.scene.some_text(held)? }
+            "d" => { p.d = nz.graphics.scene.some_text(held)? }
+            "rect" => { p.rect = some_nums(held)? }
+            "circle" => { p.circle = some_nums(held)? }
+            "text" => { p.text = nz.graphics.scene.some_text(held)? }
+            "value" => { p.value = some_num(held)? }
+            "size" => { p.size = some_num(held)? }
+            "parts" => { p.parts = some_list(held)? }
+            "tone" => { p.tone = some_value(held) }
+            "stroke" => { p.stroke = some_num(held)? }
+            "trim" => { p.trim = some_num(held)? }
+            "x" => { p.x = some_num(held)? }
+            "y" => { p.y = some_num(held)? }
+            "turn" => { p.turn = some_num(held)? }
+            "scale" => { p.scale = some_num(held)? }
+            "scaleX" => { p.scale_x = some_num(held)? }
+            "scaleY" => { p.scale_y = some_num(held)? }
+            "pivot" => { p.pivot = some_nums(held)? }
+            "count" => { p.count = some_count(held)? }
+            "opacity" => { p.opacity = some_num(held)? }
+            "inside" => { p.inside = nz.graphics.scene.some_text(held)? }
+            "if" => { p.shown = some_num(held)? }
+            other => fail nz.graphics.scene.unknown_field(other, names)
+        }
+    }
+    p
+}
+
+priv fn tone_of(spec: Option<nz.serde.Value>, palette: Palette) -> Tone fails { nz.model.Error } {
+    let .Some(v) = spec else { return .Text(1.0) }
+    let name: str = if v is .Text(text) { text.clone() } else { "$v" }
+    match name {
+        "1" => .Text(1.0)
+        "2" => .Text(0.62)
+        "3" => .Text(0.3)
+        "accent" => .Accent
+        "field" => .Field
+        "shade" => .Shade
+        _ => {
+            let .Some(c) = palette.named(name) else { fail bad("unknown tone $v (1, 2, 3, accent, field, shade, dark, main, light or #RRGGBB)") }
+            .Plain(c)
+        }
+    }
+}
+
+/// What drawings are read with.
+@derive(Copy) priv struct Reading { clock: nz.graphics.anim.Clock, palette: view Palette, library: view Library }
+
+priv fn num(spec: Option<nz.graphics.three.expr.NumSpec>, usual: f64, clock: nz.graphics.anim.Clock) -> nz.graphics.three.expr.Num fails { nz.model.Error } {
+    if spec is .Some(s) { nz.graphics.three.expr.Num.of(s, clock)? } else { nz.graphics.three.expr.Num.Const(usual) }
+}
+
+priv fn opt_num(spec: Option<nz.graphics.three.expr.NumSpec>, clock: nz.graphics.anim.Clock) -> Option<nz.graphics.three.expr.Num> fails { nz.model.Error } {
+    if spec is .Some(s) { .Some(nz.graphics.three.expr.Num.of(s, clock)?) } else { .None }
+}
+
+priv fn nums(
+    list: Vec<nz.graphics.three.expr.NumSpec>, least: u64, most: u64, what: str, clock: nz.graphics.anim.Clock
+) -> Vec<nz.graphics.three.expr.Num> fails { nz.model.Error } {
+    if list.len() < least || list.len() > most { fail bad(what) }
+    let out: Vec<nz.graphics.three.expr.Num> = []
+    for n in list { out.push(nz.graphics.three.expr.Num.of(n, clock)?) }
+    out
+}
+
+priv fn read_part(on: Reading, v: nz.serde.Value, path: str, depth: u64, mut parts: u64) -> Part fails { nz.model.Error } {
+    parts += 1
+    if parts > MAX_PARTS || depth > MAX_DEPTH { fail bad("$path: a drawing has at most $MAX_PARTS parts, $MAX_DEPTH deep; use count") }
+    let spec = PartSpec.read(v) catch { e => fail at_path(path, e) }
+    let written = spec.text.is_some() || spec.value.is_some()
+    let given: u64 = 0
+    for is_there in [spec.d.is_some(), spec.rect.is_some(), spec.circle.is_some(), spec.parts.is_some(), written] { if is_there { given += 1 } }
+    if given != 1 { fail bad("$path: give one of d, rect, circle, text, value or parts") }
+    if spec.parts is .Some(inner) {
+        let group: Vec<Part> = []
+        for k in 0..inner.len() { group.push(read_part(on, inner[k], "$path.parts[$k]", depth + 1, mut parts)?) }
+        return part_of(on, spec, Shape.Group(group)) catch { e => fail at_path(path, e) }
+    }
+    let shape = shape_of(on, spec) catch { e => fail at_path(path, e) }
+    part_of(on, spec, shape) catch { e => fail at_path(path, e) }
+}
+
+priv fn shape_of(on: Reading, spec: PartSpec) -> Shape fails { nz.model.Error } {
+    if spec.d is .Some(d) {
+        return Shape.Path(nz.skia.bez.BezPath.from_svg(d) catch { nz.skia.bez.Error { message } => fail bad("bad path d: $message") })
+    }
+    if spec.rect is .Some(rect) { return Shape.Rect(nums(rect, 4, 5, "rect is [left, top, width, height, radius]", on.clock)?) }
+    if spec.circle is .Some(circle) {
+        return Shape.Circle(nums(circle, 3, 4, "circle is [x, y, radius] or [x, y, radius across, radius down]", on.clock)?)
+    }
+    let value = opt_num(spec.value, on.clock)?
+    Shape.Text { text: if spec.text is .Some(t) { t.clone() } else { "" }, value, size: num(spec.size, 30.0, on.clock)? }
+}
+
+/// Words stand with their middle at x and y; another part is moved by them.
+priv fn part_of(on: Reading, spec: PartSpec, move shape: Shape) -> Part fails { nz.model.Error } {
+    let c = on.clock
+    let tone = tone_of(spec.tone, on.palette)?
+    let middle: f64 = if shape is .Text { .. } { 50.0 } else { 0.0 }
+    let (stroke, trim) = (opt_num(spec.stroke, c)?, opt_num(spec.trim, c)?)
+    let (x, y) = (num(spec.x, middle, c)?, num(spec.y, middle, c)?)
+    let (turn, scale) = (num(spec.turn, 0.0, c)?, num(spec.scale, 1.0, c)?)
+    let (scale_x, scale_y) = (num(spec.scale_x, 1.0, c)?, num(spec.scale_y, 1.0, c)?)
+    let pivot: Option<Vec<nz.graphics.three.expr.Num>> = if spec.pivot is .Some(p) { .Some(nums(p, 2, 2, "pivot is [x, y]", c)?) } else { .None }
+    let shown = if spec.shown.is_some() { num(spec.shown, 1.0, c)? } else { num(spec.opacity, 1.0, c)? }
+    Part {
+        id: spec.id.clone(), shape, tone, stroke, trim, x, y, turn, scale, scale_x, scale_y, pivot
+        count: std.num.clamp(spec.count ?? 1, 1, MAX_PART_COPIES), inside: spec.inside.clone(), shown
+    }
+}
+
+/// Reads what a `draw` says: the name of a drawing, an SVG path or a list of parts.
+priv fn read_drawing(on: Reading, spec: nz.serde.Value, path: str) -> Drawing fails { nz.model.Error } {
+    let names = on.library.names()
+    let list: Vec<nz.serde.Value> = []
+    match spec {
+        .Text(name) => {
+            if name == "eye" { return .Eye }
+            let .Some(ready) = on.library.parts(name) else { fail bad("$path: no drawing \"$name\" ($names); draw it as a list of parts") }
+            list = ready.to_owned()
+        }
+        .List(given) if !given.is_empty() => {
+            for one in given {
+                if one is .Text(name) {
+                    let .Some(ready) = on.library.parts(name) else { fail bad("$path: no drawing \"$name\" ($names)") }
+                    for p in ready { list.push(p.clone()) }
+                } else {
+                    list.push(one.clone())
+                }
+            }
+        }
+        _ => fail bad("$path: draw is a name ($names) or a list of parts")
+    }
+    let (out, parts): (Vec<Part>, u64) = ([], 0)
+    for k in 0..list.len() { out.push(read_part(on, list[k], "$path[$k]", 0, mut parts)?) }
+    .Parts(out)
+}

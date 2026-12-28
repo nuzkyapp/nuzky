@@ -137,6 +137,10 @@ pub struct Layer {
     pub color: ClipColor = ClipColor {}
     /// A shape drawn in place of `image`, which is then not read.
     pub vector: Option<Vector> = .None
+    /// Colour fields drawn in place of `image`, over what the frame shows below the layer.
+    pub fields: Option<Fields> = .None
+    /// The person of the main footage, who overlaps those fields.
+    pub person: Option<Box<Layer>> = .None
 }
 
 pub enum Draw {

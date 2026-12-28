@@ -10,10 +10,10 @@ priv const EXPORT_LIMIT_NS: u64 = 600_000_000_000
 priv const EFFECTS_LIMIT_NS: u64 = 10_000_000_000
 
 /// What drawing frames asks of the computer.
-pub bundle Rendering = { nz.engine.Host, nz.text.Type, nz.graphics.Kept, nz.graphics.Pictures, std.tasks.Tasks }
+pub bundle Rendering = { nz.engine.Host, nz.graphics.Libraries, nz.graphics.Kept, nz.graphics.Pictures, std.tasks.Tasks }
 
 /// What `main` and tests provide for `Rendering`, beside a layer of `std.Log` and `std.tasks.PoolTasks`.
-pub bundle Live = { nz.engine.Live, nz.text.Type, nz.graphics.Kept.Live, Photos }
+pub bundle Live = { nz.engine.Live, nz.text.Type, nz.graphics.Kept.Live, Photos, Captions }
 
 /// The picture files graphics show.
 pub layer Photos: nz.graphics.Pictures needs { nz.engine.media.Reading } {
@@ -28,6 +28,29 @@ pub layer Photos: nz.graphics.Pictures needs { nz.engine.media.Reading } {
     }
     fn file_key(path: str) -> str { nz.engine.media.file_key(path) }
     fn is_file(path: str) -> bool { nz.engine.files.is_file(path) }
+}
+
+/// Where captions lie on the frame, for the findings of graphics.
+pub layer Captions: nz.graphics.Stage needs { nz.graphics.Kept, nz.graphics.Libraries, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    fn boxes(project: nz.model.Project, ids: [str], t_us: i64) -> Vec<[f32; 4]> {
+        let texts = nz.graphics.take_texts()
+        let found = boxes_of(project, ids, t_us, mut texts)
+        nz.graphics.give_texts(move texts)
+        found
+    }
+}
+
+priv fn boxes_of(project: nz.model.Project, ids: [str], t_us: i64, mut texts: nz.text.TextRenderer) -> Vec<[f32; 4]> needs { Placing } {
+    let out: Vec<[f32; 4]> = []
+    for one in layer_bounds(project, t_us, mut texts) {
+        let named = false
+        for id in ids { if id == one.clip_id { named = true } }
+        if !named { continue }
+        let edges: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+        for p in one.shown { edges = [std.f32.min(edges[0], p[0]), std.f32.min(edges[1], p[1]), std.f32.max(edges[2], p[0]), std.f32.max(edges[3], p[1])] }
+        out.push(edges)
+    }
+    out
 }
 
 /// What opening the fonts of texts asks.
