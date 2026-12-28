@@ -68,6 +68,43 @@ pub fn scan(bytes: [u8], mut at: u64, depth: u64, what: str) -> Fields fails { s
     f
 }
 
+/// Whether a list stands at `at`.
+pub fn is_list(bytes: [u8], at: u64) -> bool {
+    let start = std.json.skip_ws(bytes, at)
+    start < bytes.len() && bytes[start] == '['
+}
+
+/// Reads a struct from a list of its fields `names` in their order, as serde does too, with at least those that are `needed`.
+pub fn scan_list(bytes: [u8], mut at: u64, depth: u64, what: str, names: Vec<str>, needed: Vec<str>) -> Fields fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if depth >= std.json.MAX_DEPTH { fail bad(start, "recursion limit exceeded") }
+    let f = Fields { names: [], starts: [], at: start }
+    let p = std.json.skip_ws(bytes, start + 1)
+    let count: u64 = 0
+    while p < bytes.len() && bytes[p] != ']' {
+        if count < names.len() {
+            f.names.push(names[count].clone())
+            f.starts.push(p)
+        }
+        count += 1
+        std.json.skip_value_at(bytes, mut p, depth + 1)?
+        p = std.json.skip_ws(bytes, p)
+        if p < bytes.len() && bytes[p] == ',' {
+            p = std.json.skip_ws(bytes, p + 1)
+        } else if p >= bytes.len() || bytes[p] != ']' {
+            fail bad(p, "expected `,` or `]`")
+        }
+    }
+    if p >= bytes.len() { fail bad(p, "expected `]`") }
+    if count > names.len() { fail bad(start, "invalid length $count, expected fewer elements in array") }
+    if needed.any({ name => !f.names.contains(name) }) {
+        let s = if names.len() == 1 { "" } else { "s" }
+        fail bad(start, "invalid length $count, expected $what with ${names.len()} element$s")
+    }
+    at = p + 1
+    f
+}
+
 /// Where the value of `name` starts; a key given twice fails.
 priv fn find(f: Fields, name: str) -> Option<u64> fails { std.json.Bad } {
     let found: Option<u64> = .None

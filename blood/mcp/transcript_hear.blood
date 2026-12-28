@@ -374,6 +374,11 @@ priv fn Measuring.measure(
 /// be opened.
 fn recognition_slot(path: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, waiting: (bool) -> ()) -> Option<std.os.Fd>
     needs { std.sys.Fs, std.sys.Clock, std.Log } fails { nz.model.Error } {
+    match move cancel.with({ flag => try turn_at(path, flag, { w => waiting(w) }) }) { .Ok(turn) => move turn, .Err(why) => fail why.clone() }
+}
+
+/// As [[recognition_slot]], for whoever has the flag itself.
+fn turn_at(path: str, cancel: std.sync.Atomic<bool>, waiting: (bool) -> ()) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock, std.Log } fails { nz.model.Error } {
     nz.mcp.make_folder_of(path) catch {
         why => {
             std.Log.warn("Recognising without waiting for a turn: ${why.full()}")
@@ -386,7 +391,7 @@ fn recognition_slot(path: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, w
     }
     let waited = false
     loop {
-        if is_set(cancel) {
+        if cancel.load(.SeqCst) {
             std.sys.Fs.close_quiet(move lock)
             fail nz.mcp.failed("CANCELLED: job cancelled")
         }

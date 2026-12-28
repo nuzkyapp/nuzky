@@ -223,7 +223,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.screens.timeline.cut_focused = id
         }
         .Focused { id } => {
-            if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()) }
+            if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()); if e.by_keyboard { reveal(mut e, own) } }
             e.screens.timeline.focused = id
         }
         .Nudge { .. } | .Pack { .. } | .Keep { .. } | .Mirrored { .. } | .Restack { .. } => ()
@@ -536,6 +536,13 @@ pub fn show_lane(mut e: nz.ui.Editor, clip_id: str) {
         let l = places(e, p)
         if nz.ui.project.find(p, clip_id) is .Some(f) { for r in l.rows { if r.lane is .Track { index } { if p.tracks[index].id == f.track.id { top = .Some(into_view(l, r)) } } } }
     }
+    if top is .Some(t) { e.screens.timeline.top = t }
+}
+
+/// Scrolls to the lane on which the take being recorded grows.
+pub fn show_recording(mut e: nz.ui.Editor) {
+    let top: Option<f64> = .None
+    if e.project() is .Some(p) { let l = places(e, p); for r in l.rows { if r.lane is .Recording { top = .Some(into_view(l, r)) } } }
     if top is .Some(t) { e.screens.timeline.top = t }
 }
 

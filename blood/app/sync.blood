@@ -89,7 +89,7 @@ enum Before {
 struct Restores { count: u64 = 0, last: Option<(u64, Before)> = .None }
 
 /// What the History dialog and the Undo of a restore take.
-pub bundle Restoring = { nz.account.oauth.Host, nz.model.edit.Ids, nz.app.awaited.Styles }
+pub bundle Restoring = { nz.account.oauth.Host, nz.model.edit.Ids, nz.mcp.style.Keeping }
 
 priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
 
@@ -101,8 +101,8 @@ priv fn fingerprint(json: str) -> str {
 }
 
 /// The style's fingerprint, whenever and by whom it changed.
-priv fn style_fingerprint(style: nz.app.awaited.Shared) -> str {
-    fingerprint(std.json.encode(nz.app.awaited.Shared { at_ms: 0, label: "", ..style.clone() }))
+priv fn style_fingerprint(style: nz.mcp.style.Shared) -> str {
+    fingerprint(std.json.encode(nz.mcp.style.Shared { at_ms: 0, label: "", ..style.clone() }))
 }
 
 priv fn check(kind: str) fails { nz.model.Error } {
@@ -136,8 +136,8 @@ pub fn revision(state: nz.app.State, kind: str, revision: u64) -> RevisionView n
     check(kind)?
     let (_, body) = kept(state, kind, revision)?
     if kind == STYLE {
-        let then = read<nz.app.awaited.Shared>(body, "NEWER_NUZKY: reading that version")?
-        let now = nz.app.awaited.Styles.shared()?
+        let then = read<nz.mcp.style.Shared>(body, "NEWER_NUZKY: reading that version")?
+        let now = nz.mcp.style.Store.usual().shared()?
         return RevisionView {
             text: then.text.clone(), now_text: now.text.clone(), caption_styles: [], same: then.same(now), seen: style_fingerprint(now),
         }
@@ -175,12 +175,12 @@ pub fn restore(state: nz.app.State, kind: str, revision: u64, seen: str, caption
     check(kind)?
     let (shown, body) = kept(state, kind, revision)?
     let before = if kind == STYLE {
-        let then = read<nz.app.awaited.Shared>(body, "NEWER_NUZKY: reading that version")?.chosen()
+        let then = read<nz.mcp.style.Shared>(body, "NEWER_NUZKY: reading that version")?.chosen()
         let label = "Restored: ${if shown.label.is_empty() { "an earlier version" } else { shown.label.clone() }}"
-        let now = nz.app.awaited.Styles.shared()?
+        let now = nz.mcp.style.Store.usual().shared()?
         if style_fingerprint(now) != seen { fail failed("RESTORE_CHANGED: your style changed meanwhile") }
-        let version = nz.app.awaited.Styles.view()?.version
-        if !nz.app.awaited.Styles.take_shared(then, now, label)? { fail failed("RESTORE_CHANGED: your style changed meanwhile") }
+        let version = nz.mcp.style.Store.usual().view()?.version
+        if !nz.mcp.style.Store.usual().take_shared(then, now, label)? { fail failed("RESTORE_CHANGED: your style changed meanwhile") }
         Before.Style(version)
     } else {
         let now = nz.mcp.caption_styles.list()?
@@ -212,7 +212,7 @@ pub fn undo_restore(state: nz.app.State, number: u64, captions_changed: () -> ()
     })
     let .Some(before) = before else { fail failed("NOTHING_TO_UNDO: a later restore replaced this one; restore from History instead") }
     match before {
-        .Style(index) => { let _ = nz.app.awaited.Styles.act(.Restore { index })? }
+        .Style(index) => { let _ = nz.mcp.style.Store.usual().act(.Restore { index })? }
         .Captions(styles) => {
             let now = nz.mcp.caption_styles.list()?
             if !nz.mcp.caption_styles.replace(now, styles.clone())? { fail failed("RESTORE_CHANGED: your caption styles changed meanwhile") }
@@ -351,7 +351,7 @@ fn words(error: str) -> str {
 
 /// The style as this computer and the account both had it at `revision`.
 @derive(nz.serde.Serde)
-struct KeptStyle { revision: u64, content: nz.app.awaited.Shared }
+struct KeptStyle { revision: u64, content: nz.mcp.style.Shared }
 
 @derive(nz.serde.Serde)
 struct KeptCaptions { revision: u64, content: Vec<nz.serde.Value> }
@@ -464,16 +464,16 @@ priv fn computer(state: nz.app.State) -> str needs { nz.sys.Host } {
 priv fn Desk.sync_style(d: Desk, mut kept: Option<KeptStyle>, move remote: nz.account.Remote) needs { Restoring } fails { nz.model.Error } {
     for _ in 0..ATTEMPTS {
         if kept is .Some(k) && k.revision > remote.revision { kept = .None }
-        let local = nz.app.awaited.Styles.shared()?
+        let local = nz.mcp.style.Store.usual().shared()?
         let (sent, base) = (false, 0u64)
         let mine_changed = !local.is_default()
         if kept is .Some(k) {
             base = k.revision
-            sent = nz.app.awaited.Styles.only_rewritten_since(k.content)?
+            sent = nz.mcp.style.Store.usual().only_rewritten_since(k.content)?
             if sent { local.at_ms = k.content.at_ms.saturating_add(1) }
             mine_changed = !local.same(k.content)
         }
-        let theirs: Option<nz.app.awaited.Shared> = match body<nz.app.awaited.Shared>(remote, if base > 0 { .Some(base) } else { .None })? {
+        let theirs: Option<nz.mcp.style.Shared> = match body<nz.mcp.style.Shared>(remote, if base > 0 { .Some(base) } else { .None })? {
             .Read(style) => .Some(style.clone())
             .Kept => if kept is .Some(k) { .Some(k.content.clone()) } else { .None }
             .Nothing => .None
@@ -486,7 +486,7 @@ priv fn Desk.sync_style(d: Desk, mut kept: Option<KeptStyle>, move remote: nz.ac
                 return
             }
             if !mine_changed || newer(style, local, sent) {
-                if nz.app.awaited.Styles.take_shared(style, local, "From another device")? {
+                if nz.mcp.style.Store.usual().take_shared(style, local, "From another device")? {
                     kept = .Some(KeptStyle { revision: remote.revision, content: style.clone() })
                     return
                 }
@@ -507,7 +507,7 @@ priv fn Desk.sync_style(d: Desk, mut kept: Option<KeptStyle>, move remote: nz.ac
 /// Whether the account's style wins over this computer's when both changed: the newer change does. Nuzky rewriting an older
 /// style by itself is no change of the creator's, so once theirs are `sent` what the account has wins over it, unless there
 /// it is the same style with less of it rewritten, which is as old as this one.
-fn newer(theirs: nz.app.awaited.Shared, local: nz.app.awaited.Shared, sent: bool) -> bool {
+fn newer(theirs: nz.mcp.style.Shared, local: nz.mcp.style.Shared, sent: bool) -> bool {
     if sent { return !theirs.only_rewritten() || theirs.in_form() || !local.in_form() || theirs.at_ms > local.at_ms }
     theirs.at_ms > local.at_ms
 }

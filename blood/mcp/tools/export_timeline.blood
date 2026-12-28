@@ -24,5 +24,19 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ExportTimeline, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("export_timeline") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ExportTimeline, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if state.read_only { fail nz.mcp.failed("READ_ONLY: --allow-write is required to write an export") }
+    let asked = b.export_path(args.path)
+    let .Some(format) = nz.interchange.Format.of(asked) else {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: end path with .xml (Premiere Pro), .fcpxml (Final Cut Pro, DaVinci Resolve) or .otio (OpenTimelineIO)")
+    }
+    let out = nz.mcp.export_file(asked)?
+    if out == b.project_path || out.starts_with("${b.project_path}.") { fail nz.mcp.failed("Export cannot overwrite the project or its sidecars") }
+    let speech = nz.mcp.transcript.heard_language(state.project, b.host.transcripts)
+    let exported = nz.mcp.editors.export(state.project, b.project_dir, format, out, speech, nz.mcp.editors.Replacing {})?
+    nz.mcp.json.object([
+        ("path", nz.mcp.json.text(exported.path)), ("editor", nz.mcp.json.text(nz.mcp.editors.name(format))), ("captions", nz.mcp.json.texts(exported.captions)),
+        ("left_out", nz.mcp.json.texts(exported.left_out)),
+    ])
+}

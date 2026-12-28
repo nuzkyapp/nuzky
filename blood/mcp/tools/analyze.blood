@@ -114,16 +114,99 @@ priv fn emphasis(b: nz.mcp.Backend, state: nz.session.SessionState, mut turn: Op
     ]))
 }
 
+/// The analysis of one file, which a job does.
+struct Work {
+    asset: nz.model.Asset
+    kind: nz.mcp.params.AnalysisKind
+    params: nz.mcp.params.AnalysisParams
+    /// The part of the file asked for.
+    part: (i64, i64)
+    windows: Option<nz.mcp.findings.Windows>
+    transcript: Option<nz.analysis.Transcript>
+}
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.transcript.check_cancel(at.cancel)?
+    at.progress.set("analyzing", .None)
+    let found = match w.kind {
+        .Silences => silences(at, w, cancel)?
+        .Loudness => loudness(at, w, cancel)?
+        .Scenes => scenes(w, cancel)?
+        .Fillers => fillers_of_file(at, w)?
+        .Beats => {
+            let beats = nz.analysis.beats_cancellable(w.asset, at.cache, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+            nz.mcp.findings.beats(beats, if w.params.range_us is .Some(_) { .Some(w.part) } else { .None })
+        }
+        _ => fail nz.mcp.failed("This kind is not an asset analysis")
+    }
+    nz.mcp.transcript.check_cancel(at.cancel)?
+    nz.mcp.json.object([("asset_id", nz.mcp.json.text(w.asset.id)), ("time_basis", nz.mcp.json.text("source")), ("analysis", found)])
+}
+
+priv fn silences(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let params = nz.analysis.SilenceParams {
+        threshold_db: w.params.threshold_db, min_silence_us: w.params.min_silence_us ?? 400_000, pad_us: w.params.pad_us ?? 120_000,
+    }
+    let ranges = nz.analysis.silences_cancellable(w.asset, at.cache, params, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+    nz.mcp.json.object([("ranges", nz.mcp.json.of(ranges))])
+}
+
+priv fn loudness(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let .Some(windows) = w.windows else { fail nz.mcp.failed("Missing loudness windows") }
+    let short: Option<Vec<f32>> = .None
+    if nz.mcp.findings.needs_short(windows) { short = .Some(levels(at, w.asset, nz.mcp.findings.SHORT_WINDOW_US, cancel)?) }
+    let program = nz.analysis.program_loudness_cancellable(w.asset, at.cache, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+    nz.mcp.findings.loudness(windows, levels(at, w.asset, windows.us, cancel)?, short, program, w.asset.duration_us)
+}
+
+priv fn levels(at: nz.mcp.works.At, asset: nz.model.Asset, window_us: i64, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.engine.audio.Caching }
+    fails { nz.model.Error } {
+    nz.analysis.loudness_cancellable(asset, at.cache, window_us, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+}
+
+priv fn scenes(w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    let params = nz.analysis.SceneParams { threshold: w.params.threshold ?? 0.18, min_gap_us: w.params.min_gap_us ?? 300_000 }
+    let cuts = nz.analysis.scene_cuts_cancellable(w.asset, params, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+    nz.mcp.json.object([("cuts", nz.mcp.json.of(cuts))])
+}
+
+priv fn fillers_of_file(at: nz.mcp.works.At, w: Work) -> nz.serde.Value needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let .Some(t) = w.transcript else { fail nz.mcp.failed("Missing filler transcript") }
+    nz.mcp.make_pcm(at, w.asset)?
+    let peaks = nz.engine.audio.prepared_peaks(at.cache, w.asset) ?? []
+    let gaps: Vec<nz.analysis.Range> = []
+    for i in 1..std.num.max(t.words.len(), 1) {
+        let gap = nz.analysis.Range { start_us: t.words[i - 1].end_us, end_us: t.words[i].start_us }
+        if gap.end_us - gap.start_us >= nz.analysis.HESITATION_US { gaps.push(gap) }
+    }
+    let hesitations: Vec<nz.analysis.Range> = []
+    for one in nz.analysis.hesitations(peaks, gaps) { if one is .Some(range) { hesitations.push(range) } }
+    nz.mcp.json.object([("ranges", nz.mcp.json.of(nz.analysis.filler_words(t, t.language))), ("hesitations", nz.mcp.json.of(hesitations))])
+}
+
 fn run(b: nz.mcp.Backend, args: nz.mcp.params.Analyze, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let whole = args.asset_id is .None
     match args.kind {
-        .Retakes => if whole { retakes(b, state)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: retakes reads the whole timeline; omit asset_id") }
-        .Emphasis => if whole { emphasis(b, state, mut turn)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: emphasis reads the whole timeline; omit asset_id") }
-        .Fillers if whole => fillers(b, state, mut turn)?
-        kind => {
-            let name = if nz.mcp.json.of(kind) is .Text(name) { name.clone() } else { "" }
-            fail nz.mcp.not_ported("analyze(kind: \"$name\")${if whole { "" } else { " of a file" }}")
-        }
+        .Retakes => return if whole { retakes(b, state)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: retakes reads the whole timeline; omit asset_id") }
+        .Emphasis => return if whole { emphasis(b, state, mut turn)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: emphasis reads the whole timeline; omit asset_id") }
+        .Fillers if whole => return fillers(b, state, mut turn)?
+        .CoveredFaces => return b.covered_faces(args, state)?
+        .ThumbnailFrames => return b.thumbnail_frames(args, state)?
+        .Still => return b.still_parts(args, state)?
+        _ => {}
     }
+    let .Some(asset_id) = args.asset_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: asset_id is required for this kind") }
+    let asset = if state.project.asset(asset_id) is .Some(found) { found.to_owned() } else { fail nz.mcp.failed("UNKNOWN_ASSET: $asset_id") }
+    asset.path = b.resolve(asset.path)
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+    if args.params.range_us is .Some(_) && !(args.kind is .Loudness | .Beats) { fail nz.mcp.failed("INVALID_ARGUMENTS: range_us goes with loudness and beats") }
+    let part = nz.mcp.findings.part(asset.duration_us, args.params.range_us)?
+    let windows: Option<nz.mcp.findings.Windows> = if args.kind is .Loudness { .Some(nz.mcp.findings.windows(part, args.params.window_us)?) } else { .None }
+    let transcript: Option<nz.analysis.Transcript> = .None
+    if args.kind is .Fillers {
+        let .Some(record) = b.host.transcripts.get(asset)? else { fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe this asset first") }
+        transcript = .Some(nz.analysis.Transcript { language: record.language.clone(), words: record.words.clone(), segments: [], heard: .None })
+    }
+    b.start_work(state, "analysis", .Analyze(Work { asset, kind: args.kind, params: args.params.clone(), part, windows, transcript }))?
 }

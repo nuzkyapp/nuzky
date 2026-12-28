@@ -36,6 +36,8 @@ pub struct State {
     of: Option<(i64, u64, str)> = .None
     asked: Option<(i64, u64, str)> = .None
     gesture: Option<Gesture> = .None
+    /// The press before this one dragged a layer, so the two are no double click.
+    dragged: bool = false
     press: Option<Press> = .None
     pub live: Option<Live> = .None
     settled: bool = false
@@ -172,7 +174,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Rested { serial } => if serial == e.screens.preview.area_serial { e.screens.preview.resting = false; send_area(mut e) }
         .Down { at, k, steps, twice } => {
             if e.playing { return }
-            let p = Press { at, latest: at, k, steps, twice, released: false }
+            let p = Press { at, latest: at, k, steps, twice: twice && !e.screens.preview.dragged, released: false }
+            e.screens.preview.dragged = false
             if e.screens.preview.of == now(e) { press(mut e, p) } else { e.screens.preview.press = .Some(p) }
         }
         .Hold { mode, at } => {
@@ -304,6 +307,7 @@ priv fn drag(mut e: nz.ui.Editor, at: nz.ui.hit.Pt, k: f64, steps: bool) {
     if h.mode is .Move && !g.moved && std.f64.hypot(at.x - h.start.x, at.y - h.start.y) * k < nz.ui.layer_box.SHAKE_PX { e.screens.preview.gesture = .Some(move g); return }
     let to = h.solve(at, steps, k, size)
     g.moved = true
+    e.screens.preview.dragged = true
     let crops = h.mode is .Edge(_) && h.shape is .None
     let change = to.change
     e.screens.preview.live = .Some(Live { corners: to.corners, whole: if crops { .Some(h.frame) } else { .None }, guides: to.guides })
@@ -410,7 +414,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 u.stack("under", w: .Fill, h: .Px(nz.ui.preview.stage.under(e))) { mut u =>
                     if capsule == .Beside { beside(e, mut u, room) }
                     u.col("bars", w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 11.0, right: 8.0, bottom: 10.0, left: 8.0 }) { mut u =>
-                        if capsule == .Above { nz.ui.run_capsule.draw(e, 32.0, false, mut u) }
+                        if capsule == .Above { u.row("run-over", w: .Hug, h: .Px(32.0)) { mut u => nz.ui.run_capsule.draw(e, 32.0, false, mut u) } }
                         if e.item is .Some(i) { item_bar(e, mut u, i, room) } else { bar(e, mut u, room) }
                     }
                 }
@@ -474,12 +478,41 @@ priv fn empty_shot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.pre
     let .Some(shot) = nz.ui.shots.shot_at(p, e.time_us) else { return }
     let lock: Option<str> = if e.lock() is .Some(_) { .Some(nz.ui.kit.AI_EDITING) } else { .None }
     let id = shot.clip.id.clone()
+    let name = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.white(1.0) }
+    let length = nz.ui.kit.Type { size: 12.0, tabular: true, ink: nz.ui.kit.white(0.75) }
+    let long = nz.ui.time.format_duration(shot.clip.duration_us)
+    let room = std.num.max<f32>(20.0, f.w - 40.0)
+    let whole = std.f32.ceil(u.width_of(shot.asset.name, name))
     u.col("empty-shot-at", w: .Px(f.over_w), h: .Px(f.y + f.h * 0.92), gap: 8.0, align: .Center, justify: .End) { mut u =>
-        u.veiled("empty-shot", nz.ui.kit.Lay { w: .Hug, h: .Px(23.0), gap: 4.0, radius: 6.0, align: .Center, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(8.0, 0.0) }) { mut u =>
-            u.label(shot.asset.name, size: 12.0, weight: .Medium, ink: nz.ui.kit.white(1.0), max_w: std.num.max<f32>(20.0, f.w - 80.0))
-            u.label(nz.ui.time.format_duration(shot.clip.duration_us), size: 12.0, tabular: true, ink: nz.ui.kit.white(0.75))
+        if whole + 4.0 + u.width_of(long, length) <= room {
+            u.veiled("empty-shot", nz.ui.kit.Lay { w: .Hug, h: .Px(23.0), gap: 4.0, radius: 6.0, align: .Center, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(8.0, 0.0) }) { mut u =>
+                u.label(shot.asset.name, name)
+                u.label(long, length)
+            }
+        } else {
+            u.veiled("empty-shot", nz.ui.kit.Lay { w: .Px(room + 16.0), h: .Hug, radius: 6.0, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(8.0, 4.0) }) { mut u =>
+                u.col("lines", w: .Fill, h: .Hug, align: .Center) { mut u =>
+                    u.label(shot.asset.name, nz.ui.kit.Type { side: .Center, fit: .Wrap, ..name })
+                    u.label(long, length)
+                }
+            }
         }
-        u.button("fill-shot", "Drop or choose…", me(.FillShot { clip_id: id }), pill: true, icon: .Some(nz.ui.icons.PLUS), icon_size: 13.0, h: 28.0, size: 12.0, side: .Some(12.0), off: lock)
+        choose_shot(mut u, me(.FillShot { clip_id: id }), lock)
+    }
+}
+
+/// The picture shines through the button as through the words over it.
+priv fn choose_shot(mut u: nz.ui.kit.Ui<nz.ui.Msg>, move msg: nz.ui.Msg, off: Option<str>) {
+    let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.white(1.0) }
+    let w = std.f32.ceil(u.width_of("Drop or choose…", look)) + 43.0
+    let over = off is .None && u.is_over("fill-at")
+    u.stack("fill-at", w: .Px(w), h: .Px(28.0), dim: if off is .Some(_) { 0.4 } else { 1.0 }) { mut u =>
+        u.tint(0.0, 0.0, w, 28.0, nz.ui.kit.black(if over { 0.85 } else { 0.7 }), 14.0)
+        u.outline(0.0, 0.0, w, 28.0, nz.ui.kit.white(0.07), 1.0, 14.0)
+        u.press("fill-shot", "Drop or choose…", nz.ui.kit.Lay { w: .Px(w), h: .Px(28.0), gap: 6.0, radius: nz.ui.kit.ROUND, align: .Center, justify: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { off: off.clone() }, move msg) { mut u =>
+            u.icon(nz.ui.icons.PLUS, size: 13.0, ink: look.ink)
+            u.label("Drop or choose…", look)
+        }
     }
 }
 

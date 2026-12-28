@@ -1,0 +1,118 @@
+/// Exports of the project's timelines.
+namespace nz.shell
+
+/// `asked`, chosen for other timelines than the open one, as the one it is for can have it: HDR needs its footage and a chapters
+/// file its chapters.
+priv fn suited(host: nz.session.host.Host, timeline_id: str, asked: nz.app.export.ExportRequest) -> nz.app.export.ExportRequest needs { Working } fails { nz.model.Error } {
+    let project = host.session.state_on(timeline_id)?.project
+    nz.app.export.ExportRequest {
+        hdr: asked.hdr && nz.engine.export.hdr_unavailable(project) is .None, chapters: asked.chapters && !project.chapters.is_empty(), ..asked
+    }
+}
+
+/// Fails when a file is in the way; several are named together.
+priv fn check_destinations(files: Vec<nz.app.api.ExportFile>, replace: bool) needs { Working } fails { nz.model.Error } {
+    let names: Vec<str> = []
+    let first: Option<nz.model.Error> = .None
+    let other = false
+    for file in files {
+        let .Err(why) = try nz.app.export.check_destination(file.path, replace) else { continue }
+        if first is .None { first = .Some(why.clone()) }
+        let said = why.full()
+        if said.starts_with(EXISTS) && said.ends_with(IN_THE_WAY) { names.push(said[EXISTS.len()..said.len() - IN_THE_WAY.len()].clone()) } else { other = true }
+    }
+    if !other && names.len() > 1 { fail failed("$EXISTS${std.text.join(names, ", ")} already exist") }
+    if first is .Some(why) { fail why.clone() }
+}
+
+priv const EXISTS: str = "DESTINATION_EXISTS: "
+priv const IN_THE_WAY: str = " already exists"
+
+/// Exports the files one after another as one job, from the project as it is now. Everything that would fail one of them is checked
+/// before the first starts; one that fails later ends the job, and the files before it stay. `replace` says which files beside
+/// the videos may be replaced too.
+fn App.start_exports(a: App, files: Vec<nz.app.api.ExportFile>, replace: nz.engine.export.ExportOptions, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    check_destinations(files, replace.replace_existing)?
+    if files.is_empty() { fail failed("Choose a timeline to export") }
+    let host = a.host(epoch)?
+    let made = try prepared_exports(host, files, replace)
+    nz.session.host.Host.release(move host)
+    let exports = match move made { .Ok(all) => move all, .Err(why) => fail why.clone() }
+    let label = if exports.len() == 1 { "Exporting ${name_of(exports[0].out)}" } else { "Exporting ${exports.len()} timelines" }
+    a.start_job("export", .{ id: new_job("export"), kind: "export", label, work: .Exports(move exports) }, "An export is already running", "Starting the export")?
+}
+
+fn name_of(path: str) -> str { if nz.session.files.file_name(path) is .Some(name) { name.to_owned() } else { "" } }
+
+priv fn prepared_exports(host: nz.session.host.Host, files: Vec<nz.app.api.ExportFile>, replace: nz.engine.export.ExportOptions) -> Vec<nz.app.export.Export>
+    needs { Working } fails { nz.model.Error } {
+    if files.len() > 1 { nz.app.export.takes_several(files[0].path)? }
+    let exports = std.Vec.new_linear<nz.app.export.Export>()
+    for file in files {
+        match move try prepared_export(host, file, replace, files.len() > 1) {
+            .Ok(export) => exports.push_linear(move export)
+            .Err(why) => {
+                std.Vec.drain_with(move exports, { move e => nz.app.export.Export.release(move e) })
+                fail why.clone()
+            }
+        }
+    }
+    exports
+}
+
+priv fn prepared_export(host: nz.session.host.Host, file: nz.app.api.ExportFile, replace: nz.engine.export.ExportOptions, several: bool) -> nz.app.export.Export
+    needs { Working } fails { nz.model.Error } {
+    let asked = if file.timeline_id is .Some(id) { suited(host, id, file.options)? } else { file.options }
+    let options = nz.engine.export.ExportOptions {
+        replace_credits: replace.replace_credits, replace_captions: replace.replace_captions, replace_chapters: replace.replace_chapters,
+        ..asked.options(replace.replace_existing)
+    }
+    match move try nz.app.export.prepare(host, file.timeline_id, file.path, options, asked.srt, asked.chapters) {
+        .Ok(export) => move export
+        .Err(why) => {
+            if several && !why.full().contains("EXIST") && file.timeline_id is .Some(id) {
+                if (try host.session.state_on(id)) is .Ok(there) { fail failed("“${there.project.open_timeline().1}”: ${why.full()}") }
+            }
+            fail why.clone()
+        }
+    }
+}
+
+/// Answers the first file it wrote.
+fn App.export(a: App, move files: Vec<nz.app.export.Export>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let count = files.len()
+    let first = files[0].out.clone()
+    let notes: Vec<str> = []
+    let why: Option<nz.model.Error> = .None
+    let done: u64 = 0
+    std.Vec.drain_with(move files, { move e =>
+        if why is .Some(_) {
+            nz.app.export.Export.release(move e)
+            return
+        }
+        match try a.export_one(move e, done, count, stop, progress) {
+            .Ok(note) => if note is .Some(said) && !notes.contains(said) { notes.push(said.clone()) }
+            .Err(failure) => { why = .Some(failure.clone()) }
+        }
+        done += 1
+    })
+    if why is .Some(failure) { fail failure.clone() }
+    progress.note(if notes.is_empty() { .None } else { .Some(std.text.join(notes, " ")) })
+    first
+}
+
+/// What the file was drawn without.
+priv fn App.export_one(a: App, move e: nz.app.export.Export, done: u64, count: u64, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> Option<str> needs { Working } fails { nz.model.Error } {
+    if (try nz.app.jobs.check_cancelled(stop)) is .Err(why) {
+        nz.app.export.Export.release(move e)
+        fail why.clone()
+    }
+    let file = name_of(e.out)
+    let exported = nz.app.export.Export.run(move e, a.cache, stop, { at, phase =>
+        if count == 1 { progress.at(at, phase) } else {
+            let said: Option<str> = if phase is .Some(p) { .Some("${done + 1} of $count · $file · $p") } else { .None }
+            progress.at((done.to_f32() + at) / count.to_f32(), said)
+        }
+    }, { => a.refresh_people() }) catch { why => fail if count == 1 { why.clone() } else { why.clone().context(file) } }
+    if exported.note is .Some(note) { .Some(if count == 1 { note.clone() } else { "$file: $note" }) } else { .None }
+}

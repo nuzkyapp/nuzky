@@ -1,0 +1,301 @@
+/// Making a template of a project.
+namespace nz.mcp.templates
+
+/// A cut of one take: the next clip goes on in the same file at most this much later.
+priv const SAME_TAKE_US: i64 = 10_000_000
+
+/// The project's videos and pictures in the order they play, each with what goes with it.
+fn clips(project: nz.model.Project) -> Vec<PlannedClip> {
+    let out: Vec<PlannedClip> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) { continue }
+        for i in 0..track.clips.len() {
+            let clip = track.clips[i]
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            let below = out.find_index({ p => p.asset_id == asset.id && p.start_us == clip.start_us && p.duration_us == clip.duration_us })
+            if below is .Some(k) {
+                out[k].clip_ids.push(clip.id.clone())
+                continue
+            }
+            if i > 0 && !out.is_empty() && track.id == nz.model.edit.MAIN_TRACK && goes_on(project, track, i) {
+                let last = out.len() - 1
+                if out[last].clip_ids.contains(track.clips[i - 1].id) {
+                    out[last].clip_ids.push(clip.id.clone())
+                    out[last].duration_us += clip.duration_us
+                    continue
+                }
+            }
+            out.push(PlannedClip {
+                clip_ids: [clip.id.clone()],
+                asset_id: asset.id.clone(),
+                name: asset.name.clone(),
+                start_us: clip.start_us,
+                duration_us: clip.duration_us,
+                shot_name: if asset.empty_shot { .Some(asset.name.clone()) } else { .None },
+                empty: track.id == nz.model.edit.MAIN_TRACK || asset.kind is .Video,
+            })
+        }
+    }
+    out.sort_by_key({ p => p.start_us })
+    out
+}
+
+/// Whether clip `i` of `track` goes on with the take of the one before it, where neither has a copy of itself over it.
+priv fn goes_on(project: nz.model.Project, track: nz.model.Track, i: u64) -> bool {
+    one_take(track.clips[i - 1], track.clips[i]) && !is_covered(project, track.id, track.clips[i - 1]) && !is_covered(project, track.id, track.clips[i])
+}
+
+/// Whether another video track plays the footage of `clip` over exactly its time.
+priv fn is_covered(project: nz.model.Project, track_id: str, clip: nz.model.Clip) -> bool {
+    let .Media(m) = clip.content else { return false }
+    for track in project.tracks {
+        if !(track.kind is .Video) || track.id == track_id { continue }
+        for over in track.clips { if nz.model.same_time(over, clip) && over.content is .Media(o) && o.asset_id == m.asset_id { return true } }
+    }
+    false
+}
+
+/// Whether `next` goes on with the take of `clip` after a cut, such as a pause taken out: hard, forwards and close.
+@overflow(wrap)
+priv fn one_take(clip: nz.model.Clip, next: nz.model.Clip) -> bool {
+    let .Media(a) = clip.content else { return false }
+    let .Media(b) = next.content else { return false }
+    let gap = b.source_in_us - (a.source_in_us + (clip.duration_us.to_f64() * a.speed.to_f64()).to_i64())
+    !a.reverse && !b.reverse && a.asset_id == b.asset_id && next.transition_in is .None && gap >= -1_000 && gap <= SAME_TAKE_US
+}
+
+/// The clips the plan suggests as empty shots.
+fn suggested(clips: Vec<PlannedClip>) -> Vec<EmptyClip> {
+    let out: Vec<EmptyClip> = []
+    for c in clips { if c.empty { out.push(EmptyClip { clip_id: c.clip_ids[0].clone(), name: .None }) } }
+    out
+}
+
+priv fn count(mut into: Vec<str>, n: u64, one: str) { if n > 0 { into.push(if n == 1 { "1 $one" } else { "$n ${one}s" }) } }
+
+/// What saving `project` as a template would keep and leave out.
+pub fn plan(project: nz.model.Project) -> TemplatePlan needs { Making } fails { nz.model.Error } {
+    let clips = clips(project)
+    let empty = suggested(clips)
+    let (template, left_out): (nz.model.Project, Vec<str>) = if empty.is_empty() { (project.clone(), []) } else { make(project, empty)? }
+    let (texts, graphics, transitions, moves, sounds) = (0u64, 0u64, 0u64, 0u64, 0u64)
+    for track in template.tracks {
+        if track.kind is .Audio && !nz.model.edit.stays_in_place(track) { sounds += track.clips.len() }
+        for clip in track.clips {
+            if clip.content is .Text(_) { texts += 1 }
+            if clip.content is .Graphic(_) | .Shape(_) { graphics += 1 }
+            if clip.transition_in is .Some(_) { transitions += 1 }
+            if !clip.keyframes.is_empty() { moves += 1 }
+        }
+    }
+    let stays: Vec<str> = []
+    count(mut stays, texts, "text")
+    count(mut stays, graphics, "graphic")
+    count(mut stays, transitions, "transition")
+    count(mut stays, moves, "camera move")
+    if music(template) is .Some(song) { stays.push("the song “$song”") }
+    count(mut stays, sounds, "sound")
+    if template.caption_look is .Some(_) { stays.push("the look of captions") }
+    if template.template is .Some(like) { stays.push("cutting like ${like.name}") }
+    TemplatePlan { clips, stays, left_out }
+}
+
+/// Says that only the open timeline of `project` goes in.
+fn other_timelines(project: nz.model.Project) -> str {
+    let others: Vec<str> = []
+    for timeline in project.closed() { others.push("“${timeline.name}”") }
+    let what = if others.len() == 1 { "The other timeline" } else { "The other timelines" }
+    "$what, ${std.text.join(others, ", ")}. This holds “${project.open_timeline().1}”."
+}
+
+/// A sound taken off a shot that is heard: its file, its time, whether it is only the background, and how loud it is.
+priv struct Loose { asset_id: str, start_us: i64, end_us: i64, background: bool, volume: f32 }
+
+/// `project` as a template, with the video and picture clips `empty` as its empty shots, and what it leaves out.
+pub fn make(project: nz.model.Project, empty: Vec<EmptyClip>) -> (nz.model.Project, Vec<str>) needs { Making } fails { nz.model.Error } {
+    let shots = clips(project)
+    shots.retain({ s => empty.any({ e => s.clip_ids.contains(e.clip_id) }) })
+    let unknown: Vec<str> = []
+    for e in empty { if !shots.any({ s => s.clip_ids.contains(e.clip_id) }) { unknown.push(e.clip_id.clone()) } }
+    if !unknown.is_empty() { fail nz.mcp.failed("UNKNOWN_CLIP: ${std.text.join(unknown, ", ")} is no video or picture of this project") }
+    if shots.is_empty() { fail nz.mcp.failed("NO_SHOTS: a template needs at least one empty shot, so leave one for new footage") }
+    let out = project.clone()
+    out.timelines = []
+    let left_out: Vec<str> = []
+    if project.has_timelines() { left_out.push(other_timelines(project)) }
+    if nz.mcp.caption_choices.look_of(project) is .Some(look) { out.caption_look = .Some(look.clone()) }
+    if out.tracks.any({ t => t.is_captions() }) {
+        left_out.push("The words of the captions. New captions take their look.")
+        out.tracks.retain({ t => !t.is_captions() })
+    }
+    let heard = drop_sounds(mut out, project, shots, mut left_out)
+    for n in 0..shots.len() {
+        let shot = shots[n].clone()
+        let .Some(footage) = project.asset(shot.asset_id) else { continue }
+        let place = empty_shot(name_of(shot, empty, n)?, footage.width, footage.height)?
+        for t in 0..out.tracks.len() {
+            let silent = shows_below(project, out.tracks[t].id, shot)
+            empty_out(mut out.tracks[t], shot, place.id, footage.kind is .Image, if silent { .None } else { .Some(loose_volume(heard, shot)) })
+        }
+        out.assets.push(place)
+    }
+    leave_only_the_format(mut out)
+    nz.session.validate(out)?
+    (out, left_out)
+}
+
+priv fn name_of(shot: PlannedClip, empty: Vec<EmptyClip>, n: u64) -> str fails { nz.model.Error } {
+    let chosen = empty.find({ e => shot.clip_ids.contains(e.clip_id) })
+    if chosen is .Some(e) && e.name is .Some(name) && !nz.unicode.trim(name).is_empty() { return checked_name(name)? }
+    shot.shot_name.clone() ?? "Shot ${n + 1}"
+}
+
+/// Takes the voiceover and the sound detached from the shots off the audio tracks, and answers what was heard of the latter.
+priv fn drop_sounds(mut out: nz.model.Project, project: nz.model.Project, shots: Vec<PlannedClip>, mut left_out: Vec<str>) -> Vec<Loose> {
+    let (detached, takes) = (false, false)
+    let heard: Vec<Loose> = []
+    for track in mut out.tracks {
+        if !(track.kind is .Audio) { continue }
+        let (kept, muted): (Vec<nz.model.Clip>, bool) = ([], track.muted)
+        for clip in std.mem.take(mut track.clips) {
+            let .Media(m) = clip.content else {
+                kept.push(clip.clone())
+                continue
+            }
+            let take = if project.asset(m.asset_id) is .Some(a) { nz.session.is_voiceover(a.path) } else { false }
+            let sound = shots.any({ s => s.asset_id == m.asset_id })
+            detached = detached || sound
+            takes = takes || take
+            if sound && !muted {
+                heard.push(Loose { asset_id: m.asset_id.clone(), start_us: clip.start_us, end_us: clip.end_us(), background: m.stem is .Background, volume: m.volume })
+            }
+            if !take && !sound { kept.push(clip.clone()) }
+        }
+        track.clips = kept
+    }
+    if detached { left_out.push("Sound detached from the shots.") }
+    if takes { left_out.push("The voiceover.") }
+    heard
+}
+
+/// Puts the empty place `place` where `track` has the footage of `shot`. The pieces of one take are one shot, without the zooms
+/// that followed what was said. `loud` is how loud the sound taken off it was; none for a silent copy of the footage.
+priv fn empty_out(mut track: nz.model.Track, shot: PlannedClip, place: str, picture: bool, loud: Option<f32>) {
+    let .Some(at) = track.clips.find_index({ c => shot.clip_ids.contains(c.id) }) else { return }
+    let pieces: u64 = 0
+    for c in track.clips { if shot.clip_ids.contains(c.id) { pieces += 1 } }
+    if pieces > 1 {
+        track.clips[at].anim_out = track.clips[at + pieces - 1].anim_out
+        track.clips[at].duration_us = shot.duration_us
+        track.clips[at].keyframes = []
+        for _ in 1..pieces { let _ = track.clips.try_remove(at + 1) }
+    }
+    let _ = track.clips[at].edit_media({ mut m =>
+        m.cutout = .None
+        if loud is .Some(volume) && m.volume == 0.0 { m.volume = volume }
+        m.asset_id = place.clone()
+        if m.speed == 0.0 || picture { m.speed = 1.0 }
+        m.source_in_us = 0
+        m.eye_contact = false
+        m.stabilize = .None
+        if pieces > 1 { m.ramp = [] }
+    })
+}
+
+/// Whether a track under `track_id` shows the footage of `shot` meanwhile, so what is there is a silent copy of it, whole or
+/// trimmed, such as the person in front of a title.
+priv fn shows_below(project: nz.model.Project, track_id: str, shot: PlannedClip) -> bool {
+    for track in project.tracks {
+        if !(track.kind is .Video) { continue }
+        if track.id == track_id { return false }
+        for c in track.clips {
+            if c.content is .Media(m) && m.asset_id == shot.asset_id && c.start_us < shot.start_us + shot.duration_us && c.end_us() > shot.start_us { return true }
+        }
+    }
+    false
+}
+
+/// How loud the sound taken off `shot` played, 0 when none was heard: new footage brings its own sound, which plays as loud. Of a
+/// split sound it is the voice's.
+priv fn loose_volume(sounds: Vec<Loose>, shot: PlannedClip) -> f32 {
+    let most: f32 = 0.0
+    for s in sounds {
+        if s.asset_id == shot.asset_id && !s.background && s.start_us < shot.start_us + shot.duration_us && s.end_us > shot.start_us { most = std.f32.max(most, s.volume) }
+    }
+    most
+}
+
+/// Takes out what was made of the footage and what nothing shows any more.
+priv fn leave_only_the_format(mut out: nz.model.Project) {
+    let end = std.num.max(out.duration_us(), 1)
+    for thumbnail in mut out.thumbnails {
+        thumbnail.image = .None
+        thumbnail.time_us = std.num.clamp(thumbnail.time_us, 0, end - 1)
+    }
+    leave_only_kept(mut out)
+    out.tracks.retain({ t => t.id == nz.model.edit.MAIN_TRACK || !t.clips.is_empty() })
+    let used = used(out)
+    out.assets.retain({ a => used.contains(a.id) })
+    for track in mut out.tracks {
+        for clip in mut track.clips {
+            let _ = clip.edit_graphic({ mut g =>
+                for cue in mut g.cues {
+                    if used.contains(cue.asset_id) { continue }
+                    cue.asset_id = ""
+                    cue.source_us = 0
+                }
+            })
+        }
+    }
+    out.version = out.format()
+}
+
+/// What says something of the footage never stays, and a file made by hand may hold it.
+fn leave_only_kept(mut out: nz.model.Project) {
+    out.word_corrections = []
+    out.reel_candidates = []
+    out.chapters = []
+    out.speech_cuts = []
+    out.script = ""
+    out.imported = .None
+    out.timelines = []
+}
+
+/// The media the project shows or plays.
+priv fn used(project: nz.model.Project) -> Set<str> {
+    let used = Set.new<str>()
+    for track in project.tracks {
+        for clip in track.clips {
+            match clip.content {
+                .Media(m) => {
+                    let _ = used.insert(m.asset_id.clone())
+                    if m.background is .Image { asset_id } { let _ = used.insert(asset_id.clone()) }
+                }
+                .Graphic(g) => for id in nz.model.scene.images(g.scene) { let _ = used.insert(id.clone()) }
+                _ => {}
+            }
+        }
+    }
+    for t in project.thumbnails {
+        if t.image is .Some(id) { let _ = used.insert(id.clone()) }
+        for o in t.overlays { let _ = used.insert(o.asset_id.clone()) }
+    }
+    used
+}
+
+/// The picture that holds a shot's place: one plain colour in the shape of the footage that was there.
+fn empty_shot(name: str, wide: u32, high: u32) -> nz.model.Asset needs { Making } fails { nz.model.Error } {
+    let k = std.f64.min(1080.0 / std.num.max(std.num.max(wide, high), 1).to_f64(), 1.0)
+    let (width, height) = (std.num.max(std.f64.round(wide.to_f64() * k).to_u32(), 2), std.num.max(std.f64.round(high.to_f64() * k).to_u32(), 2))
+    let path = nz.mcp.join(nz.mcp.join(nz.mcp.sounds.data_dir(), "empty-shots"), "${width}x$height.png")
+    if !nz.mcp.is_file(path) {
+        let pixels: Vec<u8> = []
+        for _ in 0..width.to_u64() * height.to_u64() { pixels.push_u32_le(0xff2e_2a2a) }
+        let png = nz.engine.enhance.png(pixels, width, height) catch { why => fail why.to_model() }
+        nz.mcp.sounds.publish_bytes(path, png)?
+    }
+    nz.model.Asset {
+        id: nz.model.edit.Ids.new_id(), name: name.clone(), path, kind: .Image, duration_us: 0, width, height, fps: 0.0, has_audio: false, empty_shot: true,
+        credit: .None, part: .None, speech: .None,
+    }
+}

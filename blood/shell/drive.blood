@@ -14,6 +14,8 @@
 /// - `screenshot` with `path`, of the window's picture as a PNG;
 /// - `wait` with `ms`, and with `key` until it shows, or no longer with `gone`;
 /// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
+/// - `ask` with `name` and `args`: a request, as drive_ask.blood says; `events`: what the app said since they were asked for last;
+/// - `paths`: the folders the app keeps to, which a test makes sure are its own;
 /// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q.
 ///
 /// `window` is "main" or "preview". Acts answer once nothing is left to draw and no request is without an answer.
@@ -30,6 +32,10 @@ linear struct Drive {
     commands: std.sync.Channel<Command>
     now: Option<Acting>
     pointer: (f32, f32)
+    /// The answer to the request a test made, once it came.
+    answered: Option<str> = .None
+    /// What the app said, until a test asks for it.
+    events: Vec<nz.serde.Value> = []
     /// Ends the thread that listens.
     over: std.sync.Shared<std.sync.Atomic<bool>>
 }
@@ -48,6 +54,7 @@ struct Acting {
     ScrollTo
     PointAt
     MoveBy { dx: f32, dy: f32 }
+    Ask
     Post { kind: u32, mods: u32, a: i32, b: i32 }
     Press { down: bool, right: bool }
     Settle
@@ -196,6 +203,19 @@ priv fn paths(v: nz.serde.Value) -> Vec<str> {
     out
 }
 
+/// No request of the interface gets as far.
+priv const DRIVER_ASKS: u64 = 18446744073709551615
+
+/// Keeps an event for the tests; whether it is the answer to a request of theirs, which is not for the interface.
+fn Drive.hear(mut d: Drive, event: nz.app.api.Event) -> bool {
+    if event is .Answered { id, answer } {
+        if id == DRIVER_ASKS { d.answered = .Some(told_answer(answer)) }
+        return id == DRIVER_ASKS
+    }
+    if told_event(event) is .Some((name, held)) { d.events.push(nz.mcp.json.object([("event", nz.mcp.json.text(name)), ("value", held)])) }
+    false
+}
+
 /// Goes on with the request at hand by as much as one turn of the windows allows.
 fn Loop.drive(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Working, ui.WindowHost } {
     let held = std.mem.replace(mut l.driver, .None)
@@ -256,6 +276,7 @@ priv fn begin(ask: nz.serde.Value, move reply: std.sync.Sink<str>, now: u64) -> 
             let ch: u32 = c
             steps.push_back(if ch == 32 { .Post { kind: ui.engine.EV_KEY, mods: 0, a: 32, b: 0 } } else { .Post { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: ch.to_i32() } })
         }
+        "ask" => steps.push_back(.Ask)
         "wait" => steps.push_back(.Wait { until: now + (number(ask, "ms") ?? 0.0).to_f64().to_u64() * 1_000_000 })
         _ => ()
     }
@@ -271,7 +292,7 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
     if now > a.until { return .Some(told_error("the app did not come to rest: ${s.e.pending()}")) }
     let what = word(a.ask, "do")
     let key = word(a.ask, "key")
-    let .Some(step) = a.steps.get(0) else { return .Some(l.finished(a, mut s, mut stage)) }
+    let .Some(step) = a.steps.get(0) else { return .Some(l.finished(a, mut d, mut s, mut stage)) }
     match step {
         .Settle => {
             a.calm = if stage.rests() && !s.e.is_waiting() { a.calm + 1 } else { 0 }
@@ -284,6 +305,21 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
             let come = key != "" && there != gone
             if !come && now < until { return .None }
             if key != "" && !come { return .Some(told_error("$key ${if gone { "still shows" } else { "does not show" }}: ${outline(stage, a.win)}")) }
+        }
+        .Ask => {
+            if d.answered is .Some(said) {
+                let whole = said.clone()
+                d.answered = .None
+                return .Some(whole)
+            }
+            if a.ask.get("sent") is .Some(_) { return .None }
+            nz.mcp.json.set(mut a.ask, "sent", .Bool(true))
+            let name = word(a.ask, "name")
+            match move try request_of(name, nz.mcp.json.copy(a.ask, "args")) {
+                .Err(why) => return .Some(told_error(why.full()))
+                .Ok(request) => if at_once(request) { return .Some(told_answer(answer(l.app, move request))) } else { l.app.run_beside(DRIVER_ASKS, move request) }
+            }
+            return .None
         }
         .ScrollTo => {
             let .Some(at) = find(stage, a.win, key) else { return .Some(told_error("nothing is called $key: ${outline(stage, a.win)}")) }
@@ -348,7 +384,7 @@ priv fn outline(stage: nz.ui.kit.Stage<nz.ui.Msg>, win: nz.ui.Win) -> str { nz.u
 
 priv fn value(v: nz.serde.Value) -> str { "{\"value\":${nz.mcp.json.encode(v)}}" }
 
-priv fn Loop.finished(mut l: Loop, a: Acting, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> str needs { Working, ui.WindowHost } {
+priv fn Loop.finished(mut l: Loop, a: Acting, mut d: Drive, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> str needs { Working, ui.WindowHost } {
     let all = stage.seen_in(a.win)
     match word(a.ask, "do") {
         "find" => {
@@ -370,6 +406,10 @@ priv fn Loop.finished(mut l: Loop, a: Acting, mut s: Shown, mut stage: nz.ui.kit
             if done { value(.Text(path)) } else { told_error("the picture could not be written to $path") }
         }
         "state" => value(l.state(s, stage))
+        "paths" => value(nz.mcp.json.object([
+            ("home", nz.mcp.json.text(nz.sys.Machine.home() ?? "")), ("cache", nz.mcp.json.text(l.app.cache)), ("data", nz.mcp.json.text(nz.session.store.data_dir())),
+        ]))
+        "events" => value(.List(std.mem.take(mut d.events)))
         "click" | "double_click" | "right_click" | "hover" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" => value(.Null)
         other => told_error("the driver does not know $other")
     }

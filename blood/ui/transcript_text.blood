@@ -14,6 +14,8 @@ priv const TIME: f32 = 40.0
 /// Where a letter's baseline lies in a line of 13 px text, and how far lower 11 px text stands on it than alone.
 priv const BASE: f32 = 15.73
 priv const SMALLER: f32 = 0.73
+/// What the scroll bar takes once there is one.
+priv const BAR: f32 = 10.0
 /// How far above and below the part in view lines are drawn.
 priv const NEAR: f32 = 88.0
 /// The hint line with its margin, and the text's height with its padding and two lines.
@@ -38,7 +40,7 @@ struct Note { x: f32, y: f32, w: f32, text: str, best: bool }
 struct Mark { x: f32, y: f32, zoom: u64 }
 
 /// Where everything stands, worked out once for the words, the width and the field that is open.
-struct Laid { serial: u64 = 0, w: f32 = 0.0, field: f32 = 0.0, h: f32 = 0.0, bits: Vec<Bit> = [], choices: Vec<Choice> = [], notes: Vec<Note> = [], marks: Vec<Mark> = [], times: Vec<(f32, str)> = [] }
+struct Laid { serial: u64 = 0, bar: bool = false, w: f32 = 0.0, field: f32 = 0.0, h: f32 = 0.0, bits: Vec<Bit> = [], choices: Vec<Choice> = [], notes: Vec<Note> = [], marks: Vec<Mark> = [], times: Vec<(f32, str)> = [] }
 
 pub struct State {
     pub tokens: Vec<nz.ui.transcript.Token> = []
@@ -215,6 +217,8 @@ priv fn bring_back(mut e: nz.ui.Editor, cuts: Vec<nz.mcp.transcript.CutView>) {
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Press { at, shift } => {
+            // The field a double click opens can wrap away from under the pointer before the third click.
+            if e.screens.transcript_text.editing is .Some(x) && x.fresh { update(mut e, .Sentence { at }); return }
             e.cmds.focus("transcript")
             let .Some(i) = at else { return }
             e.screens.transcript_text.dragging = true
@@ -312,7 +316,8 @@ priv const WORDS: nz.ui.kit.Type = nz.ui.kit.Type { size: 13.0, line: 22.0 }
 priv const CHIP: nz.ui.kit.Type = nz.ui.kit.Type { size: 11.0, line: 22.0, tabular: true }
 
 /// Places words and chips line by line, breaking where a space may.
-struct Pen { x0: f32, room: f32, x: f32, y: f32, unit: Vec<Atom> = [] }
+/// `low`: the line holds smaller text, which stands lower and makes it as much taller.
+struct Pen { x0: f32, room: f32, x: f32, y: f32, low: bool = false, unit: Vec<Atom> = [] }
 @derive(Copy) struct Atom { bit: Bit, pre: f32, zoom: Option<u64>, note: bool = false }
 
 priv fn Pen.put(mut p: Pen, mut out: Laid, move note: Option<(str, bool)>) {
@@ -320,11 +325,12 @@ priv fn Pen.put(mut p: Pen, mut out: Laid, move note: Option<(str, bool)>) {
     let need: f32 = 0.0
     for i in 0..p.unit.len() { need += p.unit[i].pre + p.unit[i].bit.w + (if i > 0 { p.unit[i].bit.gap } else { 0.0 }) }
     let starts = p.x <= p.x0
-    if !starts && p.x + p.unit[0].bit.gap + need > p.x0 + p.room + 0.05 { p.x = p.x0; p.y += LINE; starts = true }
+    if !starts && p.x + p.unit[0].bit.gap + need > p.x0 + p.room + 0.05 { p.x = p.x0; p.y = p.next(); p.low = false; starts = true }
     for i in 0..p.unit.len() {
         let a = p.unit[i]
         let gap = if i == 0 && starts { 0.0 } else { a.bit.gap }
         p.x += gap
+        if a.zoom is .Some(_) || a.note || a.bit.to == 0 && a.bit.from == 0 { p.low = true }
         if a.zoom is .Some(z) { out.marks.push(Mark { x: p.x, y: p.y, zoom: z }) }
         p.x += a.pre
         if a.note { if note is .Some((text, best)) { out.notes.push(Note { x: p.x, y: p.y, w: a.bit.w, text: text.clone(), best }) } }
@@ -333,6 +339,8 @@ priv fn Pen.put(mut p: Pen, mut out: Laid, move note: Option<(str, bool)>) {
     }
     p.unit.clear()
 }
+
+priv fn Pen.next(p: Pen) -> f32 { p.y + LINE + (if p.low { SMALLER } else { 0.0 }) }
 
 priv fn flow(s: State, zooms: Vec<nz.ui.zooms.Suggested>, field: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>, run: nz.ui.transcript.Run, x0: f32, room: f32, y: f32, move note: Option<(str, bool)>, mut out: Laid) -> f32 {
     let space = u.width_of(" ", WORDS)
@@ -360,14 +368,19 @@ priv fn flow(s: State, zooms: Vec<nz.ui.zooms.Suggested>, field: f32, mut u: nz.
     }
     if note is .Some((text, _)) { p.unit.push(Atom { bit: Bit { t: run.to, x: 0.0, y: 0.0, w: u.width_of(text, CHIP), gap: 6.0, from: 0, to: 0 }, pre: 0.0, zoom: .None, note: true }) }
     p.put(mut out, note)
-    p.y + LINE
+    p.next()
 }
 
-priv fn lay(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, field: f32) -> Laid {
+priv fn lay(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, field: f32, view: f32) -> Laid {
+    let short = lay_in(e, mut u, w, field, 0.0)
+    if view > 0.0 && short.h > view { lay_in(e, mut u, w, field, BAR) } else { short }
+}
+
+priv fn lay_in(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, field: f32, bar: f32) -> Laid {
     let s: view State = e.screens.transcript_text
-    let out = Laid { serial: s.serial, w, field }
+    let out = Laid { serial: s.serial, w, field, bar: bar > 0.0 }
     let zooms = nz.ui.zooms.shown(e)
-    let (x0, room) = (SIDE + TIME, std.num.max<f32>(40.0, w - 2.0 * SIDE - TIME))
+    let (x0, room) = (SIDE + TIME, std.num.max<f32>(40.0, w - 2.0 * SIDE - TIME - bar))
     let y = TOP
     for para in s.paras {
         out.times.push((y, nz.ui.time.format_time(s.tokens[para.from].start_us, false)))
@@ -411,8 +424,8 @@ pub fn text(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
     let field: f32 = if s.editing is .Some(x) { std.num.max<u64>(x.text.char_count(), 2).to_f32() * ch + ch + 4.0 } else { 0.0 }
     if s.editing is .Some(_) && e.lock() is .Some(_) { u.tell(me(.Done { keep: false })) }
     let list: Option<nz.ui.kit.Spot> = u.place_of("transcript-box")
-    if s.laid.serial != s.serial || s.laid.w != room || s.laid.field != field {
-        let now = lay(e, mut u, room, field)
+    if s.laid.serial != s.serial || s.laid.w != room || s.laid.field != field || !s.laid.bar && list is .Some(r) && s.laid.h > r.h {
+        let now = lay(e, mut u, room, field, if list is .Some(r) { r.h } else { 0.0 })
         body(e, mut u, now, list)
         u.tell(me(.Lay { at: Box.new(now) }))
     } else { body(e, mut u, s.laid, list) }
@@ -429,7 +442,7 @@ priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, list: Opt
     let (picked, one, cuts) = (live is .Some(_), live is .Some((a, b)) && a == b, struck(e).len() > 0)
     u.stack("transcript-box", w: .Fill, h: .Fill) { mut u =>
         let at: nz.ui.kit.Spot = if list is .Some(r) { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: r.w, h: r.h } } else { nz.ui.kit.Spot { x: 0.0, y: 0.0, w: l.w, h: 100.0 } }
-        u.stop("transcript", "Transcript", at, nz.ui.kit.Hit<nz.ui.Msg> { value: spoken, ring: -2.0 }, 0.0, .Do(.Nothing)) { p => key_of_press(p, picked, one, cuts) }
+        u.stop("transcript", "Transcript", at, nz.ui.kit.Hit<nz.ui.Msg> { value: spoken, bare: true }, 0.0, .Do(.Nothing)) { p => key_of_press(p, picked, one, cuts) }
         u.scroll("transcript-words", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u =>
             let (from, view) = u.scrolled()
             if s.reveal is .Some(i) { u.tell(me(.Reveal { y: if place(l, i) is .Some(y) { to_show(y, from, view) } else { .None } })) }
@@ -460,6 +473,7 @@ priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, list: Opt
                 if s.editing is .Some(x) { if first_of(l, x.at) is .Some(b) { word_field(mut u, x, b) } }
             }
         }
+        if u.on_stop("transcript") { u.shape("transcript-focus", w: .Fill, h: .Fill, line: nz.ui.kit.ACCENT, line_w: 2.0) }
     }
 }
 
@@ -579,19 +593,20 @@ priv fn takes(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Laid, top: f32
         u.put("take-${c.g}-${c.k}-at", nz.ui.kit.Spot { x: c.x, y: c.y, w: 14.0, h: 14.0 }, nz.ui.kit.Lay {}) { mut u =>
             let over = u.is_over("take-${c.g}-${c.k}")
             let lay = nz.ui.kit.Lay { w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, line: if checked { nz.ui.kit.ACCENT } else if over { nz.ui.kit.MUTED } else { nz.ui.kit.SUBTLE }, line_w: if checked { 4.0 } else { 1.5 } }
-            u.press("take-${c.g}-${c.k}", name, lay, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(checked), space: true, off: blocked.clone(), tip: if stays { "This take stays" } else { "Keep take ${c.k + 1} of $n and cut the others" } }, move msg) { mut u => () }
+            u.press("take-${c.g}-${c.k}", name, lay, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(checked), space: true, off: blocked.clone(), tip: if stays { "This take stays" } else { "Keep take ${c.k + 1} of $n and cut the others" } }, move msg) { _u => () }
         }
     }
 }
 
 /// The word being corrected, in place: Enter or leaving the field saves, Esc cancels.
 priv fn word_field(mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: Editing, b: Bit) {
+    u.put("transcript-field-edge", nz.ui.kit.Spot { x: b.x - 1.0, y: b.y - 1.0, w: b.w + 2.0, h: 24.0 }, nz.ui.kit.Lay { radius: 5.0, line: nz.ui.kit.ACCENT, line_w: 2.0 }) { _u => () }
     u.put("transcript-field", nz.ui.kit.Spot { x: b.x + 2.0, y: b.y + 2.0, w: b.w - 4.0, h: 18.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.RAISED, radius: 2.0 }) { mut u =>
         u.field("transcript-word", "Correct “${x.shown}”", x.text, nz.ui.kit.FieldLook { bare: true, whole: true, h: 18.0, pad: nz.ui.kit.Edges { left: 2.0, right: 2.0 } }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Done { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.Done { keep: false }))]) { text => me(.Type { text: text.clone() }) }
         u.on_leave("transcript-word", me(.Done { keep: true }))
         if x.fresh {
             let at = x.at
-            u.touch("transcript-third", nz.ui.kit.Lay { w: .Fill, h: .Fill }) { t => if t.kind is .Down { clicks } && clicks == 3 { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Sentence { at: .Some(at) })) } else { .No } }
+            u.touch("transcript-third", nz.ui.kit.Lay { w: .Fill, h: .Fill }) { t => if t.kind is .Down { .. } { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Sentence { at: .Some(at) })) } else { .No } }
         }
     }
 }
@@ -615,21 +630,20 @@ priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, lo: u64, hi: u64, l
     let summary = "${std.text.join(parts, ", ")} · ${length(us)}"
     // The line on how to select more shows only while the text keeps two lines beside it, counted with the line, so it does
     // not come and go.
-    let had = u.place_of("transcript-hint") is .Some(_)
+    let had = u.place_of("transcript-bar") is .Some(r) && r.h > 50.0
     let hinted = lo == hi && (list == 0.0 || list - (if had { 0.0 } else { HINT }) >= ROOM)
     u.col("transcript-bar", w: .Fill, fill: nz.ui.kit.PANEL) { mut u =>
         u.shape("transcript-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
         u.col("in", w: .Fill, pad: nz.ui.kit.pad(14.0, 8.0)) { mut u =>
-            if hinted { u.col("hint", w: .Fill, pad: nz.ui.kit.Edges { bottom: 6.0 }) { mut u => u.label("Drag or Shift-click to select more words", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Cut); u.tip(MORE) } }
+            if hinted { u.col("hint", w: .Fill, pad: nz.ui.kit.Edges { bottom: 6.0 }) { mut u => u.label("Drag or Shift-click to select more words", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut); u.tip(MORE) } }
             u.row("actions", w: .Fill, gap: 8.0, align: .Center) { mut u =>
-                u.label(summary, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
+                u.label(summary, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
                 u.tip(if lo == hi { MORE } else { summary })
                 if cuts.len() > 0 { u.button("restore-words", "Restore", me(.Restore), h: 28.0, side: .Some(10.0), icon: .Some(nz.ui.icons.ROTATE_CCW), icon_size: 14.0, tip: "Bring the struck-through words back onto the timeline (R)") }
                 if captioned && uncut.len() > 0 { key_button(mut u, words, all) }
                 if uncut.len() > 0 { u.button("delete-words", "Delete", me(.Delete), look: .Danger, h: 28.0, icon: .Some(nz.ui.icons.TRASH_2), icon_size: 14.0, off: blocked, tip: "Cut from the timeline (Delete)") }
             }
         }
-        if hinted { u.stack("transcript-hint", w: .Fill, h: .Px(0.0)) { mut u => () } }
     }
 }
 
@@ -638,7 +652,10 @@ priv fn key_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, words: Vec<nz.ui.keywords.Wor
     let off: Option<str> = if words.is_empty() { .Some("No caption shows these words") } else { .None }
     if !all { u.button("key-word", "Key word", me(.KeyWord), h: 28.0, side: .Some(10.0), off: off, tip: "Show as key words in the captions (K)"); return }
     let color = nz.ui.kit.Ink.from_hex(words[0].color) ?? nz.ui.kit.FG
-    u.press("key-word", "Key word", nz.ui.kit.Lay { h: .Px(28.0), w: .Hug, radius: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: color.fade(0.18), line: color.fade(0.5) }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(true), tip: "Show plain in the captions (K)" }, me(.KeyWord)) { mut u =>
+    u.drawn_button("key-word", "Key word", me(.KeyWord), h: 28.0, side: .Some(10.0), fill: .Some(color.fade(0.18)), line: .Some(color.fade(0.5)), value: "on", tip: "Show plain in the captions (K)") { mut u =>
         u.label("Key word", weight: .Medium, ink: if nz.ui.keywords.key_as_text(words[0].color) { color } else { nz.ui.kit.FG })
     }
 }
+
+/// Where the middle of a token's first line stands in the text, for a flow and for the tour's hole; None before it was drawn.
+pub fn middle_of(e: nz.ui.Editor, i: u64) -> Option<(f32, f32)> { if first_of(e.screens.transcript_text.laid, i) is .Some(b) { .Some((b.x + b.w * 0.5, b.y + LINE * 0.5)) } else { .None } }

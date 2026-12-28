@@ -1,0 +1,287 @@
+/// What a recording and its finished video, a finished video alone, or a timeline of another editor teach.
+namespace nz.mcp.style
+
+/// Less of the cut's speech found in the recording means the cut was not made from it.
+priv const MIN_MATCH: f32 = 0.6
+
+/// A video file with its words, recognised now if none are stored.
+@derive(Eq, Show)
+pub struct Video { pub asset: nz.model.Asset, pub record: nz.session.transcripts.Record }
+
+/// How a video whose words are not stored is recognised: with which speech model, and where the word timing model comes from.
+@derive(Eq, Show)
+pub struct Hearing { pub model: str, pub timing: nz.mcp.transcript.Timing }
+
+/// The model the user picked or the best installed, or the one the app offers, and the word timing model downloaded on
+/// first use.
+pub fn Hearing.usual() -> Hearing needs { nz.mcp.speech_models.Choosing } { Hearing { model: nz.mcp.transcript.best_model(), timing: .Download } }
+
+/// What measuring a template is doing: hearing its words, then reading its picture, from 0 to 1.
+@derive(Copy, Eq, Show)
+pub enum Measuring {
+    Words(nz.mcp.transcript.Stage)
+    Picture(f32)
+}
+
+/// What reading videos to learn from takes: recognising their speech, and their sound and picture.
+pub bundle Watching = { nz.mcp.transcript.Recognising, nz.engine.audio.Caching }
+
+priv fn file_name(path: str) -> str { nz.mcp.file_name(path) ?? path.clone() }
+
+priv fn stem(path: str) -> str {
+    let name = nz.mcp.file_name(path) ?? ""
+    let dot = name.rfind(".") ?? 0
+    if dot > 0 { name[0..dot].clone() } else { name }
+}
+
+/// The same file gets the same id, so its sound is extracted once into the shared cache.
+priv fn stable_id(path: str) -> str needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let real = nz.sys.Machine.real_path(path) catch { e => fail nz.mcp.io(e).context("Cannot find $path") }
+    let hash = nz.analysis.file_hash(real) catch { e => fail nz.mcp.io(e) }
+    "style-${std.text.fmt_hex_u64(hash, 16)}"
+}
+
+/// Reads a video and its words the way `nuzky style` always has: stored words when they are in `language` (any for "auto"),
+/// else recognised as `hearing` says. Nuzky hears speech in videos only; a sound file on the timeline is music.
+pub fn video(
+    path: str, language: str, hearing: Hearing, store: nz.session.transcripts.TranscriptStore, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    stage: (nz.mcp.transcript.Stage) -> (),
+) -> Video needs { Watching } fails { nz.model.Error } {
+    let id = stable_id(path)?
+    let asset = nz.engine.media.probe(path, id) catch { why => fail why.to_model().context("Cannot read ${file_name(path)}") }
+    if !nz.model.audio.has_audio(asset) { fail nz.mcp.failed("${file_name(path)} has no sound") }
+    if !(asset.kind is .Video) { fail nz.mcp.failed("${file_name(path)} has no picture: style learns from and scores video recordings") }
+    if store.get(asset)? is .Some(record) && (language == "auto" || record.language == language) { return Video { asset, record: record.clone() } }
+    let asking = nz.mcp.transcript.Asking {
+        model: hearing.model.clone(), files: nz.mcp.transcript.models(hearing.model)?, language: language.clone(), any_model: true, timing: hearing.timing,
+    }
+    let record = nz.mcp.transcript.recognise(store, asset, cache, asking, cancel, { at => stage(at) }, { _ => {} })?
+    Video { asset, record }
+}
+
+/// Measures the finished video at `path` for a template, all on this computer: its words as `hearing` says when it has sound,
+/// then its picture and sound. `name` is what the template is called, the file's name without it. Its words and sound are worked
+/// on in a folder of their own in `cache`, which goes when measuring ends however it ends, so nothing of the video stays.
+pub fn measure(
+    path: str, name: Option<str>, hearing: Hearing, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (Measuring) -> (),
+) -> nz.analysis.style.Template needs { Watching } fails { nz.model.Error } {
+    let id = stable_id(path)?
+    let asset = nz.engine.media.probe(path, id) catch { why => fail why.to_model().context("UNREADABLE: ${file_name(path)} is not a video Nuzky can read") }
+    if !(asset.kind is .Video) { fail nz.mcp.failed("NO_PICTURE: ${file_name(path)} has no picture: choose a finished video") }
+    let scratch = nz.mcp.join(cache, "template-${nz.model.edit.Ids.new_id()}")
+    let measured = try measured_in(scratch, asset, path, hearing, cancel, { now => progress(now) })
+    std.sys.Fs.remove_tree(scratch) ?? ()
+    let template = measured?
+    template.name = name.clone() ?? file_name(path)
+    template
+}
+
+priv fn measured_in(
+    scratch: str, asset: nz.model.Asset, path: str, hearing: Hearing, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (Measuring) -> (),
+) -> nz.analysis.style.Template needs { Watching } fails { nz.model.Error } {
+    let words: Vec<nz.model.speech.Word> = if nz.model.audio.has_audio(asset) { said_in(scratch, path, hearing, cancel, { stage => progress(.Words(stage)) })? } else { [] }
+    let made = cancel.with({ c => try nz.analysis.style.template(asset, words, scratch, { part => progress(.Picture(part)) }, c) })
+    match made { .Ok(template) => template.clone(), .Err(why) => fail why.clone().to_model() }
+}
+
+priv fn said_in(scratch: str, path: str, hearing: Hearing, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (nz.mcp.transcript.Stage) -> ())
+    -> Vec<nz.model.speech.Word> needs { Watching } fails { nz.model.Error } {
+    let store = nz.session.transcripts.TranscriptStore.at(nz.mcp.join(scratch, "transcripts"))?
+    let heard = try video(path, "auto", hearing, store, scratch, cancel, { at => stage(at) })
+    nz.session.transcripts.TranscriptStore.release(move store)
+    heard?.record.words.clone()
+}
+
+/// Downloads the video a YouTube link points at into the cache, joined into one file, for `measure`: its path and title. The
+/// picture and sound downloaded go at once; the caller deletes the joined file once measured. The user must have agreed to
+/// YouTube's terms first, as for any video from a link.
+pub fn fetch_link(link: str, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (f32) -> ()) -> (str, str)
+    needs { nz.mcp.youtube.Running, nz.engine.join.Joining } fails { nz.model.Error } {
+    let video = cancel.with({ c => try nz.mcp.videos.link(link, c) })?
+    let download = cancel.with({ c => try nz.mcp.videos.fetch(video.id, cache, c, { part => progress(part) }) })?
+    let path = nz.mcp.join(nz.mcp.join(cache, "youtube"), "template-${video.id}-${nz.model.edit.Ids.new_id()}.mp4")
+    let joined = cancel.with({ c => try nz.engine.join.join(download.picture, .Some(download.sound.clone()), path, .None, c) })
+    nz.mcp.discard(download.picture)
+    nz.mcp.discard(download.sound)
+    if joined is .Err(why) {
+        nz.mcp.discard(path)
+        fail why.clone().to_model()
+    }
+    (path, video.title.clone())
+}
+
+/// Where the cut came from in the recording, refused when too little of it is there: by sound, and by the words the cut says,
+/// which a cut of another recording only seems to share.
+pub fn aligned(recording: Video, cut: Video, cache: str, cancelled: () -> bool) -> nz.analysis.style.Alignment
+    needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let alignment = nz.analysis.style.align(recording.asset, cut.asset, cache, { => cancelled() }) catch { why => fail why.to_model() }
+    if alignment.words_found(recording.record.words, cut.record.words) is .Some(words) { alignment.matched = std.f32.min(alignment.matched, words) }
+    if !(alignment.matched >= MIN_MATCH) {
+        let share = nz.analysis.style.fixed32(alignment.matched * 100.0, 0)
+        fail nz.mcp.failed("NO_MATCH: only $share% of the speech of ${cut.asset.name} is in ${recording.asset.name}, so it was not cut from it")
+    }
+    alignment
+}
+
+/// What a recording and the finished video cut from it teach.
+pub fn compare(recording: Video, cut: Video, store: nz.session.transcripts.TranscriptStore, cache: str, cancelled: () -> bool) -> Evidence
+    needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let alignment = aligned(recording, cut, cache, { => cancelled() })?
+    let picture = nz.analysis.style.picture(recording.asset, cut.asset, alignment, { => cancelled() }) catch { why => fail why.to_model() }
+    if cancelled() { fail stopped() }
+    Evidence {
+        seq: 0,
+        key: "pair:${store.fingerprint(recording.asset)?}:${store.fingerprint(cut.asset)?}",
+        kind: .Pair,
+        title: "${recording.asset.name} and ${cut.asset.name}",
+        at_ms: now_ms(),
+        matched: .Some(alignment.matched),
+        recording: recording.asset.name.clone(),
+        cut: cut.asset.name.clone(),
+        language: recording.record.language.clone(),
+        recording_us: recording.asset.duration_us,
+        words: recording.record.words.clone(),
+        cut_words: cut.record.words.clone(),
+        alignment,
+        picture,
+        places: .None,
+        corrections: [],
+    }
+}
+
+priv fn stopped() -> nz.model.Error { nz.mcp.failed("CANCELLED: learning was stopped") }
+
+/// What an imported timeline offers to learn from, read at once: the recordings it hears and what is missing or not read.
+/// Recognising their speech is left to learning.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TimelinePlan {
+    pub path: str
+    /// The timeline's name, or its file's.
+    pub name: str
+    pub duration_us: i64
+    pub recordings: Vec<PlannedRecording>
+    /// Captions and titles on it.
+    pub texts: u64
+    /// What the file holds that is not read, in plain words.
+    pub unread: Vec<str>
+    /// Why nothing can be read from it.
+    pub error: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct PlannedRecording {
+    pub path: str
+    pub name: str
+    /// How many of its clips are heard.
+    pub clips: u64
+    /// Why it cannot be learned from, such as "not on this computer".
+    pub missing: Option<str>
+}
+
+/// Why a recording a timeline names cannot be read.
+priv const NOT_HERE: str = "not on this computer"
+
+/// What an imported timeline plays and its name, with its media made canonical, so one file is one recording however its
+/// clips name it.
+priv fn read_timeline(path: str) -> (nz.interchange.Read, str) needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let read = nz.interchange.Read.played(nz.interchange.read(path)?)
+    for track in mut read.timeline.tracks {
+        for clip in mut track.clips {
+            let real: Option<str> = if clip.path is .Some(at) { try nz.sys.Machine.real_path(at) } else { .None }
+            if real is .Some(known) { clip.path = .Some(known.clone()) }
+        }
+    }
+    let name = nz.unicode.trim(read.timeline.name).to_owned()
+    (read, if name.is_empty() { stem(path) } else { name })
+}
+
+/// What planning and reading a timeline takes.
+pub bundle Planning = { std.sys.Fs, nz.sys.Machine, nz.ff.Ff }
+
+pub fn plan(path: str) -> TimelinePlan needs { Planning } {
+    let plan = TimelinePlan { path: path.clone(), name: stem(path), duration_us: 0, recordings: [], texts: 0, unread: [], error: .None }
+    let (read, name) = match try read_timeline(path) {
+        .Ok(found) => found.clone()
+        .Err(why) => {
+            plan.error = .Some(why.message.clone())
+            return plan
+        }
+    }
+    let timeline = read.timeline.clone()
+    plan.name = name
+    plan.duration_us = timeline.duration_us()
+    for track in timeline.tracks { plan.texts += track.texts.len() }
+    for media in nz.analysis.style.heard_media(timeline) {
+        plan.recordings.push(PlannedRecording {
+            path: media.clone(), name: file_name(media), clips: nz.analysis.style.speech_clips(timeline, media).len(), missing: missing(media),
+        })
+    }
+    if plan.recordings.is_empty() { plan.error = .Some("It plays no media files on this computer") }
+    plan.unread = read.unread
+    plan
+}
+
+/// Why the recording at `path` cannot be learned from.
+priv fn missing(path: str) -> Option<str> needs { Planning } {
+    if !nz.mcp.is_file(path) { return .Some(NOT_HERE) }
+    match try nz.engine.media.probe(path, "") {
+        .Err(_) => .Some("not a video Nuzky can read")
+        .Ok(asset) => if !(asset.kind is .Video) {
+            .Some("a sound file; style learns from videos")
+        } else if !nz.model.audio.has_audio(asset) {
+            .Some("a video without sound")
+        } else {
+            .None
+        }
+    }
+}
+
+/// What an imported timeline teaches, recording by recording, in the order they are heard: the evidence, or why there is none.
+/// `video` reads a recording with its words, the slow part. Anything but a regular file, such as a pipe a shared timeline
+/// names, would never end reading.
+pub fn timeline_lessons(path: str, store: nz.session.transcripts.TranscriptStore, cancelled: () -> bool, video: (str) -> Result<Video, nz.model.Error>)
+    -> Vec<(str, Result<Evidence, str>)> needs { std.sys.Fs, std.sys.Clock, nz.sys.Machine } fails { nz.model.Error } {
+    let (read, name) = read_timeline(path)?
+    let media = nz.analysis.style.heard_media(read.timeline)
+    let videos: Vec<Result<Video, str>> = []
+    for m in media {
+        if cancelled() { fail stopped() }
+        videos.push(if !nz.mcp.is_file(m) { .Err(NOT_HERE) } else {
+            match video(m) { .Ok(v) => .Ok(v.clone()), .Err(why) => .Err(why.full()) }
+        })
+    }
+    if cancelled() { fail stopped() }
+    let recordings: Vec<nz.analysis.style.Recording> = []
+    for i in 0..media.len() {
+        let .Ok(v) = videos[i] else { continue }
+        recordings.push(nz.analysis.style.Recording {
+            path: media[i].clone(), name: v.asset.name.clone(), language: v.record.language.clone(), duration_us: v.asset.duration_us, words: v.record.words.view_of(),
+        })
+    }
+    let taught = nz.analysis.style.lessons(read.timeline, name, recordings)
+    let key = "timeline:${nz.sys.Machine.real_path(path) ?? path.clone()}"
+    let out: Vec<(str, Result<Evidence, str>)> = []
+    let next: u64 = 0
+    for i in 0..media.len() {
+        match videos[i] {
+            .Err(why) => out.push((file_name(media[i]), .Err(why.clone())))
+            .Ok(v) => {
+                let lesson = taught[next].clone()
+                next += 1
+                out.push((v.asset.name.clone(), match lesson {
+                    .Ok(l) => .Ok(evidence_of(l, "$key:${store.fingerprint(v.asset)?}", "${v.asset.name} in $name"))
+                    .Err(why) => .Err(why.clone())
+                }))
+            }
+        }
+    }
+    out
+}
+
+priv fn evidence_of(l: nz.analysis.style.Lesson, move key: str, move title: str) -> Evidence needs { std.sys.Clock } {
+    let nz.analysis.style.Lesson { recording, cut, language, recording_us, words, cut_words, alignment, picture, places } = l.clone()
+    Evidence {
+        seq: 0, key, kind: .Timeline, title, at_ms: now_ms(), matched: .None, recording, cut, language, recording_us, words, cut_words, alignment, picture,
+        places: .Some(places), corrections: [],
+    }
+}

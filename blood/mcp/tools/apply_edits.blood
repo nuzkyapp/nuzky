@@ -84,5 +84,176 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Apply, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("apply_edits") }
+/// Whether `key` stands anywhere in `value`.
+priv fn has_key(value: nz.serde.Value, key: str) -> bool {
+    match value {
+        .Object(m) => {
+            if m.get(key) is .Some(_) { return true }
+            for held in m.values { if has_key(held, key) { return true } }
+            false
+        }
+        .List(items) => {
+            for item in items { if has_key(item, key) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+/// The arguments with `fix` put into the batch that was refused, which is kept until a batch is applied, whatever refuses it.
+fn sent(b: nz.mcp.Backend, asked: nz.serde.Value, state: nz.session.SessionState) -> nz.mcp.params.Apply needs { nz.mcp.Host } fails { nz.model.Error } {
+    let arguments = asked.clone()
+    let fix = nz.mcp.json.remove(mut arguments, "fix") ?? nz.serde.Value.Null
+    if fix is .Text(text) { fix = std.json.decode<nz.serde.Value>(text) ?? fix.clone() }
+    if !fix.is_null() {
+        let .Object(changes) = fix else { fail nz.mcp.failed("INVALID_ARGUMENTS: fix maps paths to values") }
+        let .Some(edits) = b.held.with_mutex({ mut held => held.rejected.clone() }) else {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: no refused batch to fix; send edits")
+        }
+        let batch = nz.mcp.json.object([("edits", edits.clone())])
+        for i in 0..changes.len() {
+            nz.model.scene.set(mut batch, changes.keys[i], changes.values[i].clone()) catch {
+                why => fail nz.mcp.failed("INVALID_ARGUMENTS: fix \"${changes.keys[i]}\": ${why.message}")
+            }
+        }
+        nz.mcp.json.set(mut arguments, "edits", nz.mcp.json.copy(batch, "edits"))
+    }
+    let edits = nz.mcp.json.copy(arguments, "edits")
+    b.held.with_mutex({ mut held => { held.rejected = .Some(edits.clone()) } })
+    let short = nz.mcp.json.encode(edits).contains("scene_omitted")
+    if arguments.get("edits") is .Some(_) {
+        nz.mcp.caption_styles.write_out(mut edits, state.project)?
+        nz.mcp.json.set(mut arguments, "edits", edits)
+    }
+    let args = nz.mcp.params.read<nz.mcp.params.Apply>(arguments)?
+    if short && has_key(nz.mcp.json.of(args.edits), "scene_omitted") {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: a graphic's scene here is the short form get_state gives, not the scene. Read the clip with get_state(clip_ids) and send that, or change parts of it with updateGraphic.set")
+    }
+    args
+}
+
+/// Agents add media as existing local files, as import_media does; projects may keep missing ones. Relinked media is the file as
+/// relink_media reads it.
+fn check_new_assets(edits: Vec<nz.model.edit.EditCmd>) needs { std.sys.Fs } fails { nz.model.Error } {
+    for edit in edits {
+        match edit {
+            .AddAssets { assets } => for asset in assets {
+                nz.session.local_media_path(asset.path)?
+                if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+            }
+            .RelinkAssets { .. } => fail nz.mcp.failed("INVALID_ARGUMENTS: relink missing media with relink_media")
+            .UseTemplate { .. } => fail nz.mcp.failed("INVALID_ARGUMENTS: use a template with use_template")
+            .ReplaceSpeech { .. } => fail nz.mcp.failed("INVALID_ARGUMENTS: change what a clip says with add_speech and its clip_id")
+            _ => {}
+        }
+    }
+}
+
+/// The clips `edits` put somewhere in the picture or in time, and whether they add any. What a cut, a trim or a change of the look moves
+/// along is where someone wanted it.
+priv fn places(edits: Vec<nz.model.edit.EditCmd>) -> (Vec<str>, bool) {
+    let (placed, adds): (Vec<str>, bool) = ([], false)
+    for edit in edits {
+        match edit {
+            .AddPictureInPicture { .. } | .AddOverlay { .. } | .AddSticker { .. } | .AddText { .. } | .AddGraphic { .. } | .DuplicateClip { .. } | .PasteClips { .. } =>
+                { adds = true }
+            .UpdateGraphic { clip_id, .. } => placed.push(clip_id.clone())
+            .MoveClip { clip_id, .. } => placed.push(clip_id.clone())
+            .SetKeyframes { clip_id, .. } => placed.push(clip_id.clone())
+            .UpdateClip { clip_id, transform: .Some(_), .. } => placed.push(clip_id.clone())
+            .MoveClips { clip_ids, .. } => for id in clip_ids { placed.push(id.clone()) }
+            _ => {}
+        }
+    }
+    (placed, adds)
+}
+
+/// An error of a batch that `added` edits were put before, telling the edit by its place in what the agent sent.
+fn as_sent(why: str, added: u64) -> str {
+    let .Ok(at) = (try why.find("edits[")) else { return why.clone() }
+    let from = at + 6
+    let rest = why[from..why.len()].clone()
+    let .Ok(end) = (try rest.find("]")) else { return why.clone() }
+    let .Some(k) = nz.mcp.json.whole_number(rest[0..end].clone()) else { return why.clone() }
+    if k < added { return why.clone() }
+    "${why[0..at]}edits[${k - added}]${rest[end + 1..rest.len()]}"
+}
+
+/// What is wrong with the other new graphics of a batch refused for `first`, so they are all fixed in one answer.
+priv fn broken_graphics(b: nz.mcp.Backend, edits: Vec<nz.model.edit.EditCmd>, first: str) -> str needs { nz.mcp.Host } {
+    let .Ok(state) = (try b.host.session.state()) else { return "" }
+    let out = ""
+    for k in 0..edits.len() {
+        if !(edits[k] is .AddGraphic { .. }) { continue }
+        let trial = state.project.clone()
+        let .Err(refused) = (try trial.apply(edits[k].clone())) else { continue }
+        let why = refused.full()
+        let .Ok(at) = (try why.find("GRAPHIC_BROKEN: ")) else { continue }
+        let said = why[at + 16..why.len()].clone()
+        if !first.contains(said) { out.push("; edits[$k]: $said") }
+    }
+    out
+}
+
+/// Whether the edit is about the project's timelines rather than what is on the open one.
+fn on_timelines(edit: nz.model.edit.EditCmd) -> bool {
+    edit is .AddTimeline { .. } | .DuplicateTimeline { .. } | .RenameTimeline { .. } | .MoveTimeline { .. } | .DeleteTimeline { .. } | .OpenTimeline { .. }
+        | .CopyClipsToTimeline { .. }
+}
+
+/// Outlines of a speaker who stands in a 3D scene are started at the end, before a frame of it is asked for.
+fn run(b: nz.mcp.Backend, asked: nz.serde.Value, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let args = sent(b, asked, state)?
+    let batch = args.edits.list.clone()
+    check_new_assets(batch)?
+    if on_a_copy(b) && batch.any({ edit => on_timelines(edit) }) {
+        fail nz.mcp.failed("NOT_ON_A_COPY: you work on your own copy of one timeline, so the project's timelines are not for you to change")
+    }
+    let (edits, fill): (Vec<nz.model.edit.EditCmd>, Vec<nz.model.edit.EditCmd>) = (batch.clone(), [])
+    if !b.host.session.applied(args.run_id, args.request_id) {
+        b.find_screens(mut edits)?
+        match try b.fill_tall_frame(args.run_id, edits, mut turn) {
+            .Ok(found) => { fill = found.clone() }
+            .Err(why) => std.Log.warn("The wide footage under the colour fields keeps its bars: ${why.full()}")
+        }
+        b.find_heads(args.run_id, fill, mut edits, mut turn)?
+    }
+    let families: Vec<str> = []
+    for edit in edits { for family in nz.mcp.fonts.edit_families(edit) { families.push(family.clone()) } }
+    let warnings = nz.mcp.fonts.warnings(families)
+    let expect = nz.session.Expect { revision: args.expected_revision, speech_layout_key: args.expected_speech_layout_key.clone(), timeline: .None }
+    let (placed, adds) = places(edits)
+    let filled = fill.len()
+    let whole = fill.clone()
+    for edit in edits { whole.push(edit.clone()) }
+    let done = try b.host.session.apply_prepared(args.run_id, args.request_id, nz.mcp.json.of(batch), whole, expect, { before, after, outcome =>
+        Option.Some(nz.mcp.told.told(before, after, outcome, batch, filled))
+    })
+    if done is .Err(refused) {
+        let why = as_sent(refused.full(), filled)
+        if !why.contains("GRAPHIC_BROKEN") { fail refused.clone() }
+        fail nz.mcp.failed("$why${broken_graphics(b, edits, why)}. Nothing was applied and the batch is kept: call apply_edits with the same run_id and request_id, no edits and fix {\"edits[…].scene.three.…\": the right value}, each path as above after edits[…].scene")
+    }
+    let applied = done?
+    if adds { for id in applied.outcome.select { placed.push(id.clone()) } }
+    let lies_over = b.lies_over(placed)
+    let result = nz.mcp.json.of(applied.stamp)
+    if applied.told is .Some(.Object(told)) { for i in 0..told.len() { nz.mcp.json.set(mut result, told.keys[i], told.values[i].clone()) } }
+    if !applied.outcome.skipped.is_empty() { nz.mcp.json.set(mut result, "skipped", nz.mcp.json.texts(applied.outcome.skipped)) }
+    if !applied.graphics.is_empty() { nz.mcp.json.set(mut result, "graphics", nz.mcp.json.of(applied.graphics)) }
+    if filled > 0 { nz.mcp.json.set(mut result, "filled", nz.mcp.json.text("the wide footage left bars, so it now fills the frame and follows the face")) }
+    if !lies_over.is_empty() { nz.mcp.json.set(mut result, "lies_over", nz.mcp.json.texts(lies_over)) }
+    b.held.with_mutex({ mut held => { held.rejected = .None } })
+    if !applied.graphics.is_empty() && b.prepares_mattes() {
+        nz.mcp.json.set(mut result, "preparing", nz.mcp.json.text("the speaker's outline; inspect_frames waits for it, so do not wait first"))
+    }
+    nz.mcp.with_warnings(result, warnings)
+}
+
+priv fn on_a_copy(b: nz.mcp.Backend) -> bool {
+    if move b.host.jobs.turns() is .Some(turns) {
+        nz.session.turns.Turns.release(move turns)
+        true
+    } else { false }
+}

@@ -1,0 +1,503 @@
+/// The sound of a whole video in one step (`mix_sound`): what each recorded voice needs, music that lasts as long as the video and stays
+/// under the speech, sound effects whose hit falls on the picture, and a measure of whether every word is still understood. An agent
+/// cannot hear, so everything here is measured from the sound itself.
+namespace nz.mcp.mix
+
+/// Takes are matched when they differ by `TAKES_LU`, and a voice this quiet is raised.
+const FAINT_LUFS: f64 = -21.0
+
+/// Where nobody speaks the music plays this far under the voice, and under the speech further down by its ducking.
+const MUSIC_UNDER_LU: f64 = 8.0
+const DUCK_DB: f32 = 10.0
+/// In a loud place music plays this far over it between the words, and at most this far under it below them.
+priv const OVER_PLACE_LU: f64 = 3.0
+priv const UNDER_PLACE_LU: f64 = 4.0
+/// Half a second of words, or of the place between them, is enough to measure.
+priv const SPOKEN_BLOCKS: u64 = 50
+priv const DUCK_STEP_DB: f32 = 3.0
+priv const MOST_DUCK_DB: f32 = 21.0
+/// Loudness of the music of a video in which nobody speaks, which the export then levels.
+const ALONE_LUFS: f64 = -16.0
+/// A sound this long is music; a shorter one is an effect.
+const SONG_US: i64 = 20_000_000
+
+/// The mix aims for words understood this well, and says where they are understood worse than `COVERED`.
+priv const CLEAR: f64 = 0.85
+priv const COVERED: f64 = 0.7
+/// Without a transcript the speech is judged in pieces this long.
+priv const PIECE_US: i64 = 500_000
+
+/// How long a run goes without being told that its mix goes on: a long video is mixed for longer than a run stays open without a call.
+priv const TOUCH_NS: u64 = 5_000_000_000
+
+/// Whether to go on, asked between parts of the work.
+struct Going { b: view nz.mcp.Backend, run: Option<str>, touched: u64 }
+
+fn Going.check(mut g: Going) needs { nz.mcp.Host } fails { nz.model.Error } {
+    if g.b.is_closed() { fail nz.mcp.failed("CANCELLED: mixing stopped") }
+    let .Some(run) = g.run else { return }
+    g.b.host.session.check_run(run)?
+    if std.sys.Clock.now() - g.touched < TOUCH_NS { return }
+    g.touched = std.sys.Clock.now()
+    g.b.host.session.touch_run(.None, { open => open == run })?
+}
+
+fn Going.stopped(mut g: Going) -> bool needs { nz.mcp.Host } { (try g.check()).is_err() }
+
+struct Mixed { edits: Vec<nz.model.edit.EditCmd>, answer: nz.serde.Value }
+
+/// What may be turned down to keep the words clear. A level the user chose is theirs: what it covers is only said.
+@derive(Copy) struct Free { music: bool, effects: bool }
+
+/// Plans the sound of `project`, whose media have full paths; with `ask.run_id` it also changes it. The sounds that are missing are made
+/// first, which fails when that takes longer than a call may.
+fn plan(
+    project: nz.model.Project, words: Vec<nz.model.speech.TimelineWord>, ask: nz.mcp.params.MixSound, mut g: Going, state: nz.session.SessionState,
+    mut turn: Option<nz.session.turns.Turn>,
+) -> Mixed needs { nz.mcp.Host } fails { nz.model.Error } {
+    let cache = g.b.host.cache_dir.clone()
+    let length = length_us(project)
+    if length <= 0 { fail nz.mcp.failed("INVALID_PROJECT: the timeline is empty") }
+    check_asked(ask)?
+    let trial = Trial { project: project.clone(), edits: [] }
+    let changing = ask.run_id is .Some(_)
+    g.b.prepare_mix(missing(trial.project, cache), state, mut turn)?
+    let asked = asked_song(trial.project, ask)
+    let (voices, leveled_by_hand) = voices(trial.project, asked, cache, mut g)?
+    if ask.voice is .Some(wanted) {
+        let names: Vec<str> = wanted.map({ fix => name_of(fix) })
+        for voice in mut voices { voice.set.retain({ s => names.contains(s.0) }) }
+    }
+    let speakers: Vec<str> = [v.asset.clone() for v in voices]
+    let transcribed = speakers.all({ speaker => words.any({ w => w.asset_id == speaker }) })
+    let none: Vec<nz.model.speech.TimelineWord> = []
+    let said: view Vec<nz.model.speech.TimelineWord> = if transcribed { words } else { none }
+    let answer = nz.mcp.json.object([])
+    if fix(mut trial, voices, changing)? { g.b.prepare_mix(missing(trial.project, cache), state, mut turn)? }
+    let heard = listen(trial, speakers, said, length, cache, mut g)?
+    let may_level = if ask.voice is .Some(wanted) { wanted.any({ fix => fix is .Normalize }) } else { true }
+    if heard.voiced is .Some(voiced) && voiced.lufs < FAINT_LUFS && changing && may_level && !leveled_by_hand {
+        raise(mut voices, voiced.lufs)
+        if fix(mut trial, voices, changing)? {
+            g.b.prepare_mix(missing(trial.project, cache), state, mut turn)?
+            heard = listen(trial, speakers, said, length, cache, mut g)?
+        }
+    }
+    nz.mcp.json.set(mut answer, "voice", said_voices(voices))
+    let voiced = heard.voiced
+    let effects: Vec<Placed> = []
+    let free = Free { music: false, effects: ask.effects_db is .None }
+    if changing {
+        let there: Vec<nz.model.Clip> = [trial.project.tracks[on.track].clips[on.clip].clone() for on in songs(trial.project, speakers)]
+        let usual = ask.music_under_db is .None && ask.duck_db is .None
+        if stays(trial.project, there, ask, asked) {
+            free.music = usual && there.all({ clip => untouched(clip) })
+            nz.mcp.json.set(mut answer, "music", keep_music(mut trial, there, ask, length, voiced, cache, mut g)?)
+        } else if song(trial.project, ask, asked, there, cache, mut g)? is .Some(song) {
+            free.music = usual && song.was is .None
+            let until = if words.is_empty() { length } else { words[words.len() - 1].end_us }
+            nz.mcp.json.set(mut answer, "music", place_music(mut trial, song, ask, (length, until), voiced, cache, mut g)?)
+        }
+        let (placed, already) = place_effects(mut trial, ask, length, if voiced is .Some(v) { .Some(v.lufs) } else { .None }, cache, mut g)?
+        if !placed.is_empty() || !already.is_empty() {
+            let all: Vec<nz.serde.Value> = [e.said.clone() for e in placed]
+            for one in already { all.push(one.clone()) }
+            nz.mcp.json.set(mut answer, "effects", .List(all))
+        }
+        effects = placed
+    }
+    if voiced is .Some(_) {
+        let covered = clear_words(mut trial, words, heard.speech, speakers, effects, Clearing { changing, free, length, cache: cache.clone() }, mut g)?
+        if free.music {
+            let most: f32 = 0.0
+            for on in sounding(trial.project) { most = std.f32.max(most, ducking(trial.project.tracks[on.track].clips[on.clip])) }
+            let _ = answer.edit("music", { mut music => nz.mcp.json.set(mut music, "duck_db", .Float(tenth(most))) })
+        }
+        nz.mcp.json.set(mut answer, "speech", said_clarity(trial.project, covered, speakers))
+        if nz.mcp.json.copy(answer, "music") is .Object(_) {
+            let laid = laid_music(trial.project, speakers, asked)
+            let others: Vec<str> = []
+            for asset in trial.project.assets { if !laid.contains(asset.id) { others.push(asset.id.clone()) } }
+            let music = hear(only(trial.project, others, false), length, cache, mut g)?
+            if hides(heard.around, music.blocks, said, when(trial.project, laid)) is .Some(why) {
+                let _ = answer.edit("music", { mut m => nz.mcp.json.set(mut m, "hard_to_hear", nz.mcp.json.text(why)) })
+            }
+        }
+    }
+    Mixed { edits: trial.edits.clone(), answer }
+}
+
+priv fn check_asked(ask: nz.mcp.params.MixSound) fails { nz.model.Error } {
+    let under = if ask.music_under_db is .Some(db) { db >= -10.0 && db <= 50.0 } else { true }
+    let duck = if ask.duck_db is .Some(db) { db >= 0.0 && db <= 40.0 } else { true }
+    let auto = if ask.auto_effects is .Some(per_min) { per_min >= 0.0 && per_min <= 60.0 } else { true }
+    let loud = if ask.effects_db is .Some(db) { db >= -30.0 && db <= 20.0 } else { true }
+    if !(under && duck && auto && loud) {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: music_under_db is -10 to 50, duck_db 0 to 40, auto_effects 0 to 60 and effects_db -30 to 20")
+    }
+    for kind in ask.effect_kinds { if family_of(kind) is .None { fail nz.mcp.failed("SOUND_UNKNOWN: ${nz.mcp.json.quoted(kind)} is none of ${families()}") } }
+}
+
+/// Gives the voices what they need; whether that changed anything.
+priv fn fix(mut trial: Trial, voices: Vec<Voice>, changing: bool) -> bool needs { nz.mcp.Host } fails { nz.model.Error } {
+    let edits = voice_edits(trial.project, voices)?
+    if !changing || edits.is_empty() { return false }
+    trial.apply(edits)?
+    true
+}
+
+/// The speech, everything filmed or said, and how loud both are.
+priv struct Listened { speech: Heard, around: Vec<[f32; 2]>, voiced: Option<Voiced> }
+
+priv fn listen(trial: Trial, speakers: Vec<str>, words: Vec<nz.model.speech.TimelineWord>, length: i64, cache: str, mut g: Going) -> Listened
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let speech = hear(only(trial.project, speakers, true), length, cache, mut g)?
+    let place = place_of(trial.project, speakers)
+    let around = if place.len() > speakers.len() { hear(only(trial.project, place, true), length, cache, mut g)?.blocks.clone() } else { speech.blocks.clone() }
+    let voiced = Voiced.measure(speech.blocks, around, words, when(trial.project, speakers))
+    Listened { speech, around, voiced: if speakers.is_empty() { .None } else { voiced } }
+}
+
+/// What [[clear_words]] works by.
+priv struct Clearing { changing: bool, free: Free, length: i64, cache: str }
+
+/// Turns down what covers words, a few times at most, and answers the parts of the speech that stay hard to understand.
+priv fn clear_words(
+    mut trial: Trial, words: Vec<nz.model.speech.TimelineWord>, speech: Heard, speakers: Vec<str>, effects: Vec<Placed>, by: Clearing, mut g: Going,
+) -> Vec<Span> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let spans = spans(words, by.length)
+    let covered: Vec<Span> = []
+    for round in 0..5u64 {
+        g.check()?
+        let rest = hear(only(trial.project, speakers, false), by.length, by.cache, mut g)?
+        let indexes: Vec<f64> = []
+        covered = []
+        for span in spans {
+            let .Some(index) = nz.analysis.clarity(speech.bands, rest.bands, span.start_us, span.end_us) else { continue }
+            if index < COVERED { covered.push(span) }
+            indexes.push(index)
+        }
+        let short = percentile(indexes, 0.05) < CLEAR
+        if !by.changing || !(short || !covered.is_empty()) || round == 4 { break }
+        if !trial.quieter(effects, covered, by.free)? { break }
+    }
+    covered
+}
+
+/// The files of the music laid under the video.
+priv fn laid_music(project: nz.model.Project, speakers: Vec<str>, asked: Option<str>) -> Vec<str> {
+    let all: Vec<str> = []
+    for on in sounding(project) {
+        let asset = project.assets[on.asset]
+        if !(project.tracks[on.track].kind is .Audio && asset.kind is .Audio) || speakers.contains(asset.id) { continue }
+        if asset.duration_us >= SONG_US || asked == .Some(asset.id.clone()) { all.push(asset.id.clone()) }
+    }
+    all
+}
+
+/// How loud the words are and how loud the place they are said in is, in LUFS.
+@derive(Copy, Eq, Show)
+struct Voiced {
+    lufs: f64
+    /// Between the words; none without a transcript or without a gap to hear it in.
+    place: Option<f64>
+}
+
+/// `words` of every speaker say when somebody speaks, however loud the place is; none leave it to the level. Only `filmed`, where the
+/// clips of the speakers play, is the place they speak in.
+fn Voiced.measure(speech: Vec<[f32; 2]>, around: Vec<[f32; 2]>, words: Vec<nz.model.speech.TimelineWord>, filmed: Vec<(i64, i64)>) -> Option<Voiced> {
+    let lufs = nz.engine.level.integrated_lufs(speech)?
+    let (said, between) = apart(speech.len(), words, filmed)
+    if said.len() >= SPOKEN_BLOCKS && mean_lufs(speech, said) is .Some(spoken) { lufs = spoken }
+    .Some(Voiced { lufs, place: place_lufs(around, words, between, filmed) })
+}
+
+/// How far under the voice music plays, and how much further it goes down under words, when nobody chose: as usual, or as much louder as
+/// the place asks for, but under the voice.
+fn Voiced.music(v: Voiced) -> (f64, f32) {
+    let place = v.place ?? -std.f64.INFINITY
+    let between = std.f64.min(std.f64.max(v.lufs - MUSIC_UNDER_LU, place + OVER_PLACE_LU), v.lufs - 2.0)
+    let below = std.f64.min(std.f64.max(v.lufs - MUSIC_UNDER_LU - DUCK_DB.to_f64(), place - UNDER_PLACE_LU), v.lufs - 10.0)
+    (v.lufs - between, std.f64.min(std.f64.max(between - below, 3.0), DUCK_DB.to_f64()).to_f32())
+}
+
+/// Whether what is heard `around` the music hides it where it `played`, in words, when it does.
+fn hides(around: Vec<[f32; 2]>, music: Vec<[f32; 2]>, words: Vec<nz.model.speech.TimelineWord>, played: Vec<(i64, i64)>) -> Option<str> {
+    let (said, between) = apart(music.len(), words, played)
+    let place = place_lufs(around, words, between, played)?
+    if between.len() >= SPOKEN_BLOCKS && mean_lufs(music, between) is .Some(heard) && place - heard > 3.0 {
+        return .Some("also between the words the place is ${std.text.fmt_f64_fixed_ties_even(place - heard, 0)} dB louder than the music")
+    }
+    let under = place - mean_lufs(music, said)?
+    if under <= 10.0 { return .None }
+    .Some("under the words the place is ${std.text.fmt_f64_fixed_ties_even(under, 0)} dB louder than the music; louder it would cover them")
+}
+
+/// From when to when the clips of `assets` play.
+priv fn when(project: nz.model.Project, assets: Vec<str>) -> Vec<(i64, i64)> {
+    let all: Vec<(i64, i64)> = []
+    for on in sounding(project) {
+        let clip = project.tracks[on.track].clips[on.clip]
+        if assets.contains(project.assets[on.asset].id) { all.push((clip.start_us, clip.end_us())) }
+    }
+    all
+}
+
+/// Which of the blocks of 10 ms start inside `spans`.
+priv fn inside(blocks: u64, spans: Vec<(i64, i64)>) -> Vec<bool> {
+    let all = Vec.filled<bool>(blocks, false)
+    for (from, to) in spans {
+        let first = std.num.max((from + 9_999) / 10_000, 0).to_u64()
+        for i in first..std.num.min(std.num.max((to + 9_999) / 10_000, 0).to_u64(), blocks) { all[i] = true }
+    }
+    all
+}
+
+/// The blocks of `spans` inside words, and those a third of a second and more away from any.
+priv fn apart(blocks: u64, words: Vec<nz.model.speech.TimelineWord>, spans: Vec<(i64, i64)>) -> (Vec<u64>, Vec<u64>) {
+    let (said, between, free): (Vec<u64>, Vec<u64>, u64) = ([], [], 0)
+    let within = inside(blocks, spans)
+    for w in words {
+        for i in free..block_at(w.start_us - 300_000, blocks) { if within[i] { between.push(i) } }
+        for i in block_at(w.start_us, blocks)..block_at(w.end_us, blocks) { if within[i] { said.push(i) } }
+        free = std.num.max(free, block_at(w.end_us + 300_000, blocks))
+    }
+    if !words.is_empty() { for i in free..blocks { if within[i] { between.push(i) } } }
+    (said, between)
+}
+
+priv fn block_at(us: i64, blocks: u64) -> u64 { std.num.min(std.num.max(us / 10_000, 0).to_u64(), blocks) }
+
+fn tenth(db: f32) -> f64 { std.f64.round(db.to_f64() * 10.0) / 10.0 }
+
+priv fn mean_lufs(blocks: Vec<[f32; 2]>, at: Vec<u64>) -> Option<f64> {
+    let power = 0.0f64
+    for i in at { if i < blocks.len() { power += blocks[i][0].to_f64() } }
+    finite(nz.engine.loudness.lufs(power / at.len().to_f64()))
+}
+
+priv fn finite(lufs: f64) -> Option<f64> { if std.f64.is_finite(lufs) { .Some(lufs) } else { .None } }
+
+/// How loud the place is `between` the words, by its usual level, which a word the transcript missed does not move; when the cuts left too
+/// little of it, by the quietest tenth of `spans`.
+priv fn place_lufs(around: Vec<[f32; 2]>, words: Vec<nz.model.speech.TimelineWord>, between: Vec<u64>, spans: Vec<(i64, i64)>) -> Option<f64> {
+    if words.is_empty() { return .None }
+    let powers: Vec<f32> = []
+    let share: u64 = 2
+    if between.len() >= SPOKEN_BLOCKS {
+        for i in between { if i < around.len() { powers.push(around[i][0]) } }
+    } else {
+        share = 10
+        let within = inside(around.len(), spans)
+        for i in 0..around.len() { if within[i] { powers.push(around[i][0]) } }
+    }
+    if powers.is_empty() { return .None }
+    powers.sort()
+    finite(nz.engine.loudness.lufs(powers[powers.len() / share].to_f64()))
+}
+
+/// Everything filmed or said, without the songs and the effects.
+priv fn place_of(project: nz.model.Project, speakers: Vec<str>) -> Vec<str> {
+    let place = speakers.clone()
+    for on in sounding(project) {
+        let asset = project.assets[on.asset]
+        if asset.kind is .Video && !place.contains(asset.id) { place.push(asset.id.clone()) }
+    }
+    place
+}
+
+/// The project as the edits planned so far leave it.
+struct Trial { project: nz.model.Project, edits: Vec<nz.model.edit.EditCmd> }
+
+fn Trial.apply(mut t: Trial, move edits: Vec<nz.model.edit.EditCmd>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let editor = nz.model.edit.Editor.new(t.project.clone())
+    let _ = editor.apply_batch(edits.clone(), .None)?
+    t.project = editor.project.clone()
+    for edit in edits { t.edits.push(edit.clone()) }
+}
+
+/// Changes the volume and the ducking of media clips on audio tracks that were planned here, in the trial and in the edits that paste
+/// them, or by an edit of their own when they were there before.
+fn Trial.set(mut t: Trial, wanted: (nz.model.Clip) -> bool, change: (f32, f32) -> (f32, f32)) -> bool fails { nz.model.Error } {
+    let changed = false
+    for ti in 0..t.project.tracks.len() {
+        for ci in 0..t.project.tracks[ti].clips.len() {
+            if !wanted(t.project.tracks[ti].clips[ci]) { continue }
+            let .Media(m) = t.project.tracks[ti].clips[ci].content else { continue }
+            let (asset_id, before) = (m.asset_id.clone(), (m.volume, m.duck_db))
+            let after = change(before.0, before.1)
+            if before == after { continue }
+            changed = true
+            level(mut t.project.tracks[ti].clips[ci], after)
+            let clip = t.project.tracks[ti].clips[ci].clone()
+            if !pasted(mut t.edits, clip, asset_id, after) {
+                t.edits.push(nz.mcp.clip_update(clip.id, [("volume", .Float(after.0.to_f64())), ("duckDb", .Float(after.1.to_f64()))])?)
+            }
+        }
+    }
+    changed
+}
+
+priv fn level(mut clip: nz.model.Clip, to: (f32, f32)) {
+    let _ = clip.edit_media({ mut m =>
+        m.volume = to.0
+        m.duck_db = to.1
+    })
+}
+
+/// Levels the planned paste that makes `clip`, if one does.
+priv fn pasted(mut edits: Vec<nz.model.edit.EditCmd>, clip: nz.model.Clip, asset_id: str, to: (f32, f32)) -> bool {
+    for i in 0..edits.len() {
+        let .PasteClips { clips, at_us, unit } = edits[i] else { continue }
+        let at = clips.find_index({ c =>
+            c.clip.start_us == clip.start_us && c.clip.duration_us == clip.duration_us && (c.clip.content is .Media(m) && m.asset_id == asset_id)
+        })
+        let .Some(at) = at else { continue }
+        let (own, when, size) = (clips.clone(), at_us, unit)
+        level(mut own[at].clip, to)
+        edits[i] = .PasteClips { clips: own, at_us: when, unit: size }
+        return true
+    }
+    false
+}
+
+/// Turns down what covers words: the effects over them, else the music by ducking it further. False when neither helps any more.
+priv fn Trial.quieter(mut t: Trial, effects: Vec<Placed>, covered: Vec<Span>, free: Free) -> bool fails { nz.model.Error } {
+    let turned = free.effects && t.set({ clip => covers(clip, effects, covered) }, { volume, duck => (volume * nz.engine.loudness.db_to_gain(-4.0), duck) })?
+    let ducked = free.music && t.set({ clip => ducking(clip) > 0.0 }, { volume, duck => (volume, std.f32.min(duck + DUCK_STEP_DB, std.f32.max(MOST_DUCK_DB, duck))) })?
+    turned || ducked
+}
+
+/// Whether the clip is an effect placed here that plays over words.
+priv fn covers(clip: nz.model.Clip, effects: Vec<Placed>, covered: Vec<Span>) -> bool {
+    let asset = asset_of(clip)
+    effects.any({ e => e.start_us == clip.start_us && e.asset == asset }) && covered.any({ s => clip.start_us < s.end_us && s.start_us < clip.end_us() })
+}
+
+fn asset_of(clip: nz.model.Clip) -> str { if clip.content is .Media(m) { m.asset_id.clone() } else { "" } }
+
+fn volume_of(clip: nz.model.Clip) -> f32 { if clip.content is .Media(m) { m.volume } else { 1.0 } }
+
+fn ducking(clip: nz.model.Clip) -> f32 { if clip.content is .Media(m) { m.duck_db } else { 0.0 } }
+
+/// Whether nobody has set the levels of a song's clip yet, as add_sound places it.
+fn untouched(clip: nz.model.Clip) -> bool { volume_of(clip) == 1.0 && ducking(clip) <= 0.0 }
+
+/// A clip that is heard, by the places of its track, of it there and of its file.
+@derive(Copy) struct On { track: u64, clip: u64, asset: u64 }
+
+fn sounding(project: nz.model.Project) -> Vec<On> {
+    let all: Vec<On> = []
+    let places = Map.new<str, u64>()
+    for i in 0..project.assets.len() { if !places.contains(project.assets[i].id) { places.insert(project.assets[i].id.clone(), i) } }
+    for t in 0..project.tracks.len() {
+        if project.tracks[t].muted || project.tracks[t].kind is .Text { continue }
+        for c in 0..project.tracks[t].clips.len() {
+            let .Media(m) = project.tracks[t].clips[c].content else { continue }
+            let .Some(asset) = places.lookup(m.asset_id) else { continue }
+            if m.volume > 0.0 && nz.model.audio.has_audio(project.assets[asset]) { all.push(On { track: t, clip: c, asset }) }
+        }
+    }
+    all
+}
+
+/// Where the picture and the words end; music longer than them does not count.
+fn length_us(project: nz.model.Project) -> i64 {
+    let picture: i64 = 0
+    for t in project.tracks {
+        if t.kind is .Audio { continue }
+        for clip in t.clips { picture = std.num.max(picture, clip.end_us()) }
+    }
+    if picture > 0 { picture } else { project.duration_us() }
+}
+
+/// A part of the sound of the timeline, measured.
+struct Heard { blocks: Vec<[f32; 2]>, bands: nz.analysis.BandLevels }
+
+/// Seconds mixed at a time, so a long video takes little memory.
+priv const CHUNK_S: i64 = 5
+
+priv fn hear(project: nz.model.Project, length: i64, cache: str, mut g: Going) -> Heard needs { nz.mcp.Host } fails { nz.model.Error } {
+    let mixer = nz.engine.audio.Mixer.new(cache)
+    defer nz.engine.audio.Mixer.close(move mixer)
+    let heard = Heard { blocks: [], bands: nz.analysis.BandLevels.new() }
+    let frames = nz.engine.audio.us_to_samples(length)
+    let most = nz.model.SAMPLE_RATE.to_i64() * CHUNK_S
+    let buffer = Vec.filled<f32>((most * 2).to_u64(), 0.0)
+    let at: i64 = 0
+    while at < frames {
+        g.check()?
+        let count = std.num.min(frames - at, most)
+        let size = (count * 2).to_u64()
+        mixer.mix(project, at, mut buffer.slice_mut(0, size))
+        let part = buffer.view_of()[0..size]
+        for block in nz.engine.level.blocks_of(part) { heard.blocks.push(block) }
+        heard.bands.push(part)
+        at += count
+    }
+    heard
+}
+
+/// The project with only the sound of `speakers`, or with only the rest of it, which still ducks under them.
+priv fn only(project: nz.model.Project, speakers: Vec<str>, speech: bool) -> nz.model.Project {
+    let own = project.clone()
+    for track in mut own.tracks {
+        for clip in mut track.clips {
+            let _ = clip.edit_media({ mut m =>
+                let speaks = speakers.contains(m.asset_id) && m.duck_db == 0.0
+                if m.volume > 0.0 && speaks != speech { m.volume = if speech { 0.0 } else { 1e-7 } }
+            })
+        }
+    }
+    own
+}
+
+/// A stretch of speech, with its word when there is a transcript.
+@derive(Copy, Eq, Show) struct Span { start_us: i64, end_us: i64, word: Option<u64> }
+
+priv fn spans(words: Vec<nz.model.speech.TimelineWord>, length: i64) -> Vec<Span> {
+    let all: Vec<Span> = []
+    for i in 0..words.len() { all.push(Span { start_us: words[i].start_us, end_us: words[i].end_us, word: .Some(i) }) }
+    if !words.is_empty() { return all }
+    let at: i64 = 0
+    while at < length {
+        all.push(Span { start_us: at, end_us: std.num.min(at + PIECE_US, length), word: .None })
+        at += PIECE_US
+    }
+    all
+}
+
+priv fn said_clarity(project: nz.model.Project, covered: Vec<Span>, speakers: Vec<str>) -> nz.serde.Value {
+    let ranges: Vec<(i64, i64, Option<u64>, Option<u64>)> = []
+    for span in covered {
+        let n = ranges.len()
+        if n > 0 && span.start_us - ranges[n - 1].1 < PIECE_US {
+            ranges[n - 1].1 = span.end_us
+            ranges[n - 1].3 = span.word
+        } else { ranges.push((span.start_us, span.end_us, span.word, span.word)) }
+    }
+    if ranges.is_empty() { return nz.mcp.json.text("every word is clear") }
+    ranges.truncate(12)
+    let all: Vec<nz.serde.Value> = []
+    for (from, to, first, last) in ranges {
+        let names: Vec<str> = []
+        for on in sounding(project) {
+            let clip = project.tracks[on.track].clips[on.clip]
+            let asset = project.assets[on.asset]
+            if !speakers.contains(asset.id) && clip.start_us < to && from < clip.end_us() { names.push(asset.name.clone()) }
+        }
+        names.dedup()
+        let said = nz.mcp.json.object([
+            ("range_us", .List([nz.mcp.json.int(from), nz.mcp.json.int(to)])), ("under", nz.mcp.json.text(std.text.join(names, ", "))),
+        ])
+        if first is .Some(a) && last is .Some(b) { nz.mcp.json.set(mut said, "words", .List([nz.mcp.json.count(a), nz.mcp.json.count(b)])) }
+        all.push(said)
+    }
+    nz.mcp.json.object([("hard_to_understand", .List(all))])
+}
+
+fn percentile(move values: Vec<f64>, share: f64) -> f64 {
+    if values.is_empty() { return 1.0 }
+    values.sort()
+    values[std.f64.round((values.len() - 1).to_f64() * share).to_u64()]
+}

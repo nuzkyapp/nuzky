@@ -1,9 +1,6 @@
 /// Calls the tool a name stands for with its own arguments.
 namespace nz.mcp
 
-/// A tool this Nuzky lists and cannot run yet.
-fn not_ported(name: str) -> nz.model.Error { failed("NOT_PORTED: $name does not work in this Nuzky yet") }
-
 /// `turn` is the turn the call works in on a copy of the project; a tool that waits for a job gives it back meanwhile.
 fn Backend.dispatch(b: Backend, name: str, arguments: nz.serde.Value, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { Host } fails { nz.model.Error } {
@@ -11,7 +8,7 @@ fn Backend.dispatch(b: Backend, name: str, arguments: nz.serde.Value, state: nz.
         "get_state" => nz.mcp.tools.get_state.run(b, nz.mcp.params.read<nz.mcp.params.State>(arguments)?, state, mut turn)?
         "begin_run" => nz.mcp.tools.begin_run.run(b, nz.mcp.params.read<nz.mcp.params.Begin>(arguments)?, state, mut turn)?
         "resolve_recovery" => nz.mcp.tools.resolve_recovery.run(b, nz.mcp.params.read<nz.mcp.params.Recovery>(arguments)?, state, mut turn)?
-        "apply_edits" => nz.mcp.tools.apply_edits.run(b, nz.mcp.params.read<nz.mcp.params.Apply>(arguments)?, state, mut turn)?
+        "apply_edits" => nz.mcp.tools.apply_edits.run(b, arguments, state, mut turn)?
         "end_run" if b.nothing_to_end(arguments) => nz.mcp.tools.end_run.nothing()
         "end_run" => nz.mcp.tools.end_run.run(b, nz.mcp.params.read<nz.mcp.params.End>(arguments)?, state, mut turn)?
         "undo_run" => nz.mcp.tools.undo_run.run(b, nz.mcp.params.read<nz.mcp.params.Undo>(arguments)?, state, mut turn)?

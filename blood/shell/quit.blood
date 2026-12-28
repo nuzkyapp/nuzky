@@ -29,6 +29,8 @@ pub fn App.running_kinds(a: App) -> Vec<str> {
     let kinds = a.jobs.kinds()
     let agents = a.open.with_mutex({ mut p => p.host.jobs.running() })
     kinds.append_move(move agents)
+    if a.panels.screen.recording() { kinds.push("screen-recording") }
+    if a.panels.voiceover.recording() { kinds.push("voiceover") }
     kinds
 }
 
@@ -70,6 +72,10 @@ fn drain(jobs: nz.app.jobs.Jobs, host: nz.session.host.Host, within_ns: u64) -> 
 /// Stops the agents, cancels every job, gives exports a moment to remove their unfinished files, then saves the project.
 fn App.quit(a: App) needs { Working } {
     a.panel.quit()
+    a.panels.screen.quit()
+    a.panels.voiceover.quit()
+    a.panels.errands.cancel_all_but([])
+    a.state.end()
     let listener = a.held.with_mutex({ mut h =>
         raise(h.stopped, true)
         std.mem.replace(mut h.listener, .None)

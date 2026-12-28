@@ -1,0 +1,68 @@
+/// What analyze finds on the whole timeline as jobs: frames for a cover, faces that something covers and parts where nothing moves.
+namespace nz.mcp.analyzed
+
+struct CoverFrames { project: nz.model.Project, format: nz.vision.Format }
+
+fn cover_frames(at: nz.mcp.works.At, w: CoverFrames, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.frames(), .Vision)?
+    let found = nz.vision.thumbnail_frames(w.project, nz.analysis.models_dir(), .Some(w.format), cancel, { phase, done =>
+        at.progress.set(if phase is .Looking { "looking" } else { "scoring" }, .Some(done))
+    }) catch { why => fail why.to_model() }
+    nz.mcp.json.object([
+        ("kind", nz.mcp.json.text("thumbnail_frames")), ("time_basis", nz.mcp.json.text("timeline")), ("format", nz.mcp.json.of(w.format)),
+        ("candidates", nz.mcp.json.of(found)),
+    ])
+}
+
+struct CoveredFaces { project: nz.model.Project }
+
+priv fn skipped(why: nz.model.Error) -> nz.serde.Value {
+    nz.mcp.json.object([("kind", nz.mcp.json.text("covered_faces")), ("skipped", nz.mcp.json.text(why.full()))])
+}
+
+fn covered_faces(at: nz.mcp.works.At, w: CoveredFaces, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    if (try nz.mcp.vision_models.ensure(at, nz.vision.models.reframe(), .Vision)) is .Err(why) {
+        nz.mcp.transcript.check_cancel(at.cancel)?
+        return skipped(why)
+    }
+    let covered = nz.vision.covered.covered_faces(w.project, nz.analysis.models_dir(), cancel, { p => at.progress.set("looking", .Some(p)) }) catch {
+        why => fail why.to_model()
+    }
+    nz.mcp.json.object([("kind", nz.mcp.json.text("covered_faces")), ("time_basis", nz.mcp.json.text("timeline")), ("covered", nz.mcp.json.of(covered))])
+}
+
+namespace nz.mcp
+
+/// Renders the timeline without text and scores frames for a cover, without backgrounds behind a person, which change nothing about that.
+fn Backend.thumbnail_frames(b: Backend, args: nz.mcp.params.Analyze, state: nz.session.SessionState) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    if args.asset_id is .Some(_) { fail failed("INVALID_ARGUMENTS: thumbnail_frames reads the whole timeline; omit asset_id") }
+    let format = match args.params.format {
+        .None => nz.vision.Format.of(state.project.canvas)
+        .Some("9:16") => nz.vision.Format.Vertical
+        .Some("16:9") => nz.vision.Format.Wide
+        .Some(other) => fail failed("INVALID_ARGUMENTS: format is \"9:16\" or \"16:9\", not ${nz.mcp.json.quoted(other)}")
+    }
+    let project = b.media_project(state.project)
+    let _ = nz.mcp.activity.timeline_range(project, .None)?
+    nz.mcp.media.check_media(project)?
+    b.check_models(nz.vision.models.frames(), .Vision)?
+    b.start_work(state, "analysis", .CoverFrames(nz.mcp.analyzed.CoverFrames { project: nz.engine.matte.without_backgrounds(project), format }))?
+}
+
+/// Finds texts, stickers and graphics over a face. Without the face model it answers why, as the check is optional.
+fn Backend.covered_faces(b: Backend, args: nz.mcp.params.Analyze, state: nz.session.SessionState) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    if args.asset_id is .Some(_) { fail failed("INVALID_ARGUMENTS: covered_faces reads the whole timeline; omit asset_id") }
+    let project = b.media_project(state.project)
+    let _ = nz.mcp.activity.timeline_range(project, .None)?
+    nz.mcp.media.check_media(project)?
+    if (try b.check_models(nz.vision.models.reframe(), .Vision)) is .Err(why) { return nz.mcp.analyzed.skipped(why) }
+    b.start_work(state, "analysis", .CoveredFaces(nz.mcp.analyzed.CoveredFaces { project }))?
+}
+
+/// Where the videos of the main track stay still, in timeline time.
+fn Backend.still_parts(b: Backend, args: nz.mcp.params.Analyze, state: nz.session.SessionState) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    if args.asset_id is .Some(_) { fail failed("INVALID_ARGUMENTS: still reads the main track; omit asset_id") }
+    let project = b.media_project(state.project)
+    nz.mcp.still.check(project)?
+    b.start_work(state, "analysis", .Still(nz.mcp.still.Work { project }))?
+}

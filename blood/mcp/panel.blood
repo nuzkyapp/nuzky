@@ -61,6 +61,8 @@ struct Kept {
     before: Option<Vec<nz.mcp.waveform.CutThrough>> = .None
     /// Those its changes made since its last export.
     made: Vec<nz.mcp.waveform.CutThrough> = []
+    /// The exports whose frames it has seen.
+    seen: Vec<str> = []
 }
 
 fn names_a_run(arguments: nz.serde.Value) -> bool { nz.mcp.json.has(arguments, "run_id") && !nz.mcp.json.says(arguments, "run_id", OPEN) }
@@ -155,6 +157,7 @@ priv fn Backend.may_end(b: Backend, run: str) -> bool {
 
 /// Keeps the run as the agent's end_run does.
 fn Backend.keep_run(b: Backend, run: str) -> nz.session.RunResult needs { Host } fails { nz.model.Error } {
+    if (try b.lay_out_round_speakers(run)) is .Err(why) { std.Log.warn("Colour fields keep their usual place for the speaker: ${why.full()}") }
     b.host.session.end_run(run, .Keep)?
 }
 
@@ -162,7 +165,9 @@ fn Backend.keep_run(b: Backend, run: str) -> nz.session.RunResult needs { Host }
 fn Backend.nothing_to_end(b: Backend, arguments: nz.serde.Value) -> bool { b.of_the_panel() && !nz.mcp.panel.names_a_run(arguments) }
 
 /// Keeps the run left open at the end of the agent's turn.
-fn Backend.keep_at_the_end(b: Backend, run: str) needs { Host } fails { nz.model.Error } { let _ = b.keep_run(run)? }
+fn Backend.keep_at_the_end(b: Backend, run: str) needs { Host } fails { nz.model.Error } {
+    let _ = if b.of_the_panel() { b.keep_run(run)? } else { b.host.session.end_run(run, .Keep)? }
+}
 
 /// How long `job` waits, and the longest it may be asked to, in seconds.
 fn Backend.job_wait(b: Backend) -> (u64, u64) {

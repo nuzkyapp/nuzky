@@ -38,5 +38,52 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.EnhanceClip, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("enhance_clip") }
+/// What the job enhances, and the run it puts it on in; without one it only compares the picture at `compare_at_us`.
+struct Work { project: nz.model.Project, args: nz.mcp.params.EnhanceClip, size: (u32, u32), there: nz.session.Expect }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.enhance(), .Enhance)?
+    let left = nz.engine.enhance.missing(at.cache, nz.engine.enhance.only(w.project, [w.args.clip_id.clone()]))
+    let size = [("width", nz.mcp.json.count(w.size.0.to_u64())), ("height", nz.mcp.json.count(w.size.1.to_u64()))]
+    let out = nz.serde.Value.new_object()
+    for (name, side) in size { nz.mcp.json.set(mut out, name, side.clone()) }
+    if w.args.compare_at_us is .Some(at_us) {
+        at.progress.set("enhancing_one_picture", .None)
+        let made = nz.mcp.enhance.look(w.project, at.cache, w.args.clip_id, at_us, cancel)?
+        nz.mcp.json.set(mut out, "before_after_path", nz.mcp.json.text(nz.mcp.media.before_after(made, at.cache)?))
+        nz.mcp.json.set(mut out, "seconds", .Float(std.f64.ceil(nz.vision.enhance.seconds(at.cache, left))))
+        nz.mcp.json.set(mut out, "sharper", nz.mcp.enhance.hundredths(made.gain))
+        nz.mcp.json.set(mut out, "helps", nz.mcp.json.flag(made.gain >= nz.engine.enhance.HELPS))
+        return out
+    }
+    let models = nz.analysis.models_dir()
+    for wanted in left {
+        nz.vision.enhance.prepare_file(wanted.asset, wanted.chunks, at.cache, models, cancel, { p => at.progress.set("enhancing", .Some(p)) }) catch {
+            why => fail why.to_model()
+        }
+    }
+    nz.session.jobs.check_cancel(cancel)?
+    let sharper = nz.engine.enhance.gain(at.cache, w.project, w.args.clip_id)
+    let on = nz.mcp.json.object([("type", nz.mcp.json.text("updateClip")), ("clipId", nz.mcp.json.text(w.args.clip_id)), ("enhance", nz.mcp.json.flag(true))])
+    let applied = at.apply(w.args.run_id.clone() ?? "", [nz.mcp.edit_of(on)?], w.there)?
+    nz.mcp.json.set(mut out, "clip_id", nz.mcp.json.text(w.args.clip_id))
+    nz.mcp.json.set(mut out, "sharper", if sharper is .Some(gain) { nz.mcp.enhance.hundredths(gain) } else { nz.serde.Value.Null })
+    nz.mcp.json.set(mut out, "helps", if sharper is .Some(gain) { nz.mcp.json.flag(gain >= nz.engine.enhance.HELPS) } else { nz.serde.Value.Null })
+    nz.mcp.json.set(mut out, "revision", nz.mcp.json.count(applied.stamp.revision))
+    out
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.EnhanceClip, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let asset = nz.mcp.enhance.asset_of(project, args.clip_id) catch { why => fail why.context("INVALID_ARGUMENTS") }
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+    if nz.engine.enhance.unfit_file(asset) is .Some(reason) { fail nz.mcp.failed("CANNOT_ENHANCE: $reason") }
+    if args.compare_at_us is .None {
+        let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: pass run_id, or compare_at_us to only compare") }
+        nz.mcp.owns_run(state, run)?
+    }
+    b.check_models(nz.vision.models.enhance(), .Enhance)?
+    let size = nz.engine.enhance.enlarged((asset.width, asset.height))
+    b.start_work(state, "enhance", .Enhance(Work { project, args: args.clone(), size, there: state.same_timeline() }))?
+}

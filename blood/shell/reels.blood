@@ -1,0 +1,53 @@
+/// Finding reels in a long video without an AI, and making the ones the person picked, the same way agents do.
+namespace nz.shell
+
+fn App.reel_bounds(a: App, id: str, from: u64, to: u64) -> nz.model.ReelCandidate needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    nz.app.reels.bounds(host, id, from, to)?
+}
+
+/// Puts the reels found in the words and sound of the open project in the place of those not made yet; the job's output says how
+/// many.
+fn App.start_find_reels(a: App, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (at, view) = a.view(epoch)?
+    a.start_job("reels-find", .{ id: new_job("reels-find"), kind: "reels-find", label: "Finding reels", work: .FindReels { at, view } }, "Reels are already being found", "Starting to find reels")?
+}
+
+fn App.find_reels(a: App, at: Origin, view: nz.session.SessionState, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let host = a.host(.Some(at.epoch.clone())) catch { _ => fail failed("Another project was opened, so the reels found are not shown.") }
+    let (transcripts, cache) = (host.transcripts.share(), host.cache_dir.clone())
+    nz.session.host.Host.release(move host)
+    defer nz.session.transcripts.TranscriptStore.release(move transcripts)
+    let open = a.opened(at)
+    defer nz.app.jobs.Open.release(move open)
+    let found = nz.app.reels.find(open, view, transcripts, cache, { => is_up(stop) }, { at, phase => progress.at(at, phase) })?
+    "$found"
+}
+
+fn App.start_make_reels(a: App, move ids: Vec<str>, framing: nz.mcp.reels.Framing, finish: nz.mcp.reels.Finish, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (at, view) = a.view(epoch)?
+    a.start_job("reels", .{ id: new_job("reels"), kind: "reels", label: "Making reels", work: .MakeReels { at, view, ids, framing, finish } }, "Reels are already being made", "Starting reels")?
+}
+
+priv const SWITCHED: str = "Another project was opened, so the reels were not applied."
+
+/// The reels are made either way; the person hears when the home screen will not list them.
+fn App.make_reels(a: App, at: Origin, view: nz.session.SessionState, ids: Vec<str>, framing: nz.mcp.reels.Framing, finish: nz.mcp.reels.Finish, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let host = a.host(.Some(at.epoch.clone())) catch { _ => fail failed(SWITCHED) }
+    defer nz.session.host.Host.release(move host)
+    let open = a.opened(at)
+    defer nz.app.jobs.Open.release(move open)
+    let count = ids.len()
+    let made = nz.app.reels.make(host, view, ids, framing, finish, { i =>
+        if !is_up(stop) { progress.at(i.to_f32() / count.to_f32(), .Some("Making reel ${i + 1} of $count")) }
+        try nz.app.jobs.check_cancelled(stop)
+    }, { => is_up(stop) }, { edits, expect =>
+        match try nz.app.jobs.check_cancelled(stop) {
+            .Err(why) => .Err(why)
+            .Ok(_) => match try open.edit(SWITCHED, edits.clone(), expect) { .Ok(_) => .Ok(()), .Err(why) => .Err(why) }
+        }
+    })?
+    let unlisted: Option<str> = if (try a.library.remember_reels(host.session.path(), [reel.path.clone() for reel in made])) is .Err(why) { .Some(why.full()) } else { .None }
+    nz.mcp.json.encode(nz.mcp.json.object([("reels", nz.mcp.json.of(made)), ("unlisted", nz.mcp.json.or_null(unlisted))]))
+}

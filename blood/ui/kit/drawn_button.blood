@@ -12,12 +12,14 @@ pub fn Ui.drawn_button<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name
 }
 
 fn Ui.open_button<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, move msg: M, spec: ButtonSpec) -> (ui.Group, ui.Group, bool) {
-    let how = u.under_lock(Hit<M> { off: spec.off.clone(), tip: spec.tip.clone() })
+    let how = u.under_lock(Hit<M> { off: spec.off.clone(), tip: spec.tip.clone(), value: spec.value.clone() })
     let off = how.off is .Some(_)
     let s = u.stand(key, off)
     let skin = spec.look.skin(s.over, off)
     let side = spec.side ?? (if spec.pill { 14.0 } else { 12.0 })
     let lay = Lay { w: spec.w, h: if spec.h > 0.0 { Len.Px(spec.h) } else { .Hug }, radius: spec.radius ?? (if spec.pill { ROUND } else { 8.0 }), gap: spec.gap, align: .Center, justify: .Center, pad: pad(side, 0.0), ..skin.lay }
+    if spec.fill is .Some(ink) { lay.fill = ink; lay.shine = CLEAR }
+    if spec.line is .Some(ink) { lay.line = ink }
     if s.down { lay.fill = lay.fill.over(u.place().ground).brightness(0.9) }
     u.dimmed(off)
     let (g, row) = u.open_control(key, name, lay, s, move how, .Say { msg: move msg })
@@ -49,7 +51,7 @@ pub fn Ui.meter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
     let g = u.open(.Stack, key, Lay { w: .Fill, h: .Px(6.0), radius: ROUND, fill: white(0.08), clip: true })
     let ground = u.place().ground
     if value > 0.0 { u.mark(0.0, 0.0, w * value, 6.0, 3.0, ink, ground) }
-    u.mark(w * mark, 0.0, 1.0, 6.0, 0.0, white(0.35), ground)
+    u.mark(w * mark, 0.0, 1.0, 6.0, 0.0, white(0.35), if value > mark { ink } else { ground })
     u.shut(move g)
     u.v.describe(0u8, says)
     if u.mem.recording && !u.v.is_probe { for s in mut u.frame.seen { if s.id == id { s.role = .Progress; s.name = name.clone(); s.value = says.clone() } } }

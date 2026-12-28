@@ -46,5 +46,50 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Waveform, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_waveform") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Waveform, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let each_cut = args.each_cut ?? false
+    let width = args.width ?? if each_cut { nz.mcp.waveform.CUT_WIDTH } else { nz.mcp.waveform.DEFAULT_WIDTH }
+    if width < 400 || width > 2400 { fail nz.mcp.failed("INVALID_ARGUMENTS: width must be 400..=2400") }
+    if !each_cut && args.range_us is .None { fail nz.mcp.failed("INVALID_ARGUMENTS: give range_us, or each_cut: true") }
+    let project = b.media_project(state.project)
+    let range = nz.mcp.activity.timeline_range(project, args.range_us)?
+    if !each_cut && range.1 - range.0 > nz.mcp.waveform.MAX_RANGE_US {
+        fail nz.mcp.failed("INVALID_RANGE: range_us spans at most 60 s; look at a second or two around a cut, or at each cut with each_cut")
+    }
+    nz.mcp.media.check_media(project)?
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    b.prepare_sound(project, state, "get_waveform", mut turn)?
+    let info = nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(state.stamp.revision)), ("range_us", .List([nz.mcp.json.int(range.0), nz.mcp.json.int(range.1)])),
+        ("untranscribed", nz.mcp.json.texts(derived.untranscribed)),
+    ])
+    let fonts = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move fonts)
+    let (cuts, pictures): (Vec<nz.serde.Value>, Vec<nz.mcp.Content>) = ([], [])
+    if each_cut {
+        let all = nz.mcp.waveform.cuts(project, range.0, range.1)
+        for i in 0..std.num.min(all.len(), nz.mcp.waveform.MAX_CUTS) {
+            let t = all[i]
+            let from = std.num.max(t - nz.mcp.waveform.AROUND_CUT_US, 0)
+            let to = std.num.min(t + nz.mcp.waveform.AROUND_CUT_US, project.duration_us())
+            let (png, near) = nz.mcp.waveform.draw(project, derived.sources, b.host.cache_dir, (from, to), width, mut fonts)?
+            let split: Vec<str> = []
+            if near.find_index({ cut => cut.t_us == t }) is .Some(k) { split = near[k].split_words.clone() }
+            cuts.push(nz.mcp.json.object([
+                ("t_us", nz.mcp.json.int(t)), ("range_us", .List([nz.mcp.json.int(from), nz.mcp.json.int(to)])), ("split_words", nz.mcp.json.texts(split)),
+            ]))
+            pictures.push(nz.mcp.png_content(png))
+        }
+        let next = if all.len() > nz.mcp.waveform.MAX_CUTS { nz.mcp.json.int(all[nz.mcp.waveform.MAX_CUTS - 1] + 1) } else { nz.serde.Value.Null }
+        nz.mcp.json.set(mut info, "next_from_us", next)
+    } else {
+        let (png, shown) = nz.mcp.waveform.draw(project, derived.sources, b.host.cache_dir, range, width, mut fonts)?
+        for cut in shown { cuts.push(cut.told()) }
+        pictures.push(nz.mcp.png_content(png))
+    }
+    nz.mcp.json.set(mut info, "cuts", .List(cuts))
+    let content: Vec<nz.mcp.Content> = [.Text(nz.mcp.json.encode(info))]
+    for picture in pictures { content.push(picture.clone()) }
+    nz.mcp.ToolResult.success(content)
+}

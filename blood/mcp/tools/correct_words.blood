@@ -54,7 +54,7 @@ const SCHEMA: str = r##"{
 
 /// The words the fixes mean. One numbered by its sentence, whose first word shows something else than expected, means the only
 /// word of that sentence that reads so.
-priv fn fixes(derived: nz.mcp.transcript.Derived, corrections: Vec<nz.mcp.params.WordFix>) -> Vec<nz.mcp.transcript.Fix> {
+fn fixes(derived: nz.mcp.transcript.Derived, corrections: Vec<nz.mcp.params.WordFix>) -> Vec<nz.mcp.transcript.Fix> {
     let sentences = nz.mcp.transcript.sentences(derived.words)
     let all: Vec<nz.mcp.transcript.Fix> = []
     for c in corrections { all.push(nz.mcp.transcript.Fix { i: meant(derived, sentences, c) ?? c.i, text: c.text.clone(), expected: c.expected.clone() }) }

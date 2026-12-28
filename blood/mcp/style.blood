@@ -1,26 +1,23 @@
-/// How the creator edits, as agents read it. What Nuzky learns and the creator's EDIT.md are for `style.Store`, which is
-/// not here yet; what an agent gets of them comes through `Creator`.
+/// The creator's style on this computer. EDIT.md is the style agents follow; beside it, `style/` holds what Nuzky learned from
+/// each video (`evidence/`) and every version of the style (`versions.jsonl`, whose last line is the style as it is now).
+/// Learning only adds evidence. The style changes when the creator accepts, rejects, removes, reverts, edits or restores, and
+/// every change is a version. Writers hold `style/lock`, and EDIT.md is always replaced whole. Once after an update Nuzky
+/// rewrites a style of an older form by itself (`Store.rewrite`), a version like any other.
 namespace nz.mcp.style
 
-/// The style as an agent reads it, in parts.
-@derive(Default, Eq, Show)
-pub struct ForAgent {
-    /// The creator's own rules, but those only for covers.
-    pub own: str
-    /// The creator's own rules for covers, which matter only while making one.
-    pub covers: str
-    /// The learned rules, Settings and the creator's own sections.
-    pub learned: str
-}
-
-/// The creator's style, read anew each time.
+/// The creator's style as agents follow it, read anew each time.
 pub shareable service Creator {
-    fn for_agent() -> Option<ForAgent>
+    fn for_agent() -> Option<nz.analysis.style.doc.ForAgent>
 }
 
-/// For a creator without a style of their own, which is nobody's EDIT.md.
-pub layer Creator.WithoutStyle: Creator {
-    fn for_agent() -> Option<ForAgent> { .None }
+/// The style in Nuzky's data folder.
+pub layer Creator.Own: Creator needs { Keeping } {
+    fn for_agent() -> Option<nz.analysis.style.doc.ForAgent> { Store.usual().for_agent() }
+}
+
+/// What reading and keeping the style takes. None of it holds state, so a thread uses it as it stands.
+pub bundle Keeping = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids,
 }
 
 /// Where the creator's style lives. MCP serves it as nuzky://style when it exists.
@@ -28,9 +25,13 @@ pub fn style_path() -> str needs { nz.sys.Vars, nz.sys.Machine } { "${nz.session
 
 /// The creator's EDIT.md, read anew each time so edits to it apply to the next request.
 fn text() -> Option<str> needs { nz.sys.Vars, nz.sys.Machine, std.sys.Fs } {
-    let read: Option<str> = try { .Some(std.sys.Fs.read_text(style_path())?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
-    let text = read?
+    let text = whole_text(style_path())?
     if nz.unicode.trim(text).is_empty() { .None } else { .Some(text) }
+}
+
+/// The text of the file at `path`; none when it cannot be read as one.
+fn whole_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
 }
 
 /// What the creator, or an agent they agreed with, does to the style.
@@ -53,7 +54,7 @@ pub enum StyleAction {
         text: str
         was: Option<str>
         /// What the rule is about; left out, editing in general.
-        topic: Option<Topic>
+        topic: Option<nz.analysis.style.doc.Topic>
         /// The client, series or kind of video it is only for, such as "podcasts"; left out, every video.
         only_for: Option<str>
         /// Both this rule and the one SIMILAR_RULE named hold.
@@ -72,21 +73,4 @@ pub enum StyleAction {
     Restore { index: u64 }
     /// No style: the guide's defaults, and everything learned is forgotten.
     Reset
-}
-
-/// What one of the creator's rules is about, in the order rules are written.
-@derive(nz.serde.Serde, Copy, Eq, Show)
-pub enum Topic {
-    /// Several of the others, or none.
-    General
-    /// What is cut and kept, pauses and pace.
-    Cuts
-    Captions
-    /// Framing, zoom, titles, graphics, B-roll, transitions and colour.
-    Picture
-    /// Voice, music and sound effects.
-    Sound
-    /// Covers and thumbnails.
-    Covers
-    Export
 }

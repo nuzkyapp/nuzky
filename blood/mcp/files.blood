@@ -61,6 +61,15 @@ fn make_folder_of(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
     std.sys.Fs.make_dir_all(parent(path) ?? "") catch { e => fail io(e) }
 }
 
+/// Where a video, a picture or a timeline the agent exports goes: a name alone into the user's Videos folder, as from the app, when
+/// the project is in Nuzky's own folder, which systems hide, else beside the project.
+fn Backend.export_path(b: Backend, path: str) -> str needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let own: Option<str> = try nz.sys.Machine.real_path(nz.session.store.data_dir())
+    let videos = nz.agent.videos()
+    let hidden = if own is .Some(folder) { std.path.is_under_in(std.path.host_flavor(), b.project_dir, folder) } else { false }
+    if hidden && !nz.session.files.is_absolute(path) && nz.session.files.is_absolute(videos) { join(videos, path) } else { b.resolve(path) }
+}
+
 /// The new file an agent asks for, in a folder that exists and where the user finds it.
 fn export_file(out: str) -> str needs { std.sys.Fs, std.sys.Process, nz.sys.Vars, nz.sys.Machine, nz.agent.Kept } fails { nz.model.Error } {
     if nz.agent.hidden(out) is .Some(why) { fail failed(why) }

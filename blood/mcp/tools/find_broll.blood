@@ -38,5 +38,23 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.FindBroll, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("find_broll") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.FindBroll, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let derived = b.said_in(state.project)
+    let range: Option<nz.analysis.Between> = if args.words is .Some(r) { .Some(nz.analysis.Between { from: r.a, to: r.b }) } else { .None }
+    if range is .Some(_) {
+        let .Some(key) = args.transcript_key else { fail nz.mcp.failed("INVALID_ARGUMENTS: words need get_transcript's transcript_key") }
+        nz.mcp.transcript.check_word_key(state.project, derived, key)?
+    }
+    let recordings: Vec<nz.serde.Value> = []
+    for a in nz.mcp.broll.recordings(state.project) {
+        recordings.push(nz.mcp.json.object([("asset_id", nz.mcp.json.text(a.id)), ("name", nz.mcp.json.text(a.name)), ("duration_us", nz.mcp.json.int(a.duration_us))]))
+    }
+    let suggestions: Vec<nz.serde.Value> = []
+    for found in nz.mcp.broll.suggest(state.project, derived.words, range)? { suggestions.push(found.told()) }
+    nz.mcp.json.object([
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words))),
+        ("recordings", .List(recordings)),
+        ("suggestions", .List(suggestions)),
+    ])
+}

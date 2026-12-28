@@ -1,0 +1,231 @@
+/// Making the reels that were picked.
+namespace nz.mcp.reels
+
+/// A reel project written beside its source.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct MadeReel {
+    pub id: str
+    pub path: str
+    pub duration_us: i64
+    /// The steps of `Finish` that could not run, each with why.
+    pub skipped: Vec<str>
+    /// The sentence the reel opens with once cleaning cut what was before it.
+    @nz.serde.Serde(ignore: true)
+    pub hook: Option<str>
+    /// Font families of the reel's text.
+    @nz.serde.Serde(ignore: true)
+    pub fonts: Vec<str>
+}
+
+/// Writes a project beside `source` for each candidate in `ids`: only its words, cut as edit_transcript keep cuts with the pause
+/// length the candidate was measured with, starting and ending without a silent sliver of a shot at an original cut of the
+/// picture, on a 9:16 canvas filled as the framing says. `step` is called before each. Returns them with the edits that mark them
+/// made in the source, which the caller applies; see [[forget]] when that fails. Each reel then gets what the finish asks.
+pub fn make(
+    source: str, project: nz.model.Project, derived: nz.mcp.transcript.Derived, ids: Vec<str>, framing: Framing, finish: Finish,
+    transcripts: nz.session.transcripts.TranscriptStore, cache: str, step: (u64) -> Result<(), nz.model.Error>, cancelled: () -> bool,
+) -> (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let planned = picked(project, derived, ids)?
+    let .Some(dir) = nz.mcp.parent(source) else { fail nz.mcp.failed("INVALID_PROJECT: the project has no directory") }
+    let hesitations: Vec<nz.mcp.transcript.Hesitation> =
+        if finish.clean { nz.mcp.transcript.hesitations(nz.mcp.with_full_paths(project, dir), derived, cache) } else { [] }
+    let (made, edits): (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) = ([], [])
+    for i in 0..planned.len() {
+        let candidate = planned[i].clone()
+        let words = if finish.clean { without_retakes(derived, candidate.from, candidate.to) } else { [nz.analysis.Between { from: candidate.from, to: candidate.to }].to_vec() }
+        let keep = Keeping { words, pause_us: pause_of(candidate), hesitations: hesitations.clone(), picture: true }
+        let earlier = project.reel_candidates.filter({ c => c.status is .Made && c.title == candidate.title }).len()
+        for k in 0..i { if planned[k].title == candidate.title { earlier += 1 } }
+        let ready = step(i)
+        let written: Result<MadeReel, nz.model.Error> = if ready is .Err(why) { .Err(why.clone()) } else {
+            try write_reel(source, dir, project, derived, candidate, earlier, keep, framing, finish, transcripts, cache, { => cancelled() })
+        }
+        match written {
+            .Ok(reel) => {
+                edits.push(.UpdateReelCandidate { candidate: nz.model.ReelCandidate {
+                    status: .Made, project_path: .Some(reel.path.clone()), duration_us: reel.duration_us, hook: reel.hook.clone() ?? candidate.hook.clone(), ..candidate.clone()
+                } })
+                made.push(reel.clone())
+            }
+            .Err(why) => {
+                let _ = forget(made, project)
+                fail why.clone()
+            }
+        }
+    }
+    (made, edits)
+}
+
+/// The candidates `ids`, which must not be made yet and whose words must still be what was proposed.
+priv fn picked(project: nz.model.Project, derived: nz.mcp.transcript.Derived, ids: Vec<str>) -> Vec<nz.model.ReelCandidate>
+    needs { Cutting } fails { nz.model.Error } {
+    if ids.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: give the ids of the reels to make") }
+    heard_whole(derived, "making")?
+    let planned: Vec<nz.model.ReelCandidate> = []
+    for id in ids {
+        if planned.any({ c => c.id == id }) { fail nz.mcp.failed("INVALID_ARGUMENTS: reel $id is listed twice") }
+        let candidate = candidate_of(project, id)?
+        if candidate.project_path is .Some(path) { fail nz.mcp.failed("REEL_MADE: reel $id is already made at $path") }
+        if !is_as_proposed(project, derived, candidate)? { fail nz.mcp.failed("SPEECH_CHANGED: the video changed since reel $id was proposed; propose it again") }
+        planned.push(candidate)
+    }
+    planned
+}
+
+/// Reels proposed before short pauses stayed were measured with every pause shortened.
+priv fn is_as_proposed(project: nz.model.Project, derived: nz.mcp.transcript.Derived, c: nz.model.ReelCandidate) -> bool needs { Cutting } fails { nz.model.Error } {
+    let words = derived.words.view_of()
+    if c.from >= words.len || c.to >= words.len || words[c.from].start_us != c.start_us || words[c.to].end_us != c.end_us { return false }
+    if length(project, derived, c.from, c.to, pause_of(c))? == c.duration_us { return true }
+    cut(project, derived, Keeping { every_pause: true, ..Keeping.span(c.from, c.to, pause_of(c)) }, { => false })?.preview.duration_us() == c.duration_us
+}
+
+/// Makes the project of one candidate and writes it under a name nobody has. The same moment made again, perhaps cut or framed
+/// otherwise, is told apart by its number, after the `earlier` ones of its title.
+priv fn write_reel(
+    source: str, dir: str, project: nz.model.Project, derived: nz.mcp.transcript.Derived, candidate: nz.model.ReelCandidate, earlier: u64, keep: Keeping,
+    framing: Framing, finish: Finish, transcripts: nz.session.transcripts.TranscriptStore, cache: str, cancelled: () -> bool,
+) -> MadeReel needs { nz.mcp.Host } fails { nz.model.Error } {
+    let hook: Option<str> = .None
+    if finish.clean {
+        let kept: Vec<u64> = []
+        for w in keep.words { for n in w.from..=w.to { kept.push(n) } }
+        hook = .Some(opening(derived.words, kept))
+    }
+    let raw = reel_project(project, derived, candidate, keep, framing, { => cancelled() })?
+    let (reel, skipped) = finish_reel(raw, dir, finish, transcripts, cache, { => cancelled() })?
+    if earlier > 0 { reel.name = "${candidate.title} ${earlier + 1}" }
+    let path = free_path(source, dir, project)
+    nz.session.publish_new(path, reel)?
+    if (try nz.session.keep_made(path, reel, "Made as a reel")) is .Err(why) {
+        std.Log.warn("The style will learn from $path as if the user had cut it: ${why.full()}")
+    }
+    MadeReel { id: candidate.id.clone(), path, duration_us: reel.duration_us(), skipped, hook, fonts: nz.mcp.fonts.families(reel) }
+}
+
+/// A made reel's file may have moved away, but its name still belongs to it.
+priv fn free_path(source: str, dir: str, project: nz.model.Project) -> str needs { std.sys.Fs } {
+    let name = nz.mcp.file_name(source) ?? ""
+    let dot = name.rfind(".") ?? 0
+    let stem = if dot > 0 { name[0..dot].clone() } else { name }
+    let n: u64 = 1
+    loop {
+        let path = nz.mcp.join(dir, "$stem-reel-$n.nuzky")
+        if nz.session.vacant(path) && !project.reel_candidates.any({ c => c.project_path is .Some(known) && known == path }) { break path }
+        n += 1
+    }
+}
+
+/// The words from `from` to `to` without what Remove retakes and pauses would cut among them: the earlier attempts of a sentence
+/// said again, and fillers.
+priv fn without_retakes(derived: nz.mcp.transcript.Derived, from: u64, to: u64) -> Vec<nz.analysis.Between> {
+    let deleted = Vec.filled<bool>(to - from + 1, false)
+    for d in nz.analysis.retakes(derived.words.view_of()[from..to + 1], derived.languages).suggested_delete { for i in d.from..=d.to { deleted[i] = true } }
+    let kept: Vec<nz.analysis.Between> = []
+    for i in from..=to {
+        if deleted[i - from] { continue }
+        let last = kept.len()
+        if last > 0 && kept[last - 1].to + 1 == i { kept[last - 1].to = i } else { kept.push(nz.analysis.Between { from: i, to: i }) }
+    }
+    if kept.is_empty() { [nz.analysis.Between { from, to }].to_vec() } else { kept }
+}
+
+priv fn reel_project(
+    project: nz.model.Project, derived: nz.mcp.transcript.Derived, candidate: nz.model.ReelCandidate, keep: Keeping, framing: Framing, cancelled: () -> bool,
+) -> nz.model.Project needs { Cutting } fails { nz.model.Error } {
+    let reel = cut(project, derived, keep, { => cancelled() })?.preview.clone()
+    reel.name = candidate.title.clone()
+    reel.reel_candidates = []
+    reel.thumbnails = []
+    reel.chapters = []
+    reel.speech_cuts = []
+    reel.imported = .None
+    reel.timelines = []
+    frame(mut reel, framing)?
+    nz.session.validate(reel)?
+    reel
+}
+
+/// Gives a made reel, already cleaned as `finish` asks, its captions and zooms. A step that cannot run, such as one that needs
+/// sound not prepared yet, is left out and named in the result; the reel is made without it.
+priv fn finish_reel(
+    move reel: nz.model.Project, dir: str, finish: Finish, transcripts: nz.session.transcripts.TranscriptStore, cache: str, cancelled: () -> bool,
+) -> (nz.model.Project, Vec<str>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let skipped: Vec<str> = []
+    for (on, name) in [(finish.captions, "Captions"), (finish.zooms, "Zooms")] {
+        if !on { continue }
+        if cancelled() { fail nz.mcp.failed("CANCELLED: job cancelled") }
+        let media = nz.mcp.with_full_paths(reel, dir)
+        match if name == "Captions" { try captioning(media, transcripts, cache) } else { try zooming(media, transcripts, cache) } {
+            .Ok(.Some(edit)) => { let _ = reel.apply(edit.clone())? }
+            .Ok(.None) => {}
+            .Err(why) => {
+                if cancelled() { fail why.clone() }
+                skipped.push("$name: ${without_code(why)}")
+            }
+        }
+    }
+    nz.session.validate(reel)?
+    (reel, skipped)
+}
+
+priv fn captioning(media: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, cache: str) -> Option<nz.model.edit.EditCmd>
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (edit, _) = nz.mcp.caption_plan.of(std.Default.default<nz.mcp.params.Captions>(), media, media, transcripts, cache)?
+    let never = std.sync.Shared.new_atomic(false)
+    let _ = never.with({ cancel => nz.mcp.caption_plan.keep_clear(mut edit, media, false, cancel) })
+    std.sync.Shared.release_atomic(move never)
+    .Some(edit)
+}
+
+priv fn zooming(media: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, cache: str) -> Option<nz.model.edit.EditCmd>
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let derived = nz.mcp.transcript.derive(media, transcripts)
+    let zooms = nz.mcp.zooms.suggest(media, derived, cache, .None)?.map({ z => nz.mcp.zooms.WordZoom { from: z.from, to: z.to, scale: z.scale } })
+    if zooms.is_empty() { return .None }
+    .Some(.ZoomRanges { ranges: nz.mcp.zooms.ranges(media, derived.words, zooms)? })
+}
+
+/// "SPEECH_CHANGED: the words moved" without its code, for the user to read.
+priv fn without_code(why: nz.model.Error) -> str {
+    let text = why.full()
+    let at = text.find(": ") ?? return text
+    for i in 0..at { if !(std.text.is_ascii_upper(text.byte(i)) || text.byte(i) == '_') { return text } }
+    text[at + 2..text.len()].clone()
+}
+
+/// Removes the reels `make` wrote unless `source` names them: a failed save keeps the live edit, so its projects stay, while any
+/// other failure leaves the source without them.
+pub fn forget(made: [MadeReel], source: nz.model.Project) -> bool needs { std.sys.Fs } {
+    for reel in made { if source.reel_candidates.any({ c => c.project_path is .Some(path) && path == reel.path }) { return false } }
+    for reel in made {
+        nz.mcp.discard(reel.path)
+        nz.mcp.discard(nz.session.store.sidecar(reel.path, nz.session.HISTORY_SUFFIX))
+    }
+    true
+}
+
+/// A 9:16 canvas. Cropping scales every main-track picture, keyframes too, until it covers the frame, keeping its own zoom; a
+/// wider picture then loses its sides evenly.
+fn frame(mut reel: nz.model.Project, framing: Framing) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let blur: f32 = if framing is .Blur { nz.model.layout.DEFAULT_BACKGROUND_BLUR } else { 0.0 }
+    let _ = reel.apply(.SetCanvas { width: 1080, height: 1920, background: .None, background_blur: .Some(blur), fps: .None })?
+    if !(framing is .Crop) { return }
+    let assets = reel.assets.clone()
+    let .Some(main) = reel.tracks.find_index({ t => t.id == nz.model.edit.MAIN_TRACK }) else { fail nz.mcp.failed("INVALID_PROJECT: no main track") }
+    for clip in mut reel.tracks[main].clips {
+        let fill = filling(clip, assets)
+        if fill == 1.0 { continue }
+        let _ = clip.edit_media({ mut m => { m.transform.scale *= fill } })
+        for key in mut clip.keyframes { key.transform.scale *= fill }
+    }
+}
+
+/// How many times larger the picture of `clip` has to be to cover the frame.
+priv fn filling(clip: nz.model.Clip, assets: Vec<nz.model.Asset>) -> f32 {
+    let .Media(m) = clip.content else { return 1.0 }
+    let .Some(i) = assets.find_index({ a => a.id == m.asset_id && !(a.kind is .Audio) }) else { return 1.0 }
+    if assets[i].width == 0 || assets[i].height == 0 { return 1.0 }
+    let (x, y) = (1080.0f32 / assets[i].width.to_f32(), 1920.0f32 / assets[i].height.to_f32())
+    std.f32.max(x, y) / std.f32.min(x, y)
+}

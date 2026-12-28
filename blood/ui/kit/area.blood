@@ -132,7 +132,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     }
     let f = u.held(hit, owed ?? inner.clone())
     let wide = if u.rect_of(box) is .Some(r) { r.w } else { 0.0 }
-    let room = std.num.max<f32>(20.0, wide - look.pad.left - look.pad.right - 1.0)
+    let room = std.num.max<f32>(20.0, wide - look.pad.left - look.pad.right - (if look.h > 0.0 { 0.0 } else { 1.0 }))
     let rows = u.rows(f.value, type, room)
     let n = rows.len()
     let shown = if look.h > 0.0 { std.num.max<u64>(1, ((look.h - look.pad.top) / tall).to_u64()) } else { std.num.clamp<u64>(n, look.least, look.most) }
@@ -190,7 +190,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
         u.frame.keys.push((key.clone(), hit))
         u.held_by(hit)
         u.frame.fields.push(FieldSeen { id: hit, text: inner.clone(), whole: false, area: true })
-        let _ = u.see(Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: value.clone(), off: off.clone() })
+        if u.place().seen is .Some(at) { u.frame.seen[at] = Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: value.clone(), off: off.clone(), parent: u.frame.seen[at].parent, layer: u.frame.seen[at].layer } }
         if off is .Some(why) { u.tip_for(hit, why, true) }
     }
     u.at("lines", look.pad.left, look.pad.top) { mut u =>

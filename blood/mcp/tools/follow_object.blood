@@ -47,5 +47,25 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.FollowObject, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("follow_object") }
+/// What the job follows.
+struct Work { project: nz.model.Project, args: nz.mcp.params.FollowObject, unchanged: nz.session.Expect }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let box = w.args.r#region
+    let place = nz.vision.frame.Box { x: box.x, y: box.y, w: box.w, h: box.h }
+    let followed = nz.vision.follow.follow(w.project, w.args.clip_id, w.args.at_us, place, at.cache, cancel, { p => at.progress.set("following", .Some(p)) }) catch {
+        why => fail why.to_model()
+    }
+    nz.session.jobs.check_cancel(cancel)?
+    let applied = at.apply_unless_stale(w.args.run_id, followed.commands.clone(), w.unchanged, "The project changed while following. Call follow_object again.")?
+    nz.mcp.json.object([
+        ("clip_id", nz.mcp.json.text(w.args.clip_id)), ("keyframes", nz.mcp.json.count(followed.keyframes)), ("found_us", nz.mcp.json.int(followed.found_us)),
+        ("lost_us", nz.mcp.json.int(followed.lost_us)), ("revision", nz.mcp.json.count(applied.stamp.revision)),
+    ])
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.FollowObject, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    b.start_work(state, "follow", .Follow(Work { project: b.media_project(state.project), args: args.clone(), unchanged: state.unchanged() }))?
+}

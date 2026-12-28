@@ -1,0 +1,374 @@
+/// What the video shows and how it is said, as one short text beside the transcript: the shots with their faces, free places and
+/// faults, the moments when something comes into the picture, the sentences said loudest, and the files not used yet. The looks come
+/// from `nz.vision.looks`, taken once per file in the background; this places them on the timeline as it is now, so the map holds
+/// after cuts, speed changes and reframing without looking again.
+namespace nz.mcp.video_map
+
+/// The timeline is looked at this often, further apart when it would take more than `MAX_SAMPLES`.
+priv const SAMPLE_US: i64 = 500_000
+priv const MAX_SAMPLES: i64 = 1_200
+/// Looks at a file that is not on the timeline, spread over it.
+priv const UNUSED_LOOKS: u64 = 16
+/// Moments put in words, the longest views first: each takes seconds of the whole processor.
+priv const TOLD: u64 = 8
+priv const TOLD_EVERY_US: i64 = 20_000_000
+/// How long get_transcript waits for looks that are still being taken.
+priv const ANSWER_WITHIN_NS: u64 = 20_000_000_000
+/// And this much longer for the first looks and the added pictures, still within the minute MCP clients commonly give a tool.
+priv const FIRST_WITHIN_NS: u64 = 25_000_000_000
+/// Pictures read before a video is looked at closely, so a folder of photos does not hold it up.
+priv const PICTURES_FIRST: u64 = 6
+/// How many jobs' pictures are remembered. Jobs run one at a time in a project, so the older ones have ended.
+priv const JOBS: u64 = 16
+
+/// What this process learned while it looked.
+struct Notes {
+    /// Files whose sound could not be prepared. Their picture is looked at all the same, and an analysis that needs the sound tries
+    /// again by itself.
+    unheard: Vec<str> = []
+    /// Files the scene model failed on; what is measured on their frames stands.
+    untold: Vec<str> = []
+    /// Files that could not be looked at, as they were then, so they are not tried at every read.
+    unreadable: Vec<str> = []
+    /// The pictures of the project each job was started with, by job.
+    pictures: Vec<(str, Vec<str>)> = []
+}
+
+fn shows_picture(asset: nz.model.Asset) -> bool { !(asset.kind is .Audio) }
+
+priv fn key_of(asset: nz.model.Asset) -> str needs { std.sys.Fs } { nz.engine.media.file_key(asset.path) }
+
+fn is_untold(asset: nz.model.Asset) -> bool needs { std.sys.Fs, nz.mcp.Kept } {
+    let key = key_of(asset)
+    nz.mcp.remembered({ mut m => m.map.untold.contains(key) })
+}
+
+fn is_unreadable(asset: nz.model.Asset) -> bool needs { std.sys.Fs, nz.mcp.Kept } {
+    let key = key_of(asset)
+    nz.mcp.remembered({ mut m => m.map.unreadable.contains(key) })
+}
+
+priv fn give_up(asset: nz.model.Asset, why: nz.engine.Error) needs { std.sys.Fs, std.Log, nz.mcp.Kept } {
+    std.Log.warn("The video map leaves out ${asset.name}: ${why.full()}")
+    let key = key_of(asset)
+    nz.mcp.remembered({ mut m => m.map.unreadable.push(key.clone()) })
+}
+
+/// The moments of the timeline the map looks at from `start` to `end`: evenly, and in the middle of every clip of the main track, so
+/// a short one is never missed.
+fn sample_times(project: nz.model.Project, start: i64, end: i64) -> Vec<i64> {
+    let every = std.num.max(SAMPLE_US, (end - start) / MAX_SAMPLES)
+    let (times, t): (Vec<i64>, i64) = ([], start)
+    while t < end {
+        times.push(t)
+        t += every
+    }
+    if main_track(project) is .Some(main) {
+        for c in project.tracks[main].clips {
+            let middle = c.start_us + c.duration_us / 2
+            if c.duration_us < 2 * every && start <= middle && middle < end { times.push(middle) }
+        }
+    }
+    times.sort()
+    times.dedup()
+    times
+}
+
+/// The first track of pictures.
+fn main_track(project: nz.model.Project) -> Option<u64> { project.tracks.find_index({ t => t.kind is .Video }) }
+
+/// The look of the clip's file nearest to what it plays at `t`, inside the part it plays when a look lies there.
+fn look_time(clip: nz.model.Clip, asset: nz.model.Asset, t: i64) -> i64 {
+    let .Media(m) = clip.content else { return 0 }
+    if asset.kind is .Image { return 0 }
+    let every = nz.vision.looks.every(asset)
+    let source = if nz.model.retime.Retime.of(clip) is .Some(r) { r.frame_at(t - clip.start_us) } else { m.source_in_us }
+    let source_end = m.source_in_us + (clip.duration_us.to_f64() * m.speed.to_f64()).to_i64()
+    let last = std.num.max(asset.duration_us - 1, 0) / every * every
+    let nearest = std.num.clamp((source + every / 2) / every * every, 0, last)
+    for at in [nearest, nearest - every, nearest + every] { if at >= 0 && at <= last && m.source_in_us <= at && at < source_end { return at } }
+    nearest
+}
+
+/// A file to look at, by its place among the project's, and when, in order.
+struct Needed { asset: u64, times: Vec<i64> }
+
+/// Every look the map of the whole project needs: what the timeline shows first, then the files not on it.
+fn needed(project: nz.model.Project) -> Vec<Needed> needs { std.sys.Fs, nz.mcp.Kept } {
+    let (wanted, duration): (Vec<Needed>, i64) = ([], project.duration_us())
+    let samples: Vec<i64> = if duration > 0 { sample_times(project, 0, duration) } else { [] }
+    let skipped: Vec<bool> = [!shows_picture(a) || is_unreadable(a) for a in project.assets]
+    for track in project.tracks {
+        if track.kind is .Audio || track.hidden { continue }
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            let .Some(i) = place_of(project, m.asset_id) else { continue }
+            if skipped[i] { continue }
+            let times: Vec<i64> = [look_time(clip, project.assets[i], t) for t in samples if clip.start_us <= t && t < clip.end_us()]
+            add(mut wanted, i, times)
+        }
+    }
+    for i in unused(project) { if !skipped[i] { add(mut wanted, i, unused_times(project.assets[i])) } }
+    for one in mut wanted {
+        one.times.sort()
+        one.times.dedup()
+    }
+    wanted.retain({ one => !one.times.is_empty() })
+    wanted
+}
+
+priv fn add(mut wanted: Vec<Needed>, asset: u64, move times: Vec<i64>) {
+    if wanted.find_index({ one => one.asset == asset }) is .Some(i) { wanted[i].times.append_move(move times) } else { wanted.push(Needed { asset, times }) }
+}
+
+/// The place of a file among the project's.
+fn place_of(project: nz.model.Project, id: str) -> Option<u64> { project.assets.find_index({ a => a.id == id }) }
+
+/// The looks taken before anything else: every fourth, about two seconds apart, and at most about eighty of a file, so faces and free
+/// places are known from end to end long before a file is known well.
+priv fn coarse(times: Vec<i64>) -> Vec<i64> {
+    let step = std.num.max((times.len() + 79) / 80, 4)
+    [times[i] for i in 0..times.len() if i % step == 0]
+}
+
+/// The user's own videos and pictures that no clip plays, by their places among the files.
+fn unused(project: nz.model.Project) -> Vec<u64> {
+    let used = Set.new<str>()
+    for track in project.tracks { for clip in track.clips { if clip.content is .Media(m) { let _ = used.insert(m.asset_id.clone()) } } }
+    let all: Vec<u64> = []
+    for i in 0..project.assets.len() {
+        let a = project.assets[i]
+        if shows_picture(a) && a.credit is .None && !used.contains(a.id) { all.push(i) }
+    }
+    all
+}
+
+fn unused_times(asset: nz.model.Asset) -> Vec<i64> {
+    let (from, to) = if asset.part is .Some(p) { (p.start_us, p.end_us) } else { (0i64, std.num.max(asset.duration_us, 1)) }
+    let all = nz.vision.looks.times(asset, from, to)
+    let step = std.num.max((all.len() + UNUSED_LOOKS - 1) / UNUSED_LOOKS, 1)
+    [all[i] for i in 0..all.len() if i % step == 0]
+}
+
+/// Looks at what the map still misses.
+struct Work { project: nz.model.Project }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    prepare(w.project, at.cache, nz.analysis.models_dir(), cancel, { phase, done => at.progress.set(phase, .Some(done)) })?
+    nz.serde.Value.new_object()
+}
+
+/// Starts looking at what the map still misses, as a job of this client that ends with its connection, and answers its id. The map is
+/// a help: when the job cannot start, the tool that asked for it answers without.
+fn start(b: nz.mcp.Backend, project: nz.model.Project, state: nz.session.SessionState) -> Option<str> needs { nz.mcp.Host } {
+    // get_state and get_transcript in one step would each start it.
+    let starting = nz.mcp.remembered({ mut m => m.starting.share() })
+    defer std.sync.Shared.release_mutex(move starting)
+    starting.with_mutex({ mut _ =>
+        if b.host.jobs.running_id(nz.session.jobs.MAP) is .Some(running) { return .Some(running.clone()) }
+        if ready(project, b.host.cache_dir, nz.analysis.models_dir()) { return .None }
+        let order = nz.mcp.works.Order { owner: b.client.id.clone(), run: .None, kind: nz.session.jobs.MAP, stamp: state.stamp.clone(), dir: b.project_dir.clone() }
+        let .Ok(job) = try nz.mcp.works.start(b.host, b.held, order, .Map(Work { project: project.clone() })) else { return .None }
+        let id = (job.text("job_id") ?? "").to_owned()
+        let pictures = picture_keys(project.assets)
+        nz.mcp.remembered({ mut m =>
+            if m.map.pictures.len() >= JOBS { m.map.pictures.clear() }
+            m.map.pictures.push((id.clone(), pictures.clone()))
+        })
+        .Some(id)
+    })
+}
+
+priv fn picture_keys(pictures: Vec<nz.model.Asset>) -> Vec<str> needs { std.sys.Fs } { [key_of(a) for a in pictures if a.kind is .Image] }
+
+/// Stops a running job that was started before a picture was added which the agent waits for now. What it saw is kept, and the next job
+/// goes on from there.
+priv fn make_way(b: nz.mcp.Backend, project: nz.model.Project) needs { nz.mcp.Host } {
+    let .Some(running) = b.host.jobs.running_id(nz.session.jobs.MAP) else { return }
+    let eyes = nz.vision.looks.Eyes.installed(nz.analysis.models_dir())
+    let wanted = [key_of(project.assets[i]) for i in unread(project, b.host.cache_dir, eyes)]
+    let known: Vec<str> = nz.mcp.remembered({ mut m =>
+        if m.map.pictures.find_index({ p => p.0 == running }) is .Some(i) { m.map.pictures[i].1.clone() } else { [] }
+    })
+    if wanted.all({ key => known.contains(key) }) { return }
+    b.host.jobs.cancel_kind(nz.session.jobs.MAP)
+    let until = std.sys.Clock.now() + 5_000_000_000
+    while b.host.jobs.running_id(nz.session.jobs.MAP) is .Some(_) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
+}
+
+/// The map for get_transcript, with what could be looked at within a few seconds.
+fn answer(b: nz.mcp.Backend, project: nz.model.Project, state: nz.session.SessionState, derived: nz.mcp.transcript.Derived, range: Option<(i64, i64)>) -> Option<str>
+    needs { nz.mcp.Host } {
+    let deadline = std.sys.Clock.now() + ANSWER_WITHIN_NS
+    make_way(b, project)
+    let job = start(b, project, state)
+    let (cache, models) = (b.host.cache_dir.clone(), nz.analysis.models_dir())
+    while is_running(b, job) && !b.is_closed() {
+        // On a busy computer it takes longer, and without the faces and the pictures' writing an agent places blind.
+        let now = std.sys.Clock.now()
+        if now >= deadline && (now - deadline > FIRST_WITHIN_NS || !lacks_the_first(project, cache, models)) { break }
+        std.sys.Clock.sleep(std.time.millis(if now < deadline { 50 } else { 500 }))
+    }
+    text(project, derived, cache, models, range, is_running(b, job))
+}
+
+priv fn is_running(b: nz.mcp.Backend, job: Option<str>) -> bool needs { std.sys.Clock } {
+    if job is .Some(id) && (try b.host.jobs.get(id, false)) is .Ok(now) { nz.mcp.json.says(now, "status", "running") } else { false }
+}
+
+/// Looks at what the map still misses, saving as it goes, so work that is stopped goes on from there. A file that cannot be looked at
+/// is left out and the others go on.
+fn prepare(project: nz.model.Project, cache: str, models: str, cancel: std.sync.Atomic<bool>, progress: (str, f32) -> ())
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    // First, as it takes a moment and the analyses of the speech, which an agent asks for next, would each send it to wait for a job.
+    for i in unheard(project, cache) {
+        progress("preparing_audio", 0.0)
+        hear(project.assets[i], cache, cancel)?
+    }
+    let eyes = nz.vision.looks.Eyes.installed(models)
+    let needed = needed(project)
+    let looking = Looking { cache: cache.clone(), models: models.clone(), eyes, total: 0, done: 0 }
+    for one in needed { looking.total += one.times.len() }
+    // Where the faces and free places are decides where anything goes, so that is first; then the writing of added pictures, which an
+    // agent places early; then the other looks, and what the views show in words last.
+    for one in needed { looking.look(project.assets[one.asset], coarse(one.times), cancel, { at => progress("looking", at) })? }
+    let first: Vec<(u64, i64)> = [(i, 0i64) for i in unread(project, cache, eyes)]
+    for i in first {
+        progress("reading_pictures", 0.0)
+        looking.look(project.assets[i.0], [0], cancel, { at => progress("looking", at) })?
+    }
+    tell_all(project, first, cache, models, cancel, { _ => () })?
+    for one in needed {
+        if is_unreadable(project.assets[one.asset]) { continue }
+        looking.look(project.assets[one.asset], one.times, cancel, { at => progress("looking", at) })?
+    }
+    if eyes.words { tell_all(project, to_describe(project, cache), cache, models, cancel, { at => progress("describing", at) })? }
+}
+
+/// Looks of a job taken so far, out of `total`.
+priv struct Looking { cache: str, models: str, eyes: nz.vision.looks.Eyes, total: u64, done: u64 }
+
+priv fn Looking.look(mut l: Looking, asset: nz.model.Asset, times: Vec<i64>, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let missing = nz.vision.looks.missing(nz.vision.looks.read(l.cache, asset), times, l.eyes)
+    let total = std.num.max(l.total, 1).to_f32()
+    let (before, part) = (l.done.to_f32() / total, missing.len().to_f32() / total)
+    let looked = try nz.vision.looks.look(asset, missing, l.cache, l.models, l.eyes, cancel, { p => progress(before + p * part) })
+    nz.session.jobs.check_cancel(cancel)?
+    if looked is .Err(why) { give_up(asset, why) }
+    l.done += missing.len()
+}
+
+/// Prepares the sound of a file; one whose sound cannot be is noted.
+priv fn hear(asset: nz.model.Asset, cache: str, cancel: std.sync.Atomic<bool>) needs { nz.engine.audio.Caching, nz.mcp.Kept } fails { nz.model.Error } {
+    let failed: Option<str> = try {
+        let _ = nz.engine.audio.ensure_pcm(cache, asset, { _ => nz.session.jobs.check_cancel(cancel)? })?
+        Option<str>.None
+    } catch {
+        nz.engine.Error { message, causes, .. } => .Some(nz.model.Error { message, causes }.full())
+        nz.model.Error { message, causes } => .Some(nz.model.Error { message, causes }.full())
+    }
+    nz.session.jobs.check_cancel(cancel)?
+    if failed is .Some(why) {
+        std.Log.warn("The video map does not hear ${asset.name}: $why")
+        let key = key_of(asset)
+        nz.mcp.remembered({ mut m => m.map.unheard.push(key.clone()) })
+    }
+}
+
+/// Puts moments in words, each a file by its place and a time in it. The model's memory is held only meanwhile.
+priv fn tell_all(project: nz.model.Project, wanted: Vec<(u64, i64)>, cache: str, models: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ())
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let teller = nz.vision.looks.Teller.new()
+    let done = try {
+        for i in 0..wanted.len() {
+            progress(i.to_f32() / wanted.len().to_f32())
+            tell(mut teller, project.assets[wanted[i].0], wanted[i].1, cache, models, cancel)?
+        }
+    }
+    nz.vision.looks.Teller.close(move teller)
+    done?
+}
+
+/// Puts one moment in words; a file the scene model fails on is not tried again.
+priv fn tell(mut teller: nz.vision.looks.Teller, asset: nz.model.Asset, t: i64, cache: str, models: str, cancel: std.sync.Atomic<bool>)
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if is_untold(asset) || is_unreadable(asset) { return }
+    let told = try nz.vision.looks.Teller.tell(mut teller, asset, t, cache, models, cancel)
+    nz.session.jobs.check_cancel(cancel)?
+    let .Err(why) = told else { return }
+    std.Log.warn("The video map does not say what ${asset.name} shows: ${why.full()}")
+    let key = key_of(asset)
+    nz.mcp.remembered({ mut m => m.map.untold.push(key.clone()) })
+}
+
+/// Whether the faces and free places of the timeline or the writing of the first added pictures are still not known.
+priv fn lacks_the_first(project: nz.model.Project, cache: str, models: str) -> bool needs { nz.mcp.Host } {
+    let (eyes, waiting) = (nz.vision.looks.Eyes.installed(models), unused(project))
+    for one in needed(project) {
+        if waiting.contains(one.asset) { continue }
+        if !nz.vision.looks.missing(nz.vision.looks.read(cache, project.assets[one.asset]), coarse(one.times), eyes).is_empty() { return true }
+    }
+    !unread(project, cache, eyes).is_empty()
+}
+
+/// The first pictures whose writing is not read yet, by their places, those not on the timeline before the others.
+priv fn unread(project: nz.model.Project, cache: str, eyes: nz.vision.looks.Eyes) -> Vec<u64> needs { std.sys.Fs, nz.mcp.Kept } {
+    if !eyes.words { return [] }
+    let (waiting, pictures): (Vec<u64>, Vec<u64>) = (unused(project), [])
+    for i in 0..project.assets.len() { if project.assets[i].kind is .Image && project.assets[i].credit is .None { pictures.push(i) } }
+    pictures.sort_by_key({ i => if waiting.contains(i) { 0u64 } else { 1u64 } })
+    pictures.truncate(PICTURES_FIRST)
+    let out: Vec<u64> = []
+    for i in pictures {
+        let a = project.assets[i]
+        if !is_unreadable(a) && !is_untold(a) && !nz.vision.looks.read(cache, a).said.contains(0) { out.push(i) }
+    }
+    out
+}
+
+/// The files heard on the timeline whose sound is not prepared.
+priv fn unheard(project: nz.model.Project, cache: str) -> Vec<u64> needs { std.sys.Fs, nz.mcp.Kept } {
+    let (heard, out): (Set<str>, Vec<u64>) = (nz.mcp.transcript.heard_assets(project), [])
+    for i in 0..project.assets.len() {
+        let a = project.assets[i]
+        if !heard.contains(a.id) || !nz.model.audio.has_audio(a) { continue }
+        let key = key_of(a)
+        if nz.mcp.remembered({ mut m => m.map.unheard.contains(key) }) || nz.mcp.exists(nz.engine.audio.pcm_path(cache, a)) { continue }
+        out.push(i)
+    }
+    out
+}
+
+/// Whether the map has all it can get with the models installed now.
+fn ready(project: nz.model.Project, cache: str, models: str) -> bool needs { nz.mcp.Host } {
+    let eyes = nz.vision.looks.Eyes.installed(models)
+    if !unheard(project, cache).is_empty() { return false }
+    for one in needed(project) {
+        if !nz.vision.looks.missing(nz.vision.looks.read(cache, project.assets[one.asset]), one.times, eyes).is_empty() { return false }
+    }
+    !eyes.words || to_describe(project, cache).is_empty()
+}
+
+/// The moments the scene model should put in words, the most telling first: one of each setup, one of each unused file and the ones
+/// when something changes. Of quick shots it sees a few.
+priv fn to_describe(project: nz.model.Project, cache: str) -> Vec<(u64, i64)> needs { nz.mcp.Host } {
+    let (known, duration): (Known, i64) = (Known.read(project, cache), project.duration_us())
+    let skipped: Vec<bool> = [!shows_picture(a) || is_unreadable(a) || is_untold(a) for a in project.assets]
+    let wanted: Vec<(u64, i64)> = []
+    if duration > 0 {
+        let samples = samples(project, 0, duration)
+        let shots = Shots.find(project, known, samples)
+        let rows = rows(shots.spans(samples, [], 0, duration))
+        rows.sort_by_key({ row => std.u64.MAX - row.length().to_u64() })
+        let moments: Vec<(u64, i64)> = []
+        for row in rows { for setup in row.shown() { if shots.setups[setup].shown_at is .Some(at) { moments.push(at) } } }
+        for change in shots.changes { moments.push((change.asset, change.source_us)) }
+        for (asset, t) in moments {
+            if skipped[asset] || wanted.any({ w => w.0 == asset && (w.1 == t || known.look_alike(asset, t, w.1)) }) { continue }
+            wanted.push((asset, t))
+        }
+    }
+    wanted.truncate(TOLD + (duration / TOLD_EVERY_US).to_u64())
+    for i in unused(project) { if known.middle(project.assets[i], i) is .Some(t) { wanted.push((i, t)) } }
+    [w for w in wanted if !skipped[w.0] && known.said(w.0, w.1) is .None]
+}

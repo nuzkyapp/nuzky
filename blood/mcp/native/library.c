@@ -11,6 +11,15 @@ static const uint8_t stickers_json[] = {
 static const uint8_t stickers_pack[] = {
 #embed "../../../assets/stickers/art.pack"
 };
+static const uint8_t quick_cuts_jpg[] = {
+#embed "../../../assets/templates/quick-cuts.jpg"
+};
+static const uint8_t before_and_after_jpg[] = {
+#embed "../../../assets/templates/before-and-after.jpg"
+};
+static const uint8_t three_tips_jpg[] = {
+#embed "../../../assets/templates/three-tips.jpg"
+};
 static const uint8_t whoosh_ogg[] = {
 #embed "../../../assets/sounds/whoosh.ogg"
 };
@@ -173,6 +182,9 @@ static const struct {
     {"sounds.json", sounds_json, sizeof sounds_json},
     {"stickers.json", stickers_json, sizeof stickers_json},
     {"stickers.pack", stickers_pack, sizeof stickers_pack},
+    {"quick-cuts.jpg", quick_cuts_jpg, sizeof quick_cuts_jpg},
+    {"before-and-after.jpg", before_and_after_jpg, sizeof before_and_after_jpg},
+    {"three-tips.jpg", three_tips_jpg, sizeof three_tips_jpg},
     {"whoosh.ogg", whoosh_ogg, sizeof whoosh_ogg},
     {"swoosh.ogg", swoosh_ogg, sizeof swoosh_ogg},
     {"swish-short.ogg", swish_short_ogg, sizeof swish_short_ogg},

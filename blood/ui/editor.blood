@@ -410,6 +410,8 @@ pub enum News {
     FindChapters
     /// The AI panel's agent has to stop.
     StopAi
+    /// A command of the launcher that a screen of its own does, by its id in `nz.ui.commands`.
+    Command { id: str }
     /// The export dialog opened or closed.
     ExportDialog { open: bool }
     /// Any other event of the shell the editor has no part in.

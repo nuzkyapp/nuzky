@@ -134,7 +134,6 @@ priv fn step(mut d: Drag, p: nz.model.Project, l: Places, snapping: bool, x: f32
         }
         let above: Option<str> = if kind is .Audio { .None } else { above_gap(p, l, y, d) }
         if d.on_lane {
-            // Under any text tracks above the lane, as Overlay puts media.
             target = .New
             for r in l.rows { if r.lane is .Overlay { break }; if r.lane is .Track { index } { target = .Below { id: p.tracks[index].id.clone() } } }
         } else if above is .Some(id) { target = .Below { id } }
@@ -283,7 +282,6 @@ fn let_go(mut e: nz.ui.Editor, keep: bool) {
     if keep { finish(mut e, move d) }
     if shown {
         e.end_preview(true)
-        // Playback started meanwhile goes on from where it is; another project keeps its own playhead.
         if !e.playing && e.epoch() == .Some(epoch) { e.seek(playhead_us) }
     }
 }
@@ -376,7 +374,6 @@ fn box_to(mut e: nz.ui.Editor, x: f32, y: f32) {
         for r in l.rows {
             if r.lane is .Track { index } {
                 let at = l.y(r)
-                // A clip is inset by 4 px above and below and by 1 px at its sides.
                 if at + r.h - 4.0 <= y0 || at + 4.0 >= y0 + box.h.to_f32() { continue }
                 for c in p.tracks[index].clips {
                     let from = l.x(c.start_us) + 1.0

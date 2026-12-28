@@ -54,5 +54,33 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.DescribeClip, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("describe_clip") }
+struct Work { part: nz.mcp.inputs.Part, max: u64 }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.scene(), .Scene)?
+    at.progress.set("looking", .None)
+    let times = nz.mcp.inputs.shots(w.part, w.max, { => cancel.load(.Relaxed) })?
+    let texts = nz.vision.scene.describe(w.part.asset, times, nz.analysis.models_dir(), cancel, { done => at.progress.set("describing", .Some(done)) }) catch {
+        why => fail why.to_model()
+    }
+    let shots: Vec<nz.serde.Value> = []
+    for i in 0..times.len() {
+        shots.push(nz.mcp.json.object([
+            ("start_us", nz.mcp.json.int(times[i])), ("end_us", nz.mcp.json.int(if i + 1 < times.len() { times[i + 1] } else { w.part.range.1 })),
+            ("timeline_us", w.part.timeline(times[i])), ("description", nz.mcp.json.text(texts[i])),
+        ]))
+    }
+    let result = w.part.describe()
+    nz.mcp.json.set(mut result, "shots", .List(shots))
+    result
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.DescribeClip, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let part = b.picture_part(state.project, args.clip_id, args.asset_id, args.range_us)?
+    let max = args.max_shots ?? 6
+    if max < 1 || max > 16 { fail nz.mcp.failed("INVALID_ARGUMENTS: max_shots must be 1..=16") }
+    b.check_models(nz.vision.models.scene(), .Scene)?
+    let job = b.start_work(state, "describe", .Describe(Work { part, max }))?
+    b.answer_job(job, mut turn)?
+}

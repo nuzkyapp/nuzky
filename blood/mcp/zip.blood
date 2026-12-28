@@ -1,0 +1,313 @@
+/// ZIP files stored without compression, written and read as a stream, so gigabytes of media never lie in memory. Files over
+/// 4 GB go through ZIP64.
+namespace nz.mcp.zip
+
+priv const LOCAL: u32 = 0x0403_4b50
+priv const CENTRAL: u32 = 0x0201_4b50
+priv const END: u32 = 0x0605_4b50
+priv const END64: u32 = 0x0606_4b50
+priv const LOCATOR64: u32 = 0x0706_4b50
+/// In the place of a number that stands in the ZIP64 fields.
+priv const LONG: u32 = 0xffff_ffff
+priv const MANY: u16 = 0xffff
+/// A list of files longer than this is no template's.
+priv const MOST_LISTED: u64 = 67_108_864
+priv const AT_ONCE: u64 = 1_048_576
+/// Every file is dated 1 January 1980, the first day ZIP knows, so the archive says nothing of when it was made.
+priv const DAY: u16 = 0x21
+
+priv fn failed(e: std.sys.IoError) -> nz.model.Error { nz.mcp.io(e) }
+
+/// A file in an archive.
+@derive(Eq, Show)
+struct Entry {
+    name: str
+    crc: u32
+    size: u64
+    /// Where its header is.
+    at: u64
+    /// How it is packed, 0 for stored; 1 in the last bit of `flags` for one that needs a password.
+    method: u16 = 0
+    flags: u16 = 0
+    packed: u64
+}
+
+/// An archive being written to a new file from its start on.
+struct Packing { priv entries: Vec<Entry>, priv at: u64 }
+
+fn Packing.new() -> Packing { Packing { entries: [], at: 0 } }
+
+priv fn Packing.put(mut p: Packing, file: std.os.Fd, bytes: [u8]) needs { std.sys.Fs } fails { nz.model.Error } {
+    std.sys.Fs.write_all(file, bytes) catch { e => fail failed(e) }
+    p.at += bytes.len()
+}
+
+/// The header before a file's bytes, with room for its long size.
+priv fn header(name: str, crc: u32, size: u64) -> std.bytes.Bytes {
+    let h = std.bytes.Bytes.new()
+    h.push_u32_le(LOCAL)
+    h.push_u16_le(45)
+    h.push_u16_le(0x0800)
+    h.push_u16_le(0)
+    h.push_u16_le(0)
+    h.push_u16_le(DAY)
+    h.push_u32_le(crc)
+    h.push_u32_le(LONG)
+    h.push_u32_le(LONG)
+    h.push_u16_le(name.len().to_u16())
+    h.push_u16_le(20)
+    h.push_str(name)
+    h.push_u16_le(1)
+    h.push_u16_le(16)
+    h.push_u64_le(size)
+    h.push_u64_le(size)
+    h
+}
+
+/// Adds a file of `bytes`.
+fn Packing.add(mut p: Packing, file: std.os.Fd, name: str, bytes: [u8]) needs { std.sys.Fs } fails { nz.model.Error } {
+    let entry = Entry { name: name.clone(), crc: std.hash.crc32(bytes), size: bytes.len(), at: p.at, packed: bytes.len() }
+    p.put(file, header(name, entry.crc, entry.size).view_of())?
+    p.put(file, bytes)?
+    p.entries.push(entry)
+}
+
+/// Adds a copy of the file open as `given`, whose header is written again once its bytes were seen.
+fn Packing.add_copy(mut p: Packing, file: std.os.Fd, name: str, given: std.os.Fd) needs { std.sys.Fs } fails { nz.model.Error } {
+    let start = p.at
+    p.put(file, header(name, 0, 0).view_of())?
+    let (crc, size) = (0u32, 0u64)
+    let bytes = std.bytes.Bytes.with_capacity(AT_ONCE)
+    while true {
+        bytes.clear()
+        let read = std.sys.Fs.read_some_max(given, mut bytes, AT_ONCE) catch { e => fail failed(e) }
+        if read == 0 { break }
+        crc = std.hash.crc32_from(crc, bytes.view_of())
+        size += read
+        p.put(file, bytes.view_of())?
+    }
+    let _ = std.sys.Fs.write_at(file, start, header(name, crc, size).view_of()) catch { e => fail failed(e) }
+    p.entries.push(Entry { name: name.clone(), crc, size, at: start, packed: size })
+}
+
+priv fn short(n: u64) -> u32 { if n >= LONG.to_u64() { LONG } else { n.to_u32() } }
+
+priv fn listed(e: Entry) -> std.bytes.Bytes {
+    let extra = std.bytes.Bytes.new()
+    if e.size >= LONG.to_u64() {
+        extra.push_u64_le(e.size)
+        extra.push_u64_le(e.size)
+    }
+    if e.at >= LONG.to_u64() { extra.push_u64_le(e.at) }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(CENTRAL)
+    out.push_u16_le(0x032d)
+    out.push_u16_le(45)
+    out.push_u16_le(0x0800)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(DAY)
+    out.push_u32_le(e.crc)
+    out.push_u32_le(short(e.size))
+    out.push_u32_le(short(e.size))
+    out.push_u16_le(e.name.len().to_u16())
+    out.push_u16_le((if extra.len() == 0 { 0 } else { extra.len() + 4 }).to_u16())
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u32_le(0x81a4_0000)
+    out.push_u32_le(short(e.at))
+    out.push_str(e.name)
+    if extra.len() > 0 {
+        out.push_u16_le(1)
+        out.push_u16_le(extra.len().to_u16())
+        out.push_bytes(extra.view_of())
+    }
+    out
+}
+
+/// Writes the list of files, which ends the archive.
+fn Packing.finish(mut p: Packing, file: std.os.Fd) needs { std.sys.Fs } fails { nz.model.Error } {
+    let start = p.at
+    let out = std.bytes.Bytes.new()
+    for e in p.entries { out.push_bytes(listed(e).view_of()) }
+    let (count, size) = (p.entries.len(), out.len())
+    if count >= MANY.to_u64() || size >= LONG.to_u64() || start >= LONG.to_u64() {
+        out.push_u32_le(END64)
+        out.push_u64_le(44)
+        out.push_u16_le(45)
+        out.push_u16_le(45)
+        out.push_u32_le(0)
+        out.push_u32_le(0)
+        out.push_u64_le(count)
+        out.push_u64_le(count)
+        out.push_u64_le(size)
+        out.push_u64_le(start)
+        out.push_u32_le(LOCATOR64)
+        out.push_u32_le(0)
+        out.push_u64_le(start + size)
+        out.push_u32_le(1)
+    }
+    let few = if count >= MANY.to_u64() { MANY } else { count.to_u16() }
+    out.push_u32_le(END)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(few)
+    out.push_u16_le(few)
+    out.push_u32_le(short(size))
+    out.push_u32_le(short(start))
+    out.push_u16_le(0)
+    p.put(file, out.view_of())?
+}
+
+/// An archive open to read, which `close` closes. Nothing in it is trusted.
+struct Archive {
+    priv file: std.os.Fd
+    priv size: u64
+    /// How many bytes stand before the archive in the file, which its places do not count.
+    priv before: u64
+    entries: Vec<Entry>
+}
+
+fn Archive.close(move a: Archive) needs { std.sys.Fs } {
+    let Archive { file, .. } = move a
+    std.sys.Fs.close_quiet(move file)
+}
+
+priv fn broken(why: str) -> nz.model.Error { nz.mcp.failed("invalid Zip archive: $why") }
+
+priv fn u16_at(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
+priv fn u32_at(b: [u8], at: u64) -> u32 { u16_at(b, at).to_u32() | (u16_at(b, at + 2).to_u32() << 16) }
+priv fn u64_at(b: [u8], at: u64) -> u64 { u32_at(b, at).to_u64() | (u32_at(b, at + 4).to_u64() << 32) }
+
+priv fn part(file: std.os.Fd, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { nz.model.Error } {
+    let bytes = std.bytes.Bytes.new()
+    let read = std.sys.Fs.read_at(file, at, len, mut bytes) catch { e => fail failed(e) }
+    if read != len { fail broken("it ends too early") }
+    bytes
+}
+
+/// Where the list of files is, as its end says.
+@derive(Copy)
+priv struct Listing { at: u64, size: u64, count: u64, end: u64 }
+
+priv fn listing(file: std.os.Fd, size: u64) -> Listing needs { std.sys.Fs } fails { nz.model.Error } {
+    let len = std.num.min(size, 65_557)
+    let tail = part(file, size - len, len)?
+    let b = tail.view_of()
+    let i = len
+    while i >= 22 {
+        let at = i - 22
+        if u32_at(b, at) == END && at + 22 + u16_at(b, at + 20).to_u64() <= len {
+            let short = Listing { at: u32_at(b, at + 16).to_u64(), size: u32_at(b, at + 12).to_u64(), count: u16_at(b, at + 10).to_u64(), end: size - len + at }
+            let long = short.at == LONG.to_u64() || short.size == LONG.to_u64() || short.count == MANY.to_u64()
+            return if long { long_listing(file, short)? } else { short }
+        }
+        i -= 1
+    }
+    fail broken("Could not find EOCD")
+}
+
+priv fn long_listing(file: std.os.Fd, short: Listing) -> Listing needs { std.sys.Fs } fails { nz.model.Error } {
+    if short.end < 20 { return short }
+    let found = part(file, short.end - 20, 20)?
+    if u32_at(found.view_of(), 0) != LOCATOR64 { return short }
+    let at = u64_at(found.view_of(), 8)
+    if at > short.end { fail broken("its end is not where it says") }
+    let end = part(file, at, 56)?
+    let b = end.view_of()
+    if u32_at(b, 0) != END64 { fail broken("its end is not where it says") }
+    Listing { at: u64_at(b, 48), size: u64_at(b, 40), count: u64_at(b, 32), end: at }
+}
+
+fn Archive.open(move file: std.os.Fd) -> Archive needs { std.sys.Fs } fails { nz.model.Error } {
+    match try read_list(file) {
+        .Ok(found) => Archive { file: move file, size: found.size, before: found.before, entries: found.entries.clone() }
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move file)
+            fail why.clone()
+        }
+    }
+}
+
+priv struct Found { size: u64, before: u64, entries: Vec<Entry> }
+
+priv fn read_list(file: std.os.Fd) -> Found needs { std.sys.Fs } fails { nz.model.Error } {
+    let size = std.sys.Fs.size(file) catch { e => fail failed(e) }
+    let where_ = listing(file, size)?
+    if where_.size > MOST_LISTED || where_.size > where_.end || where_.at > where_.end - where_.size { fail broken("its list of files is not where it says") }
+    let list = part(file, where_.end - where_.size, where_.size)?
+    let b = list.view_of()
+    let entries: Vec<Entry> = []
+    let at: u64 = 0
+    for _ in 0..where_.count {
+        if b.len() - at < 46 || u32_at(b, at) != CENTRAL { fail broken("Invalid Central Directory header") }
+        let (named, more, said) = (u16_at(b, at + 28).to_u64(), u16_at(b, at + 30).to_u64(), u16_at(b, at + 32).to_u64())
+        let next = at + 46 + named + more + said
+        if next > b.len() { fail broken("Invalid Central Directory header") }
+        entries.push(entry(b[at..at + 46 + named + more], named)?)
+        at = next
+    }
+    Found { size, before: where_.end - where_.size - where_.at, entries }
+}
+
+/// One file of the list: its fixed fields, its name and its further fields.
+priv fn entry(b: [u8], named: u64) -> Entry fails { nz.model.Error } {
+    let (packed, size, at) = (u32_at(b, 20).to_u64(), u32_at(b, 24).to_u64(), u32_at(b, 42).to_u64())
+    let i = 46 + named
+    while i + 4 <= b.len() {
+        let (kind, len) = (u16_at(b, i), u16_at(b, i + 2).to_u64())
+        let end = std.num.min(i + 4 + len, b.len())
+        if kind == 1 {
+            let k = i + 4
+            for field in 0u64..3 {
+                let long = if field == 0 { size } else if field == 1 { packed } else { at }
+                if long != LONG.to_u64() { continue }
+                if k + 8 > end { fail broken("Invalid ZIP64 field") }
+                let n = u64_at(b, k)
+                if field == 0 { size = n } else if field == 1 { packed = n } else { at = n }
+                k += 8
+            }
+        }
+        i = end
+    }
+    Entry { name: std.text.from_utf8_lossy(b[46..46 + named]), crc: u32_at(b, 16), size, at, method: u16_at(b, 10), flags: u16_at(b, 8), packed }
+}
+
+/// The file called `name`, the last one when there are several.
+fn Archive.find(a: Archive, name: str) -> Option<Entry> {
+    let i = a.entries.len()
+    while i > 0 {
+        i -= 1
+        if a.entries[i].name == name { return .Some(a.entries[i].clone()) }
+    }
+    .None
+}
+
+/// Hands the bytes of `e` to `take` a part at a time, and fails when they are not what the archive says.
+fn Archive.read(a: Archive, e: Entry, take: ([u8]) -> () fails E) needs { std.sys.Fs } fails { nz.model.Error, E } {
+    if (e.flags & 1) != 0 { fail nz.mcp.failed("unsupported Zip archive: Password required to decrypt file") }
+    if e.method != 0 || e.packed != e.size { fail nz.mcp.failed("unsupported Zip archive: Compression method not supported") }
+    let start = a.start_of(e)?
+    let (done, crc) = (0u64, 0u32)
+    let bytes = std.bytes.Bytes.with_capacity(std.num.min(AT_ONCE, e.size))
+    while done < e.size {
+        bytes.clear()
+        let read = std.sys.Fs.read_at(a.file, start + done, std.num.min(AT_ONCE, e.size - done), mut bytes) catch { why => fail failed(why) }
+        if read == 0 { fail broken("it ends too early") }
+        crc = std.hash.crc32_from(crc, bytes.view_of())
+        done += read
+        take(bytes.view_of())?
+    }
+    if crc != e.crc { fail nz.mcp.failed("Invalid checksum") }
+}
+
+/// Where the bytes of `e` start, all of which lie in the file.
+priv fn Archive.start_of(a: Archive, e: Entry) -> u64 needs { std.sys.Fs } fails { nz.model.Error } {
+    if e.at > a.size - a.before || a.size - a.before - e.at < 30 { fail broken("a file is not where it says") }
+    let head = part(a.file, a.before + e.at, 30)?
+    if u32_at(head.view_of(), 0) != LOCAL { fail broken("Invalid local file header") }
+    let start = a.before + e.at + 30 + u16_at(head.view_of(), 26).to_u64() + u16_at(head.view_of(), 28).to_u64()
+    if start > a.size || e.size > a.size - start { fail broken("a file is not where it says") }
+    start
+}

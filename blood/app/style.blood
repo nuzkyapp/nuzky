@@ -4,10 +4,10 @@
 namespace nz.app.style
 
 /// A raw recording and the finished video the creator cut from it.
-@derive(Eq) pub struct StylePair { pub recording: str, pub cut: str }
+@derive(nz.serde.Serde, Eq) pub struct StylePair { pub recording: str, pub cut: str }
 
 /// How one pair of a style learning job ended, sent as `style-pair`.
-@derive(Eq) pub struct StylePairResult {
+@derive(nz.serde.Serde, Eq) pub struct StylePairResult {
     pub job_id: str
     pub index: u64
     /// The share of the finished video's speech found in the recording.
@@ -33,13 +33,82 @@ namespace nz.app.style
 pub struct TimelineLessons {
     /// EDIT.md as what was learned would make it.
     pub preview: str
-    pub kept: Vec<nz.app.awaited.Evidence>
+    pub kept: Vec<nz.mcp.style.Evidence>
     /// The version of the style the preview was made from.
     pub version: u64
 }
 
 /// What learning from videos takes.
-pub bundle Learning = { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.mcp.speech_models.Choosing, nz.app.awaited.Styles }
+pub bundle Learning = { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.mcp.speech_models.Choosing, nz.mcp.style.Keeping, Reading }
+
+/// `Videos` with what it is given.
+pub bundle Reading = { Videos, nz.engine.Kept, nz.mcp.Kept }
+
+/// A hold on what the reading of videos keeps, which goes with each call of `Videos`: a layer over one with state cannot be
+/// reached from a thread, and learning runs on one.
+pub linear struct Held { priv engine: nz.engine.Handle, priv mcp: nz.mcp.Memory }
+
+fn Held.take() -> Held needs { nz.engine.Kept, nz.mcp.Kept } { Held { engine: nz.engine.Kept.share(), mcp: nz.mcp.Kept.memory() } }
+
+fn Held.release(move h: Held) {
+    let Held { engine, mcp } = move h
+    nz.engine.Handle.release(move engine)
+    nz.mcp.Memory.release(move mcp)
+}
+
+/// Reading what is learned from: videos and the timelines of other editors. A service, so a test has videos without media.
+pub shareable service Videos default Videos.Here {
+    fn video(move held: Held, path: str, hearing: nz.mcp.style.Hearing, store: nz.session.transcripts.TranscriptStore, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (nz.mcp.transcript.Stage) -> ())
+        -> nz.mcp.style.Video fails { nz.model.Error }
+    /// What a recording and the finished video cut from it teach.
+    fn compare(move held: Held, recording: nz.mcp.style.Video, cut: nz.mcp.style.Video, store: nz.session.transcripts.TranscriptStore, cache: str, cancelled: () -> bool)
+        -> nz.mcp.style.Evidence fails { nz.model.Error }
+    /// What an imported timeline offers to learn from.
+    fn plan(path: str) -> nz.mcp.style.TimelinePlan
+    /// What each recording the timeline at `path` hears teaches, or why it does not; `video` reads one.
+    fn timeline_lessons(move held: Held, path: str, store: nz.session.transcripts.TranscriptStore, cancelled: () -> bool, video: (str) -> Result<nz.mcp.style.Video, nz.model.Error>)
+        -> Vec<(str, Result<nz.mcp.style.Evidence, str>)> fails { nz.model.Error }
+    /// Measures the finished video at `path` for a template called `name`, or after its file without one.
+    fn measure(move held: Held, path: str, name: Option<str>, hearing: nz.mcp.style.Hearing, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (nz.mcp.style.Measuring) -> ())
+        -> nz.analysis.style.Template fails { nz.model.Error }
+}
+
+/// The files of this computer.
+pub layer Videos.Here: Videos needs { nz.mcp.Around } {
+    fn video(move held: Held, path: str, hearing: nz.mcp.style.Hearing, store: nz.session.transcripts.TranscriptStore, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (nz.mcp.transcript.Stage) -> ())
+        -> nz.mcp.style.Video fails { nz.model.Error } { video_here(move held, path, hearing, store, cache, cancel, { at => stage(at) })? }
+    fn compare(move held: Held, recording: nz.mcp.style.Video, cut: nz.mcp.style.Video, store: nz.session.transcripts.TranscriptStore, cache: str, cancelled: () -> bool)
+        -> nz.mcp.style.Evidence fails { nz.model.Error } { compare_here(move held, recording, cut, store, cache, { => cancelled() })? }
+    fn plan(path: str) -> nz.mcp.style.TimelinePlan { nz.mcp.style.plan(path) }
+    fn timeline_lessons(move held: Held, path: str, store: nz.session.transcripts.TranscriptStore, cancelled: () -> bool, video: (str) -> Result<nz.mcp.style.Video, nz.model.Error>)
+        -> Vec<(str, Result<nz.mcp.style.Evidence, str>)> fails { nz.model.Error } { lessons_here(move held, path, store, { => cancelled() }, { media => video(media) })? }
+    fn measure(move held: Held, path: str, name: Option<str>, hearing: nz.mcp.style.Hearing, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (nz.mcp.style.Measuring) -> ())
+        -> nz.analysis.style.Template fails { nz.model.Error } { measure_here(move held, path, name, hearing, cache, cancel, { now => progress(now) })? }
+}
+
+priv fn video_here(move held: Held, path: str, hearing: nz.mcp.style.Hearing, store: nz.session.transcripts.TranscriptStore, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (nz.mcp.transcript.Stage) -> ())
+    -> nz.mcp.style.Video needs { nz.mcp.Around } fails { nz.model.Error } {
+    let Held { engine, mcp } = move held
+    provide { nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp) } { nz.mcp.style.video(path, "auto", hearing, store, cache, cancel, { at => stage(at) })? }
+}
+
+priv fn compare_here(move held: Held, recording: nz.mcp.style.Video, cut: nz.mcp.style.Video, store: nz.session.transcripts.TranscriptStore, cache: str, cancelled: () -> bool)
+    -> nz.mcp.style.Evidence needs { nz.mcp.Around } fails { nz.model.Error } {
+    let Held { engine, mcp } = move held
+    provide { nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp) } { nz.mcp.style.compare(recording, cut, store, cache, { => cancelled() })? }
+}
+
+priv fn lessons_here(move held: Held, path: str, store: nz.session.transcripts.TranscriptStore, cancelled: () -> bool, video: (str) -> Result<nz.mcp.style.Video, nz.model.Error>)
+    -> Vec<(str, Result<nz.mcp.style.Evidence, str>)> needs { nz.mcp.Around } fails { nz.model.Error } {
+    let Held { engine, mcp } = move held
+    provide { nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp) } { nz.mcp.style.timeline_lessons(path, store, { => cancelled() }, { media => video(media) })? }
+}
+
+priv fn measure_here(move held: Held, path: str, name: Option<str>, hearing: nz.mcp.style.Hearing, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (nz.mcp.style.Measuring) -> ())
+    -> nz.analysis.style.Template needs { nz.mcp.Around } fails { nz.model.Error } {
+    let Held { engine, mcp } = move held
+    provide { nz.engine.Kept.Over(move engine), nz.mcp.Kept.Over(move mcp) } { nz.mcp.style.measure(path, name.clone(), hearing, cache, cancel, { now => progress(now) })? }
+}
 
 priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
 
@@ -68,7 +137,7 @@ pub fn learn_pairs(
     state: nz.app.State,
     job_id: str,
     pairs: [StylePair],
-    hearing: nz.app.awaited.Hearing,
+    hearing: nz.mcp.style.Hearing,
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
@@ -86,13 +155,13 @@ fn each_pair(
     state: nz.app.State,
     job_id: str,
     pairs: [StylePair],
-    hearing: nz.app.awaited.Hearing,
+    hearing: nz.mcp.style.Hearing,
     transcripts: nz.session.transcripts.TranscriptStore,
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
     pair_ended: (StylePairResult) -> (),
-) -> u64 needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+) -> u64 needs { nz.mcp.style.Keeping, Reading } fails { nz.model.Error } {
     for pair in pairs {
         nz.app.telemetry.forget_file(state, pair.recording)
         nz.app.telemetry.forget_file(state, pair.cut)
@@ -106,7 +175,7 @@ fn each_pair(
         match result {
             .Ok(evidence) => {
                 event.matched = evidence.matched
-                nz.app.awaited.Styles.keep_evidence(evidence)?
+                nz.mcp.style.Store.usual().keep_evidence(evidence)?
                 learned += 1
             }
             .Err(why) => {
@@ -128,17 +197,16 @@ priv fn Part.at(p: Part, part: f32) -> f32 { (p.index + part) / p.count }
 priv fn compared(
     pair: StylePair,
     part: Part,
-    hearing: nz.app.awaited.Hearing,
+    hearing: nz.mcp.style.Hearing,
     transcripts: nz.session.transcripts.TranscriptStore,
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
-) -> nz.app.awaited.Evidence needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+) -> nz.mcp.style.Evidence needs { Reading } fails { nz.model.Error } {
     let recording = hear(pair.recording, part.at(0.0), 0.4 / 2.0 / part.count, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) })?
     let cut = hear(pair.cut, part.at(0.4), (0.7f32 - 0.4) / 2.0 / part.count, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) })?
     report(part.at(0.7), .Some("Comparing sound and picture"))
-    let made = cancel.with({ c => try nz.app.awaited.Styles.compare(recording, cut, transcripts, cache, c) })
-    made?
+    Videos.compare(Held.take(), recording, cut, transcripts, cache, { => stopped(cancel) })?
 }
 
 /// The video at `path` with its words, reported from `from_` of the job on.
@@ -146,20 +214,17 @@ priv fn hear(
     path: str,
     from_: f32,
     half: f32,
-    hearing: nz.app.awaited.Hearing,
+    hearing: nz.mcp.style.Hearing,
     transcripts: nz.session.transcripts.TranscriptStore,
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
-) -> nz.app.awaited.Video needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+) -> nz.mcp.style.Video needs { Reading } fails { nz.model.Error } {
     report(from_, .Some("Recognising speech"))
-    let heard = cancel.with({ c =>
-        try nz.app.awaited.Styles.video(path, "auto", hearing, transcripts, cache, c, { stage =>
-            let (at, phase) = heard_so_far(stage, from_, half)
-            report(at, .Some(phase))
-        })
-    })
-    heard?
+    Videos.video(Held.take(), path, hearing, transcripts, cache, cancel, { stage =>
+        let (at, phase) = heard_so_far(stage, from_, half)
+        report(at, .Some(phase))
+    })?
 }
 
 /// Learns from the timelines at `paths` of job `job_id` and answers EDIT.md as what was learned would make it, without
@@ -172,32 +237,32 @@ pub fn learn_timelines(
     report: (f32, Option<str>) -> (),
     timeline_ended: (StyleTimelineResult) -> (),
 ) -> TimelineLessons needs { Learning } fails { nz.model.Error } {
-    let hearing = nz.app.awaited.Hearing.usual()
+    let hearing = nz.mcp.style.Hearing.usual()
     download(hearing.model, cancel, { value, phase => report(value, .Some(phase.clone())) })?
     let transcripts = nz.session.transcripts.TranscriptStore.open()?
     let read = try each_timeline(job_id, paths, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) }, { ended => timeline_ended(ended) })
     nz.session.transcripts.TranscriptStore.release(move transcripts)
     let kept = read?
     if kept.is_empty() { fail failed("No recording with speech is cut in these projects, so nothing was learned.") }
-    let (preview, version) = nz.app.awaited.Styles.replacing(learned_from(kept))?
+    let (preview, version) = nz.mcp.style.Store.usual().replacing(nz.mcp.style.learned_from(kept))?
     TimelineLessons { preview, kept, version }
 }
 
 fn each_timeline(
     job_id: str,
     paths: [str],
-    hearing: nz.app.awaited.Hearing,
+    hearing: nz.mcp.style.Hearing,
     transcripts: nz.session.transcripts.TranscriptStore,
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
     timeline_ended: (StyleTimelineResult) -> (),
-) -> Vec<nz.app.awaited.Evidence> needs { nz.app.awaited.Styles } fails { nz.model.Error } {
-    let kept: Vec<nz.app.awaited.Evidence> = []
+) -> Vec<nz.mcp.style.Evidence> needs { Reading } fails { nz.model.Error } {
+    let kept: Vec<nz.mcp.style.Evidence> = []
     for index in 0..paths.len() {
         nz.app.jobs.check_cancelled(cancel)?
         let path = paths[index].clone()
-        let plan = nz.app.awaited.Styles.plan(path)
+        let plan = Videos.plan(path)
         let event = StyleTimelineResult { job_id: job_id.clone(), index, learned: [], skipped: [], error: plan.error.clone() }
         if event.error.is_none() {
             let part = Part { index: index.to_f32(), count: paths.len().to_f32() }
@@ -228,45 +293,22 @@ priv fn lessons(
     path: str,
     part: Part,
     recordings: f32,
-    hearing: nz.app.awaited.Hearing,
+    hearing: nz.mcp.style.Hearing,
     transcripts: nz.session.transcripts.TranscriptStore,
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
-) -> Vec<(str, Result<nz.app.awaited.Evidence, str>)> needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+) -> Vec<(str, Result<nz.mcp.style.Evidence, str>)> needs { Reading } fails { nz.model.Error } {
     let read: u64 = 0
-    let taught = cancel.with({ c =>
-        try nz.app.awaited.Styles.timeline_lessons(path, transcripts, c, { media =>
-            let at = part.at(read.to_f32() / recordings)
-            read += 1
-            try hear(media, at, 0.5 / recordings / part.count, hearing, transcripts, cache, cancel, { now, phase => report(now, phase) })
-        })
-    })
-    taught?
-}
-
-priv fn learned_from(evidence: [nz.app.awaited.Evidence]) -> nz.analysis.style.Learned {
-    let sources: Vec<nz.analysis.style.Source> = []
-    for i in 0..evidence.len() {
-        let e: view nz.app.awaited.Evidence = evidence[i]
-        sources.push(nz.analysis.style.Source {
-            recording: e.recording.clone(),
-            cut: e.cut.clone(),
-            language: e.language.clone(),
-            recording_us: e.recording_us,
-            words: e.words.view_of(),
-            cut_words: e.cut_words.view_of(),
-            alignment: e.alignment,
-            picture: e.picture,
-            places: e.places,
-            corrections: e.corrections.view_of(),
-        })
-    }
-    nz.analysis.style.learned(sources)
+    Videos.timeline_lessons(Held.take(), path, transcripts, { => stopped(cancel) }, { media =>
+        let at = part.at(read.to_f32() / recordings)
+        read += 1
+        try hear(media, at, 0.5 / recordings / part.count, hearing, transcripts, cache, cancel, { now, phase => report(now, phase) })
+    })?
 }
 
 /// Gets the speech model measuring a template reads, as the first 5% of its job.
-pub fn template_model(hearing: nz.app.awaited.Hearing, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+pub fn template_model(hearing: nz.mcp.style.Hearing, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
     needs { Learning } fails { nz.model.Error } {
     download(hearing.model, cancel, { value, phase => report(value * 0.05, .Some(phase.clone())) })?
 }
@@ -278,23 +320,20 @@ pub fn measure_template(
     path: str,
     name: Option<str>,
     start: f32,
-    hearing: nz.app.awaited.Hearing,
+    hearing: nz.mcp.style.Hearing,
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
-) -> nz.analysis.style.Template needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+) -> nz.analysis.style.Template needs { Reading } fails { nz.model.Error } {
     nz.app.telemetry.forget_file(state, path)
     let half = (0.4 - start) / 2.0
-    let measured = cancel.with({ c =>
-        try nz.app.awaited.Styles.measure(path, name, hearing, cache, c, { now =>
-            let (at, phase) = match now {
-                .Words(stage) => heard_so_far(stage, start, half)
-                .Picture(part) => (0.4 + part * 0.55, "Reading the picture")
-            }
-            report(at, .Some(phase))
-        })
-    })
-    measured?
+    Videos.measure(Held.take(), path, name, hearing, cache, cancel, { now =>
+        let (at, phase) = match now {
+            .Words(stage) => heard_so_far(stage, start, half)
+            .Picture(part) => (0.4 + part * 0.55, "Reading the picture")
+        }
+        report(at, .Some(phase))
+    })?
 }
 
 /// After the user's last edit of an AI's cut, learning waits this long for the next one.
@@ -302,35 +341,35 @@ pub const LEARN_AFTER: std.time.Duration = std.time.Duration { ns: 10_000_000_00
 
 /// Learns from the project as it is now, after the user edited an AI's cut: what it needs is taken at once, and the rest runs
 /// on its own thread, so closing or switching the project never waits. The thread is joined where waiting is fine.
-pub fn learn_edits(host: nz.session.host.Host) -> Option<std.sys.Thread<()>> needs { nz.app.export.Taught, nz.session.Editing } {
+pub fn learn_edits(host: nz.session.host.Host) -> Option<std.sys.Thread<()>> needs { nz.app.export.Taught, nz.mcp.style.Taking } {
     nz.app.export.learn(try taken(host), host.transcripts.share())
 }
 
-priv fn taken(host: nz.session.host.Host) -> Option<nz.app.awaited.Moment> needs { nz.session.Editing, nz.app.awaited.Styles } fails { nz.model.Error } {
+priv fn taken(host: nz.session.host.Host) -> Option<nz.mcp.style.Moment> needs { nz.mcp.style.Taking } fails { nz.model.Error } {
     let state = host.session.state()?
-    nz.app.awaited.Styles.moment(host.session, state.project, state.open_run.is_some(), true)?
+    nz.mcp.style.moment(host.session, state.project.clone(), state.open_run.is_some(), true)?
 }
 
 /// Makes what timeline learning learned from `evidence` the style: EDIT.md as the job showed it, so only over the version
 /// `seen` it was shown over; a style changed since is never replaced unseen. What it learned is kept from then on, as learning
 /// from videos keeps it.
-pub fn use_learned(evidence: [nz.app.awaited.Evidence], seen: u64) -> nz.app.awaited.StyleView needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+pub fn use_learned(evidence: [nz.mcp.style.Evidence], seen: u64) -> nz.mcp.style.StyleView needs { nz.mcp.style.Keeping } fails { nz.model.Error } {
     let projects = Set.new<str>()
     for e in evidence {
         let parted: Option<std.text.Pair> = try e.key.rsplit_once(":")
         let _ = projects.insert(if parted is .Some(pair) { pair.before.clone() } else { e.key.clone() })
     }
     let label = if projects.len() == 1 { "Learned from 1 project" } else { "Learned from ${projects.len()} projects" }
-    let _ = nz.app.awaited.Styles.replace(learned_from(evidence), label, .Some(seen))?
-    for e in evidence { nz.app.awaited.Styles.keep_evidence(e)? }
-    nz.app.awaited.Styles.view()?
+    let _ = nz.mcp.style.Store.usual().replace(nz.mcp.style.learned_from(evidence), label, .Some(seen))?
+    for e in evidence { nz.mcp.style.Store.usual().keep_evidence(e)? }
+    nz.mcp.style.Store.usual().view()?
 }
 
 /// How often `watch` looks at the files.
 priv const LOOK_NS: u64 = 500_000_000
 
 /// What `watch` takes.
-pub bundle Watching = { std.sys.Fs, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.app.awaited.Styles, nz.app.Native }
+pub bundle Watching = { std.sys.Fs, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.mcp.style.Keeping, nz.app.Native }
 
 /// How the files were left: when each was last changed, and how long it is.
 priv fn stamp(paths: [str]) -> Vec<Option<(i64, u64)>> needs { std.sys.Fs } {
@@ -345,7 +384,7 @@ priv fn stamp(paths: [str]) -> Vec<Option<(i64, u64)>> needs { std.sys.Fs } {
 @derive(Eq) priv struct Looked { style: Vec<Option<(i64, u64)>>, cut_level: Vec<Option<(i64, u64)>>, synced: Vec<Option<(i64, u64)>> }
 
 priv fn look() -> Looked needs { Watching } {
-    let files = nz.app.awaited.Styles.files()
+    let files = nz.mcp.style.Store.usual().files()
     let edit_md = files[0].clone()
     Looked {
         style: stamp(files),

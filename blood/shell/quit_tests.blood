@@ -26,7 +26,7 @@ priv fn works(move d: Desktop) needs { std.sys.Clock } {
 
 @timeout(ms: 60000)
 test "quitting asks about real work and waits for cancelled jobs to clean up" {
-    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
         assert quit_question(["audio", "proxy", "split", "voice", "dereverb", "level"]) is .None
         assert quit_question(["audio", "captions"]) is .Some(speech) && speech.starts_with("Speech recognition")
         assert quit_question(["transcription", "export"]) is .Some(export) && export.starts_with("An export")

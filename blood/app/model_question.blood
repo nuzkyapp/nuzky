@@ -130,7 +130,7 @@ priv fn show(events: nz.app.Events, kind: ModelKind, question: Option<ModelQuest
 priv fn round_of(rounds: Vec<Round>, kind: ModelKind) -> Option<u64> { rounds.find_index({ r => r.question.kind == kind }) }
 
 /// What asking takes.
-pub bundle Asking = { std.sys.Clock, nz.model.edit.Ids, nz.app.Native, nz.app.awaited.Voices }
+pub bundle Asking = { std.sys.Clock, nz.model.edit.Ids, nz.app.Native, nz.mcp.read_aloud.Asking }
 
 /// Blocks an agent's transcription job until the speech model is installed, asking the user first.
 pub fn ask_speech(state: nz.app.State, events: nz.app.Events, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: nz.session.jobs.Progress)
@@ -166,6 +166,12 @@ pub fn ask_vision(
         ask(state, events, .{ kind, voice: voice.clone(), vision: missing, size_mb: .Some(size_mb) }, { => is_here(needed) }, cancel, progress)?
         continue()
     }
+}
+
+/// Answers an ask of nz.mcp for other models (`nz.mcp.vision_models.ask_for_models_with`), on a thread of its own as `answer_speech`.
+pub fn answer_vision(state: nz.app.State, events: nz.app.Events, move asked: nz.mcp.vision_models.ModelsAsk) needs { Asking } {
+    let _ = asked.reply.send(try ask_vision(state, events, asked.needed, asked.cancel, asked.progress))
+    nz.mcp.vision_models.ModelsAsk.release(move asked)
 }
 
 priv fn is_here(needed: Vec<nz.vision.models.Model>) -> bool needs { std.sys.Fs, nz.sys.Vars } { nz.vision.models.missing(needed, nz.analysis.models_dir()).is_empty() }
@@ -283,12 +289,22 @@ pub struct Download {
     priv model: Option<str>
 }
 
+/// Another handle on it, for the thread that downloads.
+pub fn Download.share(d: Download) -> Download {
+    Download { kind: d.kind, job_id: d.job_id.clone(), cancel: d.cancel.share(), question: d.question.clone(), voice: d.voice.clone(), vision: d.vision.clone(), model: d.model.clone() }
+}
+
+pub fn Download.release(move d: Download) {
+    let Download { cancel, .. } = move d
+    std.sync.Shared.release_atomic(move cancel)
+}
+
 /// The face and person models, or the scene model, it downloads; none for the speech model.
 pub fn Download.models(d: Download) -> [nz.vision.models.Model] { d.vision.view_of() }
 
 /// Downloads the models the question was about, for the speech model the one the app named.
 pub fn Download.run(d: Download, report: (f32, Option<str>) -> ())
-    needs { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.engine.Kept, nz.app.awaited.Voices } fails { nz.model.Error } {
+    needs { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.engine.Kept, nz.mcp.read_aloud.Downloading } fails { nz.model.Error } {
     match d.kind {
         .Speech => {
             let got = d.cancel.with({ c => try nz.mcp.transcript.download_speech(d.model.clone() ?? "", c, { value, phase => report(value, .Some(phase.clone())) }) })
@@ -296,7 +312,7 @@ pub fn Download.run(d: Download, report: (f32, Option<str>) -> ())
         }
         .Voice => {
             let .Some(voice) = d.voice else { fail failed("The question names no voice") }
-            let got = d.cancel.with({ c => try nz.app.awaited.Voices.download(voice, c, { value, phase => report(value, .Some(phase.clone())) }) })
+            let got = d.cancel.with({ c => try nz.mcp.read_aloud.download(voice, c, { value, phase => report(value, .Some(phase.clone())) }) })
             got?
         }
         _ => nz.app.vision.get(d.vision, false, "Downloading the ${d.kind.what()}", d.kind.what(), d.cancel, { at, phase => report(at, phase) })?
@@ -330,7 +346,7 @@ pub fn ModelKind.not_started(k: ModelKind, state: nz.app.State, message: str) {
 /// or no agent waits for it any more. While another download of the same models runs, such as the cover editor's, the question
 /// stays until it ends.
 pub fn answer(state: nz.app.State, events: nz.app.Events, jobs: nz.app.jobs.Jobs, id: str, download: bool, model: Option<str>) -> Option<Download>
-    needs { nz.app.Native, nz.app.awaited.Voices } fails { nz.model.Error } {
+    needs { nz.app.Native, nz.mcp.read_aloud.Asking } fails { nz.model.Error } {
     state.rounds.with_mutex({ mut rounds =>
         let .Some(i) = rounds.find_index({ r => r.question.id == id && !r.downloading }) else { return .None }
         let kind = rounds[i].question.kind
@@ -340,7 +356,7 @@ pub fn answer(state: nz.app.State, events: nz.app.Events, jobs: nz.app.jobs.Jobs
             return .None
         }
         let voice = rounds[i].voice.clone()
-        if voice is .Some(v) && !nz.app.awaited.Voices.agreed(v) { fail failed("TERMS_NOT_AGREED: Agree to the terms of the voice ${v.name} first.") }
+        if voice is .Some(v) && !nz.mcp.read_aloud.agreed(v) { fail failed("TERMS_NOT_AGREED: Agree to the terms of the voice ${v.name} first.") }
         let job_id = if kind is .Voice && voice is .Some(v) { nz.app.read_aloud.download_job(v) } else { "${kind.job().0}:$id" }
         let registered = jobs.register(job_id)
         let .Some(cancel) = move registered else {

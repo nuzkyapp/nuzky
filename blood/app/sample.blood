@@ -4,7 +4,7 @@
 namespace nz.app.sample
 
 /// What the tour's edit did, counted as the run's card counts it.
-@derive(Copy, Eq) pub struct SampleRun {
+@derive(nz.serde.Serde, Copy, Eq) pub struct SampleRun {
     pub before_us: i64
     pub after_us: i64
     /// Words cut out, those of retakes included.
@@ -96,7 +96,7 @@ pub fn install(data: str, transcripts: nz.session.transcripts.TranscriptStore) -
 
 /// What the tour's edit takes.
 pub bundle Touring = {
-    nz.session.Editing, nz.engine.audio.Caching, nz.mcp.foresight.Listening, nz.mcp.Native, nz.mcp.fonts.Installed, nz.text.Type, nz.app.awaited.Recaps,
+    nz.session.Editing, nz.engine.audio.Caching, nz.mcp.foresight.Listening, nz.mcp.Native, nz.mcp.fonts.Installed, nz.text.Type,
 }
 
 /// Opens the tour's run on the sample project of `host`, with the transcript of each of its files stored; the shell calls it while
@@ -123,7 +123,7 @@ pub fn run(host: nz.session.host.Host, run_id: str, samples: Vec<nz.model.Asset>
     let after = host.session.state()?.project.clone()
     let captions: u64 = 0
     for track in after.tracks { if track.is_captions() { captions += track.clips.len() } }
-    let totals = nz.app.awaited.Recaps.recap(before, after, host.transcripts)?.0.totals()
+    let totals = nz.mcp.recap.recap(before, after, host.transcripts).0.totals()
     SampleRun {
         before_us: totals.before_us, after_us: totals.after_us, words: totals.words ?? 0, retakes: totals.retakes ?? 0, pauses: totals.pauses ?? 0, captions,
     }

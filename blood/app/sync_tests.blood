@@ -41,13 +41,13 @@ test "merging a style changed on both sides keeps this computer's" {
     std.test.assert_eq("back", names(back), "A #ff0000")
 }
 
-priv fn shared(at_ms: u64, label: str, rewritten: bool) -> nz.app.awaited.Shared fails { std.json.Bad } {
+priv fn shared(at_ms: u64, label: str, rewritten: bool) -> nz.mcp.style.Shared fails { std.json.Bad } {
     let frozen = if rewritten { "{\"form-2\":\"edited\"}" } else { "{}" }
-    std.json.decode<nz.app.awaited.Shared>("{\"text\":\"$label\",\"frozen\":$frozen,\"atMs\":$at_ms,\"label\":\"$label\"}")?
+    std.json.decode<nz.mcp.style.Shared>("{\"text\":\"$label\",\"frozen\":$frozen,\"atMs\":$at_ms,\"label\":\"$label\"}")?
 }
 
 test "of two computers that rewrote the same style the account's stays" {
-    let (by_ai, by_code) = (nz.app.awaited.REWRITTEN, nz.app.awaited.REARRANGED)
+    let (by_ai, by_code) = (nz.mcp.style.REWRITTEN, nz.mcp.style.REARRANGED)
     let here = shared(90, by_ai, true)?
     assert newer(shared(11, by_ai, true)?, here, true)
     assert !newer(shared(11, by_code, false)?, here, true)

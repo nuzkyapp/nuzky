@@ -93,7 +93,7 @@ priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
     }
     if j.status != "done" { return }
     let .Some(output) = j.output else { return }
-    let check = std.json.decode<nz.ui.covered.FaceCheck>(output) catch { _ => return }
+    let check = std.json.decode<nz.ui.covered.FaceCheck>(output) catch { std.json.Bad { .. } => return }
     if e.epoch() != .Some(check.session_epoch.clone()) { return }
     if check.covered.is_empty() { e.cmds.toast(nz.ui.covered.NOTHING_COVERED, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }); return }
     check.revision = e.screens.faces.revision

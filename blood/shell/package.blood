@@ -32,9 +32,9 @@ Package {
     ffi: Ffi {
         symbols: ["nz_shell_*"]
         macos: Link {
-            c_sources: ["native/awake.c", "native/dialogs.m", "native/files.m", "native/queue.m", "native/window.m"]
+            c_sources: ["native/awake.c", "native/dialogs.m", "native/files.m", "native/microphone.m", "native/queue.m", "native/screen.m", "native/window.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "CoreGraphics", "Foundation", "IOKit", "QuartzCore", "UniformTypeIdentifiers"]
+            frameworks: ["AVFoundation", "AppKit", "CoreGraphics", "Foundation", "IOKit", "QuartzCore", "UniformTypeIdentifiers"]
         }
     }
 }

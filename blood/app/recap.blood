@@ -2,7 +2,7 @@
 /// end card.
 namespace nz.app.recap
 
-@derive(Eq) pub struct RecapInfo {
+@derive(nz.serde.Serde, Eq) pub struct RecapInfo {
     /// The lengths and what went, written as the run summary writes them.
     pub before: str
     pub after: str
@@ -16,16 +16,16 @@ namespace nz.app.recap
 }
 
 /// What working out a recap takes.
-pub bundle Counting = { nz.session.Editing, nz.app.awaited.Recaps }
+pub bundle Counting = { nz.session.Editing }
 
 /// The recap of the run `run_id`, or of everything since the raw import, and the files its cuts touch that have no transcript.
 pub fn build(host: nz.session.host.Host, run_id: Option<str>) -> (nz.engine.recap.Recap, Vec<str>) needs { Counting } fails { nz.model.Error } {
     let (before, after) = if run_id is .Some(id) { host.session.run_pair(id)? } else {
         let project = host.session.state()?.project.clone()
-        (nz.app.awaited.Recaps.raw_import(project, host.session.kept_main_assets()?)?, project)
+        (nz.mcp.recap.raw_import(project, host.session.kept_main_assets()?)?, project)
     }
     if after.duration_us() <= 0 { fail nz.model.Error.new("Add something to the timeline before exporting a recap.") }
-    nz.app.awaited.Recaps.recap(before, after, host.transcripts)?
+    nz.mcp.recap.recap(before, after, host.transcripts)
 }
 
 /// One count of what a run changed. A run its agent goes on with or takes back is counted again under the same id, each time beside
@@ -57,8 +57,8 @@ pub fn run_changes(host: nz.session.host.Host, run_id: str, move changes: Vec<nz
         let (id, name) = after.open_timeline()
         (.Some(id), "$name: ")
     } else { (.None, "") }
-    let (recap, _) = nz.app.awaited.Recaps.recap(before, after, host.transcripts)?
-    if nz.app.awaited.Recaps.line(recap.totals()) is .Some(said) {
+    let (recap, _) = nz.mcp.recap.recap(before, after, host.transcripts)
+    if nz.mcp.recap.line(recap.totals()) is .Some(said) {
         let place = after_line(changes, named, ["Cut out "])
         if place is .None { place = after_line(changes, named, ["Shortened the video ", "Lengthened the video "]) }
         changes.insert(place ?? 0, nz.session.summary.RunChange { text: "$named$said", clip_ids: [], at_us: .None, timeline_id }) ?? ()
@@ -88,7 +88,7 @@ pub fn info(host: nz.session.host.Host, run_id: Option<str>) -> RecapInfo needs 
     RecapInfo {
         before: nz.engine.recap.duration_text(totals.before_us),
         after: nz.engine.recap.duration_text(totals.after_us),
-        removed: nz.app.awaited.Recaps.line(totals),
+        removed: nz.mcp.recap.line(totals),
         cuts: recap.cuts.len(),
         duration_us: nz.engine.recap.duration_us(recap, true),
         untranscribed,

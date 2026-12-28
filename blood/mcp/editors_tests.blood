@@ -1,0 +1,36 @@
+namespace nz.mcp.editors
+
+test "a timeline to carry names its media beside it and opens there" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart, nz.agent.Kept.Over(nz.mcp.new_agent_memory()) } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dir = temp.path()
+        for name in ["a", "b", "out"] { std.sys.Fs.make_dir_all("$dir/$name")? }
+        let files: Vec<str> = ["$dir/a/Můj talk #1.mov", "$dir/a/clip.mov", "$dir/b/clip.MOV"]
+        for file in files { std.sys.write_text(file, "")? }
+        let assets: Vec<nz.model.Asset> = []
+        for path in files { assets.push(asset(path)) }
+        assets.push(asset("$dir/gone.mov"))
+        let project = nz.session.store.project_from_media("Talk", assets)?
+        for format in [nz.interchange.Format.Otio, nz.interchange.Format.Fcpxml, nz.interchange.Format.Xmeml] {
+            let out = "$dir/out/${format.extension()}"
+            std.sys.Fs.make_dir_all("$out/$MEDIA_DIR")?
+            let path = "$out/Talk.${format.extension()}"
+            let (exported, media) = export_to_carry(project, dir, format, path, .None)?
+            assert exported.left_out[0] == "Missing media: gone.mov"
+            assert media.map({ m => m.name.clone() }) == ["Můj_talk__1.mov", "clip.mov", "clip-2.MOV"] && media.map({ m => m.from.clone() }) == files
+            let text = std.sys.Fs.read_text(path)?
+            assert !text.contains("file:") && text.contains("Media/clip-2.MOV")
+        }
+        std.sys.write_text("$dir/out/otio/Media/Můj_talk__1.mov", "")?
+        let opened = nz.interchange.read("$dir/out/otio/Talk.otio")?.timeline.clone()
+        assert opened.tracks[0].clips[0].path == .Some("$dir/out/otio/Media/Můj_talk__1.mov")
+    }
+}
+
+priv fn asset(path: str) -> nz.model.Asset needs { nz.model.edit.Ids } {
+    nz.model.Asset {
+        id: nz.model.edit.Ids.new_id(), kind: .Video, path: path.clone(), name: nz.mcp.file_name(path) ?? "", duration_us: 2_000_000, width: 1920, height: 1080,
+        fps: 30.0, has_audio: true, ..std.Default.default<nz.model.Asset>()
+    }
+}

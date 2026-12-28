@@ -1,0 +1,221 @@
+/// Frames of the timeline or of a file laid out on labelled sheets, which an agent looks at.
+namespace nz.mcp.media
+
+priv const DEFAULT_WIDTH: u32 = 320
+const MAX_FRAMES: u64 = 16
+priv const LABEL_HEIGHT: u32 = 24
+priv const COLUMNS: u64 = 4
+
+/// Frames of one size, four in a row, each labelled with its time, as PNGs. A last row that is not full is a PNG of its own, as an
+/// agent pays for empty places as for frames.
+struct Sheets {
+    priv width: u32
+    priv height: u32
+    /// Frames of the full rows, and how many were laid.
+    priv full: u64
+    priv count: u64
+    priv laid: u64 = 0
+    priv pixels: Vec<u8> = []
+    priv pngs: Vec<Vec<u8>> = []
+}
+
+/// Sheets for `count` frames of `width` by `height`.
+fn Sheets.new(count: u64, width: u32, height: u32) -> Sheets fails { nz.model.Error } {
+    if count * width.to_u64() * (height + LABEL_HEIGHT).to_u64() > nz.mcp.limits.MAX_SHEET_PIXELS {
+        fail nz.mcp.failed("RESULT_TOO_LARGE: contact sheet exceeds transport budget; use a smaller width or fewer times")
+    }
+    Sheets { width, height, count, full: count / COLUMNS * COLUMNS }
+}
+
+/// The frames of the sheet being laid, and the place of its first.
+priv fn part(s: Sheets) -> (u64, u64) { if s.laid < s.full { (s.full, 0) } else { (s.count - s.full, s.full) } }
+
+/// Lays the next frame, straight RGBA of the frame at `time`.
+fn Sheets.lay(mut s: Sheets, rgba: [u8], time: i64) fails { nz.model.Error } {
+    let (size, first) = part(s)
+    let columns = std.num.min(size, COLUMNS)
+    let rows = (size + columns - 1) / columns
+    let (w, h, row_height) = (s.width.to_u64(), s.height.to_u64(), (s.height + LABEL_HEIGHT).to_u64())
+    let (sheet_w, sheet_h) = (columns * w, rows * row_height)
+    if s.laid == first {
+        s.pixels = std.Vec.zeroed_u8(sheet_w * sheet_h * 4)
+        for i in 0..sheet_w * sheet_h { s.pixels[i * 4 + 3] = 255 }
+    }
+    let index = s.laid - first
+    let (x, y) = (index % columns * w, index / columns * row_height)
+    for row in 0..h { std.Vec.copy_from_slice(mut s.pixels, ((y + row) * sheet_w + x) * 4, rgba, row * w * 4, w * 4) }
+    let said = "${time / 1_000_000}.${padded((time % 1_000_000).to_u64(), 6)}"
+    label(mut s.pixels.view_of_mut(), sheet_w, (x + 6, y + h + 5), said, w - 12)
+    s.laid += 1
+    if s.laid == first + size {
+        s.pngs.push(nz.engine.enhance.png(s.pixels, sheet_w.to_u32(), sheet_h.to_u32()) catch { why => fail why.to_model() })
+        s.pixels = []
+    }
+}
+
+fn Sheets.finish(move s: Sheets) -> Vec<Vec<u8>> { s.pngs }
+
+/// `n` with zeros in front, at least `digits` long.
+fn padded(n: u64, digits: u64) -> str {
+    let out = "$n"
+    while out.len() < digits { out = "0$out" }
+    out
+}
+
+/// Three bits a row, five rows a digit, then a point: a tiny font of its own keeps labels independent of the system's.
+priv const GLYPHS: [u8; 55] = [
+    7, 5, 5, 5, 7, 2, 6, 2, 2, 7, 7, 1, 7, 4, 7, 7, 1, 7, 1, 7, 5, 5, 7, 1, 1, 7, 4, 7, 1, 7, 7, 4, 7, 5, 7, 7, 1, 1, 1, 1, 7, 5, 7, 5, 7, 7, 5, 7, 1, 7,
+    0, 0, 0, 0, 2,
+]
+
+/// Writes digits and points at `at` of a picture `stride` pixels wide, as many as `available` pixels hold.
+fn label(mut pixels: [u8], stride: u64, at: (u64, u64), text: str, available: u64) {
+    for index in 0..std.num.min(text.len(), available / 8) {
+        let glyph = if text.byte(index) == '.' { 10 } else { (text.byte(index) - '0').to_u64() }
+        for row in 0..5u64 {
+            for col in 0..3u64 {
+                if GLYPHS[glyph * 5 + row] & (1u8 << (2 - col).to_u8()) == 0 { continue }
+                for dot in 0..4u64 {
+                    let offset = ((at.1 + row * 2 + dot / 2) * stride + at.0 + index * 8 + col * 2 + dot % 2) * 4
+                    for c in 0..4u64 { pixels[offset + c] = 255 }
+                }
+            }
+        }
+    }
+}
+
+priv fn check_count(times: Vec<i64>) fails { nz.model.Error } {
+    if times.is_empty() || times.len() > MAX_FRAMES { fail nz.mcp.failed("Provide 1..=$MAX_FRAMES frame times") }
+}
+
+priv fn sheet_width(width: Option<u32>) -> u32 fails { nz.model.Error } {
+    let w = width ?? DEFAULT_WIDTH
+    if w < 96 || w > 1280 { fail nz.mcp.failed("Frame width must be 96..=1280 pixels") }
+    w
+}
+
+/// The timeline as exported at `times`, with the places apps cover shaded when `safe_area`.
+fn contact_sheet(project: nz.model.Project, times: Vec<i64>, width: Option<u32>, safe_area: bool, cache_dir: str) -> Vec<Vec<u8>>
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    check_count(times)?
+    let duration = project.duration_us()
+    if times.any({ t => t < 0 || t >= duration }) { fail nz.mcp.failed("Frame times must be inside the timeline in integer microseconds") }
+    check_media(project)?
+    let w = sheet_width(width)?
+    let h = (w.to_u64() * project.canvas.height.to_u64() / project.canvas.width.to_u64()).to_u32()
+    let sheets = Sheets.new(times.len(), w, h)?
+    let r = nz.mcp.thumbnails.renderer(cache_dir)?
+    defer nz.engine.render.Renderer.close(move r)
+    for time in times {
+        let rgba = r.render(project, time, w, h, .Exact, false) catch { why => fail why.to_model().context("Rendering contact sheet frame") }
+        if safe_area { shade_unsafe(mut rgba.view_of_mut(), w, h, project.canvas) }
+        sheets.lay(rgba, time)?
+    }
+    sheets.finish()
+}
+
+/// The timeline as exported at `times`, each frame `width` pixels wide, in straight RGBA.
+fn frames(project: nz.model.Project, times: Vec<i64>, width: u32, cache_dir: str) -> Vec<Vec<u8>> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let all: Vec<Vec<u8>> = []
+    if times.is_empty() { return all }
+    check_media(project)?
+    let height = std.num.max((width.to_u64() * project.canvas.height.to_u64() / std.num.max(project.canvas.width, 1).to_u64()).to_u32(), 2)
+    let r = nz.mcp.thumbnails.renderer(cache_dir)?
+    defer nz.engine.render.Renderer.close(move r)
+    for time in times {
+        all.push(r.render(project, time, width, height, .Exact, false) catch { why => fail why.to_model().context("Rendering a frame") })
+    }
+    all
+}
+
+/// A frame up to this much after a time asked for still counts as at it: frame times are rounded to microseconds.
+priv const FRAME_SLACK_US: i64 = 500
+/// The next time asked for is decoded on from the last frame shown, without seeking, up to this far ahead.
+priv const DECODE_ON_US: i64 = 2_000_000
+
+/// The frames of the video file at `path` shown at `times`, decoded from the file itself, laid out as `contact_sheet` lays out
+/// the timeline. `cancelled` is asked on every decoded frame.
+fn file_sheet(path: str, times: Vec<i64>, width: Option<u32>, cancelled: () -> bool) -> Vec<Vec<u8>>
+    needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    check_count(times)?
+    let w = sheet_width(width)?
+    let decoder = nz.engine.media.VideoDecoder.open_for_seeking(path) catch {
+        why => fail why.to_model().context("MEDIA_MISSING: cannot read the exported video $path")
+    }
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let duration = decoder.duration_us()
+    if times.any({ t => t < 0 || t >= duration }) {
+        fail nz.mcp.failed("Frame times must be inside the exported video, 0 to $duration microseconds")
+    }
+    let (sw, sh) = decoder.source_size()
+    let h = std.num.max((w.to_u64() * sh.to_u64() / std.num.max(sw, 1).to_u64()).to_u32(), 2)
+    let sheets = Sheets.new(times.len(), w, h)?
+    let (covering, next): (Option<nz.engine.media.Picture>, Option<nz.engine.media.Picture>) = (.None, .None)
+    defer nz.engine.media.drop_picture(move covering)
+    defer nz.engine.media.drop_picture(move next)
+    for time in times {
+        let want = time + FRAME_SLACK_US
+        let near = if covering is .Some(p) { p.t_us <= want && want - p.t_us <= DECODE_ON_US } else { false }
+        if !near {
+            decoder.seek(want) catch { why => fail why.to_model() }
+            nz.engine.media.drop_picture(std.mem.replace(mut covering, .None))
+            nz.engine.media.drop_picture(std.mem.replace(mut next, .None))
+        }
+        while true {
+            if cancelled() { fail nz.mcp.failed("CANCELLED: the connection closed") }
+            if next is .None {
+                let decoded = decoder.next_frame() catch { why => fail why.to_model() }
+                if decoded is .None {
+                    nz.engine.media.drop_picture(move decoded)
+                    break
+                }
+                nz.engine.media.drop_picture(std.mem.replace(mut next, move decoded))
+            }
+            let passed = if next is .Some(p) { p.t_us <= want } else { false }
+            if !passed { break }
+            nz.engine.media.drop_picture(std.mem.replace(mut covering, std.mem.replace(mut next, .None)))
+        }
+        let rgba = if covering is .Some(p) {
+            decoder.convert(p, w, h) catch { why => fail why.to_model() }
+        } else if next is .Some(p) {
+            decoder.convert(p, w, h) catch { why => fail why.to_model() }
+        } else {
+            fail nz.mcp.failed("The exported video has no frame there")
+        }
+        sheets.lay(rgba.image.data, time)?
+    }
+    sheets.finish()
+}
+
+/// The enhanced clips of `project` that still show their original, as their copies are not made yet.
+fn not_enhanced_yet(project: nz.model.Project, cache_dir: str) -> Vec<str> needs { nz.mcp.Host } {
+    let (waiting, all): (Vec<str>, Vec<str>) = ([], [])
+    for one in nz.engine.enhance.missing(cache_dir, project) { waiting.push(one.asset.id.clone()) }
+    for track in project.tracks {
+        for clip in track.clips { if clip.content is .Media(m) && m.enhance && waiting.contains(m.asset_id) { all.push(clip.id.clone()) } }
+    }
+    all
+}
+
+priv fn shade_unsafe(mut pixels: [u8], width: u32, height: u32, canvas: nz.model.Canvas) {
+    let .Some(area) = canvas.safe_area() else { return }
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    for y in 0..height {
+        for x in 0..width {
+            let (cx, cy) = ((x.to_f32() + 0.5) * cw / width.to_f32(), (y.to_f32() + 0.5) * ch / height.to_f32())
+            if cx >= area.left && cx < area.right && cy >= area.top && cy < area.bottom { continue }
+            tint(mut pixels, (y.to_u64() * width.to_u64() + x.to_u64()) * 4, [240, 80, 60])
+        }
+    }
+}
+
+namespace nz.mcp
+
+/// Pictures after the words that say what they show.
+fn with_sheets(info: nz.serde.Value, sheets: Vec<Vec<u8>>) -> ToolResult {
+    let content: Vec<Content> = [.Text(nz.mcp.json.encode(info))]
+    for png in sheets { content.push(png_content(png)) }
+    ToolResult.success(content)
+}
+
+fn png_content(png: [u8]) -> Content { .Image { data: std.enc.base64_str(png, .Standard), mime: "image/png" } }

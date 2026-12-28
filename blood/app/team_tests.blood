@@ -101,10 +101,10 @@ priv struct Running {
 
 priv fn run(move r: Running) needs { nz.mcp.Around, nz.app.Native } {
     let Running { team, panel, host, first, plan, memories } = move r
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
-        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
     } {
         team.work(panel, host, first, .Some(plan))
         Team.release(move team)

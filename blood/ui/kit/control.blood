@@ -328,6 +328,15 @@ pub struct ButtonSpec {
     /// An icon after the words, such as a chevron.
     pub after: Option<Icon> = .None
     pub icon_size: f32 = 15.0
+    /// The size and the colour of `after`, those of the words when left out.
+    pub after_size: Option<f32> = .None
+    pub after_ink: Option<Ink> = .None
+    /// The colour it is filled with while it is on, such as an open region's, and what it says of that: "expanded".
+    pub fill: Option<Ink> = .None
+    pub line: Option<Ink> = .None
+    pub value: str = ""
+    /// The menu of an opener has its right edge on the button's.
+    pub end: bool = false
     pub off: Option<str> = .None
     pub tip: str = ""
     /// What a screen reader says in place of the words, when they need the object ("Generate captions").
@@ -375,7 +384,9 @@ pub fn Ui.button<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str
 pub fn Ui.opener<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, spec: ButtonSpec = ButtonSpec {}) -> bool {
     let id = u.child_id(key).child("hit")
     let open = u.menu_of(id)
-    u.button_with(key, label, u.opens(id, false), spec, open)
+    let act = u.opens(id, false)
+    if spec.end && !open { if u.rect_of(id) is .Some(r) { act = .Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: r.x + r.w, y: r.y + r.h + 4.0, end: true } } } } }
+    u.button_with(key, label, move act, spec, open)
     open
 }
 
@@ -389,7 +400,8 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     let words = if label == "" { 0.0 } else { u.width_of(label, look) }
     let inner = words
     if spec.icon is .Some(_) { inner += spec.icon_size + (if label == "" { 0.0 } else { spec.gap }) }
-    if spec.after is .Some(_) { inner += spec.icon_size + spec.gap }
+    let tail = spec.after_size ?? spec.icon_size
+    if spec.after is .Some(_) { inner += tail + spec.gap }
     let w = half(inner + side * 2.0)
     let wide: Option<f32> = match spec.w { .Hug | .Auto => .Some(w), .Px(pt) => .Some(pt), .Fill => .None }
     how.size = if wide is .Some(pt) { .Some((pt, spec.h)) } else { .None }
@@ -400,7 +412,7 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     let ink = if s.down { look.ink.brightness(0.9) } else { look.ink }
     if spec.icon is .Some(i) { u.icon(i, size: spec.icon_size, ink: ink) }
     if label != "" { u.words(label, Type { ink, ..look }) }
-    if spec.after is .Some(i) { u.icon(i, size: spec.icon_size, ink: ink) }
+    if spec.after is .Some(i) { u.icon(i, size: tail, ink: spec.after_ink ?? ink) }
     u.shut_control(move g, move row)
     u.undim(off)
 }

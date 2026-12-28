@@ -5,14 +5,14 @@
 namespace nz.app.own_voice
 
 /// The text a person reads to make their voice.
-@derive(Eq) pub struct OwnVoiceText {
+@derive(nz.serde.Serde, Eq) pub struct OwnVoiceText {
     /// The sentence in which they agree, which comes first.
     pub agrees: str
     pub reads: str
 }
 
 /// What making a voice and reading with it needs.
-@derive(Eq) pub struct OwnVoiceSetup {
+@derive(nz.serde.Serde, Eq) pub struct OwnVoiceSetup {
     pub size_mb: u32
     pub download_mb: u32
     /// What of its model alone is here, which Settings removes.
@@ -137,10 +137,8 @@ pub fn download(cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Op
 }
 
 /// What making a voice takes.
-pub bundle Making = { nz.vision.Host, std.sys.Process, nz.model.edit.Ids, nz.app.awaited.Voices, nz.app.awaited.OwnVoices }
+pub bundle Making = { nz.mcp.read_aloud.Speaking }
 
-/// Held in the models folder by whoever speaks with nuzky-speaker, one at a time on this computer (`nz.mcp.read_aloud`).
-priv const NATURAL_TURN: str = ".natural-voice.lock"
 priv const CHECKING: str = "Checking what you said"
 priv const MAKING: str = "Making your voice"
 priv const OTHER_VOICE: str = "Waiting for another natural voice to finish"
@@ -164,7 +162,7 @@ pub fn make(
     match try tried(id, made, cache, cancel, { at, phase => report(at, .Some(phase.clone())) }) {
         .Ok(voice) => voice
         .Err(why) => {
-            nz.app.awaited.OwnVoices.remove(id, cache) ?? ()
+            nz.mcp.own_voices.remove(id, cache) ?? ()
             fail why.clone()
         }
     }
@@ -190,7 +188,7 @@ priv fn recorded(sample: nz.app.voiceover.Sample, text: OwnVoiceText, cancel: st
     let recording = nz.vision.speak.Recording {
         sound: all, rate: sample.rate, agrees: (from, middle), reads: (middle, to), text: text.reads.clone(), same: SAME_PERSON,
     }
-    let turn = nz.mcp.transcript.recognition_slot(std.path.join(nz.analysis.models_dir(), NATURAL_TURN), cancel, { waiting => if waiting { show(0.2, OTHER_VOICE) } })?
+    let turn = nz.mcp.transcript.recognition_slot(std.path.join(nz.analysis.models_dir(), nz.mcp.read_aloud.NATURAL_TURN), cancel, { waiting => if waiting { show(0.2, OTHER_VOICE) } })?
     let made = cancel.with({ c => try nz.vision.speak.make_person(recording, nz.analysis.models_dir(), c, { part => show(0.2 + 0.6 * part, MAKING) }) })
     if move turn is .Some(held) { std.sys.Fs.close_quiet(move held) }
     match move made { .Ok(person) => person, .Err(why) => fail (move why).to_model() }
@@ -199,8 +197,8 @@ priv fn recorded(sample: nz.app.voiceover.Sample, text: OwnVoiceText, cancel: st
 /// Keeps the voice and has it say its sample.
 priv fn tried(id: str, made: nz.vision.speak.Made, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, show: (f32, str) -> ()) -> nz.vision.speak.Voice
     needs { Making } fails { nz.model.Error } {
-    let voice = nz.app.awaited.OwnVoices.keep(id, name(), made)?
-    let spoken = cancel.with({ c => try nz.app.awaited.Voices.make(voice.sample_text(), voice, cache, c, { now =>
+    let voice = nz.mcp.own_voices.keep(id, name(), made)?
+    let spoken = cancel.with({ c => try nz.mcp.read_aloud.make(voice.sample_text(), voice, cache, c, { now =>
         match now {
             .Waiting => show(0.8, OTHER_VOICE)
             .At(part) => show(0.8 + 0.2 * part, TRYING)
@@ -212,8 +210,8 @@ priv fn tried(id: str, made: nz.vision.speak.Made, cache: str, cancel: std.sync.
 }
 
 /// My voice, then My voice 2 and on.
-priv fn name() -> str needs { nz.app.awaited.OwnVoices } {
-    let taken = nz.app.awaited.OwnVoices.all().map({ v => v.name.clone() })
+priv fn name() -> str needs { nz.mcp.own_voices.Reading } {
+    let taken = nz.mcp.own_voices.all().map({ v => v.name.clone() })
     let (name, n): (str, u64) = ("My voice", 1)
     while taken.contains(name) {
         n += 1

@@ -3,7 +3,7 @@ namespace nz.app.prepare
 /// Cleaning the voice or enhancing the picture of an hour of video takes long, which another timeline opened meanwhile must not
 /// throw away.
 test "looking at another timeline stops no preparation" {
-    provide { nz.app.Bench, nz.vision.Kept.Live, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak, nz.engine.stems.Separator.Missing, nz.engine.render.Photos } {
+    provide { nz.app.Bench } {
         let state = nz.app.State.new()
         defer nz.app.State.release(move state)
         let project = nz.model.Project.new("Trip")

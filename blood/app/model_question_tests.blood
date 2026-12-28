@@ -62,7 +62,7 @@ priv fn shown(inbox: nz.app.Inbox) -> str needs { std.sys.Clock, nz.app.Native, 
 /// stops.
 @timeout(ms: 60000)
 test "jobs that need one model wait for one answer and hear how its download ended" {
-    provide { nz.app.Bench, nz.app.awaited.Voices.StandIn } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+    provide { nz.app.Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
         let own = nz.app.make_folder()?
         defer nz.app.remove_folder()
         let state = nz.app.State.new()
