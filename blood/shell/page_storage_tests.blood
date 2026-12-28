@@ -5,7 +5,7 @@ namespace nz.shell.page_storage
 priv fn there(home: str, folder: str, origin: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let own = "$home/Library/WebKit/app.nuzky/WebsiteData/Default/$folder/$folder"
     std.sys.Fs.make_dir_all("$own/LocalStorage")?
-    if origin == "" { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/origin", "$own/origin")? } else { std.sys.Fs.write_text("$own/origin", origin)? }
+    if origin == "" { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/origin", "$own/origin")? } else { std.sys.write_text("$own/origin", origin)? }
     for name in ["localstorage.sqlite3", "localstorage.sqlite3-wal"] { let _ = std.sys.Fs.copy_file("blood/shell/fixtures/page-storage/$name", "$own/LocalStorage/$name")? }
     own
 }
@@ -34,7 +34,7 @@ test "whoever comes from the old app keeps their settings, and its storage stays
         assert e.keys.preset is .Capcut && e.keys.of(.Split) == ["Ctrl+B"]
         let layouts = nz.ui.layout_parts.read(e.stored)
         assert layouts.items.len() == 1 && layouts.items[0].name == "Půl na půl 🎬"
-        assert kept.get_cloned("nuzky.timelineViews") is .Some(views) && views.contains("projekt číslo 59.nuzky") && nz.serde.parse(views) is .Object(_)
+        assert kept.get_cloned("nuzky.timelineViews") is .Some(views) && views.contains("projekt číslo 59.nuzky") && nz.serde.parse(views)? is .Object(_)
         assert nz.ui.models.choice(e, .Claude) == nz.ui.models.Choice { model: .Some("opus"), effort: .Some("high") }
     }
 }

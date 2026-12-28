@@ -22,6 +22,8 @@ const talking = screens.filter((s) => s.msg);
 const arm = (f, call, none = "_ => ()") => [...talking.filter((s) => s.has(f)).map((s) => `        .${s.name}(own) => ${s.space}.${call}`), ...(talking.every((s) => s.has(f)) ? [] : [`        ${none}`])].join("\n");
 const each = (f, line) => screens.filter((s) => s.has(f)).map((s) => `    ${line(s)}`).join("\n");
 const places = [...new Set(screens.flatMap((s) => s.place ?? []))].sort();
+const known = /enum Place \{\n(.*?)\n\}/s.exec(readFileSync(join(here, "frame.blood"), "utf8"))[1].match(/^    \w+$/gm).length;
+const rest = (line) => (places.length < known ? `\n        ${line}` : "");
 const body = `/// The list of the screens, written by \`node blood/ui/screens.mjs\` from the files that declare \`pub struct State\`. Do not
 /// edit it: docs/BLOOD-PORT.md, Interface, shows what a screen's file holds.
 namespace nz.ui.screens
@@ -94,16 +96,14 @@ ${each("escape", (s) => `if ${s.has("shows") ? `${s.space}.shows(e) && ` : ""}${
 /// Draws the screens of a place that show now, one after the other.
 pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     match place {
-${places.map((p) => `        .${p} => {\n${screens.filter((s) => s.place === p).sort((a, b) => a.order - b.order).map((s) => `            ${s.has("shows") ? `if ${s.space}.shows(e) { ${s.space}.draw(e, mut u) }` : `${s.space}.draw(e, mut u)`}`).join("\n")}\n        }`).join("\n")}
-        _ => ()
+${places.map((p) => `        .${p} => {\n${screens.filter((s) => s.place === p).sort((a, b) => a.order - b.order).map((s) => `            ${s.has("shows") ? `if ${s.space}.shows(e) { ${s.space}.draw(e, mut u) }` : `${s.space}.draw(e, mut u)`}`).join("\n")}\n        }`).join("\n")}${rest("_ => ()")}
     }
 }
 
 /// Whether anything shows in a place, so that the frame can leave it out.
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
-${places.map((p) => `        .${p} => ${screens.filter((s) => s.place === p).map((s) => (s.has("shows") ? `${s.space}.shows(e)` : "true")).join(" || ")}`).join("\n")}
-        _ => false
+${places.map((p) => `        .${p} => ${screens.filter((s) => s.place === p).map((s) => (s.has("shows") ? `${s.space}.shows(e)` : "true")).join(" || ")}`).join("\n")}${rest("_ => false")}
     }
 }
 `;
