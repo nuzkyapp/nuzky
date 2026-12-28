@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use nuzky_engine::speech::TimelineWord;
 use serde::Serialize;
 
-use crate::false_starts::{FalseStart, false_starts};
+use crate::false_starts::{FalseStart, false_starts, said_twice, stopped_short};
 
 /// A pause this long ends a sentence, as in get_transcript.
 const SENTENCE_GAP_US: i64 = 600_000;
@@ -38,6 +38,13 @@ const CONTENT_LETTERS: usize = 4;
 const MIN_SHARED_LETTERS: usize = 6;
 /// Silence this long between two words of an attempt, where no comma or dash parts them, is a pause that breaks it up.
 const MID_PAUSE_US: i64 = 300_000;
+/// A whole sentence of at most this many words said twice is as often meant so, or two people talking: "We'll see. We'll
+/// see."
+const ECHO_WORDS: usize = 3;
+const BROKEN_OFF: &str = "broken off and begun again";
+pub(crate) const STOPS_SHORT: &str = "stops on a word no clause ends on, where another begins";
+/// Recognition writes an ellipsis for a thought given up and for a pause in a sentence that goes on alike.
+pub(crate) const TRAILS_OFF: &str = "trails off: given up, or only a pause before the sentence goes on";
 
 /// Hesitation sounds, Czech and English, without diacritics.
 const SOUNDS: &[&str] = &["ehm", "hm", "hmm", "hmmm", "eh", "ee", "eee", "em", "mmm", "um", "umm", "uh", "uhm", "erm"];
@@ -228,8 +235,8 @@ pub struct Review {
 pub struct Retakes {
     pub groups: Vec<RetakeGroup>,
     pub fillers: Vec<Filler>,
-    /// Attempts the speaker gave up on: words that trail off ("Měl jsem několik…") before a new
-    /// sentence starts.
+    /// Words given up and said again right after: they trail off ("I'll just… I'll just go"), or break off in the middle
+    /// of a sentence ("I didn't I didn't notice").
     pub unfinished: Vec<Filler>,
     pub review: Vec<Review>,
     /// Every group's `delete`, every filler and every unfinished attempt, sorted and merged.
@@ -246,12 +253,77 @@ struct Sentence {
     inner: Vec<[usize; 2]>,
     /// Compared words: word index and normalised token.
     words: Vec<(usize, String)>,
+    /// It breaks off inside its last word: "contrasts between i-".
+    broken: bool,
 }
 
 impl Sentence {
     fn tokens(&self) -> Vec<&str> {
         self.words.iter().map(|(_, t)| t.as_str()).collect()
     }
+
+    /// The attempts recognition wrote as one sentence, each saying all of the one before it again: "And the same
+    /// contrasts between in- and the same contrasts between indigence and…".
+    fn at_restarts(self, words: &[TimelineWord]) -> Vec<Sentence> {
+        let tokens = self.tokens();
+        let end = |next: usize| self.words.get(next).map_or(self.to, |(word, _)| word - 1);
+        let mut starts = vec![0];
+        while let Some(at) = restart(&tokens, starts[starts.len() - 1]) {
+            let next = restart(&tokens, at).unwrap_or(tokens.len());
+            let (earlier, later) = (&tokens[starts[starts.len() - 1]..at], &tokens[at..next]);
+            let again = prefix_match(earlier, later).says_all_again()
+                || ends_broken(words, end(next)) && prefix_match(later, earlier).says_all_again();
+            if !again {
+                break;
+            }
+            starts.push(at);
+        }
+        if starts.len() == 1 {
+            return vec![self];
+        }
+        let attempt = |k: usize| {
+            let from = if k == 0 { self.from } else { self.words[starts[k]].0 };
+            let next = starts.get(k + 1).copied().unwrap_or(self.words.len());
+            let to = end(next);
+            Sentence {
+                from,
+                to,
+                filler_to: self.filler_to.filter(|_| k == 0),
+                inner: self.inner.iter().copied().filter(|&[a, _]| (from..=to).contains(&a)).collect(),
+                words: self.words[starts[k]..next].to_vec(),
+                broken: ends_broken(words, to),
+            }
+        };
+        (0..starts.len()).map(attempt).collect()
+    }
+}
+
+/// Where the opening at `i` is said again, at least RESTART_WORDS words of it within RESTART_SPAN.
+fn restart(tokens: &[&str], i: usize) -> Option<usize> {
+    let n = tokens.len();
+    let letters = || (0..RESTART_WORDS).map(|k| tokens[i + k].chars().count()).sum::<usize>();
+    if i + 2 * RESTART_WORDS > n || letters() < MIN_SHARED_LETTERS + 2 {
+        return None;
+    }
+    (i + RESTART_WORDS..=(i + RESTART_SPAN).min(n - RESTART_WORDS))
+        .find(|&j| (0..RESTART_WORDS).all(|k| alike(tokens[i + k], tokens[j + k])))
+}
+
+fn ends_broken(words: &[TimelineWord], k: usize) -> bool {
+    words[k].text.trim_end().ends_with('-')
+}
+
+/// A word the speaker stopped inside of: "indi-", or "indi" before "indigence" in an attempt that breaks off itself. It is
+/// no word of its own to compare.
+fn broken_off(words: &[TimelineWord], k: usize, last: usize) -> bool {
+    if words[k].text.trim_end().ends_with('-') {
+        return true;
+    }
+    let (said, next) = (token(&words[k].text), words.get(k + 1).filter(|_| k < last).map(|w| token(&w.text)));
+    ends_broken(words, last)
+        && content(&said)
+        && !numeric(&said)
+        && next.is_some_and(|n| n.len() >= said.len() + 3 && n.starts_with(&said))
 }
 
 /// `words` are timeline words in timeline order, numbered as get_transcript numbers them.
@@ -275,6 +347,12 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         let mut paired = false;
         for p in [s.checked_sub(1), s.checked_sub(2).filter(|_| aside)].into_iter().flatten() {
             if group_of[p].is_some_and(|g| groups[g].last() != Some(&p)) {
+                continue;
+            }
+            // "We'll see how it goes. Good luck. We'll see." answers; it is no attempt at the first.
+            let answers =
+                p + 1 < s && sentences[s].words.len() <= ECHO_WORDS.min(sentences[p].words.len().saturating_sub(1));
+            if answers {
                 continue;
             }
             // Every attempt already in the group, `p` last. A short unfinished attempt must not
@@ -358,7 +436,7 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         if !said_again {
             reviews_within.retain(|r: &Review| r.sentences.iter().all(|s| s.to < from || to < s.from));
         }
-        let reason = if said_again { "broken off and begun again" } else { "a sentence begun again with other words" };
+        let reason = if said_again { BROKEN_OFF } else { "a sentence begun again with other words" };
         reviews_within.push(Review { sentences, reason: reason.into() });
     }
     let mut review: Vec<Review> = pairs
@@ -373,11 +451,41 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         .map(|[from, to]| Filler { from, to, text: text(words, from, to) })
         .collect();
     let grouped: Vec<[usize; 2]> = groups.iter().flat_map(|g| g.delete.iter().copied()).collect();
-    let unfinished: Vec<Filler> = trailing_off(words)
-        .into_iter()
-        .filter(|&[from, to]| !grouped.iter().any(|&[a, b]| a <= from && to <= b))
-        .map(|[from, to]| Filler { from, to, text: text(words, from, to) })
-        .collect();
+    // What is given up right before the speaker says it again goes; what may be given up is for review.
+    let apart = |a: &[usize; 2], b: &[usize; 2]| a[1] < b[0] || b[1] < a[0];
+    // Of the attempt a group keeps only what that attempt itself says again may go: the others go already.
+    let kept: Vec<[usize; 2]> =
+        groups.iter().map(|g| &g.sentences[g.keep]).map(|attempt| [attempt.from, attempt.to]).collect();
+    let repeat_stays = |cut: &[usize; 2]| {
+        let again = (cut[1] + 1..words.len()).find(|&k| !sound(&words[k]));
+        kept.iter().all(|k| apart(cut, k) || again.is_some_and(|again| (k[0]..=k[1]).contains(&again)))
+    };
+    let trailing = trailing_off(words).into_iter().filter(|cut| grouped.iter().all(|other| apart(cut, other)));
+    let (mut again, trailing): (Vec<_>, Vec<_>) =
+        trailing.partition(|&cut| said_again(words, cut) && repeat_stays(&cut));
+    let clear = |cut: &[usize; 2], taken: &[[usize; 2]]| grouped.iter().chain(taken).all(|other| apart(cut, other));
+    let twice: Vec<_> = said_twice(words).into_iter().filter(|cut| clear(cut, &again) && repeat_stays(cut)).collect();
+    again.extend(twice);
+    again.sort_unstable();
+    let first = |r: &Review| [r.sentences[0].from, r.sentences[0].to];
+    review.retain(|r| r.reason != BROKEN_OFF || clear(&first(r), &again));
+    let reviewed: Vec<[usize; 2]> = review.iter().map(first).collect();
+    let trailing = trailing.into_iter().map(|cut| (cut, TRAILS_OFF));
+    for (cut, reason) in trailing.chain(stopped_short(words).into_iter().map(|cut| (cut, STOPS_SHORT))) {
+        let [from, to] = cut;
+        // A lone word that trails off, "So…", is hardly worth a look.
+        let lone = words[from..=to].iter().filter(|w| !sound(w)).count() < 2;
+        if lone || reviewed.contains(&cut) || !clear(&cut, &again) || !repeat_stays(&cut) {
+            continue;
+        }
+        let end = sentences[..said].iter().map(|s| s.to).find(|&end| end > to).unwrap_or(words.len() - 1);
+        let given_up = Attempt::new(words, &filler, from, to, false);
+        let next = Attempt::new(words, &filler, to + 1, end, true);
+        review.push(Review { sentences: vec![given_up, next], reason: reason.into() });
+    }
+    let unfinished: Vec<Filler> =
+        again.into_iter().map(|[from, to]| Filler { from, to, text: text(words, from, to) }).collect();
+    review.sort_by_key(|r| r.sentences[0].from);
     let attempts: Vec<[usize; 2]> = grouped.iter().copied().chain(unfinished.iter().map(|u| [u.from, u.to])).collect();
     let fillers = cut_cleanly(words, fillers, &attempts);
     let mut ranges: Vec<[usize; 2]> = grouped
@@ -539,19 +647,26 @@ fn trailing_off(words: &[TimelineWord]) -> Vec<[usize; 2]> {
     found
 }
 
+/// The words after `from..=to` say them again, so nothing is lost with them: "I'll just… I'll just go." Of words that
+/// only trail off, some go on after a pause: "KDE's window manager is going to have… Wayland support."
+fn said_again(words: &[TimelineWord], [from, to]: [usize; 2]) -> bool {
+    let said = |from: usize, to: usize| {
+        let whole = words[from..=to].iter().filter(|w| !sound(w)).take_while(|w| !w.text.trim_end().ends_with('-'));
+        let words = whole.map(|w| token(&w.text));
+        words.filter(|t| !t.is_empty()).collect::<Vec<_>>()
+    };
+    let given_up = said(from, to);
+    let next = said(to + 1, (to + UNFINISHED_WORDS).min(words.len() - 1));
+    !given_up.is_empty() && next.len() >= given_up.len() && given_up.iter().zip(&next).all(|(a, b)| alike(a, b))
+}
+
 /// Restarts inside one sentence: the same opening of at least RESTART_WORDS words said again
 /// within RESTART_SPAN words, as in "Co mi třeba přijde je, co mi třeba přijde je, že…" Each such
 /// chain of attempts is a group that keeps the last one, which runs to the end of the sentence.
 fn restarts_within(sentence: &Sentence, words: &[TimelineWord], filler: &[bool]) -> (Vec<RetakeGroup>, Vec<Review>) {
     let tokens = sentence.tokens();
     let n = tokens.len();
-    let opens_alike = |i: usize, j: usize| {
-        (0..RESTART_WORDS).all(|k| alike(tokens[i + k], tokens[j + k]))
-            && (0..RESTART_WORDS).map(|k| tokens[i + k].chars().count()).sum::<usize>() >= MIN_SHARED_LETTERS + 2
-    };
-    let restart = |i: usize| {
-        (i + RESTART_WORDS..=(i + RESTART_SPAN).min(n.saturating_sub(RESTART_WORDS))).find(|&j| opens_alike(i, j))
-    };
+    let restart = |i: usize| restart(&tokens, i);
     let word = |k: usize| sentence.words[k].0;
     let attempt = |from: usize, to: usize, complete: bool| Attempt::new(words, filler, from, to, complete);
     let (mut found, mut review) = (Vec::new(), Vec::new());
@@ -573,7 +688,7 @@ fn restarts_within(sentence: &Sentence, words: &[TimelineWord], filler: &[bool])
             let (earlier, later) = (&tokens[starts[m]..starts[m + 1]], &tokens[starts[m + 1]..starts[m + 2]]);
             let found = prefix_match(earlier, later);
             // Nothing it said may be missing from the next one: "klopový" said once is not a restart.
-            if found.accepted() && found.meaning.is_empty() && found.swapped.is_empty() && found.dropped.is_empty() {
+            if found.says_all_again() {
                 kept = m + 1;
                 continue;
             }
@@ -613,6 +728,7 @@ fn repeated_tail(earlier: &Sentence, later: &Sentence, words: &[TimelineWord]) -
             filler_to: None,
             inner: Vec::new(),
             words: earlier.words[k..].to_vec(),
+            broken: earlier.broken,
         })
         .find_map(|tail| match relate(&tail, later, words, TAIL_WORDS) {
             Relation::Unrelated => None,
@@ -649,9 +765,14 @@ fn sentences(words: &[TimelineWord], languages: &HashMap<String, String>) -> Vec
                 }
             }
         }
-        let compared = (k..=i).map(|j| (j, token(&words[j].text))).filter(|(_, t)| !t.is_empty()).collect();
+        let compared: Vec<(usize, String)> = (k..=i)
+            .filter(|&j| !broken_off(words, j, i))
+            .map(|j| (j, token(&words[j].text)))
+            .filter(|(_, t)| !t.is_empty())
+            .collect();
         let filler_to = (lexical && k > from).then(|| k - 1);
-        out.push(Sentence { from, to: i, filler_to, inner, words: compared });
+        let whole = Sentence { from, to: i, filler_to, inner, words: compared, broken: ends_broken(words, i) };
+        out.extend(whole.at_restarts(words));
         from = i + 1;
     }
     out
@@ -693,12 +814,26 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
     // Content words of the earlier attempt the later does not say: "klopový" said once is not a retake.
     // A later attempt that stops two words or more before the earlier one ends is cut short, and the
     // earlier one is kept.
+    // One that says something of its own on the way is no repetition cut short.
+    let cut_short = long.words.len() - found.end >= if later.broken { 1 } else { 2 };
     let lost: &[usize] = match flipped {
         false => &found.dropped,
-        true if long.words.len() - found.end >= 2 => &[],
+        true if cut_short => &[],
         true => &found.unsaid,
     };
-    if found.meaning.is_empty() && found.swapped.is_empty() && lost.is_empty() {
+    let only_later = flipped && !found.dropped.is_empty();
+    let name = short_name(earlier, later, words).filter(|_| !flipped);
+    if found.meaning.is_empty() && found.swapped.is_empty() && lost.is_empty() && !only_later && name.is_none() {
+        let end = |s: &Sentence| words[s.to].text.trim_end().chars().last().filter(|c| matches!(c, '.' | '!' | '?'));
+        let (a, b) = (end(earlier), end(later));
+        if a.is_some() && b.is_some() && long.words.len() - short.words.len() <= 1 {
+            if (a == Some('?')) != (b == Some('?')) {
+                return Relation::Differs("one of them is a question".into());
+            }
+            if long.words.len() <= ECHO_WORDS && short.words.len() == long.words.len() {
+                return Relation::Differs("a short sentence said twice, which may be meant".into());
+            }
+        }
         return Relation::Same;
     }
     let said = |sentence: &Sentence, k: Option<usize>| match k {
@@ -714,9 +849,23 @@ fn relate(earlier: &Sentence, later: &Sentence, words: &[TimelineWord], min_word
             let (e, l) = if flipped { (said(long, l), said(short, s)) } else { (said(short, s), said(long, l)) };
             format!("a {what} differs: the earlier says {e}, the later {l}")
         })
-        .chain(lost.iter().map(|&k| format!("only the earlier says {}", said(earlier, Some(k)))))
+        .chain(lost.iter().copied().chain(name).map(|k| format!("only the earlier says {}", said(earlier, Some(k)))))
+        .chain(
+            found.dropped.iter().filter(|_| flipped).map(|&k| format!("only the later says {}", said(later, Some(k)))),
+        )
         .collect();
     Relation::Differs(reasons.join("; "))
+}
+
+/// A name too short for a content word that only `earlier` says: "They didn't go to L.A. They didn't go to San Francisco."
+fn short_name(earlier: &Sentence, later: &Sentence, words: &[TimelineWord]) -> Option<usize> {
+    (1..earlier.words.len()).find(|&k| {
+        let (at, said) = &earlier.words[k];
+        let capital = words[*at].text.trim_start().starts_with(char::is_uppercase);
+        let before = words[earlier.words[k - 1].0].text.trim_end();
+        let i = matches!(said.as_str(), "i" | "im" | "ive" | "id" | "ill");
+        capital && !i && !content(said) && !before.ends_with(':') && !later.words.iter().any(|(_, word)| word == said)
+    })
 }
 
 /// How a sentence lines up with the start of a longer one.
@@ -744,6 +893,11 @@ impl Match {
         self.matched >= 2
             && self.matched_letters >= MIN_SHARED_LETTERS
             && self.edits - self.meaning.len() <= self.short / 4
+    }
+
+    /// Nothing the short sentence says is missing from the long one or said differently there.
+    fn says_all_again(&self) -> bool {
+        self.accepted() && self.meaning.is_empty() && self.swapped.is_empty() && self.dropped.is_empty()
     }
 }
 
@@ -796,6 +950,10 @@ fn prefix_match(short: &[&str], long: &[&str]) -> Match {
                 found.meaning.push((Some(i - 1), Some(j - 1), what));
             } else if content(short[i - 1]) && content(long[j - 1]) {
                 found.swapped.push((i - 1, j - 1));
+            } else if missing(short, i - 1, long) {
+                found.dropped.push(i - 1);
+            } else if missing(long, j - 1, short) {
+                found.unsaid.push(j - 1);
             }
             (i, j) = (i - 1, j - 1);
         } else if i > 0 && cost[i][j] == cost[i - 1][j] + 1 {
@@ -885,10 +1043,13 @@ fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], f
         .enumerate()
         .map(|(k, &i)| {
             let s = &sentences[i];
-            // Cut short: a later attempt goes on past where it stops, or an earlier one by two words or more.
+            // Cut short: a later attempt goes on past where it stops, or an earlier one by two words or more, or by one
+            // when this one breaks off inside a word.
             let short = members.iter().enumerate().any(|(l, &j)| {
                 let found = prefix_match(&s.tokens(), &sentences[j].tokens());
-                l != k && found.accepted() && sentences[j].words.len() - found.end >= if l > k { 1 } else { 2 }
+                l != k
+                    && found.accepted()
+                    && sentences[j].words.len() - found.end >= if l > k || s.broken { 1 } else { 2 }
             });
             Attempt::new(words, filler, s.from, s.to, !short)
         })
@@ -1130,6 +1291,78 @@ mod tests {
         assert_eq!((found.groups.len(), found.review.len()), (1, 0), "{found:#?}");
     }
 
+    /// Recognition writes an ellipsis at a pause too: what the speaker goes on with keeps its beginning.
+    #[test]
+    fn words_that_trail_off_go_only_when_they_are_said_again() {
+        let found = one(&[
+            ("KDE's window manager is going to have...", 1_000_000),
+            ("Wayland support, I might be wrong about that.", 900_000),
+            ("Whatever, I'll just...", 700_000),
+            ("I'll just go live on your couch.", 900_000),
+        ]);
+        assert_eq!(found.suggested_delete, [[16, 17]], "{found:#?}");
+        assert_eq!(reviewed(&found), [(TRAILS_OFF, vec![[0, 6], [7, 14]])]);
+    }
+
+    /// Several attempts recognition wrote as one sentence do not win over the clean one for being longer.
+    #[test]
+    fn a_whole_take_wins_over_two_broken_ones_written_as_one_sentence() {
+        let found = one(&[
+            ("And the same glaring contrasts between Ingen-", 900_000),
+            (
+                "and the same glaring contrasts between indi indigence And the same glaring contrasts between i-",
+                1_000_000,
+            ),
+            ("and the same glaring contrasts between indigence and luxu-", 1_600_000),
+            ("And the same glaring contrasts between indigence and luxury.", 900_000),
+        ]);
+        assert_eq!(found.groups.len(), 1, "{found:#?}");
+        assert_eq!(found.suggested_delete, [[0, 30]], "{found:#?}");
+    }
+
+    /// Three attempts in one sentence with the last the shortest, and a last one that breaks off inside a word.
+    #[test]
+    fn the_whole_take_stays_when_the_last_one_is_shorter() {
+        let found = one(&[("Dneska vám ukážu jak natočit, dneska vám ukážu jak natočit, dneska vám ukážu.", 900_000)]);
+        assert!(!found.suggested_delete.iter().any(|&[a, b]| a == 0 && b >= 12), "{found:#?}");
+        let found = one(&[
+            ("Dneska vám ukážu kameru.", 900_000),
+            ("Dneska vám ukážu kame-", 900_000),
+            ("Mikrofon dejte k puse.", 900_000),
+        ]);
+        assert_eq!(found.suggested_delete, [[4, 7]], "{found:#?}");
+        let found = one(&[("Dneska vám ukážu kameru…", 900_000), ("Dneska vám ukážu kamer-", 900_000)]);
+        assert_eq!(found.suggested_delete, [[4, 7]], "{found:#?}");
+        let found = one(&[
+            ("Dneska vám ukážu kameru…", 700_000),
+            ("Ehm…", 700_000),
+            ("Dneska vám, ehm, ukážu kameru.", 900_000),
+            ("Mikrofon dejte blízko.", 900_000),
+        ]);
+        assert!(!found.suggested_delete.iter().any(|cut| cut[0] == 0), "{found:#?}");
+        let found =
+            one(&[("Kamera musí stát pevně na stativu.", 900_000), ("Kamera musí stát na stativu ven-", 900_000)]);
+        assert!(found.suggested_delete.is_empty(), "{found:#?}");
+        let found = one(&[("Tohle auto automaticky brzdí.", 900_000), ("Tohle automaticky brzdí samo.", 900_000)]);
+        assert!(found.suggested_delete.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn a_short_sentence_said_twice_a_question_and_a_later_word_of_its_own_are_not_cut() {
+        for sentences in [
+            [("This is much.", 900_000), ("This is much.", 900_000)],
+            [("They didn't go to L.A.", 900_000), ("They didn't go to San Francisco.", 900_000)],
+            [("It is unit seven.", 900_000), ("What is unit seven?", 900_000)],
+            [
+                ("The nerve for the posterior third It's the big long word.", 1_200_000),
+                ("The nerve for the posterior third is the glostopharyngeal.", 900_000),
+            ],
+        ] {
+            let found = one(&sentences);
+            assert!(found.suggested_delete.is_empty(), "{found:#?}");
+        }
+    }
+
     /// Nearly the same sentences that say different things are for review, never deleted.
     #[test]
     fn a_different_word_or_a_sometimes_for_a_never_is_reviewed_not_deleted() {
@@ -1207,7 +1440,10 @@ mod tests {
         assert_eq!((groups[0].1, &groups[0].2), (1, &vec![[0, 4]]));
         assert_eq!(
             groups[1].0,
-            [("Protože jsem si uvědomil, že jsem měl", false), ("Protože jsem si uvědomil, že jsem měl malý", true)]
+            [
+                ("Protože jsem si uvědomil, že jsem měl", false),
+                ("Protože jsem si uvědomil, že jsem měl malý Protože jsem si uvědomil, že mi zmizela úzkost.", true)
+            ]
         );
         assert_eq!(found.suggested_delete, [[0, 4], [14, 20]], "{found:#?}");
         let reviewed: Vec<Vec<&str>> =
@@ -1232,12 +1468,12 @@ mod tests {
     /// A repeated clause adds a review pair and deletes nothing that was not deleted without it.
     #[test]
     fn a_repeated_end_of_a_sentence_deletes_nothing_more() {
-        // The clause trails off and is unfinished on its own; the sentence after it stays.
+        // The clause trails off, but the sentence after it says less, so the stand is said only here.
         let found = one(&[
             ("Teď ukážu nastavení, kamera musí stát pevně na stativu…", 900_000),
             ("Kamera musí stát pevně.", 900_000),
         ]);
-        assert_eq!(found.suggested_delete, [[3, 8]], "{found:#?}");
+        assert!(found.suggested_delete.is_empty(), "{found:#?}");
         assert_eq!(reviewed(&found), [("repeats the end of the previous sentence", vec![[3, 8], [9, 12]])]);
         // The second sentence is already an attempt of the first: one attempt removed, no second report.
         let found = one(&[
