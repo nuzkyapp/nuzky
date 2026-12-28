@@ -91,7 +91,7 @@ fn preview(p: nz.model.Project, c: nz.model.Clip, kind: nz.model.edit.MotionKind
     }
 }
 
-/// How tightly the transcript cuts when nobody chose; the words are the same at every level.
+/// How tightly the transcript cuts when nobody chose.
 const CUT_LEVEL: u8 = 3
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
@@ -100,7 +100,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             if over is .Sentence && kind is .Some(_) {
                 let why: Option<str> = if e.project() is .Some(p) { if p.clip(clip_id) is .Some(c) { nz.ui.motion.sentence_blocker(c, e.time_us, p.canvas.fps) } else { return } } else { return }
                 if why is .Some(text) { e.error(text); return }
-                e.ask_for(.TranscriptView { level: CUT_LEVEL, speed: .None }, me(.Apply { clip_id, kind, strength, over }))
+                e.ask_for(.TranscriptView { level: e.screens.speech.cut_level ?? CUT_LEVEL, speed: .None }, me(.Apply { clip_id, kind, strength, over }))
                 return
             }
             write(mut e, clip_id, kind, strength, if over is .Range(r) { .Some(r) } else { .None })

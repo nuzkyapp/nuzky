@@ -162,6 +162,11 @@ pub struct TileSpec<M> {
     pub check_left: bool = false
     /// An item of a menu rather than a toggle.
     pub item: bool = false
+    /// Its label stands in the middle and its check is smaller, as a caption style's.
+    pub centred: bool = false
+    /// What the pointer or the keyboard on it sends, and what either sends as it leaves.
+    pub look: Option<M> = .None
+    pub left: Option<M> = .None
     pub keys: Vec<Key<M>> = []
 }
 
@@ -170,12 +175,12 @@ pub struct TileSpec<M> {
 /// narrower, for the line around it, and as tall as the ratio says, and `Ui.pointed` says when to play it.
 @inline
 pub fn Ui.tile<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, w: f32, move msg: M, move spec: TileSpec<M>, body: |mut Ui<M>| -> ()) {
-    let TileSpec { ratio, short, off, tip, check_left, item, keys } = move spec
+    let TileSpec { ratio, short, off, tip, check_left, item, centred, look, left, keys } = move spec
     let why = either(u.locked_by(), off)
     let dead = why is .Some(_)
     let h = if short { 36.0 } else if ratio is .Some(r) { half((w - 2.0) / r) + 2.0 } else { half(w * 0.75) }
     let s = u.stand(key, dead)
-    let how = Hit<M> { role: if item { .MenuItem } else { .Button }, off: why, on: .Some(on), tip: if tip == "" { label.clone() } else { move tip }, keys: move keys, size: .Some((w, h + 6.0 + 13.75)), axis: .Col, ring: if item { 3.0 } else { 1.0 }, ring_radius: .Some(10.0) }
+    let how = Hit<M> { role: if item { .MenuItem } else { .Button }, off: why, on: .Some(on), tip: if tip == "" { label.clone() } else { move tip }, keys: move keys, size: .Some((w, h + 6.0 + 13.75)), axis: .Col, ring: if item { 3.0 } else { 1.0 }, ring_radius: .Some(10.0), focused: look.clone(), pointed: look, left }
     u.dimmed(dead)
     let (g, inner) = u.open_control(key, label, Lay { w: .Px(w), h: .Px(h + 6.0 + 13.75), gap: 6.0 }, s, move how, .Say { msg: move msg })
     if on { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-1.0, -1.0, w + 2.0, h + 2.0), fill: ui.Color.clear(), radius: 11.0, border_w: 1.0, border_color: u.shown(ACCENT, u.place().ground).color() }) }
@@ -184,12 +189,13 @@ pub fn Ui.tile<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
         u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, line: edge)
         u.at("in", 1.0, 1.0) { mut u => u.stack("in", w: .Px(w - 2.0), h: .Px(h - 2.0), radius: 9.0, clip: true) { mut u => body(mut u) } }
         if on {
-            u.at("check", if check_left { 5.0 } else { w - 21.0 }, 5.0) { mut u =>
-                u.stack("badge", w: .Px(16.0), h: .Px(16.0), radius: ROUND, fill: ACCENT_STRONG, shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.strokes(2.5, 11.0, 3.0, white(1.0), [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) }
+            let d: f32 = if centred { 14.0 } else { 16.0 }
+            u.at("check", if check_left { 5.0 } else { w - 5.0 - d }, 5.0) { mut u =>
+                u.stack("badge", w: .Px(d), h: .Px(d), radius: ROUND, fill: ACCENT_STRONG, shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.strokes((d - d * 0.69) * 0.5, d * 0.69, 3.0, white(1.0), [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) }
             }
         }
     }
-    u.words(label, Type { size: 11.0, weight: if on { .Medium } else { .Regular }, ink: if on { FG } else { MUTED }, fit: .Cut })
+    u.words(label, Type { size: 11.0, weight: if on { .Medium } else { .Regular }, ink: if on { FG } else { MUTED }, fit: .Cut, side: if centred { .Center } else { .Left } })
     u.shut_control(move g, move inner)
     u.undim(dead)
 }

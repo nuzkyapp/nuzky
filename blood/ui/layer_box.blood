@@ -181,3 +181,107 @@ pub fn stretch_drag(d: EdgeDrag, shape: ShapeSize, to: nz.ui.hit.Pt, size: nz.ui
         corners, frame, guides: guides_of(corners, vel, size, false)
     }
 }
+
+/// What of a layer's box is held: the layer itself, a corner, the handle above it, or one of its edges.
+@derive(Copy, Eq, Show) pub enum Mode { Move, Scale, Turn, Edge(nz.ui.crop.Edge) }
+
+/// How near a frame's line, in points on the screen, a dragged box jumps to it.
+pub const SNAP_PX: f64 = 6.0
+/// How far a press may shake before it moves the layer; a double click shakes too.
+pub const SHAKE_PX: f64 = 3.0
+
+/// A layer held by the pointer, as it was then.
+@derive(Copy) pub struct Held {
+    pub mode: Mode
+    pub corners: nz.ui.hit.Quad
+    /// The whole layer before its crop.
+    pub frame: nz.ui.hit.Quad
+    pub x: f64
+    pub y: f64
+    pub scale: f64
+    pub rotation: f64
+    /// The crop on the sides where the box shows it.
+    pub crop: nz.ui.crop.Cut
+    /// The edge bars stretch a shape instead of cropping: its size at the start, which they change.
+    pub shape: Option<ShapeSize> = .None
+    pub start: nz.ui.hit.Pt
+}
+
+/// What a held layer becomes.
+@derive(Copy, Eq, Show) pub enum Change {
+    Place { x: f64, y: f64 }
+    Scale(f64)
+    Turn(f64)
+    /// On the sides where the box shows it.
+    Crop(nz.ui.crop.Cut)
+    /// The shape's new size and place, so the edge across from the dragged one stays put.
+    Stretch { size: ShapeSize, x: f64, y: f64 }
+}
+
+pub struct Solved { pub change: Change, pub corners: nz.ui.hit.Quad, pub guides: Guides }
+
+pub fn angle_of(c: nz.ui.hit.Pt, p: nz.ui.hit.Pt) -> f64 { std.f64.atan2(p.y - c.y, p.x - c.x) * 180.0 / std.f64.PI }
+
+priv fn shifted(q: nz.ui.hit.Quad, dx: f64, dy: f64) -> nz.ui.hit.Quad { each(q, { p => nz.ui.hit.pt(p.x + dx, p.y + dy) }) }
+priv fn scaled(q: nz.ui.hit.Quad, about: nz.ui.hit.Pt, by: f64) -> nz.ui.hit.Quad { each(q, { p => nz.ui.hit.pt(about.x + (p.x - about.x) * by, about.y + (p.y - about.y) * by) }) }
+
+/// What the pointer at `p` makes of the layer, on a canvas of `size` shown at `k` points for a pixel. With `steps` it turns by
+/// 15 degrees. A press that shakes a pixel does not snap the layer away.
+pub fn Held.solve(h: Held, p: nz.ui.hit.Pt, steps: bool, k: f64, size: nz.ui.hit.Pt) -> Solved {
+    let pivot = centre_of(h.frame)
+    let tol = if std.f64.hypot(p.x - h.start.x, p.y - h.start.y) * k < SNAP_PX { 0.0 } else { SNAP_PX / k }
+    match h.mode {
+        .Move => {
+            let (dx, dy) = (p.x - h.start.x, p.y - h.start.y)
+            dx += snap_by(shifted(h.corners, dx, dy), pull(1.0, 0.0), size, tol, true)
+            dy += snap_by(shifted(h.corners, dx, dy), pull(0.0, 1.0), size, tol, true)
+            let corners = shifted(h.corners, dx, dy)
+            Solved { change: .Place { x: h.x + dx / size.x, y: h.y + dy / size.y }, corners, guides: guides_of(corners, pull(1.0, 1.0), size, true) }
+        }
+        .Scale => {
+            let vel = pull(0.0, 0.0)
+            for i in 0u64..4 { let c = corner(h.corners, i); vel.by[i] = nz.ui.hit.pt(c.x - pivot.x, c.y - pivot.y) }
+            let ratio = std.f64.hypot(p.x - pivot.x, p.y - pivot.y) / std.num.max<f64>(1.0, std.f64.hypot(h.start.x - pivot.x, h.start.y - pivot.y))
+            ratio += snap_by(scaled(h.corners, pivot, ratio), vel, size, tol, false)
+            let to = std.num.max<f64>(0.1, std.num.min<f64>(10.0, h.scale * ratio))
+            let corners = scaled(h.corners, pivot, to / h.scale)
+            Solved { change: .Scale(to), corners, guides: guides_of(corners, vel, size, false) }
+        }
+        .Turn => {
+            let turned = half_turn(h.rotation + angle_of(pivot, p) - angle_of(pivot, h.start))
+            if steps { turned = nz.ui.time.round(turned / 15.0).to_f64() * 15.0 }
+            turned = nz.ui.time.round(turned * 10.0).to_f64() / 10.0
+            Solved { change: .Turn(turned), corners: each(h.corners, { q => rotate_about(q, pivot, turned - h.rotation) }), guides: Guides {} }
+        }
+        .Edge(edge) => {
+            let d = EdgeDrag { edge, corners: h.corners, frame: h.frame, crop: h.crop, x: h.x, y: h.y, from: h.start }
+            if h.shape is .Some(shape) {
+                let s = stretch_drag(d, shape, p, size, tol)
+                return Solved { change: .Stretch { size: s.size, x: s.x, y: s.y }, corners: s.corners, guides: s.guides }
+            }
+            let c = crop_drag(d, p, size, tol)
+            Solved { change: .Crop(c.crop), corners: c.corners, guides: c.guides }
+        }
+    }
+}
+
+/// The edits that give a clip this change at `time_us`: on the clip, or a keyframe where it has some.
+pub fn Change.edits(c: Change, clip: nz.model.Clip, p: nz.model.Project, time_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    let flips = clip.flips()
+    if c is .Stretch { size, .. } {
+        let .Shape(s) = clip.content else { return out }
+        out.push(nz.ui.changed.clip(clip.id, shape_style: .Some(nz.model.ShapeStyle { width: size.width.to_f32(), height: size.height.to_f32(), ..s.style.clone() })))
+    }
+    out.push(nz.ui.project.transform_edit(clip, p, time_us, { move t =>
+        match c {
+            .Place { x, y } => { t.x = x.to_f32(); t.y = y.to_f32() }
+            .Scale(v) => t.scale = v.to_f32()
+            .Turn(v) => t.rotation = v.to_f32()
+            .Crop(v) => t.crop = .Some(v.flipped(flips).crop())
+            .Stretch { x, y, .. } => { t.x = x.to_f32(); t.y = y.to_f32() }
+        }
+        t
+    }))
+    out
+}

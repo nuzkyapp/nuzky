@@ -1,0 +1,366 @@
+/// Captions: the languages there are, how speech is recognised and cut, the look new captions get, and Generate.
+namespace nz.ui.panel.captions
+
+pub const PLACE: nz.ui.Place = .Tab
+
+/// `picked`: the translation the tab is about in place of the speech's captions.
+pub struct State { picked: Option<str> = .None }
+
+pub enum Msg {
+    Pick { track_id: str }
+    Hide { track_id: str, hidden: bool }
+    /// Deletes the captions of a track, called `name`.
+    Delete { track_id: str, name: str }
+    Deleted { name: str }
+    EditStyle { track_id: str }
+    Generate
+}
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelCaptions(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Captions }
+
+/// The one language the tab offers to translate into.
+priv const TRANSLATE_TO: str = "en"
+
+priv fn clips_text(n: u64) -> str { nz.ui.usage.counted(n, "clip") }
+
+/// The selected video clips and clips of the user's own sound files, such as a voice-over, off the captions track, which
+/// Generate can caption alone.
+priv fn selected_clips(e: nz.ui.Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(s) = e.snap else { return out }
+    for t in s.project.tracks {
+        if t.is_captions() { continue }
+        for c in t.clips {
+            if !nz.ui.project.has(e.selection, c.id) { continue }
+            if s.project.clip_asset(c) is .Some(a) { if a.kind is .Video || a.kind is .Audio && nz.ui.project_status.speaks(a) { out.push(c.id.clone()) } }
+        }
+    }
+    out
+}
+
+/// The clips Generate goes over, None for the whole video.
+priv fn only(e: nz.ui.Editor) -> Option<Vec<str>> {
+    if e.screens.speech.whole { return .None }
+    let ids = selected_clips(e)
+    if ids.is_empty() { .None } else { .Some(ids) }
+}
+
+/// How many captions start over these clips, which the ones made for them replace.
+priv fn captions_over(p: nz.model.Project, ids: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for t in p.tracks {
+        if !t.is_speech_captions() { continue }
+        for c in t.clips { for id in ids { if p.clip(id) is .Some(r) { if r.contains(c.start_us) { n += 1; break } } } }
+    }
+    n
+}
+
+priv fn speech_track(p: nz.model.Project) -> Option<view nz.model.Track> from { p } { for i in 0..p.tracks.len() { if p.tracks[i].is_speech_captions() { return .Some(p.tracks[i]) } }; .None }
+
+priv fn track(p: nz.model.Project, id: str) -> Option<view nz.model.Track> from { p } { for i in 0..p.tracks.len() { if p.tracks[i].id == id { return .Some(p.tracks[i]) } }; .None }
+
+/// The look of the captions of a track, which making them again keeps: the selected caption's, else the first one's.
+priv fn look_of(e: nz.ui.Editor, t: nz.model.Track) -> Option<nz.ui.text_style.CaptionLook> {
+    let at: u64 = 0
+    for i in 0..t.clips.len() { if nz.ui.project.has(e.selection, t.clips[i].id) { at = i; break } }
+    if at >= t.clips.len() { return .None }
+    if t.clips[at].content is .Text(x) { .Some(nz.ui.text_style.CaptionLook { style: x.style.clone(), anim_in: t.clips[at].anim_in, anim_out: t.clips[at].anim_out }) } else { .None }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    let p: view nz.model.Project = s.project
+    let room = if u.place_of("captions") is .Some(r) { r.w } else { 315.0 }
+    let speech = speech_track(p)
+    let translations: Vec<str> = []
+    for t in p.tracks { if t.is_captions() && t.translation is .Some(_) { translations.push(t.id.clone()) } }
+    let translation: Option<view nz.model.Track> = if e.screens.panel_captions.picked is .Some(id) { if translations.contains(id) { track(p, id) } else { .None } } else { .None }
+    let editing = if translation is .Some(_) { translation } else { speech }
+    let spoken: Option<str> = if e.screens.speech.spoken is .Some(code) { .Some(nz.ui.speech.language_name(code)) } else { .None }
+    let running = nz.ui.speech.running(e)
+    let busy = running is .Some(_)
+    let there: Option<nz.ui.text_style.CaptionLook> = if editing is .Some(t) { look_of(e, t) } else { .None }
+    let look = nz.ui.speech.caption_look(e, there)
+    let wait: Option<str> = if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None }
+    u.col("captions", w: .Fill, h: .Fill) { mut u =>
+        u.scroll("caption-choices", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 14.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, top: 14.0, bottom: 24.0 } }, true) { mut u =>
+            if speech is .Some(t) { languages(e, mut u, p, t, translations, if editing is .Some(x) { x.id.clone() } else { "" }, spoken) }
+            if translation is .None {
+                fields(e, mut u, busy)
+                let tip = if there is .Some(_) { "Applies when you regenerate" } else { "" }
+                choice(mut u, "caption-words", "Words per caption", tip, "${e.screens.speech.caption_words}", WORDS, wait, false)
+                choice(mut u, "caption-lines", "Lines", tip, "${if look.style.max_lines is .Some(n) { n.to_i64() } else { 0i64 }}", LINES, wait, true)
+            }
+            if there is .Some(_) && editing is .Some(t) { styled(e, mut u, t, translation is .Some(_), translations.len() > 0, spoken); return }
+            if translation is .None { styles(e, mut u, room - 28.0, wait) }
+        }
+        nz.ui.panel.library.foot(e, mut u) { mut u =>
+            if translation is .Some(t) { again(e, mut u, (t.translation ?? "").clone()) }
+            else if running is .Some(j) { job_card(mut u, j) }
+            else { generate(e, mut u, p, there is .Some(_)) }
+            if running is .None { if nz.ui.speech.last(e, "captions") is .Some(j) { job_error(mut u, j) } }
+            faces(e, mut u, p, busy)
+        }
+    }
+}
+
+priv const WORDS: [(str, str, str); 5] = [
+    ("0", "Auto", "As the captions there, or what suits the video: short phrases on a vertical one, longer lines on a wide one"), ("1", "1", "One word at a time"), ("2", "2", "Up to two words, at most 15 characters"),
+    ("3", "3", "Up to three words, at most 18 characters"), ("12", "Phrases", "Whole phrases"),
+]
+
+priv const LINES: [(str, str, str); 4] = [
+    ("0", "Auto", "One line on a wide video, up to two on others"), ("1", "1", "Every caption on one line: longer ones split into more captions"), ("2", "2", "At most two lines"), ("3", "3", "At most three lines"),
+]
+
+priv fn choice(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, tip: str, value: str, options: [(str, str, str)], off: Option<str>, lines: bool) {
+    let all: Vec<nz.ui.kit.Opt> = []
+    for o in options { all.push(nz.ui.kit.Opt { tip: o.2.clone(), ..nz.ui.kit.opt(o.0, o.1) }) }
+    u.col("$key-field", w: .Fill, gap: 6.0) { mut u =>
+        u.label(name, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+        if tip != "" { u.tip(tip) }
+        u.segments(key, name, value, all, off: off.clone()) { id =>
+            let n = nz.ui.numbers.parse(id).to_i64()
+            nz.ui.speech.me(if lines { .Lines { n } } else { .Words { n } })
+        }
+    }
+}
+
+/// Spoken language and model, shared by Captions and Transcript.
+pub fn fields(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, busy: bool) {
+    let q: view nz.ui.speech.State = e.screens.speech
+    let off: Option<str> = if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None }
+    u.unlocked { mut u =>
+        u.labelled("Spoken language", "") { mut u =>
+            if u.chooser("speech-language", "Spoken language", nz.ui.speech.language_name(q.language), off) { u.menu("Spoken language", [nz.ui.kit.choice<nz.ui.Msg>(l.1, l.0 == q.language, nz.ui.speech.me(.Language { code: l.0.clone() })) for l in nz.ui.speech.LANGUAGES]) }
+        }
+        u.labelled("Accuracy", "") { mut u =>
+            if q.models.is_empty() && q.models_error is .Some(why) {
+                u.row("models-error", w: .Fill, gap: 6.0) { mut u =>
+                    u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER)
+                    u.label("Could not load the models: $why", size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap)
+                }
+            } else {
+                let now = ""
+                for m in q.models { if m.id == q.model { now = model_text(m) } }
+                if u.chooser("speech-model", "Accuracy", now, off) { u.menu("Accuracy", [nz.ui.kit.choice<nz.ui.Msg>(model_text(m), m.id == q.model, nz.ui.speech.me(.Model { id: m.id.clone() })) for m in q.models]) }
+            }
+        }
+    }
+}
+
+priv fn model_text(m: nz.app.speech.SpeechModel) -> str { "${m.label} (${m.size_mb} MB)${if m.downloaded { "" } else { " · download" }}" }
+
+/// How far recognition is, with Cancel.
+pub fn job_card(mut u: nz.ui.kit.Ui<nz.ui.Msg>, j: nz.app.api.JobEvent) {
+    u.col("speech-job", w: .Fill, gap: 8.0, radius: 10.0, line: nz.ui.kit.white(0.08), pad: nz.ui.kit.Edges { left: 12.0, right: 6.0, top: 8.0, bottom: 8.0 }) { mut u =>
+        u.row("speech-job-head", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+            u.spinner(13.0)
+            u.label("${j.label} · ${j.phase ?? "Starting"}", size: 12.0, fit: .Cut)
+            if j.progress > 0.0 { u.label("${std.f32.round(j.progress * 100.0).to_i64()}%", size: 12.0, tabular: true, ink: nz.ui.kit.MUTED) }
+            u.unlocked { mut u => u.button("cancel-speech", "Cancel", .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: j.id.clone() }) }), look: .Ghost, h: 28.0, side: .Some(8.0), icon: .Some(nz.ui.icons.X), icon_size: 14.0) }
+        }
+        u.col("speech-progress", w: .Fill, pad: nz.ui.kit.Edges { right: 6.0 }) { mut u => u.progress("speech-bar", j.label, j.progress.to_f64()) }
+    }
+}
+
+/// Why the last run failed; the button above it runs it again.
+pub fn job_error(mut u: nz.ui.kit.Ui<nz.ui.Msg>, j: nz.app.api.JobEvent) {
+    if j.status != "failed" { return }
+    let message = (j.message ?? "").clone()
+    u.row("speech-error", w: .Fill, gap: 6.0) { mut u =>
+        u.col("sign", w: .Hug, pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+        u.col("words", w: .Fill, gap: 4.0) { mut u =>
+            u.label(nz.ui.plain.text(message), size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap)
+            if !message.contains("MODEL_WEAK") { u.unlocked { mut u => u.link("speech-logs", "Open logs folder", .Do(.Ask { request: Box.new(nz.app.api.Request.OpenLogs) })) } }
+        }
+    }
+}
+
+/// The captions tracks, a row each: the speech's and its translations. A row's eye shows or hides its track, and picking a row
+/// picks the captions the controls below are about.
+priv fn languages(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, speech: nz.model.Track, translations: Vec<str>, editing: str, spoken: Option<str>) {
+    let ids: Vec<str> = [speech.id.clone()]
+    ids.append_move(translations.clone())
+    u.col("languages", w: .Fill, gap: 6.0) { mut u =>
+        u.label("Languages", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+        u.col("language-rows", w: .Fill, gap: 6.0) { mut u =>
+            let keys: Vec<str> = ["language-$id" for id in ids]
+            for i in 0..ids.len() {
+                let .Some(t) = track(p, ids[i]) else { continue }
+                let n = nz.ui.usage.counted(t.clips.len(), "caption")
+                let (name, detail): (str, str) = if t.translation is .Some(_) { let code: str = (t.translation ?? "").clone(); (nz.ui.speech.language_name(code), "Translated · $n") } else if spoken is .Some(l) { (l.clone(), "From speech · $n") } else { ("Captions", n) }
+                let on = t.id == editing
+                let id = t.id.clone()
+                let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(44.0), radius: 10.0, gap: 4.0, align: .Center, pad: nz.ui.kit.Edges { left: 12.0, right: 4.0 }, fill: if on { nz.ui.kit.ACCENT.fade(0.08) } else { nz.ui.kit.white(0.03) }, line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if u.is_over(keys[i]) { 0.3 } else { 0.08 }) }, line_w: if on { 2.0 } else { 1.0 } }
+                let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, role: .Radio, on: .Some(on), space: true, tip: if on { "" } else { "Style the $name captions" }, group: u.child_group("languages"), home: on, keys: u.list_keys(keys, i, true) { to => .Some(me(.Pick { track_id: ids[to].clone() })) }, ring: 2.0 }
+                u.press(keys[i], "$name captions", lay, move how, me(.Pick { track_id: id.clone() })) { mut u =>
+                    u.col("words", w: .Fill) { mut u =>
+                        u.label(name, weight: .Medium, line: 19.5, ink: if t.hidden { nz.ui.kit.MUTED } else { nz.ui.kit.FG }, fit: .Cut)
+                        u.label(if t.hidden { "Hidden · $detail" } else { detail }, size: 11.0, line: 16.5, ink: nz.ui.kit.MUTED, fit: .Cut)
+                    }
+                    u.icon_button("eye", if t.hidden { "Show the $name captions" } else { "Hide the $name captions" }, if t.hidden { nz.ui.icons.EYE_OFF } else { nz.ui.icons.EYE }, me(.Hide { track_id: id.clone(), hidden: !t.hidden }), box: 28.0, size: 14.0)
+                    if t.translation is .Some(code) {
+                        if u.icon_opener("more", "More for the $name captions", nz.ui.icons.ELLIPSIS, box: 28.0, size: 14.0) {
+                            u.menu("$name captions", [
+                                nz.ui.kit.item<nz.ui.Msg>("Translate again with AI", .Do(.TranslateWithAi { language: code.clone() }), off: e.translate_blocked.clone()),
+                                nz.ui.kit.item<nz.ui.Msg>("Delete the $name captions", me(.Delete { track_id: id.clone(), name: name.clone() }), danger: true),
+                            ])
+                        }
+                    } else if translations.len() > 0 { u.shape("", w: .Px(28.0), h: .Px(1.0)) }
+                }
+            }
+        }
+        if e.translating is .Some(to) { translating(e, mut u, to); return }
+        let has = spoken == .Some(nz.ui.speech.language_name(TRANSLATE_TO))
+        for id in translations { if track(p, id) is .Some(t) { if t.translation == .Some(TRANSLATE_TO.clone()) { has = true } } }
+        if !has { add_translation(e, mut u) }
+    }
+}
+
+priv fn translating(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: str) {
+    u.row("translating", w: .Fill, h: .Px(44.0), radius: 10.0, gap: 10.0, align: .Center, fill: nz.ui.kit.white(0.05), pad: nz.ui.kit.Edges { left: 12.0, right: 6.0 }) { mut u =>
+        u.spinner(14.0)
+        u.col("words", w: .Fill) { mut u =>
+            u.label("Translating to ${nz.ui.speech.language_name(to)}", line: 19.5, fit: .Cut)
+            u.label("${e.agent_name} is working", size: 11.0, line: 16.5, ink: nz.ui.kit.MUTED, fit: .Cut)
+        }
+        u.unlocked { mut u => u.button("stop-translating", "Stop", .Do(.StopAi), h: 28.0, size: 12.0, side: .Some(10.0)) }
+    }
+}
+
+/// As tall as the row that takes its place while the AI translates, so nothing under it moves. Off, it says why.
+priv fn add_translation(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let blocked = if u.lock_reason() is .Some(why) { Option<str>.Some(why) } else { e.translate_blocked.clone() }
+    let off = blocked is .Some(_)
+    let w = if u.place_of("translate-captions") is .Some(r) { r.w } else { 0.0 }
+    u.press("translate-captions", "Add ${nz.ui.speech.language_name(TRANSLATE_TO)} captions", nz.ui.kit.Lay { w: .Fill, h: .Px(44.0), radius: 10.0 }, nz.ui.kit.Hit<nz.ui.Msg> { off: blocked.clone() }, .Do(.TranslateWithAi { language: TRANSLATE_TO.clone() })) { mut u =>
+        u.stack("in", w: .Fill, h: .Fill) { mut u =>
+            if w > 0.0 { u.dashed("edge", w, 44.0, 10.0, nz.ui.kit.white(if u.pointed() && !off { 0.3 } else { 0.15 })) }
+            u.col("words", w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: nz.ui.kit.pad(12.0, 0.0)) { mut u =>
+                u.row("add", gap: 6.0, align: .Center) { mut u =>
+                    let ink = if off { nz.ui.kit.MUTED } else { nz.ui.kit.FG }
+                    u.icon(nz.ui.icons.PLUS, size: 13.0, ink: ink)
+                    u.label("Add ${nz.ui.speech.language_name(TRANSLATE_TO)} captions", size: 12.0, line: 18.0, ink: ink)
+                }
+                if blocked is .Some(why) { u.label(why, size: 11.0, line: 16.5, ink: nz.ui.kit.MUTED, max_w: w - 24.0) }
+            }
+        }
+    }
+}
+
+/// Captions on the timeline are styled in the inspector, the one place for their look.
+priv fn styled(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.model.Track, translation: bool, several: bool, spoken: Option<str>) {
+    let title = if several { "Style · ${if t.translation is .Some(code) { nz.ui.speech.language_name(code) } else { (spoken ?? "Captions").clone() }}" } else { "Style" }
+    u.col("style-now", w: .Fill, gap: 6.0) { mut u =>
+        u.row("style-head", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+            u.label(title, weight: .Semibold, line: 19.5, heading: true)
+            u.space()
+            u.label(nz.ui.caption_styles.name_of(e, t.clips, translation, e.unit().to_f64()) ?? "Custom", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, max_w: 140.0)
+        }
+        u.unlocked { mut u => u.button("edit-caption-style", "Edit style in the inspector", me(.EditStyle { track_id: t.id.clone() }), w: .Fill, icon: .Some(nz.ui.icons.SLIDERS_HORIZONTAL), icon_size: 14.0) }
+    }
+}
+
+/// Before there are captions a style is the look waiting for Generate; one without its own font or case keeps the one waiting.
+priv fn styles(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32, wait: Option<str>) {
+    let pending = nz.ui.speech.pending(e)
+    let ids = only(e)
+    let all = nz.ui.caption_styles.built_in(e, false)
+    let (cols, w) = nz.ui.kit.columns(room, nz.ui.tiles.least(e), 8.0)
+    u.col("styles", w: .Fill, gap: 6.0) { mut u =>
+        u.label("Style", weight: .Semibold, line: 19.5, heading: true)
+        u.grid("style-grid", all.len(), cols, 8.0) { mut u, i => preset(e, mut u, all[i], pending, ids, wait, w, false) }
+    }
+    nz.ui.caption_styles.mine(e, mut u, pending, room) { mut u, p, w => preset(e, mut u, p, pending, ids, wait, w, true) }
+}
+
+priv fn preset(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.edit.CaptionPreset, pending: nz.ui.text_style.CaptionLook, ids: Option<Vec<str>>, wait: Option<str>, w: f32, own: bool) {
+    let over = nz.ui.text_style.CaptionLook { style: nz.ui.text_style.preset_over(p.style, pending.style, 1.0), anim_in: p.anim_in, anim_out: p.anim_out }
+    let made = nz.ui.speech.caption_look(e, .Some(nz.ui.text_style.CaptionLook { style: nz.ui.presets.scale_style(over.style, e.unit().to_f64()), anim_in: p.anim_in, anim_out: p.anim_out }))
+    let how = nz.ui.caption_styles.Tile { on: nz.ui.presets.is_look(p, pending.style, pending.anim_in, pending.anim_out), off: wait.clone(), tip: "Use ${p.name} for new captions", own }
+    nz.ui.caption_styles.tile(e, mut u, p.name, nz.ui.caption_styles.generated(e, made, ids), w, move how, nz.ui.speech.me(.Look { look: Box.new(over) }))
+}
+
+/// Translates the speech captions again into the language of the translation picked, replacing it.
+priv fn again(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, language: str) {
+    let said = "Replaces your edits of the ${nz.ui.speech.language_name(language)} captions. Undo brings them back."
+    u.button("translate-again", "Translate again with AI", .Do(.TranslateWithAi { language: language.clone() }), w: .Fill, icon: .Some(nz.ui.icons.LANGUAGES), off: e.translate_blocked.clone(), tip: said.clone())
+    if u.size().1 > 720.0 { u.label(said, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+}
+
+priv fn generate(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, has: bool) {
+    let chosen = selected_clips(e)
+    let ids = only(e)
+    let replaced = if ids is .Some(all) { captions_over(p, all) } else { 0u64 }
+    let remake = if ids is .Some(_) { replaced > 0 } else { has }
+    if chosen.len() > 0 {
+        u.col("captions-for-field", w: .Fill, gap: 6.0) { mut u =>
+            u.label("Make captions for", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+            u.segments("captions-for", "Make captions for", if ids is .Some(_) { "selected" } else { "whole" }, [nz.ui.kit.opt("whole", "Whole video"), nz.ui.kit.opt("selected", "${clips_text(chosen.len())} selected")]) { id => nz.ui.speech.me(.Whole { on: id == "whole" }) }
+        }
+    }
+    let words = "${if remake { "Regenerate captions" } else { "Generate captions" }}${if ids is .Some(all) { " for ${clips_text(all.len())}" } else { "" }}"
+    u.button("generate-captions", words, me(.Generate), look: if remake { .Secondary } else { .Primary }, w: .Fill, icon: .Some(nz.ui.icons.CAPTIONS), off: nz.ui.speech.blocker(e))
+    if replaced > 0 { u.label("Replaces the ${if replaced == 1 { "caption" } else { "$replaced captions" }} over them", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED) }
+}
+
+priv fn faces(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, busy: bool) {
+    let over = false
+    for t in p.tracks { if !t.hidden && t.clips.len() > 0 && (t.kind is .Text || t.kind is .Video && t.id != nz.model.edit.MAIN_TRACK) { over = true } }
+    let why: Option<str> = if !over { .Some("Add captions, a text, a sticker or a graphic first") } else if e.screens.faces.job is .Some(_) { .Some("Looking for faces") } else if e.screens.reframe.job is .Some(_) { .Some("Wait for the reframe to finish") } else if e.screens.follow.job is .Some(_) { .Some("Wait for Follow to finish") } else if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None }
+    u.button("check-faces", "Find text over faces", nz.ui.faces.me(.Check), look: .Plain, w: .Fill, size: 12.0, icon: .Some(nz.ui.icons.SCAN_FACE), icon_size: 14.0, off: why)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Pick { track_id } => {
+            let own = e.snap is .Some(s) && speech_track(s.project) is .Some(t) && t.id == track_id
+            e.screens.panel_captions.picked = if own { .None } else { .Some(track_id) }
+        }
+        .Hide { track_id, hidden } => e.edit([.UpdateTrack { track_id, muted: .None, hidden: .Some(hidden), keep_in_place: .None, locked: .None }], nz.ui.Edit {})
+        .Delete { track_id, name } => {
+            let ids: Vec<str> = []
+            if e.snap is .Some(s) { if track(s.project, track_id) is .Some(t) { for c in t.clips { ids.push(c.id.clone()) } } }
+            if !ids.is_empty() { e.edit([.DeleteClips { clip_ids: ids }], nz.ui.Edit { then: .Some(me(.Deleted { name })) }) }
+        }
+        .Deleted { .. } => ()
+        .EditStyle { track_id } => edit_style(mut e, track_id)
+        .Generate => {
+            let there: Option<nz.ui.text_style.CaptionLook> = if e.snap is .Some(s) { if speech_track(s.project) is .Some(t) { look_of(e, t) } else { .None } } else { .None }
+            let look = nz.ui.speech.caption_look(e, there)
+            nz.ui.speech.start(mut e, nz.ui.speech.Wanted { captions: .Some(look), clip_ids: only(e) })
+        }
+    }
+}
+
+/// Shows the captions of a track in the inspector: selects the caption at the playhead, else the next one, moving the playhead
+/// to it so the preview shows it, with the keyboard on its Font.
+priv fn edit_style(mut e: nz.ui.Editor, track_id: str) {
+    let found: Option<(str, i64, bool)> = .None
+    if e.snap is .Some(s) { if track(s.project, track_id) is .Some(t) {
+        for c in t.clips { if found is .None && c.contains(e.time_us) { found = .Some((c.id.clone(), c.start_us, true)) } }
+        for c in t.clips { if found is .None && c.start_us >= e.time_us { found = .Some((c.id.clone(), c.start_us, false)) } }
+        if found is .None && t.clips.len() > 0 { let c: view nz.model.Clip = t.clips[t.clips.len() - 1]; found = .Some((c.id.clone(), c.start_us, false)) }
+    } }
+    let .Some((id, start, on)) = found else { return }
+    if !on { e.seek(start) }
+    nz.ui.inspector.show_caption_text(mut e)
+    e.select([id])
+    e.cmds.focus("font")
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) { if about is .Deleted { name } { if !(answer is .Failed { .. }) { e.news_undo("Deleted the $name captions") } } }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { e.screens.panel_captions.picked = .None; if e.shows_tab(.Captions) { e.ask_for(.SpeechLanguage, nz.ui.speech.me(.Spoken)) } }
+        .Library | .Revised => if e.shows_tab(.Captions) {
+            e.ask_for(.SpeechLanguage, nz.ui.speech.me(.Spoken))
+            if news is .Library { e.ask_app(.SpeechModels, nz.ui.speech.me(.Models)) }
+        }
+        _ => ()
+    }
+}

@@ -74,6 +74,10 @@ enum Inner {
 /// How far a voiceover's take is; while one runs the preview keeps its speed and its timeline.
 @derive(Copy, Eq, Show) pub enum Take { None, Countdown, Recording, Stopping }
 
+/// What the voiceover panel makes: the person's own voice from the microphone, a voice that reads their text, or a voice made
+/// of their own.
+@derive(Copy, Eq, Show) pub enum Narration { Record, Read, Own }
+
 /// Until the editor has a project: starting, or why starting failed, with the projects to open instead.
 pub enum Start {
     Starting
@@ -152,7 +156,10 @@ pub struct Exports {
 pub struct Updates { pub checks: bool = false, pub way: nz.app.api.Way = .Nuzky, pub note: Option<str> = .None }
 
 /// What of the state a change of which other parts follow.
-@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool }
+@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool, showing: Showing, tab: Option<Tab> }
+
+/// What the preview shows: the project's picture, or a picture in its place.
+@derive(Copy, Eq, Show) pub enum Showing { Timeline, Item, Version, Compared, Cover, Reels }
 
 /// Everything the interface knows: what the stores of the React app held. Screens read all of it; what only one screen
 /// needs is its own `State` in `screens`.
@@ -203,16 +210,30 @@ pub struct Editor {
     pub audio_tab: AudioTab = .Project
     /// The library opened over the preview from its rail, while the AI panel takes the library's room.
     pub library_open: bool = false
+    /// The AI panel takes the library's room, so the library opens over the preview from its rail.
+    pub library_folded: bool = false
     pub ratio_open: bool = false
     pub page: Page = .Home
     /// The launcher over the editor: recent projects, new ones and search.
     pub launcher_open: bool = false
     pub deliverable: Deliverable = .Video
     pub take: Take = .None
+    /// The voiceover panel in the library's place, while it is open, and what it makes.
+    pub voiceover: Option<Narration> = .None
+    /// Where on the timeline the take starts, and how much of it is recorded.
+    pub take_from_us: i64 = 0
+    pub take_us: i64 = 0
     /// The models an agent needs and Nuzky asks whether to download, at most one of a kind.
     pub questions: Vec<nz.app.model_question.ModelQuestion> = []
     /// The downloads the user agreed to for an agent.
     pub model_jobs: Vec<(nz.app.model_question.ModelKind, str)> = []
+    /// How far the bar at the foot of the library reaches up from it, over which toasts stand; 0 without one.
+    pub library_foot: f32 = 0.0
+    /// The language the AI translates the captions into, until its turn ends, and why it cannot now; the AI panel keeps both.
+    pub translating: Option<str> = .None
+    pub translate_blocked: Option<str> = .Some("Connect an AI in the AI panel to translate captions")
+    /// What the AI panel calls the chosen agent.
+    pub agent_name: str = "Claude Code"
     /// How many AI conversations are on screen; one asks for the face and person models instead of a dialog.
     pub ai_chats: u64 = 0
     pub settings: nz.ui.settings.Settings = nz.ui.settings.Settings {}
@@ -245,8 +266,18 @@ pub struct Editor {
     /// date.
     pub now_ms: i64 = 0
     pub window_full: bool = false
+    /// Whether the preview's own window fills its screen; the shell says so too.
+    pub preview_full: bool = false
+    /// The projects whose format the person picked, which their first screen recording leaves alone, by path.
+    pub formats_picked: Vec<str> = []
+    /// How many pixels of the screen a point of the window has; the shell keeps it up to date too.
+    pub pixels: f32 = 2.0
     /// The revision at which each clip, track and media item last changed, by id.
     pub changed: Map<str, u64> = Map.new()
+    /// Whether keys were used last rather than the pointer, so a control that goes hands the keyboard on.
+    pub by_keyboard: bool = false
+    /// Changes of one caption's look or place go to every caption of its track.
+    pub all_captions: bool = true
     /// Jobs whose failure a screen tells itself, so the frame does not.
     pub told: Vec<str> = []
     discarding: bool = false
@@ -259,7 +290,7 @@ pub struct Editor {
     inbox: std.VecDeque<Delivery> = std.VecDeque.new<Delivery>()
     offers: Vec<Step> = []
     gesture: u64 = 0
-    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false }
+    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false, showing: .Timeline, tab: .None }
     opened_from: u64 = 0
     opened_to: u64 = 0
     stopping: Vec<str> = []
@@ -270,6 +301,7 @@ pub struct Editor {
     rest_serial: u64 = 0
     peek: nz.ui.peek.Peek = nz.ui.peek.Peek {}
     context_waits: bool = false
+    paused_then: Vec<Msg> = []
     context_at_ms: i64 = 0
     was_full: bool = false
     opening: u64 = 0
@@ -330,16 +362,34 @@ pub enum News {
     Played
     Paused
     Selected
+    /// The voiceover panel opened, changed what it makes or closed (`Editor.voiceover`).
+    Voiceover
     RunBegan
     /// `discarded`: its changes were taken back.
     RunEnded { label: str, discarded: bool }
     EnteredEditor
     WentHome
+    /// Another tab of the library shows, or the library opened or closed.
+    Library
+    /// The preview shows something else: a media item, the cover, reels, a comparison, or the timeline again.
+    Shows(Showing)
     /// The window came to the front.
     Front
     Job(nz.app.api.JobEvent)
     /// Files dropped on the window.
     Dropped(Dropped)
+    /// Media went on the timeline as these clips, so a screen recording can zoom on its clicks.
+    Placed { clip_ids: Vec<str> }
+    /// Files the person added are in Media, so the plugins they turned on for that can run.
+    Imported { asset_ids: Vec<str> }
+    /// Video from YouTube was asked for.
+    OpenYoutube
+    /// Something asks for the AI panel, which opens: with a request for the person to send or change, or to translate the
+    /// captions at once.
+    AskAi { text: str }
+    TranslateWithAi { language: str }
+    /// The AI panel's agent has to stop.
+    StopAi
     /// Any other event of the shell the editor has no part in.
     Event(nz.app.api.Event)
 }
@@ -377,6 +427,10 @@ pub fn Editor.project(e: Editor) -> Option<view nz.model.Project> from { e } { i
 
 /// The open project's session, which every request that changes the project carries.
 pub fn Editor.epoch(e: Editor) -> Option<str> { if e.snap is .Some(s) { .Some(s.session_epoch.clone()) } else { .None } }
+
+/// The tab of the library in view, None while it is closed over its rail or the projects show.
+pub fn Editor.shown_tab(e: Editor) -> Option<Tab> { if e.page is .Editor && (!e.library_folded || e.library_open) { .Some(e.tab) } else { .None } }
+pub fn Editor.shows_tab(e: Editor, tab: Tab) -> bool { e.shown_tab() == .Some(tab) }
 
 /// How long the open project plays, 0 without one.
 pub fn Editor.duration_us(e: Editor) -> i64 { if e.snap is .Some(s) { s.project.duration_us() } else { 0 } }

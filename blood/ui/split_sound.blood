@@ -4,8 +4,6 @@ namespace nz.ui.split_sound
 
 /// The model is missing: for which clips, and what its download adds up to.
 pub struct Asking { pub clip_ids: Vec<str>, pub size_mb: u64 }
-/// What the last split did, offered for Undo while it is the newest step.
-pub struct Done { pub step: nz.ui.Step, pub text: str }
 
 pub struct State {
     /// The running split and the clips it was started for.
@@ -13,7 +11,8 @@ pub struct State {
     pub clip_ids: Vec<str> = []
     /// Asked in a dialog before anything starts.
     pub asking: Option<Asking> = .None
-    pub done: Option<Done> = .None
+    /// What the last split did, offered for Undo while it is the newest step.
+    pub done: Option<nz.ui.Done> = .None
     /// The clip on its new track, for the timeline to scroll down to.
     pub shown: Option<str> = .None
     /// Between a click and the job's id, when a second click would start another.
@@ -123,5 +122,5 @@ fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
     if out.get("clips") is .Some(clips) { if clips.as_list() is .Some(all) { if all.len() > 1 { if all[1].as_str() is .Some(id) { e.screens.split_sound.shown = .Some(id.to_owned()) } } } }
     let revision: u64 = if out.get("revision") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
     let step = e.step()
-    if step.revision == revision { e.screens.split_sound.done = .Some(Done { step: move step, text: DONE }) } else { e.cmds.toast(DONE, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    if step.revision == revision { e.screens.split_sound.done = .Some(nz.ui.Done { step: move step, text: DONE }) } else { e.cmds.toast(DONE, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
 }

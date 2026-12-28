@@ -8,6 +8,7 @@ pub fn Ui.scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, 
     let g = u.open_scroll(lay)
     if u.goes_in() { body(mut u) }
     let id = u.place().id
+    if !u.v.is_probe { u.frame.named.push((key.clone(), id)) }
     u.shut(move g)
     u.thumb(id, shown)
     u.shut(move outer)
@@ -255,20 +256,4 @@ pub fn Ui.shaded<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h:
         }
     }
     u.shut(move g)
-}
-
-/// A dashed line inside the edge of a box, as around the place of a first tile.
-pub fn Ui.dashed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, radius: f32, ink: Ink) {
-    let c = u.paint_ink(ink)
-    let st = ui.canvas.StrokeStyle { width: 1.0, ink: c, caps: ui.CAP_DASH, dash_period: 6.0 }
-    let (a, r) = (0.5f32, std.num.min<f32>(radius, std.num.min<f32>(w, h) * 0.5))
-    let quarter: f32 = 1.5707964
-    u.canvas(key, w, h) { mut p =>
-        p.line(ui.canvas.Pt.new(r, a), ui.canvas.Pt.new(w - r, a), st)
-        p.line(ui.canvas.Pt.new(w - a, r), ui.canvas.Pt.new(w - a, h - r), st)
-        p.line(ui.canvas.Pt.new(w - r, h - a), ui.canvas.Pt.new(r, h - a), st)
-        p.line(ui.canvas.Pt.new(a, h - r), ui.canvas.Pt.new(a, r), st)
-        let solid = ui.canvas.StrokeStyle { width: 1.0, ink: c }
-        for (x, y, from) in [(r, r, 2.0f32), (w - r, r, 3.0), (w - r, h - r, 0.0), (r, h - r, 1.0)] { p.arc(ui.canvas.Pt.new(x, y), r - a, from * quarter, (from + 1.0) * quarter, solid) }
-    }
 }

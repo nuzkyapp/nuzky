@@ -1,0 +1,113 @@
+/// Changing the canvas and placing its pictures for it: Reframe, which follows the face, and Layout's Fade and Stack.
+namespace nz.ui.reframe
+
+pub struct State {
+    pub job: Option<str> = .None
+    /// What the last reframe or layout did, offered for Undo while it is the newest step.
+    pub done: Option<nz.ui.Done> = .None
+    /// It was Fill, after which something else can be followed.
+    pub follows: bool = false
+    asked_at: u64 = 0
+}
+
+pub enum Msg {
+    /// Changes the canvas and places the selected pictures, or every one when none is selected or with `whole`, to follow the
+    /// face.
+    Reframe { width: u32, height: u32, whole: bool }
+    Send { width: u32, height: u32, whole: bool }
+    /// The same with a layout that shows a wide picture whole or twice.
+    LayOut { width: u32, height: u32, layout: nz.model.edit.Layout }
+    Place { width: u32, height: u32, layout: nz.model.edit.Layout }
+    Close
+    /// Boxes what to follow in this clip instead of the face.
+    Choose { clip_id: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Reframe(m)) }
+
+/// Why Reframe cannot start now, or None, in the ratio menu's words.
+pub fn blocker(e: nz.ui.Editor) -> Option<str> {
+    let pictures = false
+    if e.snap is .Some(s) { for t in s.project.tracks { if t.kind is .Video { for c in t.clips { if c.content is .Media(_) { pictures = true } } } } }
+    if !pictures { return .Some("Add a video to the timeline first") }
+    if e.screens.reframe.job is .Some(_) { return .Some("Already following the face") }
+    if e.screens.follow.job is .Some(_) { return .Some("Already following a clip. Stop it in the preview.") }
+    .None
+}
+
+priv fn busy(e: nz.ui.Editor) -> bool { e.screens.reframe.job is .Some(_) || e.screens.follow.job is .Some(_) }
+
+/// The clips it places: the selected pictures, None for every one.
+priv fn placed(e: nz.ui.Editor) -> Option<Vec<str>> {
+    let ids: Vec<str> = if e.snap is .Some(s) { nz.ui.framing.pictured_clips(s.project, e.selection) } else { [] }
+    if ids.is_empty() { .None } else { .Some(ids) }
+}
+
+priv fn clear(mut e: nz.ui.Editor) {
+    e.screens.reframe.done = .None
+    e.screens.follow.done = .None
+    e.screens.follow.picking = .None
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Reframe { width, height, whole } => if !e.locked() && !busy(e) { e.when_idle(me(.Send { width, height, whole })) }
+        .Send { width, height, whole } => {
+            clear(mut e)
+            e.ask_for(.StartReframe { width, height, clip_ids: if whole { .None } else { placed(e) }, expected_epoch: e.epoch() }, me(.Send { width, height, whole }))
+        }
+        .LayOut { width, height, layout } => if !e.locked() && !busy(e) { e.when_idle(me(.Place { width, height, layout })) }
+        .Place { width, height, layout } => {
+            clear(mut e)
+            e.screens.reframe.asked_at = e.step().revision
+            e.edit([.SetLayout { width, height, clip_ids: placed(e), layout }], nz.ui.Edit { then: .Some(me(.Place { width, height, layout })) })
+        }
+        .Close => { e.screens.reframe.done = .None; e.hand_keyboard("ratio") }
+        .Choose { clip_id } => { e.select([clip_id.clone()]); e.cmds.send(nz.ui.follow.me(.Start { clip_id })) }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Place { layout, .. } {
+        if answer is .Failed { .. } { return }
+        let step = e.step()
+        if step.revision == e.screens.reframe.asked_at { e.news("Nothing to change: the clips already have this layout."); return }
+        e.screens.reframe.follows = false
+        e.screens.reframe.done = .Some(nz.ui.Done { step, text: if layout is .Fade { "Layout: Fade" } else { "Layout: Stack" } })
+        return
+    }
+    match move answer {
+        .StartReframe(id) => {
+            e.screens.reframe.job = .Some(id.clone())
+            if e.ended(id) is .Some(j) { ended(mut e, j) }
+        }
+        .Failed { message } => e.error(message)
+        _ => ()
+    }
+}
+
+@derive(nz.serde.Serde) struct Out { followed: u64, centred: u64, revision: Option<u64>, session_epoch: Option<str> }
+
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    e.screens.reframe.job = .None
+    if j.status == "failed" {
+        let message = j.message ?? ""
+        e.say_error(if message.contains("VISION_UNAVAILABLE") { "Faces can't be found on this computer, so the clips were not reframed." } else { "Reframe failed: ${nz.ui.plain.text(message)}" })
+    }
+    if j.status != "done" { return }
+    let .Some(output) = j.output else { return }
+    let out = std.json.decode<Out>(output) catch { _ => return }
+    if out.revision is .None { e.news("Nothing to change: the clips already follow the face."); return }
+    let step = e.step()
+    if out.revision != .Some(step.revision) || out.session_epoch != .Some(step.epoch.clone()) { return }
+    e.screens.reframe.follows = true
+    e.screens.reframe.done = .Some(nz.ui.Done { step, text: nz.ui.framing.reframed_text(out.followed, out.centred) })
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => e.screens.reframe.job = .None
+        .Job(j) => if j.status != "running" && e.screens.reframe.job == .Some(j.id.clone()) { ended(mut e, j) }
+        _ => ()
+    }
+}

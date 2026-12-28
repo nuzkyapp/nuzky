@@ -1,0 +1,51 @@
+/// The capsule under the frame: the time, Play in the middle of the preview, and what the preview shows and how.
+namespace nz.ui.preview.transport
+
+/// The three parts of a transport, of which the middle one stands in the middle whatever the others hold.
+@derive(Copy, Eq) pub enum Part { Left, Middle, Right }
+
+/// The capsule, at most 744 px wide in a pane of `room`; `body` draws each part and is told how wide the pane is, as controls
+/// go when there is no room.
+@inline
+pub fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32, body: |mut nz.ui.kit.Ui<nz.ui.Msg>, Part, f32| -> ()) {
+    let w = std.num.max<f32>(0.0, std.num.min<f32>(744.0, room - 16.0))
+    let side = std.num.max<f32>(0.0, (w - 40.0) / 2.0)
+    u.row("transport", nz.ui.kit.Lay { w: .Px(w), h: .Px(44.0), radius: nz.ui.kit.ROUND, align: .Center, fill: nz.ui.kit.white(0.075), line: nz.ui.kit.white(0.06), shine: nz.ui.kit.white(0.05) }) { mut u =>
+        for part in [Part.Left, .Middle, .Right] {
+            let lay = match part {
+                .Left => nz.ui.kit.Lay { w: .Px(side), h: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 16.0, right: 8.0 } }
+                .Middle => nz.ui.kit.Lay { w: .Px(40.0), h: .Fill, align: .Center, justify: .Center }
+                .Right => nz.ui.kit.Lay { w: .Px(side), h: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 10.0, right: 8.0 } }
+            }
+            u.row(match part { .Left => "left", .Middle => "middle", .Right => "right" }, lay) { mut u => body(mut u, part, room) }
+        }
+    }
+}
+
+/// How the transport's own icons look: 18 px in a round 36 px button.
+pub fn icon(off: bool) -> nz.ui.kit.IconSpec { nz.ui.kit.IconSpec { round: true, off, size: 18.0, box: 36.0, ink: .Some(nz.ui.kit.FG) } }
+
+/// The same in a 32 px button, `accent` while on.
+pub fn small(on: Option<bool>, off: bool) -> nz.ui.kit.IconSpec { nz.ui.kit.IconSpec { on, round: true, off, size: 18.0, ink: .Some(nz.ui.kit.FG) } }
+
+/// The time, its hundredths quieter, and in a wide pane the length.
+pub fn time(mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: str, length: str, room: f32) {
+    let cut = now.len() - std.num.min(now.len(), 3)
+    u.row("time", h: .Px(19.0), align: .Baseline) { mut u =>
+        u.label("${now[0..cut]}", size: 15.0, weight: .Semibold, mono: true)
+        u.label("${now[cut..now.len()]}", size: 15.0, weight: .Medium, mono: true, ink: nz.ui.kit.MUTED)
+        if room > 620.0 {
+            u.shape("", w: .Px(10.0), h: .Px(1.0))
+            u.label("/ $length", size: 13.0, weight: .Medium, mono: true, ink: nz.ui.kit.MUTED)
+        }
+    }
+}
+
+/// Play or Pause, a light circle. `why` is said while it is off.
+pub fn play(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, playing: bool, name: str, why: str, off: bool, move msg: nz.ui.Msg) {
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { off: if off { .Some(if why == "" { name.clone() } else { why.clone() }) } else { .None }, tip: name.clone() }
+    let lay = nz.ui.kit.Lay { w: .Px(38.0), h: .Px(38.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.FG, dim: if off { 0.4 } else { 1.0 }, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: if off { 0.0 } else { 0.4 } } }
+    u.row("play-box", w: .Px(38.0), h: .Px(38.0), dim: lay.dim) { mut u =>
+        u.press(key, name, lay, move how, move msg) { mut u => u.sign(if playing { nz.ui.kit.Sign.Pause } else { .Play }, 16.0, nz.ui.kit.WELL) }
+    }
+}

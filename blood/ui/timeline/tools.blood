@@ -1,0 +1,177 @@
+/// The row of tools over the ruler: undo, the edits, Snap, and at its right the links, chapters, the voiceover and the zoom.
+namespace nz.ui.timeline
+
+/// What fits in the row: the names go first, then the zoom's slider, its magnifiers and the groups of the capsule from its
+/// end. While the AI's capsule takes its room, the quiet tools at the right go before.
+@derive(Copy) struct Fits { labels: bool, clip_tools: bool, edits: bool, snap: bool, slider: bool, zoom: bool, side: bool, right: bool, short: bool }
+
+/// The least room the edit tools keep.
+priv const TOOLS_MIN: f32 = 80.0
+priv const GAP_X: f32 = 6.0
+
+priv fn fits(row: f32, run: Option<(f32, f32)>, several: bool, cover: bool) -> Fits {
+    let running = run is .Some(_)
+    let f = Fits { labels: true, clip_tools: true, edits: true, snap: true, slider: !(row < 740.0 || running && row < 960.0), zoom: row >= 700.0, side: !(running && row < 1200.0), right: !(running && row < 800.0), short: false }
+    let icons: Vec<f32> = []
+    if !cover && f.side { icons = [32.0, 32.0, 32.0]; if !several { icons.push(32.0) } }
+    if f.zoom { icons.push(28.0); icons.push(28.0) }
+    if f.slider { icons.push(123.0) }
+    if f.side { icons.push(28.0) }
+    let right: f32 = 0.0
+    if f.right && icons.len() > 0 { right = GAP_X + (icons.len() - 1).to_f32() * 4.0; for w in icons { right += w } }
+    let edit = row - right
+    if run is .Some((full, short)) {
+        f.short = full > row - TOOLS_MIN - GAP_X - right
+        edit -= GAP_X + (if f.short { short } else { full })
+    }
+    edit = larger(TOOLS_MIN, edit)
+    f.labels = edit >= 680.0
+    f.clip_tools = edit >= 472.0
+    f.edits = edit >= 342.0
+    f.snap = edit >= 134.0
+    f
+}
+
+/// A button of the capsule: an icon, with its name beside it where there is room. `off`: it says why in `name`.
+priv fn tool(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, icon: nz.ui.kit.Icon, label: str, off: bool, on: bool, toggles: bool, w: f32, move msg: nz.ui.Msg) {
+    let locked = u.locked_by() is .Some(_)
+    let rest = off || locked
+    let over = u.v.hover_within(u.child_id(key))
+    let named = label != ""
+    let look = nz.ui.kit.Type { size: 13.0, weight: .Medium, ink: if over && !rest { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.9) } }
+    let wide = if named { std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0 + 43.0 } else { w }
+    let fill = if on { nz.ui.kit.ACCENT.fade(0.18) } else if over { nz.ui.kit.white(if rest { 0.2 } else { 0.08 }) } else { nz.ui.kit.CLEAR }
+    let ink = if on { nz.ui.kit.ACCENT_LIGHT } else if rest { nz.ui.kit.MUTED } else if over { nz.ui.kit.FG } else if named { nz.ui.kit.FG.fade(0.8) } else { nz.ui.kit.MUTED }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { off: if off { .Some(name.clone()) } else { .None }, tip: name.clone(), on: if toggles { .Some(on) } else { .None } }
+    u.dimmed(rest)
+    u.press(key, name, nz.ui.kit.Lay { w: .Px(wide), h: .Px(28.0), radius: nz.ui.kit.ROUND, fill, line: if on { nz.ui.kit.ACCENT.fade(0.35) } else { nz.ui.kit.CLEAR }, gap: 7.0, align: .Center, justify: .Center }, move how, move msg) { mut u =>
+        u.icon(icon, size: 16.0, ink: ink)
+        if named { u.words(label, look) }
+    }
+    u.undim(rest)
+}
+
+priv fn divider(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.row("", pad: nz.ui.kit.pad(4.0, 0.0)) { mut u => u.shape("", w: .Px(1.0), h: .Px(18.0), fill: nz.ui.kit.white(0.08)) } }
+
+/// Undo or Redo. Resting the pointer on it, or reaching it with the keyboard, shows on the lanes what the step would do.
+priv fn step_button(e: nz.ui.Editor, redo: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.timeline
+    let can = e.snap is .Some(snap) && (if redo { snap.can_redo } else { snap.can_undo })
+    let word = if redo { "Redo" } else { "Undo" }
+    let key = if redo { "redo" } else { "undo" }
+    let name = if held_back(e) { "$word is available when the AI is done" } else if !can { "Nothing to ${std.text.lower(word)}" } else { e.keys.with(word, if redo { .Redo } else { .Undo }) }
+    tool(mut u, key, if s.peek is .Some(k) && k.redo == redo { "" } else { name }, if redo { nz.ui.icons.REDO_2 } else { nz.ui.icons.UNDO_2 }, "", !can, false, false, 32.0, me(.Step { redo }))
+    u.on_rest(s.peek_over == .Some(redo), me(.PeekOver { redo: .Some(redo) }), me(.PeekOver { redo: .None }))
+    let focused = u.has_focus(key)
+    if focused != (s.peek_focus == .Some(redo)) { u.tell(me(.PeekFocus { redo: if focused { .Some(redo) } else { .None } })) }
+}
+
+priv fn why_or(e: nz.ui.Editor, word: str, why: Option<str>, name: str) -> str { if held_back(e) { "$word: the AI is editing" } else if why is .Some(text) { "$word: $text" } else { name.clone() } }
+
+/// The selected clips whose sound can be detached, and what the button says.
+fn detach_offer(p: nz.model.Project, selection: [str]) -> (Vec<str>, str) {
+    let ids: Vec<str> = []
+    let picked: Vec<str> = []
+    let why = ""
+    for id in selection {
+        let .Some(c) = p.clip(id) else { continue }
+        picked.push(id.clone())
+        if nz.ui.project.detach_blocker(p, c) is .Some(text) { why = text } else { ids.push(id.clone()) }
+    }
+    let n = ids.len()
+    let says = if n == 1 { "Detach audio" } else if n > 1 { "Detach audio of $n clips" } else if picked.len() == 1 { "Detach audio: ${std.text.lower(why)}" } else if picked.len() > 1 { "Detach audio: none of the selected clips has sound to detach" } else { "Detach audio: select a video first" }
+    (ids, says)
+}
+
+priv fn edit_tools(e: nz.ui.Editor, p: nz.model.Project, f: Fits, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let lock = lock_of(e)
+    let locked = lock is .Some(_)
+    let split = nz.ui.project.split_blocker(p, e.selection, e.time_us)
+    let freeze = nz.ui.freeze_blocker(p, nz.ui.freeze_target(p, e.selection, e.time_us), e.time_us)
+    let none = e.selection.is_empty()
+    u.locked("tools-lock", lock, w: .Hug) { mut u =>
+        u.row("timeline-tools", h: .Px(36.0), gap: 4.0, pad: nz.ui.kit.Edges { left: 8.0, right: 4.0 }, align: .Center, radius: nz.ui.kit.ROUND, fill: nz.ui.kit.white(if locked { 0.016 } else { 0.045 }), line: nz.ui.kit.white(if locked { 0.025 } else { 0.07 })) { mut u =>
+            step_button(e, false, mut u)
+            step_button(e, true, mut u)
+            if f.edits {
+                divider(mut u)
+                tool(mut u, "split", why_or(e, "Split", split, e.keys.with("Split at playhead", .Split)), nz.ui.icons.SCISSORS, if f.labels { "Split" } else { "" }, split is .Some(_), false, false, 35.0, .Do(.Split))
+                tool(mut u, "trim-left", why_or(e, "Trim left", split, e.keys.with("Trim left of playhead", .DeleteLeft)), nz.ui.icons.PANEL_LEFT_CLOSE, if f.labels { "Trim left" } else { "" }, split is .Some(_), false, false, 35.0, .Do(.DeleteSide { side: .Left }))
+                tool(mut u, "trim-right", why_or(e, "Trim right", split, e.keys.with("Trim right of playhead", .DeleteRight)), nz.ui.icons.PANEL_RIGHT_CLOSE, if f.labels { "Trim right" } else { "" }, split is .Some(_), false, false, 35.0, .Do(.DeleteSide { side: .Right }))
+                tool(mut u, "freeze", why_or(e, "Freeze frame", freeze, e.keys.with("Freeze frame", .Freeze)), nz.ui.icons.SNOWFLAKE, "", freeze is .Some(_), false, false, 35.0, .Do(.Freeze { clip_id: .None }))
+                let nothing = none && e.cut is .None
+                tool(mut u, "delete", why_or(e, "Delete", if nothing { .Some("select a clip first") } else { .None }, e.keys.with(if e.cut is .Some(_) { "Delete transition" } else { "Delete selection" }, .Delete)), nz.ui.icons.TRASH_2, "", nothing, false, false, 35.0, .Do(.Delete))
+            }
+            if f.clip_tools {
+                divider(mut u)
+                tool(mut u, "duplicate", why_or(e, "Duplicate", if none { .Some("select a clip first") } else { .None }, e.keys.with("Duplicate", .Duplicate)), nz.ui.icons.COPY, "", none, false, false, 35.0, .Do(.Duplicate))
+                let (ids, says) = detach_offer(p, e.selection)
+                tool(mut u, "detach-audio", if locked { "Detach audio: the AI is editing" } else { says }, nz.ui.icons.MUSIC_2, "", ids.is_empty(), false, false, 35.0, .Do(.DetachAudio { clip_ids: ids.clone() }))
+                let replace = nz.ui.replace_blocker(p, e.selection)
+                let why: Option<str> = if replace is .Some(text) { .Some(std.text.lower(text)) } else { .None }
+                tool(mut u, "replace-media", why_or(e, "Replace media", why, "Replace media…"), nz.ui.icons.ROTATE_CW, "", replace is .Some(_), false, false, 35.0, me(.Replace { clip_id: if none { "" } else { e.selection[0].clone() } }))
+            }
+            if f.snap {
+                divider(mut u)
+                let on = e.screens.timeline.snapping
+                tool(mut u, "snap", if on { "Snapping on" } else { "Snapping off" }, nz.ui.icons.MAGNET, if f.labels { "Snap" } else { "" }, false, on, true, 35.0, me(.Snapping))
+            }
+        }
+    }
+}
+
+/// The highest zoom, and the slider's step, on a scale where each step zooms by the same share.
+priv const MAX_ZOOM: f64 = 600.0
+
+/// The widest zoom the slider starts at as a power, so that equal steps look equal.
+priv fn zoom_place(zoom: f64) -> f64 { std.f64.ln(zoom / nz.ui.project.MIN_ZOOM) }
+
+/// A quiet round icon at the right of the row, lit while the panel it opens is open.
+priv fn side(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, icon: nz.ui.kit.Icon, off: bool, on: Option<bool>, lit: bool, box: f32, size: f32, move msg: nz.ui.Msg) {
+    if lit {
+        let how = nz.ui.kit.Hit<nz.ui.Msg> { off: if off { .Some(name.clone()) } else { .None }, tip: name.clone(), on }
+        u.dimmed(off)
+        u.press(key, name, nz.ui.kit.Lay { w: .Px(box), h: .Px(box), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.ACCENT.fade(0.18), line: nz.ui.kit.ACCENT.fade(0.35), align: .Center, justify: .Center }, move how, move msg) { mut u => u.icon(icon, size: size, ink: nz.ui.kit.ACCENT_LIGHT) }
+        u.undim(off)
+    } else { u.icon_button(key, name, icon, move msg, round: true, quiet: true, off: off, size: size, box: box, on: if on == .Some(true) { .None } else { .None }) }
+}
+
+priv fn right_tools(e: nz.ui.Editor, p: nz.model.Project, f: Fits, cover: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let locked = held_back(e)
+    u.row("side-tools", gap: 4.0, align: .Center) { mut u =>
+        if !cover && f.side {
+            let linked = !p.unlinked
+            let name = if locked { "${if linked { "Unlink tracks" } else { "Link tracks" }}: the AI is editing" } else if linked { "Tracks linked: main-track trims and deletes move the other tracks too" } else { "Tracks unlinked: main-track trims and deletes leave the other tracks in place" }
+            side(mut u, "track-link", name, if linked { nz.ui.icons.LINK_2 } else { nz.ui.icons.LINK_2_OFF }, locked, .Some(linked), false, 32.0, 16.0, .Do(.LinkTracks))
+            new_timeline_button(e, mut u)
+            let busy = !(e.take is .None)
+            let open = e.voiceover is .Some(_)
+            let chapters = e.screens.chapters.open && e.tab is .Transcript && !open
+            side(mut u, "chapters-button", if busy { "Chapters for YouTube: ${nz.ui.chapters.blocked(e) ?? ""}" } else { "Chapters for YouTube" }, nz.ui.icons.LIST_VIDEO, busy, .Some(chapters), chapters, 32.0, 16.0, if chapters { nz.ui.chapters.me(.Close) } else { nz.ui.chapters.me(.Open { focus: .None }) })
+            side(mut u, "voiceover-button", if open { "Close voiceover" } else if locked { "Voiceover: the AI is editing" } else { "Voiceover: record it or have text read aloud" }, nz.ui.icons.MIC, if open { busy } else { locked }, .Some(open), open, 32.0, 16.0, me(.Voiceover))
+        }
+        if f.zoom { side(mut u, "zoom-out", e.keys.with("Zoom out", .ZoomOut), nz.ui.icons.ZOOM_OUT, false, .None, false, 28.0, 17.0, me(.ZoomTo { zoom: e.zoom / 1.3 })) }
+        if f.slider {
+            u.row("", pad: nz.ui.kit.pad(2.0, 0.0)) { mut u =>
+                u.range("timeline-zoom", "Timeline zoom", zoom_place(e.zoom), nz.ui.kit.Range { min: 0.0, max: zoom_place(MAX_ZOOM), step: 0.01 }, nz.ui.kit.RangeLook { w: .Px(119.0), zoom: true, says: "${whole(e.zoom)} pixels per second" }, { v => me(.ZoomTo { zoom: nz.ui.project.MIN_ZOOM * std.f64.exp(v) }) })
+            }
+        }
+        if f.zoom { side(mut u, "zoom-in", e.keys.with("Zoom in", .ZoomIn), nz.ui.icons.ZOOM_IN, false, .None, false, 28.0, 17.0, me(.ZoomTo { zoom: e.zoom * 1.3 })) }
+        if f.side { side(mut u, "fit", "Fit timeline to view", nz.ui.icons.UNFOLD_HORIZONTAL, nz.ui.project.content_end(p) == 0, .None, false, 28.0, 16.0, me(.Fit)) }
+    }
+}
+
+fn tools(e: nz.ui.Editor, p: nz.model.Project, w: f32, compact: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let cover = e.deliverable is .Cover
+    let several = e.snap is .Some(s) && s.timelines.len() > 1
+    let run: Option<(f32, f32)> = if e.lock_shown && e.ai_run is .Some(_) { .Some(nz.ui.run_capsule.widths(e, mut u)) } else { .None }
+    let f = fits(w - 24.0, run, several, cover)
+    u.row("timeline-toolbar", w: .Fill, h: .Px(if compact { 43.0 } else { 55.0 }), gap: GAP_X, pad: nz.ui.kit.Edges { left: 12.0, right: 12.0, top: 1.0 }, align: .Center) { mut u =>
+        u.row("edit", w: .Fill, min_w: if cover { 0.0 } else { TOOLS_MIN }) { mut u =>
+            if cover { u.row("", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0 }) { mut u => u.label(if e.screens.timeline.cover_from_image { "Moving the playhead keeps the image; Use frame takes this frame." } else { "Click or drag on the timeline to choose the cover's frame." }, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut) } }
+            else { edit_tools(e, p, f, mut u) }
+        }
+        if run is .Some(_) { nz.ui.run_capsule.draw(e, 36.0, f.short, mut u) }
+        if f.right { right_tools(e, p, f, cover, mut u) }
+    }
+}

@@ -74,6 +74,12 @@ pub struct PopoverSpec {
     /// Opaque like a dialog, for one that lies over text.
     pub solid: bool = false
     pub focus: str = ""
+    /// Over the anchor, growing upwards, for a control at the foot of a pane.
+    pub above: bool = false
+    /// Its middle over or under the anchor's.
+    pub center: bool = false
+    /// Its controls are the items of a menu.
+    pub menu: bool = false
 }
 
 /// A box of controls under the control `anchor` (its key), as the quality popover: call it at the end of the window's
@@ -106,14 +112,14 @@ fn Ui.open_popover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let (left, top, right, bottom) = (own.x, own.y, own.x + own.w, own.y + own.h)
     u.v.on_input { move e => if e.x >= left && e.x < right && e.y >= top && e.y < bottom { ui.Reply<Act<M>>.Pass } else { match e.kind { .Down { .. } => .Send(.Say { msg: away.clone() }), _ => .Pass } } }
     u.v.key(.Escape, ui.Mods {}, .Say { msg: move close })
-    let at_x = if spec.end { from.x + from.w - spec.w } else { from.x }
+    let at_x = if spec.center { from.x + (from.w - spec.w) * 0.5 } else if spec.end { from.x + from.w - spec.w } else { from.x }
     at_x = std.num.max<f32>(8.0, std.num.min<f32>(at_x, u.mem.w - spec.w - 8.0))
     let at_y = from.y + from.h + spec.gap
     if spec.h is .Some(h) && at_y + h > u.mem.h - 8.0 { at_y = std.num.max<f32>(8.0, from.y - spec.gap - h) }
-    let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at_x, top: at_y, right: 0.0, bottom: 0.0 } })
+    let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, justify: if spec.above { ui.Justify.End } else { ui.Justify.Start }, pad: ui.Insets { left: at_x, top: if spec.above { 0.0 } else { at_y }, right: 0.0, bottom: if spec.above { u.mem.h - from.y + spec.gap } else { 0.0 } } })
     let lay = Lay { w: .Px(spec.w), h: if spec.h is .Some(h) { Len.Px(h) } else { .Hug }, radius: spec.radius, pad: spec.pad, clip: spec.h is .Some(_) }
     let g = u.open(.Col, key, if spec.solid { lay.solid() } else { lay.overlay() })
-    let at = u.see(Seen { id: u.place().id, key: key.clone(), role: .Dialog, name: name.clone() })
+    let at = u.see(Seen { id: u.place().id, key: key.clone(), role: if spec.menu { .Menu } else { .Dialog }, name: name.clone() })
     if at is .Some(_) { u.places[u.places.len() - 1].seen = at }
     (move scrim, move middle, move g)
 }
