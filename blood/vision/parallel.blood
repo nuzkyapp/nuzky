@@ -1,0 +1,100 @@
+/// Work on many moments at once, by a few workers that each keep a renderer and models of their own. A closure that was
+/// passed on cannot go to another thread, so whoever has work starts the workers itself:
+///
+/// ```blood
+/// let w = Workers.new(times.len())
+/// let parts = scope {
+///     let working = fork { w.finish(std.tasks.run_workers<Result<Vec<Look>, nz.engine.Error>>(w.parts, { k => w.note(try looks(w, k, times, cancel)) })) }
+///     w.watch({ share => progress(share) })
+///     working.join_ok()
+/// }
+/// Workers.close(move w)
+/// joined(parts)?
+/// ```
+namespace nz.vision.parallel
+
+/// How often the thread that waits reports how far the workers are.
+priv const TELL_EVERY_NS: u64 = 50_000_000
+
+/// `count` moments in contiguous runs, one for each of `parts` workers.
+struct Workers {
+    count: u64
+    parts: u64
+    priv run: u64
+    priv done: std.sync.Atomic<u64>
+    priv failed: std.sync.Atomic<bool>
+    priv finished: std.sync.WaitFlag
+}
+
+/// One worker for every four cores, at most four. A decoder already uses four threads.
+fn Workers.new(count: u64) -> Workers needs { nz.ff.Ff } {
+    let most = std.num.clamp(nz.ff.processors().to_u64() / 4, 1, 4)
+    Workers.of(count, std.num.max((count + most - 1) / most, 1))
+}
+
+/// Two workers that share `count` moments among themselves.
+fn Workers.two(count: u64) -> Workers { Workers.of(count, (count + 1) / 2) }
+
+priv fn Workers.of(count: u64, run: u64) -> Workers {
+    Workers {
+        count, parts: (count + run - 1) / run, run, done: std.sync.Atomic.new<u64>(0), failed: std.sync.Atomic.new<bool>(false),
+        finished: std.sync.WaitFlag.new(),
+    }
+}
+
+fn Workers.close(move w: Workers) {
+    let Workers { finished, .. } = move w
+    std.sync.WaitFlag.close(move finished)
+}
+
+/// The run of the worker `k`: its first moment and the one after its last.
+fn Workers.range(w: Workers, k: u64) -> (u64, u64) { (k * w.run, std.num.min((k + 1) * w.run, w.count)) }
+
+/// Asked before each moment: the first failure stops every worker.
+fn Workers.go_on(w: Workers, cancel: std.sync.Atomic<bool>) fails { nz.engine.Error } {
+    nz.vision.net.check_cancel(cancel)?
+    if w.failed.load(.Relaxed) { fail nz.engine.Error.new("CANCELLED: another worker failed") }
+}
+
+/// Called after each moment.
+fn Workers.did_one(w: Workers) { let _ = w.done.fetch_add(1, .Relaxed) }
+
+/// What a worker answers goes through here, so the others hear of a failure.
+fn Workers.note<O>(w: Workers, move answer: Result<Vec<O>, nz.engine.Error>) -> Result<Vec<O>, nz.engine.Error> {
+    if answer is .Err(_) { w.failed.store(true, .Relaxed) }
+    answer
+}
+
+/// What all workers answered goes through here, so `watch` ends.
+fn Workers.finish<O>(w: Workers, move all: Vec<Result<Vec<O>, nz.engine.Error>>) -> Vec<Result<Vec<O>, nz.engine.Error>> {
+    w.finished.notify_all()
+    all
+}
+
+/// Reports the share done until the workers finish.
+fn Workers.watch(w: Workers, progress: (f32) -> ()) {
+    while !w.finished.is_set() {
+        progress(w.done.load(.Relaxed).to_f32() / std.num.max(w.count, 1).to_f32())
+        let _ = w.finished.wait_timeout(TELL_EVERY_NS)
+    }
+}
+
+/// What the workers found, in order.
+fn joined<O>(move parts: Vec<Result<Vec<O>, nz.engine.Error>>) -> Vec<O> fails { nz.engine.Error } {
+    let all: Vec<O> = []
+    let first: Option<nz.engine.Error> = .None
+    for part in move parts {
+        match move part {
+            .Ok(found) => std.Vec.append_move(mut all, move found)
+            // The worker that failed first explains it; the others only stopped because of it.
+            .Err(e) => {
+                let better = match first { .None => true, .Some(f) => is_cancelled(f) && !is_cancelled(e) }
+                if better { first = .Some(move e) }
+            }
+        }
+    }
+    if first is .Some(e) { fail e.clone() }
+    all
+}
+
+priv fn is_cancelled(e: nz.engine.Error) -> bool { e.full().starts_with("CANCELLED") }

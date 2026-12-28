@@ -1,0 +1,99 @@
+namespace nz.vision.covered
+
+priv fn sample(rect: nz.vision.frame.Box, faces: Vec<nz.vision.frame.Box>) -> Vec<Sample> { [Sample { t: 0, parts: [Part { rect, moving: false }], faces: faces.clone(), others: [] }] }
+
+priv fn at(x: f32, y: f32, w: f32, h: f32) -> nz.vision.frame.Box { .{ x, y, w, h } }
+
+test "a_caption_over_the_mouth_moves_the_shortest_way_clear_of_it_and_stays_in_the_safe_area" {
+    let project = nz.model.Project.new("covered")
+    let area = free_area(project)
+    // A 1080 × 1920 reel: eyes to mouth from 850 to 1250 px, a caption 120 px tall across the middle at 1190.
+    let face = at(380.0, 850.0, 320.0, 400.0)
+    let caption = at(180.0, 1190.0, 720.0, 120.0)
+    let d = place(sample(caption, [face]), area, true, project) ?? [9.0, 9.0]
+    std.test.assert_msg(d[0] == 0.0, "a caption only moves up or down: ${d[0]}")
+    let moved = shifted(caption, d)
+    std.test.assert_msg(!overlap(moved, face) && moved.y >= face.y + face.h + GAP * 1920.0, "$moved")
+    std.test.assert_msg(moved.y + moved.h <= area.y + area.h, "below the buttons: $moved")
+    // With the space below the face taken, it goes above it, under the top of the safe area.
+    let low = at(380.0, 1000.0, 320.0, 400.0)
+    let above = shifted(caption, place(sample(caption, [low]), area, true, project) ?? [0.0, 0.0])
+    std.test.assert_msg(above.y + above.h <= low.y && above.y >= area.y, "$above")
+    // A face filling the whole safe area leaves no place, and a text wider than it has none either.
+    assert place(sample(caption, [area]), area, true, project) is .None
+    assert place(sample(at(90.0, 1190.0, 900.0, 120.0), [face]), area, true, project) is .None
+}
+
+/// Applies an edit written as JSON and answers the clip it made.
+priv fn add(mut p: nz.model.Project, edit: str) -> str needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error, std.json.Bad } {
+    let made = p.apply(std.json.decode<nz.model.edit.EditCmd>(edit)?)?
+    made.select[0].clone()
+}
+
+priv fn text_at(start: i64, text: str) -> str {
+    "{\"type\": \"addText\", \"startUs\": $start, \"text\": \"$text\", \"style\": ${std.json.encode(nz.model.edit.caption_presets()[0].style)}}"
+}
+
+priv fn label_at(mut p: nz.model.Project, start: i64, y: f32) -> str needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error, std.json.Bad } {
+    let id = add(mut p, text_at(start, "A label"))?
+    let _ = p.apply(nz.vision.reframe.update(id, nz.model.Transform { y, ..std.Default.default() }))?
+    id
+}
+
+test "everything_over_the_picture_takes_its_place_and_says_what_it_lies_on" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.graphics.Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let project = nz.model.Project.new("over")
+        let title = add(mut project, text_at(0, "The spotlight effect"))?
+        let other = add(mut project, text_at(1_000_000, "Another one"))?
+        let later = add(mut project, text_at(20_000_000, "Much later"))?
+        let plate = add(mut project, "{\"type\": \"addGraphic\", \"startUs\": 40000000, \"durationUs\": 4000000, \"scene\": {\"name\": \"Plate\", \"artboard\": {\"anchor\": \"top\"}, \"root\": {\"type\": \"box\", \"fill\": \"#202020\", \"padding\": 40, \"w\": 600, \"h\": 200}}}")?
+        let text = nz.engine.render.text_renderer()
+        defer nz.text.TextRenderer.close(move text)
+        let first = project.clone()
+        let overlays = Overlays.of(first, mut text)
+        let said = overlays.collisions([title.clone()], mut text)
+        std.test.assert_msg(said.len() == 1 && said[0].said.contains("\"Another one\"") && said[0].on == other, "$said")
+        std.test.assert_msg(overlays.collisions([title.clone(), other.clone()], mut text).len() == 1, "each pair once")
+        std.test.assert_msg(overlays.collisions([later.clone()], mut text).is_empty(), "nothing else shows then")
+        let placed = overlays.placed(mut text)
+        let on_plate = placed[placed.find_index({ p => p.0.clip == plate }) ?? 0].1
+        std.test.assert_msg(on_plate.w > 700.0 && on_plate.h > 200.0 && on_plate.y > 100.0, "$on_plate")
+        let bounds = nz.engine.render.layer_bounds(first, 41_000_000, mut text)
+        assert overlays.at(41_000_000, bounds).len() == 1
+        // A title on the plate is its label; one that hangs over its edge is not.
+        let height = project.canvas.height.to_f32()
+        let label = label_at(mut project, 41_000_000, (on_plate.y + on_plate.h / 2.0) / height - 0.5)?
+        let second = project.clone()
+        std.test.assert_msg(Overlays.of(second, mut text).collisions([label.clone()], mut text).is_empty(), "a label on purpose")
+        let edge = label_at(mut project, 43_200_000, (on_plate.y + on_plate.h) / height - 0.5)?
+        let third = project.clone()
+        let on = Overlays.of(third, mut text).collisions([edge.clone()], mut text)
+        std.test.assert_msg(on.len() == 2 && on[0].on == plate && on[1].on == label, "half off the plate, and over its label: $on")
+        let set = add(mut project, "{\"type\": \"addGraphic\", \"startUs\": 60000000, \"durationUs\": 4000000, \"scene\": {\"name\": \"Set\", \"three\": {\"view\": [0.0, 0.0, 1.0, 0.42], \"background\": \"#101018\", \"objects\": [{\"type\": \"sphere\", \"color\": \"#ff5040\"}]}}}")?
+        let last = Overlays.of(project, mut text).placed(mut text)
+        let drawn = last[last.find_index({ p => p.0.clip == set }) ?? 0].1.whole()
+        std.test.assert_msg(drawn == .{ x: 0, y: 0, w: 1080, h: 806 }, "a 3D scene takes the part it is drawn in: $drawn")
+    }
+}
+
+priv fn transform_in(edits: Vec<nz.model.edit.EditCmd>) -> nz.model.Transform {
+    if edits[0] is .UpdateClip { transform: .Some(t), .. } { t.clone() } else { nz.model.Transform { x: 9.0, ..std.Default.default() } }
+}
+
+test "moving_shifts_the_transform_or_every_keyframe" {
+    let plain: nz.model.Transform = std.Default.default()
+    let style = nz.model.edit.caption_presets()[0].style.clone()
+    let clip = nz.model.Clip.new("c", 0, 1_000_000, .Text(.{ text: "hi", style, transform: .{ y: 0.15, ..plain.clone() }, words: [] }))
+    assert (transform_in(moved(clip, [0.0, 0.1])).y - 0.25).abs() < 1e-6
+    clip.keyframes = [
+        .{ t_us: 0, transform: .{ y: 0.0, ..plain.clone() }, ease: .Linear }, .{ t_us: 500_000, transform: .{ y: 0.2, ..plain.clone() }, ease: .Linear },
+    ]
+    let edits = moved(clip, [0.05, -0.1])
+    let .SetKeyframes { keyframes, .. } = edits[0] else { fail nz.engine.Error.new("no keyframes") }
+    assert (keyframes[0].transform.y + 0.1).abs() < 1e-6 && (keyframes[1].transform.y - 0.1).abs() < 1e-6
+    assert keyframes[0].transform.x == 0.05 && keyframes[1].transform.x == 0.05
+    let scene = nz.serde.parse("{\"root\": {\"type\": \"text\", \"text\": \"hi\"}}")?
+    let graphic = nz.model.Clip.new("g", 0, 1_000_000, .Graphic(.{ scene, values: nz.serde.Sorted.new<nz.model.GraphicValue>(), cues: [], scene_us: 1_000_000, transform: .{ x: 0.2, ..plain.clone() } }))
+    let shifted = transform_in(moved(graphic, [0.0, 0.1]))
+    assert (shifted.x - 0.2).abs() < 1e-6 && (shifted.y - 0.1).abs() < 1e-6
+}

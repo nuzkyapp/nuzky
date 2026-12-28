@@ -1,0 +1,179 @@
+namespace nz.vision.follow
+
+/// Brightness of a frame, row by row, 0 to 1.
+struct Gray { width: u64, height: u64, px: Vec<f32> }
+
+fn Gray.new(frame: nz.vision.frame.Frame) -> Gray { Gray { width: frame.width.to_u64(), height: frame.height.to_u64(), px: frame.luma() } }
+
+/// A sample's two neighbours along a side and how far it lies between them.
+@derive(Copy) priv struct Near { a: u64, b: u64, part: f32 }
+
+/// Where samples spaced `cell` pixels apart from `origin` on lie along a side; past the edge the edge goes on.
+priv fn near(origin: f32, cell: f32, count: u64, side: u64) -> Vec<Near> {
+    let out = Vec.with_capacity<Near>(count)
+    for i in 0..count {
+        let at = (origin + i.to_f32() * cell - 0.5).clamp(0.0, (side - 1).to_f32())
+        let low = std.f32.floor(at)
+        out.push(Near { a: low.to_u64(), b: std.num.min(low.to_u64() + 1, side - 1), part: at - low })
+    }
+    out
+}
+
+/// `cols`×`rows` samples spaced `cell` pixels apart, the first at `origin`, between the pixels around each.
+priv fn Gray.grid(g: Gray, origin: [f32; 2], cell: [f32; 2], cols: u64, rows: u64) -> Vec<f32> {
+    let (across, down) = (near(origin[0], cell[0], cols, g.width), near(origin[1], cell[1], rows, g.height))
+    let out = Vec.with_capacity<f32>(cols * rows)
+    for y in down {
+        let (upper, lower): ([f32], [f32]) = (g.px.view_of()[y.a * g.width..(y.a + 1) * g.width], g.px.view_of()[y.b * g.width..(y.b + 1) * g.width])
+        for x in across {
+            let top = upper[x.a] + (upper[x.b] - upper[x.a]) * x.part
+            let bottom = lower[x.a] + (lower[x.b] - lower[x.a]) * x.part
+            out.push(top + (bottom - top) * y.part)
+        }
+    }
+    out
+}
+
+/// A match at least this alike is the thing.
+priv const FOUND: f32 = 0.5
+/// A match this alike also teaches the tracker how the thing looks now, so it follows a turn or a change of light.
+priv const LEARN: f32 = 0.75
+priv const LEARN_RATE: f32 = 0.1
+/// Sizes tried against the last one, so a thing coming closer stays matched.
+priv const SCALES: [f32; 3] = [0.95, 1.0, 1.05]
+
+/// The thing being followed: how its patch looks and where it was last.
+struct Tracker {
+    /// Brightness of the patch, less its mean, at unit length, `cols`×`rows`.
+    look: Vec<f32>
+    cols: u64
+    rows: u64
+    centre: [f32; 2]
+    size: [f32; 2]
+    first: [f32; 2]
+    /// How far it moved in the last look, expected again.
+    step: [f32; 2]
+    /// How far around the expected place it is looked for, in its own sizes; wider while it is lost.
+    reach: f32
+}
+
+fn Tracker.new(frame: Gray, at: nz.vision.frame.Box) -> Tracker {
+    let k = PATCH / std.f32.max(at.w, at.h)
+    let (cols, rows) = (std.num.max(std.f32.round(at.w * k).to_u64(), 4), std.num.max(std.f32.round(at.h * k).to_u64(), 4))
+    let tracker = Tracker { look: [], cols, rows, centre: [at.x + at.w / 2.0, at.y + at.h / 2.0], size: [at.w, at.h], first: [at.w, at.h], step: [0.0, 0.0], reach: 1.0 }
+    tracker.look = normalised(tracker.patch(frame))
+    tracker
+}
+
+/// The patch of `frame` where the thing is now, sampled as the look is.
+priv fn Tracker.patch(t: Tracker, frame: Gray) -> Vec<f32> {
+    let cell: [f32; 2] = [t.size[0] / t.cols.to_f32(), t.size[1] / t.rows.to_f32()]
+    frame.grid([t.centre[0] - t.size[0] / 2.0 + cell[0] / 2.0, t.centre[1] - t.size[1] / 2.0 + cell[1] / 2.0], cell, t.cols, t.rows)
+}
+
+/// Where the thing is in `frame`, in pixels, or `.None` when nothing there looks enough like it.
+fn Tracker.next(mut t: Tracker, frame: Gray) -> Option<[f32; 2]> {
+    let guess: [f32; 2] = [t.centre[0] + t.step[0], t.centre[1] + t.step[1]]
+    let (best, at, by): (f32, [f32; 2], f32) = (std.f32.MIN, guess, 1.0)
+    for scale in SCALES {
+        let size: [f32; 2] = [t.size[0] * scale, t.size[1] * scale]
+        let cell: [f32; 2] = [size[0] / t.cols.to_f32(), size[1] / t.rows.to_f32()]
+        let reach = std.f32.max(t.reach * std.f32.max(size[0], size[1]), 4.0)
+        let (dx, dy) = (std.f32.ceil(reach / cell[0]).to_u64(), std.f32.ceil(reach / cell[1]).to_u64())
+        let (across, down) = (t.cols + 2 * dx, t.rows + 2 * dy)
+        let origin: [f32; 2] = [guess[0] - size[0] / 2.0 + cell[0] / 2.0, guess[1] - size[1] / 2.0 + cell[1] / 2.0]
+        let window = frame.grid([origin[0] - dx.to_f32() * cell[0], origin[1] - dy.to_f32() * cell[1]], cell, across, down)
+        let (score, ox, oy) = t.best_offset(window, across, down)
+        // The same size wins a tie, so the box does not creep.
+        if scale != 1.0 { score = score - 0.01 }
+        if score > best {
+            best = score
+            at = [guess[0] + (ox.to_f32() - dx.to_f32()) * cell[0], guess[1] + (oy.to_f32() - dy.to_f32()) * cell[1]]
+            by = scale
+        }
+    }
+    if best < FOUND {
+        t.step = [0.0, 0.0]
+        t.reach = std.f32.min(t.reach * 1.5, 3.0)
+        return .None
+    }
+    at = [at[0].clamp(0.0, frame.width.to_f32()), at[1].clamp(0.0, frame.height.to_f32())]
+    for i in 0..2u64 {
+        t.step[i] = (t.step[i] + at[i] - t.centre[i]) / 2.0
+        t.size[i] = (t.size[i] * by).clamp(t.first[i] / 3.0, t.first[i] * 3.0)
+    }
+    t.centre = at
+    t.reach = 1.0
+    if best >= LEARN {
+        let now = normalised(t.patch(frame))
+        for i in 0..now.len() { now[i] = t.look[i] * (1.0 - LEARN_RATE) + now[i] * LEARN_RATE }
+        t.look = normalised(now)
+    }
+    .Some(at)
+}
+
+/// The offset in `window` (`across`×`down` samples) where the patch matches it best, and how well: every second offset first,
+/// then the ones around the best of those.
+priv fn Tracker.best_offset(t: Tracker, window: [f32], across: u64, down: u64) -> (f32, u64, u64) {
+    let (max_x, max_y) = (across - t.cols, down - t.rows)
+    let (best, bx, by): (f32, u64, u64) = (std.f32.MIN, 0, 0)
+    let oy: u64 = 0
+    while oy <= max_y {
+        let ox: u64 = 0
+        while ox <= max_x {
+            let score = t.alike(window, across, ox, oy)
+            if score > best {
+                best = score
+                bx = ox
+                by = oy
+            }
+            ox += 2
+        }
+        oy += 2
+    }
+    let (x, y) = (bx, by)
+    for oy in y.saturating_sub(1)..=std.num.min(y + 1, max_y) {
+        for ox in x.saturating_sub(1)..=std.num.min(x + 1, max_x) {
+            let score = t.alike(window, across, ox, oy)
+            if score > best {
+                best = score
+                bx = ox
+                by = oy
+            }
+        }
+    }
+    (best, bx, by)
+}
+
+/// Normalised cross-correlation of the look with the window's patch at `ox`, `oy`: 1 for the same picture up to brightness
+/// and contrast, 0 for a flat patch.
+priv fn Tracker.alike(t: Tracker, window: [f32], across: u64, ox: u64, oy: u64) -> f32 {
+    let (dot, sum, squares): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for r in 0..t.rows {
+        let from_ = (oy + r) * across + ox
+        let row: [f32] = window[from_..from_ + t.cols]
+        let look: [f32] = t.look.view_of()[r * t.cols..(r + 1) * t.cols]
+        for i in 0..row.len() {
+            let b = row[i]
+            dot += look[i] * b
+            sum += b
+            squares += b * b
+        }
+    }
+    let spread = std.f32.sqrt(std.f32.max(squares - sum * sum / (t.cols * t.rows).to_f32(), 0.0))
+    if spread < 1e-3 { 0.0 } else { dot / spread }
+}
+
+/// The values less their mean, at unit length.
+priv fn normalised(move values: Vec<f32>) -> Vec<f32> {
+    let (sum, squares): (f32, f32) = (0.0, 0.0)
+    for v in values { sum += v }
+    let mean = sum / std.num.max(values.len(), 1).to_f32()
+    for i in 0..values.len() {
+        values[i] = values[i] - mean
+        squares += values[i] * values[i]
+    }
+    let length = std.f32.sqrt(squares)
+    if length > 1e-6 { for i in 0..values.len() { values[i] = values[i] / length } }
+    values
+}

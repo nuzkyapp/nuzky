@@ -1,0 +1,170 @@
+/// Follow: one video clip placed to keep in the frame what the user boxed in its picture. The box is followed from frame to
+/// frame by how its patch of picture looks (normalised cross-correlation of brightness, at three sizes), ten times a second,
+/// back from where it was boxed to the clip's start and on to its end. The picture is then placed and moved as Reframe places
+/// it around a face, so it holds still while the thing moves a little and catches up on a smooth curve. In a stabilized clip
+/// that is where the steady picture shows it. No model: it runs wherever the preview does.
+namespace nz.vision.follow
+
+/// Ten looks a second, so the thing moves little between two; a long clip is looked at more sparsely.
+priv const STEP_US: i64 = 100_000
+priv const MAX_LOOKS: i64 = 1_800
+/// The longer side of the box in the frames looked at, in pixels, and so of the patch compared.
+const PATCH: f32 = 32.0
+/// Frames are drawn in runs this long, so following back to the start decodes forward.
+priv const RUN: u64 = 30
+
+/// What following changes, as one edit: the clip's transform and keyframes.
+pub struct Followed {
+    pub commands: Vec<nz.model.edit.EditCmd>
+    pub keyframes: u64
+    /// How long of the clip the thing was found, and how long it was not, where the picture held.
+    pub found_us: i64
+    pub lost_us: i64
+}
+
+/// Places the video clip `clip_id` to keep the thing in `at` (in fractions of the upright picture, as it is at timeline time
+/// `at_us`) where Reframe puts a face. The clip fills the canvas upright, keeping its zoom beyond filling it, its crop and
+/// its opacity as at `at_us`; its keyframes are replaced.
+pub fn follow(
+    project: nz.model.Project, clip_id: str, at_us: i64, at: nz.vision.frame.Box, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Followed needs { nz.vision.Host } fails { nz.engine.Error } {
+    let place = nz.vision.clicks.video_clip(project, clip_id)?
+    let clip = project.tracks[place.0].clips[place.1]
+    let asset = project.assets[place.2]
+    if !clip.contains(at_us) { fail nz.engine.Error.new("INVALID_RANGE: at_us must be inside the clip, ${clip.start_us}..${clip.end_us()}") }
+    // Only the part of the box on the picture counts.
+    let (x, y) = (std.f32.max(at.x, 0.0), std.f32.max(at.y, 0.0))
+    let (w, h) = (std.f32.min(at.x + at.w, 1.0) - x, std.f32.min(at.y + at.h, 1.0) - y)
+    if !(at.x.is_finite() && at.y.is_finite() && at.w.is_finite() && at.h.is_finite() && w >= 0.005 && h >= 0.005) {
+        fail nz.engine.Error.new("INVALID_ARGUMENTS: box is [left, top, width, height] in fractions of the picture and must cover part of it")
+    }
+    if !nz.engine.files.is_file(asset.path) { fail nz.engine.Error.new("MEDIA_MISSING: ${asset.path}") }
+    let base = nz.model.effects.framing_at(clip, at_us)
+    let placement = nz.vision.reframe.Placement.new(project.canvas, project.canvas, asset, base.clone().flipped(clip.flips()))
+    if !placement.has_room() {
+        fail nz.engine.Error.new("NO_ROOM: the picture just fills the frame, so it has no room to follow anything. Zoom in on the clip first.")
+    }
+
+    // The box is on the picture as it shows, and the thing is followed in the picture as recorded.
+    let steadied = nz.vision.steady.Steadied.new(project, [clip.id.clone()], cache_dir, cancel)?
+    let thing = nz.vision.frame.Box { x, y, w, h }
+    if steadied.warp(project, clip, at_us - clip.start_us) is .Some(warp) {
+        let (c, k) = (warp.recorded([x + w / 2.0, y + h / 2.0]), 1.0 / warp.zoom())
+        thing = .{ x: std.f32.max(c[0] - w * k / 2.0, 0.0), y: std.f32.max(c[1] - h * k / 2.0, 0.0), w: w * k, h: h * k }
+    }
+
+    // Drawn so the box's longer side is about `PATCH` pixels, within what a look can afford.
+    let long = std.num.max(std.num.max(asset.width, asset.height), 1).to_f32()
+    let boxed = std.f32.max(thing.w * asset.width.to_f32(), thing.h * asset.height.to_f32()) / long
+    let solo = nz.vision.reframe.solo(project, clip, asset, std.f32.round((PATCH / boxed).clamp(96.0, 720.0)).to_u32())
+    let every = std.num.max(STEP_US, clip.duration_us / MAX_LOOKS)
+    let from_ = std.num.clamp(at_us - clip.start_us, 0, clip.duration_us - 1)
+    let (times, middle) = around(from_, every, clip.duration_us)
+    let (sw, sh) = (solo.size.0.to_f32(), solo.size.1.to_f32())
+    let pixels = nz.vision.frame.Box { x: thing.x * sw, y: thing.y * sh, w: thing.w * sw, h: thing.h * sh }
+    let track = track_all(solo, times, middle, pixels, cancel, { p => progress(p) })?
+    nz.vision.net.check_cancel(cancel)?
+
+    let found: i64 = 0
+    // Placed and moved at Reframe's pace, from the looks half a second apart.
+    let pace = std.num.max(nz.vision.reframe.LOOK_EVERY_US / every, 1).to_u64()
+    let (kept_times, kept): (Vec<i64>, Vec<Option<[f32; 2]>>) = ([], [])
+    for i in 0..times.len() {
+        let seen = track[i]
+        if seen is .Some(p) {
+            found += 1
+            if steadied.warp(project, clip, times[i]) is .Some(warp) { seen = .Some(warp.shown(p)) }
+        }
+        if i % pace == 0 {
+            kept_times.push(times[i])
+            kept.push(seen)
+        }
+    }
+    let .Some(points) = nz.vision.reframe.smooth(kept) else { fail nz.engine.Error.new("JOB_FAILED: the boxed thing was not found where it was boxed") }
+    let positions: Vec<[f32; 2]> = [placement.position(p, placement.aim) for p in points]
+    let keyframes: Vec<nz.model.Keyframe> = []
+    for k in nz.vision.reframe.keys(kept_times, positions, nz.vision.reframe.DEAD_ZONE) {
+        keyframes.push(.{ t_us: k.t_us, transform: standing(base, k.at, placement.scale), ease: .Smooth })
+    }
+    Followed {
+        keyframes: keyframes.len(),
+        commands: [nz.vision.reframe.update(clip_id, standing(base, positions[0], placement.scale)), .SetKeyframes { clip_id: clip_id.clone(), keyframes }],
+        found_us: std.num.min(found * every, clip.duration_us),
+        lost_us: std.num.clamp((times.len().to_i64() - found) * every, 0, clip.duration_us),
+    }
+}
+
+priv fn standing(base: nz.model.Transform, at: [f32; 2], scale: f32) -> nz.model.Transform { nz.model.Transform { x: at[0], y: at[1], scale, rotation: 0.0, ..base.clone() } }
+
+/// The times `every` apart around `from_` in a clip of `duration`, ascending, and the place of `from_` among them.
+priv fn around(from_: i64, every: i64, duration: i64) -> (Vec<i64>, u64) {
+    let before = (from_ / every).to_u64()
+    let times: Vec<i64> = []
+    let t = from_ - before.to_i64() * every
+    while t < duration {
+        times.push(t)
+        t += every
+    }
+    (times, before)
+}
+
+/// Follows `thing`, in pixels of the frame at the place `middle` of `times`, back to the first and on to the last of them, at
+/// once: its centre in fractions of the picture at each, or `.None` where it was not found.
+priv fn track_all(
+    solo: nz.vision.reframe.Solo, times: Vec<i64>, middle: u64, thing: nz.vision.frame.Box, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<Option<[f32; 2]>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let back: Vec<i64> = [times[middle - i] for i in 0..middle + 1]
+    let w = nz.vision.parallel.Workers.two(times.len() + 1)
+    let parts = scope {
+        let working = fork {
+            w.finish(std.tasks.run_workers<Result<Vec<Option<[f32; 2]>>, nz.engine.Error>>(2, { k =>
+                w.note(try track(w, solo, if k == 0 { back.view_of() } else { times.view_of()[middle..] }, thing, cancel))
+            }))
+        }
+        w.watch({ share => progress(share) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    let found = nz.vision.parallel.joined(move parts)?
+    // In clip order; the look at `middle` is in both runs.
+    let out: Vec<Option<[f32; 2]>> = [found[middle - i] for i in 0..middle + 1]
+    for i in middle + 2..found.len() { out.push(found[i]) }
+    out
+}
+
+/// Follows `thing`, in pixels of the frame at the first of `times`, through the frames at them, in that order.
+priv fn track(
+    w: nz.vision.parallel.Workers, solo: nz.vision.reframe.Solo, times: [i64], thing: nz.vision.frame.Box, cancel: std.sync.Atomic<bool>,
+) -> Vec<Option<[f32; 2]>> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    // Empty until the first frame, then one.
+    let trackers: Vec<Tracker> = []
+    let out: Vec<Option<[f32; 2]>> = []
+    let start: u64 = 0
+    while start < times.len() {
+        let run = times[start..std.num.min(start + RUN, times.len())]
+        // Drawn in the file's order, read in the run's.
+        let backwards = run.len() > 1 && run[1] < run[0]
+        let frames: Vec<Gray> = []
+        for i in 0..run.len() {
+            w.go_on(cancel)?
+            let t = run[if backwards { run.len() - 1 - i } else { i }]
+            frames.push(Gray.new(nz.vision.timeline.drawn(mut renderer, solo.project, t, solo.size, cancel, "Drawing a frame")?))
+        }
+        for i in 0..run.len() {
+            let frame = frames[if backwards { run.len() - 1 - i } else { i }]
+            let found: Option<[f32; 2]> = .None
+            if trackers.is_empty() {
+                trackers.push(Tracker.new(frame, thing))
+                found = .Some(trackers[0].centre)
+            } else {
+                found = trackers[0].next(frame)
+            }
+            out.push(if found is .Some(p) { .Some([p[0] / solo.size.0.to_f32(), p[1] / solo.size.1.to_f32()]) } else { .None })
+            w.did_one()
+        }
+        start += run.len()
+    }
+    out
+}

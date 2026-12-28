@@ -1,0 +1,44 @@
+/// Looks at phone video against FFmpeg: a sideways HEVC file with a display rotation and one with a variable frame rate.
+namespace nz.vision.looks
+
+/// The cells of the frame FFmpeg shows at `t`: the last one that started by then, upright.
+priv fn reference(path: str, t: i64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let listed = nz.engine.qa.run("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path.clone()]).stdout
+    let starts: Vec<f64> = []
+    for line in listed.lines() { if (try std.num.parse_f64(line.replace(",", ""))) is .Ok(s) { starts.push(s) } }
+    starts.sort()
+    let index: u64 = 0
+    for s in starts { if s - starts[0] <= t.to_f64() / 1e6 + 1e-4 { index += 1 } }
+    nz.engine.qa.frames(path, ["-vf", "select=eq(n\\,${index - 1}),format=gbrp,scale=$GRID:$GRID:flags=area", "-frames:v", "1", "-pix_fmt", "rgb24"])
+}
+
+priv fn off(ours: Vec<u8>, theirs: Vec<u8>) -> f32 {
+    assert ours.len() == theirs.len()
+    let sum: f32 = 0.0
+    for i in 0..ours.len() { sum += (ours[i].to_f32() - theirs[i].to_f32()).abs() }
+    sum / ours.len().to_f32()
+}
+
+@tag("models") @timeout(ms: 240000)
+test "looks_at_phone_video_show_what_ffmpeg_shows" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
+        let cache = nz.vision.qa.folder("looks")?
+        defer cache.close_quiet()
+        for name in ["talking-head.mov", "first-reel.mov", "phone_hevc_vfr.mov"] {
+            let path = cache.join(name)?
+            std.sys.Fs.write(path, std.sys.Fs.read(nz.vision.qa.fixture(name))?)?
+            let asset = nz.engine.media.probe(path, name)?
+            let times: [i64; 3] = [0, 1_500_000, 3_000_000]
+            look(asset, times, cache.path(), "/none", Eyes {}, std.sync.Atomic.new<bool>(false), { _ => () })?
+            let seen = read(cache.path(), asset)
+            for t in times {
+                let ours = if seen.looks.get_view(t) is .Some(l) { l.cells.clone() } else { [] }
+                let (now, later) = (off(ours, reference(asset.path, t)), off(ours, reference(asset.path, t + 700_000)))
+                // FFmpeg turns the test pattern's untagged colours into RGB otherwise, so that file only tells the moment.
+                let pattern = name == "phone_hevc_vfr.mov"
+                std.test.assert_msg(now < 2.0 || pattern, "$name at $t: $now steps from FFmpeg")
+                std.test.assert_msg(now < later || !pattern, "$name at $t shows another moment")
+            }
+        }
+    }
+}

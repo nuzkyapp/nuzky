@@ -1,0 +1,102 @@
+namespace nz.vision.reframe
+
+/// The size of the copies that are compared to find cuts, as a scene cut is found (`nz.engine.check.picture_difference`).
+const THUMB: (u32, u32) = (64, 36)
+/// How different two frames in a row must be at least to be a cut: below a hard cut between two shots, above what motion
+/// changes from one frame to the next.
+const CUT: f32 = 0.12
+/// How close the last time of the shot before a cut and the first of the shot after it are found: next to each other, so no
+/// time an export draws falls between them.
+priv const CUT_PRECISION_US: i64 = 1
+
+/// A small copy of a frame at a time of the clip.
+struct Small { t_us: i64, rgba: Vec<u8> }
+
+/// The cuts in a run of small frames in time order, as the last frame of the shot before each and the first of the shot
+/// after: two frames in a row that differ as much as a cut does and far more than the frames before them did, so a camera
+/// move or a fade is none.
+fn cuts(frames: Vec<view Small>) -> Vec<(i64, i64)> {
+    let motion: f32 = 0.0
+    let out: Vec<(i64, i64)> = []
+    for i in 1..std.num.max(frames.len(), 1) {
+        let change = nz.engine.check.picture_difference(frames[i - 1].rgba, frames[i].rgba)
+        if change >= std.f32.max(CUT, motion * 3.0 + 0.02) { out.push((frames[i - 1].t_us, frames[i].t_us)) } else { motion = 0.8 * motion + 0.2 * change }
+    }
+    out
+}
+
+/// The cut between the clip times `from_`, still in the shot before it, and `to`, in the one after, narrowed to
+/// `CUT_PRECISION_US` by halving the span towards the half that changes more. `draw` gives the small frame at a time.
+fn narrow(from_: i64, to: i64, draw: (i64) -> Vec<u8> fails E) -> (i64, i64) fails E {
+    let (a, b) = (from_, to)
+    if b - a <= CUT_PRECISION_US { return (a, b) }
+    let at_a = draw(a)?
+    let at_b = draw(b)?
+    while b - a > CUT_PRECISION_US {
+        let middle = a + (b - a) / 2
+        let at_middle = draw(middle)?
+        if nz.engine.check.picture_difference(at_a, at_middle) >= nz.engine.check.picture_difference(at_middle, at_b) {
+            b = middle
+            at_b = at_middle
+        } else {
+            a = middle
+            at_a = at_middle
+        }
+    }
+    (a, b)
+}
+
+/// Darker than this, in luma from 0 to 1, a row or column of the picture is part of a black bar.
+const BLACK: f32 = 0.1
+
+/// The widest bar over or under a picture, as a share of its height, and beside it, of its width: a film as wide as 2.76:1
+/// in 16:9, and a phone's 9:16 video in it.
+priv const BARS: [f32; 2] = [0.2, 0.4]
+
+priv fn dark(luma: [f32], first: u64, step: u64, count: u64) -> bool {
+    for i in 0..count { if !(luma[first + i * step] < BLACK) { return false } }
+    true
+}
+
+priv fn share(n: u64, of: u64) -> f32 {
+    let f = n.to_f32() / of.to_f32()
+    if f < 0.01 { 0.0 } else { f + 0.005 }
+}
+
+/// The black bars of letterboxing or pillarboxing around a picture, as the crop that leaves them out, each side with a
+/// little more so no dark edge stays; a bar under 1 % of the picture is none. `.None` for a picture too dark to tell, such as
+/// a fade through black or a title on black.
+fn bars(frame: nz.vision.frame.Frame) -> Option<nz.model.Crop> {
+    let (w, h) = (frame.width.to_u64(), frame.height.to_u64())
+    let luma = frame.luma()
+    let (top, bottom, left, right): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    while top < h && dark(luma, top * w, 1, w) { top += 1 }
+    while bottom < h && dark(luma, (h - 1 - bottom) * w, 1, w) { bottom += 1 }
+    while left < w && dark(luma, left, w, h) { left += 1 }
+    while right < w && dark(luma, w - 1 - right, w, h) { right += 1 }
+    let crop = nz.model.Crop { left: share(left, w), top: share(top, h), right: share(right, w), bottom: share(bottom, h) }
+    if std.f32.max(crop.top, crop.bottom) <= BARS[0] && std.f32.max(crop.left, crop.right) <= BARS[1] { .Some(crop) } else { .None }
+}
+
+/// The clip's crop, widened on each side to leave out the narrowest bar the shot's looks found there, so no part of the
+/// picture any look shows is lost; the clip's own crop when widening it would leave hardly any picture. `.None` when neither
+/// crops anything.
+fn without_bars(crop: Option<nz.model.Crop>, bars: [nz.model.Crop]) -> Option<nz.model.Crop> {
+    let own = crop ?? nz.model.Crop {}
+    let widened = own
+    if bars.len() > 0 {
+        let least = bars[0]
+        for b in bars {
+            least = nz.model.Crop {
+                left: std.f32.min(least.left, b.left), top: std.f32.min(least.top, b.top), right: std.f32.min(least.right, b.right),
+                bottom: std.f32.min(least.bottom, b.bottom),
+            }
+        }
+        widened = nz.model.Crop {
+            left: std.f32.max(own.left, least.left), top: std.f32.max(own.top, least.top), right: std.f32.max(own.right, least.right),
+            bottom: std.f32.max(own.bottom, least.bottom),
+        }
+    }
+    if widened.left + widened.right > 0.9 || widened.top + widened.bottom > 0.9 { return crop }
+    if crop is .Some(_) || widened != std.Default.default() { .Some(widened) } else { .None }
+}

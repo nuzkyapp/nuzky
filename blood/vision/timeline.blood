@@ -1,0 +1,84 @@
+/// The timeline as a still is taken from it: rendered as exported, with colours, zooms and overlays, but without text, and
+/// away from cuts, transitions and clip animations.
+namespace nz.vision.timeline
+
+/// How far around a cut the picture is not yet settled: motion blur, a half-done jump of framing or the first frames of a new
+/// shot.
+const EDGE_US: i64 = 400_000
+
+/// Time ranges, sorted, where a visible clip starts or ends, a transition runs or a clip animates.
+fn unsettled(project: nz.model.Project) -> Vec<(i64, i64)> {
+    let ranges: Vec<(i64, i64)> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) || track.hidden { continue }
+        for clip in track.clips {
+            if clip.content is .Media(m) {
+                let .Some(asset) = project.asset(m.asset_id) else { continue }
+                if asset.kind is .Audio { continue }
+            }
+            let (start, end) = (clip.start_us, clip.start_us + clip.duration_us)
+            ranges.push((start - EDGE_US, start + EDGE_US))
+            ranges.push((end - EDGE_US, end + EDGE_US))
+            if clip.anim_in is .Some(a) && a.duration_us > 0 { ranges.push((start, start + a.duration_us + EDGE_US)) }
+            if clip.anim_out is .Some(a) && a.duration_us > 0 { ranges.push((end - a.duration_us - EDGE_US, end)) }
+            if nz.model.effects.transition_window(clip) is .Some(window) { ranges.push((window.0 - EDGE_US, window.1 + EDGE_US)) }
+        }
+    }
+    ranges.sort_by({ (a: (i64, i64), b: (i64, i64)) -> Ordering => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+    ranges
+}
+
+fn settled(unsettled: [(i64, i64)], t: i64) -> bool {
+    for (from_, to) in unsettled { if from_ <= t && t < to { return false } }
+    true
+}
+
+/// Times every `every_us` across the timeline, further apart when there would be more than `most`.
+fn times(project: nz.model.Project, every_us: i64, most: i64) -> Vec<i64> {
+    let duration = project.duration_us()
+    let every = std.num.max(std.num.max(every_us, duration / std.num.max(most, 1)), 1)
+    spread(every, duration)
+}
+
+/// Times in the middle of stretches of `every`, up to `end`.
+fn spread(every: i64, end: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let t = every / 2
+    while t < end {
+        out.push(t)
+        t += every
+    }
+    out
+}
+
+/// Output size whose long side is `side`, in the canvas's shape.
+fn size(project: nz.model.Project, side: u32) -> (u32, u32) {
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let k = side.to_f32() / std.f32.max(w, h)
+    (std.num.max(std.f32.round(w * k).to_u32(), 16), std.num.max(std.f32.round(h * k).to_u32(), 16))
+}
+
+/// Stops soon after `cancel`, even while a video is still decoding.
+fn render(
+    mut r: nz.engine.render.Renderer, project: nz.model.Project, t: i64, size: (u32, u32), cancel: std.sync.Atomic<bool>,
+) -> nz.vision.frame.Frame needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    if t < 0 || t >= project.duration_us() { fail nz.engine.Error.new("INVALID_RANGE: time is outside the timeline") }
+    drawn(mut r, project, t, size, cancel, "Rendering the timeline")?
+}
+
+/// The frame exactly at `t`; a failure is told as one of `doing`.
+fn drawn(
+    mut r: nz.engine.render.Renderer, project: nz.model.Project, t: i64, size: (u32, u32), cancel: std.sync.Atomic<bool>, doing: str,
+) -> nz.vision.frame.Frame needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    match try r.render_until(project, t, size.0, size.1, .Exact, false, cancel) {
+        .Ok(rgba) => .{ width: size.0, height: size.1, rgba }
+        .Err(e) => fail e.clone().within(doing)
+    }
+}
+
+fn renderer() -> nz.engine.render.Renderer needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    match try nz.engine.render.Renderer.new() {
+        .Ok(r) => move r
+        .Err(e) => fail e.clone().within("Starting frame renderer")
+    }
+}

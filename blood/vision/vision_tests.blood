@@ -1,0 +1,156 @@
+/// Cover frames and subject masks on a real face with the real models. The face is the NASA interview in
+/// scripts/fixtures.sh.
+namespace nz.vision
+
+priv fn frames(project: nz.model.Project) -> Vec<Candidate> needs { Host } fails { nz.engine.Error } {
+    thumbnail_frames(project, nz.vision.qa.MODELS, .None, std.sync.Atomic.new<bool>(false), { _, _ => () })?
+}
+
+priv fn summary(candidates: Vec<Candidate>) -> str { std.text.join(["${c.time_us} ${c.score} ${std.json.encode(c.parts)}" for c in candidates], "\n") }
+
+priv fn part(c: Candidate, name: str) -> f32 { if c.parts.get(name) is .Some(v) { v.to_owned() } else { std.f32.NAN } }
+
+@tag("models") @timeout(ms: 240000)
+test "open_eyes_win_over_a_blink_and_a_blur" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        // [0,3) s open eyes blurred, [3,6) the blink, [6,12) sharp open eyes.
+        let found = frames(nz.vision.qa.timeline([("face-thumb.mp4", 0, 12_000_000)])?)?
+        let report = summary(found)
+        std.test.assert_msg(found[0].time_us / 3_000_000 >= 2, "a sharp open-eyed frame wins:\n$report")
+        let (worst_open, best_blurred, best_blink): (f32, f32, f32) = (std.f32.MAX, -1.0, -1.0)
+        for c in found {
+            match c.time_us / 3_000_000 {
+                0 => {
+                    best_blurred = std.f32.max(best_blurred, c.score)
+                    std.test.assert_msg(part(c, "sharpness") < 0.3 && part(c, "eyes_open") > 0.9, "blurred: $report")
+                }
+                1 => {
+                    best_blink = std.f32.max(best_blink, c.score)
+                    std.test.assert_msg(part(c, "eyes_open") < 0.5, "blink: $report")
+                }
+                _ => {
+                    worst_open = std.f32.min(worst_open, c.score)
+                    std.test.assert_msg(part(c, "sharpness") > 0.9 && part(c, "eyes_open") > 0.9, "open: $report")
+                }
+            }
+            std.test.assert_msg(c.faces.len() == 1, report)
+        }
+        std.test.assert_msg(best_blurred >= 0.0 && best_blink >= 0.0, "every segment is offered:\n$report")
+        std.test.assert_msg(worst_open > best_blurred && worst_open > best_blink, report)
+        // Candidates are best first and at least 2 s apart.
+        for i in 0..found.len() {
+            if i > 0 { std.test.assert_msg(found[i - 1].score >= found[i].score, report) }
+            for k in i + 1..found.len() { std.test.assert_msg(std.i64.abs(found[i].time_us - found[k].time_us) >= 2_000_000, report) }
+        }
+    }
+}
+
+@derive(std.Json) priv struct Outline { width: u64, height: u64, polygon: Vec<Vec<f32>> }
+
+/// The hand-drawn outline of the person in face-open.png, filled.
+priv fn reference(width: u64, height: u64) -> Vec<bool> needs { std.sys.Fs, std.test.Asserts } {
+    let bytes = nz.engine.qa.read("crates/vision/tests/data/face-open-person.json")
+    let data = std.json.decode_bytes<Outline>(bytes) catch { _ => {
+        std.test.fail_msg("the outline does not read")
+        Outline { width, height, polygon: [] }
+    } }
+    assert data.width == width && data.height == height
+    let inside = std.Vec.filled<bool>(width * height, false)
+    for y in 0..height {
+        let cy = y.to_f32() + 0.5
+        // Even-odd crossings of this row, sorted, fill between pairs.
+        let xs: Vec<f32> = []
+        for i in 0..data.polygon.len() {
+            let (a, b) = (i, (i + 1) % data.polygon.len())
+            let (x0, y0, x1, y1) = (data.polygon[a][0], data.polygon[a][1], data.polygon[b][0], data.polygon[b][1])
+            if (y0 <= cy) != (y1 <= cy) { xs.push(x0 + (cy - y0) / (y1 - y0) * (x1 - x0)) }
+        }
+        xs.sort()
+        for pair in 0..xs.len() / 2 {
+            for x in 0..width {
+                let cx = x.to_f32() + 0.5
+                if cx >= xs[pair * 2] && cx < xs[pair * 2 + 1] { inside[y * width + x] = true }
+            }
+        }
+    }
+    inside
+}
+
+@tag("models") @timeout(ms: 280000)
+test "the_mask_follows_the_person" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let folder = nz.vision.qa.folder("masks")?
+        defer folder.close_quiet()
+        let (cache, models) = (folder.path().clone(), nz.vision.qa.MODELS)
+        let cancel = std.sync.Atomic.new<bool>(false)
+        let still = nz.vision.qa.timeline([("face-open.png", 0, 3_000_000)])?
+        let mask = segment_subject(still, 1_000_000, models, cache, cancel, { _ => () })?
+        std.test.assert_msg(!mask.cached && mask.person, "$mask")
+        let .Some(png) = nz.engine.png.grey(std.sys.Fs.read(mask.path)?, 1920) else { fail nz.engine.Error.new("the mask is no greyscale PNG") }
+        let (width, height, alpha) = move png
+        assert width == 1080 && height == 1920
+        let person = reference(1080, 1920)
+        let (both, either, count): (u64, u64, u64) = (0, 0, 0)
+        for i in 0..person.len() {
+            let (m, p) = (alpha[i] >= 128, person[i])
+            if m && p { both += 1 }
+            if m || p { either += 1 }
+            if p { count += 1 }
+        }
+        let iou = both.to_f32() / either.to_f32()
+        std.test.assert_msg(iou > 0.95, "IoU $iou against the hand-drawn outline")
+        let share = count.to_f32() / person.len().to_f32()
+        std.test.assert_msg((mask.subject_share - share).abs() < 0.03, "$mask against $share")
+
+        // The same frame comes from the cache; another frame is masked anew.
+        let again = segment_subject(still, 2_000_000, models, cache, cancel, { _ => () })?
+        std.test.assert_msg(again.cached && again.path == mask.path, "$again")
+        let blink = nz.vision.qa.timeline([("face-blink.png", 0, 3_000_000)])?
+        let other = segment_subject(blink, 1_000_000, models, cache, cancel, { _ => () })?
+        std.test.assert_msg(!other.cached && other.path != mask.path, "$other")
+    }
+}
+
+test "missing_models_fail_with_a_code_before_any_work" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks } {
+        let (empty, go) = ("/nowhere/nuzky-no-models", std.sync.Atomic.new<bool>(false))
+        let project = nz.model.Project.new("empty")
+        let covers = try thumbnail_frames(project, empty, .None, go, { _, _ => () })
+        assert covers is .Err(e) && e.full().starts_with("MODEL_MISSING: face detector (yunet-2026may.onnx), face landmarks")
+        let mask = try segment_subject(project, 0, empty, empty, go, { _ => () })
+        assert mask is .Err(e) && e.full().contains("subject mask (birefnet-lite.onnx)")
+        let eyes = try nz.vision.eyes.prepare_file(nz.model.Asset { id: "a", name: "a.mp4", path: "$empty/a.mp4", ..std.Default.default() }, [0], empty, empty, go, { _ => () })
+        assert eyes is .Err(e) && e.full().ends_with("Install them (6 MB) with `nuzky vision-models`; tools never download models.")
+    }
+}
+
+@tag("models") @timeout(ms: 240000)
+test "captions_where_reels_put_them_cover_a_close_selfie_and_the_suggested_place_does_not" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.graphics.Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let project = nz.vision.qa.timeline([("close-head.mp4", 0, 6_000_000)])?
+        let .Some(reel) = nz.model.edit.caption_preset("Reel") else { fail nz.engine.Error.new("no preset") }
+        let segments: Vec<nz.model.edit.CaptionSegment> = []
+        for text in ["Hello there", "this is", "a close", "selfie"] {
+            let start = segments.len().to_i64() * 1_500_000
+            segments.push(.{ start_us: start, end_us: start + 1_500_000, text: text.clone(), words: [], reading: .None })
+        }
+        nz.vision.qa.edit(mut project, .AddCaptions { segments, style: reel.style.clone(), anim_in: reel.anim_in, anim_out: reel.anim_out, transform: .None, translation: .None })?
+        let go = std.sync.Atomic.new<bool>(false)
+        let covered = nz.vision.covered.covered_faces(project, nz.vision.qa.MODELS, go, { _ => () })?
+        let report = "$covered"
+        // Her mouth is at about 1220 px of 1920, where captions start.
+        std.test.assert_msg(covered.len() == 4, report)
+        let .Some(safe) = project.canvas.safe_area() else { fail nz.engine.Error.new("no safe area") }
+        for c in covered {
+            assert c.kind == "caption"
+            std.test.assert_msg(c.face.y < 1220 && c.face.y + c.face.h > 1220, "the face spans the mouth: $report")
+            let .Some(better) = c.suggestion else { fail nz.engine.Error.new("a place for ${c.label}: $report") }
+            std.test.assert_msg(better.layer.y.to_f32() >= safe.top && (better.layer.y + better.layer.h).to_f32() <= safe.bottom, "inside the safe area: $report")
+            for edit in better.edits { nz.vision.qa.edit(mut project, edit)? }
+        }
+        let after = nz.vision.covered.covered_faces(project, nz.vision.qa.MODELS, go, { _ => () })?
+        std.test.assert_msg(after.is_empty(), "the moved captions are clear of her face: $after")
+        // Without the face model the check does not run, and says what to install.
+        assert (try nz.vision.covered.covered_faces(project, "/nowhere/nuzky-no-models", go, { _ => () })) is .Err(e) && e.full().starts_with("MODEL_MISSING")
+    }
+}

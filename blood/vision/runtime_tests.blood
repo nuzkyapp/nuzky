@@ -1,0 +1,17 @@
+namespace nz.vision.runtime
+
+/// ONNX `Relu` of a float tensor of length 4, run through the loaded library: proves on every system that it loads and
+/// runs, which nothing else checks without media and models.
+test "the_runtime_loads_and_runs_a_model" {
+    provide { nz.vision.Live, std.tasks.PoolTasks, std.Log.Null } {
+        require()?
+        let net = nz.vision.net.Net.of(std.sys.Fs.read("crates/vision/tests/data/relu.onnx")?, .{})?
+        defer nz.vision.net.Net.close(move net)
+        let go = std.sync.Atomic.new<bool>(false)
+        let outputs = net.run([4], [-1.0, 0.0, 2.5, -0.5], go)?
+        assert outputs.len() == 1 && outputs[0].shape == [4]
+        assert outputs[0].data == [0.0, 0.0, 2.5, 0.0]
+        go.store(true, .Relaxed)
+        assert (try net.run([4], [-1.0, 0.0, 2.5, -0.5], go)) is .Err(e) && e.full() == "CANCELLED: job cancelled"
+    }
+}

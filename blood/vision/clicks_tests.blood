@@ -1,0 +1,67 @@
+namespace nz.vision.clicks
+
+/// A 30 s recording of a 1920x1080 screen with clicks, as one clip.
+priv fn recording(folder: str, clicks: Vec<(i64, f32, f32)>, size: (u32, u32)) -> nz.model.Project needs { std.sys.Fs, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.engine.Error, std.sys.IoError } {
+    let path = nz.engine.files.join(folder, "screen.mov")
+    std.sys.Fs.write(path, b"screen")?
+    let moves: Vec<(i64, f32, f32)> = [(0, 0.5, 0.5)]
+    for c in clicks { moves.push(c) }
+    nz.engine.pointer.Pointer { version: nz.engine.pointer.VERSION, moves, clicks: clicks.clone() }.save(path)?
+    let project = nz.model.Project.new("clicks")
+    project.canvas.width = size.0
+    project.canvas.height = size.1
+    let asset = nz.model.Asset { id: "screen", name: "Safari · Docs", path, duration_us: 30_000_000, width: 1920, height: 1080, fps: 30.0, ..std.Default.default() }
+    nz.vision.qa.edit(mut project, .AddAssets { assets: [asset] })?
+    nz.vision.qa.edit(mut project, .AddClip { asset_id: "screen", start_us: .None, track_id: .None })?
+    project
+}
+
+priv fn scale_at(keys: Vec<nz.model.Keyframe>, u: i64) -> f32 {
+    let i: u64 = 0
+    while i < keys.len() && keys[i].t_us <= u { i += 1 }
+    if i == 0 { return keys[0].transform.scale }
+    if i == keys.len() { return keys[i - 1].transform.scale }
+    let (a, b) = (keys[i - 1].transform.scale, keys[i].transform.scale)
+    a + (b - a) * keys[i - 1].ease.at((u - keys[i - 1].t_us).to_f32() / (keys[i].t_us - keys[i - 1].t_us).to_f32())
+}
+
+test "clicks_close_together_share_one_zoom_and_the_picture_never_shows_an_edge" {
+    provide { std.sys.Host, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let folder = nz.vision.qa.folder("clicks")?
+        defer folder.close_quiet()
+        // Two clicks a second apart on the right, one far off 3 s later, then one alone after a long pause, and the click that
+        // stopped the recording in its last half second.
+        let clicks: Vec<(i64, f32, f32)> = [(4_000_000, 0.9, 0.2), (5_000_000, 0.92, 0.25), (8_000_000, 0.1, 0.9), (20_000_000, 0.5, 0.5), (29_800_000, 0.95, 0.01)]
+        let project = recording(folder.path(), clicks, (1920, 1080))?
+        let (id, start) = (project.tracks[0].clips[0].id.clone(), project.tracks[0].clips[0].start_us)
+        let made = plan(project, id, .None, .None)?
+        std.test.assert_msg(made.clicks.len() == 4, "the stopping click does not count")
+        assert made.scale == ZOOM
+        std.test.assert_msg(!made.follows, "a picture that just fills the frame has no room to follow the pointer")
+        assert made.zooms.len() == 2 && made.zooms[0].clicks == 3 && made.zooms[1].clicks == 1
+        // Zoomed in before the first click, out over a little less than a second after the last one.
+        assert made.zooms[0].start_us == start + 4_000_000 - READY_US - IN_US
+        assert made.zooms[0].end_us == start + 8_000_000 + HOLD_US + OUT_US
+        let keys = made.keyframes.clone()
+        assert (scale_at(keys, 4_000_000 - READY_US) - ZOOM).abs() < 1e-4
+        std.test.assert_msg((scale_at(keys, 7_000_000) - ZOOM).abs() < 1e-4, "it stays in between clicks close together")
+        assert (scale_at(keys, 15_000_000) - 1.0).abs() < 1e-4
+        // Everywhere, the zoomed picture covers the frame: no edge shows.
+        for k in keys {
+            let half = k.transform.scale / 2.0
+            std.test.assert_msg(k.transform.x.abs() <= half - 0.5 + 1e-4 && k.transform.y.abs() <= half - 0.5 + 1e-4, "$k")
+            // The click on the right lands right of the middle, as far as the picture reaches.
+            if k.t_us == 4_000_000 - READY_US { std.test.assert_msg(k.transform.x < 0.0 && k.transform.y > 0.0, "$k") }
+        }
+        // A change only of the clips' transform and keyframes; doing it again writes the same.
+        assert made.commands.len() == 2 && made.commands[0] is .UpdateClip { .. } && made.commands[1] is .SetKeyframes { .. }
+        let applied = project.clone()
+        for cmd in made.commands { nz.vision.qa.edit(mut applied, cmd)? }
+        assert plan(applied, id, .None, .None)?.keyframes == keys
+        // Only the chosen click, and less far.
+        let one = plan(project, id, .Some(1.4), .Some([start + 20_000_000]))?
+        assert one.zooms.len() == 1 && one.zooms[0].clicks == 1 && one.clicks.len() == 4
+        for k in one.keyframes { assert k.transform.scale <= 1.4 + 1e-4 }
+        assert recorded(project) == [id.clone()]
+    }
+}
