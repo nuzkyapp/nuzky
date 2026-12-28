@@ -1,0 +1,35 @@
+/// Who is signed in to the Nuzky account, and when Your style and the caption styles last synced with it.
+namespace nz.ui.account
+
+pub struct State {
+    /// None until it is known, and in a build without the account.
+    pub status: Option<nz.account.Status> = .None
+    pub sync: Option<nz.app.sync.SyncStatus> = .None
+}
+
+pub enum Msg { Check, Synced }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Account(m)) }
+
+/// The letter of the round picture of an account.
+pub fn initial(name: Option<str>, email: str) -> str {
+    let from = std.text.trim(if name is .Some(n) && n != "" { n.clone() } else { email.clone() })
+    if from == "" { "" } else { std.text.upper("${from[0..from.next_grapheme(0)]}") }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { match m { .Check => e.ask_app(.AccountStatus { renew: false }, me(.Check)), .Synced => e.ask_app(.SyncStatus, me(.Synced)) } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match about {
+        .Check => if move answer is .AccountStatus(status) { e.screens.account.status = .Some(status) }
+        .Synced => if move answer is .SyncStatus(sync) { e.screens.account.sync = .Some(sync) }
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => { update(mut e, .Check); update(mut e, .Synced) }
+        .Event(what) => if what is .SyncChanged { status } { e.screens.account.sync = .Some(status.clone()) }
+        _ => ()
+    }
+}

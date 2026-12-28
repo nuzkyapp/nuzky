@@ -1,0 +1,74 @@
+/// Once a draft is open: what came over and, in one list, what did not, with the way to let the AI finish it.
+namespace nz.ui.opened_draft
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.snap is .Some(s) && e.screens.drafts.opened == .Some(s.path.clone()) && s.project.imported is .Some(_) }
+
+priv fn plural(n: u64, one: str, more: str = "") -> str { "$n ${if n == 1 { one.clone() } else if more != "" { more.clone() } else { "${one}s" }}" }
+
+/// What came over from the draft, as one sentence: "31 clips, 191 captions and 2 zooms or moves".
+pub fn came_over(p: nz.model.Project) -> str {
+    let (clips, sounds, captions, titles, moves): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    for t in p.tracks {
+        let n = t.clips.len()
+        if t.is_captions() { captions += n } else { match t.kind { .Video => clips += n, .Audio => sounds += n, .Text => titles += n } }
+        for c in t.clips { if !c.keyframes.is_empty() { moves += 1 } }
+    }
+    let parts: Vec<str> = []
+    if clips > 0 { parts.push(plural(clips, "clip")) }
+    if sounds > 0 { parts.push(plural(sounds, "sound")) }
+    if captions > 0 { parts.push(plural(captions, "caption")) }
+    if titles > 0 { parts.push(plural(titles, "title")) }
+    if moves > 0 { parts.push(plural(moves, "zoom or move", "zooms or moves")) }
+    if parts.is_empty() { "Nothing came over." } else { "${nz.ui.beat_text.listed(parts)} came over. These did not:" }
+}
+
+/// A line of what did not come over, its count apart: "Text shadows (12 times)" is "Text shadows" and "12×".
+@derive(Eq, Show) pub struct LeftOut { pub what: str, pub count: str, pub missing: bool }
+
+pub fn left_out(line: str) -> LeftOut {
+    let (what, count) = (line.clone(), "")
+    for (tail, sign) in [(" times)", "×"), (" clips)", " clips")] {
+        if !line.ends_with(tail) { continue }
+        let open: Option<u64> = try line.rfind(" (")
+        if open is .Some(at) {
+            let n = line[at + 2..line.len() - tail.len()]
+            let digits = n.len() > 0
+            for i in 0..n.len() { if n.byte(i) < 48 || n.byte(i) > 57 { digits = false } }
+            if digits { what = "${line[0..at]}"; count = "$n$sign" }
+        }
+    }
+    let missing = false
+    for start in ["Missing media:", "Media Nuzky cannot open:", "Media that is not a file on this computer:", "A picture Nuzky cannot show:"] { if what.starts_with(start) { missing = true } }
+    LeftOut { what, count, missing }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    let .Some(from) = s.project.imported else { return }
+    let title = "Opened “${s.project.name}” from ${from.editor}"
+    let most = std.num.min<f32>(320.0, u.size().1 - 280.0)
+    u.dialog("opened-draft", title, .Some(nz.ui.drafts.me(.CloseOpened)), nz.ui.kit.DialogSpec { w: 480.0, focus: "draft-done" }) { mut u =>
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, fit: .Wrap)
+        u.col("draft-came", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 14.0 }) { mut u => u.label(came_over(s.project), ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        u.scroll("draft-left", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: most, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06), pad: nz.ui.kit.pad(12.0, 4.0) }, true) { mut u =>
+            for i in 0..from.left_out.len() {
+                let l = left_out(from.left_out[i])
+                if i > 0 { u.shape("rule-$i", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06)) }
+                u.row("left-$i", w: .Fill, gap: 10.0, pad: nz.ui.kit.pad(0.0, 8.0)) { mut u =>
+                    u.col("left-icon", h: .Px(16.0), justify: .End) { mut u => u.icon(if l.missing { nz.ui.icons.TRIANGLE_ALERT } else { nz.ui.icons.CIRCLE_MINUS }, size: 15.0, ink: if l.missing { nz.ui.kit.WARN } else { nz.ui.kit.MUTED }) }
+                    u.label(l.what, line: 18.0, fit: .Wrap)
+                    if l.count != "" { u.label(l.count, size: 12.0, line: 18.0, tabular: true, ink: nz.ui.kit.MUTED) }
+                }
+            }
+        }
+        u.row("draft-ways", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+            u.label("The draft in ${from.editor} stays as it was.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+            u.button("draft-finish", "Finish with AI", nz.ui.drafts.me(.Finish), pill: true, icon: .Some(nz.ui.icons.SPARKLES))
+            u.button("draft-done", "Done", nz.ui.drafts.me(.CloseOpened), look: .Primary, pill: true)
+        }
+    }
+}

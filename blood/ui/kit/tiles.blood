@@ -114,6 +114,20 @@ pub fn Ui.two_lines<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32
     }
 }
 
+/// `two_lines` of `text` after a `lead` in `muted` that fits the first line.
+pub fn Ui.two_lines_after<M: std.Storable + std.Clone>(mut u: Ui<M>, lead: str, text: str, w: f32, look: Type) {
+    let whole = "$lead$text"
+    let n = lead.len()
+    let i = std.num.max<u64>(u.break_at(whole, w, look) ?? whole.len(), n)
+    u.col("", w: .Px(w)) { mut u =>
+        u.row("", w: .Fill) { mut u =>
+            if n > 0 { u.label(lead, Type { ink: MUTED, ..look }) }
+            u.label("${whole[n..i]}", look)
+        }
+        if i < whole.len() { u.label(std.text.trim("${whole[i..whole.len()]}"), Type { fit: .Cut, ..look }) }
+    }
+}
+
 /// 1, or 2 for a text wider than `w`.
 pub fn Ui.lines_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32, look: Type) -> u64 { if u.width_of(text, look) > w { 2 } else { 1 } }
 

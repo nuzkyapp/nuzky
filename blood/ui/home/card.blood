@@ -1,0 +1,167 @@
+/// A project's card: its picture with the chips over it, its name and when it was edited, and an export of it that runs.
+namespace nz.ui.home.card
+
+/// The shape of a card's picture, width by height.
+pub const BOX: f32 = 1.068
+/// What stands under the picture.
+pub const UNDER: f32 = 45.0
+
+pub fn height(w: f32) -> f32 { w / BOX + UNDER }
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn clock(at: std.time.DateTime) -> str { "${two(at.time.hour.to_i64())}:${two(at.time.minute.to_i64())}" }
+
+/// "4 min ago", "yesterday, 18:42", "Mon 9 Dec", "9 Dec 2025".
+pub fn edited(ms: i64, now: i64, zone: nz.ui.time.Zone) -> str {
+    let days = nz.ui.time.days_ago(ms, now, zone)
+    if days <= 0 { let said = nz.ui.time.when_label(ms, now, zone); return if said == "Just now" { "just now" } else { said } }
+    let at = zone.local(ms)
+    if days == 1 { return "yesterday, ${clock(at)}" }
+    let day = "${at.date.day.to_i64()} ${nz.ui.time.month_name(at.date.month)}"
+    if days < 7 { return "${nz.ui.time.when_label(ms, now, zone)[0..3]} $day" }
+    if at.date.year == zone.local(now).date.year { day } else { "$day ${at.date.year.to_i64()}" }
+}
+
+priv fn capital(text: str) -> str { if text == "" { "" } else { "${std.text.upper("${text[0..1]}")}${text[1..text.len()]}" } }
+
+/// The line under the name: when it was edited, shorter on a narrow card, and its shape; or what keeps it from opening.
+pub struct Line { pub when: str, pub short: str, pub ratio: str }
+
+pub fn line(e: nz.ui.Editor, p: nz.app.library.Entry, started_ms: Option<i64>) -> Line {
+    if nz.ui.projects.busy(p) { return same("In use elsewhere", "") }
+    if nz.ui.projects.unreadable(p) { return same(nz.ui.projects.unreadable_label(p), "") }
+    let ratio = if p.width > 0 && p.height > 0 { nz.ui.presets.format_label(p.width, p.height) } else { "" }
+    if started_ms is .Some(ms) { return same("Started ${clock(e.zone.local(ms))}", ratio) }
+    if e.snap is .Some(s) && s.path == p.path { return same("Open now", ratio) }
+    let when = edited(p.modified_ms.to_i64(), e.now_ms, e.zone)
+    let comma: Option<u64> = try when.find(", ")
+    Line { short: capital(if comma is .Some(i) { "${when[0..i]}" } else { when.clone() }), when: "Edited $when", ratio }
+}
+
+priv fn same(when: str, ratio: str) -> Line { Line { when: when.clone(), short: when.clone(), ratio: ratio.clone() } }
+
+/// The export of this project that runs now, wherever the editor is.
+priv fn export_of(e: nz.ui.Editor, path: str) -> Option<(nz.app.api.JobEvent, nz.ui.Export)> {
+    for j in e.running_exports() { for (id, x) in e.exports.started { if id == j.id && x.project_path == .Some(path.clone()) { return .Some((j.clone(), x.clone())) } } }
+    .None
+}
+
+pub struct Look { pub w: f32, pub selected: bool, pub menu: bool, pub selecting: bool, pub home: bool }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.library.Entry, look: Look) {
+    let running = export_of(e, p.path)
+    let l = line(e, p, if running is .Some((_, x)) { .Some(x.started_ms) } else { .None })
+    let reason = nz.ui.projects.blocked(p)
+    let said = if l.ratio == "" { l.when.clone() } else { "${l.when} · ${l.ratio}" }
+    let key = "card-${p.path}"
+    let path = p.path.clone()
+    let pressed = e.screens.home.press is .Some(_)
+    if u.has_focus(key) { if u.where_is(key) is .Some(s) { u.shortcut("Shift+F10", nz.ui.home.me(.CardMenu { path: path.clone(), x: s.x + 12.0, y: s.y + 24.0, end: false, keyboard: true })) } }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(look.selected), value: if reason is .Some(_) { "unavailable" } else { "" }, tip: reason ?? "", bare: true, group: u.child_group("cards"), home: look.home }
+    u.card(key, "${p.name}, $said", nz.ui.kit.Lay { w: .Px(look.w), h: .Px(height(look.w)) }, how, nz.ui.home.me(.Open { path: path.clone() }),
+        { t => nz.ui.home.touched(path, t, pressed) }, { k => nz.ui.home.keyed(path, k) }, { x, y => nz.ui.home.me(.CardMenu { path: path.clone(), x, y, end: false, keyboard: false }) }) { mut u =>
+        let (over, focused) = (u.pointed(), u.has_keyboard())
+        u.col("card-in", w: .Fill, h: .Fill, gap: 10.0) { mut u => inside(e, mut u, p, look, l, running, over, focused) }
+    }
+}
+
+priv fn inside(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.library.Entry, look: Look, l: Line, running: Option<(nz.app.api.JobEvent, nz.ui.Export)>, over: bool, focused: bool) {
+    let (w, h) = (look.w, look.w / BOX)
+    let ring: Option<f32> = if look.selected { .Some(if focused { 2.0 } else { 0.0 }) } else if look.menu || focused { .Some(2.0) } else { .None }
+    u.stack("box-at", w: .Px(w), h: .Px(h)) { mut u =>
+        if ring is .Some(off) { u.around(w, h, 10.0, off) }
+        u.stack("box", w: .Px(w), h: .Px(h), radius: 10.0, fill: nz.ui.kit.STAGE, clip: true) { mut u =>
+            nz.ui.home.poster.picture(mut u, p, w, h, false)
+            if running is .Some((job, x)) { exporting(e, mut u, job, x, w, h) }
+            if !nz.ui.projects.unreadable(p) && !nz.ui.projects.empty(p) { chips(e, mut u, p, w, running is .Some(_)) }
+            u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, glass: u.has_picture(nz.ui.projects.poster(p.path)), line: nz.ui.kit.white(if over { 0.35 } else { 0.07 }))
+        }
+        if look.selected || look.selecting || over || focused { u.at("select-at", 6.0, 6.0) { mut u => check(mut u, p.path, look.selected) } }
+    }
+    u.row("under", w: .Px(w), h: .Px(35.0), gap: 8.0, align: .Center) { mut u =>
+        u.col("words", w: .Px(w - 28.0), h: .Px(35.0), gap: 3.0) { mut u =>
+            if e.screens.projects.renaming == .Some(p.path.clone()) { rename(e, mut u, w - 28.0) } else { u.label(p.name, size: 14.0, line: 17.0, weight: .Semibold, fit: .Cut) }
+            let ink = if nz.ui.projects.broken(p) { nz.ui.kit.DANGER } else { nz.ui.kit.MUTED }
+            u.row("meta", w: .Fill, h: .Px(15.0)) { mut u =>
+                let look = nz.ui.kit.Type { size: 12.0, line: 15.0, tabular: true, ink }
+                let tail = if l.ratio == "" { "" } else { " · ${l.ratio}" }
+                let room = w - 28.0 - (if tail == "" { 0.0 } else { std.f32.ceil(u.width_of(tail, look)) })
+                u.label(if w <= 200.0 { l.short } else { l.when }, nz.ui.kit.Type { max_w: std.num.max<f32>(room, 10.0), ..look })
+                if tail != "" { u.label(tail, look) }
+            }
+        }
+        let path = p.path.clone()
+        let at = u.where_is("more-$path")
+        let (x, y): (f32, f32) = if at is .Some(s) { (s.x + s.w, s.y + s.h + 4.0) } else { (0.0, 0.0) }
+        let held = look.menu
+        let lit = held || u.is_over("more-$path")
+        u.press("more-$path", "More", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "More", pass: true }, nz.ui.home.me(.CardMenu { path, x, y, end: true, keyboard: false })) { mut u =>
+            u.icon(nz.ui.icons.ELLIPSIS, size: 16.0, ink: if lit { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+        }
+    }
+}
+
+priv fn check(mut u: nz.ui.kit.Ui<nz.ui.Msg>, path: str, on: bool) {
+    let lay = nz.ui.kit.Lay { w: .Px(20.0), h: .Px(20.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center }
+    if on { lay.fill = nz.ui.kit.ACCENT_STRONG } else { lay.glass = true; lay.fill = nz.ui.kit.black(0.4); lay.line = nz.ui.kit.white(0.7); lay.line_w = 1.5 }
+    u.card("select-$path", if on { "Deselect" } else { "Select" }, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: if on { "Deselect" } else { "Select" }, pass: true }, nz.ui.home.me(.Toggle { path: path.clone(), span: false }),
+        { t => if t.kind is .Up && t.x >= 0.0 && t.y >= 0.0 && t.x <= t.w && t.y <= t.h { .Some(nz.ui.home.me(.Toggle { path: path.clone(), span: t.shift })) } else { .None } },
+        { k => if k.key is .Enter { .Some(nz.ui.home.me(.Toggle { path: path.clone(), span: k.mods.shift })) } else { .None } }, { x, y => nz.ui.home.me(.CardMenu { path: path.clone(), x, y, end: false, keyboard: false }) }) { mut u =>
+        if on { u.tick(12.0, 3.0, nz.ui.kit.white(1.0)) }
+    }
+}
+
+priv fn chips(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.app.library.Entry, w: f32, busy: bool) {
+    let ai = e.ai_run is .Some(_) && e.snap is .Some(s) && s.path == p.path
+    let left: Vec<(str, Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)>)> = []
+    if !busy && p.width > 0 && p.height > 0 { left.push((nz.ui.presets.format_label(p.width, p.height), .None)) }
+    if !busy && ai { left.push(("AI", .Some((nz.ui.icons.SPARKLES, nz.ui.kit.ACCENT)))) } else if !busy && nz.ui.projects.missing(p) { left.push(("${p.missing} missing", .Some((nz.ui.icons.TRIANGLE_ALERT, nz.ui.kit.WARN)))) }
+    let long = if p.timelines > 1 { "${p.timelines} timelines" } else { nz.ui.time.format_time(p.duration_us, false) }
+    let used = nz.ui.projects.busy(p)
+    let wide: f32 = 0.0
+    for (text, icon) in left { wide += nz.ui.home.poster.chip_w(mut u, text, icon is .Some(_), false) + 4.0 }
+    let own = if used { 0.0 } else { nz.ui.home.poster.chip_w(mut u, long, false, true) }
+    let wraps = wide + own > w - 20.0
+    u.col("chips", w: .Fill, h: .Fill, justify: .End, gap: 4.0, pad: nz.ui.kit.pad(10.0, 10.0)) { mut u =>
+        if wraps && !used { nz.ui.home.poster.chip(mut u, "length", long, .None, true) }
+        u.row("chip-row", w: .Fill, h: .Px(22.0), gap: 4.0, align: .Center) { mut u =>
+            for i in 0..left.len() { nz.ui.home.poster.chip(mut u, "chip-$i", left[i].0, left[i].1) }
+            if !wraps && !used { u.space(); nz.ui.home.poster.chip(mut u, "length", long, .None, true) }
+        }
+    }
+    if used { u.col("used-at", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => nz.ui.home.poster.chip(mut u, "used", "In use", .Some((nz.ui.icons.LOCK, nz.ui.kit.white(1.0)))) } }
+}
+
+/// An export of the project running: what it makes, how far it got and Cancel, over a dimmed picture.
+priv fn exporting(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, job: nz.app.api.JobEvent, x: nz.ui.Export, w: f32, h: f32) {
+    let done = job.progress.to_f64()
+    let what = if x.w > 0 { "Exporting ${x.w} × ${x.h}" } else { "Exporting sound" }
+    let left = nz.ui.export_eta(done, x.started_ms, e.now_ms)
+    let narrow = w <= 200.0
+    u.col("card-export", w: .Px(w), h: .Px(h), justify: .Center, gap: 10.0, glass: true, fill: nz.ui.kit.black(0.65), pad: nz.ui.kit.Edges { left: 16.0, right: 10.0, top: 3.0 }) { mut u =>
+        u.row("export-head", w: .Px(w - 32.0), h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
+            u.label(if narrow { "Exporting" } else { what }, weight: .Semibold, line: 16.0, tabular: true, fit: .Cut, ink: nz.ui.kit.white(1.0))
+            u.label("${nz.ui.time.round(done * 100.0)}%", weight: .Semibold, line: 16.0, mono: true, ink: nz.ui.kit.white(1.0))
+        }
+        u.progress_over("export-bar", "Exporting ${x.name}", done, w - 32.0, 4.0)
+        u.row("export-foot", w: .Fill, h: .Px(19.0), gap: 8.0, align: .Center) { mut u =>
+            let says = if left is .Some(t) { if narrow { t.clone() } else { "About $t" } } else if job.phase is .Some(p) && p != "" { p.clone() } else { "Starting…" }
+            u.label(says, size: 12.0, line: 15.0, tabular: true, fit: .Cut, ink: nz.ui.kit.FG.fade(0.87))
+            let over = u.is_over("export-cancel")
+            u.press("export-cancel", "Cancel", nz.ui.kit.Lay { h: .Px(19.0), radius: 6.0, pad: nz.ui.kit.pad(6.0, 0.0), align: .Center, glass: true, fill: if over { nz.ui.kit.white(0.1) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> {}, .Do(.Ask { request: Box.new(.CancelJob { id: job.id.clone() }) })) { mut u => u.label("Cancel", size: 12.0, line: 15.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
+        }
+    }
+    u.tip("$what · ${x.name}")
+}
+
+/// The field's words stand where the name stood, so its box reaches out by its padding on both sides.
+priv fn rename(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    let look = nz.ui.kit.FieldLook { size: 14.0, weight: .Semibold, h: 22.0, w: .Px(w + 12.0), radius: 6.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 }, whole: true, alarm: .Some(nz.ui.kit.ACCENT) }
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, nz.ui.projects.me(.EndRename { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, nz.ui.projects.me(.EndRename { keep: false }))]
+    u.stack("rename-at", w: .Fill, h: .Px(22.0)) { mut u =>
+        u.put("rename-in", nz.ui.kit.Spot { x: -6.0, y: 0.0, w: w + 12.0, h: 22.0 }, nz.ui.kit.Lay {}) { mut u =>
+            u.field("card-name", "Project name", e.screens.projects.draft, look, move keys) { t => nz.ui.projects.me(.Draft { text: t.clone() }) }
+            u.on_leave("card-name", nz.ui.projects.me(.EndRename { keep: true }))
+        }
+    }
+}

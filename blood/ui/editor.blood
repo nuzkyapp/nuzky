@@ -382,6 +382,8 @@ pub enum News {
     RunEnded { label: str, discarded: bool }
     EnteredEditor
     WentHome
+    /// The last change of the open project is on the disk.
+    Saved
     /// Another tab of the library shows, or the library opened or closed.
     Library
     /// The preview shows something else: a media item, the cover, reels, a comparison, or the timeline again.
@@ -407,6 +409,10 @@ pub enum News {
     FindChapters
     /// The AI panel's agent has to stop.
     StopAi
+    /// Sharing with a phone began: its page wants the state of the editor.
+    Shared
+    /// Save as a template was asked for, for the project of this file.
+    SaveTemplate { path: str }
     /// The AI panel's agent finished its answer or stopped.
     AgentDone
     /// What the run changed, counted once more: right before it ends, and again when the cut took longer to measure or the

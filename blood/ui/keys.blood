@@ -450,6 +450,16 @@ pub fn system_key(chord: str) -> str {
     out
 }
 
+/// A chord in as few letters as a menu of the system has it: "⌘K" and "⇧⌘Z" on a Mac, "Ctrl+K" elsewhere.
+pub fn compact(chord: str) -> str {
+    if !nz.ui.system.mac() { return chord.clone() }
+    let parts = nz.ui.kit.chord_parts(chord)
+    let out = ""
+    for (name, sign) in [("Alt", "⌥"), ("Shift", "⇧"), ("Ctrl", "⌘")] { for i in 0..parts.len() - 1 { if parts[i] == name { out.push(sign) } } }
+    out.push(parts[parts.len() - 1])
+    out
+}
+
 /// The action's first key as this system names it, or an empty text when it has none.
 pub fn Keys.shown(k: Keys, a: Action) -> str {
     let keys = k.of(a)

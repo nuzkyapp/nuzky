@@ -30,7 +30,7 @@ fn Editor.hear(mut e: Editor, move event: nz.app.api.Event) {
         .ProjectChanged { snapshot } => e.set_snap(move snapshot, .Kept)
         .Saved { revision, error } => {
             let newest = if e.snap is .Some(s) { revision >= s.revision } else { true }
-            if error is .Some(_) { e.saving = .Error } else if newest { e.saving = .Saved }
+            if error is .Some(_) { e.saving = .Error } else if newest { let was = e.saving; e.saving = .Saved; if !(was is .Saved) { e.tell(.Saved) } }
         }
         .AudioReady { asset_id } => { e.reload_wave(asset_id); e.tell(.Event(.AudioReady { asset_id })) }
         .RunSummary { run_id, changes, changed, cut } => { let told = RunTold { run_id, changes: move changes, changed, cut }; e.run_told = .Some(told.clone()); e.tell(.RunTold { told }) }
