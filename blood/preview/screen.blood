@@ -19,30 +19,26 @@ pub struct Frame {
 /// picture is copied. `share` gives another handle; each is released.
 pub linear struct Screen {
     priv newest: std.sync.Shared<std.sync.Mutex<Option<Frame>>>
-    priv bell: std.sync.Sink<()>
-    priv rings: std.sync.Receiver<()>
+    /// Rung for each frame. Releasing a channel closes it for its sinks and receivers too, so the last handle does.
+    priv bell: std.sync.Shared<std.sync.Channel<()>>
 }
 
 pub fn Screen.new() -> Screen {
-    let bell = std.sync.Channel.new<()>(1)
-    let out = Screen { newest: std.sync.Shared.new_mutex(Option<Frame>.None), bell: bell.sink(), rings: bell.with_receiver({ r => r.share() }) }
-    std.sync.Channel.release(move bell)
-    out
+    Screen { newest: std.sync.Shared.new_mutex(Option<Frame>.None), bell: std.sync.Shared.new(std.sync.Channel.new<()>(1)) }
 }
 
-pub fn Screen.share(s: Screen) -> Screen { Screen { newest: s.newest.share(), bell: s.bell.share(), rings: s.rings.share() } }
+pub fn Screen.share(s: Screen) -> Screen { Screen { newest: s.newest.share(), bell: s.bell.share() } }
 
 pub fn Screen.release(move s: Screen) {
-    let Screen { newest, bell, rings } = move s
+    let Screen { newest, bell } = move s
     std.sync.Shared.release_mutex(move newest)
-    std.sync.Sink.release(move bell)
-    std.sync.Receiver.release(move rings)
+    std.sync.Shared.release_with(move bell) { move c => std.sync.Channel.release(move c) }
 }
 
 /// Puts a frame in place of the one nobody took.
 pub fn Screen.publish(s: Screen, move frame: Frame) {
     let before = s.newest.with_mutex() { mut held => std.mem.replace(mut held, .Some(move frame)) }
-    let _ = s.bell.try_send(())
+    s.bell.with({ c => { let _ = c.try_send(()) } })
 }
 
 /// The newest frame, once.
@@ -55,7 +51,7 @@ pub fn Screen.next(s: Screen, wait_ns: u64) -> Option<Frame> needs { std.sys.Clo
         if s.take() is .Some(frame) { return .Some(frame) }
         let now = std.sys.Clock.now()
         if now >= until { return .None }
-        let _ = s.rings.recv_timeout(until - now)
+        s.bell.with({ c => { let _ = c.recv_timeout(until - now) } })
     }
     .None
 }

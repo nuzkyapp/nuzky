@@ -30,6 +30,8 @@ linear struct Drive {
     commands: std.sync.Channel<Command>
     now: Option<Acting>
     pointer: (f32, f32)
+    /// Ends the thread that listens.
+    over: std.sync.Shared<std.sync.Atomic<bool>>
 }
 
 /// What is left to do of a request.
@@ -60,7 +62,7 @@ fn take_token() -> Option<str> needs { nz.sys.Vars, Native } {
     if token? .len() >= MIN_TOKEN { token } else { .None }
 }
 
-priv struct Listening { listener: std.os.Fd, token: str, commands: std.sync.Sink<Command>, bell: Bell }
+priv struct Listening { listener: std.os.Fd, token: str, commands: std.sync.Sink<Command>, bell: Bell, over: std.sync.Shared<std.sync.Atomic<bool>> }
 
 /// Listens for the tests.
 fn Drive.start(token: str, bell: Bell) -> Drive needs { Working } fails { nz.model.Error } {
@@ -70,22 +72,27 @@ fn Drive.start(token: str, bell: Bell) -> Drive needs { Working } fails { nz.mod
     let path = std.path.join(folder, "webdriver.sock")
     let _ = try std.sys.Fs.remove(path)
     let listener = std.os.unix_listen_with_mode(path, 8, 0o600) catch { _ => fail failed("Cannot listen at $path") }
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
     let commands = std.sync.Channel.unbounded<Command>()
-    let given = Listening { listener: move listener, token: token.clone(), commands: commands.sink(), bell: bell.share() }
+    let over = std.sync.Shared.new_atomic(false)
+    let given = Listening { listener: move listener, token: token.clone(), commands: commands.sink(), bell: bell.share(), over: over.share() }
     match move std.sys.Thread.spawn(move given, .{ name: .Some("nuzky-test-bridge") }, { move g => listens(move g) }) {
         .Ok(thread) => nz.engine.leave(move thread)
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, .. } = move e
             stop_listening(move arg)
+            std.sync.Shared.release_atomic(move over)
             std.sync.Channel.close_drain(move commands) { move c => Command.release(move c) }
             fail failed("Cannot listen for the tests")
         }
     }
-    Drive { commands: move commands, now: .None, pointer: (0.0, 0.0) }
+    Drive { commands: move commands, now: .None, pointer: (0.0, 0.0), over: move over }
 }
 
 fn Drive.release(move d: Drive) {
-    let Drive { commands, now, .. } = move d
+    let Drive { commands, now, over, .. } = move d
+    raise(over, true)
+    std.sync.Shared.release_atomic(move over)
     if move now is .Some(a) { Acting.release(move a) }
     std.sync.Channel.close_drain(move commands) { move c => Command.release(move c) }
 }
@@ -101,35 +108,41 @@ fn Acting.release(move a: Acting) {
 }
 
 priv fn stop_listening(move l: Listening) needs { std.sys.Net, nz.app.Native } {
-    let Listening { listener, commands, bell, .. } = move l
+    let Listening { listener, commands, bell, over, .. } = move l
+    std.sync.Shared.release_atomic(move over)
     std.sys.Net.close_quiet(move listener)
     std.sync.Sink.release(move commands)
     Bell.release(move bell)
 }
 
+priv const LOOK_MS: i64 = 2
+
 /// One connection after the other: a test keeps one open.
-priv fn listens(move l: Listening) needs { std.sys.Net, nz.app.Native } {
-    loop {
+priv fn listens(move l: Listening) needs { std.sys.Net, std.sys.Clock, nz.app.Native } {
+    while !is_up(l.over) {
         match move try std.sys.Net.accept(l.listener) {
-            .Ok(fd) => talks(Talk { fd: move fd, token: l.token.clone(), commands: l.commands.share(), bell: l.bell.share() })
-            .Err(_) => break
+            .Ok(fd) => talks(Talk { fd: move fd, token: l.token.clone(), commands: l.commands.share(), bell: l.bell.share(), over: l.over.share() })
+            .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) } else { break }
         }
-        continue()
     }
     stop_listening(move l)
 }
 
-priv struct Talk { fd: std.os.Fd, token: str, commands: std.sync.Sink<Command>, bell: Bell }
+priv struct Talk { fd: std.os.Fd, token: str, commands: std.sync.Sink<Command>, bell: Bell, over: std.sync.Shared<std.sync.Atomic<bool>> }
 
 /// Answers the requests of one connection, one after the other.
-priv fn talks(move t: Talk) needs { std.sys.Net, nz.app.Native } {
+priv fn talks(move t: Talk) needs { std.sys.Net, std.sys.Clock, nz.app.Native } {
+    let _ = try std.sys.Net.set_nonblocking(t.fd, true)
     let held = std.bytes.Bytes.new()
     let open = true
-    while open {
+    while open && !is_up(t.over) {
         let end = line_end(held.view_of())
         if end is .None {
-            let got: u64 = std.sys.Net.recv(t.fd, mut held) ?? 0
-            if got == 0 { open = false }
+            match try std.sys.Net.recv(t.fd, mut held) {
+                .Ok(0) => open = false
+                .Ok(_) => ()
+                .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) } else { open = false }
+            }
             continue
         }
         let at = end ?? 0
@@ -138,9 +151,12 @@ priv fn talks(move t: Talk) needs { std.sys.Net, nz.app.Native } {
         held.clear()
         held.push_bytes(rest)
         let said = answered_line(t, line)
+        let _ = try std.sys.Net.set_nonblocking(t.fd, false)
         if (try std.sys.Net.send(t.fd, "$said\n")) is .Err(_) { open = false }
+        let _ = try std.sys.Net.set_nonblocking(t.fd, true)
     }
-    let Talk { fd, commands, bell, .. } = move t
+    let Talk { fd, commands, bell, over, .. } = move t
+    std.sync.Shared.release_atomic(move over)
     std.sys.Net.close_quiet(move fd)
     std.sync.Sink.release(move commands)
     Bell.release(move bell)

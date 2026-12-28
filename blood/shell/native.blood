@@ -36,6 +36,7 @@ pub shareable extern service Native {
     fn bring_forward(pid: i32) -> bool = "nz_shell_bring_forward"
     fn hand_over(pid: i32, path: [u8]) -> bool = "nz_shell_hand_over"
     fn resources(mut out: [u8]) -> u64 = "nz_shell_resources"
+    fn arguments(mut out: [u8]) -> u64 = "nz_shell_arguments"
     fn forget_variable(name: [u8]) = "nz_shell_forget_variable"
 }
 
@@ -72,6 +73,15 @@ fn next_said() -> Option<Said> needs { Native } {
         6 => .Some(.DialogHidden)
         _ => .Some(.Pinched { x: at_x, y: at_y, by: (number.to_f64() / 1000000.0).to_f32() })
     }
+}
+
+/// What the program was started with, without its name.
+fn arguments() -> Vec<str> needs { Native } {
+    let none = Vec.filled<u8>(0, 0)
+    let length = Native.arguments(mut none.slice_mut(0, 0))
+    let bytes = Vec.filled<u8>(length, 0)
+    let _ = Native.arguments(mut bytes.slice_mut(0, length))
+    texts(bytes.view_of())
 }
 
 /// Texts that each end with a zero.

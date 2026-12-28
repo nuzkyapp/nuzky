@@ -85,3 +85,15 @@ void nz_shell_forget_variable(const uint8_t *name, size_t len) {
     unsetenv(text_of(name, len).UTF8String);
   }
 }
+
+/* The arguments the program was started with, without its own name, each ended by a zero: Blood knows only those of its own
+   programs, not those of a library. Answers how many bytes they take, also when there is less room. */
+uint64_t nz_shell_arguments(uint8_t *out, size_t room) {
+  @autoreleasepool {
+    NSMutableData *all = [NSMutableData new];
+    NSArray<NSString *> *given = NSProcessInfo.processInfo.arguments;
+    for (NSUInteger i = 1; i < given.count; i++) [all appendBytes:given[i].UTF8String length:strlen(given[i].UTF8String) + 1];
+    if (all.length <= room) memcpy(out, all.bytes, all.length);
+    return all.length;
+  }
+}
