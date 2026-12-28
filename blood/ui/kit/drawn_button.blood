@@ -1,0 +1,66 @@
+namespace nz.ui.kit
+
+/// A button whose words the screen draws, such as one with a key's cap or a second line: the look, size and states of
+/// `Ui.button`. `name` is what a screen reader says; `spec.icon`, `after`, `size` and `gap` but for the space between the
+/// parts are the drawing's own. Without a width of its own it hugs what it holds, and `h` 0 makes it as tall as that.
+@inline
+pub fn Ui.drawn_button<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, move msg: M, spec: ButtonSpec, body: |mut Ui<M>| -> ()) {
+    let (g, row, off) = u.open_button(key, name, move msg, spec)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move row)
+    u.undim(off)
+}
+
+fn Ui.open_button<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, move msg: M, spec: ButtonSpec) -> (ui.Group, ui.Group, bool) {
+    let how = u.under_lock(Hit<M> { off: spec.off.clone(), tip: spec.tip.clone(), value: spec.value.clone() })
+    let off = how.off is .Some(_)
+    let s = u.stand(key, off)
+    let skin = spec.look.skin(s.over, off)
+    let side = spec.side ?? (if spec.pill { 14.0 } else { 12.0 })
+    let lay = Lay { w: spec.w, h: if spec.h > 0.0 { Len.Px(spec.h) } else { .Hug }, radius: spec.radius ?? (if spec.pill { ROUND } else { 8.0 }), gap: spec.gap, align: .Center, justify: .Center, pad: pad(side, 0.0), ..skin.lay }
+    if spec.fill is .Some(ink) { lay.fill = ink; lay.shine = CLEAR }
+    if spec.line is .Some(ink) { lay.line = ink }
+    if s.down { lay.fill = lay.fill.over(u.place().ground).brightness(0.9) }
+    u.dimmed(off)
+    let (g, row) = u.open_control(key, name, lay, s, move how, .Say { msg: move msg })
+    (move g, move row, off)
+}
+
+/// The cap of a key inside a primary button, or over a dark picture: `kbd` with a line of its own.
+pub fn Ui.key_cap<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, ink: Ink) {
+    u.row("", radius: 5.0, line: white(0.35), pad: Edges { top: 2.0, bottom: 2.0, left: 5.0, right: 5.0 }) { mut u => u.label(text, size: 11.0, line: 13.0, weight: .Medium, ink: ink) }
+}
+
+/// A `Ui.scroll` that stays at its end as what is in it grows, such as words that are still being recognised, until the person
+/// scrolls up from there.
+@inline
+pub fn Ui.scroll_end<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
+    u.scroll(key, lay, false) { mut u =>
+        if !u.v.is_probe { u.frame.sticks.push(u.place().scroller) }
+        body(mut u)
+    }
+}
+
+/// Scrolled this close to its end, a `Ui.scroll_end` stays there.
+const AT_END: f32 = 24.0
+
+/// How loud something is, from 0 to 1, with a mark where it should reach.
+pub fn Ui.meter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f32, mark: f32, ink: Ink, says: str) {
+    let id = u.child_id(key)
+    let w = if u.rect_of(id) is .Some(r) { r.w } else { 0.0 }
+    let g = u.open(.Stack, key, Lay { w: .Fill, h: .Px(6.0), radius: ROUND, fill: white(0.08), clip: true })
+    let ground = u.place().ground
+    if value > 0.0 { u.mark(0.0, 0.0, w * value, 6.0, 3.0, ink, ground) }
+    u.mark(w * mark, 0.0, 1.0, 6.0, 0.0, white(0.35), if value > mark { ink } else { ground })
+    u.shut(move g)
+    u.v.describe(0u8, says)
+    if u.mem.recording && !u.v.is_probe { for s in mut u.frame.seen { if s.id == id { s.role = .Progress; s.name = name.clone(); s.value = says.clone() } } }
+}
+
+/// A dot that fades in and out while something records.
+pub fn Ui.pulse<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, size: f32, ink: Ink) {
+    let part = (u.v.now_ns % 2_000_000_000).to_f32() / 2_000_000_000.0
+    let a = if u.mem.still { 1.0 } else { 0.75 + 0.25 * std.f32.cos(part * std.f32.TAU) }
+    if !u.v.is_probe && !u.mem.still { u.frame.moving = true }
+    u.shape(key, w: .Px(size), h: .Px(size), radius: ROUND, fill: ink.fade(a))
+}

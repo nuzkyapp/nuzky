@@ -1,11 +1,9 @@
 /// The colour of a video, an image or an adjustment layer: its log profile and LUT, then Light, Colour and Finish.
 namespace nz.ui.inspector.color
 
-/// `luts`: the ids of the user's LUT library, None until they are read.
-pub struct State { luts: Option<Vec<str>> = .None, asked: bool = false }
+pub struct State { asked: bool = false }
 
 pub enum Msg {
-    Luts
     /// Shows the clip as recorded.
     NoLog { clip_id: str }
     NoLut { clip_id: str }
@@ -95,7 +93,8 @@ fn log_and_lut(e: nz.ui.Editor, c: nz.model.Clip, look: Look, mut u: nz.ui.kit.U
             if profile is .Some(_) { u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07)) }
             u.col("lut", w: .Fill, gap: 8.0) { mut u =>
                 named(mut u, "no-lut", name, "Remove $name", me(.NoLut { clip_id: id.clone() }))
-                let missing = e.screens.inspector_color.luts is .Some(all) && !all.contains(lut_id)
+                let missing = false
+                if e.screens.luts.list is .Some(all) { missing = true; for l in all { if l.id == lut_id { missing = false } } }
                 if missing {
                     nz.ui.inspector.status(mut u, "lut-missing", "This LUT isn't on this computer, so the clip plays and exports without it. Import $name.cube in Filters to use it.")
                 } else {
@@ -117,28 +116,21 @@ fn named(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, remove: str, move 
 /// Reads the LUT library once a clip with a LUT shows, to say when its LUT is not on this computer.
 pub fn follow(mut e: nz.ui.Editor, c: nz.model.Clip) {
     let needs = look_of(c) is .Some(look) && look.lut is .File { .. }
-    if needs && !e.screens.inspector_color.asked { e.screens.inspector_color.asked = true; e.ask_app(.ListLuts, me(.Luts)) }
-}
-
-pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
-    if !(about is .Luts) { return }
-    match answer {
-        .ListLuts(all) => e.screens.inspector_color.luts = .Some([l.id.clone() for l in all])
-        .Failed { message } => { e.screens.inspector_color.luts = .Some([]); e.error("Couldn't read your LUTs: $message") }
-        _ => ()
-    }
+    if !needs || e.screens.luts.list is .Some(_) || e.screens.inspector_color.asked { return }
+    e.screens.inspector_color.asked = true
+    nz.ui.luts.update(mut e, .Load)
 }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     let key = match m { .Strength { clip_id, .. } => "$clip_id:lut:strength", .Adjust { clip_id, key, .. } => key_of(clip_id, key), _ => "" }
     if m is .Strength { v, .. } { e.drag_to(key, v) }
-    if m is .Adjust { v, .. } { e.drag_to(key, v) }
-    if !(m is .Luts) { e.edit_from(me(move m), nz.ui.Edit { coalesce: key }) }
+    if m is .Adjust { clip_id, key: what, v } { nz.ui.inspector.peek.begin(mut e, clip_id, "adjust-${label_of(what).0}"); e.drag_to(key, v) }
+    e.edit_from(me(move m), nz.ui.Edit { coalesce: key })
 }
 
 /// From the values as they are when the edit goes out, so a second slider never overwrites the first.
 pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
-    let id: str = match m { .NoLog { clip_id } | .NoLut { clip_id } | .Strength { clip_id, .. } | .Adjust { clip_id, .. } | .NoAdjust { clip_id } => clip_id.clone(), .Luts => return .Nothing }
+    let id: str = match m { .NoLog { clip_id } | .NoLut { clip_id } | .Strength { clip_id, .. } | .Adjust { clip_id, .. } | .NoAdjust { clip_id } => clip_id.clone() }
     let .Some(p) = e.project() else { return .Nothing }
     let .Some(c) = p.clip(id) else { return .Nothing }
     let .Some(look) = look_of(c) else { return .Nothing }

@@ -57,7 +57,6 @@ test "a refused batch of graphics is fixed by its wrong parts and scenes stay ou
         let first = refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"a\",\"edits\":$edits}")
         assert first.contains("edits[1]") && first.contains("three.objects[0].color")
         assert project_of(b)?.duration_us() == 0
-        // The fix is kept and the next thing named.
         let second = refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"a\",\"fix\":{\"edits[1].scene.three.objects[0].color\":\"#ff0000\"}}")
         assert second.contains("count is 1 to")
         let done = told_by(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"a\",\"fix\":{\"edits[1].scene.three.objects[0].count\":null}}")?
@@ -79,7 +78,6 @@ test "a refused batch of graphics is fixed by its wrong parts and scenes stay ou
             assert text_at(scene, "name") == "Balls" && number(scene, "object_count") == 2 && text_at(scene, "scene_omitted").contains(clip)
             assert !nz.mcp.json.encode(state).contains("radius")
         }
-        // A scene cut short is never pasted as one.
         let copy = "{\"id\":\"copy\",\"startUs\":0,\"durationUs\":3000000,\"content\":${nz.mcp.json.encode(short)}}"
         let pasted = "[{\"type\":\"pasteClips\",\"atUs\":0,\"clips\":[{\"clip\":$copy,\"trackId\":\"x\",\"trackKind\":\"video\",\"keepInPlace\":false}]}]"
         assert refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"p\",\"edits\":$pasted}").contains("get_state(clip_ids)")

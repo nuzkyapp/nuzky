@@ -1,0 +1,123 @@
+/// The model and effort each AI agent answers with: what there is to choose, what was chosen, and what that comes to.
+namespace nz.ui.models
+
+/// How hard a model thinks, as the AI panel names it: the id, the name, a short name and what it is for.
+pub const EFFORTS: [(str, str, str, str); 5] = [
+    ("low", "Low", "Low", "Fastest, for small, clear changes."), ("medium", "Medium", "Med", "Quick, for most edits."), ("high", "High", "High", "Thinks longer, for a whole video."),
+    ("xhigh", "Extra high", "X-High", "Thinks much longer, for tricky edits."), ("max", "Max", "Max", "Slowest, uses the most of your plan."),
+]
+
+pub fn effort_label(effort: str) -> str {
+    for (id, name, _, _) in EFFORTS { if id == effort { return name.clone() } }
+    if effort == "" { return "" }
+    let first = effort.next_grapheme(0)
+    "${nz.unicode.to_uppercase(effort[0..first])}${effort[first..effort.len()]}"
+}
+
+/// None sends none, so the agent's own default applies.
+@derive(Eq, Show) pub struct Choice { pub model: Option<str> = .None, pub effort: Option<str> = .None }
+
+/// `lists`: each agent's models once loaded; ChatGPT's belong to the account in `chatgpt_for`.
+pub struct State {
+    pub lists: Vec<(nz.agent.AgentId, Vec<nz.account.chatgpt.Model>)> = []
+    pub errors: Vec<(nz.agent.AgentId, str)> = []
+    pub chatgpt_for: Option<str> = .None
+    choices: Vec<(nz.agent.AgentId, Choice)> = []
+    loading: Vec<nz.agent.AgentId> = []
+}
+
+pub enum Msg {
+    /// `account`: whose ChatGPT models these are, so an answer for an account signed out meanwhile is dropped.
+    Load { agent: nz.agent.AgentId, account: Option<str> }
+    /// None is the agent's own setting, for the effort too.
+    Model { agent: nz.agent.AgentId, slug: Option<str> }
+    Effort { agent: nz.agent.AgentId, effort: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Models(m)) }
+
+const AGENTS: [(nz.agent.AgentId, str); 5] = [(.Claude, "claude"), (.Codex, "codex"), (.Opencode, "opencode"), (.ChatGpt, "chatgpt"), (.Antigravity, "antigravity")]
+
+fn key_of(agent: nz.agent.AgentId) -> str { for (id, name) in AGENTS { if id == agent { return "nuzky.agentModel.$name" } }; "" }
+
+priv fn saved(s: nz.ui.stored.Stored, agent: nz.agent.AgentId) -> Choice {
+    if s.json(key_of(agent)) is .Some(kept) {
+        if kept is .Object(_) {
+            let out = Choice {}
+            if kept.get("model") is .Some(v) { if v.as_str() is .Some(text) { out.model = .Some("$text") } }
+            if kept.get("effort") is .Some(v) { if v.as_str() is .Some(text) { out.effort = .Some("$text") } }
+            return out
+        }
+    }
+    // Before effort could be chosen, ChatGPT's model was kept on its own.
+    Choice { model: if agent is .ChatGpt { s.text("nuzky.chatgptModel") } else { .None } }
+}
+
+pub fn choice(e: nz.ui.Editor, agent: nz.agent.AgentId) -> Choice { for c in e.screens.models.choices { if c.0 == agent { return c.1.clone() } }; saved(e.stored, agent) }
+
+/// Agents that keep their own model until one is chosen; OpenCode's list is every provider's, in no order of use, and Gemini's
+/// depends on the plan.
+pub fn own_default(agent: nz.agent.AgentId) -> bool { agent is .Claude | .Opencode | .Antigravity }
+
+/// What Default runs, beside it in the model menus.
+pub fn own_default_label(agent: nz.agent.AgentId) -> str { match agent { .Claude => "Claude Code setting", .Antigravity => "Antigravity CLI setting", _ => "OpenCode's last model" } }
+
+pub struct Resolved { pub model: Option<nz.account.chatgpt.Model>, pub effort: Option<str>, pub efforts: Vec<str> }
+
+/// What the panel sends with now. Claude Code, OpenCode and Gemini keep their own setting until a model is chosen; Codex and
+/// ChatGPT start with the first model of their list and its default effort. An effort the model does not take falls back to
+/// the model's default, and comes back with a model that takes it.
+pub fn resolved(e: nz.ui.Editor, agent: nz.agent.AgentId) -> Resolved {
+    let list = of(e, agent) ?? []
+    let picked = choice(e, agent)
+    let model: Option<nz.account.chatgpt.Model> = .None
+    for m in list { if model is .None && picked.model == .Some(m.slug.clone()) { model = .Some(m.clone()) } }
+    if model is .None && !own_default(agent) && list.len() > 0 { model = .Some(list[0].clone()) }
+    // With Claude Code's own model, its effort levels are those all its models take.
+    let efforts: Vec<str> = if model is .Some(m) { m.efforts.clone() } else if agent is .Claude && list.len() > 0 { list[0].efforts.clone() } else { [] }
+    let usual: Option<str> = if model is .Some(m) { m.default_effort.clone() } else { .None }
+    let effort: Option<str> = if picked.effort is .Some(x) && x != "" && efforts.contains(x) { .Some(x.clone()) } else { usual }
+    Resolved { model, effort, efforts }
+}
+
+/// The agent's models, None while they are not loaded.
+pub fn of(e: nz.ui.Editor, agent: nz.agent.AgentId) -> Option<Vec<nz.account.chatgpt.Model>> { for l in e.screens.models.lists { if l.0 == agent { return .Some(l.1.clone()) } }; .None }
+
+/// ChatGPT signed out: its list belonged to the account.
+pub fn forget_chatgpt(mut e: nz.ui.Editor) { e.screens.models.chatgpt_for = .None; drop(mut e, .ChatGpt) }
+
+priv fn drop(mut e: nz.ui.Editor, agent: nz.agent.AgentId) { e.screens.models.lists.retain { l => l.0 != agent }; e.screens.models.errors.retain { l => l.0 != agent } }
+
+priv fn choose(mut e: nz.ui.Editor, agent: nz.agent.AgentId, move c: Choice) {
+    let kept = std.json.object()
+    kept.push("model", if c.model is .Some(m) { .Str(m.clone()) } else { .Null })
+    kept.push("effort", if c.effort is .Some(x) { .Str(x.clone()) } else { .Null })
+    e.stored.set(key_of(agent), kept.finish().encode())
+    e.screens.models.choices.retain { o => o.0 != agent }
+    e.screens.models.choices.push((agent, move c))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Load { agent, account } => {
+            if agent is .ChatGpt { e.screens.models.chatgpt_for = account.clone() } else if e.screens.models.loading.contains(agent) { return }
+            e.screens.models.loading.push(agent)
+            drop(mut e, agent)
+            e.ask_app(.AgentModels { agent }, me(.Load { agent, account }))
+        }
+        .Model { agent, slug } => { let now = if slug is .Some(_) { Choice { model: slug, ..choice(e, agent) } } else { Choice {} }; choose(mut e, agent, now) }
+        .Effort { agent, effort } => { let now = Choice { effort: .Some(effort), ..choice(e, agent) }; choose(mut e, agent, now) }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Load { agent, account } = about else { return }
+    e.screens.models.loading.retain { a => a != agent }
+    if agent is .ChatGpt && e.screens.models.chatgpt_for != account { return }
+    drop(mut e, agent)
+    match move answer {
+        .AgentModels(list) => e.screens.models.lists.push((agent, list))
+        .Failed { message } => e.screens.models.errors.push((agent, nz.ui.plain.text(message)))
+        _ => ()
+    }
+}

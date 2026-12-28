@@ -63,12 +63,12 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
+/// The engine plans the motion from the project as it is, so a retry needs no revision.
 fn run(b: nz.mcp.Backend, args: nz.mcp.params.ApplyMotion, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     nz.mcp.owns_run(state, args.run_id)?
     let range: Option<nz.model.edit.TimeRange> = if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None }
     let edit: nz.model.edit.EditCmd = .ApplyMotion { clip_id: args.clip_id.clone(), range, kind: args.kind, strength: args.strength }
-    // The engine plans the motion from the project as it is, so a retry needs no revision.
     let result = b.host.session.apply_edits(args.run_id, args.request_id.clone() ?? nz.model.edit.Ids.new_id(), [edit], nz.session.Expect {})?
     nz.mcp.json.object([
         ("revision", nz.mcp.json.count(result.stamp.revision)), ("changed", nz.mcp.json.texts(result.changed)), ("skipped", nz.mcp.json.texts(result.outcome.skipped)),

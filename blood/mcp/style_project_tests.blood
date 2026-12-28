@@ -89,7 +89,6 @@ test "the AI never learns its own cut, and the creator's edits teach" {
         let t = talk(dir.path())?
         defer Talk.release(move t)
         std.test.assert_eq("a project that plays everything recorded teaches nothing", kept(learn(t, false)?), "nothing")
-        // Silence cut between two sentences: every word stays, and that is a cut too.
         let _ = t.session.edit([cut_silence()?], .None, nz.session.Expect {})?
         let silent = learn(t, false)?
         std.test.assert_eq("a silence", kept(silent), "++++++")
@@ -130,10 +129,8 @@ test "turning off learning from edits stops every automatic lesson" {
         defer Talk.release(move t)
         let _ = t.session.edit([cut_silence()?], .None, nz.session.Expect {})?
         let store = Store.at("${dir.path()}/style-home")
-        // An install without the setting learns as before.
         let taken = moment_for(store, t.session, t.session.state()?.project.clone(), false, false)?
         assert taken is .Some(_)
-        // Turned off while the export that took the moment still runs: what it would teach is not kept.
         store.save_settings(StyleSettings { learn_from_edits: false })?
         assert taken is .Some(m) && m.lesson(t.transcripts)? is .None
         assert !store.settings().learn_from_edits

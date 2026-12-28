@@ -197,13 +197,12 @@ priv fn times(mut c: Canvas, parts: Vec<Part>, cuts: Vec<i64>, scale: Scale, ran
 
 priv fn seconds(t: i64) -> str { "${t / 1_000_000}.${nz.mcp.media.padded((t % 1_000_000 / 1000).to_u64(), 3)}" }
 
-/// A bracket under each word, and the words in as many rows as there are.
+/// A bracket under each word, a pixel short so words said without a pause stay apart, and the words in as many rows as there are.
 priv fn captions(mut c: Canvas, placed: Vec<Span>, mut fonts: nz.text.TextRenderer) needs { nz.text.Type } {
     let rows: [f64; 3] = [0.0, 0.0, 0.0]
     for span in placed {
         let split = span.is_split(.None)
         let colour = if split { WORD_SPLIT } else if span.heard == 0 { WORD_THROWN } else { WORD }
-        // A pixel short at the end, so words said without a pause between them stay apart.
         let (x0, x1) = (std.f64.max(span.x0, 0.0), std.f64.min(span.x1, c.width.to_f64()) - 1.0)
         let to = std.num.min(std.num.max(std.f64.ceil(x1).to_u64(), x0.to_u64() + 1), c.width)
         for x in x0.to_u64()..to { for y in WORDS - 4..WORDS - 2 { put(mut c, x, y, colour) } }

@@ -21,7 +21,6 @@ test "a long file gives few numbers and a part of it gives them all" {
     let program = nz.analysis.ProgramLoudness { integrated_lufs: .Some(-23.0), true_peak_dbtp: -3.0 }
     let all = loudness(windows((0, 600_000_000), .None)?, levels, .Some(short.clone()), program, 600_000_000)
     assert listed(all, "dbfs") == 600 && at(all, "dbfs").starts_with("[-30,")
-    // A clap a wide window evens out.
     assert at(all, "loudest").starts_with("[[432100000,-3]")
     let part = loudness(windows((432_050_000, 432_250_000), .Some(100_000))?, short, .None, program, 600_000_000)
     assert at(part, "range_us") == "[432000000,432300000]" && at(part, "dbfs") == "[-30,-3,-30]"

@@ -12,7 +12,6 @@ fn clips(project: nz.model.Project) -> Vec<PlannedClip> {
         for i in 0..track.clips.len() {
             let clip = track.clips[i]
             let .Some(asset) = project.clip_asset(clip) else { continue }
-            // A layer or Stack copy of a clip below it takes the same footage.
             let below = out.find_index({ p => p.asset_id == asset.id && p.start_us == clip.start_us && p.duration_us == clip.duration_us })
             if below is .Some(k) {
                 out[k].clip_ids.push(clip.id.clone())
@@ -195,7 +194,6 @@ priv fn empty_out(mut track: nz.model.Track, shot: PlannedClip, place: str, pict
         m.cutout = .None
         if loud is .Some(volume) && m.volume == 0.0 { m.volume = volume }
         m.asset_id = place.clone()
-        // A freeze frame becomes a shot like the others.
         if m.speed == 0.0 || picture { m.speed = 1.0 }
         m.source_in_us = 0
         m.eye_contact = false

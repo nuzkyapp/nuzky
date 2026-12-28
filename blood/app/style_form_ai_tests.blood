@@ -46,7 +46,6 @@ test "an old style is rewritten once by the AI the user edits with" {
         assert rewrite(restarted, who)? is .Rewritten
         let made = nz.mcp.style.Store.usual().shared()?
         assert made.in_form() && (made.text ?? "").contains("- **Captions:** Keep captions on one line, except in podcasts.\n")
-        // As old as the style it rewrites, so a change made meanwhile on another computer wins over it.
         assert made.at_ms < 10
         assert std.sys.Fs.read_text("$folder/asked")?.contains("Captions always on one line") && rewrite(restarted, who)? is .Nothing
     }

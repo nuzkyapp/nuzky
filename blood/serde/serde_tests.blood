@@ -67,7 +67,7 @@ test "damaged JSON says what serde_json says" {
     assert nz.serde.syntax_error("{\"a\":[1,-2.5e3,\"é\\n\",null,true]}") is .None
 }
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Copy, Eq, Show)
 pub struct Span { pub start_us: i64, pub end_us: i64, pub loud: bool = false }
 
 test "a struct is read from a list of its fields as serde reads it" {

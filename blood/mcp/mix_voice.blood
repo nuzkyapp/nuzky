@@ -56,12 +56,13 @@ fn voices(project: nz.model.Project, asked: Option<str>, cache: str, mut g: Goin
         set.retain({ s => !clips.all({ clip => has(clip, s.0) }) })
         voices.push(Voice { asset: asset.id.clone(), name: asset.name.clone(), problems, set, speech_lufs: check.speech_lufs })
     }
-    // Volumes set by hand are the balance somebody chose; measured from the files, matching them would undo it.
     if !leveled_by_hand { match_takes(project, mut voices) }
     for voice in mut voices { if voice.set.is_empty() { voice.problems.retain({ p => p.starts_with("clipped") || p.starts_with("whine") }) } }
     (voices, leveled_by_hand)
 }
 
+/// Turns on Match loudness where takes differ or are faint. Only for volumes nobody set by hand: those are a balance somebody chose, and the
+/// files' own levels would undo it.
 priv fn match_takes(project: nz.model.Project, mut voices: Vec<Voice>) {
     let (quietest, loudest) = (std.f64.INFINITY, -std.f64.INFINITY)
     for voice in voices {

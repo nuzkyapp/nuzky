@@ -83,7 +83,6 @@ fn cut(source: nz.model.Project, derived: nz.mcp.transcript.Derived, keep: Keepi
     let speech = speaking(cut.preview, derived)
     let .Some((start, end)) = speech.span else { return cut }
     let reel = nz.mcp.transcript.Derived { sources: derived.sources.clone(), words: cut.words.clone(), ..std.Default.default<nz.mcp.transcript.Derived>() }
-    // Speech on a track that keeps its place would drift from the picture cut under it.
     if keep.picture && !speech.in_place && nz.mcp.transcript.heard_span(cut.preview, reel) is .Some(heard) {
         let sliver = nz.mcp.transcript.SLIVER_US
         let windows: Vec<nz.model.edit.TimeRange> = [
@@ -298,9 +297,7 @@ pub fn find(project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache
         progress(0.9 + 0.1 * i.to_f32() / moments.len().to_f32())
         let moment = moments[i].clone()
         let duration_us = length(project, derived, moment.from, moment.to, pause_us)?
-        // The cut keeps a little silence around the words that the search did not count.
         if duration_us > DEFAULT_MAX_DURATION_US { continue }
-        // The whole sentence, also where a pause in it would end the hook of a reel an agent proposes.
         let hook = said(derived.words, numbers(moment.from, moment.opens_to))
         let proposal = ReelProposal { from: moment.from, to: moment.to, title: said_title(hook), why: why(moment.reasons), score: moment.score }
         found.push(candidate(derived.words, proposal, hook, duration_us, pause_us))

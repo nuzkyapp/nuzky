@@ -40,7 +40,6 @@ test "Nuzky opens and keeps the runs of the panel's agent" {
         rename(agent, "Second")?
         assert nz.mcp.json.encode(at(told_by(agent, "end_run", "{\"action\":\"keep\"}")?, "cuts_through_words")).contains("\"t_us\":4700000")
         assert at(told_by(agent, "end_run", "{\"action\":\"keep\"}")?, "ended") is .Bool(false)
-        // One Undo takes back the whole message.
         let _ = b.host.session.undo()?
         assert project_of(b)?.same_as(project)
 
@@ -85,7 +84,6 @@ test "another message begins an undo step of its own and a job that writes keeps
         let (first, _) = b.host.reserve("chat", run, nz.session.jobs.MATTE, b.host.session.stamp())?
         let looking = Option.Some(move first)
         defer finish(move looking)
-        // Finding the person writes nothing into the run.
         assert !b.host.jobs.works_in(run ?? "")
         let (second, job) = b.host.reserve("chat", run, "enhance", b.host.session.stamp())?
         let writing = Option.Some(move second)
@@ -104,7 +102,6 @@ test "another message begins an undo step of its own and a job that writes keeps
         let _ = b.host.session.undo()?
         assert project_of(b)?.name == "Eighth"
 
-        // Stop between two runs, as during an export, ends the conversation.
         let last = as_client(b.host, temp.path(), "chat")?.answering_jobs()
         defer Backend.release(move last)
         b.host.jobs.end_conversation("chat")
@@ -146,11 +143,9 @@ test "the panel's agent leaves one undo step for a message and another agent one
         let _ = b.host.session.undo()?
         assert project_of(b)?.name == "terminal First"
 
-        // A call in a run of its own leaves nothing open, a later one joins its undo step, and a failed one changes nothing.
         let agent = as_client(b.host, temp.path(), "alone")?
         defer Backend.release(move agent)
         let first = rename_alone(agent, "alone", "Alone")?
-        // The same call again is answered, not done twice.
         assert rename_alone(agent, "alone", "Alone")? == first
         let _ = rename_alone(agent, first, "Mended")?
         let broken = "{\"run_id\":\"$first\",\"request_id\":\"broken\",\"edits\":[{\"type\":\"renameProject\",\"name\":\"Broken\"},{\"type\":\"trimClip\",\"clipId\":\"none\",\"startUs\":0,\"durationUs\":1000000}]}"
@@ -162,7 +157,6 @@ test "the panel's agent leaves one undo step for a message and another agent one
         let _ = b.host.session.undo()?
         assert project_of(b)?.name == "terminal First"
 
-        // It cut into a word and heard of it, so the export waits once and says how to mend it.
         let _ = told_by(agent, "apply_edits", "{\"run_id\":\"alone\",\"request_id\":\"t\",\"edits\":[${trim_to(b, 4_750_000)?}]}")?
         let export = "{\"path\":\"${temp.path()}/cut.fcpxml\"}"
         let held = told_by(agent, "export_timeline", export)?

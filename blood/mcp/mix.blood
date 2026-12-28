@@ -46,7 +46,7 @@ fn Going.stopped(mut g: Going) -> bool needs { nz.mcp.Host } { (try g.check()).i
 
 struct Mixed { edits: Vec<nz.model.edit.EditCmd>, answer: nz.serde.Value }
 
-/// What may be turned down to keep the words clear.
+/// What may be turned down to keep the words clear. A level the user chose is theirs: what it covers is only said.
 @derive(Copy) struct Free { music: bool, effects: bool }
 
 /// Plans the sound of `project`, whose media have full paths; with `ask.run_id` it also changes it. The sounds that are missing are made
@@ -86,7 +86,6 @@ fn plan(
     nz.mcp.json.set(mut answer, "voice", said_voices(voices))
     let voiced = heard.voiced
     let effects: Vec<Placed> = []
-    // A level the user chose is theirs: what it covers is only said.
     let free = Free { music: false, effects: ask.effects_db is .None }
     if changing {
         let there: Vec<nz.model.Clip> = [trial.project.tracks[on.track].clips[on.clip].clone() for on in songs(trial.project, speakers)]
@@ -446,7 +445,6 @@ priv fn only(project: nz.model.Project, speakers: Vec<str>, speech: bool) -> nz.
         for clip in mut track.clips {
             let _ = clip.edit_media({ mut m =>
                 let speaks = speakers.contains(m.asset_id) && m.duck_db == 0.0
-                // Silent, but still ducking under the speech.
                 if m.volume > 0.0 && speaks != speech { m.volume = if speech { 0.0 } else { 1e-7 } }
             })
         }

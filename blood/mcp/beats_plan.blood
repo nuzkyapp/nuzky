@@ -48,11 +48,12 @@ priv fn time_of(frame: i64, fps: u32) -> i64 { nz.engine.export.frame_time_us(st
 /// From which beat on the picture changes how often, and whether it changes at that beat too.
 @derive(Copy) priv struct Rhythm { from: u64, every: Every, cut: bool }
 
+/// The usual rhythm is bars from where the beat is steady and beats from the first drop after that; a drop where the beat comes in only ends
+/// the intro. A change asked for holds until the next one, so the steady rhythm then only leads up to the first.
 priv fn rhythm_of(beats: nz.analysis.Beats, options: Options, steady: u64) -> Vec<Rhythm> fails { nz.model.Error } {
     let all: Vec<Rhythm> = [Rhythm { from: 0, every: .None, cut: false }]
     if options.every is .None && options.changes.is_empty() {
         all.push(Rhythm { from: steady, every: .Bar, cut: true })
-        // A drop where the beat comes in only ends the intro.
         for drop in beats.drops {
             if drop.beat < steady + 4 { continue }
             all.push(Rhythm { from: drop.beat, every: .Beat, cut: true })
@@ -73,7 +74,6 @@ priv fn rhythm_of(beats: nz.analysis.Beats, options: Options, steady: u64) -> Ve
             }
             changes.push(Rhythm { from: beat, every: change.every, cut: true })
         }
-        // A change holds until the next one, so the rhythm from where the beat is steady only leads up to the first.
         if changes.all({ c => c.from > steady }) { all.push(Rhythm { from: steady, every: options.every ?? Every.Bar, cut: true }) }
         for change in changes { all.push(change) }
     }
@@ -101,7 +101,7 @@ priv fn cuts_at(rhythm: Vec<Rhythm>, down: u64, i: u64) -> bool {
 }
 
 /// The cut of the main track to `beats`, the analysis of the music clip's file.
-pub fn plan(project: nz.model.Project, beats: nz.analysis.Beats, options: Options) -> Plan needs { nz.model.edit.Ids } fails { nz.model.Error } {
+pub fn plan(project: nz.model.Project, beats: nz.analysis.Beats, options: Options) -> Plan fails { nz.model.Error } {
     let (track, place) = music_clip(project, options.music_clip_id)?
     let song = project.tracks[track].clips[place]
     let .Media(playing) = song.content else { fail nz.mcp.failed("INVALID_ARGUMENTS: music_clip_id must name a clip with sound on an audio track") }
@@ -304,9 +304,9 @@ priv struct Source { from: i64, to: Option<i64>, speed: f64, content: nz.model.C
 /// The footage: the shots given, else the main track's clips in order, each keeping its look and speed.
 priv fn sources_of(project: nz.model.Project, main: nz.model.Track, shots: Option<Vec<Shot>>) -> Vec<Source> fails { nz.model.Error } {
     let found: Vec<Source> = []
-    if shots is .Some(shots) {
-        if shots.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: give at least one shot, or leave shots out") }
-        for shot in shots {
+    if shots is .Some(given) {
+        if given.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: give at least one shot, or leave shots out") }
+        for shot in given {
             let .Some(asset) = project.asset(shot.asset_id) else { fail nz.mcp.failed("UNKNOWN_ASSET: ${shot.asset_id}") }
             if asset.kind is .Audio { fail nz.mcp.failed("INVALID_ARGUMENTS: shot ${shot.asset_id} is a sound, not footage") }
             let to = shot.source_out_us ?? if asset.part is .Some(part) { part.end_us } else { asset.duration_us }

@@ -183,7 +183,6 @@ priv fn saved(b: nz.mcp.Backend, args: nz.mcp.params.UseTemplate, state: nz.sess
     let empty: Vec<str> = []
     for clip in now.project.empty_shots() { empty.push(clip.id.clone()) }
     if empty.is_empty() { fail nz.mcp.failed("NO_SHOTS: this project has no empty shots; give template") }
-    // The shots still hold a picture here, which can be any length, so every cut can go to its beat.
     if args.on_beat != .Some(false) {
         let resolved = b.media_project(now.project)
         let (cuts, song) = nz.mcp.templates.to_beat(mut resolved, b.host.cache_dir, { => b.is_stopped(run) })?

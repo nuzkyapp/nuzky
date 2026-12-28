@@ -50,7 +50,6 @@ fn changed(action: StyleAction, versions: [Version], evidence: [Evidence], for_a
             "Edited by hand"
         }
         .Restore { index } => {
-            // Version 0 is the style before any change: none, while what was learned stays.
             let version = if index == 0 { Version { label: "No style yet", ..std.Default.default<Version>() } } else { known_version(versions, index)? }
             draft = Draft { doc: doc_of(version.text), accepted: version.accepted.clone(), frozen: version.frozen.clone() }
             if version.text is .Some(_) { draft.frozen.insert(FORM.clone(), .Edited) }
@@ -149,7 +148,6 @@ priv fn Draft.revert(mut d: Draft, title: str, versions: [Version]) -> str fails
     rows.retain({ row => is_row_of(row.name, title) })
     d.doc.rebuild_settings(.Some(title.clone()), rows)
     if older.get(title) is .Some(known) { d.accepted.insert(title.clone(), known.to_owned()) } else { let _ = d.accepted.remove(title) }
-    // A rule that is new in the style had nothing before it, so it goes.
     let gone = was is .None
     d.frozen.insert(title.clone(), if gone { .Removed } else { .Reverted })
     if gone { "Removed $title" } else { "Reverted $title" }
@@ -202,7 +200,6 @@ priv fn Draft.set_value(mut d: Draft, name: str, value: str) -> str fails { nz.m
     let before = d.doc.settings()
     d.doc.set_value(name, if value.is_empty() { .None } else { .Some(value.clone()) })
     if d.doc.settings() == before { fail nz.mcp.failed("INVALID_ARGUMENTS: $name already is that") }
-    // The creator said the value, so learning leaves the rule it belongs to alone, which says the same.
     for (row, owner) in nz.analysis.style.SETTINGS {
         if row != name { continue }
         let .Some(heading) = nz.analysis.style.doc.rule_heading(owner) else { break }

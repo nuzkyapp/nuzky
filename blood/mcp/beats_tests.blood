@@ -43,7 +43,6 @@ test "the default cut holds the intro then cuts bars then beats on frames" {
         let before = p.clone()
         let plan = plan(p, heard(), std.Default.default<Options>())?
         let b = heard().beats_us
-        // The footage ends at 40 s, so the video ends on the last bar line before it, beat 64.
         let expected: Vec<i64> = [0, at_frame(b[4]), at_frame(b[8])]
         for i in 12u64..64 { expected.push(at_frame(b[i])) }
         assert plan.cut_us == expected
@@ -51,8 +50,6 @@ test "the default cut holds the intro then cuts bars then beats on frames" {
         for edit in plan.edits { let _ = p.apply(edit.clone())? }
         let main = p.tracks[0].clips.clone()
         assert main.map({ c => c.start_us }) == plan.cut_us && main[main.len() - 1].end_us() == plan.end_us
-        // Taking turns, the first take fills more of the pieces and runs out three pieces before the end, where the second goes on where it
-        // stopped rather than showing footage again.
         for i in 0..main.len() {
             let .Media(m) = main[i].content else { fail failed("no footage") }
             assert m.volume == 0.0

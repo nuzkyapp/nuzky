@@ -82,7 +82,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             if croppable(e, clip_id) is .Some(_) && !e.locked() { e.when_paused(me(.Open { clip_id })) }
         }
         .Open { clip_id } => open(mut e, clip_id)
-        .Ratio { to } => change(mut e, true, .Some(to), { now, share => if share is .Some(s) { nz.ui.crop.ratio_crop(now, s) } else { now } })
+        .Ratio { to } => { e.free_keyboard(); change(mut e, true, .Some(to), { now, share => if share is .Some(s) { nz.ui.crop.ratio_crop(now, s) } else { now } }) }
         .Finish => { finish(mut e); e.hand_keyboard("crop") }
         .Cancel => { e.screens.crop_ui = State {}; e.hand_keyboard("crop") }
         .Undo => undo(mut e)

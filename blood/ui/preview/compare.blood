@@ -4,17 +4,17 @@ namespace nz.ui.preview.compare
 
 priv const STEP: f64 = 0.05
 
-/// The line at `split`, from 0 to 1, of a picture `w` by `h`, with the handle that moves it. Call it in the picture's box.
+/// The line at `split`, from 0 to 1, of a picture `w` by `h`, with the handle that moves it. Call it in a stack over the picture.
 pub fn line(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, h: f32, split: f64, tip: str, to: |f64| -> nz.ui.Msg) {
     let x = std.f32.round(split.to_f32() * w)
-    u.stack("compare", w: .Px(w), h: .Px(h)) { mut u =>
-        words(mut u, w, split)
-        u.tint(x - 2.0, 0.0, 4.0, h, nz.ui.kit.black(0.4))
-        u.tint(x - 1.0, 0.0, 2.0, h, nz.ui.kit.FG)
-    }
     let at = std.num.clamp<f64>(split, 0.0, 1.0)
     let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
     for (key, v) in [(ui.KeyIn.Left, at - STEP), (.Right, at + STEP), (.Home, 0.0), (.End, 1.0)] { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(key, to(std.num.clamp<f64>(v, 0.0, 1.0)))) }
+    u.stack("compare", w: .Px(w), h: .Px(h)) { mut u =>
+        u.tint(x - 2.0, 0.0, 4.0, h, nz.ui.kit.black(0.4))
+        u.tint(x - 1.0, 0.0, 2.0, h, nz.ui.kit.FG)
+        words(mut u, w, split)
+    }
     u.at("divider-at", std.num.max<f32>(0.0, x - 16.0), h / 2.0 - 16.0) { mut u =>
         u.slid("divider", "Before and after divider", at, w, nz.ui.kit.Lay { w: .Px(32.0), h: .Px(32.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.FG, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: 0.4 } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Slider, value: "${nz.ui.time.round(split * 100.0)} % before", tip: tip.clone(), keys: move keys, ring: 2.0 }, { v => to(v) }) { mut u => u.icon(nz.ui.icons.CHEVRONS_LEFT_RIGHT, size: 16.0, ink: nz.ui.kit.black(1.0)) }
     }

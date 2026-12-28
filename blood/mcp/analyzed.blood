@@ -33,7 +33,7 @@ fn covered_faces(at: nz.mcp.works.At, w: CoveredFaces, cancel: std.sync.Atomic<b
 
 namespace nz.mcp
 
-/// Renders the timeline without text and scores frames for a cover.
+/// Renders the timeline without text and scores frames for a cover, without backgrounds behind a person, which change nothing about that.
 fn Backend.thumbnail_frames(b: Backend, args: nz.mcp.params.Analyze, state: nz.session.SessionState) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
     if args.asset_id is .Some(_) { fail failed("INVALID_ARGUMENTS: thumbnail_frames reads the whole timeline; omit asset_id") }
     let format = match args.params.format {
@@ -46,7 +46,6 @@ fn Backend.thumbnail_frames(b: Backend, args: nz.mcp.params.Analyze, state: nz.s
     let _ = nz.mcp.activity.timeline_range(project, .None)?
     nz.mcp.media.check_media(project)?
     b.check_models(nz.vision.models.frames(), .Vision)?
-    // Which frame suits a cover does not depend on what is behind the person.
     b.start_work(state, "analysis", .CoverFrames(nz.mcp.analyzed.CoverFrames { project: nz.engine.matte.without_backgrounds(project), format }))?
 }
 

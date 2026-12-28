@@ -278,7 +278,6 @@ pub fn Editor.open_voiceover(mut e: Editor, makes: Option<Narration>) {
     let to = makes ?? (if e.stored.text(NARRATION) == .Some("read") { Narration.Read } else { Narration.Record })
     if makes is .Some(m) { e.stored.set(NARRATION, if m is .Record { "record" } else { "read" }) }
     if e.voiceover == .Some(to) { return }
-    // The countdown shows over the timeline's picture, which an item shown from the library would hide.
     if e.voiceover is .None { e.close_item() }
     e.voiceover = .Some(to)
     e.tell(.Voiceover)
@@ -598,7 +597,7 @@ fn Editor.planned(mut e: Editor, plan: Plan, answer: nz.app.api.Answer) {
 }
 
 /// Clips with keyframes keep their motion, and the toast says so.
-priv fn Editor.zoomed(mut e: Editor, sentences: u64, changed: bool, skipped: u64) {
+fn Editor.zoomed(mut e: Editor, sentences: u64, changed: bool, skipped: u64) {
     let clips = "$skipped clip${if skipped == 1 { "" } else { "s" }} with keyframes"
     if !changed { e.news("Nothing zoomed: the sentences lie on $clips, which keep their own motion."); return }
     e.news_undo("Zoomed in on ${nz.ui.usage.counted(sentences, "sentence")}${if skipped > 0 { "; $clips kept their own motion" } else { "" }}")

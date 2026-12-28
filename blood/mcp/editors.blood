@@ -176,7 +176,6 @@ priv fn neutral(project: nz.model.Project, folder: str, wanted: Wanted, mut left
     for index in 0..project.tracks.len() {
         let track = project.tracks[index]
         if track.kind is .Text {
-            // Captions go beside the timeline as .srt files.
             if !track.is_captions() { for _ in track.clips { left.kinds.add("Titles and texts") } }
             continue
         }

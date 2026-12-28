@@ -127,7 +127,6 @@ priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.CutToBeats, state: nz.sessio
     let asset = if project.clip_asset(project.tracks[track].clips[clip]) is .Some(asset) { asset.to_owned() } else { fail nz.mcp.failed("UNKNOWN_ASSET: the song's file") }
     if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
     b.prepare_assets([asset.clone()], state, "cut_to_beats", mut turn)?
-    // Stop in the app ends the run, and with it the analysis.
     let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
     let beats = nz.analysis.beats_cancellable(asset, b.host.cache_dir, { => b.has_stopped(run) }) catch { why => fail why.to_model() }
     if beats.confidence < nz.mcp.beats.MIN_CONFIDENCE {

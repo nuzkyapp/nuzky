@@ -1,0 +1,172 @@
+/// The chapters above the transcript's text: each with its time in the video as it plays now, which moves the playhead there,
+/// and its title to edit; Copy puts the list for YouTube on the clipboard. Esc closes it.
+namespace nz.ui.chapter_list
+
+pub struct State {
+    /// Titles as they are typed, for the chapters called so.
+    drafts: Option<(str, Vec<str>)> = .None
+    /// The title that was asked for elsewhere, whose whole text is selected.
+    whole: Option<u64> = .None
+}
+
+pub enum Msg {
+    Toggle
+    Close
+    Type { i: u64, text: str }
+    /// A title was left: what was typed goes to the project, or is dropped.
+    Leave { keep: bool }
+    Enter
+    Focus { i: u64 }
+    Copy
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ChapterList(m)) }
+
+/// Offered once the video is long enough for YouTube to show chapters, or has some.
+pub fn offered(e: nz.ui.Editor) -> bool { e.duration_us() >= nz.ui.transcript.MIN_CHAPTERS_VIDEO_US || nz.ui.chapters.has_chapters(e) }
+
+priv fn titles(e: nz.ui.Editor) -> Vec<str> { if e.screens.chapters.list is .Some(l) { [c.title.clone() for c in l.chapters] } else { [] } }
+
+priv fn drafts(e: nz.ui.Editor) -> Vec<str> {
+    let now = titles(e)
+    if e.screens.chapter_list.drafts is .Some((of, typed)) { if of == std.text.join(now, "\n") { return typed.clone() } }
+    now
+}
+
+/// Closes the region; the keyboard goes back to its button.
+pub fn close(mut e: nz.ui.Editor) { e.screens.chapters.open = false; e.hand_keyboard("chapters-toggle") }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Toggle => e.screens.chapters.open = !e.screens.chapters.open
+        .Close => close(mut e)
+        .Type { i, text } => {
+            let next = drafts(e)
+            if i >= next.len() || text.char_count() > nz.ui.transcript.MAX_CHAPTER_TITLE { return }
+            next[i] = text.clone()
+            e.screens.chapter_list.drafts = .Some((std.text.join(titles(e), "\n"), next))
+        }
+        .Enter => e.cmds.unfocus()
+        .Leave { keep } => {
+            e.screens.chapter_list.whole = .None
+            if e.screens.chapter_list.drafts is .None { return }
+            let (now, next) = (titles(e), drafts(e))
+            let changed = false
+            for i in 0..now.len() { let title = std.text.trim(next[i]); if title != "" && title != now[i] { changed = true } }
+            if keep && changed { nz.ui.chapters.update(mut e, .Rename { titles: next }) } else { e.screens.chapter_list.drafts = .None }
+        }
+        .Focus { i } => { e.screens.chapters.focus = .None; e.screens.chapter_list.whole = .Some(i); e.cmds.focus("chapter-title-$i") }
+        .Copy => {
+            let .Some(l) = e.screens.chapters.list else { return }
+            if l.text == "" { return }
+            let next = drafts(e)
+            let lines: Vec<str> = []
+            for i in 0..l.chapters.len() {
+                let c: view nz.model.chapters.PlacedChapter = l.chapters[i]
+                if c.left_out is .Some(_) || c.start_us is .None { continue }
+                let typed = std.text.trim(next[i])
+                lines.push("${c.time} ${if typed == "" { c.title.clone() } else { "$typed" }}")
+            }
+            e.cmds.copy_text(std.text.join(lines, "\n"))
+            e.cmds.toast("Copied ${lines.len()} chapters. Paste them into the video's description on YouTube.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success })
+        }
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.chapter_list = State {} } }
+
+/// Opens and closes the chapters.
+pub fn opener(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, side: f32) {
+    if !offered(e) { return }
+    let open = e.screens.chapters.open
+    u.drawn_button("chapters-toggle", "Chapters", me(.Toggle), h: 24.0, size: 12.0, side: .Some(side), fill: if open { .Some(nz.ui.kit.ACCENT.fade(0.18)) } else { .None }, value: if open { "expanded" } else { "collapsed" }, tip: "Chapters for YouTube from what is said") { mut u =>
+        let ink = if open { nz.ui.kit.ACCENT } else { nz.ui.kit.FG }
+        u.icon(nz.ui.icons.LIST_VIDEO, size: 13.0, ink: ink)
+        u.label("Chapters", size: 12.0, weight: .Medium, ink: ink)
+    }
+}
+
+priv fn suggest(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, again: bool) {
+    u.button("suggest-chapters", if again { "Suggest again" } else { "Suggest chapters" }, nz.ui.chapters.me(.Suggest), h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.SPARKLES), icon_size: 14.0, off: nz.ui.chapters.suggest_blocked(e), tip: "Your AI reads the transcript and names the chapters; Nuzky times them on the video")
+}
+
+/// The region itself, at most `most` high.
+pub fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, most: f32) {
+    let s: view nz.ui.chapters.State = e.screens.chapters
+    if !s.open { return }
+    let stored = if e.project() is .Some(p) { p.chapters.len() } else { 0 }
+    let all: Vec<nz.model.chapters.PlacedChapter> = if s.list is .Some(l) { l.chapters.clone() } else { [] }
+    let problem: Option<str> = if s.list is .Some(l) { l.problem.clone() } else { .None }
+    let ready = s.list is .Some(l) && l.text != ""
+    let loading = s.list is .None && s.error is .None && stored > 0
+    let listed: u64 = 0
+    let starts: Vec<i64> = []
+    for c in all { if c.left_out is .None { listed += 1 }; starts.push(if c.left_out is .Some(_) { std.i64.MAX } else { c.start_us ?? std.i64.MAX }) }
+    let current = nz.ui.chapters.current(starts, e.time_us)
+    if s.focus is .Some(i) && i < all.len() { u.tell(me(.Focus { i })) }
+    let tall: f32 = 0.0
+    for c in all { tall += if c.left_out is .Some(_) { 46.0 } else { 32.0 } }
+    u.col("chapters", w: .Fill) { mut u =>
+        u.col("in", w: .Fill, pad: nz.ui.kit.pad(0.0, 8.0)) { mut u =>
+            u.row("head", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u =>
+                u.row("title", w: .Fill, align: .Center) { mut u =>
+                    let look = nz.ui.kit.Type { weight: .Semibold, tabular: true }
+                    if loading { u.label("$stored chapters", look) } else if all.is_empty() { u.label("Chapters for YouTube", look) } else if listed < all.len() {
+                        u.label("$listed ", look)
+                        u.label("of ${all.len()}", nz.ui.kit.Type { weight: .Regular, ink: nz.ui.kit.MUTED, ..look })
+                        // In the narrowest library the button beside it needs the room of the word.
+                        if u.room() == 0.0 || u.width_of("$listed of ${all.len()} chapters", look) < u.room() { u.label(" chapters", look) }
+                    } else { u.label("${all.len()} chapters", look) }
+                }
+                if !all.is_empty() { u.button("copy-chapters", "Copy for YouTube", me(.Copy), h: 28.0, size: 12.0, side: .Some(10.0), off: if ready { .None } else { .Some((problem ?? "").clone()) }) }
+                u.icon_button("close-chapters", "Close chapters", nz.ui.icons.X, me(.Close), box: 28.0, size: 14.0)
+            }
+            u.shape("gap", w: .Fill, h: .Px(6.0))
+            u.scroll("chapter-rows", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: std.num.max<f32>(60.0, most - 50.0), gap: 6.0, pad: nz.ui.kit.Edges { left: 14.0, right: if tall + 34.0 > most - 50.0 { 24.0 } else { 14.0 } } }, true) { mut u =>
+                if !all.is_empty() { u.col("rows", w: .Fill) { mut u => for i in 0..all.len() { row(e, mut u, all[i], i, current == .Some(i)) } } }
+                if problem is .Some(why) { u.row("problem", w: .Fill, gap: 6.0) { mut u => u.col("", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN) }; u.label(why, size: 12.0, fit: .Wrap) } }
+                if s.error is .Some(why) { u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
+                if loading { return }
+                if s.finding { u.row("finding", w: .Fill, h: .Px(28.0), gap: 6.0, align: .Center) { mut u => u.spinner(14.0); u.label("Your AI is finding chapters…", size: 12.0, ink: nz.ui.kit.MUTED) } }
+                else if all.is_empty() {
+                    u.label("Your AI names them, Nuzky times them on the finished video.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+                    suggest(e, mut u, false)
+                } else { suggest(e, mut u, true) }
+            }
+        }
+        u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+    }
+}
+
+priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.chapters.PlacedChapter, i: u64, here: bool) {
+    let out = c.left_out is .Some(_)
+    let typed = drafts(e)
+    u.col("chapter-row-$i", w: .Fill, pad: nz.ui.kit.pad(0.0, 2.0)) { mut u =>
+        u.row("line", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+            u.shape("mark", w: .Px(8.0), h: .Px(8.0), radius: 2.0, fill: if here { nz.ui.kit.ACCENT } else if out { nz.ui.kit.CLEAR } else { nz.ui.kit.white(0.25) }, line: if out && !here { nz.ui.kit.WARN.fade(0.7) } else { nz.ui.kit.CLEAR })
+            if c.start_us is .Some(at) {
+                u.press("chapter-time-$i", c.time, nz.ui.kit.Lay { w: .Px(52.0), h: .Px(22.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(4.0, 0.0), fill: nz.ui.kit.white(if u.is_over("chapter-time-$i") { 0.06 } else { 0.0 }) }, nz.ui.kit.Hit<nz.ui.Msg> { free: true, tip: "Go to ${c.time}" }, .Do(.Seek { t_us: at })) { mut u =>
+                    u.stack("time", h: .Px(18.0)) { mut u =>
+                        let look = nz.ui.kit.Type { size: 12.0, tabular: true, ink: if out { nz.ui.kit.MUTED } else { nz.ui.kit.FG.fade(0.8) }, hover: .Some(nz.ui.kit.FG) }
+                        u.label(c.time, look)
+                        if out { u.at("struck", 0.0, 8.5) { mut u => u.shape("", w: .Px(u.width_of(c.time, look)), h: .Px(1.0), fill: nz.ui.kit.MUTED) } }
+                    }
+                }
+            } else { u.row("no-time", w: .Px(52.0), pad: nz.ui.kit.pad(4.0, 0.0)) { mut u => u.label("--:--", size: 12.0, tabular: true, ink: nz.ui.kit.MUTED) } }
+            let key = "chapter-title-$i"
+            let over = u.is_over("title")
+            u.stack("title", w: .Fill, h: .Px(28.0)) { mut u =>
+                let has = u.holds_focus(key)
+                u.shape("plate", w: .Fill, h: .Fill, radius: 6.0, fill: if has { nz.ui.kit.RAISED } else { nz.ui.kit.white(if over { 0.05 } else { 0.0 }) }, line: if has { nz.ui.kit.ACCENT } else { nz.ui.kit.CLEAR })
+                u.field(key, "Title of chapter ${i + 1}", if i < typed.len() { typed[i] } else { c.title }, nz.ui.kit.FieldLook { bare: true, h: 28.0, whole: e.screens.chapter_list.whole == .Some(i), ink: if out { nz.ui.kit.MUTED } else { nz.ui.kit.FG.fade(0.9) }, pad: nz.ui.kit.Edges { left: 7.0, right: 7.0 } }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Enter)), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.Leave { keep: false }))]) { text => me(.Type { i, text: text.clone() }) }
+                u.on_leave(key, me(.Leave { keep: true }))
+            }
+        }
+        if c.left_out is .Some(why) {
+            u.row("left-out", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 60.0 }) { mut u =>
+                u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 12.0, ink: nz.ui.kit.WARN)
+                u.label("Left out: $why", size: 11.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            }
+        }
+    }
+}

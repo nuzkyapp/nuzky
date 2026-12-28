@@ -72,17 +72,14 @@ test "a reel drops the clips around its words and crops keyframes" {
         let _ = project.apply(.AddClip { asset_id: "broll", start_us: .Some(0), track_id: .None })?
         let _ = project.apply(.AddClip { asset_id: "broll", start_us: .None, track_id: .None })?
         sources.insert("broll", [])
-        // The take plays from 6 s to 16 s between the two pieces of B-roll, split inside word3 (9.5 to 9.9 s).
         let take = project.tracks[0].clips[1].id.clone()
         let _ = project.apply(.SplitClip { clip_id: take, at_us: 9_600_000 })?
         let derived = derived_of(project, sources)
         let keep = Keeping.span(3, 5, nz.mcp.transcript.DEFAULT_PAUSE_US)
         let reel = cut(project, derived, keep, { => false })?.preview.clone()
         assert reel.tracks[0].clips.all({ c => if c.content is .Media(m) { m.asset_id == "talk" } else { false } })
-        // The words, 80 ms before and 120 ms after them, and two 600 ms pauses down to 300 ms.
         assert reel.duration_us() == 2_400_000 + 80_000 + 120_000 - 2 * 300_000
 
-        // Locks hold the source, not the reel: a locked title after the words would stay there and make the reel longer.
         let locked = project.clone()
         nz.mcp.change(mut locked, "{\"type\":\"addText\",\"startUs\":18000000,\"text\":\"Bye\",\"style\":{\"fontSize\":60.0,\"color\":\"#ffffff\"}}")?
         for track in mut locked.tracks { track.locked = true }

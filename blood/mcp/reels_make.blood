@@ -27,7 +27,6 @@ pub fn make(
 ) -> (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) needs { nz.mcp.Host } fails { nz.model.Error } {
     let planned = picked(project, derived, ids)?
     let .Some(dir) = nz.mcp.parent(source) else { fail nz.mcp.failed("INVALID_PROJECT: the project has no directory") }
-    // Found in the recording, where pauses still show where an attempt broke off, before a reel shortens them.
     let hesitations: Vec<nz.mcp.transcript.Hesitation> =
         if finish.clean { nz.mcp.transcript.hesitations(nz.mcp.with_full_paths(project, dir), derived, cache) } else { [] }
     let (made, edits): (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) = ([], [])
@@ -139,7 +138,6 @@ priv fn reel_project(
     reel.reel_candidates = []
     reel.thumbnails = []
     reel.chapters = []
-    // The long video's cuts are not the reel's to bring back.
     reel.speech_cuts = []
     reel.imported = .None
     reel.timelines = []

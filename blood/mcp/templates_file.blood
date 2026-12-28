@@ -99,7 +99,6 @@ priv fn read_in(archive: nz.mcp.zip.Archive) -> (str, nz.model.Project) needs { 
     let by = (head.text("savedBy") ?? "a newer version").to_owned()
     if format > FORMAT { fail newer(by) }
     let file = std.json.decode<File>(text) catch { bad => fail nz.mcp.failed(nz.serde.message(bad, text)).context(BROKEN) }
-    // Not the name: a template renamed keeps its media where it is.
     let unnamed = file.project.clone()
     let _ = nz.mcp.json.remove(mut unnamed, "name")
     let stamp = std.bytes.Bytes.new()

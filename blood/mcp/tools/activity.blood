@@ -50,6 +50,7 @@ fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde
     nz.mcp.activity.activity(w.project, at.cache, w.range, w.points, { => cancel.load(.Relaxed) }, { done => at.progress.set("looking", .Some(done)) })?
 }
 
+/// Sound of every clip that is heard is prepared first, music included, since the mix leaves out files whose sound is not.
 fn run(b: nz.mcp.Backend, args: nz.mcp.params.Activity, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let points = args.points ?? 60
@@ -57,8 +58,6 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.Activity, state: nz.session.Sessio
     let project = b.media_project(state.project)
     let range = nz.mcp.activity.timeline_range(project, args.range_us)?
     nz.mcp.media.check_media(project)?
-    // Everything the mix can play, music included, also sound that a transition carries over the range's edge; the mix leaves out files
-    // whose sound is not prepared.
     let heard = Set.new<str>()
     for t in project.tracks {
         if t.muted || t.kind is .Text { continue }
