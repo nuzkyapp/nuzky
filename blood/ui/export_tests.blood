@@ -129,6 +129,28 @@ test "export_formats: the format, a bit rate by hand and the encoder follow what
         t.settle()
         t.click("export-resolution/2160")?
         assert dialog(t).contains("This computer writes AV1 up to 1440p. It exports in H.264.") && t.d.on("export-format")?.name.contains("H.264")
+
+        // A reel starts in H.264 whatever is remembered, its Retry writes that, and the next export starts from what is remembered.
+        t.click("export-format")?
+        t.d.click_named(.MenuItem, "ProRes 422")?
+        t.key("Esc")
+        t.d.state.jobs = []
+        t.d.state.exports.preset = .Some("reels")
+        t.say(.Do(.OpenExport))
+        rest(mut t)
+        assert t.d.on("export-format")?.name.contains("H.264") && t.d.on("export-preset")?.name.contains("Reels")
+        t.click("export-start")?
+        t.backend.job("export:1", "failed", kind: "export", message: .Some("no room"))
+        t.settle()
+        t.say(.Do(.OpenExport))
+        assert t.d.on("export-start")?.name == "Retry" && t.d.on("export-format")?.name.contains("H.264")
+        t.d.state.jobs = []
+        t.click("export-start")?
+        assert files(t)[0].options.codec is .H264 && files(t)[0].path.ends_with(".mp4")
+        t.backend.job("export:1", "done", kind: "export", output: .Some("/Users/jana/Movies/Talk.mp4"))
+        t.settle()
+        t.say(.Do(.OpenExport))
+        assert t.d.on("export-format")?.name.contains("ProRes 422")
     }
 }
 
