@@ -162,6 +162,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Started | .WentHome => find(mut e)
         .Front => if e.page is .Home { find(mut e) }
         .Opened => if e.snap is .Some(s) && e.screens.drafts.opened is .Some(p) && p != s.path { e.screens.drafts.opened = .None }
+        .Event(.CloseToHome) => e.screens.drafts.opened = .None
         .Command { id } => if id == "fromDraft" { update(mut e, .AddFolder) }
         _ => ()
     }

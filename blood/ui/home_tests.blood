@@ -322,6 +322,13 @@ test "close-window: closing in the editor shows the projects without what was op
         let t = over(shelf())
         defer t.close()
         t.say(.Do(.Page { page: .Editor }))
+        t.d.state.tell(.OpenYoutube)
+        t.settle()
+        assert t.d.shows("youtube-dialog")
+        t.backend.send(.CloseToHome)
+        t.settle()
+        assert on_home(t) && !t.d.shows("youtube-dialog")
+        t.click("back")?
         t.key("Ctrl+K")
         t.backend.send(.CloseToHome)
         t.settle()
