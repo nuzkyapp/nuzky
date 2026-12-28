@@ -1,0 +1,87 @@
+/// Asks whether to download a model an agent needs; the agent waits for the answer. The editor's AI panel asks for the others
+/// than the speech model itself while it is on screen, but for a voice whose terms would not fit there.
+namespace nz.ui.model_question
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+/// What the speech model's question adds up to: the model Captions and Transcript use, and the size of all the first
+/// transcript downloads in the language it names.
+struct Speech { id: str, model: str, size_mb: Option<u32>, spoken: str }
+
+pub struct State {
+    speech: Option<Speech> = .None
+    /// The question whose sizes were asked for.
+    asked: str = ""
+    agreed: str = ""
+}
+
+pub enum Msg { Setup { id: str }, Agree { id: str }, Answer { kind: nz.app.model_question.ModelKind, download: bool } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ModelQuestion(m)) }
+
+/// The question the dialog shows now.
+priv fn shown(e: nz.ui.Editor) -> Option<nz.app.model_question.ModelQuestion> {
+    for q in e.questions {
+        if q.kind is .Speech { if e.screens.model_question.speech is .Some(s) { if s.id == q.id { return .Some(q.clone()) } }; continue }
+        if !nz.ui.ai.asks_here(e, q) { return .Some(q.clone()) }
+    }
+    .None
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { shown(e) is .Some(_) }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if !(news is .Questions) { return }
+    for q in e.questions.clone() {
+        if !(q.kind is .Speech) || e.screens.model_question.asked == q.id { continue }
+        e.screens.model_question.asked = q.id.clone()
+        e.ask_app(.SpeechSetup { language: e.screens.speech.language.clone() }, me(.Setup { id: q.id.clone() }))
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Setup { id } = about else { return }
+    let model = e.screens.speech.model.clone()
+    let s = Speech { id, model: model.clone(), size_mb: .None, spoken: "" }
+    for q in e.questions { if q.id == s.id { s.size_mb = q.size_mb } }
+    if move answer is .SpeechSetup(x) {
+        let sum = x.voice_detector_missing_mb + x.word_timing_missing_mb
+        for m in x.models { if m.id == model { sum += m.missing_mb } }
+        s.size_mb = .Some(sum)
+        if x.language != "auto" { s.spoken = nz.ui.speech.language_name(x.language) }
+    }
+    e.screens.model_question.speech = .Some(move s)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Agree { id } => e.screens.model_question.agreed = if e.screens.model_question.agreed == id { "" } else { id.clone() }
+        .Answer { kind, download } => {
+            let model: Option<str> = if kind is .Speech && e.screens.model_question.speech is .Some(s) { .Some(s.model.clone()) } else { .None }
+            nz.ui.voice_terms.stop_sample(mut e)
+            e.screens.model_question = State {}
+            nz.ui.ai.answer(mut e, kind, download, model)
+        }
+        _ => ()
+    }
+}
+
+/// What the question says: of a voice, whose it is and what it is to read.
+priv fn text_of(e: nz.ui.Editor, q: nz.app.model_question.ModelQuestion) -> str {
+    let (size, spoken) = if q.kind is .Speech && e.screens.model_question.speech is .Some(s) { (s.size_mb, s.spoken.clone()) } else { (q.size_mb, "") }
+    let need = nz.ui.ai.model_needs(q.kind).1
+    let without = if q.kind is .Speech { "a transcript" } else if q.kind is .Vision { "them" } else { "it" }
+    if q.voice is .Some(v) {
+        let speaks = v.speaks.find(" (") catch { std.NotFound { .. } => v.speaks.len() }
+        need = "The AI wants ${v.name} to read a commentary in ${v.speaks[0..speaks]}. The voice speaks on this computer"
+        without = "a voice"
+    }
+    let many = q.kind is .Vision
+    "$need, a one-time download${if size is .Some(mb) { " of ${nz.ui.numbers.megabytes(mb.to_f64())}" } else { "" }}${if spoken == "" { "" } else { " for $spoken speech" }}. Once ${if many { "they are" } else { "it is" }} downloaded, the AI goes on by itself; with Not now, it goes on without $without."
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(q) = shown(e) else { return }
+    let asked = nz.ui.download_dialog.Asked { title: nz.ui.ai.question_title(q), text: text_of(e, q), voice: q.voice.clone(), agreed: e.screens.model_question.agreed == q.id, agree: .Some(me(.Agree { id: q.id.clone() })) }
+    nz.ui.download_dialog.draw_question(e, mut u, "agent-model", asked, me(.Answer { kind: q.kind, download: true }), me(.Answer { kind: q.kind, download: false }))
+}

@@ -72,7 +72,7 @@ test "settings: panes by click and arrows, the palette finds a row and lights it
 
         t.click("settings-tab-privacy")?
         let text = window(t)
-        assert text.contains("Update check") && text.contains("ChatGPT") && text.contains("Your style and every edit stay on this computer")
+        assert text.contains("Update check") && text.contains("Not in this copy") && text.contains("ChatGPT") && text.contains("Your style and every edit stay on this computer")
         t.click("privacy-agent-access")?
         assert title(t).starts_with("AI") && t.d.state.screens.settings_window.lit == "agent-access" && t.d.focused() == "agent-access-switch"
 
@@ -335,7 +335,7 @@ test "models: names, voices and the graphics card in Settings" {
         t.d.focus("add-name")
         t.d.type_text("Codex")
         t.key("Enter")
-        assert t.d.text("names").contains("Codex") && t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky", "Codex"]) && t.d.text("add-name") == ""
+        assert t.d.text("names").contains("Codex") && t.d.state.screens.names.names == .Some(["Claude Code", "Nůžky", "Codex"]) && t.d.on("add-name")?.value == ""
         t.d.click_named(.Button, "Spell “Codex” differently")?
         t.settle()
         assert t.d.focused() == "name-edit"
@@ -383,7 +383,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.key("Enter")
         t.settle()
         assert t.d.text("setup-head").contains("0 of 4 done") && t.d.focused() == "setup-tab-captions"
-        assert t.d.text("setup-language") == "Detect automatically" && t.d.text("setup-body").contains("goes with Czech when it can't tell")
+        assert t.d.on("setup-language")?.value == "Detect automatically" && t.d.text("setup-body").contains("goes with Czech when it can't tell")
         assert t.d.on("model-large-v3-turbo-q5_0")?.on == .Some(true) && t.d.text("card-large-v3-turbo-q5_0").contains("Recommended") && t.d.text("card-base").contains("38% of words wrong · 12× quicker")
         assert t.d.text("step-way") == "Download 904 MB" && t.d.text("step-foot") == "Download gets the Most accurate model (547 MB), the Czech word timing model (356 MB), and the voice detector (1 MB)."
         t.say(nz.ui.setup.captions.me(.Language { code: "de" }))
@@ -413,7 +413,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.settle()
         assert t.d.text("step-foot").contains("Downloading speech model 42% Stop") && t.d.focused() == "step-stop" && t.d.on("setup-language")?.off == .Some("Wait for the download to finish")
         t.key("Enter")
-        t.backend.job("speech-model:setup", "cancelled")
+        t.backend.job("speech-model:setup", "cancelled", .{})
         t.settle()
         assert t.d.text("step-foot") == "Stopped. Resume download goes on where it stopped." && t.d.text("step-way") == "Resume download" && t.d.focused() == "step-way"
         t.key("Enter")
@@ -426,7 +426,7 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.click("setup-skip")?
         assert t.d.text("setup-tab-captions").contains("Skipped") && t.d.text("setup-panel").contains("Face and person models")
         t.backend.on_computer { mut c => c.download("small") }
-        t.backend.job("speech-model:setup", "done")
+        t.backend.job("speech-model:setup", "done", .{})
         t.settle()
         assert t.d.text("setup-tab-captions").contains("Done") && t.d.text("setup-head").contains("1 of 4 done")
         t.backend.job("speech-model:setup", "failed", message: .Some("The word timing model could not be downloaded."))

@@ -228,6 +228,7 @@ priv fn sound(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.
         if x.duration_us > 0 { u.label(nz.ui.time.format_duration(x.duration_us), size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) } else { u.shape("no-length", w: .Px(0.0), h: .Px(1.0)) }
         let shown = lit || locked && !there || e.screens.sounds.pointed_at == .Some(id.clone())
         u.row("end", w: .Px(28.0), h: .Px(28.0), fade: if adding || there || shown { 1.0 } else { 0.0 }) { mut u =>
+            u.called("add-${x.id}")
             if adding { stop_adding(e, mut u, x); return }
             if there && !shown { u.row("in-project", w: .Px(28.0), h: .Px(28.0), align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.CHECK, size: 16.0, ink: nz.ui.kit.OK) }; u.tip("In this project"); return }
             nz.ui.panel.audio.plus(mut u, if there { "Add ${x.title} at playhead again, it is in this project" } else { "Add ${x.title} at playhead" }, if there { "In this project. Add it again at the playhead" } else { "Add at playhead" }, sounds(.Add { id: id.clone() }))

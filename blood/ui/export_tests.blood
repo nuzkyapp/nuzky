@@ -1,0 +1,430 @@
+/// The flows of tests/e2e that export, over the stand-in backend: what the files hold belongs to the engine.
+namespace nz.ui.export_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+bundle Hand = { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+fn offer(codec: nz.engine.encoder.VideoCodec, hardware: bool, software: bool, why: Option<str>) -> nz.engine.encoder.FormatOffer { nz.engine.encoder.FormatOffer { codec, hardware, software, unavailable: why.clone() } }
+
+fn answers(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    let a: nz.app.api.Answer = match r {
+        .ExportFormats { options } => .ExportFormats([offer(.H264, true, true, .None), offer(.Hevc, true, true, .None), offer(.Av1, false, true, if options.resolution == 2160 { .Some("This computer writes AV1 up to 1440p.") } else { .None }), offer(.Prores422, true, true, .None), offer(.Prores4444, true, true, .None)])
+        .ExportHdrUnavailable => .ExportHdrUnavailable(.Some("None of the clips was filmed in HDR."))
+        .ExportModels { .. } => .ExportModels(nz.app.vision.ExportModels { background: false, eyes: false, separation: false, enhance: false, object: false, size_mb: 0 })
+        .CaptionFiles { path } => .CaptionFiles([path.replace(".mp4", ".srt")])
+        .StartExports { .. } => .StartExports("export:1")
+        .StartCoverExport { .. } => .StartCoverExport("cover-export:1")
+        .StartRecap { .. } => .StartRecap("export:recap")
+        .RecapInfo { run_id, .. } => .RecapInfo(nz.app.recap.RecapInfo { before: "1:12", after: if run_id is .Some(_) { "0:58" } else { "0:41" }, removed: .Some("3 pauses"), cuts: 3, duration_us: 12_400_000, untranscribed: ["b.mov"] })
+        .ListVersions { .. } => .ListVersions([nz.app.timeline.ProjectVersion { index: 3, label: "Tighten the intro", at_ms: 1_700_000_000_000, run_id: .Some("run-1"), current: true }])
+        .TimelineExportPlan { format, .. } => .TimelineExportPlan(nz.mcp.editors.Exported { path: "Talk.xml", captions: ["Talk.srt"], left_out: if format is .Otio { [] } else { ["Missing media: b.mov", "Text shadows (12 times)", "Masks (2 clips)"] } })
+        .ExportTimeline { path, .. } => .ExportTimeline(nz.mcp.editors.Exported { path: path.clone(), captions: ["/films/Talk.srt"], left_out: [] })
+        .ExportCaptions { path, .. } => .ExportCaptions([path.clone()])
+        .PickFolder { .. } => .PickFiles(["/films"])
+        .PickSavePath { name, .. } => .PickSavePath(.Some("/films/$name"))
+        .ExportPicture { .. } => .ExportPicture(.None)
+        _ => return .None
+    }
+    .Some(.Answer(a))
+}
+
+fn start(move p: nz.model.Project, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { Hand, nz.sys.Fonts } {
+    let b = nz.ui.rig.Backend.new(move p)
+    b.on(answers)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.d.state.now_ms = nz.ui.rig.NOW_MS
+    t.d.state.home = .Some("/Users/jana")
+    t.d.state.videos = .Some("/Users/jana/Movies")
+    t.say(.Do(.Page { page: .Editor }))
+    t
+}
+
+fn wide() -> nz.model.Project { let p = nz.ui.rig.sample(); p.canvas.width = 1920; p.canvas.height = 1080; p }
+
+fn dialog(t: nz.ui.rig.Test) -> str { t.d.text("export-dialog").replace("\u{2002}", " ") }
+fn files(t: nz.ui.rig.Test) -> Vec<nz.app.api.ExportFile> { if t.backend.last({ r => r is .StartExports { .. } }) is .Some(r) { if r is .StartExports { files, .. } { return files.clone() } }; [] }
+fn exports(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .StartExports { .. } }) }
+fn off(t: nz.ui.rig.Test, key: str) -> str { if t.d.find(key) is .Some(s) { s.off ?? "works" } else { "gone" } }
+fn chosen(t: nz.ui.rig.Test, of: str) -> str { for s in t.d.seen() { if s.on == .Some(true) && t.d.find("$of/${s.key}") is .Some(x) && x.id == s.id { return s.key.clone() } }; "" }
+fn open(mut t: nz.ui.rig.Test) needs { Hand } fails { nz.ui.driver.Missing } { t.click("export")? }
+/// Lets the name rest, so what is already there is looked up.
+fn rest(mut t: nz.ui.rig.Test) needs { Hand } { t.wait(260) }
+fn there(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .ExportDestination { path } { if path.ends_with("Talk.mp4") || path.ends_with("Talk cover.png") { return .Some(.Answer(.ExportDestination(.Some(nz.app.api.Destination { bytes: 12_000_000, modified_ms: .Some(1_700_000_000_000) })))) } }; .None }
+
+@timeout(ms: 200000)
+test "export: a file in the way is replaced only when asked, the presets that fit come first, and an export closes the dialog" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(wide())
+        defer t.close()
+        t.backend.on(there)
+        t.key("Ctrl+E")
+        rest(mut t)
+        assert t.d.shows("export-dialog") && t.d.focused() == "export-file-name" && t.d.on("export-file-name")?.value == "Talk"
+        assert dialog(t).contains("Export video") && dialog(t).contains("00:20.00 · 16:9 · 3 clips, captions, audio") && dialog(t).contains("Movies") && dialog(t).contains("~/Movies")
+        assert dialog(t).contains("Talk.mp4 is already in Movies. Rename it, or allow replacing.") && off(t, "export-start") == "Rename the file or allow replacing"
+        t.click("export-start")?
+        assert exports(t) == 0
+        t.click("export-preset")?
+        let items = [s.name.clone() for s in t.d.seen() if s.role is .MenuItem]
+        assert items.len() == 7 && items[0] == "Custom" && items[1].contains("YouTube 1080p") && items[2].contains("YouTube 4K")
+        let reels = t.d.named(.MenuItem, "Reels & TikTok") ?? t.d.on("export-preset")?
+        assert reels.off == .Some("Reels & TikTok needs a 9:16 video. Switch Ratio under the preview to 9:16.")
+        t.key("Esc")
+        assert t.d.shows("export-dialog")
+        t.click("export-preset")?
+        t.d.click_named(.MenuItem, "YouTube 1080p")?
+        t.settle()
+        assert dialog(t).contains("YouTube 1080p") && dialog(t).contains("1920 × 1080") && dialog(t).contains("Loudness up to −14 LUFS") && chosen(t, "export-resolution") == "1080" && chosen(t, "export-rate") == "30"
+        t.click("export-rate/25")?
+        assert dialog(t).contains("YouTube 1080p") && t.d.state.stored.text("nuzky.export") is .Some(kept) && kept.contains("\"preset\":\"youtube_1080p\"")
+        t.click("replace-existing")?
+        assert off(t, "export-start") == "works"
+        t.click("export-start")?
+        let out = files(t)
+        assert out.len() == 1 && out[0].path == "/Users/jana/Movies/Talk.mp4" && out[0].options.fps == 25 && out[0].options.preset == .Some(nz.engine.export.Delivery.Youtube1080p)
+        assert t.backend.last({ r => r is .StartExports { .. } }) is .Some(asked) && asked is .StartExports { replace_existing: true, replace_credits: false, .. }
+        assert !t.d.shows("export-dialog") && t.d.state.exports.job == .Some("export:1") && t.d.state.exports.started.len() == 1
+        t.d.state.exports.open = true
+        t.say(.Do(.Nothing))
+        t.key("Esc")
+        assert !t.d.shows("export-dialog")
+    }
+}
+
+@timeout(ms: 200000)
+test "export_formats: the format, a bit rate by hand and the encoder follow what this computer writes" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(nz.ui.rig.sample())
+        defer t.close()
+        open(mut t)?
+        rest(mut t)
+        t.click("export-format")?
+        assert t.d.named(.MenuItem, "HEVC HDR") is .Some(x) && x.off == .Some("None of the clips was filmed in HDR.")
+        t.d.click_named(.MenuItem, "HEVC")?
+        t.settle()
+        assert t.d.on("export-format")?.name.contains("HEVC") && t.d.shows("export-advanced")
+        t.click("export-advanced")?
+        assert chosen(t, "export-encoder") == "hardware" && chosen(t, "export-bitrate") == "auto"
+        let before = t.d.text("export-size")
+        t.click("export-encoder/software")?
+        assert t.d.text("export-size") != before && t.d.text("export-size").contains("About")
+        t.click("export-bitrate/hand")?
+        assert t.d.shows("export-mbps") && chosen(t, "export-quality") == ""
+        t.click("export-quality/high")?
+        assert chosen(t, "export-bitrate") == "auto" && chosen(t, "export-quality") == "high"
+        t.click("export-format")?
+        t.d.click_named(.MenuItem, "ProRes 4444")?
+        t.settle()
+        assert dialog(t).contains("See-through wherever no clip covers the canvas.") && off(t, "export-quality/high") == "ProRes 4444 has one quality." && off(t, "export-bitrate/hand") == "ProRes sets its own bit rate."
+        t.click("export-start")?
+        assert files(t)[0].path.ends_with("Talk.mov") && files(t)[0].options.codec is .Prores4444
+        t.backend.job("export:1", "done", kind: "export", output: .Some("/Users/jana/Movies/Talk.mov"), message: .Some("The hardware encoder stopped, so Nuzky finished this in software."))
+        t.settle()
+        assert t.toasts().any({ x => x.contains("finished this in software") }) && t.toasts().any({ x => x == "Export finished" })
+        open(mut t)?
+        t.click("export-format")?
+        t.d.click_named(.MenuItem, "AV1")?
+        t.settle()
+        t.click("export-resolution/2160")?
+        assert dialog(t).contains("This computer writes AV1 up to 1440p. It exports in H.264.") && t.d.on("export-format")?.name.contains("H.264")
+    }
+}
+
+@timeout(ms: 200000)
+test "export_part: a part starts from the selected clip, its times are typed, and the captions stay with the whole video" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(nz.ui.rig.sample())
+        defer t.close()
+        t.say(.Do(.Select { ids: ["b"] }))
+        open(mut t)?
+        t.click("export-srt")?
+        t.click("export-range/part")?
+        rest(mut t)
+        assert t.d.on("part-start")?.value == "0:10.00" && t.d.on("part-end")?.value == "0:20.00" && dialog(t).contains("10.0 s")
+        assert t.d.on("export-file-name")?.value == "Talk 0m10s-0m20s" && off(t, "export-srt") == "Saved only with the whole video."
+        t.click("part-start")?
+        t.d.key("Ctrl+A")
+        t.d.type_text("0:12.5")
+        t.key("Enter")
+        assert t.d.on("part-start")?.value == "0:12.50" && dialog(t).contains("7.5 s")
+        t.d.focus("part-end")
+        t.d.key("Ctrl+A")
+        t.d.type_text("5")
+        t.key("Esc")
+        assert t.d.shows("export-dialog") && t.d.on("part-end")?.value == "0:20.00"
+        t.click("export-start")?
+        let o = files(t)[0].options
+        assert o.range == .Some(nz.model.edit.TimeRange { start_us: 12_500_000, end_us: 20_000_000 }) && !o.srt
+        t.backend.job("export:1", "failed", kind: "export", message: .Some("DISK_FULL: no room"))
+        t.settle()
+        t.d.click_named(.Button, "Details")?
+        t.settle()
+        assert chosen(t, "export-range") == "part" && t.d.on("part-start")?.value == "0:12.50" && t.d.on("export-start")?.name == "Retry"
+        t.click("what/audio")?
+        t.click("export-audio-format/mp3")?
+        rest(mut t)
+        assert dialog(t).contains("MP3 · 192 kbps · 48 kHz stereo") && t.d.on("export-start")?.name == "Export"
+        t.click("export-start")?
+        assert files(t)[0].path.ends_with(".mp3") && files(t)[0].options.audio_only && files(t)[0].options.range is .Some(_)
+    }
+}
+
+fn denied(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .StartExports { .. } | .ExportTimeline { .. } | .StartCoverExport { .. } { .Some(.Fail("FOLDER_DENIED: Nuzky may not write to this folder.")) } else { .None } }
+
+@timeout(ms: 250000)
+test "export_retry: a failed export is tried again only from its own project and timeline" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(nz.ui.rig.sample())
+        defer t.close()
+        open(mut t)?
+        rest(mut t)
+        t.click("export-start")?
+        t.backend.job("export:1", "failed", kind: "export", message: .Some("FOLDER_DENIED: Nuzky may not write to this folder."))
+        t.settle()
+        assert t.toasts().any({ x => x.starts_with("Export failed: ") })
+        t.d.click_named(.Button, "Details")?
+        t.settle()
+        assert dialog(t).contains("Export failed: ") && t.d.on("export-start")?.name == "Retry" && t.d.shows("open-logs")
+        let was = t.backend.snapshot([], .None)
+        let other = t.backend.snapshot([], .None)
+        other.path = "/projects/other.nuzky"
+        other.session_epoch = "epoch-2"
+        other.project.name = "Other"
+        t.d.state.open_project(move other)
+        t.say(.Do(.Nothing))
+        assert dialog(t).contains("This was an export of “Talk”. Open that project to export it again.") && t.d.on("export-start")?.name == "Export" && !t.d.shows("export-replace")
+        t.d.state.open_project(move was)
+        t.say(.Do(.Nothing))
+        assert t.d.on("export-start")?.name == "Retry"
+        t.click("export-start")?
+        assert exports(t) == 2 && files(t)[0].path == "/Users/jana/Movies/Talk.mp4" && !t.d.shows("export-dialog")
+        t.backend.job("export:1", "done", kind: "export", output: .Some("/Users/jana/Movies/Talk.mp4"))
+        t.settle()
+
+        t.backend.on(denied)
+        t.d.state.exports.open = true
+        t.say(.Do(.Nothing))
+        t.click("export-start")?
+        assert t.d.shows("export-dialog") && dialog(t).contains("Export failed: ") && t.d.on("export-start")?.name == "Retry"
+        t.click("export-format")?
+        t.d.click_named(.MenuItem, "HEVC")?
+        t.settle()
+        assert !dialog(t).contains("Export failed") && t.d.on("export-start")?.name == "Export"
+
+        t.click("what/timeline")?
+        t.click("cut-export")?
+        assert dialog(t).contains("Export failed: ") && t.d.on("cut-retry")?.name == "Retry"
+        t.click("export-close")?
+        assert !t.d.shows("export-dialog")
+    }
+}
+
+fn two_languages(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .CaptionFiles { path } => { let stem = nz.ui.export_folder.stem(path); .Some(.Answer(.CaptionFiles(["/films/$stem.cs.srt", "/films/$stem.en.srt"]))) }
+        .ExportCaptions { replace_existing, .. } => .Some(if replace_existing { nz.ui.rig.Reply.Answer(.ExportCaptions(["/films/Talk.cs.srt", "/films/Talk.en.srt"])) } else { .Fail("CAPTIONS_EXIST: Talk.cs.srt and Talk.en.srt already exist") })
+        _ => .None
+    }
+}
+fn no_captions(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .CaptionFiles { .. } { .Some(.Answer(.CaptionFiles([]))) } else { .None } }
+
+@timeout(ms: 200000)
+test "export_srt: the captions go beside the video or alone, one file per language, and are replaced only when asked" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on(answers)
+        b.on(no_captions)
+        let t = nz.ui.rig.over(move b)
+        defer t.close()
+        t.d.state.videos = .Some("/Users/jana/Movies")
+        t.say(.Do(.Page { page: .Editor }))
+        open(mut t)?
+        let none = "No captions yet. Make them in the Captions tab first."
+        assert off(t, "export-srt") == none && off(t, "export-srt-only") == none && off(t, "export-chapters") == "No chapters yet. Suggest them in the Transcript tab first."
+        t.key("Esc")
+        t.backend.off()
+        open(mut t)?
+        t.click("export-srt")?
+        assert t.d.on("export-srt")?.on == .Some(true) && !dialog(t).contains("Talk.srt")
+        t.click("export-srt-only")?
+        assert t.backend.last({ r => r is .PickSavePath { .. } }) is .Some(asked) && asked is .PickSavePath { name: "Talk.srt", folder: .Some("/Users/jana/Movies"), .. }
+        assert dialog(t).contains("Saved to /films/Talk.srt") && t.d.shows("export-folder") && t.d.focused() == "export-done"
+        t.click("export-done")?
+        t.backend.on(two_languages)
+        open(mut t)?
+        assert t.d.on("export-srt")?.on == .Some(true) && dialog(t).contains("Talk.cs.srt · Talk.en.srt") && dialog(t).contains("films")
+        t.click("export-srt-only")?
+        assert dialog(t).contains("Talk.cs.srt and Talk.en.srt already exist. Replace them?") && t.d.focused() == "export-other-name"
+        t.click("export-replace")?
+        assert dialog(t).contains("Saved to /films") && dialog(t).contains("Talk.cs.srt · Talk.en.srt")
+        t.click("export-done")?
+        open(mut t)?
+        rest(mut t)
+        t.click("export-start")?
+        assert files(t)[0].path == "/films/Talk.mp4" && files(t)[0].options.srt
+    }
+}
+
+@timeout(ms: 200000)
+test "screens-topbar-export: the capsule of a running export opens its popover, which cancels it and shows the last one" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(nz.ui.rig.sample())
+        defer t.close()
+        open(mut t)?
+        rest(mut t)
+        t.click("export-start")?
+        t.d.state.now_ms = nz.ui.rig.NOW_MS + 10_000
+        t.backend.job("export:1", "running", kind: "export", label: "Exporting Talk.mp4", progress: 0.5, phase: .Some("Rendering"))
+        t.settle()
+        assert t.d.shows("export-capsule") && !t.d.shows("export") && t.d.on("export-capsule")?.name == "Exporting 50% · 10 s left"
+        t.key("Ctrl+E")
+        assert t.d.shows("export-popover") && !t.d.shows("export-dialog")
+        let said = t.d.text("export-popover")
+        assert said.contains("Talk.mp4") && said.contains("1080p · 30 fps · Movies") && said.contains("Rendering") && said.contains("50% · 10 s left")
+        t.key("Esc")
+        assert !t.d.shows("export-popover")
+        t.click("export-capsule")?
+        t.click("cancel-export:1")?
+        assert t.backend.last({ r => r is .CancelJob { .. } }) is .Some(asked) && asked is .CancelJob { id: "export:1" }
+        t.backend.job("export:1", "cancelled", kind: "export")
+        t.settle()
+        assert !t.d.shows("export-popover") && !t.d.shows("export-capsule") && t.d.shows("export")
+        open(mut t)?
+        rest(mut t)
+        t.click("export-start")?
+        t.backend.job("export:1", "running", kind: "export", progress: 0.9)
+        t.settle()
+        t.click("export-capsule")?
+        t.backend.job("export:1", "done", kind: "export", output: .Some("/Users/jana/Movies/Talk.mp4"))
+        t.settle()
+        assert t.d.on("export-capsule")?.name == "Exported" && t.d.text("export-popover").contains("Exported just now · 1080 × 1920")
+        t.click("last-open")?
+        assert t.backend.last({ r => r is .OpenExport { .. } }) is .Some(opened) && opened is .OpenExport { path: "/Users/jana/Movies/Talk.mp4" }
+        t.click("last-folder")?
+        assert t.backend.count({ r => r is .ShowInFolder { .. } }) == 1
+        t.d.resize(1024.0, 640.0)
+        t.settle()
+        t.key("Esc")
+        assert t.d.shows("export")
+    }
+}
+
+@timeout(ms: 200000)
+test "timelines: several timelines go out in one export, each to a file named after it" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(nz.ui.rig.sample())
+        defer t.close()
+        let first = t.d.state.timeline()
+        t.say(.Do(.DuplicateTimeline { id: first.clone(), size: .Some((1920, 1080)) }))
+        let second = t.d.state.timeline()
+        assert second != first
+        open(mut t)?
+        t.click("export-preset")?
+        t.d.click_named(.MenuItem, "YouTube 1080p")?
+        t.settle()
+        assert t.d.on("timeline-$second")?.on == .Some(true) && t.d.on("timeline-$first")?.on == .Some(false)
+        t.click("timeline-$first")?
+        assert dialog(t).contains("Saves 2 files, each named after its timeline") && dialog(t).contains("2 timelines · 00:40.00") && dialog(t).contains("isn't 16:9, so it goes out at this size without the preset.")
+        assert off(t, "export-range/part") == "A part can be exported from the open timeline alone." && off(t, "export-srt-only") == "Choose only the open timeline to save its captions alone."
+        t.click("export-start")?
+        let out = files(t)
+        assert out.len() == 2 && out[0].path != out[1].path && out[0].path.starts_with("/Users/jana/Movies/Talk - ") && out[0].path.ends_with(".mp4") && out[0].options.preset is .None && out[1].options.preset is .Some(_)
+        assert t.d.state.exports.started[0].1.name == "2 timelines of Talk"
+        t.backend.job("export:1", "failed", kind: "export", message: .Some("x"))
+        t.settle()
+        t.d.state.exports.open = true
+        t.say(.Do(.Nothing))
+        t.click("timeline-$second")?
+        assert dialog(t).contains("Saves 1 file, named after its timeline")
+        t.click("timeline-$first")?
+        assert off(t, "export-start") == "Choose a timeline to export."
+    }
+}
+
+@timeout(ms: 200000)
+test "thumbnail: the dialog opens on the cover, exports it as PNG or JPEG, and offers to make one that is not there" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(nz.ui.rig.sample())
+        defer t.close()
+        open(mut t)?
+        t.click("what/cover")?
+        assert dialog(t).contains("Export cover") && dialog(t).contains("There is no cover yet. Make it in the cover editor first.") && !t.d.shows("export-file-name")
+        t.click("cover-make")?
+        assert !t.d.shows("export-dialog") && nz.ui.cover.open(t.d.state)
+        t.click("export")?
+        rest(mut t)
+        assert t.d.shows("export-dialog") && dialog(t).contains("PNG · 1080 × 1920 · Frame 00:0") && t.d.on("export-file-name")?.value == "Talk cover"
+        t.click("cover-export-kind/jpg")?
+        rest(mut t)
+        assert dialog(t).contains("JPEG under 2 MB")
+        t.click("export-start")?
+        assert t.backend.last({ r => r is .StartCoverExport { .. } }) is .Some(asked) && asked is .StartCoverExport { path: "/Users/jana/Movies/Talk cover.jpg", replace_existing: false, .. }
+        assert !t.d.shows("export-dialog")
+        t.backend.job("cover-export:1", "failed", message: .Some("FOLDER_DENIED: no"))
+        t.settle()
+        t.d.click_named(.Button, "Details")?
+        t.settle()
+        assert t.d.on("export-start")?.name == "Retry" && t.d.on("export-file-name")?.value == "Talk cover"
+        t.click("cover-export-format/youtube_16x9")?
+        assert !dialog(t).contains("Export failed") && dialog(t).contains("There is no YouTube thumbnail yet.")
+    }
+}
+
+@timeout(ms: 200000)
+test "recap: the dialog counts what a run or the whole edit cut, and the cut for another editor lists what stays" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start(nz.ui.rig.sample())
+        defer t.close()
+        t.say(.Do(.OpenRecap { run_id: "run-1" }))
+        rest(mut t)
+        assert dialog(t).contains("Export recap") && dialog(t).contains("0:58") && t.d.on("recap-shows")?.name.contains("Tighten the intro") && dialog(t).contains("b.mov has no transcript") && dialog(t).contains("12.4 s")
+        t.click("recap-shows")?
+        t.d.click_named(.MenuItem, "Everything cut since import")?
+        t.settle()
+        assert dialog(t).contains("0:41") && t.d.on("export-file-name")?.value == "Talk recap"
+        t.click("recap-end-card")?
+        t.click("export-start")?
+        assert t.backend.last({ r => r is .StartRecap { .. } }) is .Some(asked) && asked is .StartRecap { out: "/Users/jana/Movies/Talk recap.mp4", run_id: .None, end_card: false, .. }
+        t.d.state.exports.job = .None
+        t.d.state.exports.open = true
+        t.say(.Do(.Nothing))
+        t.click("what/timeline")?
+        assert dialog(t).contains("Premiere Pro XML · links to the original media") && dialog(t).contains("These stay in Nuzky") && dialog(t).contains("12×") && dialog(t).contains("2 clips") && dialog(t).contains("Talk.srt, beside the .xml")
+        t.click("cut-editor/otio")?
+        assert dialog(t).contains("Everything on the timeline comes over.")
+        t.click("cut-export")?
+        assert dialog(t).contains("Saved to /films/Talk.otio") && dialog(t).contains("Captions saved beside it: Talk.srt")
+        t.click("cut-done")?
+        assert !t.d.shows("export-dialog")
+    }
+}
+
+fn plugin_runs_on(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .RunPlugin { .. } { .Some(.Hold) } else { .None } }
+
+@timeout(ms: 200000)
+test "plugin_autorun: the dialog waits for the plugins before an export, and Cancel export writes no file" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.plugins = [nz.ui.rig.plugin("title-card", "Title card", "Puts a title at the start.", [])]
+        b.on(answers)
+        b.on(plugin_runs_on)
+        let t = nz.ui.rig.over(move b)
+        defer t.close()
+        t.d.state.videos = .Some("/Users/jana/Movies")
+        t.say(.Do(.Page { page: .Editor }))
+        nz.ui.plugins.set_auto(mut t.d.state, "title-card", .Export, true)
+        open(mut t)?
+        rest(mut t)
+        t.click("export-start")?
+        assert dialog(t).contains("Waiting for Title card…") && dialog(t).contains("The export starts when it's done.") && t.d.shows("export-skip") && exports(t) == 0
+        t.key("Esc")
+        assert t.d.shows("export-dialog")
+        t.click("export-cancel")?
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert exports(t) == 0 && dialog(t).contains("Export cancelled. No file was written.") && t.d.on("export-start")?.name == "Export"
+        t.backend.off()
+        t.click("export-start")?
+        assert exports(t) == 1 && !t.d.shows("export-dialog")
+    }
+}

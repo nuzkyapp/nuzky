@@ -191,8 +191,9 @@ priv fn tab(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64) {
     let (key, on, state) = (tab_key(s), e.screens.setup.current == s, reached(e, s))
     let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Go { step: STEPS[to] })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { 0u64 }), (.Down, std.num.min<u64>(i + 1, last)), (.Home, 0u64), (.End, last)]]
     let fill = if on { nz.ui.kit.white(0.08) } else if u.is_over(key) { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }
-    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), group: u.child_group("steps"), home: on, value: match state { .Some(.Done) => "Done", .Some(_) => "Skipped", .None => "" }, keys }
-    u.press(key, s.title(), nz.ui.kit.Lay { w: .Fill, radius: 8.0, gap: 10.0, align: .Start, pad: nz.ui.kit.pad(10.0, 6.0), fill }, move how, me(.Show { step: s })) { mut u =>
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), group: u.child_group("steps"), home: on, keys }
+    let says = "${s.title()}${match state { .Some(.Done) => " Done", .Some(_) => " Skipped", .None => "" }}"
+    u.press(key, says, nz.ui.kit.Lay { w: .Fill, radius: 8.0, gap: 10.0, align: .Start, pad: nz.ui.kit.pad(10.0, 6.0), fill }, move how, me(.Show { step: s })) { mut u =>
         let done = state == .Some(.Done)
         let ring = state == .Some(.Skipped)
         u.row("number", w: .Px(20.0), h: .Px(20.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if done { nz.ui.kit.ACCENT_STRONG } else if ring { nz.ui.kit.CLEAR } else { nz.ui.kit.white(0.09) }, line: if ring { nz.ui.kit.white(0.25) } else { nz.ui.kit.CLEAR }, line_w: 1.5) { mut u =>

@@ -1,0 +1,114 @@
+/// Report a bug: what happened in the person's words, what the report holds, then GitHub's form in the browser and the file to
+/// drag into it.
+namespace nz.ui.bug_report
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {
+    text: str = ""
+    /// The report as it would be saved, once it is read.
+    report: Option<str> = .None
+    unfolded: bool = false
+    sending: bool = false
+    error: Option<str> = .None
+    saved: Option<nz.app.api.SavedReport> = .None
+    /// It was opened, and its report asked for.
+    opened: bool = false
+}
+
+pub enum Msg { Read, Type { text: str }, Fold, Send, Close, ShowFile, Logs }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.BugReport(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.reporting }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Read => { e.screens.bug_report = State { opened: true }; e.ask_app(.Diagnostics, me(.Read)) }
+        .Type { text } => e.screens.bug_report.text = text
+        .Fold => e.screens.bug_report.unfolded = !e.screens.bug_report.unfolded
+        .Send => { e.screens.bug_report.sending = true; e.screens.bug_report.error = .None; e.ask_app(.ReportBug { description: e.screens.bug_report.text.clone() }, me(.Send)) }
+        .Close => { e.reporting = false; e.screens.bug_report = State {} }
+        .ShowFile => e.ask_app(.ShowBugReport, me(.ShowFile))
+        .Logs => nz.ui.top.update(mut e, .Feedback(.OpenLogs))
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Read => e.screens.bug_report.report = .Some(match move answer { .Diagnostics(text) => text, .Failed { message } => "Couldn't read the report: $message", _ => "" })
+        .Send => {
+            e.screens.bug_report.sending = false
+            match move answer { .ReportBug(r) => { e.screens.bug_report.saved = .Some(r); e.cmds.focus("report-folder") }, .Failed { message } => e.screens.bug_report.error = .Some("Couldn't save the report: $message"), _ => () }
+        }
+        .ShowFile => if answer is .Failed { message } { e.say_error("Couldn't show the report: $message") }
+        _ => ()
+    }
+}
+
+/// What the folded report holds, counting the project's files once the report is read.
+priv fn includes(report: Option<str>) -> str {
+    let n: u64 = 0
+    if report is .Some(text) { for line in text.split("\n") { if line.starts_with("File ") { n += 1 } } }
+    "Version, system, graphics, ${if n == 0 { "" } else if n == 1 { "the format of 1 file, " } else { "the format of $n files, " }}your last actions, the log"
+}
+
+priv const TITLE: nz.ui.kit.Type = nz.ui.kit.Type { size: 17.0, line: 22.0, weight: .Semibold, heading: true }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.bug_report
+    if !s.opened { u.tell(me(.Read)) }
+    let (ww, wh) = u.size()
+    let w = std.num.min<f32>(480.0, ww - 48.0)
+    u.dialog("bug-report", "Report a bug", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, firm: true, stays: s.sending, focus: "bug-report-text" }) { mut u => if s.saved is .Some(r) { almost(mut u, r) } else { form(mut u, s, w - 48.0, wh) } }
+}
+
+priv fn almost(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: nz.app.api.SavedReport) {
+    u.label("Almost done", TITLE)
+    u.col("next", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 16.0 }) { mut u => u.label(if r.open_error is .Some(_) { "Couldn't open the browser. Open github.com/nuzkyapp/nuzky, start a new issue and attach this file." } else { "GitHub opened with the bug form filled in. Click Show in folder, drag the file into the issue, then submit it." }, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+    u.row("file", w: .Fill, radius: 12.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(12.0, 12.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
+        u.icon(nz.ui.icons.FILE_TEXT, size: 20.0, ink: nz.ui.kit.MUTED)
+        u.col("named", w: .Fill) { mut u => u.label(r.name, weight: .Medium, fit: .Cut); u.label("In Nuzky's logs folder", size: 12.0, ink: nz.ui.kit.MUTED) }
+    }
+    u.row("ways", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+        u.button("report-done", "Done", me(.Close), pill: true)
+        u.button("report-folder", "Show in folder", me(.ShowFile), look: .Primary, pill: true)
+    }
+}
+
+priv fn form(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, w: f32, tall: f32) {
+    u.label("Report a bug", TITLE)
+    u.col("ask", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0, bottom: 6.0 }) { mut u => u.label("What happened?", size: 12.0, ink: nz.ui.kit.MUTED) }
+    u.text_area("bug-report-text", "What happened?", s.text, nz.ui.kit.AreaLook { hint: "What did you do, and what went wrong?", line: 18.0, least: 4, most: 4, hint_ink: nz.ui.kit.SUBTLE }, []) { t => me(.Type { text: t.clone() }) }
+    u.col("holds-at", w: .Fill, pad: nz.ui.kit.Edges { top: 14.0 }) { mut u =>
+        u.col("holds", w: .Fill, radius: 12.0, pad: nz.ui.kit.pad(12.0, 4.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
+            let over = u.is_over("report-holds")
+            u.press("report-holds", "What the report includes", nz.ui.kit.Lay { w: .Fill, radius: 6.0, gap: 6.0, pad: nz.ui.kit.pad(0.0, 6.0), fill: if over { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { value: if s.unfolded { "expanded" } else { "collapsed" } }, me(.Fold)) { mut u =>
+                u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(if s.unfolded { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }, size: 14.0, ink: nz.ui.kit.MUTED) }
+                u.col("what", w: .Fill) { mut u =>
+                    u.label("What the report includes", weight: .Semibold)
+                    if !s.unfolded { u.label(includes(s.report), size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+                }
+            }
+            if s.unfolded {
+                let most = std.num.max<f32>(80.0, std.num.min<f32>(240.0, tall - 420.0))
+                u.scroll("report-shown", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: most }, true) { mut u =>
+                    let text = s.report ?? "Reading the report…"
+                    u.sheet("report-text", nz.ui.kit.sheet_id(text, w), w - 34.0, { mut u, mut t => let (h, _) = u.set(mut t, [nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.FG.fade(0.8) }], 0.0, 0.0, w - 34.0, size: 11.0, line: 17.0, mono: true); t.w = w - 34.0; t.h = h }) { _ => nz.ui.Msg.Do(.Nothing) }
+                }
+                u.col("told", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 10.0 }) { mut u => u.label("It has no folders, captions or other text from your projects; the log names files it had trouble with. Nothing is sent until you submit the issue on GitHub.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+            }
+        }
+    }
+    if s.error is .Some(why) {
+        u.row("error", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+            u.icon(nz.ui.icons.ALERT_CIRCLE, size: 16.0, ink: nz.ui.kit.DANGER)
+            u.col("why", w: .Fill, gap: 4.0) { mut u => u.label(why, ink: nz.ui.kit.DANGER, fit: .Wrap); nz.ui.feedback.logs_link(mut u, me(.Logs)) }
+        }
+    }
+    let wait: Option<str> = if s.sending { .Some("Saving the report…") } else { .None }
+    u.row("ways", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+        u.button("report-cancel", "Cancel", me(.Close), pill: true, off: wait.clone())
+        u.button("report-send", if s.sending { "Saving…" } else { "Continue on GitHub" }, me(.Send), look: .Primary, pill: true, off: wait)
+    }
+}

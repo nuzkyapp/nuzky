@@ -329,7 +329,6 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
             "fromVideos" => pick(mut e, .Videos)
             "openFile" => pick(mut e, .File)
             "reelsFromVideo" => pick(mut e, .Reels)
-            "tour" => sample(mut e)
             _ => if id.starts_with("new:") { for f in nz.ui.presets.FORMATS { if id == "new:${f.label}" { new_project(mut e, f.width, f.height) } } }
         }
         _ => ()

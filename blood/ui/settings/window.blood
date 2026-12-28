@@ -62,7 +62,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.cmds.show(target)
             e.cmds.enter(target)
         }
-        .GiveUp { ask } => if ask == e.screens.settings_window.asks { e.settings.target = .None }
+        .GiveUp { ask } => if ask == e.screens.settings_window.asks && e.settings.target is .Some(_) { e.settings.target = .None; e.cmds.focus(tab_key(e.settings.pane)) }
         .Palette => { e.settings.close(); nz.ui.launcher.open(mut e) }
     }
 }
@@ -99,7 +99,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let below = std.num.clamp<f32>(tall - 648.0, 0.0, 40.0)
     let pane = e.settings.pane
     let title = pane.title()
-    u.dialog("settings-window", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: 880.0, h: .Px(h), radius: 14.0, pad: nz.ui.kit.Edges {}, top: .Some((tall - h - below) * 0.5), fill: .Some(nz.ui.kit.PANEL), scrim: 0.6, focus: tab_key(pane) }) { mut u =>
+    u.dialog("settings-window", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: 880.0, h: .Px(h), radius: 14.0, pad: nz.ui.kit.Edges {}, top: .Some((tall - h - below) * 0.5), fill: .Some(nz.ui.kit.PANEL), scrim: 0.6, focus: if e.settings.target is .Some(_) { nz.ui.kit.NOWHERE } else { tab_key(pane) } }) { mut u =>
         if !nz.ui.settings.keyboard.is_recording(e) {
             u.shortcut("Ctrl+K", me(.Palette), true)
             for chord in e.keys.of(.Projects) { if chord != "Ctrl+K" { u.shortcut(chord, me(.Palette), chord.contains("Ctrl+") || chord.contains("Alt+")) } }
@@ -165,7 +165,8 @@ priv fn tab(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64, on: bool) {
     let name = if !account { p.title() } else if signed is .Some(_) { "Account" } else { "Sign in" }
     let tip: str = if account { if signed is .Some((who, email)) { if who is .Some(n) { "$n\n$email" } else { email.clone() } } else { "" } } else { "" }
     let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), group: u.child_group("panes"), home: on, ring: 0.0, tip, bare: e.screens.settings_window.visits < 2, focused: .Some(me(.Arrived)), keys }
-    u.press(key, name, nz.ui.kit.Lay { w: .Fill, h: .Px(if account { 44.0 } else { 32.0 }), radius: 8.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(if account { 8.0 } else { 10.0 }, 0.0), fill }, move how, me(.Show { pane: p })) { mut u =>
+    let says = if !account { name.clone() } else { "$name ${if signed is .Some((_, email)) { email.clone() } else { "Nuzky account" }}" }
+    u.press(key, says, nz.ui.kit.Lay { w: .Fill, h: .Px(if account { 44.0 } else { 32.0 }), radius: 8.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(if account { 8.0 } else { 10.0 }, 0.0), fill }, move how, me(.Show { pane: p })) { mut u =>
         let ink = if on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.87) }
         if !account {
             u.icon(p.icon(), size: 15.0, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) })

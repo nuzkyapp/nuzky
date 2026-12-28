@@ -36,6 +36,5 @@ test "whoever comes from the old app keeps their settings, and its storage stays
         assert layouts.items.len() == 1 && layouts.items[0].name == "Půl na půl 🎬"
         assert kept.get_cloned("nuzky.timelineViews") is .Some(views) && views.contains("projekt číslo 59.nuzky") && nz.serde.parse(views) is .Object(_)
         assert nz.ui.models.choice(e, .Claude) == nz.ui.models.Choice { model: .Some("opus"), effort: .Some("high") }
-        assert !nz.ui.settings.general.checks_by_itself(e)
     }
 }

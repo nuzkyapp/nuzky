@@ -81,7 +81,7 @@ pub fn picture(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: Fit, name: st
         // Until the first frame of another shape arrives, the last one keeps its own.
         let same = std.f64.abs(a / std.num.max<f64>(1.0e-6, (f.w / f.h).to_f64()) - 1.0) <= 0.02
         let inside = if same { Fit { x: 0.0, y: 0.0, ..f } } else { fitted(Area { w: f.w, h: f.h }, f.w, f.h, a) }
-        u.at("picture", inside.x, inside.y) { mut u => there = u.video("video", name, inside.w, inside.h) }
+        u.at("picture", inside.x, inside.y) { mut u => u.known_as("video-shown"); there = u.video("video", name, inside.w, inside.h) }
     }
     if empty && e.engine_error is .None { words(mut u, f, "Your video appears here", hint) }
     if !there && !empty && e.engine_error is .None { waits(mut u, f.w, f.h, "Connecting to preview") }

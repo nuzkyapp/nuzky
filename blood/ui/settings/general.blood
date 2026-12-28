@@ -4,6 +4,7 @@ namespace nz.ui.settings.general
 pub struct State {}
 
 pub enum Msg {
+    /// The check that runs by itself once a day.
     AutoCheck { on: bool }
     /// Closes Settings and goes on with a command of the launcher, by its id.
     Go { id: str }
@@ -15,18 +16,12 @@ pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsGeneral(m)) }
 
 pub fn opened(mut e: nz.ui.Editor) { nz.ui.settings.terminal.opened(mut e) }
 
-priv const UPDATES: str = "nuzky.updates"
-
 /// Whether this copy looks for a newer version by itself.
-pub fn checks_by_itself(e: nz.ui.Editor) -> bool { e.updates.checks && !(e.stored.json(UPDATES) is .Some(v) && v.get("auto") is .Some(auto) && auto is .Bool(false)) }
+pub fn checks_by_itself(e: nz.ui.Editor) -> bool { e.updates.checks && e.screens.updates.auto }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-        .AutoCheck { on } => {
-            let kept = e.stored.json(UPDATES) ?? nz.serde.Value.new_object()
-            nz.mcp.json.set(mut kept, "auto", .Bool(on))
-            e.stored.set(UPDATES, nz.mcp.json.encode(kept))
-        }
+        .AutoCheck { on } => nz.ui.updates.set_auto(mut e, on)
         .Go { id } => { e.settings.close(); e.tell(.Command { id }) }
         .SetUp => { e.settings.close(); nz.ui.setup.open(mut e, "") }
         .Keys => { e.settings.close(); e.keys_question = true }
@@ -45,20 +40,43 @@ pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     nz.ui.settings.terminal.section(e, mut u)
 }
 
+/// Why no check can run now.
+priv fn busy(e: nz.ui.Editor) -> Option<str> {
+    let s: view nz.ui.updates.State = e.screens.updates
+    if s.checking != .No { return .Some("Checking for updates…") }
+    if s.install == .No { return .None }
+    .Some("${if s.back is .Some(v) { "Nuzky $v" } else { "The update" }} is on its way.")
+}
+
+/// The version found, that one is looked for, or that there is none.
+priv fn found(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.updates.State = e.screens.updates
+    let quiet = nz.ui.settings.parts.QUIET
+    if s.checking is .Manual { u.row("checking", w: .Fill, gap: 4.0, align: .Center) { mut u => u.spinner(12.0, nz.ui.kit.MUTED); u.label("Checking for updates…", quiet) } }
+    else if s.latest is .Some(latest) { u.label("Nuzky $latest is available.${if nz.ui.updates.by_hand(e) is .Some(how) { " $how" } else { "" }}", quiet) }
+    else { u.row("up-to-date", w: .Fill, gap: 4.0, align: .Center) { mut u => u.tick(12.0, 3.0, nz.ui.kit.OK); u.label("Up to date", quiet) } }
+}
+
 priv fn updates(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    let enabled = e.updates.checks
-    let (notes, earlier) = (e.screens.commands.no_notes is .None, e.screens.commands.no_earlier is .None)
+    let s: view nz.ui.updates.State = e.screens.updates
+    let (enabled, latest) = (e.updates.checks, s.latest.clone())
+    let notes = nz.ui.whats_new.has_notes(e.version)
+    let earlier = !nz.ui.updates.earlier_versions(e).is_empty() && s.install == .No
     nz.ui.settings.parts.group(e, mut u, "updates", "updates", "Updates", "") { mut u =>
         let title = "Nuzky ${e.version}"
         if !enabled { nz.ui.settings.parts.fact(e, mut u, "version", nz.ui.settings.parts.Item { title, detail: if e.updates.way is .Flathub { "Flathub updates this copy, in your software app or with flatpak update." } else { "This copy doesn't update itself." }, first: true }) }
-        if enabled {
+        else {
+            nz.ui.settings.parts.item_with(e, mut u, "version", nz.ui.settings.parts.Item { title, first: true }, { mut u => found(e, mut u) }) { mut u =>
+                if latest is .Some(_) { nz.ui.updates.update_button(e, mut u, 28.0, 12.0, 12.0) } else { u.button("check-now", "Check now", nz.ui.updates.me(.Check { manual: true }), nz.ui.settings.parts.small_off(busy(e))) }
+            }
             let auto = checks_by_itself(e)
             nz.ui.settings.parts.item(e, mut u, "auto-row", nz.ui.settings.parts.Item { title: "Check automatically", detail: "Once a day. Nuzky reads only the newest version number.", id: "auto-update" }) { mut u => u.toggle("auto-update-switch", "Check for updates automatically", auto, me(.AutoCheck { on: !auto })) }
         }
-        if !notes && !earlier { return }
+        if !notes && !(enabled && latest is .Some(_)) && !earlier { return }
         nz.ui.settings.parts.rule(mut u)
         u.row("update-links", w: .Fill, gap: 16.0, pad: nz.ui.kit.pad(14.0, 8.0)) { mut u =>
             if notes { link(mut u, "whats-new", "What's new in this version…", me(.Go { id: "whatsNew" })) }
+            if enabled { if latest is .Some(v) { link(mut u, "whats-newer", "What's new in Nuzky $v…", nz.ui.updates.me(.ReleasePage { version: .None })) } }
             if earlier { link(mut u, "go-back", "Go back to an earlier version…", me(.Go { id: "goBack" })) }
         }
     }

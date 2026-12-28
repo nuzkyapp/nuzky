@@ -277,6 +277,9 @@ pub struct Editor {
     pub window_full: bool = false
     /// The computer's time zone, which the shell gives at the start and when the window comes to the front.
     pub zone: nz.ui.time.Zone = nz.ui.time.Zone {}
+    /// The person's home folder and the one the system keeps videos in, which the shell gives at the start.
+    pub home: Option<str> = .None
+    pub videos: Option<str> = .None
     /// Whether the preview's own window fills its screen; the shell says so too.
     pub preview_full: bool = false
     /// The projects whose format the person picked, which their first screen recording leaves alone, by path.
@@ -291,6 +294,11 @@ pub struct Editor {
     pub by_keyboard: bool = false
     /// The tags of the toasts that show, as of the last message of the window.
     pub toasts: Vec<str> = []
+    /// Whether a dialog, a popover or a menu is open over the window, whether the window is in front, and how many messages the
+    /// person's hands sent, so a restart never cuts into what they are doing.
+    pub covered: bool = false
+    pub front: bool = true
+    pub touches: u64 = 0
     /// Changes of one caption's look or place go to every caption of its track.
     pub all_captions: bool = true
     /// Jobs whose failure a screen tells itself, so the frame does not.
@@ -389,6 +397,10 @@ pub enum News {
     WentHome
     /// The last change of the open project is on the disk.
     Saved
+    /// Something that took the whole attention closed, such as the tour, Get set up or the keys question.
+    Freed
+    /// An agent's question for a model came or went (`Editor.questions`).
+    Questions
     /// Another tab of the library shows, or the library opened or closed.
     Library
     /// The preview shows something else: a media item, the cover, reels, a comparison, or the timeline again.
@@ -490,5 +502,5 @@ pub fn Editor.settled(e: Editor) -> bool { e.page is .Editor && e.snap is .Some(
 /// Something that takes the whole attention opens (`on`) or closes, by a name of its own.
 pub fn Editor.occupy(mut e: Editor, name: str, on: bool) {
     e.busy_with.retain { n => n != name }
-    if on { e.busy_with.push(name.clone()) } else { e.cmds.send(.Inner(.AskKeys)) }
+    if on { e.busy_with.push(name.clone()) } else { e.cmds.send(.Inner(.AskKeys)); e.tell(.Freed) }
 }

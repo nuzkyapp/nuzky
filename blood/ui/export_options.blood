@@ -80,12 +80,13 @@ pub fn presets() -> Vec<Preset> { [
 pub fn preset_of(id: nz.engine.export.Delivery) -> Preset { let all = presets(); for p in all { if p.id == id { return p.clone() } }; all[0].clone() }
 pub fn fits(id: nz.engine.export.Delivery, c: nz.model.Canvas) -> bool { nz.ui.presets.same_ratio(preset_of(id).ratio, (c.width, c.height)) }
 
-/// The size of what goes out for a shorter side, in the canvas's shape and even pixels.
-pub fn output_size(c: nz.model.Canvas, short_side: u32) -> (u32, u32) {
-    let (short, long) = (std.num.min(c.width, c.height), std.num.max(c.width, c.height))
+/// The size of what goes out for a shorter side, in the shape of `width` by `height` and even pixels.
+pub fn size_of(width: u32, height: u32, short_side: u32) -> (u32, u32) {
+    let (short, long) = (std.num.min(width, height), std.num.max(width, height))
     let other = (nz.ui.time.round(long.to_f64() * short_side.to_f64() / std.num.max<u32>(short, 1).to_f64() / 2.0) * 2).to_u32()
-    if c.width <= c.height { (short_side, other) } else { (other, short_side) }
+    if width <= height { (short_side, other) } else { (other, short_side) }
 }
+pub fn output_size(c: nz.model.Canvas, short_side: u32) -> (u32, u32) { size_of(c.width, c.height, short_side) }
 
 /// What the export remembers for the next one.
 @derive(Copy, Eq) pub struct Saved { pub resolution: Option<u32> = .None, pub quality: Option<nz.engine.export.Quality> = .None, pub preset: Option<nz.engine.export.Delivery> = .None, pub srt: bool = false, pub chapters: bool = false, pub hdr: bool = false, pub codec: nz.engine.encoder.VideoCodec = .H264, pub encoder: nz.engine.encoder.EncoderChoice = .Auto, pub bitrate: Option<u32> = .None }
@@ -134,3 +135,169 @@ pub fn start_options(c: nz.model.Canvas, s: Saved, asked: Option<nz.engine.expor
 
 /// `o` with the format, the encoder and the bit rate the last export used.
 pub fn with_saved_format(o: nz.app.export.ExportRequest, s: Saved) -> nz.app.export.ExportRequest { nz.app.export.ExportRequest { codec: s.codec, encoder: s.encoder, bitrate: s.bitrate, ..o } }
+
+/// The flavour of ProRes 422 each quality writes.
+pub fn prores_flavour(q: nz.engine.export.Quality) -> str { match q { .Small => "ProRes 422 LT", .Recommended => "ProRes 422", .High => "ProRes 422 HQ" } }
+
+/// The least megabits per second the bit rate is set to, as the engine takes it.
+pub const LEAST_MBPS: f64 = 0.1
+/// The shortest part, a few frames at any frame rate an export offers.
+pub const LEAST_PART_US: i64 = 100_000
+/// A part starts this long, from the playhead, when no clip is selected.
+priv const PART_US: i64 = 10_000_000
+pub const NO_SOUND: str = "Nothing on the timeline makes a sound. Unmute a track or add a clip with sound."
+
+/// The files the sound alone goes into, named by their extension.
+@derive(Copy, Eq, Show) pub enum AudioFormat { Wav, Flac, M4a, Mp3 }
+pub const AUDIO_FORMATS: [AudioFormat; 4] = [.Wav, .Flac, .M4a, .Mp3]
+
+pub fn AudioFormat.id(f: AudioFormat) -> str { match f { .Wav => "wav", .Flac => "flac", .M4a => "m4a", .Mp3 => "mp3" } }
+pub fn AudioFormat.label(f: AudioFormat) -> str { std.text.upper(f.id()) }
+pub fn AudioFormat.facts(f: AudioFormat) -> Vec<str> { match f { .Wav => ["WAV", "24-bit", "48 kHz stereo"], .Flac => ["FLAC", "24-bit", "48 kHz stereo"], .M4a => ["M4A", "AAC 192 kbps", "48 kHz stereo"], .Mp3 => ["MP3", "192 kbps", "48 kHz stereo"] } }
+/// Exact for WAV; FLAC keeps about 60 % of it for speech and music.
+pub fn AudioFormat.bytes_per_second(f: AudioFormat) -> f64 { match f { .Wav => 288_000.0, .Flac => 172_800.0, .M4a | .Mp3 => 24_000.0 } }
+
+pub const LOUDNESS: [(nz.engine.export.AudioLoudness, str, str); 3] = [
+    (.Project, "As in project", ""),
+    (.Podcast, "Podcast −16", "Up to −16 LUFS, as podcast apps expect, with music as far under speech as in the project"),
+    (.Social, "Social −14", "Up to −14 LUFS, where YouTube, Instagram and TikTok play, with music as far under speech as in the project"),
+]
+
+/// The format and loudness of the sound alone.
+@derive(Copy, Eq, Show) pub struct Audio { pub format: AudioFormat = .Wav, pub loudness: nz.engine.export.AudioLoudness = .Project }
+
+priv const AUDIO_KEY: str = "nuzky.export.audio"
+
+/// Those the last export of the sound alone used.
+pub fn saved_audio(s: nz.ui.stored.Stored) -> Audio {
+    let out = Audio {}
+    let .Some(v) = s.json(AUDIO_KEY) else { return out }
+    if v.text("format") is .Some(t) { for f in AUDIO_FORMATS { if f.id() == t { out.format = f } } }
+    if v.text("loudness") is .Some(t) { for (l, _, _) in LOUDNESS { if name_of(l) == t { out.loudness = l } } }
+    out
+}
+
+pub fn keep_audio(mut s: nz.ui.stored.Stored, a: Audio) { s.set(AUDIO_KEY, "{\"format\":\"${a.format.id()}\",\"loudness\":\"${name_of(a.loudness)}\"}") }
+
+/// The settings a preset sets when picked: its own size and frame rate, the project's rate where it keeps one, in H.264.
+pub fn with_preset(o: nz.app.export.ExportRequest, id: nz.engine.export.Delivery, c: nz.model.Canvas) -> nz.app.export.ExportRequest {
+    let p = preset_of(id)
+    let own: u32 = if FRAME_RATES.any({ f => f == c.fps }) { c.fps } else { 30 }
+    nz.app.export.ExportRequest { resolution: p.resolution, fps: p.fps ?? own, quality: .Recommended, preset: .Some(id), codec: .H264, encoder: .Auto, bitrate: .None, ..o }
+}
+
+/// The size of the video a preset writes, "1080 × 1920", with the frame rate it fixes.
+pub fn preset_size(p: Preset) -> str {
+    let (w, h) = size_of(p.ratio.0, p.ratio.1, p.resolution)
+    "$w × $h${if p.fps is .Some(f) { " · $f fps" } else { "" }}"
+}
+
+/// One choice in the export dialog.
+@derive(Copy, Eq) pub enum Change {
+    Resolution(u32)
+    Rate(u32)
+    /// None is Custom.
+    Preset(Option<nz.engine.export.Delivery>)
+    /// Takes the place of a bit rate set by hand.
+    Quality(nz.engine.export.Quality)
+    /// Another format starts with its own encoder.
+    Codec(nz.engine.encoder.VideoCodec)
+    Hdr
+    Srt(bool)
+    Chapters(bool)
+    Bitrate(Option<u32>)
+    Encoder(nz.engine.encoder.EncoderChoice)
+}
+
+/// `o` with a change: another resolution or a frame rate the preset fixes is no longer the preset; quality and the format may
+/// change within it.
+pub fn changed(o: nz.app.export.ExportRequest, what: Change, c: nz.model.Canvas) -> nz.app.export.ExportRequest {
+    let next = o
+    match what {
+        .Resolution(r) => next.resolution = r
+        .Rate(f) => next.fps = f
+        .Preset(id) => if id is .Some(p) { next = with_preset(o, p, c) } else { next.preset = .None }
+        .Quality(q) => { next.quality = q; next.bitrate = .None }
+        .Codec(k) => {
+            next.hdr = false
+            if k != o.codec { next.codec = k; next.encoder = .Auto; if is_prores(k) { next.bitrate = .None } }
+        }
+        .Hdr => next.hdr = true
+        .Srt(on) => next.srt = on
+        .Chapters(on) => next.chapters = on
+        .Bitrate(b) => next.bitrate = b
+        .Encoder(e) => next.encoder = e
+    }
+    if next.preset is .Some(id) { let p = preset_of(id); if next.resolution != p.resolution || p.fps is .Some(f) && next.fps != f { next.preset = .None } }
+    next
+}
+
+/// Remembers `next`, which `what` made, for the next export. A project's own resolution, 4K or the quality chosen for it, is
+/// not a choice to remember for the others; one picked for the export is.
+pub fn remember(mut s: nz.ui.stored.Stored, c: nz.model.Canvas, next: nz.app.export.ExportRequest, what: Change) {
+    let picked = what is .Resolution(_) || what is .Preset(.Some(_))
+    let resolution: Option<u32> = if picked || !own_resolution(c) { .Some(next.resolution) } else { saved(s).resolution }
+    let out: Vec<str> = []
+    if resolution is .Some(r) { out.push("\"resolution\":$r") }
+    for (key, text) in [("quality", name_of(next.quality)), ("codec", name_of(next.codec)), ("encoder", name_of(next.encoder))] { out.push("\"$key\":\"$text\"") }
+    for (key, on) in [("srt", next.srt), ("chapters", next.chapters), ("hdr", next.hdr)] { out.push("\"$key\":$on") }
+    out.push("\"preset\":${if next.preset is .Some(p) { "\"${name_of(p)}\"" } else { "null" }}")
+    out.push("\"bitrate\":${if next.bitrate is .Some(b) { "$b" } else { "null" }}")
+    s.set(KEY, "{${std.text.join(out, ",")}}")
+}
+
+/// 1m05s, a time in a file name.
+priv fn stamp(us: i64) -> str { let s = us / 1_000_000; "${s / 60}m${if s % 60 < 10 { "0" } else { "" }}${s % 60}s" }
+
+/// `name` with the times of `part`, for the file of a part.
+pub fn part_name(name: str, part: Option<nz.model.edit.TimeRange>) -> str { if part is .Some(p) { "$name ${stamp(p.start_us)}-${stamp(p.end_us)}" } else { name.clone() } }
+
+/// `part` inside a video `duration` long, at least `LEAST_PART_US` where the video is.
+pub fn fit_part(part: nz.model.edit.TimeRange, duration: i64) -> nz.model.edit.TimeRange {
+    let end = std.num.min(part.end_us, duration)
+    let start_us = std.num.max(0, std.num.min(part.start_us, end - LEAST_PART_US))
+    nz.model.edit.TimeRange { start_us, end_us: std.num.min(duration, std.num.max(end, start_us + LEAST_PART_US)) }
+}
+
+/// What the part starts as: the time the selected clips take on the timeline, else 10 s from the playhead.
+pub fn default_part(p: nz.model.Project, selection: Vec<str>, time_us: i64) -> nz.model.edit.TimeRange {
+    let duration = p.duration_us()
+    let found: Option<nz.model.edit.TimeRange> = .None
+    for t in p.tracks { for c in t.clips {
+        if !selection.contains(c.id) { continue }
+        let (from, to) = (c.start_us, c.start_us + c.duration_us)
+        found = .Some(if found is .Some(r) { nz.model.edit.TimeRange { start_us: std.num.min(r.start_us, from), end_us: std.num.max(r.end_us, to) } } else { nz.model.edit.TimeRange { start_us: from, end_us: to } })
+    } }
+    if found is .Some(r) { return fit_part(r, duration) }
+    let start_us = std.num.max(0, std.num.min(time_us, duration - PART_US))
+    fit_part(nz.model.edit.TimeRange { start_us, end_us: start_us + PART_US }, duration)
+}
+
+/// Whether a clip with sound plays inside the timeline on an unmuted track above zero volume.
+pub fn heard(p: nz.model.Project) -> bool {
+    let end = p.duration_us()
+    for t in p.tracks {
+        if t.muted || t.kind is .Text { continue }
+        for c in t.clips {
+            let .Media(m) = c.content else { continue }
+            let sounds = p.asset(m.asset_id) is .Some(a) && a.has_audio && !(a.kind is .Image)
+            if sounds && m.volume > 0.0 && c.start_us < end && c.start_us + c.duration_us > 0 { return true }
+        }
+    }
+    false
+}
+
+/// What Export downloads before it renders, as the clips' backgrounds, a person in a 3D graphic, eye contact, split sound,
+/// enhanced clips and cut out objects need it. None when nothing is missing.
+pub fn download_note(m: nz.app.vision.ExportModels) -> Option<str> {
+    let models: Vec<str> = []
+    for (on, name) in [(m.background, "person"), (m.eyes, "face"), (m.separation, "voice separation"), (m.enhance, "enhancing"), (m.object, "object")] { if on { models.push(name.clone()) } }
+    if models.is_empty() { return .None }
+    let what = if models.len() > 1 { "the ${nz.ui.usage.listed(models)} models the video needs" }
+        else if m.background { "the person model the video needs" }
+        else if m.eyes { "the face models eye contact needs" }
+        else if m.enhance { "the model enhanced clips need" }
+        else if m.object { "the model a cut out object needs" }
+        else { "the voice separation model the split sound needs" }
+    .Some("Export first downloads $what (${m.size_mb} MB, once).")
+}

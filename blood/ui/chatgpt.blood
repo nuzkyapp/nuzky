@@ -53,18 +53,22 @@ pub fn check(mut e: nz.ui.Editor, renew: bool) {
     e.ask_app(.ChatgptStatus { renew }, me(.Check { renew }))
 }
 
+/// The main action takes the keyboard when what the pane shows changes, unless the person is on another of its rows.
+priv fn to_main(mut e: nz.ui.Editor) { if shown(e) { e.cmds.focus_next(if e.screens.chatgpt.doing == .Some(.SigningIn) { "chatgpt-cancel" } else { "continue-chatgpt" }) } }
+
 priv fn begin(mut e: nz.ui.Editor, another: bool) {
     e.screens.chatgpt.attempt += 1
     e.screens.chatgpt.doing = .Some(.SigningIn)
     e.screens.chatgpt.error = .None
     e.ask_app(.ChatgptSignIn { another_account: another }, me(.SignIn { another, attempt: e.screens.chatgpt.attempt }))
+    to_main(mut e)
 }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match m {
         .Check { renew } => check(mut e, renew)
         .SignIn { another, .. } => begin(mut e, another)
-        .Cancel => { e.screens.chatgpt.attempt += 1; e.screens.chatgpt.doing = .None; e.ask_app(.ChatgptCancelSignIn, me(.Cancelled)) }
+        .Cancel => { e.screens.chatgpt.attempt += 1; e.screens.chatgpt.doing = .None; e.ask_app(.ChatgptCancelSignIn, me(.Cancelled)); to_main(mut e) }
         .SignOut => { e.screens.chatgpt.doing = .Some(.SigningOut); e.screens.chatgpt.error = .None; e.ask_app(.ChatgptSignOut, me(.SignOut)) }
         .Continue => { begin(mut e, false); open(mut e) }
         .Open => open(mut e)
@@ -100,6 +104,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
                     let quiet = message.starts_with("CANCELLED")
                     let text = nz.ui.plain.text(message)
                     e.screens.chatgpt.doing = .None
+                    to_main(mut e)
                     e.screens.chatgpt.error = if quiet { .None } else { .Some(text.clone()) }
                     if !quiet && !shown(e) { e.say_error(text) }
                 }
