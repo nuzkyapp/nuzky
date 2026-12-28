@@ -138,7 +138,7 @@ priv fn exporting(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, job: nz.app.a
     let what = if x.w > 0 { "Exporting ${x.w} × ${x.h}" } else { "Exporting sound" }
     let left = nz.ui.export_eta(done, x.started_ms, e.now_ms)
     let narrow = w <= 200.0
-    u.col("card-export", w: .Px(w), h: .Px(h), justify: .Center, gap: 10.0, glass: true, fill: nz.ui.kit.shade(0.65), pad: nz.ui.kit.Edges { left: 16.0, right: 10.0, top: 3.0 }) { mut u =>
+    u.col("card-export", w: .Px(w), h: .Px(h), justify: .Center, gap: 10.0, glass: true, fill: nz.ui.kit.black(0.65), pad: nz.ui.kit.Edges { left: 16.0, right: 10.0, top: 3.0 }) { mut u =>
         u.row("export-head", w: .Px(w - 32.0), h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
             u.label(if narrow { "Exporting" } else { what }, weight: .Semibold, line: 16.0, tabular: true, fit: .Cut, ink: nz.ui.kit.white(1.0))
             u.label("${nz.ui.time.round(done * 100.0)}%", weight: .Semibold, line: 16.0, mono: true, ink: nz.ui.kit.white(1.0))
@@ -159,7 +159,7 @@ priv fn rename(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
     let look = nz.ui.kit.FieldLook { size: 14.0, weight: .Semibold, h: 22.0, w: .Px(w + 12.0), radius: 6.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 }, whole: true, alarm: .Some(nz.ui.kit.ACCENT) }
     let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, nz.ui.projects.me(.EndRename { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, nz.ui.projects.me(.EndRename { keep: false }))]
     u.stack("rename-at", w: .Fill, h: .Px(22.0)) { mut u =>
-        u.at("rename-in", -6.0, 0.0) { mut u =>
+        u.put("rename-in", nz.ui.kit.Spot { x: -6.0, y: 0.0, w: w + 12.0, h: 22.0 }, nz.ui.kit.Lay {}) { mut u =>
             u.field("card-name", "Project name", e.screens.projects.draft, look, move keys) { t => nz.ui.projects.me(.Draft { text: t.clone() }) }
             u.on_leave("card-name", nz.ui.projects.me(.EndRename { keep: true }))
         }

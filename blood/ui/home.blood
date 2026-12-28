@@ -414,7 +414,7 @@ priv fn selected(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 
 /// Media dragged in from the desktop starts a project.
 priv fn drop_here(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    u.col("drop-here", w: .Fill, h: .Fill, align: .Center, justify: .Center, glass: true, fill: nz.ui.kit.shade(0.45)) { mut u =>
+    u.col("drop-here", w: .Fill, h: .Fill, align: .Center, justify: .Center, glass: true, fill: nz.ui.kit.black(0.45)) { mut u =>
         u.col("drop-card", nz.ui.kit.Lay { w: .Px(320.0), radius: 20.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(24.0, 28.0) }.solid()) { mut u =>
             u.icon(nz.ui.icons.UPLOAD, size: 28.0, ink: nz.ui.kit.ACCENT)
             u.label("Drop to start a new project", size: 15.0, weight: .Semibold)
