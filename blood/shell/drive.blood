@@ -4,12 +4,12 @@
 ///
 ///     {"token": "..", "do": "click", "key": "export-dialog/cancel"}
 ///
-/// `do` is one of
+/// The answer comes once the app is at rest, or with `now` as soon as it was done. `do` is one of
 /// - `find` with `key`, `name` and `role`, each optional: what the last frame shows of it, with its place;
 /// - `click`, `double_click`, `right_click` and `hover` with `key`, or `x` and `y`; `hover` answers the pointer's shape;
 /// - `drag` with `key` or `x` and `y`, and `dx` and `dy`, in `steps` moves; `wheel` with `dy`, `times` over;
 /// - `key` with `chord`, such as "Ctrl+Z", held until the system repeated it `times`; `type` with `text`;
-/// - `turns`: how long the window's loop worked in each turn since this was asked last, in microseconds, without the driver's own part, what of it the app waited, and how often it drew;
+/// - `turns`: how long the window's loop worked in each turn since this was asked last, in microseconds, without the driver's own part, what of it the app waited, how often it drew, and how long that took by the clock;
 /// - `text` with `key`: the words in it; `outline`: the frame in words;
 /// - `state`: the project, unless `brief`, the playhead, the jobs and what waits for an answer;
 /// - `screenshot` with `path`, of the window's picture as a PNG;
@@ -51,8 +51,9 @@ linear struct Drive {
 
 /// The processor time of the window's thread before a turn, after the windows had theirs and after the app had its own, and
 /// how long that last part took by the clock: what it takes beyond its processor time the app waited for another thread. `draws`: how
-/// often a window was drawn.
-@derive(Copy) struct Turned { began: u64, used: u64, ended: u64, after_ns: u64, draws: u64 }
+/// often a window was drawn. `shown_ns`: how long by the clock from the first of these until the picture was handed over, 0 when
+/// nothing was drawn.
+@derive(Copy) struct Turned { began: u64, used: u64, ended: u64, after_ns: u64, draws: u64, shown_ns: u64 }
 
 priv const TURNS_KEPT: u64 = 100_000
 
@@ -60,7 +61,7 @@ priv const TURNS_KEPT: u64 = 100_000
 priv fn Drive.note(mut d: Drive, t: Turned) {
     if d.turns.len() >= TURNS_KEPT { return }
     let own = t.ended - t.used
-    d.turns.push(.List([.Unsigned((t.ended - t.began) / 1000), .Unsigned((t.after_ns - std.num.min(own, t.after_ns)) / 1000), .Unsigned(t.draws)]))
+    d.turns.push(.List([.Unsigned((t.ended - t.began) / 1000), .Unsigned((t.after_ns - std.num.min(own, t.after_ns)) / 1000), .Unsigned(t.draws), .Unsigned(t.shown_ns / 1000)]))
 }
 
 /// What is left to do of a request.
@@ -317,7 +318,7 @@ priv fn begin(ask: nz.serde.Value, move reply: std.sync.Sink<str>, now: u64) -> 
         "wait" => steps.push_back(.Wait { until: now + (number(ask, "ms") ?? 0.0).to_f64().to_u64() * 1_000_000 })
         _ => ()
     }
-    steps.push_back(.Settle)
+    if !(ask.get("now") is .Some(.Bool(true))) { steps.push_back(.Settle) }
     Acting { reply: move reply, win: if word(ask, "window") == "preview" { .Preview } else { .Main }, ask: ask.clone(), steps, until: now + SETTLE_NS }
 }
 

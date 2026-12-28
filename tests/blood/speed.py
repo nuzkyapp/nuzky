@@ -7,7 +7,8 @@
 
 A turn is one round of the window's loop: what changed is drawn, and what was asked is handled. Its time is the processor time of
 the window's thread, so other programs hardly change it; `waited` is how long the app's part of the turn stood still for another
-thread, and `drawn` how often the window was drawn in one. A display shows a new picture every 16.7 ms.
+thread, `drawn` how often the window was drawn in one, and `by the clock` how long drawing it took with the wait for the GPU, which
+grows with what else runs. A display shows a new picture every 16.7 ms.
 
 The project is ten minutes of phone video in 300 pieces with captions, music and pictures, made once into tmp-test/speed, which
 takes some minutes. Compare two builds in turns, one after the other, and look at the load printed with each line."""
@@ -26,7 +27,7 @@ sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent)]
 os.environ.setdefault("NUZKY_JOURNEY", "")
 os.environ.setdefault("NUZKY_APP", "")
 import rig  # noqa: E402
-from rig import MEDIA, ROOT, SECOND, Person, ffmpeg, probe  # noqa: E402
+from rig import MEDIA, ROOT, SECOND, Person, clips, ffmpeg, probe  # noqa: E402
 
 KEPT = MEDIA / "speed"
 MINUTES, PIECES = 10, 300
@@ -77,8 +78,9 @@ def turns(app, name, extra=""):
     all = app.ask("turns")
     busy = [t[0] for t in all if t[0] >= 300] or [0]
     waits = max((t[1] for t in all), default=0)
-    draws = sum(sum(t[2:3]) for t in all) / len(busy)
-    said(name, f"turn {share(busy, .5) / 1000:5.1f} ms, 95 % {share(busy, .95) / 1000:5.1f}, worst {max(busy) / 1000:5.1f}, {len(busy)} turns, drawn {draws:.1f} times"
+    draws = sum(t[2] for t in all) / len(busy)
+    shown = [t[3] for t in all if len(t) > 3 and t[3]] or [0]
+    said(name, f"turn {share(busy, .5) / 1000:5.1f} ms, 95 % {share(busy, .95) / 1000:5.1f}, worst {max(busy) / 1000:5.1f}, {len(busy)} turns, drawn {draws:.1f} times, by the clock 95 % {share(shown, .95) / 1000:.1f}"
          f"{f', waited {waits / 1000:.0f} ms' if waits > 4000 else ''}{extra}")
 
 
@@ -237,7 +239,7 @@ def seeking(app):
     for share_ in (0.2, 0.8, 0.5, 0.31, 0.67):
         before = brief(app)["timeUs"]
         began = time.monotonic()
-        app.ask("click", x=ruler["x"] + ruler["width"] * share_, y=ruler["y"] + ruler["height"] / 2)
+        app.ask("click", x=ruler["x"] + ruler["width"] * share_, y=ruler["y"] + ruler["height"] / 2, now=True)
         while not ((s := brief(app))["timeUs"] != before and s.get("frame", {}).get("timeUs") == s["timeUs"]):
             time.sleep(0.002)
         took.append(time.monotonic() - began)
@@ -288,14 +290,16 @@ def dragging(app):
 
 @measure
 def typing(app):
+    app.key("Home")
     clip = app.clips("text")[2]
     app.pick(clip["id"])
-    app.click("text")
+    app.click("parts/text")
     app.key("End")
     app.ask("turns")
-    words = "The words of a title as somebody types them in "
+    words = "The words of a title as somebody types them in " * int(os.environ.get("NZ_TIMES", "1"))
     with Timed(app, "typing in a title", len(words)):
         app.type(words)
+    app.until("the words in the project", lambda s: any(words.strip() in c["content"].get("text", "") for c in clips(s)))
     app.key("Esc")
     app.key("Esc")
 

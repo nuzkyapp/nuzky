@@ -95,11 +95,12 @@ fn Loop.run(mut l: Loop, fonts: Fonts) needs { Working, ui.WindowHost, nz.sys.Fo
     while true {
         let began = if driven { Native.thread_ns() } else { 0u64 }
         let drawn = stage.draws
-        if !stage.turn(mut s, { s, mut sh => declare(s, mut sh) }, { win, s, mut u => nz.ui.draw(win, s.e, mut u) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) { break }
+        let first: u64 = 0
+        if !stage.turn(mut s, { s, mut sh => declare(s, mut sh) }, { win, s, mut u => { if driven && first == 0 { first = std.sys.Clock.now() }; nz.ui.draw(win, s.e, mut u) } }, { mut s, move m, mut c => update(mut s, move m, mut c) }) { break }
         let turned = std.sys.Clock.now()
         let used = if driven { Native.thread_ns() } else { 0u64 }
         if !l.after(mut s, mut stage) { break }
-        if driven { l.drive(mut s, mut stage, Turned { began, used, ended: Native.thread_ns(), after_ns: std.sys.Clock.now() - turned, draws: stage.draws - drawn }) }
+        if driven { l.drive(mut s, mut stage, Turned { began, used, ended: Native.thread_ns(), after_ns: std.sys.Clock.now() - turned, draws: stage.draws - drawn, shown_ns: if first == 0 { 0 } else { turned - first } }) }
     }
     stage.close()
 }
