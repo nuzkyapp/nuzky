@@ -19,7 +19,7 @@ const screens = files.flatMap((f) => {
   return [{ space, field, name: field.replace(/(^|_)(\w)/g, (_, __, c) => c.toUpperCase()), has, place, msg: /^pub enum Msg\b/m.test(text), order: Number(/^pub const ORDER: i64 = (-?\d+)$/m.exec(text)?.[1] ?? 0) }];
 });
 const talking = screens.filter((s) => s.msg);
-const arm = (f, call, none = "_ => ()") => [...talking.filter((s) => s.has(f)).map((s) => `        .${s.name}(m) => ${s.space}.${call}`), ...(talking.every((s) => s.has(f)) ? [] : [`        ${none}`])].join("\n");
+const arm = (f, call, none = "_ => ()") => [...talking.filter((s) => s.has(f)).map((s) => `        .${s.name}(own) => ${s.space}.${call}`), ...(talking.every((s) => s.has(f)) ? [] : [`        ${none}`])].join("\n");
 const each = (f, line) => screens.filter((s) => s.has(f)).map((s) => `    ${line(s)}`).join("\n");
 const places = [...new Set(screens.flatMap((s) => s.place ?? []))].sort();
 const body = `/// The list of the screens, written by \`node blood/ui/screens.mjs\` from the files that declare \`pub struct State\`. Do not
@@ -38,19 +38,19 @@ ${talking.map((s) => `    ${s.name}(${s.space}.Msg)`).join("\n")}
 
 fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-${arm("update", "update(mut e, move m)")}
+${arm("update", "update(mut e, move own)")}
     }
 }
 
 fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match move about {
-${arm("answered", "answered(mut e, move m, move answer)")}
+${arm("answered", "answered(mut e, move own, move answer)")}
     }
 }
 
 fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
     match m {
-${arm("due", "due(e, m, epoch)", "_ => .Nothing")}
+${arm("due", "due(e, own, epoch)", "_ => .Nothing")}
     }
 }
 

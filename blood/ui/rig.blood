@@ -84,7 +84,7 @@ pub fn Backend.snapshot(b: Backend, move select: Vec<str>, shown: Option<nz.mode
 
 /// An edit of an agent, or of another window: the project changes and says so.
 pub fn Backend.edit(mut b: Backend, move cmds: Vec<nz.model.edit.EditCmd>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
-    let done = b.project.apply_batch(move cmds, .None)?
+    let _ = b.project.apply_batch(move cmds, .None)?
     b.revision += 1
     b.events.push(.ProjectChanged { snapshot: b.snapshot([], .None) })
 }
@@ -199,9 +199,12 @@ priv fn main_window(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { nz.ui.dra
 pub fn open(move project: nz.model.Project, w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } { over(Backend.new(move project), w, h) }
 
 /// The same over a backend prepared before it starts.
-pub fn over(move backend: Backend, w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+pub fn over(move backend: Backend, w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } { alone(move backend, main_window, w, h) }
+
+/// The same with this drawn in place of the app's window: one part of a screen, as `draw` of its file takes it.
+pub fn alone(move backend: Backend, draw: fn(nz.ui.Editor, mut nz.ui.kit.Ui<nz.ui.Msg>) -> (), w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
     let e = nz.ui.Editor.new(nz.ui.stored.Stored {})
-    let t = Test { d: nz.ui.driver.open<nz.ui.Editor, nz.ui.Msg>(w, h, move e, main_window, nz.ui.update), backend: move backend }
+    let t = Test { d: nz.ui.driver.open<nz.ui.Editor, nz.ui.Msg>(w, h, move e, draw, nz.ui.update), backend: move backend }
     t.settle()
     t
 }
@@ -212,8 +215,9 @@ pub fn Test.close(mut t: Test) needs { ui.WindowHost } { t.d.close() }
 pub fn Test.settle(mut t: Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
     for _ in 0..50u64 {
         t.backend.serve(mut t.d.state)
-        nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
         t.d.send(.Do(.Nothing))
+        nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
+        t.d.settle()
         if !t.d.state.is_asking() { return }
     }
 }

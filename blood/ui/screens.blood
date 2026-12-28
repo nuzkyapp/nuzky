@@ -16,15 +16,15 @@ pub enum Msg {
 
 fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-        .Names(m) => nz.ui.names.update(mut e, move m)
-        .Recovery(m) => nz.ui.recovery.update(mut e, move m)
+        .Names(own) => nz.ui.names.update(mut e, move own)
+        .Recovery(own) => nz.ui.recovery.update(mut e, move own)
     }
 }
 
 fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match move about {
-        .Names(m) => nz.ui.names.answered(mut e, move m, move answer)
-        .Recovery(m) => nz.ui.recovery.answered(mut e, move m, move answer)
+        .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
+        .Recovery(own) => nz.ui.recovery.answered(mut e, move own, move answer)
     }
 }
 

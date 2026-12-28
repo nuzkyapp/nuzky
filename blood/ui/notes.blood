@@ -41,7 +41,7 @@ priv fn goes_on(mut items: Vec<str>, words: str) {
 priv fn parts(v: str) -> (Vec<u64>, Option<str>) {
     let pieces = v.split("-")
     let numbers: Vec<u64> = []
-    for n in pieces[0].split(".") { numbers.push(std.num.parse_u64(n.clone()) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }) }
+    for n in pieces[0].split(".") { numbers.push(std.num.parse_u64(n) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }) }
     (numbers, if pieces.len() > 1 { .Some(pieces[1].clone()) } else { .None })
 }
 

@@ -64,3 +64,36 @@ test "the editor's keys edit the project, rest in the projects and follow the ke
         assert t.d.state.playing
     }
 }
+
+fn covers(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = e.project() else { return }
+    u.row("covers", gap: 4.0) { mut u => for a in p.assets { u.picture(a.id, nz.ui.pictures.thumb(a.id), 40.0, 40.0, a.name) } }
+}
+
+fn thumbnails(r: nz.app.api.Request) -> bool { r is .Thumbnail { .. } }
+
+test "each thumbnail is asked for once, a few at a time, and again when its media names another file" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = nz.ui.rig.sample()
+        for i in 0u64..6 { let a = p.assets[0].clone(); a.id = "more$i"; p.assets.push(a) }
+        let b = nz.ui.rig.Backend.new(p)
+        b.on({ r => if r is .Thumbnail { .. } { .Some(.Hold) } else { .None } })
+        let t = nz.ui.rig.alone(move b, covers, 600.0, 200.0)
+        defer t.close()
+        assert t.backend.count(thumbnails) == 4
+        t.backend.off()
+        t.backend.on({ r => if r is .Thumbnail { asset_id } { .Some(.Answer(.Thumbnail(.Some(nz.app.api.Picture { width: 1, height: 1, rgba: if asset_id == "photo" { [0, 0, 255, 255] } else { [255, 0, 0, 255] } })))) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.backend.count(thumbnails) == 9
+        let at = t.d.place("photo")?
+        t.d.wait(400)
+        assert t.d.color_at(at.x + 20.0, at.y + 20.0) & 0xffu32 > 200
+
+        let moved = t.backend.project.project.assets[1].clone()
+        moved.path = "/media/other.jpg"
+        t.backend.edit([.RelinkAssets { assets: [moved] }])?
+        t.settle()
+        assert t.backend.count(thumbnails) == 10
+    }
+}
