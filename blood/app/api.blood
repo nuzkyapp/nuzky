@@ -40,7 +40,7 @@ namespace nz.app.api
 
 /// What the system's clipboard holds that a message can carry: files copied in the Finder, or a picture such as a screenshot,
 /// as PNG.
-pub struct ClipboardMedia { pub paths: Vec<str> = [], pub picture: Option<Vec<u8>> = .None }
+@derive(Eq) pub struct ClipboardMedia { pub paths: Vec<str> = [], pub picture: Option<Vec<u8>> = .None }
 
 @derive(Copy, Eq) pub struct AgentAccess { pub on: bool, pub at_launch: bool }
 

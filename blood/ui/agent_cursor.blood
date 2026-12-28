@@ -409,12 +409,12 @@ fn flash(mut e: nz.ui.Editor, id: str) {
 }
 
 /// Presses the control the pointer is on. A tab that is not the one shown opens, as a click on it does. A dialog that opened
-/// meanwhile keeps everything as it is.
+/// meanwhile keeps everything as it is. The library folded into its rail would open over the preview, so the pointer only
+/// points at its tab there.
 fn open(mut e: nz.ui.Editor, key: str, place: str) {
     if spot(e, key) is .None || nz.ui.screens.any(.Dialog, e) { return }
     e.screens.agent_cursor.visited.insert(place.clone(), e.now_ms)
     for (tab, _, _, _) in nz.ui.panel.rail.TABS { if nz.ui.panel.rail.key_of(tab) == key {
-        // The library folded into its rail would open over the preview, so the pointer only points at its tab there.
         if !e.library_folded && e.tab != tab { nz.ui.panel.rail.update(mut e, .Choose { tab, keyboard: false }) }
         return
     } }
@@ -447,14 +447,14 @@ fn hover(mut e: nz.ui.Editor, w: Where) -> bool {
 
 fn rest(mut e: nz.ui.Editor, from: f32, to: f32) { let ms = between(mut e, from, to); push(mut e, .Rest { ms: ms.to_i64() }) }
 
-/// What it does once its acts are done; false when it is done altogether.
+/// What it does once its acts are done; false when it is done altogether. A change it acted out stays under it for a moment,
+/// so it reads before the pointer moves on. While the video plays the timeline moves under the pointer, so it waits.
 fn decide(mut e: nz.ui.Editor) -> bool {
     e.screens.agent_cursor.looking = false
     e.screens.agent_cursor.following = false
     if !e.screens.agent_cursor.present {
         if !agent_run(e) && e.screens.agent_cursor.queue.is_empty() { e.screens.agent_cursor.ending = false; return false }
         if lanes(e) is .None { skip_queue(mut e); return false }
-        // A moment for the drawing to say where the controls stand.
         push(mut e, .Rest { ms: 40 })
         push(mut e, .Enter)
         return true
@@ -468,7 +468,6 @@ fn decide(mut e: nz.ui.Editor) -> bool {
         return true
     }
     let acted = std.mem.replace(mut e.screens.agent_cursor.acted, false)
-    // The last change of a run still gets what follows it, as the tab of a setting, before the pointer goes back.
     if std.mem.take(mut e.screens.agent_cursor.follow) is .Some(f) {
         e.screens.agent_cursor.looking = true
         e.screens.agent_cursor.following = true
@@ -484,8 +483,6 @@ fn decide(mut e: nz.ui.Editor) -> bool {
     }
     if e.screens.agent_cursor.still || !agent_run(e) { return false }
     e.screens.agent_cursor.looking = true
-    // A change it acted out stays under it for a moment, so it reads before the pointer moves on. While the video plays the
-    // timeline moves under the pointer, so it waits.
     let view = lanes(e)
     if acted || e.playing || view is .None { push(mut e, .Rest { ms: 1000 }); return true }
     let .Some(v) = view else { return false }
@@ -505,7 +502,6 @@ fn home(e: nz.ui.Editor) -> Option<At> { if spot(e, "ask-ai") is .Some(s) { .Som
 
 fn enter(mut e: nz.ui.Editor) {
     let .Some(v) = lanes(e) else { skip_queue(mut e); return }
-    // In the empty lane under the tracks, off the clips, when there is room.
     let below = v.top
     if nz.ui.timeline.drawn(e) is .Some(p) { let l = nz.ui.timeline.places(e, p); for r in l.rows { if r.lane is .Track { .. } { below = most(below, e.screens.timeline.at.y + l.y(r) + r.h) } } }
     let to = At { x: v.left + (v.right - v.left) * 0.62, y: if v.bottom - below >= 12.0 + LABEL_DY + LABEL_H { below + 12.0 } else { v.top + least(60.0, (v.bottom - v.top) * 0.5) } }
@@ -527,7 +523,8 @@ fn source(first: nz.ui.agent_plan.Action, after: nz.model.Project) -> Option<nz.
     .None
 }
 
-/// Acts out a change.
+/// Acts out a change. What is added comes out of its library tab, opened first. The tab of a cut by the transcript opens
+/// after the cut, so the timeline never waits for it.
 fn perform(mut e: nz.ui.Editor, c: Change) {
     let said: Option<nz.ui.Tab> = if e.screens.agent_cursor.editing is .Some((tab, at)) { if e.now_ms - at < 2000 { .Some(tab) } else { .None } } else { .None }
     e.screens.agent_cursor.editing = .None
@@ -536,15 +533,12 @@ fn perform(mut e: nz.ui.Editor, c: Change) {
     let plan: Option<nz.ui.agent_plan.Plan> = if view is .Some(_) { nz.ui.agent_plan.plan(c.before, c.after) } else { .None }
     let .Some(v) = view else { release(mut e, c, nz.ui.timeline.Release {}); return }
     let .Some(p) = plan else {
-        // A thumbnail the agent made or changed is nowhere on the timeline but on the Cover tile.
         if c.before.thumbnails != c.after.thumbnails { e.screens.agent_cursor.follow = .Some(.Thumbnail) }
         release(mut e, c, nz.ui.timeline.Release {})
         return
     }
     say(mut e, .Some(p.step.clone()))
     let first: view nz.ui.agent_plan.Action = p.actions[0]
-    // What is added comes out of its library tab, opened first. The tab of a cut by the transcript opens after the cut, so the
-    // timeline never waits for it.
     let adds = first is .Add { .. }
     let from: Option<nz.ui.Tab> = if adds { if said is .Some(t) { .Some(t) } else { source(first, c.after) } } else { .None }
     if from is .Some(tab) { let key = nz.ui.panel.rail.key_of(tab); if !recent(e, key) { if click(mut e, key, key) { push(mut e, .Rest { ms: 160 }) } } }
@@ -573,10 +567,10 @@ fn closed_before(actions: Vec<nz.ui.agent_plan.Action>, at_us: f64, zoom: f64) -
 
 fn trimmed_unseen(c: Change) -> Act { .Release { change: Box.new(c.clone()), how: nz.ui.timeline.Release { ms: 200, widths: true } } }
 
-/// Marks each piece cut out, snips, and the gaps close as the pieces go.
+/// Marks each piece cut out, snips, and the gaps close as the pieces go. A cut on the main track takes the same time out of
+/// every track that follows it, so its band spans them all.
 fn cuts(mut e: nz.ui.Editor, actions: Vec<nz.ui.agent_plan.Action>, c: Change, v: View) {
     let zoom = e.zoom
-    // A cut on the main track takes the same time out of every track that follows it, so its band spans them all.
     let (top, bottom) = (v.bottom, v.top)
     if nz.ui.timeline.drawn(e) is .Some(p) { let l = nz.ui.timeline.places(e, p); for r in l.rows { if r.lane is .Track { .. } { let y = e.screens.timeline.at.y + l.y(r); top = least(top, y); bottom = most(bottom, y + r.h) } } }
     let quick = actions.len() > 2
@@ -588,7 +582,6 @@ fn cuts(mut e: nz.ui.Editor, actions: Vec<nz.ui.agent_plan.Action>, c: Change, v
         let .Cut { track_id, from_us, to_us, .. } = a else { continue }
         let .Some((at, row)) = on_track(e, track_id, from_us) else { continue }
         let width = ((to_us - from_us) / 1.0e6 * zoom).to_f32()
-        // A piece from the very start begins on the lanes' edge, and one may begin or end out of sight: its shown part is marked.
         let .Some((from, to)) = visible(v, at.x, at.y, width) else { continue }
         let on_main = track_id == nz.model.edit.MAIN_TRACK
         let (up, down) = if on_main { (top, bottom) } else { (row.top, row.bottom) }
@@ -611,7 +604,6 @@ fn cuts(mut e: nz.ui.Editor, actions: Vec<nz.ui.agent_plan.Action>, c: Change, v
     push(mut e, .Drag { to: At { x: mid, y: last.0.y - 8.0 }, ms: 120 })
     push(mut e, .Down)
     push(mut e, .Up)
-    // Pieces out of sight before one close their gaps too.
     let left: Vec<Option<f32>> = []
     for x in closed { left.push(if x.1 { .Some(x.0 - closed_before(actions, x.2, zoom)) } else { .None }) }
     let ms: i64 = 260
@@ -649,7 +641,6 @@ fn trim(mut e: nz.ui.Editor, id: str, track_id: str, edge: nz.ui.agent_plan.Edge
     let .Some((at, row)) = on_track(e, track_id, from_us) else { push(mut e, trimmed_unseen(c)); return }
     let end: Option<f64> = if c.after.clip(id) is .Some(now) { .Some((if edge is .Start { now.start_us } else { now.end_us() }).to_f64()) } else { .None }
     let .Some(to_us) = end else { push(mut e, trimmed_unseen(c)); return }
-    // The first clip's start lies on the lanes' edge.
     if visible(v, at.x - 1.0, at.y, 2.0) is .None { push(mut e, trimmed_unseen(c)); return }
     push(mut e, .Aim { to: at, row: .Some(row) })
     push(mut e, .Glide { to: at })
@@ -708,7 +699,6 @@ fn change(mut e: nz.ui.Editor, id: str, track_id: str, at_us: f64, duration_us: 
     push(mut e, .Glide { to: at })
     push(mut e, .Down)
     push(mut e, .Release { change: Box.new(c.clone()), how: nz.ui.timeline.Release {} })
-    // The inspector shows the clip it clicked, with the settings that changed.
     push(mut e, .Point { clip_id: id.clone() })
     push(mut e, .Flash { clip_id: id.clone() })
     push(mut e, .Up)
@@ -749,17 +739,16 @@ fn follow(mut e: nz.ui.Editor, f: Follow) {
             if !gone { push(mut e, .Rest { ms: if short { 300 } else { 1000 } }) }
             push(mut e, .Done { ms: 800 })
         }
-        // The inspector shows the clip a frame after the click.
         .Settings { was, now } => { push(mut e, .Rest { ms: 34 }); push(mut e, .Settle { follow: .Settings { was: was.clone(), now: now.clone() } }) }
     }
 }
 
-/// After a click on a changed clip: the pointer opens the inspector's tab of the setting that changed.
+/// After a click on a changed clip: the pointer opens the inspector's tab of the setting that changed. A sound on its own has
+/// its speed in Audio. A transition is no setting of the clip: no tab shows the cut it is on.
 fn settle(mut e: nz.ui.Editor, f: Follow) {
     let .Settings { was, now } = f else { return }
     let short = e.screens.agent_cursor.ending
     let tab = settings_tab(was, now)
-    // A sound on its own has its speed in Audio. A transition is no setting of the clip: no tab shows the cut it is on.
     let key = if spot(e, tab) is .None && tab == "speed" { "audio" } else { tab.clone() }
     let place = "${now.id} $tab"
     let gone = was.transition_in == now.transition_in && !recent(e, place) && click(mut e, key, place)
@@ -856,9 +845,7 @@ fn look(mut e: nz.ui.Editor, v: View) {
     } }
     push(mut e, .Aim { to: At { x, y: c.y }, row: .Some(c.lane) })
     push(mut e, .Glide { to: At { x, y: c.y } })
-    // Already there, as after stopping on a cut, it reads on at once.
     if away(pos, At { x, y: c.y }) >= 8.0 { rest(mut e, 150.0, 400.0) }
-    // Mostly forwards, as the video plays; the other way where the clip ends.
     let onward: f32 = if chance(mut e) < 0.75 { 1.0 } else { -1.0 }
     let ahead = onward * between(mut e, 70.0, 240.0)
     let on = clamp(x + ahead, c.from, c.to)
@@ -875,10 +862,10 @@ fn look(mut e: nz.ui.Editor, v: View) {
     if chance(mut e) < 0.2 { rest(mut e, 1000.0, 1600.0) } else { rest(mut e, 350.0, 900.0) }
 }
 
-/// Starts it, or gives it work while it only looks.
+/// Starts it, or gives it work while it only looks. What follows a change is finished even as the run ends or the agent reads
+/// on.
 fn pump(mut e: nz.ui.Editor) {
     if e.screens.agent_cursor.playing {
-        // What follows a change is finished even as the run ends or the agent reads on.
         if !e.screens.agent_cursor.looking || e.screens.agent_cursor.following && e.screens.agent_cursor.queue.is_empty() { return }
         let s: view State = e.screens.agent_cursor
         let at = pose(s.motion, s.pos, s.motion_ms, (e.now_ms - s.began_ms).to_f32())
@@ -962,7 +949,6 @@ fn used(mut e: nz.ui.Editor, raw: str) {
     let from: Option<nz.ui.Tab> = match name { "edit_transcript" | "correct_words" => .Some(.Transcript), "add_sticker" => .Some(.Text), _ => .None }
     if from is .Some(tab) { e.screens.agent_cursor.editing = .Some((tab, e.now_ms)); return }
     let .Some(where) = reads(name) else { return }
-    // What the panel names once it is done; the label says it meanwhile.
     let step = match name { "get_state" => "Reading the timeline", "get_transcript" => "Reading the transcript", "get_cuts" => "Reading the cuts", _ => nz.ui.agent_steps.step_title(name, .None) }
     if e.screens.agent_cursor.visiting == .Some(where) { say(mut e, .Some(step)); return }
     e.screens.agent_cursor.reading = .Some(Reading { step, where, at_ms: e.now_ms })
@@ -988,11 +974,12 @@ fn changed_clips(before: nz.model.Project, after: nz.model.Project) -> Set<str> 
     ids
 }
 
+/// While the video plays the timeline shows what plays, and while media is dragged it shows where it would land, so an edit
+/// then is not acted out.
 fn revised(mut e: nz.ui.Editor) {
     let .Some(s) = e.snap else { return }
     let after = s.project.clone()
     let client = s.open_run_agent.clone()
-    // The run's name arrives before its snapshot, which names the agent.
     if agent_run(e) && client is .Some(_) && client != e.screens.agent_cursor.client { let (name, color) = who(e, client.clone()); e.screens.agent_cursor.name = name; e.screens.agent_cursor.color = color }
     e.screens.agent_cursor.client = client.clone()
     if !agent_run(e) { return }
@@ -1000,12 +987,9 @@ fn revised(mut e: nz.ui.Editor) {
     if before == after { return }
     let ids = changed_clips(before, after)
     if ids.len() > 0 { let (_, color) = who(e, client); e.screens.timeline.touched = .Some(nz.ui.timeline.Touched { ids, color }) }
-    // While the video plays the timeline shows what plays, and while media is dragged it shows where it would land, so an edit
-    // then is not acted out.
     if !is_enabled(e) || lanes(e) is .None || e.playing || e.file_drag is .Some(_) || e.asset_drag is .Some(_) { if e.screens.timeline.held is .Some(_) { flush(mut e) }; return }
     if !e.screens.agent_cursor.still && e.screens.timeline.held is .None {
         e.screens.timeline.held = .Some(before.clone())
-        // A hold lasts at most 5 s from its start, however many edits follow it.
         e.screens.agent_cursor.watch_serial += 1
         e.cmds.after(5000, me(.Overdue { hold: true, serial: e.screens.agent_cursor.watch_serial }))
     }
@@ -1035,16 +1019,13 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
             e.screens.agent_cursor.last = .None
             if !(e.screens.agent_cursor.present || e.screens.agent_cursor.playing) { return }
             e.screens.agent_cursor.ending = true
-            // The last change shows within seconds of the run's end, however much is left to act out.
             e.screens.agent_cursor.end_serial += 1
             e.cmds.after(4000, me(.Overdue { hold: false, serial: e.screens.agent_cursor.end_serial }))
             pump(mut e)
         }
         .Revised => revised(mut e)
-        // Playing or moving the playhead needs the timeline as it is.
         .Played => if is_out(e) { flush(mut e) }
         .Moved => if e.seeks != e.screens.agent_cursor.seeks { e.screens.agent_cursor.seeks = e.seeks; if is_out(e) { flush(mut e) } }
-        // What the user selects themselves is what the inspector shows again.
         .Selected => e.screens.inspector.pointed = .None
         .WentHome => if is_out(e) { flush(mut e) }
         .Event(what) => if what is .AgentTool { name } { used(mut e, name) }
@@ -1131,7 +1112,6 @@ priv fn mark_view(e: nz.ui.Editor, m: Mark, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             let t = since / 900.0
             let shown = if t < 0.3 { 1.0 } else { 1.0 - bent((t - 0.3) / 0.7, 0.0, 0.0, 0.58, 1.0) }
             u.put("flash-${m.serial}", nz.ui.kit.Spot { x: s.x - 1.0, y: s.y - 1.0, w: s.w + 2.0, h: s.h + 2.0 }, nz.ui.kit.Lay { dim: shown }) { mut u =>
-                // Lined in dark on both sides, so it never reads as the focus ring or a selection.
                 u.paint(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: s.w + 2.0, h: s.h + 2.0 }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 9.0, line: DARK, line_w: 4.0 })
                 u.paint(nz.ui.kit.Spot { x: 1.0, y: 1.0, w: s.w, h: s.h }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 8.0, line: color, line_w: 2.0 })
             }
@@ -1156,7 +1136,6 @@ priv fn mark_view(e: nz.ui.Editor, m: Mark, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             let (up, down) = (most(top, v.top), least(bottom, v.bottom))
             u.put("band-box-${m.serial}", nz.ui.kit.Spot { x: v.left, y: up, w: v.right - v.left, h: most(0.0, down - up) }, nz.ui.kit.Lay { clip: true, dim: shown }) { mut u =>
                 let h = most(0.0, down - up)
-                // 20 % of the agent's colour over a half dark ground, in one coat, as each coat over a picture is only near.
                 u.paint(nz.ui.kit.Spot { x: left - v.left, y: 0.0, w: wide, h }, nz.ui.kit.Ink { a: 0.6, ..color.fade(1.0 / 3.0).over(DARK) }, nz.ui.kit.Mark { glass: true, under: 0.15 })
                 for at in [left - v.left, left - v.left + most(0.0, wide - 2.0)] {
                     u.paint(nz.ui.kit.Spot { x: at - 1.0, y: 0.0, w: 4.0, h }, DARK)

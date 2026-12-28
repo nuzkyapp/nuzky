@@ -41,7 +41,8 @@ pub fn Ui.scroll_end<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: L
     }
 }
 
-/// Scrolled this close to its end, a `Ui.scroll_end` stays there.
+/// Scrolled this close to its end, a `Ui.scroll_end` stays there. It counts as at the end it goes to at once, as it may grow again
+/// before the next frame; shorter content moves it up too, which is no scrolling by the person.
 const AT_END: f32 = 24.0
 
 /// How loud something is, from 0 to 1, with a mark where it should reach.

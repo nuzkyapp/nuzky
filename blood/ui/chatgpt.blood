@@ -74,6 +74,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
 
 priv fn took(mut e: nz.ui.Editor, move s: nz.account.chatgpt.Status) { e.screens.chatgpt.status = .Some(s); nz.ui.agent.follow(mut e) }
 
+/// A sign-in cancelled too late to stop it happened all the same, so what is stored then shows.
 pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match about {
         .Check { .. } => {
@@ -84,7 +85,6 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             let mine = attempt == e.screens.chatgpt.attempt
             match move answer {
                 .ChatgptSignIn(s) => {
-                    // Cancelled too late to stop it: the sign-in happened, so what is stored now shows.
                     if !mine { check(mut e, true); return }
                     let (said, plan) = if s is .SignedIn { email, plan } { (Option<str>.Some(email.clone() ?? ""), plan) } else { (Option<str>.None, false) }
                     e.screens.chatgpt.doing = .None
@@ -107,7 +107,6 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             }
         }
         .SignOut => {
-            // A sign-in started meanwhile keeps its own state.
             if e.screens.chatgpt.doing is .Some(.SigningOut) { e.screens.chatgpt.doing = .None }
             match move answer {
                 .ChatgptSignOut(s) => took(mut e, s)

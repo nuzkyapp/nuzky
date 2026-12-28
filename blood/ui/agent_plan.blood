@@ -118,7 +118,12 @@ priv fn is_swapped(a: nz.model.Clip, b: nz.model.Clip) -> bool {
     }
 }
 
-/// What the edit from `before` to `after` did, None when nothing of it can be acted out.
+/// What the edit from `before` to `after` did, None when nothing of it can be acted out. A clip that now shows another file,
+/// or plays its own backwards or on a ramp, changed; nothing of it was cut. A remainder of the file going on after the gap
+/// makes it a cut; the clip's own edge moving in is a trim. A track whose clips were made again, as captions are, was
+/// replaced rather than cut. A copy of frames another clip still shows is new, as a duplicate is. A piece that starts where
+/// the clip it came from now ends was split off; one after a gap is a cut's remainder. The ends of several clips cut off at
+/// once are pieces too, each shown; one alone is a trim.
 pub fn plan(before: nz.model.Project, after: nz.model.Project) -> Option<Plan> {
     let (was, now) = (index(before), index(after))
     let (old, new) = (spans(before), spans(after))
@@ -127,23 +132,18 @@ pub fn plan(before: nz.model.Project, after: nz.model.Project) -> Option<Plan> {
 
     let cuts: Vec<Action> = []
     let trims: Vec<Action> = []
-    // What the trims took off, which beside cuts are pieces cut out like the others.
     let off: Vec<Action> = []
-    // Clips that lost frames to a cut or a trim.
     let lost: Set<str> = Set.new()
     let followed: Set<str> = Set.new()
     for s in old {
         let _ = followed.insert(s.id.clone())
         let survives = now.contains(s.id)
-        // A clip that now shows another file, or plays its own backwards or on a ramp, changed; nothing of it was cut.
         if survives && !new.any({ o => o.id == s.id && o.asset == s.asset }) { continue }
-        // A clip moved to another track keeps its frames.
         let kept: Vec<(f64, f64)> = []
         for o in new { if o.asset == s.asset && (o.track == s.track || o.id == s.id) { kept.push((o.from, o.to)) } }
         for (u0, u1) in subtract(s.from, s.to, kept) {
             let (from_us, to_us) = (s.start + (u0 - s.from) / s.speed, s.start + (u1 - s.from) / s.speed)
             let (at_start, at_end) = (abs(u0 - s.from) < SAME, abs(u1 - s.to) < SAME)
-            // A remainder of the file going on after the gap makes it a cut; the clip's own edge moving in is a trim.
             let goes_on = new.any({ o => o.asset == s.asset && o.track == s.track && o.id != s.id && abs(o.from - u1) < SAME })
             let edge = survives && at_start != at_end && (at_start || !goes_on)
             if edge {
@@ -154,12 +154,10 @@ pub fn plan(before: nz.model.Project, after: nz.model.Project) -> Option<Plan> {
         }
     }
     for t in before.tracks { for c in t.clips {
-        // A track whose clips were made again, as captions are, was replaced rather than cut.
         if !now.contains(c.id) && !followed.contains(c.id) && !fresh.contains(t.id) { cuts.push(.Cut { track_id: t.id.clone(), from_us: c.start_us.to_f64(), to_us: c.end_us().to_f64(), whole: true }) }
     } }
 
     let splits: Vec<Action> = []
-    // Clips a split shortened, which were neither trimmed nor cut.
     let continued: Set<str> = Set.new()
     let adds: Vec<(str, Vec<(i64, str)>)> = []
     for t in after.tracks { for c in t.clips {
@@ -169,11 +167,9 @@ pub fn plan(before: nz.model.Project, after: nz.model.Project) -> Option<Plan> {
         if new.find_index({ x => x.id == c.id }) is .Some(at) {
             let s = new[at].clone()
             let from = old.find_index { o => o.asset == s.asset && o.track == s.track && s.from >= o.from - SAME && s.from < o.to - SAME }
-            // A copy of frames another clip still shows is new, as a duplicate is.
             let copy = new.any { o => o.asset == s.asset && o.track == s.track && o.id != c.id && o.from < s.to - SAME && o.to > s.from + SAME }
             if from is .Some(i) && !copy {
                 is_new = false
-                // A piece that starts where the clip it came from now ends was split off; one after a gap is a cut's remainder.
                 let rest = new.find_index { o => o.asset == s.asset && o.track == s.track && o.id != c.id && abs(o.to - s.from) < SAME }
                 if rest is .Some(k) { made = .Some((old[i].start + (s.from - old[i].from) / old[i].speed, .Some(new[k].id.clone()))) }
             }
@@ -203,11 +199,9 @@ pub fn plan(before: nz.model.Project, after: nz.model.Project) -> Option<Plan> {
         let shift = to - from
         let carried = if on_main || tb.keep_in_place { 0.0 } else { ripple(old, new, from) }
         let moved = abs(shift - carried) > MOVED && abs(shift) > MOVED
-        // A move shows as a move whatever else changed with it; the rest lands as the clip is dropped.
         if same_length && (t.id != tb.id || reordered.contains(a.id) || !on_main && moved) { moves.push(.Move { clip_id: a.id.clone(), track_id: t.id.clone(), from_us: from, to_us: to, duration_us: long }); continue }
         if t.id != tb.id { continue }
         if is_swapped(a, b) { changes.push(.Change { clip_id: a.id.clone(), track_id: t.id.clone(), at_us: from, duration_us: long }); continue }
-        // Made longer, or a text or a clip without frames to follow made shorter.
         if !same_length && !lost.contains(a.id) {
             let edge: Edge = if abs(shift) < SAME || abs(shift - (if on_main { 0.0 } else { ripple(old, new, from) })) < SAME { .End } else { .Start }
             trims.push(.Trim { clip_id: a.id.clone(), track_id: t.id.clone(), edge, from_us: if edge is .End { from + long } else { from } })
@@ -216,7 +210,6 @@ pub fn plan(before: nz.model.Project, after: nz.model.Project) -> Option<Plan> {
         if same_length && !same_but_place(a, b) { changes.push(.Change { clip_id: a.id.clone(), track_id: t.id.clone(), at_us: from, duration_us: long }) }
     } }
 
-    // The ends of several clips cut off at once are pieces too, each shown; one alone is a trim.
     let pieces = cuts.len()
     cuts.append_move(move off)
     let merged = merge_cuts(move cuts)
@@ -271,7 +264,6 @@ priv fn reordered_on_main(before: nz.model.Project, after: nz.model.Project) -> 
     let far: Vec<i64> = []
     for x in now { let i = place.lookup(x.1) ?? 0; at.push(i); far.push((x.0 - then[i].0).abs()) }
     let n = now.len()
-    // The longest run that ends with each clip: how many clips it has, how far they went and the one before in it.
     let runs: Vec<(u64, i64, Option<u64>)> = []
     for i in 0..n {
         let (long, went, back): (u64, i64, Option<u64>) = (0, 0, .None)
