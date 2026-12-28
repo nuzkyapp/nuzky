@@ -1,0 +1,196 @@
+/// The app without a window over a real session: what the interface asks about the project and its transcript is answered by the
+/// code the shell calls, the rest by the stand-in backend of `nz.ui.rig`.
+namespace nz.ui_flows
+
+/// A folder of this test's own: each test runs in a process of its own.
+fn folder() -> str needs { std.sys.Process } { "/private/tmp/nz-ui-flows-${std.sys.Process.pid()}" }
+
+/// Nuzky's data away from the user's, and nothing else of the environment.
+layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
+    fn var(name: str) -> Option<str> { match name { "NUZKY_DATA_DIR" => .Some("${folder()}/data"), "TMPDIR" => .Some(folder()), "PATH" => .Some("/usr/bin:/bin"), _ => .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+bundle Bench = {
+    std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio,
+    std.sys.Threads.Live, std.sys.SystemEnv, std.os.Libc, nz.sys.Sys, nz.sys.Http.Live, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.sys.Keychain.Live, nz.sys.Fonts.Live,
+    nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.style.Creator.WithoutStyle,
+    nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, nz.engine.Kept.Live, nz.mcp.Native, nz.app.Native, Vars.Apart,
+    ui.WindowHost,
+}
+
+/// What a flow does with the window and the project.
+bundle Using = { ui.WindowHost, nz.app.transcript.Cutting, nz.engine.export.Writing, std.sys.Clock }
+
+bundle Remembered = { nz.session.Kept, nz.mcp.Kept, nz.mcp.fonts.Installed }
+
+fn make_folder() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let own = folder()
+    let _ = try std.sys.Fs.remove_tree(own)
+    std.sys.Fs.make_dir_all("$own/data")?
+    own
+}
+
+/// A file with `id` in it, as a video or sound of `duration_us`.
+fn file(dir: str, id: str, kind: nz.model.AssetKind, duration_us: i64) -> nz.model.Asset needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/$id"
+    std.sys.write_text(path, id)?
+    nz.model.Asset { id: id.clone(), name: id.clone(), path, kind, duration_us, width: 1080, height: 1920, fps: 30.0, has_audio: true, credit: .None, part: .None, speech: .None }
+}
+
+/// The words of a text said from `start_us`, 0.3 s each; "|" is a pause of a second.
+fn said(text: str, start_us: i64) -> Vec<nz.model.speech.Word> {
+    let out: Vec<nz.model.speech.Word> = []
+    let at = start_us
+    for w in text.split(" ") {
+        if w == "|" { at += 1_000_000; continue }
+        out.push(nz.model.speech.Word { start_us: at, end_us: at + 260_000, text: w.clone(), probability: 0.9 })
+        at += 300_000
+    }
+    out
+}
+
+fn store(s: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset, words: Vec<nz.model.speech.Word>) needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    s.put(asset, nz.session.transcripts.Record { version: nz.session.transcripts.VERSION, fingerprint: s.fingerprint(asset)?, duration_us: asset.duration_us, model: "fixture", language: "en", words: words.clone(), segments: [], alignment: .None, heard: .None })?
+}
+
+fn open(dir: str) -> nz.session.host.Host needs { nz.session.Host } fails { nz.model.Error } {
+    let session = nz.session.ProjectSession.open("$dir/project.nuzky", .Write, .None)?
+    match move try nz.session.transcripts.TranscriptStore.at("$dir/transcripts") {
+        .Ok(found) => nz.session.host.Host { session: move session, jobs: nz.session.jobs.Jobs.new(.None, .None), transcripts: move found, cache_dir: "$dir/cache" }
+        .Err(why) => { nz.session.ProjectSession.release(move session); fail move why }
+    }
+}
+
+const TALK: str = "Three things make a video better. First, get close. | Then I turn on the | Then I turn off the noisy fan and the fridge. | Ehm it sounds like a small bathroom. | Third, speak slowly and wait."
+
+/// A talk of 30 s with captions over it and its transcript stored.
+fn talk(dir: str) -> nz.session.host.Host needs { nz.session.Host } fails { nz.model.Error, std.sys.IoError } {
+    let project = nz.model.Project.new("Talk")
+    let video = file(dir, "talk.mp4", .Video, 30_000_000)?
+    let _ = project.apply(.AddAssets { assets: [video.clone()] })?
+    let _ = project.apply(.AddClip { asset_id: "talk.mp4", start_us: .None, track_id: .None })?
+    let words = said(TALK, 500_000)
+    let clips = ""
+    let from: u64 = 0
+    for i in 0..words.len() {
+        if !words[i].text.ends_with(".") { continue }
+        let (a, b) = (words[from].start_us, words[i].end_us)
+        let (text, parts) = ("", "")
+        for k in from..=i {
+            if k > from { text.push(" "); parts.push(",") }
+            text.push(words[k].text)
+            parts.push("{\"text\":\"${words[k].text}\",\"startUs\":${words[k].start_us - a},\"endUs\":${words[k].end_us - a}}")
+        }
+        if clips != "" { clips.push(",") }
+        clips.push("{\"id\":\"c$i\",\"startUs\":$a,\"durationUs\":${b - a},\"content\":{\"type\":\"text\",\"text\":\"$text\",\"style\":{\"fontSize\":80,\"color\":\"#ffffff\"},\"words\":[$parts]}}")
+        from = i + 1
+    }
+    project.tracks.push(std.json.decode<nz.model.Track>("{\"id\":\"captions\",\"kind\":\"text\",\"name\":\"Captions\",\"clips\":[$clips]}") catch { std.json.Bad { .. } => fail nz.model.Error.new("the captions do not read") })
+    let s = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+    defer nz.session.transcripts.TranscriptStore.release(move s)
+    store(s, video, words)?
+    nz.session.store.save("$dir/project.nuzky", project)?
+    open(dir)?
+}
+
+/// What the real session answers.
+fn holds(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    let mine = r is .TranscriptView { .. } | .CutWords { .. } | .RemovePauses { .. } | .RemoveRetakes { .. } | .ChooseTake { .. } | .CorrectWords { .. } | .ApplyEdit { .. } | .ApplyEdits { .. } | .Undo { .. } | .Redo { .. }
+        | .TranscriptText { .. } | .SaveTranscript { .. } | .ChapterList | .RelinkMedia { .. } | .MissingMedia { .. }
+    if mine { .Some(.Hold) } else { .None }
+}
+
+/// The window over the session, on the Transcript tab.
+fn window(host: nz.session.host.Host, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { Using, nz.sys.Fonts } fails { nz.model.Error } {
+    let snap = host.session.snapshot([], .None)?
+    let b = nz.ui.rig.Backend.new(snap.project.clone())
+    b.revision = snap.revision
+    b.epoch = snap.session_epoch.clone()
+    b.path = snap.path.clone()
+    b.on(holds)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.d.state.page = .Editor
+    t.d.state.open_library(.Transcript)
+    t.d.redraw()
+    settle(mut t, host)
+    t
+}
+
+fn range(at: [u64; 2]) -> nz.analysis.Between { nz.analysis.Between { from: at[0], to: at[1] } }
+
+fn cut(host: nz.session.host.Host, key: str, target: nz.app.transcript.Target, level: u8, speed: Option<f32>) -> nz.app.api.TranscriptCut needs { Using } fails { nz.model.Error } {
+    let done = nz.app.transcript.cut(host, key, target, nz.mcp.transcript.cut_level(level)?, speed)?
+    nz.app.api.TranscriptCut { snapshot: host.session.snapshot(done.select.clone(), .None)?, start_us: done.start_us, removed_us: done.removed_us }
+}
+
+fn reply(host: nz.session.host.Host, r: nz.app.api.Request) -> nz.app.api.Answer needs { Using } fails { nz.model.Error } {
+    match r {
+        .TranscriptView { level, speed } => .TranscriptView(nz.app.transcript.view(host, level, speed)?)
+        .CutWords { key, delete, hesitations, level, .. } => .CutWords(cut(host, key, .Words { delete: [range(d) for d in delete], hesitations: hesitations.clone() }, level, .None)?)
+        .RemovePauses { key, level, only, hesitations, sped, speed, .. } => .RemovePauses(cut(host, key, .Pauses { only: only.clone(), hesitations: hesitations.clone(), sped: sped.clone() }, level, speed)?)
+        .RemoveRetakes { key, level, speed, .. } => .RemoveRetakes(cut(host, key, .Retakes, level, speed)?)
+        .ChooseTake { key, group, take, level, speed, .. } => {
+            let done = nz.app.transcript.choose(host, nz.mcp.takes.Chosen { key: key.clone(), group, take }, nz.mcp.transcript.cut_level(level)?, speed)?
+            .ChooseTake(nz.app.api.TakeChosen { snapshot: host.session.snapshot(done.select.clone(), .None)?, start_us: done.start_us, restored_us: done.restored_us, removed_us: done.removed_us })
+        }
+        .CorrectWords { key, corrections, .. } => {
+            let captions = nz.app.transcript.correct(host, key, [nz.mcp.transcript.Fix { i: c.i, text: c.text.clone(), expected: .Some(c.expected.clone()) } for c in corrections])?
+            .CorrectWords(nz.app.api.WordsCorrected { snapshot: host.session.snapshot([], .None)?, captions })
+        }
+        .ApplyEdit { cmd, coalesce, .. } => { let done = host.session.edit([cmd.clone()], coalesce.clone(), nz.session.Expect {})?; .ApplyEdits(host.session.snapshot(done.outcome.select.clone(), .None)?) }
+        .ApplyEdits { cmds, coalesce, .. } => { let done = host.session.edit(cmds.clone(), coalesce.clone(), nz.session.Expect {})?; .ApplyEdits(host.session.snapshot(done.outcome.select.clone(), .None)?) }
+        .Undo { .. } => { let _ = host.session.undo()?; .Undo(host.session.snapshot([], .None)?) }
+        .Redo { .. } => { let _ = host.session.redo()?; .Redo(host.session.snapshot([], .None)?) }
+        .TranscriptText { timed, .. } => .TranscriptText(nz.app.transcript.text(host.session.state()?.project, host.transcripts, timed)?)
+        .SaveTranscript { path, timed, replace_existing, .. } => { nz.app.transcript.save(host, path, timed, replace_existing)?; .Done }
+        .ChapterList => .ChapterList(nz.app.transcript.chapters(host)?)
+        .MissingMedia { .. } => .MissingMedia(host.session.snapshot([], .None)?.missing)
+        _ => .Done
+    }
+}
+
+/// Answers what the window asked, by the session and by the stand-in, until nothing is left to do.
+fn settle(mut t: nz.ui.rig.Test, host: nz.session.host.Host) needs { Using } {
+    for _ in 0..50u64 {
+        t.settle()
+        let asked = std.mem.take(mut t.backend.held)
+        if asked.is_empty() { return }
+        for a in move asked {
+            let answer: nz.app.api.Answer = match try reply(host, a.request) { .Ok(done) => done.clone(), .Err(why) => .Failed { message: nz.app.transcript.explain(why) } }
+            t.d.state.receive(.Answered { id: a.id, answer })
+        }
+    }
+}
+
+fn click(mut t: nz.ui.rig.Test, host: nz.session.host.Host, key: str) needs { Using } fails { nz.ui.driver.Missing } { t.click(key)?; settle(mut t, host) }
+fn press(mut t: nz.ui.rig.Test, host: nz.session.host.Host, chord: str) needs { Using } { t.key(chord); settle(mut t, host) }
+
+/// An agent's edit, which the window hears of.
+fn heard(mut t: nz.ui.rig.Test, host: nz.session.host.Host) needs { Using } fails { nz.model.Error } { t.backend.send(.ProjectChanged { snapshot: host.session.snapshot([], .None)? }); settle(mut t, host) }
+
+/// Clicks a token of the transcript with the pointer, `times` in a row.
+fn point(mut t: nz.ui.rig.Test, host: nz.session.host.Host, i: u64, times: u64) needs { Using } fails { nz.ui.driver.Missing } {
+    let (x, y) = middle(mut t, i)?
+    t.d.move_to(x, y)
+    // Without settling between, so that a slow computer still counts them as one series.
+    for _ in 0..times { t.d.down(); t.d.up() }
+    t.d.settle()
+    settle(mut t, host)
+}
+
+/// Where the middle of a token stands in the window.
+fn middle(mut t: nz.ui.rig.Test, i: u64) -> (f32, f32) needs { ui.WindowHost } fails { nz.ui.driver.Missing } {
+    let r = t.d.place("transcript-touch")?
+    let at = nz.ui.transcript_text.middle_of(t.d.state, i) ?? (0.0, 0.0)
+    (r.x + at.0, r.y + at.1)
+}
+
+fn words(t: nz.ui.rig.Test) -> Vec<str> { let out: Vec<str> = []; for w in t.d.state.screens.transcript_text.tokens { if w.kind is .Word { out.push(w.text.clone()) } }; out }
+fn struck(t: nz.ui.rig.Test) -> Vec<str> { let out: Vec<str> = []; for w in t.d.state.screens.transcript_text.tokens { if w.cut is .Some(c) { out.push(nz.ui.transcript.cut_label(c)) } }; out }
+/// The place of the first word that reads so.
+fn token(t: nz.ui.rig.Test, text: str) -> u64 { let at: Option<u64> = t.d.state.screens.transcript_text.tokens.find_index({ w => w.kind is .Word && w.text == text }); at ?? 999 }
+fn first_cut(t: nz.ui.rig.Test) -> u64 { let at: Option<u64> = t.d.state.screens.transcript_text.tokens.find_index({ w => w.kind is .Cut && w.text != "" }); at ?? 999 }
+fn captions(t: nz.ui.rig.Test) -> Vec<str> { let out: Vec<str> = []; if t.d.state.project() is .Some(p) { for tr in p.tracks { if tr.is_captions() { for c in tr.clips { if c.content is .Text(x) { out.push("${c.start_us} ${c.duration_us} ${x.text}") } } } } }; out }
+fn length(t: nz.ui.rig.Test) -> i64 { t.d.state.duration_us() }
+fn picked(t: nz.ui.rig.Test) -> str { if nz.ui.transcript_text.range(t.d.state) is .Some((a, b)) { "$a to $b" } else { "" } }

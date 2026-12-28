@@ -395,18 +395,17 @@ priv fn get_voice(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.rea
 
 pub fn panel(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.read_aloud
-    if s.unavailable is .Some(why) { nz.ui.microphone.warning(mut u, "voices-unavailable", why, nz.ui.kit.DANGER); return }
+    if s.unavailable is .Some(why) { u.col("no-voices", w: .Fill, pad: nz.ui.kit.pad(nz.ui.voiceover.SIDE, 0.0)) { mut u => nz.ui.microphone.warning(mut u, "voices-unavailable", why, nz.ui.kit.DANGER) }; return }
     let .Some(voices) = s.voices else { return }
     let edited = selected(e)
     let now = wanted(e)
     let voice = voice_info(e, now.voice)
     u.shortcut("Ctrl+Enter", me(.Add), true)
     let tall: f32 = if u.place_of("read-scroll") is .Some(r) { r.h } else { 400.0 }
-    let bleed: f32 = 14.0
-    u.scroll("read-scroll", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u =>
+    u.scroll("read-scroll", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: nz.ui.voiceover.SIDE - 4.0, right: nz.ui.voiceover.SIDE } }, true) { mut u =>
         let above: f32 = if u.place_of("picker") is .Some(r) { r.h } else { 60.0 }
         u.col("picker", w: .Fill) { mut u => u.unlocked { mut u => nz.ui.voice_picker.picker(e, mut u, voices, now.voice) } }
-        if edited is .Some((_, start_us, _)) {
+        u.col("what", w: .Fill, pad: nz.ui.kit.Edges { left: 4.0 }) { mut u => if edited is .Some((_, start_us, _)) {
             u.row("speech-of", w: .Fill, h: .Px(40.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0, bottom: 4.0 }) { mut u =>
                 u.label("Text of the speech at ${nz.ui.time.format_time(start_us)}", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
                 u.unlocked { mut u => u.button("new-speech", "New", me(.New), look: .Ghost, h: 24.0, size: 12.0, side: .Some(6.0), icon: .Some(nz.ui.icons.PLUS), icon_size: 13.0, tip: "Write another speech for the playhead") }
@@ -415,7 +414,7 @@ pub fn panel(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         } else {
             let language = if voice is .Some(v) { nz.ui.voice_picker.language(v) } else { nz.ui.voice_picker.shown(e) }
             nz.ui.voiceover.script(e, mut u, std.num.max<f32>(88.0, tall - above - 42.0), "Text", "Paste or write in $language what the voice should say")
-        }
+        } }
         u.shape("under", w: .Fill, h: .Px(4.0))
     }
     nz.ui.voiceover.foot(e, mut u) { mut u => buttons(e, mut u, now, voice, edited) }
@@ -450,7 +449,7 @@ priv fn buttons(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: Draft, voi
         let deaf: Option<str> = if voice is .None { .Some("Pick a voice first") } else if voice is .Some(v) && v.not_here is .Some(why) { .Some(why.clone()) } else if no is .Some(r) { .Some(r.why.clone()) } else if std.text.trim(now.text) == "" { .Some("Write what the voice should say first") } else { .None }
         u.unlocked { mut u =>
             u.drawn_button("listen", if playing { "Stop" } else { "Listen" }, if playing { nz.ui.sound_preview.me(.Stop) } else { me(.Listen) }, pill: true, h: 36.0, side: .Some(14.0), off: if playing { .None } else { deaf }) { mut u =>
-                if playing && e.screens.sound_preview.loading { u.spinner(13.0, nz.ui.kit.FG) } else if playing { u.solid_icon(nz.ui.icons.SQUARE, 11.0, nz.ui.kit.FG) } else { u.solid_icon(nz.ui.icons.PLAY, 12.0, nz.ui.kit.FG) }
+                if playing && e.screens.sound_preview.loading { u.spinner(13.0, nz.ui.kit.FG) } else if playing { u.solid_icon(nz.ui.icons.SQUARE, 11.0, nz.ui.kit.FG) } else { u.sign(.Play, 12.0, nz.ui.kit.FG) }
                 u.label(if playing { "Stop" } else { "Listen" }, weight: .Medium)
             }
         }

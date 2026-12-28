@@ -1,0 +1,322 @@
+/// The flows voiceover.py, read_aloud.py and own_voice.py, over the stand-in backend of `nz.ui.rig`.
+namespace nz.ui.voiceover
+
+bundle Bench = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+bundle Hand = { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+const MIC: str = "Test microphone"
+const REFUSED: str = "RUN_ACTIVE: an agent edits the project"
+
+fn say(a: nz.app.api.Answer) -> Option<nz.ui.rig.Reply> { .Some(.Answer(a.clone())) }
+
+fn voice(id: str, name: str, speaks: str, model: str, mb: u32, optional: bool) -> nz.app.read_aloud.VoiceInfo {
+    let terms: Option<nz.app.read_aloud.VoiceTerms> = if model == "supertonic" { .Some(nz.app.read_aloud.VoiceTerms { name: "OpenRAIL-M", duty: "Say that a computer made the voice.", forbidden: ["posing as someone else"], agreed: false }) } else { .None }
+    let caution: Option<str> = if terms is .Some(_) { .Some("Czech is not perfect.") } else { .None }
+    nz.app.read_aloud.VoiceInfo { id: id.clone(), name: name.clone(), speaks: speaks.clone(), sounds: "Woman", natural: false, memory_mb: 0, not_here: .None, optional, caution, terms, size_mb: mb, download_mb: mb, started: false, model: model.clone(), own: false }
+}
+
+fn voices() -> Vec<nz.app.read_aloud.VoiceInfo> { [voice("en-heart", "Heart", "English (US)", "kokoro", 115, false), voice("en-emma", "Emma", "English (UK)", "kokoro", 115, false), voice("cs-marek", "Marek", "Czech", "supertonic", 399, true)] }
+
+fn setup(download_mb: u32) -> nz.app.own_voice.OwnVoiceSetup { nz.app.own_voice.OwnVoiceSetup { size_mb: 1900, download_mb, model_mb: 0, memory_mb: 2600, not_here: .None } }
+
+fn stand_in(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .VoiceoverOpen => say(.VoiceoverOpen(MIC))
+        .VoiceoverState => say(.VoiceoverState(nz.app.voiceover.VoiceoverState { microphone: .Some(MIC), unsaved: false }))
+        .VoiceoverRecordStop { keep, .. } => if keep { .Some(.Hold) } else { say(.VoiceoverRecordStop(.None)) }
+        .Voices => say(.Voices(voices()))
+        .NoVoiceFor { text, voice } => {
+            let czech = text.contains("místo") && voice.starts_with("en-")
+            say(.NoVoiceFor(if czech { .Some(nz.app.awaited.NoVoice { why: "This text is in Czech, and Heart speaks only English.", instead: ["cs-marek"] }) } else { .None }))
+        }
+        .StartSpeech { .. } => say(.StartSpeech("speech:1"))
+        .StartSpeechPreview { .. } => say(.StartSpeechPreview("speech:2"))
+        .VoiceSample { .. } => say(.VoiceSample(nz.app.api.PreviewStarted { duration_us: 2_000_000 }))
+        .SpeechPlay { .. } => say(.SpeechPlay(nz.app.api.PreviewStarted { duration_us: 2_000_000 }))
+        .SpeechCaptioned { .. } => say(.SpeechCaptioned(false))
+        .StartVoiceDownload { voice } => say(.StartVoiceDownload("voice-model:$voice"))
+        .OwnVoiceSetup => say(.OwnVoiceSetup(setup(1900)))
+        .OwnVoiceText => say(.OwnVoiceText(nz.app.own_voice.OwnVoiceText { agrees: "I agree that Nuzky makes a voice.", reads: "The morning train was late." }))
+        .StartOwnVoiceDownload => say(.StartOwnVoiceDownload("voice-model:own"))
+        .StartOwnVoice => say(.StartOwnVoice("own-voice:1"))
+        _ => .None
+    }
+}
+
+fn own_here(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .OwnVoiceSetup { say(.OwnVoiceSetup(setup(0))) } else { .None } }
+fn refuses(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    if r is .VoiceoverRecordStop { .. } { return .Some(.Fail(REFUSED)) }
+    if r is .VoiceoverState { say(.VoiceoverState(nz.app.voiceover.VoiceoverState { microphone: .Some(MIC), unsaved: true })) } else { .None }
+}
+fn unheard(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .VoiceoverOpen { .Some(.Fail("MIC_PERMISSION: Allow Nuzky in System Settings › Privacy & Security › Microphone, then open the voiceover again.")) } else { .None } }
+
+fn window(w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { Hand, nz.sys.Fonts } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.on(stand_in)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.say(.Do(.Page { page: .Editor }))
+    t
+}
+
+fn hear(mut t: nz.ui.rig.Test, peak_db: f32, warning: Option<nz.app.voiceover.MicWarning>, recorded_us: Option<i64>) needs { Hand } { t.backend.send(.VoiceoverLevel { level: nz.app.voiceover.MicLevel { peak_db, warning, recorded_us } }); t.settle() }
+
+fn moves(mut t: nz.ui.rig.Test, to_us: i64, playing: bool) needs { Hand } {
+    t.backend.generation += 1
+    t.backend.playing = playing
+    t.backend.time_us = to_us
+    t.backend.send(.Transport { of: .Project, transport: nz.preview.Transport { playing, t_us: to_us, rate: 1.0, generation: t.backend.generation } })
+    t.settle()
+}
+
+/// Counts down and records from the playhead until `recorded_us`.
+fn record(mut t: nz.ui.rig.Test, recorded_us: i64) needs { Hand } fails { nz.ui.driver.Missing } {
+    t.click("record-voiceover")?
+    t.d.state.say(me(.Tick { serial: t.d.state.screens.voiceover.serial, left: 0 }))
+    let from = t.d.state.take_from_us
+    moves(mut t, from + 33_333, true)
+    hear(mut t, -14.0, .None, .Some(recorded_us))
+}
+
+/// The take is on the timeline, as the backend answers the stop.
+fn lands(mut t: nz.ui.rig.Test, at_us: i64) needs { Hand } fails { nz.model.Error } {
+    let take = nz.model.Asset { id: "take", name: "Voiceover", path: "/data/recordings/voiceover-1.wav", kind: .Audio, duration_us: 2_000_000, width: 0, height: 0, fps: 0.0, has_audio: true, credit: .None, part: .None, speech: .None }
+    let _ = t.backend.project.apply_batch([.AddAssets { assets: [take] }, .AddClip { asset_id: "take", start_us: .Some(at_us), track_id: .None }], .None)?
+    t.backend.revision += 1
+    let snap = t.backend.snapshot([], .None)
+    let held = std.mem.take(mut t.backend.held)
+    for a in move held { t.d.state.receive(.Answered { id: a.id, answer: .VoiceoverRecordStop(.Some(snap.clone())) }) }
+    t.settle()
+}
+
+fn asks(t: nz.ui.rig.Test, like: (nz.app.api.Request) -> bool) -> u64 { t.backend.count({ r => like(r) }) }
+
+@timeout(ms: 600000)
+test "voiceover: the script, the meter, the countdown, a take, Discard and one the AI holds back" {
+    provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = window()
+        t.say(.Do(.Seek { t_us: 1_500_000 }))
+        assert asks(t, { r => r is .VoiceoverOpen }) == 0
+        t.click("voiceover-button")?
+        assert t.d.text("microphone") == MIC && t.d.shows("voiceover-script") && !t.d.shows("rail")
+        hear(mut t, -14.0, .None, .None)
+        assert t.d.on("meter")?.value == "-14 dB" && !t.d.shows("mic-warning")
+
+        t.click("voiceover-script")?
+        t.d.type_text("Get close to the k.")
+        t.settle()
+        assert t.backend.project.project.script == "Get close to the k." && t.d.on("voiceover-script")?.value == "Get close to the k."
+        t.d.focus("")
+
+        for (warning, words) in [(nz.app.voiceover.MicWarning.Quiet, "Too quiet"), (.Loud, "Too loud"), (.Silent, "hears nothing")] {
+            hear(mut t, -30.0, .Some(warning), .None)
+            assert t.d.text("mic-warning").contains(words)
+        }
+        hear(mut t, -14.0, .None, .None)
+
+        // Esc and the key of Stop cancel the countdown, which then never starts a take.
+        for chord in ["Esc", "K", "Space"] {
+            t.click("record-voiceover")?
+            assert t.d.shows("voiceover-countdown") && t.d.text("count") == "3" && t.d.on("close-voiceover")?.off is .Some(_)
+            t.key(chord)
+            assert !t.d.shows("voiceover-countdown") && t.d.shows("record-voiceover")
+        }
+        t.click("record-voiceover")?
+        t.wait(1050)
+        assert t.d.text("count") == "2"
+        t.key("Esc")
+        t.wait(2200)
+        assert asks(t, { r => r is .VoiceoverRecordStart { .. } }) == 0
+
+        record(mut t, 2_400_000)?
+        assert t.backend.last({ r => r is .VoiceoverRecordStart { .. } }) is .Some(.VoiceoverRecordStart { start_us }) && start_us == 1_533_333
+        assert asks(t, { r => r is .SetPreviewMuted { muted } && muted }) == 1
+        assert t.d.text("voiceover-head").contains("Recording 2.4 s") && t.d.shows("recording-clip") && !t.d.shows("voiceover-script") && t.d.text("reading-text").contains("Get close")
+        // The editor's keys wait, also with the pointer's focus elsewhere, so nothing on the timeline changes under the take.
+        let revision = t.backend.revision
+        for chord in ["Ctrl+Z", "Delete", "S", "L", "M"] { t.key(chord) }
+        t.d.focus("clip-a")
+        for chord in ["Delete", "→"] { t.key(chord) }
+        assert t.backend.revision == revision && t.d.state.take is .Recording && t.d.state.play.speed == 1.0
+        t.key("Space")
+        assert t.d.state.take is .Stopping && t.d.on("stop-voiceover")?.off == .Some("Adding the voiceover…")
+        lands(mut t, 1_533_333)?
+        assert t.d.state.take is .None && t.toasts() == ["Voiceover added at 00:01.53"]
+        t.d.click_named(.Button, "Undo")?
+        t.settle()
+        assert !t.backend.project.project.assets.any({ a => a.id == "take" })
+
+        // At the end of the video Record waits, saying why.
+        moves(mut t, 30_000_000, false)
+        assert t.d.on("record-voiceover")?.off == .Some("The video ends here. Move the playhead to where the voiceover starts.")
+
+        // Moving the playhead ends the take where it was; so does the end of the video.
+        t.say(.Do(.Seek { t_us: 1_500_000 }))
+        record(mut t, 1_000_000)?
+        t.say(.Do(.Seek { t_us: 5_000_000 }))
+        lands(mut t, 1_533_333)?
+        assert t.toasts().contains("The playhead moved, so the voiceover stopped. It is on the timeline at 00:01.53.")
+        t.key("Ctrl+Z")
+
+        t.say(.Do(.Seek { t_us: 1_500_000 }))
+        record(mut t, 1_000_000)?
+        t.click("discard-voiceover")?
+        assert t.toasts().contains("Voiceover deleted") && t.d.state.time_us == 1_533_333 && t.d.shows("record-voiceover")
+
+        // A take stopped while the AI edits waits with Add.
+        t.backend.on(refuses)
+        t.say(.Do(.Seek { t_us: 1_500_000 }))
+        record(mut t, 1_000_000)?
+        t.click("stop-voiceover")?
+        assert t.d.shows("add-voiceover") && t.d.text("voiceover-foot").contains("Your take is not on the timeline yet.")
+        t.backend.off()
+        t.click("add-voiceover")?
+        lands(mut t, 1_533_333)?
+        assert t.d.shows("record-voiceover") && !t.d.shows("add-voiceover")
+
+        t.backend.send(.VoiceoverMicrophoneLost)
+        t.settle()
+        assert t.d.text("mic-error").contains("The microphone was disconnected. Connect it again")
+        t.backend.on(unheard)
+        t.click("mic-again")?
+        assert t.d.text("mic-error").contains("Allow Nuzky in System Settings") && t.d.on("record-voiceover")?.off == .Some("Nuzky could not open the microphone")
+        t.click("close-voiceover")?
+        assert t.d.shows("rail") && t.backend.last({ r => r is .VoiceoverOpen | .VoiceoverClose }) is .Some(.VoiceoverClose)
+        t.close()
+    }
+}
+
+@timeout(ms: 600000)
+test "read-aloud: a voice is picked, refused for a Czech text, downloaded after its terms, and reads onto the timeline" {
+    provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = window()
+        t.click("voiceover-button")?
+        t.click("whose-voice/read")?
+        assert t.backend.last({ r => r is .VoiceoverOpen | .VoiceoverClose }) is .Some(.VoiceoverClose) && t.d.state.screens.voiceover.microphone is .None
+        assert t.d.shows("voice-en-heart") && t.d.on("add-speech")?.off == .Some("Pick a voice first")
+        t.click("voice-en-heart")?
+        assert !t.d.shows("voice-en-heart") && t.d.on("voices-toggle")?.name == "Heart" && t.d.text("voiceover-foot").contains("The first time, the voice is downloaded (115 MB).")
+
+        t.click("voiceover-script")?
+        t.d.type_text("Tohle místo.")
+        t.settle(); t.wait(300)
+        assert t.d.text("no-voice").contains("This text is in Czech, and Heart speaks only English.") && t.d.on("add-speech")?.off is .Some(_) && t.d.on("listen")?.off is .Some(_)
+        t.click("use-cs-marek")?
+        assert t.d.text("voice-caution") == "Czech is not perfect." && t.d.text("voiceover-foot").contains("A one-time download of 399 MB.")
+        t.click("voice-sample")?
+        assert t.d.on("voice-sample")?.name == "Stop the sample of Marek"
+        t.backend.send(.SoundPreviewEnded { id: "voice:cs-marek" }); t.settle()
+        assert t.d.on("voice-sample")?.name == "Play a sample of Marek" && asks(t, { r => r is .StartVoiceDownload { .. } }) == 0
+
+        t.click("get-voice")?
+        assert t.d.text("choose-voice").contains("Download the voice Marek?") && t.d.text("choose-voice").contains("posing as someone else") && t.d.on("choose-voice/download")?.off == .Some("Agree to the terms of this voice first")
+        t.key("Enter")
+        assert asks(t, { r => r is .AgreeToVoiceTerms { .. } }) == 0
+        t.click("agree-terms")?
+        t.click("choose-voice/download")?
+        assert !t.d.shows("choose-voice") && asks(t, { r => r is .AgreeToVoiceTerms { .. } }) == 1
+        t.backend.job("voice-model:cs-marek", "running", progress: 0.3); t.settle()
+        assert t.d.text("speech-job").contains("Downloading the voice Marek… 30%")
+        t.click("speech-stop")?
+        assert t.backend.last({ r => r is .CancelJob { .. } }) is .Some(.CancelJob { id }) && id == "voice-model:cs-marek"
+        t.backend.job("voice-model:cs-marek", "failed", message: .Some("The connection was lost")); t.settle()
+        assert t.d.text("speech-error").contains("The connection was lost") && t.toasts().is_empty()
+
+        // An English voice reads an English text at the playhead, with captions.
+        t.click("voices-toggle")?
+        t.click("voice-language/English")?
+        t.d.focus("voice-en-heart")
+        t.key("Space")
+        assert nz.ui.sound_preview.plays(t.d.state, "voice:en-heart")
+        t.key("↓")
+        assert t.d.focused() == "voice-en-emma"
+        t.key("↑")
+        t.key("Enter")
+        t.d.state.edit([.SetScript { text: "We looked for this place." }], nz.ui.Edit {})
+        t.say(.Do(.Seek { t_us: 1_000_000 }))
+        t.wait(300)
+        t.click("speech-captions")?
+        t.key("Ctrl+Enter")
+        assert t.backend.last({ r => r is .StartSpeech { .. } }) is .Some(.StartSpeech { text, voice, start_us, clip_id, captions, .. }) && text == "We looked for this place." && voice == "en-heart" && start_us == 1_000_000 && clip_id is .None && captions
+        assert t.d.text("speech-job").contains("Reading aloud…")
+        let said = nz.model.Asset { id: "said", name: "Heart", path: "/data/speech/1.wav", kind: .Audio, duration_us: 3_000_000, width: 0, height: 0, fps: 0.0, has_audio: true, credit: .None, part: .None, speech: .Some(nz.model.Speech { text: "We looked for this place.", voice: "en-heart" }) }
+        t.backend.edit([.AddAssets { assets: [said] }, .AddClip { asset_id: "said", start_us: .Some(1_000_000), track_id: .None }])?
+        let clip = ""
+        for tr in t.backend.project.project.tracks { for c in tr.clips { if c.content is .Media(m) { if m.asset_id == "said" { clip = c.id.clone() } } } }
+        t.backend.job("speech:1", "done", output: .Some("{\"revision\":${t.backend.revision},\"sessionEpoch\":\"epoch-1\",\"clipId\":\"$clip\",\"startUs\":1000000}")); t.settle()
+        assert t.toasts().contains("Speech added at 00:01.00") && !t.d.shows("speech-job")
+
+        // With it selected, its text is changed and read again in its place.
+        t.d.state.select([clip.clone()]); t.d.redraw(); t.settle()
+        assert t.d.on("speech-text")?.value == "We looked for this place." && t.d.on("add-speech")?.name == "Read again" && t.d.on("add-speech")?.off is .None
+        t.click("speech-text")?
+        t.d.key("Ctrl+A")
+        t.d.type_text("We found it.")
+        t.settle()
+        assert t.backend.project.project.asset("said") is .Some(a) && a.speech is .Some(s) && s.text == "We looked for this place."
+        t.d.state.jobs = []
+        t.click("add-speech")?
+        assert t.backend.last({ r => r is .StartSpeech { .. } }) is .Some(.StartSpeech { text, clip_id, .. }) && text == "We found it." && clip_id == .Some(clip.clone())
+        t.d.type_text(" And more.")
+        t.settle()
+        t.backend.job("speech:1", "done", output: .Some("{\"revision\":${t.backend.revision},\"sessionEpoch\":\"epoch-1\",\"clipId\":\"$clip\",\"startUs\":1000000}")); t.settle()
+        assert t.toasts().contains("Speech at 00:01.00 changed")
+
+        // Listen plays and changes nothing.
+        let revision = t.backend.revision
+        t.click("listen")?
+        t.backend.job("speech:2", "done", output: .Some("{\"sound\":\"/tmp/1.wav\"}")); t.settle()
+        assert t.d.on("listen")?.name == "Stop" && t.backend.revision == revision
+        t.click("listen")?
+        assert t.d.on("listen")?.name == "Listen" && asks(t, { r => r is .SoundStop }) > 0
+
+        // While the AI edits the text waits, and the voices can still be heard.
+        t.backend.run = .Some("Tidy up")
+        t.backend.send(.RunChanged { label: .Some("Tidy up") }); t.settle()
+        assert t.d.on("speech-text")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.on("add-speech")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.on("voices-toggle")?.off is .None
+        t.close()
+    }
+}
+
+@timeout(ms: 600000)
+test "own-voice: nothing listens until the models are here, another text makes no voice, and the one shown becomes one" {
+    provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = window()
+        t.say(.Do(.OpenVoiceover { makes: .Some(.Read) }))
+        assert t.d.text("voices").contains("1.9 GB download")
+        t.click("own-voice-open")?
+        assert t.d.text("voiceover-foot").contains("Making your voice needs a one-time download.") && t.d.on("own-voice-download")?.name == "Download 1.9 GB" && asks(t, { r => r is .VoiceoverOpen }) == 0
+        t.click("own-voice-back")?
+        assert t.d.state.voiceover == .Some(.Read)
+        t.backend.on(own_here)
+        t.click("own-voice-open")?
+        assert t.d.text("microphone") == MIC && t.d.text("own-voice").contains("I agree that Nuzky makes a voice.")
+        t.wait(600)
+        t.click("own-voice-record")?
+        // The second click of a double one falls on what took the button's place.
+        t.d.state.screens.own_voice.fresh = true
+        t.click("own-voice-stop")?
+        assert t.d.text("voiceover-head").contains("Recording") && t.d.text("reading-text").contains("The morning train")
+        t.d.state.screens.own_voice.fresh = false
+        t.key("Space")
+        assert asks(t, { r => r is .StartOwnVoice }) == 1 && t.d.text("speech-job").contains("Checking what you said…") && t.d.state.screens.voiceover.microphone is .None
+        t.backend.job("own-voice:1", "failed", message: .Some("Read the text shown, in which you agree")); t.settle()
+        assert t.d.text("own-voice-error").contains("in which you agree") && t.d.text("microphone") == MIC && t.toasts().is_empty()
+
+        t.wait(600)
+        t.click("own-voice-record")?
+        t.wait(600)
+        t.key("Esc")
+        assert asks(t, { r => r is .OwnVoiceRecordDiscard }) == 1 && t.d.state.voiceover == .Some(.Own)
+        t.wait(600)
+        t.click("own-voice-record")?
+        t.wait(600)
+        t.d.state.jobs = []
+        t.click("own-voice-stop")?
+        t.backend.job("own-voice:1", "done", output: .Some("{\"id\":\"en-emma\",\"name\":\"My voice\"}")); t.settle()
+        assert t.d.state.voiceover == .Some(.Read) && t.toasts() == ["My voice is ready"] && t.d.state.screens.read_aloud.voice == "en-emma"
+        t.d.click_named(.Button, "Hear it")?
+        t.settle()
+        assert asks(t, { r => r is .VoiceSample { voice, .. } && voice == "en-emma" }) == 1
+        t.close()
+    }
+}
