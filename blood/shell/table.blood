@@ -1,17 +1,10 @@
-/// The one table of what the interface asks. A handler takes the place of its `not_ported`; whoever ports a part changes only
-/// the lines of its block. What a handler fails with reaches the window as `Answer.Failed`.
+/// The one table of what the interface asks. What a handler fails with reaches the window as `Answer.Failed`.
 namespace nz.shell
 
 /// Runs one request and answers it, on the thread of the window for those `at_once` names, else on one of its own.
 fn answer(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } {
-    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => {
-        if why.message.starts_with("NOT_PORTED") { std.Log.warn(why.message) }
-        .Failed { message: why.full() }
-    } }
+    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => .Failed { message: why.full() } }
 }
-
-/// A command whose part of the Rust program is not in this one yet.
-priv fn not_ported(name: str) -> nz.app.api.Answer fails { nz.model.Error } { fail failed("NOT_PORTED: $name does not work in this Nuzky yet") }
 
 priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } fails { nz.model.Error } {
     match move request {
@@ -185,15 +178,15 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .OpenSample => .OpenSample(a.open_sample()?)
         .SampleRun { expected_epoch } => .SampleRun(a.run_sample(expected_epoch)?)
 
-        .ListTemplates => not_ported("ListTemplates")?
-        .TemplatePoster { .. } => not_ported("TemplatePoster")?
-        .TemplatePlan { .. } => not_ported("TemplatePlan")?
-        .SaveTemplate { .. } => not_ported("SaveTemplate")?
-        .NewProjectFromTemplate { .. } => not_ported("NewProjectFromTemplate")?
-        .ImportTemplate { .. } => not_ported("ImportTemplate")?
-        .ExportTemplate { .. } => not_ported("ExportTemplate")?
-        .RenameTemplate { .. } => not_ported("RenameTemplate")?
-        .TrashTemplate { .. } => not_ported("TrashTemplate")?
+        .ListTemplates => .ListTemplates(nz.mcp.templates.list())
+        .TemplatePoster { id } => .TemplatePoster(a.template_poster(id)?)
+        .TemplatePlan { path } => .TemplatePlan(a.template_plan(path)?)
+        .SaveTemplate { path, name, empty, replace } => .SaveTemplate(a.save_template(path, name, empty.view_of(), replace)?)
+        .NewProjectFromTemplate { id } => .NewProjectFromTemplate(a.new_project_from_template(id)?)
+        .ImportTemplate { path } => .ImportTemplate(import_template(path)?)
+        .ExportTemplate { id, path } => { export_template(id, path)?; .Done }
+        .RenameTemplate { id, name } => .RenameTemplate(nz.mcp.templates.rename(id, name)?)
+        .TrashTemplate { id } => { trash_template(id)?; .Done }
 
         .Library => .Library(a.library.list(a.current_path()))
         .ProjectPoster { path } => .ProjectPoster(a.poster(path)?)
@@ -209,8 +202,8 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .RestoreCollection { deleted } => { a.library.restore_collection(move deleted)?; .Done }
         .SetCollection { paths, collection } => { a.library.set_collection(paths.view_of(), collection)?; .Done }
 
-        .TimelineExportPlan { .. } => not_ported("TimelineExportPlan")?
-        .ExportTimeline { .. } => not_ported("ExportTimeline")?
+        .TimelineExportPlan { format, path } => .TimelineExportPlan(a.timeline_export_plan(format, path)?)
+        .ExportTimeline { format, path, replace_timeline, replace_captions, expected_epoch } => .ExportTimeline(a.export_timeline(format, path, .{ timeline: replace_timeline, captions: replace_captions }, expected_epoch)?)
 
         .ExportDestination { path } => .ExportDestination(destination(path))
         .OpenExport { path } => { a.open_export(path)?; .Done }

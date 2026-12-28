@@ -238,7 +238,7 @@ priv fn App.fetched(a: App, release: Release) -> Option<Vec<u8>> needs { Working
             let percent = std.num.min(body.len() * 100 / all, 100)
             if percent > shown {
                 shown = percent
-                a.events.emit(.Progress { of: "update", id: "", progress: percent.to_f32() })
+                a.events.emit(.Progress { of: "update", id: "", progress: percent.to_f32() / 100.0 })
             }
         }
         if came is .Some(0) { break }
@@ -255,7 +255,7 @@ fn App.check_package(a: App, release: Release, package: [u8]) needs { Native } f
 }
 
 /// Downloads the newest release for this kind of install, or with `back_to` that earlier one, and checks its signature. The
-/// package then waits for `restart_to_update`. `Event.Progress` tells the percentage downloaded. Answers its version, at once
+/// package then waits for `restart_to_update`. `Event.Progress` tells how much of it came. Answers its version, at once
 /// when it is already downloaded.
 fn App.download_update(a: App, back_to: Option<str>) -> str needs { Working } fails { nz.model.Error } {
     if !updates_enabled() { fail failed("UPDATES_OFF: update checks are turned off") }

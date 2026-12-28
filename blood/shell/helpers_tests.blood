@@ -32,7 +32,7 @@ bundle Bench = {
     nz.session.Migrations.Own, std.Log.Null, nz.mcp.style.Creator.Own, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native,
     nz.analysis.native.Speech, std.tasks.PoolTasks, nz.mcp.Native, nz.app.Native, Native, Vars.Apart,
     nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak, nz.vision.Kept.Live,
-    nz.mcp.Splitting, nz.vision.separate.Live, nz.app.style.Videos.Here,
+    nz.mcp.Splitting, nz.vision.separate.Live,
 }
 
 fn make_folder() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -140,7 +140,7 @@ fn within(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } {
 }
 
 /// Everything `Working` takes besides what `nz.mcp.Memories` holds.
-bundle Shop = { Bench, HomeTrash, nz.preview.Output.Quiet, nz.preview.CoreAudio, Computers, nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
+bundle Shop = { Bench, HomeTrash, nz.preview.Output.Quiet, nz.preview.CoreAudio, nz.app.style.Videos.Here, Computers, nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
 
 /// Writes a program for a test, which stands in for one of the person's.
 fn make_program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {

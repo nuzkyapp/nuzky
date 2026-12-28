@@ -83,7 +83,6 @@ fn App.quit(a: App) needs { Working } {
     a.panels.screen.quit()
     a.panels.voiceover.quit()
     a.panels.errands.cancel_all_but([])
-    a.state.end()
     let listener = a.held.with_mutex({ mut h =>
         raise(h.stopped, true)
         std.mem.replace(mut h.listener, .None)

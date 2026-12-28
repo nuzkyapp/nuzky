@@ -34,7 +34,6 @@ priv fn started(dev: bool) -> i32 needs { Working, ui.WindowHost, nz.sys.Fonts }
     let done: Result<(), nz.model.Error> = match first {
         "plugin-sandbox" => try nz.mcp.plugins.sandbox_main()
         "mcp" => try nz.mcp.bridge.run_args(args.view_of()[1..args.len()], cache_dir())
-        // What the `nuzky` command starts (blood/cli/command.blood).
         "cli" => return command_line(args.view_of()[1..args.len()], if dev { Dev.from_vars().command_dirs } else { .None })
         _ => try window(dev, args)
     }

@@ -60,10 +60,9 @@ fn App.open_outside(a: App, target: str) needs { std.sys.Fs, Native } fails { nz
         return
     }
     if a.driven { fail failed("Tests open nothing on the desktop: $target") }
-    if Native.open(target, is_address(target)) == 0 { fail failed("The system could not open $target") }
+    let address = target.starts_with("https://") || target.starts_with("x-apple.systempreferences:")
+    if Native.open(target, address) == 0 { fail failed("The system could not open $target") }
 }
-
-priv fn is_address(target: str) -> bool { target.starts_with("https://") || target.starts_with("x-apple.systempreferences:") }
 
 /// Opens the page of a sign-in in the browser.
 fn App.open_browser(a: App, url: str) -> Result<(), nz.model.Error> needs { Working } {

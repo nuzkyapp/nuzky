@@ -1,0 +1,16 @@
+/// The AI chosen in the panel, for a question outside of it.
+namespace nz.shell
+
+/// The agent for a question outside the panel; none when it is not installed or not signed in.
+fn App.asked(a: App, agent: nz.agent.AgentId, model: Option<str>) -> Option<nz.agent.Asked> needs { Working } {
+    if agent is .ChatGpt {
+        let known: Option<Vec<nz.account.chatgpt.Model>> = try a.chatgpt().models()
+        let models = known?
+        if models.is_empty() { return .None }
+        let chosen = if model is .Some(slug) && models.any({ m => m.slug == slug }) { slug.clone() } else { models[0].slug.clone() }
+        return .Some(nz.agent.Asked.chatgpt(a.chatgpt().api(), chosen, a.tokens()))
+    }
+    let path = nz.agent.find(agent).path?
+    if nz.agent.signed_in(agent, path) is .SignedOut { return .None }
+    .Some(nz.agent.Asked.installed(agent, model.clone(), nz.agent.work_dir()))
+}
