@@ -1,0 +1,89 @@
+/// Recording the screen: what of it, the recording that runs, whose Stop is in the top bar, and where it lands.
+namespace nz.ui.screen
+
+pub struct State {
+    pub recording: Option<nz.app.api.ScreenRecording> = .None
+    pub stopping: bool = false
+    /// The windows the menu of Record screen offers, once they are known.
+    pub windows: Option<Vec<nz.app.api.ScreenWindow>> = .None
+    /// The projects whose format the person picked, which their first recording leaves alone.
+    formats: Vec<str> = []
+    shape: Option<(u32, u32)> = .None
+}
+
+pub enum Msg {
+    /// Asks for the windows to record, or on Linux starts at once: the desktop asks itself.
+    Choose
+    CloseChoice
+    Record { window: Option<nz.app.api.ScreenWindow> }
+    /// Ends it; with `keep` it goes to Media, else it is deleted.
+    Stop { keep: bool }
+    Look
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Screen(m)) }
+
+/// Notes that the person picked the open project's format.
+pub fn picked_format(mut e: nz.ui.Editor) { if e.snap is .Some(s) { let path = s.path.clone(); if !e.screens.screen.formats.contains(path) { e.screens.screen.formats.push(path) } } }
+
+/// "Safari · Nuzky": the app and the window's title when it says more.
+pub fn window_label(w: nz.app.api.ScreenWindow) -> str { if w.title != "" && w.title != w.app { "${w.app} · ${w.title}" } else { w.app.clone() } }
+
+/// Why the screen cannot be recorded now, beside the AI lock.
+pub fn blocker(e: nz.ui.Editor) -> Option<str> { if e.screens.screen.recording is .Some(_) { .Some("Stop the recording in the top bar first") } else { .None } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Choose => if nz.ui.system.mac() { e.ask_app(.ScreenWindows, me(.Choose)) } else { update(mut e, .Record { window: .None }) }
+        .CloseChoice => e.screens.screen.windows = .None
+        .Record { window } => { e.screens.screen.windows = .None; e.ask_app(.ScreenRecordStart { window: window.clone() }, me(.Record { window })) }
+        .Stop { keep } => {
+            if e.screens.screen.recording is .None || e.screens.screen.stopping { return }
+            e.screens.screen.stopping = true
+            let mine = e.snap is .Some(s) && !e.screens.screen.formats.contains(s.path)
+            e.screens.screen.shape = if e.project() is .Some(p) { .Some((p.canvas.width, p.canvas.height)) } else { .None }
+            e.ask_app(.ScreenRecordStop { keep, take_shape: mine, expected_epoch: e.epoch() }, me(.Stop { keep }))
+        }
+        .Look => e.ask_app(.ScreenRecording, me(.Look))
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Choose => match move answer {
+            .ScreenWindows(all) => e.screens.screen.windows = .Some(all)
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Record { .. } => match move answer {
+            .ScreenRecordStart(r) => e.screens.screen.recording = .Some(r)
+            .Failed { message } => if !message.starts_with("CANCELLED") { e.error(message) }
+            _ => ()
+        }
+        .Look => if move answer is .ScreenRecording(r) { e.screens.screen.recording = r }
+        .Stop { keep } => {
+            e.screens.screen.stopping = false
+            match move answer {
+                .ScreenRecordStop(.Some(snap)) => {
+                    let n = snap.project.assets.len()
+                    let name = if n > 0 { snap.project.assets[n - 1].name.clone() } else { "The recording" }
+                    let shaped = e.screens.screen.shape is .Some(was) && was != (snap.project.canvas.width, snap.project.canvas.height)
+                    e.set_snap(snap, .Kept)
+                    e.screens.screen.recording = .None
+                    e.toast_undo("$name is in Media${if shaped { ", and the project has its shape" } else { "" }}", .Success, e.step())
+                }
+                .Failed { message } => { e.error(message); e.ask_app(.ScreenRecording, me(.Look)) }
+                _ => { e.screens.screen.recording = .None; if !keep { e.news("Recording deleted") } }
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => e.ask_app(.ScreenRecording, me(.Look))
+        .Event(what) => if what is .ScreenRecordingEnded { update(mut e, .Stop { keep: true }) }
+        _ => ()
+    }
+}

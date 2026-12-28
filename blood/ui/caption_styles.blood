@@ -1,0 +1,209 @@
+/// Caption styles: the built-in ones, the user's own, which are saved from the current look, renamed and deleted, and the
+/// tiles that show them on the user's video.
+namespace nz.ui.caption_styles
+
+/// A name being typed: of a new style, or in place of `from`.
+pub struct Naming { pub from: Option<str>, pub text: str, pub error: Option<str> = .None }
+
+pub struct State {
+    pub built_in: Vec<nz.model.edit.CaptionPreset> = []
+    pub own: Vec<nz.model.edit.CaptionPreset> = []
+    pub error: Option<str> = .None
+    pub naming: Option<Naming> = .None
+}
+
+pub enum Msg {
+    Load
+    Name { from: Option<str> }
+    Type { text: str }
+    Save { look: Box<nz.ui.text_style.CaptionLook> }
+    Cancel
+    Saved { name: str }
+    Delete { name: str }
+    PutBack { style: Box<nz.model.edit.CaptionPreset> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.CaptionStyles(m)) }
+
+/// The built-in styles that go on the speech's captions, or on a translation, whose words are never lit.
+pub fn built_in(e: nz.ui.Editor, translation: bool) -> Vec<nz.model.edit.CaptionPreset> {
+    let out: Vec<nz.model.edit.CaptionPreset> = []
+    for p in e.screens.caption_styles.built_in { if nz.ui.text_style.goes_on(p.style, translation) { out.push(p.clone()) } }
+    out
+}
+
+/// The name of the style every one of these captions has, built in or the user's own.
+pub fn name_of(e: nz.ui.Editor, clips: Vec<nz.model.Clip>, translation: bool, unit: f64) -> Option<str> {
+    for (own, list) in [(false, built_in(e, translation)), (true, e.screens.caption_styles.own.clone())] {
+        for p in list {
+            let look = nz.ui.text_style.for_track(p, translation, own)
+            let all = true
+            for c in clips { if c.content is .Text(t) { if !nz.ui.presets.is_look(look, t.style, c.anim_in, c.anim_out, unit) { all = false } } else { all = false } }
+            if all { return .Some(p.name.clone()) }
+        }
+    }
+    .None
+}
+
+/// What a style's tile shows before there are captions: the captions Generate would make in the look, over the clips
+/// `clip_ids` or the whole video, at the playhead, over the video there, or over the sample video and its words without a video
+/// or a transcript.
+pub fn generated(e: nz.ui.Editor, look: nz.ui.text_style.CaptionLook, clip_ids: Option<Vec<str>>) -> nz.app.tiles.TileScene {
+    .Captions { look: nz.app.tiles.TileLook { style: look.style.clone(), anim_in: look.anim_in, anim_out: look.anim_out }, at_us: e.screens.tiles.at_us, max_words: nz.ui.speech.max_words(e.screens.speech.caption_words), clip_ids: clip_ids.clone() }
+}
+
+/// How a style's tile stands: whether the captions have the look, why it cannot be used now, what it does, what it draws in
+/// the preview while it is pointed at, and whether it is one of the user's own.
+pub struct Tile { pub on: bool = false, pub off: Option<str> = .None, pub tip: str = "", pub look: Option<nz.ui.Msg> = .None, pub own: bool = false }
+
+/// A caption style as a tile: a frame the engine draws of captions in it, playing while pointed at, over its name. One of the
+/// user's own has a menu (…, right click, the menu key) and F2 to rename it.
+pub fn tile(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, shows: nz.app.tiles.TileScene, w: f32, move how: Tile, move msg: nz.ui.Msg) {
+    let ratio = nz.ui.tiles.ratio(e)
+    let Tile { on, off, tip, look, own } = move how
+    let lock = u.lock_reason()
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = if own && lock is .None { [nz.ui.kit.on_key<nz.ui.Msg>(.F { n: 2 }, me(.Name { from: .Some(name.clone()) }))] } else { [] }
+    let left: Option<nz.ui.Msg> = if look is .Some(_) { .Some(.Do(.EndLook)) } else { .None }
+    let key = if own { "own-style-$name" } else { "style-$name" }
+    let over = u.is_over("cell-$key")
+    u.stack("cell-$key", w: .Px(w), h: .Px(std.f32.round((w - 2.0) / ratio * 2.0) / 2.0 + 2.0 + 19.75)) { mut u =>
+        u.tile(key, name, on, w, move msg, nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(ratio), off, tip, keys: move keys, centred: true, look, left }) { mut u => nz.ui.tiles.picture(e, mut u, key, shows, w - 2.0, u.plays()) }
+        if own && lock is .None {
+            let menu = u.context()
+            if over { if u.more_dot("more-$name", w - 24.0, 24.0) { menu = true } }
+            if menu { u.menu("$name style", [nz.ui.kit.item<nz.ui.Msg>("Rename", me(.Name { from: .Some(name.clone()) }), keys: "F2"), nz.ui.kit.item<nz.ui.Msg>("Delete", me(.Delete { name: name.clone() }), danger: true)]) }
+        }
+    }
+}
+
+/// The user's own styles: save `look` under a name, apply, rename and delete. `tile` draws one, `w` wide.
+@inline
+pub fn mine(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, look: nz.ui.text_style.CaptionLook, room: f32, tile: |mut nz.ui.kit.Ui<nz.ui.Msg>, nz.model.edit.CaptionPreset, f32| -> ()) {
+    let q: view State = e.screens.caption_styles
+    let (cols, w) = nz.ui.kit.columns(room, nz.ui.tiles.least(e), 8.0)
+    u.col("my-styles", w: .Fill, gap: 6.0) { mut u =>
+        u.row("my-head", w: .Fill, h: .Px(24.0), align: .Center) { mut u =>
+            u.label("My styles", size: 12.0, ink: nz.ui.kit.MUTED)
+            u.space()
+            u.icon_button("save-look", "Save the current look as a style", nz.ui.icons.PLUS, me(.Name { from: .None }), box: 24.0, size: 14.0, off: q.naming is .Some(_))
+        }
+        name_field(e, mut u, look)
+        if q.error is .Some(why) { u.label(why, size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
+        if q.own.len() > 0 { u.grid("own-styles", q.own.len(), cols, 8.0) { mut u, i => tile(mut u, q.own[i], w) } }
+        else if q.naming is .None && q.error is .None { first(e, mut u, w) }
+    }
+}
+
+/// The empty place of the first own style.
+priv fn first(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    let h = w / nz.ui.tiles.ratio(e)
+    let off = u.lock_reason() is .Some(_)
+    u.press("save-first", "Save look", nz.ui.kit.Lay { w: .Px(w), h: .Px(h), radius: 10.0, dim: if off { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> {}, me(.Name { from: .None })) { mut u =>
+        u.stack("in", w: .Fill, h: .Fill) { mut u =>
+            let over = u.pointed()
+            u.dashed("edge", w, h, 10.0, nz.ui.kit.white(if over { 0.3 } else { 0.15 }))
+            u.row("words", w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center) { mut u =>
+                let ink = if over { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
+                u.icon(nz.ui.icons.PLUS, size: 12.0, ink: ink)
+                u.label("Save look", size: 11.0, ink: ink)
+            }
+        }
+    }
+}
+
+priv fn name_field(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, look: nz.ui.text_style.CaptionLook) {
+    let .Some(n) = e.screens.caption_styles.naming else { return }
+    let save = me(.Save { look: Box.new(look.clone()) })
+    u.col("naming", w: .Fill, gap: 4.0) { mut u =>
+        u.row("naming-row", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+            u.field("style-name", "Style name", n.text, nz.ui.kit.FieldLook { whole: true, alarm: if n.error is .Some(_) { .Some(nz.ui.kit.DANGER) } else { .None } }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, save.clone()), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.Cancel))]) { t => me(.Type { text: t.clone() }) }
+            u.button("save-name", "Save", save)
+            u.button("cancel-name", "Cancel", me(.Cancel), look: .Ghost)
+        }
+        if n.error is .Some(why) { u.label(why, size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
+    }
+}
+
+priv const LONGEST: u64 = 40
+
+/// "My style 3": the first number that makes the name free.
+priv fn unique(own: Vec<nz.model.edit.CaptionPreset>, base: str) -> str {
+    let n: u64 = 1
+    while true {
+        let name = "$base $n"
+        let taken = false
+        for s in own { if std.text.lower(s.name) == std.text.lower(name) { taken = true } }
+        if !taken { return name }
+        n += 1
+    }
+    base.clone()
+}
+
+/// The keyboard goes back to a style's tile, or to the button that saves one.
+priv fn back(mut e: nz.ui.Editor, name: Option<str>) {
+    e.screens.caption_styles.naming = .None
+    e.cmds.focus(if name is .Some(n) { "own-style-$n" } else { "save-look" })
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Load => e.ask_app(.CaptionStyles, me(.Load))
+        .Name { from } => {
+            let text = if from is .Some(n) { n.clone() } else { unique(e.screens.caption_styles.own, "My style") }
+            e.screens.caption_styles.naming = .Some(Naming { from, text })
+            e.cmds.focus("style-name")
+        }
+        .Type { text } => if text.char_count() <= LONGEST { if std.mem.take(mut e.screens.caption_styles.naming) is .Some(n) { e.screens.caption_styles.naming = .Some(Naming { from: n.from.clone(), text }) } }
+        .Cancel => { let from: Option<str> = if e.screens.caption_styles.naming is .Some(n) { n.from.clone() } else { .None }; back(mut e, from) }
+        .Save { look } => {
+            let .Some(n) = e.screens.caption_styles.naming else { return }
+            let name = std.text.trim(n.text)
+            let from = n.from.clone()
+            if name == "" || e.lock() is .Some(_) || from == .Some(name.clone()) { back(mut e, from); return }
+            if from is .Some(was) { e.ask_app(.RenameCaptionStyle { from: was.clone(), to: name.clone() }, me(.Saved { name })); return }
+            let l = look.take()
+            e.ask_app(.SaveCaptionStyle { style: nz.model.edit.CaptionPreset { name: name.clone(), style: l.style, anim_in: l.anim_in, anim_out: l.anim_out } }, me(.Saved { name }))
+        }
+        .Delete { name } => e.ask_app(.DeleteCaptionStyle { name: name.clone() }, me(.Delete { name }))
+        .PutBack { style } => e.ask_app(.SaveCaptionStyle { style: style.view().to_owned() }, me(.PutBack { style }))
+        .Saved { .. } => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let before = e.screens.caption_styles.own.clone()
+    let why: Option<str> = match move answer {
+        .CaptionStyles(all) | .SaveCaptionStyle(all) | .RenameCaptionStyle(all) | .DeleteCaptionStyle(all) => { e.screens.caption_styles.own = all; e.screens.caption_styles.error = .None; .None }
+        .Failed { message } => .Some(nz.ui.plain.text(message))
+        _ => .None
+    }
+    match move about {
+        .Load => if why is .Some(_) { e.screens.caption_styles.error = why }
+        .Saved { name } => if why is .Some(_) {
+            if std.mem.take(mut e.screens.caption_styles.naming) is .Some(n) { e.screens.caption_styles.naming = .Some(Naming { error: why, ..n.clone() }) }
+            e.cmds.focus("style-name")
+        } else { back(mut e, .Some(name)) }
+        .Delete { name } => {
+            if why is .Some(text) { e.error(text); return }
+            let at: Option<u64> = before.find_index({ s => s.name == name })
+            let .Some(i) = at else { return }
+            let left: view Vec<nz.model.edit.CaptionPreset> = e.screens.caption_styles.own
+            let next: Option<str> = if left.is_empty() { .None } else { .Some(left[std.num.min<u64>(i, left.len() - 1)].name.clone()) }
+            back(mut e, next)
+            e.cmds.toast("Deleted “$name”", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Undo", me(.PutBack { style: Box.new(before[i].clone()) }))) })
+        }
+        .PutBack { .. } => if why is .Some(text) { e.error(text) }
+        _ => ()
+    }
+}
+
+/// Read again each time a place that shows them opens, as an agent may have saved one meanwhile, and when they came from
+/// another computer.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => { e.screens.caption_styles.built_in = nz.model.edit.caption_presets(); e.ask_app(.CaptionStyles, me(.Load)) }
+        .Library => if e.shows_tab(.Captions) { e.ask_app(.CaptionStyles, me(.Load)) }
+        .Event(what) => if what is .CaptionStylesChanged { e.ask_app(.CaptionStyles, me(.Load)) }
+        _ => ()
+    }
+}

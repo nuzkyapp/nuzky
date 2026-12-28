@@ -1,0 +1,39 @@
+/// Whether the models that find faces can run here and are installed, checked again after any download, an export and a
+/// reframe, which get what they need themselves.
+namespace nz.ui.vision_models
+
+@derive(Copy, Eq, Show) pub enum Set { Face, Eyes }
+
+pub struct State {
+    pub face: Option<nz.app.vision.VisionModels> = .None
+    pub eyes: Option<nz.app.vision.VisionModels> = .None
+}
+
+pub enum Msg { Check { set: Set } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.VisionModels(m)) }
+
+fn Set.id(s: Set) -> str { match s { .Face => "face", .Eyes => "eyes" } }
+
+/// The running download that brings the models of a set: its own and those with the same files.
+pub fn download(e: nz.ui.Editor, set: Set) -> Option<view nz.app.api.JobEvent> from { e } {
+    for i in 0..e.jobs.len() {
+        let j: view nz.app.api.JobEvent = e.jobs[i]
+        if j.kind != "vision-models" || j.status != "running" { continue }
+        if j.label is "Face models" | "Cover models" | "Face and person models" || set is .Face && j.label == "Face model" { return .Some(e.jobs[i]) }
+    }
+    .None
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { match m { .Check { set } => e.ask_app(.VisionModels { set: .Some(set.id()) }, me(.Check { set })) } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Check { set } = about
+    let status: Option<nz.app.vision.VisionModels> = if move answer is .VisionModels(m) { .Some(m) } else { .None }
+    match set { .Face => e.screens.vision_models.face = status, .Eyes => e.screens.vision_models.eyes = status }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    let again = match news { .Started => true, .Job(j) => j.status != "running" && j.kind is "export" | "reframe" | "vision-models", _ => false }
+    if again { for set in [Set.Face, Set.Eyes] { update(mut e, .Check { set }) } }
+}

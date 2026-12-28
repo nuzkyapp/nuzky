@@ -6,10 +6,15 @@ namespace nz.ui
 @derive(Copy, Eq, Show) pub enum Place {
     /// The bar along the window's top, 60 px high.
     Top
-    /// Beside the rail: the library's tabs, or what takes their place, such as the voiceover.
-    Library
-    /// The rail itself.
+    /// The rail of the library's tabs.
     Rail
+    /// Beside the rail: the library's pane, which holds the chosen tab.
+    Library
+    /// The tab of the library that is chosen: `shows` answers `e.tab is .Audio`. The pane, its title and the AI lock are the
+    /// library's.
+    Tab
+    /// In place of the library and its rail: the voiceover, the words of a reel, the frames for a cover.
+    Instead
     Preview
     /// Over the picture of the project in the preview, in its box, whose size `nz.ui.preview.stage.Fit.shown` tells.
     Frame
@@ -32,15 +37,15 @@ pub fn draw(win: Win, e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
     if win is .Preview { nz.ui.screens.hang(.Window, e, mut u); return }
     if !(e.start is .Ready) { starting(e, mut u); return }
     if e.page is .Home { nz.ui.screens.hang(.Home, e, mut u) } else if e.play.full { u.alone("full-screen") { mut u => nz.ui.screens.hang(.Preview, e, mut u) } } else { editor(e, mut u) }
-    keys(e, mut u)
+    bindings(e, mut u)
     nz.ui.screens.hang(.Over, e, mut u)
     let home = e.page is .Home
-    u.toasts(if home { 268.0 } else { nz.ui.layout.MARGIN + nz.ui.layout.RAIL + nz.ui.layout.GAP + 12.0 }, if home { 18.0 } else { sizes(e, u.size()).timeline + 18.0 })
+    u.toasts(if home { 268.0 } else { nz.ui.layout.MARGIN + nz.ui.layout.RAIL + nz.ui.layout.GAP + 12.0 }, if home { 18.0 } else { sizes(e, u.size()).timeline + 18.0 + (if e.shown_tab() is .Some(_) { e.library_foot } else { 0.0 }) })
     nz.ui.screens.hang(.Dialog, e, mut u)
 }
 
 priv fn sizes(e: Editor, window: (f32, f32)) -> nz.ui.layout.Sizes {
-    nz.ui.layout.sizes(e.panes, window.0, window.1, nz.ui.layout.Shape { tabs: e.snap is .Some(s) && s.timelines.len() > 1 })
+    nz.ui.layout.sizes(e.panes, window.0, window.1, nz.ui.layout.Shape { folded: e.library_folded, tabs: e.snap is .Some(s) && s.timelines.len() > 1 })
 }
 
 /// The editor of the open project: its panes at the sizes the user gave them.
@@ -49,12 +54,24 @@ priv fn editor(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
     let side = nz.ui.kit.pad(nz.ui.layout.MARGIN, 0.0)
     u.col("editor", w: .Fill, h: .Fill) { mut u =>
         u.col("top", w: .Fill, h: .Px(nz.ui.layout.TOP_BAR)) { mut u => nz.ui.screens.hang(.Top, e, mut u) }
-        u.row("panes", w: .Fill, h: .Fill, gap: nz.ui.layout.GAP, pad: side) { mut u =>
-            u.col("rail", w: .Px(nz.ui.layout.RAIL), h: .Fill) { mut u => nz.ui.screens.hang(.Rail, e, mut u) }
-            u.col("library", w: .Px(z.library), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Library, e, mut u) }
-            u.col("preview", w: .Fill, h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Preview, e, mut u) }
-            u.col("inspector", w: .Px(z.inspector), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) }
-            if nz.ui.screens.any(.Ai, e) { u.col("ai", h: .Fill, w: .Hug) { mut u => nz.ui.screens.hang(.Ai, e, mut u) } }
+        u.stack("middle", w: .Fill, h: .Fill) { mut u =>
+            u.row("panes", w: .Fill, h: .Fill, gap: nz.ui.layout.GAP, pad: side) { mut u =>
+                if nz.ui.screens.any(.Instead, e) {
+                    u.col("instead", w: .Px(z.library + nz.ui.layout.RAIL + nz.ui.layout.GAP), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Instead, e, mut u) }
+                } else {
+                    u.col("rail", w: .Px(nz.ui.layout.RAIL), h: .Fill) { mut u => nz.ui.screens.hang(.Rail, e, mut u) }
+                    if !e.library_folded { u.col("library", w: .Px(z.library), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Library, e, mut u) } }
+                }
+                u.col("preview", w: .Fill, h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Preview, e, mut u) }
+                u.col("inspector", w: .Px(z.inspector), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) }
+                if nz.ui.screens.any(.Ai, e) { u.col("ai", h: .Fill, w: .Hug) { mut u => nz.ui.screens.hang(.Ai, e, mut u) } }
+            }
+            if e.library_folded && e.library_open && !nz.ui.screens.any(.Instead, e) {
+                u.row("over", h: .Fill, w: .Hug, pad: nz.ui.kit.Edges { left: nz.ui.layout.MARGIN + nz.ui.layout.RAIL + nz.ui.layout.GAP }) { mut u =>
+                    u.col("library", w: .Px(z.library), h: .Fill, radius: 12.0, shadow: nz.ui.kit.Shadow { dy: 24.0, blur: 56.0, a: 0.55 }, fill: nz.ui.kit.Ink { rgb: 0x1a1a1d }) { mut u => nz.ui.screens.hang(.Library, e, mut u) }
+                    u.splitter("library-edge", nz.ui.kit.Split { what: "library", beside: true, size: z.library, min: nz.ui.layout.Pane.Library.least(), max: z.most_library }, .Do(.SizePane { pane: .Library, size: .None })) { w => .Do(.SizePane { pane: .Library, size: .Some(w) }) }
+                }
+            }
         }
         u.shape("gap", w: .Fill, h: .Px(nz.ui.layout.GAP))
         u.col("timeline", w: .Fill, h: .Px(z.timeline), pad: nz.ui.kit.Edges { left: nz.ui.layout.MARGIN, right: nz.ui.layout.MARGIN, bottom: nz.ui.layout.MARGIN }) { mut u => nz.ui.screens.hang(.Timeline, e, mut u) }
@@ -62,7 +79,7 @@ priv fn editor(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
 }
 
 /// The editor's keys. The kit keeps them from working while a text is typed or a dialog or menu is open over them.
-priv fn keys(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
+priv fn bindings(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
     u.shortcut("Ctrl+,", .Do(.OpenSettings { pane: .None, target: .None }))
     if !e.keys_work() { return }
     for a in nz.ui.keys.ACTIONS {

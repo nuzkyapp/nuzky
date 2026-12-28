@@ -771,7 +771,7 @@ namespace nz.app.api
     ReelBounds(nz.model.ReelCandidate)
     StartFindReels(str)
     StartMakeReels(str)
-    ListPlugins(Vec<nz.app.awaited.Plugin>)
+    ListPlugins(Vec<nz.mcp.plugins.Plugin>)
     EffectIssues(Vec<nz.engine.plugin_effects.EffectIssue>)
     PreviewPlugin(nz.serde.Value)
     RunPlugin(nz.serde.Value)
