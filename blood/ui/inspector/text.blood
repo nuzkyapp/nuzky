@@ -122,6 +122,13 @@ pub fn mixed_of(s: nz.model.TextStyle, scale: f64, clips: Vec<view nz.model.Clip
     m
 }
 
+fn count(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+/// The same for a text that stands alone, drawn at `scale` times its font size.
+pub fn alone(s: nz.model.TextStyle, scale: f64) -> Mixed {
+    Mixed { n: 1, lit: count(nz.ui.text_style.has(s, .Highlight)), picks: count(pick_of(s) is .Some(_)), outlined: count(s.stroke_width > 0.0), boxed: count(s.background is .Some(_)), shaded: count(s.shadow is .Some(_)), least: scale, most: scale }
+}
+
 fn change(to: Target, what: str, move by: nz.ui.text_style.Change) -> nz.ui.Msg { me(.Style { to: to.clone(), change: move by, key: key_of(to, what), at: .None }) }
 fn patch() -> nz.model.edit.TextStylePatch { std.Default.default() }
 fn set(move p: nz.model.edit.TextStylePatch) -> nz.ui.text_style.Change { .Set(move p) }

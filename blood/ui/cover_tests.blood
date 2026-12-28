@@ -135,6 +135,13 @@ test "thumbnail: the playhead chooses the frame, Pick for me finds others, and a
         }
         t.d.resize(1440.0, 900.0)
         t.settle()
+        t.click("more-style/fold")?
+        assert t.d.on("text-bg")?.on == .Some(false) && t.d.on("text-shadow")?.on == .Some(false)
+        t.click("text-shadow")?
+        assert text(t).style.shadow is .Some(_) && t.d.on("text-shadow")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        t.click("more-style/fold")?
+        t.settle()
 
         // Esc clears the selection first; Delete takes a selected text off with Undo in a toast.
         t.key("Esc")
