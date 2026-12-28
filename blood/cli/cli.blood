@@ -178,11 +178,10 @@ priv fn voices(args: [str]) -> bool needs { nz.mcp.Host } fails { nz.model.Error
 pub fn main() -> u8 {
     provide { nz.mcp.Live, std.sys.SystemEnv, std.Log.Null } {
         nz.analysis.keep_vulkan_fp32()
-        let fonts = nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? ""))
         provide {
             nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())),
             nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws,
-            nz.mcp.fonts.Installed.Over(move fonts),
+            nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.new()),
         } {
             match try run(std.os.args(), nz.sys.Vars.var("NUZKY_COMMAND_DIRS")) {
                 .Ok(_) => 0
