@@ -65,10 +65,16 @@ class App:
                 self.socket = socket.socket(socket.AF_UNIX)
                 self.socket.connect(str(runtime / "nuzky/webdriver.sock"))
                 self.lines = self.socket.makefile("r", encoding="utf-8")
-                return
+                break
             except OSError:
                 time.sleep(0.02)
-        raise Failed(f"the app did not listen:\n{self.log()}")
+        else:
+            raise Failed(f"the app did not listen:\n{self.log()}")
+        try:
+            self.apart()
+        except Failed:
+            self.kill()
+            raise
 
     def log(self):
         return (self.folder / "output.txt").read_text(errors="replace")[-6000:]
@@ -88,6 +94,13 @@ class App:
         if "error" in said:
             raise Failed(f"{do} {more}: {said['error']}")
         return said["value"]
+
+    def apart(self):
+        """Fails unless the app keeps to its own home, before a test does anything in it."""
+        paths = self.ask("paths")
+        for name, path in paths.items():
+            if not path.startswith(str(self.folder)):
+                raise Failed(f"the app's {name} is {path}, outside of {self.folder}")
 
     def state(self):
         return self.ask("state")

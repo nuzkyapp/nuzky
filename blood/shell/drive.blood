@@ -15,6 +15,7 @@
 /// - `wait` with `ms`, and with `key` until it shows, or no longer with `gone`;
 /// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
 /// - `ask` with `name` and `args`: a request, as drive_ask.blood says; `events`: what the app said since they were asked for last;
+/// - `paths`: the folders the app keeps to, which a test makes sure are its own;
 /// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q.
 ///
 /// `window` is "main" or "preview". Acts answer once nothing is left to draw and no request is without an answer.
@@ -405,6 +406,9 @@ priv fn Loop.finished(mut l: Loop, a: Acting, mut d: Drive, mut s: Shown, mut st
             if done { value(.Text(path)) } else { told_error("the picture could not be written to $path") }
         }
         "state" => value(l.state(s, stage))
+        "paths" => value(nz.mcp.json.object([
+            ("home", nz.mcp.json.text(nz.sys.Machine.home() ?? "")), ("cache", nz.mcp.json.text(l.app.cache)), ("data", nz.mcp.json.text(nz.session.store.data_dir())),
+        ]))
         "events" => value(.List(std.mem.take(mut d.events)))
         "click" | "double_click" | "right_click" | "hover" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" => value(.Null)
         other => told_error("the driver does not know $other")
