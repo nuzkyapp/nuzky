@@ -82,7 +82,7 @@ pub fn learn_pairs(
 }
 
 /// How many taught something.
-priv fn each_pair(
+fn each_pair(
     state: nz.app.State,
     job_id: str,
     pairs: [StylePair],
@@ -92,7 +92,7 @@ priv fn each_pair(
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
     pair_ended: (StylePairResult) -> (),
-) -> u64 needs { Learning } fails { nz.model.Error } {
+) -> u64 needs { nz.app.awaited.Styles } fails { nz.model.Error } {
     for pair in pairs {
         nz.app.telemetry.forget_file(state, pair.recording)
         nz.app.telemetry.forget_file(state, pair.cut)
@@ -133,7 +133,7 @@ priv fn compared(
     cache: str,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>,
     report: (f32, Option<str>) -> (),
-) -> nz.app.awaited.Evidence needs { Learning } fails { nz.model.Error } {
+) -> nz.app.awaited.Evidence needs { nz.app.awaited.Styles } fails { nz.model.Error } {
     let recording = hear(pair.recording, part.at(0.0), 0.4 / 2.0 / part.count, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) })?
     let cut = hear(pair.cut, part.at(0.4), (0.7f32 - 0.4) / 2.0 / part.count, hearing, transcripts, cache, cancel, { at, phase => report(at, phase) })?
     report(part.at(0.7), .Some("Comparing sound and picture"))
@@ -183,7 +183,7 @@ pub fn learn_timelines(
     TimelineLessons { preview, kept, version }
 }
 
-priv fn each_timeline(
+fn each_timeline(
     job_id: str,
     paths: [str],
     hearing: nz.app.awaited.Hearing,

@@ -292,7 +292,7 @@ priv fn close(move a: Active) {
 }
 
 /// The team that works on the message, as a handle of its own.
-priv fn AgentPanel.team_now(p: AgentPanel) -> Option<nz.app.team.Team> {
+fn AgentPanel.team_now(p: AgentPanel) -> Option<nz.app.team.Team> {
     p.team.with_mutex({ mut team => if team is .Some(t) && t.running() { .Some(t.share()) } else { .None } })
 }
 

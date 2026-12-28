@@ -1,0 +1,75 @@
+namespace nz.app.style
+
+priv fn percent(at: f32) -> str { "${std.f32.round(at * 1000.0).to_i64()}" }
+
+test "learning from pairs goes on past one that does not match and says how far it is" {
+    provide { nz.app.Bench, nz.app.awaited.Styles.InFile } {
+        let _ = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let store = nz.session.transcripts.TranscriptStore.open()?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let hearing = nz.app.awaited.Hearing { model: "", timing: .Off }
+        let pairs = [StylePair { recording: "raw", cut: "other" }, StylePair { recording: "take", cut: "reel" }]
+        let steps: Vec<str> = []
+        let ended: Vec<StylePairResult> = []
+        let learned = each_pair(state, "style:1", pairs, hearing, store, "", cancel, { at, phase => steps.push("${percent(at)} ${phase ?? ""}") }, { one => ended.push(one.clone()) })?
+        std.test.assert_eq("learned", learned, 1)
+        let (other, reel) = (ended[0].clone(), ended[1].clone())
+        assert other.error == .Some("NO_MATCH: too little of it is there") && other.matched.is_none()
+        assert reel.index == 1 && reel.matched == .Some(0.9f32) && reel.error.is_none()
+        std.test.assert_eq("steps", std.text.join(steps.slice(0, 11), ", "), std.text.join([
+            "0 Recognising speech", "0 Waiting for another transcription", "50 Recognising speech", "100 Downloading word timing model", "200 Recognising speech",
+            "200 Recognising speech", "200 Waiting for another transcription", "238 Recognising speech", "275 Downloading word timing model", "350 Recognising speech",
+            "350 Comparing sound and picture",
+        ], ", "))
+        cancel.with({ c => c.store(true, .Relaxed) })
+        let stopped = try each_pair(state, "style:1", pairs, hearing, store, "", cancel, { _, _ => {} }, { _ => {} })
+        assert stopped is .Err(why) && why.message == "CANCELLED: job cancelled"
+    }
+}
+
+test "what timelines teach waits for the user, who puts it over the version they saw" {
+    provide { nz.app.Bench, nz.app.awaited.Styles.InFile } {
+        let _ = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let store = nz.session.transcripts.TranscriptStore.open()?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let hearing = nz.app.awaited.Hearing { model: "", timing: .Off }
+        nz.app.awaited.add_version(nz.app.awaited.written("mine", 1, "Edited by hand"))
+        let ended: Vec<StyleTimelineResult> = []
+        let kept = each_timeline("style:1", ["broken", "reel"], hearing, store, "", cancel, { _, _ => {} }, { one => ended.push(one.clone()) })?
+        let (broken, reel) = (ended[0].clone(), ended[1].clone())
+        assert broken.error == .Some("Not a timeline") && broken.learned.is_empty()
+        assert reel.learned == ["reel-1"] && reel.skipped == [("reel-2", "not on this computer")]
+        assert kept.len() == 1 && nz.app.awaited.Styles.shared()?.text == .Some("mine")
+        assert nz.app.why_of(try use_learned(kept, 7)).starts_with("STYLE_CHANGED")
+        std.test.assert_eq("label", use_learned(kept, 0)?.versions[1].label, "Learned from 1 project")
+        let two = [kept[0].clone(), nz.app.awaited.Evidence { key: "timeline:other:x", ..kept[0].clone() }]
+        std.test.assert_eq("label", use_learned(two, 1)?.versions[2].label, "Learned from 2 projects")
+    }
+}
+
+test "the user's edits of an AI's cut teach on a thread of their own" {
+    provide { nz.app.Bench, nz.app.awaited.Styles.InFile } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        nz.session.write_json_atomic("$own/p.nuzky", nz.model.Project.new("reel"))?
+        std.sys.Fs.make_dir_all("$own/data")?
+        let host = nz.session.host.Host.new(nz.session.ProjectSession.open("$own/p.nuzky", .Write, .None)?, "$own/cache")?
+        let thread = learn_edits(host)
+        if move thread is .Some(learning) { std.sys.Thread.join(move learning) }
+        let run = (try host.session.begin_run("an agent's")).is_ok()
+        // Not while an agent edits.
+        let none = learn_edits(host)
+        if move none is .Some(learning) { std.sys.Thread.join(move learning) }
+        nz.session.host.Host.release(move host)
+        std.test.assert_eq("kept", std.sys.Fs.read_text("$own/data/evidence.json")?, "[\"project:reel\"]")
+        assert run
+    }
+}

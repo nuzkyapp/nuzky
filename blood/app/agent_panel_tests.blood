@@ -1,0 +1,99 @@
+namespace nz.app.agent_panel
+
+test "saved chat ids cannot escape their directory" {
+    for id in ["a", "Chat-123", std.text.repeat("a", 64)] { assert (try validate_chat_id(id)).is_ok() }
+    for id in ["", "../chat", "a/b", "a\\b", "a.json", "é", std.text.repeat("a", 65)] {
+        assert nz.app.why_of(try validate_chat_id(id)).starts_with("INVALID_CHAT:")
+    }
+}
+
+/// The base64 PNG of `width` by `height` pixels, white or noise.
+priv fn picture(width: u32, height: u32, noise: bool) -> str fails { nz.engine.Error } {
+    let rgba = std.Vec.filled<u8>(width.to_u64() * height.to_u64() * 4, 255)
+    if noise {
+        let state: u64 = 0x9e3779b97f4a7c15
+        for i in 0..rgba.len() {
+            if i % 4 == 3 { continue }
+            state = state ^ (state << 13)
+            state = state ^ (state >> 7)
+            state = state ^ (state << 17)
+            rgba[i] = (state >> 32).to_u8()
+        }
+    }
+    std.enc.base64_str(nz.engine.enhance.png(rgba, width, height)?.view_of(), .Standard)
+}
+
+@timeout(ms: 120000)
+test "a picture Anthropic would refuse reaches Claude smaller" {
+    provide { nz.ff.Ff } {
+        assert smaller_picture(picture(1280, 2372, false)?)? is .None
+        let .Some((mime, data)) = smaller_picture(picture(5120, 1488, false)?)? else { std.test.fail_msg("not smaller"); return }
+        let bytes = std.enc.base64_decode_vec(data, .Standard)?
+        assert mime == "image/png" && number(bytes, 16) == 2576 && number(bytes, 20) == 749
+        let noise = picture(2560, 1488, true)?
+        assert noise.len() > CLAUDE_CHARS
+        let .Some((kind, small)) = smaller_picture(noise)? else { std.test.fail_msg("not smaller"); return }
+        assert kind == "image/jpeg" && small.len() <= CLAUDE_CHARS
+    }
+}
+
+test "saved chat history keeps text without frames" {
+    let history = nz.mcp.json.read(r#"[{"output": [{"type": "input_text", "text": "Look"}, {"type": "input_image", "image_url": "data:image/png;base64,private"}]}]"#)
+    let kept = nz.mcp.json.read(r#"[{"output": [{"type": "input_text", "text": "Look"}, {"type": "input_text", "text": "[A picture you saw earlier; it is not kept.]"}]}]"#)
+    assert without_images(history.clone()) == kept
+    let claude = nz.mcp.json.read(r#"[{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "image", "source": {"type": "base64", "data": "private"}}]}]}]"#)
+    let words = nz.mcp.json.read(r#"[{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "[A picture you saw earlier; it is not kept.]"}]}]}]"#)
+    assert without_images(claude) == words
+    let defaults = std.json.decode<SavedChat>("{}")?
+    assert defaults.history.is_empty() && !defaults.resumable && defaults.items is .None
+    let summary = std.json.decode<SavedSummary>("{\"history\": ${std.json.encode(history)}, \"items\": []}")?
+    assert summary.agent is .None && summary.title.is_empty()
+}
+
+priv const SELECTION: str = r##"{"version": 1, "name": "selection", "canvas": {"width": 1920, "height": 1080, "fps": 30, "background": "#000000"},
+ "assets": [{"id":"song", "name":"My song", "path":"/song.wav", "kind":"audio", "durationUs":281258145, "width":0, "height":0, "fps":0.0, "hasAudio":true}],
+ "tracks": [{"id":"main", "kind":"video", "clips":[{"id":"take", "startUs":0, "durationUs":84100000, "content":{"type":"media", "assetId":"video", "sourceInUs":0}}]},
+  {"id":"music", "kind":"audio", "clips":[{"id":"song-clip", "startUs":0, "durationUs":281258145, "content":{"type":"media", "assetId":"song", "sourceInUs":0}}]}]}"##
+
+priv fn model<T: std.Json>(json: str) -> T needs { std.test.Asserts } fails { std.json.Bad } {
+    let read = try std.json.decode<T>(json)
+    if read is .Err(bad) { std.test.fail_msg(nz.serde.explained(bad, json)) }
+    read?
+}
+
+test "the prompt carries what was selected when sent" {
+    provide { nz.app.Bench, nz.engine.Kept.Live } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()) } {
+        let reader = Reader.new()
+        defer Reader.release(move reader)
+        let project = nz.model.Project.new("t")
+        let pointed = prompt("Zkrať to", PromptContext { playhead_us: .Some(7_200_000), frame: true, ..std.Default.default<PromptContext>() }, project, reader)
+        assert pointed.starts_with("Zkrať to\n\n[Nuzky] Playhead: 00:07.20 (7200000 µs).")
+        assert pointed.contains("inspect_frames at 7200000 µs")
+        let none = PromptContext { selection: .Some([]), frame: true, ..std.Default.default<PromptContext>() }
+        std.test.assert_eq("nothing to add", prompt("Ahoj", none, project, reader), "Ahoj")
+        let templated = project.clone()
+        templated.template = .Some(nz.model.ProjectTemplate { name: "reel.mp4", summaries: ["A new shot every 1.6 s"], text: "# Template: reel.mp4\n" })
+        let cut = prompt("Sestříhej to", none, templated, reader)
+        assert cut.contains("cut like \"reel.mp4\"") && cut.contains("get_state's template")
+        let selected = model<nz.model.Project>(SELECTION)?
+        let song = prompt("Zkrať to", model<PromptContext>("{\"selection\":[\"song-clip\"]}")?, selected, reader)
+        assert song.contains("covering 00:00.00–01:24.10 (0–84100000 µs)")
+        assert song.contains("song-clip (\"My song\", audio track)")
+        let attached = model<PromptContext>(r#"{"attachments":[{"path":"/a/shot.png","kind":"image","name":""},{"path":"/a/clip.mov","kind":"video","name":""}]}"#)?
+        let pictures = prompt("", attached, project, reader)
+        assert pictures.contains("picture /a/shot.png; you see it with this message. To put it in the video or on a cover")
+        assert pictures.contains("video /a/clip.mov. To see or use it, add it to the project with import_media")
+        let style = prompt("Nestříhej mi rozloučení", PromptContext { style: true, ..std.Default.default<PromptContext>() }, project, reader)
+        assert style.starts_with("Nestříhej mi rozloučení\n\n[Nuzky] The user writes from the Your style page") && style.contains("change_style")
+        let thumbnail = PromptContext { thumbnail: true, playhead_us: .Some(0), ..std.Default.default<PromptContext>() }
+        let made = prompt("", thumbnail, project, reader)
+        assert made.starts_with("Make a 9:16 cover") && made.contains("export_thumbnail")
+        assert made.contains("wishes, which win over the steps: none") && made.contains("[Nuzky] Playhead: 00:00.00")
+        assert prompt("Hook: I QUIT SUGAR", thumbnail, project, reader).contains("wishes, which win over the steps: Hook: I QUIT SUGAR")
+        let covered = project.clone()
+        covered.thumbnails = [model<nz.model.Thumbnail>("{\"format\": \"cover_9x16\", \"timeUs\": 10620000, \"overlays\": [{\"assetId\": \"logo\", \"transform\": {\"x\": 0.0, \"y\": 0.0, \"scale\": 0.2, \"rotation\": 0.0, \"opacity\": 1.0}}]}")?]
+        assert prompt("", thumbnail, covered, reader).contains("[Nuzky] The project's cover_9x16 already uses the frame at 00:10.62 (10620000 µs)")
+        covered.assets = [model<nz.model.Asset>("{\"id\": \"logo\", \"kind\": \"image\", \"path\": \"/a/logo.png\", \"name\": \"logo.png\", \"durationUs\": 0, \"width\": 400, \"height\": 400, \"fps\": 0.0, \"hasAudio\": false}")?]
+        assert prompt("", thumbnail, covered, reader).contains("[Nuzky] The project's cover_9x16 has the images logo.png (logo) over it: keep them")
+    } }
+}
