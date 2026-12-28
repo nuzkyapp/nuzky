@@ -1156,8 +1156,8 @@ priv fn mark_view(e: nz.ui.Editor, m: Mark, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             let (up, down) = (most(top, v.top), least(bottom, v.bottom))
             u.put("band-box-${m.serial}", nz.ui.kit.Spot { x: v.left, y: up, w: v.right - v.left, h: most(0.0, down - up) }, nz.ui.kit.Lay { clip: true, dim: shown }) { mut u =>
                 let h = most(0.0, down - up)
-                u.paint(nz.ui.kit.Spot { x: left - v.left, y: 0.0, w: wide, h }, nz.ui.kit.Ink { a: 0.5, ..DARK }, nz.ui.kit.Mark { glass: true })
-                u.paint(nz.ui.kit.Spot { x: left - v.left, y: 0.0, w: wide, h }, color.fade(0.2), nz.ui.kit.Mark { glass: true })
+                // 20 % of the agent's colour over a half dark ground, in one coat, as each coat over a picture is only near.
+                u.paint(nz.ui.kit.Spot { x: left - v.left, y: 0.0, w: wide, h }, nz.ui.kit.Ink { a: 0.6, ..color.fade(1.0 / 3.0).over(DARK) }, nz.ui.kit.Mark { glass: true, under: 0.15 })
                 for at in [left - v.left, left - v.left + most(0.0, wide - 2.0)] {
                     u.paint(nz.ui.kit.Spot { x: at - 1.0, y: 0.0, w: 4.0, h }, DARK)
                     u.paint(nz.ui.kit.Spot { x: at, y: 0.0, w: 2.0, h }, color)

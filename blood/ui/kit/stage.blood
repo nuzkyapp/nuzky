@@ -480,7 +480,8 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         let new = Reach { at, view: reach.0, most: reach.1 }
         if mind.reaches.lookup(id.bits) != .Some(new) { again = true }
         if frame.sticks.contains(id) && new.most > new.at {
-            let stays = if mind.reaches.lookup(id.bits) is .Some(old) { old.most - old.at < AT_END } else { true }
+            let went_up = mind.reaches.lookup(id.bits) is .Some(old) && new.at < old.at - 0.5
+            let stays = if mind.reaches.lookup(id.bits) is .Some(old) { old.most - old.at < AT_END && !went_up } else { true }
             if stays { more.scrolls.push((id, new.most - new.at)); again = true }
         }
         ranges.insert(id.bits, new)
