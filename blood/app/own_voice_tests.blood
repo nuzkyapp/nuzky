@@ -1,0 +1,41 @@
+namespace nz.app.own_voice
+
+/// Where the sentence that agrees starts and ends in what was heard, a word every 0.4 s.
+priv fn hears(text: OwnVoiceText, spoken: str) -> Result<(i64, i64), nz.model.Error> {
+    let words: Vec<nz.model.speech.Word> = []
+    let parts = spoken.split(" ")
+    for i in 0..parts.len() {
+        let at = i.to_i64() * 400_000
+        words.push(nz.model.speech.Word { start_us: at, end_us: at + 300_000, text: parts[i].clone(), probability: 1.0 })
+    }
+    try said(text, words)
+}
+
+/// Whoever did not agree in the recording itself must never get a voice made of it. The sentences are drawn, so many draws are
+/// tried.
+@timeout(ms: 60000)
+test "only a recording of the whole text with its consent becomes a voice" {
+    provide { nz.app.Bench } {
+        let shown = OwnVoices.new()
+        defer OwnVoices.release(move shown)
+        assert nz.app.why_of(try shown.shown()).starts_with("TEXT_MISSING")
+        for _ in 0..20 {
+            let text = shown.text()
+            assert shown.shown()? == text
+            let whole = "${text.agrees} ${text.reads}"
+            assert hears(text, whole) is .Ok(at) && at.0 == 0
+            let first = hears(text, "Ehm ${std.text.replace(std.text.ascii_lower_str(whole), ",", "")}")
+            assert first is .Ok(at) && at.0 == 400_000
+            let misheard = hears(text, std.text.replace(whole, "this app", "the sap"))
+            assert misheard is .Ok(_)
+            let again = text.reads[0..std.num.min(text.reads.find(".") ?? text.reads.len(), text.reads.find("?") ?? text.reads.len()) + 1].clone()
+            assert hears(text, "$whole $again") is .Ok(_)
+            for other in [
+                std.text.replace(whole, "I agree", "I do not agree"), std.text.replace(whole, "I agree that this", "This"),
+                std.text.replace(whole, "my own voice.", "his own voice."), text.agrees.clone(), text.reads.clone(), "${text.agrees} ${text.agrees}",
+            ] {
+                if hears(text, other) is .Ok(_) { std.test.fail_msg(other) }
+            }
+        }
+    }
+}

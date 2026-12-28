@@ -1,0 +1,192 @@
+/// The voices to read with, by language, each heard before it is downloaded. It stands open until a voice was picked, then
+/// closes to the one picked. Voices this computer cannot run are not listed, with the reason in their place.
+namespace nz.ui.voice_picker
+
+pub struct State {
+    pub open: bool = false
+    language: str = ""
+    /// The voice whose language is shown.
+    of: str = ""
+}
+
+pub enum Msg {
+    Toggle
+    Language { name: str }
+    /// Opens on the voices of a language, for a text no picked voice speaks.
+    List { language: str }
+    /// The keyboard goes to a voice of the list.
+    Go { voice: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.VoicePicker(m)) }
+
+pub fn language(v: nz.app.read_aloud.VoiceInfo) -> str { let at = v.speaks.find(" (") catch { std.NotFound { .. } => v.speaks.len() }; "${v.speaks[0..at]}" }
+
+/// An accent such as US, where one is known.
+priv fn accent(v: nz.app.read_aloud.VoiceInfo) -> str {
+    let from = v.speaks.find("(") catch { std.NotFound { .. } => return "" }
+    let to = v.speaks.rfind(")") catch { std.NotFound { .. } => return "" }
+    if to > from { "${v.speaks[from + 1..to]}" } else { "" }
+}
+
+/// The language whose voices are shown.
+pub fn shown(e: nz.ui.Editor) -> str { if e.screens.voice_picker.language == "" { "English" } else { e.screens.voice_picker.language.clone() } }
+
+/// Whether it can be heard now: a voice of one's own says its sample itself, so it needs its model.
+priv fn hears(v: nz.app.read_aloud.VoiceInfo) -> bool { !v.own || v.download_mb == 0 }
+
+/// The panel opened: the list stands open until a voice is picked.
+pub fn opened(mut e: nz.ui.Editor) { e.screens.voice_picker.open = nz.ui.read_aloud.wanted(e).voice == ""; e.screens.voice_picker.of = ""; follow(mut e) }
+
+/// Another clip, or a voice picked elsewhere, may speak another language.
+pub fn follow(mut e: nz.ui.Editor) {
+    let voice = nz.ui.read_aloud.wanted(e).voice
+    if voice == "" {
+        if e.screens.voice_picker.of != "" { e.screens.voice_picker.open = true; e.screens.voice_picker.of = "" }
+        if e.screens.voice_picker.language == "" { if e.screens.read_aloud.voices is .Some(all) { if all.len() > 0 { let first = language(all[0]); e.screens.voice_picker.language = first } } }
+        return
+    }
+    if voice == e.screens.voice_picker.of { return }
+    if nz.ui.read_aloud.voice_info(e, voice) is .Some(v) { e.screens.voice_picker.language = language(v); e.screens.voice_picker.of = voice }
+}
+
+pub fn close(mut e: nz.ui.Editor) { e.screens.voice_picker.open = false; e.cmds.focus_next("voices-toggle") }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Toggle => e.screens.voice_picker.open = !e.screens.voice_picker.open
+        .Go { voice } => if voice != "" { e.cmds.focus("voice-$voice") }
+        .Language { name } => e.screens.voice_picker.language = name
+        .List { language: name } => {
+            e.screens.voice_picker.language = name.clone()
+            e.screens.voice_picker.open = true
+            if e.screens.read_aloud.voices is .Some(all) { for v in in_order(all, name) { e.cmds.focus("voice-${v.id}"); break } }
+        }
+    }
+}
+
+/// How much of a voice is here.
+priv fn there(v: nz.app.read_aloud.VoiceInfo) -> str { if v.download_mb == 0 { "Downloaded" } else { "${nz.ui.numbers.megabytes(v.download_mb.to_f64())} ${if v.started { "left" } else { "download" }}" } }
+
+/// The voices of a language as they are listed: the natural ones, the person's own and the light ones.
+priv fn in_order(all: Vec<nz.app.read_aloud.VoiceInfo>, name: str) -> Vec<nz.app.read_aloud.VoiceInfo> {
+    let out: Vec<nz.app.read_aloud.VoiceInfo> = []
+    for kind in 0..3u64 { for v in all { let own: u64 = if v.natural { 0 } else if v.own { 1 } else { 2 }; if language(v) == name && own == kind && !(v.natural && v.not_here is .Some(_)) { out.push(v.clone()) } } }
+    out
+}
+
+priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
+
+/// `picked` is the voice that reads now, empty while none is.
+pub fn picker(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, voices: Vec<nz.app.read_aloud.VoiceInfo>, picked: str) {
+    let voice = nz.ui.read_aloud.voice_info(e, picked)
+    let open = e.screens.voice_picker.open
+    u.row("voice-head", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { bottom: 6.0 }) { mut u =>
+        u.label("Voice", nz.ui.kit.Type { heading: true, ..SMALL })
+        u.space()
+        for v in voices { if nz.ui.voice_terms.plays(e, v) { u.press("voice-playing", "Stop ${v.name}", nz.ui.kit.Lay { w: .Hug, h: .Px(16.0) }, nz.ui.kit.Hit<nz.ui.Msg> {}, nz.ui.sound_preview.me(.Stop)) { mut u => u.label("Stop ${v.name}", nz.ui.kit.Type { weight: .Medium, ink: nz.ui.kit.ACCENT, ..SMALL }) } } }
+    }
+    if picked != "" || !open { now(e, mut u, voice, open) }
+    if open { u.col("voices", w: .Fill, pad: nz.ui.kit.Edges { top: if picked == "" { 0.0 } else { 8.0 } }) { mut u => list(e, mut u, voices, picked) }; return }
+    let .Some(v) = voice else { return }
+    if v.not_here is .Some(why) { u.col("voice-not-here", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => nz.ui.microphone.warning(mut u, "why", "$why Pick another voice.", nz.ui.kit.MUTED, nz.ui.icons.INFO) } }
+    if v.caution is .Some(text) { u.col("voice-caution", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label(text, nz.ui.kit.Type { fit: .Wrap, ..SMALL }) } }
+    if v.own { u.col("voice-own", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label("Where you publish it, say that a computer made the voice.", nz.ui.kit.Type { ink: nz.ui.kit.FG, fit: .Wrap, ..SMALL }) } }
+    if v.terms is .Some(t) && v.download_mb == 0 {
+        u.col("voice-duty", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+            u.label(t.duty, nz.ui.kit.Type { ink: nz.ui.kit.FG, fit: .Wrap, ..SMALL })
+            u.press("voice-licence", "Licence", nz.ui.kit.Lay { w: .Hug, h: .Px(16.0) }, nz.ui.kit.Hit<nz.ui.Msg> {}, nz.ui.read_aloud.me(.Licence { inside: false })) { mut u => u.label("Licence", nz.ui.kit.Type { weight: .Medium, ink: nz.ui.kit.ACCENT, ..SMALL }) }
+        }
+    }
+}
+
+/// The voice that reads now, which opens and closes the list.
+priv fn now(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, voice: Option<nz.app.read_aloud.VoiceInfo>, open: bool) {
+    let heard = voice is .Some(v) && hears(v)
+    u.row("voice-now", w: .Fill, h: .Px(36.0), gap: 4.0, align: .Center, radius: 8.0, fill: nz.ui.kit.white(0.09), line: nz.ui.kit.white(0.06), shine: nz.ui.kit.white(0.06), pad: nz.ui.kit.Edges { left: 2.0 }) { mut u =>
+        if heard { if voice is .Some(v) { nz.ui.voice_terms.sample(e, mut u, "voice-sample", v) } }
+        let name: str = if voice is .Some(v) { v.name.clone() } else { "A voice this Nuzky does not have" }
+        let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = if open { [nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.Toggle))] } else { [] }
+        u.press("voices-toggle", name, nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 8.0, align: .Center, radius: 8.0, pad: nz.ui.kit.Edges { left: if heard { 4.0 } else { 10.0 }, right: 10.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" }, ring: -2.0, keys: move keys }, me(.Toggle)) { mut u =>
+            u.label(name, weight: .Medium, line: 19.5)
+            if voice is .Some(v) {
+                let about: Vec<str> = [v.sounds.clone(), language(v)]
+                if !v.own { about.push(if v.natural { "natural" } else { "light" }) }
+                about.retain { t => t != "" }
+                u.label(std.text.join(about, ", "), size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+            } else { u.space() }
+            u.icon(if open { nz.ui.icons.CHEVRON_UP } else { nz.ui.icons.CHEVRON_DOWN }, size: 14.0, ink: nz.ui.kit.MUTED)
+        }
+    }
+}
+
+priv fn list(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, voices: Vec<nz.app.read_aloud.VoiceInfo>, picked: str) {
+    let languages: Vec<str> = []
+    for v in voices { let l = language(v); if !languages.contains(l) { languages.push(l) } }
+    let name = shown(e)
+    u.segments("voice-language", "Language", name, [nz.ui.kit.opt(l, l) for l in languages]) { id => me(.Language { name: id.clone() }) }
+    let all = in_order(voices, name)
+    let refused: Option<str> = .None
+    for v in voices { if v.natural && language(v) == name && refused is .None { refused = v.not_here.clone() } }
+    let (natural, own, light): (Vec<nz.app.read_aloud.VoiceInfo>, Vec<nz.app.read_aloud.VoiceInfo>, Vec<nz.app.read_aloud.VoiceInfo>) = ([], [], [])
+    for v in all { if v.natural { natural.push(v.clone()) } else if v.own { own.push(v.clone()) } else { light.push(v.clone()) } }
+    let body = nz.ui.kit.Type { fit: .Wrap, ..SMALL }
+    if refused is .Some(why) { kind(mut u, "natural", "Natural voices", "") ; u.label(why, body) }
+    else if natural.len() > 0 {
+        kind(mut u, "natural", "Natural voices", there(natural[0]))
+        let one = if natural[0].download_mb > 0 && !natural[0].started { "One download brings all ${natural.len()}. " } else { "" }
+        u.label("They sound like a person and work on this Mac. $one${nz.ui.voice_terms.needs_of(natural[0])}", body)
+        rows(e, mut u, "natural-rows", natural, all, picked, false)
+    }
+    if name == "English" && e.screens.own_voice.setup is .Some(x) {
+        kind(mut u, "own", "Your own voice", if x.not_here is .None && x.download_mb > 0 { "${nz.ui.numbers.megabytes(x.download_mb.to_f64())} download" } else { "" })
+        if x.not_here is .Some(why) { u.label(why, body) } else {
+            u.label("A computer voice that sounds like you, from half a minute of reading into the microphone.", body)
+            u.shape("own-gap", w: .Fill, h: .Px(8.0))
+            u.button("own-voice-open", if own.len() > 0 { "Make another…" } else { "Make your own voice…" }, nz.ui.own_voice.me(.Open), h: 28.0, size: 12.0, side: .Some(10.0), icon: .Some(nz.ui.icons.MIC), icon_size: 13.0)
+            rows(e, mut u, "own-rows", own, all, picked, false)
+        }
+    }
+    if light.len() > 0 {
+        kind(mut u, "light", "Light voices", "")
+        u.label("They sound more like a computer${if light.any({ v => v.caution is .Some(_) }) { " and get some words wrong" } else { "" }}, but work on any computer.", body)
+        rows(e, mut u, "light-rows", light, all, picked, true)
+    }
+}
+
+priv fn kind(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, title: str, aside: str) {
+    u.row("$key-head", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 10.0, bottom: 2.0 }) { mut u =>
+        u.label(title, size: 12.0, line: 18.0, weight: .Semibold, heading: true)
+        u.space()
+        if aside != "" { u.label(aside, size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true) }
+    }
+}
+
+/// Up and Down go from voice to voice; Space plays the one with the keyboard, and Enter picks it.
+priv fn rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, some: Vec<nz.app.read_aloud.VoiceInfo>, all: Vec<nz.app.read_aloud.VoiceInfo>, picked: str, size: bool) {
+    if some.is_empty() { return }
+    u.col(key, w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+        for v in some {
+            let on = v.id == picked
+            let id = v.id.clone()
+            u.row("voice-row-$id", w: .Fill, h: .Px(32.0), align: .Center, radius: 8.0, fill: if on { nz.ui.kit.ACCENT.fade(0.18) } else { nz.ui.kit.white(if u.is_over("voice-row-$id") { 0.05 } else { 0.0 }) }) { mut u =>
+                if hears(v) { nz.ui.voice_terms.sample(e, mut u, "sample-$id", v) } else { u.shape("", w: .Px(28.0), h: .Px(1.0)) }
+                let (before, after): (str, str) = ("", "")
+                for i in 0..all.len() { if all[i].id == id { if i > 0 { before = all[i - 1].id.clone() }; if i + 1 < all.len() { after = all[i + 1].id.clone() } } }
+                let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
+                if hears(v) { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Space, nz.ui.read_aloud.me(.Sample { voice: id.clone() }))) }
+                if picked != "" { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.Toggle))) }
+                keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Go { voice: before })))
+                keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Go { voice: after })))
+                u.press("voice-$id", v.name, nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 4.0, right: 6.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), ring: -2.0, keys: move keys }, nz.ui.read_aloud.me(.Pick { voice: id.clone() })) { mut u =>
+                    u.label(v.name, weight: .Medium, line: 19.5)
+                    let about: Vec<str> = [v.sounds.clone(), accent(v)]
+                    about.retain { t => t != "" }
+                    u.label(std.text.join(about, ", "), size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+                    if size { u.label(there(v), size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, tabular: true) }
+                    if on { u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.ACCENT) }
+                }
+            }
+        }
+    }
+}

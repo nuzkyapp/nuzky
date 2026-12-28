@@ -140,7 +140,7 @@ fn follow(mut e: nz.ui.Editor) {
     let found: Option<nz.model.Clip> = if e.project() is .Some(p) { if p.clip(id) is .Some(c) { .Some(c.to_owned()) } else { .None } } else { .None }
     let .Some(c) = found else { return }
     let read = if e.project() is .Some(p) { p.clip_asset(c) is .Some(a) && a.speech is .Some(_) } else { false }
-    if read { nz.ui.inspector.speech.follow(mut e) }
+    if read { nz.ui.inspector.speech.follow(mut e, id) }
     nz.ui.inspector.beats.follow(mut e, c)
     nz.ui.inspector.color.follow(mut e, c)
     nz.ui.inspector.audio.follow(mut e, c)

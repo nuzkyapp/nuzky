@@ -30,6 +30,9 @@ enum Cmd<M> {
     Retract { tag: str }
     Show { key: str }
     Scroll { key: str, y: f32 }
+    ScrollPart { key: str, part: f32 }
+    FocusNext { key: str }
+    Quieten
     Enter { name: str }
     Copy { text: str }
     CloseMenu
@@ -53,6 +56,13 @@ pub fn Cmds.retract<M>(mut c: Cmds<M>, tag: str) { c.items.push(.Retract { tag: 
 pub fn Cmds.show<M>(mut c: Cmds<M>, key: str) { c.items.push(.Show { key: key.clone() }) }
 /// Scrolls the `Ui.scroll` with this key so that `y` of what is in it is at its top; 0 is its start.
 pub fn Cmds.scroll<M>(mut c: Cmds<M>, key: str, y: f32) { c.items.push(.Scroll { key: key.clone(), y }) }
+/// Scrolls the `Ui.scroll` with this key by a part of what of it is in view, up when below 0.
+pub fn Cmds.scroll_part<M>(mut c: Cmds<M>, key: str, part: f32) { c.items.push(.ScrollPart { key: key.clone(), part }) }
+/// Puts the keyboard on the control `key` if the one that had it is gone with the next frame, for what takes the place of a
+/// button that was pressed with the keyboard. The pointer needs none.
+pub fn Cmds.focus_next<M>(mut c: Cmds<M>, key: str) { c.items.push(.FocusNext { key: key.clone() }) }
+/// Takes away the toasts that would go by themselves, before something they would cover.
+pub fn Cmds.quieten<M>(mut c: Cmds<M>) { c.items.push(.Quieten) }
 /// Brings the keyboard to the first control in the container that `Ui.called` named so, once it is there.
 pub fn Cmds.enter<M>(mut c: Cmds<M>, name: str) { c.items.push(.Enter { name: name.clone() }) }
 /// Puts a text on the clipboard.
@@ -106,6 +116,9 @@ struct More<M> {
     fresh_until: u64 = 0
     scrolls: Vec<(ui.Id, f32)> = []
     rolls: Vec<(str, f32)> = []
+    parts: Vec<(str, f32)> = []
+    next: Option<str> = .None
+    next_tries: u64 = 0
     enter: Option<str> = .None
     cell: Option<(ui.Id, u64)> = .None
     pointed: Option<(ui.Id, Option<M>)> = .None
@@ -311,6 +324,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     mind.h = vp.h
     let was = mind.focus
     let focus = scene.focused()
+    if mind.captured != frame.captures { mind.captured = frame.captures; again = true }
     let typing = false
     for f in frame.fields { if f.id == focus { typing = true } }
     if typing != mind.typing { again = true }
@@ -395,6 +409,13 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
             if more.tries > 8 { more.want_key = .None }
         }
     }
+    if more.next is .Some(key) {
+        let there = false
+        for s in frame.stops { if s.id == focus { there = true } }
+        more.next_tries += 1
+        if !there { if more.keyboard { more.want_key = .Some(key.clone()); more.tries = 0 }; more.next = .None } else if more.next_tries > 3 { more.next = .None }
+        again = true
+    }
     if more.cell is .Some((grid, to)) {
         let best: Option<(u64, ui.Id)> = .None
         for (g, at, id) in frame.cells { if g == grid { let far = if at > to { at - to } else { to - at }; let nearer = if best is .Some(b) { far < b.0 } else { true }; if nearer { best = .Some((far, id)) } } }
@@ -424,6 +445,8 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     for (key, y) in move rolls {
         for (name, id) in frame.named { if name == key { let at = scene.scroll_of(id); more.scrolls.push((id, y - at)) } }
     }
+    let parts = std.mem.take(mut more.parts)
+    for (key, part) in move parts { for (name, id) in frame.named { if name == key { more.scrolls.push((id, reach_of(scene, id).0 * part)) } } }
     let moved = std.mem.take(mut more.scrolls)
     for (id, dy) in moved { if scroll(mut scene, frame, id, dy, now) { again = true } }
     let wanted = std.mem.replace(mut more.show, .None)
@@ -438,6 +461,10 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         let at = scene.scroll_of(id)
         let new = Reach { at, view: reach.0, most: reach.1 }
         if mind.reaches.lookup(id.bits) != .Some(new) { again = true }
+        if frame.sticks.contains(id) && new.most > new.at {
+            let stays = if mind.reaches.lookup(id.bits) is .Some(old) { old.most - old.at < AT_END } else { true }
+            if stays { more.scrolls.push((id, new.most - new.at)); again = true }
+        }
         ranges.insert(id.bits, new)
     }
     mind.reaches = move ranges
@@ -778,6 +805,13 @@ fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now
         .Show { key } => g.more[0].show = .Some(move key)
         .Enter { name } => { g.more[0].enter = .Some(move name); g.more[0].tries = 0 }
         .Scroll { key, y } => g.more[0].rolls.push((move key, y))
+        .ScrollPart { key, part } => g.more[0].parts.push((move key, part))
+        .FocusNext { key } => { g.more[0].next = .Some(move key); g.more[0].next_tries = 0 }
+        .Quieten => {
+            let gone: Vec<u64> = []
+            for t in g.minds[0].toasts { if t.left_ns is .Some(_) { gone.push(t.id) } }
+            for id in gone { drop_toast(mut g.minds[0].toasts, id) }
+        }
         .Unfocus => g.more[0].unfocus = true
         .CloseMenu => g.minds[0].menu = .None
         .OpenMenu { menu } => g.own(.OpenMenu { menu }, now)

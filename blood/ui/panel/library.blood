@@ -12,7 +12,7 @@ pub struct State {
 
 pub enum Msg { Close, Used { on: bool }, Foot { h: f32 } }
 
-priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelLibrary(m)) }
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelLibrary(m)) }
 
 /// Work this short a time ago keeps the library open when the AI panel docks, such as Translate in Captions, which opens the
 /// panel.

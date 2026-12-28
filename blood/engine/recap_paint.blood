@@ -1,0 +1,603 @@
+namespace nz.engine.recap
+
+/// What Reels and TikTok leave free on a 1080 × 1920 video (`Canvas.safe_area`): everything that says something stays inside.
+priv const LEFT: f32 = 60.0
+priv const RIGHT: f32 = 900.0
+priv const BAR_W: f32 = 840.0
+/// The bar while the recording races, and the caption's last line above it.
+priv const BAR_Y: f32 = 1240.0
+priv const BAR_H: f32 = 40.0
+priv const CAPTION_BOTTOM: f32 = 1060.0
+/// The speed and the length sit on this baseline above the bar's top, clear of its playhead.
+priv const LABEL_ABOVE: f32 = 42.0
+priv const CAPTION_SIZE: f32 = 62.0
+
+/// Behind everything, and the dark seam where a cut snapped shut.
+priv const GRAPHITE: str = "#0c0c0e"
+priv const FG: str = "#f2f2f5"
+priv const LABEL: str = "#d1d1d6"
+priv const MUTED: str = "#a1a1a9"
+priv const RED: str = "#ff453a"
+priv const WHITE: str = "#ffffff"
+/// The bar not played yet; the played part is `FG`.
+priv const AHEAD: str = "#ffffff6b"
+/// Behind the playhead, so it holds on bright footage.
+priv const SHADE: str = "#0000008c"
+/// Fill of a struck caption word and of words not said yet; over the black outline they show as #9e9e9e and #bfbfbf.
+priv const STRUCK: str = "#ffffff9e"
+priv const UPCOMING: str = "#ffffffbf"
+
+/// Where the baseline sits below the top of a line of Inter, as a share of the font size.
+priv const BASELINE: f32 = 0.963
+/// A caption page holds at most this many characters, about two lines, and ends at a pause this long.
+priv const PAGE_CHARS: u64 = 34
+priv const SENTENCE_GAP_US: i64 = 600_000
+/// A page stays at least this long in the recap, so it can be read even when the recording races.
+priv const PAGE_MIN_US: i64 = 500_000
+/// Above this speed the recording shows ten pictures a second, a time-lapse, instead of thirty.
+priv const SAMPLED_SPEED: f64 = 8.0
+/// The new length has grown to its size this far into the landing, where its hit sounds.
+priv const LAND_HIT_US: i64 = 860_000
+/// What is written over the picture fades this fast where it goes.
+priv const TEXT_OUT_US: i64 = 200_000
+/// The finished cut shows its bar this long, then the bar fades.
+priv const AFTER_BAR_US: i64 = 2_000_000
+priv const FADE_US: i64 = 400_000
+/// The finished cut's thin bar, where its texts leave the place free.
+priv const AFTER_BAR_Y: f32 = 1352.0
+priv const AFTER_BAR_H: f32 = 14.0
+priv const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+
+/// The recording as the recap plays it fast: the main track as it was, without the person cut out, the eyes turned, the
+/// camera steadied, the overlays or the text, which the recap draws itself.
+priv fn recording(before: nz.model.Project) -> nz.model.Project {
+    let recording = before.clone()
+    recording.tracks.retain({ track => track.id == nz.model.edit.MAIN_TRACK })
+    for track in mut recording.tracks {
+        for clip in mut track.clips {
+            clip.edit_media { mut m =>
+                m.cutout = std.Default.default()
+                m.background = .None
+                m.eye_contact = false
+                m.stabilize = std.Default.default()
+                m.enhance = false
+                m.chroma_key = std.Default.default()
+            }
+        }
+    }
+    recording
+}
+
+/// The size a canvas is drawn at, whole inside the recap.
+priv fn fit(canvas: nz.model.Canvas) -> (u32, u32) {
+    let k = std.f32.min(WIDTH.to_f32() / std.num.max(canvas.width, 1).to_f32(), HEIGHT.to_f32() / std.num.max(canvas.height, 1).to_f32())
+    (even(canvas.width, k), even(canvas.height, k))
+}
+
+priv fn even(side: u32, k: f32) -> u32 { (std.f32.max(std.f32.round(side.to_f32() * k / 2.0), 1.0) * 2.0).to_u32() }
+
+priv fn speed_text(speed: f64) -> str {
+    if speed >= 9.95 { return "${std.text.fmt_f64_fixed_ties_even(speed, 0)}×" }
+    "${std.text.fmt_f64_fixed_ties_even(speed, 1)}×".replace(".0×", "×")
+}
+
+/// Words of the transcript in pages of a caption each, as ranges of word indices.
+priv fn pages(words: [RecapWord]) -> Vec<(u64, u64)> {
+    let pages: Vec<(u64, u64)> = []
+    let (start, chars): (u64, u64) = (0, 0)
+    for i in 0..words.len() {
+        let n = std.text.char_count(words[i].text)
+        if i > start && (chars + 1 + n > PAGE_CHARS || words[i].start_us - words[i - 1].end_us >= SENTENCE_GAP_US) {
+            pages.push((start, i))
+            start = i
+            chars = 0
+        }
+        chars += if chars == 0 { n } else { n + 1 }
+    }
+    if start < words.len() { pages.push((start, words.len())) }
+    pages
+}
+
+/// Words of these widths in lines at most `max` wide, as ranges. Two lines break where they come out most even, so no word is
+/// left alone on the second.
+priv fn lines(widths: [f32], gap: f32, max: f32) -> Vec<(u64, u64)> {
+    let n = widths.len()
+    if spread(widths, 0, n, gap) <= max { return [(0, n)] }
+    let best: Option<(u64, f32)> = .None
+    for k in 1..n {
+        let longer = std.f32.max(spread(widths, 0, k, gap), spread(widths, k, n, gap))
+        if longer > max { continue }
+        if best is .Some(b) && b.1 <= longer { continue }
+        best = .Some((k, longer))
+    }
+    if best is .Some(at) { return [(0, at.0), (at.0, n)] }
+    let lines: Vec<(u64, u64)> = []
+    for i in 0..n {
+        let last = lines.len()
+        if last > 0 && spread(widths, lines[last - 1].0, i + 1, gap) <= max { lines[last - 1].1 = i + 1 } else { lines.push((i, i + 1)) }
+    }
+    lines
+}
+
+priv fn spread(widths: [f32], from_: u64, to: u64, gap: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in from_..to { sum += widths[i] }
+    sum + gap * (to - from_).saturating_sub(1).to_f32()
+}
+
+priv fn style(size: f32, color: str, bold: bool, stroke: f32) -> nz.model.TextStyle {
+    nz.model.TextStyle {
+        font_family: .None, font_size: size, color: color.clone(), bold, font_weight: .None, stroke_width: stroke, background: .None, max_width: .None,
+        highlight: .None, keywords: .None, shadow: .None, letter_case: std.Default.default(), align: .Center, max_lines: .None,
+    }
+}
+
+priv fn layer(image: nz.engine.pictures.Shown, x: f32, y: f32, w: f32, h: f32) -> nz.engine.gpu.Layer {
+    let layer = nz.engine.render.solid(.Some(image), 0, 0)
+    layer.corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+    layer
+}
+
+/// A rendered piece of text: its image, the size it is drawn at, and the padding around its glyphs.
+@derive(Copy) priv struct Text { image: nz.engine.pictures.Shown, w: f32, h: f32, pad: f32, size: f32 }
+
+/// Width of the glyphs alone.
+priv fn ink(t: Text) -> f32 { t.w - 2.0 * t.pad }
+
+/// Drawn with the start of its glyphs at `x` and its baseline at `baseline`.
+priv fn placed(t: Text, x: f32, baseline: f32) -> nz.engine.gpu.Layer { scaled(t, x, baseline, 1.0) }
+
+/// Drawn `scale` times its size, as the landing grows the new length.
+priv fn scaled(t: Text, x: f32, baseline: f32, scale: f32) -> nz.engine.gpu.Layer {
+    layer(t.image, x - t.pad * scale, baseline - (BASELINE * t.size + t.pad) * scale, t.w * scale, t.h * scale)
+}
+
+/// Adds `more` to the draws at a share of their opacity.
+priv fn add_faded(mut draws: Vec<nz.engine.gpu.Layer>, move more: Vec<nz.engine.gpu.Layer>, opacity: f32) {
+    for one in move more {
+        let layer = one
+        layer.opacity *= opacity
+        draws.push(layer)
+    }
+}
+
+/// The top and bottom in the recap of each text the finished cut shows while its bar does.
+priv fn texts_beside_bar(after: nz.model.Project, mut texts: nz.text.TextRenderer) -> Vec<(f32, f32)> needs { nz.engine.render.Placing } {
+    let (w, h) = fit(after.canvas)
+    let (k, top) = (w.to_f32() / std.num.max(after.canvas.width, 1).to_f32(), (HEIGHT.to_f32() - h.to_f32()) / 2.0)
+    let out: Vec<(f32, f32)> = []
+    for track in after.tracks {
+        for clip in track.clips {
+            let end = std.num.min(clip.end_us(), AFTER_BAR_US + FADE_US)
+            if !(clip.content is .Text(_)) || clip.start_us >= end { continue }
+            for bounds in nz.engine.render.layer_bounds(after, (clip.start_us + end) / 2, mut texts) {
+                if bounds.clip_id != clip.id { continue }
+                let (low, high): (f32, f32) = (std.f32.MAX, std.f32.MIN)
+                for corner in bounds.shown {
+                    low = std.f32.min(low, top + corner[1] * k)
+                    high = std.f32.max(high, top + corner[1] * k)
+                }
+                out.push((low, high))
+            }
+        }
+    }
+    out
+}
+
+/// Where the finished cut's bar and the length over it touch none of `texts`: in their own place, else as near under it or
+/// over it as the safe area lets them, else in their own place all the same.
+priv fn clear_of(texts: [(f32, f32)]) -> f32 {
+    let own = AFTER_BAR_Y.to_i32()
+    for y in own..=1396i32 { if is_free(texts, y.to_f32()) { return y.to_f32() } }
+    for back in 1..=own - 340 { if is_free(texts, (own - back).to_f32()) { return (own - back).to_f32() } }
+    AFTER_BAR_Y
+}
+
+priv fn is_free(texts: [(f32, f32)], y: f32) -> bool {
+    for text in texts { if !(text.1 < y - 90.0 || text.0 > y + 44.0) { return false } }
+    true
+}
+
+/// What a picture of the recap is taken from.
+@derive(Copy, Eq) priv enum Shot { Recording, Cut, BareCut }
+
+/// A text in its style, one of a row.
+priv struct Lettered { text: str, style: nz.model.TextStyle }
+
+linear struct Painter {
+    renderer: nz.engine.render.Renderer
+    /// What the recap draws itself: texts, plain colours and the pictures of the recording and the cut.
+    pictures: nz.engine.pictures.Pictures
+    /// Texts and colours by what they were made of.
+    texts: Map<u64, nz.engine.pictures.Shown> = std.Map.new<u64, nz.engine.pictures.Shown>()
+    colors: Map<str, nz.engine.pictures.Shown> = std.Map.new<str, nz.engine.pictures.Shown>()
+    recording: nz.model.Project
+    sections: [i64; 5]
+    totals: RecapTotals
+    race: Race
+    pages: Vec<(u64, u64)>
+    /// The caption page on screen and when it came up.
+    shown: Option<(u64, i64)> = .None
+    /// The finished cut without its texts, under the end card's own.
+    bare: nz.model.Project
+    /// Where the finished cut's bar goes, clear of its texts.
+    after_bar_y: f32
+    /// The last picture drawn: what of, at which time, and its pixels.
+    last: Option<(Shot, i64, nz.engine.pictures.Shown)> = .None
+}
+
+fn Painter.new(recap: Recap, cache_dir: str, sections: [i64; 5]) -> Painter needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let renderer = nz.engine.render.Renderer.new()?
+    renderer.use_mattes(cache_dir, .Fail)
+    renderer.wait_for_effects()
+    let after_bar_y = clear_of(texts_beside_bar(recap.after, mut renderer.texts))
+    Painter {
+        renderer: move renderer, pictures: nz.engine.pictures.Pictures.new(), recording: recording(recap.before), sections, totals: recap.totals(),
+        race: race_of(recap), pages: pages(recap.words), bare: nz.engine.thumbnail.picture(recap.after), after_bar_y,
+    }
+}
+
+fn Painter.close(move p: Painter) needs { nz.engine.render.Rendering } {
+    let Painter { renderer, pictures, .. } = move p
+    nz.engine.pictures.Pictures.close(move pictures)
+    nz.engine.render.Renderer.close(move renderer)
+}
+
+/// The recap's frame at `t`.
+fn Painter.frame(mut p: Painter, recap: Recap, t: i64, cancel: std.sync.Atomic<bool>) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let (hook, fast, landing, sample) = (p.sections[0], p.sections[1], p.sections[2], p.sections[3])
+    let draws: Vec<nz.engine.gpu.Layer> = []
+    if t < hook {
+        p.opening(mut draws, recap, t, cancel)?
+    } else if t < hook + fast {
+        p.racing(mut draws, recap, t, t - hook, cancel)?
+    } else if t < hook + fast + landing {
+        p.landing(mut draws, recap, t - hook - fast, cancel)?
+    } else if t < hook + fast + landing + sample {
+        p.finished(mut draws, recap, t - hook - fast - landing, cancel)?
+    } else {
+        p.end_card(mut draws, recap, t - hook - fast - landing - sample, cancel)?
+    }
+    let used: Set<u64> = std.Set.new<u64>()
+    for one in draws { if one.image is .Some(image) { used.insert(image.id) } }
+    if p.last is .Some(last) { used.insert(last.2.id) }
+    let layers: Vec<nz.engine.gpu.Draw> = []
+    for one in move draws { layers.push(.Layer(one)) }
+    let frame = p.renderer.gpu.render(WIDTH, HEIGHT, nz.model.parse_color(GRAPHITE), layers, p.pictures)?
+    p.texts.retain({ _, image => used.contains(image.id) })
+    p.colors.retain({ _, image => used.contains(image.id) })
+    p.pictures.retain({ id => used.contains(id) })
+    frame
+}
+
+priv fn Painter.text(mut p: Painter, text: str, style: nz.model.TextStyle) -> Text needs { nz.text.Type } {
+    let drawn = p.renderer.texts.render(text, style, 1.0, 4.0 * WIDTH.to_f32())
+    let known = p.texts.lookup(drawn.id)
+    let image = if known is .Some(shown) { shown } else {
+        let made = if p.renderer.texts.picture(drawn) is .Some(it) { nz.gpu.Image { width: it.width, height: it.height, data: it.data.clone() } } else { nz.gpu.Image { width: 1, height: 1, data: [0, 0, 0, 0] } }
+        p.pictures.keep(nz.engine.pictures.Held.new(made, .Sdr))
+    }
+    p.texts.insert(drawn.id, image)
+    Text { image, w: drawn.width.to_f32() / drawn.scale, h: drawn.height.to_f32() / drawn.scale, pad: std.f32.ceil(style.stroke_width) + 2.0, size: style.font_size }
+}
+
+/// A box of `color`, its corners rounded by `radius` pixels.
+priv fn Painter.rect(mut p: Painter, x: f32, y: f32, w: f32, h: f32, color: str, radius: f32) -> nz.engine.gpu.Layer {
+    let known = p.colors.lookup(color)
+    let pixel = if known is .Some(shown) { shown } else {
+        let c = nz.model.parse_color(color)
+        let data = [std.f32.round(c[0] * 255.0).to_u8(), std.f32.round(c[1] * 255.0).to_u8(), std.f32.round(c[2] * 255.0).to_u8(), std.f32.round(c[3] * 255.0).to_u8()]
+        p.pictures.keep(nz.engine.pictures.Held.new(.{ width: 1, height: 1, data: data.to_vec() }, .Sdr))
+    }
+    p.colors.insert(color.clone(), pixel)
+    let rect = layer(pixel, x, y, w, h)
+    if radius > 0.0 { rect.mask = .Some(nz.engine.gpu.Mask.plain(WHOLE, std.f32.min(2.0 * radius / std.f32.min(w, h), 1.0))) }
+    rect
+}
+
+/// The edge of a box drawn `width` pixels wide around it and nothing inside, as the length a bar had.
+priv fn Painter.outline(mut p: Painter, x: f32, y: f32, w: f32, h: f32, width: f32, color: str) -> nz.engine.gpu.Layer {
+    let inside = p.rect(x + width, y + width, w - 2.0 * width, h - 2.0 * width, "#00000000", 0.0)
+    inside.mask = .Some(nz.engine.gpu.Mask { border: width, border_color: nz.model.parse_color(color), ..nz.engine.gpu.Mask.plain(WHOLE, 1.0) })
+    inside
+}
+
+/// A band of soft shadow across the whole width from `top` to `bottom`, from nothing at its edges to 70 % in its middle, so
+/// what is written over the picture reads on bright footage.
+priv fn Painter.scrim(mut p: Painter, top: f32, bottom: f32, opacity: f32) -> nz.engine.gpu.Layer {
+    let data: Vec<u8> = []
+    for i in 0..32u64 {
+        let s = std.f32.sin(std.f32.PI * i.to_f32() / 31.0)
+        for v in [0u8, 0, 0, std.f32.round(s * s * 0.7 * opacity * 255.0).to_u8()] { data.push(v) }
+    }
+    let image = p.pictures.keep(nz.engine.pictures.Held.new(.{ width: 1, height: 32, data }, .Sdr))
+    layer(image, 0.0, top, WIDTH.to_f32(), bottom - top)
+}
+
+/// Pieces of text in a row on one baseline from `x`, `gap` pixels apart.
+priv fn Painter.row(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, x: f32, baseline: f32, pieces: [Lettered], gap: f32) needs { nz.text.Type } {
+    let at = x
+    for i in 0..pieces.len() {
+        let piece = p.text(pieces[i].text, pieces[i].style)
+        if i > 0 { at += gap }
+        draws.push(placed(piece, at, baseline))
+        at += ink(piece)
+    }
+}
+
+/// `text` with a red line through it, its glyphs ending at `right`.
+priv fn Painter.struck(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, text: str, size: f32, right: f32, baseline: f32) needs { nz.text.Type } {
+    let shown = p.text(text, style(size, MUTED, true, 0.0))
+    let x = right - ink(shown)
+    draws.push(placed(shown, x, baseline))
+    draws.push(p.rect(x - 4.0, baseline - 0.33 * size - 2.0, ink(shown) + 8.0, 4.0, RED, 2.0))
+}
+
+/// What the cuts removed, as pieces of a row: the counts with a transcript, else the number of cuts.
+priv fn stats(totals: RecapTotals, cuts: u64, size: f32) -> Vec<Lettered> {
+    let pieces: Vec<Lettered> = []
+    let counts: [(Option<u64>, str, str); 3] = [(totals.words, "word", "words"), (totals.retakes, "retake", "retakes"), (totals.pauses, "pause", "pauses")]
+    for (counted, one, many) in counts {
+        let n = counted ?? 0
+        if n == 0 { continue }
+        if !pieces.is_empty() { pieces.push(Lettered { text: "·", style: style(size, LABEL, false, 0.0) }) }
+        pieces.push(Lettered { text: "$n", style: style(size, FG, true, 0.0) })
+        pieces.push(Lettered { text: if n == 1 { one.clone() } else { many.clone() }, style: style(size, LABEL, false, 0.0) })
+    }
+    if pieces.is_empty() {
+        pieces.push(Lettered { text: "$cuts", style: style(size, FG, true, 0.0) })
+        pieces.push(Lettered { text: if cuts == 1 { "cut" } else { "cuts" }, style: style(size, LABEL, false, 0.0) })
+    }
+    pieces
+}
+
+/// The recording or the finished cut at `time`, fitted into the recap. `back` steps it back into a dim card, as a cut plays;
+/// `zoom` pushes it in.
+priv fn Painter.picture(
+    mut p: Painter, recap: Recap, shot: Shot, time: i64, back: f32, zoom: f32, exposure: f32, cancel: std.sync.Atomic<bool>,
+) -> nz.engine.gpu.Layer needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let canvas = match shot { .Recording => p.recording.canvas.clone(), .Cut => recap.after.canvas.clone(), .BareCut => p.bare.canvas.clone() }
+    let (w, h) = fit(canvas)
+    let known: Option<nz.engine.pictures.Shown> = if p.last is .Some(last) && last.0 == shot && last.1 == time { .Some(last.2) } else { .None }
+    let image = if known is .Some(shown) { shown } else {
+        let data = match shot {
+            .Recording => p.renderer.render_until(p.recording, time, w, h, .Exact, false, cancel)?
+            .Cut => p.renderer.render_until(recap.after, time, w, h, .Exact, true, cancel)?
+            .BareCut => p.renderer.render_until(p.bare, time, w, h, .Exact, true, cancel)?
+        }
+        p.pictures.keep(nz.engine.pictures.Held.new(.{ width: w, height: h, data }, .Sdr))
+    }
+    p.last = .Some((shot, time, image))
+    let k = zoom * (1.0 - 0.1 * back)
+    let (dw, dh) = (w.to_f32() * k, h.to_f32() * k)
+    let picture = layer(image, (WIDTH.to_f32() - dw) / 2.0, (HEIGHT.to_f32() - dh) / 2.0, dw, dh)
+    picture.adjust = nz.model.Adjust { exposure: exposure - 0.8 * back, saturation: -0.4 * back }
+    if back > 0.0 { picture.mask = .Some(nz.engine.gpu.Mask.plain(WHOLE, std.f32.min(56.0 * back / (std.f32.min(dw, dh) / 2.0), 1.0))) }
+    picture
+}
+
+/// The recording's first picture under the whole bar, drawn left to right, its cuts popping in red.
+priv fn Painter.opening(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, recap: Recap, t: i64, cancel: std.sync.Atomic<bool>) needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    draws.push(p.picture(recap, .Recording, 0, 0.0, 1.0, -0.3, cancel)?)
+    draws.push(p.scrim(860.0, 1480.0, 1.0))
+    // A third of the bar is there from the first frame, which a platform may show as the video's picture.
+    let drawn = lerp(0.35, 1.0, ease_out(share(t, 450_000)))
+    let n = p.race.pieces.len()
+    let stagger = std.num.min(300_000 / std.num.max(n.to_i64(), 1), 60_000)
+    let shown = [share(t - 450_000 - i.to_i64() * stagger, 120_000) for i in 0..n]
+    let _ = p.bar(mut draws, recap, BAR_Y, BAR_H, std.Vec.filled<f32>(n, 0.0), .None, drawn, shown)
+    let cuts = p.text(count(recap.cuts.len(), "cut", "cuts"), style(46.0, LABEL, false, 0.0))
+    draws.push(placed(cuts, LEFT, BAR_Y - LABEL_ABOVE))
+    let whole = p.text(duration_text(p.totals.before_us), style(112.0, FG, true, 0.0))
+    draws.push(placed(whole, RIGHT - ink(whole), BAR_Y - LABEL_ABOVE))
+}
+
+/// The recording racing: each cut steps the picture back and strikes its words, and once played its piece of the bar snaps
+/// shut, taking its length off the number at the bar's end.
+priv fn Painter.racing(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, recap: Recap, t: i64, into: i64, cancel: std.sync.Atomic<bool>) needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let before = recap.before.duration_us()
+    let (raced, speed, piece) = race_at(p.race, into)
+    let at = std.num.min(raced, before - 1)
+    // Fast kept footage shows ten pictures a second, never one from the cut it has just left.
+    let shot = at
+    if piece is .None && speed > SAMPLED_SPEED {
+        let kept_from: i64 = 0
+        for i in 0..p.race.shown.len() { if p.race.shown[i].1 <= into { kept_from = p.race.pieces[i].end_us } }
+        shot = std.num.min(std.num.max(race_at(p.race, into - into % 100_000).0, kept_from), at)
+    }
+    let back = receded(p.race, into)
+    draws.push(p.picture(recap, .Recording, shot, back, 1.0, 0.0, cancel)?)
+    draws.push(p.scrim(860.0, 1480.0, 1.0))
+    // The caption leaves while a pause plays, so the chip alone says what goes, and with the speed as the race ends.
+    let ending = 1.0 - share(into - (p.race.length - TEXT_OUT_US), TEXT_OUT_US)
+    let pause = piece is .Some(i) && recap.transcribed && p.race.pieces[i].words == 0
+    let caption: Vec<nz.engine.gpu.Layer> = []
+    p.caption(mut caption, recap, at, t)
+    add_faded(mut draws, caption, ending * (if pause { 1.0 - back } else { 1.0 }))
+    let snapped = snapped_at(p.race, into)
+    let end = p.bar(mut draws, recap, BAR_Y, BAR_H, snapped, .Some(at), 1.0, std.Vec.filled<f32>(snapped.len(), 1.0))
+    // The speed of the kept footage: the cuts' own speeds would flicker past too fast to read.
+    let kept = p.text(speed_text(p.race.kept_us.to_f64() / p.race.kept_screen_us.to_f64()), style(46.0, LABEL, false, 0.0))
+    add_faded(mut draws, [placed(kept, LEFT, BAR_Y - LABEL_ABOVE)], ending * (1.0 - back))
+    let gone: f64 = 0.0
+    for i in 0..snapped.len() { gone += p.race.pieces[i].removed_us.to_f64() * snapped[i].to_f64() }
+    let left = p.text(duration_text(before - gone.to_i64()), style(112.0, FG, true, 0.0))
+    let right = std.f32.max(end, LEFT + ink(kept) + 40.0 + ink(left))
+    draws.push(placed(left, right - ink(left), BAR_Y - LABEL_ABOVE))
+    let chip: Option<u64> = .None
+    for i in 0..p.race.shown.len() { if p.race.shown[i].0 <= into && into < p.race.shown[i].1 + SNAP_US { chip = .Some(i) } }
+    if chip is .Some(i) {
+        let shown = p.race.pieces[i]
+        let text = p.text(piece_text(shown, recap.transcribed), style(44.0, WHITE, true, 0.0))
+        let w = ink(text) + 56.0
+        let x = std.f32.clamp(p.x_at(recap, shown.start_us, snapped), LEFT, RIGHT - w)
+        let y = BAR_Y + BAR_H + 32.0
+        add_faded(mut draws, [p.rect(x, y, w, 68.0, RED, 34.0), placed(text, x + 28.0, y + 50.0)], 1.0 - snapped[i])
+    }
+}
+
+/// The new length lands: the bar rises with the outline of the length it had, the number rides on it and then grows above
+/// it, and the old length and what went show under it, until it all fades into the finished cut.
+priv fn Painter.landing(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, recap: Recap, u: i64, cancel: std.sync.Atomic<bool>) needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let before = recap.before.duration_us()
+    let dark = ease_out(share(u, 300_000)) * (1.0 - ease_in_out(share(u - (LANDING_US - 300_000), 300_000)))
+    draws.push(p.picture(recap, .Recording, before - 1, 0.0, 1.0, -1.4 * dark, cancel)?)
+    let leaving = 1.0 - share(u - (LANDING_US - TEXT_OUT_US), TEXT_OUT_US)
+    let rise = ease_in_out(share(u, 500_000))
+    let (y, h) = (lerp(BAR_Y, 1000.0, rise), lerp(BAR_H, 56.0, rise))
+    let over: Vec<nz.engine.gpu.Layer> = [p.scrim(860.0, 1480.0, 1.0 - rise)]
+    add_faded(mut over, [p.outline(LEFT, y, BAR_W, h, 3.0, "#ffffff52")], rise)
+    let snapped = snapped_at(p.race, p.race.length + u)
+    let end = p.bar(mut over, recap, y, h, snapped, .Some(before), 1.0, std.Vec.filled<f32>(snapped.len(), 1.0))
+    let new = p.text(duration_text(p.totals.after_us), style(250.0, FG, true, 0.0))
+    // Once the bar has arrived, the length grows from its end to the left edge.
+    let grow = ease_out(share(u - 500_000, 360_000))
+    let pop = 1.0 + 0.03 * std.f32.sin(std.f32.PI * share(u - LAND_HIT_US, 240_000))
+    let small: f32 = 112.0 / 250.0
+    let x = lerp(std.f32.max(end - ink(new) * small, LEFT), LEFT, grow)
+    over.push(scaled(new, x, y - LABEL_ABOVE, lerp(small, 1.0, grow) * pop))
+    let under: Vec<nz.engine.gpu.Layer> = []
+    p.struck(mut under, duration_text(p.totals.before_us), 64.0, RIGHT, y + h + 86.0)
+    let row = stats(p.totals, recap.cuts.len(), 52.0)
+    if recap.transcribed { row.insert(0, Lettered { text: "Cut", style: style(52.0, LABEL, false, 0.0) }) ?? () }
+    let inks: Vec<f32> = []
+    for piece in row { inks.push(ink(p.text(piece.text, piece.style))) }
+    let size = 52.0 * std.f32.min(BAR_W / spread(inks, 0, inks.len(), 16.0), 1.0)
+    for piece in mut row { piece.style.font_size = size }
+    p.row(mut under, LEFT, y + h + 176.0, row, 16.0)
+    add_faded(mut over, under, ease_out(share(u - 500_000, 300_000)))
+    add_faded(mut draws, over, leaving)
+}
+
+/// The finished cut, with a thin bar of its length playing along under it for a few seconds.
+priv fn Painter.finished(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, recap: Recap, into: i64, cancel: std.sync.Atomic<bool>) needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    draws.push(p.picture(recap, .Cut, into, 0.0, 1.0, 0.0, cancel)?)
+    let opacity = share(into, TEXT_OUT_US) * (1.0 - share(into - AFTER_BAR_US, FADE_US))
+    if opacity <= 0.0 { return }
+    let y = p.after_bar_y
+    let bar: Vec<nz.engine.gpu.Layer> = [p.scrim(y - 252.0, y + 148.0, 0.57)]
+    let ones = std.Vec.filled<f32>(p.race.pieces.len(), 1.0)
+    let end = p.bar(mut bar, recap, y, AFTER_BAR_H, ones, .Some(recorded(recap, into)), 1.0, ones)
+    let new = p.text(duration_text(p.totals.after_us), style(60.0, FG, true, 0.0))
+    bar.push(placed(new, std.f32.max(end - ink(new), LEFT), y - 26.0))
+    add_faded(mut draws, bar, opacity)
+}
+
+/// The last picture of the finished cut without its texts, dark and pushing in, under the name and the bar as it ended.
+priv fn Painter.end_card(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, recap: Recap, u: i64, cancel: std.sync.Atomic<bool>) needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let last = std.num.max(p.sections[3] - nz.engine.export.frame_time_us(1, FPS), 0)
+    let zoom = 1.0 + 0.04 * share(u, END_CARD_US)
+    let shown = ease_out(share(u, 300_000))
+    draws.push(p.picture(recap, .BareCut, last, 0.0, zoom, -1.8 * shown, cancel)?)
+    let card: Vec<nz.engine.gpu.Layer> = []
+    card.push(placed(p.text("Cut in Nuzky", style(100.0, FG, true, 0.0)), LEFT, 876.0))
+    let ones = std.Vec.filled<f32>(p.race.pieces.len(), 1.0)
+    card.push(p.outline(LEFT, 930.0, BAR_W, 32.0, 3.0, "#ffffff47"))
+    let _ = p.bar(mut card, recap, 930.0, 32.0, ones, .Some(recap.before.duration_us()), 1.0, ones)
+    card.push(placed(p.text(duration_text(p.totals.after_us), style(112.0, FG, true, 0.0)), LEFT, 1090.0))
+    p.struck(mut card, duration_text(p.totals.before_us), 64.0, RIGHT, 1090.0)
+    card.push(placed(p.text("nuzky.app", style(46.0, LABEL, false, 0.0)), LEFT, 1180.0))
+    add_faded(mut draws, card, shown)
+}
+
+/// Where `at` of the recording sits on the bar once each piece has snapped shut by `snapped`.
+priv fn Painter.x_at(p: Painter, recap: Recap, at: i64, snapped: [f32]) -> f32 {
+    let gone: f64 = 0.0
+    for i in 0..snapped.len() { if p.race.pieces[i].end_us <= at { gone += p.race.pieces[i].removed_us.to_f64() * snapped[i].to_f64() } }
+    LEFT + BAR_W * ((at.to_f64() - gone) / std.num.max(recap.before.duration_us(), 1).to_f64()).to_f32()
+}
+
+/// The recording's time `into` the finished cut shows.
+priv fn recorded(recap: Recap, into: i64) -> i64 {
+    let at = into
+    for cut in recap.cuts { if cut.start_us <= at { at += cut.end_us - cut.start_us } }
+    at
+}
+
+/// The whole recording as a bar at `y`, `h` high: its cuts red until they snap shut, then a seam, and white as far as
+/// `played`, where its playhead is until the end. `drawn` is the share of it drawn and `shown` how far each piece has come
+/// in. Answers where it ends.
+priv fn Painter.bar(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, recap: Recap, y: f32, h: f32, snapped: [f32], played: Option<i64>, drawn: f32, shown: [f32]) -> f32 {
+    let whole = recap.before.duration_us()
+    let before = std.num.max(whole, 1).to_f32()
+    let end = p.x_at(recap, whole, snapped)
+    let reach = LEFT + (end - LEFT) * drawn
+    draws.push(p.rect(LEFT, y, reach - LEFT, h, AHEAD, h / 2.0))
+    if played is .Some(at) {
+        let x = std.f32.min(p.x_at(recap, at, snapped), reach)
+        if x - LEFT >= 1.0 { draws.push(p.rect(LEFT, y, x - LEFT, h, FG, h / 2.0)) }
+    }
+    for i in 0..snapped.len() {
+        let (piece, s) = (p.race.pieces[i], snapped[i])
+        let x = p.x_at(recap, piece.start_us, snapped)
+        let w = std.f32.min(std.f32.max(BAR_W * piece.removed_us.to_f32() / before, PIECE_MIN_PX) * (1.0 - s), reach - x)
+        if shown[i] > 0.0 && w > 0.5 {
+            let round: f32 = if x <= LEFT + h / 2.0 || x + w >= end - h / 2.0 { h / 2.0 } else { 3.0 }
+            add_faded(mut draws, [p.rect(x, y, w, h, RED, round)], shown[i])
+        }
+        if s > 0.0 { add_faded(mut draws, [p.rect(x - 3.0, y - 6.0, 6.0, h + 12.0, GRAPHITE, 3.0)], s) }
+    }
+    if played is .Some(at) && at < whole {
+        let x = std.f32.min(p.x_at(recap, at, snapped), reach)
+        let (reach_y, tall) = (0.55 * h, 2.1 * h)
+        draws.push(p.rect(x - 7.0, y - reach_y - 2.0, 14.0, tall + 4.0, SHADE, 7.0))
+        draws.push(p.rect(x - 5.0, y - reach_y, 10.0, tall, WHITE, 5.0))
+    }
+    end
+}
+
+/// What a piece of the bar removed, as its chip says it.
+priv fn piece_text(piece: Piece, transcribed: bool) -> str {
+    if piece.cuts > 1 { return if transcribed && piece.words > 0 { "${piece.cuts} cuts · ${count(piece.words, "word", "words")}" } else { "${piece.cuts} cuts" } }
+    if piece.retakes > 0 { return "Retake" }
+    if piece.words > 0 { return count(piece.words, "word", "words") }
+    let seconds = std.text.fmt_f64_fixed_ties_even(length(piece).to_f64() / 1e6, 1)
+    if transcribed { "Pause $seconds s" } else { "Cut $seconds s" }
+}
+
+/// Of the pages passed while the last one stayed, the latest with a cut word, so a cut is seen.
+priv fn next_page(pages: [(u64, u64)], words: [RecapWord], from_: u64, here: u64) -> u64 {
+    let page = here
+    while true {
+        for i in pages[page].0..pages[page].1 { if words[i].removed { return page } }
+        if page <= from_ { return here }
+        page -= 1
+    }
+    here
+}
+
+/// The caption page around `at` of the recording, its cut words struck once passed.
+priv fn Painter.caption(mut p: Painter, mut draws: Vec<nz.engine.gpu.Layer>, recap: Recap, at: i64, t: i64) needs { nz.text.Type } {
+    let started: u64 = 0
+    for page in p.pages { if recap.words[page.0].start_us <= at { started += 1 } }
+    if started == 0 { return }
+    let here = started - 1
+    let stays = p.shown is .Some(shown) && (shown.0 >= here || t - shown.1 < PAGE_MIN_US)
+    if !stays {
+        let from_ = if p.shown is .Some(shown) { std.num.min(shown.0 + 1, here) } else { 0 }
+        p.shown = .Some((next_page(p.pages, recap.words, from_, here), t))
+    }
+    let page = p.pages[if p.shown is .Some(shown) { shown.0 } else { here }]
+    let size = CAPTION_SIZE
+    let gap = 0.26 * size
+    let items: Vec<(Text, bool)> = []
+    for i in page.0..page.1 {
+        let word = recap.words[i]
+        let said = word.start_us <= at
+        let fill = if !said { UPCOMING } else if word.removed { STRUCK } else { WHITE }
+        items.push((p.text(word.text, style(size, fill, true, 6.0)), said && word.removed))
+    }
+    let widths = [ink(item.0) for item in items]
+    let rows = lines(widths, gap, RIGHT - LEFT)
+    for n in 0..rows.len() {
+        let (from_, to) = rows[n]
+        let baseline = CAPTION_BOTTOM - (rows.len() - 1 - n).to_f32() * (1.2 * size)
+        let x = (LEFT + RIGHT) / 2.0 - spread(widths, from_, to, gap) / 2.0
+        for i in from_..to {
+            let (text, struck) = items[i]
+            draws.push(placed(text, x, baseline))
+            if struck { draws.push(p.rect(x - 4.0, baseline - 0.3 * size - 4.0, ink(text) + 8.0, 8.0, RED, 4.0)) }
+            x += ink(text) + gap
+        }
+    }
+}

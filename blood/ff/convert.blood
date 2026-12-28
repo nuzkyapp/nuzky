@@ -31,6 +31,9 @@ pub fn Scaler.new(o: ScalerOptions) -> Scaler needs { Ff } fails { Error } {
     scaler
 }
 
+/// How many threads it converts on.
+pub fn Scaler.threads(s: Scaler) -> u32 needs { Ff } { std.num.max(Ff.scaler_threads(s), 1).to_u32() }
+
 pub fn Scaler.run(mut s: Scaler, from_: Frame, mut to: Frame) -> () needs { Ff } fails { Error } { done(Ff.scale(s, to, from_))? }
 
 pub fn Scaler.close(move s: Scaler) needs { Ff } {

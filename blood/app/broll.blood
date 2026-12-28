@@ -1,4 +1,5 @@
-/// Footage suggested for what is said.
+/// Suggested B-roll in the Transcript panel: a screen recording over the whole frame while the speaker names the app it shows, found
+/// as agents find it and added as one undo step.
 namespace nz.app.broll
 
 @derive(Eq) pub struct SuggestedBroll {
@@ -24,3 +25,37 @@ namespace nz.app.broll
 
 /// A suggestion the user accepted.
 @derive(Eq) pub struct BrollChoice { pub from: u64, pub to: u64, pub asset_id: str }
+
+/// Each recording the speaker names, over the words that name it.
+pub fn suggest(host: nz.session.host.Host) -> BrollSuggestions needs { nz.session.Editing, nz.app.awaited.Footage } fails { nz.model.Error } {
+    let project = host.session.state()?.project.clone()
+    let derived = nz.mcp.transcript.derive(project, host.transcripts)
+    let items = nz.app.awaited.Footage.suggest(project, derived.words, .None)?.map({ b => SuggestedBroll {
+        from: b.from, to: b.to, start_us: b.start_us, end_us: b.end_us, duration_us: b.duration_us, text: b.text.clone(), asset_id: b.asset_id.clone(),
+        asset_name: b.asset_name.clone(),
+    } })
+    BrollSuggestions { key: nz.mcp.transcript.word_key(project, derived.words), items, recordings: nz.app.awaited.Footage.recordings(project).len() }
+}
+
+/// Each recording over the whole frame from the first word of its range to the last, as one user edit; the clips it added.
+pub fn add(host: nz.session.host.Host, key: str, choices: [BrollChoice]) -> Vec<str> needs { nz.session.Editing, nz.app.awaited.Footage } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let derived = nz.mcp.transcript.derive(state.project, host.transcripts)
+    nz.mcp.transcript.check_word_key(state.project, derived, key)?
+    let recordings = nz.app.awaited.Footage.recordings(state.project)
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    for choice in choices {
+        if choice.from > choice.to || choice.to >= derived.words.len() { fail nz.model.Error.new("SPEECH_CHANGED: the words changed in the meantime") }
+        if !recordings.any({ a => a.id == choice.asset_id }) { fail nz.model.Error.new("The recording is no longer in the project") }
+        let (start_us, end_us) = (derived.words[choice.from].start_us, derived.words[choice.to].end_us)
+        edits.push(.AddOverlay {
+            asset_id: choice.asset_id.clone(), start_us, duration_us: .Some(end_us - start_us), transform: .None, anim_in: .None, anim_out: .None,
+        })
+    }
+    host.session.edit(edits, .None, state.same_speech())?.outcome.select.clone()
+}
+
+/// The error in words for the user.
+pub fn explain(error: nz.model.Error) -> str {
+    if nz.app.code_of(error) == "SPEECH_CHANGED" { "The transcript changed in the meantime. Suggest B-roll again." } else { error.full() }
+}

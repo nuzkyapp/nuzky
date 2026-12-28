@@ -21,6 +21,7 @@ Package {
         Dep { name: "nz.sys", allow_ffi: true },
         Dep { name: "nz.text", allow_ffi: true },
         Dep { name: "nz.unicode", caps: [] },
+        Dep { name: "nz.vision", allow_ffi: true },
     ]
     ffi: Ffi {
         symbols: ["nz_mcp_*"]
