@@ -334,7 +334,9 @@ test "cutout" {
         t.backend.on({ r => if r is .VisionModels { .. } { vision(r, true) } else { .None } })
         t.backend.job("object-model:1", "done", progress: 1.0)
         t.settle()
-        assert !t.d.text("object").contains("needs its model")
+        assert !t.d.text("object").contains("needs its model") && t.d.on("mark-object")?.name == "Done"
+        t.key("Esc")
+        assert t.d.on("mark-object")?.name == "Mark the object"
         t.backend.edit([nz.ui.changed.clip("a", cutout: .Some(.Object { marks: [nz.model.CutoutMark { at_us: 1_000_000, add: [nz.model.XY { x: 0.5, y: 0.5 }], remove: [] }], remove: false }))])?
         t.backend.job("object:/media/talk.mp4", "running", progress: 0.2)
         t.settle()
@@ -551,7 +553,7 @@ fn preview(then: Option<nz.model.Project>, error: str) -> nz.ui.rig.Reply {
 }
 
 /// The sample after "Remove short clips": without its second clip and what is said in it.
-fn shortened() -> nz.model.Project { let p = nz.ui.rig.sample(); for i in [0u64, 2] { let _ = p.tracks[i].clips.try_pop() }; p }
+fn shortened() -> nz.model.Project { let p = nz.ui.rig.sample(); for i in [0u64, 2] { let _ = p.tracks[i].clips.try_pop() }; p.version = p.format(); p }
 
 fn plugged(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
     match r {
@@ -855,5 +857,59 @@ test "gallery-looks" {
         assert t.d.text("effects-section").contains("made with version 1.0.0. Version 1.1.0 is installed")
         t.click("issue-accept")?
         assert nz.ui.inspector_tests.media(t, "a") is .Some(_) && nz.ui.inspector_tests.clip(t, "a").effects[0].version == "1.1.0"
+    }
+}
+
+fn stabilized(t: nz.ui.rig.Test, id: str) -> bool { nz.ui.inspector_tests.media(t, id) is .Some(m) && m.stabilize is .Smooth { .. } }
+
+@timeout(ms: 120000)
+test "screens-inspector: a clip's folds say what is set, its effects stack, and several clips change together in one step or not at all while an agent edits" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => vision(r, true) })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        select(mut t, ["a"])
+        t.click("tabs/video")?
+        t.click("more")?
+        t.click("animation/fold")?
+        t.click("animation-Fade")?
+        t.click("animation/fold")?
+        assert t.d.text("animation") == "Animation In: Fade 0.5 s"
+        t.click("stabilize/fold")?
+        t.click("stabilize-on")?
+        assert stabilized(t, "a")
+        t.click("stabilize/fold")?
+        assert t.d.text("stabilize") == "Stabilization Smooth 50 %"
+
+        t.click("tabs/color")?
+        t.d.click("add-effect")?
+        t.settle()
+        let name = nz.ui.effects.built_in()[0].name.clone()
+        t.d.click_named(.MenuItem, name)?
+        t.settle()
+        assert nz.ui.inspector_tests.clip(t, "a").effects.len() == 1 && t.d.on("remove-effect-0")?.name == "Remove $name"
+        t.click("remove-effect-0")?
+        assert nz.ui.inspector_tests.clip(t, "a").effects.is_empty()
+
+        select(mut t, ["a", "b"])
+        assert t.d.text("header/names") == "2 clips selected 2 videos"
+        t.click("stabilize-on")?
+        assert stabilized(t, "a") && stabilized(t, "b")
+        let before = (nz.ui.inspector_tests.transform(t, "a"), nz.ui.inspector_tests.transform(t, "b"))
+        t.click("split-Stacked")?
+        assert nz.ui.inspector_tests.transform(t, "a") != before.0 && nz.ui.inspector_tests.transform(t, "b") != before.1
+        t.key("Ctrl+Z")
+        assert (nz.ui.inspector_tests.transform(t, "a"), nz.ui.inspector_tests.transform(t, "b")) == before
+        t.d.focus("opacity")
+        for _ in 0..5u64 { t.key("←") }
+        assert nz.ui.inspector_tests.close_to(nz.ui.inspector_tests.transform(t, "a").opacity.to_f64(), 0.95, 1.0e-4) && nz.ui.inspector_tests.transform(t, "a").opacity == nz.ui.inspector_tests.transform(t, "b").opacity
+
+        nz.ui.inspector_tests.run(mut t, .Some("Tighten the opener"))
+        let edits = nz.ui.inspector_tests.edits(t)
+        for key in ["stabilize-on", "split-Stacked", "opacity", "delete-clips", "eyes-on"] { assert t.d.on(key)?.off == .Some(nz.ui.kit.AI_EDITING) }
+        t.click("delete-clips")?
+        t.click("stabilize-on")?
+        assert nz.ui.inspector_tests.edits(t) == edits && stabilized(t, "a")
     }
 }

@@ -39,7 +39,6 @@ pub fn shows(e: nz.ui.Editor) -> bool { e.screens.plugins.open is .Some(_) && !(
 
 /// The settings and what they work on, by which a preview is told from one of other settings.
 fn key_of(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin) -> str {
-    // The playhead counts once it rests: a plugin may work where it is, but playing must not run it every frame.
     let at = if e.playing { "playing" } else { "${e.time_us}" }
     "${p.id} ${std.json.encode(nz.ui.plugins.values_of(e, p))} ${std.text.join(e.selection, ",")} $at"
 }
@@ -103,7 +102,6 @@ fn outcome(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, running: bool) -> Outcome 
     let stale = running || v.revision != revision || v.key != key_of(e, p)
     let lines = e.screens.inspector_plugin.says.clone()
     let nothing = lines is .Some(l) && l.is_empty()
-    // What it does outside the project shows only once it runs, so finding nothing to change in it never turns it off.
     let refused = v.error is .Some(why) && why.contains("PLUGIN_PREVIEW:")
     if nz.ui.plugins.full_access(p) && (refused || nothing) { return Outcome { lines: .Some([OUTSIDE.clone()]), marked, stale } }
     if v.error is .Some(why) { return Outcome { blocked: .Some(why.clone()), marked, stale, waiting: v.waiting } }
@@ -268,7 +266,6 @@ fn buttons(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugins.Pl
     let label = if pressed == .Some(first.id.clone()) { "Running…" } else { first.label.clone() }
     u.button("action-${first.id}", label, me(.Press { id: p.id.clone(), action: first.id.clone() }), look: .Primary, pill: true, w: .Fill, off: off(e, p), tip: "${first.label} (${nz.ui.keys.system_key("Ctrl+Enter")})")
     if all.len() < 2 { return }
-    // The preview is of the first button, so only what stops every run turns the others off.
     let why: Option<str> = if running { .Some("Running…") } else if o.cannot_run { o.blocked.clone() } else { .None }
     let words: Vec<str> = [if pressed == .Some(a.id.clone()) { "Running…" } else { a.label.clone() } for a in all]
     more(mut u, p.id, all, words, why)
@@ -302,7 +299,6 @@ fn ask_first(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, go: str, move cancel: nz
         u.label(text, size: 12.0, line: 15.0, fit: .Wrap)
         u.row("ways", w: .Fill, gap: 8.0) { mut u =>
             let room = if u.room() > 0.0 { u.room() - 8.0 } else { 292.0 }
-            // The two share the row, but a longer answer takes what it needs as long as Cancel keeps its own width.
             let need = u.width_of(go, nz.ui.kit.Type { weight: .Semibold }) + 24.5
             let least = u.width_of("Cancel", nz.ui.kit.Type { weight: .Medium }) + 28.0
             let right = std.num.max<f32>(room / 2.0, std.num.min<f32>(need, room - least))

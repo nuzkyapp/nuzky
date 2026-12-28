@@ -172,6 +172,9 @@ const WINDOW: f32 = 14.0
 
 fn split_id(l: nz.model.edit.SplitLayout) -> str { for s in nz.ui.presets.SPLIT_LAYOUTS { if s.layout == l { return s.label.clone() } }; "" }
 
+/// The key of the first layout's tile for so many clips.
+pub fn first_split(clips: u64) -> str { let all = nz.ui.split_screen.splits_for(clips); if all.is_empty() { "" } else { "split-${all[0].label}" } }
+
 /// 2 to 4 videos or images side by side: each layout puts them in its cells, the clip on the highest track in the first, as the
 /// timeline lists them top down; the header's button moves each to the next cell.
 fn split(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {

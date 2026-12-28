@@ -526,7 +526,8 @@ priv fn show<M: std.Storable + std.Clone>(mut scene: ui.Scene<Act<M>>, frame: Fr
         let .Some(s) = up else { return }
         let v = scene.rect_of(s) ?? r
         let top = v.y + pinned_over(frame, id, s)
-        let dy = if y < top { y - top } else if y + r.h > v.y + v.h { y + r.h - v.y - v.h } else { 0.0 }
+        let (above, below) = (y - top, y + r.h - v.y - v.h)
+        let dy = if above < 0.0 && below < 0.0 { std.num.max<f32>(above, below) } else if above > 0.0 && below > 0.0 { std.num.min<f32>(above, below) } else { 0.0 }
         if dy != 0.0 { let _ = scroll(mut scene, frame, s, dy, now); y -= dy }
         up = holder(frame, s)
     }

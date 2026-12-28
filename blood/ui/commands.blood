@@ -357,7 +357,7 @@ pub fn run(mut e: nz.ui.Editor, c: Command) {
             e.cmds.focus_or(if control == "" { own.clone() } else { control.clone() }, own)
         }
         .NewTimeline => e.cmds.open(if e.snap is .Some(s) && s.timelines.len() > 1 { "add-timeline" } else { "new-timeline" })
-        .SplitScreen => e.cmds.focus(SPLIT_SCREEN)
+        .SplitScreen => e.cmds.focus(nz.ui.inspector.multi.first_split(e.selection.len()))
         .Detach => {
             let ids: Vec<str> = if e.project() is .Some(p) { nz.ui.timeline.detach_offer(p, e.selection).0 } else { [] }
             e.cmds.focus("detach-audio")
@@ -366,7 +366,8 @@ pub fn run(mut e: nz.ui.Editor, c: Command) {
         .SplitSound => e.cmds.send(nz.ui.split_sound.me(.Split { clip_ids: e.selection.clone() }))
         .CutOut => {
             let clip_id = e.selection[0].clone()
-            nz.ui.inspector.show_adjust(mut e)
+            nz.ui.inspector.show_part(mut e, .Object, true)
+            e.cmds.show(nz.ui.inspector.object.SECTION)
             e.ask_for(.VisionModels { set: .Some("object") }, me(.CutOut { clip_id }))
         }
         .Rotate => e.cmds.send(.Do(.Rotate))
@@ -387,12 +388,10 @@ pub fn run(mut e: nz.ui.Editor, c: Command) {
             let target: Option<str> = if e.project() is .Some(p) { nz.ui.transitions.target(p, e.selection, e.cut, e.time_us) } else { .None }
             if target is .Some(clip_id) { e.cmds.send(.Do(.AddTransition { clip_id: clip_id.clone(), kind })) }
         }
-        .Enhance | .Quality | .Other { .. } => e.tell(.Command { id: c.id.clone() })
+        .Enhance => e.cmds.send(nz.ui.enhance.me(.Start { clip_ids: e.selection.clone(), seconds: 0.0 }))
+        .Quality | .Other { .. } => e.tell(.Command { id: c.id.clone() })
     }
 }
-
-/// The layouts of the inspector for several pictures: the first of its tiles.
-pub const SPLIT_SCREEN: str = "split-screen-0"
 
 /// The animation for the start of each selected clip that can have it, at the inspector's length or the clip's, whichever is
 /// shorter.

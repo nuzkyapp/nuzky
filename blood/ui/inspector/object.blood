@@ -12,6 +12,9 @@ pub enum Msg {
 
 fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorObject(m)) }
 
+/// The key of the whole section for `Cmds.show`.
+pub const SECTION: str = "object-section"
+
 /// Parts worth a look shown at once; the others follow once these are corrected.
 const SHOWN: u64 = 3
 
@@ -40,6 +43,7 @@ pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz
         .None => if has && unavailable is .Some(_) { "can't run here" } else if has && needs { "needs its model" } else if stopped { "stopped" } else if waits { "waiting" } else if unsure.len() > 0 { "${unsure.len()} to check" } else { "" }
     }
     u.fold_section("object", "Cut out object", nz.ui.inspector.fold(e, .Object, nz.ui.inspector.told(said, more), has), "", { mut _u => }) { mut u =>
+        u.shown_as(SECTION)
         let id = c.id.clone()
         if cut is .Some(m) {
             u.segments("object-keeps", "Cut out object", if m.remove { "remove" } else { "keep" }, [
