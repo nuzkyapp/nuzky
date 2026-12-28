@@ -58,6 +58,8 @@ fn draw(s: App, mut u: nz.ui.kit.Ui<Msg>) {
             u.shape("", h: .Px(12.0))
             u.label("Your project is saved. Going back keeps your projects, your settings and the models you downloaded, and takes away what this version made alone.", ink: nz.ui.kit.MUTED, fit: .Wrap)
             u.shape("", h: .Px(12.0))
+            u.field("name", "Name", "Talk about scissors", nz.ui.kit.FieldLook { whole: true }, []) { _t => .Nothing }
+            u.shape("", h: .Px(8.0))
             u.checkbox("sure", "Keep a copy of this version", true, .Nothing)
             u.scroll("list", nz.ui.kit.Lay { w: .Fill, h: .Px(70.0), gap: 4.0 }, true) { mut u => for i in 0..8u64 { u.button("row-$i", "Version 1.$i", .Nothing) } }
             u.footer() { mut u =>

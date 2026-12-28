@@ -16,6 +16,8 @@ struct Piece {
     image: Option<ui.ImageId> = .None
     paints: Vec<ui.PaintRect> = []
     words: Vec<(ui.engine.PaintTextAt, str)> = []
+    /// The words of a text field.
+    typed: Option<(ui.PaintText, str)> = .None
     strokes: Vec<ui.engine.StrokeInst> = []
     tris: Vec<ui.engine.TriInst> = []
 }
@@ -205,6 +207,7 @@ fn Ui.draw_node<M: std.Storable + std.Clone>(mut u: Ui<M>, p: Piece, given: ui.S
         std.buf.push_str(mut u.v.decl.bytes.items, text)
         u.v.decl.paint_texts.push(ui.engine.PaintTextAt { node, byte_off: from.to_u32(), ..at })
     }
+    if p.typed is .Some((spec, text)) { let _ = u.v.paint_text(text, spec) }
     if p.strokes.len() > 0 {
         let (lines, from) = ui.canvas_begin(mut u.v, "lines", size)
         for s in p.strokes { u.v.decl.strokes.push(s); u.v.decl.canvas_clip.push(ui.Rect.zero()); u.v.decl.drift.push(.Still) }
@@ -237,6 +240,8 @@ priv fn pieces_of(d: ui.engine.Decl, s: ui.engine.Shown, root: u64) -> Vec<Piece
     let end = d.end[root].to_u64()
     let whole = std.num.max<f32>(s.alpha[root], 1.0e-9)
     let (paint, word, line, image) = (first_of(d.paints.len(), root, { k => d.paints[k].node }), first_of(d.paint_texts.len(), root, { k => d.paint_texts[k].node }), first_of(d.canvases.len(), root, { k => d.canvases[k].node }), first_of(d.images.len(), root, { k => d.images[k].node }))
+    let fields: Vec<u64> = []
+    for m in d.marks { if m.field_label is .Some(_) && m.node.to_u64() >= root && m.node.to_u64() < end { fields.push(m.node.to_u64()) } }
     let tris: Vec<ui.engine.TriAt> = []
     for t in d.tris { if t.node.to_u64() >= root && t.node.to_u64() < end { tris.push(t) } }
     for i in root..end {
@@ -249,19 +254,37 @@ priv fn pieces_of(d: ui.engine.Decl, s: ui.engine.Shown, root: u64) -> Vec<Piece
         while image < d.images.len() && d.images[image].node.to_u64() == i { p.image = .Some(d.images[image].image); image += 1 }
         if alpha <= 0.0 || p.at.w <= 0.0 && p.at.h <= 0.0 { continue }
         let st = d.style_of(i)
+        if fields.contains(i) { for m in s.field_paints { if m.node.to_u64() == i { p.paints.push(m.mark) } } }
         if d.kind[i] is .Text && d.text_len[i] > 0 { p.text = .Some(bytes_of(d, d.text_at[i], d.text_len[i])) }
+        let room = ui.Rect { x: p.at.x + st.pad.left, y: p.at.y + st.pad.top, w: p.at.w - st.pad.left - st.pad.right, h: p.at.h - st.pad.top - st.pad.bottom }
+        if fields.contains(i) && d.text_len[i] > 0 {
+            let (by, w): (f32, f32) = (0.0, room.w)
+            for x in s.field_slides { if x.node.to_u64() == i { by = x.dx; w = std.num.max<f32>(w, x.min_w) } }
+            p.typed = .Some((ui.PaintText { at: ui.Rect.new(st.pad.left, st.pad.top, w, room.h), color: st.color ?? FG.color(), font: d.font[i], shift_x: by }, bytes_of(d, d.text_at[i], d.text_len[i])))
+        }
         let surface = seen_in(st.bg) || st.border_w > 0.0 && seen_in(st.border) || st.shadow_alpha > 0.0 || st.gradient is .Some(_)
-        if !surface && p.text is .None && p.image is .None && p.paints.len() == 0 && p.words.len() == 0 && p.strokes.len() == 0 && p.tris.len() == 0 { continue }
+        if !surface && p.text is .None && p.image is .None && p.paints.len() == 0 && p.words.len() == 0 && p.typed is .None && p.strokes.len() == 0 && p.tris.len() == 0 { continue }
         let clip = s.clip[i]
+        let radii = s.clip_radii[i]
+        if p.typed is .Some(_) {
+            let own = ui.Rect { x: room.x, y: p.at.y, w: room.w + 2.0, h: p.at.h }
+            clip = if ui.engine.is_no_clip(clip) { own } else { both(clip, own) }
+            radii = [0.0, 0.0, 0.0, 0.0]
+        }
         if !ui.engine.is_no_clip(clip) {
             if clip.w <= 0.0 || clip.h <= 0.0 || clip.x >= p.at.x + p.at.w || clip.y >= p.at.y + p.at.h || clip.x + clip.w <= p.at.x || clip.y + clip.h <= p.at.y { continue }
             p.clip = clip
-            p.clip_radii = s.clip_radii[i]
+            p.clip_radii = radii
         }
         p.style = ui.Style { opacity: alpha, scale: 1.0, overlay: false, clip_children: false, fade_enter: false, fade_exit: false, pad: ui.Insets.zero(), focus_for: ui.NO_KEY, ..st }
         out.push(move p)
     }
     out
+}
+
+priv fn both(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let (x, y) = (std.num.max<f32>(a.x, b.x), std.num.max<f32>(a.y, b.y))
+    ui.Rect { x, y, w: std.num.min<f32>(a.x + a.w, b.x + b.w) - x, h: std.num.min<f32>(a.y + a.h, b.y + b.h) - y }
 }
 
 priv fn seen_in(c: Option<ui.Color>) -> bool { if c is .Some(ink) { ink.a > 0.0 } else { false } }

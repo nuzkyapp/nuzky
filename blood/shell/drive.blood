@@ -404,7 +404,7 @@ priv fn Loop.act(mut l: Loop, a: Acting, what: str, mut s: Shown, mut stage: nz.
         }
         "quit" => s.quits = true
         "moves" => {
-            stage.snaps = a.ask.get("on") == .Some(.Bool(false))
+            stage.snaps = if a.ask.get("on") is .Some(.Bool(on)) { !on } else { false }
             stage.clock = if number(a.ask, "pass") is .Some(ms) { .Some((stage.clock ?? stage.runner.now_ns()) + (ms * 1_000_000.0).to_u64()) } else { .None }
             stage.runner.invalidate_all()
         }
