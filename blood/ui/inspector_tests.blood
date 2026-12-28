@@ -11,18 +11,39 @@ fn transform(t: nz.ui.rig.Test, id: str) -> nz.model.Transform { nz.ui.keyframes
 fn edits(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .ApplyEdits { .. } }) }
 fn close_to(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
 
+/// The inspector alone at its usual size, with the editor's keys, toasts and what lies over the editor.
+fn window(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.col("inspector-place", w: .Fill, h: .Fill, pad: nz.ui.kit.pad(8.0, 8.0)) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) }
+    nz.ui.bindings(e, mut u)
+    u.toasts(8.0, 8.0)
+    nz.ui.screens.hang(.Dialog, e, mut u)
+}
+
 fn editor(move b: nz.ui.rig.Backend) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
-    let t = nz.ui.rig.over(move b)
+    let t = nz.ui.rig.alone(move b, window, 340.0, 640.0)
     t.say(.Do(.Page { page: .Editor }))
     t
 }
 fn select(mut t: nz.ui.rig.Test, id: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(.Do(.Select { ids: if id == "" { [] } else { [id.clone()] } })) }
+
+/// The tabs of the clip, by name.
+fn tabs(t: nz.ui.rig.Test) -> str { t.d.text("tabs-row").replace("Clip settings ", "") }
 
 /// An agent's run begins or ends.
 fn run(mut t: nz.ui.rig.Test, label: Option<str>) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
     t.backend.run = label.clone()
     t.backend.send(.RunChanged { label: label.clone() })
     t.settle()
+}
+
+/// Lets time pass until the playhead moved or, with `home`, is at rest there; whether it came to that.
+fn plays(mut t: nz.ui.rig.Test, home: Option<i64>) -> bool needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let start = t.d.state.time_us
+    for _ in 0..200u64 {
+        t.wait(40)
+        if home is .Some(at) { if t.d.state.screens.move_sweep.on is .None { return t.d.state.time_us == at } } else if t.d.state.time_us != start { return true }
+    }
+    false
 }
 
 /// Types into a number and leaves it with Enter.
@@ -51,20 +72,20 @@ test "the inspector shows the project, then each kind of clip in its tabs, and l
         assert t.backend.project.project.canvas.width == 1080 && t.backend.project.project.canvas.fps == 30
 
         select(mut t, "a")
-        assert t.d.names(.Tab) == ["Video", "Audio", "Speed", "Color"]
+        assert tabs(t) == "Video Audio Speed Color"
         assert t.d.text("header/names") == "talk.mp4 Video · 00:10.00 · FHD · 30 fps"
         t.d.hover("header/names")?
         t.click("tabs/speed")?
         select(mut t, "b")
         assert t.d.shows("speed-section") && t.d.on("reverse")?.on == .Some(true) && t.d.text("header/names").ends_with("backwards")
         select(mut t, "p")
-        assert t.d.names(.Tab) == ["Image", "Color"] && t.d.text("header/names") == "photo.jpg Image · 00:03.00 · 1200 × 800"
+        assert tabs(t) == "Image Color" && t.d.text("header/names") == "photo.jpg Image · 00:03.00 · 1200 × 800"
         select(mut t, "w1")
-        assert t.d.text("header/names") == "Hello there Caption · 00:04.00" && t.d.names(.Tab) == ["Text", "Animation", "Transform"]
+        assert t.d.text("header/names") == "Hello there Caption · 00:04.00" && tabs(t) == "Text Animation Transform"
         for track in t.backend.project.project.tracks.clone() {
             for x in track.clips {
-                if x.content is .Adjustment(_) { select(mut t, x.id); assert t.d.names(.Tab) == [] && t.d.shows("adjust") }
-                if x.is_freeze() { select(mut t, x.id); assert t.d.names(.Tab) == ["Video", "Color"] && t.d.text("header/names").ends_with("freeze frame") }
+                if x.content is .Adjustment(_) { select(mut t, x.id); assert tabs(t) == "" && t.d.shows("adjust") }
+                if x.is_freeze() { select(mut t, x.id); assert tabs(t) == "Video Color" && t.d.text("header/names").ends_with("freeze frame") }
             }
         }
 
@@ -111,10 +132,7 @@ test "the move between two keyframes takes a preset, a dragged handle, keys, num
         t.d.click("curve-preset/Ease out")?
         t.settle()
         assert ease(t, 0) == .EaseOut
-        t.wait(200)
-        assert t.d.state.time_us > 0
-        t.wait(1500)
-        assert t.d.state.time_us == 0
+        assert plays(mut t, .None) && plays(mut t, .Some(0))
 
         t.click("curve-fold")?
         t.d.hover("curve-handle-1")?
@@ -122,14 +140,12 @@ test "the move between two keyframes takes a preset, a dragged handle, keys, num
         let unit: f32 = 156.0 / 2.2
         t.d.down()
         for i in 1..=8u64 { t.d.move_to(x - i.to_f32() * 6.0, y - i.to_f32() * unit * 0.55 / 8.0); t.backend.serve(mut t.d.state) }
-        t.wait(300)
-        assert t.d.state.time_us > 0
+        assert plays(mut t, .None)
         t.d.up()
         t.settle()
         let shaped = curve(t, 0)
         assert ease(t, 0) is .Curve(_) && close_to(shaped[3], 1.55, 0.02) && shaped[2] < 0.6
-        t.wait(2600)
-        assert t.d.state.time_us == 0 && t.d.focused() == "curve-handle-1"
+        assert plays(mut t, .Some(0)) && t.d.focused() == "curve-handle-1"
         t.key("Ctrl+Z")
         assert ease(t, 0) == .EaseOut
         t.key("Ctrl+Shift+Z")
@@ -152,8 +168,7 @@ test "the move between two keyframes takes a preset, a dragged handle, keys, num
         assert t.d.text("keyed") == "Edits add a keyframe Move 2 → 3"
         t.click("curve-paste")?
         assert nz.ui.keyframes.same_ease(ease(t, 1), now)
-        t.wait(1600)
-        assert t.d.state.time_us == 1_500_000
+        assert plays(mut t, .Some(1_500_000))
         t.click("own-first")?
         t.click("own-save")?
         assert t.d.state.stored.text("nuzky.curves") is .Some(kept) && kept.contains("My curve 1")
@@ -363,5 +378,81 @@ test "a speed typed for a take moves its captions and the b-roll with the pictur
         assert media(t, "a") is .Some(up) && up.ramp[0].speed > 1.3
         t.key("Ctrl+Z")
         assert media(t, "a") is .Some(back) && back.ramp[0].speed == 1.0
+    }
+}
+
+fn shapes(t: nz.ui.rig.Test, id: str) -> Vec<nz.model.MaskKind> { [m.kind for m in transform(t, id).masks.list] }
+
+test "masks are added from their tiles and the menu, subtracted, put in another order by key and by drag, typed, reshaped and removed" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        select(mut t, "a")
+        t.click("more")?
+        t.click("mask/fold")?
+        assert t.d.state.screens.mask_ui.open == .Some("a")
+        t.click("mask-heart")?
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart] && transform(t, "a").masks.list[0].x == 0.0
+        t.click("mask-add")?
+        t.d.click_named(.MenuItem, "Circle")?
+        t.settle()
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart, .Circle] && t.d.on("mask-choose-1")?.on == .Some(true)
+        t.click("mask-mode/subtract")?
+        assert transform(t, "a").masks.list[1].mode == .Subtract && t.d.text("mask-row-1").contains("Subtract")
+
+        t.d.focus("mask-grip-1")
+        t.key("↑")
+        assert shapes(t, "a") == [nz.model.MaskKind.Circle, .Heart] && t.d.focused() == "mask-grip-0" && t.d.on("mask-grip-0")?.name == "Move Circle, mask 1 of 2"
+        t.d.drag("mask-grip-0", 0.0, 32.0)?
+        t.settle()
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart, .Circle] && t.d.on("mask-choose-1")?.on == .Some(true)
+
+        number(mut t, "mask-feather-value", "20")?
+        assert close_to(transform(t, "a").masks.list[1].feather.to_f64(), 0.2, 1.0e-4)
+        t.click("mask-invert")?
+        assert transform(t, "a").masks.list[1].invert && t.d.text("mask-row-1").contains("Subtract · Inverted")
+        t.click("mask-shape")?
+        t.d.click_named(.MenuItem, "Star")?
+        t.settle()
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart, .Star]
+
+        let moved = transform(t, "a")
+        let _ = t.backend.edit([.SetKeyframes { clip_id: "a", keyframes: [nz.model.Keyframe { t_us: 0, transform: moved.clone(), ease: .Linear }, nz.model.Keyframe { t_us: 2_000_000, transform: moved, ease: .Linear }] }])?
+        t.settle()
+        t.click("mask-mode/add")?
+        for k in clip(t, "a").keyframes { assert k.transform.masks.list[1].mode == .Add }
+        t.click("mask-choose-1")?
+        assert t.d.state.screens.mask_ui.released
+        t.click("mask-remove-0")?
+        assert clip(t, "a").keyframes[1].transform.masks.list.len() == 1 && t.d.on("mask-choose-0")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        assert clip(t, "a").keyframes[1].transform.masks.list.len() == 2
+
+        t.click("mask-add")?
+        t.d.click_named(.MenuItem, "Draw")?
+        t.settle()
+        assert t.d.state.screens.mask_ui.drawing is .Some(d) && d.clip_id == "a" && d.index is .None
+        assert t.d.names(.Toast) == []
+    }
+}
+
+test "a motion is one click, replaces keyframes of one's own with Undo, and can run to the end of the sentence" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        let _ = b.edit([.SetKeyframes { clip_id: "a", keyframes: [nz.model.Keyframe { t_us: 0, transform: std.Default.default(), ease: .Linear }] }])?
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "a")
+        t.click("more")?
+        t.click("motion/fold")?
+        assert t.d.on("motion-strength/15%")?.off == .Some("Pick a motion first")
+        t.click("motion-Push in")?
+        assert clip(t, "a").keyframes.len() == 2 && t.toasts() == ["Replaced 1 keyframe with Push in"] && t.d.on("motion-Push in")?.on == .Some(true)
+        t.click("motion-strength/15%")?
+        assert close_to(clip(t, "a").keyframes[1].transform.scale.to_f64(), 1.15, 1.0e-3)
+        t.click("motion-none")?
+        assert clip(t, "a").keyframes.is_empty() && t.d.on("motion-none")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        assert clip(t, "a").keyframes.len() == 2
     }
 }

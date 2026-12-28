@@ -5,7 +5,7 @@ namespace nz.ui
 pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
     e.by_keyboard = c.keyboard
-    nz.ui.move_sweep.before(mut e, m)
+    if c.by_hand { nz.ui.move_sweep.before(mut e, m) }
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))

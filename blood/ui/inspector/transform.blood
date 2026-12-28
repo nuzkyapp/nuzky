@@ -101,7 +101,7 @@ fn rows(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, t: nz.model.Tran
                 if look.crops { options.push(nz.ui.kit.Opt { id: "crop", label: "Crop…", tip: e.keys.with("Crop the picture in the preview", .Crop) }) }
                 u.segments("frame", "Frame", now, options) { to => if to == "crop" { .Key { action: .Crop, held: false } } else { me(.Frame { clip_id: id.clone(), scale: if to == "fit" { 1.0 } else { fill } }) } }
             }
-            if look.follow { zoom_on_clicks(e, c, a, mut u) }
+            if look.follow { zoom_on_clicks(e, c, a, mut u); follow_button(e, p, c, a, t, mut u) }
         }
     }
 }
@@ -115,6 +115,17 @@ fn zoom_on_clicks(e: nz.ui.Editor, c: nz.model.Clip, a: nz.model.Asset, mut u: n
     let placed = turn != std.f64.floor(turn) || m.transform.scale < 0.999 || m.flip_horizontal || m.flip_vertical
     let off: Option<str> = if placed { .Some("Set the picture upright, unflip it and fit or fill the frame first") } else { .None }
     u.button("zoom-clicks", "Zoom on clicks", nz.ui.clicks.me(.Zoom { clip_ids: [c.id.clone()], fresh: false }), w: .Fill, icon: .Some(nz.ui.icons.MOUSE_POINTER_CLICK), icon_size: 14.0, off: off, tip: "Zoom in where you clicked while recording${if c.keyframes.is_empty() { "" } else { ", replacing the clip's keyframes" }}")
+}
+
+/// Boxes a person or a thing in the preview, and the picture keeps it in the frame through the clip, as keyframes that edit
+/// like any others.
+fn follow_button(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, a: nz.model.Asset, t: nz.model.Transform, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let picking = e.screens.follow.picking is .Some(p) && p.clip_id == c.id
+    let off: Option<str> = if e.screens.follow.job is .Some(_) { .Some("Already following. Stop it in the preview.") }
+        else if e.screens.reframe.job is .Some(_) { .Some("Wait for the reframe to finish") }
+        else if !nz.ui.framing.room_to_follow(a, p.canvas, t) { .Some(nz.ui.framing.NO_ROOM) } else { .None }
+    let tip = if picking { "Stop choosing what to follow" } else { "Box a person or a thing in the preview, and the picture keeps it in the frame through the clip${if c.keyframes.is_empty() { "" } else { ", replacing the clip's keyframes" }}" }
+    u.button("follow", if picking { "Cancel choosing" } else { "Choose what to follow" }, nz.ui.follow.me(if picking { .Cancel } else { .Start { clip_id: c.id.clone() } }), w: .Fill, icon: .Some(nz.ui.icons.CROSSHAIR), icon_size: 14.0, off: off, tip: tip)
 }
 
 /// The diamond that adds or removes a keyframe, and with keyframes the arrows to those beside it.

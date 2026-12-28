@@ -20,6 +20,7 @@ pub struct Screens {
     pub inspector_beats: nz.ui.inspector.beats.State = nz.ui.inspector.beats.State {}
     pub inspector_color: nz.ui.inspector.color.State = nz.ui.inspector.color.State {}
     pub inspector_curve: nz.ui.inspector.curve.State = nz.ui.inspector.curve.State {}
+    pub inspector_mask: nz.ui.inspector.mask.State = nz.ui.inspector.mask.State {}
     pub inspector_motion: nz.ui.inspector.motion.State = nz.ui.inspector.motion.State {}
     pub inspector_project: nz.ui.inspector.project.State = nz.ui.inspector.project.State {}
     pub inspector_sound_effects: nz.ui.inspector.sound_effects.State = nz.ui.inspector.sound_effects.State {}
@@ -77,6 +78,7 @@ pub enum Msg {
     InspectorBeats(nz.ui.inspector.beats.Msg)
     InspectorColor(nz.ui.inspector.color.Msg)
     InspectorCurve(nz.ui.inspector.curve.Msg)
+    InspectorMask(nz.ui.inspector.mask.Msg)
     InspectorMotion(nz.ui.inspector.motion.Msg)
     InspectorProject(nz.ui.inspector.project.Msg)
     InspectorSoundEffects(nz.ui.inspector.sound_effects.Msg)
@@ -133,6 +135,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .InspectorBeats(own) => nz.ui.inspector.beats.update(mut e, move own)
         .InspectorColor(own) => nz.ui.inspector.color.update(mut e, move own)
         .InspectorCurve(own) => nz.ui.inspector.curve.update(mut e, move own)
+        .InspectorMask(own) => nz.ui.inspector.mask.update(mut e, move own)
         .InspectorMotion(own) => nz.ui.inspector.motion.update(mut e, move own)
         .InspectorProject(own) => nz.ui.inspector.project.update(mut e, move own)
         .InspectorSoundEffects(own) => nz.ui.inspector.sound_effects.update(mut e, move own)

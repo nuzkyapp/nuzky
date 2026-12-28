@@ -10,6 +10,8 @@ pub enum Act<M> {
 
 pub enum Own {
     Nothing
+    /// The message beside it comes from a wait that ended.
+    Later
     /// Keys were used last, so what takes the focus shows it.
     Keyed
     /// The first line a text area shows.

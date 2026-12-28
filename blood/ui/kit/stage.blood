@@ -8,6 +8,8 @@ pub struct Cmds<M> {
     pub gesture: u64 = 0
     /// Whether keys were used last rather than the pointer.
     pub keyboard: bool = false
+    /// Whether a control or a key sent the message, rather than a wait that ended or the shell.
+    pub by_hand: bool = false
 }
 
 /// Adds what was asked for elsewhere, after the rest.
@@ -164,10 +166,11 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
             if !probe { frames[i] = move frame }
         },
         { mut s, move act, mut c =>
+            let by_hand = !(act is .Own { .. } | .Both { own: .Later, .. })
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture, keyboard }
+                let mine = Cmds<M> { gesture, keyboard, by_hand }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -188,7 +191,7 @@ fn take_act<M: std.Storable + std.Clone>(move act: Act<M>, mut more: Vec<More<M>
     let said: std.VecDeque<M> = std.VecDeque.new<M>()
     match move act {
         .Say { msg } => said.push_back(move msg)
-        .Both { own, msg } => { owns.push(move own); said.push_back(move msg) }
+        .Both { own, msg } => { if !(own is .Later) { owns.push(move own) }; said.push_back(move msg) }
         .Own { own } => {
             if !(own is .Wake) { owns.push(move own); return said }
             for i in 0..more.len() {
@@ -207,7 +210,7 @@ fn pass_on<M: std.Storable + std.Clone>(move mine: Cmds<M>, mut said: std.VecDeq
     for cmd in move items {
         match move cmd {
             .Send { msg } => said.push_back(move msg)
-            .After { ms, msg } => c.after(std.time.millis(ms.to_i64()), .Say { msg: move msg })
+            .After { ms, msg } => c.after(std.time.millis(ms.to_i64()), .Both { own: .Later, msg: move msg })
             .Quit => c.quit()
             .Fullscreen => c.fullscreen()
             other => asked.push(move other)
@@ -645,7 +648,7 @@ priv fn drop_toast(mut all: Vec<Toast>, id: u64) {
 fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u64) needs { ui.WindowHost } {
     let i: u64 = 0
     match move own {
-        .Nothing | .Wake => return
+        .Nothing | .Later | .Wake => return
         .Keyed => { g.more[i].keyboard = true; return }
         .Typed { id, field } => g.minds[i].typed.insert(id.bits, Typing { field: move field, touched: true })
         .Selected { id, field } => {
