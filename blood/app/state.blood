@@ -47,8 +47,16 @@ pub struct State {
     priv signing_in: std.sync.Shared<std.sync.Mutex<Option<std.sync.Shared<std.sync.Atomic<bool>>>>>
     /// Set once Nuzky no longer rests; none while it does not.
     priv resting: std.sync.Shared<std.sync.Mutex<Option<std.sync.Shared<std.sync.WaitFlag>>>>
-    /// Holds one message once the account should sync soon.
+    /// Set once the account should sync soon.
     priv nudged: std.sync.Shared<std.sync.Mutex<bool>>
+    priv syncing: std.sync.Shared<std.sync.Mutex<nz.app.sync.SyncStatus>>
+    /// When the window last came to the front and that looked for the account's changes.
+    priv front: std.sync.Shared<std.sync.Mutex<Option<u64>>>
+    priv restores: std.sync.Shared<std.sync.Mutex<nz.app.sync.Restores>>
+    /// This computer's name, once somebody asked for it.
+    priv computer: std.sync.Shared<std.sync.Mutex<Option<str>>>
+    /// An AI could not rewrite the style since Nuzky started, so it is not asked again before the next start.
+    priv style_failed: std.sync.Shared<std.sync.Atomic<bool>>
     /// Set once what Nuzky does by itself is to end.
     priv ending: std.sync.Shared<std.sync.WaitFlag>
 }
@@ -65,6 +73,11 @@ pub fn State.with(servers: Servers) -> State {
         signing_in: std.sync.Shared.new_mutex(Option<std.sync.Shared<std.sync.Atomic<bool>>>.None),
         resting: std.sync.Shared.new_mutex(Option<std.sync.Shared<std.sync.WaitFlag>>.None),
         nudged: std.sync.Shared.new_mutex(false),
+        syncing: std.sync.Shared.new_mutex(std.Default.default<nz.app.sync.SyncStatus>()),
+        front: std.sync.Shared.new_mutex(Option<u64>.None),
+        restores: std.sync.Shared.new_mutex(std.Default.default<nz.app.sync.Restores>()),
+        computer: std.sync.Shared.new_mutex(Option<str>.None),
+        style_failed: std.sync.Shared.new_atomic(false),
         ending: std.sync.Shared.new(std.sync.WaitFlag.new()),
     }
 }
@@ -79,12 +92,17 @@ pub fn State.share(s: State) -> State {
         signing_in: s.signing_in.share(),
         resting: s.resting.share(),
         nudged: s.nudged.share(),
+        syncing: s.syncing.share(),
+        front: s.front.share(),
+        restores: s.restores.share(),
+        computer: s.computer.share(),
+        style_failed: s.style_failed.share(),
         ending: s.ending.share(),
     }
 }
 
 pub fn State.release(move s: State) needs { std.sys.Fs } {
-    let State { crashed, known, sharing, names, signing_in, resting, nudged, ending, .. } = move s
+    let State { crashed, known, sharing, names, signing_in, resting, nudged, syncing, front, restores, computer, style_failed, ending, .. } = move s
     std.sync.Shared.release_atomic(move crashed)
     std.sync.Shared.release_mutex_with(move known) { move k => nz.app.diagnostics.Known.release(move k) }
     std.sync.Shared.release_mutex(move sharing)
@@ -92,6 +110,11 @@ pub fn State.release(move s: State) needs { std.sys.Fs } {
     std.sync.Shared.release_mutex_with(move signing_in) { move stop => if move stop is .Some(flag) { std.sync.Shared.release_atomic(move flag) } }
     std.sync.Shared.release_mutex_with(move resting) { move over => if move over is .Some(flag) { nz.app.rest.close(move flag) } }
     std.sync.Shared.release_mutex(move nudged)
+    std.sync.Shared.release_mutex(move syncing)
+    std.sync.Shared.release_mutex(move front)
+    std.sync.Shared.release_mutex(move restores)
+    std.sync.Shared.release_mutex(move computer)
+    std.sync.Shared.release_atomic(move style_failed)
     nz.app.rest.close(move ending)
 }
 

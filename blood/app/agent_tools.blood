@@ -1,0 +1,175 @@
+/// Nuzky's tools for an agent that runs in the app: a client of the project's session like a client of the MCP bridge, with the same
+/// rules, runs and jobs, without the socket.
+namespace nz.app.agent_panel
+
+/// Answers the calls of one turn from threads of its own. `close` ends them once the turn is closed.
+pub struct Tools {
+    priv asks: std.sync.Sink<nz.agent.ToolAsk>
+    /// The answers go to Anthropic.
+    priv claude: std.sync.Shared<std.sync.Atomic<bool>>
+    priv thread: std.sys.Thread<()>
+}
+
+priv struct Desk {
+    backend: nz.mcp.Backend
+    claude: std.sync.Shared<std.sync.Atomic<bool>>
+    memories: nz.mcp.Memories
+}
+
+priv fn release_desk(move d: Desk) needs { nz.session.Editing, nz.text.Type } {
+    let Desk { backend, claude, memories } = move d
+    nz.mcp.Backend.release(move backend)
+    std.sync.Shared.release_atomic(move claude)
+    nz.mcp.Memories.release(move memories)
+}
+
+priv struct Serving { desk: Desk, asks: std.sync.Channel<nz.agent.ToolAsk> }
+
+/// Nuzky's tools on the project at `path` for an agent that runs in the app, its jobs under `owner`.
+pub fn in_app_tools(host: nz.session.host.Host, path: str, owner: str) -> Tools needs { nz.mcp.Host } fails { nz.model.Error } {
+    let client = nz.mcp.Client { id: owner.clone(), access: .Write }
+    let backend = nz.mcp.Backend.shared(host.share(), path, client)?.answering_jobs().waiting(.Some(nz.agent.LONGEST_WAIT_S)).with_small_frames()
+    let claude = std.sync.Shared.new_atomic(false)
+    let asks = std.sync.Channel.unbounded<nz.agent.ToolAsk>()
+    let sink = asks.sink()
+    let serving = Serving { desk: Desk { backend: move backend, claude: claude.share(), memories: nz.mcp.Memories.take() }, asks: move asks }
+    match move std.sys.Thread.spawn(move serving, .{ name: .Some("nuzky-tools") }, { move s => serve(move s) }) {
+        .Ok(thread) => Tools { asks: move sink, claude: move claude, thread: move thread }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Serving { desk, asks } = move arg
+            release_desk(move desk)
+            std.sync.Channel.close_drain(move asks, { move ask => ask.release() })
+            std.sync.Sink.release(move sink)
+            std.sync.Shared.release_atomic(move claude)
+            fail nz.session.files.io(error).context("TOOL_FAILED: starting Nuzky's tools")
+        }
+    }
+}
+
+/// `run` for a turn that sends its answers to Anthropic itself: Anthropic refuses a whole request over one picture of more than
+/// 10 MB, or of more than 3000 px a side among more than 20 pictures
+/// (https://platform.claude.com/docs/en/build-with-claude/vision#request-limits). Claude Code scales pictures itself.
+pub fn for_claude(move run: Tools) -> Tools {
+    run.claude.with({ claude => claude.store(true, .Release) })
+    move run
+}
+
+/// Where the turn asks, for `nz.agent.Turn.chatgpt` and `claude_api`.
+pub fn Tools.sink(t: Tools) -> std.sync.Sink<nz.agent.ToolAsk> { t.asks.share() }
+
+/// Waits for the calls that still run, so it comes after the turn is closed.
+pub fn Tools.close(move t: Tools) {
+    let Tools { asks, claude, thread } = move t
+    std.sync.Sink.release(move asks)
+    std.sys.Thread.join(move thread)
+    std.sync.Shared.release_atomic(move claude)
+}
+
+priv fn serve(move s: Serving) needs { nz.mcp.Around } {
+    let Serving { desk, asks } = move s
+    let Desk { backend, claude, memories } = move desk
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        answer_all(backend, asks, claude)
+        nz.mcp.Backend.release(move backend)
+    }
+    std.sync.Channel.close_drain(move asks, { move ask => ask.release() })
+    std.sync.Shared.release_atomic(move claude)
+}
+
+/// A call runs beside this, as the end of the turn has to end one that still runs.
+priv fn answer_all(backend: nz.mcp.Backend, asks: std.sync.Channel<nz.agent.ToolAsk>, claude: std.sync.Shared<std.sync.Atomic<bool>>) needs { nz.mcp.Host } {
+    let calls = Vec.new_linear<std.sys.Thread<()>>()
+    loop {
+        match move asks.recv_timeout(std.u64.MAX) {
+            .Ok(ask) => {
+                nz.mcp.ipc.join_finished(mut calls)
+                if ask.call_of() is .Some(_) {
+                    let work = Call { ask: move ask, desk: Desk { backend: backend.share(), claude: claude.share(), memories: nz.mcp.Memories.take() } }
+                    match move std.sys.Thread.spawn(move work, .{ name: .Some("nuzky-tool") }, { move c => run_call(move c) }) {
+                        .Ok(thread) => calls.push_linear(move thread)
+                        .Err(e) => {
+                            let std.sys.Thread.SpawnError { arg, .. } = move e
+                            run_call(move arg)
+                        }
+                    }
+                } else {
+                    ask.ended(try backend.disconnect())
+                }
+            }
+            .Err(_) => break
+        }
+        continue()
+    }
+    calls.drain_with({ move thread => std.sys.Thread.join(move thread) })
+}
+
+priv struct Call { ask: nz.agent.ToolAsk, desk: Desk }
+
+priv fn run_call(move c: Call) needs { nz.mcp.Around } {
+    let Call { ask, desk } = move c
+    let Desk { backend, claude, memories } = move desk
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        let (name, arguments) = ask.call_of() ?? ("", nz.serde.Value.Null)
+        let answer = nz.mcp.json.read(backend.answer(name, arguments).to_json())
+        ask.answer(if claude.with({ claude => claude.load(.Acquire) }) { with_smaller_pictures(answer) } else { answer })
+        nz.mcp.Backend.release(move backend)
+    }
+    std.sync.Shared.release_atomic(move claude)
+}
+
+/// The longest side Claude sees of a picture; it scales a larger one down to this itself.
+priv const CLAUDE_SIDE: u32 = 2576
+/// Under the 10 MB in base64 Anthropic takes of a picture.
+const CLAUDE_CHARS: u64 = 9_500_000
+
+/// What a tool answered, with each picture as Anthropic takes it.
+priv fn with_smaller_pictures(move answer: nz.serde.Value) -> nz.serde.Value needs { std.Log, nz.ff.Ff } {
+    let parts: Vec<nz.serde.Value> = match nz.mcp.json.copy(answer, "content") { .List(parts) => parts.clone(), _ => return answer }
+    for part in mut parts {
+        if !nz.mcp.json.says(part, "type", "image") { continue }
+        let data = if part.text("data") is .Some(data) { data.to_owned() } else { continue }
+        match try smaller_picture(data) {
+            .Ok(.Some((mime, data))) => {
+                nz.mcp.json.set(mut part, "mimeType", nz.mcp.json.text(mime))
+                nz.mcp.json.set(mut part, "data", nz.mcp.json.text(data))
+            }
+            .Ok(.None) => {}
+            .Err(why) => std.Log.warn("A picture goes to Claude at its full size: ${why.full()}")
+        }
+    }
+    nz.mcp.json.set(mut answer, "content", .List(parts))
+    answer
+}
+
+/// The base64 PNG `data` as Anthropic takes it, with its type; none when it is small enough as it is.
+fn smaller_picture(data: str) -> Option<(str, str)> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let bytes = std.enc.base64_decode_vec(data, .Standard) catch { std.Malformed { .. } => fail nz.engine.Error.new("Not base64") }
+    if bytes.len() < 26 { fail nz.engine.Error.new("Not a picture") }
+    let (width, height) = (number(bytes, 16), number(bytes, 20))
+    if std.num.max(width, height) <= CLAUDE_SIDE && data.len() <= CLAUDE_CHARS { return .None }
+    if bytes[24] != 8 || bytes[25] != 6 { fail nz.engine.Error.new("Not RGBA") }
+    let decoded = image.png_decode(bytes, .{ max_pixels: width.to_u64() * height.to_u64() }, .Libpng) catch { why => fail nz.engine.Error.new("Not a picture: $why") }
+    let small = nz.vision.frame.Frame { width, height, rgba: decoded.pixels }.fit(CLAUDE_SIDE)
+    let made = std.enc.base64_str(nz.engine.enhance.png(small.rgba, small.width, small.height)?.view_of(), .Standard)
+    if made.len() <= CLAUDE_CHARS { return .Some(("image/png", made)) }
+    for quality in [2i32, 4, 8, 16, 31] {
+        let jpeg = std.enc.base64_str(nz.engine.thumbnail.jpeg(small.rgba, small.width, small.height, quality)?.view_of(), .Standard)
+        if jpeg.len() <= CLAUDE_CHARS { return .Some(("image/jpeg", jpeg)) }
+    }
+    fail nz.engine.Error.new("The picture stays over 10 MB")
+}
+
+priv fn number(bytes: [u8], at: u64) -> u32 {
+    let n: u32 = 0
+    for i in at..at + 4 { n = n << 8 | bytes[i].to_u32() }
+    n
+}

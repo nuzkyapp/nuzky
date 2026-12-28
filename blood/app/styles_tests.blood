@@ -1,0 +1,152 @@
+/// A creator's style for tests, in one file of the test's data folder, until nz.mcp keeps the real one.
+namespace nz.app.awaited
+
+priv fn file(name: str) -> str needs { std.sys.Process } { "${nz.app.own_folder()}/data/$name" }
+
+/// Every version, oldest first.
+fn versions() -> Vec<Shared> needs { std.sys.Fs, std.sys.Process } {
+    let read: Option<str> = try { .Some(std.sys.Fs.read_text(file("versions.json"))?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    std.json.decode<Vec<Shared>>(read ?? "[]") ?? []
+}
+
+fn add_version(version: Shared) needs { std.sys.Fs, std.sys.Process } {
+    let all = versions()
+    all.push(version.clone())
+    std.sys.Fs.make_dir_all(file("style")) ?? ()
+    std.sys.write_text(file("versions.json"), std.json.encode(all)) ?? ()
+    std.sys.write_text(file("EDIT.md"), version.text.clone() ?? "") ?? ()
+}
+
+/// A style that says `text`, changed at `at_ms`.
+fn written(text: str, at_ms: u64, label: str) -> Shared {
+    Shared { text: .Some(text.clone()), at_ms, label: label.clone(), ..std.Default.default<Shared>() }
+}
+
+priv fn view_of(versions: [Shared]) -> StyleView {
+    let shown: Vec<StyleVersion> = []
+    for i in 0..versions.len() { shown.push(StyleVersion { index: i, label: versions[i].label.clone(), at_ms: versions[i].at_ms }) }
+    let text: Option<str> = if versions.len() == 0 { .None } else { versions[versions.len() - 1].text.clone() }
+    StyleView {
+        version: std.num.max(versions.len(), 1) - 1, text, own: [], rules: [], suggestions: [], not_learned: [], sources: [], versions: shown, rewritten: .None,
+    }
+}
+
+priv fn newest(versions: [Shared]) -> Shared { if versions.len() == 0 { std.Default.default<Shared>() } else { versions[versions.len() - 1].clone() } }
+
+priv fn kept_evidence() -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    std.json.decode<Vec<str>>(std.text.from_utf8_lossy((std.sys.Fs.read(file("evidence.json")) ?? []).view_of())) ?? []
+}
+
+priv fn evidence_of(key: str, matched: Option<f32>) -> Evidence {
+    Evidence {
+        seq: 0, key: key.clone(), kind: .Pair, title: key.clone(), at_ms: 0, matched, recording: key.clone(), cut: key.clone(), language: "en", recording_us: 0,
+        words: [], cut_words: [], alignment: .{ pieces: [], matched: matched ?? 0.0, cut_duration_us: 0, cut_pauses: [], recording_pauses: [] },
+        picture: .{}, places: .None, corrections: [],
+    }
+}
+
+layer Styles.InFile: Styles needs { std.sys.Fs, std.sys.Process } {
+    fn files() -> Vec<str> { [file("EDIT.md"), file("versions.json"), file("evidence.json")] }
+    fn view() -> StyleView fails { nz.model.Error } { view_of(versions()) }
+    fn act(action: nz.mcp.style.StyleAction) -> StyleView fails { nz.model.Error } {
+        let .Restore { index } = action else { fail nz.model.Error.new("only Restore is here") }
+        let all = versions()
+        if index >= all.len() { fail nz.model.Error.new("UNKNOWN_VERSION") }
+        add_version(Shared { label: "Restored", ..all[index].clone() })
+        view_of(versions())
+    }
+    fn keep_evidence(evidence: Evidence) fails { nz.model.Error } {
+        let all = kept_evidence()
+        all.push(evidence.key.clone())
+        std.sys.write_text(file("evidence.json"), std.json.encode(all)) ?? ()
+    }
+    fn replace(_learned: nz.analysis.style.Learned, label: str, seen: Option<u64>) -> StyleView fails { nz.model.Error } {
+        if seen != .Some(view_of(versions()).version) { fail nz.model.Error.new("STYLE_CHANGED: another version is newer") }
+        add_version(written("learned", 1, label))
+        view_of(versions())
+    }
+    fn replacing(_learned: nz.analysis.style.Learned) -> (str, u64) fails { nz.model.Error } { ("learned", view_of(versions()).version) }
+    fn shared() -> Shared fails { nz.model.Error } { newest(versions()) }
+    fn only_rewritten_since(synced: Shared) -> bool fails { nz.model.Error } {
+        let now = newest(versions())
+        now.only_rewritten() && !now.same(synced)
+    }
+    fn take_shared(shared: Shared, over: Shared, label: str) -> bool fails { nz.model.Error } {
+        if !newest(versions()).same(over) { return false }
+        add_version(Shared { label: label.clone(), ..shared.clone() })
+        true
+    }
+    fn to_rewrite() -> Option<(u64, Vec<str>)> fails { nz.model.Error } {
+        let all = versions()
+        let now = newest(all)
+        if now.text is .None || now.in_form() { return .None }
+        let own: Vec<str> = []
+        for line in (now.text ?? "").lines() { if line.starts_with("- ") { own.push(line[2..line.len()].clone()) } }
+        .Some((all.len() - 1, own))
+    }
+    fn rewriting() -> Option<std.os.Fd> fails { nz.model.Error } {
+        let lock: Option<std.os.Fd> = try std.sys.Fs.open(file("rewriting"), .ReadWriteCreate)
+        move lock
+    }
+    fn tries(_own: Vec<str>) -> u32 { if std.sys.Fs.exists(file("tried")) ?? false { 1 } else { 0 } }
+    fn tried(_own: Vec<str>) fails { nz.model.Error } { std.sys.write_text(file("tried"), "") ?? () }
+    fn rewrite(seen: u64, own: Option<Vec<str>>) -> bool fails { nz.model.Error } {
+        let all = versions()
+        if seen + 1 != all.len() { fail nz.model.Error.new("STYLE_CHANGED: another version is newer") }
+        let now = newest(all)
+        if own is .Some(rules) {
+            let made = written(std.text.join(rules, "\n"), now.at_ms, REWRITTEN)
+            made.frozen.insert("form-2", .Edited)
+            add_version(made)
+        } else {
+            add_version(Shared { label: REARRANGED, ..now })
+        }
+        true
+    }
+    fn video(path: str, _language: str, _hearing: Hearing, _store: nz.session.transcripts.TranscriptStore, _cache: str, _cancel: std.sync.Atomic<bool>, stage: (nz.mcp.transcript.Stage) -> ()) -> Video
+        fails { nz.model.Error } {
+        stage(.Waiting)
+        stage(.Recognising(0.5))
+        stage(.DownloadingAligner(0.5))
+        stage(.Aligning(1.0))
+        let asset = nz.model.Asset { name: path.clone(), path: path.clone(), ..std.Default.default<nz.model.Asset>() }
+        let record = nz.session.transcripts.Record {
+            version: nz.session.transcripts.VERSION, fingerprint: "", duration_us: 0, model: "", language: "en", words: [], segments: [], alignment: .None, heard: .None,
+        }
+        Video { asset, record }
+    }
+    fn compare(recording: Video, cut: Video, _store: nz.session.transcripts.TranscriptStore, _cache: str, _cancel: std.sync.Atomic<bool>) -> Evidence
+        fails { nz.model.Error } {
+        if cut.asset.name == "other" { fail nz.model.Error.new("NO_MATCH: too little of it is there") }
+        evidence_of("${recording.asset.name}+${cut.asset.name}", .Some(0.9))
+    }
+    fn plan(path: str) -> TimelinePlan {
+        let recording = PlannedRecording { path: "r", name: "r", clips: 1, missing: .None }
+        TimelinePlan {
+            path: path.clone(), name: path.clone(), duration_us: 0, recordings: [recording.clone(), recording], texts: 0, unread: [],
+            error: if path == "broken" { .Some("Not a timeline") } else { .None },
+        }
+    }
+    fn timeline_lessons(path: str, _store: nz.session.transcripts.TranscriptStore, _cancel: std.sync.Atomic<bool>, video: (str) -> Result<Video, nz.model.Error>) -> Vec<(str, Result<Evidence, str>)>
+        fails { nz.model.Error } {
+        let first = video("$path-1")?
+        let second = video("$path-2")?
+        [
+            (first.asset.name.clone(), .Ok(evidence_of("timeline:$path:${first.asset.name}", .None))),
+            (second.asset.name.clone(), .Err("not on this computer")),
+        ]
+    }
+    fn measure(path: str, name: Option<str>, _hearing: Hearing, _cache: str, _cancel: std.sync.Atomic<bool>, progress: (Measuring) -> ()) -> nz.analysis.style.Template
+        fails { nz.model.Error } {
+        progress(.Words(.Recognising(1.0)))
+        progress(.Picture(1.0))
+        fail nz.model.Error.new("NO_PICTURE: ${name ?? path}")
+    }
+    fn moment(_session: nz.session.ProjectSession, project: nz.model.Project, run_open: bool, edited: bool) -> Option<Moment> fails { nz.model.Error } {
+        if run_open { return .None }
+        .Some(Moment { project: project.clone(), path: "", edited, runs: .None, corrected: [], style: "" })
+    }
+    fn lesson(moment: Moment, _store: nz.session.transcripts.TranscriptStore) -> Option<Evidence> fails { nz.model.Error } {
+        .Some(evidence_of("project:${moment.project.name}", .None))
+    }
+}

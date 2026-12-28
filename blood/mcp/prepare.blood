@@ -1,0 +1,67 @@
+/// The sound of files a tool needs, prepared as a job it waits for a moment.
+namespace nz.mcp
+
+priv linear struct Preparing { ticket: nz.session.jobs.Ticket, assets: Vec<nz.model.Asset>, cache: str }
+
+/// Prepares the sound of the heard files of `project`.
+fn Backend.prepare_sound(b: Backend, project: nz.model.Project, state: nz.session.SessionState, tool: str, mut turn: Option<nz.session.turns.Turn>)
+    needs { Host } fails { nz.model.Error } {
+    let heard = nz.mcp.transcript.heard_assets(project)
+    b.prepare_assets(project.assets.filter({ a => heard.contains(a.id) }), state, tool, mut turn)?
+}
+
+/// Prepares the sound of those `assets` that have sound and no prepared sound yet, as one job.
+fn Backend.prepare_assets(b: Backend, assets: Vec<nz.model.Asset>, state: nz.session.SessionState, tool: str, mut turn: Option<nz.session.turns.Turn>)
+    needs { Host } fails { nz.model.Error } {
+    let cache = b.host.cache_dir.clone()
+    let (missing, names): (Vec<nz.model.Asset>, Vec<str>) = ([], [])
+    for asset in assets {
+        if !nz.model.audio.has_audio(asset) || exists(nz.engine.audio.pcm_path(cache, asset)) { continue }
+        names.push(asset.name.clone())
+        missing.push(asset.clone())
+    }
+    if missing.is_empty() { return }
+    let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
+    let (ticket, job) = b.host.reserve(b.client.id, run, "analysis", state.stamp)?
+    match move std.sys.Thread.spawn(Preparing { ticket: move ticket, assets: missing, cache }, .{ name: .Some("nuzky-sound") }, { move p => prepare(move p) }) {
+        .Ok(thread) => b.host.jobs.adopt(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let Preparing { ticket, .. } = move arg
+            nz.session.jobs.Ticket.finish(move ticket, .Err(io(error).context("Starting a job")))
+        }
+    }
+    let id = if job.text("job_id") is .Some(id) { id.to_owned() } else { "" }
+    // Most files are ready within a second or two, while an answer that says to wait costs an agent two more requests.
+    let within = b.answer_within ?? std.time.seconds(10)
+    let ended = b.closed.with({ closed => try b.host.jobs.wait_for(mut turn, b.client.id, id, within, closed) })
+    if nz.mcp.json.says(ended?, "status", "done") { return }
+    fail failed("AUDIO_NOT_READY: preparing the sound of ${std.text.join(names, ", ")} as job $id; wait with job action wait until done, then call $tool again")
+}
+
+priv fn prepare(move p: Preparing) needs { Around } {
+    let Preparing { ticket, assets, cache } = move p
+    let result = try prepared(mut ticket, assets, cache)
+    nz.session.jobs.Ticket.finish(move ticket, result)
+}
+
+priv fn prepared(mut ticket: nz.session.jobs.Ticket, assets: Vec<nz.model.Asset>, cache: str) -> nz.serde.Value needs { std.sys.Clock, nz.engine.audio.Caching }
+    fails { nz.model.Error } {
+    ticket.begin()?
+    let progress = ticket.progress()
+    defer nz.session.jobs.Progress.release(move progress)
+    let cancel = ticket.cancel()
+    defer std.sync.Shared.release_atomic(move cancel)
+    let ids: Vec<str> = []
+    for i in 0..assets.len() {
+        progress.set("preparing_audio", .Some(i.to_f32() / assets.len().to_f32()))
+        try {
+            let _ = nz.engine.audio.ensure_pcm(cache, assets[i], { _ => nz.mcp.transcript.check_cancel(cancel)? })?
+        } catch {
+            nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+            nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+        }
+        ids.push(assets[i].id.clone())
+    }
+    nz.mcp.json.object([("prepared", nz.mcp.json.texts(ids))])
+}

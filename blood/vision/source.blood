@@ -1,0 +1,53 @@
+/// One file's own picture at its own times, as Nuzky draws it: upright, mirrored as the file asks and HDR tone mapped,
+/// without any clip's framing, colour, effects or background.
+namespace nz.vision.source
+
+pub linear struct Source {
+    priv project: nz.model.Project
+    priv size: (u32, u32)
+    priv duration_us: i64
+    /// Empty until the first frame, then one.
+    priv renderer: Vec<nz.engine.render.Renderer>
+}
+
+/// The file of `asset` drawn with its long side `long_side` pixels.
+pub fn Source.new(asset: nz.model.Asset, long_side: u32) -> Source needs { std.sys.Fs } fails { nz.engine.Error } {
+    if asset.kind is .Audio { fail nz.engine.Error.new("NO_PICTURE: ${asset.name} is a sound file; it has no picture") }
+    if !nz.engine.files.is_file(asset.path) { fail nz.engine.Error.new("MEDIA_MISSING: ${asset.path}") }
+    let k = long_side.to_f32() / std.num.max(std.num.max(asset.width, asset.height), 1).to_f32()
+    let size = (even(asset.width, k), even(asset.height, k))
+    let duration_us = if asset.kind is .Image { 1_000_000 } else { std.num.max(asset.duration_us, 1) }
+    let project = nz.model.Project.new("source")
+    project.canvas.width = size.0
+    project.canvas.height = size.1
+    project.canvas.background_blur = 0.0
+    project.assets = [asset.clone()]
+    let content = nz.model.edit.media(asset, std.Default.default(), .None)
+    let clip = nz.model.Clip.new("source", 0, duration_us, content)
+    let _ = clip.edit_media { mut m => m.source_in_us = 0 }
+    project.tracks[0].clips = [clip]
+    Source { project, size, duration_us, renderer: std.Vec.new_linear<nz.engine.render.Renderer>() }
+}
+
+priv fn even(side: u32, k: f32) -> u32 { (std.num.max(std.f32.round(side.to_f32() * k).to_u32(), 16) + 1) / 2 * 2 }
+
+/// The file alone on a canvas of its picture's shape, at its own times.
+pub fn Source.project(s: Source) -> view nz.model.Project from { s } { s.project }
+
+pub fn Source.size(s: Source) -> (u32, u32) { s.size }
+
+/// The picture at `t_us` of the file, its last frame past its end.
+pub fn Source.frame(mut s: Source, t_us: i64) -> nz.vision.frame.Frame needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let t = std.num.max(std.num.min(t_us, s.duration_us - 1), 0)
+    if s.renderer.len_linear() == 0 { s.renderer.push_linear(nz.vision.timeline.renderer()?) }
+    let (w, h) = s.size
+    match try s.renderer[0].render(s.project, t, w, h, .Exact, false) {
+        .Ok(rgba) => .{ width: w, height: h, rgba }
+        .Err(e) => fail e.clone().within("Drawing the file's picture")
+    }
+}
+
+pub fn Source.close(move s: Source) needs { nz.engine.render.Rendering } {
+    let Source { renderer, .. } = move s
+    std.Vec.drain_with(move renderer) { move r => nz.engine.render.Renderer.close(move r) }
+}

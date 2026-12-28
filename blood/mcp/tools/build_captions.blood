@@ -130,5 +130,25 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Captions, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("build_captions") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Captions, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let media = b.media_project(state.project)
+    let (edit, from) = nz.mcp.caption_plan.of(args, state.project, media, b.host.transcripts, b.host.cache_dir)?
+    let moved = nz.mcp.caption_plan.keep_clear(mut edit, media, args.transform is .Some(_))
+    b.going()?
+    let texts = nz.mcp.transcript.caption_texts(edit)
+    let warnings = nz.mcp.fonts.warnings(nz.mcp.fonts.edit_families(edit))
+    let edits: Vec<nz.model.edit.EditCmd> = [edit]
+    let named = nz.mcp.untitled_name(state.project, args.project_name)?
+    if named is .Some(name) { edits.push(.RenameProject { name: name.clone() }) }
+    let result = b.host.session.apply_edits(args.run_id, nz.model.edit.Ids.new_id(), edits, state.unchanged())?
+    let answer = nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(result.stamp.revision)),
+        ("caption_count", nz.mcp.json.count(result.outcome.created.len())),
+        ("captions", nz.mcp.json.text(texts)),
+    ])
+    if named is .Some(name) { nz.mcp.json.set(mut answer, "project_named", nz.mcp.json.text(name)) }
+    if moved { nz.mcp.json.set(mut answer, "moved_into_safe_area", nz.mcp.json.flag(true)) }
+    nz.mcp.style.Defaults.note(from, nz.mcp.with_warnings(answer, warnings))
+}

@@ -46,5 +46,24 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ApplyZooms, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("apply_zooms") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ApplyZooms, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("apply_zooms", nz.mcp.json.of(args))])
+    // Splitting clips moves the speech layout and so the transcript key; a retry applies the zoom planned the first time.
+    if b.apply_again(args.run_id, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    let derived = b.said_in(state.project)
+    nz.mcp.transcript.check_key(state.project, derived, args.transcript_key)?
+    let ranges = nz.mcp.zooms.ranges(state.project, derived.words, args.zooms)?
+    let preview = state.project.clone()
+    let outcome = preview.apply(.ZoomRanges { ranges: ranges.clone() }) catch { why => fail nz.mcp.failed("EDIT_REJECTED: ${why.full()}") }
+    let words = nz.model.speech.map_words(preview, derived.sources)
+    let response = nz.mcp.json.object([
+        ("ranges", nz.mcp.json.of(ranges)),
+        ("skipped", nz.mcp.json.texts(outcome.skipped)),
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(preview, words))),
+    ])
+    let edits: Vec<nz.model.edit.EditCmd> = [.ZoomRanges { ranges }]
+    b.apply_new(nz.mcp.PlannedEdit { run: args.run_id.clone(), request, arguments, edits, expect: nz.mcp.same_words(state), response })?
+}

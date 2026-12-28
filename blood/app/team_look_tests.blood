@@ -1,0 +1,23 @@
+namespace nz.app.team
+
+test "a version shows as the frame of its first title" {
+    provide { nz.engine.render.Live, nz.session.RandomIds, nz.session.Migrations.Own, std.Log.Null, nz.model.edit.Drawing.None, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.SystemStdio, nz.sys.Notices.Live } { provide { nz.app.Vars.Apart } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let project = nz.model.Project.new("look")
+        let style = std.json.encode(nz.model.edit.caption_presets()[0].style)
+        project.tracks = std.json.decode<Vec<nz.model.Track>>("[{\"id\":\"main\",\"kind\":\"video\",\"clips\":[]},{\"id\":\"t\",\"kind\":\"text\",\"clips\":[{\"id\":\"one\",\"startUs\":4000000,\"durationUs\":2000000,\"content\":{\"type\":\"text\",\"text\":\"HELLO\",\"style\":$style}}]}]")?
+        project.version = project.format()
+        assert telling(project) == .Some(5_000_000)
+        nz.session.write_json_atomic("$own/p.nuzky", nz.model.Project.new("open"))?
+        let host = nz.session.host.Host.new(nz.session.ProjectSession.open("$own/p.nuzky", .Write, .None)?, "$own/cache")?
+        defer nz.session.host.Host.release(move host)
+        let version = host.session.keep_beside(project, "Version 1 · Loud")?.index
+        let (title, start) = (look_still(host, version, .None)?, look_still(host, version, .Some(0))?)
+        assert title.starts_with("data:image/jpeg;base64,/9j/") && title != start
+        std.sys.write_text("$own/title.jpg", "") ?? ()
+        std.sys.Fs.write("$own/title.jpg", std.enc.base64_decode_vec(title[23..title.len()], .Standard)?)?
+        let shown = nz.engine.media.probe("$own/title.jpg", "")?
+        assert std.num.max(shown.width, shown.height) == 320
+    } }
+}

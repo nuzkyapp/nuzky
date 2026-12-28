@@ -1,0 +1,37 @@
+namespace nz.analysis
+
+/// The hash that names the analysis of a file as it is now, of its path, size and modification time: what Rust's
+/// `DefaultHasher` gives for them, so both programs use the same caches. `path` is what `nz.engine.media.real_path`
+/// answers.
+pub fn file_hash(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat = nz.engine.files.metadata(path)?
+    let bytes: Vec<u8> = []
+    nz.analysis.file_hash.push_path(mut bytes, path)
+    bytes.push_u64_le(stat.len)
+    let second: i64 = 1_000_000_000
+    let nanos = (stat.modified.ns % second + second) % second
+    bytes.push_u64_le(((stat.modified.ns - nanos) / second).to_u64())
+    bytes.push_u32_le(nanos.to_u32())
+    std.crypto.siphash13(0, 0, bytes.view_of())
+}
+
+namespace nz.analysis.file_hash
+
+priv fn separator(c: u8) -> bool { std.path.is_sep_in(std.path.host_flavor(), c) }
+
+/// The bytes Rust hashes a path by: its parts without the separators, then a number made of their lengths.
+@overflow(wrap)
+fn push_path(mut out: Vec<u8>, path: str) {
+    let lengths: u64 = 0
+    let start: u64 = 0
+    for i in 0..=path.len() {
+        if i < path.len() && !separator(path.byte(i)) { continue }
+        if i > start {
+            out.push_str(path[start..i])
+            lengths = std.u64.rotate_right(lengths + (i - start), 2)
+        }
+        let skipped = i + 1 < path.len() && path.byte(i + 1) == '.' && (i + 2 == path.len() || separator(path.byte(i + 2)))
+        start = i + (if skipped { 2 } else { 1 })
+    }
+    out.push_u64_le(lengths)
+}

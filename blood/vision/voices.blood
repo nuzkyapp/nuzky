@@ -1,0 +1,363 @@
+namespace nz.vision.speak
+
+/// A voice text can be read aloud with.
+@derive(Eq, Show)
+pub struct Voice {
+    /// Kept in projects with the text it read.
+    pub id: str
+    pub name: str
+    /// ISO code of the language it speaks.
+    pub language: str
+    /// The language and accent as people read them.
+    pub speaks: str
+    /// "Woman" or "Man", as it sounds.
+    pub sounds: str
+    /// How it speaks.
+    pub engine: Engine
+    /// It is downloaded only once the person chose it and said yes, not along the way as they first use it.
+    pub optional: bool
+    /// What to expect of a voice that is not as good as the others.
+    pub caution: Option<str> = .None
+    /// What the person must agree to before it is downloaded.
+    pub terms: Option<Terms> = .None
+}
+
+/// What a voice speaks with.
+@derive(Eq, Show)
+pub enum Engine {
+    /// `reads` is eSpeak NG's name of the language, `style` its style vectors, one for each length of what it says.
+    Kokoro { reads: str, style: nz.vision.models.Model }
+    /// `Voice.numbers` make the voice.
+    Zonos
+    Supertonic { style: nz.vision.models.Model }
+    /// MOSS-TTS Local, the natural voices. `label` is what messages call its download, as all of these share one model;
+    /// `Voice.codes` make the voice.
+    Moss { label: str }
+    /// Ming 3.0, a person's own voice.
+    Ming(Person)
+}
+
+/// What Nuzky keeps of a person's voice, made from a recording that is gone.
+@derive(Eq, Show)
+pub struct Person {
+    /// The 192 numbers the model knows the voice by.
+    pub numbers: Vec<f32>
+    /// The file with the model itself saying a sentence in the voice, mono samples of 32 bits at 44.1 kHz. What it reads
+    /// goes on from there.
+    pub clip: str
+}
+
+/// The conditions a model's authors set for everyone who uses it.
+@derive(Eq, Show)
+pub struct Terms {
+    pub name: str
+    /// The whole licence, at the files the voice is downloaded from.
+    pub url: str
+    /// What the person has to do.
+    pub duty: str
+    /// What the voice must not be used for.
+    pub forbidden: Vec<str>
+}
+
+/// What a person's own voice takes while it reads, in megabytes.
+pub const OWN_MEMORY_MB: u32 = 2_200
+
+/// A voice made from a person's own recording; `id` starts with `nz.model.OWN_VOICE`.
+pub fn Voice.own(id: str, name: str, move person: Person) -> Voice {
+    Voice {
+        id: id.clone(), name: name.clone(), language: "en", speaks: "English", sounds: "Your own", engine: .Ming(person), optional: true,
+        caution: .Some("This is a computer voice made from your recording, not you speaking. Check its words before you publish."),
+    }
+}
+
+pub fn Voice.is_own(v: Voice) -> bool { v.id.starts_with(nz.model.OWN_VOICE) }
+
+/// Whether it sounds like a person speaking, from a model too large for some computers.
+pub fn Voice.natural(v: Voice) -> bool { v.engine is .Moss { .. } }
+
+/// Whether nuzky-speaker says it, which is listened to for its words.
+pub fn Voice.apart(v: Voice) -> bool { v.engine is .Moss { .. } | .Ming(_) }
+
+/// The memory it takes while it reads a minute of speech, in megabytes, as measured on a Mac.
+pub fn Voice.memory_mb(v: Voice) -> u32 {
+    match v.engine { .Kokoro { .. } => 600, .Supertonic { .. } => 900, .Zonos => 1_200, .Moss { .. } => 7_000, .Ming(_) => OWN_MEMORY_MB }
+}
+
+/// The files it needs.
+pub fn Voice.models(v: Voice) -> Vec<nz.vision.models.Model> {
+    match v.engine {
+        .Kokoro { style, .. } => [KOKORO.clone(), style.clone()]
+        .Zonos => [ZONOS.clone(), ZONOS_SOUND.clone()]
+        .Supertonic { style } => {
+            let all = supertonic()
+            all.push(style.clone())
+            all
+        }
+        .Moss { label } => [nz.vision.models.Model { label: label.clone(), ..MOSS.clone() }]
+        .Ming(_) => [MING.clone()]
+    }
+}
+
+/// It saying `sample_text`, to be heard before it is downloaded (scripts/build-voices.py); empty for a person's own.
+pub fn Voice.sample(v: Voice) -> Vec<u8> needs { nz.vision.native.Data } { built_in("${v.id}.ogg") }
+
+/// What makes a voice of MOSS: the codes of a few seconds of it, frame after frame.
+fn Voice.codes(v: Voice) -> str needs { nz.vision.native.Data } { std.text.from_utf8_lossy(built_in("${v.id}.codes")) }
+
+/// What makes a voice of ZONOS3: 192 numbers of 32 bits.
+fn Voice.numbers(v: Voice) -> Vec<u8> needs { nz.vision.native.Data } { built_in("${v.id}.f32") }
+
+/// A file of assets/voices, which are built into the program; empty when there is none of this name.
+priv fn built_in(name: str) -> Vec<u8> needs { nz.vision.native.Data } {
+    let out: Vec<u8> = []
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(name)) is .Ok(called) {
+            let length = nz.vision.native.Data.file(called, mut out.view_of_mut())
+            if length > 0 {
+                out = std.Vec.zeroed_u8(length.to_u64())
+                let _ = nz.vision.native.Data.file(called, mut out.view_of_mut())
+            }
+        }
+    }
+    out
+}
+
+/// What it says to be heard before it is downloaded.
+pub fn Voice.sample_text(v: Voice) -> str {
+    match v.language {
+        "cs" => "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc."
+        _ => "Editing this video took three weeks. And honestly? It almost ended up in the trash. Then I changed one thing."
+    }
+}
+
+/// Kokoro v1.0 with 82 million parameters, Apache-2.0, its weights in 8 and 16 bits, exported with the length of every phoneme.
+/// The smaller 8-bit exports run on one core in ONNX Runtime 1.28 and took three times as long on an M4 Pro.
+pub const KOKORO: nz.vision.models.Model = nz.vision.models.Model {
+    file: "kokoro-82m-v1.0-uint8f16.onnx",
+    label: "voice model",
+    url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/onnx/model_uint8f16.onnx",
+    size: 114_182_909,
+    sha256: "191cab6b6d0a8d12801a3f8d28ee4429d81200b627d17cd08f9976db65630e2c",
+}
+
+/// ZONOS3 Mini by Zyphra, Apache-2.0, its weights in 4 and 8 bits as the authors publish them.
+pub const ZONOS: nz.vision.models.Model = nz.vision.models.Model {
+    file: "zonos3-mini-backbone-ptq.gguf",
+    label: "voice model, speaking part",
+    url: "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/8843977b1f3340c2bd8d7082692809ad5189e33c/gguf/backbone-ptq.gguf",
+    size: 663_150_624,
+    sha256: "66fceb6d73a8c30bde80249e4112bb308380ab7f3384fa11c8e4048115e4ceec",
+}
+
+pub const ZONOS_SOUND: nz.vision.models.Model = nz.vision.models.Model {
+    file: "zonos3-mini-zac-keep2.gguf",
+    label: "voice model, sound part",
+    url: "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/8843977b1f3340c2bd8d7082692809ad5189e33c/gguf/zac-keep2.gguf",
+    size: 452_325_440,
+    sha256: "834e5b70b88294afc3c702a478487e0664dcc6b574c16fc6167d72444aabeafd",
+}
+
+/// MOSS-TTS Local 1.5 with 4.5 billion parameters and its decoder by OpenMOSS, Apache-2.0, in 8 bits as audio.cpp packs
+/// them, run by nuzky-speaker (`natural`).
+pub const MOSS: nz.vision.models.Model = nz.vision.models.Model {
+    file: "moss-tts-local-v1.5-q8_0.gguf",
+    label: "natural voices",
+    url: "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/11e3c47bb075d56ca5ecce2a71efd10a912188a9/MOSS-TTS-Local-v1.5-GGUF/moss-tts-local-v1.5-q8_0.gguf",
+    size: 7_512_224_256,
+    sha256: "d465210814e60cc09224b33bf272bde519c871dda76997a8c17aed4878d1ba9a",
+}
+
+/// Ming 3.0 TTS with 0.5 billion parameters by inclusionAI, MIT, in 8 bits as audio.cpp packs it, run by nuzky-speaker.
+pub const MING: nz.vision.models.Model = nz.vision.models.Model {
+    file: "ming-3.0-tts-0.5b-q8_0.gguf",
+    label: "model for your own voice",
+    url: "https://huggingface.co/audio-cpp/Ming-3.0-TTS-0.5B-GGUF/resolve/2eb8d37c7f10672e69c8aa33091baa04c461b66c/ming-3.0-tts-0.5b-q8_0.gguf",
+    size: 1_742_280_896,
+    sha256: "fcf2aa25e8e9cf2065a936e506581735c64d6255fb7869f09fbb61a2dde09aa1",
+}
+
+/// Supertonic 3 by Supertone, OpenRAIL-M (`supertonic_terms`): how long a text takes, the text, the codes, the sound and
+/// the letters it knows.
+pub fn supertonic() -> Vec<nz.vision.models.Model> {
+    [
+        nz.vision.models.Model {
+            file: "supertonic-3-duration.onnx",
+            label: "voice model, length part",
+            url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/duration_predictor.onnx",
+            size: 3_700_147,
+            sha256: "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
+        },
+        nz.vision.models.Model {
+            file: "supertonic-3-text.onnx",
+            label: "voice model, text part",
+            url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/text_encoder.onnx",
+            size: 36_416_150,
+            sha256: "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff",
+        },
+        nz.vision.models.Model {
+            file: "supertonic-3-codes.onnx",
+            label: "voice model, speaking part",
+            url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vector_estimator.onnx",
+            size: 256_534_781,
+            sha256: "883ac868ea0275ef0e991524dc64f16b3c0376efd7c320af6b53f5b780d7c61c",
+        },
+        nz.vision.models.Model {
+            file: "supertonic-3-sound.onnx",
+            label: "voice model, sound part",
+            url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vocoder.onnx",
+            size: 101_424_195,
+            sha256: "085de76dd8e8d5836d6ca66826601f615939218f90e519f70ee8a36ed2a4c4ba",
+        },
+        nz.vision.models.Model {
+            file: "supertonic-3-letters.json",
+            label: "voice model, letters",
+            url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/unicode_indexer.json",
+            size: 277_676,
+            sha256: "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f",
+        },
+    ]
+}
+
+/// Attachment A of its licence and section 6, in plain words; the licence itself is what counts.
+pub fn supertonic_terms() -> Terms {
+    Terms {
+        name: "BigScience Open RAIL-M",
+        url: "https://huggingface.co/Supertone/supertonic-3/blob/3cadd1ee6394adea1bd021217a0e650ede09a323/LICENSE",
+        duty: "Wherever you publish the speech, say clearly that a computer made the voice.",
+        forbidden: [
+            "breaking the law",
+            "exploiting or harming minors",
+            "false information meant to harm others",
+            "personal data that can be used to harm someone",
+            "defaming, disparaging or harassing others",
+            "posing as someone without their consent",
+            "automated decisions that affect someone's legal rights",
+            "discriminating against people or groups, or harming them for how they behave or who they are",
+            "exploiting the weaknesses of a group to change how its people behave in a way that harms someone",
+            "medical advice or reading medical results",
+            "justice, law enforcement, immigration or asylum, such as predicting that someone will commit a crime",
+        ],
+    }
+}
+
+/// A natural voice, its codes and sample in files called as its id.
+priv fn natural(id: str, name: str, sounds: str) -> Voice {
+    let czech = id.starts_with("cs-")
+    Voice {
+        id: id.clone(), name: name.clone(), language: if czech { "cs" } else { "en" }, speaks: if czech { "Czech" } else { "English" },
+        sounds: sounds.clone(), engine: .Moss { label: "voice $name" }, optional: true,
+    }
+}
+
+/// The natural voices, then the light ones, which sound more like a computer (docs/research/2026-12-23-natural-voices.md).
+/// A voice in another language also needs `nz.vision.speak.language.unspoken` to let its texts through.
+pub fn voices() -> Vec<Voice> {
+    [
+        natural("en-owen", "Owen", "Man"),
+        natural("en-grace", "Grace", "Woman"),
+        natural("en-miles", "Miles", "Man"),
+        natural("en-nora", "Nora", "Woman"),
+        natural("cs-jakub", "Jakub", "Man"),
+        natural("cs-eliska", "Eliška", "Woman"),
+        natural("cs-ondrej", "Ondřej", "Man"),
+        natural("cs-tereza", "Tereza", "Woman"),
+        Voice {
+            id: "en-heart",
+            name: "Heart",
+            language: "en",
+            speaks: "English (US)",
+            sounds: "Woman",
+            engine: .Kokoro {
+                reads: "en-us",
+                style: nz.vision.models.Model {
+                    file: "voice-en-heart.bin",
+                    label: "voice Heart",
+                    url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/af_heart.bin",
+                    size: 522_240,
+                    sha256: "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
+                },
+            },
+            optional: false,
+        },
+        Voice {
+            id: "en-michael",
+            name: "Michael",
+            language: "en",
+            speaks: "English (US)",
+            sounds: "Man",
+            engine: .Kokoro {
+                reads: "en-us",
+                style: nz.vision.models.Model {
+                    file: "voice-en-michael.bin",
+                    label: "voice Michael",
+                    url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/am_michael.bin",
+                    size: 522_240,
+                    sha256: "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1",
+                },
+            },
+            optional: false,
+        },
+        Voice {
+            id: "en-emma",
+            name: "Emma",
+            language: "en",
+            speaks: "English (UK)",
+            sounds: "Woman",
+            engine: .Kokoro {
+                reads: "en-gb",
+                style: nz.vision.models.Model {
+                    file: "voice-en-emma.bin",
+                    label: "voice Emma",
+                    url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29/voices/bf_emma.bin",
+                    size: 522_240,
+                    sha256: "669fe0647f9dd04fcab92f1439a40eeb4c8b4ab1f82e4996fe3d918ce4a63b73",
+                },
+            },
+            optional: false,
+        },
+        Voice {
+            id: "cs-klara",
+            name: "Klára",
+            language: "cs",
+            speaks: "Czech",
+            sounds: "Woman",
+            engine: .Zonos,
+            optional: true,
+            caution: .Some("Klára's Czech is not perfect: she stresses or says a word oddly now and then. Check the speech before you publish."),
+        },
+        Voice {
+            id: "cs-marek",
+            name: "Marek",
+            language: "cs",
+            speaks: "Czech",
+            sounds: "Man",
+            engine: .Supertonic {
+                style: nz.vision.models.Model {
+                    file: "voice-cs-marek.json",
+                    label: "voice Marek",
+                    url: "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M4.json",
+                    size: 291_522,
+                    sha256: "ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303",
+                },
+            },
+            optional: true,
+            caution: .Some("Marek's Czech is not perfect: he stresses or says a word oddly now and then. Check the speech before you publish."),
+            terms: .Some(supertonic_terms()),
+        },
+    ]
+}
+
+/// The voice kept as `id`.
+pub fn voice(id: str) -> Option<Voice> { voices().find({ v => v.id == id }) }
+
+/// The voice these are the files of, with what else it may need after its own.
+pub fn voice_of(models: [nz.vision.models.Model]) -> Option<Voice> {
+    for v in voices() {
+        let own = v.models()
+        if own.len() <= models.len() && own.view_of() == models[0..own.len()] { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// The first voice that needs all of these files.
+fn voice_with(missing: [nz.vision.models.Model]) -> Option<Voice> { voices().find({ v => nz.vision.models.all_of(missing, v.models()) }) }

@@ -73,3 +73,6 @@ namespace nz.app.library
     /// asks for it again when it lists the projects; it is the same picture until the person's outlines or mask are made.
     pub provisional: bool
 }
+
+/// The path a project is known by: canonical where it exists, so every list and the editor agree.
+pub fn key(path: str) -> str needs { nz.sys.Machine } { nz.sys.Machine.real_path(path) ?? path.clone() }

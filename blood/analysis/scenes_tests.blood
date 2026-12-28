@@ -1,0 +1,77 @@
+namespace nz.analysis.scenes
+
+test "cancelled_scene_analysis_stops_at_the_next_frame" {
+    provide { std.sys.Host, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-scenes")?
+        defer temp.close_quiet()
+        let path = temp.join("long.mp4")?
+        nz.engine.qa.ff(
+            ["-f", "lavfi", "-i", "testsrc=size=64x36:rate=30:duration=10", "-pix_fmt", "yuv420p"], path,
+        )
+        let asset = nz.engine.media.probe(path, "long")?
+        let checks: u64 = 0
+        let stopped = try nz.analysis.scene_cuts_cancellable(asset, nz.analysis.SceneParams {}, { =>
+            checks += 1
+            checks > 3
+        })
+        assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+        std.test.assert_eq("analysis must stop at the first frame after cancelling", checks, 4)
+    }
+}
+
+test "hard_cuts_detected_and_slow_fade_ignored" {
+    provide { std.sys.Host, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-cuts")?
+        defer temp.close_quiet()
+        let path = temp.join("cuts.mp4")?
+        nz.engine.qa.ff(
+            [
+                "-f", "lavfi", "-i", "color=red:s=160x90:r=25:d=1", "-f", "lavfi", "-i", "color=blue:s=160x90:r=25:d=1",
+                "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=3", "-filter_complex",
+                "[2:v]fade=t=out:st=1:d=1[f];[0:v][1:v][f]concat=n=3:v=1:a=0[v]", "-map", "[v]", "-c:v", "libx264",
+                "-pix_fmt", "yuv420p", "-threads", "1",
+            ],
+            path,
+        )
+        let asset = nz.engine.media.probe(path, "cuts")?
+        let usual = nz.analysis.SceneParams {}
+        let cuts = nz.analysis.scene_cuts(asset, usual)?
+        assert cuts.map { c => c.time_us } == [1000000, 2000000]
+        for cut in cuts { assert cut.score >= 0.18 && cut.score <= 1.0 }
+        assert nz.analysis.scene_cuts(asset, nz.analysis.SceneParams { min_gap_us: 2000000 })?.len() == 1
+        // Reading only around moments finds the same cuts there and none elsewhere.
+        let around: Vec<nz.analysis.Range> = [
+            nz.analysis.Range { start_us: 1500000, end_us: 2200000 }, nz.analysis.Range { start_us: 800000, end_us: 1200000 },
+        ]
+        assert nz.analysis.scene_cuts_in(asset, around, usual, { => false })? == cuts
+        let between: Vec<nz.analysis.Range> = [nz.analysis.Range { start_us: 1100000, end_us: 1900000 }]
+        assert nz.analysis.scene_cuts_in(asset, between, usual, { => false })?.is_empty()
+    }
+}
+
+test "rotation_and_variable_frame_pts_are_preserved" {
+    provide { std.sys.Host, nz.sys.Sys, nz.sys.Machine.Live, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-vfr")?
+        defer temp.close_quiet()
+        let source = temp.join("source.mp4")?
+        let path = temp.join("rotated.mp4")?
+        nz.engine.qa.ff(
+            [
+                "-f", "lavfi", "-i", "color=red:s=160x90:r=25:d=1", "-f", "lavfi", "-i", "color=blue:s=160x90:r=25:d=1",
+                "-filter_complex",
+                "[0:v][1:v]concat=n=2:v=1:a=0,settb=1/1000000,setpts='if(lt(N,25),N*40000,1080000+(N-25)*80000)'[v]",
+                "-map", "[v]", "-fps_mode", "vfr", "-enc_time_base", "1/1000000", "-c:v", "libx264", "-threads", "1",
+            ],
+            source,
+        )
+        nz.engine.qa.ff(["-display_rotation", "90", "-i", source.clone(), "-c", "copy"], path)
+        let asset = nz.engine.media.probe(path, "vfr")?
+        assert asset.rotation % 180 == 90
+        let usual = nz.analysis.SceneParams {}
+        let cuts = nz.analysis.scene_cuts(asset, usual)?
+        assert cuts.len() == 1
+        assert std.i64.abs(cuts[0].time_us - 1080000) <= 1
+        let window: Vec<nz.analysis.Range> = [nz.analysis.Range { start_us: 1000000, end_us: 1200000 }]
+        assert nz.analysis.scene_cuts_in(asset, window, usual, { => false })? == cuts
+    }
+}

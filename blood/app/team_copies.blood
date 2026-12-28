@@ -1,0 +1,82 @@
+/// The folder a team's copies live in, which goes with them, also after a crash.
+namespace nz.app.team.copies
+
+priv const LOCK: str = "in-use.lock"
+
+priv fn folder() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.session.files.join(nz.session.store.data_dir(), "agent-copies") }
+
+/// A folder of one team, removed by `close`. It holds a lock, so another Nuzky's `sweep` leaves it alone.
+pub struct Copies {
+    pub path: str
+    priv lock: std.os.Fd
+}
+
+pub fn Copies.new() -> Copies needs { std.sys.Fs, std.sys.Random, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } { within(folder())? }
+
+fn within(parent: str) -> Copies needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    let path = nz.session.files.join(parent, (std.Uuid.v4() ?? std.Uuid.nil()).text())
+    make_private(path) catch { e => fail nz.session.files.io(e).context("COPY_FAILED: making a folder for the agents' copies") }
+    match move try locked(nz.session.files.join(path, LOCK), .CreateNew) {
+        .Ok(lock) => Copies { path, lock: move lock }
+        .Err(e) => fail nz.session.files.io(e).context("COPY_FAILED: locking the agents' copies")
+    }
+}
+
+/// Makes the folder and those above it that are not there, for this user alone.
+pub fn make_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    if nz.session.files.parent(path) is .Some(above) && !above.is_empty() { make_private(above.to_owned())? }
+    let made = try std.sys.Fs.create_dir_mode(path, 0o700)
+    if made is .Err(e) && !(e.kind is .Exists) { fail e }
+}
+
+priv fn locked(path: str, how: std.sys.OpenHow) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, how)?
+    if (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)) is .Err(e) {
+        std.sys.Fs.close_quiet(move file)
+        fail e
+    }
+    move file
+}
+
+/// Lets go of the copies and removes them. The lock goes first, as Windows removes no file that is open, and it tries for two
+/// seconds, as a copy that closes at this moment can still write its file into the folder.
+pub fn Copies.close(move c: Copies) needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let Copies { path, lock } = move c
+    std.sys.Fs.close_quiet(move lock)
+    for left in 0..40u64 {
+        let removed = try std.sys.Fs.remove_tree(path)
+        if removed is .Ok(_) || !nz.session.files.stands(path) { return }
+        if left < 39 {
+            std.sys.Clock.sleep(std.time.millis(50))
+        } else if removed is .Err(e) {
+            std.Log.warn("Cannot remove the agents' copies in $path: ${nz.session.files.io(e).message}")
+        }
+    }
+}
+
+/// Removes the copies of teams whose Nuzky ended before it could. A folder without a lock counts only after an hour: another Nuzky
+/// may have made it a moment ago.
+pub fn sweep() needs { std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Vars, nz.sys.Machine } { sweep_in(folder()) }
+
+fn sweep_in(parent: str) needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    for entry in std.sys.Fs.list(parent) ?? [] {
+        if !(try std.Uuid.parse(entry.name)).is_ok() { continue }
+        let path = nz.session.files.join(parent, entry.name)
+        let found: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+        let .Some(meta) = found else { continue }
+        if !(meta.kind is .Dir) { continue }
+        let ours = match move try std.sys.Fs.open(nz.session.files.join(path, LOCK), .ReadWrite) {
+            .Ok(lock) => {
+                let free = (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)).is_ok()
+                std.sys.Fs.close_quiet(move lock)
+                free
+            }
+            .Err(_) => std.sys.Clock.wall().ns - meta.modified.ns > 3_600_000_000_000
+        }
+        if !ours { continue }
+        if (try std.sys.Fs.remove_tree(path)) is .Err(e) {
+            std.Log.warn("Cannot remove old agents' copies in $path: ${nz.session.files.io(e).message}")
+        }
+    }
+}

@@ -1,0 +1,571 @@
+/// What a cut of the transcript takes out of the timeline.
+namespace nz.mcp.transcript
+
+/// The silence an agent's cut keeps after the last word of the video, so what it ends on can be seen.
+priv const END_US: i64 = 1_000_000
+/// The same before a picture that follows the speech, such as an end card.
+priv const RING_US: i64 = 350_000
+/// A picture longer than the speech by no more than this does not follow it.
+priv const FRAME_US: i64 = 50_000
+
+/// A kept stretch shorter than this between a cut and a join shows as a sliver of a clip or shot.
+pub const SLIVER_US: i64 = 400_000
+
+/// What a cut is asked to do. The words named go or stay, both inclusive; `pause` shortens longer pauses and trims the silence
+/// before the first and after the last word; `margins` are kept beside a word next to a cut, which unlike `padding` limit no
+/// pause; a kept stretch shorter than `sliver_us` before a join is a sliver.
+pub struct Asked {
+    pub delete: Option<Vec<nz.analysis.Between>> = .None
+    pub keep: Option<Vec<nz.analysis.Between>> = .None
+    pub pause: Option<PauseCut> = .None
+    pub padding: Padding = Padding { before: .None, after: .None }
+    pub margins: Margins = Margins { before: 80_000, after: 120_000 }
+    pub sliver_us: i64 = 400_000
+}
+
+/// Where a cut takes something out and where speech is.
+struct Shaped { ranges: Vec<nz.model.edit.TimeRange>, speech: Vec<nz.model.edit.TimeRange> }
+
+@derive(Copy)
+priv struct Fragment { timeline: nz.model.edit.TimeRange, source_start: f64, source_end: f64, owner: Option<u64> }
+
+/// The part of a file the clip `clip` of track `track` plays.
+@derive(Copy)
+priv struct Played { track: u64, clip: u64, from: f64, to: f64, furthest_to: f64, order: u64 }
+
+/// The words where all heard pieces of each are, the pieces of words no index names, and where speech is.
+priv struct Bounds {
+    words: Vec<nz.model.speech.TimelineWord>
+    unnumbered: Vec<nz.model.edit.TimeRange>
+    speech: Vec<nz.model.edit.TimeRange>
+}
+
+priv fn played(project: nz.model.Project) -> Map<str, Vec<Played>> {
+    let playing = Map.new<str, Vec<Played>>()
+    for t in 0..project.tracks.len() {
+        let track = project.tracks[t]
+        for c in 0..track.clips.len() {
+            let clip = track.clips[c]
+            let .Media(m) = clip.content else { continue }
+            // A clip played backwards says no words, as in `nz.model.speech.map_words`.
+            if m.reverse || !nz.model.speech.is_heard(project, track, clip) || nz.model.retime.Retime.of(clip) is .None { continue }
+            let from = m.source_in_us.to_f64()
+            let to = from + clip.duration_us.to_f64() * m.speed.to_f64()
+            let order = if playing.get_view(m.asset_id) is .Some(known) { known.len() } else { 0 }
+            playing.push_entry(m.asset_id.clone(), Played { track: t, clip: c, from, to, furthest_to: to, order })
+        }
+    }
+    playing.for_each_mut { _, mut clips =>
+        clips.sort_by { a, b => a.from.cmp(b.from) }
+        for i in 1..std.num.max(clips.len(), 1) { clips[i].furthest_to = std.f64.max(clips[i].to, clips[i - 1].furthest_to) }
+    }
+    playing
+}
+
+/// The clips that play a part of `word`, in timeline order.
+priv fn that_play(clips: [Played], word: nz.model.speech.Word) -> Vec<Played> {
+    let (start, end) = (word.start_us.to_f64(), word.end_us.to_f64())
+    let (low, high) = (0u64, clips.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if clips[mid].from < end { low = mid + 1 } else { high = mid }
+    }
+    let heard: Vec<Played> = []
+    while low > 0 && clips[low - 1].furthest_to > start {
+        low -= 1
+        heard.push(clips[low])
+    }
+    heard.sort_by_key({ p => p.order })
+    heard
+}
+
+/// Midpoint ownership numbers a word once; editing must also preserve its other audible pieces. Cuts stay inside speech, the
+/// clips playing part of a word, so B-roll and other clips without words are never cut.
+priv fn editing_bounds(project: nz.model.Project, derived: Derived) -> Bounds {
+    let bounds = Bounds { words: derived.words.clone(), unnumbered: [], speech: [] }
+    let owners = Map.new<(str, i64, str), u64>()
+    for i in 0..derived.words.len() {
+        let w = derived.words[i]
+        owners.insert((w.clip_id.clone(), w.source_start_us, w.text.clone()), i)
+    }
+    let playing = played(project)
+    for asset in derived.sources.keys_view() {
+        let (.Some(clips), .Some(words)) = (playing.get_view(asset), derived.sources.get_view(asset)) else { continue }
+        for word in words {
+            let fragments: Vec<Fragment> = []
+            for p in that_play(clips.view_of(), word) {
+                let source_start = std.f64.max(word.start_us.to_f64(), p.from)
+                let source_end = std.f64.min(word.end_us.to_f64(), p.to)
+                if source_end <= source_start { continue }
+                let clip = project.tracks[p.track].clips[p.clip]
+                let .Some(map) = nz.model.retime.Retime.of(clip) else { continue }
+                let start = clip.start_us + std.f64.round(map.offset_of(source_start)).to_i64()
+                let end = clip.start_us + std.f64.round(map.offset_of(source_end)).to_i64()
+                fragments.push(Fragment {
+                    timeline: nz.model.edit.TimeRange { start_us: std.num.max(start, clip.start_us), end_us: std.num.min(end, clip.end_us()) },
+                    source_start,
+                    source_end,
+                    owner: owners.lookup((clip.id.clone(), word.start_us, word.text.clone())),
+                })
+                bounds.speech.push(nz.model.edit.TimeRange { start_us: clip.start_us, end_us: clip.end_us() })
+            }
+            join_fragments(mut fragments, mut bounds)
+        }
+    }
+    bounds.speech = nz.model.edit.merge_ranges(std.mem.take(mut bounds.speech))
+    bounds
+}
+
+/// Pieces of a word that play on from one another are one: the word an index names, or a piece that has to stay.
+priv fn join_fragments(mut fragments: Vec<Fragment>, mut bounds: Bounds) {
+    fragments.sort_by_key({ f => (f.timeline.start_us, f.timeline.end_us) })
+    let from: u64 = 0
+    for i in 0..fragments.len() {
+        let goes_on = i + 1 < fragments.len()
+            && fragments[i].timeline.end_us == fragments[i + 1].timeline.start_us
+            && fragments[i].source_end == fragments[i + 1].source_start
+        if goes_on { continue }
+        let whole = nz.model.edit.TimeRange { start_us: fragments[from].timeline.start_us, end_us: fragments[i].timeline.end_us }
+        let numbered = false
+        for k in from..=i {
+            if fragments[k].owner is .Some(owner) {
+                bounds.words[owner].start_us = whole.start_us
+                bounds.words[owner].end_us = whole.end_us
+                numbered = true
+            }
+        }
+        if !numbered { bounds.unnumbered.push(whole) }
+        from = i + 1
+    }
+}
+
+/// What the Transcript panel cuts at `tightness`: the words `delete` and the `hesitations`, and with `shorten_pauses` every
+/// pause longer than its pause length, keeping its margins next to the words.
+pub fn tight_ranges(
+    project: nz.model.Project, derived: Derived, move delete: Option<Vec<nz.analysis.Between>>, tightness: Tightness, shorten_pauses: bool,
+    hesitations: [Hesitation],
+) -> Vec<nz.model.edit.TimeRange> fails { nz.model.Error } {
+    let pause: Option<PauseCut> = if shorten_pauses { .Some(tightness.pause_cut()) } else { .None }
+    let asked = Asked { delete, pause, margins: tightness.margins(), sliver_us: tightness.sliver_us() }
+    speech_cut(project, derived, asked, hesitations)?.ranges
+}
+
+/// The pauses `pause` shortens, and the silence before the first and after the last word, with the silence a cut keeps next to
+/// a word at most `padding`; every word stays.
+pub fn pause_ranges(project: nz.model.Project, derived: Derived, pause: PauseCut, padding: Padding) -> Vec<nz.model.edit.TimeRange>
+    fails { nz.model.Error } {
+    speech_cut(project, derived, Asked { pause: .Some(pause), padding }, [])?.ranges
+}
+
+/// As `speech_cut`, with what a kept half of the longest pause takes, which is no clip of its own beside a join. The cuts of
+/// pauses by their meaning are then for [[spread_out]], once those that will stay whole are left out.
+fn paced_cut(project: nz.model.Project, derived: Derived, move asked: Asked, hesitations: [Hesitation]) -> Vec<nz.model.edit.TimeRange>
+    fails { nz.model.Error } {
+    let longest: i64 = if asked.pause is .Some(p) { if p.by_meaning { p.keep_us * 2 } else { std.num.max(p.keep_us, p.sentence_us) } } else { 0 }
+    asked.sliver_us = std.num.max(SLIVER_US, longest - longest / 2 + 1)
+    speech_cut(project, derived, asked, hesitations)?.ranges
+}
+
+/// Where two clips that carry speech meet and the second does not play on from the first: cuts of the speaker, unlike those of
+/// B-roll under a voice-over.
+fn speech_joins(project: nz.model.Project, derived: Derived) -> Vec<i64> {
+    let speaks = clips_of(derived.words)
+    let joins: Vec<i64> = []
+    for track in project.tracks {
+        for i in 1..std.num.max(track.clips.len(), 1) {
+            let a = track.clips[i - 1]
+            let b = track.clips[i]
+            if a.end_us() != b.start_us || !speaks.contains(a.id) || !speaks.contains(b.id) { continue }
+            if !nz.mcp.waveform.plays_on(a, b) { joins.push(b.start_us) }
+        }
+    }
+    joins
+}
+
+/// The clips that say `words`.
+fn clips_of(words: [nz.model.speech.TimelineWord]) -> Set<str> {
+    let speaks = Set.new<str>()
+    for w in words { if !speaks.contains(w.clip_id) { let _ = speaks.insert(w.clip_id.clone()) } }
+    speaks
+}
+
+/// Inside a sentence two pauses are cut only with at least this much between them: a speaker who looks for words pauses every
+/// few, and a cut at each makes the picture hop.
+priv const APART_US: i64 = 1_500_000
+/// A pause that loses this much is dead, so it goes however close to another cut.
+priv const DEAD_US: i64 = 1_000_000
+
+fn holds(r: nz.model.edit.TimeRange, start: i64, end: i64) -> bool { start < r.end_us && r.start_us < end }
+
+/// Whether the cut of `r` is one of a pause inside a sentence.
+priv fn is_hop(words: [nz.model.speech.TimelineWord], hesitations: [Hesitation], r: nz.model.edit.TimeRange) -> bool {
+    let (before, high) = (0u64, words.len())
+    while before < high {
+        let mid = before + (high - before) / 2
+        if (words[mid].start_us + words[mid].end_us) / 2 < r.start_us { before = mid + 1 } else { high = mid }
+    }
+    // Silence at a join or after the last word is no pause between two words of a take.
+    if r.end_us - r.start_us >= DEAD_US || before == 0 || before >= words.len() { return false }
+    if words[before].clip_id != words[before - 1].clip_id { return false }
+    if !(nz.mcp.pacing.pause_after(words, before - 1) is .Search | .Clause) { return false }
+    for w in words { if holds(r, w.start_us, w.end_us) { return false } }
+    for h in hesitations { if holds(r, h.start_us, h.end_us) { return false } }
+    true
+}
+
+/// `ranges` without the pauses inside a sentence that lie closer than 1.5 s to another cut or one of `joins`, the longest kept
+/// first.
+fn spread_out(words: [nz.model.speech.TimelineWord], hesitations: [Hesitation], joins: [i64], ranges: [nz.model.edit.TimeRange]) -> Vec<nz.model.edit.TimeRange> {
+    let (hops, kept): (Vec<nz.model.edit.TimeRange>, Vec<nz.model.edit.TimeRange>) = ([], [])
+    for r in ranges { if is_hop(words, hesitations, r) { hops.push(r) } else { kept.push(r) } }
+    hops.sort_by_key({ r => r.start_us - r.end_us })
+    for r in hops {
+        let far = true
+        for k in kept { if std.num.max(r.start_us - k.end_us, k.start_us - r.end_us) < APART_US { far = false } }
+        for t in joins { if std.num.max(r.start_us - t, t - r.end_us) < APART_US { far = false } }
+        if far { kept.push(r) }
+    }
+    kept.sort_by_key({ r => r.start_us })
+    kept
+}
+
+/// The ranges that do what is `asked`, where the `hesitations` go as deleted words would.
+fn speech_cut(project: nz.model.Project, derived: Derived, asked: Asked, hesitations: [Hesitation]) -> Shaped fails { nz.model.Error } {
+    let Bounds { words, unnumbered, speech: spoken } = editing_bounds(project, derived)
+    let voiced: Vec<nz.model.edit.TimeRange> = []
+    for h in hesitations { voiced.push(nz.model.edit.TimeRange { start_us: h.start_us, end_us: h.end_us }) }
+    // A pause sped up lies between speech and goes with the words around it, but is not shortened again.
+    let sped: Vec<nz.model.edit.TimeRange> = []
+    for s in sped_pauses(project, derived) { sped.push(nz.model.edit.TimeRange { start_us: s.start_us, end_us: s.end_us }) }
+    let all = spoken
+    for s in sped { all.push(s) }
+    let speech = nz.model.edit.merge_ranges(all)
+    let gaps = Gaps { hesitations: voiced, sped, ring_us: if goes_on_after(project, speech) { RING_US } else { END_US } }
+    let ranges = deletion_ranges(words, speech, asked, gaps)?
+    // A surviving fragment whose midpoint was cut away has no selectable index. Keep it audible.
+    for protected in unnumbered { ranges = around(ranges, protected) }
+    let sounds = unnumbered
+    for h in gaps.hesitations { sounds.push(h) }
+    Shaped { ranges: without_slivers(project, words, sounds, ranges, asked), speech }
+}
+
+/// Whether a picture follows the speech.
+priv fn goes_on_after(project: nz.model.Project, speech: [nz.model.edit.TimeRange]) -> bool {
+    if speech.len == 0 { return false }
+    let shown_to: i64 = 0
+    for track in project.tracks {
+        if !(track.kind is .Video) || track.hidden { continue }
+        for clip in track.clips { shown_to = std.num.max(shown_to, clip.end_us()) }
+    }
+    shown_to - speech[speech.len - 1].end_us > FRAME_US
+}
+
+/// `ranges` without the time of `protected`.
+priv fn around(ranges: [nz.model.edit.TimeRange], protected: nz.model.edit.TimeRange) -> Vec<nz.model.edit.TimeRange> {
+    let out: Vec<nz.model.edit.TimeRange> = []
+    for r in ranges {
+        if r.end_us <= protected.start_us || r.start_us >= protected.end_us {
+            out.push(r)
+            continue
+        }
+        if r.start_us < protected.start_us { out.push(nz.model.edit.TimeRange { start_us: r.start_us, end_us: protected.start_us }) }
+        if r.end_us > protected.end_us { out.push(nz.model.edit.TimeRange { start_us: protected.end_us, end_us: r.end_us }) }
+    }
+    out
+}
+
+/// Where the first heard piece of a word starts on the timeline and where the last one ends.
+pub fn heard_span(project: nz.model.Project, derived: Derived) -> Option<(i64, i64)> {
+    let bounds = editing_bounds(project, derived)
+    let (first, last) = (std.i64.MAX, std.i64.MIN)
+    for w in bounds.words {
+        first = std.num.min(first, w.start_us)
+        last = std.num.max(last, w.end_us)
+    }
+    for f in bounds.unnumbered {
+        first = std.num.min(first, f.start_us)
+        last = std.num.max(last, f.end_us)
+    }
+    if bounds.words.is_empty() && bounds.unnumbered.is_empty() { .None } else { .Some((first, last)) }
+}
+
+/// Stretches of time that tell quickly whether one of them lies somewhere.
+priv struct Spans { all: Vec<(i64, i64)> }
+
+priv fn Spans.new(move all: Vec<(i64, i64)>) -> Spans {
+    all.sort()
+    for i in 1..std.num.max(all.len(), 1) { all[i].1 = std.num.max(all[i].1, all[i - 1].1) }
+    Spans { all }
+}
+
+priv fn Spans.of(words: [nz.model.speech.TimelineWord]) -> Spans {
+    let all: Vec<(i64, i64)> = []
+    for w in words { all.push((w.start_us, w.end_us)) }
+    Spans.new(all)
+}
+
+/// How many start before `at`, or with `also` right there.
+priv fn Spans.started(s: Spans, at: i64, also: bool) -> u64 {
+    let (low, high) = (0u64, s.all.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if s.all[mid].0 < at || also && s.all[mid].0 == at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+priv fn Spans.touch(s: Spans, from: i64, to: i64) -> bool {
+    let n = s.started(to, false)
+    n > 0 && s.all[n - 1].1 > from
+}
+
+priv fn Spans.hold(s: Spans, from: i64, to: i64) -> bool {
+    let n = s.started(from, true)
+    n > 0 && s.all[n - 1].1 >= to
+}
+
+/// What is heard while a cut is shaped: the words, and the pieces of words and the hesitations beside them.
+priv struct Audible { words: Spans, sounds: Vec<nz.model.edit.TimeRange> }
+
+priv fn Audible.wordless(a: Audible, from: i64, to: i64) -> bool { !a.words.touch(from, to) }
+
+priv fn Audible.silent(a: Audible, from: i64, to: i64) -> bool {
+    if !a.wordless(from, to) { return false }
+    for sound in a.sounds { if sound.end_us > from && sound.start_us < to { return false } }
+    true
+}
+
+/// Where two heard clips of a track meet.
+priv fn heard_joins(project: nz.model.Project) -> Vec<i64> {
+    let joins: Vec<i64> = []
+    for track in project.tracks {
+        let end: Option<i64> = .None
+        for clip in track.clips {
+            if !nz.model.speech.is_heard(project, track, clip) { continue }
+            if end == .Some(clip.start_us) { joins.push(clip.start_us) }
+            end = .Some(clip.end_us())
+        }
+    }
+    joins.sort()
+    joins
+}
+
+/// Where a take starts speaking at once, the silence a cut keeps before its first word lies at the end of the take before it,
+/// cut off from that take's last word: a sliver of a clip on the timeline. That silence moves next to the last word instead,
+/// so the pause keeps its length and the takes meet at one cut; when the cut also removes words there, the sliver just goes.
+/// The same holds the other way round, for a take that ends speaking at once. Explicit padding limits drop that silence
+/// instead, so moving it cannot exceed the opposite limit. A piece of a word that an earlier cut left at a join is heard, so it
+/// stays, with as much of the silence beside it as makes the two no sliver. `sounds` are such pieces and the hesitations the
+/// cut takes out.
+priv fn without_slivers(
+    project: nz.model.Project, words: [nz.model.speech.TimelineWord], move sounds: Vec<nz.model.edit.TimeRange>,
+    ranges: [nz.model.edit.TimeRange], asked: Asked,
+) -> Vec<nz.model.edit.TimeRange> {
+    let (joins, heard) = (heard_joins(project), Audible { words: Spans.of(words), sounds })
+    let out: Vec<nz.model.edit.TimeRange> = []
+    for i in 0..ranges.len {
+        let next = if i + 1 < ranges.len { ranges[i + 1].start_us } else { std.i64.MAX }
+        let previous = if i > 0 { ranges[i - 1].end_us } else { std.i64.MIN }
+        let shaped = before_a_join(joins, heard, ranges[i], next, asked)
+        let r = if shaped.1 { shaped.0 } else { after_a_join(joins, heard, shaped.0, previous, asked) }
+        if r.end_us > r.start_us { out.push(r) }
+    }
+    out
+}
+
+/// `range` without a sliver after the cut, before a join, and whether that settled it.
+priv fn before_a_join(joins: [i64], heard: Audible, range: nz.model.edit.TimeRange, next: i64, asked: Asked) -> (nz.model.edit.TimeRange, bool) {
+    let r = range
+    for join in joins {
+        if join <= r.end_us || join > next { continue }
+        let kept = join - r.end_us
+        if kept < asked.sliver_us && heard.silent(r.end_us, join) {
+            if asked.padding.after is .None && heard.silent(r.start_us, r.start_us + kept) { r.start_us += kept }
+            r.end_us = join
+            return (r, true)
+        }
+        let end = std.num.max(join - asked.sliver_us, r.start_us)
+        if kept < asked.sliver_us && asked.padding.before is .None && heard.wordless(r.end_us, join) && heard.silent(end, r.end_us) { r.end_us = end }
+        break
+    }
+    (r, false)
+}
+
+/// `range` without a sliver before the cut, after a join.
+priv fn after_a_join(joins: [i64], heard: Audible, range: nz.model.edit.TimeRange, previous: i64, asked: Asked) -> nz.model.edit.TimeRange {
+    let (r, last) = (range, Option<i64>.None)
+    for join in joins { if join < r.start_us && join >= previous { last = .Some(join) } }
+    let join = last ?? return r
+    let kept = r.start_us - join
+    if kept < asked.sliver_us && heard.silent(join, r.start_us) {
+        if asked.padding.before is .None && heard.silent(r.end_us - kept, r.end_us) { r.end_us -= kept }
+        r.start_us = join
+        return r
+    }
+    let start = std.num.min(join + asked.sliver_us, r.end_us)
+    if kept < asked.sliver_us && asked.padding.after is .None && heard.wordless(join, r.start_us) && heard.silent(r.start_us, start) { r.start_us = start }
+    r
+}
+
+/// What lies between words besides silence: hesitations, which go as deleted words would, and pauses already sped up, which are
+/// not shortened again.
+priv struct Gaps {
+    hesitations: Vec<nz.model.edit.TimeRange>
+    sped: Vec<nz.model.edit.TimeRange>
+    /// What a cut that rings out keeps after the last word.
+    ring_us: i64
+}
+
+priv fn Gaps.sped_in(g: Gaps, from: i64, to: i64) -> bool { g.sped.any({ s => from <= s.start_us && s.end_us <= to }) }
+
+/// Where the hesitations from `from` to `to` and `deleted` start and end.
+priv fn Gaps.gone(g: Gaps, deleted: [nz.model.speech.TimelineWord], from: i64, to: i64) -> Option<(i64, i64)> {
+    let (start, end, any) = (std.i64.MAX, std.i64.MIN, false)
+    for h in g.hesitations {
+        if h.start_us < from || h.end_us > to { continue }
+        start = std.num.min(start, h.start_us)
+        end = std.num.max(end, h.end_us)
+        any = true
+    }
+    if deleted.len > 0 {
+        start = std.num.min(start, deleted[0].start_us)
+        end = std.num.max(end, deleted[deleted.len - 1].end_us)
+        any = true
+    }
+    if any { .Some((start, end)) } else { .None }
+}
+
+priv fn add(mut ranges: Vec<nz.model.edit.TimeRange>, start_us: i64, end_us: i64) {
+    if end_us > start_us { ranges.push(nz.model.edit.TimeRange { start_us, end_us }) }
+}
+
+/// Half of the silence from `from` to `to`.
+priv fn half(from: i64, to: i64) -> i64 { std.num.max(to - from, 0) / 2 }
+
+/// Which of the words stay.
+priv fn staying(words: u64, asked: Asked) -> Vec<bool> fails { nz.model.Error } {
+    let kept = Vec.filled(words, asked.keep is .None)
+    let named: Vec<nz.analysis.Between> = if asked.delete is .Some(list) { list.clone() } else if asked.keep is .Some(list) { list.clone() } else { [] }
+    for r in named {
+        if r.from > r.to || r.to >= words { fail nz.mcp.failed("INVALID_WORD_RANGE: inclusive word indices out of bounds") }
+        for i in r.from..=r.to { kept[i] = asked.keep is .Some(_) }
+    }
+    kept
+}
+
+priv fn deletion_ranges(words: [nz.model.speech.TimelineWord], speech: [nz.model.edit.TimeRange], asked: Asked, gaps: Gaps) -> Vec<nz.model.edit.TimeRange>
+    fails { nz.model.Error } {
+    if asked.delete is .Some(_) && asked.keep is .Some(_) { fail nz.mcp.failed("INVALID_SELECTION: use delete OR keep") }
+    if asked.pause is .Some(p) && p.keep_us < 0 { fail nz.mcp.failed("INVALID_PAUSE: shorten_pauses_us must be nonnegative") }
+    if speech.len == 0 || words.len == 0 { fail nz.mcp.failed("NO_WORDS: transcribe heard assets before editing") }
+    let kept = staying(words.len, asked)?
+    let retained: Vec<u64> = []
+    for i in 0..kept.len() { if kept[i] { retained.push(i) } }
+    if retained.is_empty() { return speech.to_vec() }
+    let wanted = planned(words, retained, asked, gaps, (speech[0].start_us, speech[speech.len - 1].end_us))
+    let ranges: Vec<nz.model.edit.TimeRange> = []
+    for r in wanted { for s in speech { add(mut ranges, std.num.max(r.start_us, s.start_us), std.num.min(r.end_us, s.end_us)) } }
+    check_ranges(words, kept, ranges, gaps)?
+    ranges
+}
+
+/// The cuts between the words that stay, from the start to the end of the speech.
+priv fn planned(words: [nz.model.speech.TimelineWord], retained: [u64], asked: Asked, gaps: Gaps, span: (i64, i64)) -> Vec<nz.model.edit.TimeRange> {
+    let (start, end) = span
+    let before = asked.padding.before ?? asked.margins.before
+    let after = asked.padding.after ?? asked.margins.after
+    let ranges: Vec<nz.model.edit.TimeRange> = []
+    let (first, last) = (retained[0], retained[retained.len - 1])
+    let opens = words[first].start_us
+    if first > 0 {
+        let gone = gaps.gone(words[0..first], start, opens) ?? (0, 0)
+        add(mut ranges, start, opens - std.num.min(before, half(gone.1, opens)))
+    } else if asked.pause is .Some(p) && !gaps.sped_in(start, opens) {
+        let silence = opens - start
+        let too_long = if asked.padding.before is .Some(k) { silence > k } else { false }
+        if silence > p.keep_us || too_long { add(mut ranges, start, opens - std.num.min(before, p.keep_us)) }
+    }
+    for i in 1..retained.len {
+        let (a, b) = (retained[i - 1], retained[i])
+        let (gap_start, gap_end) = (words[a].end_us, words[b].start_us)
+        if gaps.gone(words[a + 1..b], gap_start, gap_end) is .Some(gone) {
+            add(mut ranges, gap_start + std.num.min(after, half(gap_start, gone.0)), gap_end - std.num.min(before, half(gone.1, gap_end)))
+        } else if asked.pause is .Some(p) {
+            let pause = p.keep(words, a)
+            if gap_end - gap_start <= pause || gaps.sped_in(gap_start, gap_end) { continue }
+            let from = gap_start + std.num.min(pause / 2, asked.padding.after ?? pause)
+            let to = gap_end - std.num.min(pause - pause / 2, asked.padding.before ?? pause)
+            if to - from >= p.min_cut_us || words[a].clip_id != words[b].clip_id { add(mut ranges, from, to) }
+        }
+    }
+    let said_to = words[last].end_us
+    // The last word rings out before the video ends.
+    let rings_out = if asked.pause is .Some(p) { p.rings_out && asked.padding.after is .None } else { false }
+    if rings_out { after = std.num.max(after, gaps.ring_us) }
+    if last + 1 < words.len {
+        let gone = gaps.gone(words[last + 1..words.len], said_to, end) ?? (0, 0)
+        add(mut ranges, said_to + std.num.min(after, half(said_to, gone.0)), end)
+    } else if asked.pause is .Some(p) && !gaps.sped_in(said_to, end) {
+        let silence = end - said_to
+        let too_long = if asked.padding.after is .Some(k) { silence > k } else { false }
+        if silence > p.keep_us || too_long { add(mut ranges, said_to + (if rings_out { after } else { std.num.min(after, p.keep_us) }), end) }
+    }
+    ranges
+}
+
+/// Simultaneous speakers cannot always be cut independently by a global ripple edit.
+priv fn check_ranges(words: [nz.model.speech.TimelineWord], kept: [bool], ranges: [nz.model.edit.TimeRange], gaps: Gaps) fails { nz.model.Error } {
+    let staying: Vec<(i64, i64)> = []
+    for i in 0..words.len { if kept[i] { staying.push((words[i].start_us, words[i].end_us)) } }
+    let (all, retained) = (Spans.of(words), Spans.new(staying))
+    let taken: Vec<(i64, i64)> = []
+    for r in ranges {
+        if all.touch(r.start_us, r.start_us) || all.touch(r.end_us, r.end_us) {
+            fail nz.mcp.failed("OVERLAPPING_SPEECH: requested cut would land inside a word")
+        }
+        if retained.touch(r.start_us, r.end_us) { fail nz.mcp.failed("OVERLAPPING_SPEECH: requested cut would remove retained speech") }
+        taken.push((r.start_us, r.end_us))
+    }
+    let cut = Spans.new(taken)
+    for i in 0..words.len {
+        if !kept[i] && !cut.hold(words[i].start_us, words[i].end_us) { fail nz.mcp.failed("OVERLAPPING_SPEECH: removed word overlaps retained speech") }
+    }
+    for h in gaps.hesitations {
+        let gone = false
+        for r in ranges { if r.start_us <= h.start_us && r.end_us >= h.end_us { gone = true } }
+        if !gone { fail nz.mcp.failed("OVERLAPPING_SPEECH: a hesitation overlaps retained speech") }
+    }
+}
+
+/// A silence in speech longer than the pause length; shortening it cuts `start_us..end_us` out of the whole `gap_us`.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Pause {
+    pub start_us: i64
+    pub end_us: i64
+    pub gap_us: i64
+    /// How much of it Remove pauses takes out; 0 when a voice fills it, as it then stays unless the user picks it.
+    pub removes_us: i64
+}
+
+/// What the Transcript panel's Remove pauses cuts at `tightness`, in timeline order.
+pub fn tight_pauses(project: nz.model.Project, derived: Derived, tightness: Tightness) -> Vec<Pause> fails { nz.model.Error } {
+    let asked = Asked { pause: .Some(tightness.pause_cut()), margins: tightness.margins(), sliver_us: tightness.sliver_us() }
+    let shaped = speech_cut(project, derived, asked, [])?
+    let out: Vec<Pause> = []
+    for r in shaped.ranges {
+        let span = r
+        for s in shaped.speech {
+            if s.start_us <= r.start_us && r.end_us <= s.end_us {
+                span = s
+                break
+            }
+        }
+        let (from, to) = (span.start_us, span.end_us)
+        for w in derived.words {
+            if w.end_us <= r.start_us { from = std.num.max(from, w.end_us) }
+            if w.start_us >= r.end_us { to = std.num.min(to, w.start_us) }
+        }
+        out.push(Pause { start_us: r.start_us, end_us: r.end_us, gap_us: to - from, removes_us: r.end_us - r.start_us })
+    }
+    out
+}

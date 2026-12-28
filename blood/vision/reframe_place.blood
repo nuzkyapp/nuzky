@@ -1,0 +1,183 @@
+namespace nz.vision.reframe
+
+/// How far the face may move, as a share of the canvas across and down, before the picture follows it.
+const DEAD_ZONE: [f32; 2] = [0.08, 0.06]
+/// How long the picture takes to catch up with the face.
+const PAN_US: i64 = 600_000
+
+/// A face in a look, in fractions of the picture; `width` too.
+@derive(Copy) struct Face { at: [f32; 2], area: f32, width: f32 }
+
+/// Where a clip's picture can sit on a canvas.
+@derive(Copy)
+struct Placement {
+    canvas: [f32; 2]
+    /// The picture's size on the canvas at `scale`, in pixels.
+    size: [f32; 2]
+    /// Left, top, right and bottom edge of the part the crop leaves, in fractions of the picture.
+    visible: [f32; 4]
+    scale: f32
+    /// Where the face goes, in fractions of the canvas.
+    aim: [f32; 2]
+}
+
+/// On `canvas`, scaled so the visible part of the picture fills it, times the zoom it had beyond filling `before`.
+fn Placement.new(before: nz.model.Canvas, canvas: nz.model.Canvas, asset: nz.model.Asset, base: nz.model.Transform) -> Placement {
+    Placement.cropped(before, canvas, asset, base, base.crop)
+}
+
+/// `new` with the picture cropped to `crop` instead of the clip's own crop, which the zoom is still measured by.
+fn Placement.cropped(before: nz.model.Canvas, canvas: nz.model.Canvas, asset: nz.model.Asset, base: nz.model.Transform, crop: Option<nz.model.Crop>) -> Placement {
+    let zoom = std.f32.max(base.scale / filling(before, asset, nz.model.Crop.visible(base.crop)), 1.0)
+    let visible = nz.model.Crop.visible(crop)
+    let scale = filling(canvas, asset, visible) * zoom
+    let (w, h) = nz.model.layout.fitted(canvas, asset)
+    Placement { canvas: [canvas.width.to_f32(), canvas.height.to_f32()], size: [w * scale, h * scale], visible, scale, aim: aim(canvas) }
+}
+
+priv fn Placement.range(p: Placement, i: u64) -> (f32, f32) { nz.model.layout.covering(p.canvas[i], p.size[i], p.visible[i], p.visible[i + 2]) }
+
+/// The transform position that puts the point `at` of the picture on the point `on` of the canvas, both in fractions, or as
+/// near as it can while the picture covers the canvas.
+fn Placement.position(p: Placement, at: [f32; 2], on: [f32; 2]) -> [f32; 2] {
+    let out: [f32; 2] = [0.0, 0.0]
+    for i in 0..2u64 {
+        let (low, high) = p.range(i)
+        // When the picture just fills the canvas, rounding can put `low` a hair above `high`.
+        out[i] = std.f32.min(std.f32.max(on[i] - 0.5 - (at[i] - 0.5) * p.size[i] / p.canvas[i], low), high)
+    }
+    out
+}
+
+/// Whether the picture can move across or down by more than a pixel and still cover the canvas.
+fn Placement.has_room(p: Placement) -> bool {
+    for i in 0..2u64 {
+        let (low, high) = p.range(i)
+        if (high - low) * p.canvas[i] > 1.0 { return true }
+    }
+    false
+}
+
+/// The visible part of the picture in the middle of the canvas.
+fn Placement.centred(p: Placement) -> [f32; 2] {
+    p.position([(p.visible[0] + p.visible[2]) / 2.0, (p.visible[1] + p.visible[3]) / 2.0], [0.5, 0.5])
+}
+
+/// The scale at which the `visible` part of the picture just covers the canvas.
+priv fn filling(canvas: nz.model.Canvas, asset: nz.model.Asset, visible: [f32; 4]) -> f32 {
+    let (w, h) = nz.model.layout.fitted(canvas, asset)
+    std.f32.max(
+        canvas.width.to_f32() / std.f32.max(w * (visible[2] - visible[0]), 1e-3), canvas.height.to_f32() / std.f32.max(h * (visible[3] - visible[1]), 1e-3),
+    )
+}
+
+/// Where the face goes on the canvas, in fractions of it: across the middle of what Reels and TikTok leave free on a vertical
+/// canvas, else of the canvas, and 40 % of the way down that, so the head keeps room above and stays clear of captions, which
+/// sit below the middle.
+priv fn aim(canvas: nz.model.Canvas) -> [f32; 2] {
+    let (w, h) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let area = canvas.safe_area() ?? nz.model.SafeArea { left: 0.0, top: 0.0, right: w, bottom: h }
+    [(area.left + area.right) / 2.0 / w, (area.top + 0.4 * (area.bottom - area.top)) / h]
+}
+
+/// Where a face `widest` wide at most (in fractions of the picture) goes across the canvas, and how far it may move before
+/// the picture follows: across the middle of the safe area and `DEAD_ZONE`, unless the face's widest would then reach past
+/// the frame's edge.
+fn room_for(p: Placement, widest: f32) -> ([f32; 2], [f32; 2]) {
+    let wide = widest * p.size[0] / p.canvas[0]
+    if wide >= 0.9 { return ([0.5, p.aim[1]], [0.02, DEAD_ZONE[1]]) }
+    let x = p.aim[0].clamp(wide / 2.0 + 0.02, 1.0 - wide / 2.0 - 0.02)
+    let room = std.f32.min(x - wide / 2.0, 1.0 - x - wide / 2.0)
+    ([x, p.aim[1]], [std.f32.max(std.f32.min(DEAD_ZONE[0], room), 0.02), DEAD_ZONE[1]])
+}
+
+fn within(a: [f32; 2], b: [f32; 2], dead_zone: [f32; 2]) -> bool { (a[0] - b[0]).abs() <= dead_zone[0] && (a[1] - b[1]).abs() <= dead_zone[1] }
+
+/// The face to follow in each look: the largest, or one nearly as large near the one followed last, so another face does not
+/// take over for a moment. `.None` where no face was found.
+fn followed(looks: Vec<Vec<Face>>) -> Vec<Option<Face>> {
+    let last: Option<[f32; 2]> = .None
+    let out: Vec<Option<Face>> = []
+    for faces in looks {
+        let best: Option<(Face, f32)> = .None
+        for f in faces {
+            let near = last is .Some(l) && std.f32.hypot(l[0] - f.at[0], l[1] - f.at[1]) < 0.1
+            let weight = f.area * (if near { 1.5 } else { 1.0 })
+            if best is .None || best is .Some(b) && weight >= b.1 { best = .Some((f, weight)) }
+        }
+        if best is .Some(b) {
+            last = .Some(b.0.at)
+            out.push(.Some(b.0))
+        } else {
+            out.push(.None)
+        }
+    }
+    out
+}
+
+/// The followed point in every look: where it was not found, where it was last (or first) seen, and each value the median of
+/// five looks around it, so one wrong detection never moves the picture. `.None` without any point.
+fn smooth(track: Vec<Option<[f32; 2]>>) -> Option<Vec<[f32; 2]>> {
+    let seen: Option<[f32; 2]> = .None
+    for at in track { if seen is .None { seen = at } }
+    let held: Vec<[f32; 2]> = []
+    for at in track {
+        if at is .Some(_) { seen = at }
+        held.push(seen?)
+    }
+    if held.is_empty() { return .None }
+    let out: Vec<[f32; 2]> = []
+    for i in 0..held.len() {
+        let (from_, to) = (if i < 2 { 0 } else { i - 2 }, std.num.min(i + 3, held.len()))
+        let middle: [f32; 2] = [0.0, 0.0]
+        for axis in 0..2u64 {
+            let values: Vec<f32> = [p[axis] for p in held.view_of()[from_..to]]
+            values.sort()
+            middle[axis] = values[values.len() / 2]
+        }
+        out.push(middle)
+    }
+    .Some(out)
+}
+
+/// Where the picture is put at a time of the clip.
+@derive(Copy, Eq, Show) struct Key { t_us: i64, at: [f32; 2] }
+
+/// Keyframes, in clip time, that hold the picture while the face stays within `dead_zone` around where it was put and move
+/// it on one smooth curve once it leaves: over `PAN_US` up to the look that found it gone, and on to the last look of those
+/// that find it still going. None when it never moves.
+fn keys(times: [i64], positions: [[f32; 2]], dead_zone: [f32; 2]) -> Vec<Key> { keys_from(positions[0], 0, times, positions, dead_zone).0 }
+
+/// `keys` for a picture held at `first` from `start` on, never moving before it, and where it is held after the last look.
+fn keys_from(first: [f32; 2], start: i64, times: [i64], positions: [[f32; 2]], dead_zone: [f32; 2]) -> (Vec<Key>, [f32; 2]) {
+    let (held, keys): ([f32; 2], Vec<Key>) = (first, [])
+    let previous: Option<i64> = .None
+    for i in 0..std.num.min(times.len(), positions.len()) {
+        let (t, at) = (times[i], positions[i])
+        if !within(at, held, dead_zone) {
+            let n = keys.len()
+            if n > 0 && previous == .Some(keys[n - 1].t_us) {
+                // It went on since the last look: the same move goes on to here, instead of stopping on the way.
+                keys.truncate(n - 1)
+            } else {
+                let from_ = std.num.max(t - PAN_US, if n > 0 { keys[n - 1].t_us } else { start })
+                if n == 0 || keys[n - 1].t_us < from_ { keys.push(Key { t_us: from_, at: held }) }
+            }
+            keys.push(Key { t_us: t, at })
+            held = at
+        }
+        previous = .Some(t)
+    }
+    (keys, held)
+}
+
+/// An edit of the clip's transform alone.
+fn update(clip_id: str, move transform: nz.model.Transform) -> nz.model.edit.EditCmd {
+    .UpdateClip {
+        clip_id: clip_id.clone(), transform: .Some(transform), volume: .None, text: .None, style: .None, speed: .None, keep_pitch: .None, reverse: .None,
+        ramp: .None, adjust: .None, fade_in_us: .None, fade_out_us: .None, clean_voice: .None, dereverb: .None, normalize: .None, leveler: .None,
+        shape: .None, duck_db: .None, voice_effect: .None, equalizer: .None, room: .None, mono: .None, background: .None, eye_contact: .None,
+        stabilize: .None, enhance: .None, log: .None, lut: .None, chroma_key: .None, cutout: .None, shape_style: .None, flip_horizontal: .None,
+        flip_vertical: .None,
+    }
+}

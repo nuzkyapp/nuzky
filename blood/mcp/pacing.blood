@@ -1,0 +1,110 @@
+/// How much of a pause a cut keeps, by what the pause does in the sentence: a search for words goes, a breath between
+/// sentences stays a breath, and the moment after a question or before the point keeps its weight.
+namespace nz.mcp.pacing
+
+/// A wide video longer than this is a talk or an interview people settle into, not a short.
+priv const LONG_US: i64 = 180_000_000
+priv const LONG_PAUSE_US: i64 = 500_000
+
+/// How pauses are cut, and the silence kept before and after a word beside a cut.
+@derive(Copy, Eq, Show)
+pub struct Paced { pub pauses: nz.mcp.transcript.PauseCut, pub margins: nz.mcp.transcript.Margins }
+
+pub fn cut_at(pace: nz.mcp.params.Pace) -> Paced {
+    match pace {
+        .Fast => Paced { pauses: close_to_the_words(110_000), margins: nz.mcp.transcript.Margins { before: 40_000, after: 60_000 } }
+        .Natural => Paced { pauses: by_meaning(nz.mcp.transcript.DEFAULT_PAUSE_US), margins: nz.mcp.transcript.USUAL_MARGINS }
+        .Calm => Paced { pauses: by_meaning(700_000), margins: nz.mcp.transcript.Margins { before: 150_000, after: 250_000 } }
+    }
+}
+
+priv fn close_to_the_words(keep_us: i64) -> nz.mcp.transcript.PauseCut {
+    nz.mcp.transcript.PauseCut { min_cut_us: 100_000, rings_out: true, ..nz.mcp.transcript.PauseCut.every(keep_us) }
+}
+
+/// How an agent cuts at the step of the Transcript panel's slider the user chose: its pauses and margins, each pause kept by
+/// what it does up to the middle step and all alike on the tighter ones.
+pub fn cut_at_level(cut: nz.mcp.cut_level.CutLevel) -> Paced {
+    let pause = cut.tightness.pause_us
+    let pauses = if cut.level <= nz.mcp.transcript.DEFAULT_CUT_LEVEL { by_meaning(pause) } else { close_to_the_words(pause) }
+    Paced { pauses, margins: cut.tightness.margins() }
+}
+
+/// Pauses kept by what they do, around `pause_us`.
+pub fn by_meaning(pause_us: i64) -> nz.mcp.transcript.PauseCut {
+    nz.mcp.transcript.PauseCut { by_meaning: true, rings_out: true, ..nz.mcp.transcript.PauseCut.worth_a_cut(pause_us) }
+}
+
+/// The pause length when neither the user nor the creator's style says one; `reel` when it becomes a vertical or square
+/// video, whatever shape it was filmed in.
+pub fn default_us(project: nz.model.Project, reel: bool) -> i64 {
+    let wide = project.canvas.width > project.canvas.height
+    if wide && !reel && project.duration_us() > LONG_US { LONG_PAUSE_US } else { nz.mcp.transcript.DEFAULT_PAUSE_US }
+}
+
+/// A pause this long before a new sentence ends the one before, also without a full stop.
+priv const SENTENCE_GAP_US: i64 = 600_000
+/// The point of a sentence is at most this many words long, after at least `LEAD_WORDS` that lead to it.
+priv const POINT_WORDS: u64 = 3
+priv const LEAD_WORDS: u64 = 4
+
+@derive(Copy, Eq, Show)
+pub enum Pause {
+    /// Inside a clause: the speaker looks for words.
+    Search
+    /// After a comma.
+    Clause
+    /// Between two sentences.
+    Sentence
+    /// After a question or a colon, or right before the last few words of a sentence: the viewer waits for what comes.
+    Weight
+}
+
+/// The last letter or mark of a word, without quotes and brackets after it; 0 when there is none.
+priv fn ending(word: nz.model.speech.TimelineWord) -> u32 {
+    let closed = nz.unicode.trim_end_matches(nz.unicode.trim_end(word.text), { c => c == '"' || c == '“' || c == '”' || c == '»' || c == ')' })
+    let last = 0u32
+    for c in closed.chars() {
+        let code: u32 = c
+        last = code
+    }
+    last
+}
+
+priv fn is_end(words: [nz.model.speech.TimelineWord], i: u64) -> bool {
+    let mark = ending(words[i])
+    if mark == '.' || mark == '!' || mark == '?' || mark == '…' || i + 1 >= words.len() { return true }
+    words[i + 1].asset_id != words[i].asset_id || words[i + 1].start_us - words[i].end_us >= SENTENCE_GAP_US
+}
+
+/// What the pause after word `a` does.
+pub fn pause_after(words: [nz.model.speech.TimelineWord], a: u64) -> Pause {
+    let mark = ending(words[a])
+    if mark == '?' || mark == ':' { return .Weight }
+    if mark == '.' || mark == '!' || mark == '…' { return .Sentence }
+    if mark == ',' || mark == ';' { return .Clause }
+    let said: u64 = 1
+    let i = a
+    while i > 0 && said <= LEAD_WORDS && !is_end(words, i - 1) {
+        said += 1
+        i -= 1
+    }
+    for k in 1..=POINT_WORDS + 1 {
+        if a + k >= words.len() { break }
+        if !is_end(words, a + k) { continue }
+        let last = ending(words[a + k])
+        let finished = last == '.' || last == '!' || last == '?'
+        return if said >= LEAD_WORDS && finished && k <= POINT_WORDS { .Weight } else { .Search }
+    }
+    .Search
+}
+
+/// What is kept of the pause after word `a`, when pauses in general are shortened to `pause_us`.
+pub fn keep_us(words: [nz.model.speech.TimelineWord], a: u64, pause_us: i64) -> i64 {
+    match pause_after(words, a) {
+        .Search => pause_us * 7 / 10
+        .Clause => pause_us
+        .Sentence => pause_us * 14 / 10
+        .Weight => pause_us * 2
+    }
+}

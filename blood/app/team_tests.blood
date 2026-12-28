@@ -1,0 +1,342 @@
+namespace nz.app.team
+
+/// Stands in for Claude Code. It notes what it was started with and what it was told, waits until the test lets its conversation go
+/// on, and answers with words before and after a tool. A message sent meanwhile is on its input.
+priv const CLAUDE: str = r##"#!/bin/bash
+own="${0%/*}"
+if [ "$1" = "--version" ]; then echo "2.1.292 (Claude Code)"; exit 0; fi
+said="$*"
+session=""; from=""; fork=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) session="$2"; shift ;;
+    --resume) from="$2"; shift ;;
+    --fork-session) fork=yes ;;
+  esac
+  shift
+done
+id="${session:-$from}"
+trap 'exit 130' INT
+IFS= read -r line
+printf '%s\n' "$line" > "$own/told-$id"
+printf '%s\n' "$said" > "$own/args-$id"
+echo '{"type":"system","subtype":"init","tools":["mcp__nuzky__cut"],"mcp_servers":[{"name":"nuzky","status":"connected"}]}'
+while [ ! -e "$own/go-$id" ]; do
+  if IFS= read -r -t 1 line; then printf '%s\n' "$line" >> "$own/told-$id"; fi
+done
+say() { echo "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"; }
+if [ -z "$session" ]; then
+  say "Together now"
+else
+  say "Looking"
+  echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__nuzky__cut","input":{}}]}}'
+  say "Made my part"
+fi
+echo '{"type":"result","is_error":false,"result":""}'
+"##
+
+priv const S: i64 = 1_000_000
+
+/// A project open in the app and its panel, in the folder `own`.
+priv struct Stage {
+    own: str
+    panel: nz.app.agent_panel.AgentPanel
+    inbox: nz.app.Inbox
+    open: nz.app.jobs.Open
+    host: nz.session.host.Host
+}
+
+priv fn shot(id: str, at: i64) -> str {
+    "{\"id\":\"$id\",\"startUs\":${at * S},\"durationUs\":${20 * S},\"content\":{\"type\":\"media\",\"assetId\":\"talk\",\"sourceInUs\":${at * S}}}"
+}
+
+/// A video of 40 s in two shots.
+priv fn talk() -> nz.model.Project fails { std.json.Bad } {
+    let project = nz.model.Project.new("talk")
+    let asset = "{\"id\":\"talk\",\"name\":\"talk\",\"path\":\"/talk.mp4\",\"kind\":\"video\",\"durationUs\":${100 * S},\"width\":1080,\"height\":1920,\"fps\":30.0,\"hasAudio\":true}"
+    project.assets = std.json.decode<Vec<nz.model.Asset>>("[$asset]")?
+    project.tracks = std.json.decode<Vec<nz.model.Track>>("[{\"id\":\"main\",\"kind\":\"video\",\"clips\":[${shot("a", 0)},${shot("b", 20)}]}]")?
+    project.version = project.format()
+    project
+}
+
+priv fn Stage.set(own: str) -> Stage needs { nz.mcp.Host, nz.app.Native } fails { nz.model.Error, std.sys.IoError, std.json.Bad } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$own/claude"), .Truncate, 0o700)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, CLAUDE)?
+    let path = "$own/talk.nuzky"
+    nz.session.write_json_atomic(path, talk()?)?
+    let host = nz.session.host.Host.new(nz.session.ProjectSession.open(path, .Write, .None)?, "$own/cache")?
+    match move try nz.app.Inbox.new() {
+        .Ok(inbox) => {
+            let epoch = host.session.stamp().session_epoch
+            let now = std.sync.Shared.new_mutex(nz.app.jobs.Project { host: host.share(), path, epoch: epoch.clone() })
+            let open = nz.app.jobs.Open { now: move now, epoch, timeline: host.session.timeline().0, events: inbox.events() }
+            Stage { own: own.clone(), panel: nz.app.agent_panel.AgentPanel.new(), inbox: move inbox, open: move open, host: move host }
+        }
+        .Err(why) => {
+            nz.session.host.Host.release(move host)
+            fail move why
+        }
+    }
+}
+
+priv fn Stage.clear(move s: Stage) needs { Working } {
+    let Stage { panel, inbox, open, host, .. } = move s
+    nz.app.agent_panel.AgentPanel.release(move panel)
+    nz.app.jobs.Open.release(move open)
+    nz.session.host.Host.release(move host)
+    nz.app.Inbox.release(move inbox)
+}
+
+/// What the thread that waits for a team works with.
+priv struct Running {
+    team: Team
+    panel: nz.app.agent_panel.AgentPanel
+    host: nz.session.host.Host
+    first: str
+    plan: str
+    memories: nz.mcp.Memories
+}
+
+priv fn run(move r: Running) needs { nz.mcp.Around, nz.app.Native } {
+    let Running { team, panel, host, first, plan, memories } = move r
+    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        team.work(panel, host, first, .Some(plan))
+        Team.release(move team)
+        nz.app.agent_panel.AgentPanel.release(move panel)
+        nz.session.host.Host.release(move host)
+    }
+}
+
+/// The user's message to several agents, once the first one ended with `plan`: the others are on their way, on the thread this
+/// answers.
+priv fn Stage.send(s: Stage, ask: nz.app.team.plan.Ask, plan: str) -> std.sys.Thread<()> needs { nz.mcp.Host, nz.app.Native } fails { nz.model.Error } {
+    let stops = s.panel.begin()?
+    let goes_on = s.panel.conversation(s.host, s.host.session.path(), "chat", .Claude, .None, false)
+    let (owner, first) = (goes_on.owner.clone(), goes_on.session.clone())
+    nz.app.agent_panel.Conversation.release(move goes_on)
+    let shell = Shell {
+        open: s.open.share(), chat: "chat", turn: "turn-1", owner, choice: std.Default.default<nz.app.agent_panel.Choice>(), at_once: 2, stops,
+        nuzky: ["/nuzky/app", "run"],
+    }
+    let team = Team.new(ask, move shell)?
+    let _ = s.panel.on_event("chat", .Session { id: first.clone() })
+    let written = ""
+    let shown = team.see(.Text { text: "Ready.\n```nuzky-plan\n$plan\n```" }, { _ => {} })
+    let last = team.see(.Done { stopped: false }, { plan => written = plan.clone() ?? "" })
+    let running = Running { team: team.share(), panel: s.panel.share(), host: s.host.share(), first, plan: written.clone(), memories: nz.mcp.Memories.take() }
+    s.panel.set_team(.Some(move team))
+    assert shown.len() == 1 && last.is_empty() && nz.unicode.trim(written) == plan
+    match move std.sys.Thread.spawn(move running, .{}, { move r => run(move r) }) {
+        .Ok(thread) => move thread
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            run(move arg)
+            fail failed("no thread")
+        }
+    }
+}
+
+/// The team at work, as a handle of its own.
+priv fn Stage.team(s: Stage) -> Team fails { nz.model.Error } {
+    let team = s.panel.team_now()
+    let .Some(works) = move team else { fail failed("no team works") }
+    move works
+}
+
+/// The conversations of the agents, once they have their copies.
+priv fn Stage.sessions(s: Stage) -> Vec<str> needs { std.sys.Clock, Leaving } fails { nz.model.Error } {
+    let team = s.team()?
+    let all: Vec<str> = []
+    let _ = nz.app.within(5000, { =>
+        all = team.work.with_mutex({ mut work =>
+            let found: Vec<str> = []
+            if !work.is_empty_linear() { for i in 0..work[0].members.len_linear() { found.push(work[0].members[i].session.clone()) } }
+            found
+        })
+        !all.is_empty()
+    })
+    Team.release(move team)
+    all
+}
+
+/// Whether the agent of the conversation `session` started and has its message.
+priv fn Stage.works(s: Stage, session: str) -> bool needs { std.sys.Fs, std.sys.Clock } { nz.app.within(8000, { => nz.session.files.exists("${s.own}/args-$session") }) }
+
+priv fn Stage.let_go(s: Stage, session: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("${s.own}/go-$session", "")? }
+
+/// Adds a title the way an agent does through its tools: in a run of its own on its copy.
+priv fn Stage.write(s: Stage, member: u64, text: str, at: i64) needs { Leaving, nz.session.Editing } fails { nz.model.Error } {
+    let team = s.team()?
+    let copy: Option<nz.session.host.Host> = team.work.with_mutex({ mut work => if work.is_empty_linear() { .None } else { .Some(work[0].members[member].host.share()) } })
+    Team.release(move team)
+    let .Some(host) = move copy else { fail failed("no copy") }
+    let done = try titled(host, text, at)
+    nz.session.host.Host.release(move host)
+    done?
+}
+
+priv fn titled(host: nz.session.host.Host, text: str, at: i64) needs { nz.session.Editing } fails { nz.model.Error } {
+    let run = host.session.begin_run(text)?.run_id
+    let style = nz.model.edit.caption_presets()[0].style.clone()
+    let title = nz.model.edit.EditCmd.AddText {
+        start_us: at * S, duration_us: .Some(2 * S), text: text.clone(), style, transform: .None, anim_in: .None, anim_out: .None,
+    }
+    let _ = host.session.apply_edits(run, "r1", [title], nz.session.Expect {})?
+    let _ = host.session.end_run(run, .Keep)?
+}
+
+/// What the panel heard, a line of JSON for each event.
+priv fn Stage.heard(s: Stage) -> str needs { nz.app.Native } {
+    let lines: Vec<str> = []
+    for event in s.inbox.take() {
+        match event {
+            .Agent { event: said, .. } => lines.push(std.json.encode(said))
+            .Team { event: said, .. } => lines.push(std.json.encode(said))
+            _ => {}
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// The titles of a project, each with the second it comes.
+priv fn titles(project: nz.model.Project) -> str {
+    let all: Vec<str> = []
+    for track in project.tracks { for clip in track.clips { if clip.content is .Text(t) { all.push("${t.text}@${clip.start_us / S}") } } }
+    all.sort()
+    std.text.join(all, " ")
+}
+
+priv fn copies_left(own: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("$own/data/agent-copies") ?? []).len() }
+
+priv const PLAN: str = "{\"style\":\"Anton\",\"parts\":[{\"name\":\"Start\",\"task\":\"one\",\"from_us\":0,\"to_us\":20000000},{\"name\":\"End\",\"task\":\"two\",\"from_us\":20000000,\"to_us\":40000000},{\"name\":\"Sound\",\"task\":\"music\"}]}"
+
+@timeout(ms: 60000)
+test "agents share one video, which the first one looks over" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let s = Stage.set(own)?
+        defer Stage.clear(move s)
+        let thread = s.send(.{ agents: 3, mode: .Split }, PLAN)?
+        defer std.sys.Thread.join(move thread)
+        let agents = s.sessions()?
+        std.test.assert_eq("agents", agents.len(), 3)
+        assert s.works(agents[0]) && s.works(agents[1])
+        assert !nz.session.files.exists("$own/args-${agents[2]}")
+        assert s.host.session.state()?.open_run is .Some(run) && run.label == "3 agents share the work"
+        std.test.assert_eq("steered", s.panel.steer(s.host, "turn-1", nz.agent.Message.new("Bigger titles"))?, "taken")
+        s.write(0, "Hello", 3)?
+        s.write(0, "Astray", 30)?
+        s.write(1, "Bye", 33)?
+        s.let_go(agents[0])?
+        assert s.works(agents[2])
+        assert std.sys.Fs.read_text("$own/told-${agents[2]}")?.contains("Bigger titles")
+        let args = std.sys.Fs.read_text("$own/args-${agents[2]}")?
+        assert args.contains("--fork-session") && args.contains("/nuzky/app") && args.contains("agent-copies")
+        s.let_go(agents[1])?
+        s.let_go(agents[2])?
+        let first = s.panel.conversation_now("chat", "")
+        let .Some(talk) = move first else { fail failed("no chat") }
+        let session = talk.session.clone()
+        nz.app.agent_panel.Conversation.release(move talk)
+        assert s.works(session)
+        std.test.assert_eq("together", titles(s.host.session.state()?.project), "Bye@33 Hello@3")
+        assert s.host.session.state()?.open_run is .None && s.panel.working()
+        let told = std.sys.Fs.read_text("$own/told-$session")?
+        assert told.contains("Start: Made my part") && told.contains("Start: something outside its part at 30.0–32.0 s") && told.contains("Bigger titles")
+        s.let_go(session)?
+        assert nz.app.within(5000, { => !s.panel.working() })
+        let heard = s.heard()
+        for line in [
+            "{\"type\":\"team\",\"mode\":\"split\",\"members\":[{\"name\":\"Start\",\"task\":\"one\"},{\"name\":\"End\",\"task\":\"two\"},{\"name\":\"Sound\",\"task\":\"music\"}]}",
+            "{\"type\":\"memberState\",\"member\":0,\"state\":\"working\",\"message\":null}",
+            "{\"type\":\"member\",\"member\":1,\"event\":{\"type\":\"text\",\"text\":\"Made my part\"}}",
+            "{\"type\":\"memberState\",\"member\":2,\"state\":\"done\",\"message\":null}",
+            "{\"type\":\"together\"}\n{\"type\":\"text\",\"text\":\"Together now\"}\n{\"type\":\"done\",\"stopped\":false}",
+        ] {
+            if !heard.contains(line) { std.test.fail_msg("no $line in\n$heard") }
+        }
+        assert nz.app.within(5000, { => copies_left(own) == 0 })
+        let _ = s.host.session.undo()?
+        std.test.assert_eq("undone", titles(s.host.session.state()?.project), "")
+    } }
+}
+
+@timeout(ms: 60000)
+test "each agent makes a version, and the picked one goes in as one step" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let s = Stage.set(own)?
+        defer Stage.clear(move s)
+        let thread = s.send(.{ agents: 2, mode: .Looks }, "{\"looks\":[{\"name\":\"Loud\",\"about\":\"big\",\"direction\":\"x\"},{\"name\":\"Calm\",\"about\":\"small\",\"direction\":\"y\"}]}")?
+        defer std.sys.Thread.join(move thread)
+        let agents = s.sessions()?
+        assert s.works(agents[0]) && s.works(agents[1])
+        s.write(0, "LOUD", 3)?
+        s.write(1, "calm", 3)?
+        s.let_go(agents[0])?
+        s.panel.stop_member(1)
+        assert nz.app.within(8000, { => !s.panel.working() })
+        std.test.assert_eq("project", titles(s.host.session.state()?.project), "")
+        let heard = s.heard()
+        let looks: Vec<Look> = []
+        for line in heard.lines() {
+            if line.starts_with("{\"type\":\"looks\"") { looks = std.json.decode<Vec<Look>>(line[24..line.len() - 1].clone())? }
+        }
+        assert looks.len() == 2 && looks[0].name == "Loud" && looks[0].finished && looks[1].name == "Calm" && !looks[1].finished
+        assert looks[1].session == agents[1]
+        assert heard.ends_with("{\"type\":\"done\",\"stopped\":false}")
+        use_look(s.host, s.panel, looks[1].version)?
+        std.test.assert_eq("picked", titles(s.host.session.state()?.project), "calm@3")
+        s.panel.follow("chat", looks[1].session)
+        let now = s.panel.conversation_now("chat", "")
+        let .Some(talk) = move now else { fail failed("no chat") }
+        let session = talk.session.clone()
+        nz.app.agent_panel.Conversation.release(move talk)
+        std.test.assert_eq("goes on with", session, looks[1].session)
+        let _ = s.host.session.undo()?
+        std.test.assert_eq("undone", titles(s.host.session.state()?.project), "")
+    } }
+}
+
+@timeout(ms: 60000)
+test "stop keeps what the agents did, unlocks the project and leaves nothing behind" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let s = Stage.set(own)?
+        defer Stage.clear(move s)
+        let thread = s.send(.{ agents: 3, mode: .Split }, PLAN)?
+        defer std.sys.Thread.join(move thread)
+        let agents = s.sessions()?
+        assert s.works(agents[0]) && s.works(agents[1])
+        s.write(0, "Hello", 3)?
+        assert nz.app.why_of(try s.panel.begin()).starts_with("AGENT_BUSY")
+        s.panel.stop_turn({ => s.host.share() }, .Some("turn-1"))?
+        assert s.host.session.state()?.open_run is .None
+        std.test.assert_eq("kept", titles(s.host.session.state()?.project), "Hello@3")
+        assert nz.app.within(3000, { => !s.panel.working() })
+        s.panel.quit()
+        std.test.assert_eq("copies", copies_left(own), 0)
+        assert !nz.session.files.exists("$own/args-${agents[2]}")
+        let heard = s.heard()
+        assert heard.ends_with("{\"type\":\"done\",\"stopped\":true}")
+        std.test.assert_eq("began", s.panel.begin()?, 1)
+    } }
+}

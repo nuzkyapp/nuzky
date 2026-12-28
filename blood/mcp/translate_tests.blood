@@ -1,0 +1,15 @@
+namespace nz.mcp.translate
+
+/// A translation shares its sentence's time by the length of its words, never starts before the sentence nor runs past it, and
+/// keeps no words to highlight.
+test "translations share their sentence time" {
+    let sentences: Vec<Sentence> = []
+    for (start_us, end_us) in [(1_000_000i64, 3_000_000i64), (3_000_000, 4_000_000), (5_000_000, 6_000_000)] { sentences.push(Sentence { start_us, end_us, text: "" }) }
+    let translations: [str; 3] = ["Today I'll show you how to edit a video.", "", "Captions!"]
+    let segments = translated_segments(sentences, translations, TRANSLATION_GROUPING, 33_334)
+    assert segments.map({ s => s.text.clone() }) == ["Today I'll show you", "how to edit a video.", "Captions!"]
+    assert segments[0].start_us == 1_000_000
+    assert segments[1].start_us > 1_900_000 && segments[1].end_us <= 3_000_000
+    assert segments[2].start_us == 5_000_000 && segments[2].end_us == 6_000_000
+    assert segments.all({ s => s.words.is_empty() })
+}

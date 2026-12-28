@@ -1,0 +1,25 @@
+/// Where something found in the picture as recorded shows once its clip is stabilized (`nz.engine.stabilize`), so Follow and
+/// Reframe place what the user sees.
+namespace nz.vision.steady
+
+struct Steadied { priv cameras: nz.engine.stabilize.Cameras }
+
+/// The steady cameras of the clips `ids`, whose motion is measured first where it is not yet.
+fn Steadied.new(project: nz.model.Project, ids: Vec<str>, cache_dir: str, cancel: std.sync.Atomic<bool>) -> Steadied needs { nz.engine.matte.Making } fails { nz.engine.Error } {
+    let own = project.clone()
+    for track in mut own.tracks { track.clips.retain({ c => ids.contains(c.id) }) }
+    for wanted in nz.engine.stabilize.missing(cache_dir, own) {
+        for all in nz.engine.stabilize.missing(cache_dir, project) {
+            if all.asset.path != wanted.asset.path { continue }
+            nz.engine.stabilize.prepare(cache_dir, wanted.asset, all.chunks, { _ => nz.vision.net.check_cancel(cancel)? })?
+            break
+        }
+    }
+    Steadied { cameras: nz.engine.stabilize.Cameras.new(cache_dir) }
+}
+
+/// How the picture of `clip` is steadied `u` into it; `.None` when it shows as recorded.
+fn Steadied.warp(mut s: Steadied, project: nz.model.Project, clip: nz.model.Clip, u: i64) -> Option<nz.engine.stabilize.Warp> needs { std.sys.Fs } {
+    let found = s.cameras.warp(project, clip, nz.model.retime.source_time(clip, clip.start_us + u))?
+    .Some(found.flipped(clip.flips()))
+}

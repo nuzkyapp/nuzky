@@ -1,0 +1,72 @@
+namespace nz.vision.caption_place
+
+priv fn look(caption: nz.vision.frame.Box, hidden: Vec<Hidden>) -> Vec<Look> { [Look { captions: [caption], hidden: hidden.clone() }] }
+
+priv fn at(x: f32, y: f32, w: f32, h: f32) -> nz.vision.frame.Box { .{ x, y, w, h } }
+
+test "captions_leave_the_usual_place_only_for_a_face_or_text_there" {
+    let project = nz.model.Project.new("place")
+    project.canvas.width = 1920
+    project.canvas.height = 1080
+    let usual = at(600.0, 857.0, 720.0, 100.0)
+    assert clearest(look(usual, []), project) is .None
+    let face = at(800.0, 200.0, 300.0, 300.0)
+    assert clearest(look(usual, [Hidden { at: face, cost: FACE }]), project) is .None
+    let chin = at(700.0, 300.0, 500.0, 580.0)
+    let lower = clearest(look(usual, [Hidden { at: face, cost: FACE }, Hidden { at: chin, cost: CHIN }]), project) ?? 0.0
+    std.test.assert_msg(lower > nz.model.edit.caption_layout(project.canvas).y, "just under the chin: $lower")
+    let whole_face = at(0.0, 100.0, 1920.0, 940.0)
+    std.test.assert_msg(clearest(look(usual, [Hidden { at: whole_face, cost: CHIN }]), project) is .None, "no jump to the top")
+    let lower_third = at(200.0, 880.0, 900.0, 90.0)
+    let y = clearest(look(usual, [Hidden { at: lower_third, cost: TEXT }, Hidden { at: face, cost: FACE }]), project) ?? -1.0
+    let moved = nz.vision.covered.shifted(usual, [0.0, (y - nz.model.edit.caption_layout(project.canvas).y) * 1080.0])
+    std.test.assert_msg(!nz.vision.covered.overlap(moved, lower_third) && !nz.vision.covered.overlap(moved, face), "$y")
+    std.test.assert_msg(y > 0.0, "still under the middle: $y")
+}
+
+/// Where captions `height` tall end up on a tall canvas beside what is hidden there.
+priv fn placed(project: nz.model.Project, height: f32, hidden: Vec<Hidden>) -> nz.vision.frame.Box {
+    let usual = at(200.0, 1248.0 - height / 2.0, 680.0, height)
+    let y = clearest(look(usual, hidden), project) ?? 9.0
+    nz.vision.covered.shifted(usual, [0.0, (y - nz.model.edit.caption_layout(project.canvas).y) * 1920.0])
+}
+
+test "captions_of_a_wide_video_on_a_vertical_canvas_leave_the_edge_of_its_picture" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let project = nz.model.Project.new("edge")
+        let asset = "{\"id\": \"talk\", \"name\": \"talk\", \"path\": \"/tmp/talk.mp4\", \"kind\": \"video\", \"durationUs\": 5000000, \"width\": 1920, \"height\": 1080, \"fps\": 30.0, \"hasAudio\": true}"
+        for edit in ["{\"type\": \"addAssets\", \"assets\": [$asset]}", "{\"type\": \"addClip\", \"assetId\": \"talk\"}"] {
+            nz.vision.qa.edit(mut project, std.json.decode<nz.model.edit.EditCmd>(edit)?)?
+        }
+        let text = nz.engine.render.text_renderer()
+        defer nz.text.TextRenderer.close(move text)
+        let edges = picture_edges(project, 1_000_000, mut text)
+        std.test.assert_msg(edges.len() == 2 && (edges[0].y - 656.25).abs() < 1.0 && (edges[1].y - 1263.75).abs() < 1.0, "$edges")
+        let (top, bottom) = (edges[0], edges[1])
+        let on_picture = placed(project, 230.0, [Hidden { at: bottom, cost: EDGE }])
+        std.test.assert_msg(on_picture.y > top.y && on_picture.y + on_picture.h < bottom.y, "$on_picture")
+        let on_bar = placed(project, 90.0, [Hidden { at: bottom, cost: EDGE }, Hidden { at: at(400.0, 800.0, 300.0, 400.0), cost: FACE }])
+        std.test.assert_msg(on_bar.y > bottom.y, "under the picture when the face fills it and there is room: $on_bar")
+        project.canvas.background_blur = 0.5
+        assert picture_edges(project, 1_000_000, mut text).is_empty()
+    }
+}
+
+priv fn grass(letters: bool, shift: u64) -> nz.vision.frame.Frame {
+    let rgba: Vec<u8> = []
+    for y in 0..180u64 {
+        for x in 0..320u64 {
+            let v: u8 = if (x * 7 + y * 13 + shift * 5) % 11 < 5 { 40 } else { 160 }
+            if letters && y >= 120 && y < 132 && x >= 60 && x < 260 { v = if x / 3 % 2 == 0 { 250 } else { 10 } }
+            for c in [v, v, v, 255u8] { rgba.push(c) }
+        }
+    }
+    .{ width: 320, height: 180, rgba }
+}
+
+test "letters_that_stand_still_are_text_and_moving_grass_is_not" {
+    assert text_in(grass(false, 0), grass(false, 1)).is_empty()
+    let found = text_in(grass(true, 0), grass(true, 1))
+    assert !found.is_empty()
+    for r in found { std.test.assert_msg(r.y >= 108.0 && r.y <= 138.0, "$r") }
+}

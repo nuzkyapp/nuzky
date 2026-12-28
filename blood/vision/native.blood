@@ -1,0 +1,57 @@
+/// ONNX Runtime by its C interface, opened at run time, and the files built into the program.
+namespace nz.vision.native
+
+@repr(transparent) @derive(Copy) struct Options { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct RunOptions { priv raw: u64 }
+
+/// What ONNX Runtime refuses comes back as a negative number, the length of the message in `why`. Nothing but `open` may be
+/// called before `open` answered 0.
+pub shareable extern service Onnx {
+    fn open(path: std.ffi.CStr, mut why: [u8]) -> i32 = "nz_ort_open"
+
+    fn options() -> Option<Options> = "nz_ort_options"
+    fn options_free(o: Options) = "nz_ort_options_free"
+    fn options_level(o: Options, level: i32, mut why: [u8]) -> i32 = "nz_ort_options_level"
+    fn options_threads(o: Options, threads: i32, mut why: [u8]) -> i32 = "nz_ort_options_threads"
+    fn options_entry(o: Options, key: std.ffi.CStr, value: std.ffi.CStr, mut why: [u8]) -> i32 = "nz_ort_options_entry"
+    fn options_without_pattern(o: Options, mut why: [u8]) -> i32 = "nz_ort_options_without_pattern"
+    fn options_without_arena(o: Options, mut why: [u8]) -> i32 = "nz_ort_options_without_arena"
+    fn options_dimension(o: Options, name: std.ffi.CStr, size: i64, mut why: [u8]) -> i32 = "nz_ort_options_dimension"
+    fn options_provider(o: Options, name: std.ffi.CStr, entries: [u8], count: u64, mut why: [u8]) -> i32 = "nz_ort_options_provider"
+
+    fn session_file(o: Options, path: std.ffi.CStr, @ptr mut session: [u64], mut why: [u8]) -> i32 = "nz_ort_session_file"
+    fn session_bytes(o: Options, model: [u8], @ptr mut session: [u64], mut why: [u8]) -> i32 = "nz_ort_session_bytes"
+    fn session_free(session: u64) = "nz_ort_session_free"
+    fn session_names(session: u64, outputs: bool, mut names: [u8], mut why: [u8]) -> i32 = "nz_ort_session_names"
+
+    fn value_f32(shape: [i64], data: [f32], @ptr mut value: [u64], mut why: [u8]) -> i32 = "nz_ort_value_f32"
+    fn value_i64(shape: [i64], data: [i64], @ptr mut value: [u64], mut why: [u8]) -> i32 = "nz_ort_value_i64"
+    fn value_bytes(kind: i32, shape: [i64], data: [u8], @ptr mut value: [u64], mut why: [u8]) -> i32 = "nz_ort_value"
+    fn value_free(value: u64) = "nz_ort_value_free"
+    fn value_shape(value: u64, mut shape: [i64], @ptr mut kind: [i32], mut why: [u8]) -> i32 = "nz_ort_value_shape"
+    fn value_floats(value: u64, mut to: [f32], mut why: [u8]) -> i32 = "nz_ort_value_floats"
+
+    fn run_options() -> Option<RunOptions> = "nz_ort_run_options"
+    fn run_options_free(o: RunOptions) = "nz_ort_run_options_free"
+    fn terminate(o: RunOptions) = "nz_ort_terminate"
+    fn run(session: u64, o: RunOptions, input_names: [u8], inputs: [u64], output_names: [u8], mut outputs: [u64], mut why: [u8]) -> i32 = "nz_ort_run"
+}
+
+pub shareable extern service Data {
+    /// The path of the running program; -1 when the system does not say.
+    fn program(mut out: [u8]) -> i64 = "nz_vision_program"
+    /// The path of the C source in a build without optimisation, else 0.
+    fn source(mut out: [u8]) -> i64 = "nz_vision_source"
+    /// The length of a file of `assets/voices`, which `out` gets when it fits; -1 for an unknown name.
+    fn file(name: std.ffi.CStr, mut out: [u8]) -> i64 = "nz_vision_file"
+}
+
+/// The system's own mathematics, which the Rust program uses too: Blood's differs from it in the last bit now and then, and a
+/// landmark so in more of them.
+pub shareable extern service Maths {
+    fn sin(x: f32) -> f32 = "sinf"
+    fn cos(x: f32) -> f32 = "cosf"
+    fn atan2(y: f32, x: f32) -> f32 = "atan2f"
+    fn exp(x: f32) -> f32 = "expf"
+    fn hypot(x: f32, y: f32) -> f32 = "hypotf"
+}

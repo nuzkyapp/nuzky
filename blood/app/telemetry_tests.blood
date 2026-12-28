@@ -31,3 +31,17 @@ test "a failed zooms job sends no file name or folder" {
         }
     }
 }
+
+test "the videos the style was learned from are forgotten like the project's own" {
+    provide { nz.app.Bench } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        std.sys.Fs.make_dir_all("$own/data/style/evidence")?
+        std.sys.write_text("$own/data/style/evidence/1.json", "{\"title\":\"Svatba Novákovi\",\"recording\":\"raw.mov\",\"cut\":\"Client Deliverable.mp4\"}")?
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        forget_lessons(state)
+        let said = clean(state, "learned from Svatba Novákovi and Client Deliverable")
+        assert !said.contains("Novákovi") && !said.contains("Deliverable")
+    }
+}

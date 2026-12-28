@@ -1,0 +1,163 @@
+/// The rules of EDIT.md: what each decides and which settings it writes.
+namespace nz.analysis.style
+
+/// A row of the Settings table. Its JSON is `[name, value]`.
+@derive(Eq, Show) pub struct Setting { pub name: str, pub value: str }
+
+pub fn Setting.new(name: str, value: str) -> Setting { Setting { name: "$name", value: "$value" } }
+
+impl std.Json for Setting {
+    fn to_json(s: Self, mut out: [u8], mut at: u64) { std.Json.to_json([s.name.clone(), s.value.clone()].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let name: str = item(bytes, mut at, depth, 0, 2)?
+        let value: str = item(bytes, mut at, depth, 1, 2)?
+        Setting { name, value }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Setting") }
+}
+
+/// A number that may move by 15% or by `floor`, whichever is more, and still be the same choice. Its JSON is
+/// `[value, floor]`.
+@derive(Copy, Eq, Show) pub struct Reach { pub value: f64, pub floor: f64 }
+
+impl std.Json for Reach {
+    fn to_json(r: Self, mut out: [u8], mut at: u64) { std.Json.to_json([r.value, r.floor].to_vec(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let value: f64 = item(bytes, mut at, depth, 0, 2)?
+        let floor: f64 = item(bytes, mut at, depth, 1, 2)?
+        Reach { value, floor }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Reach") }
+}
+
+/// What a rule tells the agent to do, in a form two learnings can be compared by.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Choice {
+    pub name: str
+    pub value: str
+    @nz.serde.Serde(skip: true)
+    pub number: Option<Reach> = .None
+}
+
+fn Choice.text(name: str, value: str) -> Choice { Choice { name: "$name", value: "$value" } }
+
+fn Choice.numeric(name: str, value: str, number: f64, floor: f64) -> Choice {
+    Choice { name: "$name", value: "$value", number: .Some(Reach { value: number, floor }) }
+}
+
+/// Whether two learnings tell the agent the same.
+pub fn Choice.same(c: Choice, other: Choice) -> bool {
+    match (c.number, other.number) {
+        (.Some(a), .Some(b)) => {
+            let most = std.f64.max(std.f64.abs(a.value), std.f64.abs(b.value))
+            std.f64.abs(a.value - b.value) <= std.f64.max(0.15 * most, a.floor)
+        }
+        _ => c.value == other.value
+    }
+}
+
+/// The same choices as `other`: a new learning that only moves counts and examples.
+pub fn same_choices(choices: [Choice], other: [Choice]) -> bool {
+    if choices.len != other.len { return false }
+    for i in 0..choices.len { if choices[i].name != other[i].name || !choices[i].same(other[i]) { return false } }
+    true
+}
+
+/// A moment of one recording, quoted.
+@derive(Eq, Show)
+pub struct Moment {
+    /// Index of the recording among the sources.
+    pub source: u64
+    pub time_us: i64
+    pub line: str
+}
+
+/// One rule of EDIT.md: its section, the settings it adds, what it decides and every moment it was learned from.
+@derive(Eq, Show)
+pub struct Rule {
+    /// The heading without its hashes; it names the rule.
+    pub title: str
+    /// What it tells the agent, in one line.
+    pub summary: str
+    /// The section from its heading to the next: what to do.
+    pub text: str
+    /// What it was learned from, which goes to the end of the file.
+    pub evidence: Option<str> = .None
+    pub settings: Vec<Setting> = []
+    pub choices: Vec<Choice> = []
+    pub moments: Vec<Moment> = []
+}
+
+/// Every rule EDIT.md can hold, by heading, in the order they are written.
+pub const RULES: [str; 21] = [
+    "### Sentences said once", "### Restarted sentences", "### Repeats of something already kept", "### Dropped passages",
+    "### Slips and stray words", "### Filler sounds", "### Talk before the start", "### Talk after the end",
+    "### Closing calls to action", "### Filler words", "## Pauses", "## Pace", "## Cuts", "## Opening", "## Captions",
+    "## Zoom", "## Cutaways", "## Transitions between shots", "## Music under the voice", "## Format and length",
+    "## Spelling",
+]
+
+/// Which rule writes each setting: the name of the setting, then the title of the rule.
+pub const SETTINGS: [(str, str); 12] = [
+    ("Filler words to cut", "Filler words"),
+    ("edit_transcript shorten_pauses_us", "Pauses"),
+    ("Speech speed", "Pace"),
+    ("Cuts per minute", "Cuts"),
+    ("build_captions max_words", "Captions"),
+    ("build_captions max_chars", "Captions"),
+    ("build_captions style", "Captions"),
+    ("build_captions y", "Captions"),
+    ("Base framing", "Zoom"),
+    ("Zoom in", "Zoom"),
+    ("Slow zoom moves", "Zoom"),
+    ("Punch in", "Zoom"),
+]
+
+/// The Settings section with these rows, and the blank line after it.
+pub fn settings_block(rows: [Setting]) -> str {
+    let out = "${nz.analysis.style.doc.SETTINGS_HEADING}\n\n${nz.analysis.style.doc.SETTINGS_INTRO}\n\n| Setting | Value |\n|---|---|\n"
+    for row in rows { out.push("| ${row.name} | ${row.value} |\n") }
+    out.push("\n")
+    out
+}
+
+/// What the recordings and their cuts teach, before it is written down.
+@derive(Eq, Show)
+pub struct Learned {
+    /// The table of recordings and cuts.
+    pub recordings: str
+    /// How much the cuts kept.
+    pub overview: str
+    pub rules: Vec<Rule>
+    /// What was seen too rarely for a rule.
+    pub rare: Option<str>
+}
+
+/// EDIT.md with every rule.
+pub fn Learned.document(l: Learned) -> str {
+    let doc = nz.analysis.style.doc.Doc.parse("")
+    l.around(mut doc, { _ => true })
+    for rule in l.rules { doc.set_rule(rule, { _ => true }) }
+    doc.text()
+}
+
+/// Writes what stands around the rules: how the file starts ("header"), "What gets cut" ("overview") and what was seen
+/// too rarely ("rare"), those `ours` says are Nuzky's to write.
+pub fn Learned.around(l: Learned, mut doc: nz.analysis.style.doc.Doc, ours: (str) -> bool) {
+    let (evidence, overview) = (nz.analysis.style.doc.EVIDENCE, nz.analysis.style.doc.OVERVIEW)
+    let (evidence_title, title) = ("Evidence", "What gets cut")
+    if ours("header") && doc.preamble_is_ours() { doc.set_preamble(nz.analysis.style.doc.PREAMBLE) }
+    if ours("header") && ours(evidence_title) {
+        doc.set(evidence, nz.analysis.style.doc.evidence_block(l.recordings))
+    }
+    if ours("overview") {
+        doc.set(overview, nz.analysis.style.doc.overview_block())
+        if ours(nz.analysis.style.doc.evidence_name(title)) { doc.set_evidence(title, .Some(l.overview.clone())) }
+    }
+    if ours("rare") {
+        if l.rare is .Some(rare) { doc.set(nz.analysis.style.doc.RARE, rare) } else { doc.remove(nz.analysis.style.doc.RARE) }
+    }
+}

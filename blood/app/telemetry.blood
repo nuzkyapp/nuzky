@@ -261,8 +261,8 @@ pub fn forget_names(state: nz.app.State, project: nz.model.Project) { remember(s
 pub fn forget_file(state: nz.app.State, path: str) { remember(state, file_names(path)) }
 
 /// The names of the videos the style was learned from, which the AI reads with it, kept out of the same.
-priv fn forget_lessons(state: nz.app.State) needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
-    let lessons = nz.session.files.join(nz.engine.files.parent(nz.mcp.style.style_path()), "evidence")
+fn forget_lessons(state: nz.app.State) needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let lessons = nz.session.files.join(nz.engine.files.parent(nz.mcp.style.style_path()), "style/evidence")
     let names: Vec<str> = []
     for entry in std.sys.Fs.list(lessons) ?? [] {
         if !entry.name.ends_with(".json") { continue }

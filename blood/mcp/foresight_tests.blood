@@ -1,0 +1,112 @@
+namespace nz.mcp.foresight
+
+priv fn join(t_us: i64, moves: f32, changed: f32) -> Join { Join { t_us, at: .Some((0.1, -0.1)), moves: .Some(moves), grows: .Some(1.0), turn: .Some(0.0), changed } }
+
+/// The take cut at every second into clips that skip a little of it.
+priv fn cut() -> (nz.model.Project, Vec<nz.model.speech.TimelineWord>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let (p, sources) = nz.mcp.spoken()?
+    let ranges: Vec<nz.model.edit.TimeRange> = []
+    for k in 1i64..8 { ranges.push(nz.model.edit.TimeRange { start_us: k * 1_000_000, end_us: k * 1_000_000 + 50_000 }) }
+    let _ = p.apply(.RippleDeleteRanges { ranges, keep_track_ids: .None })?
+    let words = nz.model.speech.map_words(p, sources)
+    (p, words)
+}
+
+test "a jump changes the framing and a smooth cut or another shot does not" {
+    assert look(join(0, 0.005, 0.05)) == .Smooth
+    assert look(join(0, 0.05, 0.1)) == .Jump
+    assert look(join(0, 0.002, 0.3)) == .Jump
+    assert look(join(0, 0.05, 0.8)) == .Shot
+    provide { nz.mcp.Editing } {
+        let (p, words) = cut()?
+        let times = picture_cuts(p)
+        assert times.len() >= 5
+        let joins: Vec<Join> = []
+        let shown: [(f32, f32); 5] = [(0.05, 0.1), (0.005, 0.05), (0.05, 0.1), (0.05, 0.1), (0.05, 0.9)]
+        for i in 0u64..5 { joins.push(join(times[i], shown[i].0, shown[i].1)) }
+        // Closer from the first jump over the smooth cut to the second jump, wide, then closer up to the other shot.
+        assert punched(p, joins, times).map({ s => (s.start, s.end) }) == [(times[0], times[2]), (times[3], times[4])]
+        let hidden = p.clone()
+        for edit in hide_jumps(p, joins, times, PUNCH) { let _ = hidden.apply(edit.clone())? }
+        let scales = hidden.tracks[0].clips.map({ c => scale_of(c) })
+        scales.truncate(6)
+        assert scales == [1.0, 1.15, 1.15, 1.0, 1.15, 1.0]
+        let answer = forecast(p, [Heard { t_us: 1_000_000, wrong: .Voice }], joins, times, words, .Some(PUNCH))
+        let counted: Vec<u64> = []
+        for field in ["hide_jumps", "problems"] { counted.push(if answer.get(field) is .Some(.List(all)) { all.len() } else { 0 }) }
+        assert counted == [2, 2]
+    }
+}
+
+test "cuts that were there before keep their framing" {
+    provide { nz.mcp.Editing } {
+        let (p, _) = cut()?
+        let times = picture_cuts(p)
+        assert new_cuts(p, p).is_empty()
+        assert new_cuts(nz.mcp.spoken()?.0, p) == times
+        let joins = times.map({ t => join(t, 0.05, 0.1) })
+        assert hide_jumps(p, joins, [], PUNCH).is_empty()
+        // The user zoomed the clip after the first cut, which another cut then shortened.
+        nz.mcp.change(mut p, "{\"type\":\"updateClip\",\"clipId\":\"${p.tracks[0].clips[1].id}\",\"transform\":{\"x\":0,\"y\":0,\"scale\":1.2,\"rotation\":0,\"opacity\":1}}")?
+        assert planned(p, joins[0], times) == .Shot
+    }
+}
+
+/// What is wrong with the sound of the take once `from..to` is cut out of it.
+priv fn wrong_after(p: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, cache: str, range: (i64, i64), estimated: bool) -> Vec<Heard>
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing, nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let cut = p.clone()
+    let _ = cut.apply(.RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: range.0, end_us: range.1 }], keep_track_ids: .None })?
+    sound(cut, sources, nz.model.speech.map_words(cut, sources), cache, estimated)
+}
+
+priv fn between(from: u64, to: u64) -> nz.analysis.Between { nz.analysis.Between { from, to } }
+
+/// "And one, And one so … we" with a pause after the first "one" and after "so".
+test "a cut moves to quiet, words run together are no problem and a split word comes with its trims" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.model.edit.Drawing.None } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "run-together")?
+        defer temp.close_quiet()
+        let cache = temp.path().clone()
+        let p = nz.model.Project.new("run together")
+        nz.mcp.put_recording(mut p, "talk", 10_000_000, .None)?
+        let words: Vec<nz.model.speech.Word> = []
+        for (text, from, to) in [("And", 500i64, 900i64), ("one", 900, 1_300), ("And", 1_800, 2_200), ("one", 2_200, 2_600), ("so", 2_600, 3_000), ("we", 3_500, 3_900)] {
+            words.push(nz.mcp.heard(from * 1_000, to * 1_000, text))
+        }
+        let pcm = nz.engine.audio.pcm_path(cache, p.assets[0])
+        nz.mcp.make_folder_of(pcm)?
+        write_sound(pcm, words)?
+        let sources = Map.new<str, Vec<nz.model.speech.Word>>()
+        sources.insert("talk", words)
+        let listed_ = nz.model.speech.map_words(p, sources)
+
+        // The same words are left; no other place leaves them; ranges that touch are one cut.
+        assert in_quiet(p, listed_, [between(1, 2)], cache) == [between(0, 1)]
+        assert in_quiet(p, listed_, [between(4, 4)], cache) == [between(4, 4)]
+        assert in_quiet(p, listed_, [between(1, 1), between(0, 0)], cache) == [between(0, 1)]
+        assert wrong_after(p, sources, cache, (2_600_000, 3_400_000), false)? == [Heard { t_us: 2_600_000, wrong: .RunTogether }]
+        assert wrong_after(p, sources, cache, (2_600_000, 3_400_000), true)? == [Heard { t_us: 2_600_000, wrong: .Voice }]
+        assert wrong_after(p, sources, cache, (1_300_000, 1_800_000), false)?.is_empty()
+
+        let id = p.tracks[0].clips[0].id.clone()
+        let _ = p.apply(.TrimClip { clip_id: id.clone(), start_us: 600_000, duration_us: 9_400_000, source_in_us: .Some(600_000) })?
+        let _ = p.apply(.TrimClip { clip_id: id, start_us: 0, duration_us: 3_200_000, source_in_us: .None })?
+        let left = nz.model.speech.map_words(p, sources)
+        // The first word lost its start and the last its end.
+        assert sound(p, sources, left, cache, false).len() == 2
+        for edit in mend(p, sources, left, [0, 3_200_000]) { let _ = p.apply(edit.clone())? }
+        let mended = nz.model.speech.map_words(p, sources)
+        assert sound(p, sources, mended, cache, false).is_empty() && mended.len() == left.len()
+    } }
+}
+
+/// Ten seconds of stereo sound that is there only while a word is said.
+priv fn write_sound(path: str, words: Vec<nz.model.speech.Word>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let samples = std.bytes.Bytes.zeroed(10 * 48_000 * 2 * 4)
+    let loud: f32 = 0.1
+    for w in words {
+        for i in (w.start_us * 48 / 1_000 * 2).to_u64()..(w.end_us * 48 / 1_000 * 2).to_u64() { samples.put_u32_le(i * 4, loud.to_bits()) }
+    }
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move samples))?
+}

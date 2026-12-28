@@ -1,0 +1,198 @@
+/// The Settings of a style, which stand in for tool arguments an agent leaves out.
+namespace nz.mcp.style
+
+priv const SETTINGS_HEADING: str = "## Settings"
+
+/// The headings Nuzky writes in EDIT.md, each of which starts a block.
+priv const HEADINGS: [str; 26] = [
+    "## Your rules", "## What gets cut", "### Sentences said once", "### Restarted sentences", "### Repeats of something already kept",
+    "### Dropped passages", "### Slips and stray words", "### Filler sounds", "### Talk before the start", "### Talk after the end",
+    "### Closing calls to action", "### Filler words", "## Pauses", "## Pace", "## Cuts", "## Opening", "## Captions", "## Zoom",
+    "## Cutaways", "## Transitions between shots", "## Music under the voice", "## Format and length", "## Spelling",
+    "## Settings", "## Evidence", "## Seen too rarely for a rule",
+]
+
+priv const EVIDENCE_OF: str = "### Evidence: "
+
+/// The heading `line` is, when Nuzky writes it.
+priv fn is_heading(line: str) -> bool {
+    if line.starts_with(EVIDENCE_OF) {
+        let title = line[EVIDENCE_OF.len()..line.len()]
+        for known in HEADINGS[1..23] { if nz.unicode.trim_start_matches(known, { c => c == '#' || c == ' ' }) == title { return true } }
+    }
+    nz.mcp.rules.is_in(HEADINGS, line)
+}
+
+/// The rows of the Settings table in the text of an EDIT.md or a template.
+fn settings(text: str) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    let (inside, lines) = (false, 0u64)
+    let seen = Set.new<str>()
+    for line in text.lines() {
+        let bare = nz.unicode.trim_end(line)
+        if is_heading(bare) && seen.insert(bare.to_owned()) {
+            if inside { break }
+            inside = bare == SETTINGS_HEADING
+            continue
+        }
+        if !inside || !nz.unicode.trim_start(line).starts_with("|") { continue }
+        lines += 1
+        if lines <= 2 { continue }
+        let row = nz.unicode.trim_end_matches(nz.unicode.trim_start_matches(nz.unicode.trim(line), { c => c == '|' }), { c => c == '|' })
+        let cells = row.to_owned().split("|")
+        if cells.len() == 2 { rows.push((nz.unicode.trim(cells[0]).to_owned(), nz.unicode.trim(cells[1]).to_owned())) }
+    }
+    rows
+}
+
+/// A whole number as Rust's `parse` reads it.
+fn whole(text: str) -> Option<i64> {
+    let digits = if text.starts_with("+") && text.len() > 1 && std.text.is_ascii_digit(text.byte(1)) { text[1..text.len()].clone() } else { text.clone() }
+    try { .Some(std.num.parse_i64(digits)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+priv fn number(text: str) -> Option<f64> { try std.num.parse_f64(nz.unicode.trim(text).to_owned()) }
+
+priv fn counted(text: str) -> Option<(u64, nz.serde.Value)> {
+    let n = whole(text)?
+    if n > 0 { .Some((n.to_u64(), nz.mcp.json.int(n))) } else { .None }
+}
+
+priv fn length(text: str, most: i64) -> Option<(i64, nz.serde.Value)> {
+    let us = whole(text)?
+    if us >= 0 && us <= most { .Some((us, nz.mcp.json.int(us))) } else { .None }
+}
+
+/// The rows of EDIT.md's Settings that stand in for tool arguments an agent leaves out, read anew on every call, after those
+/// of the project's template, which win in its project. A row that does not hold a value the tool takes is skipped with a
+/// warning, so the style never stops an edit; so is an EDIT.md that exists but cannot be read.
+@derive(Default)
+pub struct Defaults {
+    priv rows: Vec<(str, str)>
+    priv template: Vec<(str, str)>
+    priv unreadable: Option<str>
+    priv used: Vec<(str, nz.serde.Value)>
+    priv from_template: Vec<(str, nz.serde.Value)>
+    priv warnings: Vec<str>
+}
+
+/// The style's rows after the rows of `template`, the project's.
+pub fn Defaults.read(template: Option<nz.model.ProjectTemplate>) -> Defaults needs { nz.sys.Vars, nz.sys.Machine, std.sys.Fs } {
+    let of_template = if template is .Some(t) { settings(t.text) } else { std.Vec.new<(str, str)>() }
+    let nothing = std.Default.default<Defaults>()
+    try {
+        Defaults { rows: settings(std.sys.Fs.read_text(style_path())?), template: of_template.clone(), ..nothing.clone() }
+    } catch {
+        std.sys.IoError { path, kind } => {
+            let why: Option<str> = if kind is .NotFound { .None } else { .Some(nz.mcp.io(std.sys.IoError { path, kind }).message) }
+            Defaults { unreadable: why, template: of_template, ..nothing }
+        }
+        std.Malformed { .. } => Defaults { unreadable: .Some("stream did not contain valid UTF-8"), template: of_template, ..nothing }
+    }
+}
+
+priv fn row_of(rows: [(str, str)], name: str) -> Option<str> {
+    for (known, value) in rows { if known == name { return .Some(value.clone()) } }
+    .None
+}
+
+priv fn Defaults.take<T>(mut d: Defaults, row: str, argument: str, expected: str, parse: str -> Option<(T, nz.serde.Value)>) -> Option<T> {
+    if std.mem.take(mut d.unreadable) is .Some(why) {
+        d.warnings.push("EDIT.md could not be read ($why), so the defaults apply instead")
+    }
+    if row_of(d.template, row) is .Some(value) {
+        if parse(value) is .Some(found) {
+            let (parsed, told) = found
+            d.from_template.push((argument.clone(), told))
+            return .Some(parsed)
+        }
+        d.warnings.push("The template's Settings row \"$row\" is not $expected, so the style or the default applies instead")
+    }
+    let value = row_of(d.rows, row)?
+    if parse(value) is .Some(found) {
+        let (parsed, told) = found
+        d.used.push((argument.clone(), told))
+        return .Some(parsed)
+    }
+    d.warnings.push("EDIT.md's Settings row \"$row\" is not $expected, so the default applies instead")
+    .None
+}
+
+/// Where new captions sit: their middle's offset from the frame's middle, a share of its height.
+pub fn Defaults.caption_y(mut d: Defaults) -> Option<f32> {
+    d.take("build_captions y", "transform_y", "a number from -0.45 to 0.45", { v =>
+        let y = (number(v) ?? std.f64.INFINITY).to_f32()
+        if y >= -0.45 && y <= 0.45 { Option.Some((y, nz.mcp.json.of(y))) } else { Option.None }
+    })
+}
+
+/// How often and how far to punch in: "1.20x, 8.0 per minute", or "none" for never.
+pub fn Defaults.punch_in(mut d: Defaults) -> Option<nz.analysis.Punch> {
+    d.take("Punch in", "punch_in", "\"none\" or a scale and a rate, such as 1.20x, 8.0 per minute", { v => punch_of(v) })
+}
+
+/// `text` without the `unit` it ends in.
+priv fn before(text: str, unit: str) -> Option<str> from {} {
+    let bare = nz.unicode.trim(text)
+    if bare.ends_with(unit) { .Some(nz.engine.owned(bare[0..bare.len() - unit.len()])) } else { .None }
+}
+
+priv fn punch_of(text: str) -> Option<(nz.analysis.Punch, nz.serde.Value)> {
+    let punch = if nz.unicode.trim(text) == "none" { nz.analysis.Punch { per_minute: 0.0, scale: 1.0 } } else {
+        let comma: Option<u64> = try text.find(",")
+        let at = comma?
+        let (zoom, often) = (nz.engine.owned(text[0..at]), nz.engine.owned(text[at + 1..text.len()]))
+        let scale = number(before(zoom, "x")?)?
+        let rate = number(before(often, "per minute")?)?
+        if !(scale >= 1.0 && scale <= 3.0 && rate >= 0.0 && rate <= 60.0) { return .None }
+        nz.analysis.Punch { per_minute: rate, scale }
+    }
+    .Some((punch, nz.mcp.json.object([("per_minute", nz.mcp.json.of(punch.per_minute)), ("scale", nz.mcp.json.of(punch.scale))])))
+}
+
+pub fn Defaults.pause_us(mut d: Defaults) -> Option<i64> {
+    d.take("edit_transcript shorten_pauses_us", "shorten_pauses_us", "a whole number from 0 to 10000000", { v => length(v, 10_000_000) })
+}
+
+/// An unreadable EDIT.md is reported once the rows every edit relies on are read; this one and the next stay quiet, so a pause
+/// the agent gives itself still warns about nothing.
+pub fn Defaults.keep_before_word_us(mut d: Defaults) -> Option<i64> {
+    if d.unreadable is .Some(_) { return .None }
+    d.take("edit_transcript keep_before_word_us", "keep_before_word_us", "a whole number from 0 to 1000000", { v => length(v, 1_000_000) })
+}
+
+pub fn Defaults.keep_after_word_us(mut d: Defaults) -> Option<i64> {
+    if d.unreadable is .Some(_) { return .None }
+    d.take("edit_transcript keep_after_word_us", "keep_after_word_us", "a whole number from 0 to 1000000", { v => length(v, 1_000_000) })
+}
+
+pub fn Defaults.max_words(mut d: Defaults) -> Option<u64> {
+    d.take("build_captions max_words", "max_words", "a whole number above 0", { v => counted(v) })
+}
+
+pub fn Defaults.max_chars(mut d: Defaults) -> Option<u64> {
+    d.take("build_captions max_chars", "max_chars", "a whole number above 0", { v => counted(v) })
+}
+
+/// The learned caption look on `canvas`. Learning writes its sizes for a frame 1080 pixels across its shorter side.
+pub fn Defaults.caption_style(mut d: Defaults, canvas: nz.model.Canvas) -> Option<nz.model.TextStyle> {
+    d.take("build_captions style", "style", "a caption style that fits this canvas", { v => look_on(v, canvas) })
+}
+
+priv fn look_on(text: str, canvas: nz.model.Canvas) -> Option<(nz.model.TextStyle, nz.serde.Value)> {
+    let read: Option<nz.model.TextStyle> = try std.json.decode<nz.model.TextStyle>(text)
+    let style = read?
+    style.scale_pixels(canvas.unit())
+    let fits = try nz.session.text_style(style, (canvas.width, canvas.height))
+    if fits.is_ok() { .Some((style, nz.mcp.json.of(style))) } else { .None }
+}
+
+/// `response` with `from_style` and `from_template`, the values taken from the style and from the project's template, and
+/// `style_warnings`.
+pub fn Defaults.note(move d: Defaults, move response: nz.serde.Value) -> nz.serde.Value {
+    let Defaults { used, from_template, warnings, .. } = move d
+    if !used.is_empty() { nz.mcp.json.set(mut response, "from_style", nz.mcp.json.object(used)) }
+    if !from_template.is_empty() { nz.mcp.json.set(mut response, "from_template", nz.mcp.json.object(from_template)) }
+    if !warnings.is_empty() { nz.mcp.json.set(mut response, "style_warnings", nz.mcp.json.texts(warnings)) }
+    response
+}

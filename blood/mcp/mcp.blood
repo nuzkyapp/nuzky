@@ -15,6 +15,8 @@ struct Remembered {
     models: Vec<nz.mcp.model_download.Whole> = []
     /// The tools that work in a run.
     in_a_run: Vec<str> = []
+    /// Where a transcription asks for the speech model it lacks; none where nobody can be asked.
+    ask_for_model: Option<std.sync.Sink<nz.mcp.transcript.ModelAsk>> = .None
 }
 
 /// One for the process, made in `main` and in each test. `share` gives another handle; each is released.
@@ -26,7 +28,19 @@ pub fn Memory.share(m: Memory) -> Memory { Memory { held: m.held.share() } }
 
 pub fn Memory.release(move m: Memory) {
     let Memory { held } = move m
-    std.sync.Shared.release_mutex(move held)
+    std.sync.Shared.release_mutex_with(move held, { move remembered =>
+        let Remembered { ask_for_model, .. } = move remembered
+        if move ask_for_model is .Some(ask) { std.sync.Sink.release(move ask) }
+    })
+}
+
+fn Memory.ask_for_model_with(m: Memory, move ask: std.sync.Sink<nz.mcp.transcript.ModelAsk>) {
+    let before = m.held.with_mutex({ mut remembered => remembered.ask_with(move ask) })
+    if move before is .Some(old) { std.sync.Sink.release(move old) }
+}
+
+priv fn Remembered.ask_with(mut r: Remembered, move ask: std.sync.Sink<nz.mcp.transcript.ModelAsk>) -> Option<std.sync.Sink<nz.mcp.transcript.ModelAsk>> {
+    std.mem.replace(mut r.ask_for_model, .Some(move ask))
 }
 
 /// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with what it is started with, and
@@ -54,8 +68,8 @@ pub bundle Host = { Around, Remembering }
 
 /// The part of `Host` that is the same for every thread.
 pub bundle Around = {
-    nz.sys.Host, std.Log, nz.model.edit.Ids, nz.model.edit.Drawing, nz.session.Migrations, nz.engine.media.Reading, nz.text.Type,
-    nz.mcp.style.Creator, Native, std.os.Libc,
+    nz.sys.Host, std.Log, nz.model.edit.Ids, nz.session.Migrations, nz.engine.media.Reading, nz.text.Type,
+    nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.Tasks, nz.mcp.style.Creator, Native, std.os.Libc,
 }
 
 /// The part of `Host` with state, which a thread provides again for itself over what `Memories` holds:
@@ -64,27 +78,39 @@ pub bundle Around = {
 /// Thread.spawn(Job { .., memories: Memories.take() }, .{}, { move job => run(move job) })
 ///
 /// priv fn run(move job: Job) needs { nz.mcp.Around } {
-///     let Job { .., memories: Memories { session, agent, mcp, fonts } } = move job
-///     provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } { .. }
+///     let Job { .., memories: Memories { session, agent, engine, graphics, mcp, fonts } } = move job
+///     provide {
+///         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+///         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+///     } { .. }
 /// }
 /// ```
-pub bundle Remembering = { nz.session.Kept, nz.agent.Kept, Kept, nz.mcp.fonts.Installed }
+pub bundle Remembering = {
+    nz.session.Kept, nz.agent.Kept, nz.engine.Kept, nz.graphics.Kept, nz.graphics.Stage, nz.model.edit.Drawing, Kept, nz.mcp.fonts.Installed,
+}
 
 struct Memories {
     session: nz.session.Memory
     agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    engine: nz.engine.Handle
+    graphics: nz.graphics.Handle
     mcp: Memory
     fonts: nz.mcp.fonts.Fonts
 }
 
 fn Memories.take() -> Memories needs { Remembering } {
-    Memories { session: nz.session.Kept.memory(), agent: nz.agent.Kept.memory(), mcp: Kept.memory(), fonts: nz.mcp.fonts.Installed.fonts() }
+    Memories {
+        session: nz.session.Kept.memory(), agent: nz.agent.Kept.memory(), engine: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share(),
+        mcp: Kept.memory(), fonts: nz.mcp.fonts.Installed.fonts(),
+    }
 }
 
 fn Memories.release(move m: Memories) needs { nz.text.Type } {
-    let Memories { session, agent, mcp, fonts } = move m
+    let Memories { session, agent, engine, graphics, mcp, fonts } = move m
     nz.session.Memory.release(move session)
     std.sync.Shared.release_mutex(move agent)
+    nz.engine.Handle.release(move engine)
+    nz.graphics.Handle.release(move graphics)
     Memory.release(move mcp)
     nz.mcp.fonts.Fonts.release(move fonts)
 }
@@ -169,5 +195,9 @@ pub fn ToolResult.from_json(v: nz.serde.Value) -> Option<ToolResult> {
     .Some(ToolResult { content, structured, is_error: nz.mcp.json.yes(v, "isError") })
 }
 
-/// What `main` provides for `Host` besides `std.Log`, `nz.model.edit.Drawing`, `nz.mcp.style.Creator` and `Remembering`.
-pub bundle Live = { nz.session.Live, nz.ff.Ff, nz.text.Type, Native, std.os.Libc }
+/// What `main` provides for `Host` besides `std.Log`, `nz.mcp.style.Creator` and `Remembering`, whose graphics are
+/// `nz.graphics.Kept.Live`, `nz.engine.render.Captions` and `nz.graphics.Draws`.
+pub bundle Live = {
+    nz.session.Live, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, Native,
+    std.os.Libc,
+}

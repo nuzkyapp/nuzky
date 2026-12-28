@@ -1,0 +1,52 @@
+/// Following a boxed thing through a video made by FFmpeg: a 160 px test pattern, changing every frame, crossing a textured
+/// wide picture. Needs only the `ffmpeg` program and the renderer.
+namespace nz.vision.follow
+
+priv const SIDE: f32 = 160.0
+priv const WIDE: [f32; 2] = [1280.0, 720.0]
+
+/// The pattern's top-left corner at `t` seconds of the file.
+priv fn pattern_at(t: f32) -> [f32; 2] { [100.0 + 120.0 * t, 280.0 + 120.0 * std.f32.sin(0.8 * t)] }
+
+@timeout(ms: 240000)
+test "a_boxed_thing_crossing_a_wide_picture_stays_whole_in_a_vertical_frame" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let folder = nz.vision.qa.folder("follow")?
+        defer folder.close_quiet()
+        let file = folder.join("crossing.mp4")?
+        nz.engine.qa.ff(
+            [
+                "-f", "lavfi", "-i",
+                "color=c=gray:s=1280x720:r=30:d=0.03,geq=lum='128+50*sin(X/9)*cos(Y/13)+30*sin((X-2*Y)/31)':cb=128:cr=128,loop=loop=239:size=1",
+                "-f", "lavfi", "-i", "testsrc2=s=160x160:r=30:d=8", "-filter_complex", "[0][1]overlay=x='100+120*t':y='280+120*sin(0.8*t)'",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            ],
+            file,
+        )
+        let project = nz.model.Project.new("follow")
+        project.canvas.width = 1080
+        project.canvas.height = 1920
+        nz.vision.qa.edit(mut project, .AddAssets { assets: [nz.engine.media.probe(file, "wide")?] })?
+        nz.vision.qa.edit(mut project, .AddClip { asset_id: "wide", start_us: .None, track_id: .None })?
+        let id = project.tracks[0].clips[0].id.clone()
+        // Boxed at 3 s, where the pattern is a third of the way across.
+        let from_ = pattern_at(3.0)
+        let boxed = nz.vision.frame.Box { x: from_[0] / WIDE[0], y: from_[1] / WIDE[1], w: SIDE / WIDE[0], h: SIDE / WIDE[1] }
+        let followed = follow(project, id, 3_000_000, boxed, folder.path(), std.sync.Atomic.new<bool>(false), { _ => () })?
+        std.test.assert_msg(followed.lost_us == 0, "lost for ${followed.lost_us} µs")
+        std.test.assert_msg(followed.keyframes >= 2, "the picture moves with it: ${followed.keyframes}")
+        for cmd in followed.commands { nz.vision.qa.edit(mut project, cmd)? }
+        let clip = project.tracks[0].clips[0].clone()
+        let .Some(area) = project.canvas.safe_area() else { fail nz.engine.Error.new("no safe area") }
+        for i in 0..32i64 {
+            let t = 125_000 + i * 250_000
+            let at = nz.model.effects.framing_at(clip, t)
+            // At scale 1 the wide picture fits the 1080 px width of the vertical canvas.
+            let width = 1080.0 * at.scale
+            let centre = 1080.0 * (0.5 + at.x) + ((pattern_at(t.to_f32() / 1e6)[0] + SIDE / 2.0) / WIDE[0] - 0.5) * width
+            let half = SIDE / 2.0 / WIDE[0] * width
+            std.test.assert_msg(centre - half >= 0.0 && centre + half <= 1080.0, "cut at $t µs: $centre ± $half")
+            std.test.assert_msg(area.left < centre && centre < area.right, "outside the safe area at $t µs: $centre")
+        }
+    }
+}

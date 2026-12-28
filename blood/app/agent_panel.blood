@@ -1,8 +1,58 @@
-/// The AI panel: its chats and what a message carries.
+/// The AI panel's conversations: one message at a time per app, the message as the agent gets it with what the user had
+/// selected, Stop that ends the agent's run first, steering, the jobs a conversation started, and its chats saved in Nuzky's own
+/// data. The shell starts the turn of a message itself and passes its events through `AgentPanel.show`.
 namespace nz.app.agent_panel
 
+priv const BUSY: str = "AGENT_BUSY: The agent is still answering. Wait for it, or stop it."
+
+/// One conversation with an agent; a later message resumes its session.
+struct Chat {
+    id: str
+    agent: nz.agent.AgentId
+    session: str
+    /// Whether a turn got far enough for the agent to keep the conversation.
+    resumable: bool
+    /// The conversation of an agent that runs in Nuzky, which Nuzky keeps, and the model it was last with.
+    history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>
+    model: Option<str>
+    /// What the last turn went out with before the conversation, by its hash.
+    guide: Option<u64>
+    project: str
+}
+
+priv fn release_chat(move c: Chat) {
+    let Chat { history, .. } = move c
+    std.sync.Shared.release_mutex(move history)
+}
+
+priv fn place(chats: [Chat], id: str) -> Option<u64> {
+    for i in 0..chats.len() { if chats[i].id == id { return .Some(i) } }
+    .None
+}
+
+@derive(nz.serde.Serde)
+struct SavedChat {
+    /// Claude for one saved without it.
+    agent: Option<nz.agent.AgentId>
+    @nz.serde.Serde(default: true) session: str
+    @nz.serde.Serde(default: true) resumable: bool
+    model: Option<str>
+    @nz.serde.Serde(default: true) history: Vec<nz.serde.Value>
+    @nz.serde.Serde(default: true) title: str
+    @nz.serde.Serde(default: true) updated_ms: u64
+    items: Option<nz.serde.Value>
+}
+
+/// What the list shows of a saved chat.
+@derive(nz.serde.Serde)
+struct SavedSummary {
+    agent: Option<nz.agent.AgentId>
+    @nz.serde.Serde(default: true) title: str
+    @nz.serde.Serde(default: true) updated_ms: u64
+}
+
 /// A saved chat as the panel lists it.
-@derive(Eq) pub struct ChatSummary {
+@derive(Eq, Show) pub struct ChatSummary {
     pub id: str
     pub agent: nz.agent.AgentId
     pub title: str
@@ -10,7 +60,7 @@ namespace nz.app.agent_panel
 }
 
 /// A saved chat the panel opened, with what it shows.
-@derive(Eq) pub struct OpenedChat {
+@derive(Eq, Show) pub struct OpenedChat {
     pub id: str
     pub agent: nz.agent.AgentId
     pub items: nz.serde.Value
@@ -18,16 +68,612 @@ namespace nz.app.agent_panel
     pub remembered: bool
 }
 
-/// What went with the message, frozen when it was sent.
-@derive(Eq) pub struct PromptContext {
-    pub selection: Option<Vec<str>>
-    pub playhead_us: Option<i64>
-    pub frame: bool
-    /// Sent from the Your style page: the message is about the creator's style.
-    pub style: bool
-    /// Make a thumbnail in the AI panel: the agent gets the MCP prompt `thumbnail` instead of the label.
-    pub thumbnail: bool
-    /// What a button of Nuzky's asks for, so what the agent needs for it goes with the message.
-    pub task: Option<nz.mcp.known.Task>
-    pub attachments: Vec<nz.app.attachments.Attachment>
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// Refuses a chat id that could name a file outside the project's chats.
+pub fn validate_chat_id(chat: str) fails { nz.model.Error } {
+    let whole = !chat.is_empty() && chat.len() <= 64
+    for i in 0..chat.len() { if !(std.text.is_ascii_alnum(chat.byte(i)) || chat.byte(i) == '-') { whole = false } }
+    if !whole { fail failed("INVALID_CHAT: A chat id must contain 1 to 64 letters, digits or hyphens.") }
 }
+
+/// The project's chats, in Nuzky's own data rather than beside the project, which may be shared. The folder of a project in the
+/// data folder is named by its place there; one made before it was, by the project's whole path, is still its folder.
+pub fn chats_dir(project: str) -> str needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let data = nz.session.store.data_dir()
+    let whole = nz.app.library.key(project)
+    let by_path = named(data, whole)
+    if nz.session.files.below(whole, nz.app.library.key(data)) is .Some(place) && !nz.session.files.exists(by_path) { return named(data, place) }
+    by_path
+}
+
+priv fn named(data: str, by: str) -> str {
+    let hash = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut hash, by)
+    nz.session.files.join(nz.session.files.join(data, "chats"), std.text.fmt_hex_u64(hash, 16))
+}
+
+priv const GONE: str = "[A picture you saw earlier; it is not kept.]"
+
+/// Pictures stay in the live conversation, but never in its saved copy: ChatGPT's and Claude's each become a line in their own
+/// shape.
+fn without_images(move value: nz.serde.Value) -> nz.serde.Value {
+    let kind: Option<str> = .None
+    if nz.mcp.json.says(value, "type", "input_image") { kind = .Some("input_text") }
+    if nz.mcp.json.says(value, "type", "image") && nz.mcp.json.copy(value, "source") is .Object(_) { kind = .Some("text") }
+    if kind is .Some(text) { return nz.mcp.json.object([("type", nz.mcp.json.text(text)), ("text", nz.mcp.json.text(GONE))]) }
+    match move value {
+        .List(items) => .List(all_without_images(items))
+        .Object(fields) => {
+            let kept = nz.serde.Sorted.new<nz.serde.Value>()
+            for i in 0..fields.len() { kept.insert(fields.keys[i].clone(), without_images(fields.values[i].clone())) }
+            .Object(kept)
+        }
+        other => other
+    }
+}
+
+fn all_without_images(move values: Vec<nz.serde.Value>) -> Vec<nz.serde.Value> {
+    let kept: Vec<nz.serde.Value> = []
+    for value in move values { kept.push(without_images(value)) }
+    kept
+}
+
+/// Empties what the saved chats with `agent` in `folders`, each the chats of one project, sent and heard, so none of it is sent
+/// on under another account. What they show stays to read.
+pub fn forget_saved(folders: [str], agent: nz.agent.AgentId) needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    for folder in folders {
+        let entries = std.sys.Fs.list(folder) catch { e => fail nz.session.files.io(e) }
+        for entry in entries {
+            if stem(entry.name) is .None { continue }
+            let path = nz.session.files.join(folder, entry.name)
+            let bytes = std.sys.Fs.read(path) catch { e => fail nz.session.files.io(e) }
+            let read: Option<SavedChat> = try std.json.decode<SavedChat>(std.text.from_utf8_lossy(bytes.view_of()))
+            let .Some(saved) = read else { continue }
+            if (saved.agent ?? .Claude) == agent && !saved.history.is_empty() {
+                saved.history.clear()
+                nz.session.write_json_atomic(path, saved)?
+            }
+        }
+    }
+}
+
+/// The name of a `.json` file without its extension.
+priv fn stem(name: str) -> Option<str> { if name.len() > 5 && name.ends_with(".json") { .Some(name[0..name.len() - 5].clone()) } else { .None } }
+
+/// The project's saved chats, newest first.
+pub fn list_chats(project: str) -> Vec<ChatSummary> needs { std.sys.Fs, std.Log, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let dir = chats_dir(project)
+    let entries = match try std.sys.Fs.list(dir) {
+        .Ok(entries) => entries.clone()
+        .Err(e) => if e.kind is .NotFound { return [] } else { fail nz.session.files.io(e) }
+    }
+    let chats: Vec<ChatSummary> = []
+    for entry in entries {
+        let .Some(id) = stem(entry.name) else { continue }
+        if (try validate_chat_id(id)).is_err() { continue }
+        let path = nz.session.files.join(dir, entry.name)
+        match try read<SavedSummary>(path) {
+            .Ok(saved) => chats.push(ChatSummary { id, agent: saved.agent ?? .Claude, title: saved.title.clone(), updated_ms: saved.updated_ms })
+            .Err(why) => std.Log.warn("Skipping saved chat $path: ${why.full()}")
+        }
+    }
+    chats.sort_by({ a, b => b.updated_ms.cmp(a.updated_ms) })
+    chats
+}
+
+priv fn read<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { nz.model.Error } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.session.files.io(e) }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    match try std.json.decode<T>(text) { .Ok(read) => read, .Err(bad) => fail failed(nz.serde.syntax_error(text) ?? nz.serde.explained(bad, text)) }
+}
+
+/// The project an agent may edit now: refused while another agent's run is open, saying the user can stop it `where_to_stop`,
+/// e.g. " in the top bar".
+pub fn project_to_edit(host: nz.session.host.Host, where_to_stop: str) -> nz.model.Project
+    needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    let state = host.session.state()?
+    if state.open_run is .Some(run) {
+        fail failed("AGENT_BUSY: Another agent is editing (${run.label}). Wait for it, or stop it$where_to_stop.")
+    }
+    state.project
+}
+
+priv fn is_one_of(c: u32, marks: str) -> bool {
+    for mark: u32 in marks.chars() { if c == mark { return true } }
+    false
+}
+
+/// Refuses a model name an agent's command line could take for an option, and an effort no agent knows.
+pub fn validate_model_effort(model: Option<str>, effort: Option<str>) fails { nz.model.Error } {
+    if model is .Some(name) {
+        let whole = !name.is_empty() && name.len() <= 100 && std.text.is_ascii_alnum(name.byte(0))
+        for c: u32 in name.chars() { if !(c < 128 && std.text.is_ascii_alnum(c.to_u8()) || is_one_of(c, "._:/[]@-")) { whole = false } }
+        if !whole { fail failed("Choose a valid model name, starting with a letter or digit.") }
+    }
+    if effort is .Some(wanted) {
+        let known = false
+        for one in nz.account.chatgpt.EFFORTS { if one == wanted { known = true } }
+        if !known { fail failed("Choose low, medium, high, xhigh or max reasoning effort.") }
+    }
+}
+
+/// What a message needs to start in a chat: the owner its jobs run under and the conversation it goes on.
+pub struct Conversation {
+    pub owner: str
+    pub session: str
+    pub resumable: bool
+    pub history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>>
+}
+
+pub fn Conversation.release(move c: Conversation) {
+    let Conversation { history, .. } = move c
+    std.sync.Shared.release_mutex(move history)
+}
+
+priv fn Chat.goes_on(c: Chat, owner: str) -> Conversation {
+    Conversation { owner: owner.clone(), session: c.session.clone(), resumable: c.resumable, history: c.history.share() }
+}
+
+/// The message the agent is working on, by the id the UI gave it.
+struct Active { id: str, turn: nz.agent.Turn }
+
+/// The owner the conversation's jobs run under and the project they run in, by its session: they outlive each turn, so the agent
+/// can ask the user and read them in its next turn.
+struct Owned { owner: str, epoch: str, jobs: nz.session.jobs.Watch }
+
+/// What an agent that runs in Nuzky said on its copy, by its conversation's id, until another chat opens.
+struct Fork { session: str, history: std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>> }
+
+priv fn release_fork(move f: Fork) {
+    let Fork { history, .. } = move f
+    std.sync.Shared.release_mutex(move history)
+}
+
+priv fn release_owned(move o: Owned) {
+    let Owned { jobs, .. } = move o
+    nz.session.jobs.Watch.release(move jobs)
+}
+
+/// The AI panel of one app: its chats and the message the agent is working on. `share` gives another handle, as for a thread;
+/// each is released.
+pub struct AgentPanel {
+    priv chats: std.sync.Shared<std.sync.Mutex<Vec<Chat>>>
+    /// Serializes snapshots and writes, so an earlier save cannot replace a later one.
+    priv save: std.sync.Shared<std.sync.Mutex<()>>
+    priv active: std.sync.Shared<std.sync.Mutex<Option<Active>>>
+    /// A message the user stopped while it was still starting; written under the lock of `active`.
+    priv stopped: std.sync.Shared<std.sync.Mutex<Option<str>>>
+    /// Counts stops, so a message still starting when one comes is stopped as soon as it runs.
+    priv stops: std.sync.Shared<std.sync.Atomic<u64>>
+    priv jobs: std.sync.Shared<std.sync.Mutex<Option<Owned>>>
+    /// The several agents on the message, when the user asked for more than one.
+    priv team: std.sync.Shared<std.sync.Mutex<Option<nz.app.team.Team>>>
+    priv forks: std.sync.Shared<std.sync.Mutex<Vec<Fork>>>
+}
+
+pub fn AgentPanel.new() -> AgentPanel {
+    AgentPanel {
+        chats: std.sync.Shared.new_mutex(Vec.new_linear<Chat>()),
+        save: std.sync.Shared.new_mutex(()),
+        active: std.sync.Shared.new_mutex(Option<Active>.None),
+        stopped: std.sync.Shared.new_mutex(Option<str>.None),
+        stops: std.sync.Shared.new_atomic(0u64),
+        jobs: std.sync.Shared.new_mutex(Option<Owned>.None),
+        team: std.sync.Shared.new_mutex(Option<nz.app.team.Team>.None),
+        forks: std.sync.Shared.new_mutex(Vec.new_linear<Fork>()),
+    }
+}
+
+pub fn AgentPanel.share(p: AgentPanel) -> AgentPanel {
+    AgentPanel {
+        chats: p.chats.share(),
+        save: p.save.share(),
+        active: p.active.share(),
+        stopped: p.stopped.share(),
+        stops: p.stops.share(),
+        jobs: p.jobs.share(),
+        team: p.team.share(),
+        forks: p.forks.share(),
+    }
+}
+
+/// The last handle stops the turn there may still be and waits for it.
+pub fn AgentPanel.release(move p: AgentPanel) needs { nz.app.team.Leaving } {
+    let AgentPanel { chats, save, active, stopped, stops, jobs, team, forks } = move p
+    std.sync.Shared.release_mutex_with(move team, { move team => if move team is .Some(t) { nz.app.team.Team.release(move t) } })
+    std.sync.Shared.release_mutex_with(move active, { move active => if move active is .Some(a) { close(move a) } })
+    std.sync.Shared.release_mutex_with(move jobs, { move owned => if move owned is .Some(o) { release_owned(move o) } })
+    std.sync.Shared.release_mutex_with(move chats, { move all => all.drain_with({ move c => release_chat(move c) }) })
+    std.sync.Shared.release_mutex_with(move forks, { move all => all.drain_with({ move f => release_fork(move f) }) })
+    std.sync.Shared.release_mutex(move save)
+    std.sync.Shared.release_mutex(move stopped)
+    std.sync.Shared.release_atomic(move stops)
+}
+
+priv fn close(move a: Active) {
+    let Active { turn, .. } = move a
+    turn.close()
+}
+
+/// The team that works on the message, as a handle of its own.
+fn AgentPanel.team_now(p: AgentPanel) -> Option<nz.app.team.Team> {
+    p.team.with_mutex({ mut team => if team is .Some(t) && t.running() { .Some(t.share()) } else { .None } })
+}
+
+/// Has `team` work on the message about to start.
+pub fn AgentPanel.set_team(p: AgentPanel, move team: Option<nz.app.team.Team>) needs { nz.app.team.Leaving } {
+    let forks = p.forks.with_mutex({ mut forks => std.mem.replace(mut forks, Vec.new_linear<Fork>()) })
+    forks.drain_with({ move f => release_fork(move f) })
+    let before = p.team.with_mutex({ mut held => std.mem.replace(mut held, move team) })
+    if move before is .Some(t) { nz.app.team.Team.release(move t) }
+}
+
+/// Stops one of the agents that work on copies.
+pub fn AgentPanel.stop_member(p: AgentPanel, member: u64) needs { nz.app.team.Leaving } {
+    if move p.team_now() is .Some(team) {
+        team.stop_member(member)
+        nz.app.team.Team.release(move team)
+    }
+}
+
+/// Stops what the panel's agents do and waits until nothing of a team is left, for an app that quits.
+pub fn AgentPanel.quit(p: AgentPanel) needs { nz.app.team.Ending } {
+    let team: Option<nz.app.team.Team> = p.team.with_mutex({ mut team => if team is .Some(t) { .Some(t.share()) } else { .None } })
+    if move team is .Some(t) {
+        t.quit()
+        nz.app.team.Team.release(move t)
+    }
+    p.stop()
+}
+
+/// The conversation of the chat as it is now: an agent on a copy goes on from it, and so does the first agent once the others are
+/// done, as part of the same message. None when the agent kept none.
+pub fn AgentPanel.conversation_now(p: AgentPanel, chat: str, owner: str) -> Option<Conversation> {
+    p.chats.with_mutex({ mut chats => if place(chats.view_linear(), chat) is .Some(i) { .Some(chats[i].goes_on(owner)) } else { .None } })
+}
+
+/// A conversation `session` of an agent that runs in Nuzky, which goes on from the chat's and leaves that as it is.
+pub fn AgentPanel.fork(p: AgentPanel, chat: str, session: str) -> std.sync.Shared<std.sync.Mutex<Vec<nz.serde.Value>>> {
+    let said: Vec<nz.serde.Value> = p.chats.with_mutex({ mut chats =>
+        if place(chats.view_linear(), chat) is .Some(i) { chats[i].history.with_mutex({ mut history => history.clone() }) } else { [] }
+    })
+    let history = std.sync.Shared.new_mutex(said)
+    let fork = Fork { session: session.clone(), history: history.share() }
+    let before: Option<Fork> = p.forks.with_mutex({ mut forks =>
+        let at = forks.find_index({ f => f.session == session })
+        let before: Option<Fork> = if at is .Some(i) { forks.try_remove(i) } else { .None }
+        forks.push_linear(move fork)
+        move before
+    })
+    if move before is .Some(f) { release_fork(move f) }
+    move history
+}
+
+/// The chat goes on with the agent whose version the user picked, which knows what it made. An agent in Nuzky that this run of
+/// the app no longer remembers leaves the chat with the first one.
+pub fn AgentPanel.follow(p: AgentPanel, chat: str, session: str) {
+    let forked: Option<Vec<nz.serde.Value>> = p.forks.with_mutex({ mut forks =>
+        if forks.find_index({ f => f.session == session }) is .Some(i) { .Some(forks[i].history.with_mutex({ mut history => history.clone() })) } else { .None }
+    })
+    p.chats.with_mutex({ mut chats =>
+        let .Some(i) = place(chats.view_linear(), chat) else { return }
+        if forked is .Some(said) {
+            let own = std.sync.Shared.new_mutex(said.clone())
+            std.sync.Shared.release_mutex(move std.mem.replace(mut chats[i].history, move own))
+        } else if chats[i].resumable {
+            chats[i].session = session.clone()
+        }
+    })
+}
+
+/// Stops the panel's agent, e.g. for Stop and edit in the top bar or when another project opens, also one whose message is still
+/// starting.
+pub fn AgentPanel.stop(p: AgentPanel) needs { nz.app.team.Ending } {
+    let _ = p.stops.with({ stops => stops.fetch_add(1, .AcqRel) })
+    if move p.team_now() is .Some(team) {
+        let _ = team.stop()
+        nz.app.team.Team.release(move team)
+    }
+    let working = p.active.with_mutex({ mut active =>
+        let working = active is .Some(a) && a.turn.running()
+        if active is .Some(a) && working { a.turn.stop() }
+        working
+    })
+    if working { p.stop_jobs() }
+}
+
+/// Whether several agents work on the message, in the open project or on copies of it.
+pub fn AgentPanel.team_works(p: AgentPanel) -> bool { p.team.with_mutex({ mut team => team is .Some(t) && t.running() }) }
+
+/// Whether the agent is working on a message.
+pub fn AgentPanel.working(p: AgentPanel) -> bool {
+    p.active.with_mutex({ mut active => active is .Some(a) && a.turn.running() }) || p.team_works()
+}
+
+/// Stops the jobs the conversation started; its next turn starts them under a new owner.
+pub fn AgentPanel.stop_jobs(p: AgentPanel) {
+    let owned: Option<Owned> = p.jobs.with_mutex({ mut jobs => std.mem.replace(mut jobs, .None) })
+    if move owned is .Some(o) {
+        o.jobs.end_conversation(o.owner)
+        release_owned(move o)
+    }
+}
+
+/// The owner of the conversation's jobs, whose runs for one message are one undo step.
+pub fn AgentPanel.job_owner(p: AgentPanel, host: nz.session.host.Host) -> str needs { std.sys.Random } {
+    let epoch = host.session.stamp().session_epoch
+    let known: Option<str> = p.jobs.with_mutex({ mut jobs => if jobs is .Some(o) && o.epoch == epoch { .Some(o.owner.clone()) } else { .None } })
+    if known is .Some(owner) { return owner }
+    let owner = new_id()
+    host.jobs.begin_conversation(owner)
+    let mine = Owned { owner: owner.clone(), epoch, jobs: host.jobs.watch() }
+    let before = p.jobs.with_mutex({ mut jobs => std.mem.replace(mut jobs, .Some(move mine)) })
+    if move before is .Some(o) { release_owned(move o) }
+    owner
+}
+
+/// The conversation's jobs, for the panel to show between turns.
+pub fn AgentPanel.jobs(p: AgentPanel) -> Vec<nz.serde.Value> needs { std.sys.Clock } {
+    p.jobs.with_mutex({ mut jobs => if jobs is .Some(o) { o.jobs.owned_by(o.owner) } else { [] } })
+}
+
+/// Stops the jobs of `kind` in the conversation's project.
+pub fn AgentPanel.stop_kind(p: AgentPanel, kind: str) { p.jobs.with_mutex({ mut jobs => if jobs is .Some(o) { o.jobs.cancel_kind(kind) } }) }
+
+/// Refuses a message while the agent answers one; otherwise the count of stops so far, for `started`.
+pub fn AgentPanel.begin(p: AgentPanel) -> u64 fails { nz.model.Error } {
+    let stops = p.stops.with({ stops => stops.load(.Acquire) })
+    if p.working() { fail failed(BUSY) }
+    stops
+}
+
+/// The chat `chat` with `agent` on the project at `path` for the user's next message, new when it was with another agent. `in_app`
+/// says Nuzky keeps the conversation, whose reasoning goes back only to the model that wrote it.
+pub fn AgentPanel.conversation(
+    p: AgentPanel,
+    host: nz.session.host.Host,
+    path: str,
+    chat: str,
+    agent: nz.agent.AgentId,
+    model: Option<str>,
+    in_app: bool,
+) -> Conversation needs { std.sys.Random } {
+    host.session.new_message()
+    let owner = p.job_owner(host)
+    let fresh = Chat {
+        id: chat.clone(),
+        agent,
+        session: new_id(),
+        resumable: false,
+        history: std.sync.Shared.new_mutex(Vec.new<nz.serde.Value>()),
+        model: .None,
+        guide: .None,
+        project: path.clone(),
+    }
+    let (goes_on, unused) = p.chats.with_mutex({ mut chats =>
+        let i = place(chats.view_linear(), chat) ?? chats.len_linear()
+        let unused: Option<Chat> = if i == chats.len_linear() {
+            chats.push_linear(move fresh)
+            .None
+        } else if chats[i].agent != agent {
+            .Some(std.mem.replace(mut chats[i], move fresh))
+        } else {
+            .Some(move fresh)
+        }
+        if in_app && chats[i].model != model {
+            chats[i].history.with_mutex({ mut history => history.retain({ item => !nz.mcp.json.says(item, "type", "reasoning") }) })
+            chats[i].model = model.clone()
+        }
+        (chats[i].goes_on(owner), move unused)
+    })
+    if move unused is .Some(c) { release_chat(move c) }
+    move goes_on
+}
+
+/// Says what the next turn of `chat` goes out with before the conversation. When that changed, as after a change of the creator's
+/// style, Claude's reasoning in the conversation is forgotten: Anthropic signed it for the old one.
+pub fn AgentPanel.guided(p: AgentPanel, chat: str, guide: str) {
+    let hash = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut hash, guide)
+    p.chats.with_mutex({ mut chats =>
+        let .Some(i) = place(chats.view_linear(), chat) else { return }
+        let before = std.mem.replace(mut chats[i].guide, .Some(hash))
+        if before is .Some(old) && old != hash { chats[i].history.with_mutex({ mut history => nz.agent.forget_thinking(mut history) }) }
+    })
+}
+
+/// Whether the user stopped the message `turn` while it was still starting.
+pub fn AgentPanel.cancelled(p: AgentPanel, turn: str) -> bool { p.stopped.with_mutex({ mut stopped => stopped is .Some(id) && id == turn }) }
+
+/// Notes what the event of a turn in `chat` says about its conversation; false for an event only the panel keeps, which the
+/// shell does not pass on.
+pub fn AgentPanel.on_event(p: AgentPanel, chat: str, event: nz.agent.AgentEvent) -> bool needs { std.sys.Random } {
+    match event {
+        .Session { id } => {
+            p.chats.with_mutex({ mut chats =>
+                let .Some(i) = place(chats.view_linear(), chat) else { return }
+                chats[i].session = id.clone()
+                chats[i].resumable = true
+            })
+            false
+        }
+        .Error { .. } => {
+            let session = new_id()
+            p.chats.with_mutex({ mut chats =>
+                let .Some(i) = place(chats.view_linear(), chat) else { return }
+                if !chats[i].resumable { chats[i].session = session }
+            })
+            true
+        }
+        _ => true
+    }
+}
+
+/// Shows an event of the panel's agent, once its chat has noted it.
+pub fn AgentPanel.show(p: AgentPanel, events: nz.app.Events, chat: str, move event: nz.agent.AgentEvent) needs { std.sys.Random, nz.app.Native } {
+    if p.on_event(chat, event) { events.emit(.Agent { chat: chat.clone(), event }) }
+}
+
+/// The turn the agent now works on, stopped at once when a stop came while it started. Waits for what is left of the turn before
+/// it, once this one has its place.
+pub fn AgentPanel.started(p: AgentPanel, turn: str, move started: nz.agent.Turn, stops: u64) {
+    let new = Active { id: turn.clone(), turn: move started }
+    let before: Option<Active> = p.active.with_mutex({ mut active =>
+        if p.stops.with({ now => now.load(.Acquire) }) != stops || p.cancelled(turn) { new.turn.stop() }
+        std.mem.replace(mut active, .Some(move new))
+    })
+    if move before is .Some(a) { close(move a) }
+}
+
+@derive(Copy) priv enum Steered { Taken, Next, Stops }
+
+/// A message the user sends while the agent works on `turn`: "taken" in this turn, or "next" when the panel sends it as the next
+/// message once this turn ends. Codex reads one message per turn, so once it has kept this turn's it is "stopped" for it: its run
+/// ends first, as when its bridge disconnects, so the jobs it started go on.
+pub fn AgentPanel.steer(p: AgentPanel, host: nz.session.host.Host, turn: str, prompt: nz.agent.Message) -> str
+    needs { nz.session.Editing, nz.app.team.Leaving } fails { nz.model.Error } {
+    if move p.team_now() is .Some(team) {
+        let taken: Option<bool> = if team.on_copies() { .Some(team.steer(prompt)) } else { .None }
+        nz.app.team.Team.release(move team)
+        if taken is .Some(yes) { return if yes { "taken" } else { "next" } }
+    }
+    let steered = p.active.with_mutex({ mut active =>
+        if active is .Some(a) && a.id == turn && a.turn.running() {
+            if a.turn.steer(prompt) {
+                host.session.new_message()
+                host.jobs.message()
+                Steered.Taken
+            } else if a.turn.resumable() {
+                Steered.Stops
+            } else {
+                Steered.Next
+            }
+        } else {
+            Steered.Next
+        }
+    })
+    if steered is .Taken { return "taken" }
+    if steered is .Next { return "next" }
+    let ended = try host.session.stop_run()
+    p.active.with_mutex({ mut active => if active is .Some(a) && a.id == turn && a.turn.running() { a.turn.stop() } })
+    unless_over(ended)?
+    "stopped"
+}
+
+/// The agent may end its run itself at this very moment; then there was nothing left to stop.
+priv fn unless_over(ended: Result<nz.session.RunResult, nz.model.Error>) fails { nz.model.Error } {
+    if ended is .Err(why) && !why.message.starts_with("INVALID_RUN") { fail why.clone() }
+}
+
+/// Stops the agent: Nuzky ends the run first, so the editor unlocks at once whatever the agent does. A message still starting is
+/// stopped as soon as it runs. Its jobs stop too, also between turns, which is how a new conversation ends the old one's. `host`
+/// is the project open now, as a handle to release.
+pub fn AgentPanel.stop_turn(p: AgentPanel, host: () -> nz.session.host.Host, turn: Option<str>)
+    needs { nz.app.team.Ending } fails { nz.model.Error } {
+    p.stop_jobs()
+    if move p.team_now() is .Some(team) {
+        let stopped = team.stop()
+        nz.app.team.Team.release(move team)
+        if stopped { return }
+    }
+    let works = p.active.with_mutex({ mut active =>
+        let works = active is .Some(a) && turn is .Some(id) && a.id == id && a.turn.running()
+        if !works { p.stopped.with_mutex({ mut stopped => { stopped = turn.clone() } }) }
+        works
+    })
+    if !works { return }
+    let open = host()
+    let ended = try open.stop_run()
+    nz.session.host.Host.release(move open)
+    p.stop()
+    unless_over(ended)?
+}
+
+/// Ends the chats with an agent `which` takes, with the agent's message and the conversation's jobs; says whether there was one.
+pub fn AgentPanel.end(p: AgentPanel, which: (nz.agent.AgentId) -> bool) -> bool needs { nz.app.team.Ending } {
+    let ended = false
+    loop {
+        let gone: Option<Chat> = p.chats.with_mutex({ mut chats =>
+            let at: Option<u64> = .None
+            for i in 0..chats.len_linear() { if which(chats[i].agent) { at = .Some(i) } }
+            if at is .Some(i) { chats.try_remove(i) } else { .None }
+        })
+        if move gone is .Some(c) { release_chat(move c) } else { break }
+        ended = true
+        continue()
+    }
+    if ended {
+        p.stop()
+        p.stop_jobs()
+    }
+    ended
+}
+
+/// Opens a saved chat of the project at `project`; a chat this run of the app already talked in is newer in memory.
+pub fn AgentPanel.open_chat(p: AgentPanel, project: str, chat: str) -> OpenedChat needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    validate_chat_id(chat)?
+    if p.working() { fail failed(BUSY) }
+    let path = nz.session.files.join(chats_dir(project), "$chat.json")
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Err(e) && e.kind is .NotFound { fail failed("CHAT_GONE: This chat is no longer saved.") }
+    let saved = read<SavedChat>(path)?
+    let items = saved.items ?? .Null
+    let fresh = Chat {
+        id: chat.clone(),
+        agent: saved.agent ?? .Claude,
+        session: saved.session,
+        resumable: saved.resumable,
+        history: std.sync.Shared.new_mutex(saved.history),
+        model: saved.model,
+        guide: .None,
+        project: project.clone(),
+    }
+    let (agent, remembered, unused) = p.chats.with_mutex({ mut chats =>
+        let i = place(chats.view_linear(), chat) ?? chats.len_linear()
+        let unused: Option<Chat> = if i == chats.len_linear() {
+            chats.push_linear(move fresh)
+            .None
+        } else {
+            .Some(move fresh)
+        }
+        (chats[i].agent, chats[i].resumable || chats[i].history.with_mutex({ mut history => !history.is_empty() }), move unused)
+    })
+    if move unused is .Some(c) { release_chat(move c) }
+    OpenedChat { id: chat.clone(), agent, items, remembered }
+}
+
+/// Saves the chat with its title and what the panel shows, without the pictures it saw and the reasoning Claude signed for them. A
+/// project that is gone, such as one deleted meanwhile, keeps none.
+pub fn AgentPanel.save_chat(p: AgentPanel, chat: str, title: str, items: nz.serde.Value)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    validate_chat_id(chat)?
+    p.save.with_mutex({ mut _held => p.save_now(chat, title, items)? })
+}
+
+priv fn AgentPanel.save_now(p: AgentPanel, chat: str, title: str, items: nz.serde.Value)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let now = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
+    let found: Option<(str, SavedChat)> = p.chats.with_mutex({ mut chats =>
+        let .Some(i) = place(chats.view_linear(), chat) else { return .None }
+        let saved = SavedChat {
+            agent: .Some(chats[i].agent),
+            session: chats[i].session.clone(),
+            resumable: chats[i].resumable,
+            model: chats[i].model.clone(),
+            history: chats[i].history.with_mutex({ mut history => history.clone() }),
+            title: title.clone(),
+            updated_ms: now,
+            items: .Some(items.clone()),
+        }
+        .Some((chats[i].project.clone(), saved))
+    })
+    let .Some((project, saved)) = found else { return }
+    if !nz.session.files.exists(project) { return }
+    saved.history = all_without_images(saved.history)
+    nz.agent.forget_thinking(mut saved.history)
+    let dir = chats_dir(project)
+    nz.app.team.copies.make_private(dir) catch { e => fail nz.session.files.io(e) }
+    nz.session.write_json_atomic(nz.session.files.join(dir, "$chat.json"), saved)?
+}
+
+fn new_id() -> str needs { std.sys.Random } { (std.Uuid.v4() ?? std.Uuid.nil()).text() }
