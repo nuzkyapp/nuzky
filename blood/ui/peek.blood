@@ -1,0 +1,27 @@
+/// What the preview draws in place of the project while a style is pointed at or an edge is dragged.
+namespace nz.ui.peek
+
+pub struct Peek {
+    /// The change to draw once the pointer rested on its tile.
+    waits: Option<nz.ui.Msg> = .None
+    serial: u64 = 0
+    /// Grows with every request, so the engine drops one that a newer overtook.
+    id: u64 = 0
+    shows: bool = false
+}
+
+/// The edits as the preview draws them: the restyled texts without animations, the style's or their own, as the playhead
+/// often sits where an entry animation hides them.
+pub fn still(cmds: Vec<nz.model.edit.EditCmd>) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for c in cmds {
+        if c is .SetAnimation { .. } { continue }
+        out.push(c.clone())
+        if c is .UpdateClip { clip_id, style, .. } {
+            if style is .None { continue }
+            out.push(.SetAnimation { clip_id: clip_id.clone(), slot: .In, animation: .None })
+            out.push(.SetAnimation { clip_id: clip_id.clone(), slot: .Out, animation: .None })
+        }
+    }
+    out
+}

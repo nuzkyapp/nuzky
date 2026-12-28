@@ -309,7 +309,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, labels, toasts, moving, scrollers, held, faces, films, plays } = move inner
+    let Frame { seen, tips, stops, leaving, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, shown, labels, toasts, moving, scrollers, held, faces, films, plays } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -328,6 +328,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     u.frame.seen_toasts.append_move(move seen_toasts)
     u.frame.layers.append_move(move layers)
     u.frame.pictures.append_move(move pictures)
+    u.frame.shown.append_move(move shown)
     u.frame.films.append_move(move films)
     u.frame.plays.append_move(move plays)
     u.frame.labels.append_move(move labels)
@@ -380,6 +381,9 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
     u.v.end(move g)
     let _ = u.see(Seen { id: u.last, key: "", role: if look.heading { .Heading } else { .Text }, name: text.clone() })
 }
+
+/// How large the window is, to divide it.
+pub fn Ui.size<M: std.Storable + std.Clone>(u: Ui<M>) -> (f32, f32) { (u.mem.w, u.mem.h) }
 
 /// How wide a text is, to place something by it.
 pub fn Ui.width_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) -> f32 { u.v.measure_text(text, look.font()) }

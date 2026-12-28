@@ -1,0 +1,40 @@
+/// The names the user saved for speech recognition to spell their way: what Settings lists and the transcript adds to.
+namespace nz.ui.names
+
+/// Oldest first; None until read.
+pub struct State { pub names: Option<Vec<str>> = .None, pub error: Option<str> = .None }
+
+pub enum Msg {
+    Load
+    Save { name: str }
+    Rename { from: str, to: str }
+    Delete { name: str }
+    /// Saves a corrected word the user chose to keep, and says what that does, with Undo.
+    Remember { name: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Names(m)) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let request: nz.app.api.Request = match m {
+        .Load => .SavedNames
+        .Save { name } | .Remember { name } => .SaveName { name: name.clone() }
+        .Rename { from, to } => .RenameName { from: from.clone(), to: to.clone() }
+        .Delete { name } => .DeleteName { name: name.clone() }
+    }
+    e.ask_app(move request, me(move m))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move answer {
+        .SavedNames(all) | .SaveName(all) | .RenameName(all) | .DeleteName(all) => {
+            let last = if all.len() > 0 { all[all.len() - 1].clone() } else { "" }
+            e.screens.names = State { names: .Some(move all) }
+            if about is .Remember { .. } {
+                e.cmds.toast("Saved “$last”. Transcripts made from now on are likelier to spell it this way.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Undo", me(.Delete { name: last }))) })
+            }
+        }
+        .Failed { message } => if about is .Load { e.screens.names = State { names: .Some([]), error: .Some(nz.ui.plain.text(message)) } } else { e.error(message) }
+        _ => ()
+    }
+}

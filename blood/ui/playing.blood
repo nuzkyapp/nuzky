@@ -1,0 +1,64 @@
+/// How this computer plays the preview; none of it is part of the project or the export.
+namespace nz.ui.playing
+
+/// The preview's playback speeds, also the steps J and L go through.
+pub const SPEEDS: [f64; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 3.0]
+
+priv const MUTED_KEY: str = "nuzky.previewMuted"
+priv const SPEED_KEY: str = "nuzky.previewSpeed"
+priv const LOOP_KEY: str = "nuzky.previewLoop"
+
+@derive(Copy, Eq, Show) pub struct Playing {
+    pub muted: bool = false
+    /// Playing on from the other end when the timeline ends.
+    pub looped: bool = false
+    /// The speed Play plays forwards at.
+    pub speed: f64 = 1.0
+    /// The speed the timeline plays at now, below zero backwards; 1 when paused.
+    pub rate: f64 = 1.0
+    pub full: bool = false
+    /// The share of the frame's width, from the left, shown before the clips' adjustments; None when not comparing.
+    pub compare: Option<f64> = .None
+}
+
+pub fn read(s: nz.ui.stored.Stored) -> Playing {
+    let speed: f64 = 1.0
+    if s.text(SPEED_KEY) is .Some(text) {
+        let kept = std.num.parse_f64(text) catch { std.Malformed { .. } => 1.0 }
+        for v in SPEEDS { if v == kept { speed = v } }
+    }
+    Playing { muted: s.text(MUTED_KEY) == .Some("1"), looped: s.text(LOOP_KEY) == .Some("1"), speed }
+}
+
+pub fn Playing.toggle_compare(mut p: Playing) { p.compare = if p.compare is .None { .Some(0.5) } else { .None } }
+
+pub fn Playing.remember_speed(mut p: Playing, mut s: nz.ui.stored.Stored, speed: f64) {
+    p.speed = speed
+    s.set(SPEED_KEY, nz.ui.numbers.short(speed, 2))
+}
+
+pub fn Playing.toggle_muted(mut p: Playing, mut s: nz.ui.stored.Stored) {
+    p.muted = !p.muted
+    s.set(MUTED_KEY, if p.muted { "1" } else { "0" })
+}
+
+pub fn Playing.toggle_loop(mut p: Playing, mut s: nz.ui.stored.Stored) {
+    p.looped = !p.looped
+    s.set(LOOP_KEY, if p.looped { "1" } else { "0" })
+}
+
+/// "1.5×"
+pub fn speed_label(speed: f64) -> str { "${nz.ui.numbers.short(speed, 2)}×" }
+
+/// The next of the speeds above `rate`, or the fastest.
+pub fn faster(rate: f64) -> f64 {
+    for s in SPEEDS { if s > rate + 1e-6 { return s } }
+    SPEEDS[SPEEDS.len() - 1]
+}
+
+/// The next of the speeds under `rate`, or the slowest.
+pub fn slower(rate: f64) -> f64 {
+    let best = SPEEDS[0]
+    for s in SPEEDS { if s < rate - 1e-6 { best = s } }
+    best
+}

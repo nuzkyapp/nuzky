@@ -1,0 +1,125 @@
+/// The editor's keys. A screen that shows takes them first (`key` in its file); what it leaves does here what it does in the
+/// editor.
+namespace nz.ui
+
+/// What the cover editor holds back: nothing plays there, and the clips are not shown.
+pub fn rests_in_cover(a: nz.ui.keys.Action) -> bool {
+    a is .PlayPause | .PlayBackward | .Stop | .PlayForward | .Split | .DeleteLeft | .DeleteRight | .Freeze | .Crop | .AddTransition | .Duplicate | .Copy | .Cut | .Paste | .PasteAttributes | .Delete | .NextTimeline | .PreviousTimeline
+}
+/// What choosing reels lets through to the editor.
+pub fn works_in_reels(a: nz.ui.keys.Action) -> bool { a is .Undo | .Redo | .FramePrev | .FrameNext | .SecondBack | .SecondForward | .PreviewWindow }
+/// What comparing the AI's versions lets through to the preview.
+pub fn works_in_looks(a: nz.ui.keys.Action) -> bool { a is .PlayPause | .PlayBackward | .Stop | .PlayForward | .GoStart | .GoEnd | .SecondBack | .SecondForward | .Mute | .FullScreen | .PreviewWindow }
+/// What would change the hidden timeline unseen in the full screen preview.
+pub fn rests_in_full(a: nz.ui.keys.Action) -> bool { a is .Delete | .Split | .DeleteLeft | .DeleteRight | .Freeze | .AddTransition | .Duplicate | .Import | .Undo | .Redo | .Cut | .Paste | .PasteAttributes | .NextTimeline | .PreviousTimeline }
+/// What a media item shown in the preview takes from the timeline.
+pub fn moves_item(a: nz.ui.keys.Action) -> bool { a is .FramePrev | .FrameNext | .SecondBack | .SecondForward | .GoStart | .GoEnd }
+
+/// Whether the keys work at all now: the home screen and the launcher have their own, and a project that was not finished
+/// is asked about first.
+fn Editor.keys_work(e: Editor) -> bool { e.page is .Editor && !e.launcher_open && !e.exports.open && e.snap is .Some(s) && !s.recovery }
+
+/// One of the editor's keys was pressed. `held` is a key the system repeats, which plays, freezes or toggles only once.
+fn Editor.key(mut e: Editor, a: nz.ui.keys.Action, held: bool) {
+    if !e.keys_work() { return }
+    if nz.ui.screens.key(mut e, a, held) { return }
+    if e.deliverable is .Cover && rests_in_cover(a) { return }
+    if e.deliverable is .Reels && !works_in_reels(a) { return }
+    if e.comparing is .Some(_) && !works_in_looks(a) { return }
+    if e.play.full && rests_in_full(a) { return }
+    e.run_action(a, held)
+}
+
+/// Esc in the editor, when nothing open over it takes the key.
+fn Editor.escape(mut e: Editor) {
+    if !e.keys_work() { return }
+    if nz.ui.screens.escape(mut e) { return }
+    if e.play.full { e.toggle_full() } else if e.item is .Some(_) { e.close_item() } else { e.select([]) }
+}
+
+/// Runs an editor action, from its key or the launcher. What belongs to a screen that is not there does nothing.
+pub fn Editor.run_action(mut e: Editor, a: nz.ui.keys.Action, held: bool = false) {
+    if e.item is .Some(_) && moves_item(a) { e.move_item(a); return }
+    let once = !held
+    match a {
+        .PlayPause => if once { e.toggle_play() }
+        .PlayBackward => if once { e.shuttle(.Some(false)) }
+        .Stop => if once { e.shuttle(.None) }
+        .PlayForward => if once { e.shuttle(.Some(true)) }
+        .FramePrev | .FrameNext | .SecondBack | .SecondForward => e.step_playhead(a)
+        .CutPrev | .CutNext => if e.snap is .Some(s) { if nz.ui.project.edge_beside(s.project, e.time_us, a is .CutNext) is .Some(at) { e.seek(at) } }
+        .GoStart => e.seek(0)
+        .GoEnd => e.seek(e.duration_us())
+        .Mute => if once { e.play.toggle_muted(mut e.stored); e.ask(.SetPreviewMuted { muted: e.play.muted }) }
+        .Loop => if once { e.play.toggle_loop(mut e.stored) }
+        .Slower => if once { e.step_speed(false) }
+        .Faster => if once { e.step_speed(true) }
+        .FullScreen => if once { e.toggle_full() }
+        .Split => e.act(.Split)
+        .DeleteLeft => e.act(.DeleteSide { side: .Left })
+        .DeleteRight => e.act(.DeleteSide { side: .Right })
+        .Freeze => if once { e.act(.Freeze { clip_id: .None }) }
+        .AddTransition => if once { e.act(.AddTransitionHere) }
+        .Delete => e.act(.Delete)
+        .Duplicate => e.act(.Duplicate)
+        .Copy => e.act(.Copy)
+        .Cut => e.act(.Cut)
+        .Paste => e.act(.Paste)
+        .PasteAttributes => e.act(.PasteAttributes)
+        .Undo => e.undo()
+        .Redo => e.redo()
+        .ZoomIn => e.set_zoom(e.zoom * 1.3)
+        .ZoomOut => e.set_zoom(e.zoom / 1.3)
+        .NextTimeline => if once { e.open_next_timeline(false) }
+        .PreviousTimeline => if once { e.open_next_timeline(true) }
+        .Export => e.open_export()
+        .Projects => e.launcher_open = true
+        .Crop | .PreviewWindow | .Import | .AiPanel => ()
+    }
+}
+
+priv fn Editor.step_playhead(mut e: Editor, a: nz.ui.keys.Action) {
+    let .Some(s) = e.snap else { return }
+    let fps = s.project.canvas.fps.to_f64()
+    let on = a is .FrameNext | .SecondForward
+    let step = if a is .SecondBack | .SecondForward { nz.ui.time.nearest_frame(e.time_us + (if on { nz.ui.time.US } else { -nz.ui.time.US }), fps) } else { nz.ui.time.step_frame(e.time_us, if on { .On } else { .Back }, fps) }
+    let to = std.num.min(step, nz.ui.time.last_frame(s.project.duration_us(), fps))
+    if if on { to > e.time_us } else { to < e.time_us } { e.seek(to) }
+}
+
+priv fn Editor.move_item(mut e: Editor, a: nz.ui.keys.Action) {
+    let .Some(i) = e.item else { return }
+    let given: f64 = if i.preview is .Some(p) { p.fps } else { 0.0 }
+    let fps = if given > 0.0 { given } else { 30.0 }
+    e.seek_item(match a {
+        .FramePrev => nz.ui.time.step_frame(i.time_us, .Back, fps)
+        .FrameNext => nz.ui.time.step_frame(i.time_us, .On, fps)
+        .SecondBack => i.time_us - nz.ui.time.US
+        .SecondForward => i.time_us + nz.ui.time.US
+        .GoStart => 0
+        _ => i.duration_us()
+    })
+}
+
+/// Keeps the keys and saves them.
+pub fn Editor.set_keys(mut e: Editor, move keys: nz.ui.keys.Keys) {
+    e.stored.set(KEYS, keys.to_json())
+    e.keys = move keys
+}
+
+/// Another editor's set, or None to keep the keys as they are; either way it is not asked again by itself.
+fn Editor.answer_keys(mut e: Editor, preset: Option<nz.ui.keys.Preset>) {
+    e.keys_question = false
+    e.keys_due = false
+    e.stored.set(KEYS_QUESTION, "asked")
+    let .Some(p) = preset else { return }
+    let before = e.keys.clone()
+    let dropped = before.changes()
+    let now = before.clone()
+    now.choose(p)
+    e.set_keys(move now)
+    let split = e.keys.shown(.Split)
+    let gone = if dropped == 0 { "" } else if dropped == 1 { " Your 1 changed key is gone." } else { " Your $dropped changed keys are gone." }
+    let undo: Option<(str, Msg)> = if dropped > 0 { .Some(("Undo", .Do(.KeepKeys { keys: Box.new(move before) }))) } else { .None }
+    e.cmds.toast("Keys like ${p.name()}.${if split == "" { "" } else { " $split splits." }}$gone", nz.ui.kit.ToastSpec<Msg> { kind: .Success, action: move undo })
+}

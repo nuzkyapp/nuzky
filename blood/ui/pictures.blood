@@ -1,0 +1,73 @@
+/// Thumbnails, filmstrips and the other pictures of the app, between the backend that draws them and the window that shows
+/// them. A screen only names a picture (`u.picture(key, nz.ui.pictures.thumb(id), ..)`); the rest happens here.
+namespace nz.ui.pictures
+
+/// The name of a media item's thumbnail.
+pub fn thumb(asset_id: str) -> str { "thumb:$asset_id" }
+/// The name of a media item's filmstrip, whose frames `Editor.strip` tells.
+pub fn strip(asset_id: str) -> str { "strip:$asset_id" }
+
+/// How a filmstrip is divided: `count` frames side by side, one each `interval_us`.
+@derive(Copy, Eq, Show) pub struct Strip { pub frame_width: u32, pub frame_height: u32, pub interval_us: i64, pub count: u32 }
+
+/// Each thumbnail decodes a file of its own, so hundreds at once would take gigabytes of memory.
+priv const AT_ONCE: u64 = 4
+/// The renderer holds 256 pictures for each window; those not shown for the longest go before that.
+const MOST: u64 = 240
+
+pub struct Pictures {
+    /// Names asked for and not answered, and those that wait for their turn.
+    asking: Vec<str> = []
+    waiting: Vec<str> = []
+    fresh: Vec<(str, Option<nz.app.api.Picture>)> = []
+    gone: Vec<str> = []
+    held: Vec<str> = []
+}
+
+/// Gives a picture under a name, for all windows that show it; None when there is none.
+pub fn Pictures.give(mut p: Pictures, name: str, move picture: Option<nz.app.api.Picture>) {
+    p.asking.retain { n => n != name }
+    p.waiting.retain { n => n != name }
+    p.fresh.push((name.clone(), move picture))
+}
+
+/// Lets a picture go, so that it is asked for again when it shows.
+pub fn Pictures.forget(mut p: Pictures, name: str) { p.gone.push(name.clone()) }
+
+fn Pictures.forget_asset(mut p: Pictures, id: str) {
+    for n in [thumb(id), strip(id)] { p.asking.retain { a => a != n }; p.waiting.retain { a => a != n }; p.gone.push(n.clone()) }
+}
+
+/// A copied project can reuse media ids for other files, so the pictures of the project before go with it.
+fn Pictures.forget_project(mut p: Pictures) {
+    let ours = Vec.new<str>()
+    for n in p.held { if of_project(n) { ours.push(n.clone()) } }
+    for n in ours { p.gone.push(n.clone()) }
+    p.asking.retain { n => !of_project(n) }
+    p.waiting.retain { n => !of_project(n) }
+}
+
+priv fn of_project(name: str) -> bool { name.starts_with("thumb:") || name.starts_with("strip:") }
+
+/// Notes that a frame showed pictures that are not there, and answers those to ask for now.
+fn Pictures.want(mut p: Pictures, names: Vec<str>) -> Vec<str> {
+    for n in names { if !p.asking.contains(n) && !p.waiting.contains(n) { p.waiting.push(n.clone()) } }
+    p.next()
+}
+
+/// The next to ask for, as many as may be drawn at once; thumbnails only, everything else has no limit.
+fn Pictures.next(mut p: Pictures) -> Vec<str> {
+    let busy: u64 = 0
+    for n in p.asking { if n.starts_with("thumb:") { busy += 1 } }
+    let out: Vec<str> = []
+    let left: Vec<str> = []
+    let waiting = std.mem.take(mut p.waiting)
+    for n in move waiting {
+        if n.starts_with("thumb:") && busy >= AT_ONCE { left.push(move n); continue }
+        if n.starts_with("thumb:") { busy += 1 }
+        p.asking.push(n.clone())
+        out.push(move n)
+    }
+    p.waiting = move left
+    out
+}

@@ -1,24 +1,6 @@
 /// How texts and captions are styled, and the edits that do it.
 namespace nz.ui.text_style
 
-/// What the engine draws when a text has no font set.
-pub const DEFAULT_FONT: str = "Inter"
-
-pub const WEIGHTS: [(u16, str); 9] = [(100, "Thin"), (200, "Extra Light"), (300, "Light"), (400, "Regular"), (500, "Medium"), (600, "Semibold"), (700, "Bold"), (800, "Extra Bold"), (900, "Black")]
-
-pub fn weight_name(weight: u16) -> str {
-    for (w, name) in WEIGHTS { if w == weight { return name.clone() } }
-    ""
-}
-
-/// The one of the weights `list` drawn for `wanted`: the nearest, the heavier of two as near.
-pub fn nearest_weight(list: [u16], wanted: u16) -> u16 {
-    if list.len() == 0 { return wanted }
-    let best = list[0]
-    for w in list { if (w.to_i64() - wanted.to_i64()).abs() <= (best.to_i64() - wanted.to_i64()).abs() { best = w } }
-    best
-}
-
 /// The letter cases with their short sign and title; the first has an icon instead of a sign.
 pub const CASES: [(nz.model.LetterCase, str, str); 4] = [(.None, "", "As typed"), (.Upper, "AB", "All caps"), (.Lower, "ab", "All small letters"), (.Title, "Ab", "Each word capitalised")]
 

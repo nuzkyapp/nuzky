@@ -6,11 +6,13 @@ Package {
     caps: []
     test_caps: [.Fs, .Clock, .Stdio, .Env]
     deps: [
+        Dep { name: "nz.app", allow_ffi: true }
         Dep { name: "nz.model", caps: [] }
         Dep { name: "nz.serde", caps: [] }
         Dep { name: "nz.session", allow_ffi: true }
         Dep { name: "nz.skia", caps: [] }
         Dep { name: "nz.sys", allow_ffi: true }
+        Dep { name: "nz.unicode", caps: [] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]

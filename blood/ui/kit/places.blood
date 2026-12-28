@@ -130,6 +130,7 @@ pub fn Ui.grid<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, per_
 pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, says: str = "") {
     let held = u.mem.pictures.lookup(name)
     if held is .Some(id) {
+        if !u.v.is_probe { u.frame.shown.push(name.clone()) }
         u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.dimming(), fade_enter: true }))
     } else if u.mem.missing.contains(name) {
         u.row(key, w: .Px(w), h: .Px(h), fill: Ink { rgb: 0x0f0f0f }, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: MUTED) }
