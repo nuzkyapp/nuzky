@@ -1,7 +1,8 @@
 /// Tests of the finished program from outside. They take it from `NUZKY_BIN`, an absolute path, and run in the root of
-/// the repository: `NUZKY_BIN=$PWD/target/debug/nuzky blood test blood/blackbox`. They need ffmpeg, ffprobe and
-/// python3; those tagged `speech` also espeak-ng, an FFmpeg with libass and the models of `scripts/fixtures.sh`, and are
-/// skipped without the last two.
+/// the repository: `NUZKY_BIN=$PWD/target/debug/nuzky blood test blood/blackbox`. The Blood program is
+/// `Contents/Resources/bin/nuzky` of an app `scripts/blood-app.sh nz.nuzky_dev` makes, which has every library beside it. The
+/// tests need ffmpeg, ffprobe and python3; those tagged `speech` also espeak-ng, an FFmpeg with libass and the models of
+/// `scripts/fixtures.sh`, and are skipped without the last two.
 Package {
     name: "nz.blackbox"
     version: "0.1.0"

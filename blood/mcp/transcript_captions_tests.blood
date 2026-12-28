@@ -1,6 +1,6 @@
 namespace nz.mcp.transcript
 
-priv bundle Captioning = { nz.mcp.Editing, nz.text.Type }
+priv bundle Captioning = { nz.mcp.Editing, std.sys.SystemFs, std.sys.SystemProcess, nz.text.Type, nz.sys.Sys, nz.sys.Machine.Live, nz.mcp.Vars.Apart }
 
 priv fn grouping(max_words: u64, max_chars: u64, break_gap_us: i64) -> nz.analysis.CaptionGrouping { nz.analysis.CaptionGrouping { max_words, max_chars, break_gap_us } }
 

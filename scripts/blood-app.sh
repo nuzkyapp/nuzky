@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds a package that exports nuzky_main and nuzky_trapped as a library with the small C program of blood/app/program
-# around it: scripts/blood-app.sh <package> <folder> [flags of blood build]. The folder gets libnuzky.dylib and nuzky.
+# around it: scripts/blood-app.sh <package> <folder> [flags of blood build]. The folder gets libnuzky.dylib and nuzky-app.
 #
-# A folder called *.app becomes a macOS app that runs on its own: with its icon, fonts, licences, document types and the
-# libraries it links or opens, signed only ad hoc. It is neither installed nor opened, so the system does not know it:
+# A folder called *.app becomes a macOS app that runs on its own: with its icon, fonts, licences, document types, the
+# `nuzky` command and the libraries it links or opens, signed only ad hoc. It is neither installed nor opened, so the system does not know it:
 #   scripts/blood-app.sh nz.nuzky ~/Desktop/Nuzky.app --release
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,7 +20,7 @@ else
 fi
 PATH="$HOME/.blood/bin:$PATH" blood build "$package" --emit cdylib "$@" -o "$libraries/libnuzky.dylib"
 install_name_tool -id @rpath/libnuzky.dylib "$libraries/libnuzky.dylib" 2> /dev/null
-cc -std=c23 -Wall -Wextra -mmacosx-version-min=15.0 blood/app/program/main.c -L"$libraries" -lnuzky -Wl,-rpath,"$rpath" -o "$programs/nuzky"
+cc -std=c23 -Wall -Wextra -mmacosx-version-min=15.0 blood/app/program/main.c -L"$libraries" -lnuzky -Wl,-rpath,"$rpath" -o "$programs/nuzky-app"
 if [[ $out != *.app ]]; then
   codesign --force --sign - "$libraries/libnuzky.dylib" 2> /dev/null
   exit
@@ -29,7 +29,8 @@ fi
 # The libraries it links, those these link, and ONNX Runtime, which it opens beside itself.
 python3 scripts/blood-deps/bundle.py "$libraries" libnuzky.dylib blood/vision/vendor/lib/libonnxruntime.1.dylib
 
-mkdir -p "$resources/fonts" "$resources/licenses"
+mkdir -p "$resources/bin" "$resources/fonts" "$resources/licenses"
+install -m 755 packaging/command/nuzky "$resources/bin/nuzky"
 cp "assets/fonts/inter/Inter[opsz,wght].ttf" "$resources/fonts/Inter.ttf"
 cp assets/fonts/geistmono/GeistMono-Variable.woff2 "$resources/fonts/GeistMono.woff2"
 cp blood/ui/fonts/lucide.woff2 "$resources/fonts/lucide.woff2"

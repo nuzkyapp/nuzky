@@ -58,7 +58,9 @@ fn data_file(name: str, why: str) -> str needs { nz.sys.Vars, nz.sys.Machine } f
 
 /// Makes the folder `path` lies in.
 fn make_folder_of(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
-    std.sys.Fs.make_dir_all(parent(path) ?? "") catch { e => fail io(e) }
+    let folder = parent(path) ?? ""
+    // A name alone lies in the current folder.
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { e => fail io(e) } }
 }
 
 /// Where a video, a picture or a timeline the agent exports goes: a name alone into the user's Videos folder, as from the app, when

@@ -1,0 +1,195 @@
+/// Headless Nuzky: inspect media, draw single frames and export projects. The program `nuzky` runs it in a build from source, and
+/// `nuzky-app cli` in an installed app, whose `nuzky` command starts that (`command.blood`).
+namespace nz.cli
+
+/// Runs the command `args` names, which are those behind the program's name. `dirs` is what `NUZKY_COMMAND_DIRS` says in a development
+/// build (`nz.cli.command`), and nothing in a release.
+pub fn run(args: [str], dirs: Option<str>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (rest, s) = (args.to_vec(), Setup { cache: cache_dir() })
+    if rest.find_index({ arg => arg == "--timeline" }) is .Some(at) {
+        if at + 1 >= rest.len() { fail failed("--timeline needs the name or the id of a timeline") }
+        s.timeline = .Some(rest[at + 1].clone())
+        let _ = rest.try_remove(at + 1)
+        let _ = rest.try_remove(at)
+    }
+    if !s.runs(rest, dirs)? { fail failed(usage()) }
+}
+
+/// False when the words are no command.
+priv fn Setup.runs(s: Setup, args: [str], dirs: Option<str>) -> bool needs { nz.mcp.Host } fails { nz.model.Error } {
+    let n = args.len
+    if n == 0 { return false }
+    match args[0] {
+        "version" | "--version" | "-V" if n == 1 => say("nuzky ${nz.model.format.NUZKY_VERSION}")?
+        "command" if n == 2 && args[1] == "add" => say(nz.cli.command.add(dirs)?)?
+        "command" if n == 2 && args[1] == "remove" => say(nz.cli.command.remove(dirs)?)?
+        "mcp" => nz.mcp.bridge.run_args(args[1..n], s.cache)?
+        "plugin-sandbox" if n == 1 => nz.mcp.plugins.sandbox_main()?
+        "probe" if n == 2 => say_json(probed(args[1])?)?
+        "new" if n == 4 && args[2] == "--from" => new_from(args[1], args[3])?
+        "new" if n >= 2 => new_project(args[1], args[2..n])?
+        "timeline" if n == 3 => s.timeline_for_editor(args[1], args[2])?
+        "timelines" if n >= 2 => s.timelines(args[1], args[2..n])?
+        "frame" if n >= 4 => s.frame(args[1], args[2], args[3], args[4..n])?
+        "bench" if n >= 2 => s.bench(args[1], args[2..n])?
+        "render" if n >= 3 => s.render(args[1], args[2], args[3..n])?
+        "vision-models" if n <= 2 => {
+            let what = if n == 1 { "" } else { args[1].clone() }
+            let .Some(models) = models_named(what) else { return false }
+            install_models(models)?
+        }
+        "split-voice" if n >= 2 => s.split_voice(args[1], args[2..n])?
+        "speech-models" => return speech_models(args[1..n])?
+        "voices" => return voices(args[1..n])?
+        "read-aloud" if n >= 3 => s.read_aloud(args[1], args[2], args[3..n])?
+        "thumbnail-frames" if n >= 2 => s.thumbnail_frames(args[1], args[2..n])?
+        "mask" if n == 4 => s.mask(args[1], args[2], args[3])?
+        "thumbnail" if n == 4 => s.thumbnail(args[1], args[2], args[3])?
+        "chroma-key" if n >= 3 => s.chroma_key(args[1], args[2], args[3..n])?
+        "sound-effects" if n >= 3 => s.sound_effects(args[1], args[2], args[3..n])?
+        "cutout" if n >= 3 => s.cutout(args[1], args[2], args[3..n])?
+        "stabilize" if n >= 3 => s.stabilize(args[1], args[2], args[3..n])?
+        "clip-masks" if n == 3 => s.clip_masks(args[1], args[2], .None)?
+        "clip-masks" if n == 4 => s.clip_masks(args[1], args[2], .Some(args[3].clone()))?
+        "curve" if n == 5 => s.curve(args[1], args[2], args[3], args[4])?
+        "enhance" if n >= 3 => s.enhance(args[1], args[2], args[3..n])?
+        "gallery" => nz.cli.gallery.run(args[1..n])?
+        "style" => nz.cli.style.run(s, args[1..n])?
+        "template" => nz.cli.template.run(s, args[1..n])?
+        _ => return false
+    }
+    true
+}
+
+priv fn models_named(what: str) -> Option<Vec<nz.vision.models.Model>> {
+    match what {
+        "" => {
+            let both = nz.vision.models.background()
+            both.append_move(nz.vision.models.all())
+            .Some(both)
+        }
+        "separation" => .Some(nz.vision.models.separation())
+        "object" => .Some(nz.vision.models.object())
+        "enhance" => .Some(nz.vision.models.enhance())
+        "scene" => .Some(nz.vision.models.scene())
+        _ => .None
+    }
+}
+
+fn probed(path: str) -> nz.model.Asset needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { why => fail why.to_model() }
+}
+
+/// A file the person named, which may lie on a server.
+fn read_media(path: str) -> nz.model.Asset needs { nz.mcp.Host } fails { nz.model.Error } {
+    let asset = probed(path)?
+    nz.session.network.allow_picked([asset.clone()])?
+    asset
+}
+
+/// Holds the lock of a new project while `path` is free.
+priv fn vacant(path: str) -> std.os.Fd needs { nz.mcp.Host } fails { nz.model.Error } {
+    let lock = nz.session.lock_project(path, true)?
+    if nz.mcp.stands(path) {
+        std.sys.Fs.close_quiet(move lock)
+        fail failed("Project already exists: $path")
+    }
+    lock
+}
+
+/// Writes a new project, never over one that is there.
+fn publish(path: str, project: nz.model.Project) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let lock = vacant(path)?
+    defer std.sys.Fs.close_quiet(move lock)
+    nz.session.publish_new(path, project)?
+}
+
+/// `nuzky new`: a project with the files one after the other on its main track.
+priv fn new_project(out: str, media: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let lock = vacant(out)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let project = nz.model.Project.new("CLI project")
+    for file in media {
+        let asset = read_media(file)?
+        let asset_id = asset.id.clone()
+        let _ = project.apply(.AddAssets { assets: [asset] })?
+        let _ = project.apply(.AddClip { asset_id, start_us: .None, track_id: .None })?
+    }
+    nz.session.publish_new(out, project)?
+}
+
+/// `nuzky new --from`: a timeline cut in another editor as a project.
+priv fn new_from(out: str, draft: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let lock = vacant(out)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let real = nz.sys.Machine.real_path(draft) catch { e => fail nz.mcp.io(e).context("Cannot find $draft") }
+    let project = nz.mcp.import.timeline_file(real, nz.mcp.fonts.installed())?
+    nz.session.publish_new(out, project)?
+    if project.imported is .Some(from) { for line in from.left_out { note("Not brought over: $line") } }
+}
+
+/// `nuzky timeline`: the cut for another editor.
+priv fn Setup.timeline_for_editor(s: Setup, path: str, out: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let .Some(format) = nz.interchange.Format.of(out) else {
+        fail failed("The timeline is a .otio, .fcpxml (Final Cut Pro, DaVinci Resolve) or .xml (Premiere Pro) file")
+    }
+    check_output(path, out)?
+    let project = s.load(path)?
+    let folder = nz.engine.files.parent(real_path(path)?)
+    let exported = nz.mcp.editors.export(project, folder, format, out, .None, nz.mcp.editors.Replacing {})?
+    note("Wrote $out for ${nz.mcp.editors.name(format)}")
+    for captions in exported.captions { note("Captions: $captions") }
+    for line in exported.left_out { note("Not brought over: $line") }
+}
+
+/// `nuzky speech-models`; false when the words are no command.
+priv fn speech_models(args: [str]) -> bool needs { nz.mcp.Host } fails { nz.model.Error } {
+    match args.len {
+        0 => say_json(nz.mcp.speech_models.list("auto")?)?
+        1 => say_json(nz.mcp.speech_models.list(args[0])?)?
+        2 | 3 if args[0] == "download" => download_speech_model(args[1], if args.len == 3 { args[2].clone() } else { "auto" })?
+        2 if args[0] == "remove" => nz.mcp.speech_models.remove(args[1])?
+        _ => return false
+    }
+    true
+}
+
+/// Downloads a speech model and what recognising `language` needs beside it.
+priv fn download_speech_model(model: str, language: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let size = nz.mcp.speech_models.check_setup(model, language)?
+    let shown: u32 = 0
+    let cancel = std.sync.Atomic.new(false)
+    nz.mcp.speech_models.download_setup(model, size, language, cancel, { done, phase => say_progress(mut shown, done, "  ${phase ?? ""}") })?
+}
+
+/// `nuzky voices`; false when the words are no command.
+priv fn voices(args: [str]) -> bool needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.len == 0 {
+        say_json(nz.mcp.read_aloud.list())?
+        return true
+    }
+    let agree = args.len == 3 && args[2] == "--agree-to-terms"
+    if args[0] != "download" || !(args.len == 2 || agree) { return false }
+    download_voice(args[1], agree)?
+    true
+}
+
+/// The program of a build from source.
+pub fn main() -> u8 {
+    provide { nz.mcp.Live, std.sys.SystemEnv, std.Log.Null } {
+        nz.analysis.keep_vulkan_fp32()
+        provide {
+            nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())),
+            nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws,
+            nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.new()),
+        } {
+            match try run(std.os.args(), nz.sys.Vars.var("NUZKY_COMMAND_DIRS")) {
+                .Ok(_) => 0
+                .Err(why) => {
+                    note(told(why))
+                    1
+                }
+            }
+        }
+    }
+}

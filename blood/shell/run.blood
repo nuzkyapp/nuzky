@@ -17,10 +17,9 @@ bundle Rooted = { Around, nz.engine.Kept, nz.graphics.Kept, nz.vision.Kept, nz.g
 /// Runs the program with the arguments it was started with and answers its exit code. `dev` is for the entry of a development
 /// build only: tests drive it, it starts for nobody else, and it takes the servers of `nz.app.Servers.from_vars`.
 pub fn run(dev: bool) -> i32 needs { Rooted } {
-    let fonts = nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.new(.None, nz.sys.Machine.locale() ?? ""))
     provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())),
-        nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(move fonts),
+        nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.new()),
     } {
         started(dev)
     }
@@ -35,7 +34,7 @@ priv fn started(dev: bool) -> i32 needs { Working, ui.WindowHost, nz.sys.Fonts }
     let done: Result<(), nz.model.Error> = match first {
         "plugin-sandbox" => try nz.mcp.plugins.sandbox_main()
         "mcp" => try nz.mcp.bridge.run_args(args.view_of()[1..args.len()], cache_dir())
-        "cli" => .Err(failed("NOT_PORTED: the nuzky command does not work in this Nuzky yet"))
+        "cli" => return command_line(args.view_of()[1..args.len()], if dev { Dev.from_vars().command_dirs } else { .None })
         _ => try window(dev, args)
     }
     if done is .Err(why) {
@@ -43,6 +42,12 @@ priv fn started(dev: bool) -> i32 needs { Working, ui.WindowHost, nz.sys.Fonts }
         return 1
     }
     0
+}
+
+priv fn command_line(args: [str], dirs: Option<str>) -> i32 needs { nz.mcp.Host } {
+    let .Err(why) = try nz.cli.run(args, dirs) else { return 0 }
+    std.sys.Stdio.eprintln(nz.cli.told(why))
+    1
 }
 
 /// The app with its windows.

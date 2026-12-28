@@ -80,10 +80,12 @@ fn in_one_line(text: str) -> str {
 /// A whole number as `str::parse` reads it.
 fn whole_number(text: str) -> Option<u64> { try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } }
 
-/// As serde_json writes it: Blood's own JSON writes the exponent of a large number as `e+38`.
-fn encode(v: nz.serde.Value) -> str {
-    let text = std.json.encode(v)
-    if !text.contains("e+") { return text }
+/// As serde_json writes it.
+fn encode(v: nz.serde.Value) -> str { plain_exponents(std.json.encode(v)) }
+
+/// JSON with the exponents of its large numbers as serde_json writes them, `1e38`, where Blood's own writes `1e+38`.
+fn plain_exponents(text: str) -> str {
+    if !text.contains("e+") { return text.clone() }
     let out = ""
     let (from, inside) = (0u64, false)
     let i = 0u64

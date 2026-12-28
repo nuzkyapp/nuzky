@@ -67,7 +67,6 @@ pub fn add(dirs: Option<str>) -> str needs { Changing } fails { nz.model.Error }
     install.add()?
     let at = install.at()
     let folder = folder_of(at)
-    // Its sandbox does not show the terminal's PATH.
     if nz.agent.sandbox().is_some() { return "Added $at. If a new terminal doesn't find nuzky, add $folder to your PATH." }
     let now = install.status(terminal_path(dirs))
     if now.state is .Ready { return "nuzky runs this Nuzky, from $at." }
@@ -113,14 +112,12 @@ fn Install.of_this(dirs: Option<str>) -> Option<Install> needs { Looking } {
     }
     let at = join(nz.sys.Machine.home()?, ".local/bin/nuzky")
     if nz.agent.sandbox() is .Some(inside) {
-        // The command reads and writes the files the user names, as every other install's does.
         return .Some(.Script { text: "#!/bin/sh\n$MARK\nexec flatpak run --filesystem=host --filesystem=/tmp --command=nuzky ${inside.id} \"$$@\"\n", at })
     }
     if exe.starts_with("/usr/") || exe.starts_with("/opt/") {
         let command = "/usr/bin/nuzky"
         return if script(command) is .Some(_) { .Some(.Package { command }) } else { .None }
     }
-    // Children inherit both, so only a program inside APPDIR is that AppImage's own.
     let folder = nz.sys.Vars.var("APPDIR") ?? ""
     if folder.is_empty() || !exe.starts_with("$folder/") { return .None }
     .Some(.Script { text: starts([nz.sys.Vars.var("APPIMAGE")?, "cli"]), at })
@@ -131,7 +128,6 @@ fn Install.at(i: Install) -> str { match i { .Package { command } => command.clo
 
 fn Install.owner(i: Install, file: str) -> Owner needs { std.sys.Fs, nz.sys.Machine } {
     if (try std.sys.Fs.lstat(file)).is_err() { return .Nobody }
-    // A link that leads nowhere any more still names the copy it was made for.
     let link: Option<str> = try std.sys.Fs.read_link(file)
     let target = real(file) ?? link ?? file.clone()
     let mine = match i {
@@ -253,14 +249,12 @@ priv fn written(text: str, new: str, at: str, replace: bool) needs { std.sys.Fs 
     let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(new), .CreateNew, 0o755)?
     defer std.sys.Fs.close_quiet(move file)
     std.sys.Fs.write_all(file, text)?
-    // A hard link fails where a file came to be in the meantime; renaming would replace it.
     if replace { std.sys.Fs.rename(new, at)? } else { std.sys.Fs.link_os(std.path.OsPath.from_str(new), std.path.OsPath.from_str(at))? }
 }
 
 priv fn put_link(launcher: str, at: str, replace: bool) needs { Looking } fails { nz.model.Error } {
     let direct = try linked(launcher, at, replace)
     let .Err(why) = direct else { return }
-    // /usr/local/bin belongs to the administrator, and a new Mac does not have it at all.
     if !(why.kind is .Denied | .NotPermitted | .NotFound) { fail io(why) }
     let (folder, new, old) = (quoted(folder_of(at)), quoted(launcher), quoted(at))
     let link = if replace { "[ -L $old ] && ln -sfh $new $old" } else { "mkdir -p $folder && [ ! -e $old ] && ln -s $new $old" }

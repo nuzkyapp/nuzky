@@ -42,12 +42,18 @@ priv fn Packing.put(mut p: Packing, file: std.os.Fd, bytes: [u8]) needs { std.sy
     p.at += bytes.len()
 }
 
+/// Says that a name is UTF-8 where it is not plain ASCII.
+priv fn name_flags(name: str) -> u16 {
+    for i in 0..name.len() { if name.byte(i) >= 128 { return 0x0800 } }
+    0
+}
+
 /// The header before a file's bytes, with room for its long size.
 priv fn header(name: str, crc: u32, size: u64) -> std.bytes.Bytes {
     let h = std.bytes.Bytes.new()
     h.push_u32_le(LOCAL)
     h.push_u16_le(45)
-    h.push_u16_le(0x0800)
+    h.push_u16_le(name_flags(name))
     h.push_u16_le(0)
     h.push_u16_le(0)
     h.push_u16_le(DAY)
@@ -103,7 +109,7 @@ priv fn listed(e: Entry) -> std.bytes.Bytes {
     out.push_u32_le(CENTRAL)
     out.push_u16_le(0x032d)
     out.push_u16_le(45)
-    out.push_u16_le(0x0800)
+    out.push_u16_le(name_flags(e.name))
     out.push_u16_le(0)
     out.push_u16_le(0)
     out.push_u16_le(DAY)
