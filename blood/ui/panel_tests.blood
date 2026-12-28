@@ -191,7 +191,12 @@ test "Tools: transcribe, stop, generate, review and zooms on a talk, as the flow
         assert t.d.text("tool-zooms").contains("1 zoomed clip") && !t.d.shows("act-zooms")
         t.click("act-beat")?
         assert t.d.state.selection == ["m"] && t.d.state.screens.beats.reveal == .Some("m")
-        t.click("tab-tools")?
+        t.say(nz.ui.dock.me(.Choose { mode: .Inspector }))
+        t.say(.Do(.OpenLibrary { tab: .Tools }))
+        t.click("act-beat")?
+        assert nz.ui.dock.hosts_inspector(t.d.state)
+        t.say(nz.ui.dock.me(.Close))
+        t.say(.Do(.OpenLibrary { tab: .Tools }))
         t.click("act-cleanup")?
         assert t.d.state.tab == .Transcript
     }

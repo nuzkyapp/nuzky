@@ -348,6 +348,7 @@ priv fn edit_style(mut e: nz.ui.Editor, track_id: str) {
     } }
     let .Some((id, start, on)) = found else { return }
     if !on { e.seek(start) }
+    nz.ui.dock.show_inspector(mut e)
     nz.ui.inspector.show_caption_text(mut e)
     e.select([id])
     e.cmds.focus("font")
