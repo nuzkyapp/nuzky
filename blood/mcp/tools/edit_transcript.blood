@@ -145,9 +145,9 @@ const SCHEMA: str = r##"{
 priv const PREVIEW_CHARS: u64 = 400
 
 priv fn between(ranges: Option<Vec<nz.mcp.params.Pair<u64>>>) -> Option<Vec<nz.analysis.Between>> {
-    let .Some(ranges) = ranges else { return .None }
+    let .Some(pairs) = ranges else { return .None }
     let all: Vec<nz.analysis.Between> = []
-    for r in ranges { all.push(nz.analysis.Between { from: r.a, to: r.b }) }
+    for r in pairs { all.push(nz.analysis.Between { from: r.a, to: r.b }) }
     .Some(all)
 }
 

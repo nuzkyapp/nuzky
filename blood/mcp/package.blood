@@ -13,6 +13,7 @@ Package {
         Dep { name: "nz.ff", allow_ffi: true },
         Dep { name: "nz.foreign", allow_ffi: true },
         Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.graphics", allow_ffi: true },
         Dep { name: "nz.model", caps: [] },
         Dep { name: "nz.serde", caps: [] },
         Dep { name: "nz.session", allow_ffi: true },

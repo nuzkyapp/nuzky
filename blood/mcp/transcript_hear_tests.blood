@@ -1,0 +1,95 @@
+namespace nz.mcp.transcript
+
+/// A recognition that waits for its turn in a thread of its own. `said` becomes 1 once it waits and 2 once it stopped waiting.
+priv struct Waiter { lock: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, said: std.sync.Shared<std.sync.Atomic<u64>> }
+
+/// Why it got no turn; empty when it did.
+priv fn wait_for_turn(move w: Waiter) -> str needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let Waiter { lock, cancel, said } = move w
+    let got = move try recognition_slot(lock, cancel, { waiting => said.with({ s => s.store(if waiting { 1 } else { 2 }, .SeqCst) }) })
+    std.sync.Shared.release_atomic(move cancel)
+    std.sync.Shared.release_atomic(move said)
+    match move got {
+        .Ok(slot) => {
+            if move slot is .Some(slot) {
+                std.sys.Fs.close_quiet(move slot)
+                ""
+            } else { "no lock" }
+        }
+        .Err(why) => why.full()
+    }
+}
+
+priv fn waiter(lock: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, said: std.sync.Shared<std.sync.Atomic<u64>>) -> Option<std.sys.Thread<str>>
+    needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.Log } {
+    match move std.sys.Thread.spawn(Waiter { lock: lock.clone(), cancel: cancel.share(), said: said.share() }, .{}, { move w => wait_for_turn(move w) }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Waiter { cancel: held, said: heard, .. } = move arg
+            std.sync.Shared.release_atomic(move held)
+            std.sync.Shared.release_atomic(move heard)
+            .None
+        }
+    }
+}
+
+priv fn ended(move thread: Option<std.sys.Thread<str>>) -> str { if move thread is .Some(t) { std.sys.Thread.join(move t) } else { "no thread" } }
+
+priv fn hears(said: std.sync.Shared<std.sync.Atomic<u64>>, what: u64) -> bool needs { std.sys.Clock } {
+    nz.mcp.within(2_000, { => said.with({ s => s.load(.SeqCst) }) == what })
+}
+
+test "one recognition at a time and waiting stays cancellable" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "recognition-slot")?
+        defer temp.close_quiet()
+        let lock = "${temp.path()}/models/.recognition.lock"
+        let (cancel, said) = (std.sync.Shared.new_atomic<bool>(false), std.sync.Shared.new_atomic<u64>(0))
+        defer std.sync.Shared.release_atomic(move cancel)
+        defer std.sync.Shared.release_atomic(move said)
+        let free = true
+        let first = recognition_slot(lock, cancel, { _ => free = false })?
+        let worker = waiter(lock, cancel, said)
+        let waited = hears(said, 1)
+        cancel.with({ c => c.store(true, .SeqCst) })
+        let stopped = ended(move worker)
+        cancel.with({ c => c.store(false, .SeqCst) })
+        said.with({ s => s.store(0, .SeqCst) })
+        let next = waiter(lock, cancel, said)
+        let waits_again = hears(said, 1)
+        let held = if move first is .Some(slot) {
+            std.sys.Fs.close_quiet(move slot)
+            true
+        } else { false }
+        let goes_on = hears(said, 2)
+        let had = ended(move next)
+        assert free && held && waited && waits_again && goes_on
+        assert stopped.starts_with("CANCELLED") && had == ""
+    }
+}
+
+test "a word timing model that cannot be had leaves recognition going and a stop ends it" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "aligner")?
+        defer temp.close_quiet()
+        let server = nz.mcp.model_download.Server.not_found()?
+        defer nz.mcp.model_download.Server.close(move server)
+        let model = nz.analysis.AlignModel { language: "cs", id: "test", file: "model.gguf", url: server.url.clone(), size: 1024, sha256: "00" }
+        for stops in [false, true] {
+            let cancel = std.sync.Shared.new_atomic<bool>(stops)
+            let got = try aligner(model, temp.path(), cancel, { _ => () })
+            std.sync.Shared.release_atomic(move cancel)
+            let why = match got {
+                .Ok(.Some(_)) => "a model"
+                .Ok(.None) => ""
+                .Err(why) => why.full()
+            }
+            if stops { assert why.starts_with("CANCELLED") } else { std.test.assert_eq("went on", why, "") }
+        }
+        // A file that is not a word timing model, though its checksum matched once, is no model either.
+        let broken = "${temp.path()}/broken.gguf"
+        std.sys.write_text(broken, "not a model")?
+        assert (try nz.analysis.Aligner.load(broken)) is .Err(_)
+    } }
+}

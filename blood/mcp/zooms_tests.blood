@@ -1,0 +1,21 @@
+namespace nz.mcp.zooms
+
+priv fn gaps(p: nz.model.Project, derived: nz.mcp.transcript.Derived) -> Vec<i64> fails { nz.model.Error } {
+    nz.mcp.transcript.tight_pauses(p, derived, nz.mcp.transcript.Tightness.pauses(500_000))?.map({ f => f.gap_us })
+}
+
+/// The first and the last sentence of a take: the silence before the first word and after the last zooms with them, so no piece
+/// of the take is left without words, which the transcript would take for B-roll and never shorten. Every pause stays as long as
+/// it was.
+test "zooms at the edges of a take reach the cut and keep every pause" {
+    provide { nz.mcp.Editing } {
+        let (p, sources) = nz.mcp.spoken()?
+        let before = nz.mcp.transcript.Derived.new(p, sources.clone(), [])
+        let found = ranges(p, before.words, [WordZoom { from: 0, to: 1, scale: 1.2 }, WordZoom { from: 6, to: 7, scale: 1.2 }])?
+        assert found.map({ r => (r.start_us, r.end_us) }) == [(0, 2_050_000), (6_350_000, 10_000_000)]
+        let kept = gaps(p, before)?
+        let _ = p.apply(.ZoomRanges { ranges: found })?
+        assert p.tracks[0].clips.len() == 3
+        assert gaps(p, nz.mcp.transcript.Derived.new(p, sources, []))? == kept
+    }
+}

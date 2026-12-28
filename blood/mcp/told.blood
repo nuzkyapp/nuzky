@@ -131,7 +131,7 @@ priv fn captioned(
 ) -> Vec<Wish> {
     let all: Vec<Wish> = [whole("style", nz.mcp.json.of(style)), whole("animIn", nz.mcp.json.of(anim_in)), whole("animOut", nz.mcp.json.of(anim_out))]
     if clip.content is .Text(t) && segments.any({ s => s.text == t.text }) { all.push(whole("text", nz.mcp.json.text(t.text))) }
-    if transform is .Some(transform) { all.push(patch("transform", nz.mcp.json.of(transform))) }
+    if transform is .Some(place) { all.push(patch("transform", nz.mcp.json.of(place))) }
     all
 }
 
@@ -559,7 +559,7 @@ priv fn gather(
     let values = if was is .Some(w) { not_as_asked(flat(w.clip), clip, batch.asked, edits) } else { of_new(batch, before, after, track, i, made, mut edits) }
     let quiet = if values is .Object(m) { m.len() == 0 } else { true }
     if !quiet {
-        let key = nz.mcp.json.encode(values)
+        let key = nz.mcp.json.encode(in_full(values))
         if g.set.get(key) is .None { g.set.insert(key.clone(), Set_ { values, on: [] }) }
         let _ = g.set.edit(key, { mut set => set.on.push(lies(track.id, clip)) })
     }

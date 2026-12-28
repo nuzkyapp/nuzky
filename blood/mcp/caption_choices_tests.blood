@@ -1,0 +1,54 @@
+namespace nz.mcp.caption_choices
+
+priv fn canvas(width: u32, height: u32) -> nz.model.Project {
+    let p = nz.model.Project.new("choices")
+    p.canvas.width = width
+    p.canvas.height = height
+    p
+}
+
+priv fn choices(p: nz.model.Project, args: str) -> nz.mcp.transcript.Making needs { nz.mcp.caption_styles.Reading } fails { nz.model.Error, std.json.Bad } {
+    choose(std.json.decode<nz.mcp.params.Captions>(args)?, p, mut std.Default.default<nz.mcp.style.Defaults>())?
+}
+
+priv fn captioned(move p: nz.model.Project, made: nz.mcp.transcript.Making, words: u64) -> nz.model.Project
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let segments: Vec<nz.model.edit.CaptionSegment> = []
+    let text = std.text.join(Vec.filled<str>(words, "slovo"), " ")
+    for i in 0i64..10 {
+        segments.push(nz.model.edit.CaptionSegment { start_us: i * 1_000_000, end_us: (i + 1) * 1_000_000, text: text.clone(), words: [], reading: .None })
+    }
+    let look = made.look
+    let _ = p.apply(.AddCaptions {
+        segments, style: look.style.clone(), anim_in: look.anim_in, anim_out: look.anim_out, transform: .Some(made.place), translation: .None,
+    })?
+    p
+}
+
+test "every choice combines with the others" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let huge = choices(canvas(1080, 1920), "{\"run_id\":\"run\",\"max_words\":1,\"style\":{\"fontSize\":300,\"letterCase\":\"upper\"},\"transform\":{\"y\":0.0},\"anim_in\":{\"kind\":\"zoomIn\",\"durationUs\":100000},\"hold_us\":0}")?
+        assert huge.look.style.font_size == 300.0 && huge.grouping.max_words == 1 && huge.grouping.hold_us == 0
+        // 300 px as asked, not the layout's share.
+        assert huge.place.y == .Some(0.0) && huge.place.scale == .Some(1.0)
+        // The rest is the default look.
+        assert huge.look.anim_in is .Some(_) && huge.look.style.keywords is .Some(_)
+        let calm = choices(canvas(1920, 1080), "{\"run_id\":\"run\",\"style_preset\":\"hormozi\",\"style\":{\"fontSize\":36,\"keywords\":null,\"maxLines\":1},\"anim_in\":null}")?
+        assert calm.look.style.font_size == 36.0 && calm.look.style.max_lines == .Some(1)
+        assert calm.look.style.font_family == .Some("Montserrat")
+        assert calm.look.style.keywords is .None && calm.look.anim_in is .None
+    }
+}
+
+test "captions made again keep what was chosen" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.model.edit.Drawing.None } {
+        let tall = canvas(1080, 1920)
+        let chosen = choices(tall, "{\"run_id\":\"run\",\"max_words\":2,\"style\":{\"maxLines\":1,\"color\":\"#00ff00\"}}")?
+        let made = captioned(move tall, chosen, 2)?
+        let again = choices(made, "{\"run_id\":\"run\"}")?
+        assert again.look.style.max_lines == .Some(1) && again.look.style.color == "#00ff00" && again.grouping.max_words == 2
+        // Only the words change.
+        let more = choices(made, "{\"run_id\":\"run\",\"max_words\":4}")?
+        assert more.grouping.max_words == 4 && more.look.style.max_lines == .Some(1)
+    } }
+}

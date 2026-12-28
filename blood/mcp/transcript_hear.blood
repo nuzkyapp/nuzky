@@ -322,7 +322,7 @@ priv fn installed_aligner(model: nz.analysis.AlignModel, stop: std.sync.Shared<s
 
 /// The word timing `model` in `dir`, downloaded if it is missing. None when it cannot be had: recognition then goes on as
 /// before, only a stop ends it.
-priv fn aligner(model: nz.analysis.AlignModel, dir: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> ()) -> Option<nz.analysis.Aligner>
+fn aligner(model: nz.analysis.AlignModel, dir: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, stage: (Stage) -> ()) -> Option<nz.analysis.Aligner>
     needs { nz.mcp.model_download.Downloading, nz.sys.Vars, std.Log, std.tasks.Tasks } fails { nz.model.Error } {
     let (url, to, integrity) = (nz.mcp.model_download.huggingface(model.url), nz.mcp.join(dir, model.file), integrity_of(model))
     let path = cancel.with({ flag => try nz.mcp.model_download.download(url, to, integrity, flag, { done => stage(.DownloadingAligner(done)) }) })
@@ -347,10 +347,10 @@ priv fn Measuring.measure(
     m: Measuring, mut transcript: nz.analysis.Transcript, aligner: Option<nz.analysis.Aligner>, early: Option<view nz.analysis.Heard>,
     cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (f32) -> (),
 ) -> bool needs { nz.analysis.Host } fails { nz.model.Error } {
-    if aligner is .Some(aligner) {
+    if aligner is .Some(model) {
         let measured = transcript.clone()
         let done = try nz.analysis.align_transcript(
-            mut measured, m.regions, m.asset, m.cache, aligner, early, m.model, m.names, { => is_set(cancel) }, { p => progress(p) },
+            mut measured, m.regions, m.asset, m.cache, model, early, m.model, m.names, { => is_set(cancel) }, { p => progress(p) },
         )
         match done {
             .Ok(any) => {
@@ -373,8 +373,13 @@ priv fn Measuring.measure(
 /// Whisper model. Later ones wait and stay cancellable. The slot is best effort; recognition still runs when the lock file cannot
 /// be opened.
 fn recognition_slot(path: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, waiting: (bool) -> ()) -> Option<std.os.Fd>
-    needs { std.sys.Fs, std.sys.Clock } fails { nz.model.Error } {
-    nz.mcp.make_folder_of(path) catch { _ => return .None }
+    needs { std.sys.Fs, std.sys.Clock, std.Log } fails { nz.model.Error } {
+    nz.mcp.make_folder_of(path) catch {
+        why => {
+            std.Log.warn("Recognising without waiting for a turn: ${why.full()}")
+            return .None
+        }
+    }
     let lock = match move try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644) {
         .Ok(lock) => (move lock)
         .Err(_) => return .None

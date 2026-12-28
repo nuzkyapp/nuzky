@@ -109,8 +109,8 @@ priv fn parts(r: Recording, from: u64, to: u64) -> Vec<Part> {
         last = .Some(origin)
         let begins: Option<Part> = if goes_on { parts.try_pop() } else { .None }
         parts.push(match origin {
-            .Live(i) => .Live { from: if begins is .Some(.Live { from, .. }) { from } else { i }, to: i }
-            .Cut { cut, word } => .Cut { cut_id: r.cuts[cut].id.clone(), from: if begins is .Some(.Cut { from, .. }) { from } else { word }, to: word }
+            .Live(i) => .Live { from: if begins is .Some(.Live { from: start, .. }) { start } else { i }, to: i }
+            .Cut { cut, word } => .Cut { cut_id: r.cuts[cut].id.clone(), from: if begins is .Some(.Cut { from: start, .. }) { start } else { word }, to: word }
         })
     }
     parts
