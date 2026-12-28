@@ -109,7 +109,7 @@ priv fn fold_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, state: nz.ui.agent_te
                 state_icon(mut u, state)
                 u.words(label, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.FG.fade(0.9), fit: .Cut })
                 if note != "" { u.words(note, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }) }
-                u.icon(if open { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }, size: 14.0, ink: nz.ui.kit.MUTED)
+                u.chevron("opens", 14.0, nz.ui.kit.MUTED, if open { 1.0 } else { 0.0 }, nz.ui.kit.Pace { ms: 120.0, ..nz.ui.kit.FILL })
             }
         }
     }

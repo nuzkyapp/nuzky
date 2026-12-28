@@ -46,7 +46,8 @@ pub enum Own {
     Step { back: bool }
     OpenMenu { menu: OpenMenu }
     Menu { step: MenuStep }
-    CloseMenu { back: bool }
+    /// `chosen`: the item that was chosen, which blinks.
+    CloseMenu { back: bool, chosen: ui.Id = ui.Id.none() }
     CloseSub
     Dismiss { id: u64 }
     NewestToast
@@ -152,6 +153,10 @@ pub struct Frame<M> {
     labels: Vec<(ui.Id, f32)> = []
     toasts: Option<ui.Id> = .None
     moving: bool = false
+    /// Something is on its way to a new state, until it is there.
+    easing: bool = false
+    /// Whether the toasts are others than in the frame before, and which they are.
+    restacked: Option<(bool, Vec<u64>)> = .None
     scrollers: Vec<(ui.Id, u32)> = []
     reads: Vec<(ui.Id, str)> = []
     sticks: Vec<ui.Id> = []
@@ -175,12 +180,29 @@ pub struct Memory {
     /// Something was open over the window in the last frame.
     covered: bool = false
     now_ns: u64 = 0
+    /// The time of the frame that is drawn.
+    at_ns: u64 = 0
+    /// Counts the frames.
+    beat: u64 = 0
+    /// Movements that end are left out.
+    snaps: bool = false
+    eases: Map<u64, Ease> = Map.new()
+    coats: Map<u64, Coat> = Map.new()
+    thumbs: Map<u64, Thumb> = Map.new()
+    casts: Vec<Cast> = []
+    /// When pictures came whose places were drawn before.
+    came: Map<str, u64> = Map.new()
+    /// The toasts of the last frame.
+    stacked: Vec<u64> = []
     w: f32 = 0.0
     h: f32 = 0.0
     pointer: Option<(f32, f32)> = .None
     focus: ui.Id = ui.Id.none()
     focus_seen: bool = false
     pressed: ui.Id = ui.Id.none()
+    /// What the pointer pressed last, and when it let go of it.
+    let_go: ui.Id = ui.Id.none()
+    let_go_ns: u64 = 0
     rects: Map<u64, ui.Rect> = Map.new()
     labels: Map<u64, f32> = Map.new()
     typed: Map<u64, Typing> = Map.new()
@@ -220,4 +242,5 @@ pub struct Memory {
 
 @derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }
 
-struct ShownTip { id: ui.Id, text: str, key: str, rect: ui.Rect, end: Option<ui.Rect>, lock: bool, hint: bool }
+/// `at_once`: it shows without a movement.
+struct ShownTip { id: ui.Id, text: str, key: str, rect: ui.Rect, end: Option<ui.Rect>, lock: bool, hint: bool, at_once: bool }

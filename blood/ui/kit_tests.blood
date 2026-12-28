@@ -432,3 +432,49 @@ test "a list scrolls by the wheel, by its thumb, to the control that Tab reaches
         d.close()
     }
 }
+
+test "what moves acts in its final place at once, goes on from where it stands and then rests" {
+    provide { Rig } {
+        let d = rig()
+        d.motion = true
+        d.hold_time()
+        d.pass(20)
+        d.move_to(700.0, 400.0)
+        d.settle()
+        let split = d.place("split")?
+        let (x, y) = (split.x + 3.0, split.y + split.h * 0.5)
+        let rest = d.color_at(x, y)
+        d.hover("split")?
+        assert d.color_at(x, y) == rest
+        d.pass(30)
+        let on_its_way = d.color_at(x, y)
+        assert on_its_way > rest
+        d.move_to(700.0, 400.0)
+        d.settle()
+        assert d.color_at(x, y) == on_its_way
+        d.pass(130)
+        assert d.color_at(x, y) == rest
+
+        d.click("more")?
+        d.click("menu-0")?
+        d.click("split")?
+        assert d.state.log == ["duplicate", "split"]
+        assert !d.shows("menu")
+        d.click("export")?
+        assert d.focused() == "change"
+        d.click("change")?
+        d.key("Esc")
+        d.click("split")?
+        assert d.state.log == ["duplicate", "split", "change", "split"]
+
+        d.send(.Toast { text: "Captions made", kind: .Success })
+        d.send(.Toast { text: "Split into 2 clips", kind: .Success })
+        d.click("act")?
+        assert d.state.log[d.state.log.len() - 1] == "undo"
+        d.pass(400)
+        let drawn = d.stage.drawn(.Main)
+        for _ in 0..20u64 { d.turn() }
+        assert d.stage.drawn(.Main) == drawn
+        d.close()
+    }
+}

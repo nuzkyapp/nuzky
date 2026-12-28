@@ -46,11 +46,12 @@ pub fn Ui.scroll_end<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: L
 const AT_END: f32 = 24.0
 
 /// How loud something is, from 0 to 1, with a mark where it should reach.
-pub fn Ui.meter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f32, mark: f32, ink: Ink, says: str) {
+pub fn Ui.meter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, given: f32, mark: f32, ink: Ink, says: str) {
     let id = u.child_id(key)
     let w = if u.rect_of(id) is .Some(r) { r.w } else { 0.0 }
     let g = u.open(.Stack, key, Lay { w: .Fill, h: .Px(6.0), radius: ROUND, fill: white(0.08), clip: true })
     let ground = u.place().ground
+    let value = u.eased("level", given, Pace { ms: 75.0, ..TOUCH })
     if value > 0.0 { u.mark(0.0, 0.0, w * value, 6.0, 3.0, ink, ground) }
     u.mark(w * mark, 0.0, 1.0, 6.0, 0.0, white(0.35), if value > mark { ink } else { ground })
     u.shut(move g)
@@ -61,7 +62,7 @@ pub fn Ui.meter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, 
 
 /// A dot that fades in and out while something records.
 pub fn Ui.pulse<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, size: f32, ink: Ink) {
-    let part = (u.v.now_ns % 2_000_000_000).to_f32() / 2_000_000_000.0
+    let part = (u.mem.at_ns % 2_000_000_000).to_f32() / 2_000_000_000.0
     let a = if u.mem.still { 1.0 } else { 0.75 + 0.25 * std.f32.cos(part * std.f32.TAU) }
     if !u.v.is_probe && !u.mem.still { u.frame.moving = true }
     u.shape(key, w: .Px(size), h: .Px(size), radius: ROUND, fill: ink.fade(a))

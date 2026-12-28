@@ -42,6 +42,10 @@ pub struct Hit<M> {
     pub ring_radius: Option<f32> = .None
     /// It draws by itself that it has the keyboard (`Ui.has_keys`).
     pub bare: bool = false
+    /// Its colours change at once, as those of a clip or of a row in a menu, which the pointer runs along.
+    pub at_once: bool = false
+    /// It gives way a little while it is pressed: `active:scale-95`.
+    pub gives: bool = false
     size: Option<(f32, f32)> = .None
     axis: Axis = .Row
 }
@@ -79,9 +83,22 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     (move g, move inner)
 }
 
-fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
-    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, pass, menu, free: _, twice, wheel, focused, pointed, left, ring, ring_radius, bare, size, axis: _ } = move how
+fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, given: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
+    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, pass, menu, free: _, twice, wheel, focused, pointed, left, ring, ring_radius, bare, at_once, gives, size, axis: _ } = move how
     let outside = u.place()
+    let lay = given
+    let state = state_of(s.over, s.down, on, off is .Some(_))
+    if !u.snaps() {
+        if !at_once {
+            let id = u.child_id(key)
+            let (fill, line) = u.coated(id, given.fill, given.line, state)
+            lay.fill = fill
+            lay.line = line
+        }
+        if gives { lay.scale = given.scale * u.eased("$key-gives", if s.down { 0.95 } else { 1.0 }) }
+    } else if gives && s.down { lay.scale = given.scale * 0.95 }
+    u.state = state
+    u.at_once = at_once
     let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
         if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
     } else { .None }
@@ -157,7 +174,7 @@ fn Ui.open_inside<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str, lay: Lay
     let inside = Lay { w: if lay.w is .Hug | .Auto && outside.axis != .Col { Len.Hug } else if lay.w == .Hug { .Hug } else { .Fill }, h: if lay.h is .Hug | .Auto { .Hug } else { .Fill }, min_h: lay.min_h, gap: lay.gap, pad: lay.pad, align: lay.align, justify: lay.justify }
     let ib = inside.box(.Stack)
     let inner = if axis == .Col { u.v.open_col("in", ib) } else if axis == .Stack { u.v.open_stack("in", ib) } else { u.v.open_row("in", ib) }
-    u.places.push(Place { id: s.hit, axis, ground, count: 0, lit: s.over, inside: true, ..outside })
+    u.places.push(Place { id: s.hit, axis, ground, count: 0, lit: s.over, inside: true, state: u.state, at_once: u.at_once, ..outside })
     u.called.push("$name")
     inner
 }
@@ -543,6 +560,17 @@ fn Ui.link_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str,
     u.words(label, look)
     u.shut_control(move g, move row)
     u.undim(off)
+}
+
+/// The chevron of something that opens: lucide's, pointing right, turned by `turn` quarters clockwise. It turns there from where
+/// it was. `key` is unique in the open container.
+pub fn Ui.chevron<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, size: f32, ink: Ink, turn: f32, pace: Pace = TOUCH) {
+    let a = u.eased(key, turn, pace) * std.f32.TAU / 4.0
+    let k = size / 24.0
+    let (sin, cos) = (std.f32.sin(a), std.f32.cos(a))
+    let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink: u.paint_ink(ink), caps: ui.CAP_ROUND }
+    let points: Vec<ui.canvas.Pt> = [ui.canvas.Pt.new((12.0 + x * cos - y * sin) * k, (12.0 + x * sin + y * cos) * k) for (x, y) in [(-3.0f32, -6.0f32), (3.0, 0.0), (-3.0, 6.0)]]
+    u.canvas("$key-drawn", size, size) { mut c => c.line(points[0], points[1], st); c.line(points[1], points[2], st) }
 }
 
 /// The keys of a shortcut, one cap each, as in menus: `KeyCaps`. `chord` as `nz.ui.keys` shows it.

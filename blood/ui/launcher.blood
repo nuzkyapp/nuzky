@@ -331,7 +331,7 @@ priv fn option(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What, at: u64
     let says = w is .Command(_) | .Ask
     let off = reason is .Some(_)
     let nudged = e.screens.launcher.nudged == w.id()
-    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), pass: true, value: if f.sub == "" { f.end.clone() } else { f.sub.clone() }, tip: if !says && off { reason ?? "" } else { "" } }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), pass: true, value: if f.sub == "" { f.end.clone() } else { f.sub.clone() }, tip: if !says && off { reason ?? "" } else { "" }, at_once: true }
     u.press("option-$at", f.title, nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 8.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: if on { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off && !says { 0.6 } else { 1.0 } }, how, me(.Choose { at })) { mut u =>
         let dim: f32 = if off && says { 0.6 } else { 1.0 }
         u.row("lead", w: .Hug, h: .Hug, dim: dim) { mut u => lead(e, mut u, w) }
@@ -347,7 +347,8 @@ priv fn option(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What, at: u64
             else if f.sub != "" {
                 u.row("sub", w: .Fill, gap: 4.0, align: .Center) { mut u =>
                     if f.sub_icon is .Some((icon, ink)) { u.icon(icon, size: 12.0, ink: ink) }
-                    u.label(f.sub, nz.ui.kit.Type { ink: if nudged { nz.ui.kit.FG } else { f.sub_ink ?? nz.ui.kit.TERTIARY }, tabular: true, fit: .Cut, ..SUB })
+                    let ink = u.tinged("nudged", if nudged { nz.ui.kit.FG } else { f.sub_ink ?? nz.ui.kit.TERTIARY }, nz.ui.kit.Pace { ms: 300.0, ..nz.ui.kit.TOUCH })
+                    u.label(f.sub, nz.ui.kit.Type { ink, tabular: true, fit: .Cut, ..SUB })
                 }
             }
         }

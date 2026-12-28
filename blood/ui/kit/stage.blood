@@ -121,6 +121,10 @@ pub struct Stage<M> {
     restless: bool = true
     /// Nothing moves by itself: the system asks for less motion.
     pub still: bool = false
+    /// What goes from one state to another is there at once, as in tests, while what moves by itself goes on.
+    pub snaps: bool = false
+    /// A time that stands still until a test moves it on, in place of the real one.
+    pub clock: Option<u64> = .None
     /// The system asks for more contrast.
     pub contrast: bool = false
     gesture: u64 = 0
@@ -131,6 +135,8 @@ pub struct Stage<M> {
 }
 
 struct More<M> {
+    /// The frame that was looked at last.
+    taken: u64 = 0
     want_focus: Option<ui.Id> = .None
     want_key: Option<str> = .None
     /// The control that takes the keyboard when `want_key` does not come to show.
@@ -145,6 +151,8 @@ struct More<M> {
     hover_text: str = ""
     due: Option<u64> = .None
     warm_until: u64 = 0
+    /// The tooltip follows another one.
+    warm: bool = false
     quiet: bool = false
     toasts_at: u64 = 0
     toasts_seen: u64 = 0
@@ -208,6 +216,8 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let hands = g.hands
     let keyboard = more[0].keyboard
     let covered = more[0].layers.len() > 0 || minds[0].menu is .Some(_)
+    let clock = g.clock
+    for i in 0..minds.len() { minds[i].still = g.still; minds[i].snaps = g.snaps || g.still }
     let toasts: Vec<str> = []
     for t in minds[0].toasts { if t.tag != "" { toasts.push(t.tag.clone()) } }
     let on = g.runner.next(mut s,
@@ -218,11 +228,14 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
         { win, s, mut v =>
             let i = win.index()
             let probe = v.is_probe
+            minds[i].at_ns = clock ?? v.now_ns
+            if !probe { minds[i].beat += 1 }
             let u = enter<M>(mut v, mut minds[i], Place { axis: .Stack, ground: BG })
             let root = u.open(.Stack, "window", Lay { w: .Fill, h: .Fill, fill: BG })
             draw(win, s, mut u)
             if u.frame.layers.len() == 0 { u.tab_keys(); u.roll_keys() }
             u.draw_menu()
+            u.draw_leaving(false)
             u.draw_tip()
             u.shut(move root)
             let frame = leave(move u, mut v, mut minds[i])
@@ -296,7 +309,7 @@ fn wakes_of<M: std.Storable + std.Clone>(minds: Vec<Memory>, more: Vec<More<M>>,
 }
 
 fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own>, move asked: Vec<Cmd<M>>) needs { ui.WindowHost } {
-    let now = g.runner.now_ns()
+    let now = g.clock ?? g.runner.now_ns()
     g.restless = false
     for win in [nz.ui.Win.Main, nz.ui.Win.Preview] {
         let i = win.index()
@@ -316,7 +329,7 @@ fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own
         let marks: Vec<str> = []
         for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("pointer:") { marks.push(name.clone()) } }
         let again = g.read(i, mut slot.session.scene, now)
-        if again && !g.more[i].only_moves || slot.session.scene.wants_frame_now() && !g.frames[i].moving { g.restless = true }
+        if again && !g.more[i].only_moves || slot.session.scene.wants_frame_now() && !g.frames[i].moving && !g.frames[i].easing { g.restless = true }
         g.runner.restore_slot(ix, move slot)
         if again { g.runner.invalidate(win) }
         g.set_faces(win)
@@ -410,6 +423,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     mind.pointer = if scene.eph.pointer is .Away { .None } else { .Some((scene.eph.pointer_x, scene.eph.pointer_y)) }
     mind.focus = focus
     mind.focus_seen = seen
+    if pressed.is_none() && !mind.pressed.is_none() { mind.let_go = mind.pressed; mind.let_go_ns = now }
     mind.pressed = pressed
     let rects: Map<u64, ui.Rect> = Map.new()
     for id in frame.placed {
@@ -510,7 +524,15 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         if first is .Some(id) { more.want_focus = .Some(id); more.see = .Some(id); more.keyboard = true; more.enter = .None } else { more.tries += 1; again = true; if more.tries > 60 { more.enter = .None } }
     }
     let turns = more.move_at > 0 && now >= more.move_at
-    more.move_at = if frame.moving { now + 16_000_000 } else { 0 }
+    more.move_at = if frame.easing { std.num.max<u64>(mind.at_ns + 16_000_000, now + 1) } else if frame.moving { now + 16_000_000 } else { 0 }
+    if mind.beat != more.taken {
+        more.taken = mind.beat
+        if !mind.snaps {
+            mind.take_casts(scene, if frame.restacked is .Some(r) { .Some(r.0) } else { .None }, now)
+            if std.mem.take(mut frame.restacked) is .Some((_, all)) { mind.stacked = all }
+        } else if mind.casts.len() > 0 { mind.casts.clear() }
+        mind.tidy()
+    }
     let rolls = std.mem.take(mut more.rolls)
     for (key, y) in move rolls {
         for (name, id) in frame.named { if name == key { let at = scene.scroll_of(id); more.scrolls.push((id, y - at)) } }
@@ -676,7 +698,7 @@ priv fn show_tip<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Fr
         for t in frame.tips {
             if t.id == mind.focus && t.off {
                 let r = scene.rect_of(t.id) ?? ui.Rect.zero()
-                mind.tip = .Some(ShownTip { id: t.id, text: t.text.clone(), key: "", rect: r, end: .None, lock: t.text == AI_EDITING, hint: true })
+                mind.tip = .Some(ShownTip { id: t.id, text: t.text.clone(), key: "", rect: r, end: .None, lock: t.text == AI_EDITING, hint: true, at_once: true })
                 more.due = .None
                 return !same_tip(shown, mind.tip)
             }
@@ -709,6 +731,7 @@ priv fn show_tip<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Fr
     if t != more.hover {
         let warm = mind.tip is .Some(_) || now < more.warm_until
         more.hover = t
+        more.warm = warm
         if more.quiet && down { more.due = .None } else { more.due = .Some(if warm { now } else { now + TIP_DELAY }); more.quiet = false }
         mind.tip = .None
     }
@@ -722,7 +745,7 @@ priv fn show_tip<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Fr
     if mind.tip is .Some(_) || (if more.due is .Some(at) { now >= at } else { false }) {
         let (words, key) = split_shortcut(text)
         let end = frame.tips[k].end
-        mind.tip = .Some(ShownTip { id: t, lock: words == AI_EDITING, text: move words, key: move key, rect: scene.rect_of(t) ?? ui.Rect.zero(), end: if end.is_none() { .None } else { scene.rect_of(end) }, hint: false })
+        mind.tip = .Some(ShownTip { id: t, lock: words == AI_EDITING, text: move words, key: move key, rect: scene.rect_of(t) ?? ui.Rect.zero(), end: if end.is_none() { .None } else { scene.rect_of(end) }, hint: false, at_once: more.warm })
         more.due = .None
     }
     !same_tip(shown, mind.tip)
@@ -832,8 +855,9 @@ fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u
             })
         }
         .CloseSub => if g.minds[i].menu is .Some(m) { g.minds[i].menu = .Some(OpenMenu { sub: .None, sub_marked: .None, ..m }) }
-        .CloseMenu { back } => {
+        .CloseMenu { back, chosen } => {
             g.minds[i].menu = .None
+            for c in mut g.minds[i].casts { c.chosen = chosen }
             let to = g.more[i].before_menu
             if back && !to.is_none() && g.more[i].want_key is .None { g.more[i].want_focus = .Some(to) }
         }
@@ -982,6 +1006,7 @@ pub fn Stage.picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Wi
     let id = ui.ImageId.none()
     g.runner.with_window(win) { mut sh => id = if held is .Some(old) { sh.replace_image(old, rgba, w, h) } else { sh.upload_image(rgba, w, h) } }
     if id.is_none() { return false }
+    if held is .None && !g.minds[i].snaps && !drawn_here(name) && g.frames[i].pictures.contains(name) { g.minds[i].came.insert(name.clone(), g.clock ?? g.runner.now_ns()) }
     g.minds[i].pictures.insert(name.clone(), id)
     g.minds[i].sizes.insert(name.clone(), (w, h))
     g.minds[i].missing.retain { m => m != name }
@@ -1061,6 +1086,9 @@ pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
 
 /// Whether nothing is left to draw or do but what moves by itself, such as the playhead or a spinner.
 pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
+
+/// How many frames of a window were drawn.
+pub fn Stage.drawn<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> u64 { g.minds[win.index()].beat }
 
 /// What a window's last frame shows.
 pub fn Stage.seen_in<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<Seen> { g.frames[win.index()].seen.clone() }

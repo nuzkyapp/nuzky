@@ -4,12 +4,13 @@ namespace nz.ui.kit
 /// 0.5 for the centre. Otherwise `Ui.picture`.
 pub fn Ui.cropped<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, from_top: f32 = 0.5, says: str = "") {
     let (Option.Some(id), Option.Some((pw, ph))) = (u.mem.pictures.lookup(name), u.mem.sizes.lookup(name)) else { u.picture(key, name, w, h, says); return }
+    let comes = u.comes_in(name)
     if !u.v.is_probe { u.frame.shown.push(name.clone()) }
     let ratio = pw.to_f32() / std.num.max<u64>(ph, 1).to_f32()
     let (iw, ih) = if ratio > w / h { (w, w / ratio) } else { (h * ratio, h) }
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
         u.at("cut", (w - iw) * 0.5, (h - ih) * from_top) { mut u =>
-            u.v.image_styled("picture", ui.Size { w: iw, h: ih }, id, u.v.style(ui.Style { opacity: u.picture_alpha(), scale: std.num.max<f32>(w / iw, h / ih), anchor_x: 0.5, anchor_y: from_top, fade_enter: u.dimming() >= 1.0 }))
+            u.v.image_styled("picture", ui.Size { w: iw, h: ih }, id, u.v.style(ui.Style { opacity: u.picture_alpha() * comes, scale: std.num.max<f32>(w / iw, h / ih), anchor_x: 0.5, anchor_y: from_top }))
             u.v.decorative()
         }
     }
@@ -33,8 +34,12 @@ pub fn Ui.has_none<M: std.Storable + std.Clone>(u: Ui<M>, name: str) -> bool { u
 /// A check mark of `size` px drawn with lines `width` thick in lucide's 24 px box, where the icon would be too thin.
 pub fn Ui.tick<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, width: f32, ink: Ink) { u.stack("", w: .Px(size), h: .Px(size)) { mut u => u.strokes(0.0, size, width, ink, [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) } }
 
-/// A place where a picture will be: `skeleton`.
-pub fn Ui.skeleton<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: Len, h: Len, radius: f32 = 0.0) { u.shape(key, w: w, h: h, radius: radius, fill: Ink { rgb: 0x29292d }) }
+/// A place where a picture or words will be, with a light passing over it: `skeleton`.
+pub fn Ui.skeleton<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: Len, h: Len, radius: f32 = 0.0) {
+    let known = u.rect_of(u.child_id(key))
+    let size: Option<(f32, f32)> = if w is .Px(a) && h is .Px(b) { .Some((a, b)) } else if known is .Some(r) { .Some((r.w, r.h)) } else { .None }
+    u.stack(key, w: w, h: h, radius: radius, clip: true) { mut u => if size is .Some((a, b)) { let under = u.place().ground; u.light(a, b, 1.0, under) } }
+}
 
 /// Shade over the lower part of a picture, from nothing to black of strength `a`, under what stands on it.
 pub fn Ui.shade<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, a: f32) {
@@ -362,16 +367,18 @@ pub fn Ui.dashed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h:
 pub fn Ui.plays<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.pointed() || u.has_keyboard() }
 
 /// The round … button over a tile's picture that opens the menu the right click opens; whether it is open. The keyboard has the
-/// menu key in its place.
-pub fn Ui.more_dot<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32) -> bool {
+/// menu key in its place. It fades in while `shows` holds, and out once it does not.
+pub fn Ui.more_dot<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, shows: bool) -> bool {
     let open = false
+    let fade = u.eased("$key-shows", if shows { 1.0 } else { 0.0 })
+    if fade <= 0.0 { return open }
     u.at("$key-at", x, y) { mut u =>
         let id = u.child_id(key).child("hit")
         open = u.menu_of(id)
         let act = u.opens(id, false)
         let s = u.stand(key, false)
         let how = Hit<M> { tip: "More", pass: true }
-        let (g, row) = u.open_control(key, "More", Lay { w: .Px(20.0), h: .Px(20.0), radius: ROUND, align: .Center, justify: .Center, glass: true, fill: black(if s.over { 0.75 } else { 0.55 }) }, s, move how, move act)
+        let (g, row) = u.open_control(key, "More", Lay { w: .Px(20.0), h: .Px(20.0), radius: ROUND, align: .Center, justify: .Center, glass: true, fade, fill: black(if s.over { 0.75 } else { 0.55 }) }, s, move how, move act)
         u.icon(nz.ui.icons.ELLIPSIS, size: 12.0, ink: FG)
         u.shut_control(move g, move row)
     }

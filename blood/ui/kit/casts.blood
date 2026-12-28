@@ -1,0 +1,280 @@
+/// Layers over the window that come and go: menus, popovers, dialogs and toasts grow in and fade out, as the original's do.
+///
+/// A layer stands in its final place from its first frame on and takes the pointer and the keyboard there, but cannot be seen
+/// while it comes: a cast of it shows in its place, a lifeless copy of what the frame before drew. Once the layer is gone its
+/// last cast stays to fade, and takes no click, focus or screen reader, so whatever was chosen goes on at once.
+namespace nz.ui.kit
+
+/// One thing a cast draws, with what is painted on it: a node of the frame before.
+struct Piece {
+    id: ui.Id
+    at: ui.Rect
+    clip: ui.Rect
+    clip_radii: [f32; 4]
+    style: ui.Style
+    text: Option<str> = .None
+    image: Option<ui.ImageId> = .None
+    paints: Vec<ui.PaintRect> = []
+    words: Vec<(ui.engine.PaintTextAt, str)> = []
+    strokes: Vec<ui.engine.StrokeInst> = []
+    tris: Vec<ui.engine.TriInst> = []
+}
+
+/// How a layer comes.
+@derive(Copy) struct Entry {
+    pace: Pace
+    /// How large it starts out, and the point of the window it grows from.
+    scale: f32
+    from: (f32, f32)
+    /// How far under its place it starts.
+    under: f32 = 0.0
+    /// The dark behind it.
+    scrim: f32 = 0.0
+    toast: bool = false
+    /// Its controls are the items of a menu, though it is no `Ui.menu`.
+    menu: bool = false
+}
+
+struct Cast {
+    id: ui.Id
+    how: Entry
+    pieces: Vec<Piece> = []
+    /// Where the layer stood in the last frame.
+    at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    shows: Ease
+    grows: Ease
+    /// How far from its place it is on its way there.
+    down: Ease = Ease { from: 0.0, to: 0.0 }
+    beat: u64
+    leaves: bool = false
+    /// What was pressed in the item of a menu that was chosen, which blinks, and since when it does.
+    chosen: ui.Id = ui.Id.none()
+    since: u64 = 0
+}
+
+/// Hardly there, but there for the pointer: what cannot be seen at all takes none.
+const UNSEEN: f32 = 0.0001
+/// A menu that goes this soon after a press in it went because an item was chosen.
+const JUST_NOW_MS: f32 = 100.0
+
+/// `entering` with `draw_coming`: call it right before the box. How much of the box itself shows.
+fn Ui.comes<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, how: Entry) -> f32 {
+    let shows = u.entering(id, how)
+    u.draw_coming(id)
+    shows
+}
+
+/// How much of a box shows that a screen lays over the window by itself and that comes and goes as a dialog does: call it in the
+/// stack the box is in, before what holds it, and give the box the answer as its `fade`. `way` are the keys that lead to it.
+pub fn Ui.comes_over<M: std.Storable + std.Clone>(mut u: Ui<M>, way: Vec<str>, at: Spot) -> f32 {
+    let id = u.v.scope_id()
+    for k in way { id = id.child(k) }
+    u.comes(id, Entry { pace: DIALOG_IN, scale: 0.97, from: (at.x + at.w * 0.5, at.y + at.h * 0.5) })
+}
+
+/// Draws the cast of a layer that is on its way, under the box itself.
+fn Ui.draw_coming<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id) {
+    if u.snaps() { return }
+    for i in 0..u.mem.casts.len() { if u.mem.casts[i].id == id && u.mem.casts[i].goes(u.mem.at_ns) { u.draw_cast(i); return } }
+}
+
+/// Says that the layer whose box is `id` is about to be drawn. How much of the box itself shows: hardly any while its cast
+/// stands in for it.
+fn Ui.entering<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, how: Entry) -> f32 {
+    if u.snaps() { return 1.0 }
+    let (now, beat) = (u.mem.at_ns, u.mem.beat)
+    let found: Option<u64> = .None
+    for i in 0..u.mem.casts.len() { if u.mem.casts[i].id == id { found = .Some(i) } }
+    let i = found ?? u.mem.casts.len()
+    if found is .None { u.mem.casts.push(Cast { id, how, shows: Ease.rest(0.0).turned(1.0, how.pace, now), grows: Ease.rest(how.scale).turned(1.0, how.pace, now), down: Ease.rest(how.under).turned(0.0, how.pace, now), beat }) }
+    if u.mem.casts[i].leaves {
+        let pace = Pace { wait: 0.0, ..how.pace }
+        u.mem.casts[i].leaves = false
+        u.mem.casts[i].chosen = ui.Id.none()
+        u.mem.casts[i].shows = u.mem.casts[i].shows.turned(1.0, pace, now)
+        u.mem.casts[i].grows = u.mem.casts[i].grows.turned(1.0, pace, now)
+        u.mem.casts[i].down = u.mem.casts[i].down.turned(0.0, pace, now)
+    }
+    u.mem.casts[i].how = how
+    u.mem.casts[i].beat = beat
+    if !u.mem.casts[i].goes(now) { return 1.0 }
+    u.frame.easing = true
+    UNSEEN
+}
+
+fn Cast.goes(c: Cast, now: u64) -> bool { c.shows.goes(now) || c.grows.goes(now) || c.down.goes(now) }
+
+/// How much of the dark behind a dialog is there.
+fn Ui.dark_of<M: std.Storable + std.Clone>(u: Ui<M>, id: ui.Id) -> f32 {
+    if u.snaps() { return 1.0 }
+    for c in u.mem.casts { if c.id == id && c.beat == u.mem.beat { return c.shows.at(u.mem.at_ns) } }
+    1.0
+}
+
+/// Draws the casts of the layers that this frame no longer has: at the end of the window's drawing, and those of toasts with the
+/// toasts.
+fn Ui.draw_leaving<M: std.Storable + std.Clone>(mut u: Ui<M>, toasts: bool) {
+    if u.snaps() || u.mem.casts.len() == 0 { return }
+    let (now, beat) = (u.mem.at_ns, u.mem.beat)
+    let i: u64 = 0
+    while i < u.mem.casts.len() {
+        if u.mem.casts[i].how.toast != toasts || u.mem.casts[i].beat == beat { i += 1; continue }
+        if !u.mem.casts[i].leaves {
+            if u.mem.casts[i].how.menu && since(u.mem.let_go_ns, now) < JUST_NOW_MS { u.mem.casts[i].chosen = u.mem.let_go }
+            let blinks = !u.mem.casts[i].chosen.is_none()
+            u.mem.casts[i].leaves = true
+            u.mem.casts[i].since = now
+            u.mem.casts[i].shows = u.mem.casts[i].shows.turned(0.0, Pace { wait: if blinks { BLINK_WAIT } else { 0.0 }, ..OUT }, now)
+            u.mem.casts[i].grows = Ease.rest(u.mem.casts[i].grows.at(now))
+            u.mem.casts[i].down = Ease.rest(u.mem.casts[i].down.at(now))
+        }
+        if u.mem.casts[i].pieces.len() == 0 || !u.mem.casts[i].shows.goes(now) { let _ = u.mem.casts.try_remove(i); continue }
+        u.frame.easing = true
+        u.draw_cast(i)
+        i += 1
+    }
+}
+
+/// The opacity that in the renderer's linear light covers what is under a dark box as much as `a` does in a browser, and the one
+/// that shows what is lighter than its ground as much.
+fn covering(a: f32) -> f32 { 1.0 - std.f32.pow(1.0 - a, 2.2) }
+fn showing(a: f32) -> f32 { std.f32.pow(a, 1.8) }
+
+/// Draws one cast where its layer is on its way.
+fn Ui.draw_cast<M: std.Storable + std.Clone>(mut u: Ui<M>, i: u64) {
+    let now = u.mem.at_ns
+    let all = std.mem.take(mut u.mem.casts)
+    let c = all[i]
+    let shows = c.shows.at(now)
+    let (w, h) = (std.num.max<f32>(1.0, u.mem.w), std.num.max<f32>(1.0, u.mem.h))
+    let gone = c.leaves
+    let over = u.v.open_stack("cast-${c.id.bits}", ui.Box { w: .Fill, h: .Fill, style: u.v.style(ui.Style { overlay: gone || c.how.toast, blocks_input: false, bg: if gone && c.how.scrim > 0.0 { .Some(black(c.how.scrim * shows).through(0.2).color()) } else { Option<ui.Color>.None } }) })
+    if shows > 0.0 {
+        let down = c.down.at(now)
+        let (first, second) = u.open_place("all", Spot { x: 0.0, y: down, w, h })
+        let g = u.v.open_stack("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: u.v.style(ui.Style { scale: c.grows.at(now), anchor_x: c.how.from.0 / w, anchor_y: c.how.from.1 / h }) })
+        let blink: Option<Ink> = if c.chosen.is_none() || !gone { .None } else { .Some(if since(c.since, now) < BLINK_MS * 0.5 { CLEAR } else { white(0.14) }) }
+        for k in 0..c.pieces.len() { u.draw_piece(c.pieces[k], k, if k == 0 { covering(shows) } else { showing(shows) }, if blink is .Some(_) && c.pieces[k].id.child("hit") == c.chosen { blink } else { .None }) }
+        u.v.end(move g)
+        u.shut_place(move first, move second)
+    }
+    u.v.end(move over)
+    u.v.decorative()
+    u.mem.casts = move all
+}
+
+fn Ui.draw_piece<M: std.Storable + std.Clone>(mut u: Ui<M>, p: Piece, k: u64, shows: f32, fill: Option<Ink>) {
+    let whole = p.clip.w <= 0.0 || p.clip.x <= p.at.x && p.clip.y <= p.at.y && p.clip.x + p.clip.w >= p.at.x + p.at.w && p.clip.y + p.clip.h >= p.at.y + p.at.h
+    let own = Spot { x: p.at.x, y: p.at.y, w: p.at.w, h: p.at.h }
+    let st = p.style
+    st.opacity = st.opacity * shows
+    if fill is .Some(ink) { st.bg = .Some(ink.over(Ink { rgb: 0x242429 }).color()) }
+    if whole {
+        let (a, b) = u.open_place("p$k", own)
+        u.draw_node(p, st)
+        u.shut_place(move a, move b)
+        return
+    }
+    let (a, b) = u.open_place("p$k", Spot { x: p.clip.x, y: p.clip.y, w: p.clip.w, h: p.clip.h })
+    let r = p.clip_radii
+    let g = u.v.open_stack("clip", ui.Box { w: .Fixed { pt: p.clip.w }, h: .Fixed { pt: p.clip.h }, style: u.v.style(ui.Style { clip_children: true, radii: .Some(ui.CornerRadii { tl: r[0], tr: r[1], br: r[2], bl: r[3] }) }) })
+    let (c, d) = u.open_place("in", Spot { x: own.x - p.clip.x, y: own.y - p.clip.y, w: own.w, h: own.h })
+    u.draw_node(p, st)
+    u.shut_place(move c, move d)
+    u.v.end(move g)
+    u.shut_place(move a, move b)
+}
+
+/// Whether it is a box with a light along its top (`Ui.shine`), three plates over each other. The lower ones would shine through
+/// while it fades, so a cast has only their rims.
+fn Piece.has_plates(p: Piece) -> bool { p.paints.len() > 1 && seen_in(p.style.bg) && p.paints[0].at.y == 1.0 && p.paints[1].at.y == 1.0 && p.paints[1].at.x == 1.0 && p.paints[0].border_w == 0.0 }
+
+fn Ui.draw_node<M: std.Storable + std.Clone>(mut u: Ui<M>, p: Piece, given: ui.Style) {
+    let st = given
+    let size = ui.Size { w: p.at.w, h: p.at.h }
+    if p.image is .Some(id) { u.v.image_styled("n", size, id, u.v.style(st)); u.v.decorative(); return }
+    if p.text is .Some(text) { u.v.text_box("n", text, .Fixed { pt: size.w }, .Fixed { pt: size.h }, u.v.style(st)); u.v.decorative(); return }
+    let plates = p.has_plates()
+    if plates { st.border = st.bg; st.border_w = 1.0; st.bg = .Some(ui.Color.clear()) }
+    let g = u.v.open_stack("n", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: u.v.style(st) })
+    for i in 0..p.paints.len() { let m = p.paints[i]; let _ = u.v.paint_rect(if plates && i == 0 { ui.PaintRect { fill: ui.Color.clear(), border_w: 1.0, border_color: m.fill, ..m } } else { m }) }
+    for t in p.tris { u.v.tri(t) }
+    let node = (u.v.decl.len() - 1).to_u32()
+    for (at, text) in p.words {
+        let from = u.v.decl.bytes.len()
+        std.buf.push_str(mut u.v.decl.bytes.items, text)
+        u.v.decl.paint_texts.push(ui.engine.PaintTextAt { node, byte_off: from.to_u32(), ..at })
+    }
+    if p.strokes.len() > 0 {
+        let (lines, from) = ui.canvas_begin(mut u.v, "lines", size)
+        for s in p.strokes { u.v.decl.strokes.push(s); u.v.decl.canvas_clip.push(ui.Rect.zero()); u.v.decl.drift.push(.Still) }
+        u.v.decl.canvases.push(ui.canvas.Rec { node: lines, from, to: u.v.decl.strokes.len().to_u32(), live: true })
+    }
+    u.v.end(move g)
+}
+
+/// Keeps what the frame that was just drawn shows of each layer, for its cast in the next one. `toasts`: whether they are
+/// others than in the frame before, so that those that stay slide to their new places, or None in a window that shows none.
+fn Memory.take_casts<M>(mut m: Memory, scene: ui.Scene<Act<M>>, toasts: Option<bool>, now: u64) {
+    if toasts is .None { m.casts.retain { c => !c.how.toast } }
+    let moved = toasts ?? false
+    for i in 0..m.casts.len() {
+        if m.casts[i].beat != m.beat { continue }
+        let .Some(root) = scene.slab.v.decl.find(m.casts[i].id) else { continue }
+        let at = scene.slab.shown.presented[root.to_u64()]
+        let old = m.casts[i].at
+        if m.casts[i].how.toast && moved && old.h > 0.0 && std.f32.abs(old.y - at.y) > 0.25 {
+            m.casts[i].down = Ease.rest(old.y + m.casts[i].down.at(now) - at.y).turned(0.0, TOAST_MOVES, now)
+        }
+        m.casts[i].at = at
+        m.casts[i].pieces = pieces_of(scene.slab.v.decl, scene.slab.shown, root.to_u64())
+    }
+}
+
+/// What is drawn of a node of a frame and of all in it.
+priv fn pieces_of(d: ui.engine.Decl, s: ui.engine.Shown, root: u64) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let end = d.end[root].to_u64()
+    let whole = std.num.max<f32>(s.alpha[root], 1.0e-9)
+    let (paint, word, line, image) = (first_of(d.paints.len(), root, { k => d.paints[k].node }), first_of(d.paint_texts.len(), root, { k => d.paint_texts[k].node }), first_of(d.canvases.len(), root, { k => d.canvases[k].node }), first_of(d.images.len(), root, { k => d.images[k].node }))
+    let tris: Vec<ui.engine.TriAt> = []
+    for t in d.tris { if t.node.to_u64() >= root && t.node.to_u64() < end { tris.push(t) } }
+    for i in root..end {
+        let alpha = std.num.min<f32>(1.0, s.alpha[i] / whole)
+        let p = Piece { id: d.id[i], at: s.presented[i], clip: ui.Rect.zero(), clip_radii: [0.0, 0.0, 0.0, 0.0], style: ui.Style {} }
+        while paint < d.paints.len() && d.paints[paint].node.to_u64() == i { p.paints.push(d.paints[paint].mark); paint += 1 }
+        while word < d.paint_texts.len() && d.paint_texts[word].node.to_u64() == i { let t = d.paint_texts[word]; p.words.push((t, bytes_of(d, t.byte_off, t.byte_len))); word += 1 }
+        while line < d.canvases.len() && d.canvases[line].node.to_u64() == i { for k in d.canvases[line].from.to_u64()..d.canvases[line].to.to_u64() { p.strokes.push(d.strokes[k]) }; line += 1 }
+        for t in tris { if t.node.to_u64() == i { p.tris.push(t.tri) } }
+        while image < d.images.len() && d.images[image].node.to_u64() == i { p.image = .Some(d.images[image].image); image += 1 }
+        if alpha <= 0.0 || p.at.w <= 0.0 && p.at.h <= 0.0 { continue }
+        let st = d.style_of(i)
+        if d.kind[i] is .Text && d.text_len[i] > 0 { p.text = .Some(bytes_of(d, d.text_at[i], d.text_len[i])) }
+        let surface = seen_in(st.bg) || st.border_w > 0.0 && seen_in(st.border) || st.shadow_alpha > 0.0 || st.gradient is .Some(_)
+        if !surface && p.text is .None && p.image is .None && p.paints.len() == 0 && p.words.len() == 0 && p.strokes.len() == 0 && p.tris.len() == 0 { continue }
+        let clip = s.clip[i]
+        if !ui.engine.is_no_clip(clip) {
+            if clip.w <= 0.0 || clip.h <= 0.0 || clip.x >= p.at.x + p.at.w || clip.y >= p.at.y + p.at.h || clip.x + clip.w <= p.at.x || clip.y + clip.h <= p.at.y { continue }
+            p.clip = clip
+            p.clip_radii = s.clip_radii[i]
+        }
+        p.style = ui.Style { opacity: alpha, scale: 1.0, overlay: false, clip_children: false, fade_enter: false, fade_exit: false, pad: ui.Insets.zero(), focus_for: ui.NO_KEY, ..st }
+        out.push(move p)
+    }
+    out
+}
+
+priv fn seen_in(c: Option<ui.Color>) -> bool { if c is .Some(ink) { ink.a > 0.0 } else { false } }
+
+/// The first of `n` things in the order of their nodes that belongs to `node` or one after it.
+@inline
+priv fn first_of(n: u64, node: u64, of: |u64| -> u32) -> u64 {
+    let (low, high): (u64, u64) = (0, n)
+    while low < high { let mid = (low + high) / 2; if of(mid).to_u64() < node { low = mid + 1 } else { high = mid } }
+    low
+}
+
+priv fn bytes_of(d: ui.engine.Decl, at: u32, n: u32) -> str {
+    let from = at.to_u64()
+    std.text.from_utf8_lossy(d.bytes.view_of()[from..from + n.to_u64()])
+}

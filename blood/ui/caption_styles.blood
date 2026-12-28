@@ -70,7 +70,7 @@ pub fn tile(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, shows: n
         u.tile(key, name, on, w, move msg, nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(ratio), off, tip, keys: move keys, centred: true, look, left }) { mut u => nz.ui.tiles.picture(e, mut u, key, shows, w - 2.0, u.plays()) }
         if own && lock is .None {
             let menu = u.context()
-            if over { if u.more_dot("more-$name", w - 24.0, 24.0) { menu = true } }
+            if u.more_dot("more-$name", w - 24.0, 24.0, over) { menu = true }
             if menu { u.menu("$name style", [nz.ui.kit.item<nz.ui.Msg>("Rename", me(.Name { from: .Some(name.clone()) }), keys: "F2"), nz.ui.kit.item<nz.ui.Msg>("Delete", me(.Delete { name: name.clone() }), danger: true)]) }
         }
     }

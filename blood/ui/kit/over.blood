@@ -243,7 +243,7 @@ pub fn Ui.on_control<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.on_s
 
 /// The circle that turns while something works: lucide's loader.
 pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink = ACCENT) {
-    let turn = if u.mem.still { 0.0 } else { (u.v.now_ns % 1_000_000_000).to_f32() / 1_000_000_000.0 }
+    let turn = if u.mem.still { 0.0 } else { (u.mem.at_ns % 1_000_000_000).to_f32() / 1_000_000_000.0 }
     let c = u.paint_ink(ink)
     let ix = u.place().count
     u.places[u.places.len() - 1].count = ix + 1
@@ -255,16 +255,24 @@ pub fn Ui.spinner<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, ink: Ink
 
 /// A light that passes over a black box while what belongs there is on its way.
 pub fn Ui.shimmer<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, alpha: f32) {
+    u.light(w, h, alpha, STAGE)
+}
+
+/// A band of light 400 px wide on its way over a box of `w` by `h`, dark at its ends: `skeleton`. With less motion it stands still.
+fn Ui.light<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, alpha: f32, under: Ink) {
+    if u.v.is_probe { return }
     let round: u64 = 1_400_000_000
-    let from: f32 = if u.mem.still { 0.0 } else { (u.v.now_ns % round).to_f32() / round.to_f32() * 400.0 - 200.0 }
-    let step: f32 = 8.0
-    for i in 0u64..50 {
-        let x = from + i.to_f32() * step
-        let (a, b) = (std.num.max<f32>(0.0, x), std.num.min<f32>(w, x + step))
-        let light = 1.0 - std.f32.abs((i.to_f32() + 0.5) * step - 200.0) / 200.0
-        if b > a { u.tint(a, 0.0, b - a, h, Ink { rgb: 0x2e2e33, a: light }.over(Ink { rgb: 0x232326 }).fade(alpha).over(STAGE)) }
+    let from: f32 = if u.mem.still { 0.0 } else { (u.mem.at_ns % round).to_f32() / round.to_f32() * 400.0 - 200.0 }
+    let (dark, lit) = (Ink { rgb: 0x232326 }, Ink { rgb: 0x2e2e33 })
+    for (start, a, b) in [(from, dark, lit), (from + 200.0, lit, dark)] {
+        let (x0, x1) = (std.num.max<f32>(0.0, start), std.num.min<f32>(w, start + 200.0))
+        if x1 <= x0 { continue }
+        let at_x: (f32, f32) = ((x0 - start) / 200.0, (x1 - start) / 200.0)
+        let (c0, c1) = (u.shown(b.fade(at_x.0).over(a).fade(alpha).over(under), under).color(), u.shown(b.fade(at_x.1).over(a).fade(alpha).over(under), under).color())
+        u.v.tri(ui.engine.tri_inst(x0, 0.0, x1, 0.0, x1, h, c0, c1, c1, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_CA | ui.engine.TRI_SHARP_BC))
+        u.v.tri(ui.engine.tri_inst(x0, 0.0, x1, h, x0, h, c0, c1, c0, 1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA))
     }
-    if !u.v.is_probe && !u.mem.still { u.frame.moving = true }
+    if !u.mem.still { u.frame.moving = true }
 }
 
 /// Names the open container for a screen reader, for a drawing without words.
@@ -375,9 +383,19 @@ pub fn Ui.slid<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, v
     u.shut_control(move g, move inner)
 }
 
-/// A picture held under a name behind what the open stack holds: call it first.
-pub fn Ui.behind<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, name: str) {
+/// How much of a picture shows: one that came after its place was drawn fades in, one that was there before its place shows at
+/// once.
+fn Ui.comes_in<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) -> f32 {
+    if u.mem.came.is_empty() || u.snaps() { return 1.0 }
+    let .Some(at) = u.mem.came.lookup(name) else { return 1.0 }
+    let part = PICTURE_IN.part(since(at, u.mem.at_ns))
+    if part < 1.0 { u.frame.easing = true }
+    showing(part)
+}
+
+/// A picture held under a name behind what the open stack holds, as much of it as `shows` says: call it first.
+pub fn Ui.behind<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, name: str, shows: f32 = 1.0) {
     let .Some(id) = u.mem.pictures.lookup(name) else { return }
-    u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { fade_enter: true }))
+    u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: shows }))
     u.v.decorative()
 }

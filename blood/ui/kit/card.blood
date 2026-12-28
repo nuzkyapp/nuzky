@@ -35,14 +35,12 @@ pub fn Ui.progress_over<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, nam
     let known = value > 0.0
     let id = u.child_id(key)
     u.stack(key, w: .Px(w), h: .Px(h), radius: ROUND, clip: true, glass: true, fill: white(0.2)) { mut u =>
-        if known { u.shape("done", w: .Px(w * std.num.min<f64>(std.num.max<f64>(0.02, value), 1.0).to_f32()), h: .Px(h), radius: ROUND, fill: white(1.0)) }
+        if known { let share = u.filled(value); u.shape("done", w: .Px(w * share), h: .Px(h), radius: ROUND, fill: white(1.0)) }
+        else if u.mem.still { u.striped(w, h) }
         else {
-            let part = (u.v.now_ns % 1_200_000_000).to_f32() / 1_200_000_000.0
-            let eased = part * part * (3.0 - 2.0 * part)
-            let x = (eased * 4.0 - 1.0) * w / 3.0
+            let x = (u.sweep() * 4.0 - 1.0) * w / 3.0
             let (from, to) = (std.num.max<f32>(x, 0.0), std.num.min<f32>(x + w / 3.0, w))
             if to > from { u.at("runs", from, 0.0) { mut u => u.shape("run", w: .Px(to - from), h: .Px(h), radius: ROUND, fill: white(1.0)) } }
-            u.keep_moving()
         }
     }
     let percent = if known { "${std.f64.round(value * 100.0).to_i64()}%" } else { "working" }

@@ -1,0 +1,156 @@
+/// Films of what moves in the kit, a picture for each step: `gallery <folder> motion`.
+namespace nz.ui_gallery.motion
+
+enum Msg { Nothing, Tab { id: str }, Keep, Open { what: str }, Close, Say { text: str }, Take, Further }
+
+struct App { tab: str = "Video", keep: bool = false, open: str = "", done: f64 = 0.2, log: str = "" }
+
+const STEPS: [u64; 12] = [0, 16, 33, 50, 67, 83, 100, 133, 167, 200, 250, 300]
+
+fn update(mut s: App, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
+    match move m {
+        .Nothing => {}
+        .Tab { id } => s.tab = move id
+        .Keep => s.keep = !s.keep
+        .Open { what } => s.open = move what
+        .Close => s.open = ""
+        .Say { text } => c.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Success, action: .Some(("Undo", .Nothing)) })
+        .Take => s.log = "taken"
+        .Further => s.done = 0.8
+    }
+}
+
+fn opts(names: Vec<str>) -> Vec<nz.ui.kit.Opt> { names.map { n => nz.ui.kit.opt(n, n) } }
+
+fn draw(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    u.stack("page", w: .Fill, h: .Fill, fill: nz.ui.kit.PANEL) { mut u =>
+        u.at("a", 16.0, 16.0) { mut u => u.col("tabs-at", w: .Px(292.0)) { mut u => u.segments("tabs", "Inspector", s.tab, opts(["Video", "Audio", "Speed", "Color"]), nz.ui.kit.SegmentSpec { track: .Tabs }) { t => .Tab { id: t.clone() } } } }
+        u.at("b", 16.0, 64.0) { mut u => u.row("bar", gap: 12.0, align: .Center) { mut u =>
+            u.button("primary", "Export", .Nothing, look: .Primary, pill: true)
+            u.button("ghost", "Cancel", .Nothing, look: .Ghost)
+            u.icon_button("icon", "Split at playhead (S)", nz.ui.icons.SCISSORS, .Nothing)
+            u.chip("chip", "Whoosh", s.keep, .Keep)
+            u.toggle("keep", "Keep pitch", s.keep, .Keep)
+        } }
+        u.at("c", 16.0, 112.0) { mut u => u.col("progress-at", w: .Px(292.0), gap: 12.0) { mut u => u.progress("known", "Export", s.done); u.progress("unknown", "Import", 0.0) } }
+        u.at("d", 16.0, 152.0) { mut u => u.picture("picture", "still", 104.0, 60.0) }
+        u.at("e", 136.0, 152.0) { mut u => u.col("wait", w: .Px(172.0), gap: 8.0) { mut u => u.skeleton("one", .Px(120.0), .Px(14.0), 4.0); u.skeleton("two", .Px(172.0), .Px(12.0), 4.0) } }
+        u.at("f", 136.0, 196.0) { mut u => u.spinner(16.0) }
+        u.at("g", 16.0, 228.0) { mut u => if u.opener("more", "More") { u.menu("More", [
+            nz.ui.kit.item<Msg>("Split at playhead", .Take, icon: .Some(nz.ui.icons.SCISSORS), keys: "S"),
+            nz.ui.kit.item<Msg>("Duplicate", .Take, icon: .Some(nz.ui.icons.COPY), keys: "Ctrl+D"),
+            nz.ui.kit.line<Msg>(),
+            nz.ui.kit.submenu<Msg>("Turn", [nz.ui.kit.item<Msg>("Rotate 90°", .Take), nz.ui.kit.item<Msg>("Flip", .Take)]),
+            nz.ui.kit.item<Msg>("Delete", .Take, icon: .Some(nz.ui.icons.TRASH_2), danger: true),
+        ]) } }
+        u.at("h", 96.0, 228.0) { mut u => u.button("speed", "Speed", .Open { what: "speed" }) }
+    }
+    u.toasts(16.0, 16.0)
+    if s.open == "speed" {
+        u.popover("speed-box", "Speed", "speed", .Close, nz.ui.kit.PopoverSpec { w: 260.0 }) { mut u =>
+            u.label("Speed", weight: .Semibold, heading: true)
+            u.slider("rate", "Rate", 40.0, nz.ui.kit.Range { min: 0.0, max: 100.0 }, nz.ui.kit.RowSpec {}) { _v => .Nothing }
+        }
+    }
+    if s.open == "dialog" {
+        u.dialog("dialog", "Go back to Nuzky 1.7", .Some(.Close), nz.ui.kit.DialogSpec { w: 400.0 }) { mut u =>
+            u.label("Go back to Nuzky 1.7", size: 17.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+            u.shape("", h: .Px(12.0))
+            u.label("Your project is saved. Going back keeps your projects, your settings and the models you downloaded, and takes away what this version made alone.", ink: nz.ui.kit.MUTED, fit: .Wrap)
+            u.shape("", h: .Px(12.0))
+            u.checkbox("sure", "Keep a copy of this version", true, .Nothing)
+            u.scroll("list", nz.ui.kit.Lay { w: .Fill, h: .Px(70.0), gap: 4.0 }, true) { mut u => for i in 0..8u64 { u.button("row-$i", "Version 1.$i", .Nothing) } }
+            u.footer() { mut u =>
+                u.button("cancel", "Cancel", .Close, pill: true)
+                u.button("go", "Go back", .Take, pill: true, look: .Primary)
+            }
+        }
+    }
+}
+
+fn plain(w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..h { for x in 0..w { out.push((60 + 180 * x / w).to_u8()); out.push((80 + 120 * y / h).to_u8()); out.push(200u8); out.push(255u8) } }
+    out
+}
+
+struct Film { d: nz.ui.driver.Driver<App, Msg>, folder: str }
+
+/// A picture at each step after `starts` was done, and one more once nothing moves.
+fn Film.take(mut f: Film, name: str) needs { ui.WindowHost, std.sys.Stdio } {
+    let at: u64 = 0
+    for ms in STEPS {
+        if ms > at { f.d.pass(ms - at); at = ms }
+        let _ = f.d.shot("${f.folder}/$name.${ms + 1000}.png")
+    }
+}
+
+/// Films every movement of the kit into a folder.
+pub fn films(folder: str) needs { ui.WindowHost, nz.sys.Fonts, std.sys.Clock, std.sys.Stdio, nz.sys.Sys } fails { nz.ui.driver.Missing } {
+    let f = Film { d: nz.ui.driver.open<App, Msg>(720.0, 440.0, App {}, draw, update), folder: folder.clone() }
+    f.d.motion = true
+    f.d.move_to(700.0, 20.0)
+    f.d.hold_time()
+    f.d.pass(1000)
+    f.take("wait")
+    let _ = f.d.stage.picture(.Main, "still", plain(208, 120), 208, 120)
+    f.d.redraw()
+    f.take("picture")
+    f.d.send(.Further)
+    f.take("progress")
+    f.d.hover("ghost")?
+    f.take("hover-in")
+    f.d.move_to(700.0, 20.0)
+    f.d.settle()
+    f.take("hover-out")
+    f.d.send(.Tab { id: "Speed" })
+    f.take("segments")
+    f.d.send(.Tab { id: "Audio" })
+    f.d.pass(90)
+    f.d.send(.Tab { id: "Color" })
+    f.take("segments-turned")
+    f.d.send(.Keep)
+    f.take("switch")
+    f.d.click("more")?
+    f.take("menu-in")
+    f.d.hover("menu-1")?
+    f.d.pass(400)
+    f.d.click("menu-1")?
+    f.d.move_to(700.0, 20.0)
+    f.d.settle()
+    f.take("menu-chosen")
+    f.d.click("more")?
+    f.d.pass(400)
+    f.d.key("Esc")
+    f.take("menu-out")
+    f.d.click("speed")?
+    f.take("popover-in")
+    f.d.key("Esc")
+    f.take("popover-out")
+    f.d.move_to(700.0, 20.0)
+    f.d.pass(400)
+    f.d.send(.Open { what: "dialog" })
+    f.take("dialog-in")
+    f.d.key("Esc")
+    f.take("dialog-out")
+    f.d.send(.Open { what: "dialog" })
+    f.d.pass(60)
+    f.d.send(.Close)
+    f.d.pass(40)
+    f.d.send(.Open { what: "dialog" })
+    f.take("dialog-turned")
+    f.d.send(.Close)
+    f.d.pass(400)
+    f.d.send(.Say { text: "Split into 2 clips" })
+    f.take("toast-in")
+    f.d.send(.Say { text: "Captions made for the whole timeline in Czech" })
+    f.take("toast-second")
+    f.d.click("dismiss")?
+    f.d.move_to(700.0, 20.0)
+    f.d.settle()
+    f.take("toast-out")
+    f.d.hover("icon")?
+    f.d.pass(650)
+    f.take("tooltip")
+    f.d.close()
+}

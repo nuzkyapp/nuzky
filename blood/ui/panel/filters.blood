@@ -171,7 +171,7 @@ priv fn luts(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, cols: u
                     nz.ui.luts.tile(mut u, "look", t.asset_id, nz.ui.luts.Tile { before: nz.ui.luts.Look { log: t.log }, after: .Some(nz.ui.luts.Look { log: t.log, lut: .Some(l.id.clone()) }) }, w - 2.0, picture_h(w))
                 }
                 let menu = lock is .None && u.context()
-                if lock is .None && over { if u.more_dot("more-${l.id}", w - 24.0, w * 0.75 - 24.0) { menu = true } }
+                if u.more_dot("more-${l.id}", w - 24.0, w * 0.75 - 24.0, lock is .None && over) { menu = true }
                 if menu { u.menu("${l.name} LUT", [nz.ui.kit.item<nz.ui.Msg>("Move to ${nz.ui.system.trash()}", nz.ui.luts.me(.Remove { id: l.id.clone(), name: l.name.clone() }), danger: true)]) }
             }
         }
