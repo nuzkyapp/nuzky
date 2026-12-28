@@ -36,6 +36,10 @@ mkdir -p "$resources/bin" "$resources/fonts" "$resources/licenses"
 install -m 755 packaging/command/nuzky "$resources/bin/nuzky"
 cp "assets/fonts/inter/Inter[opsz,wght].ttf" "$resources/fonts/Inter.ttf"
 cp assets/fonts/geistmono/GeistMono-Variable.woff2 "$resources/fonts/GeistMono.woff2"
+node -p "require('./assets/fonts/manifest.json').filter((f) => f.family !== 'Inter').map((f) => f.file).join('\n')" | while read -r file; do
+  mkdir -p "$resources/fonts/texts/$(dirname "$file")"
+  cp "assets/fonts/$file" "$resources/fonts/texts/$file"
+done
 cp blood/ui/fonts/lucide.woff2 "$resources/fonts/lucide.woff2"
 cp src-tauri/icons/icon.icns "$resources/Nuzky.icns"
 cp LICENSE "$resources/licenses/Nuzky.txt"
