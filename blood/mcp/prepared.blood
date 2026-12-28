@@ -41,7 +41,7 @@ fn Backend.apply_prepared_call(b: Backend, p: Prepared) -> nz.session.EditResult
 fn Backend.is_stopped(b: Backend, run_id: str) -> bool { b.is_closed() || (try b.host.session.check_run(run_id)).is_err() }
 
 /// `path` as an agent gives it, from the project's folder.
-fn Backend.resolve(b: Backend, path: str) -> str { join(b.project_dir, path) }
+fn Backend.resolve(b: Backend, path: str) -> str { if path.is_empty() { "${b.project_dir}/" } else { join(b.project_dir, path) } }
 
 fn ensure_file(path: str) needs { nz.sys.Vars, std.sys.Fs, std.sys.Process, nz.agent.Kept } fails { nz.model.Error } {
     if is_file(path) { return }

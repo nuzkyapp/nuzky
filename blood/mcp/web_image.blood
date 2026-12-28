@@ -266,7 +266,7 @@ priv fn png_of(svg: [u8]) -> Vec<u8> needs { nz.foreign.Native } fails { nz.mode
     let opened = try nz.foreign.svg.Svg.open(svg)
     let picture = match move opened {
         .Ok(picture) => move picture
-        .Err(e) => fail if e.message.starts_with(NOT_XML) || !has_text(text) { undrawable() } else { lettered() }
+        .Err(e) => fail if is_no_xml(e.message) || !has_text(text) { undrawable() } else { lettered() }
     }
     defer nz.foreign.svg.Svg.close(move picture)
     // The library draws no text, so its letters would quietly be missing.
@@ -283,7 +283,7 @@ priv fn png_of(svg: [u8]) -> Vec<u8> needs { nz.foreign.Native } fails { nz.mode
     drawn.png()?
 }
 
-/// How the library says that a text is no XML at all.
-priv const NOT_XML: str = "SVG data parsing failed"
+/// Whether the library says that a text is no XML at all, not only that its root is no SVG.
+priv fn is_no_xml(why: str) -> bool { why.starts_with("SVG data parsing failed") && !why.contains("does not have a root node") }
 
 priv fn lettered() -> nz.model.Error { nz.mcp.failed("NOT_A_PICTURE: this SVG has text, which Nuzky cannot draw. $FIND_PNG") }
