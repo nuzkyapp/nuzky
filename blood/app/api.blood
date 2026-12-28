@@ -523,7 +523,7 @@ namespace nz.app.api
     ShowPluginFolder { id: Option<str> }
     GalleryPlugins { refresh: bool }
     GalleryPreview { id: str, look: str }
-    InstallGalleryPlugin { id: str, key: str, replacing: Option<nz.app.awaited.GalleryPluginState> }
+    InstallGalleryPlugin { id: str, key: str, replacing: Option<nz.mcp.plugin_gallery.State> }
     CancelGalleryInstall
     ListLuts
     ImportLut { path: str }
@@ -775,9 +775,9 @@ namespace nz.app.api
     EffectIssues(Vec<nz.engine.plugin_effects.EffectIssue>)
     PreviewPlugin(nz.serde.Value)
     RunPlugin(nz.serde.Value)
-    GalleryPlugins(Vec<nz.app.awaited.GalleryEntry>)
+    GalleryPlugins(Vec<nz.mcp.plugin_gallery.Entry>)
     GalleryPreview(Picture)
-    InstallGalleryPlugin(Vec<nz.app.awaited.GalleryEntry>)
+    InstallGalleryPlugin(Vec<nz.mcp.plugin_gallery.Entry>)
     ListLuts(Vec<nz.app.luts.LutInfo>)
     ImportLut(nz.app.luts.LutInfo)
     ColorPreviews(Option<Vec<Option<Picture>>>)

@@ -79,8 +79,7 @@ fn exported(job: nz.app.api.JobEvent) -> Option<str> {
 ///
 /// priv fn run(move t: Task<Given>) needs { Around } {
 ///     let Task { app, given, memories } = move t
-///     let Memories { rest, vision } = move memories
-///     let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+///     let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
 ///     provide {
 ///         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
 ///         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
@@ -89,9 +88,9 @@ fn exported(job: nz.app.api.JobEvent) -> Option<str> {
 /// ```
 ///
 /// Around it goes `nz.app.jobs.catching` with an `App.witness`, as `reads` below, so that a bug ends the job and not in silence.
-pub linear struct Task<A> { pub app: App, pub given: A, memories: Memories }
+pub linear struct Task<A> { pub app: App, pub given: A, memories: nz.mcp.Memories }
 
-pub fn Task.of<A: std.Portable>(a: App, move given: A) -> Task<A> needs { Remembering } { Task<A> { app: a.share(), given: move given, memories: Memories.take() } }
+pub fn Task.of<A: std.Portable>(a: App, move given: A) -> Task<A> needs { Remembering } { Task<A> { app: a.share(), given: move given, memories: nz.mcp.Memories.take() } }
 
 priv struct Reads { asset: nz.model.Asset, path: str, id: str }
 
@@ -111,7 +110,7 @@ pub fn App.prepare_media(a: App, project: nz.model.Project) needs { Working } {
                 let Decoding { task, stop } = move arg
                 let Task { app, memories, .. } = move task
                 std.sync.Shared.release_atomic(move stop)
-                Memories.release(move memories)
+                nz.mcp.Memories.release(move memories)
                 App.release(move app)
                 a.jobs.unregister(id)
                 std.Log.warn("Cannot prepare sound: ${error.kind}")
@@ -151,8 +150,7 @@ priv fn reads(move d: Decoding) needs { Around } {
 priv fn read_sound(move d: Decoding) needs { Around } {
     let Decoding { task, stop } = move d
     let Task { app, given: sound, memories } = move task
-    let Memories { rest, vision } = move memories
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),

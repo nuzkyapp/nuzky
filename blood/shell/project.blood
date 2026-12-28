@@ -207,11 +207,11 @@ fn shape(project: nz.model.Project) -> nz.app.api.PreviewProject {
     .{ duration_us: project.duration_us(), width: project.canvas.width, height: project.canvas.height }
 }
 
-priv linear struct Pump { app: App, events: std.sync.Channel<nz.session.SessionEvent>, stopped: std.sync.Shared<std.sync.Atomic<bool>>, epoch: str, memories: Memories }
+priv linear struct Pump { app: App, events: std.sync.Channel<nz.session.SessionEvent>, stopped: std.sync.Shared<std.sync.Atomic<bool>>, epoch: str, memories: nz.mcp.Memories }
 
 /// Carries the events of the open project to the window until the project is let go.
 fn App.start_pump(a: App, move events: std.sync.Channel<nz.session.SessionEvent>, move stopped: std.sync.Shared<std.sync.Atomic<bool>>, epoch: str) needs { Working } {
-    let pump = Pump { app: a.share(), events: move events, stopped: move stopped, epoch: epoch.clone(), memories: Memories.take() }
+    let pump = Pump { app: a.share(), events: move events, stopped: move stopped, epoch: epoch.clone(), memories: nz.mcp.Memories.take() }
     match move std.sys.Thread.spawn(move pump, .{ name: .Some("session-events") }, { move p => pumps(move p) }) {
         .Ok(thread) => a.leave(move thread)
         .Err(e) => {
@@ -233,14 +233,13 @@ priv fn Pump.release(move p: Pump) needs { Working } {
     let Pump { app, events, stopped, memories, .. } = move p
     std.sync.Channel.release(move events)
     std.sync.Shared.release_atomic(move stopped)
-    Memories.release(move memories)
+    nz.mcp.Memories.release(move memories)
     App.release(move app)
 }
 
 priv fn pumps(move p: Pump) needs { Around } {
     let Pump { app, events, stopped, epoch, memories } = move p
-    let Memories { rest, vision } = move memories
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),

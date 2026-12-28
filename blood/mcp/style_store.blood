@@ -483,6 +483,6 @@ priv fn write_whole(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Random }
 }
 
 priv fn write_style(path: str, text: Option<str>) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
-    if text is .Some(text) { return write_whole(path, text)? }
+    if text is .Some(whole) { return write_whole(path, whole)? }
     if (try nz.session.files.remove_file(path)) is .Err(e) && !(e.kind is .NotFound) { fail nz.mcp.io(e).context("Removing EDIT.md") }
 }
