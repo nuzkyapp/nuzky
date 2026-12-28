@@ -1,4 +1,4 @@
-/// Cuts on the beat of a song: so far only what an agent asks for.
+/// Cutting the main track to the beat of a song (`cut_to_beats`): what an agent asks for.
 namespace nz.mcp.beats
 
 /// How often the picture changes.

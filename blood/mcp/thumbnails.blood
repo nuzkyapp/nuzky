@@ -1,0 +1,40 @@
+/// The covers of a project as the tools that look at them and write them need them.
+namespace nz.mcp.thumbnails
+
+/// The cover of `format`.
+fn of(project: nz.model.Project, format: nz.model.ThumbnailFormat) -> nz.model.Thumbnail fails { nz.model.Error } {
+    let .Some(thumbnail) = project.thumbnail(format) else {
+        fail nz.mcp.failed("THUMBNAIL_MISSING: the project has no ${nz.mcp.json.encode(nz.mcp.json.of(format))} thumbnail; apply_edits setThumbnail first")
+    }
+    thumbnail.to_owned()
+}
+
+/// Fails when a file the cover is drawn from is not there.
+fn check_files(project: nz.model.Project, thumbnail: nz.model.Thumbnail) needs { std.sys.Fs } fails { nz.model.Error } {
+    if thumbnail.image is .Some(id) && project.asset(id) is .Some(image) {
+        if !nz.mcp.is_file(image.path) { fail nz.mcp.failed("MEDIA_MISSING: ${image.path}") }
+    } else { nz.mcp.media.check_media(project)? }
+    for overlay in thumbnail.overlays {
+        if project.asset(overlay.asset_id) is .Some(image) && !nz.mcp.is_file(image.path) { fail nz.mcp.failed("MEDIA_MISSING: ${image.path}") }
+    }
+}
+
+/// Each text with the share of it the person covers.
+fn texts(thumbnail: nz.model.Thumbnail, hidden: Vec<f32>) -> nz.serde.Value {
+    let all: Vec<nz.serde.Value> = []
+    for i in 0..std.num.min(thumbnail.texts.len(), hidden.len()) {
+        let t = thumbnail.texts[i]
+        let share = std.f32.round(hidden[i] * 1000.0) / 1000.0
+        all.push(nz.mcp.json.object([("text", nz.mcp.json.text(t.text)), ("behind", nz.mcp.json.flag(t.behind)), ("hidden", .Float(share.to_f64()))]))
+    }
+    .List(all)
+}
+
+/// A renderer that draws covers with the outlines in `cache`, failing when one is not made yet.
+fn renderer(cache: str) -> nz.engine.render.Renderer needs { nz.mcp.Host } fails { nz.model.Error } {
+    let r = nz.engine.render.Renderer.new() catch { why => fail why.to_model().context("Starting frame renderer") }
+    r.use_mattes(cache, .Fail)
+    move r
+}
+
+fn alpha_of(mask: Option<Vec<u8>>) -> Option<[u8]> from { mask } { if mask is .Some(alpha) { .Some(alpha.view_of()) } else { .None } }

@@ -1,0 +1,37 @@
+namespace nz.mcp.findings
+
+priv fn at(v: nz.serde.Value, key: str) -> str { nz.mcp.json.encode(nz.mcp.json.copy(v, key)) }
+
+priv fn listed(v: nz.serde.Value, key: str) -> u64 { if v.get(key) is .Some(.List(all)) { all.len() } else { 0 } }
+
+test "a long file gives few numbers and a part of it gives them all" {
+    let hour: i64 = 3_600_000_000
+    for (duration, window) in [(30_000_000i64, 100_000i64), (75_000_000, 200_000), (600_000_000, 1_000_000), (hour, 10_000_000)] {
+        let found = windows((0, duration), .None)?
+        std.test.assert_eq("window of $duration", found.us, window)
+        assert found.last - found.first <= USUAL_LEVELS
+    }
+    let long = windows((0, 60 * hour), .None)?
+    assert long.last - long.first <= USUAL_LEVELS
+    assert (try windows((0, 600_000_000), .Some(10_000))) is .Err(why) && why.message.contains("range_us")
+
+    let short = Vec.filled<f32>(6_000, -30.0)
+    short[4_321] = -3.4
+    let levels = Vec.filled<f32>(600, -29.6)
+    let program = nz.analysis.ProgramLoudness { integrated_lufs: .Some(-23.0), true_peak_dbtp: -3.0 }
+    let all = loudness(windows((0, 600_000_000), .None)?, levels, .Some(short.clone()), program, 600_000_000)
+    assert listed(all, "dbfs") == 600 && at(all, "dbfs").starts_with("[-30,")
+    // A clap a wide window evens out.
+    assert at(all, "loudest").starts_with("[[432100000,-3]")
+    let part = loudness(windows((432_050_000, 432_250_000), .Some(100_000))?, short, .None, program, 600_000_000)
+    assert at(part, "range_us") == "[432000000,432300000]" && at(part, "dbfs") == "[-30,-3,-30]"
+
+    let song = nz.analysis.Beats { bpm: 120.0, confidence: 0.9, beats_us: [i * 500_000 for i in 0i64..7_200], first_downbeat: 2, steady_from_us: 1_000_000, drops: [], sections: [] }
+    let told = beats(song, .None)
+    assert at(told, "beats") == "7200" && at(told, "first_downbeat_us") == "1000000"
+    assert told.get("beats_us") is .None && at(told, "omitted").contains("range_us")
+    let few = beats(song, .Some((10_000_000, 11_000_000)))
+    assert at(few, "first_listed") == "20" && at(few, "beats_us") == "[10000000,10500000]"
+    let most = beats(song, .Some((0, hour)))
+    assert listed(most, "beats_us") == MOST_BEATS && at(most, "omitted").contains("500000000")
+}

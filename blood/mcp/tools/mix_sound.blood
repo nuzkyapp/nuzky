@@ -122,5 +122,18 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.MixSound, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("mix_sound") }
+/// Listens to the whole video, and with a run also mixes it, as one edit of the run.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.MixSound, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.run_id is .Some(run) { nz.mcp.owns_run(state, run)? }
+    let project = b.media_project(state.project)
+    let words = nz.mcp.transcript.derive(project, b.host.transcripts).words.clone()
+    let going = nz.mcp.mix.Going { b, run: args.run_id.clone(), touched: std.sys.Clock.now() }
+    let mixed = nz.mcp.mix.plan(project, words, args, mut going, state, mut turn)?
+    let answer = mixed.answer.clone()
+    if args.run_id is .Some(run) && !mixed.edits.is_empty() {
+        let result = b.host.session.apply_edits(run, nz.model.edit.Ids.new_id(), mixed.edits.clone(), state.unchanged())?
+        nz.mcp.json.set(mut answer, "revision", nz.mcp.json.count(result.stamp.revision))
+    }
+    answer
+}

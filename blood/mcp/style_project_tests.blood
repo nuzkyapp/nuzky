@@ -1,0 +1,144 @@
+namespace nz.mcp.style
+
+/// A 30 s talk of six four-word sentences on one clip, its words stored: the open project and the store of its words.
+priv struct Talk { session: nz.session.ProjectSession, transcripts: nz.session.transcripts.TranscriptStore }
+
+priv fn Talk.release(move t: Talk) needs { nz.session.Editing } {
+    let Talk { session, transcripts } = move t
+    nz.session.ProjectSession.release(move session)
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+}
+
+priv fn talk(dir: str) -> Talk needs { nz.mcp.Host } fails { nz.model.Error, std.sys.IoError } {
+    std.sys.write_text("$dir/talk.mp4", "talk")?
+    let asset = nz.model.Asset {
+        id: "talk", name: "talk.mp4", path: "$dir/talk.mp4", duration_us: 30_000_000, width: 1080, height: 1920, fps: 30.0, has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+    let words: Vec<nz.model.speech.Word> = []
+    for s in 0i64..6 {
+        for w in 0i64..4 {
+            let start_us = 1_000_000 + s * 5_000_000 + w * 500_000
+            words.push(nz.model.speech.Word { start_us, end_us: start_us + 400_000, text: "w$s$w${if w == 3 { "." } else { "" }}", probability: 0.9 })
+        }
+    }
+    let project = nz.model.Project.new("Talk")
+    let _ = project.apply(.AddAssets { assets: [asset.clone()] })?
+    let _ = project.apply(.AddClip { asset_id: "talk", start_us: .None, track_id: .None })?
+    nz.session.write_json_atomic("$dir/talk.nuzky", project)?
+    let transcripts = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+    let kept = try keep_words(transcripts, asset, words)
+    if kept is .Err(why) {
+        nz.session.transcripts.TranscriptStore.release(move transcripts)
+        fail why.clone()
+    }
+    match move try nz.session.ProjectSession.open("$dir/talk.nuzky", .Write, .None) {
+        .Ok(session) => Talk { session: move session, transcripts: move transcripts }
+        .Err(why) => {
+            nz.session.transcripts.TranscriptStore.release(move transcripts)
+            fail move why
+        }
+    }
+}
+
+priv fn keep_words(store: nz.session.transcripts.TranscriptStore, asset: nz.model.Asset, words: Vec<nz.model.speech.Word>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let record = nz.session.transcripts.Record {
+        version: nz.session.transcripts.VERSION, fingerprint: store.fingerprint(asset)?, duration_us: asset.duration_us, model: "fixture", language: "en",
+        words: words.clone(), segments: [], alignment: .None, heard: .None,
+    }
+    store.put(asset, record)?
+}
+
+priv fn read(json: str) -> nz.model.edit.EditCmd fails { std.json.Bad } { std.json.decode<nz.model.edit.EditCmd>(json)? }
+
+/// Cuts a sentence, with `before` sentences before it already cut; each cut takes 2 s.
+priv fn cut(sentence: i64, before: i64) -> nz.model.edit.EditCmd fails { std.json.Bad } {
+    let start = 900_000 + sentence * 5_000_000 - before * 2_000_000
+    read("{\"type\":\"rippleDeleteRanges\",\"ranges\":[{\"startUs\":$start,\"endUs\":${start + 2_000_000}}]}")?
+}
+
+/// Cuts the silence between the first two sentences, 3 s to 5.9 s.
+priv fn cut_silence() -> nz.model.edit.EditCmd fails { std.json.Bad } { read("{\"type\":\"rippleDeleteRanges\",\"ranges\":[{\"startUs\":3000000,\"endUs\":5900000}]}")? }
+
+priv fn correct(from: str, to: str, at: i64) -> nz.model.edit.EditCmd fails { std.json.Bad } {
+    read("{\"type\":\"correctWords\",\"corrections\":[{\"assetId\":\"talk\",\"sourceStartUs\":$at,\"original\":\"$from\",\"text\":\"$to\"}]}")?
+}
+
+/// Which of the six sentences the evidence says were kept.
+priv fn kept(evidence: Option<Evidence>) -> str {
+    let .Some(e) = evidence else { return "nothing" }
+    let places = e.places.clone() ?? []
+    let out = ""
+    for s in 0u64..6 { out.push(if places.slice(s * 4, s * 4 + 4).all({ p => p is .Some(_) }) { "+" } else { "-" }) }
+    out
+}
+
+priv fn learn(t: Talk, edited: bool) -> Option<Evidence> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let state = t.session.state()?
+    let .Some(taken) = moment(t.session, state.project, state.open_run is .Some(_), edited)? else { return .None }
+    taken.lesson(t.transcripts)?
+}
+
+test "the AI never learns its own cut, and the creator's edits teach" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let t = talk(dir.path())?
+        defer Talk.release(move t)
+        std.test.assert_eq("a project that plays everything recorded teaches nothing", kept(learn(t, false)?), "nothing")
+        // Silence cut between two sentences: every word stays, and that is a cut too.
+        let _ = t.session.edit([cut_silence()?], .None, nz.session.Expect {})?
+        let silent = learn(t, false)?
+        std.test.assert_eq("a silence", kept(silent), "++++++")
+        assert silent is .Some(e) && e.alignment.pieces.len() == 2
+        let _ = t.session.undo()?
+        let _ = t.session.edit([cut(5, 0)?], .None, nz.session.Expect {})?
+        std.test.assert_eq("edits teach only after an AI cut", kept(learn(t, true)?), "nothing")
+        std.test.assert_eq("an export does", kept(learn(t, false)?), "+++++-")
+
+        let run = t.session.begin_run("Rough cut")?.run_id.clone()
+        let _ = t.session.apply_edits(run, "cut", [cut(1, 0)?, correct("w00", "AI", 1_000_000)?], nz.session.Expect {})?
+        assert learn(t, true)? is .None && learn(t, false)? is .None
+        let _ = t.session.end_run(run, .Keep)?
+        assert learn(t, true)? is .None && learn(t, false)? is .None
+
+        let _ = t.session.edit([cut(3, 1)?, correct("w01", "Nuzky", 1_500_000)?], .None, nz.session.Expect {})?
+        let taught = learn(t, true)?
+        std.test.assert_eq("kept", kept(taught), "+-+-+-")
+        assert taught is .Some(e) && e.corrections.map({ c => c.text.clone() }) == ["Nuzky"]
+        assert taught is .Some(e) && e.alignment.pieces.len() == 4 && e.kind is .Project
+        assert taught is .Some(e) && e.alignment.cut_pauses.all({ p => p.end_us - p.start_us >= 80_000 })
+        let _ = t.session.undo()?
+        std.test.assert_eq("undoing the edit is the AI's cut again", kept(learn(t, true)?), "nothing")
+        let _ = t.session.undo_run(run)?
+        std.test.assert_eq("undoing the AI's run teaches nothing", kept(learn(t, true)?), "nothing")
+        std.test.assert_eq("exporting the creator's own cut does", kept(learn(t, false)?), "+++++-")
+    } }
+}
+
+test "turning off learning from edits stops every automatic lesson" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let t = talk(dir.path())?
+        defer Talk.release(move t)
+        let _ = t.session.edit([cut_silence()?], .None, nz.session.Expect {})?
+        let store = Store.at("${dir.path()}/style-home")
+        // An install without the setting learns as before.
+        let taken = moment_for(store, t.session, t.session.state()?.project.clone(), false, false)?
+        assert taken is .Some(_)
+        // Turned off while the export that took the moment still runs: what it would teach is not kept.
+        store.save_settings(StyleSettings { learn_from_edits: false })?
+        assert taken is .Some(m) && m.lesson(t.transcripts)? is .None
+        assert !store.settings().learn_from_edits
+        assert moment_for(store, t.session, t.session.state()?.project.clone(), false, false)? is .None
+        store.save_settings(StyleSettings {})?
+        assert moment_for(store, t.session, t.session.state()?.project.clone(), false, false)? is .Some(_)
+    } }
+}

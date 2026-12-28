@@ -112,5 +112,152 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Inspect, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("inspect_frames") }
+/// A graphic shows this many frames across it unless times_us gives them.
+priv const GRAPHIC_FRAMES: u64 = 12
+/// Width of the frames the contrast of a graphic's texts is measured on.
+priv const CONTRAST_WIDTH: u32 = 960
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Inspect, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.export_job_id is .Some(job) {
+        if args.clip_id is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: give export_job_id or clip_id, not both") }
+        return b.inspect_export(job, args)?
+    }
+    if args.clip_id is .Some(clip_id) { return graphic(b, clip_id, args, state, mut turn)? }
+    let project = b.media_project(state.project)
+    let info = nz.mcp.json.object([("revision", nz.mcp.json.count(state.stamp.revision)), ("labels", nz.mcp.json.text("seconds.microseconds"))])
+    let times: Vec<i64> = []
+    if args.sample is .Some(_) {
+        times = changing(b, args, state, project, mut info)?
+        if times.is_empty() {
+            nz.mcp.json.set(mut info, "times_us", .List([]))
+            return nz.mcp.ToolResult.success([.Text(nz.mcp.json.encode(info))])
+        }
+    } else {
+        if samples(args) { fail nz.mcp.failed("INVALID_ARGUMENTS: range_us, cursor, max_frames and min_change go with sample \"changes\"") }
+        let .Some(given) = args.times_us else { fail nz.mcp.failed("INVALID_ARGUMENTS: give times_us, or sample \"changes\"") }
+        times = given.clone()
+    }
+    let cache = b.host.cache_dir.clone()
+    b.await_mattes(project, state, times, mut turn)?
+    let sheets = nz.mcp.media.contact_sheet(project, times, args.width, args.safe_area, cache)?
+    nz.mcp.json.set(mut info, "times_us", nz.mcp.json.of(times))
+    let on_head = nz.engine.render.on_heads(project, cache, times)
+    if !on_head.is_empty() { nz.mcp.json.set(mut info, "on_head", nz.mcp.json.of(on_head)) }
+    let enhancing = nz.mcp.media.not_enhanced_yet(project, cache)
+    if !enhancing.is_empty() { nz.mcp.json.set(mut info, "not_enhanced_yet", nz.mcp.json.texts(enhancing)) }
+    if nz.mcp.media.stabilized(project, cache) is .List(steady) && !steady.is_empty() { nz.mcp.json.set(mut info, "stabilized", .List(steady.clone())) }
+    nz.mcp.with_sheets(info, sheets)
+}
+
+/// Whether the arguments hold what only goes with sample.
+priv fn samples(args: nz.mcp.params.Inspect) -> bool {
+    args.range_us is .Some(_) || args.cursor is .Some(_) || args.max_frames is .Some(_) || args.min_change is .Some(_)
+}
+
+/// Times that look unlike each other, with where the scan stands put into `info`.
+priv fn changing(b: nz.mcp.Backend, args: nz.mcp.params.Inspect, state: nz.session.SessionState, project: nz.model.Project, mut info: nz.serde.Value) -> Vec<i64>
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.times_us is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: give times_us or sample, not both") }
+    let max = args.max_frames ?? nz.mcp.media.MAX_FRAMES
+    if max < 1 || max > nz.mcp.media.MAX_FRAMES { fail nz.mcp.failed("INVALID_ARGUMENTS: max_frames must be 1..=16") }
+    let cursor = if args.cursor is .Some(given) {
+        if args.range_us is .Some(_) || args.min_change is .Some(_) {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: the cursor carries range_us and min_change; leave them out")
+        }
+        nz.mcp.activity.Cursor.decode(given, state.stamp.session_epoch, state.stamp.revision)?
+    } else {
+        let min_change = args.min_change ?? nz.mcp.activity.DEFAULT_MIN_CHANGE
+        if min_change >= 64 { fail nz.mcp.failed("INVALID_ARGUMENTS: min_change must be 0..=63") }
+        let range = nz.mcp.activity.timeline_range(project, args.range_us)?
+        nz.mcp.activity.Cursor.new(state.stamp.session_epoch, state.stamp.revision, range, min_change)
+    }
+    nz.mcp.media.check_media(project)?
+    let (start, end, every) = (cursor.start, cursor.end, cursor.every)
+    let found = nz.mcp.activity.changes(project, cursor, max, { => b.is_closed() })?
+    nz.mcp.json.set(mut info, "sample", nz.mcp.json.text("changes"))
+    nz.mcp.json.set(mut info, "range_us", .List([nz.mcp.json.int(start), nz.mcp.json.int(end)]))
+    nz.mcp.json.set(mut info, "candidate_every_us", nz.mcp.json.int(every))
+    nz.mcp.json.set(mut info, "skipped", nz.mcp.json.count(found.skipped))
+    nz.mcp.json.set(mut info, "next", nz.mcp.json.or_null(found.next))
+    found.times.clone()
+}
+
+/// A graphic over its footage, with what stills do not show: its findings, the contrast of each text against what is behind it while it
+/// shows whole, and how each node moves at the frames shown.
+priv fn graphic(b: nz.mcp.Backend, clip_id: str, args: nz.mcp.params.Inspect, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.sample is .Some(_) || samples(args) { fail nz.mcp.failed("INVALID_ARGUMENTS: with clip_id give only times_us, width and safe_area") }
+    let project = b.media_project(state.project)
+    let .Some(place) = project.find_clip(clip_id) else { fail nz.mcp.failed("UNKNOWN_CLIP: $clip_id") }
+    let clip = project.tracks[place.0].clips[place.1].clone()
+    if !(clip.content is .Graphic(_)) { fail nz.mcp.failed("INVALID_ARGUMENTS: clip_id names a graphic; look at other clips with times_us") }
+    let times = args.times_us.clone() ?? nz.graphics.check.sheet_times(project, clip, GRAPHIC_FRAMES)
+    let .Some(seen) = nz.graphics.check.inspect(project, clip, times) else {
+        let why = "the graphic draws nothing"
+        for issue in nz.graphics.issues(project) {
+            if issue.0 != clip_id { continue }
+            why = issue.1.clone()
+            break
+        }
+        fail nz.mcp.failed("GRAPHIC_BROKEN: $why")
+    }
+    let at: Vec<i64> = [text.time_us for text in seen.texts]
+    at.sort()
+    at.dedup()
+    let all = times.clone()
+    for t in at { all.push(t) }
+    b.await_mattes(project, state, all, mut turn)?
+    let cache = b.host.cache_dir.clone()
+    let sheets = nz.mcp.media.contact_sheet(project, times, args.width, args.safe_area, cache)?
+    let hidden = project.clone()
+    let _ = hidden.tracks[place.0].clips[place.1].edit_graphic({ mut g => { g.scene = seen.without_texts.clone() } })
+    let behind = nz.mcp.media.frames(hidden, at, CONTRAST_WIDTH, cache)?
+    let k = CONTRAST_WIDTH.to_f32() / std.num.max(project.canvas.width, 1).to_f32()
+    let contrast: Vec<nz.serde.Value> = []
+    for text in seen.texts {
+        let r = text.rect
+        let measured: Option<(f32, f32)> = .None
+        if at.find_index({ t => t == text.time_us }) is .Some(i) {
+            measured = nz.graphics.check.contrast(behind[i], CONTRAST_WIDTH, [r[0] * k, r[1] * k, r[2] * k, r[3] * k], text.color)
+        }
+        let (usual, lowest) = if measured is .Some(m) { (tenth(m.0), tenth(m.1)) } else { (nz.serde.Value.Null, nz.serde.Value.Null) }
+        contrast.push(nz.mcp.json.object([
+            ("node", nz.mcp.json.text(text.node)), ("at", .Float(text.at)), ("time_us", nz.mcp.json.int(text.time_us)), ("contrast", usual), ("lowest", lowest),
+        ]))
+    }
+    nz.mcp.with_sheets(nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(state.stamp.revision)), ("labels", nz.mcp.json.text("seconds.microseconds")), ("times_us", nz.mcp.json.of(times)),
+        ("clip_id", nz.mcp.json.text(clip_id)), ("findings", nz.mcp.json.of(seen.findings)), ("contrast", .List(contrast)), ("motion", nz.mcp.json.of(seen.motion)),
+        ("on_head", nz.mcp.json.of(nz.engine.render.on_heads(project, cache, times))),
+    ]), sheets)
+}
+
+priv fn tenth(v: f32) -> nz.serde.Value { .Float(std.f64.round(v.to_f64() * 10.0) / 10.0) }
+
+namespace nz.mcp
+
+/// Frames of the file an export of this client wrote, decoded from the file: the path comes from the job, never from the agent.
+fn Backend.inspect_export(b: Backend, job_id: str, args: nz.mcp.params.Inspect) -> ToolResult needs { Host } fails { nz.model.Error } {
+    if args.sample is .Some(_) || args.range_us is .Some(_) || args.cursor is .Some(_) || args.max_frames is .Some(_) || args.min_change is .Some(_) || args.safe_area {
+        fail failed("INVALID_ARGUMENTS: with export_job_id give only times_us and width")
+    }
+    let .Some(times) = args.times_us else { fail failed("INVALID_ARGUMENTS: give times_us with export_job_id") }
+    let job = b.host.jobs.get_for(.Some(b.client.id.clone()), job_id, false)?
+    if !nz.mcp.json.says(job, "owner", b.client.id) || !nz.mcp.json.says(job, "kind", "export") {
+        fail failed("INVALID_ARGUMENTS: export_job_id must name an export_video job you started")
+    }
+    if !nz.mcp.json.says(job, "status", "done") {
+        fail failed("EXPORT_NOT_DONE: the export is ${job.text("status") ?? "unknown"}; wait with job action wait until done")
+    }
+    let result = nz.mcp.json.copy(job, "result")
+    if nz.mcp.json.yes(result, "audio_only") { fail failed("NO_PICTURE: this export is the sound alone; it has no picture") }
+    let path = if result.text("path") is .Some(path) { path.to_owned() } else { fail failed("The export job names no file") }
+    let sheets = nz.mcp.media.file_sheet(path, times, args.width, { => b.is_closed() })?
+    let info = nz.mcp.json.object([
+        ("export_job_id", nz.mcp.json.text(job_id)), ("path", nz.mcp.json.text(path)), ("times_us", nz.mcp.json.of(times)),
+        ("labels", nz.mcp.json.text("seconds.microseconds")),
+    ])
+    if result.get("timeline") is .Some(timeline) { nz.mcp.json.set(mut info, "timeline", timeline.to_owned()) }
+    with_sheets(info, sheets)
+}

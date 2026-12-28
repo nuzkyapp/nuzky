@@ -51,13 +51,13 @@ priv struct Rewritten {
 }
 
 /// What looking after the style's form takes.
-pub bundle Rewriting = { nz.account.oauth.Host, nz.agent.Kept, nz.app.awaited.Styles }
+pub bundle Rewriting = { nz.account.oauth.Host, nz.agent.Kept, nz.mcp.style.Keeping }
 
 /// Brings the style into today's form when it is not yet, with `who` as the AI for the creator's own rules. An error leaves
 /// the style as it was, still followed as before.
 pub fn rewrite(state: nz.app.State, who: Option<nz.agent.Asked>) -> End needs { Rewriting } fails { nz.model.Error } {
-    let .Some((version, own)) = nz.app.awaited.Styles.to_rewrite()? else { return .Nothing }
-    let .Some(lock) = nz.app.awaited.Styles.rewriting()? else { return .Later }
+    let .Some((version, own)) = nz.mcp.style.Store.usual().to_rewrite()? else { return .Nothing }
+    let .Some(lock) = nz.mcp.style.Store.usual().rewriting()? else { return .Later }
     let ended = try with_lock(state, who, version, own)
     std.sys.Fs.close_quiet(move lock)
     ended?
@@ -66,34 +66,34 @@ pub fn rewrite(state: nz.app.State, who: Option<nz.agent.Asked>) -> End needs { 
 priv fn with_lock(state: nz.app.State, who: Option<nz.agent.Asked>, version: u64, own: Vec<str>) -> End needs { Rewriting } fails { nz.model.Error } {
     if nz.app.sync.waits_for_account(state) { return .Later }
     if own.is_empty() {
-        let _ = nz.app.awaited.Styles.rewrite(version, .None)?
+        let _ = nz.mcp.style.Store.usual().rewrite(version, .None)?
         return .Rewritten
     }
     if state.style_failed.with({ f => f.load(.Relaxed) }) { return .NeedsAi }
-    let may_ask = nz.app.awaited.Styles.tries(own) < TRIES && edits_with_ai()?
+    let may_ask = nz.mcp.style.Store.usual().tries(own) < TRIES && edits_with_ai()?
     if who is .Some(ai) && may_ask {
         let rules = try tidy(own, { text => try nz.agent.ask(ai, SYSTEM, text, TIMEOUT) })
         if rules is .Err(why) {
             std.Log.warn("${ai.name()} could not rewrite the style: ${why.full()}")
             state.style_failed.with({ f => f.store(true, .Relaxed) })
-            nz.app.awaited.Styles.tried(own)?
+            nz.mcp.style.Store.usual().tried(own)?
         }
         let made = rules?
-        let done = try nz.app.awaited.Styles.rewrite(version, .Some(made))
+        let done = try nz.mcp.style.Store.usual().rewrite(version, .Some(made))
         if done is .Err(why) && why.message.starts_with("STYLE_CHANGED") { return .Later }
         let _ = done?
         return .Rewritten
     }
-    let _ = nz.app.awaited.Styles.rewrite(version, .None)?
+    let _ = nz.mcp.style.Store.usual().rewrite(version, .None)?
     .NeedsAi
 }
 
 /// Whether the creator edits with AI in Nuzky, which reads the style each time: they talked to one, or one changed the style
 /// for them. An agent only installed on the computer is never sent the style unasked.
-priv fn edits_with_ai() -> bool needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.app.awaited.Styles } fails { nz.model.Error } {
+priv fn edits_with_ai() -> bool needs { nz.mcp.style.Keeping } fails { nz.model.Error } {
     let chats = std.sys.Fs.list(nz.session.files.join(nz.session.store.data_dir(), "chats")) ?? []
     if !chats.is_empty() { return true }
-    nz.app.awaited.Styles.view()?.versions.any({ version => version.label.starts_with("AI: ") })
+    nz.mcp.style.Store.usual().view()?.versions.any({ version => version.label.starts_with("AI: ") })
 }
 
 /// The creator's rules as the AI rewrote them, asked once more when the first answer lost or made up something.
@@ -222,7 +222,7 @@ fn read(own: [str], answer: str) -> Reading {
         let only: Option<str> = if rule.only_for is .Some(only) { .Some(one_line(only)) } else { .None }
         if only == .Some("") { only = .None }
         let line = nz.analysis.style.doc.Label { topic: rule.topic, only_for: only }.on(one_line(rule.text))
-        if nz.unicode.trim(rule.text).is_empty() || count_chars(line) > nz.app.awaited.MAX_OWN_RULE {
+        if nz.unicode.trim(rule.text).is_empty() || count_chars(line) > nz.mcp.style.MAX_OWN_RULE {
             found.wrong.push("new rule $at is empty or longer than 900 characters")
         }
         found.rules.push(line)

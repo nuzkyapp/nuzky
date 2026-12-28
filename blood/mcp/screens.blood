@@ -1,0 +1,204 @@
+/// What a batch of edits needs to know of the picture before it is applied: the colour of a clip's screen, footage that fills a tall frame
+/// and where the speaker's head is.
+namespace nz.mcp.screens
+
+/// Has the wide clips `wide` fill the frame of `size` and follow the face; the edits go to `into`.
+struct FillFrame { project: nz.model.Project, size: (u32, u32), wide: Vec<str> }
+
+/// The edits that do it are the job's result, which only the call that started it reads.
+fn fill_frame(at: nz.mcp.works.At, w: FillFrame, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let found = nz.vision.reframe.reframe(w.project, nz.analysis.models_dir(), w.size, .Some(w.wide.clone()), at.cache, cancel, { p =>
+        at.progress.set("following_the_face", .Some(p))
+    }) catch { why => fail why.to_model() }
+    let commands = found.commands.clone()
+    at.held.with_mutex({ mut held => { held.filling = .Some(commands.clone()) } })
+    nz.mcp.json.object([("format", nz.mcp.json.text("9:16"))])
+}
+
+/// Finds the person on each of the timelines `views`.
+struct Outlines { views: Vec<nz.model.Project> }
+
+fn outlines(at: nz.mcp.works.At, w: Outlines, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    for view in w.views { nz.mcp.vision_models.prepare_mattes(at, view, cancel)? }
+    nz.mcp.json.object([("prepared", nz.mcp.json.flag(true))])
+}
+
+/// The clips of the main track that show `project` with bars on a canvas of `size`, as a new clip does, now and once the batch is applied.
+fn barred(project: nz.model.Project, then: nz.model.Project, size: (u32, u32)) -> Vec<str> {
+    let all: Vec<str> = []
+    for t in project.tracks {
+        if t.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips {
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            let bars = asset.kind is .Video
+                && asset.width.to_f64() / std.num.max(asset.height, 1).to_f64() > 1.1 * size.0.to_f64() / size.1.to_f64()
+            if bars && untouched(clip) && stays_untouched(then, clip.id) { all.push(clip.id.clone()) }
+        }
+    }
+    all
+}
+
+priv fn untouched(clip: nz.model.Clip) -> bool {
+    clip.keyframes.is_empty() && clip.content is .Media(m) && m.transform == std.Default.default<nz.model.Transform>()
+}
+
+priv fn stays_untouched(then: nz.model.Project, id: str) -> bool {
+    for t in then.tracks {
+        if t.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips { if clip.id == id { return untouched(clip) } }
+    }
+    true
+}
+
+/// New colour fields: their place in the batch, when they show and the timeline they go on.
+struct Wanted { edit: u64, range: (i64, i64), timeline: str }
+
+/// A timeline that gets colour fields and when.
+struct View { id: str, project: nz.model.Project, ranges: Vec<(i64, i64)> }
+
+namespace nz.mcp
+
+priv const FILL_WITHIN: std.time.Duration = std.time.Duration { ns: 90_000_000_000 }
+/// How long an answer waits for the heads.
+priv const HEADS_WITHIN_NS: u64 = 120_000_000_000
+
+priv fn wants_head(edit: nz.model.edit.EditCmd) -> bool { edit is .AddGraphic { scene, .. } && nz.model.scene.wants_head(scene) }
+
+/// Puts the colour of the clip's screen in place of `auto` in chroma keys.
+fn Backend.find_screens(b: Backend, mut edits: Vec<nz.model.edit.EditCmd>) needs { Host } fails { nz.model.Error } {
+    for i in 0..edits.len() {
+        let .UpdateClip { clip_id, chroma_key: .Some(key), .. } = edits[i] else { continue }
+        let .Color { color, .. } = key else { continue }
+        if color != "auto" {
+            let rgba = nz.model.parse_color(color)
+            if !nz.engine.key.has_hue([rgba[0], rgba[1], rgba[2]]) {
+                fail failed("INVALID_COLOR: $color is too grey for a screen; give a green, a blue or another strong colour")
+            }
+            continue
+        }
+        let project = b.media_project(b.host.session.state()?.project)
+        let .Some(found) = nz.engine.key.find_screen(b.host.cache_dir, project, clip_id) catch { why => fail why.to_model() } else {
+            fail failed("SCREEN_NOT_FOUND: no green or blue screen fills enough of $clip_id; look at it with inspect_frames and give the screen's colour as #rrggbb, or use background to cut out a person")
+        }
+        let edit = nz.mcp.json.of(edits[i])
+        let _ = edit.edit("chromaKey", { mut key => nz.mcp.json.set(mut key, "color", nz.mcp.json.text(found)) })
+        edits[i] = edit_of(edit)?
+    }
+}
+
+/// The edits that let the wide footage of a tall video fill the frame and follow the face before its first colour fields, for the same
+/// batch: under fields a letterboxed speaker is tiny. Footage that anyone placed or cropped, and one blurred behind itself, stays as it is,
+/// as does all of it without the face model.
+fn Backend.fill_tall_frame(b: Backend, run_id: str, edits: Vec<nz.model.edit.EditCmd>, mut turn: Option<nz.session.turns.Turn>) -> Vec<nz.model.edit.EditCmd>
+    needs { Host } fails { nz.model.Error } {
+    if !edits.any({ e => wants_head(e) }) || b.held.with_mutex({ mut held => held.unfilled == .Some(run_id.clone()) }) { return [] }
+    // The footage it would fill is that of the timeline open before the batch, not of the one the fields are on.
+    if edits.any({ e => nz.mcp.tools.apply_edits.on_timelines(e) }) { return [] }
+    let state = b.host.session.state()?
+    let project = b.media_project(state.project)
+    let then = project.clone()
+    // An edit that cannot be applied fails the batch right after this.
+    for edit in edits { let _ = try then.apply(edit.clone()) }
+    let size = (then.canvas.width, then.canvas.height)
+    if size.0 >= size.1 || then.canvas.background_blur > 0.0 { return [] }
+    let wide = nz.mcp.screens.barred(project, then, size)
+    if wide.is_empty() || !nz.vision.models.missing(nz.vision.models.reframe(), nz.analysis.models_dir()).is_empty() { return [] }
+    if (try nz.vision.runtime.require()).is_err() { return [] }
+    b.held.with_mutex({ mut held =>
+        held.unfilled = .Some(run_id.clone())
+        held.filling = .None
+    })
+    if b.host.jobs.running_id("reframe") is .Some(_) { fail failed("another reframe is running") }
+    let own = nz.session.SessionState { ..state.clone() }
+    let started = b.start_work_in(run_id, own, "reframe", .FillFrame(nz.mcp.screens.FillFrame { project, size, wide }))?
+    let job = (started.text("job_id") ?? "").to_owned()
+    let waited = b.closed.with({ closed => try b.host.jobs.wait_for(mut turn, b.client.id, job, FILL_WITHIN, closed) })
+    let ended = waited?
+    if nz.mcp.json.says(ended, "status", "running") {
+        let _ = b.host.jobs.get_for(.Some(b.client.id.clone()), job, true)?
+        fail failed("following the face took too long")
+    }
+    if !nz.mcp.json.says(ended, "status", "done") { fail failed("following the face ended as ${nz.mcp.json.encode(nz.mcp.json.copy(ended, "status"))}") }
+    if b.host.session.state()?.stamp.revision != state.stamp.revision { fail failed("the project changed while following the face") }
+    b.held.with_mutex({ mut held =>
+        held.unfilled = .None
+        std.mem.replace(mut held.filling, .None) ?? std.Vec.new<nz.model.edit.EditCmd>()
+    })
+}
+
+/// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow. Without the person
+/// model they keep a usual place for it. The outlines are made here, so inspect_frames finds them.
+fn Backend.find_heads(b: Backend, run_id: str, fill: Vec<nz.model.edit.EditCmd>, mut edits: Vec<nz.model.edit.EditCmd>, mut turn: Option<nz.session.turns.Turn>)
+    needs { Host } fails { nz.model.Error } {
+    if !edits.any({ e => wants_head(e) }) { return }
+    let state = b.host.session.state()?
+    let project = b.media_project(state.project)
+    for edit in fill { let _ = project.apply(edit.clone())? }
+    let wanted: Vec<nz.mcp.screens.Wanted> = []
+    for k in 0..edits.len() {
+        if edits[k] is .AddGraphic { start_us, duration_us, .. } && wants_head(edits[k]) {
+            wanted.push(nz.mcp.screens.Wanted { edit: k, range: (start_us, start_us + (duration_us ?? 4_000_000)), timeline: project.open_timeline().0.clone() })
+        }
+        // An edit that cannot be applied fails the batch right after this.
+        let _ = try project.apply(edits[k].clone())
+    }
+    let views: Vec<nz.mcp.screens.View> = []
+    for w in wanted {
+        if views.find_index({ v => v.id == w.timeline }) is .Some(i) { views[i].ranges.push(w.range) } else {
+            let view = project.clone()
+            // One the batch deletes again needs no heads.
+            if (try view.open(w.timeline)).is_ok() { views.push(nz.mcp.screens.View { id: w.timeline.clone(), project: view, ranges: [w.range] }) }
+        }
+    }
+    let cache = b.host.cache_dir.clone()
+    // Asking the user for the model takes as long as they do; `lay_out_round_speakers` then does this later.
+    let there = nz.vision.models.missing(nz.vision.models.background(), nz.analysis.models_dir()).is_empty() && (try nz.vision.runtime.require()).is_ok()
+    if there && unmade(cache, views) {
+        if b.host.jobs.running_id(nz.session.jobs.MATTE) is .Some(job) {
+            let _ = b.closed.with({ closed => try b.host.jobs.wait_for(mut turn, b.client.id, job, MATTES_WITHIN, closed) })
+        }
+        let work = nz.mcp.works.Work.Outlines(nz.mcp.screens.Outlines { views: [v.project.clone() for v in views] })
+        let started = (try b.start_work_in(run_id, state, nz.session.jobs.MATTE, work)).is_ok()
+        let until = std.sys.Clock.now() + HEADS_WITHIN_NS
+        nz.session.turns.let_go(mut turn, { => b.is_closed() }, { =>
+            while started && b.host.jobs.running_id(nz.session.jobs.MATTE) is .Some(_) && unmade(cache, views) && !b.is_closed() && std.sys.Clock.now() < until {
+                std.sys.Clock.sleep(std.time.millis(200))
+            }
+        }, { _ => true })
+    }
+    for w in wanted {
+        let .Some(i) = views.find_index({ v => v.id == w.timeline }) else { continue }
+        let shots = nz.engine.render.shots_over(views[i].project, cache, [w.range])
+        let edit = nz.mcp.json.of(edits[w.edit])
+        let _ = edit.edit("scene", { mut scene => { let _ = scene.edit("fields", { mut fields => nz.graphics.fields.keep_shots(mut fields, shots) }) } })
+        edits[w.edit] = edit_of(edit)?
+    }
+}
+
+/// Whether an outline the views show is not made yet.
+priv fn unmade(cache: str, views: Vec<nz.mcp.screens.View>) -> bool needs { std.sys.Fs } {
+    for v in views { if !nz.engine.matte.missing_in(cache, v.project, v.ranges).is_empty() { return true } }
+    false
+}
+
+/// Lays out the colour fields of a run that were added before the speaker could be found, now that their outline is made; what is not made
+/// yet leaves them as they are.
+fn Backend.lay_out_round_speakers(b: Backend, run_id: str) needs { Host } fails { nz.model.Error } {
+    let project = b.media_project(b.host.session.state()?.project)
+    let cache = b.host.cache_dir.clone()
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    for t in project.tracks {
+        for clip in t.clips {
+            let .Graphic(g) = clip.content else { continue }
+            let range = (clip.start_us, clip.end_us())
+            if !nz.mcp.mattes.unmeasured_fields(clip) || !nz.engine.matte.missing_in(cache, project, [range]).is_empty() { continue }
+            let fields = nz.mcp.json.copy(g.scene, "fields")
+            nz.graphics.fields.keep_shots(mut fields, nz.engine.render.shots_over(project, cache, [range]))
+            let set = nz.serde.Sorted.new<nz.serde.Value>()
+            for key in ["head", "shots"] { if fields.get(key) is .Some(held) { set.insert("fields.$key", held.to_owned()) } }
+            if set.len() > 0 { edits.push(.UpdateGraphic { clip_id: clip.id.clone(), scene: .None, set: .Some(set), values: .None, cues: .None }) }
+        }
+    }
+    if edits.is_empty() { return }
+    let _ = b.host.session.apply_edits(run_id, "speakers-found", edits, nz.session.Expect {})?
+}

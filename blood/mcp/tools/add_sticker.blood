@@ -85,5 +85,7 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.AddSticker, state: nz.session.Sess
     nz.mcp.json.set(mut answer, "sticker", nz.mcp.json.object([
         ("key", nz.mcp.json.text(pick.key)), ("emoji", nz.mcp.json.or_null(pick.emoji)), ("name", nz.mcp.json.text(pick.name)),
     ]))
+    let lies_over = b.lies_over([change.clip.id.clone()])
+    if !lies_over.is_empty() { nz.mcp.json.set(mut answer, "lies_over", nz.mcp.json.texts(lies_over)) }
     answer
 }

@@ -1,0 +1,15 @@
+namespace nz.mcp
+
+/// The most collisions an answer names.
+priv const MAX_LIES_OVER: u64 = 8
+
+/// Which of the clips an agent `placed` now lie over a title, graphic, emoji or the captions, in words.
+fn Backend.lies_over(b: Backend, placed: Vec<str>) -> Vec<str> needs { Host } {
+    if placed.is_empty() { return [] }
+    let .Ok(state) = try b.host.session.state() else { return [] }
+    let text = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move text)
+    let over = nz.vision.covered.Overlays.of(state.project, mut text).collisions(placed, mut text)
+    over.truncate(MAX_LIES_OVER)
+    over.map({ c => c.said.clone() })
+}

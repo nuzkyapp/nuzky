@@ -1,0 +1,265 @@
+namespace nz.mcp.video_map
+
+/// The least height of a line of writing that reads on a phone, as a share of the canvas's short side: 36 px of 1080.
+priv const READS_ON_A_PHONE: f32 = 1.0 / 30.0
+/// Lines of small writing whose places are given, for a graphic that shows them one under another.
+priv const MAX_LINES_PLACED: u64 = 4
+
+/// The first sentences of what the scene model says that fit in `max` characters, or the start of the first.
+fn gist(about: str, max: u64) -> str {
+    let out = ""
+    for sentence in sentences_of(about) {
+        if !out.is_empty() && out.len() + sentence.len() + 2 > max { break }
+        if !out.is_empty() { out.push(". ") }
+        out.push(sentence)
+    }
+    if std.text.char_count(out) <= max { return out }
+    let (cut, left) = ("", max)
+    for c in out.chars() {
+        if left == 0 { break }
+        cut.push_char(c)
+        left -= 1
+    }
+    let space: Option<u64> = try cut.rfind(" ")
+    let end = space ?? cut.len()
+    if space is .Some(_) { while end > 0 && cut.byte(end - 1) == ',' { end -= 1 } }
+    "${cut[0..end]}…"
+}
+
+priv fn sentences_of(about: str) -> Vec<str> {
+    let (all, from): (Vec<str>, u64) = ([], 0)
+    for i in 0..about.len() + 1 {
+        if i < about.len() && about.byte(i) != '.' && about.byte(i) != '\n' { continue }
+        let sentence = nz.engine.owned(nz.unicode.trim(about[from..i]))
+        if !sentence.is_empty() { all.push(sentence) }
+        from = i + 1
+    }
+    all
+}
+
+/// The words of more than three letters, in lower case.
+priv fn telling_words(text: str) -> Vec<str> {
+    let (all, now): (Vec<str>, str) = ([], "")
+    for c in text.chars() {
+        let letter: u32 = c
+        if nz.unicode.char.is_alphanumeric(letter) { now.push_char(c) } else {
+            if now.len() > 3 { all.push(nz.unicode.to_lowercase(now)) }
+            now = ""
+        }
+    }
+    if now.len() > 3 { all.push(nz.unicode.to_lowercase(now)) }
+    all
+}
+
+/// What `now` says that `before` does not: its sentence with the most words that are new, when it has two.
+fn new_in(now: str, before: str, max: u64) -> Option<str> {
+    let (known, best): (Vec<str>, Option<(u64, str)>) = (telling_words(before), .None)
+    for sentence in sentences_of(now) {
+        let new = telling_words(sentence).filter({ w => !known.contains(w) }).len()
+        let better = if best is .Some(b) { new > b.0 } else { true }
+        if better { best = .Some((new, sentence.clone())) }
+    }
+    let (new, sentence) = best?
+    if new >= 2 { .Some(gist(sentence, max)) } else { .None }
+}
+
+/// The largest lines of writing, without those that stood at the same place before and those `told` already, such as a logo in the
+/// corner of every view.
+fn reads(texts: Vec<nz.vision.frame.Spot>, before: Vec<nz.vision.frame.Spot>, mut told: Set<str>) -> Option<str> {
+    let new: Vec<nz.vision.frame.Spot> = []
+    for line in texts {
+        if before.any({ was => is_same_place(line.at, was.at) }) { continue }
+        if told.insert(nz.unicode.to_lowercase(line.text)) { new.push(line.clone()) }
+    }
+    new.sort_by({ (a: nz.vision.frame.Spot, b: nz.vision.frame.Spot) -> std.Ordering => (b.at.w * b.at.h).cmp(a.at.w * a.at.h) })
+    new.truncate(3)
+    if new.is_empty() { .None } else { .Some("reads ${std.text.join(new.map({ line => "\"${gist(line.text, 40)}\"" }), ", ")}") }
+}
+
+priv fn is_same_place(a: nz.vision.frame.Box, b: nz.vision.frame.Box) -> bool {
+    let w = std.f32.max(std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x), 0.0)
+    let h = std.f32.max(std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y), 0.0)
+    w * h * 2.0 > std.f32.min(a.w * a.h, b.w * b.h)
+}
+
+/// The smallest place that holds all of the lines.
+fn around(lines: Vec<nz.vision.frame.Spot>) -> Option<nz.vision.frame.Box> {
+    if lines.is_empty() { return .None }
+    let first = lines[0].at
+    let (x0, y0, x1, y1) = (first.x, first.y, first.x + first.w, first.y + first.h)
+    for line in lines {
+        x0 = std.f32.min(x0, line.at.x)
+        y0 = std.f32.min(y0, line.at.y)
+        x1 = std.f32.max(x1, line.at.x + line.at.w)
+        y1 = std.f32.max(y1, line.at.y + line.at.h)
+    }
+    .Some(nz.vision.frame.Box { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+/// How high lines of writing are, in canvas pixels, and the transform of the clip that shows them so.
+@derive(Copy) priv struct Fit { height: f32, scale: f32, x: f32, y: f32 }
+
+priv fn Fit.said(f: Fit) -> str { "${whole(f.height)} px high at scale ${two(f.scale)}, x ${two(settled(f.x))}, y ${two(settled(f.y))}" }
+
+/// Rounded, so none is written as -0.00.
+priv fn settled(v: f32) -> f32 { std.f32.round(v * 100.0) / 100.0 + 0.0 }
+
+priv fn whole(v: f32) -> str { std.text.fmt_f32_fixed_ties_even(v, 0) }
+priv fn two(v: f32) -> str { std.text.fmt_f32_fixed_ties_even(v, 2) }
+priv fn three(v: f32) -> str { std.text.fmt_f32_fixed_ties_even(v, 3) }
+
+/// The lines as large as they show whole in `area` of the canvas, from left and top to right and bottom.
+priv fn fitted(canvas: nz.model.Canvas, asset: nz.model.Asset, lines: Vec<nz.vision.frame.Spot>, area: [f32; 4]) -> Option<Fit> {
+    let (w, h) = nz.model.layout.fitted(canvas, asset)
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let b = around(lines)?
+    let scale = std.f32.min(std.f32.min((area[2] - area[0]) / (b.w * w), (area[3] - area[1]) / (b.h * h)), 8.0)
+    .Some(Fit {
+        height: median(lines.map({ line => line.at.h * h * scale })), scale,
+        x: (area[0] + area[2]) / 2.0 / cw - 0.5 - (b.x + b.w / 2.0 - 0.5) * w * scale / cw,
+        y: (area[1] + area[3]) / 2.0 / ch - 0.5 - (b.y + b.h / 2.0 - 0.5) * h * scale / ch,
+    })
+}
+
+/// Lines of about one size close under each other: a headline, a paragraph, a caption.
+priv fn blocks_of(lines: Vec<nz.vision.frame.Spot>) -> Vec<Vec<nz.vision.frame.Spot>> {
+    let sorted = lines.clone()
+    sorted.sort_by({ (a: nz.vision.frame.Spot, b: nz.vision.frame.Spot) -> std.Ordering => a.at.y.cmp(b.at.y) })
+    let out: Vec<Vec<nz.vision.frame.Spot>> = []
+    for line in sorted {
+        let (l, into): (nz.vision.frame.Box, Option<u64>) = (line.at, .None)
+        for i in 0..out.len() {
+            let b = out[i][out[i].len() - 1].at
+            let (over, high) = (std.f32.min(l.x + l.w, b.x + b.w) - std.f32.max(l.x, b.x), l.h / std.f32.max(b.h, 1e-6))
+            if high >= 0.7 && high < 1.4 && l.y > b.y && l.y - (b.y + b.h) < l.h && over > std.f32.min(l.w, b.w) * 0.5 { into = .Some(i) }
+        }
+        if into is .Some(i) { out[i].push(line.clone()) } else { out.push([line.clone()]) }
+    }
+    out
+}
+
+priv fn says_something(text: str) -> bool { std.text.char_count(text) >= 15 && nz.unicode.split_whitespace(text).len() >= 3 }
+
+/// A block of writing on its own: how it fits, how high its lines are in the picture and what it says.
+priv struct Block { fit: Fit, size: f32, text: str, lines: Vec<nz.vision.frame.Spot> }
+
+/// The block with the largest writing of those that `fits` accepts, the last of equals.
+priv fn largest_block(blocks: Vec<Block>, least: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..blocks.len() {
+        if blocks[i].fit.height < least || best is .Some(b) && blocks[b].size > blocks[i].size { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// How a picture's writing shows whole and readable over the canvas, as values for the clip's transform; when all of it at once is too
+/// small, the part of it that reads best by itself, such as the headline of an article. `face` is where the speaker's face usually is,
+/// in canvas pixels from left and top to right and bottom.
+fn writing_placed(canvas: nz.model.Canvas, asset: nz.model.Asset, lines: Vec<nz.vision.frame.Spot>, face: Option<[f32; 4]>) -> Option<str> {
+    let (whole_area, least) = (open_area(canvas), least_height(canvas))
+    let all = fitted(canvas, asset, lines, whole_area)?
+    let blocks: Vec<Block> = []
+    for own in blocks_of(lines) {
+        let .Some(fit) = fitted(canvas, asset, own, whole_area) else { continue }
+        blocks.push(Block { fit, size: median(own.map({ line => line.at.h })), text: std.text.join(own.map({ line => line.text.clone() }), " "), lines: own.clone() })
+    }
+    // A word of a menu or a name says nothing by itself.
+    if blocks.any({ b => says_something(b.text) }) { blocks.retain({ b => says_something(b.text) }) }
+    let main = largest_block(blocks, -std.f32.INFINITY)
+    if all.height >= least {
+        let clear = if main is .Some(i) { clear_of_the_face(canvas, asset, lines, .Some(blocks[i].clone()), all, face) } else { clear_of_the_face(canvas, asset, lines, .None, all, face) }
+        return .Some("all its writing shows ${all.said()}$clear")
+    }
+    if largest_block(blocks, least) is .Some(i) {
+        let clear = clear_of_the_face(canvas, asset, blocks[i].lines, .None, blocks[i].fit, face)
+        return .Some("all its writing at once is ${whole(all.height)} px high, too small for a phone; its part \"${gist(blocks[i].text, 140)}\" shows ${blocks[i].fit.said()}$clear")
+    }
+    let (places, highest): (Vec<str>, f32) = ([], all.height)
+    let best = main?
+    for b in blocks { highest = std.f32.max(highest, b.fit.height) }
+    for i in 0..std.num.min(blocks[best].lines.len(), MAX_LINES_PLACED) {
+        let b = blocks[best].lines[i].at
+        places.push("[${three(b.x)},${three(b.y)},${three(b.x + b.w)},${three(b.y + b.h)}]")
+    }
+    .Some("its writing is ${whole(highest)} px high at most, too small for a phone, also in parts: write the sentence that matters in a graphic and show the page only behind it; its lines \"${gist(blocks[best].text, 140)}\" lie at left,top,right,bottom ${std.text.join(places, " ")} of it")
+}
+
+priv fn least_height(canvas: nz.model.Canvas) -> f32 { std.num.min(canvas.width, canvas.height).to_f32() * READS_ON_A_PHONE }
+
+/// Where writing may go: beside the buttons of Reels, which stand lower, it may take the width of the canvas.
+priv fn open_area(canvas: nz.model.Canvas) -> [f32; 4] {
+    let safe = canvas.title_safe()
+    [canvas.width.to_f32() * 0.04, safe.top, canvas.width.to_f32() * 0.96, safe.bottom]
+}
+
+/// The lines over or under the face, whichever shows them larger, when a phone's viewer can read them there.
+priv fn clear_fit(canvas: nz.model.Canvas, asset: nz.model.Asset, lines: Vec<nz.vision.frame.Spot>, face: [f32; 4]) -> Option<Fit> {
+    let (open, margin) = (open_area(canvas), canvas.height.to_f32() * 0.04)
+    let best: Option<Fit> = .None
+    let areas: [[f32; 4]; 2] = [[open[0], open[1], open[2], face[1] - margin], [open[0], face[3] + margin, open[2], open[3]]]
+    for area in areas {
+        if area[3] <= area[1] { continue }
+        let .Some(fit) = fitted(canvas, asset, lines, area) else { continue }
+        if fit.height < least_height(canvas) || best is .Some(b) && b.height > fit.height { continue }
+        best = .Some(fit)
+    }
+    best
+}
+
+priv fn overlap(a: f32, b: f32, c: f32, d: f32) -> f32 { std.f32.max(std.f32.min(b, d) - std.f32.max(a, c), 0.0) }
+
+/// Says when a picture placed so covers the speaker's face, and how its writing reads over or under the face, cropped to it, when it
+/// does. `main` is what matters most of the writing, for when all of it does not fit there.
+priv fn clear_of_the_face(
+    canvas: nz.model.Canvas, asset: nz.model.Asset, lines: Vec<nz.vision.frame.Spot>, main: Option<Block>, fit: Fit, speaker: Option<[f32; 4]>,
+) -> str {
+    let .Some(face) = speaker else { return "" }
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let own = nz.model.layout.fitted(canvas, asset)
+    let (w, h) = (own.0 * fit.scale, own.1 * fit.scale)
+    let (x, y) = ((0.5 + fit.x) * cw - w / 2.0, (0.5 + fit.y) * ch - h / 2.0)
+    let covered = overlap(x, x + w, face[0], face[2]) * overlap(y, y + h, face[1], face[3])
+    if covered < 0.1 * (face[2] - face[0]) * (face[3] - face[1]) { return "" }
+    let (part, clear, shown): (str, Option<Fit>, Option<nz.vision.frame.Box>) = ("", clear_fit(canvas, asset, lines, face), around(lines))
+    if clear is .None && main is .Some(block) {
+        part = "its part \"${gist(block.text, 100)}\" "
+        clear = clear_fit(canvas, asset, block.lines, face)
+        shown = around(block.lines)
+    }
+    if clear is .Some(there) && shown is .Some(b) {
+        let crop = "left ${two(cut(b.x))}, top ${two(cut(b.y))}, right ${two(cut(1.0 - b.x - b.w))}, bottom ${two(cut(1.0 - b.y - b.h))}"
+        return ", over the speaker's face; clear of it $part${there.said()} with crop $crop"
+    }
+    ", over the speaker's face, which nothing readable is clear of"
+}
+
+priv fn cut(v: f32) -> f32 { std.f32.max(v - 0.02, 0.0) }
+
+/// What somebody in this view holds, and where on the canvas.
+fn holds(project: nz.model.Project, first: Sample, said: nz.vision.looks.Said) -> Option<str> {
+    let held = said.held.clone()?
+    let layer = first.picture()?
+    let (p, q) = (at(layer.whole, held.at.x, held.at.y), at(layer.whole, held.at.x + held.at.w, held.at.y + held.at.h))
+    let (a, b) = (percent(project, p[0], p[1]), percent(project, q[0], q[1]))
+    .Some("holds ${held.text} at ${a.0},${a.1},${b.0 - a.0},${b.1 - a.1}")
+}
+
+/// Writing in the picture that the clip's framing or the canvas cuts through.
+fn cut_off(project: nz.model.Project, sample: Sample, known: Known, told: Vec<(u64, i64)>) -> Option<str> {
+    let layer = sample.picture()?
+    let said = known.written(layer, told)?
+    let cut: Vec<str> = []
+    for line in said.texts {
+        let (b, inside): (nz.vision.frame.Box, u64) = (line.at, 0)
+        for i in 0..20u64 { if shows(project, layer, b.x + b.w * (i.to_f32() + 0.5) / 20.0, b.y + b.h / 2.0) { inside += 1 } }
+        if inside >= 2 && inside <= 18 && cut.len() < 3 { cut.push("\"${gist(line.text, 40)}\"") }
+    }
+    if cut.is_empty() { .None } else { .Some("the frame cuts through ${std.text.join(cut, ", ")}") }
+}
+
+/// Whether that point of the layer's picture shows on the canvas.
+priv fn shows(project: nz.model.Project, layer: Layer, u: f32, v: f32) -> bool {
+    let p = at(layer.whole, u, v)
+    within(layer.shown, p) is .Some(_) && p[0] >= 0.0 && p[0] <= project.canvas.width.to_f32() && p[1] >= 0.0 && p[1] <= project.canvas.height.to_f32()
+}

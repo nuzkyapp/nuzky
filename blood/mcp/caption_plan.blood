@@ -34,18 +34,23 @@ fn from_words(
 /// Captions without a height of their own go where they hide no face, no text in the picture and none of the project's titles;
 /// those `asked` for a place are moved into the title safe area when they reach out of it, which it answers. Looking is a help,
 /// not a condition: when it fails or takes too long, they go to the usual place.
-fn keep_clear(mut edit: nz.model.edit.EditCmd, project: nz.model.Project, asked: bool) -> bool needs { nz.mcp.Host } {
+fn keep_clear(mut edit: nz.model.edit.EditCmd, project: nz.model.Project, asked: bool, cancel: std.sync.Atomic<bool>) -> bool needs { nz.mcp.Host } {
     let was = placed(edit)
     if was.y is .None {
-        std.Log.warn("captions go to the usual place: NOT_PORTED: looking for a clear place does not work in this Nuzky yet")
+        match try nz.vision.caption_place.caption_height(project, edit, nz.analysis.models_dir(), PLACE_WITHIN_MS, cancel) {
+            .Ok(.Some(y)) => put(mut edit, nz.model.edit.TransformPatch { y: .Some(y), ..was })
+            .Ok(.None) => {}
+            .Err(why) => std.Log.warn("captions go to the usual place: ${why.full()}")
+        }
         return false
     }
     if !asked { return false }
-    let found: Option<Option<(f32, f32)>> = try inside(project, edit)
-    let .Some(.Some(at)) = found else { return false }
-    put(mut edit, nz.model.edit.TransformPatch { x: .Some(at.0), y: .Some(at.1), ..was })
+    let .Ok(.Some(at)) = try nz.vision.caption_place.inside(project, edit) else { return false }
+    put(mut edit, nz.model.edit.TransformPatch { x: .Some(at.x), y: .Some(at.y), ..was })
     true
 }
+
+priv const PLACE_WITHIN_MS: u64 = 6_000
 
 priv fn placed(edit: nz.model.edit.EditCmd) -> nz.model.edit.TransformPatch {
     let given: Option<nz.model.edit.TransformPatch> = match edit {
@@ -64,75 +69,4 @@ priv fn put(mut edit: nz.model.edit.EditCmd, place: nz.model.edit.TransformPatch
             nz.model.edit.EditCmd.ReplaceCaptions { track_id, segments, style, anim_in, anim_out, transform: .Some(place), ranges }
         other => other
     }
-}
-
-/// Captions measured to find how far all of them reach.
-priv const LONGEST: u64 = 40
-
-/// The nearest place, as a transform's x and y, that keeps every caption `edit` makes inside the title safe area; none when the one
-/// it has does. Captions larger than the area are centred in it.
-priv fn inside(project: nz.model.Project, edit: nz.model.edit.EditCmd) -> Option<(f32, f32)> needs { nz.mcp.Host } fails { nz.model.Error } {
-    let captioned = project.clone()
-    let _ = captioned.apply(edit.clone())?
-    let ranges: Option<Vec<nz.model.edit.TimeRange>> = if edit is .ReplaceCaptions { ranges, .. } { ranges.clone() } else { .None }
-    let made: Vec<nz.model.Clip> = []
-    for track in captioned.tracks {
-        if !track.is_speech_captions() { continue }
-        for clip in track.clips {
-            let new = if ranges is .Some(all) { all.any({ r => r.start_us <= clip.start_us && clip.start_us < r.end_us }) } else { true }
-            if new { made.push(clip.clone()) }
-        }
-    }
-    if made.is_empty() { return .None }
-    let .Text(first) = made[0].content else { return .None }
-    let (x, y, room) = (first.transform.x, first.transform.y, shadow_room(first.style, first.transform.scale))
-    made.sort_by_key({ c => std.u64.MAX - (if c.content is .Text(t) { std.text.char_count(t.text) } else { 0 }) })
-    made.truncate(LONGEST)
-    let reach = reached(captioned, made, room)
-    if reach.left > reach.right { return .None }
-    let (safe, w, h) = (project.canvas.title_safe(), project.canvas.width.to_f32(), project.canvas.height.to_f32())
-    let (dx, dy) = (shift(reach.left, reach.right, safe.left, safe.right), shift(reach.top, reach.bottom, safe.top, safe.bottom))
-    if std.f32.max(std.f32.abs(dx), std.f32.abs(dy)) >= 1.0 { .Some((x + dx / w, y + dy / h)) } else { .None }
-}
-
-/// How far all of `clips` reach together, without the `room` their shadows take.
-priv fn reached(project: nz.model.Project, clips: Vec<nz.model.Clip>, room: f32) -> nz.model.SafeArea needs { nz.mcp.Host } {
-    let all = nz.model.SafeArea { left: std.f32.MAX, top: std.f32.MAX, right: -std.f32.MAX, bottom: -std.f32.MAX }
-    let texts = nz.engine.render.text_renderer()
-    for clip in clips {
-        for b in nz.engine.render.layer_bounds(project, clip.start_us + clip.duration_us / 2, mut texts) {
-            if b.clip_id != clip.id { continue }
-            let (x, y) = (extent(b.shown, 0, room), extent(b.shown, 1, room))
-            all.left = std.f32.min(all.left, x.0)
-            all.top = std.f32.min(all.top, y.0)
-            all.right = std.f32.max(all.right, x.0 + x.1)
-            all.bottom = std.f32.max(all.bottom, y.0 + y.1)
-            break
-        }
-    }
-    nz.text.TextRenderer.close(move texts)
-    all
-}
-
-/// Where the corners start along the `axis` and how long they reach there, `room` less on both ends.
-priv fn extent(corners: [[f32; 2]; 4], axis: u64, room: f32) -> (f32, f32) {
-    let (low, high) = (corners[0][axis], corners[0][axis])
-    for corner in corners {
-        low = std.f32.min(low, corner[axis])
-        high = std.f32.max(high, corner[axis])
-    }
-    (low + room, high - low - 2.0 * room)
-}
-
-/// How far to move what lies from `low` to `high` so it lies from `from` to `to`.
-priv fn shift(low: f32, high: f32, from: f32, to: f32) -> f32 {
-    if high - low > to - from { (from + to - low - high) / 2.0 } else { std.f32.max(from - low, 0.0) + std.f32.min(to - high, 0.0) }
-}
-
-/// How far the shadow of a text drawn `scale` times as large reaches past it, which its layer makes room for on every side and which
-/// may fall outside a safe area.
-priv fn shadow_room(style: nz.model.TextStyle, scale: f32) -> f32 {
-    let .Some(shadow) = style.shadow else { return 0.0 }
-    let (away, blur) = shadow.in_pixels(style.font_size)
-    (std.f32.max(std.f32.abs(away.0), std.f32.abs(away.1)) + blur) * scale
 }

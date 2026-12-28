@@ -1,0 +1,23 @@
+namespace nz.mcp.activity
+
+priv fn code(result: Result<Cursor, nz.model.Error>) -> str { if result is .Err(why) { why.message.split(":")[0].clone() } else { "" } }
+
+test "a cursor round trips and refuses another project state or a wider scan" {
+    let cursor = Cursor.new("e1", 7, (1_000, 61_001_000), 12)
+    assert cursor.every == 508_334
+    cursor.index = 9
+    cursor.history = [0, std.u64.MAX, 0x0123_4567_89ab_cdef]
+    assert Cursor.decode(cursor.encode(), "e1", 7)? == cursor
+    for (epoch, revision) in [("e1", 8u64), ("e2", 7u64)] {
+        assert code(try Cursor.decode(cursor.encode(), epoch, revision)) == "STALE_REVISION"
+    }
+    // A grid other than the one a page hands out would scan more than 120 candidates.
+    let wrong: Vec<str> = [
+        "", "e1.7.0.1.1.0", "e1.7.5.5.250000.0.12", "e1.7.0.10000000.1.0.12", "e1.7.0.10000000.250000.121.12", "e1.7.0.10000000.250000.0.64",
+        "e1.7.0.10000000.250000.0.12.zz", "e1.x.0.10000000.250000.0.12",
+    ]
+    for bad in wrong { assert code(try Cursor.decode(bad, "e1", 7)) == "INVALID_ARGUMENTS" }
+    assert (try Cursor.decode("e1.7.0.10000000.250000.40.12", "e1", 7)).is_ok()
+    // A huge end decodes without overflowing; changes then refuses it as past the timeline.
+    assert (try Cursor.decode("e1.7.0.9223372036854775807.76861433640456466.0.12", "e1", 7)).is_ok()
+}

@@ -16,3 +16,12 @@ pub fn look(project: nz.model.Project, cache: str, clip_id: str, at_us: i64, can
     }
     fail nz.mcp.failed("Unknown clip")
 }
+
+/// The file of a clip that can be enhanced.
+fn asset_of(project: nz.model.Project, clip_id: str) -> nz.model.Asset fails { nz.model.Error } {
+    let .Some(clip) = project.clip(clip_id) else { fail nz.mcp.failed("Unknown clip") }
+    let .Some(asset) = project.clip_asset(clip) else { fail nz.mcp.failed("Only video and image clips can be enhanced") }
+    asset.to_owned()
+}
+
+fn hundredths(value: f32) -> nz.serde.Value { .Float(std.f64.round(value.to_f64() * 100.0) / 100.0) }

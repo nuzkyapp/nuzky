@@ -38,5 +38,46 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Activity, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("activity") }
+/// What the job looks at, and the files whose sound is not prepared yet.
+struct Work { project: nz.model.Project, range: (i64, i64), points: u64, unprepared: Vec<nz.model.Asset> }
+
+/// Renders and mixes the range, so a long range reports progress and can be cancelled.
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    for i in 0..w.unprepared.len() {
+        at.progress.set("preparing_audio", .Some(i.to_f32() / w.unprepared.len().to_f32()))
+        nz.mcp.make_pcm(at, w.unprepared[i])?
+    }
+    nz.mcp.activity.activity(w.project, at.cache, w.range, w.points, { => cancel.load(.Relaxed) }, { done => at.progress.set("looking", .Some(done)) })?
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Activity, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let points = args.points ?? 60
+    if points < 8 || points > 200 { fail nz.mcp.failed("INVALID_ARGUMENTS: points must be 8..=200") }
+    let project = b.media_project(state.project)
+    let range = nz.mcp.activity.timeline_range(project, args.range_us)?
+    nz.mcp.media.check_media(project)?
+    // Everything the mix can play, music included, also sound that a transition carries over the range's edge; the mix leaves out files
+    // whose sound is not prepared.
+    let heard = Set.new<str>()
+    for t in project.tracks {
+        if t.muted || t.kind is .Text { continue }
+        for clip in t.clips { if clip.content is .Media(m) && m.volume > 0.0 { let _ = heard.insert(m.asset_id.clone()) } }
+    }
+    let unprepared: Vec<nz.model.Asset> = []
+    for a in project.assets {
+        if heard.contains(a.id) && nz.model.audio.has_audio(a) && !nz.mcp.exists(nz.engine.audio.pcm_path(b.host.cache_dir, a)) { unprepared.push(a.clone()) }
+    }
+    let job = b.start_work(state, "activity", .Activity(Work { project, range, points, unprepared }))?
+    b.answer_job(job, mut turn)?
+}
+
+namespace nz.mcp
+
+/// Prepares the sound of a file inside a job.
+fn make_pcm(at: nz.mcp.works.At, asset: nz.model.Asset) needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    try { let _ = nz.engine.audio.ensure_pcm(at.cache, asset, { _ => nz.mcp.transcript.check_cancel(at.cancel)? })? } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+}

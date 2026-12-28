@@ -18,18 +18,6 @@ priv const HEAD: f32 = 0.0175
 priv const MOVED: f32 = 0.13
 priv const OTHER_PICTURE: f32 = 0.6
 
-/// The picture right before and right after a cut: where the speaker's face is after it, how far it moved in shares of the
-/// picture's width, how many times larger it got, how far it turned and how much of the picture changed.
-@derive(Copy, Show)
-pub struct Join {
-    pub t_us: i64
-    pub at: Option<(f32, f32)>
-    pub moves: Option<f32>
-    pub grows: Option<f32>
-    pub turn: Option<f32>
-    pub changed: f32
-}
-
 /// What a cut does to the picture.
 @derive(Copy, Eq, Show)
 pub enum Look {
@@ -41,7 +29,7 @@ pub enum Look {
     Shot
 }
 
-pub fn look(join: Join) -> Look {
+pub fn look(join: nz.vision.joins.Join) -> Look {
     if join.changed >= OTHER_PICTURE { return .Shot }
     let grows = if join.grows is .Some(g) { std.f32.abs(std.f32.ln(g)) } else { 0.0 }
     if (join.moves ?? 0.0) >= HEAD || grows >= 0.12 || (join.turn ?? 0.0) >= 0.15 || join.changed >= MOVED { .Jump } else { .Smooth }
@@ -105,7 +93,7 @@ priv fn scale_of(clip: nz.model.Clip) -> f32 { if clip.content is .Media(m) { m.
 
 /// What a cut does to the picture, where only the `new` ones may change the framing. Two clips already drawn at another size are
 /// a change of framing someone made, so it stands as another shot does.
-priv fn planned(project: nz.model.Project, join: Join, new: Vec<i64>) -> Look {
+priv fn planned(project: nz.model.Project, join: nz.vision.joins.Join, new: Vec<i64>) -> Look {
     if main_track(project) is .Some(main) {
         let clips = project.tracks[main].clips.view_of()
         for i in 1..std.num.max(clips.len, 1) {
@@ -124,7 +112,7 @@ priv struct Punched { start: i64, end: i64, at: (f32, f32) }
 /// Where a punch-in hides the jumps among `joins`: at each jump the framing changes between the clips' own and one closer up, and
 /// stays until the next. A cut that shows nothing keeps the framing, unless it has been closer up for 8 s, and another shot starts
 /// in its own.
-priv fn punched(project: nz.model.Project, joins: [Join], new: Vec<i64>) -> Vec<Punched> {
+priv fn punched(project: nz.model.Project, joins: [nz.vision.joins.Join], new: Vec<i64>) -> Vec<Punched> {
     let end = if main_track(project) is .Some(main) && !project.tracks[main].clips.is_empty() {
         project.tracks[main].clips[project.tracks[main].clips.len() - 1].end_us()
     } else { 0 }
@@ -145,7 +133,7 @@ priv fn punched(project: nz.model.Project, joins: [Join], new: Vec<i64>) -> Vec<
             } else if close is .Some(_) || back - t > NO_RETURN_US {
                 .None
             } else {
-                joins[i].at
+                if joins[i].at is .Some(p) { .Some((p.x, p.y)) } else { .None }
             }
         }
         if turned != close { since = t }
@@ -159,7 +147,7 @@ priv fn punched(project: nz.model.Project, joins: [Join], new: Vec<i64>) -> Vec<
 }
 
 /// The edits that hide the jumps among `joins`, on whole clips and around the speaker's face.
-pub fn hide_jumps(project: nz.model.Project, joins: [Join], new: Vec<i64>, scale: f64) -> Vec<nz.model.edit.EditCmd> {
+pub fn hide_jumps(project: nz.model.Project, joins: [nz.vision.joins.Join], new: Vec<i64>, scale: f64) -> Vec<nz.model.edit.EditCmd> {
     let edits: Vec<nz.model.edit.EditCmd> = []
     let main = main_track(project) ?? return edits
     let stretches = punched(project, joins, new)
@@ -198,7 +186,7 @@ priv fn seconds(t: i64) -> str { std.text.fmt_f64_fixed_ties_even(t.to_f64() / 1
 /// What an agent reads about the cuts of a plan: how many there are and only those with a problem. `words` are the planned
 /// timeline's, which `hide_jumps` counts by; it offers those zooms at `punch`, or none for a style that never zooms.
 pub fn forecast(
-    project: nz.model.Project, sound: [Heard], joins: [Join], new: Vec<i64>, words: [nz.model.speech.TimelineWord], punch: Option<f64>,
+    project: nz.model.Project, sound: [Heard], joins: [nz.vision.joins.Join], new: Vec<i64>, words: [nz.model.speech.TimelineWord], punch: Option<f64>,
 ) -> nz.serde.Value {
     let (problems, running, together): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     for h in sound {
@@ -425,16 +413,14 @@ priv fn crossed(said: Vec<nz.model.speech.Word>, at: i64) -> Option<u64> { said.
 /// The picture of at most this many cuts is looked at, about 20 s of work, so a client never gives up on an hour's cut.
 pub const MOST_PICTURES: u64 = 240
 
-/// The files of the face models that looking at the cuts takes, with their sizes.
-priv const EYES: [(str, u64); 2] = [("yunet-2026may.onnx", 229_738), ("face-landmarks-v2.onnx", 4_831_591)]
-
-/// How the first cuts of the main track look, which needs the face models.
-pub fn picture(project: nz.model.Project) -> Vec<Join> needs { std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
-    if picture_cuts(project).is_empty() { return [] }
-    let dir = nz.analysis.models_dir()
-    for i in 0..EYES.len() {
-        let there = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(nz.mcp.join(dir, EYES[i].0))) { .Ok(about) => about.kind is .File && about.len == EYES[i].1, .Err(_) => false }
-        if !there { fail nz.mcp.failed("the face models are not on this device, so nobody looked at the picture of the cuts") }
+/// How the first `MOST_PICTURES` cuts of the main track look, which needs the face models.
+pub fn picture(project: nz.model.Project, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Vec<nz.vision.joins.Join> needs { nz.vision.Host } fails { nz.model.Error } {
+    let times = picture_cuts(project)
+    times.truncate(MOST_PICTURES)
+    if times.is_empty() { return [] }
+    let models = nz.analysis.models_dir()
+    if (try nz.vision.models.require(nz.vision.models.eyes(), models)) is .Err(_) {
+        fail nz.mcp.failed("the face models are not on this device, so nobody looked at the picture of the cuts")
     }
-    fail nz.mcp.failed("NOT_PORTED: looking at the picture of the cuts does not work in this Nuzky yet")
+    nz.vision.joins.joins(project, times, models, cancel, { p => progress(p) }) catch { why => fail why.to_model() }
 }

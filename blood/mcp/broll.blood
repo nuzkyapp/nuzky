@@ -1,0 +1,191 @@
+/// B-roll from screen recordings: where the speaker names an app or a tool, the silent video named after it, such as a screen
+/// recording Nuzky made of that app's window, goes over the whole frame for as long as they talk about it. Only silent videos are
+/// offered, so the voice under them stays the only sound.
+namespace nz.mcp.broll
+
+/// Words of a file's name that say what kind of file it is, not what it shows.
+priv const GENERIC: [str; 28] = [
+    "screen", "recording", "record", "recorded", "capture", "window", "video", "clip", "copy", "untitled", "final", "the", "and", "for", "with",
+    "obrazovky", "obrazovka", "zaznam", "nahravka", "snimek", "kopie", "mov", "mp4", "m4v", "mkv", "webm", "avi", "gif",
+]
+
+@derive(Eq, Show) pub struct Broll {
+    /// Inclusive word numbers of the transcript.
+    pub from: u64
+    pub to: u64
+    pub start_us: i64
+    pub end_us: i64
+    /// How long the recording shows: from `start_us` to `end_us`, or less when the recording is shorter.
+    pub duration_us: i64
+    pub text: str
+    pub asset_id: str
+    pub asset_name: str
+    /// The words heard that name the recording, as said.
+    pub said: Vec<str>
+}
+
+/// The videos B-roll can come from: silent ones, as screen recordings are.
+pub fn recordings(project: nz.model.Project) -> Vec<nz.model.Asset> {
+    project.assets.filter({ a => a.kind is .Video && !a.has_audio && a.duration_us > 0 })
+}
+
+/// What a name says, as words are compared: "Ghostty · ✳ Claude Code" gives ghostty, claude and code.
+priv fn name_words(name: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for part in parts_of(name) {
+        let word = nz.analysis.word_token(part)
+        let (letters, digits) = (0u64, true)
+        for c in word.chars() {
+            letters += 1
+            if c < '0' || c > '9' { digits = false }
+        }
+        if letters < 3 || digits || is_generic(word) { continue }
+        if words.is_empty() || words[words.len() - 1] != word { words.push(word) }
+    }
+    words
+}
+
+priv fn is_generic(word: str) -> bool {
+    for i in 0..GENERIC.len() { if GENERIC[i] == word { return true } }
+    false
+}
+
+/// The runs of letters and digits in `text`.
+priv fn parts_of(text: str) -> Vec<str> {
+    let (all, now): (Vec<str>, str) = ([], "")
+    for c in text.chars() {
+        let letter: u32 = c
+        if nz.unicode.char.is_alphanumeric(letter) {
+            now.push_char(c)
+        } else if !now.is_empty() {
+            all.push(now.clone())
+            now = ""
+        }
+    }
+    if !now.is_empty() { all.push(now) }
+    all
+}
+
+priv fn letters_of(text: str) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for c in text.chars() {
+        let letter: u32 = c
+        all.push(letter)
+    }
+    all
+}
+
+/// A spoken word names a word of a name when they are the same or, both of four letters or more, differ only in an ending of up to
+/// two letters, as Czech bends names: "Figmě" names Figma, "Claudu" names Claude.
+priv fn names(spoken: str, name: str) -> bool {
+    if spoken == name { return true }
+    let (a, b) = (letters_of(spoken), letters_of(name))
+    let (s, n) = (a.len(), b.len())
+    let shared: u64 = 0
+    while shared < std.num.min(s, n) && a[shared] == b[shared] { shared += 1 }
+    s >= 4 && n >= 4 && shared >= std.num.max(4, n - 2) && std.num.max(s, n) - std.num.min(s, n) <= 2
+}
+
+/// A recording with the numbers of the words heard that name it and how many words of its name they cover.
+priv struct Found { asset: nz.model.Asset, said: Vec<u64>, covered: u64, of: u64 }
+
+/// The recording with the most words of its name heard, then the largest share of them; the first in the project on a tie.
+priv fn best(words: Vec<nz.model.speech.TimelineWord>, span: nz.analysis.Between, recordings: Vec<(nz.model.Asset, Vec<str>)>) -> Option<Found> {
+    let spoken: Vec<str> = []
+    for i in span.from..span.to + 1 { spoken.push(nz.analysis.word_token(words[i].text)) }
+    let best: Option<Found> = .None
+    for recording in recordings {
+        let (said, covered): (Vec<u64>, u64) = ([], 0)
+        for part in recording.1 {
+            let heard = false
+            for i in 0..spoken.len() {
+                if !names(spoken[i], part) { continue }
+                heard = true
+                said.push(span.from + i)
+            }
+            if heard { covered += 1 }
+        }
+        if covered == 0 { continue }
+        said.sort()
+        said.dedup()
+        let of = recording.1.len()
+        let better = if best is .Some(b) { covered > b.covered || covered == b.covered && covered * b.of > b.covered * of } else { true }
+        if better { best = .Some(Found { asset: recording.0.clone(), said, covered, of }) }
+    }
+    best
+}
+
+/// Whether the recording is already over this part of the timeline.
+priv fn is_placed(project: nz.model.Project, b: Broll) -> bool {
+    for t in 1..std.num.max(project.tracks.len(), 1) {
+        if !(project.tracks[t].kind is .Video) { continue }
+        for c in project.tracks[t].clips {
+            if c.content is .Media(m) && m.asset_id == b.asset_id && c.start_us < b.end_us && c.end_us() > b.start_us { return true }
+        }
+    }
+    false
+}
+
+/// B-roll for each sentence that names a recording, consecutive sentences naming the same one as one, or for the inclusive word
+/// `range` only. Sentences whose recording already lies over them are left out.
+pub fn suggest(project: nz.model.Project, words: Vec<nz.model.speech.TimelineWord>, range: Option<nz.analysis.Between>) -> Vec<Broll> fails { nz.model.Error } {
+    let spans: Vec<nz.analysis.Between> = if range is .Some(r) {
+        if r.from > r.to || r.to >= words.len() { fail nz.mcp.failed("INVALID_RANGE: words ${r.from} to ${r.to} are not in the transcript") }
+        [r]
+    } else { nz.mcp.transcript.sentences(words) }
+    let named: Vec<(nz.model.Asset, Vec<str>)> = []
+    for asset in recordings(project) { named.push((asset.clone(), name_words(asset.name))) }
+    let found: Vec<(Found, nz.analysis.Between)> = []
+    for span in spans {
+        let .Some(this) = best(words, span, named) else { continue }
+        let last = found.len()
+        if last > 0 && found[last - 1].0.asset.id == this.asset.id && found[last - 1].1.to + 1 == span.from {
+            found[last - 1].1.to = span.to
+            for i in this.said { found[last - 1].0.said.push(i) }
+        } else {
+            found.push((this, span))
+        }
+    }
+    let out: Vec<Broll> = []
+    for one in found {
+        let (asset, span) = (one.0.asset.clone(), one.1)
+        let (start_us, end_us) = (words[span.from].start_us, words[span.to].end_us)
+        let length = asset.duration_us - if asset.part is .Some(p) { p.start_us } else { 0 }
+        let text: Vec<str> = []
+        for i in span.from..span.to + 1 { text.push(nz.unicode.trim(words[i].text).to_owned()) }
+        let suggested = Broll {
+            from: span.from, to: span.to, start_us, end_us, duration_us: std.num.min(length, end_us - start_us), text: std.text.join(text, " "),
+            asset_id: asset.id, asset_name: asset.name, said: one.0.said.map({ i => bare(words[i].text) }),
+        }
+        if !is_placed(project, suggested) { out.push(suggested) }
+    }
+    out
+}
+
+/// A word without what stands around its letters.
+priv fn bare(word: str) -> str {
+    let (from, to, any) = (0u64, 0u64, false)
+    for i in 0..word.len() {
+        if !word.is_char_boundary(i) { continue }
+        let end = i + 1
+        while !word.is_char_boundary(end) { end += 1 }
+        for c in word[i..end].chars() {
+            let letter: u32 = c
+            if !nz.unicode.char.is_alphanumeric(letter) { continue }
+            if !any { from = i }
+            any = true
+            to = end
+        }
+    }
+    nz.engine.owned(word[from..to])
+}
+
+/// As agents read it.
+fn Broll.told(b: Broll) -> nz.serde.Value {
+    let told = nz.mcp.json.object([
+        ("from", nz.mcp.json.count(b.from)), ("to", nz.mcp.json.count(b.to)), ("text", nz.mcp.json.text(b.text)), ("said", nz.mcp.json.texts(b.said)),
+        ("asset_id", nz.mcp.json.text(b.asset_id)), ("start_us", nz.mcp.json.int(b.start_us)), ("duration_us", nz.mcp.json.int(b.duration_us)),
+    ])
+    if b.duration_us < b.end_us - b.start_us { nz.mcp.json.set(mut told, "said_us", nz.mcp.json.int(b.end_us - b.start_us)) }
+    told
+}
