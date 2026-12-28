@@ -1,0 +1,242 @@
+/// Beat cuts for the song on a music track: its beat, found as a job, three rhythms with what each would cut, and the cut as
+/// one undo step. Agents do the same with `cut_to_beats`.
+namespace nz.ui.inspector.beats
+
+pub struct State {
+    /// The rest of what a cut does shows too.
+    details: bool = false
+    /// The clip and revision the plans were asked for last.
+    asked: str = ""
+    /// Stop went away with the progress, so the keyboard goes to the button that took its place.
+    stopped: bool = false
+    /// A cut was picked from a row, so the keyboard goes to the row that is then the current one.
+    picked: bool = false
+}
+
+pub enum Msg { Pick { clip_id: str, song: str, rhythm: nz.app.beats.Rhythm }, Details, Stop { job: str }, Again { clip_id: str, asset_id: str } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorBeats(m)) }
+
+/// The song of a clip on a music track, which the video can be cut to; None for any other sound.
+pub fn song_of(p: nz.model.Project, c: nz.model.Clip) -> Option<view nz.model.Asset> from { p } {
+    let music = nz.ui.project.find(p, c.id) is .Some(f) && f.track.kind is .Audio && f.track.keep_in_place
+    if !music { return .None }
+    let .Some(a) = p.clip_asset(c) else { return .None }
+    if a.has_audio && !nz.ui.sound_place.is_recorded_voiceover(a) { .Some(a) } else { .None }
+}
+
+fn line(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) { u.label(text, size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Wrap) }
+fn warning(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str) { nz.ui.inspector.status(mut u, key, text, nz.ui.kit.WARN, 17.0) }
+
+/// The rhythm that is chosen: the one of the cut there is, the one picked, else Builds to the drop.
+pub fn chosen(e: nz.ui.Editor, p: nz.app.beats.BeatPlans) -> Option<nz.app.beats.Rhythm> {
+    if p.current is .Some(c) { return .Some(c.rhythm) }
+    let picked: Option<nz.app.beats.Rhythm> = .None
+    for x in e.screens.beats.chosen { if x.0 == p.clip_id { picked = .Some(x.1) } }
+    let first: Option<nz.app.beats.Rhythm> = .None
+    for r in p.rhythms {
+        if r.error is .Some(_) { continue }
+        if picked == .Some(r.rhythm) { return picked }
+        if first is .None || r.rhythm is .Builds { first = .Some(r.rhythm) }
+    }
+    first
+}
+
+pub fn section(e: nz.ui.Editor, c: nz.model.Clip, a: nz.model.Asset, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let song = nz.ui.beat_text.song_name(a.name)
+    let plans = e.screens.beats.plans_of(c.id)
+    let said = if plans is .Some(p) && p.steady { nz.ui.beat_text.tempo(p) } else { "" }
+    u.section_with("beats", "Beats", { mut u => if said != "" { u.label(said, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) } }) { mut u =>
+        let job = e.job("beats:${a.id}")
+        let error = e.screens.beats.error_of(c.id)
+        let state = if job is .Some(j) { j.status.clone() } else { "" }
+        if state == "running" { finding(e, a, song, mut u) }
+        else if state == "failed" || state == "cancelled" || error is .Some(_) {
+            if state == "cancelled" { line(mut u, "Stopped before the beat was found.") }
+            else {
+                let why = (error ?? "").clone()
+                let message = ""
+                if job is .Some(j) { if j.message is .Some(text) { message = text.clone() } }
+                if state == "failed" { why = "The beat could not be found: ${without_dot(nz.ui.plain.text(message))}." }
+                nz.ui.inspector.status(mut u, "beats-failed", why, nz.ui.kit.DANGER, 17.0)
+            }
+            u.button("find-beats", if state == "cancelled" { "Find the beat" } else { "Try again" }, me(.Again { clip_id: c.id.clone(), asset_id: a.id.clone() }))
+        }
+        else if plans is .Some(p) { found(e, c.id, p, song, mut u) }
+        else { line(mut u, "Finding the beat…") }
+    }
+}
+
+fn without_dot(t: str) -> str { if t.ends_with(".") { "${t[0..t.len() - 1]}" } else { t.clone() } }
+
+fn finding(e: nz.ui.Editor, a: nz.model.Asset, song: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let progress: f64 = 0.0
+    if e.job("beats:${a.id}") is .Some(j) { progress = j.progress.to_f64() }
+    if progress <= 0.0 { if e.job("audio:${a.id}") is .Some(j) { if j.status == "running" { progress = j.progress.to_f64() * 0.95 } } }
+    let doing = "Finding the beat in $song"
+    u.col("finding", w: .Fill, gap: 6.0) { mut u =>
+        u.row("line", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+            line(mut u, "$doing${if progress > 0.0 { " · ${nz.ui.inspector.whole(progress * 100.0)}%" } else { "" }}")
+            u.button("stop-beats", "Stop", me(.Stop { job: "beats:${a.id}" }), look: .Ghost, icon: .Some(nz.ui.icons.X), icon_size: 14.0, h: 28.0, side: .Some(8.0), tip: "Stop finding the beat. Nothing in the video changes.")
+        }
+        u.progress("bar", doing, progress)
+    }
+}
+
+fn found(e: nz.ui.Editor, clip_id: str, p: nz.app.beats.BeatPlans, song: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if !p.steady {
+        warning(mut u, "unsteady", "No steady beat in $song, so cuts would have nothing to land on.")
+        line(mut u, "Add a song with drums from Audio › Music and cut to that.")
+        return
+    }
+    let pick = chosen(e, p)
+    if pick is .None {
+        let said: Vec<str> = []
+        for r in p.rhythms { let why = r.error ?? ""; if !said.contains(why) { warning(mut u, "none-${said.len()}", why); said.push(why.clone()) } }
+        return
+    }
+    u.col("rhythms", w: .Fill, gap: 6.0) { mut u => for r in p.rhythms { rhythm(e, clip_id, p, r, song, pick == .Some(r.rhythm), mut u) } }
+    let plan: u64 = 0
+    for i in 0..p.rhythms.len() { if pick == .Some(p.rhythms[i].rhythm) { plan = i } }
+    if p.current is .Some(now) {
+        line(mut u, if now.newest { "Picking another rhythm replaces this cut. It stays one Undo." } else { "You edited the video after this cut. Picking a rhythm now recuts the clips as they are." })
+        for m in e.screens.beats.made {
+            if m.0 != clip_id || m.1.rhythm != now.rhythm { continue }
+            line(mut u, nz.ui.beat_text.made_text(p, m.1.clips, m.1.captions_removed, m.1.keep_sound))
+            if m.1.repeated > 0 { warning(mut u, "ran-out", "Your videos ran out, so ${nz.ui.beat_text.plural(m.1.repeated, "clip")} ${if m.1.repeated == 1 { "shows" } else { "show" }} footage again.") }
+        }
+        return
+    }
+    let r: view nz.app.beats.RhythmPlan = p.rhythms[plan]
+    if r.error is .Some(why) { warning(mut u, "plan-error", why); cut_row(e, clip_id, song, r, mut u); return }
+    let all = nz.ui.beat_text.consequences(r, p, song, e.screens.beats.keep_sound)
+    if all.repeats { warning(mut u, "repeats", all.line) } else { line(mut u, all.line) }
+    for i in 0..all.warnings.len() { warning(mut u, "warning-$i", all.warnings[i]) }
+    cut_row(e, clip_id, song, r, mut u)
+    line(mut u, nz.ui.beat_text.describe(r, p, song))
+    let open = e.screens.inspector_beats.details
+    u.unlocked { mut u => u.link("beat-details", if open { "Fewer details" } else { "Details" }, me(.Details), weight: .Medium) }
+    if open {
+        u.col("details", w: .Fill, gap: 4.0) { mut u =>
+            for i in 0..all.details.len() {
+                u.row("d$i", w: .Fill) { mut u =>
+                    u.row("", w: .Px(16.0), h: .Px(17.0), align: .Center, justify: .Center) { mut u => u.shape("dot", w: .Px(4.0), h: .Px(4.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.MUTED) }
+                    line(mut u, all.details[i])
+                }
+            }
+        }
+    }
+}
+
+pub fn row_key(r: nz.app.beats.Rhythm) -> str { match r { .Calm => "rhythm-calm", .Builds => "rhythm-builds", .Fast => "rhythm-fast" } }
+
+fn rhythm(e: nz.ui.Editor, clip_id: str, p: nz.app.beats.BeatPlans, r: nz.app.beats.RhythmPlan, song: str, on: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let label = nz.ui.beat_text.label_of(r.rhythm)
+    let current = p.current is .Some(now) && now.rhythm == r.rhythm
+    let count = if r.error is .Some(_) { "—" } else { nz.ui.beat_text.plural(r.clips, "clip") }
+    let off: Option<str> = if r.error is .Some(why) { .Some(why.clone()) } else if e.screens.beats.cutting { .Some("Cutting…") } else { .None }
+    let tip = if p.current is .Some(_) && !current { "Recut in $label" } else { nz.ui.beat_text.does_of(r.rhythm) }
+    let dead = off is .Some(_) || u.is_locked()
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), off, tip, value: count.clone(), ring_radius: .Some(8.0) }
+    u.faded("$label-row", dead, w: .Fill) { mut u =>
+        u.press(row_key(r.rhythm), "$label${if current { ", current" } else { "" }}", nz.ui.kit.Lay { w: .Fill, h: .Px(32.0) }, move how, me(.Pick { clip_id: clip_id.clone(), song: song.clone(), rhythm: r.rhythm })) { mut u =>
+            let fill = if on { nz.ui.kit.ACCENT.fade(0.15) } else { nz.ui.kit.white(if u.pointed() { 0.09 } else { 0.055 }) }
+            u.row("face", w: .Fill, h: .Px(32.0), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: fill, line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.CLEAR }) { mut u =>
+                u.row("", w: .Px(14.0), justify: .Center) { mut u => if on { u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.ACCENT) } }
+                u.label(label, weight: if on { .Medium } else { .Regular })
+                if current { u.label("Current", size: 11.0, ink: nz.ui.kit.MUTED) }
+                u.space()
+                u.label(count, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+            }
+        }
+    }
+}
+
+fn cut_row(e: nz.ui.Editor, clip_id: str, song: str, r: nz.app.beats.RhythmPlan, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let keep = e.screens.beats.keep_sound
+    let words = "Keep the videos’ own sound"
+    let act = if e.screens.beats.cutting { "Cutting…" } else { "Cut to the beat" }
+    let need = 24.0 + u.width_of(words, nz.ui.kit.Type { size: 12.0 }) + 12.0 + u.width_of(act, nz.ui.kit.Type { weight: .Semibold }) + 44.0
+    u.col("cut-row", w: .Fill, gap: 8.0) { mut u =>
+        let beside = need <= u.room()
+        let off: Option<str> = if r.error is .Some(why) { .Some(why.clone()) } else if e.screens.beats.cutting { .Some("Cutting…") } else { .None }
+        let go = nz.ui.beats.me(.Cut { clip_id: clip_id.clone(), song: song.clone(), rhythm: r.rhythm })
+        if beside {
+            u.row("line", w: .Fill, gap: 12.0, align: .Center) { mut u =>
+                u.checkbox("keep-sound", words, keep, nz.ui.beats.me(.KeepSound { on: !keep }))
+                u.space()
+                u.button("cut-to-beat", act, go.clone(), look: .Primary, icon: .Some(nz.ui.icons.SCISSORS), icon_size: 14.0, off: off.clone())
+            }
+        } else {
+            u.checkbox("keep-sound", words, keep, nz.ui.beats.me(.KeepSound { on: !keep }))
+            u.row("line", w: .Fill, justify: .End) { mut u => u.button("cut-to-beat", act, go.clone(), look: .Primary, icon: .Some(nz.ui.icons.SCISSORS), icon_size: 14.0, off: off.clone()) }
+        }
+    }
+}
+
+/// Loads what each rhythm would cut once a song shows and whenever the project changes. Finding the beat starts by itself
+/// until it failed or was stopped; then it waits for Try again.
+pub fn follow(mut e: nz.ui.Editor, c: nz.model.Clip) {
+    let song: Option<str> = if e.project() is .Some(p) { if song_of(p, c) is .Some(a) { .Some(a.id.clone()) } else { .None } } else { .None }
+    let .Some(asset_id) = song else { return }
+    let revision = if e.snap is .Some(s) { s.revision } else { 0 }
+    let key = "${c.id}:$asset_id:$revision"
+    if key == e.screens.inspector_beats.asked { return }
+    e.screens.inspector_beats.asked = key
+    let find = if e.job("beats:$asset_id") is .Some(j) { j.status == "done" } else { true }
+    nz.ui.beats.load(mut e, c.id, find)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Pick { clip_id, song, rhythm } => {
+            let current: Option<nz.app.beats.CurrentCut> = if e.screens.beats.plans_of(clip_id) is .Some(p) { p.current } else { .None }
+            if current is .Some(now) {
+                if now.newest && now.rhythm == rhythm { return }
+                e.screens.inspector_beats.picked = true
+                nz.ui.beats.update(mut e, .Cut { clip_id: clip_id.clone(), song: song.clone(), rhythm })
+                return
+            }
+            e.screens.beats.chosen.retain { x => x.0 != clip_id }
+            e.screens.beats.chosen.push((clip_id.clone(), rhythm))
+        }
+        .Details => e.screens.inspector_beats.details = !e.screens.inspector_beats.details
+        .Stop { job } => { e.screens.inspector_beats.stopped = true; e.ask(.CancelJob { id: job.clone() }) }
+        .Again { clip_id, asset_id } => {
+            let id = "beats:$asset_id"
+            e.jobs.retain { j => j.id != id }
+            e.screens.beats.errors.retain { x => x.0 != clip_id }
+            e.ask_for(.FindBeats { clip_id: clip_id.clone(), expected_epoch: e.epoch() }, me(.Again { clip_id: clip_id.clone(), asset_id: asset_id.clone() }))
+        }
+    }
+}
+
+/// With the beat already known, what failed was planning, which loads again.
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Again { clip_id, .. } = about else { return }
+    match answer {
+        .FindBeats(.None) => nz.ui.beats.load(mut e, clip_id, false)
+        .Failed { message } => e.screens.beats.errors.push((clip_id.clone(), nz.ui.plain.text(message)))
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Opened { e.screens.inspector_beats = State {} }
+    if news is .Selected { e.screens.inspector_beats.picked = false }
+    if news is .Job(j) {
+        if j.kind == "beats" && j.status == "cancelled" && e.screens.inspector_beats.stopped { e.screens.inspector_beats.stopped = false; e.cmds.focus("find-beats") }
+    }
+}
+
+/// The plans of a clip arrived: the keyboard goes to its rhythm when Cut to beat in Tools asked to show the section, or when
+/// the cut was picked from a row. In the smallest window the section is taller than the inspector: the Cut row stays in view.
+pub fn arrived(mut e: nz.ui.Editor, clip_id: str) {
+    let (picked, asked) = (e.screens.inspector_beats.picked, e.screens.beats.reveal == .Some(clip_id.clone()))
+    if !picked && !asked { return }
+    let to: Option<nz.app.beats.Rhythm> = if e.screens.beats.plans_of(clip_id) is .Some(p) { chosen(e, p) } else { return }
+    if picked && !(e.screens.beats.plans_of(clip_id) is .Some(p) && p.current is .Some(_)) { return }
+    e.screens.inspector_beats.picked = false
+    if to is .Some(r) { e.cmds.focus(row_key(r)) }
+    if asked { e.cmds.show("cut-to-beat"); e.screens.beats.reveal = .None }
+}

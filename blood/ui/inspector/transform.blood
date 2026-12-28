@@ -55,7 +55,7 @@ fn percent(least: f64, most: f64) -> nz.ui.kit.Range { nz.ui.kit.Range { min: le
 pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, look: Look, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let t = nz.ui.keyframes.transform_at_playhead(c, e.readout_us())
     let flips = c.flips()
-    let at = at_playhead(c, e.readout_us(), p.canvas.fps)
+    let at = at_playhead(c, nz.ui.move_sweep.home(e, c.id) ?? e.readout_us(), p.canvas.fps)
     let words = said(t, c.keyframes.len(), flips.horizontal || flips.vertical)
     if look.folds {
         let fold = nz.ui.inspector.fold(e, .Transform, words, words != "None")
@@ -75,11 +75,12 @@ fn rows(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, t: nz.model.Tran
     let pictured = asset is .Some(a) && !(a.kind is .Audio)
     if look.caption { u.label("Moves this caption only. Position of all captions, in the Text tab, moves every caption.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
     if !c.keyframes.is_empty() {
-        u.row("keyed", w: .Fill, min_h: 20.0, gap: 8.0, align: .Center, justify: .Between) { mut u =>
+        u.row("keyed", w: .Fill, h: .Px(20.0), pad: nz.ui.kit.Edges { bottom: 4.0 }, gap: 8.0, align: .Center, justify: .Between) { mut u =>
             u.label(if at.on is .Some(i) { "Edits change keyframe ${i + 1}" } else { "Edits add a keyframe" }, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
             if at.curve is .Some(i) { u.label("Move ${i + 1} → ${i + 2}", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
         }
     }
+    if at.curve is .Some(i) { nz.ui.inspector.curve.section(e, c, i, mut u) }
     u.slider("scale", "Scale", e.dragged(key_of(id, "scale"), t.scale.to_f64() * 100.0), percent(10.0, 400.0), nz.ui.kit.RowSpec { neutral: .Some(100.0) }) { v => me(.Place { clip_id: id.clone(), what: "scale", v }) }
     position_row(mut u, e.dragged(key_of(id, "x"), t.x.to_f64() * 100.0), e.dragged(key_of(id, "y"), t.y.to_f64() * 100.0), false, false) { what, v => me(.Place { clip_id: id.clone(), what: what.clone(), v }) }
     let turn = e.dragged(key_of(id, "rotation"), t.rotation.to_f64())
@@ -100,8 +101,20 @@ fn rows(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, t: nz.model.Tran
                 if look.crops { options.push(nz.ui.kit.Opt { id: "crop", label: "Crop…", tip: e.keys.with("Crop the picture in the preview", .Crop) }) }
                 u.segments("frame", "Frame", now, options) { to => if to == "crop" { .Key { action: .Crop, held: false } } else { me(.Frame { clip_id: id.clone(), scale: if to == "fit" { 1.0 } else { fill } }) } }
             }
+            if look.follow { zoom_on_clicks(e, c, a, mut u) }
         }
     }
+}
+
+/// Zooms in where the person clicked while recording their screen, as keyframes that edit like any others. A clip placed on the
+/// timeline gets it at once; this does it again.
+fn zoom_on_clicks(e: nz.ui.Editor, c: nz.model.Clip, a: nz.model.Asset, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Media(m) = c.content else { return }
+    if nz.ui.clicks.count(e, a.id) == 0 { return }
+    let turn = m.transform.rotation.to_f64() / 360.0
+    let placed = turn != std.f64.floor(turn) || m.transform.scale < 0.999 || m.flip_horizontal || m.flip_vertical
+    let off: Option<str> = if placed { .Some("Set the picture upright, unflip it and fit or fill the frame first") } else { .None }
+    u.button("zoom-clicks", "Zoom on clicks", nz.ui.clicks.me(.Zoom { clip_ids: [c.id.clone()], fresh: false }), w: .Fill, icon: .Some(nz.ui.icons.MOUSE_POINTER_CLICK), icon_size: 14.0, off: off, tip: "Zoom in where you clicked while recording${if c.keyframes.is_empty() { "" } else { ", replacing the clip's keyframes" }}")
 }
 
 /// The diamond that adds or removes a keyframe, and with keyframes the arrows to those beside it.

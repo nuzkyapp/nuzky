@@ -51,6 +51,7 @@ pub fn Driver.turn<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S
     let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: d.w, h: d.h } }, motion: if d.motion { ui.MotionPref.Full } else { ui.MotionPref.Instant }, capacity: 4096 }
     let draw = d.draw
     let update = d.update
+    d.stage.still = !d.motion
     let _ = d.stage.turn(mut d.state,
         { _s, mut sh => sh.window_with(nz.ui.Win.Main, "Nuzky", spec) },
         { _win, s, mut u => draw(s, mut u) },

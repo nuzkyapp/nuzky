@@ -21,8 +21,11 @@ priv const EASE: f32 = 0.3
 /// How far in from each edge of the screen the black fades out, so no edge ever glows.
 priv const BORDER: f64 = 32.0
 
-/// What the glow shows now, three numbers a cell.
-@derive(Eq) pub struct Glow { grid: Vec<f32> = [] }
+/// How many points a pixel of the faded glow covers.
+priv const FINE: f64 = 8.0
+
+/// What the glow shows now, three numbers a cell, and how much of it shows at each pixel of `faded`.
+@derive(Eq) pub struct Glow { grid: Vec<f32> = [], fade: Vec<f32> = [], fade_of: Option<Layout> = .None }
 
 pub fn rows_of(l: Layout) -> u64 { std.num.max(1, nz.ui.time.round(COLS.to_f64() * l.height / l.width)).to_u64() }
 
@@ -93,4 +96,41 @@ pub fn shows(l: Layout, x: f64, y: f64) -> f64 {
     let far = std.f64.hypot((x - l.x - l.w / 2.0) / rx, (y - l.y - l.h / 2.0) / ry)
     let edge = std.num.min<f64>(1.0, std.num.max<f64>(0.0, std.num.min<f64>(x, l.width - x) / BORDER)) * std.num.min<f64>(1.0, std.num.max<f64>(0.0, std.num.min<f64>(y, l.height - y) / BORDER))
     std.num.max<f64>(0.0, 1.0 - far) * edge
+}
+
+/// The glow that `take` made with the black over it already mixed in, as a browser mixes the two: a picture, its width and its
+/// height.
+pub fn Glow.faded(mut g: Glow, small: [u8], l: Layout) -> (Vec<u8>, u64, u64) {
+    let (w, h) = ((l.width / FINE).to_u64() + 1, (l.height / FINE).to_u64() + 1)
+    let (cols, rows) = (COLS, rows_of(l))
+    if g.fade_of != .Some(l) {
+        g.fade_of = .Some(l)
+        g.fade = []
+        for y in 0..h { for x in 0..w { g.fade.push(shows(l, (x.to_f64() + 0.5) * l.width / w.to_f64(), (y.to_f64() + 0.5) * l.height / h.to_f64()).to_f32()) } }
+    }
+    let across: Vec<(u64, u64, f32)> = [between(x, w, cols) for x in 0..w]
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    for y in 0..h {
+        let (top, bottom, down) = between(y, h, rows)
+        for x in 0..w {
+            let at = y * w + x
+            out[at * 4 + 3] = 255
+            let k = g.fade[at]
+            if k <= 0.0 { continue }
+            let (left, right, along) = across[x]
+            for c in 0u64..3 {
+                let a = small[(top * cols + left) * 4 + c].to_f32() * (1.0 - along) + small[(top * cols + right) * 4 + c].to_f32() * along
+                let b = small[(bottom * cols + left) * 4 + c].to_f32() * (1.0 - along) + small[(bottom * cols + right) * 4 + c].to_f32() * along
+                out[at * 4 + c] = std.f32.round((a * (1.0 - down) + b * down) * k).to_u8()
+            }
+        }
+    }
+    (out, w, h)
+}
+
+/// The two cells of `cells` a pixel of `of` lies between, and how far it is from the first to the second.
+priv fn between(i: u64, of: u64, cells: u64) -> (u64, u64, f32) {
+    let at = std.num.clamp<f32>((i.to_f32() + 0.5) * cells.to_f32() / of.to_f32() - 0.5, 0.0, (cells - 1).to_f32())
+    let low = at.to_u64()
+    (low, std.num.min<u64>(cells - 1, low + 1), at - low.to_f32())
 }

@@ -146,15 +146,37 @@ pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
 /// The same filling a box of another shape, its middle showing: `object-cover`. `ratio` is the picture's own shape, width by
 /// height; until it is here `icon` stands on what is under it, as it does for good when there is none.
 pub fn Ui.cover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, icon: Icon) {
+    if u.mem.pictures.lookup(name) is .None { u.row(key, w: .Px(w), h: .Px(h), align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) } }
+    u.cover_at("$key-picture", name, w, h, ratio, 1.0, 0.5, 0.5)
+}
+
+/// The same enlarged by `scale` from the point at `x` and `y`, shares of the box, as a camera move shows it; nothing until the
+/// picture is here.
+pub fn Ui.cover_at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, scale: f32, x: f32, y: f32) {
+    let .Some(id) = u.mem.pictures.lookup(name) else {
+        if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
+        return
+    }
+    if !u.v.is_probe { u.frame.shown.push(name.clone()) }
+    let (pw, ph) = if ratio * h >= w { (w, w / ratio) } else { (h * ratio, h) }
+    let fills = std.num.max<f32>(w / pw, h / ph)
+    let k = fills * scale
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
-        if u.mem.pictures.lookup(name) is .None {
-            if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
-            u.row("icon", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) }
-        } else {
-            let (wide, tall) = if ratio * h >= w { (h * ratio, h) } else { (w, w / ratio) }
-            u.at("shown", (w - wide) * 0.5, (h - tall) * 0.5) { mut u => u.picture("whole", name, wide, tall) }
+        u.at("shown", (w - pw) * 0.5, (h - ph) * 0.5) { mut u =>
+            u.v.image_styled("whole", ui.Size { w: pw, h: ph }, id, u.v.style(ui.Style { opacity: u.dimming(), scale: k, anchor_x: fixed(w, pw, fills, scale, x), anchor_y: fixed(h, ph, fills, scale, y), fade_enter: true }))
+            u.v.decorative()
         }
     }
+    u.last = u.child_id(key)
+}
+
+/// Where along a picture `inner` long, in the middle of a box `side` long, one scaling by `fills * scale` keeps still what
+/// first filling the box from its middle and then scaling from `at` of the box would.
+fn fixed(side: f32, inner: f32, fills: f32, scale: f32, at: f32) -> f32 {
+    let k = fills * scale
+    if std.f32.abs(k - 1.0) < 1.0e-4 { return 0.5 }
+    let p = (side * at * (1.0 - scale) + scale * side * 0.5 * (1.0 - fills)) / (1.0 - k)
+    (p - (side - inner) * 0.5) / inner
 }
 
 fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, alpha: f32, scale: f32, down: f32, shown: f32) {
