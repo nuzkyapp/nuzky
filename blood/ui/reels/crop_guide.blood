@@ -1,0 +1,22 @@
+/// What Center crop keeps of the picture while choosing reels: its middle 9:16, the rest dimmed as the safe zone dims.
+namespace nz.ui.reels.crop_guide
+
+pub const PLACE: nz.ui.Place = .Frame
+
+pub struct State {}
+
+priv fn kept(e: nz.ui.Editor) -> Option<nz.ui.reel_rules.Kept> {
+    if !nz.ui.reels.open(e) || nz.ui.reels.framing(e) is .Blur { return .None }
+    let p = e.project()?
+    let c = nz.ui.reels.current(e)?
+    let picture = nz.ui.reel_rules.picture_aspect(p, c.id)
+    if picture > 0.0 { nz.ui.reel_rules.kept_by_crop(p.canvas.width.to_f64() / p.canvas.height.to_f64(), picture) } else { .None }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { kept(e) is .Some(_) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(k) = kept(e) else { return }
+    let area = nz.model.SafeArea { left: k.left.to_f32(), top: k.top.to_f32(), right: (k.left + k.width).to_f32(), bottom: (k.top + k.height).to_f32() }
+    nz.ui.preview.stage.safe_zone(mut u, nz.ui.preview.stage.Fit.shown(e), area, 1.0, 1.0)
+}

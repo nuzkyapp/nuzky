@@ -1,5 +1,8 @@
 namespace nz.ui.kit
 
+/// For `focus` of a dialog or a popover that takes the keyboard without giving it to a control.
+pub const NOWHERE: str = "nz-nothing"
+
 pub struct DialogSpec {
     pub w: f32 = 440.0
     pub radius: f32 = 20.0
@@ -11,6 +14,8 @@ pub struct DialogSpec {
     pub scrim: f32 = 0.45
     /// The key of the control that takes the keyboard; the first one when left out.
     pub focus: str = ""
+    /// A press beside it does nothing, as it would throw away what was begun; Esc still closes it.
+    pub firm: bool = false
 }
 
 /// A modal dialog over the window: call it at the end of the window's drawing while it is open. `close` is sent by Esc and
@@ -42,7 +47,7 @@ fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
         let away = m.clone()
         let own = u.rect_of(id.child("middle").child(key)) ?? ui.Rect.zero()
         let (left, top, right, bottom) = (own.x, own.y, own.x + own.w, own.y + own.h)
-        u.v.on_input { move e => if e.x >= left && e.x < right && e.y >= top && e.y < bottom { ui.Reply<Act<M>>.Pass } else { match e.kind { .Up { button } => if button == .Left { .Send(.Say { msg: away.clone() }) } else { .Take }, .Down { .. } => .Take, _ => .Pass } } }
+        u.v.on_input { move e => if e.x >= left && e.x < right && e.y >= top && e.y < bottom { ui.Reply<Act<M>>.Pass } else { match e.kind { .Up { button } => if button == .Left && !spec.firm { .Send(.Say { msg: away.clone() }) } else { .Take }, .Down { .. } => .Take, _ => .Pass } } }
         u.v.key(.Escape, ui.Mods {}, .Say { msg: move m })
     } else { u.v.rect("beside", ui.Box { w: .Fill, h: .Fill }) }
     let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, align: ui.Align.Center, justify: if spec.top is .Some(_) { ui.Justify.Start } else { ui.Justify.Center }, pad: ui.Insets { left: 0.0, top: spec.top ?? 0.0, right: 0.0, bottom: 0.0 } })
@@ -71,6 +76,8 @@ pub struct PopoverSpec {
     pub gap: f32 = 6.0
     /// Its height, so that it opens above the anchor where there is no room below.
     pub h: Option<f32> = .None
+    /// For a list that scrolls: with this much height below the anchor it stays there and is as low as the room. 0 keeps `h`.
+    pub least: f32 = 0.0
     /// Opaque like a dialog, for one that lies over text.
     pub solid: bool = false
     pub focus: str = ""
@@ -118,9 +125,17 @@ fn Ui.open_popover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     at_x += spec.dx
     at_x = std.num.max<f32>(8.0, std.num.min<f32>(at_x, u.mem.w - spec.w - 8.0))
     let at_y = from.y + from.h + spec.gap
-    if spec.h is .Some(h) && at_y + h > u.mem.h - 8.0 { at_y = std.num.max<f32>(8.0, from.y - spec.gap - h) }
+    let tall = spec.h
+    if spec.h is .Some(h) && at_y + h > u.mem.h - 8.0 {
+        let (below, above) = (u.mem.h - 8.0 - at_y, from.y - spec.gap - 8.0)
+        if spec.least > 0.0 && (below >= spec.least || below >= above) { tall = .Some(below) }
+        else {
+            if spec.least > 0.0 { tall = .Some(std.num.min<f32>(h, above)) }
+            at_y = std.num.max<f32>(8.0, from.y - spec.gap - (tall ?? h))
+        }
+    }
     let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, justify: if spec.above { ui.Justify.End } else { ui.Justify.Start }, pad: ui.Insets { left: at_x, top: if spec.above { 0.0 } else { at_y }, right: 0.0, bottom: if spec.above { u.mem.h - from.y + spec.gap } else { 0.0 } } })
-    let lay = Lay { w: .Px(spec.w), h: if spec.h is .Some(h) { Len.Px(h) } else { .Hug }, radius: spec.radius, pad: spec.pad, clip: spec.h is .Some(_) }
+    let lay = Lay { w: .Px(spec.w), h: if tall is .Some(h) { Len.Px(h) } else { .Hug }, radius: spec.radius, pad: spec.pad, clip: spec.h is .Some(_) }
     let g = u.open(.Col, key, if spec.solid { lay.solid() } else { lay.overlay() })
     let at = u.see(Seen { id: u.place().id, key: key.clone(), role: if spec.menu { .Menu } else { .Dialog }, name: name.clone() })
     if at is .Some(_) { u.places[u.places.len() - 1].seen = at }

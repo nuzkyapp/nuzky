@@ -183,7 +183,7 @@ namespace nz.app.api
 @derive(Eq) pub struct TilePicture { pub picture: Picture, pub at_us: i64, pub frames: u32, pub fps: f32 }
 
 /// One variant per Tauri command, with the same name and arguments; `progress` channels became the event `Progress`.
-@derive(Eq) pub enum Request {
+@derive(nz.serde.LargeEq) pub enum Request {
     SettingsSetAside
     Boot
     MaximizeWindow
@@ -428,6 +428,8 @@ namespace nz.app.api
     AnswerModelQuestion { id: str, download: bool, model: Option<str> }
     CoverView { format: nz.model.ThumbnailFormat, width: u32, refresh_mask: bool, draft: Option<nz.model.Thumbnail> }
     CoverClose
+    /// The picture of a PNG or JPEG data URL, such as the still of a frame Pick for me found.
+    ReadPicture { url: str }
     StartCoverPick { format: nz.model.ThumbnailFormat, expected_epoch: Option<str> }
     StartCoverMask { time_us: i64, image: Option<str>, expected_epoch: Option<str> }
     StartCoverExport { format: nz.model.ThumbnailFormat, path: str, replace_existing: bool, expected_epoch: Option<str> }
@@ -735,6 +737,8 @@ namespace nz.app.api
     StartTimelineLearning(str)
     StartTemplateLearning(str)
     CoverView((nz.app.cover.CoverView, Picture))
+    /// None for one that cannot be read.
+    ReadPicture(Option<Picture>)
     StartCoverPick(str)
     StartCoverMask(str)
     StartCoverExport(str)
@@ -885,3 +889,8 @@ namespace nz.app.api
     FilesLeft
     Answered { id: u64, answer: Answer }
 }
+
+/// What `Event.Progress` tells of: a sound or yt-dlp itself, a video from YouTube, a plugin of the gallery.
+pub const SOUND_PROGRESS: str = "sound"
+pub const VIDEO_PROGRESS: str = "youtube-video"
+pub const GALLERY_PROGRESS: str = "gallery-plugin"

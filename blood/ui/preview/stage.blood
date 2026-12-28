@@ -48,6 +48,9 @@ pub fn Fit.of(e: nz.ui.Editor, area: Area, editor: bool) -> Fit {
     fitted(area, w, h, crop ?? own)
 }
 
+/// Where a picture of this shape, width by height, lies in the area.
+pub fn Fit.of_shape(area: Area, aspect: f64) -> Fit { fitted(area, area.w, area.h, aspect) }
+
 /// The frame of a media item, with room for its slider.
 pub fn Fit.of_item(i: nz.ui.Item, area: Area) -> Fit {
     let aspect: f64 = if i.preview is .Some(p) { p.width.to_f64() / std.num.max(1u32, p.height).to_f64() } else if i.asset.width > 0 && i.asset.height > 0 { i.asset.width.to_f64() / i.asset.height.to_f64() } else { 16.0 / 9.0 }

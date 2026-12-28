@@ -66,7 +66,7 @@ pub fn update<T: std.Clone>(mut o: Own, mut l: nz.ui.saved_list.SavedList<T>, m:
                 let next = if k + 1 < l.items.len() { key_of(l.items[k + 1].name) } else if k > 0 { key_of(l.items[k - 1].name) } else { "own-add" }
                 let item = l.items[k].item.clone()
                 l.remove(name)
-                cmds.focus(next)
+                cmds.focus_or(next, "own-add")
                 return .Removed { name: name.clone(), item: move item, at: k }
             }
             .Nothing

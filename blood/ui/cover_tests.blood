@@ -1,0 +1,216 @@
+/// The flow thumbnail of tests/e2e, and what other flows do in the cover editor, over the stand-in backend: the picture, the
+/// models and the files it writes belong to the engine.
+namespace nz.ui.cover_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+bundle Hand = { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+const FACE: str = r##"{"version":13,"name":"face","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000"},"assets":[{"id":"talk","name":"face.mp4","path":"/media/face.mp4","kind":"video","durationUs":20000000,"width":1080,"height":1920,"fps":30,"hasAudio":true},{"id":"logo","name":"logo.png","path":"/media/logo.png","kind":"image","durationUs":0,"width":800,"height":400,"fps":0,"hasAudio":false}],"tracks":[{"id":"main","kind":"video","name":"Main","clips":[{"id":"a","startUs":0,"durationUs":20000000,"content":{"type":"media","assetId":"talk","sourceInUs":0}}]}]}"##
+
+fn quad(cx: f64, cy: f64, w: f64, h: f64) -> [[f32; 2]; 4] {
+    let (l, r, t, b) = ((cx - w / 2.0).to_f32(), (cx + w / 2.0).to_f32(), (cy - h / 2.0).to_f32(), (cy + h / 2.0).to_f32())
+    [[l, t], [r, t], [r, b], [l, b]]
+}
+
+/// The cover as the engine would answer it; of one in the project the test says where its text stands.
+fn drawn(format: nz.model.ThumbnailFormat, width: u32, draft: Option<nz.model.Thumbnail>, missing: bool) -> nz.app.api.Answer {
+    let f = nz.ui.cover_parts.format_of(format)
+    let (w, h) = (f.width.to_f64(), f.height.to_f64())
+    let at: Vec<(f64, f64)> = if draft is .Some(t) { [(x.transform.x.to_f64(), x.transform.y.to_f64()) for x in t.texts] } else { [(0.0, 0.12)] }
+    let whole = quad(w / 2.0, h / 2.0, w, h)
+    .CoverView((nz.app.cover.CoverView {
+        width, height: (width.to_f64() * h / w).to_u32(), time_us: 0, bounds: [Option<[[f32; 2]; 4]>.Some(quad(w * (0.5 + x), h * (0.5 + y), w * 0.6, h * 0.1)) for (x, y) in at], hidden: [0.42f32 for _ in at]
+        frame: [whole, whole], overlays: [], mask_missing: missing, source: "frame"
+    }, nz.app.api.Picture { width: 1, height: 1, rgba: [0, 0, 0, 255] }))
+}
+
+fn answers(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .CoverView { format, width, draft, .. } => .Some(.Answer(drawn(format, width, draft, false)))
+        .VisionModels { .. } => .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 0, downloaded: true, unavailable: .None })))
+        .StartVisionModels { .. } => .Some(.Answer(.StartVisionModels("vision-models:1")))
+        .StartCoverPick { .. } => .Some(.Answer(.StartCoverPick("cover-pick:1")))
+        .StartCoverMask { .. } => .Some(.Answer(.StartCoverMask("cover-mask:1")))
+        .ReadPicture { .. } => .Some(.Answer(.ReadPicture(.None)))
+        _ => .None
+    }
+}
+fn no_models(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .VisionModels { .. } { .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 219, downloaded: false, unavailable: .None }))) } else { .None } }
+fn no_mask(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .CoverView { format, width, draft, .. } { .Some(.Answer(drawn(format, width, draft, true))) } else { .None } }
+
+const PICK: str = r##"{"format":"cover_9x16","candidates":[{"timeUs":7000000,"score":0.92,"parts":{"eyes_open":0.95,"sharpness":0.9},"face":true,"still":"x"},{"timeUs":9500000,"score":0.8,"parts":{"sharpness":0.95},"face":true,"still":"y"},{"timeUs":4000000,"score":0.2,"parts":{"eyes_open":0.1},"face":true,"still":"z"}]}"##
+
+fn start(w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { Hand, nz.sys.Fonts } {
+    let project = std.json.decode<nz.model.Project>(FACE) catch { std.json.Bad { .. } => nz.model.Project.new("Broken") }
+    let b = nz.ui.rig.Backend.new(move project)
+    b.agents = [nz.agent.AgentInfo { id: .Claude, name: "Claude Code", path: .Some("/bin/claude"), version: .None }]
+    b.on(answers)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.say(.Do(.Page { page: .Editor }))
+    t
+}
+
+fn cover(t: nz.ui.rig.Test, format: nz.model.ThumbnailFormat = .Cover9x16) -> Option<nz.model.Thumbnail> { if t.backend.project.project.thumbnail(format) is .Some(c) { .Some(c.to_owned()) } else { .None } }
+fn time(t: nz.ui.rig.Test) -> i64 { if cover(t) is .Some(c) { c.time_us } else { -1 } }
+fn text(t: nz.ui.rig.Test, format: nz.model.ThumbnailFormat = .Cover9x16) -> nz.model.ThumbnailText { if cover(t, format) is .Some(c) { if c.texts.len() > 0 { return c.texts[0].clone() } }; nz.model.ThumbnailText { text: "none", style: nz.ui.cover_parts.presets()[0].style.clone(), transform: nz.ui.cover_parts.plain() } }
+fn near(a: f32, b: f64) -> bool { std.f64.abs(a.to_f64() - b) < 0.011 }
+
+@timeout(ms: 280000)
+test "thumbnail: the playhead chooses the frame, Pick for me finds others, and a hook is typed, moved and put behind the person" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        t.say(.Do(.Select { ids: ["a"] }))
+        t.say(.Do(.Seek { t_us: 18_000_000 }))
+        t.key("Space")
+        assert t.d.on("cover-tile")?.name == "Make a cover"
+        t.click("cover-tile")?
+        assert t.d.shows("cover-stage") && !t.backend.playing && cover(t) is .None && t.d.on("deliver/cover")?.on == .Some(true)
+        assert t.d.on("make-cover-ai")?.off is .None && t.d.text("cover-frames").contains("Finds frames with open eyes and a sharp face.")
+        t.key("Space")
+        assert !t.backend.playing
+        // The playhead is the frame, one undo step for each gesture.
+        t.say(.Do(.Seek { t_us: 2_000_000 }))
+        assert time(t) == 2_000_000
+        t.key("Ctrl+Z")
+        assert cover(t) is .None
+        t.key("Esc")
+        assert !t.d.shows("cover-stage") && t.d.state.time_us >= 18_000_000 && t.d.state.selection == ["a"] && t.d.shows("transport")
+
+        t.click("deliver/cover")?
+        t.click("pick-frame")?
+        t.backend.job("cover-pick:1", "running", kind: "cover", progress: 0.3, phase: .Some("Looking through the video"))
+        t.settle()
+        assert t.d.text("cover-frames").contains("Looking through the video · 30%") && t.d.shows("stop-picking")
+        t.backend.job("cover-pick:1", "done", kind: "cover", output: .Some(PICK.clone()))
+        t.settle()
+        assert time(t) == 7_000_000 && t.d.state.time_us == 7_000_000 && t.d.on("candidate-7000000")?.on == .Some(true) && !t.d.shows("candidate-4000000")
+        assert t.d.on("candidate-7000000")?.name.contains("Sharp, eyes open") && t.d.on("pick-frame")?.name == "Pick again" && t.d.state.screens.timeline.candidates.len() == 2
+        t.d.focus("candidate-7000000")
+        t.key("→")
+        t.key("Enter")
+        assert time(t) == 9_500_000 && t.d.state.time_us == 9_500_000
+
+        // Add text starts Outlined, in front in the lower middle, selected and ready to type over.
+        t.click("add-text")?
+        let hook = text(t)
+        assert hook.text == "YOUR HOOK" && !hook.behind && hook.style.font_family == .Some("Anton") && hook.style.font_size == 170.0 && hook.style.stroke_width == 14.0 && near(hook.transform.y, 0.12)
+        assert t.d.focused() == "cover-words"
+        t.d.type_text("I QUIT SUGAR")
+        t.settle()
+        assert text(t).text == "I QUIT SUGAR"
+        t.click("look-Yellow box")?
+        assert text(t).style.background == .Some("#ffe14d") && text(t).style.font_family == .Some("Anton")
+        t.key("Ctrl+Z")
+        t.click("cover-behind")?
+        assert text(t).behind && t.d.text("inspector").contains("The person covers 42 % of this text. Move it up or make it smaller.")
+        t.key("Ctrl+Z")
+        assert !text(t).behind
+        t.key("Ctrl+Shift+Z")
+        assert text(t).behind
+
+        // Dragging the hook moves it, as text moves in the preview, as one undo step.
+        let stage = t.d.place("cover-stage")?
+        let (x, y) = (stage.x + stage.w * 0.5, stage.y + stage.h * 0.62)
+        t.d.press_through(x, y, [(x, y - 20.0), (x, y - stage.h * 0.1)])
+        t.settle()
+        assert near(text(t).transform.y, 0.02)
+        t.key("Ctrl+Z")
+        assert near(text(t).transform.y, 0.12)
+
+        // Esc clears the selection first; Delete takes a selected text off with Undo in a toast.
+        t.key("Esc")
+        assert t.d.shows("cover-stage") && t.d.state.screens.cover.selected is .None && t.d.text("cover-texts").contains("I QUIT SUGAR")
+        t.click("cover-text-0")?
+        t.d.focus("cover-format/youtube_16x9")
+        t.key("Delete")
+        assert t.toasts().contains("Text removed from the cover")
+        t.key("Ctrl+Z")
+        assert text(t).text == "I QUIT SUGAR"
+
+        // The other format starts from this one and saves nothing until it is changed.
+        t.click("cover-format/youtube_16x9")?
+        assert cover(t, .Youtube16x9) is .None && t.d.state.time_us == 9_500_000 && t.d.text("cover-texts").contains("I QUIT SUGAR")
+        t.key("Ctrl+E")
+        assert cover(t, .Youtube16x9) is .Some(_) && t.d.state.exports.open
+        t.d.state.exports.open = false
+        t.d.redraw()
+        t.key("Ctrl+Z")
+        assert cover(t, .Youtube16x9) is .None
+        t.click("cover-text-0")?
+        let wide = text(t, .Youtube16x9)
+        assert near(wide.transform.x, 0.1667) && !wide.behind && wide.style.font_size < 170.0 && t.d.shows("cover-words")
+        if cover(t, .Youtube16x9) is .Some(c) { assert near(c.frame.x, -0.1667) && near(c.frame.scale, 1.4) && c.outline is .Some(_) && c.background.blur == 1.0 && c.time_us == 9_500_000 }
+
+        // An image goes in its corner, selected.
+        t.key("Esc")
+        t.click("add-image")?
+        t.d.click_named(.MenuItem, "logo.png")?
+        t.settle()
+        assert t.d.state.screens.cover.selected == .Some(.Image(0)) && t.d.focused() == "cover-size" && t.d.text("inspector").contains("logo.png")
+
+        t.key("Esc")
+        t.click("remove-cover")?
+        assert cover(t, .Youtube16x9) is .None && t.toasts().contains("YouTube thumbnail removed")
+        t.key("Esc")
+        assert !t.d.shows("cover-stage")
+    }
+}
+
+@timeout(ms: 280000)
+test "thumbnail: missing models download with what needs them, the person is cut out by itself, and the AI makes both covers" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = start()
+        defer t.close()
+        t.backend.on(no_models)
+        t.backend.on(no_mask)
+        t.click("cover-tile")?
+        assert t.d.text("cover-frames").contains("First use downloads the cover models (219 MB).")
+        t.click("cover-line-download")?
+        assert cover(t) is .Some(c) && c.outline is .Some(_) && t.backend.last({ r => r is .StartVisionModels { .. } }) == .Some(.StartVisionModels { repair: .Some(false), set: .None })
+        t.backend.job("vision-models:1", "running", label: "Cover models", progress: 0.42)
+        t.settle()
+        assert t.d.text("cover-chip").contains("Cover models 42%")
+        t.backend.job("vision-models:1", "failed", label: "Cover models", message: .Some("Loading birefnet.onnx: broken"))
+        t.settle()
+        assert t.d.text("cover-frames").contains("A cover model is damaged. Download the cover models again.") && t.toasts().is_empty()
+        t.click("models-again")?
+        assert t.backend.last({ r => r is .StartVisionModels { .. } }) == .Some(.StartVisionModels { repair: .Some(true), set: .None })
+        t.d.state.jobs = []
+
+        // Make it with AI waits for the models and then asks for both covers, however often it was pressed.
+        t.click("make-cover-ai")?
+        t.click("make-cover-ai")?
+        assert t.backend.count({ r => r is .AgentSend { .. } }) == 0
+        t.backend.job("vision-models:1", "running", label: "Cover models", progress: 0.5)
+        t.settle()
+        assert t.d.text("cover-frames").contains("Then the AI makes the cover.")
+        t.backend.off()
+        t.backend.off()
+        t.backend.on(no_mask)
+        t.backend.job("vision-models:1", "done", label: "Cover models")
+        t.settle()
+        assert t.backend.count({ r => r is .AgentSend { .. } }) == 1 && t.backend.last({ r => r is .AgentSend { .. } }) is .Some(.AgentSend { context, .. }) && context.thumbnail
+        // The frames keep the library's place beside the docked AI.
+        assert t.d.place("preview")?.w >= 330.0 && t.d.place("preview")?.x >= t.d.place("cover-frames")?.x + t.d.place("cover-frames")?.w
+
+        // The picture rested: the person is found once for it.
+        t.wait(600)
+        assert t.backend.count({ r => r is .StartCoverMask { .. } }) == 1
+        t.backend.job("cover-mask:1", "running", kind: "cover", phase: .Some("Finding the person"), progress: 0.2)
+        t.settle()
+        assert t.d.text("cover-chip").contains("Finding the person 20%")
+        t.backend.off()
+        t.backend.job("cover-mask:1", "done", kind: "cover")
+        t.settle()
+        assert !t.d.shows("cover-chip") && t.backend.last({ r => r is .CoverView { refresh_mask: true, .. } }) is .Some(_)
+
+        // While an agent edits, the frame stays its own.
+        t.backend.begin_run("Cover")
+        t.settle()
+        let before = time(t)
+        assert t.d.on("add-text")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.on("pick-frame")?.off == .Some(nz.ui.kit.AI_EDITING)
+        t.say(.Do(.Seek { t_us: 15_000_000 }))
+        assert time(t) == before && t.d.state.time_us == before
+    }
+}

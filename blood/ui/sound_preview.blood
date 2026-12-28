@@ -32,7 +32,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
     if answer is .Failed { message } {
         if message.starts_with("CANCELLED") { return }
         e.screens.sound_preview = State {}
-        e.error(message)
+        if !nz.ui.sounds.takes_failure(mut e, id, message) { e.error(message) }
     } else { e.screens.sound_preview.loading = false }
 }
 

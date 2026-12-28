@@ -1,0 +1,168 @@
+/// Audio: the project's own sound, music and sound effects, over the bar that copies the credits.
+namespace nz.ui.panel.audio
+
+pub const PLACE: nz.ui.Place = .Tab
+
+/// What the library shows until another part of the tab opens.
+pub struct State {
+    /// The kind of built-in effects in view, all without one.
+    pub category: Option<str> = .None
+    /// How long the next sound ChatGPT makes will be, in seconds.
+    pub effect_long: f64 = 5.0
+    pub music_long: f64 = 30.0
+}
+
+pub enum Msg {
+    Category { name: Option<str> }
+    Length { kind: nz.mcp.sounds.Kind, seconds: f64 }
+    /// The project's sounds whose waveforms show.
+    Waves { ids: Vec<str> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelAudio(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Audio }
+
+priv const TABS: [(nz.ui.AudioTab, str, str); 3] = [(.Project, "project", "In project"), (.Music, "music", "Music"), (.Effects, "effects", "Sound effects")]
+
+priv fn id_of(tab: nz.ui.AudioTab) -> str { for t in TABS { if t.0 == tab { return t.1.clone() } }; "" }
+priv fn tab_of(id: str) -> nz.ui.AudioTab { for t in TABS { if t.1 == id { return t.0 } }; .Project }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = e.project() else { return }
+    let room = if u.place_of("audio") is .Some(r) { r.w } else { 315.0 }
+    u.col("audio", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+        u.unlocked { mut u =>
+            u.col("tabs", w: .Fill, pad: nz.ui.kit.Edges { left: 12.0, right: 12.0, bottom: 4.0 }) { mut u =>
+                let options: Vec<nz.ui.kit.Opt> = []
+                for t in TABS { options.push(nz.ui.kit.opt(t.1, t.2)) }
+                u.segments("audio-tabs", "Audio", id_of(e.audio_tab), options, track: .SmallTabs) { id => nz.ui.sounds.me(.ShowTab { tab: tab_of(id) }) }
+            }
+        }
+        u.col("part", w: .Fill, h: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u =>
+            match e.audio_tab {
+                .Project => in_project(e, mut u, p, room)
+                .Music => nz.ui.panel.sound_library.music(e, mut u, room)
+                .Effects => nz.ui.panel.sound_library.effects(e, mut u, room)
+            }
+        }
+        credits(e, mut u, p)
+    }
+}
+
+/// How many CC BY sounds and videos play on the timeline; their credits go in the video's description. Toasts stand over it.
+priv fn credits(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project) {
+    let .Some(needed) = nz.ui.usage.credits_needed(p) else { if e.library_foot != 0.0 { u.tell(nz.ui.panel.library.me(.Foot { h: 0.0 })) }; return }
+    if u.place_of("credits") is .Some(r) { if r.h != e.library_foot { u.tell(nz.ui.panel.library.me(.Foot { h: r.h })) } }
+    u.col("credits", w: .Fill) { mut u =>
+        u.shape("credits-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        u.row("credits-in", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u =>
+            u.label(needed, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            u.button("copy-credits", "Copy credits", nz.ui.sounds.me(.Credits), pill: true, h: 28.0, size: 12.0, icon: .Some(nz.ui.icons.COPY), icon_size: 13.0, tip: "Copy the credits for the video's description")
+        }
+    }
+}
+
+priv const ROW_H: f32 = 52.0
+
+/// The project's own sound files.
+priv fn in_project(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, room: f32) {
+    u.row("add-sound", w: .Fill, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u => nz.ui.panel.media.import_tile(mut u, "import-sound", "Add music or sound", "", nz.ui.assets.me(.Pick { sound: true })) }
+    let own: Vec<u64> = []
+    for i in 0..p.assets.len() { if p.assets[i].kind is .Audio { own.push(i) } }
+    let coming: Vec<u64> = []
+    for i in 0..e.importing.len() { if e.importing[i].kind is .Audio { coming.push(i) } }
+    if own.is_empty() && coming.is_empty() {
+        u.empty("no-music", nz.ui.icons.MUSIC, "No music yet", "Add a song, or pick one in Music or Sound effects.", nz.ui.kit.EmptySpec { hint_w: 180.0, top: 24.0 }) { mut _u => () }
+        return
+    }
+    let ids: Vec<str> = []
+    let gutter = u.gutter("own-sounds")
+    u.scroll("own-sounds", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0 + gutter, bottom: 14.0 } }, false) { mut u =>
+        u.even_rows("own-rows", own.len() + coming.len(), ROW_H, 2.0) { mut u, i =>
+            if i >= own.len() { arriving(mut u, e.importing[coming[i - own.len()]]); return }
+            let a: view nz.model.Asset = p.assets[own[i]]
+            u.col("row-${a.id}", w: .Fill, h: .Px(ROW_H)) { mut u => item(e, mut u, a, room - 16.0 - gutter) }
+            ids.push(a.id.clone())
+        }
+    }
+    let kept: Vec<str> = e.waves.shown_by("library")
+    if kept != ids { u.tell(me(.Waves { ids })) }
+}
+
+/// A file being added.
+priv fn arriving(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.Importing) {
+    u.row("importing-${f.key}", w: .Fill, h: .Px(ROW_H), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0)) { mut u =>
+        u.skeleton("wait", .Px(40.0), .Px(40.0), 6.0)
+        u.label(f.name, ink: nz.ui.kit.MUTED, fit: .Cut)
+    }
+}
+
+priv fn tip_of(a: nz.model.Asset) -> str {
+    let by = if a.credit is .Some(c) { "\nBy ${c.author}, ${if c.license is .CcBy { "CC BY" } else { "CC0" }} ${c.license_version}" } else { "" }
+    "${a.name}$by\nDrag onto the timeline, or press + to add at the playhead"
+}
+
+/// The chip that names a licence.
+pub fn licence(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) {
+    u.row("licence", w: .Hug, radius: 4.0, line: nz.ui.kit.white(0.14), pad: nz.ui.kit.pad(5.0, 1.0)) { mut u => u.label(text, size: 11.0, weight: .Medium, ink: nz.ui.kit.MUTED) }
+}
+
+priv fn item(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: nz.model.Asset, w: f32) {
+    let missing = e.snap is .Some(s) && s.missing.contains(a.id)
+    let preparing: Option<view nz.app.api.JobEvent> = if e.job("audio:${a.id}") is .Some(j) && j.status == "running" { .Some(j) } else { .None }
+    let locked = u.lock_reason() is .Some(_)
+    let id = a.id.clone()
+    let key = "own-${a.id}"
+    let over = u.is_over(key)
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, pass: true, tip: tip_of(a), twice: if locked { .None } else { .Some(nz.ui.assets.me(.AddHere { asset_id: id.clone() })) } }
+    u.grab(key, a.name, nz.ui.kit.Lay { w: .Fill, h: .Px(ROW_H), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0), fill: if over { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR } }, move how, .Do(.Nothing), { d => nz.ui.drop.carried(id, d) }) { mut u =>
+        u.row("face", w: .Px(40.0), h: .Px(40.0), radius: 6.0, align: .Center, justify: .Center, fill: if missing { nz.ui.kit.BG } else { nz.ui.kit.CLIP_AUDIO }) { mut u =>
+            if missing { u.icon(nz.ui.icons.TRIANGLE_ALERT, size: 18.0, ink: nz.ui.kit.WARN) } else { u.icon(nz.ui.icons.AUDIO_LINES, size: 18.0) }
+        }
+        u.col("about", w: .Fill, gap: 2.0) { mut u =>
+            u.label(a.name, fit: .Cut)
+            u.stack("under", w: .Fill, h: .Px(14.0)) { mut u =>
+                if missing { u.label("Missing", size: 12.0, line: 14.0, ink: nz.ui.kit.WARN); u.tip("Missing from ${a.path}") }
+                else if preparing is .Some(j) { u.col("bar", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.progress("progress", j.label, j.progress.to_f64()) } }
+                else { let own = u.room(); nz.ui.timeline.whole_wave(e, mut u, a.id, a.duration_us, if own > 0.0 { own } else { w * 0.4 }, 14.0, nz.ui.kit.Ink { rgb: 0x5fd497, a: 0.9 }) }
+            }
+        }
+        if a.credit is .Some(c) { if c.license is .CcBy { u.col("needs-credit", nz.ui.kit.Lay {}) { mut u => licence(mut u, "CC BY") }; u.tip("Needs credit in the video's description") } }
+        if missing { u.button("relink", "Relink…", nz.ui.assets.me(.PickMissing { asset_id: id.clone() }), look: .Primary, pill: true, h: 28.0, size: 12.0, side: .Some(10.0), name: "Relink ${a.name}", tip: "Show Nuzky where the file is now") }
+        else { u.label(nz.ui.time.format_duration(a.duration_us), size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
+        let acts = over || u.keyboard_in("acts", ["remove", "add"]) || u.keyed_at(["relink"])
+        u.row("acts", gap: 4.0, align: .Center, fade: if acts { 1.0 } else { 0.0 }) { mut u =>
+            let red = u.is_over("remove") && !locked
+            u.press("remove", "Remove ${a.name}", round(if red { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, locked), nz.ui.kit.Hit<nz.ui.Msg> { tip: "Remove from project, with its clips" }, nz.ui.assets.me(.Remove { asset_id: id.clone() })) { mut u => u.icon(nz.ui.icons.TRASH_2, size: 14.0, ink: if red { nz.ui.kit.DANGER } else { nz.ui.kit.MUTED }) }
+            plus(mut u, "Add ${a.name} at playhead", "Add at playhead", nz.ui.assets.me(.AddHere { asset_id: id.clone() }))
+        }
+    }
+}
+
+/// A round action of a row.
+pub fn round(fill: nz.ui.kit.Ink, off: bool) -> nz.ui.kit.Lay { nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill, dim: if off { 0.4 } else { 1.0 } } }
+
+/// The + that puts a sound at the playhead.
+pub fn plus(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, tip: str, move msg: nz.ui.Msg) {
+    let off = u.lock_reason() is .Some(_)
+    let over = u.is_over("add") && !off
+    let lay = nz.ui.kit.Lay { shine: nz.ui.kit.white(if off { 0.12 } else { 0.2 }), shadow: if off { nz.ui.kit.Shadow {} } else { nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: 0.45 } }, ..round(if over { nz.ui.kit.Ink { rgb: 0x0064c8 } } else { nz.ui.kit.ACCENT_STRONG }, off) }
+    u.press("add", name, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone() }, move msg) { mut u => u.icon(nz.ui.icons.PLUS, size: 16.0, ink: nz.ui.kit.white(1.0)) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Category { name } => e.screens.panel_audio.category = name
+        .Length { kind, seconds } => if kind is .Music { e.screens.panel_audio.music_long = seconds } else { e.screens.panel_audio.effect_long = seconds }
+        .Waves { ids } => show_waves(mut e, ids)
+    }
+}
+
+priv fn show_waves(mut e: nz.ui.Editor, ids: Vec<str>) {
+    let views: Vec<nz.ui.waves.View> = []
+    if e.project() is .Some(p) { for id in ids { if p.asset(id) is .Some(a) { views.push(nz.ui.timeline.whole_view(id, a.duration_us)) } } }
+    e.show_waves(move views, "library")
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Library | .Voiceover | .WentHome { if !e.shows_tab(.Audio) { show_waves(mut e, []) } } }

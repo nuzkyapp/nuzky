@@ -74,6 +74,27 @@ fn wave(e: nz.ui.Editor, key: str, m: nz.model.MediaClip, s: Shown, f: Face, top
     }
 }
 
+/// The whole sound of a file across a box, for a list of files. `whole_view` says what to load for it.
+pub fn whole_wave(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, asset_id: str, duration_us: i64, w: f32, tall: f32, ink: nz.ui.kit.Ink) {
+    let r = Reader { waves: e.waves, key: asset_id, at: std.u64.MAX, block: .None }
+    let (wide, all) = (w.to_f64(), duration_us.to_f64() / US * nz.ui.waves.PEAKS_PER_SECOND.to_f64())
+    let color = u.paint_ink(ink)
+    let x = 0.0f64
+    while x < wide {
+        if r.bar(x / wide * all, least(x + PITCH, wide) / wide * all) is .Some(peak) {
+            let level = if peak > 0.0 { most(0.0, least(1.0, 1.0 + 20.0 * std.f64.log10(peak / 255.0) / RANGE_DB)) } else { 0.0 }
+            let bar = larger(1.0, std.f32.round(level.to_f32() * tall * 2.0) * 0.5)
+            let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x.to_f32(), tall - bar, WAVE_BAR.to_f32(), bar), fill: color })
+        }
+        x += PITCH
+    }
+}
+
+/// What `whole_wave` of this file needs, for `Editor.show_waves`.
+pub fn whole_view(asset_id: str, duration_us: i64) -> nz.ui.waves.View {
+    nz.ui.waves.View { key: asset_id.clone(), first: 0, last: (std.num.max(0, duration_us).to_u64() * nz.ui.waves.PEAKS_PER_SECOND / 1_000_000) / nz.ui.waves.PEAKS_PER_BLOCK }
+}
+
 /// The blocks of sound the lanes show now, with a little more on both sides.
 fn waves_shown(e: nz.ui.Editor, p: nz.model.Project, l: Places) -> Vec<nz.ui.waves.View> {
     let out: Vec<nz.ui.waves.View> = []

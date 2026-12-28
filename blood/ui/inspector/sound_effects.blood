@@ -23,7 +23,7 @@ fn all_say(words: Vec<str>) -> str {
 
 pub fn sections(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>, coalesce: str) {
     if clips.is_empty() { return }
-    let ids: Vec<str> = [c.id.clone() for c in clips]
+    let ids = nz.ui.inspector.ids_of(clips)
     let voices: Vec<nz.model.VoiceEffect> = [nz.ui.sound_effects.voice_of(c) for c in clips]
     let rooms: Vec<nz.model.Room> = [nz.ui.sound_effects.room_of(c) for c in clips]
     let bands: Vec<nz.model.Equalizer> = [nz.ui.sound_effects.equalizer_of(c) for c in clips]
@@ -145,7 +145,12 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     let key = match m { .Strength { key, .. } | .Band { key, .. } => key.clone(), .Hold { .. } => "" }
     if m is .Strength { v, .. } { e.drag_to(key, v) }
     if m is .Band { v, .. } { e.drag_to(key, v) }
-    e.edit_from(me(move m), nz.ui.Edit { coalesce: key })
+    let own = match move m {
+        .Strength { ids, room, v, key } => Msg.Strength { ids: nz.ui.inspector.chosen(e, ids), room, v, key }
+        .Band { ids, band, v, key } => Msg.Band { ids: nz.ui.inspector.chosen(e, ids), band, v, key }
+        .Hold { us } => Msg.Hold { us }
+    }
+    e.edit_from(me(move own), nz.ui.Edit { coalesce: key })
 }
 
 pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {

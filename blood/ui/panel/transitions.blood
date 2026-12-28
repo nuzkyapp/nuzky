@@ -17,7 +17,7 @@ pub enum Msg {
     Length { clip_id: str, seconds: f64 }
 }
 
-priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelTransitions(m)) }
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelTransitions(m)) }
 
 pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Transitions }
 
@@ -65,6 +65,8 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             u.row("cut-at", w: .Fill, h: .Px(24.0), gap: 3.3, align: .Center) { mut u =>
                 u.label("Cut at", size: 12.0, ink: nz.ui.kit.MUTED)
                 u.label(nz.ui.time.format_time(cut.at_us), size: 12.0, tabular: true)
+                u.space()
+                nz.ui.shared_looks.gallery_link(mut u)
             }
             let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, nz.ui.tiles.least(e, true), 8.0)
             let shape = nz.ui.tiles.ratio(e)
@@ -97,6 +99,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                     }
                 }
             }
+            nz.ui.shared_looks.section(e, mut u, .Transition, .None, clip_id, room - 28.0 - gutter)
         }
         nz.ui.panel.library.foot(e, mut u) { mut u =>
             length(e, mut u, clip_id, duration_us, most, if now is .None { "Duration for the transition you pick next" } else { "" })
