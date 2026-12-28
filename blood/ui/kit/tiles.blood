@@ -9,7 +9,7 @@ pub fn Ui.cropped<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     let (iw, ih) = if ratio > w / h { (w, w / ratio) } else { (h * ratio, h) }
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
         u.at("cut", (w - iw) * 0.5, (h - ih) * from_top) { mut u =>
-            u.v.image_styled("picture", ui.Size { w: iw, h: ih }, id, u.v.style(ui.Style { opacity: u.dimming(), scale: std.num.max<f32>(w / iw, h / ih), anchor_x: 0.5, anchor_y: from_top, fade_enter: true }))
+            u.v.image_styled("picture", ui.Size { w: iw, h: ih }, id, u.v.style(ui.Style { opacity: u.faded(), scale: std.num.max<f32>(w / iw, h / ih), anchor_x: 0.5, anchor_y: from_top, fade_enter: u.dimming() >= 1.0 }))
             u.v.decorative()
         }
     }
@@ -56,6 +56,10 @@ pub fn Ui.keyboard_in<M: std.Storable + std.Clone>(u: Ui<M>, within: str, keys: 
 
 /// Whether the keyboard is on the control being drawn.
 pub fn Ui.has_keyboard<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.focus_seen && u.mem.focus == u.place().id }
+
+/// 10 where the `Ui.scroll` with this key has more than it shows, for its bar, else 0: what a grid in it has less room by. It
+/// stays while the scroller does, so nothing jumps between the two.
+pub fn Ui.gutter<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> f32 { if u.mem.gutters.contains(u.child_id(key).child("in").bits) { 10.0 } else { 0.0 } }
 
 /// How far the scroller around this is scrolled and how tall the part in view is; the whole window before it was drawn.
 pub fn Ui.scrolled<M: std.Storable + std.Clone>(u: Ui<M>) -> (f32, f32) {
@@ -185,9 +189,11 @@ pub fn Ui.press_opens<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
     let opens = match u.opens(id, false) { .Own { own } => if open { Act<M>.Own { own } } else { Act<M>.Both { own, msg: move msg } }, other => other }
     let how_now = u.under_lock(move how)
     let s = u.stand(key, how_now.off is .Some(_))
+    u.dim_as(lay.dim)
     let (g, inner) = u.open_control(key, name, Lay { dim: 1.0, ..lay }, s, move how_now, move opens)
     if u.goes_in() { body(mut u) }
     u.shut_control(move g, move inner)
+    u.undim(lay.dim < 1.0)
     open
 }
 

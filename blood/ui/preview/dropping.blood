@@ -1,0 +1,92 @@
+/// While a video or picture is dragged, the preview offers to put it over the video or in a picture in picture at the
+/// playhead, or in the empty shot it shows.
+namespace nz.ui.preview.dropping
+
+pub const PLACE: nz.ui.Place = .Frame
+
+/// Where the frame and the words under the small window stood in the last frame.
+pub struct State { frame: nz.ui.kit.Spot = nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, label: nz.ui.kit.Spot = nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+pub enum Msg { Stands { frame: nz.ui.kit.Spot, label: nz.ui.kit.Spot } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PreviewDropping(m)) }
+
+/// The size of the dragged picture, or of the frame for a file not imported yet, the likeliest guess; None for sound.
+priv fn dragged(e: nz.ui.Editor) -> Option<(f32, f32)> {
+    let (_, _, media) = nz.ui.drop.now(e)?
+    let p = e.project()?
+    let whole = (p.canvas.width.to_f32(), p.canvas.height.to_f32())
+    let .Some(m) = media else { return .Some(whole) }
+    if m.kind is .Audio { return .None }
+    if m.size is .Some((w, h)) { if w == 0 { return .None }; return .Some((w.to_f32(), h.to_f32())) }
+    .Some(whole)
+}
+
+priv fn holds(s: nz.ui.kit.Spot, x: f32, y: f32) -> bool { x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h }
+
+/// Where the small window goes on the frame, in its points.
+priv fn window(p: nz.model.Project, frame: nz.ui.kit.Spot, size: (f32, f32)) -> nz.ui.kit.Spot {
+    let k = frame.w / p.canvas.width.to_f32()
+    let (x, y, w, h) = nz.ui.presets.pip_box(p.canvas, size.0.to_f64(), size.1.to_f64())
+    nz.ui.kit.Spot { x: x.to_f32() * k, y: y.to_f32() * k, w: w.to_f32() * k, h: h.to_f32() * k }
+}
+
+priv fn zone_at(e: nz.ui.Editor, x: f32, y: f32, size: (f32, f32)) -> Option<nz.ui.drop.Over> {
+    let q: view State = e.screens.preview_dropping
+    let .Some(p) = e.project() else { return .None }
+    if q.frame.w <= 0.0 || !holds(q.frame, x, y) { return .None }
+    if holds(q.label, x, y) || holds(window(p, q.frame, size), x - q.frame.x, y - q.frame.y) { .Some(.PictureInPicture) } else { .Some(.Overlay) }
+}
+
+/// Under the AI lock nothing can be dropped, so nothing is offered; the lane on the timeline says why.
+pub fn shows(e: nz.ui.Editor) -> bool { e.lock() is .None && e.item is .None && dragged(e) is .Some(_) }
+
+pub fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
+    let p = e.project()?
+    if !(e.page is .Editor) || e.lock() is .Some(_) || media is .Some(m) && m.kind is .Audio { return .None }
+    let size: (f32, f32) = if media is .Some(m) && m.size is .Some((w, h)) && w > 0 && h > 0 { (w.to_f32(), h.to_f32()) } else { (p.canvas.width.to_f32(), p.canvas.height.to_f32()) }
+    let over = zone_at(e, x, y, size)?
+    if nz.ui.shots.shot_at(p, e.time_us) is .Some(shot) { return .Some(nz.ui.drop.Target { start_us: e.time_us, fill_id: .Some(shot.clip.id.clone()) }) }
+    .Some(nz.ui.drop.Target { start_us: e.time_us, over: .Some(over) })
+}
+
+priv fn chip(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str) {
+    u.row(key, w: .Hug, radius: 6.0, glass: true, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(8.0, 4.0)) { mut u => u.label(text, size: 12.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
+}
+
+/// A place that takes the picture: filled and outlined while the pointer is over it, else a dashed outline.
+priv fn zone(mut u: nz.ui.kit.Ui<nz.ui.Msg>, at: nz.ui.kit.Spot, hot: bool, tone: nz.ui.kit.Ink, fill: f32, rest: nz.ui.kit.Ink, line: f32) {
+    if hot { u.paint(at, tone.fade(fill), radius: 6.0, glass: true); u.outline(at.x, at.y, at.w, at.h, tone, 2.0, 6.0) }
+    else { if rest.a > 0.0 { u.paint(at, rest, radius: 6.0, glass: true) }; u.dashes(at, 6.0, nz.ui.kit.white(line), 2.0, true) }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = e.project() else { return }
+    let .Some(size) = dragged(e) else { return }
+    let .Some((x, y, media)) = nz.ui.drop.now(e) else { return }
+    let q: view State = e.screens.preview_dropping
+    let frame = u.place_of("preview-drop") ?? q.frame
+    let over = zone_at(e, x, y, size)
+    let label = q.label
+    u.stack("preview-drop", w: .Fill, h: .Fill) { mut u =>
+        if frame.w <= 0.0 { return }
+        let whole = nz.ui.kit.Spot { x: 6.0, y: 6.0, w: frame.w - 12.0, h: frame.h - 12.0 }
+        if nz.ui.shots.shot_at(p, e.time_us) is .Some(shot) {
+            let fits = if media is .Some(m) { nz.ui.shots.fills_shot(m.kind, m.duration_us, shot.clip) } else { true }
+            zone(mut u, whole, over is .Some(_), if fits { nz.ui.kit.ACCENT } else { nz.ui.kit.DANGER }, 0.15, nz.ui.kit.CLEAR, 0.5)
+            u.row("shot", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => chip(mut u, "drop-shot", if fits { shot.asset.name } else { "Too short for “${shot.asset.name}”" }) }
+            return
+        }
+        let small = window(p, frame, size)
+        zone(mut u, whole, over == .Some(.Overlay), nz.ui.kit.ACCENT, 0.15, nz.ui.kit.CLEAR, 0.5)
+        zone(mut u, small, over == .Some(.PictureInPicture), nz.ui.kit.ACCENT, 0.25, nz.ui.kit.black(0.4), 0.7)
+        u.row("overlay", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => chip(mut u, "drop-overlay", "Overlay") }
+        u.row("words", w: .Px(small.x + small.w), h: .Fill, justify: .End, pad: nz.ui.kit.Edges { top: small.y + small.h + 4.0 }) { mut u =>
+            if u.place_of("drop-pip") is .Some(at) { label = at }
+            chip(mut u, "drop-pip", "Picture in picture")
+        }
+    }
+    if frame != q.frame || label != q.label { u.tell(me(.Stands { frame, label })) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { let .Stands { frame, label } = m; e.screens.preview_dropping = State { frame, label } }

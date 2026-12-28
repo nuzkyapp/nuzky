@@ -63,7 +63,7 @@ pub fn Driver.settle<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver
     for _ in 0..200u64 {
         d.turn()
         calm = if d.stage.rests() { calm + 1 } else { 0 }
-        if calm == 3 { return }
+        if calm >= (if d.stage.moves() { 8 } else { 3 }) { return }
     }
 }
 

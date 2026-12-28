@@ -33,6 +33,10 @@ pub struct Backend {
     /// The thumbnails of media items by id, and what every other picture asked of the backend shows, such as a tile's.
     pub thumbs: Vec<(str, nz.app.api.Picture)> = []
     pub frame: Option<nz.app.api.Picture> = .None
+    /// The media whose file is gone; relinking one brings all back.
+    pub missing: Vec<str> = []
+    styles: Vec<nz.model.edit.CaptionPreset> = []
+    relinked: Option<Vec<str>> = .None
     generation: u32 = 0
     script: Vec<fn(nz.app.api.Request) -> Option<Reply>> = []
     log: Vec<nz.app.api.Request> = []
@@ -67,13 +71,13 @@ pub fn Backend.last(b: Backend, like: (nz.app.api.Request) -> bool) -> Option<nz
 pub fn Backend.send(mut b: Backend, move event: nz.app.api.Event) { b.events.push(move event) }
 
 /// What else a job's event says; the kind is the part of its id before the colon when left out.
-pub struct Said { pub progress: f32 = 0.0, pub kind: str = "", pub label: str = "", pub message: Option<str> = .None, pub output: Option<str> = .None }
+pub struct Said { pub progress: f32 = 0.0, pub kind: str = "", pub label: str = "", pub message: Option<str> = .None, pub output: Option<str> = .None, pub phase: Option<str> = .None }
 
 /// Reports a job: `b.job("export:1", "running", progress: 0.5)`.
 pub fn Backend.job(mut b: Backend, id: str, status: str, move said: Said) {
     let at = id.find(":") catch { std.NotFound { .. } => id.len() }
-    let Said { progress, kind, label, message, output } = move said
-    b.events.push(.Job { job: nz.app.api.JobEvent { id: id.clone(), kind: if kind == "" { "${id[0..at]}" } else { kind }, label, status: status.clone(), progress, phase: .None, message, output } })
+    let Said { progress, kind, label, message, output, phase } = move said
+    b.events.push(.Job { job: nz.app.api.JobEvent { id: id.clone(), kind: if kind == "" { "${id[0..at]}" } else { kind }, label, status: status.clone(), progress, phase, message, output } })
 }
 
 /// The project as the backend has it now.
@@ -81,7 +85,7 @@ pub fn Backend.snapshot(b: Backend, move select: Vec<str>, shown: Option<nz.mode
     nz.session.Snapshot {
         project: b.project.project.clone(), timelines: b.project.project.list_timelines(), shown: shown.clone(), revision: b.revision, session_epoch: b.epoch.clone(),
         open_run_label: b.run.clone(), open_run_agent: .None, recovery: b.recovery, can_undo: b.project.can_undo(), can_redo: b.project.can_redo(), undo_run: .None, redo_run: .None,
-        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: [],
+        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: b.missing.clone(),
     }
 }
 
@@ -152,6 +156,21 @@ priv fn Backend.history(mut b: Backend, shown: Option<nz.model.timelines.Shown>)
     .Undo(b.snapshot([], shown))
 }
 
+/// Adds files as videos of 10 s, pictures and sounds by their names; what is none of them fails as FFmpeg has it.
+priv fn Backend.imports(mut b: Backend, paths: Vec<str>) -> nz.app.api.Answer {
+    let added: Vec<str> = []
+    let failed: Vec<nz.app.api.ImportFailure> = []
+    for path in paths {
+        let .Some(kind) = nz.ui.media_kind(path) else { failed.push(nz.app.api.ImportFailure { path: path.clone(), error: "Cannot open $path: Invalid data found when processing input" }); continue }
+        let id = "new-${b.project.project.assets.len()}"
+        let seen = !(kind is .Audio)
+        b.project.project.assets.push(nz.model.Asset { id: id.clone(), name: nz.ui.import_text.file_name(path), path: path.clone(), kind, duration_us: if kind is .Image { 0 } else { 10_000_000 }, width: if seen { 1080 } else { 0 }, height: if seen { 1920 } else { 0 }, fps: if kind is .Video { 30.0 } else { 0.0 }, has_audio: !(kind is .Image), credit: .None, part: .None, speech: .None })
+        added.push(id)
+    }
+    b.revision += 1
+    .ImportMedia(nz.app.api.ImportResult { snapshot: b.snapshot([], .None), added, failed, silent: [] })
+}
+
 /// What the real backend would answer, as far as it matters to the interface.
 priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
     match r {
@@ -161,6 +180,7 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         })
         .ApplyEdit { cmd, coalesce, expected_epoch, .. } => answer_of(b.apply([cmd.clone()], coalesce, expected_epoch))
         .ApplyEdits { cmds, coalesce, expected_epoch, .. } => answer_of(b.apply(cmds, coalesce, expected_epoch))
+        .Undo { .. } if b.relinked is .Some(_) => { b.missing = std.mem.take(mut b.relinked) ?? []; b.revision += 1; .Undo(b.snapshot([], .None)) }
         .Undo { steps, .. } => { let shown = b.project.undo_steps(steps ?? 1); b.history(shown) }
         .Redo { .. } => { let shown = b.project.redo(); b.history(shown) }
         .OpenTimeline { timeline_id, .. } => {
@@ -188,7 +208,7 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .SettingsSetAside => .SettingsSetAside([])
         .SpeechCardNotice => .SpeechCardNotice(false)
         .ListProjects => .ListProjects([])
-        .MissingMedia { .. } => .MissingMedia([])
+        .MissingMedia { .. } => .MissingMedia(b.missing.clone())
         .Thumbnail { asset_id } => {
             for (id, p) in b.thumbs { if id == asset_id { return .Thumbnail(.Some(p.clone())) } }
             .Thumbnail(.None)
@@ -200,10 +220,23 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .StickerSearch { .. } => .StickerSearch([])
         .ListPlugins => .ListPlugins([])
         .ListLuts => .ListLuts([])
-        .CaptionStyles => .CaptionStyles([])
+        .CaptionStyles => .CaptionStyles(b.styles.clone())
+        .SaveCaptionStyle { style } => { b.styles.push(style.clone()); .SaveCaptionStyle(b.styles.clone()) }
+        .RenameCaptionStyle { from, to } => { for s in mut b.styles { if s.name == from { s.name = to.clone() } }; .RenameCaptionStyle(b.styles.clone()) }
+        .DeleteCaptionStyle { name } => { b.styles.retain { s => s.name != name }; .DeleteCaptionStyle(b.styles.clone()) }
+        .StickerAdd { .. } => .StickerAdd(b.snapshot([], .None))
+        .RelinkMedia { asset_id, .. } => {
+            let found = b.missing.clone()
+            b.relinked = .Some(found.clone())
+            b.missing = []
+            b.revision += 1
+            .RelinkMedia(nz.app.api.RelinkResult { snapshot: nz.session.Snapshot { can_undo: true, ..b.snapshot([], .None) }, relinked: found })
+        }
+        .ImportMedia { paths, .. } => b.imports(paths)
         .SpeechModels => .SpeechModels([])
         .SpeechLanguage => .SpeechLanguage(.None)
         .ScreenRecording => .ScreenRecording(.None)
+        .ScreenRecordStop { .. } => .ScreenRecordStop(.None)
         .ScreenWindows => .ScreenWindows([])
         .PickFiles { .. } => .PickFiles([])
         .Filmstrip { .. } => .Filmstrip(.None)

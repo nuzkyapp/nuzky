@@ -152,6 +152,16 @@ pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Timeline(move m)) }
 /// Before there is a project the pane is empty.
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { pane(e, mut u) }
 
+/// Where media dropped at a point of the window lands on the timeline.
+pub fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
+    if e.lock() is .Some(_) { return .None }
+    let m: Media = if media is .Some(d) { Media { x, y, kind: .Some(d.kind), has_audio: d.has_audio, duration_us: d.duration_us, several: d.several } } else { Media { x, y, kind: .None, several: true } }
+    let (target, landing) = drop_target(e, m)
+    if target is .Some(t) { return .Some(if t.fills { nz.ui.drop.Target { fill_id: .Some(t.clip_id.clone()) } } else { nz.ui.drop.Target { replace_id: .Some(t.clip_id.clone()) } }) }
+    let l = landing?
+    .Some(nz.ui.drop.Target { track_id: l.track_id.clone(), start_us: l.start_us, over: if l.over { .Some(.Overlay) } else { .None } })
+}
+
 pub fn shows(e: nz.ui.Editor) -> bool { !(e.deliverable is .Reels) && e.comparing is .None }
 
 /// Whether the AI's lock shows, or the agent's pointer is on its way to a change.

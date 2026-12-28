@@ -38,6 +38,7 @@ pub struct Screens {
     pub panel_transitions: nz.ui.panel.transitions.State = nz.ui.panel.transitions.State {}
     pub plugins: nz.ui.plugins.State = nz.ui.plugins.State {}
     pub preview: nz.ui.preview.State = nz.ui.preview.State {}
+    pub preview_dropping: nz.ui.preview.dropping.State = nz.ui.preview.dropping.State {}
     pub preview_window: nz.ui.preview_window.State = nz.ui.preview_window.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
     pub reframe: nz.ui.reframe.State = nz.ui.reframe.State {}
@@ -89,6 +90,7 @@ pub enum Msg {
     PanelTransitions(nz.ui.panel.transitions.Msg)
     Plugins(nz.ui.plugins.Msg)
     Preview(nz.ui.preview.Msg)
+    PreviewDropping(nz.ui.preview.dropping.Msg)
     PreviewWindow(nz.ui.preview_window.Msg)
     Recovery(nz.ui.recovery.Msg)
     Reframe(nz.ui.reframe.Msg)
@@ -139,6 +141,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .PanelTransitions(own) => nz.ui.panel.transitions.update(mut e, move own)
         .Plugins(own) => nz.ui.plugins.update(mut e, move own)
         .Preview(own) => nz.ui.preview.update(mut e, move own)
+        .PreviewDropping(own) => nz.ui.preview.dropping.update(mut e, move own)
         .PreviewWindow(own) => nz.ui.preview_window.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
         .Reframe(own) => nz.ui.reframe.update(mut e, move own)
@@ -276,6 +279,8 @@ fn gathered(mut e: nz.ui.Editor) {
 
 fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
     if nz.ui.panel.shots.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }
+    if nz.ui.preview.dropping.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }
+    if nz.ui.timeline.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }
     .None
 }
 
@@ -302,6 +307,9 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
     match place {
         .Dialog => {
             if nz.ui.recovery.shows(e) { nz.ui.recovery.draw(e, mut u) }
+        }
+        .Frame => {
+            if nz.ui.preview.dropping.shows(e) { nz.ui.preview.dropping.draw(e, mut u) }
         }
         .Inspector => {
             if nz.ui.inspector.shows(e) { nz.ui.inspector.draw(e, mut u) }
@@ -343,6 +351,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
         .Dialog => nz.ui.recovery.shows(e)
+        .Frame => nz.ui.preview.dropping.shows(e)
         .Inspector => nz.ui.inspector.shows(e)
         .Library => true
         .Over => nz.ui.color_picker.shows(e) || nz.ui.drop.shows(e) || nz.ui.timeline_tip.shows(e)
