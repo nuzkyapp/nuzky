@@ -4,6 +4,7 @@ namespace nz.ui
 /// Handles one message of the window: the `update` of its loop.
 pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
+    nz.ui.move_sweep.before(mut e, m)
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))

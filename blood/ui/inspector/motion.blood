@@ -1,0 +1,139 @@
+/// A slow camera move on a video or image in one click, its strength, and whether it runs over the whole clip or to the end
+/// of the sentence said at the playhead.
+namespace nz.ui.inspector.motion
+
+/// `strength`: that of the motion shown last, for the next preset, also on another clip.
+pub struct State { strength: f64 = nz.ui.motion.DEFAULT_STRENGTH }
+
+@derive(Copy) pub enum Over { Clip, Sentence, Range(nz.model.edit.TimeRange) }
+
+pub enum Msg {
+    /// Writes the motion as one undo step, or without a kind takes it off.
+    Apply { clip_id: str, kind: Option<nz.model.edit.MotionKind>, strength: f64, over: Over }
+    /// `own`: how many keyframes of the person's own it replaces, which a toast then says.
+    Write { clip_id: str, kind: Option<nz.model.edit.MotionKind>, strength: f64, range: Option<nz.model.edit.TimeRange>, at_us: i64, own: u64 }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorMotion(m)) }
+
+fn icon_of(k: nz.model.edit.MotionKind) -> nz.ui.kit.Icon { match k { .PushIn => nz.ui.icons.ZOOM_IN, .PullOut => nz.ui.icons.ZOOM_OUT, .KenBurns => nz.ui.icons.MOVE_RIGHT } }
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let id = c.id.clone()
+    let motion = nz.ui.keyframes.motion_of(c, p.canvas)
+    let strength = if motion is .Some(m) { m.strength } else { e.screens.inspector_motion.strength }
+    let (range, part): (Option<nz.model.edit.TimeRange>, bool) = if motion is .Some(_) { let (r, some) = nz.ui.motion.motion_span(c); (.Some(r), some) } else { (.None, false) }
+    let over: Over = if range is .Some(r) { .Range(r) } else { .Clip }
+    let said = "None"
+    if motion is .Some(m) { for (kind, label, _) in nz.ui.motion.MOTIONS { if kind == m.kind { said = "$label · ${nz.ui.inspector.whole(m.strength * 100.0)}%" } } }
+    u.fold_section("motion", "Motion", nz.ui.inspector.fold(e, .Motion, said, motion is .Some(_)), "", { mut _u => }) { mut u =>
+        u.row("motion-kinds", w: .Fill, gap: 8.0) { mut u =>
+            let w = (u.room() - 24.0) / 4.0
+            if w > 0.0 {
+                u.tile("motion-none", "None", c.keyframes.is_empty(), w, me(.Apply { clip_id: id.clone(), kind: .None, strength, over }), nz.ui.kit.TileSpec<nz.ui.Msg> { tip: "No motion" }) { mut u =>
+                    u.row("ban", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.BAN, size: 18.0, ink: nz.ui.kit.MUTED) }
+                }
+                for (kind, label, tip) in nz.ui.motion.MOTIONS {
+                    let on = motion is .Some(m) && m.kind == kind
+                    u.tile("motion-$label", label, on, w, me(.Apply { clip_id: id.clone(), kind: .Some(kind), strength, over }), nz.ui.kit.TileSpec<nz.ui.Msg> { tip: tip.clone() }) { mut u => preview(p, c, kind, w - 2.0, mut u) }
+                }
+            }
+        }
+        let off: Option<str> = if motion is .None { .Some("Pick a motion first") } else { .None }
+        let kind: Option<nz.model.edit.MotionKind> = if motion is .Some(m) { .Some(m.kind) } else { .None }
+        u.col("motion-strength-row", w: .Fill, gap: 2.0) { mut u =>
+            u.label("Strength", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED)
+            let options: Vec<nz.ui.kit.Opt> = []
+            let chosen = ""
+            for s in nz.ui.motion.STRENGTHS {
+                let name = "${nz.ui.inspector.whole(s * 100.0)}%"
+                options.push(nz.ui.kit.Opt { id: name.clone(), label: name.clone(), tip: "Zoom $name" })
+                if std.f64.abs(s - strength) < 1.0e-3 { chosen = name }
+            }
+            u.segments("motion-strength", "Motion strength", chosen, options, nz.ui.kit.SegmentSpec { off: off.clone() }) { to =>
+                let next = strength
+                for s in nz.ui.motion.STRENGTHS { if "${nz.ui.inspector.whole(s * 100.0)}%" == to { next = s } }
+                if next == strength { .Do(.Nothing) } else { me(.Apply { clip_id: id.clone(), kind, strength: next, over }) }
+            }
+        }
+        u.col("motion-range-row", w: .Fill, gap: 2.0) { mut u =>
+            u.label("Range", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED)
+            u.segments("motion-range", "Motion range", if part { "sentence" } else { "clip" }, [
+                nz.ui.kit.Opt { id: "clip", label: "Whole clip", tip: "Over the whole clip" },
+                nz.ui.kit.Opt { id: "sentence", label: "Rest of sentence", tip: "From the playhead to the end of the sentence said there" },
+            ], nz.ui.kit.SegmentSpec { off: off.clone() }) { to =>
+                if to == "clip" && !part { .Do(.Nothing) } else { me(.Apply { clip_id: id.clone(), kind, strength, over: if to == "clip" { Over.Clip } else { .Sentence } }) }
+            }
+        }
+    }
+}
+
+const LOOP_S: f32 = 1.4
+/// How far into its loop a tile stands still.
+const REST_S: f32 = 0.56
+
+/// The clip's thumbnail moving as the preset moves the picture, and its direction in a corner chip, which tells the tiles
+/// apart while still.
+fn preview(p: nz.model.Project, c: nz.model.Clip, kind: nz.model.edit.MotionKind, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let h = w * 0.75
+    let t = (u.played("moves", u.pointed()) ?? 0.0) + REST_S
+    let share = t / LOOP_S - std.f32.floor(t / LOOP_S)
+    let way = nz.model.Ease.Curve(nz.model.Handles { x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0 }).at(std.num.max<f32>(0.0, std.num.min<f32>(1.0, (share - 0.1) / 0.8)))
+    let scale = 1.0 + 0.4 * (if kind is .PullOut { 1.0 - way } else { way })
+    u.stack("move", w: .Px(w), h: .Px(h), fill: nz.ui.kit.CLIP_VIDEO, clip: true) { mut u =>
+        if p.clip_asset(c) is .Some(a) {
+            let ratio = if a.width > 0 && a.height > 0 { a.width.to_f32() / a.height.to_f32() } else { 1.0 }
+            u.cover_at("still", nz.ui.pictures.thumb(a.id), w, h, ratio, scale, if kind is .KenBurns { 1.0 } else { 0.5 }, 0.5)
+        }
+        u.at("chip-at", w - 20.0, h - 20.0) { mut u =>
+            u.row("chip", w: .Px(16.0), h: .Px(16.0), radius: 4.0, fill: nz.ui.kit.black(0.6), align: .Center, justify: .Center) { mut u => u.icon(icon_of(kind), size: 11.0) }
+        }
+    }
+}
+
+/// How tightly the transcript cuts when nobody chose; the words are the same at every level.
+const CUT_LEVEL: u8 = 3
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Apply { clip_id, kind, strength, over } => {
+            if over is .Sentence && kind is .Some(_) {
+                let why: Option<str> = if e.project() is .Some(p) { if p.clip(clip_id) is .Some(c) { nz.ui.motion.sentence_blocker(c, e.time_us, p.canvas.fps) } else { return } } else { return }
+                if why is .Some(text) { e.error(text); return }
+                e.ask_for(.TranscriptView { level: CUT_LEVEL, speed: .None }, me(.Apply { clip_id, kind, strength, over }))
+                return
+            }
+            write(mut e, clip_id, kind, strength, if over is .Range(r) { .Some(r) } else { .None })
+        }
+        .Write { .. } => ()
+    }
+}
+
+fn write(mut e: nz.ui.Editor, clip_id: str, kind: Option<nz.model.edit.MotionKind>, strength: f64, range: Option<nz.model.edit.TimeRange>) {
+    if kind is .Some(_) { e.screens.inspector_motion.strength = strength }
+    let own = if e.project() is .Some(p) { if p.clip(clip_id) is .Some(c) { nz.ui.motion.own_keyframes(c, p.canvas) } else { 0 } } else { 0 }
+    let m = me(.Write { clip_id: clip_id.clone(), kind, strength, range, at_us: e.time_us, own })
+    let then: Option<nz.ui.Msg> = .Some(m.clone())
+    e.edit_from(move m, nz.ui.Edit { then })
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Write { clip_id, kind, strength, range, at_us, .. } = m else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    let .Some(c) = p.clip(clip_id) else { return .Nothing }
+    .Edit(nz.ui.motion.motion_edits(c, p.canvas, at_us, kind, strength, range))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Write { own, kind, .. } => if own > 0 && !(answer is .Failed { .. }) { e.news_undo(nz.ui.motion.replaced_text(own, kind)) }
+        .Apply { clip_id, kind, strength, .. } => match move answer {
+            .TranscriptView(v) => {
+                let found: Option<Result<nz.model.edit.TimeRange, str>> = if e.project() is .Some(p) { if p.clip(clip_id) is .Some(c) { .Some(nz.ui.motion.sentence_range(c, e.time_us, v.words, !v.untranscribed.is_empty())) } else { .None } } else { .None }
+                match found { .Some(.Ok(range)) => write(mut e, clip_id, kind, strength, .Some(range)), .Some(.Err(why)) => e.error(why), .None => () }
+            }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+    }
+}

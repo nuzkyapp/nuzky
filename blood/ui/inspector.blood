@@ -122,6 +122,9 @@ fn follow(mut e: nz.ui.Editor) {
     let id = if e.screens.inspector.pointed is .Some(p) { p.clone() } else if e.selection.len() == 1 { e.selection[0].clone() } else { return }
     let found: Option<nz.model.Clip> = if e.project() is .Some(p) { if p.clip(id) is .Some(c) { .Some(c.to_owned()) } else { .None } } else { .None }
     let .Some(c) = found else { return }
+    let read = if e.project() is .Some(p) { p.clip_asset(c) is .Some(a) && a.speech is .Some(_) } else { false }
+    if read { nz.ui.inspector.speech.follow(mut e) }
+    nz.ui.inspector.beats.follow(mut e, c)
     nz.ui.inspector.color.follow(mut e, c)
     nz.ui.inspector.audio.follow(mut e, c)
 }
@@ -320,7 +323,9 @@ fn body(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, kind: nz.u
         .Color => nz.ui.inspector.color.sections(e, c, mut u)
         .Speed => if c.content is .Media(m) { nz.ui.inspector.speed.section(e, p, c, m, mut u) }
         .Audio => if c.content is .Media(m) {
+            if p.clip_asset(c) is .Some(a) { if a.speech is .Some(said) { nz.ui.inspector.speech.section(e, c.id, said, mut u) } }
             nz.ui.inspector.audio.section(e, p, c, m, mut u)
+            if nz.ui.inspector.beats.song_of(p, c) is .Some(a) { nz.ui.inspector.beats.section(e, c, a, mut u) }
             if !(m.stem is .Background) { nz.ui.inspector.audio.voice(e, mut u, [c], c.id) }
             nz.ui.inspector.sound_effects.sections(e, p, mut u, [c], c.id)
             if kind is .Audio { nz.ui.inspector.speed.section(e, p, c, m, mut u) }
@@ -331,5 +336,6 @@ fn body(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, kind: nz.u
 
 /// What More opens, for a video or a picture.
 fn more_parts(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    nz.ui.inspector.motion.section(e, p, c, mut u)
 }
 

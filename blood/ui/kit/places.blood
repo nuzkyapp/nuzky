@@ -145,15 +145,37 @@ pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
 /// The same filling a box of another shape, its middle showing: `object-cover`. `ratio` is the picture's own shape, width by
 /// height; until it is here `icon` stands on what is under it, as it does for good when there is none.
 pub fn Ui.cover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, icon: Icon) {
+    if u.mem.pictures.lookup(name) is .None { u.row(key, w: .Px(w), h: .Px(h), align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) } }
+    u.cover_at("$key-picture", name, w, h, ratio, 1.0, 0.5, 0.5)
+}
+
+/// The same enlarged by `scale` from the point at `x` and `y`, shares of the box, as a camera move shows it; nothing until the
+/// picture is here.
+pub fn Ui.cover_at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, scale: f32, x: f32, y: f32) {
+    let .Some(id) = u.mem.pictures.lookup(name) else {
+        if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
+        return
+    }
+    if !u.v.is_probe { u.frame.shown.push(name.clone()) }
+    let (pw, ph) = if ratio * h >= w { (w, w / ratio) } else { (h * ratio, h) }
+    let fills = std.num.max<f32>(w / pw, h / ph)
+    let k = fills * scale
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
-        if u.mem.pictures.lookup(name) is .None {
-            if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
-            u.row("icon", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) }
-        } else {
-            let (wide, tall) = if ratio * h >= w { (h * ratio, h) } else { (w, w / ratio) }
-            u.at("shown", (w - wide) * 0.5, (h - tall) * 0.5) { mut u => u.picture("whole", name, wide, tall) }
+        u.at("shown", (w - pw) * 0.5, (h - ph) * 0.5) { mut u =>
+            u.v.image_styled("whole", ui.Size { w: pw, h: ph }, id, u.v.style(ui.Style { opacity: u.dimming(), scale: k, anchor_x: fixed(w, pw, fills, scale, x), anchor_y: fixed(h, ph, fills, scale, y), fade_enter: true }))
+            u.v.decorative()
         }
     }
+    u.last = u.child_id(key)
+}
+
+/// Where along a picture `inner` long, in the middle of a box `side` long, one scaling by `fills * scale` keeps still what
+/// first filling the box from its middle and then scaling from `at` of the box would.
+fn fixed(side: f32, inner: f32, fills: f32, scale: f32, at: f32) -> f32 {
+    let k = fills * scale
+    if std.f32.abs(k - 1.0) < 1.0e-4 { return 0.5 }
+    let p = (side * at * (1.0 - scale) + scale * side * 0.5 * (1.0 - fills)) / (1.0 - k)
+    (p - (side - inner) * 0.5) / inner
 }
 
 fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, alpha: f32, scale: f32, down: f32, shown: f32) {
@@ -233,4 +255,20 @@ pub fn Ui.shaded<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h:
         }
     }
     u.shut(move g)
+}
+
+/// A dashed line inside the edge of a box, as around the place of a first tile.
+pub fn Ui.dashed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, radius: f32, ink: Ink) {
+    let c = u.paint_ink(ink)
+    let st = ui.canvas.StrokeStyle { width: 1.0, ink: c, caps: ui.CAP_DASH, dash_period: 6.0 }
+    let (a, r) = (0.5f32, std.num.min<f32>(radius, std.num.min<f32>(w, h) * 0.5))
+    let quarter: f32 = 1.5707964
+    u.canvas(key, w, h) { mut p =>
+        p.line(ui.canvas.Pt.new(r, a), ui.canvas.Pt.new(w - r, a), st)
+        p.line(ui.canvas.Pt.new(w - a, r), ui.canvas.Pt.new(w - a, h - r), st)
+        p.line(ui.canvas.Pt.new(w - r, h - a), ui.canvas.Pt.new(r, h - a), st)
+        p.line(ui.canvas.Pt.new(a, h - r), ui.canvas.Pt.new(a, r), st)
+        let solid = ui.canvas.StrokeStyle { width: 1.0, ink: c }
+        for (x, y, from) in [(r, r, 2.0f32), (w - r, r, 3.0), (w - r, h - r, 0.0), (r, h - r, 1.0)] { p.arc(ui.canvas.Pt.new(x, y), r - a, from * quarter, (from + 1.0) * quarter, solid) }
+    }
 }

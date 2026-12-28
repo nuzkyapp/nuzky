@@ -26,13 +26,13 @@ pub fn Ui.section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: st
 /// The same with small buttons or a short text at the right end of its title row, such as a reset.
 @inline
 pub fn Ui.section_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, actions: |mut Ui<M>| -> (), body: |mut Ui<M>| -> ()) {
-    let g = u.open_section(key, "", "", .Some(true))
+    let g = u.open_section(key, "", "", .Some(true), 4.0)
     if u.goes_in() {
         u.row("head", w: .Fill, h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
             u.label(title, weight: .Semibold, heading: true, fit: .Cut)
             u.row("actions", align: .Center, gap: 2.0) { mut u => actions(mut u) }
         }
-        u.col("body", w: .Fill, gap: 12.0) { mut u => body(mut u) }
+        u.row("inside", w: .Fill, pad: Edges { right: 4.0 }) { mut u => u.col("body", w: .Fill, gap: 12.0) { mut u => body(mut u) } }
     }
     u.shut(move g)
 }
@@ -48,7 +48,10 @@ pub fn Ui.fold_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, titl
             if fold.open {
                 u.row("actions", align: .Center, gap: 2.0) { mut u =>
                     actions(mut u)
-                    u.row("", w: .Px(22.0), h: .Px(16.0), justify: .End, align: .Center, pad: Edges { right: 1.0 }) { mut u => u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: MUTED) }
+                    u.row("fold-sign", w: .Px(20.0), h: .Px(16.0), justify: .End, align: .Center, pad: Edges { right: 1.0 }) { mut u =>
+                        u.v.on_click(.Say { msg: fold.toggle.clone() })
+                        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: MUTED)
+                    }
                 }
             }
         }
@@ -57,9 +60,9 @@ pub fn Ui.fold_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, titl
     u.shut(move g)
 }
 
-fn Ui.open_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, tag: str, folds: Option<bool>) -> ui.Group {
+fn Ui.open_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, tag: str, folds: Option<bool>, over: f32 = 0.0) -> ui.Group {
     let (top, bottom): (f32, f32) = if folds == .Some(false) { (11.0, 11.0) } else if title != "" || folds is .Some(_) { (11.0, 13.0) } else { (13.0, 13.0) }
-    let g = u.open(.Col, key, Lay { w: .Fill, gap: 12.0, radius: 10.0, fill: white(0.025), line: white(0.04), pad: Edges { top, right: 13.0, bottom, left: 13.0 } })
+    let g = u.open(.Col, key, Lay { w: .Fill, gap: 12.0, radius: 10.0, fill: white(0.025), line: white(0.04), pad: Edges { top, right: 13.0 - over, bottom, left: 13.0 } })
     let ix = u.places.len() - 1
     u.places[ix].section = u.places[ix].id
     if title != "" { u.label(title, weight: .Semibold, heading: true) }

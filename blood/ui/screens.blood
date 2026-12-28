@@ -4,14 +4,21 @@ namespace nz.ui.screens
 
 /// What each screen keeps for itself.
 pub struct Screens {
+    pub beats: nz.ui.beats.State = nz.ui.beats.State {}
+    pub clicks: nz.ui.clicks.State = nz.ui.clicks.State {}
     pub color_picker: nz.ui.color_picker.State = nz.ui.color_picker.State {}
     pub inspector: nz.ui.inspector.State = nz.ui.inspector.State {}
     pub inspector_audio: nz.ui.inspector.audio.State = nz.ui.inspector.audio.State {}
+    pub inspector_beats: nz.ui.inspector.beats.State = nz.ui.inspector.beats.State {}
     pub inspector_color: nz.ui.inspector.color.State = nz.ui.inspector.color.State {}
+    pub inspector_curve: nz.ui.inspector.curve.State = nz.ui.inspector.curve.State {}
+    pub inspector_motion: nz.ui.inspector.motion.State = nz.ui.inspector.motion.State {}
     pub inspector_project: nz.ui.inspector.project.State = nz.ui.inspector.project.State {}
     pub inspector_sound_effects: nz.ui.inspector.sound_effects.State = nz.ui.inspector.sound_effects.State {}
+    pub inspector_speech: nz.ui.inspector.speech.State = nz.ui.inspector.speech.State {}
     pub inspector_speed: nz.ui.inspector.speed.State = nz.ui.inspector.speed.State {}
     pub inspector_transform: nz.ui.inspector.transform.State = nz.ui.inspector.transform.State {}
+    pub move_sweep: nz.ui.move_sweep.State = nz.ui.move_sweep.State {}
     pub names: nz.ui.names.State = nz.ui.names.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
     pub sound_effects: nz.ui.sound_effects.State = nz.ui.sound_effects.State {}
@@ -20,14 +27,21 @@ pub struct Screens {
 
 /// The messages of each screen.
 pub enum Msg {
+    Beats(nz.ui.beats.Msg)
+    Clicks(nz.ui.clicks.Msg)
     ColorPicker(nz.ui.color_picker.Msg)
     Inspector(nz.ui.inspector.Msg)
     InspectorAudio(nz.ui.inspector.audio.Msg)
+    InspectorBeats(nz.ui.inspector.beats.Msg)
     InspectorColor(nz.ui.inspector.color.Msg)
+    InspectorCurve(nz.ui.inspector.curve.Msg)
+    InspectorMotion(nz.ui.inspector.motion.Msg)
     InspectorProject(nz.ui.inspector.project.Msg)
     InspectorSoundEffects(nz.ui.inspector.sound_effects.Msg)
+    InspectorSpeech(nz.ui.inspector.speech.Msg)
     InspectorSpeed(nz.ui.inspector.speed.Msg)
     InspectorTransform(nz.ui.inspector.transform.Msg)
+    MoveSweep(nz.ui.move_sweep.Msg)
     Names(nz.ui.names.Msg)
     Recovery(nz.ui.recovery.Msg)
     SoundEffects(nz.ui.sound_effects.Msg)
@@ -36,14 +50,21 @@ pub enum Msg {
 
 fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
+        .Beats(own) => nz.ui.beats.update(mut e, move own)
+        .Clicks(own) => nz.ui.clicks.update(mut e, move own)
         .ColorPicker(own) => nz.ui.color_picker.update(mut e, move own)
         .Inspector(own) => nz.ui.inspector.update(mut e, move own)
         .InspectorAudio(own) => nz.ui.inspector.audio.update(mut e, move own)
+        .InspectorBeats(own) => nz.ui.inspector.beats.update(mut e, move own)
         .InspectorColor(own) => nz.ui.inspector.color.update(mut e, move own)
+        .InspectorCurve(own) => nz.ui.inspector.curve.update(mut e, move own)
+        .InspectorMotion(own) => nz.ui.inspector.motion.update(mut e, move own)
         .InspectorProject(own) => nz.ui.inspector.project.update(mut e, move own)
         .InspectorSoundEffects(own) => nz.ui.inspector.sound_effects.update(mut e, move own)
+        .InspectorSpeech(own) => nz.ui.inspector.speech.update(mut e, move own)
         .InspectorSpeed(own) => nz.ui.inspector.speed.update(mut e, move own)
         .InspectorTransform(own) => nz.ui.inspector.transform.update(mut e, move own)
+        .MoveSweep(own) => nz.ui.move_sweep.update(mut e, move own)
         .Names(own) => nz.ui.names.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
         .SoundEffects(own) => nz.ui.sound_effects.update(mut e, move own)
@@ -53,8 +74,14 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
 
 fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match move about {
+        .Beats(own) => nz.ui.beats.answered(mut e, move own, move answer)
+        .Clicks(own) => nz.ui.clicks.answered(mut e, move own, move answer)
         .InspectorAudio(own) => nz.ui.inspector.audio.answered(mut e, move own, move answer)
+        .InspectorBeats(own) => nz.ui.inspector.beats.answered(mut e, move own, move answer)
         .InspectorColor(own) => nz.ui.inspector.color.answered(mut e, move own, move answer)
+        .InspectorCurve(own) => nz.ui.inspector.curve.answered(mut e, move own, move answer)
+        .InspectorMotion(own) => nz.ui.inspector.motion.answered(mut e, move own, move answer)
+        .InspectorSpeech(own) => nz.ui.inspector.speech.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
         .Recovery(own) => nz.ui.recovery.answered(mut e, move own, move answer)
         .SplitSound(own) => nz.ui.split_sound.answered(mut e, move own, move answer)
@@ -64,8 +91,12 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
 
 fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
     match m {
+        .Beats(own) => nz.ui.beats.due(e, own, epoch)
+        .Clicks(own) => nz.ui.clicks.due(e, own, epoch)
         .InspectorAudio(own) => nz.ui.inspector.audio.due(e, own, epoch)
         .InspectorColor(own) => nz.ui.inspector.color.due(e, own, epoch)
+        .InspectorCurve(own) => nz.ui.inspector.curve.due(e, own, epoch)
+        .InspectorMotion(own) => nz.ui.inspector.motion.due(e, own, epoch)
         .InspectorProject(own) => nz.ui.inspector.project.due(e, own, epoch)
         .InspectorSoundEffects(own) => nz.ui.inspector.sound_effects.due(e, own, epoch)
         .InspectorTransform(own) => nz.ui.inspector.transform.due(e, own, epoch)
@@ -82,10 +113,14 @@ fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
 }
 
 fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    nz.ui.beats.heard(mut e, news)
+    nz.ui.clicks.heard(mut e, news)
     nz.ui.color_picker.heard(mut e, news)
     nz.ui.inspector.heard(mut e, news)
     nz.ui.inspector.audio.heard(mut e, news)
+    nz.ui.inspector.beats.heard(mut e, news)
     nz.ui.inspector.speed.heard(mut e, news)
+    nz.ui.move_sweep.heard(mut e, news)
     nz.ui.sound_effects.heard(mut e, news)
     nz.ui.split_sound.heard(mut e, news)
 }

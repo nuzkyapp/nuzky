@@ -1,0 +1,161 @@
+/// The beat of the project's songs, once found, and cutting the video to it: what the inspector and Tools offer and the
+/// timeline ticks.
+namespace nz.ui.beats
+
+/// What the last cut of a music clip did, for the section after it.
+@derive(Copy, Eq, Show) pub struct Made { pub rhythm: nz.app.beats.Rhythm, pub clips: u64, pub repeated: u64, pub captions_removed: u64, pub keep_sound: bool }
+
+struct Load { clip_id: str, revision: u64, find: bool, again: bool, serial: u64, path: str }
+
+pub struct State {
+    /// By music clip: what each rhythm would cut, or why that cannot be known.
+    pub plans: Vec<nz.app.beats.BeatPlans> = []
+    pub errors: Vec<(str, str)> = []
+    /// By the song's file path, for the ticks on its clips; only songs with a steady beat.
+    songs: Vec<(str, nz.app.beats.SongBeats)> = []
+    pub chosen: Vec<(str, nz.app.beats.Rhythm)> = []
+    pub made: Vec<(str, Made)> = []
+    pub keep_sound: bool = false
+    pub cutting: bool = false
+    /// The clip whose section Cut to beat in Tools asked to show.
+    pub reveal: Option<str> = .None
+    loads: Vec<Load> = []
+    serial: u64 = 0
+}
+
+pub enum Msg {
+    Plans { serial: u64 }
+    Find { clip_id: str }
+    /// Cuts the main track to the song of this clip as one undo step.
+    Cut { clip_id: str, song: str, rhythm: nz.app.beats.Rhythm }
+    Cutting { clip_id: str, song: str, rhythm: nz.app.beats.Rhythm, keep: bool }
+    KeepSound { on: bool }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Beats(m)) }
+
+/// The beat of the song at `path`, by its file and not by a media id, which can name another file.
+pub fn State.song(s: State, path: str) -> Option<view nz.app.beats.SongBeats> from { s } {
+    for i in 0..s.songs.len() { if s.songs[i].0 == path { return .Some(s.songs[i].1) } }
+    .None
+}
+
+pub fn State.plans_of(s: State, clip_id: str) -> Option<view nz.app.beats.BeatPlans> from { s } {
+    for i in 0..s.plans.len() { if s.plans[i].clip_id == clip_id { return .Some(s.plans[i]) } }
+    .None
+}
+
+pub fn State.error_of(s: State, clip_id: str) -> Option<str> {
+    for x in s.errors { if x.0 == clip_id { return .Some(x.1.clone()) } }
+    .None
+}
+
+/// Loads what each rhythm would cut for this music clip, against the project as it is. When the song's beat is not known
+/// yet and `find` is set, it starts finding it; the job's end loads the plans again. One request for a clip at a time: a
+/// call while the project moved on asks again once that one ends, and only the newest answer is kept.
+pub fn load(mut e: nz.ui.Editor, clip_id: str, find: bool) {
+    let .Some(revision) = revision_of(e) else { return }
+    for l in mut e.screens.beats.loads {
+        if l.clip_id != clip_id { continue }
+        if l.revision != revision || find && !l.find { l.again = true; l.find = l.find || find }
+        return
+    }
+    ask(mut e, clip_id, find)
+}
+
+priv fn revision_of(e: nz.ui.Editor) -> Option<u64> { if e.snap is .Some(s) { .Some(s.revision) } else { .None } }
+
+priv fn path_of(e: nz.ui.Editor, clip_id: str) -> str {
+    if e.project() is .Some(p) { if p.clip(clip_id) is .Some(c) { if p.clip_asset(c) is .Some(a) { return a.path.clone() } } }
+    ""
+}
+
+priv fn ask(mut e: nz.ui.Editor, clip_id: str, find: bool) {
+    e.screens.beats.serial += 1
+    let serial = e.screens.beats.serial
+    e.screens.beats.loads.push(Load { clip_id: clip_id.clone(), revision: revision_of(e) ?? 0, find, again: false, serial, path: path_of(e, clip_id) })
+    e.ask_for(.BeatPlans { clip_id: clip_id.clone(), expected_epoch: e.epoch() }, me(.Plans { serial }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Cut { clip_id, song, rhythm } => {
+            if e.locked() || e.screens.beats.cutting { return }
+            e.screens.beats.cutting = true
+            e.run_in_turn(me(.Cutting { clip_id: clip_id.clone(), song: song.clone(), rhythm, keep: e.screens.beats.keep_sound }))
+        }
+        .KeepSound { on } => e.screens.beats.keep_sound = on
+        _ => ()
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    match m {
+        .Cutting { clip_id, rhythm, keep, .. } => .Ask(.CutToBeat { clip_id: clip_id.clone(), rhythm, keep_video_sound: keep, expected_epoch: epoch.clone() })
+        _ => .Nothing
+    }
+}
+
+priv fn put<T>(mut all: Vec<(str, T)>, key: str, move value: T) {
+    all.retain { x => x.0 != key }
+    all.push((key.clone(), move value))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match about {
+        .Plans { serial } => took_plans(mut e, serial, move answer)
+        .Find { clip_id } => if answer is .Failed { message } { put(mut e.screens.beats.errors, clip_id, nz.ui.plain.text(message)) }
+        .Cutting { clip_id, song, rhythm, keep } => {
+            e.screens.beats.cutting = false
+            let .CutToBeat(done) = answer else { return }
+            put(mut e.screens.beats.made, clip_id, Made { rhythm, clips: done.clips, repeated: done.repeated, captions_removed: done.captions_removed, keep_sound: keep })
+            put(mut e.screens.beats.chosen, clip_id, rhythm)
+            let text = "Cut ${done.clips} clips to the beat of $song"
+            if done.repeated > 0 { e.toast_undo("$text. Your videos ran out, so ${if done.repeated == 1 { "1 clip shows" } else { "${done.repeated} clips show" }} footage again.", .Warning, e.step()) } else { e.news_undo(text) }
+            load(mut e, clip_id, false)
+        }
+        _ => ()
+    }
+}
+
+priv fn took_plans(mut e: nz.ui.Editor, serial: u64, move answer: nz.app.api.Answer) {
+    let at: Option<u64> = e.screens.beats.loads.find_index({ l => l.serial == serial })
+    let .Some(i) = at else { return }
+    let .Some(l) = e.screens.beats.loads.try_remove(i) else { return }
+    if l.again { ask(mut e, l.clip_id, l.find); return }
+    match move answer {
+        .BeatPlans(found) => {
+            e.screens.beats.errors.retain { x => x.0 != l.clip_id }
+            e.screens.beats.plans.retain { p => p.clip_id != l.clip_id }
+            e.screens.beats.songs.retain { s => s.0 != l.path }
+            match move found {
+                .Some(plans) => {
+                    if plans.steady && l.path != "" { e.screens.beats.songs.push((l.path.clone(), plans.song.clone())) }
+                    e.screens.beats.plans.push(move plans)
+                    nz.ui.inspector.beats.arrived(mut e, l.clip_id)
+                }
+                .None => if l.find { e.ask_for(.FindBeats { clip_id: l.clip_id.clone(), expected_epoch: e.epoch() }, me(.Find { clip_id: l.clip_id.clone() })) }
+            }
+        }
+        .Failed { message } => if !message.starts_with("EPOCH_CHANGED") {
+            e.screens.beats.plans.retain { p => p.clip_id != l.clip_id }
+            put(mut e.screens.beats.errors, l.clip_id, nz.ui.plain.text(message))
+        }
+        _ => ()
+    }
+}
+
+/// Another project can reuse clip ids and paths for other files. Once finding a song's beat ended, the plans of its clips
+/// come again.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => e.screens.beats = State { keep_sound: e.screens.beats.keep_sound }
+        .Job(job) => if job.kind == "beats" && job.status == "done" && job.id.starts_with("beats:") {
+            let asset_id = "${job.id["beats:".len()..job.id.len()]}"
+            let clips: Vec<str> = []
+            if e.project() is .Some(p) { for t in p.tracks { for c in t.clips { if c.content is .Media(m) && m.asset_id == asset_id { clips.push(c.id.clone()) } } } }
+            for id in clips { load(mut e, id, false) }
+        }
+        _ => ()
+    }
+}

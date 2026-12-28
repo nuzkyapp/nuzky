@@ -219,9 +219,21 @@ pub fn Ui.on_double<M: std.Storable + std.Clone>(mut u: Ui<M>, on: |f32, f32, ui
 /// A box that fades while it is locked, for one drawn by hand: the controls of the kit do so themselves.
 @inline
 pub fn Ui.locked_look<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
-    let g = u.open(.Col, key, Lay { dim: if u.locked_by() is .Some(_) && !u.place().whole { 0.4 } else { lay.dim }, ..lay })
+    let g = u.open_faded(key, u.locked_by() is .Some(_), lay)
     if u.goes_in() { body(mut u) }
     u.shut(move g)
+}
+
+/// The same that fades while `off`, as a control drawn by hand that says why it cannot be used.
+@inline
+pub fn Ui.faded<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, off: bool, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let g = u.open_faded(key, off, lay)
+    if u.goes_in() { body(mut u) }
+    u.shut(move g)
+}
+
+fn Ui.open_faded<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, off: bool, lay: Lay) -> ui.Group {
+    u.open(.Col, key, Lay { dim: if off && !u.place().whole { 0.4 } else { lay.dim }, ..lay })
 }
 
 fn Ui.dimmed<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {

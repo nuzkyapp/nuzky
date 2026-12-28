@@ -366,6 +366,9 @@ pub fn Ui.unlocked<M: std.Storable + std.Clone>(mut u: Ui<M>, body: |mut Ui<M>| 
     u.lock = move kept
 }
 
+/// Why the controls drawn here are locked, None while they work.
+pub fn Ui.why_locked<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> { u.locked_by() }
+
 /// Whether the controls drawn here are locked.
 pub fn Ui.is_locked<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.lock.len() > 0 }
 
@@ -390,11 +393,39 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
         .Wrap => (ui.Sizing.Fill, ui.Sizing.Hug)
     }
     let g = u.v.open_col_at("t", ix, ui.Box { w, h })
-    u.v.text_box("t", text, .Fill, if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
+    let lines: Vec<str> = if look.fit == .Wrap { u.lines_of(text, look) } else { [] }
+    if lines.len() > 1 { for i in 0..lines.len() { u.v.text_box("t$i", lines[i], .Fill, one, st) } }
+    else { u.v.text_box("t", text, .Fill, if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st) }
     if look.heading { u.v.describe_heading() }
     u.last = u.v.scope_id()
     u.v.end(move g)
     let _ = u.see(Seen { id: u.last, key: "", role: if look.heading { .Heading } else { .Text }, name: text.clone() })
+}
+
+/// The lines a wrapped text falls into in the room it had in the last frame, empty while that is not known: the renderer sets
+/// its lines at the font's own distance, where `Type.line` has to hold.
+fn Ui.lines_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type) -> Vec<str> {
+    let id = u.v.scope_id()
+    let .Some(r) = u.rect_of(id) else { return [] }
+    let room = r.w + 0.5
+    let out: Vec<str> = []
+    if r.w <= 0.0 || !text.contains("\n") && u.width_of(text, look) <= room { return out }
+    for part in text.split("\n") {
+        let line = ""
+        for word in part.split(" ") {
+            let next = if line == "" { "$word" } else { "$line $word" }
+            if line != "" && u.width_of(next, look) > room { out.push(move line); line = "$word" } else { line = move next }
+            while u.width_of(line, look) > room {
+                let at = line.next_grapheme(0)
+                while at < line.len() && u.width_of("${line[0..line.next_grapheme(at)]}", look) <= room { at = line.next_grapheme(at) }
+                if at >= line.len() { break }
+                out.push("${line[0..at]}")
+                line = "${line[at..line.len()]}"
+            }
+        }
+        out.push(move line)
+    }
+    out
 }
 
 /// How large the window is, to divide it.

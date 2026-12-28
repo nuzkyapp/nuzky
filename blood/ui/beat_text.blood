@@ -1,0 +1,100 @@
+/// What cutting to the beat of a song will do and did, in words.
+namespace nz.ui.beat_text
+
+pub struct RhythmName { pub id: nz.app.beats.Rhythm, pub label: str, pub does: str }
+pub const RHYTHMS: [RhythmName; 3] = [
+    RhythmName { id: .Calm, label: "Calm", does: "A cut on every bar after the intro." },
+    RhythmName { id: .Builds, label: "Builds to the drop", does: "Every bar until the drop, then every beat." },
+    RhythmName { id: .Fast, label: "Fast", does: "A cut on every beat after the intro." },
+]
+
+pub fn label_of(r: nz.app.beats.Rhythm) -> str { for m in RHYTHMS { if m.id == r { return m.label.clone() } }; "" }
+pub fn does_of(r: nz.app.beats.Rhythm) -> str { for m in RHYTHMS { if m.id == r { return m.does.clone() } }; "" }
+
+/// A file's name in a sentence: "City walk", not "City walk.m4a".
+pub fn song_name(name: str) -> str {
+    let dot = name.rfind(".") catch { std.NotFound { .. } => return name.clone() }
+    let n = name.len() - dot - 1
+    if n < 2 || n > 4 { return name.clone() }
+    for i in dot + 1..name.len() { if !std.text.is_ascii_alnum(name.byte(i)) { return name.clone() } }
+    "${name[0..dot]}"
+}
+
+pub fn plural(n: u64, one: str) -> str { "$n $one${if n == 1 { "" } else { "s" }}" }
+
+/// "a", "a and b", "a, b and c".
+pub fn listed(parts: Vec<str>) -> str {
+    let n = parts.len()
+    if n == 0 { return "" }
+    if n == 1 { return parts[0].clone() }
+    "${std.text.join([parts[i].clone() for i in 0..n - 1], ", ")} and ${parts[n - 1]}"
+}
+
+const US: i64 = 1_000_000
+fn seconds(us: i64) -> str { "${nz.ui.numbers.fixed(us.to_f64() / 1.0e6, 1)} s" }
+
+/// Where the beat comes in after an intro worth naming; a beat from the first second has none.
+pub fn intro(beat_from_us: Option<i64>) -> Option<i64> { if beat_from_us is .Some(at) && at >= US { .Some(at) } else { .None } }
+
+pub fn footage(p: nz.app.beats.BeatPlans) -> str {
+    if p.pictures == 0 { return "your ${plural(p.videos, "video")}" }
+    if p.videos == 0 { return "your ${plural(p.pictures, "picture")}" }
+    "your ${p.videos + p.pictures} videos and pictures"
+}
+
+/// What a rhythm does, and why it cuts the same as an earlier one.
+pub fn describe(plan: nz.app.beats.RhythmPlan, plans: nz.app.beats.BeatPlans, song: str) -> str {
+    let does = does_of(plan.rhythm)
+    let .Some(same) = plan.same_as else { return does }
+    let other = label_of(same)
+    if plan.rhythm is .Builds && plans.builds_drop_us is .None {
+        let starts = false
+        for d in plans.song.drops { if d.beat_starts { starts = true } }
+        let why = "$song has no drop${if intro(plans.beat_from_us) is .Some(_) { " after its intro" } else { "" }}"
+        if starts && plans.beat_from_us is .Some(at) { why = "$song drops where its beat starts, at ${nz.ui.time.format_time(at, false)}" }
+        return "$does $why, so here this is the same as $other."
+    }
+    "$does Here it cuts the same as $other."
+}
+
+/// What cutting in a rhythm will do, before it is done: one line, a warning itself when `repeats`, its warnings, and the rest
+/// on demand.
+pub struct Consequences { pub line: str, pub repeats: bool, pub warnings: Vec<str>, pub details: Vec<str> }
+
+pub fn consequences(plan: nz.app.beats.RhythmPlan, plans: nz.app.beats.BeatPlans, song: str, keep_sound: bool) -> Consequences {
+    let shorter = plans.song_end_us < plans.footage_end_us
+    let past = plan.past_end.titles + plan.past_end.captions + plan.past_end.overlays
+    let runs_on = past > 0 && plan.project_end_us > plan.end_us
+    let line: Vec<str> = ["${plural(plan.clips, "clip")} from ${footage(plans)}", if keep_sound { "their own sound kept" } else { "their sound muted" }]
+    if plan.captions_removed > 0 { line.push("${plural(plan.captions_removed, "speech caption")} removed") }
+    if plan.repeated > 0 { line.push("${plural(plan.repeated, "clip")} ${if plan.repeated == 1 { "repeats" } else { "repeat" }} footage") }
+    let end = nz.ui.time.format_time(plan.end_us)
+
+    let details: Vec<str> = []
+    if plan.repeated > 0 { details.push("Your videos run out, so ${plan.repeated} of the ${plan.clips} clips show footage again. More videos avoid it.") }
+    if intro(plans.beat_from_us) is .Some(until) { details.push("The first ${seconds(until)}, before the beat, ${if plan.intro_cut { "change shot on bar lines, as no video is that long." } else { "stay one shot." }}") }
+    details.push("${if plan.captions_removed > 0 { "The captions of the old speech go with it. " } else { "" }}Titles and stickers keep their time.")
+    if !shorter { details.push("${if runs_on { "The cut ends" } else { "Ends" }} on the bar at $end.${if plan.end_us < plans.song_end_us { " $song fades out over it." } else { "" }}") }
+    if plans.cover_frame { details.push("Your cover shows a frame of the video. Choose it again after cutting.") }
+
+    let warnings: Vec<str> = []
+    if shorter { warnings.push("$song is shorter. ${if runs_on { "The cut ends" } else { "The video ends" }} with it on the bar at $end, ${seconds(plans.footage_end_us - plan.end_us)} shorter.") }
+    if !shorter && plan.end_us - plans.footage_end_us >= US { warnings.push("The video grows with the song from ${nz.ui.time.format_length(plans.footage_end_us)} to ${nz.ui.time.format_length(plan.end_us)}. Trim the song first for a shorter video.") }
+    if runs_on {
+        let named: Vec<str> = []
+        for (n, what) in [(plan.past_end.titles, "title"), (plan.past_end.captions, "caption"), (plan.past_end.overlays, "overlay")] { if n > 0 { named.push(plural(n, what)) } }
+        warnings.push("${listed(named)} ${if past == 1 { "runs" } else { "run" }} past the cut until ${nz.ui.time.format_time(plan.project_end_us)}, so the video ends there, ${seconds(plan.project_end_us - plan.end_us)} after the last clip.")
+    }
+    if plans.videos + plans.pictures == 1 && plan.clips > 1 { warnings.push("Only one video, so each clip goes on where the last stopped and the cuts hardly show.") }
+    else if plan.continued > 0 { warnings.push("${plural(plan.continued, "cut")} won't show: no other video was long enough there, so the shot goes on across ${if plan.continued == 1 { "it" } else { "them" }}.") }
+    if plan.beat_after_end && plans.beat_from_us is .Some(at) { warnings.push("The beat comes in at ${nz.ui.time.format_time(at, false)}, after the video ends, so nothing is cut to it.") }
+    Consequences { line: std.text.join(line, " · "), repeats: plan.repeated > 0, warnings, details }
+}
+
+/// The song's tempo and where its beat comes in: "99 BPM · beat from 00:18".
+pub fn tempo(p: nz.app.beats.BeatPlans) -> str { "${nz.ui.numbers.short(p.bpm, 2)} BPM${if intro(p.beat_from_us) is .Some(at) { " · beat from ${nz.ui.time.format_time(at, false)}" } else { "" }}" }
+
+/// What a cut made of the videos, in one line.
+pub fn made_text(p: nz.app.beats.BeatPlans, clips: u64, captions_removed: u64, keep_sound: bool) -> str {
+    "${plural(clips, "clip")} from ${footage(p)}, ${if keep_sound { "their own sound kept" } else { "their sound muted" }}${if captions_removed > 0 { ". Removed ${plural(captions_removed, "speech caption")}" } else { "" }}"
+}

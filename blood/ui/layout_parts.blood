@@ -1,0 +1,181 @@
+/// Layouts of the user's own: the places and edges of clips, read from the frame and put on other clips. Each app keeps its
+/// list itself.
+namespace nz.ui.layout_parts
+
+/// Left, top, right and bottom edge as shares of the frame.
+@derive(Copy, Eq, Show) pub struct Rect { pub left: f64, pub top: f64, pub right: f64, pub bottom: f64 }
+
+/// Where one clip of a saved layout shows and how its edge looks. The border is a share of the frame's shorter side, so the
+/// layout looks the same at any resolution.
+@derive(Eq, Show) pub struct Part { pub rect: Rect, pub shape: nz.model.Shape }
+
+const KEY: str = "nuzky.layouts"
+
+fn number(v: nz.serde.Value, key: str) -> Option<f64> { let of = v.get(key)?; of.as_f64() }
+
+/// A picture without an edge of its own.
+fn plain() -> nz.model.Shape { nz.model.Shape { radius: 0.0, border_width: 0.0, border_color: "#ffffff", shadow: 0.0 } }
+
+fn part_of(v: nz.serde.Value) -> Option<Part> {
+    let rect = v.get("rect")?
+    let list = rect.as_list()?
+    if list.len() != 4 { return .None }
+    let n: Vec<f64> = []
+    for x in list { n.push(x.as_f64()?) }
+    let s = v.get("shape")?
+    let shape = plain()
+    shape.radius = number(s, "radius")?.to_f32()
+    shape.border_width = number(s, "borderWidth")?.to_f32()
+    shape.border_color = (s.text("borderColor")?).to_owned()
+    shape.shadow = number(s, "shadow")?.to_f32()
+    .Some(Part { rect: Rect { left: n[0], top: n[1], right: n[2], bottom: n[3] }, shape })
+}
+
+/// The layouts this computer kept, their parts in the order clips fill them, the clip on the highest track first; without any
+/// that cannot be read.
+pub fn read(s: nz.ui.stored.Stored) -> nz.ui.saved_list.SavedList<Vec<Part>> {
+    let out = nz.ui.saved_list.SavedList<Vec<Part>> { what: "layout" }
+    let .Some(kept) = s.json(KEY) else { return out }
+    let .Some(all) = kept.as_list() else { return out }
+    for l in all {
+        let .Some(name) = l.text("name") else { continue }
+        let .Some(given) = l.get("parts") else { continue }
+        let .Some(list) = given.as_list() else { continue }
+        let parts: Vec<Part> = []
+        for p in list { if part_of(p) is .Some(part) { parts.push(part.clone()) } }
+        if parts.len() == list.len() && parts.len() >= 2 && parts.len() <= 4 { out.items.push(nz.ui.saved_list.Named<Vec<Part>> { name: name.to_owned(), item: move parts }) }
+    }
+    out
+}
+
+fn short(v: f64) -> str { nz.ui.numbers.short(v, 9) }
+
+pub fn write(mut s: nz.ui.stored.Stored, l: nz.ui.saved_list.SavedList<Vec<Part>>) {
+    let all: Vec<str> = []
+    for i in l.items {
+        let parts: Vec<str> = []
+        for p in i.item {
+            let r = p.rect
+            parts.push("{\"rect\":[${short(r.left)},${short(r.top)},${short(r.right)},${short(r.bottom)}],\"shape\":{\"radius\":${short(p.shape.radius.to_f64())},\"borderWidth\":${short(p.shape.border_width.to_f64())},\"borderColor\":${std.json.encode(p.shape.border_color)},\"shadow\":${short(p.shape.shadow.to_f64())}}}")
+        }
+        all.push("{\"name\":${std.json.encode(i.name)},\"parts\":[${std.text.join(parts, ",")}]}")
+    }
+    s.set(KEY, "[${std.text.join(all, ",")}]")
+}
+
+/// The picture's size in canvas pixels at scale 1, which fits it inside the canvas.
+fn fitted(canvas: nz.model.Canvas, a: nz.model.Asset) -> (f64, f64) {
+    let (w, h) = (std.num.max<u32>(1, a.width).to_f64(), std.num.max<u32>(1, a.height).to_f64())
+    let fit = std.f64.min(canvas.width.to_f64() / w, canvas.height.to_f64() / h)
+    (w * fit, h * fit)
+}
+
+fn within(v: f64) -> f64 { std.f64.min(1.0, std.f64.max(0.0, v)) }
+
+/// Where a picture placed by `t` and mirrored shows on the frame, cut to it; rotation left out, as a layout has none.
+fn shown_rect(canvas: nz.model.Canvas, a: nz.model.Asset, t: nz.model.Transform, flips: nz.model.Flips) -> Rect {
+    let (w, h) = fitted(canvas, a)
+    w = w * t.scale.to_f64()
+    h = h * t.scale.to_f64()
+    let (wide, tall) = (canvas.width.to_f64(), canvas.height.to_f64())
+    let (cx, cy) = ((0.5 + t.x.to_f64()) * wide, (0.5 + t.y.to_f64()) * tall)
+    let c: nz.model.Crop = if t.crop is .Some(own) { own.flipped(flips) } else { std.Default.default() }
+    Rect {
+        left: within((cx - w / 2.0 + c.left.to_f64() * w) / wide), top: within((cy - h / 2.0 + c.top.to_f64() * h) / tall)
+        right: within((cx + w / 2.0 - c.right.to_f64() * w) / wide), bottom: within((cy + h / 2.0 - c.bottom.to_f64() * h) / tall)
+    }
+}
+
+/// How a picture fills a rect: scaled until it covers it, its centre on the rect's, the rest cut off evenly, as the engine
+/// fills a split screen's cell.
+fn covering(canvas: nz.model.Canvas, a: nz.model.Asset, r: Rect, opacity: f32) -> nz.model.Transform {
+    let (w, h) = fitted(canvas, a)
+    let (cell_w, cell_h) = ((r.right - r.left) * canvas.width.to_f64(), (r.bottom - r.top) * canvas.height.to_f64())
+    let scale = std.f64.max(cell_w / w, cell_h / h)
+    let (x, y) = (std.f64.max(0.0, (1.0 - cell_w / (w * scale)) / 2.0), std.f64.max(0.0, (1.0 - cell_h / (h * scale)) / 2.0))
+    let t: nz.model.Transform = std.Default.default()
+    t.x = ((r.left + r.right) / 2.0 - 0.5).to_f32()
+    t.y = ((r.top + r.bottom) / 2.0 - 0.5).to_f32()
+    t.scale = scale.to_f32()
+    t.opacity = opacity
+    if x > 1.0e-6 || y > 1.0e-6 { t.crop = .Some(nz.model.Crop { left: x.to_f32(), top: y.to_f32(), right: x.to_f32(), bottom: y.to_f32() }) }
+    t
+}
+
+fn shorter(canvas: nz.model.Canvas) -> f64 { std.num.min(canvas.width, canvas.height).to_f64() }
+
+fn shape_of(c: nz.model.Clip) -> nz.model.Shape { if c.content is .Media(m) { if m.shape is .Some(s) { return s.clone() } }; plain() }
+
+/// The parts `clips` make, in their order, as they show at `time_us`; None when one of them is not in the frame.
+pub fn parts_of(p: nz.model.Project, clips: Vec<view nz.model.Clip>, time_us: i64) -> Option<Vec<Part>> {
+    let out: Vec<Part> = []
+    for c in clips {
+        let a = p.clip_asset(c)?
+        let at = std.num.min(std.num.max(time_us, c.start_us), c.end_us() - 1)
+        let rect = shown_rect(p.canvas, a, nz.ui.keyframes.transform_at_playhead(c, at), c.flips())
+        if rect.right - rect.left < 1.0e-3 || rect.bottom - rect.top < 1.0e-3 { return .None }
+        let shape = shape_of(c)
+        shape.border_width = (shape.border_width.to_f64() / shorter(p.canvas)).to_f32()
+        out.push(Part { rect, shape: move shape })
+    }
+    .Some(out)
+}
+
+/// The edits that put `clips` in `parts`, in order: each covers its part without rotation, mask or keyframes and takes its
+/// edge.
+pub fn place_edits(p: nz.model.Project, clips: Vec<view nz.model.Clip>, parts: Vec<Part>) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for i in 0..std.num.min(clips.len(), parts.len()) {
+        let c = clips[i]
+        let .Some(a) = p.clip_asset(c) else { continue }
+        let opacity = nz.ui.keyframes.transform_at_playhead(c, c.start_us).opacity
+        let shape = parts[i].shape.clone()
+        shape.border_width = (nz.ui.time.round(shape.border_width.to_f64() * shorter(p.canvas) * 100.0).to_f64() / 100.0).to_f32()
+        out.push(nz.ui.changed.clip(c.id, transform: .Some(covering(p.canvas, a, parts[i].rect, opacity)), shape: .Some(move shape)))
+        if !c.keyframes.is_empty() { out.push(.SetKeyframes { clip_id: c.id.clone(), keyframes: [] }) }
+    }
+    out
+}
+
+fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 2.0e-3 }
+
+/// Whether the clip covers the part with its edge.
+fn fits(p: nz.model.Project, c: nz.model.Clip, part: Part) -> bool {
+    let .Some(a) = p.clip_asset(c) else { return false }
+    let t = nz.ui.keyframes.own_transform(c)
+    let turn = t.rotation.to_f64() - std.f64.trunc(t.rotation.to_f64() / 360.0) * 360.0
+    if !c.keyframes.is_empty() || !near(turn, 0.0) { return false }
+    let r = shown_rect(p.canvas, a, t, c.flips())
+    let s = shape_of(c)
+    near(r.left, part.rect.left) && near(r.top, part.rect.top) && near(r.right, part.rect.right) && near(r.bottom, part.rect.bottom)
+        && near(s.radius.to_f64(), part.shape.radius.to_f64()) && near(s.shadow.to_f64(), part.shape.shadow.to_f64())
+        && std.f64.abs(s.border_width.to_f64() - part.shape.border_width.to_f64() * shorter(p.canvas)) < 0.5
+        && (s.border_width == 0.0 || std.text.lower(s.border_color) == std.text.lower(part.shape.border_color))
+}
+
+/// The clips by the parts they sit in, as indices into `clips`, or None when they are not in the layout. Where parts overlap,
+/// the track order decides which shows, so `clips` must be in it in their own order, the clip on the highest track first.
+pub fn by_part(p: nz.model.Project, clips: Vec<view nz.model.Clip>, parts: Vec<Part>) -> Option<Vec<u64>> {
+    if clips.len() != parts.len() { return .None }
+    let out: Vec<u64> = []
+    let fixed = overlapping(parts)
+    for i in 0..parts.len() {
+        let at: Option<u64> = .None
+        for k in 0..clips.len() { if at is .None && (!fixed || k == i) && fits(p, clips[k], parts[i]) { at = .Some(k) } }
+        let k = at?
+        if out.contains(k) { return .None }
+        out.push(k)
+    }
+    .Some(out)
+}
+
+/// Whether two parts cover some of the same picture, so the track order decides which one shows.
+pub fn overlapping(parts: Vec<Part>) -> bool {
+    for i in 0..parts.len() {
+        for k in i + 1..parts.len() {
+            let (a, b) = (parts[i].rect, parts[k].rect)
+            if a.left < b.right - 1.0e-3 && b.left < a.right - 1.0e-3 && a.top < b.bottom - 1.0e-3 && b.top < a.bottom - 1.0e-3 { return true }
+        }
+    }
+    false
+}
