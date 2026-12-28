@@ -1,0 +1,99 @@
+namespace nz.graphics.fields
+
+/// An eye `w` wide round (x, y): how far `open`, where it looks (-1 to 1 each way), its white, its iris and its lid.
+struct Eye {
+    x: f32, y: f32, w: f32, open: f32, look: [f32; 2], white: [f32; 3], iris: [f32; 3], lid: [f32; 3], pupil: [f32; 3]
+}
+
+/// A number from 0 to 1 that looks random and is the same for the same `n`.
+priv fn random(n: f32) -> f32 {
+    let r = (std.f32.sin(n * 127.1 + 311.7) * 43758.547) % 1.0
+    if r < 0.0 { r + 1.0 } else { r }
+}
+
+/// How the shapes of an eye are laid over each other.
+@derive(Copy) priv struct Layer { color: [f32; 3], alpha: f32, world: nz.skia.Transform }
+
+priv fn lay(mut target: nz.skia.Pixmap, move path: nz.skia.PathBuilder, l: Layer, mask: Option<view nz.skia.Mask>) {
+    if path.finish() is .Some(drawn) { target.fill_path(drawn, solid(l.color, l.alpha), .EvenOdd, l.world, mask) }
+}
+
+fn Eye.half(e: Eye) -> f32 { e.w * 0.3 }
+/// Where the share `k` of the eye's width is.
+fn Eye.across(e: Eye, k: f32) -> f32 { e.x - e.w / 2.0 + e.w * k }
+fn Eye.upper(e: Eye, k: f32) -> f32 { e.y - 4.0 * e.half() * k * (1.0 - k) }
+fn Eye.lower(e: Eye, k: f32) -> f32 { e.y + 4.0 * e.half() * k * (1.0 - k) }
+
+fn Eye.almond(e: Eye) -> nz.skia.PathBuilder {
+    let p = nz.skia.PathBuilder.new()
+    p.move_to(e.x - e.w / 2.0, e.y)
+    p.quad_to(e.x, e.y - e.half() * 2.0, e.x + e.w / 2.0, e.y)
+    p.quad_to(e.x, e.y + e.half() * 2.0, e.x - e.w / 2.0, e.y)
+    p.close()
+    p
+}
+
+priv fn circle(x: f32, y: f32, r: f32) -> nz.skia.PathBuilder {
+    let p = nz.skia.PathBuilder.new()
+    p.push_circle(x, y, r)
+    p
+}
+
+fn Eye.lash(e: Eye, i: u64) -> nz.skia.PathBuilder {
+    let k = (i + 1).to_f32() / 10.0
+    let (a, l) = ((k - 0.5) * 1.5, e.w * (0.105 + 0.045 * std.f32.sin(k * std.f32.PI)))
+    let (from, way) = if e.open > 0.5 { (e.upper(k) + 2.0, -1.0f32) } else { (e.lower(k) - 2.0, 1.0f32) }
+    let p = nz.skia.PathBuilder.new()
+    p.move_to(e.across(k) - e.w * 0.013, from)
+    p.line_to(e.across(k) + std.f32.sin(a) * l, from + way * std.f32.cos(a) * l * (e.open - 0.5).abs() * 2.0)
+    p.line_to(e.across(k) + e.w * 0.013, from)
+    p.close()
+    p
+}
+
+/// The lid over the eye while it is `open` that far.
+fn Eye.lidded(e: Eye, open: f32) -> nz.skia.PathBuilder {
+    let p = nz.skia.PathBuilder.new()
+    p.move_to(e.x - e.w / 2.0 - 2.0, e.y - e.half() * 2.2)
+    p.line_to(e.x - e.w / 2.0 - 2.0, e.y)
+    for i in 0..=16u64 {
+        let k = i.to_f32() / 16.0
+        let (shut, wide) = (e.lower(k) + 1.0, e.upper(k) - 1.0)
+        p.line_to(e.across(k), shut + (wide - shut) * open)
+    }
+    p.line_to(e.x + e.w / 2.0 + 2.0, e.y - e.half() * 2.2)
+    p.close()
+    p
+}
+
+fn Eye.draw(e: Eye, world: nz.skia.Transform, mut target: nz.skia.Pixmap) {
+    let .Some(path) = e.almond().finish() else { return }
+    let .Some(mask) = nz.skia.Mask.new(target.width, target.height) else { return }
+    mask.fill_path(path, .Winding, true, world)
+    let own: Option<view nz.skia.Mask> = .Some(mask)
+    for i in 0..9u64 { lay(mut target, e.lash(i), Layer { color: e.lid, alpha: 1.0, world }, .None) }
+    lay(mut target, e.almond(), Layer { color: e.white, alpha: 1.0, world }, .None)
+    let (ix, iy, r) = (e.x + e.look[0] * e.w * 0.2, e.y + e.look[1] * e.w * 0.09, e.w * 0.205)
+    lay(mut target, circle(ix, iy, r), Layer { color: e.iris, alpha: 1.0, world }, own)
+    let ring = circle(ix, iy, r)
+    ring.push_circle(ix, iy, r * 0.86)
+    lay(mut target, ring, Layer { color: e.pupil, alpha: 0.3, world }, own)
+    for i in 0..30u64 {
+        let n = i.to_f32()
+        let a = n / 30.0 * std.f32.TAU + random(n) * 0.08
+        let (near, far) = (r * (0.56 + 0.12 * random(n + 3.0)), r * (0.8 + 0.1 * random(n + 9.0)))
+        let p = nz.skia.PathBuilder.new()
+        p.move_to(ix + std.f32.cos(a - 0.035) * near, iy + std.f32.sin(a - 0.035) * near)
+        p.line_to(ix + std.f32.cos(a) * far, iy + std.f32.sin(a) * far)
+        p.line_to(ix + std.f32.cos(a + 0.035) * near, iy + std.f32.sin(a + 0.035) * near)
+        p.close()
+        lay(mut target, p, Layer { color: e.pupil, alpha: 0.42, world }, own)
+    }
+    lay(mut target, circle(ix, iy, e.w * 0.098), Layer { color: e.pupil, alpha: 1.0, world }, own)
+    let light: [f32; 3] = [1.0, 1.0, 1.0]
+    lay(mut target, circle(ix + e.w * 0.052, iy - e.w * 0.056, e.w * 0.03), Layer { color: light, alpha: 1.0, world }, own)
+    lay(mut target, circle(ix - e.w * 0.05, iy + e.w * 0.055, e.w * 0.012), Layer { color: light, alpha: 0.55, world }, own)
+    let open = 0.9 * e.open
+    lay(mut target, e.lidded(open - 0.13 * e.open), Layer { color: e.pupil, alpha: 0.2, world }, own)
+    lay(mut target, e.lidded(open), Layer { color: e.lid, alpha: 1.0, world }, own)
+}

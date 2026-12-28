@@ -1,0 +1,359 @@
+namespace nz.graphics.fields
+
+/// A part in one of the beats it is in, and how much of it that beat is now.
+@derive(Copy) priv struct Share { part: view Part, share: f32 }
+
+/// The parts of a drawing in one beat, and how much of it that beat is now.
+@derive(Copy) struct Version { parts: view Vec<Part>, share: f32 }
+
+/// What a drawing is drawn with besides the fonts.
+@derive(Copy) struct Painter { family: view str, tones: Tones }
+
+/// What tells a part from the others of its drawing in every beat: its id, else its place.
+@derive(Eq) priv enum Key { Named(str), At(u64) }
+
+priv fn key_of(k: u64, part: Part) -> Key { if part.id is .Some(id) { Key.Named(id.clone()) } else { Key.At(k) } }
+
+priv fn is_key(key: Key, k: u64, part: Part) -> bool {
+    match key { .Named(id) => part.id is .Some(own) && own == id, .At(at) => part.id.is_none() && at == k }
+}
+
+/// The parts of all beats in the order they are drawn: a new one right after the one it follows in its beat.
+priv fn keys(of: Vec<Version>) -> Vec<Key> {
+    let out: Vec<Key> = []
+    for v in of {
+        let at: u64 = 0
+        for k in 0..v.parts.len() {
+            if out.find_index({ key => is_key(key, k, v.parts[k]) }) is .Some(there) {
+                at = there + 1
+                continue
+            }
+            out.insert(at, key_of(k, v.parts[k])) ?? ()
+            at += 1
+        }
+    }
+    out
+}
+
+/// The one with the largest share, the last of equals.
+priv fn strongest(of: Vec<Share>) -> u64 {
+    let best: u64 = 0
+    for k in 1..of.len() { if of[k].share >= of[best].share { best = k } }
+    best
+}
+
+@derive(Copy) priv enum Measure { X, Y, Turn, Scale, ScaleX, ScaleY, Shown }
+
+priv fn measure(p: Part, which: Measure) -> view nz.graphics.three.expr.Num from { p } {
+    match which { .X => p.x, .Y => p.y, .Turn => p.turn, .Scale => p.scale, .ScaleX => p.scale_x, .ScaleY => p.scale_y, .Shown => p.shown }
+}
+
+priv fn blend(of: Vec<Share>, which: Measure, vars: nz.graphics.three.expr.Vars) -> f32 {
+    let sum: f32 = 0.0
+    for s in of { sum += measure(s.part, which).at(vars) * s.share }
+    sum
+}
+
+priv fn stroke_of(of: Vec<Share>, vars: nz.graphics.three.expr.Vars) -> Option<f32> {
+    let (sum, any): (f32, bool) = (0.0, false)
+    for s in of {
+        if s.part.stroke is .Some(n) {
+            any = true
+            sum += n.at(vars) * s.share
+        } else {
+            sum += 0.0 * s.share
+        }
+    }
+    if any { .Some(sum) } else { .None }
+}
+
+priv fn trim_of(of: Vec<Share>, vars: nz.graphics.three.expr.Vars) -> Option<f32> {
+    let (sum, any): (f32, bool) = (0.0, false)
+    for s in of {
+        if s.part.trim is .Some(n) {
+            any = true
+            sum += n.at(vars) * s.share
+        } else {
+            sum += 1.0 * s.share
+        }
+    }
+    if any { .Some(sum) } else { .None }
+}
+
+priv fn same_command(a: nz.skia.bez.PathEl, b: nz.skia.bez.PathEl) -> bool {
+    match (a, b) {
+        (.MoveTo(_), .MoveTo(_)) | (.LineTo(_), .LineTo(_)) | (.QuadTo(_, _), .QuadTo(_, _)) | (.CurveTo(_, _, _), .CurveTo(_, _, _)) | (.ClosePath, .ClosePath) => true
+        _ => false
+    }
+}
+
+/// The points of a command, those it lacks at 0.
+priv fn points_of(el: nz.skia.bez.PathEl) -> [nz.skia.bez.Point; 3] {
+    let none = nz.skia.bez.Point.new(0.0, 0.0)
+    match el {
+        .MoveTo(p) => [p, none, none]
+        .LineTo(p) => [p, none, none]
+        .QuadTo(a, b) => [a, b, none]
+        .CurveTo(a, b, c) => [a, b, c]
+        .ClosePath => [none, none, none]
+    }
+}
+
+@derive(Copy) priv struct Outline { path: view nz.skia.bez.BezPath, share: f32 }
+
+/// The outline between those of several beats when they are drawn with the same commands, else the strongest one's.
+priv fn blend_path(paths: Vec<Outline>) -> nz.skia.bez.BezPath {
+    let best: u64 = 0
+    for k in 1..paths.len() { if paths[k].share >= paths[best].share { best = k } }
+    let main = paths[best].path.elements()
+    let alike = paths.len() > 1
+    for p in paths {
+        let own = p.path.elements()
+        if own.len != main.len { alike = false }
+        for k in 0..std.num.min(own.len, main.len) { if !same_command(own[k], main[k]) { alike = false } }
+    }
+    if !alike { return nz.skia.bez.BezPath.from_vec(main.to_vec()) }
+    let out: Vec<nz.skia.bez.PathEl> = []
+    for k in 0..main.len {
+        let none = nz.skia.bez.Point.new(0.0, 0.0)
+        let at: [nz.skia.bez.Point; 3] = [none, none, none]
+        for p in paths {
+            let own = points_of(p.path.elements()[k])
+            let share = p.share.to_f64()
+            for n in 0..3u64 { at[n] = nz.skia.bez.Point.new(at[n].x + own[n].x * share, at[n].y + own[n].y * share) }
+        }
+        out.push(match main[k] {
+            .MoveTo(_) => nz.skia.bez.PathEl.MoveTo(at[0])
+            .LineTo(_) => nz.skia.bez.PathEl.LineTo(at[0])
+            .QuadTo(_, _) => nz.skia.bez.PathEl.QuadTo(at[0], at[1])
+            .CurveTo(_, _, _) => nz.skia.bez.PathEl.CurveTo(at[0], at[1], at[2])
+            .ClosePath => nz.skia.bez.PathEl.ClosePath
+        })
+    }
+    nz.skia.bez.BezPath.from_vec(out)
+}
+
+/// The numbers `n` of the rectangles or circles among `of`, up to `most` of them.
+priv fn list(of: Vec<Share>, rect: bool, most: u64, vars: nz.graphics.three.expr.Vars) -> Vec<f32> {
+    let out = Vec.filled<f32>(most, 0.0)
+    for s in of {
+        match s.part.shape {
+            .Rect(l) if rect => add(l, s.share, vars, mut out)
+            .Circle(l) if !rect => add(l, s.share, vars, mut out)
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn add(numbers: Vec<nz.graphics.three.expr.Num>, share: f32, vars: nz.graphics.three.expr.Vars, mut out: Vec<f32>) {
+    for n in 0..std.num.min(numbers.len(), out.len()) { out[n] += numbers[n].at(vars) * share }
+}
+
+priv fn solid(c: [f32; 3], opacity: f32) -> nz.skia.Paint {
+    let color = nz.skia.Color.from_rgba8(level(c[0]), level(c[1]), level(c[2]), 255)
+    if opacity != 1.0 { color.apply_opacity(opacity) }
+    nz.skia.Paint { color }
+}
+
+priv fn level(v: f32) -> u8 { std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 255.0).to_u8() }
+
+/// Draws the drawing whose box of 0 to 100 `world` puts on `target`.
+fn Painter.draw(
+    p: Painter, of: Vec<Version>, vars: nz.graphics.three.expr.Vars, world: nz.skia.Transform, mut fonts: nz.text.Fonts, mut target: nz.skia.Pixmap
+) needs { nz.text.Type } { p.parts(of, vars, world, .None, mut fonts, mut target) }
+
+fn Painter.parts(
+    p: Painter, of: Vec<Version>, vars: nz.graphics.three.expr.Vars, world: nz.skia.Transform, mask: Option<view nz.skia.Mask>
+    mut fonts: nz.text.Fonts, mut target: nz.skia.Pixmap
+) needs { nz.text.Type } {
+    for key in keys(of) {
+        let mixed: Vec<Share> = []
+        let shown: f32 = 0.0
+        for v in of {
+            if !(v.share > 0.0) { continue }
+            let .Some(k) = found(v.parts, key) else { continue }
+            mixed.push(Share { part: v.parts[k], share: v.share })
+            shown += v.share
+        }
+        if shown < 1e-3 { continue }
+        let count: u64 = 1
+        for k in 0..mixed.len() {
+            mixed[k] = Share { part: mixed[k].part, share: mixed[k].share / shown }
+            count = std.num.max(count, mixed[k].part.count)
+        }
+        let holder: Vec<Share> = if mixed[strongest(mixed)].part.inside is .Some(id) { holding(of, id) } else { [] }
+        for i in 0..count {
+            let own = if count > 1 { nz.graphics.three.expr.Vars { i: i.to_f64(), n: count.to_f64(), parent: vars.i, ..vars } } else { vars }
+            if blend(mixed, .Shown, own) < 0.5 { continue }
+            let clip = clip_of(holder, own, world, target)
+            if clip is .Some(inside) {
+                p.part(mixed, own, world, shown, .Some(inside), mut fonts, mut target)
+            } else {
+                p.part(mixed, own, world, shown, mask, mut fonts, mut target)
+            }
+        }
+    }
+}
+
+priv fn found(parts: Vec<Part>, key: Key) -> Option<u64> {
+    for k in 0..parts.len() { if is_key(key, k, parts[k]) { return .Some(k) } }
+    .None
+}
+
+/// The part `id` in the beats that have it, their shares made whole.
+priv fn holding(of: Vec<Version>, id: str) -> Vec<Share> {
+    let out: Vec<Share> = []
+    let all: f32 = 0.0
+    for v in of {
+        let .Some(k) = v.parts.find_index({ p => p.id is .Some(own) && own == id }) else { continue }
+        out.push(Share { part: v.parts[k], share: v.share })
+        all += v.share
+    }
+    if !(all > 0.0) { return [] }
+    for k in 0..out.len() { out[k] = Share { part: out[k].part, share: out[k].share / std.f32.max(all, 1e-6) } }
+    out
+}
+
+/// What the part `holder` leaves to be drawn in.
+priv fn clip_of(holder: Vec<Share>, vars: nz.graphics.three.expr.Vars, world: nz.skia.Transform, target: nz.skia.Pixmap) -> Option<nz.skia.Mask> {
+    if holder.is_empty() { return .None }
+    let path = outline(holder, vars)?
+    let mask = nz.skia.Mask.new(target.width, target.height)?
+    mask.fill_path(path, .Winding, true, world.pre_concat(local(holder, vars, 1.0, middle_of(path))))
+    .Some(mask)
+}
+
+priv fn path_of(p: Part) -> Option<view nz.skia.bez.BezPath> from { p } { if p.shape is .Path(path) { .Some(path) } else { .None } }
+
+priv fn group_of(p: Part) -> Option<view Vec<Part>> from { p } { if p.shape is .Group(parts) { .Some(parts) } else { .None } }
+
+priv fn outline(of: Vec<Share>, vars: nz.graphics.three.expr.Vars) -> Option<nz.skia.Path> {
+    match of[strongest(of)].part.shape {
+        .Path(_) => {
+            let paths: Vec<Outline> = []
+            for k in 0..of.len() {
+                let .Some(path) = path_of(of[k].part) else { continue }
+                paths.push(Outline { path, share: of[k].share })
+            }
+            blend_path(paths).to_path()
+        }
+        .Rect(_) => {
+            let r = list(of, true, 5, vars)
+            if r[2] <= 0.01 || r[3] <= 0.01 { return .None }
+            let radius = std.f32.clamp(r[4], 0.0, std.f32.min(r[2], r[3]) / 2.0)
+            nz.graphics.layout.rounded_rect(r[2], r[3], radius).to_path()?.transform(nz.skia.Transform.from_translate(r[0], r[1]))
+        }
+        .Circle(_) => {
+            let c = list(of, false, 4, vars)
+            let (rx, ry) = (c[2], if c[3] > 0.0 { c[3] } else { c[2] })
+            if rx <= 0.01 || ry <= 0.01 { return .None }
+            nz.skia.PathBuilder.from_oval(nz.skia.Rect.from_ltrb(c[0] - rx, c[1] - ry, c[0] + rx, c[1] + ry)?)
+        }
+        .Text { .. } | .Group(_) => .None
+    }
+}
+
+fn Painter.part(
+    p: Painter, of: Vec<Share>, vars: nz.graphics.three.expr.Vars, world: nz.skia.Transform, shown: f32, mask: Option<view nz.skia.Mask>
+    mut fonts: nz.text.Fonts, mut target: nz.skia.Pixmap
+) needs { nz.text.Type } {
+    let color: [f32; 3] = [0.0, 0.0, 0.0]
+    for s in of {
+        let c = p.tones.of(s.part.tone)
+        color = [color[0] + c[0] * s.share, color[1] + c[1] * s.share, color[2] + c[2] * s.share]
+    }
+    match of[strongest(of)].part.shape {
+        .Group(_) => {
+            let groups: Vec<Version> = []
+            for k in 0..of.len() {
+                let .Some(parts) = group_of(of[k].part) else { continue }
+                groups.push(Version { parts, share: of[k].share })
+            }
+            p.parts(groups, vars, world.pre_concat(local(of, vars, shown, whole())), mask, mut fonts, mut target)
+        }
+        .Text { text, .. } => {
+            let (value, any, size): (f32, bool, f32) = (0.0, false, 0.0)
+            for s in of {
+                if s.part.shape is .Text { value: n, size: own, .. } {
+                    size += own.at(vars) * s.share
+                    if n is .Some(n) {
+                        any = true
+                        value += n.at(vars) * s.share
+                    }
+                }
+            }
+            let said = if any { "${std.text.fmt_f32_fixed_ties_even(std.f32.round(value), 0)}$text" } else { text.clone() }
+            let at = world.pre_translate(-50.0, -50.0).pre_concat(local(of, vars, shown, whole()))
+            p.words(said, std.f32.clamp(size, 1.0, 200.0), color, at, mask, mut fonts, mut target)
+        }
+        _ => {
+            let .Some(path) = outline(of, vars) else { return }
+            let at = world.pre_concat(local(of, vars, shown, middle_of(path)))
+            let .Some(width) = stroke_of(of, vars) else { return target.fill_path(path, solid(color, 1.0), .Winding, at, mask) }
+            let trim = trim_of(of, vars)
+            let drawn = std.f32.clamp(trim ?? 1.0, 0.0, 1.0)
+            if width <= 0.0 || drawn <= 0.0 { return }
+            let dash: Option<nz.skia.StrokeDash> = .None
+            if drawn < 1.0 {
+                let all = length(path)
+                dash = nz.skia.StrokeDash.new([std.f32.max(all * drawn, 0.01), all + 1.0], 0.0)
+            }
+            target.stroke_path(path, solid(color, 1.0), nz.skia.Stroke { width, line_cap: .Round, line_join: .Round, dash }, at, mask)
+        }
+    }
+}
+
+/// Words centred on the middle of the box, laid out at the size they are drawn, where the font keeps its hinting and its
+/// spacing.
+fn Painter.words(
+    p: Painter, text: str, size: f32, color: [f32; 3], world: nz.skia.Transform, mask: Option<view nz.skia.Mask>, mut fonts: nz.text.Fonts
+    mut target: nz.skia.Pixmap
+) needs { nz.text.Type } {
+    let px = std.f32.sqrt((world.sx * world.sy - world.kx * world.ky).abs())
+    if text.is_empty() || size * px < 2.0 { return }
+    let run = nz.graphics.text.Run { text: text.clone(), color: [color[0], color[1], color[2], 1.0], weight: 640 }
+    let laid = nz.graphics.text.lay_out(mut fonts, [run], style("${p.family}", size * px, 1.0), 1e5, .None)
+    let drawn = nz.graphics.text.raster(mut fonts, laid, 1.0, .None, false)
+    let at = world.pre_translate(50.0, 50.0).pre_scale(1.0 / px, 1.0 / px).pre_translate(-laid.w / 2.0 - drawn.ox, -laid.h / 2.0 - drawn.oy)
+    target.draw_pixmap(0, 0, drawn.pix, nz.skia.PixmapPaint { quality: .Bilinear }, at, mask)
+}
+
+/// The middle of a drawing.
+priv fn whole() -> [f32; 2] { [50.0, 50.0] }
+
+priv fn middle_of(path: nz.skia.Path) -> [f32; 2] {
+    let b = path.bounds()
+    [b.left() + b.width() / 2.0, b.top() + b.height() / 2.0]
+}
+
+/// The part's own transform, `shown` of its size, about its pivot or else `own`.
+priv fn local(of: Vec<Share>, vars: nz.graphics.three.expr.Vars, shown: f32, own: [f32; 2]) -> nz.skia.Transform {
+    let pivot: [f32; 2] = [0.0, 0.0]
+    for s in of {
+        let at: [f32; 2] = if s.part.pivot is .Some(p) { [p[0].at(vars), p[1].at(vars)] } else { own }
+        pivot = [pivot[0] + at[0] * s.share, pivot[1] + at[1] * s.share]
+    }
+    let scale = blend(of, .Scale, vars) * shown
+    let (sx, sy) = (blend(of, .ScaleX, vars) * scale, blend(of, .ScaleY, vars) * scale)
+    nz.skia.Transform.from_translate(blend(of, .X, vars) + pivot[0], blend(of, .Y, vars) + pivot[1])
+        .pre_rotate(blend(of, .Turn, vars))
+        .pre_scale(sx, sy)
+        .pre_translate(-pivot[0], -pivot[1])
+}
+
+priv fn bez_point(p: nz.skia.Point) -> nz.skia.bez.Point { nz.skia.bez.Point.new(p.x.to_f64(), p.y.to_f64()) }
+
+priv fn length(path: nz.skia.Path) -> f32 {
+    let bez = nz.skia.bez.BezPath.new()
+    for segment in path.segments() {
+        match segment {
+            .MoveTo(a) => bez.move_to(bez_point(a))
+            .LineTo(a) => bez.line_to(bez_point(a))
+            .QuadTo(a, b) => bez.quad_to(bez_point(a), bez_point(b))
+            .CubicTo(a, b, c) => bez.curve_to(bez_point(a), bez_point(b), bez_point(c))
+            .Close => bez.close_path()
+        }
+    }
+    bez.perimeter(0.1).to_f32()
+}
