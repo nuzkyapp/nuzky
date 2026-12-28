@@ -7,28 +7,14 @@ pub const VERSION: str = "0.1.22-alpha"
 /// What the handlers of requests use. The entry of a thread provides the part with state again (`Task`).
 pub bundle Working = { Around, Remembering }
 
-/// The part of `Working` with state, which `Memories` carries into a thread.
-pub bundle Remembering = { nz.mcp.Remembering, nz.vision.Kept }
+/// The part of `Working` with state, which `nz.mcp.Memories` carries into a thread.
+pub bundle Remembering = { nz.mcp.Remembering }
 
 /// The part of `Working` that is the same for every thread.
 pub bundle Around = {
     nz.mcp.Around, nz.preview.Output, nz.graphics.Libraries, nz.graphics.Pictures, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths,
     nz.vision.native.Espeak, nz.vision.separate.Models, nz.engine.stems.Separator, nz.app.library.Trash, nz.app.Native, nz.app.diagnostics.Marking, Native,
 }
-
-/// What a thread needs to provide `Remembering` again.
-pub linear struct Memories { rest: nz.mcp.Memories, vision: nz.vision.Handle }
-
-pub fn Memories.take() -> Memories needs { Remembering } { Memories { rest: nz.mcp.Memories.take(), vision: nz.vision.Kept.share() } }
-
-pub fn Memories.release(move m: Memories) needs { nz.text.Type } {
-    let Memories { rest, vision } = move m
-    nz.mcp.Memories.release(move rest)
-    nz.vision.Handle.release(move vision)
-}
-
-/// The folder of the models, for the separation of voice and background.
-layer OwnModels: nz.vision.separate.Models needs { nz.sys.Vars, nz.sys.Machine } { fn dir() -> str { nz.analysis.models_dir() } }
 
 /// The system's Trash.
 pub layer SystemTrash: nz.app.library.Trash needs { Native } {
@@ -52,12 +38,11 @@ pub layer HomeTrash: nz.app.library.Trash needs { std.sys.Fs, nz.sys.Machine } {
 
 /// What the entry of a program provides besides a layer of `nz.preview.Output` and one of `nz.app.library.Trash`, and `Keeping` in a `provide` inside.
 pub bundle Live = {
-    nz.mcp.Live, nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak,
-    OwnModels, nz.vision.separate.Live, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv,
+    nz.mcp.Live, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Native, ui.WindowHost, std.sys.SystemEnv,
 }
 
 /// The layers with state.
-pub bundle Keeping = { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live }
+pub bundle Keeping = { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
 
 /// The project open now and what only the shell keeps of it.
 linear struct Held {
