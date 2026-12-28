@@ -33,7 +33,7 @@ priv fn open(model: nz.vision.models.Model, dir: str, threads: u64) -> nz.vision
     nz.vision.net.Net.open(model.path(dir), .{ threads })?
 }
 
-fn sigmoid(v: f32) -> f32 { 1.0 / (1.0 + std.f32.exp(-v)) }
+fn sigmoid(v: f32) -> f32 needs { nz.vision.native.Maths } { 1.0 / (1.0 + nz.vision.native.Maths.exp(-v)) }
 
 /// YuNet (OpenCV Zoo): BGR 0..255 in, padded to a multiple of 32; decoding follows OpenCV's `FaceDetectorYN`.
 linear struct Yunet { priv net: nz.vision.net.Net }
@@ -75,7 +75,7 @@ fn Yunet.detect(y: Yunet, frame: nz.vision.frame.Frame, cancel: std.sync.Atomic<
             if score < YUNET_MIN_SCORE { continue }
             let (c, r) = ((k % cols).to_f32(), (k / cols).to_f32())
             let (cx, cy) = ((c + bbox[k * 4]) * s, (r + bbox[k * 4 + 1]) * s)
-            let (bw, bh) = (std.f32.exp(bbox[k * 4 + 2]) * s, std.f32.exp(bbox[k * 4 + 3]) * s)
+            let (bw, bh) = (nz.vision.native.Maths.exp(bbox[k * 4 + 2]) * s, nz.vision.native.Maths.exp(bbox[k * 4 + 3]) * s)
             let points: [[f32; 2]; 5] = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
             for n in 0..5u64 { points[n] = [(kps[k * 10 + 2 * n] + c) * s, (kps[k * 10 + 2 * n + 1] + r) * s] }
             found.push(Detection { rect: .{ x: cx - bw / 2.0, y: cy - bh / 2.0, w: bw, h: bh }, score, points })
@@ -164,8 +164,8 @@ struct Landmarks {
 }
 
 /// Head turn: the nose tip's offset from between the outer eye corners along the eye line, in eye widths; 0 faces the camera.
-fn Landmarks.yaw(l: Landmarks) -> f32 {
-    let (cos, sin) = (std.f32.cos(l.roll), std.f32.sin(l.roll))
+fn Landmarks.yaw(l: Landmarks) -> f32 needs { nz.vision.native.Maths } {
+    let (cos, sin) = (nz.vision.native.Maths.cos(l.roll), nz.vision.native.Maths.sin(l.roll))
     let nose = l.points[1][0] * cos + l.points[1][1] * sin
     let right = l.points[33][0] * cos + l.points[33][1] * sin
     let left = l.points[263][0] * cos + l.points[263][1] * sin
@@ -208,10 +208,10 @@ fn FaceMesh.landmarks_sampled(
     m: FaceMesh, frame: nz.vision.frame.Frame, face: Detection, taps: u64, cancel: std.sync.Atomic<bool>,
 ) -> Option<Landmarks> needs { nz.vision.Host } fails { nz.engine.Error } {
     let (right_eye, left_eye) = (face.points[0], face.points[1])
-    let roll = std.f32.atan2(left_eye[1] - right_eye[1], left_eye[0] - right_eye[0])
+    let roll = nz.vision.native.Maths.atan2(left_eye[1] - right_eye[1], left_eye[0] - right_eye[0])
     let centre = face.rect.centre()
     let side = std.f32.max(face.rect.w, face.rect.h) * MESH_SCALE
-    let seen = Square { cx: centre.x, cy: centre.y, side, cos: std.f32.cos(roll), sin: std.f32.sin(roll) }
+    let seen = Square { cx: centre.x, cy: centre.y, side, cos: nz.vision.native.Maths.cos(roll), sin: nz.vision.native.Maths.sin(roll) }
     let input = Vec.with_capacity<f32>(MESH_SIDE * MESH_SIDE * 3)
     let rgba = Vec.with_capacity<u8>(MESH_SIDE * MESH_SIDE * 4)
     let tapped = std.num.max(taps, 1)
@@ -306,7 +306,7 @@ fn Blendshapes.expression(b: Blendshapes, landmarks: Landmarks, cancel: std.sync
 }
 
 /// How far two landmarks are from each other across the picture.
-fn apart(points: [[f32; 3]], a: u64, b: u64) -> f32 { std.f32.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1]) }
+fn apart(points: [[f32; 3]], a: u64, b: u64) -> f32 needs { nz.vision.native.Maths } { nz.vision.native.Maths.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1]) }
 
 /// Face Mesh landmarks of the inner lips: the middle of each and the mouth's inner corners.
 priv const UPPER_LIP_INNER: u64 = 13

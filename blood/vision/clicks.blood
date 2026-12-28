@@ -114,10 +114,10 @@ fn plan_for(
     canvas: nz.model.Canvas, clip: nz.model.Clip, asset: nz.model.Asset, pointer: nz.engine.pointer.Pointer, base: nz.model.Transform, scale: Option<f32>,
     only: Option<Vec<i64>>,
 ) -> Plan fails { nz.engine.Error } {
-    let scale = scale ?? (ZOOM / base.scale).clamp(MIN_ZOOM, ZOOM)
-    if !(scale >= 1.0 && scale <= 4.0) { fail nz.engine.Error.new("INVALID_ARGUMENTS: scale is 1 to 4") }
+    let far = scale ?? (ZOOM / base.scale).clamp(MIN_ZOOM, ZOOM)
+    if !(far >= 1.0 && far <= 4.0) { fail nz.engine.Error.new("INVALID_ARGUMENTS: scale is 1 to 4") }
     let frame = Frame.new(canvas, asset, base)
-    let zoomed = base.scale * scale
+    let zoomed = base.scale * far
     let clicks = shown_clicks(clip, asset, pointer, frame.visible)
     let chosen: Vec<Click> = clicks.clone()
     if only is .Some(times) { chosen.retain({ c => near(times, c.at_us) }) }
@@ -183,7 +183,7 @@ fn plan_for(
     }
     let transform = standing(base, start, base.scale)
     Plan {
-        clip_id: clip.id.clone(), clicks, zooms, scale, follows,
+        clip_id: clip.id.clone(), clicks, zooms, scale: far, follows,
         commands: [nz.vision.reframe.update(clip.id, transform.clone()), .SetKeyframes { clip_id: clip.id.clone(), keyframes: keyframes.clone() }],
         keyframes, transform,
     }

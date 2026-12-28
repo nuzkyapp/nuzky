@@ -31,7 +31,7 @@ pub struct Mood {
     pub look_away: f32
 }
 
-@derive(nz.serde.Serde, Eq, Show)
+@derive(nz.serde.Serde, Copy, Eq, Show)
 @nz.serde.Serde(plain: true)
 pub struct Face {
     /// In fractions of the picture.

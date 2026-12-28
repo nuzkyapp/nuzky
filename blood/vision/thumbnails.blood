@@ -1,7 +1,7 @@
 namespace nz.vision
 
 /// A face in canvas pixels.
-@derive(Eq, Show, nz.serde.Serde)
+@derive(Copy, Eq, Show, nz.serde.Serde)
 pub struct FaceBox {
     @nz.serde.Serde(rename: "box")
     pub rect: nz.vision.frame.Whole
@@ -59,7 +59,7 @@ pub enum Phase {
 }
 
 /// `face` is the largest, in canvas pixels.
-@derive(Copy) priv struct Look { t: i64, sharp: f32, exposure: f32, face: Option<nz.vision.nets.Detection> }
+priv struct Look { t: i64, sharp: f32, exposure: f32, face: Option<nz.vision.nets.Detection> }
 
 /// `faces` are in canvas pixels, the largest first.
 priv struct Close {
@@ -102,17 +102,17 @@ fn candidates(
     let picture = nz.engine.thumbnail.picture(project)
     if picture.duration_us() <= 0 { fail nz.engine.Error.new("INVALID_RANGE: the timeline is empty") }
     let canvas = picture.canvas.clone()
-    let format = format ?? nz.vision.Format.of(canvas)
+    let shape = format ?? nz.vision.Format.of(canvas)
     let unsettled = nz.vision.timeline.unsettled(picture)
     let every = nz.vision.timeline.times(picture, LOOK_EVERY_US, MAX_LOOKS)
     let settled: Vec<i64> = [t for t in every if nz.vision.timeline.settled(unsettled, t)]
     let times = if settled.is_empty() { every } else { settled }
 
     let looks = look_at_all(picture, times, models_dir, cancel, { phase, share => progress(phase, share) })?
-    let shortlist = shortlisted(looks, canvas, format)
+    let shortlist = shortlisted(looks, canvas, shape)
     let close = look_closely(picture, shortlist, models_dir, cancel, { phase, share => progress(phase, share) })?
     progress(.Scoring, 1.0)
-    let scored = score(close, canvas, format)
+    let scored = score(close, canvas, shape)
     [scored[i].clone() for i in spaced([(c.score, c.time_us) for c in scored], CANDIDATES, CANDIDATE_GAP_US)]
 }
 
@@ -182,7 +182,7 @@ priv fn shortlisted(looks: Vec<Look>, canvas: nz.model.Canvas, format: nz.vision
         if look.face is .Some(f) { face = f.score * nz.vision.framing.score(format, nz.vision.framing.crop(canvas, format, f.rect.centre()), f.rect) }
         moments.push((0.45 * std.f32.min(look.sharp / p90, 1.0) + 0.2 * look.exposure + 0.35 * face, look.t))
     }
-    let kept: Vec<Look> = [looks[i] for i in spaced(moments, SHORTLIST, SHORTLIST_GAP_US)]
+    let kept: Vec<Look> = [looks[i].clone() for i in spaced(moments, SHORTLIST, SHORTLIST_GAP_US)]
     kept.sort_by({ (a: Look, b: Look) -> Ordering => a.t.cmp(b.t) })
     kept
 }

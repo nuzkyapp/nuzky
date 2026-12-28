@@ -360,24 +360,24 @@ priv fn framing(before: nz.model.Canvas, canvas: nz.model.Canvas, placed: Placed
         }
         // A new shot keeps the framing when its face is where the last one was, and else jumps with the cut.
         let from_ = positions[0]
-        if held is .Some(before) && standing(base, held_at, placement.scale, crop) == before && within(held_at, positions[0], dead_zone) { from_ = held_at }
+        if held is .Some(last) && standing(base, held_at, placement.scale, crop) == last && within(held_at, positions[0], dead_zone) { from_ = held_at }
         let now = standing(base, from_, placement.scale, crop)
-        if held is .Some(before) {
-            if before != now {
-                keyframes.push(.{ t_us: start - 1, transform: before.clone(), ease: .Smooth })
+        if held is .Some(last) {
+            if last != now {
+                keyframes.push(.{ t_us: start - 1, transform: last.clone(), ease: .Smooth })
                 keyframes.push(.{ t_us: start, transform: now, ease: .Smooth })
             }
         } else {
             first = .Some(now)
         }
-        let (moves, last) = keys_from(from_, start, times, positions, dead_zone)
+        let (moves, rest) = keys_from(from_, start, times, positions, dead_zone)
         for m in moves {
             if keyframes.is_empty() || keyframes[keyframes.len() - 1].t_us < m.t_us {
                 keyframes.push(.{ t_us: m.t_us, transform: standing(base, m.at, placement.scale, crop), ease: .Smooth })
             }
         }
-        held = .Some(standing(base, last, placement.scale, crop))
-        held_at = last
+        held = .Some(standing(base, rest, placement.scale, crop))
+        held_at = rest
     }
     .Some(Framed { first: first?, keyframes, any_face })
 }

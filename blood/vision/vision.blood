@@ -5,10 +5,10 @@
 namespace nz.vision
 
 /// All that the package asks of the computer.
-pub bundle Host = { nz.engine.render.Rendering, nz.vision.native.Onnx, nz.vision.native.Data, Kept }
+pub bundle Host = { nz.engine.render.Rendering, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, Kept }
 
 /// What `main` and tests provide for `Host`, beside a layer of `std.Log` and `std.tasks.PoolTasks`.
-pub bundle Live = { nz.engine.render.Live, nz.vision.native.Onnx, nz.vision.native.Data, Kept.Live }
+pub bundle Live = { nz.engine.render.Live, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, Kept.Live }
 
 /// What the package keeps for as long as the process runs. A part that needs more adds a field with a default.
 struct State {

@@ -3,7 +3,8 @@
 /// which `scripts/blood-deps.sh vision` fetches; ONNX Runtime is opened at run time and not linked.
 ///
 /// Tests that need models are tagged `models` and read them from `tmp-test/xdg/data/nuzky/models`, where
-/// `scripts/fixtures.sh` puts them: `blood test blood/vision --tag models`.
+/// `scripts/fixtures.sh` puts them: `blood test blood/vision --tag models`. A build without optimisation finds ONNX Runtime
+/// in `vendor/` by itself; with `--release` set `NUZKY_ONNXRUNTIME` to that file.
 Package {
     name: "nz.vision"
     version: "0.1.0"
@@ -22,7 +23,7 @@ Package {
         Dep { name: "nz.text", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["nz_ort_*", "nz_vision_*"]
+        symbols: ["nz_ort_*", "nz_vision_*", "sinf", "cosf", "atan2f", "expf", "hypotf"]
         common: Link {
             c_sources: ["native/ort.c", "native/files.c"]
             include_dirs: ["vendor/include"]

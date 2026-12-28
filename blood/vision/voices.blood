@@ -241,10 +241,11 @@ pub fn supertonic_terms() -> Terms {
 }
 
 /// A natural voice, its codes and sample in files called as its id.
-priv fn natural(id: str, name: str, language: str, speaks: str, sounds: str) -> Voice {
+priv fn natural(id: str, name: str, sounds: str) -> Voice {
+    let czech = id.starts_with("cs-")
     Voice {
-        id: id.clone(), name: name.clone(), language: language.clone(), speaks: speaks.clone(), sounds: sounds.clone(),
-        engine: .Moss { label: "voice $name" }, optional: true,
+        id: id.clone(), name: name.clone(), language: if czech { "cs" } else { "en" }, speaks: if czech { "Czech" } else { "English" },
+        sounds: sounds.clone(), engine: .Moss { label: "voice $name" }, optional: true,
     }
 }
 
@@ -252,14 +253,14 @@ priv fn natural(id: str, name: str, language: str, speaks: str, sounds: str) -> 
 /// A voice in another language also needs `nz.vision.speak.language.unspoken` to let its texts through.
 pub fn voices() -> Vec<Voice> {
     [
-        natural("en-owen", "Owen", "en", "English", "Man"),
-        natural("en-grace", "Grace", "en", "English", "Woman"),
-        natural("en-miles", "Miles", "en", "English", "Man"),
-        natural("en-nora", "Nora", "en", "English", "Woman"),
-        natural("cs-jakub", "Jakub", "cs", "Czech", "Man"),
-        natural("cs-eliska", "Eliška", "cs", "Czech", "Woman"),
-        natural("cs-ondrej", "Ondřej", "cs", "Czech", "Man"),
-        natural("cs-tereza", "Tereza", "cs", "Czech", "Woman"),
+        natural("en-owen", "Owen", "Man"),
+        natural("en-grace", "Grace", "Woman"),
+        natural("en-miles", "Miles", "Man"),
+        natural("en-nora", "Nora", "Woman"),
+        natural("cs-jakub", "Jakub", "Man"),
+        natural("cs-eliska", "Eliška", "Woman"),
+        natural("cs-ondrej", "Ondřej", "Man"),
+        natural("cs-tereza", "Tereza", "Woman"),
         Voice {
             id: "en-heart",
             name: "Heart",
