@@ -406,6 +406,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .RunEnded { .. } => e.screens.timeline.touched = .None
         .Shows(_) | .Job(_) => { cover_sync(mut e); return }
         .Selected => return
+        .Away => { e.cmds.close_named(CLIP_MENU); return }
         _ => return
     }
     peek_sync(mut e)

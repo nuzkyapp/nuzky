@@ -16,6 +16,7 @@
 /// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
 /// - `ask` with `name` and `args`: a request, as drive_ask.blood says, whose change of the project the window follows; `events`: what the app said since they were asked for last;
 /// - `paths`: the folders the app keeps to, which a test makes sure are its own;
+/// - `front` with `on`: the person comes to the window, or goes to another one;
 /// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q;
 /// - `unasked`: a new profile's first project does not ask which editor's keys to use, nor a second start for reports.
 ///
@@ -373,7 +374,7 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
         .Post { kind, mods, a: first, b } => post(mut stage, a.win, kind, mods, first, b)
     }
     let _ = a.steps.pop_front()
-    if a.steps.is_empty() && what is "open" | "drop" | "close" | "quit" | "resize" | "unasked" && !(a.ask.get("sent") is .Some(_)) {
+    if a.steps.is_empty() && what is "open" | "drop" | "close" | "quit" | "resize" | "unasked" | "front" && !(a.ask.get("sent") is .Some(_)) {
         nz.mcp.json.set(mut a.ask, "sent", .Bool(true))
         l.act(a, what, mut s, mut stage)
         a.steps.push_back(.Settle)
@@ -400,6 +401,7 @@ priv fn Loop.act(mut l: Loop, a: Acting, what: str, mut s: Shown, mut stage: nz.
             stage.runner.with_window(a.win) { mut sh => sh.set_logical_size(w.to_u32(), h.to_u32()) }
             post(mut stage, a.win, ui.engine.EV_RESIZE, 0, sixteenths(w), sixteenths(h))
         }
+        "front" => s.said.push(.Changed { win: .Main, focused: a.ask.get("on") is .Some(.Bool(true)), scale: s.e.pixels })
         "quit" => s.quits = true
         "unasked" => { s.e.keys_due = false; s.e.keys_question = false; s.e.screens.improve.due = false; s.e.screens.improve.open = false }
         _ => s.said.push(.CloseAsked(a.win))
@@ -442,7 +444,7 @@ priv fn Loop.finished(mut l: Loop, a: Acting, mut d: Drive, mut s: Shown, mut st
         ]))
         "events" => value(.List(std.mem.take(mut d.events)))
         "hover" => value(.Text("${stage.cursor(a.win).name()}"))
-        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" | "unasked" => value(.Null)
+        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" | "unasked" | "front" => value(.Null)
         other => told_error("the driver does not know $other")
     }
 }
@@ -473,6 +475,7 @@ priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>) -> nz.s
     nz.mcp.json.set(mut out, "timeUs", .Signed(s.e.time_us))
     nz.mcp.json.set(mut out, "saved", .Bool(s.e.saving is .Saved))
     nz.mcp.json.set(mut out, "previewWindow", .Bool(stage.is_open(.Preview)))
+    nz.mcp.json.set(mut out, "barPresses", .Unsigned(s.bar_presses))
     nz.mcp.json.set(mut out, "engineError", if s.e.engine_error is .Some(why) { .Text(why.clone()) } else { .Null })
     nz.mcp.json.set(mut out, "selection", .List([nz.serde.Value.Text(id.clone()) for id in s.e.selection]))
     nz.mcp.json.set(mut out, "snapshot", if s.e.snap is .Some(snap) { snap.json() } else { .Null })

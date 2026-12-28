@@ -27,6 +27,8 @@ pub enum Msg {
     Woke
     CloseAsked(Win)
     Changed { win: Win, focused: bool, scale: f32 }
+    /// The first button went down where a bar that moves the window is empty.
+    BarPressed
 }
 
 /// What the editor sends to itself.
@@ -415,6 +417,8 @@ pub enum News {
     Settings
     /// The window came to the front.
     Front
+    /// The person went to another window.
+    Away
     Job(nz.app.api.JobEvent)
     /// Files dropped on the window.
     Dropped(Dropped)

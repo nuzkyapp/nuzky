@@ -29,6 +29,8 @@ struct Shown {
     voices: Vec<Vec<nz.ui.kit.Voice>> = [[], []]
     /// The main window is the one the person works in.
     front: bool = false
+    /// How often the empty part of the top bar was pressed, for the driver.
+    bar_presses: u64 = 0
     /// Quit as with Cmd+Q, by the driver of the tests.
     quits: bool = false
 }
@@ -178,13 +180,17 @@ priv fn Loop.after(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.M
     let said = std.mem.take(mut s.said)
     s.e.now_ms = wall_ms()
     if !s.driven {
-        s.e.window_full = Native.full_screen()
+        let (full, preview_full) = (Native.full_screen(), Native.preview_full_screen())
+        if full != s.e.window_full || preview_full != s.e.preview_full { s.e.window_full = full; s.e.preview_full = preview_full; stage.runner.invalidate_all() }
         for win in [nz.ui.Win.Main, nz.ui.Win.Preview] { if win == .Main || s.preview is .Some(_) { show(win, mut s, stage) } }
         stage.hears(Native.is_read())
         let keyboard = Native.keyboard()
         if keyboard != s.keyboard { s.keyboard = keyboard; stage.types_on(keys_here()) }
         for (text, urgent) in stage.take_told() { Native.announce(text, urgent) }
-        if Native.adopt(s.title, false) && s.preview is .Some(_) { l.adopt_preview() }
+        if Native.adopt(s.title, false) {
+            Native.fill_menus(VERSION)
+            if s.preview is .Some(_) { l.adopt_preview() }
+        }
     }
     l.bell.quiet()
     l.hear_system(mut s, mut stage)
@@ -316,9 +322,11 @@ priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown
     let main = said.contains(.CloseAsked(.Main)) || l.app.flags({ mut f => std.mem.replace(mut f.close_again, false) })
     if said.contains(.CloseAsked(.Preview)) && !main { l.app.close_preview_window() }
     for what in said {
+        if what is .BarPressed { s.bar_presses += 1; if !s.driven { Native.press_bar() } }
         if what is .Changed { focused: on, scale, .. } {
             if scale != s.e.pixels { s.e.pixels = scale; stage.runner.invalidate_all() }
-            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms, s.driven); heed(mut s, mut stage); s.e.came_to_front(); stage.runner.wake_now() }
+            if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms, s.driven); heed(mut s, mut stage); s.e.came_to_front(); stage.give(.Do(.Nothing)) }
+            if !on && s.front { s.e.left_the_front(); stage.hide_tip(); stage.give(.Do(.Nothing)) }
             s.front = on
             s.e.front = on || s.driven
         }

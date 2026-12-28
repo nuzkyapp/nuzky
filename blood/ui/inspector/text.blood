@@ -709,4 +709,5 @@ pub fn follow(mut e: nz.ui.Editor, id: str, fresh: bool) {
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     if news is .Selected | .Opened { shut_fonts(mut e); e.end_preview() }
+    if news is .Away { shut_fonts(mut e) }
 }

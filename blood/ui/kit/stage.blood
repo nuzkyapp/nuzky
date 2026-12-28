@@ -51,6 +51,7 @@ enum Cmd<M> {
     Copy { text: str }
     Paste { key: str }
     CloseMenu
+    CloseMenuOf { anchor: ui.Id }
     OpenMenu { menu: OpenMenu }
     Open { key: str }
     Fullscreen
@@ -96,6 +97,8 @@ pub fn Cmds.copy_text<M>(mut c: Cmds<M>, text: str) { c.items.push(.Copy { text:
 /// what else the clipboard holds.
 pub fn Cmds.paste<M>(mut c: Cmds<M>, key: str) { c.items.push(.Paste { key: key.clone() }) }
 pub fn Cmds.close_menu<M>(mut c: Cmds<M>) { c.items.push(.CloseMenu) }
+/// Closes the menu that `Cmds.open_menu` opened under this name, if it is the one that shows, and gives the keyboard back.
+pub fn Cmds.close_named<M>(mut c: Cmds<M>, name: str) { c.items.push(.CloseMenuOf { anchor: menu_id(name) }) }
 pub fn Cmds.fullscreen<M>(mut c: Cmds<M>) { c.items.push(.Fullscreen) }
 pub fn Cmds.quit<M>(mut c: Cmds<M>) { c.items.push(.Quit) }
 
@@ -369,7 +372,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     mind.still = g.still
     mind.contrast = g.contrast
     let vp = scene.vp()
-    if mind.w != vp.w || mind.h != vp.h { again = true }
+    if mind.w != vp.w || mind.h != vp.h { again = true; if mind.w > 0.0 { mind.menu = .None } }
     mind.w = vp.w
     mind.h = vp.h
     let was = mind.focus
@@ -930,6 +933,7 @@ fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now
         }
         .Unfocus => g.more[0].unfocus = true
         .CloseMenu => g.minds[0].menu = .None
+        .CloseMenuOf { anchor } => if g.minds[0].menu is .Some(m) && m.anchor == anchor { g.own(.CloseMenu { back: true }, now) }
         .OpenMenu { menu } => g.own(.OpenMenu { menu }, now)
         .Open { key } => {
             for (name, id) in g.frames[0].keys.clone() { if name == key {
@@ -1002,6 +1006,16 @@ pub fn Stage.drop_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.
 
 /// The shape of the pointer over a window.
 pub fn Stage.cursor<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Cursor { g.minds[win.index()].cursor }
+
+/// Takes the tooltip away until the pointer leaves what it is about, as when the person goes to another window.
+pub fn Stage.hide_tip<M: std.Storable + std.Clone>(mut g: Stage<M>) {
+    for i in 0..g.minds.len() {
+        g.minds[i].tip = .None
+        g.more[i].due = .None
+        g.more[i].quiet = true
+    }
+    g.runner.invalidate_all()
+}
 
 /// The names of pictures the last frame showed.
 pub fn Stage.shown_pictures<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<str> { g.frames[win.index()].shown.clone() }
