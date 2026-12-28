@@ -1,0 +1,495 @@
+/// The clips on their lanes: pictures, waveforms, names, fades and all that marks them.
+namespace nz.ui.timeline
+
+/// The room the speed's chip takes on a clip with a picture.
+priv const SPEED_CHIP: f64 = 60.0
+const WAVE_GREEN: nz.ui.kit.Ink = nz.ui.kit.Ink { rgb: 0x4cc38a, a: 0.9 }
+const MIRROR: str = "timeline-mirror:"
+
+/// How a clip is drawn now, beside what it is.
+@derive(Copy) struct Shown {
+    start_us: i64
+    duration_us: i64
+    source_in_us: Option<i64> = .None
+    selected: bool = false
+    locked: bool = false
+    ghost: bool = false
+    dimmed: bool = false
+    /// Cut from the same file as the clip right before it.
+    follows: bool = false
+    mark: Option<nz.ui.step_peek.Mark> = .None
+    agent: Option<nz.ui.kit.Ink> = .None
+    /// Dragged media dropped now would go in this clip, or is too short for it.
+    replacing: Option<bool> = .None
+    /// While a fade handle is dragged, the fades it would set.
+    fades: Option<(i64, i64)> = .None
+    hovered: bool = false
+    /// How far it still has to slide.
+    slide: f64 = 0.0
+}
+
+fn plain(text: str) -> str { if text.contains("\n") { text.replace("\n", " ") } else { text.clone() } }
+
+/// What an adjustment layer is called: by its effects alone when it changes nothing else.
+fn adjustment_name(c: nz.model.Clip, a: nz.model.AdjustmentClip) -> str {
+    if c.effects.is_empty() || a.lut is .File { .. } || !nz.ui.presets.same_adjust(a.adjust, std.Default.default()) { return "Adjustment" }
+    std.text.join([x.name.clone() for x in c.effects], ", ")
+}
+
+fn clip_label(p: nz.model.Project, c: nz.model.Clip) -> str {
+    match c.content {
+        .Text(t) => plain(t.text)
+        .Adjustment(a) => adjustment_name(c, a)
+        .Shape(s) => s.kind.name()
+        .Graphic(g) => nz.ui.step_peek.graphic_name(g.scene)
+        .Media(m) => {
+            let name = if p.asset(m.asset_id) is .Some(a) { a.name.clone() } else { "Missing media" }
+            if nz.ui.project.stem_name(c) is .Some(stem) { "$stem · $name" } else { name }
+        }
+    }
+}
+
+/// The name of a clip for a screen reader.
+fn clip_says(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip, missing: bool) -> str {
+    let empty = p.clip_asset(c) is .Some(a) && a.empty_shot
+    "${clip_label(p, c)}, ${nz.ui.time.format_duration(c.duration_us)}${if missing { ", file missing" } else { "" }}${if empty { ", empty shot" } else { "" }}${if t.locked { ", locked" } else { "" }}"
+}
+
+/// The leading words of a text that fit whole in the room; empty when not even the first does.
+fn fit_words(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, room: f32) -> str {
+    let look = nz.ui.kit.Type { size: 11.0 }
+    if u.width_of(text, look) <= room { return text.clone() }
+    let words = text.split(" ")
+    let out = ""
+    for w in words {
+        let next = if out == "" { "$w" } else { "$out $w" }
+        if u.width_of(next, look) > room { break }
+        out = move next
+    }
+    out
+}
+
+/// "1.5×", or the span of a ramp.
+priv fn speed_text(m: nz.model.MediaClip) -> str {
+    if m.ramp.is_empty() { return if m.speed == 1.0 { "" } else { "${nz.ui.numbers.short(m.speed.to_f64(), 2)}×" } }
+    let (lo, hi) = (m.ramp[0].speed, m.ramp[0].speed)
+    for r in m.ramp { lo = smaller(lo, r.speed); hi = larger(hi, r.speed) }
+    "${nz.ui.numbers.short(lo.to_f64(), 2)}–${nz.ui.numbers.short(hi.to_f64(), 2)}×"
+}
+
+fn tone_of(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip, selected: bool) -> nz.ui.kit.Ink {
+    match c.content {
+        .Adjustment(_) => nz.ui.kit.CLIP_ADJUSTMENT
+        .Shape(_) => nz.ui.kit.CLIP_SHAPE
+        .Graphic(_) => nz.ui.kit.CLIP_GRAPHIC
+        .Text(_) => if t.is_captions() { nz.ui.kit.CLIP_CAPTIONS } else if selected { nz.ui.kit.CLIP_TITLE_SELECTED } else { nz.ui.kit.CLIP_TITLE }
+        .Media(_) => {
+            if is_sound(p, t, c) { return nz.ui.kit.CLIP_AUDIO }
+            let .Some(a) = p.clip_asset(c) else { return nz.ui.kit.CLIP_VIDEO }
+            if a.empty_shot { nz.ui.kit.PANEL } else if a.kind is .Image { nz.ui.kit.CLIP_IMAGE } else { nz.ui.kit.CLIP_VIDEO }
+        }
+    }
+}
+
+fn icon_of(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip) -> nz.ui.kit.Icon {
+    match c.content {
+        .Adjustment(_) => nz.ui.icons.SLIDERS_HORIZONTAL
+        .Shape(_) => nz.ui.icons.SHAPES
+        .Graphic(_) => nz.ui.icons.LAYERS
+        .Text(_) => nz.ui.icons.TYPE
+        .Media(_) => if p.clip_asset(c) is .Some(a) && a.kind is .Audio { nz.ui.icons.MUSIC_2 } else { nz.ui.icons.AUDIO_LINES }
+    }
+}
+
+/// Draws a clip into its lane, whose left edge is the headers' right one and whose height is `h`.
+fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track, c: nz.model.Clip, key: str, s: Shown, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let view: f64 = (l.w - HEADER_COL).to_f64()
+    let x = l.x(s.start_us) - HEADER_COL.to_f64() + CLIP_INSET.to_f64() + s.slide
+    let w = l.clip_w(s.duration_us)
+    let (from, to) = (most(x, -16.0), least(x + w, view + 16.0))
+    if to <= from { return }
+    let off = from - x
+    let asset = p.clip_asset(c)
+    let sound = is_sound(p, t, c)
+    let empty = asset is .Some(a) && a.empty_shot
+    let caption = c.content is .Text(_) && t.is_captions()
+    let tone = tone_of(p, t, c, s.selected)
+    let fill = if caption && !s.selected { tone.fade(0.55).over(nz.ui.kit.PANEL) } else { tone }
+    let dim: f32 = (if s.ghost { 0.85 } else { 1.0 }) * (if t.hidden { 0.4 } else if s.dimmed { 0.35 } else { 1.0 })
+    let shadow = if s.ghost { nz.ui.kit.Shadow { dy: 4.0, blur: 12.0, a: 0.5 } } else { nz.ui.kit.Shadow {} }
+    // The part of the clip that shows, and where the lanes cut it on the right.
+    let room = most(0.0, least(w, view - x))
+    u.put(key, nz.ui.kit.Spot { x: from.to_f32(), y: 0.0, w: (to - from).to_f32(), h }, nz.ui.kit.Lay { fill, radius: 7.0, clip: true, dim, shadow }) { mut u =>
+        if c.content is .Media(m) {
+            if asset is .Some(a) {
+                if !sound && !empty { pictures(e, l, a, m, s, c, h, off, view - x, mut u) }
+            }
+        }
+        u.stack("top", w: .Fill, h: .Fill) { mut u =>
+            let at = Face { off: off.to_f32(), w: w.to_f32(), h, room: room.to_f32(), view: (-x, view - x) }
+            if c.content is .Media(m) { if sound { sound_face(e, p, l, c, m, s, at, mut u) } else if empty { empty_face(p, c, s, at, mut u) } else { picture_face(e, p, c, m, s, at, mut u) } }
+            else if caption { caption_face(p, c, s, at, mut u) }
+            else { title_face(p, t, c, s, at, mut u) }
+        }
+        edges(e, p, l, t, c, s, tone, caption, empty, off.to_f32(), w.to_f32(), h, mut u)
+    }
+}
+
+/// Where a face is drawn: the clip's own left edge lies `off` left of the box's.
+@derive(Copy) struct Face {
+    off: f32
+    w: f32
+    h: f32
+    /// How much of the clip shows before the lanes end.
+    room: f32
+    /// The part of the clip in view, in its own pixels.
+    view: (f64, f64)
+}
+
+fn Face.spot(f: Face, x: f32, y: f32, w: f32, h: f32) -> nz.ui.kit.Spot { nz.ui.kit.Spot { x: x - f.off, y, w, h } }
+
+priv fn turned_name(turned: str, name: str) -> str { if turned == "" { name.clone() } else { "$MIRROR$turned:$name" } }
+
+/// Where a point of a fade stands in the box, from the clip's start or `back` from its end.
+fn Face.along(f: Face, at: f32, back: bool) -> f32 { if back { f.w - at - f.off } else { at - f.off } }
+
+/// The frames of the filmstrip that match the source time under each tile, or the still picture repeated.
+priv fn pictures(e: nz.ui.Editor, l: Places, a: nz.model.Asset, m: nz.model.MediaClip, s: Shown, c: nz.model.Clip, h: f32, off: f64, end: f64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let w = l.clip_w(s.duration_us)
+    let f = c.flips()
+    let turned = "${if f.horizontal { "h" } else { "" }}${if f.vertical { "v" } else { "" }}"
+    let (from, to) = (off, least(w, end + 16.0))
+    let strip = if a.kind is .Video { e.strip(a.id) } else { Option<nz.ui.pictures.Strip>.None }
+    if a.kind is .Video { u.want(nz.ui.pictures.strip(a.id)) }
+    if strip is .Some(k) {
+        let tile = most(8.0, h.to_f64() * k.frame_width.to_f64() / most(1.0, k.frame_height.to_f64()))
+        let map = nz.model.retime.Retime.new(s.source_in_us ?? m.source_in_us, s.duration_us, m.speed, m.reverse, m.ramp)
+        let name = turned_name(turned, nz.ui.pictures.strip(a.id))
+        let i = std.f64.floor(from / tile)
+        while i * tile < to {
+            let source = map.source_at((i + 0.5) * tile / l.zoom * US)
+            let frame = most(0.0, least(k.count.to_f64() - 1.0, std.f64.round(source / most(1.0, k.interval_us.to_f64()))))
+            let _ = u.piece("f${i.to_i64()}", name, nz.ui.kit.Spot { x: (i * tile - off).to_f32(), y: 0.0, w: tile.to_f32(), h }, ((-frame * tile).to_f32(), 0.0), ((tile * k.count.to_f64()).to_f32(), h))
+            i += 1.0
+        }
+        return
+    }
+    if a.width == 0 || a.height == 0 { return }
+    let tile = most(8.0, h.to_f64() * a.width.to_f64() / a.height.to_f64())
+    let name = turned_name(turned, nz.ui.pictures.thumb(a.id))
+    let i = std.f64.floor(from / tile)
+    while i * tile < to {
+        if !u.piece("s${i.to_i64()}", name, nz.ui.kit.Spot { x: (i * tile - off).to_f32(), y: 0.0, w: tile.to_f32(), h }, (0.0, 0.0), (tile.to_f32(), h)) { return }
+        i += 1.0
+    }
+}
+
+/// Which file a mirrored picture is of, and how it is mirrored.
+fn mirror_of(name: str) -> Option<(str, str)> {
+    if !name.starts_with(MIRROR) { return .None }
+    let rest = "${name[MIRROR.len()..name.len()]}"
+    let parts = rest.split(":")
+    if parts.len() < 3 { return .None }
+    let lead = parts[0].len() + parts[1].len() + 2
+    .Some((parts[0].clone(), "${rest[lead..rest.len()]}"))
+}
+
+/// A filmstrip with each of its frames mirrored, as the clip's flip mirrors its picture.
+fn mirrored(name: str, move f: nz.app.api.FilmstripPicture) -> Option<nz.app.api.Picture> {
+    let (how, _) = mirror_of(name)?
+    let picture = f.picture
+    let (w, h) = (picture.width.to_u64(), picture.height.to_u64())
+    let one = std.num.max<u64>(1, w / std.num.max<u64>(1, f.count.to_u64()))
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    let (across, down) = (how.contains("h"), how.contains("v"))
+    for y in 0..h {
+        let sy = if down { h - 1 - y } else { y }
+        for x in 0..w {
+            let start = x / one * one
+            let sx = if across { std.num.min(w - 1, start + one - 1 - (x - start)) } else { x }
+            for k in 0..4u64 { out[(y * w + x) * 4 + k] = picture.rgba[(sy * w + sx) * 4 + k] }
+        }
+    }
+    .Some(nz.app.api.Picture { width: picture.width, height: picture.height, rgba: move out })
+}
+
+const CHIP: nz.ui.kit.Ink = nz.ui.kit.Ink { rgb: 0, a: 0.65 }
+
+/// The speed at the right end of `right`: "2×" with a gauge, and an arrow for a clip played backwards. Its width.
+priv fn speed_chip(m: nz.model.MediaClip, right: f32, y: f32, h: f32, plate: bool, ink: nz.ui.kit.Ink, mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> f32 {
+    let look = nz.ui.kit.Type { size: 12.0, weight: .Semibold, mono: true, ink }
+    let text = speed_text(m)
+    let words = u.width_of(text, look)
+    let icons: Vec<nz.ui.kit.Icon> = []
+    if m.reverse { icons.push(nz.ui.icons.REWIND) }
+    if text != "" { icons.push(nz.ui.icons.GAUGE) }
+    let pad: f32 = if plate { 6.0 } else { 0.0 }
+    let n = icons.len().to_f32()
+    let w = pad * 2.0 + n * 11.0 + (if text != "" { words + n * 4.0 } else { larger(0.0, n - 1.0) * 4.0 })
+    if plate { u.paint(nz.ui.kit.Spot { x: right - w, y, w, h }, CHIP, nz.ui.kit.Mark { radius: 5.0, glass: true }) }
+    let x = right - w + pad
+    for i in icons { u.glyph(x, y + (h - 11.0) * 0.5, i, nz.ui.kit.IconLook { size: 11.0, ink }); x += 15.0 }
+    if text != "" { u.write(nz.ui.kit.Spot { x, y: y + (h - 15.0) * 0.5, w: words + 2.0, h: 15.0 }, text, look) }
+    w
+}
+
+priv fn retimed(m: nz.model.MediaClip) -> bool { (m.speed != 1.0 || m.reverse || !m.ramp.is_empty()) && m.speed != 0.0 }
+/// A piece too narrow for the speed, such as a pause sped up, keeps the gauge alone.
+priv fn gauge_alone(m: nz.model.MediaClip, w: f32, sound: bool) -> bool { m.speed != 1.0 && m.speed != 0.0 && m.ramp.is_empty() && w > 14.0 && w <= (if sound { 40.0 } else { 60.0 }) }
+
+priv fn gauge(f: Face, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.paint(f.spot(f.w * 0.5 - 6.5, 4.0, 13.0, 17.0), nz.ui.kit.black(0.6), nz.ui.kit.Mark { radius: 3.0, glass: true })
+    u.glyph(f.w * 0.5 - 5.5 - f.off, 7.0, nz.ui.icons.GAUGE, nz.ui.kit.IconLook { size: 11.0 })
+}
+
+/// Where a clip's name ends: before a trim handle, or where the lanes end.
+priv fn right_of(f: Face, inset: f32, cut: f32) -> f32 { f.w - larger(inset, f.w - f.room + cut) }
+
+priv fn picture_face(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, m: nz.model.MediaClip, s: Shown, f: Face, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let heard = p.clip_asset(c) is .Some(a) && a.kind is .Video && a.has_audio && m.volume > 0.0
+    if heard {
+        let ground = nz.ui.kit.Ink { rgb: 0x141416 }
+        u.paint(f.spot(smaller(0.0, f.off), f.h - 14.0, f.w + 32.0, 14.0), ground)
+        wave(e, nz.ui.waves.key(m.asset_id), m, s, f, f.h - 13.0, 12.0, nz.ui.kit.MUTED.fade(0.9).over(ground), mut u)
+    }
+    let handle: f32 = if s.selected { EDGE } else { 0.0 }
+    let alone = gauge_alone(m, f.w, false)
+    let chip = retimed(m) && f.w > 60.0
+    let right = right_of(f, handle + 5.0, 5.0)
+    let used: f32 = 0.0
+    if chip { used = speed_chip(m, right - f.off, 5.0, 20.0, true, nz.ui.kit.white(1.0), mut u) + 4.0 }
+    if (!s.follows || s.selected) && !alone && f.room - (if chip { SPEED_CHIP.to_f32() } else { 0.0 }) >= 40.0 {
+        let look = nz.ui.kit.Type { size: 12.0, weight: .Semibold, ink: nz.ui.kit.white(1.0) }
+        let text = clip_label(p, c)
+        let left = handle + 5.0
+        let w = smaller(std.f32.ceil(u.width_of(text, look)) + 12.0, right - used - left)
+        if w > 12.0 {
+            u.paint(f.spot(left, 5.0, w, 20.0), CHIP, nz.ui.kit.Mark { radius: 5.0, glass: true })
+            u.write(f.spot(left + 6.0, 7.5, w - 12.0, 15.0), text, look)
+        }
+    }
+    if alone { gauge(f, mut u) }
+}
+
+/// An empty shot is a gap in the film: no picture, what belongs there and how long it is. The name goes last as the gap
+/// narrows, as it ties the gap to its row in Media.
+priv fn empty_face(p: nz.model.Project, c: nz.model.Clip, s: Shown, f: Face, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let look = nz.ui.kit.Type { size: 11.0, weight: .Medium }
+    let small = nz.ui.kit.Type { size: 11.0, tabular: true, ink: nz.ui.kit.MUTED }
+    let text = clip_label(p, c)
+    let long = nz.ui.time.format_duration(s.duration_us)
+    let need = u.width_of(text, look)
+    let (plus, name, length) = (need + 30.0 <= f.w || need + 12.0 > f.w, need + 12.0 <= f.w, need + 74.0 <= f.w)
+    let lw = u.width_of(long, small)
+    let w: f32 = 0.0
+    if plus { w += 12.0 }
+    if name { w += need + (if w > 0.0 { 6.0 } else { 0.0 }) }
+    if length { w += lw + 6.0 }
+    let x = (f.w - w) * 0.5
+    let y = (f.h - 13.75) * 0.5
+    if plus { u.glyph(x - f.off, (f.h - 12.0) * 0.5, nz.ui.icons.PLUS, nz.ui.kit.IconLook { size: 12.0, ink: nz.ui.kit.MUTED }); x += 18.0 }
+    if name { u.write(f.spot(x, y, need + 2.0, 13.75), text, look); x += need + 6.0 }
+    if length { u.write(f.spot(x, y, lw + 2.0, 13.75), long, small) }
+}
+
+priv fn caption_face(p: nz.model.Project, c: nz.model.Clip, s: Shown, f: Face, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if !s.selected { u.paint(f.spot(smaller(0.0, f.off), 0.0, f.w + 32.0, 1.0), nz.ui.kit.CLIP_CAPTIONS) }
+    let words = fit_words(mut u, clip_label(p, c), f.room - 8.0)
+    if words != "" { u.write(f.spot(4.0, (f.h - 13.75) * 0.5, f.w, 13.75), words, nz.ui.kit.Type { size: 11.0, ink: nz.ui.kit.FG.fade(0.9) }) }
+    else { u.paint(f.spot((f.w - 3.0) * 0.5, (f.h - 3.0) * 0.5, 3.0, 3.0), nz.ui.kit.FG.fade(0.5), nz.ui.kit.Mark { radius: 1.5 }) }
+}
+
+priv fn title_face(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip, s: Shown, f: Face, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let title = c.content is .Text(_)
+    if s.selected && !title { u.paint(f.spot(smaller(0.0, f.off), 0.0, f.w + 32.0, f.h), nz.ui.kit.white(0.08)) }
+    let handle: f32 = if s.selected { EDGE } else { 0.0 }
+    let look = nz.ui.kit.Type { size: 13.0, weight: if s.selected { .Semibold } else { .Medium }, ink: if s.selected { nz.ui.kit.FG } else if title { nz.ui.kit.CLIP_TITLE_FG } else { nz.ui.kit.FG.fade(0.9) } }
+    let left = handle + 10.0
+    let right = right_of(f, handle + 10.0, 6.0)
+    let text = clip_label(p, c)
+    if right - left < 1.0 { return }
+    u.glyph(left - f.off, (f.h - 14.0) * 0.5, icon_of(p, t, c), nz.ui.kit.IconLook { size: 14.0, ink: if s.selected { nz.ui.kit.FG } else if title { nz.ui.kit.CLIP_TITLE_ICON } else { nz.ui.kit.FG.fade(0.7) } })
+    let end = right
+    if s.selected && f.room - 2.0 * (handle + 10.0) >= u.width_of(text, look) + 92.0 {
+        let time = nz.ui.time.format_time(s.duration_us)
+        let small = nz.ui.kit.Type { size: 12.0, weight: .Medium, mono: true, ink: nz.ui.kit.FG.fade(0.8) }
+        let w = u.width_of(time, small)
+        u.write(f.spot(right - 6.0 - w, (f.h - 15.0) * 0.5, w + 2.0, 15.0), time, small)
+        end = right - w - 14.0
+    }
+    u.write(f.spot(left + 20.0, (f.h - 16.25) * 0.5, end - left - 20.0, 16.25), text, look)
+}
+
+priv fn sound_face(e: nz.ui.Editor, p: nz.model.Project, l: Places, c: nz.model.Clip, m: nz.model.MediaClip, s: Shown, f: Face, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ground = nz.ui.kit.CLIP_AUDIO
+    let tall = f.h - WAVE_TOP - 3.0
+    let (fin, fout) = s.fades ?? (m.fade_in_us, m.fade_out_us)
+    let (a, b) = (smaller(f.w, l.px(fin).to_f32()), smaller(f.w, l.px(fout).to_f32()))
+    if p.clip_asset(c) is .Some(asset) {
+        wave(e, nz.ui.waves.key(asset.id, m.stem), m, s, f, WAVE_TOP, tall, WAVE_GREEN.over(ground), mut u)
+        beat_ticks(e, l, asset.path, m, s, f, tall, mut u)
+    }
+    if a > 0.0 || b > 0.0 { fade_curves(f, a, b, mut u) }
+    let handle: f32 = if s.selected { EDGE } else { 0.0 }
+    let left = larger(if a > 0.0 && a + 12.0 < f.w - 64.0 { a + 12.0 } else { 9.0 }, handle + 4.0)
+    let right = right_of(f, handle + 8.0, 6.0)
+    u.stack("name", w: .Fill, h: .Fill) { mut u =>
+        let end = right
+        if retimed(m) && f.w > 40.0 { end = right - speed_chip(m, right - f.off, 3.0, 15.0, false, nz.ui.kit.CLIP_AUDIO_FG, mut u) - 6.0 }
+        if f.room >= 28.0 { u.glyph(left - f.off, 4.0, icon_of(p, sound_track(), c), nz.ui.kit.IconLook { size: 13.0, ink: nz.ui.kit.CLIP_AUDIO_ICON }) }
+        if f.room >= 56.0 { u.write(f.spot(left + 19.0, 3.0, end - left - 19.0, 15.0), clip_label(p, c), nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.CLIP_AUDIO_FG }) }
+        if gauge_alone(m, f.w, true) { gauge(f, mut u) }
+    }
+}
+
+priv fn sound_track() -> nz.model.Track { nz.model.Track { id: "", kind: .Audio, clips: [], translation: .None } }
+
+/// The height, from the top, of the line of a fade that runs `run` wide, `at` along it: it rises fast and flattens.
+priv fn fade_line(at: f32, run: f32, h: f32) -> f32 {
+    let (lo, hi) = (0.0f32, 1.0f32)
+    let share = at / run
+    for _ in 0..16u64 {
+        let t = (lo + hi) * 0.5
+        let x = 3.0 * (1.0 - t) * (1.0 - t) * t * 0.278 + 3.0 * (1.0 - t) * t * t * 0.556 + t * t * t
+        if x < share { lo = t } else { hi = t }
+    }
+    let t = (lo + hi) * 0.5
+    h * ((1.0 - t) * (1.0 - t) * (1.0 - t) + 3.0 * (1.0 - t) * (1.0 - t) * t * 0.414 + 3.0 * (1.0 - t) * t * t * 0.069)
+}
+
+/// The curve of each set fade over the clip's whole height, with the corner above it darker.
+priv fn fade_curves(f: Face, a: f32, b: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let shade = nz.ui.kit.black(0.45).through().color()
+    let line = nz.ui.kit.white(0.7).through().color()
+    let h = f.h
+    u.stack("fades", w: .Fill, h: .Fill) { mut u =>
+        for (run, back) in [(a, false), (b, true)] {
+            if run <= 0.0 { continue }
+            let n = std.num.clamp<u64>((run / 6.0).to_u64(), 4, 40)
+            for i in 0..n {
+                let (p, q) = (run * i.to_f32() / n.to_f32(), run * (i + 1).to_f32() / n.to_f32())
+                let (y0, y1) = (fade_line(p, run, h), fade_line(q, run, h))
+                u.v.tri(ui.engine.tri_solid(f.along(p, back), 0.0, f.along(q, back), 0.0, f.along(q, back), y1, shade, 1.0, ui.engine.NO_CLIP, 0u32))
+                u.v.tri(ui.engine.tri_solid(f.along(p, back), 0.0, f.along(q, back), y1, f.along(p, back), y0, shade, 1.0, ui.engine.NO_CLIP, 0u32))
+            }
+        }
+    }
+    u.canvas("fade-lines", f.w, h) { mut g =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: line }
+        for (run, back) in [(a, false), (b, true)] {
+            if run <= 0.0 { continue }
+            g.cubic_bezier(ui.canvas.Pt.new(f.along(0.0, back), h), ui.canvas.Pt.new(f.along(0.278 * run, back), 0.414 * h), ui.canvas.Pt.new(f.along(0.556 * run, back), 0.069 * h), ui.canvas.Pt.new(f.along(run, back), 0.0), st)
+        }
+    }
+}
+
+/// All that lies over a clip's face: its outline, marks, animations, keyframes, trim handles and fade dots.
+priv fn edges(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track, c: nz.model.Clip, s: Shown, tone: nz.ui.kit.Ink, caption: bool, empty: bool, off: f32, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let all = nz.ui.kit.Spot { x: -off, y: 0.0, w, h }
+    let f = Face { off, w, h, room: w, view: (0.0, 0.0) }
+    let zone = trim_zone(w.to_f64()).to_f32()
+    let handle: f32 = if s.selected { EDGE } else { 0.0 }
+    let picture = c.content is .Media(_) && !is_sound(p, t, c) && !empty
+    let hold = nz.ui.kit.Mark { radius: 7.0, glass: picture }
+    u.stack("edges", w: .Fill, h: .Fill) { mut u =>
+        if s.mark == .Some(.Gone) { hatch(off, w, h, mut u) }
+        if c.anim_in is .Some(a) { u.paint(f.spot(0.0, 0.0, smaller(w * 0.5, l.px(a.duration_us).to_f32()), 3.0), nz.ui.kit.FG.fade(0.8), nz.ui.kit.Mark { glass: picture }) }
+        if c.anim_out is .Some(a) { let run = smaller(w * 0.5, l.px(a.duration_us).to_f32()); u.paint(f.spot(w - run, 0.0, run, 3.0), nz.ui.kit.FG.fade(0.8), nz.ui.kit.Mark { glass: picture }) }
+        if c.anim_loop is .Some(_) {
+            let a = if c.anim_in is .Some(x) { smaller(w * 0.5, l.px(x.duration_us).to_f32()) } else { 0.0 }
+            let b = if c.anim_out is .Some(x) { smaller(w * 0.5, l.px(x.duration_us).to_f32()) } else { 0.0 }
+            let x = larger(a, off - 6.0)
+            let end = smaller(w - b, off + l.w)
+            x = a + std.f32.floor((x - a) / 6.0) * 6.0
+            while x < end { u.paint(f.spot(x, 0.0, 3.0, 3.0), nz.ui.kit.FG.fade(0.6), nz.ui.kit.Mark { radius: 1.5, glass: picture }); x += 6.0 }
+        }
+        if s.mark is .Some(m) {
+            match m {
+                .Back => u.dashes(all, 7.0, nz.ui.kit.ACCENT, 2.0)
+                .Gone => u.dashes(all, 7.0, nz.ui.kit.DANGER, 2.0)
+                _ => u.paint(all, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 7.0, line: nz.ui.kit.ACCENT, line_w: 2.0 })
+            }
+        } else if s.replacing is .Some(short) {
+            let ink = if short { nz.ui.kit.DANGER } else { nz.ui.kit.ACCENT }
+            u.paint(all, ink.fade(0.15), nz.ui.kit.Mark { radius: 7.0, line: ink, line_w: 2.0, glass: picture })
+        } else if s.selected { u.paint(all, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 7.0, line: nz.ui.kit.white(1.0), line_w: 2.0 }) }
+        else if empty { u.dashes(all, 7.0, nz.ui.kit.white(if s.hovered { 0.6 } else { 0.35 })) }
+        else { u.paint(all, nz.ui.kit.CLEAR, nz.ui.kit.Mark { line: nz.ui.kit.white(if s.hovered { 0.3 } else { 0.08 }), ..hold }) }
+        if s.agent is .Some(ink) {
+            u.paint(all, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 7.0, line: nz.ui.kit.black(0.6), line_w: 1.5, glass: true })
+            u.dashes(all, 7.0, ink, 1.5)
+        }
+        let word: Option<(str, bool)> = if s.mark is .Some(m) { .Some((m.word(), m is .Gone)) } else if s.replacing is .Some(short) { .Some((if short { "Too short" } else if empty { "Fill" } else { "Replace" }, short)) } else { .None }
+        let small = nz.ui.kit.Type { size: 10.0, weight: .Semibold }
+        if word is .Some((text, bad)) { if w > (if empty { 62.0 } else { 56.0 }) {
+            let wide = std.f32.ceil(u.width_of(text, small)) + 12.0
+            let x = w - handle - 5.0 - wide
+            u.paint(f.spot(x, 5.0, wide, 20.0), if bad { nz.ui.kit.black(0.75) } else { nz.ui.kit.ACCENT_STRONG }, nz.ui.kit.Mark { radius: 5.0, glass: bad })
+            u.write(f.spot(x + 6.0, 8.75, wide - 6.0, 12.5), text, nz.ui.kit.Type { ink: if bad { nz.ui.kit.DANGER } else { nz.ui.kit.white(1.0) }, ..small })
+        } }
+        else if w > 56.0 && is_missing(e, c) {
+            let words = w > 160.0
+            let wide = (if words { std.f32.ceil(u.width_of("Missing", small)) + 4.0 } else { 0.0 }) + 22.0
+            let x = w - handle - 5.0 - wide
+            u.paint(f.spot(x, 5.0, wide, 20.0), nz.ui.kit.black(0.75), nz.ui.kit.Mark { radius: 5.0, glass: true })
+            u.glyph(x + 6.0 - off, 10.0, nz.ui.icons.TRIANGLE_ALERT, nz.ui.kit.IconLook { size: 10.0, ink: nz.ui.kit.WARN })
+            if words { u.write(f.spot(x + 20.0, 8.75, wide, 12.5), "Missing", nz.ui.kit.Type { ink: nz.ui.kit.WARN, ..small }) }
+        }
+        if !s.locked { for right in [false, true] {
+            if caption {
+                if s.selected || s.hovered { u.paint(f.spot(if right { w - 3.0 } else { 0.0 }, 0.0, 3.0, h), if s.selected { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.3) }) }
+            } else if s.selected {
+                let x = if right { w - zone } else { 0.0 }
+                u.paint(f.spot(x, 0.0, zone, h), nz.ui.kit.white(1.0))
+                u.paint(f.spot(x + zone * 0.5 - 1.0, (h - 12.0) * 0.5, 2.0, 12.0), tone, nz.ui.kit.Mark { radius: 1.0 })
+            } else if s.hovered { u.paint(f.spot(if right { w - zone } else { 0.0 }, 0.0, zone, h), nz.ui.kit.white(0.25), nz.ui.kit.Mark { glass: picture }) }
+        } }
+    }
+    if s.selected && !s.ghost && c.keyframes.len() > 0 {
+        u.stack("keys", w: .Fill, h: .Fill) { mut u =>
+            let y = if t.id == nz.model.edit.MAIN_TRACK { h - 7.0 } else { h * 0.5 }
+            for k in c.keyframes {
+                let x = key_x(l, w.to_f64(), k.t_us).to_f32() - off
+                let pointed = e.screens.timeline.hover == .Keyframe { clip_id: c.id.clone(), at_us: c.start_us + k.t_us }
+                diamond(x, y, 7.07, nz.ui.kit.Ink { rgb: 0x101012 }, mut u)
+                diamond(x, y, 5.66, if pointed { nz.ui.kit.ACCENT } else { nz.ui.kit.FG }, mut u)
+            }
+        }
+    }
+    if c.content is .Media(m) { if is_sound(p, t, c) && !s.ghost && w.to_f64() >= 3.0 * FADE_HANDLE {
+        let own = m.clone()
+        if s.fades is .Some((a, b)) { own.fade_in_us = a; own.fade_out_us = b }
+        let dots = fade_dots(l, own, w.to_f64())
+        u.stack("dots", w: .Fill, h: .Fill) { mut u =>
+            for i in 0..2u64 {
+                let (x, set) = dots[i]
+                if !set && s.locked || !set && !s.selected && s.fades is .None && !s.hovered { continue }
+                let spot = f.spot(x.to_f32() + 3.0, (if set { -3.0 } else { WAVE_TOP }) + 3.0, 10.0, 10.0)
+                u.paint(spot, nz.ui.kit.white(1.0), nz.ui.kit.Mark { radius: 5.0, line: nz.ui.kit.CLIP_AUDIO, line_w: 1.5 })
+            }
+        }
+    } }
+}
+
+fn is_missing(e: nz.ui.Editor, c: nz.model.Clip) -> bool {
+    if c.content is .Media(m) { if e.snap is .Some(s) { return s.missing.contains(m.asset_id) } }
+    false
+}
+
+fn diamond(x: f32, y: f32, r: f32, ink: nz.ui.kit.Ink, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.triangles([(x - r, y, x, y - r, x + r, y), (x - r, y, x, y + r, x + r, y)], ink)
+}
+
+/// The slanted stripes over a clip that a step removes.
+priv fn hatch(off: f32, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.paint(nz.ui.kit.Spot { x: -off, y: 0.0, w, h }, nz.ui.kit.black(0.55), nz.ui.kit.Mark { glass: true })
+    let red = nz.ui.kit.DANGER.fade(0.25).color()
+    let step: f32 = 16.97
+    let x = std.f32.floor(off / step) * step - h - off
+    while x < w - off && x < 6000.0 {
+        let half = step * 0.5
+        u.v.tri(ui.engine.tri_solid(x + half, h, x + step, h, x + step + h, 0.0, red, 1.0, ui.engine.NO_CLIP, 0u32))
+        u.v.tri(ui.engine.tri_solid(x + half, h, x + step + h, 0.0, x + half + h, 0.0, red, 1.0, ui.engine.NO_CLIP, 0u32))
+        x += step
+    }
+}

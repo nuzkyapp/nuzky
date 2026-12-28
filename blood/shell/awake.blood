@@ -1,0 +1,80 @@
+/// Keeps the computer from going to sleep when left idle while an export, a transcription or an AI agent works, and lets it
+/// sleep again once the last of them ends. The display still turns off, and the system lets go of the hold itself when Nuzky
+/// quits or crashes.
+namespace nz.shell
+
+priv const REASON: str = "Finishing an export, a transcription or an AI edit"
+
+/// Counts who works. Asking for it and letting go never wait for the system: a thread of its own asks it, so neither an edit
+/// nor the end of a job does.
+pub linear struct Awake { priv hook: std.sync.Sink<bool> }
+
+/// One thing that keeps the computer awake until it is released.
+pub linear struct Hold { priv hook: std.sync.Sink<bool> }
+
+/// The thread that asks the system ends once every handle is released.
+fn Awake.start() -> (Awake, Option<std.sys.Thread<()>>) needs { std.sys.Threads, std.Log, Native } {
+    let holders = std.sync.Channel.unbounded<bool>()
+    let awake = Awake { hook: holders.sink() }
+    match move std.sys.Thread.spawn(move holders, .{ name: .Some("nuzky-awake") }, { move holders => keep(move holders) }) {
+        .Ok(thread) => (move awake, .Some(move thread))
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            std.sync.Channel.release(move arg)
+            std.Log.warn("Cannot keep the computer awake while Nuzky works: ${error.kind}")
+            (move awake, .None)
+        }
+    }
+}
+
+pub fn Awake.share(a: Awake) -> Awake { Awake { hook: a.hook.share() } }
+
+pub fn Awake.release(move a: Awake) {
+    let Awake { hook } = move a
+    std.sync.Sink.release(move hook)
+}
+
+/// For `nz.session.ProjectSession.keep_awake_with`, which sends true for each holder and false once it is gone.
+fn Awake.hook(a: Awake) -> std.sync.Sink<bool> { a.hook.share() }
+
+pub fn Awake.hold(a: Awake) -> Hold {
+    let _ = a.hook.send(true)
+    Hold { hook: a.hook.share() }
+}
+
+pub fn Hold.release(move h: Hold) {
+    let Hold { hook } = move h
+    let _ = hook.send(false)
+    std.sync.Sink.release(move hook)
+}
+
+/// Asks the system once the first holder comes and lets go once the last one is gone. A system that cannot be asked leaves the
+/// work running as before, which the log says.
+priv fn keep(move holders: std.sync.Channel<bool>) needs { std.Log, Native } {
+    let count: u64 = 0
+    let held: Option<u32> = .None
+    loop {
+        let next = holders.recv() catch { std.sync.ChannelClosed { .. } => break }
+        count = counted(count, next)
+        while holders.try_recv() is .Ok(more) { count = counted(count, more) }
+        if count > 0 && held is .None {
+            let id: u32 = 0
+            let status = Native.awake_hold(REASON, mut id)
+            if status == 0 {
+                held = .Some(id)
+                std.Log.info("Keeping the computer awake while Nuzky works")
+            } else {
+                std.Log.warn("Cannot keep the computer awake while Nuzky works: IOPMAssertionCreateWithName returned $status")
+            }
+        } else if count == 0 && held is .Some(id) {
+            Native.awake_release(id)
+            held = .None
+            std.Log.info("The computer may sleep again")
+        }
+        continue()
+    }
+    if held is .Some(id) { Native.awake_release(id) }
+    std.sync.Channel.release(move holders)
+}
+
+priv fn counted(count: u64, comes: bool) -> u64 { if comes { count + 1 } else if count > 0 { count - 1 } else { 0 } }

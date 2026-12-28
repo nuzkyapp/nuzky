@@ -23,6 +23,20 @@ pub fn Ui.section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: st
     u.shut(move g)
 }
 
+/// The same with small buttons or a short text at the right end of its title row, such as a reset.
+@inline
+pub fn Ui.section_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, actions: |mut Ui<M>| -> (), body: |mut Ui<M>| -> ()) {
+    let g = u.open_section(key, "", "", .Some(true))
+    if u.goes_in() {
+        u.row("head", w: .Fill, h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
+            u.label(title, weight: .Semibold, heading: true, fit: .Cut)
+            u.row("actions", align: .Center, gap: 2.0) { mut u => actions(mut u) }
+        }
+        u.col("body", w: .Fill, gap: 12.0) { mut u => body(mut u) }
+    }
+    u.shut(move g)
+}
+
 /// A section that folds. `actions` stand before the chevron while it is open, such as a reset; `tag` is a muted word after
 /// the title, such as Experimental.
 @inline
@@ -145,6 +159,11 @@ pub struct TileSpec<M> {
     pub check_left: bool = false
     /// An item of a menu rather than a toggle.
     pub item: bool = false
+    /// Its label stands in the middle and its check is smaller, as a caption style's.
+    pub centred: bool = false
+    /// What the pointer or the keyboard on it sends, and what either sends as it leaves.
+    pub look: Option<M> = .None
+    pub left: Option<M> = .None
     pub keys: Vec<Key<M>> = []
 }
 
@@ -153,12 +172,12 @@ pub struct TileSpec<M> {
 /// narrower, for the line around it, and as tall as the ratio says, and `Ui.pointed` says when to play it.
 @inline
 pub fn Ui.tile<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, w: f32, move msg: M, move spec: TileSpec<M>, body: |mut Ui<M>| -> ()) {
-    let TileSpec { ratio, short, off, tip, check_left, item, keys } = move spec
+    let TileSpec { ratio, short, off, tip, check_left, item, centred, look, left, keys } = move spec
     let why = either(u.locked_by(), off)
     let dead = why is .Some(_)
     let h = if short { 36.0 } else if ratio is .Some(r) { half((w - 2.0) / r) + 2.0 } else { half(w * 0.75) }
     let s = u.stand(key, dead)
-    let how = Hit<M> { role: if item { .MenuItem } else { .Button }, off: why, on: .Some(on), tip: if tip == "" { label.clone() } else { move tip }, keys: move keys, size: .Some((w, h + 6.0 + 13.75)), axis: .Col, ring: if item { 3.0 } else { 1.0 }, ring_radius: .Some(10.0) }
+    let how = Hit<M> { role: if item { .MenuItem } else { .Button }, off: why, on: .Some(on), tip: if tip == "" { label.clone() } else { move tip }, keys: move keys, size: .Some((w, h + 6.0 + 13.75)), axis: .Col, ring: if item { 3.0 } else { 1.0 }, ring_radius: .Some(10.0), focused: look.clone(), pointed: look, left }
     u.dimmed(dead)
     let (g, inner) = u.open_control(key, label, Lay { w: .Px(w), h: .Px(h + 6.0 + 13.75), gap: 6.0 }, s, move how, .Say { msg: move msg })
     if on { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-1.0, -1.0, w + 2.0, h + 2.0), fill: ui.Color.clear(), radius: 11.0, border_w: 1.0, border_color: u.shown(ACCENT, u.place().ground).color() }) }
@@ -167,12 +186,13 @@ pub fn Ui.tile<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
         u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, line: edge)
         u.at("in", 1.0, 1.0) { mut u => u.stack("in", w: .Px(w - 2.0), h: .Px(h - 2.0), radius: 9.0, clip: true) { mut u => body(mut u) } }
         if on {
-            u.at("check", if check_left { 5.0 } else { w - 21.0 }, 5.0) { mut u =>
-                u.stack("badge", w: .Px(16.0), h: .Px(16.0), radius: ROUND, fill: ACCENT_STRONG, shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.strokes(2.5, 11.0, 3.0, white(1.0), [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) }
+            let d: f32 = if centred { 14.0 } else { 16.0 }
+            u.at("check", if check_left { 5.0 } else { w - 5.0 - d }, 5.0) { mut u =>
+                u.stack("badge", w: .Px(d), h: .Px(d), radius: ROUND, fill: ACCENT_STRONG, shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.strokes((d - d * 0.69) * 0.5, d * 0.69, 3.0, white(1.0), [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) }
             }
         }
     }
-    u.words(label, Type { size: 11.0, weight: if on { .Medium } else { .Regular }, ink: if on { FG } else { MUTED }, fit: .Cut })
+    u.words(label, Type { size: 11.0, weight: if on { .Medium } else { .Regular }, ink: if on { FG } else { MUTED }, fit: .Cut, side: if centred { .Center } else { .Left } })
     u.shut_control(move g, move inner)
     u.undim(dead)
 }
@@ -196,6 +216,25 @@ pub fn Ui.grid_keys<M: std.Storable + std.Clone>(u: Ui<M>, ids: Vec<str>, at: u6
     if n == 0 { return out }
     for (key, to) in [(ui.KeyIn.Left, if at > 0 { at - 1 } else { 0 }), (.Right, std.num.min<u64>(at + 1, n - 1)), (.Up, if at >= per_row { at - per_row } else { 0 }), (.Down, std.num.min<u64>(at + per_row, n - 1)), (.Home, 0), (.End, n - 1)] {
         out.push(Key<M> { key, act: .Own { own: .Focus { id: u.child_id(ids[to]).child("hit") } } })
+    }
+    out
+}
+
+/// The place of a control some containers down from here, by their keys and its own, for `Ui.moves`.
+pub fn Ui.id_in<M: std.Storable + std.Clone>(u: Ui<M>, keys: Vec<str>) -> ui.Id {
+    let id = u.v.scope_id()
+    for k in keys { id = id.child(k) }
+    id.child("hit")
+}
+
+/// The arrow keys, Home and End of a grid whose tiles each hold several controls: `all` are the same control of every tile
+/// (`Ui.id_in`), this one the `at`th. Each stays a stop for Tab.
+pub fn Ui.moves<M: std.Storable + std.Clone>(u: Ui<M>, all: Vec<ui.Id>, at: u64, per_row: u64) -> Vec<Key<M>> {
+    let out: Vec<Key<M>> = []
+    let n = all.len()
+    if n == 0 { return out }
+    for (key, to) in [(ui.KeyIn.Left, if at > 0 { at - 1 } else { 0 }), (.Right, std.num.min<u64>(at + 1, n - 1)), (.Up, if at >= per_row { at - per_row } else { 0 }), (.Down, std.num.min<u64>(at + per_row, n - 1)), (.Home, 0), (.End, n - 1)] {
+        out.push(Key<M> { key, act: .Own { own: .Focus { id: all[to] } } })
     }
     out
 }

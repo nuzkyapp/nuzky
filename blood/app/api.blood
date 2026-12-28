@@ -68,7 +68,7 @@ namespace nz.app.api
     pub limits: nz.model.edit.Limits
     pub snapshot: nz.session.Snapshot
     pub preview_url: str
-    pub transport: nz.app.awaited.Transport
+    pub transport: nz.preview.Transport
     pub engine_error: Option<str>
     pub startup_notice: Option<str>
     pub version: str
@@ -128,7 +128,7 @@ namespace nz.app.api
 
 @derive(Eq) pub struct PreviewWindowBoot {
     pub preview_url: str
-    pub transport: nz.app.awaited.Transport
+    pub transport: nz.preview.Transport
     pub engine_error: Option<str>
     pub project: PreviewProject
 }
@@ -463,6 +463,15 @@ namespace nz.app.api
     OpenFeedback { kind: nz.app.feedback.FeedbackKind }
     OpenWebPage { page: WebPage }
     FileDialogStart { dialog: FileDialog, last: Option<str> }
+    /// Asks the person for files with these extensions, or any without, in the system's dialog, which starts where the last one
+    /// ended: `FileDialogStart` and the dialog in one. `name` is what the dialog calls the kind of file.
+    PickFiles { title: Option<str>, name: str, extensions: Vec<str>, multiple: bool, last: Option<str> }
+    /// Asks for a folder, starting in `folder`; answered as `PickFiles`.
+    PickFolder { title: Option<str>, folder: Option<str> }
+    /// Asks where to save a file, starting in `folder`, which is called `name` until the person says otherwise.
+    PickSavePath { title: Option<str>, folder: Option<str>, name: str, extensions: Vec<str> }
+    /// Quit in the question `AskQuit` brought: running work is cancelled.
+    QuitAnyway
     AgentList
     AgentSend {
         agent: nz.agent.AgentId
@@ -628,7 +637,7 @@ namespace nz.app.api
     SaveName(Vec<str>)
     RenameName(Vec<str>)
     DeleteName(Vec<str>)
-    StickerCatalog(nz.app.awaited.StickerCatalog)
+    StickerCatalog(nz.mcp.stickers.StickerCatalog)
     StickerSearch(Vec<str>)
     StickerThumbs(Vec<Picture>)
     StickerAdd(nz.session.Snapshot)
@@ -745,6 +754,9 @@ namespace nz.app.api
     RestartToUpdate(bool)
     CanInstallUpdate(bool)
     FileDialogStart(Option<str>)
+    /// The files picked, none when the person closed the dialog.
+    PickFiles(Vec<str>)
+    PickSavePath(Option<str>)
     AgentList(Vec<nz.agent.AgentInfo>)
     AgentChats(Vec<nz.app.agent_panel.ChatSummary>)
     AgentChatOpen(nz.app.agent_panel.OpenedChat)
@@ -759,7 +771,7 @@ namespace nz.app.api
     ReelBounds(nz.model.ReelCandidate)
     StartFindReels(str)
     StartMakeReels(str)
-    ListPlugins(Vec<nz.app.awaited.Plugin>)
+    ListPlugins(Vec<nz.mcp.plugins.Plugin>)
     EffectIssues(Vec<nz.engine.plugin_effects.EffectIssue>)
     PreviewPlugin(nz.serde.Value)
     RunPlugin(nz.serde.Value)
@@ -808,7 +820,7 @@ namespace nz.app.api
 
 /// One variant per Tauri event; the three `*-transport` events share one, and so do the seven model questions.
 @derive(Eq) pub enum Event {
-    Transport { of: Source, transport: nz.app.awaited.Transport }
+    Transport { of: Source, transport: nz.preview.Transport }
     EngineError { of: Source, message: Option<str> }
     EffectsSkipped { names: Vec<str> }
     SoundFailed
@@ -818,7 +830,7 @@ namespace nz.app.api
     TranscriptsChanged
     AudioReady { asset_id: str }
     RunChanged { label: Option<str> }
-    RunSummary { run_id: str, changes: Vec<nz.session.summary.RunChange>, changed: Vec<str>, cut: bool }
+    RunSummary { run_id: str, changes: Vec<nz.session.summary.RunChange>, changed: bool, cut: bool }
     AgentTool { name: str }
     Agent { chat: str, event: nz.agent.AgentEvent }
     Team { chat: str, event: nz.app.team.TeamEvent }
@@ -837,6 +849,12 @@ namespace nz.app.api
     CloseWhileInstalling
     CloseSaveFailed { message: str }
     FileDialogHidden
+    /// Closing the window would cancel running work: `question` says which.
+    AskQuit { question: str }
+    /// Files the person opened with Nuzky from the Finder.
+    FilesOpened { paths: Vec<str> }
+    /// Two fingers pinch the trackpad at a point of the window; `by` of 0.1 spreads them by a tenth.
+    Pinched { x: f32, y: f32, by: f32 }
     Progress { of: str, id: str, progress: f32 }
     SoundPreviewEnded { id: str }
     VoiceoverAsking

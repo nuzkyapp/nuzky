@@ -1,0 +1,233 @@
+/// Cropping a picture and shaping its corners, for the inspector and the preview.
+namespace nz.ui.crop
+
+/// A crop in 64-bit shares of the picture, so that sums of its sides come out exact; `of` and `crop` go there and back.
+@derive(Copy, Eq, Show) pub struct Cut { pub left: f64 = 0.0, pub top: f64 = 0.0, pub right: f64 = 0.0, pub bottom: f64 = 0.0 }
+
+/// The whole picture.
+pub const WHOLE: Cut = Cut {}
+
+pub fn of(c: Option<nz.model.Crop>) -> Cut { if c is .Some(x) { Cut { left: wide(x.left), top: wide(x.top), right: wide(x.right), bottom: wide(x.bottom) } } else { WHOLE } }
+
+/// A 32-bit share without the noise of its last digits, which would keep a side a hair off the picture's edge.
+priv fn wide(v: f32) -> f64 { std.f64.round(v.to_f64() * 1.0e7) / 1.0e7 }
+
+pub fn Cut.crop(c: Cut) -> nz.model.Crop { nz.model.Crop { left: c.left.to_f32(), top: c.top.to_f32(), right: c.right.to_f32(), bottom: c.bottom.to_f32() } }
+
+pub fn Cut.width(c: Cut) -> f64 { 1.0 - c.left - c.right }
+pub fn Cut.height(c: Cut) -> f64 { 1.0 - c.top - c.bottom }
+
+/// The crop where the clip's box shows it; twice gives it back.
+pub fn Cut.flipped(c: Cut, flips: nz.model.Flips) -> Cut {
+    Cut {
+        left: if flips.horizontal { c.right } else { c.left }, right: if flips.horizontal { c.left } else { c.right }
+        top: if flips.vertical { c.bottom } else { c.top }, bottom: if flips.vertical { c.top } else { c.bottom }
+    }
+}
+
+/// How a picture's corners look: square, rounded by some share, or a circle, which needs a square crop.
+@derive(Copy, Eq, Show) pub enum Corners { Rectangle, Rounded, Circle }
+
+@derive(Copy, Eq, Show) pub enum Edge { Left, Right, Top, Bottom }
+
+pub const EDGES: [(Edge, str); 4] = [(.Left, "Left"), (.Right, "Right"), (.Top, "Top"), (.Bottom, "Bottom")]
+
+pub fn Cut.side(c: Cut, edge: Edge) -> f64 { match edge { .Left => c.left, .Right => c.right, .Top => c.top, .Bottom => c.bottom } }
+
+pub fn Cut.with_side(c: Cut, edge: Edge, v: f64) -> Cut {
+    match edge { .Left => Cut { left: v, ..c }, .Right => Cut { right: v, ..c }, .Top => Cut { top: v, ..c }, .Bottom => Cut { bottom: v, ..c } }
+}
+
+/// Every edge keeps at least this much of the picture between it and the opposite one.
+priv const MIN_VISIBLE: f64 = 0.05
+/// The corners of a new picture in picture, so Rounded brings that look back.
+priv const ROUNDED: f32 = 0.15
+
+pub fn corners_of(radius: f32) -> Corners { if radius <= 0.0 { .Rectangle } else if radius >= 1.0 { .Circle } else { .Rounded } }
+
+/// The crop cut further on its longer side, around its centre, so what is left is square.
+pub fn square_crop(c: Cut, asset: nz.model.Asset) -> Cut {
+    let (aw, ah) = (asset.width.to_f64(), asset.height.to_f64())
+    let (w, h) = (aw * c.width(), ah * c.height())
+    if w > h {
+        let cut = (w - h) / 2.0 / aw
+        return Cut { left: c.left + cut, right: c.right + cut, ..c }
+    }
+    let cut = (h - w) / 2.0 / ah
+    Cut { top: c.top + cut, bottom: c.bottom + cut, ..c }
+}
+
+priv fn side_of(v: f32) -> f64 { if v > 0.01 { 1.0 } else if v < -0.01 { -1.0 } else { 0.0 } }
+
+/// Circle needs a square: the crop cut further on its longer side, and the layer moved so its side nearer the canvas edge,
+/// as the layer is at `at`, stays where it was. A picture in picture in a corner stays in the corner; a centred layer stays
+/// centred.
+priv fn circle_crop(move t: nz.model.Transform, at: nz.model.Transform, asset: nz.model.Asset, canvas: nz.model.Canvas) -> nz.model.Transform {
+    let crop = of(t.crop)
+    let square = square_crop(crop, asset)
+    let (cw, ch, aw, ah) = (canvas.width.to_f64(), canvas.height.to_f64(), asset.width.to_f64(), asset.height.to_f64())
+    let fit = std.num.min<f64>(cw / aw, ch / ah)
+    let (w, h) = (aw * fit * t.scale.to_f64(), ah * fit * t.scale.to_f64())
+    let (sx, sy) = (side_of(at.x), side_of(at.y))
+    let dx = if sx > 0.0 { (square.right - crop.right) * w } else if sx < 0.0 { (crop.left - square.left) * w } else { 0.0 }
+    let dy = if sy > 0.0 { (square.bottom - crop.bottom) * h } else if sy < 0.0 { (crop.top - square.top) * h } else { 0.0 }
+    let r = t.rotation.to_f64() * std.f64.PI / 180.0
+    t.x = (t.x.to_f64() + (dx * std.f64.cos(r) - dy * std.f64.sin(r)) / cw).to_f32()
+    t.y = (t.y.to_f64() + (dx * std.f64.sin(r) + dy * std.f64.cos(r)) / ch).to_f32()
+    t.crop = .Some(square.crop())
+    t
+}
+
+/// The edits that give a picture these corners; a circle crops the longer side in the same step, in every keyframe, and goes
+/// to the side of the canvas the picture is nearer to at `time_us`. None for a clip without a picture.
+pub fn corner_edits(clip: nz.model.Clip, p: nz.model.Project, time_us: i64, corners: Corners) -> Option<Vec<nz.model.edit.EditCmd>> {
+    let .Media(m) = clip.content else { return .None }
+    let shape = nz.model.Shape { radius: match corners { .Circle => 1.0, .Rounded => ROUNDED, .Rectangle => 0.0 }, ..m.shape.clone() ?? nz.model.Shape {} }
+    let circle = corners is .Circle
+    let .Some(asset) = p.asset(m.asset_id) else { return .Some([nz.ui.changed.clip(clip.id, shape: .Some(shape))]) }
+    if !circle { return .Some([nz.ui.changed.clip(clip.id, shape: .Some(shape))]) }
+    let at = nz.ui.keyframes.transform_at_playhead(clip, time_us)
+    let flips = clip.flips()
+    .Some(nz.ui.keyframes.transform_edits(clip, .Some(shape), { move t => circle_crop((move t).flipped(flips), at, asset, p.canvas).flipped(flips) }))
+}
+
+/// Sets one edge, keeping a strip of the picture between it and the opposite edge.
+pub fn with_edge(c: Cut, edge: Edge, value: f64) -> Cut {
+    let opposite = match edge { .Left => c.right, .Right => c.left, .Top => c.bottom, .Bottom => c.top }
+    c.with_side(edge, std.num.max<f64>(0.0, std.num.min<f64>(1.0 - MIN_VISIBLE - opposite, value)))
+}
+
+pub fn Cut.cuts(c: Cut) -> bool { c.left > 0.0 || c.right > 0.0 || c.top > 0.0 || c.bottom > 0.0 }
+
+/// Whether a crop cuts anything of the clip, in its own transform when it has no keyframes or in one of them.
+pub fn is_cropped(clip: nz.model.Clip) -> bool {
+    if clip.keyframes.is_empty() { return of(nz.ui.keyframes.own_transform(clip).crop).cuts() }
+    for k in clip.keyframes { if of(k.transform.crop).cuts() { return true } }
+    false
+}
+
+/// The edits that show the whole picture again, in every keyframe too, with `shape` as its edge when given.
+pub fn uncrop_edits(clip: nz.model.Clip, move shape: Option<nz.model.Shape>) -> Vec<nz.model.edit.EditCmd> { nz.ui.keyframes.transform_edits(clip, move shape, { move t => t.crop = .None; t }) }
+
+/// The shape a crop chosen in the preview keeps: any, the whole picture's, or width to height.
+@derive(Copy, Eq, Show) pub enum Ratio { Free, Original, Tall, Wide, Square, Portrait }
+
+/// Each with its label, which is also its key, and what it is for.
+pub const RATIOS: [(Ratio, str, str); 6] = [
+    (.Free, "Free", "Any shape; hold Shift while dragging to keep the one it has"),
+    (.Original, "Original", "The shape of the whole picture"),
+    (.Tall, "9:16", "Vertical, as Reels and TikTok"),
+    (.Wide, "16:9", "Wide, as YouTube"),
+    (.Square, "1:1", "Square"),
+    (.Portrait, "4:5", "Vertical, as an Instagram post"),
+]
+
+priv fn Ratio.sides(r: Ratio) -> (f64, f64) { match r { .Tall => (9.0, 16.0), .Wide => (16.0, 9.0), .Portrait => (4.0, 5.0), _ => (1.0, 1.0) } }
+
+/// Quarter turns clockwise nearest to a rotation in degrees, 0 to 3.
+pub fn turns_of(rotation: f32) -> u8 { std.i64.rem_floor(nz.ui.time.round(rotation.to_f64() / 90.0), 4).to_u8() }
+
+/// The picture's width and height once turned by quarter turns.
+pub fn turned_size(asset: nz.model.Asset, turns: u8) -> (f64, f64) {
+    let (w, h) = (asset.width.to_f64(), asset.height.to_f64())
+    if turns % 2 == 1 { (h, w) } else { (w, h) }
+}
+
+priv fn Cut.turned(c: Cut, turns: u8) -> Cut {
+    let out = c
+    for _ in 0..turns { out = Cut { left: out.bottom, top: out.left, right: out.top, bottom: out.right } }
+    out
+}
+
+/// The crop on the sides where the flipped and turned picture shows it.
+pub fn seen(c: Cut, flips: nz.model.Flips, turns: u8) -> Cut { c.flipped(flips).turned(turns) }
+
+/// The crop of the picture as recorded from the one seen; undoes `seen`.
+pub fn recorded(c: Cut, flips: nz.model.Flips, turns: u8) -> Cut { c.turned((4 - turns) % 4).flipped(flips) }
+
+/// A crop's width over its height, both as shares of the turned picture, that gives it the ratio; None for any.
+pub fn share_ratio(ratio: Ratio, asset: nz.model.Asset, turns: u8) -> Option<f64> {
+    if ratio is .Free { return .None }
+    if ratio is .Original { return .Some(1.0) }
+    let (w, h) = turned_size(asset, turns)
+    let (across, down) = ratio.sides()
+    .Some(across / down * h / w)
+}
+
+/// The ratio the crop has within half a percent; Free for any other and for the whole picture.
+pub fn ratio_of(c: Cut, asset: nz.model.Asset, turns: u8) -> Ratio {
+    if !c.cuts() { return .Free }
+    let share = c.width() / c.height()
+    for (r, _, _) in RATIOS { if share_ratio(r, asset, turns) is .Some(s) { if std.f64.abs(share / s - 1.0) < 0.005 { return r } } }
+    .Free
+}
+
+priv fn clamp(v: f64, low: f64, high: f64) -> f64 { std.num.max<f64>(low, std.num.min<f64>(high, v)) }
+
+/// Without the noise of adding shares up, which would leave a hair cut off a side at the picture's edge.
+priv fn tidy(v: f64) -> f64 { std.num.max<f64>(0.0, nz.ui.time.round(v * 1.0e7).to_f64() / 1.0e7) }
+
+priv fn boxed(left: f64, top: f64, w: f64, h: f64) -> Cut { Cut { left: tidy(left), top: tidy(top), right: tidy(1.0 - left - w), bottom: tidy(1.0 - top - h) } }
+
+pub fn Cut.middle(c: Cut) -> (f64, f64) { ((1.0 + c.left - c.right) / 2.0, (1.0 + c.top - c.bottom) / 2.0) }
+
+/// A crop of this size about a middle, moved inside the picture.
+priv fn around(middle: (f64, f64), w: f64, h: f64) -> Cut { boxed(clamp(middle.0 - w / 2.0, 0.0, 1.0 - w), clamp(middle.1 - h / 2.0, 0.0, 1.0 - h), w, h) }
+
+/// The largest crop whose width is `share` of its height, as near the middle of `c` as it fits.
+pub fn ratio_crop(c: Cut, share: f64) -> Cut {
+    let w = std.num.min<f64>(1.0, share)
+    around(c.middle(), w, w / share)
+}
+
+/// The crop made `factor` as large about its middle, keeping its shape.
+pub fn resize_crop(c: Cut, factor: f64) -> Cut {
+    let (w, h) = (c.width(), c.height())
+    let most = std.num.min<f64>(1.0 / w, 1.0 / h)
+    let f = clamp(factor, std.num.min<f64>(1.0, std.num.max<f64>(MIN_VISIBLE / w, MIN_VISIBLE / h)), most)
+    around(c.middle(), w * f, h * f)
+}
+
+/// What of a crop is dragged: -1 its left or top side, 1 its right or bottom one, 0 neither; (0, 0) moves it whole.
+@derive(Copy, Eq, Show) pub struct Grip { pub x: i8, pub y: i8 }
+
+/// The crop with `grip` dragged by `by`, in shares of the picture. The sides across from the grip stay put, and with `share`,
+/// its width over its height, it keeps that shape. A moved crop settles in the middle within `snap`.
+pub fn drag_crop(c: Cut, grip: Grip, by: (f64, f64), snap: (f64, f64), share: Option<f64>) -> Cut {
+    let (w0, h0) = (c.width(), c.height())
+    let (cx, cy) = c.middle()
+    if grip.x == 0 && grip.y == 0 {
+        let (tx, ty) = (cx + by.0, cy + by.1)
+        return around((if std.f64.abs(tx - 0.5) < snap.0 { 0.5 } else { tx }, if std.f64.abs(ty - 0.5) < snap.1 { 0.5 } else { ty }), w0, h0)
+    }
+    let room_x = if grip.x > 0 { 1.0 - c.left } else if grip.x < 0 { 1.0 - c.right } else { 1.0 }
+    let room_y = if grip.y > 0 { 1.0 - c.top } else if grip.y < 0 { 1.0 - c.bottom } else { 1.0 }
+    let (w, h) = (w0 + grip.x.to_f64() * by.0, h0 + grip.y.to_f64() * by.1)
+    if share is .Some(s) {
+        let most = std.num.min<f64>(room_x, room_y * s)
+        let wanted = if grip.x != 0 && grip.y != 0 { (w + h * s) / 2.0 } else if grip.x != 0 { w } else { h * s }
+        w = clamp(wanted, std.num.min<f64>(most, std.num.max<f64>(MIN_VISIBLE, MIN_VISIBLE * s)), most)
+        h = w / s
+    } else {
+        w = clamp(w, std.num.min<f64>(MIN_VISIBLE, room_x), room_x)
+        h = clamp(h, std.num.min<f64>(MIN_VISIBLE, room_y), room_y)
+    }
+    let left = if grip.x > 0 { c.left } else if grip.x < 0 { 1.0 - c.right - w } else { clamp(cx - w / 2.0, 0.0, 1.0 - w) }
+    let top = if grip.y > 0 { c.top } else if grip.y < 0 { 1.0 - c.bottom - h } else { clamp(cy - h / 2.0, 0.0, 1.0 - h) }
+    boxed(left, top, w, h)
+}
+
+pub fn same_crop(a: Cut, b: Cut) -> bool {
+    for (edge, _) in EDGES { if std.f64.abs(a.side(edge) - b.side(edge)) >= 1.0e-6 { return false } }
+    true
+}
+
+/// The edits that give a picture this crop: in every keyframe while they all have the same one, so a zoom or a move goes on
+/// inside it, and only at `time_us` when the crop itself changes between them.
+pub fn crop_edits(clip: nz.model.Clip, p: nz.model.Project, time_us: i64, chosen: Cut) -> Vec<nz.model.edit.EditCmd> {
+    let crop: Option<nz.model.Crop> = if chosen.cuts() { .Some(chosen.crop()) } else { .None }
+    let moves = false
+    for k in clip.keyframes { if !same_crop(of(k.transform.crop), of(clip.keyframes[0].transform.crop)) { moves = true } }
+    if moves { return [nz.ui.project.transform_edit(clip, p, time_us, { move t => t.crop = crop; t })] }
+    nz.ui.keyframes.transform_edits(clip, .None, { move t => t.crop = crop; t })
+}

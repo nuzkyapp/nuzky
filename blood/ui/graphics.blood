@@ -1,0 +1,144 @@
+/// What a motion graphic's scene says about itself: its name, the inputs a person can change and what it needs.
+namespace nz.ui.graphics
+
+/// The name the scene gives itself, on the timeline and in the inspector.
+pub fn name(scene: nz.serde.Value) -> str {
+    let .Some(said) = scene.text("name") else { return "Graphic" }
+    if said.trim() == "" { "Graphic" } else { said.to_owned() }
+}
+
+/// The newest scenes this Nuzky draws.
+const API: f64 = 3.0
+
+pub enum Given { Text { value: str }, Number { value: f64, decimals: u64 } }
+/// An input of a scene and what it holds: the clip's own value for it, else what the scene says.
+pub struct Input { pub name: str, pub given: Given }
+
+fn is_node(v: nz.serde.Value) -> bool { v.as_object() is .Some(_) }
+
+fn walk(node: nz.serde.Value, mut out: Vec<nz.serde.Value>) {
+    if !is_node(node) { return }
+    out.push(node.clone())
+    if node.get("children") is .Some(c) { if c.as_list() is .Some(all) { for child in all { walk(child, mut out) } } }
+}
+
+fn objects(scene: nz.serde.Value) -> Vec<nz.serde.Value> {
+    let out: Vec<nz.serde.Value> = []
+    if scene.get("three") is .Some(three) { if three.get("objects") is .Some(all) { if all.as_list() is .Some(list) { for o in list { walk(o, mut out) } } } }
+    out
+}
+
+fn shown_text(node: nz.serde.Value) -> str {
+    if node.get("spans") is .Some(spans) {
+        if spans.as_list() is .Some(all) {
+            let out = ""
+            for s in all { if s.as_str() is .Some(t) { out.push(t) } else if s.text("text") is .Some(t) { out.push(t) } }
+            return out
+        }
+    }
+    (node.text("text") ?? "").to_owned()
+}
+
+fn read(text: str) -> f64 { if text.trim() == "" { 0.0 } else { std.num.parse_f64(text.trim()) catch { std.Malformed { .. } => std.f64.NAN } } }
+
+fn final_number(node: nz.serde.Value) -> f64 {
+    let .Some(v) = node.get("value") else { return 0.0 }
+    if v.as_f64() is .Some(n) { return n }
+    if v.as_str() is .Some(t) { return read(t) }
+    if v.as_list() is .Some(all) { if all.len() > 0 { if all[all.len() - 1].get("value") is .Some(last) { return last.as_f64() ?? 0.0 } } }
+    0.0
+}
+
+fn places(node: nz.serde.Value, key: str, most: f64, other: f64) -> u64 {
+    let given: Option<f64> = if node.get(key) is .Some(d) { d.as_f64() } else { .None }
+    std.f64.min(most, std.f64.max(0.0, given ?? other)).to_u64()
+}
+
+/// The inputs of a graphic a person can change, in the order their nodes appear: a text node's takes a text, a number
+/// node's a number, a 3D text with a value a number. None for a scene of a newer Nuzky or one whose inputs cannot be read.
+pub fn inputs(c: nz.model.GraphicClip) -> Vec<Input> {
+    let scene: view nz.serde.Value = c.scene
+    if !is_node(scene) { return [] }
+    if scene.get("api") is .Some(api) { if !api.is_null() { let .Some(n) = api.as_f64() else { return [] }; if n > API { return [] } } }
+    if scene.get("fields") is .Some(fields) { if is_node(fields) { return field_inputs(fields, c.values) } }
+    let .Some(named) = scene.get("inputs") else { return [] }
+    let .Some(all) = named.as_object() else { return [] }
+    let nodes = objects(scene)
+    let flat = nodes.len()
+    if scene.get("root") is .Some(root) { walk(root, mut nodes) }
+    let found: Vec<(u64, Input)> = []
+    for k in 0..all.keys.len() {
+        let name = all.keys[k].clone()
+        let .Some(id) = all.values[k].as_str() else { return [] }
+        let at: Option<u64> = .None
+        for i in 0..nodes.len() { if at is .None && nodes[i].text("id") is .Some(own) { if own == id { at = .Some(i) } } }
+        let .Some(i) = at else { continue }
+        let node: view nz.serde.Value = nodes[i]
+        let kind = (node.text("type") ?? "").to_owned()
+        let valued = node.get("value") is .Some(v) && !v.is_null()
+        let counts = kind == "number" || i < flat && kind == "text" && valued
+        let own = c.values.get(name)
+        if kind == "text" && !counts {
+            let value = if own is .Some(.Text(t)) { t.clone() } else { shown_text(node) }
+            found.push((i, Input { name, given: .Text { value } }))
+        } else if counts {
+            let said = final_number(node)
+            if !std.f64.is_finite(said) { continue }
+            let value = if own is .Some(.Number(n)) { n } else { said }
+            found.push((i, Input { name, given: .Number { value, decimals: places(node, "decimals", 6.0, 0.0) } }))
+        }
+    }
+    found.sort_by { (a: (u64, Input), b: (u64, Input)) -> Ordering => a.0.cmp(b.0) }
+    let out: Vec<Input> = []
+    for (_, input) in move found { out.push(move input) }
+    out
+}
+
+/// The words and numbers of colour fields, named by their beat and cell as the engine reads them.
+fn field_inputs(fields: nz.serde.Value, values: nz.serde.Sorted<nz.model.GraphicValue>) -> Vec<Input> {
+    let out: Vec<Input> = []
+    let .Some(beats) = fields.get("beats") else { return out }
+    let .Some(all) = beats.as_list() else { return out }
+    let at: u64 = 0
+    for beat in all {
+        if !is_node(beat) { continue }
+        at += 1
+        words_of(beat, "title", "title $at", values, mut out)
+        words_of(beat, "note", "note $at", values, mut out)
+        let .Some(cells) = beat.get("cells") else { continue }
+        let .Some(list) = cells.as_list() else { continue }
+        let k: u64 = 0
+        for cell in list {
+            if !is_node(cell) { continue }
+            k += 1
+            let name = "number $at.$k"
+            if cell.get("value") is .Some(v) {
+                if v.as_f64() is .Some(said) {
+                    let shown = nz.ui.numbers.short(said, 12)
+                    let dot = shown.find(".") catch { std.NotFound { .. } => shown.len() }
+                    let own = if values.get(name) is .Some(.Number(n)) { n } else { said }
+                    out.push(Input { name, given: .Number { value: own, decimals: places(cell, "decimals", 3.0, if dot < shown.len() { (shown.len() - dot - 1).to_f64() } else { 0.0 }) } })
+                }
+            }
+            words_of(cell, "text", "text $at.$k", values, mut out)
+        }
+    }
+    out
+}
+
+fn words_of(node: nz.serde.Value, key: str, name: str, values: nz.serde.Sorted<nz.model.GraphicValue>, mut out: Vec<Input>) {
+    let .Some(said) = node.text(key) else { return }
+    let value = if values.get(name) is .Some(.Text(t)) { t.clone() } else { said.to_owned() }
+    out.push(Input { name: name.clone(), given: .Text { value } })
+}
+
+/// Whether the graphic is the whole frame, with nothing to move: colour fields, of which the video is one.
+pub fn fills_frame(scene: nz.serde.Value) -> bool { scene.get("fields") is .Some(f) && is_node(f) }
+
+/// The models that find the speaker for the graphic: with what they hold in a 3D scene ("person"), their outline before
+/// colour fields ("background"), None otherwise.
+pub fn person_models(scene: nz.serde.Value) -> Option<str> {
+    if fills_frame(scene) { return .Some("background") }
+    for n in objects(scene) { if n.text("type") is .Some(t) { if t == "person" { return .Some("person") } } }
+    .None
+}

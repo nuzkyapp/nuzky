@@ -1,0 +1,56 @@
+/// What a person reads after files were added or found again.
+namespace nz.ui.import_text
+
+priv fn cut_after(text: str, marks: [str]) -> str {
+    let from: u64 = 0
+    for m in marks { let at = text.rfind(m) catch { std.NotFound { .. } => continue }; from = std.num.max<u64>(from, at + m.len()) }
+    "${text[from..text.len()]}"
+}
+
+/// The last part of a path, however its folders are written.
+pub fn file_name(path: str) -> str { let name = cut_after(path, ["/", "\\"]); if name == "" { path.clone() } else { name } }
+
+/// The reason is what follows the path, so a file name such as "has no video.mp4" cannot match.
+priv fn reason(f: nz.app.api.ImportFailure) -> str {
+    let at = f.error.rfind(f.path) catch { std.NotFound { .. } => return no_colon(f.error) }
+    no_colon("${f.error[at + f.path.len()..f.error.len()]}")
+}
+
+priv fn no_colon(text: str) -> str { if text.starts_with(":") { std.text.trim_start("${text[1..text.len()]}") } else { text.clone() } }
+
+/// One short line for the files that failed: the name only, never the full path or FFmpeg's wording. The engine's error ends
+/// with the reason, after "Cannot open <path>: ".
+pub fn import_failures(failed: Vec<nz.app.api.ImportFailure>) -> str {
+    let bad: Vec<str> = []
+    let other: Vec<str> = []
+    for f in failed {
+        let why = reason(f)
+        if why.contains("Invalid data found") || why.contains("has no video or audio") { bad.push(file_name(f.path)) }
+        else { other.push("Could not import ${file_name(f.path)}: ${cut_after(why, [": "])}") }
+    }
+    let out: Vec<str> = []
+    if bad.len() == 1 { out.push("${bad[0]} is not a video, audio or image file") }
+    else if bad.len() > 1 { out.push("${std.text.join(bad, ", ")} are not video, audio or image files") }
+    out.append_move(move other)
+    std.text.join(out, ". ")
+}
+
+/// Which videos were added without their sound, a sentence for each reason.
+pub fn without_sound(silent: Vec<nz.app.api.ImportFailure>) -> Vec<str> {
+    let reasons: Vec<str> = []
+    for f in silent { if !reasons.contains(f.error) { reasons.push(f.error.clone()) } }
+    let out: Vec<str> = []
+    for why in reasons {
+        let names: Vec<str> = []
+        for f in silent { if f.error == why { names.push(file_name(f.path)) } }
+        out.push("${std.text.join(names, ", ")} ${if names.len() == 1 { "is" } else { "are" }} added without sound. $why.")
+    }
+    out
+}
+
+/// What a relink found: the picked file, `more` lost ones beside it, and how many are `left`.
+pub fn relinked_text(name: str, more: u64, left: u64) -> str {
+    let found = if more > 0 { " and found $more more missing ${if more == 1 { "file" } else { "files" }} there" } else { "" }
+    let still = if left > 0 { " $left ${if left == 1 { "file is" } else { "files are" }} still missing." } else { "" }
+    "Relinked $name$found.$still"
+}

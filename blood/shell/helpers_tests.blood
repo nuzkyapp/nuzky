@@ -1,0 +1,65 @@
+/// What the tests of the package share.
+namespace nz.shell
+
+/// A folder of this test's own: each test runs in a process of its own.
+fn own_folder() -> str needs { std.sys.Process } { "/private/tmp/nz-shell-${std.sys.Process.pid()}" }
+
+/// Nuzky's data, sockets and agents away from the user's, and nothing else of the environment.
+layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
+    fn var(name: str) -> Option<str> {
+        let own = own_folder()
+        match name {
+            "NUZKY_DATA_DIR" => .Some("$own/data")
+            "TMPDIR" => .Some("$own/tmp")
+            "XDG_RUNTIME_DIR" => .Some("$own/run")
+            "NUZKY_MODEL_URL" => .Some("http://127.0.0.1:9")
+            "PATH" => .Some("/usr/bin:/bin")
+            _ => .None
+        }
+    }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+/// The layers a test provides besides those with memory.
+bundle Bench = {
+    std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio, std.sys.Threads.Live,
+    std.sys.SystemEnv, std.os.Libc, nz.sys.Sys, nz.sys.Http.Live, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.sys.Keychain.Live, nz.session.RandomIds,
+    nz.session.Migrations.Own, std.Log.Null, nz.mcp.style.Creator.Own, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native,
+    nz.analysis.native.Speech, std.tasks.PoolTasks, nz.mcp.Native, nz.app.Native, Native, Vars.Apart,
+}
+
+fn make_folder() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let own = own_folder()
+    let _ = try std.sys.Fs.remove_tree(own)
+    std.sys.Fs.make_dir_all("$own/tmp")?
+    std.sys.Fs.create_dir_mode("$own/run", 0o700)?
+    own
+}
+
+fn remove_folder() needs { std.sys.Fs, std.sys.Process } { let _ = try std.sys.Fs.remove_tree(own_folder()) }
+
+fn agent_memory() -> std.sync.Shared<std.sync.Mutex<nz.agent.Memory>> { std.sync.Shared.new_mutex(nz.agent.Memory.new()) }
+fn plain_fonts() -> nz.mcp.fonts.Fonts needs { nz.text.Type } { nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled()) }
+
+fn why_of<T: ?Discard>(result: Result<T, nz.model.Error>) -> str { if result is .Err(why) { why.full() } else { "" } }
+
+/// What opens projects in a test.
+fn opening(own: str) -> Opening needs { std.sys.Threads, std.Log, Native, nz.engine.Kept } {
+    let (awake, keeper) = Awake.start()
+    if move keeper is .Some(t) { nz.engine.leave(move t) }
+    Opening { closing: std.sync.Shared.new_mutex(std.Vec.new_linear<Closing>()), access: std.sync.Shared.new_atomic(false), awake: move awake, cache: "$own/cache" }
+}
+
+fn end_opening(move o: Opening) needs { nz.engine.Kept } {
+    let Opening { closing, access, awake, .. } = move o
+    release_closing(move closing)
+    std.sync.Shared.release_atomic(move access)
+    Awake.release(move awake)
+}
+
+/// Lets go of a project as opening another one does, and waits for it.
+fn end_project(o: Opening, move opened: Opened) needs { nz.mcp.Host } {
+    let Opened { project, held, events } = move opened
+    let_go(o.closing, move project, move held, .None)
+    std.sync.Channel.release(move events)
+}

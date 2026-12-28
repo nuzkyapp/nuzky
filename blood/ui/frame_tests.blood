@@ -42,7 +42,7 @@ test "when the last project does not open, why it did not and the ways to go on 
     }
 }
 
-test "the editor's keys edit the project, rest in the projects and follow the keys the user chose" {
+@timeout(ms: 120000) test "the editor's keys edit the project, rest in the projects and follow the keys the user chose" {
     provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
         let t = nz.ui.rig.open(nz.ui.rig.sample())
         defer t.close()

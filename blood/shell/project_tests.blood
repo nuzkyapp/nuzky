@@ -1,0 +1,164 @@
+namespace nz.shell
+
+/// Why the project cannot be let go of; empty when it can.
+priv fn refusal(mut current: Opened, o: Opening) -> str needs { nz.mcp.Host } {
+    match move try prepare_switch(mut current.project, mut current.held, o.access) {
+        .Ok(agents) => {
+            if move agents is .Some(t) { std.sys.Thread.join(move t) }
+            ""
+        }
+        .Err(why) => why.full()
+    }
+}
+
+/// Lets go of a project as opening the next one does; why it could not.
+priv fn switch_away(o: Opening, move current: Opened) -> str needs { nz.mcp.Host } {
+    let ready = try prepare_switch(mut current.project, mut current.held, o.access)
+    let Opened { project, held, events } = move current
+    std.sync.Channel.release(move events)
+    match move ready {
+        .Ok(agents) => {
+            let_go(o.closing, move project, move held, move agents)
+            ""
+        }
+        .Err(why) => {
+            let_go(o.closing, move project, move held, .None)
+            why.full()
+        }
+    }
+}
+
+@timeout(ms: 60000)
+test "a refused switch keeps the agents after a failed save" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let path = "$own/project.nuzky"
+        nz.session.store.create(path, nz.model.Project.new("still open"))?
+        let current = o.open(path, false)?
+        defer end_project(o, move current)
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.create_dir(path)?
+        std.test.assert_msg(refusal(mut current, o).contains("SAVE_FAILED"), "the switch was not refused")
+        assert current.held.listener is .Some(_)
+        let found = nz.mcp.ipc.Remote.connect(path, false, false)?
+        let .Some(remote) = move found else { fail failed("no agent attaches") }
+        let answer = try remote.call("get_state", nz.serde.Value.new_object())
+        nz.mcp.ipc.Remote.release(move remote)
+        let said = answer?
+        assert !said.is_error
+        assert said.structured is .Some(state) && state.text("name") is .Some(name) && name == "still open"
+        std.sys.Fs.remove(path)?
+        current.project.host.session.disconnect()?
+    } }
+}
+
+@timeout(ms: 60000)
+test "a project whose agents' endpoint is taken still opens" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let path = "$own/project.nuzky"
+        nz.session.store.create(path, nz.model.Project.new("no bridge"))?
+        let socket = nz.mcp.ipc.socket_path(path)?
+        let folder = std.path.parent(socket) ?? own
+        if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 0o700)? }
+        std.sys.Fs.create_dir(socket)?
+        let current = o.open(path, false)?
+        defer end_project(o, move current)
+        std.sys.Fs.remove(socket)?
+        assert current.held.listener is .None
+        let snap = snapshot(current.project, [])?
+        assert snap.project.name == "no bridge"
+        assert snap.agent_bridge_error is .Some(why) && why.starts_with("IPC_UNAVAILABLE")
+        let _ = current.project.host.session.edit([.RenameProject { name: "edited" }], .None, nz.session.Expect {})?
+    } }
+}
+
+@timeout(ms: 60000)
+test "a busy recent project opens the next one with a notice" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let dir = "$own/projects"
+        nz.session.store.create("$dir/older.nuzky", nz.model.Project.new("Older"))?
+        std.sys.Clock.sleep(std.time.millis(20))
+        nz.session.store.create("$dir/newer.nuzky", nz.model.Project.new("Newer"))?
+        let agent = nz.session.ProjectSession.open("$dir/newer.nuzky", .Write, .None)?
+        defer nz.session.ProjectSession.release(move agent)
+        let (opened, notice) = open_recent(o, nz.session.store.recent_in(dir))
+        let .Some(current) = move opened else { fail failed("nothing opened") }
+        defer end_project(o, move current)
+        assert snapshot(current.project, [])?.project.name == "Older"
+        std.test.assert_eq("notice", notice ?? "", "“Newer” is open in another Nuzky window or an AI agent is editing it, so “Older” opened instead. Close it there, then open it from Projects.")
+        let (none, again) = open_recent(o, nz.session.store.recent_in(dir))
+        assert none is .None && again is .Some(_)
+        if move none is .Some(extra) { end_project(o, move extra) }
+        std.test.assert_eq("no new project is made while projects are busy", nz.session.store.list_in(dir).len(), 2)
+    } }
+}
+
+priv struct Slow { ticket: nz.session.jobs.Ticket, go: std.sync.Receiver<()> }
+
+priv fn start_slow(host: nz.session.host.Host, go: std.sync.Channel<()>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (ticket, _) = host.reserve("client", .None, "test", host.session.stamp())?
+    match move std.sys.Thread.spawn(Slow { ticket: move ticket, go: go.with_receiver({ r => r.share() }) }, .{}, { move s => slow(move s) }) {
+        .Ok(thread) => host.jobs.adopt(move thread)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; slow(move arg) }
+    }
+}
+
+priv fn slow(move s: Slow) needs { std.sys.Clock, std.Log } {
+    let Slow { ticket, go } = move s
+    let _ = try ticket.begin()
+    let _ = go.recv_timeout(5_000_000_000)
+    std.sync.Receiver.release(move go)
+    nz.session.jobs.Ticket.finish(move ticket, .Ok(nz.serde.Value.new_object()))
+}
+
+@timeout(ms: 60000)
+test "switching with a slow job answers at once and keeps the project's lock until it ends" {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let o = opening(own)
+        defer end_opening(move o)
+        let (old, next) = ("$own/old.nuzky", "$own/next.nuzky")
+        nz.session.store.create(old, nz.model.Project.new("old"))?
+        nz.session.store.create(next, nz.model.Project.new("next"))?
+        let after = o.open(next, false)?
+        defer end_project(o, move after)
+        let go = std.sync.Channel.new<()>(1)
+        defer std.sync.Channel.release(move go)
+        let current = o.open(old, false)?
+        let started = why_of(try start_slow(current.project.host, go))
+        let began = std.sys.Clock.now()
+        let refused = switch_away(o, move current)
+        let took = std.sys.Clock.now() - began
+        std.test.assert_eq("started", "$started$refused", "")
+        let locked = why_of(try closed_again(old))
+        let reopened = try o.open(old, false)
+        let said = why_of(reopened)
+        if move reopened is .Ok(extra) { end_project(o, move extra) }
+        let _ = go.send(())
+        assert said.starts_with("Nuzky is still finishing background work")
+        assert took < 300_000_000
+        assert locked != ""
+        let until = std.sys.Clock.now() + 3_000_000_000
+        while (try closed_again(old)) is .Err(_) {
+            assert std.sys.Clock.now() < until
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+    } }
+}
+
+/// Opens the project to edit and closes it.
+priv fn closed_again(path: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.session.ProjectSession.release(move nz.session.ProjectSession.open(path, .Write, .None)?)
+}

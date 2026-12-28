@@ -1,0 +1,19 @@
+/// Measures how fast the preview draws and plays a phone clip under what people put on it, on this GPU and on one made as
+/// slow as a common laptop's: `nz.preview_stacks.main [name...]`, from the repository's root. The sound is muted.
+Package {
+    name: "nz.preview_stacks"
+    entry: "nz.preview_stacks.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.foreign", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.graphics", allow_ffi: true },
+        Dep { name: "nz.model" },
+        Dep { name: "nz.preview", allow_ffi: true },
+        Dep { name: "nz.serde" },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
+    ]
+}
