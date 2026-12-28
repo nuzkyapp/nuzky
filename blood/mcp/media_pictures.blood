@@ -125,7 +125,7 @@ priv fn apart(a: [u8; 3], b: [u8; 3]) -> u32 {
 }
 
 /// Alike colours: the most common exact one, how many pixels all of them have and how many on the image's border.
-priv struct Group { rgb: [u8; 3], count: u32, on_edge: u32 }
+@derive(Copy) priv struct Group { rgb: [u8; 3], count: u32, on_edge: u32 }
 
 /// The share of pixels that show (at least half as opaque as the image's most opaque one, so a faint watermark still has colours)
 /// and up to six groups of alike colours among them, largest first. Each group is named by its most common exact colour, so a flat
@@ -192,13 +192,4 @@ priv fn packed(rgb: [u8; 3]) -> u32 { rgb[0].to_u32() << 16 | rgb[1].to_u32() <<
 
 priv fn parted(key: u32) -> [u8; 3] { [(key >> 16).to_u8(), (key >> 8 & 255).to_u8(), (key & 255).to_u8()] }
 
-priv const DIGITS: str = "0123456789abcdef"
-
-priv fn hex(rgb: [u8; 3]) -> str {
-    let out = "#"
-    for v in rgb {
-        out.push_byte(DIGITS.byte((v >> 4).to_u64()))
-        out.push_byte(DIGITS.byte((v & 15).to_u64()))
-    }
-    out
-}
+priv fn hex(rgb: [u8; 3]) -> str { "#${std.text.fmt_hex_u64(packed(rgb).to_u64(), 6)}" }

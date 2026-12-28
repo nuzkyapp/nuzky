@@ -4,11 +4,11 @@ namespace nz.mcp.read_aloud
 /// What keeping speech takes.
 pub bundle Keeping = { nz.vision.Host, nz.model.edit.Ids }
 
-/// Keeps what was `made` from `text` as a file of the project's own beside the recorded voiceovers, and stores when its words are
+/// Keeps what was `made` from the text `asked` as a file of the project's own beside the recorded voiceovers, and stores when its words are
 /// said, so captions and the transcript have them without recognising anything.
-pub fn keep(made: Made, text: str, voice: nz.vision.speak.Voice, transcripts: nz.session.transcripts.TranscriptStore) -> nz.model.Asset
+pub fn keep(made: Made, asked: str, voice: nz.vision.speak.Voice, transcripts: nz.session.transcripts.TranscriptStore) -> nz.model.Asset
     needs { Keeping } fails { nz.model.Error } {
-    let text = check_text(text, voice)?
+    let text = check_text(asked, voice)?
     let folder = nz.mcp.join(nz.session.store.data_dir(), "recordings")
     std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e).context("Creating $folder") }
     let path = nz.mcp.join(folder, "voiceover-${nz.model.edit.Ids.new_id()}.wav")

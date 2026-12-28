@@ -29,8 +29,8 @@ enum Work {
     FaceModels
 }
 
-priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
-    match w {
+priv fn Work.run(todo: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    match todo {
         .Track(w) => nz.mcp.tools.track_object.work(at, w, cancel)?
         .Follow(w) => nz.mcp.tools.follow_object.work(at, w, cancel)?
         .Reframe(w) => nz.mcp.tools.reframe.work(at, w, cancel)?
@@ -105,11 +105,11 @@ priv linear struct Apart {
 }
 
 /// Starts the work as a job and answers it as `job` shows it.
-fn start(host: nz.session.host.Host, held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, order: Order, move work: Work) -> nz.serde.Value
+fn start(host: nz.session.host.Host, refusals: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, order: Order, move work: Work) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let (ticket, job) = host.reserve(order.owner, order.run, order.kind, order.stamp)?
     let apart = Apart {
-        ticket: move ticket, session: host.session.share(), transcripts: host.transcripts.share(), held: held.share(), memories: nz.mcp.Memories.take(),
+        ticket: move ticket, session: host.session.share(), transcripts: host.transcripts.share(), held: refusals.share(), memories: nz.mcp.Memories.take(),
         cache: host.cache_dir.clone(), dir: order.dir.clone(), work,
     }
     match move std.sys.Thread.spawn(move apart, .{ name: .Some("nuzky-${order.kind}") }, { move a => run(move a) }) {

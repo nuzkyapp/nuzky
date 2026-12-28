@@ -135,7 +135,7 @@ priv fn is_hidden(sample: Sample) -> bool {
 }
 
 /// A face seen: its place among those of its picture by size, its edges on the canvas and how far it turns away.
-priv struct Seen { place: u64, edges: [f32; 4], yaw: Option<f32> }
+@derive(Copy) priv struct Seen { place: u64, edges: [f32; 4], yaw: Option<f32> }
 
 priv fn edges(all: Vec<Seen>, side: u64) -> f32 { median(all.map({ f => f.edges[side] })) }
 
@@ -248,7 +248,7 @@ priv fn smile(known: Known, sample: Sample) -> Option<f32> {
 }
 
 /// A hand reaching out: from which sample to which, where on the canvas and over how many cells.
-priv struct Reach { from: u64, to: u64, at: [f32; 2], cells: u64 }
+@derive(Copy) priv struct Reach { from: u64, to: u64, at: [f32; 2], cells: u64 }
 
 /// When and where a hand reaches out of where the people of a held view usually are: from, to and the place in per cent.
 fn reaches(project: nz.model.Project, known: Known, samples: Vec<Sample>, setup: Setup) -> Vec<(i64, i64, (i64, i64))> {
