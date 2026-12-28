@@ -21,6 +21,8 @@ pub struct Hit<M> {
     pub cell: Option<Cell> = .None
     /// While it is off the keyboard passes it by, as a slider, a field and a checkbox do; a button stays reachable.
     pub skip: bool = false
+    /// Tab passes it by, as the same is reached in another way.
+    pub pass: bool = false
     /// It works while the controls around it rest, as it changes nothing in the project; those in it rest.
     pub free: bool = false
     /// What a double click sends as well, on its second press.
@@ -68,7 +70,7 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
 }
 
 fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
-    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, free: _, twice, focused, pointed, left, ring, ring_radius, bare, size, axis: _ } = move how
+    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, pass, free: _, twice, focused, pointed, left, ring, ring_radius, bare, size, axis: _ } = move how
     let outside = u.place()
     let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
         if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
@@ -114,7 +116,7 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
         }
     }
     if !u.v.is_probe {
-        if !dead || !skip { u.frame.stops.push(Stop { id: s.hit, group, home, layer: outside.layer }) }
+        if !pass && (!dead || !skip) { u.frame.stops.push(Stop { id: s.hit, group, home, layer: outside.layer }) }
         u.frame.keys.push((key.clone(), s.hit))
         if focused is .Some(m) { u.frame.arrives.push((s.hit, m.clone())) }
         if cell is .Some(c) { u.frame.cells.push((group, c.at, s.hit)) }

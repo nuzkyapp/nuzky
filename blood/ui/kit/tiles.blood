@@ -258,3 +258,23 @@ pub fn Ui.dashed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h:
     }
     u.v.decorative()
 }
+
+/// Whether the control being drawn plays its preview: the pointer is over it or the keyboard on it.
+pub fn Ui.plays<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.pointed() || u.has_keyboard() }
+
+/// The round … button over a tile's picture that opens the menu the right click opens; whether it is open. The keyboard has the
+/// menu key in its place.
+pub fn Ui.more_dot<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32) -> bool {
+    let open = false
+    u.at("$key-at", x, y) { mut u =>
+        let id = u.child_id(key).child("hit")
+        open = u.menu_of(id)
+        let act = u.opens(id, false)
+        let s = u.stand(key, false)
+        let how = Hit<M> { tip: "More", pass: true }
+        let (g, row) = u.open_control(key, "More", Lay { w: .Px(20.0), h: .Px(20.0), radius: ROUND, align: .Center, justify: .Center, glass: true, fill: black(if s.over { 0.75 } else { 0.55 }) }, s, move how, move act)
+        u.icon(nz.ui.icons.ELLIPSIS, size: 12.0, ink: FG)
+        u.shut_control(move g, move row)
+    }
+    open
+}

@@ -24,6 +24,9 @@ pub fn looks(e: nz.ui.Editor, kind: nz.engine.plugin_effects.EffectKind) -> Vec<
 /// What went wrong in a plugin, without the code in front.
 pub fn plain_detail(text: str) -> str { let (code, rest) = nz.ui.error_words.split(text); if code == "" { text.clone() } else { rest } }
 
+/// Why a look cannot be used here, for its tile.
+pub fn broken(l: nz.ui.effects.Look) -> Option<str> { if l.error is .Some(text) { let said = plain_detail(text); .Some("Has an error: $said") } else { .None } }
+
 priv fn looks_of(list: Vec<nz.mcp.plugins.Plugin>) -> Vec<nz.ui.effects.Look> {
     let out: Vec<nz.ui.effects.Look> = []
     for p in list {

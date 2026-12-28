@@ -64,6 +64,8 @@ pub enum Act {
     /// Opens the AI panel with a request in its field.
     AskAi { text: str }
     TranslateWithAi { language: str }
+    /// Stops what the AI panel's agent does now.
+    StopAi
     OpenExport
     /// The export dialog on Recap, of this AI run or with an empty id of everything since the import.
     OpenRecap { run_id: str }
@@ -189,6 +191,7 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .SizePane { pane, size } => nz.ui.layout.set(mut e.stored, mut e.panes, pane, size)
         .EndLook => e.end_preview()
         .OpenYoutube => e.tell(.OpenYoutube)
+        .StopAi => e.tell(.StopAi)
         .AskAi { text } => e.tell(.AskAi { text })
         .TranslateWithAi { language } => if e.translate_blocked is .None { e.tell(.TranslateWithAi { language }) }
         .OpenExport => e.open_export()
