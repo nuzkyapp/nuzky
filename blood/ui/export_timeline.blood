@@ -173,7 +173,7 @@ pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             if beside == "" { u.label("No captions to save", ink: nz.ui.kit.MUTED) } else { u.label("$beside, beside the .${s.id}", fit: .Wrap) }
         }
     }
-    if s.saved is .None { if blocked(e) is .Some(why) { u.notice("cut-blocked", why) { mut u => () } } }
+    if s.saved is .None { if blocked(e) is .Some(why) { u.notice("cut-blocked", why) { mut _u => () } } }
     let lines: Option<Vec<str>> = if s.saved is .Some(x) { .Some(x.left_out.clone()) } else if s.plan is .Some(x) { .Some(x.left_out.clone()) } else { .None }
     if lines is .Some(all) {
         u.col("left-out", w: .Fill, gap: 10.0, dim: if s.saved is .Some(_) { 0.5 } else { 1.0 }) { mut u =>
@@ -186,7 +186,7 @@ pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         }
     }
     if s.saved is .Some(x) { told_saved(mut u, nz.ui.folder.saved_to(x.path), if x.captions.is_empty() { "" } else { "Captions saved beside it: ${files(x.captions)}" }) }
-    if is_own(e) { if s.exists is .Some((names, many)) { u.notice("cut-exists", "$names ${if many { "already exist. Replace them?" } else { "already exists. Replace it?" }}") { mut u => () } } }
+    if is_own(e) { if s.exists is .Some((names, many)) { u.notice("cut-exists", "$names ${if many { "already exist. Replace them?" } else { "already exists. Replace it?" }}") { mut _u => () } } }
     if s.error.clone() is .Some(why) { let more = elsewhere(e) ?? ""; nz.ui.exporting.failure(mut u, "Export failed: ${nz.ui.plain.text(why)}", more, false) }
 }
 
