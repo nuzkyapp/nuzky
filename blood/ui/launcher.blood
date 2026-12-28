@@ -71,8 +71,7 @@ priv fn typed(mut e: nz.ui.Editor, text: str) {
 priv fn asks_for_keys(text: str) -> bool {
     for w in nz.ui.settings.fold(text).split(" ") {
         let word = w.trim()
-        for start in ["shortcut", "hotkey", "zkratk", "klaves"] { if word.starts_with(start) { return true } }
-        if word == "key" || word == "keys" { return true }
+        for start in ["key", "shortcut", "hotkey", "zkratk", "klaves"] { if word.starts_with(start) { return true } }
     }
     false
 }
@@ -315,7 +314,7 @@ priv fn lead(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: What) {
         .Hit { of, .. } => thumb(mut u, of)
         .All => tile(mut u, nz.ui.icons.LAYOUT_GRID)
         .More => tile(mut u, nz.ui.icons.LAYOUT_GRID)
-        .Plugin(_) => tile(mut u, nz.ui.icons.PUZZLE)
+        .Plugin(p) => nz.ui.panel.plugins.mark(mut u, plugin_name(p), p.error is .Some(_), 28.0)
         .Command(c) => tile(mut u, c.icon)
         .Setting(s) => tile(mut u, s.pane.icon())
         .Ask => if nz.ui.agent.any(e) { nz.ui.ai.mark(mut u, nz.ui.agent.picked(e), 20.0) } else { tile(mut u, nz.ui.icons.SPARKLES, true) }
