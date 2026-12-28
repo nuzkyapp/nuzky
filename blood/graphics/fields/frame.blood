@@ -96,7 +96,15 @@ fn Ink.image(ink: Ink) -> Placed {
 }
 
 priv fn filled(data: [u8], w: u64, y: u64) -> bool {
-    for v in data[y * w * 4..(y + 1) * w * 4] { if v != 0 { return true } }
+    let (at, end) = (y * w * 4, (y + 1) * w * 4)
+    while at + 8 <= end {
+        if std.bytes.load_u64_le(data, at) != 0 { return true }
+        at += 8
+    }
+    while at < end {
+        if data[at] != 0 { return true }
+        at += 1
+    }
     false
 }
 
@@ -232,7 +240,15 @@ priv struct Canvas { t: f64, px: f32, fields: Vec<Field> = [], ink: Ink, over: n
 /// Clears the rows of `over` from `from` to `to`.
 priv fn wipe_rows(mut over: nz.skia.Pixmap, from: u64, to: u64) {
     let row = over.width.to_u64() * 4
-    for i in from * row..to * row { over.data[i] = 0 }
+    let (at, end) = (from * row, to * row)
+    while at + 16 <= end {
+        std.simd.u8x16.splat(0).store(mut over.data, at)
+        at += 16
+    }
+    while at < end {
+        over.data[at] = 0
+        at += 1
+    }
 }
 
 priv fn row_at(y: f32, px: f32, most: u64) -> u64 { std.num.min(std.f32.max(std.f32.round(y * px), 0.0).to_u64(), most) }

@@ -161,7 +161,10 @@ priv fn restored(line: [u8], mut pixels: [u8], at: u64) -> bool {
 }
 
 priv fn nearest(left: i32, above: i32, corner: i32) -> i32 {
-    let guess = left + above - corner
-    let (a, b, c) = ((guess - left).abs(), (guess - above).abs(), (guess - corner).abs())
+    let (by_above, by_left) = (above - corner, left - corner)
+    let both = by_above + by_left
+    let a = if by_above < 0 { -by_above } else { by_above }
+    let b = if by_left < 0 { -by_left } else { by_left }
+    let c = if both < 0 { -both } else { both }
     if a <= b && a <= c { left } else if b <= c { above } else { corner }
 }
