@@ -672,19 +672,18 @@ test "The agent's pointer acts out a cut on the timeline it holds back, looks wh
         t.d.motion = true
         t.wait(20)
         t.backend.begin_run("Tighten the start")
+        assert until(mut t, 10000, { e => e.screens.agent_cursor.shown })
         t.wait(900)
-        assert t.d.state.screens.agent_cursor.shown && t.d.state.screens.agent_cursor.name == "AI agent"
+        assert t.d.state.screens.agent_cursor.name == "AI agent"
         t.backend.edit([.SplitClip { clip_id: "a", at_us: 3_000_000 }])?
         assert until(mut t, 5000, { e => e.screens.timeline.held is .Some(_) })
         assert t.d.state.screens.timeline.held is .Some(p) && p.clip("a") is .Some(whole) && whole.duration_us == 10_000_000
         assert t.d.state.project() is .Some(p) && p.clip("a") is .Some(cut) && cut.duration_us == 3_000_000 && t.d.state.screens.timeline.touched is .Some(_)
         assert until(mut t, 5000, { e => e.screens.timeline.held is .None })
         t.backend.end_run("run-1", [])
-        t.wait(2500)
-        assert !t.d.state.screens.agent_cursor.shown && t.d.state.screens.timeline.touched is .None
+        assert until(mut t, 10000, { e => !e.screens.agent_cursor.shown && e.screens.timeline.touched is .None })
         t.backend.begin_run("Again")
-        t.wait(600)
-        assert t.d.state.screens.agent_cursor.shown
+        assert until(mut t, 10000, { e => e.screens.agent_cursor.shown })
         t.d.state.tell(.Played)
         t.settle()
         assert !t.d.state.screens.agent_cursor.shown
