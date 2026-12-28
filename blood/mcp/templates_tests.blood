@@ -97,7 +97,6 @@ test "a template file keeps the format and nothing of the footage" {
             volumes.push(volume(shot))
             lengths.push(shot.duration_us)
         }
-        // New footage plays its sound where the old was detached, and one take is one shot.
         assert volumes == [0.8f32, 1.0f32] && lengths == [3_000_000i64, 2_000_000i64] && template.duration_us() == 5_000_000
 
         let file = "$dir/Trip.nuzkytemplate"
@@ -105,14 +104,12 @@ test "a template file keeps the format and nothing of the footage" {
         let bytes = std.text.from_utf8_lossy(std.sys.Fs.read(file)?)
         assert bytes.contains("logo.png") && !bytes.contains("Jana") && !bytes.contains("Novak s.r.o.") && !bytes.contains(dir)
 
-        // Another computer: the song plays from Nuzky's own folder.
         let (name, there) = timeline_in(file)?
         let made = project(name, there)?
         let song = made.assets.find({ a => a.name == "song.wav" })
         assert song is .Some(s) && nz.mcp.is_file(s.path) && s.path.starts_with("$dir/data/")
         assert made.name == "Trip" && made.empty_shots().len() == 2 && made.format() == 9
 
-        // Kept, it is listed before Nuzky's own, found whatever its case and renamed without losing its media.
         let kept = save(original, "Trip", .Some(empty), false)?
         assert nz.mcp.why_of(try save(original, " trip ", .None, false)).starts_with("TEMPLATE_EXISTS")
         assert kept.shots.len() == 2 && kept.music == .Some("song.wav") && list().map({ t => t.name.clone() }) == ["Trip", "Quick cuts", "Before and after", "Three tips"]

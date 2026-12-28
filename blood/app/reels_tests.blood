@@ -73,7 +73,6 @@ test "the app makes a reel as one undo and never during a run" {
         let _ = find(open, host.session.state()?, host.transcripts, host.cache_dir, { => false }, { _, _ => () })?
         let status = host.session.state()?.project.reel_candidates.map({ c => c.status })
         assert status.len() == found + 1 && status[0] == .Made && status[1] == .Proposed
-        // What the user never changed is no cut of theirs, so the style must tell it from one.
         let opened = nz.session.ProjectSession.open(reel, .Write, .None)?
         defer nz.session.ProjectSession.release(move opened)
         let versions = opened.run_versions()?
