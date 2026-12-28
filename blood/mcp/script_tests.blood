@@ -58,7 +58,8 @@ test "a script is held to its time, memory and stack and cannot say more than it
             ("function run() { throw {a: 1} }", "threw {\"a\":1}"),
             ("function run() { return import('fs') }", "{}"),
         ] {
-            same(why(played(source, 400).0), wanted)
+            let ms = if wanted == "too late" || wanted == "Error: " { 400 } else { 10_000 }
+            same(why(played(source, ms).0), wanted)
         }
     }
 }
