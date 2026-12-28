@@ -138,7 +138,6 @@ priv fn Setup.play_and_scrub(s: Setup, mut renderer: nz.engine.render.Renderer, 
     let (average, slow) = summary(mut times)
     let text = renderer.text_stats()
     say("${renderer.adapter_name()}: ${width}x$height, ${b.frames} frames, avg ${fixed(average, 2)} ms, p95 ${fixed(slow, 2)} ms, ${renderer.late_layers()} late layers, text laid out ${text.layouts} times and painted ${text.paints} times")?
-    // Scrubbing: the paused preview waits for the exact frame wherever the playhead lands.
     let jumps = Vec.with_capacity<f64>(SCRUB_JUMPS.to_u64())
     let long = project.duration_us()
     for i in 0..SCRUB_JUMPS {
@@ -185,7 +184,6 @@ fn Setup.thumbnail_frames(s: Setup, path: str, rest: [str]) needs { nz.mcp.Host 
         if rest.len != 2 || rest[0] != "--format" { fail misused() }
         format = match rest[1] { "9:16" => .Some(nz.vision.Format.Vertical), "16:9" => .Some(nz.vision.Format.Wide), _ => fail misused() }
     }
-    // Which frame suits a cover does not depend on what is behind the person.
     let project = nz.engine.matte.without_backgrounds(s.load(path)?)
     install_models(nz.vision.models.frames())?
     let start = std.sys.Clock.now()

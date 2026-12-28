@@ -223,7 +223,6 @@ fn check_output(project: str, out: str) needs { nz.sys.Machine, std.sys.Fs } fai
             let beside = nz.engine.files.parent(target) == folder && (nz.engine.files.file_name(target) ?? "").starts_with(prefix)
             if target == base || beside || target == temporary { fail failed(over) }
         }
-        // Existing sidecars stay protected also when they are links that point elsewhere.
         for suffix in [".lock", ".checkpoint.json", nz.session.HISTORY_SUFFIX, ".tmp"] {
             if targets.contains(resolved_path("$base$suffix")?) { fail failed(over) }
         }
