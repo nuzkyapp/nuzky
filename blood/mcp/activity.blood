@@ -16,6 +16,7 @@ priv const MAX_CANDIDATES: i64 = 120
 priv const HISTORY: u64 = 4
 const DEFAULT_MIN_CHANGE: u32 = 16
 priv const MIX_FRAMES: i64 = 48_000
+priv const HEX: str = "0123456789abcdef"
 
 /// Renders the timeline at a size small enough to compare cheaply.
 priv linear struct Looker { renderer: nz.engine.render.Renderer, width: u32, height: u32 }
@@ -186,7 +187,10 @@ fn Cursor.encode(c: Cursor) -> str {
     let out = "${c.session_epoch}.${c.revision}.${c.start}.${c.end}.${c.every}.${c.index}.${c.min_change}"
     for kept in c.history {
         out.push(".")
-        for i in 0..16u64 { out.push_byte(std.enc.hex_digit_lower(kept >> (60 - i * 4) & 15)) }
+        for i in 0..16u64 {
+            let digit = kept >> (60 - i * 4) & 15
+            out.push(HEX[digit..digit + 1])
+        }
     }
     out
 }
