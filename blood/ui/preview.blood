@@ -133,6 +133,7 @@ fn keep(mut e: nz.ui.Editor) {
     let split: Option<f64> = if e.showing() is .Compared { e.play.compare } else { .None }
     if split != e.screens.preview.compared {
         e.screens.preview.compared = split
+        if split is .None { e.screens.inspector_peek.split = e.screens.preview.frames.count }
         e.ask(.SetPreviewCompare { split: if split is .Some(v) { .Some(v.to_f32()) } else { .None } })
     }
 }

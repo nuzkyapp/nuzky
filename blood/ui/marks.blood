@@ -42,7 +42,8 @@ pub fn mark<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, brand: Brand, s
 pub fn mask<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, kind: nz.model.MaskKind, size: f32, ink: nz.ui.kit.Ink, outside: bool = false) {
     let id = match kind { .Circle => "circle", .Rectangle => "rectangle", .Linear => "linear", .Mirror => "mirror", .Heart => "heart", .Star => "star", .Path => "path" }
     if kind is .Path && !outside { u.icon(nz.ui.icons.PEN_TOOL, size: size, ink: ink); return }
-    u.picture("mask", "mask-${if outside { "out" } else { "in" }}:$id:${size}:${ink.rgb}", size, size)
+    let ground = u.place().ground
+    u.picture("mask", "mask-${if outside { "out" } else { "in" }}:$id:${size}:${ink.over(ground).rgb}:${ground.rgb}", size, size)
 }
 
 pub struct Picture { pub rgba: Vec<u8>, pub w: u64, pub h: u64 }
@@ -50,7 +51,7 @@ pub struct Picture { pub rgba: Vec<u8>, pub w: u64, pub h: u64 }
 /// The picture for a name `mark` and `mask` ask for, two pixels for a point; None for any other name.
 pub fn picture(name: str) -> Option<Picture> {
     let parts = name.split(":")
-    if parts.len() != 4 { return .None }
+    if parts.len() < 4 { return .None }
     let size = (std.num.parse_f64(parts[2]) catch { std.Malformed { .. } => return .None }).to_f32()
     let rgb = (std.num.parse_f64(parts[3]) catch { std.Malformed { .. } => return .None }).to_u32()
     let px = std.f32.round(size * 2.0).to_u32()
@@ -60,7 +61,8 @@ pub fn picture(name: str) -> Option<Picture> {
         let (side, all) = paths(id)
         for p in all { fill(mut map, p.path, p.color ?? rgb, 1.0, size * 2.0 / side) }
     } else if parts[0] == "mask-in" || parts[0] == "mask-out" {
-        glyph(mut map, id, parts[0] == "mask-out", rgb, size * 2.0 / 20.0)
+        let under = if parts.len() > 4 { (std.num.parse_f64(parts[4]) catch { std.Malformed { .. } => 0.0 }).to_u32() } else { 0u32 }
+        glyph(mut map, id, parts[0] == "mask-out", rgb, under, size * 2.0 / 20.0)
     } else { return .None }
     .Some(Picture { rgba: straight(map.data), w: px.to_u64(), h: px.to_u64() })
 }
@@ -103,7 +105,17 @@ priv fn corners(id: str, x: f32, y: f32, w: f32, h: f32) -> str {
 
 priv const AROUND: str = "M0.5 0.5h19v19h-19Z"
 
-priv fn glyph(mut map: nz.skia.Pixmap, id: str, outside: bool, rgb: u32, k: f32) {
+priv fn linear(v: f32) -> f32 { std.f32.pow(v / 255.0, 2.2) }
+
+/// The part of a colour that, mixed over `under` in the renderer's linear light, looks as `a` of it does in a browser.
+priv fn seen_as(rgb: u32, under: u32, a: f32) -> f32 {
+    let (top, ground) = (((rgb >> 8u32) & 255u32).to_f32(), ((under >> 8u32) & 255u32).to_f32())
+    let whole = linear(top) - linear(ground)
+    if std.f32.abs(whole) < 0.01 { return a }
+    std.num.clamp<f32>((linear(ground + (top - ground) * a) - linear(ground)) / whole, 0.0, 1.0)
+}
+
+priv fn glyph(mut map: nz.skia.Pixmap, id: str, outside: bool, rgb: u32, under: u32, k: f32) {
     if outside {
         let hole = match id {
             "circle" => "M10 4.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0 -11Z"
@@ -113,7 +125,7 @@ priv fn glyph(mut map: nz.skia.Pixmap, id: str, outside: bool, rgb: u32, k: f32)
             "path" => "M10 4l6 4.5l-3 7h-7l-2 -6Z"
             _ => corners(id, 4.0, 4.5, 12.0, 11.0)
         }
-        fill(mut map, "$AROUND$hole", rgb, 0.45, k, true)
+        fill(mut map, "$AROUND$hole", rgb, seen_as(rgb, under, 0.45), k, true)
         stroke(mut map, hole, rgb, k)
         return
     }
@@ -124,6 +136,6 @@ priv fn glyph(mut map: nz.skia.Pixmap, id: str, outside: bool, rgb: u32, k: f32)
         "mirror" => "M2.5 6h15v8h-15Z"
         _ => corners(id, 2.5, 3.0, 15.0, 14.0)
     }
-    fill(mut map, shape, rgb, 0.25, k)
+    fill(mut map, shape, rgb, seen_as(rgb, under, 0.25), k)
     match id { "linear" => stroke(mut map, "M1.5 10h17", rgb, k), "mirror" => stroke(mut map, "M1.5 6h17M1.5 14h17", rgb, k), _ => stroke(mut map, shape, rgb, k) }
 }

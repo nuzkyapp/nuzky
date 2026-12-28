@@ -20,8 +20,10 @@ pub struct Screens {
     pub inspector_beats: nz.ui.inspector.beats.State = nz.ui.inspector.beats.State {}
     pub inspector_color: nz.ui.inspector.color.State = nz.ui.inspector.color.State {}
     pub inspector_curve: nz.ui.inspector.curve.State = nz.ui.inspector.curve.State {}
+    pub inspector_issue: nz.ui.inspector.issue.State = nz.ui.inspector.issue.State {}
     pub inspector_mask: nz.ui.inspector.mask.State = nz.ui.inspector.mask.State {}
     pub inspector_motion: nz.ui.inspector.motion.State = nz.ui.inspector.motion.State {}
+    pub inspector_peek: nz.ui.inspector.peek.State = nz.ui.inspector.peek.State {}
     pub inspector_project: nz.ui.inspector.project.State = nz.ui.inspector.project.State {}
     pub inspector_sound_effects: nz.ui.inspector.sound_effects.State = nz.ui.inspector.sound_effects.State {}
     pub inspector_speech: nz.ui.inspector.speech.State = nz.ui.inspector.speech.State {}
@@ -78,8 +80,10 @@ pub enum Msg {
     InspectorBeats(nz.ui.inspector.beats.Msg)
     InspectorColor(nz.ui.inspector.color.Msg)
     InspectorCurve(nz.ui.inspector.curve.Msg)
+    InspectorIssue(nz.ui.inspector.issue.Msg)
     InspectorMask(nz.ui.inspector.mask.Msg)
     InspectorMotion(nz.ui.inspector.motion.Msg)
+    InspectorPeek(nz.ui.inspector.peek.Msg)
     InspectorProject(nz.ui.inspector.project.Msg)
     InspectorSoundEffects(nz.ui.inspector.sound_effects.Msg)
     InspectorSpeech(nz.ui.inspector.speech.Msg)
@@ -135,8 +139,10 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .InspectorBeats(own) => nz.ui.inspector.beats.update(mut e, move own)
         .InspectorColor(own) => nz.ui.inspector.color.update(mut e, move own)
         .InspectorCurve(own) => nz.ui.inspector.curve.update(mut e, move own)
+        .InspectorIssue(own) => nz.ui.inspector.issue.update(mut e, move own)
         .InspectorMask(own) => nz.ui.inspector.mask.update(mut e, move own)
         .InspectorMotion(own) => nz.ui.inspector.motion.update(mut e, move own)
+        .InspectorPeek(own) => nz.ui.inspector.peek.update(mut e, move own)
         .InspectorProject(own) => nz.ui.inspector.project.update(mut e, move own)
         .InspectorSoundEffects(own) => nz.ui.inspector.sound_effects.update(mut e, move own)
         .InspectorSpeech(own) => nz.ui.inspector.speech.update(mut e, move own)
@@ -224,6 +230,7 @@ fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
         .InspectorAudio(own) => nz.ui.inspector.audio.due(e, own, epoch)
         .InspectorColor(own) => nz.ui.inspector.color.due(e, own, epoch)
         .InspectorCurve(own) => nz.ui.inspector.curve.due(e, own, epoch)
+        .InspectorIssue(own) => nz.ui.inspector.issue.due(e, own, epoch)
         .InspectorMotion(own) => nz.ui.inspector.motion.due(e, own, epoch)
         .InspectorProject(own) => nz.ui.inspector.project.due(e, own, epoch)
         .InspectorSoundEffects(own) => nz.ui.inspector.sound_effects.due(e, own, epoch)
@@ -262,6 +269,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.inspector.heard(mut e, news)
     nz.ui.inspector.audio.heard(mut e, news)
     nz.ui.inspector.beats.heard(mut e, news)
+    nz.ui.inspector.peek.heard(mut e, news)
     nz.ui.inspector.speed.heard(mut e, news)
     nz.ui.luts.heard(mut e, news)
     nz.ui.mask_ui.heard(mut e, news)
@@ -342,6 +350,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
         }
         .Over => {
             if nz.ui.drop.shows(e) { nz.ui.drop.draw(e, mut u) }
+            if nz.ui.inspector.peek.shows(e) { nz.ui.inspector.peek.draw(e, mut u) }
             if nz.ui.color_picker.shows(e) { nz.ui.color_picker.draw(e, mut u) }
             if nz.ui.timeline_tip.shows(e) { nz.ui.timeline_tip.draw(e, mut u) }
         }
@@ -376,7 +385,7 @@ pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
         .Dialog => nz.ui.recovery.shows(e)
         .Inspector => nz.ui.inspector.shows(e)
         .Library => true
-        .Over => nz.ui.color_picker.shows(e) || nz.ui.drop.shows(e) || nz.ui.timeline_tip.shows(e)
+        .Over => nz.ui.color_picker.shows(e) || nz.ui.drop.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.timeline_tip.shows(e)
         .Preview => nz.ui.preview.shows(e)
         .Rail => true
         .Tab => nz.ui.panel.captions.shows(e) || nz.ui.panel.effects.shows(e) || nz.ui.panel.filters.shows(e) || nz.ui.panel.media.shows(e) || nz.ui.panel.text.shows(e) || nz.ui.panel.tools.shows(e) || nz.ui.panel.transitions.shows(e)

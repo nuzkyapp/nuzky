@@ -15,6 +15,7 @@ fn close_to(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
 fn window(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.col("inspector-place", w: .Fill, h: .Fill, pad: nz.ui.kit.pad(8.0, 8.0)) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) }
     nz.ui.bindings(e, mut u)
+    nz.ui.screens.hang(.Over, e, mut u)
     u.toasts(8.0, 8.0)
     nz.ui.screens.hang(.Dialog, e, mut u)
 }
@@ -454,5 +455,50 @@ test "a motion is one click, replaces keyframes of one's own with Undo, and can 
         assert clip(t, "a").keyframes.is_empty() && t.d.on("motion-none")?.on == .Some(true)
         t.key("Ctrl+Z")
         assert clip(t, "a").keyframes.len() == 2
+    }
+}
+
+fn whole_frame(t_us: i64) -> nz.preview.Frame { nz.preview.Frame { width: 2, height: 4, flags: 0, t_us, due_ns: 0, generation: 1, rgba: Vec.filled<u8>(32, 90) } }
+
+test "a slider of Adjust shows the picture before and after while it is held, and a colour is picked in the app's own picker" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        t.wait(1)
+        select(mut t, "a")
+        t.click("tabs/color")?
+        t.d.state.screens.preview.frames.shown = .Some(whole_frame(0))
+        t.d.state.screens.preview.frames.count = 1
+        t.d.hover("adjust-Exposure")?
+        let (x, y) = (t.d.x, t.d.y)
+        t.d.down()
+        t.d.move_to(x + 20.0, y)
+        t.settle()
+        assert t.d.text("pair") == "Before After"
+        t.d.up()
+        t.wait(200)
+        assert !t.d.shows("pair") && media(t, "a") is .Some(m) && m.adjust.exposure > 0.05
+        t.d.focus("adjust-Contrast")
+        t.key("→")
+        assert t.d.shows("pair")
+        t.wait(1300)
+        assert !t.d.shows("pair")
+        t.click("reset-adjust")?
+        assert media(t, "a") is .Some(plain) && plain.adjust == (nz.model.Adjust {})
+
+        select(mut t, "")
+        t.click("canvas-color")?
+        t.d.click("color-hex")?
+        t.d.type_text("#2997ff")
+        t.key("Enter")
+        assert t.backend.project.project.canvas.background == "#2997ff" && !t.d.shows("color-picker") && t.d.on("canvas-color")?.value == "#2997FF"
+        t.click("canvas-color")?
+        t.d.drag("color-field", 40.0, 30.0)?
+        t.settle()
+        assert t.backend.project.project.canvas.background != "#2997ff"
+        t.key("Esc")
+        assert !t.d.shows("color-picker")
+        t.key("Ctrl+Z")
+        assert t.backend.project.project.canvas.background == "#2997ff"
     }
 }

@@ -28,7 +28,7 @@ pub fn Ui.section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: st
 pub fn Ui.section_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, actions: |mut Ui<M>| -> (), body: |mut Ui<M>| -> ()) {
     let g = u.open_section(key, "", "", .Some(true), 4.0)
     if u.goes_in() {
-        u.row("head", w: .Fill, h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
+        u.row("head", w: .Fill, h: .Px(16.25), gap: 8.0, align: .Center) { mut u =>
             u.label(title, weight: .Semibold, heading: true, fit: .Cut)
             u.row("actions", align: .Center, gap: 2.0) { mut u => actions(mut u) }
         }
