@@ -10,6 +10,8 @@ pub const ORDER: i64 = 100
 
 priv const STEPS: [Step; 8] = [.Ask, .Watch, .Undo, .Play, .Transcript, .Song, .Duck, .Export]
 
+priv fn place_of(step: Step) -> u64 { for i in 0..STEPS.len() { if STEPS[i] == step { return i } }; 0 }
+
 /// The song built into Nuzky that the tour adds.
 pub const SONG: str = "nuzky:dancing"
 
@@ -109,7 +111,7 @@ priv fn text_of(e: nz.ui.Editor, s: Step) -> str {
 priv fn song_clip(p: nz.model.Project) -> Option<(str, bool)> {
     for a in p.assets {
         if a.credit is .Some(c) { if "${c.source}:${c.id}" == SONG {
-            for t in p.tracks { for x in t.clips { if x.content is .Media(m) { if m.asset_id == a.id { return .Some((x.id.clone(), (m.duck_db ?? 0.0) > 0.0)) } } } }
+            for t in p.tracks { for x in t.clips { if x.content is .Media(m) { if m.asset_id == a.id { return .Some((x.id.clone(), m.duck_db > 0.0)) } } } }
         } }
     }
     .None
@@ -203,7 +205,7 @@ pub fn sent(mut e: nz.ui.Editor) { if e.screens.tour.step == .Some(.Ask) { show(
 /// Next on the card; One Undo is left out when the AI changed nothing.
 priv fn next(mut e: nz.ui.Editor) {
     let .Some(step) = e.screens.tour.step else { return }
-    let i = STEPS.view_of().find_index({ s => s == step }) ?? 0
+    let i = place_of(step)
     if i + 1 == STEPS.len() { end(mut e); return }
     let to = STEPS[i + 1]
     show(mut e, if to is .Undo && !changed(e) { .Play } else { to })
@@ -370,7 +372,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 }
 
 priv fn says(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, step: Step, forward: bool) {
-    let i = STEPS.view_of().find_index({ s => s == step }) ?? 0
+    let i = place_of(step)
     let body = nz.ui.kit.Type { line: 18.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap }
     u.label("${i + 1} of ${STEPS.len()}", size: 12.0, line: 16.0, tabular: true, ink: nz.ui.kit.MUTED)
     u.col("tour-words", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>

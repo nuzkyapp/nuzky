@@ -22,6 +22,9 @@ pub enum Msg {
     Tick { turn: u64 }
     Told
     Export { width: u32, height: u32, duration_us: i64 }
+    /// The plugins before the export are done, or Cancel export in the dialog ended the wait.
+    Begin { path: str, width: u32, height: u32, duration_us: i64 }
+    Refused
     Started { width: u32, height: u32, duration_us: i64 }
 }
 
@@ -136,6 +139,7 @@ priv fn export_blocked(e: nz.ui.Editor) -> Option<str> {
     let none = if e.project() is .Some(p) { length(p) == 0 } else { true }
     if none { return .Some("Add a video first") }
     if e.ai_run is .Some(_) { return .Some("Export when the AI is done") }
+    if nz.ui.plugin_runs.export_waits(e) { return .Some("Exporting") }
     if e.exports.job is .Some(id) { if e.job(id) is .Some(j) && j.status == "running" { return .Some("Exporting") } }
     .None
 }
@@ -379,7 +383,15 @@ fn act(mut e: nz.ui.Editor, move a: Action) {
     }
 }
 
+/// The plugins that run before an export are done with the project.
+priv fn begin(mut e: nz.ui.Editor, path: str, about: Msg) {
+    let .Some(p) = e.project() else { return }
+    let file = nz.app.api.ExportFile { timeline_id: .None, path: path.clone(), options: options(e, p.canvas) }
+    e.ask_for(.StartExports { files: [move file], replace_existing: false, replace_credits: false, replace_captions: false, replace_chapters: false, expected_epoch: e.epoch() }, me(about.clone()))
+}
+
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if m is .Begin { path, width, height, duration_us } { begin(mut e, path, .Started { width, height, duration_us }); return }
     let .Tick { turn } = m else { return }
     if turn != e.screens.phone.turn { return }
     add_next(mut e)
@@ -391,12 +403,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
 pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match move about {
         .Export { width, height, duration_us } => match move answer {
-            .RemoteExportPath(path) => {
-                let .Some(p) = e.project() else { return }
-                let file = nz.app.api.ExportFile { timeline_id: .None, path, options: options(e, p.canvas) }
-                e.exports.job = .None
-                e.ask_for(.StartExports { files: [move file], replace_existing: false, replace_credits: false, replace_captions: false, replace_chapters: false, expected_epoch: e.epoch() }, me(.Started { width, height, duration_us }))
-            }
+            .RemoteExportPath(path) => { e.exports.job = .None; nz.ui.plugin_runs.before_export(mut e, .None, me(.Begin { path, width, height, duration_us }), me(.Refused)) }
             .Failed { message } => e.error(message)
             _ => ()
         }
