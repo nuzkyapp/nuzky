@@ -28,10 +28,8 @@ pub struct State {
     checked_ms: i64 = 0
     /// A toast already offered a newer version in this launch.
     announced: bool = false
+    /// How much the person's hands had done when the download began.
     touched_at: u64 = 0
-    pressed_at: u64 = 0
-    x: f32 = 0.0
-    y: f32 = 0.0
 }
 
 pub enum Msg {
@@ -49,7 +47,6 @@ pub enum Msg {
     /// Drops the earlier version that waits for a restart.
     Stay
     Downloaded { version: str }
-    Rests { version: str }
     ReleasePage { version: Option<str> }
     Menu { x: f32, y: f32, above: bool }
 }
@@ -186,11 +183,9 @@ pub fn download(mut e: nz.ui.Editor, version: str, back: Option<str>) {
     e.screens.updates.install = .Downloading { percent: .None }
     e.screens.updates.back = back.clone()
     e.screens.updates.touched_at = e.touches
-    e.screens.updates.pressed_at = 0
     e.cmds.retract(TOAST)
     e.cmds.focus_next("update-stop")
     if back is .Some(_) { save(mut e) }
-    e.cmds.after(500, me(.Rests { version: version.clone() }))
     e.ask_app(.DownloadUpdate { back_to: back.clone() }, me(.Downloaded { version: version.clone() }))
 }
 
@@ -253,7 +248,6 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             save(mut e)
             focus_button(mut e)
         }
-        .Rests { .. } => if e.screens.updates.install is .Downloading { .. } { e.screens.updates.pressed_at = e.gesture }
         .ReleasePage { version } => e.ask_app(.OpenReleasePage { version: version.clone() }, me(.ReleasePage { version }))
         .Menu { x, y, above } => e.cmds.open_menu("updates", nz.ui.kit.MenuPlace { x, y, above, keyboard: e.by_keyboard })
         .Downloaded { .. } => ()
@@ -263,7 +257,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
 /// Whether nothing is open or playing and the window is in front, untouched since the download began.
 priv fn left_alone(e: nz.ui.Editor) -> bool {
     let s: view State = e.screens.updates
-    e.front && !e.playing && !e.covered && e.screens.sound_preview.playing is .None && e.touches == s.touched_at && (s.pressed_at == 0 || e.gesture == s.pressed_at)
+    e.front && !e.playing && !e.covered && e.screens.sound_preview.playing is .None && e.touches == s.touched_at
 }
 
 pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {

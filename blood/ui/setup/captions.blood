@@ -16,6 +16,8 @@ pub struct State {
     asked: Option<(str, str)> = .None
     /// The model just removed, whose sentence waits for what is used now.
     leaving: Option<(str, str, bool)> = .None
+    /// The download began already.
+    running: bool = false
 }
 
 pub enum Msg {
@@ -23,6 +25,8 @@ pub enum Msg {
     Setup { language: str }
     Language { code: str }
     Pick { model: str }
+    /// The arrows, which take the keyboard along.
+    Go { model: str }
     /// The pick is kept: what is left to download may be another.
     Picked
     Remove { model: str }
@@ -49,6 +53,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Language { code } => { e.screens.setup_captions.removed = .None; nz.ui.speech.update(mut e, .Language { code }); read(mut e) }
         .Pick { model } => { e.screens.setup_captions.removed = .None; nz.ui.speech.set_model(mut e, model, .Some(Box.new(me(.Picked)))) }
+        .Go { model } => { let key = "model-$model"; update(mut e, .Pick { model }); e.cmds.focus(key) }
         .Picked => read_setup(mut e)
         .Remove { model } => {
             e.screens.setup_captions.error = .None
@@ -110,7 +115,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             _ => ()
         }
         .Card => if answer is .Failed { message } { failed(mut e, message) } else { read_setup(mut e); e.cmds.focus_next("model-${e.screens.speech.model}") }
-        .Download => if answer is .Failed { message } { e.screens.setup_captions.error = .Some(nz.ui.plain.text(message)) } else { e.cmds.focus_next("step-stop") }
+        .Download => if answer is .Failed { message } { e.screens.setup_captions.error = .Some(nz.ui.plain.text(message)) }
         _ => ()
     }
 }
@@ -127,7 +132,13 @@ priv fn gone(e: nz.ui.Editor, name: str, used: bool, setup: nz.app.speech.Speech
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     let .Job(j) = news else { return }
     if j.kind != "speech-model" { return }
-    if j.status == "running" { if j.progress == 0.0 && shown(e) { read(mut e) }; return }
+    let began = j.status == "running" && !e.screens.setup_captions.running
+    if j.id == JOB { e.screens.setup_captions.running = j.status == "running" }
+    if j.status == "running" {
+        if j.progress == 0.0 && shown(e) { read(mut e) }
+        if began && j.id == JOB && shown(e) { e.cmds.focus_next("step-stop") }
+        return
+    }
     if j.id == JOB {
         if j.status == "done" { nz.ui.setup.finish(mut e, .Captions) }
         if j.status == "failed" && nz.ui.setup.shows_step(e, .Captions) { e.tell_itself(j.id) }
@@ -236,7 +247,10 @@ priv fn chosen(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, manage: 
     u.labelled("Spoken language", hint(language, setup)) { mut u =>
         if u.chooser("setup-language", "Spoken language", nz.ui.speech.language_name(language), busy.clone()) { u.menu("Spoken language", [nz.ui.kit.choice<nz.ui.Msg>(l.1, l.0 == language, me(.Language { code: l.0.clone() })) for l in nz.ui.speech.LANGUAGES]) }
     }
-    u.col("models", w: .Fill, gap: 6.0) { mut u => for i in 0..models.len() { for f in setup.models { if f.id == models[i].id { card(e, mut u, w, manage, models, i, f, setup, busy) } } } }
+    u.col("models", w: .Fill, gap: 6.0) { mut u =>
+        let one = u.child_group("captions-model")
+        for i in 0..models.len() { for f in setup.models { if f.id == models[i].id { card(e, mut u, one, manage, models, i, f, setup, busy) } } }
+    }
     if manage { u.label(why_chosen(e, setup), quiet) }
     if !setup.card_failed { u.label(if !setup.gpu { "This computer recognises speech on its processor, so smaller models are much quicker." } else if setup.small_card { "This computer recognises speech on its graphics card, which has little memory for the largest model." } else { "This computer recognises speech on its graphics card." }, quiet); return }
     u.row("card-failed", w: .Fill, gap: 12.0, align: .Center) { mut u =>
@@ -251,7 +265,7 @@ priv fn why_chosen(e: nz.ui.Editor, setup: nz.app.speech.SpeechSetup) -> str {
     else if model == setup.recommended { "Nuzky chose this model for this computer and language." } else { "Nuzky uses the most accurate model you have downloaded." }
 }
 
-priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, manage: bool, models: Vec<nz.app.speech.SpeechModel>, i: u64, f: nz.app.speech.SpeechSetupModel, setup: nz.app.speech.SpeechSetup, busy: Option<str>) {
+priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, one: ui.Id, manage: bool, models: Vec<nz.app.speech.SpeechModel>, i: u64, f: nz.app.speech.SpeechSetupModel, setup: nz.app.speech.SpeechSetup, busy: Option<str>) {
     let m: view nz.app.speech.SpeechModel = models[i]
     let on = m.id == e.screens.speech.model
     let part = !m.downloaded && f.missing_mb < m.size_mb
@@ -259,13 +273,13 @@ priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, manage: bo
     let id = m.id.clone()
     let key = "model-$id"
     let last = models.len() - 1
-    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Pick { model: models[to].id.clone() })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { last }), (.Down, if i < last { i + 1 } else { 0u64 })]]
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Go { model: models[to].id.clone() })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { last }), (.Down, if i < last { i + 1 } else { 0u64 })]]
     let facts_line = facts(f, setup.language, manage)
     let quiet = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
     u.stack("card-$id", w: .Fill) { mut u =>
         let over = u.is_over(key)
         let fill = nz.ui.kit.white(if on || over && busy is .None { 0.08 } else { 0.055 })
-        let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, off: busy.clone(), on: .Some(on), space: true, skip: true, group: u.child_group("captions-model"), home: on, keys }
+        let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, off: busy.clone(), on: .Some(on), space: true, skip: true, group: one, home: on, keys }
         u.faded("fade", busy is .Some(_) || u.is_locked(), nz.ui.kit.Lay { w: .Fill }) { mut u =>
         u.press(key, m.label, nz.ui.kit.Lay { w: .Fill, radius: 12.0, gap: 10.0, align: .Start, pad: nz.ui.kit.pad(12.0, 8.0), fill, line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.06) }, line_w: if on { 1.5 } else { 1.0 }, cursor: .Pointer }, move how, me(.Pick { model: id.clone() })) { mut u =>
             u.col("dot", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.shape("ring", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.white(0.07) }, line: if on { nz.ui.kit.ACCENT_STRONG } else { nz.ui.kit.white(0.25) }, line_w: if on { 5.0 } else { 1.0 }) }

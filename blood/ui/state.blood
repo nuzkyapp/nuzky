@@ -7,7 +7,7 @@ pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.by_keyboard = c.keyboard
     e.held = c.held
     e.covered = c.covered
-    if c.by_hand { e.touches += 1 }
+    e.touches = c.hands
     if e.takes_once(c) { return }
     e.toasts = c.toasts.clone()
     if c.by_hand { nz.ui.move_sweep.before(mut e, m) }

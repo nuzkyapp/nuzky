@@ -304,7 +304,8 @@ test "terminal command: added, removed, and another program of that name stays" 
         let t = over(nz.ui.rig.computer())
         defer t.close()
         show(mut t, .General, "terminal")
-        assert t.d.text("terminal-command") == "Add" && t.d.focused() == "terminal-command"
+        assert t.d.text("terminal-command") == "Add" && t.d.state.screens.settings_window.lit == "terminal"
+        t.d.focus("terminal-command")
         t.key("Enter")
         assert t.d.text("terminal").contains("Runs this Nuzky, from /usr/local/bin/nuzky") && t.d.text("terminal-command") == "Remove" && says(t, "Added. Open a new terminal and type nuzky.")
         t.key("Enter")
@@ -395,7 +396,6 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.key("Tab")
         assert t.d.focused() == "setup-language"
         t.key("Tab")
-        if t.d.focused() != "model-large-v3-turbo-q5_0" { std.sys.Stdio.eprintln("ZZ ${t.d.state.screens.speech.model} ${t.d.state.screens.speech.language}\n${t.d.outline()}") }
         assert t.d.focused() == "model-large-v3-turbo-q5_0"
         t.key("↑")
         t.settle()

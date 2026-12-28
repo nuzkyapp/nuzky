@@ -14,6 +14,8 @@ pub struct Cmds<M> {
     pub typed: bool = false
     /// The key that is held and that the system repeats, when it sent the message.
     pub held: Held = .No
+    /// Counts what the person's hands did: every press and every key that did something, also one that only moved the keyboard.
+    pub hands: u64 = 0
     /// Whether a dialog, a popover or a menu is open over the window.
     pub covered: bool = false
     /// The tags of the toasts that show.
@@ -122,6 +124,7 @@ pub struct Stage<M> {
     /// What `Cmds.held` says of the messages of this turn: the driver of a test holds a key with it.
     pub holding: Held = .No
     told: Vec<(str, bool)> = []
+    hands: u64 = 0
 }
 
 struct More<M> {
@@ -199,6 +202,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let asked: Vec<Cmd<M>> = []
     let gesture = g.gesture
     let held = g.holding
+    let hands = g.hands
     let keyboard = more[0].keyboard
     let covered = more[0].layers.len() > 0 || minds[0].menu is .Some(_)
     let toasts: Vec<str> = []
@@ -224,10 +228,11 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
         { mut s, move act, mut c =>
             let by_hand = !(act is .Own { .. } | .Both { own: .Later, .. })
             let typed = act is .Both { own: .Typed { .. } | .Clip { .. }, .. }
+            if !(act is .Own { own: .Wake } | .Both { own: .Later, .. }) { hands += 1 }
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture, keyboard, by_hand, covered, typed, held, toasts: toasts.clone() }
+                let mine = Cmds<M> { gesture, keyboard, by_hand, hands, covered, typed, held, toasts: toasts.clone() }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -235,6 +240,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     g.minds = move minds
     g.frames = move frames
     g.more = move more
+    g.hands = hands
     g.beat += 1
     g.settle(move owns, move asked)
     on
@@ -392,6 +398,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     if more.held && !holds_on || !holds_on && focus != was { g.gesture += 1 }
     if holds_on && !more.held {
         mind.marked = .None
+        g.hands += 1
         let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
         more.pressed_in = scroller_at(scene, frame, x, y)
     }

@@ -63,11 +63,15 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.cmds.show(target)
             e.cmds.enter(target)
         }
-        .Look { ask, left } => if ask == e.screens.settings_window.asks && e.settings.target is .Some(_) {
-            if left > 0 { e.cmds.after(LOOK_MS, me(.Look { ask, left: left - 1 })) } else { e.settings.target = .None; e.cmds.focus(tab_key(e.settings.pane)) }
-        }
+        .Look { ask, left } => look(mut e, ask, left)
         .Palette => { e.settings.close(); nz.ui.launcher.open(mut e) }
     }
+}
+
+priv fn look(mut e: nz.ui.Editor, ask: u64, left: u64) {
+    if ask != e.screens.settings_window.asks || e.settings.target is .None { return }
+    if left == 0 { e.settings.target = .None; e.cmds.focus(tab_key(e.settings.pane)); return }
+    e.cmds.after(LOOK_MS, me(.Look { ask, left: left - 1 }))
 }
 
 priv fn opened(mut e: nz.ui.Editor, pane: nz.ui.settings.Pane) {

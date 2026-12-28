@@ -298,8 +298,8 @@ pub struct Editor {
     pub held: nz.ui.kit.Held = .No
     /// The tags of the toasts that show, as of the last message of the window.
     pub toasts: Vec<str> = []
-    /// Whether a dialog, a popover or a menu is open over the window, whether the window is in front, and how many messages the
-    /// person's hands sent, so a restart never cuts into what they are doing.
+    /// Whether a dialog, a popover or a menu is open over the window, whether the window is in front, and how much the
+    /// person's hands did, so a restart never cuts into what they are doing.
     pub covered: bool = false
     pub front: bool = true
     pub touches: u64 = 0

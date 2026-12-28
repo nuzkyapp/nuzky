@@ -109,7 +109,7 @@ test "updates: Update downloads with Stop, restarts by itself only when left alo
 
         t.backend.on(held)
         t.say(nz.ui.updates.me(.Install))
-        t.click("tab-text")?
+        t.key("Tab")
         t.backend.off()
         t.backend.off()
         t.backend.off()
