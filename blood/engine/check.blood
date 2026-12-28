@@ -1,0 +1,12 @@
+namespace nz.engine.check
+
+/// Mean absolute RGB difference of two RGBA pictures of one size, 0..=1: the measure a scene cut crosses at the
+/// threshold of `nz.analysis.SceneParams` and a frozen picture stays under.
+pub fn picture_difference(a: [u8], b: [u8]) -> f32 {
+    let pixels = std.num.min(a.len, b.len) / 4
+    let sum: u64 = 0
+    for p in 0..pixels {
+        for c in p * 4..p * 4 + 3 { sum += (if a[c] > b[c] { a[c] - b[c] } else { b[c] - a[c] }).to_u64() }
+    }
+    sum.to_f32() / (std.num.max(pixels, 1).to_f32() * 3.0 * 255.0)
+}
