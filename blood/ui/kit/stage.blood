@@ -8,6 +8,8 @@ pub struct Cmds<M> {
     pub gesture: u64 = 0
     /// Whether keys were used last rather than the pointer.
     pub keyboard: bool = false
+    /// Whether a control or a key sent the message, rather than a wait that ended or the shell.
+    pub by_hand: bool = false
 }
 
 /// Adds what was asked for elsewhere, after the rest.
@@ -86,6 +88,8 @@ pub struct Stage<M> {
     copied: Vec<str> = []
     quiet: bool = false
     restless: bool = true
+    /// Nothing moves by itself: the system asks for less motion.
+    pub still: bool = false
     gesture: u64 = 0
 }
 
@@ -121,6 +125,8 @@ struct More<M> {
     show: Option<str> = .None
     see: Option<ui.Id> = .None
     move_at: u64 = 0
+    /// The last frame is drawn again only for what moves by itself.
+    only_moves: bool = false
     held: bool = false
 }
 
@@ -177,10 +183,11 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
             if !probe { frames[i] = move frame }
         },
         { mut s, move act, mut c =>
+            let by_hand = !(act is .Own { .. } | .Both { own: .Later, .. })
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture, keyboard }
+                let mine = Cmds<M> { gesture, keyboard, by_hand }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -201,7 +208,7 @@ fn take_act<M: std.Storable + std.Clone>(move act: Act<M>, mut more: Vec<More<M>
     let said: std.VecDeque<M> = std.VecDeque.new<M>()
     match move act {
         .Say { msg } => said.push_back(move msg)
-        .Both { own, msg } => { owns.push(move own); said.push_back(move msg) }
+        .Both { own, msg } => { if !(own is .Later) { owns.push(move own) }; said.push_back(move msg) }
         .Own { own } => {
             if !(own is .Wake) { owns.push(move own); return said }
             for i in 0..more.len() {
@@ -220,7 +227,7 @@ fn pass_on<M: std.Storable + std.Clone>(move mine: Cmds<M>, mut said: std.VecDeq
     for cmd in move items {
         match move cmd {
             .Send { msg } => said.push_back(move msg)
-            .After { ms, msg } => c.after(std.time.millis(ms.to_i64()), .Say { msg: move msg })
+            .After { ms, msg } => c.after(std.time.millis(ms.to_i64()), .Both { own: .Later, msg: move msg })
             .Quit => c.quit()
             .Fullscreen => c.fullscreen()
             other => asked.push(move other)
@@ -260,7 +267,7 @@ fn Stage.settle<M: std.Storable + std.Clone>(mut g: Stage<M>, move owns: Vec<Own
         let marks: Vec<str> = []
         for name in g.frames[i].pictures { if name.starts_with("mark:") || name.starts_with("mask-") { marks.push(name.clone()) } }
         let again = g.read(i, mut slot.session.scene, now)
-        if again || slot.session.scene.wants_frame_now() { g.restless = true }
+        if again && !g.more[i].only_moves || slot.session.scene.wants_frame_now() && !g.frames[i].moving { g.restless = true }
         g.runner.restore_slot(ix, move slot)
         if again { g.runner.invalidate(win) }
         g.set_faces(win)
@@ -310,6 +317,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     let more = std.mem.replace(mut g.more[i], More<M> {})
     let frame = std.mem.replace(mut g.frames[i], Frame<M> {})
     mind.now_ns = now
+    mind.still = g.still
     let vp = scene.vp()
     if mind.w != vp.w || mind.h != vp.h { again = true }
     mind.w = vp.w
@@ -383,12 +391,12 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
             }
         }
     }
-    let points = std.mem.take(mut frame.points)
-    let on: ui.Id = if points.is_empty() { ui.Id.none() } else { points[points.len() - 1].0 }
+    let last = frame.points.len()
+    let on: ui.Id = if last == 0 { ui.Id.none() } else { frame.points[last - 1].0 }
     let before: ui.Id = if more.pointed is .Some(p) { p.0 } else { ui.Id.none() }
     if on != before {
         if std.mem.take(mut more.pointed) is .Some((_, left)) { if left is .Some(m) { more.says.push(m) } }
-        if points.try_pop() is .Some((id, msg, left)) { more.says.push(msg); more.pointed = .Some((id, left)) }
+        if last > 0 { let (id, msg, left) = frame.points[last - 1].clone(); more.says.push(msg); more.pointed = .Some((id, left)) }
         again = true
     }
     keep_layers(frame, mut mind, mut more)
@@ -432,7 +440,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         }
         if first is .Some(id) { more.want_focus = .Some(id); more.keyboard = true; more.enter = .None } else { more.tries += 1; again = true; if more.tries > 8 { more.enter = .None } }
     }
-    if more.move_at > 0 && now >= more.move_at { again = true }
+    let turns = more.move_at > 0 && now >= more.move_at
     more.move_at = if frame.moving { now + 16_000_000 } else { 0 }
     let rolls = std.mem.take(mut more.rolls)
     for (key, y) in move rolls {
@@ -442,13 +450,14 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     for (key, part) in move parts { for (name, id) in frame.named { if name == key { more.scrolls.push((id, reach_of(scene, id).0 * part)) } } }
     let moved = std.mem.take(mut more.scrolls)
     for (id, dy) in moved { if scroll(mut scene, frame, id, dy, now) { again = true } }
-    let wanted = std.mem.replace(mut more.show, .None)
+    let wanted = if again { Option<str>.None } else { std.mem.replace(mut more.show, .None) }
     if wanted is .Some(key) {
         for (k, id) in frame.keys { if k == key { show(mut scene, frame, id, now); again = true } }
     }
     if more.see is .Some(id) { show(mut scene, frame, id, now) }
     more.see = .None
     let ranges: Map<u64, Reach> = Map.new()
+    let gutters: Set<u64> = Set.new()
     for id in frame.scrollers {
         let reach = reach_of(scene, id)
         let at = scene.scroll_of(id)
@@ -459,7 +468,10 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
             if stays { more.scrolls.push((id, new.most - new.at)); again = true }
         }
         ranges.insert(id.bits, new)
+        if new.most > 0.5 || mind.gutters.contains(id.bits) { let _ = gutters.insert(id.bits) }
     }
+    if gutters.len() != mind.gutters.len() { again = true }
+    mind.gutters = move gutters
     mind.reaches = move ranges
     let plays: Map<u64, u64> = Map.new()
     for id in frame.plays { plays.insert(id, mind.plays.lookup(id) ?? now) }
@@ -473,7 +485,8 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
     g.minds[i] = move mind
     g.more[i] = move more
     g.frames[i] = move frame
-    again
+    g.more[i].only_moves = turns && !again
+    again || turns
 }
 
 priv fn reach_of<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, id: ui.Id) -> (f32, f32) {
@@ -672,7 +685,7 @@ priv fn drop_toast(mut all: Vec<Toast>, id: u64) {
 fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u64) needs { ui.WindowHost } {
     let i: u64 = 0
     match move own {
-        .Nothing | .Wake => return
+        .Nothing | .Later | .Wake => return
         .Keyed => { g.more[i].keyboard = true; return }
         .Typed { id, field } => g.minds[i].typed.insert(id.bits, Typing { field: move field, touched: true })
         .Selected { id, field } => {
@@ -915,7 +928,7 @@ pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
     let _ = add_toast(mut g.minds[0].toasts, Toast { id: 0, kind: .Error, text: text.clone(), sticky: true, tag: "", action: .None, secondary: .None, left_ns: .None })
 }
 
-/// Whether nothing is left to draw or do at once.
+/// Whether nothing is left to draw or do but what moves by itself, such as the playhead or a spinner.
 pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
 
 /// What the main window's last frame shows.

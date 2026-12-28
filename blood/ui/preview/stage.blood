@@ -3,7 +3,7 @@ namespace nz.ui.preview.stage
 
 /// What the area keeps from the pane's left and top, and how tall the transport's row under it is.
 pub const INSET: (f32, f32) = (4.0, 6.0)
-pub const UNDER: f32 = 65.0
+priv const UNDER: f32 = 65.0
 
 /// What the status chip takes at the bottom of the area, with the gap around it: it would cover the bottom of a tall picture,
 /// where feet and the base of a product are.
@@ -12,6 +12,17 @@ priv const CHIP_ROOM: f32 = 40.0
 priv const HANDLE_ROOM: f32 = 14.0
 /// The slider under a media item, with the gap over it.
 pub const SCRUB: f32 = 28.0
+
+/// In full screen the top bar and the timeline are hidden; what the AI is doing and its Stop stay in view beside the
+/// transport, where they take nothing from the video. A screen too narrow for both puts them above it.
+@derive(Copy, Eq, Show) pub enum Capsule { None, Beside, Above }
+
+pub fn capsule(e: nz.ui.Editor) -> Capsule {
+    if !e.play.full || !e.lock_shown || e.ai_run is .None { .None } else if e.screens.preview.area.w + INSET.0 * 2.0 >= 1280.0 { .Beside } else { .Above }
+}
+
+/// How tall what stands under the area is.
+pub fn under(e: nz.ui.Editor) -> f32 { UNDER + (if capsule(e) == .Above { 40.0 } else { 0.0 }) }
 
 /// How large the part of the pane is that the frame lies in, in points.
 @derive(Copy, Eq, Show) pub struct Area { pub w: f32 = 0.0, pub h: f32 = 0.0 }
@@ -76,15 +87,23 @@ pub fn picture(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: Fit, name: st
 
 priv fn words(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: Fit, first: str, second: str) {
     u.col("empty", w: .Px(f.w), h: .Px(f.h), gap: 4.0, pad: nz.ui.kit.pad(24.0, 24.0), align: .Center, justify: .Center) { mut u =>
-        u.label(first, side: .Center, fit: .Wrap)
-        u.label(second, size: 12.0, ink: nz.ui.kit.MUTED, side: .Center, fit: .Wrap)
+        let room = std.num.max<f32>(1.0, f.w - 48.0)
+        balanced(mut u, "first", first, nz.ui.kit.Type { side: .Center, fit: .Wrap }, room)
+        balanced(mut u, "second", second, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, side: .Center, fit: .Wrap }, room)
     }
+}
+
+/// Lines of about one length: `text-balance`.
+priv fn balanced(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, look: nz.ui.kit.Type, room: f32) {
+    let wide = u.width_of(text, look)
+    let lines = std.f32.ceil(wide / room)
+    u.col(key, w: .Px(if lines > 1.0 { std.num.min<f32>(room, wide / lines * 1.15) } else { room })) { mut u => u.label(text, look) }
 }
 
 /// A quiet box while the picture is on its way.
 pub fn waits(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, h: f32, says: str) {
     u.stack("waits", w: .Px(w), h: .Px(h)) { mut u =>
-        u.tint(0.0, 0.0, w, h, nz.ui.kit.Ink { rgb: 0x2e2e33, a: 0.6 })
+        u.shimmer(w, h, 0.6)
         u.says(says)
     }
 }

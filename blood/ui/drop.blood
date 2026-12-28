@@ -34,7 +34,8 @@ pub struct State {}
 pub enum Msg {
     /// The pointer drags this media item to here.
     Drag { asset_id: str, x: f32, y: f32 }
-    Let { asset_id: str, x: f32, y: f32 }
+    /// `still`: the pointer never left the place it was pressed at, which is a click.
+    Let { asset_id: str, x: f32, y: f32, still: bool }
     Cancel
 }
 
@@ -48,7 +49,7 @@ pub fn dragged(asset_id: str, d: nz.ui.kit.Drag) -> Option<nz.ui.Msg> {
     match d.kind {
         .Start => .None
         .Move => if std.f32.sqrt(d.dx * d.dx + d.dy * d.dy) > SLOP { .Some(me(.Drag { asset_id: asset_id.clone(), x: d.x, y: d.y })) } else { .None }
-        .End => .Some(me(.Let { asset_id: asset_id.clone(), x: d.x, y: d.y }))
+        .End => .Some(me(.Let { asset_id: asset_id.clone(), x: d.x, y: d.y, still: std.f32.sqrt(d.dx * d.dx + d.dy * d.dy) <= SLOP }))
         _ => .Some(me(.Cancel))
     }
 }
@@ -94,8 +95,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Drag { asset_id, x, y } => e.asset_drag = .Some(nz.ui.AssetDrag { asset_id, x, y })
         .Cancel => e.asset_drag = .None
-        .Let { asset_id, x, y } => {
-            if std.mem.take(mut e.asset_drag) is .None { return }
+        .Let { asset_id, x, y, still } => {
+            if std.mem.take(mut e.asset_drag) is .None { if still { nz.ui.panel.media.play(mut e, asset_id) }; return }
             let .Some(s) = e.snap else { return }
             let .Some(a) = s.project.asset(asset_id) else { return }
             let kind = a.kind

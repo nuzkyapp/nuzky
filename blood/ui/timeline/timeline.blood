@@ -62,6 +62,8 @@ pub struct State {
     /// The clip the keyboard is on, so that it can move on when the clip is deleted.
     focused: Option<str> = .None
     cut_stop: Option<str> = .None
+    /// The cut the keyboard is on.
+    cut_focused: Option<str> = .None
     menu: Option<str> = .None
     stood: Vec<Stood> = []
     slides: Vec<Slide> = []
@@ -116,7 +118,7 @@ pub enum Msg {
     ClipKey { id: str, press: nz.ui.keys.Press }
     ClipPress { id: str }
     CutPress { id: str }
-    CutFocus { id: str }
+    CutFocus { id: Option<str> }
     Focused { id: Option<str> }
     Nudge { id: str, back: bool, second: bool }
     Restack { ids: Vec<str>, id: str, up: bool }
@@ -135,12 +137,7 @@ pub enum Msg {
     Mirrored { name: str }
     Overlay { asset_id: str }
     ImportOverlay
-    /// Other media in a clip, in the empty shot of a clip and after it, or in the place of a file that is gone, from a dialog.
-    Replace { clip_id: str }
-    Fill { clip_id: str }
-    Relink { asset_id: str }
     EditSpeech { clip_id: str }
-    SplitSound { clip_ids: Vec<str> }
     TransitionIn { clip_id: str, transition: nz.model.Transition }
     Voiceover
 }
@@ -211,7 +208,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.screens.timeline.following = false
             if edge_scroll(mut e) { let o = e.screens.timeline.pointer; follow(mut e, o.x, o.y); keep_following(mut e) }
         }
-        .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x, zooms, shift)
+        .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x - e.screens.timeline.at.x, zooms, shift)
         .Pinch { by, x } => zoom_at(mut e, 1.0 + by, x - e.screens.timeline.at.x)
         .BarTo { across, start, at } => bar_to(mut e, across, start, at)
         .BarDone => e.screens.timeline.bar = .None
@@ -221,7 +218,10 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .ClipKey { id, press } => clip_key(mut e, id, press)
         .ClipPress { id } => e.select([id])
         .CutPress { id } => press_cut(mut e, id)
-        .CutFocus { id } => e.screens.timeline.cut_stop = .Some(id)
+        .CutFocus { id } => {
+            if id is .Some(own) { e.screens.timeline.cut_stop = .Some(own.clone()) }
+            e.screens.timeline.cut_focused = id
+        }
         .Focused { id } => {
             if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()) }
             e.screens.timeline.focused = id
@@ -250,9 +250,8 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Cover(c) => cover_update(mut e, move c)
         .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
         .TransitionIn { clip_id, transition } => e.add_transition(clip_id, transition.kind, transition.look)
+        .ImportOverlay => if !e.locked() { nz.ui.assets.ask_files(mut e, "Video and images", nz.ui.assets.pictures(), true, me(.ImportOverlay)) }
         .EditSpeech { clip_id } => nz.ui.read_aloud.edit_speech(mut e, clip_id)
-        .Relink { asset_id } => nz.ui.assets.update(mut e, .PickMissing { asset_id })
-        .ImportOverlay | .Replace { .. } | .Fill { .. } | .SplitSound { .. } => ()
         .Voiceover => if e.voiceover is .Some(_) { nz.ui.voiceover.close(mut e) } else { e.open_voiceover(.None) }
     }
     peek_sync(mut e)
@@ -737,6 +736,10 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             e.select(move kept)
         }
         .AskPeek { serial } => if serial == e.screens.timeline.peek_serial { if move answer is .PeekHistory(.Some(found)) { took_peek(mut e, move found) } }
+        .ImportOverlay => {
+            let paths = nz.ui.assets.picked(mut e, move answer)
+            nz.ui.assets.import(mut e, paths, .Some(nz.ui.drop.Target { start_us: e.time_us, over: .Some(.Overlay) }), true)
+        }
         .Mirrored { name } => e.pictures.give(name, if move answer is .Filmstrip(.Some(f)) { mirrored(name, move f) } else { .None })
         .Cover(c) => cover_answered(mut e, move c, move answer)
         _ => ()
@@ -746,6 +749,9 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
 pub fn wanted(mut e: nz.ui.Editor, picture: str) {
     if picture.starts_with(MIRROR) { if mirror_of(picture) is .Some((_, asset_id)) { e.ask_for(.Filmstrip { asset_id }, me(.Mirrored { name: picture.clone() })) } }
 }
+
+/// Where media dropped at a point of the window lands on the timeline.
+pub fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> { landed(e, x, y, media) }
 
 /// Esc ends a drag or the preview of an undo before it does anything else.
 pub fn escape(mut e: nz.ui.Editor) -> bool {

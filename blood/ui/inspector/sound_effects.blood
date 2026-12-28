@@ -94,8 +94,8 @@ fn choices(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>,
             let rows = (all.len() + 1) / 2
             let (names, plays): (Vec<ui.Id>, Vec<ui.Id>) = ([], [])
             for i in 0..all.len() {
-                names.push(u.id_in(["r${i / 2}", "cell-${all[i].id}", "choice-${all[i].id}"]))
-                plays.push(u.id_in(["r${i / 2}", "cell-${all[i].id}", "listen-${all[i].id}"]))
+                names.push(u.id_in(["r${i / 2}", "cell-${all[i].id}", "cell", "choice-${all[i].id}"]))
+                plays.push(u.id_in(["r${i / 2}", "cell-${all[i].id}", "cell", "listen-${all[i].id}"]))
             }
             if room > 0.0 {
                 for r in 0..rows {

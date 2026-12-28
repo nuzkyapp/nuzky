@@ -10,6 +10,8 @@ pub enum Act<M> {
 
 pub enum Own {
     Nothing
+    /// The message beside it comes from a wait that ended.
+    Later
     /// Keys were used last, so what takes the focus shows it.
     Keyed
     /// The first line a text area shows.
@@ -169,6 +171,7 @@ pub struct Memory {
     plays: Map<u64, u64> = Map.new()
     anchors: Map<str, ui.Id> = Map.new()
     reaches: Map<u64, Reach> = Map.new()
+    gutters: Set<u64> = Set.new()
     tops: Map<u64, u64> = Map.new()
     faces: Map<str, u8> = Map.new()
     still: bool = false

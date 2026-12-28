@@ -1,0 +1,256 @@
+/// The masks of a video or image: shapes that show only part of the picture, applied from the first to the last, each adding
+/// to what shows or taking away from it. While the section is open the preview's handles are the chosen mask's.
+namespace nz.ui.inspector.mask
+
+/// `drag`: the mask whose grip is held, and the place it would take.
+pub struct State { drag: Option<(u64, u64)> = .None }
+
+@derive(Copy, Eq, Show) pub enum What { X, Y, Width, Height, Rotation, Feather }
+
+pub enum Msg {
+    Value { clip_id: str, index: u64, what: What, v: f64, share: f64 }
+    Drag { from: u64, to: u64 }
+    Drop { clip_id: str }
+    Leave
+    /// Puts the mask in another place of the order; `grips` moves the keyboard with it.
+    Move { clip_id: str, from: u64, to: u64, grips: bool }
+    Remove { clip_id: str, index: u64 }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorMask(m)) }
+
+const ROW: f32 = 32.0
+
+fn subtracts(m: nz.model.Mask) -> bool { m.mode is .Subtract }
+
+fn said(masks: Vec<nz.model.Mask>) -> str {
+    if masks.len() > 1 { return "${masks.len()} masks" }
+    let parts: Vec<str> = []
+    for m in masks {
+        parts.push(std.text.lower(nz.ui.mask.name(m.kind)))
+        if subtracts(m) { parts.push("subtracted") }
+        if m.feather > 0.0 { parts.push("feather ${nz.ui.inspector.whole(m.feather.to_f64() * 100.0)} %") }
+        if m.invert { parts.push("inverted") }
+    }
+    nz.ui.inspector.summary_of(parts)
+}
+
+/// The masks as the preview shows them now, the one its handles move as they have it.
+fn masks_of(e: nz.ui.Editor, c: nz.model.Clip, chosen: Option<u64>) -> Vec<nz.model.Mask> {
+    let out = nz.ui.mask.shown(c, e.readout_us())
+    if chosen is .Some(i) { if e.screens.mask_ui.live is .Some(live) { if i < out.len() { out[i] = live.clone() } } }
+    out
+}
+
+pub fn section(e: nz.ui.Editor, c: nz.model.Clip, a: nz.model.Asset, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let id = c.id.clone()
+    let count = nz.ui.mask.shown(c, e.readout_us()).len()
+    let pen: Option<Option<u64>> = if e.screens.mask_ui.drawing is .Some(d) { if d.clip_id == id { .Some(d.index) } else { .None } } else { .None }
+    let chosen: Option<u64> = if pen == .Some(Option<u64>.None) { .None } else { nz.ui.mask_ui.chosen(e, id, count) }
+    let masks = masks_of(e, c, chosen)
+    let summary = said(masks)
+    u.fold_section("mask", "Mask", nz.ui.inspector.fold(e, .Mask, summary, count > 0), "", { mut u => if count > 0 { add_button(id, count, mut u) } }) { mut u =>
+        if count == 0 { shapes(id, pen is .Some(_), mut u) } else { list(e, id, masks, chosen, mut u) }
+        if chosen is .Some(i) { settings(e, c, a, masks[i], i, mut u) }
+    }
+}
+
+fn add_button(id: str, count: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let full: Option<str> = if nz.ui.mask.too_many(count) is .Some(why) { .Some("Add mask: $why") } else { .None }
+    let open = u.press_menu("mask-add", full ?? "Add mask", nz.ui.kit.Lay { h: .Px(24.0), radius: 8.0 }, nz.ui.kit.Hit<nz.ui.Msg> { off: full.clone() }) { mut u =>
+        u.row("face", h: .Px(24.0), radius: 8.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if u.pointed() { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }) { mut u =>
+            u.icon(nz.ui.icons.PLUS, size: 13.0, ink: nz.ui.kit.ACCENT)
+            u.label("Add mask", size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT)
+        }
+    }
+    if open {
+        let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+        for s in nz.ui.mask.SHAPES { items.push(nz.ui.kit.item<nz.ui.Msg>(s.label, nz.ui.mask_ui.me(.AddShape { clip_id: id.clone(), kind: s.kind }), mask: .Some(s.kind))) }
+        u.menu("Add mask", move items, 160.0)
+    }
+}
+
+fn shape_key(k: nz.model.MaskKind) -> str { match k { .Circle => "mask-circle", .Rectangle => "mask-rectangle", .Linear => "mask-linear", .Mirror => "mask-mirror", .Heart => "mask-heart", .Star => "mask-star", .Path => "mask-path" } }
+
+fn shapes(id: str, draws: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let all = nz.ui.mask.SHAPES
+    u.col("mask-shapes", w: .Fill, gap: 8.0) { mut u =>
+        let w = (u.room() - 24.0) / 4.0
+        if w > 0.0 {
+            let places: Vec<ui.Id> = []
+            for i in 0..all.len() { places.push(u.id_in(["r${i / 4}", shape_key(all[i].kind)])) }
+            for r in 0..(all.len() + 3) / 4 {
+                u.row("r$r", gap: 8.0) { mut u =>
+                    for i in r * 4..std.num.min(all.len(), r * 4 + 4) {
+                        let kind = all[i].kind
+                        let spec = nz.ui.kit.TileSpec<nz.ui.Msg> { short: true, tip: all[i].title.clone(), keys: u.moves(places, i, 4) }
+                        u.tile(shape_key(kind), all[i].label, draws && kind is .Path, w, nz.ui.mask_ui.me(.AddShape { clip_id: id.clone(), kind }), move spec) { mut u =>
+                            u.row("glyph", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => nz.ui.marks.mask(mut u, kind, 20.0, nz.ui.kit.FG) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The clip's masks from the first to the last, each a row to choose, move and remove it.
+fn list(e: nz.ui.Editor, id: str, masks: Vec<nz.model.Mask>, chosen: Option<u64>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let n = masks.len()
+    let held = nz.ui.mask_ui.holds(e, id, n)
+    let drag = e.screens.inspector_mask.drag
+    u.stack("masks", w: .Fill, h: .Px(n.to_f32() * ROW)) { mut u =>
+        let w = u.room() + 12.0
+        if w > 12.0 {
+            for i in 0..n { u.put("mask-row-$i", nz.ui.kit.Spot { x: -6.0, y: i.to_f32() * ROW, w, h: ROW }, nz.ui.kit.Lay {}) { mut u => row(id, masks, i, chosen == .Some(i), held == .Some(i), drag, w, mut u) } }
+            if drag is .Some((from, to)) {
+                if from != to { u.put("mask-drop", nz.ui.kit.Spot { x: -2.0, y: (if to > from { to + 1 } else { to }).to_f32() * ROW - 1.0, w: w - 8.0, h: 2.0 }, nz.ui.kit.Lay { radius: nz.ui.kit.ROUND, fill: nz.ui.kit.ACCENT }) { mut _u => } }
+            }
+        }
+    }
+}
+
+fn row(id: str, masks: Vec<nz.model.Mask>, i: u64, on: bool, held: bool, drag: Option<(u64, u64)>, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let m: view nz.model.Mask = masks[i]
+    let n = masks.len()
+    let name = nz.ui.mask.name(m.kind)
+    let lifted = drag is .Some((from, _)) && from == i
+    let over = u.is_over("mask-line-$i")
+    let fill = if on && held { nz.ui.kit.ACCENT.fade(0.18) } else if on { nz.ui.kit.white(0.08) } else if over { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }
+    u.row("mask-line-$i", w: .Px(w), h: .Px(ROW), radius: 7.0, gap: 2.0, align: .Center, pad: nz.ui.kit.Edges { right: 4.0 }, fill: fill, line: if on && held { nz.ui.kit.ACCENT.fade(0.5) } else { nz.ui.kit.CLEAR }, dim: if lifted { 0.5 } else { 1.0 }) { mut u =>
+        if n > 1 {
+            let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [
+                nz.ui.kit.on_key(.Up, me(.Move { clip_id: id.clone(), from: i, to: if i > 0 { i - 1 } else { i }, grips: true })),
+                nz.ui.kit.on_key(.Down, me(.Move { clip_id: id.clone(), from: i, to: std.num.min(i + 1, n - 1), grips: true })),
+            ]
+            let how = nz.ui.kit.Hit<nz.ui.Msg> { keys: move keys, tip: "Drag, or press ↑ or ↓, to change the order. Masks apply from the top down", ring_radius: .Some(6.0) }
+            u.grab("mask-grip-$i", "Move $name, mask ${i + 1} of $n", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(ROW) }, move how, .Do(.Nothing), { d => match d.kind {
+                .Start | .Move => Option<nz.ui.Msg>.Some(me(.Drag { from: i, to: std.num.clamp<i64>(i.to_i64() + std.f32.floor((d.y - d.box.y) / ROW).to_i64(), 0, n.to_i64() - 1).to_u64() }))
+                .End => .Some(me(.Drop { clip_id: id.clone() }))
+                .Cancel => .Some(me(.Leave))
+            } }) { mut u =>
+                let lit = u.pointed()
+                u.faded("face", u.is_locked(), w: .Px(24.0), h: .Px(ROW), align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.GRIP_VERTICAL, size: 14.0, ink: if lit { nz.ui.kit.FG } else { nz.ui.kit.MUTED }) }
+            }
+        }
+        let choose = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: if held { "Give the preview's handles back to the clip (Esc)" } else { "Show its settings and its handles in the preview" }, ring_radius: .Some(6.0) }
+        let wide = w - 4.0 - 26.0 - (if n > 1 { 26.0 } else { 0.0 })
+        u.unlocked { mut u =>
+            u.press("mask-choose-$i", name, nz.ui.kit.Lay { w: .Px(wide), h: .Px(ROW) }, move choose, if held { nz.ui.mask_ui.me(.Release) } else { nz.ui.mask_ui.me(.Choose { clip_id: id.clone(), index: i }) }) { mut u =>
+                u.row("face", w: .Px(wide), h: .Px(ROW), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: if n > 1 { 2.0 } else { 8.0 } }) { mut u =>
+                    u.row("sign", w: .Px(12.0), h: .Px(12.0), align: .Center, justify: .Center) { mut u =>
+                        if subtracts(m) { u.strokes(0.0, 12.0, 3.0, nz.ui.kit.MUTED, [(3.5, 12.0, 20.5, 12.0)]) }
+                        else if i > 0 { u.strokes(0.0, 12.0, 3.0, nz.ui.kit.MUTED, [(3.5, 12.0, 20.5, 12.0), (12.0, 3.5, 12.0, 20.5)]) }
+                    }
+                    nz.ui.marks.mask(mut u, m.kind, 16.0, if on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) }, subtracts(m) != m.invert)
+                    u.label(name, size: 12.0, weight: .Medium, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) })
+                    let notes: Vec<str> = []
+                    if subtracts(m) { notes.push("Subtract") }
+                    if m.invert { notes.push("Inverted") }
+                    if !notes.is_empty() { u.label(std.text.join(notes, " · "), size: 11.0, ink: nz.ui.kit.MUTED, fit: .Cut) }
+                }
+            }
+        }
+        u.icon_button("mask-remove-$i", "Remove $name", nz.ui.icons.X, me(.Remove { clip_id: id.clone(), index: i }), box: 24.0, size: 14.0, radius: 6.0)
+    }
+}
+
+fn key_of(id: str, index: u64, what: What) -> str {
+    let name = match what { .X => "x", .Y => "y", .Width => "width", .Height => "height", .Rotation => "rotation", .Feather => "feather" }
+    "$id:mask:$index:$name"
+}
+
+/// Width and height read in shares of the picture's shorter side, so equal values are round or square; the project keeps them
+/// in shares of its width and height.
+fn settings(e: nz.ui.Editor, c: nz.model.Clip, a: nz.model.Asset, m: nz.model.Mask, i: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let id = c.id.clone()
+    let name = nz.ui.mask.name(m.kind)
+    let (wide, tall) = nz.ui.mask.sides(a)
+    u.col("mask-settings", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+        u.segments("mask-mode", "What the mask does", if subtracts(m) { "subtract" } else { "add" }, [
+            nz.ui.kit.Opt { id: "add", label: "Add", tip: "Show what is inside it, with what the masks above it show" },
+            nz.ui.kit.Opt { id: "subtract", label: "Subtract", tip: if i == 0 { "Show the whole picture but what is inside it" } else { "Take what is inside it out of what the masks above it show" } },
+        ]) { to => changed(id, .Mode { index: i, mode: if to == "add" { nz.model.MaskMode.Add } else { .Subtract } }) }
+        u.row("mask-shape-row", w: .Fill, h: .Px(28.0), gap: 8.0, align: .Center) { mut u =>
+            u.row("", w: .Px(80.0)) { mut u => u.label("Shape", size: 12.0, ink: nz.ui.kit.MUTED) }
+            shape_button(id, i, m, name, mut u)
+        }
+        if !c.keyframes.is_empty() { u.label("The mask follows the transform keyframes", size: 12.0, ink: nz.ui.kit.MUTED) }
+        value(e, mut u, id, i, .X, "Position X", "Mask position X", m.x.to_f64() * 100.0, 100.0, middle())
+        value(e, mut u, id, i, .Y, "Position Y", "Mask position Y", m.y.to_f64() * 100.0, 100.0, middle())
+        if nz.ui.mask.has_width(m.kind) { value(e, mut u, id, i, .Width, "Width", "Mask width", m.width.to_f64() * wide * 100.0, 100.0 * wide, size()) }
+        if nz.ui.mask.has_height(m.kind) {
+            let round = nz.ui.mask.has_width(m.kind)
+            value(e, mut u, id, i, .Height, if round { "Height" } else { "Thickness" }, if round { "Mask height" } else { "Mask thickness" }, m.height.to_f64() * tall * 100.0, 100.0 * tall, size())
+        }
+        value(e, mut u, id, i, .Rotation, "Rotation", "Mask rotation", m.rotation.to_f64(), 1.0, nz.ui.kit.Range { min: -180.0, max: 180.0, unit: "°", format: .Some(nz.ui.inspector.whole) })
+        value(e, mut u, id, i, .Feather, "Feather", "Mask feather", m.feather.to_f64() * 100.0, 100.0, nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole) })
+        u.toggle_row("mask-invert", "Invert", m.invert, changed(id, .Invert { index: i, invert: !m.invert }), nz.ui.kit.CheckSpec { tip: "Swap the inside of the shape and the outside" })
+    }
+}
+
+fn middle() -> nz.ui.kit.Range { nz.ui.kit.Range { min: -100.0, max: 100.0, step: 0.5, unit: "%", format: .Some(nz.ui.inspector.tenth) } }
+fn size() -> nz.ui.kit.Range { nz.ui.kit.Range { min: 1.0, max: 400.0, unit: "%", format: .Some(nz.ui.inspector.whole) } }
+
+fn changed(id: str, move change: nz.ui.mask_ui.Change) -> nz.ui.Msg { nz.ui.mask_ui.me(.Edit { clip_id: id.clone(), change: Box.new(move change), coalesce: "" }) }
+
+fn value(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, i: u64, what: What, label: str, name: str, now: f64, share: f64, move range: nz.ui.kit.Range) {
+    let neutral: Option<f64> = if what is .Width | .Height { .None } else { .Some(0.0) }
+    let key = match what { .X => "mask-x", .Y => "mask-y", .Width => "mask-width", .Height => "mask-height", .Rotation => "mask-rotation", .Feather => "mask-feather" }
+    u.slider(key, label, e.dragged(key_of(id, i, what), now), range, nz.ui.kit.RowSpec { name: name.clone(), neutral }) { v => me(.Value { clip_id: id.clone(), index: i, what, v, share }) }
+}
+
+fn shape_button(id: str, i: u64, m: nz.model.Mask, name: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let kind = m.kind
+    let open = u.press_menu("mask-shape", "Shape: $name", nz.ui.kit.Lay { w: .Fill, h: .Px(28.0), radius: 8.0 }, nz.ui.kit.Hit<nz.ui.Msg> {}) { mut u =>
+        u.faded("dim", u.is_locked(), w: .Fill) { mut u =>
+            u.row("face", w: .Fill, h: .Px(28.0), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: nz.ui.kit.white(if u.pointed() { 0.12 } else { 0.06 })) { mut u =>
+                nz.ui.marks.mask(mut u, kind, 16.0, nz.ui.kit.FG)
+                u.label(name, size: 12.0, weight: .Medium)
+                u.space()
+                u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: nz.ui.kit.MUTED)
+            }
+        }
+    }
+    if !open { return }
+    let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    for s in nz.ui.mask.SHAPES {
+        let same = s.kind == kind
+        let again = same && kind is .Path
+        let act: nz.ui.Msg = if same && !again { .Do(.Nothing) } else { nz.ui.mask_ui.me(.ChangeShape { clip_id: id.clone(), index: i, kind: s.kind }) }
+        items.push(nz.ui.kit.choice<nz.ui.Msg>(if again { "Draw again" } else { s.label }, same, move act, mask: .Some(s.kind)))
+    }
+    u.menu("Shape", move items, 160.0)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Value { clip_id, index, what, v, share } => {
+            let key = key_of(clip_id, index, what)
+            e.drag_to(key, v)
+            let to = nz.ui.mask.Values {}
+            let part: Option<f32> = .Some((v / share).to_f32())
+            match what { .X => to.x = part, .Y => to.y = part, .Width => to.width = part, .Height => to.height = part, .Rotation => to.rotation = part, .Feather => to.feather = part }
+            nz.ui.mask_ui.update(mut e, .Edit { clip_id: clip_id.clone(), change: Box.new(nz.ui.mask_ui.Change.Values { index, to, time_us: e.time_us }), coalesce: key })
+        }
+        .Drag { from, to } => e.screens.inspector_mask.drag = .Some((from, to))
+        .Leave => e.screens.inspector_mask.drag = .None
+        .Drop { clip_id } => {
+            let was = e.screens.inspector_mask.drag
+            e.screens.inspector_mask.drag = .None
+            if was is .Some((from, to)) { update(mut e, .Move { clip_id: clip_id.clone(), from, to, grips: false }) }
+        }
+        .Move { clip_id, from, to, grips } => {
+            if from == to { return }
+            nz.ui.mask_ui.update(mut e, .Edit { clip_id: clip_id.clone(), change: Box.new(nz.ui.mask_ui.Change.Move { from, to }), coalesce: "" })
+            nz.ui.mask_ui.update(mut e, .Choose { clip_id: clip_id.clone(), index: to })
+            if grips { e.cmds.focus("mask-grip-$to") }
+        }
+        .Remove { clip_id, index } => {
+            let count = nz.ui.mask_ui.masks_now(e, clip_id).len()
+            let chosen = nz.ui.mask_ui.chosen(e, clip_id, count) ?? 0
+            nz.ui.mask_ui.update(mut e, .Edit { clip_id: clip_id.clone(), change: Box.new(nz.ui.mask_ui.Change.Remove { index }), coalesce: "" })
+            if index < chosen { nz.ui.mask_ui.update(mut e, .Choose { clip_id: clip_id.clone(), index: chosen - 1 }) }
+        }
+    }
+}

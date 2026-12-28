@@ -133,6 +133,31 @@ pub fn Ui.footer<M: std.Storable + std.Clone>(mut u: Ui<M>, body: |mut Ui<M>| ->
     u.shut(move g)
 }
 
+/// Where the control `key` stood in the last frame, for what lies over the window beside it; None until that is known.
+pub fn Ui.spot_of<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> Option<ui.Rect> {
+    if !u.v.is_probe { u.frame.asked.push(key.clone()) }
+    let id = u.mem.anchors.lookup(key)?
+    u.rect_of(id)
+}
+
+/// A box over the window at a place that takes no pointer: call it at the end of the window's drawing.
+@inline
+pub fn Ui.floating<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let (over, at, g) = u.open_floating(key, x, y, lay)
+    if u.goes_in() { body(mut u) }
+    u.shut(move g)
+    u.shut_layer(move over, move at)
+}
+
+fn Ui.open_floating<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, lay: Lay) -> (ui.Group, ui.Group, ui.Group) {
+    let p = u.place()
+    let over = u.v.open_stack("$key-over", ui.Box { w: .Fill, h: .Fill, style: u.v.style(ui.Style { overlay: true, blocks_input: false }) })
+    u.places.push(Place { id: u.v.scope_id(), axis: .Stack, ground: PANEL, dims: 0, scroller: ui.Id.none(), lit: false, ..p })
+    let at = u.v.open_col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+    let g = u.open(.Col, key, lay)
+    (move over, move at, move g)
+}
+
 fn Ui.draw_tip<M: std.Storable + std.Clone>(mut u: Ui<M>) {
     let .Some(t) = u.mem.tip.clone() else { return }
     let st = u.v.style(ui.Style { overlay: true, blocks_input: false })

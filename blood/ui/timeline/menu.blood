@@ -10,9 +10,10 @@ priv fn first_of(lock: Option<str>, why: Option<str>) -> Option<str> { if lock i
 priv fn many(word: str, n: u64) -> str { if n == 1 { word.clone() } else { "$word $n clips" } }
 priv fn spec(i: nz.ui.kit.Icon, keys: str, off: Option<str>) -> nz.ui.kit.ItemSpec { nz.ui.kit.ItemSpec { icon: .Some(i), keys: keys.clone(), off: off.clone() } }
 
-priv fn is_splitting(e: nz.ui.Editor) -> bool {
-    for j in e.jobs { if j.kind == "split-sound" && j.status == "running" { return true } }
-    false
+/// The request for media to put in a clip, or in the empty shot it is part of.
+fn replacing(p: nz.model.Project, id: str, fills: bool) -> nz.ui.Msg {
+    if fills { if nz.ui.shots.shot_of(p, id) is .Some(s) { return nz.ui.assets.me(.PickShots { from: s.clip.id.clone(), several: false }) } }
+    nz.ui.assets.me(.PickFor { clip_id: id.clone(), sound: nz.ui.project.find(p, id) is .Some(f) && f.track.kind is .Audio })
 }
 
 fn clip_menu(e: nz.ui.Editor, p: nz.model.Project, id: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
@@ -65,11 +66,11 @@ fn clip_menu(e: nz.ui.Editor, p: nz.model.Project, id: str, mut u: nz.ui.kit.Ui<
     items.push(nz.ui.kit.item("Flip vertically", act(.Flip { clip_ids: [], axis: .Vertical }), spec(nz.ui.icons.TRIANGLES_CENTERLINE_DASHED_HORIZONTAL, "", first_of(lock, nz.ui.flip_blocker(p, e.selection)))))
     if n == 1 && p.clip_asset(f.clip) is .Some(a) && a.speech is .Some(_) { items.push(nz.ui.kit.item("Change what it says…", me(.EditSpeech { clip_id: id.clone() }), spec(nz.ui.icons.SPEECH, "", first_of(lock, .None)))) }
     let v = sounds.len()
-    let splitting: Option<str> = if is_splitting(e) { .Some("Another sound is being split") } else if v == 0 { .Some(no_split) } else { .None }
-    items.push(nz.ui.kit.item(if n == 1 || v == 0 { "Split voice and background" } else { "Split voice of $v clip${if v == 1 { "" } else { "s" }}" }, me(.SplitSound { clip_ids: sounds.clone() }), spec(nz.ui.icons.AUDIO_WAVEFORM, "", first_of(lock, splitting))))
-    if is_missing(e, f.clip) { if p.clip_asset(f.clip) is .Some(a) { items.push(nz.ui.kit.item("Relink media…", me(.Relink { asset_id: a.id.clone() }), spec(nz.ui.icons.FOLDER_SEARCH, "", first_of(lock, .None)))) } }
-    let shot: Option<str> = if nz.ui.shots.shot_of(p, id) is .Some(s) { .Some(s.clip.id.clone()) } else { .None }
-    items.push(nz.ui.kit.item(if shot is .Some(_) { "Choose a video…" } else { "Replace media…" }, if shot is .Some(on) { me(.Fill { clip_id: on.clone() }) } else { me(.Replace { clip_id: id.clone() }) }, spec(nz.ui.icons.REPLACE, "", first_of(lock, nz.ui.replace_blocker(p, e.selection)))))
+    let splitting: Option<str> = if e.screens.split_sound.job is .Some(_) { .Some(nz.ui.split_sound.SPLITTING) } else if v == 0 { .Some(no_split) } else { .None }
+    items.push(nz.ui.kit.item(if n == 1 || v == 0 { "Split voice and background" } else { "Split voice of $v clip${if v == 1 { "" } else { "s" }}" }, nz.ui.split_sound.me(.Split { clip_ids: sounds.clone() }), spec(nz.ui.icons.AUDIO_WAVEFORM, "", first_of(lock, splitting))))
+    if is_missing(e, f.clip) { if p.clip_asset(f.clip) is .Some(a) { items.push(nz.ui.kit.item("Relink media…", nz.ui.assets.me(.PickMissing { asset_id: a.id.clone() }), spec(nz.ui.icons.FOLDER_SEARCH, "", first_of(lock, .None)))) } }
+    let shot = nz.ui.shots.shot_of(p, id) is .Some(_)
+    items.push(nz.ui.kit.item(if shot { "Choose a video…" } else { "Replace media…" }, replacing(p, id, true), spec(nz.ui.icons.REPLACE, "", first_of(lock, nz.ui.replace_blocker(p, e.selection)))))
     items.push(nz.ui.kit.item("Select all on track", act(.SelectTrack { clip_id: id.clone() }), icon: .Some(nz.ui.icons.LIST_CHECKS)))
     items.push(nz.ui.kit.line<nz.ui.Msg>())
     items.push(nz.ui.kit.item(many("Cut", n), act(.Cut), spec(nz.ui.icons.SCISSORS_LINE_DASHED, e.keys.shown(.Cut), first_of(lock, .None))))

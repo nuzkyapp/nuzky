@@ -10,6 +10,9 @@
 ///
 /// `t.d` is the driver of `nz.ui.driver`; after an act through it call `t.settle()`, which `click`, `key` and `say` here do.
 /// Without a window, `Backend.serve(mut e)` answers an `Editor` alone.
+///
+/// The preview has no picture until `t.backend.draws = .Some(nz.ui.rig.colours)`, or another function that draws the project
+/// at a time; `t.show(frame)` sends one frame as the engine would.
 namespace nz.ui.rig
 
 pub enum Reply {
@@ -27,16 +30,23 @@ pub struct Backend {
     pub run: Option<str> = .None
     pub recovery: bool = false
     pub read_only: bool = false
+    /// The media whose files are gone, by id; relinking one brings all back.
+    pub missing: Vec<str> = []
     pub playing: bool = false
     pub time_us: i64 = 0
     pub rate: f64 = 1.0
     /// The thumbnails of media items by id, and what every other picture asked of the backend shows, such as a tile's.
     pub thumbs: Vec<(str, nz.app.api.Picture)> = []
     pub frame: Option<nz.app.api.Picture> = .None
+    styles: Vec<nz.model.edit.CaptionPreset> = []
+    relinked: Option<Vec<str>> = .None
     generation: u32 = 0
     script: Vec<fn(nz.app.api.Request) -> Option<Reply>> = []
     log: Vec<nz.app.api.Request> = []
     held: Vec<nz.ui.Asked> = []
+    /// Draws the frame the preview shows at a time of the timeline; without it none comes.
+    pub draws: Option<fn(nz.model.Project, i64) -> nz.preview.Frame> = .None
+    frames: Vec<nz.preview.Frame> = []
     events: Vec<nz.app.api.Event> = []
 }
 
@@ -67,13 +77,13 @@ pub fn Backend.last(b: Backend, like: (nz.app.api.Request) -> bool) -> Option<nz
 pub fn Backend.send(mut b: Backend, move event: nz.app.api.Event) { b.events.push(move event) }
 
 /// What else a job's event says; the kind is the part of its id before the colon when left out.
-pub struct Said { pub progress: f32 = 0.0, pub kind: str = "", pub label: str = "", pub message: Option<str> = .None, pub output: Option<str> = .None }
+pub struct Said { pub progress: f32 = 0.0, pub kind: str = "", pub label: str = "", pub message: Option<str> = .None, pub output: Option<str> = .None, pub phase: Option<str> = .None }
 
 /// Reports a job: `b.job("export:1", "running", progress: 0.5)`.
 pub fn Backend.job(mut b: Backend, id: str, status: str, move said: Said) {
     let at = id.find(":") catch { std.NotFound { .. } => id.len() }
-    let Said { progress, kind, label, message, output } = move said
-    b.events.push(.Job { job: nz.app.api.JobEvent { id: id.clone(), kind: if kind == "" { "${id[0..at]}" } else { kind }, label, status: status.clone(), progress, phase: .None, message, output } })
+    let Said { progress, kind, label, message, output, phase } = move said
+    b.events.push(.Job { job: nz.app.api.JobEvent { id: id.clone(), kind: if kind == "" { "${id[0..at]}" } else { kind }, label, status: status.clone(), progress, phase, message, output } })
 }
 
 /// The project as the backend has it now.
@@ -81,7 +91,7 @@ pub fn Backend.snapshot(b: Backend, move select: Vec<str>, shown: Option<nz.mode
     nz.session.Snapshot {
         project: b.project.project.clone(), timelines: b.project.project.list_timelines(), shown: shown.clone(), revision: b.revision, session_epoch: b.epoch.clone(),
         open_run_label: b.run.clone(), open_run_agent: .None, recovery: b.recovery, can_undo: b.project.can_undo(), can_redo: b.project.can_redo(), undo_run: .None, redo_run: .None,
-        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: [],
+        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: b.missing.clone(),
     }
 }
 
@@ -152,6 +162,21 @@ priv fn Backend.history(mut b: Backend, shown: Option<nz.model.timelines.Shown>)
     .Undo(b.snapshot([], shown))
 }
 
+/// Adds files as videos of 10 s, pictures and sounds by their names; what is none of them fails as FFmpeg has it.
+priv fn Backend.imports(mut b: Backend, paths: Vec<str>) -> nz.app.api.Answer {
+    let added: Vec<str> = []
+    let failed: Vec<nz.app.api.ImportFailure> = []
+    for path in paths {
+        let .Some(kind) = nz.ui.media_kind(path) else { failed.push(nz.app.api.ImportFailure { path: path.clone(), error: "Cannot open $path: Invalid data found when processing input" }); continue }
+        let id = "new-${b.project.project.assets.len()}"
+        let seen = !(kind is .Audio)
+        b.project.project.assets.push(nz.model.Asset { id: id.clone(), name: nz.ui.import_text.file_name(path), path: path.clone(), kind, duration_us: if kind is .Image { 0 } else { 10_000_000 }, width: if seen { 1080 } else { 0 }, height: if seen { 1920 } else { 0 }, fps: if kind is .Video { 30.0 } else { 0.0 }, has_audio: !(kind is .Image), credit: .None, part: .None, speech: .None })
+        added.push(id)
+    }
+    b.revision += 1
+    .ImportMedia(nz.app.api.ImportResult { snapshot: b.snapshot([], .None), added, failed, silent: [] })
+}
+
 /// What the real backend would answer, as far as it matters to the interface.
 priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
     match r {
@@ -161,8 +186,17 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         })
         .ApplyEdit { cmd, coalesce, expected_epoch, .. } => answer_of(b.apply([cmd.clone()], coalesce, expected_epoch))
         .ApplyEdits { cmds, coalesce, expected_epoch, .. } => answer_of(b.apply(cmds, coalesce, expected_epoch))
+        .Undo { .. } if b.relinked is .Some(_) => { b.missing = std.mem.take(mut b.relinked) ?? []; b.revision += 1; .Undo(b.snapshot([], .None)) }
         .Undo { steps, .. } => { let shown = b.project.undo_steps(steps ?? 1); b.history(shown) }
         .Redo { .. } => { let shown = b.project.redo(); b.history(shown) }
+        .PeekHistory { redo, .. } => match b.project.peek(redo) {
+            .None => .PeekHistory(.None)
+            .Some(peek) => {
+                let project = peek.project.to_owned()
+                let shown = project.show_change(b.project.project)
+                .PeekHistory(.Some(nz.session.HistoryPeek { label: peek.label.to_owned(), ai: peek.key is .Some(key) && key.starts_with("run:"), revision: b.revision, project, shown }))
+            }
+        }
         .OpenTimeline { timeline_id, .. } => {
             let _ = b.project.open(timeline_id) catch { nz.model.Error { message, .. } => return .Failed { message } }
             b.revision += 1
@@ -184,11 +218,12 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .PlayAt { rate } => { b.playing = true; b.rate = rate; b.transport(); .Done }
         .Pause => { b.playing = false; b.transport(); .Done }
         .Seek { t_us } => { b.time_us = t_us; b.transport(); .Done }
+        .LayerBounds { t_us } => { b.draw(t_us); .LayerBounds(layers(b.project.project, t_us)) }
         .SourcePreviewOpen { .. } => .SourcePreviewOpen(nz.app.api.VideoPreview { url: "", width: 1920, height: 1080, duration_us: 60_000_000, fps: 30.0 })
         .SettingsSetAside => .SettingsSetAside([])
         .SpeechCardNotice => .SpeechCardNotice(false)
         .ListProjects => .ListProjects([])
-        .MissingMedia { .. } => .MissingMedia([])
+        .MissingMedia { .. } => .MissingMedia(b.missing.clone())
         .Thumbnail { asset_id } => {
             for (id, p) in b.thumbs { if id == asset_id { return .Thumbnail(.Some(p.clone())) } }
             .Thumbnail(.None)
@@ -200,10 +235,23 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .StickerSearch { .. } => .StickerSearch([])
         .ListPlugins => .ListPlugins([])
         .ListLuts => .ListLuts([])
-        .CaptionStyles => .CaptionStyles([])
+        .CaptionStyles => .CaptionStyles(b.styles.clone())
+        .SaveCaptionStyle { style } => { b.styles.push(style.clone()); .SaveCaptionStyle(b.styles.clone()) }
+        .RenameCaptionStyle { from, to } => { for s in mut b.styles { if s.name == from { s.name = to.clone() } }; .RenameCaptionStyle(b.styles.clone()) }
+        .DeleteCaptionStyle { name } => { b.styles.retain { s => s.name != name }; .DeleteCaptionStyle(b.styles.clone()) }
+        .StickerAdd { .. } => .StickerAdd(b.snapshot([], .None))
+        .RelinkMedia { asset_id, .. } => {
+            let found = b.missing.clone()
+            b.relinked = .Some(found.clone())
+            b.missing = []
+            b.revision += 1
+            .RelinkMedia(nz.app.api.RelinkResult { snapshot: nz.session.Snapshot { can_undo: true, ..b.snapshot([], .None) }, relinked: found })
+        }
+        .ImportMedia { paths, .. } => b.imports(paths)
         .SpeechModels => .SpeechModels([])
         .SpeechLanguage => .SpeechLanguage(.None)
         .ScreenRecording => .ScreenRecording(.None)
+        .ScreenRecordStop { .. } => .ScreenRecordStop(.None)
         .ScreenWindows => .ScreenWindows([])
         .PickFiles { .. } => .PickFiles([])
         .PickSavePath { .. } => .PickSavePath(.None)
@@ -212,6 +260,66 @@ priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answe
         .ExportDestination { .. } => .ExportDestination(.None)
         _ => .Done
     }
+}
+
+/// Sends the frame at a time, as the engine does once the project changed or the playhead moved.
+priv fn Backend.draw(mut b: Backend, t_us: i64) {
+    let .Some(draws) = b.draws else { return }
+    let drawn = draws(b.project.project, t_us)
+    b.frames.push(nz.preview.Frame { width: drawn.width, height: drawn.height, flags: 0, t_us, due_ns: 0, generation: b.generation, rgba: drawn.rgba.clone() })
+}
+
+/// A frame of the canvas's shape, 72 pixels on its shorter side, whose red grows to the right and green down, so a colour
+/// says which point of it it is.
+pub fn colours(p: nz.model.Project, _t_us: i64) -> nz.preview.Frame {
+    let k = 72.0 / std.num.min(p.canvas.width, p.canvas.height).to_f64()
+    painted((p.canvas.width.to_f64() * k).to_u32(), (p.canvas.height.to_f64() * k).to_u32(), { x, y => [(x * 255.0).to_u8(), (y * 255.0).to_u8(), 60] })
+}
+
+/// A paused frame whose pixels `at` paints, from their places in shares of it.
+pub fn painted(width: u32, height: u32, at: (f64, f64) -> [u8; 3]) -> nz.preview.Frame {
+    let rgba: Vec<u8> = []
+    for y in 0..height { for x in 0..width {
+        for v in at((x.to_f64() + 0.5) / width.to_f64(), (y.to_f64() + 0.5) / height.to_f64()) { rgba.push(v) }
+        rgba.push(255)
+    } }
+    nz.preview.Frame { width, height, flags: 0, t_us: 0, due_ns: 0, generation: 0, rgba }
+}
+
+/// Where the engine would draw the layers at a time, bottom to top: exactly for pictures and shapes, roughly for texts.
+pub fn layers(p: nz.model.Project, t_us: i64) -> Vec<nz.app.timeline.LayerBounds> {
+    let out: Vec<nz.app.timeline.LayerBounds> = []
+    let (cw, ch) = (p.canvas.width.to_f64(), p.canvas.height.to_f64())
+    for t in p.tracks {
+        if t.hidden || t.kind is .Audio { continue }
+        for c in t.clips {
+            if !c.contains(t_us) { continue }
+            let (w, h): (f64, f64) = match c.content {
+                .Media(_) => {
+                    let .Some(a) = p.clip_asset(c) else { continue }
+                    let fit = std.num.min<f64>(cw / a.width.to_f64(), ch / a.height.to_f64())
+                    (a.width.to_f64() * fit, a.height.to_f64() * fit)
+                }
+                .Shape(s) => (s.style.width.to_f64(), std.num.max<f64>(s.style.height.to_f64(), s.style.stroke_width.to_f64()))
+                .Text(x) => (x.text.char_count().to_f64() * x.style.font_size.to_f64() * 0.55, x.style.font_size.to_f64() * 1.2)
+                .Graphic(_) => (cw, ch)
+                .Adjustment(_) => continue
+            }
+            let at = nz.ui.keyframes.transform_at_playhead(c, t_us)
+            let mid = nz.ui.hit.pt(cw * (0.5 + at.x.to_f64()), ch * (0.5 + at.y.to_f64()))
+            let (hw, hh) = (w * at.scale.to_f64() / 2.0, h * at.scale.to_f64() / 2.0)
+            let square = nz.ui.hit.Quad { a: nz.ui.hit.pt(mid.x - hw, mid.y - hh), b: nz.ui.hit.pt(mid.x + hw, mid.y - hh), c: nz.ui.hit.pt(mid.x + hw, mid.y + hh), d: nz.ui.hit.pt(mid.x - hw, mid.y + hh) }
+            let frame = nz.ui.layer_box.each(square, { q => nz.ui.layer_box.rotate_about(q, mid, at.rotation.to_f64()) })
+            out.push(nz.app.timeline.LayerBounds { clip_id: c.id.clone(), corners: points(nz.ui.layer_box.crop_quad(frame, nz.ui.crop.of(at.crop).flipped(c.flips()))), frame: points(frame) })
+        }
+    }
+    out
+}
+
+priv fn points(q: nz.ui.hit.Quad) -> [[f32; 2]; 4] {
+    let out: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+    for i in 0u64..4 { let p = nz.ui.layer_box.corner(q, i); out[i] = [p.x.to_f32(), p.y.to_f32()] }
+    out
 }
 
 /// A window of the app that nobody sees, over a stand-in backend.
@@ -240,6 +348,9 @@ pub fn Test.settle(mut t: Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.mod
     for _ in 0..50u64 {
         t.backend.serve(mut t.d.state)
         t.d.send(.Do(.Nothing))
+        let drawn = std.mem.take(mut t.backend.frames)
+        for f in move drawn { let now = t.d.stage.runner.now_ns(); nz.ui.take_frame(mut t.d.state, .Project, move f, now) }
+        let _ = nz.ui.serve_frames(mut t.d.state, mut t.d.stage, t.d.stage.runner.now_ns())
         nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
         t.d.settle()
         nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
@@ -255,8 +366,25 @@ pub fn Test.key(mut t: Test, chord: str) needs { ui.WindowHost, nz.model.edit.Id
 /// Sends a message as a control would.
 pub fn Test.say(mut t: Test, move m: nz.ui.Msg) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.send(move m); t.settle() }
 
-/// Lets time pass: toasts, waits, the time a key is held.
-pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.wait(ms); t.settle() }
+/// Lets time pass: toasts, waits, the time a key is held. The time of day, which the shell keeps up to date, goes with it.
+pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end {
+        t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        t.backend.serve(mut t.d.state)
+        t.d.turn()
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    t.settle()
+}
+
+/// Sends a drawn frame to a player, due now, and shows it.
+pub fn Test.show(mut t: Test, of: nz.app.api.Source, move frame: nz.preview.Frame) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let now = t.d.stage.runner.now_ns()
+    frame.due_ns = now
+    nz.ui.take_frame(mut t.d.state, of, move frame, now)
+    t.settle()
+}
 
 /// The texts of the toasts that show, the oldest first.
 pub fn Test.toasts(t: Test) -> Vec<str> { t.d.names(.Toast) }

@@ -10,8 +10,10 @@ namespace nz.ui.preview.layers
     pub corners: nz.ui.hit.Quad
     /// What the edge bars do; None shows none.
     pub bars: Option<Bars> = .None
-    /// It has handles: nothing locks it and no mask holds them.
+    /// It has handles, which it loses while an agent edits.
     pub handles: bool = true
+    /// The handles are its own, not those of one of its masks.
+    pub whole: bool = true
     /// The pointer holds one of them, which stays under it wherever it goes.
     pub held: bool = false
 }
@@ -93,8 +95,8 @@ pub fn box(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, s: Shown,
     let up = turner(f, q)
     if up is .None && s.held { up = .Some(pinned(f, top, 6.0)) }
     u.at("lines-at", f.x, f.y) { mut u =>
-        u.path("outline", dots(q), true, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(if s.handles { 0.9 } else { 0.45 }) })
-        if s.handles { if up is .Some(p) { u.path("stem", [nz.ui.kit.dot(top.x, top.y), nz.ui.kit.dot(p.x, p.y)], false, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(0.72) }) } }
+        u.path("outline", dots(q), true, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(if s.whole { 0.9 } else { 0.45 }) })
+        if s.whole { if up is .Some(p) { u.path("stem", [nz.ui.kit.dot(top.x, top.y), nz.ui.kit.dot(p.x, p.y)], false, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(0.72) }) } }
     }
     if s.handles {
         let pad = HANDLE.to_f64() / 2.0 + 1.0
@@ -177,7 +179,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.st
             }
         }
     }
-    box(mut u, f, Shown { corners: scaled(corners, k), bars, handles: nz.ui.preview.free(e) && held is .None, held: holds }, { mode, kind, at, steps => if kind is .Move && !holds { .None } else { said(kind, at, k, steps, .Hold { mode, at: nz.ui.hit.pt(at.x / k, at.y / k) }) } })
+    box(mut u, f, Shown { corners: scaled(corners, k), bars, handles: nz.ui.preview.free(e) && held is .None, whole: held is .None, held: holds }, { mode, kind, at, steps => if kind is .Move && !holds { .None } else { said(kind, at, k, steps, .Hold { mode, at: nz.ui.hit.pt(at.x / k, at.y / k) }) } })
     if s.live is .Some(live) { guides(mut u, f, live.guides, k) }
 }
 

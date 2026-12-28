@@ -27,21 +27,42 @@ fn me(move m: Msg) -> nz.ui.Msg { .To(.ColorPicker(m)) }
 
 /// Opens it under the control `anchor` on `value`. The same control closes it again.
 pub fn open(mut e: nz.ui.Editor, anchor: str, name: str, value: str, move about: nz.ui.Msg) {
-    if e.screens.color_picker.at is .Some(o) && o.anchor == anchor { e.screens.color_picker.at = .None; return }
+    if e.screens.color_picker.at is .Some(o) && o.anchor == anchor { close(mut e); return }
     let ink = nz.ui.kit.Ink.from_hex(value) ?? nz.ui.kit.STAGE
     let (hue, full, light) = parts_of(ink.rgb)
     e.screens.color_picker.at = .Some(Open { anchor: anchor.clone(), name: name.clone(), about: move about, hue, full, light, alpha: if value.len() > 7 { value[7..value.len()].clone() } else { "" }, typed: hex_of(ink.rgb) })
+    paint(mut e)
 }
 
 pub fn shows(e: nz.ui.Editor) -> bool { e.screens.color_picker.at is .Some(_) }
 
 const W: f32 = 216.0
 const H: f32 = 132.0
+const FIELD: str = "color-picker:field"
+
+/// The field of the hue it shows now, a pixel for every two points.
+fn paint(mut e: nz.ui.Editor) {
+    let .Some(o) = e.screens.color_picker.at else { return }
+    let (w, h) = ((W / 2.0).to_u32(), (H / 2.0).to_u32())
+    let rgba: Vec<u8> = []
+    for y in 0..h { for x in 0..w {
+        let c = rgb_of(o.hue, x.to_f64() / (w - 1).to_f64(), 1.0 - y.to_f64() / (h - 1).to_f64())
+        for shift in [16u32, 8, 0] { rgba.push(((c >> shift) & 255u32).to_u8()) }
+        rgba.push(255)
+    } }
+    e.pictures.give(FIELD, .Some(nz.app.api.Picture { width: w, height: h, rgba: move rgba }))
+}
+
+fn close(mut e: nz.ui.Editor) {
+    if e.screens.color_picker.at is .None { return }
+    e.screens.color_picker.at = .None
+    e.pictures.forget(FIELD)
+}
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let .Some(o) = e.screens.color_picker.at else { return }
     let here = nz.ui.kit.Ink { rgb: rgb_of(o.hue, o.full, o.light) }
-    u.popover("color-picker", o.name, o.anchor, me(.Close), nz.ui.kit.PopoverSpec { w: W + 24.0, h: .Some(230.0), end: true, focus: "color-field" }) { mut u =>
+    u.popover("color-picker", o.name, o.anchor, me(.Close), nz.ui.kit.PopoverSpec { w: W + 24.0, h: .Some(218.0), end: true, focus: "color-field" }) { mut u =>
         u.col("parts", w: .Fill, gap: 10.0) { mut u =>
             let (full, light) = (o.full, o.light)
             let how = nz.ui.kit.Hit<nz.ui.Msg> {
@@ -50,7 +71,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             }
             u.grab("color-field", "Saturation and brightness", nz.ui.kit.Lay { w: .Px(W), h: .Px(H), radius: 8.0 }, move how, .Do(.Nothing), { d => if d.kind is .End | .Cancel { Option<nz.ui.Msg>.None } else { .Some(field(((d.x - d.box.x) / W).to_f64(), 1.0 - ((d.y - d.box.y) / H).to_f64())) } }) { mut u =>
                 u.stack("plot", w: .Px(W), h: .Px(H)) { mut u =>
-                    u.shaded("shade", W, H, 18, 11) { x, y => nz.ui.kit.Ink { rgb: rgb_of(o.hue, x.to_f64(), 1.0 - y.to_f64()) } }
+                    u.stack("shade", w: .Px(W), h: .Px(H), radius: 8.0, clip: true) { mut u => let _ = u.video("colours", FIELD, W, H) }
                     u.at("ring", full.to_f32() * W - 7.0, (1.0 - light).to_f32() * H - 7.0) { mut u => u.shape("ring", w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, fill: here, line: nz.ui.kit.white(1.0), line_w: 2.0, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: 0.5 }) }
                 }
             }
@@ -72,9 +93,11 @@ fn unit(v: f64) -> f64 { std.f64.max(0.0, std.f64.min(1.0, v)) }
 fn field(full: f64, light: f64) -> nz.ui.Msg { me(.Field { full: unit(full), light: unit(light) }) }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if m is .Close { close(mut e); return }
     let .Some(o) = std.mem.take(mut e.screens.color_picker.at) else { return }
+    let was = o.hue
     match m {
-        .Close => return
+        .Close => ()
         .Field { full, light } => { o.full = full; o.light = light }
         .Hue { hue } => o.hue = hue
         .Typed { text } => {
@@ -91,11 +114,13 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     if !(m is .Typed { .. }) { o.typed = hex.clone() }
     let about = o.about.clone()
     let whole = "$hex${o.alpha}"
+    let turned = o.hue != was
     e.screens.color_picker.at = .Some(move o)
+    if turned { paint(mut e) }
     if about is .To(own) { nz.ui.screens.colored(mut e, own, whole) }
 }
 
-pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .RunBegan | .Opened | .Selected | .WentHome { e.screens.color_picker.at = .None } }
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .RunBegan | .Opened | .Selected | .WentHome { close(mut e) } }
 
 fn hex_of(rgb: u32) -> str {
     let out = "#"

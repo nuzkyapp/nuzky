@@ -132,6 +132,7 @@ priv fn took_plans(mut e: nz.ui.Editor, serial: u64, move answer: nz.app.api.Ans
                 .Some(plans) => {
                     if plans.steady && l.path != "" { e.screens.beats.songs.push((l.path.clone(), plans.song.clone())) }
                     e.screens.beats.plans.push(move plans)
+                    nz.ui.inspector.beats.arrived(mut e, l.clip_id)
                 }
                 .None => if l.find { e.ask_for(.FindBeats { clip_id: l.clip_id.clone(), expected_epoch: e.epoch() }, me(.Find { clip_id: l.clip_id.clone() })) }
             }
