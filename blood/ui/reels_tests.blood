@@ -223,6 +223,12 @@ test "reels: the cards and the bar work from the keyboard, a reel stops where it
         // Play again starts it over; End plays its last seconds; S leaves the clips alone.
         t.key("Space")
         assert t.backend.playing && t.d.state.time_us >= 10_000_000 && t.d.state.time_us < 11_000_000
+        t.key("Space")
+        // Play on the phone's page is the same Play.
+        t.say(.Do(.Seek { t_us: 30_400_000 }))
+        t.backend.send(.RemoteAction { action: "{\"action\":\"play\"}" })
+        t.settle()
+        assert t.backend.playing && t.d.state.time_us >= 10_000_000 && t.d.state.time_us < 11_000_000
         t.d.focus("reel-start")
         t.key("End")
         assert t.d.state.time_us >= 27_400_000 && t.d.state.time_us < 28_000_000
