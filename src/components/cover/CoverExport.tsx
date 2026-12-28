@@ -8,7 +8,7 @@ import { exportOrigin, openedElse } from "../../lib/exportOrigin";
 import { currentEpoch, runningExports, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { ThumbnailFormat } from "../../lib/types";
-import { EXPORT_LABEL, ExportFileRows, FORM, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "../ExportFile";
+import { EXPORT_LABEL, ExportFileRows, FORM, REPLACE_FIRST, TakenNotice, fileOf, folderOf, isTaken, useExportFile } from "../ExportFile";
 import { Button, Notice, Segmented } from "../ui";
 
 type Kind = "png" | "jpg";
@@ -95,6 +95,11 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
       <div className="flex min-h-0 flex-col gap-3.5 overflow-y-scroll border-t border-white/[.07] py-5 pr-2.5 pl-5">
         <div className={FORM}>
           {cover && <ExportFileRows file={file} ext={kind} onEnter={() => void start()} />}
+          {cover && isTaken(file) && (
+            <div className="col-span-2">
+              <TakenNotice file={file} />
+            </div>
+          )}
           <span className={EXPORT_LABEL}>Format</span>
           <Segmented
             label="Cover format"

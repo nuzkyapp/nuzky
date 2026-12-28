@@ -281,6 +281,14 @@ pub fn prepare(
 }
 
 impl Export {
+    /// The files that go beside the video once it is saved: captions, chapters and credits.
+    pub fn files_beside(&self) -> Vec<PathBuf> {
+        let credits =
+            nuzky_engine::credits::credits(&self.project).map(|_| nuzky_engine::credits::credits_path(&self.out));
+        let (captions, chapters) = (self.options.captions.iter(), self.options.chapters.iter());
+        captions.chain(chapters).map(|(path, _)| path.clone()).chain(credits).collect()
+    }
+
     /// Renders the export: clips with a background need the person found in every frame they show first, and the
     /// model that finds them (`mattes` runs after that, also when it stopped partway). A hardware encoder that fails
     /// partway does not end it (`export_again`), and the note says so. Once it is out and not stopped, the style learns

@@ -40,6 +40,8 @@ pub struct JobEvent {
     pub phase: Option<String>,
     pub message: Option<String>,
     pub output: Option<String>,
+    /// Every file a finished export wrote: the videos, then the captions, chapters and credits beside them.
+    pub files: Vec<String>,
 }
 
 pub(crate) struct Reporter {
@@ -67,6 +69,7 @@ impl Reporter {
             phase: None,
             message: None,
             output: None,
+            files: Vec::new(),
         };
         app.emit("job", &event).ok();
         let awake = KEEPS_AWAKE.contains(&kind).then(crate::awake::hold);
@@ -86,6 +89,10 @@ impl Reporter {
     /// A sentence the finished job shows beside its output, such as what an export was drawn without.
     pub(crate) fn note(&mut self, message: Option<String>) {
         self.event.message = message;
+    }
+
+    pub(crate) fn wrote(&mut self, files: Vec<PathBuf>) {
+        self.event.files = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
     }
 
     pub(crate) fn finish(mut self, result: anyhow::Result<Option<String>>, cancelled: bool) {
@@ -431,10 +438,12 @@ pub fn start_export(
             };
             let mut rep = Reporter::new(&app, &job_id, "export", label);
             let mut notes = Vec::new();
+            let (mut wrote, mut wrote_beside) = (Vec::new(), Vec::new());
             let result = catching(|| {
                 for (done, export) in exports.into_iter().enumerate() {
                     check_cancelled(&cancel)?;
                     let file = name(&export.out);
+                    let (video, beside) = (export.out.clone(), export.files_beside());
                     let mut report = |p: f32, phase: Option<&str>| match count {
                         1 => rep.progress(p, phase),
                         _ => {
@@ -447,11 +456,15 @@ pub fn start_export(
                         .map_err(|error| if count == 1 { error } else { error.context(file.clone()) })?;
                     let said = |note| if count == 1 { note } else { format!("{file}: {note}") };
                     notes.extend(exported.note.map(said).filter(|note| !notes.contains(note)));
+                    wrote.push(video);
+                    wrote_beside.extend(beside);
                 }
                 Ok(())
             });
             if result.is_ok() {
                 rep.note((!notes.is_empty()).then(|| notes.join(" ")));
+                wrote.append(&mut wrote_beside);
+                rep.wrote(wrote);
             }
             rep.finish(result.map(|()| Some(out.to_string_lossy().into_owned())), cancel.load(Ordering::Relaxed));
             unregister(&app, &job_id);
