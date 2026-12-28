@@ -145,13 +145,12 @@ priv fn tile(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Look, blocked: 
             let over = u.pointed()
             let plays = u.plays() && !dead
             u.col("in", w: .Px(w), gap: 6.0) { mut u =>
-                u.stack("picture", w: .Px(w), h: .Px(tall), radius: 10.0, fill: nz.ui.kit.BG, clip: true) { mut u =>
+                u.col("frame", w: .Px(w), h: .Px(tall), radius: 10.0, fill: nz.ui.kit.BG, line: nz.ui.kit.white(if over && !dead { 0.3 } else { 0.08 }), pad: nz.ui.kit.pad(1.0, 1.0)) { mut u => u.stack("picture", w: .Px(w - 2.0), h: .Px(tall - 2.0), radius: 9.0, clip: true) { mut u =>
                     let name = l.picture()
                     if !l.preview || u.has_none(name) { u.row("none", w: .Fill, h: .Fill, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.06)) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: nz.ui.kit.MUTED) } }
                     else if !u.has_picture(name) { u.want(name); u.skeleton("wait", .Fill, .Fill, 0.0) }
-                    else { u.film("look", name, w, tall, plays && moves(e, l)) }
-                    u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, glass: true, line: nz.ui.kit.white(if over && !dead { 0.3 } else { 0.08 }))
-                }
+                    else { u.film("look", name, w - 2.0, tall - 2.0, plays && moves(e, l)) }
+                } }
                 u.col("words", w: .Fill) { mut u =>
                     let small = nz.ui.kit.Type { size: 11.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Cut }
                     u.label(l.name, nz.ui.kit.Type { ink: nz.ui.kit.FG, ..small })
@@ -190,7 +189,7 @@ priv fn trouble(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, install: bo
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
         .Browse => browse(mut e)
-        .Jump => { e.screens.shared_looks.jump = true; e.cmds.show(SECTION); if e.screens.shared_looks.browsing { if e.screens.gallery.list is .Some(_) || e.screens.gallery.error is .Some(_) { e.screens.shared_looks.jump = false } } else { browse(mut e) } }
+        .Jump => { e.screens.shared_looks.jump = true; e.cmds.show_top(SECTION); if e.screens.shared_looks.browsing { if e.screens.gallery.list is .Some(_) || e.screens.gallery.error is .Some(_) { e.screens.shared_looks.jump = false } } else { browse(mut e) } }
         .Add { kind, plugin, look, clip_id } => { for l in looks(e, kind) { if l.plugin == plugin && l.id == look { add(mut e, l, clip_id); return } } }
         .Again => if std.mem.take(mut e.screens.shared_looks.tried) is .Some(t) { add(mut e, t.look, t.clip_id) }
         .GetMissing { keys } => get_missing(mut e, nz.ui.effect_issues.of(e, keys))
@@ -207,7 +206,8 @@ priv fn add(mut e: nz.ui.Editor, l: Look, clip_id: str) {
     nz.ui.gallery.install(mut e, l.plugin, .None, .Look)
 }
 
-/// The install someone here asked for is over, and the plugins were read again when it did install.
+/// The install someone here asked for is over, and the plugins were read again when it did install. The tile of what was added
+/// leaves the gallery, so the keyboard goes on from the next one.
 fn installed(mut e: nz.ui.Editor, id: str, by: nz.ui.gallery.For, ok: bool) {
     if by is .Missing { got(mut e, id, ok); return }
     if !ok { return }
@@ -220,13 +220,12 @@ fn installed(mut e: nz.ui.Editor, id: str, by: nz.ui.gallery.For, ok: bool) {
     if t.look.kind is .Transition { e.say_next(nz.ui.panel.transitions.me(.Put { clip_id: t.clip_id, kind: .Some(.Dissolve), look: key.clone() })) }
     else if t.clip_id != "" { e.say_next(nz.ui.panel.effects.me(.Put { clip_id: t.clip_id, look: key.clone(), off: false })) }
     e.cmds.show(match t.look.kind { .Effect => "effect-$key", .Color => "colour-$key", .Transition => "look-$key" })
-    // Its tile leaves the gallery, so the keyboard goes on from the next one.
     for l in looks(e, t.look.kind) { if l.plugin != id { e.hand_keyboard("shared-${l.plugin}-${l.id}"); break } }
 }
 
 /// The gallery's list is here, or why it is not. A picture that failed is asked for again only with a new list.
 fn listed(mut e: nz.ui.Editor) {
-    if std.mem.replace(mut e.screens.shared_looks.jump, false) { e.cmds.show(SECTION) }
+    if std.mem.replace(mut e.screens.shared_looks.jump, false) { e.cmds.show_top(SECTION) }
     for (name, sheet) in e.screens.shared_looks.sheets { if sheet is .None { e.pictures.forget(name) } }
     e.screens.shared_looks.sheets.retain { s => s.1 is .Some(_) }
     if e.screens.shared_looks.missing is .Some(m) && !m.listed { fetch(mut e) }
@@ -249,7 +248,8 @@ priv fn give_up(mut e: nz.ui.Editor, issues: Vec<nz.engine.plugin_effects.Effect
     e.cmds.toast(std.text.trim("${p.title}. ${p.detail}").clone(), nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Error, action: .Some(("Try again", me(.GetMissing { keys: [nz.ui.effect_issues.issue_key(i) for i in issues] }))) })
 }
 
-/// Goes through the plugins the project lacks, once the list is there and after each install.
+/// Goes through the plugins the project lacks, once the list is there and after each install. One with a script, or that would
+/// replace what is here, takes the person's word: its page opens, which says what it does.
 priv fn fetch(mut e: nz.ui.Editor) {
     let .Some(m) = std.mem.take(mut e.screens.shared_looks.missing) else { return }
     if !m.listed {
@@ -263,7 +263,6 @@ priv fn fetch(mut e: nz.ui.Editor) {
         let own: Vec<str> = [i.name.clone() for i in m.issues if i.plugin == id]
         let .Some(p) = nz.ui.gallery.find(e, id) else { for n in own { m.gone.push(n.clone()) }; continue }
         if !p.only_looks || !(p.state is .Available | .Update | .Installed) {
-            // It has a script, or replacing it takes the person's word: its page says what it does.
             e.cmds.retract(WORKING)
             e.open_library(.Plugins)
             nz.ui.gallery.show_tab(mut e, .Gallery)

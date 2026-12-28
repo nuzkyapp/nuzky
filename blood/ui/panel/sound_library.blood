@@ -152,14 +152,14 @@ priv fn link_result(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, has: Set<st
     if s.link.sound is .Some(x) { row(e, mut u, x, has.contains(x.id), true); return }
     let why = s.link.error.clone() ?? ""
     if why == "" { return }
-        u.col("link-problem", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 4.0 }) { mut u =>
-            if nz.ui.ytdlp.needed(why) {
-                nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Song, outdated: why.starts_with("YTDLP_OUTDATED"), installing: if s.installing { .Some(nz.ui.sounds.progress(e, "yt-dlp")) } else { .None }, install: sounds(.Install { finish: true }) })
-                return
-            }
-            let again: Option<nz.ui.Msg> = if why.starts_with("INVALID_LINK") || why.starts_with("PLAYLIST") { .None } else { .Some(sounds(.LinkAgain)) }
-            problem(mut u, "link-alert", why.starts_with("OFFLINE"), nz.ui.plain.text(why), move again)
+    u.col("link-problem", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 4.0 }) { mut u =>
+        if nz.ui.ytdlp.needed(why) {
+            nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Song, outdated: why.starts_with("YTDLP_OUTDATED"), installing: if s.installing { .Some(nz.ui.sounds.progress(e, "yt-dlp")) } else { .None }, install: sounds(.Install { finish: true }) })
+            return
         }
+        let again: Option<nz.ui.Msg> = if why.starts_with("INVALID_LINK") || why.starts_with("PLAYLIST") { .None } else { .Some(sounds(.LinkAgain)) }
+        problem(mut u, "link-alert", why.starts_with("OFFLINE"), nz.ui.plain.text(why), move again)
+    }
 }
 
 /// Why something did not work, in a line, with Try again where it may help.
@@ -253,25 +253,24 @@ priv fn online(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sou
         if titled { heading(mut u, "Online", .None, 8.0) }
         if !s.sounds.is_empty() { u.even_rows("rows", s.sounds.len(), ROW_H, 2.0) { mut u, i => row(e, mut u, s.sounds[i], has.contains(s.sounds[i].id), true) } }
         if s.loading { waiting(mut u, "searching", "Searching", 3) }
-            if why != "" {
-                if why.starts_with("OFFLINE") {
-                    u.row("offline", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
-                        u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED)
-                        u.label("You're offline.", note())
-                        u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0)
-                    }
-                } else {
-                    u.col("search-failed", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(22.0, 24.0)) { mut u =>
-                        u.label("Search didn't work", weight: .Semibold)
-                        u.label(nz.ui.plain.text(why), nz.ui.kit.Type { side: .Center, ..note() })
-                        u.shape("", w: .Px(1.0), h: .Px(0.0))
-                        u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0)
-                    }
+        if why != "" {
+            if why.starts_with("OFFLINE") {
+                u.row("offline", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
+                    u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED)
+                    u.label("You're offline.", note())
+                    u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0)
                 }
-            } else if !s.loading && s.page > 0 && s.sounds.is_empty() {
-                u.col("nothing", w: .Fill, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u => u.label("Nothing free to use in videos matches “$query”. Try a simpler word in English.", note()) }
+            } else {
+                u.col("search-failed", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(22.0, 24.0)) { mut u =>
+                    u.label("Search didn't work", weight: .Semibold)
+                    u.label(nz.ui.plain.text(why), nz.ui.kit.Type { side: .Center, ..note() })
+                    u.col("again", w: .Hug, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0) }
+                }
             }
-            if s.more && !s.loading { u.col("more-row", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0 }) { mut u => u.button("more-sounds", "More results", sounds(.More { kind }), w: .Fill, h: 28.0, size: 12.0) } }
+        } else if !s.loading && s.page > 0 && s.sounds.is_empty() {
+            u.col("nothing", w: .Fill, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u => u.label("Nothing free to use in videos matches “$query”. Try a simpler word in English.", note()) }
+        }
+        if s.more && !s.loading { u.col("more-row", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0 }) { mut u => u.button("more-sounds", "More results", sounds(.More { kind }), w: .Fill, h: 28.0, size: 12.0) } }
         if s.found_by is .Some(by) {
             u.col("service", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 12.0 }) { mut u => u.label("${if by == "Openverse" { "Search uses Openverse. Nuzky is not endorsed or certified by Openverse. " } else { "" }}Licence data can be wrong, so check a sound's page before you publish.", nz.ui.kit.Type { line: 15.0, ..note(11.0) }) }
         }

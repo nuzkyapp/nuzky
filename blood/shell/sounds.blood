@@ -2,7 +2,6 @@
 /// Searching and downloading are in `nz.mcp.sounds`, shared with agents.
 namespace nz.shell
 
-
 /// Has ChatGPT make the sound `description` asks for, into the library; `SoundCancel` with "make-sound" stops it.
 fn App.make_sound(a: App, description: str, kind: nz.mcp.sounds.Kind, seconds: f64) -> nz.mcp.sounds.Sound needs { Working } fails { nz.model.Error } {
     a.errand("sound:make-sound", "BUSY: ChatGPT is already making a sound", { stop => try nz.mcp.sounds.make(description, kind, seconds, { => is_up(stop) }) })?
