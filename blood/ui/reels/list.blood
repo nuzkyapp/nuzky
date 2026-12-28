@@ -320,12 +320,17 @@ priv fn key_of(p: nz.ui.keys.Press, id: str, status: nz.model.ReelStatus) -> Opt
 
 @inline
 priv fn empty(mut u: nz.ui.kit.Ui<nz.ui.Msg>, sign: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)>, title: str, text: str, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    says(mut u, sign, title, text, true) { mut u => actions(mut u) }
+}
+
+@inline
+priv fn says(mut u: nz.ui.kit.Ui<nz.ui.Msg>, sign: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)>, title: str, text: str, acts: bool, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
     u.col("no-reels", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u =>
         u.col("says", w: .Px(440.0), gap: 4.0, align: .Center, pad: nz.ui.kit.pad(16.0, 24.0)) { mut u =>
             if sign is .Some((icon, ink)) { u.icon(icon, size: 20.0, ink: ink) } else { u.spinner(20.0) }
             u.col("title", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.label(title, size: 15.0, weight: .Semibold, side: .Center, fit: .Wrap) }
             u.label(text, ink: nz.ui.kit.MUTED, side: .Center, fit: .Wrap)
-            u.row("actions", w: .Hug, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => actions(mut u) }
+            if acts { u.row("actions", w: .Hug, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => actions(mut u) } }
         }
     }
 }
@@ -349,7 +354,7 @@ priv fn none(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view nz.ui.reels.State = e.screens.reels
     let ai = has_ai(e)
     let quiet: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)> = .Some((nz.ui.icons.GALLERY_VERTICAL_END, nz.ui.kit.MUTED))
-    if s.finding { empty(mut u, .None, "Finding reels", "Your AI is reading the transcript. Reels show up here as soon as it proposes them.") { mut _u => }; return }
+    if s.finding { says(mut u, .None, "Finding reels", "Your AI is reading the transcript. Reels show up here as soon as it proposes them.", false) { mut _u => }; return }
     if s.here is .Some(h) {
         let first = h.stage is .Transcript
         empty(mut u, .None, if first { "Transcribing the video" } else { "Finding reels" }, if first { "Nuzky needs the words first, then it looks for reels in them. You can go on editing meanwhile." } else { "Nuzky is going through the words and the sound of the video." }) { mut u => search(e, mut u, 300.0) }

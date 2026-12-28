@@ -52,15 +52,26 @@ priv fn quiet(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, icon: nz.ui.
 /// it on: the cover shows it once the person is found.
 priv fn person(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, on: bool, change: str, what: |bool| -> nz.ui.cover.What) {
     let models = nz.ui.cover.models(e)
-    u.row("$key-row", w: .Fill, min_h: 24.0, gap: 8.0, align: .Center) { mut u =>
-        u.label(label)
-        u.space()
-        if !on && models is .Some(m) && !m.downloaded && m.unavailable is .None {
-            u.button("$key-download", "Download ${m.size_mb} MB", me(.Turn { what: what(true), key: change.clone() }), pill: true, h: 24.0, gap: 4.0, side: .Some(8.0), size: 12.0, icon: .Some(nz.ui.icons.DOWNLOAD), icon_size: 13.0, tip: "$label needs the cover models, downloaded once")
-        } else {
-            let off: Option<str> = if !on && models is .Some(m) && m.unavailable is .Some(_) { .Some(nz.ui.cover.CANNOT_CUT_OUT) } else { .None }
-            u.toggle(key, label, on, nz.ui.cover.set(what(!on), change), off)
+    let download: Option<nz.ui.kit.ButtonSpec> = .None
+    let says = ""
+    if !on && models is .Some(m) && !m.downloaded && m.unavailable is .None {
+        says = "Download ${m.size_mb} MB"
+        download = .Some(nz.ui.kit.ButtonSpec { pill: true, h: 24.0, gap: 4.0, side: .Some(8.0), size: 12.0, icon: .Some(nz.ui.icons.DOWNLOAD), icon_size: 13.0, tip: "$label needs the cover models, downloaded once" })
+    }
+    let press = me(.Turn { what: what(true), key: change.clone() })
+    u.col("$key-row", w: .Fill, gap: 6.0) { mut u =>
+        // The button goes under the name when the pane is too narrow for both.
+        let room = u.room()
+        let under = download is .Some(_) && room > 0.0 && u.width_of(label) + 8.0 + u.width_of(says, size: 12.0, weight: .Medium) + 33.0 > room
+        u.row("name", w: .Fill, min_h: if under { 0.0 } else { 24.0 }, gap: 8.0, align: .Center) { mut u =>
+            u.label(label)
+            u.space()
+            if download is .Some(look) { if !under { u.button("$key-download", says, press.clone(), look) } } else {
+                let off: Option<str> = if !on && models is .Some(m) && m.unavailable is .Some(_) { .Some(nz.ui.cover.CANNOT_CUT_OUT) } else { .None }
+                u.toggle(key, label, on, nz.ui.cover.set(what(!on), change), off)
+            }
         }
+        if under && download is .Some(look) { u.button("$key-download", says, press.clone(), look) }
     }
 }
 
