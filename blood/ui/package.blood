@@ -8,6 +8,7 @@ Package {
     deps: [
         Dep { name: "nz.app", allow_ffi: true }
         Dep { name: "nz.model", caps: [] }
+        Dep { name: "nz.preview", allow_ffi: true }
         Dep { name: "nz.serde", caps: [] }
         Dep { name: "nz.session", allow_ffi: true }
         Dep { name: "nz.skia", caps: [] }
