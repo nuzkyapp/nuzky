@@ -263,3 +263,44 @@ test "a batch answers with what is not as it was sent" {
         assert number(gone, "removed_as_sent") == 1 && at(gone, "removed") is .Null
     } }
 }
+
+/// An export of the panel's agent waits once until it heard of a word cut through, with the edits that mend it.
+test "an export that would hand on a word cut through says how to mend it" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "hand-on")?
+        defer temp.close_quiet()
+        let b = (talk(temp.path())?).answering_jobs()
+        defer Backend.release(move b)
+        let run = b.host.session.begin_run("trim")?.run_id
+        let trim: nz.model.edit.EditCmd = .TrimClip { clip_id: project_of(b)?.tracks[0].clips[0].id.clone(), start_us: 0, duration_us: 4_750_000, source_in_us: .None }
+        let _ = b.host.session.apply_edits(run, "trim", [trim], nz.session.Expect {})?
+        let _ = b.host.session.end_run(run, .Keep)?
+        let held = told_by(b, "export_timeline", "{\"path\":\"cut.fcpxml\"}")?
+        assert nz.mcp.json.has(held, "not_exported") && count_at(held, "cuts_through_words") == 1
+        let mend = std.json.decode<Vec<nz.model.edit.EditCmd>>(nz.mcp.json.encode(at(held, "mend")))?
+        run = b.host.session.begin_run("mend")?.run_id
+        let _ = b.host.session.apply_edits(run, "mend", mend.clone(), nz.session.Expect {})?
+        let _ = b.host.session.end_run(run, .Keep)?
+        assert b.cuts_through_words().is_empty()
+        // The second call is not held again.
+        let again = try told_by(b, "export_timeline", "{\"path\":\"cut.fcpxml\"}")
+        assert again is .Err(_) || again is .Ok(done) && !nz.mcp.json.has(done, "not_exported")
+    } }
+}
+
+test "the cuts say what is heard and shown over each clip and go to a new file" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "get-cuts")?
+        defer temp.close_quiet()
+        let b = talk(temp.path())?
+        defer Backend.release(move b)
+        let told = told_by(b, "get_cuts", "{}")?
+        let ids = project_of(b)?.tracks[0].clips.map({ c => c.id.clone() })
+        std.test.assert_eq("cuts", at(told, "cuts"), args(
+            "[[0,\"${ids[0]}\",0,5000000,0,[0,4],\"word0 word1 word2. word3 word4\"],[1,\"${ids[1]}\",5000000,10000000,5000000,[5,7],\"word5. word6 word7\"]]",
+        ))
+        let written = told_by(b, "get_cuts", "{\"path\":\"cuts.json\"}")?
+        assert std.sys.Fs.read_text("${temp.path()}/cuts.json")?.len().to_i64() == number(written, "bytes")
+        assert refusal(b, "get_cuts", "{\"path\":\"cuts.json\"}").starts_with("OUTPUT_EXISTS")
+    } }
+}

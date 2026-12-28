@@ -43,5 +43,34 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.QuietPoint, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("quiet_point") }
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.QuietPoint, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let within = args.within_us ?? 300_000
+    if within < 20_000 || within > 5_000_000 { fail nz.mcp.failed("INVALID_ARGUMENTS: within_us must be 20000..=5000000") }
+    let project = b.media_project(state.project)
+    if project.duration_us() <= 0 { fail nz.mcp.failed("INVALID_RANGE: the timeline is empty") }
+    check_media(project)?
+    b.prepare_sound(project, state, "quiet_point", mut turn)?
+    if args.time_us is .Some(time) && args.times_us is .None { return nz.mcp.inputs.quiet_point(project, b.host.cache_dir, time, within)? }
+    if args.times_us is .Some(times) && args.time_us is .None {
+        if times.is_empty() || times.len() > 32 { fail nz.mcp.failed("INVALID_ARGUMENTS: times_us holds 1 to 32 times") }
+        let points: Vec<nz.serde.Value> = []
+        for time in times { points.push(nz.mcp.inputs.quiet_point(project, b.host.cache_dir, time, within)?) }
+        return nz.mcp.json.object([("points", .List(points))])
+    }
+    fail nz.mcp.failed("INVALID_ARGUMENTS: give time_us or times_us")
+}
+
+/// Fails when a file the timeline plays is not there.
+priv fn check_media(project: nz.model.Project) needs { std.sys.Fs } fails { nz.model.Error } {
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            let .Some(asset) = project.asset(m.asset_id) else { fail nz.mcp.failed("UNKNOWN_ASSET: clip references absent asset") }
+            if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+            let .Image { asset_id } = m.background else { continue }
+            let .Some(image) = project.asset(asset_id) else { fail nz.mcp.failed("UNKNOWN_ASSET: a background references an absent image") }
+            if !nz.mcp.is_file(image.path) { fail nz.mcp.failed("MEDIA_MISSING: ${image.path}") }
+        }
+    }
+}

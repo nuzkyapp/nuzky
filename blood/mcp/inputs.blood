@@ -205,3 +205,59 @@ pub fn speech_levels(project: nz.model.Project, cache: str, start: i64, end: i64
     Speech.close(move speech)
     levels(power?)
 }
+
+/// The quietest place near `time_us`: the longest stretch within 3 dB of the quietest, then the one nearest.
+fn quiet_point(project: nz.model.Project, cache: str, time_us: i64, within_us: i64) -> nz.serde.Value needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let duration = project.duration_us()
+    if time_us < 0 || time_us >= duration { fail failed("INVALID_RANGE: time_us must be inside the timeline, 0..$duration") }
+    let (start, end) = (std.num.max(time_us - within_us, 0), std.num.min(time_us + within_us, duration))
+    let level = speech_levels(project, cache, start, end)?
+    let quietest = std.f64.INFINITY
+    for l in level { quietest = std.f64.min(quietest, l) }
+    let best: Option<(i64, i64)> = .None
+    let i: u64 = 0
+    while i < level.len() {
+        let first = i
+        while i < level.len() && level[i] <= quietest + 3.0 { i += 1 }
+        if i == first {
+            i += 1
+            continue
+        }
+        let run = (first.to_i64(), i.to_i64())
+        let away = off(block_us(start, run.0), block_us(start, run.1), time_us)
+        let better = if best is .Some(b) {
+            let (long, longest) = (run.1 - run.0, b.1 - b.0)
+            long > longest || long == longest && away <= off(block_us(start, b.0), block_us(start, b.1), time_us)
+        } else { true }
+        if better { best = .Some(run) }
+    }
+    let .Some(found) = best else { fail failed("INVALID_RANGE: nothing to listen to there") }
+    let (from, to) = (block_us(start, found.0), block_us(start, found.1))
+    let middle = (from + to) / 2
+    let fps = std.num.max(project.canvas.fps, 1).to_f64()
+    let on_frame = std.f64.round(std.f64.round(middle.to_f64() * fps / 1e6) * 1e6 / fps).to_i64()
+    let sorted = level.clone()
+    sorted.sort()
+    let loudest = sorted[(sorted.len() - 1) * 95 / 100]
+    let at = std.num.min(((time_us - start) * 48 / 1000 / LEVEL_BLOCK).to_u64(), level.len() - 1)
+    nz.mcp.json.object([
+        ("time_us", nz.mcp.json.int(time_us)),
+        ("quiet_us", nz.mcp.json.int(if from <= on_frame && on_frame < to { on_frame } else { middle })),
+        ("quiet_range_us", .List([nz.mcp.json.int(from), nz.mcp.json.int(to)])),
+        ("level_db", tenths(quietest)),
+        ("at_time_db", tenths(level[at])),
+        ("loudest_db", tenths(loudest)),
+        ("pause", nz.mcp.json.flag(loudest - quietest >= 20.0 && to - from >= 60_000)),
+    ])
+}
+
+/// Where block `i` of the levels from `start` on begins.
+priv fn block_us(start: i64, i: i64) -> i64 { start + nz.engine.audio.samples_to_us(i * LEVEL_BLOCK) }
+
+/// How far the middle of `from..to` is from `t`.
+priv fn off(from: i64, to: i64, t: i64) -> i64 {
+    let middle = (from + to) / 2
+    std.num.max(middle - t, t - middle)
+}
+
+priv fn tenths(level: f64) -> nz.serde.Value { nz.serde.Value.from_f64(std.f64.round(level * 10.0) / 10.0) }

@@ -1,0 +1,181 @@
+/// The main track's clips as get_cuts lists them: each with its source, the words heard over it and what is shown above it. A
+/// file for the user names every value of every cut; an agent reads a page of rows.
+namespace nz.mcp.cuts
+
+priv struct Over { track: str, clip: nz.model.Clip }
+
+/// Every clip of the main track in timeline order, or the ones in `clip_ids`. A cut's words are the ones that start within it, so
+/// each word belongs to one cut. Overlays are the clips of the shown picture and text tracks over it, captions left out as they
+/// repeat the words.
+fn list(project: nz.model.Project, words: Vec<nz.model.speech.TimelineWord>, clip_ids: Option<Vec<str>>) -> Vec<nz.serde.Value> fails { nz.model.Error } {
+    let clips: Vec<nz.model.Clip> = []
+    let overlays: Vec<Over> = []
+    for track in project.tracks {
+        if track.id == nz.model.edit.MAIN_TRACK {
+            clips = track.clips.clone()
+        } else if !(track.kind is .Audio) && !track.hidden && !track.is_captions() {
+            for clip in track.clips { overlays.push(Over { track: track.id.clone(), clip: clip.clone() }) }
+        }
+    }
+    clips.sort_by_key({ c => c.start_us })
+    if clip_ids is .Some(ids) {
+        for id in ids { if !clips.any({ c => c.id == id }) { fail nz.mcp.failed("INVALID_ARGUMENTS: $id is not a clip of the main track") } }
+    }
+    let cuts: Vec<nz.serde.Value> = []
+    let to: u64 = 0
+    for index in 0..clips.len() {
+        let clip = clips[index]
+        let from = first_from(words, to, clip.start_us)
+        to = first_from(words, from, clip.end_us())
+        let named = if clip_ids is .Some(ids) { ids.contains(clip.id) } else { true }
+        if named { cuts.push(cut(project, words, (from, to), index, clip, overlays)) }
+    }
+    cuts
+}
+
+/// The first word from number `from` on that starts at `t` or later.
+priv fn first_from(words: Vec<nz.model.speech.TimelineWord>, from: u64, t: i64) -> u64 {
+    let i = from
+    while i < words.len() && words[i].start_us < t { i += 1 }
+    i
+}
+
+priv fn cut(project: nz.model.Project, words: Vec<nz.model.speech.TimelineWord>, heard: (u64, u64), index: u64, clip: nz.model.Clip, overlays: Vec<Over>) -> nz.serde.Value {
+    let said: Vec<str> = []
+    for i in heard.0..heard.1 { said.push(nz.unicode.trim(words[i].text).to_owned()) }
+    let one = nz.mcp.json.object([
+        ("index", nz.mcp.json.count(index)),
+        ("clip_id", nz.mcp.json.text(clip.id)),
+        ("start_us", nz.mcp.json.int(clip.start_us)),
+        ("end_us", nz.mcp.json.int(clip.end_us())),
+        ("words", if heard.1 > heard.0 { .List([nz.mcp.json.count(heard.0), nz.mcp.json.count(heard.1 - 1)]) } else { .Null }),
+        ("text", nz.mcp.json.text(std.text.join(said, " "))),
+    ])
+    describe(project, clip, mut one)
+    let shown: Vec<nz.serde.Value> = []
+    for over in overlays {
+        if over.clip.start_us >= clip.end_us() || over.clip.end_us() <= clip.start_us { continue }
+        let overlay = nz.mcp.json.object([
+            ("clip_id", nz.mcp.json.text(over.clip.id)),
+            ("track_id", nz.mcp.json.text(over.track)),
+            ("type", nz.mcp.json.text(kind(over.clip.content))),
+            ("start_us", nz.mcp.json.int(over.clip.start_us)),
+            ("end_us", nz.mcp.json.int(over.clip.end_us())),
+        ])
+        describe(project, over.clip, mut overlay)
+        shown.push(overlay)
+    }
+    nz.mcp.json.set(mut one, "overlays", .List(shown))
+    one
+}
+
+priv fn kind(content: nz.model.ClipContent) -> str {
+    match content { .Media(_) => "media", .Text(_) => "text", .Adjustment(_) => "adjustment", .Shape(_) => "shape", .Graphic(_) => "graphic" }
+}
+
+/// The file a media clip plays and the part of it, or the words a text clip shows.
+priv fn describe(project: nz.model.Project, clip: nz.model.Clip, mut into: nz.serde.Value) {
+    if clip.content is .Media(m) {
+        let name: Option<str> = if project.asset(m.asset_id) is .Some(asset) { .Some(asset.name.clone()) } else { .None }
+        nz.mcp.json.set(mut into, "asset_id", nz.mcp.json.text(m.asset_id))
+        nz.mcp.json.set(mut into, "asset_name", nz.mcp.json.or_null(name))
+        nz.mcp.json.set(mut into, "source_in_us", nz.mcp.json.int(m.source_in_us))
+        nz.mcp.json.set(mut into, "source_out_us", nz.mcp.json.int(m.source_in_us + std.f64.round(clip.duration_us.to_f64() * m.speed.to_f64()).to_i64()))
+    }
+    if clip.content is .Text(t) { nz.mcp.json.set(mut into, "text", nz.mcp.json.text(t.text)) }
+}
+
+/// The cuts of `list` from number `from` on as an agent reads them, up to about `most` characters, and how many those are. `cuts`
+/// are rows `[index, clip_id, start_us, end_us, source_in_us, words, text, the rest]`, where the rest, left out when empty, holds
+/// the file unless it is `shared_asset_id`, `source_out_us` unless the clip plays as fast as it was recorded, and the ids of the
+/// `overlays` over it. Those are rows `[clip_id, track_id, type, start_us, end_us, text or asset_id, source_in_us,
+/// source_out_us]`, each once however many cuts it lies over. `files` names every file.
+fn page(cuts: Vec<nz.serde.Value>, from: u64, most: u64, mut into: nz.serde.Value) -> u64 {
+    let rows: Vec<(nz.serde.Value, nz.serde.Value)> = []
+    let (overlays, listed): (Vec<nz.serde.Value>, Set<str>) = ([], Set.new<str>())
+    let files = nz.serde.Value.new_object()
+    let size: u64 = 0
+    for i in from..cuts.len() {
+        let over: Vec<nz.serde.Value> = if nz.mcp.json.copy(cuts[i], "overlays") is .List(all) { all.clone() } else { [] }
+        let new = over.filter({ o => !listed.contains(id_of(o, "clip_id")) })
+        let new_rows = new.map({ o => overlay_row(o) })
+        let (row, rest) = row_of(cuts[i], over)
+        size += nz.mcp.json.encode(row).len() + nz.mcp.json.encode(rest).len() + nz.mcp.json.encode(.List(new_rows.clone())).len()
+        if !rows.is_empty() && size > most { break }
+        for shown in new {
+            add_file(mut files, shown)
+            let _ = listed.insert(id_of(shown, "clip_id"))
+        }
+        add_file(mut files, cuts[i])
+        overlays.append_move(new_rows)
+        rows.push((row, rest))
+    }
+    let shared = most_used(rows)
+    let count = rows.len()
+    let all: Vec<nz.serde.Value> = []
+    for held in rows {
+        let rest = held.1.clone()
+        if shared is .Some(id) && nz.mcp.json.says(rest, "asset_id", id) { let _ = nz.mcp.json.remove(mut rest, "asset_id") }
+        let .List(row) = held.0.clone() else { continue }
+        let empty = if rest is .Object(m) { m.len() == 0 } else { true }
+        if !empty { row.push(rest) }
+        all.push(.List(row))
+    }
+    nz.mcp.json.set(mut into, "cuts", .List(all))
+    nz.mcp.json.set(mut into, "files", files)
+    if shared is .Some(id) { nz.mcp.json.set(mut into, "shared_asset_id", nz.mcp.json.text(id)) }
+    if !overlays.is_empty() { nz.mcp.json.set(mut into, "overlays", .List(overlays)) }
+    count
+}
+
+priv fn id_of(value: nz.serde.Value, name: str) -> str { if value.text(name) is .Some(id) { id.to_owned() } else { "" } }
+
+priv fn add_file(mut files: nz.serde.Value, of: nz.serde.Value) {
+    if nz.mcp.json.has(of, "asset_id") { nz.mcp.json.set(mut files, id_of(of, "asset_id"), nz.mcp.json.copy(of, "asset_name")) }
+}
+
+/// The file most rows play, the last by its id among several.
+priv fn most_used(rows: Vec<(nz.serde.Value, nz.serde.Value)>) -> Option<str> {
+    let ids: Vec<str> = []
+    for held in rows { if nz.mcp.json.has(held.1, "asset_id") { ids.push(id_of(held.1, "asset_id")) } }
+    ids.sort()
+    let (best, most, run): (Option<str>, u64, u64) = (.None, 0, 0)
+    for i in 0..ids.len() {
+        run = if i > 0 && ids[i - 1] == ids[i] { run + 1 } else { 1 }
+        if run >= most {
+            most = run
+            best = .Some(ids[i].clone())
+        }
+    }
+    best
+}
+
+priv fn row_of(cut: nz.serde.Value, over: Vec<nz.serde.Value>) -> (nz.serde.Value, nz.serde.Value) {
+    let row: Vec<nz.serde.Value> = []
+    for column in ["index", "clip_id", "start_us", "end_us", "source_in_us", "words", "text"] { row.push(nz.mcp.json.copy(cut, column)) }
+    let rest = nz.serde.Value.new_object()
+    if nz.mcp.json.has(cut, "asset_id") {
+        nz.mcp.json.set(mut rest, "asset_id", nz.mcp.json.copy(cut, "asset_id"))
+        if length(cut, "source_in_us", "source_out_us") != length(cut, "start_us", "end_us") { nz.mcp.json.set(mut rest, "source_out_us", nz.mcp.json.copy(cut, "source_out_us")) }
+    }
+    if !over.is_empty() { nz.mcp.json.set(mut rest, "overlays", .List(over.map({ o => nz.mcp.json.copy(o, "clip_id") }))) }
+    (.List(row), rest)
+}
+
+priv fn length(cut: nz.serde.Value, from: str, to: str) -> i64 { whole(nz.mcp.json.copy(cut, to)) - whole(nz.mcp.json.copy(cut, from)) }
+
+priv fn whole(value: nz.serde.Value) -> i64 { match value { .Unsigned(n) => n.to_i64(), .Signed(n) => n, _ => 0 } }
+
+priv fn overlay_row(over: nz.serde.Value) -> nz.serde.Value {
+    let row: Vec<nz.serde.Value> = []
+    for column in ["clip_id", "track_id", "type", "start_us", "end_us"] { row.push(nz.mcp.json.copy(over, column)) }
+    if nz.mcp.json.has(over, "asset_id") {
+        for column in ["asset_id", "source_in_us", "source_out_us"] { row.push(nz.mcp.json.copy(over, column)) }
+    } else if over.get("text") is .Some(text) {
+        row.push(text.to_owned())
+    }
+    .List(row)
+}
+
+/// Changes whenever any listed cut does, so a cursor of an older list is refused.
+fn fingerprint(cuts: Vec<nz.serde.Value>) -> str { nz.mcp.transcript.hashed(nz.mcp.json.encode(.List(cuts.clone()))) }
