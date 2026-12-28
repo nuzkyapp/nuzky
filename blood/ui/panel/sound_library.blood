@@ -152,14 +152,14 @@ priv fn link_result(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, has: Set<st
     if s.link.sound is .Some(x) { row(e, mut u, x, has.contains(x.id), true); return }
     let why = s.link.error.clone() ?? ""
     if why == "" { return }
-        u.col("link-problem", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 4.0 }) { mut u =>
-            if nz.ui.ytdlp.needed(why) {
-                nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Song, outdated: why.starts_with("YTDLP_OUTDATED"), installing: if s.installing { .Some(nz.ui.sounds.progress(e, "yt-dlp")) } else { .None }, install: sounds(.Install { finish: true }) })
-                return
-            }
-            let again: Option<nz.ui.Msg> = if why.starts_with("INVALID_LINK") || why.starts_with("PLAYLIST") { .None } else { .Some(sounds(.LinkAgain)) }
-            problem(mut u, "link-alert", why.starts_with("OFFLINE"), nz.ui.plain.text(why), move again)
+    u.col("link-problem", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 4.0 }) { mut u =>
+        if nz.ui.ytdlp.needed(why) {
+            nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Song, outdated: why.starts_with("YTDLP_OUTDATED"), installing: if s.installing { .Some(nz.ui.sounds.progress(e, "yt-dlp")) } else { .None }, install: sounds(.Install { finish: true }) })
+            return
         }
+        let again: Option<nz.ui.Msg> = if why.starts_with("INVALID_LINK") || why.starts_with("PLAYLIST") { .None } else { .Some(sounds(.LinkAgain)) }
+        problem(mut u, "link-alert", why.starts_with("OFFLINE"), nz.ui.plain.text(why), move again)
+    }
 }
 
 /// Why something did not work, in a line, with Try again where it may help.
@@ -192,8 +192,11 @@ priv fn under_title(x: nz.mcp.sounds.Sound) -> str {
     if x.provider != "Built in" { "${x.author} · ${x.provider}" } else { x.category.clone() ?? "" }
 }
 
+/// One sound, under a name for all that is in it.
+fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) { u.col("row-${x.id}", w: .Fill, h: .Px(ROW_H)) { mut u => sound(e, mut u, x, there, kinds) } }
+
 /// One sound: clicking it plays it, + or a double click adds it at the playhead, the licence opens its page.
-fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) {
+priv fn sound(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) {
     let plays = nz.ui.sound_preview.plays(e, x.id)
     let loading = plays && e.screens.sound_preview.loading
     let adding = e.screens.sounds.adding.contains(x.id)
@@ -204,7 +207,7 @@ fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, 
     let lit = u.is_over(key) || used
     let id = x.id.clone()
     let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(ROW_H), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0), fill: if lit || plays { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR } }
-    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, pass: true, once: true, twice: if locked { .None } else { .Some(sounds(.Add { id: id.clone() })) } }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, pass: true, twice: if locked { .None } else { .Some(sounds(.Add { id: id.clone() })) } }
     u.press(key, x.title, lay, move how, sounds(.Toggle { id: id.clone() })) { mut u =>
         u.unlocked { mut u =>
             u.press("play", if plays { "Stop ${x.title}" } else { "Play ${x.title}" }, nz.ui.kit.Lay { w: .Px(40.0), h: .Px(40.0), radius: 6.0, align: .Center, justify: .Center, fill: if x.kind is .Music { nz.ui.kit.CLIP_AUDIO } else { nz.ui.kit.white(0.07) } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(plays), tip: if plays { "Stop" } else { "Play" } }, sounds(.Toggle { id: id.clone() })) { mut u =>
@@ -232,11 +235,10 @@ fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, 
     }
 }
 
-/// The second click of a double click on + must not stop the add it started.
 priv fn stop_adding(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound) {
     let share = nz.ui.sounds.progress(e, x.id)
     u.unlocked { mut u =>
-        u.press("stop", "Stop adding ${x.title}", nz.ui.kit.Lay { line: nz.ui.kit.white(0.14), line_w: 1.5, ..nz.ui.panel.audio.round(nz.ui.kit.CLEAR, false) }, nz.ui.kit.Hit<nz.ui.Msg> { once: true, tip: "Downloading. Click to stop." }, sounds(.Cancel { id: x.id.clone() })) { mut u =>
+        u.press("stop", "Stop adding ${x.title}", nz.ui.kit.Lay { line: nz.ui.kit.white(0.14), line_w: 1.5, ..nz.ui.panel.audio.round(nz.ui.kit.CLEAR, false) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Downloading. Click to stop." }, sounds(.Cancel { id: x.id.clone() })) { mut u =>
             if share > 0.0 && share < 1.0 { u.label("${std.f32.round(share * 100.0).to_i64()}%", size: 11.0, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG), tabular: true) } else { u.spinner(15.0, if u.pointed() { nz.ui.kit.FG } else { nz.ui.kit.MUTED }) }
         }
     }
@@ -251,25 +253,24 @@ priv fn online(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sou
         if titled { heading(mut u, "Online", .None, 8.0) }
         if !s.sounds.is_empty() { u.even_rows("rows", s.sounds.len(), ROW_H, 2.0) { mut u, i => row(e, mut u, s.sounds[i], has.contains(s.sounds[i].id), true) } }
         if s.loading { waiting(mut u, "searching", "Searching", 3) }
-            if why != "" {
-                if why.starts_with("OFFLINE") {
-                    u.row("offline", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
-                        u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED)
-                        u.label("You're offline.", note())
-                        u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0)
-                    }
-                } else {
-                    u.col("search-failed", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(22.0, 24.0)) { mut u =>
-                        u.label("Search didn't work", weight: .Semibold)
-                        u.label(nz.ui.plain.text(why), nz.ui.kit.Type { side: .Center, ..note() })
-                        u.shape("", w: .Px(1.0), h: .Px(0.0))
-                        u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0)
-                    }
+        if why != "" {
+            if why.starts_with("OFFLINE") {
+                u.row("offline", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
+                    u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED)
+                    u.label("You're offline.", note())
+                    u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0)
                 }
-            } else if !s.loading && s.page > 0 && s.sounds.is_empty() {
-                u.col("nothing", w: .Fill, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u => u.label("Nothing free to use in videos matches “$query”. Try a simpler word in English.", note()) }
+            } else {
+                u.col("search-failed", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(22.0, 24.0)) { mut u =>
+                    u.label("Search didn't work", weight: .Semibold)
+                    u.label(nz.ui.plain.text(why), nz.ui.kit.Type { side: .Center, ..note() })
+                    u.col("again", w: .Hug, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0) }
+                }
             }
-            if s.more && !s.loading { u.col("more-row", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0 }) { mut u => u.button("more-sounds", "More results", sounds(.More { kind }), w: .Fill, h: 28.0, size: 12.0) } }
+        } else if !s.loading && s.page > 0 && s.sounds.is_empty() {
+            u.col("nothing", w: .Fill, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u => u.label("Nothing free to use in videos matches “$query”. Try a simpler word in English.", note()) }
+        }
+        if s.more && !s.loading { u.col("more-row", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0 }) { mut u => u.button("more-sounds", "More results", sounds(.More { kind }), w: .Fill, h: 28.0, size: 12.0) } }
         if s.found_by is .Some(by) {
             u.col("service", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 12.0 }) { mut u => u.label("${if by == "Openverse" { "Search uses Openverse. Nuzky is not endorsed or certified by Openverse. " } else { "" }}Licence data can be wrong, so check a sound's page before you publish.", nz.ui.kit.Type { line: 15.0, ..note(11.0) }) }
         }
@@ -300,7 +301,7 @@ priv fn make_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.s
                 mark(mut u, here is .Some(_))
                 if here is .Some(m) {
                     two(mut u, "Making $what", "ChatGPT · ${nz.ui.time.elapsed(.Some(m.started_ms), e.now_ms)}")
-                    u.button("stop-making", "Stop", sounds(.Cancel { id: "make-sound" }), h: 28.0, size: 12.0, name: "Stop making ${m.description}", once: true)
+                    u.button("stop-making", "Stop", sounds(.Cancel { id: "make-sound" }), h: 28.0, size: 12.0, name: "Stop making ${m.description}")
                     return
                 }
                 two(mut u, if kind is .Music { "New music" } else { "New sound" }, "ChatGPT")
@@ -317,7 +318,7 @@ priv fn make_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.s
                         u.menu("Length", [nz.ui.kit.choice<nz.ui.Msg>(length_label(n), n == long, nz.ui.panel.audio.me(.Length { kind, seconds: n })) for n in ways], 120.0)
                     }
                     let busy: Option<str> = if s.making is .Some(_) { .Some("ChatGPT is making another sound") } else { .None }
-                    u.button("make-it", "Make", sounds(.Make { kind, description: typed.clone(), seconds: long }), h: 28.0, size: 12.0, side: .Some(10.0), name: "Make $typed with ChatGPT", tip: "Uses some of your ChatGPT plan", off: busy, once: true)
+                    u.button("make-it", "Make", sounds(.Make { kind, description: typed.clone(), seconds: long }), h: 28.0, size: 12.0, side: .Some(10.0), name: "Make $typed with ChatGPT", tip: "Uses some of your ChatGPT plan", off: busy)
                 }
             }
             if here is .None { if s.not_made is .Some(n) { if n.kind == kind && n.description == typed { u.col("not-made", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0, bottom: 6.0 }) { mut u => problem(mut u, "make-alert", false, nz.ui.plain.text(n.text), .None) } } } }

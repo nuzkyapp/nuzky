@@ -43,6 +43,9 @@ pub struct Sound {
     filetype: Option<str>
 }
 
+/// A sound without anything, to fill in.
+fn nothing() -> Sound { Sound { id: "", kind: .Effect, title: "", author: "", duration_us: 0, license: .None, license_version: "", license_url: "", url: "", provider: "", category: .None, mood: .None, file: "", filetype: .None } }
+
 /// What export credits; nothing for music without a licence Nuzky knows.
 pub fn Sound.credit(s: Sound) -> Option<nz.model.Credit> {
     let license = s.license?

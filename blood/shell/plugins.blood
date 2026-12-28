@@ -125,7 +125,7 @@ fn App.install_plugin(a: App, id: str, key: str, replacing: Option<nz.mcp.plugin
             let whole = (done * 100.0).to_u32().to_f32() / 100.0
             if whole > shown {
                 shown = whole
-                a.events.emit(.Progress { of: "gallery-plugin", id: id.clone(), progress: whole })
+                a.events.emit(.Progress { of: nz.app.api.GALLERY_PROGRESS, id: id.clone(), progress: whole })
             }
         })
     })?

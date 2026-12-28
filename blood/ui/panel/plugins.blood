@@ -65,12 +65,14 @@ priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugins.P
     let name = nz.ui.plugins.name_of(p)
     let key = "plugin-row-${p.id}"
     let over = u.is_over(key)
+    let more = "more-${p.id}"
+    let held = u.menu_of(u.id_in([key.clone(), more.clone()]))
     let when = runs(e, p.id)
     let looks = nz.ui.plugins.broken_looks(p)
     let why = nz.ui.plugins.why_broken(p)
     let fix: Option<str> = if why is .Some(text) { if nz.ui.plugins.fixable(text) { .Some(text.clone()) } else { .None } } else if !looks.is_empty() { .Some(std.text.join([l.1.clone() for l in looks], "\n")) } else { .None }
-    u.row(key, w: .Fill, min_h: 48.0, radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { right: 4.0 }, fill: if open { nz.ui.kit.white(0.08) } else if over { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }) { mut u =>
-        u.press("plugin-${p.id}", name, nz.ui.kit.Lay { w: .Fill, min_h: 48.0, radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { left: 8.0, top: 7.0, bottom: 7.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { free: true, on: if open { .Some(true) } else { .None } }, nz.ui.plugins.me(.Open { id: .Some(p.id.clone()) })) { mut u =>
+    u.row(key, w: .Fill, min_h: 48.0, radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { right: 4.0 }, fill: if open { nz.ui.kit.white(0.08) } else if over || held { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }) { mut u =>
+        u.press("plugin-${p.id}", name, nz.ui.kit.Lay { w: .Fill, min_h: 48.0, radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { left: 8.0, top: 8.0, bottom: 8.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { free: true, on: if open { .Some(true) } else { .None } }, nz.ui.plugins.me(.Open { id: .Some(p.id.clone()) })) { mut u =>
             mark(mut u, name, why is .Some(_))
             u.col("about", w: .Fill) { mut u =>
                 let small = nz.ui.kit.Type { size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED }
@@ -87,16 +89,16 @@ priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugins.P
                     }
                 } else {
                     let does: str = if p.manifest is .Some(m) { m.description.clone() } else { "" }
-                    u.label(if when == "" { does } else if does == "" { when } else { "$when · $does" }, nz.ui.kit.Type { fit: .Cut, ..small })
+                    let says: str = if when == "" { does } else if does == "" { when } else { "$when · $does" }
+                    if says != "" { u.label(says, nz.ui.kit.Type { fit: .Cut, ..small }) }
                 }
             }
         }
         if fix is .Some(text) { u.button("fix-${p.id}", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: text.clone() }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0) }
-        let more = "more-${p.id}"
-        let held = u.menu_of(u.id_in([more.clone()]))
+        let locked = u.lock_reason() is .Some(_)
         let there = open || over || held || u.keyed(more)
         let ink = if u.is_over(more) || held { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) }
-        let shown = u.press_menu(more, "More for $name", nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: 8.0, align: .Center, justify: .Center, fade: if there { 1.0 } else { 0.0 }, fill: if u.is_over(more) { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "More for $name" }) { mut u => u.icon(nz.ui.icons.MORE_HORIZONTAL, size: 16.0, ink: ink) }
+        let shown = u.press_menu(more, "More for $name", nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: 8.0, align: .Center, justify: .Center, fade: if locked { 0.4 } else if there { 1.0 } else { 0.0 }, fill: if u.is_over(more) || held { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "More for $name" }) { mut u => u.icon(nz.ui.icons.MORE_HORIZONTAL, size: 16.0, ink: ink) }
         if shown { u.menu(name, menu(p)) }
     }
 }
@@ -120,11 +122,19 @@ priv fn empty(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 }
             }
         }
-        u.row("ways", gap: 4.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
-            u.button("browse-plugins", "Browse the gallery", nz.ui.gallery.me(.ShowTab { tab: .Gallery }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.STORE), icon_size: 13.0)
-            u.button("plugins-folder", "Show plugins folder", nz.ui.plugins.me(.ShowFolder { id: .None }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.FOLDER_OPEN), icon_size: 13.0)
+        u.col("more-ways", w: .Fill, align: .Center, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+            let both = 74.0
+            for t in WAYS { both += u.width_of(t, size: 12.0, weight: .Medium) }
+            if u.room() >= both { u.row("ways", w: .Hug, gap: 4.0) { mut u => ways(mut u) } } else { u.col("ways", w: .Hug, gap: 4.0, align: .Center) { mut u => ways(mut u) } }
         }
     }
+}
+
+priv const WAYS: [str; 2] = ["Browse the gallery", "Show plugins folder"]
+
+priv fn ways(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.button("browse-plugins", WAYS[0], nz.ui.gallery.me(.ShowTab { tab: .Gallery }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.STORE), icon_size: 13.0)
+    u.button("plugins-folder", WAYS[1], nz.ui.plugins.me(.ShowFolder { id: .None }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.FOLDER_OPEN), icon_size: 13.0)
 }
 
 /// An icon over a title and what it means, in the middle of the tab.
@@ -159,7 +169,7 @@ priv fn gallery(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         return
     }
     let gutter = u.gutter("gallery-list")
-    u.scroll("gallery-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 + gutter, bottom: 8.0 } }, false) { mut u => for p in all { entry(e, mut u, p) } }
+    u.scroll("gallery-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 + gutter, bottom: 8.0 } }, false) { mut u => for p in all { u.col("gallery-row-${p.id}", w: .Fill) { mut u => entry(e, mut u, p) } } }
 }
 
 priv fn entry(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugin_gallery.Entry) {

@@ -172,6 +172,9 @@ const WINDOW: f32 = 14.0
 
 fn split_id(l: nz.model.edit.SplitLayout) -> str { for s in nz.ui.presets.SPLIT_LAYOUTS { if s.layout == l { return s.label.clone() } }; "" }
 
+/// The key of the first layout's tile for so many clips.
+pub fn first_split(clips: u64) -> str { let all = nz.ui.split_screen.splits_for(clips); if all.is_empty() { "" } else { "split-${all[0].label}" } }
+
 /// 2 to 4 videos or images side by side: each layout puts them in its cells, the clip on the highest track in the first, as the
 /// timeline lists them top down; the header's button moves each to the next cell.
 fn split(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
@@ -260,10 +263,11 @@ fn label_of(key: nz.ui.presets.AdjustKey) -> str { for (k, label, _) in nz.ui.pr
 /// no speed any more.
 fn speed_edits(p: nz.model.Project, ids: Vec<str>, speed: f32) -> Vec<nz.model.edit.EditCmd> {
     let out: Vec<nz.model.edit.EditCmd> = []
-    for main in [true, false] { for id in ids {
-        let .Some(f) = nz.ui.project.find(p, id) else { return [] }
+    let all = nz.ui.project.found(p, ids)
+    if all.len() != ids.len() { return [] }
+    for main in [true, false] { for f in all {
         if !nz.ui.project.clip_facts(p, f).speed { return [] }
-        if (f.track.id == nz.model.edit.MAIN_TRACK) == main { out.push(nz.ui.changed.clip(id, speed: .Some(speed))) }
+        if (f.track.id == nz.model.edit.MAIN_TRACK) == main { out.push(nz.ui.changed.clip(f.clip.id, speed: .Some(speed))) }
     } }
     out
 }
@@ -276,7 +280,7 @@ pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
             let part = (v / 100.0).to_f32()
             out.append_move(nz.ui.keyframes.transform_edits(c, .None, { move t => match what { "scale" => t.scale = part, "x" => t.x = part, "y" => t.y = part, "opacity" => t.opacity = part, _ => t.rotation = v.to_f32() }; t }))
         }
-        .Reset { ids } => for id in ids { if nz.ui.project.find(p, id) is .Some(f) { out.append_move(reset_edits(f, e.time_us, p.canvas)) } }
+        .Reset { ids } => for f in nz.ui.project.found(p, ids) { out.append_move(reset_edits(f, e.time_us, p.canvas)) }
         .Split { ids, layout } => out.push(.SplitScreen { clip_ids: ids.clone(), layout })
         .Adjust { ids, key, v } => for c in nz.ui.inspector.clips_of(p, ids) { if c.content is .Media(m) { out.push(nz.ui.changed.clip(c.id, adjust: .Some(nz.ui.presets.with_adjust(m.adjust, key, (v / 100.0).to_f32())))) } }
         .NoAdjust { ids } => for id in ids { out.push(nz.ui.changed.clip(id, adjust: .Some(nz.model.Adjust {}))) }
