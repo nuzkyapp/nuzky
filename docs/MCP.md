@@ -1396,7 +1396,7 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
 Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.
 
 Of the whole timeline, without asset_id, answering at once with words numbered exactly as get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:
-- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; unfinished; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.
+- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; unfinished, words said again right after; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.
 - fillers (topic cut): fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.
 - emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences of 1.2-8 s and three words or more, loudness against the median sentence; scale 1.15-1.3 by score.
 AUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then analyze again.
