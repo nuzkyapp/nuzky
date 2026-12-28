@@ -69,7 +69,7 @@ static int32_t opened(const char *path, uint8_t *out, size_t room) {
   api = base()->GetApi(ORT_API_VERSION);
   if (!api) return say(out, room, base()->GetVersionString());
   OrtEnv *made = NULL;
-  OrtStatus *status = api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "nuzky", &made);
+  OrtStatus *status = api->CreateEnv(ORT_LOGGING_LEVEL_FATAL, "nuzky", &made);
   if (!status) status = api->DisableTelemetryEvents(made);
   if (!status) status = api->GetAllocatorWithDefaultOptions(&memory);
   if (!status) env = made;
