@@ -268,10 +268,10 @@ priv fn Backend.draw(mut b: Backend, t_us: i64) {
     b.frames.push(nz.preview.Frame { width: drawn.width, height: drawn.height, flags: 0, t_us, due_ns: 0, generation: b.generation, rgba: drawn.rgba.clone() })
 }
 
-/// A frame of the canvas's shape, 360 pixels on its shorter side, whose red grows to the right and green down, so a colour
+/// A frame of the canvas's shape, 72 pixels on its shorter side, whose red grows to the right and green down, so a colour
 /// says which point of it it is.
 pub fn colours(p: nz.model.Project, _t_us: i64) -> nz.preview.Frame {
-    let k = 360.0 / std.num.min(p.canvas.width, p.canvas.height).to_f64()
+    let k = 72.0 / std.num.min(p.canvas.width, p.canvas.height).to_f64()
     painted((p.canvas.width.to_f64() * k).to_u32(), (p.canvas.height.to_f64() * k).to_u32(), { x, y => [(x * 255.0).to_u8(), (y * 255.0).to_u8(), 60] })
 }
 
