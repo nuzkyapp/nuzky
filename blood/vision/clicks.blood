@@ -1,0 +1,319 @@
+/// Zoom on clicks: a clip of a screen recording zooms in where the user clicked while recording it, from the pointer Record
+/// screen kept beside the file (`nz.engine.pointer`). Clicks close together stay one zoom that moves from click to click, so
+/// the picture never zooms in and out in quick succession. Wherever the picture has room, as when it fills a vertical frame,
+/// it follows the pointer between zooms the way Reframe follows a face. Only the pointer is read: no model and no rendering.
+/// The result is plain keyframes that edit like any others.
+namespace nz.vision.clicks
+
+/// How far a picture that fits the frame zooms in at a click.
+pub const ZOOM: f32 = 1.8
+/// The least a click zooms in beyond the clip's framing, as on a picture that already fills a vertical frame.
+priv const MIN_ZOOM: f32 = 1.25
+/// The zoom in takes `IN_US` and ends `READY_US` before the click, so the click itself is seen up close.
+priv const IN_US: i64 = 700_000
+priv const READY_US: i64 = 200_000
+/// The picture stays zoomed in this long after the last click of a zoom, then zooms out over `OUT_US`.
+priv const HOLD_US: i64 = 1_600_000
+priv const OUT_US: i64 = 900_000
+/// A click whose zoom would start less than this after the one before ends stays in that zoom instead.
+priv const APART_US: i64 = 1_500_000
+/// How long the zoomed picture takes to move to the next click, and at least, when the clicks come quicker.
+priv const PAN_US: i64 = 600_000
+priv const MIN_PAN_US: i64 = 250_000
+/// The share of the frame across and down, around its middle, where the next click may land without the zoomed picture
+/// moving to it.
+priv const MIDDLE: f32 = 0.6
+/// The pointer is looked at every quarter second where the picture follows it.
+priv const LOOK_US: i64 = 250_000
+/// How far the pointer may move, as a share of the canvas across and down, before the picture follows it.
+priv const DEAD_ZONE: [f32; 2] = [0.25, 0.2]
+/// A click high on the picture in a recording's last half second is the one that stopped it, on the system's own Stop in the
+/// menu bar.
+priv const LAST_US: i64 = 500_000
+priv const MENU_BAR: f32 = 0.05
+
+/// A click a clip shows, at a timeline time, in fractions of the recording's picture.
+@derive(Copy, Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Click { pub at_us: i64, pub x: f32, pub y: f32 }
+
+/// One zoom, in timeline time from the start of zooming in to the end of zooming out, and the clicks it shows.
+@derive(Copy, Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Zoom { pub start_us: i64, pub end_us: i64, pub clicks: u64 }
+
+/// What zooming on the clicks of one clip changes.
+@derive(Show)
+pub struct Plan {
+    pub clip_id: str
+    /// Every click the clip shows, zoomed on or not.
+    pub clicks: Vec<Click>
+    pub zooms: Vec<Zoom>
+    /// How far the zooms go, as a multiple of the clip's framing.
+    pub scale: f32
+    /// Whether the picture follows the pointer between the zooms.
+    pub follows: bool
+    pub keyframes: Vec<nz.model.Keyframe>
+    /// The clip's transform under them.
+    pub transform: nz.model.Transform
+    /// The clip's transform and keyframes, as one edit.
+    pub commands: Vec<nz.model.edit.EditCmd>
+}
+
+/// The clips of recordings that kept their pointer: every video clip of a file recorded with Record screen in Nuzky.
+pub fn recorded(project: nz.model.Project) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) { continue }
+        for clip in track.clips {
+            if project.clip_asset(clip) is .Some(asset) && asset.kind is .Video && nz.engine.pointer.Pointer.of(asset) is .Some(_) { out.push(clip.id.clone()) }
+        }
+    }
+    out
+}
+
+/// Zooms the clip `clip_id` of a screen recording in on its clicks, `scale` times its framing (by default `ZOOM` on a picture
+/// that fits the frame and at least 1.25 on one that fills it), only on the clicks at the timeline times `only` when given.
+/// Its transform stays the framing between zooms; where it has room the picture follows the pointer there. Its keyframes are
+/// replaced.
+pub fn plan(project: nz.model.Project, clip_id: str, scale: Option<f32>, only: Option<Vec<i64>>) -> Plan needs { std.sys.Fs } fails { nz.engine.Error } {
+    let at = video_clip(project, clip_id)?
+    let clip = project.tracks[at.0].clips[at.1]
+    let asset = project.assets[at.2]
+    let .Some(pointer) = nz.engine.pointer.Pointer.of(asset) else {
+        fail nz.engine.Error.new("NO_POINTER: ${asset.name} was not recorded with Record screen in Nuzky, so it has no clicks")
+    }
+    let base = framing(clip)
+    let flips = clip.flips()
+    if !(base.rotation.rem_euclid(360.0) == 0.0 && base.scale >= 0.999 && !flips.horizontal && !flips.vertical) {
+        fail nz.engine.Error.new("NOT_FRAMED: the picture is turned, flipped or smaller than the frame. Zoom on clicks needs it upright, unflipped, fitting or filling the frame")
+    }
+    plan_for(project.canvas, clip, asset, pointer, base, scale, only)?
+}
+
+/// The clip's framing under its zooms: where its transform puts the picture, with the crop, mask and opacity of its first
+/// keyframe, which the inspector changes once the clip has keyframes.
+fn framing(clip: nz.model.Clip) -> nz.model.Transform {
+    let base = nz.model.layout.base(clip)
+    let .Media(m) = clip.content else { return base }
+    nz.model.Transform { x: m.transform.x, y: m.transform.y, scale: m.transform.scale, rotation: m.transform.rotation, ..base }
+}
+
+/// How many clicks a recording kept that a clip of it can zoom on.
+pub fn count(asset: nz.model.Asset, pointer: nz.engine.pointer.Pointer) -> u64 {
+    let n: u64 = 0
+    for (t, x, y) in pointer.clicks { if kept(asset, t, y) && x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0 { n += 1 } }
+    n
+}
+
+/// A place and size of the picture at a time of the clip.
+@derive(Copy) priv struct Stop { t_us: i64, at: [f32; 2], scale: f32 }
+
+/// `plan` for the clip framed by `base` on `canvas`, as Reframe places it.
+fn plan_for(
+    canvas: nz.model.Canvas, clip: nz.model.Clip, asset: nz.model.Asset, pointer: nz.engine.pointer.Pointer, base: nz.model.Transform, scale: Option<f32>,
+    only: Option<Vec<i64>>,
+) -> Plan fails { nz.engine.Error } {
+    let scale = scale ?? (ZOOM / base.scale).clamp(MIN_ZOOM, ZOOM)
+    if !(scale >= 1.0 && scale <= 4.0) { fail nz.engine.Error.new("INVALID_ARGUMENTS: scale is 1 to 4") }
+    let frame = Frame.new(canvas, asset, base)
+    let zoomed = base.scale * scale
+    let clicks = shown_clicks(clip, asset, pointer, frame.visible)
+    let chosen: Vec<Click> = clicks.clone()
+    if only is .Some(times) { chosen.retain({ c => near(times, c.at_us) }) }
+    let follows = frame.has_room(base.scale)
+    let (start, follow): ([f32; 2], Vec<nz.vision.reframe.Key>) = ([base.x, base.y], [])
+    if follows && looks(clip, pointer, frame.visible) is .Some(found) {
+        let positions: Vec<[f32; 2]> = [frame.position(base.scale, p) for p in found.1]
+        start = positions[0]
+        follow = nz.vision.reframe.keys(found.0, positions, DEAD_ZONE)
+    }
+
+    let (zooms, zoom_keys): (Vec<Zoom>, Vec<Stop>) = ([], [])
+    for group in groups(chosen) {
+        let (first, last) = (group[0].at_us - clip.start_us, group[group.len() - 1].at_us - clip.start_us)
+        let begin = std.num.max(first - READY_US - IN_US, 0)
+        // A click right at the clip's start: it starts zoomed in, as after a cut.
+        let full = if first - READY_US - begin < IN_US / 2 { begin } else { first - READY_US }
+        let keys: Vec<Stop> = []
+        if full > begin { keys.push(Stop { t_us: begin, at: along(start, follow, begin), scale: base.scale }) }
+        let centre = frame.position(zoomed, [group[0].x, group[0].y])
+        keys.push(Stop { t_us: full, at: centre, scale: zoomed })
+        // The picture leaves a click only once it was made.
+        let made = first
+        for click in group.view_of()[1..] {
+            let at = click.at_us - clip.start_us
+            let lands = frame.lands(centre, zoomed, [click.x, click.y])
+            if (lands[0] - 0.5).abs() <= MIDDLE / 2.0 && (lands[1] - 0.5).abs() <= MIDDLE / 2.0 {
+                made = at
+                continue
+            }
+            let previous = keys[keys.len() - 1].t_us
+            let from_ = std.num.max(std.num.max(at - READY_US - PAN_US, previous), made)
+            let to = std.num.max(at - READY_US, from_ + MIN_PAN_US)
+            if from_ > previous { keys.push(Stop { t_us: from_, at: centre, scale: zoomed }) }
+            centre = frame.position(zoomed, [click.x, click.y])
+            keys.push(Stop { t_us: to, at: centre, scale: zoomed })
+            made = at
+        }
+        let leave = std.num.max(last + HOLD_US, keys[keys.len() - 1].t_us)
+        let end = clip.duration_us
+        if leave + OUT_US <= clip.duration_us {
+            end = leave + OUT_US
+            keys.push(Stop { t_us: leave, at: centre, scale: zoomed })
+            keys.push(Stop { t_us: end, at: along(start, follow, end), scale: base.scale })
+        }
+        zooms.push(Zoom { start_us: clip.start_us + begin, end_us: clip.start_us + end, clicks: group.len() })
+        for k in keys { zoom_keys.push(k) }
+    }
+
+    // The pointer is followed between the zooms.
+    let all: Vec<Stop> = []
+    for k in follow {
+        let inside = false
+        for z in zooms { if z.start_us - clip.start_us <= k.t_us && k.t_us <= z.end_us - clip.start_us { inside = true } }
+        if !inside { all.push(Stop { t_us: k.t_us, at: k.at, scale: base.scale }) }
+    }
+    for k in zoom_keys { all.push(k) }
+    all.sort_by({ (a: Stop, b: Stop) -> Ordering => a.t_us.cmp(b.t_us) })
+    let keyframes: Vec<nz.model.Keyframe> = []
+    for k in all {
+        if !keyframes.is_empty() && keyframes[keyframes.len() - 1].t_us == k.t_us { continue }
+        keyframes.push(.{ t_us: k.t_us, transform: standing(base, k.at, k.scale), ease: .Smooth })
+    }
+    let transform = standing(base, start, base.scale)
+    Plan {
+        clip_id: clip.id.clone(), clicks, zooms, scale, follows,
+        commands: [nz.vision.reframe.update(clip.id, transform.clone()), .SetKeyframes { clip_id: clip.id.clone(), keyframes: keyframes.clone() }],
+        keyframes, transform,
+    }
+}
+
+priv fn standing(base: nz.model.Transform, at: [f32; 2], scale: f32) -> nz.model.Transform { nz.model.Transform { x: at[0], y: at[1], scale, rotation: 0.0, ..base.clone() } }
+
+priv fn near(times: Vec<i64>, at_us: i64) -> bool {
+    for t in times { if std.i64.abs(t - at_us) <= 50_000 { return true } }
+    false
+}
+
+/// The places of a video clip's track, of the clip on it and of its file.
+fn video_clip(project: nz.model.Project, clip_id: str) -> (u64, u64, u64) fails { nz.engine.Error } {
+    for t in 0..project.tracks.len() {
+        if !(project.tracks[t].kind is .Video) { continue }
+        for c in 0..project.tracks[t].clips.len() {
+            if project.tracks[t].clips[c].id != clip_id { continue }
+            if project.clip_asset(project.tracks[t].clips[c]) is .Some(asset) && asset.kind is .Video {
+                if project.assets.find_index({ a => a.id == asset.id }) is .Some(a) { return (t, c, a) }
+            }
+            fail nz.engine.Error.new("INVALID_ARGUMENTS: $clip_id is not a video clip")
+        }
+    }
+    fail nz.engine.Error.new("CLIP_NOT_FOUND: $clip_id")
+}
+
+/// The clicks the clip shows, in timeline time: on the part of the picture its crop leaves, and not the one that stopped the
+/// recording.
+priv fn shown_clicks(clip: nz.model.Clip, asset: nz.model.Asset, pointer: nz.engine.pointer.Pointer, visible: [f32; 4]) -> Vec<Click> {
+    let .Some(retime) = nz.model.retime.Retime.of(clip) else { return [] }
+    let clicks: Vec<Click> = []
+    for (t, x, y) in pointer.clicks {
+        if !(kept(asset, t, y) && visible[0] <= x && x <= visible[2] && visible[1] <= y && y <= visible[3]) { continue }
+        let offset = std.f64.round(retime.offset_of(t.to_f64())).to_i64()
+        if offset >= 0 && offset < clip.duration_us { clicks.push(Click { at_us: clip.start_us + offset, x, y }) }
+    }
+    clicks.sort_by({ (a: Click, b: Click) -> Ordering => a.at_us.cmp(b.at_us) })
+    clicks
+}
+
+/// Whether a click at `t` and `y` down the picture is one to zoom on: in the recording, and not the system's Stop in the menu
+/// bar at its very end.
+priv fn kept(asset: nz.model.Asset, t: i64, y: f32) -> bool { t < asset.duration_us && !(t >= asset.duration_us - LAST_US && y < MENU_BAR) }
+
+/// Clicks that share one zoom: the next joins when its zoom would start less than `APART_US` after this one ends.
+priv fn groups(clicks: Vec<Click>) -> Vec<Vec<Click>> {
+    let groups: Vec<Vec<Click>> = []
+    for click in clicks {
+        let n = groups.len()
+        if n > 0 && click.at_us - READY_US - IN_US < groups[n - 1][groups[n - 1].len() - 1].at_us + HOLD_US + OUT_US + APART_US { groups[n - 1].push(click) } else { groups.push([click]) }
+    }
+    groups
+}
+
+/// Where the pointer was every quarter second of the clip, in clip time and fractions of the picture, held at the edge of the
+/// part the crop leaves and steadied as Reframe steadies a face. `.None` without any pointer in the clip.
+priv fn looks(clip: nz.model.Clip, pointer: nz.engine.pointer.Pointer, visible: [f32; 4]) -> Option<(Vec<i64>, Vec<[f32; 2]>)> {
+    let retime = nz.model.retime.Retime.of(clip)?
+    let times = nz.vision.timeline.spread(LOOK_US, clip.duration_us)
+    if times.is_empty() { times.push(0) }
+    let track: Vec<Option<[f32; 2]>> = []
+    for u in times {
+        let at = pointer.at(retime.source_at(u.to_f64()).to_i64())
+        track.push(if at is .Some(p) { .Some([p[0].clamp(visible[0], visible[2]), p[1].clamp(visible[1], visible[3])]) } else { .None })
+    }
+    .Some((times, nz.vision.reframe.smooth(track)?))
+}
+
+/// Where the pointer goes on the canvas, in fractions of it: the middle of what Reels and TikTok leave free on a vertical
+/// canvas, else the middle.
+priv fn aim(canvas: nz.model.Canvas) -> [f32; 2] {
+    let (w, h) = (canvas.width.to_f32(), canvas.height.to_f32())
+    if canvas.safe_area() is .Some(a) { [(a.left + a.right) / 2.0 / w, (a.top + a.bottom) / 2.0 / h] } else { [0.5, 0.5] }
+}
+
+/// The position on the path of `keys` at `t`, moving between them as smooth keyframes do; `start` before the first.
+priv fn along(start: [f32; 2], keys: Vec<nz.vision.reframe.Key>, t: i64) -> [f32; 2] {
+    let i: u64 = 0
+    while i < keys.len() && keys[i].t_us <= t { i += 1 }
+    if i == 0 { return start }
+    let a = keys[i - 1]
+    if i == keys.len() { return a.at }
+    let b = keys[i]
+    let p = nz.model.Ease.Smooth.at((t - a.t_us).to_f32() / std.num.max(b.t_us - a.t_us, 1).to_f32())
+    [a.at[0] + (b.at[0] - a.at[0]) * p, a.at[1] + (b.at[1] - a.at[1]) * p]
+}
+
+/// The clip's picture on the canvas at its framing.
+@derive(Copy)
+priv struct Frame {
+    canvas: [f32; 2]
+    /// The picture's size on the canvas at scale 1, which fits it inside.
+    fitted: [f32; 2]
+    /// Left, top, right and bottom edge of the part the crop leaves, in fractions of the picture.
+    visible: [f32; 4]
+    /// The clip's position, kept along a side the picture does not cover.
+    base: [f32; 2]
+    aim: [f32; 2]
+}
+
+priv fn Frame.new(canvas: nz.model.Canvas, asset: nz.model.Asset, base: nz.model.Transform) -> Frame {
+    let (w, h) = nz.model.layout.fitted(canvas, asset)
+    Frame { canvas: [canvas.width.to_f32(), canvas.height.to_f32()], fitted: [w, h], visible: nz.model.Crop.visible(base.crop), base: [base.x, base.y], aim: aim(canvas) }
+}
+
+priv fn Frame.range(f: Frame, scale: f32, i: u64) -> (f32, f32) { nz.model.layout.covering(f.canvas[i], f.fitted[i] * scale, f.visible[i], f.visible[i + 2]) }
+
+/// The position at `scale` that puts the point `at` of the picture where the pointer goes, or as near as it can while the
+/// picture covers the canvas. Along a side the picture does not cover, it stays as the clip has it.
+priv fn Frame.position(f: Frame, scale: f32, at: [f32; 2]) -> [f32; 2] {
+    let out = f.base
+    for i in 0..2u64 {
+        let (low, high) = f.range(scale, i)
+        if low > high + 1.0 / f.canvas[i] { continue }
+        out[i] = std.f32.min(std.f32.max(f.aim[i] - 0.5 - (at[i] - 0.5) * f.fitted[i] * scale / f.canvas[i], low), high)
+    }
+    out
+}
+
+/// Where the point `at` of the picture lands at `position` and `scale`, in fractions of the canvas.
+priv fn Frame.lands(f: Frame, position: [f32; 2], scale: f32, at: [f32; 2]) -> [f32; 2] {
+    [0.5 + position[0] + (at[0] - 0.5) * f.fitted[0] * scale / f.canvas[0], 0.5 + position[1] + (at[1] - 0.5) * f.fitted[1] * scale / f.canvas[1]]
+}
+
+/// Whether the picture at `scale` covers the canvas with more than a pixel to move across or down.
+priv fn Frame.has_room(f: Frame, scale: f32) -> bool {
+    for i in 0..2u64 {
+        let (low, high) = f.range(scale, i)
+        if (high - low) * f.canvas[i] > 1.0 { return true }
+    }
+    false
+}

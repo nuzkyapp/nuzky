@@ -1,0 +1,145 @@
+/// How a cut will look before it is made: the last picture before it against the first one after it, drawn as the planned
+/// project draws them, with their framing but as recorded: without backgrounds, eye contact and stabilization, which would
+/// have to be prepared first. It says how far the speaker's head jumps and how much of the picture changes.
+namespace nz.vision.joins
+
+/// Long side of the picture looked at; a face a tenth of it wide still gives its eyes.
+priv const LOOK_SIDE: u32 = 640
+/// Long side of the copy two pictures are compared in, coarse enough that grain and codec noise vanish.
+priv const COMPARE_SIDE: u32 = 64
+/// A cell of that copy this much lighter or darker has changed.
+priv const CHANGED: f32 = 0.06
+priv const BLACK: f32 = 0.02
+
+/// The speaker's face in one picture, in shares of the picture's height.
+@derive(Copy, Eq, Show, nz.serde.Serde)
+pub struct Face {
+    /// Between the eyes.
+    pub at: nz.vision.frame.Point
+    /// From the eyes to the mouth.
+    pub size: f32
+    /// From the outer corner of one eye to that of the other.
+    pub width: f32
+    /// Head turn, 0 to the camera.
+    pub yaw: f32
+}
+
+/// `small` is the luma of the compared copy, `aspect` width over height.
+struct Look { face: Option<Face>, small: Vec<f32>, aspect: f32 }
+
+/// A cut as it will look.
+@derive(Copy, Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Join {
+    pub t_us: i64
+    /// Where the face is after the cut, as a transform's offset from the middle of the canvas.
+    pub at: Option<nz.vision.frame.Point>
+    /// How far the head jumps, in shares of the picture's width; none without a face on both sides.
+    pub moves: Option<f32>
+    /// How many times larger the face is after the cut.
+    pub grows: Option<f32>
+    pub turn: Option<f32>
+    /// Share of the picture that changes, black bars around it left out.
+    pub changed: f32
+}
+
+linear struct Looker {
+    priv renderer: nz.engine.render.Renderer
+    priv yunet: nz.vision.nets.Yunet
+    priv mesh: nz.vision.nets.FaceMesh
+}
+
+fn Looker.new(models_dir: str) -> Looker needs { nz.vision.Host } fails { nz.engine.Error } {
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    errdefer nz.vision.nets.Yunet.close(move yunet)
+    let mesh = nz.vision.nets.FaceMesh.load(models_dir)?
+    errdefer nz.vision.nets.FaceMesh.close(move mesh)
+    let renderer = nz.vision.timeline.renderer()?
+    Looker { renderer: move renderer, yunet: move yunet, mesh: move mesh }
+}
+
+fn Looker.close(move l: Looker) needs { nz.vision.Host } {
+    let Looker { renderer, yunet, mesh } = move l
+    nz.engine.render.Renderer.close(move renderer)
+    nz.vision.nets.Yunet.close(move yunet)
+    nz.vision.nets.FaceMesh.close(move mesh)
+}
+
+fn Looker.look(mut l: Looker, project: nz.model.Project, t: i64, size: (u32, u32), cancel: std.sync.Atomic<bool>) -> Look needs { nz.vision.Host } fails { nz.engine.Error } {
+    let frame = nz.vision.timeline.render(mut l.renderer, project, t, size, cancel)?
+    Look { face: face_in(l.yunet, l.mesh, frame, cancel)?, small: frame.fit(COMPARE_SIDE).luma(), aspect: size.0.to_f32() / size.1.to_f32() }
+}
+
+priv fn face_in(yunet: nz.vision.nets.Yunet, mesh: nz.vision.nets.FaceMesh, frame: nz.vision.frame.Frame, cancel: std.sync.Atomic<bool>) -> Option<Face> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let .Some(largest) = nz.vision.nets.largest(yunet.detect(frame, cancel)?) else { return .None }
+    let .Some(found) = mesh.landmarks(frame, largest, cancel)? else { return .None }
+    let h = frame.height.to_f32()
+    let p: [[f32; 3]] = found.points.view_of()
+    // Outer eye corners and mouth corners: they hold still while the speaker blinks and talks.
+    let eyes: [f32; 2] = [(p[33][0] + p[263][0]) / 2.0 / h, (p[33][1] + p[263][1]) / 2.0 / h]
+    let mouth: [f32; 2] = [(p[61][0] + p[291][0]) / 2.0 / h, (p[61][1] + p[291][1]) / 2.0 / h]
+    .Some(Face {
+        at: .{ x: eyes[0], y: eyes[1] }, size: std.f32.max(std.f32.hypot(eyes[0] - mouth[0], eyes[1] - mouth[1]), 1e-3),
+        width: std.f32.max(nz.vision.nets.apart(p, 33, 263) / h, 1e-3), yaw: found.yaw(),
+    })
+}
+
+/// How many times larger a face is by its height and its width: a smile or a nod changes one of them, a turn the other, and
+/// only another distance to the camera both.
+fn grows(height: f32, width: f32) -> f32 {
+    if height >= 1.0 && width >= 1.0 { return std.f32.min(height, width) }
+    if height >= 1.0 || width >= 1.0 { 1.0 } else { std.f32.max(height, width) }
+}
+
+/// How the picture changes from `before` to `after`.
+fn compare(t_us: i64, before: Look, after: Look) -> Join {
+    // Black on both sides is the canvas around the picture.
+    let (shown, changed): (u64, u64) = (0, 0)
+    for i in 0..std.num.min(before.small.len(), after.small.len()) {
+        let (a, b) = (before.small[i], after.small[i])
+        if !(std.f32.max(a, b) > BLACK) { continue }
+        shown += 1
+        if (a - b).abs() > CHANGED { changed += 1 }
+    }
+    let join = Join { t_us, at: .None, moves: .None, grows: .None, turn: .None, changed: changed.to_f32() / std.num.max(shown, 1).to_f32() }
+    if after.face is .Some(b) {
+        join.at = .Some(.{ x: b.at.x / after.aspect - 0.5, y: b.at.y - 0.5 })
+        if before.face is .Some(a) {
+            join.moves = .Some(std.f32.hypot(a.at.x - b.at.x, a.at.y - b.at.y) / after.aspect)
+            join.grows = .Some(grows(b.size / a.size, b.width / a.width))
+            join.turn = .Some((a.yaw - b.yaw).abs())
+        }
+    }
+    join
+}
+
+/// How the cuts of `project` at `times` look. Fails with `MODEL_MISSING` when the face models are not installed.
+pub fn joins(project: nz.model.Project, times: [i64], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Vec<Join> needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.eyes(), models_dir)?
+    let picture = nz.engine.thumbnail.picture(nz.engine.matte.without_backgrounds(project))
+    let w = nz.vision.parallel.Workers.new(times.len())
+    let parts = scope {
+        let working = fork { w.finish(std.tasks.run_workers<Result<Vec<Join>, nz.engine.Error>>(w.parts, { k => w.note(try looked(w, k, picture, times, models_dir, cancel)) })) }
+        w.watch({ share => progress(share) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn looked(w: nz.vision.parallel.Workers, k: u64, picture: nz.model.Project, times: [i64], models_dir: str, cancel: std.sync.Atomic<bool>) -> Vec<Join> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let looker = Looker.new(models_dir)?
+    defer Looker.close(move looker)
+    let size = nz.vision.timeline.size(picture, LOOK_SIDE)
+    let last = picture.duration_us() - 1
+    let out: Vec<Join> = []
+    let (from_, to) = w.range(k)
+    for t in times[from_..to] {
+        w.go_on(cancel)?
+        let before = looker.look(picture, std.num.clamp(t - nz.model.retime.NEAR_US - 1, 0, last), size, cancel)?
+        let after = looker.look(picture, std.num.clamp(t, 0, last), size, cancel)?
+        out.push(compare(t, before, after))
+        w.did_one()
+    }
+    out
+}

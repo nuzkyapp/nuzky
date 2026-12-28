@@ -1,0 +1,36 @@
+namespace nz.vision.follow
+
+/// A textured background with a brighter textured square of `side` pixels at `at`, its top-left corner.
+priv fn scene(at: [f32; 2], side: f32, hidden: bool) -> Gray {
+    let px = Vec.with_capacity<f32>(320 * 180)
+    for y in 0..180u64 {
+        for x in 0..320u64 {
+            let (fx, fy) = (x.to_f32(), y.to_f32())
+            if !hidden && at[0] <= fx && fx < at[0] + side && at[1] <= fy && fy < at[1] + side {
+                let cell = std.f32.floor((fx - at[0]) / 5.0).to_i64() + std.f32.floor((fy - at[1]) / 7.0).to_i64()
+                px.push(0.3 + 0.6 * (cell % 2).to_f32())
+            } else {
+                px.push(0.5 + 0.25 * (std.f32.sin(fx * 0.21) * std.f32.cos(fy * 1.3 * 0.21)))
+            }
+        }
+    }
+    Gray { width: 320, height: 180, px }
+}
+
+priv fn corner(i: u64) -> [f32; 2] { [20.0 + i.to_f32() * 6.0, 40.0 + std.f32.sin(i.to_f32() * 0.3) * 15.0] }
+
+test "a_boxed_thing_is_followed_across_the_picture_and_found_again_after_it_was_hidden" {
+    let side: f32 = 30.0
+    let tracker = Tracker.new(scene(corner(0), side, false), .{ x: corner(0)[0], y: corner(0)[1], w: side, h: side })
+    for i in 1..40u64 {
+        // Hidden behind something for three looks, while it goes on moving.
+        let hidden = i >= 20 && i < 23
+        let centre: [f32; 2] = [corner(i)[0] + side / 2.0, corner(i)[1] + side / 2.0]
+        if tracker.next(scene(corner(i), side, hidden)) is .Some(at) {
+            std.test.assert_msg(!hidden, "found a hidden thing at look $i")
+            std.test.assert_msg(std.f32.hypot(at[0] - centre[0], at[1] - centre[1]) < 3.0, "look $i: ${at[0]} ${at[1]}, not ${centre[0]} ${centre[1]}")
+        } else {
+            std.test.assert_msg(hidden, "lost at look $i")
+        }
+    }
+}

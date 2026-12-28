@@ -29,7 +29,13 @@ struct Workers {
 /// One worker for every four cores, at most four. A decoder already uses four threads.
 fn Workers.new(count: u64) -> Workers needs { nz.ff.Ff } {
     let most = std.num.clamp(nz.ff.processors().to_u64() / 4, 1, 4)
-    let run = std.num.max((count + most - 1) / most, 1)
+    Workers.of(count, std.num.max((count + most - 1) / most, 1))
+}
+
+/// Two workers that share `count` moments among themselves.
+fn Workers.two(count: u64) -> Workers { Workers.of(count, (count + 1) / 2) }
+
+priv fn Workers.of(count: u64, run: u64) -> Workers {
     Workers {
         count, parts: (count + run - 1) / run, run, done: std.sync.Atomic.new<u64>(0), failed: std.sync.Atomic.new<bool>(false),
         finished: std.sync.WaitFlag.new(),

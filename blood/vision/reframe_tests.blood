@@ -1,0 +1,173 @@
+namespace nz.vision.reframe
+
+priv fn canvas(width: u32, height: u32) -> nz.model.Canvas {
+    let canvas = nz.model.Project.new("reframe").canvas.clone()
+    canvas.width = width
+    canvas.height = height
+    canvas
+}
+
+priv fn wide_asset() -> nz.model.Asset {
+    nz.model.Asset { id: "a", name: "a.mp4", path: "a.mp4", duration_us: 10_000_000, width: 1920, height: 1080, fps: 30.0, ..std.Default.default() }
+}
+
+/// Where the point `at` of the picture lands on the canvas, in pixels, as the renderer places it.
+priv fn landing(p: Placement, to: [f32; 2], at: [f32; 2]) -> [f32; 2] {
+    [p.canvas[0] * (0.5 + to[0]) + (at[0] - 0.5) * p.size[0], p.canvas[1] * (0.5 + to[1]) + (at[1] - 0.5) * p.size[1]]
+}
+
+test "a_wide_picture_fills_a_vertical_canvas_with_the_face_in_the_safe_area_and_never_shows_an_edge" {
+    let (wide, tall, asset) = (canvas(1920, 1080), canvas(1080, 1920), wide_asset())
+    let plain: nz.model.Transform = std.Default.default()
+    let p = Placement.new(wide, tall, asset, plain)
+    std.test.assert_msg((p.scale - 1920.0 / 607.5).abs() < 1e-4, "${p.scale}")
+    // A face a third of the way across lands in the middle of what Reels leaves free, 480 px across.
+    let at = p.position([1.0 / 3.0, 0.4], p.aim)
+    assert (landing(p, at, [1.0 / 3.0, 0.4])[0] - 480.0).abs() < 0.5
+    // The picture is exactly as tall as the canvas.
+    assert at[1].abs() < 1e-5
+    // Without a face, the middle of the picture in the middle of the canvas; with a crop, the middle of what it leaves.
+    assert p.centred() == [0.0, 0.0]
+    let half = Placement.new(wide, tall, asset, nz.model.Transform { crop: .Some(nz.model.Crop { left: 0.5 }), ..plain.clone() })
+    assert (landing(half, half.centred(), [0.75, 0.5])[0] - 540.0).abs() < 0.5
+    // A face at the very edge: the picture stops at its own edge.
+    assert landing(p, p.position([0.02, 0.4], p.aim), [0.0, 0.0])[0].abs() < 0.01
+    // A punch-in on the wide canvas stays a punch-in; doing it again changes nothing.
+    let zoomed = Placement.new(wide, tall, asset, nz.model.Transform { scale: 1.2, ..plain.clone() })
+    std.test.assert_msg((zoomed.scale - 1.2 * 1920.0 / 607.5).abs() < 1e-3, "${zoomed.scale}")
+    assert (Placement.new(tall, tall, asset, nz.model.Transform { scale: zoomed.scale, ..plain.clone() }).scale - zoomed.scale).abs() < 1e-4
+    // A picture in picture does not fill the canvas, a full frame does.
+    assert !nz.model.layout.fills(wide, asset, nz.model.Transform { scale: 0.45, x: 0.25, ..plain.clone() })
+    assert nz.model.layout.fills(wide, asset, plain)
+    assert !nz.model.layout.fills(tall, asset, plain)
+}
+
+test "the_picture_holds_inside_the_dead_zone_and_one_wrong_face_never_moves_it" {
+    let times: Vec<i64> = [250_000 + i * 500_000 for i in 0..12i64]
+    // A face wobbling a little, one false detection far off, then a move across.
+    let across: [f32; 12] = [0.33, 0.35, 0.31, 0.34, 0.9, 0.33, 0.32, 0.66, 0.67, 0.65, 0.66, 0.66]
+    let track: Vec<Option<[f32; 2]>> = []
+    for x in across { track.push(.Some([x, 0.4])) }
+    track[2] = .None
+    let .Some(smoothed) = smooth(track) else { fail nz.engine.Error.new("nothing to follow") }
+    for p in smoothed.view_of()[0..6] { assert (p[0] - 0.33).abs() < 0.03 }
+    let positions: Vec<[f32; 2]> = [[0.5 - p[0], 0.0] for p in smoothed]
+    let moves = keys(times, positions, DEAD_ZONE)
+    // One move, from where it held to the new place, arriving with the look that saw the face gone.
+    assert moves.len() == 2
+    assert moves[1].t_us - moves[0].t_us == PAN_US
+    assert (moves[0].at[0] - positions[0][0]).abs() < 1e-6 && (moves[1].at[0] - (0.5 - 0.66)).abs() < 0.02
+    // Without any face nothing is followed; a still face never moves.
+    assert smooth([.None, .None]) is .None
+    assert keys(times.view_of()[0..3], [[0.1, 0.0], [0.1, 0.0], [0.1, 0.0]], DEAD_ZONE).is_empty()
+    // A face that keeps going is followed in one move, not one that stops at every look.
+    let walking: [[f32; 2]; 6] = [[0.0, 0.0], [0.0, 0.0], [0.1, 0.0], [0.2, 0.0], [0.3, 0.0], [0.3, 0.0]]
+    assert keys(times.view_of()[0..6], walking, DEAD_ZONE) == [Key { t_us: times[2] - PAN_US, at: [0.0, 0.0] }, Key { t_us: times[4], at: [0.3, 0.0] }]
+}
+
+/// A 64 × 36 picture of horizontal waves shifted `shift` pixels, in `level` grey.
+priv fn waves(shift: f32, level: f32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..36 * 64u64 {
+        let x = (i % 64).to_f32() + shift
+        let v = (255.0 * (level + 0.3 * std.f32.sin(x / 64.0 * std.f32.TAU))).clamp(0.0, 255.0).to_u8()
+        for c in [v, v, v, 255u8] { out.push(c) }
+    }
+    out
+}
+
+/// At 30 fps a frame lasts 33 333 µs; the 120th, at 4 s, starts the next shot.
+priv fn frame_of(u: i64) -> i64 { u * 30 / 1_000_000 }
+
+priv fn shot(u: i64) -> Vec<u8> { if frame_of(u) < 120 { waves(frame_of(u).to_f32(), 0.3) } else { waves(20.0, 0.7) } }
+
+/// A camera move across a third of the picture in a second.
+priv fn moving(u: i64) -> Vec<u8> { waves(frame_of(u).to_f32() * 0.7, 0.5) }
+
+/// A fade from one shot to the other over a second.
+priv fn fading(u: i64) -> Vec<u8> {
+    let k = ((u - 3_500_000).to_f32() / 1_000_000.0).clamp(0.0, 1.0)
+    let (a, b) = (waves(0.0, 0.3), waves(20.0, 0.7))
+    [(a[i].to_f32() + (b[i].to_f32() - a[i].to_f32()) * k).to_u8() for i in 0..a.len()]
+}
+
+/// The cuts found in small frames from 3.5 s on, 50 ms apart, so the cut falls between two of them.
+priv fn cuts_in(picture: (i64) -> Vec<u8>) -> Vec<(i64, i64)> {
+    let frames: Vec<Small> = []
+    for k in 0..20i64 { frames.push(Small { t_us: 3_500_000 + k * 50_000, rgba: picture(3_500_000 + k * 50_000) }) }
+    let shown: Vec<view Small> = []
+    for i in 0..frames.len() {
+        let frame: view Small = frames[i]
+        shown.push(frame)
+    }
+    cuts(shown)
+}
+
+test "a_cut_is_found_to_the_microsecond_and_a_camera_move_or_a_fade_is_none" {
+    assert cuts_in({ u => shot(u) }) == [(3_950_000, 4_000_000)]
+    assert narrow(3_950_000, 4_000_000, { u => shot(u) }) == (3_999_999, 4_000_000)
+    // The camera move changes the picture as much as the cut, a frame at a time.
+    assert nz.engine.check.picture_difference(moving(3_500_000), moving(4_450_000)) >= CUT
+    assert cuts_in({ u => moving(u) }).is_empty()
+    // So does the fade.
+    assert cuts_in({ u => fading(u) }).is_empty()
+}
+
+/// Where the largest face is in the reframed project at each time, as the renderer draws it at 540 × 960, after checking it
+/// is whole and centred inside what Reels leaves free.
+priv fn faces_whole_in_the_safe_area(mut renderer: nz.engine.render.Renderer, project: nz.model.Project, times: Vec<i64>) needs { nz.vision.Host, std.test.Asserts } fails { nz.engine.Error } {
+    let small = canvas(540, 960)
+    let .Some(area) = small.safe_area() else { fail nz.engine.Error.new("no safe area") }
+    let cancel = std.sync.Atomic.new<bool>(false)
+    let yunet = nz.vision.nets.Yunet.load(nz.vision.qa.MODELS)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    for t in times {
+        let frame = nz.vision.timeline.drawn(mut renderer, project, t, (540, 960), cancel, "Drawing")?
+        let .Some(face) = nz.vision.nets.largest(yunet.detect(frame, cancel)?) else { fail nz.engine.Error.new("no face at $t µs") }
+        let r = face.rect
+        std.test.assert_msg(r.x >= 0.0 && r.x + r.w <= 540.0 && r.y >= 0.0 && r.y + r.h <= 960.0, "face cut at $t µs: $r")
+        let centre = r.x + r.w / 2.0
+        std.test.assert_msg(area.left < centre && centre < area.right, "face outside the safe area at $t µs: $centre")
+    }
+}
+
+/// The interview letterboxed as a film, her face a third of the way across, then after a hard cut at 4 s mirrored to two
+/// thirds (scripts/fixtures.sh). Reframed to 9:16 the picture fills the frame without the black bars and jumps with the cut,
+/// so her face, a close-up now, is whole and in the safe area at every tenth of a second, the frames on either side of the
+/// cut included.
+@tag("models") @timeout(ms: 280000)
+test "a_letterboxed_film_with_a_cut_fills_a_vertical_frame_and_jumps_with_the_cut" {
+    provide { nz.vision.qa.Tools, std.tasks.PoolTasks, nz.model.edit.Drawing.None, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let cache = nz.vision.qa.folder("reframe")?
+        defer cache.close_quiet()
+        let project = nz.model.Project.new("reframe")
+        nz.vision.qa.edit(mut project, .SetCanvas { width: 1920, height: 1080, background: .None, background_blur: .None, fps: .None })?
+        nz.vision.qa.edit(mut project, .AddAssets { assets: [nz.engine.media.probe(nz.vision.qa.fixture("wide-cut.mp4"), "wide")?] })?
+        nz.vision.qa.edit(mut project, .AddClip { asset_id: "wide", start_us: .None, track_id: .None })?
+        let reframed = reframe(project, nz.vision.qa.MODELS, (1080, 1920), .None, cache.path(), std.sync.Atomic.new<bool>(false), { _ => () })?
+        for cmd in reframed.commands { nz.vision.qa.edit(mut project, cmd)? }
+        assert reframed.followed.len() == 1 && reframed.centred.is_empty()
+        let keyframes = project.tracks[0].clips[0].keyframes.clone()
+        let jump: Option<i64> = .None
+        for i in 1..keyframes.len() { if jump is .None && keyframes[i].t_us == keyframes[i - 1].t_us + 1 { jump = .Some(keyframes[i].t_us) } }
+        std.test.assert_msg(std.i64.abs((jump ?? 0) - 4_000_000) <= 1_000, "$jump")
+        let crop = keyframes[0].transform.crop ?? nz.model.Crop {}
+        std.test.assert_msg((crop.top - 138.0 / 1080.0).abs() < 0.01 && (crop.bottom - 138.0 / 1080.0).abs() < 0.01, "$crop")
+
+        let renderer = nz.vision.timeline.renderer()?
+        defer nz.engine.render.Renderer.close(move renderer)
+        let times: Vec<i64> = [50_000 + i * 100_000 for i in 0..80i64]
+        times.push(3_990_000)
+        times.push(4_000_000)
+        faces_whole_in_the_safe_area(mut renderer, project, times)?
+        // No row of black bar shows at the top or the bottom of the frame.
+        for t in [1_000_000i64, 6_000_000] {
+            let luma = nz.vision.timeline.drawn(mut renderer, project, t, (270, 480), std.sync.Atomic.new<bool>(false), "Drawing")?.luma()
+            for row in [0u64, 479] {
+                let sum: f32 = 0.0
+                for v in luma.view_of()[row * 270..(row + 1) * 270] { sum += v }
+                std.test.assert_msg(sum / 270.0 > BLACK, "row $row at $t µs is black: ${sum / 270.0}")
+            }
+        }
+    }
+}

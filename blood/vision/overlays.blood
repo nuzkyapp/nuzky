@@ -1,0 +1,282 @@
+namespace nz.vision.covered
+
+/// An overlay covering this share of the canvas or more is B-roll, a second camera or a full-screen card, which hides the
+/// face on purpose.
+const STICKER_MAX_AREA: f32 = 0.5
+
+const STICKER: str = "sticker"
+const GRAPHIC: str = "graphic"
+const SHAPE: str = "shape"
+const CAPTION: str = "caption"
+
+/// What finding places of texts and graphics asks.
+pub bundle Placing = { nz.engine.render.Placing, nz.engine.render.Lettering }
+
+/// A clip put over the picture, by the places of its track and on it. `kind` is `caption`, `text`, `sticker`, `graphic` or
+/// `shape`.
+struct Layer { track: u64, at: u64, kind: str, label: str }
+
+fn Layer.clip(l: Layer, project: nz.model.Project) -> view nz.model.Clip from { project } { project.tracks[l.track].clips[l.at] }
+
+/// `moving` is part of a graphic's entrance, exit or other move, which may pass outside the safe area on its way.
+@derive(Copy) struct Part { rect: nz.vision.frame.Box, moving: bool }
+
+/// Everything put over the picture and where it lies: the one rule for what takes a place, which new captions, the video map
+/// and the answers of edits share. B-roll and full-screen cards take the whole picture on purpose, so only what a card holds
+/// counts.
+pub struct Overlays { priv project: view nz.model.Project, priv layers: Vec<Layer> }
+
+/// One of them at one moment: its clip, `kind`, what it is called and where it lies.
+@derive(Eq, Show) pub struct Overlay { pub clip: str, pub kind: str, pub label: str, pub rects: Vec<nz.vision.frame.Box> }
+
+/// A thing that lies on another, or on the captions.
+@derive(Eq, Show)
+pub struct Collision {
+    /// The other one's clip, or `caption`.
+    pub on: str
+    /// In words, for an agent.
+    pub said: str
+}
+
+/// Its first 60 letters.
+priv fn short(text: str) -> str {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        if !text.is_char_boundary(i) { continue }
+        if n == 60 { return text[0..i].clone() }
+        n += 1
+    }
+    text.clone()
+}
+
+pub fn Overlays.of(project: nz.model.Project, mut text: nz.text.TextRenderer) -> Overlays from { project } needs { Placing } {
+    let layers = layers(project, mut text)
+    for t in 0..project.tracks.len() {
+        let track = project.tracks[t]
+        if track.hidden { continue }
+        for c in 0..track.clips.len() {
+            if layers.find_index({ l => l.track == t && l.at == c }) is .Some(_) { continue }
+            match track.clips[c].content {
+                .Shape(_) => layers.push(Layer { track: t, at: c, kind: SHAPE.clone(), label: SHAPE.clone() })
+                .Graphic(g) => layers.push(Layer { track: t, at: c, kind: GRAPHIC.clone(), label: short(nz.model.scene.name(g.scene)) })
+                _ => {}
+            }
+        }
+    }
+    Overlays { project, layers }
+}
+
+/// All but the captions.
+fn Overlays.things(o: Overlays) -> Vec<view nz.model.Clip> from { o } {
+    let out: Vec<view nz.model.Clip> = []
+    for i in 0..o.layers.len() {
+        if o.layers[i].kind == CAPTION { continue }
+        let clip: view nz.model.Clip = o.layers[i].clip(o.project)
+        out.push(clip)
+    }
+    out
+}
+
+/// All but the captions, each with the box around it in the middle of its time.
+pub fn Overlays.placed(o: Overlays, mut text: nz.text.TextRenderer) -> Vec<(Overlay, nz.vision.frame.Box)> needs { Placing } {
+    let out: Vec<(Overlay, nz.vision.frame.Box)> = []
+    for l in o.layers {
+        if l.kind == CAPTION { continue }
+        let clip = l.clip(o.project)
+        let middle = clip.start_us + clip.duration_us / 2
+        let rects = rects(o.project, l, middle, nz.engine.render.layer_bounds(o.project, middle, mut text))
+        if rects.is_empty() { continue }
+        let around = around(rects)
+        out.push((Overlay { clip: clip.id.clone(), kind: l.kind.clone(), label: l.label.clone(), rects }, around))
+    }
+    out
+}
+
+/// Those that show at `t`, given the `nz.engine.render.layer_bounds` of the project then.
+pub fn Overlays.at(o: Overlays, t: i64, bounds: Vec<nz.engine.render.Bounds>) -> Vec<Overlay> needs { nz.engine.render.Placing } {
+    let out: Vec<Overlay> = []
+    for l in o.layers {
+        let clip = l.clip(o.project)
+        if !(clip.start_us <= t && t < clip.end_us()) { continue }
+        let rects = small(o.project, rects(o.project, l, t, bounds))
+        if !rects.is_empty() { out.push(Overlay { clip: clip.id.clone(), kind: l.kind.clone(), label: l.label.clone(), rects }) }
+    }
+    out
+}
+
+/// Where `layer` lies at `t`, its parts on their way in or out left out once others rest.
+priv fn rects(project: nz.model.Project, layer: Layer, t: i64, bounds: Vec<nz.engine.render.Bounds>) -> Vec<nz.vision.frame.Box> needs { nz.engine.render.Placing } {
+    let parts = covers(project, layer, t, bounds)
+    let rests = false
+    for p in parts { if !p.moving { rests = true } }
+    let out: Vec<nz.vision.frame.Box> = [p.rect for p in parts if !(p.moving && rests)]
+    if nz.graphics.check.three_view(project, layer.clip(project)) is .Some(view_) { out.push(boxed(view_)) }
+    out
+}
+
+/// Those of `rects` that leave most of the canvas free.
+priv fn small(project: nz.model.Project, rects: Vec<nz.vision.frame.Box>) -> Vec<nz.vision.frame.Box> {
+    let most = STICKER_MAX_AREA * (project.canvas.width.to_u64() * project.canvas.height.to_u64()).to_f32()
+    [r for r in rects if r.area() < most]
+}
+
+/// Where the clips of `changed` lie on another thing, each pair once. What is there on purpose is left out: a shape marks
+/// what is under it, a text whole on a plate or in the set of a graphic is its label, and a title behind the speaker lies
+/// under a picture as large as the canvas.
+pub fn Overlays.collisions(o: Overlays, changed: Vec<str>, mut text: nz.text.TextRenderer) -> Vec<Collision> needs { Placing } {
+    let found: Vec<Collision> = []
+    let p = o.project
+    for i in 0..o.layers.len() {
+        let layer = o.layers[i]
+        let clip = layer.clip(p)
+        if !is_thing(layer) || !changed.contains(clip.id) { continue }
+        for k in 0..o.layers.len() {
+            let other = o.layers[k]
+            let beside = other.clip(p)
+            if !is_thing(other) || !together(clip, beside) || changed.contains(beside.id) && beside.id < clip.id { continue }
+            if !o.meet(layer, other, mut text) { continue }
+            let (from_, to) = common(clip, beside)
+            let said = "${layer.told(clip)} lies on ${other.told(beside)} from ${seconds(from_)} to ${seconds(to)} s"
+            found.push(Collision { on: beside.id.clone(), said })
+        }
+        let captions: Vec<u64> = [k for k in 0..o.layers.len() if o.layers[k].kind == CAPTION && together(clip, o.layers[k].clip(p))]
+        let every = std.num.max((captions.len() + CAPTIONS_TRIED - 1) / CAPTIONS_TRIED, 1)
+        let k: u64 = 0
+        while k < captions.len() {
+            let other = o.layers[captions[k]]
+            if o.meet(layer, other, mut text) {
+                let from_ = common(clip, other.clip(p)).0
+                found.push(Collision { on: CAPTION.clone(), said: "${layer.told(clip)} lies on the captions at ${seconds(from_)} s" })
+                break
+            }
+            k += every
+        }
+    }
+    found
+}
+
+priv fn seconds(us: i64) -> str { std.text.fmt_f64_fixed_ties_even(us.to_f64() / 1e6, 1) }
+
+priv fn is_thing(l: Layer) -> bool { l.kind != CAPTION && l.kind != SHAPE }
+
+priv fn together(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    let (from_, to) = common(a, b)
+    a.id != b.id && to - from_ >= SHORTEST_COLLISION_US
+}
+
+priv fn Overlays.meet(o: Overlays, a: Layer, b: Layer, mut text: nz.text.TextRenderer) -> bool needs { Placing } {
+    let (from_, to) = common(a.clip(o.project), b.clip(o.project))
+    for quarter in [2i64, 1, 3] {
+        let t = from_ + (to - from_) * quarter / 4
+        let bounds = nz.engine.render.layer_bounds(o.project, t, mut text)
+        let a_over = place_of(bounds, a.clip(o.project)) > place_of(bounds, b.clip(o.project))
+        let over = small(o.project, rects(o.project, if a_over { a } else { b }, t, bounds))
+        let plates = small(o.project, rects(o.project, if a_over { b } else { a }, t, bounds))
+        let label = (if a_over { b.kind.clone() } else { a.kind.clone() }) == GRAPHIC
+        for p in over { for q in plates { if meets(p, q) && !(label && on(p, q)) { return true } } }
+    }
+    false
+}
+
+/// Where a layer comes in the order they are drawn, one that shows nothing before all others.
+priv fn place_of(bounds: Vec<nz.engine.render.Bounds>, clip: nz.model.Clip) -> u64 {
+    match bounds.find_index({ b => b.clip_id == clip.id }) { .Some(i) => i + 1, .None => 0 }
+}
+
+priv fn Layer.told(l: Layer, clip: nz.model.Clip) -> str { "${l.kind} \"${l.label}\" (${clip.id})" }
+
+/// When both show.
+priv fn common(a: nz.model.Clip, b: nz.model.Clip) -> (i64, i64) { (std.num.max(a.start_us, b.start_us), std.num.min(a.end_us(), b.end_us())) }
+
+/// Captions looked at under one thing, spread over its time: they share one place.
+priv const CAPTIONS_TRIED: u64 = 12
+/// Two things that pass in a shorter time than this are one going as the other comes.
+priv const SHORTEST_COLLISION_US: i64 = 200_000
+/// Share of the smaller of two things that must be under the other for them to collide.
+priv const MEETS: f32 = 0.1
+
+priv fn meets(a: nz.vision.frame.Box, b: nz.vision.frame.Box) -> bool { shared(a, b) > MEETS * std.f32.min(a.area(), b.area()) }
+
+/// Whether `a` lies whole on the larger `b`.
+priv fn on(a: nz.vision.frame.Box, b: nz.vision.frame.Box) -> bool { shared(a, b) > 0.95 * a.area() && b.area() > 1.5 * a.area() }
+
+priv fn shared(a: nz.vision.frame.Box, b: nz.vision.frame.Box) -> f32 {
+    let across = std.f32.max(std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x), 0.0)
+    let down = std.f32.max(std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y), 0.0)
+    across * down
+}
+
+fn boxed(r: [f32; 4]) -> nz.vision.frame.Box { .{ x: r[0], y: r[1], w: r[2], h: r[3] } }
+
+/// What `layer` covers at `t` on the canvas, given the `bounds` of every layer then: the box of a text or sticker, the solid
+/// parts of a graphic. Empty when it shows nothing.
+fn covers(project: nz.model.Project, layer: Layer, t: i64, bounds: Vec<nz.engine.render.Bounds>) -> Vec<Part> needs { nz.engine.render.Placing } {
+    let clip = layer.clip(project)
+    let .Some(i) = bounds.find_index({ b => b.clip_id == clip.id }) else { return [] }
+    if layer.kind == GRAPHIC { solid(project, clip, t) } else { [Part { rect: bbox(bounds[i].shown), moving: false }] }
+}
+
+priv fn solid(project: nz.model.Project, clip: nz.model.Clip, t: i64) -> Vec<Part> needs { nz.engine.render.Placing } {
+    [Part { rect: boxed(s.rect), moving: s.moving } for s in nz.graphics.check.solid_parts(project, clip, t)]
+}
+
+/// The texts, stickers and graphics of the visible tracks. A sticker is a picture over the main track smaller than half the
+/// canvas; a larger one is B-roll, and a graphic as large a full-screen card, which hide the face on purpose.
+fn layers(project: nz.model.Project, mut text: nz.text.TextRenderer) -> Vec<Layer> needs { Placing } {
+    let most = STICKER_MAX_AREA * (project.canvas.width.to_u64() * project.canvas.height.to_u64()).to_f32()
+    let layers: Vec<Layer> = []
+    for i in 0..project.tracks.len() {
+        let track = project.tracks[i]
+        if track.hidden { continue }
+        for at in 0..track.clips.len() {
+            let clip = track.clips[at]
+            let middle = clip.start_us + clip.duration_us / 2
+            match clip.content {
+                .Text(t) => if track.kind is .Text { layers.push(Layer { track: i, at, kind: if track.is_captions() { CAPTION.clone() } else { "text" }, label: short(t.text) }) }
+                .Media(m) => {
+                    if !(track.kind is .Video) || track.id == nz.model.edit.MAIN_TRACK { continue }
+                    let .Some(asset) = project.asset(m.asset_id) else { continue }
+                    if asset.kind is .Audio { continue }
+                    let bounds = nz.engine.render.layer_bounds(project, middle, mut text)
+                    let .Some(k) = bounds.find_index({ b => b.clip_id == clip.id }) else { continue }
+                    if bbox(bounds[k].shown).area() < most { layers.push(Layer { track: i, at, kind: STICKER.clone(), label: asset.name.clone() }) }
+                }
+                .Graphic(g) => {
+                    if !(track.kind is .Video) { continue }
+                    let card = false
+                    for p in solid(project, clip, middle) { if p.rect.area() >= most { card = true } }
+                    if !card { layers.push(Layer { track: i, at, kind: GRAPHIC.clone(), label: short(nz.model.scene.name(g.scene)) }) }
+                }
+                _ => {}
+            }
+        }
+    }
+    layers
+}
+
+fn bbox(quad: [[f32; 2]; 4]) -> nz.vision.frame.Box {
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (std.f32.INFINITY, std.f32.INFINITY, -std.f32.INFINITY, -std.f32.INFINITY)
+    for p in quad {
+        x0 = std.f32.min(x0, p[0])
+        y0 = std.f32.min(y0, p[1])
+        x1 = std.f32.max(x1, p[0])
+        y1 = std.f32.max(y1, p[1])
+    }
+    .{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/// The box around all of `rects`.
+fn around(rects: [nz.vision.frame.Box]) -> nz.vision.frame.Box {
+    let (x0, y0, x1, y1): (f32, f32, f32, f32) = (std.f32.INFINITY, std.f32.INFINITY, -std.f32.INFINITY, -std.f32.INFINITY)
+    for r in rects {
+        x0 = std.f32.min(x0, r.x)
+        y0 = std.f32.min(y0, r.y)
+        x1 = std.f32.max(x1, r.x + r.w)
+        y1 = std.f32.max(y1, r.y + r.h)
+    }
+    .{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+fn shifted(r: nz.vision.frame.Box, d: [f32; 2]) -> nz.vision.frame.Box { .{ x: r.x + d[0], y: r.y + d[1], w: r.w, h: r.h } }
+
+fn overlap(a: nz.vision.frame.Box, b: nz.vision.frame.Box) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }

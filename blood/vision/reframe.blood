@@ -1,0 +1,429 @@
+/// Reframe: the canvas in a new shape, with the picture of each video and image clip placed to keep the speaker's face in it,
+/// or in a screen recording the pointer. The face is looked for twice a second in the clip as recorded; the picture holds
+/// still while the face stays near where it was put and catches up on a smooth curve once it leaves. A cut inside a clip,
+/// found between the frames read on the way, starts a shot that is framed on its own and jumps with the cut, and black bars
+/// of a letterboxed film are cropped away. The result is plain keyframes, so a cut between clips jumps to the next clip's
+/// framing and everything stays editable.
+namespace nz.vision.reframe
+
+/// One look every half second; a longer timeline is looked at more sparsely instead of for longer.
+const LOOK_EVERY_US: i64 = 500_000
+priv const MAX_LOOKS: i64 = 1_200
+/// Long side of a look; YuNet finds faces down to about 10 px there.
+priv const LOOK_SIDE: u32 = 512
+
+/// What a reframe changes, as one edit: the canvas, and the transform and keyframes of each clip.
+pub struct Reframe {
+    pub commands: Vec<nz.model.edit.EditCmd>
+    /// Clips placed to follow a face, or a screen recording's pointer.
+    pub followed: Vec<str>
+    /// Clips without a face anywhere, centred.
+    pub centred: Vec<str>
+}
+
+/// The clip alone on a canvas of its picture's shape, and how large that is.
+struct Solo { project: nz.model.Project, size: (u32, u32) }
+
+/// A clip to place, its file, how it is looked at, and the pointer a screen recording kept, which is followed instead of a
+/// face.
+priv struct Placed {
+    clip: nz.model.Clip
+    asset: nz.model.Asset
+    solo: Solo
+    step: i64
+    pointer: Option<nz.engine.pointer.Pointer>
+}
+
+/// A look at the clip `clip` at `u`, which also draws the frames its decoder reads on the way: from `from_` up to `until`.
+@derive(Copy) priv struct Ask { clip: u64, u: i64, from_: i64, until: i64 }
+
+/// What one look at a clip found: the faces and the black bars around the picture.
+priv struct Look { faces: Vec<Face>, bars: Option<nz.model.Crop> }
+
+priv struct Seen { look: Look, frames: Vec<Small> }
+
+/// Changes the canvas to the `size` and places the clips `clip_ids`, by default every video and image clip of the main track
+/// and any other that filled the canvas, to follow a face its crop leaves visible; their Stack copies go. A clip's zoom
+/// beyond filling the canvas stays, and so do its opacity and crop, widened to leave out black bars; it is set upright and
+/// its keyframes are replaced.
+pub fn reframe(
+    project: nz.model.Project, models_dir: str, size: (u32, u32), clip_ids: Option<Vec<str>>, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Reframe needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.reframe(), models_dir)?
+    let targets = nz.model.layout.targets(project, clip_ids) catch { e => fail nz.vision.of_model(e) }
+    let total: i64 = 0
+    for at in targets { total += project.tracks[at.0].clips[at.1].duration_us }
+    let every = std.num.max(LOOK_EVERY_US, total / MAX_LOOKS)
+    let clips = placed(project, targets, every)?
+    let copies = nz.model.layout.stack_copies(project, [c.clip.id.clone() for c in clips])
+    let canvas = project.canvas.clone()
+    canvas.width = size.0 / 2 * 2
+    canvas.height = size.1 / 2 * 2
+    let looks = asked(clips, every)
+    let found = look_at_all(clips, looks, models_dir, cancel, { p => progress(p) })?
+    // The faces are where the steady picture of a stabilized clip shows them.
+    let steadied = nz.vision.steady.Steadied.new(project, [c.clip.id.clone() for c in clips], cache_dir, cancel)?
+    for i in 0..looks.len() { steady(mut found[i].look, mut steadied, project, clips[looks[i].clip].clip, looks[i].u) }
+    let rough: Vec<(u64, i64, i64)> = []
+    for i in 0..clips.len() {
+        let frames: Vec<view Small> = []
+        for k in 0..looks.len() {
+            if looks[k].clip != i { continue }
+            for j in 0..found[k].frames.len() {
+                let frame: view Small = found[k].frames[j]
+                frames.push(frame)
+            }
+        }
+        for cut in cuts(frames) { rough.push((i, cut.0, cut.1)) }
+    }
+    let narrowed = narrow_all(clips, rough, cancel, { p => progress(p) })?
+    let shots: Vec<Vec<(i64, i64)>> = []
+    let extra: Vec<Ask> = []
+    for i in 0..clips.len() {
+        let mine: Vec<(i64, i64)> = []
+        let start: i64 = 0
+        for k in 0..rough.len() {
+            if rough[k].0 != i { continue }
+            mine.push((start, narrowed[k]))
+            start = narrowed[k]
+        }
+        mine.push((start, clips[i].clip.duration_us))
+        // A shot too short for any look between its cuts gets one of its own.
+        if clips[i].pointer is .None {
+            for shot in mine {
+                let looked = false
+                for l in looks { if l.clip == i && l.u >= shot.0 && l.u < shot.1 { looked = true } }
+                let u = shot.0 + (shot.1 - shot.0) / 2
+                if !looked { extra.push(Ask { clip: i, u, from_: u, until: u + 1 }) }
+            }
+        }
+        shots.push(mine)
+    }
+    let more = look_again(clips, extra, models_dir, cancel, { p => progress(p) })?
+    for i in 0..extra.len() { steady(mut more[i], mut steadied, project, clips[extra[i].clip].clip, extra[i].u) }
+
+    let out = Reframe { commands: [], followed: [], centred: [] }
+    if !copies.is_empty() { out.commands.push(.DeleteClips { clip_ids: copies }) }
+    out.commands.push(.SetCanvas { width: size.0, height: size.1, background: .None, background_blur: .None, fps: .None })
+    for i in 0..clips.len() {
+        if clips[i].pointer is .Some(pointer) {
+            out.commands.append_move(follow_pointer(project.canvas, canvas, clips[i], pointer)?)
+            out.followed.push(clips[i].clip.id.clone())
+            continue
+        }
+        let mine: Vec<(i64, view Look)> = []
+        for k in 0..looks.len() { if looks[k].clip == i { mine.push((looks[k].u, found[k].look)) } }
+        for k in 0..extra.len() { if extra[k].clip == i { mine.push((extra[k].u, more[k])) } }
+        mine.sort_by({ (a: (i64, view Look), b: (i64, view Look)) -> Ordering => a.0.cmp(b.0) })
+        let .Some(framed) = framing(project.canvas, canvas, clips[i], shots[i], mine) else { continue }
+        let Framed { first, keyframes, any_face } = move framed
+        let id = clips[i].clip.id.clone()
+        out.commands.push(update(id, first))
+        out.commands.push(.SetKeyframes { clip_id: id.clone(), keyframes })
+        if any_face { out.followed.push(id) } else { out.centred.push(id) }
+    }
+    out
+}
+
+priv fn placed(project: nz.model.Project, targets: Vec<(u64, u64)>, every: i64) -> Vec<Placed> needs { std.sys.Fs } fails { nz.engine.Error } {
+    let out: Vec<Placed> = []
+    for at in targets {
+        let clip = project.tracks[at.0].clips[at.1].clone()
+        let .Some(asset) = project.clip_asset(clip) else { continue }
+        if !nz.engine.files.is_file(asset.path) { fail nz.engine.Error.new("MEDIA_MISSING: ${asset.path}") }
+        let flips = clip.flips()
+        let pointer: Option<nz.engine.pointer.Pointer> = if flips.horizontal || flips.vertical { .None } else { nz.engine.pointer.Pointer.of(asset) }
+        out.push(Placed { solo: solo(project, clip, asset, LOOK_SIDE), step: frame_step(asset, every), pointer, asset: asset.to_owned(), clip })
+    }
+    out
+}
+
+/// Each look also draws the frames its decoder reads on the way from the look before, from the clip's start for the first
+/// and on to its end for the last, so a cut anywhere is found without seeking again.
+priv fn asked(clips: Vec<Placed>, every: i64) -> Vec<Ask> {
+    let out: Vec<Ask> = []
+    for i in 0..clips.len() {
+        let c = clips[i]
+        if c.pointer is .Some(_) { continue }
+        let times = times(c.clip, c.asset, every)
+        for k in 0..times.len() {
+            let u = times[k]
+            if c.asset.kind is .Image {
+                out.push(Ask { clip: i, u, from_: u, until: u + 1 })
+                continue
+            }
+            let from_ = if k == 0 { 0 } else { times[k - 1] + c.step }
+            out.push(Ask { clip: i, u, from_, until: if k + 1 == times.len() { c.clip.duration_us } else { u + 1 } })
+        }
+    }
+    out
+}
+
+priv fn look_at_all(clips: Vec<Placed>, looks: [Ask], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Vec<Seen> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let w = nz.vision.parallel.Workers.new(looks.len())
+    let parts = scope {
+        let working = fork { w.finish(std.tasks.run_workers<Result<Vec<Seen>, nz.engine.Error>>(w.parts, { k => w.note(try seen(w, k, clips, looks, models_dir, cancel)) })) }
+        w.watch({ p => progress(p * 0.9) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn seen(w: nz.vision.parallel.Workers, k: u64, clips: Vec<Placed>, looks: [Ask], models_dir: str, cancel: std.sync.Atomic<bool>) -> Vec<Seen> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    let out: Vec<Seen> = []
+    let (first, last) = w.range(k)
+    for ask in looks[first..last] {
+        w.go_on(cancel)?
+        let solo = clips[ask.clip].solo
+        let step = clips[ask.clip].step
+        let frames: Vec<Small> = []
+        let t = ask.from_
+        while t < ask.u {
+            frames.push(Small { t_us: t, rgba: small(mut renderer, solo, t, cancel)? })
+            t += step
+        }
+        let (look, frame) = look_at(mut renderer, yunet, solo, ask.u, cancel)?
+        frames.push(Small { t_us: ask.u, rgba: frame.resized(THUMB.0, THUMB.1).rgba })
+        // The last look reads on to the clip's last moment, so a cut in its last frame is found too.
+        let read = ask.u
+        t = ask.u + step
+        while t < ask.until {
+            frames.push(Small { t_us: t, rgba: small(mut renderer, solo, t, cancel)? })
+            read = t
+            t += step
+        }
+        if ask.until - 1 > read { frames.push(Small { t_us: ask.until - 1, rgba: small(mut renderer, solo, ask.until - 1, cancel)? }) }
+        out.push(Seen { look, frames })
+        w.did_one()
+    }
+    out
+}
+
+/// Where each cut is, to the microsecond.
+priv fn narrow_all(clips: Vec<Placed>, rough: [(u64, i64, i64)], cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Vec<i64> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let w = nz.vision.parallel.Workers.new(rough.len())
+    let parts = scope {
+        let working = fork { w.finish(std.tasks.run_workers<Result<Vec<i64>, nz.engine.Error>>(w.parts, { k => w.note(try narrowed(w, k, clips, rough, cancel)) })) }
+        w.watch({ p => progress(0.9 + p * 0.07) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn narrowed(w: nz.vision.parallel.Workers, k: u64, clips: Vec<Placed>, rough: [(u64, i64, i64)], cancel: std.sync.Atomic<bool>) -> Vec<i64> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let out: Vec<i64> = []
+    let (first, last) = w.range(k)
+    for cut in rough[first..last] {
+        w.go_on(cancel)?
+        out.push(narrow(cut.1, cut.2, { u => small(mut renderer, clips[cut.0].solo, u, cancel)? })?.1)
+        w.did_one()
+    }
+    out
+}
+
+priv fn look_again(clips: Vec<Placed>, extra: [Ask], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let w = nz.vision.parallel.Workers.new(extra.len())
+    let parts = scope {
+        let working = fork { w.finish(std.tasks.run_workers<Result<Vec<Look>, nz.engine.Error>>(w.parts, { k => w.note(try looked(w, k, clips, extra, models_dir, cancel)) })) }
+        w.watch({ p => progress(0.97 + p * 0.03) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn looked(w: nz.vision.parallel.Workers, k: u64, clips: Vec<Placed>, extra: [Ask], models_dir: str, cancel: std.sync.Atomic<bool>) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    let out: Vec<Look> = []
+    let (first, last) = w.range(k)
+    for ask in extra[first..last] {
+        w.go_on(cancel)?
+        let (look, _) = look_at(mut renderer, yunet, clips[ask.clip].solo, ask.u, cancel)?
+        out.push(look)
+        w.did_one()
+    }
+    out
+}
+
+/// Moves the faces of a look `u` into the clip to where the steady picture shows them.
+priv fn steady(mut look: Look, mut steadied: nz.vision.steady.Steadied, project: nz.model.Project, clip: nz.model.Clip, u: i64) needs { std.sys.Fs } {
+    let .Some(warp) = steadied.warp(project, clip, u) else { return }
+    let k = warp.zoom()
+    for face in mut look.faces { face = Face { at: warp.shown(face.at), area: face.area * k * k, width: face.width * k } }
+}
+
+/// A look at the clip `solo` at `u`, and that picture.
+priv fn look_at(
+    mut renderer: nz.engine.render.Renderer, yunet: nz.vision.nets.Yunet, solo: Solo, u: i64, cancel: std.sync.Atomic<bool>,
+) -> (Look, nz.vision.frame.Frame) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let frame = nz.vision.timeline.drawn(mut renderer, solo.project, u, solo.size, cancel, "Rendering a clip")?
+    let (w, h) = (solo.size.0.to_f32(), solo.size.1.to_f32())
+    let faces: Vec<Face> = []
+    for d in yunet.detect(frame, cancel)? {
+        faces.push(Face { at: [(d.rect.x + d.rect.w / 2.0) / w, (d.rect.y + d.rect.h / 2.0) / h], area: d.rect.w * d.rect.h / (w * h), width: d.rect.w / w })
+    }
+    (Look { faces, bars: bars(frame) }, frame)
+}
+
+/// The clip `solo` at `t` as a small frame to find cuts in, drawn at the looks' size, as the decoder keeps its frames at one
+/// size and seeks again for another.
+priv fn small(mut renderer: nz.engine.render.Renderer, solo: Solo, t: i64, cancel: std.sync.Atomic<bool>) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    nz.vision.net.check_cancel(cancel)?
+    nz.vision.timeline.drawn(mut renderer, solo.project, t, solo.size, cancel, "Rendering a clip")?.resized(THUMB.0, THUMB.1).rgba
+}
+
+/// How far apart the small frames that find cuts are, in clip time: every frame of the file, as its decoder reads them anyway
+/// between two looks half a second apart, or 30 between two looks further apart.
+priv fn frame_step(asset: nz.model.Asset, every: i64) -> i64 {
+    let frame = (1_000_000.0 / (if asset.fps > 1.0 { asset.fps } else { 30.0 })).to_i64()
+    std.num.max(std.num.max(frame, every / 30), 1)
+}
+
+priv fn follow_pointer(before: nz.model.Canvas, canvas: nz.model.Canvas, placed: Placed, pointer: nz.engine.pointer.Pointer) -> Vec<nz.model.edit.EditCmd> fails { nz.engine.Error } {
+    // A recording's zooms on clicks are keyframes around its framing, which its transform keeps.
+    let base = nz.vision.clicks.framing(placed.clip)
+    // A screen recording fills the frame, follows the pointer and zooms in on its clicks.
+    let placement = Placement.new(before, canvas, placed.asset, base)
+    let middle = placement.centred()
+    let framed = nz.model.Transform { x: middle[0], y: middle[1], scale: placement.scale, rotation: 0.0, ..base }
+    let plan = nz.vision.clicks.plan_for(canvas, placed.clip, placed.asset, pointer, framed, .None, .None)?
+    std.mem.replace(mut plan.commands, [])
+}
+
+priv struct Framed { first: nz.model.Transform, keyframes: Vec<nz.model.Keyframe>, any_face: bool }
+
+/// How the picture stands during a look: where, how large and cropped to what.
+priv fn standing(base: nz.model.Transform, at: [f32; 2], scale: f32, crop: Option<nz.model.Crop>) -> nz.model.Transform {
+    // Upright, as the picture is placed to fill the frame.
+    nz.model.Transform { x: at[0], y: at[1], scale, rotation: 0.0, crop, ..base.clone() }
+}
+
+/// The clip's framing through its shots, from its looks in time order; `.None` when no shot was looked at. A shot starts with
+/// its first frame, so it is never drawn in the old framing, as an export draws it at its own time.
+priv fn framing(before: nz.model.Canvas, canvas: nz.model.Canvas, placed: Placed, shots: Vec<(i64, i64)>, looks: Vec<(i64, view Look)>) -> Option<Framed> {
+    let clip = placed.clip
+    let asset = placed.asset
+    let base = nz.model.layout.base(clip)
+    let keyframes: Vec<nz.model.Keyframe> = []
+    let first: Option<nz.model.Transform> = .None
+    let held: Option<nz.model.Transform> = .None
+    let held_at: [f32; 2] = [0.0, 0.0]
+    let any_face = false
+    for (start, end) in shots {
+        let mine: Vec<(i64, view Look)> = []
+        for (u, look) in looks { if u >= start && u < end { mine.push((u, move look)) } }
+        if mine.is_empty() { continue }
+        // The shot's own framing: after a reframe each shot has its own crop and zoom, which a second one keeps.
+        let own = if clip.keyframes.is_empty() { base.clone() } else { nz.model.effects.framing_at(clip, clip.start_us + mine[0].0) }
+        // Black bars around the picture are left out, as is what the clip's crop leaves out. A shot too dark to tell its bars
+        // from its picture takes the narrowest of the clip's.
+        let bars = bars_of(mine)
+        if bars.is_empty() { bars = bars_of(looks) }
+        // The looks are at the picture as its flips show it, the crop is kept on the picture as recorded.
+        let own = own.flipped(clip.flips())
+        let shown = without_bars(own.crop, bars)
+        let placement = Placement.cropped(before, canvas, asset, own, shown)
+        let crop: Option<nz.model.Crop> = if shown is .Some(c) { .Some(c.flipped(clip.flips())) } else { .None }
+        // Only the faces the crop leaves can be followed.
+        let v = placement.visible
+        let faces: Vec<Vec<Face>> = [[f for f in look.faces if v[0] <= f.at[0] && f.at[0] <= v[2] && v[1] <= f.at[1] && f.at[1] <= v[3]] for (_, look) in mine]
+        let times: Vec<i64> = [u for (u, _) in mine]
+        let (points, widest): (Vec<Option<[f32; 2]>>, f32) = ([], 0.0)
+        for face in followed(faces) {
+            if face is .Some(f) {
+                widest = std.f32.max(widest, f.width)
+                points.push(.Some(f.at))
+            } else {
+                points.push(.None)
+            }
+        }
+        // A face too wide for the room around where faces go is put further in, and the picture holds still only while it stays
+        // whole in the frame.
+        let (aim, dead_zone) = room_for(placement, widest)
+        let positions: Vec<[f32; 2]> = []
+        if smooth(points) is .Some(track) {
+            any_face = true
+            for at in track { positions.push(placement.position(at, aim)) }
+        } else {
+            for _ in times { positions.push(placement.centred()) }
+        }
+        // A new shot keeps the framing when its face is where the last one was, and else jumps with the cut.
+        let from_ = positions[0]
+        if held is .Some(before) && standing(base, held_at, placement.scale, crop) == before && within(held_at, positions[0], dead_zone) { from_ = held_at }
+        let now = standing(base, from_, placement.scale, crop)
+        if held is .Some(before) {
+            if before != now {
+                keyframes.push(.{ t_us: start - 1, transform: before.clone(), ease: .Smooth })
+                keyframes.push(.{ t_us: start, transform: now, ease: .Smooth })
+            }
+        } else {
+            first = .Some(now)
+        }
+        let (moves, last) = keys_from(from_, start, times, positions, dead_zone)
+        for m in moves {
+            if keyframes.is_empty() || keyframes[keyframes.len() - 1].t_us < m.t_us {
+                keyframes.push(.{ t_us: m.t_us, transform: standing(base, m.at, placement.scale, crop), ease: .Smooth })
+            }
+        }
+        held = .Some(standing(base, last, placement.scale, crop))
+        held_at = last
+    }
+    .Some(Framed { first: first?, keyframes, any_face })
+}
+
+priv fn bars_of(looks: Vec<(i64, view Look)>) -> Vec<nz.model.Crop> {
+    let out: Vec<nz.model.Crop> = []
+    for (_, look) in looks { if look.bars is .Some(b) { out.push(b) } }
+    out
+}
+
+/// The clip alone on a canvas of its picture's shape with the long side `side` pixels, as recorded: no framing, animation or
+/// background.
+fn solo(project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset, side: u32) -> Solo {
+    let k = side.to_f32() / std.num.max(std.num.max(asset.width, asset.height), 1).to_f32()
+    let size = (even(asset.width, k), even(asset.height, k))
+    let alone = nz.model.Project.new("reframe")
+    alone.canvas = project.canvas.clone()
+    alone.canvas.width = size.0
+    alone.canvas.height = size.1
+    alone.canvas.background_blur = 0.0
+    alone.assets = [asset.clone()]
+    let shown = clip.clone()
+    shown.start_us = 0
+    shown.anim_in = .None
+    shown.anim_out = .None
+    shown.anim_loop = .None
+    shown.keyframes = []
+    shown.transition_in = .None
+    let _ = shown.edit_media { mut m =>
+        m.cutout = std.Default.default()
+        m.transform = std.Default.default()
+        m.shape = .None
+        m.background = std.Default.default()
+        m.eye_contact = false
+        m.stabilize = std.Default.default()
+        m.enhance = false
+        m.chroma_key = std.Default.default()
+    }
+    alone.tracks[0].clips = [shown]
+    Solo { project: alone, size }
+}
+
+priv fn even(side: u32, k: f32) -> u32 { std.num.max(std.f32.round(side.to_f32() * k).to_u32(), 16) / 2 * 2 }
+
+/// When the clip is looked at, from its start: every `every`, or once for a still image.
+priv fn times(clip: nz.model.Clip, asset: nz.model.Asset, every: i64) -> Vec<i64> {
+    let times: Vec<i64> = if asset.kind is .Image { [] } else { nz.vision.timeline.spread(every, clip.duration_us) }
+    if times.is_empty() { [clip.duration_us / 2] } else { times }
+}

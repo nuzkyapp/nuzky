@@ -59,3 +59,5 @@ fn kept<R>(use: (mut State) -> R from { use } fails E) -> R needs { Kept } fails
     defer Handle.release(move h)
     std.sync.Shared.with_mutex(h.at, use)?
 }
+
+fn of_model(e: nz.model.Error) -> nz.engine.Error { nz.engine.Error { message: e.message.clone(), causes: e.causes.clone() } }
