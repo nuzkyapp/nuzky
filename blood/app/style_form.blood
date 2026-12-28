@@ -169,7 +169,7 @@ priv fn answered(answer: str) -> Result<Vec<Rewritten>, str> {
     let json = answer[start..end + 1].clone()
     match try std.json.decode<Answer>(json) {
         .Ok(read) => if read.rules.is_empty() { .Err("no rules") } else { .Ok(read.rules.clone()) }
-        .Err(bad) => .Err(nz.serde.explained(bad, json))
+        .Err(bad) => .Err(nz.serde.syntax_error(json) ?? nz.serde.explained(bad, json))
     }
 }
 

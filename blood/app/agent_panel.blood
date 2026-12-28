@@ -165,7 +165,7 @@ pub fn list_chats(project: str) -> Vec<ChatSummary> needs { std.sys.Fs, std.Log,
 priv fn read<T: std.Json>(path: str) -> T needs { std.sys.Fs } fails { nz.model.Error } {
     let bytes = std.sys.Fs.read(path) catch { e => fail nz.session.files.io(e) }
     let text = std.text.from_utf8_lossy(bytes.view_of())
-    match try std.json.decode<T>(text) { .Ok(read) => read, .Err(bad) => fail failed(nz.serde.explained(bad, text)) }
+    match try std.json.decode<T>(text) { .Ok(read) => read, .Err(bad) => fail failed(nz.serde.syntax_error(text) ?? nz.serde.explained(bad, text)) }
 }
 
 /// The project an agent may edit now: refused while another agent's run is open, saying the user can stop it `where_to_stop`,
@@ -179,11 +179,16 @@ pub fn project_to_edit(host: nz.session.host.Host, where_to_stop: str) -> nz.mod
     state.project
 }
 
+priv fn is_one_of(c: u32, marks: str) -> bool {
+    for mark: u32 in marks.chars() { if c == mark { return true } }
+    false
+}
+
 /// Refuses a model name an agent's command line could take for an option, and an effort no agent knows.
 pub fn validate_model_effort(model: Option<str>, effort: Option<str>) fails { nz.model.Error } {
     if model is .Some(name) {
         let whole = !name.is_empty() && name.len() <= 100 && std.text.is_ascii_alnum(name.byte(0))
-        for i in 0..name.len() { if !(std.text.is_ascii_alnum(name.byte(i)) || "._:/[]@-".contains(name[i..i + 1].clone())) { whole = false; break } }
+        for c: u32 in name.chars() { if !(c < 128 && std.text.is_ascii_alnum(c.to_u8()) || is_one_of(c, "._:/[]@-")) { whole = false } }
         if !whole { fail failed("Choose a valid model name, starting with a letter or digit.") }
     }
     if effort is .Some(wanted) {

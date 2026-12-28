@@ -74,7 +74,7 @@ priv fn same_cut(a: nz.model.Project, b: nz.model.Project) -> bool {
 }
 
 priv fn read<T: std.Json>(json: str) -> T fails { nz.model.Error } {
-    match try std.json.decode<T>(json) { .Ok(read) => read, .Err(bad) => fail nz.model.Error.new(nz.serde.explained(bad, json)) }
+    match try std.json.decode<T>(json) { .Ok(read) => read, .Err(bad) => fail nz.model.Error.new(nz.serde.syntax_error(json) ?? nz.serde.explained(bad, json)) }
 }
 
 priv fn fields_of<T: std.Json>(x: T) -> nz.serde.Sorted<nz.serde.Value> {

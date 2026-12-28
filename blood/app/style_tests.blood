@@ -73,3 +73,25 @@ test "the user's edits of an AI's cut teach on a thread of their own" {
         assert run
     }
 }
+
+test "without the speech model nothing is learned, and measuring says how far it is" {
+    provide { nz.app.Bench, nz.app.awaited.Styles.InFile, nz.engine.Kept.Live } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let hearing = nz.app.awaited.Hearing { model: nz.mcp.transcript.MODELS[0].id.clone(), timing: .Off }
+        let pairs = [StylePair { recording: "take", cut: "reel" }]
+        let pair = try learn_pairs(state, "style:1", pairs, hearing, "$own/cache", cancel, { _, _ => {} }, { _ => {} })
+        assert nz.app.why_of(pair).starts_with("DOWNLOAD_FAILED: speech model")
+        let timeline = try learn_timelines("style:1", ["reel"], "$own/cache", cancel, { _, _ => {} }, { _ => {} })
+        assert timeline is .Err(why) && why.message.starts_with("DOWNLOAD_FAILED: speech model")
+        assert nz.app.why_of(try template_model(hearing, cancel, { _, _ => {} })).starts_with("DOWNLOAD_FAILED: speech model")
+        let steps: Vec<str> = []
+        let measured = try measure_template(state, "reel.mp4", .None, 0.1, hearing, "$own/cache", cancel, { at, phase => steps.push("${percent(at)} ${phase ?? ""}") })
+        assert measured is .Err(why) && why.message == "NO_PICTURE: reel.mp4"
+        std.test.assert_eq("steps", std.text.join(steps, ", "), "250 Recognising speech, 950 Reading the picture")
+    } }
+}

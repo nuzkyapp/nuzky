@@ -1,0 +1,32 @@
+namespace nz.app.agent_panel
+
+priv fn stand_in(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o700)?
+    let written = try std.sys.Fs.write_all(file, "#!/bin/sh\necho 1.2.3\n")
+    std.sys.Fs.close_quiet(move file)
+    written?
+}
+
+test "an agent starts with this Nuzky's bridge on the project and the same data" {
+    provide { nz.app.Bench, nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let talk = Talk { session: "s", resume: true, fork_of: .None }
+        let choice = Choice { model: .Some("m"), effort: .Some("low") }
+        let asked = try cli_request(.Codex, ["/n", "run"], "/p.nuzky", "owner", talk, choice, nz.agent.Message.new("Cut"))
+        assert asked is .Err(why) && why.message == "NOT_INSTALLED: Codex is not installed."
+        stand_in("$own/codex")?
+        let request = cli_request(.Codex, ["/n", "run"], "/p.nuzky", "owner", talk, choice, nz.agent.Message.new("Cut"))?
+        assert request.exe == "$own/codex" && request.version == .Some("1.2.3") && request.resume && request.model == .Some("m")
+        assert request.mcp.command == "/n" && request.mcp.args == ["run", "mcp", "--project", "/p.nuzky", "--allow-write"]
+        assert request.mcp.env == [("NUZKY_DATA_DIR", "$own/data"), ("NUZKY_CONVERSATION", "owner")]
+        assert request.mcp.tools.is_null() && request.mcp.instructions.contains("The guide's topics: ")
+    }
+}
+
+test "why an agent did not start leaves out where it is" {
+    let error = nz.model.Error { message: "NOT_INSTALLED: could not start /Users/jana/claude", causes: ["Permission denied (os error 13)"] }
+    std.test.assert_eq("code and cause", start_reason(error), "NOT_INSTALLED: Permission denied (os error 13)")
+    std.test.assert_eq("cause", start_reason(nz.model.Error { message: "Creating the folder", causes: ["No space"] }), "No space")
+    std.test.assert_eq("alone", start_reason(nz.model.Error.new("CODE: why")), "CODE: why")
+}

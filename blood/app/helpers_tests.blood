@@ -14,6 +14,8 @@ layer Vars.Apart: nz.sys.Vars needs { std.sys.Process } {
             "TMPDIR" => .Some("$own/tmp")
             "NUZKY_AGENT_CLAUDE" => .Some("$own/claude")
             "NUZKY_AGENT_CODEX" => .Some("$own/codex")
+            // Nothing listens there, so no test fetches a model.
+            "NUZKY_MODEL_URL" => .Some("http://127.0.0.1:9")
             "PATH" => .Some("/usr/bin:/bin")
             _ => .None
         }

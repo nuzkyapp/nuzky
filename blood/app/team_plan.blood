@@ -135,7 +135,7 @@ priv fn written_in(text: str) -> Option<Written> needs { std.Log } {
             if !twice { return .Some(written) }
             std.Log.warn("The first agent's plan does not read: duplicate field")
         }
-        .Err(bad) => std.Log.warn("The first agent's plan does not read: ${nz.serde.explained(bad, json)}")
+        .Err(bad) => std.Log.warn("The first agent's plan does not read: ${nz.serde.syntax_error(json) ?? nz.serde.explained(bad, json)}")
     }
     .None
 }
