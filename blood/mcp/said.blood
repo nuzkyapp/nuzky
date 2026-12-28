@@ -36,6 +36,11 @@ fn Backend.apply_new(b: Backend, move planned: PlannedEdit) -> nz.serde.Value ne
     b.apply_planned(planned)?
 }
 
+/// Forgets the plan of a request, so asking again plans anew.
+fn Backend.forget_planned(b: Backend, run: str, request: str) {
+    b.held.with_mutex({ mut held => held.planned.retain({ p => p.run != run || p.request != request }) })
+}
+
 priv fn Backend.apply_planned(b: Backend, planned: PlannedEdit) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
     let applied = b.host.session.apply_edits(planned.run, planned.request, planned.edits.clone(), planned.expect)?
     let response = planned.response.clone()

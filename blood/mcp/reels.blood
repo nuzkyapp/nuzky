@@ -326,5 +326,6 @@ priv fn why(reasons: Vec<nz.analysis.Reason>) -> str {
             .Pause => "ends on a pause"
         })
     }
-    nz.engine.owned("${std.text.ascii_upper_str(text[0..1])}${text[1..text.len()]}.")
+    let (first, rest) = (std.text.ascii_upper_str(text[0..1].clone()), text[1..text.len()].clone())
+    "$first$rest."
 }
