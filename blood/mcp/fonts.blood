@@ -81,3 +81,10 @@ fn warnings(move families: Vec<str>) -> Vec<str> needs { Installed, nz.text.Type
     }
     all
 }
+
+/// Every font family text can be drawn in: the bundled ones, then those of this computer.
+fn installed() -> Vec<str> needs { Installed, nz.text.Type } {
+    let fonts = Installed.fonts()
+    defer Fonts.release(move fonts)
+    fonts.renderer.with_mutex({ mut r => r.font_families() })
+}

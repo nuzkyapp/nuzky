@@ -1,0 +1,118 @@
+/// `nuzky render`: the project as a video file.
+namespace nz.cli
+
+/// `[resolution] [fps]`, with the options of `nuzky render` anywhere among them.
+fn render_options(rest: [str]) -> nz.engine.export.ExportOptions fails { nz.model.Error } {
+    // The output path was typed on purpose, as with any command-line tool.
+    let options = nz.engine.export.ExportOptions { replace_existing: true, replace_credits: true }
+    let quality: nz.engine.export.Quality = .Recommended
+    let positional: Vec<str> = []
+    let args = Args.of(rest)
+    while args.next() is .Some(arg) {
+        match arg {
+            "--hdr" => { options.hdr = true }
+            "--range" => {
+                let start_us = range_end(mut args)?
+                options.range = .Some(nz.model.edit.TimeRange { start_us, end_us: range_end(mut args)? })
+            }
+            "--preset" => {
+                options.delivery = .Some(named<nz.engine.export.Delivery>("preset", args.next(), "reels, shorts, youtube_1080p, youtube_4k, instagram_feed, square")?)
+            }
+            "--codec" => { options.codec = named<nz.engine.encoder.VideoCodec>("codec", args.next(), "h264, hevc, av1, prores_422, prores_4444")? }
+            "--quality" => { quality = named<nz.engine.export.Quality>("quality", args.next(), "high, recommended, small")? }
+            "--encoder" => { options.encoder = named<nz.engine.encoder.EncoderChoice>("encoder", args.next(), "auto, hardware, software")? }
+            "--bitrate" => {
+                let megabits = number(args.need("--bitrate needs megabits per second")?)?
+                if !(megabits >= 0.1 && megabits <= 500.0) { fail failed("--bitrate goes from 0.1 to 500 megabits per second") }
+                options.bitrate = .Some(std.f64.round(megabits * 1e6).to_u32())
+            }
+            _ => positional.push(arg.clone())
+        }
+    }
+    if positional.len() > 2 { fail misused() }
+    if positional.len() > 0 { options.resolution = .Some(whole32(positional[0]) catch { why => fail why.context("Resolution must be a number") }) }
+    if positional.len() > 1 { options.fps = .Some(whole32(positional[1]) catch { why => fail why.context("Frame rate must be a number") }) }
+    options.crf = quality.crf()
+    options
+}
+
+priv fn range_end(mut args: Args) -> i64 fails { nz.model.Error } {
+    let seconds = number(args.need("--range needs <from> and <to> in seconds")?)?
+    if !seconds.is_finite() { fail failed("--range takes seconds") }
+    std.f64.round(seconds * 1_000_000.0).to_i64()
+}
+
+/// `name` as a part of a file name.
+fn in_file_name(name: str) -> str {
+    let safe = ""
+    for c: u32 in name.chars() {
+        let refused = c < 32 || c >= 127 && c < 160 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*'
+        if refused { safe.push("-") } else { safe.push_char(std.text.Char(c)) }
+    }
+    let out = nz.unicode.trim(safe).to_owned()
+    while out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// A timeline and the file it is exported to.
+priv struct Job { project: nz.model.Project, out: str }
+
+/// `out` for the timeline the command works on, or with `all` one file for each with something on it, named after its timeline.
+priv fn Setup.jobs(s: Setup, path: str, out: str, all: bool) -> Vec<Job> needs { nz.mcp.Host } fails { nz.model.Error } {
+    if !all { return [Job { project: s.load(path)?, out: out.clone() }] }
+    let project = s.read(path)?
+    let .Some(stem) = nz.engine.files.file_stem(out) else { fail failed("Output needs a filename") }
+    let .Some(extension) = nz.engine.files.extension(out) else { fail failed("The output needs an extension, such as .mp4") }
+    let taken: Vec<str> = []
+    let found: Vec<Job> = []
+    for timeline in project.list_timelines() {
+        if timeline.clips == 0 {
+            note("“${timeline.name}” is empty, so it is left out")
+            continue
+        }
+        let base = "$stem - ${in_file_name(timeline.name)}"
+        let (name, n) = (base.clone(), 1u64)
+        while taken.contains(nz.unicode.to_lowercase(name)) {
+            n += 1
+            name = "$base $n"
+        }
+        taken.push(nz.unicode.to_lowercase(name))
+        found.push(Job { project: project.viewing(timeline.id)?, out: nz.engine.files.beside(out, "$name.$extension") })
+    }
+    if found.is_empty() { fail failed("No timeline has anything on it") }
+    found
+}
+
+fn Setup.render(s: Setup, path: str, out: str, given: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let rest: Vec<str> = [arg.clone() for arg in given if arg != "--all-timelines"]
+    let all = rest.len() < given.len
+    if all && s.timeline is .Some(_) { fail failed("Give --timeline or --all-timelines, not both") }
+    let jobs = s.jobs(path, out, all)?
+    for job in jobs { check_output(path, job.out)? }
+    for job in jobs { s.export(job.project, job.out, render_options(rest)?)? }
+}
+
+priv struct Shown { phase: Option<nz.engine.export.ExportPhase> = .None, percent: u32 = 0 }
+
+priv fn Shown.follow(mut s: Shown, p: nz.engine.export.ExportProgress) needs { std.sys.Stdio } {
+    let percent = (p.fraction * 100.0).to_u32()
+    if s.phase == .Some(p.phase) && percent < s.percent + 10 { return }
+    s.phase = .Some(p.phase)
+    s.percent = percent
+    note("$percent%  ${p.phase.label()} (${p.frame}/${p.total_frames} frames)")
+}
+
+priv fn Setup.export(s: Setup, project: nz.model.Project, out: str, move options: nz.engine.export.ExportOptions) needs { nz.mcp.Host } fails { nz.model.Error } {
+    s.prepare_mattes(nz.engine.export.waited_for(project, options) catch { why => fail why.to_model() })?
+    if !nz.engine.stems.missing(s.cache, project).is_empty() { install_models(nz.vision.models.separation())? }
+    let start = std.sys.Clock.now()
+    let cancel = std.sync.Atomic.new(false)
+    let shown = Shown {}
+    let done = nz.engine.export.export_again(project, s.cache, out, options, cancel, { p => shown.follow(p) }) catch { why => fail why.to_model() }
+    let encoder = if done.options.encoder is .Hardware { "hardware" } else { "software" }
+    let codec = if done.options.hdr { "HEVC HDR" } else { done.options.codec.label() }
+    note("Exported $out in ${took(std.sys.Clock.now() - start)}: $codec, $encoder encoder")
+    if done.note is .Some(why) { note("Warning: $why") }
+    if nz.engine.plugin_effects.left_out(project, project, done.measured.drawn_without) is .Some(why) { note("Warning: $why") }
+    warn_effects(project)
+}

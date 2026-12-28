@@ -1,0 +1,269 @@
+/// The commands that draw: a frame, a bench of the preview, masks, covers and the export.
+namespace nz.cli
+
+/// Downloads whichever of `models` are missing, checking size and SHA-256, once ONNX Runtime has loaded: models that could not run
+/// are not worth downloading.
+fn install_models(models: Vec<nz.vision.models.Model>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.vision.runtime.require() catch { why => fail why.to_model() }
+    let dir = nz.analysis.models_dir()
+    let cancel = std.sync.Atomic.new(false)
+    for model in nz.vision.models.missing(models, dir) {
+        note("Downloading the ${model.label} (${(model.size + 999_999) / 1_000_000} MB)")
+        let integrity = nz.mcp.model_download.Integrity { size: model.size, sha256: model.sha256.clone() }
+        let shown: u32 = 0
+        let _ = nz.mcp.model_download.download(model.url, model.path(dir), integrity, cancel, { done => say_progress(mut shown, done, "") })?
+    }
+}
+
+/// Prints the percentage `done` is, followed by `what`, each time it has grown by ten since `shown`.
+fn say_progress(mut shown: u32, done: f32, what: str) needs { std.sys.Stdio } {
+    let percent = (done * 100.0).to_u32()
+    if percent < shown + 10 { return }
+    shown = percent
+    note("$percent%$what")
+}
+
+priv fn halves(files: Vec<nz.engine.matte.Wanted>) -> u64 {
+    let sum: u64 = 0
+    for file in files { sum += file.chunks.len() * 2 }
+    sum
+}
+
+/// Finds the person in the frames that clips with a background show, follows the objects cut out of clips and measures the eyes clips
+/// with eye contact show, downloading the person and face models first, measures the camera's motion of stabilized clips and makes the
+/// copies of enhanced ones.
+fn Setup.prepare_mattes(s: Setup, project: nz.model.Project) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let missing = nz.engine.matte.missing(s.cache, project)
+    let eyes = nz.engine.eyes.missing(s.cache, project)
+    let motion = nz.engine.stabilize.missing(s.cache, project)
+    let copies = nz.engine.enhance.missing(s.cache, project)
+    let objects = nz.engine.object.missing(s.cache, project)
+    if !objects.is_empty() { install_models(nz.vision.models.object())? }
+    if missing.is_empty() && objects.is_empty() && eyes.is_empty() && motion.is_empty() && copies.is_empty() { return }
+    if !copies.is_empty() { install_models(nz.vision.models.enhance())? }
+    if !missing.is_empty() { install_models(nz.vision.models.background())? }
+    if nz.engine.matte.held_unseen(s.cache, project) && (try install_models(nz.vision.models.mask())) is .Err(why) {
+        note("The person in the 3D scene is drawn without what they hold: ${why.full()}")
+    }
+    if !eyes.is_empty() { install_models(nz.vision.models.eyes())? }
+    let what = if !missing.is_empty() || !eyes.is_empty() { "Finding the person" }
+        else if !objects.is_empty() { "Following the object" }
+        else if !motion.is_empty() { "Measuring the camera's motion" }
+        else { "Enhancing" }
+    let seconds = halves(missing) + halves(eyes) + halves(motion) + halves(copies)
+    for (asset, tracks) in objects { seconds += nz.engine.object.chunks_left(s.cache, asset, tracks) * 2 }
+    let start = std.sys.Clock.now()
+    let cancel = std.sync.Atomic.new(false)
+    let shown: u32 = 0
+    nz.vision.matte.prepare(project, s.cache, nz.analysis.models_dir(), cancel, { done => say_progress(mut shown, done, "  $what") }) catch { why => fail why.to_model() }
+    let spent = seconds_since(start)
+    note("$what took ${fixed(spent, 1)} s for up to $seconds s of video (${fixed(spent / seconds.to_f64() * 60.0, 1)} s per minute)")
+}
+
+/// A renderer for a picture that has to be right: it fails where a matte is missing.
+fn Setup.renderer(s: Setup) -> nz.engine.render.Renderer needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let renderer = nz.engine.render.Renderer.new() catch { why => fail why.to_model() }
+    renderer.use_mattes(s.cache, .Fail)
+    move renderer
+}
+
+/// `nuzky frame`: the frame at a time of the timeline as an export draws it.
+fn Setup.frame(s: Setup, path: str, seconds: str, out: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    check_output(path, out)?
+    let project = s.load(path)?
+    check_source(project, out)?
+    let size = frame_size(project, if rest.len > 0 { whole32(rest[0])? } else { project.canvas.width })?
+    let t = at_seconds(seconds)?
+    s.prepare_mattes(nz.engine.enhance.around(project, t))?
+    let renderer = s.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    renderer.wait_for_effects()
+    let start = std.sys.Clock.now()
+    let rgba = renderer.render(project, t, size.0, size.1, .Exact, false) catch { why => fail why.to_model() }
+    for (clip, why) in nz.graphics.issues(project) { note("graphic $clip: $why") }
+    for name in renderer.skipped_effects() { note("drawn without $name") }
+    note("Rendered ${size.0}x${size.1} at ${seconds}s in ${took(std.sys.Clock.now() - start)} on ${renderer.adapter_name()}")
+    write_png(out, size, rgba)?
+    warn_effects(project)
+}
+
+/// Playhead jumps the bench scrubs, spread over the timeline out of order.
+priv const SCRUB_JUMPS: i64 = 20
+
+/// Average and 95th percentile, sorting the times.
+fn summary(mut times: Vec<f64>) -> (f64, f64) {
+    let sum: f64 = 0.0
+    for time in times { sum += time }
+    let average = sum / times.len().to_f64()
+    times.sort_by({ (a: f64, b: f64) -> Ordering => a.cmp(b) })
+    (average, times[std.num.max((times.len() * 95 + 99) / 100, 1) - 1])
+}
+
+priv struct Bench { size: (u32, u32), frames: u64, fps: u64, proxies: bool }
+
+/// `nuzky bench`: plays and scrubs the preview and says how long its frames took.
+fn Setup.bench(s: Setup, path: str, given: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = s.load(path)?
+    let rest: Vec<str> = [arg.clone() for arg in given if arg != "--proxy"]
+    let width: u32 = if rest.len() > 0 { whole32(rest[0])? } else { 576 }
+    let seconds: f64 = if rest.len() > 1 { number(rest[1])? } else { 5.0 }
+    if !seconds.is_finite() || seconds <= 0.0 { fail failed("Seconds must be positive") }
+    let size = frame_size(project, width)?
+    let fps = std.num.max(project.canvas.fps, 1).to_u64()
+    let frames = std.num.max(std.f64.ceil(seconds * fps.to_f64()).to_u64(), 1)
+    s.prepare_mattes(project)?
+    let renderer = s.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let done = try s.play_and_scrub(mut renderer, project, Bench { size, frames, fps, proxies: rest.len() < given.len })
+    done?
+}
+
+priv fn Setup.play_and_scrub(s: Setup, mut renderer: nz.engine.render.Renderer, project: nz.model.Project, b: Bench) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (width, height) = b.size
+    if b.proxies {
+        for asset in project.assets { if asset.kind is .Video { s.make_proxy(asset)? } }
+        renderer.use_proxies(s.cache)
+    }
+    let _ = renderer.render(project, 0, width, height, .Exact, true) catch { why => fail why.to_model() }
+    let clock = std.sys.Clock.now()
+    let times = Vec.with_capacity<f64>(b.frames)
+    for i in 0..b.frames {
+        let (due, now) = (clock + (i.to_f64() / b.fps.to_f64() * 1e9).to_u64(), std.sys.Clock.now())
+        if due > now { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+        let start = std.sys.Clock.now()
+        let _ = renderer.render(project, (i * 1_000_000 / b.fps).to_i64(), width, height, .Ready, true) catch { why => fail why.to_model() }
+        times.push(seconds_since(start) * 1000.0)
+    }
+    let (average, slow) = summary(mut times)
+    let text = renderer.text_stats()
+    say("${renderer.adapter_name()}: ${width}x$height, ${b.frames} frames, avg ${fixed(average, 2)} ms, p95 ${fixed(slow, 2)} ms, ${renderer.late_layers()} late layers, text laid out ${text.layouts} times and painted ${text.paints} times")?
+    // Scrubbing: the paused preview waits for the exact frame wherever the playhead lands.
+    let jumps = Vec.with_capacity<f64>(SCRUB_JUMPS.to_u64())
+    let long = project.duration_us()
+    for i in 0..SCRUB_JUMPS {
+        let t = long * (i * 7 % SCRUB_JUMPS) / SCRUB_JUMPS + 12_345
+        let start = std.sys.Clock.now()
+        let _ = renderer.render(project, std.num.min(t, long - 1), width, height, .Exact, false) catch { why => fail why.to_model() }
+        jumps.push(seconds_since(start) * 1000.0)
+    }
+    let (scrubbed, slowest) = summary(mut jumps)
+    say("scrub: $SCRUB_JUMPS jumps, avg ${fixed(scrubbed, 2)} ms, p95 ${fixed(slowest, 2)} ms")?
+}
+
+priv fn Setup.make_proxy(s: Setup, asset: nz.model.Asset) needs { nz.mcp.Host } fails { nz.model.Error } {
+    if !(nz.engine.proxy.wanted(asset.path) catch { why => fail why.to_model() }) { return }
+    let start = std.sys.Clock.now()
+    let _ = nz.engine.proxy.ensure_proxy(s.cache, asset.path, { _ => () }) catch { why => fail why.to_model() }
+    note("Proxy of ${asset.name} ready in ${fixed(seconds_since(start), 1)} s")
+}
+
+/// Prints how long each phase of a job took.
+struct PhaseClock { phase: str = "", since: u64 = 0 }
+
+fn PhaseClock.enter(mut c: PhaseClock, phase: str) needs { std.sys.Clock, std.sys.Stdio } {
+    if c.phase == phase { return }
+    c.finish()
+    c.phase = phase.clone()
+    c.since = std.sys.Clock.now()
+}
+
+fn PhaseClock.finish(mut c: PhaseClock) needs { std.sys.Clock, std.sys.Stdio } {
+    if c.phase.is_empty() { return }
+    note("${c.phase}: ${fixed(seconds_since(c.since), 2)} s")
+    c.phase = ""
+}
+
+priv fn looking_name(phase: nz.vision.thumbnails.Phase) -> str { match phase { .Looking => "Looking", .Scoring => "Scoring" } }
+
+priv fn masking_name(phase: nz.vision.mask.Phase) -> str { match phase { .Rendering => "Rendering", .Waiting => "Waiting", .Loading => "Loading", .Segmenting => "Segmenting" } }
+
+/// `nuzky thumbnail-frames`: the frames worth a cover, best first.
+fn Setup.thumbnail_frames(s: Setup, path: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let format: Option<nz.vision.Format> = .None
+    if rest.len > 0 {
+        if rest.len != 2 || rest[0] != "--format" { fail misused() }
+        format = match rest[1] { "9:16" => .Some(nz.vision.Format.Vertical), "16:9" => .Some(nz.vision.Format.Wide), _ => fail misused() }
+    }
+    // Which frame suits a cover does not depend on what is behind the person.
+    let project = nz.engine.matte.without_backgrounds(s.load(path)?)
+    install_models(nz.vision.models.frames())?
+    let start = std.sys.Clock.now()
+    let cancel = std.sync.Atomic.new(false)
+    let clock = PhaseClock {}
+    let candidates = nz.vision.thumbnail_frames(project, nz.analysis.models_dir(), format, cancel, { phase, _ => clock.enter(looking_name(phase)) }) catch {
+        why => fail why.to_model()
+    }
+    clock.finish()
+    note("${candidates.len()} candidates in ${fixed(seconds_since(start), 2)} s")
+    say_json(candidates)?
+}
+
+/// `nuzky mask`: the subject of a frame as a grayscale PNG.
+fn Setup.mask(s: Setup, path: str, seconds: str, out: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    check_output(path, out)?
+    let project = s.load(path)?
+    check_source(project, out)?
+    install_models(nz.vision.models.mask())?
+    let t = at_seconds(seconds)?
+    s.prepare_mattes(nz.engine.enhance.around(project, t))?
+    let start = std.sys.Clock.now()
+    let cancel = std.sync.Atomic.new(false)
+    let clock = PhaseClock {}
+    let mask = nz.vision.segment_subject(project, t, nz.analysis.models_dir(), s.cache, cancel, { phase => clock.enter(masking_name(phase)) }) catch { why => fail why.to_model() }
+    clock.finish()
+    note("Mask in ${fixed(seconds_since(start), 2)} s${if mask.cached { " (cached)" } else { "" }}")
+    let bytes = std.sys.Fs.read(mask.path) catch { e => fail nz.mcp.io(e).context("Reading the cached mask") }
+    write_whole(out, bytes)?
+    say_json(mask)?
+}
+
+/// `nuzky thumbnail`: the project's cover or YouTube thumbnail at full size.
+fn Setup.thumbnail(s: Setup, path: str, named: str, out: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let json = std.json.encode(named)
+    let format = std.json.decode<nz.model.ThumbnailFormat>(json) catch { bad => fail failed(nz.serde.message(bad, json)).context("The format is cover_9x16 or youtube_16x9") }
+    let .Some(kind) = nz.engine.thumbnail.ImageKind.of(out) else { fail failed("The output must end in .png, .jpg or .jpeg") }
+    check_output(path, out)?
+    let project = s.load(path)?
+    check_source(project, out)?
+    let .Some(found) = project.thumbnail(format) else { fail failed("The project has no thumbnail in this format") }
+    let thumbnail = found.to_owned()
+    if thumbnail.image is .None { s.prepare_mattes(nz.engine.enhance.around(project, thumbnail.time_us))? }
+    let renderer = s.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let done = try s.draw_thumbnail(mut renderer, project, thumbnail, kind, out)
+    done?
+}
+
+priv fn Setup.draw_thumbnail(s: Setup, mut renderer: nz.engine.render.Renderer, project: nz.model.Project, thumbnail: nz.model.Thumbnail, kind: nz.engine.thumbnail.ImageKind, out: str)
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    renderer.wait_for_effects()
+    let cancel = std.sync.Atomic.new(false)
+    let frame = nz.engine.thumbnail.thumbnail_frame(mut renderer, project, thumbnail, cancel) catch { why => fail why.to_model() }
+    defer nz.engine.pictures.Held.close(move frame)
+    let alpha: Vec<u8> = if thumbnail.needs_mask() { s.subject_of(frame, cancel)? } else { [] }
+    let mask: Option<[u8]> = if thumbnail.needs_mask() { .Some(alpha.view_of()) } else { .None }
+    let rendered = nz.engine.thumbnail.render_thumbnail(mut renderer, project, thumbnail, frame, mask, thumbnail.format.size().0) catch { why => fail why.to_model() }
+    let bytes = nz.engine.thumbnail.encode(rendered, kind) catch { why => fail why.to_model() }
+    nz.engine.thumbnail.save(out, bytes, true, cancel) catch { why => fail why.to_model() }
+    if nz.engine.thumbnail.left_out(project, thumbnail, renderer.effects_drawn_without()) is .Some(why) { note("Warning: $why") }
+    let texts: Vec<nz.serde.Value> = []
+    for i in 0..std.num.min(thumbnail.texts.len(), rendered.hidden.len()) {
+        texts.push(nz.mcp.json.object([
+            ("text", nz.mcp.json.text(thumbnail.texts[i].text)), ("behind", nz.mcp.json.flag(thumbnail.texts[i].behind)), ("hidden", wide(rendered.hidden[i])),
+        ]))
+    }
+    say_json(nz.mcp.json.object([
+        ("width", nz.mcp.json.count(rendered.width.to_u64())), ("height", nz.mcp.json.count(rendered.height.to_u64())), ("bytes", nz.mcp.json.count(bytes.len())),
+        ("texts", nz.serde.Value.List(texts)),
+    ]))?
+}
+
+/// The outline of the person or the thing in the frame.
+priv fn Setup.subject_of(s: Setup, frame: nz.engine.pictures.Held, cancel: std.sync.Atomic<bool>) -> Vec<u8> needs { nz.mcp.Host } fails { nz.model.Error } {
+    install_models(nz.vision.models.mask())?
+    let (size, rgba) = frame.with({ image => ((image.width, image.height), image.data.clone()) })
+    let clock = PhaseClock {}
+    let (alpha, _) = nz.vision.subject_alpha(rgba, size, nz.analysis.models_dir(), s.cache, cancel, { phase => clock.enter(masking_name(phase)) }) catch { why => fail why.to_model() }
+    clock.finish()
+    alpha
+}

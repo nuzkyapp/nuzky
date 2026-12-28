@@ -23,7 +23,7 @@ pub shareable service Machine {
     /// The path of an existing file or folder as the disk writes it: absolute, without links and in the case it was
     /// made with, so every program names the file alike.
     fn real_path(path: str) -> str from {} fails { std.sys.IoError }
-    /// The home folder the system has for the person, for when `HOME` does not say.
+    /// The person's home folder: what `HOME` says, else the one the system has for them.
     fn home() -> Option<str>
     /// The process group a process is in.
     fn group_of(pid: u32) -> Option<u32>
@@ -43,6 +43,13 @@ pub shareable service Machine {
 
 priv const SIGINT: i32 = 2
 priv const SIGKILL: i32 = 9
+
+priv fn home_set() -> Option<str> needs { Sys } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str("HOME") catch { std.Malformed { .. } => return .None }
+        text_of(Sys.vars_get(name))
+    }
+}
 
 pub layer Machine.Live: Machine needs { Sys } {
     fn locale() -> Option<str> { text_of(Sys.machine_locale()) }
@@ -77,7 +84,8 @@ pub layer Machine.Live: Machine needs { Sys } {
         }
     }
     fn home() -> Option<str> {
-        let home = text_of(Sys.machine_home()) ?? ""
+        let home = home_set() ?? ""
+        if home.is_empty() { home = text_of(Sys.machine_home()) ?? "" }
         if home.is_empty() { .None } else { .Some(home) }
     }
     fn group_of(pid: u32) -> Option<u32> {
