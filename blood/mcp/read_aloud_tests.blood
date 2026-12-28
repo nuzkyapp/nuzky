@@ -1,0 +1,167 @@
+namespace nz.mcp.read_aloud
+
+/// Speech of `words`, one a second, as `make` and `keep` leave it.
+priv fn speech(folder: str, store: nz.session.transcripts.TranscriptStore, id: str, words: str) -> nz.model.Asset
+    needs { nz.engine.media.Probing, std.sys.Fs, std.sys.Clock, std.sys.Random, nz.model.edit.Ids } fails { nz.model.Error, nz.engine.Error, std.sys.IoError } {
+    let written = words.split(" ")
+    let frames = written.len() * 22_050
+    let path = "$folder/$id.wav"
+    let sound = nz.engine.audio.wav_header(22_050, frames).to_vec()
+    for _ in 0..frames * 2 { sound.push(id.len().to_u8()) }
+    std.sys.Fs.write(path, sound)?
+    let asset = nz.engine.media.probe(path, id)?
+    asset.speech = .Some(nz.model.Speech { text: words.clone(), voice: "en-heart" })
+    let said: Vec<nz.vision.speak.SpokenWord> = []
+    for i in 0..written.len() {
+        said.push(nz.vision.speak.SpokenWord { text: written[i].clone(), start_us: i.to_i64() * 1_000_000, end_us: i.to_i64() * 1_000_000 + 800_000 })
+    }
+    let .Some(voice) = nz.vision.speak.voice("en-heart") else { fail nz.mcp.failed("no Heart") }
+    store.put(asset, record(Made { path, words: said }, asset, voice, store)?)?
+    asset
+}
+
+/// Puts speech on the timeline and answers its clip.
+priv fn read(mut p: nz.model.Project, asset: nz.model.Asset, place: Place, captions: bool, folder: str, store: nz.session.transcripts.TranscriptStore) -> str
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let go = std.sync.Shared.new_atomic(false)
+    let planned = go.with({ cancel => try plan(p, p, asset, place, captions, store, folder, cancel) })
+    std.sync.Shared.release_atomic(move go)
+    for edit in planned? { let _ = p.apply(edit.clone())? }
+    let .Some(clip) = clip_of(p, asset) else { fail nz.mcp.failed("the speech has no clip") }
+    clip.id
+}
+
+/// The captions, by when they start.
+priv fn texts(p: nz.model.Project) -> Vec<(i64, str)> {
+    let all: Vec<(i64, str)> = []
+    for track in p.tracks { if track.is_captions() { for c in track.clips { if c.content is .Text(t) { all.push((c.start_us, t.text.replace("\n", " "))) } } } }
+    all
+}
+
+priv fn track_of(p: nz.model.Project, id: str) -> Option<str> { if p.find_clip(id) is .Some((t, _)) { .Some(p.tracks[t].id.clone()) } else { .None } }
+
+priv fn move_to(mut p: nz.model.Project, id: str, start_us: i64) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = p.apply(.MoveClip { clip_id: id.clone(), track_id: track_of(p, id), start_us, new_track: .None })?
+}
+
+/// The project with only its main track.
+priv fn video_of(p: nz.model.Project) -> nz.model.Project {
+    let video = p.clone()
+    video.tracks.truncate(1)
+    video
+}
+
+/// The clips that play `asset`, the last on the timeline at the end.
+priv fn playing(p: nz.model.Project, asset: str) -> Vec<nz.model.Clip> {
+    let all: Vec<nz.model.Clip> = []
+    for track in p.tracks { for c in track.clips { if c.content is .Media(m) && m.asset_id == asset { all.push(c.clone()) } } }
+    all.sort_by_key({ c => c.start_us })
+    all
+}
+
+/// Text read again takes only its own captions along: those of another speech it now runs into, and one of the video that happens to
+/// say a word of it, are someone's work. No caption goes past the end of the picture.
+@timeout(ms: 120000)
+test "speech read again keeps the captions of others and none past the picture" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let dir = temp.path().clone()
+        let store = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let p = nz.model.Project.new("read aloud")
+        let picture = nz.model.Asset {
+            id: "v", name: "v", path: "/tmp/v.mp4", kind: .Video, duration_us: 12_000_000, width: 1080, height: 1920, fps: 30.0, has_audio: false, credit: .None,
+            part: .None, speech: .None,
+        }
+        let _ = p.apply(.AddAssets { assets: [picture] })?
+        let _ = p.apply(.AddClip { asset_id: "v", start_us: .None, track_id: .None })?
+
+        let a = read(mut p, speech(dir, store, "a", "one more tip like this")?, .At(0), true, dir, store)?
+        let _ = read(mut p, speech(dir, store, "bb", "this is it")?, .At(5_100_000), true, dir, store)?
+        let second = texts(p).filter({ c => c.0 >= 5_100_000 })
+        assert !second.is_empty() && texts(p).len() > second.len()
+        let longer = speech(dir, store, "ccc", "another tip that is now much longer like it")?
+        let _ = read(mut p, longer, .Instead(a.clone()), false, dir, store)?
+        let after = texts(p)
+        std.test.assert_msg(second.all({ c => after.contains(c) }), "$second in $after")
+        std.test.assert_msg(after[0].1.starts_with("Another") && !after.any({ c => c.1.contains("One") }), "$after")
+
+        // Sped up and moved far since, and one written anew, its captions stand where they were and are still its own.
+        nz.mcp.change(mut p, "{\"type\":\"updateClip\",\"clipId\":\"$a\",\"speed\":1.25}")?
+        move_to(mut p, a, 9_000_000)?
+        let captions = p.tracks.find_index({ t => t.is_captions() }) ?? 0
+        let _ = p.tracks[captions].clips[0].edit_text({ mut t => { t.text = "by hand" } })
+        assert captioned(p, a)
+        let _ = read(mut p, speech(dir, store, "ggggggg", "this")?, .Instead(a.clone()), false, dir, store)?
+        after = texts(p)
+        std.test.assert_msg(after.filter({ c => !second.contains(c) }).len() == 1 && second.all({ c => after.contains(c) }), "$after")
+
+        // A copy of a speech that was nudged since says something else: the captions of the first stay.
+        let twice = video_of(p)
+        let first = read(mut twice, speech(dir, store, "hhhhhhhh", "one more tip")?, .At(2_000_000), true, dir, store)?
+        let kept = texts(twice)
+        move_to(mut twice, first, 2_300_000)?
+        nz.mcp.change(mut twice, "{\"type\":\"duplicateClip\",\"clipId\":\"$first\"}")?
+        let copy = playing(twice, "hhhhhhhh").filter({ c => c.id != first })[0].id.clone()
+        assert !captioned(twice, copy) && captioned(twice, first)
+        let _ = read(mut twice, speech(dir, store, "iiiiiiiii", "now this")?, .Instead(copy), false, dir, store)?
+        assert texts(twice) == kept
+
+        // Pasted with its captions, nudged and read again, the pasted ones change and those of the first stay.
+        let copied: Vec<nz.serde.Value> = []
+        for i in 1..twice.tracks.len() {
+            for c in twice.tracks[i].clips {
+                if c.content is .Media(_) && c.id != first { continue }
+                copied.push(nz.mcp.json.object([
+                    ("trackId", nz.mcp.json.text(twice.tracks[i].id)), ("trackKind", nz.mcp.json.of(twice.tracks[i].kind)),
+                    ("keepInPlace", nz.mcp.json.flag(twice.tracks[i].keep_in_place)), ("clip", nz.mcp.json.of(c)),
+                ]))
+            }
+        }
+        let paste = nz.mcp.json.object([("type", nz.mcp.json.text("pasteClips")), ("clips", .List(copied)), ("atUs", nz.mcp.json.int(5_300_000))])
+        nz.mcp.change(mut twice, nz.mcp.json.encode(paste))?
+        assert texts(twice).len() == kept.len() * 2
+        let pasted = playing(twice, "hhhhhhhh")
+        let again = pasted[pasted.len() - 1].id.clone()
+        move_to(mut twice, again, 5_900_000)?
+        let _ = read(mut twice, speech(dir, store, "jjjjjjjjjj", "that")?, .Instead(again), false, dir, store)?
+        let now = texts(twice)
+        let new = now.filter({ c => !kept.contains(c) })
+        std.test.assert_msg(now.filter({ c => kept.contains(c) }) == kept && new.len() == 1 && new[0].1 == "that", "$now")
+
+        // Captioned in two pieces and one moved to another track, either piece read again makes the speech whole.
+        let pieces = video_of(p)
+        let left = read(mut pieces, speech(dir, store, "kkkkkkkkkkk", "we go to the big house")?, .At(1_000_000), false, dir, store)?
+        nz.mcp.change(mut pieces, "{\"type\":\"splitClip\",\"clipId\":\"$left\",\"atUs\":4000000}")?
+        let said = nz.mcp.transcript.derive(pieces, store)
+        said.words.retain({ w => w.start_us < 7_000_000 })
+        let over = nz.mcp.params.Captions { clip_ids: .Some(pieces.tracks[1].clips.map({ c => c.id.clone() })), ..std.Default.default<nz.mcp.params.Captions>() }
+        let (made, _) = nz.mcp.caption_plan.from_words(over, pieces, pieces, said, said.words.clone(), .None, dir)?
+        let _ = pieces.apply(made)?
+        assert texts(pieces).len() > 1
+        let right = pieces.tracks[1].clips.filter({ c => c.id != left })[0].id.clone()
+        let _ = pieces.apply(.MoveClip { clip_id: right.clone(), track_id: .None, start_us: 4_000_000, new_track: .Some(.Above) })?
+        for (id, new) in [(left, "llllllllllll"), (right, "mmmmmmmmmmmmm")] {
+            let whole = pieces.clone()
+            let _ = read(mut whole, speech(dir, store, new, "new")?, .Instead(id.clone()), false, dir, store)?
+            assert texts(whole) == [(1_000_000, "New")]
+        }
+
+        let video = video_of(p)
+        let quiet = read(mut video, speech(dir, store, "dddd", "this and that")?, .At(0), false, dir, store)?
+        let other = nz.model.edit.CaptionSegment { start_us: 1_400_000, end_us: 2_400_000, text: "a", words: [], reading: .None }
+        let style = nz.mcp.params.default_look().style.clone()
+        let _ = video.apply(.AddCaptions { segments: [other], style, anim_in: .None, anim_out: .None, transform: .None, translation: .None })?
+        let _ = read(mut video, speech(dir, store, "eeeee", "something else")?, .Instead(quiet), false, dir, store)?
+        assert texts(video) == [(1_400_000, "a")]
+
+        let _ = read(mut video, speech(dir, store, "ffffff", "one two three four five")?, .At(10_000_000), true, dir, store)?
+        let end: i64 = 0
+        for track in video.tracks { if track.is_captions() { for c in track.clips { end = std.num.max(end, c.end_us()) } } }
+        std.test.assert_msg(texts(video).len() > 1 && end <= 12_000_000, "${texts(video)}")
+    } }
+}

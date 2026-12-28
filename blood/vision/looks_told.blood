@@ -1,0 +1,95 @@
+namespace nz.vision.looks
+
+/// Lines of writing smaller than this in a video, as shares of its width and height, are print on things, which the model mostly
+/// makes up; a picture somebody adds is often a page of them.
+priv const LEAST_LINE: [f32; 2] = [0.04, 0.025]
+priv const LEAST_LINE_OF_A_PICTURE: [f32; 2] = [0.04, 0.01]
+/// Long side of what the scene model is shown.
+priv const TELL_SIDE: u32 = 768
+/// A picture's small print is read better when only the scene model makes it smaller.
+priv const PICTURE_SIDE: u32 = 2304
+
+/// Says in words what files show and reads the writing in them. It loads the scene model for the first moment and keeps it, with
+/// the file it looked at last, until it is closed.
+pub linear struct Teller {
+    /// One once it was needed.
+    priv florence: Vec<nz.vision.florence.Florence>
+    /// The file looked at last, one or none, and its id.
+    priv source: Vec<nz.vision.source.Source>
+    priv of: str
+}
+
+pub fn Teller.new() -> Teller {
+    Teller { florence: std.Vec.new_linear<nz.vision.florence.Florence>(), source: std.Vec.new_linear<nz.vision.source.Source>(), of: "" }
+}
+
+pub fn Teller.close(move t: Teller) needs { nz.vision.Host } {
+    let Teller { florence, source, .. } = move t
+    std.Vec.drain_with(move florence) { move f => nz.vision.florence.Florence.close(move f) }
+    std.Vec.drain_with(move source) { move s => nz.vision.source.Source.close(move s) }
+}
+
+/// Puts what `asset` shows at `at_us` in words and saves it beside the looks of the file.
+pub fn Teller.tell(mut t: Teller, asset: nz.model.Asset, at_us: i64, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>)
+    needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.net.check_cancel(cancel)?
+    let still = asset.kind is .Image
+    if t.source.len_linear() == 0 || t.of != asset.id {
+        if move (try std.Vec.pop_linear(mut t.source)) is .Ok(before) { nz.vision.source.Source.close(move before) }
+        let side = if still { std.num.clamp(std.num.max(asset.width, asset.height), TELL_SIDE, PICTURE_SIDE) } else { TELL_SIDE }
+        t.source.push_linear(nz.vision.source.Source.new(asset, side)?)
+        t.of = asset.id.clone()
+    }
+    let frame = nz.vision.source.Source.frame(mut t.source[0], at_us)?
+    if t.florence.len_linear() == 0 { t.florence.push_linear(nz.vision.florence.Florence.load(models_dir)?) }
+    let florence: view nz.vision.florence.Florence = t.florence.view_linear()[0]
+    let look = florence.look(frame, cancel)?
+    let about = florence.tell(look, cancel)?
+    let texts = florence.texts(look, cancel)?
+    let least = if still { LEAST_LINE_OF_A_PICTURE } else { LEAST_LINE }
+    texts.retain({ line => line.at.w >= least[0] && line.at.h >= least[1] })
+    let held = held(florence, look, about, cancel)?
+    let found = Looks {}
+    found.said.insert(at_us, Said { about, texts, held })
+    save(cache_dir, asset, found)?
+}
+
+/// The thing `about` says somebody holds, when the model finds it again where it points.
+priv fn held(florence: nz.vision.florence.Florence, look: nz.vision.florence.Look, about: str, cancel: std.sync.Atomic<bool>) -> Option<nz.vision.frame.Spot>
+    needs { nz.vision.Host } fails { nz.engine.Error } {
+    let .Some(thing) = held_thing(about) else { return .None }
+    let found = florence.locate(look, thing, cancel)?
+    if found.is_empty() { return .None }
+    let at = found[0]
+    let (_, close) = florence.name(look, at, thing, 2.0, cancel)?
+    if close && at.w * at.h <= 0.25 { .Some(nz.vision.frame.Spot { text: thing, at }) } else { .None }
+}
+
+/// Words that end the name of a thing, those before it and those that name nothing.
+priv const STOP: [str; 14] = ["in", "on", "with", "and", "to", "up", "while", "that", "near", "over", "against", "of", "out", "at"]
+priv const SKIP: [str; 11] = ["a", "an", "the", "some", "his", "her", "their", "up", "onto", "two", "both"]
+priv const NOTHING: [str; 7] = ["object", "objects", "something", "hand", "hands", "it", ""]
+
+priv fn is_one_of(words: [str], word: str) -> bool {
+    for w in words { if w == word { return true } }
+    false
+}
+
+/// "blue glove" of "The man is holding a blue glove in his hands."
+fn held_thing(about: str) -> Option<str> {
+    let start: Option<u64> = try about.find("holding ")
+    let rest = nz.engine.owned(about[start? + 8..about.len()])
+    let after = nz.engine.owned(rest[0..rest.find("holding ") ?? rest.len()])
+    let (words, naming, ended): (Vec<str>, bool, bool) = ([], false, false)
+    for w in std.text.split_views(after, " ") {
+        if !naming && is_one_of(SKIP, w) { continue }
+        naming = true
+        let end = w.len()
+        while end > 0 && (w.byte(end - 1) == '.' || w.byte(end - 1) == ',' || w.byte(end - 1) == ';') { end -= 1 }
+        let word = nz.engine.owned(w[0..end])
+        if ended || is_one_of(STOP, word) || words.len() == 3 { break }
+        if end < w.len() { ended = true }
+        words.push(word)
+    }
+    if words.is_empty() || is_one_of(NOTHING, words[words.len() - 1]) { .None } else { .Some(std.text.join(words, " ")) }
+}

@@ -26,27 +26,6 @@ pub shareable service Beats {
     fn check(before: nz.model.Project, after: nz.model.Project, plan: BeatPlan) fails { nz.model.Error }
 }
 
-/// For nz.mcp.broll.
-@derive(Eq) pub struct Broll {
-    pub from: u64
-    pub to: u64
-    pub start_us: i64
-    pub end_us: i64
-    pub duration_us: i64
-    pub text: str
-    pub asset_id: str
-    pub asset_name: str
-    /// The words heard that name the recording, as said.
-    pub said: Vec<str>
-}
-
-pub shareable service Footage {
-    /// The videos B-roll can come from: silent ones, as screen recordings are.
-    fn recordings(project: nz.model.Project) -> Vec<nz.model.Asset>
-    /// B-roll for each sentence that names a recording, or for the inclusive word range only.
-    fn suggest(project: nz.model.Project, words: Vec<nz.model.speech.TimelineWord>, range: Option<nz.analysis.Between>) -> Vec<Broll> fails { nz.model.Error }
-}
-
 /// For nz.mcp.recap.
 pub shareable service Recaps {
     /// The recording as imported: every video the main track plays now or played in a kept version (`kept`), whole, one after
@@ -88,71 +67,6 @@ pub shareable service Reels {
     ) -> (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) fails { nz.model.Error }
     /// Removes the reels `make` wrote unless `source` names them.
     fn forget(made: Vec<MadeReel>, source: nz.model.Project)
-}
-
-/// For nz.mcp.read_aloud. Where the speech goes.
-@derive(Eq, Show) pub enum Place {
-    At(i64)
-    /// In the place of the clip with this id, which plays text read aloud before.
-    Instead(str)
-}
-
-/// The sound of a text with a voice, in the cache.
-@derive(Eq) pub struct Made { pub path: str, pub words: Vec<nz.vision.speak.SpokenWord> }
-
-/// How far reading aloud is.
-@derive(Copy, Eq, Show) pub enum Reading {
-    /// Another natural voice reads on this computer, and this one waits for it.
-    Waiting
-    /// The share of the text that is read.
-    At(f32)
-}
-
-pub shareable service Voices {
-    /// Every voice: those the person made of their own, then those that come with Nuzky.
-    fn voices() -> Vec<nz.vision.speak.Voice>
-    /// The voice `id`, or a failure that lists the voices there are.
-    fn voice(id: str) -> nz.vision.speak.Voice fails { nz.model.Error }
-    /// The text `voice` reads: something in its language, and no more than a voiceover script may hold.
-    fn check_text(text: str, voice: nz.vision.speak.Voice) -> str fails { nz.model.Error }
-    /// Whether the voice may be downloaded: it has no terms, or the person agreed to them as they are now.
-    fn agreed(voice: nz.vision.speak.Voice) -> bool
-    /// The files the voice needs: its own, and for one of nuzky-speaker the word timing model of its language.
-    fn files(voice: nz.vision.speak.Voice) -> Vec<nz.vision.models.Model>
-    /// Why the voice cannot speak on this computer; it is not downloaded then.
-    fn unavailable(voice: nz.vision.speak.Voice) -> Option<str>
-    fn require_here(voice: nz.vision.speak.Voice) fails { nz.model.Error }
-    /// What is left to download of the voice, in bytes.
-    fn left(voice: nz.vision.speak.Voice) -> u64
-    /// Whether the voice is here only in part, so somebody asked for it before.
-    fn started(voice: nz.vision.speak.Voice) -> bool
-    /// Downloads the voice, going on where it stopped before. Whoever calls it has asked the person.
-    fn download(voice: nz.vision.speak.Voice, cancel: std.sync.Atomic<bool>, progress: (f32, str) -> ()) fails { nz.model.Error }
-    /// Deletes the files of the voice and of those that share its model.
-    fn remove(voice: nz.vision.speak.Voice, cache: str) fails { nz.model.Error }
-    /// Deletes the model of people's own voices. The voices stay, and speak again once it is back.
-    fn remove_own_model() fails { nz.model.Error }
-    /// Reads `text` aloud, or answers what was made of it before.
-    fn make(text: str, voice: nz.vision.speak.Voice, cache: str, cancel: std.sync.Atomic<bool>, progress: (Reading) -> ()) -> Made fails { nz.model.Error }
-    /// Keeps the sound among the project's recordings with its text, voice and transcript.
-    fn keep(made: Made, text: str, voice: nz.vision.speak.Voice, transcripts: nz.session.transcripts.TranscriptStore) -> nz.model.Asset fails { nz.model.Error }
-    /// The edits that put `asset`, made by `keep`, on the timeline of `project`; `media` is the project with full paths.
-    fn plan(
-        project: nz.model.Project, media: nz.model.Project, asset: nz.model.Asset, place: Place, captions: bool,
-        transcripts: nz.session.transcripts.TranscriptStore, cache: str, cancel: std.sync.Atomic<bool>,
-    ) -> Vec<nz.model.edit.EditCmd> fails { nz.model.Error }
-    /// The clip that plays `asset`.
-    fn clip_of(project: nz.model.Project, asset: nz.model.Asset) -> Option<nz.model.Clip>
-}
-
-/// For nz.mcp.own_voices.
-pub shareable service OwnVoices {
-    /// Those there are, the oldest first.
-    fn all() -> Vec<nz.vision.speak.Voice>
-    /// Keeps a voice made in the app as `id`, and answers it.
-    fn keep(id: str, name: str, made: nz.vision.speak.Made) -> nz.vision.speak.Voice fails { nz.model.Error }
-    /// Deletes the voice and what it said that is still in the folder `cache`.
-    fn remove(id: str, cache: str) fails { nz.model.Error }
 }
 
 /// For nz.mcp.templates. Templates kept in the data folder and those Nuzky brings.

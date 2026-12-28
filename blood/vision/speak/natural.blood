@@ -24,7 +24,7 @@ priv const PAUSES: [(f64, f64); 3] = [(0.75, 0.5), (0.5, 0.3), (0.35, 0.15)]
 priv const QUIET: f32 = 0.06
 
 /// Why the natural voices, or a person's `own`, do not run on this computer; nothing is downloaded for them then.
-fn unavailable(own: bool) -> Option<str> needs { nz.vision.Host } {
+fn unavailable(own: bool) -> Option<str> needs { nz.vision.speak.Asking } {
     let (what, needs, least): (str, u64, u64) = if own { ("A voice of your own", OWN_NEEDS, 8) } else { ("The natural voices", NATURAL_NEEDS, 16) }
     let s = if own { "s" } else { "" }
     if !(std.os.target() is .MacOs) || !(std.os.host_cpu() is .Aarch64) { return .Some("$what run$s only on a Mac with Apple silicon so far.") }
@@ -41,7 +41,7 @@ fn unavailable(own: bool) -> Option<str> needs { nz.vision.Host } {
 }
 
 /// nuzky-speaker: the installed app's own copy, and for a development build the one scripts/build-speaker.mjs keeps.
-priv fn program() -> str needs { nz.vision.Host } fails { nz.engine.Error } {
+priv fn program() -> str needs { nz.vision.speak.Asking } fails { nz.engine.Error } {
     if nz.sys.Vars.var("NUZKY_SPEAKER") is .Some(path) { return path.clone() }
     let folder = nz.engine.files.parent(nz.vision.runtime.program()?)
     let places: Vec<str> = [nz.engine.files.join(folder, "../Frameworks/nuzky-speaker")]

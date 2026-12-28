@@ -46,14 +46,19 @@ struct Remembered {
     updating: Option<nz.mcp.youtube.Updating> = .None
     /// Pictures still being drawn that nobody waits for any more.
     drawings: nz.mcp.web_image.Drawings
+    /// What the video map learned while it looked at files.
+    map: nz.mcp.video_map.Notes = nz.mcp.video_map.Notes {}
+    /// Held while a look at the project's files is started.
+    starting: std.sync.Shared<std.sync.Mutex<bool>>
 }
 
 priv fn Remembered.new(move ytdlp: std.sync.Shared<std.sync.Mutex<nz.mcp.youtube.Runs>>) -> Remembered {
-    Remembered { ytdlp: move ytdlp, drawings: nz.mcp.web_image.Drawings.new() }
+    Remembered { ytdlp: move ytdlp, drawings: nz.mcp.web_image.Drawings.new(), starting: std.sync.Shared.new_mutex(false) }
 }
 
 priv fn Remembered.end(move r: Remembered) {
-    let Remembered { stickers, ytdlp, updating, drawings, ask_for_model, ask_for_models, .. } = move r
+    let Remembered { stickers, ytdlp, updating, drawings, ask_for_model, ask_for_models, starting, .. } = move r
+    std.sync.Shared.release_mutex(move starting)
     if move ask_for_model is .Some(ask) { std.sync.Sink.release(move ask) }
     if move ask_for_models is .Some(ask) { std.sync.Sink.release(move ask) }
     if move stickers is .Some(catalog) { std.sync.Shared.release(move catalog) }

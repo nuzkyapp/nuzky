@@ -1,0 +1,304 @@
+namespace nz.mcp.video_map
+
+/// The longest map, so it stays a fraction of the transcript it comes with.
+priv const MAX_CHARS: u64 = 5_000
+/// Titles, graphics and emoji named with their place.
+priv const MAX_THINGS: u64 = 16
+
+priv const LEGEND: str = "Seconds of the timeline; places are left,top,width,height in % of the frame. free: nothing but background there and inside the Reels safe area. A letter is one view, with every time it shows. Times, places and faults are measured, words on what is shown are a small model's guess, and writing may be misread: check a quote on the picture."
+
+fn seconds(us: i64) -> str {
+    let tenths = std.f64.round(us.to_f64() / 100_000.0).to_i64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+fn span(a: i64, b: i64) -> str { "${seconds(a)}-${seconds(b)}" }
+
+priv fn letter(n: u64) -> str {
+    let c = ""
+    c.push_byte('A' + (n % 26).to_u8())
+    if n < 26 { c } else { "$c${n / 26}" }
+}
+
+/// How loud each sentence of three words and more is said against the median one, in dB: its first and last word and the difference.
+priv struct Level { from: u64, to: u64, db: f64 }
+
+priv fn voice(project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache: str) -> Vec<Level> needs { nz.engine.audio.Caching } {
+    let .Ok(energy) = try nz.analysis.prepared_word_energy(project, derived.words, derived.sources, cache) else { return [] }
+    let levels: Vec<Level> = []
+    for s in sentences(derived.words) {
+        if s.to - s.from < 2 { continue }
+        let (sum, n): (f64, u64) = (0.0, 0)
+        for i in s.from..s.to + 1 {
+            sum += energy[i].sum
+            n += energy[i].samples
+        }
+        if n > 0 { levels.push(Level { from: s.from, to: s.to, db: 10.0 * std.f64.log10(std.f64.max(sum / n.to_f64(), 1e-12)) }) }
+    }
+    if levels.is_empty() { return levels }
+    let all = levels.map({ l => l.db })
+    all.sort()
+    let usual = all[(all.len() - 1) / 2]
+    for l in mut levels { l.db -= usual }
+    levels
+}
+
+/// Whole sentences, by . ! ? and long pauses, unlike get_transcript's, which end at commas too.
+priv fn sentences(words: Vec<nz.model.speech.TimelineWord>) -> Vec<nz.analysis.Between> {
+    let (out, from): (Vec<nz.analysis.Between>, Option<u64>) = ([], .None)
+    for s in nz.mcp.transcript.sentences(words) {
+        let first = from ?? s.from
+        let gap = s.to + 1 >= words.len() || words[s.to + 1].start_us - words[s.to].end_us >= 600_000
+        let said = nz.engine.owned(nz.unicode.trim(words[s.to].text))
+        if gap || said.ends_with(".") || said.ends_with("!") || said.ends_with("?") || said.ends_with("…") {
+            out.push(nz.analysis.Between { from: first, to: s.to })
+            from = .None
+        } else { from = .Some(first) }
+    }
+    out
+}
+
+/// The map of `range` of the timeline as text, or none when the project has no picture.
+fn text(whole: nz.model.Project, derived: nz.mcp.transcript.Derived, cache: str, models: str, range: Option<(i64, i64)>, working: bool) -> Option<str>
+    needs { nz.mcp.Host } {
+    if !whole.assets.any({ a => shows_picture(a) }) { return .None }
+    let project = nz.engine.matte.without_backgrounds(whole)
+    let (known, eyes, duration) = (Known.read(project, cache), nz.vision.looks.Eyes.installed(models), project.duration_us())
+    let (from, to) = if range is .Some((a, b)) { (std.num.max(a, 0), std.num.min(b, duration)) } else { (0i64, duration) }
+    let (lines, face, looked, shown): (Vec<str>, Option<[f32; 4]>, u64, u64) = ([], .None, 0, 0)
+    if from < to {
+        // A part is told from the same looks as the whole, which are the ones taken and put in words.
+        let samples = samples(project, 0, duration)
+        for s in samples {
+            if s.t < from || s.t >= to || s.picture() is .None { continue }
+            shown += 1
+            if seen(known, s) is .Some(_) { looked += 1 }
+        }
+        face = speaker_face(known, samples)
+        lines.append_move(timeline_lines(project, derived, cache, known, samples, from, to))
+    }
+    if range is .None { for i in unused(project) { lines.push(unused_line(project, i, known, face)) } }
+    let (kept, length): (Vec<str>, u64) = ([], 0)
+    for line in lines {
+        let end = line.len()
+        while end > 0 && (line.byte(end - 1) == ':' || line.byte(end - 1) == ' ') { end -= 1 }
+        let own = nz.engine.owned(line[0..end])
+        length += std.text.char_count(own) + 1
+        if length <= MAX_CHARS { kept.push(own) }
+    }
+    if kept.len() < lines.len() { kept.push("${lines.len() - kept.len()} more lines: ask with range_us") }
+    let missing: Vec<str> = []
+    if looked < shown { missing.push("${shown - looked} of $shown moments not seen") }
+    let gone: Vec<str> = []
+    for a in project.assets { if gone.len() < 3 && shows_picture(a) && is_unreadable(a) { gone.push(a.name.clone()) } }
+    if !gone.is_empty() { missing.push("cannot read ${std.text.join(gone, ", ")}") }
+    if working { missing.push("Nuzky is still looking, so a later get_transcript says more") }
+    if !eyes.faces || !eyes.person { missing.push("no face and person models, so faces and free places are not known") }
+    if !eyes.words { missing.push("no scene model or memory for it, so what is shown is not in words") }
+    if !missing.is_empty() { kept.push("missing: ${std.text.join(missing, "; ")}") }
+    if kept.is_empty() { .None } else { .Some("$LEGEND\n${std.text.join(kept, "\n")}") }
+}
+
+/// The part of a timeline that is told, with what is known of it.
+priv struct Told { project: nz.model.Project, known: Known, samples: Vec<Sample>, shots: Shots, from: i64, to: i64 }
+
+/// What was said of the view `setup`.
+priv fn Told.said(t: Told, setup: u64) -> Option<view nz.vision.looks.Said> from { t } {
+    let (asset, at) = t.shots.setups[setup].shown_at?
+    t.known.said(asset, at)
+}
+
+/// The moments of the view put in words.
+priv fn Told.moments(t: Told, setup: u64) -> Vec<(u64, i64)> {
+    let all: Vec<(u64, i64)> = []
+    if t.shots.setups[setup].shown_at is .Some(at) { all.push(at) }
+    for c in t.shots.changes { if c.setup == setup { all.push((c.asset, c.source_us)) } }
+    all
+}
+
+priv fn Told.is_inside(t: Told, at_us: i64) -> bool { t.from <= at_us && at_us < t.to }
+
+/// The lines on the part from `from` to `to` of the timeline, whose `samples` are the whole of it.
+fn timeline_lines(
+    project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache: str, known: Known, samples: Vec<Sample>, from: i64, to: i64,
+) -> Vec<str> needs { nz.engine.audio.Caching, nz.vision.covered.Placing } {
+    let told = Told { project: project.clone(), known: known.clone(), samples: samples.clone(), shots: Shots.find(project, known, samples), from, to }
+    let face = speaker_face(known, samples)
+    let rows = rows(told.shots.spans(samples, cuts(project), 0, project.duration_us()))
+    let (out, names, read): (Vec<str>, Vec<(u64, str)>, Set<str>) = ([], [], Set.new<str>())
+    for row in rows {
+        let name = letter(names.len())
+        if !row.quick { names.push((row.setups[0], name.clone())) }
+        let times: Vec<str> = []
+        for (a, b) in row.spans {
+            let (start, end) = (std.num.max(a, from), std.num.min(b, to))
+            if start < end { times.push(span(start, end)) }
+        }
+        if !times.is_empty() { out.push(told.row(row, name, times, face, mut read)) }
+    }
+    let here: Vec<u64> = [i for i in 0..samples.len() if told.is_inside(samples[i].t)]
+    if hidden(samples, here, from, to) is .Some(line) { out.push(line.clone()) }
+    let moments = told.changes(names, mut read)
+    for (setup, name) in names {
+        for (a, b, place) in reaches(project, known, samples, told.shots.setups[setup]) {
+            moments.push((a, "${if a == b { seconds(a) } else { span(a, b) }} $name a hand reaches to ${place.0},${place.1}"))
+        }
+    }
+    for (a, b) in smiles(known, samples, told.shots.of) { moments.push((a, "${span(a, b)} smiles or laughs")) }
+    told.things(mut moments)
+    moments.retain({ m => told.is_inside(m.0) })
+    told.loud(derived, cache, mut moments)
+    moments.sort_by_key({ m => m.0 })
+    for m in moments { out.push(m.1.clone()) }
+    out
+}
+
+/// Where clips of pictures begin and end.
+priv fn cuts(project: nz.model.Project) -> Vec<i64> {
+    let all: Vec<i64> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) || track.hidden { continue }
+        for c in track.clips {
+            all.push(c.start_us)
+            all.push(c.end_us())
+        }
+    }
+    all.sort()
+    all
+}
+
+/// The line of a view, or of quick shots after each other, shown at `times`.
+priv fn Told.row(t: Told, row: Row, name: str, times: Vec<str>, face: Option<[f32; 4]>, mut read: Set<str>) -> str {
+    let (all, told): (Vec<u64>, Vec<(u64, i64)>) = ([], [])
+    for s in row.setups {
+        for i in t.shots.setups[s].samples { all.push(i) }
+        told.append_move(t.moments(s))
+    }
+    let here = all.filter({ i => t.is_inside(t.samples[i].t) })
+    // A part shorter than the time between two looks.
+    let of = if here.is_empty() { all } else { here }
+    let parts: Vec<str> = []
+    if faces(t.project, t.known, t.samples, of) is .Some(said) { parts.push(said.clone()) }
+    let (looks, still, measured): (Vec<view nz.vision.looks.Look>, bool, bool) = ([], false, false)
+    for i in of {
+        if t.samples[i].picture() is .Some(layer) && t.project.assets[layer.asset].kind is .Image { still = true }
+        if seen(t.known, t.samples[i]) is .Some(look) {
+            let own: view nz.vision.looks.Look = look
+            looks.push(own)
+            if look.faces is .Some(_) && look.person is .Some(_) { measured = true }
+        }
+    }
+    if !still { for fault in faults(looks) { parts.push(fault.clone()) } }
+    if measured {
+        let free = places(free_places(t.project, t.known, t.samples, of, told, false))
+        let over = if free.is_empty() { places(free_places(t.project, t.known, t.samples, of, told, true)) } else { "" }
+        parts.push(if !free.is_empty() { "free $free" } else if over.is_empty() { "nothing free" } else { "free only over the body $over" })
+    }
+    if row.quick {
+        let (texts, shown): (Vec<nz.vision.frame.Spot>, Vec<str>) = ([], [])
+        for s in row.shown() {
+            if t.said(s) is .Some(said) {
+                for line in said.texts { texts.push(line.clone()) }
+                shown.push(gist(said.about, 45))
+            }
+        }
+        if reads(texts, [], mut read) is .Some(said) { parts.push(said.clone()) }
+        shown.dedup()
+        if !shown.is_empty() { parts.push(std.text.join(shown, " / ")) }
+        return "${times[0]} ${row.setups.len()} quick shots: ${std.text.join(parts, "; ")}"
+    }
+    if t.said(row.setups[0]) is .Some(said) {
+        if reads(said.texts, [], mut read) is .Some(line) { parts.push(line.clone()) }
+        if cut_off(t.project, t.samples[of[of.len() / 2]], t.known, told) is .Some(line) { parts.push(line.clone()) }
+        if t.samples[of[0]].picture() is .Some(layer) && t.project.assets[layer.asset].kind is .Image {
+            if writing_placed(t.project.canvas, t.project.assets[layer.asset], said.texts, face) is .Some(line) { parts.push(line.clone()) }
+        }
+        if holds(t.project, t.samples[of[0]], said) is .Some(line) { parts.push(line.clone()) }
+        parts.push(gist(said.about, 80))
+    }
+    let when = if times.len() <= 8 { std.text.join(times, " ") } else { "${std.text.join([times[i].clone() for i in 0..7u64], " ")} and ${times.len() - 7} more" }
+    "$name $when: ${std.text.join(parts, "; ")}"
+}
+
+priv fn places(all: Vec<[i64; 4]>) -> str { std.text.join(all.map({ r => "${r[0]},${r[1]},${r[2]},${r[3]}" }), " or ") }
+
+/// When something comes into a view, leaves it or changes in it.
+priv fn Told.changes(t: Told, names: Vec<(u64, str)>, mut read: Set<str>) -> Vec<(i64, str)> {
+    let moments: Vec<(i64, str)> = []
+    for change in t.shots.changes {
+        let .Some(n) = names.find_index({ n => n.0 == change.setup }) else { continue }
+        let (at_us, parts): (i64, Vec<str>) = (t.samples[change.sample].t, [])
+        if t.known.said(change.asset, change.source_us) is .Some(now) {
+            let (texts, about): (Vec<nz.vision.frame.Spot>, str) = if t.said(change.setup) is .Some(before) { (before.texts.clone(), before.about.clone()) } else { ([], "") }
+            if reads(now.texts, texts, mut read) is .Some(line) { parts.push(line.clone()) }
+            if new_in(now.about, about, 90) is .Some(line) { parts.push(line.clone()) }
+        }
+        // A view that changes as a whole says nothing until it is in words.
+        if parts.is_empty() && change.place is .None { continue }
+        let place = if change.place is .Some((x, y)) { "changes around $x,$y" } else { "whole view changes" }
+        let said: Vec<str> = ["${seconds(at_us)} ${names[n].1} $place"]
+        said.append_move(parts)
+        moments.push((at_us, std.text.join(said, "; ")))
+    }
+    moments
+}
+
+/// Where titles, graphics and emoji lie.
+priv fn Told.things(t: Told, mut moments: Vec<(i64, str)>) needs { nz.vision.covered.Placing } {
+    let text = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move text)
+    let named: u64 = 0
+    for (thing, b) in nz.vision.covered.Overlays.of(t.project, mut text).placed(mut text) {
+        let .Some(clip) = t.project.clip(thing.clip) else { continue }
+        if clip.start_us >= t.to || t.from >= clip.end_us() || named == MAX_THINGS { continue }
+        named += 1
+        let (a, size) = (percent(t.project, b.x, b.y), percent(t.project, b.w, b.h))
+        let what = "${thing.kind} \"${gist(thing.label, 30)}\""
+        moments.push((std.num.max(clip.start_us, t.from), "${span(clip.start_us, clip.end_us())} $what lies at ${a.0},${a.1},${size.0},${size.1}"))
+    }
+}
+
+/// The sentences said loudest and quietest.
+priv fn Told.loud(t: Told, derived: nz.mcp.transcript.Derived, cache: str, mut moments: Vec<(i64, str)>) needs { nz.engine.audio.Caching } {
+    let voice = voice(t.project, derived, cache)
+    voice.retain({ l => derived.words[l.to].end_us > t.from && derived.words[l.from].start_us < t.to })
+    voice.sort_by({ (a: Level, b: Level) -> std.Ordering => b.db.cmp(a.db) })
+    let n = voice.len()
+    if n == 0 { return }
+    // The loudest one is named even when it stands out little, as an agent would measure it otherwise.
+    for i in 0..std.num.min(n, 3) { if i == 0 && voice[i].db > 0.0 || voice[i].db >= 2.5 { moments.push(level(derived, voice[i], voice[0].db)) } }
+    for i in 0..std.num.min(n, 2) { if voice[n - 1 - i].db <= -5.0 { moments.push(level(derived, voice[n - 1 - i], voice[0].db)) } }
+}
+
+priv fn level(derived: nz.mcp.transcript.Derived, l: Level, loudest: f64) -> (i64, str) {
+    let (a, b) = (derived.words[l.from].start_us, derived.words[l.to].end_us)
+    let how = if l.db == loudest { "the loudest sentence" } else if l.db > 0.0 { "louder" } else { "quieter" }
+    let said = std.text.fmt_f64_fixed_ties_even(l.db, 0)
+    (a, "${span(a, b)} words ${l.from}-${l.to} $how, ${if said.starts_with("-") { "" } else { "+" }}$said dB")
+}
+
+priv fn unused_line(project: nz.model.Project, place: u64, known: Known, face: Option<[f32; 4]>) -> str {
+    let (asset, still) = (project.assets[place].clone(), project.assets[place].kind is .Image)
+    let (looks, with_face): (Vec<view nz.vision.looks.Look>, u64) = ([], 0)
+    for t in unused_times(asset) {
+        if known.look(place, t) is .Some(look) {
+            let own: view nz.vision.looks.Look = look
+            looks.push(own)
+            if look.faces is .Some(faces) && !faces.is_empty() { with_face += 1 }
+        }
+    }
+    let parts: Vec<str> = [if still { "picture ${asset.width}x${asset.height}" } else { "${seconds(asset.duration_us)} s" }]
+    if looks.is_empty() { parts.push("not seen") }
+    if with_face * 2 > looks.len() { parts.push("face") }
+    if !still { for fault in faults(looks) { parts.push(fault.clone()) } }
+    if known.middle(asset, place) is .Some(t) && known.said(place, t) is .Some(said) {
+        if around(said.texts) is .Some(b) { parts.push("writing over ${of_hundred(b.x)},${of_hundred(b.y)},${of_hundred(b.w)},${of_hundred(b.h)} of it") }
+        let read = Set.new<str>()
+        if reads(said.texts, [], mut read) is .Some(line) { parts.push(line.clone()) }
+        if still && writing_placed(project.canvas, asset, said.texts, face) is .Some(line) { parts.push(line.clone()) }
+        parts.push(gist(said.about, 80))
+    }
+    "unused ${asset.name} (${asset.id}): ${std.text.join(parts, "; ")}"
+}
+
+priv fn of_hundred(v: f32) -> i64 { std.f32.round(v * 100.0).to_i64() }

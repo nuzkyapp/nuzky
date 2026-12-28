@@ -73,6 +73,7 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.State, state: nz.session.SessionSt
         nz.mcp.json.set(mut value, "untranscribed", nz.mcp.json.texts(nz.mcp.transcript.to_transcribe(project, b.host.transcripts)))
         let exporting = b.host.jobs.running_of(b.client.id, "export")
         if !exporting.is_empty() { nz.mcp.json.set(mut value, "exporting", nz.mcp.json.texts(exporting)) }
+        let _ = nz.mcp.video_map.start(b, project, state)
     }
     value
 }

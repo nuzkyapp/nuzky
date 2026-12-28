@@ -1,0 +1,483 @@
+namespace nz.mcp.video_map
+
+/// Mean difference of two looks' cells, in colour steps, under which they show the same setup.
+priv const SAME_SETUP: f32 = 15.0
+/// A cell this far from how it looked before shows something else.
+priv const CHANGED: i16 = 20
+/// Looks before and after a moment that say what changed there.
+priv const AROUND: u64 = 4
+/// Changes named, one per this much time at most.
+priv const CHANGE_EVERY_US: i64 = 8_000_000
+priv const MAX_CHANGES: u64 = 24
+/// The most a picture drifts that a hand or a tripod holds still.
+priv const CALM: u8 = 8
+/// Shots shorter than this, three or more in a row, share one line.
+priv const QUICK_US: i64 = 2_000_000
+const GRID: u64 = nz.vision.looks.GRID
+const CELLS_IN_GRID: u64 = GRID * GRID
+
+/// A media layer of the picture at one moment: its file by its place among the project's, the time of it that is looked at, and where
+/// on the canvas its whole picture lies and the part a crop leaves, by their corners in canvas pixels.
+struct Layer { asset: u64, main: bool, source_us: i64, whole: [[f32; 2]; 4], shown: [[f32; 2]; 4] }
+
+struct Sample {
+    t: i64
+    /// Bottom to top.
+    layers: Vec<Layer>
+    /// What is put over the picture, such as captions, titles, graphics and emoji, in canvas pixels.
+    over: Vec<nz.vision.frame.Box>
+}
+
+/// The layer a viewer takes for the picture: the topmost of those that cover at least half of what the largest does.
+fn Sample.picture(s: Sample) -> Option<view Layer> from { s } {
+    let largest: f32 = 0.0
+    for l in s.layers { largest = std.f32.max(largest, area(l.shown)) }
+    let i = s.layers.len()
+    while i > 0 {
+        i -= 1
+        if area(s.layers[i].shown) >= largest * 0.6 { return .Some(s.layers[i]) }
+    }
+    .None
+}
+
+fn area(q: [[f32; 2]; 4]) -> f32 {
+    ((q[1][0] - q[0][0]) * (q[3][1] - q[0][1]) - (q[1][1] - q[0][1]) * (q[3][0] - q[0][0])).abs()
+}
+
+/// The point of a parallelogram at fractions of its width and height.
+fn at(q: [[f32; 2]; 4], u: f32, v: f32) -> [f32; 2] {
+    [q[0][0] + u * (q[1][0] - q[0][0]) + v * (q[3][0] - q[0][0]), q[0][1] + u * (q[1][1] - q[0][1]) + v * (q[3][1] - q[0][1])]
+}
+
+/// Which fractions of its width and height `p` lies at.
+fn within(q: [[f32; 2]; 4], p: [f32; 2]) -> Option<(f32, f32)> {
+    let (ax, ay, bx, by) = (q[1][0] - q[0][0], q[1][1] - q[0][1], q[3][0] - q[0][0], q[3][1] - q[0][1])
+    let d = ax * by - ay * bx
+    if d.abs() < 1e-3 { return .None }
+    let (x, y) = (p[0] - q[0][0], p[1] - q[0][1])
+    let (u, v) = ((x * by - y * bx) / d, (ax * y - ay * x) / d)
+    if u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0 { .Some((u, v)) } else { .None }
+}
+
+fn percent(project: nz.model.Project, x: f32, y: f32) -> (i64, i64) {
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    (std.f32.round(x / w * 100.0).to_i64(), std.f32.round(y / h * 100.0).to_i64())
+}
+
+/// The middle of values, the lower one of two; zero of none.
+fn median(move values: Vec<f32>) -> f32 {
+    if values.is_empty() { return 0.0 }
+    values.sort()
+    values[(values.len() - 1) / 2]
+}
+
+/// The middle of the first `n` of a few small numbers, the lower one of two; zero of none.
+priv fn middle_of(mut v: [i16; 4], n: u64) -> i16 {
+    for i in 1..std.num.max(n, 1) {
+        let k = i
+        while k > 0 && v[k - 1] > v[k] {
+            let held = v[k]
+            v[k] = v[k - 1]
+            v[k - 1] = held
+            k -= 1
+        }
+    }
+    if n == 0 { 0 } else { v[(n - 1) / 2] }
+}
+
+fn difference(a: Vec<u8>, b: Vec<u8>) -> f32 {
+    let (n, sum): (u64, f32) = (std.num.min(a.len(), b.len()), 0.0)
+    let (x, y) = (a.view_of(), b.view_of())
+    for i in 0..n { sum += if x[i] > y[i] { (x[i] - y[i]).to_f32() } else { (y[i] - x[i]).to_f32() } }
+    sum / std.num.max(a.len(), 1).to_f32()
+}
+
+/// Share of the picture whose colours are others.
+fn recoloured(a: Vec<u16>, b: Vec<u16>) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..std.num.min(a.len(), b.len()) { sum += if a[i] > b[i] { (a[i] - b[i]).to_f32() } else { (b[i] - a[i]).to_f32() } }
+    sum / 2000.0
+}
+
+/// Whether one description does for both looks: a person who talks on in one framing changes the colours of the picture by up to a
+/// twentieth or so, a graphic that comes over it by more.
+fn looks_the_same(a: nz.vision.looks.Look, b: nz.vision.looks.Look) -> bool { recoloured(a.tints, b.tints) < 0.06 && difference(a.cells, b.cells) < 25.0 }
+
+/// Whether another shot starts between looks `a` and `b`, half a second apart, the first after one that drifted by `before`. Moving a
+/// camera changes the cells but hardly the colours, and a held picture changes neither unless it is cut.
+priv fn cut_between(before: u8, a: nz.vision.looks.Look, b: nz.vision.looks.Look) -> bool {
+    let (cells, colours) = (difference(a.cells, b.cells), recoloured(a.tints, b.tints))
+    // A look just before the cut measures its drift across it, so one after a calm look counts as calm.
+    let calm = b.drift <= CALM && std.num.min(a.drift, before) <= CALM
+    colours >= 0.4 || colours >= 0.2 && cells >= 45.0 || cells >= 25.0 && calm
+}
+
+/// Whether two pictures lie at about the same place of a canvas `width` pixels wide and are about as large.
+priv fn framed_alike(width: f32, a: [[f32; 2]; 4], b: [[f32; 2]; 4]) -> bool {
+    let (from, to) = (at(a, 0.5, 0.5), at(b, 0.5, 0.5))
+    let size = std.f32.sqrt(area(b) / std.f32.max(area(a), 1.0))
+    size >= 0.8 && size < 1.25 && away(from, to) < width * 0.15
+}
+
+fn away(a: [f32; 2], b: [f32; 2]) -> f32 { std.f32.sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])) }
+
+/// What is known of the project's files, by their places.
+struct Known { files: Vec<nz.vision.looks.Looks> }
+
+fn Known.read(project: nz.model.Project, cache: str) -> Known needs { std.sys.Fs } {
+    let files: Vec<nz.vision.looks.Looks> = []
+    for a in project.assets { files.push(if shows_picture(a) { nz.vision.looks.read(cache, a) } else { nz.vision.looks.Looks {} }) }
+    Known { files }
+}
+
+fn Known.look(k: Known, asset: u64, t: i64) -> Option<view nz.vision.looks.Look> from { k } { k.files[asset].looks.get_view(t) }
+
+/// Whether the file shows about the same at both times, as far as both are known.
+fn Known.look_alike(k: Known, asset: u64, a: i64, b: i64) -> bool {
+    let .Some(one) = k.look(asset, a) else { return false }
+    let .Some(other) = k.look(asset, b) else { return false }
+    looks_the_same(one, other)
+}
+
+/// The time of the file whose words do for `t`: that time, or the nearest in colour of those that look the same.
+priv fn Known.said_at(k: Known, asset: u64, t: i64) -> Option<i64> {
+    let of = k.files[asset]
+    if of.said.contains(t) { return .Some(t) }
+    let look = of.looks.get_view(t)?
+    let best: Option<(f32, i64)> = .None
+    of.said.for_each({ other, _ =>
+        if of.looks.get_view(other) is .Some(seen) && looks_the_same(look, seen) {
+            let apart = recoloured(look.tints, seen.tints)
+            if best is .Some(b) && b.0 <= apart {} else { best = .Some((apart, other)) }
+        }
+    })
+    .Some(best?.1)
+}
+
+/// What was said of the file at `t`, or of a moment of it that looks the same.
+fn Known.said(k: Known, asset: u64, t: i64) -> Option<view nz.vision.looks.Said> from { k } {
+    let at = k.said_at(asset, t)?
+    k.files[asset].said.get_view(at)
+}
+
+/// What was said about the picture of `layer` nearest to its time in its view: `told` are the moments of that view put in words.
+fn Known.written(k: Known, layer: Layer, told: Vec<(u64, i64)>) -> Option<view nz.vision.looks.Said> from { k } {
+    let best: Option<(i64, i64)> = .None
+    for (asset, t) in told {
+        if asset != layer.asset || k.said_at(asset, t) is .None { continue }
+        let far = std.i64.abs(t - layer.source_us)
+        if best is .Some(b) && b.0 <= far { continue }
+        best = .Some((far, t))
+    }
+    k.said(layer.asset, best?.1)
+}
+
+/// The crispest look near the middle of a file.
+fn Known.middle(k: Known, asset: nz.model.Asset, place: u64) -> Option<i64> {
+    let times = unused_times(asset)
+    let from = times.len() / 3
+    let to = std.num.min(std.num.max(times.len() * 2 / 3, from + 1), times.len())
+    let best: Option<(f32, i64)> = .None
+    for i in from..to {
+        let .Some(look) = k.look(place, times[i]) else { continue }
+        if best is .Some(b) && b.0 > look.sharp { continue }
+        best = .Some((look.sharp, times[i]))
+    }
+    .Some(best?.1)
+}
+
+/// What shows at the moments from `start` to `end`.
+fn samples(project: nz.model.Project, start: i64, end: i64) -> Vec<Sample> needs { nz.vision.covered.Placing } {
+    let clips = Map.new<str, (u64, u64)>()
+    for t in 0..project.tracks.len() { for c in 0..project.tracks[t].clips.len() { clips.insert(project.tracks[t].clips[c].id.clone(), (t, c)) } }
+    let main = main_track(project) ?? project.tracks.len()
+    let places = Map.new<str, u64>()
+    for i in 0..project.assets.len() { places.insert(project.assets[i].id.clone(), i) }
+    let text = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move text)
+    let overlays = nz.vision.covered.Overlays.of(project, mut text)
+    let all: Vec<Sample> = []
+    for t in sample_times(project, start, end) {
+        let bounds = nz.engine.render.layer_bounds(project, t, mut text)
+        let (layers, over): (Vec<Layer>, Vec<nz.vision.frame.Box>) = ([], [])
+        for o in overlays.at(t, bounds) { for r in o.rects { over.push(r) } }
+        for b in bounds {
+            let (track, place) = clips.get_str(b.clip_id) ?? continue
+            let clip = project.tracks[track].clips[place]
+            let .Media(m) = clip.content else { continue }
+            let asset = places.get_str(m.asset_id) ?? continue
+            layers.push(Layer { asset, main: track == main, source_us: look_time(clip, project.assets[asset], t), whole: b.whole, shown: b.shown })
+        }
+        all.push(Sample { t, layers, over })
+    }
+    all
+}
+
+/// One way the picture looks: a camera's framing of a scene, which a cut video comes back to.
+struct Setup {
+    first: Vec<u8>
+    last: Vec<u8>
+    /// Where the picture lies on the canvas.
+    place: [[f32; 2]; 4]
+    /// The samples it was seen in.
+    samples: Vec<u64>
+    /// The file and time of the look that shows it best.
+    shown_at: Option<(u64, i64)>
+}
+
+/// Something that comes into a setup, leaves it or changes in it, and stays so for a while.
+struct Change {
+    sample: u64
+    setup: u64
+    /// Its middle on the canvas in per cent, none when most of the picture changes.
+    place: Option<(i64, i64)>
+    asset: u64
+    source_us: i64
+    strength: u64
+}
+
+struct Shots {
+    setups: Vec<Setup>
+    /// The setup of each sample, none when nothing is known of its picture.
+    of: Vec<Option<u64>>
+    changes: Vec<Change>
+}
+
+/// The setup the look belongs to that lies there, by how alike its cells are.
+priv fn setup_like(setups: Vec<Setup>, width: f32, layer: Layer, look: nz.vision.looks.Look) -> Option<u64> {
+    let best: Option<(f32, u64)> = .None
+    for s in 0..setups.len() {
+        if !framed_alike(width, setups[s].place, layer.whole) { continue }
+        let d = std.f32.min(difference(setups[s].first, look.cells), difference(setups[s].last, look.cells))
+        if d >= SAME_SETUP || best is .Some(b) && b.0 <= d { continue }
+        best = .Some((d, s))
+    }
+    .Some(best?.1)
+}
+
+/// The look of the picture a sample shows.
+fn seen(known: Known, sample: Sample) -> Option<view nz.vision.looks.Look> from { known } {
+    let layer = sample.picture()?
+    known.look(layer.asset, layer.source_us)
+}
+
+fn Shots.find(project: nz.model.Project, known: Known, samples: Vec<Sample>) -> Shots {
+    let width = std.num.max(project.canvas.width, 1).to_f32()
+    let (setups, of): (Vec<Setup>, Vec<Option<u64>>) = ([], [])
+    // The setup and the sample seen last.
+    let last: Option<(u64, u64)> = .None
+    let drifted: u8 = 255
+    for i in 0..samples.len() {
+        let shown = samples[i].picture()
+        let looked = seen(known, samples[i])
+        if shown is .Some(layer) && looked is .Some(look) {
+            let on: Option<u64> = .None
+            if last is .Some((setup, k)) && samples[k].picture() is .Some(before) && seen(known, samples[k]) is .Some(was) {
+                let near = std.i64.abs(layer.source_us - before.source_us) <= 4 * nz.vision.looks.EVERY_US
+                if before.asset == layer.asset && near && framed_alike(width, before.whole, layer.whole) && !cut_between(drifted, was, look) { on = .Some(setup) }
+            }
+            let setup = on ?? setup_like(setups, width, layer, look) ?? setups.len()
+            if setup == setups.len() { setups.push(Setup { first: look.cells.clone(), last: [], place: layer.whole, samples: [], shown_at: .None }) }
+            setups[setup].last = look.cells.clone()
+            setups[setup].samples.push(i)
+            of.push(.Some(setup))
+            drifted = if last is .Some((_, k)) && seen(known, samples[k]) is .Some(was) { was.drift } else { 255 }
+            last = .Some((setup, i))
+            continue
+        }
+        // Not seen yet, a moment of the same clip belongs to the view before it until it is; another file's faces and free places are
+        // never its own.
+        if last is .Some((_, k)) {
+            let stays = if shown is .Some(layer) && samples[k].picture() is .Some(before) { layer.asset == before.asset && framed_alike(width, before.whole, layer.whole) } else { false }
+            if !stays { last = .None }
+        }
+        of.push(if last is .Some((setup, _)) { .Some(setup) } else { .None })
+    }
+    let changes: Vec<Change> = []
+    for s in 0..setups.len() {
+        let begin = setups[s].samples.clone()
+        begin.truncate(2 * AROUND)
+        let best = steadiest(known, samples, begin)
+        if best is .Some(i) && samples[i].picture() is .Some(layer) { setups[s].shown_at = .Some((layer.asset, layer.source_us)) }
+        changes.append_move(changes_in(project, known, samples, s, setups[s].samples))
+    }
+    let length = if samples.is_empty() { 0i64 } else { samples[samples.len() - 1].t - samples[0].t }
+    changes.sort_by_key({ c => std.u64.MAX - c.strength })
+    changes.truncate(std.num.min((length / CHANGE_EVERY_US).to_u64() + 1, MAX_CHANGES))
+    changes.sort_by_key({ c => c.sample })
+    Shots { setups, of, changes }
+}
+
+/// Runs of samples of one setup, in time order. A cut among `cuts` between the two looks is where the picture changed.
+fn Shots.spans(shots: Shots, samples: Vec<Sample>, cuts: Vec<i64>, from: i64, to: i64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for i in 0..shots.of.len() {
+        let n = out.len()
+        if n > 0 && out[n - 1].setup == shots.of[i] { continue }
+        let start = if i == 0 { from } else {
+            let (a, b) = (samples[i - 1].t, samples[i].t)
+            cuts.find({ c => a < c && c <= b }) ?? (a + b) / 2
+        }
+        if n > 0 { out[n - 1].end = start }
+        out.push(Span { start, end: to, setup: shots.of[i] })
+    }
+    out
+}
+
+@derive(Copy, Eq, Show) struct Span { start: i64, end: i64, setup: Option<u64> }
+
+/// The look a still would be taken from: the crispest of the calmer half of the samples `among`.
+priv fn steadiest(known: Known, samples: Vec<Sample>, move among: Vec<u64>) -> Option<u64> {
+    among.sort_by_key({ i => if seen(known, samples[i]) is .Some(l) { l.drift.to_u64() } else { 256u64 } })
+    among.truncate((among.len() + 1) / 2)
+    let best: Option<(f32, u64)> = .None
+    for i in among {
+        let .Some(look) = seen(known, samples[i]) else { continue }
+        if best is .Some(b) && b.0 > look.sharp { continue }
+        best = .Some((look.sharp, i))
+    }
+    .Some(best?.1)
+}
+
+/// How a cell usually is in a few looks and how far it strays from that.
+priv fn usual(looks: [view nz.vision.looks.Look], cell: u64) -> (i16, i16) {
+    let (all, n): ([i16; 4], u64) = ([0, 0, 0, 0], std.num.min(looks.len, 4))
+    for i in 0..n { all[i] = looks[i].cells[cell].to_i16() }
+    let sorted = all
+    let middle = middle_of(mut sorted, n)
+    for i in 0..n { all[i] = std.num.max(all[i] - middle, middle - all[i]) }
+    (middle, middle_of(mut all, n))
+}
+
+priv fn mostly_person(looks: [view nz.vision.looks.Look], cell: u64) -> bool {
+    let n: u64 = 0
+    for i in 0..looks.len { if looks[i].person_at(cell % GRID, cell / GRID) { n += 1 } }
+    n * 2 > looks.len
+}
+
+/// What changed from `before` to `after`: the cells of still things and those of others, and whether the camera is calm.
+priv struct Steps { placed: Vec<u64>, other: Vec<u64>, calm: bool }
+
+priv fn steps_between(before: [view nz.vision.looks.Look], after: [view nz.vision.looks.Look]) -> Steps {
+    let (steps, noise): ([i16; 768], [i16; 768]) = ([0; 768], [0; 768])
+    for k in 0..768u64 {
+        let (a, b) = (usual(before, k), usual(after, k))
+        steps[k] = b.0 - a.0
+        noise[k] = std.num.max(a.1, b.1)
+    }
+    // The whole picture getting lighter, darker or warmer is no change of what it shows.
+    let shift: [i16; 3] = [0, 0, 0]
+    for k in 0..3u64 {
+        let all: Vec<i16> = [steps[c * 3 + k] for c in 0..CELLS_IN_GRID]
+        all.sort()
+        shift[k] = all[(all.len() - 1) / 2]
+    }
+    let (placed, other): (Vec<u64>, Vec<u64>) = ([], [])
+    for c in 0..CELLS_IN_GRID {
+        let (still, moved) = (false, false)
+        for k in 0..3u64 {
+            let step = std.num.max(steps[c * 3 + k] - shift[k], shift[k] - steps[c * 3 + k])
+            if step > CHANGED && noise[c * 3 + k] <= 1 { still = true }
+            if step > CHANGED && step > 3 * noise[c * 3 + k] { moved = true }
+        }
+        if still { placed.push(c) } else if moved && !mostly_person(before, c) && !mostly_person(after, c) { other.push(c) }
+    }
+    let drifts: Vec<u8> = []
+    for i in 0..before.len { drifts.push(before[i].drift) }
+    for i in 0..after.len { drifts.push(after[i].drift) }
+    drifts.sort()
+    Steps { placed, other, calm: !drifts.is_empty() && drifts[(drifts.len() - 1) / 2] <= 1 }
+}
+
+/// How much nearer a cell of the look is to how it is after than to how it was before, in colour steps.
+priv fn nearer(look: nz.vision.looks.Look, before: [view nz.vision.looks.Look], after: [view nz.vision.looks.Look], c: u64) -> i16 {
+    let sum: i16 = 0
+    for k in 0..3u64 {
+        let (is, was, will) = (look.cells[c * 3 + k].to_i16(), usual(before, c * 3 + k).0, usual(after, c * 3 + k).0)
+        sum += std.num.max(is - was, was - is) - std.num.max(is - will, will - is)
+    }
+    sum
+}
+
+/// Where a setup looks otherwise from then on: something put down, picked up or shown over it. What was still before and is still after
+/// says so best, as people and cameras are never quite still. `among` are the samples of the setup.
+priv fn changes_in(project: nz.model.Project, known: Known, samples: Vec<Sample>, setup: u64, among: Vec<u64>) -> Vec<Change> {
+    let looks: Vec<view nz.vision.looks.Look> = []
+    for i in among { if seen(known, samples[i]) is .Some(look) { let own: view nz.vision.looks.Look = look; looks.push(own) } }
+    let found: Vec<Change> = []
+    if looks.len() != among.len() { return found }
+    let all = looks.view_of()
+    for i in 2..std.num.max(all.len, 1) - 1 {
+        let (from, to) = (if i < AROUND { 0u64 } else { i - AROUND }, std.num.min(i + AROUND, all.len))
+        let (before, after) = (all[from..i], all[i..to])
+        let steps = steps_between(before, after)
+        let (placed, other) = (steps.placed.len(), steps.other.len())
+        if placed < 3 || !steps.calm && placed + other < 5 { continue }
+        let .Some(best) = steadiest(known, samples, [among[k] for k in i..to]) else { continue }
+        let .Some(shown) = samples[best].picture() else { continue }
+        // Medians change a look early or late alike; the change is where most cells step.
+        let here: u64 = 0
+        let (x, y): (f32, f32) = (0.0, 0.0)
+        for c in steps.placed {
+            if nearer(all[i - 1], before, after, c) < 0 && nearer(all[i], before, after, c) > 0 { here += 1 }
+            x += ((c % GRID).to_f32() + 0.5) / GRID.to_f32() / placed.to_f32()
+            y += ((c / GRID).to_f32() + 0.5) / GRID.to_f32() / placed.to_f32()
+        }
+        let .Some(layer) = samples[among[i]].picture() else { continue }
+        let place: Option<(i64, i64)> = if (placed + other) * 3 < CELLS_IN_GRID && steps.calm {
+            let p = at(layer.whole, x, y)
+            .Some(percent(project, p[0], p[1]))
+        } else { .None }
+        let change = Change { sample: among[i], setup, place, asset: shown.asset, source_us: shown.source_us, strength: 8 * placed + 2 * other + here }
+        let n = found.len()
+        if n > 0 && among[i] - found[n - 1].sample < AROUND {
+            if found[n - 1].strength < change.strength { found[n - 1] = change }
+        } else { found.push(change) }
+    }
+    found
+}
+
+/// A line of the map: a setup with the times it shows, or quick shots after each other.
+struct Row { spans: Vec<(i64, i64)>, setups: Vec<u64>, quick: bool }
+
+/// The setups put in words: of quick shots, up to four spread over them.
+fn Row.shown(r: Row) -> Vec<u64> {
+    let step = std.num.max((r.setups.len() + 3) / 4, 1)
+    [r.setups[i] for i in 0..r.setups.len() if i % step == 0]
+}
+
+fn Row.length(r: Row) -> i64 {
+    let sum: i64 = 0
+    for (a, b) in r.spans { sum += b - a }
+    sum
+}
+
+/// The lines for `spans`, in the order they first show.
+fn rows(spans: Vec<Span>) -> Vec<Row> {
+    // How long a setup shows at most at once.
+    let longest = Map.new<u64, i64>()
+    for s in spans { if s.setup is .Some(setup) { longest.insert(setup, std.num.max(longest.get(setup) ?? 0, s.end - s.start)) } }
+    let (out, i): (Vec<Row>, u64) = ([], 0)
+    while i < spans.len() {
+        let .Some(setup) = spans[i].setup else {
+            i += 1
+            continue
+        }
+        let end = i
+        while end < spans.len() && spans[end].setup is .Some(quick) && (longest.get(quick) ?? 0) < QUICK_US { end += 1 }
+        if end - i >= 3 {
+            let setups: Vec<u64> = []
+            for k in i..end { if spans[k].setup is .Some(s) { setups.push(s) } }
+            setups.dedup()
+            out.push(Row { spans: [(spans[i].start, spans[end - 1].end)], setups, quick: true })
+            i = end
+            continue
+        }
+        if !out.any({ row => !row.quick && row.setups[0] == setup }) {
+            let times: Vec<(i64, i64)> = [(s.start, s.end) for s in spans if s.setup == .Some(setup)]
+            out.push(Row { spans: times, setups: [setup], quick: false })
+        }
+        i += 1
+    }
+    out
+}
