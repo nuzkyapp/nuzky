@@ -508,6 +508,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .Library => { if !(e.tab is .Plugins) { close(mut e) }; if e.shows_tab(.Plugins) || e.shows_tab(.Effects) || e.shows_tab(.Transitions) || e.shows_tab(.Filters) { load(mut e) } }
         .RunEnded { label, .. } => if label.starts_with(nz.ui.PLUGIN_RUN) && e.screens.plugins.running is .Some(_) { e.tell_itself(nz.ui.RUN) }
         .Event(what) => if what is .PluginsChanged { e.screens.plugins.changes += 1; load(mut e) }
+        .Command { id } => if id.starts_with("plugin:") { update(mut e, .OpenIfThere { id: "${id["plugin:".len()..id.len()]}" }) }
         _ => ()
     }
 }
