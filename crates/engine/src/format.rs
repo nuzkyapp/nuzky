@@ -39,8 +39,10 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// voice effects, equalizers and rooms (`ClipContent::Media::voice_effect`, `equalizer`, `room`), 14 objects cut out
 /// of clips (`ClipContent::Media::cutout`), 15 several masks on a clip, the mirror, heart, star and path among their
 /// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
-/// (`Project::timelines`), 17 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+/// (`Project::timelines`), 17 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`), 18 a dimmed room
+/// (`Background::Blur::dim`), key words on a line of their own (`Keywords::line`) and letters that sharpen out of a colour
+/// (`TextStyle::arrive_from`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -479,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_tracks_save_in_format_17_and_a_file_without_the_lock_opens_unlocked() {
+    fn locked_tracks_save_in_format_17_and_letters_that_sharpen_in_18_and_neither_as_before() {
         let mut project = read(OLD.as_bytes()).unwrap().project;
         assert!(project.tracks.iter().all(|t| !t.locked));
         let lock = |on: bool| crate::edit::EditCmd::UpdateTrack {
@@ -496,6 +498,14 @@ mod tests {
         assert!(opened.project.tracks[1].locked && !opened.migrated() && !opened.newer());
         project.apply(lock(false)).unwrap();
         assert_eq!(serde_json::to_value(Saved::new(&project)).unwrap(), today());
+
+        // Nuzky before format 18 would save such a text without its look.
+        let restyle = serde_json::json!({"type": "restyleTrack", "trackId": "t", "style": {"arriveFrom": "#e8152e"}});
+        project.apply(serde_json::from_value(restyle).unwrap()).unwrap();
+        let saved = serde_json::to_value(Saved::new(&project)).unwrap();
+        assert_eq!(saved["version"], 18);
+        let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(opened.project.format() == 18 && !opened.migrated() && !opened.newer());
     }
 
     #[test]

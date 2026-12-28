@@ -132,7 +132,8 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a 
 - graphics-3d: graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm; not for a how-to done on camera, unless asked for graphics or to show how it works
 - how-to-3d: a how-to on camera, in 3D when asked for
 - colour-fields: someone calmly explains a few ideas or calmly presents or reviews a product, as for a company site; no how-to; else only when the user or their style asks for colour fields
-- visual-plan: a richer or more dynamic edit of the whole video
+- noir: the dark Noir look
+- visual-plan: a richer edit of the whole video
 
 </details>
 
@@ -540,7 +541,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   {type: "replaceClip", assetId: string, clipId: string, sourceInUs?: integer}
   {type: "updateTrack", hidden?: boolean, keepInPlace?: boolean, locked?: boolean, muted?: boolean, trackId: string}
   {type: "linkTracks", linked: boolean}
-  {type: "restyleTrack", style?: {align?: TextAlign, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}, trackId: string, transform?: TransformPatch}
+  {type: "restyleTrack", style?: {align?: TextAlign, arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}, trackId: string, transform?: TransformPatch}
   {type: "setCanvas", background?: string, backgroundBlur?: number, fps?: integer, height: integer, width: integer}
   {type: "addCaptions", animIn?: Animation, animOut?: Animation, segments: CaptionSegment[], style: TextStyle, transform?: TransformPatch, translation?: string}
   {type: "replaceCaptions", animIn?: Animation, animOut?: Animation, ranges?: TimeRange[], segments: CaptionSegment[], style: TextStyle, trackId: string, transform?: TransformPatch}
@@ -568,7 +569,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   {type: "copyClipsToTimeline", atUs?: integer, clipIds: string[], timelineId: string}
   Adjust = {brightness?: number, contrast?: number, exposure?: number, fade?: number, highlights?: number, saturation?: number, shadows?: number, temperature?: number, tint?: number, vignette?: number}
   Animation = {durationUs: integer, kind: "fade" | "zoomIn" | "zoomOut" | "slideUp" | "slideDown" | "slideLeft" | "slideRight" | "pop" | "typewriter" | "blur" | "spin" | "swing" | "bounce" | "flip" | "wipe" | "rise"}
-  Background = {type: "none"} | {type: "blur", strength: number} | {type: "color", color: string} | {type: "image", assetId: string}
+  Background = {type: "none"} | {type: "blur", dim?: number, strength: number, tint?: string} | {type: "color", color: string} | {type: "image", assetId: string}
   CaptionSegment = {endUs: integer, startUs: integer, text: string, words?: CaptionWord[]}
   CaptionWord = {endUs: integer, key?: boolean, marked?: boolean, startUs: integer, text: string}
   ChromaKey = {type: "none"} | {type: "color", color: string, softness?: number, spill?: number, strength?: number}
@@ -580,7 +581,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   Equalizer = {bassDb?: number, midDb?: number, trebleDb?: number}
   GraphicValue = number | string
   Keyframe = {ease?: "linear" | "smooth" | "easeIn" | "easeOut" | {curve: number[]}, tUs: integer, transform: Transform}
-  Keywords = {color: string, pick?: "emphasis" | "first" | "last" | "longest"}
+  Keywords = {color: string, line?: {size: number, upper?: boolean, weight?: integer}, pick?: "emphasis" | "first" | "last" | "longest"}
   LetterCase = "none" | "upper" | "lower" | "title"
   LogProfile = "none" | "appleLog" | "appleLog2" | "xiaomiLog" | "sLog3Cine" | "sLog3" | "sLog2" | "canonLog3" | "canonLog2" | "vLog" | "fLog" | "fLog2" | "nLog" | "lLog" | "dLog" | "blackmagicFilm5" | "logC3" | "logC4"
   LoopAnimation = {durationUs: integer, kind: "pulse" | "bounce" | "float" | "sway" | "shake" | "spin" | "blink" | "jelly", offsetUs?: integer}
@@ -595,7 +596,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
   Stabilize = {type: "none"} | {type: "smooth", strength?: number} | {type: "tripod"}
   TextAlign = "left" | "center" | "right"
   TextShadow = {angle: number, blur: number, color: string, distance: number, opacity: number}
-  TextStyle = {align?: TextAlign, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}
+  TextStyle = {align?: TextAlign, arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: Keywords, letterCase?: LetterCase, letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: TextShadow, strokeColor?: string, strokeWidth?: number}
   Thumbnail = {background?: {blur?: number, color?: string, dim?: number, picture?: boolean}, format: ThumbnailFormat, frame?: Transform, image?: string, outline?: {color: string, width: number}, overlays?: {assetId: string, transform: Transform}[], texts?: {behind?: boolean, style: TextStyle, text: string, transform?: Transform}[], timeUs: integer}
   ThumbnailFormat = "cover_9x16" | "youtube_16x9"
   TimeRange = {endUs: integer, startUs: integer}
@@ -1760,7 +1761,7 @@ Finished captions of the speech, placed clear of faces and in the look you choos
 - `style` (object; optional): What to change of the look, any fields, e.g. {"maxLines": 1}; null clears one. Sizes in canvas pixels.
 
   ```ts
-  {align?: "left" | "center" | "right", background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number} | null
+  {align?: "left" | "center" | "right", arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color?: string, fontFamily?: string, fontSize?: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, line?: {size: number, upper?: boolean, weight?: integer}, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number} | null
   ```
 
 - `style_preset` (string; optional): E.g. karaoke or green_box, which highlight the word being spoken, hormozi, box, minimal; text_styles lists all.
@@ -1811,7 +1812,7 @@ Captions in a second language. The first call reads the sentences; you translate
 - `style` (object; optional): A full caption style for the translation; leave it out to keep the translation's own look.
 
   ```ts
-  {align?: "left" | "center" | "right", background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number} | null
+  {align?: "left" | "center" | "right", arriveFrom?: string, background?: string, bold?: boolean, boxRadius?: number, color: string, fontFamily?: string, fontSize: number, fontWeight?: integer, highlight?: string, keywords?: {color: string, line?: {size: number, upper?: boolean, weight?: integer}, pick?: "emphasis" | "first" | "last" | "longest"}, letterCase?: "none" | "upper" | "lower" | "title", letterSpacing?: number, lineSpacing?: number, maxLines?: integer, maxWidth?: number, shadow?: {angle: number, blur: number, color: string, distance: number, opacity: number}, strokeColor?: string, strokeWidth?: number} | null
   ```
 
 - `style_preset` (string; optional): A built-in style package or a saved style from My styles by name, as for build_captions.
@@ -1859,7 +1860,7 @@ Captions in a second language. The first call reads the sentences; you translate
 <details>
 <summary>Full description, as agents read it</summary>
 
-Captions in another language as a captions track of their own, for a video in two languages, such as Czech speech with English captions under it. You translate; Nuzky times and places. First call with language only (no run needed): returns key, source_track_id, translation_track_id (the track of that language made before, or null) and sentences [{i,start_us,end_us,text}], the speech captions joined into sentences. Translate every sentence yourself into natural spoken language that says what the speaker means, keeping names, brands and numbers, as short as the meaning allows since it is read under the speech; never call another service. Then in a run call it again with run_id, key and translations [{i,text}] for every sentence ("" leaves one without a caption): each translation shares its sentence's time by the length of its words, in captions of up to max_words (5) and max_chars (30). The first translation gets the speech captions' look at 70 % size, without highlight or key words, under them, or over them where there is no room; translating again replaces the translated captions of that language, the user's edits of them too, and keeps their look and place unless style, style_preset or transform say otherwise. Translated captions hold no spoken words: nothing made from the transcript, word corrections or build_captions writes into them, and editing the speech captions never changes them. CAPTIONS_CHANGED: the speech captions changed since you read them; read again. Returns track_id, caption_count and created. Hide them with apply_edits updateTrack hidden; restyle them with restyleTrack.
+Captions in another language as a captions track of their own, for a video in two languages, such as Czech speech with English captions under it. You translate; Nuzky times and places. First call with language only (no run needed): returns key, source_track_id, translation_track_id (the track of that language made before, or null) and sentences [{i,start_us,end_us,text}], the speech captions joined into sentences. Translate every sentence yourself into natural spoken language that says what the speaker means, keeping names, brands and numbers, as short as the meaning allows since it is read under the speech; never call another service. Then in a run call it again with run_id, key and translations [{i,text}] for every sentence ("" leaves one without a caption): each translation shares its sentence's time by the length of its words, in captions of up to max_words (5) and max_chars (30). The first translation gets the speech captions' look at 70 % size, without highlight or key words, under them, or over them where there is no room; translating again replaces the translated captions of that language, the user's edits of them too, and keeps their look and place unless style, style_preset or transform say otherwise. Translated captions hold no spoken words, so word corrections, build_captions and edits of the speech captions never change them. CAPTIONS_CHANGED: read them again. Returns track_id, caption_count and created. Hide them with apply_edits updateTrack hidden; restyle them with restyleTrack.
 
 </details>
 
@@ -1907,7 +1908,7 @@ The looks for titles and captions that the app offers, by name and in a few word
 <details>
 <summary>Full description, as agents read it</summary>
 
-The looks of the app's Text and Captions tabs by name, each in a few words with its size on this canvas. kind titles: for a title, hook or label, in the Text tab's groups; captions: for build_captions style_preset; my_styles, the user's own, come with both (my_styles_error says why they could not be read). Choose what fits the video and the words, and name it: apply_edits {"type":"addText","stylePreset":"Poster",…} brings its font, sizes and animations. names gives those styles field by field instead, for an edit that takes a whole style, such as a text of setThumbnail. Nothing changes; no run needed.
+The looks of the app's Text and Captions tabs by name, each in a few words with its size on this canvas. kind titles: for a title, hook or label, in the Text tab's groups; captions: for build_captions style_preset; my_styles, the user's own, come with both (my_styles_error says why they could not be read). Name one: apply_edits {"type":"addText","stylePreset":"Poster",…} brings its font, sizes and animations. names gives those styles field by field instead, for an edit that takes a whole style, such as a text of setThumbnail.
 
 </details>
 
@@ -3665,7 +3666,7 @@ Make the project from a template and put footage into its shots, or apply what `
 <details>
 <summary>Full description, as agents read it</summary>
 
-Use a template; read the guide's template topic first. SAVED: template, its name in list_templates, and shots, the user's footage for its empty shots in order, as one edit of run_id. Its timeline replaces this one, its cuts go to the beat of its song and each shot is filled: longer video trimmed from source_in_us, shorter played slower down to half speed or refused. Without template, shots fill the empty shots here now. Returns every shot, how many are still empty, music and missing. MEASURED: job_id of measure_template with target. project: this project only (run_id); edit_transcript, build_captions and analyze(kind: "emphasis") take its Settings before the creator's style (from_template), and you follow its other rules, never taking anything of that video; {"type":"setTemplate","template":null} removes it. style: into the creator's style for every video, once they agreed to exactly that. Needs --allow-write.
+Use a template; read the guide's template topic first. SAVED: template, its name in list_templates, and shots, the user's footage for its empty shots in order, as one edit of run_id. Its timeline replaces this one, its cuts go to the beat of its song and each shot is filled: longer video trimmed from source_in_us, shorter played slower down to half speed or refused. Without template, shots fill the empty shots here now. Returns every shot, how many are still empty, music and missing. MEASURED: job_id of measure_template with target. project: this project only (run_id); edit_transcript, build_captions and analyze(kind: "emphasis") take its Settings before the creator's style (from_template), and you follow its other rules, never taking anything of that video; {"type":"setTemplate","template":null} removes it. style: into the creator's style for every video, once they agreed to exactly that.
 
 </details>
 

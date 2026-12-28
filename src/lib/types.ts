@@ -184,6 +184,14 @@ export type Background = {
 } | {
   "type": "blur",
   strength: number,
+  /**
+   * How far the room's light is turned down, 0 to 1.
+   */
+  dim?: number,
+  /**
+   * `#rrggbb` of the light left in it.
+   */
+  tint?: string | null,
 } | {
   "type": "color",
   color: string,
@@ -1795,6 +1803,15 @@ export type JobEvent = {
   output: string | null,
 };
 
+export type KeyLine = {
+  /**
+   * Times the font size, 1 to 4.
+   */
+  size: number,
+  weight?: number | null,
+  upper?: boolean,
+};
+
 export type Keyframe = {
   tUs: number,
   transform: Transform,
@@ -1824,6 +1841,10 @@ export type Keywords = {
    * projects saved before there was a choice have it.
    */
   pick: KeywordPick | null,
+  /**
+   * Key words on a line of their own.
+   */
+  line?: KeyLine | null,
 };
 
 /**
@@ -3724,6 +3745,10 @@ export type TextStyle = {
    * made with it.
    */
   evenLines?: boolean,
+  /**
+   * `#rrggbb` the letters sharpen out of one by one, each word as it is said.
+   */
+  arriveFrom?: string | null,
 };
 
 /**
@@ -3751,6 +3776,7 @@ export type TextStylePatch = {
   align?: TextAlign,
   boxRadius?: number,
   maxLines?: number | null,
+  arriveFrom?: string | null,
 };
 
 /**

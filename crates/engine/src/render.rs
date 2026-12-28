@@ -31,7 +31,7 @@ use crate::object::{Objects, Shown};
 use crate::plugin_effects::{self, Loaded, Lookup};
 use crate::retime::NEAR_US;
 use crate::stabilize::{Cameras, Found as Camera};
-use crate::text::{TextRenderer, TextStats};
+use crate::text::{TextRenderer, TextStats, letter_ages};
 use crate::worker::{Missed, Patience, STALL, VideoWorker};
 
 const BACKGROUND_SIZE: f32 = 96.0;
@@ -162,8 +162,8 @@ pub struct Renderer {
     three_live: bool,
     /// Scenes this GPU cannot play even at their simplest: they rest while playing and are whole in a still or an export.
     three_rest: HashSet<u64>,
-    /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
-    behind: HashMap<(usize, usize, usize), (Image, Image, Image)>,
+    /// Each frame's copy blurred behind its person, by frame, matte, radius and light, kept while the frame is drawn.
+    behind: HashMap<RoomKey, (Image, Image, Image)>,
     /// The measured eyes of clips with eye contact (`crate::eyes`), read beside the mattes.
     eyes: Option<Eyes>,
     /// Each frame with its eyes moved, by the frame as decoded, which the entry keeps, and by how far they moved, which
@@ -368,7 +368,16 @@ fn placement(
             // Karaoke: the word being said, by its place in the whole text, which a typewriter reveals from the start.
             let spoken = style.highlight.as_ref().and_then(|_| spoken_word(text, words, t_us - clip.start_us));
             let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
-            let text = text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys);
+            let mut ages = style.arrive_from.as_ref().and_then(|_| letter_ages(text, words, t_us - clip.start_us));
+            // A typewriter shows more and more of the text as it is laid out whole: key words on a line of their own
+            // would change places as the words around them come.
+            if end < text.len() && (style.arrive_from.is_some() || style.key_line().is_some()) {
+                ages.get_or_insert_with(|| vec![f32::MAX; text.len()])[end..].fill(-1.0);
+            }
+            let text = match ages {
+                Some(ages) => text_renderer.render_arriving(text, &style, scale, wrap * scale, spoken, &keys, &ages),
+                None => text_renderer.render_spoken(&text[..end], &style, scale, wrap * scale, spoken, &keys),
+            };
             ((text.image.width as f32 / text.scale, text.image.height as f32 / text.scale), Some(text.image))
         }
         ClipContent::Shape { kind, style, .. } => (style.bounded(*kind, canvas).size(*kind, transform.scale), None),
@@ -1225,6 +1234,12 @@ impl Renderer {
                         _ => solid(&self.solids[0], out_w, out_h),
                     });
                     draws.push(Draw::Transition(backgrounds));
+                } else if track.id == crate::edit::MAIN_TRACK {
+                    let rooms = [0, 1].map(|i| pair[i].as_ref().and_then(|layer| room_around(layer, out_w, out_h)));
+                    if rooms.iter().any(Option::is_some) {
+                        let rooms = rooms.map(|room| room.unwrap_or_else(|| solid(&self.solids[0], out_w, out_h)));
+                        draws.push(Draw::Transition(rooms));
+                    }
                 }
                 if matches!(transition.kind, TransitionKind::FadeBlack | TransitionKind::FadeWhite) {
                     let index = if transition.kind == TransitionKind::FadeWhite { 2 } else { 1 };
@@ -1261,6 +1276,9 @@ impl Renderer {
                         out_h,
                         &mut blur_used,
                     )));
+                }
+                if track.id == crate::edit::MAIN_TRACK && canvas.background_blur <= 0.0 {
+                    draws.extend(room_around(&layer, out_w, out_h).map(Draw::Layer));
                 }
                 let held = crate::graphics::holds_person(first.clip);
                 let mut person = if (layer.three.is_some() || layer.fields.is_some())
@@ -1319,7 +1337,7 @@ impl Renderer {
                 Some((Arc::as_ptr(&layer.image.data) as usize, Arc::as_ptr(&matte.alpha.as_ref()?.data) as usize))
             })
             .collect();
-        self.behind.retain(|key, _| behind_used.contains(&(key.0, key.1)));
+        self.behind.retain(|key, _| behind_used.contains(&(key.0.0, key.0.1)));
         let drawn: HashSet<usize> =
             draws.iter().flat_map(layers_of).map(|layer| Arc::as_ptr(&layer.image.data) as usize).collect();
         self.eye_fixed.retain(|_, [_, fixed]| drawn.contains(&(Arc::as_ptr(&fixed.data) as usize)));
@@ -1584,6 +1602,7 @@ impl Renderer {
         let Some(shown) = visible_clips(main, t_us).next().filter(|v| v.transition.is_none()) else { return Ok(None) };
         let mut clip = shown.clip.clone();
         let ClipContent::Media { background, chroma_key, cutout, .. } = &mut clip.content else { return Ok(None) };
+        let fall = falloff(background);
         if Key::of(chroma_key).is_none() {
             *background = Background::Color { color: "#00000000".into() };
         }
@@ -1592,7 +1611,12 @@ impl Renderer {
         let layer =
             self.layer_for(project, VisibleClip { clip: &clip, transition: None }, t_us, k, wait, playing, stop);
         (self.holding, self.in_front) = (false, false);
-        Ok(layer?.filter(|layer| layer.matte.is_some() || layer.key.is_some()))
+        Ok(layer?.filter(|layer| layer.matte.is_some() || layer.key.is_some()).map(|mut layer| {
+            if let Some(matte) = layer.matte.as_mut().filter(|_| layer.key.is_none()) {
+                matte.falloff = fall;
+            }
+            layer
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1704,7 +1728,7 @@ impl Renderer {
                     matte = self.object_for(project, asset, source_t, &frame, (cutout, background), size)?;
                 } else if key.is_some() {
                     let fill = self.fill_for(project, asset, background, size)?;
-                    matte = fill.map(|fill| Box::new(Matte { alpha: None, fill }));
+                    matte = fill.map(|fill| Box::new(Matte { alpha: None, fill, falloff: 0.0 }));
                 } else if !background.is_none() && Key::of(chroma_key).is_none() {
                     matte = self.matte_for(project, asset, source_t, &frame, background, size)?;
                     if self.in_front
@@ -1932,7 +1956,7 @@ impl Renderer {
             _ => alpha,
         };
         let fill = self.fill_behind(project, asset, frame, &alpha, background, size)?;
-        Ok(fill.map(|fill| Box::new(Matte { alpha: Some(alpha), fill })))
+        Ok(fill.map(|fill| Box::new(Matte { alpha: Some(alpha), fill, falloff: falloff(background) })))
     }
 
     /// What shows of `background` around the part of `frame` that `alpha` keeps.
@@ -1946,14 +1970,16 @@ impl Renderer {
         size: (f32, f32),
     ) -> Result<Option<Fill>> {
         Ok(match background {
-            Background::Blur { strength } => {
+            Background::Blur { strength, dim, tint } => {
                 let radius = (1.0 + strength.clamp(0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).round() as usize;
                 let key = (Arc::as_ptr(&frame.data) as usize, Arc::as_ptr(&alpha.data) as usize, radius);
+                let dim = if dim.is_finite() { dim.clamp(0.0, 1.0) } else { 0.0 };
+                let light = parse_color(tint.as_deref().unwrap_or(ROOM_LIGHT));
+                let key = (key, dim.to_bits(), light.map(f32::to_bits));
                 let image = Image { texels: frame.texels, ..Image::new(frame.width, frame.height, frame.data.clone()) };
-                let behind = self
-                    .behind
-                    .entry(key)
-                    .or_insert_with(|| (image.clone(), alpha.clone(), behind_person(&image, alpha, radius)));
+                let behind = self.behind.entry(key).or_insert_with(|| {
+                    (image.clone(), alpha.clone(), dimmed(behind_person(&image, alpha, radius), dim, light))
+                });
                 Some(Fill::Footage(behind.2.clone()))
             }
             Background::None | Background::Color { .. } | Background::Image { .. } => {
@@ -1993,7 +2019,8 @@ impl Renderer {
     ) -> Result<Option<Box<Matte>>> {
         let Some(alpha) = self.kept_of(asset, cutout, source_t, frame)? else { return Ok(None) };
         let fill = self.fill_behind(project, asset, frame, &alpha, background, size)?;
-        Ok(Some(Box::new(Matte { alpha: Some(alpha), fill: fill.unwrap_or(Fill::Color([0.0; 4])) })))
+        let fill = fill.unwrap_or(Fill::Color([0.0; 4]));
+        Ok(Some(Box::new(Matte { alpha: Some(alpha), fill, falloff: falloff(background) })))
     }
 
     /// The colour or image picked to show behind the subject of a layer of upright `size`; `None` for the others.
@@ -2131,16 +2158,25 @@ pub fn on_heads(project: &Project, cache_dir: &Path, times: &[i64]) -> Vec<OnHea
                 if out.iter().any(|o| o.clip_id == clip.id && o.node == node) {
                     continue;
                 }
-                let units = into * canvas[1] / canvas[0].min(canvas[1]) * 10.0;
-                out.push(OnHead {
-                    clip_id: clip.id.clone(),
-                    node,
-                    time_us: t_us,
-                    message: format!(
-                        "touches the speaker's head: move it and what it stands on up by {units:.1}, or make the \
-                         speaker smaller"
-                    ),
-                });
+                let units = |share: f32| share * canvas[1] / canvas[0].min(canvas[1]) * 10.0;
+                let message = if crate::graphics::behind_person(clip) {
+                    let covered = r[3] - head[1] - (r[3] - r[1]) * BEHIND_HEAD;
+                    if covered <= 0.0 {
+                        continue;
+                    }
+                    format!(
+                        "stands so far behind the speaker's head that it is hard to read: move it up by {:.1}, or the \
+                         speaker down by {covered:.2} of the frame's height",
+                        units(covered)
+                    )
+                } else {
+                    format!(
+                        "touches the speaker's head: move it and what it stands on up by {:.1}, or make the speaker \
+                         smaller",
+                        units(into)
+                    )
+                };
+                out.push(OnHead { clip_id: clip.id.clone(), node, time_us: t_us, message });
             }
         }
     }
@@ -2148,6 +2184,9 @@ pub fn on_heads(project: &Project, cache_dir: &Path, times: &[i64]) -> Vec<OnHea
 }
 
 type OnFrame = [f32; 4];
+
+/// How much of the height of a word behind the speaker their head may cover: it still reads by its upper part.
+const BEHIND_HEAD: f32 = 0.45;
 
 /// Whether `panel` covers all of `head` that is on the frame.
 fn hides(panel: OnFrame, head: OnFrame) -> bool {
@@ -2579,6 +2618,109 @@ fn behind_person(image: &Image, matte: &Image, radius: usize) -> Image {
     shrink_blur(image, BEHIND_SIZE, radius, 1.0, Some(matte), BEHIND_SAMPLES)
 }
 
+/// A frame, its matte, how far it is blurred, how far it is dimmed and the light left in it.
+type RoomKey = ((usize, usize, usize), u32, [u32; 4]);
+
+/// The light left in a dimmed room without a colour of its own.
+const ROOM_LIGHT: &str = "#99b8eb";
+
+/// How far the light on the person falls off in a room dimmed as `background` says.
+fn falloff(background: &Background) -> f32 {
+    background.dim() * 0.85
+}
+
+/// The room of `image` with its light turned down by `dim`: darker, the shadows most, and nearly without colours of its
+/// own under the light `tint`.
+fn dimmed(image: Image, dim: f32, tint: [f32; 4]) -> Image {
+    if dim <= 0.0 {
+        return image;
+    }
+    let gamma = 1.0 + 1.1 * dim;
+    let curve: [f32; 256] = std::array::from_fn(|v| (v as f32 / 255.0).powf(gamma) * (1.0 - 0.55 * dim));
+    let mut data = image.data.to_vec();
+    for texel in data.as_chunks_mut::<4>().0 {
+        let rgb = [0, 1, 2].map(|c| curve[texel[c] as usize]);
+        let grey = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        for c in 0..3 {
+            let muted = rgb[c] + (grey - rgb[c]) * 0.95 * dim.sqrt();
+            texel[c] = (muted * (1.0 + (tint[c] - 1.0) * dim) * 255.0).round() as u8;
+        }
+    }
+    Image { data: Arc::new(data), ..image }
+}
+
+/// Whether `point` lies in `quad` or within half a pixel of it.
+fn holds(quad: &Quad, point: [f32; 2]) -> bool {
+    let sides = (0..4).map(|i| {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        let along = [b[0] - a[0], b[1] - a[1]];
+        let long = along[0].hypot(along[1]).max(1e-3);
+        (along[0] * (point[1] - a[1]) - along[1] * (point[0] - a[0])) / long
+    });
+    let (low, high) = sides.fold((f32::MAX, f32::MIN), |(low, high), side| (low.min(side), high.max(side)));
+    low >= -0.5 || high <= 0.5
+}
+
+/// How far a room is carried on past an edge of its picture at most, in shares of the picture.
+const MAX_ROOM: f32 = 2.5;
+
+/// The dimmed room of `layer` carried on past the edges of its picture, mirrored there, where the picture leaves some of
+/// the `w` by `h` frame empty: the person may stand lower or smaller without a bare edge around their room.
+fn room_around(layer: &Layer, w: u32, h: u32) -> Option<Layer> {
+    let matte = layer.matte.as_ref().filter(|matte| matte.falloff > 0.0)?;
+    let Fill::Footage(room) = &matte.fill else { return None };
+    let shown = sub_quad(&layer.corners, layer.mask.map_or(WHOLE, |mask| mask.rect));
+    let frame = [[0.0, 0.0], [w as f32, 0.0], [w as f32, h as f32], [0.0, h as f32]];
+    if frame.iter().all(|&corner| holds(&shown, corner)) {
+        return None;
+    }
+    // How far past each edge of the picture the frame reaches, in shares of the picture, along both of its sides.
+    let [origin, across, _, down] = layer.corners;
+    let (u, v) = ([across[0] - origin[0], across[1] - origin[1]], [down[0] - origin[0], down[1] - origin[1]]);
+    let share = |p: [f32; 2], side: [f32; 2]| {
+        let long = side[0] * side[0] + side[1] * side[1];
+        ((p[0] - origin[0]) * side[0] + (p[1] - origin[1]) * side[1]) / long.max(1.0)
+    };
+    let past = |side: [f32; 2]| {
+        let reach = frame.iter().map(|&p| share(p, side)).map(|s| (-s).max(s - 1.0)).fold(0.0, f32::max);
+        (reach + 0.02).min(MAX_ROOM)
+    };
+    let (mut dx, mut dy) = (past(u), past(v));
+    let sideways = layer.uv_rotation % 180 == 90;
+    if sideways {
+        (dx, dy) = (dy, dx);
+    }
+    let (rw, rh) = (room.width as usize, room.height as usize);
+    let (left, top) = ((dx * rw as f32).ceil() as usize, (dy * rh as f32).ceil() as usize);
+    let mirrored = |at: usize, before: usize, side: usize| {
+        let at = (at as isize - before as isize).rem_euclid(2 * side as isize) as usize;
+        if at < side { at } else { 2 * side - 1 - at }
+    };
+    let mut data = Vec::with_capacity((rw + 2 * left) * (rh + 2 * top) * 4);
+    for y in 0..rh + 2 * top {
+        let row = mirrored(y, top, rh) * rw;
+        for x in 0..rw + 2 * left {
+            let at = (row + mirrored(x, left, rw)) * 4;
+            data.extend_from_slice(&room.data[at..at + 4]);
+        }
+    }
+    let image = Image::new((rw + 2 * left) as u32, (rh + 2 * top) as u32, Arc::new(data));
+    (dx, dy) = (left as f32 / rw as f32, top as f32 / rh as f32);
+    if sideways {
+        (dx, dy) = (dy, dx);
+    }
+    Some(Layer {
+        image,
+        corners: sub_quad(&layer.corners, [-dx, -dy, 1.0 + dx, 1.0 + dy]),
+        mask: None,
+        shape_masks: Default::default(),
+        matte: None,
+        warp: None,
+        effects: Vec::new(),
+        ..layer.clone()
+    })
+}
+
 /// `small`, a small copy of `image`, with the room carried on over the person of `matte`: from close by the inside of
 /// their outline is all their own colour, and their shape would show.
 fn without_speaker(small: &Image, image: &Image, matte: &Image) -> Image {
@@ -2895,6 +3037,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         for (id, start) in [("out", 0), ("in", 1_000_000)] {
             let mut clip = Clip::new(
@@ -3098,6 +3241,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
         let segment = CaptionSegment {
@@ -3154,6 +3298,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         let image = text.render("Ahoj světe", &style, 1.0, 972.0).image;
         let clip = Clip::new(
@@ -3229,6 +3374,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         let word = |text: &str, start: i64, end: i64| CaptionWord {
             text: text.into(),

@@ -14,8 +14,8 @@ use cosmic_text::{
 
 use crate::gpu::Image;
 use crate::model::{
-    KEYWORD_COLOR, LETTER_SPACING, LINE_SPACING, LetterCase, MAX_CANVAS_SIDE, TextAlign, TextStyle, max_stroke_width,
-    parse_color, unit_of,
+    CaptionWord, KEYWORD_COLOR, LETTER_SPACING, LINE_SPACING, LetterCase, MAX_CANVAS_SIDE, TextAlign, TextStyle,
+    key_words, max_stroke_width, parse_color, unit_of, word_ranges,
 };
 
 // Physical raster limits also bound legacy files, zoomed text, many lines and cache retention.
@@ -43,10 +43,12 @@ pub static MEASURE: LazyLock<Mutex<TextRenderer>> = LazyLock::new(|| Mutex::new(
 /// Heights are measured on a drawing this small, to within 4 px.
 const MEASURE_SCALE: f32 = 0.25;
 
-/// How tall `text` draws in `style`, wrapped at `max_width`, in canvas pixels at scale 1.
-pub fn text_height(text: &str, style: &TextStyle, max_width: f32) -> f32 {
+/// How tall `text` draws in `style` with key words as its `words` have them, wrapped at `max_width`, in canvas pixels at
+/// scale 1.
+pub fn text_height(text: &str, words: &[CaptionWord], style: &TextStyle, max_width: f32) -> f32 {
+    let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
     let mut renderer = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let drawn = renderer.render(text, style, MEASURE_SCALE, max_width * MEASURE_SCALE);
+    let drawn = renderer.render_spoken(text, style, MEASURE_SCALE, max_width * MEASURE_SCALE, None, &keys);
     drawn.image.height as f32 / drawn.scale
 }
 
@@ -323,25 +325,65 @@ impl TextRenderer {
         spoken: Option<Range<usize>>,
         keys: &[Range<usize>],
     ) -> TextImage {
-        let karaoke = style.highlight.is_some() || style.keywords.is_some() || !keys.is_empty();
+        self.draw(text, style, scale, max_width, spoken, keys, None)
+    }
+
+    /// Like `render_spoken` while the letters come in: `ages` is how long ago each byte of `text` did (`letter_ages`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_arriving(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        scale: f32,
+        max_width: f32,
+        spoken: Option<Range<usize>>,
+        keys: &[Range<usize>],
+        ages: &[f32],
+    ) -> TextImage {
+        self.draw(text, style, scale, max_width, spoken, keys, Some(ages))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        scale: f32,
+        max_width: f32,
+        spoken: Option<Range<usize>>,
+        keys: &[Range<usize>],
+        ages: Option<&[f32]>,
+    ) -> TextImage {
+        let karaoke =
+            style.highlight.is_some() || style.keywords.is_some() || !keys.is_empty() || style.arrive_from.is_some();
+        // Key words on a line of their own are laid out apart, so which words are key is part of the layout.
+        let own_line = style.key_line().filter(|_| !keys.is_empty());
         let spoken = spoken.filter(|range| style.highlight.is_some() && range.start < range.end);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         text.hash(&mut h);
         format!("{style:?}").hash(&mut h);
         scale.to_bits().hash(&mut h);
         max_width.to_bits().hash(&mut h);
+        if own_line.is_some() {
+            keys.hash(&mut h);
+        }
         let layout_key = h.finish();
         spoken.hash(&mut h);
         keys.hash(&mut h);
         let key = h.finish();
-        if let Some(img) = self.cache.get(&key) {
+        if ages.is_none()
+            && let Some(img) = self.cache.get(&key)
+        {
             return img.clone();
         }
         let img = if karaoke {
             let layout = match self.layouts.get(&layout_key) {
                 Some(layout) => layout.clone(),
                 None => {
-                    let layout = Arc::new(self.lay_out(text, style, scale, max_width));
+                    let layout = Arc::new(match &own_line {
+                        Some(big) => self.lay_out_lines(text, style, big, keys, scale, max_width),
+                        None => self.lay_out(text, style, scale, max_width),
+                    });
                     if self.layouts.len() >= 64
                         || self.layouts.values().map(|l| l.bytes()).sum::<usize>() + layout.bytes()
                             > MAX_LAYOUT_CACHE_BYTES
@@ -354,6 +396,9 @@ impl TextRenderer {
             };
             let spoken = spoken.map(|range| self.word_mask(&layout, &[range]));
             let keys = (!keys.is_empty()).then(|| self.word_mask(&layout, keys));
+            if let Some(ages) = ages {
+                return self.paint_arriving(&layout, style, keys.as_deref(), spoken.as_deref(), ages);
+            }
             self.paint(&layout, style, keys.as_deref(), spoken.as_deref())
         } else {
             let layout = self.lay_out(text, style, scale, max_width);
@@ -522,12 +567,110 @@ impl TextRenderer {
             };
             (start, (line_w - letter_spacing * size).max(0.0))
         };
-        let x0 = x0.floor() as i32;
-        let canvas_w = (line_w.ceil() + 2.0 * pad as f32).max(1.0);
-        let canvas_h = (text_h.ceil() + 2.0 * pad as f32).max(1.0);
+        let shift = pad as f32 - x0.floor();
+        let mut glyphs = Vec::new();
+        for run in buffer.layout_runs() {
+            // Glyph positions name the byte of their line; lines start where cosmic-text split the text.
+            let line_start = line_starts.get(run.line_i).copied().unwrap_or(usize::MAX / 2);
+            for glyph in run.glyphs {
+                let shown = line_start + glyph.start;
+                let start = shown_to_typed.as_ref().map_or(shown, |typed| typed.get(shown).copied().unwrap_or(shown));
+                let at = (shift, run.line_y - line_spacing / 2.0 + pad as f32);
+                glyphs.push(Laid { glyph: glyph.clone(), start, at, size });
+            }
+        }
+        let canvas = (line_w.ceil() + 2.0 * pad as f32, text_h.ceil() + 2.0 * pad as f32);
+        self.rasterise(glyphs, canvas, wanted, (size, stroke, room, shadow), style)
+    }
+
+    /// Lays out a text whose key words stand on lines of their own in the style `big`: the words before them over the
+    /// line's left part and those after under its right one, close together, so they read as one block.
+    fn lay_out_lines(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        big: &TextStyle,
+        keys: &[Range<usize>],
+        scale: f32,
+        max_width: f32,
+    ) -> Layout {
+        self.stats.layouts += 1;
+        let wanted = finite_clamp(scale, MIN_RASTER_SCALE, MAX_RASTER_SCALE);
+        let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
+        let stroke = outline(style, size);
+        let shadow = style.shadow.as_ref().map(|shadow| shadow.in_pixels(size));
+        let text_pad = text_pad(style, size);
+        let room = shadow.map_or(0.0, |((dx, dy), blur)| (dx.abs().max(dy.abs()) + blur).ceil());
+        let pad = text_pad + room;
+        let wrap = (finite_clamp(max_width / wanted, 1.0, MAX_LAYOUT_SIDE) - 2.0 * text_pad).max(size);
+        let mut lines: Vec<Line> = Vec::new();
+        for (key, part) in parts(text, keys) {
+            let own = if key { big } else { style };
+            let mut own_size = finite_clamp(own.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
+            let mut laid = self.shape(&text[part.clone()], own, own_size, wrap, Align::Left);
+            let widest = laid.0.layout_runs().map(|run| run.line_w).fold(0.0, f32::max);
+            if widest > wrap {
+                own_size = (own_size * wrap / widest * 0.995).max(1.0);
+                laid = self.shape(&text[part.clone()], own, own_size, wrap, Align::Left);
+            }
+            if own.even_lines && laid.0.lines.len() == 1 && laid.0.layout_runs().count() > 1 {
+                let even = self.even_wrap(&text[part.clone()], own, own_size, wrap, &laid.0);
+                laid = self.shape(&text[part.clone()], own, own_size, even.min(wrap), Align::Left);
+            }
+            let (buffer, line_starts, shown_to_typed) = laid;
+            for run in buffer.layout_runs() {
+                let line_start = line_starts.get(run.line_i).copied().unwrap_or(usize::MAX / 2);
+                let left = run.glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+                let right = run.glyphs.iter().map(|g| g.x + g.w).fold(f32::MIN, f32::max);
+                if left >= right {
+                    continue;
+                }
+                let glyphs = run.glyphs.iter().map(|glyph| {
+                    let shown = line_start + glyph.start;
+                    let typed = |typed: &Vec<usize>| typed.get(shown).copied().unwrap_or(shown);
+                    let start = part.start + shown_to_typed.as_ref().map_or(shown, typed);
+                    Laid { glyph: glyph.clone(), start, at: (-left, 0.0), size: own_size }
+                });
+                lines.push((key, right - left, own_size, glyphs.collect()));
+            }
+        }
+        let block = lines.iter().filter(|line| line.0).map(|line| line.1).fold(0.0, f32::max);
+        let first_key = lines.iter().position(|line| line.0).unwrap_or(0);
+        let mut baseline = 0.0;
+        let mut glyphs = Vec::new();
+        let (mut low, mut high, mut bottom) = (0.0f32, 0.0f32, 0.0f32);
+        for (i, (key, width, own_size, laid)) in lines.into_iter().enumerate() {
+            baseline += if i == 0 { own_size } else { size * LINE_GAP + own_size * CAP_HEIGHT };
+            // Beside the middle by a little, and only as far as the line stays over the key words.
+            let aside = ((block - width) / 2.0).clamp(0.0, block * ASIDE);
+            let x = if key { -width / 2.0 } else { -width / 2.0 + if i < first_key { -aside } else { aside } };
+            (low, high) = (low.min(x), high.max(x + width));
+            bottom = baseline + own_size * 0.25;
+            glyphs.extend(laid.into_iter().map(|g| Laid { at: (g.at.0 + x, baseline), ..g }));
+        }
+        // The key words stay at the layer's middle, whichever side the others reach out on.
+        let half = high.max(-low);
+        for glyph in &mut glyphs {
+            glyph.at = (glyph.at.0 + half + pad, glyph.at.1 + pad);
+        }
+        let canvas = ((2.0 * half).ceil() + 2.0 * pad, bottom.ceil() + 2.0 * pad);
+        self.rasterise(glyphs, canvas, wanted, (size, stroke, room, shadow), style)
+    }
+
+    /// Draws laid out glyphs into the masks of a picture `canvas` canvas pixels large.
+    fn rasterise(
+        &mut self,
+        laid: Vec<Laid>,
+        (canvas_w, canvas_h): (f32, f32),
+        wanted: f32,
+        (size, stroke, room, shadow): Sizes,
+        style: &TextStyle,
+    ) -> Layout {
+        let (canvas_w, canvas_h) = (canvas_w.max(1.0), canvas_h.max(1.0));
+        let largest = laid.iter().map(|glyph| glyph.size).fold(size, f32::max);
         // Large text gets a coarser raster rather than a smaller font or a cropped bitmap.
         let mut scale = wanted
-            .min(MAX_GLYPH_PX / size)
+            .min(MAX_GLYPH_PX / largest)
             .min(MAX_RASTER_SIDE as f32 / canvas_w.max(canvas_h))
             .min((MAX_RASTER_PIXELS as f32 / (canvas_w * canvas_h)).sqrt())
             .max(MIN_RASTER_SCALE);
@@ -546,37 +689,133 @@ impl TextRenderer {
 
         let mut fill = vec![0u8; w * h];
         let mut colour = Vec::new();
-        // Glyph positions name the byte of their line; lines start where cosmic-text split the text.
         let mut glyphs = Vec::new();
-        for run in buffer.layout_runs() {
-            let line_start = line_starts.get(run.line_i).copied().unwrap_or(usize::MAX / 2);
-            for glyph in run.glyphs {
-                let offset = ((pad - x0) as f32 * scale, (run.line_y - line_spacing / 2.0 + pad as f32) * scale);
-                let physical = glyph.physical(offset, scale);
-                let shown = line_start + glyph.start;
-                let start = shown_to_typed.as_ref().map_or(shown, |typed| typed.get(shown).copied().unwrap_or(shown));
-                let placed = Placed { start, key: physical.cache_key, x: physical.x, y: physical.y };
-                stamp(&mut self.swash, &mut self.fonts, &placed, &mut fill, Some(&mut colour), w, h);
-                glyphs.push(placed);
-            }
+        for Laid { glyph, start, at, size } in laid {
+            let physical = glyph.physical((at.0 * scale, at.1 * scale), scale);
+            let placed = Placed { start, key: physical.cache_key, x: physical.x, y: physical.y, size: size * scale };
+            stamp(&mut self.swash, &mut self.fonts, &placed, &mut fill, Some(&mut colour), w, h);
+            glyphs.push(placed);
         }
 
         let outline = if stroke > 0.0 { Some(dilate(&fill, w, h, stroke * scale)) } else { None };
-        let shadow = shadow.map(|((dx, dy), blur)| {
-            let mut mask = shifted(outline.as_ref().unwrap_or(&fill), w, h, (dx * scale).round(), (dy * scale).round());
-            box_blur(&mut mask, w, h, blur * scale);
-            mask
-        });
+        let cast = shadow.map(|((dx, dy), blur)| ((dx * scale).round(), (dy * scale).round(), blur * scale));
+        let shadow = cast.map(|cast| cast_shadow(outline.as_ref().unwrap_or(&fill), w, h, cast));
         let inset = room * scale;
         let radius =
             (finite_clamp(style.box_radius, 0.0, 1.0) * size * scale).min((w.min(h) as f32 - 2.0 * inset) / 2.0);
         let colour = (!colour.is_empty()).then_some(colour);
-        Layout { w, h, scale, radius: radius.max(0.0), inset, fill, colour, outline, shadow, glyphs }
+        Layout {
+            w,
+            h,
+            scale,
+            radius: radius.max(0.0),
+            inset,
+            fill,
+            colour,
+            outline,
+            shadow,
+            glyphs,
+            stroke: stroke * scale,
+            cast,
+        }
+    }
+
+    /// Paints `layout` while its letters come in: each sharpens out of a blur, rises into place and turns from
+    /// `style.arrive_from` into its own colour.
+    fn paint_arriving(
+        &mut self,
+        layout: &Layout,
+        style: &TextStyle,
+        keys: Option<&[u8]>,
+        spoken: Option<&[u8]>,
+        ages: &[f32],
+    ) -> TextImage {
+        let (w, h) = (layout.w, layout.h);
+        let mut fill = vec![0u8; w * h];
+        let mut colour = Vec::new();
+        let mut new = vec![0u8; w * h];
+        for glyph in &layout.glyphs {
+            let age = ages.get(glyph.start).copied().unwrap_or(f32::MAX);
+            if age < 0.0 {
+                continue;
+            }
+            let left = 1.0 - (age / LETTER_SHARP_S).min(1.0);
+            let blurred = left * left * left;
+            let fresh = (1.0 - ((age - 0.04) / LETTER_COLOUR_S).clamp(0.0, 1.0)).powi(2);
+            if blurred <= 0.0 && fresh <= 0.0 {
+                stamp(&mut self.swash, &mut self.fonts, glyph, &mut fill, Some(&mut colour), w, h);
+                continue;
+            }
+            let reach = blurred * 0.16 * glyph.size;
+            let Some((x0, y0, side_w, side_h)) = self.glyph_box(glyph, reach.ceil() as i32 + 1) else {
+                stamp(&mut self.swash, &mut self.fonts, glyph, &mut fill, Some(&mut colour), w, h);
+                continue;
+            };
+            let mut own = vec![0u8; side_w * side_h];
+            let here = Placed { x: glyph.x - x0, y: glyph.y - y0, ..*glyph };
+            stamp(&mut self.swash, &mut self.fonts, &here, &mut own, None, side_w, side_h);
+            box_blur(&mut own, side_w, side_h, reach);
+            let rise = reach.round() as i32;
+            for y in 0..side_h {
+                let to_y = y as i32 + y0 + rise;
+                if to_y < 0 || to_y >= h as i32 {
+                    continue;
+                }
+                for x in 0..side_w {
+                    let to_x = x as i32 + x0;
+                    if to_x < 0 || to_x >= w as i32 {
+                        continue;
+                    }
+                    let cover = f32::from(own[y * side_w + x]) * (1.0 - blurred);
+                    let i = to_y as usize * w + to_x as usize;
+                    if cover > f32::from(fill[i]) {
+                        (fill[i], new[i]) = (cover.round() as u8, (fresh * 255.0).round() as u8);
+                    }
+                }
+            }
+        }
+        let outline = layout.outline.as_ref().map(|_| dilate(&fill, w, h, layout.stroke));
+        let shadow = layout.cast.map(|cast| moving_shadow(outline.as_ref().unwrap_or(&fill), w, h, cast));
+        let colour = (!colour.is_empty()).then_some(colour);
+        // The words' masks are shares of the settled letters, so their colours are looked up there.
+        let settled = |mask: Option<&[u8]>| {
+            mask.map(|mask| {
+                let share = |i: usize| f32::from(mask[i]) / f32::from(layout.fill[i].max(1));
+                (0..w * h).map(|i| (share(i).min(1.0) * f32::from(fill[i])).round() as u8).collect::<Vec<u8>>()
+            })
+        };
+        let (keys, spoken) = (settled(keys), settled(spoken));
+        let now = Layout { fill, colour, outline, shadow, glyphs: Vec::new(), ..*layout };
+        self.paint_mixed(&now, style, keys.as_deref(), spoken.as_deref(), Some(&new))
+    }
+
+    /// The pixels `glyph` covers with `room` around them, as left, top, width and height; `None` for one without any,
+    /// such as a space, and for one drawn in colours of its own.
+    fn glyph_box(&mut self, glyph: &Placed, room: i32) -> Option<(i32, i32, usize, usize)> {
+        let image = self.swash.get_image(&mut self.fonts, glyph.key).as_ref()?;
+        let place = image.placement;
+        if image.content == SwashContent::Color || place.width == 0 || place.height == 0 {
+            return None;
+        }
+        let side = |length: u32| (length as i32 + 2 * room) as usize;
+        Some((glyph.x + place.left - room, glyph.y - place.top - room, side(place.width), side(place.height)))
     }
 
     /// Colours a layout: box, outline, then the fill, with the key words' coverage in the keyword colour and
     /// the spoken word's in the highlight.
     fn paint(&mut self, layout: &Layout, style: &TextStyle, keys: Option<&[u8]>, spoken: Option<&[u8]>) -> TextImage {
+        self.paint_mixed(layout, style, keys, spoken, None)
+    }
+
+    /// `paint`, with the letters `new` says in the colour they come from by that much.
+    fn paint_mixed(
+        &mut self,
+        layout: &Layout,
+        style: &TextStyle,
+        keys: Option<&[u8]>,
+        spoken: Option<&[u8]>,
+        new: Option<&[u8]>,
+    ) -> TextImage {
         self.stats.paints += 1;
         let Layout { w, h, scale, radius, inset, ref fill, ref colour, ref outline, ref shadow, .. } = *layout;
         let fill_c = parse_color(&style.color);
@@ -587,6 +826,7 @@ impl TextRenderer {
         let stroke_c = parse_color(&style.stroke_color);
         let bg_c = style.background.as_deref().map(parse_color);
         let highlight_c = style.highlight.as_deref().map(parse_color).unwrap_or(fill_c);
+        let new_c = style.arrive_from.as_deref().map(parse_color).unwrap_or(fill_c);
         let key_c = parse_color(style.keywords.as_ref().map_or(KEYWORD_COLOR, |k| &k.color));
         // The share of a fill pixel a mask's glyphs cover.
         let share =
@@ -597,6 +837,10 @@ impl TextRenderer {
         for y in 0..h {
             for x in 0..w {
                 let i = y * w + x;
+                let covered = |mask: &Option<Vec<u8>>| mask.as_ref().is_some_and(|mask| mask[i] > 0);
+                if bg_c.is_none() && fill[i] == 0 && colour.is_none() && !covered(shadow) && !covered(outline) {
+                    continue;
+                }
                 let mut acc = [0f32; 4];
                 let mut over = |c: [f32; 4], cov: f32| {
                     let a = c[3] * cov;
@@ -619,9 +863,11 @@ impl TextRenderer {
                 // overlaps them, the colours mix by coverage.
                 if fill[i] > 0 {
                     let (key, lit) = (share(keys, i), share(spoken, i));
+                    let fresh = new.map_or(0.0, |new| f32::from(new[i]) / 255.0);
                     let c: [f32; 4] = std::array::from_fn(|k| {
                         let base = fill_c[k] + (key_c[k] - fill_c[k]) * key;
-                        base + (highlight_c[k] - base) * lit
+                        let own = base + (highlight_c[k] - base) * lit;
+                        own + (new_c[k] - own) * fresh
                     });
                     over(c, fill[i] as f32 / 255.0);
                 }
@@ -673,6 +919,9 @@ struct Layout {
     /// The outline's coverage, or the glyphs' without one, moved and blurred.
     shadow: Option<Vec<u8>>,
     glyphs: Vec<Placed>,
+    /// The outline's width, and how far the shadow falls and softens, in output pixels.
+    stroke: f32,
+    cast: Option<(f32, f32, f32)>,
 }
 
 impl Layout {
@@ -790,6 +1039,127 @@ struct Placed {
     key: CacheKey,
     x: i32,
     y: i32,
+    /// Its font size in output pixels.
+    size: f32,
+}
+
+/// A glyph laid out in canvas pixels: the byte in the text where its characters start, its line's left end and
+/// baseline, and its font size.
+struct Laid {
+    glyph: cosmic_text::LayoutGlyph,
+    start: usize,
+    at: (f32, f32),
+    size: f32,
+}
+
+/// A text's font size, outline, room for its shadow, and how far that falls and softens, in canvas pixels.
+type Sizes = (f32, f32, f32, Option<((f32, f32), f32)>);
+
+/// A line of a block with key words of their own line: whether it holds them, its width, its font size and its glyphs.
+type Line = (bool, f32, f32, Vec<Laid>);
+
+/// Between the baseline of a line and the capitals of the next one in a block with key words of their own line, as a
+/// share of the smaller text's size.
+const LINE_GAP: f32 = 0.34;
+/// How tall capitals are, as a share of the font size.
+const CAP_HEIGHT: f32 = 0.73;
+/// How far beside the middle the lines around the key words stand, at most, as a share of the key words' width.
+const ASIDE: f32 = 0.12;
+
+/// How long a letter takes to sharpen and to take its own colour, and how long after the one before it comes.
+const LETTER_SHARP_S: f32 = 0.3;
+const LETTER_COLOUR_S: f32 = 0.32;
+const LETTER_APART_S: f32 = 0.016;
+
+/// How many seconds ago each byte of `text` came in, `t_us` into its clip, negative for one still to come: the letters of
+/// a word one after another from when it is said, those of a text without word times from its start. `None` once all
+/// have settled.
+pub fn letter_ages(text: &str, words: &[CaptionWord], t_us: i64) -> Option<Vec<f32>> {
+    let now = t_us as f32 / 1e6;
+    let mut ages = vec![f32::MAX; text.len()];
+    let mut from = |range: Range<usize>, start: f32| {
+        for (n, (at, _)) in text[range.clone()].char_indices().enumerate() {
+            ages[range.start + at] = now - start - n as f32 * LETTER_APART_S;
+        }
+    };
+    match word_ranges(text, words).filter(|ranges| !ranges.is_empty()) {
+        Some(ranges) => words.iter().zip(ranges).for_each(|(w, range)| from(range, w.start_us as f32 / 1e6)),
+        None => from(0..text.len(), 0.0),
+    }
+    ages.iter().any(|age| *age < LETTER_COLOUR_S + 0.04).then_some(ages)
+}
+
+/// How many lines at least `text` takes when its key words stand on lines of their own.
+pub(crate) fn key_line_parts(text: &str, words: &[CaptionWord], style: &TextStyle) -> usize {
+    if style.key_line().is_none() {
+        return 1;
+    }
+    parts(text, &key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick))).len()
+}
+
+/// `text` in runs of key words and of the words between them, without the spaces around each; key words with only spaces
+/// between them are one run.
+fn parts(text: &str, keys: &[Range<usize>]) -> Vec<(bool, Range<usize>)> {
+    let trimmed = |range: Range<usize>| {
+        let part = &text[range.clone()];
+        let start = range.start + part.len() - part.trim_start().len();
+        start..start + part.trim().len()
+    };
+    let mut out: Vec<(bool, Range<usize>)> = Vec::new();
+    let mut at = 0;
+    for key in keys {
+        let between = trimmed(at..key.start.max(at));
+        if !between.is_empty() {
+            out.push((false, between));
+        }
+        match out.last_mut() {
+            Some((true, last)) => last.end = key.end,
+            _ => out.push((true, key.clone())),
+        }
+        at = key.end;
+    }
+    let rest = trimmed(at..text.len());
+    if !rest.is_empty() {
+        out.push((false, rest));
+    }
+    out
+}
+
+/// `cast_shadow` for a frame of letters that come in: a wide one is softened at half the size, which nobody sees and
+/// which takes a quarter of the time.
+fn moving_shadow(mask: &[u8], w: usize, h: usize, (dx, dy, blur): (f32, f32, f32)) -> Vec<u8> {
+    let (sw, sh) = (w.div_ceil(2), h.div_ceil(2));
+    if blur < 8.0 || w < 4 || h < 4 {
+        return cast_shadow(mask, w, h, (dx, dy, blur));
+    }
+    let mut small = vec![0u8; sw * sh];
+    for y in 0..sh {
+        let rows = [2 * y, (2 * y + 1).min(h - 1)];
+        for x in 0..sw {
+            let columns = [2 * x, (2 * x + 1).min(w - 1)];
+            let sum: u32 = rows.iter().flat_map(|y| columns.iter().map(move |x| u32::from(mask[y * w + x]))).sum();
+            small[y * sw + x] = (sum / 4) as u8;
+        }
+    }
+    let small = cast_shadow(&small, sw, sh, ((dx / 2.0).round(), (dy / 2.0).round(), blur / 2.0));
+    let mut out = vec![0u8; w * h];
+    for (y, line) in out.chunks_exact_mut(w).enumerate() {
+        // Between the middles of the small pixels, which lie half a pixel past the even ones.
+        let (near, far) = (y / 2, if y % 2 == 0 { (y / 2).saturating_sub(1) } else { (y / 2 + 1).min(sh - 1) });
+        for (x, pixel) in line.iter_mut().enumerate() {
+            let (left, right) = (x / 2, if x % 2 == 0 { (x / 2).saturating_sub(1) } else { (x / 2 + 1).min(sw - 1) });
+            let at = |x: usize, y: usize| u32::from(small[y * sw + x]);
+            *pixel = ((9 * at(left, near) + 3 * (at(right, near) + at(left, far)) + at(right, far) + 8) / 16) as u8;
+        }
+    }
+    out
+}
+
+/// The shadow of `mask`: moved and softened.
+fn cast_shadow(mask: &[u8], w: usize, h: usize, (dx, dy, blur): (f32, f32, f32)) -> Vec<u8> {
+    let mut mask = shifted(mask, w, h, dx, dy);
+    box_blur(&mut mask, w, h, blur);
+    mask
 }
 
 /// Counts of the expensive steps, so a benchmark can show they do not happen per frame.
@@ -927,6 +1297,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         }
     }
 
@@ -1087,6 +1458,40 @@ mod tests {
         look.letter_case = LetterCase::None;
         let wanted = renderer.render_spoken("FIX\nIT", &look, 1.0, 4000.0, Some(4..6), &[]).image.data;
         assert_eq!(lit, wanted);
+    }
+
+    #[test]
+    fn letters_come_in_with_their_word_and_end_as_the_settled_caption() {
+        let mut renderer = bundled_renderer();
+        let mut look = style("Inter");
+        look.max_width = None;
+        look.arrive_from = Some("#e8152e".into());
+        look.keywords = Some(crate::model::Keywords {
+            color: "#ffffff".into(),
+            pick: None,
+            line: Some(crate::model::KeyLine { size: 2.0, weight: Some(900), upper: true }),
+        });
+        let word = |text: &str, start_us: i64| CaptionWord {
+            text: text.into(),
+            start_us,
+            end_us: start_us + 400_000,
+            key: false,
+            marked: None,
+        };
+        let keys = vec![4..7; 1];
+        let (text, words) = ("the big one", [word("the", 0), word("big", 1_000_000), word("one", 2_000_000)]);
+        let mut at = |t_us: i64| match letter_ages(text, &words, t_us) {
+            Some(ages) => renderer.render_arriving(text, &look, 1.0, 900.0, None, &keys, &ages).image,
+            None => renderer.render_spoken(text, &look, 1.0, 900.0, None, &keys).image,
+        };
+        let ink = |image: &Image| image.data.iter().skip(3).step_by(4).map(|&a| u64::from(a)).sum::<u64>();
+        let (first, second, whole) = (at(900_000), at(1_900_000), at(3_000_000));
+        assert_eq!((first.width, first.height), (whole.width, whole.height), "nothing moves as words come in");
+        assert!(ink(&first) * 3 < ink(&second), "the key word is far larger than the one before it");
+        assert!(ink(&second) < ink(&whole), "the last word is not there before it is said");
+        assert!(letter_ages(text, &words, 3_000_000).is_none());
+        let settled = renderer.render_arriving(text, &look, 1.0, 900.0, None, &keys, &[10.0; 11]).image;
+        assert_eq!(settled.data, whole.data, "the last frame of the entry is the caption that stays");
     }
 
     fn bundled_renderer() -> TextRenderer {

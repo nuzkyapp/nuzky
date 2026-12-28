@@ -39,6 +39,17 @@ Where a picture or a video the user gave you fits what is said, use it before an
 - One family for the whole video: 3 to 5 colours read off the footage and one font, or the creator's own, the captions' key words in them too, two or three kinds of entrance, one or two transitions, one look for every picture shown. Graphics nobody asked for may be few, never a stopgap: no stock yellow label, no emoji.
 - A sound belongs to what moves: a whoosh under something that flies in, a pop or a click under something that appears, not on every one: once the picture is done, 3D scenes too, `mix_sound` with `auto_effects` places them and mixes the rest (music).
 
+### Taste
+
+These order what is there and add nothing, so a calm style stays calm.
+
+- One thing to look at. The word that carries the sentence is two to three times the size of the rest, close to it, or nothing is: all large is all small. Half of the captions carry no large word.
+- Two strong moments have 3 s of quiet between them. What is meant to hit gets a second of its own, and nothing else then.
+- The accent means one thing, the thing talked about, from the first frame to the last.
+- Neighbouring shots differ in the size of the person, the ground or the layout.
+- Text that does not read gets a darker room behind it (background), before an outline, a box or a shadow.
+- What arrives starts fast and stops softly; a finished picture rests 0.4 to 0.8 s. The first frame already moves.
+
 ### Where things go
 
 Give pictures and graphics a place the `map` calls `free`, such as the wall above a head. One place holds one thing at a time: a title, a sticker and high captions all want the room above the head, so give it to one and leave the others out or for later. When an edit answers `lies_over`, move the thing or change its time, unless the user wants it there; the map says what lies where and when. Nothing lies on a head, forehead and hair included, or on what the viewer is meant to see then; with no room, make the speaker smaller in a scene or drop the words. What has to be read must be readable on a phone: crop a screenshot to the lines that matter (`transform.crop`).

@@ -3,7 +3,7 @@ import { transformAtPlayhead } from "./keyframes";
 import { wordsShown } from "./keywords";
 import { CAPTION_STYLES, KEYWORD_COLOR, canvasUnit, scaleStyle } from "./presets";
 import { isSpeechCaptionTrack } from "./project";
-import type { Animation, CaptionPreset, Clip, EditCmd, Keywords, LetterCase, Project, TextPreset, TextShadow, TextStyle, Track } from "./types";
+import type { Animation, CaptionPreset, Clip, EditCmd, KeyLine, Keywords, LetterCase, Project, TextPreset, TextShadow, TextStyle, Track } from "./types";
 
 /** What the engine draws when a text has no font set. */
 export const DEFAULT_FONT = "Inter";
@@ -98,13 +98,26 @@ export const boxOpacityPatch =
 export const keyPickPatch =
   (pick: Keywords["pick"]): StylePatch =>
   (s) => {
-    if (pick) return { keywords: { color: s.keywords?.color ?? KEYWORD_COLOR, pick } };
-    return { keywords: !s.keywords || s.keywords.color.toLowerCase() === KEYWORD_COLOR ? null : { ...s.keywords, pick: null } };
+    if (pick) return { keywords: { ...s.keywords, color: s.keywords?.color ?? KEYWORD_COLOR, pick } };
+    return { keywords: !s.keywords || (!s.keywords.line && s.keywords.color.toLowerCase() === KEYWORD_COLOR) ? null : { ...s.keywords, pick: null } };
   };
 
 export const keyColorPatch =
   (color: string): StylePatch =>
-  (s) => ({ keywords: { color, pick: s.keywords ? s.keywords.pick : null } });
+  (s) => ({ keywords: { ...s.keywords, color, pick: s.keywords ? s.keywords.pick : null } });
+
+/** A key word's own line as it starts when turned on. */
+export const KEY_LINE: KeyLine = { size: 2, weight: 900, upper: true };
+/** What letters sharpen out of when that is turned on. */
+export const ARRIVE_FROM = "#e8152e";
+
+/** Key words on a line of their own, changed by `patch`, or back in the text with `null`. */
+export const keyLinePatch =
+  (patch: Partial<KeyLine> | null): StylePatch =>
+  (s) => {
+    const keywords = s.keywords ?? { color: KEYWORD_COLOR, pick: null };
+    return { keywords: { ...keywords, line: patch && { ...KEY_LINE, ...keywords.line, ...patch } } };
+  };
 
 /** Whether a word of the captions `clips` was made key or plain by hand. */
 export const markedByHand = (clips: Clip[]) => clips.some((c) => c.content.type === "text" && c.content.words?.some((w) => w.marked));

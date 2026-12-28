@@ -1,6 +1,6 @@
 import captionStyles from "../../assets/presets/captions.json";
 import textStyles from "../../assets/presets/texts.json";
-import type { Adjust, Animation, AnimationKind, Canvas, CaptionPreset, Crop, KeywordPick, LoopKind, Shape, SplitLayout, TextPreset, TextShadow, TextStyle, Transform, TransitionKind } from "./types";
+import type { Adjust, Animation, AnimationKind, Canvas, CaptionPreset, Crop, KeyLine, KeywordPick, LoopKind, Shape, SplitLayout, TextPreset, TextShadow, TextStyle, Transform, TransitionKind } from "./types";
 
 /** Canvas formats at 1080p; `canvasSize` gives them at another resolution. */
 export const FORMATS = [
@@ -117,6 +117,8 @@ export function sameStyle(a: TextStyle, b: TextStyle, unit = 1) {
     lower(a.highlight) === lower(b.highlight) &&
     lower(a.keywords?.color) === lower(b.keywords?.color) &&
     (a.keywords?.pick ?? null) === (b.keywords?.pick ?? null) &&
+    sameLine(a.keywords?.line, b.keywords?.line) &&
+    lower(a.arriveFrom) === lower(b.arriveFrom) &&
     (!a.letterCase || a.letterCase === (b.letterCase ?? "none")) &&
     (a.align ?? "center") === (b.align ?? "center") &&
     close(a.boxRadius ?? BOX_RADIUS, b.boxRadius ?? BOX_RADIUS) &&
@@ -124,6 +126,11 @@ export function sameStyle(a: TextStyle, b: TextStyle, unit = 1) {
     close(a.lineSpacing ?? 0, b.lineSpacing ?? 0) &&
     sameShadow(a.shadow, b.shadow)
   );
+}
+
+function sameLine(a: KeyLine | null | undefined, b: KeyLine | null | undefined) {
+  if (!a || !b) return !a && !b;
+  return close(a.size, b.size) && (a.weight ?? null) === (b.weight ?? null) && !!a.upper === !!b.upper;
 }
 
 /** The engine keeps 32-bit numbers, so 0.7 comes back as 0.699999988. */

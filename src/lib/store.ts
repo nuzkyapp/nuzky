@@ -1235,6 +1235,15 @@ export function setBackground(ids: string[], background: Background, coalesce?: 
   return editClips(ids, (c) => (c.content.type === "media" ? { type: "updateClip", clipId: c.id, background } : null), coalesce);
 }
 
+/** Changes the blurred backgrounds of these clips, each keeping what `patch` leaves out. */
+export function patchBlur(ids: string[], patch: Partial<Omit<Extract<Background, { type: "blur" }>, "type">>, coalesce?: string) {
+  return editClips(
+    ids,
+    (c) => (c.content.type === "media" && c.content.background?.type === "blur" ? { type: "updateClip", clipId: c.id, background: { ...c.content.background, ...patch } } : null),
+    coalesce,
+  );
+}
+
 /** Turns eye contact on or off for these video clips (`crates/engine/src/eyes.rs`). */
 export function setEyeContact(ids: string[], eyeContact: boolean) {
   return editClips(ids, (c, _track, project) => {
