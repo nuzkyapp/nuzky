@@ -169,6 +169,12 @@ test "Model and effort stay Claude Code's own until picked, and go with the next
         // At the end of a long conversation nothing offers a way down; scrolled up, a button leads back.
         for i in 0u64..12 { send(mut t, "Message $i"); says(mut t, "Answer $i\n\nwith a second paragraph"); done(mut t) }
         assert !t.d.shows("ai-latest")
+        // It stays at its end while the answer grows with every frame, and as steps fold under it.
+        send(mut t, "And now?")
+        for i in 0u64..20 { says(mut t, "A line\n\n"); if i % 5 == 0 { tool(mut t, "g$i", "get_state", .Done) }; t.backend.serve(mut t.d.state); t.d.turn() }
+        t.settle()
+        done(mut t)
+        assert !t.d.shows("ai-latest")
         t.d.hover("ai-conversation")?
         t.d.wheel(-900.0)
         t.settle()
