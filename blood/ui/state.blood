@@ -219,6 +219,9 @@ pub fn Editor.say_error(mut e: Editor, text: str) { e.cmds.toast(text, nz.ui.kit
 /// Gives the keyboard to the control `key` in place of one that goes, when keys were used last; the pointer needs none.
 pub fn Editor.hand_keyboard(mut e: Editor, key: str) { if e.by_keyboard { e.cmds.focus(key) } }
 
+/// Takes the keyboard off a control that was only clicked, so that Enter and Space go to what is chosen in the preview.
+pub fn Editor.free_keyboard(mut e: Editor) { if !e.by_keyboard { e.cmds.unfocus() } }
+
 /// Notes that the person picked the open project's format.
 pub fn Editor.format_picked(mut e: Editor) { if e.snap is .Some(s) { if !e.formats_picked.contains(s.path) { e.formats_picked.push(s.path.clone()) } } }
 

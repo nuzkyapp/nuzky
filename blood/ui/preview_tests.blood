@@ -1,0 +1,675 @@
+/// The preview in the app's window, as the flows of tests/e2e go through it.
+namespace nz.ui.preview_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn transform(t: nz.ui.rig.Test, id: str) -> nz.model.Transform { if t.backend.project.project.clip(id) is .Some(c) { nz.ui.keyframes.own_transform(c) } else { std.Default.default() } }
+fn crop_of(t: nz.ui.rig.Test, id: str) -> nz.ui.crop.Cut { nz.ui.crop.of(transform(t, id).crop) }
+fn masks(t: nz.ui.rig.Test, id: str) -> Vec<nz.model.Mask> { if t.backend.project.project.clip(id) is .Some(c) { nz.ui.mask.shown(c, t.d.state.time_us).clone() } else { [] } }
+fn canvas(t: nz.ui.rig.Test) -> (u32, u32) { (t.backend.project.project.canvas.width, t.backend.project.project.canvas.height) }
+fn near(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+fn edits(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .ApplyEdits { .. } }) }
+
+fn editor(move b: nz.ui.rig.Backend, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    b.draws = .Some(nz.ui.rig.colours)
+    let t = nz.ui.rig.over(move b, w, h)
+    t.say(.Do(.Page { page: .Editor }))
+    t.say(.Do(.Seek { t_us: 3_000_000 }))
+    t
+}
+fn sample() -> nz.ui.rig.Backend { nz.ui.rig.Backend.new(nz.ui.rig.sample()) }
+fn select(mut t: nz.ui.rig.Test, id: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(.Do(.Select { ids: if id == "" { [] } else { [id.clone()] } })) }
+
+fn run(mut t: nz.ui.rig.Test, label: Option<str>) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    t.backend.run = label.clone()
+    t.backend.send(.RunChanged { label: label.clone() })
+    t.settle()
+}
+
+fn job(mut t: nz.ui.rig.Test, id: str, status: str, progress: f32, output: Option<str>) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.backend.job(id, status, nz.ui.rig.Said { progress, output: output.clone() }); t.settle() }
+
+/// Where a point of the frame, in shares of it, stands in the window.
+fn point(t: nz.ui.rig.Test, x: f64, y: f64) -> (f32, f32) {
+    let f = nz.ui.preview.stage.Fit.shown(t.d.state)
+    let s = t.d.state.screens.preview.stands
+    (s.0 + f.x + x.to_f32() * f.w, s.1 + f.y + y.to_f32() * f.h)
+}
+
+/// Presses there and drags to another point, both in shares of the frame.
+fn drag(mut t: nz.ui.rig.Test, from: (f64, f64), to: (f64, f64)) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let (a, b) = (point(t, from.0, from.1), point(t, to.0, to.1))
+    t.d.move_to(a.0, a.1)
+    t.d.down()
+    t.settle()
+    for i in 1u64..4 { let k = i.to_f32() / 3.0; t.d.move_to(a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k) }
+    t.d.up()
+    t.settle()
+}
+
+fn click(mut t: nz.ui.rig.Test, x: f64, y: f64) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let at = point(t, x, y)
+    t.d.move_to(at.0, at.1)
+    t.d.press_here()
+    t.settle()
+}
+
+fn twice(mut t: nz.ui.rig.Test, x: f64, y: f64) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let at = point(t, x, y)
+    t.d.move_to(at.0, at.1)
+    for _ in 0u64..2 { t.d.down(); t.d.up() }
+    t.settle()
+}
+
+fn pull(mut t: nz.ui.rig.Test, key: str, dx: f32, dy: f32) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } { t.d.drag(key, dx, dy)?; t.settle() }
+
+fn seen(t: nz.ui.rig.Test) -> nz.ui.crop.Cut { if nz.ui.crop_ui.seen(t.d.state) is .Some(c) { c } else { nz.ui.crop.of(.None) } }
+
+/// The crop's own shape on the screen.
+fn shape(t: nz.ui.rig.Test) -> f64 {
+    let f = nz.ui.preview.stage.Fit.shown(t.d.state)
+    if nz.ui.crop_ui.seen(t.d.state) is .Some(c) { (1.0 - c.left - c.right) * f.w.to_f64() / ((1.0 - c.top - c.bottom) * f.h.to_f64()) } else { 0.0 }
+}
+
+test "mute silences this computer only, F shows the preview over the whole window with the run beside it, and Esc brings the editor back" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        let (before, project) = (edits(t), t.backend.project.project.clone())
+        t.key("M")
+        assert t.d.on("mute")?.on == .Some(true) && t.d.on("mute")?.name == "Unmute the preview (M)"
+        assert t.backend.last({ r => r is .SetPreviewMuted { .. } }) == .Some(nz.app.api.Request.SetPreviewMuted { muted: true })
+        t.click("mute")?
+        assert t.d.on("mute")?.on == .Some(false) && t.backend.last({ r => r is .SetPreviewMuted { .. } }) == .Some(nz.app.api.Request.SetPreviewMuted { muted: false })
+
+        select(mut t, "a")
+        let small = t.d.place("preview-frame")?
+        t.key("F")
+        t.d.wait(200)
+        t.settle()
+        let large = t.d.place("preview-frame")?
+        assert large.h > small.h * 1.4 && t.d.place("preview-pane")? == ui.Rect.new(0.0, 0.0, 1440.0, 900.0)
+        let box: Option<nz.app.api.Request> = t.backend.last({ r => r is .SetPreviewBox { .. } })
+        assert box == .Some(nz.app.api.Request.SetPreviewBox { width: 2864, height: 1658 })
+        assert !t.d.shows("timeline-pane") && t.d.on("full")?.name == "Exit full screen (F)"
+        run(mut t, .Some("Cutting pauses"))
+        let (capsule, bar) = (t.d.place("run-capsule")?, t.d.place("transport")?)
+        assert capsule.x + capsule.w <= bar.x && capsule.y >= bar.y && capsule.y + capsule.h <= bar.y + bar.h && t.d.place("preview-frame")? == large
+        assert t.d.on("run-stop")?.off is .None
+        run(mut t, .None)
+        t.key("Esc")
+        t.d.wait(200)
+        t.settle()
+        assert t.d.place("preview-frame")? == small && t.d.state.selection == ["a"]
+        t.click("full")?
+        assert t.d.state.play.full
+        t.d.wait(200)
+        t.click("full")?
+        assert !t.d.state.play.full
+        assert t.backend.project.project == project && edits(t) == before
+        assert t.toasts() == ["AI edit done: Cutting pauses"]
+    }
+}
+
+test "in the smallest window the transport keeps the time and Play in the middle, and the run stands over it in full screen" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        for (w, h) in [(1440.0f32, 900.0f32), (1512.0, 945.0), (1024.0, 640.0)] {
+            let t = editor(sample(), w, h)
+            let (bar, play) = (t.d.place("transport")?, t.d.place("play")?)
+            assert std.f32.abs(bar.x + bar.w / 2.0 - play.x - play.w / 2.0) <= 1.0
+            assert t.d.text("time").starts_with("00:03 .00")
+            for key in ["time", "mute", "full"] { let r = t.d.place(key)?; assert r.x >= bar.x && r.x + r.w <= bar.x + bar.w }
+            if w == 1024.0 {
+                t.key("F")
+                run(mut t, .Some("Cutting pauses"))
+                let (capsule, under, frame) = (t.d.place("run-capsule")?, t.d.place("transport")?, t.d.place("preview-frame")?)
+                assert capsule.x >= 0.0 && capsule.x + capsule.w <= w && capsule.y + capsule.h <= under.y && capsule.y >= frame.y + frame.h
+            } else {
+                t.click("speed")?
+                assert t.d.names(.Radio) == ["0.25×", "0.5×", "1×", "1.5×", "2×", "3×"] && t.d.text("speed-menu").contains("1× Normal") && t.d.text("speed-menu").contains("Slower ⇧ <") && t.d.text("speed-menu").contains("Faster ⇧ >")
+                t.key("Esc")
+                assert !t.d.shows("speed-menu") && t.d.focused() == "speed"
+            }
+            t.close()
+        }
+    }
+}
+
+test "L and J play faster and backwards, the pill shows the speed and chooses it, and Loop goes on from the start" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        let project = t.backend.project.project.clone()
+        assert t.d.on("speed")?.name == "Playback speed: 1×"
+        t.key("L")
+        assert t.d.state.playing && t.backend.rate == 1.0
+        t.key("L")
+        assert t.d.on("speed")?.name == "Playback speed: 1.5×" && t.backend.rate == 1.5
+        t.key("L")
+        assert t.d.on("speed")?.name == "Playback speed: 2×" && t.backend.rate == 2.0
+        t.key("K")
+        assert !t.d.state.playing && t.d.on("speed")?.name == "Playback speed: 2×"
+        t.key("J")
+        assert t.backend.rate == -1.0 && t.d.on("speed")?.name == "Playback speed: backwards at 1×"
+        t.key("K")
+
+        t.click("speed")?
+        t.click("speed-1.5")?
+        assert t.d.on("speed")?.name == "Playback speed: 1.5×" && !t.d.shows("speed-menu")
+        t.key("Space")
+        assert t.d.state.playing && t.backend.rate == 1.5
+        t.click("speed")?
+        t.click("speed-1")?
+        assert t.d.state.playing && t.backend.rate == 1.0 && t.d.on("speed")?.name == "Playback speed: 1×"
+        t.key("Space")
+
+        t.click("speed")?
+        t.d.focus("speed-1")
+        t.key("↓")
+        assert t.d.focused() == "speed-1.5"
+        t.key("Enter")
+        assert t.d.on("speed")?.name == "Playback speed: 1.5×"
+        t.key("Shift+<")
+        assert t.d.on("speed")?.name == "Playback speed: 1×"
+        t.key("Shift+L")
+        assert t.d.on("loop")?.on == .Some(true) && t.d.on("loop")?.name == "Stop looping (Shift+L)"
+        t.d.state.take = .Countdown
+        t.d.redraw()
+        assert t.d.on("speed")?.off == .Some("The voiceover records at 1×")
+        assert t.backend.project.project == project
+    }
+}
+
+test "the preview goes in a window of its own, whose keys and buttons play and seek the editor" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample(), 1512.0, 945.0)
+        t.key("F")
+        assert t.d.on("preview-window")?.name == "Open the preview window (Shift+F)"
+        run(mut t, .Some("Cutting pauses"))
+        assert t.d.on("preview-window")?.off is .None
+        run(mut t, .None)
+        t.key("Shift+F")
+        assert t.backend.count({ r => r is .OpenPreviewWindow }) == 1
+        t.backend.send(.PreviewWindow { open: true })
+        t.settle()
+        assert t.d.on("preview-window")?.name == "Close the preview window (Shift+F)" && t.d.on("preview-window")?.on == .Some(true)
+        t.click("preview-window")?
+        assert t.backend.count({ r => r is .ClosePreviewWindow }) == 1
+        t.say(.Do(.Page { page: .Home }))
+        assert t.backend.count({ r => r is .ClosePreviewWindow }) == 2
+        t.close()
+
+        let b = sample()
+        b.draws = .Some(nz.ui.rig.colours)
+        let w = nz.ui.rig.alone(move b, nz.ui.preview_window.draw, 960.0, 600.0)
+        defer w.close()
+        w.say(.Do(.Page { page: .Editor }))
+        w.d.wait(120)
+        w.settle()
+        assert w.backend.last({ r => r is .SetPreviewWindowBox { .. } }) == .Some(nz.app.api.Request.SetPreviewWindowBox { width: 1904, height: 1058 })
+        w.key("Space")
+        assert w.d.state.playing && w.d.on("window-play")?.name == "Pause (Space)"
+        w.click("window-play")?
+        assert !w.d.state.playing
+        let from = w.d.state.time_us
+        w.key("→")
+        assert w.d.state.time_us > from
+        w.click("window-end")?
+        assert w.d.state.time_us == w.d.state.duration_us()
+        w.key("Home")
+        assert w.d.state.time_us == 0
+        w.key("Shift+F")
+        w.key("Ctrl+W")
+        assert w.backend.count({ r => r is .ClosePreviewWindow }) == 2
+        assert w.toasts() == []
+    }
+}
+
+test "a picture is cropped in the preview to a ratio by a double click, a key, drags and arrows, and cancelled and undone" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        twice(mut t, 0.6, 0.3)
+        assert t.d.shows("crop-overlay") && near(shape(t), 1.5, 0.01) && t.d.state.selection == ["p"]
+        t.click("crop-9:16")?
+        assert near(shape(t), 0.5625, 0.004) && t.d.on("crop-9:16")?.on == .Some(true)
+        pull(mut t, "crop-grip-top-left", 0.0, 40.0)?
+        let first = seen(t)
+        assert near(shape(t), 0.5625, 0.004) && first.top + first.bottom > 0.05
+        pull(mut t, "crop-body", 120.0, 0.0)?
+        let second = seen(t)
+        assert second.left > first.left + 0.1 && near(second.top, first.top, 0.004) && near(shape(t), 0.5625, 0.004)
+        pull(mut t, "crop-body", 600.0, 600.0)?
+        let third = seen(t)
+        assert near(third.right, 0.0, 0.002) && near(third.bottom, 0.0, 0.002)
+        t.key("Ctrl+Z")
+        assert near(seen(t).left, second.left, 0.002)
+        let before = edits(t)
+        t.key("Esc")
+        assert !t.d.shows("crop-overlay") && edits(t) == before && crop_of(t, "p") == nz.ui.crop.of(.None)
+
+        t.key("C")
+        assert near(shape(t), 1.5, 0.01)
+        for (name, ratio) in [("16:9", 16.0f64 / 9.0), ("1:1", 1.0), ("4:5", 0.8), ("Original", 1.5), ("9:16", 0.5625)] {
+            t.click("crop-$name")?
+            assert near(shape(t), ratio, 0.01)
+        }
+        t.key("→")
+        t.key("Shift+→")
+        let chosen = seen(t)
+        t.key("Enter")
+        assert !t.d.shows("crop-overlay") && near(crop_of(t, "p").left, chosen.left, 0.002) && near(crop_of(t, "p").right, chosen.right, 0.002)
+        t.key("C")
+        assert t.d.on("crop-9:16")?.on == .Some(true)
+        t.key("Esc")
+        t.key("Ctrl+Z")
+        assert crop_of(t, "p") == nz.ui.crop.of(.None)
+
+    }
+}
+
+test "playing keeps the crop, an agent's edit keeps it from opening, and a double click on a text is the text's" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        select(mut t, "p")
+        t.key("C")
+        t.click("crop-1:1")?
+        t.key("Space")
+        assert !t.d.shows("crop-overlay") && t.d.state.playing && crop_of(t, "p").left > 0.1
+        t.key("Space")
+        t.key("Ctrl+Z")
+        run(mut t, .Some("Cutting pauses"))
+        t.key("C")
+        assert !t.d.shows("crop-overlay")
+        run(mut t, .None)
+
+        twice(mut t, 0.5, 0.5)
+        assert t.d.state.selection == ["w1"] && !t.d.shows("crop-overlay") && t.toasts() == ["AI edit done: Cutting pauses"]
+    }
+}
+
+test "masks are moved, sized, turned and softened by their handles, drawn with the pen and the keyboard, and a point is added and removed" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        select(mut t, "a")
+        nz.ui.mask_ui.section(mut t.d.state, .Some("a"))
+        t.say(nz.ui.mask_ui.me(.AddShape { clip_id: "a", kind: .Heart }))
+        assert masks(t, "a").len() == 1 && masks(t, "a")[0].x == 0.0
+        assert t.d.shows("mask-corner-2") && t.d.shows("mask-turn") && !t.d.shows("scale-0")
+        let width = masks(t, "a")[0].width
+        pull(mut t, "mask-corner-2", 30.0, 30.0)?
+        assert masks(t, "a")[0].width > width
+        drag(mut t, (0.5, 0.5), (0.505, 0.38))
+        assert masks(t, "a")[0].x == 0.0 && near(masks(t, "a")[0].y.to_f64(), -0.12, 0.01)
+        pull(mut t, "mask-feather", 0.0, 15.0)?
+        assert masks(t, "a")[0].feather > 0.03
+        pull(mut t, "mask-turn", 25.0, 4.0)?
+        assert masks(t, "a")[0].rotation > 5.0
+
+        t.say(nz.ui.mask_ui.me(.AddShape { clip_id: "a", kind: .Path }))
+        assert t.d.text("pen-status").starts_with("Click around the part you want") && t.d.on("mask-done")?.off is .Some(_)
+        for (x, y) in [(0.3f64, 0.62f64), (0.7, 0.62), (0.8, 0.8), (0.5, 0.9), (0.2, 0.8)] { click(mut t, x, y) }
+        t.key("Backspace")
+        assert t.d.shows("pen-point-3") && !t.d.shows("pen-point-4") && masks(t, "a").len() == 1
+        click(mut t, 0.3, 0.62)
+        assert masks(t, "a").len() == 2 && masks(t, "a")[1].points.len() == 4
+        let drawn = masks(t, "a")[1].clone()
+        assert near(drawn.x.to_f64(), 0.05, 0.02) && near(drawn.width.to_f64(), 0.5, 0.02) && near(drawn.y.to_f64(), 0.26, 0.02)
+        pull(mut t, "mask-point-0", -34.0, 0.0)?
+        assert masks(t, "a")[1].width > 0.55 && masks(t, "a")[1].points.len() == 4
+        t.click("mask-insert-0")?
+        assert masks(t, "a")[1].points.len() == 5
+        t.d.focus("mask-point-4")
+        t.key("Delete")
+        assert masks(t, "a")[1].points.len() == 4 && t.d.focused().starts_with("mask-point") && t.backend.project.project.clip("a") is .Some(_)
+        t.key("Esc")
+        assert !t.d.shows("mask-turn") && t.d.shows("scale-0") && t.d.state.selection == ["a"]
+
+        t.say(nz.ui.mask_ui.me(.OpenPen { clip_id: "a", index: .None }))
+        for arrow in ["Shift+→", "Shift+↓", "Shift+←"] { for _ in 0u64..3 { t.key(arrow) }; t.key("Space") }
+        t.key("Enter")
+        assert masks(t, "a").len() == 3
+        t.key("Ctrl+Z")
+        assert masks(t, "a").len() == 2
+        run(mut t, .Some("Star"))
+        assert !t.d.shows("mask-turn") && !t.d.shows("scale-0")
+        assert t.toasts() == []
+    }
+}
+
+fn asks_look(b: nz.ui.rig.Backend) -> u64 { b.count({ r => r is .LookAtObject { .. } }) }
+
+test "the brush marks an object by pointer and keyboard, takes strokes back, and Done cuts it out as one step and follows it" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = sample()
+        b.on({ r => match r {
+            .VisionModels { .. } => .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 70, downloaded: true, unavailable: .None })))
+            .LookAtObject { t_us, mark, .. } => {
+                let own = mark ?? nz.model.CutoutMark { at_us: t_us, add: [], remove: [] }
+                let rgba: Vec<u8> = []
+                for _ in 0u64..12 * 8 { for v in [0u8, 0, 0, if own.add.is_empty() { 0 } else { 255 }] { rgba.push(v) } }
+                let size: u32 = if own.add.is_empty() { 0 } else { 12 }
+                .Some(.Answer(.LookAtObject((nz.app.vision.ObjectLook { mark: own.clone(), width: size, height: if size == 0 { 0 } else { 8 }, sure: true }, nz.app.api.Picture { width: 12, height: 8, rgba }))))
+            }
+            _ => .None
+        } })
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "a")
+        t.say(nz.ui.object.me(.Download { clip_id: .Some("a") }))
+        t.say(nz.ui.object.me(.Model))
+        nz.ui.object.read_model(mut t.d.state)
+        t.settle()
+        assert t.d.shows("object-brush") && t.d.text("brush-status").contains("Paint over the object or click it")
+        assert t.d.on("object-done")?.off == .Some("Paint over the object first") && t.d.on("object-undo")?.off is .Some(_)
+        let before = edits(t)
+        drag(mut t, (0.5, 0.35), (0.5, 0.6))
+        assert t.d.text("brush-status").contains("Add what is missing, erase what is extra") && t.d.on("object-done")?.off is .None
+        t.key("↑")
+        t.key("X")
+        assert t.d.on("brush-erase")?.on == .Some(true)
+        t.key("Enter")
+        let last: Option<nz.model.CutoutMark> = if t.backend.last({ r => r is .LookAtObject { .. } }) is .Some(.LookAtObject { mark, .. }) { mark.clone() } else { .None }
+        assert last is .Some(m) && !m.add.is_empty() && m.remove.len() == 1
+        t.click("object-undo")?
+        t.say(.Do(.Seek { t_us: 4_000_000 }))
+        assert t.d.text("brush-status").contains("Paint over the object")
+        t.say(.Do(.Seek { t_us: 3_000_000 }))
+        assert t.d.text("brush-status").contains("Add what is missing") && edits(t) == before
+        t.click("object-done")?
+        assert !t.d.shows("object-brush") && edits(t) == before + 1 && t.backend.count({ r => r is .FollowObjectAgain { .. } }) == 1
+        assert t.backend.project.project.clip("a") is .Some(c) && nz.ui.cutout.of(c) is .Some(o) && o.marks.len() == 1 && o.marks[0].remove.is_empty()
+        t.key("Ctrl+Z")
+        assert t.backend.project.project.clip("a") is .Some(c) && nz.ui.cutout.of(c) is .None
+
+        t.say(nz.ui.object.me(.Start { clip_id: "a", at_us: .None }))
+        assert t.d.shows("object-brush")
+        t.key("Esc")
+        assert !t.d.shows("object-brush") && t.toasts() == []
+    }
+}
+
+fn reframes() -> nz.ui.rig.Backend {
+    let b = sample()
+    b.on({ r => if r is .StartReframe { .. } { .Some(.Answer(.StartReframe("reframe:1"))) } else { .None } })
+    b
+}
+
+test "Reframe is reached by keyboard beside its format, says how far it is with Stop, and what it did with Undo" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(reframes())
+        defer t.close()
+        t.click("ratio")?
+        t.click("ratio-16:9")?
+        assert canvas(t) == (1920u32, 1080u32) && !t.d.shows("ratio-menu")
+        t.click("ratio")?
+        assert t.d.names(.Radio) == ["9:16", "16:9", "1:1", "4:5"] && t.d.on("ratio-16:9")?.on == .Some(true)
+        t.d.focus("ratio-16:9")
+        t.key("↑")
+        assert t.d.focused() == "place-9:16" && t.d.on("place-9:16")?.name == "Layout"
+        t.key("Enter")
+        assert t.d.focused() == "layout-fill"
+        t.key("Enter")
+        assert t.backend.last({ r => r is .StartReframe { .. } }) is .Some(.StartReframe { width, height, .. }) && width == 1080 && height == 1920
+        job(mut t, "reframe:1", "running", 0.42, .None)
+        assert t.d.text("reframing").starts_with("Following the face · 42%")
+        t.click("chip-stop")?
+        assert t.backend.count({ r => r is .CancelJob { id } && id == "reframe:1" }) == 1
+
+        let _ = t.backend.edit([.SetCanvas { width: 1080, height: 1920, background: .None, background_blur: .None, fps: .None }])?
+        t.settle()
+        job(mut t, "reframe:1", "done", 1.0, .Some("{\"followed\":2,\"centred\":0,\"revision\":${t.d.state.step().revision},\"sessionEpoch\":\"epoch-1\"}"))
+        assert t.d.text("reframing").starts_with("Reframed 2 clips") && t.d.shows("choose-follow")
+        t.click("chip-undo")?
+        assert canvas(t) == (1920u32, 1080u32) && !t.d.shows("reframing") && t.toasts() == []
+    }
+}
+
+test "opening another project takes the work of the one before out of the preview" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(reframes())
+        defer t.close()
+        t.say(nz.ui.reframe.me(.Reframe { width: 1080, height: 1920, whole: true }))
+        job(mut t, "reframe:1", "running", 0.2, .None)
+        assert t.d.shows("reframing")
+        t.backend.epoch = "epoch-2"
+        t.backend.path = "/projects/other.nuzky"
+        t.d.state.open_project(t.backend.snapshot([], .None))
+        t.settle()
+        assert !t.d.shows("reframing")
+        t.click("ratio")?
+        t.click("place-9:16")?
+        assert t.d.on("layout-fill")?.off is .None && t.toasts() == []
+    }
+}
+
+test "the eyedropper takes the colour that shows under it, also of a flipped picture, by a click and by keys" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = sample()
+        b.on({ r => if r is .PickScreenColor { at, .. } { .Some(.Answer(.PickScreenColor(if at[0] > 0.5 { "#1e3cdc" } else { "#dc1e1e" }))) } else { .None } })
+        let t = editor(move b)
+        defer t.close()
+        let _ = t.backend.edit([nz.ui.changed.clip("a", flip_horizontal: .Some(true), chroma_key: .Some(.Color { color: "#00ff00", strength: 0.1, softness: 0.1, spill: 0.0 }))])?
+        t.settle()
+        select(mut t, "a")
+        t.say(nz.ui.chroma_key.me(.Pick { ids: ["a"] }))
+        assert t.d.shows("screen-picker") && t.backend.last({ r => r is .SetPreviewUnkeyed { .. } }) is .Some(.SetPreviewUnkeyed { clip_id, .. }) && clip_id == .Some("a")
+        assert t.d.text("color-status").starts_with("Click the green or blue screen")
+        click(mut t, 0.25, 0.5)
+        let key: str = if t.backend.project.project.clip("a") is .Some(c) && c.content is .Media(m) && m.chroma_key is .Color { color, .. } { color.clone() } else { "" }
+        assert key == "#1e3cdc"
+        assert !t.d.shows("screen-picker")
+        t.key("Ctrl+Z")
+        t.say(nz.ui.chroma_key.me(.Pick { ids: ["a"] }))
+        t.key("Shift+→")
+        t.key("Esc")
+        assert !t.d.shows("screen-picker") && t.backend.last({ r => r is .SetPreviewUnkeyed { .. } }) is .Some(.SetPreviewUnkeyed { clip_id, .. }) && clip_id is .None
+        assert t.toasts() == []
+    }
+}
+
+test "the box crops, scales, turns and moves what is selected, each drag one step to undo" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        click(mut t, 0.6, 0.3)
+        assert t.d.state.selection == ["p"] && t.d.shows("crop-top") && t.d.shows("turn")
+        let before = transform(t, "p")
+        let high = t.d.place("scale-3")?.y - t.d.place("scale-0")?.y
+        pull(mut t, "crop-top", 0.0, high / 2.0)?
+        assert near(crop_of(t, "p").top, 0.5, 0.03) && transform(t, "p").scale == before.scale
+        t.key("Ctrl+Z")
+        assert transform(t, "p") == before
+        pull(mut t, "scale-2", 30.0, 20.0)?
+        assert transform(t, "p").scale > before.scale
+        t.key("Ctrl+Z")
+        pull(mut t, "turn", 40.0, 12.0)?
+        assert transform(t, "p").rotation > 10.0
+        t.key("Ctrl+Z")
+        drag(mut t, (0.6, 0.3), (0.7, 0.45))
+        assert transform(t, "p").x > before.x && transform(t, "p").y > before.y
+        t.key("Ctrl+Z")
+        assert transform(t, "p") == before
+
+        drag(mut t, (0.6, 0.3), (0.507, 0.45))
+        assert near(transform(t, "p").x.to_f64(), 0.0, 1.0e-6)
+        t.key("Ctrl+Z")
+        run(mut t, .Some("Cutting pauses"))
+        assert !t.d.shows("crop-top") && t.d.shows("lines-at")
+        drag(mut t, (0.6, 0.3), (0.7, 0.45))
+        assert transform(t, "p") == before
+        run(mut t, .None)
+        click(mut t, 0.02, 0.98)
+        assert t.d.state.selection == ["a"]
+    }
+}
+
+test "a caption dragged in the preview takes every caption with it, or only itself on This caption" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        let start = transform(t, "w1").y
+        drag(mut t, (0.5, 0.5), (0.5, 0.35))
+        assert t.d.state.selection == ["w1"] && near((transform(t, "w1").y - start).to_f64(), -0.15, 0.02) && transform(t, "w2").y == transform(t, "w1").y
+        t.key("Ctrl+Z")
+        assert transform(t, "w1").y == start && transform(t, "w2").y == start
+        t.d.state.all_captions = false
+        drag(mut t, (0.5, 0.5), (0.5, 0.35))
+        assert near((transform(t, "w1").y - start).to_f64(), -0.15, 0.02) && transform(t, "w2").y == start
+        t.key("Ctrl+Z")
+        assert transform(t, "w1").y == start && t.toasts() == []
+    }
+}
+
+test "a playing frame shows once and when it is due, however unevenly the frames arrive, and a seek drops those before it" {
+    let s = nz.ui.frame_stream.Stream {}
+    let refresh: u64 = 16_666_667
+    let shown: Vec<(u64, i64)> = []
+    let next: u64 = 0
+    let from: u64 = 1_000_000_000
+    for tick in 0u64..600 {
+        let now = from + tick * refresh
+        while next < 290 {
+            let due = from + 120_000_000 + next * 33_333_333
+            let early: u64 = 40_000_000 + (next * 7919 % 9) * 8_000_000
+            if now + early < due { break }
+            s.receive(nz.preview.Frame { width: 1, height: 1, flags: nz.preview.FLAG_PLAYING, t_us: next.to_i64(), due_ns: due, generation: 1, rgba: [0, 0, 0, 255] }, now)
+            next += 1
+        }
+        if s.tick(now) is .Some(f) { shown.push((tick, f.t_us)) }
+    }
+    assert shown.len() == 290
+    for i in 1..shown.len() { assert shown[i].1 == shown[i - 1].1 + 1 && shown[i].0 - shown[i - 1].0 == 2 }
+    let now = from + 600 * refresh
+    s.receive(nz.preview.Frame { width: 1, height: 1, flags: nz.preview.FLAG_PLAYING, t_us: 900, due_ns: now + 60_000_000, generation: 1, rgba: [0, 0, 0, 255] }, now)
+    s.receive(nz.preview.Frame { width: 1, height: 1, flags: 0, t_us: 5, due_ns: 0, generation: 2, rgba: [0, 0, 0, 255] }, now)
+    assert s.tick(now) is .Some(f) && f.t_us == 5
+    assert !s.waits()
+}
+
+test "a picture dragged over the frame goes over the video or in its corner, and an empty shot takes it or says it is too short" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        let at = point(t, 0.3, 0.6)
+        t.say(nz.ui.drop.me(.Drag { asset_id: "photo", x: at.0, y: at.1 }))
+        assert t.d.text("preview-drop") == "Overlay Picture in picture"
+        let clips = t.backend.project.project.tracks.len()
+        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: at.0, y: at.1, still: false }))
+        assert !t.d.shows("preview-drop") && t.backend.project.project.tracks.len() >= clips
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(.ApplyEdits { cmds, .. }) && cmds[0] is .AddOverlay { asset_id, start_us, .. } && asset_id == "photo" && start_us == 3_000_000
+        let corner = point(t, 0.7, 0.2)
+        t.say(nz.ui.drop.me(.Drag { asset_id: "photo", x: corner.0, y: corner.1 }))
+        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: corner.0, y: corner.1 }))
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(.ApplyEdits { cmds, .. }) && cmds[0] is .AddPictureInPicture { .. }
+        t.say(nz.ui.drop.me(.Drag { asset_id: "song", x: at.0, y: at.1 }))
+        assert !t.d.shows("preview-drop")
+        t.say(nz.ui.drop.me(.Cancel))
+        run(mut t, .Some("Cutting pauses"))
+        t.say(nz.ui.drop.me(.Drag { asset_id: "photo", x: at.0, y: at.1 }))
+        assert !t.d.shows("preview-drop")
+    }
+}
+
+test "an empty shot of a template names what belongs there and takes a file, a picture or a video long enough" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = nz.ui.rig.sample()
+        for i in 0..p.assets.len() { if p.assets[i].id == "talk" { p.assets[i].empty_shot = true; p.assets[i].name = "Your opener" } }
+        let short = p.assets[1].clone()
+        short.id = "short"
+        short.kind = .Video
+        short.duration_us = 1_000_000
+        p.assets.push(move short)
+        let t = editor(nz.ui.rig.Backend.new(move p))
+        defer t.close()
+        assert t.d.text("empty-shot") == "Your opener 10.0 s"
+        t.click("fill-shot")?
+        assert t.backend.count({ r => r is .PickFiles { .. } }) == 1
+        let at = point(t, 0.5, 0.7)
+        t.say(nz.ui.drop.me(.Drag { asset_id: "short", x: at.0, y: at.1 }))
+        assert t.d.text("preview-drop") == "Too short for “Your opener”" && !t.d.shows("empty-shot")
+        t.say(nz.ui.drop.me(.Drag { asset_id: "photo", x: at.0, y: at.1 }))
+        assert t.d.text("preview-drop") == "Your opener"
+        t.say(nz.ui.drop.me(.Let { asset_id: "photo", x: at.0, y: at.1, still: false }))
+        assert t.backend.last({ r => r is .ApplyEdits { .. } }) is .Some(.ApplyEdits { cmds, .. }) && cmds[0] is .ReplaceClip { clip_id, asset_id, .. } && clip_id == "a" && asset_id == "photo"
+    }
+}
+
+test "what to follow is boxed by drag and keys and followed, and a split sound and text over faces say how far they are" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = sample()
+        b.on({ r => match r {
+            .StartFollow { .. } => .Some(.Answer(.StartFollow("follow:1")))
+            .StartFaceCheck { .. } => .Some(.Answer(.StartFaceCheck("faces:1")))
+            .VisionModels { .. } => .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 219, downloaded: true, unavailable: .None })))
+            .StartSplitSound { .. } => .Some(.Answer(.StartSplitSound("split-sound:1")))
+            _ => .None
+        } })
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "a")
+        t.say(nz.ui.follow.me(.Start { clip_id: "a" }))
+        assert t.d.text("follow-status").starts_with("Put the box around what to follow")
+        drag(mut t, (0.2, 0.2), (0.4, 0.35))
+        let drawn = t.d.state.screens.follow.picking
+        assert drawn is .Some(p) && p.box is .Some(box) && near(box.x, 216.0, 8.0) && near(box.w, 216.0, 12.0)
+        t.key("Shift+→")
+        t.key("Enter")
+        assert !t.d.shows("follow-picker") && t.backend.count({ r => r is .StartFollow { .. } }) == 1
+        job(mut t, "follow:1", "running", 0.3, .None)
+        assert t.d.text("following").starts_with("Following · 30%")
+        job(mut t, "follow:1", "cancelled", 0.3, .None)
+        assert !t.d.shows("following")
+        t.say(nz.ui.follow.me(.Start { clip_id: "a" }))
+        t.key("Esc")
+        assert !t.d.shows("follow-picker")
+
+        t.say(nz.ui.split_sound.me(.Split { clip_ids: ["a"] }))
+        job(mut t, "split-sound:1", "running", 0.5, .None)
+        assert t.d.text("splitting").starts_with("Splitting voice and background · 50%")
+        t.click("chip-stop")?
+        assert t.backend.count({ r => r is .CancelJob { id } && id == "split-sound:1" }) == 1
+        job(mut t, "split-sound:1", "cancelled", 0.5, .None)
+        assert !t.d.shows("splitting")
+
+        t.say(nz.ui.faces.me(.Check))
+        job(mut t, "faces:1", "done", 1.0, .Some("{\"covered\":[{\"clip_id\":\"w1\",\"kind\":\"caption\",\"label\":\"Hello there\",\"start_us\":0,\"end_us\":4000000,\"time_us\":3000000,\"suggestion\":null},{\"clip_id\":\"w2\",\"kind\":\"caption\",\"label\":\"Second part\",\"start_us\":10000000,\"end_us\":14000000,\"time_us\":11000000,\"suggestion\":null}],\"revision\":${t.d.state.step().revision},\"sessionEpoch\":\"epoch-1\"}"))
+        assert t.d.text("faces-status").starts_with("00:03.00 · Caption over a face · “Hello there” 1 of 2") && t.d.on("faces-move")?.off is .Some(_)
+        t.click("faces-next")?
+        assert t.d.state.time_us == 11_000_000 && t.d.state.selection == ["w2"]
+        t.click("faces-done")?
+        assert !t.d.shows("faces-status") && t.toasts() == []
+    }
+}
+
+test "the picture before and after its colour is compared by drag and keys, and a media item plays in place of the timeline" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(sample())
+        defer t.close()
+        assert t.d.on("compare-color")?.off is .Some(_)
+        let look = nz.model.Adjust {}
+        look.contrast = 0.3
+        let _ = t.backend.edit([nz.ui.changed.clip("a", adjust: .Some(look))])?
+        t.settle()
+        t.click("compare-color")?
+        assert t.d.shows("divider") && t.backend.last({ r => r is .SetPreviewCompare { .. } }) == .Some(nz.app.api.Request.SetPreviewCompare { split: .Some(0.5) })
+        pull(mut t, "divider", 40.0, 0.0)?
+        assert t.d.state.play.compare is .Some(v) && v > 0.55
+        t.d.focus("divider")
+        t.key("Home")
+        assert t.d.state.play.compare == .Some(0.0)
+        t.click("compare-color")?
+        assert !t.d.shows("divider") && t.backend.last({ r => r is .SetPreviewCompare { .. } }) == .Some(nz.app.api.Request.SetPreviewCompare { split: .None })
+
+        t.backend.on({ r => if r is .SourcePreviewOpen { .. } { .Some(.Answer(.SourcePreviewOpen(nz.app.api.VideoPreview { url: "", width: 1080, height: 1920, fps: 30.0, duration_us: 60_000_000 }))) } else { .None } })
+        t.d.state.open_item("talk")
+        t.settle()
+        assert t.d.text("item-chip") == "talk.mp4 Back to the timeline (Esc)" && !t.d.shows("speed")
+        t.d.focus("item-position")
+        t.key("→")
+        assert t.d.state.item is .Some(i) && i.time_us > 0
+        t.click("item-close")?
+        assert t.d.state.item is .None && t.d.shows("speed")
+    }
+}
