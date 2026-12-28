@@ -50,3 +50,73 @@ priv fn play(source: str, times: [i64], asked: [Ask], size: (u32, u32), exact: b
         if pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(pause_ms)) }
     }
 }
+
+/// How a case retimes a clip of 0.5 s to 3.5 s of the counter. The source time it plays at each timeline offset is worked
+/// out on paper: the speed moves evenly from the first to the second, so the source covered by an offset is the area under
+/// that line.
+@derive(Copy) priv struct Retimed { edit: view str, from_: f64, to: f64, reverse: bool }
+
+priv const STARTS: f64 = 500_000.0
+priv const COVERS: f64 = 3_000_000.0
+
+priv fn Retimed.duration(c: Retimed) -> f64 { COVERS / ((c.from_ + c.to) / 2.0) }
+
+/// The source frame shown at `u`: forwards the one at or before its time, backwards the one before it, a frame within a
+/// millisecond of it counting as at it.
+priv fn Retimed.frame(c: Retimed, times: [i64], u: f64) -> u64 {
+    let d = c.duration()
+    let x = u / d
+    let covered = d * (c.from_ * x + (c.to - c.from_) * x * x / 2.0)
+    let at = std.f64.round(if c.reverse { STARTS + COVERS - covered } else { STARTS + covered }).to_i64()
+    place_at(times, if c.reverse { at - 1_001 } else { at + 1_000 })
+}
+
+/// The source frame `frame` looks most like.
+priv fn closest(frame: [u8], truth: [u8]) -> u64 {
+    let (best, least): (u64, f64) = (0, 1e9)
+    for i in 0..truth.len / frame.len {
+        let error = mae(frame, nth(truth, i, frame.len))
+        if error < least {
+            best = i
+            least = error
+        }
+    }
+    best
+}
+
+/// The preview plays through the clip as playback does, then jumps to a few frames as a paused playhead does. The Rust test
+/// also exports each clip.
+@timeout(ms: 240000)
+test "reversed and ramped clips show the frames ffmpeg decodes there in the preview" {
+    provide { Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-ramps")?
+        defer dir.close_quiet()
+        let source = dir.join("counter.mp4")?
+        counter(source, "30", 4.0, 60)
+        let (times, truth) = (pts(source), raw(source, []))
+        let cases: Vec<Retimed> = [
+            .{ edit: "\"reverse\": true", from_: 1.0, to: 1.0, reverse: true }, .{ edit: "\"reverse\": true, \"speed\": 2.0", from_: 2.0, to: 2.0, reverse: true },
+            .{ edit: "\"ramp\": [{\"at\": 0.0, \"speed\": 2.0}, {\"at\": 1.0, \"speed\": 0.5}]", from_: 2.0, to: 0.5, reverse: false },
+            .{ edit: "\"reverse\": true, \"ramp\": [{\"at\": 0.0, \"speed\": 0.5}, {\"at\": 1.0, \"speed\": 3.0}]", from_: 0.5, to: 3.0, reverse: true },
+        ]
+        let faults: Vec<str> = []
+        for case in cases {
+            let p = project(source, 3_000_000)?
+            p.canvas.fps = 30
+            p.tracks[0].clips[0].edit_media { mut m => m.source_in_us = 500_000 }
+            update(mut p, "qa-clip", case.edit)?
+            std.test.assert_msg((p.tracks[0].clips[0].duration_us.to_f64() - case.duration()).abs() <= 1.0, "${case.edit}: the clip is ${p.tracks[0].clips[0].duration_us} us long")
+            let r = nz.engine.render.Renderer.new()?
+            defer nz.engine.render.Renderer.close(move r)
+            let frames = (case.duration() / 1e6 * 30.0).to_u64()
+            let asked: Vec<u64> = [i for i in 0..frames]
+            for i in [frames / 2, 3u64, frames - 2, 10u64] { asked.push(i) }
+            for n in 0..asked.len() {
+                let t = std.f64.round(asked[n].to_f64() * 1e6 / 30.0).to_i64()
+                let (want, got) = (case.frame(times, t.to_f64()), closest(r.render(p, t, 96, 64, .Exact, n < frames)?, truth))
+                if got != want { faults.push("${case.edit} at $t us: frame $got, not $want") }
+            }
+        }
+        std.test.assert_msg(faults.is_empty(), std.text.join(faults, "\n"))
+    }
+}

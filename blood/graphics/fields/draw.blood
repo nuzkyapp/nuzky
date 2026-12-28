@@ -1,0 +1,74 @@
+namespace nz.graphics.fields
+
+/// What a frame of fields is drawn from: the frame so far, the person cut out of the footage, the things, the words and the
+/// small footage of the texture with its size. `blank` stands for what there is not.
+pub struct Inputs {
+    pub below: nz.gpu.View
+    pub person: Option<nz.gpu.View>
+    pub over: Option<nz.gpu.View>
+    pub ink: Option<nz.gpu.View>
+    pub ground: Option<(nz.gpu.View, (u32, u32))>
+    pub blank: nz.gpu.View
+}
+
+/// Draws colour fields: fields and words meet the video in one pass, so their shared edges have no gap and a word changes
+/// colour exactly where its field ends. All it holds goes with the device.
+@derive(Copy) pub struct Fields { priv layout: nz.gpu.Layout, priv line: nz.gpu.Pipeline, priv sampler: nz.gpu.Sampler }
+
+pub fn Fields.new(d: nz.gpu.Device, format: nz.gpu.Format) -> Fields needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    let picture: nz.gpu.Entry = .Texture { dimension: .D2, filterable: true }
+    let layout = d.layout([.Uniform, picture, picture, picture, picture, picture, .Filtering])
+    let line = d.pipeline([layout], "${nz.gpu.hdr.WGSL}$FIELDS", nz.gpu.PipelineOptions { vs: "vs", fs: .Some("fs"), format: .Some(format), strip: false })?
+    Fields { layout, line, sampler: d.sampler(false) }
+}
+
+priv fn push(mut out: Vec<f32>, row: [f32; 4]) { for v in row { out.push(v) } }
+
+priv fn push_corners(mut out: Vec<f32>, q: [[f32; 2]; 4]) {
+    push(mut out, [q[0][0], q[0][1], q[1][0], q[1][1]])
+    push(mut out, [q[2][0], q[2][1], q[3][0], q[3][1]])
+}
+
+priv fn yes(on: bool) -> f32 { if on { 1.0 } else { 0.0 } }
+
+/// The part of the footage a canvas shows, enlarged and without stretching it.
+priv fn ground_share(size: (u32, u32), canvas: [f32; 2]) -> [f32; 2] {
+    let (own, wanted) = (size.0.to_f32() / size.1.to_f32(), canvas[0] / canvas[1])
+    if own > wanted { [wanted / own / 1.55, 1.0 / 1.55] } else { [1.0 / 1.55, own / wanted / 1.55] }
+}
+
+/// Draws `frame` into `to`, which is `width` pixels wide and HLG when `hlg`.
+pub fn Fields.draw(f: Fields, d: nz.gpu.Device, mut e: nz.gpu.Encoder, frame: Frame, from: Inputs, to: nz.gpu.View, width: u32, hlg: bool) needs { nz.gpu.Wgpu } {
+    let (w, h) = (frame.canvas[0], frame.canvas[1])
+    let out = Vec.with_capacity<f32>(552)
+    push(mut out, [w, h, width.to_f32() / w, frame.seconds])
+    push_corners(mut out, frame.video)
+    push(mut out, [frame.room, yes(from.person.is_some()), frame.dim, frame.texture])
+    push(mut out, [frame.shade[0], frame.shade[1], frame.shade[2], yes(hlg)])
+    push(mut out, frame.over_at)
+    push(mut out, frame.ink_at)
+    let ground: [f32; 2] = if from.ground is .Some(g) { ground_share(g.1, frame.canvas) } else { [0.0, 0.0] }
+    push(mut out, [ground[0], ground[1], yes(from.ground.is_some()), std.num.min(frame.fields.len(), MAX_FIELDS).to_f32()])
+    push_corners(mut out, frame.footage ?? [[-9.0, -9.0], [w + 9.0, -9.0], [w + 9.0, h + 9.0], [-9.0, h + 9.0]])
+    for k in 0..MAX_FIELDS {
+        if k >= frame.fields.len() {
+            for _ in 0..16u64 { out.push(0.0) }
+            continue
+        }
+        let one = frame.fields[k]
+        push_corners(mut out, one.corners)
+        push(mut out, [one.color[0], one.color[1], one.color[2], yes(one.lit)])
+        push(mut out, [one.on[0], one.on[1], one.on[2], frame.apart])
+    }
+    let uniform = d.uniform_f32(out)
+    let small: Option<nz.gpu.View> = if from.ground is .Some(g) { .Some(g.0) } else { .None }
+    let entries: Vec<(u32, nz.gpu.Resource)> = [(0, .Uniform { buffer: uniform }), (1, .Texture { view: from.below })]
+    for one in [from.person, from.over, from.ink, small] { entries.push((entries.len().to_u32(), .Texture { view: one ?? from.blank })) }
+    entries.push((6, .Sampler { sampler: f.sampler }))
+    let group = d.bind(f.layout, entries)
+    let pass = nz.gpu.Encoder.pass(mut e, .{ color: .Some((to, .None, .Some([0.0, 0.0, 0.0, 1.0]))) })
+    nz.gpu.Pass.draw(mut pass, f.line, group, 3)
+    nz.gpu.Pass.end(move pass)
+    d.free_bind(group)
+    d.free_buffer(uniform)
+}

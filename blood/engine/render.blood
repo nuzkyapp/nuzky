@@ -1,0 +1,472 @@
+/// Turns a project and a time into a composited frame. Preview and export both use this.
+namespace nz.engine.render
+
+priv const IDLE_READER_NS: u64 = 5_000_000_000
+/// How long a frame without effects may take on the GPU before the device counts as stuck.
+const FRAME_LIMIT_NS: u64 = 60_000_000_000
+/// How long an export waits for a frame that took longer than that, drawn again on a new device. Without a graphics card a
+/// 3D scene takes minutes at full size.
+priv const EXPORT_LIMIT_NS: u64 = 600_000_000_000
+priv const EFFECTS_LIMIT_NS: u64 = 10_000_000_000
+
+/// What drawing frames asks of the computer.
+pub bundle Rendering = { nz.engine.Host, nz.graphics.Libraries, nz.graphics.Kept, nz.graphics.Pictures, std.tasks.Tasks }
+
+/// What `main` and tests provide for `Rendering`, beside a layer of `std.Log` and `std.tasks.PoolTasks`.
+pub bundle Live = { nz.engine.Live, nz.text.Type, nz.graphics.Kept.Live, Photos, Captions }
+
+/// The picture files graphics show.
+pub layer Photos: nz.graphics.Pictures needs { nz.engine.media.Reading } {
+    fn decode(asset: nz.model.Asset, max_side: u32) -> Option<nz.gpu.Image> {
+        match try decode_picture(asset, max_side) {
+            .Ok(image) => .Some(image)
+            .Err(e) => {
+                std.Log.warn("Cannot draw the picture ${asset.path} in a graphic: ${e.full()}")
+                .None
+            }
+        }
+    }
+    fn file_key(path: str) -> str { nz.engine.media.file_key(path) }
+    fn is_file(path: str) -> bool { nz.engine.files.is_file(path) }
+}
+
+/// Where captions lie on the frame, for the findings of graphics.
+pub layer Captions: nz.graphics.Stage needs { nz.graphics.Kept, nz.graphics.Libraries, std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    fn boxes(project: nz.model.Project, ids: [str], t_us: i64) -> Vec<[f32; 4]> {
+        let texts = nz.graphics.take_texts()
+        let found = boxes_of(project, ids, t_us, mut texts)
+        nz.graphics.give_texts(move texts)
+        found
+    }
+}
+
+priv fn boxes_of(project: nz.model.Project, ids: [str], t_us: i64, mut texts: nz.text.TextRenderer) -> Vec<[f32; 4]> needs { Placing } {
+    let out: Vec<[f32; 4]> = []
+    for one in layer_bounds(project, t_us, mut texts) {
+        let named = false
+        for id in ids { if id == one.clip_id { named = true } }
+        if !named { continue }
+        let edges: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+        for p in one.shown { edges = [std.f32.min(edges[0], p[0]), std.f32.min(edges[1], p[1]), std.f32.max(edges[2], p[0]), std.f32.max(edges[3], p[1])] }
+        out.push(edges)
+    }
+    out
+}
+
+/// What opening the fonts of texts asks.
+pub bundle Lettering = { nz.text.Type, nz.engine.Kept, std.sys.Fs, nz.sys.Vars, nz.sys.Machine }
+
+/// Where the fonts the user adds are kept; every renderer made afterwards draws them as installed ones.
+pub fn set_added_fonts(dir: str) needs { nz.engine.Kept } { nz.engine.kept { mut s => s.added_fonts = .Some(dir.clone()) } }
+
+/// A renderer of texts with the installed, the added and the bundled fonts.
+pub fn text_renderer() -> nz.text.TextRenderer needs { Lettering } {
+    let added = nz.engine.kept { mut s => s.added_fonts.clone() }
+    nz.text.TextRenderer.new(added, nz.sys.Machine.locale() ?? "en-US")
+}
+
+@derive(Copy, Eq, Show)
+pub enum Wait {
+    /// Use whatever frames are ready (playback).
+    Ready
+    /// Wait for the exact frame of every layer as long as its decoder works on it (export, stills).
+    Exact
+    /// As `Exact`, but fail with `Kind.FramePending` after this long, so the caller can do other work and ask again (the
+    /// paused preview).
+    Within { ns: u64 }
+}
+
+/// What a renderer draws for a clip with a background whose person matte is not made yet.
+@derive(Copy, Eq, Show)
+pub enum Pending {
+    /// Fails with `MATTE_MISSING`, as export, a saved frame and anything an agent inspects must; a media file that is not
+    /// there or does not decode fails too.
+    Fail
+    /// The clip as recorded, as the preview shows it until the matte is made; a media file that is not there or does not
+    /// decode draws nothing, as in playback, so the rest of the frame still shows.
+    Original
+}
+
+/// How the preview draws a frame it has no time to draw whole, which an export never does.
+@derive(Copy, Eq, Show)
+pub struct Simpler {
+    /// The texels a clip's effects draw for each output pixel it shows at, instead of as many as in an export.
+    pub effects: f32
+    /// How wide the frame is drawn when whole. Video is still read for that size, as another would start its decoder over.
+    pub whole_width: u32
+}
+
+/// How many effects a frame draws, and the texels they draw when it is whole for each pixel their clips take, summed.
+@derive(Copy, Eq, Show) pub struct EffectWork { pub passes: f32 = 0.0, pub texels: f32 = 0.0 }
+
+/// A clip drawn without its masks, key and cut out object, while the user marks something in its whole picture.
+@derive(Eq, Show)
+pub struct Whole {
+    pub clip_id: str
+    /// A stabilized clip stays steady, as while a mask is drawn; else it shows as recorded.
+    pub steady: bool
+    /// While its crop is chosen, the clip shows alone and uncropped, turned by this many quarter turns clockwise.
+    pub turns: Option<u8>
+}
+
+/// The project to draw in place of `project` while the clip's crop is chosen: the clip alone, its whole picture filling a
+/// canvas of the picture's own shape, wherever its transform, keyframes and animations put it.
+pub fn Whole.stage(whole: Whole, project: nz.model.Project) -> Option<nz.model.Project> {
+    let turns = whole.turns? % 4
+    let place = project.find_clip(whole.clip_id)?
+    let clip = project.tracks[place.0].clips[place.1].clone()
+    let asset = project.clip_asset(clip)?
+    if asset.width == 0 || asset.height == 0 { return .None }
+    let (w, h) = (asset.width, asset.height)
+    let sideways = turns % 2 == 1
+    let scale = if sideways { std.num.max(w, h).to_f32() / std.num.min(w, h).to_f32() } else { 1.0 }
+    clip.anim_in = .None
+    clip.anim_out = .None
+    clip.anim_loop = .None
+    clip.transition_in = .None
+    clip.keyframes.clear()
+    let changed = clip.edit_media { mut m =>
+        m.transform = nz.model.Transform { scale, rotation: 90.0 * turns.to_f32(), ..std.Default.default<nz.model.Transform>() }
+        m.shape = .None
+    }
+    if !changed { return .None }
+    let stage = project.clone()
+    stage.canvas.width = if sideways { h } else { w }
+    stage.canvas.height = if sideways { w } else { h }
+    stage.canvas.background = "#000000"
+    stage.canvas.background_blur = 0.0
+    let track = project.tracks[place.0].clone()
+    track.hidden = false
+    track.clips = [clip]
+    stage.tracks = [track]
+    .Some(stage)
+}
+
+/// A decoder and the clip and file it reads, so a clip relinked to other media gets a fresh one.
+linear struct Reader { clip_id: str, path: str, worker: nz.engine.worker.VideoWorker }
+
+/// What was prepared for clips, read from one cache folder.
+linear struct Prepared {
+    /// The person mattes of clips with a background, and what to draw while one is not made.
+    mattes: nz.engine.matte.Mattes
+    pending: Pending
+    /// The outlines of objects cut out of clips.
+    objects: nz.engine.object.Objects
+    /// The measured eyes of clips with eye contact.
+    eyes: nz.engine.eyes.Eyes
+    /// The steady cameras of stabilized clips.
+    cameras: nz.engine.stabilize.Cameras
+    /// The enhanced copies clips show.
+    copies: nz.engine.enhance.Copies
+}
+
+priv fn close_prepared(move all: Vec<Prepared>) {
+    std.Vec.drain_with(move all) { move p => {
+        let Prepared { mattes, objects, .. } = move p
+        nz.engine.matte.Mattes.close(move mattes)
+        nz.engine.object.Objects.close(move objects)
+    } }
+}
+
+/// An effect drawn in a frame: its key, name and file.
+@derive(Eq) struct FrameEffect { key: u64, name: str, file: str }
+
+/// A LUT read from the library with its file's size and time then; without a number for a file missing or broken.
+@derive(Copy, Eq) struct KnownLut { stamp: Option<(u64, i64)>, id: Option<u64> }
+
+/// Holds the device, the decoder threads and the pictures of the last frame, and belongs to one thread, which closes it.
+pub linear struct Renderer {
+    gpu: nz.engine.gpu.Gpu
+    texts: nz.text.TextRenderer
+    /// The pixels of everything frames are drawn from.
+    pictures: nz.engine.pictures.Pictures
+    /// One pixel each: clear, black and white.
+    solids: [nz.engine.pictures.Shown; 3]
+    readers: Vec<Reader>
+    /// Clips shown now or prefetched for the next second, whose decoders other clips must not take.
+    needed: Set<str> = std.Set.new<str>()
+    /// Drawn texts, by the number their renderer gave them.
+    lettered: Map<u64, nz.engine.pictures.Shown> = std.Map.new<u64, nz.engine.pictures.Shown>()
+    /// The blurred copies of pictures, by picture and radius.
+    blurred: Map<(u64, u64), nz.engine.pictures.Shown> = std.Map.new<(u64, u64), nz.engine.pictures.Shown>()
+    /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
+    behind: Map<(u64, u64, u64), nz.engine.pictures.Shown> = std.Map.new<(u64, u64, u64), nz.engine.pictures.Shown>()
+    /// Each frame with its eyes moved, by the frame as decoded and by how far they moved, which a trim elsewhere in the take
+    /// can change, while the frame is drawn.
+    eye_fixed: Map<(u64, u32, u32), nz.engine.pictures.Shown> = std.Map.new<(u64, u32, u32), nz.engine.pictures.Shown>()
+    /// Background images, upright, by the file as it is now, so an image saved again is read again.
+    images: Map<str, nz.engine.pictures.Shown> = std.Map.new<str, nz.engine.pictures.Shown>()
+    /// The cache to find preview proxies in; `.None` decodes the originals, as export must.
+    proxies: Option<str> = .None
+    /// Empty until `Renderer.use_mattes`, then one.
+    prepared: Vec<Prepared>
+    /// The person drawn now stands in a 3D scene and brings what they hold.
+    holding: bool = false
+    /// Draws the person of a clip whose object is taken out, without that object, in front of a graphic.
+    in_front: bool = false
+    /// The step of `THREE_PLAYING` this GPU keeps up with, and whether this frame has such a scene.
+    three_level: u64 = 3
+    three_live: bool = false
+    /// Scenes this GPU cannot play even at their simplest: they rest while playing and are whole in a still or an export.
+    three_rest: Set<u64> = std.Set.new<u64>()
+    late: u64 = 0
+    /// The user's plugins, whose effects clips may name; `.None` draws every clip without its effects.
+    plugins: Option<str>
+    /// The LUT library clips' LUTs come from, and what was read of it.
+    luts: Option<str>
+    lut_files: Map<str, KnownLut> = std.Map.new<str, KnownLut>()
+    gpu_timeout_ns: u64 = EFFECTS_LIMIT_NS
+    frame_limit_ns: u64 = FRAME_LIMIT_NS
+    again_limit_ns: u64 = EXPORT_LIMIT_NS
+    /// How long the GPU took to draw the last frame, its textures brought to it and the picture back included.
+    drawing: u64 = 0
+    waits: bool = false
+    /// The device still holds a frame that was stopped. A new one takes seconds to make, which a cancelled export should not
+    /// wait for, so the next frame makes it.
+    stale_gpu: bool = false
+    frame_effects: Vec<FrameEffect> = []
+    /// Names of the effects the last frame was drawn without, and of all since the renderer started.
+    skipped: Vec<str> = []
+    skipped_ever: Vec<str> = []
+    /// The share of the frame's width, from the left, drawn without the clips' adjustments; `.None` for none.
+    compare: Option<f32> = .None
+    /// The clip drawn whole while the user marks something in its picture.
+    unkeyed: Option<Whole> = .None
+    /// The preview plays the timeline backwards, so each clip reads its file the other way.
+    reverse: bool = false
+    simpler: Option<Simpler> = .None
+    effect_work: EffectWork = EffectWork {}
+}
+
+pub fn Renderer.new() -> Renderer needs { Rendering } fails { nz.engine.Error } { Renderer.with_range(false)? }
+
+/// `hdr` draws HLG BT.2020 frames of 16-bit RGBA for an HDR export (`Gpu.with_range`); HDR footage keeps its light and SDR
+/// sits at reference white. The preview always draws SDR.
+pub fn Renderer.with_range(hdr: bool) -> Renderer needs { Rendering } fails { nz.engine.Error } { on(nz.engine.gpu.Gpu.with_range(hdr)?) }
+
+/// A renderer for the preview alone, a little quicker than the one of an export (`Gpu.for_preview`).
+/// `NUZKY_TEST_SLOW_GPU` names how many times slower than it is the GPU acts.
+pub fn Renderer.for_preview() -> Renderer needs { Rendering } fails { nz.engine.Error } {
+    let made = on(nz.engine.gpu.Gpu.for_preview()?)
+    if nz.sys.Vars.var("NUZKY_TEST_SLOW_GPU") is .Some(times) { made.slow_gpu((std.text.parse_u64(times) ?? 1).to_u32()) }
+    made
+}
+
+priv fn on(move gpu: nz.engine.gpu.Gpu) -> Renderer needs { Rendering } {
+    let pictures = nz.engine.pictures.Pictures.new()
+    let solids = [dot(mut pictures, [0, 0, 0, 0]), dot(mut pictures, [0, 0, 0, 255]), dot(mut pictures, [255, 255, 255, 255])]
+    Renderer {
+        gpu: move gpu, texts: text_renderer(), pictures: move pictures, solids, readers: std.Vec.new_linear<Reader>(),
+        prepared: std.Vec.new_linear<Prepared>(), plugins: nz.engine.plugin_effects.plugins_dir(), luts: nz.engine.color.luts_dir(),
+    }
+}
+
+priv fn dot(mut pictures: nz.engine.pictures.Pictures, rgba: [u8; 4]) -> nz.engine.pictures.Shown {
+    pictures.keep(nz.engine.pictures.Held.new(nz.gpu.Image { width: 1, height: 1, data: [rgba[0], rgba[1], rgba[2], rgba[3]] }, .Sdr))
+}
+
+/// Ends the decoders, waiting for each 2 seconds at most, and lets go of the GPU.
+pub fn Renderer.close(move r: Renderer) needs { Rendering } {
+    let Renderer { gpu, texts, pictures, readers, prepared, .. } = move r
+    std.Vec.drain_with(move readers) { move reader => {
+        let Reader { worker, .. } = move reader
+        nz.engine.worker.VideoWorker.close(move worker)
+    } }
+    close_prepared(move prepared)
+    nz.engine.pictures.Pictures.close(move pictures)
+    nz.text.TextRenderer.close(move texts)
+    nz.engine.gpu.Gpu.close(move gpu)
+}
+
+/// Reads the fonts again, after the user added one.
+pub fn Renderer.reload_fonts(mut r: Renderer) needs { Rendering } {
+    nz.text.TextRenderer.close(std.mem.replace(mut r.texts, text_renderer()))
+    r.lettered.clear()
+}
+
+/// Draws the next frames more simply, or whole. Only the preview sets it; an export never does.
+pub fn Renderer.set_simpler(mut r: Renderer, simpler: Option<Simpler>) { r.simpler = simpler }
+
+/// What the effects of the last frame cost, and whether it had a 3D scene.
+pub fn Renderer.drew(r: Renderer) -> (EffectWork, bool) { (r.effect_work, r.frame_effects.find_index({ one => one.file == THREE }) is .Some(_)) }
+
+/// Whether the timeline plays backwards in the preview, so decoders read ahead towards the start.
+pub fn Renderer.set_reverse(mut r: Renderer, reverse: bool) { r.reverse = reverse }
+
+/// Draws the share of the frame's width `split` from the left without the clips' adjustments, so the preview shows the
+/// picture before and after them side by side. Only the preview sets it; an export never does.
+pub fn Renderer.set_compare(mut r: Renderer, split: Option<f32>) {
+    r.compare = if split is .Some(share) && share.is_finite() { .Some(nz.engine.clamped(share, 0.0, 1.0)) } else { .None }
+}
+
+/// Draws this clip without its chroma key, cut out object, background or masks, so the user can pick the screen's colour,
+/// mark an object, draw a mask or crop the picture. Only the preview sets it; an export never does.
+pub fn Renderer.set_unkeyed(mut r: Renderer, move clip: Option<Whole>) { r.unkeyed = clip }
+
+/// Where the plugins whose effects clips name are; Nuzky's own data folder unless set.
+pub fn Renderer.use_plugins(mut r: Renderer, move dir: Option<str>) { r.plugins = dir }
+
+/// Where the LUTs clips name are; Nuzky's own LUT library unless set.
+pub fn Renderer.use_luts(mut r: Renderer, move dir: Option<str>) {
+    r.luts = dir
+    for known in r.lut_files.values() { if known.id is .Some(id) { r.pictures.drop_lut(id) } }
+    r.lut_files.clear()
+}
+
+/// How long a frame with plugin effects may take on the GPU before it is drawn without them: 10 s unless set.
+pub fn Renderer.set_gpu_timeout(mut r: Renderer, timeout_ns: u64) { r.gpu_timeout_ns = timeout_ns }
+
+/// For pictures the user keeps, such as an export: waits for a slow GPU, draws a frame it failed on once more, and tries
+/// the effects that were too slow for the preview.
+pub fn Renderer.wait_for_effects(mut r: Renderer) { r.waits = true }
+
+/// Lets a test see an export give up on a frame: how long it may take, and how long when it is drawn once more.
+pub fn Renderer.set_export_limits(mut r: Renderer, first_ns: u64, again_ns: u64) {
+    r.frame_limit_ns = first_ns
+    r.again_limit_ns = again_ns
+}
+
+/// The effects the last frame was drawn without, missing or broken, by name.
+pub fn Renderer.skipped_effects(r: Renderer) -> Vec<str> { r.skipped.clone() }
+
+/// Every effect a frame of this renderer was drawn without, as an export reports it.
+pub fn Renderer.effects_drawn_without(r: Renderer) -> Vec<str> { r.skipped_ever.clone() }
+
+/// Ends the device as a crashed driver would, for tests.
+pub fn Renderer.lose_gpu(r: Renderer) needs { nz.gpu.Wgpu } { r.gpu.lose_device() }
+
+/// Draws every frame `times` times, so this GPU takes as long as one that many times slower.
+pub fn Renderer.slow_gpu(mut r: Renderer, times: u32) { r.gpu.repeats = std.num.max(times, 1) }
+
+/// Makes the GPU act as if it never finished the next `frames` frames, as a hung driver would.
+pub fn Renderer.hang_gpu(mut r: Renderer, frames: u32) { r.gpu.hung_frames = frames }
+
+/// Reads person mattes, measured eyes and camera motion from `cache_dir`. Without it a clip with a background fails with
+/// `MATTE_MISSING`, one with eye contact with `EYES_MISSING` and a stabilized one with `MOTION_MISSING`. An enhanced clip
+/// shows its original while its copy is not there.
+pub fn Renderer.use_mattes(mut r: Renderer, cache_dir: str, pending: Pending) {
+    let all = std.Vec.new_linear<Prepared>()
+    all.push_linear(Prepared {
+        mattes: nz.engine.matte.Mattes.new(cache_dir), pending, objects: nz.engine.object.Objects.new(cache_dir), eyes: nz.engine.eyes.Eyes.new(cache_dir),
+        cameras: nz.engine.stabilize.Cameras.new(cache_dir), copies: nz.engine.enhance.Copies.new(cache_dir),
+    })
+    close_prepared(std.mem.replace(mut r.prepared, move all))
+}
+
+/// Decodes each file's preview proxy (`nz.engine.proxy`) from `cache_dir` once it is made. For the preview only: export
+/// keeps a renderer without, so it reads the originals.
+pub fn Renderer.use_proxies(mut r: Renderer, cache_dir: str) { r.proxies = .Some(cache_dir.clone()) }
+
+pub fn Renderer.drawing_ns(r: Renderer) -> u64 { r.drawing }
+
+pub fn Renderer.adapter_name(r: Renderer) -> str { r.gpu.adapter_name() }
+
+/// Frames of video that were not the exact one while playing, so far.
+pub fn Renderer.late_layers(r: Renderer) -> u64 { r.late }
+
+/// Live video decoder threads, for diagnostics.
+pub fn Renderer.decoders(r: Renderer) -> u64 { r.readers.len_linear() }
+
+/// Text layouts and paints so far, for diagnostics.
+pub fn Renderer.text_stats(r: Renderer) -> nz.text.TextStats { r.texts.stats() }
+
+pub fn Renderer.max_texture_dimension(r: Renderer) -> u32 needs { nz.gpu.Wgpu } { r.gpu.max_texture_dimension() }
+
+/// Whether a clip draws as recorded while what it needs is not prepared.
+fn Renderer.shows_original(r: Renderer) -> bool { r.prepared.len_linear() > 0 && r.prepared.view_linear()[0].pending is .Original }
+
+/// Remembers an effect the frame is drawn without.
+fn Renderer.skip(mut r: Renderer, name: str) {
+    if !r.skipped.contains(name) { r.skipped.push(name.clone()) }
+    if !r.skipped_ever.contains(name) { r.skipped_ever.push(name.clone()) }
+}
+
+/// Decoders of removed or relinked clips go at once, others after idling. Runs before drawing, so a frame that fails on
+/// unreadable media still releases them. One stuck reading a file that stopped answering takes seconds to let go; the frame
+/// does not wait for it.
+fn Renderer.drop_stale_readers(mut r: Renderer, project: nz.model.Project) needs { Rendering } {
+    let now = std.sys.Clock.now()
+    let i: u64 = 0
+    while i < r.readers.len_linear() {
+        let (clip_id, path) = (r.readers.view_linear()[i].clip_id.clone(), r.readers.view_linear()[i].path.clone())
+        let idle = now.saturating_sub(r.readers.view_linear()[i].worker.last_used_ns) >= IDLE_READER_NS
+        if !idle && r.reads(project, clip_id, path) {
+            i += 1
+            continue
+        }
+        if move std.Vec.try_remove(mut r.readers, i) is .Some(gone) {
+            let Reader { worker, .. } = move gone
+            nz.engine.worker.VideoWorker.leave(move worker)
+        }
+    }
+}
+
+/// Whether the clip still shows the file at `path` or the enhanced copy of that name.
+priv fn Renderer.reads(mut r: Renderer, project: nz.model.Project, clip_id: str, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(clip) = project.clip(clip_id) else { return false }
+    let .Some(asset) = project.clip_asset(clip) else { return false }
+    if asset.path == path { return true }
+    r.enhanced(project, clip, asset) is .Some(copy) && copy.id() == path
+}
+
+/// The enhanced copy the clip shows, once it is made.
+fn Renderer.enhanced(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset) -> Option<nz.engine.enhance.Enhanced> needs { std.sys.Fs } {
+    if r.prepared.len_linear() == 0 { return .None }
+    r.prepared[0].copies.find(project, clip, asset)
+}
+
+/// The steady camera of a stabilized clip; `.None` for one shown as recorded.
+fn Renderer.camera(mut r: Renderer, project: nz.model.Project, clip: nz.model.Clip) -> Option<nz.engine.stabilize.Found> needs { std.sys.Fs } {
+    if r.prepared.len_linear() == 0 { return if nz.engine.stabilize.is_on(clip) { .Some(.Missing) } else { .None } }
+    r.prepared[0].cameras.find(project, clip)
+}
+
+/// How much a steady camera enlarges its clip's picture.
+fn Renderer.steadied(r: Renderer, camera: Option<nz.engine.stabilize.Found>) -> f32 {
+    if camera is .Some(found) && r.prepared.len_linear() > 0 { r.prepared.view_linear()[0].cameras.zoom_of(found) } else { 1.0 }
+}
+
+/// The place of the clip's decoder. A clip without one takes over the most recently used decoder of the same file that no
+/// needed clip uses, so a file cut into many pieces does not open one per piece, and the next piece usually continues where
+/// the previous one stopped. A decoder reads the file's proxy once there is one. One made before switches only when `switch`
+/// (a paused frame): a new decoder has no frame ready at once, so playback would miss the clip. One that reads the enhanced
+/// copy is a decoder of its own.
+fn Renderer.reader(mut r: Renderer, clip_id: str, path: str, copy: Option<nz.engine.enhance.Enhanced>, switch: bool) -> u64 needs { Rendering } fails { nz.engine.Error } {
+    let wanted = if copy is .Some(made) { made.id() } else { path.clone() }
+    let proxy: Option<str> = .None
+    if copy is .None && r.proxies is .Some(dir) { proxy = nz.engine.proxy.ready(dir, path) }
+    let place = r.readers.find_index({ one => one.clip_id == clip_id && one.path == wanted }) ?? r.idle_reader(wanted)
+    if place == r.readers.len_linear() {
+        let worker = r.opened(wanted, copy, proxy)?
+        r.readers.push_linear(Reader { clip_id: clip_id.clone(), path: wanted, worker: move worker })
+        return place
+    }
+    r.readers[place].clip_id = clip_id.clone()
+    if switch && r.readers.view_linear()[place].worker.proxy != proxy {
+        let fresh = r.opened(wanted, copy, proxy)?
+        nz.engine.worker.VideoWorker.leave(std.mem.replace(mut r.readers[place].worker, move fresh))
+    }
+    place
+}
+
+/// The place of the decoder of `path` used last by a clip that does not need it now, or the place after the last one.
+priv fn Renderer.idle_reader(r: Renderer, path: str) -> u64 {
+    let all = r.readers.view_linear()
+    let best = all.len()
+    for i in 0..all.len() {
+        if all[i].path != path || r.needed.contains(all[i].clip_id) { continue }
+        if best == all.len() || all[i].worker.last_used_ns >= all[best].worker.last_used_ns { best = i }
+    }
+    best
+}
+
+/// A new decoder. Only the preview reads proxies, and it jumps around; export reads straight through.
+priv fn Renderer.opened(r: Renderer, path: str, copy: Option<nz.engine.enhance.Enhanced>, proxy: Option<str>) -> nz.engine.worker.VideoWorker needs { Rendering } fails { nz.engine.Error } {
+    if copy is .Some(made) {
+        if made.still() is .Some(file) { return nz.engine.worker.VideoWorker.spawn(file)? }
+        return nz.engine.worker.VideoWorker.spawn_pieces(path, made.pieces(), made.first_piece())?
+    }
+    if proxy is .Some(file) { return nz.engine.worker.VideoWorker.spawn_proxy(file)? }
+    if r.proxies is .Some(_) { return nz.engine.worker.VideoWorker.spawn_for_seeking(path)? }
+    if r.gpu.is_hdr() { nz.engine.worker.VideoWorker.spawn_deep(path)? } else { nz.engine.worker.VideoWorker.spawn(path)? }
+}

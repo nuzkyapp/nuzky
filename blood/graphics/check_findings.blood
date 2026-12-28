@@ -1,0 +1,342 @@
+namespace nz.graphics.check
+
+/// A move or fade quicker than this reads as a jump.
+priv const MIN_MOVE_S: f64 = 0.15
+/// Speeds a move may start or stop at while it shows: u/s, degrees/s and scale/s.
+priv const MAX_JUMP_U_S: f64 = 120.0
+priv const MAX_JUMP_DEG_S: f64 = 60.0
+priv const MAX_JUMP_SCALE_S: f64 = 0.5
+/// Reading time: this much plus a second for every `READ_CHARS_PER_S` characters, at least `MIN_READ_S`.
+priv const READ_BASE_S: f64 = 0.4
+priv const READ_CHARS_PER_S: f64 = 17.0
+priv const MIN_READ_S: f64 = 1.0
+/// A plate is largely empty while what has come in fills less than this share of the room its content takes, and may show so
+/// for `MAX_SPARSE_S` while its items come in one after another.
+priv const MIN_FILLED: f32 = 2.0 / 3.0
+priv const MAX_SPARSE_S: f64 = 1.0
+/// The smallest text a phone shows readably on a vertical video, whatever the role allows elsewhere: 40 of 1080 pixels.
+priv const MIN_PHONE_U: f32 = 32.0
+/// A centred graphic this close beside the captions' middle was meant to be over it: on a vertical video the middle of the
+/// safe area is 48 u left of the frame's.
+priv const MAX_NEAR_MISS_U: f32 = 60.0
+
+priv fn add(mut out: Vec<nz.model.edit.Finding>, kind: str, n: nz.graphics.layout.LNode, at: f64, message: str) {
+    out.push(nz.model.edit.Finding { kind: kind.clone(), node: label(n), at: hundredths(at), message: message.clone() })
+}
+
+/// The node's box laid out at `at`, taken through the tilt it comes to rest at, when it has one.
+priv fn rest_box(n: nz.graphics.layout.LNode, at: (f32, f32)) -> Option<[f32; 4]> {
+    let (x, y): (f64, f64) = (-0.0, -0.0)
+    for t in n.motion.tilt_x { x += t.last() }
+    for t in n.motion.tilt_y { y += t.last() }
+    let tilt = (x.to_f32(), y.to_f32())
+    if tilt.0.abs() <= 0.01 && tilt.1.abs() <= 0.01 { return .None }
+    let pivot = nz.skia.Transform.from_translate(at.0 + n.pivot.0, at.1 + n.pivot.1)
+    nz.graphics.depth.warp(pivot, tilt)?.map_rect([at.0, at.1, at.0 + n.w, at.1 + n.h])
+}
+
+/// A container around a node, and its box.
+@derive(Copy) priv struct Around { node: view nz.graphics.layout.LNode, at: [f32; 4] }
+
+/// Each text or number laid out past the edge of its container, or of a container around that which shows its edge: the
+/// farthest it runs past any of them, where it is laid out. A clipped container that something moves through, such as a
+/// ticker's window, hides what runs past it on purpose, so neither it nor the containers around it count for what is inside
+/// it; `from` is the first of `around` that does.
+priv fn past_edges(n: nz.graphics.layout.LNode, at: (f32, f32), around: Vec<Around>, from: u64, mut out: Vec<nz.model.edit.Finding>) {
+    let (x, y) = (at.0 + n.x, at.1 + n.y)
+    let laid: [f32; 4] = [x, y, x + n.w, y + n.h]
+    if is_text(n) { past_edge(n, rest_box(n, (x, y)) ?? laid, around, from, mut out) }
+    if n.children.is_empty() { return }
+    let inner: Vec<Around> = []
+    for k in 0..around.len() { inner.push(Around { node: around[k].node, at: around[k].at }) }
+    inner.push(Around { node: n, at: laid })
+    let window = is_clip(n) && slides(n)
+    for c in n.children { past_edges(c, (x, y), inner, if window { inner.len() } else { from }, mut out) }
+}
+
+priv fn past_edge(n: nz.graphics.layout.LNode, b: [f32; 4], around: Vec<Around>, from: u64, mut out: Vec<nz.model.edit.Finding>) {
+    let parent = if around.is_empty() { 0 } else { around.len() - 1 }
+    let (most, edge, which): (f32, u64, Option<u64>) = (SLACK, 0, .None)
+    for k in from..around.len() {
+        if k != parent && !edged(around[k].node) { continue }
+        let a = around[k].at
+        let past: [f32; 4] = [a[0] - b[0], b[2] - a[2], a[1] - b[1], b[3] - a[3]]
+        for side in 0..4u64 {
+            if !(past[side] > SLACK) || past[side] < most { continue }
+            most = past[side]
+            edge = side
+            which = .Some(k)
+        }
+    }
+    let .Some(k) = which else { return }
+    let a: view nz.graphics.layout.LNode = around[k].node
+    let of: str = if k == parent { "its ${a.kind}" } else { "the ${a.kind} \"${label(a)}\"" }
+    add(mut out, "past_edge", n, 0.0, "runs ${whole(most)} u past the ${(["left", "right", "top", "bottom"])[edge]} edge of $of")
+}
+
+/// The graphic at the moments it is checked at.
+struct Looked { moments: Vec<f64>, seen: Vec<Vec<Option<Seen>>>, captions: Vec<Vec<[f32; 4]>>, safe: [f32; 4], vertical: bool }
+
+fn Looked.most(l: Looked, n: nz.graphics.layout.LNode) -> f32 {
+    let most: f32 = 0.0
+    for all in l.seen { if all[n.index] is .Some(s) { most = std.f32.max(most, s.opacity) } }
+    most
+}
+
+/// When a node first shows past the safe area, how far it gets past it and at which edge.
+fn Looked.past_safe(l: Looked, n: nz.graphics.layout.LNode) -> Option<(f64, f32, u64)> {
+    let past: Option<(f64, f32, u64)> = .None
+    for i in 0..l.moments.len() {
+        let .Some(s) = l.seen[i][n.index] else { continue }
+        let shown = boxes(n, s).1
+        if !(s.opacity >= 0.5) || !(area(shown) > 0.0) { continue }
+        let by: [f32; 4] = [l.safe[0] - shown[0], shown[2] - l.safe[2], l.safe[1] - shown[1], shown[3] - l.safe[3]]
+        for side in 0..4u64 {
+            if !(by[side] > SLACK) || (past is .Some(p) && !(by[side] > p.1)) { continue }
+            past = .Some((if past is .Some(p) { p.0 } else { l.moments[i] }, by[side], side))
+        }
+    }
+    past
+}
+
+/// The size the text has to be drawn at to be read.
+fn Looked.readable(l: Looked, n: nz.graphics.layout.LNode) -> Option<(f32, f32)> {
+    let (size, least) = text_size(n)?
+    .Some((size, if l.vertical { std.f32.max(least, MIN_PHONE_U) } else { least }))
+}
+
+/// Whether what is looked for is so at `t`.
+fn Graphic.holds(g: Graphic, what: Holds, t: f64) -> bool {
+    let w = g.walk(t)
+    match what {
+        .Reads { n, top } => w[n.index] is .Some(s) && reads_whole(n, s, top)
+        .Bare { n, top } => w[n.index] is .Some(s) && stands_whole(n, s, top) && !anything_shows(n, w, t)
+        .Filled { n } => anything_shows(n, w, t)
+        .Sparse { n, top } => is_sparse(n, top, w, t)
+    }
+}
+
+priv fn anything_shows(n: nz.graphics.layout.LNode, w: Vec<Option<Seen>>, t: f64) -> bool {
+    for c in n.children {
+        if draws(c) && w[c.index] is .Some(s) && shows(c, s, t) { return true }
+        if anything_shows(c, w, t) { return true }
+    }
+    false
+}
+
+/// The box around what shows inside `n`; `window` is the first clipped container around it that something moves through,
+/// which counts in place of what it holds.
+priv fn filled_box(n: nz.graphics.layout.LNode, window: Option<view nz.graphics.layout.LNode>, w: Vec<Option<Seen>>, t: f64, mut out: Option<[f32; 4]>) {
+    for c in n.children {
+        if draws(c) && w[c.index] is .Some(s) && shows(c, s, t) {
+            let shown = boxes(c, s).1
+            if window is .Some(win) && w[win.index] is .Some(ws) { shown = boxes(win, ws).1 }
+            out = .Some(if out is .Some(all) { nz.graphics.draw.hull(all, shown) } else { shown })
+        }
+        if window.is_none() && is_clip(c) && slides(c) { filled_box(c, .Some(c), w, t, mut out) } else { filled_box(c, window, w, t, mut out) }
+    }
+}
+
+priv fn is_sparse(n: nz.graphics.layout.LNode, top: f32, w: Vec<Option<Seen>>, t: f64) -> bool {
+    let .Some(s) = w[n.index] else { return false }
+    if !stands_whole(n, s, top) { return false }
+    let .Some(content) = held(n) else { return false }
+    let inner: [f32; 4] = [n.pad[3], n.pad[0], s.size.0 - n.pad[1], s.size.1 - n.pad[2]]
+    let room = s.rect(nz.graphics.draw.intersect(content, inner))
+    let filled: Option<[f32; 4]> = .None
+    filled_box(n, .None, w, t, mut filled)
+    filled is .Some(f) && area(nz.graphics.draw.intersect(f, room)) < MIN_FILLED * area(room)
+}
+
+fn Graphic.findings(g: Graphic, moments: Vec<f64>, captions: Vec<Vec<[f32; 4]>>) -> Vec<nz.model.edit.Finding> {
+    let out: Vec<nz.model.edit.Finding> = []
+    let l = Looked {
+        moments: moments.clone(), seen: [g.walk(t) for t in moments], captions: captions.clone(), safe: nz.graphics.layout.Canvas.of(g.project.canvas).safe()
+        vertical: g.project.canvas.safe_area().is_some()
+    }
+    past_edges(g.laid.root, (0.0, 0.0), [], 0, mut out)
+    let all = nodes(g.laid.root)
+    for n in all {
+        let top = l.most(n)
+        if (is_image(n) || is_text(n)) && l.past_safe(n) is .Some(p) {
+            add(mut out, "outside_safe_area", n, p.0, "reaches ${whole(p.1)} u past the ${(["left", "right", "top", "bottom"])[p.2]} edge of the safe area")
+        }
+        if is_text(n) { g.text_findings(l, n, top, mut out) }
+        if is_plate(n) { g.plate_findings(l, n, top, mut out) }
+        g.motion_findings(n, mut out)
+    }
+    g.crossings(l, mut out)
+    g.beside_captions(l, mut out)
+    out.sort_by { (a: nz.model.edit.Finding, b: nz.model.edit.Finding) -> Ordering =>
+        match nz.graphics.anim.order(a.at, b.at) { .Equal => a.node.cmp(b.node), other => other }
+    }
+    out
+}
+
+fn Graphic.text_findings(g: Graphic, l: Looked, n: nz.graphics.layout.LNode, top: f32, mut out: Vec<nz.model.edit.Finding>) {
+    let (small, blurred): (Option<(f64, f32)>, Option<(f64, f32)>) = (.None, .None)
+    let least = l.readable(n)
+    for i in 0..l.moments.len() {
+        let .Some(s) = l.seen[i][n.index] else { continue }
+        let t = l.moments[i]
+        if !(s.opacity >= 0.9 * top) { continue }
+        let looks_small = least is .Some(r) && small.is_none() && r.0 * nz.graphics.depth.scale_of(s.world) < r.1 - 0.5
+        let looks_blurred = blurred.is_none() && s.blur >= MAX_STILL_BLUR && s.opacity >= 0.5
+        if !looks_small && !looks_blurred { continue }
+        let later = g.walk(t + 0.05)[n.index]
+        let (scale, blur): (f32, f32) = if later is .Some(x) { (nz.graphics.depth.scale_of(x.world), x.blur) } else { (0.0, 0.0) }
+        let own = nz.graphics.depth.scale_of(s.world)
+        if looks_small && (scale - own).abs() < 0.01 * own && least is .Some(r) { small = .Some((t, r.0 * own)) }
+        if looks_blurred && (blur - s.blur).abs() < 0.01 * s.blur { blurred = .Some((t, s.blur)) }
+    }
+    if small is .Some(s) && least is .Some(r) { add(mut out, "text_small", n, s.0, "drawn at ${whole(s.1)} u, under the ${whole(r.1)} u it needs to be read") }
+    if blurred is .Some(b) {
+        add(mut out, "text_blurred", n, b.0, "stays blurred by ${whole(b.1)} u while it shows; blur a text only while it comes in or leaves")
+    }
+    let .Text { tl, .. } = n.content else { return }
+    if tl.cut { add(mut out, "text_cut", n, 0.0, "does not fit its lines and ends in an ellipsis") }
+    let said: str = ""
+    for r in tl.runs { said.push(r.text) }
+    let chars: f64 = 0.0
+    for _ in nz.unicode.trim(said).chars() { chars += 1.0 }
+    let need = std.f64.max(READ_BASE_S + chars / READ_CHARS_PER_S, MIN_READ_S)
+    let (shown_for, first) = g.span_of(l.moments, .Reads { n, top })
+    if shown_for + 1e-3 < need {
+        let (had, wants) = (fixed(std.f64.floor(shown_for * 10.0) / 10.0, 1), fixed(std.f64.ceil(need * 10.0) / 10.0, 1))
+        add(mut out, "reading_time", n, first ?? 0.0, "shown whole for $had s; its ${fixed(chars, 0)} characters need $wants s to read")
+    }
+}
+
+fn Graphic.plate_findings(g: Graphic, l: Looked, n: nz.graphics.layout.LNode, top: f32, mut out: Vec<nz.model.edit.Finding>) {
+    let (_, full) = g.span_of(l.moments, .Bare { n, top })
+    let (_, first) = g.span_of(l.moments, .Filled { n })
+    if full is .Some(from) {
+        let empty = (first ?? g.laid.duration) - from
+        if empty > MAX_EMPTY_S { add(mut out, "empty_plate", n, from, "shows empty for ${fixed(empty, 1)} s before its content") }
+    }
+    if held(n).is_none() { return }
+    let (sparse_for, from) = g.span_of(l.moments, .Sparse { n, top })
+    if !(sparse_for > MAX_SPARSE_S) { return }
+    let long = fixed(sparse_for, 1)
+    let message = if n.grow.is_none() {
+        "shows largely empty for $long s while its content comes in; \"grow\": true sizes it to what has come in"
+    } else {
+        "shows largely empty for $long s although it grows: give what comes in later an enter preset, and the containers inside it whose items come in one by one \"grow\": true"
+    }
+    add(mut out, "largely_empty", n, from ?? 0.0, message)
+}
+
+/// Texts over each other, and what lies over the captions.
+fn Graphic.crossings(g: Graphic, l: Looked, mut out: Vec<nz.model.edit.Finding>) {
+    let all = nodes(g.laid.root)
+    let (pairs, covered): (Set<(u64, u64)>, Set<u64>) = (Set.new(), Set.new())
+    for i in 0..l.moments.len() {
+        let shown: Vec<(u64, [f32; 4])> = []
+        for k in 0..all.len() {
+            let n: view nz.graphics.layout.LNode = all[k]
+            if !is_text(n) && !is_plate(n) && !is_image(n) { continue }
+            let .Some(s) = l.seen[i][n.index] else { continue }
+            if !(s.opacity >= 0.5) { continue }
+            let b = boxes(n, s).1
+            if !(area(b) > 0.0) { continue }
+            shown.push((k, b))
+            let dark = shadowed(n, s, b)
+            for c in l.captions[i] {
+                if area(nz.graphics.draw.intersect(dark, c)) > 4.0 && covered.insert(n.index) { add(mut out, "covers_captions", n, l.moments[i], "covers the captions") }
+            }
+        }
+        for a in 0..shown.len() {
+            if !is_text(all[shown[a].0]) { continue }
+            for b in a + 1..shown.len() {
+                if !is_text(all[shown[b].0]) { continue }
+                let r = nz.graphics.draw.intersect(shown[a].1, shown[b].1)
+                if r[2] - r[0] > 2.0 && r[3] - r[1] > 2.0 && pairs.insert((shown[a].0, shown[b].0)) {
+                    add(mut out, "overlap", all[shown[a].0], l.moments[i], "overlaps text \"${label(all[shown[b].0])}\"")
+                }
+            }
+        }
+    }
+}
+
+/// A centred graphic a little beside the captions. A move in or out or a wipe may pass the middle or only come near it, so
+/// both where it comes closest and where it is halfway through count.
+fn Graphic.beside_captions(g: Graphic, l: Looked, mut out: Vec<nz.model.edit.Finding>) {
+    let root: view nz.graphics.layout.LNode = g.laid.root
+    let beside: Vec<(f64, f32, f32)> = []
+    for i in 0..l.moments.len() {
+        let .Some(s) = l.seen[i][root.index] else { continue }
+        if !(s.opacity >= 0.5) || l.captions[i].is_empty() { continue }
+        let caption = middle(l.captions[i][0])
+        beside.push((l.moments[i], caption - middle(boxes(root, s).0), caption))
+        if (caption - middle(boxes(root, s).0)).abs() <= SLACK { return }
+    }
+    if beside.is_empty() || !g.laid.centred || g.laid.artboard[2] - g.laid.artboard[0] >= l.safe[2] - l.safe[0] - SLACK { return }
+    let any = false
+    for n in nodes(root) { if draws(n) { any = true } }
+    let (at, by, caption) = beside[beside.len() / 2]
+    if !any || !(by.abs() > SLACK) || !(by.abs() <= MAX_NEAR_MISS_U) { return }
+    let most = 2.0 * std.f32.min(l.safe[2] - caption, caption - l.safe[0])
+    let message = "its middle is ${whole(by)} u beside the captions'; add ${whole(by)} to the artboard's x offset and keep it at most ${whole(most)} u wide"
+    add(mut out, "off_centre", root, at, message)
+}
+
+priv fn middle(b: [f32; 4]) -> f32 { (b[0] + b[2]) / 2.0 }
+
+fn Graphic.visible(g: Graphic, n: nz.graphics.layout.LNode, t: f64) -> bool {
+    drawn(n, t) && g.walk(t)[n.index] is .Some(s) && s.opacity >= 0.5 && area(boxes(n, s).1) > 0.0
+}
+
+/// Changes that start together and are too quick, with what they change.
+priv struct Quick { at: f64, dur: f64, what: Vec<str> }
+
+fn Graphic.motion_findings(g: Graphic, n: nz.graphics.layout.LNode, mut out: Vec<nz.model.edit.Finding>) {
+    let quick: Vec<Quick> = []
+    for c in tracks(n) {
+        let keys = c.track.keys.view_of()
+        for i in 1..keys.len {
+            let (from, to) = (keys[i - 1].at, keys[i].at)
+            let change = (keys[i].value - keys[i - 1].value).abs()
+            if c.least <= 0.0 || change < c.least || keys[i].ease == "hold" || !(to - from < MIN_MOVE_S - 1e-6) { continue }
+            if !g.visible(n, from) && !g.visible(n, to) && !g.visible(n, (from + to) / 2.0) { continue }
+            if quick.find_index({ q => (q.at - from).abs() < 1e-3 }) is .Some(k) {
+                quick[k].what.push("${c.name}")
+            } else {
+                quick.push(Quick { at: from, dur: to - from, what: ["${c.name}"] })
+            }
+        }
+        g.jumps(n, c, mut out)
+    }
+    if n.motion.words is .Some(w) && n.content is .Text { .. } && w.dur < MIN_MOVE_S - 1e-6 { quick.push(Quick { at: w.start, dur: w.dur, what: ["words"] }) }
+    for q in quick {
+        let how = "changes in ${fixed(q.dur * 1000.0, 0)} ms (${std.text.join(q.what, ", ")})"
+        add(mut out, "fast_move", n, q.at, "$how; under 150 ms reads as a jump, entrances take 300 to 600 ms, exits 200 to 400")
+    }
+}
+
+/// Where a track starts or stops at speed while the node shows.
+fn Graphic.jumps(g: Graphic, n: nz.graphics.layout.LNode, c: Change, mut out: Vec<nz.model.edit.Finding>) {
+    let (limit, unit, times): (f64, str, f64) = match c.name {
+        "x" | "y" => (MAX_JUMP_U_S, "u/s", 1.0)
+        "rotation" | "tiltX" | "tiltY" => (MAX_JUMP_DEG_S, "°/s", 1.0)
+        "scale" | "scaleX" | "scaleY" => (MAX_JUMP_SCALE_S, "%/s", 100.0)
+        _ => return
+    }
+    let keys = c.track.keys.view_of()
+    for i in 0..keys.len {
+        if i > 0 && keys[i].ease == "hold" { continue }
+        let t = keys[i].at
+        let h: f64 = 1.0 / 240.0
+        if i > 0 { h = std.f64.min(h, (t - keys[i - 1].at) / 64.0) }
+        if i + 1 < keys.len { h = std.f64.min(h, (keys[i + 1].at - t) / 64.0) }
+        h = std.f64.max(h, 1e-5)
+        let before = if i == 0 { 0.0 } else { (c.track.at(t) - c.track.at(t - h)) / h }
+        let after = if i + 1 == keys.len { 0.0 } else { (c.track.at(t + h) - c.track.at(t)) / h }
+        if !((after - before).abs() > limit) { continue }
+        if after.abs() > before.abs() {
+            if (c.name.starts_with("scale") && keys[i].value.abs() < 0.05) || !g.visible(n, t + h) { continue }
+            add(mut out, "speed_jump", n, t, "${c.name} starts at ${fixed(after.abs() * times, 0)} $unit while it shows; ease it in, or start it hidden")
+        } else if g.visible(n, t - h) {
+            add(mut out, "speed_jump", n, t, "${c.name} stops dead from ${fixed(before.abs() * times, 0)} $unit; end it with out, outQuint or spring")
+        }
+    }
+}
