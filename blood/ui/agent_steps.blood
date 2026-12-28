@@ -168,6 +168,8 @@ fn host(url: str) -> Option<str> {
     while end < url.len() && url.byte(end) != 47u8 && url.byte(end) != 63u8 && url.byte(end) != 35u8 { end += 1 }
     let own = "${url[at + 3..end]}"
     if (try own.rfind("@")) is .Ok(i) { own = "${own[i + 1..own.len()]}" }
+    let usual = match std.text.lower("${url[0..at]}") { "http" => ":80", "https" => ":443", _ => "" }
+    if usual != "" && own.ends_with(usual) { own = "${own[0..own.len() - usual.len()]}" }
     if own == "" { .None } else { .Some(std.text.lower(own)) }
 }
 
