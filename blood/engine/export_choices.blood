@@ -4,7 +4,10 @@ namespace nz.engine.export
 @derive(nz.serde.Serde, Copy, Eq, Show)
 pub enum Quality { High, Recommended, Small }
 
-/// Where the video goes, which sets its size, frame rate and loudness.
+pub fn Quality.crf(q: Quality) -> u8 { match q { .High => 17, .Recommended => 21, .Small => 26 } }
+
+/// A platform's delivery format, shared by the export dialog, MCP and the CLI. Every preset writes H.264 High unless another
+/// codec is asked for, or 10-bit HEVC for HDR, and 48 kHz stereo with the sound levelled to its loudness.
 @derive(nz.serde.Serde, Copy, Eq, Show)
 pub enum Delivery {
     /// Instagram Reels and TikTok: 1080x1920 at 30 fps.
@@ -20,10 +23,39 @@ pub enum Delivery {
     /// Instagram feed: 1080x1350 at 30 fps.
     @nz.serde.Serde(rename: "instagram_feed")
     InstagramFeed
-    /// 1080x1080 at 30 fps.
+    /// A square feed post: 1080x1080 at 30 fps.
     Square
 }
 
+pub const Delivery.ALL: [Delivery; 6] = [.Reels, .Shorts, .Youtube1080p, .Youtube4k, .InstagramFeed, .Square]
+
+pub fn Delivery.label(d: Delivery) -> str {
+    match d {
+        .Reels => "Reels & TikTok", .Shorts => "YouTube Shorts", .Youtube1080p => "YouTube 1080p", .Youtube4k => "YouTube 4K", .InstagramFeed => "Instagram feed",
+        .Square => "Square",
+    }
+}
+
+/// Short side in pixels.
+pub fn Delivery.resolution(d: Delivery) -> u32 { if d is .Youtube4k { 2160 } else { 1080 } }
+
+/// `.None` keeps the project frame rate, or the one asked for, up to `MAX_DELIVERY_FPS`: YouTube wants a video at the rate
+/// it was shot. Instagram plays everything at 30.
+pub fn Delivery.fps(d: Delivery) -> Option<u32> { match d { .Reels | .InstagramFeed | .Square => .Some(30), .Shorts | .Youtube1080p | .Youtube4k => .None } }
+
+/// The canvas width to height ratio the preset is made for.
+pub fn Delivery.aspect(d: Delivery) -> (u32, u32) {
+    match d { .Reels | .Shorts => (9, 16), .Youtube1080p | .Youtube4k => (16, 9), .InstagramFeed => (4, 5), .Square => (1, 1) }
+}
+
+/// Integrated loudness of the file in LUFS, where YouTube, Instagram and TikTok all normalise playback, or the most it is
+/// raised to while the balance of the mix is kept. Its true peak stays under -1 dBTP with every preset.
+pub fn Delivery.loudness(_d: Delivery) -> f64 { -14.0 }
+
+/// The most frames per second a delivery preset writes; YouTube takes no more.
+pub const MAX_DELIVERY_FPS: u32 = 60
+
+/// How loud the sound alone goes out.
 @derive(nz.serde.Serde, Copy, Eq, Show)
 pub enum AudioLoudness {
     /// The levels of the project, as the preview plays them.
@@ -32,6 +64,50 @@ pub enum AudioLoudness {
     Podcast
     /// Levelled to -14 LUFS, where YouTube, Instagram and TikTok play, as the delivery presets level a video.
     Social
+}
+
+/// Integrated loudness of the file in LUFS, its true peak under -1 dBTP; `.None` keeps the project's levels.
+pub fn AudioLoudness.lufs(l: AudioLoudness) -> Option<f64> { match l { .Project => .None, .Podcast => .Some(-16.0), .Social => .Some(Delivery.Reels.loudness()) } }
+
+/// The file the sound alone goes into, named by its extension. Each is 48 kHz stereo.
+@derive(Copy, Eq, Show)
+pub enum AudioFormat {
+    /// 24-bit PCM, which every audio editor opens.
+    Wav
+    /// 24-bit FLAC: the same samples, lossless, in a smaller file.
+    Flac
+    /// AAC in MP4 at 192 kb/s.
+    M4a
+    /// MP3 at 192 kb/s, which needs FFmpeg's libmp3lame encoder.
+    Mp3
+}
+
+/// The extension of a path in lower case.
+fn ending(path: str) -> Option<str> {
+    let ext = nz.engine.owned(nz.engine.files.extension(path)?)
+    .Some(std.text.ascii_lower_str(ext))
+}
+
+/// The format a path's extension names: `.wav`, `.flac`, `.m4a` or `.mp3`.
+pub fn AudioFormat.of(path: str) -> Option<AudioFormat> {
+    match ending(path)? { "wav" => .Some(.Wav), "flac" => .Some(.Flac), "m4a" => .Some(.M4a), "mp3" => .Some(.Mp3), _ => .None }
+}
+
+fn AudioFormat.ext(f: AudioFormat) -> str { match f { .Wav => "wav", .Flac => "flac", .M4a => "m4a", .Mp3 => "mp3" } }
+
+fn AudioFormat.is_lossy(f: AudioFormat) -> bool { f is .M4a | .Mp3 }
+
+/// Refuses a format this copy of FFmpeg cannot write, such as MP3 without libmp3lame.
+pub fn AudioFormat.check(f: AudioFormat) needs { nz.ff.Ff } fails { nz.engine.Error } { let _ = f.encoder()? }
+
+fn AudioFormat.encoder(f: AudioFormat) -> str needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let name = match f { .Wav => "pcm_s24le", .Flac => "flac", .M4a => "aac", .Mp3 => "libmp3lame" }
+    if nz.ff.encoder([name.clone()]) is .Some(found) { return found.clone() }
+    fail nz.engine.Error.new(if f is .Mp3 {
+        "MP3_UNAVAILABLE: this copy of FFmpeg has no libmp3lame encoder. Export as M4A instead."
+    } else {
+        "This copy of FFmpeg has no ${std.text.ascii_upper_str(f.ext())} encoder"
+    })
 }
 
 namespace nz.engine.encoder

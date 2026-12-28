@@ -88,7 +88,7 @@ pub fn mine(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, look: nz.ui.text_st
             u.icon_button("save-look", "Save the current look as a style", nz.ui.icons.PLUS, me(.Name { from: .None }), box: 24.0, size: 14.0, off: q.naming is .Some(_))
         }
         name_field(e, mut u, look)
-        if q.error is .Some(why) { u.label(why, size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
+        if q.error is .Some(why) { u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
         if q.own.len() > 0 { u.grid("own-styles", q.own.len(), cols, 8.0) { mut u, i => tile(mut u, q.own[i], w) } }
         else if q.naming is .None && q.error is .None { first(e, mut u, w) }
     }
@@ -120,7 +120,7 @@ priv fn name_field(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, look: nz.ui.
             u.button("save-name", "Save", save)
             u.button("cancel-name", "Cancel", me(.Cancel), look: .Ghost)
         }
-        if n.error is .Some(why) { u.label(why, size: 12.0, line: 18.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
+        if n.error is .Some(why) { u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
     }
 }
 

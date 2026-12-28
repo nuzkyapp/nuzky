@@ -388,6 +388,8 @@ pub enum News {
     /// captions at once.
     AskAi { text: str }
     TranslateWithAi { language: str }
+    /// The AI panel's agent has to find chapters (`nz.ui.chapters.FIND`); once its turn ends, `finding` of the chapters goes.
+    FindChapters
     /// The AI panel's agent has to stop.
     StopAi
     /// Any other event of the shell the editor has no part in.

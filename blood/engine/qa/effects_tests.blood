@@ -1,6 +1,6 @@
 /// Plugin effects on real files: the preview, a saved frame and a cover show the same picture; an effect keeps to the picture
 /// as shown on rotated phone video; a missing or failing effect leaves the clip drawn without it, and a GPU that never
-/// finishes holds no frame for long. The Rust tests of the export with effects are left to it.
+/// finishes holds no frame for long.
 namespace nz.engine.qa.effects
 
 /// Dark bands `spacing` canvas pixels high across the picture as shown.
@@ -40,6 +40,17 @@ priv fn with_effect(p: nz.model.Project, plugin: str) -> nz.model.Project {
     out
 }
 
+/// Nuzky's data folder is this one, whatever the variables of the process say.
+layer DataIn(dir: str): nz.sys.Vars {
+    fn var(name: str) -> Option<str> { if name == "NUZKY_DATA_DIR" { .Some(dir.clone()) } else { .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+/// Exports with the plugins of `data` and answers the effects the file lacks.
+priv fn exported_with(data: str, p: nz.model.Project, out: str, crf: u8) -> Vec<str> needs { nz.engine.export.Exporting } fails { nz.engine.Error } {
+    provide { DataIn(data) } { nz.engine.qa.exported(p, "$data/cache", out, .{ crf, ..nz.engine.qa.quick() })?.drawn_without }
+}
+
 /// Phone video turned a quarter by its display matrix, upright 64 × 96, for 0.4 s.
 priv fn rotated(dir: std.r#test.TempDir) -> nz.model.Project needs { nz.engine.media.Probing, nz.engine.qa.Tools } fails { nz.engine.Error, std.sys.IoError } {
     let (base, path) = (dir.join("base.mp4")?, dir.join("rotated.mp4")?)
@@ -57,8 +68,7 @@ priv fn renderer(plugins: str) -> nz.engine.render.Renderer needs { nz.engine.re
     r
 }
 
-/// The Rust test goes on to export the clip.
-test "preview frame and cover show the same effect" {
+test "preview export frame and cover show the same effect" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-effects")?
         defer dir.close_quiet()
@@ -92,6 +102,11 @@ test "preview frame and cover show the same effect" {
         let cover = nz.engine.thumbnail.thumbnail_frame(mut frame, p, thumbnail, std.sync.Atomic.new(false))?
         defer nz.engine.pictures.Held.close(move cover)
         std.test.assert_msg(cover.with({ image => nz.engine.qa.mae(image.data, saved) }) < 0.5, "the cover's frame differs")
+
+        let out = dir.join("export.mp4")?
+        assert exported_with(dir.path(), p, out, 4)?.is_empty()
+        let error = nz.engine.qa.mae(nz.engine.qa.nth(nz.engine.qa.raw(out, []), 3, saved.len()), saved)
+        std.test.assert_msg(error < 4.0, "the export differs from the preview: MAE $error")
     }
 }
 
@@ -116,8 +131,8 @@ test "a missing plugin draws the clip without its effect and says so" {
 
 /// A driver that hangs on a shader or crashes ends the device; the preview draws the frame again without the effect, and so
 /// does every other picture nobody keeps. An export's renderer still draws it, also when the GPU fails on it once; only what
-/// fails twice there is left out. The Rust test exports the clip too.
-test "an effect the preview gave up on is still drawn for an export" {
+/// fails twice there is left out.
+test "an effect the preview gave up on is still exported" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-broken")?
         defer dir.close_quiet()
@@ -152,6 +167,10 @@ test "an effect the preview gave up on is still drawn for an export" {
             std.test.assert_msg(nz.engine.qa.drawn(mut other, p, 0)? == without, "$plugin: another renderer")
             assert nz.engine.plugin_effects.issues_in(p, .Some(plugins.clone()))[0].sentence().starts_with("Scanlines is too slow")
 
+            let out = dir.join("$plugin.mp4")?
+            assert exported_with(dir.path(), p, out, 4)?.is_empty()
+            std.test.assert_msg(nz.engine.qa.mae(nz.engine.qa.nth(nz.engine.qa.raw(out, []), 0, drawn.len()), drawn) < 4.0, "$plugin: the export has the effect")
+
             let exporting = renderer(plugins)?
             defer nz.engine.render.Renderer.close(move exporting)
             exporting.wait_for_effects()
@@ -172,9 +191,8 @@ test "an effect the preview gave up on is still drawn for an export" {
 }
 
 /// The effect draws on the clip's own grid in a preview at half size too, and the preview shrinks its picture, so stripes one
-/// canvas pixel high come out as the export's stripes seen from further away, not as one dark field. The Rust test exports
-/// them; here the frame an export draws stands for it.
-test "a smaller preview shows what the export draws" {
+/// canvas pixel high come out as the export's stripes seen from further away, not as one dark field.
+test "a smaller preview shows what the export shows" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-rows")?
         defer dir.close_quiet()
@@ -184,7 +202,10 @@ test "a smaller preview shows what the export draws" {
         let p = with_effect(nz.engine.qa.project(grey, 400_000)?, "rows")
         let r = renderer(plugins)?
         defer nz.engine.render.Renderer.close(move r)
-        let whole = nz.engine.qa.drawn(mut r, p, 120_000)?
+        p.canvas.fps = 25
+        let out = dir.join("export.mp4")?
+        let _ = exported_with(dir.path(), p, out, 0)?
+        let whole = nz.engine.qa.nth(nz.engine.qa.raw(out, []), 3, 64 * 64 * 4).to_vec()
         assert whole[0].to_i32() - whole[64 * 4].to_i32() > 60
         let error = nz.engine.qa.mae(r.render(p, 120_000, 32, 32, .Exact, false)?, nz.engine.qa.half(whole, 64, 64))
         std.test.assert_msg(error < 4.0, "the half-size preview differs from the frame seen at that size: MAE $error")
@@ -263,8 +284,7 @@ priv fn sweep_manifest(version: str) -> Vec<u8> {
 }
 
 /// A plugin's transition starts on the outgoing clip and ends on the incoming one, the same in a smaller preview. Without its
-/// plugin, and once it hung the GPU, the cut has the plain transition the project names beside it. The Rust test also exports
-/// the cut without the plugin.
+/// plugin, and once it hung the GPU, the cut has the plain transition the project names beside it.
 test "a plugin transition draws between two clips and leaves a plain one without it" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-sweep")?
@@ -314,5 +334,6 @@ test "a plugin transition draws between two clips and leaves a plain one without
 
         std.sys.Fs.remove("$plugins/sweep/plugin.json")?
         std.test.assert_msg(nz.engine.qa.mae(nz.engine.qa.drawn(mut r, swept, 400_000)?, dissolved) < 0.01, "without the plugin the cut dissolves")
+        assert exported_with(dir.path(), swept, dir.join("export.mp4")?, 21)? == ["Sweep"]
     }
 }

@@ -62,8 +62,8 @@ priv fn compare_preview(cache: str, p: nz.model.Project, mut original: nz.engine
     }
 }
 
-/// The preview reads the proxy and a renderer for saved frames and exports never does. The Rust test also exports the clip.
-test "proxy keeps the frame times colours and orientation and only the preview reads it" {
+/// The preview reads the proxy and a renderer for saved frames and exports never does.
+test "proxy keeps the frame times colours and orientation and export never reads it" {
     provide { Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-proxy")?
         defer dir.close_quiet()
@@ -123,6 +123,11 @@ test "proxy keeps the frame times colours and orientation and only the preview r
         defer nz.engine.render.Renderer.close(move saved)
         saved.use_mattes(cache, .Fail)
         assert saved.render(project, 1_000_000, 270, 480, .Exact, false)? == before
+        let (with_, without) = (dir.join("with-proxy.mp4")?, dir.join("without-proxy.mp4")?)
+        let options = nz.engine.export.ExportOptions { resolution: .Some(270), ..quick() }
+        let _ = exported(project, cache, with_, options)?
+        let _ = exported(project, dir.join("cache-without")?, without, options)?
+        std.test.assert_msg(raw(with_, []) == raw(without, []), "export reads the original whether a proxy exists or not")
     }
 }
 

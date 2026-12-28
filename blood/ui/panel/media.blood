@@ -38,7 +38,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 }
 
 priv fn nothing(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    u.empty("no-media", nz.ui.icons.FILM, "No media yet", "Import videos, music or images, or drop files anywhere on the window.", weight: .Medium, hint_w: 240.0) { mut u =>
+    u.empty("no-media", nz.ui.icons.FILM, "No media yet", "Import videos, music or images, or drop files anywhere on the window.", weight: .Medium, hint_w: 240.0, top: 24.0) { mut u =>
         u.shape("", h: .Px(4.0), w: .Px(1.0))
         u.row("import-row", w: .Px(240.0)) { mut u => import_tile(mut u, "import-media", "Import media", e.keys.shown(.Import), nz.ui.assets.me(.Pick { sound: false })) }
         youtube(mut u, false, .Px(240.0))
@@ -94,10 +94,11 @@ priv fn record(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, small: bool, w: 
 priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.Ink { rgb: 0xf2f2f5, a: 0.85 } }
 
 priv fn grid(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot, order: Vec<u64>, room: f32) {
-    let (cols, w) = nz.ui.kit.columns(room - 28.0, 106.0, 8.0)
+    let gutter = u.gutter("media-list")
+    let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, 106.0, 8.0)
     let n = order.len() + e.importing.len()
     let rows = (n + cols - 1) / cols
-    u.scroll("media-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 24.0 } }, true) { mut u =>
+    u.scroll("media-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0 + gutter, bottom: 24.0 } }, true) { mut u =>
         let heights: Vec<f32> = []
         for r in 0..rows {
             let lines: u64 = 1
@@ -161,9 +162,9 @@ priv fn item(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snap
     let lock = u.lock_reason()
     let preparing: Option<view nz.app.api.JobEvent> = if e.job("audio:${a.id}") is .Some(j) && j.status == "running" { .Some(j) } else { .None }
     let id = a.id.clone()
-    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, on: if shown { .Some(true) } else { .None }, tip: tip_of(s, a, used, missing), twice: if lock is .None { .Some(me(.Twice { asset_id: id.clone() })) } else { .None }, ring_radius: .Some(10.0) }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, menu: true, on: if shown { .Some(true) } else { .None }, tip: tip_of(s, a, used, missing), twice: if lock is .None { .Some(me(.Twice { asset_id: id.clone() })) } else { .None }, ring_radius: .Some(10.0) }
     u.grab("media-${a.id}", a.name, nz.ui.kit.Lay { w: .Px(w), h: .Px(h), gap: 6.0 }, move how, me(.Open { asset_id: id.clone() }), { d => nz.ui.drop.dragged(id, d) }) { mut u =>
-        u.col("tile", w: .Fill, h: .Fill, gap: 6.0) { mut u =>
+        u.col("tile-${a.id}", w: .Fill, h: .Fill, gap: 6.0) { mut u =>
             let over = u.pointed()
             u.stack("picture", w: .Px(w), h: .Px(w), radius: 10.0, fill: nz.ui.kit.BG, clip: true) { mut u =>
                 face(e, mut u, a, missing, w)
@@ -242,9 +243,12 @@ priv fn in_use(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     }
 }
 
+/// Plays an item in the preview, but not with the second press of a double click, which adds it.
+pub fn play(mut e: nz.ui.Editor, asset_id: str) { if std.mem.take(mut e.screens.panel_media.twice) != .Some(asset_id.clone()) { e.open_item(asset_id) } }
+
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-        .Open { asset_id } => if std.mem.take(mut e.screens.panel_media.twice) != .Some(asset_id.clone()) { e.open_item(asset_id) }
+        .Open { asset_id } => play(mut e, asset_id)
         .Twice { asset_id } => {
             e.screens.panel_media.twice = .Some(asset_id.clone())
             e.close_item()

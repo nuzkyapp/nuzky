@@ -1,0 +1,18 @@
+/// Enhancing small or old clips (`nz.engine.enhance`) as agents and the app ask for it.
+namespace nz.mcp.enhance
+
+/// The picture the clip shows at `at_us` of the timeline, before and after.
+pub fn look(project: nz.model.Project, cache: str, clip_id: str, at_us: i64, cancel: std.sync.Atomic<bool>) -> nz.vision.enhance.Compared
+    needs { nz.vision.Host } fails { nz.model.Error } {
+    for track in project.tracks {
+        for clip in track.clips {
+            if clip.id != clip_id { continue }
+            let .Some(asset) = project.clip_asset(clip) else { fail nz.mcp.failed("Only video and image clips can be enhanced") }
+            if !clip.contains(at_us) { fail nz.mcp.failed("INVALID_RANGE: the clip shows from ${clip.start_us} to ${clip.end_us()} us") }
+            return nz.vision.enhance.compare(asset, nz.model.retime.source_time(clip, at_us), cache, nz.analysis.models_dir(), cancel) catch {
+                why => fail why.clone().to_model()
+            }
+        }
+    }
+    fail nz.mcp.failed("Unknown clip")
+}

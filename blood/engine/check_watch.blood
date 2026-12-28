@@ -1,0 +1,197 @@
+/// The check of an exported video: black frames, a frozen picture and silence, measured on the frames and the sound as they
+/// are written, then held against what the project shows and plays there. What the project explains as intended is left out;
+/// what it explains otherwise is named; what nothing explains is a likely defect.
+namespace nz.engine.check
+
+/// Cells of the picture grid along its long and short side, like the frames scene detection compares.
+priv const GRID_LONG: u64 = 64
+priv const GRID_SHORT: u64 = 36
+/// Pixels read along each side of a cell: 16 of a cell's thousand at 1080p keep the cost the same at any size.
+const CELL_SAMPLES: u64 = 4
+/// A cell this dark or darker counts as black, in luma from 0 to 1.
+priv const DARK_LUMA: f32 = 0.10
+/// A frame is black with this share of its cells black: a caption or a logo on black still is.
+priv const BLACK_SHARE: f32 = 0.98
+/// Frames this close to the first of a run show the same picture (`picture_difference`). Compared with the first frame, not
+/// the one before, so a slow zoom or drift does not pass for a frozen picture.
+priv const FREEZE_DIFFERENCE: f32 = 0.002
+const FREEZE_MIN_US: i64 = 500_000
+/// Frame rate conversion repeats a frame two or three times; that is no frozen picture.
+priv const FREEZE_MIN_FRAMES: u64 = 3
+/// The power of digital silence, -70 dBFS: room tone in a pause stays around -60 to -45 dBFS.
+priv const SILENCE: f64 = 1e-7
+const SILENCE_MIN_US: i64 = 300_000
+/// Sample frames of each sound level measured.
+const BLOCK: u64 = 1024
+/// A cell of the grid this much lighter or darker than in the frame before has changed.
+priv const CHANGED_LUMA: f32 = 0.06
+/// Cells this dark in both frames are the canvas around the picture.
+priv const CANVAS_LUMA: f32 = 0.02
+
+/// Mean absolute RGB difference of two RGBA pictures of one size, 0..=1: the measure a scene cut crosses and a frozen picture
+/// stays under.
+pub fn picture_difference(a: [u8], b: [u8]) -> f32 {
+    let sum: u64 = 0
+    let pixels = std.num.min(a.len(), b.len()) / 4
+    for i in 0..pixels {
+        for c in 0..3u64 {
+            let (x, y) = (a[i * 4 + c], b[i * 4 + c])
+            sum += (if x > y { x - y } else { y - x }).to_u64()
+        }
+    }
+    sum.to_f32() / (std.num.max(pixels, 1).to_f32() * 3.0 * 255.0)
+}
+
+fn grid_size(w: u32, h: u32) -> (u64, u64) { if w >= h { (GRID_LONG, GRID_SHORT) } else { (GRID_SHORT, GRID_LONG) } }
+
+priv fn sampled(cell: u64, sample: u64, size: u64, cells: u64) -> u64 { ((cell * CELL_SAMPLES + sample) * 2 + 1) * size / (cells * CELL_SAMPLES * 2) }
+
+/// The average colour of each cell of `w` × `h` straight RGBA, read at a few points of every cell, as RGBA. When `deep` the
+/// pixels are 16-bit little-endian, read by the high byte of each channel.
+fn grid_of(pixels: [u8], w: u32, h: u32, deep: bool) -> Vec<u8> {
+    let (texel, channel, high): (u64, u64, u64) = if deep { (8, 2, 1) } else { (4, 1, 0) }
+    let (gw, gh) = grid_size(w, h)
+    let (wide, tall) = (w.to_u64(), h.to_u64())
+    let out = std.Vec.with_capacity<u8>(gw * gh * 4)
+    for cy in 0..gh {
+        for cx in 0..gw {
+            let sum: [u32; 3] = [0, 0, 0]
+            for sy in 0..CELL_SAMPLES {
+                let row = sampled(cy, sy, tall, gh) * wide
+                for sx in 0..CELL_SAMPLES {
+                    let at = (row + sampled(cx, sx, wide, gw)) * texel + high
+                    for c in 0..3u64 { sum[c] += pixels[at + c * channel].to_u32() }
+                }
+            }
+            for c in 0..3u64 { out.push((sum[c] / 16).to_u8()) }
+            out.push(255)
+        }
+    }
+    out
+}
+
+/// BT.709 luma of the encoded values of a cell, 0 to 1.
+priv fn luma(grid: [u8], cell: u64) -> f32 {
+    let at = cell * 4
+    (0.2126 * grid[at].to_f32() + 0.7152 * grid[at + 1].to_f32() + 0.0722 * grid[at + 2].to_f32()) / 255.0
+}
+
+/// The share of cells at most `DARK_LUMA` bright.
+fn dark_share(grid: [u8]) -> f32 {
+    let (cells, dark): (u64, u64) = (grid.len() / 4, 0)
+    for i in 0..cells { if luma(grid, i) <= DARK_LUMA { dark += 1 } }
+    dark.to_f32() / std.num.max(cells, 1).to_f32()
+}
+
+/// The share of cells whose brightness changes from grid `a` to grid `b`, without those black in both.
+priv fn changed_share(a: [u8], b: [u8]) -> f32 {
+    let (shown, changed): (u64, u64) = (0, 0)
+    for i in 0..std.num.min(a.len(), b.len()) / 4 {
+        let (x, y) = (luma(a, i), luma(b, i))
+        if std.f32.max(x, y) > CANVAS_LUMA { shown += 1 }
+        if (x - y).abs() > CHANGED_LUMA { changed += 1 }
+    }
+    changed.to_f32() / std.num.max(shown, 1).to_f32()
+}
+
+/// What the check measured in an export: frame ranges that are black or show one picture, and ranges of 48 kHz samples that
+/// are silent, counted from the start of the file. Each range is its start and the end after it.
+@derive(Eq, Show)
+pub struct Measured {
+    pub fps: u32 = 0
+    pub frames: u64 = 0
+    pub duration_us: i64 = 0
+    /// Where on the timeline the file starts, 0 unless it holds only a part of it.
+    pub start_us: i64 = 0
+    pub black: Vec<(u64, u64)> = []
+    pub frozen: Vec<(u64, u64)> = []
+    pub silent: Vec<(i64, i64)> = []
+    /// How much of the picture changes from the frame before to each frame, 0 to 1.
+    pub changed: Vec<f32> = []
+    /// Plugin effects the export drew its clips without, missing or broken, by name.
+    pub drawn_without: Vec<str> = []
+    /// The canvas background was left out, so what no clip covers is see-through on purpose.
+    pub transparent: bool = false
+}
+
+/// Measures the frames and the sound of an export as the writer takes them, in order.
+struct Watch {
+    measured: Measured
+    total_samples: i64
+    black_from: Option<u64> = .None
+    /// The first frame of the picture shown since `still_from`.
+    anchor: Option<Vec<u8>> = .None
+    still_from: u64 = 0
+    last: Option<Vec<u8>> = .None
+    energy: f64 = 0.0
+    count: u64 = 0
+    block_start: i64 = 0
+    silent_from: Option<i64> = .None
+}
+
+/// For a file of `duration_us` of the timeline from `start_us`, on a frame for a video.
+fn Watch.new(fps: u32, start_us: i64, duration_us: i64) -> Watch {
+    Watch { measured: Measured { fps, duration_us, start_us }, total_samples: nz.engine.audio.us_to_samples(duration_us) }
+}
+
+/// Frame `index`, straight RGBA `w` × `h`, of 16-bit little-endian channels when `deep`.
+fn Watch.frame(mut s: Watch, index: u64, pixels: [u8], w: u32, h: u32, deep: bool) {
+    let cells = grid_of(pixels, w, h, deep)
+    let black = dark_share(cells) >= BLACK_SHARE
+    if black && s.black_from is .None { s.black_from = .Some(index) }
+    if !black && s.black_from is .Some(from_) {
+        s.measured.black.push((from_, index))
+        s.black_from = .None
+    }
+    s.measured.changed.push(if s.last is .Some(last) { changed_share(last, cells) } else { 0.0 })
+    let same = s.anchor is .Some(anchor) && picture_difference(anchor, cells) <= FREEZE_DIFFERENCE
+    if !same {
+        s.end_still(index)
+        s.anchor = .Some(cells.clone())
+        s.still_from = index
+    }
+    s.last = .Some(cells)
+    s.measured.frames = index + 1
+}
+
+priv fn Watch.end_still(mut s: Watch, end: u64) {
+    let (from_, fps) = (s.still_from, s.measured.fps)
+    if s.anchor is .None || end - from_ < FREEZE_MIN_FRAMES { return }
+    if nz.engine.export.frame_time_us(end, fps) - nz.engine.export.frame_time_us(from_, fps) >= FREEZE_MIN_US { s.measured.frozen.push((from_, end)) }
+}
+
+/// Interleaved stereo sound starting at sample `pos` of the file, each call continuing the one before.
+fn Watch.sound(mut s: Watch, pos: i64, mix: [f32]) {
+    let heard = std.num.clamp(s.total_samples - pos, 0, (mix.len() / 2).to_i64()).to_u64()
+    for i in 0..heard {
+        let (l, r) = (mix[i * 2].to_f64(), mix[i * 2 + 1].to_f64())
+        s.energy += l * l + r * r
+        s.count += 1
+        if s.count == BLOCK { s.end_block() }
+    }
+}
+
+priv fn Watch.end_block(mut s: Watch) {
+    let end = s.block_start + s.count.to_i64()
+    let silent = s.energy / (s.count * 2).to_f64() <= SILENCE
+    if silent && s.silent_from is .None { s.silent_from = .Some(s.block_start) }
+    if !silent && s.silent_from is .Some(from_) { s.end_silence(from_, s.block_start) }
+    s.block_start = end
+    s.energy = 0.0
+    s.count = 0
+}
+
+priv fn Watch.end_silence(mut s: Watch, from_: i64, to: i64) {
+    if to - from_ >= nz.engine.audio.us_to_samples(SILENCE_MIN_US) { s.measured.silent.push((from_, to)) }
+    s.silent_from = .None
+}
+
+fn Watch.finish(move watch: Watch) -> Measured {
+    let s = watch
+    if s.count > 0 { s.end_block() }
+    if s.silent_from is .Some(from_) { s.end_silence(from_, s.block_start) }
+    let frames = s.measured.frames
+    if s.black_from is .Some(from_) { s.measured.black.push((from_, frames)) }
+    s.end_still(frames)
+    s.measured
+}

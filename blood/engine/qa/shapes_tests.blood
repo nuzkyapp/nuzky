@@ -1,0 +1,26 @@
+/// The export draws shapes as the preview does.
+namespace nz.engine.qa.shapes
+
+priv fn add(mut p: nz.model.Project, shape: str) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = nz.engine.qa.edit(mut p, "{\"type\": \"addShape\", \"startUs\": 0, \"durationUs\": 400000, $shape}")?
+}
+
+test "the export draws shapes as the preview does" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-shapes-export")?
+        defer dir.close_quiet()
+        let p = nz.model.Project.new("Shapes")
+        p.canvas = nz.model.Canvas { width: 640, height: 360, fps: 25, background: "#ffffff", background_blur: 0.0, quality_chosen: false }
+        add(mut p, r##""kind": "ellipse", "style": {"width": 600, "height": 120, "strokeColor": "#0a84ff", "strokeWidth": 4, "radius": 0}, "transform": {"x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1}"##)?
+        add(mut p, r##""kind": "roundedRectangle", "style": {"width": 200, "height": 120, "fill": "#30d158", "strokeColor": "#000000", "strokeWidth": 6, "radius": 0.3}, "transform": {"x": -0.25, "y": -0.25, "scale": 1, "rotation": 0, "opacity": 1}"##)?
+        add(mut p, r##""kind": "arrow", "style": {"width": 200, "height": 0, "strokeColor": "#ff453a", "strokeWidth": 8, "radius": 0}, "transform": {"x": 0.25, "y": 0.3, "scale": 1, "rotation": 0, "opacity": 1}"##)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        let shown = nz.engine.qa.drawn(mut r, p, 200_000)?
+
+        let out = dir.join("export.mp4")?
+        let _ = nz.engine.qa.exported(p, dir.join("cache")?, out, .{ crf: 4, ..nz.engine.qa.quick() })?
+        let error = nz.engine.qa.mae(nz.engine.qa.nth(nz.engine.qa.raw(out, []), 5, shown.len()), shown)
+        std.test.assert_msg(error < 4.0, "the export differs from the preview: MAE $error")
+    }
+}

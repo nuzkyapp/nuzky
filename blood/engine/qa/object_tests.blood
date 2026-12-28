@@ -1,6 +1,6 @@
 /// Objects cut out of clips, with outlines written as following an object writes them, a white square moving fast over grey
 /// being the object: every frame of a phone's sideways video gets its own, both ways in time from the mark and however the
-/// clip plays, and what is taken out shows what is behind. The Rust test also exports the clip.
+/// clip plays, and what is taken out shows what is behind.
 namespace nz.engine.qa.object
 
 priv const SIDE: u32 = 256
@@ -50,7 +50,7 @@ priv fn wrong(mut r: nz.engine.render.Renderer, p: nz.model.Project, recorded: n
 }
 
 @timeout(ms: 120000)
-test "an object is cut out of every frame both ways in time from its mark" {
+test "an object is cut out of every frame alike in the preview and the export" {
     provide { nz.engine.qa.Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-object")?
         defer dir.close_quiet()
@@ -72,6 +72,8 @@ test "an object is cut out of every frame both ways in time from its mark" {
         r.use_mattes(cache, .Original)
         std.test.assert_msg(wrong(mut r, project, recorded, 0, WHITE, GREY)? == 0, "the clip shows as recorded until its object is followed")
         assert (try nz.engine.matte.check(cache, project)) is .Err(e) && e.message.starts_with("OBJECT_MISSING")
+        let out = dir.join("out.mp4")?
+        assert nz.engine.qa.export_refusal(project, cache, out, .{}).starts_with("OBJECT_MISSING") && !std.sys.Fs.exists(out)?
         follow(cache, project)?
         assert nz.engine.object.report(cache, project, project.tracks[0].clips[0]) == .Some(.{ unsure: [], gone: [] })
         project.tracks[0].clips[0].edit_media { mut m => m.cutout = cutouts[1].clone() }
@@ -97,6 +99,12 @@ test "an object is cut out of every frame both ways in time from its mark" {
         let looks: Vec<i64> = [i * 166_667 for i in 0..29i64]
         project.tracks[0].clips[0].edit_media { mut m => m.cutout = cutouts[0].clone() }
         for t in looks { std.test.assert_msg(wrong(mut r, project, recorded, t, WHITE, GREEN)? == 0, "kept at $t") }
+        let _ = nz.engine.qa.exported(project, cache, out, .{})?
+        let written = nz.engine.qa.raw(out, [])
+        for i in [0u64, 40, 80, 82, 120] {
+            let x0 = start_of(nz.engine.qa.drawn(mut r, recorded, i.to_i64() * 33_334)?)
+            std.test.assert_msg(nz.engine.qa.square.miscoloured(nz.engine.qa.nth(written, i, 360 * 640 * 4), x0, 360, WHITE, GREEN) == 0, "exported frame $i")
+        }
         // Taken out instead, the same outlines leave the rest of the picture, and nothing behind it shows the canvas.
         project.canvas.background = "#00ff00"
         project.tracks[0].clips[0].edit_media { mut m =>

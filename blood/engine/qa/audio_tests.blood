@@ -124,9 +124,8 @@ priv fn iphone(dir: std.r#test.TempDir, name: str, with_stereo: bool) -> str nee
     path
 }
 
-/// The exported half of the Rust test needs the exporter.
-test "iphone spatial audio is passed over for the stereo track beside it" {
-    provide { std.sys.Host, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+test "iphone spatial audio plays the stereo track beside it" {
+    provide { Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-spatial-audio")?
         defer dir.close_quiet()
         let both = iphone(dir, "stereo-and-spatial", true)?
@@ -138,10 +137,17 @@ test "iphone spatial audio is passed over for the stereo track beside it" {
         let error = largest_error(samples, reference)
         assert (samples.len().to_i64() - reference.len().to_i64()).abs() <= 2048
         std.test.assert_msg(error < 0.001, "the cache differs from FFmpeg's decoding of the stereo track by $error")
+        let out = dir.join("stereo-and-spatial.mp4")?
+        let _ = exported(project(both, 2_000_000)?, dir.join("cache")?, out, .{})?
+        let heard = sound(out, [], 2)
+        std.test.assert_msg((onset(heard) - onset(reference)).abs() <= 48.0, "the exported sound is out of step with the picture")
+        std.test.assert_msg((tone_db(heard, 440.0, 1.0, 0.5) + 12.0).abs() < 0.5 && tone_db(heard, 880.0, 1.0, 0.5) < -60.0, "the export does not play the stereo track")
+
         let only = iphone(dir, "spatial-only", false)?
         std.test.assert_msg(!nz.engine.media.probe(only, "spatial-only-qa")?.has_audio, "a video whose only sound cannot play opens without sound")
         assert (nz.engine.media.unplayable_sound(only)? ?? "").contains("Apple spatial audio")
         let refused = try { let _ = nz.engine.media.extract_pcm(only, dir.join("only.f32")?, dir.join("only.peaks")?, { _p => () })?; "" } catch { nz.engine.Error { message, .. } => message, _ => ? }
         std.test.assert_msg(refused.contains("Apple spatial audio"), refused)
+        let _ = exported(project(only, 2_000_000)?, dir.join("cache")?, dir.join("spatial-only.mp4")?, .{})?
     }
 }

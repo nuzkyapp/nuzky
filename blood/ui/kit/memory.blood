@@ -10,6 +10,8 @@ pub enum Act<M> {
 
 pub enum Own {
     Nothing
+    /// The message beside it comes from a wait that ended.
+    Later
     /// Keys were used last, so what takes the focus shows it.
     Keyed
     /// The first line a text area shows.
@@ -140,6 +142,8 @@ pub struct Frame<M> {
     toasts: Option<ui.Id> = .None
     moving: bool = false
     scrollers: Vec<ui.Id> = []
+    sticks: Vec<ui.Id> = []
+    captures: bool = false
     named: Vec<(str, ui.Id)> = []
     held: Vec<(ui.Id, ui.Id)> = []
     faces: Vec<str> = []
@@ -167,6 +171,7 @@ pub struct Memory {
     plays: Map<u64, u64> = Map.new()
     anchors: Map<str, ui.Id> = Map.new()
     reaches: Map<u64, Reach> = Map.new()
+    gutters: Set<u64> = Set.new()
     tops: Map<u64, u64> = Map.new()
     faces: Map<str, u8> = Map.new()
     still: bool = false
@@ -174,6 +179,8 @@ pub struct Memory {
     drag_from: Option<f32> = .None
     drag_was: Option<f32> = .None
     typing: bool = false
+    /// The window's keys are taken by `Ui.only_keys`, so nothing else hears one.
+    captured: bool = false
     on_stop: bool = false
 }
 

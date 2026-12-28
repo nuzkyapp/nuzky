@@ -15,6 +15,9 @@ pub struct Hit<M> {
     pub keys: Vec<Key<M>> = []
     /// What the second click of a double click does, after the first did what a click does.
     pub twice: Option<M> = .None
+    /// What the wheel over it says, for a control with `twice` or a `hold` that lies on something the wheel moves: the wheel
+    /// reaches only the first of those under the pointer.
+    pub wheel: Option<fn(move Touch) -> M> = .None
     /// The controls that are one stop for Tab, and whether this one is where Tab lands.
     pub group: ui.Id = ui.Id.none()
     pub home: bool = false
@@ -25,6 +28,8 @@ pub struct Hit<M> {
     pub skip: bool = false
     /// Tab passes it by, as the same is reached in another way.
     pub pass: bool = false
+    /// A right click on it opens a menu, as `Ui.context` after it tells: for what takes a double click as well.
+    pub menu: bool = false
     /// It works while the controls around it rest, as it changes nothing in the project; those in it rest.
     pub free: bool = false
     /// What the keyboard coming to it sends, what the pointer coming to it sends, and what is sent once either left.
@@ -70,7 +75,7 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
 }
 
 fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
-    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, pass, free: _, twice, focused, pointed, left, ring, ring_radius, bare, size, axis: _ } = move how
+    let Hit { role, off, on, value, tip, space, keys, group, home, cell, skip, pass, menu, free: _, twice, wheel, focused, pointed, left, ring, ring_radius, bare, size, axis: _ } = move how
     let outside = u.place()
     let exact: Option<(f32, f32)> = if size is .Some(_) { size } else if s.focused || lay.shine.a > 0.0 {
         if u.rect_of(u.child_id(key)) is .Some(r) { .Some((r.w, r.h)) } else { .None }
@@ -97,20 +102,28 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     else if on is .Some(is_on) { u.v.describe(if is_on { ui.CHECKED } else { 0u8 }, value) }
     else if value != "" { u.v.describe(0u8, value) }
     if !dead {
-        if space { u.v.on_key(.Space, ui.Mods {}, act.clone()) }
+        let hears = !u.mem.captured
+        if space && hears { u.v.on_key(.Space, ui.Mods {}, act.clone()) }
         for k in move keys {
+            if !hears { break }
             let Key { key: pressed, shift, act: does } = move k
             u.v.on_key(pressed, ui.Mods { shift }, move does)
         }
-        if cell is .Some(c) && c.of > 0 {
+        if cell is .Some(c) && c.of > 0 && hears {
             let end = c.of - 1
             for (key, to) in [(ui.KeyIn.Left, if c.at > 0 { c.at - 1 } else { 0u64 }), (.Right, std.num.min<u64>(c.at + 1, end)), (.Up, if c.at >= c.per_row { c.at - c.per_row } else { 0u64 }), (.Down, std.num.min<u64>(c.at + c.per_row, end)), (.Home, 0u64), (.End, end)] {
                 u.v.on_key(key, ui.Mods {}, .Own { own: .Cell { grid: group, to } })
             }
         }
-        if twice is .Some(m) {
+        if twice is .Some(_) || menu {
+            let id = s.hit
             u.v.on_input { move e => match e.kind {
-                .Down { button, clicks, .. } => if button == .Left && clicks == 2 { ui.Reply<Act<M>>.Send(.Say { msg: m.clone() }) } else { .Pass }
+                .Down { button, clicks, .. } => {
+                    if button == .Right && menu { return ui.Reply<Act<M>>.Send(.Own { own: .OpenMenu { menu: OpenMenu { anchor: id, x: e.rect.x + e.x, y: e.rect.y + e.y } } }) }
+                    if button == .Left && clicks == 2 { if twice is .Some(m) { return .Send(.Say { msg: m.clone() }) } }
+                    .Pass
+                }
+                .Wheel { dx, dy, precise } => if wheel is .Some(say) { .Send(.Say { msg: say(touch_of(e, .Wheel { dx, dy, precise })) }) } else { .Pass }
                 _ => .Pass
             } }
         }
@@ -154,9 +167,11 @@ fn Ui.shut_control<M: std.Storable + std.Clone>(mut u: Ui<M>, move g: ui.Group, 
 pub fn Ui.press<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, body: |mut Ui<M>| -> ()) {
     let how_now = u.under_lock(move how)
     let s = u.stand(key, how_now.off is .Some(_))
+    u.dim_as(lay.dim)
     let (g, inner) = u.open_control(key, name, Lay { dim: 1.0, ..lay }, s, move how_now, .Say { msg: move msg })
     if u.goes_in() { body(mut u) }
     u.shut_control(move g, move inner)
+    u.undim(lay.dim < 1.0)
 }
 
 /// A drag of `Ui.grab`: `x` and `y` in the window, `dx` and `dy` since it began, `box` where the control stood then.
@@ -195,7 +210,7 @@ pub fn Ui.key_catcher<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
             .Text { text } => typed_key(text, e.mods)
             _ => .None
         }
-        let means: Option<M> = if p is .Some(press) { heard(press) } else { .None }
+        let means: Option<M> = if p is .Some(press) && !u.mem.captured { heard(press) } else { .None }
         match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Both { own: .Keyed, msg: move m }), .None => .Pass }
     }
     let inner = u.open_inside(lay, s, axis, ground)
@@ -274,6 +289,16 @@ fn Ui.dimmed<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {
     let p = u.places[ix]
     u.dims.truncate(p.dims)
     u.dims.push(Dim { ground: p.ground, a: 0.4 })
+    u.places[ix].dims = p.dims + 1
+}
+
+/// Fades what is drawn next as one, until `undim`.
+fn Ui.dim_as<M: std.Storable + std.Clone>(mut u: Ui<M>, a: f32) {
+    if a >= 1.0 { return }
+    let ix = u.places.len() - 1
+    let p = u.places[ix]
+    u.dims.truncate(p.dims)
+    u.dims.push(Dim { ground: p.ground, a })
     u.places[ix].dims = p.dims + 1
 }
 

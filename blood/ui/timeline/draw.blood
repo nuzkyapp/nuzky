@@ -57,7 +57,13 @@ priv fn lanes(e: nz.ui.Editor, p: nz.model.Project, sw: f32, sh: f32, mut u: nz.
         if e.project() is .Some(open) { if u.has_menu(CLIP_MENU) { if s.menu is .Some(id) { clip_menu(e, open, id, mut u) } } }
         let _ = cover
     }
-    u.on_wheel { t => if t.kind is .Wheel { dx, dy, .. } { nz.ui.kit.Took<nz.ui.Msg>.Say(me(.Wheel { dx: dx.to_f64(), dy: dy.to_f64(), x: t.x - 1.0, zooms: t.zooms, shift: t.shift })) } else { .No } }
+    u.on_wheel { t => nz.ui.kit.Took<nz.ui.Msg>.Say(pane_wheel(t)) }
+}
+
+/// The wheel over anything that lies on the lanes.
+fn pane_wheel(move t: nz.ui.kit.Touch) -> nz.ui.Msg {
+    let (dx, dy) = if t.kind is .Wheel { dx, dy, .. } { (dx, dy) } else { (0.0f32, 0.0f32) }
+    me(.Wheel { dx: dx.to_f64(), dy: dy.to_f64(), x: t.left + t.x, zooms: t.zooms, shift: t.shift })
 }
 
 /// The one area that takes the pointer over the ruler and the lanes. The pointer moving over it asks for a new drawing only
@@ -80,7 +86,7 @@ priv fn surface(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.ki
                     if s.over && found == s.hover && near == s.near { .No } else { .Say(me(.Point { x, y })) }
                 }
             }
-            .Wheel { .. } => .No
+            .Wheel { .. } => .Say(pane_wheel(t))
         }
     })
 }
@@ -274,10 +280,10 @@ priv fn slot_mark(p: nz.model.Project, l: Places, d: Drag, slot: i64, h: f32, mu
 }
 
 /// Over the empty lane above the main track: where a video or picture that is dragged goes over the video.
-priv fn overlay_lane(e: nz.ui.Editor, p: nz.model.Project, l: Places, media: Option<Media>, landing: Option<Landing>, y: f32, h: f32, view: f32, empty: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+priv fn overlay_lane(e: nz.ui.Editor, p: nz.model.Project, l: Places, media: Option<Dragged>, landing: Option<Landing>, y: f32, h: f32, view: f32, empty: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view State = e.screens.timeline
     let carried = s.drag is .Some(d) && d.moved && d.mode is .Move && kind_of(p, d.moving.track_id) == .Some(.Video)
-    let sound = media is .Some(m) && m.kind == .Some(.Audio)
+    let sound = media is .Some(m) && m.media is .Some(x) && x.kind is .Audio
     let offered = !empty && (media is .Some(_) && !sound || carried)
     let lit = !held_back(e) && (landing is .Some(at) && at.over && !sound || s.drag is .Some(d) && d.on_lane)
     u.put("overlay-lane", nz.ui.kit.Spot { x: LANE_PAD, y, w: view - LANE_PAD - 4.0, h }, nz.ui.kit.Lay { radius: 6.0, fill: if offered && lit { nz.ui.kit.ACCENT.fade(0.15) } else { nz.ui.kit.CLEAR } }) { mut u =>
@@ -383,6 +389,7 @@ priv fn stops(e: nz.ui.Editor, p: nz.model.Project, l: Places, room: f32, main: 
     let home = tab_stop(e, p)
     let view = l.w - HEADER_COL
     let found: Option<str> = .None
+    let cut: Option<str> = .None
     u.stack("clips", w: .Fill, h: .Fill) { mut u =>
         let group = u.child_group("clips")
         for r in l.rows {
@@ -405,14 +412,14 @@ priv fn stops(e: nz.ui.Editor, p: nz.model.Project, l: Places, room: f32, main: 
                 let says = clip_says(p, t, c, is_missing(e, c))
                 let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(nz.ui.project.has(e.selection, c.id)), group, home: !cover && home == .Some(c.id.clone()), tip: if empty { "${clip_label(p, c)}, ${nz.ui.time.format_duration(c.duration_us)}. Drop a video or picture here" } else { "" } }
                 let id = c.id.clone()
-                u.stop(key, says, nz.ui.kit.Spot { x: from.to_f32(), y: top, w: (to - from).to_f32(), h: tall }, move how, 8.0, me(.ClipPress { id: id.clone() }), { press => if !cover && takes(press) { Option<nz.ui.Msg>.Some(me(.ClipKey { id: id.clone(), press })) } else { .None } })
-                if u.holds_focus(key) { found = .Some(c.id.clone()) }
+                let here = u.stop(key, says, nz.ui.kit.Spot { x: from.to_f32(), y: top, w: (to - from).to_f32(), h: tall }, move how, 8.0, me(.ClipPress { id: id.clone() }), { press => if !cover && takes(press) { Option<nz.ui.Msg>.Some(me(.ClipKey { id: id.clone(), press })) } else { .None } })
+                if here { found = .Some(c.id.clone()) }
                 if !nz.ui.project.has(e.selection, c.id) || !seen { continue }
                 let mid = if t.id == nz.model.edit.MAIN_TRACK { r.h - 7.0 } else { r.h * 0.5 }
                 for k in c.keyframes {
                     let kx = x + key_x(l, w, k.t_us)
                     if kx < 5.0 || kx > view.to_f64() - 5.0 { continue }
-                    u.stop("key-${c.id}-${k.t_us}", "Go to keyframe at ${nz.ui.time.format_duration(k.t_us)}", nz.ui.kit.Spot { x: kx.to_f32() - 5.0, y: y + mid - 5.0, w: 10.0, h: 10.0 }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Keyframe" }, 2.0, .Do(.Seek { t_us: c.start_us + k.t_us }), { _p => Option<nz.ui.Msg>.None })
+                    let _ = u.stop("key-${c.id}-${k.t_us}", "Go to keyframe at ${nz.ui.time.format_duration(k.t_us)}", nz.ui.kit.Spot { x: kx.to_f32() - 5.0, y: y + mid - 5.0, w: 10.0, h: 10.0 }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Keyframe" }, 2.0, .Do(.Seek { t_us: c.start_us + k.t_us }), { _p => Option<nz.ui.Msg>.None })
                 }
             }
             if t.id != nz.model.edit.MAIN_TRACK { continue }
@@ -422,11 +429,12 @@ priv fn stops(e: nz.ui.Editor, p: nz.model.Project, l: Places, room: f32, main: 
                 let x = larger(0.0, smaller(k.x.to_f32() - HEADER_COL - 8.0, view - 16.0))
                 let locked = held_back(e) && c.transition_in is .None
                 let id = c.id.clone()
-                u.stop("cut-${c.id}", says, nz.ui.kit.Spot { x, y: larger(0.0, y + (r.h - 16.0) * 0.5), w: 16.0, h: 16.0 }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(k.on), off: if locked { .Some(nz.ui.kit.AI_EDITING) } else { .None }, tip: if k.quiet { "" } else { tip } }, 5.0, me(.CutPress { id: id.clone() }), { _p => Option<nz.ui.Msg>.None })
-                if u.holds_focus("cut-${c.id}") && s.cut_stop != .Some(c.id.clone()) { u.tell(me(.CutFocus { id })) }
+                let here = u.stop("cut-${c.id}", says, nz.ui.kit.Spot { x, y: larger(0.0, y + (r.h - 16.0) * 0.5), w: 16.0, h: 16.0 }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(k.on), off: if locked { .Some(nz.ui.kit.AI_EDITING) } else { .None }, tip: if k.quiet { "" } else { tip } }, 5.0, me(.CutPress { id: id.clone() }), { _p => Option<nz.ui.Msg>.None })
+                if here { cut = .Some(c.id.clone()) }
             }
         }
     }
+    if cut != s.cut_focused { u.tell(me(.CutFocus { id: cut })) }
     if found != s.focused && (found is .Some(_) || u.knows_focus()) { u.tell(me(.Focused { id: found })) }
 }
 
@@ -448,7 +456,7 @@ priv fn over_lanes(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, s
     if end > 0 && last > end {
         let x = l.at(end)
         if x < view {
-            u.paint(nz.ui.kit.Spot { x, y: l.lanes_top, w: view - x, h: l.h - l.lanes_top }, nz.ui.kit.black(0.3), nz.ui.kit.Mark { glass: true })
+            u.paint(nz.ui.kit.Spot { x, y: l.lanes_top, w: view - x, h: l.h - l.lanes_top }, nz.ui.kit.black(0.3), nz.ui.kit.Mark { glass: true, under: 0.1 })
             let y = l.lanes_top
             while y < l.h { u.paint(nz.ui.kit.Spot { x, y, w: 1.0, h: 3.0 }, nz.ui.kit.MUTED); y += 6.0 }
         }
@@ -473,12 +481,14 @@ priv fn over_lanes(e: nz.ui.Editor, p: nz.model.Project, l: Places, view: f32, s
     if e.playing { u.keep_moving() }
     u.stack("playhead", w: .Fill, h: .Fill) { mut u =>
         let orange = nz.ui.kit.Ink { rgb: 0xff694d }
-        u.paint(nz.ui.kit.Spot { x: h.x - 2.0, y: RULER_H - TICKS_BOTTOM, w: 4.0, h: sh }, nz.ui.kit.black(0.35), nz.ui.kit.Mark { radius: 1.0, glass: true })
+        u.paint(nz.ui.kit.Spot { x: h.x - 2.0, y: RULER_H - TICKS_BOTTOM, w: 4.0, h: sh }, nz.ui.kit.black(0.35), nz.ui.kit.Mark { radius: 1.0, glass: true, under: 0.15 })
         u.paint(nz.ui.kit.Spot { x: h.x - 1.0, y: RULER_H - TICKS_BOTTOM, w: 2.0, h: sh }, nz.ui.kit.PLAYHEAD)
         u.paint(nz.ui.kit.Spot { x: h.left, y: 3.0, w: h.w, h: 20.0 }, orange, nz.ui.kit.Mark { radius: 5.0 })
         u.stack("point", w: .Fill, h: .Fill) { mut u =>
             let c = h.left + h.w * 0.5
-            u.triangles([(c - 7.0, 22.0, c + 7.0, 22.0, c + 7.0, 26.0), (c - 7.0, 22.0, c + 7.0, 26.0, c - 7.0, 26.0), (c - 7.0, 26.0, c + 7.0, 26.0, c + 5.0, 29.0), (c - 7.0, 26.0, c + 5.0, 29.0, c - 5.0, 29.0), (c - 5.0, 29.0, c + 5.0, 29.0, c, 34.0)], orange)
+            u.paint(nz.ui.kit.Spot { x: c - 7.0, y: 22.0, w: 14.0, h: 4.5 }, orange)
+            u.paint(nz.ui.kit.Spot { x: c - 6.5, y: 26.0, w: 13.0, h: 1.5 }, orange)
+            u.triangles([(c - 6.7, 27.0, c + 6.7, 27.0, c, 34.0)], orange)
         }
         u.stack("time", w: .Fill, h: .Fill) { mut u => u.write(nz.ui.kit.Spot { x: h.left, y: 6.0, w: h.w, h: 15.0 }, text, HEAD_TYPE) }
         let _ = u.see(nz.ui.kit.Seen { id: u.child_id("playhead-time"), key: "playhead-time", role: .Text, name: text, value: "${head_time(e, p)}" })
@@ -527,6 +537,7 @@ priv fn bar(e: nz.ui.Editor, l: Places, across: bool, at: nz.ui.kit.Spot, mut u:
                 .Down { .. } => nz.ui.kit.Took<nz.ui.Msg>.Say(me(.BarTo { across, start: true, at: if across { t.left + t.x } else { t.top + t.y } }))
                 .Move => if held { .Say(me(.BarTo { across, start: false, at: if across { t.left + t.x } else { t.top + t.y } })) } else { .No }
                 .Up | .Cancel => .Say(me(.BarDone))
+                .Wheel { .. } => .Say(pane_wheel(t))
                 _ => .No
             } })
         }

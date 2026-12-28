@@ -33,20 +33,21 @@ priv fn fits(row: f32, run: Option<(f32, f32)>, several: bool, cover: bool) -> F
 }
 
 /// A button of the capsule: an icon, with its name beside it where there is room. `off`: it says why in `name`.
-priv fn tool(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, icon: nz.ui.kit.Icon, label: str, off: bool, on: bool, toggles: bool, w: f32, move msg: nz.ui.Msg) {
+priv fn tool(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, icon: nz.ui.kit.Icon, label: str, words: bool, off: bool, on: bool, toggles: bool, w: f32, move msg: nz.ui.Msg) {
     let locked = u.locked_by() is .Some(_)
     let rest = off || locked
     let over = u.v.hover_within(u.child_id(key))
     let named = label != ""
+    let wide_one = named && words
     let look = nz.ui.kit.Type { size: 13.0, weight: .Medium, ink: if over && !rest { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.9) } }
-    let wide = if named { std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0 + 43.0 } else { w }
+    let wide = if wide_one { std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0 + 43.0 } else { w }
     let fill = if on { nz.ui.kit.ACCENT.fade(0.18) } else if over { nz.ui.kit.white(if rest { 0.2 } else { 0.08 }) } else { nz.ui.kit.CLEAR }
     let ink = if on { nz.ui.kit.ACCENT_LIGHT } else if rest { nz.ui.kit.MUTED } else if over { nz.ui.kit.FG } else if named { nz.ui.kit.FG.fade(0.8) } else { nz.ui.kit.MUTED }
     let how = nz.ui.kit.Hit<nz.ui.Msg> { off: if off { .Some(name.clone()) } else { .None }, tip: name.clone(), on: if toggles { .Some(on) } else { .None } }
     u.dimmed(rest)
     u.press(key, name, nz.ui.kit.Lay { w: .Px(wide), h: .Px(28.0), radius: nz.ui.kit.ROUND, fill, line: if on { nz.ui.kit.ACCENT.fade(0.35) } else { nz.ui.kit.CLEAR }, gap: 7.0, align: .Center, justify: .Center }, move how, move msg) { mut u =>
         u.icon(icon, size: 16.0, ink: ink)
-        if named { u.words(label, look) }
+        if wide_one { u.words(label, look) }
     }
     u.undim(rest)
 }
@@ -60,7 +61,7 @@ priv fn step_button(e: nz.ui.Editor, redo: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
     let word = if redo { "Redo" } else { "Undo" }
     let key = if redo { "redo" } else { "undo" }
     let name = if held_back(e) { "$word is available when the AI is done" } else if !can { "Nothing to ${std.text.lower(word)}" } else { e.keys.with(word, if redo { .Redo } else { .Undo }) }
-    tool(mut u, key, if s.peek is .Some(k) && k.redo == redo { "" } else { name }, if redo { nz.ui.icons.REDO_2 } else { nz.ui.icons.UNDO_2 }, "", !can, false, false, 32.0, me(.Step { redo }))
+    tool(mut u, key, if s.peek is .Some(k) && k.redo == redo { "" } else { name }, if redo { nz.ui.icons.REDO_2 } else { nz.ui.icons.UNDO_2 }, "", false, !can, false, false, 32.0, me(.Step { redo }))
     u.on_rest(s.peek_over == .Some(redo), me(.PeekOver { redo: .Some(redo) }), me(.PeekOver { redo: .None }))
     let focused = u.has_focus(key)
     if focused != (s.peek_focus == .Some(redo)) { u.tell(me(.PeekFocus { redo: if focused { .Some(redo) } else { .None } })) }
@@ -95,26 +96,26 @@ priv fn edit_tools(e: nz.ui.Editor, p: nz.model.Project, f: Fits, mut u: nz.ui.k
             step_button(e, true, mut u)
             if f.edits {
                 divider(mut u)
-                tool(mut u, "split", why_or(e, "Split", split, e.keys.with("Split at playhead", .Split)), nz.ui.icons.SCISSORS, if f.labels { "Split" } else { "" }, split is .Some(_), false, false, 35.0, .Do(.Split))
-                tool(mut u, "trim-left", why_or(e, "Trim left", split, e.keys.with("Trim left of playhead", .DeleteLeft)), nz.ui.icons.PANEL_LEFT_CLOSE, if f.labels { "Trim left" } else { "" }, split is .Some(_), false, false, 35.0, .Do(.DeleteSide { side: .Left }))
-                tool(mut u, "trim-right", why_or(e, "Trim right", split, e.keys.with("Trim right of playhead", .DeleteRight)), nz.ui.icons.PANEL_RIGHT_CLOSE, if f.labels { "Trim right" } else { "" }, split is .Some(_), false, false, 35.0, .Do(.DeleteSide { side: .Right }))
-                tool(mut u, "freeze", why_or(e, "Freeze frame", freeze, e.keys.with("Freeze frame", .Freeze)), nz.ui.icons.SNOWFLAKE, "", freeze is .Some(_), false, false, 35.0, .Do(.Freeze { clip_id: .None }))
+                tool(mut u, "split", why_or(e, "Split", split, e.keys.with("Split at playhead", .Split)), nz.ui.icons.SCISSORS, "Split", f.labels, split is .Some(_), false, false, 35.0, .Do(.Split))
+                tool(mut u, "trim-left", why_or(e, "Trim left", split, e.keys.with("Trim left of playhead", .DeleteLeft)), nz.ui.icons.PANEL_LEFT_CLOSE, "Trim left", f.labels, split is .Some(_), false, false, 35.0, .Do(.DeleteSide { side: .Left }))
+                tool(mut u, "trim-right", why_or(e, "Trim right", split, e.keys.with("Trim right of playhead", .DeleteRight)), nz.ui.icons.PANEL_RIGHT_CLOSE, "Trim right", f.labels, split is .Some(_), false, false, 35.0, .Do(.DeleteSide { side: .Right }))
+                tool(mut u, "freeze", why_or(e, "Freeze frame", freeze, e.keys.with("Freeze frame", .Freeze)), nz.ui.icons.SNOWFLAKE, "", f.labels, freeze is .Some(_), false, false, 35.0, .Do(.Freeze { clip_id: .None }))
                 let nothing = none && e.cut is .None
-                tool(mut u, "delete", why_or(e, "Delete", if nothing { .Some("select a clip first") } else { .None }, e.keys.with(if e.cut is .Some(_) { "Delete transition" } else { "Delete selection" }, .Delete)), nz.ui.icons.TRASH_2, "", nothing, false, false, 35.0, .Do(.Delete))
+                tool(mut u, "delete", why_or(e, "Delete", if nothing { .Some("select a clip first") } else { .None }, e.keys.with(if e.cut is .Some(_) { "Delete transition" } else { "Delete selection" }, .Delete)), nz.ui.icons.TRASH_2, "", f.labels, nothing, false, false, 35.0, .Do(.Delete))
             }
             if f.clip_tools {
                 divider(mut u)
-                tool(mut u, "duplicate", why_or(e, "Duplicate", if none { .Some("select a clip first") } else { .None }, e.keys.with("Duplicate", .Duplicate)), nz.ui.icons.COPY, "", none, false, false, 35.0, .Do(.Duplicate))
+                tool(mut u, "duplicate", why_or(e, "Duplicate", if none { .Some("select a clip first") } else { .None }, e.keys.with("Duplicate", .Duplicate)), nz.ui.icons.COPY, "", f.labels, none, false, false, 35.0, .Do(.Duplicate))
                 let (ids, says) = detach_offer(p, e.selection)
-                tool(mut u, "detach-audio", if locked { "Detach audio: the AI is editing" } else { says }, nz.ui.icons.MUSIC_2, "", ids.is_empty(), false, false, 35.0, .Do(.DetachAudio { clip_ids: ids.clone() }))
+                tool(mut u, "detach-audio", if locked { "Detach audio: the AI is editing" } else { says }, nz.ui.icons.MUSIC_2, "", f.labels, ids.is_empty(), false, false, 35.0, .Do(.DetachAudio { clip_ids: ids.clone() }))
                 let replace = nz.ui.replace_blocker(p, e.selection)
                 let why: Option<str> = if replace is .Some(text) { .Some(std.text.lower(text)) } else { .None }
-                tool(mut u, "replace-media", why_or(e, "Replace media", why, "Replace media…"), nz.ui.icons.ROTATE_CW, "", replace is .Some(_), false, false, 35.0, me(.Replace { clip_id: if none { "" } else { e.selection[0].clone() } }))
+                tool(mut u, "replace-media", why_or(e, "Replace media", why, "Replace media…"), nz.ui.icons.ROTATE_CW, "", f.labels, replace is .Some(_), false, false, 35.0, replacing(p, if none { "" } else { e.selection[0].clone() }, false))
             }
             if f.snap {
                 divider(mut u)
                 let on = e.screens.timeline.snapping
-                tool(mut u, "snap", if on { "Snapping on" } else { "Snapping off" }, nz.ui.icons.MAGNET, if f.labels { "Snap" } else { "" }, false, on, true, 35.0, me(.Snapping))
+                tool(mut u, "snap", if on { "Snapping on" } else { "Snapping off" }, nz.ui.icons.MAGNET, "Snap", f.labels, false, on, true, 35.0, me(.Snapping))
             }
         }
     }

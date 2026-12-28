@@ -42,7 +42,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let at = e.screens.tiles.at_us
     let target: Option<view nz.model.Clip> = if nz.ui.effect_target(s.project, e.selection, at) is .Some(id) { s.project.clip(id) } else { .None }
     let .Some(clip) = target else {
-        u.empty("no-clips", nz.ui.icons.APERTURE, "No clips yet", "Put a video or photo on the main track to try effects on it.", nz.ui.kit.EmptySpec {}) { mut u => () }
+        u.empty("no-clips", nz.ui.icons.APERTURE, "No clips yet", "Put a video or photo on the main track to try effects on it.", nz.ui.kit.EmptySpec {}) { mut _u => () }
         return
     }
     let moment = e.screens.panel_effects.moment
@@ -54,8 +54,9 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             }
             if !moment { on_clip(mut u, s, clip, room - 28.0) }
         }
-        let (cols, w) = nz.ui.kit.columns(room - 28.0, nz.ui.tiles.least(e), 8.0)
-        u.scroll(if moment { "hits" } else { "looks" }, nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 16.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, top: 6.0, bottom: 14.0 } }, true) { mut u =>
+        let gutter = u.gutter(if moment { "hits" } else { "looks" })
+        let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, nz.ui.tiles.least(e), 8.0)
+        u.scroll(if moment { "hits" } else { "looks" }, nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 16.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0 + gutter, top: 6.0, bottom: 14.0 } }, true) { mut u =>
             if moment { hits(e, mut u, s, at, cols, w); return }
             grid(e, mut u, "built-in", nz.ui.effects.for_clips(e.screens.plugins.built_in), clip, at, cols, w)
             let more = nz.ui.plugins.looks(e, .Effect)

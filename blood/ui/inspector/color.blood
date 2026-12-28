@@ -124,7 +124,7 @@ pub fn follow(mut e: nz.ui.Editor, c: nz.model.Clip) {
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     let key = match m { .Strength { clip_id, .. } => "$clip_id:lut:strength", .Adjust { clip_id, key, .. } => key_of(clip_id, key), _ => "" }
     if m is .Strength { v, .. } { e.drag_to(key, v) }
-    if m is .Adjust { v, .. } { e.drag_to(key, v) }
+    if m is .Adjust { clip_id, key: what, v } { nz.ui.inspector.peek.begin(mut e, clip_id, "adjust-${label_of(what).0}"); e.drag_to(key, v) }
     e.edit_from(me(move m), nz.ui.Edit { coalesce: key })
 }
 
