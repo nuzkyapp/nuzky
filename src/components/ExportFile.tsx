@@ -157,7 +157,7 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
   );
 }
 
-export const isTaken = (file: ExportFile) => !!file.existing && !!file.path;
+const isTaken = (file: ExportFile) => !!file.existing && !!file.path;
 
 export function TakenNotice({ file }: { file: ExportFile }) {
   const at = file.existing;

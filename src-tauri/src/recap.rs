@@ -66,6 +66,7 @@ pub async fn start_recap(
     let spawned = std::thread::Builder::new().name("recap".into()).spawn(move || {
         let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut rep = Reporter::new(&worker, &job_id, "export", format!("Exporting {name}"));
+        let credits = nuzky_core::export::credits_file(&recap.after, &out);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             nuzky_core::recap::render(
                 recap,
@@ -80,6 +81,7 @@ pub async fn start_recap(
         .unwrap_or_else(|p| Err(crashed(&p)));
         let result = result.map(|note| {
             rep.note(note);
+            rep.wrote([out.clone()].into_iter().chain(credits).collect());
             Some(out.to_string_lossy().into_owned())
         });
         rep.finish(result, cancel.load(Ordering::Relaxed));
