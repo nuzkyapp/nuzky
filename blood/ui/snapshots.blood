@@ -44,9 +44,9 @@ pub fn taken(move a: nz.app.api.Answer) -> (Option<nz.session.Snapshot>, nz.app.
     }
 }
 
-/// Which snapshot of the backend it is: the answer to a change of the open project, or that of a project just opened, made
-/// or restored; without the selection when the clips are others.
-@derive(Copy, Eq, Show) pub enum Kind { Kept, Fresh, Opened }
+/// Which snapshot of the backend it is: the answer to a change of the open project, or that of a project just opened or made,
+/// where nothing is selected yet.
+@derive(Copy, Eq, Show) pub enum Kind { Kept, Opened }
 
 /// Whether a job stops when `p` opens instead of the project it works for, as the backend decides. Exports, downloads and
 /// learning the style go on.
