@@ -125,7 +125,7 @@ static const struct {
   {"espeak-ng/lang/gmw/en-US", espeak_lang_en_us, sizeof espeak_lang_en_us},
 };
 
-/// The length of the file of assets/voices, or of eSpeak NG's data below `espeak-ng/`, called `name`, which is copied to `out` when it fits; -1 for another name.
+/// The length of the file of assets/voices called `name`, which is copied to `out` when it fits; -1 for another name.
 int64_t nz_vision_file(const char *name, uint8_t *out, size_t room) {
   for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
     if (strcmp(files[i].name, name)) continue;
