@@ -295,6 +295,7 @@ int64_t nz_ff_get_int(void *object, const char *name) {
   return value;
 }
 int32_t nz_ff_scaler_init(SwsContext *s) { return sws_init_context(s, NULL, NULL); }
+int32_t nz_ff_scaler_threads(const SwsContext *s) { return s->threads; }
 void nz_ff_scaler_spaces(SwsContext *s, int32_t from, int32_t from_full, int32_t to, int32_t to_full) {
   int *inverse, *table, from_range, to_range, brightness, contrast, saturation;
   if (sws_getColorspaceDetails(s, &inverse, &from_range, &table, &to_range, &brightness, &contrast, &saturation) < 0) return;

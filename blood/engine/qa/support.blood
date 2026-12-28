@@ -153,7 +153,7 @@ fn project(path: str, duration: i64) -> nz.model.Project needs { nz.engine.media
 bundle Drawing = { nz.engine.render.Rendering, nz.model.edit.Ids, nz.model.edit.Drawing, Tools }
 
 /// What a test that draws provides, beside `nz.model.edit.Ids.Counting` for one that edits.
-bundle Painting = { nz.engine.render.Live, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null, nz.graphics.Draws }
+bundle Painting = { nz.engine.render.Live, nz.engine.stems.Separator.Missing, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null, nz.graphics.Draws }
 
 /// Applies an edit written as JSON and answers the clips it selects.
 fn edit(mut p: nz.model.Project, command: str) -> Vec<str> needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
@@ -165,6 +165,31 @@ fn edit(mut p: nz.model.Project, command: str) -> Vec<str> needs { nz.model.edit
 fn update(mut p: nz.model.Project, clip_id: str, change: str) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
     let _ = edit(mut p, "{\"type\": \"updateClip\", \"clipId\": \"$clip_id\", $change}")?
 }
+
+/// Small and quick to make, over a file that may be there.
+fn quick() -> nz.engine.export.ExportOptions { .{ preset: "ultrafast", replace_existing: true } }
+
+/// Exports the project and answers what was measured.
+fn exported(p: nz.model.Project, cache: str, out: str, options: nz.engine.export.ExportOptions) -> nz.engine.check.Measured needs { nz.engine.export.Exporting } fails { nz.engine.Error } {
+    nz.engine.export.export(p, cache, out, options, std.sync.Atomic.new(false), { _ => {} })?
+}
+
+/// Why the project cannot be exported so.
+fn export_refusal(p: nz.model.Project, cache: str, out: str, options: nz.engine.export.ExportOptions) -> str needs { nz.engine.export.Exporting } {
+    if (try exported(p, cache, out, options)) is .Err(e) { e.full() } else { "" }
+}
+
+/// The stream of a kind, `video` or `audio`, in what `info` tells.
+fn stream(info: nz.serde.Value, kind: str) -> nz.serde.Value {
+    for one in list_at(info, ["streams"]) { if text_at(one, ["codec_type"]) == kind { return one.clone() } }
+    .Null
+}
+
+/// The files of a folder that an export left unfinished.
+fn parts_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { [e.name.clone() for e in std.sys.Fs.list(dir)? if e.name.starts_with(".nuzky-part")] }
+
+/// An audio track of these clips.
+fn audio_track(id: str, move clips: Vec<nz.model.Clip>) -> nz.model.Track { nz.model.Track { id: id.clone(), kind: .Audio, clips, translation: .None } }
 
 /// The frame at `t_us` as a saved one is drawn, at the size of the canvas.
 fn drawn(mut r: nz.engine.render.Renderer, p: nz.model.Project, t_us: i64) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
