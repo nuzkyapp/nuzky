@@ -358,11 +358,9 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let tall = if card is .Some(c) { c.h } else { 150.0 }
     let (x, y) = place(light, t.side, CARD_W, tall, video, window)
     let spot = nz.ui.kit.Spot { x: std.f32.round(x), y: std.f32.round(y), w: CARD_W, h: tall }
-    let stops: Vec<nz.ui.kit.Spot> = [spot]
-    if light is .Some(l) { stops.push(l) }
     u.shortcut("Esc", if e.play.full { nz.ui.Msg.Escape } else { me(.End) }, true)
     let lit: Option<nz.ui.kit.Light> = if light is .Some(l) { .Some(nz.ui.kit.Light { at: l, radius: t.radius + PAD }) } else { .None }
-    u.spotlight("tour-light", lit, 0.62, stops)
+    u.spotlight("tour-light", lit, 0.62, spot)
     u.at("tour-at", spot.x, spot.y) { mut u =>
         u.col("tour", nz.ui.kit.Lay { w: .Px(CARD_W), radius: 14.0, pad: nz.ui.kit.pad(0.0, 16.0) }.overlay()) { mut u =>
             u.known_as("tour-card")

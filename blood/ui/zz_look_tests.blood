@@ -2,7 +2,7 @@
 namespace nz.ui.zz_look_tests
 bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None, std.sys.SystemFs }
 
-const DIR: str = "/Users/tomasmach/.cache/nuzky-blood-port/ui-export-check"
+const DIR: str = "/Users/admin/.cache/nuzky-blood-port/ui-export-check"
 const NOW: i64 = 1_798_452_900_000
 
 fn there(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .ExportDestination { .. } { .Some(.Answer(.ExportDestination(.Some(nz.app.api.Destination { bytes: 23_000_000, modified_ms: .Some(1_798_193_700_000) })))) } else { .None } }

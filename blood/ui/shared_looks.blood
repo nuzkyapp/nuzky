@@ -94,7 +94,7 @@ pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.engine.
         u.called(SECTION)
         u.row("shared-title", w: .Fill, h: .Px(24.0), align: .Center) { mut u => u.label("From the gallery", weight: .Semibold, heading: true) }
         body(e, mut u, kind, blocked, clip_id, room)
-        if e.screens.shared_looks.tried is .Some(t) { if t.look.kind == kind { if e.screens.gallery.failed is .Some((id, why)) { if id == t.look.plugin { trouble(mut u, "shared-failed", why, true, me(.Again)) } } } }
+        if e.screens.shared_looks.tried is .Some(t) { if t.look.kind == kind { if e.screens.gallery.failed is .Some((id, why)) { if id == t.look.plugin { trouble(e, mut u, "shared-failed", why, true, me(.Again)) } } } }
     }
 }
 
@@ -103,7 +103,7 @@ priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.engine.pl
         u.unlocked { mut u => u.button("browse-shared", "Browse ${words(kind)}", me(.Browse), w: .Fill, tip: "Reads the list from GitHub") }
         return
     }
-    if e.screens.gallery.error is .Some(why) { trouble(mut u, "shared-error", why, false, nz.ui.gallery.me(.Load { refresh: true })); return }
+    if e.screens.gallery.error is .Some(why) { trouble(e, mut u, "shared-error", why, false, nz.ui.gallery.me(.Load { refresh: true })); return }
     let (cols, w) = nz.ui.kit.columns(room, 112.0, 8.0)
     let tall = std.f32.round(w * 9.0 / 16.0 * 2.0) / 2.0
     if e.screens.gallery.list is .None {
@@ -175,7 +175,7 @@ priv fn moves(e: nz.ui.Editor, l: Look) -> bool {
     false
 }
 
-priv fn trouble(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, install: bool, move again: nz.ui.Msg) {
+priv fn trouble(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, install: bool, move again: nz.ui.Msg) {
     let p = nz.ui.gallery.problem(text, install)
     u.col(key, w: .Fill, gap: 8.0) { mut u =>
         u.row("why", w: .Fill, gap: 6.0) { mut u =>
@@ -183,6 +183,7 @@ priv fn trouble(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, install: bo
             u.lead("${p.title}.", p.detail, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED })
         }
         if p.retry { u.button("shared-again", "Try again", move again, h: 28.0, size: 12.0) }
+        if text.starts_with("GALLERY_NEWER") { nz.ui.updates.update_button(e, mut u, 28.0, 12.0, 12.0) }
     }
 }
 

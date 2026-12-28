@@ -379,6 +379,9 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         editor(mut t)
         t.d.state.screens.agent.draft = "my own words"
         t.say(nz.ui.tour.me(.Begin))
+        t.key("Esc")
+        assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "my own words"
+        t.say(nz.ui.tour.me(.Begin))
         assert t.d.text("tour").contains("1 of 8") && t.d.text("tour").contains("Ask the AI to edit") && t.d.state.screens.agent.draft == nz.ui.demo.REQUEST && t.d.focused() == "ai-field"
         t.d.click("tab-text")?
         t.settle()
@@ -413,7 +416,7 @@ test "tour: the card leads through the scripted edit, one Undo, playing, a word,
         t.key("Tab")
         assert t.d.focused() == "tour-done"
         t.key("Esc")
-        assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "my own words" && !t.d.state.screens.agent.demo
+        assert !t.d.shows("tour") && t.d.state.screens.agent.draft == "" && !t.d.state.screens.agent.demo
     }
 }
 
