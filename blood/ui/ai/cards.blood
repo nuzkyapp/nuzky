@@ -65,6 +65,7 @@ fn run_card(e: nz.ui.Editor, i: u64, r: nz.ui.agent_steps.Run, past: bool, w: f3
     let locked = e.ai_run is .Some(_) || e.comparing is .Some(_)
     let label = if r.undone { "Undone: ${r.label}" } else if r.stopped { "Stopped: ${r.label}" } else { r.label.clone() }
     u.col("run-card-$i", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.white(0.04), line: nz.ui.kit.white(0.04), pad: nz.ui.kit.pad(7.0, 13.0)) { mut u =>
+        u.known_as("run-card")
         u.row("head", w: .Fill, h: .Px(if r.changed && !r.undone && !past { 24.0 } else { 16.25 }), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
             if r.undone { u.icon(nz.ui.icons.UNDO_2, size: 15.0, ink: nz.ui.kit.MUTED) } else if r.stopped { u.icon(nz.ui.icons.CIRCLE_STOP, size: 15.0, ink: nz.ui.kit.MUTED) } else { u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 15.0, ink: nz.ui.kit.OK) }
             u.label(label, weight: .Semibold, fit: .Cut)

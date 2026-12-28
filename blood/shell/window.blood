@@ -83,6 +83,8 @@ fn Loop.run(mut l: Loop, fonts: Fonts) needs { Working, ui.WindowHost, nz.sys.Fo
     }
     s.e.now_ms = wall_ms()
     s.e.zone = zone(s.e.now_ms)
+    s.e.home = nz.sys.Machine.home()
+    s.e.videos = if s.e.home is .Some(h) { .Some(std.path.join(h, "Movies")) } else { .None }
     while true {
         if !stage.turn(mut s, { s, mut sh => declare(s, mut sh) }, { win, s, mut u => nz.ui.draw(win, s.e, mut u) }, { mut s, move m, mut c => update(mut s, move m, mut c) }) { break }
         if !l.after(mut s, mut stage) { break }
@@ -257,6 +259,7 @@ priv fn Loop.ask_to_close(mut l: Loop, said: Vec<nz.ui.FromWindow>, mut s: Shown
             if scale != s.e.pixels { s.e.pixels = scale; stage.runner.invalidate_all() }
             if on && !s.front { nz.app.sync.came_to_front(l.app.state); s.e.zone = zone(s.e.now_ms); s.e.came_to_front(); stage.runner.wake_now() }
             s.front = on
+            s.e.front = on
         }
     }
     !(main && l.app.may_close())

@@ -14,6 +14,7 @@ fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let (at_x, at_y) = (own.x + 1.0, own.y + tabs_h + tools_h)
     if s.w != sw || s.h != sh || s.compact != compact || s.at != (Point { x: at_x, y: at_y }) { u.tell(me(.Sized { x: at_x, y: at_y, w: sw, h: sh, compact })) } else if behind(e) { u.tell(me(.Sync)) }
     u.pane("timeline-pane", w: .Fill, h: .Fill, fill: nz.ui.kit.WELL) { mut u =>
+        u.known_as("timeline-shown")
         if tabs_h > 0.0 {
             tabs(e, own.w, tabs_h, mut u)
             u.shape("", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))

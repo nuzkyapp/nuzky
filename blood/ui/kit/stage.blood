@@ -10,6 +10,8 @@ pub struct Cmds<M> {
     pub keyboard: bool = false
     /// Whether a control or a key sent the message, rather than a wait that ended or the shell.
     pub by_hand: bool = false
+    /// Whether a dialog, a popover or a menu is open over the window.
+    pub covered: bool = false
     /// The tags of the toasts that show.
     pub toasts: Vec<str> = []
 }
@@ -183,6 +185,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
     let asked: Vec<Cmd<M>> = []
     let gesture = g.gesture
     let keyboard = more[0].keyboard
+    let covered = more[0].layers.len() > 0 || minds[0].menu is .Some(_)
     let toasts: Vec<str> = []
     for t in minds[0].toasts { if t.tag != "" { toasts.push(t.tag.clone()) } }
     let on = g.runner.next(mut s,
@@ -208,7 +211,7 @@ pub fn Stage.turn<S: std.Storable, M: std.Storable + std.Clone>(
             let said = take_act(move act, mut more, mut owns, mut c)
             while true {
                 let .Some(msg) = said.pop_front() else { break }
-                let mine = Cmds<M> { gesture, keyboard, by_hand, toasts: toasts.clone() }
+                let mine = Cmds<M> { gesture, keyboard, by_hand, covered, toasts: toasts.clone() }
                 update(mut s, move msg, mut mine)
                 pass_on(move mine, mut said, mut asked, mut c)
             }
@@ -423,6 +426,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         again = true
     }
     keep_layers(frame, mut mind, mut more)
+    mind.covered = mind.menu is .Some(_) || frame.layers.len() > 0
     if more.want_key is .Some(key) {
         let found: Option<ui.Id> = .None
         for (k, id) in frame.keys { if k == key { found = .Some(id) } }
@@ -763,7 +767,7 @@ fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u
         .Leave => g.more[i].unfocus = true
         .Focus { id } => { g.more[i].want_focus = .Some(id); g.more[i].keyboard = true }
         .Cell { grid, to } => { g.more[i].cell = .Some((grid, to)); g.more[i].tries = 0 }
-        .Step { back } => if next_stop(g.frames[i].stops, g.minds[i].focus, back, g.frames[i].layers.len().to_u32()) is .Some(id) {
+        .Step { back } => if next_stop(fenced(mut g, i), g.minds[i].focus, back, g.frames[i].layers.len().to_u32()) is .Some(id) {
             g.more[i].want_focus = .Some(id)
             g.more[i].see = .Some(id)
             g.more[i].keyboard = true
@@ -807,6 +811,20 @@ fn Stage.own<M: std.Storable + std.Clone>(mut g: Stage<M>, move own: Own, now: u
         }
     }
     g.runner.invalidate_all()
+}
+
+/// The stops of Tab: all of them, or in a spotlight those in its places, in the order of the places.
+priv fn fenced<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64) -> Vec<Stop> {
+    let all = g.frames[i].stops.clone()
+    let fence = g.frames[i].fence.clone()
+    if fence.is_empty() || g.frames[i].layers.len() > 0 { return all }
+    let out: Vec<Stop> = []
+    for f in fence { for s in all {
+        let r = g.place_in(if i == 0 { nz.ui.Win.Main } else { .Preview }, s.id)
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+        if r.w > 0.0 && x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h && !out.any({ o => o.id == s.id }) { out.push(s) }
+    } }
+    out
 }
 
 priv fn next_stop(stops: Vec<Stop>, from: ui.Id, back: bool, layer: u32) -> Option<ui.Id> {

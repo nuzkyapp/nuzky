@@ -42,6 +42,7 @@ fn Editor.hear(mut e: Editor, move event: nz.app.api.Event) {
         .ModelQuestion { kind, question } => {
             e.questions.retain { q => q.kind != kind }
             if move question is .Some(q) { e.questions.push(move q) }
+            e.tell(.Questions)
         }
         .SettingsSetAside => e.ask_app(.SettingsSetAside, .Inner(.SetAside))
         .TrashFailed { message } => { e.error(message); e.tell(.Event(.TrashFailed { message })) }

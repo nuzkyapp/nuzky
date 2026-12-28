@@ -17,6 +17,33 @@ pub fn last(e: nz.ui.Editor) -> Option<str> {
     .None
 }
 
+/// The folder an export starts in: `last`, else the one the system keeps videos in, or home on a system without one.
+pub fn start(e: nz.ui.Editor) -> Option<str> { let kept = last(e); if kept is .Some(_) { return kept }; if e.videos is .Some(_) { e.videos.clone() } else { e.home.clone() } }
+
+/// A folder as the export dialog shows it: its name, and its path with the home folder as `~`.
+pub fn label(e: nz.ui.Editor, folder: str) -> (str, str) {
+    let end = folder.len()
+    while end > 0 && (folder.byte(end - 1) == 47u8 || folder.byte(end - 1) == 92u8) { end -= 1 }
+    let path = if end == 0 { folder.clone() } else { "${folder[0..end]}" }
+    let name = file_name(path)
+    if e.home is .Some(h) { if path == h || path.starts_with("$h/") || path.starts_with("$h\\") { path = "~${path[h.len()..path.len()]}" } }
+    (name, path)
+}
+
+/// The folder a file is in; the path itself without one.
+pub fn folder_of(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != 47u8 && path.byte(end - 1) != 92u8 { end -= 1 }
+    if end == 0 { path.clone() } else { "${path[0..end - 1]}" }
+}
+
+/// The file's name without its last extension.
+pub fn stem(path: str) -> str {
+    let file = file_name(path)
+    let dot = file.rfind(".") catch { std.NotFound { .. } => return file }
+    "${file[0..dot]}"
+}
+
 /// Keeps `folder` as where this project and the next export.
 pub fn remember(mut e: nz.ui.Editor, folder: str) {
     let path: str = if e.snap is .Some(s) { s.path.clone() } else { "" }
@@ -41,7 +68,7 @@ pub fn safe_name(name: str, fallback: str) -> str {
 
 /// Asks where to save a file that goes beside the exports, named `file`: the captions alone and the transcript. The answer
 /// comes to `about` as `Answer.PickSavePath`; give it to `picked`.
-pub fn ask(mut e: nz.ui.Editor, file: str, move extensions: Vec<str>, move about: nz.ui.Msg) { e.ask_for(.PickSavePath { title: .None, folder: last(e), name: file.clone(), extensions: move extensions }, move about) }
+pub fn ask(mut e: nz.ui.Editor, file: str, move extensions: Vec<str>, move about: nz.ui.Msg) { e.ask_for(.PickSavePath { title: .None, folder: start(e), name: file.clone(), extensions: move extensions }, move about) }
 
 /// The path chosen, whose folder is remembered; None when the dialog was closed. A Flatpak gets a file outside the folders it
 /// sees in a folder made for that file alone, which takes no other export.

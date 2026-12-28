@@ -12,6 +12,7 @@ pub struct Screens {
     pub assets: nz.ui.assets.State = nz.ui.assets.State {}
     pub beats: nz.ui.beats.State = nz.ui.beats.State {}
     pub broll: nz.ui.broll.State = nz.ui.broll.State {}
+    pub bug_report: nz.ui.bug_report.State = nz.ui.bug_report.State {}
     pub caption_styles: nz.ui.caption_styles.State = nz.ui.caption_styles.State {}
     pub chapter_list: nz.ui.chapter_list.State = nz.ui.chapter_list.State {}
     pub chapters: nz.ui.chapters.State = nz.ui.chapters.State {}
@@ -20,6 +21,7 @@ pub struct Screens {
     pub clicks: nz.ui.clicks.State = nz.ui.clicks.State {}
     pub color_picker: nz.ui.color_picker.State = nz.ui.color_picker.State {}
     pub commands: nz.ui.commands.State = nz.ui.commands.State {}
+    pub compare_enhanced: nz.ui.compare_enhanced.State = nz.ui.compare_enhanced.State {}
     pub countdown: nz.ui.countdown.State = nz.ui.countdown.State {}
     pub cover: nz.ui.cover.State = nz.ui.cover.State {}
     pub cover_frames: nz.ui.cover.frames.State = nz.ui.cover.frames.State {}
@@ -34,12 +36,22 @@ pub struct Screens {
     pub drop: nz.ui.drop.State = nz.ui.drop.State {}
     pub effect_issues: nz.ui.effect_issues.State = nz.ui.effect_issues.State {}
     pub enhance: nz.ui.enhance.State = nz.ui.enhance.State {}
+    pub enhance_question: nz.ui.enhance_question.State = nz.ui.enhance_question.State {}
+    pub export_capsule: nz.ui.export_capsule.State = nz.ui.export_capsule.State {}
+    pub export_cover: nz.ui.export_cover.State = nz.ui.export_cover.State {}
+    pub export_file: nz.ui.export_file.State = nz.ui.export_file.State {}
+    pub export_picture: nz.ui.export_picture.State = nz.ui.export_picture.State {}
+    pub export_popover: nz.ui.export_popover.State = nz.ui.export_popover.State {}
+    pub export_timeline: nz.ui.export_timeline.State = nz.ui.export_timeline.State {}
+    pub exporting: nz.ui.exporting.State = nz.ui.exporting.State {}
     pub faces: nz.ui.faces.State = nz.ui.faces.State {}
     pub follow: nz.ui.follow.State = nz.ui.follow.State {}
     pub freesound: nz.ui.freesound.State = nz.ui.freesound.State {}
     pub gallery: nz.ui.gallery.State = nz.ui.gallery.State {}
+    pub go_back: nz.ui.go_back.State = nz.ui.go_back.State {}
     pub history: nz.ui.history.State = nz.ui.history.State {}
     pub home: nz.ui.home.State = nz.ui.home.State {}
+    pub improve: nz.ui.improve.State = nz.ui.improve.State {}
     pub inspector: nz.ui.inspector.State = nz.ui.inspector.State {}
     pub inspector_animation: nz.ui.inspector.animation.State = nz.ui.inspector.animation.State {}
     pub inspector_audio: nz.ui.inspector.audio.State = nz.ui.inspector.audio.State {}
@@ -69,9 +81,11 @@ pub struct Screens {
     pub inspector_stabilize: nz.ui.inspector.stabilize.State = nz.ui.inspector.stabilize.State {}
     pub inspector_text: nz.ui.inspector.text.State = nz.ui.inspector.text.State {}
     pub inspector_transform: nz.ui.inspector.transform.State = nz.ui.inspector.transform.State {}
+    pub keys_question: nz.ui.keys_question.State = nz.ui.keys_question.State {}
     pub launcher: nz.ui.launcher.State = nz.ui.launcher.State {}
     pub luts: nz.ui.luts.State = nz.ui.luts.State {}
     pub mask_ui: nz.ui.mask_ui.State = nz.ui.mask_ui.State {}
+    pub model_question: nz.ui.model_question.State = nz.ui.model_question.State {}
     pub models: nz.ui.models.State = nz.ui.models.State {}
     pub move_sweep: nz.ui.move_sweep.State = nz.ui.move_sweep.State {}
     pub names: nz.ui.names.State = nz.ui.names.State {}
@@ -129,12 +143,16 @@ pub struct Screens {
     pub timeline: nz.ui.timeline.State = nz.ui.timeline.State {}
     pub timeline_tip: nz.ui.timeline_tip.State = nz.ui.timeline_tip.State {}
     pub top: nz.ui.top.State = nz.ui.top.State {}
+    pub tour: nz.ui.tour.State = nz.ui.tour.State {}
     pub transcript_text: nz.ui.transcript_text.State = nz.ui.transcript_text.State {}
+    pub updates: nz.ui.updates.State = nz.ui.updates.State {}
+    pub version_row: nz.ui.version_row.State = nz.ui.version_row.State {}
     pub versions: nz.ui.versions.State = nz.ui.versions.State {}
     pub vision_models: nz.ui.vision_models.State = nz.ui.vision_models.State {}
     pub voice_picker: nz.ui.voice_picker.State = nz.ui.voice_picker.State {}
     pub voice_question: nz.ui.voice_question.State = nz.ui.voice_question.State {}
     pub voiceover: nz.ui.voiceover.State = nz.ui.voiceover.State {}
+    pub whats_new: nz.ui.whats_new.State = nz.ui.whats_new.State {}
     pub work_capsule: nz.ui.work_capsule.State = nz.ui.work_capsule.State {}
     pub youtube: nz.ui.youtube.State = nz.ui.youtube.State {}
     pub zooms: nz.ui.zooms.State = nz.ui.zooms.State {}
@@ -150,6 +168,7 @@ pub enum Msg {
     Assets(nz.ui.assets.Msg)
     Beats(nz.ui.beats.Msg)
     Broll(nz.ui.broll.Msg)
+    BugReport(nz.ui.bug_report.Msg)
     CaptionStyles(nz.ui.caption_styles.Msg)
     ChapterList(nz.ui.chapter_list.Msg)
     Chapters(nz.ui.chapters.Msg)
@@ -158,6 +177,7 @@ pub enum Msg {
     Clicks(nz.ui.clicks.Msg)
     ColorPicker(nz.ui.color_picker.Msg)
     Commands(nz.ui.commands.Msg)
+    CompareEnhanced(nz.ui.compare_enhanced.Msg)
     Cover(nz.ui.cover.Msg)
     CropUi(nz.ui.crop_ui.Msg)
     Cutting(nz.ui.cutting.Msg)
@@ -167,12 +187,20 @@ pub enum Msg {
     Drop(nz.ui.drop.Msg)
     EffectIssues(nz.ui.effect_issues.Msg)
     Enhance(nz.ui.enhance.Msg)
+    ExportCover(nz.ui.export_cover.Msg)
+    ExportFile(nz.ui.export_file.Msg)
+    ExportPicture(nz.ui.export_picture.Msg)
+    ExportPopover(nz.ui.export_popover.Msg)
+    ExportTimeline(nz.ui.export_timeline.Msg)
+    Exporting(nz.ui.exporting.Msg)
     Faces(nz.ui.faces.Msg)
     Follow(nz.ui.follow.Msg)
     Freesound(nz.ui.freesound.Msg)
     Gallery(nz.ui.gallery.Msg)
+    GoBack(nz.ui.go_back.Msg)
     History(nz.ui.history.Msg)
     Home(nz.ui.home.Msg)
+    Improve(nz.ui.improve.Msg)
     Inspector(nz.ui.inspector.Msg)
     InspectorAnimation(nz.ui.inspector.animation.Msg)
     InspectorAudio(nz.ui.inspector.audio.Msg)
@@ -202,9 +230,11 @@ pub enum Msg {
     InspectorStabilize(nz.ui.inspector.stabilize.Msg)
     InspectorText(nz.ui.inspector.text.Msg)
     InspectorTransform(nz.ui.inspector.transform.Msg)
+    KeysQuestion(nz.ui.keys_question.Msg)
     Launcher(nz.ui.launcher.Msg)
     Luts(nz.ui.luts.Msg)
     MaskUi(nz.ui.mask_ui.Msg)
+    ModelQuestion(nz.ui.model_question.Msg)
     Models(nz.ui.models.Msg)
     MoveSweep(nz.ui.move_sweep.Msg)
     Names(nz.ui.names.Msg)
@@ -252,12 +282,15 @@ pub enum Msg {
     Tiles(nz.ui.tiles.Msg)
     Timeline(nz.ui.timeline.Msg)
     Top(nz.ui.top.Msg)
+    Tour(nz.ui.tour.Msg)
     TranscriptText(nz.ui.transcript_text.Msg)
+    Updates(nz.ui.updates.Msg)
     Versions(nz.ui.versions.Msg)
     VisionModels(nz.ui.vision_models.Msg)
     VoicePicker(nz.ui.voice_picker.Msg)
     VoiceQuestion(nz.ui.voice_question.Msg)
     Voiceover(nz.ui.voiceover.Msg)
+    WhatsNew(nz.ui.whats_new.Msg)
     WorkCapsule(nz.ui.work_capsule.Msg)
     Youtube(nz.ui.youtube.Msg)
     Zooms(nz.ui.zooms.Msg)
@@ -273,6 +306,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Assets(own) => nz.ui.assets.update(mut e, move own)
         .Beats(own) => nz.ui.beats.update(mut e, move own)
         .Broll(own) => nz.ui.broll.update(mut e, move own)
+        .BugReport(own) => nz.ui.bug_report.update(mut e, move own)
         .CaptionStyles(own) => nz.ui.caption_styles.update(mut e, move own)
         .ChapterList(own) => nz.ui.chapter_list.update(mut e, move own)
         .Chapters(own) => nz.ui.chapters.update(mut e, move own)
@@ -281,6 +315,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Clicks(own) => nz.ui.clicks.update(mut e, move own)
         .ColorPicker(own) => nz.ui.color_picker.update(mut e, move own)
         .Commands(own) => nz.ui.commands.update(mut e, move own)
+        .CompareEnhanced(own) => nz.ui.compare_enhanced.update(mut e, move own)
         .Cover(own) => nz.ui.cover.update(mut e, move own)
         .CropUi(own) => nz.ui.crop_ui.update(mut e, move own)
         .Cutting(own) => nz.ui.cutting.update(mut e, move own)
@@ -290,12 +325,19 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Drop(own) => nz.ui.drop.update(mut e, move own)
         .EffectIssues(own) => nz.ui.effect_issues.update(mut e, move own)
         .Enhance(own) => nz.ui.enhance.update(mut e, move own)
+        .ExportCover(own) => nz.ui.export_cover.update(mut e, move own)
+        .ExportFile(own) => nz.ui.export_file.update(mut e, move own)
+        .ExportPopover(own) => nz.ui.export_popover.update(mut e, move own)
+        .ExportTimeline(own) => nz.ui.export_timeline.update(mut e, move own)
+        .Exporting(own) => nz.ui.exporting.update(mut e, move own)
         .Faces(own) => nz.ui.faces.update(mut e, move own)
         .Follow(own) => nz.ui.follow.update(mut e, move own)
         .Freesound(own) => nz.ui.freesound.update(mut e, move own)
         .Gallery(own) => nz.ui.gallery.update(mut e, move own)
+        .GoBack(own) => nz.ui.go_back.update(mut e, move own)
         .History(own) => nz.ui.history.update(mut e, move own)
         .Home(own) => nz.ui.home.update(mut e, move own)
+        .Improve(own) => nz.ui.improve.update(mut e, move own)
         .Inspector(own) => nz.ui.inspector.update(mut e, move own)
         .InspectorAnimation(own) => nz.ui.inspector.animation.update(mut e, move own)
         .InspectorAudio(own) => nz.ui.inspector.audio.update(mut e, move own)
@@ -324,9 +366,11 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .InspectorStabilize(own) => nz.ui.inspector.stabilize.update(mut e, move own)
         .InspectorText(own) => nz.ui.inspector.text.update(mut e, move own)
         .InspectorTransform(own) => nz.ui.inspector.transform.update(mut e, move own)
+        .KeysQuestion(own) => nz.ui.keys_question.update(mut e, move own)
         .Launcher(own) => nz.ui.launcher.update(mut e, move own)
         .Luts(own) => nz.ui.luts.update(mut e, move own)
         .MaskUi(own) => nz.ui.mask_ui.update(mut e, move own)
+        .ModelQuestion(own) => nz.ui.model_question.update(mut e, move own)
         .Models(own) => nz.ui.models.update(mut e, move own)
         .MoveSweep(own) => nz.ui.move_sweep.update(mut e, move own)
         .Names(own) => nz.ui.names.update(mut e, move own)
@@ -374,12 +418,15 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Tiles(own) => nz.ui.tiles.update(mut e, move own)
         .Timeline(own) => nz.ui.timeline.update(mut e, move own)
         .Top(own) => nz.ui.top.update(mut e, move own)
+        .Tour(own) => nz.ui.tour.update(mut e, move own)
         .TranscriptText(own) => nz.ui.transcript_text.update(mut e, move own)
+        .Updates(own) => nz.ui.updates.update(mut e, move own)
         .Versions(own) => nz.ui.versions.update(mut e, move own)
         .VisionModels(own) => nz.ui.vision_models.update(mut e, move own)
         .VoicePicker(own) => nz.ui.voice_picker.update(mut e, move own)
         .VoiceQuestion(own) => nz.ui.voice_question.update(mut e, move own)
         .Voiceover(own) => nz.ui.voiceover.update(mut e, move own)
+        .WhatsNew(own) => nz.ui.whats_new.update(mut e, move own)
         .WorkCapsule(own) => nz.ui.work_capsule.update(mut e, move own)
         .Youtube(own) => nz.ui.youtube.update(mut e, move own)
         .Zooms(own) => nz.ui.zooms.update(mut e, move own)
@@ -395,23 +442,33 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Assets(own) => nz.ui.assets.answered(mut e, move own, move answer)
         .Beats(own) => nz.ui.beats.answered(mut e, move own, move answer)
         .Broll(own) => nz.ui.broll.answered(mut e, move own, move answer)
+        .BugReport(own) => nz.ui.bug_report.answered(mut e, move own, move answer)
         .CaptionStyles(own) => nz.ui.caption_styles.answered(mut e, move own, move answer)
         .Chapters(own) => nz.ui.chapters.answered(mut e, move own, move answer)
         .Chatgpt(own) => nz.ui.chatgpt.answered(mut e, move own, move answer)
         .ChromaKey(own) => nz.ui.chroma_key.answered(mut e, move own, move answer)
         .Clicks(own) => nz.ui.clicks.answered(mut e, move own, move answer)
         .Commands(own) => nz.ui.commands.answered(mut e, move own, move answer)
+        .CompareEnhanced(own) => nz.ui.compare_enhanced.answered(mut e, move own, move answer)
         .Cover(own) => nz.ui.cover.answered(mut e, move own, move answer)
         .Cutting(own) => nz.ui.cutting.answered(mut e, move own, move answer)
         .Demo(own) => nz.ui.demo.answered(mut e, move own, move answer)
         .Drafts(own) => nz.ui.drafts.answered(mut e, move own, move answer)
         .EffectIssues(own) => nz.ui.effect_issues.answered(mut e, move own, move answer)
         .Enhance(own) => nz.ui.enhance.answered(mut e, move own, move answer)
+        .ExportCover(own) => nz.ui.export_cover.answered(mut e, move own, move answer)
+        .ExportFile(own) => nz.ui.export_file.answered(mut e, move own, move answer)
+        .ExportPicture(own) => nz.ui.export_picture.answered(mut e, move own, move answer)
+        .ExportPopover(own) => nz.ui.export_popover.answered(mut e, move own, move answer)
+        .ExportTimeline(own) => nz.ui.export_timeline.answered(mut e, move own, move answer)
+        .Exporting(own) => nz.ui.exporting.answered(mut e, move own, move answer)
         .Faces(own) => nz.ui.faces.answered(mut e, move own, move answer)
         .Follow(own) => nz.ui.follow.answered(mut e, move own, move answer)
         .Freesound(own) => nz.ui.freesound.answered(mut e, move own, move answer)
         .Gallery(own) => nz.ui.gallery.answered(mut e, move own, move answer)
+        .GoBack(own) => nz.ui.go_back.answered(mut e, move own, move answer)
         .History(own) => nz.ui.history.answered(mut e, move own, move answer)
+        .Improve(own) => nz.ui.improve.answered(mut e, move own, move answer)
         .InspectorAudio(own) => nz.ui.inspector.audio.answered(mut e, move own, move answer)
         .InspectorBackground(own) => nz.ui.inspector.background.answered(mut e, move own, move answer)
         .InspectorBeats(own) => nz.ui.inspector.beats.answered(mut e, move own, move answer)
@@ -424,6 +481,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .InspectorStabilize(own) => nz.ui.inspector.stabilize.answered(mut e, move own, move answer)
         .InspectorText(own) => nz.ui.inspector.text.answered(mut e, move own, move answer)
         .Luts(own) => nz.ui.luts.answered(mut e, move own, move answer)
+        .ModelQuestion(own) => nz.ui.model_question.answered(mut e, move own, move answer)
         .Models(own) => nz.ui.models.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
         .Object(own) => nz.ui.object.answered(mut e, move own, move answer)
@@ -455,6 +513,8 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Tiles(own) => nz.ui.tiles.answered(mut e, move own, move answer)
         .Timeline(own) => nz.ui.timeline.answered(mut e, move own, move answer)
         .Top(own) => nz.ui.top.answered(mut e, move own, move answer)
+        .Tour(own) => nz.ui.tour.answered(mut e, move own, move answer)
+        .Updates(own) => nz.ui.updates.answered(mut e, move own, move answer)
         .Versions(own) => nz.ui.versions.answered(mut e, move own, move answer)
         .VisionModels(own) => nz.ui.vision_models.answered(mut e, move own, move answer)
         .Voiceover(own) => nz.ui.voiceover.answered(mut e, move own, move answer)
@@ -536,6 +596,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.chroma_key.heard(mut e, news)
     nz.ui.clicks.heard(mut e, news)
     nz.ui.color_picker.heard(mut e, news)
+    nz.ui.compare_enhanced.heard(mut e, news)
     nz.ui.cover.heard(mut e, news)
     nz.ui.demo.heard(mut e, news)
     nz.ui.dock.heard(mut e, news)
@@ -543,10 +604,14 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.drop.heard(mut e, news)
     nz.ui.effect_issues.heard(mut e, news)
     nz.ui.enhance.heard(mut e, news)
+    nz.ui.export_capsule.heard(mut e, news)
+    nz.ui.exporting.heard(mut e, news)
     nz.ui.faces.heard(mut e, news)
     nz.ui.follow.heard(mut e, news)
     nz.ui.gallery.heard(mut e, news)
+    nz.ui.go_back.heard(mut e, news)
     nz.ui.home.heard(mut e, news)
+    nz.ui.improve.heard(mut e, news)
     nz.ui.inspector.heard(mut e, news)
     nz.ui.inspector.animation.heard(mut e, news)
     nz.ui.inspector.audio.heard(mut e, news)
@@ -559,6 +624,7 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.inspector.text.heard(mut e, news)
     nz.ui.luts.heard(mut e, news)
     nz.ui.mask_ui.heard(mut e, news)
+    nz.ui.model_question.heard(mut e, news)
     nz.ui.move_sweep.heard(mut e, news)
     nz.ui.object.heard(mut e, news)
     nz.ui.opening.heard(mut e, news)
@@ -594,18 +660,23 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.tiles.heard(mut e, news)
     nz.ui.timeline.heard(mut e, news)
     nz.ui.top.heard(mut e, news)
+    nz.ui.tour.heard(mut e, news)
     nz.ui.transcript_text.heard(mut e, news)
+    nz.ui.updates.heard(mut e, news)
     nz.ui.versions.heard(mut e, news)
     nz.ui.vision_models.heard(mut e, news)
     nz.ui.voiceover.heard(mut e, news)
+    nz.ui.whats_new.heard(mut e, news)
     nz.ui.youtube.heard(mut e, news)
     nz.ui.zooms.heard(mut e, news)
 }
 
 fn wanted(mut e: nz.ui.Editor, picture: str) {
     nz.ui.ai.wanted(mut e, picture)
+    nz.ui.compare_enhanced.wanted(mut e, picture)
     nz.ui.cover.wanted(mut e, picture)
     nz.ui.drafts.wanted(mut e, picture)
+    nz.ui.export_picture.wanted(mut e, picture)
     nz.ui.luts.wanted(mut e, picture)
     nz.ui.projects.wanted(mut e, picture)
     nz.ui.share.wanted(mut e, picture)
@@ -658,6 +729,7 @@ fn escape(mut e: nz.ui.Editor) -> bool {
     if nz.ui.preview.shows(e) && nz.ui.preview.escape(mut e) { return true }
     if nz.ui.reels.escape(mut e) { return true }
     if nz.ui.timeline.shows(e) && nz.ui.timeline.escape(mut e) { return true }
+    if nz.ui.tour.shows(e) && nz.ui.tour.escape(mut e) { return true }
     if nz.ui.versions.shows(e) && nz.ui.versions.escape(mut e) { return true }
     if nz.ui.voiceover.shows(e) && nz.ui.voiceover.escape(mut e) { return true }
     false
@@ -670,7 +742,15 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.ai.shows(e) { nz.ui.ai.draw(e, mut u) }
         }
         .Dialog => {
+            if nz.ui.bug_report.shows(e) { nz.ui.bug_report.draw(e, mut u) }
+            if nz.ui.compare_enhanced.shows(e) { nz.ui.compare_enhanced.draw(e, mut u) }
+            if nz.ui.enhance_question.shows(e) { nz.ui.enhance_question.draw(e, mut u) }
+            if nz.ui.exporting.shows(e) { nz.ui.exporting.draw(e, mut u) }
+            if nz.ui.go_back.shows(e) { nz.ui.go_back.draw(e, mut u) }
             if nz.ui.history.shows(e) { nz.ui.history.draw(e, mut u) }
+            if nz.ui.improve.shows(e) { nz.ui.improve.draw(e, mut u) }
+            if nz.ui.keys_question.shows(e) { nz.ui.keys_question.draw(e, mut u) }
+            if nz.ui.model_question.shows(e) { nz.ui.model_question.draw(e, mut u) }
             if nz.ui.network_media.shows(e) { nz.ui.network_media.draw(e, mut u) }
             if nz.ui.newer_project.shows(e) { nz.ui.newer_project.draw(e, mut u) }
             if nz.ui.opened_draft.shows(e) { nz.ui.opened_draft.draw(e, mut u) }
@@ -680,8 +760,12 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.split_sound.shows(e) { nz.ui.split_sound.draw(e, mut u) }
             if nz.ui.switching.shows(e) { nz.ui.switching.draw(e, mut u) }
             if nz.ui.voice_question.shows(e) { nz.ui.voice_question.draw(e, mut u) }
+            if nz.ui.whats_new.shows(e) { nz.ui.whats_new.draw(e, mut u) }
             if nz.ui.youtube.shows(e) { nz.ui.youtube.draw(e, mut u) }
             if nz.ui.quitting.shows(e) { nz.ui.quitting.draw(e, mut u) }
+        }
+        .Export => {
+            if nz.ui.export_capsule.shows(e) { nz.ui.export_capsule.draw(e, mut u) }
         }
         .Frame => {
             if nz.ui.countdown.shows(e) { nz.ui.countdown.draw(e, mut u) }
@@ -689,6 +773,9 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
         }
         .Home => {
             if nz.ui.home.shows(e) { nz.ui.home.draw(e, mut u) }
+        }
+        .HomeFoot => {
+            if nz.ui.version_row.shows(e) { nz.ui.version_row.draw(e, mut u) }
         }
         .Inspector => {
             if nz.ui.cover.inspector.shows(e) { nz.ui.cover.inspector.draw(e, mut u) }
@@ -708,6 +795,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.dock.shows(e) { nz.ui.dock.draw(e, mut u) }
             if nz.ui.cut_settings.shows(e) { nz.ui.cut_settings.draw(e, mut u) }
             if nz.ui.drop.shows(e) { nz.ui.drop.draw(e, mut u) }
+            if nz.ui.export_popover.shows(e) { nz.ui.export_popover.draw(e, mut u) }
             if nz.ui.inspector.peek.shows(e) { nz.ui.inspector.peek.draw(e, mut u) }
             if nz.ui.inspector.text.shows(e) { nz.ui.inspector.text.draw(e, mut u) }
             if nz.ui.launcher.shows(e) { nz.ui.launcher.draw(e, mut u) }
@@ -718,6 +806,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.color_picker.shows(e) { nz.ui.color_picker.draw(e, mut u) }
             if nz.ui.agent_cursor.shows(e) { nz.ui.agent_cursor.draw(e, mut u) }
             if nz.ui.timeline_tip.shows(e) { nz.ui.timeline_tip.draw(e, mut u) }
+            if nz.ui.tour.shows(e) { nz.ui.tour.draw(e, mut u) }
         }
         .Preview => {
             if nz.ui.cover.stage.shows(e) { nz.ui.cover.stage.draw(e, mut u) }
@@ -746,6 +835,9 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
         .Top => {
             nz.ui.top.draw(e, mut u)
         }
+        .TopStart => {
+            if nz.ui.updates.shows(e) { nz.ui.updates.draw(e, mut u) }
+        }
         .Window => {
             nz.ui.preview_window.draw(e, mut u)
         }
@@ -757,18 +849,21 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
         .Ai => nz.ui.ai.shows(e)
-        .Dialog => nz.ui.history.shows(e) || nz.ui.network_media.shows(e) || nz.ui.newer_project.shows(e) || nz.ui.opened_draft.shows(e) || nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e) || nz.ui.share.shows(e) || nz.ui.sound_rights.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.switching.shows(e) || nz.ui.voice_question.shows(e) || nz.ui.youtube.shows(e)
+        .Dialog => nz.ui.bug_report.shows(e) || nz.ui.compare_enhanced.shows(e) || nz.ui.enhance_question.shows(e) || nz.ui.exporting.shows(e) || nz.ui.go_back.shows(e) || nz.ui.history.shows(e) || nz.ui.improve.shows(e) || nz.ui.keys_question.shows(e) || nz.ui.model_question.shows(e) || nz.ui.network_media.shows(e) || nz.ui.newer_project.shows(e) || nz.ui.opened_draft.shows(e) || nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e) || nz.ui.share.shows(e) || nz.ui.sound_rights.shows(e) || nz.ui.split_sound.shows(e) || nz.ui.switching.shows(e) || nz.ui.voice_question.shows(e) || nz.ui.whats_new.shows(e) || nz.ui.youtube.shows(e)
+        .Export => nz.ui.export_capsule.shows(e)
         .Frame => nz.ui.countdown.shows(e) || nz.ui.reels.crop_guide.shows(e)
         .Home => nz.ui.home.shows(e)
+        .HomeFoot => nz.ui.version_row.shows(e)
         .Inspector => nz.ui.cover.inspector.shows(e) || nz.ui.inspector.shows(e) || nz.ui.inspector.gallery.shows(e) || nz.ui.inspector.plugin.shows(e)
         .Instead => nz.ui.cover.frames.shows(e) || nz.ui.reels.trim.shows(e) || nz.ui.voiceover.shows(e)
         .Library => true
-        .Over => nz.ui.agent_cursor.shows(e) || nz.ui.ai.menus.shows(e) || nz.ui.color_picker.shows(e) || nz.ui.cut_settings.shows(e) || nz.ui.dock.shows(e) || nz.ui.drop.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.inspector.text.shows(e) || nz.ui.launcher.shows(e) || nz.ui.preview.menus.shows(e) || nz.ui.quality.shows(e) || nz.ui.sound_sources.shows(e) || nz.ui.timeline_tip.shows(e)
+        .Over => nz.ui.agent_cursor.shows(e) || nz.ui.ai.menus.shows(e) || nz.ui.color_picker.shows(e) || nz.ui.cut_settings.shows(e) || nz.ui.dock.shows(e) || nz.ui.drop.shows(e) || nz.ui.export_popover.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.inspector.text.shows(e) || nz.ui.launcher.shows(e) || nz.ui.preview.menus.shows(e) || nz.ui.quality.shows(e) || nz.ui.sound_sources.shows(e) || nz.ui.timeline_tip.shows(e) || nz.ui.tour.shows(e)
         .Preview => nz.ui.cover.stage.shows(e) || nz.ui.preview.shows(e)
         .Rail => true
         .Tab => nz.ui.panel.audio.shows(e) || nz.ui.panel.captions.shows(e) || nz.ui.panel.effects.shows(e) || nz.ui.panel.filters.shows(e) || nz.ui.panel.media.shows(e) || nz.ui.panel.plugins.shows(e) || nz.ui.panel.text.shows(e) || nz.ui.panel.tools.shows(e) || nz.ui.panel.transcript.shows(e) || nz.ui.panel.transitions.shows(e)
         .Timeline => nz.ui.reels.list.shows(e) || nz.ui.timeline.shows(e) || nz.ui.versions.shows(e)
         .Top => true
+        .TopStart => nz.ui.updates.shows(e)
         .Window => true
         _ => false
     }

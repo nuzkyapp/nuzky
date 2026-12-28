@@ -1,0 +1,396 @@
+/// The first-run tour on the sample video: eight steps, each pointing at one part of the editor while the rest waits under a
+/// dim. It starts with a scripted AI edit (`nz.ui.demo`).
+namespace nz.ui.tour
+
+pub const PLACE: nz.ui.Place = .Over
+/// Over everything of the editor but the dialogs.
+pub const ORDER: i64 = 100
+
+@derive(Copy, Eq, Show) pub enum Step { Ask, Watch, Undo, Play, Transcript, Song, Duck, Export }
+
+priv const STEPS: [Step; 8] = [.Ask, .Watch, .Undo, .Play, .Transcript, .Song, .Duck, .Export]
+
+/// The song built into Nuzky that the tour adds.
+pub const SONG: str = "nuzky:dancing"
+
+@derive(Copy, Eq, Show) enum Side { Left, Right, Above, Below }
+
+/// What a step points at: the name the kit knows the part by, its corners, and the control that takes the keyboard when the
+/// step's action is on the part; else the card has it.
+struct Target { key: str, radius: f32, focus: str, side: Side, next: bool }
+
+pub struct State {
+    pub step: Option<Step> = .None
+    /// The sample project the tour runs in; another project ends it.
+    epoch: str = ""
+    /// The AI's turn was stopped, so Watch it edit waits for Next.
+    stopped: bool = false
+    /// One Undo's edit is undone now, so the card offers Redo.
+    undone: bool = false
+    /// The transcript's first word, which Fix anything by hand selects for Delete.
+    word: Option<str> = .None
+    /// It closed the AI panel, or switched the column it shares, to show the inspector, and gives it back after.
+    closed_panel: bool = false
+    switched_column: bool = false
+    /// What was in the AI field before the tour wrote its request there.
+    kept_draft: str = ""
+    /// The run of the AI's edit, while One Undo shows.
+    edited: Option<str> = .None
+    /// How long the video was when the step began.
+    length: i64 = 0
+    serial: u64 = 0
+}
+
+pub enum Msg {
+    /// Opens the sample as a new project and starts the tour on it.
+    Try
+    Begin
+    Next
+    End
+    Redo
+    /// The edit's card was shown long enough.
+    Watched { serial: u64 }
+    FirstWord
+    /// The AI panel stands over the inspector while the step points at it.
+    ClearInspector
+    ConnectAi
+    OwnVideo
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Tour(m)) }
+
+/// Watch it edit stays a moment after the edit ends, so its card can be read to the end.
+priv const WATCH_AFTER_MS: u64 = 1500
+
+priv fn target(e: nz.ui.Editor, s: Step) -> Target {
+    match s {
+        .Ask => Target { key: "ai-box", radius: 12.0, focus: "ai-field", side: .Left, next: false }
+        .Watch => Target { key: "timeline-shown", radius: 12.0, focus: "", side: .Above, next: false }
+        .Undo => Target { key: "run-card", radius: 10.0, focus: "", side: .Left, next: true }
+        .Play => Target { key: "preview-shown", radius: 12.0, focus: "", side: .Right, next: true }
+        .Transcript => Target { key: "library-shown", radius: 12.0, focus: "transcript", side: .Right, next: true }
+        .Song => Target { key: "sound-$SONG", radius: 12.0, focus: "add-$SONG", side: .Right, next: false }
+        .Duck => Target { key: "duck", radius: 0.0, focus: "duck", side: .Left, next: true }
+        .Export => Target { key: if nz.ui.export_capsule.shows(e) { "export-capsule" } else { "export" }, radius: 17.0, focus: "", side: .Below, next: false }
+    }
+}
+
+priv fn title(s: Step) -> str {
+    match s {
+        .Ask => "Ask the AI to edit"
+        .Watch => "Watch it edit"
+        .Undo => "One Undo takes it all back"
+        .Play => "Play the result"
+        .Transcript => "Fix anything by hand"
+        .Song => "Add a song"
+        .Duck => "Fine-tune what's selected"
+        .Export => "Export when it's ready"
+    }
+}
+
+/// The AI's turn changed the project, so its card has an Undo.
+priv fn changed(e: nz.ui.Editor) -> bool { e.screens.agent.items.any({ it => it is .Run(r) && r.changed }) }
+
+priv fn text_of(e: nz.ui.Editor, s: Step) -> str {
+    let t: view State = e.screens.tour
+    match s {
+        .Ask => "Tell the AI what you want in your own words. Try this one: press Enter."
+        .Watch => if !t.stopped { "Watch the timeline change. Stop in the timeline lets you take over." } else if changed(e) { "You stopped it. What it changed so far stays, and Undo on its card takes it back." } else { "You stopped it before it changed anything." }
+        .Undo => if t.undone { let key = e.keys.shown(.Redo); "Undone. The video is back as it was. Redo${if key == "" { "" } else { ", or $key," }} brings the edit back." } else { "This card lists what the AI changed. Undo here takes back the whole edit in one step." }
+        .Play => { let key = e.keys.shown(.PlayPause); "${if key == "" { "Click Play." } else { "Press $key to play." }} What you see here is exactly what you export." }
+        .Transcript => if t.word is .Some(w) { "The video starts on “$w”. Press Delete to cut it." } else { "Every word is here. Select words and press Delete to cut them." }
+        .Song => "Press + to put this free song under her voice. You can also paste a YouTube link above."
+        .Duck => "Tick Lower under speech: the song dips whenever she talks."
+        .Export => { let key = e.keys.shown(.Export); "Export makes a video you can post anywhere.${if key == "" { "" } else { " $key opens it too." }}" }
+    }
+}
+
+/// The song's clip, once it is on the timeline.
+priv fn song_clip(p: nz.model.Project) -> Option<(str, bool)> {
+    for a in p.assets {
+        if a.credit is .Some(c) { if "${c.source}:${c.id}" == SONG {
+            for t in p.tracks { for x in t.clips { if x.content is .Media(m) { if m.asset_id == a.id { return .Some((x.id.clone(), (m.duck_db ?? 0.0) > 0.0)) } } } }
+        } }
+    }
+    .None
+}
+
+/// Lower under speech is in the inspector, so while its step shows the AI panel stays out of the way.
+priv fn clear_inspector(mut e: nz.ui.Editor) {
+    if !hides_inspector(e) { return }
+    if nz.ui.dock.layout(e).mode is .Inspector { e.screens.tour.switched_column = true; nz.ui.dock.update(mut e, .Show { column: .Inspector }) }
+    else { e.screens.tour.closed_panel = true; nz.ui.dock.update(mut e, .Close) }
+}
+
+priv fn hides_inspector(e: nz.ui.Editor) -> bool {
+    if e.screens.tour.step != .Some(.Duck) { return false }
+    let l = nz.ui.dock.layout(e)
+    l.open && (l.mode is .Float || l.mode is .Inspector && l.column is .Ai)
+}
+
+priv fn give_back_panel(mut e: nz.ui.Editor) {
+    let (closed, switched) = (std.mem.replace(mut e.screens.tour.closed_panel, false), std.mem.replace(mut e.screens.tour.switched_column, false))
+    if closed { if !nz.ui.dock.saved(e).open { nz.ui.dock.update(mut e, .Toggle) } } else if switched { nz.ui.dock.update(mut e, .Show { column: .Ai }) }
+}
+
+priv fn show(mut e: nz.ui.Editor, step: Step) {
+    e.screens.tour.serial += 1
+    // Only Next leaves Play the result, and the video stops there, so no later card stands over it playing.
+    if e.screens.tour.step == .Some(.Play) && e.playing { e.ask(.Pause) }
+    if step != .Play && e.play.full { e.toggle_full() }
+    if step != .Undo { e.screens.tour.edited = .None }
+    // The first caption's frame, so the still preview already shows the edit.
+    if step is .Play { if e.project() is .Some(p) {
+        let first: Option<i64> = .None
+        for t in p.tracks { if t.is_captions() { for c in t.clips { first = .Some(std.num.min(first ?? c.start_us, c.start_us)) } } }
+        if first is .Some(at) { e.seek(at) }
+    } }
+    if step is .Transcript {
+        e.open_library(.Transcript)
+        e.ask_for(.TranscriptView { level: e.screens.speech.cut_level ?? 3, speed: .None }, me(.FirstWord))
+    }
+    e.screens.sounds.pointed_at = if step is .Song { .Some(SONG.clone()) } else { .None }
+    if step is .Song {
+        e.open_library(.Audio)
+        // The built-in songs show while nothing is searched.
+        nz.ui.sounds.update(mut e, .Type { kind: .Music, text: "", now: true })
+        nz.ui.sounds.update(mut e, .ShowTab { tab: .Music })
+    }
+    if step is .Duck { let clip: Option<str> = if e.project() is .Some(p) && song_clip(p) is .Some((id, _)) { .Some(id.clone()) } else { .None }; if clip is .Some(id) { e.select([id]) } }
+    e.screens.tour.step = .Some(step)
+    e.screens.tour.stopped = false
+    e.screens.tour.undone = false
+    e.screens.tour.word = .None
+    e.screens.tour.length = e.duration_us()
+    if step is .Undo { follow_undo(mut e) }
+    if step != .Duck { give_back_panel(mut e) }
+    clear_inspector(mut e)
+    take_keyboard(mut e)
+}
+
+/// The card takes the keyboard unless the step's action is on the part it points at.
+priv fn take_keyboard(mut e: nz.ui.Editor) {
+    let .Some(step) = e.screens.tour.step else { return }
+    let t = target(e, step)
+    if step is .Song { e.cmds.enter(t.focus); return }
+    e.cmds.focus(if t.focus != "" { t.focus } else if step is .Export { "tour-own" } else if t.next || e.screens.tour.stopped { "tour-next" } else { "tour-skip" })
+}
+
+/// One Undo follows the project: however the edit is undone or brought back, the card says which it is, as the run's card does.
+priv fn follow_undo(mut e: nz.ui.Editor) {
+    let .Some(run) = e.screens.tour.edited.clone() else { return }
+    let .Some(s) = e.snap else { return }
+    let (undone, back) = (s.redo_run == .Some(run.clone()), s.undo_run == .Some(run))
+    if undone { e.screens.tour.undone = true } else if back { e.screens.tour.undone = false }
+}
+
+pub fn end(mut e: nz.ui.Editor) {
+    if e.screens.tour.step is .None { return }
+    e.screens.tour.step = .None
+    e.screens.tour.epoch = ""
+    e.screens.tour.serial += 1
+    e.screens.sounds.pointed_at = .None
+    give_back_panel(mut e)
+    // A request the tour wrote and nobody sent goes; what was typed before comes back.
+    if e.screens.agent.draft == nz.ui.demo.REQUEST { e.screens.agent.draft = e.screens.tour.kept_draft.clone() }
+    if !nz.ui.agent.is_busy(e) { e.screens.agent.demo = false }
+    e.occupy("tour", false)
+}
+
+/// The demo's request was sent.
+pub fn sent(mut e: nz.ui.Editor) { if e.screens.tour.step == .Some(.Ask) { show(mut e, .Watch) } }
+
+/// Next on the card; One Undo is left out when the AI changed nothing.
+priv fn next(mut e: nz.ui.Editor) {
+    let .Some(step) = e.screens.tour.step else { return }
+    let i = STEPS.view_of().find_index({ s => s == step }) ?? 0
+    if i + 1 == STEPS.len() { end(mut e); return }
+    let to = STEPS[i + 1]
+    show(mut e, if to is .Undo && !changed(e) { .Play } else { to })
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Try => { if e.setup is .Some(_) { e.setup = .None }; nz.ui.opening.sample(mut e, .Some(me(.Begin))) }
+        .Begin => {
+            let .Some(epoch) = e.epoch() else { return }
+            if e.screens.agent.draft != nz.ui.demo.REQUEST { e.screens.tour.kept_draft = e.screens.agent.draft.clone() }
+            e.screens.agent.demo = true
+            e.screens.agent.draft = nz.ui.demo.REQUEST.clone()
+            e.screens.agent.thumbnail = false
+            if !nz.ui.dock.saved(e).open { nz.ui.dock.update(mut e, .Toggle) }
+            nz.ui.dock.update(mut e, .Show { column: .Ai })
+            e.screens.tour.epoch = epoch
+            e.occupy("tour", true)
+            show(mut e, .Ask)
+        }
+        .Next => next(mut e)
+        .End => end(mut e)
+        .Redo => e.redo()
+        .Watched { serial } => if serial == e.screens.tour.serial && e.screens.tour.step == .Some(.Watch) { show(mut e, if changed(e) { .Undo } else { .Play }) }
+        .ClearInspector => clear_inspector(mut e)
+        .ConnectAi => { end(mut e); e.act(.GetSetUp { step: "ai" }) }
+        .OwnVideo => { end(mut e); nz.ui.opening.pick(mut e, .Videos) }
+        .FirstWord => ()
+    }
+}
+
+/// Selects the transcript's first word, so Delete cuts it, and names it on the card.
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if !(about is .FirstWord) || e.screens.tour.step != .Some(.Transcript) { return }
+    let .TranscriptView(v) = answer else { return }
+    if v.words.is_empty() { return }
+    e.screens.tour.word = .Some(v.words[0].text.clone())
+    nz.ui.transcript_text.pick(mut e, v.words[0].start_us)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Command { id } { if id == "tour" { update(mut e, .Try) }; return }
+    if news is .AgentDone { agent_done(mut e); return }
+    let .Some(step) = e.screens.tour.step else { return }
+    match news {
+        .Opened => if e.epoch() != .Some(e.screens.tour.epoch.clone()) { end(mut e) }
+        .WentHome => end(mut e)
+        .Revised => {
+            if step is .Undo { follow_undo(mut e) }
+            // Cut from the transcript: the video got shorter.
+            if step is .Transcript && e.duration_us() < e.screens.tour.length { show(mut e, .Song); return }
+            let song: Option<(str, bool)> = if e.project() is .Some(p) { song_clip(p) } else { .None }
+            if step is .Song && song is .Some(_) { show(mut e, .Duck) }
+            if step is .Duck && song is .Some((_, true)) { show(mut e, .Export) }
+        }
+        _ => ()
+    }
+}
+
+priv fn agent_done(mut e: nz.ui.Editor) {
+    if e.screens.tour.step != .Some(.Watch) {
+        // A turn that outlived the tour ends the demo with it.
+        if e.screens.tour.step is .None && e.screens.agent.demo { e.screens.agent.demo = false }
+        return
+    }
+    let run: Option<str> = .None
+    for it in e.screens.agent.items { if it is .Run(r) { run = r.run_id.clone() } }
+    match e.screens.demo.outcome {
+        .Some(.Stopped) => { e.screens.tour.stopped = true; take_keyboard(mut e) }
+        .Some(.Failed) => show(mut e, .Ask)
+        _ => { e.screens.tour.edited = run; e.cmds.after(WATCH_AFTER_MS, me(.Watched { serial: e.screens.tour.serial })) }
+    }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.tour.step is .Some(s) && e.page is .Editor && !e.launcher_open && (!e.play.full || s is .Play) }
+
+/// Esc ends the tour; the full screen preview takes it first.
+pub fn escape(mut e: nz.ui.Editor) -> bool { if e.play.full { return false }; end(mut e); true }
+
+/// The AI that edits for real after the tour: the panel's own when it can answer, else one that can. `sure`: Nuzky looked for
+/// them all.
+priv fn real_ai(e: nz.ui.Editor) -> (Option<str>, bool) {
+    if e.screens.agent.agents is .None { return (.None, false) }
+    let own = nz.ui.agent.picked(e)
+    let plan = nz.ui.chatgpt.plan_ready(e)
+    if if own is .ChatGpt { plan } else { nz.ui.agent.is_installed(e, own) } { return (.Some(nz.ui.agent.name(e, own)), true) }
+    if e.screens.agent.agents is .Some(all) { for a in all { if a.path is .Some(_) { return (.Some(nz.ui.agent.name(e, a.id)), true) } } }
+    (if plan { .Some(nz.ui.agent.name(e, .ChatGpt)) } else { .None }, true)
+}
+
+/// Space between the part and the light's edge, the light and the card, and the card and the window's edges.
+priv const PAD: f32 = 4.0
+priv const APART: f32 = 12.0
+priv const MARGIN: f32 = 12.0
+priv const CARD_W: f32 = 300.0
+
+/// Where the card goes: on the step's side of the light when it fits there, else on another side, else in the middle; inside
+/// the window, and off the video where a side lets it, so a playing video is never covered.
+fn place(light: Option<nz.ui.kit.Spot>, side: Side, w: f32, h: f32, video: Option<nz.ui.kit.Spot>, window: (f32, f32)) -> (f32, f32) {
+    let (ww, wh) = window
+    let middle = (kept((ww - w) * 0.5, w, ww), kept((wh - h) * 0.5, h, wh))
+    let .Some(l) = light else { return middle }
+    let (across, down) = (kept(l.x + l.w * 0.5 - w * 0.5, w, ww), kept(l.y + l.h * 0.5 - h * 0.5, h, wh))
+    let sides: [Side; 5] = [side, .Right, .Left, .Below, .Above]
+    let fitting: Vec<(f32, f32)> = []
+    let slid: Vec<(f32, f32)> = []
+    for s in sides {
+        let (x, y, fits): (f32, f32, bool) = match s {
+            .Left => (l.x - APART - w, down, l.x - APART - w >= MARGIN)
+            .Right => (l.x + l.w + APART, down, l.x + l.w + APART + w <= ww - MARGIN)
+            .Above => (across, l.y - APART - h, l.y - APART - h >= MARGIN)
+            .Below => (across, l.y + l.h + APART, l.y + l.h + APART + h <= wh - MARGIN)
+        }
+        if !fits { continue }
+        fitting.push((x, y))
+    }
+    // Beside the light but over the video: the same column under or above the video still keeps off the light.
+    if video is .Some(v) {
+        for s in [Side.Left, Side.Right] {
+            let x = if s is .Left { l.x - APART - w } else { l.x + l.w + APART }
+            if x < MARGIN || x + w > ww - MARGIN { continue }
+            for y in [v.y + v.h + APART, v.y - APART - h] { if y >= MARGIN && y + h <= wh - MARGIN { slid.push((x, y)) } }
+        }
+    }
+    for at in fitting { if clear(at, w, h, video) { return at } }
+    for at in slid { if clear(at, w, h, video) { return at } }
+    if fitting.is_empty() { middle } else { fitting[0] }
+}
+
+priv fn kept(v: f32, size: f32, room: f32) -> f32 { std.num.max<f32>(MARGIN, std.num.min<f32>(room - MARGIN - size, v)) }
+priv fn clear(at: (f32, f32), w: f32, h: f32, video: Option<nz.ui.kit.Spot>) -> bool { let .Some(v) = video else { return true }; at.0 >= v.x + v.w || at.0 + w <= v.x || at.1 >= v.y + v.h || at.1 + h <= v.y }
+
+/// The light around a part: a little larger, and 2 px inside the window, so the line around it shows whole.
+fn light_of(s: nz.ui.kit.Spot, window: (f32, f32)) -> nz.ui.kit.Spot {
+    let (x, y) = (std.num.max<f32>(2.0, s.x - PAD), std.num.max<f32>(2.0, s.y - PAD))
+    nz.ui.kit.Spot { x, y, w: std.num.min<f32>(window.0 - 2.0, s.x + s.w + PAD) - x, h: std.num.min<f32>(window.1 - 2.0, s.y + s.h + PAD) - y }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(step) = e.screens.tour.step else { return }
+    if hides_inspector(e) { u.tell(me(.ClearInspector)) }
+    let t = target(e, step)
+    let video = u.where_is("video-shown")
+    let at = u.where_is(t.key)
+    let card = u.where_is("tour-card")
+    // A dialog, a menu or the launcher over the editor owns the keys now: the tour steps aside and comes back after.
+    if u.is_covered() && !e.play.full { return }
+    let window = u.size()
+    let light: Option<nz.ui.kit.Spot> = if at is .Some(s) && s.w > 0.0 { .Some(light_of(s, window)) } else { .None }
+    let tall = if card is .Some(c) { c.h } else { 150.0 }
+    let (x, y) = place(light, t.side, CARD_W, tall, video, window)
+    let spot = nz.ui.kit.Spot { x: std.f32.round(x), y: std.f32.round(y), w: CARD_W, h: tall }
+    let stops: Vec<nz.ui.kit.Spot> = [spot]
+    if light is .Some(l) { stops.push(l) }
+    u.shortcut("Esc", if e.play.full { nz.ui.Msg.Escape } else { me(.End) }, true)
+    let lit: Option<nz.ui.kit.Light> = if light is .Some(l) { .Some(nz.ui.kit.Light { at: l, radius: t.radius + PAD }) } else { .None }
+    u.spotlight("tour-light", lit, 0.62, stops)
+    u.at("tour-at", spot.x, spot.y) { mut u =>
+        u.col("tour", nz.ui.kit.Lay { w: .Px(CARD_W), radius: 14.0, pad: nz.ui.kit.pad(16.0, 16.0) }.overlay()) { mut u =>
+            u.known_as("tour-card")
+            says(e, mut u, step, t.next || step is .Watch && e.screens.tour.stopped)
+        }
+    }
+}
+
+priv fn says(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, step: Step, forward: bool) {
+    let i = STEPS.view_of().find_index({ s => s == step }) ?? 0
+    let body = nz.ui.kit.Type { line: 18.0, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap }
+    u.label("${i + 1} of ${STEPS.len()}", size: 12.0, line: 16.0, tabular: true, ink: nz.ui.kit.MUTED)
+    u.col("tour-words", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+        u.label(title(step), size: 15.0, line: 20.0, weight: .Semibold, heading: true)
+        u.label(text_of(e, step), body)
+    }
+    let (ai, sure) = real_ai(e)
+    let small = nz.ui.kit.ButtonSpec { pill: true, h: 28.0, size: 12.0, side: .Some(12.0) }
+    let main = nz.ui.kit.ButtonSpec { look: .Primary, pill: true, h: 28.0, size: 12.0, side: .Some(12.0) }
+    if step is .Export { u.col("demo-note", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label("The AI in this tour was a demo.${if ai is .Some(name) { " $name does it for real on your videos. Next time, type what you want in the AI panel." } else { "" }}", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) } }
+    u.row("tour-ways", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+        if step is .Export {
+            u.space()
+            if sure && ai is .None { u.button("tour-connect", "Connect your AI", me(.ConnectAi), small) } else { u.button("tour-done", "Done", me(.End), small) }
+            u.button("tour-own", "Open my own video…", me(.OwnVideo), main)
+            return
+        }
+        u.button("tour-skip", "Skip tour", me(.End), look: .Ghost, h: 28.0, size: 12.0, side: .Some(8.0))
+        u.space()
+        if step is .Undo && e.screens.tour.undone { u.button("tour-redo", "Redo", me(.Redo), small) }
+        if forward { u.button("tour-next", "Next", me(.Next), main) }
+    }
+}
