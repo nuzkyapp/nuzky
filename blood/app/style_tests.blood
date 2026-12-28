@@ -79,7 +79,7 @@ priv fn cutting(from: i64) -> nz.model.edit.EditCmd {
     .RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: from, end_us: from + 1_000_000 }], keep_track_ids: .None }
 }
 
-priv fn wait_for(move thread: Option<std.sys.Thread<()>>) needs { std.sys.Threads } { if move thread is .Some(learning) { std.sys.Thread.join(move learning) } }
+priv fn wait_for(move thread: Option<std.sys.Thread<()>>) { if move thread is .Some(learning) { std.sys.Thread.join(move learning) } }
 
 test "without the speech model nothing is learned, and measuring says how far it is" {
     provide { nz.app.Bench, Videos.StandIn } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {

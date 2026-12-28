@@ -30,7 +30,7 @@ priv fn switch_away(o: Opening, move current: Opened) -> str needs { nz.mcp.Host
 
 @timeout(ms: 60000)
 test "a refused switch keeps the agents after a failed save" {
-    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
         let own = make_folder()?
         defer remove_folder()
         let o = opening(own)
@@ -57,7 +57,7 @@ test "a refused switch keeps the agents after a failed save" {
 
 @timeout(ms: 60000)
 test "a project whose agents' endpoint is taken still opens" {
-    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
         let own = make_folder()?
         defer remove_folder()
         let o = opening(own)
@@ -81,7 +81,7 @@ test "a project whose agents' endpoint is taken still opens" {
 
 @timeout(ms: 60000)
 test "a busy recent project opens the next one with a notice" {
-    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
         let own = make_folder()?
         defer remove_folder()
         let o = opening(own)
@@ -124,7 +124,7 @@ priv fn slow(move s: Slow) needs { std.sys.Clock, std.Log } {
 
 @timeout(ms: 60000)
 test "switching with a slow job answers at once and keeps the project's lock until it ends" {
-    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+    provide { Bench } { provide { nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Live, nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
         let own = make_folder()?
         defer remove_folder()
         let o = opening(own)

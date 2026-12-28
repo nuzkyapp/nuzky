@@ -1,0 +1,89 @@
+namespace nz.mcp.mix
+
+priv fn beats(bpm: f64, song: i64) -> nz.analysis.Beats {
+    let (beats_us, beat): (Vec<i64>, f64) = ([], 60e6 / bpm)
+    while 500_000 + (beats_us.len().to_f64() * beat).to_i64() < song { beats_us.push(500_000 + (beats_us.len().to_f64() * beat).to_i64()) }
+    nz.analysis.Beats { bpm, confidence: 0.8, beats_us, first_downbeat: 0, steady_from_us: 8_000_000, drops: [], sections: [] }
+}
+
+test "a short song goes on in bars until the video ends" {
+    let (song, length) = (40_000_000i64, 130_000_000i64)
+    assert pieces(song, .None, 30_000_000).len() == 1
+    let looped = pieces(song, .Some(beats(120.0, song)), length)
+    assert looped[0].start_us == 0 && looped[0].source_us == 0 && looped[looped.len() - 1].end_us() == length
+    for i in 1..looped.len() { assert looped[i - 1].end_us() == looped[i].start_us && looped[i - 1].lane == looped[i].lane }
+    let end = looped[0].length_us
+    assert (end - looped[1].source_us) % 8_000_000 == 0 && end <= song - ENDING_US
+    let faded = pieces(song, .None, length)
+    assert faded[faded.len() - 1].end_us() == length
+    for i in 1..faded.len() {
+        let (a, b) = (faded[i - 1], faded[i])
+        assert a.lane != b.lane && a.end_us() - b.start_us == CROSSFADE_US && a.fade_out_us == CROSSFADE_US && b.fade_in_us == CROSSFADE_US
+    }
+    for piece in faded { assert piece.length_us <= song }
+}
+
+priv fn said(from: i64, to: i64) -> nz.model.speech.TimelineWord {
+    nz.model.speech.TimelineWord { start_us: from, end_us: to, text: "word", probability: 1.0, clip_id: "clip", asset_id: "talk", source_start_us: from }
+}
+
+priv fn block_at_lufs(lufs: f64) -> [f32; 2] { [std.f64.pow(10.0, (lufs + 0.691) / 10.0).to_f32(), 0.0] }
+
+/// Ten seconds as loud as `spoken` in words and `between` out of them.
+priv fn sound(words: Vec<nz.model.speech.TimelineWord>, spoken: f64, between: f64) -> Vec<[f32; 2]> {
+    let all: Vec<[f32; 2]> = []
+    for i in 0i64..1_000 { all.push(block_at_lufs(if words.any({ w => w.start_us <= i * 10_000 && i * 10_000 < w.end_us }) { spoken } else { between })) }
+    all
+}
+
+priv fn voice_of(speech: Vec<[f32; 2]>, around: Vec<[f32; 2]>, words: Vec<nz.model.speech.TimelineWord>, filmed: Vec<(i64, i64)>) -> Voiced {
+    Voiced.measure(speech, around, words, filmed) ?? Voiced { lufs: 0.0, place: .None }
+}
+
+test "music stays audible in a loud place and under the voice" {
+    let (words, whole): (Vec<nz.model.speech.TimelineWord>, Vec<(i64, i64)>) = ([], [(0, 10_000_000)])
+    for i in 0i64..10 { if i < 4 || i >= 7 { words.push(said(i * 1_000_000, i * 1_000_000 + 400_000)) } }
+    let voiced: Vec<Voiced> = []
+    for place in [-60.0f64, -26.0, -20.0] {
+        let speech = sound(words, -18.0, place)
+        voiced.push(voice_of(speech, speech, words, whole))
+    }
+    let (quiet, loud) = (voiced[0], voiced[1])
+    assert std.f64.abs(loud.lufs + 18.0) < 0.1 && std.f64.abs((loud.place ?? 0.0) + 26.0) < 0.1
+    assert quiet.music().1 == DUCK_DB && std.f64.abs(quiet.music().0 - MUSIC_UNDER_LU) < 0.1
+    for i in 1u64..3 {
+        let (under, duck) = voiced[i].music()
+        assert under >= 2.0 && under + duck.to_f64() >= 9.9
+    }
+    assert loud.lufs - loud.music().0 > (loud.place ?? 0.0) + 2.0
+    let roar = sound(words, -18.0, -26.0)
+    assert hides(roar, sound(words, -32.0, -23.0), words, whole) is .None
+    assert (hides(roar, sound(words, -46.0, -40.0), words, whole) ?? "").starts_with("also between")
+    assert (hides(roar, sound(words, -46.0, -23.0), words, whole) ?? "").starts_with("under the words")
+    assert voice_of(roar, roar, [], whole).place is .None
+    let intro = sound(words, -32.0, -23.0)
+    for i in 600u64..1_000 { intro[i] = [0.0, 0.0] }
+    assert hides(roar, intro, words, [(0, 6_000_000)]) is .None
+    let tight: Vec<nz.model.speech.TimelineWord> = [said(i * 400_000, i * 400_000 + 300_000) for i in 0i64..25]
+    let street = sound(tight, -18.0, -26.0)
+    let roaring = voice_of(street, street, tight, whole)
+    assert std.f64.abs((roaring.place ?? 0.0) + 26.0) < 0.1
+    let faint = roar[50]
+    assert hides(street, Vec.filled<[f32; 2]>(1_000, [faint[0] / 100.0, faint[1] / 100.0]), tight, whole) is .Some(_)
+    let still = sound(tight, -18.0, -60.0)
+    assert voice_of(still, still, tight, whole).music().1 == DUCK_DB
+    let then_street = sound(words, -18.0, -60.0)
+    for _ in 0..1_500u64 { then_street.push(faint) }
+    assert (voice_of(then_street, then_street, words, whole).place ?? 0.0) < -50.0
+}
+
+test "a clean recording needs nothing and a bad one the least that helps" {
+    let clean = nz.analysis.VoiceCheck { speech_lufs: -18.0, noise_under_lu: .None, reverb_s: .Some(0.3), drift_lu: 4.0, clipped_per_min: 0.0, spectrum: .None }
+    let (problems, set) = needs_of(clean, .None)
+    assert problems.is_empty() && set.is_empty()
+    let (wrong, fixes) = needs_of(nz.analysis.VoiceCheck { noise_under_lu: .Some(15.0), reverb_s: .Some(0.9), ..clean }, .Some(.Left))
+    assert wrong.len() == 3
+    let all = nz.mcp.json.object([])
+    for fix in fixes { nz.mcp.json.set(mut all, fix.0, fix.1.clone()) }
+    assert nz.mcp.json.encode(all) == "{\"cleanVoice\":true,\"dereverb\":0.8,\"mono\":\"left\"}"
+}

@@ -1,0 +1,61 @@
+/// The folder every export of a project starts in, so the files of one video land together.
+namespace nz.ui.export_folder
+
+priv const KEY: str = "nuzky.exportFolders"
+
+/// Where a running AppImage keeps its own read-only files, which an old Nuzky could offer for an export and remember.
+priv fn in_appimage(folder: str) -> bool {
+    let at = folder.find("/.mount_") catch { std.NotFound { .. } => return false }
+    at + 8 < folder.len() && folder.byte(at + 8) != 47u8
+}
+
+/// The folder the open project last exported to, else the one any project did; None for the system's own for videos.
+pub fn last(e: nz.ui.Editor) -> Option<str> {
+    let path: str = if e.snap is .Some(s) { s.path.clone() } else { "" }
+    let kept = e.stored.json(KEY)?
+    for key in [path, ""] { if kept.get(key) is .Some(v) { if v.as_str() is .Some(folder) { if folder != "" && !in_appimage(folder) { return .Some("$folder") } } } }
+    .None
+}
+
+/// Keeps `folder` as where this project and the next export.
+pub fn remember(mut e: nz.ui.Editor, folder: str) {
+    let path: str = if e.snap is .Some(s) { s.path.clone() } else { "" }
+    let all = std.json.object()
+    if e.stored.json(KEY) is .Some(kept) { if kept.as_object() is .Some(o) { for k in o.keys { if k != path && k != "" { if o.get(k) is .Some(v) { if v.as_str() is .Some(text) { all.push(k.clone(), .Str("$text")) } } } } } }
+    if path != "" { all.push(path, .Str(folder.clone())) }
+    all.push("", .Str(folder.clone()))
+    e.stored.set(KEY, all.finish().encode())
+}
+
+/// The project's or a part's name as a file name: what a file name cannot hold becomes a dash.
+pub fn safe_name(name: str, fallback: str) -> str {
+    let out = ""
+    let dashed = false
+    for c in name.chars() {
+        let code: u32 = c
+        if code < 32 || code == 92 || code == 47 || code == 58 || code == 42 || code == 63 || code == 34 || code == 60 || code == 62 || code == 124 { if !dashed { out.push("-") }; dashed = true } else { out.push_char(std.text.Char(code)); dashed = false }
+    }
+    let text = std.text.trim(out).clone()
+    if text == "" { fallback.clone() } else { text }
+}
+
+/// Asks where to save a file that goes beside the exports, named `file`: the captions alone and the transcript. The answer
+/// comes to `about` as `Answer.PickSavePath`; give it to `picked`.
+pub fn ask(mut e: nz.ui.Editor, file: str, move extensions: Vec<str>, move about: nz.ui.Msg) { e.ask_for(.PickSavePath { title: .None, folder: last(e), name: file.clone(), extensions: move extensions }, move about) }
+
+/// The path chosen, whose folder is remembered; None when the dialog was closed. A Flatpak gets a file outside the folders it
+/// sees in a folder made for that file alone, which takes no other export.
+pub fn picked(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) -> Option<str> {
+    let path: str = match move answer { .PickSavePath(.Some(p)) => p, .Failed { message } => { e.error(message); return .None }, _ => return .None }
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != 47u8 && path.byte(end - 1) != 92u8 { end -= 1 }
+    if end > 1 { let folder = "${path[0..end - 1]}"; if !nz.ui.folder.one_file_folder(folder) { remember(mut e, folder) } }
+    .Some(path)
+}
+
+/// The name a path ends with.
+pub fn file_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47u8 || path.byte(i) == 92u8 { from = i + 1 } }
+    if from >= path.len() { path.clone() } else { "${path[from..path.len()]}" }
+}

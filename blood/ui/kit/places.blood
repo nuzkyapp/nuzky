@@ -132,7 +132,7 @@ pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     let held = u.mem.pictures.lookup(name)
     if held is .Some(id) {
         if !u.v.is_probe { u.frame.shown.push(name.clone()) }
-        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.dimming(), fade_enter: true }))
+        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha(), fade_enter: u.dimming() >= 1.0 }))
     } else if u.mem.missing.contains(name) {
         u.row(key, w: .Px(w), h: .Px(h), fill: Ink { rgb: 0x0f0f0f }, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: MUTED) }
     } else {
@@ -146,15 +146,37 @@ pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
 /// The same filling a box of another shape, its middle showing: `object-cover`. `ratio` is the picture's own shape, width by
 /// height; until it is here `icon` stands on what is under it, as it does for good when there is none.
 pub fn Ui.cover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, icon: Icon) {
+    if u.mem.pictures.lookup(name) is .None { u.row(key, w: .Px(w), h: .Px(h), align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) } }
+    u.cover_at("$key-picture", name, w, h, ratio, 1.0, 0.5, 0.5)
+}
+
+/// The same enlarged by `scale` from the point at `x` and `y`, shares of the box, as a camera move shows it; nothing until the
+/// picture is here.
+pub fn Ui.cover_at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, scale: f32, x: f32, y: f32) {
+    let .Some(id) = u.mem.pictures.lookup(name) else {
+        if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
+        return
+    }
+    if !u.v.is_probe { u.frame.shown.push(name.clone()) }
+    let (pw, ph) = if ratio * h >= w { (w, w / ratio) } else { (h * ratio, h) }
+    let fills = std.num.max<f32>(w / pw, h / ph)
+    let k = fills * scale
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
-        if u.mem.pictures.lookup(name) is .None {
-            if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
-            u.row("icon", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) }
-        } else {
-            let (wide, tall) = if ratio * h >= w { (h * ratio, h) } else { (w, w / ratio) }
-            u.at("shown", (w - wide) * 0.5, (h - tall) * 0.5) { mut u => u.picture("whole", name, wide, tall) }
+        u.at("shown", (w - pw) * 0.5, (h - ph) * 0.5) { mut u =>
+            u.v.image_styled("whole", ui.Size { w: pw, h: ph }, id, u.v.style(ui.Style { opacity: u.dimming(), scale: k, anchor_x: fixed(w, pw, fills, scale, x), anchor_y: fixed(h, ph, fills, scale, y), fade_enter: true }))
+            u.v.decorative()
         }
     }
+    u.last = u.child_id(key)
+}
+
+/// Where along a picture `inner` long, in the middle of a box `side` long, one scaling by `fills * scale` keeps still what
+/// first filling the box from its middle and then scaling from `at` of the box would.
+fn fixed(side: f32, inner: f32, fills: f32, scale: f32, at: f32) -> f32 {
+    let k = fills * scale
+    if std.f32.abs(k - 1.0) < 1.0e-4 { return 0.5 }
+    let p = (side * at * (1.0 - scale) + scale * side * 0.5 * (1.0 - fills)) / (1.0 - k)
+    (p - (side - inner) * 0.5) / inner
 }
 
 fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, alpha: f32, scale: f32, down: f32, shown: f32) {
@@ -162,7 +184,7 @@ fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
         u.stack("shown", w: .Px(std.num.max<f32>(0.0, w * shown)), h: .Px(h), clip: true) { mut u =>
             u.at("moved", 0.0, down) { mut u =>
-                u.v.image_styled("words", ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.dimming() * alpha, scale: std.num.max<f32>(0.001, scale) }))
+                u.v.image_styled("words", ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha() * alpha, scale: std.num.max<f32>(0.001, scale) }))
                 u.v.decorative()
             }
         }
@@ -170,6 +192,10 @@ fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
 }
 
 fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("swatch:") }
+
+/// How much of a picture shows when it fades with what is around it: the renderer mixes it in linear light, where the same
+/// share of it over a dark ground looks much brighter.
+fn Ui.picture_alpha<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 { let a = u.dimming(); if a >= 1.0 { 1.0 } else { std.f32.pow(a, 1.7) } }
 
 fn Ui.dimming<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 {
     let a: f32 = 1.0
@@ -215,23 +241,4 @@ pub fn Ui.paint_ink<M: std.Storable + std.Clone>(u: Ui<M>, ink: Ink) -> ui.Color
 pub fn Ui.triangles<M: std.Storable + std.Clone>(mut u: Ui<M>, points: Vec<(f32, f32, f32, f32, f32, f32)>, ink: Ink) {
     let c = u.paint_ink(ink)
     for (ax, ay, bx, by, cx, cy) in points { u.v.tri(ui.engine.tri_solid(ax, ay, bx, by, cx, cy, c, 1.0, ui.engine.NO_CLIP, 0u32)) }
-}
-
-/// Fills a box with colours that run into each other, such as the field and the hues of a colour picker: `ink` says the
-/// colour at a point, both from 0 to 1. `across` and `down` are into how many parts it is divided.
-@inline
-pub fn Ui.shaded<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, across: u64, down: u64, ink: |f32, f32| -> Ink) {
-    let g = u.open(.Stack, key, Lay { w: .Px(w), h: .Px(h) })
-    let row = across + 1
-    let inks: Vec<ui.Color> = []
-    for j in 0..=down { for i in 0..=across { inks.push(ink(i.to_f32() / across.to_f32(), j.to_f32() / down.to_f32()).color()) } }
-    let (dx, dy) = (w / across.to_f32(), h / down.to_f32())
-    for j in 0..down {
-        for i in 0..across {
-            let (x, y, at) = (i.to_f32() * dx, j.to_f32() * dy, j * row + i)
-            u.v.tri(ui.engine.tri_inst(x, y, x + dx, y, x, y + dy, inks[at], inks[at + 1], inks[at + row], 1.0, ui.engine.NO_CLIP, 0u32))
-            u.v.tri(ui.engine.tri_inst(x + dx, y, x + dx, y + dy, x, y + dy, inks[at + 1], inks[at + row + 1], inks[at + row], 1.0, ui.engine.NO_CLIP, 0u32))
-        }
-    }
-    u.shut(move g)
 }

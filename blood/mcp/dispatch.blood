@@ -1,9 +1,6 @@
 /// Calls the tool a name stands for with its own arguments.
 namespace nz.mcp
 
-/// A tool this Nuzky lists and cannot run yet.
-fn not_ported(name: str) -> nz.model.Error { failed("NOT_PORTED: $name does not work in this Nuzky yet") }
-
 /// `turn` is the turn the call works in on a copy of the project; a tool that waits for a job gives it back meanwhile.
 fn Backend.dispatch(b: Backend, name: str, arguments: nz.serde.Value, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { Host } fails { nz.model.Error } {

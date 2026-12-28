@@ -77,7 +77,7 @@ ${each("gathered", (s) => `${s.space}.gathered(mut e)`)}
 }
 
 fn lands(e: nz.ui.Editor, x: f32, y: f32, media: Option<nz.ui.drop.Media>) -> Option<nz.ui.drop.Target> {
-${[...screens].sort((a, b) => Number(b.place === "Tab") - Number(a.place === "Tab")).filter((s) => s.has("lands")).map((s) => `    if ${s.has("shows") ? `${s.space}.shows(e) && ` : ""}${s.space}.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }`).join("\n")}
+${[...screens].sort((a, b) => Number(b.place === "Tab") - Number(a.place === "Tab")).filter((s) => s.has("lands")).map((s) => `    if ${s.space}.lands(e, x, y, media) is .Some(t) { return .Some(t.clone()) }`).join("\n")}
     .None
 }
 

@@ -326,7 +326,6 @@ priv fn Store.synced(s: Store) -> Vec<Version> needs { Keeping } fails { nz.mode
     if s.finish_writing(current)? || file == current.text { return versions }
     let Version { accepted, frozen, .. } = current.clone()
     let label = if versions.is_empty() {
-        // Whoever wrote it, learning leaves the text around the rules as it is.
         for name in ["header", "overview", "rare"] { frozen.insert(name.clone(), .Edited) }
         "Found EDIT.md"
     } else {
@@ -389,7 +388,6 @@ priv fn Store.append(s: Store, versions: [Version], move version: Version) needs
     version.index = next_index(versions)
     let line = "${std.json.encode(version)}\n"
     let path = s.versions_path()
-    // A line cut short, by a full disk or a crash, would swallow the next one.
     if !ends_with_newline(path) || versions.len >= 2 * MAX_VERSIONS {
         let all = ""
         for i in std.num.max(versions.len, MAX_VERSIONS - 1) - (MAX_VERSIONS - 1)..versions.len { all.push("${std.json.encode(versions[i])}\n") }
@@ -483,6 +481,6 @@ priv fn write_whole(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Random }
 }
 
 priv fn write_style(path: str, text: Option<str>) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
-    if text is .Some(text) { return write_whole(path, text)? }
+    if text is .Some(whole) { return write_whole(path, whole)? }
     if (try nz.session.files.remove_file(path)) is .Err(e) && !(e.kind is .NotFound) { fail nz.mcp.io(e).context("Removing EDIT.md") }
 }

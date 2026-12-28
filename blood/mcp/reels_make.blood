@@ -27,14 +27,13 @@ pub fn make(
 ) -> (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) needs { nz.mcp.Host } fails { nz.model.Error } {
     let planned = picked(project, derived, ids)?
     let .Some(dir) = nz.mcp.parent(source) else { fail nz.mcp.failed("INVALID_PROJECT: the project has no directory") }
-    // Found in the recording, where pauses still show where an attempt broke off, before a reel shortens them.
     let hesitations: Vec<nz.mcp.transcript.Hesitation> =
         if finish.clean { nz.mcp.transcript.hesitations(nz.mcp.with_full_paths(project, dir), derived, cache) } else { [] }
     let (made, edits): (Vec<MadeReel>, Vec<nz.model.edit.EditCmd>) = ([], [])
     for i in 0..planned.len() {
         let candidate = planned[i].clone()
         let words = if finish.clean { without_retakes(derived, candidate.from, candidate.to) } else { [nz.analysis.Between { from: candidate.from, to: candidate.to }].to_vec() }
-        let keep = Keeping { words, pause_us: pause_of(candidate), hesitations: hesitations.clone() }
+        let keep = Keeping { words, pause_us: pause_of(candidate), hesitations: hesitations.clone(), picture: true }
         let earlier = project.reel_candidates.filter({ c => c.status is .Made && c.title == candidate.title }).len()
         for k in 0..i { if planned[k].title == candidate.title { earlier += 1 } }
         let ready = step(i)
@@ -78,7 +77,7 @@ priv fn is_as_proposed(project: nz.model.Project, derived: nz.mcp.transcript.Der
     let words = derived.words.view_of()
     if c.from >= words.len || c.to >= words.len || words[c.from].start_us != c.start_us || words[c.to].end_us != c.end_us { return false }
     if length(project, derived, c.from, c.to, pause_of(c))? == c.duration_us { return true }
-    cut(project, derived, Keeping.span(c.from, c.to, pause_of(c)), true, false, { => false })?.preview.duration_us() == c.duration_us
+    cut(project, derived, Keeping { every_pause: true, ..Keeping.span(c.from, c.to, pause_of(c)) }, { => false })?.preview.duration_us() == c.duration_us
 }
 
 /// Makes the project of one candidate and writes it under a name nobody has. The same moment made again, perhaps cut or framed
@@ -134,12 +133,11 @@ priv fn without_retakes(derived: nz.mcp.transcript.Derived, from: u64, to: u64) 
 priv fn reel_project(
     project: nz.model.Project, derived: nz.mcp.transcript.Derived, candidate: nz.model.ReelCandidate, keep: Keeping, framing: Framing, cancelled: () -> bool,
 ) -> nz.model.Project needs { Cutting } fails { nz.model.Error } {
-    let reel = cut(project, derived, keep, false, true, { => cancelled() })?.preview.clone()
+    let reel = cut(project, derived, keep, { => cancelled() })?.preview.clone()
     reel.name = candidate.title.clone()
     reel.reel_candidates = []
     reel.thumbnails = []
     reel.chapters = []
-    // The long video's cuts are not the reel's to bring back.
     reel.speech_cuts = []
     reel.imported = .None
     reel.timelines = []

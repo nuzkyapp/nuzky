@@ -97,9 +97,9 @@ priv fn change_text(now: nz.model.Clip, then: nz.model.Clip) -> str {
     let (adjust, to): (Option<nz.model.Adjust>, Option<nz.model.Adjust>) = match (now.content, then.content) {
         (.Media(m), .Media(n)) => {
             if m.volume != n.volume { value = .Some("Volume ${percent(m.volume.to_f64())} → ${percent(n.volume.to_f64())}") }
-            (.Some(m.adjust.clone()), .Some(n.adjust.clone()))
+            (.Some(m.adjust), .Some(n.adjust))
         }
-        (.Adjustment(m), .Adjustment(n)) => (.Some(m.adjust.clone()), .Some(n.adjust.clone()))
+        (.Adjustment(m), .Adjustment(n)) => (.Some(m.adjust), .Some(n.adjust))
         _ => (.None, .None)
     }
     if adjust is .Some(was) { if to is .Some(new) {
@@ -193,7 +193,6 @@ pub fn describe(now: nz.model.Project, then: nz.model.Project, ahead: bool = fal
     let ids: Vec<str> = []
     for a in then.assets { if !has(now.assets, a.id) { media.push(a.name.clone()); ids.push(a.id.clone()) } }
     let files = if media.len() == 1 { media[0].clone() } else { "${media.len()} media files" }
-    // Only a plugin's own files join ahead of its step; they lead, so a list of changed clips never hides them.
     let theirs = ahead && media.len() > 0 && back.len() > 0
     if theirs {
         let used: Vec<str> = []
@@ -206,7 +205,6 @@ pub fn describe(now: nz.model.Project, then: nz.model.Project, ahead: bool = fal
     for (o, i) in trimmed { lines.push("${name_of(then, after[i].clip)} length ${nz.ui.time.format_duration(before[o].clip.duration_us)} → ${nz.ui.time.format_duration(after[i].clip.duration_us)}") }
     for i in moved { lines.push("${name_of(then, after[i].clip)} moves to ${nz.ui.time.format_time(after[i].clip.start_us)}") }
     if shifted.len() > 0 && back.is_empty() && gone.is_empty() && trimmed.is_empty() && moved.is_empty() { lines.push("Moves ${some(then, shifted)}") }
-    // The same change on many clips, as a multi-selection makes, is one line; the timeline marks which clips.
     let (whats, whose): (Vec<str>, Vec<Vec<u64>>) = ([], [])
     for (o, i) in changed {
         let what = change_text(before[o].clip, after[i].clip)

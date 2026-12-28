@@ -31,7 +31,6 @@ fn took_peek(mut e: nz.ui.Editor, move found: nz.session.HistoryPeek) {
     if e.snap is .Some(snap) {
         if snap.revision != found.revision { return }
         let elsewhere = nz.ui.timeline_views.shown_text(found.shown)
-        // A step made on another timeline is told, as these lanes show none of it.
         if found.shown.opened is .Some(_) { said = .Some(nz.ui.step_peek.Said { then: false, marks: Map.new(), lines: [(elsewhere ?? "").replace("so it opened", "so it opens")] }) } else {
             let here = nz.ui.step_peek.describe(snap.project, found.project)
             if elsewhere is .Some(text) { here.lines.push(text.clone()) }

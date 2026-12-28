@@ -260,11 +260,11 @@ pub fn ToolResult.from_json(v: nz.serde.Value) -> Option<ToolResult> {
     .Some(ToolResult { content, structured, is_error: nz.mcp.json.yes(v, "isError") })
 }
 
-/// What `main` provides for `Host` besides `std.Log`, `nz.mcp.style.Creator` and `Remembering`, whose graphics are
-/// `nz.graphics.Kept.Live`, `nz.engine.render.Captions` and `nz.graphics.Draws`.
+/// What `main` provides for `Host` besides `std.Log` and `Remembering`, whose graphics are `nz.graphics.Kept.Live`,
+/// `nz.engine.render.Captions` and `nz.graphics.Draws`. The creator's style comes with it, so no program can leave it out.
 pub bundle Live = {
     nz.session.Live, nz.ff.Ff, nz.text.Type, nz.gpu.Wgpu, nz.foreign.Native, nz.analysis.native.Speech, std.tasks.PoolTasks, Native,
-    std.os.Libc, nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak, nz.vision.Kept.Live,
+    std.os.Libc, nz.mcp.style.Creator.Own, nz.engine.render.Photos, nz.vision.native.Onnx, nz.vision.native.Data, nz.vision.native.Maths, nz.vision.native.Espeak, nz.vision.Kept.Live,
     Splitting, nz.vision.separate.Live,
 }
 

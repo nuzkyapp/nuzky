@@ -6,7 +6,7 @@
 namespace nz.mcp.style
 
 /// The creator's style as agents follow it, read anew each time.
-pub shareable service Creator default Creator.Own {
+pub shareable service Creator {
     fn for_agent() -> Option<nz.analysis.style.doc.ForAgent>
 }
 

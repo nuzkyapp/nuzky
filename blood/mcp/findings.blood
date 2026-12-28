@@ -124,16 +124,16 @@ fn loudness(windows: Windows, levels: Vec<f32>, short: Option<Vec<f32>>, program
         ("integrated_lufs", if program.integrated_lufs is .Some(lufs) { tenth(lufs) } else { nz.serde.Value.Null }),
         ("true_peak_dbtp", tenth(program.true_peak_dbtp)),
     ])
-    if short is .Some(short) {
-        let order: Vec<u64> = [i for i in among(start / SHORT_WINDOW_US, short.len())..among(end / SHORT_WINDOW_US, short.len())]
-        order.sort_by { a, b => short[b].cmp(short[a]) }
+    if short is .Some(tenths) {
+        let order: Vec<u64> = [i for i in among(start / SHORT_WINDOW_US, tenths.len())..among(end / SHORT_WINDOW_US, tenths.len())]
+        order.sort_by { a, b => tenths[b].cmp(tenths[a]) }
         let (loudest, apart): (Vec<u64>, u64) = ([], (windows.us / SHORT_WINDOW_US).to_u64())
         for at in order {
-            if loudest.len() == LOUD_MOMENTS || short[at] <= -100.0 { break }
+            if loudest.len() == LOUD_MOMENTS || tenths[at] <= -100.0 { break }
             if loudest.all({ other => (if other > at { other - at } else { at - other }) >= apart }) { loudest.push(at) }
         }
         let moments: Vec<nz.serde.Value> = []
-        for at in loudest { moments.push(.List([nz.mcp.json.int(at.to_i64() * SHORT_WINDOW_US), whole(short[at])])) }
+        for at in loudest { moments.push(.List([nz.mcp.json.int(at.to_i64() * SHORT_WINDOW_US), whole(tenths[at])])) }
         nz.mcp.json.set(mut found, "loudest", .List(moments))
         nz.mcp.json.set(mut found, "omitted", nz.mcp.json.text("shorter windows: give window_us, with range_us for a part of the file"))
     }

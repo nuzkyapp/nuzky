@@ -88,16 +88,14 @@ fn Backend.find_screens(b: Backend, mut edits: Vec<nz.model.edit.EditCmd>) needs
 
 /// The edits that let the wide footage of a tall video fill the frame and follow the face before its first colour fields, for the same
 /// batch: under fields a letterboxed speaker is tiny. Footage that anyone placed or cropped, and one blurred behind itself, stays as it is,
-/// as does all of it without the face model.
+/// as does all of it without the face model. Edits that cannot be applied are passed over: they fail the batch right after.
 fn Backend.fill_tall_frame(b: Backend, run_id: str, edits: Vec<nz.model.edit.EditCmd>, mut turn: Option<nz.session.turns.Turn>) -> Vec<nz.model.edit.EditCmd>
     needs { Host } fails { nz.model.Error } {
     if !edits.any({ e => wants_head(e) }) || b.held.with_mutex({ mut held => held.unfilled == .Some(run_id.clone()) }) { return [] }
-    // The footage it would fill is that of the timeline open before the batch, not of the one the fields are on.
     if edits.any({ e => nz.mcp.tools.apply_edits.on_timelines(e) }) { return [] }
     let state = b.host.session.state()?
     let project = b.media_project(state.project)
     let then = project.clone()
-    // An edit that cannot be applied fails the batch right after this.
     for edit in edits { let _ = try then.apply(edit.clone()) }
     let size = (then.canvas.width, then.canvas.height)
     if size.0 >= size.1 || then.canvas.background_blur > 0.0 { return [] }
@@ -127,7 +125,8 @@ fn Backend.fill_tall_frame(b: Backend, run_id: str, edits: Vec<nz.model.edit.Edi
 }
 
 /// Writes into new colour fields where the speaker's head is, which their layout and their crop of the footage follow. Without the person
-/// model they keep a usual place for it. The outlines are made here, so inspect_frames finds them.
+/// model they keep a usual place for it, as [[Backend.lay_out_round_speakers]] does it later: asking the user takes as long as they do. The
+/// outlines are made here, so inspect_frames finds them. Edits that cannot be applied are passed over: they fail the batch right after.
 fn Backend.find_heads(b: Backend, run_id: str, fill: Vec<nz.model.edit.EditCmd>, mut edits: Vec<nz.model.edit.EditCmd>, mut turn: Option<nz.session.turns.Turn>)
     needs { Host } fails { nz.model.Error } {
     if !edits.any({ e => wants_head(e) }) { return }
@@ -139,19 +138,16 @@ fn Backend.find_heads(b: Backend, run_id: str, fill: Vec<nz.model.edit.EditCmd>,
         if edits[k] is .AddGraphic { start_us, duration_us, .. } && wants_head(edits[k]) {
             wanted.push(nz.mcp.screens.Wanted { edit: k, range: (start_us, start_us + (duration_us ?? 4_000_000)), timeline: project.open_timeline().0.clone() })
         }
-        // An edit that cannot be applied fails the batch right after this.
         let _ = try project.apply(edits[k].clone())
     }
     let views: Vec<nz.mcp.screens.View> = []
     for w in wanted {
         if views.find_index({ v => v.id == w.timeline }) is .Some(i) { views[i].ranges.push(w.range) } else {
             let view = project.clone()
-            // One the batch deletes again needs no heads.
             if (try view.open(w.timeline)).is_ok() { views.push(nz.mcp.screens.View { id: w.timeline.clone(), project: view, ranges: [w.range] }) }
         }
     }
     let cache = b.host.cache_dir.clone()
-    // Asking the user for the model takes as long as they do; `lay_out_round_speakers` then does this later.
     let there = nz.vision.models.missing(nz.vision.models.background(), nz.analysis.models_dir()).is_empty() && (try nz.vision.runtime.require()).is_ok()
     if there && unmade(cache, views) {
         if b.host.jobs.running_id(nz.session.jobs.MATTE) is .Some(job) {

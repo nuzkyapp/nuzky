@@ -76,7 +76,6 @@ priv fn on_beat(project: nz.model.Project, beats: nz.analysis.Beats) -> Vec<nz.m
         if apart(beat, end) <= one_frame || apart(beat, end) > half { continue }
         let trim: nz.model.edit.EditCmd = .TrimClip { clip_id: cut.id.clone(), start_us: cut.start_us, duration_us: beat - cut.start_us, source_in_us: .None }
         let next = now.clone()
-        // A clip the template keeps may have no more footage to reach the beat.
         if (try next.apply(trim.clone())).is_ok() && next.tracks[main].clips[i].end_us() == beat {
             now = next
             out.push(trim)

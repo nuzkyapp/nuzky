@@ -1,0 +1,64 @@
+/// The frames of a finished export that go beside its answer. An agent looks at them next every time, and a look of its own sends the
+/// whole conversation again. See docs/AI-ARCHITECTURE.md, What a request costs.
+namespace nz.mcp.exported_frames
+
+/// The most pages of `check.frame_time_us` an answer brings. Only a file with many findings has more.
+priv const MOST_PAGES: u64 = 3
+
+/// The pages of times worth a look in the file of the export `job`.
+priv fn times_of(job: nz.serde.Value) -> Vec<nz.serde.Value> {
+    if job.at([.Key("result"), .Key("check"), .Key("frame_time_us")]) is .Some(.List(pages)) { pages.clone() } else { [] }
+}
+
+/// What `inspect_frames` is asked for the frames of the export `job`, a call for each page; none while it runs.
+fn looks(job: nz.serde.Value, width: Option<u32>) -> Vec<nz.serde.Value> {
+    if !nz.mcp.json.says(job, "kind", "export") || !nz.mcp.json.says(job, "status", "done") { return [] }
+    let all: Vec<nz.serde.Value> = []
+    for times in times_of(job) {
+        if all.len() == MOST_PAGES { break }
+        all.push(nz.mcp.json.object([("export_job_id", nz.mcp.json.copy(job, "job_id")), ("times_us", times.clone()), ("width", nz.mcp.json.of(width))]))
+    }
+    all
+}
+
+/// The export an answer is about: that of a rough cut stands beside it.
+priv fn job_of(answer: nz.serde.Value) -> nz.serde.Value {
+    let export = nz.mcp.json.copy(answer, "export")
+    if export is .Object(_) { export } else { answer.clone() }
+}
+
+/// `answer` with the pictures of the first pages of its export's frames, saying which those are and what else the agent has to know to see
+/// them. It has no structured content, which would hide the pictures from clients that read only that.
+fn beside(move answer: nz.serde.Value, pages: Vec<nz.mcp.ToolResult>, more: str) -> nz.mcp.ToolResult {
+    if pages.is_empty() { return nz.mcp.ToolResult.data(answer) }
+    let all = times_of(job_of(answer)).len()
+    let shown = if pages.len() == all { "every page" } else { "only the first ${pages.len()} of the $all pages" }
+    nz.mcp.json.set(mut answer, "frames", nz.mcp.json.text("the pictures show $shown of check.frame_time_us, from the exported file$more"))
+    let content: Vec<nz.mcp.Content> = [.Text(nz.mcp.json.encode(answer))]
+    for page in pages { for part in page.content { if part is .Image { .. } { content.push(part.clone()) } } }
+    nz.mcp.ToolResult.success(content)
+}
+
+namespace nz.mcp
+
+/// The pages of a finished export's frames, to go beside its answer once, as the panel's agent would look at them next.
+fn Backend.exported_frames(b: Backend, name: str, answer: nz.serde.Value) -> Vec<ToolResult> needs { Host } {
+    let pages: Vec<ToolResult> = []
+    if !b.of_the_panel() || !(name is "export_video" | "rough_cut" | "job") { return pages }
+    let job = if name == "rough_cut" { nz.mcp.json.copy(answer, "export") } else { answer.clone() }
+    let looks = nz.mcp.exported_frames.looks(job, b.frame_width)
+    if looks.is_empty() || !nz.mcp.json.says(job, "owner", b.client.id) { return pages }
+    let id = if job.text("job_id") is .Some(id) { id.to_owned() } else { return pages }
+    let known = b.kept.with_mutex({ mut kept =>
+        let known = kept.seen.contains(id)
+        if !known { kept.seen.push(id.clone()) }
+        known
+    })
+    if known { return pages }
+    for look in looks {
+        let .Ok(asked) = (try nz.mcp.params.read<nz.mcp.params.Inspect>(look)) else { break }
+        let .Ok(page) = (try b.inspect_export(id, asked)) else { break }
+        pages.push(page.clone())
+    }
+    pages
+}

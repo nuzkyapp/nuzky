@@ -51,7 +51,6 @@ pub fn video(
     let asset = nz.engine.media.probe(path, id) catch { why => fail why.to_model().context("Cannot read ${file_name(path)}") }
     if !nz.model.audio.has_audio(asset) { fail nz.mcp.failed("${file_name(path)} has no sound") }
     if !(asset.kind is .Video) { fail nz.mcp.failed("${file_name(path)} has no picture: style learns from and scores video recordings") }
-    // A language asked for explicitly corrects a recognition stored in another one.
     if store.get(asset)? is .Some(record) && (language == "auto" || record.language == language) { return Video { asset, record: record.clone() } }
     let asking = nz.mcp.transcript.Asking {
         model: hearing.model.clone(), files: nz.mcp.transcript.models(hearing.model)?, language: language.clone(), any_model: true, timing: hearing.timing,

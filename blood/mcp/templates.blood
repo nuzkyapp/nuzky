@@ -215,12 +215,12 @@ priv fn taken(name: str) -> nz.model.Error { nz.mcp.failed("TEMPLATE_EXISTS: the
 /// Keeps `project` as the template `name` with the clips `empty` as its empty shots, those the plan suggests when none are
 /// given. `replace` puts it in place of the user's template of that name.
 pub fn save(project: nz.model.Project, name: str, empty: Option<Vec<EmptyClip>>, replace: bool) -> TemplateInfo needs { Listing } fails { nz.model.Error } {
-    let name = checked_name(name)?
-    let was = named(name)
-    if !replace && was is .Some(_) { fail taken(name) }
+    let called = checked_name(name)?
+    let was = named(called)
+    if !replace && was is .Some(_) { fail taken(called) }
     let (template, _) = make(project, if empty is .Some(chosen) { chosen.clone() } else { suggested(clips(project)) })?
     let id = was ?? nz.model.edit.Ids.new_id()
-    write(path_of(id), name, template)?
+    write(path_of(id), called, template)?
     nz.mcp.discard(poster_path(id))
     info(id)?
 }
@@ -251,11 +251,11 @@ pub fn export(id: str, to: str) needs { Opening } fails { nz.model.Error } {
 }
 
 pub fn rename(id: str, name: str) -> TemplateInfo needs { Listing } fails { nz.model.Error } {
-    let name = checked_name(name)?
+    let called = checked_name(name)?
     if is_built_in(id) { fail nz.mcp.failed("A template made by Nuzky keeps its name") }
-    if named(name) is .Some(other) && other != id { fail taken(name) }
+    if named(called) is .Some(other) && other != id { fail taken(called) }
     let (_, project) = read_whole(path_of(id))?
-    write(path_of(id), name, project)?
+    write(path_of(id), called, project)?
     info(id)?
 }
 

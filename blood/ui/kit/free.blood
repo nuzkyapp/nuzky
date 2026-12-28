@@ -34,35 +34,37 @@ fn Ui.shut_place<M: std.Storable + std.Clone>(mut u: Ui<M>, move first: ui.Group
     u.v.end(move first)
 }
 
-/// How a mark looks. `glass`: it lies over a picture, so the alpha is the renderer's, corrected for its linear mixing.
-@derive(Copy) pub struct Mark { pub radius: f32 = 0.0, pub line: Ink = CLEAR, pub line_w: f32 = 1.0, pub glass: bool = false }
+/// How a mark looks. `glass`: it lies over a picture, so the alpha is the renderer's, corrected for its linear mixing over
+/// something as bright as `under`, 0 to 1.
+@derive(Copy) pub struct Mark { pub radius: f32 = 0.0, pub line: Ink = CLEAR, pub line_w: f32 = 1.0, pub glass: bool = false, pub under: f32 = 0.35 }
 
-/// The alpha that in the renderer's linear light looks as this one does in a browser: exact for black, near for white over
-/// a picture of middling brightness.
-fn Ink.through(i: Ink) -> Ink {
+priv fn linear(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+
+/// The alpha that in the renderer's linear light looks as this one does in a browser over a ground this bright.
+fn Ink.through(i: Ink, ground: f32 = 0.35) -> Ink {
     if i.a >= 1.0 || i.a <= 0.0 { return i }
-    if i.rgb == 0 { return Ink { a: 1.0 - std.f32.pow(1.0 - i.a, 2.2), ..i } }
-    let ground: f32 = 0.35
-    let lin = std.f32.pow(ground, 2.2)
-    Ink { a: std.num.min<f32>(1.0, (std.f32.pow(ground + (1.0 - ground) * i.a, 2.2) - lin) / (1.0 - lin)), ..i }
+    let own = ((((i.rgb >> 16u32) & 255u32) * 3 + ((i.rgb >> 8u32) & 255u32) * 6 + (i.rgb & 255u32)).to_f32()) / 2550.0
+    let (from, to) = (linear(ground), linear(own))
+    if std.f32.abs(to - from) < 0.01 { return i }
+    Ink { a: std.num.clamp((linear(ground + (own - ground) * i.a) - from) / (to - from), 0.0, 1.0), ..i }
 }
 
-fn Ui.finished<M: std.Storable + std.Clone>(u: Ui<M>, ink: Ink, glass: bool) -> ui.Color {
+fn Ui.finished<M: std.Storable + std.Clone>(u: Ui<M>, ink: Ink, glass: bool, under: f32 = 0.35) -> ui.Color {
     if ink.a <= 0.0 { return ui.Color.clear() }
     let ground = u.place().ground
-    if glass { ink.through().fade(u.dimming()).color() } else { u.shown(ink.over(ground), ground).color() }
+    if glass { ink.through(under).fade(u.dimming()).color() } else { u.shown(ink.over(ground), ground).color() }
 }
 
-/// A filled or outlined box, drawn on the container that is open, under all its children. A translucent colour mixes with
+/// A filled or outlined box, drawn on the container that is open, under all its children and only before the first of them. A translucent colour mixes with
 /// the container's own.
 pub fn Ui.paint<M: std.Storable + std.Clone>(mut u: Ui<M>, at: Spot, fill: Ink, look: Mark = Mark {}) {
     if at.w <= 0.0 || at.h <= 0.0 || u.v.is_probe { return }
-    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y, at.w, at.h), fill: u.finished(fill, look.glass), radius: std.num.min<f32>(look.radius, std.num.min<f32>(at.w, at.h) * 0.5), border_w: if look.line.a > 0.0 { look.line_w } else { 0.0 }, border_color: u.finished(look.line, look.glass) })
+    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y, at.w, at.h), fill: u.finished(fill, look.glass, look.under), radius: std.num.min<f32>(look.radius, std.num.min<f32>(at.w, at.h) * 0.5), border_w: if look.line.a > 0.0 { look.line_w } else { 0.0 }, border_color: u.finished(look.line, look.glass, look.under) })
 }
 
-/// A dashed outline, drawn like `paint`.
+/// A dashed outline, drawn like `paint`: before the container's first child.
 pub fn Ui.dashes<M: std.Storable + std.Clone>(mut u: Ui<M>, at: Spot, radius: f32, ink: Ink, wide: f32 = 1.0, glass: bool = false) {
-    let dash = if wide > 1.0 { wide * 2.0 } else { 3.0 }
+    let dash = wide * (if wide >= 3.0 { 2.0 } else { 3.0 })
     let look = Mark { glass }
     let along = std.num.max<f32>(0.0, at.w - radius * 2.0)
     let down = std.num.max<f32>(0.0, at.h - radius * 2.0)
@@ -86,6 +88,18 @@ pub fn Ui.dashes<M: std.Storable + std.Clone>(mut u: Ui<M>, at: Spot, radius: f3
 /// place ends, and are nothing to a screen reader: the control they stand in has a name.
 pub fn Ui.write<M: std.Storable + std.Clone>(mut u: Ui<M>, at: Spot, text: str, look: Type, glass: bool = false) {
     if at.w <= 0.0 || at.h <= 0.0 || text == "" || u.v.is_probe { return }
+    if at.w < 48.0 && u.width_of(text, look) > at.w + 1.0 {
+        let cut = ""
+        for c in text.chars() {
+            let next = "$cut"
+            next.push_char(c)
+            if u.width_of("$next…", look) > at.w { break }
+            cut = move next
+        }
+        if cut == "" { for c in text.chars() { if cut == "" { cut.push_char(c) } } } else { cut.push("…") }
+        let _ = u.v.paint_text(cut, ui.PaintText { at: ui.Rect.new(at.x, at.y, at.w + 2.0, at.h), color: u.finished(look.ink, glass), font: look.font() })
+        return
+    }
     let _ = u.v.paint_text(text, ui.PaintText { at: ui.Rect.new(at.x, at.y, at.w, at.h), color: u.finished(look.ink, glass), font: look.font() })
 }
 
@@ -155,8 +169,13 @@ pub enum Took<M> {
     Say(M)
 }
 
+fn touch_of(e: ui.InputEvent, kind: TouchKind) -> Touch {
+    Touch { kind, x: e.x, y: e.y, w: e.rect.w, h: e.rect.h, left: e.rect.x, top: e.rect.y, add: e.mods.shift || (if nz.ui.system.mac() { e.mods.cmd } else { e.mods.cmd || e.mods.ctrl }), shift: e.mods.shift, zooms: e.mods.cmd || e.mods.ctrl }
+}
+
 /// One area that takes the pointer for all that is drawn under it. A press it answers with `Say` or `Yes` is followed until
-/// it is let go, wherever the pointer goes. The keyboard passes it by.
+/// it is let go, wherever the pointer goes. The wheel it leaves goes to a scroll area, not to `on_wheel` around it. The
+/// keyboard passes it by.
 pub fn Ui.touch<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, on: |Touch| -> Took<M>) {
     let clear = u.v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
     let outside = u.place()
@@ -175,8 +194,7 @@ pub fn Ui.touch<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, o
             _ => .None
         }
         if kind is .Some(k) {
-            let took = on(Touch { kind: k, x: e.x, y: e.y, w: e.rect.w, h: e.rect.h, left: e.rect.x, top: e.rect.y, add: e.mods.shift || (if nz.ui.system.mac() { e.mods.cmd } else { e.mods.cmd || e.mods.ctrl }), shift: e.mods.shift, zooms: e.mods.cmd || e.mods.ctrl })
-            match move took {
+            match on(touch_of(e, k)) {
                 .No => ui.Reply<Act<M>>.Pass
                 .Yes => .Take
                 .Say(m) => .Send(.Say { msg: move m })
@@ -191,7 +209,7 @@ pub fn Ui.touch<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, o
 pub fn Ui.on_wheel<M: std.Storable + std.Clone>(mut u: Ui<M>, on: |Touch| -> Took<M>) {
     u.v.on_input { move e =>
         if e.kind is .Wheel { dx, dy, precise } {
-            match on(Touch { kind: .Wheel { dx, dy, precise }, x: e.x, y: e.y, w: e.rect.w, h: e.rect.h, left: e.rect.x, top: e.rect.y, add: false, shift: e.mods.shift, zooms: e.mods.cmd || e.mods.ctrl }) {
+            match on(touch_of(e, .Wheel { dx, dy, precise })) {
                 .No => ui.Reply<Act<M>>.Pass
                 .Yes => .Take
                 .Say(m) => .Send(.Say { msg: move m })
@@ -212,17 +230,16 @@ pub fn Ui.on_rest<M: std.Storable + std.Clone>(mut u: Ui<M>, there: bool, came: 
 
 /// A place the keyboard and a screen reader reach among what is drawn by hand, such as a clip: nothing of it shows but the
 /// outline of the focus. `heard` gets each key while it has the keyboard and answers what it means, None for one it leaves
-/// to the window. `how.role`, `on`, `value`, `tip` and `group` are those of a control.
-pub fn Ui.stop<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, at: Spot, move how: Hit<M>, radius: f32, move msg: M, heard: |nz.ui.keys.Press| -> Option<M>) {
+/// to the window. `how.role`, `on`, `value`, `tip` and `group` are those of a control. Answers whether it has the keyboard,
+/// however it came there.
+pub fn Ui.stop<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, at: Spot, move how: Hit<M>, radius: f32, move msg: M, heard: |nz.ui.keys.Press| -> Option<M>) -> bool {
     let (first, second) = u.open_place(key, at)
     let s = u.stand(key, false)
-    let ring = how.ring
     how.ring_radius = .Some(radius)
-    how.size = .None
-    let (g, _) = u.open_hit(key, name, Lay { w: .Px(at.w), h: .Px(at.h) }, Stand { focused: false, ..s }, move how, .Say { msg: move msg })
+    how.size = .Some((at.w, at.h))
+    let (g, _) = u.open_hit(key, name, Lay { w: .Px(at.w), h: .Px(at.h) }, s, move how, .Say { msg: move msg })
     let hit = u.v.scope_id().child("hit")
-    if s.focused { u.ring(at.w, at.h, radius, ring) }
-    if u.mem.focus == hit {
+    if u.mem.focus == hit && !u.mem.captured {
         u.v.on_input { move e =>
             let p: Option<nz.ui.keys.Press> = match e.kind {
                 .Key { key: pressed, .. } => .Some(nz.ui.keys.Press { key: pressed, mods: e.mods })
@@ -236,6 +253,7 @@ pub fn Ui.stop<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, a
     u.last = hit
     u.v.end(move g)
     u.shut_place(move first, move second)
+    u.mem.focus == hit
 }
 
 /// Whether the keyboard is on the control `key` of this container, so that its outline shows.
@@ -283,12 +301,16 @@ pub fn Ui.where_is<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> Optio
 }
 
 /// Something that is pressed, dragged, right-clicked and has keys of its own, such as a tab that moves along its strip:
-/// `grab` with `heard` for the keys while it has the keyboard and `menu` for a right click at a place of the window.
+/// `grab` with `heard` for the keys while it has the keyboard and `menu` for a right click at a place of the window. A press
+/// let go where it was tells `drag` its start and its end and does not send `msg`, which is for the keyboard and a screen
+/// reader.
 @inline
 pub fn Ui.hold<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, drag: |Drag| -> Option<M>, heard: |nz.ui.keys.Press| -> Option<M>, menu: |f32, f32| -> M, body: |mut Ui<M>| -> ()) {
     let how_now = u.under_lock(move how)
     let dead = how_now.off is .Some(_)
     let twice = std.mem.replace(mut how_now.twice, .None)
+    let wheel = how_now.wheel
+    let quiet = u.mem.captured
     let s = u.stand(key, dead)
     let (g, ground) = u.open_hit(key, name, lay, s, move how_now, .Say { msg: move msg })
     if !dead {
@@ -300,7 +322,8 @@ pub fn Ui.hold<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     u.v.on_input { move e =>
         let means: Option<M> = match e.kind {
             .Down { button, clicks } => if button == .Right { .Some(menu(e.rect.x + e.x, e.rect.y + e.y)) } else if button == .Left && clicks == 2 && !dead { twice.clone() } else { .None }
-            .Key { key: pressed, .. } => heard(nz.ui.keys.Press { key: pressed, mods: e.mods })
+            .Key { key: pressed, .. } => if quiet { .None } else { heard(nz.ui.keys.Press { key: pressed, mods: e.mods }) }
+            .Wheel { dx, dy, precise } => if wheel is .Some(say) { .Some(say(touch_of(e, .Wheel { dx, dy, precise }))) } else { .None }
             _ => .None
         }
         match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Say { msg: move m }), .None => .Pass }
@@ -318,6 +341,9 @@ pub fn Ui.on_leave<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, move msg
 
 /// Whether the keyboard is on the control `key` of this container, however it came there.
 pub fn Ui.holds_focus<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> bool { u.mem.focus == u.child_id(key).child("hit") }
+
+/// The same for a `stop` of this container.
+pub fn Ui.on_stop<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> bool { u.mem.focus == u.child_id("put-$key").child(key).child("hit") }
 
 /// Whether anything at all has the keyboard.
 pub fn Ui.knows_focus<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { !u.mem.focus.is_none() }

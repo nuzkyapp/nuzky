@@ -293,7 +293,7 @@ fn Archive.read(a: Archive, e: Entry, take: ([u8]) -> () fails E) needs { std.sy
     let bytes = std.bytes.Bytes.with_capacity(std.num.min(AT_ONCE, e.size))
     while done < e.size {
         bytes.clear()
-        let read = std.sys.Fs.read_at(a.file, start + done, std.num.min(AT_ONCE, e.size - done), mut bytes) catch { e => fail failed(e) }
+        let read = std.sys.Fs.read_at(a.file, start + done, std.num.min(AT_ONCE, e.size - done), mut bytes) catch { why => fail failed(why) }
         if read == 0 { fail broken("it ends too early") }
         crc = std.hash.crc32_from(crc, bytes.view_of())
         done += read

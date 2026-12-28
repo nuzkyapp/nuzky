@@ -37,7 +37,7 @@ pub layer HomeTrash: nz.app.library.Trash needs { std.sys.Fs, nz.sys.Machine } {
 
 /// What the entry of a program provides besides a layer of `nz.preview.Output` and one of `nz.app.library.Trash`, and `Keeping` in a `provide` inside.
 pub bundle Live = {
-    nz.mcp.Live, nz.mcp.style.Creator.Own, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Computers, Native, ui.WindowHost, std.sys.SystemEnv,
+    nz.mcp.Live, nz.preview.CoreAudio, nz.app.Native, nz.app.diagnostics.Log, Computers, Native, ui.WindowHost, std.sys.SystemEnv,
 }
 
 /// The layers with state.

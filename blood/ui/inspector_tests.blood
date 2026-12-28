@@ -1,0 +1,536 @@
+/// The inspector in the app's window, as the flows of tests/e2e go through it.
+namespace nz.ui.inspector_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn clip(t: nz.ui.rig.Test, id: str) -> nz.model.Clip {
+    if t.backend.project.project.clip(id) is .Some(c) { c.to_owned() } else { nz.model.Clip.new("gone", 0, 0, .Adjustment(nz.model.AdjustmentClip { adjust: nz.model.Adjust {}, lut: .None })) }
+}
+fn media(t: nz.ui.rig.Test, id: str) -> Option<nz.model.MediaClip> { if clip(t, id).content is .Media(m) { .Some(m.clone()) } else { .None } }
+fn transform(t: nz.ui.rig.Test, id: str) -> nz.model.Transform { nz.ui.keyframes.own_transform(clip(t, id)) }
+fn edits(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .ApplyEdits { .. } }) }
+fn close_to(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+/// The inspector alone at its usual size, with the editor's keys, toasts and what lies over the editor.
+fn window(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.col("inspector-place", w: .Fill, h: .Fill, pad: nz.ui.kit.pad(8.0, 8.0)) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) }
+    nz.ui.bindings(e, mut u)
+    nz.ui.screens.hang(.Over, e, mut u)
+    u.toasts(8.0, 8.0)
+    nz.ui.screens.hang(.Dialog, e, mut u)
+}
+
+fn editor(move b: nz.ui.rig.Backend) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let t = nz.ui.rig.alone(move b, window, 340.0, 640.0)
+    t.say(.Do(.Page { page: .Editor }))
+    t
+}
+fn select(mut t: nz.ui.rig.Test, id: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(.Do(.Select { ids: if id == "" { [] } else { [id.clone()] } })) }
+
+/// The tabs of the clip, by name.
+fn tabs(t: nz.ui.rig.Test) -> str { t.d.text("tabs-row").replace("Clip settings ", "") }
+
+/// An agent's run begins or ends.
+fn run(mut t: nz.ui.rig.Test, label: Option<str>) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    t.backend.run = label.clone()
+    t.backend.send(.RunChanged { label: label.clone() })
+    t.settle()
+}
+
+/// Lets time pass until the playhead moved or, with `home`, is at rest there; whether it came to that.
+fn plays(mut t: nz.ui.rig.Test, home: Option<i64>) -> bool needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let start = t.d.state.time_us
+    for _ in 0..200u64 {
+        t.wait(40)
+        if home is .Some(at) { if t.d.state.screens.move_sweep.on is .None { return t.d.state.time_us == at } } else if t.d.state.time_us != start { return true }
+    }
+    false
+}
+
+/// Types into a number and leaves it with Enter.
+fn number(mut t: nz.ui.rig.Test, key: str, text: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } {
+    t.d.click(key)?
+    t.d.type_text(text)
+    t.key("Enter")
+}
+
+test "the inspector shows the project, then each kind of clip in its tabs, and locks while an agent edits" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        let _ = b.edit([.AddAdjustment { start_us: 6_000_000, duration_us: .Some(2_000_000), adjust: .None, effects: .None }, .FreezeFrame { clip_id: "b", at_us: 12_000_000, duration_us: .None }, nz.ui.changed.clip("b", reverse: .Some(true))])?
+        let t = editor(move b)
+        defer t.close()
+        assert t.d.text("header/names") == "Project 0:23 · 30 fps"
+        assert t.d.on("ratio/9:16")?.on == .Some(true) && t.d.on("rate/30")?.on == .Some(true) && t.d.on("music-button")?.name == "Edit music"
+
+        t.d.click("ratio/16:9")?
+        t.d.click("rate/25")?
+        t.settle()
+        let c = t.backend.project.project.canvas.clone()
+        assert (c.width, c.height, c.fps) == (1920u32, 1080u32, 25u32) && t.d.text("size-row") == "Size 1920 × 1080"
+        t.key("Ctrl+Z")
+        t.key("Ctrl+Z")
+        assert t.backend.project.project.canvas.width == 1080 && t.backend.project.project.canvas.fps == 30
+
+        select(mut t, "a")
+        assert tabs(t) == "Video Audio Speed Color"
+        assert t.d.text("header/names") == "talk.mp4 Video · 00:10.00 · FHD · 30 fps"
+        t.d.hover("header/names")?
+        t.click("tabs/speed")?
+        select(mut t, "b")
+        assert t.d.shows("speed-section") && t.d.on("reverse")?.on == .Some(true) && t.d.text("header/names").ends_with("backwards")
+        select(mut t, "p")
+        assert tabs(t) == "Image Color" && t.d.text("header/names") == "photo.jpg Image · 00:03.00 · 1200 × 800"
+        select(mut t, "w1")
+        assert t.d.text("header/names") == "Hello there Caption · 00:04.00" && tabs(t) == "Text Animation Transform"
+        for track in t.backend.project.project.tracks.clone() {
+            for x in track.clips {
+                if x.content is .Adjustment(_) { select(mut t, x.id); assert tabs(t) == "" && t.d.shows("adjust") }
+                if x.is_freeze() { select(mut t, x.id); assert tabs(t) == "Video Color" && t.d.text("header/names").ends_with("freeze frame") }
+            }
+        }
+
+        select(mut t, "a")
+        t.click("tabs/video")?
+        run(mut t, .Some("Tighten the opener"))
+        assert t.d.on("scale")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.on("reset-transform")?.off is .Some(_)
+        let before = edits(t)
+        t.click("flip-vertical")?
+        t.click("tabs/color")?
+        assert edits(t) == before && t.d.shows("adjust")
+        select(mut t, "")
+        assert t.d.on("ratio/16:9")?.off is .Some(_) && t.d.on("rate/25")?.off is .Some(_) && t.d.on("behind/blur")?.off is .Some(_) && t.d.on("music-button")?.off is .None
+        run(mut t, .None)
+        t.click("ratio/16:9")?
+        assert t.backend.project.project.canvas.width == 1920
+    }
+}
+
+/// A title that goes right and back in two seconds, as three keyframes.
+fn moving() -> nz.ui.rig.Backend needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    let keyframes: Vec<nz.model.Keyframe> = []
+    for (t_us, x) in [(0i64, -0.3f32), (1_000_000, 0.15), (2_000_000, -0.3)] {
+        let to: nz.model.Transform = std.Default.default()
+        to.x = x
+        keyframes.push(nz.model.Keyframe { t_us, transform: to, ease: .Linear })
+    }
+    let _ = b.edit([.SetKeyframes { clip_id: "w1", keyframes }])?
+    b
+}
+
+fn ease(t: nz.ui.rig.Test, i: u64) -> nz.model.Ease { clip(t, "w1").keyframes[i].ease }
+fn curve(t: nz.ui.rig.Test, i: u64) -> [f64; 4] { nz.ui.keyframes.curve_of(ease(t, i)) }
+
+test "the move between two keyframes takes a preset, a dragged handle, keys, numbers, Copy and Paste and a curve of one's own" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(moving()?)
+        defer t.close()
+        select(mut t, "w1")
+        t.click("tabs/transform")?
+        assert !t.d.shows("curve-handle-0")
+        t.wait(1)
+        t.d.click("curve-preset/Ease out")?
+        t.settle()
+        assert ease(t, 0) == .EaseOut
+        assert plays(mut t, .None) && plays(mut t, .Some(0))
+
+        t.click("curve-fold")?
+        t.d.hover("curve-handle-1")?
+        let (x, y) = (t.d.x, t.d.y)
+        let unit: f32 = 156.0 / 2.2
+        t.d.down()
+        for i in 1..=8u64 { t.d.move_to(x - i.to_f32() * 6.0, y - i.to_f32() * unit * 0.55 / 8.0); t.backend.serve(mut t.d.state) }
+        assert plays(mut t, .None)
+        t.d.up()
+        t.settle()
+        let shaped = curve(t, 0)
+        assert ease(t, 0) is .Curve(_) && close_to(shaped[3], 1.55, 0.02) && shaped[2] < 0.6
+        assert plays(mut t, .Some(0)) && t.d.focused() == "curve-handle-1"
+        t.key("Ctrl+Z")
+        assert ease(t, 0) == .EaseOut
+        t.key("Ctrl+Shift+Z")
+        assert ease(t, 0) is .Curve(_)
+
+        t.d.focus("curve-handle-0")
+        t.key("→")
+        assert close_to(curve(t, 0)[0], shaped[0] + 0.01, 0.002)
+        number(mut t, "curve-end-progress", "130")?
+        assert close_to(curve(t, 0)[3], 1.3, 1.0e-4)
+        t.click("scale")?
+        assert t.d.state.time_us == 0
+        t.key("Ctrl+Z")
+        assert clip(t, "w1").keyframes[0].transform.scale == 1.0
+
+        let now = ease(t, 0)
+        t.click("curve-copy")?
+        assert t.d.on("curve-copy")?.name == "Copied" && t.d.on("curve-paste")?.off == .Some("This is the copied curve")
+        t.say(.Do(.Seek { t_us: 1_500_000 }))
+        assert t.d.text("keyed") == "Edits add a keyframe Move 2 → 3"
+        t.click("curve-paste")?
+        assert nz.ui.keyframes.same_ease(ease(t, 1), now)
+        assert plays(mut t, .Some(1_500_000))
+        t.click("own-first")?
+        t.click("own-save")?
+        assert t.d.state.stored.text("nuzky.curves") is .Some(kept) && kept.contains("My curve 1")
+        t.click("curve-preset/Linear")?
+        assert ease(t, 1) == .Linear
+        t.click("own-My curve 1")?
+        assert nz.ui.keyframes.same_ease(ease(t, 1), now)
+        t.click("curve-preset/Ease in")?
+        t.click("curve-everywhere")?
+        assert ease(t, 0) == .EaseIn && ease(t, 1) == .EaseIn && t.d.on("curve-everywhere")?.off == .Some("Every move has this curve")
+
+        run(mut t, .Some("lock"))
+        assert t.d.on("curve-handle-0")?.off == .Some(nz.ui.kit.AI_EDITING)
+        assert t.d.names(.Toast) == []
+    }
+}
+
+test "a voice, an equalizer or a room is listened to before it is chosen, and chosen it rings on past the last frame" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        select(mut t, "a")
+        t.click("tabs/audio")?
+        for part in ["voice-changer", "equalizer", "rooms"] { t.click("$part/fold")? }
+        t.say(.Do(.Seek { t_us: 3_000_000 }))
+        let revision = t.backend.revision
+        t.click("listen-robot")?
+        assert t.backend.playing && t.d.text("voice-changer").contains("Playing Robot") && t.d.on("listen-robot")?.name == "Stop"
+        assert t.backend.last({ r => r is .PreviewEdits { .. } }) is .Some(.PreviewEdits { cmds, .. }) && cmds is .Some(_)
+        t.backend.time_us = 3_400_000
+        t.click("listen-megaphone")?
+        assert t.backend.playing && t.d.text("voice-changer").contains("Playing Megaphone")
+        t.click("listen-megaphone")?
+        assert !t.backend.playing && t.d.state.time_us == 3_000_000 && t.backend.revision == revision
+
+        t.d.focus("choice-higher")
+        t.key("↓")
+        assert t.d.focused() == "choice-robot"
+        t.key("Enter")
+        t.click("choice-clear")?
+        t.click("choice-hall")?
+        let .Some(m) = media(t, "a") else { return }
+        assert m.voice_effect.kind == .Robot && m.room.kind == .Hall && m.equalizer.treble_db == 5.0 && clip(t, "a").duration_us == 10_000_000
+        assert !t.d.shows("cut-off")
+        t.click("listen-radio")?
+        t.click("listen-radio")?
+        assert !t.backend.playing
+
+        select(mut t, "b")
+        t.click("choice-hall")?
+        assert t.d.text("cut-off").contains("cut off 2.3 s early")
+        t.click("hold-last")?
+        let main = nz.ui.project.main_clips(t.backend.project.project)
+        assert main.len() == 3 && main[2].duration_us == 2_300_000 && !t.d.shows("cut-off")
+        t.key("Ctrl+Z")
+        assert nz.ui.project.main_clips(t.backend.project.project).len() == 2 && t.d.names(.Toast) == []
+    }
+}
+
+test "splitting voice and background asks before its model is downloaded, shows how far it is with Stop, and tells how it ended" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => if r is .VisionModels { .. } { .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: 219, downloaded: false, unavailable: .None }))) } else if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:1"))) } else { .None } })
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "a")
+        t.click("tabs/audio")?
+        t.click("split-sound")?
+        assert t.d.state.screens.split_sound.asking is .Some(a) && a.size_mb == 219
+        assert t.d.text("split-sound-model").contains("It is a one-time download of 219 MB.")
+        t.click("not-now")?
+        assert t.d.state.screens.split_sound.asking is .None && t.backend.count({ r => r is .StartSplitSound { .. } }) == 0
+        t.click("split-sound")?
+        t.click("download")?
+        t.backend.job("split-sound:1", "running", progress: 0.42)
+        t.settle()
+        assert t.d.text("splitting").starts_with("Splitting voice and background · 42%")
+        t.click("stop-split")?
+        assert t.backend.count({ r => r is .CancelJob { id } && id == "split-sound:1" }) == 1
+        t.backend.job("split-sound:1", "cancelled", nz.ui.rig.Said {})
+        t.settle()
+        assert t.d.on("split-sound")?.off is .None && t.toasts() == []
+
+        t.backend.on({ r => if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:2"))) } else { .None } })
+        t.click("split-sound")?
+        t.click("download")?
+        t.backend.job("split-sound:2", "failed", message: .Some("the sound cannot be read"))
+        t.settle()
+        assert t.toasts() == ["The sound could not be split: the sound cannot be read"]
+
+        t.backend.on({ r => if r is .StartSplitSound { .. } { .Some(.Answer(.StartSplitSound("split-sound:3"))) } else { .None } })
+        t.say(nz.ui.split_sound.me(.Split { clip_ids: ["a"] }))
+        t.click("download")?
+        t.backend.edit([.SplitSound { clip_id: "a" }])?
+        t.settle()
+        let p = t.backend.project.project.clone()
+        let split: Vec<str> = []
+        for track in p.tracks { for c in track.clips { if c.content is .Media(m) && !(m.stem is .Full) { split.push(c.id.clone()) } } }
+        assert split.len() == 2
+        t.backend.job("split-sound:3", "done", output: .Some("{\"revision\":${t.d.state.step().revision},\"sessionEpoch\":\"${t.d.state.epoch() ?? ""}\",\"clips\":[\"${split[0]}\",\"${split[1]}\"]}"))
+        t.settle()
+        assert t.d.state.screens.split_sound.done is .Some(d) && d.text == "Voice and background are on their own tracks"
+        t.key("Ctrl+Z")
+        t.settle()
+        assert t.d.state.screens.split_sound.done is .None && media(t, "a") is .Some(m) && m.stem is .Full && t.backend.project.project.tracks.len() == p.tracks.len() - 2
+    }
+}
+
+test "a clip read aloud says whose voice it is and opens its text in the reading panel" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let project = nz.ui.rig.sample()
+        project.assets[2].speech = .Some(nz.model.Speech { text: "Welcome to Lisbon.", voice: "en-heart" })
+        let b = nz.ui.rig.Backend.new(move project)
+        b.on({ r => if r is .Voices { .Some(.Answer(.Voices([nz.app.read_aloud.VoiceInfo { id: "en-heart", name: "Heart", speaks: "English, American", sounds: "Woman", natural: true, memory_mb: 0, not_here: .None, optional: false, caution: .None, terms: .None, size_mb: 0, download_mb: 0, started: false, model: "", own: false }]))) } else { .None } })
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "m")
+        assert t.d.text("speech").contains("Welcome to Lisbon.") && t.d.text("speech").contains("Heart · English, American")
+        t.click("edit-speech")?
+        assert t.d.state.voiceover == .Some(.Read) && t.d.state.selection == ["m"]
+    }
+}
+
+fn rhythm(r: nz.app.beats.Rhythm, clips: u64) -> nz.app.beats.RhythmPlan {
+    nz.app.beats.RhythmPlan { rhythm: r, clips, cut_us: [], end_us: 28_000_000, project_end_us: 28_000_000, past_end: nz.app.beats.PastEnd { titles: 0, captions: 0, overlays: 0 }, repeated: 0, continued: 0, beat_after_end: false, captions_removed: 0, intro_cut: false, same_as: if r is .Builds { .Some(nz.app.beats.Rhythm.Calm) } else { .None }, error: .None }
+}
+
+fn plans(current: Option<nz.app.beats.CurrentCut>) -> nz.app.beats.BeatPlans {
+    nz.app.beats.BeatPlans {
+        clip_id: "m", song: nz.app.beats.SongBeats { beats_us: [], first_bar: 0, drops: [nz.app.beats.SongDrop { at_us: 18_000_000, beat_starts: true }] }, steady: true, bpm: 99.0, beat_from_us: .Some(18_000_000), builds_drop_us: .None,
+        videos: 6, pictures: 0, footage_end_us: 28_000_000, song_end_us: 30_000_000, rhythms: [rhythm(.Calm, 12), rhythm(.Builds, 12), rhythm(.Fast, 40)], current, cover_frame: false,
+    }
+}
+
+test "the beat of a song is found, its rhythms say what each would cut, and a cut shows as the current one" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => match r { .BeatPlans { .. } => .Some(.Answer(.BeatPlans(.None))), .FindBeats { .. } => .Some(.Answer(.FindBeats(.Some("beats:song")))), _ => .None } })
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "m")
+        assert t.backend.count({ r => r is .FindBeats { .. } }) == 1
+        t.backend.job("beats:song", "running", progress: 0.3)
+        t.settle()
+        assert t.d.text("finding").starts_with("Finding the beat in City walk · 30%")
+        t.click("stop-beats")?
+        t.backend.job("beats:song", "cancelled", nz.ui.rig.Said {})
+        t.settle()
+        assert t.d.text("beats") == "Beats Stopped before the beat was found. Find the beat" && t.d.focused() == "find-beats"
+        t.click("find-beats")?
+        assert t.backend.count({ r => r is .FindBeats { .. } }) == 2
+
+        t.backend.on({ r => if r is .BeatPlans { .. } { .Some(.Answer(.BeatPlans(.Some(plans(.None))))) } else { .None } })
+        t.backend.job("beats:song", "done", nz.ui.rig.Said {})
+        t.settle()
+        let said = t.d.text("beats")
+        assert said.contains("99 BPM · beat from 00:18") && said.contains("12 clips from your 6 videos · their sound muted")
+        assert said.contains("City walk drops where its beat starts, at 00:18, so here this is the same as Calm.")
+        assert t.d.on("rhythm-builds")?.on == .Some(true) && t.d.on("rhythm-fast")?.value == "40 clips"
+        t.click("rhythm-fast")?
+        assert t.d.text("beats").contains("40 clips from your 6 videos") && t.d.text("beats").contains("A cut on every beat after the intro.")
+        t.click("beat-details")?
+        assert t.d.text("details").contains("The first 18.0 s, before the beat, stay one shot.") && t.d.text("details").contains("City walk fades out over it.")
+
+        run(mut t, .Some("Looking at the beat"))
+        assert t.d.on("rhythm-calm")?.off is .Some(_) && t.d.on("cut-to-beat")?.off is .Some(_) && t.d.on("rhythm-calm")?.value == "12 clips"
+        run(mut t, .None)
+
+        t.backend.on({ r => match r {
+            .CutToBeat { .. } => .Some(.Answer(.CutToBeat(nz.app.api.BeatCutDone { snapshot: cut_snapshot(), clips: 40, repeated: 0, captions_removed: 0 })))
+            .BeatPlans { .. } => .Some(.Answer(.BeatPlans(.Some(plans(.Some(nz.app.beats.CurrentCut { rhythm: .Fast, newest: true }))))))
+            _ => .None
+        } })
+        t.click("cut-to-beat")?
+        assert t.backend.last({ r => r is .CutToBeat { .. } }) is .Some(.CutToBeat { rhythm: asked, keep_video_sound, .. }) && asked == .Fast && !keep_video_sound
+        assert t.toasts().contains("Cut 40 clips to the beat of City walk")
+        assert t.d.on("rhythm-fast")?.name == "Fast, current" && t.d.text("beats").contains("Picking another rhythm replaces this cut.") && t.d.text("beats").contains("40 clips from your 6 videos, their sound muted")
+        t.click("rhythm-calm")?
+        assert t.backend.last({ r => r is .CutToBeat { .. } }) is .Some(.CutToBeat { rhythm: again, .. }) && again == .Calm
+    }
+}
+
+/// The project a revision later, as the cut leaves it.
+fn cut_snapshot() -> nz.session.Snapshot {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.revision = 90
+    b.snapshot([], .None)
+}
+
+test "Flip horizontally and vertically stand at the end of the rotation row, take the keyboard and are one step to undo" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        select(mut t, "p")
+        let (across, down, turn) = (t.d.place("flip-horizontal")?, t.d.place("flip-vertical")?, t.d.place("rotation")?)
+        assert (across.w, across.h) == (30.0f32, 26.0f32) && down.x - (across.x + across.w) == 8.0 && across.x > turn.x + turn.w
+        t.d.focus("flip-horizontal")
+        t.key("Enter")
+        assert clip(t, "p").flips().horizontal && !clip(t, "p").flips().vertical && t.d.on("flip-horizontal")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        assert !clip(t, "p").flips().horizontal
+        t.click("flip-horizontal")?
+        t.click("flip-vertical")?
+        assert clip(t, "p").flips().horizontal && clip(t, "p").flips().vertical && t.d.text("transform/fold").contains("Transform")
+        run(mut t, .Some("Flip"))
+        assert t.d.on("flip-vertical")?.off == .Some(nz.ui.kit.AI_EDITING)
+        t.click("flip-vertical")?
+        assert clip(t, "p").flips().vertical
+        let _ = t.backend.edit([nz.ui.changed.clip("p", flip_vertical: .Some(false))])?
+        t.settle()
+        assert t.d.on("flip-vertical")?.on == .Some(false)
+    }
+}
+
+test "a speed typed for a take moves its captions and the b-roll with the picture and leaves the music, one undo brings all back" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        select(mut t, "a")
+        t.click("tabs/speed")?
+        number(mut t, "speed-value", "2")?
+        assert clip(t, "a").duration_us == 5_000_000 && t.d.text("lengths") == "Duration 5.0 s Source used 10.0 s"
+        assert clip(t, "b").start_us == 5_000_000 && clip(t, "w1").duration_us == 2_000_000 && clip(t, "p").start_us == 1_000_000 && clip(t, "m").duration_us == 30_000_000
+        assert t.d.shows("keep-pitch")
+        t.key("Ctrl+Z")
+        assert clip(t, "a").duration_us == 10_000_000 && clip(t, "w1").duration_us == 4_000_000 && clip(t, "p").start_us == 2_000_000
+
+        t.click("speed-mode/ramp")?
+        let .Some(m) = media(t, "a") else { return }
+        assert m.ramp.len() == 4 && t.d.on("ramp-0")?.on == .Some(true)
+        t.d.focus("ramp-curve")
+        t.key("→")
+        t.key("Delete")
+        assert media(t, "a") is .Some(less) && less.ramp.len() == 3
+        t.key("Enter")
+        assert media(t, "a") is .Some(more) && more.ramp.len() == 4
+        t.d.drag("ramp-point-0", 0.0, -20.0)?
+        t.settle()
+        assert media(t, "a") is .Some(up) && up.ramp[0].speed > 1.3
+        t.key("Ctrl+Z")
+        assert media(t, "a") is .Some(back) && back.ramp[0].speed == 1.0
+    }
+}
+
+fn shapes(t: nz.ui.rig.Test, id: str) -> Vec<nz.model.MaskKind> { [m.kind for m in transform(t, id).masks.list] }
+
+test "masks are added from their tiles and the menu, subtracted, put in another order by key and by drag, typed, reshaped and removed" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        select(mut t, "a")
+        t.click("more")?
+        t.click("mask/fold")?
+        assert t.d.state.screens.mask_ui.open == .Some("a")
+        t.click("mask-heart")?
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart] && transform(t, "a").masks.list[0].x == 0.0
+        t.click("mask-add")?
+        t.d.click_named(.MenuItem, "Circle")?
+        t.settle()
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart, .Circle] && t.d.on("mask-choose-1")?.on == .Some(true)
+        t.click("mask-mode/subtract")?
+        assert transform(t, "a").masks.list[1].mode == .Subtract && t.d.text("mask-row-1").contains("Subtract")
+
+        t.d.focus("mask-grip-1")
+        t.key("↑")
+        assert shapes(t, "a") == [nz.model.MaskKind.Circle, .Heart] && t.d.focused() == "mask-grip-0" && t.d.on("mask-grip-0")?.name == "Move Circle, mask 1 of 2"
+        t.d.drag("mask-grip-0", 0.0, 32.0)?
+        t.settle()
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart, .Circle] && t.d.on("mask-choose-1")?.on == .Some(true)
+
+        number(mut t, "mask-feather-value", "20")?
+        assert close_to(transform(t, "a").masks.list[1].feather.to_f64(), 0.2, 1.0e-4)
+        t.click("mask-invert")?
+        assert transform(t, "a").masks.list[1].invert && t.d.text("mask-row-1").contains("Subtract · Inverted")
+        t.click("mask-shape")?
+        t.d.click_named(.MenuItem, "Star")?
+        t.settle()
+        assert shapes(t, "a") == [nz.model.MaskKind.Heart, .Star]
+
+        let moved = transform(t, "a")
+        let _ = t.backend.edit([.SetKeyframes { clip_id: "a", keyframes: [nz.model.Keyframe { t_us: 0, transform: moved.clone(), ease: .Linear }, nz.model.Keyframe { t_us: 2_000_000, transform: moved, ease: .Linear }] }])?
+        t.settle()
+        t.click("mask-mode/add")?
+        for k in clip(t, "a").keyframes { assert k.transform.masks.list[1].mode == .Add }
+        t.click("mask-choose-1")?
+        assert t.d.state.screens.mask_ui.released
+        t.click("mask-remove-0")?
+        assert clip(t, "a").keyframes[1].transform.masks.list.len() == 1 && t.d.on("mask-choose-0")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        assert clip(t, "a").keyframes[1].transform.masks.list.len() == 2
+
+        t.click("mask-add")?
+        t.d.click_named(.MenuItem, "Draw")?
+        t.settle()
+        assert t.d.state.screens.mask_ui.drawing is .Some(d) && d.clip_id == "a" && d.index is .None
+        assert t.d.names(.Toast) == []
+    }
+}
+
+test "a motion is one click, replaces keyframes of one's own with Undo, and can run to the end of the sentence" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        let _ = b.edit([.SetKeyframes { clip_id: "a", keyframes: [nz.model.Keyframe { t_us: 0, transform: std.Default.default(), ease: .Linear }] }])?
+        let t = editor(move b)
+        defer t.close()
+        select(mut t, "a")
+        t.click("more")?
+        t.click("motion/fold")?
+        assert t.d.on("motion-strength/15%")?.off == .Some("Pick a motion first")
+        t.click("motion-Push in")?
+        assert clip(t, "a").keyframes.len() == 2 && t.toasts() == ["Replaced 1 keyframe with Push in"] && t.d.on("motion-Push in")?.on == .Some(true)
+        t.click("motion-strength/15%")?
+        assert close_to(clip(t, "a").keyframes[1].transform.scale.to_f64(), 1.15, 1.0e-3)
+        t.click("motion-none")?
+        assert clip(t, "a").keyframes.is_empty() && t.d.on("motion-none")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        assert clip(t, "a").keyframes.len() == 2
+    }
+}
+
+fn whole_frame(t_us: i64) -> nz.preview.Frame { nz.preview.Frame { width: 2, height: 4, flags: 0, t_us, due_ns: 0, generation: 1, rgba: Vec.filled<u8>(32, 90) } }
+
+test "a slider of Adjust shows the picture before and after while it is held, and a colour is picked in the app's own picker" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        t.wait(1)
+        select(mut t, "a")
+        t.click("tabs/color")?
+        t.d.state.screens.preview.frames.shown = .Some(whole_frame(0))
+        t.d.state.screens.preview.frames.count = 1
+        t.d.hover("adjust-Exposure")?
+        let (x, y) = (t.d.x, t.d.y)
+        t.d.down()
+        t.d.move_to(x + 20.0, y)
+        t.settle()
+        assert t.d.text("pair") == "Before After"
+        t.d.up()
+        t.wait(200)
+        assert !t.d.shows("pair") && media(t, "a") is .Some(m) && m.adjust.exposure > 0.05
+        t.d.focus("adjust-Contrast")
+        t.key("→")
+        assert t.d.shows("pair")
+        t.wait(1300)
+        assert !t.d.shows("pair")
+        t.click("reset-adjust")?
+        assert media(t, "a") is .Some(plain) && plain.adjust == (nz.model.Adjust {})
+
+        select(mut t, "")
+        t.click("canvas-color")?
+        t.d.click("color-hex")?
+        t.d.type_text("#2997ff")
+        t.key("Enter")
+        assert t.backend.project.project.canvas.background == "#2997ff" && !t.d.shows("color-picker") && t.d.on("canvas-color")?.value == "#2997FF"
+        t.click("canvas-color")?
+        t.d.drag("color-field", 40.0, 30.0)?
+        t.settle()
+        assert t.backend.project.project.canvas.background != "#2997ff"
+        t.key("Esc")
+        assert !t.d.shows("color-picker")
+        t.key("Ctrl+Z")
+        assert t.backend.project.project.canvas.background == "#2997ff"
+    }
+}

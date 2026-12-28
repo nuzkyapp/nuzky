@@ -201,6 +201,7 @@ fn on_timelines(edit: nz.model.edit.EditCmd) -> bool {
         | .CopyClipsToTimeline { .. }
 }
 
+/// Outlines of a speaker who stands in a 3D scene are started at the end, before a frame of it is asked for.
 fn run(b: nz.mcp.Backend, asked: nz.serde.Value, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let args = sent(b, asked, state)?
@@ -244,7 +245,6 @@ fn run(b: nz.mcp.Backend, asked: nz.serde.Value, state: nz.session.SessionState,
     if filled > 0 { nz.mcp.json.set(mut result, "filled", nz.mcp.json.text("the wide footage left bars, so it now fills the frame and follows the face")) }
     if !lies_over.is_empty() { nz.mcp.json.set(mut result, "lies_over", nz.mcp.json.texts(lies_over)) }
     b.held.with_mutex({ mut held => { held.rejected = .None } })
-    // A speaker standing in a 3D scene is found now, not when a frame of it is asked for.
     if !applied.graphics.is_empty() && b.prepares_mattes() {
         nz.mcp.json.set(mut result, "preparing", nz.mcp.json.text("the speaker's outline; inspect_frames waits for it, so do not wait first"))
     }

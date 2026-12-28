@@ -109,7 +109,6 @@ priv fn cut_ranges(before: nz.model.Project, change: nz.session.summary.Cut) -> 
             } else if change.passages.get_view(m.asset_id) is .Some(gone) { passages = gone.to_owned() }
             for (from, to) in passages {
                 let (a, b) = (place(clip, map.offset_of(from.to_f64())), place(clip, map.offset_of(to.to_f64())))
-                // Played backwards, a passage's end comes first.
                 if a != b { ranges.push((std.num.min(a, b), std.num.max(a, b))) }
             }
         }

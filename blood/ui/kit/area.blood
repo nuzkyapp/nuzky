@@ -9,6 +9,9 @@ pub struct AreaLook {
     /// It grows with its lines from `least` to `most`, and scrolls past that.
     pub least: u64 = 1
     pub most: u64 = 5
+    /// Its height in place of counting lines, for one that fills a pane; it then shows how far it is scrolled.
+    pub h: f32 = 0.0
+    pub hint_ink: Ink = Ink { rgb: 0x7c7c84 }
     pub pad: Edges = Edges { top: 8.0, right: 10.0, bottom: 8.0, left: 10.0 }
     pub fill: Ink = Ink { rgb: 0xffffff, a: 0.055 }
     pub line_ink: Ink = Ink { rgb: 0xffffff, a: 0.08 }
@@ -129,10 +132,10 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     }
     let f = u.held(hit, owed ?? inner.clone())
     let wide = if u.rect_of(box) is .Some(r) { r.w } else { 0.0 }
-    let room = std.num.max<f32>(20.0, wide - look.pad.left - look.pad.right - 1.0)
+    let room = std.num.max<f32>(20.0, wide - look.pad.left - look.pad.right - (if look.h > 0.0 { 0.0 } else { 1.0 }))
     let rows = u.rows(f.value, type, room)
     let n = rows.len()
-    let shown = std.num.clamp<u64>(n, look.least, look.most)
+    let shown = if look.h > 0.0 { std.num.max<u64>(1, ((look.h - look.pad.top) / tall).to_u64()) } else { std.num.clamp<u64>(n, look.least, look.most) }
     let caret = row_of(rows, f.selection.caret)
     let top = std.num.min<u64>(u.mem.tops.lookup(hit.bits) ?? 0, n - std.num.min<u64>(n, shown))
     if has && !u.v.is_probe {
@@ -140,7 +143,7 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
         if caret >= top + shown { top = caret + 1 - shown }
         if u.mem.tops.lookup(hit.bits) != .Some(top) { u.frame.tops.push((hit.bits, top)) }
     }
-    let h = shown.to_f32() * tall + look.pad.top + look.pad.bottom
+    let h = if look.h > 0.0 { look.h } else { shown.to_f32() * tall + look.pad.top + look.pad.bottom }
     u.dimmed(dead)
     let g = u.open(.Stack, key, Lay { w: .Fill, h: .Px(h), radius: look.radius, fill: look.fill, line: if has && !look.still { ACCENT } else { look.line_ink }, clip: true })
     let ground = u.place().ground
@@ -159,7 +162,11 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     let clear = u.v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
     u.v.button_box("hit", name, .Fill, .Fill, clear, .Own { own: .Nothing })
     u.v.describe(if dead { ui.DISABLED } else { 0u8 }, value)
-    if !dead {
+    if look.h > 0.0 && n > shown && wide > 0.0 {
+        let part = std.num.max<f32>(20.0, h * shown.to_f32() / n.to_f32())
+        u.mark(wide - 8.0, 2.0 + top.to_f32() / (n - shown).to_f32() * (h - part - 4.0), 6.0, part, 3.0, white(0.14), ground)
+    }
+    if !dead && !u.mem.captured {
         for k in move keys {
             let Key { key: pressed, shift, act } = move k
             u.v.on_key(pressed, ui.Mods { shift }, move act)
@@ -183,11 +190,11 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
         u.frame.keys.push((key.clone(), hit))
         u.held_by(hit)
         u.frame.fields.push(FieldSeen { id: hit, text: inner.clone(), whole: false, area: true })
-        let _ = u.see(Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: value.clone(), off: off.clone() })
+        if u.place().seen is .Some(at) { u.frame.seen[at] = Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: value.clone(), off: off.clone(), parent: u.frame.seen[at].parent, layer: u.frame.seen[at].layer } }
         if off is .Some(why) { u.tip_for(hit, why, true) }
     }
     u.at("lines", look.pad.left, look.pad.top) { mut u =>
-        if f.value == "" && look.hint != "" { u.words(look.hint, Type { ink: FAINT, ..type }) }
+        if f.value == "" && look.hint != "" { u.words(look.hint, Type { ink: look.hint_ink, ..type }) }
         for i in top..std.num.min<u64>(n, top + shown) {
             let text = f.value[rows[i].from..rows[i].to].clone()
             if text == "" { u.shape("", h: .Px(tall)) } else { u.words(text, type) }
