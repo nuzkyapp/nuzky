@@ -40,7 +40,6 @@ test "a hole stays open and a dot apart from its letter stays solid" {
         let rings: Vec<u64> = [s.len() for s in found]
         rings.sort()
         assert rings == [1, 2]
-        // The V of Montserrat: its strokes cross below the notch.
         let v: Vec<[f32; 2]> = [[277.0, 0.0], [-19.0, 700.0], [235.0, 700.0], [476.0, 109.0], [325.0, 109.0], [573.0, 700.0], [805.0, 700.0], [509.0, 0.0]]
         let made = extrude(shapes([v])?, 100.0, 0.0, 0)
         assert covers(made, [100.0, 600.0]) && covers(made, [390.0, 50.0]) && !covers(made, [400.0, 600.0])
