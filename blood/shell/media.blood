@@ -1,0 +1,173 @@
+/// Media files: adding them, finding them again, and what the interface shows of them.
+namespace nz.shell
+
+/// A photo is decoded whole while it is read, so each one more takes memory for all its pixels.
+priv const READ_AT_ONCE: u64 = 4
+
+priv struct Probed { path: str, asset: Result<nz.model.Asset, nz.model.Error>, silent: Option<str> }
+
+/// The media files that open, in the given order, why the others do not, and why videos among them open without their sound.
+priv struct Read { assets: Vec<nz.model.Asset>, failed: Vec<nz.app.api.ImportFailure>, silent: Vec<nz.app.api.ImportFailure> }
+
+bundle Adding = { nz.engine.media.Probing, nz.session.network.Reading, std.sys.Clock, nz.session.Kept, std.tasks.Tasks, nz.ff.Ff }
+
+/// The asset of the file at `path`, under the id it is given.
+fn asset_of(path: str, id: str) -> Result<nz.model.Asset, nz.model.Error> needs { nz.engine.media.Probing } {
+    match move try nz.engine.media.probe(path, id) { .Ok(asset) => .Ok(move asset), .Err(why) => .Err(nz.engine.Error.to_model(move why)) }
+}
+
+/// FFmpeg would open addresses and protocols; only local files are media.
+priv fn probed(path: str) -> Probed needs { nz.engine.media.Probing, nz.model.edit.Ids } {
+    if (try nz.session.local_media_path(path)) is .Err(why) { return Probed { path: path.clone(), asset: .Err(why.clone()), silent: .None } }
+    if !nz.engine.files.is_file(path) { return Probed { path: path.clone(), asset: .Err(failed("$path is not a file")), silent: .None } }
+    let asset = asset_of(path, nz.model.edit.Ids.new_id())
+    let silent: Option<str> = if asset is .Ok(found) && found.kind is .Video && !found.has_audio { nz.engine.media.unplayable_sound(path) ?? .None } else { .None }
+    Probed { path: path.clone(), asset, silent }
+}
+
+priv fn read_media(paths: Vec<str>) -> Read needs { Adding } fails { nz.model.Error } {
+    let out = Read { assets: [], failed: [], silent: [] }
+    for one in nz.app.jobs.several<Probed>(paths.len(), READ_AT_ONCE, { i => probed(paths[i]) }) {
+        if one.silent is .Some(why) { out.silent.push(.{ path: one.path.clone(), error: why.clone() }) }
+        match one.asset {
+            .Ok(asset) => out.assets.push(asset.clone())
+            .Err(why) => out.failed.push(.{ path: one.path.clone(), error: why.full() })
+        }
+    }
+    nz.session.network.allow_picked(out.assets.view_of())?
+    out
+}
+
+fn App.import_media(a: App, paths: Vec<str>, epoch: Option<str>) -> nz.app.api.ImportResult needs { Working } fails { nz.model.Error } {
+    did("import ${paths.len()} files")
+    let Read { assets, failed, silent } = read_media(paths)?
+    let added = [one.id.clone() for one in assets]
+    let snap = if assets.is_empty() {
+        a.open.with_mutex({ mut p => same(p, epoch)?; snapshot(p, [])? })
+    } else {
+        a.edit([.AddAssets { assets }], .None, nz.session.Expect {}, epoch)?
+    }
+    a.prepare_media(snap.project)
+    .{ snapshot: snap, added, failed, silent }
+}
+
+/// Points missing media at the file the person picked, and the project's other missing media at the files of the same names
+/// found where it moved too, as one step.
+fn App.relink_media(a: App, asset_id: str, path: str, epoch: Option<str>) -> nz.app.api.RelinkResult needs { Working } fails { nz.model.Error } {
+    did("relink media")
+    let project = a.project(epoch)?
+    let assets = nz.session.relink(project, asset_id, path, { path, id => asset_of(path, id) })?
+    let relinked = [one.id.clone() for one in assets]
+    let snap = a.edit([.RelinkAssets { assets }], .None, nz.session.Expect {}, epoch)?
+    a.prepare_media(snap.project)
+    .{ snapshot: snap, relinked }
+}
+
+priv const THUMB_HEIGHT: f32 = 120.0
+
+fn App.thumbnail(a: App, asset_id: str) -> Option<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let .Some(asset) = project.asset(asset_id) else { return .None }
+    let found = nz.app.thumbs.frame(a.cache, asset, THUMB_HEIGHT, std.u32.MAX) catch { e => fail nz.engine.Error.to_model(move e) }
+    if move found is .Some((rgba, width, height)) { .Some(.{ width, height, rgba }) } else { .None }
+}
+
+/// The peaks `from` to `to` of a file's sound, or of its voice or background.
+fn App.waveform(a: App, asset_id: str, stem: nz.model.Stem, from: u64, to: u64) -> Option<nz.app.api.WaveformPeaks> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let .Some(asset) = project.asset(asset_id) else { return .None }
+    let path = nz.engine.audio.pcm_path(a.cache, asset)
+    if a.flags({ mut f => f.audio_failed.contains(path) }) { return .Some(.{ peaks: [], complete: true }) }
+    let made: Option<(Vec<u8>, bool)> = try nz.engine.audio.waveform_peaks(a.cache, asset, stem, from, to)
+    if move made is .Some((peaks, complete)) { .Some(.{ peaks, complete }) } else { .None }
+}
+
+fn App.match_gain(a: App, clip_id: str) -> Option<f64> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    for track in project.tracks { for clip in track.clips { if clip.id == clip_id { return nz.engine.audio.match_gain_db(a.cache, project, clip) } } }
+    .None
+}
+
+/// The side of the file's sound that has it all, when a microphone recorded on one side only.
+fn App.sound_only_in(a: App, asset_id: str) -> Option<nz.model.Mono> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let .Some(asset) = project.asset(asset_id) else { return .None }
+    nz.engine.audio.sound_only_in(a.cache, asset)
+}
+
+/// The colour of the green or blue screen of each clip, none where none is found.
+fn App.find_screens(a: App, clip_ids: Vec<str>, epoch: Option<str>) -> Vec<Option<str>> needs { Working } fails { nz.model.Error } {
+    let project = a.project(epoch)?
+    let out: Vec<Option<str>> = []
+    for id in clip_ids { out.push(nz.engine.key.find_screen(a.cache, project, id) catch { e => fail nz.engine.Error.to_model(move e) }) }
+    out
+}
+
+/// The colour of a clip as recorded around `at`, a point of its whole upright picture from 0 to 1 each way.
+fn App.pick_screen_color(a: App, clip_id: str, t_us: i64, at: [f32; 2], epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let project = a.project(epoch)?
+    nz.engine.key.pick_color(a.cache, project, clip_id, t_us, at) catch { e => fail nz.engine.Error.to_model(move e) }
+}
+
+priv fn sources(files: Vec<nz.engine.matte.Wanted>) -> Vec<str> { [f.asset.path.clone() for f in files] }
+
+/// Files of the open project with a background: those that still wait for the person to be found in them, and those no person
+/// was found in.
+fn App.mattes_missing(a: App) -> (Vec<str>, Vec<str>) needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let nobody = nz.engine.matte.needed(project)
+    nobody.retain { f => nz.engine.matte.nobody(a.cache, f.asset.path) }
+    (sources(nz.engine.matte.missing(a.cache, project)), sources(nobody))
+}
+
+/// Files of the open project whose clips with eye contact still wait for their eyes to be measured.
+fn App.eyes_missing(a: App) -> Vec<str> needs { Working } fails { nz.model.Error } { sources(nz.engine.eyes.missing(a.cache, a.project()?)) }
+
+fn App.formats(a: App, request: nz.app.export.ExportRequest) -> Vec<nz.engine.encoder.FormatOffer> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    nz.engine.export.format_offers(project, request.options(false)) catch { e => fail nz.engine.Error.to_model(move e) }
+}
+
+/// Evenly spaced frames of a video side by side, for the clips on the timeline.
+fn App.filmstrip(a: App, asset_id: str) -> Option<nz.app.api.FilmstripPicture> needs { Working } fails { nz.model.Error } {
+    let project = a.project()?
+    let .Some(asset) = project.asset(asset_id) else { return .None }
+    let made = nz.app.thumbs.filmstrip(a.cache, asset) catch { e => fail nz.engine.Error.to_model(move e) }
+    let .Some(strip) = made else { return .None }
+    let .Some(picture) = picture_of(strip.url) else { fail failed("The frames of ${asset.name} could not be drawn") }
+    .Some(.{ picture, frame_width: strip.frame_width, frame_height: strip.frame_height, interval_us: strip.interval_us, count: strip.count })
+}
+
+/// Saves only the captions as `.srt` files beside `path` and answers which.
+fn App.export_captions(a: App, path: str, replace: bool, epoch: Option<str>) -> Vec<str> needs { Working } fails { nz.model.Error } {
+    let host = a.host(epoch)?
+    defer nz.session.host.Host.release(move host)
+    nz.app.export.save_captions(host.session.state()?.project, host.transcripts, path, replace)?
+}
+
+/// The `.srt` files the project's captions would be saved as beside `path`, without writing them.
+fn App.caption_files(a: App, path: str) -> Vec<str> needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    [f.0.clone() for f in nz.app.export.caption_files(host.session.state()?.project, host.transcripts, path)]
+}
+
+fn App.add_sticker(a: App, key: str, start_us: i64, epoch: Option<str>) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let here = a.here()?
+    let project = a.project()?
+    let prepared = nz.mcp.stickers.prepare(nz.mcp.stickers.find(key)?, project.assets.view_of(), std.num.max(start_us, 0), .None, .None)?
+    let snap = a.edit(prepared.edits.clone(), .None, here, epoch)?
+    a.prepare_media(snap.project)
+    snap
+}
+
+/// The pixels of a PNG or JPEG given as a data URL; none when it cannot be read.
+pub fn picture_of(url: str) -> Option<nz.app.api.Picture> {
+    let comma: Option<u64> = try url.find(",")
+    let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(url[comma? + 1..url.len()].clone(), .Standard)
+    let decoded: Option<image.Image> = try image.decode(bytes?, .{ max_pixels: MOST_PIXELS })
+    let image.Image { w, h, pixels } = decoded?
+    .Some(.{ width: w, height: h, rgba: pixels })
+}
+
+priv const MOST_PIXELS: u64 = 64_000_000

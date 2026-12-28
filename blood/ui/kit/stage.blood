@@ -931,6 +931,9 @@ pub fn Stage.complain<M: std.Storable + std.Clone>(mut g: Stage<M>, text: str) {
 /// Whether nothing is left to draw or do but what moves by itself, such as the playhead or a spinner.
 pub fn Stage.rests<M: std.Storable + std.Clone>(g: Stage<M>) -> bool { !g.restless }
 
+/// What a window's last frame shows.
+pub fn Stage.seen_in<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<Seen> { g.frames[win.index()].seen.clone() }
+
 /// What the main window's last frame shows.
 pub fn Stage.seen<M: std.Storable + std.Clone>(g: Stage<M>) -> Vec<Seen> { g.frames[0].seen.clone() }
 
@@ -938,8 +941,10 @@ pub fn Stage.focus<M: std.Storable + std.Clone>(g: Stage<M>) -> ui.Id { g.minds[
 
 pub fn Stage.copied_last<M: std.Storable + std.Clone>(g: Stage<M>) -> str { if g.copied.len() == 0 { "" } else { g.copied[g.copied.len() - 1].clone() } }
 
-pub fn Stage.place_of<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) -> ui.Rect {
-    let .Some(ix) = g.runner.find_slot(nz.ui.Win.Main) else { return ui.Rect.zero() }
+pub fn Stage.place_of<M: std.Storable + std.Clone>(mut g: Stage<M>, id: ui.Id) -> ui.Rect { g.place_in(.Main, id) }
+
+pub fn Stage.place_in<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.ui.Win, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = g.runner.find_slot(win) else { return ui.Rect.zero() }
     let .Some(slot) = g.runner.take_slot(ix) else { return ui.Rect.zero() }
     let r = slot.session.scene.rect_of(id) ?? ui.Rect.zero()
     g.runner.restore_slot(ix, move slot)

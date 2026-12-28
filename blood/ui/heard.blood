@@ -33,7 +33,7 @@ fn Editor.hear(mut e: Editor, move event: nz.app.api.Event) {
             if error is .Some(_) { e.saving = .Error } else if newest { e.saving = .Saved }
         }
         .AudioReady { asset_id } => { e.reload_wave(asset_id); e.tell(.Event(.AudioReady { asset_id })) }
-        .RunSummary { run_id, changes, changed, cut } => e.run_told = .Some(RunTold { run_id, changes: move changes, changed: !changed.is_empty(), cut })
+        .RunSummary { run_id, changes, changed, cut } => e.run_told = .Some(RunTold { run_id, changes: move changes, changed, cut })
         .RunChanged { label } => {
             let ended = std.mem.replace(mut e.last_run, label.clone())
             e.ai_run = label.clone()
@@ -50,6 +50,7 @@ fn Editor.hear(mut e: Editor, move event: nz.app.api.Event) {
         .CloseSaveFailed { message } => e.error("Your last changes could not be saved: $message. Free some disk space and close again, or close again to quit without them.")
         .FilesOver { x, y, paths } => e.files_over(x, y, paths)
         .FilesLeft => e.file_drag = .None
+        .FilesOpened { paths } => e.files_opened(paths)
         .FilesDropped { x, y, paths } => e.files_dropped(x, y, paths)
         other => e.tell(.Event(move other))
     }
@@ -95,6 +96,15 @@ priv fn kinds(paths: Vec<str>) -> (Option<nz.model.AssetKind>, Vec<str>) {
 priv fn Editor.files_over(mut e: Editor, x: f32, y: f32, paths: Vec<str>) {
     let (kind, media) = kinds(paths)
     e.file_drag = if media.is_empty() { .None } else { .Some(FileDrag { x, y, kind, several: media.len() > 1 }) }
+}
+
+/// Files opened from the Finder do what the same files dropped on the projects do.
+priv fn Editor.files_opened(mut e: Editor, paths: Vec<str>) {
+    for p in paths { if std.text.lower(p).ends_with(".nuzkytemplate") { e.tell(.Dropped(.Template { path: p.clone() })); return } }
+    for p in paths { if std.text.lower(p).ends_with(".nuzky") { e.tell(.Dropped(.Project { path: p.clone() })); return } }
+    let (_, media) = kinds(paths)
+    if media.is_empty() { e.error("Those files are not video, audio or images Nuzky can open."); return }
+    e.tell(.Dropped(.NewProject { paths: media }))
 }
 
 priv fn Editor.files_dropped(mut e: Editor, x: f32, y: f32, paths: Vec<str>) {

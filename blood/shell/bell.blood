@@ -1,0 +1,28 @@
+namespace nz.shell
+
+/// Wakes the loop of the windows from any thread, for what does not go through `nz.app.Events`: frames, the glue and the
+/// driver of the tests. `share` gives another handle; each is released.
+pub linear struct Bell { priv ends: std.sync.Shared<Ends> }
+
+@derive(Copy) priv struct Ends { pair: [i32; 2] }
+
+fn Bell.new() -> Bell needs { nz.app.Native } fails { nz.model.Error } {
+    let pair: [i32; 2] = [-1, -1]
+    if nz.app.Native.wake_open(mut pair) != 0 { fail nz.model.Error.new("Nuzky has too many files open") }
+    Bell { ends: std.sync.Shared.new(Ends { pair }) }
+}
+
+fn Bell.share(b: Bell) -> Bell { Bell { ends: b.ends.share() } }
+
+fn Bell.release(move b: Bell) needs { nz.app.Native } {
+    let Bell { ends } = move b
+    std.sync.Shared.release_with(move ends) { move e => for end in e.pair { nz.app.Native.wake_close(end) } }
+}
+
+fn Bell.ring(b: Bell) needs { nz.app.Native } { nz.app.Native.wake(b.ends.with({ e => e.pair[1] })) }
+
+/// The end to watch, and the one that rings.
+fn Bell.watched(b: Bell) -> i32 { b.ends.with({ e => e.pair[0] }) }
+fn Bell.pulled(b: Bell) -> i32 { b.ends.with({ e => e.pair[1] }) }
+
+fn Bell.quiet(b: Bell) needs { nz.app.Native } { nz.app.Native.wake_clear(b.watched()) }
