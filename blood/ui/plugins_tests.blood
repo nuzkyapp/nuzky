@@ -55,8 +55,10 @@ test "plugins: the list says which cannot load and why, changes with the folder,
         assert bad.contains("Broken") && bad.contains("Can’t load: plugin.json: expected a key") && !bad.contains("PLUGIN_") && t.d.shows("fix-broken")
         assert t.d.text("plugin-row-half").contains("Can’t draw Odd") && t.d.shows("fix-half") && !t.d.shows("fix-newer")
         t.click("fix-broken")?
+        assert t.d.shows("ai-field")
+        t.say(.Do(.OpenLibrary { tab: .Plugins }))
         t.click("plugin-remove-short-clips")?
-        assert t.d.state.screens.plugins.open == .Some("remove-short-clips") && t.d.on("plugin-remove-short-clips")?.on == .Some(true)
+        assert t.d.state.screens.plugins.open == .Some("remove-short-clips") && t.d.on("plugin-list/plugin-remove-short-clips")?.on == .Some(true)
 
         t.backend.plugins[3] = plugin("remove-short-clips", "Updated short clips", "")
         t.backend.send(.PluginsChanged)
@@ -313,7 +315,8 @@ test "plugins_gallery: read only once it opens, each row says how it stands here
         defer t.close()
         assert t.d.text("no-plugins").contains("No plugins yet") && asked(t) == 0
         t.d.click_named(.Button, "removes clips shorter than half a second")?
-        t.settle()
+        assert t.d.shows("ai-field")
+        t.say(.Do(.OpenLibrary { tab: .Plugins }))
         t.click("browse-plugins")?
         assert asked(t) == 1 && t.d.shows("gallery-loading") && t.d.text("shared-by").contains("Nuzky’s maintainer checks each one before it’s listed.")
         t.backend.off()

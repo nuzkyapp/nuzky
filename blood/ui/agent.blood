@@ -761,9 +761,6 @@ pub fn ask_for_work(mut e: nz.ui.Editor, text: str, task: Option<nz.mcp.known.Ta
     send(mut e, text, With { about: .Some(.Project), task: task.clone() })
 }
 
-/// "Fix with AI" of a plugin or an effect that failed.
-pub fn fix_plugin(mut e: nz.ui.Editor, id: str, called: str, error: str) { ask_for_work(mut e, "Fix the Nuzky plugin “$called” ($id). Nuzky says: $error", .Some(.Plugin)) }
-
 /// Starts work whose result shows elsewhere, such as finding reels or chapters; whether it began. Make a thumbnail waiting in
 /// the field would turn the message into a thumbnail request.
 pub fn find_with_ai(mut e: nz.ui.Editor, text: str, task: nz.mcp.known.Task) -> bool {
@@ -1003,6 +1000,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .AskAi { text } => open_with(mut e, .Some(text.clone()))
         .TranslateWithAi { language } => translate(mut e, language)
         .SendAi { text } => ask(mut e, text)
+        .SendToAi { text } => ask_for_work(mut e, text, .Some(.Plugin))
         .FindChapters => if !find_with_ai(mut e, nz.ui.chapters.FIND, .Chapters) { e.screens.chapters.finding = false }
         .StopAi => stop(mut e)
         .Job(j) => if j.status is "failed" | "cancelled" && nz.ui.vision_models.brings_cover(j) { e.screens.agent.cover_waits = .None }

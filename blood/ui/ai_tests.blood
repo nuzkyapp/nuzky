@@ -601,9 +601,8 @@ test "Other screens hand work to the AI: a translation, a plugin to fix, a thumb
         assert t.backend.count({ r => r is .AgentStop { .. } }) == 1
         done(mut t, true)
         assert t.d.state.translating is .None && t.d.state.translate_blocked is .None
-        nz.ui.agent.fix_plugin(mut t.d.state, "beat-cuts", "Beat cuts", "line 3: boom")
-        t.settle()
-        assert last(t).text == "Fix the Nuzky plugin “Beat cuts” (beat-cuts). Nuzky says: line 3: boom" && last(t).context.task is .Some(.Plugin)
+        t.say(nz.ui.plugins.me(.Fix { id: "beat-cuts", error: "line 3: boom" }))
+        assert last(t).text == "Fix the Nuzky plugin “beat-cuts” (beat-cuts). Nuzky says: line 3: boom" && last(t).context.task is .Some(.Plugin)
         t.d.state.tell(.AskAi { text: "Find chapters" })
         t.settle()
         assert field(t) == "Find chapters" && sends(t) == 2
