@@ -1,7 +1,7 @@
 /// Local models on pictures and sound: faces and subjects of the rendered timeline for covers, for reframing and for what
-/// each file shows, and voices that read text aloud. Runs ONNX models and never downloads one. The headers and libraries are in `vendor/`, outside git,
-/// which `scripts/blood-deps.sh vision` fetches; ONNX Runtime is opened at run time and not linked. eSpeak NG is linked, and
-/// its data for English is built in.
+/// each file shows, and voices that read text aloud. Never downloads a model. The headers and libraries are in `vendor/`,
+/// outside git, which `scripts/blood-deps.sh vision` fetches; ONNX Runtime is opened at run time and not linked. eSpeak NG is
+/// linked, and its data for English is built in.
 ///
 /// Tests that need models are tagged `models` and read them from `tmp-test/xdg/data/nuzky/models`, where
 /// `scripts/fixtures.sh` puts them: `blood test blood/vision --tag models`. A build without optimisation finds ONNX Runtime
