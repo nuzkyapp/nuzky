@@ -431,7 +431,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
                 if j.status == "failed" { failed(mut e, j) }
                 if j.status != "running" { e.ask_app(.SpeechModels, me(.Models)); follow(mut e, .None) }
             }
-            if j.kind == "speech-model" && j.status != "running" { follow(mut e, .None) }
+            if j.kind == "speech-model" && j.status != "running" { e.ask_app(.SpeechModels, me(.Models)); follow(mut e, .None) }
         }
         .Event(what) => match what {
             .TranscriptsChanged | .AudioReady { .. } => { e.screens.speech.stored += 1; e.ask_for(.SpeechLanguage, me(.Spoken)); read_view(mut e) }

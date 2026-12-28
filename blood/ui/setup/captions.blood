@@ -105,6 +105,7 @@ pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.An
             .RemoveSpeechModel(all) => {
                 let name = label_of(e, model)
                 let used = model == e.screens.speech.model
+                e.screens.speech.models = all.clone()
                 e.screens.setup_captions.models = .Some(all)
                 e.screens.setup_captions.asked = .None
                 e.screens.setup_captions.leaving = .Some((model.clone(), name, used))
