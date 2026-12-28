@@ -3,7 +3,7 @@ namespace nz.app.style
 priv fn percent(at: f32) -> str { "${std.f32.round(at * 1000.0).to_i64()}" }
 
 test "learning from pairs goes on past one that does not match and says how far it is" {
-    provide { nz.app.Bench, Videos.StandIn } {
+    provide { nz.app.Bench, Videos.StandIn } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
         let _ = nz.app.make_folder()?
         defer nz.app.remove_folder()
         let state = nz.app.State.new()
@@ -29,11 +29,11 @@ test "learning from pairs goes on past one that does not match and says how far 
         cancel.with({ c => c.store(true, .Relaxed) })
         let stopped = try each_pair(state, "style:1", pairs, hearing, store, "", cancel, { _, _ => {} }, { _ => {} })
         assert stopped is .Err(why) && why.message == "CANCELLED: job cancelled"
-    }
+    } }
 }
 
 test "what timelines teach waits for the user, who puts it over the version they saw" {
-    provide { nz.app.Bench, Videos.StandIn } {
+    provide { nz.app.Bench, Videos.StandIn } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
         let _ = nz.app.make_folder()?
         defer nz.app.remove_folder()
         let store = nz.session.transcripts.TranscriptStore.open()?
@@ -52,7 +52,7 @@ test "what timelines teach waits for the user, who puts it over the version they
         std.test.assert_eq("label", use_learned(kept, 1)?.versions[0].label, "Learned from 1 project")
         let two = [kept[0].clone(), nz.mcp.style.Evidence { key: "timeline:other:x", ..kept[0].clone() }]
         std.test.assert_eq("label", use_learned(two, 2)?.versions[0].label, "Learned from 2 projects")
-    }
+    } }
 }
 
 test "the user's edits of an AI's cut teach on a thread of their own" {

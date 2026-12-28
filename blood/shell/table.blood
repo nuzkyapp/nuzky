@@ -54,7 +54,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .OpenCapcutDraft { path } => .OpenCapcutDraft(a.open_capcut_draft(path)?)
         .OpenProject { path, read_only, allow_servers } => .OpenProject(a.go_to_project(path, read_only ?? false, allow_servers)?)
         .ProjectServers { path } => .ProjectServers(nz.session.network.waiting(nz.session.store.load(path)?))
-        .StartExports { .. } => not_ported("StartExports")?
+        .StartExports { files, replace_existing, replace_credits, replace_captions, replace_chapters, expected_epoch } => .StartExports(a.start_exports(files, .{ replace_existing, replace_credits, replace_captions, replace_chapters }, expected_epoch)?)
         .ExportCaptions { path, replace_existing, expected_epoch } => .ExportCaptions(a.export_captions(path, replace_existing, expected_epoch)?)
         .CaptionFiles { path } => .CaptionFiles(a.caption_files(path)?)
         .ExportFormats { options } => .ExportFormats(a.formats(options)?)
@@ -72,7 +72,7 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .Following { clip_ids, expected_epoch } => .Following(a.following(clip_ids, expected_epoch)?)
         .LookAtObject { clip_id, t_us, mark, expected_epoch } => .LookAtObject(a.look_at_object(clip_id, t_us, mark, expected_epoch)?)
         .StopLookingAtObjects => { nz.vision.object.stop_looking(); .Done }
-        .FollowObjectAgain { .. } => not_ported("FollowObjectAgain")?
+        .FollowObjectAgain { path } => { a.follow_object_again(path)?; .Done }
         .AgentConnections => .AgentConnections(a.agent_connections()?)
         .AgentStatus { agent } => .AgentStatus(a.agent_status(agent)?)
         .VerifyAgent { agent } => { a.verify_agent(agent)?; .Done }
@@ -101,75 +101,75 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .StickerThumbs { keys, px } => .StickerThumbs(sticker_thumbs(keys, px)?)
         .StickerAdd { key, start_us, expected_epoch } => .StickerAdd(a.add_sticker(key, start_us, expected_epoch)?)
 
-        .SoundLibrary => not_ported("SoundLibrary")?
-        .SoundDownloaded => not_ported("SoundDownloaded")?
-        .SoundMake { .. } => not_ported("SoundMake")?
-        .SoundSearch { .. } => not_ported("SoundSearch")?
-        .SoundLink { .. } => not_ported("SoundLink")?
-        .InstallYtdlp => not_ported("InstallYtdlp")?
-        .YtdlpDownloaded => not_ported("YtdlpDownloaded")?
-        .ConfirmYoutubeRights => not_ported("ConfirmYoutubeRights")?
-        .SoundPreview { .. } => not_ported("SoundPreview")?
-        .SoundStop => not_ported("SoundStop")?
-        .SoundCancel { .. } => not_ported("SoundCancel")?
-        .SoundAdd { .. } => not_ported("SoundAdd")?
-        .SoundCredits { .. } => not_ported("SoundCredits")?
-        .SoundSettings => not_ported("SoundSettings")?
-        .SetSoundSettings { .. } => not_ported("SetSoundSettings")?
-        .OpenSoundPage { .. } => not_ported("OpenSoundPage")?
+        .SoundLibrary => .SoundLibrary(nz.mcp.sounds.built_in(""))
+        .SoundDownloaded => .SoundDownloaded(nz.mcp.sounds.downloaded())
+        .SoundMake { description, kind, seconds } => .SoundMake(a.make_sound(description, kind, seconds)?)
+        .SoundSearch { query, kind, page } => .SoundSearch(nz.mcp.sounds.search(query, kind, .None, page)?)
+        .SoundLink { url } => .SoundLink(nz.mcp.sounds.link(url)?)
+        .InstallYtdlp => { a.install_ytdlp()?; .Done }
+        .YtdlpDownloaded => .YtdlpDownloaded(nz.mcp.youtube.downloaded())
+        .ConfirmYoutubeRights => .ConfirmYoutubeRights(nz.app.sounds.confirm_youtube_rights()?)
+        .SoundPreview { id } => .SoundPreview(a.preview_sound(id)?)
+        .SoundStop => { a.stop_errands("sound-preview"); .Done }
+        .SoundCancel { id } => { a.stop_errand("sound:$id"); .Done }
+        .SoundAdd { id, start_us, expected_epoch } => .SoundAdd(a.add_sound(id, start_us, expected_epoch)?)
+        .SoundCredits { expected_epoch } => .SoundCredits(nz.engine.credits.credits(a.project(expected_epoch)?))
+        .SoundSettings => .SoundSettings(nz.app.sounds.settings())
+        .SetSoundSettings { freesound, key } => .SetSoundSettings(nz.app.sounds.set_settings(freesound, key)?)
+        .OpenSoundPage { url } => { a.open_sound_page(url)?; .Done }
 
-        .YoutubeVideoLink { .. } => not_ported("YoutubeVideoLink")?
-        .YoutubeVideoFetch { .. } => not_ported("YoutubeVideoFetch")?
-        .YoutubeVideoCancel => not_ported("YoutubeVideoCancel")?
-        .YoutubeVideoAdd { .. } => not_ported("YoutubeVideoAdd")?
-        .YoutubeVideoStopAdd { .. } => not_ported("YoutubeVideoStopAdd")?
-        .YoutubePreviewClose => not_ported("YoutubePreviewClose")?
-        .YoutubePreviewPlay => not_ported("YoutubePreviewPlay")?
-        .YoutubePreviewError => not_ported("YoutubePreviewError")?
-        .YoutubePreviewPause => not_ported("YoutubePreviewPause")?
-        .YoutubePreviewSeek { .. } => not_ported("YoutubePreviewSeek")?
-        .YoutubePreviewResize { .. } => not_ported("YoutubePreviewResize")?
-        .YoutubeFilmstrip { .. } => not_ported("YoutubeFilmstrip")?
+        .YoutubeVideoLink { url } => .YoutubeVideoLink(video_link(url)?)
+        .YoutubeVideoFetch { id } => .YoutubeVideoFetch(a.fetch_video(id)?)
+        .YoutubeVideoCancel => { a.stop_errands("video"); .Done }
+        .YoutubeVideoAdd { video, part, add_id, expected_epoch } => .YoutubeVideoAdd(a.add_video(video, part, add_id, expected_epoch)?)
+        .YoutubeVideoStopAdd { add_id } => { a.stop_errand("video-add:$add_id"); .Done }
+        .YoutubePreviewClose => { a.close_video(); .Done }
+        .YoutubePreviewPlay => { a.tell_youtube(.Play); .Done }
+        .YoutubePreviewError => .YoutubePreviewError(a.youtube_error())
+        .YoutubePreviewPause => { a.tell_youtube(.Pause); .Done }
+        .YoutubePreviewSeek { t_us } => { a.tell_youtube(.Seek(t_us)); .Done }
+        .YoutubePreviewResize { width, height } => { a.tell_youtube(.Resize(width, height)); .Done }
+        .YoutubeFilmstrip { from_us, interval_us, count } => .YoutubeFilmstrip(a.video_strip(from_us, interval_us, count)?)
 
-        .ScreenWindows => not_ported("ScreenWindows")?
-        .ScreenRecording => not_ported("ScreenRecording")?
-        .ScreenRecordStart { .. } => not_ported("ScreenRecordStart")?
-        .ScreenRecordStop { .. } => not_ported("ScreenRecordStop")?
+        .ScreenWindows => .ScreenWindows(a.screen_windows()?)
+        .ScreenRecording => .ScreenRecording(a.panels.screen.shown())
+        .ScreenRecordStart { window } => .ScreenRecordStart(a.start_recording(window)?)
+        .ScreenRecordStop { keep, take_shape, expected_epoch } => .ScreenRecordStop(a.stop_recording(keep, take_shape, expected_epoch)?)
 
-        .Voices => not_ported("Voices")?
-        .VoiceSample { .. } => not_ported("VoiceSample")?
-        .AgreeToVoiceTerms { .. } => not_ported("AgreeToVoiceTerms")?
-        .StartVoiceDownload { .. } => not_ported("StartVoiceDownload")?
-        .RemoveVoice { .. } => not_ported("RemoveVoice")?
-        .StartSpeechPreview { .. } => not_ported("StartSpeechPreview")?
-        .SpeechPlay { .. } => not_ported("SpeechPlay")?
-        .StartSpeech { .. } => not_ported("StartSpeech")?
-        .NoVoiceFor { .. } => not_ported("NoVoiceFor")?
-        .SpeechCaptioned { .. } => not_ported("SpeechCaptioned")?
+        .Voices => .Voices(nz.app.read_aloud.voices()?)
+        .VoiceSample { voice, id } => .VoiceSample(a.play_voice(voice, id)?)
+        .AgreeToVoiceTerms { voice } => { nz.mcp.read_aloud.agree(nz.mcp.read_aloud.voice(voice)?)?; .Done }
+        .StartVoiceDownload { voice } => .StartVoiceDownload(a.start_voice_download(voice)?)
+        .RemoveVoice { voice } => .RemoveVoice(a.remove_voice(voice)?)
+        .StartSpeechPreview { text, voice } => .StartSpeechPreview(a.start_listening(text, voice)?)
+        .SpeechPlay { sound, id } => .SpeechPlay(a.play_file(id, { _ => try nz.mcp.read_aloud.made(sound, a.cache) })?)
+        .StartSpeech { text, voice, start_us, clip_id, captions, expected_epoch } => .StartSpeech(a.start_reading(.{ text, voice, captions }, if clip_id is .Some(id) { .Instead(id.clone()) } else { .At(start_us) }, expected_epoch)?)
+        .NoVoiceFor { text, voice } => .NoVoiceFor(nz.mcp.read_aloud.no_voice_for(text, nz.mcp.read_aloud.voice(voice)?))
+        .SpeechCaptioned { clip_id } => .SpeechCaptioned(nz.mcp.read_aloud.captioned(a.project()?, clip_id))
 
-        .OwnVoiceText => not_ported("OwnVoiceText")?
-        .OwnVoiceSetup => not_ported("OwnVoiceSetup")?
-        .StartOwnVoiceDownload => not_ported("StartOwnVoiceDownload")?
-        .RemoveOwnVoiceModel => not_ported("RemoveOwnVoiceModel")?
-        .OwnVoiceRecordStart => not_ported("OwnVoiceRecordStart")?
-        .OwnVoiceRecordDiscard => not_ported("OwnVoiceRecordDiscard")?
-        .StartOwnVoice => not_ported("StartOwnVoice")?
+        .OwnVoiceText => .OwnVoiceText(a.panels.own_voices.text())
+        .OwnVoiceSetup => .OwnVoiceSetup(nz.app.own_voice.setup())
+        .StartOwnVoiceDownload => .StartOwnVoiceDownload(a.start_own_voice_download()?)
+        .RemoveOwnVoiceModel => { nz.app.read_aloud.remove_own_model(a.jobs, a.agents_jobs())?; .Done }
+        .OwnVoiceRecordStart => { a.start_own_voice_sample()?; .Done }
+        .OwnVoiceRecordDiscard => { let _ = a.panels.voiceover.end_sample(); .Done }
+        .StartOwnVoice => .StartOwnVoice(a.start_own_voice()?)
 
-        .VoiceoverOpen => not_ported("VoiceoverOpen")?
-        .VoiceoverClose => not_ported("VoiceoverClose")?
-        .VoiceoverState => not_ported("VoiceoverState")?
-        .VoiceoverRecordStart { .. } => not_ported("VoiceoverRecordStart")?
-        .VoiceoverRecordStop { .. } => not_ported("VoiceoverRecordStop")?
+        .VoiceoverOpen => .VoiceoverOpen(a.open_microphone()?)
+        .VoiceoverClose => { a.panels.voiceover.close(); .Done }
+        .VoiceoverState => .VoiceoverState(a.panels.voiceover.state())
+        .VoiceoverRecordStart { start_us } => { a.start_voiceover(start_us)?; .Done }
+        .VoiceoverRecordStop { keep, expected_epoch } => .VoiceoverRecordStop(a.stop_voiceover(keep, expected_epoch)?)
 
-        .SuggestBroll => not_ported("SuggestBroll")?
-        .AddBroll { .. } => not_ported("AddBroll")?
+        .SuggestBroll => .SuggestBroll(a.suggest_broll()?)
+        .AddBroll { key, choices, expected_epoch } => .AddBroll(a.add_broll(key, choices, expected_epoch)?)
 
-        .SourcePreviewOpen { .. } => not_ported("SourcePreviewOpen")?
-        .SourcePreviewClose => not_ported("SourcePreviewClose")?
-        .SourcePreviewPlay => not_ported("SourcePreviewPlay")?
-        .SourcePreviewPause => not_ported("SourcePreviewPause")?
-        .SourcePreviewSeek { .. } => not_ported("SourcePreviewSeek")?
-        .SourcePreviewResize { .. } => not_ported("SourcePreviewResize")?
+        .SourcePreviewOpen { asset_id } => .SourcePreviewOpen(a.preview_source(asset_id)?)
+        .SourcePreviewClose => { a.close_item(); .Done }
+        .SourcePreviewPlay => { a.tell_item(.Play); .Done }
+        .SourcePreviewPause => { a.tell_item(.Pause); .Done }
+        .SourcePreviewSeek { t_us } => { a.tell_item(.Seek(t_us)); .Done }
+        .SourcePreviewResize { width, height } => { a.tell_item(.Resize(width, height)); .Done }
 
         .ImportShortcuts { path } => .ImportShortcuts(nz.shell.shortcuts.import(path)?)
 
@@ -182,8 +182,8 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .SetPreviewWindowBox { width, height } => { a.tell_player(.WindowBox(.Some((width, height)))); .Done }
         .PreviewWindowAction { action } => { a.events.emit(.PreviewWindowAction { action }); .Done }
 
-        .OpenSample => not_ported("OpenSample")?
-        .SampleRun { .. } => not_ported("SampleRun")?
+        .OpenSample => .OpenSample(a.open_sample()?)
+        .SampleRun { expected_epoch } => .SampleRun(a.run_sample(expected_epoch)?)
 
         .ListTemplates => not_ported("ListTemplates")?
         .TemplatePoster { .. } => not_ported("TemplatePoster")?
@@ -215,61 +215,61 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .ExportDestination { path } => .ExportDestination(destination(path))
         .OpenExport { path } => { a.open_export(path)?; .Done }
 
-        .RecapInfo { .. } => not_ported("RecapInfo")?
-        .StartRecap { .. } => not_ported("StartRecap")?
+        .RecapInfo { run_id, expected_epoch } => .RecapInfo(a.recap_info(run_id, expected_epoch)?)
+        .StartRecap { out, run_id, end_card, replace_existing, replace_credits, expected_epoch } => .StartRecap(a.start_recap(out, run_id, .{ end_card, replace_existing, replace_credits }, expected_epoch)?)
 
-        .StartCaptions { .. } => not_ported("StartCaptions")?
-        .StartReframe { .. } => not_ported("StartReframe")?
-        .StartSplitSound { .. } => not_ported("StartSplitSound")?
-        .StemsMissing => not_ported("StemsMissing")?
-        .StartFollow { .. } => not_ported("StartFollow")?
-        .StartFaceCheck { .. } => not_ported("StartFaceCheck")?
-        .SpeechModels => not_ported("SpeechModels")?
-        .RemoveSpeechModel { .. } => not_ported("RemoveSpeechModel")?
-        .SpeechSetup { .. } => not_ported("SpeechSetup")?
-        .PickSpeechLanguage { .. } => not_ported("PickSpeechLanguage")?
-        .PickSpeechModel { .. } => not_ported("PickSpeechModel")?
-        .SpeechCardNotice => not_ported("SpeechCardNotice")?
-        .UseSpeechCard => not_ported("UseSpeechCard")?
-        .StartSpeechSetup { .. } => not_ported("StartSpeechSetup")?
-        .VisionModels { .. } => not_ported("VisionModels")?
-        .StartVisionModels { .. } => not_ported("StartVisionModels")?
-        .ExportModels { .. } => not_ported("ExportModels")?
-        .StartTranscript { .. } => not_ported("StartTranscript")?
-        .StartStyleLearning { .. } => not_ported("StartStyleLearning")?
-        .StartTimelineLearning { .. } => not_ported("StartTimelineLearning")?
-        .StartTemplateLearning { .. } => not_ported("StartTemplateLearning")?
+        .StartCaptions { request, any_model, expected_epoch } => .StartCaptions(a.start_speech(.{ model: request.model.clone(), language: request.language.clone(), refresh: false, any_model, timing: .Download, captions: .Some(request) }, expected_epoch)?)
+        .StartReframe { width, height, clip_ids, expected_epoch } => .StartReframe(a.start_reframe(width, height, move clip_ids, expected_epoch)?)
+        .StartSplitSound { clip_ids, expected_epoch } => .StartSplitSound(a.start_split_sound(move clip_ids, expected_epoch)?)
+        .StemsMissing => .StemsMissing(a.stems_missing()?)
+        .StartFollow { clip_id, at_us, r#region, expected_epoch } => .StartFollow(a.start_follow(clip_id, at_us, r#region, expected_epoch)?)
+        .StartFaceCheck { expected_epoch } => .StartFaceCheck(a.start_face_check(expected_epoch)?)
+        .SpeechModels => .SpeechModels(nz.app.speech.speech_models())
+        .RemoveSpeechModel { id } => .RemoveSpeechModel(a.remove_speech_model(id)?)
+        .SpeechSetup { language } => .SpeechSetup(nz.app.speech.speech_setup(language))
+        .PickSpeechLanguage { language } => { nz.mcp.speech_models.pick_language(language)?; .Done }
+        .PickSpeechModel { model, language } => { nz.mcp.speech_models.pick(model, language)?; .Done }
+        .SpeechCardNotice => .SpeechCardNotice(nz.analysis.tell_card_failed())
+        .UseSpeechCard => { nz.analysis.use_card_again() catch { e => fail nz.session.files.io(e) }; .Done }
+        .StartSpeechSetup { model, language } => .StartSpeechSetup(a.start_speech_setup(model, language)?)
+        .VisionModels { set } => .VisionModels(nz.app.vision.vision_models(set))
+        .StartVisionModels { repair, set } => .StartVisionModels(a.start_vision_models(repair ?? false, move set)?)
+        .ExportModels { expected_epoch } => .ExportModels(a.export_models(expected_epoch)?)
+        .StartTranscript { model, language, refresh, any_model, expected_epoch } => .StartTranscript(a.start_speech(.{ model, language, refresh, any_model, timing: .Download, captions: .None }, expected_epoch)?)
+        .StartStyleLearning { pairs } => .StartStyleLearning(a.start_learning_pairs(move pairs)?)
+        .StartTimelineLearning { paths } => .StartTimelineLearning(a.start_learning_timelines(move paths)?)
+        .StartTemplateLearning { path, link } => .StartTemplateLearning(a.start_measuring(move path, move link)?)
 
-        .AnswerModelQuestion { .. } => not_ported("AnswerModelQuestion")?
+        .AnswerModelQuestion { id, download, model } => { a.answer_model_question(id, download, model)?; .Done }
 
-        .CoverView { .. } => not_ported("CoverView")?
-        .CoverClose => not_ported("CoverClose")?
-        .StartCoverPick { .. } => not_ported("StartCoverPick")?
-        .StartCoverMask { .. } => not_ported("StartCoverMask")?
-        .StartCoverExport { .. } => not_ported("StartCoverExport")?
+        .CoverView { format, width, refresh_mask, draft } => .CoverView(a.cover_view(format, width, refresh_mask, draft)?)
+        .CoverClose => { a.close_cover(); .Done }
+        .StartCoverPick { format, expected_epoch } => .StartCoverPick(a.start_cover_pick(format, expected_epoch)?)
+        .StartCoverMask { time_us, image, expected_epoch } => .StartCoverMask(a.start_cover_mask(time_us, image, expected_epoch)?)
+        .StartCoverExport { format, path, replace_existing, expected_epoch } => .StartCoverExport(a.start_cover_export(format, path, replace_existing, expected_epoch)?)
 
-        .TranscriptView { .. } => not_ported("TranscriptView")?
-        .TranscriptText { .. } => not_ported("TranscriptText")?
-        .SaveTranscript { .. } => not_ported("SaveTranscript")?
-        .ChapterList => not_ported("ChapterList")?
-        .SpeechLanguage => not_ported("SpeechLanguage")?
-        .CutWords { .. } => not_ported("CutWords")?
-        .RemovePauses { .. } => not_ported("RemovePauses")?
-        .RemoveRetakes { .. } => not_ported("RemoveRetakes")?
-        .ChooseTake { .. } => not_ported("ChooseTake")?
-        .CutLevel => not_ported("CutLevel")?
-        .SetCutLevel { .. } => not_ported("SetCutLevel")?
-        .CorrectWords { .. } => not_ported("CorrectWords")?
+        .TranscriptView { level, speed } => .TranscriptView(a.transcript_view(level, speed)?)
+        .TranscriptText { timed, expected_epoch } => .TranscriptText(a.transcript_text(timed, expected_epoch)?)
+        .SaveTranscript { path, timed, replace_existing, expected_epoch } => { a.save_transcript(path, timed, replace_existing, expected_epoch)?; .Done }
+        .ChapterList => .ChapterList(a.chapter_list()?)
+        .SpeechLanguage => .SpeechLanguage(a.speech_language()?)
+        .CutWords { key, delete, hesitations, level, expected_epoch } => .CutWords(a.cut_speech(key, .Words { delete: between(delete), hesitations }, level, .None, expected_epoch)?)
+        .RemovePauses { key, level, only, hesitations, sped, speed, expected_epoch } => .RemovePauses(a.cut_speech(key, .Pauses { only, hesitations, sped }, level, speed, expected_epoch)?)
+        .RemoveRetakes { key, level, speed, expected_epoch } => .RemoveRetakes(a.cut_speech(key, .Retakes, level, speed, expected_epoch)?)
+        .ChooseTake { key, group, take, level, speed, expected_epoch } => .ChooseTake(a.choose_take(.{ key, group, take }, level, speed, expected_epoch)?)
+        .CutLevel => .CutLevel(nz.mcp.cut_level.current()?)
+        .SetCutLevel { level } => .SetCutLevel(nz.mcp.cut_level.set(level)?)
+        .CorrectWords { key, corrections, expected_epoch } => .CorrectWords(a.correct_words(key, corrections, expected_epoch)?)
 
-        .RecordedClicks => not_ported("RecordedClicks")?
-        .ZoomOnClicks { .. } => not_ported("ZoomOnClicks")?
+        .RecordedClicks => .RecordedClicks(a.recorded_clicks()?)
+        .ZoomOnClicks { clip_ids, fresh, expected_epoch } => .ZoomOnClicks(a.zoom_on_clicks(clip_ids, fresh, expected_epoch)?)
 
-        .StartZoomSuggestions { .. } => not_ported("StartZoomSuggestions")?
-        .ApplyZooms { .. } => not_ported("ApplyZooms")?
+        .StartZoomSuggestions { expected_epoch } => .StartZoomSuggestions(a.start_zoom_suggestions(expected_epoch)?)
+        .ApplyZooms { key, zooms, expected_epoch } => .ApplyZooms(a.apply_zooms(key, zooms, expected_epoch)?)
 
-        .FindBeats { .. } => not_ported("FindBeats")?
-        .BeatPlans { .. } => not_ported("BeatPlans")?
-        .CutToBeat { .. } => not_ported("CutToBeat")?
+        .FindBeats { clip_id, expected_epoch } => .FindBeats(a.find_beats(clip_id, expected_epoch)?)
+        .BeatPlans { clip_id, expected_epoch } => .BeatPlans(a.beat_plans(clip_id, expected_epoch)?)
+        .CutToBeat { clip_id, rhythm, keep_video_sound, expected_epoch } => .CutToBeat(a.cut_to_beat(clip_id, rhythm, keep_video_sound, expected_epoch)?)
 
         .TerminalCommand => .TerminalCommand(a.terminal_command())
         .TerminalCommandOutlives => .TerminalCommandOutlives(nz.cli.command.outlives_this_version(a.outside.dev.command_dirs))
@@ -305,44 +305,44 @@ priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer 
         .AgentAttachFile { path } => .AgentAttachFile(a.attach_file(path)?)
         .AgentAttachPasted { name, bytes } => .AgentAttachPasted(a.attach_pasted(name, bytes)?)
 
-        .ReelBounds { .. } => not_ported("ReelBounds")?
-        .StartFindReels { .. } => not_ported("StartFindReels")?
-        .StartMakeReels { .. } => not_ported("StartMakeReels")?
+        .ReelBounds { id, from, to } => .ReelBounds(a.reel_bounds(id, from, to)?)
+        .StartFindReels { expected_epoch } => .StartFindReels(a.start_find_reels(expected_epoch)?)
+        .StartMakeReels { ids, canvas, finish, expected_epoch } => .StartMakeReels(a.start_make_reels(move ids, canvas ?? .Crop, finish ?? .{}, expected_epoch)?)
 
-        .ListPlugins => not_ported("ListPlugins")?
-        .EffectIssues => not_ported("EffectIssues")?
-        .PreviewPlugin { .. } => not_ported("PreviewPlugin")?
-        .CancelPluginPreview => not_ported("CancelPluginPreview")?
-        .RunPlugin { .. } => not_ported("RunPlugin")?
-        .RemovePlugin { .. } => not_ported("RemovePlugin")?
-        .AllowPluginAccess { .. } => not_ported("AllowPluginAccess")?
-        .RevokePluginAccess { .. } => not_ported("RevokePluginAccess")?
-        .ShowPluginFolder { .. } => not_ported("ShowPluginFolder")?
-        .GalleryPlugins { .. } => not_ported("GalleryPlugins")?
-        .GalleryPreview { .. } => not_ported("GalleryPreview")?
-        .InstallGalleryPlugin { .. } => not_ported("InstallGalleryPlugin")?
-        .CancelGalleryInstall => not_ported("CancelGalleryInstall")?
+        .ListPlugins => .ListPlugins(nz.mcp.plugins.list()?)
+        .EffectIssues => .EffectIssues(a.effect_issues()?)
+        .PreviewPlugin { id, values, selection, playhead_us } => .PreviewPlugin(a.preview_plugin(.{ id, inputs: inputs(values), action: .None, selection: .Some(selection), playhead_us: .Some(playhead_us) })?)
+        .CancelPluginPreview => { a.stop_errands("plugin-preview"); .Done }
+        .RunPlugin { id, values, action, selection, playhead_us, expected_epoch, file } => .RunPlugin(a.run_plugin(.{ id, inputs: inputs(values), action, selection: .Some(selection), playhead_us: .Some(playhead_us) }, file, expected_epoch)?)
+        .RemovePlugin { id } => { a.remove_plugin(id)?; .Done }
+        .AllowPluginAccess { id, key } => { a.allow_plugin(id, key)?; .Done }
+        .RevokePluginAccess { id } => { a.revoke_plugin(id)?; .Done }
+        .ShowPluginFolder { id } => { a.show_plugin_folder(id)?; .Done }
+        .GalleryPlugins { refresh } => .GalleryPlugins(a.gallery_plugins(refresh)?)
+        .GalleryPreview { id, look } => .GalleryPreview(a.gallery_picture(id, look)?)
+        .InstallGalleryPlugin { id, key, replacing } => .InstallGalleryPlugin(a.install_plugin(id, key, replacing)?)
+        .CancelGalleryInstall => { a.stop_errand("gallery-install"); .Done }
 
         .ListLuts => .ListLuts(a.list_luts()?)
         .ImportLut { path } => .ImportLut(a.import_lut(path)?)
         .RemoveLut { id } => { a.remove_lut(id)?; .Done }
         .ColorPreviews { asset_id, looks } => .ColorPreviews(a.color_previews(asset_id, looks)?)
 
-        .StyleView => not_ported("StyleView")?
-        .StyleAct { .. } => not_ported("StyleAct")?
-        .StyleVersion { .. } => not_ported("StyleVersion")?
-        .RewriteStyle { .. } => not_ported("RewriteStyle")?
-        .StyleIsOld => not_ported("StyleIsOld")?
-        .StyleSettings => not_ported("StyleSettings")?
-        .SetStyleSettings { .. } => not_ported("SetStyleSettings")?
-        .StyleReadTimelines { .. } => not_ported("StyleReadTimelines")?
-        .StyleCapcutDrafts { .. } => not_ported("StyleCapcutDrafts")?
-        .CapcutDraftCover { .. } => not_ported("CapcutDraftCover")?
-        .StyleUseLearned { .. } => not_ported("StyleUseLearned")?
-        .TemplateView { .. } => not_ported("TemplateView")?
-        .TemplatePreview { .. } => not_ported("TemplatePreview")?
-        .TemplateAddToStyle { .. } => not_ported("TemplateAddToStyle")?
-        .TemplateForProject { .. } => not_ported("TemplateForProject")?
+        .StyleView => .StyleView(style().view()?)
+        .StyleAct { action } => .StyleAct(style().act(action)?)
+        .StyleVersion { index } => .StyleVersion(style().version_text(index)?)
+        .RewriteStyle { agent, model } => .RewriteStyle(a.rewrite_style(agent, model)?)
+        .StyleIsOld => .StyleIsOld(style().to_rewrite()? is .Some(_))
+        .StyleSettings => .StyleSettings(style().settings())
+        .SetStyleSettings { settings } => .SetStyleSettings(set_style_settings(settings)?)
+        .StyleReadTimelines { paths } => .StyleReadTimelines([nz.mcp.style.plan(path) for path in paths])
+        .StyleCapcutDrafts { folder } => .StyleCapcutDrafts(capcut_drafts(folder))
+        .CapcutDraftCover { path } => .CapcutDraftCover(a.draft_cover(path)?)
+        .StyleUseLearned { job_id } => .StyleUseLearned(a.use_learned(job_id)?)
+        .TemplateView { job_id } => .TemplateView(if a.measured(job_id) is .Some(t) { .Some(nz.mcp.style.TemplateView.of(t)) } else { .None })
+        .TemplatePreview { job_id, leave_out } => .TemplatePreview(style().adding_template(a.need_measured(job_id)?, leave_out)?)
+        .TemplateAddToStyle { job_id, leave_out, seen } => .TemplateAddToStyle(style().add_template(a.need_measured(job_id)?, leave_out, "", .Some(seen))?)
+        .TemplateForProject { job_id, leave_out } => .TemplateForProject(nz.mcp.style.project_template(a.need_measured(job_id)?, leave_out)?)
 
         .StorageUsage => .StorageUsage(a.storage_usage())
         .ClearStorage { group } => .ClearStorage(a.clear_storage(group)?)
@@ -449,6 +449,9 @@ priv fn sticker_thumbs(keys: Vec<str>, px: u32) -> Vec<nz.app.api.Picture> needs
     for url in nz.mcp.stickers.thumbnails(keys.view_of(), px) { out.push(picture_of(url) ?? fail failed("A sticker could not be drawn")) }
     out
 }
+
+/// The values of a plugin's inputs, by their ids.
+priv fn inputs(values: nz.serde.Value) -> nz.serde.Sorted<nz.serde.Value> { if values.as_object() is .Some(all) { all.to_owned() } else { nz.serde.Sorted.new<nz.serde.Value>() } }
 
 /// Stops a job by its id. A preview copy or an object the person stopped stays stopped until they ask for it again.
 fn App.cancel_job(a: App, id: str) needs { std.sys.Clock, std.sys.Fs } {

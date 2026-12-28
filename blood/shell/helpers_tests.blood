@@ -89,7 +89,7 @@ fn Whole.new(own: str, dev: Dev, servers: nz.app.Servers) -> Whole needs { Worki
             let app = App {
                 state: state.share(), open: std.sync.Shared.new_mutex(move project), held: std.sync.Shared.new_mutex(move held), closing: move closing,
                 jobs: nz.app.jobs.Jobs.new(), library: nz.app.library.Library.new(state, cache, true, true), tiles: nz.app.tiles.Tiles.new(state), events: inbox.events(),
-                awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(), player: std.sync.Shared.new_mutex(Player.new(drawn.sink(), bell.share())),
+                awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(), panels: Panels.new(), player: std.sync.Shared.new_mutex(Player.new(drawn.sink(), bell.share())),
                 flags: std.sync.Shared.new_mutex(Flags {}), texts: std.sync.Shared.new_mutex(Option<nz.text.TextRenderer>.None),
                 outside: Outside.new(dev, bell.share()), access: move access, cache, driven: true,
             }
@@ -108,7 +108,7 @@ fn Whole.new(own: str, dev: Dev, servers: nz.app.Servers) -> Whole needs { Worki
     }
 }
 
-priv fn begun(o: Opening, path: str) -> Opened needs { nz.mcp.Host } fails { nz.model.Error } {
+priv fn begun(o: Opening, path: str) -> Opened needs { nz.mcp.Host, nz.app.Native } fails { nz.model.Error } {
     nz.session.store.create(path, nz.model.Project.new("Talk"))?
     o.open(path, false)?
 }
@@ -140,7 +140,7 @@ fn within(ms: u64, ready: () -> bool) -> bool needs { std.sys.Clock } {
 }
 
 /// Everything `Working` takes besides what `nz.mcp.Memories` holds.
-bundle Shop = { Bench, HomeTrash, nz.preview.Output.Quiet, nz.preview.CoreAudio, Computers, nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
+bundle Shop = { Bench, HomeTrash, nz.preview.Output.Quiet, nz.preview.CoreAudio, nz.app.style.Videos.Here, Computers, nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws }
 
 /// Writes a program for a test, which stands in for one of the person's.
 fn make_program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {

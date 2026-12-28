@@ -210,20 +210,6 @@ priv fn App.work_on_copies(a: App, team: nz.app.team.Team, w: Watched, plan: Opt
     }
 }
 
-/// The agent for a question outside the panel; none when it is not installed or not signed in.
-fn App.asked(a: App, agent: nz.agent.AgentId, model: Option<str>) -> Option<nz.agent.Asked> needs { Working } {
-    if agent is .ChatGpt {
-        let listed: Option<Vec<nz.account.chatgpt.Model>> = try a.chatgpt().models()
-        let models = listed?
-        if models.is_empty() { return .None }
-        let chosen = models[0].slug.clone()
-        if model is .Some(wanted) { if models.any({ m => m.slug == wanted }) { chosen = wanted.clone() } }
-        return .Some(nz.agent.Asked.chatgpt(a.chatgpt().api(), chosen, a.tokens()))
-    }
-    let path = nz.agent.find(agent).path?
-    if nz.agent.signed_in(agent, path) is .SignedOut { .None } else { .Some(nz.agent.Asked.installed(agent, model.clone(), nz.agent.work_dir())) }
-}
-
 /// Shows a kept version in the preview in place of the project, which stays as it is; none shows the project again. Answers how long
 /// the version is.
 fn App.agent_show_look(a: App, version: Option<u64>, epoch: str) -> i64 needs { Working } fails { nz.model.Error } {

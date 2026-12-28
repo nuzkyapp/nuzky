@@ -102,9 +102,9 @@ test "an update is downloaded, checked, installed and leaves its note" {
         let _ = w.inbox.take()
         let .DownloadUpdate(version) = w.ask(.DownloadUpdate { back_to: .None }) else { fail failed("not downloaded") }
         assert version == "99.0.0" && stage_of(w) == "ready"
-        let percent = 0.0f32
-        for event in w.inbox.take() { if event is .Progress { of, progress, .. } { if of == "update" { percent = progress } } }
-        assert percent == 100.0
+        let came = 0.0f32
+        for event in w.inbox.take() { if event is .Progress { of, progress, .. } { if of == "update" { came = progress } } }
+        assert came == 1.0
         let asked = std.sys.Fs.read_text("$own/site/asked.txt")?
         assert asked.contains("/latest.json Nuzky/$VERSION ") && asked.contains("/latest.json tauri-plugin-updater/2.14.1 application/json")
         assert asked.contains("/package tauri-plugin-updater/2.14.1 application/octet-stream")

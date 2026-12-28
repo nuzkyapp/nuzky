@@ -29,6 +29,8 @@ pub fn App.running_kinds(a: App) -> Vec<str> {
     let kinds = a.jobs.kinds()
     let agents = a.open.with_mutex({ mut p => p.host.jobs.running() })
     kinds.append_move(move agents)
+    if a.panels.screen.recording() { kinds.push("screen-recording") }
+    if a.panels.voiceover.recording() { kinds.push("voiceover") }
     kinds
 }
 
@@ -78,6 +80,9 @@ fn App.quit(a: App) needs { Working } {
     a.cancel_sign_ins()
     nz.app.State.end(a.state)
     a.panel.quit()
+    a.panels.screen.quit()
+    a.panels.voiceover.quit()
+    a.panels.errands.cancel_all_but([])
     let listener = a.held.with_mutex({ mut h =>
         raise(h.stopped, true)
         std.mem.replace(mut h.listener, .None)

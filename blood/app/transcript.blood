@@ -3,7 +3,7 @@
 namespace nz.app.transcript
 
 /// A word where it is heard on the timeline; `i` numbers it for cuts.
-@derive(Eq) pub struct Word {
+@derive(nz.serde.Serde, Eq) pub struct Word {
     pub i: u64
     pub start_us: i64
     pub end_us: i64
@@ -13,7 +13,7 @@ namespace nz.app.transcript
 }
 
 /// The timeline's speech as it is now, from the transcripts of its media files.
-@derive(Eq) pub struct TranscriptView {
+@derive(nz.serde.Serde, Eq) pub struct TranscriptView {
     /// Sent back with a cut, which is refused once the speech moved or was recognised again.
     pub key: str
     pub words: Vec<Word>

@@ -1,0 +1,16 @@
+/// The Transcript panel's suggested B-roll.
+namespace nz.shell
+
+fn App.suggest_broll(a: App) -> nz.app.broll.BrollSuggestions needs { Working } fails { nz.model.Error } {
+    let host = a.host()?
+    defer nz.session.host.Host.release(move host)
+    nz.app.broll.suggest(host) catch { why => fail failed(nz.app.broll.explain(why)) }
+}
+
+fn App.add_broll(a: App, key: str, choices: Vec<nz.app.broll.BrollChoice>, epoch: Option<str>) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let select = nz.app.broll.add(p.host, key, choices.view_of()) catch { why => fail failed(nz.app.broll.explain(why)) }
+        snapshot(p, select)?
+    })
+}

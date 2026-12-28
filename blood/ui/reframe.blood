@@ -96,7 +96,7 @@ priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
     }
     if j.status != "done" { return }
     let .Some(output) = j.output else { return }
-    let out = std.json.decode<Out>(output) catch { _ => return }
+    let out = std.json.decode<Out>(output) catch { std.json.Bad { .. } => return }
     if out.revision is .None { e.news("Nothing to change: the clips already follow the face."); return }
     let step = e.step()
     if out.revision != .Some(step.revision) || out.session_epoch != .Some(step.epoch.clone()) { return }

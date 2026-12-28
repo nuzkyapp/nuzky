@@ -2,7 +2,7 @@
 /// agents, as one undo step.
 namespace nz.app.beats
 
-@derive(Copy, Eq, Show) pub enum Rhythm {
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum Rhythm {
     /// A cut on every bar after the intro.
     Calm
     /// The planner's default: every bar, then every beat from the first drop.
@@ -12,7 +12,7 @@ namespace nz.app.beats
 }
 
 /// The beat of the song's file, for the ticks on its clip: source microseconds, mapped through the clip by the UI.
-@derive(Eq) pub struct SongBeats {
+@derive(nz.serde.Serde, Eq) pub struct SongBeats {
     /// Every beat heard, from where the beat is steady.
     pub beats_us: Vec<i64>
     /// Index into `beats_us` of the first beat that starts a bar; every fourth after it does too.
@@ -20,13 +20,13 @@ namespace nz.app.beats
     pub drops: Vec<SongDrop>
 }
 
-@derive(Copy, Eq) pub struct SongDrop {
+@derive(nz.serde.Serde, Copy, Eq) pub struct SongDrop {
     pub at_us: i64
     /// The drop is where the beat comes in, so it only ends the intro.
     pub beat_starts: bool
 }
 
-@derive(Eq) pub struct RhythmPlan {
+@derive(nz.serde.Serde, Eq) pub struct RhythmPlan {
     pub rhythm: Rhythm
     /// Main-track clips after the cut.
     pub clips: u64
@@ -53,16 +53,16 @@ namespace nz.app.beats
 }
 
 /// Clips other than the song that still run after the cut main track ends, keeping the video going.
-@derive(Copy, Eq) pub struct PastEnd { pub titles: u64, pub captions: u64, pub overlays: u64 }
+@derive(nz.serde.Serde, Copy, Eq) pub struct PastEnd { pub titles: u64, pub captions: u64, pub overlays: u64 }
 
-@derive(Copy, Eq) pub struct CurrentCut {
+@derive(nz.serde.Serde, Copy, Eq) pub struct CurrentCut {
     pub rhythm: Rhythm
     /// The cut is the newest step, so picking a rhythm replaces it.
     pub newest: bool
 }
 
 /// What each rhythm would do to the project as it is, or as it was before the cut it would replace.
-@derive(Eq) pub struct BeatPlans {
+@derive(nz.serde.Serde, Eq) pub struct BeatPlans {
     pub clip_id: str
     pub song: SongBeats
     /// False when the song has no steady beat to cut to; then there are no rhythms.

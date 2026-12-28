@@ -2,9 +2,9 @@
 /// that recognises the heard files and makes captions from their words.
 namespace nz.app.speech
 
-@derive(Eq) pub struct SpeechModel { pub id: str, pub label: str, pub size_mb: u32, pub downloaded: bool }
+@derive(nz.serde.Serde, Eq) pub struct SpeechModel { pub id: str, pub label: str, pub size_mb: u32, pub downloaded: bool }
 
-@derive(Eq) pub struct SpeechSetupModel {
+@derive(nz.serde.Serde, Eq) pub struct SpeechSetupModel {
     pub id: str
     /// What is left of the model's own file.
     pub missing_mb: u32
@@ -18,7 +18,7 @@ namespace nz.app.speech
 
 /// What `start_speech_setup` would still download in a language, part by part, so Get set up can say what its Download size
 /// is made of: the model picked, the voice detector and the language's word timing model.
-@derive(Eq) pub struct SpeechSetup {
+@derive(nz.serde.Serde, Eq) pub struct SpeechSetup {
     /// The language all of this is for: the one asked about, and for "auto" the computer's when the app offers it.
     pub language: str
     /// Recognition runs on the GPU: Metal on macOS, Vulkan on Linux and Windows.
@@ -41,7 +41,7 @@ namespace nz.app.speech
     pub picked: Option<str>
 }
 
-@derive(Eq) pub struct CaptionRequest {
+@derive(nz.serde.Serde, Eq) pub struct CaptionRequest {
     pub model: str
     /// ISO code such as "cs", or "auto".
     pub language: str
@@ -58,9 +58,9 @@ namespace nz.app.speech
 
 /// Words the running job has just recognised, where the timeline plays them now, for the shell to show before the
 /// transcript is ready. Their times are estimates until then.
-@derive(Eq) pub struct HeardWords { pub session_epoch: str, pub timeline_id: str, pub words: Vec<HeardWord> }
+@derive(nz.serde.Serde, Eq) pub struct HeardWords { pub session_epoch: str, pub timeline_id: str, pub words: Vec<HeardWord> }
 
-@derive(Eq) pub struct HeardWord { pub start_us: i64, pub end_us: i64, pub text: str }
+@derive(nz.serde.Serde, Eq) pub struct HeardWord { pub start_us: i64, pub end_us: i64, pub text: str }
 
 priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
 

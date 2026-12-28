@@ -1,0 +1,32 @@
+/// Suggested zooms in the Transcript panel.
+namespace nz.shell
+
+priv const FINDING: str = "Finding moments"
+
+fn App.start_zoom_suggestions(a: App, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (at, view) = a.view(epoch)?
+    a.start_job("zooms", .{ id: new_job("zooms"), kind: "zooms", label: "Finding moments to zoom on", work: .Zooms { at, view } }, "Moments to zoom on are already being found", "Starting to find moments")?
+}
+
+fn App.find_zooms(a: App, at: Origin, view: nz.session.SessionState, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    progress.at(0.0, .Some(FINDING))
+    let host = a.host(.Some(at.epoch.clone())) catch { _ => fail failed(OTHER_PROJECT) }
+    let (transcripts, cache) = (host.transcripts.share(), host.cache_dir.clone())
+    nz.session.host.Host.release(move host)
+    let found = try nz.app.zooms.suggest_cancellable(view.project, transcripts, cache, view.stamp.session_epoch, { => is_up(stop) }, { done => progress.at(done, .Some(FINDING)) })
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+    let zooms = match found { .Ok(all) => all, .Err(why) => fail failed(nz.app.zooms.explain(why)) }
+    nz.app.jobs.check_cancelled(stop)?
+    if !a.is_open(at.epoch) { fail failed(OTHER_PROJECT) }
+    std.json.encode(zooms)
+}
+
+priv const OTHER_PROJECT: str = "Another project was opened, so the moments found are not shown."
+
+fn App.apply_zooms(a: App, key: str, zooms: Vec<nz.mcp.zooms.WordZoom>, epoch: Option<str>) -> nz.app.api.ZoomsApplied needs { Working } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let (changed, skipped) = nz.app.zooms.apply(p.host, key, zooms) catch { why => fail failed(nz.app.zooms.explain(why)) }
+        nz.app.api.ZoomsApplied { snapshot: snapshot(p, [])?, changed, skipped }
+    })
+}

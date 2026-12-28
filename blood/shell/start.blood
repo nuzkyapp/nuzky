@@ -3,7 +3,7 @@ namespace nz.shell
 
 /// The most recent project that opens, with a notice when a newer one could not, as while an agent edits it. A new project is
 /// made only when none opens, so a busy one does not leave a new empty file behind at every start.
-fn initial_project(with: Opening) -> (Opened, Option<str>) needs { nz.mcp.Host } fails { nz.model.Error } {
+fn initial_project(with: Opening) -> (Opened, Option<str>) needs { nz.mcp.Host, nz.app.Native } fails { nz.model.Error } {
     let (opened, notice) = open_recent(with, nz.session.store.recent())
     if move opened is .Some(project) { return (move project, notice) }
     let path = nz.session.store.new_project_path()
@@ -21,9 +21,9 @@ struct Opening {
     cache: str
 }
 
-fn Opening.open(o: Opening, path: str, read_only: bool) -> Opened needs { nz.mcp.Host } fails { nz.model.Error } { Opened.open(o.closing, o.access, o.awake, o.cache, path, read_only)? }
+fn Opening.open(o: Opening, path: str, read_only: bool) -> Opened needs { nz.mcp.Host, nz.app.Native } fails { nz.model.Error } { Opened.open(o.closing, o.access, o.awake, o.cache, path, read_only)? }
 
-fn open_recent(with: Opening, move recent: nz.session.store.Recent) -> (Option<Opened>, Option<str>) needs { nz.mcp.Host } {
+fn open_recent(with: Opening, move recent: nz.session.store.Recent) -> (Option<Opened>, Option<str>) needs { nz.mcp.Host, nz.app.Native } {
     let skipped: Option<(str, nz.model.Error)> = .None
     while true {
         let .Some(project) = recent.next_project() else { break }

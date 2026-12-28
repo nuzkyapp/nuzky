@@ -1,0 +1,74 @@
+/// The Video from YouTube dialog: looking up a link, downloading the video, playing it in a preview of its own while the person
+/// chooses a part, and adding that part. Downloading and joining are in `nz.mcp.videos`, shared with agents.
+namespace nz.shell
+
+priv const PICTURE: str = "youtube-picture"
+priv const SOUND: str = "youtube-sound"
+
+/// The video a YouTube link points at.
+fn video_link(url: str) -> nz.mcp.videos.Video needs { Working } fails { nz.model.Error } {
+    let never = std.sync.Shared.new_atomic(false)
+    let found = never.with({ n => try nz.mcp.videos.link(url, n) })
+    std.sync.Shared.release_atomic(move never)
+    found?
+}
+
+/// Downloads the video and shows it as the player `Youtube`. Another download stops this one.
+fn App.fetch_video(a: App, id: str) -> nz.app.api.VideoPreview needs { Working } fails { nz.model.Error } {
+    a.stop_errands("video")
+    a.close_video()
+    let last: f32 = -1.0
+    a.errand(new_job("video"), NO_VIDEO, { stop => try a.show_video(id, stop, mut last) })?
+}
+
+priv const NO_VIDEO: str = "CANCELLED: the download stopped"
+
+priv fn App.show_video(a: App, id: str, stop: std.sync.Shared<std.sync.Atomic<bool>>, mut last: f32) -> nz.app.api.VideoPreview needs { Working } fails { nz.model.Error } {
+    let got = stop.with({ s => try nz.mcp.videos.fetch(id, a.cache, s, { done => a.tell_progress("youtube-video", id, done, mut last) }) })
+    let download = got?
+    let picture = probed_as(download.picture, PICTURE)?
+    let sound = probed_as(download.sound, SOUND)?
+    let _ = nz.engine.audio.ensure_pcm(a.cache, sound, { _ => nz.app.jobs.check_cancelled(stop)? }) catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        _ => ?
+    }
+    let project = nz.model.Project.new("YouTube")
+    project.canvas.width = std.num.max(picture.width, 2) / 2 * 2
+    project.canvas.height = std.num.max(picture.height, 2) / 2 * 2
+    let _ = project.apply(.AddAssets { assets: [picture.clone(), sound] })?
+    for asset_id in [PICTURE, SOUND] { let _ = project.apply(.AddClip { asset_id: asset_id.clone(), start_us: .Some(0), track_id: .None })? }
+    if is_up(stop) { fail failed(NO_VIDEO) }
+    a.start_video(project)?
+    a.notes({ mut n => { n.video = .Some(picture.clone()) } })
+    .{ url: "", width: project.canvas.width, height: project.canvas.height, duration_us: picture.duration_us, fps: picture.fps }
+}
+
+priv fn probed_as(path: str, id: str) -> nz.model.Asset needs { nz.engine.media.Probing } fails { nz.model.Error } { nz.engine.media.probe(path, id) catch { why => fail why.to_model() } }
+
+/// Lets go of the video in the dialog.
+fn App.close_video(a: App) needs { nz.engine.Kept } {
+    a.notes({ mut n => { n.video = .None } })
+    a.close_youtube()
+}
+
+/// `count` frames of the downloaded video `interval_us` apart from `from_us`, for the strips of the dialog.
+fn App.video_strip(a: App, from_us: i64, interval_us: i64, count: u32) -> nz.app.api.FilmstripPicture needs { Working } fails { nz.model.Error } {
+    let shown = a.notes({ mut n => n.video.clone() })
+    let .Some(picture) = shown else { fail failed("CANCELLED: the video is no longer open") }
+    let strip = nz.app.thumbs.filmstrip_of(a.cache, picture, from_us, interval_us, count) catch { why => fail why.to_model() }
+    strip_picture(strip) ?? fail failed("The frames of the video could not be drawn")
+}
+
+/// Adds the downloaded video, or its `part` with up to 3 s around it, to the project's media as one undo step.
+fn App.add_video(a: App, video: nz.mcp.videos.Video, part: Option<nz.model.Part>, add_id: str, epoch: Option<str>) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let asset = a.errand("video-add:$add_id", "BUSY: this video is already being added", { stop => stop.with({ s => try nz.mcp.videos.asset(video, part, a.cache, s, { _ => () }) }) })?
+    let path = asset.path.clone()
+    let snap = a.edit([.AddAssets { assets: [asset] }], .None, nz.session.Expect {}, epoch) catch {
+        why => {
+            std.sys.Fs.remove(path) ?? ()
+            fail why.clone()
+        }
+    }
+    a.prepare_media(snap.project)
+    snap
+}

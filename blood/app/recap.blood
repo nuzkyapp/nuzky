@@ -2,7 +2,7 @@
 /// end card.
 namespace nz.app.recap
 
-@derive(Eq) pub struct RecapInfo {
+@derive(nz.serde.Serde, Eq) pub struct RecapInfo {
     /// The lengths and what went, written as the run summary writes them.
     pub before: str
     pub after: str

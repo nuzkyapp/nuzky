@@ -112,7 +112,7 @@ priv fn shown(state: nz.app.State, token: Option<str>, files: Vec<str>, dev: Dev
             let Opened { project, held, events } = move opened
             let app = App {
                 state: state.share(), open: std.sync.Shared.new_mutex(move project), held: std.sync.Shared.new_mutex(move held), closing: move closing,
-                jobs: nz.app.jobs.Jobs.new(), library: nz.app.library.Library.new(state, cache, true, true), tiles: nz.app.tiles.Tiles.new(state), events: ends.inbox.events(), awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(),
+                jobs: nz.app.jobs.Jobs.new(), library: nz.app.library.Library.new(state, cache, true, true), tiles: nz.app.tiles.Tiles.new(state), events: ends.inbox.events(), awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(), panels: Panels.new(),
                 player: std.sync.Shared.new_mutex(Player.new(ends.drawn.sink(), ends.bell.share())), flags: std.sync.Shared.new_mutex(Flags { startup_notice: notice }),
                 texts: std.sync.Shared.new_mutex(Option<nz.text.TextRenderer>.None), outside: Outside.new(dev, ends.bell.share()), access: move access, cache, driven: token is .Some(_),
             }
@@ -136,12 +136,16 @@ priv fn driven_by(token: Option<str>, bell: Bell) -> Option<Drive> needs { Worki
 priv fn live(move app: App, move ends: Wakes, move events: std.sync.Channel<nz.session.SessionEvent>, token: Option<str>, files: Vec<str>) -> bool needs { Working, ui.WindowHost, nz.sys.Fonts } {
     let stopped = app.held.with_mutex({ mut h => h.stopped.share() })
     let epoch = app.open.with_mutex({ mut p => p.epoch.clone() })
+    nz.mcp.videos.forget(app.cache)
     app.start_pump(move events, move stopped, epoch)
     if (try app.project()) is .Ok(project) {
         nz.app.telemetry.forget_names(app.state, project)
         if (try app.start_player(project)) is .Err(why) { std.Log.error("The preview did not start: ${why.full()}") }
         app.prepare_media(project)
     }
+    app.ask_for_models()
+    if move nz.app.style.watch(app.state, app.events) is .Some(watching) { app.leave(move watching) }
+    app.send_quietly("plugins-watch", .WatchPlugins)
     app.start_tidying()
     app.start_accounts()
     if !files.is_empty() { app.events.emit(.FilesOpened { paths: files.clone() }) }
