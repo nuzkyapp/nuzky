@@ -149,6 +149,25 @@ fn project(path: str, duration: i64) -> nz.model.Project needs { nz.engine.media
     p
 }
 
+/// What a test that edits a project and draws it needs.
+bundle Drawing = { nz.engine.render.Rendering, nz.model.edit.Ids, nz.model.edit.Drawing, Tools }
+
+/// Applies an edit written as JSON and answers the clips it selects.
+fn edit(mut p: nz.model.Project, command: str) -> Vec<str> needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let cmd = std.json.decode<nz.model.edit.EditCmd>(command) catch { e => fail nz.model.Error.new("$command: $e") }
+    p.apply(cmd)?.select
+}
+
+/// Changes a clip by the fields of an `updateClip` edit, written as JSON.
+fn update(mut p: nz.model.Project, clip_id: str, change: str) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = edit(mut p, "{\"type\": \"updateClip\", \"clipId\": \"$clip_id\", $change}")?
+}
+
+/// The frame at `t_us` as a saved one is drawn, at the size of the canvas.
+fn drawn(mut r: nz.engine.render.Renderer, p: nz.model.Project, t_us: i64) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    r.render(p, t_us, p.canvas.width, p.canvas.height, .Exact, false)?
+}
+
 /// The mean difference of two pictures in levels of 255.
 fn mae(a: [u8], b: [u8]) -> f64 {
     assert a.len() == b.len()
