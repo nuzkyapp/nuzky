@@ -1,11 +1,11 @@
 namespace nz.ui.kit
 
-struct Page { text: str }
+struct Shown { text: str }
 
-enum Nothing { None }
+enum Quiet { Never }
 
 /// Says whether the lines that are kept while the text changes are those of the text set as a whole.
-priv fn compare(s: Page, mut u: Ui<Nothing>) {
+priv fn compare(s: Shown, mut u: Ui<Quiet>) {
     let id = u.child_id("lines")
     let look = Type { size: 13.0 }
     let laid = u.lay_out(id, s.text, look, 180.0)
@@ -20,7 +20,7 @@ test "area: typing, deleting and pasting anywhere in a long text leaves the line
     provide { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live } {
         let start: str = "Cut the pauses between sentences to a third of a second."
         let text = std.text.join([start.clone() for _ in 0..12u64], BREAK)
-        let d = nz.ui.driver.open<Page, Nothing>(400.0, 300.0, Page { text: text.clone() }, compare, { mut _s, move _m, mut _c => })
+        let d = nz.ui.driver.open<Shown, Quiet>(400.0, 300.0, Shown { text: text.clone() }, compare, { mut _s, move _m, mut _c => })
         let news = ["a", " ", "ž", "to", " and never ", BREAK, "Donaudampfschifffahrtsgesellschaftskapitän", "  ", "one$BREAK$BREAK two three", ""]
         let dice: u64 = 7
         for step in 0..120u64 {
@@ -32,7 +32,7 @@ test "area: typing, deleting and pasting anywhere in a long text leaves the line
             text = "${text[0..from]}${news[dice / 1024 % news.len()]}${text[to..text.len()]}"
             d.state.text = text.clone()
             for _ in 0..4u64 { d.redraw(); if d.text("said") != "not sure" { break } }
-            assert d.text("said") == "same", "after change $step at $from"
+            assert "$step ${d.text("said")}" == "$step same"
         }
         d.close()
     }
