@@ -4,6 +4,8 @@ namespace nz.ui
 /// Handles one message of the window: the `update` of its loop.
 pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
+    e.by_keyboard = c.keyboard
+    nz.ui.move_sweep.before(mut e, m)
     e.handle(move m)
     e.run()
     c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))
@@ -31,6 +33,7 @@ priv fn Editor.run(mut e: Editor) {
             }
             continue
         }
+        nz.ui.preview.keep(mut e)
         if !e.pump() { break }
     }
     e.settle_drafts()
@@ -59,7 +62,7 @@ fn Editor.tell(mut e: Editor, news: News) { nz.ui.screens.heard(mut e, news) }
 
 priv fn Editor.now(e: Editor) -> Was {
     let (epoch, revision, read_only, recovery) = if e.snap is .Some(s) { (s.session_epoch.clone(), s.revision, s.read_only, s.recovery) } else { ("", 0u64, false, false) }
-    Was { epoch, revision, run: e.ai_run.clone(), read_only, playing: e.playing, time_us: e.time_us, zoom: e.zoom, page: e.page, selection: e.selection.clone(), recovery }
+    Was { epoch, revision, run: e.ai_run.clone(), read_only, playing: e.playing, time_us: e.time_us, zoom: e.zoom, page: e.page, selection: e.selection.clone(), recovery, showing: e.showing(), tab: e.shown_tab() }
 }
 
 /// What other parts do once something changed, in the order the stores of the React app told theirs.
@@ -74,7 +77,7 @@ priv fn Editor.follow(mut e: Editor) {
     if was.read_only && !now.read_only { e.cmds.retract(READ_ONLY_TAG) }
     if (now.run is .Some(_)) != (was.run is .Some(_)) { e.show_lock() }
     if began { let _ = e.run_was_discarded() }
-    if began || now.playing && !was.playing { e.end_preview(true) }
+    if began || now.playing && !was.playing && e.screens.sound_effects.now is .None { e.end_preview(true) }
     if began || revised || now.selection != was.selection && now.selection.len() > 0 || now.page is .Home && was.page is .Editor { e.close_item() }
     if now.run is .Some(label) { e.last_run = .Some(label.clone()) }
     if revised { e.retract_offers() }
@@ -88,10 +91,13 @@ priv fn Editor.follow(mut e: Editor) {
     }
     if now.page is .Editor && now.epoch != "" && (was.page is .Home || opened) { e.cmds.send(.Inner(.AskKeys)) }
     if opened { e.tell(.Opened) }
+    if now.tab != was.tab { e.tell(.Library) }
     if revised { e.tell(.Revised) }
     if now.selection != was.selection { e.tell(.Selected) }
     if now.time_us != was.time_us { e.tell(.Moved) }
     if now.playing != was.playing { e.tell(if now.playing { .Played } else { .Paused }) }
+    if now.showing != was.showing { e.tell(.Shows(now.showing)) }
+    if !now.playing && !e.paused_then.is_empty() { for m in std.mem.take(mut e.paused_then) { e.inbox.push_back(.Say(m.clone())) } }
     if began { e.tell(.RunBegan) }
     if now.page != was.page { e.tell(if now.page is .Editor { .EnteredEditor } else { .WentHome }) }
 }
@@ -205,6 +211,20 @@ pub fn Editor.error(mut e: Editor, message: str) { e.cmds.toast(nz.ui.plain.text
 
 /// The same with a button.
 pub fn Editor.error_with(mut e: Editor, message: str, label: str, move act: Msg) { e.cmds.toast(nz.ui.plain.text(message), nz.ui.kit.ToastSpec<Msg> { kind: .Error, action: .Some((label.clone(), move act)) }) }
+
+/// Says what went wrong in these very words, for a sentence that already holds the plain words of a message.
+pub fn Editor.say_error(mut e: Editor, text: str) { e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Error }) }
+
+/// Gives the keyboard to the control `key` in place of one that goes, when keys were used last; the pointer needs none.
+pub fn Editor.hand_keyboard(mut e: Editor, key: str) { if e.by_keyboard { e.cmds.focus(key) } }
+
+/// Notes that the person picked the open project's format.
+pub fn Editor.format_picked(mut e: Editor) { if e.snap is .Some(s) { if !e.formats_picked.contains(s.path) { e.formats_picked.push(s.path.clone()) } } }
+
+/// What the preview shows now.
+pub fn Editor.showing(e: Editor) -> Showing {
+    if e.deliverable is .Cover { .Cover } else if e.deliverable is .Reels { .Reels } else if e.item is .Some(_) { .Item } else if e.comparing is .Some(_) { .Version } else if e.play.compare is .Some(_) { .Compared } else { .Timeline }
+}
 
 /// The label of the run a plugin started from the Plugins tab.
 pub const PLUGIN_RUN: str = "Plugin: "

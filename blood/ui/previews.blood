@@ -34,7 +34,10 @@ pub fn Editor.strip(e: Editor, asset_id: str) -> Option<nz.ui.pictures.Strip> {
 
 /// Asks for the pictures a frame showed and that are not there. A screen's own ones, by the name of its choosing, reach its
 /// `wanted`, which asks for them and answers with `e.pictures.give`.
-pub fn Editor.want_pictures(mut e: Editor, names: Vec<str>) { e.ask_pictures(e.pictures.want(names)) }
+pub fn Editor.want_pictures(mut e: Editor, names: Vec<str>) {
+    e.ask_pictures(e.pictures.want(names))
+    nz.ui.screens.gathered(mut e)
+}
 
 priv fn Editor.path_of(e: Editor, asset_id: str) -> Option<str> { if e.snap is .Some(s) { if s.project.asset(asset_id) is .Some(a) { return .Some(a.path.clone()) } }; .None }
 
@@ -74,7 +77,9 @@ pub fn serve_pictures(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>) needs { ui.Win
     let windows: [Win; 2] = [.Main, .Preview]
     let wanted: Vec<str> = []
     let shown: Vec<str> = []
+    let films: Vec<str> = []
     for win in windows {
+        for n in g.wanted_films(win) { if !films.contains(n) { films.push(n.clone()) } }
         for n in g.wanted_pictures(win) { if !nz.ui.kit.drawn_here(n) && !wanted.contains(n) { wanted.push(n.clone()) } }
         for n in g.shown_pictures(win) { if !shown.contains(n) { shown.push(n.clone()) } }
     }
@@ -91,9 +96,20 @@ pub fn serve_pictures(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>) needs { ui.Win
         if picture is .Some(_) { e.pictures.held.push(name.clone()) }
     }
     for n in shown { if e.pictures.held.contains(n) { e.pictures.held.retain { h => h != n }; e.pictures.held.push(n.clone()) } }
-    while e.pictures.held.len() > nz.ui.pictures.MOST {
+    while e.pictures.held.len() > nz.ui.pictures.MOST - (if e.pictures.playing is .Some(_) { nz.ui.pictures.FILM } else { 0 }) {
         let .Some(oldest) = e.pictures.held.try_remove(0) else { break }
         for win in windows { g.drop_picture(win, oldest) }
     }
+    for (name, film) in std.mem.take(mut e.pictures.films) {
+        if e.pictures.playing is .Some(old) { for win in windows { g.drop_film(win, old) } }
+        e.pictures.playing = .Some(name.clone())
+        let w = film.picture.width / std.num.max<u32>(film.frames, 1)
+        for win in windows { if g.is_open(win) { let _ = g.film(win, name, film.picture.rgba, w.to_u64(), film.picture.height.to_u64(), film.frames.to_u64(), film.fps) } }
+        films.retain { f => f != name }
+    }
+    e.pictures.now = wanted.clone()
     if !wanted.is_empty() { e.want_pictures(wanted) }
+    for n in films { if !e.pictures.films_now.contains(n) { nz.ui.screens.wanted_film(mut e, n) } }
+    e.pictures.films_now = move films
+    if e.cmds.any() { g.give(.Do(.Nothing)) }
 }

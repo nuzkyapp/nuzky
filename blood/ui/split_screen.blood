@@ -1,0 +1,84 @@
+/// Which split screen layout clips are in and in what order they fill it. The engine's `splitScreen` places them.
+namespace nz.ui.split_screen
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 1.0e-3 }
+
+pub fn is_pip(layout: nz.model.edit.SplitLayout) -> bool { layout is .PictureInPicture }
+
+/// The corner window of a picture in picture of a w by h picture, in 0..1 of the frame: left, top, right and bottom.
+pub fn corner(canvas: nz.model.Canvas, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let (left, top, bw, bh) = nz.ui.presets.pip_box(canvas, w, h)
+    let (cw, ch) = (canvas.width.to_f64(), canvas.height.to_f64())
+    (left / cw, top / ch, (left + bw) / cw, (top + bh) / ch)
+}
+
+/// The part of the layout the clip's centre is in the middle of. A picture in picture's part 0 is the clip's own corner
+/// window.
+priv fn cell_of(layout: nz.model.edit.SplitLayout, clip: nz.model.Clip, p: nz.model.Project) -> Option<u64> {
+    let t = nz.ui.keyframes.own_transform(clip)
+    let cells = layout.cells()
+    for i in 0..cells.len() {
+        let c = cells[i]
+        let (l, top, r, b) = (c[0].to_f64(), c[1].to_f64(), c[2].to_f64(), c[3].to_f64())
+        if is_pip(layout) && i == 0 {
+            let .Some(a) = p.clip_asset(clip) else { continue }
+            let own = corner(p.canvas, a.width.to_f64(), a.height.to_f64())
+            l = own.0; top = own.1; r = own.2; b = own.3
+        }
+        if near(t.x.to_f64(), (l + r) / 2.0 - 0.5) && near(t.y.to_f64(), (top + b) / 2.0 - 0.5) { return .Some(i) }
+    }
+    .None
+}
+
+/// The layouts for this many clips.
+pub fn splits_for(count: u64) -> Vec<nz.ui.presets.SplitChoice> {
+    let out: Vec<nz.ui.presets.SplitChoice> = []
+    for s in nz.ui.presets.SPLIT_LAYOUTS { if s.layout.cells().len() == count { out.push(s.clone()) } }
+    out
+}
+
+priv fn track_of(p: nz.model.Project, id: str) -> u64 { if p.find_clip(id) is .Some(at) { at.0 } else { 0 } }
+
+/// The clips, by id, in the order they fill a layout: the one on the highest track first, as the timeline lists them top down.
+pub fn top_down(p: nz.model.Project, ids: [str]) -> Vec<str> {
+    let keyed: Vec<(u64, i64, str)> = []
+    for id in ids { if p.clip(id) is .Some(c) { keyed.push((track_of(p, id), c.start_us, id.clone())) } }
+    keyed.sort_by { (a: (u64, i64, str), b: (u64, i64, str)) -> Ordering => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.cmp(b.1) } }
+    [k.2.clone() for k in keyed]
+}
+
+/// The clips in the order of the cells they sit in, one clip a cell, or None when they are not in the layout. A picture in
+/// picture's window under the other clip is hidden, so that is no layout.
+pub fn placed_in(p: nz.model.Project, layout: nz.model.edit.SplitLayout, ids: [str]) -> Option<Vec<str>> {
+    let by_cell: Vec<str> = ["" for _ in layout.cells()]
+    for id in ids {
+        let clip = p.clip(id)?
+        let cell = cell_of(layout, clip, p)?
+        if by_cell[cell] != "" { return .None }
+        by_cell[cell] = id.clone()
+    }
+    for id in by_cell { if id == "" { return .None } }
+    if is_pip(layout) && track_of(p, by_cell[0]) < track_of(p, by_cell[1]) { .None } else { .Some(by_cell) }
+}
+
+/// Each clip moved to the next part.
+pub fn rotated(all: Vec<str>) -> Vec<str> {
+    let n = all.len()
+    [all[(i + n - 1) % n].clone() for i in 0..n]
+}
+
+/// Whether the clips all show at some moment; clips one after another leave the other parts of a layout empty.
+pub fn play_together(p: nz.model.Project, ids: [str]) -> bool {
+    let (start, end) = (std.i64.MIN, std.i64.MAX)
+    for id in ids { if p.clip(id) is .Some(c) { start = std.num.max(start, c.start_us); end = std.num.min(end, c.end_us()) } }
+    start < end
+}
+
+pub const UNDER_ALL: str = "a main-track clip shows under every other track, so it can't go in the corner window"
+
+/// Whether the layout would put a main-track clip in the corner window, where it cannot show.
+pub fn corner_under(p: nz.model.Project, layout: nz.model.edit.SplitLayout, ids: [str]) -> bool {
+    if !is_pip(layout) || ids.len == 0 { return false }
+    for c in nz.ui.project.main_clips(p) { if c.id == ids[0] { return true } }
+    false
+}

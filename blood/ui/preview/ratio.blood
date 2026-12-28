@@ -1,0 +1,129 @@
+/// CapCut's "Ratio" control: the one place to change the canvas format, and beside each format Reframe, which also places the
+/// clips to follow the face, or on a vertical format Layout, whose Fill is Reframe and whose Fade and Stack show a wide picture
+/// whole or twice. A format keeps the resolution, which the quality chip in the top bar sets. That it is open is the editor's
+/// `ratio_open`, so the Format row in the Project inspector can open it too.
+namespace nz.ui.preview.ratio
+
+@derive(Copy, Eq, Show) pub enum Style { Fill, Fade, Stack }
+
+priv const STYLES: [(Style, str); 3] = [(.Fill, "Fill"), (.Fade, "Fade"), (.Stack, "Stack")]
+
+priv fn Style.title(s: Style, which: str) -> str {
+    match s {
+        .Fill => "Fill the frame and keep the speaker's face in $which"
+        .Fade => "Show $which whole across the middle, a blurred copy behind"
+        .Stack => "Show $which twice, one above the other"
+    }
+}
+
+/// The button that opens it.
+pub fn button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let .Some(p) = e.project() else { return }
+    let label = nz.ui.presets.format_label(p.canvas.width, p.canvas.height)
+    let look = nz.ui.kit.Type { weight: .Medium, tabular: true }
+    let off: Option<str> = if e.lock() is .Some(_) { .Some(nz.ui.kit.AI_EDITING) } else { .None }
+    let words = std.num.min<f32>(88.0, std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0)
+    let chevron = room >= 460.0
+    let over = off is .None && u.is_over("ratio")
+    let fill = if e.ratio_open { nz.ui.kit.white(0.14) } else if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }
+    let w = 10.0 + words + (if chevron { 24.0 } else { 10.0 })
+    u.row("ratio-box", w: .Px(w), h: .Px(36.0), dim: if off is .Some(_) { 0.4 } else { 1.0 }) { mut u =>
+        u.press("ratio", "Ratio: $label", nz.ui.kit.Lay { w: .Px(w), h: .Px(36.0), gap: 3.0, radius: nz.ui.kit.ROUND, align: .Center, fill, pad: nz.ui.kit.Edges { left: 10.0, right: if chevron { 7.0 } else { 10.0 } } }, nz.ui.kit.Hit<nz.ui.Msg> { off, tip: "Canvas ratio", value: if e.ratio_open { "expanded" } else { "" } }, nz.ui.preview.me(.Ratio { open: !e.ratio_open })) { mut u =>
+            u.label(label, max_w: 88.0, ..look)
+            if chevron { u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: nz.ui.kit.MUTED) }
+        }
+    }
+}
+
+struct Row { label: str, hint: str, size: (u32, u32), vertical: bool, on: bool }
+
+/// ↑ and ↓ move through each format, its Reframe or Layout and Layout's styles.
+fn keys(all: Vec<str>, own: str) -> Vec<nz.ui.kit.Key<nz.ui.Msg>> {
+    let n = all.len()
+    let at: u64 = 0
+    for i in 0..n { if all[i] == own { at = i } }
+    [nz.ui.kit.on_key<nz.ui.Msg>(.Down, nz.ui.preview.me(.Focus { key: all[(at + 1) % n].clone() })), nz.ui.kit.on_key<nz.ui.Msg>(.Up, nz.ui.preview.me(.Focus { key: all[(at + n - 1) % n].clone() }))]
+}
+
+/// The menu over the button; call it at the end of the preview's drawing.
+pub fn menu(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if !e.ratio_open || e.lock() is .Some(_) { return }
+    let .Some(p) = e.project() else { return }
+    let canvas = (p.canvas.width, p.canvas.height)
+    let short = std.num.min(canvas.0, canvas.1)
+    let rows: Vec<Row> = []
+    let order: Vec<str> = []
+    let first = ""
+    let open = e.screens.preview.layouts ?? ""
+    for f in nz.ui.presets.FORMATS {
+        let on = nz.ui.presets.same_ratio((f.width, f.height), canvas)
+        rows.push(Row { label: f.label.clone(), hint: f.hint.clone(), size: nz.ui.presets.canvas_size(f.width, f.height, short), vertical: f.height > f.width, on })
+        if on { first = "ratio-${f.label}" }
+        order.push("ratio-${f.label}")
+        order.push("place-${f.label}")
+        if open == f.label { for (_, name) in STYLES { order.push("layout-${std.text.lower(name)}") } }
+    }
+    let why = nz.ui.reframe.blocker(e)
+    let n = nz.ui.framing.pictured_clips(p, e.selection).len()
+    let which = if n == 0 { "every full-frame clip" } else if n == 1 { "the 1 selected clip" } else { "the $n selected clips" }
+    u.popover("ratio-menu", "Canvas ratio", "ratio", nz.ui.preview.me(.Ratio { open: false }), nz.ui.kit.PopoverSpec { w: 304.0, end: true, above: true, gap: 12.0, menu: true, focus: first, pad: nz.ui.kit.pad(4.0, 4.0) }) { mut u =>
+        for r in rows {
+            row(mut u, r, order, why, which, open == r.label)
+            if open == r.label { layouts(mut u, r, order, why, which) }
+        }
+    }
+}
+
+priv fn switching(r: Row, title: str) -> str { if r.on { title.clone() } else { "Switch to ${r.label}. $title" } }
+
+priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Row, order: Vec<str>, why: Option<str>, which: str, expanded: bool) {
+    let key = "row-${r.label}"
+    let over = u.is_over(key)
+    let (choose, place) = ("ratio-${r.label}", "place-${r.label}")
+    u.row(key, w: .Fill, h: .Px(32.0), gap: 4.0, radius: 6.0, align: .Center, pad: nz.ui.kit.Edges { right: 4.0 }, fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }) { mut u =>
+        let lit = u.keyed(choose) || u.keyed(place)
+        u.press(choose, r.label, nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), gap: 8.0, radius: 6.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if lit && !over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Radio, on: .Some(r.on), space: true, ring: -2.0, keys: keys(order, choose) }, nz.ui.preview.me(.Format { width: r.size.0, height: r.size.1 })) { mut u =>
+            u.row("", w: .Px(44.0)) { mut u => u.label(r.label, weight: .Medium, tabular: true) }
+            u.label(r.hint, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+            if r.on { u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.ACCENT) }
+        }
+        let label = if r.vertical { "Layout" } else { "Reframe" }
+        let tip = switching(r, if r.vertical { "Choose how $which fill the frame" } else { "Keep the speaker's face in $which" })
+        let does: nz.ui.preview.Msg = if r.vertical { .Layouts { of: if expanded { .None } else { .Some(r.label.clone()) } } } else { .LayOut { width: r.size.0, height: r.size.1, style: .Fill } }
+        let look = nz.ui.kit.Type { size: 12.0, weight: .Medium }
+        let w = std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0 + 20.0
+        let dead = why is .Some(_)
+        let on = u.is_over("place-box")
+        u.row("place-box", w: .Px(w), h: .Px(24.0), dim: if !(over || lit || expanded) { 0.0 } else if dead { 0.4 } else { 1.0 }) { mut u =>
+            u.press(place, label, nz.ui.kit.Lay { w: .Px(w), h: .Px(24.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.white(if expanded { 0.2 } else if on && !dead { 0.14 } else { 0.09 }), line: nz.ui.kit.white(0.07) }, nz.ui.kit.Hit<nz.ui.Msg> { role: .MenuItem, off: why.clone(), tip, space: true, keys: keys(order, place), value: if expanded { "expanded" } else { "" } }, nz.ui.preview.me(does)) { mut u => u.label(label, look) }
+        }
+    }
+}
+
+/// Each layout drawn as a vertical frame that it fills.
+priv fn layouts(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Row, order: Vec<str>, why: Option<str>, which: str) {
+    let w: f32 = (304.0 - 8.0 - 16.0 - 16.0) / 3.0
+    u.row("layouts", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 4.0, right: 8.0, bottom: 8.0, left: 8.0 }) { mut u =>
+        for (style, name) in STYLES {
+            let key = "layout-${std.text.lower(name)}"
+            let spec = nz.ui.kit.TileSpec<nz.ui.Msg> { short: true, item: true, off: why.clone(), tip: switching(r, style.title(which)), keys: keys(order, key) }
+            u.tile(key, name, false, w, nz.ui.preview.me(.LayOut { width: r.size.0, height: r.size.1, style }), move spec) { mut u =>
+                u.at("frame-at", (w - 2.0 - 20.0) / 2.0, 0.0) { mut u =>
+                    u.stack("frame", w: .Px(20.0), h: .Px(34.0), radius: 3.0, line: nz.ui.kit.white(0.25)) { mut u => u.at("in-at", 1.0, 1.0) { mut u => u.stack("in", w: .Px(18.0), h: .Px(32.0), radius: 2.0, clip: true, fill: nz.ui.kit.black(0.4)) { mut u =>
+                        match style {
+                            .Fill => u.shape("all", w: .Fill, h: .Fill, fill: nz.ui.kit.FG.fade(0.7))
+                            .Fade => {
+                                u.shape("behind", w: .Fill, h: .Fill, fill: nz.ui.kit.FG.fade(0.25))
+                                u.at("band-at", 0.0, 11.0) { mut u => u.shape("band", w: .Px(18.0), h: .Px(10.0), fill: nz.ui.kit.FG.fade(0.7)) }
+                            }
+                            .Stack => {
+                                u.shape("top", w: .Fill, h: .Px(15.0), fill: nz.ui.kit.FG.fade(0.7))
+                                u.at("bottom-at", 0.0, 17.0) { mut u => u.shape("bottom", w: .Px(18.0), h: .Px(15.0), fill: nz.ui.kit.FG.fade(0.7)) }
+                            }
+                        }
+                    } } }
+                }
+            }
+        }
+    }
+}

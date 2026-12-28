@@ -1,0 +1,61 @@
+/// The modes in which something is chosen in the preview: what to follow, the screen's colour, an object, a mask's points, a
+/// crop. The preview shows one at a time, over the paused video and the clip it is about.
+namespace nz.ui
+
+@derive(Copy, Eq, Show) pub enum Choosing { None, Follow, ScreenColor, Object, Mask, Crop }
+
+/// What a job or a choice did, offered for Undo in the preview's status chip while it is the newest step.
+@derive(Eq, Show) pub struct Done { pub step: Step, pub text: str }
+
+/// The mode that is on and the clip it is about.
+pub fn Editor.choosing(e: Editor) -> (Choosing, str) {
+    if e.screens.follow.picking is .Some(p) { return (.Follow, p.clip_id.clone()) }
+    if e.screens.chroma_key.picking is .Some(p) { return (.ScreenColor, p.clip_id.clone()) }
+    if e.screens.object.marking is .Some(m) { return (.Object, m.clip_id.clone()) }
+    if e.screens.mask_ui.drawing is .Some(d) { return (.Mask, d.clip_id.clone()) }
+    if e.screens.crop_ui.at is .Some(c) { return (.Crop, c.clip_id.clone()) }
+    (.None, "")
+}
+
+/// Ends every mode but `keep`, an open crop as Done does, and with a mode to keep makes the preview ready for it.
+pub fn Editor.choose_only(mut e: Editor, keep: Choosing) {
+    if keep != .Follow { e.screens.follow.picking = .None }
+    if keep != .ScreenColor { nz.ui.chroma_key.stop(mut e) }
+    if keep != .Object { nz.ui.object.stop(mut e) }
+    if keep != .Mask { e.screens.mask_ui.drawing = .None }
+    if keep != .Crop { nz.ui.crop_ui.finish(mut e) }
+    if keep != .None {
+        e.screens.follow.done = .None
+        e.screens.reframe.done = .None
+        e.play.compare = .None
+    }
+}
+
+/// Why the clip cannot be chosen in now, as the status chip says it: the playhead left it. None when it can.
+pub fn Editor.not_over(e: Editor, clip_id: str) -> Option<str> {
+    let over = if e.snap is .Some(s) { if s.project.clip(clip_id) is .Some(c) { c.contains(e.time_us) } else { false } } else { false }
+    if over { .None } else { .Some("Move the playhead back over the clip") }
+}
+
+/// Moves the playhead onto the clip when it is elsewhere; where it stands then, None when the clip is gone.
+fn Editor.go_over(mut e: Editor, clip_id: str) -> Option<i64> {
+    let to: Option<i64> = if e.snap is .Some(s) { if s.project.clip(clip_id) is .Some(c) { .Some(if c.contains(e.time_us) { e.time_us } else { c.start_us }) } else { .None } } else { .None }
+    let at = to?
+    if at != e.time_us { e.seek(at) }
+    .Some(at)
+}
+
+/// Ends a mode whose clip is no longer the one selected, or once the video plays or an agent edits, and all of them without a
+/// change once another timeline is open.
+fn Editor.end_choosing(mut e: Editor, news: News) {
+    let (mode, clip_id) = e.choosing()
+    if mode == .None { return }
+    match news {
+        .Selected | .Played | .RunBegan | .Revised => {
+            let picked = nz.ui.project.has(e.selection, clip_id) && (mode == .ScreenColor || e.selection.len() == 1)
+            if !picked || e.playing || e.ai_run is .Some(_) { e.choose_only(.None) }
+        }
+        .Shows(_) | .WentHome => e.choose_only(.None)
+        _ => ()
+    }
+}

@@ -11,7 +11,7 @@ pub struct Covered { pub clip_id: str, pub kind: Kind, pub label: str, pub start
 @derive(Eq, Show, nz.serde.Serde) pub struct Suggestion { pub edits: Vec<nz.model.edit.EditCmd> }
 
 /// The findings of one check, for the revision of the project it looked at.
-pub struct FaceCheck { pub covered: Vec<Covered>, pub revision: u64, pub session_epoch: str }
+@derive(Eq, Show, nz.serde.Serde) pub struct FaceCheck { pub covered: Vec<Covered>, pub revision: u64, pub session_epoch: str }
 
 pub fn Kind.name(k: Kind) -> str { match k { .Caption => "Caption", .Text => "Text", .Sticker => "Sticker", .Graphic => "Graphic" } }
 

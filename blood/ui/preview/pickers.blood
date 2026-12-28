@@ -1,0 +1,111 @@
+/// What lies over the frame while something in the picture is pointed at: the box around what to follow, the brush that marks
+/// an object and the ring that takes the screen's colour.
+namespace nz.ui.preview.pickers
+
+/// The box over the clip's picture with the rest dimmed. Drag outside it to draw a new one, inside it to move it, a corner to
+/// resize it; a click places it there. Arrow keys move it (Shift ten times as far), + and − resize it, Enter follows and Esc
+/// cancels.
+pub fn follow(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit) {
+    let .Some(p) = e.project() else { return }
+    let k = f.k(p.canvas)
+    nz.ui.preview.nudges(mut u, 1.0, 10.0) { x, y => nz.ui.follow.me(.Nudge { x, y, k }) }
+    for key in ["+", "="] { u.shortcut(key, nz.ui.follow.me(.Grow { by: 1.1, k })) }
+    u.shortcut("-", nz.ui.follow.me(.Grow { by: 1.0 / 1.1, k }))
+    if !u.on_control() { u.shortcut("Enter", nz.ui.follow.me(.Go)) }
+    let box: Option<nz.ui.framing.Box> = if e.screens.follow.picking is .Some(own) { own.box } else { .None }
+    let held = e.screens.follow.drag is .Some(_)
+    u.at("follow-at", f.x, f.y) { mut u =>
+        u.hand("follow-picker", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { h => boxed(h, h.x / k, h.y / k, k, .None, held) }) { mut u =>
+            let .Some(b) = box else { return }
+            let (x, y, w, h) = ((b.x * k).to_f32(), (b.y * k).to_f32(), (b.w * k).to_f32(), (b.h * k).to_f32())
+            let dark = nz.ui.kit.black(0.5)
+            u.stack("dim", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+                u.tint(0.0, 0.0, f.w, y, dark)
+                u.tint(0.0, y + h, f.w, f.h - y - h, dark)
+                u.tint(0.0, y, x, h, dark)
+                u.tint(x + w, y, f.w - x - w, h, dark)
+                u.outline(x - 0.75, y - 0.75, w + 1.5, h + 1.5, nz.ui.kit.FG, 1.5)
+            }
+        }
+    }
+    let .Some(b) = box else { return }
+    for (i, cx, cy) in [(0u64, b.x, b.y), (1, b.x + b.w, b.y), (2, b.x + b.w, b.y + b.h), (3, b.x, b.y + b.h)] {
+        let at = nz.ui.hit.pt(cx * k, cy * k)
+        nz.ui.preview.layers.square(mut u, "follow-corner-$i", f, at, 10.0, "", { h => let q = nz.ui.preview.layers.from_handle(h, f, at); boxed(h, q.x / k, q.y / k, k, .Some(i), held) })
+    }
+}
+
+priv fn boxed(h: nz.ui.kit.Hand, x: f64, y: f64, k: f64, corner: Option<u64>, held: bool) -> Option<nz.ui.Msg> {
+    let at = nz.ui.hit.pt(x, y)
+    match h.kind {
+        .Down { .. } => .Some(nz.ui.follow.me(.Down { at, corner }))
+        .Move => if held { .Some(nz.ui.follow.me(.Move { at, k })) } else { .None }
+        .Up | .Cancel => .Some(nz.ui.follow.me(.Up { at, k }))
+        .Leave => .None
+    }
+}
+
+/// The brush's width in points: a stroke says where the object is, so it needs no other sizes.
+priv const BRUSH: f32 = 22.0
+
+/// What is selected stays bright and the rest darkens. A stroke or a click adds to it or takes from it. Arrow keys move the
+/// brush (Shift ten times as far), Enter marks under it, X switches adding and taking away and Esc cancels. The clip shows as
+/// recorded meanwhile.
+pub fn brush(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit) {
+    let .Some(m) = e.screens.object.marking else { return }
+    let (w, h) = (f.w.to_f64(), f.h.to_f64())
+    let s: view nz.ui.object.State = e.screens.object
+    nz.ui.preview.nudges(mut u, 2.0, 20.0) { x, y => nz.ui.object.me(.Nudge { x: x / w, y: y / h }) }
+    for key in ["X", "Shift+X"] { u.shortcut(key, nz.ui.object.me(.Taking { on: !m.taking })) }
+    if !u.on_control() { u.shortcut("Enter", nz.ui.object.me(.Mark { other: false })); u.shortcut("Alt+Enter", nz.ui.object.me(.Mark { other: true })) }
+    let takes = if s.line.is_empty() { m.taking } else { s.line_takes }
+    let at = nz.ui.kit.dot(s.brush.x * w, s.brush.y * h)
+    u.at("brush-at", f.x, f.y) { mut u =>
+        u.hand("object-brush", "Mark the object: arrow keys move the brush, Enter marks under it, X switches adding and taking away, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h), clip: true }, { a =>
+            let (x, y) = (a.x / a.w, a.y / a.h)
+            match a.kind {
+                .Down { .. } => .Some(nz.ui.object.me(.Down { x, y, other: a.alt }))
+                .Move => .Some(nz.ui.object.me(.Move { x, y }))
+                .Up => .Some(nz.ui.object.me(.Up))
+                .Cancel => .Some(nz.ui.object.me(.Leave))
+                .Leave => .None
+            }
+        }) { mut u =>
+            if m.selected is .Some(_) { let _ = u.video("selected", nz.ui.preview.frames.OBJECT, f.w, f.h) }
+            if !s.line.is_empty() { u.path("stroke", [nz.ui.kit.dot(p.x * w, p.y * h) for p in s.line], false, nz.ui.kit.Pen { ink: (if s.line_takes { nz.ui.kit.DANGER } else { nz.ui.kit.white(1.0) }).fade(0.55), wide: BRUSH, round: true }) }
+            u.circle("ring-out", at, BRUSH / 2.0 + 0.5, nz.ui.kit.black(0.6), 1.0)
+            u.circle("ring-in", at, BRUSH / 2.0 - 2.0, nz.ui.kit.black(0.6), 1.0)
+            u.circle("ring", at, BRUSH / 2.0 - 0.75, nz.ui.kit.white(1.0), 1.5)
+            u.path("across", [nz.ui.kit.Dot { x: at.x - 3.5, y: at.y }, nz.ui.kit.Dot { x: at.x + 3.5, y: at.y }], false, nz.ui.kit.Pen { ink: nz.ui.kit.white(1.0), wide: 1.5, round: true })
+            if !takes { u.path("down", [nz.ui.kit.Dot { x: at.x, y: at.y - 3.5 }, nz.ui.kit.Dot { x: at.x, y: at.y + 3.5 }], false, nz.ui.kit.Pen { ink: nz.ui.kit.white(1.0), wide: 1.5, round: true }) }
+        }
+    }
+}
+
+priv const RING: f32 = 36.0
+
+/// A ring with the colour under the pointer, and a click takes it. Arrow keys move the ring (Shift ten times as far), Enter
+/// takes the colour, Esc cancels. The clip shows with its screen meanwhile.
+pub fn color(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit) {
+    let (w, h) = (f.w.to_f64(), f.h.to_f64())
+    nz.ui.preview.nudges(mut u, 1.0, 10.0) { x, y => nz.ui.chroma_key.me(.Nudge { x: x / w, y: y / h }) }
+    if !u.on_control() { u.shortcut("Enter", nz.ui.chroma_key.me(.Take)) }
+    let ring = e.screens.chroma_key.ring
+    let at = nz.ui.kit.dot(ring.x * w, ring.y * h)
+    u.at("color-at", f.x, f.y) { mut u =>
+        u.hand("screen-picker", "Pick the screen's color: arrow keys move the ring, Enter takes the color, Escape cancels", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { a =>
+            let (x, y) = (a.x / a.w, a.y / a.h)
+            match a.kind {
+                .Down { .. } => .Some(nz.ui.chroma_key.me(.Click { x, y }))
+                .Move => .Some(nz.ui.chroma_key.me(.Ring { x, y }))
+                _ => .None
+            }
+        }) { mut u =>
+            let r = RING / 2.0
+            u.circle("dark", at, r + 2.0, nz.ui.kit.black(0.6), 1.0)
+            u.circle("out", at, r + 0.75, nz.ui.kit.white(1.0), 1.5)
+            if nz.ui.preview.frames.color_at(e, ring.x, ring.y) is .Some(ink) { u.circle("color", at, r - 3.0, ink, 6.0) }
+            u.circle("in", at, r - 6.75, nz.ui.kit.white(1.0), 1.5)
+        }
+    }
+}

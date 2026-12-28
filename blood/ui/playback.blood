@@ -79,6 +79,9 @@ pub fn Editor.pause_first(mut e: Editor) -> bool {
     true
 }
 
+/// Handles `then` once the video is paused, at once when it is.
+pub fn Editor.when_paused(mut e: Editor, move then: Msg) { if e.pause_first() { e.paused_then = [move then] } else { e.cmds.send(move then) } }
+
 /// Shows a media item in the preview, paused at its start. The timeline pauses and keeps its playhead.
 pub fn Editor.open_item(mut e: Editor, asset_id: str) {
     let found: Option<nz.model.Asset> = if e.snap is .Some(s) { if s.project.asset(asset_id) is .Some(a) { .Some(a.to_owned()) } else { .None } } else { .None }

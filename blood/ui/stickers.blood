@@ -1,0 +1,124 @@
+/// Nuzky's own stickers and the emoji: their catalogue, pictures, search and adding one to the video.
+namespace nz.ui.stickers
+
+@derive(Copy, Eq, Show) pub enum Part { Text, Stickers, Emoji, Shapes }
+
+/// What a search found, best first. While a new search runs it belongs to an older one.
+pub struct Results { pub query: str, pub keys: Vec<str>, pub failed: bool = false }
+
+pub struct State {
+    /// Which part of the Text tab shows.
+    pub part: Part = .Text
+    pub catalog: Option<nz.mcp.stickers.StickerCatalog> = .None
+    loading: bool = false
+    /// 0 is the yellow default, 1 to 5 light to dark.
+    pub tone: u8 = 0
+    pub query: str = ""
+    pub results: Option<Results> = .None
+    pub adding: Vec<str> = []
+    waiting: Vec<str> = []
+}
+
+pub enum Msg {
+    Show { part: Part }
+    Load
+    Tone { tone: u8 }
+    Search { query: str }
+    Add { key: str, at_us: i64 }
+    Thumbs { names: Vec<str> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Stickers(m)) }
+
+priv const TONE_KEY: str = "nuzky.skinTone"
+/// Pictures are drawn a few rows at a time, so the first ones show before a long group is done.
+priv const AT_ONCE: u64 = 40
+
+/// The name of the picture of a sticker or emoji drawn `px` wide.
+pub fn thumb(key: str, px: u32) -> str { "sticker:$px:$key" }
+
+/// The emoji of `key` in the chosen skin tone.
+pub fn toned(e: nz.ui.Editor, item: nz.mcp.stickers.StickerItem) -> str { nz.ui.emoji.toned(item.key, item.tones, e.screens.stickers.tone) }
+
+/// Asks for the catalogue, once.
+pub fn load(mut e: nz.ui.Editor) {
+    if e.screens.stickers.catalog is .Some(_) || e.screens.stickers.loading { return }
+    e.screens.stickers.loading = true
+    e.ask_app(.StickerCatalog, me(.Load))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Show { part } => { e.screens.stickers.part = part; if part is .Stickers | .Emoji { load(mut e) } }
+        .Load => load(mut e)
+        .Tone { tone } => { e.screens.stickers.tone = tone; e.stored.set(TONE_KEY, "$tone") }
+        .Search { query } => {
+            let blank = std.text.trim(query) == ""
+            e.screens.stickers.query = query.clone()
+            if blank { e.screens.stickers.results = .None } else { e.ask_app(.StickerSearch { query: query.clone() }, me(.Search { query })) }
+        }
+        .Add { key, .. } => {
+            if e.screens.stickers.adding.contains(key) || e.locked() { return }
+            e.screens.stickers.adding.push(key.clone())
+            e.run_in_turn(me(.Add { key, at_us: e.time_us }))
+        }
+        _ => ()
+    }
+}
+
+/// The sticker waits its turn behind the edits before it, and Undo waits for it, so Undo never overtakes one still being
+/// drawn.
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    if m is .Add { key, at_us } { .Ask(.StickerAdd { key: key.clone(), start_us: at_us, expected_epoch: epoch.clone() }) } else { .Nothing }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Load => {
+            e.screens.stickers.loading = false
+            match move answer {
+                .StickerCatalog(all) => e.screens.stickers.catalog = .Some(all)
+                .Failed { message } => e.error("Could not load the stickers: $message")
+                _ => ()
+            }
+        }
+        .Search { query } => if e.screens.stickers.query == query {
+            e.screens.stickers.results = .Some(match move answer { .StickerSearch(keys) => Results { query, keys }, _ => Results { query, keys: [], failed: true } })
+        }
+        .Add { key, .. } => e.screens.stickers.adding.retain { k => k != key }
+        .Thumbs { names } => {
+            let pictures: Vec<nz.app.api.Picture> = if move answer is .StickerThumbs(all) { all } else { [] }
+            let i: u64 = 0
+            for p in move pictures { if i < names.len() { e.pictures.give(names[i], if p.rgba.is_empty() { .None } else { .Some(p) }) }; i += 1 }
+            for k in i..names.len() { e.pictures.give(names[k], .None) }
+        }
+        _ => ()
+    }
+}
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) { if picture.starts_with("sticker:") { e.screens.stickers.waiting.push(picture.clone()) } }
+
+pub fn gathered(mut e: nz.ui.Editor) {
+    let waiting = std.mem.take(mut e.screens.stickers.waiting)
+    let names: Vec<str> = []
+    let size = ""
+    for n in move waiting {
+        let rest = "${n[8..n.len()]}"
+        let colon = rest.find(":") catch { std.NotFound { .. } => continue }
+        let px = "${rest[0..colon]}"
+        if names.len() == AT_ONCE || size != "" && size != px { ask(mut e, size, std.mem.take(mut names)) }
+        size = move px
+        names.push(move n)
+    }
+    if !names.is_empty() { ask(mut e, size, move names) }
+}
+
+priv fn ask(mut e: nz.ui.Editor, px: str, move names: Vec<str>) {
+    let from = 9 + px.len()
+    let keys: Vec<str> = ["${n[from..n.len()]}" for n in names]
+    e.ask_app(.StickerThumbs { keys, px: nz.ui.numbers.parse(px).to_u32() }, me(.Thumbs { names }))
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Started { if e.stored.text(TONE_KEY) is .Some(kept) { e.screens.stickers.tone = nz.ui.emoji.skin_tone(nz.ui.numbers.parse(kept)) } }
+}

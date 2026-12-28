@@ -1,0 +1,178 @@
+/// Emoji in groups, a search over them and the skin tone they take.
+namespace nz.ui.panel.emoji
+
+pub struct State {
+    /// The group asked for by its button, until the list was scrolled to it.
+    active: u64 = 0
+}
+
+pub enum Msg { Jump { group: u64, y: f32, keyboard: bool }, Active { group: u64 }, First { key: str } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelEmoji(m)) }
+
+/// Cells are 28 px pictures; twice that keeps them sharp on a fine display.
+priv const PX: u32 = 64
+priv const CELL: f32 = 40.0
+priv const GAP: f32 = 2.0
+/// A group's title with the room over and under it, and the room under the group.
+priv const TITLE: f32 = 27.5
+priv const AFTER: f32 = 10.0
+
+priv const GROUPS: [(str, nz.ui.kit.Icon); 9] = [
+    ("Smileys and emotions", nz.ui.icons.SMILE), ("People", nz.ui.icons.USER), ("Animals and nature", nz.ui.icons.PAW_PRINT), ("Food and drink", nz.ui.icons.COFFEE), ("Travel and places", nz.ui.icons.CAR),
+    ("Activities and events", nz.ui.icons.PARTY_POPPER), ("Objects", nz.ui.icons.LIGHTBULB), ("Symbols", nz.ui.icons.SHAPES), ("Flags", nz.ui.icons.FLAG),
+]
+
+/// The groups of the catalogue that hold emoji, by their place in it.
+priv fn groups_of(c: nz.mcp.stickers.StickerCatalog) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..c.groups.len() {
+        let emoji = false
+        for x in c.groups[i].items { if x.emoji is .Some(_) { emoji = true; break } }
+        if emoji { out.push(i) }
+    }
+    out
+}
+
+pub fn picker(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let q: view nz.ui.stickers.State = e.screens.stickers
+    let searching = std.text.trim(q.query) != ""
+    let found: Vec<(u64, u64)> = []
+    let groups: Vec<u64> = []
+    if q.catalog is .Some(c) {
+        groups = groups_of(c)
+        if searching && q.results is .Some(r) {
+            let at: Map<str, (u64, u64)> = Map.new()
+            for g in groups { for i in 0..c.groups[g].items.len() { at.insert(c.groups[g].items[i].key.clone(), (g, i)) } }
+            for k in r.keys { if at.lookup(k) is .Some(place) { found.push(place) } }
+        }
+    }
+    let first = ""
+    if q.catalog is .Some(c) { if found.len() > 0 { first = nz.ui.stickers.toned(e, c.groups[found[0].0].items[found[0].1]) } }
+    u.unlocked { mut u => u.col("emoji", w: .Fill, h: .Fill) { mut u =>
+        u.row("emoji-head", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 8.0 }) { mut u =>
+            let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.First { key: "" }))]
+            let newest = q.results is .Some(r) && r.query == q.query
+            if newest && first != "" { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(.Enter, nz.ui.stickers.me(.Add { key: first, at_us: 0 }))) }
+            u.search("emoji-search", "Search emoji", q.query, move keys) { t => nz.ui.stickers.me(.Search { query: t.clone() }) }
+            tone(e, mut u)
+        }
+        let (cols, w) = nz.ui.kit.columns(room - 20.0, CELL, GAP)
+        if !searching { buttons(e, mut u, groups, cols, w) }
+        u.locked("emoji-list-at", e.lock(), nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u => list(e, mut u, groups, found, searching, cols, w) }
+    } }
+}
+
+priv fn swatch(mut u: nz.ui.kit.Ui<nz.ui.Msg>, tone: u8) { u.shape("tone", w: .Px(14.0), h: .Px(14.0), radius: nz.ui.kit.ROUND, fill: nz.ui.emoji.tones()[tone.to_u64()].color, line: nz.ui.kit.white(0.18)) }
+
+/// Choosing a skin tone changes nothing in the project, so it works while the AI edits.
+priv fn tone(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let all = nz.ui.emoji.tones()
+    let now = e.screens.stickers.tone
+    let lay = nz.ui.kit.Lay { w: .Px(32.0), h: .Px(32.0), radius: 8.0, align: .Center, justify: .Center, fill: if u.is_over("skin-tone") { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }
+    let open = u.press_opens("skin-tone", "Skin tone: ${all[now.to_u64()].name}", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Skin tone" }, .Do(.Nothing)) { mut u => swatch(mut u, now) }
+    if !open { return }
+    let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    for i in 0..all.len() { items.push(nz.ui.kit.choice<nz.ui.Msg>(all[i].name, i == now.to_u64(), nz.ui.stickers.me(.Tone { tone: i.to_u8() }), dot: .Some(all[i].color))) }
+    u.menu("Skin tone", move items, 180.0)
+}
+
+/// Where each group starts in the list.
+priv fn starts(e: nz.ui.Editor, groups: Vec<u64>, cols: u64, w: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let y: f32 = 4.0
+    let .Some(c) = e.screens.stickers.catalog else { return out }
+    for g in groups { out.push(y); y += TITLE + rows_of(c.groups[g].items.len(), cols).to_f32() * (w + GAP) - GAP + AFTER }
+    out
+}
+
+priv fn rows_of(n: u64, cols: u64) -> u64 { (n + cols - 1) / cols }
+
+/// The buttons show at once; the groups they jump to come with the catalogue. They are one stop for Tab.
+priv fn buttons(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, groups: Vec<u64>, cols: u64, w: f32) {
+    let at = starts(e, groups, cols, w)
+    let names: Vec<str> = []
+    if e.screens.stickers.catalog is .Some(c) { for g in groups { names.push(c.groups[g].name.clone()) } }
+    if names.is_empty() { for g in GROUPS { names.push(g.0.clone()) } }
+    let ids: Vec<str> = ["group-$i" for i in 0..names.len()]
+    let active = e.screens.panel_emoji.active
+    u.row("emoji-groups", w: .Fill, justify: .Between, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 6.0 }) { mut u =>
+        for i in 0..names.len() {
+            let icon = nz.ui.icons.SMILE
+            for g in GROUPS { if g.0 == names[i] { icon = g.1 } }
+            let on = i == active
+            let over = u.is_over(ids[i])
+            let keys = u.list_keys(ids, i, false) { to => .Some(me(.Jump { group: to, y: if to < at.len() { at[to] - 4.0 } else { 0.0 }, keyboard: true })) }
+            let how = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: names[i].clone(), keys, group: u.child_group("groups"), home: on }
+            u.press(ids[i], names[i], nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: 7.0, align: .Center, justify: .Center, fill: if on || over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, move how, me(.Jump { group: i, y: if i < at.len() { at[i] - 4.0 } else { 0.0 }, keyboard: false })) { mut u =>
+                u.icon(icon, size: 15.0, ink: if on { nz.ui.kit.ACCENT } else if over { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+            }
+        }
+    }
+}
+
+priv fn list(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, groups: Vec<u64>, found: Vec<(u64, u64)>, searching: bool, cols: u64, w: f32) {
+    let q: view nz.ui.stickers.State = e.screens.stickers
+    let grid = u.child_group("emoji")
+    u.scroll(if searching { "emoji-found" } else { "emoji-list" }, nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 10.0, right: 10.0, top: 4.0, bottom: 14.0 } }, false) { mut u =>
+        let .Some(c) = q.catalog else { return }
+        if searching {
+            let .Some(r) = q.results else { return }
+            if found.is_empty() {
+                u.col("none", w: .Fill, pad: nz.ui.kit.Edges { left: 4.0, right: 4.0, top: 24.0 }) { mut u => u.label(if r.failed { "Could not search. Try again." } else { "No emoji match “${std.text.trim(q.query)}”." }, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center) }
+                return
+            }
+            cells(e, mut u, "found", c, found, cols, w, 4.0, (grid, 0, found.len()))
+            return
+        }
+        let at = starts(e, groups, cols, w)
+        let before: Vec<u64> = []
+        let total: u64 = 0
+        for g in groups { before.push(total); total += c.groups[g].items.len() }
+        let (top, view) = u.scrolled()
+        let now: u64 = 0
+        for i in 0..at.len() { if at[i] - 4.0 <= top + 8.0 { now = i } }
+        if now != e.screens.panel_emoji.active && at.len() > 0 { u.tell(me(.Active { group: now })) }
+        for i in 0..groups.len() {
+            let items: view Vec<nz.mcp.stickers.StickerItem> = c.groups[groups[i]].items
+            let tall = rows_of(items.len(), cols).to_f32() * (w + GAP) - GAP
+            if at[i] > top + view + 400.0 || at[i] + TITLE + tall < top - 400.0 { u.shape("away-$i", w: .Fill, h: .Px(TITLE + tall + AFTER)); continue }
+            u.col("group-$i", w: .Fill, h: .Px(TITLE + tall + AFTER)) { mut u =>
+                u.row("title", h: .Px(TITLE), gap: 4.0, pad: nz.ui.kit.Edges { left: 4.0, right: 4.0, top: 4.0 }) { mut u =>
+                    u.label(c.groups[groups[i]].name, weight: .Semibold, heading: true)
+                    u.label("${items.len()}", tabular: true, ink: nz.ui.kit.MUTED)
+                }
+                let all: Vec<(u64, u64)> = [(groups[i], k) for k in 0..items.len()]
+                cells(e, mut u, "cells", c, all, cols, w, at[i] + TITLE, (grid, before[i], total))
+            }
+        }
+    }
+}
+
+priv fn cells(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, c: nz.mcp.stickers.StickerCatalog, all: Vec<(u64, u64)>, cols: u64, w: f32, top: f32, grid: (ui.Id, u64, u64)) {
+    let heights: Vec<f32> = [w + GAP for _ in 0..rows_of(all.len(), cols)]
+    let off = u.lock_reason() is .Some(_)
+    u.long_list(key, heights, top) { mut u, r =>
+        u.row("cells-$r", h: .Px(w + GAP), gap: GAP) { mut u =>
+            for i in r * cols..std.num.min<u64>(r * cols + cols, all.len()) {
+                let item: view nz.mcp.stickers.StickerItem = c.groups[all[i].0].items[all[i].1]
+                let emoji = nz.ui.stickers.toned(e, item)
+                let busy = e.screens.stickers.adding.contains(emoji)
+                let over = !off && u.is_over("emoji-$emoji")
+                let how = nz.ui.kit.Hit<nz.ui.Msg> { tip: "Add ${item.name} at the playhead", group: grid.0, home: grid.1 + i == 0, cell: .Some(nz.ui.kit.Cell { at: grid.1 + i, per_row: cols, of: grid.2 }), value: if busy { "busy" } else { "" } }
+                u.press("emoji-$emoji", "Add ${item.name}", nz.ui.kit.Lay { w: .Px(w), h: .Px(w), radius: 8.0, align: .Center, justify: .Center, fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off { 0.4 } else if busy { 0.6 } else { 1.0 } }, move how, nz.ui.stickers.me(.Add { key: emoji.clone(), at_us: 0 })) { mut u =>
+                    let name = nz.ui.stickers.thumb(emoji, PX)
+                    if u.has_picture(name) { u.picture("picture", name, 28.0, 28.0) } else { u.want(name); u.shape("wait", w: .Px(24.0), h: .Px(24.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.white(0.04)) }
+                }
+            }
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Jump { group, y, .. } => { e.screens.panel_emoji.active = group; e.cmds.scroll("emoji-list", y) }
+        .Active { group } => e.screens.panel_emoji.active = group
+        .First { .. } => e.cmds.enter(if std.text.trim(e.screens.stickers.query) == "" { "emoji-list" } else { "emoji-found" })
+    }
+}

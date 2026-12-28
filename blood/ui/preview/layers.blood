@@ -1,0 +1,201 @@
+/// The selection box over the frame: a click selects the top-most layer under the pointer, dragging moves it, corners scale it,
+/// the top handle turns it (Shift snaps to 15°). On videos and images the bars in the middle of each edge crop that edge; on
+/// shapes they stretch it, keeping its outline as wide. A double click on a video or an image opens its crop. Moving, scaling,
+/// cropping and stretching snap the box to the edges and middle of the frame. The box may extend past the frame; handles that
+/// would leave the visible area are pinned to its edge.
+namespace nz.ui.preview.layers
+
+/// A box as the frame shows it, in points from the frame's top left corner.
+@derive(Copy) pub struct Shown {
+    pub corners: nz.ui.hit.Quad
+    /// What the edge bars do; None shows none.
+    pub bars: Option<Bars> = .None
+    /// It has handles, which it loses while an agent edits.
+    pub handles: bool = true
+    /// The handles are its own, not those of one of its masks.
+    pub whole: bool = true
+    /// The pointer holds one of them, which stays under it wherever it goes.
+    pub held: bool = false
+}
+
+@derive(Copy, Eq) pub enum Bars { Crop, Stretch }
+
+priv const HANDLE: f32 = 9.0
+priv const BAR: f64 = 18.0
+priv const TURN_GAP: f64 = 24.0
+
+pub fn scaled(q: nz.ui.hit.Quad, k: f64) -> nz.ui.hit.Quad { nz.ui.layer_box.each(q, { p => nz.ui.hit.pt(p.x * k, p.y * k) }) }
+
+pub fn dots(q: nz.ui.hit.Quad) -> Vec<nz.ui.kit.Dot> { [nz.ui.kit.dot(q.a.x, q.a.y), nz.ui.kit.dot(q.b.x, q.b.y), nz.ui.kit.dot(q.c.x, q.c.y), nz.ui.kit.dot(q.d.x, q.d.y)] }
+
+/// The point kept where the area shows it, `room` from its edges.
+pub fn pinned(f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, room: f64) -> nz.ui.hit.Pt {
+    nz.ui.hit.pt(std.num.max<f64>(room - f.x.to_f64(), std.num.min<f64>((f.over_w - f.x).to_f64() - room, p.x)), std.num.max<f64>(room - f.y.to_f64(), std.num.min<f64>((f.over_h - f.y).to_f64() - room, p.y)))
+}
+
+priv fn middle(a: nz.ui.hit.Pt, b: nz.ui.hit.Pt) -> nz.ui.hit.Pt { nz.ui.hit.pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0) }
+
+/// Where the handle that turns the box stands: above the middle of its top edge, along its own up. None where the area has no
+/// room for it; a layer that fills the canvas turns in the inspector.
+pub fn turner(f: nz.ui.preview.stage.Fit, q: nz.ui.hit.Quad) -> Option<nz.ui.hit.Pt> {
+    let (top, c) = (middle(q.a, q.b), nz.ui.layer_box.centre_of(q))
+    let far = std.f64.hypot(top.x - c.x, top.y - c.y)
+    let len = if far == 0.0 { 1.0 } else { far }
+    let out = nz.ui.hit.pt(top.x + (top.x - c.x) / len * TURN_GAP, top.y + (top.y - c.y) / len * TURN_GAP)
+    let in_view = pinned(f, out, 5.5)
+    if in_view == out { .Some(out) } else { .None }
+}
+
+/// A square corner handle at a point of the area. Handles stand in the area rather than the frame, as they reach past it.
+@inline
+pub fn square(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, size: f32, tip: str, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>) {
+    let (x, y) = place(f, p, size, size)
+    u.at("$key-at", x, y) { mut u => u.hand(key, tip, nz.ui.kit.Lay { w: .Px(size), h: .Px(size), radius: 2.0, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.67) }, { h => on(h) }) { mut _u => } }
+    u.tip(tip)
+}
+
+/// A round handle; `body` draws what is in it.
+@inline
+pub fn round(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, size: f32, tip: str, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let (x, y) = place(f, p, size, size)
+    u.at("$key-at", x, y) { mut u => u.hand(key, tip, nz.ui.kit.Lay { w: .Px(size), h: .Px(size), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.FG, line: nz.ui.kit.black(0.6) }, { h => on(h) }) { mut u => body(mut u) } }
+    u.tip(tip)
+}
+
+/// A bar along an edge at an angle in degrees, which catches the pointer over the box around it.
+@inline
+pub fn bar(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, angle: f64, tip: str, on: |nz.ui.kit.Hand| -> Option<nz.ui.Msg>) {
+    let r = angle * std.f64.PI / 180.0
+    let (c, s) = (std.f64.cos(r), std.f64.sin(r))
+    let (w, h) = ((BAR * std.f64.abs(c) + 5.0 * std.f64.abs(s)).to_f32(), (BAR * std.f64.abs(s) + 5.0 * std.f64.abs(c)).to_f32())
+    let (x, y) = place(f, p, w, h)
+    let ends = [nz.ui.kit.dot(w.to_f64() / 2.0 - 6.5 * c, h.to_f64() / 2.0 - 6.5 * s), nz.ui.kit.dot(w.to_f64() / 2.0 + 6.5 * c, h.to_f64() / 2.0 + 6.5 * s)].to_vec()
+    u.at("$key-at", x, y) { mut u =>
+        u.hand(key, tip, nz.ui.kit.Lay { w: .Px(w), h: .Px(h) }, { h => on(h) }) { mut u =>
+            u.path("edge", ends, false, nz.ui.kit.Pen { ink: nz.ui.kit.black(0.6).over(nz.ui.kit.FG), wide: 5.0, round: true })
+            u.path("bar", ends, false, nz.ui.kit.Pen { wide: 3.0, round: true })
+        }
+    }
+    u.tip(tip)
+}
+
+fn place(f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt, w: f32, h: f32) -> (f32, f32) { (std.num.max<f32>(0.0, f.x + p.x.to_f32() - w / 2.0), std.num.max<f32>(0.0, f.y + p.y.to_f32() - h / 2.0)) }
+
+/// Where a handle was pressed or dragged to, in points of the frame: `p` is its middle in them.
+pub fn from_handle(h: nz.ui.kit.Hand, f: nz.ui.preview.stage.Fit, p: nz.ui.hit.Pt) -> nz.ui.hit.Pt {
+    let (x, y) = place(f, p, h.w.to_f32(), h.h.to_f32())
+    nz.ui.hit.pt((x - f.x).to_f64() + h.x, (y - f.y).to_f64() + h.y)
+}
+
+/// The box with its handles. `held` turns a press of a handle into a message, `drag` what follows it, both in points of the
+/// frame. A cover's texts have the same box.
+pub fn box(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, s: Shown, drag: |nz.ui.layer_box.Mode, nz.ui.kit.HandKind, nz.ui.hit.Pt, bool| -> Option<nz.ui.Msg>) {
+    let q = s.corners
+    let top = middle(q.a, q.b)
+    let up = turner(f, q)
+    if up is .None && s.held { up = .Some(pinned(f, top, 6.0)) }
+    u.at("lines-at", f.x, f.y) { mut u =>
+        u.path("outline", dots(q), true, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(if s.whole { 0.9 } else { 0.45 }) })
+        if s.whole { if up is .Some(p) { u.path("stem", [nz.ui.kit.dot(top.x, top.y), nz.ui.kit.dot(p.x, p.y)], false, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(0.72) }) } }
+    }
+    if s.handles {
+        let pad = HANDLE.to_f64() / 2.0 + 1.0
+        for i in 0u64..4 {
+            let p = pinned(f, nz.ui.layer_box.corner(q, i), pad)
+            square(mut u, "scale-$i", f, p, HANDLE, "", { h => drag(.Scale, h.kind, from_handle(h, f, p), h.shift) })
+        }
+        for (edge, a, b) in nz.ui.layer_box.EDGE_CORNERS {
+            let (from, to) = (nz.ui.layer_box.corner(q, a), nz.ui.layer_box.corner(q, b))
+            // On a short edge the bar would cover the corner handles; the inspector still crops or sizes it.
+            if s.bars is .None || std.f64.hypot(to.x - from.x, to.y - from.y) < BAR + 2.0 * HANDLE.to_f64() + 8.0 { continue }
+            let name = match edge { .Left => "left", .Right => "right", .Top => "top", .Bottom => "bottom" }
+            let stretch = s.bars == .Some(.Stretch)
+            let p = pinned(f, middle(from, to), pad)
+            bar(mut u, "${if stretch { "stretch" } else { "crop" }}-$name", f, p, nz.ui.layer_box.angle_of(from, to), if stretch { "Drag to stretch the $name edge" } else { "Drag to crop the $name edge" }, { h => drag(.Edge(edge), h.kind, from_handle(h, f, p), h.shift) })
+        }
+        if up is .Some(p) { round(mut u, "turn", f, p, 11.0, "Rotate (Shift snaps to 15°)", { h => drag(.Turn, h.kind, from_handle(h, f, p), h.shift) }) { mut _u => } }
+    }
+}
+
+/// The lines of the frame a held box snapped to, over the box's outline, which would hide one on the frame's edge.
+pub fn guides(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit, g: nz.ui.layer_box.Guides, k: f64) {
+    u.at("guides-at", f.x, f.y) { mut u =>
+        u.stack("guides", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+            for x in g.x {
+                let at = std.num.min<f32>(f.w - 1.0, std.num.max<f32>(0.0, (x * k).to_f32() - 0.5))
+                u.tint(at - 1.0, 0.0, 3.0, f.h, nz.ui.kit.black(0.55))
+                u.tint(at, 0.0, 1.0, f.h, nz.ui.kit.WARN)
+            }
+            for y in g.y {
+                let at = std.num.min<f32>(f.h - 1.0, std.num.max<f32>(0.0, (y * k).to_f32() - 0.5))
+                u.tint(0.0, at - 1.0, f.w, 3.0, nz.ui.kit.black(0.55))
+                u.tint(0.0, at, f.w, 1.0, nz.ui.kit.WARN)
+            }
+        }
+    }
+}
+
+priv fn said(kind: nz.ui.kit.HandKind, at: nz.ui.hit.Pt, k: f64, steps: bool, move down: nz.ui.preview.Msg) -> Option<nz.ui.Msg> {
+    let on = nz.ui.hit.pt(at.x / k, at.y / k)
+    match kind {
+        .Down { .. } => .Some(nz.ui.preview.me(move down))
+        .Move => .Some(nz.ui.preview.me(.Move { at: on, k, steps }))
+        .Up | .Cancel => .Some(nz.ui.preview.me(.Up))
+        .Leave => .None
+    }
+}
+
+/// The box over the project's frame.
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit) {
+    let .Some(p) = e.project() else { return }
+    let k = f.k(p.canvas)
+    let s: view nz.ui.preview.State = e.screens.preview
+    let holds = s.gesture is .Some(_) || s.press is .Some(_)
+    u.at("frame-at", f.x, f.y) { mut u =>
+        u.hand("layer-overlay", "", nz.ui.kit.Lay { w: .Px(f.w), h: .Px(f.h) }, { h =>
+            let at = nz.ui.hit.pt(h.x, h.y)
+            if h.kind is .Move && !holds { .None } else { said(h.kind, at, k, h.shift, .Down { at: nz.ui.hit.pt(at.x / k, at.y / k), k, steps: h.shift, twice: h.kind is .Down { clicks } && clicks == 2 }) }
+        }) { mut _u => }
+    }
+    if e.playing || e.selection.len() != 1 { return }
+    let id = e.selection[0].clone()
+    let .Some(l) = nz.ui.preview.layer(e, id) else { return }
+    let .Some(c) = p.clip(id) else { return }
+    if nz.ui.project.locked_clips(p).contains(id) { return }
+    let masks = nz.ui.mask.shown(c, e.time_us)
+    let held = nz.ui.mask_ui.holds(e, id, masks.len())
+    let corners = if s.live is .Some(live) { live.corners } else { l.corners }
+    let bars: Option<Bars> = if nz.ui.preview.stretches(c) is .Some(_) { .Some(.Stretch) } else if c.content is .Media(_) { .Some(.Crop) } else { .None }
+    if s.live is .Some(live) { if live.whole is .Some(q) { u.at("whole-at", f.x, f.y) { mut u => u.path("whole", dots(scaled(q, k)), true, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(0.6), dash: 4.0, gap: 4.0 }) } } }
+    if s.live is .None {
+        u.at("masks-at", f.x, f.y) { mut u =>
+            for i in 0..masks.len() {
+                if held == .Some(i) { continue }
+                let o = nz.ui.mask.outline(l.frame, masks[i])
+                for n in 0..o.lines.len() {
+                    let line = if o.closed { o.lines[n].clone() } else { cut(o.lines[n], l.frame) }
+                    u.path("mask-$i-$n", [nz.ui.kit.dot(q.x * k, q.y * k) for q in line], o.closed, nz.ui.kit.Pen { ink: nz.ui.kit.FG.fade(0.8), dash: 5.0, gap: 4.0 })
+                }
+            }
+        }
+    }
+    box(mut u, f, Shown { corners: scaled(corners, k), bars, handles: nz.ui.preview.free(e) && held is .None, whole: held is .None, held: holds }, { mode, kind, at, steps => if kind is .Move && !holds { .None } else { said(kind, at, k, steps, .Hold { mode, at: nz.ui.hit.pt(at.x / k, at.y / k) }) } })
+    if s.live is .Some(live) { guides(mut u, f, live.guides, k) }
+}
+
+/// The part of a line that lies on a quad; empty beside it.
+pub fn cut(line: Vec<nz.ui.hit.Pt>, q: nz.ui.hit.Quad) -> Vec<nz.ui.hit.Pt> {
+    if line.len() != 2 { return line.clone() }
+    let (a, b) = (line[0], line[1])
+    let (from, to) = (nz.ui.hit.along_quad(q, a), nz.ui.hit.along_quad(q, b))
+    let (lo, hi) = (0.0f64, 1.0f64)
+    for (s, e) in [(from.x, to.x), (from.y, to.y)] {
+        let d = e - s
+        if std.f64.abs(d) < 1.0e-12 { if s < 0.0 || s > 1.0 { return [] }; continue }
+        let (t0, t1) = (-s / d, (1.0 - s) / d)
+        lo = std.num.max<f64>(lo, std.num.min<f64>(t0, t1))
+        hi = std.num.min<f64>(hi, std.num.max<f64>(t0, t1))
+    }
+    if lo >= hi { return [] }
+    [nz.ui.hit.pt(a.x + (b.x - a.x) * lo, a.y + (b.y - a.y) * lo), nz.ui.hit.pt(a.x + (b.x - a.x) * hi, a.y + (b.y - a.y) * hi)]
+}

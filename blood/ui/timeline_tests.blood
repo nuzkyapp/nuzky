@@ -484,7 +484,7 @@ test "playhead: it sits on frames, snaps to clip edges, moves by the keys, and r
         t.say(.Do(.Seek { t_us: 1_000_000 }))
         t.d.state.now_ms = 1_000
         t.key("Space")
-        t.backend.send(.Transport { of: .Project, transport: nz.app.awaited.Transport { playing: true, t_us: 1_033_333, rate: 1.0, generation: 90 } })
+        t.backend.send(.Transport { of: .Project, transport: nz.preview.Transport { playing: true, t_us: 1_033_333, rate: 1.0, generation: 90 } })
         t.settle()
         let seen: Vec<i64> = []
         for passed in [0i64, 16, 33, 60, 140, 400] {
@@ -494,10 +494,10 @@ test "playhead: it sits on frames, snaps to clip edges, moves by the keys, and r
             seen.push(std.num.parse_i64(value) ?? -1)
         }
         assert seen == [1_033_333, 1_049_333, 1_066_333, 1_093_333, 1_133_333, 1_133_333]
-        t.backend.send(.Transport { of: .Project, transport: nz.app.awaited.Transport { playing: true, t_us: 1_066_666, rate: 1.0, generation: 90 } })
+        t.backend.send(.Transport { of: .Project, transport: nz.preview.Transport { playing: true, t_us: 1_066_666, rate: 1.0, generation: 90 } })
         t.settle()
         assert t.d.on("playhead-time")?.value == "1133333"
-        t.backend.send(.Transport { of: .Project, transport: nz.app.awaited.Transport { playing: true, t_us: 500_000, rate: 1.0, generation: 90 } })
+        t.backend.send(.Transport { of: .Project, transport: nz.preview.Transport { playing: true, t_us: 500_000, rate: 1.0, generation: 90 } })
         t.settle()
         assert t.d.on("playhead-time")?.value == "500000"
     }

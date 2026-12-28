@@ -1,0 +1,103 @@
+/// Suggested punch-ins, kept while Transcript and Tools come and go, so Tools can suggest and Transcript apply.
+namespace nz.ui.zooms
+
+@derive(nz.serde.Serde, Eq)
+pub struct Suggested {
+    pub from: u64
+    pub to: u64
+    pub scale: f64
+}
+
+/// The sentences said with emphasis; `key` is the transcript's the word numbers belong to.
+@derive(nz.serde.Serde, Eq)
+pub struct Found { pub key: str, pub zooms: Vec<Suggested>, pub session_epoch: str }
+
+pub struct State {
+    pub found: Option<Found> = .None
+    /// Suggesting goes on; the job once it began.
+    pub finding: bool = false
+    pub job: Option<str> = .None
+    serial: u64 = 0
+    /// The Transcript opens on Apply once something is found, as Tools asked for it.
+    lands: bool = false
+}
+
+pub enum Msg {
+    /// `lands`: show the marked sentences in the Transcript once they are found.
+    Suggest { lands: bool }
+    Stop
+    Begin { serial: u64 }
+    Began { serial: u64 }
+    Dismiss
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Zooms(m)) }
+
+/// How far finding got, None while nothing is looked for.
+pub fn progress(e: nz.ui.Editor) -> Option<f32> {
+    if !e.screens.zooms.finding { return .None }
+    if e.screens.zooms.job is .Some(id) { if e.job(id) is .Some(j) { return .Some(j.progress) } }
+    .Some(0.0)
+}
+
+/// How many sentences are marked in the transcript as it reads now, None before suggesting.
+pub fn marked(e: nz.ui.Editor) -> Option<u64> {
+    let .Some(f) = e.screens.zooms.found else { return .None }
+    if e.screens.speech.view is .Some(v) && v.key == f.key { .Some(f.zooms.len()) } else { .None }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Suggest { lands } => {
+            if e.screens.zooms.finding || e.locked() { return }
+            e.screens.zooms.finding = true
+            e.screens.zooms.job = .None
+            e.screens.zooms.lands = lands
+            e.screens.zooms.serial += 1
+            e.when_idle(me(.Begin { serial: e.screens.zooms.serial }))
+        }
+        .Begin { serial } => if e.screens.zooms.finding && serial == e.screens.zooms.serial { e.ask_for(.StartZoomSuggestions { expected_epoch: e.epoch() }, me(.Began { serial })) }
+        .Stop => {
+            if !e.screens.zooms.finding { return }
+            e.screens.zooms.finding = false
+            if std.mem.take(mut e.screens.zooms.job) is .Some(id) { e.ask(.CancelJob { id }) }
+        }
+        .Dismiss => e.screens.zooms.found = .None
+        .Began { .. } => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Began { serial } = about else { return }
+    let mine = e.screens.zooms.finding && serial == e.screens.zooms.serial
+    match move answer {
+        .StartZoomSuggestions(id) => {
+            if !mine { e.ask(.CancelJob { id }); return }
+            e.screens.zooms.job = .Some(id.clone())
+            if e.ended(id) is .Some(j) { ended(mut e, j) }
+        }
+        .Failed { message } => if mine { e.screens.zooms.finding = false; e.error("Suggest zooms failed: ${nz.ui.plain.text(message)}") }
+        _ => ()
+    }
+}
+
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    e.screens.zooms.finding = false
+    e.screens.zooms.job = .None
+    if j.status == "failed" { e.error("Suggest zooms failed: ${nz.ui.plain.text(j.message ?? "")}") }
+    if j.status != "done" { return }
+    let .Some(text) = j.output else { return }
+    let found = std.json.decode<Found>(text) catch { std.json.Bad { .. } => return }
+    if found.session_epoch != (e.epoch() ?? "") { return }
+    if found.zooms.is_empty() { e.screens.zooms.found = .None; e.news("No sentence stands out enough for a zoom."); return }
+    e.screens.zooms.found = .Some(move found)
+    if e.screens.zooms.lands { e.open_place(.Transcript, "zoom-apply") }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { let serial = e.screens.zooms.serial + 1; e.screens.zooms = State { serial } }
+        .Job(j) => if j.status != "running" && e.screens.zooms.job == .Some(j.id.clone()) { ended(mut e, j) }
+        _ => ()
+    }
+}

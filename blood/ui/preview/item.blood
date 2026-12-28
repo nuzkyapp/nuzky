@@ -1,0 +1,40 @@
+/// A media item in the preview in place of the timeline: its picture, the slider over its length and the way back.
+namespace nz.ui.preview.item
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: nz.ui.Item) {
+    let area = e.screens.preview.area
+    let f = nz.ui.preview.stage.Fit.of_item(i, area)
+    let name = i.asset.name.clone()
+    u.at("item-at", f.x, f.y) { mut u =>
+        u.stack("item", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+            nz.ui.preview.stage.ground(mut u, f.w, f.h)
+            let there = u.video("video", nz.ui.preview.frames.ITEM, f.w, f.h)
+            if i.asset.kind is .Audio && i.preview is .Some(_) {
+                u.col("sound", w: .Px(f.w), h: .Px(f.h), gap: 8.0, pad: nz.ui.kit.pad(24.0, 24.0), align: .Center, justify: .Center) { mut u =>
+                    u.icon(nz.ui.icons.AUDIO_LINES, size: 32.0, ink: nz.ui.kit.MUTED)
+                    u.label(name, max_w: std.num.max<f32>(20.0, f.w - 48.0))
+                }
+            }
+            if i.error is .Some(why) { nz.ui.preview.stage.failed(mut u, f, "$name can't be shown", why) } else if !there { nz.ui.preview.stage.waits(mut u, f.w, f.h, "Opening $name") }
+        }
+    }
+    if !(i.asset.kind is .Image) {
+        let w = std.num.min<f32>(area.w, std.num.max<f32>(f.w, 240.0))
+        let length = i.duration_us()
+        let fps: f64 = if i.preview is .Some(p) && p.fps > 0.0 { p.fps } else { 30.0 }
+        u.at("scrub-at", (area.w - w) / 2.0, f.y + f.h + 12.0) { mut u =>
+            // Seeking a file the person only looks at changes nothing, so the AI lock does not hold it.
+            u.range("item-position", "Position in $name", i.time_us.to_f64(), nz.ui.kit.Range { min: 0.0, max: std.num.max(length, 1).to_f64(), step: 1.0e6 / fps, off: if length == 0 { .Some("Opening $name") } else { .None } }, nz.ui.kit.RangeLook { w: .Px(w), says: nz.ui.time.format_time(i.time_us) }) { v => nz.ui.preview.me(.SeekItem { t_us: v.to_i64() }) }
+        }
+    }
+    chip(mut u, i, std.num.min<f32>(area.w * 0.6, 320.0))
+}
+
+/// Which media item the preview shows, with the way back to the timeline.
+priv fn chip(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: nz.ui.Item, most: f32) {
+    u.veiled("item-chip", nz.ui.kit.Lay { w: .Hug, h: .Px(28.0), gap: 6.0, radius: 8.0, align: .Center, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.Edges { left: 10.0, right: 4.0 } }) { mut u =>
+        u.icon(match i.asset.kind { .Video => nz.ui.icons.FILM, .Image => nz.ui.icons.IMAGE, .Audio => nz.ui.icons.MUSIC }, size: 13.0, ink: nz.ui.kit.MUTED)
+        u.label(i.asset.name, size: 12.0, max_w: std.num.max<f32>(20.0, most - 10.0 - 13.0 - 6.0 - 6.0 - 20.0 - 4.0))
+        u.icon_button("item-close", "Back to the timeline (Esc)", nz.ui.icons.X, nz.ui.preview.me(.CloseItem), size: 13.0, box: 20.0, round: true, quiet: true, ink: .Some(nz.ui.kit.MUTED))
+    }
+}

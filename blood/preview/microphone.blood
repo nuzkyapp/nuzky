@@ -1,0 +1,215 @@
+/// The microphone a voiceover is recorded from. Where the system asks the person before an app may listen, the shell asks
+/// before it opens the microphone here.
+namespace nz.preview.microphone
+
+/// The most sound that waits to be read, in samples.
+priv const MOST_WAITING: u64 = 384_000
+priv const STAND_IN_RATE: u32 = 48_000
+priv const MISSING: str = "MIC_MISSING: Nuzky finds no microphone. Connect one, or choose one in the system's sound settings, then try again."
+priv const DENIED: str = "MIC_PERMISSION: The system does not let Nuzky use the microphone. Allow it in the system's privacy settings, then try again."
+priv const SILENT: str = "The microphone did not answer. Check it in the system's sound settings and try again."
+/// How long the system may take to open it.
+priv const ANSWER_NS: u64 = 5_000_000_000
+
+pub bundle Listening = { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.Log, nz.sys.Vars, nz.engine.Kept, nz.preview.CoreAudio }
+
+/// The open microphone, its sound mixed to mono, and the thread that keeps it open until `stop`.
+pub linear struct Microphone {
+    pub name: str
+    pub rate: u32
+    priv heard: std.sync.Shared<std.sync.Mutex<Vec<f32>>>
+    priv stop: std.sync.Shared<std.sync.Atomic<bool>>
+    priv thread: std.sys.Thread<()>
+}
+
+/// The file played in place of the microphone, for the UI flows.
+pub fn stand_in() -> Option<str> needs { nz.sys.Vars } { nz.sys.Vars.var("NUZKY_FAKE_MICROPHONE") }
+
+/// Adds the samples heard since the last call to `into`, and answers how many.
+pub fn Microphone.read(m: Microphone, mut into: Vec<f32>) -> u64 {
+    let new = m.heard.with_mutex() { mut heard => std.mem.replace(mut heard, []) }
+    into.append_copy(new)
+    new.len()
+}
+
+/// Raises `stop` and waits until the microphone is let go of, 20 ms at most.
+pub fn Microphone.close(move m: Microphone) {
+    let Microphone { heard, stop, thread, .. } = move m
+    nz.preview.raise(stop, true)
+    std.sys.Thread.join(move thread)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_mutex(move heard)
+}
+
+/// What the thread that listens gets.
+priv linear struct Listener {
+    /// The file to play in place of a microphone.
+    file: Option<str>
+    heard: std.sync.Shared<std.sync.Mutex<Vec<f32>>>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    lost: std.sync.Sink<()>
+    /// Hears the name and the rate of the microphone, or why it does not open.
+    opened: std.sync.Sink<Result<(str, u32), nz.model.Error>>
+}
+
+priv fn Listener.release(move l: Listener) {
+    let Listener { heard, stop, lost, opened, .. } = move l
+    std.sync.Shared.release_mutex(move heard)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Sink.release(move lost)
+    std.sync.Sink.release(move opened)
+}
+
+/// Opens the system's default microphone in a thread of its own, which keeps it until `stop`; `lost` hears once that it went
+/// away.
+pub fn open(move stop: std.sync.Shared<std.sync.Atomic<bool>>, move lost: std.sync.Sink<()>) -> Microphone needs { Listening } fails { nz.model.Error } {
+    let heard = std.sync.Shared.new_mutex(Vec<f32>.new())
+    let answers = std.sync.Channel.unbounded<Result<(str, u32), nz.model.Error>>()
+    defer std.sync.Channel.release(move answers)
+    let listener = Listener { file: stand_in(), heard: heard.share(), stop: stop.share(), lost: move lost, opened: answers.sink() }
+    let thread = match move std.sys.Thread.spawn(move listener, .{ name: .Some("mic-capture") }, { move l => listens(move l) }) {
+        .Ok(thread) => move thread
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Listener.release(move arg)
+            std.sync.Shared.release_mutex(move heard)
+            std.sync.Shared.release_atomic(move stop)
+            fail nz.model.Error.new("${error.kind}")
+        }
+    }
+    let answer = answers.recv_timeout(ANSWER_NS)
+    if answer is .Ok(.Ok(opened)) { return Microphone { name: opened.0.clone(), rate: opened.1, heard: move heard, stop: move stop, thread: move thread } }
+    nz.preview.raise(stop, true)
+    // One that still waits for the system ends by itself.
+    nz.engine.leave(move thread)
+    std.sync.Shared.release_mutex(move heard)
+    std.sync.Shared.release_atomic(move stop)
+    if answer is .Ok(.Err(e)) { fail e.clone() }
+    fail nz.model.Error.new(SILENT)
+}
+
+priv fn listens(move l: Listener) needs { std.sys.Fs, std.sys.Clock, std.Log, nz.preview.CoreAudio } {
+    if l.file is .Some(file) {
+        let _ = l.opened.send(.Ok(("Test microphone", STAND_IN_RATE)))
+        play_stand_in(file, l)
+    } else {
+        match try opened() {
+            .Ok(m) => {
+                let _ = l.opened.send(.Ok((m.name.clone(), m.rate)))
+                record(m, l)
+                nz.preview.CoreAudio.mic_close(m.handle)
+            }
+            .Err(e) => { let _ = l.opened.send(.Err(e.clone())) }
+        }
+    }
+    Listener.release(move l)
+}
+
+priv struct Device { name: str, rate: u32, channels: u64, handle: nz.preview.MicHandle }
+
+priv fn opened() -> Device needs { nz.preview.CoreAudio } fails { nz.model.Error } {
+    let device = nz.preview.CoreAudio.device(1)
+    if device == 0 { fail nz.model.Error.new(MISSING) }
+    let format = nz.preview.CoreAudio.format(device, 1)
+    if format.channels == 0 || format.rate <= 0.0 { fail nz.model.Error.new(MISSING) }
+    let text = std.Vec.filled<u8>(512, 0u8)
+    let used = nz.preview.CoreAudio.name(device, mut text.view_of_mut())
+    let name = std.text.from_utf8_slice(text.view_of()[0..used]) catch { std.Malformed { .. } => "Microphone" }
+    let status: i32 = 0
+    let handle = nz.preview.CoreAudio.mic_open(device, format.rate, format.channels, format.rate.to_u64(), mut status)
+    let .Some(open) = handle else { fail refusal(status) }
+    Device { name, rate: format.rate.to_u32(), channels: format.channels.to_u64(), handle: open }
+}
+
+priv const UNAUTHORIZED: i32 = -10847
+priv const FILE_PERMISSION: i32 = -54
+/// Another program has the device for itself, `!hog`.
+priv const HOGGED: i32 = 560492391
+priv const NO_CONNECTION: i32 = -10876
+priv const FAILED_INITIALIZATION: i32 = -10875
+
+/// What the person reads when Core Audio refuses to open the microphone.
+fn refusal(status: i32) -> nz.model.Error {
+    nz.model.Error.new(match status {
+        UNAUTHORIZED | FILE_PERMISSION => DENIED
+        HOGGED => "Another app is using the microphone. Close it, then try again."
+        NO_CONNECTION | FAILED_INITIALIZATION => MISSING
+        _ => "Nuzky could not open the microphone (Core Audio error $status). Check it in the system's sound settings and try again."
+    })
+}
+
+priv fn record(m: Device, l: Listener) needs { std.sys.Clock, std.Log, nz.preview.CoreAudio } {
+    let block = std.Vec.filled<f32>(4096 * m.channels, 0.0)
+    let told = false
+    while true {
+        let last = nz.preview.is_up(l.stop)
+        while true {
+            let n = nz.preview.CoreAudio.mic_take(m.handle, mut block.view_of_mut())
+            if n == 0 { break }
+            hear(l.heard, mono(block.view_of()[0..n], m.channels))
+        }
+        if last { return }
+        if !told && nz.preview.CoreAudio.mic_lost(m.handle) != 0 {
+            told = true
+            std.Log.warn("The microphone is gone or changed its rate")
+            let _ = l.lost.send(())
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// The middle of the `channels` of each frame.
+fn mono(sound: [f32], channels: u64) -> Vec<f32> {
+    let out = std.Vec.with_capacity<f32>(sound.len() / channels)
+    for i in 0..sound.len() / channels {
+        let sum: f32 = 0.0
+        for c in 0..channels { sum += sound[i * channels + c] }
+        out.push(sum / channels.to_f32())
+    }
+    out
+}
+
+/// Keeps `new` for the reader; what no longer fits is lost.
+priv fn hear(heard: std.sync.Shared<std.sync.Mutex<Vec<f32>>>, new: Vec<f32>) {
+    heard.with_mutex() { mut all =>
+        let room = MOST_WAITING - all.len()
+        if new.len() <= room { all.append_copy(new) } else { for i in 0..room { all.push(new[i]) } }
+    }
+}
+
+/// The UI flows' microphone: raw 32-bit float mono samples at 48 kHz from a file, played in real time and over again. A new
+/// file put in its place is heard from its start, so a flow can change what the microphone hears.
+priv fn play_stand_in(path: str, l: Listener) needs { std.sys.Fs, std.sys.Clock } {
+    let chunk = STAND_IN_RATE.to_u64() / 100
+    let (samples, modified) = (samples_of(path), modified_at(path))
+    let (at, sent): (u64, u64) = (0, 0)
+    let started = std.sys.Clock.now()
+    while !nz.preview.is_up(l.stop) {
+        let now = modified_at(path)
+        if now != modified {
+            samples = samples_of(path)
+            modified = now
+            at = 0
+        }
+        let due = (std.sys.Clock.now() - started) / 1000 * STAND_IN_RATE.to_u64() / 1_000_000
+        while sent + chunk <= due {
+            let block: Vec<f32> = []
+            for i in 0..chunk { block.push(if samples.is_empty() { 0.0 } else { samples[(at + i) % samples.len()] }) }
+            at = if samples.is_empty() { 0 } else { (at + chunk) % samples.len() }
+            hear(l.heard, block)
+            sent += chunk
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn samples_of(path: str) -> Vec<f32> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return [] }
+    let out = std.Vec.with_capacity<f32>(bytes.len() / 4)
+    for i in 0..bytes.len() / 4 { out.push(std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))) }
+    out
+}
+
+priv fn modified_at(path: str) -> Option<i64> needs { std.sys.Fs } {
+    if (try nz.engine.files.metadata(path)) is .Ok(stat) { .Some(stat.modified.ns) } else { .None }
+}

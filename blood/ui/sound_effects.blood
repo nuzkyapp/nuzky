@@ -1,0 +1,202 @@
+/// The voice changer, the equalizer and the rooms: their choices, what a clip has of them, and listening to one before it
+/// is chosen.
+namespace nz.ui.sound_effects
+
+@derive(Copy, Eq, Show) pub enum Group { Voice, Equalizer, Room }
+
+/// One of the choices of a group; `id` is that of `Offer`.
+@derive(Eq, Show) pub struct Choice { pub group: Group, pub id: str }
+
+pub struct Offer { pub id: str, pub label: str, pub title: str = "" }
+
+pub const VOICE_STRENGTH: f32 = 0.7
+pub const ROOM_STRENGTH: f32 = 0.5
+
+const VOICES: [(nz.model.VoiceEffectKind, str, str); 7] = [
+    (.None, "none", "None"), (.Higher, "higher", "Higher"), (.Lower, "lower", "Lower"), (.Robot, "robot", "Robot"), (.Telephone, "telephone", "Telephone"), (.Megaphone, "megaphone", "Megaphone"), (.Radio, "radio", "Old radio"),
+]
+const ROOMS: [(nz.model.RoomKind, str, str); 5] = [(.None, "none", "None"), (.Echo, "echo", "Echo"), (.SmallRoom, "smallRoom", "Small room"), (.LargeRoom, "largeRoom", "Large room"), (.Hall, "hall", "Hall")]
+
+fn bands(bass_db: f32, mid_db: f32, treble_db: f32) -> nz.model.Equalizer { nz.model.Equalizer { bass_db, mid_db, treble_db } }
+
+fn equalizers() -> Vec<(Offer, nz.model.Equalizer)> {
+    [
+        (Offer { id: "flat", label: "None", title: "The sound as it is" }, bands(0.0, 0.0, 0.0)),
+        (Offer { id: "clear", label: "Clearer", title: "Less boom and clearer words" }, bands(-4.0, 0.0, 5.0)),
+        (Offer { id: "warm", label: "Warm", title: "A fuller, softer voice" }, bands(4.0, 0.0, -3.0)),
+        (Offer { id: "boom", label: "Less boom", title: "For a voice close to the microphone" }, bands(-8.0, 0.0, 0.0)),
+        (Offer { id: "bass", label: "More bass", title: "For music" }, bands(7.0, 0.0, 0.0)),
+        (Offer { id: "harsh", label: "Less harsh", title: "Softer high tones" }, bands(0.0, 0.0, -6.0)),
+    ]
+}
+
+/// The choices of a group in the order they stand; the first is the sound without it.
+pub fn offers(g: Group) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    match g {
+        .Voice => for (_, id, label) in VOICES { out.push(Offer { id: id.clone(), label: label.clone() }) }
+        .Room => for (_, id, label) in ROOMS { out.push(Offer { id: id.clone(), label: label.clone() }) }
+        .Equalizer => for (offer, _) in move equalizers() { out.push(move offer) }
+    }
+    out
+}
+
+pub fn Choice.is_none(c: Choice) -> bool { c.id == "none" || c.id == "flat" }
+
+fn voice_kind(id: str) -> nz.model.VoiceEffectKind { for (kind, own, _) in VOICES { if own == id { return kind } }; .None }
+fn room_kind(id: str) -> nz.model.RoomKind { for (kind, own, _) in ROOMS { if own == id { return kind } }; .None }
+fn bands_of(id: str) -> nz.model.Equalizer { for (offer, b) in move equalizers() { if offer.id == id { return b } }; bands(0.0, 0.0, 0.0) }
+
+pub fn voice_label(k: nz.model.VoiceEffectKind) -> str { for (kind, _, label) in VOICES { if kind == k { return label.clone() } }; "" }
+pub fn room_label(k: nz.model.RoomKind) -> str { for (kind, _, label) in ROOMS { if kind == k { return label.clone() } }; "" }
+/// The ready-made setting these bands are, or the bands themselves: "+7 0 −3 dB".
+pub fn equalizer_label(b: nz.model.Equalizer) -> str {
+    for (offer, own) in move equalizers() { if own == b { return offer.label.clone() } }
+    "${band(b.bass_db)} ${band(b.mid_db)} ${band(b.treble_db)} dB"
+}
+fn band(v: f32) -> str { "${if v < 0.0 { "−" } else if v > 0.0 { "+" } else { "" }}${nz.ui.time.round(std.f64.abs(v.to_f64()))}" }
+
+pub fn voice_of(c: nz.model.Clip) -> nz.model.VoiceEffect { if c.content is .Media(m) { m.voice_effect } else { nz.model.VoiceEffect { kind: .None } } }
+pub fn room_of(c: nz.model.Clip) -> nz.model.Room { if c.content is .Media(m) { m.room } else { nz.model.Room { kind: .None } } }
+pub fn equalizer_of(c: nz.model.Clip) -> nz.model.Equalizer { if c.content is .Media(m) { m.equalizer } else { bands(0.0, 0.0, 0.0) } }
+
+pub fn has(c: nz.model.Clip, choice: Choice) -> bool {
+    match choice.group { .Voice => voice_of(c).kind == voice_kind(choice.id), .Room => room_of(c).kind == room_kind(choice.id), .Equalizer => equalizer_of(c) == bands_of(choice.id) }
+}
+
+/// The edit that gives a clip the choice; choosing what it has keeps its strength.
+pub fn choice_edit(c: nz.model.Clip, choice: Choice) -> Option<nz.model.edit.EditCmd> {
+    if !(c.content is .Media(_)) { return .None }
+    let to = nz.ui.changed.Changed {}
+    match choice.group {
+        .Voice => to.voice_effect = .Some(if has(c, choice) { voice_of(c) } else { nz.model.VoiceEffect { kind: voice_kind(choice.id), strength: VOICE_STRENGTH } })
+        .Room => to.room = .Some(if has(c, choice) { room_of(c) } else { nz.model.Room { kind: room_kind(choice.id), strength: ROOM_STRENGTH } })
+        .Equalizer => to.equalizer = .Some(bands_of(choice.id))
+    }
+    .Some(nz.ui.changed.clip(c.id, move to))
+}
+
+/// How much of what the clips' rooms ring on with the end of the video cuts off.
+pub fn cut_tail_us(p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> i64 {
+    let end = p.duration_us()
+    let out: i64 = 0
+    for c in clips { if c.tail_us() > 0 && c.start_us < end { out = std.num.max(out, c.end_us() + c.tail_us() - end) } }
+    out
+}
+
+/// The clip whose last frame can be held at the end of the video, so a room rings out.
+pub fn last_shot(p: nz.model.Project) -> Option<view nz.model.Clip> from { p } {
+    let main = nz.ui.project.main_clips(p)
+    if main.len() == 0 { return .None }
+    let last: view nz.model.Clip = main[main.len() - 1]
+    let .Media(m) = last.content else { return .None }
+    if m.speed == 0.0 || last.end_us() < p.duration_us() { return .None }
+    if p.asset(m.asset_id) is .Some(a) && a.kind is .Video { .Some(last) } else { .None }
+}
+
+/// Why nothing is heard of the clips, or None.
+pub fn silence(p: nz.model.Project, clips: Vec<view nz.model.Clip>, preview_muted: bool) -> Option<str> {
+    if preview_muted { return .Some("The preview is muted, so you hear nothing. Turn its sound on beside Play.") }
+    let any_track = false
+    for c in clips {
+        let muted = nz.ui.project.find(p, c.id) is .Some(f) && f.track.muted
+        if muted { any_track = true; continue }
+        let quiet = c.content is .Media(m) && m.volume == 0.0
+        if !quiet { return .None }
+    }
+    .Some(if any_track { "The track is muted, so you hear nothing." } else { "The volume is at 0, so you hear nothing." })
+}
+
+/// The choice the preview plays the clips with, without changing the project.
+pub struct Listening {
+    pub choice: Choice
+    ids: Vec<str>
+    /// Where playback stops: once the last of the clips has rung out.
+    until_us: i64
+    /// Where the playhead goes back to, unless the user moved it.
+    return_us: i64
+    seeks: u64
+    /// Playback was asked for, so its end is the end of listening.
+    started: bool
+    /// The project had this revision; another one was edited.
+    revision: u64
+}
+
+pub struct State { pub now: Option<Listening> = .None }
+
+pub enum Msg { Listen { ids: Vec<str>, choice: Choice }, Choose { ids: Vec<str>, choice: Choice }, Stop }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SoundEffects(m)) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Listen { ids, choice } => listen(mut e, ids, choice)
+        .Choose { .. } => e.edit_from(me(move m), nz.ui.Edit {})
+        .Stop => stop(mut e)
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Choose { ids, choice } = m else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for id in ids { if p.clip(id) is .Some(c) { if !has(c, choice) { if choice_edit(c, choice) is .Some(cmd) { out.push(cmd) } } } }
+    .Edit(out)
+}
+
+const LEFT_US: i64 = 1_000_000
+
+/// Plays the clips with the choice from the playhead, or from their start when it is elsewhere; the same choice again stops.
+fn listen(mut e: nz.ui.Editor, ids: Vec<str>, choice: Choice) {
+    if e.screens.sound_effects.now is .Some(n) && n.choice == choice { stop(mut e); return }
+    if e.ai_run is .Some(_) { return }
+    let cmds: Vec<nz.model.edit.EditCmd> = []
+    let (inside, any, first, last): (bool, bool, i64, i64) = (false, false, std.i64.MAX, 0)
+    let (picture, end): (bool, i64) = (false, 0)
+    let (time, revision) = (e.time_us, if e.snap is .Some(s) { s.revision } else { 0 })
+    if e.project() is .Some(p) {
+        for id in ids {
+            let .Some(c) = p.clip(id) else { continue }
+            any = true
+            if choice_edit(c, choice) is .Some(cmd) { cmds.push(cmd) }
+            let rings = if choice.group is .Room { nz.model.Room { kind: room_kind(choice.id), strength: ROOM_STRENGTH }.tail_us() } else { c.tail_us() }
+            last = std.num.max(last, c.end_us() + rings)
+            first = std.num.min(first, c.start_us)
+            if time >= c.start_us && time < c.end_us() - std.num.min(LEFT_US, c.duration_us / 2) { inside = true }
+        }
+        for t in p.tracks { if !(t.kind is .Audio) && !t.clips.is_empty() { picture = true } }
+        end = p.duration_us()
+    }
+    if !any { return }
+    let (goes_on, back) = if e.screens.sound_effects.now is .Some(n) { (n.started && e.playing, n.return_us) } else { (false, time) }
+    e.show_edit(move cmds)
+    if !goes_on && !inside { e.seek(first) }
+    e.screens.sound_effects.now = .Some(Listening { choice: Choice { id: choice.id.clone(), ..choice }, ids: ids.clone(), until_us: if picture { std.num.min(last, end) } else { last }, return_us: back, seeks: e.seeks, started: true, revision })
+    if !goes_on { e.ask(.Play) }
+}
+
+/// Stops listening: the project plays as it is again and the playhead goes back.
+pub fn stop(mut e: nz.ui.Editor) {
+    let .Some(n) = std.mem.take(mut e.screens.sound_effects.now) else { return }
+    e.ask(.Pause)
+    e.end_preview(true)
+    if e.seeks == n.seeks { e.seek(n.return_us) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    let .Some(n) = e.screens.sound_effects.now else { return }
+    let ends = match news {
+        .Opened => { e.screens.sound_effects.now = .None; return }
+        .Paused | .RunBegan => true
+        .Selected => { let shown = e.selection == n.ids; !shown }
+        .Moved => e.playing && e.time_us >= n.until_us
+        .Revised => {
+            let kept = e.snap is .Some(s) && s.revision == n.revision
+            let applied = true
+            if e.project() is .Some(p) { for id in n.ids { if !(p.clip(id) is .Some(c) && has(c, n.choice)) { applied = false } } }
+            !kept && !applied
+        }
+        _ => false
+    }
+    if ends { stop(mut e) }
+}
