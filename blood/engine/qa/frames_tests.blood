@@ -155,6 +155,7 @@ test "faster slower ramped and backwards clips show the frames of their moment" 
         // Sound that keeps its pitch is put together from pieces of 21 ms moved to fit each other; a click can fall between.
         let hummed = Coded { path: "${bench.dir}/hum.mp4", mark: 60_000.0, ..video.clone() }
         hummed.write(in_box(hummed.path, H264))?
+        let both: Vec<Coded> = [video, hummed]
         for (name, fields, speeds, backwards) in [
             ("twice.mp4", "\"speed\": 2.0, \"keepPitch\": false", (2.0f64, 2.0f64), false),
             ("twice-pitch.mp4", "\"speed\": 2.0", (2.0, 2.0), false),
@@ -163,13 +164,13 @@ test "faster slower ramped and backwards clips show the frames of their moment" 
             ("backwards.mp4", "\"reverse\": true", (1.0, 1.0), true),
         ] {
             let hums = name.contains("pitch")
-            let shown = if hums { hummed.clone() } else { video.clone() }
-            let p = timeline([shown.clone()], 30)?
+            let shown = if hums { both.view_of()[1..2] } else { both.view_of()[0..1] }
+            let p = timeline(shown, 30)?
             // Pictures 10 to 69, so the clip starts and ends inside its file.
             cut(mut p, 70, 90)?
             cut(mut p, 0, 10)?
             change(mut p, 0, "\"type\": \"updateClip\", $fields")?
-            let one = Piece.new(shown, 0.0, at(60, 30) / ((speeds.0 + speeds.1) / 2.0), at(10, 30))
+            let one = Piece.new(shown[0], 0.0, at(60, 30) / ((speeds.0 + speeds.1) / 2.0), at(10, 30))
             one.speeds = speeds
             one.backwards = backwards
             let e = expected([one], 30)

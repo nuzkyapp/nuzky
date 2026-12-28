@@ -141,10 +141,10 @@ priv fn chain(dereverb: bool, clean_voice: bool) -> nz.engine.audio.Chain { nz.e
 priv const CHAINS: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)]
 
 /// A video of a talking head in a ringing room, cut in a pause: Reduce echo plays the sound without reverb, Reduce by mixes it
-/// with the original, and every sound stays on its sample. The exported part of the Rust test needs the exporter.
+/// with the original, and every sound stays on its sample. The export has it too, at the same length.
 @timeout(ms: 180000)
-test "reduce echo takes the tail out of the mix and keeps every sound on its sample" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+test "reduce echo takes the tail out and keeps every sound on its sample" {
+    provide { Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-level-echo")?
         defer dir.close_quiet()
         let (source, cache) = (dir.join("room.wav")?, dir.join("cache")?)
@@ -184,14 +184,22 @@ test "reduce echo takes the tail out of the mix and keeps every sound on its sam
             }
             std.test.assert_msg(moved == 0, "the phrase at $a moved by $moved samples")
         }
+        // The export makes the sound without reverb itself when the app has not.
+        std.sys.Fs.remove(without)?
+        let (off, on) = (dir.join("off.mp4")?, dir.join("on.mp4")?)
+        let _ = exported(p, cache, off, quick())?
+        let _ = exported(echo, cache, on, quick())?
+        let (dry, wet) = (sound(off, [], 2), sound(on, [], 2))
+        std.test.assert_msg(dry.len() == wet.len(), "the exports differ in length")
+        let (before, after) = (tail_db(dry, placed), tail_db(wet, placed))
+        std.test.assert_msg(after < before - 5.0, "the exported tail dropped only from $before to $after dB")
     }
 }
 
-/// Two takes 10 dB apart: with Match loudness both play within 1 LU of each other, at -16 LUFS. The exported part of the Rust
-/// test needs the exporter.
+/// Two takes 10 dB apart: with Match loudness both play and export within 1 LU of each other, at -16 LUFS.
 @timeout(ms: 180000)
-test "match loudness plays takes 10 db apart within 1 lu" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+test "match loudness brings takes 10 db apart within 1 lu" {
+    provide { Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-level-match")?
         defer dir.close_quiet()
         let (loud, quiet, cache) = (dir.join("loud.wav")?, dir.join("quiet.wav")?, dir.join("cache")?)
@@ -210,6 +218,13 @@ test "match loudness plays takes 10 db apart within 1 lu" {
         let gains: Vec<f64> = []
         for track in matched.tracks { for clip in track.clips { gains.push(nz.engine.audio.match_gain_db(cache, matched, clip) ?? 0.0) } }
         std.test.assert_msg((gains[1] - gains[0] - 10.0).abs() < 0.2, "the gains the inspector shows: $gains")
+        // Export measures the files itself and lands where playback does.
+        for asset in p.assets { std.sys.Fs.remove(nz.engine.level.blocks_path(nz.engine.audio.pcm_path(cache, asset)))? }
+        let out = dir.join("matched.mp4")?
+        let _ = exported(matched, cache, out, quick())?
+        let decoded = sound(out, [], 2)
+        let (x, y) = (lufs(decoded.view_of()[0..2 * take]), lufs(decoded.view_of()[2 * take..4 * take]))
+        std.test.assert_msg((x - y).abs() < 1.0 && (x - nz.engine.level.MATCH_LUFS).abs() < 1.0, "exported takes at $x and $y LUFS")
     }
 }
 

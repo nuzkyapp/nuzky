@@ -11,15 +11,18 @@ priv fn levels(sound: [f32]) -> [f64; 3] {
     out
 }
 
+/// The levels of 0.4 s from frame `at`.
+priv fn side_levels(sound: [f32], at: u64) -> [f64; 3] { levels(sound[at * 2..(at + 19_200) * 2]) }
+
 /// 20 ms of the mix before the cut and as much after it.
 priv fn around_cut(cache: str, p: nz.model.Project) -> (Vec<f32>, Vec<f32>) needs { nz.engine.audio.Mixing } {
     (nz.engine.audio.mixed_by(cache, p, 24_000, 960), nz.engine.audio.mixed_by(cache, p, 72_000, 960))
 }
 
 /// A clip with the setting plays the cleaned cache of its file, sample for sample where the raw cache would be, and plays the
-/// raw cache while the cleaned one is not ready or the setting is off. The exported half of the Rust test needs the exporter.
-test "clean voice plays the cleaned cache and raw without it" {
-    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null, nz.engine.stems.Separator.Missing } {
+/// raw cache while the cleaned one is not ready or the setting is off; so does an export.
+test "clean voice plays and exports the cleaned cache and raw without it" {
+    provide { Painting } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-voice")?
         defer dir.close_quiet()
         let (source, cache) = (dir.join("take.mkv")?, dir.join("cache")?)
@@ -58,9 +61,22 @@ test "clean voice plays the cleaned cache and raw without it" {
             std.test.assert_msg(before.view_of() == sound[48_000..49_920], "playback before the cut, cleaned: $is_clean")
             std.test.assert_msg(after.view_of() == sound[192_000..193_920], "playback after the cut, cleaned: $is_clean")
         }
+
+        // The decoded file has the levels of the cache the setting picks on both sides of the cut, past its 20 ms crossfade, and
+        // not those of the other cache. The export cleans the voice itself when the app has not yet.
         std.sys.Fs.remove(voice_path)?
-        let _ = nz.engine.voice.ensure_voice_pcm(cache, asset, .Full, { _p => () })?
-        std.test.assert_msg(pcm(voice_path) == voice, "cleaning again gave another sound")
+        for is_clean in [true, false] {
+            let out = dir.join("clean-$is_clean.mp4")?
+            let _ = if is_clean { exported(clean, cache, out, quick())? } else { exported(p, cache, out, quick())? }
+            std.test.assert_msg(pcm(voice_path) == voice, "cleaning again gave another sound")
+            let decoded = sound(out, [], 2)
+            let (own, other): ([f32], [f32]) = if is_clean { (voice.view_of(), raw.view_of()) } else { (raw.view_of(), voice.view_of()) }
+            for (at, from_) in [(28_300u64, 28_300u64), (48_500, 72_500)] {
+                let (got, mine, theirs) = (side_levels(decoded, at), side_levels(own, from_), side_levels(other, from_))
+                for k in 0..3u64 { std.test.assert_msg((got[k] - mine[k]).abs() < 1.0, "cleaned $is_clean from $at: ${got[k]} dB against ${mine[k]}") }
+                std.test.assert_msg((got[1] - theirs[1]).abs() > 10.0, "cleaned $is_clean from $at has the other cache's hum")
+            }
+        }
     }
 }
 
