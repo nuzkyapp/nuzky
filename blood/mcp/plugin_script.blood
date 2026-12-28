@@ -1,0 +1,109 @@
+/// The functions of `nuzky` in a plugin's script, and how the way it ended reads.
+namespace nz.mcp.plugins
+
+const RUN_LIMIT: std.time.Duration = std.time.Duration { ns: 60_000_000_000 }
+/// A plugin with full access may export, upload or run another program, which takes longer.
+const SYSTEM_LIMIT: std.time.Duration = std.time.Duration { ns: 600_000_000_000 }
+priv const MAX_LOG_LINES: u64 = 200
+priv const MAX_LOG_CHARS: u64 = 1000
+
+fn limit(reach: nz.mcp.plugin_system.Reach) -> std.time.Duration { if reach == .Live { SYSTEM_LIMIT } else { RUN_LIMIT } }
+
+fn seconds(limit: std.time.Duration) -> i64 { limit.ns / 1_000_000_000 }
+
+/// What `nuzky` has in the script.
+fn host_functions(reach: nz.mcp.plugin_system.Reach) -> Vec<str> {
+    let all: Vec<str> = ["progress", "=log"]
+    if reach != .None { for name in nz.mcp.plugin_system.FUNCTIONS { all.push(name.clone()) } }
+    all
+}
+
+/// What `nuzky.progress` was told, or what it throws.
+fn told_progress(args: Vec<nz.mcp.script.Js>) -> Result<Option<f32>, nz.mcp.script.Reply> {
+    if args.is_empty() { return .Err(too_few(0, 1)) }
+    let done = match args[0] { .Int(x) => x, .Float(x) => x, other => return .Err(wrong_kind(other, "f64")) }
+    if args.len() > 1 && text_of(args[1]) is .Err(why) { return .Err(why.clone()) }
+    .Ok(if done.is_finite() { .Some(std.f64.clamp(done, 0.0, 1.0).to_f32()) } else { .None })
+}
+
+/// The line `nuzky.log` was told, or what it throws.
+fn told_log(args: Vec<nz.mcp.script.Js>) -> Result<str, nz.mcp.script.Reply> {
+    let line = ""
+    for i in 0..args.len() {
+        if i > 0 { line.push(" ") }
+        match args[i] {
+            .Text(text) => line.push(text)
+            .Torn(at) => return .Err(.ThrowType(nz.mcp.script.torn(at)))
+            _ => line.push("undefined")
+        }
+    }
+    .Ok(first_chars(line, MAX_LOG_CHARS))
+}
+
+fn first_chars(text: str, most: u64) -> str {
+    let (at, taken) = (0u64, 0u64)
+    while at < text.len() && taken < most {
+        at += std.text.decode_char(text, at).len
+        taken += 1
+    }
+    text[0..at].clone()
+}
+
+/// The last lines a script logged.
+struct Log { lines: Vec<str> }
+
+fn Log.add(mut l: Log, move line: str) {
+    if l.lines.len() == MAX_LOG_LINES { let _ = l.lines.remove(0) ?? "" }
+    l.lines.push(line)
+}
+
+fn text_of(value: nz.mcp.script.Js) -> Result<str, nz.mcp.script.Reply> {
+    match value {
+        .Text(text) => .Ok(text.clone())
+        .Torn(at) => .Err(.ThrowType(nz.mcp.script.torn(at)))
+        other => .Err(wrong_kind(other, "string"))
+    }
+}
+
+fn wrong_kind(value: nz.mcp.script.Js, wanted: str) -> nz.mcp.script.Reply { .ThrowType("Error converting from js '${value.kind()}' into type '$wanted'") }
+
+fn too_few(given: u64, wanted: u64) -> nz.mcp.script.Reply { .ThrowType("Error calling function with $given argument(s) while $wanted where expected") }
+
+/// What the functions do while Nuzky only checks a script: nothing.
+fn preview_answer(name: str, args: Vec<nz.mcp.script.Js>) -> nz.mcp.script.Reply {
+    match name {
+        "progress" => if told_progress(args) is .Err(why) { why.clone() } else { .Give(.Undefined) }
+        "log" => if told_log(args) is .Err(why) { why.clone() } else { .Give(.Undefined) }
+        _ => nz.mcp.plugin_system.refusal(name)
+    }
+}
+
+/// What the script returned, or why it did not. Errors thrown in it read `<failed>: plugin.js:<line>:<column>: <name>:
+/// <message>`.
+fn answer_of(ended: nz.mcp.script.Ended, failed: str, limit: std.time.Duration) -> Option<str> fails { nz.model.Error } {
+    if ended is .Returned(json) { return json.clone() }
+    if ended is .NoEngine { fail nz.mcp.failed("PLUGIN_FAILED: cannot start the script engine") }
+    if ended is .TooLate { fail nz.mcp.failed("PLUGIN_TIMEOUT: the plugin ran longer than ${seconds(limit)} seconds and was stopped") }
+    match ended {
+        .Threw { name, message, stack } => {
+            let (name, text) = (name.clone() ?? "Error", message.clone() ?? "")
+            let place = place_in(stack.clone() ?? "")
+            let said = "${if place.is_empty() { "" } else { "$place: " }}$name: $text"
+            if name == "InternalError" && text == "out of memory" {
+                fail nz.mcp.failed("PLUGIN_OUT_OF_MEMORY: the plugin's script took more than 256 MB of memory and was stopped ($said)")
+            }
+            fail nz.mcp.failed("$failed: $said")
+        }
+        .ThrewOther(json) => fail nz.mcp.failed("$failed: threw ${json.clone() ?? "a value that is not an Error"}")
+        _ => fail nz.mcp.failed("$failed: the script threw null, which also happens when it runs out of its 256 MB of memory")
+    }
+}
+
+/// Where in plugin.js a stack begins, as `plugin.js:3:7`; empty when it does not say.
+priv fn place_in(stack: str) -> str {
+    let from = stack.find("plugin.js:") ?? return ""
+    let to = from
+    while to < stack.len() && (std.text.is_ascii_alnum(stack.byte(to)) || stack.byte(to) == '.' || stack.byte(to) == ':') { to += 1 }
+    while to > from && stack.byte(to - 1) == ':' { to -= 1 }
+    stack[from..to].clone()
+}

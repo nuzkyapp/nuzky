@@ -1,0 +1,433 @@
+/// The plugin's own process: it runs the script and checks what the script asks for on a copy of the project.
+namespace nz.mcp.plugins
+
+priv const MAX_EDITS: u64 = 5_000
+/// What `run` may return, and how big its edits may make the project: a get_state answer must still fit a message.
+priv const MAX_RESULT_BYTES: u64 = 8_388_608
+priv const MAX_PROJECT_BYTES: u64 = nz.mcp.limits.MAX_TOOL_BYTES
+/// What the plugin's process may answer: its result, the project after its edits and its tools' edits.
+priv const MAX_ANSWER_BYTES: u64 = MAX_RESULT_BYTES + MAX_PROJECT_BYTES + nz.mcp.plugin_tools.MAX_PLANNED_BYTES + 1_048_576
+/// Restyling a track copies one value into every clip, so no single text may be long enough to multiply into gigabytes.
+priv const MAX_STRING_CHARS: u64 = 10_000
+/// What the plugin's process may take: QuickJS's 256 MB, the project and its copy at the 64 MB size limit, with room to spare.
+/// One small batch of edits can copy gigabytes before any check sees it, which would end the app.
+priv const MEMORY_LIMIT: u64 = 1_073_741_824
+priv const OUT_OF_MEMORY: str = "PLUGIN_OUT_OF_MEMORY: the plugin took more than 1 GB of memory and was stopped"
+priv const PROGRESS: str = "progress "
+priv const TOOLS_PROGRESS: str = "tools "
+
+@derive(nz.serde.Serde, Eq, Show)
+struct Output {
+    edits: Vec<nz.model.edit.EditCmd>
+    message: Option<str>
+    logs: Vec<str>
+    /// The rows of each dynamic input, for the panel to offer.
+    items: nz.serde.Sorted<Vec<Choice>>
+    /// The tools `run` asked for, which run after its edits.
+    tools: Vec<nz.mcp.plugin_tools.Call>
+    /// Their edits, planned in the plugin's process after its own.
+    planned: Vec<nz.model.edit.EditCmd>
+}
+
+/// What a plugin gave: its edits, message and log, and the project after the edits or why they do not apply.
+struct Checked {
+    output: Output
+    after: Result<nz.model.Project, str>
+}
+
+/// What the plugin's process is given on its input: the script, its ctx, the project and the plugin's files the project does not
+/// have yet.
+@derive(nz.serde.Serde, Eq, Show)
+priv struct Task {
+    script: str
+    ctx: str
+    project: nz.model.Project
+    files: Vec<nz.model.Asset>
+    tools: Option<nz.mcp.plugin_tools.Reach>
+    reach: nz.mcp.plugin_system.Reach
+}
+
+/// What it answers, in one line: why the plugin failed, or its output with the project after its edits or why they do not
+/// apply.
+@derive(nz.serde.Serde, Eq, Show)
+priv struct Answer {
+    failed: Option<str>
+    output: Option<Output>
+    after: Option<nz.model.Project>
+    why: Option<str>
+}
+
+/// What a plugin's process does its work with.
+pub bundle Sandboxing = { nz.mcp.Host }
+
+/// Runs the script and reads what it returned.
+priv fn execute(script: str, input: str, reach: nz.mcp.plugin_system.Reach, progress: (f32) -> ()) -> Output needs { Sandboxing } fails { nz.model.Error } {
+    let log = Log { lines: [] }
+    let limit = limit(reach)
+    let ended = nz.mcp.script.play(script, .Some(input.clone()), host_functions(reach), nz.mcp.script.Limits { time: limit }, { name, args =>
+        match name {
+            "progress" => match told_progress(args) {
+                .Ok(done) => {
+                    if done is .Some(share) { progress(share) }
+                    .Give(.Undefined)
+                }
+                .Err(why) => why.clone()
+            }
+            "log" => match told_log(args) {
+                .Ok(line) => {
+                    log.add(line.clone())
+                    .Give(.Undefined)
+                }
+                .Err(why) => why.clone()
+            }
+            _ => if reach == .Live { nz.mcp.plugin_system.answer(name, args) } else { nz.mcp.plugin_system.refusal(name) }
+        }
+    })
+    let done = try { returned(answer_of(ended, "PLUGIN_FAILED", limit)?)? }
+    match done {
+        .Ok(output) => Output { logs: log.lines.clone(), ..output.clone() }
+        .Err(why) => {
+            let from = log.lines.len() - std.num.min(log.lines.len(), 20)
+            if log.lines.is_empty() { fail why.clone() }
+            let tail = ""
+            for i in from..log.lines.len() { tail.push("\n${log.lines[i]}") }
+            fail nz.mcp.failed("${why.full()}\nLast lines of its log:$tail")
+        }
+    }
+}
+
+priv const SHAPE: str = "PLUGIN_FAILED: run(ctx) must return an array of edits or {edits, message, items, tools}"
+
+/// Reads what `run` returned, without its log.
+priv fn returned(given: Option<str>) -> Output fails { nz.model.Error } {
+    let .Some(json) = given else { fail nz.mcp.failed(SHAPE) }
+    if json.len() > MAX_RESULT_BYTES { fail nz.mcp.failed("PLUGIN_TOO_BIG: the plugin returned more than ${MAX_RESULT_BYTES >> 20} MB of edits") }
+    let value = parsed(json)?
+    let rest = nz.serde.Value.Null
+    let list: Vec<nz.serde.Value> = match move value {
+        .List(list) => list
+        .Object(m) => match move m.remove("edits") {
+            .Some(.List(list)) => {
+                rest = nz.serde.Value.Object(m)
+                list
+            }
+            _ => fail nz.mcp.failed(SHAPE)
+        }
+        _ => fail nz.mcp.failed(SHAPE)
+    }
+    let items = items_of(nz.mcp.json.copy(rest, "items"))?
+    let tools = calls_of(nz.mcp.json.copy(rest, "tools"))?
+    if list.len() > MAX_EDITS {
+        fail nz.mcp.failed("PLUGIN_TOO_MANY_EDITS: the plugin returned ${list.len()} edits; at most $MAX_EDITS apply at once")
+    }
+    let message: Option<str> = match nz.mcp.json.copy(rest, "message") {
+        .Null => .None
+        .Text(text) => .Some(first_chars(text, 500))
+        _ => fail nz.mcp.failed("PLUGIN_FAILED: message must be text")
+    }
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    for i in 0..list.len() {
+        let kind = if list[i].text("type") is .Some(name) { name.to_owned() } else { "no type" }
+        if has_long_string(list[i]) { fail nz.mcp.failed("PLUGIN_TOO_BIG: edit $i ($kind) has a text longer than $MAX_STRING_CHARS characters") }
+        match nz.mcp.params.decoded<nz.model.edit.EditCmd>(list[i]) {
+            .Ok(edit) => edits.push(edit.clone())
+            .Err(why) => fail nz.mcp.failed("PLUGIN_BAD_EDIT: edit $i ($kind): $why")
+        }
+    }
+    Output { edits, message, logs: [], items, tools, planned: [] }
+}
+
+priv fn calls_of(value: nz.serde.Value) -> Vec<nz.mcp.plugin_tools.Call> fails { nz.model.Error } {
+    if value.is_null() { return [] }
+    let .List(calls) = value else { fail nz.mcp.failed("PLUGIN_BAD_TOOL: tools must be an array of {tool, args}") }
+    let all: Vec<nz.mcp.plugin_tools.Call> = []
+    for i in 0..calls.len() {
+        if has_long_string(calls[i]) { fail nz.mcp.failed("PLUGIN_TOO_BIG: tools[$i] has a text longer than $MAX_STRING_CHARS characters") }
+        match nz.mcp.params.decoded<nz.mcp.plugin_tools.Call>(calls[i]) {
+            .Ok(call) => all.push(call.clone())
+            .Err(why) => fail nz.mcp.failed("PLUGIN_BAD_TOOL: tools[$i]: $why")
+        }
+    }
+    all
+}
+
+/// `items`: `{inputId: [{value, label}]}`, plain texts the panel shows as they are.
+priv fn items_of(given: nz.serde.Value) -> nz.serde.Sorted<Vec<Choice>> fails { nz.model.Error } {
+    let all = nz.serde.Sorted.new<Vec<Choice>>()
+    if given.is_null() { return all }
+    let .Object(items) = given else { fail nz.mcp.failed("PLUGIN_FAILED: items must be {inputId: [{value, label}]}") }
+    for n in 0..items.len() {
+        let id = items.keys[n].clone()
+        let rows = match nz.mcp.params.decoded<Vec<Choice>>(items.values[n]) {
+            .Ok(rows) => rows.clone()
+            .Err(why) => fail nz.mcp.failed("PLUGIN_FAILED: items.$id must be a list of {value, label}: $why")
+        }
+        if rows.len() > MAX_ROWS { fail nz.mcp.failed("PLUGIN_FAILED: items.$id has more than $MAX_ROWS rows") }
+        let values = Set.new<str>()
+        for i in 0..rows.len() {
+            let (value, label) = (rows[i].value.clone(), rows[i].label.clone())
+            if !fits_a_row(value) || value.is_empty() || !values.insert(value) {
+                fail nz.mcp.failed("PLUGIN_FAILED: items.$id[$i]: value needs 1 to $MAX_ROW_CHARS characters without line breaks, distinct")
+            }
+            if !fits_a_row(label) || nz.unicode.trim(label).is_empty() {
+                fail nz.mcp.failed("PLUGIN_FAILED: items.$id[$i]: label needs 1 to $MAX_ROW_CHARS characters without line breaks")
+            }
+        }
+        all.insert(id, rows)
+    }
+    all
+}
+
+priv fn fits_a_row(text: str) -> bool { std.text.char_count(text) <= MAX_ROW_CHARS && !has_control(text) }
+
+priv fn has_long_string(value: nz.serde.Value) -> bool {
+    match value {
+        .Text(text) => text.len() > MAX_STRING_CHARS && std.text.char_count(text) > MAX_STRING_CHARS
+        .List(items) => {
+            for item in items { if has_long_string(item) { return true } }
+            false
+        }
+        .Object(m) => {
+            for i in 0..m.len() { if m.keys[i].len() > MAX_STRING_CHARS || has_long_string(m.values[i]) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn kind_of(edit: nz.model.edit.EditCmd) -> str { if nz.mcp.json.of(edit).text("type") is .Some(kind) { kind.to_owned() } else { "" } }
+
+/// The plugin's files its edits name, which join the project ahead of them in the same batch.
+fn named_files(edits: Vec<nz.model.edit.EditCmd>, files: Vec<nz.model.Asset>) -> Vec<nz.model.Asset> {
+    if files.is_empty() { return [] }
+    let named = std.json.encode(edits)
+    [file.clone() for file in files if named.contains("\"${file.id}\"")]
+}
+
+/// The project after the edits, applied one by one to a copy as the session applies a batch. A plugin adds no file but its own,
+/// which Nuzky copied into its own folder, and never points the project at one, so a project it edited opens anywhere without
+/// it.
+priv fn check(project: nz.model.Project, edits: Vec<nz.model.edit.EditCmd>, files: Vec<nz.model.Asset>) -> nz.model.Project
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let after = project.clone()
+    let own = named_files(edits, files)
+    if !own.is_empty() {
+        let _ = after.apply(.AddAssets { assets: own }) catch { e => fail nz.mcp.failed("PLUGIN_BAD_EDIT: the plugin's files: ${e.full()}") }
+    }
+    for i in 0..edits.len() {
+        if brings_files(edits[i], project) {
+            fail nz.mcp.failed("PLUGIN_FORBIDDEN_EDIT: edit $i (${kind_of(edits[i])}): a plugin cannot add files to the project or point it at one; place its own files by their assetId in ctx.files")
+        }
+        if on_timelines(edits[i]) {
+            fail nz.mcp.failed("PLUGIN_FORBIDDEN_EDIT: edit $i (${kind_of(edits[i])}): a plugin works on the open timeline and cannot change the project's timelines")
+        }
+        let _ = after.apply(edits[i].clone()) catch { e => fail nz.mcp.failed("PLUGIN_BAD_EDIT: edit $i (${kind_of(edits[i])}): ${e.full()}") }
+        let spreads = edits[i] is .RestyleTrack { .. } | .PasteAttributes { .. }
+        if (spreads || i % 16 == 15 || i + 1 == edits.len()) && std.json.encode(after).len() > MAX_PROJECT_BYTES {
+            fail nz.mcp.failed("PLUGIN_TOO_BIG: edit $i (${kind_of(edits[i])}) makes the project larger than ${MAX_PROJECT_BYTES >> 20} MB")
+        }
+    }
+    nz.session.validate(after) catch { e => fail nz.mcp.failed("PLUGIN_BAD_EDIT: the edits leave the project invalid: ${e.full()}") }
+    after
+}
+
+priv fn brings_files(edit: nz.model.edit.EditCmd, project: nz.model.Project) -> bool {
+    match edit {
+        .AddAssets { .. } | .RelinkAssets { .. } | .ReplaceSpeech { .. } | .UseTemplate { .. } => true
+        .SetReelCandidates { candidates } => candidates.any({ c => names_new_project(c, project) })
+        .UpdateReelCandidate { candidate } => names_new_project(candidate, project)
+        _ => false
+    }
+}
+
+priv fn names_new_project(candidate: nz.model.ReelCandidate, project: nz.model.Project) -> bool {
+    let .Some(path) = candidate.project_path else { return false }
+    !project.reel_candidates.any({ made => made.project_path == .Some(path.clone()) })
+}
+
+/// Whether the edit changes which timelines there are or which one is open.
+priv fn on_timelines(edit: nz.model.edit.EditCmd) -> bool {
+    edit is .AddTimeline { .. } | .DuplicateTimeline { .. } | .RenameTimeline { .. } | .MoveTimeline { .. } | .DeleteTimeline { .. } | .OpenTimeline { .. } | .CopyClipsToTimeline { .. }
+}
+
+/// Runs the plugin and checks its edits on a copy of `project` in Nuzky's own program started as `plugin-sandbox`, killed once it
+/// takes more than `MEMORY_LIMIT`, runs too long or `cancel` is set, so neither the script nor edits that would copy gigabytes
+/// can take the app's memory. Nothing it does reaches the project.
+fn isolated(
+    prepared: Prepared,
+    project: nz.model.Project,
+    cancel: std.sync.Atomic<bool>,
+    progress: (str, f32) -> (),
+    tools: Option<nz.mcp.plugin_tools.Reach>,
+) -> Checked needs { nz.mcp.Host } fails { nz.model.Error } {
+    let task = Task {
+        script: prepared.script.clone(), ctx: std.json.encode(prepared.ctx), project: project.clone(), files: prepared.files.clone(), tools: tools.clone(),
+        reach: prepared.reach,
+    }
+    let p = nz.agent.Piped.of(started(prepared.reach)?, true)
+    p.send(std.json.encode(task))
+    p.end_input()
+    let heard = followed(mut p, limit(prepared.reach), cancel, progress)
+    let answer = match heard {
+        .Ok(line) => {
+            p.kill()
+            line
+        }
+        .Err(why) => {
+            p.kill()
+            fail why.clone()
+        }
+    }
+    let read = std.json.decode<Answer>(answer) catch { _ => fail nz.mcp.failed("PLUGIN_FAILED: the plugin's process gave no answer") }
+    let Answer { failed, output, after, why } = read
+    if failed is .Some(reason) { fail nz.mcp.failed(reason) }
+    let .Some(output) = output else { fail nz.mcp.failed("PLUGIN_FAILED: the plugin's process gave no answer") }
+    let inputs = nz.mcp.json.copy(prepared.ctx, "inputs")
+    if (try rows(prepared.manifest, inputs, output.items)) is .Err(gone) { return Checked { output, after: .Err(gone.full()) } }
+    Checked { output, after: if after is .Some(judged) { .Ok(judged) } else { .Err(why ?? "") } }
+}
+
+/// Starts the plugin's process, which waits for its input. With full access it leads a group of its own, which holds the programs
+/// it starts.
+priv fn started(reach: nz.mcp.plugin_system.Reach) -> std.sys.IoChild needs { nz.mcp.Host } fails { nz.model.Error } {
+    let named = nz.mcp.remembered({ mut m => m.sandbox.clone() })
+    let program = named ?? std.os.self_path() ?? fail nz.mcp.failed("PLUGIN_FAILED: cannot find Nuzky to run the plugin")
+    let command = std.sys.command(program)
+    command.args = ["plugin-sandbox"]
+    let env: Vec<str> = []
+    for entry in nz.sys.Vars.all() {
+        let name = std.text.from_utf8_lossy(entry.key.view_of())
+        let kept = reach == .Live || match std.os.target() { .Linux => name == "LD_LIBRARY_PATH", .Windows => name is "SystemRoot" | "PATH", _ => false }
+        if kept && name != "NUZKY_DATA_DIR" { env.push("$name=${std.text.from_utf8_lossy(entry.value.view_of())}") }
+    }
+    if nz.session.store.known_data_dir() is .Some(data) { env.push("NUZKY_DATA_DIR=$data") }
+    command.env = .Some(env)
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = reach == .Live
+    std.sys.spawn_io(command, options) catch { e => fail nz.mcp.io(e).context("PLUGIN_FAILED: cannot start the plugin's process") }
+}
+
+/// The line the process answers, which counts once it is whole rather than once the process has ended.
+priv fn followed(mut p: nz.agent.Piped, limit: std.time.Duration, cancel: std.sync.Atomic<bool>, progress: (str, f32) -> ()) -> Result<str, nz.model.Error>
+    needs { nz.mcp.Host } {
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (seen, said): (u64, str) = (0, "")
+    let deadline = std.sys.Clock.now() + limit.ns.to_u64() + 1_000_000_000
+    while p.output {
+        p.read(mut out, mut err, 10)
+        listen(mut err, mut said, progress)
+        let bytes = out.view_of()
+        while seen < bytes.len() && bytes[seen] != '\n' { seen += 1 }
+        if seen < bytes.len() { return .Ok(std.text.from_utf8_lossy(bytes[0..seen])) }
+        if seen > MAX_ANSWER_BYTES { break }
+        if cancel.load(.Relaxed) { return .Err(nz.mcp.failed("CANCELLED: job cancelled")) }
+        if std.sys.Clock.now() >= deadline {
+            return .Err(nz.mcp.failed("PLUGIN_TIMEOUT: the plugin ran longer than ${seconds(limit)} seconds and was stopped"))
+        }
+        if nz.sys.Machine.footprint(p.pid) is .Some(bytes) && bytes > MEMORY_LIMIT { return .Err(nz.mcp.failed(OUT_OF_MEMORY)) }
+    }
+    let status = p.exit()
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while (status is .None || p.errors) && std.sys.Clock.now() < until {
+        p.read(mut out, mut err, 10)
+        listen(mut err, mut said, progress)
+        if status is .None { status = p.exit() }
+    }
+    if said.contains("memory allocation of") || said.contains("out of memory") { return .Err(nz.mcp.failed(OUT_OF_MEMORY)) }
+    let ended = if status is .Some(exit) { ending(exit) } else { "it answers no more" }
+    std.Log.error("The plugin's process ended with $ended: $said")
+    .Err(nz.mcp.failed("PLUGIN_FAILED: the plugin's process stopped unexpectedly ($ended)"))
+}
+
+/// Takes the whole lines out of what the process said on its errors: its progress, and what it says when something is wrong.
+priv fn listen(mut err: std.bytes.Bytes, mut said: str, progress: (str, f32) -> ()) {
+    let bytes = err.view_of()
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != '\n' { end -= 1 }
+    if end == 0 { return }
+    let text = std.text.from_utf8_lossy(bytes[0..end])
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(bytes[end..bytes.len()])
+    err = rest
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        if share_after(line, PROGRESS) is .Some(done) {
+            progress("running", done)
+        } else if share_after(line, TOOLS_PROGRESS) is .Some(done) {
+            progress("tools", done)
+        } else if said.len() < 4096 {
+            said.push("$line\n")
+        }
+    }
+}
+
+priv fn share_after(line: str, prefix: str) -> Option<f32> {
+    let rest = std.text.strip_prefix(line, prefix) ?? return .None
+    try { .Some(std.num.parse_f64(rest)?.to_f32()) } catch { std.Malformed { .. } => .None }
+}
+
+priv const SIGNALS: [(u8, str); 7] = [(4, "SIGILL"), (5, "SIGTRAP"), (6, "SIGABRT"), (8, "SIGFPE"), (9, "SIGKILL"), (10, "SIGBUS"), (11, "SIGSEGV")]
+
+/// How a process ended, as Rust's `ExitStatus` says it.
+priv fn ending(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "exit status: $code"
+        .Signal { number } => {
+            for (n, name) in SIGNALS { if n == number { return "signal: $number ($name)" } }
+            "signal: $number"
+        }
+        .Unknown => "unknown status"
+    }
+}
+
+/// Tests run plugins from their own program, which has no `plugin-sandbox`, so they name Nuzky's.
+pub fn use_sandbox_program(program: str) needs { nz.mcp.Kept } { nz.mcp.remembered({ mut m => m.sandbox = .Some(program.clone()) }) }
+
+/// The `plugin-sandbox` command: it is given a `Task` on its input and answers an `Answer` on its output, its progress on its
+/// errors. It touches no file unless the plugin has full access.
+pub fn sandbox_main() needs { Sandboxing } fails { nz.model.Error } {
+    let task = given_task()?
+    if task.reach != .Live { nz.mcp.Native.limit_memory(MEMORY_LIMIT) }
+    nz.mcp.Native.end_after((seconds(limit(task.reach)) + 5).to_u32())
+    let shown: Option<f32> = .None
+    let answer = match try execute(task.script, task.ctx, task.reach, { done => report(PROGRESS, done, mut shown) }) {
+        .Ok(output) => judged(task, output)
+        .Err(why) => Answer { failed: .Some(why.full()), output: .None, after: .None, why: .None }
+    }
+    let line = std.json.encode(answer)
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { e => fail nz.mcp.io(e) }
+}
+
+/// Reads the task; what it was read from is gone before the script starts.
+priv fn given_task() -> Task needs { std.sys.Stdio } fails { nz.model.Error } {
+    let given = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch { e => fail nz.mcp.io(e) }
+    std.json.decode_bytes<Task>(given.view_of()) catch { e => fail nz.mcp.failed(nz.serde.message(e, given.view_of())) }
+}
+
+/// Checks what the script asked for on the project and plans its tools.
+priv fn judged(task: Task, move output: Output) -> Answer needs { Sandboxing } {
+    let after = try check(task.project, output.edits, task.files)
+    if task.tools is .Some(reach) && !output.tools.is_empty() && after is .Ok(project) {
+        let shown: Option<f32> = .None
+        match try nz.mcp.plugin_tools.plan(reach, output.tools, project.clone(), { done => report(TOOLS_PROGRESS, done, mut shown) }) {
+            .Ok(planned) => {
+                output.planned = planned.0.clone()
+                after = .Ok(planned.1.clone())
+            }
+            .Err(why) => after = .Err(why.clone())
+        }
+    }
+    match after {
+        .Ok(project) => Answer { failed: .None, output: .Some(output), after: .Some(project.clone()), why: .None }
+        .Err(why) => Answer { failed: .None, output: .Some(output), after: .None, why: .Some(why.full()) }
+    }
+}
+
+/// Tells the parent a share done, rounded to a hundredth and only when it changed.
+priv fn report(prefix: str, done: f32, mut shown: Option<f32>) needs { std.sys.Stdio } {
+    let rounded = std.f32.round(done * 100.0) / 100.0
+    if shown == .Some(rounded) { return }
+    shown = .Some(rounded)
+    std.sys.Stdio.eprintln("$prefix${nz.model.display_f32(rounded)}")
+}

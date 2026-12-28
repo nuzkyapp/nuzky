@@ -71,5 +71,28 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.RunPlugin, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("run_plugin") }
+/// How long a plugin's job is waited for before the tool answers with the job.
+priv const ANSWER_WAIT: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.RunPlugin, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (run, mode): (Option<str>, nz.mcp.plugins.Mode) = if args.dry_run {
+        (if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }, .DryRun)
+    } else {
+        let .Some(id) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required unless dry_run is true") }
+        nz.mcp.owns_run(state, id)?
+        (.Some(id.clone()), .Apply)
+    }
+    let asked = nz.mcp.plugins.Asked {
+        id: args.id.clone(), inputs: args.inputs.clone(), action: args.action.clone(), selection: args.selection.clone(), playhead_us: args.playhead_us,
+    }
+    let prepared = nz.mcp.plugins.prepare(b.host, state, asked, if args.dry_run { .Preview } else { .Agent })?
+    let job = nz.mcp.plugins.start(b.host, b.client.id, run, mode, prepared, state)?
+    let .Some(id) = job.text("job_id") else { fail nz.mcp.failed("Job has no id") }
+    let done = b.closed.with({ closed => try b.host.jobs.wait_for(mut turn, b.client.id, id.to_owned(), ANSWER_WAIT, closed) })?
+    match done.text("status") {
+        .Some(status) if status == "done" => nz.mcp.json.copy(done, "result")
+        .Some(status) if status == "failed" => fail nz.mcp.failed(if done.text("error") is .Some(why) { why.to_owned() } else { "JOB_FAILED" })
+        _ => done
+    }
+}

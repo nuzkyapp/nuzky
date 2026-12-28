@@ -12,13 +12,6 @@ struct PlannedEdit {
     response: nz.serde.Value
 }
 
-/// Fails unless the run is open and this client may write.
-fn owns_run(state: nz.session.SessionState, id: str) fails { nz.model.Error } {
-    if state.read_only { fail failed("READ_ONLY: restart with --allow-write") }
-    let open = if state.open_run is .Some(run) { run.run_id == id } else { false }
-    if !open { fail failed("INVALID_RUN: begin a run first") }
-}
-
 /// The words of `project` as stored on this computer.
 fn Backend.said_in(b: Backend, project: nz.model.Project) -> nz.mcp.transcript.Derived needs { std.sys.Fs } {
     nz.mcp.transcript.derive(b.media_project(project), b.host.transcripts)

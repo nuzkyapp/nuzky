@@ -93,3 +93,10 @@ priv fn written(file: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys
     std.sys.Fs.write_all(file, text)?
     std.sys.Fs.sync(file, std.os.SyncMode.Stable)?
 }
+
+/// Removes what may be there.
+fn discard(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .Dir, .Err(_) => false }
+}

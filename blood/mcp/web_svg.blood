@@ -1,0 +1,184 @@
+/// Whether an SVG has text, as the parser of the library that draws it sees it: names in the namespace of SVG or in none,
+/// also those an entity of the file stands for.
+namespace nz.mcp.web_image
+
+priv const SVG_NS: str = "http://www.w3.org/2000/svg"
+/// How deep entities may stand in each other and how many one may bring, as in that parser.
+priv const DEEPEST: u64 = 10
+priv const MOST: u64 = 255
+
+@derive(Copy) priv enum Space { None, Svg, Other }
+
+priv struct Entity { name: str, value: str }
+
+/// What stands around the place a scan is at. `declared` holds the namespaces of the open elements with the number of
+/// elements around each.
+priv struct Around {
+    entities: Vec<Entity>
+    declared: Vec<(str, Space, u64)>
+    open: u64
+    brought: u64
+}
+
+/// `svg` is well-formed; the drawing library read it.
+fn has_text(svg: str) -> bool {
+    let around = Around { entities: [], declared: [], open: 0, brought: 0 }
+    around.finds_text(svg, 0)
+}
+
+/// Where `mark` ends from `from_` on, or the end of the text.
+priv fn past(text: str, mark: str, from_: u64) -> u64 {
+    let at = std.text.find_from(text, mark, from_) catch { std.NotFound { .. } => return text.len() }
+    at + mark.len()
+}
+
+priv fn Around.finds_text(mut a: Around, xml: str, depth: u64) -> bool {
+    let i = 0u64
+    while i < xml.len() {
+        let c = xml.byte(i)
+        if c == '&' {
+            let end = past(xml, ";", i)
+            if a.brings_text(xml[i + 1..std.num.max(end, i + 2) - 1].clone(), depth) { return true }
+            i = end
+        } else if c != '<' {
+            i += 1
+        } else if std.text.matches_at(xml, i, "<!--") {
+            i = past(xml, "-->", i + 4)
+        } else if std.text.matches_at(xml, i, "<![CDATA[") {
+            i = past(xml, "]]>", i)
+        } else if std.text.matches_at(xml, i, "<?") {
+            i = past(xml, "?>", i)
+        } else if std.text.matches_at(xml, i, "<!") {
+            i = a.declare(xml, i)
+        } else if std.text.matches_at(xml, i, "</") {
+            a.close()
+            i = past(xml, ">", i)
+        } else {
+            let at = i
+            let .Some(tag) = next_tag(xml, mut at) else { return false }
+            if a.opens_text(tag, xml.byte(at - 2) == '/') { return true }
+            i = at
+        }
+    }
+    false
+}
+
+/// Whether the entity `name` stands for text elements; its elements are complete, as the parser wants them.
+priv fn Around.brings_text(mut a: Around, name: str, depth: u64) -> bool {
+    let .Some(entity) = a.entities.find({ e => e.name == name }) else { return false }
+    if depth >= DEEPEST || depth > 0 && a.brought >= MOST { return false }
+    a.brought = if depth == 0 { 0 } else { a.brought + 1 }
+    a.finds_text(entity.value, depth + 1)
+}
+
+/// Reads the entities a document type declares and gives where it ends.
+priv fn Around.declare(mut a: Around, xml: str, from_: u64) -> u64 {
+    let i = from_ + 2
+    let inside = false
+    while i < xml.len() {
+        let c = xml.byte(i)
+        if c == '"' || c == '\'' {
+            i = std.text.skip_bytes(xml, i + 1, { b => b != c }) + 1
+        } else if std.text.matches_at(xml, i, "<!--") {
+            i = past(xml, "-->", i + 4)
+        } else if std.text.matches_at(xml, i, "<?") {
+            i = past(xml, "?>", i)
+        } else if std.text.matches_at(xml, i, "<!ENTITY") {
+            i = a.entity(xml, i + 8)
+        } else if c == '[' {
+            inside = true
+            i += 1
+        } else if c == ']' {
+            inside = false
+            i += 1
+        } else if c == '>' && !inside {
+            return i + 1
+        } else {
+            i += 1
+        }
+    }
+    xml.len()
+}
+
+priv fn Around.entity(mut a: Around, xml: str, from_: u64) -> u64 {
+    let start = past_spaces(xml, from_)
+    let end = std.text.skip_bytes(xml, start, { c => !(is_space(c) || c == '>' || c == '"' || c == '\'') })
+    let i = past_spaces(xml, end)
+    if i >= xml.len() { return i }
+    let quote = xml.byte(i)
+    if quote != '"' && quote != '\'' { return i }
+    let close = std.text.skip_bytes(xml, i + 1, { c => c != quote })
+    let name = xml[start..end].clone()
+    // The first declaration of a name counts.
+    if !a.entities.any({ e => e.name == name }) { a.entities.push(Entity { name, value: xml[i + 1..close].clone() }) }
+    std.num.min(close + 1, xml.len())
+}
+
+priv fn Around.close(mut a: Around) {
+    a.open = a.open.saturating_sub(1)
+    let open = a.open
+    while !a.declared.is_empty() && a.declared[a.declared.len() - 1].2 > open { a.declared.truncate(a.declared.len() - 1) }
+}
+
+/// Opens the element of a tag and says whether it is text.
+priv fn Around.opens_text(mut a: Around, tag: Tag, alone: bool) -> bool {
+    a.open += 1
+    let open = a.open
+    for (key, value) in tag.attributes {
+        let prefix: Option<str> = if key == "xmlns" { .Some("") } else { try std.text.strip_prefix(key, "xmlns:") }
+        if prefix is .Some(prefix) {
+            let space = a.space_of(value)
+            a.declared.push((prefix.clone(), space, open))
+        }
+    }
+    let end = std.text.skip_bytes(tag.text, 0, { c => !(is_space(c) || c == '/' || c == '>') })
+    let whole = tag.text[0..end].clone()
+    let colon = whole.find(":") ?? whole.len()
+    let (prefix, local) = if colon < whole.len() { (whole[0..colon].clone(), whole[colon + 1..whole.len()].clone()) } else { ("", whole.clone()) }
+    let text = local == "text" && !(a.space(prefix) is .Other)
+    if alone { a.close() }
+    text
+}
+
+priv fn Around.space(a: Around, prefix: str) -> Space {
+    for i in 0..a.declared.len() {
+        let at = a.declared.len() - 1 - i
+        if a.declared[at].0 == prefix { return a.declared[at].1 }
+    }
+    if prefix.is_empty() { .None } else { .Other }
+}
+
+priv fn Around.space_of(a: Around, value: str) -> Space { if a.written_out(value, 0) == SVG_NS { .Svg } else { .Other } }
+
+/// A value with the entities and characters it refers to in their place.
+priv fn Around.written_out(a: Around, value: str, depth: u64) -> str {
+    let (out, i) = ("", 0u64)
+    while i < value.len() {
+        let next = std.text.find_from(value, "&", i) ?? value.len()
+        out.push(value[i..next])
+        if next == value.len() { break }
+        let end = std.text.find_from(value, ";", next) ?? return out
+        let name = value[next + 1..end].clone()
+        if a.entities.find({ e => e.name == name }) is .Some(entity) {
+            if depth < DEEPEST && out.len() <= SVG_NS.len() { out.push(a.written_out(entity.value, depth + 1)) }
+        } else {
+            out.push(character(name))
+        }
+        i = end + 1
+    }
+    out
+}
+
+/// The character a reference such as `amp` or `#x2F` stands for.
+priv fn character(name: str) -> str {
+    let named = match name { "amp" => "&", "lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'", _ => "" }
+    if !named.is_empty() || !name.starts_with("#") { return named }
+    let hex = name.starts_with("#x")
+    let code = 0u32
+    for i in (if hex { 2u64 } else { 1u64 })..name.len() {
+        let digit = std.enc.hex_nibble(name.byte(i)) ?? return ""
+        if code > 0x10ffff { return "" }
+        code = code * (if hex { 16 } else { 10 }) + digit.to_u32()
+    }
+    if code < 0x110000 && !(code >= 0xd800 && code < 0xe000) { std.text.from_scalar(code) } else { "" }
+}

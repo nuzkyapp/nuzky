@@ -1,0 +1,92 @@
+namespace nz.mcp.youtube
+
+priv fn refused(link: str) -> str { match try video_id(link) { .Ok(id) => id, .Err(why) => why.message.clone() } }
+
+test "playlists and other links are refused" {
+    assert refused("https://www.youtube.com/playlist?list=PLx0sYbCqOb8TBPRdmBHs5Iftvv9TPboYG").starts_with("PLAYLIST:")
+    assert refused("https://music.youtube.com/playlist?list=OLAK5uy_abc").starts_with("PLAYLIST:")
+    for link in [
+        "",
+        "lofi beats",
+        "https://www.youtube.com/",
+        "https://www.youtube.com/watch?v=short",
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQx",
+        "https://www.youtube.com/watch?v=dQw4w9WgX%5D",
+        "https://www.youtube.com/@channel",
+        "https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw",
+        "https://evil.example/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com.evil.example/watch?v=dQw4w9WgXcQ",
+        "https://youtube.com@evil.example/watch?v=dQw4w9WgXcQ",
+        "file:///etc/passwd",
+        "https://vimeo.com/76979871",
+    ] {
+        std.test.assert_msg(refused(link).starts_with("INVALID_LINK:"), "$link: ${refused(link)}")
+    }
+    for link in ["https://youtu.be/dQw4w9WgXcQ?si=x", " m.youtube.com/watch?a=b&v=dQw4w9WgXcQ#t ", "http://www.youtube.com/shorts/dQw4w9WgXcQ/"] {
+        std.test.assert_eq(link, refused(link), "dQw4w9WgXcQ")
+    }
+}
+
+test "yt-dlp errors become plain ones" {
+    for (said, code) in [
+        ("ERROR: [youtube] abc: Private video. Sign in if you've been granted access", "SOUND_UNAVAILABLE"),
+        ("WARNING: x\nERROR: [youtube] aaaaaaaaaaa: This video is unavailable", "SOUND_UNAVAILABLE"),
+        ("ERROR: [youtube] abc: Sign in to confirm you’re not a bot", "SOURCE_REFUSED"),
+        ("ERROR: [youtube] abc: Unable to download webpage: <urlopen error [Errno 8] nodename nor servname provided>", "OFFLINE"),
+        ("ERROR: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests", "RATE_LIMITED"),
+        ("ERROR: something new", "SOURCE_FAILED"),
+        ("", "SOURCE_FAILED"),
+    ] {
+        std.test.assert_eq(said, failure(said, false).message.split(":")[0].clone(), code)
+    }
+    assert failure("ERROR: unable to download video data: HTTP Error 403: Forbidden", true).message.starts_with("YTDLP_OUTDATED:")
+}
+
+priv fn write_program(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, "#!/bin/sh\n")?
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.set_file_mode(file, mode)?
+}
+
+/// The app started from the Dock or a desktop launcher has a short PATH; yt-dlp is found in the folders installers use, and
+/// only a file it may run counts.
+test "yt-dlp is found in the given folders" {
+    provide { std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ytdlp")?
+        defer temp.close_quiet()
+        let (empty, installed) = ("${temp.path()}/empty", "${temp.path()}/bin")
+        std.sys.Fs.create_dir(empty)?
+        std.sys.Fs.create_dir(installed)?
+        let program = "$installed/${program_name()}"
+        assert locate([empty.clone(), installed.clone()]) is .None
+        write_program(program, 0o644)?
+        assert locate([empty.clone(), installed.clone()]) is .None
+        write_program(program, 0o755)?
+        assert locate([empty, installed]) == .Some(program)
+    }
+}
+
+/// yt-dlp for macOS reads its own files while it runs, so its folder is swapped only between two runs.
+@target(os: "macos")
+test "a new yt-dlp takes the place of the old one once that is done" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ytdlp-unpack")?
+        defer temp.close_quiet()
+        let (new, tools) = ("${temp.path()}/new", "${temp.path()}/tools")
+        for folder in [new.clone(), tools.clone(), "$tools/yt-dlp_macos"] { std.sys.Fs.create_dir(folder)? }
+        write_program("$new/yt-dlp_macos", 0o755)?
+        write_program("$tools/yt-dlp_macos/old", 0o755)?
+        let pack = std.sys.command("/usr/bin/ditto")
+        pack.args = ["-c", "-k", new, "$tools/new.zip"]
+        let _ = std.sys.Process.run(pack)?
+        let hold = Hold.new()
+        let stopped = std.sync.Atomic.new(true)
+        let busy = nz.mcp.why_of(try unpack("$tools/new.zip", "sum", "$tools/yt-dlp_macos", stopped))
+        Hold.release(move hold)
+        assert busy.starts_with("CANCELLED") && nz.mcp.stands("$tools/yt-dlp_macos/old")
+        unpack("$tools/new.zip", "sum", "$tools/yt-dlp_macos", std.sync.Atomic.new(false))?
+        assert nz.agent.executable("$tools/yt-dlp_macos/yt-dlp_macos") && !nz.mcp.stands("$tools/yt-dlp_macos/old")
+        assert std.sys.Fs.list(tools)?.len() == 2
+    } }
+}

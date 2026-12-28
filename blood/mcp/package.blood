@@ -13,6 +13,7 @@ Package {
         Dep { name: "nz.ff", allow_ffi: true },
         Dep { name: "nz.foreign", allow_ffi: true },
         Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.interchange" },
         Dep { name: "nz.graphics", allow_ffi: true },
         Dep { name: "nz.model", caps: [] },
         Dep { name: "nz.serde", caps: [] },
@@ -23,6 +24,12 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["nz_mcp_*"]
-        common: Link { c_sources: ["native/embedded.c"], c_flags: ["-std=c23"] }
+        common: Link {
+            c_sources: ["native/embedded.c", "native/library.c", "native/script.c"],
+            c_flags: ["-std=c23"],
+            include_dirs: ["vendor/include"],
+            lib_dirs: ["vendor/lib"],
+            libs: ["nzquickjs"],
+        }
     }
 }

@@ -17,6 +17,8 @@ struct Held {
     planned: Vec<nz.mcp.PlannedEdit> = []
     /// Why this agent cannot have a speech model: the user said not now, stopped the download or it failed.
     model_refused: Option<str> = .None
+    /// What calls that bring media into the open run prepared.
+    prepared: Vec<Prepared> = []
 }
 
 /// `share` gives another handle, as for a thread; each is released.

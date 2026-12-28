@@ -1,0 +1,320 @@
+/// Prepares a plugin's run on the open project and applies what it asked for.
+namespace nz.mcp.plugins
+
+/// A plugin with its checked inputs and the `ctx` its `run` gets, read from the project as it is.
+struct Prepared {
+    manifest: Manifest
+    script: str
+    ctx: nz.serde.Value
+    /// The project with its media's full paths, for what `needs` finds in the sound.
+    media: nz.model.Project
+    folder: str
+    /// The project's folder, which its media's paths start from.
+    dir: str
+    /// The plugin's files the project does not have yet, after `stock`.
+    files: Vec<nz.model.Asset>
+    /// Their copies, by asset id, until the edits place them.
+    staged: nz.serde.Sorted<nz.mcp.plugin_files.Staged>
+    /// What `nuzky.fs`, `nuzky.fetch` and `nuzky.exec` do in this run.
+    reach: nz.mcp.plugin_system.Reach
+}
+
+/// Who runs the plugin, which decides what a plugin with full access may do.
+enum Caller {
+    /// A preview, or an agent's dry run: it changes nothing and reaches nothing.
+    Preview
+    /// An agent, which may not run a plugin with full access, so no agent gets the user's files, network or programs.
+    Agent
+    /// The user pressed its button, or turned on its automatic runs; `file` is what its button asked for.
+    App { file: Option<str> }
+}
+
+/// Checks and copies the plugin's files and puts them into `ctx`. Inside the job, as decoding a picture takes a while and Stop
+/// ends it.
+priv fn Prepared.stock(mut p: Prepared, cancel: std.sync.Atomic<bool>) needs { nz.mcp.plugin_files.Stocking } fails { nz.model.Error } {
+    let shown = nz.serde.Sorted.new<nz.serde.Value>()
+    let names = p.manifest.files.clone()
+    for name in names {
+        let (asset, staged) = nz.mcp.plugin_files.stock(nz.mcp.join(p.folder, name), name, true, { => cancel.load(.Relaxed) }) catch { e =>
+            fail nz.mcp.failed(if cancel.load(.Relaxed) { "CANCELLED: job cancelled" } else { "PLUGIN_BROKEN: $name: ${e.full()}" })
+        }
+        if p.media.assets.find_index({ a => a.path == asset.path }) is .Some(at) {
+            asset = p.media.assets[at].clone()
+            if staged is .Some(copy) { copy.discard() }
+        } else {
+            if staged is .Some(copy) { p.staged.insert(asset.id.clone(), copy.clone()) }
+            p.files.push(asset.clone())
+        }
+        shown.insert(name.clone(), nz.mcp.json.object([
+            ("assetId", nz.mcp.json.text(asset.id)), ("kind", nz.mcp.json.of(asset.kind)), ("width", nz.mcp.json.count(asset.width.to_u64())),
+            ("height", nz.mcp.json.count(asset.height.to_u64())), ("durationUs", nz.mcp.json.int(asset.duration_us)),
+        ]))
+    }
+    nz.mcp.json.set(mut p.ctx, "files", nz.serde.Value.Object(shown))
+}
+
+/// Adds what `needs` finds in the sound to `ctx`.
+priv fn Prepared.gather(mut p: Prepared, cache: str, prepare: bool, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) needs { nz.mcp.plugin_data.Hearing } fails { nz.model.Error } {
+    let found = nz.mcp.plugin_data.gather(p.media, cache, p.manifest.needs, prepare, cancel, progress)?
+    for one in found { nz.mcp.json.set(mut p.ctx, one.0, one.1.clone()) }
+}
+
+/// Deletes the copies of files no edit placed.
+priv fn Prepared.discard(p: Prepared) needs { std.sys.Fs } { for copy in p.staged.values { copy.discard() } }
+
+/// What a run is asked with.
+struct Asked {
+    id: str
+    inputs: nz.serde.Sorted<nz.serde.Value>
+    action: Option<str>
+    selection: Option<Vec<str>>
+    playhead_us: Option<i64>
+}
+
+fn prepare(host: nz.session.host.Host, state: nz.session.SessionState, asked: Asked, caller: Caller) -> Prepared needs { nz.mcp.Host } fails { nz.model.Error } {
+    let folder = nz.mcp.join(dir()?, asked.id)
+    if !nz.engine.plugin_effects.is_id(asked.id) || !nz.mcp.is_file(nz.mcp.join(folder, "plugin.json")) {
+        fail nz.mcp.failed("PLUGIN_NOT_FOUND: no plugin ${nz.unicode.quoted(asked.id)}; list_plugins shows the installed ones")
+    }
+    let Opened { manifest, script, key } = open(folder)?
+    let .Some(script) = script else { fail nz.mcp.failed("PLUGIN_NO_SCRIPT: ${manifest.name} only adds effects; put one on a clip with setEffects") }
+    let pressed = action(manifest, asked.action)?
+    let (reach, file) = access_of(asked.id, manifest, key, caller)?
+    if pressed.ask.is_some() && file is .None && reach == .Live {
+        fail nz.mcp.failed("PLUGIN_NEEDS_FILE: ${manifest.name} asks where to work when its button is pressed, so it runs only from its button")
+    }
+    if pressed.ask is .None && file.is_some() { fail nz.mcp.failed("INVALID_INPUT: this action of ${manifest.name} asks for no file") }
+    if file is .Some(path) && !nz.mcp.plugin_files.local(path) { fail nz.mcp.failed("INVALID_INPUT: the file must be an absolute path") }
+    let all = nz.mcp.params.State { range: .None, clip_ids: .None }
+    let selection: Vec<str> = if asked.selection is .Some(chosen) { chosen.clone() } else { state.selection.clone() }
+    let ctx = nz.mcp.json.object([
+        ("api", nz.mcp.json.count(API)),
+        ("project", nz.mcp.tools.get_state.state_value(state, all)?),
+        ("inputs", inputs(manifest, asked.inputs)?),
+        ("action", nz.mcp.json.text(pressed.id)),
+        ("selection", nz.mcp.json.texts(selection)),
+        ("playheadUs", nz.mcp.json.int(asked.playhead_us ?? state.playhead_us)),
+        ("files", nz.serde.Value.new_object()),
+        ("preview", nz.mcp.json.flag(reach != .Live)),
+    ])
+    let path = host.session.path()
+    let dir = nz.mcp.parent(path) ?? ""
+    let media = with_full_paths(state.project, dir)
+    if reach != .None {
+        nz.mcp.json.set(mut ctx, "paths", nz.mcp.plugin_system.paths(path, folder, media))
+        nz.mcp.json.set(mut ctx, "file", nz.mcp.json.or_null(file))
+    }
+    if manifest.needs.contains(.Words) { add_words(mut ctx, manifest, state.project, media, host.transcripts)? }
+    Prepared { manifest, script, ctx, media, folder, dir, files: [], staged: nz.serde.Sorted.new<nz.mcp.plugin_files.Staged>(), reach }
+}
+
+/// What the script reaches for this caller, and the file its button asked for.
+priv fn access_of(id: str, manifest: Manifest, key: Option<str>, caller: Caller) -> (nz.mcp.plugin_system.Reach, Option<str>) needs { nz.mcp.plugin_system.Store } fails { nz.model.Error } {
+    let file: Option<str> = if caller is .App { file } { file.clone() } else { .None }
+    let .Some(version) = key else { return (.None, file) }
+    match caller {
+        .Preview => (.Preview, .None)
+        .Agent => fail nz.mcp.failed("PLUGIN_FULL_ACCESS: ${manifest.name} has full access to the user's computer, so only the user runs it, from the Plugins panel; ask them to press its button")
+        .App { .. } => {
+            if !nz.mcp.plugin_system.allowed(id, version) {
+                fail nz.mcp.failed("PLUGIN_NOT_ALLOWED: ${manifest.name} has full access to your computer. Open it in Plugins and allow it first.")
+            }
+            (.Live, file)
+        }
+    }
+}
+
+/// The project with the paths of its media from the folder it lies in.
+fn with_full_paths(project: nz.model.Project, dir: str) -> nz.model.Project {
+    let whole = project.clone()
+    for asset in mut whole.assets { asset.path = nz.mcp.join(dir, asset.path) }
+    whole
+}
+
+/// Adds the words said to `ctx`.
+priv fn add_words(mut ctx: nz.serde.Value, manifest: Manifest, project: nz.model.Project, media: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore)
+    needs { std.sys.Fs } fails { nz.model.Error } {
+    let derived = nz.mcp.transcript.derive(media, transcripts)
+    if !derived.untranscribed.is_empty() { fail nz.mcp.failed("TRANSCRIPT_MISSING: ${manifest.name} needs the words; transcribe the video first") }
+    nz.mcp.json.set(mut ctx, "words", nz.serde.Value.List(nz.mcp.transcript.plugin_words(derived.words)))
+    nz.mcp.json.set(mut ctx, "transcriptKey", nz.mcp.json.text(nz.mcp.transcript.word_key(project, derived.words)))
+}
+
+/// The answer of a dry run, without the project after the edits.
+priv fn dry(checked: Checked, files: Vec<nz.model.Asset>) -> nz.serde.Value {
+    let output = checked.output
+    nz.mcp.json.object([
+        ("dry_run", nz.mcp.json.flag(true)),
+        ("valid", nz.mcp.json.flag(checked.after is .Ok(_))),
+        ("error", if checked.after is .Err(why) { nz.mcp.json.text(why) } else { nz.serde.Value.Null }),
+        ("edits", nz.mcp.json.of(output.edits)),
+        ("adds", nz.mcp.json.texts([file.name.clone() for file in named_files(output.edits, files)])),
+        ("tools", nz.mcp.json.texts([call.tool.clone() for call in output.tools])),
+        ("message", nz.mcp.json.or_null(output.message)),
+        ("logs", nz.mcp.json.texts(output.logs)),
+        ("items", nz.mcp.json.of(output.items)),
+    ])
+}
+
+priv fn apply(session: nz.session.ProjectSession, run_id: str, expect: nz.session.Expect, checked: Checked, prepared: Prepared, cancel: std.sync.Atomic<bool>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if checked.after is .Err(why) { fail nz.mcp.failed(why) }
+    if cancel.load(.Relaxed) { fail nz.mcp.failed("CANCELLED: job cancelled") }
+    let output = checked.output
+    if output.edits.any({ edit => edit is .AddAssets { .. } | .ReplaceSpeech { .. } | .UseTemplate { .. } }) {
+        fail nz.mcp.failed("PLUGIN_FORBIDDEN_EDIT: a plugin cannot add files to the project")
+    }
+    let count = output.edits.len() + output.planned.len()
+    let own = named_files(output.edits, prepared.files)
+    for asset in own { if prepared.staged.get(asset.id) is .Some(copy) { copy.keep()? } }
+    let names: Vec<str> = [asset.name.clone() for asset in own]
+    let changed = false
+    if count > 0 {
+        let before = session.state()?.project
+        let edits: Vec<nz.model.edit.EditCmd> = []
+        if !own.is_empty() { edits.push(.AddAssets { assets: own }) }
+        for edit in output.edits { edits.push(edit.clone()) }
+        for edit in output.planned { edits.push(edit.clone()) }
+        let _ = session.apply_edits(run_id, nz.model.edit.Ids.new_id(), edits, expect)?
+        changed = session.state()?.project != before
+    }
+    nz.mcp.json.object([
+        ("applied", nz.mcp.json.count(count)),
+        ("changed", nz.mcp.json.flag(changed)),
+        ("added", nz.mcp.json.texts(names)),
+        ("tools", nz.mcp.json.texts([call.tool.clone() for call in output.tools])),
+        ("message", nz.mcp.json.or_null(output.message)),
+        ("logs", nz.mcp.json.texts(output.logs)),
+    ])
+}
+
+@derive(Copy, Eq, Show)
+enum Mode {
+    DryRun
+    /// Into an agent's run, which it ends itself.
+    Apply
+    /// Into the run the app opened for it, kept on success and discarded otherwise.
+    App
+}
+
+/// A plugin's job with all its thread needs. It holds the session but not the host, whose end waits for the job.
+priv struct Job {
+    ticket: nz.session.jobs.Ticket
+    session: nz.session.ProjectSession
+    work: Work
+    memories: nz.mcp.Memories
+}
+
+priv struct Work {
+    prepared: Prepared
+    project: nz.model.Project
+    expect: nz.session.Expect
+    run_id: str
+    mode: Mode
+    cache: str
+    tools: nz.mcp.plugin_tools.Reach
+}
+
+/// Runs the plugin as a job of `run`, so stopping that run stops the script.
+fn start(host: nz.session.host.Host, owner: str, run: Option<str>, mode: Mode, move prepared: Prepared, state: nz.session.SessionState) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let tools = nz.mcp.plugin_tools.Reach {
+        transcripts: host.transcripts.directory().to_owned(),
+        cache: host.cache_dir.clone(),
+        dir: prepared.dir.clone(),
+        tracks: [track.id.clone() for track in state.project.tracks],
+        declared: prepared.manifest.tools.clone(),
+    }
+    let work = Work {
+        prepared, project: state.project.clone(), expect: state.unchanged(), run_id: run.clone() ?? "", mode, cache: host.cache_dir.clone(), tools,
+    }
+    let (ticket, shown) = host.reserve(owner, run, "plugin", state.stamp)?
+    let job = Job { ticket: move ticket, session: host.session.share(), work, memories: nz.mcp.Memories.take() }
+    match move std.sys.Thread.spawn(move job, .{ name: .Some("plugin") }, { move job => work_on(move job) }) {
+        .Ok(thread) => host.jobs.adopt(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Job { ticket, session, memories, .. } = move arg
+            ticket.finish(.Err(nz.mcp.io(error).context("JOB_FAILED: starting thread")))
+            nz.session.ProjectSession.release(move session)
+            nz.mcp.Memories.release(move memories)
+        }
+    }
+    shown
+}
+
+priv fn work_on(move job: Job) needs { nz.mcp.Around } {
+    let Job { ticket, session, work, memories } = move job
+    let nz.mcp.Memories { session: kept, agent, engine, graphics, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move kept), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        let cancel = ticket.cancel()
+        let progress = ticket.progress()
+        let result = try {
+            ticket.begin()?
+            cancel.with({ flag => try worked(session, work, flag, progress) })?
+        }
+        progress.release()
+        std.sync.Shared.release_atomic(move cancel)
+        ticket.finish(result)
+        nz.session.ProjectSession.release(move session)
+    }
+}
+
+priv fn worked(session: nz.session.ProjectSession, work: Work, cancel: std.sync.Atomic<bool>, progress: nz.session.jobs.Progress) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let prepared = work.prepared.clone()
+    let checked = try {
+        prepared.stock(cancel)?
+        prepared.gather(work.cache, true, cancel, { done => progress.set("listening", .Some(done)) })?
+        isolated(prepared, work.project, cancel, { phase, done => progress.set(phase, .Some(done)) }, .Some(work.tools.clone()))?
+    }
+    let result = try {
+        if work.mode == .DryRun { dry(checked?, prepared.files) } else { apply(session, work.run_id, work.expect, checked?, prepared, cancel)? }
+    }
+    prepared.discard()
+    if work.mode == .App {
+        if result is .Ok(_) { let _ = session.end_run(work.run_id, .Keep)? } else {
+            discard_run(session, work.run_id)
+        }
+    }
+    result?
+}
+
+/// Ends the run without its edits, unless Stop has ended it already.
+priv fn discard_run(session: nz.session.ProjectSession, run_id: str) needs { nz.session.Editing } {
+    if (try session.end_run(run_id, .Discard)) is .Err(why) { std.Log.info("The run of a plugin was over: ${why.full()}") }
+}
+
+/// Runs the plugin from the app's UI in a run of its own labelled after it, so the AI lock and Stop apply and its edits are one
+/// undo step. `asked.action` is the button pressed, the primary one when none, and `file` what its `ask` got from the user.
+/// Answers the job, whose `run_id` is that run.
+pub fn run_in_app(host: nz.session.host.Host, asked: Asked, file: Option<str>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let prepared = prepare(host, state, asked, .App { file: file.clone() })?
+    let run = host.session.begin_run("Plugin: ${prepared.manifest.name}")?
+    let started = try start(host, "app", .Some(run.run_id.clone()), .App, prepared, state)
+    if started is .Err(_) { discard_run(host.session, run.run_id) }
+    started?
+}
+
+/// What the plugin's primary action would do with these inputs, without touching the project: its edits, message, log and rows,
+/// the tools it would run after them, and the project after its own edits when they apply. Setting `cancel` stops it. The tools
+/// are checked but run only when the plugin does, so a preview costs the same however long the transcript is.
+pub fn dry_run_in_app(host: nz.session.host.Host, asked: Asked, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let prepared = prepare(host, state, asked, .Preview)?
+    let checked = try {
+        prepared.stock(cancel)?
+        prepared.gather(host.cache_dir, false, cancel, { _ => })?
+        isolated(prepared, state.project, cancel, { _, _ => }, .None)?
+    }
+    prepared.discard()
+    let shown = checked?
+    if shown.after is .Ok(_) && (try nz.mcp.plugin_tools.check(prepared.manifest.tools, shown.output.tools)) is .Err(why) { shown.after = .Err(why.full()) }
+    let answer = dry(shown, prepared.files)
+    nz.mcp.json.set(mut answer, "project", if shown.after is .Ok(project) { nz.mcp.json.of(project) } else { nz.serde.Value.Null })
+    answer
+}

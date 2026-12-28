@@ -101,6 +101,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | whisper.cpp with ggml, static | `nz.analysis` | 1.8.3 with the patch of `nuzkyapp/whisper-rs` | MIT |
 | ONNX Runtime, opened at run time | `nz.vision` | 1.28.0, Microsoft's build | MIT |
 | eSpeak NG, static, `-lespeak-ng -lucd`; its English data is built into the program | `nz.vision` | 1.53.0-dev at `ee9fa7cc`, without sound output | GPL-3.0-or-later |
+| QuickJS-ng, static, `-lnzquickjs` | `nz.mcp` | 0.18.0, the sources in `rquickjs-sys` 0.15.0 that the Rust app builds | MIT |
 
 All of them may be combined in a program under GPL-3.0-or-later. The folder of each library in the cache holds its notices in `licenses`.
 
@@ -118,6 +119,8 @@ The interface is drawn by Blood's `ui`, without a web view. The program is a sma
 - A job runs in `nz.app.jobs.catching`, on a thread of its own. A trap there becomes `CRASHED: ...`, a line in the log and an event for Help improve Nuzky. What the job held under a lock is lost with it, as with a poisoned mutex in Rust: every later use of that lock traps too.
 - A trap on the thread of the window ends the app with 101. `nuzky_trapped` writes it into the log and into the file that marks the app as running, where the next start finds it.
 - The text of a trap on a thread is read after the runtime cleared it (`thread_ends` in `blood/app/native/traps.c`), which holds for the pinned toolchain only. After a new one run `nz.app_proof`: a job that ends in `CRASHED: unknown error` shows that it no longer does.
+
+Every program that runs plugins answers `plugin-sandbox` with `nz.mcp.plugins.sandbox_main()`: a plugin runs in the same program started again, so its memory, its time and a crash of the script engine stay out of the app.
 
 ## Known limits of Blood 0.0.25
 
