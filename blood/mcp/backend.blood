@@ -21,6 +21,8 @@ struct Held {
     refused: Vec<(nz.mcp.vision_models.Sort, str)> = []
     /// The jobs that find the person only in the frames a picture shows.
     glances: Vec<nz.mcp.mattes.Glance> = []
+    /// An export of this client is being written; the next one waits for it.
+    exporting: bool = false
     /// The run whose wide footage could not be made to fill a tall frame, so its next batches do not wait for it again.
     unfilled: Option<str> = .None
     /// The edits a job found that make wide footage fill the frame, for the call that waits for it.
@@ -355,7 +357,7 @@ priv fn Backend.timeline_of(
 }
 
 /// The timeline an answer about `project` is about, once there is more than one to mean.
-priv fn timeline_meant(project: nz.model.Project) -> Option<nz.serde.Value> {
+fn timeline_meant(project: nz.model.Project) -> Option<nz.serde.Value> {
     if !project.has_timelines() { return .None }
     let (id, name) = project.open_timeline()
     .Some(nz.mcp.json.object([("id", nz.mcp.json.text(id)), ("name", nz.mcp.json.text(name))]))

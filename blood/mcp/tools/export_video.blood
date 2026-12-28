@@ -155,5 +155,181 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.Export, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("export_video") }
+/// The share of an export job's progress the file takes; checking it takes the rest.
+priv const FILE_SHARE: f32 = 0.98
+
+/// What the job writes to `out` and learns from. `moment` is the creator's cut, none when this file is not it.
+struct Work {
+    project: nz.model.Project
+    out: str
+    options: nz.engine.export.ExportOptions
+    duration_us: i64
+    timeline: Option<nz.serde.Value>
+    moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error>
+}
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let done = written(at, w, cancel)?
+    learn(w.moment, at.transcripts.share())
+    let check = checked(at, w.project, done.measured, cancel)
+    let options = done.options
+    let bytes: Option<u64> = if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(w.out))) is .Ok(about) { .Some(about.len) } else { .None }
+    let answer = nz.mcp.json.object([
+        ("path", nz.mcp.json.text(w.out)), ("duration_us", nz.mcp.json.int(w.duration_us)), ("preset", nz.mcp.json.of(options.delivery)),
+        ("hdr", nz.mcp.json.flag(options.hdr)), ("audio_only", nz.mcp.json.flag(options.audio_only)),
+        ("loudness", if options.audio_only { nz.mcp.json.of(options.audio_loudness) } else { nz.serde.Value.Null }), ("check", check),
+        ("bytes", if bytes is .Some(n) { nz.mcp.json.count(n) } else { nz.serde.Value.Null }),
+    ])
+    if w.timeline is .Some(timeline) { nz.mcp.json.set(mut answer, "timeline", timeline.clone()) }
+    if !options.audio_only {
+        nz.mcp.json.set(mut answer, "codec", nz.mcp.json.of(options.video_codec()))
+        nz.mcp.json.set(mut answer, "encoder", nz.mcp.json.of(options.encoder))
+    }
+    if options.chapters is .Some(file) { nz.mcp.json.set(mut answer, "chapters_path", nz.mcp.json.text(file.0)) }
+    let warnings: Vec<str> = []
+    if done.note is .Some(note) { warnings.push(note.clone()) }
+    if !options.audio_only && nz.engine.plugin_effects.left_out(w.project, w.project, done.measured.drawn_without) is .Some(without) { warnings.push(without.clone()) }
+    if !warnings.is_empty() { nz.mcp.json.set(mut answer, "warning", nz.mcp.json.text(std.text.join(warnings, " "))) }
+    answer
+}
+
+/// Writes the file once no other export of this client runs; the next one need not wait for this one's check.
+priv fn written(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.engine.export.Exported needs { nz.mcp.Host } fails { nz.model.Error } {
+    at.progress.set("waiting_for_export", .None)
+    while !at.held.with_mutex({ mut held => !std.mem.replace(mut held.exporting, true) }) {
+        nz.session.jobs.check_cancel(cancel)?
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let done = try file(at, w, cancel)
+    at.held.with_mutex({ mut held => { held.exporting = false } })
+    done?
+}
+
+priv fn file(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.engine.export.Exported needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.session.jobs.check_cancel(cancel)?
+    if !w.options.audio_only {
+        let shown = nz.engine.export.waited_for(w.project, w.options) catch { why => fail why.to_model() }
+        nz.mcp.vision_models.prepare_mattes(at, shown, cancel)?
+    }
+    if !nz.engine.stems.missing(at.cache, w.project).is_empty() { nz.mcp.vision_models.ensure(at, nz.vision.models.separation(), .Separation)? }
+    nz.engine.export.export_again(w.project, at.cache, w.out, w.options.clone(), cancel, { p =>
+        let phase = match p.phase { .Loudness => "measuring_loudness", .Rendering => "exporting", .RenderingAgain => "exporting_again" }
+        at.progress.set(phase, .Some(p.fraction * FILE_SHARE))
+    }) catch { why => fail why.to_model() }
+}
+
+/// What the check found in a published export, or why it did not finish. The video is finished either way, so neither a failure nor a
+/// stop turns the job into a failed or cancelled one.
+priv fn checked(at: nz.mcp.works.At, project: nz.model.Project, measured: nz.engine.check.Measured, cancel: std.sync.Atomic<bool>) -> nz.serde.Value
+    needs { nz.mcp.Host } {
+    at.progress.set("checking_export", .Some(FILE_SHARE))
+    let reviewed = try nz.engine.check.review(project, measured, { => cancel.load(.Relaxed) }, { part =>
+        at.progress.set("checking_export", .Some(FILE_SHARE + (1.0 - FILE_SHARE) * part))
+    })
+    let failed = match reviewed { .Ok(review) => return nz.mcp.json.of(review), .Err(why) => why.full() }
+    let why = if cancel.load(.Relaxed) { "the check was stopped" } else { "the check failed: $failed" }
+    std.Log.warn("Export check skipped: $why")
+    nz.mcp.json.object([("skipped", nz.mcp.json.text(why))])
+}
+
+priv struct Lesson { moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error>, transcripts: nz.session.transcripts.TranscriptStore }
+
+/// Works out and keeps what the creator's cut teaches on a thread of its own, so no export waits for it.
+priv fn learn(moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error>, move transcripts: nz.session.transcripts.TranscriptStore) needs { nz.mcp.Host } {
+    match move std.sys.Thread.spawn(Lesson { moment: moment.clone(), transcripts: move transcripts }, .{ name: .Some("style-learn") }, { move l => learned(move l) }) {
+        .Ok(thread) => nz.engine.leave(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            learned(move arg)
+        }
+    }
+}
+
+priv fn learned(move lesson: Lesson) needs { nz.mcp.style.Rereading, nz.mcp.style.Keeping } {
+    let Lesson { moment, transcripts } = move lesson
+    let kept = try {
+        if moment? is .Some(taught) && taught.lesson(transcripts)? is .Some(evidence) { nz.mcp.style.Store.usual().keep_evidence(evidence)? }
+    }
+    if kept is .Err(why) { std.Log.error("Learning the style from this export failed: ${why.full()}") }
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+}
+
+/// The options that go together.
+priv fn check_choice(args: nz.mcp.params.Export) needs { nz.ff.Ff } fails { nz.model.Error } {
+    let sound = nz.engine.export.AudioFormat.of(args.path)
+    if args.audio_only {
+        if args.preset.is_some() || args.resolution.is_some() || args.fps.is_some() || args.quality.is_some() || args.hdr || args.codec.is_some()
+            || args.encoder.is_some() || args.bitrate_mbps.is_some() || args.chapters {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: audio_only takes no preset, resolution, fps, quality, hdr, codec, encoder, bitrate_mbps or chapters")
+        }
+        let .Some(format) = sound else { fail nz.mcp.failed("INVALID_ARGUMENTS: audio_only writes .wav, .flac, .m4a or .mp3; end path with one") }
+        format.check() catch { why => fail why.to_model() }
+    } else {
+        if args.preset.is_none() && (args.resolution.is_none() || args.fps.is_none()) { fail nz.mcp.failed("INVALID_ARGUMENTS: give resolution and fps, or a preset") }
+        if sound.is_some() { fail nz.mcp.failed("INVALID_ARGUMENTS: a .wav, .flac, .m4a or .mp3 file holds the sound alone; add audio_only: true") }
+        if args.loudness.is_some() { fail nz.mcp.failed("INVALID_ARGUMENTS: loudness goes with audio_only; a video takes a preset") }
+    }
+    let (side, fps) = (args.resolution ?? 2, args.fps ?? 1)
+    if side < 2 || side > 7680 || fps < 1 || fps > 240 { fail nz.mcp.failed("Invalid export resolution or fps") }
+    if args.bitrate_mbps is .Some(mbps) {
+        let bits = std.f64.round(mbps * 1e6)
+        if !(bits >= nz.engine.export.MIN_BITRATE.to_f64() && bits <= nz.engine.export.MAX_BITRATE.to_f64()) { fail nz.mcp.failed("INVALID_ARGUMENTS: bitrate_mbps goes from 0.1 to 500") }
+    }
+    if args.range_us.is_some() && (!args.leave_out_us.is_empty() || args.chapters) { fail nz.mcp.failed("INVALID_ARGUMENTS: range_us takes no leave_out_us or chapters") }
+}
+
+/// The project without the ranges this file leaves out.
+priv fn without(move project: nz.model.Project, ranges: Vec<nz.mcp.params.Pair<i64>>) -> nz.model.Project needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    if ranges.is_empty() { return project }
+    let duration = project.duration_us()
+    if !ranges.all({ r => 0 <= r.a && r.a < r.b && r.b <= duration }) {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: each leave_out_us range is [start_us, end_us) inside the timeline, 0 to $duration")
+    }
+    let cut = nz.model.edit.EditCmd.RippleDeleteRanges { ranges: ranges.map({ r => nz.model.edit.TimeRange { start_us: r.a, end_us: r.b } }), keep_track_ids: .None }
+    let _ = project.apply(cut) catch { why => fail nz.mcp.failed("INVALID_ARGUMENTS: ${why.full()}") }
+    if project.duration_us() <= 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: leave_out_us leaves nothing to export") }
+    project
+}
+
+/// The chapters file beside `out`: its path and text.
+priv fn chapters_beside(b: nz.mcp.Backend, project: nz.model.Project, out: str) -> (str, str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let list = nz.mcp.chapters.list(project, nz.mcp.transcript.derive(project, b.host.transcripts))
+    if list.chapters.is_empty() { fail nz.mcp.failed("NO_CHAPTERS: propose_chapters first") }
+    let .Some(text) = nz.model.chapters.file_text(list) else { fail nz.mcp.failed("CHAPTERS_INVALID: ${list.problem.clone() ?? ""}") }
+    let path = nz.model.chapters.file_path(out)
+    if nz.mcp.stands(path) { fail nz.mcp.failed("OUTPUT_EXISTS: $path already exists; choose a new export path") }
+    (path, text)
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Export, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if state.read_only { fail nz.mcp.failed("READ_ONLY: --allow-write is required to write an export") }
+    check_choice(args)?
+    let asked = b.export_path(args.path)
+    if nz.mcp.exists(asked) { fail nz.mcp.failed("OUTPUT_EXISTS: choose a new export path") }
+    let out = nz.mcp.export_file(asked)?
+    if out == b.project_path || out.starts_with("${b.project_path}.") { fail nz.mcp.failed("Export cannot overwrite the project or its sidecars") }
+    let project = without(b.media_project(state.project), args.leave_out_us)?
+    let options = nz.engine.export.ExportOptions {
+        resolution: args.resolution, fps: args.fps, crf: (args.quality ?? .Recommended).crf(), delivery: args.preset, hdr: args.hdr, codec: args.codec ?? .H264,
+        encoder: args.encoder ?? .Auto, bitrate: if args.bitrate_mbps is .Some(mbps) { .Some(std.f64.round(mbps * 1e6).to_u32()) } else { .None },
+        chapters: if args.chapters { .Some(chapters_beside(b, project, out)?) } else { .None }, audio_only: args.audio_only,
+        audio_loudness: args.loudness ?? .Project,
+        range: if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None },
+    }
+    nz.engine.export.check_options(project, options) catch { why =>
+        fail nz.mcp.failed(if why.message.starts_with("HDR_UNAVAILABLE") || why.message.starts_with("FORMAT_UNAVAILABLE") { why.message } else { "INVALID_ARGUMENTS: ${why.message}" })
+    }
+    nz.engine.export.check_extension(out, options) catch { why => fail nz.mcp.failed("INVALID_ARGUMENTS: ${why.message}") }
+    let span = nz.engine.export.span(project, options) catch { why => fail why.to_model() }
+    nz.mcp.media.check_media(project)?
+    if !nz.engine.stems.missing(b.host.cache_dir, project).is_empty() { nz.engine.stems.available() catch { why => fail why.to_model() } }
+    // What the creator's cut teaches, checked against the project as exported. This state may hide another client's open run, so the
+    // session is asked too.
+    let run_open = state.open_run is .Some(_) || b.host.session.state()?.open_run is .Some(_)
+    // A file that leaves part of the timeline out is not the creator's cut, and the AI's runs are known only of the open timeline.
+    let whole = state.project.open_timeline().0 == b.host.session.timeline().0 && args.leave_out_us.is_empty() && args.range_us is .None
+    let moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error> = if whole { try nz.mcp.style.moment(b.host.session, state.project.clone(), run_open, false) } else { .Ok(.None) }
+    let work = Work { project, out, options, duration_us: span.1 - span.0, timeline: nz.mcp.timeline_meant(state.project), moment }
+    b.start_work(state, "export", .Export(work))?
+}
