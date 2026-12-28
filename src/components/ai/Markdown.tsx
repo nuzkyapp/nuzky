@@ -85,7 +85,7 @@ export function inlineMarkdown(text: string): ReactNode[] {
     const file = localFile(part.dest);
     if (!file) return <Fragment key={i}>{inlineMarkdown(part.text)} ({linkAddress(part.dest)})</Fragment>;
     return (
-      <button key={i} type="button" title={file} onClick={() => showFile(file)} className="text-left text-accent *:text-inherit hover:underline">
+      <button key={i} type="button" title={file} onClick={() => showFile(file)} className="max-w-full text-left text-accent *:text-inherit hover:underline">
         {inlineMarkdown(part.text)}
       </button>
     );

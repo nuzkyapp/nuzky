@@ -50,6 +50,7 @@ import {
   choose,
   chooseAgent,
   clipName,
+  contextParts,
   seesPictures,
   jobText,
   loadAgents,
@@ -506,7 +507,7 @@ export function Steps({ steps, collapsed }: { steps: Step[]; collapsed: boolean 
 function Options({ item, past }: { item: Extract<ChatItem, { kind: "options" }>; past: boolean }) {
   const busy = useAgent((s) => s.status !== "idle");
   return (
-    <div className="flex flex-col gap-1.5" role="group" aria-label={item.question ?? "Options"}>
+    <div className="flex flex-col gap-1.5 [overflow-wrap:anywhere]" role="group" aria-label={item.question ?? "Options"}>
       {item.question && <p className="mb-2 leading-[20px] text-fg/[.94]">{item.question}</p>}
       {item.options.map((o) => {
         const chosen = item.chosen === o.label;
@@ -561,7 +562,7 @@ export function ChangeRow({ change, undone, past }: { change: RunChange; undone:
         title={go ? "Show it on the timeline" : undefined}
         className={`flex w-full items-start gap-2 rounded-md py-0.5 pr-1.5 pl-[29px] text-left text-[12px] leading-[15px] enabled:hover:bg-white/[.06] disabled:cursor-default ${undone ? "text-fg/45" : "text-secondary"}`}
       >
-        <span className="flex-1">
+        <span className="min-w-0 flex-1 break-words">
           {minus(change.text).split(/([\u2212-]?\d[\d.,]* (?:ms|s|dB)\b)/).map((part, i) => (i % 2 ? <span key={i} className="whitespace-nowrap">{part}</span> : part))}
         </span>
         {/* A time says where a change is; one at the very start says nothing the list does not. */}
@@ -729,7 +730,7 @@ function ErrorNotice({ code, message, retryText, retryAttachments, retryTask, la
       <span className="pt-px">{icon}</span>
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="text-[13px] font-semibold text-fg">{title}</span>
-        <span className="flex flex-col items-start break-words">
+        <span className="flex flex-col items-start [overflow-wrap:anywhere]">
           <span>{body}</span>
         </span>
         {buttons && (
@@ -922,6 +923,22 @@ function CopyButton({ text, label, shown = false, className = "" }: { text: stri
   );
 }
 
+function SentContext({ context }: { context: string }) {
+  const { lead, name, time, team } = contextParts(context);
+  return (
+    <div className="tabular flex max-w-full flex-wrap justify-end text-[11px] font-medium whitespace-pre text-tertiary">
+      {lead && <span>{lead}</span>}
+      <span className="flex max-w-full min-w-0">
+        <span className="min-w-0 truncate" title={name}>
+          {name}
+        </span>
+        {time && <span className="shrink-0">{time}</span>}
+      </span>
+      {team && <span>{team}</span>}
+    </div>
+  );
+}
+
 function UserMessage({ text, context, attachments }: { text: string; context: string | null; attachments?: Attachment[] }) {
   return (
     <div className="group flex max-w-[88%] flex-col items-end gap-[5px] self-end">
@@ -932,7 +949,7 @@ function UserMessage({ text, context, attachments }: { text: string; context: st
           <div className="min-w-0 select-text whitespace-pre-wrap break-words rounded-[14px] rounded-br-[4px] bg-raised px-3 py-[9px] leading-[20px] text-fg">{text}</div>
         </div>
       )}
-      {context && <div className="tabular text-[11px] font-medium whitespace-pre text-tertiary">{context}</div>}
+      {context && <SentContext context={context} />}
     </div>
   );
 }
