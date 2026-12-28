@@ -556,6 +556,7 @@ export function Home() {
                             <ProjectCard
                               key={p.path}
                               p={p}
+                              collection={filter === "all" ? collectionOf(p.collection)?.name : undefined}
                               focusable={p.path === tabStop}
                               selected={selection.includes(p.path)}
                               menuOpen={menu?.target === p.path}
@@ -642,7 +643,7 @@ function DraftsPage() {
  * What the search through speech could not cover: nothing transcribed yet, or which projects were
  * searched by name only. `inScope` limits the projects named to those shown.
  */
-export function SpeechNote({ query, said, hits, projects, inScope }: { query: string; said: SaidState; hits: number; projects: LibraryProject[]; inScope: (p: LibraryProject) => boolean }) {
+export function SpeechNote({ query, said, hits, projects, inScope, collection }: { query: string; said: SaidState; hits: number; projects: LibraryProject[]; inScope: (p: LibraryProject) => boolean; collection?: string }) {
   const result = said.result && said.query === query ? said.result : null;
   if (!result || said.searching) return null;
   const untranscribed = result.untranscribed.map((path) => projects.find((p) => p.path === path)).filter((p): p is LibraryProject => !!p && inScope(p));
@@ -652,10 +653,10 @@ export function SpeechNote({ query, said, hits, projects, inScope }: { query: st
       {text}
     </p>
   );
-  if (result.transcribed === 0) return note("None of your projects is transcribed yet, so only names were searched. Transcribe a project in its Transcript tab.");
+  if (result.transcribed === 0 && !collection) return note("None of your projects is transcribed yet, so only names were searched. Transcribe a project in its Transcript tab.");
   return (
     <>
-      {hits === 0 && <p className="py-1 text-[13px] text-muted">Nobody says “{query.trim()}” in your transcribed videos.</p>}
+      {hits === 0 && <p className="py-1 text-[13px] text-muted">Nobody says “{query.trim()}” in {collection ? `the transcribed videos of ${collection}` : "your transcribed videos"}.</p>}
       {untranscribed.length > 0 &&
         note(
           untranscribed.length <= 2
@@ -671,6 +672,7 @@ type SaidState = { query: string; result: Said | null; searching: boolean };
 /** Quotes of where the words were said, each opening its project at that moment. */
 function SaidResults({ query, said, hits, projects, first }: { query: string; said: SaidState; hits: Said["hits"]; projects: LibraryProject[]; /** No project names above it. */ first: boolean }) {
   const filter = useLibrary((s) => s.filter);
+  const collection = useLibrary((s) => s.collections.find((c) => c.id === s.filter)?.name);
   if (fold(query).replace(/\s+/g, "").length < 2) return null;
   return (
     <section aria-label="Said in your videos" className={first ? "pt-1" : "mt-8"}>
@@ -704,7 +706,7 @@ function SaidResults({ query, said, hits, projects, first }: { query: string; sa
           );
         })}
       </div>
-      <SpeechNote query={query} said={said} hits={hits.length} projects={projects} inScope={(p) => filter === "all" || p.collection === filter} />
+      <SpeechNote query={query} said={said} hits={hits.length} projects={projects} inScope={(p) => filter === "all" || p.collection === filter} collection={collection} />
     </section>
   );
 }

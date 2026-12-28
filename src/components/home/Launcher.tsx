@@ -155,7 +155,11 @@ export function Launcher() {
   const selection = useEditor((s) => s.selection);
   const agent = useAgent((s) => s.agent);
   const [query, setQuery] = useState(() => usePalette.getState().initial);
-  const said = useSaidSearch(query);
+  const searching = query.trim().length > 0;
+  const [everywhere, setEverywhere] = useState(false);
+  const shownCollection = useLibrary((s) => (s.page === "projects" ? s.collections.find((c) => c.id === s.filter) : undefined));
+  const scope = home && searching && !everywhere ? shownCollection : undefined;
+  const said = useSaidSearch(query, scope?.id ?? null);
   const [active, setActive] = useState(0);
   const [nudged, setNudged] = useState<string | null>(null);
   useEffect(() => {
@@ -187,17 +191,19 @@ export function Launcher() {
 
   const close = () => (pending ? void resolveSwitch("cancel") : useEditor.setState({ launcherOpen: false }));
   const collectionName = (p: LibraryProject) => collections.find((c) => c.id === p.collection)?.name;
-  const searching = query.trim().length > 0;
   const currentProject = projects?.find((p) => p.path === snap?.path);
   const recent = useMemo(() => (projects ?? []).filter((p) => p.path !== snap?.path).slice(0, RECENT), [projects, snap?.path]);
-  const found = useMemo(() => (searching ? (projects ?? []).filter((p) => matches(p, query, collections)).slice(0, FOUND) : []), [projects, query, collections, searching]);
+  const matching = useMemo(() => (searching ? (projects ?? []).filter((p) => matches(p, query, collections)) : []), [projects, query, collections, searching]);
+  const inScope = (p: LibraryProject) => !scope || p.collection === scope.id;
+  const foundAll = matching.filter(inScope);
+  const found = foundAll.slice(0, FOUND);
   const hits = said.result && said.query === query ? said.result.hits.slice(0, SAID) : [];
 
   const projectOption = (p: LibraryProject, end?: ReactNode): Option => ({
     id: `p:${p.path}`,
     disabled: blocked(p),
     run: () => openProject(p),
-    node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={detail(p, collectionName(p))} end={end ?? whenLabel(p.modifiedMs)} />,
+    node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={detail(p, scope ? undefined : collectionName(p))} end={end ?? whenLabel(p.modifiedMs)} />,
   });
   const hitOption = (hit: SaidHit): Option | null => {
     const p = projects?.find((x) => x.path === hit.path);
@@ -240,13 +246,23 @@ export function Launcher() {
     projects?.length,
   );
 
-  const allFound = useMemo(() => (searching ? (projects ?? []).filter((p) => matches(p, query, collections)).length : 0), [projects, query, collections, searching]);
+  const allFound = foundAll.length;
   const allHits = said.result && said.query === query ? said.result.hits.length : 0;
-  // More than fit here: the home screen shows all of them, with the same search.
+  const showsMore = allFound > FOUND || allHits > SAID || (home && allFound + allHits > 0);
   const moreOption = linkOption("more", "Show all results", () => {
-    useLibrary.setState({ handoffQuery: query, filter: "all", page: "projects", selection: [] });
+    useLibrary.setState({ handoffQuery: query, filter: scope?.id ?? "all", page: "projects", selection: [] });
     showHome();
   });
+  const everywhereOption = linkOption(
+    "everywhere",
+    "Search all projects",
+    () => {
+      setEverywhere(true);
+      setActive(0);
+      input.current?.focus();
+    },
+    matching.length || undefined,
+  );
   // A plugin works on the open project, so it opens in the editor.
   const pluginOptions: Option[] =
     searching && snap
@@ -363,24 +379,24 @@ export function Launcher() {
   };
 
   // A project whose name was typed goes before actions found only through a typo.
-  const actionsFirst = found.length === 0 || commands[0]?.exact;
+  const actionsFirst = matching.length === 0 || commands[0]?.exact;
+  const otherFound = commands.length > 0 || settings.length > 0;
+  const projectsTitle = scope ? `Projects in ${scope.name}` : "Projects";
+  const saidTitle = scope ? `Said in ${scope.name}` : "Said in your videos";
+  const widensAfterSaid = found.length === 0 && hits.length > 0;
+  const widen = scope ? [everywhereOption] : [];
+  const saidShown = !otherFound || hits.length > 0 || allFound > FOUND;
   const groups: Group[] = searching
     ? [
         ...(actionsFirst ? actionGroups : []),
         ...(pluginOptions.length ? [{ title: "Plugins", options: pluginOptions }] : []),
         // Typing an action's or a setting's name, a line saying no project has it is only in the way.
-        ...(found.length || !(commands.length || settings.length) ? [{ title: "Projects", options: found.map((p) => projectOption(p)) }] : []),
+        ...(found.length || (scope && !widensAfterSaid) || !otherFound
+          ? [{ title: projectsTitle, options: [...found.map((p) => projectOption(p)), ...(showsMore && !saidShown ? [moreOption] : []), ...(widensAfterSaid ? [] : widen)] }]
+          : []),
         ...(actionsFirst ? [] : actionGroups),
         ...(settings.length ? [{ title: "Settings", options: settings.map(settingOption) }] : []),
-        // Nor does a note on what was said, once an action is found and nothing was said.
-        ...((commands.length || settings.length) && !hits.length && !(allFound > FOUND || allHits > SAID)
-          ? []
-          : [
-              {
-                title: "Said in your videos",
-                options: [...hits.map(hitOption).filter((o): o is Option => !!o), ...(allFound > FOUND || allHits > SAID ? [moreOption] : [])],
-              },
-            ]),
+        ...(saidShown ? [{ title: saidTitle, options: [...hits.map(hitOption).filter((o): o is Option => !!o), ...(showsMore ? [moreOption] : []), ...(widensAfterSaid ? widen : [])] }] : []),
         { title: "", label: "Ask", options: [askOption] },
       ]
     : [
@@ -510,18 +526,18 @@ export function Launcher() {
                   <div key={group.label ?? group.title} role="group" aria-label={group.label ?? group.title} className="flex flex-col gap-0.5">
                     {group.title && (group.options.length > 0 || searching) && (
                       <div className="flex items-center gap-2 truncate px-2.5 pt-2.5 pb-1 text-[12px] font-semibold text-tertiary">
-                        {group.title}
-                        {group.title === "Said in your videos" && said.searching && <Loader2 size={12} className="animate-spin" aria-label="Searching" />}
+                        <span className="truncate">{group.title}</span>
+                        {group.title === saidTitle && said.searching && <Loader2 size={12} className="animate-spin" aria-label="Searching" />}
                       </div>
                     )}
+                    {searching && group.title === projectsTitle && found.length === 0 && !otherFound && <div className="px-2.5 py-1.5 text-[13px] text-muted">No project names match.</div>}
                     {group.options.map((o) => option(o, index++))}
-                    {searching && group.title === "Projects" && group.options.length === 0 && <div className="px-2.5 py-1.5 text-[13px] text-muted">No project names match.</div>}
-                    {searching && group.title === "Said in your videos" && (
+                    {searching && group.title === saidTitle && (
                       <div className="px-2.5">
                         {fold(query).replace(/\s+/g, "").length < 2 ? (
                           <p className="py-1 text-[13px] text-muted">Type a little more to search what was said.</p>
                         ) : (
-                          <SpeechNote query={query} said={said} hits={hits.length} projects={projects ?? []} inScope={() => true} />
+                          <SpeechNote query={query} said={said} hits={hits.length} projects={projects ?? []} inScope={inScope} collection={scope?.name} />
                         )}
                       </div>
                     )}
