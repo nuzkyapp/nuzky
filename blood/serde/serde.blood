@@ -49,6 +49,8 @@ impl<T> Skip for Vec<T> { fn skip(x: Self) -> bool { x.is_empty() } }
         nz.serde.Skip,
         nz.serde.Fields,
         nz.serde.scan,
+        nz.serde.scan_list,
+        nz.serde.is_list,
         nz.serde.open,
         nz.serde.key,
         nz.serde.flat,
@@ -76,6 +78,8 @@ priv struct Use {
     default: std.meta.Def
     skip: std.meta.Def
     scan: std.meta.Def
+    scan_list: std.meta.Def
+    is_list: std.meta.Def
     fields: std.meta.Def
     open: std.meta.Def
     key: std.meta.Def
@@ -104,6 +108,8 @@ priv fn uses(s: std.meta.Schema) -> Use fails { std.meta.Refused } {
         default: std.meta.declared_use(s, "std.Default")?,
         skip: own(s, "Skip")?,
         scan: own(s, "scan")?,
+        scan_list: own(s, "scan_list")?,
+        is_list: own(s, "is_list")?,
         fields: own(s, "Fields")?,
         open: own(s, "open")?,
         key: own(s, "key")?,
