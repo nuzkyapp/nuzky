@@ -4,56 +4,78 @@ namespace nz.ui.screens
 
 /// What each screen keeps for itself.
 pub struct Screens {
+    pub beats: nz.ui.beats.State = nz.ui.beats.State {}
+    pub chapters: nz.ui.chapters.State = nz.ui.chapters.State {}
     pub names: nz.ui.names.State = nz.ui.names.State {}
     pub opening: nz.ui.opening.State = nz.ui.opening.State {}
     pub quitting: nz.ui.quitting.State = nz.ui.quitting.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
+    pub timeline: nz.ui.timeline.State = nz.ui.timeline.State {}
+    pub timeline_tip: nz.ui.timeline_tip.State = nz.ui.timeline_tip.State {}
 }
 
 /// The messages of each screen.
 pub enum Msg {
+    Beats(nz.ui.beats.Msg)
+    Chapters(nz.ui.chapters.Msg)
     Names(nz.ui.names.Msg)
     Opening(nz.ui.opening.Msg)
     Quitting(nz.ui.quitting.Msg)
     Recovery(nz.ui.recovery.Msg)
+    Timeline(nz.ui.timeline.Msg)
 }
 
 fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
+        .Beats(own) => nz.ui.beats.update(mut e, move own)
+        .Chapters(own) => nz.ui.chapters.update(mut e, move own)
         .Names(own) => nz.ui.names.update(mut e, move own)
         .Opening(own) => nz.ui.opening.update(mut e, move own)
         .Quitting(own) => nz.ui.quitting.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
+        .Timeline(own) => nz.ui.timeline.update(mut e, move own)
     }
 }
 
 fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
     match move about {
+        .Beats(own) => nz.ui.beats.answered(mut e, move own, move answer)
+        .Chapters(own) => nz.ui.chapters.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
         .Opening(own) => nz.ui.opening.answered(mut e, move own, move answer)
         .Recovery(own) => nz.ui.recovery.answered(mut e, move own, move answer)
+        .Timeline(own) => nz.ui.timeline.answered(mut e, move own, move answer)
         _ => ()
     }
 }
 
 fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
     match m {
+        .Beats(own) => nz.ui.beats.due(e, own, epoch)
+        .Chapters(own) => nz.ui.chapters.due(e, own, epoch)
+        .Timeline(own) => nz.ui.timeline.due(e, own, epoch)
         _ => .Nothing
     }
 }
 
 fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    nz.ui.beats.heard(mut e, news)
+    nz.ui.chapters.heard(mut e, news)
     nz.ui.opening.heard(mut e, news)
     nz.ui.quitting.heard(mut e, news)
+    nz.ui.timeline.heard(mut e, news)
 }
 
-fn wanted(mut e: nz.ui.Editor, picture: str) {}
+fn wanted(mut e: nz.ui.Editor, picture: str) {
+    nz.ui.timeline.wanted(mut e, picture)
+}
 
 fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, held: bool) -> bool {
     false
 }
 
 fn escape(mut e: nz.ui.Editor) -> bool {
+    if nz.ui.timeline.shows(e) && nz.ui.timeline.escape(mut e) { return true }
     false
 }
 
@@ -64,6 +86,12 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.recovery.shows(e) { nz.ui.recovery.draw(e, mut u) }
             if nz.ui.quitting.shows(e) { nz.ui.quitting.draw(e, mut u) }
         }
+        .Over => {
+            if nz.ui.timeline_tip.shows(e) { nz.ui.timeline_tip.draw(e, mut u) }
+        }
+        .Timeline => {
+            if nz.ui.timeline.shows(e) { nz.ui.timeline.draw(e, mut u) }
+        }
         _ => ()
     }
 }
@@ -72,6 +100,8 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
 pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
     match place {
         .Dialog => nz.ui.quitting.shows(e) || nz.ui.recovery.shows(e)
+        .Over => nz.ui.timeline_tip.shows(e)
+        .Timeline => nz.ui.timeline.shows(e)
         _ => false
     }
 }

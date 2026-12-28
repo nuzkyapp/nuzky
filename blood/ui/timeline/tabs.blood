@@ -1,0 +1,313 @@
+/// The project's timelines as tabs over the tools, once there are two. The open one is what the preview, the inspector and
+/// Export work on. A tab drags along the strip, and its menu holds the rest.
+namespace nz.ui.timeline
+
+priv const TAB_NAME_MOST: u64 = 100
+/// How far a tab is dragged before it moves, so a click with a shaky hand stays a click.
+priv const TAB_DRAG: f32 = 4.0
+priv const EMPTY_ONE: str = "Add something to this timeline first"
+priv const NEW_MENU: str = "new-timeline"
+priv const ALL_MENU: str = "all-timelines"
+
+struct TabDrag { id: str, to: Option<u64>, x: f32 }
+
+/// A tab where it stood when it was drawn, for a drag along the strip.
+@derive(Copy, Eq, Show) pub struct TabSpot { left: f32, w: f32 }
+
+struct Tabs {
+    menu: Option<str> = .None
+    keyboard: bool = false
+    drag: Option<TabDrag> = .None
+    /// The name being typed, and whether it was asked for with a key, so the keyboard goes back to the tab.
+    draft: str = ""
+    typing: Option<str> = .None
+    from_keys: bool = false
+    /// How far the strip is scrolled, and the open tab it was scrolled to.
+    left: f32 = 0.0
+    shown: str = ""
+    spots: Vec<TabSpot> = []
+    room: f32 = 0.0
+}
+
+pub enum TabsMsg {
+    Open { id: str }
+    Menu { id: str, x: f32, y: f32, above: bool, keyboard: bool }
+    Rename { id: str, keyboard: bool }
+    Type { text: str }
+    Named { keep: bool }
+    Drag { id: str, x: f32, phase: ui.DragKind }
+    Key { id: str, press: nz.ui.keys.Press }
+    Move { id: str, by: i64 }
+    Scroll { by: f32 }
+    Laid { spots: Vec<TabSpot>, room: f32 }
+}
+
+priv fn tab(move m: TabsMsg) -> nz.ui.Msg { me(.Tabs(move m)) }
+
+/// Why timelines cannot change now, and why they cannot be switched: looking at another one is no edit.
+priv fn tabs_why(e: nz.ui.Editor) -> (Option<str>, Option<str>) {
+    let read_only = e.snap is .Some(s) && s.read_only
+    let busy: Option<str> = if e.timeline_blocked() is .Some(why) { .Some(why.clone()) } else if read_only { .None } else { e.lock() }
+    (if read_only { .Some(nz.ui.READ_ONLY) } else { busy.clone() }, busy)
+}
+
+priv fn format_items(t: nz.model.timelines.TimelineInfo, lead: str, off: Option<str>) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let out: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    for i in 0..nz.ui.presets.FORMATS.len() {
+        let f = nz.ui.presets.FORMATS[i].clone()
+        if nz.ui.presets.same_ratio((f.width, f.height), (t.width, t.height)) { continue }
+        out.push(nz.ui.kit.item("$lead${f.label}", nz.ui.Msg.Do(.DuplicateTimeline { id: t.id.clone(), size: .Some((f.width, f.height)) }), hint: f.hint, format: .Some((f.width, f.height)), off: off.clone()))
+    }
+    out
+}
+
+/// What makes another timeline from the open one: the same menu beside the tools and after the tabs.
+priv fn new_items(t: nz.model.timelines.TimelineInfo) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let empty: Option<str> = if t.clips == 0 { .Some(EMPTY_ONE) } else { .None }
+    let out: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [
+        nz.ui.kit.item("Empty timeline", nz.ui.Msg.Do(.AddTimeline), icon: .Some(nz.ui.icons.PLUS))
+        nz.ui.kit.line<nz.ui.Msg>()
+        nz.ui.kit.item("Duplicate this one", nz.ui.Msg.Do(.DuplicateTimeline { id: t.id.clone(), size: .None }), icon: .Some(nz.ui.icons.COPY), off: empty.clone())
+    ]
+    out.append_move(format_items(t, "Duplicate in ", empty))
+    out
+}
+
+/// The first way to a second timeline, beside the other tools; the tabs take over once there are two.
+fn new_timeline_button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    if s.timelines.len() != 1 { return }
+    let (change, _) = tabs_why(e)
+    if u.icon_opener("new-timeline", if change is .Some(why) { "New timeline: $why" } else { "New timeline" }, nz.ui.icons.SQUARE_PLUS, round: true, quiet: true, off: change is .Some(_)) { u.menu("New timeline", new_items(s.timelines[0])) }
+}
+
+priv fn info(e: nz.ui.Editor, id: str) -> Option<view nz.model.timelines.TimelineInfo> from { e } {
+    let .Some(s) = e.snap else { return .None }
+    for i in 0..s.timelines.len() { if s.timelines[i].id == id { return .Some(s.timelines[i]) } }
+    .None
+}
+
+priv fn index_of(e: nz.ui.Editor, id: str) -> Option<u64> { if e.snap is .Some(s) { s.timelines.find_index { t => t.id == id } } else { .None } }
+
+fn tabs_update(mut e: nz.ui.Editor, move m: TabsMsg) {
+    let (change, _) = tabs_why(e)
+    match m {
+        .Open { id } => e.open_timeline(id)
+        .Menu { id, x, y, above, keyboard } => {
+            e.screens.timeline.tabs.menu = .Some(id.clone())
+            e.screens.timeline.tabs.keyboard = keyboard
+            e.cmds.open_menu(TAB_MENU, nz.ui.kit.MenuPlace { x, y, above, keyboard })
+        }
+        .Rename { id, keyboard } => if change is .None { e.renaming = .Some(id.clone()); e.screens.timeline.tabs.from_keys = keyboard }
+        .Type { text } => { let cut = ""; for c in text.chars() { if cut.char_count() < TAB_NAME_MOST { cut.push_char(c) } }; e.screens.timeline.tabs.draft = cut }
+        .Named { keep } => {
+            let .Some(id) = e.renaming.clone() else { return }
+            let name = "${nz.unicode.trim(e.screens.timeline.tabs.draft)}"
+            let was = if info(e, id) is .Some(t) { t.name.clone() } else { "" }
+            e.renaming = .None
+            e.screens.timeline.tabs.typing = .None
+            if keep && name != "" && name != was { e.cmds.send(.Do(.RenameTimeline { id: id.clone(), name })) }
+            if e.screens.timeline.tabs.from_keys { e.cmds.focus("tab-$id") }
+            e.screens.timeline.tabs.from_keys = false
+        }
+        .Drag { id, x, phase } => drag_tab(mut e, id, x, phase)
+        .Key { id, press } => tab_key(mut e, id, press)
+        .Move { id, by } => move_tab(mut e, id, by)
+        .Scroll { by } => e.screens.timeline.tabs.left = smaller(tabs_width(e) - e.screens.timeline.tabs.room, e.screens.timeline.tabs.left + by)
+        .Laid { spots, room } => {
+            e.screens.timeline.tabs.spots = spots.clone()
+            e.screens.timeline.tabs.room = room
+            show_tab(mut e, e.timeline())
+            e.screens.timeline.tabs.shown = e.timeline()
+        }
+    }
+    e.screens.timeline.tabs.left = larger(0.0, e.screens.timeline.tabs.left)
+}
+
+priv fn tabs_width(e: nz.ui.Editor) -> f32 { let s = e.screens.timeline.tabs.spots.clone(); if s.is_empty() { 0.0 } else { s[s.len() - 1].left + s[s.len() - 1].w } }
+
+/// Scrolls the strip so that the tab shows whole.
+priv fn show_tab(mut e: nz.ui.Editor, id: str) {
+    let .Some(i) = index_of(e, id) else { return }
+    if i >= e.screens.timeline.tabs.spots.len() { return }
+    let s = e.screens.timeline.tabs.spots[i]
+    let room = e.screens.timeline.tabs.room
+    let left = smaller(e.screens.timeline.tabs.left, larger(0.0, tabs_width(e) - room))
+    if s.left < left { left = s.left } else if s.left + s.w > left + room { left = s.left + s.w - room }
+    e.screens.timeline.tabs.left = larger(0.0, left)
+}
+
+priv fn move_tab(mut e: nz.ui.Editor, id: str, by: i64) {
+    let .Some(at) = index_of(e, id) else { return }
+    let n: i64 = if e.snap is .Some(s) { s.timelines.len().to_i64() } else { 0 }
+    let to = at.to_i64() + by
+    let (change, _) = tabs_why(e)
+    if to >= 0 && to < n && change is .None { e.cmds.send(.Do(.MoveTimeline { id: id.clone(), index: to.to_u64() })) }
+}
+
+/// `x` is where the pointer is in the strip, with what is scrolled away.
+priv fn drag_tab(mut e: nz.ui.Editor, id: str, x: f32, phase: ui.DragKind) {
+    let (change, _) = tabs_why(e)
+    if change is .Some(_) { return }
+    match phase {
+        .Start => e.screens.timeline.tabs.drag = .Some(TabDrag { id: id.clone(), to: .None, x })
+        .Move => {
+            let .Some(d) = std.mem.take(mut e.screens.timeline.tabs.drag) else { return }
+            if d.to is .Some(_) || std.f32.abs(x - d.x) >= TAB_DRAG {
+                let to: u64 = 0
+                let own = index_of(e, d.id) ?? 0
+                for i in 0..e.screens.timeline.tabs.spots.len() { let s = e.screens.timeline.tabs.spots[i]; if i != own && x > s.left + s.w * 0.5 { to += 1 } }
+                d.to = .Some(to)
+            }
+            e.screens.timeline.tabs.drag = .Some(move d)
+        }
+        .End => {
+            let .Some(d) = std.mem.take(mut e.screens.timeline.tabs.drag) else { return }
+            if d.to is .Some(to) { if index_of(e, d.id) != .Some(to) { e.cmds.send(.Do(.MoveTimeline { id: d.id.clone(), index: to })) } }
+        }
+        _ => e.screens.timeline.tabs.drag = .None
+    }
+}
+
+priv fn tab_key(mut e: nz.ui.Editor, id: str, press: nz.ui.keys.Press) {
+    let .Some(i) = index_of(e, id) else { return }
+    let n: u64 = if e.snap is .Some(s) { s.timelines.len() } else { 0 }
+    let to: Option<u64> = match press.key {
+        .Left => if press.mods.opt { move_tab(mut e, id, -1); .None } else { .Some((i + n - 1) % n) }
+        .Right => if press.mods.opt { move_tab(mut e, id, 1); .None } else { .Some((i + 1) % n) }
+        .Home => .Some(0)
+        .End => .Some(n - 1)
+        .F { n: 2 } => { tabs_update(mut e, .Rename { id: id.clone(), keyboard: true }); .None }
+        .Delete | .Backspace => { let (change, _) = tabs_why(e); if change is .None { e.cmds.send(.Do(.DeleteTimeline { id: id.clone() })) }; .None }
+        _ => .None
+    }
+    if to is .Some(k) {
+        let next = if e.snap is .Some(s) { s.timelines[k].id.clone() } else { "" }
+        show_tab(mut e, next)
+        e.cmds.focus("tab-$next")
+    }
+}
+
+priv fn tab_takes(press: nz.ui.keys.Press) -> bool {
+    let m = press.mods
+    match press.key {
+        .Left | .Right => m.opt && !m.cmd || !m.cmd && !m.shift
+        .Home | .End | .Delete | .Backspace => true
+        .F { n } => n == 2
+        _ => false
+    }
+}
+
+priv fn or_own(why: Option<str>, own: Option<str>) -> Option<str> { if why is .Some(text) { .Some(text.clone()) } else { own.clone() } }
+
+priv fn tab_items(e: nz.ui.Editor, t: nz.model.timelines.TimelineInfo) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let (change, open) = tabs_why(e)
+    let at = index_of(e, t.id) ?? 0
+    let n: u64 = if e.snap is .Some(s) { s.timelines.len() } else { 0 }
+    [
+        nz.ui.kit.item("Rename", tab(.Rename { id: t.id.clone(), keyboard: e.screens.timeline.tabs.keyboard }), icon: .Some(nz.ui.icons.PENCIL), keys: "F2", off: change.clone())
+        nz.ui.kit.item("Duplicate", nz.ui.Msg.Do(.DuplicateTimeline { id: t.id.clone(), size: .None }), icon: .Some(nz.ui.icons.COPY), off: change.clone())
+        nz.ui.kit.submenu("Duplicate in", format_items(t, "", .None), icon: .Some(nz.ui.icons.RATIO), off: change.clone())
+        nz.ui.kit.item("Export…", nz.ui.Msg.Do(.ExportTimeline { id: t.id.clone() }), icon: .Some(nz.ui.icons.DOWNLOAD), off: if t.clips == 0 { Option<str>.Some(EMPTY_ONE) } else { open })
+        nz.ui.kit.line<nz.ui.Msg>()
+        nz.ui.kit.item("Move left", tab(.Move { id: t.id.clone(), by: -1 }), icon: .Some(nz.ui.icons.ARROW_LEFT), off: or_own(change, if at == 0 { Option<str>.Some("It is the first") } else { .None }))
+        nz.ui.kit.item("Move right", tab(.Move { id: t.id.clone(), by: 1 }), icon: .Some(nz.ui.icons.ARROW_RIGHT), off: or_own(change, if at + 1 == n { Option<str>.Some("It is the last") } else { .None }))
+        nz.ui.kit.line<nz.ui.Msg>()
+        nz.ui.kit.item("Delete", nz.ui.Msg.Do(.DeleteTimeline { id: t.id.clone() }), icon: .Some(nz.ui.icons.TRASH_2), danger: true, off: change.clone())
+    ]
+}
+
+priv const TAB_TYPE: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, weight: .Medium }
+
+/// The width of a tab: the format's outline, the name and for the open one its chevron.
+priv fn tab_width(t: nz.model.timelines.TimelineInfo, mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> f32 {
+    let need = std.f32.ceil(u.width_of(t.name, TAB_TYPE)) + 14.0 + 6.0 + 8.0 + (if t.open { 2.0 } else { 8.0 })
+    smaller(200.0, need) + (if t.open { 20.0 } else { 0.0 })
+}
+
+fn tabs_height(e: nz.ui.Editor, compact: bool) -> f32 { if !(e.deliverable is .Cover) && e.snap is .Some(s) && s.timelines.len() > 1 { if compact { 28.0 } else { 32.0 } } else { 0.0 } }
+
+fn tabs(e: nz.ui.Editor, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    let st: view Tabs = e.screens.timeline.tabs
+    let (change, switch) = tabs_why(e)
+    let order: Vec<u64> = []
+    for i in 0..s.timelines.len() { if st.drag is .Some(d) && d.to is .Some(_) && s.timelines[i].id == d.id { continue }; order.push(i) }
+    if st.drag is .Some(d) { if d.to is .Some(to) { if index_of(e, d.id) is .Some(own) { try { order.insert(std.num.min(to, order.len()), own)? } catch { std.NotFound { .. } => () } } } }
+    let spots: Vec<TabSpot> = []
+    let x: f32 = 0.0
+    for i in 0..s.timelines.len() { let tw = if e.renaming == .Some(s.timelines[i].id.clone()) { 160.0 } else { tab_width(s.timelines[i], mut u) }; spots.push(TabSpot { left: x, w: tw }); x += tw + 2.0 }
+    let all = x - 2.0
+    let room = smaller(all, w - 20.0 - 26.0)
+    let cut = all > room + 1.0
+    if cut { room -= 26.0 }
+    if st.spots != spots || st.room != room || st.shown != e.timeline() { u.tell(tab(.Laid { spots: spots.clone(), room })) }
+    u.row("timelines", w: .Fill, h: .Px(h - 1.0), gap: 2.0, pad: nz.ui.kit.pad(10.0, 0.0), align: .Center) { mut u =>
+        u.stack("tab-strip", w: .Px(room), h: .Px(24.0), clip: true) { mut u =>
+            let at: f32 = -st.left
+            for i in order {
+                let t: view nz.model.timelines.TimelineInfo = s.timelines[i]
+                let wide = spots[i].w
+                let left = spots[i].left
+                if e.renaming == .Some(t.id.clone()) {
+                    u.put("name", nz.ui.kit.Spot { x: at, y: 0.0, w: 160.0, h: 24.0 }, nz.ui.kit.Lay {}) { mut u => name_field(e, mut u) }
+                } else {
+                    let dragged = st.drag is .Some(d) && d.to is .Some(_) && d.id == t.id
+                    let over = !t.open && u.v.hover_within(u.child_id("tab-box-${t.id}"))
+                    u.put("tab-box-${t.id}", nz.ui.kit.Spot { x: at, y: 0.0, w: wide, h: 24.0 }, nz.ui.kit.Lay { radius: 6.0, fill: if t.open { nz.ui.kit.white(0.15) } else if over { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }, dim: if dragged { 0.6 } else { 1.0 } }) { mut u =>
+                        if t.open { u.paint(nz.ui.kit.Spot { x: 3.0, y: 0.0, w: wide - 6.0, h: 1.0 }, nz.ui.kit.white(0.1)) }
+                        u.row("", w: .Fill, h: .Fill) { mut u =>
+                            let off = if t.open { Option<str>.None } else { switch.clone() }
+                            let faded = off is .Some(_)
+                            let id = t.id.clone()
+                            let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(t.open), off: off.clone(), tip: "${t.name} · ${nz.ui.presets.format_label(t.width, t.height)} · ${nz.ui.time.format_time(t.duration_us)}", group: u.child_group("tabs"), home: t.open, twice: .Some(tab(.Rename { id: id.clone(), keyboard: false })), ring: -2.0 }
+                            let ink = if t.open || over && !faded { nz.ui.kit.FG } else { nz.ui.kit.MUTED.fade(if faded { 0.5 } else { 1.0 }) }
+                            u.hold("tab-$id", t.name, nz.ui.kit.Lay { w: .Px(wide - (if t.open { 20.0 } else { 0.0 })), h: .Px(24.0), radius: 6.0, gap: 6.0, pad: nz.ui.kit.Edges { left: 8.0, right: if t.open { 2.0 } else { 8.0 } }, align: .Center }, move how, tab(.Open { id: id.clone() }),
+                                { d => Option<nz.ui.Msg>.Some(tab(.Drag { id: id.clone(), x: d.x - d.box.x + left, phase: d.kind })) },
+                                { p => if tab_takes(p) { Option<nz.ui.Msg>.Some(tab(.Key { id: id.clone(), press: p })) } else { .None } },
+                                { px, py => tab(.Menu { id: id.clone(), x: px, y: py, above: false, keyboard: false }) }) { mut u =>
+                                u.row("", w: .Px(14.0), align: .Center, justify: .Center) { mut u => u.format_shape(t.width, t.height, 12.0, ink) }
+                                u.label(t.name, nz.ui.kit.Type { ink, fit: .Cut, ..TAB_TYPE })
+                            }
+                            if t.open {
+                                let from = if u.place_of("tab-$id") is .Some(r) { (r.x, r.y - 6.0) } else { (0.0f32, 0.0f32) }
+                                let over_it = u.v.hover_within(u.child_id("timeline-menu"))
+                                u.press("timeline-menu", "Options of ${t.name}", nz.ui.kit.Lay { w: .Px(20.0), h: .Px(24.0), radius: 6.0, align: .Center, justify: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Rename, duplicate, export or delete this timeline", ring: -2.0 }, tab(.Menu { id: id.clone(), x: from.0, y: from.1, above: true, keyboard: u.has_focus("timeline-menu") })) { mut u =>
+                                    u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: if over_it { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+                                }
+                            }
+                        }
+                    }
+                }
+                at += wide + 2.0
+            }
+        }
+        u.on_wheel { t => if t.kind is .Wheel { dx, dy, .. } { nz.ui.kit.Took<nz.ui.Msg>.Say(tab(.Scroll { by: if dx != 0.0 { dx } else { dy } })) } else { .No } }
+        if cut {
+            if u.icon_opener("all-timelines", "All timelines", nz.ui.icons.LIST, size: 14.0, box: 24.0) {
+                u.menu("All timelines", [nz.ui.kit.choice(t.name, t.open, tab(.Open { id: t.id.clone() }), hint: nz.ui.time.format_time(t.duration_us), off: if t.open { Option<str>.None } else { switch.clone() }) for t in s.timelines])
+            }
+        }
+        if u.icon_opener("add-timeline", if change is .Some(why) { "New timeline: $why" } else { "New timeline" }, nz.ui.icons.PLUS, size: 14.0, box: 24.0, off: change is .Some(_)) {
+            for t in s.timelines { if t.open { u.menu("New timeline", new_items(t)) } }
+        }
+    }
+    if u.has_menu(TAB_MENU) { if st.menu is .Some(id) { if info(e, id) is .Some(t) { u.menu(t.name, tab_items(e, t)) } } }
+}
+
+/// The name of a timeline while it is typed; it is kept as the field loses the keyboard.
+priv fn name_field(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.field("timeline-name", "Timeline name", e.screens.timeline.tabs.draft, nz.ui.kit.FieldLook { whole: true, h: 24.0, w: .Px(160.0), size: 12.0, weight: .Medium, radius: 6.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 } }, [nz.ui.kit.on_key(.Enter, tab(.Named { keep: true })), nz.ui.kit.on_key(.Escape, tab(.Named { keep: false }))], { text => tab(.Type { text: text.clone() }) })
+    u.on_leave("timeline-name", tab(.Named { keep: true }))
+}
+
+/// Puts the keyboard into the name of a timeline that is to be renamed, as one just made is.
+fn tabs_sync(mut e: nz.ui.Editor) {
+    if e.renaming == e.screens.timeline.tabs.typing { return }
+    let name = ""
+    if e.renaming is .Some(id) { if info(e, id) is .Some(t) { name = t.name.clone() } }
+    e.screens.timeline.tabs.typing = e.renaming.clone()
+    if e.renaming is .None { return }
+    e.screens.timeline.tabs.draft = name
+    e.cmds.focus("timeline-name")
+}

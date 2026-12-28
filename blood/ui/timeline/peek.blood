@@ -1,0 +1,58 @@
+/// While Undo or Redo is pointed at, the lanes draw the project the step would leave, with what changes marked. Only the
+/// drawing: selection, focus and edits keep working on the project as it is.
+namespace nz.ui.timeline
+
+/// How long the pointer rests on the button before the timeline shows the step, so passing over it never flickers.
+priv const PEEK_DELAY_MS: u64 = 300
+
+struct Peek { redo: bool, found: nz.session.HistoryPeek, said: nz.ui.step_peek.Said }
+
+/// Asks for the step the pointer or the keyboard is on, once it stayed a moment, or lets the one that shows go.
+fn peek_sync(mut e: nz.ui.Editor) {
+    let s: view State = e.screens.timeline
+    let on: Option<(bool, bool)> = if s.peek_focus is .Some(redo) { .Some((redo, true)) } else if s.peek_over is .Some(redo) { .Some((redo, false)) } else { .None }
+    let want: Option<Peeked> = .None
+    if on is .Some((redo, keyboard)) { if e.snap is .Some(snap) {
+        let can = if redo { snap.can_redo } else { snap.can_undo }
+        if can && !held_back(e) && !s.peek_dismissed { want = .Some(Peeked { redo, revision: snap.revision, keyboard }) }
+    } }
+    if want == s.peek_at { return }
+    let shown = s.peek is .Some(_)
+    e.screens.timeline.peek_at = want
+    e.screens.timeline.peek = .None
+    e.screens.timeline.peek_serial += 1
+    if shown { hush(mut e, 400) }
+    if want is .Some(p) { e.cmds.after(if p.keyboard { 0 } else { PEEK_DELAY_MS }, me(.AskPeek { serial: e.screens.timeline.peek_serial })) }
+}
+
+fn took_peek(mut e: nz.ui.Editor, move found: nz.session.HistoryPeek) {
+    let redo = e.screens.timeline.peek_at is .Some(at) && at.redo
+    let said: Option<nz.ui.step_peek.Said> = .None
+    if e.snap is .Some(snap) {
+        if snap.revision != found.revision { return }
+        let elsewhere = nz.ui.timeline_views.shown_text(found.shown)
+        // A step made on another timeline is told, as these lanes show none of it.
+        if found.shown.opened is .Some(_) { said = .Some(nz.ui.step_peek.Said { then: false, marks: Map.new(), lines: [(elsewhere ?? "").replace("so it opened", "so it opens")] }) } else {
+            let here = nz.ui.step_peek.describe(snap.project, found.project)
+            if elsewhere is .Some(text) { here.lines.push(text.clone()) }
+            said = .Some(move here)
+        }
+    }
+    if move said is .Some(what) { e.screens.timeline.peek = .Some(Peek { redo, found: move found, said: move what }) }
+}
+
+/// What the tip of the button says: the step in words, and the changes the lanes draw out of view, with the side to scroll
+/// to.
+fn peek_lines(e: nz.ui.Editor, k: Peek) -> Vec<str> {
+    let out = k.said.lines.clone()
+    let .Some(p) = drawn(e) else { return out }
+    let l = places(e, p)
+    let (before, after) = (0u64, 0u64)
+    let end = l.left + l.shown().to_f64()
+    for t in p.tracks { for c in t.clips {
+        if !k.said.marks.contains(c.id) { continue }
+        if l.px(c.end_us()) < l.left { before += 1 } else if l.px(c.start_us) > end { after += 1 }
+    } }
+    for (n, side) in [(before, "left"), (after, "right")] { if n > 0 { out.push("$n changed clip${if n == 1 { "" } else { "s" }} off screen, to the $side") } }
+    out
+}

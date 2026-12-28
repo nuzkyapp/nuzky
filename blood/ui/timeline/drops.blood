@@ -1,0 +1,113 @@
+/// Media dragged over the timeline from the library or the desktop: which clip it would go in, or where it lands.
+namespace nz.ui.timeline
+
+/// How far into each end of a clip dropped media still goes in beside it instead of replacing it.
+priv const REPLACE_END: f64 = 24.0
+
+/// What is dragged, and where in the window.
+@derive(Copy, Eq, Show) pub struct Media {
+    pub x: f32
+    pub y: f32
+    pub kind: Option<nz.model.AssetKind>
+    /// Not known for a file that is not imported yet.
+    pub has_audio: Option<bool> = .None
+    pub duration_us: Option<i64> = .None
+    /// Several files at once, which go in one after another and never replace a clip.
+    pub several: bool = false
+}
+
+/// The clip that dragged media would go in; `short`: it is too short for it.
+@derive(Eq, Show) pub struct Target { pub clip_id: str, pub short: bool, pub fills: bool }
+
+/// Where dragged media lands: on a track at a time, or over the video. `line_us` is where the line shows, as the magnetic
+/// main track takes it at a cut.
+@derive(Eq, Show) pub struct Landing { pub track_id: Option<str>, pub start_us: i64, pub over: bool, pub line_us: i64 }
+
+fn dragged_media(e: nz.ui.Editor) -> Option<Media> {
+    if e.asset_drag is .Some(d) {
+        let .Some(p) = e.project() else { return .None }
+        let .Some(a) = p.asset(d.asset_id) else { return .None }
+        return .Some(Media { x: d.x, y: d.y, kind: .Some(a.kind), has_audio: .Some(a.has_audio), duration_us: .Some(a.duration_us) })
+    }
+    if e.file_drag is .Some(f) { return .Some(Media { x: f.x, y: f.y, kind: f.kind, several: f.several }) }
+    .None
+}
+
+/// The place in the timeline of a point of the window, None outside it. The full screen preview covers the timeline.
+priv fn inside(e: nz.ui.Editor, l: Places, x: f32, y: f32) -> Option<(f32, f32)> {
+    let at = e.screens.timeline.at
+    let (px, py) = (x - at.x, y - at.y)
+    if e.play.full || px < 0.0 || py < 0.0 || px > e.screens.timeline.w || py > e.screens.timeline.h { .None } else { .Some((px, py)) }
+}
+
+/// The clip under the pointer that takes the media: an empty shot over its whole length, whose clip it fills, or the middle
+/// of a clip that can show or play it.
+fn target_at(e: nz.ui.Editor, p: nz.model.Project, l: Places, m: Media) -> Option<Target> {
+    let (px, py) = inside(e, l, m.x, m.y)?
+    if px < HEADER_COL || py < l.lanes_top || e.screens.timeline.peek_shown(e) is .Some(_) { return .None }
+    for r in l.rows {
+        let .Track { index } = r.lane else { continue }
+        let top = l.y(r)
+        if py < top || py >= top + r.h { continue }
+        let t: view nz.model.Track = p.tracks[index]
+        for c in t.clips {
+            let from = l.x(c.start_us) + CLIP_INSET.to_f64()
+            let w = l.clip_w(c.duration_us)
+            let at = px.to_f64() - from
+            if at < 0.0 || at >= w { continue }
+            if m.kind != .Some(.Audio) { if nz.ui.shots.shot_of(p, c.id) is .Some(shot) {
+                let fits = if m.kind is .Some(kind) { nz.ui.shots.fills_shot(kind, m.duration_us, shot.clip) } else { true }
+                return .Some(Target { clip_id: shot.clip.id.clone(), short: !m.several && !fits, fills: true })
+            } }
+            let .Some(kind) = m.kind else { return .None }
+            let .Media(own) = c.content else { return .None }
+            let end = least(w / 4.0, REPLACE_END)
+            if m.several || t.locked || own.speed == 0.0 || at < end || at > w - end { return .None }
+            let fits = match t.kind { .Video => !(kind is .Audio), .Audio => !(kind is .Image) && m.has_audio != .Some(false), .Text => false }
+            if !fits { return .None }
+            let need = if t.kind is .Audio { nz.ui.sound_place.heard_us(p, c) } else { c.duration_us }
+            let short = !(kind is .Image) && m.duration_us is .Some(long) && long.to_f64() + min_us(p).to_f64() * own.speed.to_f64() < need.to_f64() * own.speed.to_f64()
+            return .Some(Target { clip_id: c.id.clone(), short, fills: false })
+        }
+    }
+    .None
+}
+
+/// Where the media lands. Over a track beside the main one, which takes video at a cut, it snaps like a moved clip, but not
+/// to a playing playhead, which moves on.
+fn landing_at(e: nz.ui.Editor, p: nz.model.Project, l: Places, m: Media) -> Option<Landing> {
+    let (px, py) = inside(e, l, m.x, m.y)?
+    let track: Option<str> = .None
+    let over = false
+    for r in l.rows {
+        let top = l.y(r)
+        if py < top || py > top + r.h { continue }
+        if r.lane is .Track { index } { track = .Some(p.tracks[index].id.clone()) }
+        if r.lane is .Overlay { over = nz.ui.project.content_end(p) > 0 }
+    }
+    let t = whole(l.time_at(px))
+    let on_main = track == .Some(nz.model.edit.MAIN_TRACK)
+    if e.screens.timeline.snapping && (over || track is .Some(_) && !on_main) {
+        let edges: Vec<i64> = [0]
+        if !e.playing { edges.push(e.time_us) }
+        for o in p.tracks { if !o.is_captions() { for c in o.clips { edges.push(c.start_us); edges.push(c.end_us()) } } }
+        t = nz.ui.moves.snap(t, edges, l.snap_us()) ?? t
+    }
+    let line = t
+    if on_main {
+        let main = nz.ui.project.main_clips(p)
+        let cut: Option<i64> = .None
+        let end: i64 = 0
+        for c in main { if cut is .None && c.start_us.to_f64() + c.duration_us.to_f64() / 2.0 > t.to_f64() { cut = .Some(c.start_us) }; end = std.num.max(end, c.end_us()) }
+        line = cut ?? end
+    }
+    .Some(Landing { track_id: track, start_us: t, over, line_us: line })
+}
+
+/// What a drop at a point of the window comes to on the timeline: for whoever drags the media.
+pub fn drop_target(e: nz.ui.Editor, m: Media) -> (Option<Target>, Option<Landing>) {
+    let .Some(p) = e.project() else { return (.None, .None) }
+    if !shows(e) || !(e.page is .Editor) { return (.None, .None) }
+    let l = places(e, p)
+    (target_at(e, p, l, m), landing_at(e, p, l, m))
+}

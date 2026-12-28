@@ -24,6 +24,7 @@ enum Cmd<M> {
     Show { key: str }
     Copy { text: str }
     CloseMenu
+    OpenMenu { menu: OpenMenu }
     Fullscreen
     Quit
 }
@@ -712,6 +713,7 @@ fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now
         .Show { key } => g.more[0].show = .Some(move key)
         .Unfocus => g.more[0].unfocus = true
         .CloseMenu => g.minds[0].menu = .None
+        .OpenMenu { menu } => g.own(.OpenMenu { menu }, now)
         .Copy { text } => g.put_on_clipboard(text)
         .Retract { tag } => {
             let gone: Vec<u64> = []
