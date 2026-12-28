@@ -55,6 +55,42 @@ test "a_clause_broken_off_and_begun_again_is_found" {
     }
 }
 
+priv fn cut_twice(text: str) -> Vec<str> {
+    let words = said(text)
+    let out: Vec<str> = []
+    for (from, to) in said_twice(words) {
+        let gone: Vec<str> = []
+        for i in from..=to { gone.push(words[i].text.clone()) }
+        out.push(std.text.join(gone, " "))
+    }
+    out
+}
+
+/// Taken from real talk (docs/research/2026-12-28-retakes.md): what is cut is said again right after.
+test "words_said_twice_by_a_slip_go_and_those_said_twice_on_purpose_stay" {
+    let slips: Vec<(str, Vec<str>)> = [
+        ("We fly jets. And so we, and then we do other things.", ["And so we,"]),
+        ("Contact. I didn't I didn't I didn't notice it.", ["I didn't", "I didn't"]),
+        ("I think he's I think he knows about it.", ["I think he's"]),
+        ("So it's just... It's just they're crazy.", ["it's just..."]),
+        ("Prohráli to, to už... To už nezachráníte.", ["to už..."]),
+    ]
+    for (text, gone) in slips { assert cut_twice(text) == gone }
+    for text in [
+        "And so we, as a team, decided to go.",
+        "But he, and he said this himself, was wrong.",
+        "Dvacet pět a dvacet pět je padesát.",
+        "Take the pictures, take the pictures.",
+        "I know what I want to do, what I want to do is help.",
+        "More and more and more people do it.",
+        "If you can you can try it for free.",
+        "KDE's window manager is going to have... Wayland support.",
+        "We'll see. We'll see.",
+    ] {
+        assert cut_twice(text).is_empty()
+    }
+}
+
 test "a_list_an_echo_and_a_repeated_phrase_stay" {
     for text in [
         "I do it because it's fun, because it's easy and because I can.",
@@ -126,5 +162,6 @@ test "a_list_an_echo_and_a_repeated_phrase_stay" {
         "The best camera for beginners | The best camera for professionals costs more.",
     ] {
         assert cut(text).is_empty()
+        assert cut_twice(text).is_empty()
     }
 }
