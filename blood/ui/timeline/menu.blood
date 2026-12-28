@@ -85,5 +85,5 @@ fn clip_menu(e: nz.ui.Editor, p: nz.model.Project, id: str, mut u: nz.ui.kit.Ui<
     items.push(nz.ui.kit.item(if onto > 1 { "Paste attributes to $onto clips" } else { "Paste attributes" }, act(.PasteAttributes), spec(nz.ui.icons.PAINTBRUSH, e.keys.shown(.PasteAttributes), first_of(lock, e.paste_attributes_blocker(e.selection)))))
     items.push(nz.ui.kit.line<nz.ui.Msg>())
     items.push(nz.ui.kit.item(many("Delete", n), act(.Delete), spec(nz.ui.icons.TRASH_2, e.keys.shown(.Delete), first_of(lock, .None))))
-    u.menu(if n == 1 { "Clip actions" } else { "Actions for $n clips" }, items, 240.0)
+    u.menu(if n == 1 { "Clip actions" } else { "Actions for $n clips" }, items, 240.0, true)
 }

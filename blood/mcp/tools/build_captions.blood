@@ -135,7 +135,8 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.Captions, state: nz.session.Sessio
     nz.mcp.owns_run(state, args.run_id)?
     let media = b.media_project(state.project)
     let (edit, from) = nz.mcp.caption_plan.of(args, state.project, media, b.host.transcripts, b.host.cache_dir)?
-    let moved = nz.mcp.caption_plan.keep_clear(mut edit, media, args.transform is .Some(_))
+    let asked = args.transform is .Some(_)
+    let moved = b.closed.with({ closed => nz.mcp.caption_plan.keep_clear(mut edit, media, asked, closed) })
     b.going()?
     let texts = nz.mcp.transcript.caption_texts(edit)
     let warnings = nz.mcp.fonts.warnings(nz.mcp.fonts.edit_families(edit))

@@ -230,13 +230,26 @@ fn tabs_height(e: nz.ui.Editor, compact: bool) -> f32 { if !(e.deliverable is .C
 
 priv fn strip_wheel(move t: nz.ui.kit.Touch) -> nz.ui.Msg { tab(.Scroll { by: if t.kind is .Wheel { dx, dy, .. } { if dx != 0.0 { dx } else { dy } } else { 0.0 } }) }
 
+/// The timelines from left to right, the dragged one where it would land.
+priv fn shown_order(e: nz.ui.Editor) -> Vec<u64> {
+    let n: u64 = if e.snap is .Some(s) { s.timelines.len() } else { 0 }
+    let out: Vec<u64> = [i for i in 0..n]
+    let .Some(d) = e.screens.timeline.tabs.drag else { return out }
+    let .Some(to) = d.to else { return out }
+    let .Some(own) = index_of(e, d.id) else { return out }
+    let rest: Vec<u64> = [i for i in out if i != own]
+    let at = std.num.min(to, rest.len())
+    let moved: Vec<u64> = [i for i in rest[0..at]]
+    moved.push(own)
+    for i in rest[at..rest.len()] { moved.push(i) }
+    moved
+}
+
 fn tabs(e: nz.ui.Editor, w: f32, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let .Some(s) = e.snap else { return }
     let st: view Tabs = e.screens.timeline.tabs
     let (change, switch) = tabs_why(e)
-    let order: Vec<u64> = []
-    for i in 0..s.timelines.len() { if st.drag is .Some(d) && d.to is .Some(_) && s.timelines[i].id == d.id { continue }; order.push(i) }
-    if st.drag is .Some(d) { if d.to is .Some(to) { if index_of(e, d.id) is .Some(own) { try { order.insert(std.num.min(to, order.len()), own)? } catch { std.NotFound { .. } => () } } } }
+    let order = shown_order(e)
     let spots: Vec<TabSpot> = []
     let x: f32 = 0.0
     for i in 0..s.timelines.len() { let tw = if e.renaming == .Some(s.timelines[i].id.clone()) { 160.0 } else { tab_width(s.timelines[i], mut u) }; spots.push(TabSpot { left: x, w: tw }); x += tw + 2.0 }

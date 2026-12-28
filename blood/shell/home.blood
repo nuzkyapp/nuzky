@@ -34,7 +34,7 @@ priv fn App.in_use(a: App) -> (Vec<nz.app.storage.Blocked>, Vec<str>) needs { Wo
     let state: Option<nz.session.SessionState> = a.open.with_mutex({ mut p => try p.host.session.state() })
     let editing = a.panel.working() || state is .Some(s) && s.open_run is .Some(_)
     let keep = if state is .Some(s) { nz.app.storage.kept(a.cache, s.project.assets.view_of()) } else { [] }
-    (nz.app.storage.blocked(.{ editing, jobs: a.running_kinds(), downloading_sound: false, youtube_open: false }), keep)
+    (nz.app.storage.blocked(.{ editing, jobs: a.running_kinds(), downloading_sound: a.has_errand(["sound"]), youtube_open: a.has_youtube() || a.has_errand(["video", "video-add"]) }), keep)
 }
 
 fn App.storage_usage(a: App) -> nz.app.storage.StorageUsage needs { Working } {
@@ -56,7 +56,7 @@ fn App.start_tidying(a: App) needs { Working } {
         .Err(e) => {
             let std.sys.Thread.SpawnError { arg, .. } = move e
             let Task { app, memories, .. } = move arg
-            Memories.release(move memories)
+            nz.mcp.Memories.release(move memories)
             App.release(move app)
         }
     }
@@ -64,8 +64,7 @@ fn App.start_tidying(a: App) needs { Working } {
 
 priv fn tidies(move t: Task<()>) needs { Around } {
     let Task { app, memories, .. } = move t
-    let Memories { rest, vision } = move memories
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move rest
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
     provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts), nz.vision.Kept.Over(move vision),
@@ -84,5 +83,10 @@ fn App.tidy(a: App) needs { Working } {
         .Ok(bytes) => std.Log.info("freed $bytes bytes of prepared media no project uses")
         .Err(why) => std.Log.warn("Prepared media no project uses stays: ${why.full()}")
     }
+    a.trim_copies()
+}
+
+/// Removes the preview copies unused for the longest, never the open project's.
+fn App.trim_copies(a: App) needs { Working } {
     let _ = nz.app.storage.trim_copies(a.state, a.cache, { => if (try a.project()) is .Ok(p) { .Some(nz.app.storage.kept(a.cache, p.assets.view_of())) } else { .None } })
 }

@@ -24,5 +24,10 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.GetStyle, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("get_style") }
+/// The style belongs to the creator, not to the project: no run, and the project is untouched.
+fn run(_b: nz.mcp.Backend, args: nz.mcp.params.GetStyle, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let store = nz.mcp.style.Store.usual()
+    let view = store.view()?
+    nz.mcp.style.for_agent(view, store.for_agent(), args.whole == .Some(true))
+}

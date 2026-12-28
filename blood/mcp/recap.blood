@@ -1,0 +1,201 @@
+/// What a recap shows of a cut: the recording before it, what went on its timeline, and the words, retakes and pauses removed, counted
+/// the way the run summary counts them.
+namespace nz.mcp.recap
+
+priv fn plays_on_main(project: nz.model.Project, id: str, main: bool) -> bool {
+    for t in project.tracks {
+        if (t.id == nz.model.edit.MAIN_TRACK) != main { continue }
+        for clip in t.clips { if clip.content is .Media(m) && m.asset_id == id { return true } }
+    }
+    false
+}
+
+/// The recording as imported: every video the main track plays now or played in a kept version (`kept`, in the order they first appear),
+/// whole, one after another, with the project's word corrections. A video that left the main track for another one is footage over the
+/// recording, not a take that was cut.
+pub fn raw_import(project: nz.model.Project, kept: Vec<nz.model.Asset>) -> nz.model.Project needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let raw = nz.model.Project.new(project.name)
+    raw.canvas = project.canvas.clone()
+    raw.word_corrections = project.word_corrections.clone()
+    let candidates: Vec<nz.model.Asset> = []
+    for asset in kept { if plays_on_main(project, asset.id, true) || !plays_on_main(project, asset.id, false) { candidates.push(asset.clone()) } }
+    for t in project.tracks {
+        if t.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips { if project.clip_asset(clip) is .Some(asset) { candidates.push(asset.to_owned()) } }
+    }
+    let assets: Vec<nz.model.Asset> = []
+    for candidate in candidates {
+        if !(candidate.kind is .Video) || assets.any({ a => a.id == candidate.id }) { continue }
+        let asset = if project.asset(candidate.id) is .Some(own) { own.to_owned() } else { candidate.clone() }
+        if asset.part is .Some(_) {
+            let (start_us, end_us) = imported_span(project, asset)
+            asset.part = .Some(nz.model.Part { start_us, end_us })
+        }
+        assets.push(asset)
+    }
+    let cmds: Vec<nz.model.edit.EditCmd> = [.AddAssets { assets: assets.clone() }]
+    for a in assets { cmds.push(.AddClip { asset_id: a.id.clone(), start_us: .None, track_id: .Some(nz.model.edit.MAIN_TRACK.clone()) }) }
+    let editor = nz.model.edit.Editor.new(raw)
+    let _ = editor.apply_batch(cmds, .None)?
+    editor.project.clone()
+}
+
+/// The stretch of the asset's file that was imported: a YouTube video's part, with the footage around it the user revealed by extending
+/// a clip, while the rest stays hidden; the whole file for anything else.
+fn imported_span(project: nz.model.Project, asset: nz.model.Asset) -> (i64, i64) {
+    let .Some(part) = asset.part else { return (0, asset.duration_us) }
+    let (start, end) = (part.start_us, part.end_us)
+    for t in project.tracks {
+        for clip in t.clips {
+            let .Media(m) = clip.content else { continue }
+            if m.asset_id != asset.id { continue }
+            start = std.num.max(std.num.min(start, m.source_in_us), 0)
+            let to = m.source_in_us + std.f64.round(clip.duration_us.to_f64() * m.speed.to_f64()).to_i64()
+            end = std.num.min(std.num.max(end, to), asset.duration_us)
+        }
+    }
+    (start, end)
+}
+
+/// Missing transcripts only matter for files whose main-track picture is cut.
+pub fn untranscribed(before: nz.model.Project, cuts: Vec<nz.engine.recap.RecapCut>, derived: nz.mcp.transcript.Derived) -> Vec<str> {
+    derived.untranscribed.filter({ id => is_cut(before, cuts, id) })
+}
+
+priv fn is_cut(before: nz.model.Project, cuts: Vec<nz.engine.recap.RecapCut>, id: str) -> bool {
+    for t in before.tracks {
+        if t.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips {
+            if !(clip.content is .Media(m) && m.asset_id == id) { continue }
+            for cut in cuts { if cut.start_us < clip.end_us() && cut.end_us > clip.start_us { return true } }
+        }
+    }
+    false
+}
+
+/// The recap of the cut from `before` to `after`, and the files it touches that have no transcript.
+pub fn recap(move before: nz.model.Project, move after: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore) -> (nz.engine.recap.Recap, Vec<str>)
+    needs { std.sys.Fs } {
+    let derived = nz.mcp.transcript.derive(main_track(before), transcripts)
+    let recap = build(before, after, derived)
+    let missing = untranscribed(recap.before, recap.cuts, derived)
+    (recap, missing)
+}
+
+/// Only the main track, heard whatever its volume, so the words counted are those of the cut recording and never an overlay's, and a muted
+/// take keeps its own.
+priv fn main_track(project: nz.model.Project) -> nz.model.Project {
+    let main = project.clone()
+    main.tracks.retain({ t => t.id == nz.model.edit.MAIN_TRACK })
+    for track in mut main.tracks {
+        track.muted = false
+        for clip in mut track.clips { let _ = clip.edit_media({ mut m => { m.volume = 1.0 } }) }
+    }
+    main
+}
+
+/// The time of `before` that the cut took, in order and apart.
+priv fn cut_ranges(before: nz.model.Project, change: nz.session.summary.Cut) -> Vec<nz.engine.recap.RecapCut> {
+    let ranges: Vec<(i64, i64)> = []
+    for t in before.tracks {
+        if t.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips {
+            if clip.is_freeze() { continue }
+            let .Media(m) = clip.content else { continue }
+            let .Some(map) = nz.model.retime.Retime.of(clip) else { continue }
+            let passages: Vec<(i64, i64)> = []
+            if change.gone_assets.contains(m.asset_id) {
+                passages.push((0, if before.asset(m.asset_id) is .Some(a) { a.duration_us } else { 0 }))
+            } else if change.passages.get_view(m.asset_id) is .Some(gone) { passages = gone.to_owned() }
+            for (from, to) in passages {
+                let (a, b) = (place(clip, map.offset_of(from.to_f64())), place(clip, map.offset_of(to.to_f64())))
+                if a != b { ranges.push((std.num.min(a, b), std.num.max(a, b))) }
+            }
+        }
+    }
+    ranges.sort_by_key({ r => r })
+    let cuts: Vec<nz.engine.recap.RecapCut> = []
+    for (start_us, end_us) in ranges {
+        let n = cuts.len()
+        if n > 0 && start_us <= cuts[n - 1].end_us { cuts[n - 1].end_us = std.num.max(cuts[n - 1].end_us, end_us) } else {
+            cuts.push(nz.engine.recap.RecapCut { start_us, end_us, words: 0, retakes: 0 })
+        }
+    }
+    cuts
+}
+
+priv fn place(clip: nz.model.Clip, offset: f64) -> i64 {
+    std.num.max(std.num.min(clip.start_us + std.f64.round(offset).to_i64(), clip.end_us()), clip.start_us)
+}
+
+/// Which cut takes each word, by its middle.
+priv fn owners_of(words: Vec<nz.model.speech.TimelineWord>, cuts: Vec<nz.engine.recap.RecapCut>) -> Vec<Option<u64>> {
+    let all: Vec<Option<u64>> = []
+    for w in words {
+        let mid = w.start_us + (w.end_us - w.start_us) / 2
+        all.push(cuts.find_index({ c => mid >= c.start_us && mid < c.end_us }))
+    }
+    all
+}
+
+/// Whether the cuts took every word of `from..=to`.
+priv fn all_gone(owners: Vec<Option<u64>>, from: u64, to: u64) -> bool {
+    for i in from..=to { if owners[i] is .None { return false } }
+    true
+}
+
+fn build(move before: nz.model.Project, move after: nz.model.Project, derived: nz.mcp.transcript.Derived) -> nz.engine.recap.Recap {
+    let change = nz.session.summary.cut(before, after)
+    let cuts = cut_ranges(before, change)
+    let transcribed = untranscribed(before, cuts, derived).is_empty()
+    if !transcribed { return nz.engine.recap.Recap { before, after, cuts, transcribed } }
+    let owners = owners_of(derived.words, cuts)
+    let words: Vec<nz.engine.recap.RecapWord> = []
+    for i in 0..derived.words.len() {
+        let w = derived.words[i]
+        words.push(nz.engine.recap.RecapWord { start_us: w.start_us, end_us: w.end_us, text: w.text.clone(), removed: owners[i].is_some() })
+        if owners[i] is .Some(cut) { cuts[cut].words += 1 }
+    }
+    for from in lost_attempts(derived, change.gone_assets, owners) { if owners[from] is .Some(cut) { cuts[cut].retakes += 1 } }
+    for asset in change.gone_assets {
+        let said = if derived.sources.get_view(asset) is .Some(words) { !words.is_empty() } else { false }
+        if !said { continue }
+        let .Some(start) = first_start(before, asset) else { continue }
+        if cuts.find_index({ c => start >= c.start_us && start < c.end_us }) is .Some(cut) { cuts[cut].retakes += 1 }
+    }
+    nz.engine.recap.Recap { before, after, cuts, words, transcribed }
+}
+
+/// Where the main track first plays the file.
+priv fn first_start(project: nz.model.Project, asset: str) -> Option<i64> {
+    for t in project.tracks {
+        if t.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in t.clips { if clip.content is .Media(m) && m.asset_id == asset { return .Some(clip.start_us) } }
+    }
+    .None
+}
+
+/// The first words of the attempts at a sentence the cuts took while another stayed, and of the unfinished ones. A take dropped whole is one
+/// retake, however many attempts at sentences it held.
+priv fn lost_attempts(derived: nz.mcp.transcript.Derived, gone_assets: Vec<str>, owners: Vec<Option<u64>>) -> Vec<u64> {
+    let found = nz.analysis.retakes(derived.words, derived.languages)
+    let lost: Vec<(u64, u64)> = []
+    for group in found.groups { if group.sentences.any({ a => !all_gone(owners, a.from, a.to) }) { for a in group.sentences { lost.push((a.from, a.to)) } } }
+    for a in found.unfinished { lost.push((a.from, a.to)) }
+    lost.retain({ a => all_gone(owners, a.0, a.1) && !gone_assets.contains(derived.words[a.0].asset_id) })
+    lost.sort_by_key({ a => a })
+    lost.dedup()
+    [a.0 for a in lost]
+}
+
+/// "Removed 4 words and 1 retake"; none when nothing it counts went.
+pub fn line(totals: nz.engine.recap.RecapTotals) -> Option<str> {
+    let parts: Vec<str> = []
+    for (count, noun) in [(totals.words, "word"), (totals.retakes, "retake"), (totals.pauses, "pause")] {
+        let n = count ?? 0
+        if n == 1 { parts.push("1 $noun") } else if n > 1 { parts.push("$n ${noun}s") }
+    }
+    let last = parts.pop() ?? ""
+    if last.is_empty() { return .None }
+    .Some(if parts.is_empty() { "Removed $last" } else { "Removed ${std.text.join(parts, ", ")} and $last" })
+}

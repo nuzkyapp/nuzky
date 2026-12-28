@@ -3,7 +3,7 @@
 namespace nz.app.export
 
 /// What a person chooses for an export.
-@derive(Copy, Eq, Show) pub struct ExportRequest {
+@derive(nz.serde.Serde, Copy, Eq, Show) pub struct ExportRequest {
     /// Short side in pixels: 720, 1080, 1440 or 2160.
     pub resolution: u32
     pub fps: u32
@@ -99,7 +99,7 @@ pub linear struct Export {
     pub project: nz.model.Project
     pub out: str
     pub options: nz.engine.export.ExportOptions
-    priv moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>
+    priv moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error>
     priv transcripts: nz.session.transcripts.TranscriptStore
 }
 
@@ -159,7 +159,7 @@ pub fn takes_several(out: str) needs { std.sys.Fs, nz.agent.Kept } fails { nz.mo
 
 /// What checking an export takes.
 pub bundle Checking = {
-    std.sys.Fs, nz.sys.Machine, nz.session.Migrations, nz.engine.encoder.Choosing, nz.agent.Kept, nz.app.awaited.Styles,
+    std.sys.Fs, nz.sys.Machine, nz.session.Migrations, nz.engine.encoder.Choosing, nz.agent.Kept, nz.mcp.style.Taking,
 }
 
 /// Checks an export of a timeline of the open project of `host`, the open one without `timeline_id`, to `out` with `options`,
@@ -178,8 +178,8 @@ pub fn prepare(
     let session = host.session.state_on(timeline_id.clone() ?? open.clone())?
     let project = session.project.clone()
     let whole_cut = options.range is .None && project.open_timeline().0 == open
-    let moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error> =
-        if whole_cut { try nz.app.awaited.Styles.moment(host.session, project, session.open_run is .Some(_), false) } else { .Ok(.None) }
+    let moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error> =
+        if whole_cut { try nz.mcp.style.moment(host.session, project.clone(), session.open_run is .Some(_), false) } else { .Ok(.None) }
     let checked = checked(project, host.transcripts, out, options, srt, chapters)?
     Export { project, out: out.clone(), options: checked, moment, transcripts: host.transcripts.share() }
 }
@@ -296,13 +296,13 @@ priv fn Without.leave_out(mut w: Without, name: str, issues: [nz.engine.plugin_e
 }
 
 /// What `learn` takes.
-pub bundle Taught = { std.sys.Threads, std.Log, nz.app.awaited.Styles }
+pub bundle Taught = { std.sys.Threads, nz.mcp.style.Keeping }
 
-priv struct Lesson { moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>, transcripts: nz.session.transcripts.TranscriptStore }
+priv struct Lesson { moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error>, transcripts: nz.session.transcripts.TranscriptStore }
 
 /// Works out and keeps what a moment taught, on its own thread. Learning never changes the style itself, so a failure only
 /// loses a lesson; the page shows new suggestions through `nz.app.style.watch`.
-pub fn learn(move moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>, move transcripts: nz.session.transcripts.TranscriptStore) -> Option<std.sys.Thread<()>>
+pub fn learn(move moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error>, move transcripts: nz.session.transcripts.TranscriptStore) -> Option<std.sys.Thread<()>>
     needs { Taught } {
     match move std.sys.Thread.spawn(Lesson { moment, transcripts: move transcripts }, .{ name: .Some("style-learn") }, { move lesson => learned(move lesson) }) {
         .Ok(thread) => .Some(move thread)
@@ -322,8 +322,8 @@ priv fn learned(move lesson: Lesson) needs { Taught } {
     nz.session.transcripts.TranscriptStore.release(move transcripts)
 }
 
-priv fn keep(moment: Result<Option<nz.app.awaited.Moment>, nz.model.Error>, transcripts: nz.session.transcripts.TranscriptStore)
-    needs { nz.app.awaited.Styles } fails { nz.model.Error } {
+priv fn keep(moment: Result<Option<nz.mcp.style.Moment>, nz.model.Error>, transcripts: nz.session.transcripts.TranscriptStore)
+    needs { nz.mcp.style.Keeping } fails { nz.model.Error } {
     let taken = moment.clone()?
-    if taken is .Some(taught) && nz.app.awaited.Styles.lesson(taught, transcripts)? is .Some(evidence) { nz.app.awaited.Styles.keep_evidence(evidence)? }
+    if taken is .Some(taught) && taught.lesson(transcripts)? is .Some(evidence) { nz.mcp.style.Store.usual().keep_evidence(evidence)? }
 }

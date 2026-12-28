@@ -27,7 +27,7 @@ fn stand_in(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
         .Voices => say(.Voices(voices()))
         .NoVoiceFor { text, voice } => {
             let czech = text.contains("místo") && voice.starts_with("en-")
-            say(.NoVoiceFor(if czech { .Some(nz.app.awaited.NoVoice { why: "This text is in Czech, and Heart speaks only English.", instead: ["cs-marek"] }) } else { .None }))
+            say(.NoVoiceFor(if czech { .Some(nz.mcp.read_aloud.NoVoice { why: "This text is in Czech, and Heart speaks only English.", instead: ["cs-marek"] }) } else { .None }))
         }
         .StartSpeech { .. } => say(.StartSpeech("speech:1"))
         .StartSpeechPreview { .. } => say(.StartSpeechPreview("speech:2"))

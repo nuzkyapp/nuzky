@@ -1,0 +1,237 @@
+/// The sound of a stretch of the timeline as one picture, with what each cut threw away shaded in place, so an agent sees a syllable it
+/// cut off or a breath it kept.
+namespace nz.mcp.waveform
+
+const MAX_RANGE_US: i64 = 60_000_000
+const DEFAULT_WIDTH: u32 = 1200
+/// A cut's own picture: this wide, showing this much of the timeline on each side of it, at most so many a call.
+const CUT_WIDTH: u32 = 600
+const AROUND_CUT_US: i64 = 1_000_000
+const MAX_CUTS: u64 = 16
+/// Rows of the picture: times, the waveform, then word brackets and up to three rows of words.
+priv const TIMES: u64 = 16
+priv const WAVE: u64 = 140
+priv const WORDS: u64 = TIMES + WAVE + 6
+priv const WORD_ROW: u64 = 18
+priv const WORD_ROWS: u64 = 3
+priv const HEIGHT: u64 = WORDS + WORD_ROWS * WORD_ROW
+/// Peaks show from -60 dBFS, so a breath or room noise is visible beside speech.
+priv const FLOOR_DB: f32 = 60.0
+
+priv const PANEL: [u8; 3] = [0x1c, 0x1c, 0x1f]
+priv const SHADE: [u8; 3] = [0x0c, 0x0c, 0x0e]
+priv const HATCH: [u8; 3] = [0x2c, 0x2c, 0x30]
+priv const HEARD: [u8; 3] = [0x29, 0x97, 0xff]
+priv const THROWN: [u8; 3] = [0x6e, 0x6e, 0x75]
+priv const CUT: [u8; 3] = [0xff, 0x9f, 0x0a]
+priv const WORD: [u8; 3] = [0xf2, 0xf2, 0xf5]
+priv const WORD_THROWN: [u8; 3] = [0xa1, 0xa1, 0xa9]
+priv const WORD_SPLIT: [u8; 3] = [0xff, 0x45, 0x3a]
+
+/// A cut in a picture and the words it goes through.
+@derive(Eq, Show)
+struct Shown { t_us: i64, split_words: Vec<str> }
+
+fn Shown.told(s: Shown) -> nz.serde.Value { nz.mcp.json.object([("t_us", nz.mcp.json.int(s.t_us)), ("split_words", nz.mcp.json.texts(s.split_words))]) }
+
+/// The picture being drawn, as straight RGBA.
+priv struct Canvas { width: u64, pixels: Vec<u8> }
+
+priv fn blank(width: u64) -> Canvas {
+    let pixels = std.Vec.zeroed_u8(width * HEIGHT * 4)
+    for i in 0..width * HEIGHT {
+        for c in 0..3u64 { pixels[i * 4 + c] = PANEL[c] }
+        pixels[i * 4 + 3] = 255
+    }
+    Canvas { width, pixels }
+}
+
+@inline priv fn put(mut c: Canvas, x: u64, y: u64, colour: [u8; 3]) {
+    let i = (y * c.width + x) * 4
+    c.pixels[i] = colour[0]
+    c.pixels[i + 1] = colour[1]
+    c.pixels[i + 2] = colour[2]
+}
+
+/// Where each stretch starts, and how much of the sound one column shows.
+priv struct Scale { starts: Vec<f64>, per_px: f64, width: u64 }
+
+priv fn Scale.x_of(s: Scale, k: u64) -> u64 { std.num.min(std.f64.round(s.starts[k] / s.per_px).to_u64(), s.width - 1) }
+
+/// The loudest sample of frames `from..to`.
+priv fn loudest<S: nz.engine.audio.Sound>(sound: S, from: u64, to: u64) -> f32 {
+    let most: f32 = 0.0
+    for i in std.num.min(from * 2, sound.count())..std.num.min(to * 2, sound.count()) {
+        let level = std.f32.abs(sound.at(i))
+        if level > most { most = level }
+    }
+    most
+}
+
+/// A PNG of `start..end` and its cuts. `words` are the source words of each heard file.
+fn draw(
+    project: nz.model.Project, words: Map<str, Vec<nz.model.speech.Word>>, cache: str, range: (i64, i64), width: u32, mut fonts: nz.text.TextRenderer,
+) -> (Vec<u8>, Vec<Shown>) needs { nz.engine.audio.Mixing, nz.text.Type } fails { nz.model.Error } {
+    let speech = heard(project)
+    let (parts, cuts) = parts(speech, range.0, range.1)
+    let whole = 0.0f64
+    for part in parts { whole += part.length() }
+    let scale = Scale { starts: starts_of(parts), per_px: whole / width.to_f64(), width: width.to_u64() }
+    let picture = blank(scale.width)
+    waves(mut picture, speech, parts, scale, cache, range)?
+    edges(mut picture, parts, scale)
+    times(mut picture, parts, cuts, scale, range)
+    let placed = place_words(speech, words, parts, scale.starts, scale.per_px)
+    captions(mut picture, placed, mut fonts)
+    let shown: Vec<Shown> = []
+    for i in 0..cuts.len() {
+        let split: Vec<str> = []
+        for span in placed { if span.is_split(.Some(i)) { split.push(nz.unicode.trim(span.text).to_owned()) } }
+        shown.push(Shown { t_us: cuts[i], split_words: split })
+    }
+    (nz.engine.enhance.png(picture.pixels, width, HEIGHT.to_u32()) catch { why => fail why.to_model() }, shown)
+}
+
+/// The loudness of every column.
+priv fn waves(mut c: Canvas, speech: nz.model.Project, parts: Vec<Part>, scale: Scale, cache: str, range: (i64, i64))
+    needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let first = nz.engine.audio.us_to_samples(range.0)
+    let mix = Vec.filled<f32>(((nz.engine.audio.us_to_samples(range.1) - first) * 2).to_u64(), 0.0)
+    let mixer = nz.engine.audio.Mixer.new(cache)
+    mixer.mix(speech, first, mut mix.view_of_mut())
+    nz.engine.audio.Mixer.close(move mixer)
+    let k = 0u64
+    let x = 0u64
+    while x < scale.width {
+        while !part_at(scale, k, x) { k += 1 }
+        let from_x = x
+        let peaks: Vec<f32> = []
+        match parts[k] {
+            .Heard { from, .. } => {
+                while x < scale.width && part_at(scale, k, x) {
+                    let (lo, hi) = within(scale, parts[k], k, x)
+                    let s0 = (nz.engine.audio.us_to_samples(from + lo.to_i64()) - first).to_u64()
+                    let s1 = (nz.engine.audio.us_to_samples(from + std.f64.ceil(hi).to_i64()) - first).to_u64()
+                    peaks.push(loudest(nz.engine.audio.Floats { samples: mix.view_of() }, s0, std.num.max(s1, s0 + 1)))
+                    x += 1
+                }
+            }
+            .Thrown { asset, from, speed, volume, .. } => {
+                let path = nz.engine.audio.pcm_path(cache, speech.assets[asset])
+                let pcm = match move try nz.engine.audio.Pcm.open(path) {
+                    .Ok(pcm) => move pcm
+                    .Err(_) => fail nz.mcp.failed("AUDIO_NOT_READY: the sound of a file is not prepared")
+                }
+                while x < scale.width && part_at(scale, k, x) {
+                    let (lo, hi) = within(scale, parts[k], k, x)
+                    let s0 = nz.engine.audio.us_to_samples(from + (lo * speed).to_i64()).to_u64()
+                    let s1 = nz.engine.audio.us_to_samples(from + std.f64.ceil(hi * speed).to_i64()).to_u64()
+                    peaks.push(loudest(pcm.samples(), s0, std.num.max(s1, s0 + 1)) * volume)
+                    x += 1
+                }
+                nz.engine.audio.Pcm.close(move pcm)
+            }
+        }
+        let thrown = parts[k] is .Thrown { .. }
+        for i in 0..peaks.len() { column(mut c, from_x + i, peaks[i], thrown) }
+    }
+}
+
+/// Whether column `x` shows part `k`, which it does by its middle.
+priv fn part_at(s: Scale, k: u64, x: u64) -> bool {
+    let middle = (x.to_f64() * s.per_px + (x + 1).to_f64() * s.per_px) / 2.0
+    k + 1 >= s.starts.len() || s.starts[k + 1] > middle
+}
+
+/// Which time of part `k` column `x` shows.
+priv fn within(s: Scale, part: Part, k: u64, x: u64) -> (f64, f64) {
+    let (a, b, start) = (x.to_f64() * s.per_px, (x + 1).to_f64() * s.per_px, s.starts[k])
+    (std.f64.max(a, start) - start, std.f64.min(b, start + part.length()) - start)
+}
+
+priv fn column(mut c: Canvas, x: u64, peak: f32, thrown: bool) {
+    let db = 20.0 * std.f32.log10(std.f32.max(peak, 1e-6))
+    let share = std.f32.min(std.f32.max((db + FLOOR_DB) / FLOOR_DB, 0.0), 1.0)
+    let half = std.f32.max(share * (WAVE / 2 - 2).to_f32(), 0.5)
+    let middle = (TIMES + WAVE / 2).to_f32()
+    for y in TIMES..TIMES + WAVE {
+        let loud = std.f32.abs(y.to_f32() - middle) <= half
+        put(mut c, x, y, if !thrown { if loud { HEARD } else { PANEL } } else if loud { THROWN } else if (x + y) % 6 == 0 { HATCH } else { SHADE })
+    }
+}
+
+/// A line where the sound was cut, and a dashed one between two stretches thrown away.
+priv fn edges(mut c: Canvas, parts: Vec<Part>, scale: Scale) {
+    for k in 1..std.num.max(parts.len(), 1) {
+        let x = scale.x_of(k)
+        if (parts[k - 1] is .Heard { .. }) != (parts[k] is .Heard { .. }) {
+            for y in 0..TIMES + WAVE {
+                put(mut c, x, y, CUT)
+                put(mut c, if x > 0 { x - 1 } else { 0 }, y, CUT)
+            }
+        } else {
+            for y in TIMES..TIMES + WAVE { if y % 6 < 3 { put(mut c, x, y, CUT) } }
+        }
+    }
+}
+
+/// The times of the picture's start, its cuts and its end, as far as each has room.
+priv fn times(mut c: Canvas, parts: Vec<Part>, cuts: Vec<i64>, scale: Scale, range: (i64, i64)) {
+    let places: Vec<(u64, i64)> = [(4, range.0)]
+    for i in 0..cuts.len() {
+        let k = parts.find_index({ p => if p is .Thrown { cut, .. } { cut == i } else { false } })
+        places.push(((if k is .Some(at) { scale.x_of(at) } else { 0u64 }) + 4, cuts[i]))
+    }
+    let free = 0u64
+    for (x, t) in places {
+        let text = seconds(t)
+        if x < free || x + text.len() * 8 > c.width { continue }
+        nz.mcp.media.label(mut c.pixels.view_of_mut(), c.width, (x, 3), text, c.width - x)
+        free = x + text.len() * 8 + 8
+    }
+    let text = seconds(range.1)
+    let taken = text.len() * 8 + 4
+    let x = if c.width > taken { c.width - taken } else { 0u64 }
+    if x >= free { nz.mcp.media.label(mut c.pixels.view_of_mut(), c.width, (x, 3), text, c.width - x) }
+}
+
+priv fn seconds(t: i64) -> str { "${t / 1_000_000}.${nz.mcp.media.padded((t % 1_000_000 / 1000).to_u64(), 3)}" }
+
+/// A bracket under each word, a pixel short so words said without a pause stay apart, and the words in as many rows as there are.
+priv fn captions(mut c: Canvas, placed: Vec<Span>, mut fonts: nz.text.TextRenderer) needs { nz.text.Type } {
+    let rows: [f64; 3] = [0.0, 0.0, 0.0]
+    for span in placed {
+        let split = span.is_split(.None)
+        let colour = if split { WORD_SPLIT } else if span.heard == 0 { WORD_THROWN } else { WORD }
+        let (x0, x1) = (std.f64.max(span.x0, 0.0), std.f64.min(span.x1, c.width.to_f64()) - 1.0)
+        let to = std.num.min(std.num.max(std.f64.ceil(x1).to_u64(), x0.to_u64() + 1), c.width)
+        for x in x0.to_u64()..to { for y in WORDS - 4..WORDS - 2 { put(mut c, x, y, colour) } }
+        let row = 0u64
+        while row < WORD_ROWS && x0 < rows[row] { row += 1 }
+        if row == WORD_ROWS { continue }
+        let style = nz.model.TextStyle {
+            font_size: 12.0, color: "#${hex(colour)}", bold: split, font_family: .None, font_weight: .None, background: .None, max_width: .None,
+            highlight: .None, keywords: .None, shadow: .None, letter_case: std.Default.default(), align: .Center, max_lines: .None,
+        }
+        let drawn = fonts.render(nz.unicode.trim(span.text).to_owned(), style, 1.0, 10_000.0)
+        rows[row] = x0 + drawn.width.to_f64() + 2.0
+        let .Some(image) = fonts.picture(drawn) else { continue }
+        blend(mut c, x0.to_u64(), WORDS + row * WORD_ROW, image)
+    }
+}
+
+priv fn hex(colour: [u8; 3]) -> str { std.enc.hex_str([colour[0], colour[1], colour[2]]) }
+
+/// Draws straight-alpha `image` over the picture with its top left at `x, y`, cut at the picture's edges.
+priv fn blend(mut c: Canvas, x: u64, y: u64, image: nz.text.TextImage) {
+    let (w, h) = (image.width.to_u64(), image.height.to_u64())
+    for row in 0..std.num.min(h, if y < HEIGHT { HEIGHT - y } else { 0 }) {
+        for col in 0..std.num.min(w, if x < c.width { c.width - x } else { 0 }) {
+            let (src, dst) = ((row * w + col) * 4, ((y + row) * c.width + x + col) * 4)
+            let alpha = image.data[src + 3].to_u32()
+            for k in 0..3u64 {
+                c.pixels[dst + k] = ((image.data[src + k].to_u32() * alpha + c.pixels[dst + k].to_u32() * (255 - alpha)) / 255).to_u8()
+            }
+        }
+    }
+}

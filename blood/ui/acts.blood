@@ -284,7 +284,6 @@ pub fn Editor.open_voiceover(mut e: Editor, makes: Option<Narration>) {
     let to = makes ?? (if e.stored.text(NARRATION) == .Some("read") { Narration.Read } else { Narration.Record })
     if makes is .Some(m) { e.stored.set(NARRATION, if m is .Record { "record" } else { "read" }) }
     if e.voiceover == .Some(to) { return }
-    // The countdown shows over the timeline's picture, which an item shown from the library would hide.
     if e.voiceover is .None { e.close_item() }
     e.voiceover = .Some(to)
     e.tell(.Voiceover)

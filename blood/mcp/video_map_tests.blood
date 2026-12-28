@@ -1,0 +1,96 @@
+namespace nz.mcp.video_map
+
+priv fn footage(id: str, seconds: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: id.clone(), name: "$id.mp4", path: "/none/$id.mp4", kind: .Video, duration_us: seconds * 1_000_000, width: 1920, height: 1080, fps: 30.0, has_audio: false,
+        credit: .None, part: .None, speech: .None,
+    }
+}
+
+/// A person in the middle of a flat picture of `colour`, their face at the top.
+priv fn look(colour: u8) -> nz.vision.looks.Look {
+    let tints = std.Vec.filled<u16>(64, 0)
+    tints[(colour / 64).to_u64()] = 1000
+    nz.vision.looks.Look {
+        faces: .Some([nz.vision.looks.Face { rect: .{ x: 0.45, y: 0.2, w: 0.1, h: 0.2 } }]),
+        person: .Some([if row >= 3 { 0b0000_0001_1000_0000u16 } else { 0u16 } for row in 0..GRID]),
+        cells: std.Vec.filled<u8>(CELLS_IN_GRID * 3, colour), tints, light: 0.4, sharp: 1.0,
+    }
+}
+
+/// What is known of a file that shows `before` until `cut_us` and `after` from there on.
+priv fn known(asset: nz.model.Asset, before: u8, cut_us: i64, after: u8) -> nz.vision.looks.Looks {
+    let all = nz.vision.looks.Looks {}
+    for t in nz.vision.looks.times(asset, 0, asset.duration_us) { all.looks.insert(t, look(if t < cut_us { before } else { after })) }
+    all
+}
+
+priv fn project(assets: Vec<nz.model.Asset>, clips: Vec<nz.model.Clip>) -> nz.model.Project {
+    let p = nz.model.Project.new("map")
+    p.canvas.width = 1080
+    p.canvas.height = 1920
+    p.assets = assets.clone()
+    p.tracks[0].clips = clips.clone()
+    p
+}
+
+/// A clip from `start` on, `duration` long, that plays the file from `source` on, all in seconds.
+priv fn clip(id: str, asset: nz.model.Asset, start: i64, duration: i64, source: i64, speed: f32, scale: f32) -> nz.model.Clip {
+    let content = nz.model.edit.media(asset, nz.model.Transform { scale, ..std.Default.default<nz.model.Transform>() }, .None)
+    let clip = nz.model.Clip.new(id.clone(), start * 1_000_000, duration * 1_000_000, content)
+    let _ = clip.edit_media({ mut m => {
+        m.source_in_us = source * 1_000_000
+        m.speed = speed
+    } })
+    clip
+}
+
+priv fn no_words() -> nz.mcp.transcript.Derived { nz.mcp.transcript.Derived.new(nz.model.Project.new("none"), Map.new<str, Vec<nz.model.speech.Word>>(), []) }
+
+priv fn lines(p: nz.model.Project, files: Vec<nz.vision.looks.Looks>) -> Vec<str> needs { nz.engine.audio.Caching, nz.vision.covered.Placing } {
+    timeline_lines(p, no_words(), "/none", Known { files: files.clone() }, samples(p, 0, p.duration_us()), 0, p.duration_us())
+}
+
+test "views follow cuts, speed and framing" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        // The file shows one view for 10 s, then another.
+        let asset = footage("talk", 20)
+        let files: Vec<nz.vision.looks.Looks> = [known(asset, 40, 10_000_000, 200)]
+        let whole = lines(project([asset.clone()], [clip("a", asset, 0, 20, 0, 1.0, 1.0)]), files)
+        std.test.assert_msg(whole[0].starts_with("A 0-9.8: face 45,41,10,6;") && whole[1].starts_with("B 9.8-20: "), "$whole")
+        // From 6 s at double speed the views meet at 2 s; a later clip goes back to the first; filling 9:16 makes the face three times
+        // as large and leaves no room beside the person, only over and under them.
+        let fill: f32 = 1920.0 / (1080.0 * 1080.0 / 1920.0)
+        let cut = lines(project([asset.clone()], [clip("a", asset, 0, 5, 6, 2.0, fill), clip("b", asset, 5, 3, 1, 1.0, fill)]), files)
+        std.test.assert_msg(cut.len() == 2 && cut[0].contains("free 4,"), "$cut")
+        std.test.assert_msg(cut[0].starts_with("A 0-1.8 5-8: face 34,20,32,20;") && cut[1].starts_with("B "), "$cut")
+    }
+}
+
+test "a file not seen yet gets no view of the one before it" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let (seen, unseen) = (footage("talk", 10), footage("other", 10))
+        let p = project([seen.clone(), unseen.clone()], [clip("a", seen, 0, 10, 0, 1.0, 1.0), clip("b", unseen, 10, 10, 0, 1.0, 1.0)])
+        let found = lines(p, [known(seen, 40, 0, 40), nz.vision.looks.Looks {}])
+        std.test.assert_msg(found.len() == 1 && found[0].starts_with("A 0-10: "), "$found")
+    }
+}
+
+test "a file that cannot be read is tried once and the map says what is missing" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()),
+        nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()),
+    } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let asset = footage("gone", 5)
+        let (p, cache) = (project([asset.clone()], [clip("a", asset, 0, 5, 0, 1.0, 1.0)]), temp.path().clone())
+        assert !ready(p, cache, "/none")
+        let go = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move go)
+        go.with({ cancel => try prepare(p, cache, "/none", cancel, { _, _ => () }) })?
+        assert ready(p, cache, "/none")
+        let map = text(p, no_words(), cache, "/none", .None, false) ?? ""
+        std.test.assert_msg(map.contains("missing: 10 of 10 moments not seen; cannot read gone.mp4; no face and person models"), map)
+    } }
+}

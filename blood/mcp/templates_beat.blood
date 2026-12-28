@@ -1,0 +1,86 @@
+/// Putting the cuts of a template on the beat of its song.
+namespace nz.mcp.templates
+
+/// The song the cuts of a project go to.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Song {
+    pub name: str
+    pub bpm: f64
+    pub cuts_moved_to_beat: u64
+}
+
+/// Moves the cuts of `project` to the beat of its song and answers the edits that do. Without music, with several songs or
+/// without a steady beat it changes nothing.
+pub fn to_beat(mut project: nz.model.Project, cache: str, cancelled: () -> bool) -> (Vec<nz.model.edit.EditCmd>, Option<Song>)
+    needs { nz.engine.audio.Caching, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let .Ok((track, clip)) = try nz.mcp.beats.music_clip(project, .None) else { return ([], .None) }
+    let song = if project.clip_asset(project.tracks[track].clips[clip]) is .Some(asset) { asset.to_owned() } else { return ([], .None) }
+    let beats = nz.analysis.beats_cancellable(song, cache, { => cancelled() }) catch { why => fail why.to_model() }
+    let edits = on_beat(project, beats)?
+    let moved: u64 = 0
+    for edit in edits {
+        let _ = project.apply(edit.clone())?
+        if edit is .TrimClip { .. } { moved += 1 }
+    }
+    (edits, .Some(Song { name: song.name, bpm: beats.bpm, cuts_moved_to_beat: moved }))
+}
+
+/// Where the beats of the song at `(track, clip)` fall on the timeline, each on a frame.
+priv fn beat_times(project: nz.model.Project, song: nz.model.Clip, m: nz.model.MediaClip, beats: nz.analysis.Beats) -> Vec<i64> {
+    let fps = std.num.max(project.canvas.fps, 1)
+    let times: Vec<i64> = []
+    for s in beats.beats_us {
+        if s < m.source_in_us { continue }
+        let t = song.start_us + std.f64.round((s - m.source_in_us).to_f64() / m.speed.to_f64()).to_i64()
+        if t >= song.end_us() { continue }
+        let frame = std.f64.round(std.num.max(t, 0).to_f64() * fps.to_f64() / 1_000_000.0).to_u64()
+        times.push(nz.engine.export.frame_time_us(frame, fps))
+    }
+    times
+}
+
+priv fn apart(a: i64, b: i64) -> i64 { std.num.max(a, b) - std.num.min(a, b) }
+
+/// The edits that put the cuts of the main track on the nearest beat of the song, each moved by less than half a beat, so the
+/// template's rhythm stays. Clips over the video move with it.
+priv fn on_beat(project: nz.model.Project, beats: nz.analysis.Beats) -> Vec<nz.model.edit.EditCmd>
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    if beats.confidence < nz.mcp.beats.MIN_CONFIDENCE { return [] }
+    let (track, clip) = nz.mcp.beats.music_clip(project, .None)?
+    let song = project.tracks[track].clips[clip].clone()
+    let .Media(m) = song.content else { return [] }
+    if nz.model.retime.is_retimed(song) { return [] }
+    let times = beat_times(project, song, m, beats)
+    let half = (30_000_000.0 / std.f64.max(beats.bpm, 1.0) / m.speed.to_f64()).to_i64()
+    let one_frame = std.f64.ceil(project.frame_duration_us()).to_i64()
+    let out: Vec<nz.model.edit.EditCmd> = []
+    let now = project.clone()
+    if !project.tracks[track].keep_in_place {
+        let keep: nz.model.edit.EditCmd = .UpdateTrack { track_id: project.tracks[track].id.clone(), muted: .None, hidden: .None, keep_in_place: .Some(true), locked: .None }
+        let _ = now.apply(keep.clone())?
+        out.push(keep)
+    }
+    let kept = out.len()
+    let .Some(main) = project.tracks.find_index({ t => t.id == nz.model.edit.MAIN_TRACK }) else { return [] }
+    for i in 0..std.num.max(now.tracks[main].clips.len(), 1) - 1 {
+        let cut = now.tracks[main].clips[i].clone()
+        let end = cut.end_us()
+        let nearest: Option<i64> = .None
+        for t in times {
+            if t <= cut.start_us + 2 * one_frame { continue }
+            if nearest is .Some(best) && apart(best, end) <= apart(t, end) { continue }
+            nearest = .Some(t)
+        }
+        let .Some(beat) = nearest else { continue }
+        if apart(beat, end) <= one_frame || apart(beat, end) > half { continue }
+        let trim: nz.model.edit.EditCmd = .TrimClip { clip_id: cut.id.clone(), start_us: cut.start_us, duration_us: beat - cut.start_us, source_in_us: .None }
+        let next = now.clone()
+        if (try next.apply(trim.clone())).is_ok() && next.tracks[main].clips[i].end_us() == beat {
+            now = next
+            out.push(trim)
+        }
+    }
+    if out.len() == kept { return [] }
+    out
+}

@@ -1,0 +1,352 @@
+/// The style as it is kept, shared between the creator's computers and shown.
+namespace nz.mcp.style
+
+/// The longest one of the creator's own rules may be, in characters.
+pub const MAX_OWN_RULE: u64 = 1200
+/// Among the names learning leaves alone, says the style is written in today's form, or that the creator put it back as it was,
+/// so it is rewritten once. A name there, since older versions of Nuzky keep and sync every one, and drop a field they do not
+/// know.
+const FORM: str = "form-2"
+/// The version code alone made of a style in an older form, and the one an AI rewrote the creator's own rules in.
+pub const REARRANGED: str = "Rewrote the file so it reads better"
+pub const REWRITTEN: str = "AI: Rewrote your rules so they read better"
+
+/// Why learning leaves a rule alone.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Frozen {
+    Rejected
+    Removed
+    Reverted
+    /// The creator changed it by hand.
+    Edited
+}
+
+/// The choices of an accepted rule. Spelling once held every word in one "Corrections" choice; read as a choice per word, a
+/// Spelling accepted then still matches what learning finds now.
+@derive(Eq, Show)
+pub struct Choices { pub all: Vec<nz.analysis.style.Choice> }
+
+impl std.Json for Choices {
+    fn to_json(c: Self, mut out: [u8], mut at: u64) { std.Json.to_json(c.all, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let all: Vec<nz.analysis.style.Choice> = std.Json.from_json_at(bytes, mut at, depth)?
+        Choices { all: by_word(all) }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "choices") }
+}
+
+priv fn by_word(move choices: Vec<nz.analysis.style.Choice>) -> Vec<nz.analysis.style.Choice> {
+    if choices.len() != 1 || choices[0].name != "Corrections" { return choices }
+    let said = choices[0].value.clone()
+    if said.len() < 2 || !said.starts_with("\"") || !said.ends_with("\"") { return choices }
+    let words: Vec<nz.analysis.style.Choice> = []
+    for pair in said[1..said.len() - 1].clone().split("\", \"") {
+        let parted: Option<std.text.Pair> = try pair.split_once("\" as \"")
+        let .Some(p) = parted else { continue }
+        words.push(nz.analysis.style.Choice.text("\"${p.before}\"", "\"${p.after}\""))
+    }
+    words.sort_by({ a, b => if a.name == b.name { std.text.cmp(a.value, b.value) } else { std.text.cmp(a.name, b.name) } })
+    words
+}
+
+/// A learned rule in the style: what it said when the creator accepted it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Accepted {
+    pub summary: str
+    pub choices: Choices
+    /// The finished video it was measured from, for a rule taken from a template.
+    @nz.serde.Serde(skip: true)
+    pub template: Option<str>
+}
+
+/// What a version of the style holds besides its number, time and name.
+@derive(nz.serde.Serde, Default, Eq, Show)
+@nz.serde.Serde(plain: true)
+struct Version {
+    index: u64
+    at_ms: u64
+    label: str
+    /// EDIT.md; none is the default style, without the file.
+    text: Option<str>
+    @nz.serde.Serde(default: true)
+    accepted: nz.serde.Sorted<Accepted>
+    /// By rule title, or "header", "overview" and "rare" for the text around the rules.
+    @nz.serde.Serde(default: true)
+    frozen: nz.serde.Sorted<Frozen>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum EvidenceKind {
+    /// A recording and the finished video the creator cut from it.
+    Pair
+    /// A project the creator exported or cut after the AI.
+    Project
+    /// A recording in a timeline the creator cut in another editor.
+    Timeline
+}
+
+/// Everything learning needs from one video, so the style can be learned again at any time.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Evidence {
+    @nz.serde.Serde(default: true)
+    pub seq: u64
+    /// Learning the same video again replaces its evidence: the pair's files, or the project.
+    pub key: str
+    pub kind: EvidenceKind
+    /// What the creator calls it.
+    pub title: str
+    pub at_ms: u64
+    /// The share of the cut's speech found in the recording, for pairs.
+    pub matched: Option<f32>
+    pub recording: str
+    pub cut: str
+    pub language: str
+    pub recording_us: i64
+    pub words: Vec<nz.model.speech.Word>
+    pub cut_words: Vec<nz.model.speech.Word>
+    pub alignment: nz.analysis.style.Alignment
+    pub picture: nz.analysis.style.Picture
+    /// Where each recording word plays in a project's timeline.
+    @nz.serde.Serde(skip: true)
+    pub places: Option<Vec<Option<nz.analysis.style.Place>>>
+    @nz.serde.Serde(default: true, skip: true)
+    pub corrections: Vec<nz.analysis.style.Correction>
+}
+
+pub fn Evidence.source(e: Evidence) -> nz.analysis.style.Source from { e } {
+    nz.analysis.style.Source {
+        recording: e.recording.clone(),
+        cut: e.cut.clone(),
+        language: e.language.clone(),
+        recording_us: e.recording_us,
+        words: e.words.view_of(),
+        cut_words: e.cut_words.view_of(),
+        alignment: e.alignment,
+        picture: e.picture,
+        places: e.places,
+        corrections: e.corrections.view_of(),
+    }
+}
+
+/// The same lesson as `other`: it would teach the same, whatever its name and time.
+fn Evidence.same_lesson(e: Evidence, other: Evidence) -> bool {
+    e.words == other.words && e.cut_words == other.cut_words && e.alignment == other.alignment && e.picture == other.picture
+        && e.places == other.places && e.corrections == other.corrections
+}
+
+/// What the videos in `evidence` teach together.
+pub fn learned_from(evidence: [Evidence]) -> nz.analysis.style.Learned {
+    let sources: Vec<nz.analysis.style.Source> = []
+    for i in 0..evidence.len() {
+        let e: view Evidence = evidence[i]
+        sources.push(e.source())
+    }
+    nz.analysis.style.learned(sources)
+}
+
+/// The style as the app shows it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct StyleView {
+    /// The version shown; saving the text checks it is still the newest.
+    pub version: u64
+    /// EDIT.md, none without a style.
+    pub text: Option<str>
+    /// The creator's own rules.
+    pub own: Vec<str>
+    /// Learned rules in the style, in file order.
+    pub rules: Vec<ActiveRule>
+    pub suggestions: Vec<Suggestion>
+    pub not_learned: Vec<NotLearned>
+    /// Newest first.
+    pub sources: Vec<LearnedFrom>
+    /// Newest first.
+    pub versions: Vec<StyleVersion>
+    /// The version Nuzky rewrote into a new form by itself, while the style builds on it.
+    pub rewritten: Option<Rewritten>
+}
+
+/// A style Nuzky rewrote into a new form by itself, once after an update.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Rewritten {
+    pub version: u64
+    /// The version as it was before, which restoring puts back.
+    pub before: u64
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ActiveRule {
+    pub title: str
+    pub summary: str
+    /// The creator changed it by hand, so learning leaves it alone.
+    pub by_you: bool
+    /// How well the videos learned from now back it; none when they no longer make its choices.
+    pub confidence: Option<Confidence>
+    pub state: RuleState
+    /// The finished video it was taken from, for a rule added from a template.
+    pub template: Option<str>
+}
+
+/// What learning finds now for a rule of the style.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum RuleState {
+    /// The same choices, as sure as the confidence says.
+    Backed
+    /// Other choices, which a suggestion would change the rule to.
+    ChangeSuggested
+    /// Other choices, but the creator kept the rule: they rejected the change, reverted the rule or changed it by hand.
+    Kept
+    /// Nothing of it.
+    NotSeen
+    /// Taken from a template, which the creator's own videos have not shown yet.
+    FromTemplate
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Suggestion {
+    pub title: str
+    pub summary: str
+    /// The style already has this rule and learning would change it.
+    pub update: bool
+    pub changes: Vec<Change>
+    pub confidence: Confidence
+    pub moments: Vec<StyleMoment>
+    /// The rule as EDIT.md would hold it.
+    pub text: str
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Change { pub name: str, pub from: Option<str>, pub to: Option<str> }
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Confidence {
+    /// High in 3 or more videos or at 10 or more moments, medium in 2 videos or at 3 or more moments, low otherwise.
+    pub level: Level
+    pub videos: u64
+    /// Videos learned from in all.
+    pub of: u64
+    pub moments: u64
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Level { High, Medium, Low }
+
+/// Learning from one project makes one video however long the creator works in it, so the moments count too.
+fn Level.of(videos: u64, moments: u64) -> Level {
+    if videos >= 3 || moments >= 10 { .High } else if videos == 2 || moments >= 3 { .Medium } else { .Low }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct StyleMoment {
+    pub video: str
+    /// In the recording, or in the finished cut where the rule says so.
+    pub time_us: i64
+    pub line: str
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct NotLearned { pub title: str, pub reason: Frozen }
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct LearnedFrom {
+    pub title: str
+    pub kind: EvidenceKind
+    pub at_ms: u64
+    pub matched: Option<f32>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct StyleVersion { pub index: u64, pub label: str, pub at_ms: u64 }
+
+/// What adding a template would make the style.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplatePreview {
+    /// EDIT.md as it would be.
+    pub text: str
+    /// The version it would go over; adding checks it is still the newest.
+    pub version: u64
+    /// The template's rules that replace one the style has, by title.
+    pub replaces: Vec<str>
+}
+
+/// A template as the app shows it: what it teaches, each in a line, and what it could not measure.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplateView {
+    pub name: str
+    pub duration_us: i64
+    pub measured_us: i64
+    pub rules: Vec<TemplateLesson>
+    pub unmeasured: Vec<TemplateGap>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplateLesson { pub title: str, pub summary: str }
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplateGap { pub title: str, pub why: str }
+
+pub fn TemplateView.of(template: nz.analysis.style.Template) -> TemplateView {
+    TemplateView {
+        name: template.name.clone(),
+        duration_us: template.duration_us,
+        measured_us: template.measured_us,
+        rules: template.rules.map({ r => TemplateLesson { title: r.title.clone(), summary: r.summary.clone() } }),
+        unmeasured: template.unmeasured.map({ u => TemplateGap { title: u.title.clone(), why: u.why.clone() } }),
+    }
+}
+
+/// The template's kept rules as a project keeps them.
+pub fn project_template(template: nz.analysis.style.Template, leave_out: [str]) -> nz.model.ProjectTemplate fails { nz.model.Error } {
+    let summaries = template.kept(leave_out).map({ r => r.summary.clone() })
+    if summaries.is_empty() { fail nz.mcp.failed(NOTHING_KEPT) }
+    nz.model.ProjectTemplate { name: template.name.clone(), summaries, text: template.project_text(leave_out) }
+}
+
+const NOTHING_KEPT: str = "NOTHING_KEPT: keep at least one thing the template teaches"
+
+/// The style as the user's other computers get it through their Nuzky account: EDIT.md and what learning needs to know of
+/// its rules, without what this computer learned from its own videos.
+@derive(nz.serde.Serde, Default, Eq, Show)
+pub struct Shared {
+    /// EDIT.md; none for the guide's defaults.
+    pub text: Option<str>
+    @nz.serde.Serde(default: true)
+    pub accepted: nz.serde.Sorted<Accepted>
+    /// By rule title, or "header", "overview" and "rare" for the text around the rules.
+    @nz.serde.Serde(default: true)
+    pub frozen: nz.serde.Sorted<Frozen>
+    /// When it changed, in milliseconds since 1970; none for no style yet.
+    @nz.serde.Serde(default: true)
+    pub at_ms: u64
+    /// What changed, as Versions names it.
+    @nz.serde.Serde(default: true)
+    pub label: str
+}
+
+/// The same style, whenever it changed.
+pub fn Shared.same(s: Shared, other: Shared) -> bool { s.text == other.text && s.accepted == other.accepted && s.frozen == other.frozen }
+
+/// No style: the guide's defaults.
+pub fn Shared.is_default(s: Shared) -> bool { s.same(std.Default.default<Shared>()) }
+
+/// Whether the style is in today's form, or the creator chose the form it has.
+pub fn Shared.in_form(s: Shared) -> bool { has(s.frozen, FORM) }
+
+/// Whether the last change of the style was Nuzky rewriting it into today's form.
+pub fn Shared.only_rewritten(s: Shared) -> bool { s.label == REWRITTEN || s.label == REARRANGED }
+
+/// The style as one the creator chose, which is not rewritten again.
+pub fn Shared.chosen(move s: Shared) -> Shared {
+    if s.text is .Some(_) { s.frozen.insert(FORM.clone(), .Edited) }
+    s
+}
+
+fn has<T>(all: nz.serde.Sorted<T>, name: str) -> bool { all.find(name) is .Some(_) }
+
+/// Kept in `style/settings.json`, where the app, the CLI and agents' MCP servers all read it.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct StyleSettings {
+    /// Learn from every export and from edits of a kept AI cut. Off, the style learns only when asked to.
+    pub learn_from_edits: bool = true
+}

@@ -47,6 +47,7 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.State, state: nz.session.SessionSt
     let unfiltered = args.range is .None && args.clip_ids is .None
     let named = args.clip_ids is .Some(_)
     let value = state_value(state, args)?
+    set_one_sided(mut value, state.project, b.host.cache_dir)
     if !unfiltered { nz.mcp.compact.keep_what_clips_need(mut value) }
     nz.mcp.compact.share_folder(mut value)
     if !named {
@@ -73,8 +74,19 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.State, state: nz.session.SessionSt
         nz.mcp.json.set(mut value, "untranscribed", nz.mcp.json.texts(nz.mcp.transcript.to_transcribe(project, b.host.transcripts)))
         let exporting = b.host.jobs.running_of(b.client.id, "export")
         if !exporting.is_empty() { nz.mcp.json.set(mut value, "exporting", nz.mcp.json.texts(exporting)) }
+        let _ = nz.mcp.video_map.start(b, project, state)
     }
     value
+}
+
+/// Files whose sound is prepared and was recorded on one side say which, so a clip of one can play it in both ears with mono.
+priv fn set_one_sided(mut value: nz.serde.Value, project: nz.model.Project, cache: str) needs { std.sys.Fs, nz.engine.Kept } {
+    let sides: Vec<Option<nz.model.Mono>> = [nz.engine.audio.sound_only_in(cache, asset) for asset in project.assets]
+    let _ = value.edit("assets", { mut assets =>
+        let _ = assets.edit_list({ mut assets =>
+            for i in 0..std.num.min(assets.len(), sides.len()) { if sides[i] is .Some(side) { nz.mcp.json.set(mut assets[i], "soundOnlyIn", nz.mcp.json.of(side)) } }
+        })
+    })
 }
 
 /// Leaves out what an agent has no use for.
@@ -87,7 +99,7 @@ priv fn leave_out_unread(mut track: nz.model.Track) {
 
 /// The parts of a project an agent asked for, which is also the project a plugin reads.
 fn state_value(state: nz.session.SessionState, args: nz.mcp.params.State) -> nz.serde.Value
-    needs { nz.mcp.fonts.Installed, nz.text.Type, nz.engine.plugin_effects.Judge } fails { nz.model.Error } {
+    needs { nz.mcp.fonts.Installed, nz.text.Type, nz.engine.plugin_effects.Judge, nz.graphics.Kept, nz.graphics.Libraries, nz.graphics.Pictures } fails { nz.model.Error } {
     if args.range is .Some(range) && (range.start_us < 0 || range.end_us <= range.start_us) {
         fail nz.mcp.failed("INVALID_RANGE: invalid half-open timeline range")
     }
@@ -141,6 +153,9 @@ fn state_value(state: nz.session.SessionState, args: nz.mcp.params.State) -> nz.
     let fonts = nz.mcp.fonts.missing(nz.mcp.fonts.families(state.project))
     nz.mcp.json.set(mut value, "missing_fonts", nz.mcp.json.texts(fonts))
     set_effect_issues(mut value, state.project)
+    let broken: Vec<nz.serde.Value> = []
+    for issue in nz.graphics.issues(state.project) { broken.push(nz.mcp.json.object([("clip_id", nz.mcp.json.text(issue.0)), ("message", nz.mcp.json.text(issue.1))])) }
+    if !broken.is_empty() { nz.mcp.json.set(mut value, "graphic_issues", nz.serde.Value.List(broken)) }
     nz.mcp.json.set(mut value, "filtered", nz.mcp.json.flag(args.range is .Some(_) || args.clip_ids is .Some(_)))
     value
 }

@@ -29,7 +29,7 @@ priv fn heard() -> nz.analysis.Beats {
 /// Another rhythm takes the place of the cut it follows, so one undo leads back to the video before both.
 @timeout(ms: 60000)
 test "another rhythm replaces the cut so one undo leads back" {
-    provide { nz.app.Bench, nz.app.awaited.Beats.StandIn } { provide {
+    provide { nz.app.Bench } { provide {
         nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {
         let dir = nz.app.make_folder()?

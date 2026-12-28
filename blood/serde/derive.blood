@@ -152,7 +152,17 @@ priv fn struct_bodies(mut b: std.meta.Builder, s: std.meta.Schema, u: Use, head:
 
     let (bytes, from, depth) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1), std.meta.param(mut b, 2))
     let what = std.meta.str_lit(mut b, "struct $title")
-    let scanned = quote { $(u.scan)($bytes, mut $from, $depth, $what)? }
+    let (flattens, needed): (bool, Vec<std.meta.Field>) = (false, [])
+    for f in fields {
+        let p = policy(f, head.plain)?
+        if p.flatten { flattens = true }
+        let usual = p.ignore || p.default || f.default is .Literal { .. } || std.meta.instance_item(s, f.ty, "std.Option") is .Some(_)
+        if !usual { needed.push(f.clone()) }
+    }
+    let scanned = if flattens { quote { $(u.scan)($bytes, mut $from, $depth, $what)? } } else {
+        let (all, least) = (names_of(mut b, fields, head.plain)?, names_of(mut b, needed, head.plain)?)
+        quote { if $(u.is_list)($bytes, $from) { $(u.scan_list)($bytes, mut $from, $depth, $what, $all, $least)? } else { $(u.scan)($bytes, mut $from, $depth, $what)? } }
+    }
     let inits = read_fields(mut b, s, u, fields, head.plain)?
     let target = s.target
     let built = quote { $target { ..$inits } }

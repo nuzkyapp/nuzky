@@ -1,0 +1,64 @@
+/// A commentary read aloud from text: the voices and the jobs that read a text to listen to or to put on the timeline.
+namespace nz.shell
+
+priv const BUSY: str = "Another text is being read aloud"
+priv const STARTING: str = "Starting to read aloud"
+priv const OTHER_VOICE: str = "Another voice is downloading. Wait until it is done, then download this one."
+
+/// Plays the voice's sample, which comes with Nuzky or is what a person's own voice says now, as `preview_sound` does under the
+/// name `id`.
+fn App.play_voice(a: App, voice: str, id: str) -> nz.app.api.PreviewStarted needs { Working } fails { nz.model.Error } {
+    a.play_file(id, { stop => try sample_of(voice, a.cache, stop) })?
+}
+
+priv fn sample_of(voice: str, cache: str, stop: std.sync.Shared<std.sync.Atomic<bool>>) -> str needs { Working } fails { nz.model.Error } {
+    let known = nz.mcp.read_aloud.voice(voice)?
+    let made = stop.with({ s => try nz.mcp.read_aloud.sample(known, cache, s) })
+    made?
+}
+
+/// Downloads the voice the person chose, going on where it stopped before.
+fn App.start_voice_download(a: App, voice: str) -> str needs { Working } fails { nz.model.Error } {
+    let known = nz.mcp.read_aloud.voice(voice)?
+    let id = nz.app.read_aloud.download_job(known)
+    let busy = if a.jobs.runs(id) { "The voice is already downloading" } else { OTHER_VOICE }
+    a.start_job("voice-model", .{ id, kind: "voice-model", label: "Voice ${known.name}", work: .VoiceDownload(known) }, busy, "Starting the download of the voice")?
+}
+
+fn download_voice(voice: nz.vision.speak.Voice, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let got = stop.with({ s => try nz.mcp.read_aloud.download(voice, s, { at, phase => progress.at(at, .Some(phase.clone())) }) })
+    got?
+}
+
+/// Removes the voice and those that share its model, and answers the voices as they are then.
+fn App.remove_voice(a: App, voice: str) -> Vec<nz.app.read_aloud.VoiceInfo> needs { Working } fails { nz.model.Error } {
+    nz.app.read_aloud.remove(a.jobs, a.agents_jobs(), voice, a.cache)?
+    nz.app.read_aloud.voices()?
+}
+
+/// Reads the text aloud without adding it; the job's output is the name to play it by with `SpeechPlay`. Adding the same text
+/// with the same voice after that takes this very sound.
+fn App.start_listening(a: App, text: str, voice: str) -> str needs { Working } fails { nz.model.Error } {
+    a.start_job("speech", .{ id: new_job("speech"), kind: "speech", label: "Reading aloud", work: .Listen(.{ text: text.clone(), voice: voice.clone(), captions: false }) }, BUSY, STARTING)?
+}
+
+fn App.listen(a: App, request: nz.app.read_aloud.Request, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let path = nz.app.read_aloud.listen(request, a.cache, stop, { at, phase => progress.at(at, phase) })?
+    let file = name_of(path)
+    nz.mcp.json.encode(nz.mcp.json.object([("sound", nz.mcp.json.text(file[0..file.rfind(".") ?? file.len()].clone()))]))
+}
+
+/// Reads the text aloud and puts it at `place` as one undo step; the voice is downloaded first when it is missing.
+fn App.start_reading(a: App, move request: nz.app.read_aloud.Request, move place: nz.mcp.read_aloud.Place, epoch: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    let (at, _) = a.view(epoch)?
+    a.start_job("speech", .{ id: new_job("speech"), kind: "speech", label: "Reading aloud", work: .ReadAloud { at, request, place } }, BUSY, STARTING)?
+}
+
+fn App.read_aloud(a: App, at: Origin, request: nz.app.read_aloud.Request, place: nz.mcp.read_aloud.Place, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let open = a.opened(at)
+    defer nz.app.jobs.Open.release(move open)
+    let added = nz.app.read_aloud.add(open, request, place, a.cache, stop, { at, phase => progress.at(at, phase) })?
+    let out = nz.mcp.json.object([("clipId", nz.mcp.json.text(added.clip_id)), ("startUs", nz.mcp.json.int(added.start_us))])
+    told_step(mut out, .Some(added.step.clone()))
+    nz.mcp.json.encode(out)
+}

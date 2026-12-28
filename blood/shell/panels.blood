@@ -1,0 +1,80 @@
+/// What the panels beside the timeline keep from one request to the next.
+namespace nz.shell
+
+pub linear struct Panels {
+    /// Draws the cover while its editor is open.
+    covers: std.sync.Shared<std.sync.Mutex<nz.app.cover.Covers>>
+    beats: nz.app.beats.BeatCuts
+    voiceover: nz.app.voiceover.Recorder
+    own_voices: nz.app.own_voice.OwnVoices
+    screen: ScreenRecorder
+    /// What runs for a panel and is no job, each with what stops it: `sound:` downloads by the sound, `sound-preview:`, `video:` is
+    /// a download from YouTube, `video-add:` one being added by the id Media gave it, `plugin-preview:` and `gallery-install`.
+    errands: nz.app.jobs.Jobs
+    notes: std.sync.Shared<std.sync.Mutex<Notes>>
+}
+
+/// Nothing slow is done under its lock.
+struct Notes {
+    /// The picture of the YouTube video in the dialog.
+    video: Option<nz.model.Asset> = .None
+    /// The gallery of plugins as last read while the person had it open.
+    gallery: Option<nz.mcp.plugin_gallery.Gallery> = .None
+    /// What the last learning from timelines learned, by its job, until the creator uses it, and the version of the style it was
+    /// shown over.
+    lessons: Option<(str, nz.app.style.TimelineLessons)> = .None
+    /// What the latest template measured, by the job that measured it.
+    template: Option<(str, nz.analysis.style.Template)> = .None
+}
+
+fn Panels.new() -> Panels {
+    Panels {
+        covers: std.sync.Shared.new_mutex(nz.app.cover.Covers.new()), beats: nz.app.beats.BeatCuts.new(), voiceover: nz.app.voiceover.Recorder.new(),
+        own_voices: nz.app.own_voice.OwnVoices.new(), screen: ScreenRecorder.new(), errands: nz.app.jobs.Jobs.new(), notes: std.sync.Shared.new_mutex(Notes {}),
+    }
+}
+
+fn Panels.share(p: Panels) -> Panels {
+    Panels {
+        covers: p.covers.share(), beats: p.beats.share(), voiceover: p.voiceover.share(), own_voices: p.own_voices.share(), screen: p.screen.share(),
+        errands: p.errands.share(), notes: p.notes.share(),
+    }
+}
+
+fn Panels.release(move p: Panels) needs { Working } {
+    let Panels { covers, beats, voiceover, own_voices, screen, errands, notes } = move p
+    std.sync.Shared.release_mutex_with(move covers) { move c => nz.app.cover.Covers.close(move c) }
+    nz.app.beats.BeatCuts.release(move beats)
+    nz.app.voiceover.Recorder.release(move voiceover)
+    nz.app.own_voice.OwnVoices.release(move own_voices)
+    ScreenRecorder.release(move screen)
+    nz.app.jobs.Jobs.release(move errands)
+    std.sync.Shared.release_mutex(move notes)
+}
+
+/// Runs `use` on the notes while no other thread can.
+fn App.notes<R>(a: App, use: (mut Notes) -> R from { use }) -> R { a.panels.notes.with_mutex(use) }
+
+/// Runs `work` as the errand `id`, which `App.stop_errand` stops; `busy` is why it does not start.
+fn App.errand<R: ?Discard>(a: App, id: str, busy: str, work: (std.sync.Shared<std.sync.Atomic<bool>>) -> Result<R, nz.model.Error>) -> R fails { nz.model.Error } {
+    let registered = a.panels.errands.register(id)
+    let .Some(stop) = move registered else { fail failed(busy) }
+    let made = work(stop)
+    a.panels.errands.unregister(id)
+    std.sync.Shared.release_atomic(move stop)
+    match move made { .Ok(done) => move done, .Err(why) => fail move why }
+}
+
+fn App.stop_errand(a: App, id: str) { let _ = a.panels.errands.cancel(id) }
+
+/// Stops every errand `kind:<what>`.
+fn App.stop_errands(a: App, kind: str) { a.panels.errands.cancel_unwanted(kind, { _ => false }) }
+
+fn App.has_errand(a: App, kinds: [str]) -> bool { kinds.to_vec().any({ kind => a.panels.errands.kinds().contains(kind) }) }
+
+/// Tells the window how far the errand `of` is with `id`, at every fiftieth of it.
+fn App.tell_progress(a: App, of: str, id: str, done: f32, mut last: f32) needs { nz.app.Native } {
+    if done - last < 0.02 && done < 1.0 { return }
+    last = done
+    a.events.emit(.Progress { of: of.clone(), id: id.clone(), progress: done })
+}

@@ -1,0 +1,90 @@
+namespace nz.mcp
+
+/// A new empty project in `folder`, open to write.
+priv fn empty(folder: str) -> Backend needs { Host } fails { nz.model.Error } {
+    let host = open_host(folder)?
+    Backend.shared(move host, "$folder/project.nuzky", Client { id: "test", access: .Write })?
+}
+
+test "assets an agent adds have to be local files that are there" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "add-assets")?
+        defer temp.close_quiet()
+        let image = "${temp.path()}/still.ppm"
+        std.sys.write_text(image, "P6\n2 2\n255\nabcdefghijkl")?
+        let b = empty(temp.path())?
+        defer Backend.release(move b)
+        let run = new_run(b, "assets")?
+        let asset = nz.engine.media.probe(image, "still") catch { why => fail why.to_model() }
+        for (path, code) in [
+            ("http://127.0.0.1:9/x.mp4", "INVALID_ASSET_PATH"), ("concat:/a.mp4|/b.mp4", "INVALID_ASSET_PATH"), ("still.ppm", "INVALID_ASSET_PATH"),
+            ("${temp.path()}/missing.mp4", "MEDIA_MISSING"),
+        ] {
+            let bad = nz.model.Asset { path: path.clone(), ..asset.clone() }
+            assert refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"$path\",\"edits\":[{\"type\":\"addAssets\",\"assets\":[${std.json.encode(bad)}]}]}").starts_with(code)
+        }
+        assert project_of(b)?.assets.is_empty()
+        let _ = told_by(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"ok\",\"edits\":[{\"type\":\"addAssets\",\"assets\":[${std.json.encode(asset)}]}]}")?
+        assert project_of(b)?.assets.len() == 1
+    } }
+}
+
+priv fn balls(ball: str) -> str {
+    "{\"type\":\"addGraphic\",\"startUs\":0,\"durationUs\":3000000,\"scene\":{\"name\":\"Balls\",\"three\":{\"objects\":[$ball,{\"type\":\"sphere\",\"id\":\"small\",\"radius\":0.2}]}}}"
+}
+
+/// The content of the row of `clip` in what get_state answered.
+priv fn shown(state: nz.serde.Value, clip: str) -> nz.serde.Value {
+    if at(state, "tracks") is .List(tracks) {
+        for track in tracks {
+            if at(track, "clips") is .List(rows) {
+                for row in rows { if row is .List(cells) && cells[0] is .Text(id) && id == clip { return cells[4].clone() } }
+            }
+        }
+    }
+    nz.serde.Value.Null
+}
+
+@timeout(ms: 60000)
+test "a refused batch of graphics is fixed by its wrong parts and scenes stay out of the state" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "fix-graphics")?
+        defer temp.close_quiet()
+        let b = empty(temp.path())?
+        defer Backend.release(move b)
+        let run = new_run(b, "graphics")?
+        let edits = "[${balls("{\"type\":\"sphere\"}")},${balls("{\"type\":\"sphere\",\"color\":7,\"count\":0}")}]"
+        let first = refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"a\",\"edits\":$edits}")
+        assert first.contains("edits[1]") && first.contains("three.objects[0].color")
+        assert project_of(b)?.duration_us() == 0
+        let second = refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"a\",\"fix\":{\"edits[1].scene.three.objects[0].color\":\"#ff0000\"}}")
+        assert second.contains("count is 1 to")
+        let done = told_by(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"a\",\"fix\":{\"edits[1].scene.three.objects[0].count\":null}}")?
+        assert count_at(done, "created") == 2
+        assert !refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"b\",\"fix\":{\"edits[0]\":null}}").is_empty()
+
+        let late = refusal(b, "apply_edits", "{\"run_id\":\"gone\",\"request_id\":\"d\",\"edits\":[{\"type\":\"addShape\",\"startUs\":0,\"kind\":\"rectangle\"}]}")
+        assert late.starts_with("INVALID_RUN") && late.contains("fix {}")
+        assert count_at(told_by(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"d\",\"fix\":{}}")?, "created") == 1
+
+        let clip = if done.at([.Key("created"), .Item(1), .Item(0)]) is .Some(.Text(id)) { id.clone() } else { "" }
+        let _ = told_by(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"c\",\"edits\":[{\"type\":\"updateGraphic\",\"clipId\":\"$clip\",\"set\":{\"#small.radius\":0.4}}]}")?
+        let short = nz.serde.Value.Null
+        for asked in ["{}", "{\"range\":[0,1000000]}"] {
+            let state = told_by(b, "get_state", asked)?
+            short = shown(state, clip)
+            let scene = at(short, "scene")
+            assert nz.mcp.json.encode(at(scene, "three.objects")) == "[\"[0] sphere #ff0000\",\"#small sphere\"]"
+            assert text_at(scene, "name") == "Balls" && number(scene, "object_count") == 2 && text_at(scene, "scene_omitted").contains(clip)
+            assert !nz.mcp.json.encode(state).contains("radius")
+        }
+        let copy = "{\"id\":\"copy\",\"startUs\":0,\"durationUs\":3000000,\"content\":${nz.mcp.json.encode(short)}}"
+        let pasted = "[{\"type\":\"pasteClips\",\"atUs\":0,\"clips\":[{\"clip\":$copy,\"trackId\":\"x\",\"trackKind\":\"video\",\"keepInPlace\":false}]}]"
+        assert refusal(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"p\",\"edits\":$pasted}").contains("get_state(clip_ids)")
+        let _ = told_by(b, "apply_edits", "{\"run_id\":\"$run\",\"request_id\":\"e\",\"edits\":[{\"type\":\"updateGraphic\",\"clipId\":\"$clip\",\"set\":{\"three.objects[0].color\":\"#00ff00\"}}]}")?
+        for asked in ["{\"clip_ids\":[\"$clip\"]}", "{\"clip_ids\":[\"$clip\"],\"range\":[0,1000000]}"] {
+            let whole = nz.mcp.json.encode(told_by(b, "get_state", asked)?)
+            assert whole.contains("\"radius\":0.4") && whole.contains("#00ff00")
+        }
+    } }
+}

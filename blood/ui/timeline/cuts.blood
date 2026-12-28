@@ -98,7 +98,7 @@ fn chapter_band(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.ki
     if s.list is .Some(list) { for c in list.chapters { if c.start_us is .Some(at) { if c.left_out is .Some(_) { marks.push(l.at(at)) } else { starts.push(at) } } } }
     let now = nz.ui.chapters.current(starts, head_us(e))
     u.stack("chapter-band", w: .Fill, h: .Fill, clip: true) { mut u =>
-        if starts.is_empty() && s.finding { u.put("finding-chapters", nz.ui.kit.Spot { x: l.at(0), y: 4.0, w: larger(24.0, l.px(end).to_f32() - 2.0), h: 15.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.Ink { rgb: 0x2a2a2e }, radius: 4.0 }) { mut u => () } }
+        if starts.is_empty() && s.finding { u.put("finding-chapters", nz.ui.kit.Spot { x: l.at(0), y: 4.0, w: larger(24.0, l.px(end).to_f32() - 2.0), h: 15.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.Ink { rgb: 0x2a2a2e }, radius: 4.0 }) { mut _u => () } }
         let .Some(list) = s.list else { return }
         let k: u64 = 0
         for i in 0..list.chapters.len() {

@@ -115,9 +115,9 @@ fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track,
     let caption = c.content is .Text(_) && t.is_captions()
     let tone = tone_of(p, t, c, s.selected)
     let fill = if caption && !s.selected { tone.fade(0.55).over(nz.ui.kit.PANEL) } else { tone }
-    let dim: f32 = (if s.ghost { 0.85 } else { 1.0 }) * (if t.hidden { 0.4 } else if s.dimmed { 0.35 } else { 1.0 })
+    let dim: f32 = if s.ghost { 0.85 } else { 1.0 }
+    let faint: f32 = if t.hidden { 0.4 } else if s.dimmed { 0.35 } else { 1.0 }
     let shadow = if s.ghost { nz.ui.kit.Shadow { dy: 4.0, blur: 12.0, a: 0.5 } } else { nz.ui.kit.Shadow {} }
-    // The part of the clip that shows, and where the lanes cut it on the right.
     let room = most(0.0, least(w, view - x))
     u.put(key, nz.ui.kit.Spot { x: from.to_f32(), y: 0.0, w: (to - from).to_f32(), h }, nz.ui.kit.Lay { fill, radius: 7.0, clip: true, dim, shadow }) { mut u =>
         if c.content is .Media(m) {
@@ -132,6 +132,7 @@ fn clip_view(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track,
             else { title_face(p, t, c, s, at, mut u) }
         }
         edges(e, p, l, t, c, s, tone, caption, empty, off.to_f32(), w.to_f32(), h, mut u)
+        if faint < 1.0 { u.stack("veil", w: .Fill, h: .Fill) { mut u => u.paint(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: (to - from).to_f32(), h }, nz.ui.kit.PANEL.fade(1.0 - faint), nz.ui.kit.Mark { glass: true, under: 0.6 }) } }
     }
 }
 

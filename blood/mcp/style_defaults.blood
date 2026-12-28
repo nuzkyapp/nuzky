@@ -1,47 +1,10 @@
 /// The Settings of a style, which stand in for tool arguments an agent leaves out.
 namespace nz.mcp.style
 
-priv const SETTINGS_HEADING: str = "## Settings"
-
-/// The headings Nuzky writes in EDIT.md, each of which starts a block.
-priv const HEADINGS: [str; 26] = [
-    "## Your rules", "## What gets cut", "### Sentences said once", "### Restarted sentences", "### Repeats of something already kept",
-    "### Dropped passages", "### Slips and stray words", "### Filler sounds", "### Talk before the start", "### Talk after the end",
-    "### Closing calls to action", "### Filler words", "## Pauses", "## Pace", "## Cuts", "## Opening", "## Captions", "## Zoom",
-    "## Cutaways", "## Transitions between shots", "## Music under the voice", "## Format and length", "## Spelling",
-    "## Settings", "## Evidence", "## Seen too rarely for a rule",
-]
-
-priv const EVIDENCE_OF: str = "### Evidence: "
-
-/// The heading `line` is, when Nuzky writes it.
-priv fn is_heading(line: str) -> bool {
-    if line.starts_with(EVIDENCE_OF) {
-        let title = line[EVIDENCE_OF.len()..line.len()]
-        for known in HEADINGS[1..23] { if nz.unicode.trim_start_matches(known, { c => c == '#' || c == ' ' }) == title { return true } }
-    }
-    nz.mcp.rules.is_in(HEADINGS, line)
-}
-
 /// The rows of the Settings table in the text of an EDIT.md or a template.
 fn settings(text: str) -> Vec<(str, str)> {
     let rows: Vec<(str, str)> = []
-    let (inside, lines) = (false, 0u64)
-    let seen = Set.new<str>()
-    for line in text.lines() {
-        let bare = nz.unicode.trim_end(line)
-        if is_heading(bare) && seen.insert(bare.to_owned()) {
-            if inside { break }
-            inside = bare == SETTINGS_HEADING
-            continue
-        }
-        if !inside || !nz.unicode.trim_start(line).starts_with("|") { continue }
-        lines += 1
-        if lines <= 2 { continue }
-        let row = nz.unicode.trim_end_matches(nz.unicode.trim_start_matches(nz.unicode.trim(line), { c => c == '|' }), { c => c == '|' })
-        let cells = row.to_owned().split("|")
-        if cells.len() == 2 { rows.push((nz.unicode.trim(cells[0]).to_owned(), nz.unicode.trim(cells[1]).to_owned())) }
-    }
+    for row in nz.analysis.style.doc.Doc.parse(text).settings() { rows.push((row.name.clone(), row.value.clone())) }
     rows
 }
 
@@ -88,6 +51,20 @@ pub fn Defaults.read(template: Option<nz.model.ProjectTemplate>) -> Defaults nee
             Defaults { unreadable: why, template: of_template, ..nothing }
         }
         std.Malformed { .. } => Defaults { unreadable: .Some("stream did not contain valid UTF-8"), template: of_template, ..nothing }
+    }
+}
+
+/// Whether the row `name` takes `value`; none for a row nobody can set.
+fn Defaults.takes(name: str, value: str) -> Option<bool> {
+    let read = Defaults { rows: [(name.clone(), value.clone())], ..std.Default.default<Defaults>() }
+    match name {
+        "edit_transcript shorten_pauses_us" => .Some(read.pause_us() is .Some(_))
+        "edit_transcript keep_before_word_us" => .Some(read.keep_before_word_us() is .Some(_))
+        "edit_transcript keep_after_word_us" => .Some(read.keep_after_word_us() is .Some(_))
+        "build_captions max_words" => .Some(read.max_words() is .Some(_))
+        "build_captions max_chars" => .Some(read.max_chars() is .Some(_))
+        "build_captions y" => .Some(read.caption_y() is .Some(_))
+        _ => .None
     }
 }
 

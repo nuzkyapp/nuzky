@@ -1,0 +1,84 @@
+/// Where nothing moves on the main track, so an agent cuts the idle parts of a screen recording without speech without having to find
+/// them from frames it samples, between which a line of text can come and go.
+namespace nz.mcp.still
+
+/// Parts an answer lists, the longest ones; an hour with more is left to a second look once these are cut.
+priv const PARTS: u64 = 300
+
+@derive(Copy) priv struct Shown { clip: view nz.model.Clip, asset: view nz.model.Asset }
+
+/// The clips of the main track that play a video.
+priv fn shown(project: nz.model.Project) -> Vec<Shown> from { project } {
+    let all: Vec<Shown> = []
+    for t in 0..project.tracks.len() {
+        if project.tracks[t].id != nz.model.edit.MAIN_TRACK { continue }
+        for c in 0..project.tracks[t].clips.len() {
+            let clip: view nz.model.Clip = project.tracks[t].clips[c]
+            if clip.is_freeze() { continue }
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if asset.kind is .Video { all.push(Shown { clip, asset }) }
+        }
+    }
+    all
+}
+
+fn check(project: nz.model.Project) needs { std.sys.Fs } fails { nz.model.Error } {
+    let clips = shown(project)
+    if clips.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: still reads the main track's videos, and there are none") }
+    for one in clips { if !nz.mcp.is_file(one.asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${one.asset.path}") } }
+}
+
+fn find(project: nz.model.Project, cancelled: () -> bool, progress: (f32) -> ()) -> nz.serde.Value needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    let clips = shown(project)
+    let ids: Vec<str> = []
+    for one in clips { if !ids.contains(one.asset.id) { ids.push(one.asset.id.clone()) } }
+    let parts: Vec<nz.analysis.Range> = []
+    let found: Vec<Vec<nz.analysis.Range>> = []
+    for i in 0..ids.len() {
+        let .Some(asset) = project.asset(ids[i]) else { continue }
+        found.push(still_in(asset, i, ids.len(), { => cancelled() }, { done => progress(done) })?)
+    }
+    for one in clips {
+        let at = ids.find_index({ id => id == one.asset.id }) ?? 0
+        on_timeline(one.clip, found[at], mut parts)
+    }
+    parts.sort_by_key({ part => part.start_us - part.end_us })
+    let left_out = if parts.len() > PARTS { parts.len() - PARTS } else { 0 }
+    parts.truncate(PARTS)
+    parts.sort_by_key({ part => part.start_us })
+    let (total, still): (i64, Vec<nz.serde.Value>) = (0, [])
+    for part in parts {
+        total += part.end_us - part.start_us
+        still.push(.List([nz.mcp.json.int(part.start_us), nz.mcp.json.int(part.end_us)]))
+    }
+    nz.mcp.json.object([("still", .List(still)), ("still_us", nz.mcp.json.int(total)), ("shorter_left_out", nz.mcp.json.count(left_out))])
+}
+
+/// The still parts of file `i` of `count`.
+priv fn still_in(asset: nz.model.Asset, i: u64, count: u64, cancelled: () -> bool, progress: (f32) -> ()) -> Vec<nz.analysis.Range>
+    needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    nz.analysis.still_ranges_cancellable(asset, cancelled, { done => progress((i.to_f32() + done) / count.to_f32()) }) catch { why => fail why.to_model() }
+}
+
+/// The stretches of the file that the clip plays, where it plays them, through its speed, ramp and direction.
+priv fn on_timeline(clip: nz.model.Clip, ranges: Vec<nz.analysis.Range>, mut parts: Vec<nz.analysis.Range>) {
+    let .Some(map) = nz.model.retime.Retime.of(clip) else { return }
+    for range in ranges {
+        let a = place(clip, map.offset_of(range.start_us.to_f64()))
+        let b = place(clip, map.offset_of(range.end_us.to_f64()))
+        let part = nz.analysis.Range { start_us: std.num.min(a, b), end_us: std.num.max(a, b) }
+        if part.end_us - part.start_us >= nz.analysis.STILL_US { parts.push(part) }
+    }
+}
+
+priv fn place(clip: nz.model.Clip, offset: f64) -> i64 {
+    std.num.max(std.num.min(clip.start_us + std.f64.round(offset).to_i64(), clip.end_us()), clip.start_us)
+}
+
+struct Work { project: nz.model.Project }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let found = find(w.project, { => cancel.load(.Relaxed) }, { done => at.progress.set("analyzing", .Some(done)) })?
+    nz.mcp.transcript.check_cancel(at.cancel)?
+    nz.mcp.json.object([("time_basis", nz.mcp.json.text("timeline")), ("analysis", found)])
+}

@@ -2,24 +2,49 @@ namespace nz.app.reels
 
 priv fn first(host: nz.session.host.Host) -> nz.model.ReelCandidate needs { nz.session.Editing } fails { nz.model.Error } { host.session.state()?.project.reel_candidates[0].clone() }
 
-priv fn made(host: nz.session.host.Host, ids: Vec<str>) -> Vec<nz.app.awaited.MadeReel> needs { nz.session.Editing, nz.app.awaited.Reels } fails { nz.model.Error } {
+priv fn made(host: nz.session.host.Host, ids: Vec<str>) -> Vec<nz.mcp.reels.MadeReel> needs { nz.mcp.Host } fails { nz.model.Error } {
     let state = host.session.state()?
     make(host, state, ids, .Crop, nz.mcp.reels.Finish {}, { _ => .Ok(()) }, { => false }, { edits, expect =>
         match try host.session.edit(edits.clone(), .None, expect) { .Ok(_) => .Ok(()), .Err(why) => .Err(why.clone()) }
     })?
 }
 
+/// A talk of whole sentences, 300 ms a word and a second of silence after each, with its transcript and prepared sound.
+priv fn talk(dir: str) -> nz.session.host.Host needs { nz.session.Host } fails { nz.model.Error, std.sys.IoError } {
+    let words: Vec<nz.model.speech.Word> = []
+    let at: i64 = 500_000
+    for sentence in [
+        "Do you know why most people quit running after three weeks?", "They start far too fast and their knees hurt within days of the first run.",
+        "A coach in Boston timed beginners for a year and found the slow ones stayed.", "Run so slowly that talking feels easy, and the habit holds.",
+    ] {
+        for text in sentence.split(" ") {
+            words.push(nz.app.transcript.word(at, at + 300_000, text))
+            at += 320_000
+        }
+        at += 1_000_000
+    }
+    let project = nz.model.Project.new("transcript")
+    let asset = nz.model.Asset { duration_us: at, ..nz.app.transcript.file(dir, "talk", .Video)? }
+    let _ = project.apply(.AddAssets { assets: [asset] })?
+    let _ = project.apply(.AddClip { asset_id: "talk", start_us: .None, track_id: .None })?
+    let store = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+    defer nz.session.transcripts.TranscriptStore.release(move store)
+    nz.app.transcript.store_said(store, project.assets[0], words)?
+    nz.app.transcript.write_f32(nz.engine.audio.pcm_path("$dir/cache", project.assets[0]), Vec.filled<f32>((at / 1_000_000 + 1).to_u64() * 96_000, 0.0))?
+    nz.app.transcript.opened(dir, project)?
+}
+
 /// The app finds and makes a reel as agents do, as one undo step, and never while an agent's run holds the project.
 @timeout(ms: 60000)
 test "the app makes a reel as one undo and never during a run" {
-    provide { nz.app.Bench, nz.app.awaited.Reels.StandIn } { provide {
-        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
     } {
         let dir = nz.app.make_folder()?
         defer nz.app.remove_folder()
         let inbox = nz.app.Inbox.new()?
         defer nz.app.Inbox.release(move inbox)
-        let host = nz.app.transcript.fixture(dir)?
+        let host = talk(dir)?
         let epoch = host.session.stamp().session_epoch
         let open = nz.app.jobs.Open {
             now: std.sync.Shared.new_mutex(nz.app.jobs.Project { host: host.share(), path: "$dir/project.nuzky", epoch: epoch.clone() }), epoch,
@@ -28,7 +53,8 @@ test "the app makes a reel as one undo and never during a run" {
         defer nz.app.jobs.Open.release(move open)
         defer nz.session.host.Host.release(move host)
         let read = host.session.state()?
-        std.test.assert_eq("found", find(open, read, host.transcripts, host.cache_dir, { => false }, { _, _ => () })?, 1)
+        let found = find(open, read, host.transcripts, host.cache_dir, { => false }, { _, _ => () })?
+        assert found > 0 && first(host)?.hook == "Do you know why most people quit running after three weeks?"
         let id = first(host)?.id.clone()
         let reel = "$dir/project-reel-1.nuzky"
 
@@ -45,7 +71,12 @@ test "the app makes a reel as one undo and never during a run" {
         std.test.assert_eq("made", made(host, [id])?[0].path, reel)
         assert first(host)?.status == .Made
         let _ = find(open, host.session.state()?, host.transcripts, host.cache_dir, { => false }, { _, _ => () })?
-        assert host.session.state()?.project.reel_candidates.map({ c => c.status }) == [nz.model.ReelStatus.Made, nz.model.ReelStatus.Proposed]
+        let status = host.session.state()?.project.reel_candidates.map({ c => c.status })
+        assert status.len() == found + 1 && status[0] == .Made && status[1] == .Proposed
+        let opened = nz.session.ProjectSession.open(reel, .Write, .None)?
+        defer nz.session.ProjectSession.release(move opened)
+        let versions = opened.run_versions()?
+        assert versions is .Some(v) && v.0 == opened.state()?.project && v.1 is .None
         let _ = host.session.undo()?
         let _ = host.session.undo()?
         assert first(host)?.status == .Proposed && nz.session.files.exists(reel)

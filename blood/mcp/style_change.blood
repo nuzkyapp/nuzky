@@ -1,0 +1,327 @@
+/// What each change does to the text of the style and to what learning knows of its rules.
+namespace nz.mcp.style
+
+fn doc_of(text: Option<str>) -> nz.analysis.style.doc.Doc { nz.analysis.style.doc.Doc.parse(text.clone() ?? "") }
+
+fn is_edited(frozen: nz.serde.Sorted<Frozen>, name: str) -> bool { frozen.get(name) is .Some(why) && why == Frozen.Edited }
+
+fn accept(rule: nz.analysis.style.Rule) -> Accepted {
+    Accepted { summary: rule.summary.clone(), choices: Choices { all: rule.choices.clone() }, template: .None }
+}
+
+/// The style being changed.
+priv struct Draft { doc: nz.analysis.style.doc.Doc, accepted: nz.serde.Sorted<Accepted>, frozen: nz.serde.Sorted<Frozen> }
+
+/// The style after `action`, whose label says what it did. `versions` are those there are, the newest last, and `evidence` what
+/// learning goes by; an agent is also told of a rule like the one it adds.
+fn changed(action: StyleAction, versions: [Version], evidence: [Evidence], for_agent: bool) -> Version fails { nz.model.Error } {
+    let current = newest(versions)
+    let draft = Draft { doc: doc_of(current.text), accepted: current.accepted.clone(), frozen: current.frozen.clone() }
+    let label = match action {
+        .Accept { titles, seen } => accepting(mut draft, titles, seen, current, evidence)?
+        .Reject { title } => {
+            let rule = suggested(title, current, evidence)?
+            draft.frozen.insert(rule.title.clone(), .Rejected)
+            "Rejected $title"
+        }
+        .Remove { title } => {
+            rule_in(draft.doc, title)?
+            draft.drop_rule(title)
+            "Removed $title"
+        }
+        .Revert { title } => draft.revert(title, versions)?
+        .LearnAgain { title } => {
+            if draft.frozen.remove(title) is .None { fail nz.mcp.failed("UNKNOWN_RULE: learning does not leave $title alone") }
+            let _ = draft.frozen.remove(nz.analysis.style.doc.evidence_name(title))
+            "Learn $title again"
+        }
+        .SetOwn { index, text, was, topic, only_for, beside } => {
+            let line = labelled(text, topic, only_for)
+            draft.set_own(index, line, was, for_agent && beside != .Some(true))?
+        }
+        .SetValue { name, value } => draft.set_value(nz.unicode.trim(name).to_owned(), nz.unicode.trim(value).to_owned())?
+        .SetText { text, base_version } => {
+            if base_version != current.index {
+                fail nz.mcp.failed("STYLE_CHANGED: your style changed meanwhile. Copy your text, open the style again and redo your change.")
+            }
+            let new = nz.analysis.style.doc.Doc.parse(text)
+            hand_edits(draft.doc, new, mut draft.accepted, mut draft.frozen)
+            draft.doc = new
+            "Edited by hand"
+        }
+        .Restore { index } => {
+            let version = if index == 0 { Version { label: "No style yet", ..std.Default.default<Version>() } } else { known_version(versions, index)? }
+            draft = Draft { doc: doc_of(version.text), accepted: version.accepted.clone(), frozen: version.frozen.clone() }
+            if version.text is .Some(_) { draft.frozen.insert(FORM.clone(), .Edited) }
+            "Restored: ${without(version.label, "Restored: ")}"
+        }
+        .Reset => {
+            draft = Draft { doc: nz.analysis.style.doc.Doc.parse(""), accepted: nz.serde.Sorted.new<Accepted>(), frozen: nz.serde.Sorted.new<Frozen>() }
+            "Back to default"
+        }
+    }
+    let Draft { doc, accepted, frozen } = draft
+    tidy(mut doc, frozen)
+    let text: Option<str> = if doc.is_empty() { .None } else { .Some(doc.text()) }
+    Version { label, text, accepted, frozen, ..std.Default.default<Version>() }
+}
+
+/// `text` without `start` in front of it.
+priv fn without(text: str, start: str) -> str { if text.starts_with(start) { text[start.len()..text.len()].clone() } else { text.clone() } }
+
+/// The rule learning suggests under `title`: one it finds, that it does not leave alone and that would change the style.
+priv fn suggestion(title: str, current: Version, learned: nz.analysis.style.Learned) -> nz.analysis.style.Rule fails { nz.model.Error } {
+    if learned.rules.find({ r => r.title == title }) is .Some(rule) && is_news(rule, current) { return rule }
+    fail nz.mcp.failed("NOT_SUGGESTED: $title is not a suggestion now")
+}
+
+priv fn suggested(title: str, current: Version, evidence: [Evidence]) -> nz.analysis.style.Rule fails { nz.model.Error } {
+    if evidence.len == 0 { fail nz.mcp.failed("NOT_SUGGESTED: $title is not a suggestion now") }
+    suggestion(title, current, learned_from(evidence))?
+}
+
+fn is_news(rule: nz.analysis.style.Rule, current: Version) -> bool { !has(current.frozen, rule.title) && !is_backed(rule, current) }
+
+/// Whether the style accepted the choices `rule` makes.
+priv fn is_backed(rule: nz.analysis.style.Rule, current: Version) -> bool {
+    current.accepted.get(rule.title) is .Some(known) && nz.analysis.style.same_choices(known.choices.all, rule.choices)
+}
+
+priv fn accepting(mut draft: Draft, titles: Vec<str>, seen: Vec<str>, current: Version, evidence: [Evidence]) -> str fails { nz.model.Error } {
+    if titles.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: name the rules to accept") }
+    if !seen.is_empty() && seen.len() != titles.len() { fail nz.mcp.failed("INVALID_ARGUMENTS: give the text of every rule or none") }
+    if evidence.len == 0 { fail nz.mcp.failed("NOT_SUGGESTED: nothing was learned yet") }
+    let learned = learned_from(evidence)
+    let frozen = draft.frozen.clone()
+    for i in 0..titles.len() {
+        let rule = suggestion(titles[i], current, learned)?
+        if i < seen.len() && seen[i] != rule.text { fail nz.mcp.failed("STYLE_CHANGED: the suggestion ${titles[i]} changed meanwhile; look at it again") }
+        draft.doc.set_rule(rule, { name => !has(frozen, name) })
+        draft.accepted.insert(rule.title.clone(), accept(rule))
+    }
+    learned.around(mut draft.doc, { name => !has(frozen, name) })
+    if titles.len() == 1 { "Accepted ${titles[0]}" } else { "Accepted ${titles.len()} rules" }
+}
+
+/// The heading of a rule the style has.
+priv fn rule_in(doc: nz.analysis.style.doc.Doc, title: str) fails { nz.model.Error } {
+    if nz.analysis.style.doc.rule_heading(title) is .Some(heading) && doc.get(heading) is .Some(_) { return }
+    fail nz.mcp.failed("UNKNOWN_RULE: your style has no rule $title")
+}
+
+priv fn Draft.drop_rule(mut d: Draft, title: str) {
+    let frozen = d.frozen.clone()
+    d.doc.remove_rule(title, { name => !has(frozen, name) })
+    let _ = d.accepted.remove(title)
+    d.frozen.insert(title.clone(), .Removed)
+}
+
+/// A version's text and accepted rules in today's form, so a rule only rewritten into it is the same rule.
+priv fn formed(v: Version) -> (nz.analysis.style.doc.Doc, nz.serde.Sorted<Accepted>) {
+    let (doc, accepted) = (doc_of(v.text), v.accepted.clone())
+    rearrange(mut doc, mut accepted, v.frozen)
+    (doc, accepted)
+}
+
+priv fn block_of(doc: nz.analysis.style.doc.Doc, heading: str) -> Option<str> { if doc.get(heading) is .Some(text) { .Some(text.to_owned()) } else { .None } }
+
+/// The newest version before the one there is now whose block `heading` is another; before the first there was no style.
+priv fn before_change(versions: [Version], heading: str) -> Option<(nz.analysis.style.doc.Doc, nz.serde.Sorted<Accepted>)> {
+    let now = block_of(formed(newest(versions)).0, heading)
+    let i = std.num.max(versions.len, 1) - 1
+    while i > 0 {
+        i -= 1
+        let then = formed(versions[i])
+        if block_of(then.0, heading) != now { return .Some(then) }
+    }
+    let none = formed(std.Default.default<Version>())
+    if now is .Some(_) { .Some(none) } else { .None }
+}
+
+priv fn Draft.revert(mut d: Draft, title: str, versions: [Version]) -> str fails { nz.model.Error } {
+    let .Some(heading) = nz.analysis.style.doc.rule_heading(title) else { fail nz.mcp.failed("UNKNOWN_RULE: $title") }
+    let .Some((then, older)) = before_change(versions, heading) else { fail nz.mcp.failed("NOTHING_TO_REVERT: $title has not changed") }
+    let was = block_of(then, heading)
+    if was is .Some(text) { d.doc.set(heading, text) } else { d.doc.remove(heading) }
+    if !has(d.frozen, nz.analysis.style.doc.evidence_name(title)) { d.doc.set_evidence(title, then.evidence(title)) }
+    let rows = then.settings()
+    rows.retain({ row => is_row_of(row.name, title) })
+    d.doc.rebuild_settings(.Some(title.clone()), rows)
+    if older.get(title) is .Some(known) { d.accepted.insert(title.clone(), known.to_owned()) } else { let _ = d.accepted.remove(title) }
+    let gone = was is .None
+    d.frozen.insert(title.clone(), if gone { .Removed } else { .Reverted })
+    if gone { "Removed $title" } else { "Reverted $title" }
+}
+
+priv fn is_row_of(name: str, title: str) -> bool {
+    for (row, rule) in nz.analysis.style.SETTINGS { if row == name && rule == title { return true } }
+    false
+}
+
+/// The rule on one line, labelled with what it is about and only for where that is given.
+priv fn labelled(text: str, topic: Option<nz.analysis.style.doc.Topic>, only_for: Option<str>) -> str {
+    let line = nz.mcp.json.in_one_line(text)
+    if line.is_empty() || (topic is .None && only_for is .None) { return line }
+    let (said, bare) = nz.analysis.style.doc.Label.of(line)
+    let only = nz.mcp.json.in_one_line(only_for.clone() ?? "")
+    nz.analysis.style.doc.Label { topic: topic ?? said.topic, only_for: if only.is_empty() { said.only_for.clone() } else { .Some(only) } }.on(bare)
+}
+
+priv fn Draft.set_own(mut d: Draft, index: Option<u64>, text: str, was: Option<str>, warns: bool) -> str fails { nz.model.Error } {
+    if std.text.char_count(text) > MAX_OWN_RULE { fail nz.mcp.failed("TOO_LONG: keep a rule under $MAX_OWN_RULE characters") }
+    let own = d.doc.own()
+    if index is .Some(i) {
+        if i >= own.len() { fail nz.mcp.failed("UNKNOWN_RULE: that rule of yours is gone") }
+        if was is .Some(seen) && own[i] != seen { fail nz.mcp.failed("STYLE_CHANGED: that rule of yours changed meanwhile; read the style again") }
+    } else {
+        if text.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: write the rule first") }
+        if warns && similar(own, text) is .Some(i) {
+            fail nz.mcp.failed("SIMILAR_RULE: nothing was added, since rule $i of the creator is about the same: ${nz.unicode.quoted(own[i])}. When the new one refines or replaces it, change that one with index $i and was, keeping what still holds of it. Only when both hold side by side, add this one with beside true.")
+        }
+    }
+    d.doc.set_own(index, if text.is_empty() { .None } else { .Some(text.clone()) })
+    if index is .None { "Added your rule" } else if text.is_empty() { "Removed your rule" } else { "Changed your rule" }
+}
+
+/// The values of Settings an agent can set for the creator.
+priv const VALUES: [str; 6] = [
+    "edit_transcript shorten_pauses_us", "edit_transcript keep_before_word_us", "edit_transcript keep_after_word_us", "build_captions max_words",
+    "build_captions max_chars", "build_captions y",
+]
+
+priv fn Draft.set_value(mut d: Draft, name: str, value: str) -> str fails { nz.model.Error } {
+    let .Some(taken) = Defaults.takes(name, value) else {
+        let known = ""
+        for one in VALUES { known.push(if known.is_empty() { one.clone() } else { ", $one" }) }
+        fail nz.mcp.failed("INVALID_ARGUMENTS: no value $name; the values are $known")
+    }
+    if !value.is_empty() && !taken { fail nz.mcp.failed("INVALID_ARGUMENTS: $name cannot be ${nz.unicode.quoted(value)}") }
+    if !has(d.frozen, FORM) { rearrange(mut d.doc, mut d.accepted, d.frozen) }
+    let before = d.doc.settings()
+    d.doc.set_value(name, if value.is_empty() { .None } else { .Some(value.clone()) })
+    if d.doc.settings() == before { fail nz.mcp.failed("INVALID_ARGUMENTS: $name already is that") }
+    for (row, owner) in nz.analysis.style.SETTINGS {
+        if row != name { continue }
+        let .Some(heading) = nz.analysis.style.doc.rule_heading(owner) else { break }
+        let .Some(text) = block_of(d.doc, heading) else { break }
+        let old = before.find({ setting => setting.name == name })
+        if old is .Some(was) && in_words(name, was.value) is .Some(old) && in_words(name, value) is .Some(new) {
+            d.doc.set(heading, std.text.replace(text, old, new))
+        }
+        d.frozen.insert(owner.clone(), .Edited)
+        break
+    }
+    if value.is_empty() { "Removed $name" } else { "Set $name" }
+}
+
+/// How the learned rule a value belongs to says it in words.
+priv fn in_words(name: str, value: str) -> Option<str> {
+    if name == "edit_transcript shorten_pauses_us" { return .Some("${(whole(value)? + 500) / 1000} ms") }
+    if name != "build_captions y" { return .None }
+    let y: Option<f64> = try std.num.parse_f64(value)
+    let at = y?
+    .Some("${nz.analysis.style.fixed((at + 0.5) * 100.0, 0)}% of the frame height (transform y ${nz.analysis.style.fixed(at, 2)})")
+}
+
+/// Sets the rules learning wrote apart from their evidence, as learning writes them today. What the creator changed by hand
+/// stays as they wrote it.
+fn rearrange(mut doc: nz.analysis.style.doc.Doc, mut accepted: nz.serde.Sorted<Accepted>, frozen: nz.serde.Sorted<Frozen>) {
+    let ours = accepted.clone()
+    for (title, choices) in doc.arrange({ title => has(ours, title) && !is_edited(frozen, title) }) {
+        let .Some(made) = choices else {
+            let _ = accepted.remove(title)
+            continue
+        }
+        let words: Vec<str> = []
+        for c in made { words.push("${c.name} as ${c.value}") }
+        let summary = "Write ${std.text.join(words, ", ")}"
+        let _ = accepted.edit(title, { mut rule =>
+            rule.summary = summary.clone()
+            rule.choices = Choices { all: made.clone() }
+        })
+    }
+    doc.arrange_around(.{ header: !has(frozen, "header"), overview: !has(frozen, "overview") })
+}
+
+/// How the longer words of a rule start, each once, so another ending is the same word.
+priv fn starts(rule: str) -> Set<str> {
+    let (all, word) = (Set.new<str>(), "")
+    for c in rule.chars() {
+        let letter: u32 = c
+        if nz.unicode.char.is_alphanumeric(letter) { word.push_char(c) } else { keep_start(mut all, std.mem.take(mut word)) }
+    }
+    keep_start(mut all, word)
+    all
+}
+
+priv fn keep_start(mut all: Set<str>, word: str) {
+    if std.text.char_count(word) >= 4 { let _ = all.insert(nz.mcp.sounds.first_chars(nz.unicode.to_lowercase(word), 5)) }
+}
+
+priv fn only_of(label: nz.analysis.style.doc.Label) -> Option<str> { if label.only_for is .Some(only) { .Some(nz.unicode.to_lowercase(only)) } else { .None } }
+
+/// The first of the creator's rules `text` seems to say again or refine: most words of the shorter one are in the other. Rules
+/// for different things are never similar.
+priv fn similar(own: Vec<str>, text: str) -> Option<u64> {
+    let (label, bare) = nz.analysis.style.doc.Label.of(text)
+    let new = starts(bare)
+    own.find_index({ rule =>
+        let (other, said) = nz.analysis.style.doc.Label.of(rule)
+        let old = starts(said)
+        let shared: u64 = 0
+        for word in new.items_view() { if old.contains(word) { shared += 1 } }
+        let least = std.num.min(new.len(), old.len())
+        only_of(label) == only_of(other) && (std.text.eq_ignore_ascii_case(said, bare) || (least >= 2 && shared * 2 >= least && shared >= 2))
+    })
+}
+
+/// The style `current` with the template's kept rules in it, and the titles of the rules it replaces. A rule the creator kept
+/// out of learning comes back, as they chose it now.
+fn adding(current: Version, template: nz.analysis.style.Template, leave_out: [str]) -> (Version, Vec<str>) fails { nz.model.Error } {
+    let rules = template.style_rules(leave_out)
+    if rules.is_empty() { fail nz.mcp.failed(NOTHING_KEPT) }
+    let (doc, accepted, frozen) = (doc_of(current.text), current.accepted.clone(), current.frozen.clone())
+    let there = doc.rules()
+    let replaces: Vec<str> = []
+    for rule in rules { if there.contains(rule.title) { replaces.push(rule.title.clone()) } }
+    for rule in rules {
+        doc.set_rule(rule, { name => !has(frozen, name) })
+        accepted.insert(rule.title.clone(), Accepted { template: .Some(template.name.clone()), ..accept(rule) })
+        let _ = frozen.remove(rule.title)
+    }
+    if nz.unicode.trim(doc.preamble()).is_empty() { doc.set_preamble(nz.analysis.style.doc.PREAMBLE) }
+    if current.text is .None { frozen.insert(FORM.clone(), .Edited) }
+    (Version { text: .Some(doc.text()), accepted, frozen, ..std.Default.default<Version>() }, replaces)
+}
+
+/// A learned style with the creator's own rules and margins from `current`.
+fn replacing(current: Version, learned: nz.analysis.style.Learned) -> str {
+    let doc = nz.analysis.style.doc.Doc.parse(learned.document())
+    let old = doc_of(current.text)
+    if block_of(old, nz.analysis.style.doc.OWN) is .Some(own) { doc.set(nz.analysis.style.doc.OWN, own) }
+    let rows = doc.settings()
+    for row in old.settings() {
+        if row.name is "edit_transcript keep_before_word_us" | "edit_transcript keep_after_word_us" { rows.push(row.clone()) }
+    }
+    if !rows.is_empty() { doc.set(nz.analysis.style.doc.SETTINGS_HEADING, nz.analysis.style.settings_block(rows)) }
+    doc.text()
+}
+
+/// Learning leaves alone what the creator changed by hand, and forgets rules they deleted.
+fn hand_edits(old: nz.analysis.style.doc.Doc, new: nz.analysis.style.doc.Doc, mut accepted: nz.serde.Sorted<Accepted>, mut frozen: nz.serde.Sorted<Frozen>) {
+    for name in nz.analysis.style.doc.edited(old, new).to_vec_cloned() {
+        let gone = if nz.analysis.style.doc.rule_heading(name) is .Some(heading) { new.get(heading) is .None } else { false }
+        if gone { let _ = accepted.remove(name) }
+        frozen.insert(name.clone(), if gone { .Removed } else { .Edited })
+    }
+}
+
+/// Without learned rules the text around them goes too, so a style of the creator's own rules reads as only that.
+priv fn tidy(mut doc: nz.analysis.style.doc.Doc, frozen: nz.serde.Sorted<Frozen>) {
+    if !doc.rules().is_empty() { return }
+    if !has(frozen, "overview") { doc.remove(nz.analysis.style.doc.OVERVIEW) }
+    if !has(frozen, "rare") { doc.remove(nz.analysis.style.doc.RARE) }
+    if has(frozen, "header") { return }
+    doc.remove_evidence({ name => !has(frozen, name) })
+    if doc.preamble_is_ours() { doc.set_preamble(if doc.blocks.len() > 1 { nz.analysis.style.doc.PREAMBLE.clone() } else { "" }) }
+}

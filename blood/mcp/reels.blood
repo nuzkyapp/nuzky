@@ -1,5 +1,14 @@
-/// Reels from a long video: so far only what an agent asks for.
+/// Reels from a long video: an agent proposes moments of the transcript, or Nuzky finds some without one, the user picks some,
+/// and each picked one becomes a project of its own beside the source, playing the same media files.
 namespace nz.mcp.reels
+
+pub const DEFAULT_MAX_DURATION_US: i64 = 60_000_000
+/// A shot this short that opens a reel, with words said in it before an original cut of the picture, reads as a flash of
+/// another shot.
+priv const OPENING_SLIVER_US: i64 = 600_000
+/// A cut to another framing of the same camera, as in an edited podcast, changes the picture by 0.07 to 0.17, below the scene
+/// detector's default, while a talking head moves by at most about 0.03 between frames.
+priv const CUT_THRESHOLD: f32 = 0.05
 
 /// How a reel fills its 9:16 frame from a wider video.
 @derive(nz.serde.Serde, Copy, Eq, Show)
@@ -35,4 +44,293 @@ pub struct ReelProposal {
     pub why: str
     /// 0 to 1, higher is better.
     pub score: f32
+}
+
+/// What looking at the words and the picture of a cut takes.
+pub bundle Cutting = { nz.engine.media.Reading, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+/// A full stop, question or exclamation mark or an ellipsis, perhaps inside quotes or brackets, or a pause of 600 ms ends a
+/// sentence; a comma does not, so a reel never stops halfway through one.
+priv fn ends_sentence(words: Vec<nz.model.speech.TimelineWord>, i: u64) -> bool {
+    nz.mcp.transcript.ends_sentence(words[i].text) || i + 1 >= words.len() || words[i + 1].start_us - words[i].end_us >= nz.mcp.transcript.SENTENCE_GAP_US
+}
+
+/// What a reel keeps of the transcript: its words, with pauses longer than `pause_us` shortened, and the hesitations cut.
+struct Keeping {
+    words: Vec<nz.analysis.Between>
+    pause_us: i64
+    hesitations: Vec<nz.mcp.transcript.Hesitation> = []
+    /// Shortens every longer pause, also one that loses too little to be worth a cut.
+    every_pause: bool = false
+    /// Looks at the picture too, so no sliver of another shot stays at the edges.
+    picture: bool = false
+}
+
+fn Keeping.span(from: u64, to: u64, pause_us: i64) -> Keeping { Keeping { words: [nz.analysis.Between { from, to }], pause_us } }
+
+/// The cut that keeps only the words of `keep` as edit_transcript keep does. The reel is a project of its own, so the locks of
+/// the source hold no track back in it. That cut leaves clips without speech alone, so those before and after the clips that play
+/// the kept words go too. Where `keep` asks for it, it also looks at the picture where the reel starts and ends and keeps no
+/// silent sliver of a shot before or after an original cut there; `cancelled` stops that. The pauses it shortens are not looked at: reading
+/// the picture around each of them decoded about the whole reel, 25 s for a minute of 4K HEVC.
+fn cut(source: nz.model.Project, derived: nz.mcp.transcript.Derived, keep: Keeping, cancelled: () -> bool) -> nz.mcp.transcript.Cut
+    needs { Cutting } fails { nz.model.Error } {
+    let project = source.clone()
+    for track in mut project.tracks { track.locked = false }
+    let pauses = if keep.every_pause { nz.mcp.transcript.PauseCut.every(keep.pause_us) } else { nz.mcp.transcript.PauseCut.worth_a_cut(keep.pause_us) }
+    let shaped = nz.mcp.transcript.speech_cut(project, derived, nz.mcp.transcript.Asked { keep: .Some(keep.words.clone()), pause: .Some(pauses) }, keep.hesitations)?
+    let cut = nz.mcp.transcript.plan_cut(project, derived, shaped.ranges.clone())?
+    let speech = speaking(cut.preview, derived)
+    let .Some((start, end)) = speech.span else { return cut }
+    let reel = nz.mcp.transcript.Derived { sources: derived.sources.clone(), words: cut.words.clone(), ..std.Default.default<nz.mcp.transcript.Derived>() }
+    if keep.picture && !speech.in_place && nz.mcp.transcript.heard_span(cut.preview, reel) is .Some(heard) {
+        let sliver = nz.mcp.transcript.SLIVER_US
+        let windows: Vec<nz.model.edit.TimeRange> = [
+            nz.model.edit.TimeRange { start_us: start + 1, end_us: std.num.min(start + sliver, heard.0 + 1) },
+            nz.model.edit.TimeRange { start_us: std.num.max(end - sliver, heard.1), end_us: end },
+        ]
+        for at in picture_cuts(cut.preview, windows, { => cancelled() })? {
+            if at <= heard.0 { start = std.num.max(start, at) }
+            if at >= heard.1 { end = std.num.min(end, at) }
+        }
+    }
+    let edges: Vec<nz.model.edit.TimeRange> = []
+    if start > 0 { edges.push(nz.model.edit.TimeRange { start_us: 0, end_us: start }) }
+    if cut.preview.duration_us() > end { edges.push(nz.model.edit.TimeRange { start_us: end, end_us: cut.preview.duration_us() }) }
+    if edges.is_empty() { return cut }
+    nz.mcp.transcript.plan_cut(cut.preview, reel, edges)?
+}
+
+/// Where the clips that say something start and end, and whether one is on a track that keeps its place.
+@derive(Copy)
+priv struct Speaking { span: Option<(i64, i64)>, in_place: bool }
+
+/// A clip playing any part of a word counts, so a word split across two clips keeps both pieces.
+priv fn speaking(project: nz.model.Project, derived: nz.mcp.transcript.Derived) -> Speaking {
+    let all = Speaking { span: .None, in_place: false }
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            if !nz.model.speech.is_heard(project, track, clip) { continue }
+            let end = m.source_in_us.to_f64() + clip.duration_us.to_f64() * m.speed.to_f64()
+            let .Some(words) = derived.sources.get_view(m.asset_id) else { continue }
+            if !words.any({ w => w.start_us.to_f64() < end && w.end_us > m.source_in_us }) { continue }
+            all.in_place = all.in_place || nz.model.edit.stays_in_place(track)
+            let (from, to) = all.span ?? (clip.start_us, clip.end_us())
+            all.span = .Some((std.num.min(from, clip.start_us), std.num.max(to, clip.end_us())))
+        }
+    }
+    all
+}
+
+/// Where the picture of the main track's videos jumps to another shot inside `windows`, in timeline order. A video FFmpeg cannot
+/// read has none, so the reel's edges stay where its words put them.
+priv fn picture_cuts(project: nz.model.Project, windows: Vec<nz.model.edit.TimeRange>, cancelled: () -> bool) -> Vec<i64>
+    needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    let cuts: Vec<i64> = []
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips {
+            if clip.is_freeze() { continue }
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            let .Some(retime) = nz.model.retime.Retime.of(clip) else { continue }
+            if !(asset.kind is .Video) { continue }
+            let inside = within(clip, windows)
+            if inside.is_empty() { continue }
+            match try nz.analysis.scene_cuts_in(asset, inside, nz.analysis.SceneParams { threshold: CUT_THRESHOLD }, { => cancelled() }) {
+                .Ok(found) => for at in found { cuts.push(clip.start_us + std.f64.round(retime.offset_of(at.time_us.to_f64())).to_i64()) }
+                .Err(why) => {
+                    if cancelled() { fail why.clone().to_model() }
+                    std.Log.warn("Reel edges stay at the words, the picture is not readable: ${why.full()}")
+                }
+            }
+        }
+    }
+    cuts.sort()
+    cuts
+}
+
+/// The parts of its file `clip` plays in `windows`. Played backwards, a window's end is the earlier time of the file.
+priv fn within(clip: nz.model.Clip, windows: Vec<nz.model.edit.TimeRange>) -> Vec<nz.analysis.Range> {
+    let inside: Vec<nz.analysis.Range> = []
+    for w in windows {
+        let (start, end) = (std.num.max(w.start_us, clip.start_us), std.num.min(w.end_us, clip.end_us()))
+        if start >= end { continue }
+        let (a, b) = (nz.model.retime.source_time(clip, start), nz.model.retime.source_time(clip, end))
+        inside.push(nz.analysis.Range { start_us: std.num.min(a, b), end_us: std.num.max(a, b) })
+    }
+    inside
+}
+
+/// The first word said after an original cut of the picture in the first `OPENING_SLIVER_US` of the reel from `from` to `to`;
+/// `from` when no word is said before such a cut.
+priv fn past_opening_cut(project: nz.model.Project, derived: nz.mcp.transcript.Derived, from: u64, to: u64) -> u64
+    needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    let start = derived.words[from].start_us - nz.mcp.transcript.BEFORE_WORD_US
+    let cuts = picture_cuts(project, [nz.model.edit.TimeRange { start_us: start + 1, end_us: start + OPENING_SLIVER_US }], { => false })?
+    if cuts.is_empty() { return from }
+    let last = cuts[cuts.len() - 1]
+    for i in from..=to { if derived.words[i].start_us >= last { return i } }
+    from
+}
+
+/// The pause length a candidate was measured with.
+priv fn pause_of(candidate: nz.model.ReelCandidate) -> i64 { candidate.shorten_pauses_us ?? nz.mcp.transcript.DEFAULT_PAUSE_US }
+
+priv fn heard_whole(derived: nz.mcp.transcript.Derived, before: str) fails { nz.model.Error } {
+    if !derived.untranscribed.is_empty() { fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe all heard assets before $before reels") }
+}
+
+priv fn candidate_of(project: nz.model.Project, id: str) -> nz.model.ReelCandidate fails { nz.model.Error } {
+    let .Some(i) = project.reel_candidates.find_index({ c => c.id == id }) else { fail nz.mcp.failed("UNKNOWN_REEL: $id") }
+    project.reel_candidates[i].clone()
+}
+
+priv fn in_transcript(words: Vec<nz.model.speech.TimelineWord>, from: u64, to: u64) fails { nz.model.Error } {
+    if from > to || to >= words.len() { fail nz.mcp.failed("REEL_OUTSIDE_TRANSCRIPT: words $from-$to are not in the transcript of ${words.len()} words") }
+}
+
+/// Recomputes a candidate's words and cut, with the pause length it was measured with, without changing the project.
+pub fn bounds(project: nz.model.Project, derived: nz.mcp.transcript.Derived, id: str, from: u64, to: u64) -> nz.model.ReelCandidate
+    needs { Cutting } fails { nz.model.Error } {
+    let candidate = candidate_of(project, id)?
+    if candidate.project_path is .Some(_) { fail nz.mcp.failed("REEL_MADE: reel $id is already made") }
+    heard_whole(derived, "trimming")?
+    in_transcript(derived.words, from, to)?
+    let duration_us = length(project, derived, from, to, pause_of(candidate))?
+    nz.model.ReelCandidate {
+        from, to, start_us: derived.words[from].start_us, end_us: derived.words[to].end_us, hook: opening(derived.words, numbers(from, to)), duration_us, ..candidate
+    }
+}
+
+/// How long the reel of the words from `from` to `to` is.
+priv fn length(project: nz.model.Project, derived: nz.mcp.transcript.Derived, from: u64, to: u64, pause_us: i64) -> i64 needs { Cutting } fails { nz.model.Error } {
+    cut(project, derived, Keeping.span(from, to, pause_us), { => false })?.preview.duration_us()
+}
+
+priv fn numbers(from: u64, to: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in from..=to { all.push(i) }
+    all
+}
+
+/// The words `kept` as a hook.
+priv fn said(words: Vec<nz.model.speech.TimelineWord>, kept: Vec<u64>) -> str {
+    let all: Vec<str> = []
+    for i in kept { all.push(nz.unicode.trim(words[i].text).to_owned()) }
+    nz.mcp.sounds.first_chars(std.text.join(all, " "), nz.model.MAX_REEL_HOOK_CHARS)
+}
+
+/// The first sentence the words `kept` say.
+priv fn opening(words: Vec<nz.model.speech.TimelineWord>, kept: Vec<u64>) -> str {
+    let first: Vec<u64> = []
+    for i in kept {
+        first.push(i)
+        if ends_sentence(words, i) { break }
+    }
+    said(words, first)
+}
+
+/// Candidates for `proposals`, each inside the transcript, from the start of a sentence to the end of one, apart from each other,
+/// and at most `max_duration_us` long once made with pauses shortened to `pause_us`. A candidate whose words run on into an
+/// original cut of the picture in its first moments starts at the cut instead, with the first word said after it. Made reels do
+/// not count: their words may have moved since.
+pub fn plan(project: nz.model.Project, derived: nz.mcp.transcript.Derived, proposals: Vec<ReelProposal>, max_duration_us: i64, pause_us: i64)
+    -> Vec<nz.model.ReelCandidate> needs { Cutting } fails { nz.model.Error } {
+    heard_whole(derived, "proposing")?
+    if proposals.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: propose at least one reel") }
+    if max_duration_us <= 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: max_duration_us must be positive") }
+    let candidates: Vec<nz.model.ReelCandidate> = []
+    for p in proposals {
+        in_transcript(derived.words, p.from, p.to)?
+        if p.from > 0 && !ends_sentence(derived.words, p.from - 1) { fail nz.mcp.failed("REEL_BOUNDARY: word ${p.from} does not start a sentence") }
+        if !ends_sentence(derived.words, p.to) {
+            fail nz.mcp.failed("REEL_BOUNDARY: word ${p.to} ${nz.unicode.quoted(derived.words[p.to].text)} does not end a sentence")
+        }
+        let from = past_opening_cut(project, derived, p.from, p.to)?
+        let duration_us = length(project, derived, from, p.to, pause_us)?
+        if duration_us > max_duration_us {
+            fail nz.mcp.failed("REEL_TOO_LONG: words $from-${p.to} make a ${seconds(duration_us)} s reel, longer than ${seconds(max_duration_us)} s")
+        }
+        let hook = opening(derived.words, numbers(from, p.to))
+        candidates.push(candidate(derived.words, ReelProposal { from, ..p.clone() }, hook, duration_us, pause_us))
+    }
+    let order = candidates.clone()
+    order.sort_by_key({ c => c.from })
+    for i in 1..order.len() {
+        let (a, b) = (order[i - 1].clone(), order[i].clone())
+        if a.to >= b.from { fail nz.mcp.failed("REEL_OVERLAP: words ${a.from}-${a.to} and ${b.from}-${b.to} overlap") }
+    }
+    candidates
+}
+
+priv fn seconds(us: i64) -> str { nz.analysis.style.fixed(us.to_f64() / 1_000_000.0, 1) }
+
+priv fn candidate(words: Vec<nz.model.speech.TimelineWord>, p: ReelProposal, move hook: str, duration_us: i64, pause_us: i64) -> nz.model.ReelCandidate
+    needs { nz.model.edit.Ids } {
+    nz.model.ReelCandidate {
+        id: nz.model.edit.Ids.new_id(), from: p.from, to: p.to, start_us: words[p.from].start_us, end_us: words[p.to].end_us,
+        title: nz.unicode.trim(p.title).to_owned(), hook, why: nz.unicode.trim(p.why).to_owned(), duration_us, score: p.score, status: .Proposed,
+        project_path: .None, thumbnail: .None, shorten_pauses_us: .Some(pause_us),
+    }
+}
+
+/// A title cut from the sentence a moment opens with is at most this long.
+priv const SAID_TITLE_CHARS: u64 = 70
+
+/// What finding reels takes.
+pub bundle Finding = { Cutting, nz.engine.audio.Caching }
+
+/// Reels found without an AI, from the words and their sound, best first (`nz.analysis.moments`): whole sentences without an
+/// attempt Remove retakes would cut, titled with the words they open with. `cancelled` stops it and `progress` hears how far it
+/// is, 0 to 1.
+pub fn find(project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache: str, pause_us: i64, cancelled: () -> bool, progress: (f32) -> ())
+    -> Vec<nz.model.ReelCandidate> needs { Finding } fails { nz.model.Error } {
+    heard_whole(derived, "finding")?
+    let energy = nz.analysis.speech_energy(project, derived.words, derived.sources, cache, { => cancelled() }, { p => progress(p * 0.9) }) catch {
+        why => fail why.to_model()
+    }
+    let moments = nz.analysis.moments(derived.words, energy, derived.languages, derived.retakes(), DEFAULT_MAX_DURATION_US, pause_us)
+    let found: Vec<nz.model.ReelCandidate> = []
+    for i in 0..moments.len() {
+        if cancelled() { fail nz.mcp.failed("CANCELLED: job cancelled") }
+        progress(0.9 + 0.1 * i.to_f32() / moments.len().to_f32())
+        let moment = moments[i].clone()
+        let duration_us = length(project, derived, moment.from, moment.to, pause_us)?
+        if duration_us > DEFAULT_MAX_DURATION_US { continue }
+        let hook = said(derived.words, numbers(moment.from, moment.opens_to))
+        let proposal = ReelProposal { from: moment.from, to: moment.to, title: said_title(hook), why: why(moment.reasons), score: moment.score }
+        found.push(candidate(derived.words, proposal, hook, duration_us, pause_us))
+    }
+    found
+}
+
+/// The opening sentence as a title: whole when short, else its first words and "…".
+priv fn said_title(hook: str) -> str {
+    if std.text.char_count(hook) <= SAID_TITLE_CHARS { return hook.clone() }
+    let start = nz.mcp.sounds.first_chars(hook, SAID_TITLE_CHARS)
+    let whole = start[0..start.rfind(" ") ?? start.len()].clone()
+    "${nz.unicode.trim_end_matches(whole, { c => !nz.unicode.char.is_alphanumeric(c) })}…"
+}
+
+/// What speaks for a moment, the three strongest in a sentence: "Opens with a question, starts a new topic and ends on a
+/// pause."
+priv fn why(reasons: Vec<nz.analysis.Reason>) -> str {
+    if reasons.is_empty() { return "Whole sentences that start and end a thought." }
+    let last = std.num.min(reasons.len(), 3) - 1
+    let text = ""
+    for i in 0..=last {
+        if i > 0 { text.push(if i == last { " and " } else { ", " }) }
+        text.push(match reasons[i] {
+            .Question => "opens with a question"
+            .Viewer => "speaks to the viewer"
+            .Number => "has a number in its first sentence"
+            .NewTopic => "starts a new topic"
+            .Lively => "is said livelier than what is around it"
+            .Reaction => "is followed by a reaction, such as laughter or a reply"
+            .Pause => "ends on a pause"
+        })
+    }
+    let (first, rest) = (std.text.ascii_upper_str(text[0..1].clone()), text[1..text.len()].clone())
+    "$first$rest."
 }

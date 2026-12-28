@@ -57,5 +57,74 @@ const SCHEMA: str = r##"{
  "type": "object"
 }"##
 
-fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.AddSpeech, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
-    needs { nz.mcp.Host } fails { nz.model.Error } { fail nz.mcp.not_ported("add_speech") }
+/// What the job reads and where it puts it; `on` is the timeline it is for.
+struct Work { args: nz.mcp.params.AddSpeech, voice: nz.vision.speak.Voice, place: nz.mcp.read_aloud.Place, on: str }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.mcp.read_aloud.files(w.voice), .Voice)?
+    let made = nz.mcp.read_aloud.make(w.args.text, w.voice, at.cache, cancel, { now => match now {
+        .Waiting => at.progress.set("waiting_for_another_voice", .None)
+        .At(part) => at.progress.set("reading_aloud", .Some(part))
+    } })?
+    let asset = nz.mcp.read_aloud.keep(made, w.args.text, w.voice, at.transcripts)?
+    let applied = match try placed(at, w, asset, cancel) {
+        .Ok(applied) => applied.clone()
+        .Err(why) => {
+            nz.mcp.discard(asset.path)
+            fail why.clone()
+        }
+    }
+    let answer = nz.mcp.read_aloud.answer(at.session.state_on(w.on)?.project, asset, at.transcripts)?
+    nz.mcp.json.set(mut answer, "revision", nz.mcp.json.count(applied.stamp.revision))
+    answer
+}
+
+/// How often an edit made meanwhile may make the finished speech look at the project again before it gives up.
+priv const TRIES: u64 = 5
+
+/// Plans and applies the edits on the project as it is now, again when it changed in between.
+priv fn placed(at: nz.mcp.works.At, w: Work, asset: nz.model.Asset, cancel: std.sync.Atomic<bool>) -> nz.session.EditResult needs { nz.mcp.Host } fails { nz.model.Error } {
+    let tries: u64 = 0
+    loop {
+        tries += 1
+        let state = at.session.state_on(w.on)?
+        let media = nz.mcp.plugins.with_full_paths(state.project, at.dir)
+        let done = try {
+            let edits = nz.mcp.read_aloud.plan(state.project, media, asset, w.place, w.args.captions, at.transcripts, at.cache, cancel)?
+            at.apply(w.args.run_id, edits, state.unchanged())?
+        }
+        match done {
+            .Ok(applied) => return applied
+            .Err(why) => if tries >= TRIES || !why.full().contains("STALE_REVISION") { fail why.clone() }
+        }
+        continue()
+    }
+}
+
+/// The voice asked for, else the one that read the clip's text before.
+priv fn voice_for(args: nz.mcp.params.AddSpeech, before: Option<nz.model.Speech>) -> nz.vision.speak.Voice needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.voice is .Some(id) { return nz.mcp.read_aloud.voice(id)? }
+    if before is .Some(speech) { return nz.mcp.read_aloud.voice(speech.voice)? }
+    fail nz.mcp.failed("INVALID_ARGUMENTS: new speech needs a voice. ${nz.mcp.read_aloud.choice()}")
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.AddSpeech, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    if args.clip_id is .Some(_) && args.start_us is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: speech with clip_id keeps its place; leave out start_us") }
+    let place: nz.mcp.read_aloud.Place = if args.clip_id is .Some(id) { .Instead(id.clone()) } else { .At(args.start_us ?? 0) }
+    let before: Option<nz.model.Speech> = .None
+    if args.clip_id is .Some(id) {
+        before = nz.mcp.read_aloud.spoken(state.project, id)
+        if before is .None { fail nz.mcp.failed("NOT_READ_ALOUD: clip $id is not in the project or was not read aloud from text") }
+    }
+    let voice = voice_for(args, before)?
+    let _ = nz.mcp.read_aloud.check_text(args.text, voice)?
+    nz.mcp.read_aloud.require_here(voice)?
+    if voice.is_own() && nz.mcp.read_aloud.left(voice) > 0 {
+        fail nz.mcp.failed("VOICE_NOT_DOWNLOADED: ${voice.name} is the user's own voice and the model it speaks with was removed. Ask them to pick it in Voiceover › Read aloud, which downloads the model again, or use another voice.")
+    }
+    b.check_models(nz.mcp.read_aloud.files(voice), .Voice)?
+    let on = state.project.open_timeline().0
+    b.start_work(state, "speech", .Speech(Work { args: args.clone(), voice, place, on }))?
+}
