@@ -504,8 +504,7 @@ test "Three agents make three versions: the price first, a tab for each, one run
         assert t.d.state.screens.agent.count == 1
         let compare = keys(t, "looks-compare-")
         t.click(compare[0])?
-        assert t.d.shows("versions") || t.d.state.screens.versions.on
-        let _ = t.d.shot("/tmp/uiai-shots/t-compare.png")
+        assert t.d.shows("versions") && t.d.state.screens.versions.versions.len() == 3
     }
 }
 
@@ -601,7 +600,7 @@ test "Other screens hand work to the AI: a translation, a plugin to fix, a thumb
         t.d.focus("ai-field")
         t.key("Enter")
         assert last(t).context.thumbnail
-        t.backend.send(.ModelQuestion { kind: .Vision, question: .Some(nz.app.model_question.ModelQuestion { kind: .Vision, id: 7, size_mb: .Some(40), model: .None, language: .None, gpu: false, size_unknown: false }) })
+        t.backend.send(.ModelQuestion { kind: .Vision, question: .Some(nz.app.model_question.ModelQuestion { kind: .Vision, id: "7", size_mb: .Some(40), model: .None, language: .None, gpu: false, size_unknown: false }) })
         t.settle()
         assert t.d.shows("model-download") && t.d.state.ai_chats == 1
         t.click("model-not-now")?

@@ -159,8 +159,8 @@ fn looks_card(e: nz.ui.Editor, i: u64, l: nz.ui.agent_team.Looks, past: bool, w:
     let blocked = nz.ui.agent.compare_blocked(e)
     let title = if chosen is .Some(c) { c.name.clone() } else if n == 1 { "1 version is ready" } else { "$n versions are ready" }
     let small = nz.ui.kit.ButtonSpec { h: 28.0, size: 12.0, side: .Some(10.0) }
-    u.col("looks-card-$i", w: .Fill, gap: 6.0, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
-        u.row("head", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+    u.col("looks-card-$i", w: .Fill, gap: 6.0, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u =>
+        u.row("head", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
             u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 16.0, ink: nz.ui.kit.OK)
             u.label(title, weight: .Semibold, fit: .Cut)
             if chosen is .Some(_) && !past { if used is .Some(x) { if x.run_id is .Some(id) {
@@ -170,13 +170,13 @@ fn looks_card(e: nz.ui.Editor, i: u64, l: nz.ui.agent_team.Looks, past: bool, w:
             } } }
         }
         if chosen is .Some(_) { if used is .Some(x) { if x.changes is .Some(all) && all.len() > 0 { changes(e, all, false, past, w - 12.0, 0.0, mut u) } } }
-        else { u.col("looks", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { left: 24.0 }) { mut u => for k in 0..n {
+        else { u.col("looks", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { left: 30.0, right: 6.0 }) { mut u => for k in 0..n {
             let runs: Vec<nz.ui.kit.Stretch> = [nz.ui.kit.Stretch { text: l.looks[k].name.clone(), ink: nz.ui.kit.FG.fade(0.9) }]
             if l.looks[k].about != "" { runs.push(nz.ui.kit.Stretch { text: " · ${l.looks[k].about}", ink: nz.ui.kit.MUTED }) }
             if !l.looks[k].finished { runs.push(nz.ui.kit.Stretch { text: " · not finished", ink: nz.ui.kit.MUTED }) }
             stretch_text(mut u, "look-$k", runs, w - 48.0)
         } } }
-        u.row("compare-row", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 24.0, top: 2.0 }) { mut u =>
+        u.row("compare-row", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 30.0, right: 6.0, top: 2.0 }) { mut u =>
             if chosen is .Some(_) && n > 1 { u.label(if n == 2 { "The other one is still here" } else { "The other ${n - 1} are still here" }, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
             if chosen is .None || n > 1 {
                 let first: Option<u64> = if used is .Some(x) { .Some(x.version) } else { .None }

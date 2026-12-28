@@ -51,9 +51,10 @@ fn change_row(e: nz.ui.Editor, key: str, c: nz.session.summary.RunChange, undone
     else { u.row(key, lay) { mut u => u.label(text, size: 12.0, line: 15.0, ink: ink, fit: .Wrap); if time is .Some(t) { u.label(t, small) } } }
 }
 
+/// The rows reach 6 px past the rest of a card on both sides, so a card holds them in a box of its own.
 fn changes(e: nz.ui.Editor, all: Vec<nz.session.summary.RunChange>, undone: bool, past: bool, w: f32, gap: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.col("changes", w: .Fill, gap: gap) { mut u =>
-        for i in 0..all.len() { u.stack("change-in-$i", w: .Fill) { mut u => u.stack("wide", w: .Fill) { mut u => change_row(e, "change-$i", all[i], undone, past, w, mut u) } } }
+        for i in 0..all.len() { change_row(e, "change-$i", all[i], undone, past, w, mut u) }
     }
 }
 
@@ -65,8 +66,8 @@ fn run_card(e: nz.ui.Editor, i: u64, r: nz.ui.agent_steps.Run, past: bool, w: f3
     let newest = e.snap is .Some(s) && s.undo_run is .Some(_) && s.undo_run == r.run_id
     let locked = e.ai_run is .Some(_) || e.comparing is .Some(_)
     let label = if r.undone { "Undone: ${r.label}" } else if r.stopped { "Stopped: ${r.label}" } else { r.label.clone() }
-    u.col("run-card-$i", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.white(0.04), line: nz.ui.kit.white(0.04), pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
-        u.row("head", w: .Fill, h: .Px(if r.changed && !r.undone && !past { 24.0 } else { 16.25 }), gap: 8.0, align: .Center) { mut u =>
+    u.col("run-card-$i", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.white(0.04), line: nz.ui.kit.white(0.04), pad: nz.ui.kit.pad(7.0, 13.0)) { mut u =>
+        u.row("head", w: .Fill, h: .Px(if r.changed && !r.undone && !past { 24.0 } else { 16.25 }), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
             if r.undone { u.icon(nz.ui.icons.UNDO_2, size: 15.0, ink: nz.ui.kit.MUTED) } else if r.stopped { u.icon(nz.ui.icons.CIRCLE_STOP, size: 15.0, ink: nz.ui.kit.MUTED) } else { u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 15.0, ink: nz.ui.kit.OK) }
             u.label(label, weight: .Semibold, fit: .Cut)
             u.tip(label)
@@ -76,9 +77,9 @@ fn run_card(e: nz.ui.Editor, i: u64, r: nz.ui.agent_steps.Run, past: bool, w: f3
             } }
         }
         let said = r.changes is .Some(all) && all.len() > 0
-        if r.changes is .Some(all) && said { changes(e, all, r.undone, past, w - 12.0, 4.0, mut u) } else if !r.changed && !past { u.label("Nothing in the project changed.", size: 12.0, ink: nz.ui.kit.MUTED) }
+        if r.changes is .Some(all) && said { changes(e, all, r.undone, past, w - 14.0, 4.0, mut u) } else if !r.changed && !past { u.row("nothing", pad: nz.ui.kit.pad(6.0, 0.0)) { mut u => u.label("Nothing in the project changed.", size: 12.0, ink: nz.ui.kit.MUTED) } }
         if r.run_id is .Some(id) && r.cut && !r.undone {
-            u.row("recap", pad: nz.ui.kit.Edges { left: 23.0, top: 2.0 }) { mut u => u.button("run-recap-$i", "Export recap…", .Do(.OpenRecap { run_id: id.clone() }), pill("A short vertical video of how this run cut the video", nz.ui.icons.CLAPPERBOARD, 13.0, 6.0, .None)) }
+            u.row("recap", pad: nz.ui.kit.Edges { left: 29.0, top: 2.0 }) { mut u => u.button("run-recap-$i", "Export recap…", .Do(.OpenRecap { run_id: id.clone() }), pill("A short vertical video of how this run cut the video", nz.ui.icons.CLAPPERBOARD, 13.0, 6.0, .None)) }
         }
     }
 }
@@ -158,7 +159,7 @@ fn problem(e: nz.ui.Editor, at: Option<u64>, p: nz.ui.agent_steps.Problem, last:
             stretch_text(mut u, "body", t.body, room, if open || t.rest == "" { 0u64 } else { 3 })
             if t.rest != "" {
                 if open { u.col("details", w: .Fill, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u => u.scroll("details-in", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: 160.0, radius: 6.0, fill: nz.ui.kit.white(0.06), pad: nz.ui.kit.pad(8.0, 6.0) }, false) { mut u => plain_words(mut u, "text", t.rest, room - 16.0, nz.ui.kit.Setting { size: 11.0, line: 16.0, mono: true }, nz.ui.kit.MUTED) } } }
-                else { u.row("details", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.link("problem-details-$id", "Details", me(.Turn { key: "details:$id" }), weight: .Regular) } }
+                else { u.row("details", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.link("problem-details-$id", "Details", me(.Turn { key: "details:$id" }), weight: .Regular, room: 0.0) } }
             }
             if t.command is .Some(c) { command_box(e, "allow-$id", c, room, mut u) }
             if t.does.len() > 0 {
