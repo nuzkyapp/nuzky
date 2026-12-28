@@ -379,8 +379,8 @@ priv fn Server.start_call(s: Server, asked: Asked, params: nz.serde.Value, mut r
 
 priv fn run(move c: Call) needs { nz.mcp.Around } {
     let Call { server, asked, params, memories } = move c
-    let nz.mcp.Memories { session, agent, engine, graphics, mcp, fonts } = move memories
-    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics), nz.engine.render.Captions, nz.graphics.Draws, nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics), nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
         let name = if params.text("name") is .Some(name) { name.to_owned() } else { "" }
         let given = nz.mcp.json.copy(params, "arguments")
         let arguments = if given.is_null() { nz.serde.Value.new_object() } else { given }
