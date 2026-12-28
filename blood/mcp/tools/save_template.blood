@@ -44,6 +44,6 @@ fn run(b: nz.mcp.Backend, args: nz.mcp.params.SaveTemplate, state: nz.session.Se
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let project = b.media_project(state.project)
     let plan = nz.mcp.templates.plan(project)?
-    let info = nz.mcp.templates.save(project, args.name, args.empty.clone(), args.replace)?
+    let info = nz.mcp.templates.save(project, args.name, args.empty, args.replace)?
     nz.mcp.json.object([("template", nz.mcp.json.of(info)), ("stays", nz.mcp.json.texts(plan.stays)), ("left_out", nz.mcp.json.texts(plan.left_out))])
 }
