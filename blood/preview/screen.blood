@@ -1,0 +1,61 @@
+namespace nz.preview
+
+/// One drawn frame: straight RGBA, `width` × `height`.
+@derive(Eq)
+pub struct Frame {
+    pub width: u32
+    pub height: u32
+    /// `FLAG_PLAYING`.
+    pub flags: u32
+    pub t_us: i64
+    /// When to show it, on the clock of `std.sys.Clock.now`; a frame played ahead of time comes up to 40 ms before.
+    pub due_ns: u64
+    /// `Transport.generation` it was drawn in.
+    pub generation: u32
+    pub rgba: Vec<u8>
+}
+
+/// Where the preview's frames come out. It holds the newest frame only, so someone slow skips the ones between, and no
+/// picture is copied. `share` gives another handle; each is released.
+pub linear struct Screen {
+    priv newest: std.sync.Shared<std.sync.Mutex<Option<Frame>>>
+    priv bell: std.sync.Sink<()>
+    priv rings: std.sync.Receiver<()>
+}
+
+pub fn Screen.new() -> Screen {
+    let bell = std.sync.Channel.new<()>(1)
+    let out = Screen { newest: std.sync.Shared.new_mutex(Option<Frame>.None), bell: bell.sink(), rings: bell.with_receiver({ r => r.share() }) }
+    std.sync.Channel.release(move bell)
+    out
+}
+
+pub fn Screen.share(s: Screen) -> Screen { Screen { newest: s.newest.share(), bell: s.bell.share(), rings: s.rings.share() } }
+
+pub fn Screen.release(move s: Screen) {
+    let Screen { newest, bell, rings } = move s
+    std.sync.Shared.release_mutex(move newest)
+    std.sync.Sink.release(move bell)
+    std.sync.Receiver.release(move rings)
+}
+
+/// Puts a frame in place of the one nobody took.
+pub fn Screen.publish(s: Screen, move frame: Frame) {
+    let before = s.newest.with_mutex() { mut held => std.mem.replace(mut held, .Some(move frame)) }
+    let _ = s.bell.try_send(())
+}
+
+/// The newest frame, once.
+pub fn Screen.take(s: Screen) -> Option<Frame> { s.newest.with_mutex() { mut held => std.mem.take(mut held) } }
+
+/// Waits up to `wait_ns` for a frame nobody took yet.
+pub fn Screen.next(s: Screen, wait_ns: u64) -> Option<Frame> needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + wait_ns
+    while true {
+        if s.take() is .Some(frame) { return .Some(frame) }
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        let _ = s.rings.recv_timeout(until - now)
+    }
+    .None
+}

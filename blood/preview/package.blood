@@ -1,0 +1,29 @@
+/// The preview: a thread that draws the project's frames, paced by the sound it plays, and the microphone voiceovers are
+/// recorded from. Sound is macOS only so far: Linux and Windows need their own `native/nz_sound.c`.
+///
+/// The tests draw on the GPU, make footage with the `ffmpeg` program and play into memory, never through the speakers.
+Package {
+    name: "nz.preview"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.foreign", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.graphics", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["nz_sound_*", "nz_mic_*"]
+        macos: Link {
+            c_sources: ["native/nz_sound.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation"]
+        }
+    }
+}
