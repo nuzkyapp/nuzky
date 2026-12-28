@@ -52,7 +52,7 @@ fn start(ai: bool, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { Ha
     t
 }
 
-fn propose(mut t: nz.ui.rig.Test, move all: Vec<nz.model.ReelCandidate>) needs { Hand } { t.backend.edit([.SetReelCandidates { candidates: move all }]) catch { nz.model.Error { .. } => () }; t.settle() }
+fn propose(mut t: nz.ui.rig.Test, move all: Vec<nz.model.ReelCandidate>) needs { Hand } { t.backend.edit([.SetReelCandidates { candidates: move all }]) catch { bad => { let _ = dbg(bad.full()) } }; t.settle() }
 fn status(t: nz.ui.rig.Test, id: str) -> nz.model.ReelStatus { if t.d.state.project() is .Some(p) { if nz.ui.reel_rules.candidate(p, id) is .Some(c) { return c.status } }; .Rejected }
 fn of(t: nz.ui.rig.Test, id: str) -> (u64, u64) { if t.d.state.project() is .Some(p) { if nz.ui.reel_rules.candidate(p, id) is .Some(c) { return (c.from, c.to) } }; (0, 0) }
 fn cards(t: nz.ui.rig.Test) -> Vec<str> { [n.split(",")[0].clone() for n in t.d.names(.Option) if n.starts_with("Moment")] }

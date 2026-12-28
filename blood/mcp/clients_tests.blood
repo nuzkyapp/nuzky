@@ -1,0 +1,78 @@
+/// Several clients at the open project of one app.
+namespace nz.mcp
+
+priv fn joined(host: nz.session.host.Host, folder: str, id: str, access: Access) -> Backend needs { Host } fails { nz.model.Error } {
+    Backend.shared(host.share(), "$folder/project.nuzky", Client { id: id.clone(), access })?
+}
+
+priv fn has_open_run(host: nz.session.host.Host) -> bool needs { nz.session.Host } fails { nz.model.Error } { host.session.state()?.open_run is .Some(_) }
+
+@timeout(ms: 120000)
+test "other clients' reads do not keep an idle run open" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.with_prefix("idle-clients")?
+        defer temp.close_quiet()
+        nz.session.write_json_atomic("${temp.path()}/project.nuzky", nz.model.Project.new("idle"))?
+        let timeout: u64 = 300_000_000
+        let session = nz.session.ProjectSession.open_with_idle_timeout("${temp.path()}/project.nuzky", .Write, std.time.nanos(timeout), .None)?
+        let host = nz.session.host.Host.new(move session, "${temp.path()}/cache")?
+        defer nz.session.host.Host.release(move host)
+        let agent = joined(host, temp.path(), "agent", .Write)?
+        defer Backend.release(move agent)
+        let viewer = joined(host, temp.path(), "viewer", .ReadOnly)?
+        defer Backend.release(move viewer)
+        let _ = agent.call("begin_run", args("{\"label\":\"abandoned\"}"))?
+        let began = std.sys.Clock.now()
+        while has_open_run(host)? {
+            std.test.assert_msg(std.sys.Clock.now() - began < timeout * 5, "another client's reads kept the run open")
+            let _ = viewer.call("get_state", args("{}"))?
+            let _ = try viewer.call("job", args("{\"job_id\":\"missing\",\"action\":\"get\"}"))
+            pause(20)
+        }
+        let _ = agent.call("begin_run", args("{\"label\":\"active\"}"))?
+        let began = std.sys.Clock.now()
+        while std.sys.Clock.now() - began < timeout * 3 {
+            let _ = agent.call("get_state", args("{}"))?
+            pause(20)
+        }
+        assert has_open_run(host)?
+    } }
+}
+
+priv fn job_id(job: nz.serde.Value) -> str { (job.text("job_id") ?? "").to_owned() }
+
+priv fn wanted(t: nz.session.jobs.Ticket) -> bool {
+    let cancel = t.cancel()
+    let on = cancel.with({ c => c.load(.Relaxed) })
+    std.sync.Shared.release_atomic(move cancel)
+    on
+}
+
+priv fn stop(move t: nz.session.jobs.Ticket) needs { std.sys.Clock, std.Log } { nz.session.jobs.Ticket.finish(move t, .Err(failed("CANCELLED: test"))) }
+
+test "read only clients cancel their own jobs only" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.with_prefix("job-owners")?
+        defer temp.close_quiet()
+        let host = open_host(temp.path())?
+        defer nz.session.host.Host.release(move host)
+        let writer = joined(host, temp.path(), "writer", .Write)?
+        defer Backend.release(move writer)
+        let reader = joined(host, temp.path(), "reader", .ReadOnly)?
+        defer Backend.release(move reader)
+        let (theirs, their_job) = host.reserve("writer", .None, "analysis", host.session.stamp())?
+        defer stop(move theirs)
+        let (mine, my_job) = host.reserve("reader", .None, "analysis", host.session.stamp())?
+        defer stop(move mine)
+        theirs.begin()?
+        mine.begin()?
+        let refused = why_of(try reader.call("job", args("{\"job_id\":\"${job_id(their_job)}\",\"action\":\"cancel\"}")))
+        std.test.assert_msg(refused.starts_with("UNAUTHORIZED"), refused)
+        assert !wanted(theirs)
+        let done = reader.call("job", args("{\"job_id\":\"${job_id(my_job)}\",\"action\":\"cancel\"}"))?
+        assert done.structured is .Some(told) && nz.mcp.json.yes(told, "cancel_requested")
+        assert wanted(mine)
+        let _ = host.jobs.get(job_id(their_job), true)?
+        assert wanted(theirs)
+    } }
+}

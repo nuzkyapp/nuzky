@@ -43,9 +43,10 @@ pub fn use_gpu() -> bool needs { std.sys.Fs, nz.sys.Vars, nz.analysis.native.Spe
 
 namespace nz.analysis.ggml
 
-/// Fails where ggml has no code for this processor, before anything calls into whisper.cpp.
+/// Fails where ggml has no code for this processor, before anything calls into whisper.cpp. On a Mac it is part of the program, and
+/// asking it would only start the graphics card and print about it.
 fn ready() needs { nz.analysis.native.Speech } fails { nz.engine.Error } {
-    if !nz.analysis.native.Speech.has_processor() {
+    if !(std.os.target() is .MacOs) && !nz.analysis.native.Speech.has_processor() {
         fail nz.engine.Error.new("Speech recognition cannot start: none of its libraries runs on this processor")
     }
 }

@@ -22,7 +22,7 @@ pub fn cli_request(agent: nz.agent.AgentId, nuzky: Vec<str>, path: str, owner: s
     let args = nuzky.slice(1, nuzky.len())
     for one in ["mcp", "--project", "$path", "--allow-write"] { args.push("$one") }
     let env: Vec<(str, str)> = []
-    for name in ["XDG_RUNTIME_DIR", "NUZKY_DATA_DIR"] { if nz.sys.Vars.var(name) is .Some(value) { env.push(("$name", value.clone())) } }
+    for name in ["XDG_RUNTIME_DIR", "NUZKY_DATA_DIR", "NUZKY_CACHE_DIR"] { if nz.sys.Vars.var(name) is .Some(value) { env.push(("$name", value.clone())) } }
     env.push((nz.mcp.bridge.CONVERSATION_VAR.clone(), owner.clone()))
     let tools = nz.serde.Value.Null
     if agent is .Antigravity {

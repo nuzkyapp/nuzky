@@ -1,0 +1,162 @@
+/// Numbers, times, failures and JSON as the command line reads and prints them, which is as Rust's own formats do.
+namespace nz.cli
+
+fn failed(why: str) -> nz.model.Error { nz.model.Error.new(why) }
+
+/// The usage of the commands outside the gallery, the style and the templates.
+fn misused() -> nz.model.Error { failed(USAGE) }
+
+priv fn digits_end(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' { at += 1 }
+    at
+}
+
+/// A number with a point or without one, as `str::parse` of Rust takes it. True when it is written in digits.
+priv fn is_in_digits(text: str) -> bool {
+    let start: u64 = if text.starts_with("+") || text.starts_with("-") { 1 } else { 0 }
+    let whole = digits_end(text, start)
+    let (at, count) = (whole, whole - start)
+    if at < text.len() && text.byte(at) == '.' {
+        let end = digits_end(text, at + 1)
+        count += end - at - 1
+        at = end
+    }
+    if count == 0 { return false }
+    if at < text.len() && (text.byte(at) == 'e' || text.byte(at) == 'E') {
+        at += 1
+        if at < text.len() && (text.byte(at) == '+' || text.byte(at) == '-') { at += 1 }
+        let end = digits_end(text, at)
+        if end == at { return false }
+        at = end
+    }
+    at == text.len()
+}
+
+/// `inf`, `infinity` and `nan`, in any case and with a sign.
+priv fn named_float(text: str) -> Option<f64> {
+    let negative = text.starts_with("-")
+    let bare = std.text.ascii_lower_str(if negative || text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() })
+    match bare {
+        "inf" | "infinity" => .Some(if negative { -std.f64.INFINITY } else { std.f64.INFINITY })
+        "nan" => .Some(std.f64.NAN)
+        _ => .None
+    }
+}
+
+/// `text` with a digit on both sides of its point and without a plus, for a parser that wants them.
+priv fn in_full(text: str) -> str {
+    let out = if text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
+    let .Ok(at) = try out.find(".") else { return out }
+    let bare_start = at == 0 || out.byte(at - 1) == '-'
+    let bare_end = at + 1 == out.len() || out.byte(at + 1) == 'e' || out.byte(at + 1) == 'E'
+    "${out[0..at]}${if bare_start { "0" } else { "" }}.${if bare_end { "0" } else { "" }}${out[at + 1..out.len()]}"
+}
+
+priv fn not_a_float(text: str) -> nz.model.Error { failed(if text.is_empty() { "cannot parse float from empty string" } else { "invalid float literal" }) }
+
+fn number(text: str) -> f64 fails { nz.model.Error } {
+    if named_float(text) is .Some(x) { return x }
+    if !is_in_digits(text) { fail not_a_float(text) }
+    std.num.parse_f64(in_full(text)) catch { std.Malformed { .. } => fail not_a_float(text) }
+}
+
+fn number32(text: str) -> f32 fails { nz.model.Error } {
+    if named_float(text) is .Some(x) { return x.to_f32() }
+    if !is_in_digits(text) { fail not_a_float(text) }
+    std.num.parse_f32(in_full(text)) catch { std.Malformed { .. } => fail not_a_float(text) }
+}
+
+/// A whole number from 0 to `most`.
+fn whole(text: str, most: u64) -> u64 fails { nz.model.Error } {
+    if text.is_empty() { fail failed("cannot parse integer from empty string") }
+    let at: u64 = if text.starts_with("+") { 1 } else { 0 }
+    if at == text.len() { fail failed("invalid digit found in string") }
+    let out: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        if c < '0' || c > '9' { fail failed("invalid digit found in string") }
+        let digit = (c - '0').to_u64()
+        if out > (most - digit) / 10 { fail failed("number too large to fit in target type") }
+        out = out * 10 + digit
+        at += 1
+    }
+    out
+}
+
+fn whole32(text: str) -> u32 fails { nz.model.Error } { whole(text, std.u32.MAX.to_u64())?.to_u32() }
+
+/// Seconds as the project counts time, cut off to microseconds.
+fn at_seconds(text: str) -> i64 fails { nz.model.Error } { (number(text)? * 1e6).to_i64() }
+
+/// `x` with `decimals` digits behind its point.
+fn fixed(x: f64, decimals: u64) -> str { if x.is_finite() { std.text.fmt_f64_fixed_ties_even(x, decimals) } else { nz.model.display_f64(x) } }
+
+/// How long something took, as `{:?}` of Rust's `Duration` has it, such as `41.2835ms`.
+fn took(ns: u64) -> str {
+    let (one, unit): (u64, str) = if ns >= 1_000_000_000 { (1_000_000_000, "s") }
+        else if ns >= 1_000_000 { (1_000_000, "ms") }
+        else if ns >= 1_000 { (1_000, "µs") }
+        else { (1, "ns") }
+    let out = "${ns / one}"
+    let rest = ns % one
+    if rest > 0 {
+        let digits = "${one + rest}"
+        let end = digits.len()
+        while digits.byte(end - 1) == '0' { end -= 1 }
+        out.push(".${digits[1..end]}")
+    }
+    "$out$unit"
+}
+
+fn seconds_since(start: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_f64() / 1e9 }
+
+/// A failure as anyhow prints one that ends `main`, after `Error: `.
+pub fn told(e: nz.model.Error) -> str {
+    let out = "Error: ${e.message}"
+    if e.causes.is_empty() { return out }
+    out.push("\n\nCaused by:")
+    let several = e.causes.len() > 1
+    for i in 0..e.causes.len() {
+        out.push(if !several { "\n    " } else if i < 10 { "\n    $i: " } else { "\n   $i: " })
+        out.push(std.text.replace(e.causes[i], "\n", if several { "\n       " } else { "\n    " }))
+    }
+    out
+}
+
+/// A line on the standard output.
+fn say(line: str) needs { std.sys.Stdio } fails { nz.model.Error } {
+    std.sys.Stdio.write_out("$line\n") catch { e => fail nz.mcp.io(e).context("Writing to the standard output") }
+}
+
+/// A line on the standard error, where everything goes that is not the answer.
+fn note(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// Prints `value` as `serde_json::to_string_pretty` writes it.
+fn say_json<T: std.Json>(value: T) needs { std.sys.Stdio } fails { nz.model.Error } {
+    say(nz.mcp.json.plain_exponents(std.json.encode_pretty_with(value, std.json.PrettyOptions { max_output: std.u64.MAX })))?
+}
+
+/// Prints `value` on one line.
+fn say_value(value: nz.serde.Value) needs { std.sys.Stdio } fails { nz.model.Error } { say(nz.mcp.json.encode(value))? }
+
+/// `value`, whose numbers with a point are all 32-bit ones, with the digits they have in 64 bits, as `serde_json::Value` holds them.
+fn widened(move value: nz.serde.Value) -> nz.serde.Value {
+    match move value {
+        .Float(x) => nz.serde.Value.Float(x.to_f32().to_f64())
+        .List(items) => {
+            let all: Vec<nz.serde.Value> = []
+            for item in move items { all.push(widened(item)) }
+            nz.serde.Value.List(all)
+        }
+        .Object(fields) => {
+            let all = nz.serde.Sorted.new<nz.serde.Value>()
+            for key in fields.keys { if fields.get(key) is .Some(held) { all.insert(key.clone(), widened(held.to_owned())) } }
+            nz.serde.Value.Object(all)
+        }
+        other => other
+    }
+}
+
+/// What `json!` makes of a value whose numbers with a point are all 32-bit ones.
+fn wide<T: std.Json>(value: T) -> nz.serde.Value { widened(nz.mcp.json.of(value)) }

@@ -353,7 +353,7 @@ fn write_whole(path: str, bytes: Vec<u8>) needs { std.sys.Fs, nz.model.edit.Ids 
     let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("The file has no folder") }
     try {
         std.sys.Fs.make_dir_all(folder)?
-        std.sys.Fs.write(part, bytes)?
+        nz.engine.files.write(part, bytes)?
         std.sys.Fs.rename(part, path)?
     } catch { std.sys.IoError { path: at, kind } => {
         nz.mcp.discard(part)

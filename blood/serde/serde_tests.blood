@@ -78,3 +78,18 @@ test "a struct is read from a list of its fields as serde reads it" {
         std.test.assert_eq("error", nz.serde.message(bad, text), why)
     }
 }
+
+@derive(nz.serde.Serde, Eq, Show) enum Shape { Heart, Star }
+
+test "an unknown variant is told with the place where its name ends" {
+    let cases: [(str, str); 4] = [
+        ("[\"heart\",\"blob\"]", "unknown variant `blob`, expected `heart` or `star` at line 1 column 15"),
+        ("[\"heart\",\n{\"blob\":1}]", "unknown variant `blob`, expected `heart` or `star` at line 2 column 7"),
+        ("[3]", "expected value at line 1 column 2"),
+        ("[[1]]", "expected value at line 1 column 2"),
+    ]
+    for case in cases {
+        let read = try std.json.decode<Vec<Shape>>(case.0)
+        std.test.assert_eq(case.0, if read is .Err(bad) { nz.serde.explained(bad, std.bytes.of_str(case.0)) } else { "" }, case.1)
+    }
+}

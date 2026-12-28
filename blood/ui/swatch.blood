@@ -1,13 +1,6 @@
 /// A text style shown on a few words, in the fonts and by the renderer a video is drawn with: `TextSwatch` and
-/// `AnimatedSwatch`. A screen draws it with `swatch`; the shell makes the pictures with its `nz.text.TextRenderer`:
-///
-///     for name in stage.wanted_pictures(.Main) {
-///         if nz.ui.swatch.asked(name) is .Some(a) {
-///             let style = a.fitted(texts.line_width(a.text, a.style))
-///             let d = texts.render_spoken(a.text, style, 2.0, 8192.0, .., ..)  // the ranges of `a.lit` and `a.key`
-///             if texts.picture(d) is .Some(t) { stage.picture(.Main, name, a.framed(t.data, t.width.to_u64(), t.height.to_u64()), a.w, a.h) }
-///         }
-///     }
+/// `AnimatedSwatch`. A screen draws it with `swatch`; its picture is asked of the backend by its name (`StyleSample`), which
+/// reads the name with `asked` and draws it with its `nz.text.TextRenderer`.
 namespace nz.ui.swatch
 
 @derive(nz.serde.Serde)
@@ -72,9 +65,11 @@ priv fn eased(x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn is_name(name: str) -> bool { name.starts_with("swatch:") }
+
 /// What a name of a wanted picture asks for, None for a name of another kind.
 pub fn asked(name: str) -> Option<Asked> {
-    if !name.starts_with("swatch:") { return .None }
+    if !is_name(name) { return .None }
     let w = std.json.decode<Wanted>(name[7..name.len()]) catch { std.json.Bad { .. } => return .None }
     let n = w.label.len()
     let last = last_word(w.label)
