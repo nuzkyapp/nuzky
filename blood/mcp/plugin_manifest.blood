@@ -165,6 +165,9 @@ pub struct Choice {
     pub label: str
 }
 
+/// How options that are no list of them begin to say so; `nz.serde.message` lets it through.
+priv const NO_OPTIONS: str = "invalid options: "
+
 /// A choice's options: listed in the manifest, or `"dynamic"`, the rows the plugin's `run` returns in `items`.
 @derive(Eq, Show)
 pub enum Options { Fixed(Vec<Choice>), Dynamic }
@@ -184,7 +187,7 @@ impl std.Json for Options {
         match nz.mcp.params.decoded<Vec<Choice>>(given) {
             .Ok(options) => .Fixed(options)
             .Err(why) => fail std.json.Bad {
-                at: start, field: .None, expected: "options must be a list of {value, label} or \"dynamic\": $why", found: .Other,
+                at: start, field: .None, expected: "$NO_OPTIONS$why", found: .Other,
             }
         }
     }
@@ -311,7 +314,7 @@ fn manifest(value: nz.serde.Value) -> Manifest fails { nz.model.Error } {
     let .Some(api) = given else { fail broken("nuzkyPlugin must be 1, 2, 3 or 4") }
     if api > API { fail nz.mcp.failed("PLUGIN_API_NEWER: This plugin needs a newer Nuzky. Update Nuzky.") }
     if api < 1 { fail nz.mcp.failed("PLUGIN_API_OLD: This plugin was made for an older Nuzky. Ask its author for a new version.") }
-    let m = match nz.mcp.params.decoded<Manifest>(value) { .Ok(m) => m, .Err(why) => fail broken(why) }
+    let m = match nz.mcp.params.decoded<Manifest>(value) { .Ok(m) => m, .Err(why) => fail broken(why.replace(NO_OPTIONS, "options must be a list of {value, label} or \"dynamic\": ")) }
     // So a Nuzky that does not know these needs says it is too old instead of calling plugin.json broken.
     if api < 2 && m.needs.any({ need => need != .Words }) { fail broken("needs silences, loudness or beats only with nuzkyPlugin 2") }
     // Nuzky before version 2 would refuse `files` only as an unknown field, so the plugin says it needs 2.

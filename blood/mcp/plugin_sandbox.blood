@@ -393,11 +393,7 @@ pub fn use_sandbox_program(program: str) needs { nz.mcp.Kept } { nz.mcp.remember
 /// The `plugin-sandbox` command: it is given a `Task` on its input and answers an `Answer` on its output, its progress on its
 /// errors. It touches no file unless the plugin has full access.
 pub fn sandbox_main() needs { Sandboxing } fails { nz.model.Error } {
-    let given = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch { e => fail nz.mcp.io(e) }
-    let text = given.to_str() catch { _ => fail nz.mcp.failed("the task is no text") }
-    given.clear()
-    let task = std.json.decode<Task>(text) catch { e => fail nz.mcp.failed(nz.serde.message(e, text)) }
-    text = ""
+    let task = given_task()?
     // The programs a plugin with full access starts would inherit the limit; the parent's watch still holds this process to
     // it.
     if task.reach != .Live { nz.mcp.Native.limit_memory(MEMORY_LIMIT) }
@@ -408,7 +404,15 @@ pub fn sandbox_main() needs { Sandboxing } fails { nz.model.Error } {
         .Ok(output) => judged(task, output)
         .Err(why) => Answer { failed: .Some(why.full()), output: .None, after: .None, why: .None }
     }
-    std.sys.Stdio.write_out("${std.json.encode(answer)}\n") catch { e => fail nz.mcp.io(e) }
+    let line = std.json.encode(answer)
+    line.push("\n")
+    std.sys.Stdio.write_out(line) catch { e => fail nz.mcp.io(e) }
+}
+
+/// Reads the task; what it was read from is gone before the script starts.
+priv fn given_task() -> Task needs { std.sys.Stdio } fails { nz.model.Error } {
+    let given = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch { e => fail nz.mcp.io(e) }
+    std.json.decode_bytes<Task>(given.view_of()) catch { e => fail nz.mcp.failed(nz.serde.message(e, given.view_of())) }
 }
 
 /// Checks what the script asked for on the project and plans its tools.

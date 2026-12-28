@@ -149,7 +149,7 @@ priv fn value(said: [u8], mut at: u64) -> Js {
         }
         TEXT => {
             let bytes = sized(said, mut at)
-            match try std.text.from_utf8_slice(bytes) { .Ok(text) => .Text(text.clone()), .Err(bad) => .Torn(bad.at) }
+            match try std.text.from_utf8_slice(bytes) { .Ok(text) => .Text(text.clone()), .Err(_) => .Torn(torn_at(bytes)) }
         }
         BYTES => .Bytes(sized(said, mut at).to_vec())
         LIST => .List(items(said, mut at))
@@ -216,6 +216,13 @@ fn Js.kind(v: Js) -> str {
         .Bytes(_) | .Object(_) => "object"
         .Other(kind) => kind.clone()
     }
+}
+
+/// Where the first half of a UTF-16 pair stands, which QuickJS writes as three bytes.
+priv fn torn_at(bytes: [u8]) -> u64 {
+    let i = 0u64
+    while i + 1 < bytes.len() && !(bytes[i] == 0xed && bytes[i + 1] >= 0xa0) { i += 1 }
+    i
 }
 
 /// The words of a TypeError for a text that is not whole.

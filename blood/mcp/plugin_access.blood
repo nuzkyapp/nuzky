@@ -224,7 +224,7 @@ priv fn fetch(url: str, args: Vec<nz.mcp.script.Js>) -> nz.mcp.script.Reply need
     let headers = match texts(given, "headers") { .Ok(headers) => headers.clone(), .Err(why) => return why.clone() }
     let body: Vec<u8> = []
     if option(given, "body") is .Some(held) { match bytes_of("fetch", held) { .Ok(bytes) => body = bytes.clone(), .Err(why) => return why.clone() } }
-    if method.is_empty() { return no("fetch", "$url: http: invalid HTTP method") }
+    if method.is_empty() { return no("fetch", "$url: invalid HTTP method") }
     let named = headers.any({ h => std.text.ascii_lower_str(h.0) == "user-agent" })
     let how = nz.sys.HttpOptions { https_only: false, max_redirects: 10, connect_ms: 30_000, user_agent: if named { "" } else { USER_AGENT } }
     let request = nz.sys.Request { method: nz.sys.Method.from_name(method), url: url.clone(), headers, body }
