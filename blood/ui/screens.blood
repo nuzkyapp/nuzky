@@ -28,6 +28,7 @@ pub struct Screens {
     pub inspector_transform: nz.ui.inspector.transform.State = nz.ui.inspector.transform.State {}
     pub luts: nz.ui.luts.State = nz.ui.luts.State {}
     pub mask_ui: nz.ui.mask_ui.State = nz.ui.mask_ui.State {}
+    pub models: nz.ui.models.State = nz.ui.models.State {}
     pub names: nz.ui.names.State = nz.ui.names.State {}
     pub object: nz.ui.object.State = nz.ui.object.State {}
     pub own_voice: nz.ui.own_voice.State = nz.ui.own_voice.State {}
@@ -90,6 +91,7 @@ pub enum Msg {
     InspectorTransform(nz.ui.inspector.transform.Msg)
     Luts(nz.ui.luts.Msg)
     MaskUi(nz.ui.mask_ui.Msg)
+    Models(nz.ui.models.Msg)
     Names(nz.ui.names.Msg)
     Object(nz.ui.object.Msg)
     OwnVoice(nz.ui.own_voice.Msg)
@@ -151,6 +153,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .InspectorTransform(own) => nz.ui.inspector.transform.update(mut e, move own)
         .Luts(own) => nz.ui.luts.update(mut e, move own)
         .MaskUi(own) => nz.ui.mask_ui.update(mut e, move own)
+        .Models(own) => nz.ui.models.update(mut e, move own)
         .Names(own) => nz.ui.names.update(mut e, move own)
         .Object(own) => nz.ui.object.update(mut e, move own)
         .OwnVoice(own) => nz.ui.own_voice.update(mut e, move own)
@@ -203,6 +206,7 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .InspectorAudio(own) => nz.ui.inspector.audio.answered(mut e, move own, move answer)
         .InspectorColor(own) => nz.ui.inspector.color.answered(mut e, move own, move answer)
         .Luts(own) => nz.ui.luts.answered(mut e, move own, move answer)
+        .Models(own) => nz.ui.models.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
         .Object(own) => nz.ui.object.answered(mut e, move own, move answer)
         .OwnVoice(own) => nz.ui.own_voice.answered(mut e, move own, move answer)

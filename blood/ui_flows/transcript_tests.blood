@@ -1,0 +1,241 @@
+/// The flows transcript_cuts.py, transcript_range.py, corrections.py and transcript_reopen.py.
+namespace nz.ui_flows
+
+/// What a transcript cut takes out stays in the text struck through and comes back one by one, by kind or all at once, each as
+/// one undo step, with the timeline and captions as they were.
+@timeout(ms: 120000)
+test "transcript-cuts" {
+    provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
+        let host = talk(make_folder()?)?
+        defer nz.session.host.Host.release(move host)
+        let t = window(host)?
+        let (whole, titles, all) = (length(t), captions(t), words(t))
+        assert all.len() > 20 && titles.len() == 5 && struck(t).is_empty()
+        assert t.d.text("transcript-tools").contains("Remove retakes and pauses")
+
+        click(mut t, host, "remove-retakes")?
+        let cuts = struck(t)
+        assert cuts.len() >= 2 && cuts.any({ c => c.starts_with("Cut retake: “Then I turn on the”") }) && cuts.any({ c => c.starts_with("Cut filler word: “Ehm”") })
+        assert length(t) < whole
+        assert t.toasts().len() == 1 && t.toasts()[0].starts_with("Removed 1 retake, 1 filler word and pauses over 0.5 s (")
+        assert t.d.on("show-cuts")?.on == .Some(true) && t.d.on("show-cuts")?.name == "Show ${cuts.len()} cuts"
+        let short = length(t)
+
+        point(mut t, host, first_cut(t), 1)?
+        assert t.d.shows("restore-words") && !t.d.shows("delete-words")
+        press(mut t, host, "Delete")
+        assert t.toasts().any({ s => s == "Struck-through words are cut already. Restore brings them back (R)." })
+        press(mut t, host, "R")
+        assert struck(t).len() == cuts.len() - 1 && length(t) > short
+        press(mut t, host, "Ctrl+Z")
+        assert struck(t) == cuts && length(t) == short
+
+        point(mut t, host, first_cut(t), 2)?
+        assert struck(t).len() == cuts.len() - 1
+        press(mut t, host, "Ctrl+Z")
+
+        click(mut t, host, "show-cuts")?
+        assert struck(t).is_empty()
+        click(mut t, host, "show-cuts")?
+        assert struck(t) == cuts
+
+        t.click("restore-cuts")?
+        let items = t.d.names(.MenuItem)
+        assert items.len() >= 3 && items[0].starts_with("1 retake (") && items[1].starts_with("1 filler word (") && items[items.len() - 1].starts_with("All ${cuts.len()} cuts (")
+        t.d.click_named(.MenuItem, items[items.len() - 1])?
+        settle(mut t, host)
+        assert struck(t).is_empty() && length(t) == whole && words(t) == all
+        std.test.assert_eq("captions", captions(t), titles)
+        assert !t.d.shows("cuts-row")
+        t.close()
+    } }
+}
+
+/// Several words cut at once: dragging across them, Shift-clicking or triple-clicking selects them, and Delete cuts them as one
+/// undo step.
+@timeout(ms: 120000)
+test "transcript-range" {
+    provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
+        let host = talk(make_folder()?)?
+        defer nz.session.host.Host.release(move host)
+        let t = window(host)?
+        let whole = length(t)
+        let (first, last) = (token(t, "First,"), token(t, "close."))
+        point(mut t, host, first + 1, 1)?
+        assert picked(t) == "${first + 1} to ${first + 1}" && t.d.text("transcript-bar").contains("Drag or Shift-click to select more words")
+        assert t.d.state.time_us == t.d.state.screens.transcript_text.tokens[first + 1].start_us
+        assert t.d.focused() == "transcript"
+
+        t.wait(600)
+        point(mut t, host, first + 1, 3)?
+        std.test.assert_eq("the sentence", picked(t), "$first to $last")
+        assert !t.d.shows("transcript-word") && t.d.text("transcript-bar").contains("3 words ·") && !t.d.text("transcript-bar").contains("Drag or Shift-click")
+        press(mut t, host, "Delete")
+        assert length(t) < whole - 500_000 && !words(t).contains("First,") && t.toasts().any({ s => s.starts_with("Removed 3 words (") })
+        press(mut t, host, "Ctrl+Z")
+        assert length(t) == whole && words(t).contains("First,")
+
+        // A later triple click inside the field keeps it open on the word, as in any text field.
+        t.wait(600)
+        point(mut t, host, first + 1, 2)?
+        assert t.d.on("transcript-word")?.value == "get" && t.d.focused() == "transcript-word"
+        t.wait(700)
+        t.d.hover("transcript-word")?
+        for _ in 0..3u64 { t.d.press_here() }
+        settle(mut t, host)
+        assert t.d.on("transcript-word")?.value == "get"
+        press(mut t, host, "Esc")
+        assert !t.d.shows("transcript-word") && words(t).contains("get")
+
+        let (from, to) = (middle(mut t, 1)?, middle(mut t, 5)?)
+        t.d.move_to(from.0, from.1)
+        t.d.down()
+        for i in 2..=5u64 { let at = middle(mut t, i)?; t.d.move_to(at.0, at.1) }
+        t.d.up()
+        settle(mut t, host)
+        std.test.assert_eq("dragged", picked(t), "1 to 5")
+        t.wait(600)
+        point(mut t, host, 1, 1)?
+        t.d.move_to(to.0, to.1)
+        t.d.shift_click()
+        settle(mut t, host)
+        std.test.assert_eq("with Shift", picked(t), "1 to 5")
+        press(mut t, host, "Shift+→")
+        assert picked(t) == "1 to 6"
+        press(mut t, host, "→")
+        assert picked(t) == "7 to 7"
+        press(mut t, host, "Esc")
+        assert picked(t) == ""
+
+        // In the smallest window the line on how to select more gives way, so Delete stays inside the pane.
+        t.d.resize(1024.0, 640.0)
+        settle(mut t, host)
+        t.say(nz.ui.transcript_text.me(.Press { at: .Some(1), shift: false }))
+        settle(mut t, host)
+        let (bar, pane) = (t.d.place("transcript-bar")?, t.d.place("library-pane")?)
+        assert bar.y + bar.h <= pane.y + pane.h + 0.5 && !t.d.text("transcript-bar").contains("Drag or Shift-click")
+        t.close()
+    } }
+}
+
+/// A misheard word typed right in the transcript changes its caption; undo keeps both together; a word that changed under its
+/// open field is refused; an agent's correction shows.
+@timeout(ms: 120000)
+test "corrections" {
+    provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
+        let dir = make_folder()?
+        let host = talk(dir)?
+        defer nz.session.host.Host.release(move host)
+        let t = window(host)?
+        let at = token(t, "noisy")
+        point(mut t, host, at, 2)?
+        assert t.d.on("transcript-word")?.value == "noisy" && t.d.focused() == "transcript-word"
+        t.d.type_text("Nozzy")
+        assert t.d.on("transcript-word")?.value == "Nozzy"
+        press(mut t, host, "Enter")
+        assert t.toasts() == ["Corrected “noisy” to “Nozzy”, also in its caption"]
+        assert words(t).contains("Nozzy") && t.d.state.screens.transcript_text.tokens[at].original == .Some("noisy") && t.d.focused() == "transcript"
+        assert captions(t).any({ c => c.contains("the Nozzy fan") }) && !captions(t).any({ c => c.contains("noisy") })
+        t.d.click_named(.Button, "Undo")?
+        settle(mut t, host)
+        assert words(t).contains("noisy") && captions(t).any({ c => c.contains("the noisy fan") })
+        press(mut t, host, "Ctrl+Shift+Z")
+        assert words(t).contains("Nozzy") && captions(t).any({ c => c.contains("the Nozzy fan") })
+
+        // The word changes under its open field, as when an agent corrects it meanwhile.
+        t.wait(600)
+        point(mut t, host, at, 2)?
+        assert t.d.on("transcript-word")?.value == "Nozzy"
+        let _ = host.session.undo()?
+        heard(mut t, host)?
+        assert words(t).contains("noisy") && t.d.shows("transcript-word")
+        t.d.type_text("zzz")
+        press(mut t, host, "Enter")
+        assert t.toasts().any({ s => s.starts_with("The transcript changed") }) && words(t).contains("noisy") && !words(t).any({ w => w.contains("zzz") })
+
+        let v = nz.app.transcript.view(host, 3, .None)?
+        let small = v.words.find_index({ w => w.text == "small" }) ?? 0
+        let _ = nz.app.transcript.correct(host, v.key, [nz.mcp.transcript.Fix { i: small, text: "tall", expected: .Some("small") }])?
+        heard(mut t, host)?
+        assert words(t).contains("tall") && captions(t).any({ c => c.contains("a tall bathroom") })
+
+        // Copied and saved, the text reads as the panel shows it.
+        click(mut t, host, "save-transcript")?
+        t.d.click_named(.MenuItem, "Copy text")?
+        settle(mut t, host)
+        assert t.d.copied().contains("a tall bathroom") && t.toasts().contains("Copied the transcript")
+        t.close()
+    } }
+}
+
+/// Puts a voice-over after the talk and corrects a word; the words then.
+fn with_voice(dir: str) -> Vec<str> needs { nz.session.Host, nz.app.transcript.Cutting } fails { nz.model.Error, std.sys.IoError } {
+    let host = talk(dir)?
+    defer nz.session.host.Host.release(move host)
+    let voice = file(dir, "voice.m4a", .Audio, 5_000_000)?
+    store(host.transcripts, voice, said("And this is my voice over it.", 200_000))?
+    let _ = host.session.edit([.AddAssets { assets: [voice] }, .AddClip { asset_id: "voice.m4a", start_us: .Some(30_000_000), track_id: .None }], .None, nz.session.Expect {})?
+    let v = nz.app.transcript.view(host, 3, .None)?
+    let _ = nz.app.transcript.correct(host, v.key, [nz.mcp.transcript.Fix { i: 1, text: "Opraveno", expected: .Some("things") }])?
+    [w.text.clone() for w in nz.app.transcript.view(host, 3, .None)?.words]
+}
+
+/// The words the window shows after the project was opened again.
+fn read_again(dir: str) -> Vec<str> needs { nz.session.Host, Using, nz.sys.Fonts } fails { nz.model.Error } {
+    let host = open(dir)?
+    defer nz.session.host.Host.release(move host)
+    let t = window(host)?
+    let out = words(t)
+    t.close()
+    out
+}
+
+/// A transcript and its corrected word stay after reopening the project, also once a file whose sound plays is gone: the other
+/// words show and a note names the missing file with Relink….
+@timeout(ms: 120000)
+test "transcript-reopen" {
+    provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
+        let dir = make_folder()?
+        let before = with_voice(dir)?
+        std.test.assert_eq("reopened", read_again(dir)?, before)
+
+        std.sys.Fs.rename("$dir/voice.m4a", "$dir/moved.m4a")?
+        let gone = open(dir)?
+        defer nz.session.host.Host.release(move gone)
+        let t = window(gone)?
+        assert words(t)[1] == "Opraveno" && words(t).len() < before.len() && !t.d.shows("transcript-intro")
+        let note = t.d.text("gone-voice.m4a")
+        assert note.contains("voice.m4a") && note.contains("missing") && t.d.shows("relink-voice.m4a")
+        assert t.d.on("remove-retakes")?.off == .Some("Relink the missing file first")
+        t.d.click("relink-voice.m4a")?
+        t.backend.serve(mut t.d.state)
+        assert t.backend.count({ r => r is .PickFiles { .. } }) == 1
+        t.close()
+    } }
+}
+
+/// Of clipboard.py: in the transcript the clipboard's keys take and paste no clip.
+@timeout(ms: 120000)
+test "clipboard keys leave the clips alone in the transcript" {
+    provide { Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.of(nz.text.TextRenderer.bundled())) } {
+        let host = talk(make_folder()?)?
+        defer nz.session.host.Host.release(move host)
+        let t = window(host)?
+        t.d.state.select(["c5"])
+        press(mut t, host, "Ctrl+C")
+        let n = captions(t).len()
+        point(mut t, host, 1, 1)?
+        press(mut t, host, "Ctrl+V")
+        press(mut t, host, "Ctrl+X")
+        assert captions(t).len() == n
+        // Of tour.py: a word asked for elsewhere is selected and Delete cuts it.
+        nz.ui.transcript_text.pick(mut t.d.state, t.d.state.screens.transcript_text.tokens[0].start_us)
+        t.d.state.cmds.focus("transcript")
+        t.d.redraw()
+        settle(mut t, host)
+        assert picked(t) == "0 to 0"
+        press(mut t, host, "Delete")
+        assert words(t)[0] == "things"
+        t.close()
+    } }
+}

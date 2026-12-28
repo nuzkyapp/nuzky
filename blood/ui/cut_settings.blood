@@ -20,19 +20,23 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     u.popover("cut-tuning", "How tight cuts are", "cut-summary", nz.ui.panel.transcript.me(.Tune { on: false }), nz.ui.kit.PopoverSpec { w, gap: 4.0, solid: true, focus: "cut-level" }) { mut u =>
         u.locked("cut-tuning-in", e.lock(), nz.ui.kit.Lay { w: .Fill, gap: 12.0 }) { mut u =>
             u.row("level", w: .Fill, gap: 8.0, align: .Center) { mut u =>
-                u.label("Natural", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+                u.label("Natural", size: 12.0, ink: nz.ui.kit.MUTED)
                 u.range("cut-level", "How tight cuts are", (level + 1).to_f64(), nz.ui.kit.Range { min: 1.0, max: 5.0 }, nz.ui.kit.RangeLook { says: name.clone(), tip: "$name: ${nz.ui.transcript.tightness_text(v.tightness)}${if q.cut_source is .Some(.Style) { ". Set from your style" } else { "" }}" }, { x => nz.ui.speech.me(.SetLevel { level: x.to_u8() }) })
-                u.label("Aggressive", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED)
+                u.label("Aggressive", size: 12.0, ink: nz.ui.kit.MUTED)
             }
-            if q.cut_source is .Some(.Chosen) { u.label("AI cuts this way too", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED) }
+            if q.cut_source is .Some(.Chosen) { u.label("AI cuts this way too", size: 12.0, ink: nz.ui.kit.MUTED) }
+            u.col("what-pauses", w: .Fill, gap: 8.0) { mut u =>
             u.row("pauses", w: .Fill, gap: 8.0, align: .Center) { mut u =>
-                u.label(over, size: 12.0, line: 18.0, tabular: true, ink: nz.ui.kit.MUTED)
+                u.label(over, size: 12.0, tabular: true, ink: nz.ui.kit.MUTED)
                 u.space()
                 let all: Vec<nz.ui.kit.Opt> = [nz.ui.kit.Opt { tip: "Cut the pauses out", ..nz.ui.kit.opt("0", "Cut") }]
                 for x in nz.ui.speech.PAUSE_SPEEDS { let n = nz.ui.numbers.short(x, 0); all.push(nz.ui.kit.Opt { tip: "Play the pauses ${n}x faster instead, so the picture never jumps", ..nz.ui.kit.opt(n, "${n}x") }) }
-                u.segments("pause-speed", "Pauses", nz.ui.numbers.short(q.pause_speed ?? 0.0, 0), all, track: .Bar) { id => nz.ui.panel.transcript.me(.PauseSpeed { id: id.clone() }) }
+                let wide: f32 = 12.0
+                for o in all { wide += u.width_of(o.label, size: 12.0, weight: .Semibold) + 8.0 }
+                u.segments("pause-speed", "Pauses", nz.ui.numbers.short(q.pause_speed ?? 0.0, 0), all, compact: true, w: .Px(wide)) { id => nz.ui.panel.transcript.me(.PauseSpeed { id: id.clone() }) }
             }
             u.row("pauses-now", w: .Fill, justify: .End) { mut u => remove(e, mut u, v) }
+            }
         }
     }
 }

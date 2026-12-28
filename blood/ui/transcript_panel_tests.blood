@@ -1,0 +1,140 @@
+/// What works from the transcript without cutting it: the part of zoom_job.py and switch_work.py in the Transcript tab, B-roll,
+/// chapters, and the words as they are recognised.
+namespace nz.ui.panel.transcript
+
+bundle Bench = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+bundle Hand = { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+fn view_of(words: Vec<str>, untranscribed: Vec<str>, level: u8, speed: Option<f32>) -> nz.app.transcript.TranscriptView {
+    let all: Vec<nz.app.transcript.Word> = []
+    for i in 0..words.len() { let at = i.to_i64() * 500_000; all.push(nz.app.transcript.Word { i, start_us: at, end_us: at + 400_000, text: words[i].clone(), original: .None }) }
+    nz.app.transcript.TranscriptView { key: "key-1", words: all, pauses: [], sped: [], hesitations: [], untranscribed: untranscribed.clone(), unavailable: [], retakes: 0, fillers: 0, cuts: [], takes: [], takes_key: "takes-1", level, tightness: nz.mcp.transcript.Tightness.pauses(500_000), pause_speed: speed, rough_cuts: 0, rough_pauses: 0, rough_cut_us: 0, rough_cut_error: .None }
+}
+
+fn say(a: nz.app.api.Answer) -> Option<nz.ui.rig.Reply> { .Some(.Answer(a.clone())) }
+
+fn chapter(title: str, start_us: i64, time: str, left_out: Option<str>) -> nz.model.chapters.PlacedChapter { nz.model.chapters.PlacedChapter { title: title.clone(), start_us: .Some(start_us), time: time.clone(), left_out: left_out.clone() } }
+
+fn stand_in(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .TranscriptView { level, speed } => say(.TranscriptView(view_of(["Three", "things.", "Open", "Figma", "now.", "It", "is", "so", "loud!"], [], level, speed)))
+        .StartZoomSuggestions { .. } => say(.StartZoomSuggestions("zooms:1"))
+        .SuggestBroll => say(.SuggestBroll(nz.app.broll.BrollSuggestions { key: "key-1", recordings: 1, items: [for_words(2, 4, "Figma.mp4"), for_words(5, 8, "Terminal.mp4")] }))
+        .ChapterList => say(.ChapterList(nz.model.chapters.ChapterList { chapters: [chapter("Start", 0, "00:00", .None), chapter("Figma", 1_000_000, "00:01", .Some("it is shorter than 10 s")), chapter("Loud", 3_000_000, "00:03", .None)], text: "00:00 Start", problem: .None }))
+        .StartTranscript { .. } => say(.StartTranscript("transcript:1"))
+        _ => .None
+    }
+}
+fn empty(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .TranscriptView { level, speed } { say(.TranscriptView(view_of([], ["talk"], level, speed))) } else { .None } }
+
+fn for_words(from: u64, to: u64, name: str) -> nz.app.broll.SuggestedBroll { nz.app.broll.SuggestedBroll { from, to, start_us: from.to_i64() * 500_000, end_us: to.to_i64() * 500_000 + 400_000, duration_us: 900_000, text: "said", asset_id: "photo", asset_name: name.clone() } }
+
+fn window(intro: bool) -> nz.ui.rig.Test needs { Hand, nz.sys.Fonts } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.on(stand_in)
+    if intro { b.on(empty) }
+    let t = nz.ui.rig.over(move b)
+    t.say(.Do(.Page { page: .Editor }))
+    t.d.state.open_library(.Transcript)
+    t.d.redraw()
+    t.settle()
+    t
+}
+
+fn run(mut t: nz.ui.rig.Test, label: Option<str>) needs { Hand } { t.backend.run = label.clone(); t.backend.send(.RunChanged { label: label.clone() }); t.settle() }
+
+@timeout(ms: 120000)
+test "zoom-job: Suggest zooms turns into Stop, also under the AI's lock, and lands on Apply" {
+    provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = window(false)
+        t.d.focus("suggest-zooms")
+        t.key("Enter")
+        t.backend.job("zooms:1", "running", progress: 0.42); t.settle()
+        assert t.d.on("suggest-zooms")?.name == "Stop finding moments" && t.d.text("suggest-zooms").contains("42%")
+        run(mut t, .Some("Punch in"))
+        assert t.d.on("suggest-zooms")?.off is .None && t.d.focused() == "suggest-zooms"
+        t.key("Enter")
+        assert t.backend.last({ r => r is .CancelJob { .. } }) is .Some(.CancelJob { id }) && id == "zooms:1"
+        assert t.d.on("suggest-zooms")?.name == "Suggest zooms" && t.d.on("suggest-zooms")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.focused() == "suggest-zooms"
+        run(mut t, .None)
+
+        t.key("Enter")
+        t.backend.job("zooms:1", "done", output: .Some("{\"key\":\"key-1\",\"sessionEpoch\":\"epoch-1\",\"zooms\":[{\"from\":5,\"to\":8,\"scale\":1.2,\"startUs\":2500000,\"endUs\":4400000,\"text\":\"It is so loud!\"}]}")); t.settle()
+        assert t.d.focused() == "zoom-apply" && t.d.text("zoom-bar").contains("1 sentence marked") && t.d.state.screens.transcript_text.zoom_of[6] == .Some(0) && t.d.state.screens.transcript_text.zoom_of[2] is .None
+        t.key("Esc")
+        assert !t.d.shows("zoom-bar") && t.d.focused() == "suggest-zooms"
+        t.key("Enter")
+        t.backend.job("zooms:1", "failed", message: .Some("MEDIA_MISSING: /media/talk.mp4")); t.settle()
+        assert t.toasts().any({ s => s == "Suggest zooms failed: talk.mp4 is missing. Relink it in Media, then try again." })
+
+        // B-roll: added one by one or all at once, and gone once dismissed.
+        t.click("suggest-broll")?
+        assert t.d.text("broll-bar").contains("2 places to show a recording") && t.d.focused() == "broll-add-0"
+        t.click("broll-go-1")?
+        assert t.d.state.time_us == 2_500_000
+        t.click("broll-drop-1")?
+        assert !t.d.shows("broll-add-all")
+        t.click("broll-add-0")?
+        assert t.backend.last({ r => r is .AddBroll { .. } }) is .Some(.AddBroll { key, choices, .. }) && key == "key-1" && choices.len() == 1 && choices[0].from == 2
+        assert !t.d.shows("broll-bar") && t.toasts().contains("Added Figma.mp4 over the video")
+
+        // Another project: what was looked for in the one before goes.
+        t.click("suggest-zooms")?
+        t.backend.epoch = "epoch-2"
+        t.backend.path = "/projects/other.nuzky"
+        let next = t.backend.snapshot([], .None)
+        t.d.state.open_project(next)
+        t.d.redraw(); t.settle()
+        assert t.d.on("suggest-zooms")?.name == "Suggest zooms"
+        t.close()
+    }
+}
+
+@timeout(ms: 120000)
+test "chapters: their times, titles typed in place, one left out with why, and the list for YouTube" {
+    provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = window(false)
+        assert !t.d.shows("chapters-toggle")
+        t.backend.edit([.SetChapters { chapters: [nz.model.Chapter { title: c.0.clone(), asset_id: "talk", source_us: c.1 } for c in [("Start", 0i64), ("Figma", 1_000_000), ("Loud", 3_000_000)]] }])?
+        t.settle()
+        assert t.d.text("chapters").contains("2 of 3  chapters") && t.d.text("chapters").contains("Left out: it is shorter than 10 s") && t.d.on("suggest-chapters")?.off == .Some("YouTube shows chapters only in a video of 30 s or more")
+        t.click("chapter-time-2")?
+        assert t.d.state.time_us == 3_000_000
+        t.say(nz.ui.chapters.me(.Open { focus: .Some(2) }))
+        assert t.d.focused() == "chapter-title-2"
+        t.d.type_text("So loud")
+        assert t.d.on("chapter-title-2")?.value == "So loud"
+        t.key("Esc")
+        assert t.d.on("chapter-title-2")?.value == "Loud" && t.d.shows("chapters")
+        t.d.type_text("Very ")
+        t.key("Enter")
+        assert t.backend.project.project.chapters[2].title.contains("Very")
+        t.click("copy-chapters")?
+        assert t.d.copied().starts_with("00:00 Start\n00:03 ") && t.toasts().any({ s => s.starts_with("Copied 2 chapters.") })
+        t.d.focus("copy-chapters")
+        t.key("Esc")
+        assert !t.d.shows("chapters") && t.d.focused() == "chapters-toggle"
+        t.close()
+    }
+}
+
+@timeout(ms: 120000)
+test "the intro transcribes in the language picked, shows the words as they are heard, and says why it failed" {
+    provide { Bench, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = window(true)
+        assert t.d.text("transcript-intro").contains("Transcribe the timeline, then cut the video by deleting words.")
+        t.say(nz.ui.speech.me(.Language { code: "cs" }))
+        t.click("transcribe")?
+        assert t.backend.last({ r => r is .StartTranscript { .. } }) is .Some(.StartTranscript { language, refresh, .. }) && language == "cs" && !refresh
+        t.backend.job("transcript:1", "running", progress: 0.25, label: "Transcript"); t.settle()
+        assert t.d.text("speech-job").contains("Transcript · Starting 25%") && !t.d.shows("transcribe")
+        let heard = nz.app.speech.HeardWords { session_epoch: "epoch-1", timeline_id: if t.d.state.snap is .Some(s) { nz.ui.timeline_views.open_id(s) } else { "" }, words: [nz.app.speech.HeardWord { start_us: 900_000, end_us: 1_200_000, text: "svete" }, nz.app.speech.HeardWord { start_us: 100_000, end_us: 700_000, text: "Ahoj" }] }
+        t.backend.send(.SpeechHeard { words: heard }); t.settle()
+        assert t.d.text("heard-text").contains("Ahoj svete")
+        t.click("cancel-speech")?
+        assert t.backend.last({ r => r is .CancelJob { .. } }) is .Some(.CancelJob { id }) && id == "transcript:1"
+        t.backend.job("transcript:1", "failed", message: .Some("The model could not be read"), label: "Transcript"); t.settle()
+        assert t.d.text("speech-error").contains("The model could not be read") && t.d.shows("speech-logs") && t.d.shows("transcribe")
+        t.close()
+    }
+}

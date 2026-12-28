@@ -413,12 +413,50 @@ fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type,
         .Cut => (ui.Sizing.Fill, one)
         .Wrap => (ui.Sizing.Fill, ui.Sizing.Hug)
     }
+    // The renderer sets the lines of one text at the font's own distance, so a text that wraps is painted line by line once
+    // its width is known; the text itself stands under them unseen, for a screen reader.
+    let lines: Vec<(u64, u64)> = []
+    if look.fit == .Wrap && look.max_w == 0.0 { if u.rect_of(u.v.id_at("t", ix)) is .Some(r) { if r.w > 0.0 { lines = u.wrapped(text, look, r.w) } } }
+    let n = lines.len()
+    if n > 0 { h = .Fixed { pt: n.to_f32() * look.height() }; st = u.v.style(ui.Style { font, color: .Some(ui.Color.clear()) }) }
     let g = u.v.open_col_at("t", ix, ui.Box { w, h })
-    u.v.text_box("t", text, .Fill, if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
+    if n > 0 && !u.v.is_probe {
+        let c = u.shown(ink, p.ground).color()
+        for i in 0..n { let _ = u.v.paint_text(text[lines[i].0..lines[i].1], ui.PaintText { at: ui.Rect.new(0.0, i.to_f32() * look.height(), 10000.0, look.height()), color: c, font: ui.Font { align: ui.TextAlign.Left, ..font } }) }
+    }
+    u.v.text_box("t", text, .Fill, if n > 0 { .Fill } else if look.fit == .Wrap { ui.Sizing.Hug } else { one }, st)
     if look.heading { u.v.describe_heading() }
     u.last = u.v.scope_id()
     u.v.end(move g)
     let _ = u.see(Seen { id: u.last, key: "", role: if look.heading { .Heading } else { .Text }, name: text.clone() })
+}
+
+/// The lines a text breaks into in `room`, by the places of their first and past their last byte.
+fn Ui.wrapped<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, room: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (start, last) = (0u64, 0u64)
+    for (at, kind) in nz.unicode.linebreak.linebreaks(text) {
+        if u.width_of(text[start..past_spaces(text, start, at)], look) > room + 0.05 && last > start {
+            out.push((start, past_spaces(text, start, last)))
+            start = last
+        }
+        while u.width_of(text[start..past_spaces(text, start, at)], look) > room + 0.05 {
+            let cut = text.next_grapheme(start)
+            while cut < at && u.width_of(text[start..text.next_grapheme(cut)], look) <= room { cut = text.next_grapheme(cut) }
+            if cut >= at { break }
+            out.push((start, cut))
+            start = cut
+        }
+        last = at
+        if kind is .Mandatory { out.push((start, past_spaces(text, start, at))); start = at }
+    }
+    out
+}
+
+fn past_spaces(text: str, from: u64, to: u64) -> u64 {
+    let end = to
+    while end > from && (text.byte(end - 1) == 32u8 || text.byte(end - 1) == 10u8 || text.byte(end - 1) == 13u8) { end -= 1 }
+    end
 }
 
 /// How large the window is, to divide it.

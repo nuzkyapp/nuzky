@@ -62,8 +62,16 @@ pub fn details(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.read_a
                     }
                 }
                 u.shape("g4", w: .Fill, h: .Px(8.0))
-                u.label("This is a summary. What counts is the ${t.name} licence.", small)
-                u.link("voice-licence", "${t.name} licence", nz.ui.read_aloud.me(.Licence { inside: true }), weight: .Medium)
+                let line = nz.ui.kit.Type { fit: .Hug, ..small }
+                let link = nz.ui.kit.Type { weight: .Medium, ink: nz.ui.kit.ACCENT, hover: .Some(nz.ui.kit.ACCENT_LIGHT), ..line }
+                let (before, name) = ("This is a summary. What counts is the ", "${t.name} licence")
+                let beside = u.room() == 0.0 || u.width_of(before, line) + u.width_of(name, link) + 6.0 < u.room()
+                if !beside { u.label(before, line) }
+                u.row("summary", w: .Fill) { mut u =>
+                    if beside { u.label(before, line); u.shape("", w: .Px(3.0), h: .Px(1.0)) }
+                    u.press("voice-licence", name, nz.ui.kit.Lay { w: .Hug, h: .Px(18.0) }, nz.ui.kit.Hit<nz.ui.Msg> {}, nz.ui.read_aloud.me(.Licence { inside: true })) { mut u => u.label(name, link) }
+                    u.label(".", line)
+                }
                 if failed is .Some(url) { nz.ui.web_page.failed(mut u, url, copied, nz.ui.read_aloud.me(.CopyLicence { url: url.clone() })) }
             }
         }
