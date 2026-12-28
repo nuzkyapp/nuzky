@@ -56,6 +56,12 @@ priv fn none() -> Map<str, str> { Map.new<str, str>() }
 /// Sentences 900 ms apart, in one take.
 priv fn one(sentences: [str]) -> nz.analysis.Retakes { nz.analysis.retakes(spoken(sentences), none()) }
 
+/// Sentences in one take, each followed by its pause in microseconds.
+priv fn paced(sentences: [(str, i64)]) -> nz.analysis.Retakes {
+    let takes: Vec<Vec<(str, i64)>> = [sentences.to_vec()]
+    nz.analysis.retakes(timeline(takes), none())
+}
+
 priv fn spoken(sentences: [str]) -> Vec<nz.model.speech.TimelineWord> {
     let take: Vec<(str, i64)> = []
     for s in sentences { take.push((s.clone(), 900000)) }
@@ -191,6 +197,70 @@ test "a_negation_or_a_number_difference_is_named_and_not_deleted" {
     assert found.groups.len() == 1 && found.review.is_empty()
 }
 
+/// Recognition writes an ellipsis at a pause too: what the speaker goes on with keeps its beginning.
+test "words_that_trail_off_go_only_when_they_are_said_again" {
+    let found = paced([
+        ("KDE's window manager is going to have...", 1000000),
+        ("Wayland support, I might be wrong about that.", 900000),
+        ("Whatever, I'll just...", 700000),
+        ("I'll just go live on your couch.", 900000),
+    ])
+    assert found.suggested_delete == ranges([(16, 17)])
+    assert reasons(found) == [TRAILS_OFF]
+    assert reviewed(found.review[0]) == ranges([(0, 6), (7, 14)])
+}
+
+/// Several attempts recognition wrote as one sentence do not win over the clean one for being longer.
+test "a_whole_take_wins_over_two_broken_ones_written_as_one_sentence" {
+    let found = paced([
+        ("And the same glaring contrasts between Ingen-", 900000),
+        (
+            "and the same glaring contrasts between indi indigence And the same glaring contrasts between i-",
+            1000000,
+        ),
+        ("and the same glaring contrasts between indigence and luxu-", 1600000),
+        ("And the same glaring contrasts between indigence and luxury.", 900000),
+    ])
+    assert found.groups.len() == 1
+    assert found.suggested_delete == ranges([(0, 30)])
+}
+
+/// Three attempts in one sentence with the last the shortest, and a last one that breaks off inside a word.
+test "the_whole_take_stays_when_the_last_one_is_shorter" {
+    let found = one(["Dneska vám ukážu jak natočit, dneska vám ukážu jak natočit, dneska vám ukážu."])
+    assert found.suggested_delete.find_index({ d => d.from == 0 && d.to >= 12 }).is_none()
+    found = one(["Dneska vám ukážu kameru.", "Dneska vám ukážu kame-", "Mikrofon dejte k puse."])
+    assert found.suggested_delete == ranges([(4, 7)])
+    found = one(["Dneska vám ukážu kameru…", "Dneska vám ukážu kamer-"])
+    assert found.suggested_delete == ranges([(4, 7)])
+    found = paced([
+        ("Dneska vám ukážu kameru…", 700000),
+        ("Ehm…", 700000),
+        ("Dneska vám, ehm, ukážu kameru.", 900000),
+        ("Mikrofon dejte blízko.", 900000),
+    ])
+    assert found.suggested_delete.find_index({ d => d.from == 0 }).is_none()
+    for sentences in [
+        ["Kamera musí stát pevně na stativu.", "Kamera musí stát na stativu ven-"],
+        ["Tohle auto automaticky brzdí.", "Tohle automaticky brzdí samo."],
+    ] {
+        assert one(sentences).suggested_delete.is_empty()
+    }
+}
+
+test "a_short_sentence_said_twice_a_question_and_a_later_word_of_its_own_are_not_cut" {
+    let different: Vec<Vec<(str, i64)>> = [
+        [("This is much.", 900000), ("This is much.", 900000)],
+        [("They didn't go to L.A.", 900000), ("They didn't go to San Francisco.", 900000)],
+        [("It is unit seven.", 900000), ("What is unit seven?", 900000)],
+        [
+            ("The nerve for the posterior third It's the big long word.", 1200000),
+            ("The nerve for the posterior third is the glostopharyngeal.", 900000),
+        ],
+    ]
+    for sentences in different { assert paced(sentences).suggested_delete.is_empty() }
+}
+
 /// Nearly the same sentences that say different things are for review, never deleted.
 test "a_different_word_or_a_sometimes_for_a_never_is_reviewed_not_deleted" {
     let found = one([
@@ -248,8 +318,10 @@ test "restarts_inside_one_sentence_keep_the_last_attempt" {
     assert texts(found.groups[0]) ==
         [("Co mi třeba přijde je,", false), ("co mi třeba přijde je, že má dobrý zvuk.", true)]
     assert found.groups[0].keep == 1 && found.groups[0].delete == ranges([(0, 4)])
-    assert texts(found.groups[1]) ==
-        [("Protože jsem si uvědomil, že jsem měl", false), ("Protože jsem si uvědomil, že jsem měl malý", true)]
+    assert texts(found.groups[1]) == [
+        ("Protože jsem si uvědomil, že jsem měl", false),
+        ("Protože jsem si uvědomil, že jsem měl malý Protože jsem si uvědomil, že mi zmizela úzkost.", true),
+    ]
     assert found.suggested_delete == ranges([(0, 4), (14, 20)])
     let reviewed: Vec<Vec<str>> = found.review.map { r => r.sentences.map { a => a.text.clone() } }
     assert reviewed == [
@@ -266,9 +338,9 @@ priv fn reviewed(r: nz.analysis.Review) -> Vec<nz.analysis.Between> { r.sentence
 
 /// A repeated clause adds a review pair and deletes nothing that was not deleted without it.
 test "a_repeated_end_of_a_sentence_deletes_nothing_more" {
-    // The clause trails off and is unfinished on its own; the sentence after it stays.
+    // The clause trails off, but the sentence after it says less, so the stand is said only here.
     let found = one(["Teď ukážu nastavení, kamera musí stát pevně na stativu…", "Kamera musí stát pevně."])
-    assert found.suggested_delete == ranges([(3, 8)])
+    assert found.suggested_delete.is_empty()
     assert reasons(found) == ["repeats the end of the previous sentence"]
     assert reviewed(found.review[0]) == ranges([(3, 8), (9, 12)])
     // The second sentence is already an attempt of the first: one attempt removed, no second report.

@@ -275,6 +275,7 @@ priv fn says_once(words: [nz.model.speech.TimelineWord], languages: Map<str, str
     let found = nz.analysis.retakes(words, languages)
     if !found.groups.is_empty() { return false }
     for review in found.review {
+        if review.reason == nz.analysis.retakes.TRAILS_OFF || review.reason == nz.analysis.retakes.STOPS_SHORT { continue }
         if review.sentences.find_index({ said => said.to - said.from + 1 < MEANT_WORDS }).is_none() { return false }
     }
     true
