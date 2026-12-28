@@ -661,6 +661,17 @@ def launcher(r):
     time.sleep(3)
     r.check('a new project from videos, then Morning reel at once: Morning reel is what stays open',
             opened and view(r)['name'] == 'Morning reel', view(r))
+
+    clips = r.track()
+    r.s.run('window.__nuzky.store.getState().select([arguments[0]])', clips[0]['id'])
+    r.key('k', ctrlKey=True)
+    wait(lambda: r.s.run("return !!document.querySelector('[role=combobox]')"), 5)
+    r.s.run(TYPE, '[role=combobox]', 'konec')
+    wait(lambda: r.s.run("return !!document.querySelector('#launcher-list [role=option][aria-selected=true]')"), 5)
+    press(r, 'Enter', '[role=combobox]')
+    end = clips[-1]['startUs'] + clips[-1]['durationUs']
+    r.check('an action typed by a word an edit also has goes to the end instead of trimming the clip',
+            wait(lambda: abs(view(r)['timeUs'] - end) < 100_000, 5) and r.track() == clips, {'view': view(r), 'clips': r.track()})
     unexpected = [e for e in r.errors() if 'None of those files could be opened' not in e]
     r.check('no other error toast', not unexpected, unexpected)
 
