@@ -78,6 +78,7 @@ pub fn open(mut e: nz.ui.Editor, step: str) {
     e.setup = .Some(step.clone())
     keep(mut e)
     e.occupy("setup", true)
+    e.cmds.scroll("setup-body", 0.0)
     shown(mut e)
 }
 

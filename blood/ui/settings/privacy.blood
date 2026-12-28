@@ -82,10 +82,10 @@ priv fn improve(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let nothing: Option<str> = if t.sent == 0 { .Some("Nothing was sent yet") } else { .None }
     nz.ui.settings.parts.part(e, mut u, "improve", "improve", "Help improve Nuzky") { mut u =>
         nz.ui.settings.parts.box(mut u, "choices") { mut u =>
-            nz.ui.settings.parts.item(e, mut u, "problems", nz.ui.settings.parts.Item { title: "Problems and usage", detail: "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.", first: true }) { mut u =>
+            nz.ui.settings.parts.item(e, mut u, "problems", nz.ui.settings.parts.Item { title: "Problems and usage", detail: "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.", first: true, gap: 2.0 }) { mut u =>
                 u.toggle("share-problems", "Problems and usage", t.problems, me(.Share { problems: !t.problems, conversations: t.conversations }))
             }
-            nz.ui.settings.parts.item(e, mut u, "conversations", nz.ui.settings.parts.Item { title: "AI conversations", detail: "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed. These can quote what is said in your videos, caption and thumbnail text and web addresses." }) { mut u =>
+            nz.ui.settings.parts.item(e, mut u, "conversations", nz.ui.settings.parts.Item { title: "AI conversations", detail: "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed. These can quote what is said in your videos, caption and thumbnail text and web addresses.", gap: 2.0 }) { mut u =>
                 u.toggle("share-conversations", "AI conversations", t.conversations, me(.Share { problems: t.problems, conversations: !t.conversations }))
             }
         }

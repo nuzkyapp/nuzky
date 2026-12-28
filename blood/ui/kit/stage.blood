@@ -490,7 +490,7 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
             let .Some(r) = scene.rect_of(id) else { continue }
             for s in frame.stops {
                 if first is .Some(_) { break }
-                if !s.group.is_none() && !s.home { continue }
+                if s.layer != frame.layers.len().to_u32() || !s.group.is_none() && !s.home { continue }
                 if scene.rect_of(s.id) is .Some(c) { if c.w > 0.0 && c.x >= r.x - 1.0 && c.y >= r.y - 1.0 && c.x + c.w <= r.x + r.w + 1.0 && c.y < r.y + r.h { first = .Some(s.id) } }
             }
         }
