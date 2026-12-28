@@ -88,8 +88,12 @@ pub fn capsule(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, gap: f32, pa
 /// Send feedback, in both top bars.
 pub fn feedback(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.part("feedback-part", { move m => me(.Feedback(move m)) }) { mut u => nz.ui.feedback.button(mut u) } }
 
-/// Of the bar's middle: the name and beside it whether it is saved.
-struct Middle { w: f32, name_w: f32 }
+/// How wide the parts of the bar's middle are: the name, and beside it whether it is saved in words or, where the bar is
+/// crowded, by its sign alone.
+struct Middle { name_w: f32, state_w: f32, sign_w: f32 }
+
+/// Less of the name than this says nothing.
+priv const NAME_LEAST: f32 = 20.0
 
 pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let (w, _) = u.size()
@@ -97,14 +101,17 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let left = u.room_of("top-left", 260.0) + start + 20.0
     let right = u.room_of("top-right", 620.0) + 8.0 + 20.0
     let m = middle_width(e, mut u)
-    let side = std.num.max<f32>(std.num.max<f32>(left, right), 0.0)
+    let tight = w - left - right < m.state_w + std.num.min<f32>(m.name_w, 2.0 * NAME_LEAST)
+    if tight { left -= 12.0; right -= 12.0 }
+    let side = std.num.max<f32>(left, right)
     let room = w - left - right
-    let wide = std.num.min<f32>(m.w, std.num.max<f32>(room, 60.0))
+    let state_w = if tight { m.sign_w } else { m.state_w }
+    let wide = std.num.min<f32>(m.name_w + state_w, std.num.max<f32>(room, 0.0))
     let x = if (w - wide) * 0.5 >= side { (w - wide) * 0.5 } else { std.num.max<f32>(left, std.num.min<f32>((w - wide) * 0.5, w - right - wide)) }
     u.stack("top-bar", w: .Fill, h: .Px(nz.ui.layout.TOP_BAR)) { mut u =>
-        u.row("top-left-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: start }) { mut u => u.row("top-left", w: .Hug, h: .Px(34.0), gap: 6.0, align: .Center) { mut u => ways(e, mut u) } }
-        u.row("top-middle-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: x }) { mut u => u.row("top-middle", w: .Px(wide), h: .Px(34.0), gap: 8.0, align: .Center) { mut u => middle(e, mut u, m, wide) } }
-        u.row("top-right-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.row("top-right", w: .Hug, h: .Px(34.0), gap: 8.0, align: .Center) { mut u => tools(e, mut u) } }
+        u.row("top-left-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: start }) { mut u => u.row("top-left", w: .Hug, h: .Px(34.0), gap: 6.0, align: .Center) { mut u => u.known_as("top-left"); ways(e, mut u) } }
+        u.row("top-middle-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: x }) { mut u => u.row("top-middle", w: .Px(wide), h: .Px(34.0), gap: 8.0, align: .Center) { mut u => if wide >= state_w { middle(e, mut u, std.num.min<f32>(m.name_w, wide - state_w), tight) } } }
+        u.row("top-right-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.row("top-right", w: .Hug, h: .Px(34.0), gap: 8.0, align: .Center) { mut u => u.known_as("top-right"); tools(e, mut u) } }
     }
     if u.has_menu("versions") {
         let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
@@ -132,20 +139,20 @@ priv fn ways(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { weight: .Semibold }
 priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
 
-/// How wide the middle would be: the name is at most 260 and the room of "Saved" stands beside it, so "Saving…" never moves it.
+/// The middle at its widest: the name is at most 260 and the room of "Saved" stands beside it, so "Saving…" never moves it.
 priv fn middle_width(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> Middle {
-    let .Some(s) = e.snap else { return Middle { w: 0.0, name_w: 0.0 } }
+    let .Some(s) = e.snap else { return Middle { name_w: 0.0, state_w: 0.0, sign_w: 0.0 } }
     let saved = 12.0 + std.f32.ceil(u.width_of("Saved", SMALL))
-    let rest = if s.read_only { 8.0 + 13.0 + 6.0 + 60.0 + 8.0 + 86.0 } else { 8.0 + saved }
-    if e.deliverable is .Cover { let n = std.f32.ceil(u.width_of("Cover", NAME)) + 6.0 + std.f32.ceil(u.width_of("· ${s.project.name}")); return Middle { w: std.num.min<f32>(n, 320.0) + rest, name_w: n } }
+    let (state_w, sign_w): (f32, f32) = if s.read_only { (8.0 + 13.0 + 6.0 + 60.0 + 8.0 + 86.0, 8.0 + 20.0 + std.f32.ceil(u.width_of("Edit a copy", size: 12.0, weight: .Medium))) } else { (8.0 + saved, 8.0 + 13.0) }
+    if !s.read_only && e.saving is .Error { state_w = 8.0 + 17.0 + std.f32.ceil(u.width_of("Not saved, trying again", SMALL)) }
+    if e.deliverable is .Cover { let n = std.f32.ceil(u.width_of("Cover", NAME)) + 6.0 + std.f32.ceil(u.width_of("· ${s.project.name}")); return Middle { name_w: std.num.min<f32>(n, 320.0), state_w, sign_w } }
     let n = if e.screens.top.name is .Some(_) { 260.0 } else { std.num.min<f32>(260.0, std.f32.ceil(u.width_of(s.project.name, NAME)) + 12.5) }
-    Middle { w: n + rest, name_w: n }
+    Middle { name_w: n, state_w, sign_w }
 }
 
-priv fn middle(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, m: Middle, wide: f32) {
+priv fn middle(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32, tight: bool) {
     let .Some(s) = e.snap else { return }
-    let room = std.num.max<f32>(40.0, std.num.min<f32>(m.name_w, wide - (m.w - m.name_w)))
-    if e.deliverable is .Cover {
+    if room < NAME_LEAST { () } else if e.deliverable is .Cover {
         u.row("cover-name", w: .Px(room), h: .Px(20.0), gap: 6.0, align: .Center) { mut u => u.label("Cover", NAME); u.label("· ${s.project.name}", ink: nz.ui.kit.MUTED, fit: .Cut) }
     } else if e.screens.top.name is .Some(text) {
         let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.EndName { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.EndName { keep: false }))]
@@ -156,24 +163,28 @@ priv fn middle(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, m: Middle, wide:
         let over = off is .None && u.is_over("project-name")
         u.press("project-name", s.project.name, nz.ui.kit.Lay { w: .Px(room), h: .Px(20.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { off, tip: "Rename project" }, me(.StartName)) { mut u => u.label(s.project.name, nz.ui.kit.Type { max_w: room - 12.0, ..NAME }) }
     }
-    if s.read_only { read_only(mut u, s) } else { saving(mut u, e.saving) }
+    if s.read_only { read_only(mut u, s, tight) } else { saving(mut u, e.saving, tight) }
 }
 
-priv fn saving(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.ui.Saving) {
+priv fn saving(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.ui.Saving, tight: bool) {
     u.row("save-state", w: .Hug, h: .Px(15.0), gap: if s is .Saved { 6.0 } else { 4.0 }, align: .Center) { mut u =>
+        let (says, ink) = match s { .Saved => ("Saved", nz.ui.kit.MUTED), .Saving => ("Saving…", nz.ui.kit.MUTED), .Error => ("Not saved, trying again", nz.ui.kit.DANGER) }
         match s {
-            .Saved => { u.shape("dot", w: .Px(6.0), h: .Px(6.0), radius: 3.0, fill: nz.ui.kit.OK); u.label("Saved", SMALL) }
-            .Saving => { u.spinner(12.0, nz.ui.kit.MUTED); u.label("Saving…", SMALL) }
-            .Error => { u.icon(nz.ui.icons.ALERT_CIRCLE, size: 13.0, ink: nz.ui.kit.DANGER); u.label("Not saved, trying again", nz.ui.kit.Type { ink: nz.ui.kit.DANGER, ..SMALL }) }
+            .Saved => u.shape("dot", w: .Px(6.0), h: .Px(6.0), radius: 3.0, fill: nz.ui.kit.OK)
+            .Saving => u.spinner(12.0, nz.ui.kit.MUTED)
+            .Error => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 13.0, ink: nz.ui.kit.DANGER)
         }
+        if tight { u.says(says) } else { u.label(says, nz.ui.kit.Type { ink, ..SMALL }) }
     }
 }
 
 /// A project a newer Nuzky saved, open to look at: it saves nothing, and a copy is the way to edit it.
-priv fn read_only(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot) {
+priv fn read_only(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot, tight: bool) {
     u.row("read-only", w: .Hug, h: .Px(24.0), gap: 8.0, align: .Center) { mut u =>
-        u.icon(nz.ui.icons.EYE, size: 13.0, ink: nz.ui.kit.MUTED)
-        u.label("Read-only", SMALL)
+        if tight { u.says("Read-only") } else {
+            u.icon(nz.ui.icons.EYE, size: 13.0, ink: nz.ui.kit.MUTED)
+            u.label("Read-only", SMALL)
+        }
         u.button("edit-copy", "Edit a copy", nz.ui.opening.me(.EditCopy { path: s.path.clone(), name: s.project.name.clone() }), pill: true, h: 24.0, size: 12.0, side: .Some(10.0))
     }
 }
@@ -225,9 +236,9 @@ priv fn deliver(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 
 /// Opens and closes the AI panel: "Ask AI" while closed, "AI" in `accent` while open.
 priv fn ai(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    let open = e.ai_open
-    let tip = if open { e.keys.with("Close AI", .AiPanel) } else { "${e.keys.with("Open AI", .AiPanel)}${if e.ai_working { ". It is still working." } else { "" }}" }
-    ask_ai(mut u, open, e.ai_working, tip, .Key { action: .AiPanel, held: false })
+    let (open, working) = (nz.ui.dock.saved(e).open, nz.ui.agent.is_busy(e))
+    let tip = if open { e.keys.with("Close AI", .AiPanel) } else { "${e.keys.with("Open AI", .AiPanel)}${if working { ". It is still working." } else { "" }}" }
+    ask_ai(mut u, open, working, tip, .Key { action: .AiPanel, held: false })
 }
 
 /// The button of the AI panel, here and beside Your style.

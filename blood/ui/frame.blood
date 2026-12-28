@@ -67,7 +67,7 @@ priv fn sizes(e: Editor, window: (f32, f32)) -> nz.ui.layout.Sizes {
 }
 
 /// The gap between two panes, 10 px thick over the 6 px between them.
-priv fn edge(mut u: nz.ui.kit.Ui<Msg>, key: str, split: nz.ui.kit.Split, pane: nz.ui.layout.Pane) { u.splitter(key, split, .Do(.SizePane { pane, size: .None })) { v => .Do(.SizePane { pane, size: .Some(v) }) } }
+priv fn edge(mut u: nz.ui.kit.Ui<Msg>, key: str, at: nz.ui.kit.Spot, split: nz.ui.kit.Split, pane: nz.ui.layout.Pane) { u.put("$key-at", at, nz.ui.kit.Lay {}) { mut u => u.splitter(key, split, .Do(.SizePane { pane, size: .None })) { v => .Do(.SizePane { pane, size: .Some(v) }) } } }
 
 /// How much of the window the AI panel takes as a column at an edge, with the window's margin.
 fn docked(e: Editor) -> f32 {
@@ -86,7 +86,8 @@ pub fn frame_inspector(e: Editor) -> Option<nz.ui.dock.Rect> {
     .Some(nz.ui.dock.Rect { x: w - right - z.inspector, y: top, w: z.inspector, h: h - top - z.timeline - nz.ui.layout.GAP - nz.ui.layout.MARGIN })
 }
 
-/// The editor of the open project: its panes at the sizes the user gave them, and the AI panel beside, among or over them.
+/// The editor of the open project: its panes at the sizes the user gave them, and the AI panel beside, among or over them. The 6 px gaps
+/// between the panes are their resize handles.
 priv fn editor(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
     let z = sizes(e, u.size())
     let d = nz.ui.dock.layout(e)
@@ -121,11 +122,11 @@ priv fn editor(e: Editor, mut u: nz.ui.kit.Ui<Msg>) {
 priv fn panes(e: Editor, z: nz.ui.layout.Sizes, ai: Option<nz.ui.dock.Mode>, mut u: nz.ui.kit.Ui<Msg>) {
     let left = if ai == .Some(.Left) { nz.ui.layout.GAP } else { nz.ui.layout.MARGIN }
     let right = if ai is .Some(.Right | .Inspector) { nz.ui.layout.GAP } else { nz.ui.layout.MARGIN }
-    let w = u.size().0 - (if ai == .Some(.Inspector) { z.inspector + nz.ui.layout.MARGIN } else { docked(e) })
-    let tall = u.size().1 - nz.ui.layout.TOP_BAR - z.timeline - nz.ui.layout.GAP - nz.ui.layout.MARGIN
-    let wide = e.deliverable is .Reels
+    let (w, h) = (u.size().0 - docked(e) - (if ai == .Some(.Inspector) { z.inspector + nz.ui.layout.MARGIN } else { 0.0 }), u.size().1)
+    let beside = left + nz.ui.layout.RAIL + nz.ui.layout.GAP
     let instead = nz.ui.screens.any(.Instead, e)
-    let beside = !e.library_folded || instead
+    let inspects = ai != .Some(.Inspector) && !(e.deliverable is .Reels)
+    let library = nz.ui.kit.Split { what: "library", beside: true, size: z.library, min: nz.ui.layout.Pane.Library.least(), max: z.most_library }
     u.col("main", w: .Fill, h: .Fill) { mut u =>
         u.stack("middle", w: .Fill, h: .Fill) { mut u =>
             u.row("panes", w: .Fill, h: .Fill, gap: nz.ui.layout.GAP, pad: nz.ui.kit.Edges { left, right }) { mut u =>
@@ -136,25 +137,23 @@ priv fn panes(e: Editor, z: nz.ui.layout.Sizes, ai: Option<nz.ui.dock.Mode>, mut
                     if !e.library_folded { u.col("library", w: .Px(z.library), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Library, e, mut u) } }
                 }
                 u.col("preview", w: .Fill, h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Preview, e, mut u) }
-                if ai != .Some(.Inspector) && !wide { u.col("inspector", w: .Px(z.inspector), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) } }
+                if inspects { u.col("inspector", w: .Px(z.inspector), h: .Fill, clip: true) { mut u => nz.ui.screens.hang(.Inspector, e, mut u) } }
             }
-            if beside { u.at("library-edge-at", left + nz.ui.layout.RAIL + nz.ui.layout.GAP + z.library - 2.0, 0.0) { mut u => u.col("edge-in", w: .Px(10.0), h: .Px(tall)) { mut u => edge(mut u, "library-edge", nz.ui.kit.Split { what: "library", beside: true, size: z.library, min: nz.ui.layout.Pane.Library.least(), max: z.most_library }, .Library) } } }
-            if ai != .Some(.Inspector) && !wide { u.at("inspector-edge-at", w - right - z.inspector - 8.0, 0.0) { mut u => u.col("edge-in", w: .Px(10.0), h: .Px(tall)) { mut u => edge(mut u, "inspector-edge", nz.ui.kit.Split { what: "inspector", beside: true, size: z.inspector, min: nz.ui.layout.Pane.Inspector.least(), max: z.most_inspector, back: true }, .Inspector) } } }
+            let tall = h - nz.ui.layout.TOP_BAR - z.timeline - nz.ui.layout.GAP - nz.ui.layout.MARGIN
+            if !e.library_folded || instead { edge(mut u, "library-edge", nz.ui.kit.Spot { x: beside + z.library - 2.0, y: 0.0, w: 10.0, h: tall }, library, .Library) }
+            if inspects { edge(mut u, "inspector-edge", nz.ui.kit.Spot { x: w - right - z.inspector - 8.0, y: 0.0, w: 10.0, h: tall }, nz.ui.kit.Split { what: "inspector", beside: true, size: z.inspector, min: nz.ui.layout.Pane.Inspector.least(), max: z.most_inspector, back: true }, .Inspector) }
             if e.library_folded && e.library_open && !instead {
-                u.row("over", h: .Fill, w: .Hug, pad: nz.ui.kit.Edges { left: left + nz.ui.layout.RAIL + nz.ui.layout.GAP }) { mut u =>
+                u.row("over", h: .Fill, w: .Hug, pad: nz.ui.kit.Edges { left: beside }) { mut u =>
                     u.col("library", w: .Px(z.library), h: .Fill, radius: 12.0, shadow: nz.ui.kit.Shadow { dy: 24.0, blur: 56.0, a: 0.55 }, fill: nz.ui.kit.Ink { rgb: 0x1a1a1d }) { mut u => nz.ui.screens.hang(.Library, e, mut u) }
-                    edge(mut u, "library-edge", nz.ui.kit.Split { what: "library", beside: true, size: z.library, min: nz.ui.layout.Pane.Library.least(), max: z.most_library }, .Library)
                 }
+                edge(mut u, "library-edge", nz.ui.kit.Spot { x: beside + z.library - 4.0, y: 0.0, w: 10.0, h: tall }, library, .Library)
             }
         }
         u.stack("lower", w: .Fill, h: .Px(z.timeline + nz.ui.layout.MARGIN + nz.ui.layout.GAP)) { mut u =>
             u.col("timeline", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left, right, bottom: nz.ui.layout.MARGIN, top: nz.ui.layout.GAP }) { mut u => nz.ui.screens.hang(.Timeline, e, mut u) }
-            u.put("timeline-edge-at", nz.ui.kit.Spot { x: 0.0, y: -2.0, w, h: 10.0 }, nz.ui.kit.Lay {}) { mut u => edge(mut u, "timeline-edge", nz.ui.kit.Split { what: "timeline", beside: false, size: z.timeline, min: nz.ui.layout.Pane.Timeline.least(), max: z.most_timeline, back: true }, .Timeline) }
+            edge(mut u, "timeline-edge", nz.ui.kit.Spot { x: 0.0, y: -2.0, w, h: 10.0 }, nz.ui.kit.Split { what: "timeline", beside: false, size: z.timeline, min: nz.ui.layout.Pane.Timeline.least(), max: z.most_timeline, back: true }, .Timeline)
         }
     }
-    if e.asset_drag is .Some(d) { if e.project() is .Some(p) { if p.asset(d.asset_id) is .Some(a) {
-        u.floating("dragged-media", d.x + 12.0, d.y + 10.0, nz.ui.kit.Lay { h: .Px(23.0), radius: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 4.0), fill: nz.ui.kit.RAISED, line: nz.ui.kit.white(0.1), shadow: nz.ui.kit.Shadow { dy: 10.0, blur: 15.0, a: 0.5 } }) { mut u => u.label(a.name, size: 12.0, weight: .Medium) }
-    } } }
 }
 
 /// The editor's keys. The kit keeps them from working while a text is typed or a dialog or menu is open over them.

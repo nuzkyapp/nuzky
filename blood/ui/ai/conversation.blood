@@ -43,12 +43,12 @@ priv fn sent_at(all: Vec<nz.ui.agent_steps.Item>, from: u64) -> Option<i64> {
     .None
 }
 
+/// While agents work, the open one's work comes first: what the first one made for all is one row.
 priv fn items(e: nz.ui.Editor, w: f32, team: Option<u64>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let s: view nz.ui.agent.State = e.screens.agent
     let n = s.items.len()
     let busy = nz.ui.agent.is_busy(e)
     let last_user: Option<u64> = .None
-    // The user's messages the agent answers now: what it says after them has no Copy until it has finished.
     let answering: u64 = if busy { 0 } else { n }
     for i in 0..n { if s.items[i] is .User(m) { last_user = .Some(i); if busy && (m.at ?? 0) <= (s.started_ms ?? std.i64.MAX) { answering = i } } }
     let replies = nz.ui.agent_steps.replies(s.items[0..answering])
@@ -56,9 +56,7 @@ priv fn items(e: nz.ui.Editor, w: f32, team: Option<u64>, mut u: nz.ui.kit.Ui<nz
     if team is .Some(t) { for i in 0..t { if s.items[i] is .User(_) { asked = .Some(i) } } }
     let from: u64 = if asked is .Some(i) { i + 1 } else { 0 }
     for i in 0..n {
-        // While agents work, the open one's work comes first: what the first one made for all is one row.
         if team is .Some(t) && i >= from && i < t { if i == from { shared(e, from, t, w, mut u) }; continue }
-        // A version in the project says what the whole message changed.
         if s.items[i] is .Run(run) && run.run_id is .Some(id) { if s.items.any({ x => x is .Looks(l) && l.used is .Some(used) && used.run_id == .Some(id.clone()) && !used.undone }) { continue } }
         let past = s.past is .Some(p) && i < p
         if s.past is .Some(p) && (i == 0 || i == p) { if sent_at(s.items, i) is .Some(at) { u.row("day-$i", w: .Fill) { mut u => separator(nz.ui.time.day_and_time(at, e.now_ms, e.zone), true, mut u) } } }
@@ -120,7 +118,7 @@ priv fn user_message(e: nz.ui.Editor, i: u64, m: nz.ui.agent_steps.Sent, w: f32,
         u.col("message", w: .Hug, gap: 5.0, align: .End) { mut u =>
             if m.attachments.len() > 0 { attached(m.attachments, most, mut u) }
             if m.text != "" {
-                u.row("bubble-row", gap: 4.0, align: .End) { mut u =>
+                u.row("bubble-row", w: .Hug, gap: 4.0, align: .End) { mut u =>
                     copy_button(e, "copy-message-$i", "Copy message", m.text, over, mut u)
                     u.col("bubble", radius: 14.0, corner: .Some(4.0), fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 9.0)) { mut u => plain_words(mut u, "text", m.text, most - 28.0 - 24.0, nz.ui.kit.Setting {}, nz.ui.kit.FG) }
                 }
@@ -139,8 +137,8 @@ priv fn attached(all: Vec<nz.app.attachments.Attachment>, most: f32, mut u: nz.u
     let x: f32 = 0.0
     let widths: Vec<f32> = [picture_w(a) for a in all]
     for i in 0..all.len() { if x > 0.0 && x + widths[i] > most { rows.push([]); x = 0.0 }; let last = rows.len() - 1; rows[last].push(i); x += widths[i] + 6.0 }
-    u.col("attached", gap: 6.0, align: .End) { mut u =>
-        for r in 0..rows.len() { u.row("r$r", gap: 6.0) { mut u => for i in rows[r] {
+    u.col("attached", w: .Hug, gap: 6.0, align: .End) { mut u =>
+        for r in 0..rows.len() { u.row("r$r", w: .Hug, gap: 6.0) { mut u => for i in rows[r] {
             let a: view nz.app.attachments.Attachment = all[i]
             let video = a.kind is .Video
             u.stack("attached-$i", w: .Px(widths[i]), h: .Px(64.0), radius: 10.0, clip: true, fill: nz.ui.kit.RAISED) { mut u =>

@@ -68,7 +68,11 @@ pub fn Ui.on_right_click<M: std.Storable + std.Clone>(mut u: Ui<M>, on: |f32, f3
     u.v.on_input { move e => match e.kind { .Down { button, .. } => if button == .Right { ui.Reply<Act<M>>.Send(.Say { msg: on(e.rect.x + e.x, e.rect.y + e.y) }) } else { .Pass }, _ => .Pass } }
 }
 
-/// The width the box `key` had in the last frame, wherever it is drawn, and `usual` before it was: for a row that divides it.
+/// Lets `Ui.where_is` and `Ui.room_of` find the open container by this name, as they find a control by its key.
+pub fn Ui.known_as<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) { if !u.v.is_probe { u.frame.keys.push((key.clone(), u.place().id)) } }
+
+/// The width the control `key`, or the container that is `known_as` it, had in the last frame, and `usual` before that: for a
+/// row that divides its room.
 pub fn Ui.room_of<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, usual: f32) -> f32 { if u.where_is(key) is .Some(s) { if s.w > 0.0 { return s.w } }; usual }
 
 /// The room left between two children of a column, as `space` in a row.

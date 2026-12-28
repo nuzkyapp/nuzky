@@ -871,7 +871,7 @@ namespace nz.app.api
     /// Two fingers pinch the trackpad at a point of the window; `by` of 0.1 spreads them by a tenth.
     Pinched { x: f32, y: f32, by: f32 }
     /// How far, from 0 to 1, what is no job came: `of` is "sound" for a download of the sound library, whose `id` is the sound or
-    /// "yt-dlp", "youtube-video" for the video in the dialog and "gallery-plugin" for a plugin being installed.
+    /// "yt-dlp", "youtube-video" for the video in the dialog, "gallery-plugin" for a plugin being installed and "update" for an update.
     Progress { of: str, id: str, progress: f32 }
     SoundPreviewEnded { id: str }
     VoiceoverAsking

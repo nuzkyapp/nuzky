@@ -32,7 +32,7 @@ pub fn Ui.dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
 fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, move close: Option<M>, spec: DialogSpec) -> (ui.Group, ui.Group, ui.Group) {
     let under = u.place()
     let dark = black(spec.scrim).over(BG)
-    let st = u.v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, spec.scrim)), fade_enter: true, fade_exit: true })
+    let st = u.v.style(ui.Style { overlay: true, bg: .Some(black(spec.scrim).through(0.2).color()), fade_enter: true, fade_exit: true })
     let scrim = u.v.open_stack("$key-scrim", ui.Box { w: .Fill, h: .Fill, style: st })
     let id = u.v.scope_id()
     u.places.push(Place { id, axis: .Stack, ground: dark, dims: 0, layer: under.layer + 1, scroller: ui.Id.none(), lit: false, ..under })

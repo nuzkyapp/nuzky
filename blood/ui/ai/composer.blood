@@ -79,7 +79,6 @@ priv fn chips_of(e: nz.ui.Editor, about: nz.ui.agent.About) -> Vec<Chip> {
         if n > 1 && found > 0 { tail = "· ${nz.ui.time.format_time(from, false)}–${nz.ui.time.format_time(to, false)}" }
         out.push(Chip { key: "selection", icon: nz.ui.icons.FILM, size: 11.0, text, tail, tip, says: dont("the selected clips"), does: nz.ui.agent.me(.DropSelection) })
     }
-    // Whole seconds while playing.
     let at = nz.ui.time.format_time(e.time_us, !e.playing)
     if s.frame && nz.ui.agent.sees_pictures(nz.ui.agent.picked(e)) { out.push(Chip { key: "frame", icon: nz.ui.icons.IMAGE, size: 11.0, text: "Frame $at", tabular: true, says: dont("the frame"), does: nz.ui.agent.me(.Frame { on: false }) }) }
     else if !s.drop_playhead { out.push(Chip { key: "playhead", icon: nz.ui.icons.LOCATE_FIXED, size: 11.0, text: at, tabular: true, says: dont("the playhead"), does: nz.ui.agent.me(.DropPlayhead) }) }

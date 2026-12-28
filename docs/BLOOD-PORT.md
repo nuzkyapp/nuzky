@@ -33,7 +33,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.analysis`, `nz.vision` | The crates of the same name, over the C interfaces of whisper.cpp and ONNX Runtime |
 | `nz.analyze` | `crates/analysis/src/main.rs`, the program `nuzky-analyze` |
 | `nz.agent`, `nz.account` | `crates/agent`; `crates/account`, `crates/oauth` and `crates/chatgpt` |
-| `nz.mcp`, `nz.cli` | The crates of the same name |
+| `nz.mcp`, `nz.cli` | The crates of the same name. `nz.cli` has only `command` so far, which puts `nuzky` into the terminal |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.nuzky`, `nz.nuzky_dev` | New: the app as it is released, and the one tests drive, which has no window and no sound |
@@ -74,7 +74,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 |---|---|
 | `pub struct State { .. }` | What only this screen needs, every field with a default. Others read it as `e.screens.recovery`, the namespace after `nz.ui.` with `_` for a dot |
 | `pub enum Msg { .. }` | Its messages. A control sends them wrapped, `.To(.Recovery(.Resolve { restore: true }))`, so each file has a short `me(move m: Msg)`; `.Do(act)` is anything the editor itself does (`acts.blood`). Large contents go into a `Box` or a `Vec`, as every control keeps its message |
-| `pub const PLACE: nz.ui.Place = .Dialog` | Where it hangs: `Top`, `Rail`, `Library`, `Tab` (in the library, while its tab is open), `Instead` (all of the library's place), `Preview`, `Frame` (over the project's picture, in a box as large as `nz.ui.preview.stage.Fit.shown`), `Inspector`, `Timeline`, `Ai`, `Home`, `Over`, `Dialog`, `Window`. `pub const ORDER: i64 = 1` puts it after the others of its place |
+| `pub const PLACE: nz.ui.Place = .Dialog` | Where it hangs: `Top`, `Rail`, `Library`, `Tab` (in the library, while its tab is open), `Instead` (all of the library's place), `Preview`, `Frame` (over the project's picture, in a box as large as `nz.ui.preview.stage.Fit.shown`), `Inspector`, `Timeline`, `Ai`, `Home`, `Over`, `Dialog`, `Window`; in the top bars `TopStart`, `Export` (a running export in place of the button) and `HomeBar`; in the projects `HomePage` (in place of the cards, by `e.screens.projects.page`), `HomeBeside`, `HomeFoot` and `FirstRun`. `pub const ORDER: i64 = 1` puts it after the others of its place |
 | `pub fn shows(e: nz.ui.Editor) -> bool` | Whether it is there now; without it, always |
 | `pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)` | Draws it |
 | `pub fn update(mut e: nz.ui.Editor, move m: Msg)` | Handles a message: changes `e` and calls its methods. `e.cmds` asks the window for the focus, a wait or the clipboard; `e.news`, `e.news_undo` and `e.error` show toasts |
@@ -107,6 +107,7 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | naga, usvg and resvg, zyphra-textnorm, i_overlay, `-lnuzky_foreign` | `nz.foreign` | 30.0.1 of `nuzkyapp/wgpu`, 0.48.1, 0.3.2, 9.4.0, as in `Cargo.lock` | MIT or Apache-2.0; the same; MIT, Apache-2.0 and Unicode-3.0; MIT or Apache-2.0 |
 | HarfBuzz and FreeType, static | `nz.text` | 12.3.0 with `scripts/blood-deps/harfbuzz.patch`; 2.14.3 with `scripts/blood-deps/freetype.patch` | MIT (old style); FTL or GPL-2.0 |
 | whisper.cpp with ggml, static | `nz.analysis` | 1.8.3 with the patch of `nuzkyapp/whisper-rs` | MIT |
+| OpenSSL's `libcrypto`, the one FFmpeg comes with, `-lcrypto` | `nz.shell` | 3.5.10 | Apache-2.0 |
 | ONNX Runtime, opened at run time | `nz.vision` | 1.28.0, Microsoft's build | MIT |
 | eSpeak NG, static, `-lespeak-ng -lucd`; its English data is built into the program | `nz.vision` | 1.53.0-dev at `ee9fa7cc`, without sound output | GPL-3.0-or-later |
 | QuickJS-ng, static, `-lnzquickjs` | `nz.mcp` | 0.18.0, the sources in `rquickjs-sys` 0.15.0 that the Rust app builds | MIT |
@@ -124,10 +125,13 @@ All of them may be combined in a program under GPL-3.0-or-later. The folder of e
 The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
 
 - `scripts/blood-app.sh <package> <folder>` builds a package that exports `nuzky_main` and `nuzky_trapped` with the C program of `blood/app/program` around it. A folder called `*.app` becomes a macOS app that needs nothing outside itself: `scripts/blood-app.sh nz.nuzky <folder>/Nuzky.app --release`. It is signed only ad hoc.
-- A request of the interface (`nz.app.api.Request`) is a line in `blood/shell/table.blood`. One without a handler fails with `NOT_PORTED` and its name. Those `at_once` lists run on the thread of the window in the order they were made, everything else on a thread of its own (`beside.blood`).
+- A request of the interface (`nz.app.api.Request`) is a line in `blood/shell/table.blood`. Those `at_once` lists run on the thread of the window in the order they were made, everything else on a thread of its own (`beside.blood`).
 - A job is a variant of `nz.shell.Work` with a line in `App.work` (`blood/shell/work.blood`), started with `App.start_job`, which registers it, reports it, catches its bugs and frees its place. A thread that is no job is an `Errand` (`jobs.blood`). What stops without being a job, such as a download of the sound library, runs in `App.errand` (`panels.blood`). The lock of `App.open` is held for a whole edit and for nothing slow.
 - A layer that leans on layers with state cannot be reached from a thread, wherever it is provided. Its calls take the state with them, as `nz.app.style.Videos` does.
 - **Never start `nz.nuzky` on somebody's desktop to test.** `nz.nuzky_dev` starts only with a secret in `NUZKY_TEST_BRIDGE` and then draws without a window; `blood/shell/drive.blood` lists what it can be asked over its socket; `ask` makes any request of the panels by its name (`drive_ask.blood`). `tests/blood/app.py` starts it with a home and a data folder of its own: `python3 tests/blood/app.py <Nuzky.app of nz.nuzky_dev>` makes a project, cuts, undoes, plays, saves, closes, opens it again and leaves a picture of the window.
+- `nz.shell.Dev` holds what a development build takes in place of the world outside: `NUZKY_CHATGPT_ISSUER`, `NUZKY_TEST_KEYCHAIN`, `NUZKY_TEST_BROWSER`, `NUZKY_OPENED_URLS`, `NUZKY_UPDATE_URL`, `NUZKY_UPDATE_PUBKEY`, `NUZKY_UPDATE_INSTALL` and `NUZKY_COMMAND_DIRS`, as in the Rust debug build. Tests open nothing on the desktop: without `NUZKY_OPENED_URLS` opening a page fails.
+- Work of the shell that lasts, such as a turn of the AI panel or a phone's request, is a `Chore` (`blood/shell/chores.blood`), started with `App.go`. `App.quit` has to end it.
+- `nz.shell.Whole` in `blood/shell/helpers_tests.blood` is a whole app for a test, without a window and a preview: `w.ask(request)` does what the interface asks, `w.inbox.take()` is what the interface hears.
 - A program that is a library does not see its arguments in `std.os.args()`: use `nz.shell.arguments()`.
 - A job runs in `nz.app.jobs.catching`, on a thread of its own. A trap there becomes `CRASHED: ...`, a line in the log and an event for Help improve Nuzky. What the job held under a lock is lost with it, as with a poisoned mutex in Rust: every later use of that lock traps too.
 - A trap on the thread of the window ends the app with 101. `nuzky_trapped` writes it into the log and into the file that marks the app as running, where the next start finds it.

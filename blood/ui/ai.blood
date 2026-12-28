@@ -221,7 +221,6 @@ priv fn failed_page(mut e: nz.ui.Editor, message: str) {
 }
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
-    // An answer starting elsewhere, such as Make it with AI, brings the conversation back.
     if e.screens.ai.listing && nz.ui.agent.is_busy(e) { e.screens.ai.listing = false }
     if news is .Opened { e.screens.ai = State {} }
 }

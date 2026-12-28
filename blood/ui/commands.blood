@@ -162,7 +162,8 @@ priv fn moves(kind: nz.model.AnimationKind) -> str {
 priv fn sentence(text: str) -> str { "${nz.ui.error_words.sentence(text)}." }
 
 /// "Transcribe first" as a sentence, unless it ends as one.
-priv fn with_period(text: str) -> str { if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") || text.ends_with("…") { text.clone() } else { "$text." } }
+/// A reason as a sentence.
+pub fn with_period(text: str) -> str { if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") || text.ends_with("…") { text.clone() } else { "$text." } }
 
 priv fn blocked(why: Option<str>) -> Option<str> { if why is .Some(text) { .Some(sentence(text)) } else { .None } }
 

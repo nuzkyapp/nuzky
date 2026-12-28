@@ -1,0 +1,23 @@
+namespace nz.shell.qr
+
+/// Drawn with `qrcode` 0.14.1, which Nuzky used before, for a text of one mode only.
+test "a qr code is the one other programs draw" {
+    let c = code("nuzky")?
+    let rows = ""
+    for y in 0..c.size {
+        for x in 0..c.size { rows.push(if c.at(x, y) { "#" } else { "." }) }
+        rows.push("\n")
+    }
+    assert rows == NUZKY
+}
+
+test "an address with its key fits and a book does not" {
+    let address = "http://192.168.100.200:65535/?k=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let drawn = svg(address, 232)?
+    assert drawn.starts_with("<?xml") && drawn.contains("width=\"245\"")
+    let long = ""
+    for _ in 0..181 { long.push("a") }
+    assert (try code(long)).is_err()
+}
+
+priv const NUZKY: str = "#######..##.#.#######\n#.....#.#..#..#.....#\n#.###.#...###.#.###.#\n#.###.#..#....#.###.#\n#.###.#.##..#.#.###.#\n#.....#.....#.#.....#\n#######.#.#.#.#######\n.........#.##........\n#.#.#.#..#.#....#..#.\n#.##..........#.....#\n#..#.####...#...#####\n..#.#.........#....##\n##.##.##..#.#.#.##.#.\n........##.#.#.#.####\n#######....#.###...##\n#.....#..#.###.##....\n#.###.#.#..#.###...##\n#.###.#..#....##.###.\n#.###.#.#.#.#...##..#\n#.....#..#....#....#.\n#######.#.#.#.#..#.##\n"

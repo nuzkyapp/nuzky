@@ -78,7 +78,7 @@ pub fn Reporter.finish(move r: Reporter, result: Result<Option<str>, nz.model.Er
     did("job ${event.kind} ${event.status}")
     let error: Option<str> = if event.status == "failed" { event.message.clone() } else { .None }
     let seconds = (std.sys.Clock.now() - started).to_f64() / 1000000000.0
-    nz.app.telemetry.job(app.state, event.kind, event.status, seconds, error, { => [] })
+    nz.app.telemetry.job(app.state, event.kind, event.status, seconds, error, { => app.file_lines() })
     if exported(event) is .Some(path) { app.flags({ mut f => f.exported.push(path.clone()) }) }
     app.events.emit(.Job { job: move event })
     if move awake is .Some(hold) { Hold.release(move hold) }
@@ -155,8 +155,6 @@ enum Errand {
     /// Waits for what jobs of agents ask the person for.
     Hear(Wishes)
     Grant(Wish)
-    /// Gives ChatGPT's access tokens to a question.
-    Tokens(std.sync.Channel<nz.agent.TokenAsk>)
     WatchPlugins
     /// Follows a recording of the screen until it ends.
     WatchScreen { done: std.sync.Shared<std.sync.Atomic<bool>> }
@@ -176,7 +174,6 @@ fn Errand.release(move e: Errand) needs { nz.app.Native } {
         .Play { stop, .. } => std.sync.Shared.release_atomic(move stop)
         .Hear(wishes) => Wishes.release(move wishes)
         .Grant(wish) => Wish.release(move wish)
-        .Tokens(asks) => std.sync.Channel.close_drain(move asks, { move asked => nz.agent.TokenAsk.release(move asked) })
         .WatchScreen { done } => std.sync.Shared.release_atomic(move done)
         .Count { .. } | .WatchPlugins => ()
     }
@@ -229,7 +226,6 @@ priv fn App.run_errand(a: App, move errand: Errand) -> Result<Option<str>, nz.mo
         .Count { count, run_id, epoch, changes, changed } => a.count_run(count, run_id, epoch, changes, changed)
         .Hear(wishes) => a.hear(move wishes)
         .Grant(wish) => a.grant(move wish)
-        .Tokens(asks) => a.give_tokens(move asks)
         .WatchPlugins => a.watch_plugins()
         .WatchScreen { done } => a.watch_screen(move done)
     }

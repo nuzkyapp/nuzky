@@ -47,7 +47,8 @@ test "when the last project does not open, why it did not and the ways to go on 
         let t = nz.ui.rig.open(nz.ui.rig.sample())
         defer t.close()
         t.key("S")
-        assert t.backend.count({ r => r is .ApplyEdits { .. } }) == 0
+        assert t.backend.count({ r => r is .ApplyEdits { .. } }) == 0 && t.d.state.launcher_open
+        t.key("Esc")
         t.say(.Do(.Page { page: .Editor }))
         t.say(.Do(.Seek { t_us: 5_000_000 }))
         t.key("S")

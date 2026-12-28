@@ -142,7 +142,7 @@ fn Ui.menu_size<M: std.Storable + std.Clone>(mut u: Ui<M>, items: Vec<MenuItem<M
     for i in items {
         if i.between { h += 9.0; continue }
         h += 28.0
-        let need = 8.0 + 16.0 + 16.0 + 8.0 + 8.0 + u.width_of(i.label, Type {})
+        let need = 4.0 + 8.0 + 16.0 + 8.0 + 8.0 + 4.0 + u.width_of(i.label, Type {})
         if i.hint != "" { need += 24.0 + u.width_of(i.hint, Type { size: 12.0 }) }
         if i.keys != "" {
             need += 20.0

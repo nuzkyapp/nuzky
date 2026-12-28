@@ -226,7 +226,7 @@ priv fn key_on(mut e: nz.ui.Editor, path: str, chord: str) {
         "Delete" | "Backspace" => nz.ui.projects.update(mut e, .Trash { paths: if e.screens.projects.selection.is_empty() { [path.clone()] } else { e.screens.projects.selection.clone() } })
         "Ctrl+A" => e.screens.projects.selection = [p.path.clone() for p in found(e)]
         "Ctrl+D" => if nz.ui.projects.entry(e, path) is .Some(p) && !nz.ui.projects.unreadable(p) { nz.ui.projects.update(mut e, .Duplicate { path: path.clone() }) }
-        "Esc" => escape_on(mut e)
+        "Esc" => if e.screens.projects.selection.is_empty() { escape_on(mut e) } else { e.screens.projects.selection = [] }
         _ => if neighbour(e, path, chord) is .Some(to) {
             if chord == "Home" { e.cmds.scroll("home-list", 0.0) }
             if chord == "End" { e.cmds.scroll("home-list", 1_000_000.0) }

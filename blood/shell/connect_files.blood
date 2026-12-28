@@ -1,0 +1,244 @@
+/// The agents' settings files, changed in one place only: everything else in them keeps its exact text.
+namespace nz.shell.connect.files
+
+fn json(text: str) -> nz.serde.Value fails { nz.model.Error } {
+    nz.serde.parse(std.bytes.of_str(text)) catch { bad =>
+        fail nz.model.Error.new(nz.serde.syntax_error(std.bytes.of_str(text)) ?? nz.serde.explained(bad, std.bytes.of_str(text))).context("Not valid JSON")
+    }
+}
+
+/// The members of a JSON object in the order of the file, each value as its original text. Of repeated keys only the last one is kept,
+/// as every reader of JSON does.
+priv fn members(text: str, what: str) -> Vec<(str, str)> fails { nz.model.Error } {
+    let value = json(text)?
+    if !(value is .Object(_)) { fail nz.model.Error.new(what) }
+    let out: Vec<(str, str)> = []
+    let at = after_space(text, 0) + 1
+    loop {
+        at = after_space(text, at)
+        if text.byte(at) == '}' { break }
+        let key_end = value_end(text, at)
+        let .Text(key) = json(text[at..key_end].clone())? else { fail nz.model.Error.new(what) }
+        at = after_space(text, after_space(text, key_end) + 1)
+        let end = value_end(text, at)
+        out.retain({ m => m.0 != key })
+        out.push((key.clone(), text[at..end].clone()))
+        at = after_space(text, end)
+        if text.byte(at) == ',' { at += 1 }
+        continue()
+    }
+    out
+}
+
+priv fn after_space(text: str, from: u64) -> u64 {
+    let at = from
+    while text.byte(at) == ' ' || text.byte(at) == '\t' || text.byte(at) == '\n' || text.byte(at) == '\r' { at += 1 }
+    at
+}
+
+/// Where the value that starts at `from` ends, in text that is known to be JSON.
+priv fn value_end(text: str, from: u64) -> u64 {
+    let (at, depth, quoted): (u64, u64, bool) = (from, 0, false)
+    while at < text.len() {
+        let c = text.byte(at)
+        if quoted {
+            if c == '\\' { at += 2; continue }
+            if c == '"' { quoted = false; if depth == 0 { return at + 1 } }
+        } else if c == '"' {
+            quoted = true
+        } else if c == '{' || c == '[' {
+            depth += 1
+        } else if c == '}' || c == ']' {
+            if depth == 0 { return at }
+            depth -= 1
+            if depth == 0 { return at + 1 }
+        } else if depth == 0 && (c == ',' || c == ':' || c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            return at
+        }
+        at += 1
+    }
+    at
+}
+
+priv fn object(members: [(str, str)], outer: str) -> str {
+    if members.len() == 0 { return "{}" }
+    let lines: Vec<str> = []
+    for (key, value) in members { lines.push("$outer  ${std.json.encode(key)}: $value") }
+    "{\n${std.text.join(lines, ",\n")}\n$outer}"
+}
+
+priv fn put(mut members: Vec<(str, str)>, key: str, value: str) {
+    if members.find_index({ m => m.0 == key }) is .Some(i) { members[i].1 = value.clone() } else { members.push((key.clone(), value.clone())) }
+}
+
+priv fn held(members: [(str, str)], key: str) -> Option<str> {
+    for (name, value) in members { if name == key { return .Some(value.clone()) } }
+    .None
+}
+
+priv fn indented(text: str) -> str { text.replace("\n", "\n    ") }
+
+/// Claude Code and Antigravity CLI keep user-wide servers under `mcpServers` in a JSON file they also write themselves. Only that
+/// object is rebuilt.
+fn with_json_entry(text: Option<str>, name: str, server: nz.serde.Value) -> str fails { nz.model.Error } {
+    let file = text ?? ""
+    let top: Vec<(str, str)> = if nz.unicode.trim(file).is_empty() { [] } else { members(file, "Not valid JSON")? }
+    let servers = held(top, "mcpServers")
+    let inner: Vec<(str, str)> = if servers is .Some(raw) { members(raw, "mcpServers is not an object")? } else { [] }
+    put(mut inner, name, indented(std.json.encode_pretty(server)))
+    put(mut top, "mcpServers", object(inner, "  "))
+    "${object(top, "")}\n"
+}
+
+/// Antigravity's settings with `rule` among what its tools may do without asking; none when it is there already.
+fn with_permissions(text: Option<str>, rule: str) -> Option<str> fails { nz.model.Error } {
+    let top: Vec<(str, str)> = if text is .Some(file) { members(file, "Not valid JSON")? } else { [] }
+    let permissions = held(top, "permissions")
+    let inner: Vec<(str, str)> = if permissions is .Some(raw) { members(raw, "permissions is not an object")? } else { [] }
+    if held(inner, "allow") is .Some(raw) {
+        let .List(rules) = json(raw)? else { fail not_rules() }
+        for one in rules { if !(one is .Text(_)) { fail not_rules() } }
+        if rules.contains(.Text(rule.clone())) { return .None }
+        put(mut inner, "allow", "${raw[0..raw.len() - 1]}${if rules.is_empty() { "" } else { ", " }}${std.json.encode(rule)}]")
+    } else {
+        let rules: Vec<str> = [rule.clone()]
+        put(mut inner, "allow", indented(std.json.encode_pretty(rules)))
+    }
+    put(mut top, "permissions", object(inner, "  "))
+    .Some("${object(top, "")}\n")
+}
+
+priv fn not_rules() -> nz.model.Error { nz.model.Error.new("permissions.allow is not an array of strings") }
+
+priv fn toml_error(e: toml.Error) -> nz.model.Error { nz.model.Error.new("TOML parse error at line ${e.line}, column ${e.col}: ${e.msg}").context("Not valid TOML") }
+
+/// What the `nuzky` server in Codex's settings runs, as `nz.shell.connect.entry`.
+fn codex_entry(text: str, runtime_dir: bool) -> Option<nz.app.api.ConnectCommand> fails { nz.model.Error } {
+    let file = toml.parse(text) catch { e => fail toml_error(e) }
+    let servers = file.get("mcp_servers")
+    let ours: Option<toml.Value> = if servers is .Some(all) { all.get(nz.shell.connect.NAME) } else { .None }
+    let .Some(entry) = ours else { return .None }
+    let passes = false
+    for one in entry.get_array("env_vars") ?? [] { if one is .Str { v } { if v == nz.shell.connect.RUNTIME_DIR { passes = true } } }
+    // Codex does not start a server that is turned off.
+    if entry.get_bool("enabled") == .Some(false) || runtime_dir && !passes { return .Some(.{ program: "", args: [] }) }
+    let args: Vec<str> = []
+    for one in entry.get_array("args") ?? [] { if one is .Str { v } { args.push(v.clone()) } }
+    .Some(.{ program: entry.get_str("command") ?? "", args })
+}
+
+/// A table of the file: where its own lines end, and what is in it, in the order the file first names it.
+priv struct Table { key: str, at: Option<u64>, inside: Vec<u64> }
+
+/// Codex keeps servers as `[mcp_servers.<name>]` tables in `config.toml`. Every other line of it stays as it is, comments too; the new
+/// table comes after the other servers.
+fn with_codex_entry(text: str, command: nz.app.api.ConnectCommand) -> str fails { nz.model.Error } {
+    let doc = toml.parse_cst_bytes_with(std.bytes.of_str(text), .V1_1) catch { e => fail toml_error(e) }
+    let args: Vec<str> = []
+    for arg in command.args { args.push(toml_text(arg)) }
+    let fields = [("command", toml_text(command.program)), ("args", "[${std.text.join(args, ", ")}]"), ("env_vars", "[\"${nz.shell.connect.RUNTIME_DIR}\"]")]
+    let gone: Vec<(u64, u64)> = []
+    let tables: Vec<Table> = [Table { key: "", at: .Some(0), inside: [] }]
+    let ends: Vec<u64> = []
+    for s in 0..doc.sections.len() {
+        let header = path_of(doc.sections[s].header_keys)
+        let end = if s == 0 { 0 } else { doc.sections[s].header_eol_span.end }
+        let node = place(mut tables, header, doc.sections[s].kind is .ArrayTable)
+        for i in 0..doc.sections[s].items.len() {
+            let .Entry { entry } = doc.sections[s].items[i] else { continue }
+            let whole = header.clone()
+            for one in path_of(entry.keys) { whole.push(one.clone()) }
+            let from = end
+            end = std.num.max(entry.eol_span.end, entry.line_span.end)
+            if whole.len() == 1 && whole[0] == "mcp_servers" {
+                let .InlineTable { table } = entry.value else { fail nz.model.Error.new("mcp_servers is not a table") }
+                return with_inline(text, table, fields)
+            }
+            if ours(whole) { gone.push((from, end)) }
+            if whole.len() > header.len() + 1 { let _ = place(mut tables, whole.slice(0, if ours(whole) { 1 } else { whole.len() - 1 }), false) }
+        }
+        if s > 0 {
+            tables[node].at = .Some(s)
+            if ours(header) {
+                gone.push((ends[s - 1], end))
+                tables[node].at = .None
+            }
+        }
+        ends.push(end)
+    }
+    let before = place(mut tables, ["mcp_servers", nz.shell.connect.NAME], false)
+    let (last, found): (u64, bool) = (0, false)
+    visit(tables, 0, before, mut last, mut found)
+    let made = "[mcp_servers.${nz.shell.connect.NAME}]\n"
+    for (key, value) in fields { made.push("$key = $value\n") }
+    let out = ""
+    let (at, cut) = (ends[last], 0u64)
+    let first = true
+    for s in 0..=doc.sections.len() {
+        let end = if s < ends.len() { ends[s] } else { text.len() }
+        let kept = ""
+        while cut < end {
+            let next = end
+            let skip = end
+            for (from, to) in gone { if from >= cut && from < next { next = from; skip = to } }
+            kept.push(text[cut..next])
+            cut = if next < end { std.num.max(skip, next) } else { end }
+        }
+        out.push(kept)
+        if !kept.is_empty() { first = false }
+        if s < ends.len() && end == at && s == last {
+            if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+            out.push("${if first { "" } else { "\n" }}$made")
+        }
+    }
+    out
+}
+
+priv fn path_of(keys: Vec<toml.KeySegment>) -> Vec<str> { [k.name.clone() for k in keys] }
+
+priv fn ours(path: Vec<str>) -> bool { path.len() >= 2 && path[0] == "mcp_servers" && path[1] == nz.shell.connect.NAME }
+
+/// The table at `path`, made with those above it when the file did not name it yet; a new one of an array of tables each time.
+priv fn place(mut tables: Vec<Table>, path: Vec<str>, one_more: bool) -> u64 {
+    let at: u64 = 0
+    for i in 0..path.len() {
+        let found: Option<u64> = .None
+        if !(one_more && i + 1 == path.len()) { for t in tables[at].inside { if tables[t].key == path[i] { found = .Some(t) } } }
+        at = if found is .Some(t) { t } else {
+            tables.push(Table { key: path[i].clone(), at: .None, inside: [] })
+            let made = tables.len() - 1
+            tables[at].inside.push(made)
+            made
+        }
+    }
+    at
+}
+
+/// Goes through the tables as `toml_edit` writes them: `last` is the place in the file of the one a table without a place comes after.
+priv fn visit(tables: Vec<Table>, at: u64, wanted: u64, mut last: u64, mut found: bool) {
+    if at == wanted { found = true }
+    if found { return }
+    if tables[at].at is .Some(section) { last = section }
+    for t in tables[at].inside { visit(tables, t, wanted, mut last, mut found) }
+}
+
+/// `mcp_servers = { .. }` with the server in it, in the same form.
+priv fn with_inline(text: str, table: toml.CstInlineTable, fields: [(str, str)]) -> str {
+    let parts: Vec<str> = []
+    for (key, value) in fields { parts.push("$key = $value") }
+    let made = "${nz.shell.connect.NAME} = { ${std.text.join(parts, ", ")} }"
+    let (from, to) = (table.span.start, table.span.end)
+    if table.entries.is_empty() { return "${text[0..from]}{ $made }${text[to..text.len()]}" }
+    for e in table.entries {
+        if e.keys.len() == 1 && e.keys[0].name == nz.shell.connect.NAME { return "${text[0..e.key_span.start]}$made${text[e.value_span.end..text.len()]}" }
+    }
+    let end = table.entries[table.entries.len() - 1].value_span.end
+    "${text[0..end]}, $made${text[end..text.len()]}"
+}
+
+/// A text as `toml_edit` writes it: as it is when it holds quotes or backslashes, else in quotes.
+priv fn toml_text(text: str) -> str {
+    let (plain, marks, control) = (!text.contains("'"), text.contains("\"") || text.contains("\\"), false)
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) == 0x7f { control = true } }
+    if marks && plain && !control { "'$text'" } else { toml.format_toml_string(text) }
+}

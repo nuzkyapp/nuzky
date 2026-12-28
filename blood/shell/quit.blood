@@ -34,10 +34,15 @@ pub fn App.running_kinds(a: App) -> Vec<str> {
     kinds
 }
 
-/// Whether the main window may close. What stands against it is told to the window: the editor goes back to the projects
+/// Whether the main window may close. What stands against it is told to the window: an update being installed, which quitting would
+/// cut short, keeps it open, the editor goes back to the projects
 /// first, running work is asked about, and work that cannot be saved is said once; the next close quits without it. Projects
 /// waiting for the Trash go now; one that someone opened meanwhile stays, and so does the window, to say so.
 pub fn App.may_close(a: App) -> bool needs { Working } {
+    if a.installing() {
+        a.events.emit(.CloseWhileInstalling)
+        return false
+    }
     if a.flags({ mut f => std.mem.replace(mut f.editor_shown, false) }) {
         a.events.emit(.CloseToHome)
         return false
@@ -71,11 +76,13 @@ fn drain(jobs: nz.app.jobs.Jobs, host: nz.session.host.Host, within_ns: u64) -> 
 
 /// Stops the agents, cancels every job, gives exports a moment to remove their unfinished files, then saves the project.
 fn App.quit(a: App) needs { Working } {
+    a.remote_stop()
+    a.cancel_sign_ins()
+    nz.app.State.end(a.state)
     a.panel.quit()
     a.panels.screen.quit()
     a.panels.voiceover.quit()
     a.panels.errands.cancel_all_but([])
-    a.state.end()
     let listener = a.held.with_mutex({ mut h =>
         raise(h.stopped, true)
         std.mem.replace(mut h.listener, .None)

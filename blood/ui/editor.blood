@@ -245,11 +245,6 @@ pub struct Editor {
     pub translate_blocked: Option<str> = .Some("Connect an AI in the AI panel to translate captions")
     /// What the AI panel calls the chosen agent.
     pub agent_name: str = "Claude Code"
-    /// Whether the AI panel is open and whether its agent works; the panel keeps both.
-    pub ai_open: bool = false
-    pub ai_working: bool = false
-    /// How many AI conversations are on screen; one asks for the face and person models instead of a dialog.
-    pub ai_chats: u64 = 0
     pub settings: nz.ui.settings.Settings = nz.ui.settings.Settings {}
     pub keys: nz.ui.keys.Keys = nz.ui.keys.Keys {}
     pub panes: nz.ui.layout.Panes = nz.ui.layout.Panes {}

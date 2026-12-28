@@ -32,7 +32,7 @@ fn open(move b: nz.ui.rig.Backend, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig
     t
 }
 
-fn panel(t: nz.ui.rig.Test) -> str { t.d.text("ai-column") }
+fn panel(t: nz.ui.rig.Test) -> str { t.d.text("ai") }
 fn field(t: nz.ui.rig.Test) -> str { t.d.state.screens.agent.draft.clone() }
 fn busy(t: nz.ui.rig.Test) -> bool { nz.ui.agent.is_busy(t.d.state) }
 fn sends(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .AgentSend { .. } }) }
@@ -42,6 +42,19 @@ struct Sent { chat: str, text: str, model: Option<str>, effort: Option<str>, con
 fn last(t: nz.ui.rig.Test) -> Sent {
     if t.backend.last({ r => r is .AgentSend { .. } }) is .Some(r) { if r is .AgentSend { agent, chat, text, model, effort, context, team, .. } { return Sent { chat: chat.clone(), text: text.clone(), model: model.clone(), effort: effort.clone(), context: context.clone(), team, agent } } }
     Sent { chat: "", text: "(nothing sent)", model: .None, effort: .None, context: nz.app.agent_panel.PromptContext { selection: .None, playhead_us: .None, frame: false, style: false, thumbnail: false, task: .None, attachments: [] }, team: .None, agent: .Claude }
+}
+
+/// Lets time pass until it holds of the editor, without waiting for what moves by itself to end; whether it came to that.
+fn until(mut t: nz.ui.rig.Test, ms: u64, ready: fn(nz.ui.Editor) -> bool) -> bool needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end {
+        t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        t.backend.serve(mut t.d.state)
+        t.d.turn()
+        if ready(t.d.state) { return true }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    false
 }
 
 /// Types a message and sends it with Enter.
@@ -66,7 +79,7 @@ test "The panel opens as a column, sends with the selection and the frame, locks
     provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
         let t = open(claude())
         defer t.close()
-        let at = t.d.place("ai-column")?
+        let at = t.d.place("ai")?
         assert at.w == 336.0 && at.x + at.w == 1432.0 && at.y == 60.0 && at.y + at.h == 892.0
         assert t.d.state.library_folded && !t.d.shows("library-pane") && t.d.focused() == "ai-field"
         t.d.click_named(.Button, "Add captions")?
@@ -108,7 +121,6 @@ test "The panel opens as a column, sends with the selection and the frame, locks
         assert !toasted(t, "AI edit done")
         t.click("steps-fold")?
         assert panel(t).contains("Read the project") && panel(t).contains("3 times") && panel(t).contains("00:00 · 00:01")
-        // One Copy for the whole reply, under its card, and one beside the message.
         t.d.click_named(.Button, "Copy message")?
         t.settle()
         assert t.d.copied() == "Cut the pause at the start and add captions" && t.d.named(.Button, "Copied") is .Some(_)
@@ -132,7 +144,7 @@ test "Model and effort stay Claude Code's own until picked, and go with the next
         defer t.close()
         t.click("ai-model")?
         assert t.d.names(.MenuItem) == ["Claude", "ChatGPT", "Default", "Opus 5.5", "Fable 5.1", "Sonnet 5.5"] || t.d.names(.MenuItem) == ["Default", "Opus 5.5", "Fable 5.1", "Sonnet 5.5"]
-        assert t.d.text("model-menu").contains("Uses your Claude Code setting.") && t.d.text("effort-of") == "Low Med High X-High Max"
+        assert t.d.text("model-menu").contains("Uses your Claude Code setting.") && t.d.text("effort-of") == "Effort Low Med High X-High Max"
         t.click("effort-of/high")?
         assert t.d.shows("model-menu") && t.d.text("ai-model").contains("High")
         t.click("model-opus")?
@@ -152,9 +164,12 @@ test "Model and effort stay Claude Code's own until picked, and go with the next
         assert t.d.named(.Button, "The first take") is .Some(o) && o.off is .Some(_)
         says(mut t, "Right.")
         done(mut t)
-
-        // At the end of a long conversation nothing offers a way down; scrolled up, a button leads back.
         for i in 0u64..12 { send(mut t, "Message $i"); says(mut t, "Answer $i\n\nwith a second paragraph"); done(mut t) }
+        assert !t.d.shows("ai-latest")
+        send(mut t, "And now?")
+        for i in 0u64..20 { says(mut t, "A line\n\n"); if i % 5 == 0 { tool(mut t, "g$i", "get_state", .Done) }; t.backend.serve(mut t.d.state); t.d.turn() }
+        t.settle()
+        done(mut t)
         assert !t.d.shows("ai-latest")
         t.d.hover("ai-conversation")?
         t.d.wheel(-900.0)
@@ -162,7 +177,8 @@ test "Model and effort stay Claude Code's own until picked, and go with the next
         assert t.d.shows("ai-latest")
         t.click("ai-latest")?
         t.wait(400)
-        assert !t.d.shows("ai-latest") && panel(t).contains("Answer 11")
+        assert !t.d.shows("ai-latest")
+        assert panel(t).contains("Answer 11")
     }
 }
 
@@ -256,7 +272,6 @@ test "Codex: a message that stops it goes next in the same chat, one that must w
         t.d.state.screens.agent.draft = ""
         t.backend.begin_run("Slow edit")
         t.settle()
-        // Stop of the run, in the timeline.
         t.say(.Do(.StopRun { discard: false }))
         t.backend.send(.RunSummary { run_id: "run-3", changes: [], changed: false, cut: false })
         done(mut t, true)
@@ -264,26 +279,30 @@ test "Codex: a message that stops it goes next in the same chat, one that must w
     }
 }
 
+fn running() -> Vec<nz.serde.Value> { [nz.serde.parse("{\"job_id\":\"export:1\",\"kind\":\"export\",\"status\":\"running\",\"progress\":0.42}") catch { std.json.Bad { .. } => nz.serde.Value.Null }] }
+
 @timeout(ms: 120000)
 test "A job outlasts the turn it ends to ask, with Stop beside it, and shows on after an answer that fails to start" {
     provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
         let t = open(claude())
         defer t.close()
-        let job = "{\"job_id\":\"export:1\",\"kind\":\"export\",\"status\":\"running\",\"progress\":0.42}"
-        t.backend.on({ r => if r is .AgentJobs { .Some(.Answer(.AgentJobs([nz.serde.parse("{\"job_id\":\"export:1\",\"kind\":\"export\",\"status\":\"running\",\"progress\":0.42}") catch { std.json.Bad { .. } => nz.serde.Value.Null }]))) } else { .None } })
-        let _ = job
+        t.backend.on({ r => if r is .AgentJobs { .Some(.Answer(.AgentJobs(running()))) } else { .None } })
         send(mut t, "Export it, a long job")
         says(mut t, "It takes a while.")
         done(mut t)
         assert panel(t).contains("Exporting") && panel(t).contains("42%") && t.d.shows("stop-jobs") && !busy(t)
-        t.backend.on({ r => if r is .AgentSend { .. } { .Some(.Fail("NOT_INSTALLED: Claude Code is not installed")) } else { .None } })
+        t.backend.on({ r => match r { .AgentSend { .. } => .Some(.Fail("NOT_INSTALLED: Claude Code is not installed")), .AgentJobs => .Some(.Answer(.AgentJobs(running()))), _ => .None } })
         send(mut t, "Wait and continue")
-        assert panel(t).contains("is not installed") && field(t) == "Wait and continue" && t.d.shows("stop-jobs")
+        assert panel(t).contains("isn't installed.") && field(t) == "Wait and continue"
+        assert until(mut t, 5000, { e => nz.ui.agent.left_running(e) })
+        t.settle()
+        assert t.d.shows("stop-jobs")
         t.backend.off()
         t.click("stop-jobs")?
         assert t.backend.count({ r => r is .AgentStop { .. } }) == 1 && t.d.on("stop-jobs")?.off is .Some(_)
         t.backend.on({ r => if r is .AgentJobs { .Some(.Answer(.AgentJobs([]))) } else { .None } })
-        t.wait(700)
+        assert until(mut t, 5000, { e => !nz.ui.agent.left_running(e) })
+        t.settle()
         assert !t.d.shows("stop-jobs")
     }
 }
@@ -303,7 +322,7 @@ test "Past chats list newest first, reopen by keyboard without Undo, and a chat 
         t.say(nz.ui.agent.me(.Chats { epoch: .None, reopen: false }))
         assert t.backend.count({ r => r is .AgentChatSave { .. } }) >= 1
         t.click("past-chats")?
-        let rows = t.d.text("ai-column")
+        let rows = t.d.text("ai")
         assert rows.contains("Chats in Talk") && rows.contains("Hello there") && rows.contains("Open now") && rows.contains("Cut the pause")
         t.key("Esc")
         assert !t.d.state.screens.ai.listing
@@ -344,7 +363,7 @@ test "ChatGPT on the plan names it and its usage, says why it refused, and signs
         t.click("manage-usage")?
         assert t.backend.count({ r => r is .OpenWebPage { page } && page is .ChatGptUsage }) == 1
         t.click("ai-model")?
-        let (menu, column) = (t.d.place("model-menu")?, t.d.place("ai-column")?)
+        let (menu, column) = (t.d.place("model-menu")?, t.d.place("ai")?)
         assert menu.x >= column.x && menu.x + menu.w <= column.x + column.w
         t.click("model-luna")?
         assert t.d.text("ai-model").contains("GPT E2E Luna")
@@ -375,7 +394,7 @@ test "ChatGPT on the plan names it and its usage, says why it refused, and signs
         t.d.state.screens.agent.draft = ""
         t.click("new-chat")?
         assert panel(t).contains("Use your ChatGPT plan") && panel(t).contains("Or use Claude Code, Codex, OpenCode or Gemini")
-        t.click("ai-agent")?
+        t.click("column-ai")?
         let items = t.d.text("agent-menu")
         assert items.contains("Claude Code Not installed") && items.contains("ChatGPT Not signed in")
     }
@@ -403,12 +422,10 @@ test "A run the agent takes back itself offers no Undo and says so, and only the
         t.backend.begin_run("Cut")
         t.settle()
         t.backend.end_run("run-2", [line("Cut out 1 passage, 2.0 s in total", ["a"], .Some(0)), line("Added 1 caption", ["w1"], .Some(0))])
-        // It takes its last edit back, so the card lists what stays.
         t.backend.send(.RunSummary { run_id: "run-2", changes: [line("Cut out 1 passage, 2.0 s in total", ["a"], .Some(0))], changed: true, cut: false })
         done(mut t)
         let both = keys(t, "run-undo-")
         assert both.len() == 2 && t.d.on(both[0])?.off is .Some(_) && t.d.on(both[1])?.off is .None
-        // Undo and Redo anywhere take the run back and make it again.
         t.backend.undo_run = .Some("run-1")
         t.backend.redo_run = .Some("run-2")
         t.backend.edit([.RenameProject { name: "Talk" }])?
@@ -479,14 +496,14 @@ test "Three agents make three versions: the price first, a tab for each, one run
         t.click("team-looks")?
         assert t.d.text("team-menu").contains("about 3 to 6× as much of your Claude plan as one agent")
         t.key("Esc")
-        assert t.d.text("ai-team") == "3"
+        assert t.d.text("ai-team") == "Agents: 3, Different looks"
         send(mut t, "Make it nice")
         assert last(t).team is .Some(a) && a.agents == 3 && a.mode is .Looks
         t.backend.begin_run("Making 3 versions")
         says(mut t, "I cut the pauses.")
         t.backend.team(.Team { mode: .Looks, members: [member("Spotlight"), member("Magazine"), member("Brick wall")] })
         t.settle()
-        assert t.d.names(.Tab) == ["Spotlight", "Magazine", "Brick wall"] || t.d.text("ai-column").contains("Spotlight Magazine Brick wall")
+        assert [t.d.on("team-tab-$i")?.name.clone() for i in 0u64..3] == ["Spotlight: Waiting to start", "Magazine: Waiting to start", "Brick wall: Waiting to start"]
         t.backend.team(.MemberState { member: 0, state: .Working, message: .None })
         t.backend.team(.Member { member: 1, event: .Text { text: "Serif titles." } })
         t.settle()
@@ -502,6 +519,7 @@ test "Three agents make three versions: the price first, a tab for each, one run
         let text = panel(t)
         assert text.contains("3 versions are ready") && text.contains("not finished") && !text.contains("Making 3") && !toasted(t, "AI edit done")
         assert t.d.state.screens.agent.count == 1
+        t.backend.on({ r => if r is .AgentShowLook { .. } { .Some(.Answer(.AgentShowLook(12_000_000))) } else { .None } })
         let compare = keys(t, "looks-compare-")
         t.click(compare[0])?
         assert t.d.shows("versions") && t.d.state.screens.versions.versions.len() == 3
@@ -542,25 +560,24 @@ test "The panel moves: docked left, over the editor, beside the inspector in one
         defer t.close()
         t.say(nz.ui.ai.menus.me(.Toggle { which: .Place }))
         t.click("dock-left")?
-        assert t.d.place("ai-column")?.x == 8.0
+        assert t.d.place("ai")?.x == 8.0
         t.say(nz.ui.ai.menus.me(.Toggle { which: .Place }))
         t.click("dock-float")?
-        let at = t.d.place("ai-column")?
+        let at = t.d.place("ai")?
         assert !t.d.state.library_folded && at.w > 300.0
         t.d.drag("ai-grip", -120.0, 40.0)?
         t.settle()
-        let moved = t.d.place("ai-column")?
+        let moved = t.d.place("ai")?
         assert std.f32.abs(moved.x - at.x + 120.0) < 2.0 && std.f32.abs(moved.y - at.y - 40.0) < 2.0
         t.say(nz.ui.ai.menus.me(.Toggle { which: .Place }))
         t.click("dock-inspector")?
         assert t.d.shows("column-ai") && t.d.shows("column-inspector")
         t.click("column-inspector")?
-        assert t.d.text("ai-column").contains("Project") && !t.d.shows("ai-field")
+        assert t.d.text("ai").contains("Project") && !t.d.shows("ai-field")
         t.key("Ctrl+J")
         assert t.d.shows("ai-field")
         t.key("Ctrl+J")
-        assert !t.d.shows("ai-column")
-        // A narrow window has no room for a column at an edge.
+        assert !t.d.shows("ai")
         t.d.resize(1024.0, 640.0)
         t.settle()
         t.key("Ctrl+J")
@@ -602,7 +619,7 @@ test "Other screens hand work to the AI: a translation, a plugin to fix, a thumb
         assert last(t).context.thumbnail
         t.backend.send(.ModelQuestion { kind: .Vision, question: .Some(nz.app.model_question.ModelQuestion { kind: .Vision, id: "7", size_mb: .Some(40), voice: .None }) })
         t.settle()
-        assert t.d.shows("model-download") && t.d.state.ai_chats == 1
+        assert t.d.shows("model-download") && nz.ui.ai.asks_here(t.d.state, t.d.state.questions[0])
         t.click("model-not-now")?
         assert !t.d.shows("model-download")
     }
@@ -649,19 +666,19 @@ test "The agent's pointer acts out a cut on the timeline it holds back, looks wh
     provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
         let t = open(claude())
         defer t.close()
+        t.d.motion = true
         t.wait(20)
         t.backend.begin_run("Tighten the start")
         t.wait(900)
         assert t.d.state.screens.agent_cursor.shown && t.d.state.screens.agent_cursor.name == "AI agent"
         t.backend.edit([.SplitClip { clip_id: "a", at_us: 3_000_000 }])?
-        t.wait(30)
-        assert t.d.state.screens.timeline.held is .Some(p) && p.tracks[0].clips.len() == 2 && t.d.state.screens.timeline.touched is .Some(_)
-        t.wait(2500)
-        assert t.d.state.screens.timeline.held is .None
+        assert until(mut t, 5000, { e => e.screens.timeline.held is .Some(_) })
+        assert t.d.state.screens.timeline.held is .Some(p) && p.clip("a") is .Some(whole) && whole.duration_us == 10_000_000
+        assert t.d.state.project() is .Some(p) && p.clip("a") is .Some(cut) && cut.duration_us == 3_000_000 && t.d.state.screens.timeline.touched is .Some(_)
+        assert until(mut t, 5000, { e => e.screens.timeline.held is .None })
         t.backend.end_run("run-1", [])
         t.wait(2500)
         assert !t.d.state.screens.agent_cursor.shown && t.d.state.screens.timeline.touched is .None
-        // Turned off in Settings it stays away, and playing shows everything at once.
         t.backend.begin_run("Again")
         t.wait(600)
         assert t.d.state.screens.agent_cursor.shown

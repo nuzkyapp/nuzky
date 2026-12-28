@@ -33,7 +33,6 @@ priv fn state_icon(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.ui.agent_team.State) {
 fn team_tabs(e: nz.ui.Editor, t: nz.ui.agent_team.Team, r: Room, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let now = e.screens.agent.member
     let n = t.members.len()
-    // As many letters as fit the narrowest panel beside the icons.
     let letters: u64 = 0
     for m in t.members { letters += m.name.char_count() + 5 }
     let ids: Vec<str> = []
@@ -80,7 +79,6 @@ fn member_view(e: nz.ui.Editor, t: nz.ui.agent_team.Team, w: f32, mut u: nz.ui.k
     let m: view nz.ui.agent_team.Member = t.members[at]
     let stopping = e.screens.agent.status is .Stopping
     let working = m.state.at_work()
-    // A step's own spinner right above it is enough.
     let n = m.items.len()
     let running = n > 0 && m.items[n - 1] is .Steps(s) && s.steps.len() > 0 && s.steps[s.steps.len() - 1].status is .Running
     u.col("member", w: .Fill, gap: 8.0) { mut u =>

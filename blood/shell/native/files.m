@@ -97,3 +97,14 @@ uint64_t nz_shell_arguments(uint8_t *out, size_t room) {
     return all.length;
   }
 }
+
+/* The commit the app was built from, which `scripts/blood-app.sh` notes in it; nothing outside an app's folder. */
+uint64_t nz_shell_commit(uint8_t *out, size_t room) {
+  @autoreleasepool {
+    NSString *commit = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NuzkyCommit"];
+    size_t n = commit ? strlen(commit.UTF8String) : 0;
+    if (n > room) return 0;
+    memcpy(out, commit.UTF8String, n);
+    return n;
+  }
+}
