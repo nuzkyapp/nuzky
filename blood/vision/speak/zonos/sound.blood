@@ -1,0 +1,370 @@
+/// The sound decoder of ZONOS3 Mini: from ten codes for every 1/15 s to sound at 44.1 kHz. Five pairs of transformer layers,
+/// each but the last followed by twice as many frames, then convolutions that end in two spectra of different sharpness, whose
+/// sounds are mixed.
+///
+/// Every result is frames × channels, one frame after another, so each layer is one matrix product.
+namespace nz.vision.speak.zonos.sound
+
+/// Samples of a frame of codes.
+const HOP: u64 = 2940
+
+priv const LATENT: u64 = 1024
+/// Channels between the semantic layers, and of all stages but the first.
+priv const SEMANTIC: u64 = 768
+/// `sees` is how many frames, its own included, a frame sees.
+@derive(Copy) priv struct Stage { width: u64, heads: u64, sees: u64, doubles: bool }
+priv const STAGES: [Stage; 5] = [
+    Stage { width: 1280, heads: 20, sees: 150, doubles: true },
+    Stage { width: 768, heads: 12, sees: 300, doubles: true },
+    Stage { width: 768, heads: 12, sees: 480, doubles: true },
+    Stage { width: 768, heads: 12, sees: 480, doubles: true },
+    Stage { width: 768, heads: 12, sees: 480, doubles: false },
+]
+/// Frames of attention computed at once.
+priv const AT_ONCE: u64 = 256
+/// The taps of the depthwise convolutions, all but the last on earlier frames.
+priv const TAPS: u64 = 7
+
+/// The spectra: their sizes, how far their frames are apart at 44160 Hz, and the loudest a bin gets.
+priv const SPECTRA: [u64; 2] = [736, 2208]
+priv const APART: u64 = 184
+priv const LOUDEST: f32 = 4.605_170_2
+priv const MIX_TAPS: u64 = 127
+/// 736 samples at 44160 Hz become 735 at 44.1 kHz, each from its own filter that reaches 17 samples further.
+priv const FROM: u64 = 736
+priv const TO: u64 = 735
+priv const REACH: u64 = 17
+
+/// Values a thread takes at once where every value is its own work.
+priv const CHUNK: u64 = 8192
+
+linear struct Decoder { priv file: nz.vision.speak.zonos.weights.Gguf }
+
+fn Decoder.open(path: str) -> Decoder needs { std.sys.Fs } fails { nz.engine.Error } {
+    Decoder { file: nz.vision.speak.zonos.weights.Gguf.open(path, "mossdual_istft")? }
+}
+
+fn Decoder.close(move d: Decoder) {
+    let Decoder { file } = move d
+    nz.vision.speak.zonos.weights.Gguf.close(move file)
+}
+
+/// The sound of `frames`, `HOP` samples each. The weights are read one layer at a time, so it needs little memory beside the
+/// sound's own.
+fn Decoder.sound(d: Decoder, frames: [[u64; 10]], cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    if frames.is_empty() { fail nz.engine.Error.new("The voice said nothing") }
+    let x = d.looked_up("sem.table", frames, 0)?
+    let bias = d.file.values("sem.bias")?
+    add_rows(mut x.view_of_mut(), bias)
+    for block in 0..4u64 { d.convolve(mut x, "sem_head.$block")? }
+    x = d.linear_of(x, SEMANTIC, "sem_head.out")?
+    for stream in 1..nz.vision.speak.zonos.backbone.STREAMS {
+        let part = d.looked_up("res.${stream - 1}.table", frames, stream)?
+        nz.vision.speak.zonos.weights.add_scaled(mut x.view_of_mut(), part, 1.0)
+    }
+    bias = d.file.values("res.bias")?
+    add_rows(mut x.view_of_mut(), bias)
+
+    let channels = LATENT
+    // The later stages have more frames and take most of the time.
+    let work: f32 = 63.0
+    let done: f32 = 0.0
+    for i in 0..STAGES.len() {
+        let stage: view Stage = STAGES[i]
+        x = d.product(x, channels, "stage.$i.in.weight")?
+        for layer in 0..2u64 {
+            nz.vision.net.check_cancel(cancel)?
+            d.attend(mut x, stage, "stage.$i.l$layer")?
+            done += 0.5 * (1u64 << i.to_u32()).to_f32() / work
+            progress(done)
+        }
+        channels = stage.width
+        if stage.doubles {
+            x = d.product(x, stage.width, "stage.$i.out.weight")?
+            channels = x.len() / (frames.len() << i.to_u32()) / 2
+            x = doubled(x, channels)
+        }
+    }
+    for block in 0..8u64 {
+        nz.vision.net.check_cancel(cancel)?
+        d.convolve(mut x, "head.$block")?
+        done += 4.0 / work
+        progress(done)
+    }
+    d.normalize(mut x, SEMANTIC, "head.norm", 0.000_001)?
+
+    let mixer = d.file.values("head.mixer.weight")?
+    let length = x.len() / SEMANTIC * APART
+    let mixed = std.Vec.filled<f32>(length, 0.0)
+    for i in 0..SPECTRA.len() {
+        let spectrum = d.linear_of(x, SEMANTIC, "head.out.$i")?
+        let window = d.file.values("head.window.$i")?
+        let sound = from_spectrum(spectrum, SPECTRA[i], window, length)
+        let taps = mixer.view_of()[i * MIX_TAPS..(i + 1) * MIX_TAPS]
+        std.tasks.par_for_chunks_mut<f32>(mut mixed.view_of_mut(), CHUNK, { index, mut part => mix(mut part, index * CHUNK, taps, sound) })
+    }
+    resampled(mixed, d.file.values("resample.kernel")?)
+}
+
+/// Row `frame[stream]` of the table `name` for every frame.
+priv fn Decoder.looked_up(d: Decoder, name: str, frames: [[u64; 10]], stream: u64) -> Vec<f32> fails { nz.engine.Error } {
+    let table = d.file.weights(name)?
+    let x = std.Vec.filled<f32>(frames.len() * table.cols, 0.0)
+    for i in 0..frames.len() { table.read(d.file.bytes(), frames[i][stream], mut x.slice_mut(i * table.cols, (i + 1) * table.cols)) }
+    x
+}
+
+/// `x`, rows of `inputs`, times the weights `name`.
+priv fn Decoder.product(d: Decoder, x: [f32], inputs: u64, name: str) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let weights = d.file.values(name)?
+    let outputs = weights.len() / inputs
+    let rows = x.len() / inputs
+    let out = std.Vec.filled<f32>(rows * outputs, 0.0)
+    nz.analysis.tensors.add_product(mut out.view_of_mut(), outputs, x, inputs, weights, inputs, true, rows, outputs, inputs, 1.0)
+    out
+}
+
+priv fn Decoder.linear_of(d: Decoder, x: [f32], inputs: u64, name: str) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let out = d.product(x, inputs, "$name.weight")?
+    let bias = d.file.values("$name.bias")?
+    add_rows(mut out.view_of_mut(), bias)
+    out
+}
+
+/// Adds `bias` to every row.
+priv fn add_rows(mut x: [f32], bias: [f32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut<f32>(mut x, bias.len() * 16, { _, mut part =>
+        for row in 0..part.len() / bias.len() { nz.vision.speak.zonos.weights.add_scaled(mut part[row * bias.len()..(row + 1) * bias.len()], bias, 1.0) }
+    })
+}
+
+/// Layer norm.
+priv fn Decoder.normalize(d: Decoder, mut x: Vec<f32>, channels: u64, name: str, eps: f32) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let weight = d.file.values("$name.weight")?
+    let bias = d.file.values("$name.bias")?
+    std.tasks.par_for_chunks_mut<f32>(mut x.view_of_mut(), channels * 16, { _, mut part =>
+        for row in 0..part.len() / channels { normalized(mut part[row * channels..(row + 1) * channels], weight, bias, eps) }
+    })
+}
+
+priv fn normalized(mut row: [f32], weight: [f32], bias: [f32], eps: f32) {
+    let (sum, spread): (f32, f32) = (0.0, 0.0)
+    for x in row { sum += x }
+    let mean = sum / row.len().to_f32()
+    for x in row { spread += (x - mean) * (x - mean) }
+    let scale = 1.0 / (spread / row.len().to_f32() + eps).sqrt()
+    for i in 0..row.len() { row[i] = (row[i] - mean) * scale * weight[i] + bias[i] }
+}
+
+/// A ConvNeXt block that looks only back.
+priv fn Decoder.convolve(d: Decoder, mut x: Vec<f32>, name: str) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let kept = d.file.values("$name.dw.weight")?
+    // By channel in the file; by tap here, so each is one run over a frame.
+    let taps: Vec<f32> = [kept[i % SEMANTIC * TAPS + i / SEMANTIC] for i in 0..SEMANTIC * TAPS]
+    let bias = d.file.values("$name.dw.bias")?
+    let y = std.Vec.filled<f32>(x.len(), 0.0)
+    let from_ = x.view_of()
+    std.tasks.par_for_chunks_mut<f32>(mut y.view_of_mut(), SEMANTIC * 16, { index, mut part =>
+        for row in 0..part.len() / SEMANTIC { looked_back(mut part[row * SEMANTIC..(row + 1) * SEMANTIC], index * 16 + row, from_, taps, bias) }
+    })
+    d.normalize(mut y, SEMANTIC, "$name.norm", 0.000_001)?
+    y = d.linear_of(y, SEMANTIC, "$name.pw1")?
+    gelu_all(mut y)
+    y = d.linear_of(y, 2048, "$name.pw2")?
+    nz.vision.speak.zonos.weights.add_scaled(mut x.view_of_mut(), y, 1.0)
+}
+
+/// The frame `frame` of a depthwise convolution.
+priv fn looked_back(mut out: [f32], frame: u64, x: [f32], taps: [f32], bias: [f32]) {
+    for i in 0..SEMANTIC { out[i] = bias[i] }
+    for k in 0..TAPS {
+        if frame + k + 1 < TAPS { continue }
+        let from_ = (frame + k + 1 - TAPS) * SEMANTIC
+        let i: u64 = 0
+        while i + 4 <= SEMANTIC {
+            let more = std.simd.f32x4.load_slice(x, from_ + i) * std.simd.f32x4.load_slice(taps, k * SEMANTIC + i)
+            std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(out, i) + more, mut out, i)
+            i += 4
+        }
+    }
+}
+
+/// A transformer layer whose frames see the last `sees` ones.
+priv fn Decoder.attend(d: Decoder, mut x: Vec<f32>, stage: Stage, name: str) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let width = stage.width
+    let y = x.clone()
+    d.normalize(mut y, width, "$name.norm1", 0.000_01)?
+    let read = d.product(y, width, "$name.qkv.weight")?
+    let together = heads_of(read, stage)
+    y = d.product(together, width, "$name.wo.weight")?
+    d.add(mut x, y, "$name.attn_scale")?
+    y = x.clone()
+    d.normalize(mut y, width, "$name.norm2", 0.000_01)?
+    y = d.product(y, width, "$name.ffn1.weight")?
+    gelu_all(mut y)
+    y = d.product(y, 4 * width, "$name.ffn2.weight")?
+    d.add(mut x, y, "$name.ffn_scale")?
+}
+
+/// What every head of a layer says, side by side in every frame.
+priv fn heads_of(read: [f32], stage: Stage) -> Vec<f32> needs { nz.vision.Host } {
+    let (width, heads, sees) = (stage.width, stage.heads, stage.sees)
+    let head = width / heads
+    let frames = read.len() / (3 * width)
+    let turns = nz.vision.speak.zonos.backbone.turns(head)
+    let said = std.tasks.run_workers<Vec<f32>>(heads, { of => one_head(read, frames, width, head, of, sees, turns) })
+    let together = std.Vec.filled<f32>(frames * width, 0.0)
+    std.tasks.par_for_chunks_mut<f32>(mut together.view_of_mut(), width * 16, { index, mut part =>
+        for row in 0..part.len() / width {
+            for of in 0..heads {
+                let from_ = (index * 16 + row) * head
+                let _ = std.slice.copy_from(mut part[row * width + of * head..row * width + (of + 1) * head], said[of].view_of()[from_..from_ + head])
+            }
+        }
+    })
+    together
+}
+
+/// Queries, keys or values of one head, frames after another.
+priv fn part_of(read: [f32], frames: u64, width: u64, head: u64, which: u64, of: u64, turns: [f32]) -> Vec<f32> needs { nz.vision.native.Maths } {
+    let out = std.Vec.with_capacity<f32>(frames * head)
+    for frame in 0..frames {
+        let from_ = frame * 3 * width + which * width + of * head
+        for i in from_..from_ + head { out.push(read[i]) }
+        if !turns.is_empty() { nz.vision.speak.zonos.backbone.turn(mut out.slice_mut(frame * head, (frame + 1) * head), frame, turns) }
+    }
+    out
+}
+
+priv fn one_head(read: [f32], frames: u64, width: u64, head: u64, of: u64, sees: u64, turns: [f32]) -> Vec<f32> needs { nz.analysis.native.Speech, nz.vision.native.Maths } {
+    let q = part_of(read, frames, width, head, 0, of, turns)
+    let k = part_of(read, frames, width, head, 1, of, turns)
+    let v = part_of(read, frames, width, head, 2, of, [])
+    let out = std.Vec.filled<f32>(frames * head, 0.0)
+    let root = head.to_f32().sqrt()
+    let from_: u64 = 0
+    while from_ < frames {
+        let to = std.num.min(from_ + AT_ONCE, frames)
+        let first = if from_ + 1 > sees { from_ + 1 - sees } else { 0 }
+        let keys = to - first
+        let scores = std.Vec.filled<f32>((to - from_) * keys, 0.0)
+        nz.analysis.tensors.add_product(
+            mut scores.view_of_mut(), keys, q.view_of()[from_ * head..to * head], head, k.view_of()[first * head..to * head], head, true, to - from_, keys, head, 1.0,
+        )
+        for i in 0..to - from_ {
+            // What a frame does not see counts nothing.
+            let frame = from_ + i
+            let start = (if frame + 1 > sees { frame + 1 - sees } else { 0 }) - first
+            let end = frame + 1 - first
+            let row = i * keys
+            for j in row..row + start { scores[j] = 0.0 }
+            for j in row + end..row + keys { scores[j] = 0.0 }
+            for j in row + start..row + end { scores[j] /= root }
+            nz.vision.speak.zonos.backbone.softmax(mut scores.slice_mut(row + start, row + end))
+        }
+        nz.analysis.tensors.add_product(
+            mut out.slice_mut(from_ * head, to * head), head, scores, keys, v.view_of()[first * head..to * head], head, false, to - from_, head, keys, 1.0,
+        )
+        from_ = to
+    }
+    out
+}
+
+priv fn Decoder.add(d: Decoder, mut x: Vec<f32>, y: [f32], name: str) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let scale = d.file.values(name)?
+    let width = scale.len()
+    std.tasks.par_for_chunks_mut<f32>(mut x.view_of_mut(), width * 16, { index, mut part =>
+        let first = index * width * 16
+        for i in 0..part.len() { part[i] += y[first + i] * scale[i % width] }
+    })
+}
+
+/// Every frame as two, whose values took turns in it.
+priv fn doubled(x: [f32], channels: u64) -> Vec<f32> {
+    let out = std.Vec.filled<f32>(x.len(), 0.0)
+    for frame in 0..x.len() / (2 * channels) {
+        let at = frame * 2 * channels
+        for i in 0..channels {
+            out[at + i] = x[at + 2 * i]
+            out[at + channels + i] = x[at + 2 * i + 1]
+        }
+    }
+    out
+}
+
+/// Adds the sound weighed by the taps around each sample.
+priv fn mix(mut out: [f32], first: u64, taps: [f32], sound: [f32]) {
+    for k in 0..MIX_TAPS {
+        // The sample at + k - MIX_TAPS / 2 of the sound, where there is one.
+        let half = MIX_TAPS / 2
+        let start = if first + k < half { half - first - k } else { 0 }
+        let end = std.num.min(out.len(), sound.len() + half - first - k)
+        if start < end { nz.vision.speak.zonos.weights.add_scaled(mut out[start..end], sound[first + start + k - half..first + end + k - half], taps[k]) }
+    }
+}
+
+/// The sound of a spectrum: for every frame the loudness of its bins, then their phases.
+priv fn from_spectrum(spectrum: [f32], size: u64, window: [f32], length: u64) -> Vec<f32> needs { std.tasks.Tasks, nz.vision.native.Maths } {
+    let bins = size / 2 + 1
+    let frames = spectrum.len() / (2 * bins)
+    let parts = std.Vec.filled<f32>(frames * size, 0.0)
+    std.tasks.par_for_chunks_mut<f32>(mut parts.view_of_mut(), size * 16, { index, mut part =>
+        let fft = nz.engine.fft.Fft.new(size)
+        let values = nz.engine.fft.Spectrum.new(bins)
+        let both: [f32; 2] = [0.0, 0.0]
+        for i in 0..part.len() / size {
+            let frame = spectrum[(index * 16 + i) * 2 * bins..(index * 16 + i + 1) * 2 * bins]
+            for bin in 0..bins {
+                let loud = nz.vision.native.Maths.exp(std.f32.min(frame[bin], LOUDEST))
+                nz.vision.native.Maths.sin_cos(frame[bins + bin], mut both)
+                values.re[bin] = loud * both[1]
+                values.im[bin] = loud * both[0]
+            }
+            fft.inverse(values, mut part[i * size..(i + 1) * size])
+        }
+    })
+    let sound = std.Vec.filled<f32>(length + size, 0.0)
+    let weight = std.Vec.filled<f32>(length + size, 0.0)
+    for i in 0..frames {
+        for j in 0..size {
+            sound[i * APART + j] += parts[i * size + j] / size.to_f32() * window[j]
+            weight[i * APART + j] += window[j] * window[j]
+        }
+    }
+    // The first half window lies before the sound.
+    [if weight[i] > 0.0 { sound[i] / weight[i] } else { 0.0 } for i in size / 2..size / 2 + length]
+}
+
+priv fn resampled(x: [f32], filters: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out = std.Vec.filled<f32>((x.len() * TO + FROM - 1) / FROM, 0.0)
+    let width = FROM + 2 * REACH
+    // Quiet around the sound spares asking at each sample whether there is one.
+    let padded = std.Vec.filled<f32>(REACH, 0.0)
+    padded.append_copy(x.to_vec())
+    padded.append_move(std.Vec.filled<f32>(width + FROM, 0.0))
+    let sound = padded.view_of()
+    std.tasks.par_for_chunks_mut<f32>(mut out.view_of_mut(), 1024, { index, mut part =>
+        for i in 0..part.len() {
+            let at = index * 1024 + i
+            let filter = filters[at % TO * width..(at % TO + 1) * width]
+            let near = sound[at / TO * FROM..at / TO * FROM + width]
+            let sum: f32 = 0.0
+            for k in 0..width { sum += filter[k] * near[k] }
+            part[i] = sum
+        }
+    })
+    out
+}
+
+priv fn gelu_all(mut x: Vec<f32>) needs { std.tasks.Tasks, nz.vision.native.Maths } {
+    std.tasks.par_for_chunks_mut<f32>(mut x.view_of_mut(), CHUNK, { _, mut part => for i in 0..part.len() { part[i] = gelu(part[i]) } })
+}
+
+/// x/2 · (1 + erf(x/√2)), the error function after Abramowitz and Stegun 7.1.26.
+priv fn gelu(x: f32) -> f32 needs { nz.vision.native.Maths } {
+    let z = x * 0.707_106_77
+    let u = 1.0 / (1.0 + 0.327_591_1 * z.abs())
+    let sum = ((((1.061_405_4 * u - 1.453_152) * u + 1.421_413_7) * u - 0.284_496_74) * u + 0.254_829_6) * u
+    let erf = std.f32.copysign(1.0 - sum * nz.vision.native.Maths.exp(-z * z), z)
+    0.5 * x * (1.0 + erf)
+}

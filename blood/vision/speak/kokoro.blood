@@ -1,0 +1,135 @@
+/// Kokoro (StyleTTS 2): letters of its own phoneme alphabet in, with the voice as a style vector, sound out.
+namespace nz.vision.speak.kokoro
+
+const RATE: u32 = 24_000
+/// The samples of one step of the lengths.
+priv const STEP: u64 = 600
+priv const STYLE: u64 = 256
+const LONGEST: u64 = 509
+/// Its letters, each at its number; a · stands where no letter has the number.
+priv const SYMBOLS: str = "$$;:,.!?··—…\"()“” \u{303}ʣʥʦʨᵝꭧAI·····O·Q·ST··W·Yᵊabcdef·hijklmnopqrstuvwxyzɑɐɒæ··βɔɕç·ɖðʤə·ɚɛɜ··ɟ·ɡ······ɥ·ɨɪʝ······ɯɰŋɳɲɴø·ɸθœ··ɹ·ɾɻ·ʁɽʂʃʈʧ·ʊʋ·ʌɣɤ·χʎ···ʒʔ·······ˈˌː···ʰ·ʲ····↓·→↗↘···ᵻ"
+/// How it writes what eSpeak NG writes with two letters, and the sounds it has no letter for.
+priv const LETTERS: [(str, str); 11] = [
+    ("a^ɪ", "I"), ("a^ʊ", "W"), ("d^z", "ʣ"), ("d^ʒ", "ʤ"), ("e^ɪ", "A"), ("o^ʊ", "O"), ("ə^ʊ", "Q"), ("s^s", "S"), ("t^s", "ʦ"), ("t^ʃ", "ʧ"),
+    ("ɔ^ɪ", "Y"),
+]
+/// And how it writes what eSpeak NG writes otherwise, as it learned English from a dictionary of its own.
+priv const ENGLISH: [(str, str); 14] = [
+    ("e^ə", "ɛː"), ("ə^l", "ᵊl"), ("ʲo", "jo"), ("ʲə", "jə"), ("ʲ", ""), ("ɚ", "əɹ"), ("r", "ɹ"), ("x", "k"), ("ç", "k"), ("ɐ", "ə"), ("ɬ", "l"),
+    ("\u{303}", ""), ("ɾ", "T"), ("ʔ", "t"),
+]
+priv const BRITISH: [(str, str); 2] = [("iə", "ɪə"), ("o", "ɔ")]
+priv const AMERICAN: [(str, str); 5] = [("ɜːɹ", "ɜɹ"), ("ɜː", "ɜɹ"), ("ɪə", "iə"), ("ː", ""), ("o", "ɔ")]
+
+/// eSpeak NG's `phonemes` of `reads` in the letters of the model.
+priv fn letters(phonemes: str, reads: str) -> str {
+    let text = phonemes.clone()
+    for (from_, to) in LETTERS { text = text.replace(from_, to) }
+    for (from_, to) in ENGLISH { text = text.replace(from_, to) }
+    if reads == "en-us" {
+        for (from_, to) in AMERICAN { text = text.replace(from_, to) }
+    } else {
+        for (from_, to) in BRITISH { text = text.replace(from_, to) }
+    }
+    text.replace("^", "").replace("-", "").replace("\u{329}", "")
+}
+
+/// Its numbers of what a sound says.
+priv fn numbers(phonemes: str, reads: str) -> Vec<i64> {
+    let said = letters(phonemes, reads)
+    // eSpeak NG gives "I" no stress, and without one the voices swallow it at the start of a sentence.
+    if said == "I" { said = "ˌI" }
+    let numbers: Vec<i64> = []
+    for c in said.chars() {
+        let number: i64 = 0
+        for symbol in SYMBOLS.chars() {
+            if symbol == c && c != '·' {
+                numbers.push(number)
+                break
+            }
+            number += 1
+        }
+    }
+    numbers
+}
+
+/// How many of the `LONGEST` it may say at once `sounds` take.
+fn length(sounds: [nz.vision.speak.words.Sound], reads: str) -> u64 {
+    let length: u64 = 0
+    for sound in sounds { length += numbers(sound.phonemes, reads).len() }
+    length
+}
+
+linear struct Kokoro { priv net: nz.vision.net.Net, priv style: Vec<f32>, priv reads: str }
+
+fn Kokoro.load(reads: str, voice: str, models: str) -> Kokoro needs { nz.vision.Host } fails { nz.engine.Error } {
+    let bytes = nz.vision.speak.read_file(voice)?
+    if bytes.is_empty() || bytes.len() % (STYLE * 4) != 0 { fail nz.engine.Error.new("$voice is damaged") }
+    Kokoro { net: nz.vision.net.Net.open(nz.vision.speak.KOKORO.path(models), .{})?, style: nz.vision.speak.floats(bytes), reads: reads.clone() }
+}
+
+fn Kokoro.close(move k: Kokoro) needs { nz.vision.native.Onnx } {
+    let Kokoro { net, .. } = move k
+    nz.vision.net.Net.close(move net)
+}
+
+/// Says `sounds`, those of the words `written`.
+fn Kokoro.say(k: Kokoro, move written: Vec<str>, sounds: [nz.vision.speak.words.Sound], cancel: std.sync.Atomic<bool>) -> nz.vision.speak.Said needs { nz.vision.Host } fails { nz.engine.Error } {
+    let input: Vec<i64> = [0]
+    let symbols: Vec<u64> = []
+    for sound in sounds {
+        let left = LONGEST + 1 - input.len()
+        // `fitting` leaves only a single endless word longer than fits.
+        let numbers = numbers(sound.phonemes, k.reads)
+        numbers.truncate(left)
+        symbols.push(numbers.len())
+        input.append_copy(numbers)
+    }
+    let spoken = input.len() - 1
+    input.push(0)
+    // The voice sounds a little different for each length of what it says.
+    let at = std.num.min(spoken, k.style.len() / STYLE - 1) * STYLE
+    let values = std.Vec.new_linear<nz.vision.net.Value>()
+    defer nz.vision.net.close_all(move values)
+    values.push_linear(nz.vision.net.Value.whole([1, input.len().to_i64()], input)?)
+    values.push_linear(nz.vision.net.Value.floats([1, STYLE.to_i64()], k.style.view_of()[at..at + STYLE])?)
+    values.push_linear(nz.vision.net.Value.floats([1], [1.0])?)
+    let outputs = k.net.run_named(["input_ids", "style", "speed"], values.view_linear(), k.net.answers(), cancel)?
+    defer nz.vision.net.close_all(move outputs)
+    let samples = outputs.view_linear()[0].read()?.data
+    // It rounds the lengths this way before it makes the sound, each at least one step.
+    let each: Vec<u64> = [std.f32.max(steps.round_ties_even(), 1.0).to_u64() * STEP for steps in outputs.view_linear()[1].read()?.data]
+    if each.len() != input.len() { fail nz.engine.Error.new("The voice gave ${each.len()} lengths for ${input.len()} letters") }
+    let spans = std.Vec.filled<Option<nz.vision.speak.follow.Span>>(written.len(), .None)
+    let (at, letter): (u64, u64) = (each[0], 1)
+    for i in 0..sounds.len() {
+        let length: u64 = 0
+        for _ in 0..symbols[i] {
+            length += each[letter]
+            letter += 1
+        }
+        if sounds[i].word is .Some(word) {
+            if word < spans.len() { spans[word] = .Some(.{ start: if spans[word] is .Some(known) { known.start } else { at }, end: at + length }) }
+        }
+        at += length
+    }
+    .{ samples, written, spans }
+}
+
+/// Reads `pieces` one after another; none for one without a sound.
+fn read(
+    pieces: [nz.vision.speak.words.Piece], reader: nz.vision.speak.words.Reader, reads: str, style: str, models: str, cancel: std.sync.Atomic<bool>,
+    progress: (f32) -> (),
+) -> Vec<Option<nz.vision.speak.Said>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let kokoro = Kokoro.load(reads, style, models)?
+    defer Kokoro.close(move kokoro)
+    let share = nz.vision.speak.Share.new(pieces, 0.0, 1.0)
+    let all: Vec<Option<nz.vision.speak.Said>> = []
+    for i in 0..pieces.len() {
+        nz.vision.net.check_cancel(cancel)?
+        let (written, sounds) = reader.read(pieces[i].text)?
+        all.push(if sounds.is_empty() { .None } else { .Some(kokoro.say(move written, sounds, cancel)?) })
+        progress(share.at(i, 1.0))
+    }
+    all
+}

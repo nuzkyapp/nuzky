@@ -1,0 +1,34 @@
+namespace nz.vision.speak.words
+
+/// The pieces of `text`, those that end a paragraph marked.
+priv fn read(text: str, breath: Breath) -> Vec<str> {
+    [if p.ends_paragraph { "${p.text}¶" } else { p.text.to_owned() } for p in pieces(text, "en", breath)]
+}
+
+/// Captions show the words as they were written, so each has to keep its place whatever eSpeak makes of it: a number said as
+/// words, two words said as one, a dash that is not said.
+test "every written word keeps its sound" {
+    provide { std.sys.Host, nz.vision.native.Data, nz.vision.native.Espeak } {
+        let folder = nz.vision.qa.folder("words")?
+        defer std.r#test.TempDir.close(move folder)?
+        let reader = Reader.new("en-us", folder.path())?
+        let (words, sounds) = reader.read("One of the shops, open since 1925 – finally – was ready.")?
+        std.test.assert_eq("words", std.text.join(words, "|"), "One|of|the|shops,|open|since|1925 –|finally –|was|ready.")
+        let said = std.Vec.filled<str>(words.len(), "")
+        let (commas, last): (u64, str) = (0, "")
+        for s in sounds {
+            if s.word is .Some(word) { said[word].push(s.phonemes) } else if s.phonemes == "," { commas += 1 }
+            last = s.phonemes.clone()
+        }
+        std.test.assert_msg(said[6].contains("nˈa^ɪnti"), "a number is said as words: ${said[6]}")
+        assert !said[7].is_empty() && !said[9].is_empty()
+        assert commas == 1 && last == "."
+        let long = "It costs approx. five crowns at every one of the shops we went to in the old town that whole day."
+        assert read("$long We came at five!\n\nBye", .{ fill: 90, longest: 280 }) == [long.clone(), "We came at five!¶", "Bye¶"]
+        // A person's own voice gets a sentence at a time, and none is torn at a name or a number.
+        let sentences: Vec<str> = ["Yes. I met Dr. J. Smith of the U.S. Army.", "It was tip No. 5.", "He said no.", "So do I.", "We left."]
+        let text = std.text.join(sentences, " ")
+        let alone: Vec<str> = [nz.unicode.trim(p.text).to_owned() for p in pieces(text, "en", .{ fill: 6, longest: 160 })]
+        assert alone == sentences
+    }
+}

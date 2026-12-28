@@ -37,6 +37,7 @@ pub shareable extern service Onnx {
     fn run(session: u64, o: RunOptions, input_names: [u8], inputs: [u64], output_names: [u8], mut outputs: [u64], mut why: [u8]) -> i32 = "nz_ort_run"
 }
 
+/// The running program and the files built into it: those of `assets/voices`, and eSpeak NG's data below `espeak-ng/`.
 pub shareable extern service Data {
     /// The path of the running program; -1 when the system does not say.
     fn program(mut out: [u8]) -> i64 = "nz_vision_program"
@@ -55,4 +56,19 @@ pub shareable extern service Maths {
     fn exp(x: f32) -> f32 = "expf"
     fn ln(x: f32) -> f32 = "logf"
     fn hypot(x: f32, y: f32) -> f32 = "hypotf"
+    fn ln_1p(x: f32) -> f32 = "log1pf"
+    fn pow(x: f32, y: f32) -> f32 = "powf"
+    fn tanh(x: f32) -> f32 = "tanhf"
+    /// The sine and the cosine of one angle, which the system rounds otherwise together than apart.
+    fn sin_cos(x: f32, @ptr mut out: [f32]) = "nz_vision_sin_cos"
+    fn sin_f64(x: f64) -> f64 = "sin"
+    fn cos_f64(x: f64) -> f64 = "cos"
+}
+
+/// eSpeak NG, which turns written words into phonemes. Any thread may call it; one at a time gets in.
+pub shareable extern service Espeak {
+    /// The phonemes of `text` in a voice of the data in the folder `data`: a line for each clause with a space before each
+    /// word but its first, and the place and length of each of these words in characters, counted from 1. `found` gets how
+    /// many bytes and numbers there are, also when they do not fit. Negative when the data, the voice or the text fails.
+    fn read(data: std.ffi.CStr, voice: std.ffi.CStr, text: std.ffi.CStr, mut phonemes: [u8], mut places: [i32], @ptr mut found: [u64]) -> i32 = "nz_espeak_read"
 }

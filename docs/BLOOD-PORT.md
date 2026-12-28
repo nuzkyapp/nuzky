@@ -100,13 +100,14 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 | HarfBuzz and FreeType, static | `nz.text` | 12.3.0 with `scripts/blood-deps/harfbuzz.patch`; 2.14.3 with `scripts/blood-deps/freetype.patch` | MIT (old style); FTL or GPL-2.0 |
 | whisper.cpp with ggml, static | `nz.analysis` | 1.8.3 with the patch of `nuzkyapp/whisper-rs` | MIT |
 | ONNX Runtime, opened at run time | `nz.vision` | 1.28.0, Microsoft's build | MIT |
-| eSpeak NG, static, `-lespeak-ng -lucd`, with its English data in `share` | `nz.vision` | 1.52.0 without sound output | GPL-3.0-or-later |
+| eSpeak NG, static, `-lespeak-ng -lucd`; its English data is built into the program | `nz.vision` | 1.53.0-dev at `ee9fa7cc`, without sound output | GPL-3.0-or-later |
 
 All of them may be combined in a program under GPL-3.0-or-later. The folder of each library in the cache holds its notices in `licenses`.
 
 - **One Rust library.** Apple's linker takes at most three routines for unwinding in one program, and C++, Objective-C and Rust are three. A second Rust library with a standard library of its own would be the fourth and clash with the first, so wgpu-native and the crates of `nz.foreign` are built into one archive. `nz.gpu` and `nz.foreign` each get it under their own name, and a program that links both takes it once. Any further Rust code goes into `blood/foreign/native`.
 - **A lost GPU.** `wgpuQueueSubmit`, `wgpuQueueSubmitForIndex` and `wgpuDevicePoll` report a failure to the callback for uncaptured errors, or for a lost device, where the published wgpu-native ends the process.
 - **ONNX Runtime** is looked for where `NUZKY_ONNXRUNTIME` says, else beside the program (`../Frameworks` on macOS, `../lib/Nuzky` on Linux, its folder on Windows), and by a build without optimisation in `blood/vision/vendor/lib`. An optimised program outside its bundle needs the variable.
+- **eSpeak NG** is the commit whose data the Rust app's `espeak-ng` crate carries. The crate is a rewrite that says some words otherwise than the library, such as a weak "and", and gives the sound of a word before "and", "or" or a bracket to the word after it. The release 1.52.0 reads past its buffers on odd text.
 - FFmpeg's libraries name each other by `@loader_path` and themselves by their place in the cache, so programs and tests find them without an rpath. An installer copies the `lib` folder of the cache and changes the names.
 
 ## The app

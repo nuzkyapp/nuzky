@@ -1,0 +1,111 @@
+/// A person's own voice by Ming 3.0. From a recording Nuzky keeps two things and never the recording: the 192 numbers the
+/// model knows the voice by, and a few seconds the model itself said in that voice, which what it reads goes on from. Said
+/// from the recording, one voice of four was lost altogether; said from the best of several such clips, none was
+/// (docs/research/2026-12-24-voices-in-the-app.md).
+namespace nz.vision.speak.person
+
+const FAMILY: str = "ming3_tts"
+const TASK: str = "clon"
+/// What the kept clip says, and its rate.
+priv const CLIP_RATE: u32 = 44_100
+priv const CLIP_TEXT: str = "This is how I sound when I talk about something I like. It's nothing special, just my everyday voice, a little slower than usual."
+/// How many clips it says to choose from.
+priv const CLIPS: u32 = 5
+/// The sentence each clip is tried with.
+priv const TRIED: str = "It was a quiet morning, and nobody in the house was awake yet."
+/// Shorter than this a clip was not said, in seconds.
+priv const SAID: f32 = 3.0
+/// What is less alike the person than this is not their voice: of the voices of two people, 99 of 100 are less alike.
+priv const LEAST: f32 = 0.55
+/// What it reads that is less alike than this lost the voice, and is said again. Short sentences of the right voice were 0.42
+/// to 0.64 alike, and saying one again changed little.
+priv const LOST: f32 = 0.35
+
+/// What speaks in the voice, with the clip in memory.
+struct Kept { priv numbers: Vec<f32>, priv written: str, priv clip: Option<nz.vision.speak.natural.Sound> }
+
+fn Kept.open(person: nz.vision.speak.Person) -> Kept needs { std.sys.Fs } fails { nz.engine.Error } {
+    Kept.of(person.numbers, .{ samples: nz.vision.speak.floats(nz.vision.speak.read_file(person.clip)?), rate: CLIP_RATE })
+}
+
+priv fn Kept.of(numbers: Vec<f32>, move clip: nz.vision.speak.natural.Sound) -> Kept {
+    let written: Vec<str> = [nz.model.display_f32(number) for number in numbers]
+    Kept { numbers: numbers.clone(), written: std.text.join(written, ","), clip: .Some(clip) }
+}
+
+/// Says `text` once, with how alike the person it sounds.
+priv fn Kept.heard(
+    k: Kept, mut speaker: nz.vision.speak.natural.Speaker, text: str, language: str, seed: str, cancel: std.sync.Atomic<bool>,
+) -> (nz.vision.speak.natural.Sound, f32) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let said = speaker.say(
+        text, language, [("reference_text", CLIP_TEXT), ("speaker_numbers", k.written.clone()), ("return_speaker", "speech"), ("seed", seed.clone())], k.clip, cancel,
+    )?
+    let alike = alike(k.numbers, numbers(said.text)?)
+    (said.sound, alike)
+}
+
+/// The same, and whether it no longer sounds like them.
+fn Kept.say(
+    k: Kept, mut speaker: nz.vision.speak.natural.Speaker, text: str, language: str, seed: str, cancel: std.sync.Atomic<bool>,
+) -> (nz.vision.speak.natural.Sound, bool) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let (sound, alike) = k.heard(mut speaker, text, language, seed, cancel)?
+    (sound, alike < LOST)
+}
+
+/// `nz.vision.speak.make_person`.
+fn make(
+    recording: nz.vision.speak.Recording, models: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> nz.vision.speak.Made needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+    let read = part(recording, recording.reads)
+    let speaker = nz.vision.speak.natural.Speaker.start(FAMILY, nz.vision.speak.MING.path(models), TASK, cancel)?
+    defer nz.vision.speak.natural.Speaker.close(move speaker)
+    let first = whose(mut speaker, part(recording, recording.agrees), cancel)?
+    let person = whose(mut speaker, read, cancel)?
+    if !(alike(first, person) >= recording.same) {
+        fail nz.engine.Error.new("OTHER_PERSON: The first sentence and the rest do not sound like the same person. One person has to read all of it, without other voices around.")
+    }
+    let best: Option<(f32, Kept)> = .None
+    for seed in 1..=CLIPS {
+        nz.vision.net.check_cancel(cancel)?
+        let said = speaker.say(CLIP_TEXT, "en", [("reference_text", recording.text.clone()), ("seed", "$seed")], read, cancel)?.sound
+        if said.samples.len().to_f32() >= SAID * said.rate.to_f32() {
+            if said.rate != CLIP_RATE { fail nz.engine.Error.new("The voice speaks at ${said.rate} samples a second") }
+            let kept = Kept.of(person, move said)
+            let (_, alike) = kept.heard(mut speaker, TRIED, "en", "7", cancel)?
+            let better = if best is .Some((most, _)) { alike > most } else { true }
+            if better { best = .Some((alike, kept)) }
+        }
+        progress(seed.to_f32() / CLIPS.to_f32())
+    }
+    if best is .Some((alike, kept)) {
+        if alike >= LEAST { if kept.clip is .Some(clip) { return .{ numbers: person, clip: clip.samples.clone() } } }
+    }
+    fail nz.engine.Error.new("NOT_ALIKE: The computer voice did not come out like you. Read the text again, close to the microphone and in a quiet room.")
+}
+
+/// A part of the recording as a sound to go on from.
+priv fn part(recording: nz.vision.speak.Recording, range: (u64, u64)) -> Option<nz.vision.speak.natural.Sound> {
+    .Some(.{ samples: recording.sound[range.0..range.1].to_vec(), rate: recording.rate })
+}
+
+/// The numbers of whoever is heard in `sound`.
+priv fn whose(mut speaker: nz.vision.speak.natural.Speaker, sound: Option<nz.vision.speak.natural.Sound>, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
+    // It answers the numbers only with something said.
+    numbers(speaker.say("Hi.", "en", [("return_speaker", "reference"), ("max_tokens", "2"), ("seed", "1")], sound, cancel)?.text)?
+}
+
+priv fn numbers(text: str) -> Vec<f32> fails { nz.engine.Error } {
+    let numbers: Vec<f32> = []
+    for one in std.text.split_views(text, ",") { if (try std.num.parse_f32(one)) is .Ok(number) { numbers.push(number) } }
+    if numbers.len() != 192 { fail nz.engine.Error.new("The voice was not heard") }
+    numbers
+}
+
+/// How alike two voices are, 1 at the most.
+priv fn alike(a: [f32], b: [f32]) -> f32 { product(a, b) / (product(a, a) * product(b, b)).sqrt() }
+
+priv fn product(a: [f32], b: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..std.num.min(a.len(), b.len()) { sum += a[i] * b[i] }
+    sum
+}

@@ -1,0 +1,13 @@
+namespace nz.vision.speak.follow
+
+/// Captions of "A desk stood" showed A to the end of the sentence and the other words not at all.
+test "a first word of one letter does not take the time of the others" {
+    provide { nz.vision.native.Maths } {
+        let reading = Reading.new(4)
+        reading.looks.append_copy([0.1, 0.3, 0.1, 0.0])
+        for word in [1u64, 1, 1, 2, 2, 2] { for i in 0..4u64 { reading.looks.push(if i == word { 0.9 } else { 0.03 }) } }
+        let sound: Vec<f32> = [(i.to_f32() * 0.2).sin() for i in 0..11_200u64]
+        let spans = spans(reading, 0.1, [1, 4, 5], sound, 16_000)
+        std.test.assert_msg(spans[0].end < 3_200 && spans[1].end > spans[1].start + 3_200 && spans[2].end > spans[2].start + 3_200, "$spans")
+    }
+}

@@ -1,0 +1,27 @@
+namespace nz.vision.speak.language
+
+/// Czech read by an English voice is gibberish, and English that is refused leaves the creator without a voice.
+test "only texts a voice does not speak are refused" {
+    let heart = nz.vision.speak.voice("en-heart") ?? nz.vision.speak.voices()[0].clone()
+    for (text, language) in [
+        ("Ahoj, dneska vám ukážu novou věc.", "Czech"),
+        ("Tohle místo jsme hledali celý týden. Nakonec nám ho ukázal pan domácí z The North Face.", "Czech"),
+        ("Tohle místo jsme hledali celý týden. Nakonec nám ho ukázal pan domácí.", "Czech"),
+        ("Dnes jsme nasli uplne nove misto kousek od centra a hned jsme tam vzali celou rodinu na obed.", "Czech"),
+        ("Dneska jdeme na oběd.", "Czech"),
+        ("Dneska testujeme nový ChatGPT a Claude Code v praxi, je to fakt pecka.", "Czech"),
+        ("Heute zeige ich euch einen Ort, den fast niemand kennt.", "German"),
+        (heart.sample_text(), "spoken"),
+        ("Subscribe now!", "spoken"),
+        ("Pro tip: use filters.", "spoken"),
+        ("Meet our co-founder.", "spoken"),
+        ("Homemade ginger ale recipe.", "spoken"),
+        ("Welcome to Prague, Dvořák's hometown.", "spoken"),
+        ("iPhone 17 Pro Max versus Samsung Galaxy S26 Ultra", "spoken"),
+    ] {
+        std.test.assert_eq(text, unspoken(text, "en") ?? "spoken", language)
+    }
+    for (text, language) in [("Subscribe now!", "spoken"), ("Dobrý den.", "spoken"), ("Сегодня мы идём на обед.", "Russian")] {
+        std.test.assert_eq(text, unspoken(text, "cs") ?? "spoken", language)
+    }
+}

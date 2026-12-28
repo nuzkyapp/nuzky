@@ -107,8 +107,8 @@ fn Voice.codes(v: Voice) -> str needs { nz.vision.native.Data } { std.text.from_
 /// What makes a voice of ZONOS3: 192 numbers of 32 bits.
 fn Voice.numbers(v: Voice) -> Vec<u8> needs { nz.vision.native.Data } { built_in("${v.id}.f32") }
 
-/// A file of assets/voices, which are built into the program; empty when there is none of this name.
-priv fn built_in(name: str) -> Vec<u8> needs { nz.vision.native.Data } {
+/// A file built into the program (`nz.vision.native.Data.file`); empty when there is none of this name.
+fn built_in(name: str) -> Vec<u8> needs { nz.vision.native.Data } {
     let out: Vec<u8> = []
     provide { std.mem.Arena } {
         if (try std.ffi.CStr.from_str(name)) is .Ok(called) {

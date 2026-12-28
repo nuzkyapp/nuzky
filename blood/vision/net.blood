@@ -267,6 +267,17 @@ fn Net.run_placed(n: Net, names: [str], places: [Place], wanted: [str], cancel: 
     ran(n.session, listed(names), [p.raw for p in places], listed(wanted), ASK_EVERY_NS, { => !cancel.load(.Relaxed) })?
 }
 
+/// The names of the model's outputs, in its order.
+fn Net.answers(n: Net) -> Vec<str> {
+    let (names, from_): (Vec<str>, u64) = ([], 0)
+    for i in 0..n.outputs.len() {
+        if n.outputs[i] != 0 { continue }
+        names.push(std.text.from_utf8_lossy(n.outputs.view_of()[from_..i]))
+        from_ = i + 1
+    }
+    names
+}
+
 priv struct Ran { code: i32, outputs: Vec<u64>, why: Vec<u8> }
 
 /// A run for a thread of its own.

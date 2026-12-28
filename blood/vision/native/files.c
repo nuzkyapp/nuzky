@@ -67,6 +67,27 @@ static const uint8_t en_owen_codes[] = {
 static const uint8_t en_owen_ogg[] = {
 #embed "../../../assets/voices/en-owen.ogg"
 };
+static const uint8_t espeak_phontab[] = {
+#embed "../vendor/share/espeak-ng-data/phontab"
+};
+static const uint8_t espeak_phonindex[] = {
+#embed "../vendor/share/espeak-ng-data/phonindex"
+};
+static const uint8_t espeak_phondata[] = {
+#embed "../vendor/share/espeak-ng-data/phondata"
+};
+static const uint8_t espeak_intonations[] = {
+#embed "../vendor/share/espeak-ng-data/intonations"
+};
+static const uint8_t espeak_en_dict[] = {
+#embed "../vendor/share/espeak-ng-data/en_dict"
+};
+static const uint8_t espeak_lang_en[] = {
+#embed "../vendor/share/espeak-ng-data/lang/gmw/en"
+};
+static const uint8_t espeak_lang_en_us[] = {
+#embed "../vendor/share/espeak-ng-data/lang/gmw/en-US"
+};
 
 static const uint8_t edgetam_memory_f32[] = {
 #embed "edgetam-memory.f32"
@@ -100,6 +121,13 @@ static const struct {
   {"en-nora.ogg", en_nora_ogg, sizeof en_nora_ogg},
   {"en-owen.codes", en_owen_codes, sizeof en_owen_codes},
   {"en-owen.ogg", en_owen_ogg, sizeof en_owen_ogg},
+  {"espeak-ng/phontab", espeak_phontab, sizeof espeak_phontab},
+  {"espeak-ng/phonindex", espeak_phonindex, sizeof espeak_phonindex},
+  {"espeak-ng/phondata", espeak_phondata, sizeof espeak_phondata},
+  {"espeak-ng/intonations", espeak_intonations, sizeof espeak_intonations},
+  {"espeak-ng/en_dict", espeak_en_dict, sizeof espeak_en_dict},
+  {"espeak-ng/lang/gmw/en", espeak_lang_en, sizeof espeak_lang_en},
+  {"espeak-ng/lang/gmw/en-US", espeak_lang_en_us, sizeof espeak_lang_en_us},
 };
 
 /// The length of the file called `name`, one of assets/voices or of this folder, which is copied to `out` when it fits; -1 for another name.
