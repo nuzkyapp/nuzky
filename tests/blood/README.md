@@ -52,12 +52,12 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | diagnostics | waits | ui-export: "diagnostics: Report a bug …"; `killed` | a report saved by the real app |
 | edit | yes | timeline "edit"; `first_run`, `sound_settings` | |
 | enhance | waits | inspector_looks "enhance"; ui-export: "enhance: the model is asked for first …"; `enhance` | the question before the download and Compare one frame in the real app |
-| export | waits | ui-export: "export: a file in the way …"; `exports`, `cannot_write`, `quit_while_exporting`, `like_the_preview` | an export started from the dialog |
-| export_formats | waits | ui-export: "export_formats …"; `see_through`, `other_formats` | the choices of the dialog |
-| export_part | waits | ui-export: "export_part …"; `other_formats` | the choices of the dialog |
-| export_retry | waits | ui-export: "export_retry …" | Retry after a folder that takes no files, in the real app |
-| export_srt | waits | ui-export: "export_srt …"; `captions` writes the .srt | captions alone, one file per language, from the dialog |
-| file_dialog | waits | ui-export; nz.shell shows the dialogs of the system | a dialog macOS leaves off the screen: Save to's Change… is where the flow finds it |
+| export | yes | export "export: a file in the way …"; `export_by_hand`, `exports`, `cannot_write`, `quit_while_exporting`, `like_the_preview` | |
+| export_formats | yes | export "export_formats …"; `formats_by_hand`, `hdr_by_hand`, `see_through`, `other_formats` | |
+| export_part | yes | export "export_part …"; `part_by_hand`, `other_formats` | |
+| export_retry | yes | export "export_retry …"; `retry_by_hand`, `retry_timelines`, `cut_by_hand`, `cover_by_hand` | |
+| export_srt | yes | export "export_srt …"; `captions_by_hand`, `captions`; `chapters_by_hand` for the chapters beside it | |
+| file_dialog | partly | `file_dialog`: the app's own native code in a window outside of every display | the same from Change… in the real app and its toast: an app that is tested has no window, so its dialogs answer by themselves |
 | first-reel | yes | `first_reel` | |
 | first-run | yes | home "first-run"; `first_run`, `top_bar` | |
 | flip | yes | inspector "Flip horizontally …"; timeline "flip"; `agent_at_work`, `like_the_preview` | |
@@ -84,7 +84,7 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | person-question | waits | ai "Other screens hand work to the AI …"; ui-export: "speech_model, person-question …"; `on_stage` | the question's dialog in the real app |
 | pip | yes | inspector_looks "pip"; preview "a picture dragged over the frame …"; `like_the_preview` | |
 | playhead | yes | timeline "playhead" | |
-| plugin_autorun | waits | plugins and inspector_looks "plugin_autorun"; ui-export: "plugin_autorun …"; `runs_after_import` | the export that waits for its plugins, in the real app |
+| plugin_autorun | yes | plugins and inspector_looks "plugin_autorun"; export "plugin_autorun …"; `plugins_before_export`, `runs_after_import` | |
 | plugin_full_access | yes | plugins and inspector_looks "plugin_full_access"; `full_access` | |
 | plugin_panel | yes | plugins and inspector_looks "plugin_panel" | |
 | plugins | yes | plugins and inspector_looks "plugins"; `plugins`, `stop_and_launch` | |
@@ -94,7 +94,7 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | preview_window | yes | preview "the preview goes in a window …"; `preview_window` | |
 | project-format | yes | home "project-format"; `newer_project`, `old_and_damaged` | |
 | proxy | yes | `preview_copies` | |
-| quality | waits | home "quality"; `top_bar` | that the export dialog opens at what the chip says |
+| quality | yes | home "quality"; `quality_chosen`, `top_bar` | |
 | read-aloud | yes | voiceover "read-aloud"; inspector "a clip read aloud …"; `read_aloud` | |
 | reels | yes | reels, all three; `make_reel` | |
 | reframe | yes | preview "Reframe is reached by keyboard …"; `reframe`; `model_questions` has an agent do it | |
@@ -106,7 +106,7 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | screens-shell | yes | home "screens-topbar-export and screens-shell"; panel "The rail goes with the keyboard …"; ai "The panel moves …" | |
 | screens-timeline | yes | timeline "screens-timeline" | |
 | screens-tools | yes | panel "Tools: …", both | |
-| screens-topbar-export | waits | home "screens-topbar-export and screens-shell"; ui-export: "screens-topbar-export …" | the dialog and the capsule of a running export in the real app |
+| screens-topbar-export | yes | home "screens-topbar-export and screens-shell"; export "screens-topbar-export …"; `export_by_hand` | |
 | settings | waits | ui-settings: "settings: panes by click …" | caches cleared under an open project |
 | setup_captions | waits | ui-settings: "setup: the captions model …" | a real download stopped, gone on with and kept over a restart |
 | share | yes | home "share", both; nz.shell "a phone with the code …"; `phone`, `phone_ai` | |
@@ -123,11 +123,11 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | templates | waits | panel "Templates: …"; ui-style: "templates: …"; `templates` | the page of templates in the real app |
 | terminal_command | waits | ui-settings: "terminal command …" | the real links in the folders of the terminal |
 | text-style | yes | inspector_looks "text-style"; `text_look` | |
-| thumbnail | waits | cover, both; ui-export: "thumbnail …"; `cover` | the cover exported from the dialog |
+| thumbnail | yes | cover, both; export "thumbnail …"; `cover_by_hand`, `cover` | |
 | timeline_move | yes | timeline "timeline_move" | |
 | timeline_move_main | yes | timeline "timeline_move_main" | |
 | timeline_select | yes | timeline "timeline_select" | |
-| timelines | waits | timeline "timelines"; ui-export: "timelines …"; `after_a_restart`, `exports` | several timelines exported from the dialog |
+| timelines | yes | timeline "timelines"; export "timelines …"; `timelines_by_hand`, `retry_timelines`, `after_a_restart`, `exports` | |
 | toolbar | yes | timeline "toolbar"; flows "toolbar" | |
 | tools | yes | panel "Tools: …", both | |
 | tour | waits | ai "The tour's demo …"; ui-export: "tour …"; `sample` | the card that leads through it in the real app |
