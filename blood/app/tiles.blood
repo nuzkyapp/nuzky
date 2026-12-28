@@ -85,7 +85,7 @@ priv fn Job.drop(move j: Job) {
 }
 
 /// What drawing tiles takes.
-pub bundle Painting = { nz.engine.render.Rendering, nz.mcp.fonts.Installed, nz.app.sample.Installing, nz.app.diagnostics.Logging }
+pub bundle Painting = { nz.engine.render.Rendering, nz.sys.Notices, nz.mcp.fonts.Installed, nz.app.sample.Installing, nz.app.diagnostics.Logging }
 
 pub fn Tiles.new(state: nz.app.State) -> Tiles { Tiles { state: state.share(), asks: std.sync.Shared.new_mutex(Option<std.sync.Sink<Job>>.None) } }
 
@@ -327,7 +327,7 @@ priv fn Worker.tile(mut w: Worker, a: Asked, request: TileRequest, waiting: u64,
             try captions_shot(heard[at].words, look, at_us, max_words, clip_ids)
         }
     }
-    let made = match shot { .Ok(shot) => try w.picture(shot, request.width, a.motion, a.cache), .Err(why) => .Err(why) }
+    let made: Result<TileFrame, nz.model.Error> = match shot { .Ok(shot) => try w.picture(shot, request.width, a.motion, a.cache), .Err(why) => .Err(why) }
     match made {
         .Ok(frame) => .Some(frame)
         .Err(why) => {
@@ -370,7 +370,7 @@ priv fn is_said(t_us: i64, ranges: Option<Vec<nz.model.edit.TimeRange>>) -> bool
     if ranges is .Some(all) { all.any({ r => r.start_us <= t_us && t_us < r.end_us }) } else { true }
 }
 
-priv fn no_energy(words: u64) -> Vec<nz.analysis.Energy> { [std.Default.default<nz.analysis.Energy>() for _ in 0..words] }
+priv fn no_energy(words: u64) -> Vec<nz.analysis.Energy> { [nz.analysis.Energy {} for _ in 0..words] }
 
 /// The tile's picture, drawn unless one of the same shot at this size is kept.
 priv fn Worker.picture(mut w: Worker, shot: Shot, width: u32, motion: bool, cache: str) -> TileFrame needs { nz.engine.render.Rendering } fails { nz.model.Error } {
@@ -402,7 +402,7 @@ priv fn Worker.open_renderer(mut w: Worker, cache: str) needs { nz.engine.render
 priv fn Worker.render(mut w: Worker, shot: Shot, size: (u32, u32), motion: bool, cache: str) -> TileFrame needs { nz.engine.render.Rendering } fails { nz.model.Error } {
     w.open_renderer(cache)?
     let (across, high) = size
-    let times = if motion { motion_times(shot.project, shot.from_us, shot.until_us) } else { [shot.at_us] }
+    let times: Vec<i64> = if motion { motion_times(shot.project, shot.from_us, shot.until_us) } else { [shot.at_us] }
     let count = times.len().to_u32()
     let row = across.to_u64() * 4
     let sprite = Vec.filled<u8>(row * count.to_u64() * high.to_u64(), 0)
@@ -422,12 +422,10 @@ priv fn Worker.render(mut w: Worker, shot: Shot, size: (u32, u32), motion: bool,
 priv fn Worker.keep(mut w: Worker, key: u64, frame: TileFrame) {
     w.bytes += frame.url.len()
     w.kept.push(KeptFrame { key, frame: frame.clone() })
-    let gone: u64 = 0
-    while w.bytes > KEPT_BYTES && gone < w.kept.len() {
-        w.bytes -= w.kept[gone].frame.url.len()
-        gone += 1
+    while w.bytes > KEPT_BYTES {
+        let .Some(old) = w.kept.try_remove(0) else { break }
+        w.bytes -= old.frame.url.len()
     }
-    if gone > 0 { let _ = w.kept.drain_front(gone) }
 }
 
 priv fn hash(parts: [str]) -> u64 {

@@ -405,17 +405,9 @@ priv fn discard(path: str) needs { std.sys.Fs } { nz.session.files.remove_file(p
 /// Projects opened from elsewhere stay in the list; the tour's own never joins it.
 pub fn Library.remember(l: Library, path: str) needs { Indexing } {
     let known = key(path)
-    if known.starts_with(key(nz.session.store.projects_dir())) || is_tour_project(path) { return }
+    if known.starts_with(key(nz.session.store.projects_dir())) || nz.app.sample.is_tour_project(path) { return }
     let added = try l.update(.Remember { path: known.clone() })
     if added is .Err(why) { std.Log.error("Cannot remember $known: ${why.full()}") }
-}
-
-/// Whether `path` is a tour's own project, `<id>.nuzky` in the tour folder; reels made of it sit beside it as
-/// `<id>-reel-<n>.nuzky` and are the person's.
-priv fn is_tour_project(path: str) -> bool {
-    let above = nz.engine.files.file_name(nz.engine.files.parent(path)) ?? ""
-    let id = nz.engine.files.file_stem(path) ?? "-"
-    above == "tour" && is_project(path) && std.bytes.of_str(id).all({ b => b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' })
 }
 
 pub fn Library.rename(_l: Library, path: str, name: str) needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {

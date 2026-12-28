@@ -214,7 +214,7 @@ priv fn checked(
 }
 
 /// What exporting takes.
-pub bundle Exporting = { nz.engine.export.Exporting, nz.app.vision.Downloading, Taught }
+pub bundle Exporting = { nz.engine.export.Exporting, nz.app.split.Splitting, Taught }
 
 /// Renders the export: clips with a background need the person found in every frame they show first, and the model that finds them
 /// (`mattes` runs after that, also when it stopped partway). A hardware encoder that fails partway does not end it, and the note
@@ -258,8 +258,7 @@ priv fn rendered(
     }
     nz.app.split.split_missing(project, cache, cancel, { at, phase => report(at, phase) })?
     let empty_handed = is_empty_handed(project, options, cache)
-    let sent = cancel.with({ c => try nz.engine.export.export_again(project, cache, out, options, c, { p => report(p.fraction, .Some(p.phase.label())) }) })
-    let done = match sent { .Ok(done) => done, .Err(e) => fail e.to_model() }
+    let done = sent(project, out, options, cache, cancel, { at, phase => report(at, phase) })?
     let notes: Vec<str> = []
     if done.note is .Some(note) { notes.push(note.clone()) }
     let without = Without {}
@@ -274,6 +273,18 @@ priv fn rendered(
         notes.push("The person in the 3D scene is drawn without what they hold: the subject model is not installed, or there was too little free memory for it.")
     }
     Exported { note: if notes.is_empty() { .None } else { .Some(std.text.join(notes, " ")) }, without, options: done.options.clone() }
+}
+
+priv fn sent(
+    project: nz.model.Project,
+    out: str,
+    options: nz.engine.export.ExportOptions,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> nz.engine.export.Exported needs { nz.engine.export.Exporting } fails { nz.model.Error } {
+    let done = cancel.with({ c => try nz.engine.export.export_again(project, cache, out, options.clone(), c, { p => report(p.fraction, .Some(p.phase.label())) }) })
+    match done { .Ok(done) => done, .Err(e) => fail e.to_model() }
 }
 
 priv fn Without.leave_out(mut w: Without, name: str, issues: [nz.engine.plugin_effects.EffectIssue]) {

@@ -1,4 +1,5 @@
-/// The video of what the AI changed.
+/// The recap of an edit: what it cut, from an agent's run or from the raw import, and the video that shows it with its sounds and
+/// end card.
 namespace nz.app.recap
 
 @derive(Eq) pub struct RecapInfo {
@@ -12,4 +13,149 @@ namespace nz.app.recap
     pub duration_us: i64
     /// Files a cut touches that have no transcript.
     pub untranscribed: Vec<str>
+}
+
+/// What working out a recap takes.
+pub bundle Counting = { nz.session.Editing, nz.app.awaited.Recaps }
+
+/// The recap of the run `run_id`, or of everything since the raw import, and the files its cuts touch that have no transcript.
+pub fn build(host: nz.session.host.Host, run_id: Option<str>) -> (nz.engine.recap.Recap, Vec<str>) needs { Counting } fails { nz.model.Error } {
+    let (before, after) = if run_id is .Some(id) { host.session.run_pair(id)? } else {
+        let project = host.session.state()?.project.clone()
+        (nz.app.awaited.Recaps.raw_import(project, host.session.kept_main_assets()?)?, project)
+    }
+    if after.duration_us() <= 0 { fail nz.model.Error.new("Add something to the timeline before exporting a recap.") }
+    nz.app.awaited.Recaps.recap(before, after, host.transcripts)?
+}
+
+/// One count of what a run changed. A run its agent goes on with or takes back is counted again under the same id, each time beside
+/// the others, so on a busy computer an older count can be done last.
+@derive(Eq) pub struct Count { priv run_id: str, priv number: u64 }
+
+/// Starts the newest count of the run `run_id`.
+pub fn Count.start(state: nz.app.State, run_id: str) -> Count {
+    let number = state.counts.with_mutex({ mut counts =>
+        let next = (counts.lookup_str(run_id) ?? 0) + 1
+        counts.insert(run_id.clone(), next)
+        next
+    })
+    Count { run_id: run_id.clone(), number }
+}
+
+/// Sends `event` unless a newer count of the run has started, which then says what holds.
+pub fn Count.tell(c: Count, state: nz.app.State, events: nz.app.Events, move event: nz.app.api.Event) needs { nz.app.Native } {
+    state.counts.with_mutex({ mut counts => if counts.lookup_str(c.run_id) == .Some(c.number) { events.emit(event.clone()) } })
+}
+
+/// The lines `changes` of the run `run_id` with what its cut removed, after the line about the length, and whether it cut
+/// something a recap can show. It reads the history and the transcripts, so it may take a moment. Fails when the run changed
+/// nothing or is not kept.
+pub fn run_changes(host: nz.session.host.Host, run_id: str, move changes: Vec<nz.session.summary.RunChange>) -> (Vec<nz.session.summary.RunChange>, bool)
+    needs { Counting } fails { nz.model.Error } {
+    let (before, after) = host.session.run_pair(run_id)?
+    // Of several timelines each line starts with its timeline's name.
+    let (timeline_id, named): (Option<str>, str) = if after.has_timelines() {
+        let (id, name) = after.open_timeline()
+        (.Some(id), "$name: ")
+    } else { (.None, "") }
+    let (recap, _) = nz.app.awaited.Recaps.recap(before, after, host.transcripts)?
+    if nz.app.awaited.Recaps.line(recap.totals()) is .Some(said) {
+        let place = after_line(changes, named, ["Cut out "])
+        if place is .None { place = after_line(changes, named, ["Shortened the video ", "Lengthened the video "]) }
+        changes.insert(place ?? 0, nz.session.summary.RunChange { text: "$named$said", clip_ids: [], at_us: .None, timeline_id }) ?? ()
+    }
+    (changes, !recap.cuts.is_empty())
+}
+
+/// The place after the first line that starts with one of `prefixes`, once its timeline's name is off.
+priv fn after_line(changes: Vec<nz.session.summary.RunChange>, named: str, prefixes: [str]) -> Option<u64> {
+    for i in 0..changes.len() {
+        let text: Option<str> = try changes[i].text.strip_prefix(named)
+        let .Some(text) = text else { continue }
+        for prefix in prefixes { if text.starts_with(prefix) { return .Some(i + 1) } }
+    }
+    .None
+}
+
+/// What the recap of the run `run_id`, or of everything since the raw import, shows.
+pub fn info(host: nz.session.host.Host, run_id: Option<str>) -> RecapInfo needs { Counting } fails { nz.model.Error } {
+    let (recap, missing) = build(host, run_id)?
+    let untranscribed: Vec<str> = []
+    for id in missing {
+        let .Some(asset) = recap.before.asset(id) else { continue }
+        untranscribed.push(if nz.session.files.file_name(asset.path) is .Some(name) { name.to_owned() } else { asset.name.clone() })
+    }
+    let totals = recap.totals()
+    RecapInfo {
+        before: nz.engine.recap.duration_text(totals.before_us),
+        after: nz.engine.recap.duration_text(totals.after_us),
+        removed: nz.app.awaited.Recaps.line(totals),
+        cuts: recap.cuts.len(),
+        duration_us: nz.engine.recap.duration_us(recap, true),
+        untranscribed,
+    }
+}
+
+priv const ALONE: str = "FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there, not the captions, chapters or credits beside it. Save it in your Videos folder instead."
+
+/// Checks that the recap written to `out` replaces none of the files of the projects it is made of nor of the project as it is
+/// `now`: a recap of an older run must not replace a file imported since, either. Also that the credits it needs can go beside it,
+/// before it is rendered.
+pub fn check_sources(recap: nz.engine.recap.Recap, now: nz.model.Project, out: str) needs { nz.sys.Machine, std.sys.Fs, nz.agent.Kept } fails { nz.model.Error } {
+    for project in [recap.before.clone(), recap.after.clone(), now.clone()] {
+        nz.engine.export.check_source_path(project, out) catch { why => fail why.clone().to_model() }
+    }
+    if nz.engine.credits.credits(recap.after) is .Some(_) && nz.agent.one_file_only(out) { fail nz.model.Error.new(ALONE) }
+}
+
+/// What writing a recap takes.
+pub bundle Rendering = { nz.app.split.Splitting, nz.mcp.sounds.Library, nz.engine.export.Exporting }
+
+/// Writes the recap to `out` with its three sounds, once the person behind its clip backgrounds is found; `prepared` runs after
+/// finding them, also when that stopped partway, so the preview can use what was found. Answers what the recap says it was drawn
+/// without.
+pub fn render(
+    move recap: nz.engine.recap.Recap,
+    cache: str,
+    out: str,
+    options: nz.engine.recap.RecapOptions,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    prepared: () -> (),
+) -> Option<str> needs { Rendering } fails { nz.model.Error } {
+    nz.app.jobs.check_cancelled(cancel)?
+    recap.swish = .Some(built_in("nuzky:swish-tiny", cache, cancel)?)
+    recap.whoosh = .Some(built_in("nuzky:swish-short", cache, cancel)?)
+    recap.land = .Some(built_in("nuzky:soft-hit", cache, cancel)?)
+    if !nz.engine.matte.prepared(cache, recap.after) {
+        let done = try nz.app.vision.prepare_mattes(recap.after, cache, cancel, { at, phase => report(at, phase) })
+        prepared()
+        done?
+    }
+    nz.app.split.split_missing(recap.after, cache, cancel, { at, phase => report(at, phase) })?
+    let drawn = cancel.with({ c =>
+        nz.engine.hold.again_after_hold(c, { => try nz.engine.recap.render(recap, cache, out, options, c, { p => report(p, .Some("Rendering recap")) }) })
+    })
+    let drawn_without = match drawn { .Ok(names) => names.clone(), .Err(why) => fail why.clone().to_model() }
+    // The recording shows its main track alone, and the finished cut only its start.
+    let start: Vec<nz.model.Track> = []
+    for track in recap.after.tracks {
+        if track.hidden { continue }
+        let kept = track.clone()
+        kept.clips.retain({ clip => clip.start_us < nz.engine.recap.SAMPLE_MAX_US })
+        start.push(kept)
+    }
+    let recorded = recap.before.tracks.filter({ track => track.id == nz.model.edit.MAIN_TRACK })
+    nz.engine.plugin_effects.left_out(both(recap.after, recap.after.tracks, recap.before.tracks), both(recap.after, start, recorded), drawn_without)
+}
+
+/// A built-in sound as a file.
+priv fn built_in(id: str, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> nz.model.Asset needs { nz.mcp.sounds.Library, nz.ff.Ff } fails { nz.model.Error } {
+    nz.mcp.sounds.asset(id, cache, { => cancel.with({ c => c.load(.Relaxed) }) }, { _ => () })?
+}
+
+priv fn both(project: nz.model.Project, after: Vec<nz.model.Track>, before: Vec<nz.model.Track>) -> nz.model.Project {
+    let tracks = after.clone()
+    for track in before { tracks.push(track.clone()) }
+    nz.model.Project { tracks, ..project.clone() }
 }

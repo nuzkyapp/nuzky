@@ -1,4 +1,5 @@
-/// The models that see and what they made of the clips.
+/// The face and person models and the work that reads them: getting them, finding the person behind clip backgrounds before an
+/// export, Reframe, following what the user boxed and the face check.
 namespace nz.app.vision
 
 /// The models exporting the open project downloads before it renders: the person model of its clip backgrounds, the face
@@ -84,4 +85,413 @@ namespace nz.app.vision
     pub waiting: Vec<str>
     /// What came of the clips asked for that are stabilized and measured, by clip.
     pub clips: Map<str, nz.engine.stabilize.Stabilized>
+}
+
+/// What getting models takes.
+pub bundle Downloading = { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.vision.Host }
+
+priv fn model(why: nz.engine.Error) -> nz.model.Error { why.clone().to_model() }
+
+/// The models of a set: "background" for a clip's background, "person" for a person in a 3D scene, "eyes" for eye contact, "face"
+/// for Reframe, following a face and the face check, "frames" for that and judging frames, "mask" for cutting out a cover's
+/// person, "object" for cutting an object out of a clip, "separation" for splitting sound, "enhance" for enhancing clips,
+/// otherwise every model, which covers need.
+pub fn set(name: Option<str>) -> Vec<nz.vision.models.Model> {
+    match name ?? "" {
+        "background" => nz.vision.models.background()
+        "person" => nz.vision.models.person()
+        "eyes" => nz.vision.models.eyes()
+        "face" => nz.vision.models.reframe()
+        "frames" => nz.vision.models.frames()
+        "mask" => nz.vision.models.mask()
+        "object" => nz.vision.models.object()
+        "separation" => nz.vision.models.separation()
+        "enhance" => nz.vision.models.enhance()
+        _ => nz.vision.models.all()
+    }
+}
+
+/// What a download of a set is called, and the phase it reports.
+pub fn set_label(name: Option<str>) -> (str, str) {
+    match name ?? "" {
+        "background" => ("Person model", "Downloading the person model")
+        "person" => ("Person models", "Downloading the person models")
+        "eyes" | "frames" => ("Face models", "Downloading the face models")
+        "face" => ("Face model", "Downloading the face model")
+        "object" => ("Object model", "Downloading the object model")
+        "separation" => ("Voice separation model", "Downloading the voice separation model")
+        "enhance" => ("Enhancing model", "Downloading the enhancing model")
+        _ => ("Cover models", "Downloading cover models")
+    }
+}
+
+/// The size of a download in MB, rounded up.
+fn megabytes(models: Vec<nz.vision.models.Model>) -> u64 {
+    let bytes: u64 = 0
+    for m in models { bytes += m.size }
+    (bytes + 999_999) / 1_000_000
+}
+
+/// The face and subject models covers need, or the person model of a clip's background: whether they can run, are installed and
+/// what is left to get.
+pub fn vision_models(name: Option<str>) -> VisionModels needs { nz.vision.Host } {
+    let missing = nz.vision.models.missing(set(name), nz.analysis.models_dir())
+    let able = try nz.vision.runtime.require()
+    VisionModels { size_mb: megabytes(missing), downloaded: missing.is_empty(), unavailable: if able is .Err(why) { .Some(why.full()) } else { .None } }
+}
+
+/// Downloads the missing models of the set, each checked against its pinned SHA-256; `repair` also downloads again the installed
+/// ones whose contents are damaged.
+pub fn download(name: Option<str>, repair: bool, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+    needs { Downloading } fails { nz.model.Error } {
+    let (label, phase) = set_label(name)
+    get(set(name), repair, phase, std.text.ascii_lower_str(label), cancel, { at, what => report(at, what) })?
+}
+
+/// Downloads `models`, reporting `phase`; a failure names them `what`.
+fn get(
+    models: Vec<nz.vision.models.Model>,
+    repair: bool,
+    phase: str,
+    what: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) needs { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.engine.Kept } fails { nz.model.Error } {
+    let got = cancel.with({ c => try nz.mcp.vision_models.download_models(models, repair, phase, c, { value, phase => report(value, .Some(phase.clone())) }) })
+    if got is .Err(why) { fail nz.mcp.transcript.download_failed(why.clone(), what) }
+}
+
+/// The sets of models a project's work may need.
+@derive(Copy, Eq) priv enum Needed { Background, Mask, Object, Eyes, Enhance, Separation }
+
+priv fn Needed.models(n: Needed) -> Vec<nz.vision.models.Model> {
+    match n {
+        .Background => nz.vision.models.background()
+        .Mask => nz.vision.models.mask()
+        .Object => nz.vision.models.object()
+        .Eyes => nz.vision.models.eyes()
+        .Enhance => nz.vision.models.enhance()
+        .Separation => nz.vision.models.separation()
+    }
+}
+
+priv fn Needed.what(n: Needed) -> str {
+    match n {
+        .Background => "person model"
+        .Mask => "subject model"
+        .Object => "object model"
+        .Eyes => "face models"
+        .Enhance => "enhancing model"
+        .Separation => "voice separation model"
+    }
+}
+
+priv fn Needed.is_missing(n: Needed) -> bool needs { std.sys.Fs, nz.sys.Vars } { !nz.vision.models.missing(n.models(), nz.analysis.models_dir()).is_empty() }
+
+/// The sets of models that finding the person behind the project's clip backgrounds, measuring the eyes of its clips with eye
+/// contact and enhancing clips still need: each set whose work is not done and that is not installed.
+priv fn models_to_get(project: nz.model.Project, cache: str) -> Vec<Needed> needs { nz.engine.matte.Looking, nz.sys.Vars } {
+    let all: Vec<Needed> = []
+    if !nz.engine.matte.missing(cache, project).is_empty() { all.push(.Background) }
+    if nz.engine.matte.held_unseen(cache, project) { all.push(.Mask) }
+    if !nz.engine.object.missing(cache, project).is_empty() { all.push(.Object) }
+    if !nz.engine.eyes.missing(cache, project).is_empty() { all.push(.Eyes) }
+    if !nz.engine.enhance.missing(cache, project).is_empty() { all.push(.Enhance) }
+    let left: Vec<Needed> = []
+    for n in all { if n.is_missing() { left.push(n) } }
+    left
+}
+
+/// Finds the person behind whom the project's clip backgrounds go and measures the eyes of its clips with eye contact and the
+/// camera's motion of its stabilized ones and copies its enhanced ones, downloading the models first when they need them, so an
+/// export or a cover has them as the preview shows them. A person in a 3D scene does without what they hold when the subject model
+/// cannot be had.
+pub fn prepare_mattes(project: nz.model.Project, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+    needs { Downloading } fails { nz.model.Error } {
+    if nz.engine.matte.prepared(cache, project) && !nz.engine.matte.held_unseen(cache, project) { return }
+    let sets = models_to_get(project, cache)
+    // Models that could not run are not worth downloading.
+    if !sets.is_empty() && (try nz.vision.runtime.require()) is .Err(why) {
+        sets.retain({ n => n != .Mask })
+        if !sets.is_empty() { fail model(why) }
+    }
+    for n in sets {
+        match try get(n.models(), false, "Downloading the ${n.what()}", n.what(), cancel, { at, phase => report(at, phase) }) {
+            .Ok(_) => {}
+            .Err(why) => {
+                if n != .Mask || cancel.with({ c => c.load(.Relaxed) }) { fail why.clone() }
+                std.Log.warn("Going on without the subject model: ${why.full()}")
+            }
+        }
+    }
+    nz.engine.matte.look_again()
+    // The copies take far longer than the rest, so they are a phase of their own.
+    let rest = nz.engine.enhance.off(project)
+    let person = !nz.engine.matte.missing(cache, project).is_empty() || !nz.engine.eyes.missing(cache, project).is_empty()
+    let phase = if !nz.engine.object.missing(cache, project).is_empty() { "Following the object" } else if person { "Finding the person" } else {
+        "Measuring the camera's motion"
+    }
+    prepare(rest, cache, cancel, { p => report(p, .Some(phase.clone())) })?
+    prepare(project, cache, cancel, { p => report(p, .Some("Enhancing")) })?
+}
+
+priv fn prepare(project: nz.model.Project, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32) -> ())
+    needs { nz.vision.Host } fails { nz.model.Error } {
+    let done = cancel.with({ c => try nz.vision.matte.prepare(project, cache, nz.analysis.models_dir(), c, { p => report(p) }) })
+    if done is .Err(why) { fail model(why) }
+}
+
+/// The clips `clip_ids` of the project, as the numbers of their track and place in it.
+priv fn asked(project: nz.model.Project, clip_ids: Vec<str>) -> Vec<(u64, u64)> {
+    let all: Vec<(u64, u64)> = []
+    for t in 0..project.tracks.len() { for c in 0..project.tracks[t].clips.len() { if clip_ids.contains(project.tracks[t].clips[c].id) { all.push((t, c)) } } }
+    all
+}
+
+pub fn enhancing(project: nz.model.Project, cache: str, clip_ids: Vec<str>) -> Enhancing needs { std.sys.Fs, nz.ff.Ff } {
+    let clips = Map.new<str, EnhancedClip>()
+    for (t, c) in asked(project, clip_ids) {
+        let clip = project.tracks[t].clips[c]
+        let .Some(asset) = project.clip_asset(clip) else { continue }
+        let (to_width, to_height) = nz.engine.enhance.enlarged((asset.width, asset.height))
+        let left = nz.engine.enhance.missing(cache, nz.engine.enhance.only(project, [clip.id.clone()]))
+        let gain = nz.engine.enhance.gain(cache, project, clip.id)
+        clips.insert(clip.id.clone(), EnhancedClip {
+            width: asset.width,
+            height: asset.height,
+            to_width,
+            to_height,
+            seconds: nz.vision.enhance.seconds(cache, left),
+            gain,
+            helps: if gain is .Some(g) { .Some(g >= nz.engine.enhance.HELPS) } else { .None },
+            unfit: nz.engine.enhance.unfit_file(asset),
+        })
+    }
+    Enhancing { waiting: nz.engine.enhance.missing(cache, project).map({ w => w.asset.path.clone() }), clips }
+}
+
+/// `stopped` are the files whose following the user stopped or that failed.
+pub fn following(project: nz.model.Project, cache: str, clip_ids: Vec<str>, stopped: Set<str>) -> Following needs { nz.engine.matte.Looking } {
+    let clips = Map.new<str, FollowedClip>()
+    for (t, c) in asked(project, clip_ids) {
+        let clip = project.tracks[t].clips[c]
+        if nz.engine.object.report(cache, project, clip) is .Some(found) {
+            clips.insert(clip.id.clone(), FollowedClip { unsure: found.unsure.clone(), gone: found.gone.clone() })
+        }
+    }
+    let waiting = nz.engine.object.missing(cache, project).map({ w => w.0.path.clone() })
+    Following { stopped: waiting.filter({ path => stopped.contains(path) }), waiting, clips }
+}
+
+/// What `mark`, or what the clip has at `t_us` of the timeline without one, selects in the picture there: the look and the
+/// outline's alpha over the whole upright picture.
+pub fn look_at_object(
+    project: nz.model.Project,
+    cache: str,
+    clip_id: str,
+    t_us: i64,
+    mark: Option<nz.model.CutoutMark>,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> (ObjectLook, Vec<u8>) needs { nz.vision.Host } fails { nz.model.Error } {
+    let (clip, asset) = nz.vision.object.clip_of(project, clip_id) catch { why => fail model(why) }
+    if !clip.contains(t_us) { fail nz.model.Error.new("INVALID_RANGE: move the playhead over the clip") }
+    let at_us = nz.engine.object.shown_at(clip, asset, t_us)
+    let marks: Vec<nz.model.CutoutMark> = if nz.engine.object.marks_of(clip) is .Some(own) { own.to_vec() } else { [] }
+    let given = mark.clone()
+    if given is .None {
+        // Two playheads on one frame of the file mean one mark.
+        let near = nz.engine.object.near_us(asset)
+        for own in marks { if given is .None && std.num.max(own.at_us - at_us, at_us - own.at_us) <= near { given = .Some(own.clone()) } }
+    }
+    let .Some(drawn) = given else {
+        let there = nz.vision.object.followed(asset, marks, at_us, cache) catch { why => fail model(why) }
+        if there is .Some(found) {
+            let add: Vec<nz.model.XY> = []
+            for p in nz.vision.object.points_of(found) { add.push(nz.model.XY { x: p.x, y: p.y }) }
+            let look = ObjectLook { mark: nz.model.CutoutMark { at_us, add, remove: [] }, width: found.width, height: found.height, sure: true }
+            return (look, found.alpha.clone())
+        }
+        // The first stroke finds the frame read and the model loaded.
+        let models = nz.analysis.models_dir()
+        if nz.vision.models.missing(nz.vision.models.object(), models).is_empty() {
+            if cancel.with({ c => try nz.vision.object.warm(asset, at_us, models, c) }) is .Err(why) { fail model(why) }
+        }
+        return (nothing(nz.model.CutoutMark { at_us, add: [], remove: [] }), [])
+    }
+    if drawn.add.is_empty() { return (nothing(drawn), []) }
+    match cancel.with({ c => try nz.vision.object.look(asset, drawn, nz.analysis.models_dir(), c) }) {
+        .Ok(found) => (ObjectLook { mark: drawn, width: found.width, height: found.height, sure: found.sure }, found.alpha.clone())
+        .Err(why) => fail model(why)
+    }
+}
+
+priv fn nothing(mark: nz.model.CutoutMark) -> ObjectLook { ObjectLook { mark: mark.clone(), width: 0, height: 0, sure: true } }
+
+/// The picture the clip shows at `at_us` of the timeline, before and after, as straight RGBA one after the other.
+pub fn look_at_enhanced(project: nz.model.Project, cache: str, clip_id: str, at_us: i64, cancel: std.sync.Shared<std.sync.Atomic<bool>>)
+    -> (EnhanceLook, Vec<u8>) needs { nz.vision.Host } fails { nz.model.Error } {
+    let made = cancel.with({ c => try nz.mcp.enhance.look(project, cache, clip_id, at_us, c) })
+    match move made {
+        .Ok(compared) => {
+            let nz.vision.enhance.Compared { before, after, size, gain } = move compared
+            before.append_move(move after)
+            (EnhanceLook { width: size.0, height: size.1, gain, helps: gain >= nz.engine.enhance.HELPS }, before)
+        }
+        .Err(why) => fail move why
+    }
+}
+
+pub fn stabilizing(project: nz.model.Project, cache: str, clip_ids: Vec<str>) -> Stabilizing needs { std.sys.Fs } {
+    let cameras = nz.engine.stabilize.Cameras.new(cache)
+    let clips = Map.new<str, nz.engine.stabilize.Stabilized>()
+    for (t, c) in asked(project, clip_ids) {
+        let clip = project.tracks[t].clips[c]
+        if cameras.result(project, clip) is .Some(found) { clips.insert(clip.id.clone(), found) }
+    }
+    Stabilizing { waiting: nz.engine.stabilize.missing(cache, project).map({ w => w.asset.path.clone() }), clips }
+}
+
+/// What exporting takes beyond looking: whether this app can split sound at all.
+pub bundle Exporting = { nz.vision.Host, nz.engine.stems.Separator }
+
+/// What an export of `project` would download first, for the export dialog to say so.
+pub fn export_models(project: nz.model.Project, cache: str) -> ExportModels needs { Exporting } {
+    let sets = models_to_get(project, cache)
+    if (try nz.engine.stems.available()) is .Ok(_) && !nz.engine.stems.missing(cache, project).is_empty() && Needed.Separation.is_missing() { sets.push(.Separation) }
+    let none = ExportModels { background: false, eyes: false, separation: false, enhance: false, object: false, size_mb: 0 }
+    if sets.is_empty() || (try nz.vision.runtime.require()) is .Err(_) { return none }
+    let missing: Vec<nz.vision.models.Model> = []
+    for n in sets { missing.append_move(nz.vision.models.missing(n.models(), nz.analysis.models_dir())) }
+    ExportModels {
+        background: sets.contains(.Background) || sets.contains(.Mask),
+        eyes: sets.contains(.Eyes),
+        separation: sets.contains(.Separation),
+        enhance: sets.contains(.Enhance),
+        object: sets.contains(.Object),
+        size_mb: megabytes(missing),
+    }
+}
+
+/// Gets the face model Reframe, following a face and the face check read, as one job does.
+pub fn download_face_model(cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ()) needs { Downloading } fails { nz.model.Error } {
+    download(.Some("face"), false, cancel, { at, phase => report(at, phase) })?
+}
+
+/// How often an edit made meanwhile may make a finished job look at the project again before it gives up.
+priv const TRIES: u64 = 5
+
+/// What of the project a finished job was worked out from.
+priv enum Basis {
+    /// What Reframe reads: the canvas, the clips it places with their files, and the Stack copies it removes.
+    Clips(Option<Vec<str>>)
+    /// The canvas, the clip and its file.
+    Clip(str)
+}
+
+/// Whether it is in `now` as it was in `then`.
+priv fn Basis.holds(b: Basis, then: nz.model.Project, now: nz.model.Project) -> bool {
+    if then.canvas != now.canvas { return false }
+    match b {
+        .Clips(ids) => {
+            let before: Option<Vec<(u64, u64)>> = try nz.model.layout.targets(then, ids)
+            let after: Option<Vec<(u64, u64)>> = try nz.model.layout.targets(now, ids)
+            let (.Some(before), .Some(after)) = (before, after) else { return false }
+            if before.len() != after.len() { return false }
+            let placed: Vec<str> = []
+            for i in 0..before.len() {
+                let old = then.tracks[before[i].0].clips[before[i].1]
+                let new = now.tracks[after[i].0].clips[after[i].1]
+                if old != new || !same_file(then, old, now, new) { return false }
+                placed.push(old.id.clone())
+            }
+            nz.model.layout.stack_copies(then, placed) == nz.model.layout.stack_copies(now, placed)
+        }
+        .Clip(id) => {
+            let before = try nz.vision.object.clip_of(then, id)
+            let after = try nz.vision.object.clip_of(now, id)
+            match (before, after) {
+                (.Ok(old), .Ok(new)) => old.0 == new.0 && old.1 == new.1
+                (.Err(_), .Err(_)) => true
+                _ => false
+            }
+        }
+    }
+}
+
+priv fn same_file(then: nz.model.Project, old: nz.model.Clip, now: nz.model.Project, new: nz.model.Clip) -> bool {
+    if then.clip_asset(old) is .Some(a) && now.clip_asset(new) is .Some(b) { a == b } else { then.clip_asset(old).is_none() && now.clip_asset(new).is_none() }
+}
+
+/// Applies `commands` worked out from `state` as one undo step. After an edit made meanwhile they still go in while what they were
+/// worked out from is as it was, and are refused with `changed` otherwise. Answers the step to undo, or none when the clips were
+/// already placed so.
+priv fn place(open: nz.app.jobs.Open, state: nz.session.SessionState, commands: Vec<nz.model.edit.EditCmd>, basis: Basis, switched: str, changed: str)
+    -> Option<nz.session.Stamp> needs { nz.app.jobs.Placing } fails { nz.model.Error } {
+    let now = state.clone()
+    for _ in 0..TRIES {
+        match try open.edit(switched, commands.clone(), now.unchanged()) {
+            .Ok(edited) => return if edited.stamp.revision == now.stamp.revision { .None } else { .Some(edited.stamp.clone()) }
+            .Err(why) => if !why.message.starts_with("STALE_REVISION") { fail why.clone() }
+        }
+        now = open.state(switched)?
+        if !basis.holds(state.project, now.project) { break }
+    }
+    fail nz.model.Error.new(changed)
+}
+
+/// Work on the pictures of the open project that ends in an edit.
+pub bundle Framing = { nz.vision.Host, nz.app.jobs.Placing }
+
+priv fn cache_of(open: nz.app.jobs.Open, switched: str) -> str fails { nz.model.Error } { open.now.with_mutex({ mut p => p.still(open, switched)?.cache_dir.clone() }) }
+
+/// Places the clips `clip_ids`, or every clip, to keep the speaker's face in a canvas of this `size`, as one undo step on the
+/// project of `state`. The face model is there already (`download_face_model`). Answers what it did and the step to undo, or none
+/// when the clips were already placed so.
+pub fn reframe(
+    open: nz.app.jobs.Open,
+    state: nz.session.SessionState,
+    size: (u32, u32),
+    clip_ids: Option<Vec<str>>,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> (nz.vision.reframe.Reframe, Option<nz.session.Stamp>) needs { Framing } fails { nz.model.Error } {
+    let switched = "Another project was opened, so the reframe result was not applied."
+    let cache = cache_of(open, switched)?
+    let made = cancel.with({ c =>
+        try nz.vision.reframe.reframe(state.project, nz.analysis.models_dir(), size, clip_ids, cache, c, { p => report(p, .Some("Following the face")) })
+    })
+    let found = match move made { .Ok(found) => found, .Err(why) => fail model(why) }
+    nz.app.jobs.check_cancelled(cancel)?
+    let step = place(open, state, found.commands, .Clips(clip_ids.clone()), switched, "The clips changed while following the face. Reframe again.")?
+    (found, step)
+}
+
+/// Follows what the user boxed in a video clip's picture at `at_us` (`at` in fractions of the upright picture) and places the clip
+/// to keep it in the frame, as one undo step on the project of `state`.
+pub fn follow(
+    open: nz.app.jobs.Open,
+    state: nz.session.SessionState,
+    clip_id: str,
+    at_us: i64,
+    at: nz.vision.frame.Box,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> (nz.vision.follow.Followed, Option<nz.session.Stamp>) needs { Framing } fails { nz.model.Error } {
+    let switched = "Another project was opened, so the clip was not moved."
+    let cache = cache_of(open, switched)?
+    let made = cancel.with({ c => try nz.vision.follow.follow(state.project, clip_id, at_us, at, cache, c, { p => report(p, .Some("Following")) }) })
+    let found = match move made { .Ok(found) => found, .Err(why) => fail model(why) }
+    nz.app.jobs.check_cancelled(cancel)?
+    let step = place(open, state, found.commands, .Clip(clip_id.clone()), switched, "The clip changed while following. Follow it again.")?
+    (found, step)
+}
+
+/// The faces covered by something drawn over them in `project`, as the face check reports them. The face model is there already
+/// (`download_face_model`).
+pub fn face_check(project: nz.model.Project, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ()) -> Vec<nz.vision.covered.Covered>
+    needs { nz.vision.Host } fails { nz.model.Error } {
+    let made = cancel.with({ c => try nz.vision.covered.covered_faces(project, nz.analysis.models_dir(), c, { p => report(p, .Some("Looking for faces")) }) })
+    let covered = match move made { .Ok(covered) => covered, .Err(why) => fail model(why) }
+    nz.app.jobs.check_cancelled(cancel)?
+    covered
 }

@@ -1,0 +1,31 @@
+namespace nz.app.sample
+
+test "a new tour removes the earlier tours projects but the open one" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let store = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let asset = install(dir, store)?
+        assert nz.mcp.sample.is_sample(asset) && store.get(asset)? is .Some(_) && asset.credit is .Some(_)
+        std.test.assert_eq("installed once", install(dir, store)?.path, asset.path)
+        let tours = "$dir/tour"
+        let project = nz.session.store.project_from_media(PROJECT, [asset])?
+        let earlier = tour_project(tours)
+        nz.session.store.create(earlier, project)?
+        let history = nz.session.store.sidecar(earlier, nz.session.HISTORY_SUFFIX)
+        std.sys.write_text(history, "{}")?
+        let reel = "$tours/${nz.model.edit.Ids.new_id()}-reel-1.nuzky"
+        nz.session.store.create(reel, project)?
+        let open = tour_project(tours)
+        for gone in [earlier.clone(), history, nz.session.store.sidecar(earlier, ".lock")] { assert !nz.session.files.exists(gone) }
+        assert nz.session.files.exists(reel) && !is_tour_project(reel) && is_tour_project(open)
+        nz.session.store.create(open, project)?
+        let session = nz.session.ProjectSession.open(open, .Write, .None)?
+        defer nz.session.ProjectSession.release(move session)
+        let next = tour_project(tours)
+        assert nz.session.files.exists(open) && next != open
+    } }
+}

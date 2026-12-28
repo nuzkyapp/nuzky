@@ -1,0 +1,66 @@
+namespace nz.app.voiceover
+
+/// What the thread of the test's meter gets.
+priv struct Heard {
+    sound: std.sync.Shared<std.sync.Mutex<Vec<f32>>>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    told: std.sync.Shared<std.sync.Atomic<u64>>
+}
+
+priv fn Heard.release(move h: Heard) {
+    let Heard { sound, stop, told } = move h
+    std.sync.Shared.release_mutex(move sound)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_atomic(move told)
+}
+
+priv fn listens(move h: Heard) needs { std.sys.Fs, std.sys.Clock } {
+    let into = Into.new()
+    meter(48_000, into, h.stop, .Some(std.time.millis(60)), { mut new =>
+        let got = h.sound.with_mutex({ mut waiting => std.mem.replace(mut waiting, []) })
+        new.append_copy(got)
+        got.len()
+    }, { _ => () }, { => { let _ = h.told.with({ t => t.fetch_add(1, .AcqRel) }) } })
+    Into.release(move into)
+    Heard.release(move h)
+}
+
+test "a microphone that stops giving sound is lost once and only after it gave some" {
+    provide { nz.app.Bench } {
+        let sound = std.sync.Shared.new_mutex(Vec.new<f32>())
+        defer std.sync.Shared.release_mutex(move sound)
+        let stop = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move stop)
+        let told = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move told)
+        let started = std.sys.Thread.spawn(Heard { sound: sound.share(), stop: stop.share(), told: told.share() }, .{}, { move h => listens(move h) })
+        let metering = match move started { .Ok(thread) => move thread, .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            Heard.release(move arg)
+            fail failed("no thread")
+        } }
+        std.sys.Clock.sleep(std.time.millis(150))
+        // A Bluetooth microphone still starting is not lost.
+        std.test.assert_eq("while starting", told.with({ t => t.load(.Acquire) }), 0)
+        sound.with_mutex({ mut waiting => waiting.push(0.1) })
+        std.sys.Clock.sleep(std.time.millis(300))
+        stop.with({ s => s.store(true, .Release) })
+        std.sys.Thread.join(move metering)
+        std.test.assert_eq("lost", told.with({ t => t.load(.Acquire) }), 1)
+    }
+}
+
+test "a finished take is a wav that ffmpeg reads at its length" {
+    provide { nz.app.Bench } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let take = Take.at("$dir/take.wav", 0, 44_100, "", "")?
+        let tone: Vec<f32> = []
+        for n in 0u64..44_100 * 3 / 2 { tone.push(0.5 * std.f32.sin(n.to_f32() * 0.06)) }
+        take.write(tone)
+        let (written, length) = Take.finish(move take)?
+        std.test.assert_eq("length", length, 1_500_000)
+        let asset = nz.engine.media.probe(written, "a")?
+        assert asset.kind is .Audio && (asset.duration_us - 1_500_000).abs() < 1_000
+    }
+}
