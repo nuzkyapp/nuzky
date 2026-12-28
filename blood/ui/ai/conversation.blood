@@ -120,7 +120,7 @@ priv fn user_message(e: nz.ui.Editor, i: u64, m: nz.ui.agent_steps.Sent, w: f32,
         u.col("message", w: .Hug, gap: 5.0, align: .End) { mut u =>
             if m.attachments.len() > 0 { attached(m.attachments, most, mut u) }
             if m.text != "" {
-                u.row("bubble-row", gap: 4.0, align: .End) { mut u =>
+                u.row("bubble-row", w: .Hug, gap: 4.0, align: .End) { mut u =>
                     copy_button(e, "copy-message-$i", "Copy message", m.text, over, mut u)
                     u.col("bubble", radius: 14.0, corner: .Some(4.0), fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 9.0)) { mut u => plain_words(mut u, "text", m.text, most - 28.0 - 24.0, nz.ui.kit.Setting {}, nz.ui.kit.FG) }
                 }
@@ -139,8 +139,8 @@ priv fn attached(all: Vec<nz.app.attachments.Attachment>, most: f32, mut u: nz.u
     let x: f32 = 0.0
     let widths: Vec<f32> = [picture_w(a) for a in all]
     for i in 0..all.len() { if x > 0.0 && x + widths[i] > most { rows.push([]); x = 0.0 }; let last = rows.len() - 1; rows[last].push(i); x += widths[i] + 6.0 }
-    u.col("attached", gap: 6.0, align: .End) { mut u =>
-        for r in 0..rows.len() { u.row("r$r", gap: 6.0) { mut u => for i in rows[r] {
+    u.col("attached", w: .Hug, gap: 6.0, align: .End) { mut u =>
+        for r in 0..rows.len() { u.row("r$r", w: .Hug, gap: 6.0) { mut u => for i in rows[r] {
             let a: view nz.app.attachments.Attachment = all[i]
             let video = a.kind is .Video
             u.stack("attached-$i", w: .Px(widths[i]), h: .Px(64.0), radius: 10.0, clip: true, fill: nz.ui.kit.RAISED) { mut u =>
