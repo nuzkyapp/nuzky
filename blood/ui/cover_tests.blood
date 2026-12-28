@@ -77,6 +77,14 @@ test "thumbnail: the playhead chooses the frame, Pick for me finds others, and a
         t.key("Esc")
         assert !t.d.shows("cover-stage") && t.d.state.time_us >= 18_000_000 && t.d.state.selection == ["a"] && t.d.shows("transport")
 
+        // An Undo that shortens the video under the playhead chooses no frame and keeps Redo.
+        t.say(.Do(.Duplicate))
+        t.say(.Do(.Seek { t_us: 30_000_000 }))
+        t.click("deliver/cover")?
+        t.key("Ctrl+Z")
+        assert t.d.state.time_us <= 20_000_000 && cover(t) is .None && t.d.on("top-redo")?.off is .None
+        t.click("deliver/video")?
+
         t.click("deliver/cover")?
         t.click("pick-frame")?
         t.backend.job("cover-pick:1", "running", kind: "cover", progress: 0.3, phase: .Some("Looking through the video"))
@@ -117,6 +125,16 @@ test "thumbnail: the playhead chooses the frame, Pick for me finds others, and a
         assert near(text(t).transform.y, 0.02)
         t.key("Ctrl+Z")
         assert near(text(t).transform.y, 0.12)
+
+        // The smallest window keeps the cover, its bar and the frames inside their panes.
+        t.d.resize(1024.0, 640.0)
+        t.settle()
+        for (key, pane) in [("cover-stage", "preview"), ("cover-bar", "preview"), ("pick-frame", "cover-frames"), ("cover-words", "inspector")] {
+            let (r, of) = (t.d.place(key)?, t.d.place(pane)?)
+            assert r.w > 40.0 && r.x >= of.x && r.x + r.w <= of.x + of.w && r.y >= of.y && r.y + r.h <= of.y + of.h
+        }
+        t.d.resize(1440.0, 900.0)
+        t.settle()
 
         // Esc clears the selection first; Delete takes a selected text off with Undo in a toast.
         t.key("Esc")
