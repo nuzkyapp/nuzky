@@ -86,6 +86,7 @@ pub fn serve_pictures(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>) needs { ui.Win
         for win in windows {
             if picture is .Some(p) { if g.is_open(win) { let _ = g.picture(win, name, p.rgba, p.width.to_u64(), p.height.to_u64()) } } else { g.no_picture(win, name) }
         }
+        wanted.retain { w => w != name }
         e.pictures.held.retain { h => h != name }
         if picture is .Some(_) { e.pictures.held.push(name.clone()) }
     }

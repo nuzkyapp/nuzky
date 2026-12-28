@@ -98,20 +98,24 @@ pub fn Backend.serve(mut b: Backend, mut e: nz.ui.Editor) needs { nz.model.edit.
         for event in move events { e.receive(move event) }
         for a in move asked {
             b.log.push(a.request.clone())
-            match b.scripted(a.request) {
-                .Some(.Hold) => b.held.push(move a)
-                .Some(.Fail(message)) => e.receive(.Answered { id: a.id, answer: .Failed { message } })
-                .Some(.Answer(answer)) => e.receive(.Answered { id: a.id, answer })
-                .None => { let answer = b.usual(a.request); e.receive(.Answered { id: a.id, answer: move answer }) }
-            }
+            b.answer(mut e, move a)
         }
     }
 }
 
-/// Answers what `Hold` kept back, as usual, in the order asked.
+/// Answers what `Hold` kept back, in the order asked: by the rules there are now, or as usual.
 pub fn Backend.release(mut b: Backend, mut e: nz.ui.Editor) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
     let held = std.mem.take(mut b.held)
-    for a in move held { let answer = b.usual(a.request); e.receive(.Answered { id: a.id, answer: move answer }) }
+    for a in move held { b.answer(mut e, move a) }
+}
+
+priv fn Backend.answer(mut b: Backend, mut e: nz.ui.Editor, move a: nz.ui.Asked) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    match b.scripted(a.request) {
+        .Some(.Hold) => b.held.push(move a)
+        .Some(.Fail(message)) => e.receive(.Answered { id: a.id, answer: .Failed { message } })
+        .Some(.Answer(answer)) => e.receive(.Answered { id: a.id, answer })
+        .None => { let answer = b.usual(a.request); e.receive(.Answered { id: a.id, answer: move answer }) }
+    }
 }
 
 priv fn Backend.scripted(b: Backend, r: nz.app.api.Request) -> Option<Reply> {
@@ -218,6 +222,7 @@ pub fn Test.settle(mut t: Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.mod
         t.d.send(.Do(.Nothing))
         nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
         t.d.settle()
+        nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
         if !t.d.state.is_asking() { return }
     }
 }

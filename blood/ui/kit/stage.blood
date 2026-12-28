@@ -758,6 +758,7 @@ pub fn Stage.drop_picture<M: std.Storable + std.Clone>(mut g: Stage<M>, win: nz.
         let _ = g.minds[i].pictures.remove(name)
     }
     g.minds[i].missing.retain { m => m != name }
+    if g.frames[i].shown.contains(name) { g.runner.invalidate(win) }
 }
 
 /// The names of pictures the last frame showed.

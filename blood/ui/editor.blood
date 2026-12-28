@@ -145,6 +145,9 @@ pub struct Exports {
     pub popover: bool = false
 }
 
+/// How this copy of Nuzky is updated, as it was at the start; `note` is what the run before an update left to say.
+pub struct Updates { pub checks: bool = false, pub way: nz.app.api.Way = .Nuzky, pub note: Option<str> = .None }
+
 /// What of the state a change of which other parts follow.
 @derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool }
 
@@ -219,6 +222,7 @@ pub struct Editor {
     /// Something that takes the whole attention is open, such as the tour or Get set up: nothing asks by itself meanwhile.
     pub busy_with: Vec<str> = []
     pub version: str = ""
+    pub updates: Updates = Updates {}
     pub allow_programs: Option<str> = .None
     pub telemetry: Option<nz.app.telemetry.TelemetryStatus> = .None
     /// The crash notice still offers its report.
@@ -311,6 +315,8 @@ pub enum Due {
 
 /// Something that happened, for the screens that follow it (`heard`): what the stores of the React app subscribed to.
 pub enum News {
+    /// The app started and has a project: the time to ask for what a screen needs once a launch.
+    Started
     /// Another project is open; what a screen kept about the one before goes.
     Opened
     /// The open project has another revision, by an edit here, an undo or an agent.
