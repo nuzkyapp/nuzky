@@ -22,6 +22,20 @@ priv fn four(a: nz.serde.Value, key: str) -> [f32; 4] fails { nz.model.Error } {
 /// The request called `name` with the arguments `a`.
 fn request_of(name: str, a: nz.serde.Value) -> nz.app.api.Request fails { nz.model.Error } {
     match name {
+        "ListTemplates" => .ListTemplates
+        "TemplatePoster" => .TemplatePoster { id: given(a, "id")? }
+        "TemplatePlan" => .TemplatePlan { path: given(a, "path")? }
+        "SaveTemplate" => .SaveTemplate { path: given(a, "path")?, name: given(a, "name")?, empty: given(a, "empty")?, replace: given(a, "replace")? }
+        "NewProjectFromTemplate" => .NewProjectFromTemplate { id: given(a, "id")? }
+        "ImportTemplate" => .ImportTemplate { path: given(a, "path")? }
+        "ExportTemplate" => .ExportTemplate { id: given(a, "id")?, path: given(a, "path")? }
+        "RenameTemplate" => .RenameTemplate { id: given(a, "id")?, name: given(a, "name")? }
+        "TrashTemplate" => .TrashTemplate { id: given(a, "id")? }
+        "TimelineExportPlan" => .TimelineExportPlan { format: given(a, "format")?, path: given(a, "path")? }
+        "ExportTimeline" => .ExportTimeline { format: given(a, "format")?, path: given(a, "path")?, replace_timeline: given(a, "replace_timeline")?, replace_captions: given(a, "replace_captions")?, expected_epoch: given(a, "expected_epoch")? }
+        "AgentConnections" => .AgentConnections
+        "ConnectAgent" => .ConnectAgent { agent: if given<str>(a, "agent")? == "codex" { .Codex } else if given<str>(a, "agent")? == "antigravity" { .Antigravity } else { .ClaudeCode } }
+        "AgentAccess" => .AgentAccess
         "StartExports" => .StartExports { files: given(a, "files")?, replace_existing: given(a, "replace_existing")?, replace_credits: given(a, "replace_credits")?, replace_captions: given(a, "replace_captions")?, replace_chapters: given(a, "replace_chapters")?, expected_epoch: given(a, "expected_epoch")? }
         "FollowObjectAgain" => .FollowObjectAgain { path: given(a, "path")? }
         "SoundLibrary" => .SoundLibrary
@@ -178,6 +192,10 @@ fn request_of(name: str, a: nz.serde.Value) -> nz.app.api.Request fails { nz.mod
 
 priv fn size_of(p: nz.app.api.Picture) -> nz.serde.Value { nz.mcp.json.object([("width", nz.mcp.json.count(p.width.to_u64())), ("height", nz.mcp.json.count(p.height.to_u64()))]) }
 
+priv fn connection(c: nz.app.api.Connection) -> nz.serde.Value {
+    nz.mcp.json.object([("path", nz.mcp.json.text(c.path)), ("state", nz.mcp.json.text("${c.state}")), ("backups", nz.serde.Value.List([nz.mcp.json.text(b) for b in c.backups]))])
+}
+
 /// The answer for a test: `{"value"}` or `{"error"}`.
 fn told_answer(answer: nz.app.api.Answer) -> str {
     let said = match answer {
@@ -188,9 +206,16 @@ fn told_answer(answer: nz.app.api.Answer) -> str {
         | .StartFollow(id) | .StartFaceCheck(id) | .StartSpeechSetup(id) | .StartVisionModels(id) | .StartTranscript(id)
         | .StartStyleLearning(id) | .StartTimelineLearning(id) | .StartTemplateLearning(id) | .StartCoverPick(id) | .StartCoverMask(id)
         | .StartCoverExport(id) | .TranscriptText(id) | .StartZoomSuggestions(id) | .StartFindReels(id) | .StartMakeReels(id) => nz.mcp.json.text(id)
-        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .Undo(snap) | .OpenProject(snap) => snap.json()
+        .SoundAdd(snap) | .YoutubeVideoAdd(snap) | .AddBroll(snap) | .ApplyEdits(snap) | .Undo(snap) | .OpenProject(snap) | .NewProjectFromTemplate(snap) => snap.json()
         .ScreenRecordStop(snap) | .VoiceoverRecordStop(snap) => if snap is .Some(s) { s.json() } else { nz.serde.Value.Null }
         .PreviewPlugin(it) | .RunPlugin(it) => it.clone()
+        .AgentConnections(all) => nz.serde.Value.List([connection(one) for one in all])
+        .ConnectAgent(it) => connection(it)
+        .AgentAccess(it) => nz.mcp.json.object([("on", nz.mcp.json.flag(it.on)), ("atLaunch", nz.mcp.json.flag(it.at_launch))])
+        .ListTemplates(it) => nz.mcp.json.of(it)
+        .TemplatePlan(it) => nz.mcp.json.of(it)
+        .SaveTemplate(it) | .ImportTemplate(it) | .RenameTemplate(it) => nz.mcp.json.of(it)
+        .TimelineExportPlan(it) | .ExportTimeline(it) => nz.mcp.json.of(it)
         .SoundLibrary(it) => nz.mcp.json.of(it)
         .SoundDownloaded(it) => nz.mcp.json.of(it)
         .SoundMake(it) => nz.mcp.json.of(it)
@@ -266,7 +291,7 @@ fn told_answer(answer: nz.app.api.Answer) -> str {
         .TemplateForProject(it) => nz.mcp.json.of(it)
         .ImportMedia(it) => nz.mcp.json.of(it)
         .GalleryPreview(p) => size_of(p)
-        .CapcutDraftCover(p) => if p is .Some(shown) { size_of(shown) } else { nz.serde.Value.Null }
+        .CapcutDraftCover(p) | .TemplatePoster(p) => if p is .Some(shown) { size_of(shown) } else { nz.serde.Value.Null }
         .CoverView(it) => nz.mcp.json.object([("width", nz.mcp.json.count(it.0.width.to_u64())), ("timeUs", nz.mcp.json.int(it.0.time_us)), ("maskMissing", nz.mcp.json.flag(it.0.mask_missing)), ("picture", size_of(it.1))])
         .YoutubeFilmstrip(strip) => nz.mcp.json.object([("picture", size_of(strip.picture)), ("frameWidth", nz.mcp.json.count(strip.frame_width.to_u64())), ("intervalUs", nz.mcp.json.int(strip.interval_us)), ("count", nz.mcp.json.count(strip.count.to_u64()))])
         _ => nz.mcp.json.text("answered")
