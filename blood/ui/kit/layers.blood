@@ -30,7 +30,7 @@ fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
     let st = u.v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, spec.scrim)), fade_enter: true, fade_exit: true })
     let scrim = u.v.open_stack("$key-scrim", ui.Box { w: .Fill, h: .Fill, style: st })
     let id = u.v.scope_id()
-    u.places.push(Place { id, axis: .Stack, ground: dark, dims: 0, layer: under.layer + 1, lit: false, ..under })
+    u.places.push(Place { id, axis: .Stack, ground: dark, dims: 0, layer: under.layer + 1, scroller: ui.Id.none(), lit: false, ..under })
     u.tab_keys()
     if !u.v.is_probe {
         u.frame.layers.push(id)
@@ -40,7 +40,9 @@ fn Ui.open_dialog<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str
         let clear = u.v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
         u.v.rect("beside", ui.Box { w: .Fill, h: .Fill, style: clear })
         let away = m.clone()
-        u.v.on_input { move e => match e.kind { .Up { button } => if button == .Left { ui.Reply<Act<M>>.Send(.Say { msg: away.clone() }) } else { .Take }, .Down { .. } => .Take, _ => .Pass } }
+        let own = u.rect_of(id.child("middle").child(key)) ?? ui.Rect.zero()
+        let (left, top, right, bottom) = (own.x, own.y, own.x + own.w, own.y + own.h)
+        u.v.on_input { move e => if e.x >= left && e.x < right && e.y >= top && e.y < bottom { ui.Reply<Act<M>>.Pass } else { match e.kind { .Up { button } => if button == .Left { .Send(.Say { msg: away.clone() }) } else { .Take }, .Down { .. } => .Take, _ => .Pass } } }
         u.v.key(.Escape, ui.Mods {}, .Say { msg: move m })
     } else { u.v.rect("beside", ui.Box { w: .Fill, h: .Fill }) }
     let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, align: ui.Align.Center, justify: if spec.top is .Some(_) { ui.Justify.Start } else { ui.Justify.Center }, pad: ui.Insets { left: 0.0, top: spec.top ?? 0.0, right: 0.0, bottom: 0.0 } })
@@ -91,7 +93,7 @@ fn Ui.open_popover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let clear = ui.Style { overlay: true, fade_enter: true, fade_exit: true }
     let scrim = u.v.open_stack("$key-over", ui.Box { w: .Fill, h: .Fill, style: u.v.style(clear) })
     let id = u.v.scope_id()
-    u.places.push(Place { id, axis: .Stack, ground: PANEL, dims: 0, layer: under.layer + 1, lit: false, ..under })
+    u.places.push(Place { id, axis: .Stack, ground: PANEL, dims: 0, layer: under.layer + 1, scroller: ui.Id.none(), lit: false, ..under })
     u.tab_keys()
     if !u.v.is_probe {
         u.frame.layers.push(id)
@@ -100,14 +102,16 @@ fn Ui.open_popover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     }
     u.v.rect("beside", ui.Box { w: .Fill, h: .Fill })
     let away = close.clone()
-    u.v.on_input { move e => match e.kind { .Down { .. } => ui.Reply<Act<M>>.Send(.Say { msg: away.clone() }), _ => .Pass } }
+    let own = u.rect_of(id.child("middle").child(key)) ?? ui.Rect.zero()
+    let (left, top, right, bottom) = (own.x, own.y, own.x + own.w, own.y + own.h)
+    u.v.on_input { move e => if e.x >= left && e.x < right && e.y >= top && e.y < bottom { ui.Reply<Act<M>>.Pass } else { match e.kind { .Down { .. } => .Send(.Say { msg: away.clone() }), _ => .Pass } } }
     u.v.key(.Escape, ui.Mods {}, .Say { msg: move close })
-    let left = if spec.end { from.x + from.w - spec.w } else { from.x }
-    left = std.num.max<f32>(8.0, std.num.min<f32>(left, u.mem.w - spec.w - 8.0))
-    let top = from.y + from.h + spec.gap
-    if spec.h is .Some(h) && top + h > u.mem.h - 8.0 { top = std.num.max<f32>(8.0, from.y - spec.gap - h) }
-    let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
-    let lay = Lay { w: .Px(spec.w), h: if spec.h is .Some(h) { Len.Px(h) } else { .Hug }, radius: spec.radius, pad: spec.pad }
+    let at_x = if spec.end { from.x + from.w - spec.w } else { from.x }
+    at_x = std.num.max<f32>(8.0, std.num.min<f32>(at_x, u.mem.w - spec.w - 8.0))
+    let at_y = from.y + from.h + spec.gap
+    if spec.h is .Some(h) && at_y + h > u.mem.h - 8.0 { at_y = std.num.max<f32>(8.0, from.y - spec.gap - h) }
+    let middle = u.v.open_col("middle", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at_x, top: at_y, right: 0.0, bottom: 0.0 } })
+    let lay = Lay { w: .Px(spec.w), h: if spec.h is .Some(h) { Len.Px(h) } else { .Hug }, radius: spec.radius, pad: spec.pad, clip: spec.h is .Some(_) }
     let g = u.open(.Col, key, if spec.solid { lay.solid() } else { lay.overlay() })
     let at = u.see(Seen { id: u.place().id, key: key.clone(), role: .Dialog, name: name.clone() })
     if at is .Some(_) { u.places[u.places.len() - 1].seen = at }
@@ -123,13 +127,12 @@ pub fn Ui.footer<M: std.Storable + std.Clone>(mut u: Ui<M>, body: |mut Ui<M>| ->
     u.shut(move g)
 }
 
-/// The tooltip, under its control or over it near the window's bottom, and why a control is off while the keyboard is on it.
 fn Ui.draw_tip<M: std.Storable + std.Clone>(mut u: Ui<M>) {
     let .Some(t) = u.mem.tip.clone() else { return }
     let st = u.v.style(ui.Style { overlay: true, blocks_input: false })
     let g = u.v.open_stack("nz-tip", ui.Box { w: .Fill, h: .Fill, style: st })
     let p = u.place()
-    u.places.push(Place { id: u.v.scope_id(), axis: .Stack, ground: PANEL, dims: 0, layer: p.layer + 1, ..p })
+    u.places.push(Place { id: u.v.scope_id(), axis: .Stack, ground: PANEL, dims: 0, layer: p.layer + 1, scroller: ui.Id.none(), ..p })
     let look = if t.lock { Type { line: 16.0, weight: .Medium } } else if t.end is .Some(_) { Type { size: 12.0, line: 16.0, weight: .Medium } } else { Type { size: 12.0, line: 16.0 } }
     let (px, py): (f32, f32) = if t.lock { (12.0, 9.0) } else if t.hint { (10.0, 6.0) } else if t.end is .Some(_) { (10.0, 6.0) } else { (8.0, 5.0) }
     let most: f32 = if t.lock { 340.0 } else if t.hint { 260.0 } else { 280.0 }

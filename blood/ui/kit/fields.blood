@@ -27,7 +27,6 @@ pub struct FieldLook {
 
 fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(x) { .Some(x.clone()) } else { b.clone() } }
 
-/// The line of a field that lies in the 1 px edge around it, and what it says to a flow.
 fn Ui.open_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, shown: str, look: FieldLook, off: Option<str>) -> (ui.Group, ui.Id, ui.StyleId, ui.Font) {
     let box = u.child_id(key)
     let hit = box.child("hit")
@@ -50,6 +49,7 @@ fn Ui.open_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
     if !u.v.is_probe {
         if off is .None { u.frame.stops.push(Stop { id: hit, group: ui.Id.none(), home: false, layer: outside.layer }) }
         u.frame.keys.push((key.clone(), hit))
+        u.held_by(hit)
         let _ = u.see(Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: shown.clone(), off: off.clone() })
         u.tip_for(hit, off ?? look.tip, off is .Some(_))
     }
@@ -70,7 +70,6 @@ fn Ui.shut_field<M: std.Storable + std.Clone>(mut u: Ui<M>, move g: ui.Group, hi
     u.v.end(move g)
 }
 
-/// The placeholder is no name: a screen reader hears `name` also while the field is empty.
 fn Ui.name_field<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
     let at = u.v.decl.bytes.len().to_u32()
     std.buf.push_str(mut u.v.decl.bytes.items, name)
@@ -78,7 +77,6 @@ fn Ui.name_field<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
     if last > 0 { u.v.decl.marks[last - 1].field_label = .Some((at, name.len().to_u32())) }
 }
 
-/// What a field holds now: what is being typed, else the value.
 fn Ui.held<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id, value: str) -> ui.TextField {
     let out = ui.TextField {}
     if u.mem.typed.contains(hit.bits) {
@@ -158,10 +156,8 @@ fn Range.read(r: Range, s: str) -> f64 { if r.parse is .Some(f) { f(s) } else { 
 
 fn Range.clamp(r: Range, v: f64) -> f64 { std.num.max<f64>(r.min, std.num.min<f64>(r.max, v)) }
 
-/// The value moved by steps from `from`, without the dust of floating point.
 fn Range.moved(r: Range, from: f64, steps: f64) -> f64 { r.clamp(nz.ui.numbers.clean(from + r.step * steps)) }
 
-/// The nearest step to a value.
 fn Range.snap(r: Range, v: f64) -> f64 {
     if r.step <= 0.0 { return r.clamp(v) }
     r.clamp(nz.ui.numbers.clean(r.min + std.f64.round((v - r.min) / r.step) * r.step))

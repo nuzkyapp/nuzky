@@ -1,0 +1,87 @@
+namespace nz.ui.helpers_tests
+
+fn sources(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for e in std.sys.Fs.list(dir)? {
+        let path = "$dir/${e.name}"
+        if e.kind is .Dir { if e.name != "tests" && e.name != "target" { sources(path, mut out)? } } else if e.name.ends_with(".rs") && e.name != "tests.rs" { out.push(std.sys.Fs.read_text(path)?.split("#[cfg(test)]\nmod ")[0].clone()) }
+    }
+}
+
+fn wordy(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95u8 }
+
+fn sends(text: str, code: str) -> bool {
+    let from: u64 = 0
+    while (try text.find_from(code, from)) is .Ok(i) {
+        let end = i + code.len()
+        if i > 0 && (text.byte(i - 1) == 34u8 || text.byte(i - 1) <= 32u8) && (end == text.len() || !wordy(text.byte(end))) { return true }
+        from = end
+    }
+    false
+}
+
+test "every error code with words is one that is still sent" {
+    provide { std.sys.Host } {
+        let texts: Vec<str> = []
+        sources("crates", mut texts)?
+        sources("src-tauri/src", mut texts)?
+        assert texts.len() > 100
+        let gone: Vec<str> = []
+        for code in nz.ui.error_words.codes() { if !texts.any({ t => sends(t, code) }) { gone.push(code.clone()) } }
+        assert gone == []
+    }
+}
+
+test "what is kept on this computer reads what the React app wrote and survives damage" {
+    let s = nz.ui.stored.Stored.new(std.BTreeMap.new<str, str>())
+    assert !s.used_before() && s.take_changed() is .None
+    s.set("nuzky.curves", "[{\"name\":\"Snap\",\"curve\":[0.2,1.4,0.4,1]},{\"name\":\"Broken\",\"curve\":[3,0]},7]")
+    s.set("nuzky.keys", "not json")
+    let curves = nz.ui.curves.read(s)
+    assert curves.items.len() == 1 && curves.items[0].name == "Snap"
+    assert curves.save("snap", curves.items[0].item) == .Some("A curve named “snap” already exists.")
+    assert curves.save("Soft_In", nz.model.Handles { x1: 0.1, y1: 0.0, x2: 0.3, y2: 1.0 }, .Some(0)) is .None
+    assert curves.rename("Snap", "soft in") is .Some(_)
+    nz.ui.curves.write(mut s, curves)
+    assert s.text("nuzky.curves") == .Some("[{\"name\":\"Soft_In\",\"curve\":[0.1,0,0.3,1]},{\"name\":\"Snap\",\"curve\":[0.2,1.4,0.4,1]}]")
+    assert s.json("nuzky.keys") is .None && s.used_before()
+    assert s.take_changed() is .Some(_) && s.take_changed() is .None
+    nz.ui.pick.picked(mut s, "C:\\Videos\\Trip\\a.mp4", false, false, true)
+    assert nz.ui.pick.last_folder(s) == .Some("C:\\Videos\\Trip\\")
+    nz.ui.pick.picked(mut s, "D:\\Cards", true, false, true)
+    nz.ui.pick.picked(mut s, "E:\\Told\\b.mp4", false, true, true)
+    assert nz.ui.pick.last_folder(s) == .Some("D:\\Cards")
+}
+
+test "an answer to an older question or for another project is dropped" {
+    let s = nz.ui.settled.Settled<u64> {}
+    assert s.want(.Some("720p"), "", "p1", 0, 300)
+    assert !s.want(.Some("720p"), "", "p1", 100, 300)
+    assert s.due(200, 1) is .None
+    assert s.want(.Some("1080p"), "", "p1", 250, 300)
+    assert s.due(300, 1) is .None
+    assert s.due(550, 1) == .Some("1080p") && s.due(560, 2) is .None
+    s.answered(9, "p1", .Some(1))
+    s.answered(1, "p2", .Some(2))
+    assert s.found is .None
+    s.answered(1, "p1", .Some(3))
+    assert s.found == .Some(3)
+    assert s.want(.Some("4k"), "", "p2", 600, 0)
+    s.answered(1, "p2", .Some(4))
+    assert s.found == .Some(3)
+    let q = nz.ui.waiting.Queue<str> {}
+    assert q.add("a") == .Some("a") && q.add("b") is .None && q.add("c") is .None
+    assert q.ended() == .Some("b") && q.ended() == .Some("c") && q.ended() is .None && !q.busy()
+}
+
+test "times read right across midnight and a change of the clocks" {
+    let hour: i64 = 3_600_000
+    let day = 24 * hour
+    let winter: i64 = 1_792_890_000_000
+    let zone = nz.ui.time.Zone { offsets: [(0, 7200), (winter, 3600)] }
+    assert nz.ui.time.when(winter - 1, winter - 1, zone) == "02:59"
+    assert nz.ui.time.when(winter, winter, zone) == "02:00"
+    assert nz.ui.time.days_ago(winter - 4 * hour, winter, zone) == 1
+    assert nz.ui.time.when_label(winter - day, winter, zone) == "Yesterday"
+    assert nz.ui.time.when_label(winter - 12 * 60_000, winter, zone) == "12 min ago"
+    assert nz.ui.time.elapsed(.Some(1000), 126_400) == "2:05" && nz.ui.time.elapsed(.None, 5) == "0:00"
+}

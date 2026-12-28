@@ -1,0 +1,40 @@
+/// What the interface keeps on this computer: panel sizes, the keys, the last export's choices. One value per key as text,
+/// with the names and the JSON the React app kept in `localStorage`; the shell reads it at the start and writes it when
+/// `take_changed` says so.
+namespace nz.ui.stored
+
+pub struct Stored { values: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>(), changed: bool = false }
+
+pub fn Stored.new(move values: std.BTreeMap<str, str>) -> Stored { Stored { values: move values } }
+
+pub fn Stored.text(s: Stored, key: str) -> Option<str> { s.values.get_cloned(key) }
+
+/// The JSON kept under `key`, None when there is none or it is damaged.
+pub fn Stored.json(s: Stored, key: str) -> Option<nz.serde.Value> {
+    let .Some(text) = s.values.get_cloned(key) else { return .None }
+    let v = nz.serde.parse(text) catch { std.json.Bad { .. } => return .None }
+    if v.is_null() { .None } else { .Some(v) }
+}
+
+pub fn Stored.set(mut s: Stored, key: str, text: str) {
+    if s.values.get_cloned(key) == .Some(text.clone()) { return }
+    let _ = s.values.insert(key.clone(), text.clone())
+    s.changed = true
+}
+
+pub fn Stored.remove(mut s: Stored, key: str) {
+    if s.values.contains(key) { let _ = s.values.remove(key); s.changed = true }
+}
+
+/// Everything, once after something changed, for the shell to write.
+pub fn Stored.take_changed(mut s: Stored) -> Option<std.BTreeMap<str, str>> {
+    if !s.changed { return .None }
+    s.changed = false
+    .Some(s.values.clone())
+}
+
+/// Whether this profile kept anything of Nuzky's from an earlier launch: ask before anything is set.
+pub fn Stored.used_before(s: Stored) -> bool {
+    for key in s.values.keys_cloned() { if key.starts_with("nuzky.") { return true } }
+    false
+}

@@ -59,7 +59,6 @@ fn QueuedMenu.wrapped<C: std.Storable + std.Clone, M: std.Storable + std.Clone>(
 
 fn Ui.menu_of<M: std.Storable + std.Clone>(u: Ui<M>, anchor: ui.Id) -> bool { if u.mem.menu is .Some(m) { m.anchor == anchor } else { false } }
 
-/// Opens the menu of a control under it, or closes it.
 fn Ui.opens<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, above: bool) -> Act<M> {
     if u.menu_of(id) { return .Own { own: .CloseMenu { back: true } } }
     let r = u.rect_of(id) ?? ui.Rect.zero()
@@ -86,14 +85,12 @@ pub fn Ui.context<M: std.Storable + std.Clone>(mut u: Ui<M>) -> bool {
     u.menu_of(id)
 }
 
-/// The entries that can be marked, by their place in the menu.
 priv fn marks<M: std.Storable + std.Clone>(items: Vec<MenuItem<M>>) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..items.len() { if !items[i].between { out.push(i) } }
     out
 }
 
-/// Where a menu opened from the keyboard starts: on the current choice among several, else the first that can be chosen.
 priv fn start<M: std.Storable + std.Clone>(items: Vec<MenuItem<M>>) -> Option<u64> {
     let among: u64 = 0
     for i in items { if i.chosen is .Some(_) { among += 1 } }
@@ -170,10 +167,8 @@ fn Ui.menu_box<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
     }
 }
 
-/// Marks of a submenu are counted from here.
 const SUB: u64 = 1000
 
-/// The open menu over all else, with its keys. Runs last in a frame.
 fn Ui.draw_menu<M: std.Storable + std.Clone>(mut u: Ui<M>) {
     let .Some(m) = u.mem.menu else { return }
     if u.queued.len() == 0 { return }
@@ -190,7 +185,7 @@ fn Ui.draw_menu<M: std.Storable + std.Clone>(mut u: Ui<M>) {
     let g = u.v.open_stack("nz-menu", ui.Box { w: .Fill, h: .Fill, style: layer })
     let p = u.place()
     let below = p.layer + 1
-    u.places.push(Place { id: u.v.scope_id(), axis: .Stack, ground: PANEL, dims: 0, layer: below, lit: false, group: ui.Id.none(), ..p })
+    u.places.push(Place { id: u.v.scope_id(), axis: .Stack, ground: PANEL, dims: 0, layer: below, scroller: ui.Id.none(), lit: false, group: ui.Id.none(), ..p })
     u.frame.layers.push(u.v.scope_id())
     let clear = u.v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
     u.v.button_box("away", "Close the menu", .Fill, .Fill, clear, .Own { own: .CloseMenu { back: false } })

@@ -1,8 +1,13 @@
 namespace nz.ui_gallery
 
+const FONTS: [str; 10] = ["anton/Anton-Regular.ttf", "bebasneue/BebasNeue-Regular.ttf", "lexend/Lexend[wght].ttf", "literata/Literata[wght].ttf", "literata/LiterataDisplay[wght].ttf", "montserrat/Montserrat[wght].ttf", "oswald/Oswald[wght].ttf", "poppins/Poppins-Regular.ttf", "poppins/Poppins-Bold.ttf", "roboto/Roboto[wdth,wght].ttf"]
+
 pub enum Msg { Nothing }
 
-pub struct Shown { page: str, lock: bool = false }
+@derive(nz.serde.Serde)
+pub struct Preset { name: str, text: str, style: nz.model.TextStyle }
+
+pub struct Shown { page: str, texts: Vec<Preset> = [], picker: nz.ui.font_picker.Picker = nz.ui.font_picker.Picker { open: true } }
 
 fn update(mut s: Shown, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {}
 
@@ -15,12 +20,45 @@ fn draw(s: Shown, mut u: nz.ui.kit.Ui<Msg>) {
             "segments" => segments(mut u)
             "sections" => sections(mut u)
             "tiles" => tiles(mut u)
+            "marks" => marks(mut u)
+            "fonts" => u.part("picker", { move _m => Msg.Nothing }) { mut u => u.at("place", 16.0, 16.0) { mut u => u.col("w", w: .Px(240.0)) { mut u => nz.ui.font_picker.button(mut u, s.picker, inter_black(), some_fonts()) } } }
             "menu" => { if u.icon_opener("opener", "Clip", nz.ui.icons.SCISSORS, nz.ui.kit.IconSpec {}) { u.menu("Clip", clip_menu()) } }
+            "places" => places(mut u)
+            "popover" => u.at("place", 16.0, 16.0) { mut u => u.button("anchor", "Speed", .Nothing) }
+            "pictures" => pictures(mut u)
+            "swatches" => swatches(s, mut u)
             _ => {}
+        }
+    }
+    if s.page == "popover" {
+        u.popover("speed", "Speed", "anchor", .Nothing, nz.ui.kit.PopoverSpec {}) { mut u =>
+            u.label("Speed", weight: .Semibold, heading: true)
+            u.shape("", h: .Px(8.0))
+            scale_row(mut u)
         }
     }
     if s.page == "toasts" { u.toasts(16.0, 16.0) }
     if s.page == "dialog" { dialog(mut u) }
+    if s.page == "fonts" { u.part("fonts", { move _m => Msg.Nothing }) { mut u => nz.ui.font_picker.list(mut u, s.picker, inter_black(), some_fonts(), 240.0) } }
+}
+
+fn inter_black() -> nz.ui.font_picker.Value { nz.ui.font_picker.Value { family: "Inter", weight: 900 } }
+
+fn some_fonts() -> nz.ui.fonts.Fonts {
+    let f = nz.ui.fonts.Fonts {}
+    f.listed(["Anton", "Bebas Neue", "Inter", "Lexend", "Literata", "Montserrat", "Oswald", "Poppins", "Roboto"], ["Avenir Next", "Helvetica"])
+    f.weights_are("Inter", .Some(nz.ui.fonts.weights()))
+    f
+}
+
+fn marks(mut u: nz.ui.kit.Ui<Msg>) {
+    let brands: Vec<nz.ui.marks.Brand> = [.Claude, .Opencode, .Gemini, .Youtube, .YoutubeShorts, .Tiktok, .Instagram, .Openverse, .Cursor, .ChatGpt, .Google]
+    for i in 0..brands.len() { u.at("b$i", 16.0 + i.to_f32() * 48.0, 16.0) { mut u => nz.ui.marks.mark(mut u, brands[i], 32.0, nz.ui.kit.FG) } }
+    let kinds: Vec<nz.model.MaskKind> = [.Circle, .Rectangle, .Linear, .Mirror, .Heart, .Star, .Path]
+    for i in 0..kinds.len() {
+        u.at("m$i", 16.0 + i.to_f32() * 48.0, 72.0) { mut u => nz.ui.marks.mask(mut u, kinds[i], 32.0, nz.ui.kit.FG) }
+        u.at("o$i", 16.0 + i.to_f32() * 48.0, 120.0) { mut u => nz.ui.marks.mask(mut u, kinds[i], 32.0, nz.ui.kit.FG, true) }
+    }
 }
 
 fn dialog(mut u: nz.ui.kit.Ui<Msg>) {
@@ -73,7 +111,6 @@ fn buttons(mut u: nz.ui.kit.Ui<Msg>) {
 
 fn typed(_t: str) -> Msg { .Nothing }
 
-/// A cell of the page, as wide as the React gallery has it.
 @inline
 fn cell(mut u: nz.ui.kit.Ui<Msg>, key: str, x: f32, y: f32, w: f32, body: |mut nz.ui.kit.Ui<Msg>| -> ()) {
     u.at("at-$key", x, y) { mut u => u.col("cell-$key", w: .Px(w)) { mut u => body(mut u) } }
@@ -165,13 +202,94 @@ fn tiles(mut u: nz.ui.kit.Ui<Msg>) {
     u.at("d", 352.0, 16.0) { mut u => u.tile("tile-short", "Ramp", true, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> { short: true }) { mut _u => } }
 }
 
+fn places(mut u: nz.ui.kit.Ui<Msg>) {
+    let look = nz.ui.kit.AreaLook { hint: "What you want to say", most: 4 }
+    cell(mut u, "a", 16.0, 16.0, 240.0) { mut u => u.text_area("area-empty", "Script", "", look, []) { t => typed(t) } }
+    cell(mut u, "b", 16.0, 80.0, 240.0) { mut u => u.text_area("area", "Script", "First we cut the pauses.\nThen the captions go on, one line at a time, never two.", look, []) { t => typed(t) } }
+    cell(mut u, "c", 16.0, 200.0, 240.0) { mut u => u.text_area("area-off", "Script", "Locked", nz.ui.kit.AreaLook { off: .Some("AI is editing") }, []) { t => typed(t) } }
+    cell(mut u, "d", 280.0, 16.0, 160.0) { mut u =>
+        u.scroll("list", nz.ui.kit.Lay { w: .Fill, h: .Px(160.0), gap: 4.0 }, true) { mut u => for i in 0..20u64 { u.button("row-$i", "Row $i", .Nothing) } }
+    }
+    u.at("e", 470.0, 16.0) { mut u =>
+        u.row("panes", w: .Px(230.0), h: .Px(160.0)) { mut u =>
+            u.pane("left", nz.ui.kit.Lay { w: .Px(110.0), h: .Fill, fill: nz.ui.kit.RAISED }) { mut _u => }
+            u.splitter("gap", nz.ui.kit.Split { what: "library", beside: true, size: 110.0, min: 80.0, max: 200.0 }, .Nothing) { _v => .Nothing }
+            u.pane("right", nz.ui.kit.Lay { w: .Px(110.0), h: .Fill, fill: nz.ui.kit.RAISED }) { mut _u => }
+        }
+    }
+}
+
+fn pictures(mut u: nz.ui.kit.Ui<Msg>) {
+    for (i, name) in [("0", "still"), ("1", "halves"), ("2", "later"), ("3", "none")] {
+        u.at("at-$i", 16.0 + nz.ui.numbers.parse(i).to_f32() * 120.0, 16.0) { mut u => u.tile(name, name, false, 104.0, .Nothing, nz.ui.kit.TileSpec<Msg> { ratio: .Some(16.0 / 9.0) }) { mut u => u.picture("picture", name, 102.0, 57.5) } }
+    }
+    u.at("film-at", 496.0, 16.0) { mut u => u.tile("film", "film", false, 104.0, .Nothing, nz.ui.kit.TileSpec<Msg> { ratio: .Some(16.0 / 9.0) }) { mut u => u.film("picture", "still", 102.0, 57.5, true) } }
+}
+
+fn swatches(s: Shown, mut u: nz.ui.kit.Ui<Msg>) {
+    for i in 0..s.texts.len() {
+        let p = s.texts[i]
+        u.at("at-$i", 16.0 + (i % 6).to_f32() * 112.0, 16.0 + (i / 6).to_f32() * 104.0) { mut u =>
+            u.tile("tile-$i", p.name, false, 104.0, .Nothing, nz.ui.kit.TileSpec<Msg> {}) { mut u =>
+                u.shape("ground", w: .Fill, h: .Fill, fill: nz.ui.kit.RAISED)
+                nz.ui.swatch.swatch(mut u, "swatch", p.style, p.text, 19.0, 102.0, 76.0, .Some(.Pop), false)
+            }
+        }
+    }
+}
+
+fn plain(w: u64, h: u64, top: u32, bottom: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..h { for _ in 0..w {
+        for shift in [16u32, 8u32, 0u32] { out.push((((top >> shift) & 255) * (h - y).to_u32() / h.to_u32() + ((bottom >> shift) & 255) * y.to_u32() / h.to_u32()).to_u8()) }
+        out.push(255u8)
+    } }
+    out
+}
+
+fn give_pictures(mut d: nz.ui.driver.Driver<Shown, Msg>) needs { ui.WindowHost } {
+    let day = plain(208, 120, 0x4a90d9, 0xf0b26a)
+    let night = plain(208, 120, 0x1b2a49, 0x7a3e2e)
+    let _ = d.stage.picture(.Main, "still", day, 208, 120)
+    let _ = d.stage.picture(.Main, "halves", nz.ui.before_after.halves(day, night, 208, 120), 208, 120)
+    d.stage.no_picture(.Main, "none")
+    d.settle()
+    if d.stage.wanted_films(.Main).contains("still") {
+        let strip = plain(416, 120, 0x1b2a49, 0xf0b26a)
+        let _ = d.stage.film(.Main, "still", strip, 208, 120, 2, 8.0)
+        d.settle()
+    }
+}
+
+fn give_swatches(mut d: nz.ui.driver.Driver<Shown, Msg>, mut texts: nz.text.TextRenderer) needs { ui.WindowHost, nz.text.Type } {
+    for name in d.stage.wanted_pictures(.Main) {
+        let .Some(a) = nz.ui.swatch.asked(name) else { continue }
+        let style = a.fitted(texts.line_width(a.text, a.style))
+        let lit: Option<nz.text.Range> = if a.lit is .Some((start, end)) { .Some(nz.text.Range { start, end }) } else { .None }
+        let keys: Vec<nz.text.Range> = if a.key is .Some((start, end)) { [nz.text.Range { start, end }] } else { [] }
+        let drawn = texts.render_spoken(a.text, style, 2.0, 8192.0, lit, keys)
+        if texts.picture(drawn) is .Some(t) { let _ = d.stage.picture(.Main, name, a.framed(t.data, t.width.to_u64(), t.height.to_u64()), a.w, a.h) }
+    }
+    d.settle()
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live } {
+    provide { std.sys.Host, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.text.Type } {
         let args = std.os.args()
         let folder = args[0].clone()
-        for page in ["buttons", "fields", "sliders", "segments", "sections", "tiles", "menu", "dialog", "toasts"] {
+        for page in ["buttons", "fields", "sliders", "segments", "sections", "tiles", "menu", "dialog", "toasts", "marks", "fonts", "places", "popover", "pictures", "swatches"] {
             if args.len() > 1 && args[1] != page { continue }
+            for f in FONTS { let _ = nz.sys.Fonts.register("assets/fonts/$f") }
             let d = nz.ui.driver.open<Shown, Msg>(720.0, 440.0, Shown { page: page.clone() }, draw, update)
+            if page == "pictures" { give_pictures(mut d) }
+            if page == "swatches" {
+                let texts = nz.text.TextRenderer.bundled()
+                let all = std.json.decode<Vec<Preset>>(std.sys.Fs.read_text("assets/presets/texts.json") ?? "[]") ?? []
+                for i in 0..std.num.min<u64>(all.len(), 23) { d.state.texts.push(all[i].clone()) }
+                d.redraw()
+                give_swatches(mut d, mut texts)
+                texts.close()
+            }
             if page == "menu" { d.move_to(1.0, 1.0); d.click("opener") catch { nz.ui.driver.Missing { .. } => {} }; d.key("↓") ; d.key("↓"); d.key("↓") }
             if page == "toasts" {
                 d.stage.show_toast("Saved to /Movies/First.mp4", nz.ui.kit.ToastSpec<Msg> { kind: .Success, action: .Some(("Show in folder", .Nothing)) })
@@ -184,28 +302,57 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("$page: ${d.seen().len()} things")
             if args.len() > 2 && args[2] == "outline" { std.sys.Stdio.eprintln(d.outline()) }
             if args.len() > 2 && args[2] == "states" { states(mut d, folder, page) }
+            if args.len() > 2 && args[2] == "time" { times(mut d) }
             d.close()
         }
         0
     }
 }
 
-/// Every control under the pointer, with the keyboard on it and pressed.
+fn times(mut d: nz.ui.driver.Driver<Shown, Msg>) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    for (what, all) in [("draws all", true), ("rests", false)] {
+        let took: Vec<u64> = []
+        for _ in 0..200u64 {
+            if all { d.stage.runner.invalidate_all() }
+            let from = std.sys.Clock.now()
+            d.turn()
+            took.push((std.sys.Clock.now() - from) / 1000)
+        }
+        took.sort()
+        std.sys.Stdio.eprintln("a turn that $what: ${took[100]} us in the middle, ${took[190]} us at the 95th percentile")
+    }
+}
+
 fn states(mut d: nz.ui.driver.Driver<Shown, Msg>, folder: str, page: str) needs { ui.WindowHost } {
-    for s in d.seen() {
+    let all = d.seen()
+    let done: Vec<str> = []
+    for s in all {
         if s.role is .Group | .Text | .Heading | .Toast | .Dialog | .Menu { continue }
+        let top = s.key.clone()
+        let up = s.parent
+        while up is .Some(p) {
+            if all[p].key.starts_with("cell-") { break }
+            if all[p].key != "" { top = all[p].key.clone() }
+            up = all[p].parent
+        }
+        let path = if top == s.key || up is .None { s.key.clone() } else { "$top/${s.key}" }
+        let names: Vec<str> = [s.key.clone()]
+        if up is .Some(_) && top != s.key { names.push(move top) }
+        names.retain { n => !done.contains(n) }
+        if names.len() == 0 { continue }
         let r = d.place_of(s)
         d.move_to(r.x + r.w * 0.5, r.y + r.h * 0.5)
         d.settle()
-        let _ = d.shot("$folder/$page.${s.key}.hover.png")
+        for n in names { let _ = d.shot("$folder/$page.$n.hover.png") }
         d.down()
         d.settle()
-        let _ = d.shot("$folder/$page.${s.key}.press.png")
+        for n in names { let _ = d.shot("$folder/$page.$n.press.png") }
         d.move_to(715.0, 435.0)
         d.up()
         d.settle()
-        d.focus(s.key)
-        let _ = d.shot("$folder/$page.${s.key}.focus.png")
+        d.focus(path)
+        for n in names { let _ = d.shot("$folder/$page.$n.focus.png") }
         d.focus("")
+        done.append_move(move names)
     }
 }

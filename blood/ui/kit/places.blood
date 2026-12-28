@@ -18,7 +18,8 @@ fn Ui.open_scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, lay: Lay) -> ui.Gro
     let id = u.child_id("in")
     let b = Lay { w: .Fill, h: if lay.h is .Hug | .Auto { .Hug } else { .Fill }, max_h: lay.max_h, gap: lay.gap, pad: lay.pad, align: lay.align }.box(.Stack)
     let g = u.v.open_scroll("in", b)
-    u.places.push(Place { id, axis: .Col, count: 0, ..outside })
+    u.held_by(id)
+    u.places.push(Place { id, axis: .Col, count: 0, scroller: id, ..outside })
     if !u.v.is_probe { u.frame.scrollers.push(id) }
     g
 }
@@ -33,27 +34,23 @@ fn Ui.thumb<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, shown: bool) {
     let ratio = r.most / std.num.max<f32>(1.0, r.view - tall)
     u.row("bar", w: .Fill, h: .Fill, justify: .End) { mut u =>
         u.at("thumb-at", 0.0, y) { mut u =>
-            let hit = u.child_id("thumb")
+            let hit = u.child_id("grip").child("thumb")
             let on = u.v.is_hovered(hit)
-            u.v.rect("thumb", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: tall }, pad: ui.Insets.all(2.0) })
             let start = u.mem.drag_from ?? y
-            u.v.on_drag { ev => Option<Act<M>>.Some(.Own { own: match ev.kind {
-                .Start => Own.DragFrom { at: .Some(y) }
-                .Move => .ScrollTo { id, y: (start + ev.dy) * ratio }
-                _ => .DragFrom { at: .None }
-            } }) }
-            let ink = if on { white(0.28) } else if over { white(0.16) } else { white(0.14) }
-            u.v.decorative()
-            u.lay_thumb(tall, ink)
+            u.stack("grip", w: .Px(10.0), h: .Px(tall)) { mut u =>
+                u.v.rect("thumb", ui.Box.fill())
+                u.v.on_drag { ev => Option<Act<M>>.Some(.Own { own: match ev.kind {
+                    .Start => Own.DragFrom { at: .Some(y) }
+                    .Move => .ScrollTo { id, y: (start + ev.dy) * ratio }
+                    _ => .DragFrom { at: .None }
+                } }) }
+                u.v.decorative()
+                u.at("ink", 2.0, 2.0) { mut u => u.shape("ink", w: .Px(6.0), h: .Px(tall - 4.0), radius: 3.0, fill: if on { white(0.28) } else if over { white(0.16) } else { white(0.14) }) }
+            }
         }
     }
 }
 
-fn Ui.lay_thumb<M: std.Storable + std.Clone>(mut u: Ui<M>, tall: f32, ink: Ink) {
-    u.at("ink", 2.0, 2.0 - tall) { mut u => u.shape("ink", w: .Px(6.0), h: .Px(tall - 4.0), radius: 3.0, fill: ink) }
-}
-
-/// Whether the pointer is over a box, a control in it or not.
 fn Ui.over<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id) -> bool {
     let .Some(r) = u.rect_of(id) else { return false }
     let .Some((x, y)) = u.mem.pointer else { return false }
@@ -128,19 +125,62 @@ pub fn Ui.grid<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, per_
 }
 
 /// A picture the app holds under a name (`Stage.picture`), filling a box of this size: cut or fit it before it is given. Until
-/// it is there the place shows a still skeleton, and the name is among `Stage.wanted_pictures`.
+/// it is there the place shows a still skeleton and the name is among `Stage.wanted_pictures`; after `Stage.no_picture` it
+/// shows that there is none. `says` is its name for a screen reader, empty for one that only decorates.
 pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, says: str = "") {
     let held = u.mem.pictures.lookup(name)
-    if !u.v.is_probe && held is .None { u.frame.pictures.push(name.clone()) }
-    let a: f32 = 1.0
-    for i in 0..u.place().dims { a = a * u.dims[i].a }
     if held is .Some(id) {
-        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: a, fade_enter: true }))
+        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.dimming(), fade_enter: true }))
+    } else if u.mem.missing.contains(name) {
+        u.row(key, w: .Px(w), h: .Px(h), fill: Ink { rgb: 0x0f0f0f }, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: MUTED) }
     } else {
-        u.shape(key, w: .Px(w), h: .Px(h), fill: Ink { rgb: 0x2e2e33 })
+        if !u.v.is_probe { u.frame.pictures.push(name.clone()) }
+        u.shape(key, w: .Px(w), h: .Px(h), fill: if drawn_here(name) { CLEAR } else { Ink { rgb: 0x2e2e33 } })
     }
     u.last = u.child_id(key)
     if says != "" { let _ = u.see(Seen { id: u.last, key: key.clone(), role: .Image, name: says.clone() }) } else { u.v.decorative() }
+}
+
+fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, alpha: f32, scale: f32, down: f32, shown: f32) {
+    let .Some(id) = u.mem.pictures.lookup(name) else { u.picture(key, name, w, h); return }
+    u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
+        u.stack("shown", w: .Px(std.num.max<f32>(0.0, w * shown)), h: .Px(h), clip: true) { mut u =>
+            u.at("moved", 0.0, down) { mut u =>
+                u.v.image_styled("words", ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.dimming() * alpha, scale: std.num.max<f32>(0.001, scale) }))
+                u.v.decorative()
+            }
+        }
+    }
+}
+
+fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("swatch:") }
+
+fn Ui.dimming<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 {
+    let a: f32 = 1.0
+    for i in 0..u.place().dims { a = a * u.dims[i].a }
+    a
+}
+
+/// A picture that plays while `on` holds, such as while its tile is pointed at (`Ui.pointed`): `TilePicture`. At rest, and
+/// until its frames are here (`Stage.film`; till then the name is among `Stage.wanted_films`), it shows the still picture.
+pub fn Ui.film<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, on: bool) {
+    let shown = name.clone()
+    if u.played(key, on) is .Some(t) {
+        if u.mem.films.lookup(name) is .Some((n, fps)) { shown = nth(name, (t * fps).to_u64() % std.num.max<u64>(n, 1)) } else if !u.v.is_probe { u.frame.films.push(name.clone()) }
+    }
+    u.picture(key, shown, w, h)
+}
+
+fn nth(name: str, i: u64) -> str { "$name#$i" }
+
+/// For how many seconds a preview in this container has played, None while `on` does not hold. What plays is drawn anew at
+/// every frame of the screen.
+pub fn Ui.played<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, on: bool) -> Option<f32> {
+    if !on { return .None }
+    let id = u.child_id(key).bits
+    if !u.v.is_probe { u.frame.plays.push(id); u.frame.moving = true }
+    let since = u.mem.plays.lookup(id) ?? u.v.now_ns
+    .Some(if u.v.now_ns > since { ((u.v.now_ns - since) / 1_000_000).to_f32() / 1000.0 } else { 0.0 })
 }
 
 /// Lines and shapes drawn by hand: a curve, a waveform, a guide. `paint` gets the canvas in points from the box's top left;

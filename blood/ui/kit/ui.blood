@@ -62,7 +62,6 @@ pub fn Lay.track(l: Lay) -> Lay { Lay { fill: white(0.045), line: white(0.05), .
 
 @derive(Copy, Eq) enum Axis { Row, Col, Stack }
 
-/// What holds for all that is drawn inside a container.
 @derive(Copy) struct Place {
     id: ui.Id = ui.Id.none()
     axis: Axis
@@ -70,13 +69,12 @@ pub fn Lay.track(l: Lay) -> Lay { Lay { fill: white(0.045), line: white(0.05), .
     dims: u64 = 0
     seen: Option<u64> = .None
     layer: u32 = 0
-    /// The section whose labels share a column.
     section: ui.Id = ui.Id.none()
     small: bool = false
     lit: bool = false
-    /// Where a footer's tooltips stand.
     footer: ui.Id = ui.Id.none()
     group: ui.Id = ui.Id.none()
+    scroller: ui.Id = ui.Id.none()
     count: u64 = 0
 }
 
@@ -96,7 +94,6 @@ pub struct Ui<M> {
     queued: Vec<QueuedMenu<M>> = []
 }
 
-/// Takes a view apart for the kit to draw in, until `leave` puts it back.
 fn enter<M: std.Storable + std.Clone>(mut v: ui.View<Act<M>>, mut mem: Memory, place: Place) -> Ui<M> {
     Ui<M> {
         v: std.mem.replace(mut v, ui.View.empty<Act<M>>(0.0, 0.0))
@@ -117,7 +114,6 @@ fn leave<M: std.Storable + std.Clone>(move u: Ui<M>, mut v: ui.View<Act<M>>, mut
 
 fn Ui.place<M: std.Storable + std.Clone>(u: Ui<M>) -> Place { u.places[u.places.len() - 1] }
 
-/// The colour as it shows here, over what is under it and under every dimming.
 fn Ui.shown<M: std.Storable + std.Clone>(u: Ui<M>, ink: Ink, ground: Ink) -> Ink {
     let c = ink.over(ground)
     let n = u.place().dims
@@ -154,7 +150,6 @@ fn Lay.box(l: Lay, outside: Axis) -> ui.Box {
     }
 }
 
-/// The style of a box, and the finished fill its insides mix with.
 fn Ui.surface<M: std.Storable + std.Clone>(u: Ui<M>, l: Lay, exact: bool) -> (ui.Style, Ink) {
     let ground = u.place().ground
     let fill = l.fill.over(ground)
@@ -179,7 +174,6 @@ fn Ui.surface<M: std.Storable + std.Clone>(u: Ui<M>, l: Lay, exact: bool) -> (ui
     (st, fill)
 }
 
-/// Paints the inside of a box whose top edge shines: the line under the light, then the fill inside both.
 fn Ui.shine<M: std.Storable + std.Clone>(mut u: Ui<M>, l: Lay, fill: Ink, w: f32, h: f32) {
     let r = std.num.min<f32>(l.radius, std.num.min<f32>(w, h) * 0.5)
     let line = u.shown(l.line.over(fill), fill).color()
@@ -192,7 +186,6 @@ fn Ui.shine<M: std.Storable + std.Clone>(mut u: Ui<M>, l: Lay, fill: Ink, w: f32
     }
 }
 
-/// The accent outline of a focused control: 2 px, `off` px outside its edge.
 fn Ui.ring<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: f32) {
     let out = off + 2.0
     let r = std.num.min<f32>(radius, std.num.min<f32>(w, h) * 0.5) + out
@@ -201,10 +194,14 @@ fn Ui.ring<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f3
 
 fn Ui.child_id<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> ui.Id { u.v.scope_id().child(key) }
 
-/// Where a box stood in the last frame, in the window.
 fn Ui.rect_of<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id) -> Option<ui.Rect> {
     if !u.v.is_probe { u.frame.placed.push(id) }
     u.mem.rects.lookup(id.bits)
+}
+
+fn Ui.held_by<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id) {
+    let by = u.place().scroller
+    if !by.is_none() && !u.v.is_probe { u.frame.held.push((id, by)) }
 }
 
 fn Ui.see<M: std.Storable + std.Clone>(mut u: Ui<M>, move s: Seen) -> Option<u64> {
@@ -212,6 +209,7 @@ fn Ui.see<M: std.Storable + std.Clone>(mut u: Ui<M>, move s: Seen) -> Option<u64
     let p = u.place()
     s.parent = p.seen
     s.layer = p.layer
+    u.held_by(s.id)
     u.frame.seen.push(move s)
     .Some(u.frame.seen.len() - 1)
 }
@@ -311,7 +309,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, labels, toasts, moving, scrollers } = move inner
+    let Frame { seen, tips, stops, leaving, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, pictures, labels, toasts, moving, scrollers, held, faces, films, plays } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     u.frame.stops.append_move(move stops)
@@ -319,6 +317,9 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         let Leaving { id, msg } = move l
         u.frame.leaving.push(Leaving<M> { id, msg: wrap(move msg) })
     }
+    for m in move says { u.frame.says.push(wrap(move m)) }
+    u.frame.told.append_move(move told)
+    u.frame.tops.append_move(move tops)
     u.frame.placed.append_move(move placed)
     u.frame.keys.append_move(move keys)
     u.frame.fields.append_move(move fields)
@@ -327,10 +328,14 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     u.frame.seen_toasts.append_move(move seen_toasts)
     u.frame.layers.append_move(move layers)
     u.frame.pictures.append_move(move pictures)
+    u.frame.films.append_move(move films)
+    u.frame.plays.append_move(move plays)
     u.frame.labels.append_move(move labels)
     if toasts is .Some(_) { u.frame.toasts = toasts }
     if moving { u.frame.moving = true }
     u.frame.scrollers.append_move(move scrollers)
+    u.frame.held.append_move(move held)
+    u.frame.faces.append_move(move faces)
     for q in move queued { u.queued.push(q.wrapped({ move c => wrap(move c) })) }
 }
 
@@ -349,16 +354,20 @@ fn Ui.locked_by<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> {
 }
 
 /// A text without a control of its own.
-pub fn Ui.label<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) {
+pub fn Ui.label<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) { u.label_in(text, look, .None) }
+
+fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, face: Option<u8>) {
+    let font = look.font()
+    if face is .Some(slot) { font.face = slot }
     let p = u.place()
     let ink = if look.hover is .Some(h) && p.lit { h } else { look.ink }
-    let st = u.v.style(ui.Style { font: look.font(), color: .Some(u.shown(ink, p.ground).color()) })
+    let st = u.v.style(ui.Style { font, color: .Some(u.shown(ink, p.ground).color()) })
     let ix = p.count
     u.places[u.places.len() - 1].count = ix + 1
     let one = ui.Sizing.Fixed { pt: look.height() }
     let (w, h) = match look.fit {
         .Hug => {
-            let need = u.v.measure_text(text, look.font())
+            let need = u.v.measure_text(text, font)
             if look.max_w > 0.0 && need > look.max_w { (ui.Sizing.Fixed { pt: look.max_w }, one) } else { (ui.Sizing.Fixed { pt: std.f32.ceil(need * 2.0) / 2.0 }, one) }
         }
         .Cut => (ui.Sizing.Fill, one)
@@ -420,8 +429,24 @@ pub fn Ui.shortcut<M: std.Storable + std.Clone>(mut u: Ui<M>, chord: str, msg: M
     for p in nz.ui.keys.presses_of(chord) { u.v.key(p.key, p.mods, .Both { own: .Keyed, msg: msg.clone() }) }
 }
 
-/// Tab and Shift+Tab go round the controls of the layer they are bound in, in the order drawn, a group being one stop.
 fn Ui.tab_keys<M: std.Storable + std.Clone>(mut u: Ui<M>) {
     u.v.key(.Tab, ui.Mods {}, .Own { own: .Step { back: false } })
     u.v.key(.Tab, ui.Mods { shift: true }, .Own { own: .Step { back: true } })
+}
+
+/// A name for controls that are one stop for Tab together, for `Hit.group`.
+pub fn Ui.child_group<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> ui.Id { u.child_id(key) }
+
+/// Sends a message when the pointer moves onto what was drawn last, unless `there` says it already counts.
+pub fn Ui.on_point<M: std.Storable + std.Clone>(mut u: Ui<M>, msg: M, there: bool) {
+    u.v.on_input { move e => match e.kind { .Move => if there { ui.Reply<Act<M>>.Pass } else { .Send(.Say { msg: msg.clone() }) }, _ => .Pass } }
+}
+
+/// A text in a family and weight of its own, such as the name of a font in that font. The bundled families have to be known
+/// to the system: `nz.sys.Fonts.register`. An unknown one shows in the kit's own face.
+pub fn Ui.sample<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, family: str, weight: u16, look: Type = Type {}) {
+    let key = "$family:$weight"
+    let slot = u.mem.faces.lookup(key)
+    if slot is .None && !u.v.is_probe && !u.frame.faces.contains(key) { u.frame.faces.push(key.clone()) }
+    u.label_in(text, look, if slot == .Some(0) { .None } else { slot })
 }

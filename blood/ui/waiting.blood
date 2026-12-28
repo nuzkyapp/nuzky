@@ -1,0 +1,21 @@
+/// Things that run one after the other, each once the one before ended, however it ended: edits, saves, requests that must
+/// not overtake each other.
+namespace nz.ui.waiting
+
+pub struct Queue<T> { items: Vec<T> = [], runs: bool = false }
+
+/// Takes one more; the answer is what to start now, None while another still runs.
+pub fn Queue.add<T>(mut q: Queue<T>, move item: T) -> Option<T> {
+    if q.runs { q.items.push(move item); return .None }
+    q.runs = true
+    .Some(move item)
+}
+
+/// The one that ran has ended; the answer is what to start next.
+pub fn Queue.ended<T>(mut q: Queue<T>) -> Option<T> {
+    let next: Option<T> = try { .Some(q.items.remove(0)?) } catch { std.NotFound { .. } => .None }
+    q.runs = next is .Some(_)
+    next
+}
+
+pub fn Queue.busy<T>(q: Queue<T>) -> bool { q.runs }

@@ -22,7 +22,6 @@ pub struct Hit<M> {
     pub ring: f32 = 1.0
     /// The corners of the focus outline, when the box itself has none.
     pub ring_radius: Option<f32> = .None
-    /// Its size, when known: its light and outline then need no second draw.
     size: Option<(f32, f32)> = .None
     axis: Axis = .Row
 }
@@ -33,7 +32,6 @@ pub struct Key<M> { pub key: ui.KeyIn, pub shift: bool = false, act: Act<M> }
 /// A key that sends a message while the control has the keyboard.
 pub fn on_key<M: std.Storable + std.Clone>(key: ui.KeyIn, move msg: M) -> Key<M> { Key<M> { key, act: .Say { msg: move msg } } }
 
-/// How a control stands: under the pointer, pressed, or with the keyboard on it.
 @derive(Copy) struct Stand { hit: ui.Id, over: bool, down: bool, focused: bool }
 
 fn Ui.stand<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, off: bool) -> Stand {
@@ -43,7 +41,6 @@ fn Ui.stand<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, off: bool) -> S
     Stand { hit, over, down: over && u.mem.pressed == hit, focused: u.mem.focus == hit && u.mem.focus_seen }
 }
 
-/// The box of a control: what takes the press lies under what `body` draws. Answers the group to close and the row in it.
 fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, ui.Group) {
     let axis = how.axis
     let (g, ground) = u.open_hit(key, name, lay, s, move how, move act)
@@ -51,7 +48,6 @@ fn Ui.open_control<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     (move g, move inner)
 }
 
-/// The first half: a drag of the control is attached right after it.
 fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, s: Stand, move how: Hit<M>, move act: Act<M>) -> (ui.Group, Ink) {
     let Hit { role, off, on, value, tip, space, keys, group, home, skip, ring, ring_radius, size, axis: _ } = move how
     let outside = u.place()
@@ -89,6 +85,7 @@ fn Ui.open_hit<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     if !u.v.is_probe {
         if !dead || !skip { u.frame.stops.push(Stop { id: s.hit, group, home, layer: outside.layer }) }
         u.frame.keys.push((key.clone(), s.hit))
+        u.held_by(s.hit)
         let _ = u.see(Seen { id: s.hit, key: key.clone(), role, name: name.clone(), value: move value, off: off.clone(), on })
         let says = if off is .Some(why) { why.clone() } else { move tip }
         u.tip_for(s.hit, says, dead)
@@ -148,6 +145,34 @@ pub fn Ui.grab<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, l
     u.shut_control(move g, move inner)
 }
 
+/// A control that hears every key while it has the keyboard, to record a shortcut: `heard` gets each press and answers what
+/// it means, None for a key it leaves alone. `msg` is for a press of the pointer.
+@inline
+pub fn Ui.key_catcher<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, heard: |nz.ui.keys.Press| -> Option<M>, body: |mut Ui<M>| -> ()) {
+    let axis = how.axis
+    let s = u.stand(key, false)
+    let (g, ground) = u.open_hit(key, name, lay, s, move how, .Say { msg: move msg })
+    u.v.on_input { move e =>
+        let p: Option<nz.ui.keys.Press> = match e.kind {
+            .Key { key: pressed, .. } => .Some(nz.ui.keys.Press { key: pressed, mods: e.mods })
+            .Text { text } => typed_key(text, e.mods)
+            _ => .None
+        }
+        let means: Option<M> = if p is .Some(press) { heard(press) } else { .None }
+        match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Both { own: .Keyed, msg: move m }), .None => .Pass }
+    }
+    let inner = u.open_inside(lay, s, axis, ground)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+}
+
+fn typed_key(text: str, mods: ui.Mods) -> Option<nz.ui.keys.Press> {
+    if text.char_count() != 1 { return .None }
+    let ch: u32 = 0
+    for c in text.chars() { let n: u32 = c; ch = n }
+    .Some(nz.ui.keys.Press { key: .Char { ch }, mods })
+}
+
 fn Ui.under_lock<M: std.Storable + std.Clone>(u: Ui<M>, move how: Hit<M>) -> Hit<M> {
     if u.locked_by() is .Some(why) { how.off = .Some(why) }
     how
@@ -156,7 +181,6 @@ fn Ui.under_lock<M: std.Storable + std.Clone>(u: Ui<M>, move how: Hit<M>) -> Hit
 /// Whether the pointer is over the control being drawn.
 pub fn Ui.pointed<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.place().lit }
 
-/// `aria-disabled:opacity-40`: what is drawn until `undim` shows at 40 %.
 fn Ui.dimmed<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool) {
     if !on { return }
     let ix = u.places.len() - 1
@@ -256,7 +280,6 @@ fn Ui.button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: st
     u.undim(off)
 }
 
-/// A text inside a control that already told a screen reader its name.
 fn Ui.words<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type) {
     u.label(text, look)
     if !u.v.is_probe && u.mem.recording { let _ = u.frame.seen.pop() ?? Seen { id: u.last, key: "", role: .Text } }

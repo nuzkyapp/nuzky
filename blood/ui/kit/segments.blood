@@ -109,7 +109,6 @@ fn segment_weight(t: Track, chosen: bool) -> Weight {
     match t { .SmallTabs => .Medium, _ => if chosen { .Semibold } else { .Medium } }
 }
 
-/// `flex-1` gives every segment the same width, or its own where that is not enough; `flex-auto` shares what is left.
 fn segment_widths(needs: Vec<f32>, room: f32, t: Track) -> Vec<f32> {
     let n = needs.len()
     if room <= 0.0 || t == .Bar || n == 0 { return [] }
@@ -177,7 +176,6 @@ pub fn Ui.check_mark<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool, mixed:
     u.shut(move g)
 }
 
-/// Lines of a lucide icon in its 24 px square, drawn `size` wide with a stroke of its own.
 fn Ui.strokes<M: std.Storable + std.Clone>(mut u: Ui<M>, inset: f32, size: f32, width: f32, ink: Ink, lines: Vec<(f32, f32, f32, f32)>) {
     let k = size / 24.0
     let c = u.shown(ink, u.place().ground).color()

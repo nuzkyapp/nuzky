@@ -1,0 +1,64 @@
+/// The families a text can take, as the engine lists them, and their weights: each asked for once.
+namespace nz.ui.fonts
+
+/// What the engine draws when a text has no font set.
+pub const DEFAULT: str = "Inter"
+
+pub fn weights() -> Vec<u16> { [100, 200, 300, 400, 500, 600, 700, 800, 900] }
+
+pub fn weight_name(w: u16) -> str {
+    match w { 100 => "Thin", 200 => "Extra Light", 300 => "Light", 400 => "Regular", 500 => "Medium", 600 => "Semibold", 700 => "Bold", 800 => "Extra Bold", 900 => "Black", _ => "$w" }
+}
+
+/// The one of the weights of `list` drawn for `wanted`: the nearest, the heavier of two as near.
+pub fn nearest_weight(list: Vec<u16>, wanted: u16) -> u16 {
+    let best: Option<u16> = .None
+    for b in list {
+        let far = (b.to_i32() - wanted.to_i32()).abs()
+        let take = if best is .Some(a) { far <= (a.to_i32() - wanted.to_i32()).abs() } else { true }
+        if take { best = .Some(b) }
+    }
+    best ?? wanted
+}
+
+pub struct Fonts {
+    /// The families that ship with Nuzky, then those of this computer; None while they load.
+    pub bundled: Option<Vec<str>> = .None
+    pub system: Vec<str> = []
+    pub error: Option<str> = .None
+    weights: Map<str, Vec<u16>> = Map.new()
+    asked: Vec<str> = []
+    listing: bool = false
+}
+
+/// Whether the families have to be asked for now; the answer goes to `listed` or `failed`.
+pub fn Fonts.need_list(mut f: Fonts) -> bool {
+    if f.listing || f.bundled is .Some(_) { return false }
+    f.listing = true
+    true
+}
+
+pub fn Fonts.listed(mut f: Fonts, move bundled: Vec<str>, move system: Vec<str>) { f.bundled = .Some(move bundled); f.system = move system; f.error = .None }
+/// The next look asks again.
+pub fn Fonts.failed(mut f: Fonts, why: str) { f.listing = false; f.error = .Some(why.clone()) }
+
+/// The weights a family can pick, None while they load.
+pub fn Fonts.weights_of(f: Fonts, family: str) -> Option<Vec<u16>> { f.weights.lookup(if family == "" { DEFAULT } else { family }) }
+
+/// Whether this family's weights have to be asked for now.
+pub fn Fonts.need_weights(mut f: Fonts, family: str) -> bool {
+    if f.weights.contains(family) || f.asked.contains(family) { return false }
+    f.asked.push(family.clone())
+    true
+}
+
+/// The answer; every weight when they could not be read, and the next look asks again.
+pub fn Fonts.weights_are(mut f: Fonts, family: str, list: Option<Vec<u16>>) {
+    if list is .None { f.asked.retain { a => a != family } }
+    f.weights.insert(family.clone(), if list is .Some(own) { own.clone() } else { weights() })
+}
+
+pub fn Fonts.knows(f: Fonts, family: str) -> bool {
+    let .Some(bundled) = f.bundled else { return true }
+    bundled.contains(family) || f.system.contains(family)
+}

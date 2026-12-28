@@ -347,7 +347,6 @@ priv fn put(mut changed: Vec<Changed>, action: Action, move keys: Vec<str>) {
     changed.push(Changed { action, keys: move keys })
 }
 
-/// Drops the changes that are the set's own keys again.
 priv fn tidy(preset: Preset, move changed: Vec<Changed>) -> Vec<Changed> {
     let out: Vec<Changed> = []
     for c in move changed { if c.keys != preset.keys(c.action) { out.push(move c) } }
@@ -469,7 +468,6 @@ pub fn Keys.with(k: Keys, label: str, a: Action) -> str {
 
 priv const SHIFTED: str = "!1@2#3$$4%5^6&7*8(9)0_-+=~`{[}]|\\:;\"'<,>.?/"
 
-/// The key of a US keyboard that types the character with Shift, and the other way round.
 priv fn unshifted(ch: u8) -> Option<u8> {
     let i: u64 = 0
     while i + 1 < SHIFTED.len() { if SHIFTED.byte(i) == ch { return .Some(SHIFTED.byte(i + 1)) }; i += 2 }

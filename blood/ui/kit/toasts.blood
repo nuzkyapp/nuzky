@@ -22,7 +22,6 @@ struct Toast {
     tag: str
     action: Option<str>
     secondary: Option<str>
-    /// What is left of its time while nobody looks at it.
     left_ns: Option<u64>
 }
 
@@ -35,7 +34,6 @@ fn Toast.lifetime(kind: ToastKind, sticky: bool, acts: bool) -> Option<u64> {
     if sticky || kind == .Error || kind == .Warning { .None } else { .Some(if acts { 7 * SECOND } else { 5 * SECOND }) }
 }
 
-/// Adds one; answers the toasts that made room for it or were the same.
 fn add_toast(mut all: Vec<Toast>, move t: Toast) -> Vec<u64> {
     let gone: Vec<u64> = []
     let same: Option<u64> = .None
@@ -61,7 +59,7 @@ pub fn Ui.toasts<M: std.Storable + std.Clone>(mut u: Ui<M>, left: f32, bottom: f
     let g = u.v.open_col("nz-toasts", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.End, gap: 8.0, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom }, style: layer })
     if n > 0 { u.v.key(.F { n: 8 }, ui.Mods {}, .Own { own: .NewestToast }) }
     let p = u.place()
-    u.places.push(Place { id: u.v.scope_id(), axis: .Col, ground: PANEL, dims: 0, ..p })
+    u.places.push(Place { id: u.v.scope_id(), axis: .Col, ground: PANEL, dims: 0, scroller: ui.Id.none(), ..p })
     if !u.v.is_probe { u.frame.toasts = .Some(u.v.scope_id()) }
     let w = std.num.min<f32>(TOAST_W, room)
     for i in 0..n {

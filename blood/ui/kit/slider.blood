@@ -90,19 +90,16 @@ fn Range.share(r: Range, v: f64) -> f32 {
 
 fn place_on(w: f32, thumb: f32, f: f32) -> f32 { thumb * 0.5 + f * (w - thumb) }
 
-/// A flat mark on the open box, which keeps no node.
 fn Ui.mark<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, y: f32, w: f32, h: f32, radius: f32, ink: Ink, ground: Ink) {
     if w <= 0.0 || h <= 0.0 { return }
     let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: u.shown(ink.over(ground), ground).color(), radius })
 }
 
-/// The dark half pixel around a thumb.
 fn Ui.under<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, w: f32, h: f32, radius: f32) {
     let p = u.place()
     let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 0.5, 0.5, w + 1.0, h + 1.0), fill: u.shown(black(0.35).over(p.ground), p.ground).color(), radius: radius + 0.5 })
 }
 
-/// A track that shows what it changes: full between `lo` and `hi`, half under the panel elsewhere.
 fn Ui.tinted<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, y: f32, h: f32, tint: Vec<Ink>, lo: f32, hi: f32, quiet: bool) {
     let ground = u.place().ground
     let n = (w / 2.0).to_u64()
@@ -132,7 +129,6 @@ pub struct RowSpec {
     pub tip: str = ""
 }
 
-/// The longest label that stands beside its slider.
 const INLINE_LABEL: u64 = 12
 
 /// A property row as in CapCut: the label, the slider and a typeable value on one line: `Slider`.

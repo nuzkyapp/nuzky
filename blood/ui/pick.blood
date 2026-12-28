@@ -1,0 +1,17 @@
+/// Where a dialog for files starts. On Windows a dialog told where to start no longer remembers it itself, so the folder of
+/// the last file is kept here; the other systems remember it.
+namespace nz.ui.pick
+
+priv const KEY: str = "nuzky.pickFolder"
+
+/// The folder to give the shell's `file_dialog_start` as the last one.
+pub fn last_folder(s: nz.ui.stored.Stored) -> Option<str> { s.text(KEY) }
+
+/// Keeps the folder of what was picked: `path` itself when folders were asked for. Not after a dialog that was told by the
+/// app where to start.
+pub fn picked(mut s: nz.ui.stored.Stored, path: str, folders: bool, told: bool, windows: bool = nz.ui.system.windows()) {
+    if !windows || told || path == "" { return }
+    let end = path.len()
+    while !folders && end > 0 && path.byte(end - 1) != 47u8 && path.byte(end - 1) != 92u8 { end -= 1 }
+    s.set(KEY, "${path[0..end]}")
+}

@@ -3,7 +3,6 @@ namespace nz.ui.kit
 /// A section that folds to its title and what is set in it: the summary is `fg` while something is `set`, else muted.
 pub struct Fold<M> { pub open: bool, pub toggle: M, pub summary: Vec<str>, pub set: bool = false }
 
-/// What a folded section says: whole items, as many as fit.
 fn Ui.summary<M: std.Storable + std.Clone>(mut u: Ui<M>, items: Vec<str>, look: Type, room: f32) {
     if items.len() == 0 { return }
     if items.len() == 1 { u.label(items[0], Type { fit: .Cut, ..look }); return }
@@ -71,7 +70,6 @@ fn Ui.fold_head<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str,
     u.shut_control(move g, move row)
 }
 
-/// A plate that reaches `x` and `y` px past the row it lies under: `-mx-1.5 -my-1.5`.
 fn Ui.plate<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, y: f32, radius: f32, ink: Ink, focused: bool) {
     let .Some(r) = u.rect_of(u.place().id) else { return }
     let p = u.place()
@@ -151,7 +149,8 @@ pub struct TileSpec<M> {
 }
 
 /// A preset: a preview on top, its label below, a check while it is the one: `PresetTile`. `w` is its width, from
-/// `Ui.columns`; `body` draws the preview in a box of that width and the ratio's height, and `Ui.pointed` says when to play it.
+/// `Ui.columns`; `body` draws the preview in a box 2 px
+/// narrower, for the line around it, and as tall as the ratio says, and `Ui.pointed` says when to play it.
 @inline
 pub fn Ui.tile<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, w: f32, move msg: M, move spec: TileSpec<M>, body: |mut Ui<M>| -> ()) {
     let TileSpec { ratio, short, off, tip, check_left, item, keys } = move spec
@@ -165,8 +164,8 @@ pub fn Ui.tile<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, 
     if on { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-1.0, -1.0, w + 2.0, h + 2.0), fill: ui.Color.clear(), radius: 11.0, border_w: 1.0, border_color: u.shown(ACCENT, u.place().ground).color() }) }
     let edge = if on { ACCENT } else if s.over { white(0.3) } else { white(0.08) }
     u.stack("picture", w: .Px(w), h: .Px(h), radius: 10.0, fill: if short { white(0.06) } else { BG }, clip: true) { mut u =>
-        body(mut u)
         u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, line: edge)
+        u.at("in", 1.0, 1.0) { mut u => u.stack("in", w: .Px(w - 2.0), h: .Px(h - 2.0), radius: 9.0, clip: true) { mut u => body(mut u) } }
         if on {
             u.at("check", if check_left { 5.0 } else { w - 21.0 }, 5.0) { mut u =>
                 u.stack("badge", w: .Px(16.0), h: .Px(16.0), radius: ROUND, fill: ACCENT_STRONG, shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.strokes(2.5, 11.0, 3.0, white(1.0), [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) }

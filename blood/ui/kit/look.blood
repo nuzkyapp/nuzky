@@ -131,7 +131,6 @@ fn Icon.text(i: Icon) -> str {
     pub heading: bool = false
 }
 
-/// The fonts, by the names the files are registered under. The numbers are places in Blood's table of faces.
 priv const SANS: u8 = 16
 priv const SANS_TABULAR: u8 = 20
 priv const MONO: u8 = 24

@@ -1,12 +1,13 @@
 namespace nz.ui.kit_tests
 
-enum Msg { Pressed { what: str }, Scale { v: f64 }, Name { t: str }, Open { on: bool }, Toast { text: str, kind: nz.ui.kit.ToastKind }, Undo, Lock, Tab { t: str }, Size { v: f32 } }
+enum Msg { Pressed { what: str }, Scale { v: f64 }, Name { t: str }, Open { on: bool }, Toast { text: str, kind: nz.ui.kit.ToastKind }, Undo, Lock, Tab { t: str }, Size { v: f32 }, Script { t: str }, Send }
 
-struct App { log: Vec<str> = [], scale: f64 = 100.0, name: str = "", open: bool = false, locked: bool = false, tab: str = "Video", size: f32 = 300.0 }
+struct App { log: Vec<str> = [], scale: f64 = 100.0, name: str = "", open: bool = false, locked: bool = false, tab: str = "Video", size: f32 = 300.0, script: str = "", sent: str = "", long: bool = false }
 
 fn scale_range() -> nz.ui.kit.Range { nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" } }
 
 fn draw(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    if s.long { return long(s, mut u) }
     let lock: Option<str> = if s.locked { .Some(nz.ui.kit.AI_EDITING) } else { .None }
     u.col("page", w: .Fill, h: .Fill, gap: 8.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.PANEL) { mut u =>
         u.locked("tools", lock, nz.ui.kit.Lay { gap: 8.0 }) { mut u =>
@@ -49,9 +50,21 @@ fn draw(s: App, mut u: nz.ui.kit.Ui<Msg>) {
     }
 }
 
+fn long(s: App, mut u: nz.ui.kit.Ui<Msg>) {
+    u.col("page", w: .Px(320.0), h: .Fill, gap: 8.0, pad: nz.ui.kit.pad(16.0, 16.0), fill: nz.ui.kit.PANEL) { mut u =>
+        u.text_area("script", "Script", s.script, nz.ui.kit.AreaLook { hint: "What you want to say", most: 3 }, [nz.ui.kit.on_key(.Enter, .Send)]) { t => .Script { t: t.clone() } }
+        u.scroll("list", nz.ui.kit.Lay { w: .Fill, h: .Px(200.0), gap: 4.0 }, true) { mut u =>
+            for i in 0..30u64 { u.button("row-$i", "Row $i", .Pressed { what: "row $i" }) }
+        }
+        u.button("show", "Show row 20", .Pressed { what: "show" })
+    }
+}
+
 fn update(mut s: App, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     match move m {
-        .Pressed { what } => s.log.push(move what)
+        .Pressed { what } => { if what == "show" { c.show("row-20") }; s.log.push(move what) }
+        .Script { t } => s.script = move t
+        .Send => s.sent = std.mem.take(mut s.script)
         .Scale { v } => { s.scale = v; s.log.push("scale") }
         .Name { t } => s.name = move t
         .Open { on } => s.open = on
@@ -307,6 +320,76 @@ test "a gap between panes drags, steps, stops and resets" {
         assert d.state.size == 336.0
         d.double_click("gap")?
         assert d.state.size == 300.0
+        d.close()
+    }
+}
+
+test "a text of several lines takes typing, moving, selecting, undo and the clipboard" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.redraw()
+        let one = d.place("script")?.h
+        d.click("script")?
+        d.type_text("Příliš žluťoučký")
+        d.key("Shift+Enter")
+        d.type_text("kůň")
+        assert d.state.script == "Příliš žluťoučký\nkůň"
+        d.key("↑")
+        d.key("Home")
+        d.type_text("A ")
+        assert d.state.script == "A Příliš žluťoučký\nkůň"
+        d.key("Ctrl+A")
+        d.key("Ctrl+C")
+        d.key("End")
+        d.key("Backspace")
+        assert d.state.script == "A Příliš žluťoučký\nků"
+        d.key("Ctrl+Z")
+        assert d.state.script == "A Příliš žluťoučký\nkůň"
+        d.key("Ctrl+A")
+        d.key("Ctrl+X")
+        assert d.state.script == ""
+        d.key("Ctrl+V")
+        d.key("Ctrl+V")
+        assert d.state.script == "A Příliš žluťoučký\nkůňA Příliš žluťoučký\nkůň"
+        assert d.place("script")?.h > one * 1.8
+        d.key("Enter")
+        assert d.state.sent == "A Příliš žluťoučký\nkůňA Příliš žluťoučký\nkůň" && d.state.script == ""
+        assert d.on("script")?.value == ""
+        assert d.place("script")?.h == one
+        d.type_text("a word that is long enough to wrap on to the line below it")
+        assert d.text("page/script").len() > 0
+        d.type_text("!")
+        assert d.state.script.ends_with("below it!")
+        d.close()
+    }
+}
+
+test "a list scrolls by the wheel, by its thumb, to the control that Tab reaches and to one that is asked for" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.redraw()
+        let list = d.place("list")?
+        let first = d.place("row-0")?.y
+        d.move_to(list.x + 40.0, list.y + 40.0)
+        d.wheel(120.0)
+        assert d.place("row-0")?.y < first - 60.0
+        d.wheel(-500.0)
+        assert d.place("row-0")?.y == first
+        d.move_to(list.x + list.w - 5.0, list.y + 10.0)
+        d.down()
+        d.move_to(list.x + list.w - 5.0, list.y + 60.0)
+        d.up()
+        d.settle()
+        assert d.place("row-0")?.y < first - 200.0
+        d.click("show")?
+        let row = d.place("row-20")?
+        assert row.y >= list.y - 0.5 && row.y + row.h <= list.y + list.h + 0.5
+        d.focus("row-20")
+        for _ in 0..5u64 { d.key("Tab") }
+        assert d.focused() == "row-25"
+        assert d.place("row-25")?.y + 32.0 <= list.y + list.h + 0.5
         d.close()
     }
 }

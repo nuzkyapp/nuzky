@@ -1,0 +1,101 @@
+/// What the codes of failures mean in words.
+namespace nz.ui.error_words
+
+/// The first letter as a capital.
+pub fn sentence(s: str) -> str {
+    if s == "" { return "" }
+    let b = s.byte(0)
+    let n: u64 = if b < 0x80 { 1 } else if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else { 4 }
+    "${std.text.upper(s[0..n])}${s[n..s.len()]}"
+}
+
+priv const AS_IT_IS: [str; 12] = ["AGENT_BUSY", "SPLIT_UNAVAILABLE", "HDR_UNAVAILABLE", "FORMAT_UNAVAILABLE", "MODEL_IN_USE", "NETWORK_MEDIA", "NEWER_FORMAT", "NEWER_PROJECT", "RATE_LIMITED", "SOURCE_REFUSED", "STORAGE_BUSY", "UNREADABLE"]
+
+priv const WORDS: [(str, str); 14] = [
+    ("RECOVERY_PENDING", "Choose what happens to the unfinished AI edit first."),
+    ("RUN_ACTIVE", "AI is editing. Stop it to edit yourself."),
+    ("RUN_BUSY", "An AI edit is still open. Stop it first."),
+    ("EPOCH_CHANGED", "Another project was opened meanwhile, so this did not happen."),
+    ("NEWER_NUZKY", "A newer Nuzky saved that version. Update Nuzky to see or restore it."),
+    ("AUDIO_NOT_READY", "The sound of the clips is still being prepared. Try again in a moment."),
+    ("DESTINATION_EXISTS", "A file with that name already exists."),
+    ("HISTORY_CORRUPT", "That version could not be read, so the project is unchanged."),
+    ("MODEL_INVALID", "The model did not download completely. Try again to download it anew."),
+    ("THUMBNAIL_MISSING", "This project has no cover in that format yet."),
+    ("NOT_SUGGESTED", "That suggestion is gone; the style was learned again meanwhile."),
+    ("NOTHING_TO_REVERT", "That rule has not changed, so there is nothing to put back."),
+    ("UNKNOWN_RULE", "That rule is no longer in your style."),
+    ("INVALID_KEY", "A Freesound API key has only letters and digits. Copy it again from Freesound."),
+]
+
+/// A failure's code and what follows it: "EDIT_REJECTED: unknown clip x".
+pub fn split(text: str) -> (str, str) {
+    let n: u64 = 0
+    while n < text.len() && (text.byte(n) >= 65 && text.byte(n) <= 90 || text.byte(n) == 95u8 || n > 0 && text.byte(n) >= 48 && text.byte(n) <= 57) { n += 1 }
+    if n < 3 || n < text.len() && text.byte(n) != 58u8 { return ("", text.clone()) }
+    (text[0..n].clone(), if n == text.len() { "" } else { "${text[n + 1..text.len()].trim()}" })
+}
+
+/// What a code means, with the `detail` after it; None for a code without words of its own, whose text shows as it came.
+pub fn words(code: str, detail: str) -> Option<str> {
+    for c in AS_IT_IS { if c == code { return .Some(detail.clone()) } }
+    for (c, text) in WORDS { if c == code { return .Some(text.clone()) } }
+    match code {
+        "EDIT_REJECTED" => {
+            let what = without_end(without_end(detail, "; project unchanged"), ".")
+            for gone in ["clip", "track", "asset", "media"] {
+                let start = "unknown $gone"
+                if std.text.lower(what).starts_with(start) && !continues(what, start.len()) {
+                    return .Some("That ${if gone == "asset" { "media item" } else { gone.clone() }} was removed meanwhile, so nothing changed.")
+                }
+            }
+            .Some("${sentence(what)}. The project is unchanged.")
+        }
+        "INVALID_PROJECT" => .Some("That change would break the project ($detail), so it was not made.")
+        "MODEL_WEAK" => .Some(without_ids(detail))
+        "NO_ROOM" => .Some(sentence(detail))
+        "OFFLINE" | "SOURCE_FAILED" | "SOUND_UNAVAILABLE" => .Some(without_reason(detail))
+        "NAME_INVALID" | "NAME_EXISTS" | "NAMES_FULL" | "TOO_LONG" => .Some("${sentence(detail)}.")
+        "SIGN_IN_FAILED" => .Some("${sentence(without_end(detail, "."))}.")
+        _ => .None
+    }
+}
+
+/// Every code with words here.
+pub fn codes() -> Vec<str> {
+    let out: Vec<str> = []
+    for c in AS_IT_IS { out.push(c.clone()) }
+    for (c, _) in WORDS { out.push(c.clone()) }
+    for c in ["EDIT_REJECTED", "INVALID_PROJECT", "MODEL_WEAK", "NO_ROOM", "OFFLINE", "SOURCE_FAILED", "SOUND_UNAVAILABLE", "NAME_INVALID", "NAME_EXISTS", "NAMES_FULL", "TOO_LONG", "SIGN_IN_FAILED"] { out.push(c.clone()) }
+    out
+}
+
+priv fn without_end(s: str, end: str) -> str { if s.ends_with(end) { s[0..s.len() - end.len()].clone() } else { s.clone() } }
+
+priv fn continues(s: str, at: u64) -> bool {
+    if at >= s.len() { return false }
+    let b = s.byte(at)
+    b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95u8
+}
+
+priv fn without_reason(s: str) -> str {
+    if !s.ends_with(")") { return s.clone() }
+    for i in 0..s.len() - 1 { if s.byte(i) == 32u8 && s.byte(i + 1) == 40u8 { return s[0..i].clone() } }
+    s.clone()
+}
+
+priv fn without_ids(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i + 2 < s.len() {
+        if s.byte(i) == 32u8 && s.byte(i + 1) == 40u8 {
+            let k = i + 2
+            while k < s.len() && (continues(s, k) || s.byte(k) == 46u8 || s.byte(k) == 45u8) { k += 1 }
+            if k > i + 2 && k < s.len() && s.byte(k) == 41u8 { out.push(s[from..i]); from = k + 1; i = from; continue }
+        }
+        i += 1
+    }
+    out.push(s[from..s.len()])
+    out
+}

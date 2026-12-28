@@ -12,6 +12,10 @@ pub enum Own {
     Nothing
     /// Keys were used last, so what takes the focus shows it.
     Keyed
+    /// The first line a text area shows.
+    Top { id: ui.Id, top: u64 }
+    /// Cmd+C, X and V in a text area, whose text the clipboard then changes.
+    Clip { id: ui.Id, what: Clip, field: ui.TextField }
     /// Scrolls a scroller by a distance.
     ScrollBy { id: ui.Id, dy: f32 }
     ScrollTo { id: ui.Id, y: f32 }
@@ -97,9 +101,12 @@ pub struct Seen {
 
 struct Tip { id: ui.Id, text: str, off: bool, layer: u32, end: ui.Id }
 @derive(Copy) struct Stop { id: ui.Id, group: ui.Id, home: bool, layer: u32 }
-/// A field that starts with its whole text selected, and that text.
-struct FieldSeen { id: ui.Id, text: str, whole: bool }
-struct Typing { field: ui.TextField, touched: bool }
+struct FieldSeen { id: ui.Id, text: str, whole: bool, area: bool = false }
+struct Typing {
+    field: ui.TextField
+    touched: bool
+    owed: bool = false
+}
 struct Leaving<M> { id: ui.Id, msg: M }
 
 /// What a draw leaves for the turn after it.
@@ -108,26 +115,27 @@ pub struct Frame<M> {
     tips: Vec<Tip> = []
     stops: Vec<Stop> = []
     leaving: Vec<Leaving<M>> = []
-    /// Boxes whose place the next draw needs.
+    says: Vec<M> = []
+    told: Vec<u64> = []
+    tops: Vec<(u64, u64)> = []
     placed: Vec<ui.Id> = []
-    /// Keys of controls, for `Cmds.focus`.
     keys: Vec<(str, ui.Id)> = []
     fields: Vec<FieldSeen> = []
-    /// Keys whose place a popover needs.
     asked: Vec<str> = []
-    /// Which control of each layer takes the keyboard first.
     opens: Vec<str> = []
     first_mark: Option<u64> = .None
     submenus: Vec<u64> = []
     seen_toasts: Vec<(u64, ui.Id)> = []
-    /// Open menus and dialogs from below: what is under the last one rests.
     layers: Vec<ui.Id> = []
     pictures: Vec<str> = []
+    films: Vec<str> = []
+    plays: Vec<u64> = []
     labels: Vec<(ui.Id, f32)> = []
     toasts: Option<ui.Id> = .None
-    /// Something moves by the clock, so the next frame follows at once.
     moving: bool = false
     scrollers: Vec<ui.Id> = []
+    held: Vec<(ui.Id, ui.Id)> = []
+    faces: Vec<str> = []
 }
 
 /// What the kit remembers between draws. `Stage` keeps it.
@@ -146,20 +154,20 @@ pub struct Memory {
     tip: Option<ShownTip> = .None
     toasts: Vec<Toast> = []
     pictures: Map<str, ui.ImageId> = Map.new()
+    missing: Vec<str> = []
+    films: Map<str, (u64, f32)> = Map.new()
+    plays: Map<u64, u64> = Map.new()
     anchors: Map<str, ui.Id> = Map.new()
     reaches: Map<u64, Reach> = Map.new()
-    /// Whether a video plays, which spares it what moves over it.
+    tops: Map<u64, u64> = Map.new()
+    faces: Map<str, u8> = Map.new()
     still: bool = false
     recording: bool = false
-    /// What the drag under way started from: a pane's size, a thumb's place.
     drag_from: Option<f32> = .None
-    /// The same of the drag before, so that two drags in a row are no double-click.
     drag_was: Option<f32> = .None
-    /// Whether a text field has the keyboard.
     typing: bool = false
 }
 
-/// Where a scroller stands: how far it is scrolled, its height and how far it can go.
 @derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }
 
 struct ShownTip { id: ui.Id, text: str, key: str, rect: ui.Rect, end: Option<ui.Rect>, lock: bool, hint: bool }
