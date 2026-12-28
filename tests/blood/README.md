@@ -62,7 +62,7 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | first-run | yes | home "first-run"; `first_run`, `top_bar` | |
 | flip | yes | inspector "Flip horizontally …"; timeline "flip"; `agent_at_work`, `like_the_preview` | |
 | gallery-looks | yes | inspector_looks and plugins "gallery-looks"; `gallery_looks` | |
-| go_back | waits | ui-export: "go_back …"; nz.shell "going back takes only the version asked for" | the menu that offers it |
+| go_back | yes | updates "go_back …"; nz.shell "going back takes only the version asked for"; `go_back` | |
 | graphics | yes | inspector_looks "graphics"; `motion_graphic` | |
 | graphics-3d | yes | inspector_looks "graphics-3d"; `scene_3d` | |
 | graphics-3d-person | yes | inspector_looks "graphics-3d-person"; `on_stage` | |
@@ -116,11 +116,11 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | speech_card | waits | nz.analysis goes on on the processor; ui-settings: "models: … the graphics card" | not on a Mac: Metal is not known to end the app, so neither app leaves it there |
 | speech_model | waits | ui-export: "speech_model, person-question …"; `model_questions` | the question's dialog in the real app |
 | split-sound | yes | inspector "splitting voice and background …"; timeline "split-sound"; `split_sound` | |
-| style | waits | ui-style: ui_flows "style"; `style`, `learn_style` | Accept all and what the agent then reads, from the page |
-| style_update | waits | ui-style: ui_flows "style_update" | the rewrite by the person's AI in the real app |
+| style | yes | ui_flows "style"; `style`, `learn_style`, `style_page` | |
+| style_update | yes | ui_flows "style_update"; `old_style` | |
 | switch_work | yes | home "switch_work"; preview "opening another project …"; `switch_work` | |
 | telemetry | waits | ui-export and ui-settings: "telemetry: …"; nz.app telemetry_tests; `quits` sends nothing unasked | the question and what it then sends |
-| templates | waits | panel "Templates: …"; ui-style: "templates: …"; `templates` | the page of templates in the real app |
+| templates | yes | panel "Templates: …"; style "templates: …"; `templates`, `template_page` | |
 | terminal_command | waits | ui-settings: "terminal command …" | the real links in the folders of the terminal |
 | text-style | yes | inspector_looks "text-style"; `text_look` | |
 | thumbnail | waits | cover, both; ui-export: "thumbnail …"; `cover` | the cover exported from the dialog |
@@ -136,8 +136,8 @@ Python needs Pillow and numpy, and FFmpeg has to be on `PATH`. A run opens no wi
 | transcript-range | yes | ui_flows "transcript-range" | |
 | transcript-reopen | yes | ui_flows "transcript-reopen"; `corrections` | |
 | transitions | yes | timeline "transitions"; panel "Transitions: …", both | |
-| update_over_video_map | waits | ui-export: "updates: the update does not wait …" | the update that ends that work |
-| updates | waits | ui-export: "updates: …"; nz.shell updates_flow_tests | the daily check and the card in the real app |
+| update_over_video_map | yes | updates "updates: the update does not wait …"; `update_over_videos` | |
+| updates | yes | updates "updates: …"; nz.shell updates_flow_tests; `daily_check`, `update_refused`, `update_restart` | an installed app that replaces itself and starts again: as in the Rust debug build a folder stands for the installed copy, and the journey starts the next Nuzky; nz.shell "the new app takes the place of the old one in one piece" follows the exchange |
 | voiceover | yes | voiceover "voiceover"; `voiceover` | |
 | youtube | yes | sounds "youtube: …" and "Video from YouTube …"; `youtube` | |
 | zoom-job | yes | transcript_panel "zoom-job"; `transcript` | |
