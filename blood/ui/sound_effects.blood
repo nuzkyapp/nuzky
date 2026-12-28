@@ -129,9 +129,9 @@ pub enum Msg { Listen { ids: Vec<str>, choice: Choice }, Choose { ids: Vec<str>,
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SoundEffects(m)) }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
-    match m {
-        .Listen { ids, choice } => listen(mut e, ids, choice)
-        .Choose { .. } => e.edit_from(me(move m), nz.ui.Edit {})
+    match move m {
+        .Listen { ids, choice } => listen(mut e, nz.ui.inspector.chosen(e, ids), choice)
+        .Choose { ids, choice } => e.edit_from(me(.Choose { ids: nz.ui.inspector.chosen(e, ids), choice }), nz.ui.Edit {})
         .Stop => stop(mut e)
     }
 }

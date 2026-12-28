@@ -146,8 +146,12 @@ pub struct Frame<M> {
     captures: bool = false
     named: Vec<(str, ui.Id)> = []
     held: Vec<(ui.Id, ui.Id)> = []
+    pins: Vec<Pin> = []
     faces: Vec<str> = []
 }
+
+/// Rows `h` tall pinned at the top of the scroller `by`, over what `held` lists from `from` to `to`.
+@derive(Copy) struct Pin { by: ui.Id, h: f32, from: u64, to: u64 }
 
 /// What the kit remembers between draws. `Stage` keeps it.
 pub struct Memory {

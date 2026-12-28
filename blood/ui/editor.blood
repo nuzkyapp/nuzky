@@ -166,7 +166,7 @@ pub struct Exports {
 pub struct Updates { pub checks: bool = false, pub way: nz.app.api.Way = .Nuzky, pub note: Option<str> = .None }
 
 /// What of the state a change of which other parts follow.
-@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool, showing: Showing, tab: Option<Tab> }
+@derive(Eq) struct Was { epoch: str, revision: u64, run: Option<str>, read_only: bool, playing: bool, time_us: i64, zoom: f64, page: Page, selection: Vec<str>, recovery: bool, showing: Showing, tab: Option<Tab>, exporting: bool }
 
 /// What the preview shows: the project's picture, or a picture in its place.
 @derive(Copy, Eq, Show) pub enum Showing { Timeline, Item, Version, Compared, Cover, Reels }
@@ -286,6 +286,8 @@ pub struct Editor {
     pub changed: Map<str, u64> = Map.new()
     /// Whether keys were used last rather than the pointer, so a control that goes hands the keyboard on.
     pub by_keyboard: bool = false
+    /// The tags of the toasts that show, as of the last message of the window.
+    pub toasts: Vec<str> = []
     /// Changes of one caption's look or place go to every caption of its track.
     pub all_captions: bool = true
     /// Jobs whose failure a screen tells itself, so the frame does not.
@@ -296,11 +298,14 @@ pub struct Editor {
     waiting: Vec<Waiting> = []
     queue: Vec<Queued> = []
     running: Option<Running> = .None
+    /// The revision of the last change before the edit or command that runs or ran last, so a row of them can tell whether they
+    /// follow one another.
+    pub changed_before: u64 = 0
     drafts: Vec<Draft> = []
     inbox: std.VecDeque<Delivery> = std.VecDeque.new<Delivery>()
     offers: Vec<Step> = []
     gesture: u64 = 0
-    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false, showing: .Timeline, tab: .None }
+    was: Was = Was { epoch: "", revision: 0, run: .None, read_only: false, playing: false, time_us: 0, zoom: 60.0, page: .Home, selection: [], recovery: false, showing: .Timeline, tab: .None, exporting: false }
     opened_from: u64 = 0
     opened_to: u64 = 0
     stopping: Vec<str> = []
@@ -328,7 +333,7 @@ pub struct Asked { pub id: u64, pub request: nz.app.api.Request }
 struct Waiting { id: u64, about: Option<Msg>, epoch: Option<str>, names: str = "" }
 
 /// Edits, undo and redo run one at a time in the order they were made.
-struct Queued { what: What, key: Option<str>, epoch: Option<str>, on: Option<str> = .None, then: Vec<Msg> }
+struct Queued { what: What, key: Option<str>, epoch: Option<str>, on: Option<str> = .None, then: Vec<Msg>, quiet: bool = false }
 
 enum What {
     Edit(Vec<nz.model.edit.EditCmd>)
@@ -339,7 +344,7 @@ enum What {
 }
 
 /// What waits for its answer; `plan` is what came of the change of the editor's own.
-struct Running { id: u64, then: Vec<Msg>, plan: Option<Plan>, key: Option<str> }
+struct Running { id: u64, then: Vec<Msg>, plan: Option<Plan>, key: Option<str>, quiet: bool }
 
 /// What a control shows while the edits it made are on their way: `key` is their `coalesce`.
 struct Draft { key: str, text: str, number: f64 }
@@ -397,6 +402,9 @@ pub enum News {
     /// Something asks for the AI panel, which opens: with a request for the person to send or change, or to translate the
     /// captions at once.
     AskAi { text: str }
+    /// A request the AI panel's agent takes at once, or finds in its field while it cannot take one, such as one of the
+    /// suggestions of the Plugins tab or Fix with AI.
+    SendToAi { text: str }
     TranslateWithAi { language: str }
     /// The AI panel's agent has to find chapters (`nz.ui.chapters.FIND`); once its turn ends, `finding` of the chapters goes.
     FindChapters
@@ -404,6 +412,8 @@ pub enum News {
     StopAi
     /// A command of the launcher that a screen of its own does, by its id in `nz.ui.commands`.
     Command { id: str }
+    /// The export dialog opened or closed.
+    ExportDialog { open: bool }
     /// Any other event of the shell the editor has no part in.
     Event(nz.app.api.Event)
 }

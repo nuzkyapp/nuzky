@@ -52,7 +52,13 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
             u.unlocked { mut u =>
                 u.segments("effects-view", "Effects", if moment { "moment" } else { "clip" }, [nz.ui.kit.Opt { tip: "Effects on for a whole clip", ..nz.ui.kit.opt("clip", "Whole clip") }, nz.ui.kit.Opt { tip: "Effects that hit for half a second", ..nz.ui.kit.opt("moment", "At the playhead") }]) { id => me(.View { moment: id == "moment" }) }
             }
-            if !moment { on_clip(mut u, s, clip, room - 28.0) }
+            if !moment {
+                let link = nz.ui.shared_looks.link_w(mut u)
+                u.row("on-row", w: .Fill, gap: 8.0) { mut u =>
+                    on_clip(mut u, s, clip, room - 36.0 - link)
+                    nz.ui.shared_looks.gallery_link(mut u)
+                }
+            }
         }
         let gutter = u.gutter(if moment { "hits" } else { "looks" })
         let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, nz.ui.tiles.least(e), 8.0)
@@ -66,6 +72,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                     grid(e, mut u, "plugins", more, clip, at, cols, w)
                 }
             }
+            nz.ui.shared_looks.section(e, mut u, .Effect, if clip.effects.len() >= nz.ui.effects.MOST { .Some(nz.ui.effects.FULL.clone()) } else { .None }, clip.id, room - 28.0 - gutter)
         }
     }
 }

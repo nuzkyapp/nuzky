@@ -1,0 +1,24 @@
+/// Asked once, before the first link is looked up: the music's rights are the person's to check.
+namespace nz.ui.sound_rights
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.sounds.rights_for is .Some(_) && e.screens.sounds.shown is .Some(_) }
+
+pub fn draw(_e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let no = nz.ui.sounds.me(.AnswerRights { agree: false })
+    let yes = nz.ui.sounds.me(.AnswerRights { agree: true })
+    u.dialog("youtube-rights", "Music from YouTube is yours to clear", .Some(no.clone()), nz.ui.kit.DialogSpec { focus: "rights-agree" }) { mut u =>
+        u.label("Music from YouTube is yours to clear", size: 17.0, line: 22.0, weight: .Semibold, heading: true)
+        u.col("words", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+            u.label("Nuzky downloads only the sound of the video you link, with yt-dlp on this computer.", ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+            u.label("You're responsible for having the rights to use the music in your video and for following YouTube's Terms of Service. Most songs on YouTube are copyrighted, and a video that uses one can be muted, blocked or demonetized.", ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+        }
+        u.footer { mut u =>
+            u.button("rights-cancel", "Cancel", no.clone(), pill: true)
+            u.button("rights-agree", "I understand", yes.clone(), look: .Primary, pill: true)
+        }
+    }
+}

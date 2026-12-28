@@ -66,14 +66,26 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 }
             }
             u.col("filter-section", w: .Fill, gap: 8.0) { mut u =>
-                heading(mut u, "Filters")
+                u.row("filters-head", w: .Fill, h: .Px(24.0), align: .Center) { mut u =>
+                    u.label("Filters", weight: .Semibold, heading: true)
+                    u.space()
+                    nz.ui.shared_looks.gallery_link(mut u)
+                }
                 ready(e, mut u, t, cols, w)
             }
             plugin_looks(e, mut u, t, room - gutter)
             luts(e, mut u, t, cols, w)
             logs(e, mut u, t, cols, w)
+            shared(e, mut u, t, room - 28.0 - gutter)
         }
     }
+}
+
+/// Colour looks of the gallery that are not here yet.
+priv fn shared(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, room: f32) {
+    let full = false
+    if t.clip_id is .Some(id) { if e.project() is .Some(p) { if p.clip(id) is .Some(c) { full = c.effects.len() >= nz.ui.effects.MOST } } }
+    nz.ui.shared_looks.section(e, mut u, .Color, if t.clip_id is .None { .Some(NO_CLIP.clone()) } else if full { .Some(nz.ui.effects.FULL.clone()) } else { .None }, t.id(), room)
 }
 
 priv fn has_lut(e: nz.ui.Editor, id: str) -> bool { if e.screens.luts.list is .Some(all) { for l in all { if l.id == id { return true } } }; false }

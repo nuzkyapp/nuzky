@@ -54,6 +54,11 @@ pub fn dragged(asset_id: str, d: nz.ui.kit.Drag) -> Option<nz.ui.Msg> {
     }
 }
 
+/// The same for a row that a press without a move does nothing to.
+pub fn carried(asset_id: str, d: nz.ui.kit.Drag) -> Option<nz.ui.Msg> {
+    match dragged(asset_id, d) { .Some(m) => if m is .To(.Drop(.Let { still: true, .. })) { .Some(me(.Cancel)) } else { .Some(m.clone()) }, .None => .None }
+}
+
 /// The edit that puts dropped media where the target says. Sound has no picture to put over the video.
 pub fn edit(asset_id: str, kind: Option<nz.model.AssetKind>, target: Target) -> nz.model.edit.EditCmd {
     let sound = kind is .Some(k) && k is .Audio

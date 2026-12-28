@@ -63,6 +63,8 @@ pub enum Act {
     OpenYoutube
     /// Opens the AI panel with a request in its field.
     AskAi { text: str }
+    /// Sends a request to the AI panel's agent.
+    SendToAi { text: str }
     TranslateWithAi { language: str }
     /// Stops what the AI panel's agent does now.
     StopAi
@@ -80,6 +82,8 @@ pub enum Act {
     ShowInFolder { path: str }
     /// The face, person and other models of a set: "background", "person", "eyes", "face".
     DownloadModels { set: str }
+    /// Takes the clips of these files off what is being made for them ("enhance", "stabilize"), then stops making it.
+    StopPreparing { kind: str, paths: Vec<str> }
     /// Opens Get set up on a step.
     GetSetUp { step: str }
     OpenHistory { of: History }
@@ -196,6 +200,7 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .OpenYoutube => e.tell(.OpenYoutube)
         .StopAi => e.tell(.StopAi)
         .AskAi { text } => e.tell(.AskAi { text })
+        .SendToAi { text } => e.tell(.SendToAi { text })
         .TranslateWithAi { language } => if e.translate_blocked is .None { e.tell(.TranslateWithAi { language }) }
         .OpenVoiceover { makes } => e.open_voiceover(makes)
         .CloseVoiceover => e.close_voiceover()
@@ -208,6 +213,7 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .KeepKeys { keys } => e.set_keys(keys.take())
         .ShowInFolder { path } => e.ask_app(.ShowInFolder { path }, .Inner(.Shown))
         .DownloadModels { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some(set) }, .Inner(.Quiet))
+        .StopPreparing { kind, paths } => e.stop_preparing(kind, paths)
         .GetSetUp { step } => e.setup = .Some(step)
         .OpenHistory { of } => e.history = .Some(of)
         .Deliver { what } => if e.deliverable_blocker(what) is .None { e.deliverable = what }

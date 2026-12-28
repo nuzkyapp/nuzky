@@ -1,0 +1,859 @@
+/// The inspector for text, captions, looks, graphics and plugins, as the flows of tests/e2e go through it.
+namespace nz.ui.inspector_looks_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn select(mut t: nz.ui.rig.Test, ids: Vec<str>) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(.Do(.Select { ids: ids.clone() })) }
+
+/// Picks a colour in the app's picker, opened by the row with this key.
+fn paint(mut t: nz.ui.rig.Test, key: str, hex: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } {
+    t.click(key)?
+    t.d.click("color-hex")?
+    t.d.type_text(hex)
+    t.key("Enter")
+}
+
+fn text_of(t: nz.ui.rig.Test, id: str) -> nz.model.TextClip { if nz.ui.inspector_tests.clip(t, id).content is .Text(x) { x.clone() } else { nz.model.TextClip { text: "", style: nz.model.edit.text_presets()[0].style.clone(), transform: std.Default.default(), words: [] } } }
+fn style(t: nz.ui.rig.Test, id: str) -> nz.model.TextStyle { text_of(t, id).style }
+fn shadow(t: nz.ui.rig.Test, id: str) -> nz.model.TextShadow { style(t, id).shadow ?? nz.model.TextShadow { color: "", opacity: 0.0, blur: 0.0, distance: 0.0, angle: 0.0 } }
+
+/// Whether the style of every caption is like this.
+fn both(t: nz.ui.rig.Test, like: (nz.model.TextStyle) -> bool) -> bool { like(style(t, "w1")) && like(style(t, "w2")) }
+
+test "caption-text" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => if r is .CaptionStyles { .Some(.Answer(.CaptionStyles([]))) } else { .None } })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        t.wait(1)
+        select(mut t, ["w1"])
+        assert t.d.on("apply-to/all")?.on == .Some(true) && t.d.shows("text-case") && t.d.on("more")?.value == "collapsed"
+        assert t.d.on("caption-position/fold")?.value == "collapsed" && !t.d.shows("text-letterSpacing")
+        t.d.focus("text-case/As typed")
+        t.key("Tab")
+        assert t.d.focused() == "All caps"
+        t.key("Enter")
+        assert both(t, { s => s.letter_case == .Upper }) && text_of(t, "w1").text == "Hello there"
+
+        t.click("style-Outline")?
+        assert both(t, { s => s.stroke_width > 0.0 && s.letter_case == .Upper }) && t.d.on("style-Outline")?.on == .Some(true)
+        assert t.toasts().len() == 1 && t.toasts()[0].contains("Outline applied to all 2 captions")
+        t.d.click_named(.Button, "Undo")?
+        t.settle()
+        assert both(t, { s => s.stroke_width == 0.0 && s.letter_case == .Upper })
+        t.click("style-Outline")?
+
+        t.click("apply-to/this")?
+        paint(mut t, "text-color", "#ffe14d")?
+        assert style(t, "w1").color == "#ffe14d" && style(t, "w2").color != "#ffe14d"
+        t.click("apply-to/all")?
+        assert t.d.on("text-color")?.value == "—"
+
+        t.d.focus("more")
+        t.key("Enter")
+        assert t.d.on("more")?.value == "expanded"
+        t.click("text-align/Right")?
+        t.click("text-bg")?
+        assert both(t, { s => s.align == .Right && s.background == .Some("#000000b3") })
+        nz.ui.inspector_tests.number(mut t, "text-bgOpacity-value", "40")?
+        nz.ui.inspector_tests.number(mut t, "text-boxRadius-value", "100")?
+        assert both(t, { s => s.background == .Some("#00000066") && s.box_radius == 1.0 })
+
+        t.click("save-look")?
+        t.d.type_text("Boxed")
+        t.key("Enter")
+        t.click("own-style-Boxed")?
+        assert both(t, { s => s.color == "#ffe14d" && s.background == .Some("#00000066") && s.letter_case == .Upper }) && t.d.on("own-style-Boxed")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        assert style(t, "w1").color == "#ffe14d" && style(t, "w2").color != "#ffe14d"
+
+        t.click("caption-position/fold")?
+        let was = nz.ui.inspector_tests.transform(t, "w1").y
+        nz.ui.inspector_tests.number(mut t, "captions-y-value", "-20")?
+        let ys = [nz.ui.inspector_tests.transform(t, "w1").y, nz.ui.inspector_tests.transform(t, "w2").y]
+        assert ys[0] == -0.2 && ys[1] == -0.2
+        assert t.d.on("captions-scale-value")?.value == "100" && t.d.on("captions-x-value")?.value == "0.0" && t.d.on("captions-opacity-value")?.value == "100"
+        t.key("Ctrl+Z")
+        assert nz.ui.inspector_tests.transform(t, "w1").y == was && both(t, { s => s.box_radius == 1.0 })
+
+        nz.ui.inspector_tests.run(mut t, .Some("Restyle captions"))
+        assert t.d.on("text-case/As typed")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.on("apply-to/this")?.off is .None
+        t.click("apply-to/this")?
+        assert t.d.on("apply-to/this")?.on == .Some(true)
+    }
+}
+
+test "text-style" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        for start in [15_000_000i64, 16_000_000, 17_000_000] { let _ = b.edit([.AddText { start_us: start, duration_us: .None, text: "ahoj světe", style: nz.model.edit.text_presets()[0].style.clone(), transform: .None, anim_in: .None, anim_out: .None }])? }
+        let ids: Vec<str> = []
+        for track in b.project.project.tracks { for c in track.clips { if c.content is .Text(x) && x.text == "ahoj světe" { ids.push(c.id.clone()) } } }
+        assert ids.len() == 3
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        let one = ids[0].clone()
+        select(mut t, [one.clone()])
+        assert t.d.shows("text-case") && !t.d.shows("text-letterSpacing")
+        t.d.focus("more")
+        t.key("Enter")
+        assert t.d.shows("text-letterSpacing") && t.d.shows("text-lineSpacing") && t.d.on("text-shadow")?.on == .Some(false)
+        t.d.focus("text-case/As typed")
+        t.key("Tab")
+        t.key("Enter")
+        assert style(t, one).letter_case == .Upper && text_of(t, one).text == "ahoj světe"
+        nz.ui.inspector_tests.number(mut t, "text-letterSpacing-value", "10")?
+        assert nz.ui.inspector_tests.close_to(style(t, one).letter_spacing.to_f64(), 0.1, 1.0e-6)
+
+        t.d.focus("text-shadow")
+        t.key("Space")
+        assert shadow(t, one) == nz.ui.text_style.shadow()
+        assert t.d.on("text-shadowOpacity")?.name == "Shadow opacity" && t.d.on("text-shadowBlur")?.name == "Shadow blur" && t.d.on("text-shadowDistance")?.name == "Shadow distance"
+        t.d.click("text-shadowOpacity-value")?
+        t.d.type_text("41")
+        t.d.key("Enter")
+        t.d.click("text-shadowBlur-value")?
+        t.d.type_text("23")
+        t.d.key("Enter")
+        t.settle()
+        assert nz.ui.inspector_tests.close_to(shadow(t, one).opacity.to_f64(), 0.41, 1.0e-6) && shadow(t, one).blur == 23.0
+        nz.ui.inspector_tests.number(mut t, "text-shadowAngle-value", "225")?
+        assert shadow(t, one).angle == -135.0
+        nz.ui.inspector_tests.number(mut t, "text-shadowAngle-value", "315")?
+        assert shadow(t, one).angle == -45.0
+        nz.ui.inspector_tests.number(mut t, "text-shadowDistance-value", "24")?
+        assert shadow(t, one).distance == 24.0
+        t.key("Ctrl+Z")
+        assert shadow(t, one).distance == 5.0 && shadow(t, one).blur == 23.0
+
+        nz.ui.inspector_tests.run(mut t, .Some("Restyle captions"))
+        for key in ["text-case/As typed", "text-shadow", "text-letterSpacing", "text-lineSpacing", "text-shadowOpacity", "text-shadowBlur", "text-shadowDistance", "text-shadowAngle"] { assert t.d.on(key)?.off == .Some(nz.ui.kit.AI_EDITING) }
+        nz.ui.inspector_tests.run(mut t, .None)
+
+        select(mut t, ids)
+        t.d.focus("text-shadow")
+        assert t.d.on("text-shadow")?.value == "mixed" && !t.d.shows("text-shadowOpacity")
+        t.key("Space")
+        assert shadow(t, one).blur == 23.0 && shadow(t, ids[1]) == nz.ui.text_style.shadow() && shadow(t, ids[2]) == nz.ui.text_style.shadow()
+        assert t.d.on("text-shadowOpacity-value")?.value == "—"
+        nz.ui.inspector_tests.number(mut t, "text-shadowOpacity-value", "60")?
+        for id in ids { assert nz.ui.inspector_tests.close_to(shadow(t, id).opacity.to_f64(), 0.6, 1.0e-6) }
+        assert shadow(t, one).blur == 23.0 && shadow(t, ids[1]).blur == 15.0
+        t.key("Ctrl+Z")
+        assert shadow(t, ids[1]).opacity == 0.9 && shadow(t, one).blur == 23.0
+
+        let boxes: Vec<nz.model.edit.EditCmd> = []
+        for i in 0..3u64 { let own = style(t, ids[i]); own.background = .Some(if i == 0 { "#000000b3" } else { "#ff000080" }); boxes.push(nz.ui.changed.clip(ids[i], style: .Some(own))) }
+        t.backend.edit(boxes)?
+        t.settle()
+        assert t.d.on("text-bgColor")?.value == "—"
+        paint(mut t, "text-bgColor", "#2050ff")?
+        assert style(t, one).background == .Some("#2050ffb3") && style(t, ids[1]).background == .Some("#2050ff80") && style(t, ids[2]).background == .Some("#2050ff80")
+        assert t.toasts().len() == 1 && t.toasts()[0].starts_with("AI edit done")
+    }
+}
+
+/// The sample with an English translation of its captions.
+fn two_languages() -> nz.ui.rig.Backend {
+    let p = nz.ui.rig.sample()
+    for i in 0..p.tracks.len() {
+        if p.tracks[i].id != "words" { continue }
+        let english = p.tracks[i].clone()
+        english.id = "english"
+        english.translation = .Some("en")
+        for c in mut english.clips { c.id = "e-${c.id}"; if c.content is .Text(x) { let y = x.clone(); y.words = []; y.style.font_size = 56.0; c.content = .Text(y) } }
+        p.tracks.push(move english)
+        break
+    }
+    let b = nz.ui.rig.Backend.new(move p)
+    b.on({ r => if r is .SpeechLanguage { .Some(.Answer(.SpeechLanguage(.Some("cs")))) } else { .None } })
+    b
+}
+
+test "bilingual" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = nz.ui.inspector_tests.editor(two_languages())
+        defer t.close()
+        t.wait(1)
+        select(mut t, ["w1"])
+        assert t.d.on("caption-language/words")?.name == "Czech" && t.d.on("caption-language/words")?.on == .Some(true) && t.d.on("caption-language/english")?.name == "English"
+        assert t.d.shows("karaoke") && t.d.shows("style-Karaoke")
+        t.d.focus("caption-language/english")
+        t.key("Enter")
+        assert t.d.state.selection == ["e-w1"] && t.d.focused() == "english" && t.d.on("caption-language/english")?.on == .Some(true)
+        assert t.d.shows("text-style") && !t.d.shows("karaoke") && !t.d.shows("key-words-section") && !t.d.shows("style-Karaoke")
+        let czech = style(t, "w1")
+        t.click("style-Box")?
+        let size = 0.0f32
+        for p in nz.model.edit.caption_presets() { if p.name == "Box" { size = p.style.font_size } }
+        let k = t.d.state.unit()
+        for id in ["e-w1", "e-w2"] { let s = style(t, id); assert s.background is .Some(_) && s.highlight is .None && std.f32.abs(s.font_size - size * k * 0.7) < 0.1 }
+        assert style(t, "w1") == czech
+    }
+}
+
+test "karaoke" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = nz.ui.inspector_tests.editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        select(mut t, ["w1"])
+        assert t.d.on("text-highlight")?.on == .Some(false) && !t.d.shows("text-highlightColor")
+        t.click("style-Karaoke")?
+        assert t.d.on("style-Karaoke")?.on == .Some(true) && t.d.on("text-highlight")?.on == .Some(true)
+        for id in ["w1", "w2"] { assert style(t, id).highlight is .Some(_) && text_of(t, id).words.len() == 2 }
+        paint(mut t, "text-highlightColor", "#30d158")?
+        assert style(t, "w2").highlight == .Some("#30d158")
+        t.click("text-highlight")?
+        assert style(t, "w1").highlight is .None && style(t, "w2").highlight is .None
+        t.click("word-0")?
+        assert t.d.on("word-0")?.on == .Some(true) && t.d.shows("text-keywordColor")
+        t.click("key-words/First")?
+        assert style(t, "w2").keywords is .Some(k) && k.pick == .Some(.First)
+    }
+}
+
+fn vision(r: nz.app.api.Request, here: bool) -> Option<nz.ui.rig.Reply> {
+    if r is .VisionModels { set } { .Some(.Answer(.VisionModels(nz.app.vision.VisionModels { size_mb: if set == .Some("person") { 204 } else if set == .Some("enhance") { 4 } else if set == .Some("object") { 70 } else { 15 }, downloaded: here, unavailable: .None }))) } else { .None }
+}
+
+fn background_of(t: nz.ui.rig.Test, id: str) -> nz.model.Background { if nz.ui.inspector_tests.media(t, id) is .Some(m) { m.background.clone() } else { .None } }
+
+test "background" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => match r { .MattesMissing => .Some(.Answer(.MattesMissing(([], [])))), _ => vision(r, true) } })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        select(mut t, ["a"])
+        t.click("more")?
+        assert t.d.text("clip-background").contains("Background None")
+        t.click("clip-background/fold")?
+        t.d.focus("clip-behind/none")
+        t.key("Tab")
+        assert t.d.focused() == "blur"
+        t.key("Enter")
+        assert background_of(t, "a") is .Blur { strength } && strength == 0.5
+        t.backend.job("matte:/media/talk.mp4", "running", progress: 0.42)
+        t.settle()
+        assert t.d.text("clip-background").contains("Finding the person · 42%")
+        t.backend.job("matte:/media/talk.mp4", "failed", message: .Some("no memory"))
+        t.settle()
+        assert t.d.text("clip-background").contains("The person could not be found")
+        t.backend.job("matte:/media/talk.mp4", "done", progress: 1.0)
+        t.settle()
+        assert !t.d.text("clip-background").contains("Finding") && !t.d.text("clip-background").contains("could not be found")
+        t.click("clip-behind/color")?
+        paint(mut t, "clip-color", "#00ff00")?
+        assert background_of(t, "a") is .Color { color } && color == "#00ff00"
+        t.key("Ctrl+Z")
+        t.key("Ctrl+Z")
+        assert background_of(t, "a") is .Blur { .. }
+        t.key("Ctrl+Z")
+        assert background_of(t, "a") is .None
+
+        t.click("clip-behind/image")?
+        assert background_of(t, "a") is .Image { asset_id } && asset_id == "photo"
+        t.click("clip-behind/none")?
+        assert background_of(t, "a") is .None && t.toasts().len() == 1 && t.toasts()[0].contains("choose None for its background to export it")
+    }
+}
+
+fn enhancing(clip_ids: Vec<str>, made: bool) -> nz.app.vision.Enhancing {
+    let clips = Map.new<str, nz.app.vision.EnhancedClip>()
+    for id in clip_ids { clips.insert(id.clone(), nz.app.vision.EnhancedClip { width: 640, height: 360, to_width: 1280, to_height: 720, seconds: 90.0, gain: if made { .Some(1.62) } else { .None }, helps: if made { .Some(true) } else { .None }, unfit: .None }) }
+    nz.app.vision.Enhancing { waiting: [], clips }
+}
+
+fn is_enhanced(t: nz.ui.rig.Test) -> bool { nz.ui.inspector_tests.media(t, "a") is .Some(m) && m.enhance }
+
+test "enhance" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => if r is .Enhancing { clip_ids, .. } { .Some(.Answer(.Enhancing(enhancing(clip_ids, false)))) } else { vision(r, false) } })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        select(mut t, ["a"])
+        t.click("more")?
+        t.click("enhance/fold")?
+        t.wait(400)
+        assert t.d.text("enhance").contains("640 × 360 to 1280 × 720, takes about")
+        t.click("enhance-on")?
+        assert t.d.state.screens.enhance.asking is .Some(q) && q.size_mb == 4 && !is_enhanced(t)
+        t.say(nz.ui.enhance.me(.Answer { download: false }))
+        assert t.d.state.screens.enhance.asking is .None && !is_enhanced(t)
+        t.click("compare-enhanced")?
+        assert t.d.state.screens.enhance.comparing is .Some(c) && c.clip_id == "a"
+        t.say(nz.ui.enhance.me(.CloseCompare))
+        assert !is_enhanced(t)
+
+        t.click("enhance-on")?
+        t.backend.on({ r => if r is .Enhancing { clip_ids, .. } { .Some(.Answer(.Enhancing(enhancing(clip_ids, true)))) } else { vision(r, true) } })
+        t.say(nz.ui.enhance.me(.Answer { download: true }))
+        assert is_enhanced(t) && t.d.text("enhance").contains("Enhancing here needs its model (4 MB)") && t.backend.count({ r => r is .StartVisionModels { .. } }) == 1
+        t.backend.job("enhance-model:1", "done", progress: 1.0)
+        t.settle()
+        t.backend.job("enhance:/media/talk.mp4", "running", progress: 0.3)
+        t.settle()
+        assert t.d.text("enhance").contains("Enhancing · 30%")
+        t.click("stop-enhancing")?
+        t.backend.job("enhance:/media/talk.mp4", "cancelled", nz.ui.rig.Said {})
+        t.settle()
+        assert !is_enhanced(t)
+        t.click("enhance-on")?
+        t.backend.job("enhance:/media/talk.mp4", "done", progress: 1.0)
+        t.settle()
+        t.wait(400)
+        assert is_enhanced(t) && t.d.text("enhance").contains("1280 × 720, edges 1.6× sharper")
+        t.click("enhance-on")?
+        assert !is_enhanced(t) && t.toasts() == []
+    }
+}
+
+fn cut_of(t: nz.ui.rig.Test) -> bool { nz.ui.cutout.of(nz.ui.inspector_tests.clip(t, "a")) is .Some(_) }
+
+test "cutout" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => match r {
+            .Following { clip_ids, .. } => {
+                let clips = Map.new<str, nz.app.vision.FollowedClip>()
+                for id in clip_ids { clips.insert(id.clone(), nz.app.vision.FollowedClip { unsure: [], gone: [(3_000_000, 4_000_000)] }) }
+                .Some(.Answer(.Following(nz.app.vision.Following { waiting: [], stopped: [], clips })))
+            }
+            _ => vision(r, false)
+        } })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        select(mut t, ["a"])
+        t.click("more")?
+        assert t.d.text("object").contains("Cut out object Off")
+        t.click("object/fold")?
+        assert t.d.text("object").contains("Cutting out an object needs its model (70 MB)")
+        t.click("get-object-model")?
+        t.backend.on({ r => if r is .VisionModels { .. } { vision(r, true) } else { .None } })
+        t.backend.job("object-model:1", "done", progress: 1.0)
+        t.settle()
+        assert !t.d.text("object").contains("needs its model")
+        t.backend.edit([nz.ui.changed.clip("a", cutout: .Some(.Object { marks: [nz.model.CutoutMark { at_us: 1_000_000, add: [nz.model.XY { x: 0.5, y: 0.5 }], remove: [] }], remove: false }))])?
+        t.backend.job("object:/media/talk.mp4", "running", progress: 0.2)
+        t.settle()
+        assert t.d.text("object").contains("Following the object · 20%")
+        t.click("stop-following")?
+        t.backend.on({ r => if r is .Following { .. } { .Some(.Answer(.Following(nz.app.vision.Following { waiting: ["/media/talk.mp4"], stopped: ["/media/talk.mp4"], clips: Map.new<str, nz.app.vision.FollowedClip>() }))) } else { .None } })
+        t.backend.job("object:/media/talk.mp4", "cancelled", nz.ui.rig.Said {})
+        t.settle()
+        t.wait(400)
+        assert t.d.text("object").contains("Stopped. The rest of the clip shows as recorded")
+        t.click("follow-on")?
+        assert t.backend.count({ r => r is .FollowObjectAgain { .. } }) == 1
+        t.backend.off()
+        t.backend.job("object:/media/talk.mp4", "running", progress: 0.9)
+        t.settle()
+        t.backend.job("object:/media/talk.mp4", "done", progress: 1.0)
+        t.settle()
+        t.wait(400)
+        assert t.d.text("object").contains("Not seen at 00:03.00")
+        t.click("object-keeps/remove")?
+        assert nz.ui.cutout.of(nz.ui.inspector_tests.clip(t, "a")) is .Some(o) && o.remove
+        t.click("object-background")?
+        assert t.d.shows("clip-behind") && t.d.focused() == "none"
+        t.click("clear-object")?
+        assert !cut_of(t)
+        t.key("Ctrl+Z")
+        assert cut_of(t) && t.toasts() == []
+    }
+}
+
+fn shape_of(t: nz.ui.rig.Test, id: str) -> nz.model.Shape { if nz.ui.inspector_tests.media(t, id) is .Some(m) && m.shape is .Some(own) { own.clone() } else { nz.model.Shape { radius: 0.0, border_width: 0.0, border_color: "", shadow: 0.0 } } }
+
+fn crop_of(t: nz.ui.rig.Test, id: str) -> nz.model.Crop { nz.ui.inspector_tests.transform(t, id).crop ?? nz.model.Crop { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0 } }
+
+test "pip" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        let _ = b.edit([nz.ui.changed.clip("p", shape: .Some(nz.model.Shape { radius: 0.15, border_width: 0.0, border_color: "#ffffff", shadow: 0.5 }))])?
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        select(mut t, ["p"])
+        t.click("more")?
+        t.click("crop-shape/fold")?
+        t.click("corners/circle")?
+        let crop = crop_of(t, "p")
+        assert shape_of(t, "p").radius == 1.0 && nz.ui.inspector_tests.close_to(crop.left.to_f64(), 1.0 / 6.0, 1.0e-3) && crop.left == crop.right && crop.top == 0.0
+        t.d.focus("border")
+        for i in 1..=6u64 { t.key("→"); assert shape_of(t, "p").border_width == i.to_f32() }
+        t.d.focus("crop-bottom")
+        for _ in 0..3u64 { t.key("↑") }
+        assert nz.ui.inspector_tests.close_to(crop_of(t, "p").bottom.to_f64(), 0.015, 1.0e-6) && t.d.on("crop-bottom")?.value == "1.5"
+        for _ in 0..3u64 { t.key("↓") }
+        assert crop_of(t, "p").bottom == 0.0
+        t.d.focus("")
+        t.click("crop-shape/fold")?
+        assert t.d.text("crop-shape").contains("Crop and shape Circle, cropped, border, shadow")
+        t.click("crop-shape/fold")?
+        t.click("reset-crop-shape")?
+        assert crop_of(t, "p").left == 0.0 && shape_of(t, "p").radius == 0.0
+        t.key("Ctrl+Z")
+        assert shape_of(t, "p").border_width == 6.0 && t.toasts() == []
+    }
+}
+
+const LOWER_THIRD: str = r##"{"name":"Lower third","inputs":{"name":"name","jobTitle":"role"},"root":{"type":"plate","children":[{"type":"text","id":"name","text":"Dianne Glavaš"},{"type":"text","id":"role","text":"Creativity coach"}]}}"##
+const COUNTER: str = r##"{"name":"Counter","inputs":{"count":"count","label":"label"},"root":{"type":"group","children":[{"type":"number","id":"count","value":12400},{"type":"text","id":"label","text":"customers in a year"}]}}"##
+const DIAL: str = r##"{"name":"Weather dial","inputs":{"degrees":"degrees","place":"place"},"three":{"objects":[{"type":"text","id":"degrees","value":31,"suffix":" °C"},{"type":"text","id":"place","text":"Příbram"}]}}"##
+const STAGE: str = r##"{"name":"Stage","three":{"objects":[{"type":"box"},{"type":"person"}]}}"##
+const SHEETS: str = r##"{"name":"Nine sheets to two","fields":{"colors":["#14213A","#2E6A78","#E0A13A"],"font":"Literata","beats":[{"title":"Nine sheets a week","things":[{"id":"sheet","draw":"document","count":9}]},{"at":2.5,"title":"Now two","things":[{"id":"sheet","count":2}]},{"at":4.5,"clear":true,"title":"Time for clients","cells":[{"value":6,"of":8,"suffix":" h","text":"back a day"}]}]}}"##
+
+/// An agent adds a graphic at 15 s, which is selected; its id.
+fn graphic(mut t: nz.ui.rig.Test, scene: str) -> str needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let own = nz.serde.parse(std.bytes.of_str(scene)) catch { std.json.Bad { .. } => nz.serde.Value.Null }
+    let had: Vec<str> = []
+    for track in t.backend.project.project.tracks { for c in track.clips { had.push(c.id.clone()) } }
+    t.backend.edit([.AddGraphic { start_us: 15_000_000, duration_us: .Some(5_000_000), scene: move own, values: .None, cues: .None, transform: .None }])?
+    t.settle()
+    let id = ""
+    for track in t.backend.project.project.tracks { for c in track.clips { if !had.contains(c.id) { id = c.id.clone() } } }
+    select(mut t, [id.clone()])
+    id
+}
+
+fn values(t: nz.ui.rig.Test, id: str) -> str { if nz.ui.inspector_tests.clip(t, id).content is .Graphic(g) { std.json.encode(g.values) } else { "" } }
+
+test "graphics" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = nz.ui.inspector_tests.editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        t.wait(1)
+        let id = graphic(mut t, LOWER_THIRD)?
+        assert nz.ui.inspector_tests.tabs(t) == "Graphic Transform" && t.d.text("header/names").starts_with("Lower third")
+        assert t.d.on("input-name")?.name == "Name" && t.d.on("input-name")?.value == "Dianne Glavaš" && t.d.on("input-jobTitle")?.value.starts_with("Creativity coach")
+        t.d.focus("input-name")
+        t.key("Ctrl+A")
+        t.d.type_text("Nobody")
+        t.settle()
+        assert t.d.on("input-name")?.value == "Nobody"
+        t.key("Esc")
+        assert t.d.on("input-name")?.value == "Dianne Glavaš" && values(t, id) == "{}"
+        t.d.focus("input-name")
+        t.key("Ctrl+A")
+        t.d.type_text("Dianne Glavaš-Novotná")
+        t.settle()
+        assert values(t, id) == "{}"
+        t.key("Enter")
+        assert values(t, id) == r#"{"name":"Dianne Glavaš-Novotná"}"# && t.d.on("input-name")?.value == "Dianne Glavaš-Novotná"
+        t.d.focus("")
+        t.key("Ctrl+Z")
+        assert values(t, id) == "{}"
+
+        nz.ui.inspector_tests.run(mut t, .Some("Look at the graphic"))
+        assert t.d.on("input-name")?.off == .Some(nz.ui.kit.AI_EDITING) && t.d.on("input-jobTitle")?.off is .Some(_)
+        nz.ui.inspector_tests.run(mut t, .None)
+        assert t.d.on("input-name")?.off is .None
+
+        t.backend.edit([.SplitClip { clip_id: id.clone(), at_us: 16_000_000 }])?
+        t.settle()
+        let other = ""
+        for track in t.backend.project.project.tracks { for c in track.clips { if c.start_us == 16_000_000 { other = c.id.clone() } } }
+        select(mut t, [other.clone()])
+        t.d.focus("input-name")
+        t.key("Ctrl+A")
+        t.d.type_text("Jana")
+        t.key("Enter")
+        assert values(t, other) == r#"{"name":"Jana"}"# && values(t, id) == "{}"
+        select(mut t, [id.clone(), other.clone()])
+        assert !t.d.shows("input-name") && !t.d.shows("tabs-row")
+
+        let counter = graphic(mut t, COUNTER)?
+        assert t.d.on("input-count")?.value == "12400" && t.d.on("input-label")?.value == "customers in a year"
+        nz.ui.inspector_tests.number(mut t, "input-count", "98,765")?
+        assert values(t, counter) == r#"{"count":98765}"# || values(t, counter) == r#"{"count":98765.0}"#
+    }
+}
+
+test "graphics-3d" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = nz.ui.inspector_tests.editor(nz.ui.rig.Backend.new(nz.ui.rig.sample()))
+        defer t.close()
+        t.wait(1)
+        let id = graphic(mut t, DIAL)?
+        assert t.d.on("input-degrees")?.name == "Degrees" && t.d.on("input-degrees")?.value == "31" && t.d.on("input-place")?.value == "Příbram"
+        nz.ui.inspector_tests.number(mut t, "input-degrees", "12")?
+        assert values(t, id).starts_with(r#"{"degrees":12"#) && t.d.on("input-degrees")?.value == "12"
+    }
+}
+
+test "graphics-3d-person" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => vision(r, false) })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        t.wait(1)
+        let _ = graphic(mut t, STAGE)?
+        assert !t.d.shows("tabs-row") && t.d.shows("scale")
+        assert t.d.text("person-needs").contains("Showing and exporting it needs the person models (204 MB)")
+        t.d.click_named(.Button, "Download")?
+        t.settle()
+        assert t.backend.last({ r => r is .StartVisionModels { .. } }) is .Some(.StartVisionModels { set, .. }) && set == .Some("person")
+        t.backend.on({ r => vision(r, true) })
+        t.backend.job("vision-models:person", "done", progress: 1.0)
+        t.settle()
+        assert !t.d.shows("person-needs")
+    }
+}
+
+test "colour-fields" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => vision(r, false) })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        t.wait(1)
+        let id = graphic(mut t, SHEETS)?
+        assert !t.d.shows("tabs-row") && t.d.text("person-needs").contains("Showing and exporting it needs the person model (15 MB)")
+        let shown: Vec<(str, str)> = []
+        for s in t.d.seen() { if s.role == .Field { shown.push((s.name.clone(), s.value.clone())) } }
+        assert shown == [("Title 1", "Nine sheets a week"), ("Title 2", "Now two"), ("Title 3", "Time for clients"), ("Number 3.1", "6"), ("Text 3.1", "back a day")]
+        t.d.click_named(.Button, "Download")?
+        t.settle()
+        assert t.backend.last({ r => r is .StartVisionModels { .. } }) is .Some(.StartVisionModels { set, .. }) && set == .Some("background")
+        t.d.focus("input-title 1")
+        t.key("Ctrl+A")
+        t.d.type_text("Nine long sheets for every client")
+        t.key("Enter")
+        assert values(t, id) == r#"{"title 1":"Nine long sheets for every client"}"#
+        t.d.focus("")
+        t.key("Ctrl+Z")
+        assert values(t, id) == "{}"
+        nz.ui.inspector_tests.number(mut t, "input-number 3.1", "3")?
+        assert values(t, id).starts_with(r#"{"number 3.1":3"#)
+    }
+}
+
+/// Three plugins of the person's: one that shortens the main track, one with every kind of setting, one with full access, and
+/// one that cannot load.
+const PLUGINS: str = r##"[
+{"id":"broken","status":"broken","error":"PLUGIN_INVALID: plugin.json: key must be a string at line 1 column 2","manifest":null,"readme":null,"runs":false,"effects":[],"accessKey":null,"allowed":false},
+{"id":"export-xml","status":"ok","error":null,"readme":null,"runs":true,"effects":[],"accessKey":"v1","allowed":false,"manifest":{"nuzkyPlugin":3,"id":"export-xml","name":"Export XML","description":"Writes the timeline for another editor.","version":"1.0.0","needs":[],"inputs":[],"fullAccess":true,"actions":[{"id":"save","label":"Export XML","ask":{"kind":"save","extensions":["xml"],"name":"{project}.xml"}}]}},
+{"id":"remove-short-clips","status":"ok","error":null,"readme":null,"runs":true,"effects":[],"accessKey":null,"allowed":false,"manifest":{"nuzkyPlugin":1,"id":"remove-short-clips","name":"Remove short clips","description":"Deletes clips shorter than a length you choose.","version":"1.0.0","action":"Remove clips","needs":[],"inputs":[{"type":"number","id":"minSeconds","label":"Shorter than","min":0.1,"max":10,"step":0.1,"default":1,"unit":"s"},{"type":"choice","id":"tracks","label":"Tracks","options":[{"value":"main","label":"Main track"},{"value":"all","label":"Every track"}],"default":"main"}]}},
+{"id":"title-tools","status":"ok","error":null,"readme":null,"runs":true,"effects":[],"accessKey":null,"allowed":false,"manifest":{"nuzkyPlugin":2,"id":"title-tools","name":"Title tools","description":"Names the project after one of its texts, or marks it.","version":"1.0.0","needs":[],"actions":[{"id":"name","label":"Name after text"},{"id":"mark","label":"Mark project"},{"id":"clear","label":"Clear name to how it was"},{"id":"count","label":"Count texts"}],"inputs":[{"type":"choice","id":"text","label":"Text","options":"dynamic","default":""},{"type":"toggle","id":"custom","label":"Own ending","default":false},{"type":"text","id":"ending","label":"Ending","default":"!","when":{"input":"custom","equals":true}},{"type":"multi","id":"marks","label":"Marks","default":["star"],"options":[{"value":"star","label":"Star"},{"value":"dot","label":"Dot"}]},{"type":"choice","id":"size","label":"Size","default":"m","options":[{"value":"xs","label":"XS"},{"value":"s","label":"S"},{"value":"m","label":"M"},{"value":"l","label":"L"},{"value":"xl","label":"XL"}]}],"sections":[{"label":"Ending","inputs":["custom","ending"]},{"label":"Style","inputs":["marks","size"]}]}}]"##
+
+fn installed() -> Vec<nz.mcp.plugins.Plugin> { std.json.decode<Vec<nz.mcp.plugins.Plugin>>(PLUGINS) catch { bad => { let _ = dbg(nz.serde.message(bad, PLUGINS)); [] } } }
+
+const MARKUP: str = "<img src=x onerror=1>"
+
+/// What a plugin's preview answers: the project after its edits, and the rows of its lists.
+fn preview(then: Option<nz.model.Project>, error: str) -> nz.ui.rig.Reply {
+    let project = if then is .Some(p) { nz.serde.parse(std.bytes.of_str(std.json.encode(p))) catch { std.json.Bad { .. } => nz.serde.Value.Null } } else { nz.serde.Value.Null }
+    let row = nz.mcp.json.object([("value", nz.mcp.json.text("w1")), ("label", nz.mcp.json.text(MARKUP))])
+    .Answer(.PreviewPlugin(nz.mcp.json.object([("project", project), ("error", if error == "" { nz.serde.Value.Null } else { nz.mcp.json.text(error) }), ("items", nz.mcp.json.object([("text", nz.serde.Value.List([row]))])), ("tools", nz.mcp.json.texts([]))])))
+}
+
+/// The sample after "Remove short clips": without its second clip and what is said in it.
+fn shortened() -> nz.model.Project { let p = nz.ui.rig.sample(); for i in [0u64, 2] { let _ = p.tracks[i].clips.try_pop() }; p }
+
+fn plugged(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .ListPlugins => .Some(.Answer(.ListPlugins(installed())))
+        .PreviewPlugin { id, values, .. } => {
+            if id == "remove-short-clips" { return .Some(preview(.Some(shortened()), "")) }
+            if id == "export-xml" { return .Some(preview(.Some(nz.ui.rig.sample()), "")) }
+            let p = nz.ui.rig.sample()
+            if values.text("text") is .Some(chosen) { if chosen == "w1" { p.name = "Named w1" } }
+            .Some(preview(.Some(p), ""))
+        }
+        .RunPlugin { .. } => .Some(.Hold)
+        _ => .None
+    }
+}
+
+fn with_plugins() -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.on(plugged)
+    nz.ui.inspector_tests.editor(move b)
+}
+
+fn open_plugin(mut t: nz.ui.rig.Test, id: str) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(nz.ui.plugins.me(.Open { id: .Some(id.clone()) })); t.wait(400) }
+
+/// The run that waits ends with this project change and message.
+fn ends(mut t: nz.ui.rig.Test, move cmds: Vec<nz.model.edit.EditCmd>, changed: bool) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    if changed { t.backend.edit(move cmds)?; t.settle() }
+    if changed { t.backend.on(ran_with_change) } else { t.backend.on(ran) }
+    t.backend.release(mut t.d.state)
+    t.backend.off()
+    t.settle()
+}
+
+fn ran(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .RunPlugin { .. } { .Some(.Answer(.RunPlugin(nz.mcp.json.object([("message", nz.mcp.json.text("Saved timeline.xml.")), ("snapshot", nz.serde.Value.Null)])))) } else { .None } }
+fn ran_with_change(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .RunPlugin { .. } { .Some(.Answer(.RunPlugin(nz.mcp.json.object([("message", nz.mcp.json.text("Removed 1 clip.")), ("snapshot", nz.mcp.json.object([("revision", nz.mcp.json.text("2"))]))])))) } else { .None } }
+fn failed(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .RunPlugin { .. } { .Some(.Fail("PLUGIN_FAILED: plugin.js:3:9: Error: the upload failed")) } else { .None } }
+
+fn runs(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .RunPlugin { .. } }) }
+
+test "plugins" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = with_plugins()
+        defer t.close()
+        open_plugin(mut t, "broken")
+        assert t.d.text("inspector").contains("Can’t load: plugin.json: key must be a string") && !t.d.text("inspector").contains("PLUGIN_") && t.d.shows("fix-plugin")
+
+        open_plugin(mut t, "remove-short-clips")
+        assert t.d.text("header").contains("Remove short clips Deletes clips shorter") && t.d.shows("input-minSeconds") && t.d.on("input-tracks/main")?.on == .Some(true)
+        assert t.d.text("outcome").contains("Removes 2 clips.") && t.d.text("outcome").contains("Marked on the timeline.")
+        assert t.d.state.screens.timeline.ahead is .Some(a) && a.marks.len() == 2 && t.backend.project.project.tracks[0].clips.len() == 2
+        let asked = t.backend.count({ r => r is .PreviewPlugin { .. } })
+        t.d.focus("input-minSeconds")
+        for _ in 0..4u64 { t.d.key("→") }
+        t.settle()
+        t.wait(400)
+        assert t.backend.count({ r => r is .PreviewPlugin { .. } }) == asked + 1 && t.d.on("input-minSeconds-value")?.value == "1.4"
+
+        t.click("action-run")?
+        assert t.d.on("action-run")?.name == "Running…" && t.d.on("action-run")?.off is .Some(_) && runs(t) == 1
+        ends(mut t, [.DeleteClips { clip_ids: ["b", "w2"] }], true)?
+        assert t.toasts()[0].contains("Removed 1 clip.") && t.backend.project.project.tracks[0].clips.len() == 1
+        t.wait(400)
+        assert t.d.text("outcome") == "Nothing left to change." && t.d.on("action-run")?.off == .Some("Nothing left to change.")
+        assert t.d.state.screens.timeline.ahead is .None
+        t.key("Ctrl+Z")
+        assert t.backend.project.project.tracks[0].clips.len() == 2
+
+        t.click("close-plugin")?
+        assert !t.d.shows("action-run") && t.d.text("header/names").starts_with("Project") && t.backend.count({ r => r is .CancelPluginPreview }) > 0
+        open_plugin(mut t, "remove-short-clips")
+        t.d.click("plugin-more")?
+        t.settle()
+        assert t.d.names(.MenuItem).len() == 3
+        t.d.click_named(.MenuItem, "Show in folder")?
+        t.settle()
+        assert t.backend.last({ r => r is .ShowPluginFolder { .. } }) is .Some(.ShowPluginFolder { id }) && id == .Some("remove-short-clips")
+    }
+}
+
+test "plugin_panel" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = with_plugins()
+        defer t.close()
+        t.backend.on({ r => if r is .PreviewPlugin { .. } { .Some(.Hold) } else { .None } })
+        open_plugin(mut t, "title-tools")
+        assert t.d.text("inspector").contains("Text Looking…") && t.d.text("outcome") == "Checking…"
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.on("input-text")?.value == "Choose…" && t.d.names(.Heading) == ["Ending", "Style"] && t.d.text("outcome") == "Nothing left to change."
+        assert !t.d.shows("input-ending")
+        t.click("input-custom")?
+        assert t.d.on("input-ending")?.value == "!"
+        t.click("input-custom")?
+        assert !t.d.shows("input-ending")
+        t.d.click("input-text")?
+        t.settle()
+        assert t.d.names(.MenuItem) == ["Choose…", MARKUP]
+        t.d.click_named(.MenuItem, MARKUP)?
+        t.settle()
+        t.wait(400)
+        assert t.d.on("input-text")?.value == MARKUP && t.d.text("outcome").contains("Name “Talk” → “Named w1”") && t.d.on("action-name")?.off is .None
+        t.d.hover("action-name")?
+        t.wait(700)
+        assert t.d.tooltip().starts_with("Name after text (")
+
+        nz.ui.inspector_tests.run(mut t, .Some("Agent"))
+        for key in ["input-text", "input-size", "input-marks-star", "input-custom", "action-name", "action-mark", "action-clear", "action-count"] { assert t.d.on(key)?.off == .Some(nz.ui.kit.AI_EDITING) }
+        assert t.d.on("run-after-import")?.off is .None
+        t.d.focus("close-plugin")
+        t.key("Ctrl+Enter")
+        assert runs(t) == 0
+        nz.ui.inspector_tests.run(mut t, .None)
+
+        t.d.focus("action-name")
+        t.key("Tab")
+        assert t.d.focused() == "action-mark"
+        t.key("Enter")
+        assert t.backend.last({ r => r is .RunPlugin { .. } }) is .Some(.RunPlugin { action, values, .. }) && action == .Some("mark") && values.text("text") == .Some("w1")
+        assert t.d.on("action-mark")?.name == "Running…"
+        ends(mut t, [], false)?
+        t.d.focus("action-mark")
+        t.key("Ctrl+Enter")
+        assert runs(t) == 2 && t.backend.last({ r => r is .RunPlugin { .. } }) is .Some(.RunPlugin { action, .. }) && action == .Some("name")
+        t.backend.on(failed)
+        t.backend.release(mut t.d.state)
+        t.backend.off()
+        t.settle()
+        assert t.toasts()[t.toasts().len() - 1].contains("Title tools failed: the upload failed. Nothing changed.")
+        t.d.focus("")
+        t.key("Ctrl+Enter")
+        assert runs(t) == 2
+
+        t.click("run-after-import")?
+        t.backend.epoch = "epoch-2"
+        t.d.state.open_project(t.backend.snapshot([], .None))
+        t.say(.Do(.Nothing))
+        t.settle()
+        assert !t.d.shows("action-name")
+        t.backend.on({ r => if r is .PreviewPlugin { .. } { .Some(.Answer(.PreviewPlugin(nz.mcp.json.object([("project", nz.serde.Value.Null), ("error", nz.serde.Value.Null), ("items", nz.mcp.json.object([("text", nz.serde.Value.List([]))])), ("tools", nz.mcp.json.texts([]))])))) } else { .None } })
+        open_plugin(mut t, "title-tools")
+        assert t.d.on("input-text")?.value == "None found." && t.d.on("input-text")?.off == .Some("None found.") && t.d.on("run-after-import")?.on == .Some(true)
+    }
+}
+
+test "plugin_full_access" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = with_plugins()
+        defer t.close()
+        open_plugin(mut t, "export-xml")
+        assert t.d.text("full-access") == "Full access: it can read, change and delete your files, use the internet and run other apps."
+        assert t.d.text("outcome") == "Works outside the project, so the preview can’t show it." && t.d.on("action-save")?.off is .None
+        t.click("action-save")?
+        assert t.d.text("ask-first").contains("Export XML gets full access to your computer") && t.d.on("ask-go")?.name == "Allow and export XML" && t.d.focused() == "ask-cancel" && runs(t) == 0
+        t.key("Esc")
+        assert !t.d.shows("ask-first") && t.d.shows("action-save") && t.d.shows("close-plugin")
+        t.d.focus("action-save")
+        t.key("Ctrl+Enter")
+        assert t.d.shows("ask-first")
+        t.key("Enter")
+        assert !t.d.shows("ask-first") && t.backend.count({ r => r is .AllowPluginAccess { .. } }) == 0
+
+        t.backend.on({ r => match r {
+            .AllowPluginAccess { .. } => .Some(.Answer(.Done))
+            .ListPlugins => { let all = installed(); for p in mut all { p.allowed = true }; .Some(.Answer(.ListPlugins(all))) }
+            .PickSavePath { .. } => .Some(.Answer(.PickSavePath(.Some("/tmp/timeline"))))
+            _ => .None
+        } })
+        t.click("action-save")?
+        t.click("ask-go")?
+        assert t.backend.last({ r => r is .AllowPluginAccess { .. } }) is .Some(.AllowPluginAccess { key, .. }) && key == "v1"
+        assert t.backend.last({ r => r is .PickSavePath { .. } }) is .Some(.PickSavePath { name, .. }) && name == "talk.xml"
+        assert t.backend.last({ r => r is .RunPlugin { .. } }) is .Some(.RunPlugin { file, .. }) && file == .Some("/tmp/timeline.xml")
+        ends(mut t, [], false)?
+        assert t.toasts() == ["Saved timeline.xml."]
+        t.click("action-save")?
+        assert runs(t) == 2
+        t.backend.on(failed)
+        t.backend.release(mut t.d.state)
+        t.backend.off()
+        t.settle()
+        assert t.toasts()[t.toasts().len() - 1].contains("Export XML failed: the upload failed. The project didn't change.")
+
+        t.backend.on({ r => if r is .PreviewPlugin { .. } { .Some(preview(.None, "PLUGIN_FAILED: plugin.js:2:3: PLUGIN_PREVIEW: files are read only")) } else { .None } })
+        t.backend.off()
+        t.backend.off()
+        t.backend.send(.PluginsChanged)
+        t.settle()
+        t.wait(400)
+        t.click("action-save")?
+        assert t.d.shows("ask-first")
+    }
+}
+
+test "plugin_autorun" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = with_plugins()
+        defer t.close()
+        open_plugin(mut t, "remove-short-clips")
+        assert t.d.on("run-after-import")?.on == .Some(false) && t.d.on("run-before-export")?.on == .Some(false) && !t.d.text("by-itself").contains("whole project")
+        t.click("run-after-import")?
+        assert t.d.on("run-after-import")?.on == .Some(true) && t.d.on("run-before-export")?.on == .Some(false)
+        assert t.d.text("by-itself").contains("Runs on the whole project with these settings.")
+        assert t.d.state.stored.text("nuzky.plugins") is .Some(kept) && kept.contains(r#""import":["remove-short-clips"]"#)
+        t.click("action-run")?
+        nz.ui.inspector_tests.run(mut t, .Some("Plugin: Remove short clips"))
+        t.click("run-before-export")?
+        assert t.d.on("run-before-export")?.on == .Some(true) && t.d.on("action-run")?.name == "Running…"
+        t.click("run-before-export")?
+        assert t.d.on("run-before-export")?.on == .Some(false)
+        nz.ui.inspector_tests.run(mut t, .None)
+        ends(mut t, [], false)?
+        open_plugin(mut t, "export-xml")
+        t.click("run-before-export")?
+        assert t.d.text("by-itself").contains("Runs on the whole project.")
+    }
+}
+
+const GALLERY: str = r##"[
+{"id":"beat-flash","key":"k1","name":"Beat flash","description":"Flashes my logo on every beat.","version":"1.1.0","author":"Ann Example","license":"MIT","looks":[],"onlyLooks":false,"summary":[{"text":"Reads where the beats of the music are.","new":false},{"text":"Reads how loud the sound is.","new":false}],"files":[{"path":"plugin.json","size":412,"refused":false},{"path":"flash.png","size":1300000,"refused":false}],"size":1300412,"state":"available","installedVersion":null},
+{"id":"odd-files","key":"k2","name":"Odd files","description":"","version":"1.0.0","author":"","license":"","looks":[],"onlyLooks":false,"summary":[],"files":[{"path":"notes.txt","size":9,"refused":true}],"size":9,"state":"refused","installedVersion":null},
+{"id":"remove-short-clips","key":"k3","name":"Short clips","description":"","version":"9.0.0","author":"Ann Example","license":"","looks":[],"onlyLooks":false,"summary":[],"files":[{"path":"plugin.js","size":900,"refused":false}],"size":900,"state":"clash","installedVersion":null}]"##
+
+fn shared(state: nz.mcp.plugin_gallery.State) -> Vec<nz.mcp.plugin_gallery.Entry> {
+    let all = std.json.decode<Vec<nz.mcp.plugin_gallery.Entry>>(GALLERY) catch { bad => { let _ = dbg(nz.serde.message(bad, GALLERY)); [] } }
+    for p in mut all { if p.id == "beat-flash" { p.state = state; if state is .Update { p.installed_version = .Some("1.0.0"); p.summary[1].new = true } } }
+    all
+}
+
+test "plugins_gallery" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = with_plugins()
+        defer t.close()
+        t.backend.on({ r => match r { .GalleryPlugins { .. } => .Some(.Answer(.GalleryPlugins(shared(.Available)))), .InstallGalleryPlugin { .. } => .Some(.Hold), _ => .None } })
+        t.say(.Do(.OpenLibrary { tab: .Plugins }))
+        t.say(nz.ui.gallery.me(.ShowTab { tab: .Gallery }))
+        t.say(nz.ui.gallery.me(.Open { id: .Some("beat-flash") }))
+        assert t.d.text("header/names") == "Beat flash By Ann Example · 1.1.0 · MIT"
+        assert t.d.names(.Heading) == ["What Nuzky lets it do", "From the author", "Files"] && t.d.text("files").contains("plugin.json 412 B flash.png 1.2 MB")
+        t.d.focus("gallery-main")
+        t.key("Enter")
+        t.backend.send(.Progress { of: nz.app.api.GALLERY_PROGRESS, id: "beat-flash", progress: 0.42 })
+        t.settle()
+        assert t.d.text("gallery-progress").contains("Installing… 42% Stop") && t.d.focused() == "gallery-main" && t.d.on("gallery-main")?.name == "Stop"
+        t.key("Enter")
+        assert t.backend.count({ r => r is .CancelGalleryInstall }) == 1
+        t.backend.on({ r => if r is .InstallGalleryPlugin { .. } { .Some(.Fail("CANCELLED: stopped")) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.backend.off()
+        t.settle()
+        assert t.d.on("gallery-main")?.name == "Install" && t.d.focused() == "gallery-main" && !t.d.shows("trouble")
+        t.backend.on({ r => if r is .InstallGalleryPlugin { .. } { .Some(.Fail("GALLERY_CORRUPT: plugin.js")) } else { .None } })
+        t.key("Enter")
+        assert t.d.text("trouble") == "Nothing was installed. A file didn’t download correctly. Try again." && t.d.on("gallery-main")?.name == "Try again"
+        t.backend.on({ r => if r is .InstallGalleryPlugin { .. } { .Some(.Answer(.InstallGalleryPlugin(shared(.Installed)))) } else { .None } })
+        t.key("Enter")
+        assert t.d.text("ways").contains("This version is installed.") && t.d.on("gallery-main")?.name == "Open" && t.d.focused() == "gallery-main" && t.toasts()[0].contains("Installed “Beat flash”.")
+
+        t.backend.on({ r => if r is .GalleryPlugins { .. } { .Some(.Answer(.GalleryPlugins(shared(.Update)))) } else { .None } })
+        t.say(nz.ui.gallery.me(.Load { refresh: true }))
+        t.say(nz.ui.gallery.me(.Open { id: .Some("beat-flash") }))
+        assert t.d.text("ways").contains("You have version 1.0.0. Updating replaces it.") && t.d.text("summary").contains("New Reads how loud the sound is.") && t.d.on("gallery-main")?.name == "Update"
+
+        t.say(nz.ui.gallery.me(.Open { id: .Some("odd-files") }))
+        assert t.d.text("ways") == nz.ui.gallery.REFUSED && !t.d.shows("gallery-main") && t.d.text("files").contains("notes.txt Not allowed") && t.d.text("header/names").ends_with("From the gallery · 1.0.0")
+
+        t.say(nz.ui.gallery.me(.Open { id: .Some("remove-short-clips") }))
+        assert t.d.text("ways").contains("Your own plugin “Remove short clips” has the same name.")
+        t.d.focus("gallery-main")
+        t.key("Enter")
+        assert t.d.text("ways").contains("Your plugin “Remove short clips” goes to the ${nz.ui.system.trash()}. You can put it back from there.") && t.d.focused() == "ask-cancel"
+        let installs = t.backend.count({ r => r is .InstallGalleryPlugin { .. } })
+        t.key("Esc")
+        assert !t.d.shows("ask-first") && t.d.focused() == "gallery-main" && t.d.on("gallery-main")?.name == "Replace your plugin"
+        t.key("Enter")
+        t.key("Enter")
+        assert !t.d.shows("ask-first") && t.backend.count({ r => r is .InstallGalleryPlugin { .. } }) == installs
+        t.click("gallery-main")?
+        t.click("ask-go")?
+        assert t.backend.last({ r => r is .InstallGalleryPlugin { .. } }) is .Some(.InstallGalleryPlugin { replacing, .. }) && replacing == .Some(.Clash)
+        t.click("close-plugin")?
+        assert !t.d.shows("ways")
+    }
+}
+
+test "gallery-looks" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        let _ = b.edit([.SetEffects { clip_id: "a", effects: [nz.model.Effect { plugin: "rain-on-glass", effect: "rain-on-glass", name: "Rain on glass", version: "1.0.0", params: nz.serde.Sorted.new<nz.model.EffectValue>() }] }])?
+        b.on({ r => if r is .EffectIssues { .Some(.Answer(.EffectIssues([nz.engine.plugin_effects.EffectIssue { plugin: "rain-on-glass", effect: "rain-on-glass", name: "Rain on glass", version: "1.0.0", transition: false, newer: false, broken: .None, slow: .None, installed: .None, clip_ids: ["a"], message: "" }]))) } else { .None } })
+        let t = nz.ui.inspector_tests.editor(move b)
+        defer t.close()
+        select(mut t, ["a"])
+        t.click("tabs/color")?
+        assert t.d.text("effects-section").contains("It isn't installed on this computer, so the clip is drawn without it.")
+        t.click("issue-get")?
+        assert t.backend.count({ r => r is .GalleryPlugins { .. } }) == 1
+        t.backend.on({ r => if r is .EffectIssues { .Some(.Answer(.EffectIssues([nz.engine.plugin_effects.EffectIssue { plugin: "rain-on-glass", effect: "rain-on-glass", name: "Rain on glass", version: "1.0.0", transition: false, newer: false, broken: .None, slow: .None, installed: .Some("1.1.0"), clip_ids: ["a"], message: "" }]))) } else { .None } })
+        t.backend.send(.PluginsChanged)
+        t.settle()
+        assert t.d.text("effects-section").contains("made with version 1.0.0. Version 1.1.0 is installed")
+        t.click("issue-accept")?
+        assert nz.ui.inspector_tests.media(t, "a") is .Some(_) && nz.ui.inspector_tests.clip(t, "a").effects[0].version == "1.1.0"
+    }
+}

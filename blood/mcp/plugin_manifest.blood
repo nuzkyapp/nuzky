@@ -216,7 +216,7 @@ fn Input.label(i: Input) -> str {
     }
 }
 
-priv fn Input.when(i: Input) -> Option<When> {
+fn Input.when(i: Input) -> Option<When> {
     match i {
         .Number { when, .. } => when.clone()
         .Toggle { when, .. } => when.clone()
@@ -231,7 +231,7 @@ fn Input.dynamic(i: Input) -> bool {
     match i { .Choice { options, .. } => options is .Dynamic, .Multi { options, .. } => options is .Dynamic, _ => false }
 }
 
-priv fn Input.default(i: Input) -> nz.serde.Value {
+fn Input.default(i: Input) -> nz.serde.Value {
     match i {
         .Number { default, .. } => nz.serde.Value.from_f64(default)
         .Toggle { default, .. } => nz.mcp.json.flag(default)

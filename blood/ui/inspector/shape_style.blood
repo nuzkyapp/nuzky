@@ -1,0 +1,117 @@
+/// Size, fill, outline and corners of a shape, then its crop.
+namespace nz.ui.inspector.shape_style
+
+pub struct State {}
+
+@derive(Copy, Eq, Show) pub enum Part { Width, Height, Radius, Stroke }
+@derive(Copy, Eq, Show) pub enum Paint { Fill, Stroke }
+
+pub enum Msg {
+    Slide { clip_id: str, part: Part, v: f64 }
+    Fill { clip_id: str, on: bool }
+    Pick { clip_id: str, paint: Paint, name: str }
+    Color { clip_id: str, paint: Paint, hex: str }
+    Uncrop { clip_id: str }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorShapeStyle(m)) }
+
+/// How far the size sliders reach, in canvas sides: a shape can cover the whole picture twice over.
+const REACH: f64 = 2.0
+/// The thickest outline the sliders set, in pixels of a 1080p picture; an agent may go to 100.
+const THICKEST: f64 = 40.0
+/// The outline of a new shape, which one without a fill gets back when it had none.
+const NEW_OUTLINE: f64 = 12.0
+
+/// The longest a shape's side of the canvas side `side` goes: twice the picture, but never past the longest side the engine
+/// keeps.
+fn reach(c: nz.model.Canvas, side: u32) -> f64 { std.f64.min(REACH * side.to_f64(), nz.model.edit.limits().max_shape_side.to_f64() * std.num.min(c.width, c.height).to_f64()) }
+
+fn key_of(id: str, what: str) -> str { "$id:shapeStyle:$what" }
+fn part_id(p: Part) -> str { match p { .Width => "width", .Height => "height", .Radius => "radius", .Stroke => "stroke" } }
+fn paint_id(p: Paint) -> str { match p { .Fill => "fillColor", .Stroke => "strokeColor" } }
+
+fn slide(e: nz.ui.Editor, id: str, part: Part, label: str, now: f64, least: f64, most: f64, unit: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.slider("shape-${part_id(part)}", label, e.dragged(key_of(id, part_id(part)), now), nz.ui.kit.Range { min: least, max: most, unit: unit.clone(), format: .Some(nz.ui.inspector.whole) }, nz.ui.kit.RowSpec {}) { v => me(.Slide { clip_id: id.clone(), part, v }) }
+}
+
+fn color(e: nz.ui.Editor, id: str, paint: Paint, label: str, name: str, now: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.color_row("shape-${paint_id(paint)}", label, e.typed(key_of(id, paint_id(paint)), now), me(.Pick { clip_id: id.clone(), paint, name: name.clone() }), false, name)
+}
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Shape(drawn) = c.content else { return }
+    let s: view nz.model.ShapeStyle = drawn.style
+    let id = c.id.clone()
+    let line = nz.ui.shapes.is_line(drawn.kind)
+    let canvas = p.canvas
+    let thickest = THICKEST * canvas.unit().to_f64()
+    let (wide, tall, stroke) = (s.width.to_f64(), s.height.to_f64(), s.stroke_width.to_f64())
+    u.section("shape", "Shape") { mut u =>
+        if line { slide(e, id, .Width, "Length", wide, 1.0, reach(canvas, std.num.max(canvas.width, canvas.height)), "px", mut u) }
+        else {
+            slide(e, id, .Width, "Width", wide, 1.0, reach(canvas, canvas.width), "px", mut u)
+            slide(e, id, .Height, "Height", tall, 1.0, reach(canvas, canvas.height), "px", mut u)
+        }
+        if drawn.kind is .RoundedRectangle { slide(e, id, .Radius, "Corners", s.radius.to_f64() * 100.0, 0.0, 100.0, "%", mut u) }
+        if line {
+            slide(e, id, .Stroke, "Thickness", stroke, 1.0, thickest, "px", mut u)
+            color(e, id, .Stroke, "Color", "Line color", s.stroke_color, mut u)
+        } else {
+            let filled = s.fill is .Some(_)
+            u.toggle_row("shape-fill", "Fill", filled, me(.Fill { clip_id: id.clone(), on: !filled }), nz.ui.kit.CheckSpec {})
+            if s.fill is .Some(now) { color(e, id, .Fill, "Fill color", "Fill color", now, mut u) }
+            slide(e, id, .Stroke, "Outline", stroke, if filled { 0.0 } else { 1.0 }, thickest, "px", mut u)
+            if stroke > 0.0 { color(e, id, .Stroke, "Outline color", "Outline color", s.stroke_color, mut u) }
+        }
+    }
+    let cropped = nz.ui.crop.is_cropped(c)
+    u.fold_section("shape-crop", "Crop", nz.ui.inspector.fold(e, .Crop, if cropped { "Cropped" } else { "None" }, cropped), "", { mut u => u.icon_button("reset-crop", "Reset crop", nz.ui.icons.ROTATE_CCW, me(.Uncrop { clip_id: id.clone() }), box: 24.0, size: 14.0, radius: 6.0, off: !cropped) }) { mut u =>
+        if !c.keyframes.is_empty() { nz.ui.inspector.note(mut u, "The crop follows the transform keyframes") }
+        nz.ui.inspector.shape.crop_fields(e, c, mut u)
+    }
+}
+
+fn style_of(c: nz.model.Clip) -> Option<nz.model.ShapeStyle> { if c.content is .Shape(s) { .Some(s.style.clone()) } else { .None } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Slide { clip_id, part, v } => {
+            let key = key_of(clip_id, part_id(part))
+            e.drag_to(key, v)
+            e.edit_from(me(.Slide { clip_id, part, v }), nz.ui.Edit { coalesce: key })
+        }
+        .Pick { clip_id, paint, name } => {
+            let now = ""
+            if e.project() is .Some(p) { if p.clip(clip_id) is .Some(c) { if style_of(c) is .Some(s) { now = if paint is .Fill { (s.fill ?? "").clone() } else { s.stroke_color.clone() } } } }
+            nz.ui.color_picker.open(mut e, "shape-${paint_id(paint)}", name, now, me(.Pick { clip_id, paint, name: name.clone() }))
+        }
+        .Color { clip_id, paint, hex } => {
+            let key = key_of(clip_id, paint_id(paint))
+            e.type_into(key, hex)
+            e.edit_from(me(.Color { clip_id, paint, hex }), nz.ui.Edit { coalesce: key })
+        }
+        other => e.edit_from(me(move other), nz.ui.Edit {})
+    }
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) { if about is .Pick { clip_id, paint, .. } { update(mut e, .Color { clip_id: clip_id.clone(), paint, hex: hex.clone() }) } }
+
+/// Each from the shape as it is when the edit goes out, so a second slider never overwrites the first.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let id: str = match m { .Slide { clip_id, .. } | .Fill { clip_id, .. } | .Pick { clip_id, .. } | .Color { clip_id, .. } | .Uncrop { clip_id } => clip_id.clone() }
+    let .Some(c) = p.clip(id) else { return .Nothing }
+    if m is .Uncrop { .. } { return .Edit(nz.ui.crop.uncrop_edits(c, .None)) }
+    let .Some(s) = style_of(c) else { return .Nothing }
+    match m {
+        .Slide { part, v, .. } => match part { .Width => s.width = v.to_f32(), .Height => s.height = v.to_f32(), .Radius => s.radius = (v / 100.0).to_f32(), .Stroke => s.stroke_width = v.to_f32() }
+        .Color { paint, hex, .. } => if paint is .Fill { s.fill = .Some(hex.clone()) } else { s.stroke_color = hex.clone() }
+        .Fill { on, .. } => if on { if s.fill is .None { s.fill = .Some(s.stroke_color.clone()) } } else {
+            s.fill = .None
+            if s.stroke_width == 0.0 { s.stroke_width = (NEW_OUTLINE * p.canvas.unit().to_f64()).to_f32() }
+        }
+        _ => return .Nothing
+    }
+    .Edit([nz.ui.changed.clip(id, shape_style: .Some(s))])
+}

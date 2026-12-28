@@ -24,6 +24,9 @@ pub fn Settled.want<T>(mut s: Settled<T>, key: Option<str>, again: str, epoch: s
     s.due_ms is .Some(_)
 }
 
+/// How long the wait still is, None when nothing waits: a timer that fired early has to be set again.
+pub fn Settled.left<T>(s: Settled<T>, now_ms: i64) -> Option<u64> { if s.due_ms is .Some(at) && at > now_ms { .Some((at - now_ms).to_u64()) } else { .None } }
+
 /// The key to ask for, once the wait is over; `id` names the request, for `answered`.
 pub fn Settled.due<T>(mut s: Settled<T>, now_ms: i64, id: u64) -> Option<str> {
     let .Some(at) = s.due_ms else { return .None }

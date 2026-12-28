@@ -1,0 +1,182 @@
+/// The gallery of plugins other people share: its list, read only once it is asked for, and installing from it.
+namespace nz.ui.gallery
+
+@derive(Copy, Eq, Show) pub enum Tab { Installed, Gallery }
+
+/// Who asked for the install that runs, so who goes on once it is over.
+@derive(Copy, Eq, Show) pub enum For { Person, Look, Missing }
+
+pub struct State {
+    /// What the Plugins tab shows.
+    pub tab: Tab = .Installed
+    /// None while the list loads.
+    pub list: Option<Vec<nz.mcp.plugin_gallery.Entry>> = .None
+    /// Why the list did not load, with its code.
+    pub error: Option<str> = .None
+    /// The plugin shown in the inspector.
+    pub open: Option<str> = .None
+    /// The plugin that installs now and how far that is, in percent.
+    pub installing: Option<(str, f32)> = .None
+    /// Why the last install failed, with its code, for the plugin it was.
+    pub failed: Option<(str, str)> = .None
+    loads: u64 = 0
+    loading: bool = false
+    /// The list has to be shown again once the one that is read now is here.
+    again: bool = false
+}
+
+pub enum Msg {
+    ShowTab { tab: Tab }
+    Load { refresh: bool }
+    Loaded { load: u64 }
+    Open { id: Option<str> }
+    /// Installs or replaces it; `replacing` is the state the person agreed to replace, whose version goes to the Trash.
+    Install { id: str, replacing: Option<nz.mcp.plugin_gallery.State> }
+    Installed { id: str, name: str, load: u64, was_import: bool, was_export: bool, by: For }
+    /// The plugins were read again after an install.
+    There { id: str, name: str, by: For }
+    Stop
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Gallery(m)) }
+
+pub const REFUSED: str = "Nuzky won’t install this plugin. It includes files plugins aren’t allowed to have."
+
+/// The plain words for a list that did not load, or with `install` for an install that failed.
+@derive(Eq, Show) pub struct Problem { pub title: str, pub detail: str = "", pub retry: bool = false }
+
+pub fn problem(text: str, install: bool) -> Problem {
+    let (code, rest) = nz.ui.error_words.split(text)
+    let detail = std.text.trim(if code == "" { text } else { rest }).clone()
+    match code {
+        "OFFLINE" => Problem { title: "Can’t reach the gallery", detail: "Check your internet connection.", retry: true }
+        "GALLERY_BUSY" => Problem { title: "GitHub is busy", detail: "Try again in a few minutes.", retry: true }
+        "GALLERY_FAILED" => Problem { title: "The gallery isn’t answering", detail: "Try again later.", retry: true }
+        "GALLERY_NEWER" => Problem { title: "This gallery needs a newer Nuzky" }
+        "PLUGIN_API_NEWER" => Problem { title: "This plugin needs a newer Nuzky" }
+        "GALLERY_GONE" => Problem { title: "No longer in the gallery" }
+        "GALLERY_STALE" => Problem { title: "The gallery changed", detail: "Check what this plugin does now, then try again." }
+        "GALLERY_CHANGED" => Problem { title: "Your copy changed", detail: "Check what Replace will do now, then try again." }
+        "GALLERY_INSTALLING" => Problem { title: "Another plugin is installing", detail: "Wait for it to finish.", retry: true }
+        "GALLERY_REFUSED" => Problem { title: "Nothing was installed", detail: REFUSED.clone() }
+        "GALLERY_BROKEN" => Problem { title: "Nothing was installed", detail }
+        "GALLERY_CORRUPT" => if install { Problem { title: "Nothing was installed", detail: "A file didn’t download correctly. Try again.", retry: true } } else { Problem { title: "The gallery didn’t load", detail: "Try again later.", retry: true } }
+        _ => if code.starts_with("STORE_") { Problem { title: "Couldn’t save the plugin", detail, retry: true } } else { Problem { title: "Something went wrong", detail, retry: true } }
+    }
+}
+
+/// "812 B", "3 KB", "1.2 MB".
+pub fn size(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    if bytes < 1_048_576 { return "${std.f64.floor(bytes.to_f64() / 1024.0 + 0.5).to_i64()} KB" }
+    "${nz.ui.numbers.fixed(bytes.to_f64() / 1_048_576.0, 1)} MB"
+}
+
+pub fn find(e: nz.ui.Editor, id: str) -> Option<nz.mcp.plugin_gallery.Entry> {
+    if e.screens.gallery.list is .Some(all) { for p in all { if p.id == id { return .Some(p.clone()) } } }
+    .None
+}
+
+/// Reads the gallery's list, only while the Gallery is open or once the person asks for its looks; without `refresh` shows the
+/// list read last again.
+pub fn load(mut e: nz.ui.Editor, refresh: bool) {
+    e.screens.gallery.loads += 1
+    if refresh { e.screens.gallery.list = .None; e.screens.gallery.error = .None }
+    e.screens.gallery.loading = true
+    e.ask_app(.GalleryPlugins { refresh }, me(.Loaded { load: e.screens.gallery.loads }))
+}
+
+pub fn show_tab(mut e: nz.ui.Editor, tab: Tab) {
+    let other = e.screens.gallery.tab != tab
+    e.screens.gallery.tab = tab
+    e.screens.gallery.open = .None
+    e.screens.gallery.failed = .None
+    if tab is .Gallery { nz.ui.plugins.close(mut e); if other && e.shows_tab(.Plugins) { load(mut e, true) } }
+}
+
+/// An installed plugin opened from anywhere, such as the launcher, shows its row on Installed.
+fn show_installed(mut e: nz.ui.Editor) { e.screens.gallery.open = .None; e.screens.gallery.tab = .Installed }
+
+/// One plugin in the inspector at a time.
+pub fn open(mut e: nz.ui.Editor, id: Option<str>) {
+    e.screens.gallery.open = id.clone()
+    e.screens.gallery.failed = .None
+    if id is .Some(_) { nz.ui.plugins.close(mut e) }
+}
+
+/// Installs or replaces it, unless another installs. Code the person hasn't seen run must not run by itself, so its automatic
+/// runs wait until they turn them on again; they go off before any file changes, so a pass of automatic runs already going on
+/// skips the plugin.
+pub fn install(mut e: nz.ui.Editor, id: str, replacing: Option<nz.mcp.plugin_gallery.State>, by: For) {
+    let .Some(p) = find(e, id) else { return }
+    if e.screens.gallery.installing is .Some(_) { return }
+    e.screens.gallery.installing = .Some((id.clone(), 0.0))
+    e.screens.gallery.failed = .None
+    let (was_import, was_export) = (nz.ui.plugins.runs_by_itself(e, id, .Import), nz.ui.plugins.runs_by_itself(e, id, .Export))
+    turn_off(mut e, id)
+    e.ask_app(.InstallGalleryPlugin { id: id.clone(), key: p.key, replacing }, me(.Installed { id: id.clone(), name: p.name, load: e.screens.gallery.loads, was_import, was_export, by }))
+}
+
+priv fn turn_off(mut e: nz.ui.Editor, id: str) { for t in [nz.ui.plugins.Trigger.Import, .Export] { if nz.ui.plugins.runs_by_itself(e, id, t) { nz.ui.plugins.set_auto(mut e, id, t, false) } } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .ShowTab { tab } => show_tab(mut e, tab)
+        .Load { refresh } => load(mut e, refresh)
+        .Open { id } => open(mut e, id)
+        .Install { id, replacing } => install(mut e, id, replacing, .Person)
+        .There { id, name, by } => match by {
+            .Person => e.cmds.toast("Installed “$name”.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Open", nz.ui.plugins.me(.OpenIfThere { id }))) })
+            .Look | .Missing => nz.ui.shared_looks.installed(mut e, id, by, true)
+        }
+        .Stop => e.ask(.CancelGalleryInstall)
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Loaded { load: n } => {
+            if n != e.screens.gallery.loads { return }
+            e.screens.gallery.loading = false
+            match move answer {
+                .GalleryPlugins(all) => { e.screens.gallery.list = .Some(all); e.screens.gallery.error = .None }
+                .Failed { message } => { e.screens.gallery.list = .None; e.screens.gallery.error = .Some(message) }
+                _ => ()
+            }
+            if std.mem.replace(mut e.screens.gallery.again, false) && e.screens.gallery.list is .Some(_) { load(mut e, false) }
+            nz.ui.shared_looks.listed(mut e)
+        }
+        .Installed { id, name, load: n, was_import, was_export, by } => match move answer {
+            .InstallGalleryPlugin(all) => {
+                e.screens.gallery.installing = .None
+                if n == e.screens.gallery.loads { e.screens.gallery.list = .Some(all) } else if e.screens.gallery.loading { e.screens.gallery.again = true } else if e.screens.gallery.list is .Some(_) { load(mut e, false) }
+                turn_off(mut e, id)
+                nz.ui.plugins.load_then(mut e, me(.There { id, name, by }))
+            }
+            .Failed { message } => refused(mut e, id, message, was_import, was_export, by)
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// Nothing was installed, so the version the person turned its runs on for is still the one that runs. What changed on this
+/// computer, or in the list read meanwhile, shows in its state.
+priv fn refused(mut e: nz.ui.Editor, id: str, message: str, was_import: bool, was_export: bool, by: For) {
+    if was_import && !nz.ui.plugins.runs_by_itself(e, id, .Import) { nz.ui.plugins.set_auto(mut e, id, .Import, true) }
+    if was_export && !nz.ui.plugins.runs_by_itself(e, id, .Export) { nz.ui.plugins.set_auto(mut e, id, .Export, true) }
+    let there = message.starts_with("GALLERY_INSTALLED")
+    e.screens.gallery.installing = .None
+    e.screens.gallery.failed = if there || message.starts_with("CANCELLED") { .None } else { .Some((id.clone(), message.clone())) }
+    if there || message.starts_with("GALLERY_CHANGED") || message.starts_with("GALLERY_STALE") { load(mut e, false) }
+    if !(by is .Person) { nz.ui.shared_looks.installed(mut e, id, by, there) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Library => if e.shows_tab(.Plugins) { if e.screens.gallery.tab is .Gallery { load(mut e, true) } } else if !(e.tab is .Plugins) { e.screens.gallery.open = .None }
+        .Event(what) => if what is .Progress { of, id, progress } { if of == nz.app.api.GALLERY_PROGRESS { if e.screens.gallery.installing is .Some(now) && now.0 == id { e.screens.gallery.installing = .Some((id.clone(), std.f32.floor(progress * 100.0))) } } }
+        _ => ()
+    }
+}

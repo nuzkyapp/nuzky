@@ -1,0 +1,178 @@
+/// Plugins: the person's own, and the gallery of those other people wrote. The one chosen opens in the inspector.
+namespace nz.ui.panel.plugins
+
+pub const PLACE: nz.ui.Place = .Tab
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Plugins }
+
+priv const SUGGESTIONS: [str; 3] = ["Make a plugin that removes clips shorter than half a second", "Make a plugin that adds a “Follow for more” text at the end", "Make a plugin that puts a title on every new topic"]
+priv const SHARED: str = "Shared by other people. Nuzky’s maintainer checks each one before it’s listed."
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.col("plugins", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+        u.unlocked { mut u =>
+            u.col("tabs", w: .Fill, pad: nz.ui.kit.Edges { left: 12.0, right: 12.0, bottom: 4.0 }) { mut u =>
+                let gallery = e.screens.gallery.tab is .Gallery
+                u.segments("plugin-tabs", "Plugins", if gallery { "gallery" } else { "installed" }, [nz.ui.kit.opt("installed", "Installed"), nz.ui.kit.opt("gallery", "Gallery")], track: .SmallTabs) { id => nz.ui.gallery.me(.ShowTab { tab: if id == "gallery" { .Gallery } else { .Installed } }) }
+            }
+        }
+        if e.screens.gallery.tab is .Installed { installed(e, mut u) } else { gallery(e, mut u) }
+    }
+}
+
+/// A plugin has no picture of its own: its first letter on a quiet tile tells the rows apart without colour.
+pub fn mark(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, broken: bool, size: f32 = 30.0) {
+    u.row("mark", w: .Px(size), h: .Px(size), radius: 8.0, align: .Center, justify: .Center, fill: nz.ui.kit.RAISED, line: if broken { nz.ui.kit.CLEAR } else { nz.ui.kit.white(0.06) }) { mut u =>
+        if broken { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 15.0, ink: nz.ui.kit.DANGER); return }
+        let first = "?"
+        for c in std.text.trim(name).chars() { first = ""; first.push_char(c); break }
+        u.label(std.text.upper(first), weight: .Semibold, ink: nz.ui.kit.FG.fade(0.8))
+    }
+}
+
+/// What a plugin's … menu offers, here and in the inspector.
+pub fn menu(p: nz.mcp.plugins.Plugin) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    [
+        nz.ui.kit.item<nz.ui.Msg>("Change with AI", nz.ui.plugins.me(.Change { id: p.id.clone() }), icon: .Some(nz.ui.icons.SPARKLES)),
+        nz.ui.kit.item<nz.ui.Msg>("Show in folder", nz.ui.plugins.me(.ShowFolder { id: .Some(p.id.clone()) }), icon: .Some(nz.ui.icons.FOLDER_OPEN)),
+        nz.ui.kit.line<nz.ui.Msg>(),
+        nz.ui.kit.item<nz.ui.Msg>("Move to ${nz.ui.system.trash()}", nz.ui.plugins.me(.Remove { id: p.id.clone() }), icon: .Some(nz.ui.icons.TRASH_2), danger: true),
+    ]
+}
+
+priv fn installed(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(all) = e.screens.plugins.list else { return }
+    if all.is_empty() { empty(mut u); return }
+    u.row("yours", w: .Fill, h: .Px(40.0), align: .Center, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u =>
+        u.label("Your plugins", weight: .Semibold, heading: true)
+        u.space()
+        u.button("make-plugin", "Make a plugin", nz.ui.plugins.me(.Make), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0)
+    }
+    let gutter = u.gutter("plugin-list")
+    u.scroll("plugin-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 + gutter, bottom: 8.0 } }, false) { mut u => for p in all { row(e, mut u, p) } }
+}
+
+/// When it runs by itself, before what it does.
+priv fn runs(e: nz.ui.Editor, id: str) -> str {
+    let (after, before) = (nz.ui.plugins.runs_by_itself(e, id, .Import), nz.ui.plugins.runs_by_itself(e, id, .Export))
+    if after && before { "After import · Before export" } else if after { "After import" } else if before { "Before export" } else { "" }
+}
+
+priv fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugins.Plugin) {
+    let open = e.screens.plugins.open == .Some(p.id.clone())
+    let name = nz.ui.plugins.name_of(p)
+    let key = "plugin-row-${p.id}"
+    let over = u.is_over(key)
+    let when = runs(e, p.id)
+    let looks = nz.ui.plugins.broken_looks(p)
+    let why = nz.ui.plugins.why_broken(p)
+    let fix: Option<str> = if why is .Some(text) { if nz.ui.plugins.fixable(text) { .Some(text.clone()) } else { .None } } else if !looks.is_empty() { .Some(std.text.join([l.1.clone() for l in looks], "\n")) } else { .None }
+    u.row(key, w: .Fill, min_h: 48.0, radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { right: 4.0 }, fill: if open { nz.ui.kit.white(0.08) } else if over { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }) { mut u =>
+        u.press("plugin-${p.id}", name, nz.ui.kit.Lay { w: .Fill, min_h: 48.0, radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { left: 8.0, top: 7.0, bottom: 7.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { free: true, on: if open { .Some(true) } else { .None } }, nz.ui.plugins.me(.Open { id: .Some(p.id.clone()) })) { mut u =>
+            mark(mut u, name, why is .Some(_))
+            u.col("about", w: .Fill) { mut u =>
+                let small = nz.ui.kit.Type { size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED }
+                u.label(name, line: 17.0, weight: .Medium, fit: .Cut)
+                if why is .Some(text) {
+                    u.row("cannot", w: .Fill) { mut u =>
+                        if when != "" { u.label("$when · ", small) }
+                        u.col("why", w: .Fill) { mut u => let w = u.room(); u.two_lines("Can’t load: ${nz.ui.plugins.plain_detail(text)}", if w > 0.0 { w } else { 150.0 }, nz.ui.kit.Type { ink: nz.ui.kit.DANGER, ..small }) }
+                    }
+                } else if !looks.is_empty() {
+                    u.row("cannot", w: .Fill) { mut u =>
+                        if when != "" { u.label("$when · ", small) }
+                        u.label("Can’t draw ${std.text.join([l.0.clone() for l in looks], ", ")}", nz.ui.kit.Type { ink: nz.ui.kit.WARN, fit: .Cut, ..small })
+                    }
+                } else {
+                    let does: str = if p.manifest is .Some(m) { m.description.clone() } else { "" }
+                    u.label(if when == "" { does } else if does == "" { when } else { "$when · $does" }, nz.ui.kit.Type { fit: .Cut, ..small })
+                }
+            }
+        }
+        if fix is .Some(text) { u.button("fix-${p.id}", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: text.clone() }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0) }
+        let more = "more-${p.id}"
+        let held = u.menu_of(u.id_in([more.clone()]))
+        let there = open || over || held || u.keyed(more)
+        let ink = if u.is_over(more) || held { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) }
+        let shown = u.press_menu(more, "More for $name", nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: 8.0, align: .Center, justify: .Center, fade: if there { 1.0 } else { 0.0 }, fill: if u.is_over(more) { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "More for $name" }) { mut u => u.icon(nz.ui.icons.MORE_HORIZONTAL, size: 16.0, ink: ink) }
+        if shown { u.menu(name, menu(p)) }
+    }
+}
+
+priv fn empty(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let off = u.lock_reason() is .Some(_)
+    u.col("no-plugins", w: .Fill, align: .Center, pad: nz.ui.kit.Edges { left: 20.0, right: 20.0, top: 32.0, bottom: 16.0 }) { mut u =>
+        u.icon(nz.ui.icons.PUZZLE, size: 30.0, ink: nz.ui.kit.MUTED)
+        u.col("words", w: .Px(260.0), gap: 4.0, pad: nz.ui.kit.Edges { top: 10.0, bottom: 14.0 }) { mut u =>
+            u.label("No plugins yet", weight: .Semibold, side: .Center, fit: .Wrap, heading: true)
+            u.label("Tell the AI what you’re missing. It writes a plugin that shows up here.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center)
+        }
+        u.button("make-plugin", "Make a plugin", nz.ui.plugins.me(.Make), look: .Primary, pill: true, side: .Some(16.0), icon: .Some(nz.ui.icons.SPARKLES), icon_size: 14.0)
+        u.col("try", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 24.0 }) { mut u =>
+            u.label("Try", size: 12.0, ink: nz.ui.kit.MUTED)
+            for i in 0..SUGGESTIONS.len() {
+                let says = SUGGESTIONS[i].replace("Make a plugin that ", "")
+                u.press("suggest-$i", says, nz.ui.kit.Lay { w: .Fill, radius: 9.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 8.0), fill: nz.ui.kit.white(if u.is_over("suggest-$i") && !off { 0.09 } else { 0.05 }), dim: if off { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> {}, .Do(.SendToAi { text: SUGGESTIONS[i].clone() })) { mut u =>
+                    u.icon(nz.ui.icons.SPARKLES, size: 12.0, ink: nz.ui.kit.ACCENT)
+                    u.label(says, size: 12.0, fit: .Wrap)
+                }
+            }
+        }
+        u.row("ways", gap: 4.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+            u.button("browse-plugins", "Browse the gallery", nz.ui.gallery.me(.ShowTab { tab: .Gallery }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.STORE), icon_size: 13.0)
+            u.button("plugins-folder", "Show plugins folder", nz.ui.plugins.me(.ShowFolder { id: .None }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), icon: .Some(nz.ui.icons.FOLDER_OPEN), icon_size: 13.0)
+        }
+    }
+}
+
+/// An icon over a title and what it means, in the middle of the tab.
+priv fn says(mut u: nz.ui.kit.Ui<nz.ui.Msg>, icon: nz.ui.kit.Icon, size: f32, title: str, detail: str) {
+    u.icon(icon, size: size, ink: nz.ui.kit.MUTED)
+    u.col("words", w: .Px(260.0), gap: 4.0, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u =>
+        u.label(title, weight: .Semibold, side: .Center, fit: .Wrap, heading: true)
+        if detail != "" { u.label(detail, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap, side: .Center) }
+    }
+}
+
+priv fn gallery(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let around = nz.ui.kit.Lay { w: .Fill, align: .Center, pad: nz.ui.kit.Edges { left: 20.0, right: 20.0, top: 32.0, bottom: 16.0 } }
+    if e.screens.gallery.error is .Some(why) {
+        let p = nz.ui.gallery.problem(why, false)
+        u.col("gallery-problem", around) { mut u =>
+            says(mut u, if why.starts_with("OFFLINE") { nz.ui.icons.WIFI_OFF } else { nz.ui.icons.ALERT_CIRCLE }, 26.0, p.title, p.detail)
+            if p.retry { u.shape("", w: .Px(1.0), h: .Px(12.0)); u.button("gallery-again", "Try again", nz.ui.gallery.me(.Load { refresh: true }), h: 28.0, size: 12.0) }
+        }
+        return
+    }
+    if e.screens.gallery.list is .Some(all) { if all.is_empty() { u.col("gallery-empty", around) { mut u => says(mut u, nz.ui.icons.PUZZLE, 30.0, "The gallery is empty", "Plugins other people share will show up here.") }; return } }
+    u.col("shared-by", w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, top: 4.0, bottom: 6.0 }) { mut u => u.label(SHARED, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+    let .Some(all) = e.screens.gallery.list else {
+        u.col("gallery-loading", w: .Fill, gap: 2.0, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
+            u.says("Loading the gallery")
+            for i in 0..3u64 { u.row("wait-$i", w: .Fill, h: .Px(48.0), gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { left: 8.0 }) { mut u =>
+                u.skeleton("mark", .Px(30.0), .Px(30.0), 8.0)
+                u.col("lines", w: .Fill, gap: 6.0) { mut u => let w = u.room(); u.skeleton("a", .Px(w * 0.5), .Px(12.0), 4.0); u.skeleton("b", .Px(w * 0.75), .Px(10.0), 4.0) }
+            } }
+        }
+        return
+    }
+    let gutter = u.gutter("gallery-list")
+    u.scroll("gallery-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 + gutter, bottom: 8.0 } }, false) { mut u => for p in all { entry(e, mut u, p) } }
+}
+
+priv fn entry(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugin_gallery.Entry) {
+    let open = e.screens.gallery.open == .Some(p.id.clone())
+    let key = "gallery-${p.id}"
+    let under = match p.state { .Newer => "Needs a newer Nuzky", .Refused => "Can’t be installed", _ => p.description.clone() }
+    let state = match p.state { .Installed => "Installed", .Update => "Update", .Changed => "Edited", .Clash => "Same name as yours", _ => "" }
+    u.press(key, p.name, nz.ui.kit.Lay { w: .Fill, h: .Px(50.0), radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.Edges { left: 8.0, right: 10.0 }, fill: if open { nz.ui.kit.white(0.08) } else if u.is_over(key) { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { free: true, on: if open { .Some(true) } else { .None } }, nz.ui.gallery.me(.Open { id: .Some(p.id.clone()) })) { mut u =>
+        mark(mut u, p.name, false)
+        u.col("about", w: .Fill) { mut u =>
+            u.label(p.name, line: 17.0, weight: .Medium, fit: .Cut)
+            u.label(under, size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+        }
+        if state != "" { u.label(state, size: 12.0, ink: if p.state is .Update { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }) }
+    }
+}

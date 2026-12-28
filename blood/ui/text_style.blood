@@ -28,10 +28,17 @@ priv fn with_opacity(color: str, opacity: f64) -> str {
 /// Part of a shadow, the rest as it is.
 pub struct ShadowPart { pub color: Option<str> = .None, pub opacity: Option<f32> = .None, pub blur: Option<f32> = .None, pub distance: Option<f32> = .None, pub angle: Option<f32> = .None }
 
+/// Parts of a style that are there or not.
+@derive(Copy, Eq, Show) pub enum Extra { Highlight, Box, Shadow }
+
+pub fn has(s: nz.model.TextStyle, what: Extra) -> bool { match what { .Highlight => s.highlight is .Some(h) && h != "", .Box => s.background is .Some(_), .Shadow => s.shadow is .Some(_) } }
+
 /// A change to a style, worked out from the style as it is when the edit goes out, so quick changes to two settings both
 /// stick.
 pub enum Change {
     Set(nz.model.edit.TextStylePatch)
+    /// Turned on as it starts, where a text has none yet, or off.
+    Turn { what: Extra, on: bool }
     /// The size the text is drawn at, whatever scale its clip has.
     Drawn { size: f64 }
     Shadow(ShadowPart)
@@ -48,6 +55,11 @@ pub fn changed(style: nz.model.TextStyle, change: Change, scale: f64 = 1.0) -> n
     let s = style.clone()
     match change {
         .Set(patch) => patch.apply(mut s)
+        .Turn { what, on } => match what {
+            .Highlight => s.highlight = if on { if style.highlight is .Some(own) { .Some(own.clone()) } else { .Some(HIGHLIGHT.clone()) } } else { .None }
+            .Box => s.background = if on { if style.background is .Some(own) { .Some(own.clone()) } else { .Some(BOX.clone()) } } else { .None }
+            .Shadow => s.shadow = if on { if style.shadow is .Some(own) { .Some(own.clone()) } else { .Some(shadow()) } } else { .None }
+        }
         .Drawn { size } => s.font_size = (size / scale).to_f32()
         .Shadow(p) => if style.shadow is .Some(old) {
             s.shadow = .Some(nz.model.TextShadow { color: (p.color ?? old.color).clone(), opacity: p.opacity ?? old.opacity, blur: p.blur ?? old.blur, distance: p.distance ?? old.distance, angle: p.angle ?? old.angle })
@@ -142,6 +154,15 @@ pub fn caption_look_edits(clip: nz.model.Clip, look: CaptionLook, unit: f64) -> 
         .SetAnimation { clip_id: clip.id.clone(), slot: .In, animation: look.anim_in },
         .SetAnimation { clip_id: clip.id.clone(), slot: .Out, animation: look.anim_out },
     ]
+}
+
+/// `caption_look_edits` for the captions of the track that show between `from_us` and `until_us` alone.
+pub fn caption_look_within(p: nz.model.Project, look: CaptionLook, track_id: Option<str>, from_us: i64, until_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    let .Some(track) = caption_track(p, track_id) else { return out }
+    let unit = p.canvas.unit().to_f64()
+    for c in track.clips { if c.start_us < until_us && c.end_us() > from_us { out.append_move(caption_look_edits(c, look, unit)) } }
+    out
 }
 
 /// The captions track `track_id`, or the captions of the speech.

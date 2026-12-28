@@ -1,0 +1,99 @@
+/// What the tiles of animations and of styles for captions on the timeline show, drawn by the engine as a click on them would
+/// leave the project.
+namespace nz.ui.tile_scenes
+
+/// How far through each animation its tile's still is drawn, so no two tiles look alike when still: Pop at its overshoot, those
+/// that turn or uncover the clip while they still do, the others half way, Typewriter part-typed.
+priv fn shown(kind: nz.model.AnimationKind) -> f64 {
+    match kind { .Pop => 0.6, .Blur | .Bounce => 0.25, .Rise | .Wipe => 0.2, .Swing => 0.3, .Spin => 0.35, .Flip => 0.15, _ => 0.5 }
+}
+
+/// The same for a loop, in rounds: at its farthest from rest.
+priv fn loop_shown(kind: nz.model.LoopKind) -> f64 {
+    match kind { .Pulse | .Bounce => 0.5, .Float | .Sway | .Jelly => 0.25, .Shake => 0.07, .Blink => 0.55, .Spin => 0.08 }
+}
+
+/// A tile plays its animation with this much of the clip still around it, so the move reads as one.
+priv const HOLD_US: i64 = 600_000
+/// A loop's tile plays whole rounds up to this long, so it goes round without a jump.
+priv const LOOP_PLAYED_US: i64 = 4_000_000
+
+/// The clip with the animation, drawn part way through it and playing it, as the export shows it.
+pub fn animation(c: nz.model.Clip, slot: nz.model.edit.AnimationSlot, kind: nz.model.AnimationKind, duration_us: i64) -> nz.app.tiles.TileScene {
+    let end = c.end_us()
+    let through = shown(kind)
+    let long = duration_us.to_f64()
+    let entry = slot is .In
+    let at = if entry { c.start_us.to_f64() + long * through } else { end.to_f64() - long * (if kind is .Pop { 1.0 - through } else { through }) }
+    let (from, until) = if entry { (c.start_us, c.start_us + duration_us + HOLD_US) } else { (end - duration_us - HOLD_US, end) }
+    nz.ui.tiles.edits([.SetAnimation { clip_id: c.id.clone(), slot, animation: .Some(nz.model.Animation { kind, duration_us }) }], nz.ui.time.round(at), from, until)
+}
+
+/// The loop a preset gives the clip. Another kind starts at its own pace, as a round of Spin and one of Shake have nothing in
+/// common.
+pub fn loop_of(c: nz.model.Clip, kind: nz.model.LoopKind, duration_us: i64) -> nz.model.LoopAnimation {
+    if c.anim_loop is .Some(now) && now.kind == kind { now } else { nz.model.LoopAnimation { kind, duration_us } }
+}
+
+/// The clip with the preset's loop, drawn at its farthest from rest and playing whole rounds, between the entry and the exit, so
+/// the tile shows the loop alone.
+pub fn looped(c: nz.model.Clip, kind: nz.model.LoopKind, duration_us: i64) -> nz.app.tiles.TileScene {
+    let own = loop_of(c, kind, duration_us)
+    let round = own.duration_us.to_f64()
+    let long = c.duration_us.to_f64()
+    let entry = if c.anim_in is .Some(a) { a.duration_us.to_f64() } else { 0.0 }
+    let exit = if c.anim_out is .Some(a) { a.duration_us.to_f64() } else { 0.0 }
+    let entered = std.f64.min(entry, long / 2.0)
+    let leaves = long - std.f64.min(exit, long / 2.0)
+    let most = std.f64.min(LOOP_PLAYED_US.to_f64(), leaves - entered)
+    let whole = std.f64.floor(most / round) * round
+    let played = if whole > 0.0 { whole } else { most }
+    let farthest = round * loop_shown(kind)
+    let first = farthest + std.f64.max(0.0, std.f64.ceil((entered - farthest) / round)) * round
+    let at = if first < leaves { first } else { (entered + leaves) / 2.0 }
+    let start = c.start_us.to_f64()
+    nz.ui.tiles.edits([.SetLoop { clip_id: c.id.clone(), r#loop: .Some(own) }], nz.ui.time.round(start + at), nz.ui.time.round(start + entered), nz.ui.time.round(start + entered + played))
+}
+
+/// How long a caption style tile plays at most from the caption it shows: that caption and the next ones.
+priv const PLAYS_US: i64 = 3_000_000
+
+/// The part of the timeline a style's tile for `c` plays, from the caption's start.
+pub fn restyled_span(c: nz.model.Clip) -> (i64, i64) { (c.start_us, c.start_us + std.num.max(c.duration_us, PLAYS_US)) }
+
+/// What a style's tile shows for captions on the timeline: `c` as `cmds` leave it, at the resting playhead `at_us` when it is on
+/// the clip, else where its second word is said, past the style's entry and before its exit; it plays from the clip's start.
+pub fn restyled(c: nz.model.Clip, look: nz.ui.text_style.CaptionLook, move cmds: Vec<nz.model.edit.EditCmd>, at_us: i64, fps: u32) -> nz.app.tiles.TileScene {
+    let rate = if fps == 0 { 30.0 } else { fps.to_f64() }
+    let start = c.start_us.to_f64()
+    let end = c.end_us().to_f64()
+    let middle = start + c.duration_us.to_f64() / 2.0
+    let low = start + (if look.anim_in is .Some(a) { a.duration_us.to_f64() } else { 0.0 })
+    let high = end - (if look.anim_out is .Some(a) { a.duration_us.to_f64() } else { 0.0 }) - std.f64.ceil(1.0e6 / rate)
+    let base = middle
+    if c.content is .Text(t) && t.words.len() > 0 {
+        let said = t.words[std.num.min<u64>(1, t.words.len() - 1)]
+        base = start + (said.start_us + said.end_us).to_f64() / 2.0
+    }
+    if c.contains(at_us) { base = at_us.to_f64() }
+    let at = frame_in(if low > high { middle } else { std.f64.min(std.f64.max(base, low), high) }, start, end, rate)
+    let (from, until) = restyled_span(c)
+    nz.ui.tiles.edits(move cmds, at, from, until)
+}
+
+/// The time of the export's frame `n`.
+priv fn frame_time(n: i64, fps: f64) -> i64 { std.f64.floor((2.0 * n.to_f64() * 1.0e6 + fps) / (2.0 * fps)).to_i64() }
+
+/// The index of the export's first frame at or after `t`.
+priv fn frame_from(t: f64, fps: f64) -> i64 {
+    let n = std.f64.floor(std.f64.max(0.0, t) * fps / 1.0e6).to_i64()
+    if frame_time(n, fps).to_f64() >= t { n } else { n + 1 }
+}
+
+/// The export's frame nearest `t` among those that show `start..end`, the first at or after `t` when one does, so a caption a
+/// frame long is still the one shown.
+pub fn frame_in(t: f64, start: f64, end: f64, fps: f64) -> i64 {
+    let (first, after) = (frame_from(start, fps), frame_from(end, fps))
+    let n = frame_from(t, fps)
+    frame_time(if first >= after { n } else { std.num.min(std.num.max(n, first), after - 1) }, fps)
+}
