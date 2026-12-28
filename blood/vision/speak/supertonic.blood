@@ -35,7 +35,7 @@ linear struct Supertonic {
 
 priv fn json(path: str) -> nz.serde.Value needs { std.sys.Fs } fails { nz.engine.Error } {
     let bytes = nz.vision.speak.read_file(path)?
-    nz.serde.parse(bytes) catch { e => fail nz.engine.Error.new(nz.serde.explained(e, bytes)).within("$path is damaged") }
+    nz.serde.parse(bytes) catch { e => fail nz.engine.Error.new(nz.serde.syntax_error(bytes) ?? nz.serde.explained(e, bytes)).within("$path is damaged") }
 }
 
 priv fn style_part(style: nz.serde.Value, name: str, shape: [i64]) -> Vec<f32> fails { nz.engine.Error } {
@@ -70,21 +70,29 @@ priv fn answers() -> Vec<u8> {
     out
 }
 
+/// The codes network's file with `answers` behind it. It is large, so there is room for them from the start.
+priv fn with_answers(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { nz.engine.Error } {
+    let answers = answers()
+    let bytes = std.bytes.Bytes.with_capacity(nz.vision.speak.supertonic()[2].size + answers.len())
+    std.sys.Fs.read_into(path, mut bytes) catch { e => fail nz.engine.Error.from_io(e).within("Reading $path") }
+    bytes.push_bytes(answers)
+    bytes
+}
+
 fn Supertonic.load(style: str, models: str) -> Supertonic needs { nz.vision.Host } fails { nz.engine.Error } {
     let paths: Vec<str> = [model.path(models) for model in nz.vision.speak.supertonic()]
     let known = json(paths[4])?
     let .Some(list) = known.as_list() else { fail nz.engine.Error.new("The voice's letters are damaged") }
     let letters: Vec<i64> = [match n { .Unsigned(n) if n <= 0x7fff_ffff => n.to_i64(), _ => -1 } for n in list]
-    let style = json(style)?
-    let codes = nz.vision.speak.read_file(paths[2])?
-    codes.push_bytes(answers())
-    let speech_style = style_part(style, "style_ttl", SPEECH_STYLE)?
-    let length_style = style_part(style, "style_dp", LENGTH_STYLE)?
+    let styles = json(style)?
+    let codes = with_answers(paths[2])?
+    let speech_style = style_part(styles, "style_ttl", SPEECH_STYLE)?
+    let length_style = style_part(styles, "style_dp", LENGTH_STYLE)?
     let length = nz.vision.net.Net.open(paths[0], .{})?
     errdefer nz.vision.net.Net.close(move length)
     let text = nz.vision.net.Net.open(paths[1], .{})?
     errdefer nz.vision.net.Net.close(move text)
-    let made = nz.vision.net.Net.of(codes, .{})?
+    let made = nz.vision.net.Net.of(codes.view_of(), .{})?
     errdefer nz.vision.net.Net.close(move made)
     let sound = nz.vision.net.Net.open(paths[3], .{})?
     Supertonic { length: move length, text: move text, codes: move made, sound: move sound, letters, speech_style, length_style }
@@ -153,7 +161,7 @@ fn Supertonic.say(
         values.push_linear(nz.vision.net.Value.floats([1, 1, count.to_i64()], mask)?)
         values.push_linear(nz.vision.net.Value.floats([1], [step.to_f32()])?)
         values.push_linear(nz.vision.net.Value.floats([1], [STEPS.to_f32()])?)
-        let outputs = s.codes.run_all(["noisy_latent", "text_emb", "style_ttl", "latent_mask", "text_mask", "current_step", "total_step"], values.view_linear(), cancel)?
+        let outputs = s.codes.run_named(["noisy_latent", "text_emb", "style_ttl", "latent_mask", "text_mask", "current_step", "total_step"], values.view_linear(), s.codes.answers(), cancel)?
         defer nz.vision.net.close_all(move outputs)
         codes = outputs.view_linear()[0].read()?.data
         if last {
@@ -184,7 +192,7 @@ priv fn Supertonic.first_of(
     values.push_linear(nz.vision.net.Value.whole([1, count], numbers)?)
     values.push_linear(nz.vision.net.Value.floats(shape, style)?)
     values.push_linear(nz.vision.net.Value.floats([1, 1, count], mask)?)
-    let outputs = net.run_all(names, values.view_linear(), cancel)?
+    let outputs = net.run_named(names, values.view_linear(), net.answers(), cancel)?
     defer nz.vision.net.close_all(move outputs)
     outputs.view_linear()[0].read()?.data
 }
@@ -193,7 +201,7 @@ priv fn Supertonic.sounded(s: Supertonic, codes: [f32], frames: u64, cancel: std
     let values = std.Vec.new_linear<nz.vision.net.Value>()
     defer nz.vision.net.close_all(move values)
     values.push_linear(nz.vision.net.Value.floats([1, CODES.to_i64(), frames.to_i64()], codes)?)
-    let outputs = s.sound.run_all(["latent"], values.view_linear(), cancel)?
+    let outputs = s.sound.run_named(["latent"], values.view_linear(), s.sound.answers(), cancel)?
     defer nz.vision.net.close_all(move outputs)
     outputs.view_linear()[0].read()?.data
 }

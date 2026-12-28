@@ -132,22 +132,20 @@ priv fn Letters.spoken(l: Letters, text: str) -> str needs { nz.foreign.Native }
 }
 
 priv fn Letters.plain(l: Letters, text: str) -> str needs { nz.foreign.Native } fails { nz.engine.Error } {
-    let text = without_pictures(text).replace("https://", "").replace("http://", "")
-    let said = l.normalized(text)?
+    let said = l.normalized(without_pictures(text).replace("https://", "").replace("http://", ""))?
     std.text.join([word.to_owned() for word in nz.unicode.split_whitespace(said)], " ")
 }
 
 priv fn Letters.czech(l: Letters, text: str) -> str needs { nz.foreign.Native } fails { nz.engine.Error } {
-    let text = " ${without_pictures(text)} "
+    let whole = " ${without_pictures(text)} "
     for (short, long) in OWN {
         // Only whole words, whatever follows them.
         for before in [" ", "("] {
-            text = text.replace("$before$short", "$before$long")
-            text = text.replace("$before${capital(short)}", "$before${capital(long)}")
+            whole = whole.replace("$before$short", "$before$long")
+            whole = whole.replace("$before${capital(short)}", "$before${capital(long)}")
         }
     }
-    text = l.with_units(text.replace("https://", "").replace("http://", ""))?
-    let said = l.normalized(text)?
+    let said = l.normalized(l.with_units(whole.replace("https://", "").replace("http://", ""))?)?
     // A text all in capitals has no abbreviations to tell apart.
     let spells = nz.vision.speak.words.any(said, { c => nz.unicode.char.is_lowercase(c) })
     let out: Vec<str> = []

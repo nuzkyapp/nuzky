@@ -36,7 +36,7 @@ priv fn Kept.of(numbers: Vec<f32>, move clip: nz.vision.speak.natural.Sound) -> 
 /// Says `text` once, with how alike the person it sounds.
 priv fn Kept.heard(
     k: Kept, mut speaker: nz.vision.speak.natural.Speaker, text: str, language: str, seed: str, cancel: std.sync.Atomic<bool>,
-) -> (nz.vision.speak.natural.Sound, f32) needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+) -> (nz.vision.speak.natural.Sound, f32) needs { nz.vision.Host } fails { nz.engine.Error } {
     let said = speaker.say(
         text, language, [("reference_text", CLIP_TEXT), ("speaker_numbers", k.written.clone()), ("return_speaker", "speech"), ("seed", seed.clone())], k.clip, cancel,
     )?
@@ -47,7 +47,7 @@ priv fn Kept.heard(
 /// The same, and whether it no longer sounds like them.
 fn Kept.say(
     k: Kept, mut speaker: nz.vision.speak.natural.Speaker, text: str, language: str, seed: str, cancel: std.sync.Atomic<bool>,
-) -> (nz.vision.speak.natural.Sound, bool) needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+) -> (nz.vision.speak.natural.Sound, bool) needs { nz.vision.Host } fails { nz.engine.Error } {
     let (sound, alike) = k.heard(mut speaker, text, language, seed, cancel)?
     (sound, alike < LOST)
 }
@@ -89,7 +89,7 @@ priv fn part(recording: nz.vision.speak.Recording, range: (u64, u64)) -> Option<
 }
 
 /// The numbers of whoever is heard in `sound`.
-priv fn whose(mut speaker: nz.vision.speak.natural.Speaker, sound: Option<nz.vision.speak.natural.Sound>, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+priv fn whose(mut speaker: nz.vision.speak.natural.Speaker, sound: Option<nz.vision.speak.natural.Sound>, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.vision.Host } fails { nz.engine.Error } {
     // It answers the numbers only with something said.
     numbers(speaker.say("Hi.", "en", [("return_speaker", "reference"), ("max_tokens", "2"), ("seed", "1")], sound, cancel)?.text)?
 }

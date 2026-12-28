@@ -1,6 +1,7 @@
 /// Chance that comes out the same every time (SplitMix64), so the same text sounds the same.
 namespace nz.vision.speak.chance
 
+@derive(Copy)
 struct Chance { state: u64 }
 
 /// From 0 to 1, without 1.

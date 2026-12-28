@@ -26,7 +26,7 @@ priv fn pair(a: u64, b: u64) -> u64 { a << 32 | b }
 /// From the tokenizer the model's file holds, as Hugging Face keeps them.
 fn Tokens.read(json: str) -> Tokens fails { nz.engine.Error } {
     let bytes = std.bytes.of_str(json)
-    let whole = nz.serde.parse(bytes) catch { e => fail nz.engine.Error.new(nz.serde.explained(e, bytes)).within("Reading the voice model's vocabulary") }
+    let whole = nz.serde.parse(bytes) catch { e => fail nz.engine.Error.new(nz.serde.syntax_error(bytes) ?? nz.serde.explained(e, bytes)).within("Reading the voice model's vocabulary") }
     let numbers = std.Map.new<str, u64>()
     let lacks = nz.engine.Error.new("The voice model has no vocabulary")
     let .Some(model) = whole.get("model") else { fail lacks }

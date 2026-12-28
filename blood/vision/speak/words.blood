@@ -3,6 +3,7 @@
 namespace nz.vision.speak.words
 
 /// A piece of the text said at once, and whether a new paragraph starts after it.
+@derive(Copy)
 struct Piece { text: view str, ends_paragraph: bool }
 
 /// What a voice says one after another: the phonemes of a word, a pause mark such as a comma, or the space between words.

@@ -94,7 +94,7 @@ fn Kokoro.say(k: Kokoro, move written: Vec<str>, sounds: [nz.vision.speak.words.
     values.push_linear(nz.vision.net.Value.whole([1, input.len().to_i64()], input)?)
     values.push_linear(nz.vision.net.Value.floats([1, STYLE.to_i64()], k.style.view_of()[at..at + STYLE])?)
     values.push_linear(nz.vision.net.Value.floats([1], [1.0])?)
-    let outputs = k.net.run_all(["input_ids", "style", "speed"], values.view_linear(), cancel)?
+    let outputs = k.net.run_named(["input_ids", "style", "speed"], values.view_linear(), k.net.answers(), cancel)?
     defer nz.vision.net.close_all(move outputs)
     let samples = outputs.view_linear()[0].read()?.data
     // It rounds the lengths this way before it makes the sound, each at least one step.

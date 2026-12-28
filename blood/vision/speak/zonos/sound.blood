@@ -12,7 +12,7 @@ priv const LATENT: u64 = 1024
 /// Channels between the semantic layers, and of all stages but the first.
 priv const SEMANTIC: u64 = 768
 /// `sees` is how many frames, its own included, a frame sees.
-priv struct Stage { width: u64, heads: u64, sees: u64, doubles: bool }
+@derive(Copy) priv struct Stage { width: u64, heads: u64, sees: u64, doubles: bool }
 priv const STAGES: [Stage; 5] = [
     Stage { width: 1280, heads: 20, sees: 150, doubles: true },
     Stage { width: 768, heads: 12, sees: 300, doubles: true },
@@ -106,9 +106,9 @@ fn Decoder.sound(d: Decoder, frames: [[u64; 10]], cancel: std.sync.Atomic<bool>,
     resampled(mixed, d.file.values("resample.kernel")?)
 }
 
-/// Row `frame[stream]` of `table` for every frame.
-priv fn Decoder.looked_up(d: Decoder, table: str, frames: [[u64; 10]], stream: u64) -> Vec<f32> fails { nz.engine.Error } {
-    let table = d.file.weights(table)?
+/// Row `frame[stream]` of the table `name` for every frame.
+priv fn Decoder.looked_up(d: Decoder, name: str, frames: [[u64; 10]], stream: u64) -> Vec<f32> fails { nz.engine.Error } {
+    let table = d.file.weights(name)?
     let x = std.Vec.filled<f32>(frames.len() * table.cols, 0.0)
     for i in 0..frames.len() { table.read(d.file.bytes(), frames[i][stream], mut x.slice_mut(i * table.cols, (i + 1) * table.cols)) }
     x
@@ -270,8 +270,8 @@ priv fn one_head(read: [f32], frames: u64, width: u64, head: u64, of: u64, sees:
     out
 }
 
-priv fn Decoder.add(d: Decoder, mut x: Vec<f32>, y: [f32], scale: str) needs { nz.vision.Host } fails { nz.engine.Error } {
-    let scale = d.file.values(scale)?
+priv fn Decoder.add(d: Decoder, mut x: Vec<f32>, y: [f32], name: str) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let scale = d.file.values(name)?
     let width = scale.len()
     std.tasks.par_for_chunks_mut<f32>(mut x.view_of_mut(), width * 16, { index, mut part =>
         let first = index * width * 16

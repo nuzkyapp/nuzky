@@ -93,7 +93,7 @@ fn Speaker.close(move s: Speaker) needs { std.sys.Process } {
 priv struct Answer { text: str, rate: u32, channels: u64, frames: u64 }
 
 priv fn Answer.of(line: [u8]) -> Answer fails { nz.engine.Error } {
-    let answer = nz.serde.parse(line) catch { e => fail nz.engine.Error.new(nz.serde.explained(e, line)).within("The voice answered something else than sound") }
+    let answer = nz.serde.parse(line) catch { e => fail nz.engine.Error.new(nz.serde.syntax_error(line) ?? nz.serde.explained(e, line)).within("The voice answered something else than sound") }
     if answer.get("error") is .Some(error) { if error.as_str() is .Some(error) { fail nz.engine.Error.new("The voice could not speak: $error") } }
     Answer {
         text: if answer.get("text") is .Some(text) { (text.as_str() ?? "").to_owned() } else { "" }, rate: number(answer, "rate").to_u32(),
@@ -103,7 +103,7 @@ priv fn Answer.of(line: [u8]) -> Answer fails { nz.engine.Error } {
 
 priv fn number(answer: nz.serde.Value, name: str) -> u64 { if answer.get(name) is .Some(value) { value.as_u64() ?? 0 } else { 0 } }
 
-priv fn Speaker.answer(mut s: Speaker, cancel: std.sync.Atomic<bool>) -> Answered needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+priv fn Speaker.answer(mut s: Speaker, cancel: std.sync.Atomic<bool>) -> Answered fails { nz.engine.Error } {
     let line: Option<(Answer, u64)> = .None
     while true {
         nz.vision.net.check_cancel(cancel)?
@@ -135,7 +135,7 @@ priv fn mono(samples: Vec<f32>, channels: u64) -> Vec<f32> {
 }
 
 /// Has it say `text` with `options`, going on from the sound `after` when there is one.
-fn Speaker.say(mut s: Speaker, text: str, language: str, options: [(str, str)], after: Option<Sound>, cancel: std.sync.Atomic<bool>) -> Answered needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+fn Speaker.say(mut s: Speaker, text: str, language: str, options: [(str, str)], after: Option<Sound>, cancel: std.sync.Atomic<bool>) -> Answered needs { nz.vision.Host } fails { nz.engine.Error } {
     let asked = nz.serde.Sorted.new<nz.serde.Value>()
     for (name, value) in options { asked.insert(name.clone(), .Text(value.clone())) }
     let request = nz.serde.Sorted.new<nz.serde.Value>()
@@ -159,7 +159,7 @@ fn Speaker.say(mut s: Speaker, text: str, language: str, options: [(str, str)], 
 priv enum Speaks { Natural { codes: str }, Own(nz.vision.speak.person.Kept) }
 
 /// Says `text` once, and whether it no longer sounds like the voice.
-priv fn Speaks.say(s: Speaks, mut speaker: Speaker, text: str, language: str, seed: u32, cancel: std.sync.Atomic<bool>) -> (Sound, bool) needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+priv fn Speaks.say(s: Speaks, mut speaker: Speaker, text: str, language: str, seed: u32, cancel: std.sync.Atomic<bool>) -> (Sound, bool) needs { nz.vision.Host } fails { nz.engine.Error } {
     match s {
         .Natural { codes } => {
             // 12.5 frames a second, for a text said slowly and with pauses; it babbles on past that.
@@ -404,9 +404,9 @@ priv fn level(mut sound: Sound) {
 
 priv const REACH: f64 = 16.0
 
-/// The windowed sinc at `x`, `wide` times as wide as for a rate that is not lower.
-@inline priv fn filter(x: f64, wide: f64) -> f64 needs { nz.vision.native.Maths } {
-    let x = x / wide * 0.95
+/// The windowed sinc `away` from its middle, `wide` times as wide as for a rate that is not lower.
+@inline priv fn filter(away: f64, wide: f64) -> f64 needs { nz.vision.native.Maths } {
+    let x = away / wide * 0.95
     let sinc = if x.abs() < 0.000_000_001 { 1.0 } else { nz.vision.native.Maths.sin_f64(std.f64.PI * x) / (std.f64.PI * x) }
     sinc * (0.5 + 0.5 * nz.vision.native.Maths.cos_f64(std.f64.PI * x / (REACH * 0.95)))
 }

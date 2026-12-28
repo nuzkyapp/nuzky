@@ -64,7 +64,7 @@ static int32_t started(const char *data) {
   return nowhere ? 0 : -1;
 }
 
-/// The phonemes of `text`, a line for each clause and a space before each word but its first, and for each of these words
+/// The phonemes of `text` as a voice of the language `voice` says it, a line for each clause and a space before each word but its first, and for each of these words
 /// its place, counted in characters from 1, and its length. `found` gets how many bytes and numbers there are, also when
 /// they do not fit. Negative: -1 for data that cannot be read, -2 for an unknown voice, -3 for a text it does not take.
 int32_t nz_espeak_read(const char *data, const char *voice, const char *text, uint8_t *phonemes, size_t bytes, int32_t *places, size_t numbers, uint64_t *found) {
@@ -72,7 +72,9 @@ int32_t nz_espeak_read(const char *data, const char *voice, const char *text, ui
   int32_t code = started(data);
   if (!code && strcmp(voice, voice_now)) {
     *voice_now = 0;
-    if (strlen(voice) >= sizeof voice_now || espeak_SetVoiceByName(voice) != EE_OK) code = -2;
+    // By its language: a name is looked for as a file, which some systems find whatever its capitals are.
+    espeak_VOICE wanted = {.languages = voice};
+    if (strlen(voice) >= sizeof voice_now || espeak_SetVoiceByProperties(&wanted) != EE_OK) code = -2;
     else strcpy(voice_now, voice);
   }
   if (!code) {

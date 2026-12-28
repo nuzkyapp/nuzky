@@ -214,13 +214,15 @@ fn Net.run_named(n: Net, names: [str], values: [Value], wanted: [str], cancel: s
     ran(n.session, listed(names), raws, listed(wanted), cancel)?
 }
 
-/// `run_named` for all outputs of the model, in its order.
-fn Net.run_all(n: Net, names: [str], values: [Value], cancel: std.sync.Atomic<bool>) -> Vec<Value> needs { nz.vision.Host } fails { nz.engine.Error } {
-    check_cancel(cancel)?
-    assert names.len() == values.len()
-    let raws: Vec<u64> = []
-    for v in values { raws.push(v.raw) }
-    ran(n.session, listed(names), raws, n.outputs.clone(), cancel)?
+/// The names of the model's outputs, in its order.
+fn Net.answers(n: Net) -> Vec<str> {
+    let (names, from_): (Vec<str>, u64) = ([], 0)
+    for i in 0..n.outputs.len() {
+        if n.outputs[i] != 0 { continue }
+        names.push(std.text.from_utf8_lossy(n.outputs.view_of()[from_..i]))
+        from_ = i + 1
+    }
+    names
 }
 
 priv struct Ran { code: i32, outputs: Vec<u64>, why: Vec<u8> }
