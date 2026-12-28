@@ -33,7 +33,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.analysis`, `nz.vision` | The crates of the same name, over the C interfaces of whisper.cpp and ONNX Runtime |
 | `nz.analyze` | `crates/analysis/src/main.rs`, the program `nuzky-analyze` |
 | `nz.agent`, `nz.account` | `crates/agent`; `crates/account`, `crates/oauth` and `crates/chatgpt` |
-| `nz.mcp`, `nz.cli` | The crates of the same name. `nz.cli` has only `command` so far, which puts `nuzky` into the terminal |
+| `nz.mcp`, `nz.cli` | The crates of the same name. `nz.cli.main` is the `nuzky` program of a build from source; in the app `nuzky-app cli` runs the same `nz.cli.run`, which `Contents/Resources/bin/nuzky` starts |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.nuzky`, `nz.nuzky_dev` | New: the app as it is released, and the one tests drive, which has no window and no sound |
