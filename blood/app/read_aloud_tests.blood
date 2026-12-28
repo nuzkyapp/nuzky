@@ -1,0 +1,59 @@
+namespace nz.app.read_aloud
+
+@timeout(ms: 60000)
+test "speech goes in as one undo step, takes its text out of the script and never into another project" {
+    provide { nz.app.Bench, nz.app.awaited.Voices.StandIn } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let inbox = nz.app.Inbox.new()?
+        defer nz.app.Inbox.release(move inbox)
+        let host = nz.app.transcript.fixture(dir)?
+        let epoch = host.session.stamp().session_epoch
+        let open = nz.app.jobs.Open {
+            now: std.sync.Shared.new_mutex(nz.app.jobs.Project { host: host.share(), path: "$dir/project.nuzky", epoch: epoch.clone() }), epoch,
+            timeline: host.session.timeline().0, events: inbox.events(),
+        }
+        defer nz.app.jobs.Open.release(move open)
+        defer nz.session.host.Host.release(move host)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let _ = host.session.edit([.SetScript { text: " Hello there " }], .None, nz.session.Expect {})?
+        let request = Request { text: "Hello there", voice: "en-heart", captions: false }
+        let voice = nz.app.awaited.Voices.voice(request.voice)?
+        let steps: Vec<str> = []
+        let made = read_with(voice, request.text, "$dir/cache", cancel, { at, phase => steps.push("${std.f32.round(at * 100.0).to_i64()} ${phase ?? ""}") })?
+        std.test.assert_eq("steps", std.text.join(steps, ", "), "0 Reading aloud, 0 Waiting for another natural voice to finish, 50 Reading aloud")
+        let _ = inbox.take()
+        let added = put(open, request, .At(12_000_000), voice, made, "$dir/cache", cancel)?
+        let after = host.session.state()?
+        assert added.start_us == 12_000_000 && added.step == after.stamp && after.project.script.is_empty()
+        assert nz.app.awaited.Voices.clip_of(after.project, after.project.assets[after.project.assets.len() - 1]) is .Some(clip) && clip.id == added.clip_id
+        assert inbox.take().any({ event => event is .ProjectChanged { .. } })
+        let _ = host.session.undo()?
+        std.test.assert_eq("script back", host.session.state()?.project.script, " Hello there ")
+
+        // Another project was opened meanwhile: nothing goes in.
+        open.now.with_mutex({ mut p => { p.epoch = "another" } })
+        std.test.assert_eq("switched", nz.app.why_of(try put(open, request, .At(0), voice, made, "$dir/cache", cancel)), SWITCHED)
+        std.test.assert_eq("untouched", host.session.state()?.project.script, " Hello there ")
+    } }
+}
+
+test "a voice stays while something reads or downloads one" {
+    provide { nz.app.Bench, nz.app.awaited.Voices.StandIn } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let jobs = nz.app.jobs.Jobs.new()
+        defer nz.app.jobs.Jobs.release(move jobs)
+        assert nz.app.why_of(try remove(jobs, ["speech"], "en-heart", dir)).starts_with("MODEL_IN_USE: Wait until the text is read aloud")
+        let started = jobs.register("voice-model:en-heart")
+        if move started is .Some(flag) { std.sync.Shared.release_atomic(move flag) }
+        assert nz.app.why_of(try remove(jobs, [], "en-heart", dir)).starts_with("MODEL_IN_USE: Wait for the voice to download")
+        assert !nz.session.files.exists("$dir/removed")
+        jobs.unregister("voice-model:en-heart")
+        remove(jobs, [], "en-heart", dir)?
+        std.test.assert_eq("removed", std.sys.Fs.read_text("$dir/removed")?, "en-heart")
+    }
+}
