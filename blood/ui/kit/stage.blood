@@ -22,7 +22,7 @@ pub fn Cmds.any<M>(c: Cmds<M>) -> bool { !c.items.is_empty() }
 enum Cmd<M> {
     Send { msg: M }
     After { ms: u64, msg: M }
-    Focus { key: str }
+    Focus { key: str, other: str }
     Unfocus
     Toast { text: str, spec: ToastSpec<M> }
     Retract { tag: str }
@@ -32,6 +32,7 @@ enum Cmd<M> {
     Copy { text: str }
     CloseMenu
     OpenMenu { menu: OpenMenu }
+    Open { key: str }
     Fullscreen
     Quit
 }
@@ -41,7 +42,11 @@ pub fn Cmds.send<M>(mut c: Cmds<M>, move msg: M) { c.items.push(.Send { msg: mov
 /// Sends `msg` once `ms` have passed.
 pub fn Cmds.after<M>(mut c: Cmds<M>, ms: u64, move msg: M) { c.items.push(.After { ms, msg: move msg }) }
 /// Puts the keyboard on the control with this key, also one that only the next frame shows.
-pub fn Cmds.focus<M>(mut c: Cmds<M>, key: str) { c.items.push(.Focus { key: key.clone() }) }
+pub fn Cmds.focus<M>(mut c: Cmds<M>, key: str) { c.items.push(.Focus { key: key.clone(), other: "" }) }
+/// The same, or on the control `other` when nothing with this key comes to show.
+pub fn Cmds.focus_or<M>(mut c: Cmds<M>, key: str, other: str) { c.items.push(.Focus { key: key.clone(), other: other.clone() }) }
+/// Opens the menu of the opener with this key, as pressing it with the keyboard does.
+pub fn Cmds.open<M>(mut c: Cmds<M>, key: str) { c.items.push(.Open { key: key.clone() }) }
 /// Takes the keyboard from the control that has it.
 pub fn Cmds.unfocus<M>(mut c: Cmds<M>) { c.items.push(.Unfocus) }
 pub fn Cmds.toast<M>(mut c: Cmds<M>, text: str, move spec: ToastSpec<M>) { c.items.push(.Toast { text: text.clone(), spec: move spec }) }
@@ -82,6 +87,8 @@ pub struct Stage<M> {
 struct More<M> {
     want_focus: Option<ui.Id> = .None
     want_key: Option<str> = .None
+    /// The control that takes the keyboard when `want_key` does not come to show.
+    want_other: str = ""
     tries: u64 = 0
     unfocus: bool = false
     says: Vec<M> = []
@@ -386,7 +393,10 @@ fn Stage.read<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, mut scene: u
         if found is .Some(id) { more.want_focus = .Some(id); more.see = .Some(id); more.want_key = .None } else {
             more.tries += 1
             again = true
-            if more.tries > 8 { more.want_key = .None }
+            if more.tries > 8 {
+                more.want_key = if more.want_other == "" { .None } else { .Some(std.mem.replace(mut more.want_other, "")) }
+                more.tries = 0
+            }
         }
     }
     if more.cell is .Some((grid, to)) {
@@ -770,13 +780,20 @@ fn Stage.pasted<M: std.Storable + std.Clone>(mut g: Stage<M>) -> str needs { ui.
 
 fn Stage.ask<M: std.Storable + std.Clone>(mut g: Stage<M>, move cmd: Cmd<M>, now: u64) needs { ui.WindowHost } {
     match move cmd {
-        .Focus { key } => { g.more[0].want_key = .Some(move key); g.more[0].want_focus = .None; g.more[0].tries = 0 }
+        .Focus { key, other } => { g.more[0].want_key = .Some(move key); g.more[0].want_other = move other; g.more[0].want_focus = .None; g.more[0].tries = 0 }
         .Show { key } => g.more[0].show = .Some(move key)
         .Enter { name } => { g.more[0].enter = .Some(move name); g.more[0].tries = 0 }
         .Scroll { key, y } => g.more[0].rolls.push((move key, y))
         .Unfocus => g.more[0].unfocus = true
         .CloseMenu => g.minds[0].menu = .None
         .OpenMenu { menu } => g.own(.OpenMenu { menu }, now)
+        .Open { key } => {
+            for (name, id) in g.frames[0].keys.clone() { if name == key {
+                let r = g.minds[0].rects.lookup(id.bits) ?? ui.Rect.zero()
+                g.own(.OpenMenu { menu: OpenMenu { anchor: id, x: r.x, y: r.y + r.h + 6.0, keyboard: true } }, now)
+                return
+            } }
+        }
         .Copy { text } => g.put_on_clipboard(text)
         .Retract { tag } => {
             let gone: Vec<u64> = []
