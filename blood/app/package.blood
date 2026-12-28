@@ -6,16 +6,19 @@ Package {
     deps: [
         Dep { name: "nz.account", allow_ffi: true },
         Dep { name: "nz.agent", allow_ffi: true },
+        Dep { name: "nz.analysis", allow_ffi: true },
         Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
         Dep { name: "nz.interchange", caps: [] },
         Dep { name: "nz.mcp", allow_ffi: true },
         Dep { name: "nz.model", caps: [] },
         Dep { name: "nz.serde", caps: [] },
         Dep { name: "nz.session", allow_ffi: true },
         Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
     ]
     ffi: Ffi {
-        symbols: ["nz_app_*"]
-        common: Link { c_sources: ["native/wake.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
+        symbols: ["nz_app_*", "nz_app_join"]
+        common: Link { c_sources: ["native/crash.c", "native/kept.c", "native/traps.c", "native/wake.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
     }
 }

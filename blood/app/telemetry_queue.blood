@@ -1,0 +1,278 @@
+/// The files the events wait in, and the rounds that send them.
+namespace nz.app.telemetry
+
+priv const BATCH_EVENTS: u64 = 400
+priv const BATCH_BYTES: u64 = 400 * 1024
+/// The most an event's data may take as JSON, as the server takes it.
+priv const DATA_BYTES: u64 = 64 * 1024
+priv const SENT_KEPT: u64 = 5
+/// A batch another Nuzky window took this long ago and never finished goes again.
+priv const TAKEN_EXPIRES_NS: i64 = 3_600_000_000_000
+priv const TAKEN: str = ".json.taken"
+
+fn json(value: nz.serde.Value) -> str { std.json.encode(value) }
+
+fn allowed(settings: Settings, event: nz.serde.Value) -> bool {
+    if (event.text("kind") ?? "") == "aiChat" { settings.conversations } else { settings.problems }
+}
+
+fn Sharing.on(s: Sharing) -> bool { s.settings.problems || s.settings.conversations }
+
+fn Sharing.settings_path(s: Sharing) -> str { nz.session.files.join(s.dir, "settings.json") }
+
+/// What another Nuzky window saved since, so no window writes back a choice the person changed in another. Choices that could
+/// not be read at start stay off until Nuzky starts again, even once the file reads.
+fn Sharing.reload(mut s: Sharing) needs { std.sys.Fs } {
+    if s.unreadable { return }
+    let bytes = std.sys.Fs.read(s.settings_path()) catch { std.sys.IoError { .. } => return }
+    let saved: Settings = std.json.decode_bytes<Settings>(bytes) catch { std.json.Bad { .. } => return }
+    if !is_id(saved.install) { saved.install = s.settings.install.clone() }
+    s.settings = saved
+}
+
+/// Counts what was sent and keeps it for Show what was sent.
+fn Sharing.sent(mut s: Sharing, events: Vec<nz.serde.Value>) needs { Keeping } {
+    keep_sent(s.dir, events)
+    s.reload()
+    s.settings.sent += events.len()
+    s.save() ?? ()
+}
+
+fn Sharing.save(s: Sharing) needs { Keeping } fails { nz.model.Error } {
+    s.readable()?
+    std.sys.Fs.make_dir_all(s.dir) catch { std.sys.IoError { kind, .. } => fail nz.model.Error.new(nz.engine.files.system_text(kind)) }
+    nz.engine.replace.write_whole(s.settings_path(), std.json.encode_pretty(s.settings)) catch { nz.engine.Error { message, .. } => fail nz.model.Error.new(message) }
+}
+
+/// Before anything changes the choices, so they never differ from what the file holds.
+fn Sharing.readable(s: Sharing) fails { nz.model.Error } { if s.unreadable { fail nz.model.Error.new(UNREADABLE_CHOICES) } }
+
+fn Sharing.envelope(s: Sharing, version: str, events: Vec<nz.serde.Value>) -> nz.serde.Value {
+    object([("install", text(s.settings.install)), ("version", text(version)), ("system", text(s.system)), ("events", .List(events.clone()))])
+}
+
+/// Writes the waiting events into the queue, with what was used. `facts` add this launch's computer.
+fn Sharing.queue(mut s: Sharing, facts: Option<nz.serde.Value>) needs { Keeping } {
+    if !s.on() {
+        s.events.clear()
+        s.usage.clear()
+        return
+    }
+    if s.settings.problems {
+        if facts is .Some(f) { s.record_start(f) }
+        if !s.usage.is_empty() {
+            let actions = nz.serde.Sorted.new<nz.serde.Value>()
+            for (action, times) in s.usage.entries() { actions.insert(action.clone(), .Unsigned(times)) }
+            s.usage.clear()
+            s.events.push(event("usage", object([("actions", .Object(actions))])))
+        }
+    }
+    s.write()
+}
+
+/// This launch's computer, once.
+fn Sharing.record_start(mut s: Sharing, facts: nz.serde.Value) needs { std.sys.Clock } {
+    if s.settings.problems && !s.started {
+        s.started = true
+        s.events.insert(0, event("start", facts.clone())) ?? ()
+    }
+}
+
+/// Writes the waiting events into the queue now, so a crash or a kill cannot lose them, in batches the server takes, each
+/// with the version that recorded it. A file shows in the queue only once whole, as another Nuzky window may take it at any
+/// moment. What the person allows now counts, also when another window turned something off since.
+fn Sharing.write(mut s: Sharing) needs { Keeping } {
+    s.reload()
+    let settings = s.settings.clone()
+    s.events.retain({ e => allowed(settings, e) })
+    let queue = nz.session.files.join(s.dir, "queue")
+    if s.events.is_empty() || (try std.sys.Fs.make_dir_all(queue)).is_err() { return }
+    s.stamp = std.num.max(now(), s.stamp + 1)
+    let events = std.mem.take(mut s.events)
+    let last = events.len() - 1
+    let batch: Vec<nz.serde.Value> = []
+    let bytes: u64 = 0
+    let n: u64 = 0
+    for event in move events {
+        bytes += json(event).len()
+        batch.push(move event)
+        if batch.len() == BATCH_EVENTS || bytes > BATCH_BYTES || n == last {
+            let name = "${s.stamp}-${std.sys.Process.pid()}-${if n < 10 { "00" } else if n < 100 { "0" } else { "" }}$n.json"
+            let whole = object([("version", text(s.version)), ("events", .List(std.mem.take(mut batch)))])
+            nz.engine.replace.write_whole(nz.session.files.join(queue, name), json(whole)) ?? ()
+            bytes = 0
+        }
+        n += 1
+    }
+}
+
+priv fn now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() }
+
+@derive(Copy) enum Posted { Sent, Later, Never }
+
+fn post(url: str, body: nz.serde.Value) -> Posted needs { nz.sys.Http } {
+    let options = nz.sys.HttpOptions {
+        https_only: url.starts_with("https://"),
+        total_ms: TIMEOUT_MS,
+        user_agent: "Nuzky/${nz.model.format.NUZKY_VERSION}",
+    }
+    let request = nz.sys.Request { method: .Post, url: url.clone(), headers: [("content-type", "application/json")], body: std.bytes.of_str(json(body)).clone() }
+    let status = match try nz.sys.send(options, request, 1 << 20) { .Ok(answer) => answer.head.status, .Err(_) => return .Later }
+    if status == 400 || status == 413 || status == 415 { .Never } else if status >= 400 { .Later } else { .Sent }
+}
+
+/// The queued batches, oldest first, each renamed so no other Nuzky window sends it too. Each counts as taken now, however old
+/// it is: another window waits an hour before it takes it over.
+fn take_queue(queue: str) -> Vec<str> needs { Keeping, nz.app.Native } {
+    let taken: Vec<str> = []
+    for entry in std.sys.Fs.list(queue) ?? [] {
+        let path = nz.session.files.join(queue, entry.name)
+        let whole = entry.name.ends_with(".json")
+        let mark = if whole { ".json" } else { TAKEN }
+        let .Some((batch, _)) = nz.app.diagnostics.cut(entry.name, mark) else { continue }
+        if !whole && !stale(path) { continue }
+        let mine = nz.session.files.join(queue, "$batch$TAKEN${std.sys.Process.pid()}")
+        if (try std.sys.Fs.rename(path, mine)).is_err() { continue }
+        touch(mine)
+        taken.push(mine)
+    }
+    taken
+}
+
+priv fn touch(path: str) needs { std.sys.Fs, nz.app.Native } {
+    let file = std.sys.Fs.open(path, .WriteOnly) catch { std.sys.IoError { .. } => return }
+    nz.app.Native.touch(file.borrow().raw_fd())
+    std.sys.Fs.close_quiet(move file)
+}
+
+priv fn stale(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    (try nz.session.files.metadata(path)) is .Ok(stat) && std.sys.Clock.wall().ns - stat.modified.ns > TAKEN_EXPIRES_NS
+}
+
+priv fn put_back(path: str) needs { std.sys.Fs } {
+    let at: Option<u64> = try path.rfind(TAKEN)
+    if at is .Some(at) { std.sys.Fs.rename(path, "${path[0..at]}.json") ?? () }
+}
+
+/// Drops from the queued batches what the person no longer allows; a batch a window is sending drops it as that window sends
+/// it or puts it back.
+fn drop_disallowed(queue: str, settings: Settings) needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(queue) ?? [] { if entry.name.ends_with(".json") { keep_allowed(nz.session.files.join(queue, entry.name), settings) } }
+}
+
+priv fn keep_allowed(path: str, settings: Settings) needs { std.sys.Fs } {
+    let (version, events) = read_queued(path)
+    let kept: Vec<nz.serde.Value> = []
+    for event in events { if allowed(settings, event) { kept.push(event.clone()) } }
+    if kept.is_empty() {
+        nz.engine.files.discard(path)
+    } else if kept.len() < events.len() {
+        let whole = if version is .Some(v) { object([("version", text(v)), ("events", .List(kept))]) } else { nz.serde.Value.List(kept) }
+        nz.engine.files.write(path, json(whole)) ?? ()
+    }
+}
+
+/// A queued file's version and events. One written by an older Nuzky holds only its events, without the version that recorded
+/// them; a file that cannot be read holds none.
+fn read_queued(path: str) -> (Option<str>, Vec<nz.serde.Value>) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return (.None, []) }
+    let queued = nz.serde.parse(bytes) ?? nz.serde.Value.Null
+    if queued is .List(events) { return (.None, events.clone()) }
+    let .Some(version) = queued.text("version") else { return (.None, []) }
+    let .Some(events) = queued.get("events") else { return (.None, []) }
+    let .Some(list) = events.as_list() else { return (.None, []) }
+    (.Some(version.to_owned()), list.to_owned())
+}
+
+/// Queued files that go to the server in one request.
+struct Batch { version: str, paths: Vec<str>, events: Vec<nz.serde.Value>, bytes: u64 }
+
+/// The taken files in as few batches as the server takes, oldest first, each of one version. A file without its version goes
+/// as `current`. The server refuses a whole batch for one event whose data is larger; such an event goes nowhere.
+fn batches(paths: Vec<str>, current: str) -> Vec<Batch> needs { std.sys.Fs } {
+    let all: Vec<Batch> = []
+    for path in paths {
+        let (own, events) = read_queued(path)
+        events.retain({ e => json(e.get("data") ?? nz.serde.Value.Null).len() <= DATA_BYTES })
+        let version = own ?? current.clone()
+        let bytes: u64 = 0
+        for event in events { bytes += json(event).len() }
+        let last: Option<u64> = .None
+        for i in 0..all.len() { if all[i].version == version { last = .Some(i) } }
+        if last is .Some(i) && all[i].events.len() + events.len() <= BATCH_EVENTS && all[i].bytes + bytes <= BATCH_BYTES {
+            all[i].paths.push(path.clone())
+            for event in move events { all[i].events.push(move event) }
+            all[i].bytes += bytes
+        } else {
+            all.push(Batch { version, paths: [path.clone()], events, bytes })
+        }
+    }
+    all
+}
+
+/// The newest batches as they went, for Show what was sent.
+priv fn keep_sent(dir: str, batch: Vec<nz.serde.Value>) needs { std.sys.Fs, std.sys.Clock } {
+    let sent = nz.session.files.join(dir, "sent")
+    if (try std.sys.Fs.make_dir_all(sent)).is_err() { return }
+    let whole = nz.serde.Value.List(batch.clone())
+    nz.engine.files.write(nz.session.files.join(sent, "${now()}.json"), std.json.encode_pretty(whole)) ?? ()
+    let kept: Vec<str> = []
+    for entry in std.sys.Fs.list(sent) ?? [] { kept.push(entry.name.clone()) }
+    kept.sort()
+    for i in 0..std.num.max(kept.len(), SENT_KEPT) - SENT_KEPT { nz.engine.files.discard(nz.session.files.join(sent, kept[i])) }
+}
+
+priv fn Batch.remove(b: Batch) needs { std.sys.Fs } { for path in b.paths { nz.engine.files.discard(path) } }
+
+/// What the person allows now, also when another window changed it meanwhile.
+priv fn allows(state: nz.app.State) -> Option<Settings> needs { std.sys.Fs } {
+    with(state, { mut s =>
+        s.reload()
+        s.settings.clone()
+    })
+}
+
+fn send_round(state: nz.app.State, computer: nz.app.diagnostics.Computer) needs { Keeping, nz.app.Native, nz.sys.Http } {
+    let facts: Option<nz.serde.Value> = .Some(nz.app.diagnostics.facts(state, computer))
+    let begun = with(state, { mut s =>
+        s.reload()
+        s.queue(facts)
+        (s.dir.clone(), s.settings.clone(), s.version.clone())
+    })
+    let .Some((dir, settings, version)) = begun else { return }
+    let queue = nz.session.files.join(dir, "queue")
+    if !settings.problems && !settings.conversations {
+        std.sys.Fs.remove_tree(queue) ?? ()
+        return
+    }
+    let url = server(state)
+    let all = batches(take_queue(queue), version)
+    for n in 0..all.len() {
+        let .Some(now) = allows(state) else { break }
+        let events: Vec<nz.serde.Value> = []
+        for event in all[n].events { if allowed(now, event) { events.push(event.clone()) } }
+        // Delete what was sent, meanwhile, made this a new install; the old one's events go nowhere.
+        if events.is_empty() || now.install != settings.install {
+            all[n].remove()
+            continue
+        }
+        let .Some(body) = with(state, { mut s => s.envelope(all[n].version, events) }) else { break }
+        match post(url, body) {
+            .Sent => {
+                all[n].remove()
+                let _ = with(state, { mut s => s.sent(events) })
+            }
+            .Never => all[n].remove()
+            .Later => {
+                let now = allows(state) ?? now
+                for rest in n..all.len() {
+                    for path in all[rest].paths {
+                        keep_allowed(path, now)
+                        put_back(path)
+                    }
+                }
+                break
+            }
+        }
+    }
+}

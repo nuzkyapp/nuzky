@@ -133,7 +133,7 @@ namespace nz.app.awaited
 }
 
 /// The step in use, 1 (Natural) to 5 (Aggressive), and what it cuts.
-@derive(Eq) pub struct CutLevel { pub level: u8, pub source: CutLevelSource, pub tightness: Tightness }
+@derive(Copy, Eq) pub struct CutLevel { pub level: u8, pub source: CutLevelSource, pub tightness: Tightness }
 
 /// For nz.mcp.editors. What a timeline export wrote, or would write.
 @derive(Eq) pub struct EditorsExported {

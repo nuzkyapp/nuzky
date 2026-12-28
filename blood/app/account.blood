@@ -1,0 +1,56 @@
+/// The optional Nuzky account: what Settings › Account does. The window gets the status only, never a token.
+namespace nz.app.account
+
+/// A build for development can sign in to a server on this computer and keep the tokens in a file; a release always uses
+/// account.nuzky.app and the system's keychain.
+pub fn account(state: nz.app.State) -> nz.account.Account needs { nz.sys.Vars, nz.sys.Machine } {
+    let dir = nz.session.store.data_dir()
+    let servers = state.servers.clone()
+    let .Some(issuer) = servers.account else { return nz.account.Account.new(dir) }
+    let vault = if servers.account_tokens is .Some(path) { nz.account.oauth.Vault.File { path: path.clone() } } else { nz.account.oauth.Vault.Keychain }
+    nz.account.Account.with(issuer, dir, vault)
+}
+
+/// The account; with `renew`, its tokens renewed when they are about to expire, and then synced.
+pub fn status(state: nz.app.State, renew: bool) -> nz.account.Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let status = account(state).status(renew)?
+    if renew && status is .SignedIn { .. } { nz.app.sync.nudge(state) }
+    status
+}
+
+/// A new sign-in, which ends the one waiting before it; Cancel ends it from now on, also before `sign_in` runs.
+pub fn begin_sign_in(state: nz.app.State) -> std.sync.Shared<std.sync.Atomic<bool>> {
+    let cancel = std.sync.Shared.new_atomic(false)
+    wait_for(state, .Some(cancel.share()))
+    move cancel
+}
+
+/// Opens the browser with `open` to sign in the attempt `begin_sign_in` started, and answers once it came back, was
+/// cancelled or timed out.
+pub fn sign_in(
+    state: nz.app.State,
+    provider: nz.account.Provider,
+    another_account: bool,
+    move cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    open: (str) -> Result<(), nz.model.Error>,
+) -> nz.account.Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let result = try account(state).sign_in(provider, another_account, cancel, open)
+    let mine: Option<std.sync.Shared<std.sync.Atomic<bool>>> = state.signing_in.with_mutex({ mut waiting =>
+        if cancel.with({ c => c.load(.Relaxed) }) { .None } else { std.mem.replace(mut waiting, .None) }
+    })
+    if move mine is .Some(flag) { std.sync.Shared.release_atomic(move flag) }
+    std.sync.Shared.release_atomic(move cancel)
+    if result is .Ok(.SignedIn { .. }) { nz.app.sync.nudge(state) }
+    result?
+}
+
+pub fn cancel_sign_in(state: nz.app.State) { wait_for(state, .None) }
+
+/// Ends the attempt that waits. Its flag tells it so, and that another may wait in its place.
+priv fn wait_for(state: nz.app.State, move next: Option<std.sync.Shared<std.sync.Atomic<bool>>>) {
+    let earlier: Option<std.sync.Shared<std.sync.Atomic<bool>>> = state.signing_in.with_mutex({ mut waiting =>
+        if waiting is .Some(flag) { flag.with({ f => f.store(true, .Relaxed) }) }
+        std.mem.replace(mut waiting, move next)
+    })
+    if move earlier is .Some(flag) { std.sync.Shared.release_atomic(move flag) }
+}
