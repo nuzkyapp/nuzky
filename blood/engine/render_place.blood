@@ -6,7 +6,7 @@ priv const SHADOW_BLUR: f32 = 0.025
 const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
 
 /// What finding a layer's place needs: the fonts of texts and the layouts of graphics.
-pub bundle Placing = { nz.text.Type, nz.graphics.Kept }
+pub bundle Placing = { nz.graphics.Libraries, nz.graphics.Kept }
 
 /// Where a clip lies at a moment. Its transform's crop is what shows, the pose's `window` included; `size` is in canvas
 /// pixels before the transform's scale.
@@ -38,9 +38,15 @@ fn placement(project: nz.model.Project, visible: VisibleClip, t_us: i64, k: f32,
             enlarged = nz.model.render.headroom(project, clip, asset)
             pose.transform.scale *= enlarged
             size = nz.model.render.fitted(project, asset)
+            push(project, clip, t_us, mut pose.transform, size)
         }
         .Text(t) => {
-            let drawn = text_at(project, visible, t, pose, t_us, k, mut texts)
+            let room: Option<f32> = .None
+            if nz.graphics.caption_aside(project, clip, t_us) is .Some(beside) {
+                pose.transform.x += beside.0 / cw
+                room = .Some(beside.1 * 0.9 / std.f32.max(pose.transform.scale, 0.01))
+            }
+            let drawn = text_at(project, visible, t, pose, room, t_us, k, mut texts)
             size = (drawn.width.to_f32() / drawn.scale, drawn.height.to_f32() / drawn.scale)
             text = .Some(drawn)
         }
@@ -76,10 +82,11 @@ fn placement(project: nz.model.Project, visible: VisibleClip, t_us: i64, k: f32,
 
 /// The picture of a text as far as a typewriter has written it, with the word being said and its key words in their
 /// colours. A raster a power of two large is kept through a scale animation, and a small preview gets a small one:
-/// shrinking text more than twice skips pixels and leaves jagged edges.
+/// shrinking text more than twice skips pixels and leaves jagged edges. `room` is the most a line may take beside colour
+/// fields.
 @overflow(wrap)
 priv fn text_at(
-    project: nz.model.Project, visible: VisibleClip, t: nz.model.TextClip, pose: nz.model.effects.Pose, t_us: i64, k: f32, mut texts: nz.text.TextRenderer,
+    project: nz.model.Project, visible: VisibleClip, t: nz.model.TextClip, pose: nz.model.effects.Pose, room: Option<f32>, t_us: i64, k: f32, mut texts: nz.text.TextRenderer,
 ) -> nz.text.Drawn needs { nz.text.Type } {
     let style = t.style.bounded(project.canvas)
     let chars: u64 = 0
@@ -97,6 +104,7 @@ priv fn text_at(
     let zoom = if visible.transition is .Some(role) { transition_zoom(role) } else { 1.0 }
     let scale = raster_scale(k * pose.transform.scale * zoom)
     let wrap = style.max_width ?? project.canvas.width.to_f32() * 0.9
+    if room is .Some(most) { wrap = std.f32.min(wrap, most) }
     let spoken: Option<nz.text.Range> = .None
     if style.highlight is .Some(_) && nz.model.spoken_word(t.text, t.words, t_us - visible.clip.start_us) is .Some(word) {
         spoken = .Some(nz.text.Range { start: word.from, end: word.to })
@@ -104,6 +112,69 @@ priv fn text_at(
     let pick: Option<nz.model.KeywordPick> = if style.keywords is .Some(keywords) { keywords.pick } else { .None }
     let keys = [nz.text.Range { start: word.from, end: word.to } for word in nz.model.key_words(t.text, t.words, pick)]
     texts.render_spoken(t.text[0..end], style, scale, wrap * scale, spoken, keys)
+}
+
+/// The corners of a video or picture of `size` canvas pixels as it stands, unturned: the first and the last of the whole of
+/// it, and of the part its crop leaves.
+priv fn unturned(project: nz.model.Project, t: nz.model.Transform, size: (f32, f32)) -> ([f32; 4], [f32; 4]) {
+    let place = t.clone()
+    place.rotation = 0.0
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let own = nz.model.render.quad(place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0)
+    let left = nz.model.render.sub_quad(own, nz.model.Crop.visible(place.crop))
+    ([own[0][0], own[0][1], own[2][0], own[2][1]], [left[0][0], left[0][1], left[2][0], left[2][1]])
+}
+
+/// Moves a video or picture of `size` canvas pixels to where the colour fields above it leave it room. Footage smaller than
+/// the canvas grows into its field, unless it is blurred behind itself.
+priv fn push(project: nz.model.Project, clip: nz.model.Clip, t_us: i64, mut transform: nz.model.Transform, size: (f32, f32)) needs { Placing } {
+    let on_main = if main_track(project) is .Some(track) { track.clips.find_index({ c => c.id == clip.id }) is .Some(_) } else { false }
+    if !on_main && !stands_in(project, transform, size) { return }
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let (whole, shown) = unturned(project, transform, size)
+    if project.canvas.background_blur > 0.0 {
+        shown = [std.f32.min(shown[0], 0.0), std.f32.min(shown[1], 0.0), std.f32.max(shown[2], w), std.f32.max(shown[3], h)]
+    }
+    let .Some(by) = nz.graphics.pushed(project, clip, t_us, whole, shown) else { return }
+    transform.scale *= by[2]
+    transform.x = ((0.5 + transform.x) * w * by[2] + by[0]) / w - 0.5
+    transform.y = ((0.5 + transform.y) * h * by[2] + by[1]) / h - 0.5
+}
+
+/// Whether a video or picture over the footage is as large as it, so it is seen in its place, unlike a logo in a corner.
+priv fn stands_in(project: nz.model.Project, transform: nz.model.Transform, size: (f32, f32)) -> bool {
+    let (_, shown) = unturned(project, transform, size)
+    let across = (shown[2] - shown[0]) / std.num.max(project.canvas.width, 1).to_f32()
+    let down = (shown[3] - shown[1]) / std.num.max(project.canvas.height, 1).to_f32()
+    std.f32.max(across, down) > 0.98 && std.f32.min(across, down) > 0.2
+}
+
+/// Whether another video or picture is seen in place of the main footage under the graphic `over` at `t_us`.
+fn footage_hidden(project: nz.model.Project, over: nz.model.Clip, t_us: i64) -> bool {
+    for track in project.tracks {
+        if track.clips.find_index({ c => c.id == over.id }) is .Some(_) { return false }
+        if track.id == nz.model.edit.MAIN_TRACK { continue }
+        for clip in visible_clips(track, t_us) {
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if stands_in(project, shown_at(clip, t_us), nz.model.render.fitted(project, asset)) { return true }
+        }
+    }
+    false
+}
+
+/// How near `t_us` is to a transition of the footage, 1 all through it: nobody is cut out of a mix of two shots, so what the
+/// head stands over goes away before it and comes back after it.
+@overflow(wrap)
+fn near_transition(project: nz.model.Project, t_us: i64) -> f32 {
+    let nearest: f32 = 0.0
+    let .Some(main) = main_track(project) else { return nearest }
+    for i in 1..std.num.max(main.clips.len(), 1) {
+        let .Some(window) = nz.model.effects.transition_window(main.clips[i]) else { continue }
+        let away = std.num.max(std.num.max(window.0 - t_us, t_us - window.1), 0).to_f32()
+        let near = std.f32.max(1.0 - away / 300_000.0, 0.0)
+        nearest = std.f32.max(nearest, near * near * (3.0 - 2.0 * near))
+    }
+    nearest
 }
 
 /// The part of a clip of `size` canvas pixels that the canvas shows where the clip rests, its animations apart, so a lens

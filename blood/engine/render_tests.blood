@@ -78,7 +78,7 @@ priv fn moved(x: f32, y: f32, scale: f32, crop: Option<nz.model.Crop>) -> nz.mod
 /// each round where it began. The canvas is 9:16 and the video 16:9: filling it, panned to its edge, and with what each crop
 /// leaves filling it.
 test "a_loop_never_shows_the_edges_of_a_video_that_fills_the_canvas" {
-    provide { nz.text.Type, nz.graphics.Kept.Live } {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
         let texts = nz.text.TextRenderer.bundled()
         defer nz.text.TextRenderer.close(move texts)
         let fill: f32 = 256.0 / 81.0
@@ -147,7 +147,7 @@ priv fn title(id: str, start_us: i64, text: str, move style: nz.model.TextStyle,
 }
 
 test "text_scale_keeps_wrapping_bounds_and_animation_cache" {
-    provide { nz.text.Type, nz.graphics.Kept.Live } {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
         let texts = nz.text.TextRenderer.bundled()
         defer nz.text.TextRenderer.close(move texts)
         let p = nz.model.Project.new("scaled text")
@@ -188,7 +188,7 @@ test "text_scale_keeps_wrapping_bounds_and_animation_cache" {
 }
 
 test "wipe_bounds_exclude_layers_outside_visible_rect" {
-    provide { nz.text.Type, nz.graphics.Kept.Live } {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
         let texts = nz.text.TextRenderer.bundled()
         defer nz.text.TextRenderer.close(move texts)
         let p = nz.model.Project.new("wipe")
@@ -224,7 +224,7 @@ test "a_flip_shows_the_mirrored_picture_whatever_the_file_turns" {
 
 /// The crop stays on the same part of a flipped picture, so the box around what shows moves to the other side.
 test "the_box_of_a_flipped_cropped_clip_is_around_what_shows" {
-    provide { nz.text.Type, nz.graphics.Kept.Live } {
+    provide { nz.text.Type, nz.foreign.Native, nz.graphics.Kept.Live } {
         let texts = nz.text.TextRenderer.bundled()
         defer nz.text.TextRenderer.close(move texts)
         let crop = nz.model.Crop { left: 0.25, top: 0.1 }
