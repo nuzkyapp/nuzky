@@ -483,7 +483,7 @@ priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
             .Left => {
                 nz.ui.preview.transport.time(mut u, nz.ui.time.format_time(e.time_us), nz.ui.time.format_time(length), room)
                 nz.ui.preview.transport.apart(mut u, 8.0)
-                if room > 540.0 {
+                if room >= 540.0 {
                     let look = nz.ui.preview.transport.icon(false)
                     look.on = .Some(e.play.looped)
                     u.icon_button("loop", e.keys.with(if e.play.looped { "Stop looping" } else { "Loop" }, .Loop), nz.ui.icons.REPEAT, me(.Loop), look)
@@ -493,26 +493,26 @@ priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
             }
             .Middle => nz.ui.preview.transport.play(mut u, "play", e.playing, e.keys.with(if e.playing { "Pause" } else { "Play" }, .PlayPause), "", empty, .Do(.TogglePlay))
             .Right => {
-                if room > 540.0 { u.icon_button("go-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, .Do(.Seek { t_us: length }), nz.ui.preview.transport.icon(empty)) }
-                if room > 540.0 { nz.ui.preview.transport.gap(mut u, 6.0) }
-                if room > 460.0 { nz.ui.preview.speed.button(e, mut u, empty) }
+                if room >= 540.0 { u.icon_button("go-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, .Do(.Seek { t_us: length }), nz.ui.preview.transport.icon(empty)) }
+                if room >= 540.0 { nz.ui.preview.transport.gap(mut u, 6.0) }
+                if room >= 460.0 { nz.ui.preview.speed.button(e, mut u, empty) }
                 nz.ui.preview.transport.apart(mut u, 6.0)
                 u.row("tools", h: .Px(36.0), align: .Center) { mut u =>
                     mute(e, mut u)
-                    if room > 620.0 {
+                    if room >= 620.0 {
                         let area = if e.snap is .Some(s) { s.project.canvas.safe_area() is .Some(_) } else { false }
                         let on = safe_zone(e)
                         let name = if !area { "The safe zones apply to vertical videos" } else if on { "Hide the safe zones for Reels and TikTok" } else { "Show the safe zones for Reels and TikTok" }
                         u.icon_button("safe-zones", name, nz.ui.icons.SQUARE_DASHED, me(.Safe), nz.ui.preview.transport.small(.Some(on && area), !area))
                     }
-                    if room > 340.0 { nz.ui.preview.ratio.button(e, mut u, room) }
-                    if room > 680.0 {
+                    if room >= 340.0 { nz.ui.preview.ratio.button(e, mut u, room) }
+                    if room >= 680.0 {
                         let on = e.play.compare is .Some(_)
                         let graded = is_graded(e)
                         let name = if on { "Stop comparing" } else if graded { "Compare before and after the color" } else { "Nothing to compare: no clip has Log, a LUT, a filter or adjustments" }
                         u.icon_button("compare-color", name, nz.ui.icons.SQUARE_SPLIT_HORIZONTAL, me(.Compare), nz.ui.preview.transport.small(.Some(on), !on && !graded))
                     }
-                    if room > 740.0 { window(e, mut u) }
+                    if room >= 740.0 { window(e, mut u) }
                     full(e, mut u)
                 }
             }
@@ -530,15 +530,15 @@ priv fn item_bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: nz.ui.Item,
             .Left => {
                 if !still { nz.ui.preview.transport.time(mut u, nz.ui.time.format_time(i.time_us), nz.ui.time.format_time(length), room) }
                 nz.ui.preview.transport.apart(mut u, 8.0)
-                if room > 540.0 { u.icon_button("item-start", e.keys.with("Go to start", .GoStart), nz.ui.icons.SKIP_BACK, me(.SeekItem { t_us: 0 }), nz.ui.preview.transport.icon(idle)) }
+                if room >= 540.0 { u.icon_button("item-start", e.keys.with("Go to start", .GoStart), nz.ui.icons.SKIP_BACK, me(.SeekItem { t_us: 0 }), nz.ui.preview.transport.icon(idle)) }
             }
             .Middle => nz.ui.preview.transport.play(mut u, "play", i.playing, e.keys.with(if i.playing { "Pause" } else { "Play" }, .PlayPause), if still { "A picture does not play" } else { "" }, idle, .Do(.TogglePlay))
             .Right => {
-                if room > 540.0 { u.icon_button("item-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, me(.SeekItem { t_us: length }), nz.ui.preview.transport.icon(idle)) }
+                if room >= 540.0 { u.icon_button("item-end", e.keys.with("Go to end", .GoEnd), nz.ui.icons.SKIP_FORWARD, me(.SeekItem { t_us: length }), nz.ui.preview.transport.icon(idle)) }
                 nz.ui.preview.transport.apart(mut u, 6.0)
                 u.row("tools", h: .Px(36.0), align: .Center) { mut u =>
                     mute(e, mut u)
-                    if room > 460.0 { window(e, mut u) }
+                    if room >= 460.0 { window(e, mut u) }
                     full(e, mut u)
                 }
             }

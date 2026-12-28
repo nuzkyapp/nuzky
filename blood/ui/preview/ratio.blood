@@ -23,7 +23,7 @@ pub fn button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
     let look = nz.ui.kit.Type { weight: .Medium, tabular: true }
     let off: Option<str> = if e.lock() is .Some(_) { .Some(nz.ui.kit.AI_EDITING) } else { .None }
     let words = std.num.min<f32>(88.0, std.f32.ceil(u.width_of(label, look) * 2.0) / 2.0)
-    let chevron = room > 460.0
+    let chevron = room >= 460.0
     let over = off is .None && u.is_over("ratio")
     let fill = if e.ratio_open { nz.ui.kit.white(0.14) } else if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }
     let w = 10.0 + words + (if chevron { 24.0 } else { 10.0 })

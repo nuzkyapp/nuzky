@@ -40,7 +40,7 @@ pub fn time(mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: str, length: str, room: f32) {
     u.row("time", h: .Px(19.0), align: .Baseline) { mut u =>
         u.label("${now[0..cut]}", size: 15.0, weight: .Semibold, mono: true)
         u.label("${now[cut..now.len()]}", size: 15.0, weight: .Medium, mono: true, ink: nz.ui.kit.MUTED)
-        if room > 620.0 {
+        if room >= 620.0 {
             u.shape("", w: .Px(10.0), h: .Px(1.0))
             u.label("/ $length", size: 13.0, weight: .Medium, mono: true, ink: nz.ui.kit.MUTED)
         }

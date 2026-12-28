@@ -12,8 +12,40 @@ pub fn chip(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, body: |mut nz.ui.kit.Ui<nz
 /// A small capsule of the chip.
 pub fn small(look: nz.ui.kit.Look, off: Option<str>, tip: str) -> nz.ui.kit.ButtonSpec { nz.ui.kit.ButtonSpec { look, pill: true, h: 20.0, size: 11.0, side: .Some(8.0), off: off.clone(), tip: tip.clone() } }
 
+/// How wide small capsules with these labels are, side by side after something else.
+priv fn beside(mut u: nz.ui.kit.Ui<nz.ui.Msg>, labels: [str]) -> f32 {
+    let w: f32 = 0.0
+    for l in labels { w += 6.0 + one(mut u, l) }
+    w
+}
+
+priv fn one(mut u: nz.ui.kit.Ui<nz.ui.Msg>, label: str) -> f32 { std.f32.ceil((u.width_of(label, nz.ui.kit.Type { size: 11.0, weight: .Medium }) + 16.0) * 2.0) / 2.0 }
+
+priv fn narrow(e: nz.ui.Editor) -> bool { e.screens.preview.area.w + 8.0 < 460.0 }
+
+/// A chip whose parts, of these widths, go on in another line where the pane is too narrow for them. The first has a line of
+/// its own when `alone`.
+@inline
+priv fn lines(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, parts: Vec<f32>, alone: bool, body: |mut nz.ui.kit.Ui<nz.ui.Msg>, u64| -> ()) {
+    let most = std.num.max<f32>(1.0, e.screens.preview.area.w - 16.0 - 12.0)
+    let whole: f32 = -6.0
+    for p in parts { whole += p + 6.0 }
+    let rows: Vec<Vec<u64>> = []
+    let used: f32 = 0.0
+    for i in 0..parts.len() {
+        if i == 0 || used + 6.0 + parts[i] > most + 1.0 || (alone && i == 1) { rows.push([i]); used = parts[i] } else { let n = rows.len() - 1; rows[n].push(i); used += 6.0 + parts[i] }
+    }
+    let tall: f32 = 2.0
+    for r in rows { tall += 6.0 + (if alone && r[0] == 0 { 15.0 } else { 20.0 }) }
+    u.veiled(key, nz.ui.kit.Lay { w: .Px(std.num.min<f32>(most, whole) + 12.0), h: .Px(tall), radius: 8.0, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.Edges { top: 4.0, right: 4.0, bottom: 4.0, left: 8.0 } }) { mut u =>
+        u.col("lines", w: .Fill, h: .Fill, gap: 6.0, align: .Center) { mut u =>
+            for r in rows { u.row("line-${r[0]}", w: .Hug, h: .Px(if alone && r[0] == 0 { 15.0 } else { 20.0 }), gap: 6.0, align: .Center) { mut u => for i in r { body(mut u, i) } } }
+        }
+    }
+}
+
 priv fn text(mut u: nz.ui.kit.Ui<nz.ui.Msg>, said: str, most: f32) {
-    u.label(said, max_w: std.num.max<f32>(40.0, most), tabular: true, ..TEXT)
+    u.label(said, max_w: std.num.max<f32>(12.0, most), tabular: true, ..TEXT)
     u.tip(said)
 }
 
@@ -44,7 +76,7 @@ pub fn running(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, id: st
     let (phase, progress): (str, f32) = if e.job(id) is .Some(j) { (if j.phase is .Some(own) { own.clone() } else { working.clone() }, j.progress) } else { (working.clone(), 0.0) }
     chip(mut u, key) { mut u =>
         u.spinner(13.0)
-        text(mut u, if progress > 0.0 { "$phase · ${std.f32.round(progress * 100.0).to_i64()}%" } else { "$phase…" }, left(e, 70.0))
+        text(mut u, if progress > 0.0 { "$phase · ${std.f32.round(progress * 100.0).to_i64()}%" } else { "$phase…" }, left(e, 19.0 + beside(mut u, ["Stop"])))
         u.button("chip-stop", "Stop", nz.ui.preview.me(.StopJob { id: id.clone(), back: back.clone() }), small(.Secondary, .None, ""))
     }
 }
@@ -59,29 +91,33 @@ pub fn job(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, id: Option
 struct Next { why: Option<str>, clip_id: str }
 
 priv fn finished(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, d: nz.ui.Done, close: nz.ui.Msg, next: Option<Next>) {
-    let narrow = e.screens.preview.area.w + 8.0 <= 460.0
-    if narrow {
-        let w = std.num.max<f32>(0.0, std.num.min<f32>(e.screens.preview.area.w - 16.0, u.width_of(d.text, TEXT) + 14.0))
-        let long = next is .Some(_)
-        u.veiled(key, nz.ui.kit.Lay { w: .Px(if long { std.num.max<f32>(w, std.num.min<f32>(e.screens.preview.area.w - 16.0, 250.0)) } else { std.num.max<f32>(w, 110.0) }), h: .Px(49.0), radius: 8.0, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(4.0, 4.0) }) { mut u =>
-            u.col("lines", w: .Fill, h: .Fill, gap: 6.0, align: .Center) { mut u =>
-                text(mut u, d.text, e.screens.preview.area.w - 28.0)
-                u.row("acts", h: .Px(20.0), gap: 6.0) { mut u => acts(mut u, d, close, next) }
-            }
-        }
+    if narrow(e) {
+        let parts: Vec<f32> = [u.width_of(d.text, TEXT)]
+        if next is .Some(_) { parts.push(one(mut u, CHOOSE)) }
+        parts.push(one(mut u, "Undo"))
+        parts.push(one(mut u, "Done"))
+        let n = parts.len()
+        lines(e, mut u, key, parts, true) { mut u, i => if i == 0 { text(mut u, d.text, left(e, 0.0)) } else if i == n - 1 { close_of(mut u, close) } else if i == n - 2 { undo_of(mut u, d, close) } else { choose_of(mut u, next) } }
         return
     }
     chip(mut u, key) { mut u =>
-        text(mut u, d.text, left(e, if next is .Some(_) { 260.0 } else { 110.0 }))
-        acts(mut u, d, close, next)
+        text(mut u, d.text, left(e, if next is .Some(_) { beside(mut u, [CHOOSE, "Undo", "Done"]) } else { beside(mut u, ["Undo", "Done"]) }))
+        choose_of(mut u, next)
+        undo_of(mut u, d, close)
+        close_of(mut u, close)
     }
 }
 
-priv fn acts(mut u: nz.ui.kit.Ui<nz.ui.Msg>, d: nz.ui.Done, close: nz.ui.Msg, next: Option<Next>) {
-    if next is .Some(n) { u.button("choose-follow", "Choose what to follow", nz.ui.reframe.me(.Choose { clip_id: n.clip_id.clone() }), small(.Secondary, n.why, "Box a person or a thing in the preview, and the picture keeps it in the frame through the clip")) }
-    u.button("chip-undo", "Undo", nz.ui.preview.me(.TakeBack { step: d.step.clone(), close: Box.new(close.clone()) }), small(.Secondary, .None, ""))
-    u.button("chip-done", "Done", close.clone(), small(.Secondary, .None, ""))
+priv const CHOOSE: str = "Choose what to follow"
+
+priv fn choose_of(mut u: nz.ui.kit.Ui<nz.ui.Msg>, next: Option<Next>) {
+    let .Some(n) = next else { return }
+    u.button("choose-follow", CHOOSE, nz.ui.reframe.me(.Choose { clip_id: n.clip_id.clone() }), small(.Secondary, n.why, "Box a person or a thing in the preview, and the picture keeps it in the frame through the clip"))
 }
+
+priv fn undo_of(mut u: nz.ui.kit.Ui<nz.ui.Msg>, d: nz.ui.Done, close: nz.ui.Msg) { u.button("chip-undo", "Undo", nz.ui.preview.me(.TakeBack { step: d.step.clone(), close: Box.new(close.clone()) }), small(.Secondary, .None, "")) }
+
+priv fn close_of(mut u: nz.ui.kit.Ui<nz.ui.Msg>, close: nz.ui.Msg) { u.button("chip-done", "Done", close.clone(), small(.Secondary, .None, "")) }
 
 /// The reframe's: after Fill it offers Follow for the video at the playhead, for when the face it followed is not the one to
 /// keep in the frame.
@@ -105,37 +141,37 @@ fn split(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {}
 /// edit ends it without a change.
 priv fn crop(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clip_id: str) {
     let .Some(at) = e.screens.crop_ui.at else { return }
-    let narrow = e.screens.preview.area.w + 8.0 <= 460.0
     let away = e.not_over(clip_id)
-    let tall = 28.0 + (if narrow { 26.0 } else { 0.0 }) + (if narrow && away is .Some(_) { 21.0 } else { 0.0 })
-    if !narrow {
+    let wide: f32 = -2.0
+    for (_, label, _) in nz.ui.crop.RATIOS { wide += 2.0 + pick_width(mut u, label, false) }
+    if !narrow(e) {
         chip(mut u, "crop-status") { mut u =>
-            if away is .Some(why) { text(mut u, why, left(e, 390.0)) }
+            if away is .Some(why) { text(mut u, why, left(e, wide + 6.0 + beside(mut u, ["Done", "Cancel"]))) }
             ratios(mut u, at.ratio)
-            crop_acts(mut u)
+            finish_crop(mut u)
+            cancel_crop(mut u)
         }
         return
     }
-    u.veiled("crop-status", nz.ui.kit.Lay { w: .Px(std.num.min<f32>(286.0, e.screens.preview.area.w - 16.0)), h: .Px(tall), radius: 8.0, fill: nz.ui.kit.black(0.7), pad: nz.ui.kit.pad(4.0, 4.0) }) { mut u =>
-        u.col("lines", w: .Fill, h: .Fill, gap: 6.0, align: .Center) { mut u =>
-            if away is .Some(why) { text(mut u, why, e.screens.preview.area.w - 28.0) }
-            ratios(mut u, at.ratio)
-            u.row("acts", h: .Px(20.0), gap: 6.0) { mut u => crop_acts(mut u) }
-        }
-    }
+    let parts: Vec<f32> = []
+    if away is .Some(why) { parts.push(u.width_of(why, TEXT)) }
+    let first = parts.len()
+    for w in [wide, one(mut u, "Done"), one(mut u, "Cancel")] { parts.push(w) }
+    lines(e, mut u, "crop-status", parts, false) { mut u, i => if i < first { text(mut u, away ?? "", left(e, 0.0)) } else if i == first { ratios(mut u, at.ratio) } else if i == first + 1 { finish_crop(mut u) } else { cancel_crop(mut u) } }
 }
 
-priv fn crop_acts(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
-    u.button("crop-done", "Done", nz.ui.crop_ui.me(.Finish), small(.Primary, .None, "Crop the clip (Enter)"))
-    u.button("crop-cancel", "Cancel", nz.ui.crop_ui.me(.Cancel), small(.Secondary, .None, "Esc"))
-}
+priv fn finish_crop(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.button("crop-done", "Done", nz.ui.crop_ui.me(.Finish), small(.Primary, .None, "Crop the clip (Enter)")) }
+
+priv fn cancel_crop(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.button("crop-cancel", "Cancel", nz.ui.crop_ui.me(.Cancel), small(.Secondary, .None, "Esc")) }
+
+/// How wide a small capsule of a pair or a row is.
+priv fn pick_width(mut u: nz.ui.kit.Ui<nz.ui.Msg>, label: str, icon: bool) -> f32 { std.f32.ceil((u.width_of(label, nz.ui.kit.Type { size: 11.0, weight: .Medium, tabular: true }) + 16.0 + (if icon { 15.0 } else { 0.0 })) * 2.0) / 2.0 }
 
 /// One of a pair or a row of small capsules, white while it is the one.
 priv fn pick(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, on: bool, icon: Option<nz.ui.kit.Sign>, tip: str, move msg: nz.ui.Msg) {
     let look = nz.ui.kit.Type { size: 11.0, weight: .Medium, tabular: true, ink: if on { nz.ui.kit.black(1.0) } else { nz.ui.kit.FG } }
-    let w = u.width_of(label, look) + 16.0 + (if icon is .Some(_) { 15.0 } else { 0.0 })
     let over = u.is_over(key)
-    u.press(key, label, nz.ui.kit.Lay { w: .Px(std.f32.ceil(w * 2.0) / 2.0), h: .Px(20.0), gap: 4.0, radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if on { nz.ui.kit.white(1.0) } else if over { nz.ui.kit.white(0.13) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: tip.clone() }, move msg) { mut u =>
+    u.press(key, label, nz.ui.kit.Lay { w: .Px(pick_width(mut u, label, icon is .Some(_))), h: .Px(20.0), gap: 4.0, radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if on { nz.ui.kit.white(1.0) } else if over { nz.ui.kit.white(0.13) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: tip.clone() }, move msg) { mut u =>
         if icon is .Some(i) { u.sign(i, 11.0, look.ink) }
         u.label(label, look)
     }
@@ -153,7 +189,8 @@ priv fn pen(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clip_id: str) {
     let says = if e.not_over(clip_id) is .Some(away) { away.clone() } else if n == 0 { "Click around the part you want" }
         else if n >= nz.model.edit.limits().max_mask_points { "That is all $n points a shape can have" } else if why is .Some(_) { "Click to add the next point" } else { "Click the first point to close the shape" }
     chip(mut u, "pen-status") { mut u =>
-        said(e, mut u, says, 230.0, 190.0, false)
+        let others = beside(mut u, ["Undo", "Done", "Cancel"])
+        said(e, mut u, says, 230.0, others, false)
         u.button("mask-undo", "Undo", nz.ui.mask_ui.me(.TakeBack), small(.Secondary, if n == 0 { .Some("No point to take back") } else { .None }, "Take the last point back (Backspace)"))
         u.button("mask-done", "Done", nz.ui.mask_ui.me(.Finish), small(.Primary, why, "Close the shape (Enter)"))
         u.button("mask-cancel", "Cancel", nz.ui.mask_ui.me(.Cancel), small(.Secondary, .None, "Esc"))
@@ -161,8 +198,8 @@ priv fn pen(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clip_id: str) {
 }
 
 /// One width whatever it says, so the buttons stay where they are under the pointer.
-priv fn said(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, says: str, wide: f32, beside: f32, busy: bool) {
-    let w = std.num.max<f32>(40.0, std.num.min<f32>(wide, left(e, beside)))
+priv fn said(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, says: str, wide: f32, others: f32, busy: bool) {
+    let w = std.num.max<f32>(12.0, std.num.min<f32>(wide, left(e, others)))
     u.row("says", w: .Px(w), h: .Px(15.0), gap: 6.0, align: .Center) { mut u =>
         if busy { u.spinner(13.0) }
         u.label(says, size: 12.0, fit: .Cut)
@@ -178,7 +215,8 @@ priv fn brush(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clip_id: str) {
         else if m.selected is .Some(s) { if s.sure { "Add what is missing, erase what is extra" } else { "Not sure here. Add or erase a part" } }
         else if m.mark is .Some(k) && !k.remove.is_empty() { "The object isn't in this frame" } else { "Paint over the object or click it" }
     chip(mut u, "brush-status") { mut u =>
-        said(e, mut u, says, 250.0, 320.0, m.busy)
+        let others = 8.0 + pick_width(mut u, "Add", true) + pick_width(mut u, "Erase", true) + beside(mut u, ["Undo", "Done", "Cancel"])
+        said(e, mut u, says, 250.0, others, m.busy)
         u.row("brush", h: .Px(20.0), gap: 2.0) { mut u =>
             pick(mut u, "brush-add", "Add", !m.taking, .Some(nz.ui.kit.Sign.Plus), "X switches; hold Alt for the other one", nz.ui.object.me(.Taking { on: false }))
             pick(mut u, "brush-erase", "Erase", m.taking, .Some(nz.ui.kit.Sign.Minus), "X switches; hold Alt for the other one", nz.ui.object.me(.Taking { on: true }))
@@ -194,7 +232,7 @@ priv fn color(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clip_id: str) {
     let .Some(p) = e.screens.chroma_key.picking else { return }
     let says: str = if e.not_over(clip_id) is .Some(away) { away.clone() } else if p.hidden { "The clip isn't shown at the playhead" } else if p.said is .Some(why) { why.clone() } else { "Click the green or blue screen" }
     chip(mut u, "color-status") { mut u =>
-        u.label(says, max_w: left(e, 60.0), ..TEXT)
+        u.label(says, max_w: left(e, beside(mut u, ["Cancel"])), ..TEXT)
         u.tip("Arrow keys move the ring, Shift ten times as far; Enter takes the color")
         u.button("color-cancel", "Cancel", nz.ui.chroma_key.me(.Cancel), small(.Secondary, .None, "Esc"))
     }
@@ -207,7 +245,7 @@ priv fn picking(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clip_id: str) {
     let why: Option<str> = if e.not_over(clip_id) is .Some(away) { .Some(away.clone()) } else if p.hidden { .Some("The clip isn't shown at the playhead") } else { .None }
     let tip = "Enter · arrow keys move the box, + and − resize it"
     chip(mut u, "follow-status") { mut u =>
-        u.label(if e.screens.preview.area.w + 8.0 <= 400.0 { "Box what to follow" } else { "Put the box around what to follow" }, max_w: left(e, 130.0), ..TEXT)
+        u.label(if e.screens.preview.area.w + 8.0 < 400.0 { "Box what to follow" } else { "Put the box around what to follow" }, max_w: left(e, beside(mut u, ["Follow", "Cancel"])), ..TEXT)
         u.button("follow-go", "Follow", nz.ui.follow.me(.Go), small(.Secondary, if why is .None && !ready { .Some(tip.clone()) } else { why }, tip))
         u.button("follow-cancel", "Cancel", nz.ui.follow.me(.Cancel), small(.Secondary, .None, ""))
     }
@@ -222,7 +260,7 @@ fn faces(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     if s.moved is .Some(d) {
         if !e.is_newest(d.step) { return }
         chip(mut u, "faces-status") { mut u =>
-            text(mut u, d.text, left(e, 110.0))
+            text(mut u, d.text, left(e, beside(mut u, ["Undo", "Done"])))
             u.button("faces-undo", "Undo", nz.ui.preview.me(.TakeBack { step: d.step.clone(), close: Box.new(nz.ui.faces.me(.Close)) }), small(.Secondary, lock, ""))
             u.button("faces-done", "Done", nz.ui.faces.me(.Close), small(.Secondary, .None, ""))
         }
@@ -237,7 +275,7 @@ fn faces(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     for each in found.check.covered { if each.suggestion is .Some(_) { movable = true } }
     let off: Option<str> = if lock is .Some(_) { lock } else if stale { .Some(nz.ui.covered.CHECK_STALE) } else if !movable { .Some(nz.ui.covered.NO_FREE_PLACE) } else { .None }
     chip(mut u, "faces-status") { mut u =>
-        text(mut u, "${nz.ui.time.format_time(c.time_us)} · ${c.kind.name()} over a face · “${c.label}”", left(e, if n > 1 { 220.0 } else { 120.0 }))
+        text(mut u, "${nz.ui.time.format_time(c.time_us)} · ${c.kind.name()} over a face · “${c.label}”", left(e, if n > 1 { 6.0 + u.width_of("${found.at + 1} of $n", nz.ui.kit.Type { size: 12.0, tabular: true }) + beside(mut u, ["Next", "Move all", "Done"]) } else { beside(mut u, ["Move", "Done"]) }))
         if n > 1 {
             u.label("${found.at + 1} of $n", size: 12.0, tabular: true, ink: nz.ui.kit.MUTED)
             u.button("faces-next", "Next", nz.ui.faces.me(.Show { at: (found.at + 1) % n }), small(.Secondary, .None, ""))
