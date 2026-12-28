@@ -296,7 +296,12 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.screens.projects.selection = []
             if page is .Style { if same { nz.ui.style.load(mut e) } else { nz.ui.style.page.enter(mut e) } } else if page is .Templates { nz.ui.templates.load(mut e) }
         }
-        .Filter { id } => { e.screens.projects.filter = id; e.screens.projects.page = .Projects; e.screens.projects.selection = [] }
+        .Filter { id } => {
+            e.screens.projects.filter = id.clone()
+            e.screens.projects.page = .Projects
+            e.screens.projects.selection = []
+            nz.ui.said.search(mut e, .Home, e.screens.home.query.clone(), id)
+        }
         .Sort { by_name } => e.stored.set(SORT, if by_name { "name" } else { "opened" })
         .Select { paths } => e.screens.projects.selection = paths
         .StartRename { path } => { e.screens.projects.draft = name_of(e, path); e.screens.projects.renaming = .Some(path); e.cmds.focus("card-name") }
