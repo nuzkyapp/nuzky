@@ -45,3 +45,13 @@ pub shareable extern service Data {
     /// The length of a file of `assets/voices`, which `out` gets when it fits; -1 for an unknown name.
     fn file(name: std.ffi.CStr, mut out: [u8]) -> i64 = "nz_vision_file"
 }
+
+/// The system's own mathematics, which the Rust program uses too: Blood's differs from it in the last bit now and then, and a
+/// landmark so in more of them.
+pub shareable extern service Maths {
+    fn sin(x: f32) -> f32 = "sinf"
+    fn cos(x: f32) -> f32 = "cosf"
+    fn atan2(y: f32, x: f32) -> f32 = "atan2f"
+    fn exp(x: f32) -> f32 = "expf"
+    fn hypot(x: f32, y: f32) -> f32 = "hypotf"
+}

@@ -172,8 +172,8 @@ priv fn Overlays.meet(o: Overlays, a: Layer, b: Layer, mut text: nz.text.TextRen
         let a_over = place_of(bounds, a.clip(o.project)) > place_of(bounds, b.clip(o.project))
         let over = small(o.project, rects(o.project, if a_over { a } else { b }, t, bounds))
         let plates = small(o.project, rects(o.project, if a_over { b } else { a }, t, bounds))
-        let label = (if a_over { b.kind.clone() } else { a.kind.clone() }) == GRAPHIC
-        for p in over { for q in plates { if meets(p, q) && !(label && on(p, q)) { return true } } }
+        let on_graphic = if a_over { b.kind == GRAPHIC } else { a.kind == GRAPHIC }
+        for p in over { for q in plates { if meets(p, q) && !(on_graphic && on(p, q)) { return true } } }
     }
     false
 }

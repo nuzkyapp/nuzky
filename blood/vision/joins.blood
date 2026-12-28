@@ -79,7 +79,7 @@ priv fn face_in(yunet: nz.vision.nets.Yunet, mesh: nz.vision.nets.FaceMesh, fram
     let eyes: [f32; 2] = [(p[33][0] + p[263][0]) / 2.0 / h, (p[33][1] + p[263][1]) / 2.0 / h]
     let mouth: [f32; 2] = [(p[61][0] + p[291][0]) / 2.0 / h, (p[61][1] + p[291][1]) / 2.0 / h]
     .Some(Face {
-        at: .{ x: eyes[0], y: eyes[1] }, size: std.f32.max(std.f32.hypot(eyes[0] - mouth[0], eyes[1] - mouth[1]), 1e-3),
+        at: .{ x: eyes[0], y: eyes[1] }, size: std.f32.max(nz.vision.native.Maths.hypot(eyes[0] - mouth[0], eyes[1] - mouth[1]), 1e-3),
         width: std.f32.max(nz.vision.nets.apart(p, 33, 263) / h, 1e-3), yaw: found.yaw(),
     })
 }
@@ -92,7 +92,7 @@ fn grows(height: f32, width: f32) -> f32 {
 }
 
 /// How the picture changes from `before` to `after`.
-fn compare(t_us: i64, before: Look, after: Look) -> Join {
+fn compare(t_us: i64, before: Look, after: Look) -> Join needs { nz.vision.native.Maths } {
     // Black on both sides is the canvas around the picture.
     let (shown, changed): (u64, u64) = (0, 0)
     for i in 0..std.num.min(before.small.len(), after.small.len()) {
@@ -105,7 +105,7 @@ fn compare(t_us: i64, before: Look, after: Look) -> Join {
     if after.face is .Some(b) {
         join.at = .Some(.{ x: b.at.x / after.aspect - 0.5, y: b.at.y - 0.5 })
         if before.face is .Some(a) {
-            join.moves = .Some(std.f32.hypot(a.at.x - b.at.x, a.at.y - b.at.y) / after.aspect)
+            join.moves = .Some(nz.vision.native.Maths.hypot(a.at.x - b.at.x, a.at.y - b.at.y) / after.aspect)
             join.grows = .Some(grows(b.size / a.size, b.width / a.width))
             join.turn = .Some((a.yaw - b.yaw).abs())
         }
