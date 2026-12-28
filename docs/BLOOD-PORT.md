@@ -36,6 +36,8 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.mcp`, `nz.cli` | The crates of the same name |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
+| `nz.nuzky`, `nz.nuzky_dev` | New: the app as it is released, and the one tests drive, which has no window and no sound |
+| `nz.preview_stacks` | `crates/preview/examples/preview_stacks.rs`: a program that measures the preview |
 | `nz.ui_gallery` | New: a program that draws every control of `nz.ui.kit` in every state into pictures |
 | `nz.ui_flows` | New, tests alone: flows of `tests/e2e` that need a real session, such as cutting by the transcript. `desk_tests.blood` answers the window of `nz.ui.rig` with the code of `nz.app` that the shell calls |
 | `nz.app_proof` | New: a program with one project whose jobs meet bugs, to see that the app survives them |
@@ -121,7 +123,11 @@ All of them may be combined in a program under GPL-3.0-or-later. The folder of e
 
 The interface is drawn by Blood's `ui`, without a web view. The program is a small C `main` that loads Nuzky as a library, because a trap in an executable ends the process, while in a library it ends only the call: a job that hits a bug must fail with its message, as it does today, and leave the open project alone. Whatever a file, a model, an agent or a person can cause still has to be a failure and not a trap.
 
-- `scripts/blood-app.sh <package> <folder>` builds a package that exports `nuzky_main` and `nuzky_trapped` with the C program of `blood/app/program` around it.
+- `scripts/blood-app.sh <package> <folder>` builds a package that exports `nuzky_main` and `nuzky_trapped` with the C program of `blood/app/program` around it. A folder called `*.app` becomes a macOS app that needs nothing outside itself: `scripts/blood-app.sh nz.nuzky <folder>/Nuzky.app --release`. It is signed only ad hoc.
+- A request of the interface (`nz.app.api.Request`) is a line in `blood/shell/table.blood`. One without a handler fails with `NOT_PORTED` and its name. Those `at_once` lists run on the thread of the window in the order they were made, everything else on a thread of its own (`beside.blood`).
+- Longer work starts a thread with `nz.shell.Task.of(app, given)`, whose doc comment is the pattern to copy, inside `nz.app.jobs.catching`, and reports through `nz.shell.Reporter`. The lock of `App.open` is held for a whole edit and for nothing slow.
+- **Never start `nz.nuzky` on somebody's desktop to test.** `nz.nuzky_dev` starts only with a secret in `NUZKY_TEST_BRIDGE` and then draws without a window; `blood/shell/drive.blood` lists what it can be asked over its socket. `tests/blood/app.py` starts it with a home and a data folder of its own: `python3 tests/blood/app.py <Nuzky.app of nz.nuzky_dev>` makes a project, cuts, undoes, plays, saves, closes, opens it again and leaves a picture of the window.
+- A program that is a library does not see its arguments in `std.os.args()`: use `nz.shell.arguments()`.
 - A job runs in `nz.app.jobs.catching`, on a thread of its own. A trap there becomes `CRASHED: ...`, a line in the log and an event for Help improve Nuzky. What the job held under a lock is lost with it, as with a poisoned mutex in Rust: every later use of that lock traps too.
 - A trap on the thread of the window ends the app with 101. `nuzky_trapped` writes it into the log and into the file that marks the app as running, where the next start finds it.
 - The text of a trap on a thread is read after the runtime cleared it (`thread_ends` in `blood/app/native/traps.c`), which holds for the pinned toolchain only. After a new one run `nz.app_proof`: a job that ends in `CRASHED: unknown error` shows that it no longer does.

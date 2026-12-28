@@ -19,34 +19,32 @@ pub struct Frame {
 /// picture is copied. `share` gives another handle; each is released.
 pub linear struct Screen {
     priv newest: std.sync.Shared<std.sync.Mutex<Option<Frame>>>
-    priv bell: std.sync.Sink<()>
-    priv rings: std.sync.Receiver<()>
+    /// Has a permit while a frame waits.
+    priv waiting: std.sync.Shared<std.sync.Semaphore>
 }
 
-pub fn Screen.new() -> Screen {
-    let bell = std.sync.Channel.new<()>(1)
-    let out = Screen { newest: std.sync.Shared.new_mutex(Option<Frame>.None), bell: bell.sink(), rings: bell.with_receiver({ r => r.share() }) }
-    std.sync.Channel.release(move bell)
-    out
-}
+pub fn Screen.new() -> Screen { Screen { newest: std.sync.Shared.new_mutex(Option<Frame>.None), waiting: std.sync.Shared.new(std.sync.Semaphore.new(0)) } }
 
-pub fn Screen.share(s: Screen) -> Screen { Screen { newest: s.newest.share(), bell: s.bell.share(), rings: s.rings.share() } }
+pub fn Screen.share(s: Screen) -> Screen { Screen { newest: s.newest.share(), waiting: s.waiting.share() } }
 
 pub fn Screen.release(move s: Screen) {
-    let Screen { newest, bell, rings } = move s
+    let Screen { newest, waiting } = move s
     std.sync.Shared.release_mutex(move newest)
-    std.sync.Sink.release(move bell)
-    std.sync.Receiver.release(move rings)
+    std.sync.Shared.release(move waiting)
 }
 
 /// Puts a frame in place of the one nobody took.
 pub fn Screen.publish(s: Screen, move frame: Frame) {
     let before = s.newest.with_mutex() { mut held => std.mem.replace(mut held, .Some(move frame)) }
-    let _ = s.bell.try_send(())
+    if before is .None { s.waiting.with({ w => w.release(1) }) }
 }
 
 /// The newest frame, once.
-pub fn Screen.take(s: Screen) -> Option<Frame> { s.newest.with_mutex() { mut held => std.mem.take(mut held) } }
+pub fn Screen.take(s: Screen) -> Option<Frame> {
+    let frame = s.newest.with_mutex() { mut held => std.mem.take(mut held) }
+    if frame is .Some(_) { let _ = s.waiting.with({ w => w.try_acquire_one() }) }
+    frame
+}
 
 /// Waits up to `wait_ns` for a frame nobody took yet.
 pub fn Screen.next(s: Screen, wait_ns: u64) -> Option<Frame> needs { std.sys.Clock } {
@@ -55,7 +53,10 @@ pub fn Screen.next(s: Screen, wait_ns: u64) -> Option<Frame> needs { std.sys.Clo
         if s.take() is .Some(frame) { return .Some(frame) }
         let now = std.sys.Clock.now()
         if now >= until { return .None }
-        let _ = s.rings.recv_timeout(until - now)
+        if s.waiting.with({ w => w.acquire_timeout(1, std.time.nanos(until - now)) }) {
+            let frame = s.newest.with_mutex() { mut held => std.mem.take(mut held) }
+            if frame is .Some(_) { return frame }
+        }
     }
     .None
 }

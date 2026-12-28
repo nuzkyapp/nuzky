@@ -2,15 +2,6 @@
 /// package is there, and what is declared here goes.
 namespace nz.app.awaited
 
-/// For nz.engine.encoder. What one format offers for a video of one size, for the export dialog.
-@derive(Eq) pub struct FormatOffer {
-    pub codec: nz.engine.encoder.VideoCodec
-    pub hardware: bool
-    pub software: bool
-    /// Why this computer cannot write it, as a sentence for the user; absent when it can.
-    pub unavailable: Option<str>
-}
-
 /// For nz.mcp.editors. What a timeline export wrote, or would write.
 @derive(Eq) pub struct EditorsExported {
     pub path: str
@@ -26,41 +17,6 @@ namespace nz.app.awaited
     /// The voices that speak the text's language, or may when it is not known.
     pub instead: Vec<str>
 }
-
-/// For nz.mcp.sounds. A sound the library offers.
-@derive(Eq) pub struct Sound {
-    /// `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>` or `openai:<id>`
-    /// for one made by ChatGPT.
-    pub id: str
-    pub kind: nz.mcp.sounds.Kind
-    pub title: str
-    pub author: str
-    /// 0 when the source does not say.
-    pub duration_us: i64
-    /// None for music from a YouTube link, whose rights are the user's to check, and for a sound ChatGPT made.
-    pub license: Option<nz.model.License>
-    pub license_version: str
-    pub license_url: str
-    /// The sound's page at its source, where its licence can be checked; empty for built-in sounds.
-    pub url: str
-    /// "Built in", "Jamendo", "Freesound", "Wikimedia Commons"…
-    pub provider: str
-    /// The group of a built-in sound, such as "Whoosh".
-    pub category: Option<str>
-    /// What a built-in song feels like, such as "calm".
-    pub mood: Option<str>
-}
-
-/// One page of online results.
-@derive(Eq) pub struct SoundPage {
-    pub sounds: Vec<Sound>
-    pub more: bool
-    /// "Openverse" or "Freesound": the service the results come from, which the library names.
-    pub service: str
-}
-
-/// For nz.mcp.videos.
-@derive(Eq) pub struct YoutubeVideo { pub id: str, pub title: str, pub channel: str, pub duration_us: i64 }
 
 /// For nz.mcp.templates. A template as the app, the agents and the CLI list it.
 @derive(Eq) pub struct TemplateInfo {

@@ -1,0 +1,409 @@
+/// What the open project needs prepared in the background, file by file, and what of the work running no clip needs any more: its
+/// decoded sound, the sound its clips' Voice settings play, the preview proxies of heavy video, and the person, the eyes and the
+/// camera's motion in the frames clips with a background, eye contact or stabilization show, and the copies of enhanced clips.
+/// The shell starts the jobs and keeps the files that failed, which are not tried again; missing media waits for relinking.
+namespace nz.app.prepare
+
+/// How often a running step asks whether a clip still needs it.
+priv const ASK_EVERY_NS: u64 = 500_000_000
+
+priv fn is_there(asset: nz.model.Asset) -> bool needs { std.sys.Fs } { nz.engine.files.is_file(asset.path) }
+
+/// The files of `project` whose sound is not decoded into `cache` yet, each with its sound cache, leaving out those that `failed`.
+/// The files clips play come first, as only a few are decoded at a time.
+pub fn sound_to_decode(project: nz.model.Project, cache: str, failed: Set<str>) -> Vec<(nz.model.Asset, str)> needs { std.sys.Fs } {
+    let placed = placed(project)
+    let first: Vec<(nz.model.Asset, str)> = []
+    let others: Vec<(nz.model.Asset, str)> = []
+    for asset in project.assets {
+        if !nz.model.audio.has_audio(asset) || !is_there(asset) { continue }
+        let path = nz.engine.audio.pcm_path(cache, asset)
+        if nz.engine.files.exists(path) || failed.contains(path) { continue }
+        if placed.contains(asset.id) { first.push((asset.clone(), path)) } else { others.push((asset.clone(), path)) }
+    }
+    first.append_move(move others)
+    first
+}
+
+/// The files the clips of `project` play, on all its timelines, by id.
+fn placed(project: nz.model.Project) -> Set<str> {
+    let ids = std.Set.new<str>()
+    for track in project.all_tracks() {
+        for clip in track.clips { if clip.content is .Media(m) { let _ = ids.insert(m.asset_id.clone()) } }
+    }
+    ids
+}
+
+/// The preparation of the sound clips play with their Voice settings, a job per file and kind.
+@derive(Copy, Eq, Show) pub enum Sound {
+    /// Splits the sound of files whose clips play the voice or the background alone, as in a project from another computer or
+    /// after the cache was cleared; not while the model is missing.
+    Split
+    /// Cleans the voice.
+    Voice
+    /// Takes the reverb out, and cleans that when a clip also cleans the voice.
+    Dereverb
+    /// Measures the loudness of what is ready, for Match loudness and Even out volume.
+    Level
+}
+
+pub const Sound.ALL: [Sound; 4] = [.Split, .Voice, .Dereverb, .Level]
+
+/// A step of the work on a file's sound, and the file it makes.
+@derive(Eq, Show) pub struct SoundStep { pub chain: nz.engine.audio.Chain, pub path: str }
+
+/// The kind of its jobs, which start their ids.
+pub fn Sound.kind(s: Sound) -> str { match s { .Split => "split", .Voice => "voice", .Dereverb => "dereverb", .Level => "level" } }
+
+/// What its job does, before the file's name.
+pub fn Sound.label(s: Sound) -> str {
+    match s {
+        .Split => "Splitting voice and background"
+        .Voice => "Cleaning voice"
+        .Dereverb => "Reducing echo"
+        .Level => "Measuring loudness"
+    }
+}
+
+/// What a clip needs of it. Taking the reverb out comes before cleaning what is left, as a step of its own.
+priv fn Sound.of_clip(s: Sound, clip: nz.model.Clip) -> Vec<nz.engine.audio.Chain> {
+    let (all, blocks) = nz.engine.audio.chains(clip)
+    let work: Vec<nz.engine.audio.Chain> = []
+    for made in all {
+        let chain = if s is .Split { nz.engine.audio.Chain { stem: made.stem, dereverb: false, clean_voice: false } } else { made }
+        let asked = match s {
+            .Split => !(chain.stem is .Full)
+            .Voice => !chain.dereverb && chain.clean_voice
+            .Dereverb => chain.dereverb
+            .Level => blocks
+        }
+        if !asked { continue }
+        if s is .Dereverb && work.is_empty() { work.push(nz.engine.audio.Chain { clean_voice: false, ..chain }) }
+        work.push(chain)
+    }
+    work
+}
+
+/// What the clips of `project`, on all its timelines, need of it, per file: the chains to make, or for `Level` the chains to
+/// measure.
+pub fn Sound.wanted(s: Sound, project: nz.model.Project) -> Map<str, Vec<nz.engine.audio.Chain>> {
+    let wanted = std.Map.new<str, Vec<nz.engine.audio.Chain>>()
+    for track in project.all_tracks() {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            let work = s.of_clip(clip)
+            if work.is_empty() { continue }
+            let known = wanted.get(m.asset_id) ?? []
+            for chain in work { if !known.contains(chain) { known.push(chain) } }
+            let _ = wanted.insert(m.asset_id.clone(), known)
+        }
+    }
+    wanted
+}
+
+/// The files of `project` that need it now, each with the steps left, leaving out those that `failed`; its jobs of files no clip
+/// needs it for any more stop. Work on the voice or the background waits until the file is split, and measuring for the sound it
+/// measures.
+pub fn Sound.to_prepare(s: Sound, project: nz.model.Project, cache: str, jobs: nz.app.jobs.Jobs, failed: Set<str>) -> Vec<(nz.model.Asset, Vec<SoundStep>)>
+    needs { nz.vision.Host, nz.engine.stems.Separator } {
+    let wanted = s.wanted(project)
+    jobs.cancel_unwanted(s.kind(), { asset => wanted.contains(asset) })
+    let files: Vec<(nz.model.Asset, Vec<SoundStep>)> = []
+    if wanted.is_empty() || s is .Split && !can_split() { return files }
+    for asset in project.assets {
+        let .Some(chains) = wanted.get_view(asset.id) else { continue }
+        if !nz.model.audio.has_audio(asset) || !is_there(asset) { continue }
+        let work: Vec<SoundStep> = []
+        for chain in chains {
+            if !(s is .Split) && !(chain.stem is .Full) && !nz.engine.stems.split(cache, asset) { continue }
+            let made = chain.path(cache, asset)
+            let path = if s is .Level { nz.engine.level.blocks_path(made) } else { made }
+            if nz.engine.files.exists(path) || failed.contains(path) || s is .Level && !nz.engine.files.exists(made) { continue }
+            work.push(SoundStep { chain, path })
+        }
+        if !work.is_empty() { files.push((asset.clone(), work)) }
+    }
+    files
+}
+
+priv fn can_split() -> bool needs { nz.vision.Host, nz.engine.stems.Separator } {
+    (try nz.engine.stems.available()).is_ok() && (try nz.vision.models.require(nz.vision.models.separation(), nz.analysis.models_dir())).is_ok()
+}
+
+/// Makes the steps `work` of `asset` one after another. A step no clip needs any more, as cleaning once Clean voice is off while
+/// Reduce echo stays, is left out, or stops as if cancelled; `needed` is asked at most twice a second. `making` is the file being
+/// made, which a failure leaves unmade.
+pub fn Sound.make(
+    s: Sound,
+    work: [SoundStep],
+    cache: str,
+    asset: nz.model.Asset,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    needed: (nz.engine.audio.Chain) -> bool,
+    mut making: str,
+    report: (f32) -> (),
+) needs { nz.engine.audio.Preparing } fails { nz.model.Error } {
+    for index in 0..work.len() {
+        if !is_needed(work[index].chain, { chain => needed(chain) }) { continue }
+        making = work[index].path.clone()
+        nz.app.jobs.check_cancelled(cancel)?
+        s.step(work, index, cache, asset, cancel, { chain => needed(chain) }, { part => report(part) })?
+    }
+    nz.app.jobs.check_cancelled(cancel)?
+}
+
+priv fn is_needed(chain: nz.engine.audio.Chain, needed: (nz.engine.audio.Chain) -> bool) -> bool { needed(chain) }
+
+/// Makes or measures the step `index`.
+priv fn Sound.step(
+    s: Sound,
+    work: [SoundStep],
+    index: u64,
+    cache: str,
+    asset: nz.model.Asset,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    needed: (nz.engine.audio.Chain) -> bool,
+    report: (f32) -> (),
+) needs { nz.engine.audio.Preparing } fails { nz.model.Error } {
+    let chain = work[index].chain
+    let watch = Watch { asked: std.sys.Clock.now(), before: index.to_f32(), of: work.len().to_f32() }
+    try {
+        if s is .Level {
+            measure(chain.path(cache, asset), chain, mut watch, cancel, { c => needed(c) }, { part => report(part) })?
+        } else {
+            make_chain(chain, cache, asset, mut watch, cancel, { c => needed(c) }, { part => report(part) })?
+        }
+    } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+}
+
+/// When a step was last asked about, and which part of the work it is.
+@derive(Copy) priv struct Watch { asked: u64, before: f32, of: f32 }
+
+priv fn measure(made: str, chain: nz.engine.audio.Chain, mut watch: Watch, cancel: std.sync.Shared<std.sync.Atomic<bool>>, needed: (nz.engine.audio.Chain) -> bool, report: (f32) -> ())
+    needs { nz.engine.level.Measuring } fails { nz.engine.Error, nz.model.Error } {
+    let _ = nz.engine.level.ensure_blocks(made, { part => watch.go_on(chain, part, cancel, { c => needed(c) }, { p => report(p) })? })?
+}
+
+priv fn make_chain(
+    chain: nz.engine.audio.Chain,
+    cache: str,
+    asset: nz.model.Asset,
+    mut watch: Watch,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    needed: (nz.engine.audio.Chain) -> bool,
+    report: (f32) -> (),
+) needs { nz.engine.audio.Preparing } fails { nz.engine.Error, nz.model.Error } {
+    let _ = chain.ensure(cache, asset, { part => watch.go_on(chain, part, cancel, { c => needed(c) }, { p => report(p) })? })?
+}
+
+priv fn Watch.go_on(
+    mut w: Watch,
+    chain: nz.engine.audio.Chain,
+    part: f32,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    needed: (nz.engine.audio.Chain) -> bool,
+    report: (f32) -> (),
+) needs { std.sys.Clock } fails { nz.model.Error } {
+    let now = std.sys.Clock.now()
+    if now - w.asked > ASK_EVERY_NS {
+        w.asked = now
+        if !needed(chain) { cancel.with({ c => c.store(true, .Relaxed) }) }
+    }
+    nz.app.jobs.check_cancelled(cancel)?
+    report((w.before + part) / w.of)
+}
+
+/// A video whose preview may need a proxy.
+@derive(Eq, Show) pub struct Heavy {
+    pub asset: nz.model.Asset
+    /// The proxy's path.
+    pub path: str
+    /// How many videos the preview decodes at once where this one shows (`nz.engine.plays.at_once`).
+    pub at_once: u64
+}
+
+/// The videos of `project` without a proxy whose original is not known to play smoothly here (`nz.engine.plays`), leaving out
+/// those `skipped`. Proxy jobs of files that left the project stop, and the proxies it has count as used.
+pub fn proxies_to_make(project: nz.model.Project, cache: str, jobs: nz.app.jobs.Jobs, skipped: Set<str>) -> Vec<Heavy>
+    needs { std.sys.Fs, std.sys.Clock, nz.ff.Ff } {
+    let wanted = std.Set.new<str>()
+    for asset in project.assets { let _ = wanted.insert(asset.path.clone()) }
+    jobs.cancel_unwanted("proxy", { source => wanted.contains(source) })
+    let heavy: Vec<Heavy> = []
+    for asset in project.assets {
+        if !(asset.kind is .Video) || !is_there(asset) { continue }
+        let path = nz.engine.proxy.proxy_path(cache, asset.path)
+        if !nz.engine.proxy.used(path) && !skipped.contains(path) { heavy.push(Heavy { asset: asset.clone(), path, at_once: 1 }) }
+    }
+    if heavy.is_empty() { return heavy }
+    let at_once = nz.engine.plays.at_once(project)
+    for one in mut heavy { one.at_once = at_once.get(one.asset.id) ?? 1 }
+    [one.clone() for one in heavy if !nz.engine.plays.known(cache, one.asset.path, one.at_once)]
+}
+
+/// What is found in the frames clips show, as a job per file: the person behind whom a clip's background goes, the eyes of a clip
+/// with eye contact, how the camera of a stabilized one moved, the sharper copy an enhanced one shows, or the object cut out of
+/// one.
+@derive(Copy, Eq, Show) pub enum People { Mattes, Eyes, Motion, Copies, Objects }
+
+pub const People.ALL: [People; 5] = [.Motion, .Eyes, .Mattes, .Objects, .Copies]
+
+/// The parts of a file one job works on.
+@derive(Eq, Show) pub enum Parts {
+    /// Chunks of its time, as `nz.engine.matte` numbers them, ascending.
+    Chunks(Vec<i64>)
+    /// Objects followed from where they are marked.
+    Objects(Vec<nz.engine.object.Track>)
+}
+
+/// The tracks of an object a running job follows, and their file.
+@derive(Eq) struct Followed { path: str, tracks: Vec<nz.engine.object.Track> }
+
+/// The chunks of a file that are to be enhanced.
+@derive(Eq) struct ToEnhance { path: str, chunks: Vec<i64> }
+
+/// The kind of its jobs, whose ids go on with the file's path.
+pub fn People.kind(p: People) -> str {
+    match p { .Mattes => "matte", .Eyes => "eyes", .Motion => "stabilize", .Copies => "enhance", .Objects => "object" }
+}
+
+/// What its job of the file called `name` is called.
+pub fn People.label(p: People, name: str) -> str {
+    match p {
+        .Mattes => "Finding the person in $name"
+        .Eyes => "Measuring the eyes in $name"
+        .Motion => "Measuring the camera's motion in $name"
+        .Copies => "Enhancing $name"
+        .Objects => "Following the object in $name"
+    }
+}
+
+priv fn People.models(p: People) -> Vec<nz.vision.models.Model> {
+    match p {
+        .Mattes => nz.vision.models.background()
+        .Eyes => nz.vision.models.eyes()
+        .Motion => []
+        .Copies => nz.vision.models.enhance()
+        .Objects => nz.vision.models.object()
+    }
+}
+
+priv fn People.missing(p: People, project: nz.model.Project, cache: str) -> Vec<(nz.model.Asset, Parts)> needs { nz.engine.matte.Looking } {
+    let parts: Vec<(nz.model.Asset, Parts)> = []
+    if p is .Objects {
+        for file in nz.engine.object.missing(cache, project) { parts.push((file.0.clone(), .Objects(file.1.clone()))) }
+        return parts
+    }
+    let files = match p {
+        .Mattes => nz.engine.matte.missing(cache, project)
+        .Eyes => nz.engine.eyes.missing(cache, project)
+        .Motion => nz.engine.stabilize.missing(cache, project)
+        .Copies => nz.engine.enhance.missing(cache, project)
+        .Objects => []
+    }
+    for file in files { parts.push((file.asset.clone(), .Chunks(file.chunks.clone()))) }
+    parts
+}
+
+/// The files of `project` it is not done for, each with the parts left, leaving out missing media and those that `failed`; its
+/// jobs of files no clip of any timeline needs it for any more stop, so looking at another timeline stops none. None while its
+/// models are not installed.
+pub fn People.to_prepare(p: People, state: nz.app.State, project: nz.model.Project, cache: str, jobs: nz.app.jobs.Jobs, failed: Set<str>) -> Vec<(nz.model.Asset, Parts)>
+    needs { nz.vision.Host } {
+    let missing = p.missing(project, cache)
+    let working = p.is_running(jobs)
+    let closed = if working { closed_of(project) } else { [] }
+    let there: Vec<(nz.model.Asset, Parts)> = []
+    for timeline in closed { there.append_move(p.missing(timeline, cache)) }
+    let wanted = std.Set.new<str>()
+    for file in missing { let _ = wanted.insert(file.0.path.clone()) }
+    for file in there { let _ = wanted.insert(file.0.path.clone()) }
+    jobs.cancel_unwanted(p.kind(), { source => wanted.contains(source) })
+    if p is .Objects { stop_marked_again(state, project, closed, jobs) }
+    if p is .Copies {
+        let parts: Vec<ToEnhance> = []
+        for file in missing { if file.1 is .Chunks(chunks) { parts.push(ToEnhance { path: file.0.path.clone(), chunks: chunks.clone() }) } }
+        for file in there { if file.1 is .Chunks(chunks) { parts.push(ToEnhance { path: file.0.path.clone(), chunks: chunks.clone() }) } }
+        state.to_enhance.with_mutex({ mut now => now = move parts })
+    }
+    let models = p.models()
+    if missing.is_empty() || !models.is_empty() && (try nz.vision.models.require(models, nz.analysis.models_dir())).is_err() { return [] }
+    [file.clone() for file in missing if is_there(file.0) && !failed.contains(file.0.path)]
+}
+
+priv fn People.is_running(p: People, jobs: nz.app.jobs.Jobs) -> bool { jobs.kinds().contains(p.kind()) }
+
+priv fn closed_of(project: nz.model.Project) -> Vec<nz.model.Project> {
+    let closed: Vec<nz.model.Project> = []
+    for timeline in project.closed() { if (try project.viewing(timeline.id)) is .Ok(shown) { closed.push(shown.clone()) } }
+    closed
+}
+
+/// Marked again meanwhile, an object is not followed on from where it was marked before; the job that ends starts one for the
+/// marks there are now, and what it made so far stays.
+priv fn stop_marked_again(state: nz.app.State, project: nz.model.Project, closed: [nz.model.Project], jobs: nz.app.jobs.Jobs) {
+    let following = state.following.with_mutex({ mut now => now.clone() })
+    for one in following {
+        let follows = one.tracks.all({ track =>
+            nz.engine.object.wanted(project, one.path, track) || closed.any({ there => nz.engine.object.wanted(there, one.path, track) })
+        })
+        if !follows { let _ = jobs.cancel("${People.kind(.Objects)}:${one.path}") }
+    }
+}
+
+/// Whether a job making `parts` of `asset` works on one that no clip shows any more, such as after the start of a long take was
+/// cut off. It stops then, and the one after it makes only what clips show now. Enhancing takes far longer than the video plays,
+/// so only it asks.
+pub fn People.outdated(p: People, state: nz.app.State, asset: nz.model.Asset, parts: Parts, cache: str) -> bool needs { std.sys.Fs } {
+    if !(p is .Copies) { return false }
+    let .Chunks(chunks) = parts else { return false }
+    let .Some(next) = nz.engine.enhance.next_chunk(cache, asset, chunks) else { return false }
+    !state.to_enhance.with_mutex({ mut now => now.any({ file => file.path == asset.path && file.chunks.contains(next) }) })
+}
+
+/// Looks for it in `parts` of `asset`, into `cache`, a part at a time. Answers whether a person is in the file, whose clips show
+/// as recorded without one.
+pub fn People.prepare(
+    p: People,
+    state: nz.app.State,
+    asset: nz.model.Asset,
+    parts: Parts,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    progress: (f32) -> (),
+) -> bool needs { nz.vision.Host } fails { nz.model.Error } {
+    let models = nz.analysis.models_dir()
+    let chunks: [i64] = match parts {
+        .Chunks(chunks) => chunks.view_of()
+        .Objects(tracks) => {
+            state.following.with_mutex({ mut now => now.push(Followed { path: asset.path.clone(), tracks: tracks.clone() }) })
+            let made = cancel.with({ c => try nz.vision.object.prepare_file(asset, tracks, cache, models, c, { part => progress(part) }) })
+            state.following.with_mutex({ mut now => now.retain({ one => one.path != asset.path }) })
+            if made is .Err(e) { fail e.clone().to_model() }
+            return true
+        }
+    }
+    let made = cancel.with({ c => match p {
+        .Mattes => try nz.vision.matte.prepare_file(asset, chunks, cache, models, c, { part => progress(part) })
+        .Eyes => try nz.vision.eyes.prepare_file(asset, chunks, cache, models, c, { part => progress(part) })
+        .Copies => try nz.vision.enhance.prepare_file(asset, chunks, cache, models, c, { part => progress(part) })
+        .Motion | .Objects => measured(asset, chunks, cache, cancel, { part => progress(part) })
+    } })
+    if made is .Err(e) { fail e.clone().to_model() }
+    !(p is .Mattes) || !nz.engine.matte.nobody(cache, asset.path)
+}
+
+/// The motion of the camera; a stop comes back as the engine's error.
+priv fn measured(asset: nz.model.Asset, chunks: [i64], cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, progress: (f32) -> ()) -> Result<(), nz.engine.Error>
+    needs { nz.engine.matte.Making } {
+    try {
+        nz.engine.stabilize.prepare(cache, asset, chunks, { part => nz.app.jobs.check_cancelled(cancel)?; progress(part) })?
+    } catch {
+        nz.model.Error { message, causes } => return .Err(nz.engine.Error { message, causes })
+        nz.engine.Error { kind, message, causes } => return .Err(nz.engine.Error { kind, message, causes })
+    }
+    .Ok(())
+}

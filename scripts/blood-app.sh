@@ -1,12 +1,53 @@
 #!/usr/bin/env bash
 # Builds a package that exports nuzky_main and nuzky_trapped as a library with the small C program of blood/app/program
 # around it: scripts/blood-app.sh <package> <folder> [flags of blood build]. The folder gets libnuzky.dylib and nuzky.
+#
+# A folder called *.app becomes a macOS app that runs on its own: with its icon, fonts, licences, document types and the
+# libraries it links or opens, signed only ad hoc. It is neither installed nor opened, so the system does not know it:
+#   scripts/blood-app.sh nz.nuzky ~/Desktop/Nuzky.app --release
 set -euo pipefail
 cd "$(dirname "$0")/.."
 package=$1 out=$2
 shift 2
-mkdir -p "$out"
-PATH="$HOME/.blood/bin:$PATH" blood build "$package" --emit cdylib "$@" -o "$out/libnuzky.dylib"
-install_name_tool -id @rpath/libnuzky.dylib "$out/libnuzky.dylib" 2> /dev/null
-codesign --force --sign - "$out/libnuzky.dylib" 2> /dev/null
-cc -std=c23 -Wall -Wextra blood/app/program/main.c -L"$out" -lnuzky -Wl,-rpath,@loader_path -o "$out/nuzky"
+if [[ $out != *.app ]]; then
+  mkdir -p "$out"
+  programs=$out libraries=$out rpath=@loader_path
+else
+  rm -rf "$out"
+  programs=$out/Contents/MacOS libraries=$out/Contents/Frameworks resources=$out/Contents/Resources
+  mkdir -p "$programs" "$libraries" "$resources"
+  rpath=@executable_path/../Frameworks
+fi
+PATH="$HOME/.blood/bin:$PATH" blood build "$package" --emit cdylib "$@" -o "$libraries/libnuzky.dylib"
+install_name_tool -id @rpath/libnuzky.dylib "$libraries/libnuzky.dylib" 2> /dev/null
+cc -std=c23 -Wall -Wextra -mmacosx-version-min=15.0 blood/app/program/main.c -L"$libraries" -lnuzky -Wl,-rpath,"$rpath" -o "$programs/nuzky"
+if [[ $out != *.app ]]; then
+  codesign --force --sign - "$libraries/libnuzky.dylib" 2> /dev/null
+  exit
+fi
+
+# The libraries it links, those these link, and ONNX Runtime, which it opens beside itself.
+python3 scripts/blood-deps/bundle.py "$libraries" libnuzky.dylib blood/vision/vendor/lib/libonnxruntime.1.dylib
+
+mkdir -p "$resources/fonts" "$resources/licenses"
+cp "assets/fonts/inter/Inter[opsz,wght].ttf" "$resources/fonts/Inter.ttf"
+cp assets/fonts/geistmono/GeistMono-Variable.woff2 "$resources/fonts/GeistMono.woff2"
+cp blood/ui/fonts/lucide.woff2 "$resources/fonts/lucide.woff2"
+cp src-tauri/icons/icon.icns "$resources/Nuzky.icns"
+cp LICENSE "$resources/licenses/Nuzky.txt"
+for font in assets/fonts/*/; do
+  for text in "$font"OFL.txt "$font"LICENSE*; do [ ! -f "$text" ] || cp "$text" "$resources/licenses/font-$(basename "$font").txt"; done
+done
+for text in blood/ui/fonts/*LICENSE* blood/skia/LICENSE-*; do [ ! -f "$text" ] || cp "$text" "$resources/licenses/$(basename "$text").txt"; done
+for made in blood/*/vendor/.made-of; do
+  for library in $(cat "$made"); do name=$(basename "$library"); cp -Rn "$library/licenses/" "$resources/licenses/${name%-*}/" || true; done
+done
+
+version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+sed "s/@VERSION@/$version/; s/@SHORT@/${version%%-*}/" blood/app/program/Info.plist > "$out/Contents/Info.plist"
+plutil -lint -s "$out/Contents/Info.plist"
+printf 'APPL????' > "$out/Contents/PkgInfo"
+
+for library in "$libraries"/*.dylib; do codesign --force --sign - "$library" 2> /dev/null; done
+codesign --force --sign - --entitlements src-tauri/Entitlements.plist "$out" 2> /dev/null
+codesign --verify --strict --deep "$out"

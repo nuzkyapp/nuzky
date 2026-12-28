@@ -223,7 +223,7 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             e.screens.timeline.cut_focused = id
         }
         .Focused { id } => {
-            if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()) }
+            if id is .Some(own) { e.screens.timeline.stop = .Some(own.clone()); if e.by_keyboard { reveal(mut e, own) } }
             e.screens.timeline.focused = id
         }
         .Nudge { .. } | .Pack { .. } | .Keep { .. } | .Mirrored { .. } | .Restack { .. } => ()

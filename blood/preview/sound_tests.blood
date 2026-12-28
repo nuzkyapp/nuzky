@@ -9,6 +9,7 @@ layer Output.Held: Output needs { CoreAudio } {
     fn mute(s: Stream, muted: bool) { CoreAudio.sound_mute(s.sound, muted) }
     fn heard(s: Stream) -> Heard { heard_of(s) }
     fn lost(_s: Stream) -> bool { false }
+    fn stop(_s: Stream) {}
     fn close(s: Stream) { CoreAudio.sound_close(s.sound) }
 }
 
@@ -135,10 +136,12 @@ test "muted sound is silence that keeps the clock and an edit is heard while pla
         assert hears(out, 24_000) == std.Vec.filled<f32>(48_000, 0.0)
         assert out.now_us() >= 500_000
         raise(muted, false)
-        std.sys.Clock.sleep(std.time.millis(50))
-        let loud = false
-        for s in hears(out, 9_600) { if s.abs() > 0.2 { loud = true } }
-        assert loud
+        // The thread that mixes passes it on within 4 ms.
+        let tries: u64 = 0
+        while hears(out, 480).find_index({ s => s.abs() > 0.2 }) is .None {
+            tries += 1
+            assert tries < 100
+        }
         p.tracks[0].clips.clear()
         playing.set(std.sync.Shared.new(p.clone()))
         // What was mixed before the edit still plays: 200 ms wait in the stream and a buffer in the mixer.
@@ -148,7 +151,7 @@ test "muted sound is silence that keeps the clock and an edit is heard while pla
 }
 
 /// Waits for the next change of playing or position.
-priv fn transport(events: std.sync.Channel<Event>, mut failed: u64) -> Option<Transport> needs { std.sys.Clock } {
+priv fn transport(events: std.sync.Channel<Event>, mut failed: u64) -> Option<Transport> {
     while true {
         match events.recv_timeout(5_000_000_000) {
             .Ok(.Transport(t)) => return .Some(t)

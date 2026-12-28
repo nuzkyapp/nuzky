@@ -1,0 +1,8 @@
+/// The app as tests start it. It plays into nothing, so no test reaches the speakers.
+namespace nz.nuzky_dev
+
+@export("nuzky_main")
+pub fn main() -> i32 { provide { nz.shell.Live, nz.shell.HomeTrash, nz.preview.Output.Quiet } { provide { nz.shell.Keeping } { nz.shell.run(true) } } }
+
+@export("nuzky_trapped")
+pub fn trapped(said: std.ffi.CStr) { provide { nz.shell.Live, nz.shell.HomeTrash, nz.preview.Output.Quiet } { nz.shell.trapped(said) } }

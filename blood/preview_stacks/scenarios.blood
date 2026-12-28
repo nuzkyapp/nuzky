@@ -1,0 +1,139 @@
+/// What people put on a clip, alone and stacked, as JSON merged into the clip in order.
+namespace nz.preview_stacks
+
+struct Scenario {
+    name: str
+    clip: Vec<str> = []
+    /// Drawn over it: an adjustment layer, a caption.
+    over: Vec<str> = []
+    /// A second clip of the same video, small in a corner.
+    beside: bool = false
+    combined: bool = false
+}
+
+priv const ADJUST: str = r##"{"exposure": 0.2, "tint": 0.1, "highlights": -0.3, "shadows": 0.3, "fade": 0.1, "brightness": 0.1, "contrast": 0.2, "saturation": 0.2, "temperature": 0.1, "vignette": 0.3}"##
+priv const STEADY: str = r##"{"content": {"stabilize": {"type": "smooth", "strength": 0.5}}}"##
+priv const ENHANCED: str = r##"{"content": {"enhance": true}}"##
+priv const KEYED: str = r##"{"content": {"chromaKey": {"type": "color", "color": "#18a048"}}}"##
+priv const COLOUR: str = r##"{"content": {"background": {"type": "color", "color": "#203040"}}}"##
+priv const BLURRED: str = r##"{"content": {"background": {"type": "blur", "strength": 0.7}}}"##
+priv const OBJECT: str = r##"{"content": {"cutout": {"type": "object", "marks": [{"atUs": 0, "add": [[0.5, 0.55]]}]}}}"##
+priv const NEARER: str = r##"{"content": {"transform": {"scale": 1.1}}}"##
+priv const TWICE: str = r##"{"content": {"transform": {"scale": 2.0}}}"##
+priv const CAPTION: str = r##"{"content": {"type": "text", "text": "This is how it looks", "style": {"fontSize": 84.0, "color": "#ffffff", "bold": true, "strokeWidth": 8.0}, "transform": {"x": 0.0, "y": 0.25, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}}"##
+
+priv fn graded() -> str { "{\"content\": {\"adjust\": $ADJUST, \"lut\": {\"type\": \"file\", \"id\": \"$LUT\", \"name\": \"Look\", \"strength\": 0.8}}}" }
+
+priv fn list(ids: [str]) -> str {
+    let all = ["{\"plugin\": \"nuzky\", \"effect\": \"$id\", \"name\": \"$id\"}" for id in ids]
+    "[${std.text.join(all, ", ")}]"
+}
+
+priv fn effects(ids: [str]) -> str { "{\"effects\": ${list(ids)}}" }
+
+priv fn layer(ids: [str]) -> str { "{\"content\": {\"type\": \"adjustment\", \"adjust\": $ADJUST}, \"effects\": ${list(ids)}}" }
+
+priv fn masks(kind: str, count: u64) -> str {
+    let points: Vec<str> = []
+    if kind == "path" {
+        for i in 0..64u64 {
+            let turn = i.to_f64() / 64.0 * std.f64.TAU
+            let reach = if i % 2 == 0 { 0.5 } else { 0.42 }
+            points.push("[${0.5 + std.f64.cos(turn) * reach}, ${0.5 + std.f64.sin(turn) * reach}]")
+        }
+    }
+    let all: Vec<str> = []
+    for i in 0..count {
+        let size = 1.0 - i.to_f64() * 0.03
+        all.push("{\"kind\": \"$kind\", \"x\": 0.0, \"y\": 0.0, \"width\": $size, \"height\": $size, \"rotation\": ${i * 5}, \"feather\": 0.05, \"points\": [${std.text.join(points, ", ")}]}")
+    }
+    "{\"content\": {\"transform\": {\"masks\": [${std.text.join(all, ", ")}]}}}"
+}
+
+priv fn alone(name: str, move clip: Vec<str>) -> Scenario { Scenario { name: name.clone(), clip } }
+
+priv fn stack(name: str, move clip: Vec<str>, move over: Vec<str>) -> Scenario { Scenario { name: name.clone(), clip, over, combined: true } }
+
+fn scenarios() -> Vec<Scenario> {
+    [
+        alone("plain", []),
+        alone("adjust and LUT", [graded()]),
+        alone("stabilize", [STEADY.clone()]),
+        alone("enhance", [ENHANCED.clone()]),
+        alone("chroma key", [KEYED.clone(), COLOUR.clone()]),
+        alone("object cutout", [OBJECT.clone()]),
+        alone("blur behind person", [BLURRED.clone()]),
+        alone("8 circle masks", [masks("circle", 8)]),
+        alone("1 star mask", [masks("star", 1)]),
+        alone("1 heart mask", [masks("heart", 1)]),
+        alone("1 drawn mask", [masks("path", 1)]),
+        alone("8 heart masks", [masks("heart", 8)]),
+        alone("8 drawn masks", [masks("path", 8)]),
+        alone("effect blur", [effects(["blur"])]),
+        alone("effect glow", [effects(["glow"])]),
+        alone("effect grain", [effects(["grain"])]),
+        alone("effect old film", [effects(["old-film"])]),
+        alone("effect vhs", [effects(["vhs"])]),
+        alone("effect glow, scaled 1.1", [effects(["glow"]), NEARER.clone()]),
+        alone("effect glow, scaled 2", [effects(["glow"]), TWICE.clone()]),
+        Scenario { name: "adjustment layer, glow", over: [layer(["glow"])] },
+        stack("talk: steady, blur, caption", [STEADY.clone(), BLURRED.clone(), graded(), NEARER.clone()], [CAPTION.clone()]),
+        stack("green screen: steady, key, glow", [STEADY.clone(), KEYED.clone(), COLOUR.clone(), graded(), effects(["glow"])], [CAPTION.clone()]),
+        stack("cutout in a heart", [OBJECT.clone(), BLURRED.clone(), masks("heart", 2), graded()], [CAPTION.clone()]),
+        stack("film look: 3 effects, layer", [graded(), effects(["glow", "grain", "light-leak"]), NEARER.clone()], [layer(["vhs"]), CAPTION.clone()]),
+        Scenario {
+            beside: true,
+            ..stack(
+                "everything",
+                [STEADY.clone(), KEYED.clone(), COLOUR.clone(), graded(), masks("heart", 8), effects(["blur", "glow", "grain"]), NEARER.clone()],
+                [layer(["glow", "old-film"]), CAPTION.clone()],
+            )
+        },
+    ]
+}
+
+/// `from_` laid over `into`: the fields of objects one by one, anything else in its place.
+priv fn merged(into: nz.serde.Value, from_: nz.serde.Value) -> nz.serde.Value {
+    let .Object(over) = from_ else { return from_.clone() }
+    let out = if into is .Object(base) { base.clone() } else if into is .Null { nz.serde.Sorted.new<nz.serde.Value>() } else { return from_.clone() }
+    for i in 0..over.keys.len() {
+        let below: nz.serde.Value = if out.get(over.keys[i]) is .Some(v) { v.to_owned() } else { .Null }
+        out.insert(over.keys[i].clone(), merged(below, over.values[i]))
+    }
+    .Object(out)
+}
+
+/// A clip of the whole length from its parts.
+fn clip(id: str, parts: [str]) -> nz.model.Clip fails { nz.engine.Error } {
+    let all: nz.serde.Value = .Object(nz.serde.Sorted.new<nz.serde.Value>())
+    let whole = "{\"id\": \"$id\", \"startUs\": 0, \"durationUs\": $LENGTH_US}"
+    all = merged(all, parsed(whole)?)
+    for part in parts { all = merged(all, parsed(part)?) }
+    std.json.decode<nz.model.Clip>(std.json.encode(all)) catch { e => fail nz.engine.Error.new("$id does not make a clip: $e") }
+}
+
+priv fn parsed(text: str) -> nz.serde.Value fails { nz.engine.Error } { nz.serde.parse(text) catch { e => fail nz.engine.Error.new("$text: $e") } }
+
+fn project(asset: nz.model.Asset, scenario: Scenario) -> nz.model.Project fails { nz.engine.Error } {
+    let project = nz.model.Project.new("Preview stacks")
+    project.canvas.width = 1080
+    project.canvas.height = 1920
+    project.canvas.fps = FPS
+    let media = "{\"content\": {\"type\": \"media\", \"assetId\": \"${asset.id}\", \"sourceInUs\": 0, \"volume\": 0.0, \"transform\": {\"x\": 0.0, \"y\": 0.0, \"scale\": 1.0, \"rotation\": 0.0, \"opacity\": 1.0}}}"
+    let parts: Vec<str> = [media.clone()]
+    for part in scenario.clip { parts.push(part.clone()) }
+    project.tracks[0].clips.push(clip("clip", parts)?)
+    if scenario.beside {
+        let corner = "{\"content\": {\"transform\": {\"x\": 0.28, \"y\": -0.3, \"scale\": 0.35}, \"shape\": {\"radius\": 0.3}}}"
+        project.tracks.push(track("beside", clip("beside", [media, corner])?)?)
+    }
+    for i in 0..scenario.over.len() { project.tracks.push(track("over-$i", clip("over-$i", [scenario.over[i].clone()])?)?) }
+    project.assets.push(asset.clone())
+    project
+}
+
+priv fn track(id: str, clip: nz.model.Clip) -> nz.model.Track fails { nz.engine.Error } {
+    let track = std.json.decode<nz.model.Track>("{\"id\": \"$id\", \"kind\": \"video\", \"clips\": []}") catch { e => fail nz.engine.Error.new("$id does not make a track: $e") }
+    track.clips.push(clip.clone())
+    track
+}
