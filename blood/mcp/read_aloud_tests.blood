@@ -2,7 +2,7 @@ namespace nz.mcp.read_aloud
 
 /// Speech of `words`, one a second, as `make` and `keep` leave it.
 priv fn speech(folder: str, store: nz.session.transcripts.TranscriptStore, id: str, words: str) -> nz.model.Asset
-    needs { nz.engine.media.Probing, std.sys.Fs, std.sys.Clock, std.sys.Random, nz.model.edit.Ids } fails { nz.model.Error, nz.engine.Error, std.sys.IoError } {
+    needs { nz.engine.media.Probing, std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error, nz.engine.Error, std.sys.IoError } {
     let written = words.split(" ")
     let frames = written.len() * 22_050
     let path = "$folder/$id.wav"

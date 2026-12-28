@@ -21,7 +21,7 @@ priv fn letter(n: u64) -> str {
 }
 
 /// How loud each sentence of three words and more is said against the median one, in dB: its first and last word and the difference.
-priv struct Level { from: u64, to: u64, db: f64 }
+@derive(Copy) priv struct Level { from: u64, to: u64, db: f64 }
 
 priv fn voice(project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache: str) -> Vec<Level> needs { nz.engine.audio.Caching } {
     let .Ok(energy) = try nz.analysis.prepared_word_energy(project, derived.words, derived.sources, cache) else { return [] }

@@ -212,9 +212,9 @@ priv fn overlap(a: f32, b: f32, c: f32, d: f32) -> f32 { std.f32.max(std.f32.min
 /// Says when a picture placed so covers the speaker's face, and how its writing reads over or under the face, cropped to it, when it
 /// does. `main` is what matters most of the writing, for when all of it does not fit there.
 priv fn clear_of_the_face(
-    canvas: nz.model.Canvas, asset: nz.model.Asset, lines: Vec<nz.vision.frame.Spot>, main: Option<Block>, fit: Fit, face: Option<[f32; 4]>,
+    canvas: nz.model.Canvas, asset: nz.model.Asset, lines: Vec<nz.vision.frame.Spot>, main: Option<Block>, fit: Fit, speaker: Option<[f32; 4]>,
 ) -> str {
-    let .Some(face) = face else { return "" }
+    let .Some(face) = speaker else { return "" }
     let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
     let own = nz.model.layout.fitted(canvas, asset)
     let (w, h) = (own.0 * fit.scale, own.1 * fit.scale)

@@ -226,7 +226,7 @@ struct Setup {
 }
 
 /// Something that comes into a setup, leaves it or changes in it, and stays so for a while.
-struct Change {
+@derive(Copy) struct Change {
     sample: u64
     setup: u64
     /// Its middle on the canvas in per cent, none when most of the picture changes.

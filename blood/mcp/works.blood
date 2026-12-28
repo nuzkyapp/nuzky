@@ -13,6 +13,7 @@ enum Work {
     Segment(nz.mcp.tools.segment_subject.Work)
     Cover(nz.mcp.tools.export_thumbnail.Work)
     Speech(nz.mcp.tools.add_speech.Work)
+    Export(nz.mcp.tools.export_video.Work)
     Map(nz.mcp.video_map.Work)
     Whole(nz.mcp.mattes.Whole)
     Few(nz.mcp.mattes.Few)
@@ -28,8 +29,8 @@ enum Work {
     FaceModels
 }
 
-priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
-    match w {
+priv fn Work.run(todo: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    match todo {
         .Track(w) => nz.mcp.tools.track_object.work(at, w, cancel)?
         .Follow(w) => nz.mcp.tools.follow_object.work(at, w, cancel)?
         .Reframe(w) => nz.mcp.tools.reframe.work(at, w, cancel)?
@@ -39,6 +40,7 @@ priv fn Work.run(w: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Val
         .Segment(w) => nz.mcp.tools.segment_subject.work(at, w, cancel)?
         .Cover(w) => nz.mcp.tools.export_thumbnail.work(at, w, cancel)?
         .Speech(w) => nz.mcp.tools.add_speech.work(at, w, cancel)?
+        .Export(w) => nz.mcp.tools.export_video.work(at, w, cancel)?
         .Map(w) => nz.mcp.video_map.work(at, w, cancel)?
         .Whole(w) => nz.mcp.mattes.find_all(at, w, cancel)?
         .Few(w) => nz.mcp.mattes.find_few(at, w, cancel)?
@@ -103,11 +105,11 @@ priv linear struct Apart {
 }
 
 /// Starts the work as a job and answers it as `job` shows it.
-fn start(host: nz.session.host.Host, held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, order: Order, move work: Work) -> nz.serde.Value
+fn start(host: nz.session.host.Host, refusals: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, order: Order, move work: Work) -> nz.serde.Value
     needs { nz.mcp.Host } fails { nz.model.Error } {
     let (ticket, job) = host.reserve(order.owner, order.run, order.kind, order.stamp)?
     let apart = Apart {
-        ticket: move ticket, session: host.session.share(), transcripts: host.transcripts.share(), held: held.share(), memories: nz.mcp.Memories.take(),
+        ticket: move ticket, session: host.session.share(), transcripts: host.transcripts.share(), held: refusals.share(), memories: nz.mcp.Memories.take(),
         cache: host.cache_dir.clone(), dir: order.dir.clone(), work,
     }
     match move std.sys.Thread.spawn(move apart, .{ name: .Some("nuzky-${order.kind}") }, { move a => run(move a) }) {

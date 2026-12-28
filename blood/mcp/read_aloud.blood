@@ -66,8 +66,8 @@ pub fn choice() -> str needs { Asking } {
 priv fn megabytes(bytes: u64) -> u64 { (bytes + 999_999) / 1_000_000 }
 
 /// The text `voice` reads: something in its language, and no more than a voiceover script may hold.
-pub fn check_text(text: str, voice: nz.vision.speak.Voice) -> str needs { Asking } fails { nz.model.Error } {
-    let text = nz.unicode.trim(text).to_owned()
+pub fn check_text(asked: str, voice: nz.vision.speak.Voice) -> str needs { Asking } fails { nz.model.Error } {
+    let text = nz.unicode.trim(asked).to_owned()
     if text.is_empty() { fail nz.mcp.failed("NOTHING_TO_SAY: Write what the voice should say.") }
     if std.text.char_count(text) > nz.model.MAX_SCRIPT_CHARS { fail nz.mcp.failed("TEXT_TOO_LONG: A voice reads at most ${nz.model.MAX_SCRIPT_CHARS} characters at once.") }
     if no_voice_for(text, voice) is .Some(no) {
@@ -251,11 +251,11 @@ pub fn sample(voice: nz.vision.speak.Voice, cache: str, cancel: std.sync.Atomic<
     At(f32)
 }
 
-/// Reads `text` aloud with `voice`, whose models are there, or answers what was made of them before: listening to a text and then
+/// Reads `asked` aloud with `voice`, whose models are there, or answers what was made of them before: listening to a text and then
 /// adding it gives the same sound.
-pub fn make(text: str, voice: nz.vision.speak.Voice, cache: str, cancel: std.sync.Atomic<bool>, progress: (Reading) -> ()) -> Made
+pub fn make(asked: str, voice: nz.vision.speak.Voice, cache: str, cancel: std.sync.Atomic<bool>, progress: (Reading) -> ()) -> Made
     needs { Speaking } fails { nz.model.Error } {
-    let (text, folder, models) = (check_text(text, voice)?, nz.mcp.join(cache, "speech"), "")
+    let (text, folder, models) = (check_text(asked, voice)?, nz.mcp.join(cache, "speech"), "")
     for model in voice.models() { models.push(model.sha256) }
     let hash = nz.engine.owned(nz.sys.sha256(std.bytes.of_str("${nz.vision.speak.VERSION}\n${voice.id}\n$models\n$text"))[0..32])
     // What a person's own voice said is found by its name when the voice is deleted.
