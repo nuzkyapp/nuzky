@@ -224,7 +224,7 @@ fn looks(p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
                 u.label(d.name, size: 12.0, line: 15.0, weight: .Medium, ink: nz.ui.kit.FG.fade(0.8), fit: .Wrap)
                 if why is .Some(text) {
                     u.label("Can’t draw: ${nz.ui.plugins.plain_detail(text)}", size: 12.0, line: 15.0, ink: nz.ui.kit.WARN, fit: .Wrap)
-                    u.stack("fix", w: .Fill, h: .Px(28.0)) { mut u => u.at("way", -8.0, 0.0) { mut u => u.button("fix-look-${d.id}", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: text.clone() }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0) } }
+                    u.button("fix-look-${d.id}", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: text.clone() }), look: .Words, h: 28.0, size: 12.0, side: .Some(0.0), gap: 4.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0)
                 }
             }
         }
