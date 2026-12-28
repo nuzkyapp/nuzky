@@ -470,7 +470,7 @@ pub fn retakes(words: &[TimelineWord], languages: &HashMap<String, String>) -> R
         let [from, to] = cut;
         // A lone word that trails off, "So…", is hardly worth a look.
         let lone = words[from..=to].iter().filter(|w| !sound(w)).count() < 2;
-        if lone || reviewed.contains(&cut) || !clear(&cut, &again) {
+        if lone || reviewed.contains(&cut) || !clear(&cut, &again) || !repeat_stays(&cut) {
             continue;
         }
         let end = sentences[..said].iter().map(|s| s.to).find(|&end| end > to).unwrap_or(words.len() - 1);
