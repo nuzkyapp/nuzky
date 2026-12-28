@@ -36,6 +36,7 @@ pub struct State {
     /// The clip whose brush opens once the model is downloaded.
     wanted: Option<str> = .None
     pub model: Option<Model> = .None
+    asked_model: bool = false
     /// How far following the object of the watched clip is and where it needs a look.
     pub following: nz.ui.settled.Settled<nz.app.vision.Following> = unasked()
     watched: Option<str> = .None
@@ -247,6 +248,9 @@ priv fn again(mut e: nz.ui.Editor, clip_id: str) {
 
 /// Reads whether the model is here, for the section that offers it.
 pub fn read_model(mut e: nz.ui.Editor) { e.ask_app(.VisionModels { set: .Some("object") }, me(.Model)) }
+
+/// Reads it the first time the section shows.
+pub fn want_model(mut e: nz.ui.Editor) { if !e.screens.object.asked_model { e.screens.object.asked_model = true; read_model(mut e) } }
 
 /// How far the model's download is, None while none runs.
 pub fn downloading(e: nz.ui.Editor) -> Option<f32> {

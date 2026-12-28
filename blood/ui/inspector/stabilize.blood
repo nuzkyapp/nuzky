@@ -1,0 +1,110 @@
+/// Stabilization of video clips: the camera's shake goes, or the picture stands still as on a tripod. The camera's motion is
+/// measured once per file in the background; meanwhile the preview shows the clips as recorded and the section says how far
+/// it is.
+namespace nz.ui.inspector.stabilize
+
+fn unasked() -> nz.ui.settled.Settled<nz.app.vision.Stabilizing> { nz.ui.settled.Settled<nz.app.vision.Stabilizing> {} }
+
+/// What came of stabilizing the clips shown and which files wait to be measured.
+pub struct State { found: nz.ui.settled.Settled<nz.app.vision.Stabilizing> = unasked(), serial: u64 = 0 }
+
+pub enum Msg { Rested, Found { serial: u64 } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorStabilize(m)) }
+
+const DEFAULT: f32 = 0.5
+
+fn of(c: nz.model.Clip) -> nz.model.Stabilize { if c.content is .Media(m) { m.stabilize } else { .None } }
+
+fn set(ids: Vec<str>, to: nz.model.Stabilize) -> nz.ui.Msg { nz.ui.inspector.me(.Set { ids: ids.clone(), to: Box.new(nz.ui.changed.Changed { stabilize: .Some(to) }), key: "", at: 0.0 }) }
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, folds: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if !folds { u.section("stabilize", "Stabilization") { mut u => rows(e, p, clips, mut u) }; return }
+    let (said, on) = words(e, p, clips)
+    u.fold_section("stabilize", "Stabilization", nz.ui.inspector.fold(e, .Stabilize, said, on), "", { mut _u => }) { mut u => rows(e, p, clips, mut u) }
+}
+
+/// How the clips stand: whether some and all are on, the kind they share (0 for smooth, 1 for a tripod, 2 for several) and the
+/// strengths of the smooth ones.
+struct Stand { some: bool, all: bool, kind: u64, strengths: Vec<f32> }
+
+fn stand(clips: Vec<view nz.model.Clip>) -> Stand {
+    let (on, tripods): (u64, u64) = (0, 0)
+    let strengths: Vec<f32> = []
+    for c in clips { match of(c) { .Smooth { strength } => { on += 1; strengths.push(strength) }, .Tripod => { on += 1; tripods += 1 }, .None => () } }
+    let all = on == clips.len()
+    Stand { some: on > 0, all, kind: if !all { 2 } else if tripods == on { 1 } else if tripods == 0 { 0 } else { 2 }, strengths }
+}
+
+fn differ(all: Vec<f32>) -> bool { for v in all { if v != all[0] { return true } }; false }
+
+fn paths(p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> Vec<str> { nz.ui.inspector.paths_of(p, clips, { c => !(of(c) is .None) }) }
+
+fn waits(e: nz.ui.Editor, files: Vec<str>) -> bool {
+    if e.screens.inspector_stabilize.found.found is .Some(f) { for x in files { if f.waiting.contains(x) { return true } } }
+    false
+}
+
+fn words(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> (str, bool) {
+    let s = stand(clips)
+    let said = if !s.some { "Off" } else if s.kind == 2 { "Mixed" } else if s.kind == 1 { "Tripod" } else if differ(s.strengths) { "Smooth" } else { "Smooth ${nz.ui.inspector.whole(s.strengths[0].to_f64() * 100.0)} %" }
+    let files = paths(p, clips)
+    let more = match e.work("stabilize", files) { .Some(.Running { progress }) => "measuring${nz.ui.inspector.share(progress)}", .Some(.Failed { .. }) => "not measured", .None => if waits(e, files) { "waiting" } else { "" } }
+    (nz.ui.inspector.told(said, more), s.some)
+}
+
+fn rows(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s = stand(clips)
+    let ids = nz.ui.inspector.ids_of(clips)
+    nz.ui.inspector.switch_row(mut u, "stabilize-on", "Take out the camera shake", "Stabilization", s.all, set(ids, if s.all { .None } else { .Smooth { strength: DEFAULT } }))
+    if !s.some { return }
+    let first = if s.strengths.len() > 0 { s.strengths[0] } else { DEFAULT }
+    u.segments("stabilize-kind", "How the camera moves", if s.kind == 0 { "smooth" } else if s.kind == 1 { "tripod" } else { "" }, [
+        nz.ui.kit.Opt { id: "smooth", label: "Smooth", tip: "The camera moves as it did, without the shake" },
+        nz.ui.kit.Opt { id: "tripod", label: "Tripod", tip: "The picture stands still" },
+    ]) { id => set(ids, if id == "tripod" { .Tripod } else { .Smooth { strength: first } }) }
+    if s.kind == 0 {
+        let key = "${nz.ui.inspector.name_of(ids)}:stabilize"
+        let range = nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed: differ(s.strengths) }
+        u.slider("stabilize-strength", "Strength", e.dragged(key, first.to_f64() * 100.0), range, nz.ui.kit.RowSpec { tip: "More takes slower swaying out too, and crops more" }) { v => nz.ui.inspector.slide(ids, nz.ui.changed.Changed { stabilize: .Some(.Smooth { strength: (v / 100.0).to_f32() }) }, key, v) }
+    }
+    let files = paths(p, clips)
+    let work = e.work("stabilize", files)
+    let waiting = work is .None && waits(e, files)
+    if work is .Some(.Running { progress }) { nz.ui.inspector.stoppable(mut u, "stop-stabilizing", "Measuring the camera's motion", progress.to_f64(), .None, "Stop measuring and turn Stabilization off", .Do(.StopPreparing { kind: "stabilize", paths: files.clone() })) }
+    if waiting { nz.ui.inspector.note(mut u, "Waiting to measure the camera's motion") }
+    if work is .None && !waiting { results(e, clips, s.kind == 1, mut u) }
+    if work is .Some(.Failed { message }) { nz.ui.inspector.status(mut u, "stabilize-failed", "The camera's motion could not be measured: ${nz.ui.inspector.reason(message)}. The clip shows as recorded; turn Stabilization off to export it.", nz.ui.kit.DANGER) }
+}
+
+fn results(e: nz.ui.Editor, clips: Vec<view nz.model.Clip>, tripod: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(f) = e.screens.inspector_stabilize.found.found else { return }
+    let zoom: f32 = 1.0
+    let (n, restless): (u64, bool) = (0, false)
+    for c in clips { if f.clips.lookup(c.id) is .Some(r) { n += 1; zoom = std.num.max<f32>(zoom, r.zoom); if !r.still { restless = true } } }
+    if n == 0 { return }
+    if tripod && restless { nz.ui.inspector.status(mut u, "stabilize-restless", "The camera moved too far to stand still, so it moves smoothly instead.") }
+    nz.ui.inspector.note(mut u, "Zoomed in ${if zoom < 1.005 { "less than 1" } else { nz.ui.inspector.whole((zoom.to_f64() - 1.0) * 100.0) }} % to hide the moving edges", true)
+}
+
+/// Asks what came of these clips, again when they change or a file is measured; without any it asks nothing.
+pub fn follow(mut e: nz.ui.Editor, ids: Vec<str>) {
+    let on = false
+    if e.project() is .Some(p) { for c in nz.ui.inspector.clips_of(p, ids) { if !(of(c) is .None) { on = true } } }
+    let key: Option<str> = if on { .Some(std.text.join(ids, "\n")) } else { .None }
+    let again = "${nz.ui.inspector.ended(e, "stabilize")} ${e.step().revision}"
+    if e.screens.inspector_stabilize.found.want(key, again, e.epoch() ?? "", e.now_ms, 150) { e.cmds.after(150, me(.Rested)) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if !(m is .Rested) { return }
+    let serial = e.screens.inspector_stabilize.serial + 1
+    let .Some(key) = e.screens.inspector_stabilize.found.due(e.now_ms, serial) else { return }
+    e.screens.inspector_stabilize.serial = serial
+    e.ask_for(.Stabilizing { clip_ids: ["$id" for id in key.split("\n")], expected_epoch: e.epoch() }, me(.Found { serial }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Found { serial } = about else { return }
+    e.screens.inspector_stabilize.found.answered(serial, e.epoch() ?? "", if move answer is .Stabilizing(f) { .Some(move f) } else { .None })
+}

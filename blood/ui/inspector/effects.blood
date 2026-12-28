@@ -1,0 +1,150 @@
+/// The effects of a video, an image or an adjustment layer, Nuzky's own and plugins', drawn over its picture in order, with
+/// their settings.
+namespace nz.ui.inspector.effects
+
+pub struct State {}
+
+/// Which effect of a clip a message is about: its place among them and what it is, so one removed meanwhile is left alone.
+pub struct At { clip_id: str, index: u64, look: str }
+
+pub enum Msg {
+    Add { clip_id: str, look: str }
+    Remove { at: At }
+    Set { at: At, id: str, to: nz.model.EffectValue }
+    Pick { at: At, id: str, label: str, now: str }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorEffects(m)) }
+
+fn look_key(plugin: str, id: str) -> str { "$plugin/$id" }
+
+/// The looks for clips: Nuzky's own, then those of the plugins.
+fn installed(e: nz.ui.Editor) -> Vec<view nz.ui.effects.Look> from { e } {
+    let out: Vec<view nz.ui.effects.Look> = []
+    for i in 0..e.screens.plugins.built_in.len() { let l: view nz.ui.effects.Look = e.screens.plugins.built_in[i]; out.push(l) }
+    for i in 0..e.screens.plugins.looks.len() { let l: view nz.ui.effects.Look = e.screens.plugins.looks[i]; if !(l.kind is .Transition) { out.push(l) } }
+    out
+}
+
+pub fn section(e: nz.ui.Editor, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let all = installed(e)
+    u.section_with("effects-section", "Effects", { mut u => add_button(mut u, c, all) }) { mut u =>
+        for i in 0..c.effects.len() { effect(e, mut u, c, i, all) }
+    }
+}
+
+fn add_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.Clip, all: Vec<view nz.ui.effects.Look>) {
+    let full = c.effects.len() >= nz.ui.effects.MOST
+    let why = "Add effect: a clip has at most ${nz.ui.effects.MOST} effects"
+    let off: Option<str> = if full { .Some(why.clone()) } else { .None }
+    let open = false
+    u.faded("add-dim", full || u.is_locked(), w: .Hug) { mut u =>
+        open = u.press_menu("add-effect", if full { why } else { "Add effect" }, nz.ui.kit.Lay { h: .Px(24.0), radius: 8.0 }, nz.ui.kit.Hit<nz.ui.Msg> { off: off.clone() }) { mut u =>
+            u.row("face", h: .Px(24.0), radius: 8.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if u.pointed() { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }) { mut u =>
+                u.icon(nz.ui.icons.PLUS, size: 13.0, ink: nz.ui.kit.ACCENT)
+                u.label("Add effect", size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT)
+            }
+        }
+        if open { u.menu("Add effect", choices(c, all)) }
+    }
+}
+
+fn choices(c: nz.model.Clip, all: Vec<view nz.ui.effects.Look>) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let out: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    for i in 0..all.len() {
+        let l = all[i]
+        if i > 0 && all[i - 1].plugin != l.plugin { out.push(nz.ui.kit.line<nz.ui.Msg>()) }
+        let same: u64 = 0
+        for o in all { if o.name == l.name { same += 1 } }
+        out.push(nz.ui.kit.item<nz.ui.Msg>(if same > 1 { "${l.name} · ${l.plugin_name}" } else { l.name }, me(.Add { clip_id: c.id.clone(), look: look_key(l.plugin, l.id) }), off: nz.ui.plugins.broken(l)))
+    }
+    out.push(nz.ui.kit.line<nz.ui.Msg>())
+    out.push(nz.ui.kit.item<nz.ui.Msg>("Make an effect with AI…", .Do(.AskAi { text: "Make a Nuzky plugin with an effect that " })))
+    out
+}
+
+fn effect(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.Clip, index: u64, all: Vec<view nz.ui.effects.Look>) {
+    let on: view nz.model.Effect = c.effects[index]
+    let look = look_key(on.plugin, on.effect)
+    let at = At { clip_id: c.id.clone(), index, look: look.clone() }
+    u.col("effect-$index", w: .Fill, gap: 12.0) { mut u =>
+        if index > 0 { u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07)) }
+        u.shown_as("effect-settings-$look")
+        u.row("effect-name", w: .Fill, min_h: 24.0, gap: 8.0, align: .Center) { mut u =>
+            u.label(on.name, size: 12.0, weight: .Medium, ink: nz.ui.kit.FG.fade(0.8), fit: .Cut)
+            u.icon_button("remove-effect-$index", "Remove ${on.name}", nz.ui.icons.X, me(.Remove { at: at.clone() }), box: 24.0, size: 14.0, radius: 6.0)
+        }
+        let drawn = true
+        if nz.ui.effect_issues.on_clip(e, c.id, on) is .Some(issue) {
+            nz.ui.inspector.issue.row(mut u, issue, nz.ui.effect_issues.ways(e, issue))
+            drawn = issue.installed is .Some(_) || issue.slow is .Some(_)
+        }
+        if drawn { for l in all { if nz.ui.effects.same(on, l) { for p in l.params { setting(e, mut u, at, on, p) } } } }
+    }
+}
+
+fn key_of(at: At, id: str) -> str { "${at.clip_id}:effect:${at.index}:$id" }
+
+fn setting(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, at: At, on: nz.model.Effect, p: nz.engine.plugin_effects.EffectParam) {
+    let id = p.id().clone()
+    let key = "effect-${at.index}-$id"
+    let now = nz.ui.effects.shown_param(p, on)
+    match p {
+        .Number { label, min, max, step, unit, .. } => {
+            let v = if now is .Number(n) { n } else { min }
+            u.slider(key, label, e.dragged(key_of(at, id), v), nz.ui.kit.Range { min, max, step, unit: (unit ?? "").clone() }, nz.ui.kit.RowSpec {}) { v => me(.Set { at: at.clone(), id: id.clone(), to: .Number(v) }) }
+        }
+        .Toggle { label, .. } => { let v = now is .Toggle(b) && b; nz.ui.inspector.control.toggle(mut u, key, label, v, me(.Set { at: at.clone(), id: id.clone(), to: .Toggle(!v) })) }
+        .Color { label, .. } => {
+            let v = if now is .Color(hex) { hex.clone() } else { "" }
+            u.color_row(key, label, e.typed(key_of(at, id), v), me(.Pick { at: at.clone(), id: id.clone(), label: label.clone(), now: v.clone() }))
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Pick { at, id, label, now } => nz.ui.color_picker.open(mut e, "effect-${at.index}-$id", label, now, me(.Pick { at: at.clone(), id: id.clone(), label: label.clone(), now: now.clone() }))
+        .Set { at, id, to } => {
+            let key = key_of(at, id)
+            if to is .Number(v) { e.drag_to(key, v) }
+            if to is .Color(hex) { e.type_into(key, hex) }
+            e.edit_from(me(.Set { at, id, to }), nz.ui.Edit { coalesce: key })
+        }
+        other => e.edit_from(me(move other), nz.ui.Edit {})
+    }
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) { if about is .Pick { at, id, .. } { update(mut e, .Set { at: at.clone(), id: id.clone(), to: .Color(hex.clone()) }) } }
+
+/// The effects of the clip, when the one the message is about is still at its place.
+fn held(e: nz.ui.Editor, at: At) -> Option<Vec<nz.model.Effect>> {
+    let p = e.project()?
+    let c = p.clip(at.clip_id)?
+    if at.index < c.effects.len() && look_key(c.effects[at.index].plugin, c.effects[at.index].effect) == at.look { .Some(c.effects.clone()) } else { .None }
+}
+
+/// Each from the effects as they are when the edit goes out, so a second slider never overwrites the first.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    match m {
+        .Add { clip_id, look } => {
+            let .Some(p) = e.project() else { return .Nothing }
+            let .Some(c) = p.clip(clip_id) else { return .Nothing }
+            if c.effects.len() >= nz.ui.effects.MOST { return .Nothing }
+            for l in installed(e) {
+                if look_key(l.plugin, l.id) != look { continue }
+                let effects = c.effects.clone()
+                effects.push(nz.ui.effects.effect_of(l, []))
+                return .Edit([.SetEffects { clip_id: clip_id.clone(), effects }])
+            }
+            .Nothing
+        }
+        .Remove { at } => {
+            let .Some(effects) = held(e, at) else { return .Nothing }
+            let _ = effects.try_remove(at.index)
+            .Edit([.SetEffects { clip_id: at.clip_id.clone(), effects }])
+        }
+        .Set { at, id, to } => if held(e, at) is .Some(effects) { .Edit([.SetEffects { clip_id: at.clip_id.clone(), effects: nz.ui.effects.with_param(effects, at.index, id, to) }]) } else { .Nothing }
+        .Pick { .. } => .Nothing
+    }
+}

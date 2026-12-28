@@ -98,14 +98,107 @@ pub fn working(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, doing: str, progress: f
     }
 }
 
+/// A muted line under a control: how to use it, or what came of it.
+pub fn note(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, tabular: bool = false) { u.label(text, size: 12.0, ink: nz.ui.kit.MUTED, tabular: tabular, fit: .Wrap) }
+
+/// A muted line with a small button at its right end that does something about it.
+pub fn act_on(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, label: str, move msg: nz.ui.Msg, tip: str = "") {
+    u.row("$key-row", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        u.label(text, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        u.button(key, label, msg.clone(), h: 28.0, side: .Some(10.0), size: 12.0, tip: tip.clone())
+    }
+}
+
+/// The same after a sign, for what went wrong or needs a look.
+pub fn act_on_sign(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, sign: nz.ui.kit.Icon, ink: nz.ui.kit.Ink, text: str, label: str, move msg: nz.ui.Msg, tip: str = "") {
+    u.row("$key-row", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        u.row("said", w: .Fill, gap: 6.0) { mut u =>
+            u.col("", w: .Px(14.0), pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(sign, size: 14.0, ink: ink) }
+            u.label(text, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Wrap)
+        }
+        if label != "" { u.button(key, label, msg.clone(), h: 28.0, side: .Some(10.0), size: 12.0, tip: tip.clone()) }
+    }
+}
+
+/// What work here still has to download, as `needs` says, with Download, or how far that is.
+pub fn models_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, set: nz.ui.vision_models.Set, what: str, needs: str, move get: nz.ui.Msg) {
+    if nz.ui.vision_models.download(e, set) is .Some(j) { working(mut u, "getting-models", "Downloading $what", j.progress.to_f64()); return }
+    act_on(mut u, "get-models", needs, "Download", move get)
+}
+
+/// How far work is, with Stop at its right end.
+pub fn stoppable(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, doing: str, progress: f64, left: Option<f64>, tip: str, move stop: nz.ui.Msg) {
+    u.row("$key-row", w: .Fill, gap: 12.0, align: .End) { mut u =>
+        u.col("far", w: .Fill, gap: 6.0) { mut u =>
+            let share = if progress > 0.0 { " · ${whole(progress * 100.0)}%" } else { "" }
+            let rest = if left is .Some(s) { " · ${nz.ui.enhance.about_time(s)} left" } else { "" }
+            u.label("$doing$share$rest", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Wrap)
+            u.progress("bar", doing, progress)
+        }
+        u.button(key, "Stop", stop.clone(), h: 28.0, side: .Some(10.0), size: 12.0, tip: tip.clone())
+    }
+}
+
+/// The first row of what is on or off as a whole: what it does, and its switch.
+pub fn switch_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, says: str, name: str, on: bool, move msg: nz.ui.Msg, off: Option<str> = .None) {
+    u.row("$key-row", w: .Fill, min_h: 20.0, gap: 8.0, align: .Center) { mut u =>
+        u.label(says, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+        u.toggle(key, name, on, msg.clone(), off)
+    }
+}
+
+/// The part of a failure that says what happened, without the names of the steps it went through.
+pub fn reason(message: str) -> str { let parts = nz.ui.plain.text(message).split(": "); "${parts[parts.len() - 1]}" }
+
+/// "On · measuring 42%", as a folded section says what is set and what keeps it from showing.
+pub fn told(said: str, more: str) -> str { if more == "" { said.clone() } else { "$said · $more" } }
+
+/// " 42%", nothing before it began.
+pub fn share(progress: f32) -> str { if progress > 0.0 { " ${whole(progress.to_f64() * 100.0)}%" } else { "" } }
+
+/// These clips of the project, in their order.
+pub fn clips_of(p: nz.model.Project, ids: Vec<str>) -> Vec<view nz.model.Clip> from { p } {
+    let out: Vec<view nz.model.Clip> = []
+    for id in ids { if p.clip(id) is .Some(c) { let own: view nz.model.Clip = c; out.push(own) } }
+    out
+}
+
+/// Stands for every selected clip in the messages of controls that several clips share, so that hundreds of ids are not copied
+/// into each of them; `chosen` puts the ids back when a message arrives.
+const SELECTED: str = "*"
+
+/// Whose controls these are, for their messages.
+pub fn ids_of(clips: Vec<view nz.model.Clip>) -> Vec<str> { if clips.len() > 1 { [SELECTED.clone()] } else { [c.id.clone() for c in clips] } }
+
+/// Names these clips in the keys of drags, the same for the clips themselves as for what stands for them.
+pub fn name_of(ids: Vec<str>) -> str { if ids.len() == 1 { ids[0].clone() } else { SELECTED.clone() } }
+
+/// The clips a message is about.
+pub fn chosen(e: nz.ui.Editor, move ids: Vec<str>) -> Vec<str> { if ids.len() == 1 && ids[0] == SELECTED { e.selection.clone() } else { ids } }
+
+/// The files of the clips `wanted` picks, by path.
+pub fn paths_of(p: nz.model.Project, clips: Vec<view nz.model.Clip>, wanted: (nz.model.Clip) -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in clips { if wanted(c) { if p.clip_asset(c) is .Some(a) { if !out.contains(a.path) { out.push(a.path.clone()) } } } }
+    out
+}
+
+/// How many jobs of a kind ended, for what is asked again after each.
+pub fn ended(e: nz.ui.Editor, kind: str) -> u64 { let n: u64 = 0; for j in e.jobs { if j.kind == kind && j.status != "running" { n += 1 } }; n }
+
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
-        .Choose { kind, page } => { e.screens.inspector.choose(kind, page); hand_masks(mut e) }
-        .More { kind } => { toggle(mut e.screens.inspector.more, kind); hand_masks(mut e) }
-        .Fold { part } => { toggle(mut e.screens.inspector.open, part); hand_masks(mut e) }
+        .Choose { kind, page } => {
+            e.screens.inspector.choose(kind, page)
+            hand_masks(mut e)
+            follow(mut e, false)
+            if page is .Animation { nz.ui.inspector.animation.show_chosen(mut e) }
+        }
+        .More { kind } => { toggle(mut e.screens.inspector.more, kind); hand_masks(mut e); follow(mut e, false) }
+        .Fold { part } => { toggle(mut e.screens.inspector.open, part); hand_masks(mut e); follow(mut e, false) }
         .Set { ids, to, key, at } => {
             if key != "" { e.drag_to(key, at) }
-            e.change_clips(ids, .Media(move to), key)
+            e.change_clips(chosen(e, ids), .Media(move to), key)
         }
     }
 }
@@ -115,7 +208,8 @@ fn toggle<T: Copy + Eq>(mut all: Vec<T>, one: T) { if all.contains(one) { all.re
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     if news is .Opened { e.screens.inspector.pointed = .None }
     if news is .Selected | .Opened { e.screens.inspector.shown += 1 }
-    if news is .Selected | .Opened | .Revised | .Job(_) { follow(mut e) }
+    if news is .Selected | .Opened | .Revised | .Job(_) { follow(mut e, news is .Selected | .Opened) }
+    if news is .Selected { nz.ui.inspector.animation.show_chosen(mut e) }
     if news is .Selected | .Opened { hand_masks(mut e) }
 }
 
@@ -134,9 +228,18 @@ fn hand_masks(mut e: nz.ui.Editor) {
     nz.ui.mask_ui.section(mut e, to)
 }
 
-/// Lets the sections ask for what they show of the clip and do not know yet.
-fn follow(mut e: nz.ui.Editor) {
-    let id = if e.screens.inspector.pointed is .Some(p) { p.clone() } else if e.selection.len() == 1 { e.selection[0].clone() } else { return }
+/// Lets the sections ask for what they show of the clips and do not know yet; `fresh` when other clips are shown.
+fn follow(mut e: nz.ui.Editor, fresh: bool) {
+    let several = e.screens.inspector.pointed is .None && e.selection.len() > 1
+    let ids: Vec<str> = if e.screens.inspector.pointed is .Some(p) { [p.clone()] } else { e.selection.clone() }
+    let looks = pictures_shown(e, ids, several)
+    nz.ui.inspector.stabilize.follow(mut e, if looks.videos { ids.clone() } else { [] })
+    nz.ui.inspector.enhance.follow(mut e, if looks.pictures { ids.clone() } else { [] })
+    nz.ui.inspector.background.follow(mut e, if looks.pictures { ids.clone() } else { [] })
+    nz.ui.inspector.eyes.follow(mut e, if looks.videos { ids.clone() } else { [] })
+    nz.ui.inspector.object.follow(mut e, if looks.pictures && !several { .Some(ids[0].clone()) } else { .None })
+    if ids.len() != 1 { return }
+    let id = ids[0].clone()
     let found: Option<nz.model.Clip> = if e.project() is .Some(p) { if p.clip(id) is .Some(c) { .Some(c.to_owned()) } else { .None } } else { .None }
     let .Some(c) = found else { return }
     let read = if e.project() is .Some(p) { p.clip_asset(c) is .Some(a) && a.speech is .Some(_) } else { false }
@@ -144,7 +247,33 @@ fn follow(mut e: nz.ui.Editor) {
     nz.ui.inspector.beats.follow(mut e, c)
     nz.ui.inspector.color.follow(mut e, c)
     nz.ui.inspector.audio.follow(mut e, c)
+    nz.ui.inspector.text.follow(mut e, id, fresh)
+    nz.ui.inspector.graphic.follow(mut e, id)
 }
+
+/// Whether the sections that work on the picture stand in the inspector now, and those for videos alone.
+struct Pictures { pictures: bool = false, videos: bool = false }
+
+fn pictures_shown(e: nz.ui.Editor, ids: Vec<str>, several: bool) -> Pictures {
+    let out = Pictures {}
+    if e.page is .Home || e.cut is .Some(_) { return out }
+    let .Some(p) = e.project() else { return out }
+    let all = nz.ui.project.found(p, ids)
+    if all.is_empty() { return out }
+    let videos = true
+    for f in all {
+        let kind = nz.ui.project.clip_facts(p, f).kind
+        if !(kind is .Video | .Image) || !(f.clip.content is .Media(_)) { return out }
+        if !(kind is .Video) { videos = false }
+        if !several && ((e.screens.inspector.page_of(kind) ?? Page.Video) != .Video || !e.screens.inspector.more.contains(kind)) { return out }
+    }
+    out.pictures = true
+    out.videos = videos
+    out
+}
+
+/// Opens a section, as a control that leads to it does.
+pub fn open(mut e: nz.ui.Editor, part: Part) { if !is_open(e, part) { update(mut e, .Fold { part }) } }
 
 pub fn shows(e: nz.ui.Editor) -> bool { !e.screens.inspector.away && !(e.deliverable is .Cover) }
 
@@ -157,7 +286,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 fn inside(e: nz.ui.Editor, s: nz.session.Snapshot, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let pointed = e.screens.inspector.pointed.clone()
     if pointed is .None { if e.cut is .Some(id) { nz.ui.inspector.cut.section(e, s.project, id, mut u); return } }
-    if pointed is .None && e.selection.len() > 1 { return }
+    if pointed is .None && e.selection.len() > 1 { nz.ui.inspector.multi.draw_all(e, s.project, e.selection, mut u); return }
     let id = if pointed is .Some(p) { p.clone() } else if e.selection.len() == 1 { e.selection[0].clone() } else { "" }
     if nz.ui.project.find(s.project, id) is .Some(f) { clip(e, s.project, f, mut u); return }
     nz.ui.inspector.header.draw_header(mut u, nz.ui.inspector.project.facts(s)) { mut _u => }
@@ -278,6 +407,7 @@ fn clip(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, mut u: nz.
             }
         }
     }
+    if kind is .Graphic { u.locked("person", lock, nz.ui.kit.Lay { w: .Fill }) { mut u => nz.ui.inspector.graphic.needs(e, c, mut u) } }
     u.col("under", w: .Fill, h: .Fill, dim: if lock is .Some(_) { 0.4 } else { 1.0 }) { mut u =>
         if tabs.len() > 1 {
             u.row("tabs-row", w: .Fill, pad: nz.ui.kit.Edges { top: 10.0, left: 10.0, right: 10.0 }) { mut u =>
@@ -290,11 +420,16 @@ fn clip(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, mut u: nz.
         }
         let folds = page is .Video && c.content is .Media(_)
         let more = e.screens.inspector.more.contains(kind)
+        let styled = page is .Text && c.content is .Text(_)
         u.scroll("${page_id(page)}-${e.screens.inspector.shown}", BODY, true) { mut u =>
             u.locked("parts", lock, nz.ui.kit.Lay { w: .Fill, gap: 10.0 }) { mut u => body(e, p, f, kind, page, mut u) }
             if folds && more {
-                more_row(mut u, kind, true, [])
-                u.locked("more-parts", lock, nz.ui.kit.Lay { w: .Fill, gap: 10.0 }) { mut u => more_parts(e, p, c, mut u) }
+                more_row(mut u, "More", me(.More { kind }), true, [])
+                u.locked("more-parts", lock, nz.ui.kit.Lay { w: .Fill, gap: 10.0 }) { mut u => more_parts(e, p, c, kind is .Video, mut u) }
+            }
+            if styled && e.screens.inspector_text.more {
+                more_row(mut u, "More style", nz.ui.inspector.text.me(.Fold { part: .More }), true, [])
+                u.locked("more-style-parts", lock, nz.ui.kit.Lay { w: .Fill }) { mut u => u.section("more-style", "") { mut u => nz.ui.inspector.text.more_of(e, p, c, mut u) } }
             }
         }
         if folds && !more {
@@ -302,23 +437,26 @@ fn clip(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, mut u: nz.
                 let rest: Vec<str> = if kind is .Video { ["stabilize", "enhance", "eye contact"] } else { ["enhance"] }
                 let all: Vec<str> = ["Crop", "mask", "background", "motion", "animation", "cut out", "green screen"]
                 all.append_move(move rest)
-                more_row(mut u, kind, false, all)
+                more_row(mut u, "More", me(.More { kind }), false, all)
             }
+        }
+        if styled && !e.screens.inspector_text.more {
+            u.col("more-style-foot", w: .Fill, pad: nz.ui.kit.Edges { left: 10.0, right: 10.0, bottom: 10.0 }) { mut u => more_row(mut u, "More style", nz.ui.inspector.text.me(.Fold { part: .More }), false, nz.ui.inspector.text.more_says()) }
         }
     }
 }
 
 /// What a tab seldom needs waits under this row at its foot.
-fn more_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.ui.project.Kind, open: bool, inside: Vec<str>) {
+fn more_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, move msg: nz.ui.Msg, open: bool, inside: Vec<str>) {
     u.col("more-row", w: .Fill, gap: 1.0) { mut u =>
         u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
         let room = u.room()
-        u.press("more", "More", nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), radius: 6.0 }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" } }, me(.More { kind })) { mut u =>
+        u.press("more", title, nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), radius: 6.0 }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" } }, msg.clone()) { mut u =>
             u.stack("face", w: .Fill, h: .Px(32.0)) { mut u =>
                 if u.pointed() { u.shape("plate", w: .Fill, h: .Fill, radius: 6.0, fill: nz.ui.kit.white(0.04)) }
                 u.row("words", w: .Fill, h: .Px(32.0), gap: 8.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0)) { mut u =>
-                    u.label("More", weight: .Semibold)
-                    if !open { u.summary(inside, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }, room - 84.0) }
+                    u.label(title, weight: .Semibold)
+                    if !open { u.summary(inside, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }, room - 46.0 - u.width_of(title, weight: .Semibold)) }
                     u.space()
                     u.icon(if open { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }, size: 14.0, ink: nz.ui.kit.MUTED)
                 }
@@ -332,7 +470,11 @@ fn body(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, kind: nz.u
     let c: view nz.model.Clip = f.clip
     match page {
         .Video | .Transform => nz.ui.inspector.transform.section(e, p, c, nz.ui.inspector.transform.Look { caption: kind is .Caption, folds: page is .Video, follow: kind is .Video, crops: page is .Video }, mut u)
-        .Color => nz.ui.inspector.color.sections(e, c, mut u)
+        .Color => { nz.ui.inspector.color.sections(e, c, mut u); nz.ui.inspector.effects.section(e, c, mut u) }
+        .Text => nz.ui.inspector.text.sections(e, p, c, mut u)
+        .Animation => nz.ui.inspector.animation.section(e, c, false, mut u)
+        .Shape => nz.ui.inspector.shape_style.section(e, p, c, mut u)
+        .Graphic => nz.ui.inspector.graphic.section(e, c, mut u)
         .Speed => if c.content is .Media(m) { nz.ui.inspector.speed.section(e, p, c, m, mut u) }
         .Audio => if c.content is .Media(m) {
             if p.clip_asset(c) is .Some(a) { if a.speech is .Some(said) { nz.ui.inspector.speech.section(e, c.id, said, mut u) } }
@@ -342,13 +484,20 @@ fn body(e: nz.ui.Editor, p: nz.model.Project, f: nz.ui.project.Found, kind: nz.u
             nz.ui.inspector.sound_effects.sections(e, p, mut u, [c], c.id)
             if kind is .Audio { nz.ui.inspector.speed.section(e, p, c, m, mut u) }
         }
-        _ => ()
     }
 }
 
 /// What More opens, for a video or a picture.
-fn more_parts(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+fn more_parts(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, video: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if video { nz.ui.inspector.stabilize.section(e, p, [c], true, mut u) }
+    nz.ui.inspector.enhance.section(e, p, [c], true, mut u)
+    nz.ui.inspector.shape.section(e, c, mut u)
     if p.clip_asset(c) is .Some(a) { nz.ui.inspector.mask.section(e, c, a, mut u) }
+    nz.ui.inspector.background.section(e, p, [c], true, mut u)
+    nz.ui.inspector.object.section(e, p, c, mut u)
+    nz.ui.inspector.key.section(e, p, [c], true, mut u)
+    if video { nz.ui.inspector.eyes.section(e, p, [c], true, mut u) }
     nz.ui.inspector.motion.section(e, p, c, mut u)
+    nz.ui.inspector.animation.section(e, c, true, mut u)
 }
 

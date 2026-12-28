@@ -1,0 +1,114 @@
+/// Cuts an object out of a video or image clip, or takes it out of the picture: marked with a brush in the preview, it is
+/// followed through the clip in the background, which shows as recorded until then. The section says how far that is and where
+/// the outline needs a look.
+namespace nz.ui.inspector.object
+
+pub struct State {}
+
+pub enum Msg {
+    /// Opens the section above, where what shows behind the object is chosen.
+    ShowBackground
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorObject(m)) }
+
+/// Parts worth a look shown at once; the others follow once these are corrected.
+const SHOWN: u64 = 3
+
+fn span(at: (i64, i64)) -> str { if at.1 - at.0 < 1_000_000 { nz.ui.time.format_time(at.0) } else { "${nz.ui.time.format_time(at.0)} – ${nz.ui.time.format_time(at.1)}" } }
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(asset) = p.clip_asset(c) else { return }
+    let cut = nz.ui.cutout.of(c)
+    let s: view nz.ui.object.State = e.screens.object
+    let has = cut is .Some(_)
+    let unavailable: Option<str> = .None
+    if s.model is .Some(m) { if m.unavailable is .Some(why) { let text: str = why.clone(); unavailable = .Some(nz.ui.plain.text(text)) } }
+    let here = s.model is .Some(m) && m.downloaded
+    let needs = s.model is .Some(_) && !here && unavailable is .None
+    let work = if has { e.work("object", [asset.path.clone()]) } else { Option<nz.ui.Work>.None }
+    let (waits, stopped) = (false, false)
+    let (unsure, gone): (Vec<(i64, i64)>, Vec<(i64, i64)>) = ([], [])
+    if has { if s.following.found is .Some(f) {
+        if !needs && unavailable is .None && work is .None && f.waiting.contains(asset.path) { waits = true; stopped = f.stopped.contains(asset.path) }
+        if f.clips.get_view(c.id) is .Some(own) { unsure = own.unsure.clone(); gone = own.gone.clone() }
+    } }
+    let said = if cut is .Some(m) { if m.remove { "Background kept" } else { "Object kept" } } else { "Off" }
+    let more = match work {
+        .Some(.Running { progress }) => "following it${nz.ui.inspector.share(progress)}"
+        .Some(.Failed { .. }) => "not followed"
+        .None => if has && unavailable is .Some(_) { "can't run here" } else if has && needs { "needs its model" } else if stopped { "stopped" } else if waits { "waiting" } else if unsure.len() > 0 { "${unsure.len()} to check" } else { "" }
+    }
+    u.fold_section("object", "Cut out object", nz.ui.inspector.fold(e, .Object, nz.ui.inspector.told(said, more), has), "", { mut _u => }) { mut u =>
+        let id = c.id.clone()
+        if cut is .Some(m) {
+            u.segments("object-keeps", "Cut out object", if m.remove { "remove" } else { "keep" }, [
+                nz.ui.kit.Opt { id: "keep", label: "Keep object", tip: "Show only the object" },
+                nz.ui.kit.Opt { id: "remove", label: "Keep background", tip: "Show everything but the object, with a hole where it was" },
+            ]) { to => nz.ui.object.me(.Remove { clip_id: id.clone(), remove: to == "remove" }) }
+        }
+        if unavailable is .Some(why) { nz.ui.inspector.status(mut u, "object-unavailable", why) }
+        if needs { if s.model is .Some(m) { model_row(e, mut u, m.size_mb, if has { .None } else { .Some(id.clone()) }) } }
+        let job = "object:${asset.path}"
+        if work is .Some(.Running { progress }) { nz.ui.inspector.stoppable(mut u, "stop-following", "Following the object", progress.to_f64(), nz.ui.enhance.seconds_left(e, [job.clone()]), "Stop following the object; what is done is kept", .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: job.clone() }) })) }
+        if waits {
+            if stopped { nz.ui.inspector.act_on(mut u, "follow-on", "Stopped. The rest of the clip shows as recorded", "Continue", nz.ui.object.me(.Again { clip_id: id.clone() })) }
+            else { nz.ui.inspector.note(mut u, "Waiting to follow the object") }
+        }
+        if work is .Some(.Failed { message }) { nz.ui.inspector.act_on_sign(mut u, "follow-again", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.DANGER, "The object could not be followed: ${nz.ui.inspector.reason(message)}", "Try again", nz.ui.object.me(.Again { clip_id: id.clone() })) }
+        parts(id, unsure, gone, mut u)
+        if cut is .Some(m) { if is_bare(p, c) { nz.ui.inspector.act_on(mut u, "object-background", if m.remove { "Nothing shows in the hole" } else { "Nothing is behind the object" }, "Choose background", me(.ShowBackground), "Blur, a color or an image behind it; or put the clip on a track above another") } }
+        if here && unavailable is .None { brush(e, id, has, mut u) }
+    }
+}
+
+fn model_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, size_mb: u64, opens: Option<str>) {
+    if nz.ui.object.downloading(e) is .Some(far) { nz.ui.inspector.working(mut u, "getting-object", "Downloading the object model", far.to_f64()); return }
+    nz.ui.inspector.act_on(mut u, "get-object-model", "Cutting out an object needs its model ($size_mb MB)", "Download", nz.ui.object.me(.Download { clip_id: opens.clone() }))
+}
+
+/// What it is not sure of first: an object behind something is not seen there for good reason.
+fn parts(id: str, unsure: Vec<(i64, i64)>, gone: Vec<(i64, i64)>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let all: Vec<(bool, (i64, i64))> = [(true, at) for at in unsure]
+    for at in gone { all.push((false, at)) }
+    for i in 0..std.num.min<u64>(all.len(), SHOWN) {
+        let (seen, at) = all[i]
+        nz.ui.inspector.act_on_sign(mut u, "check-$i", if seen { nz.ui.icons.ALERT_TRIANGLE } else { nz.ui.icons.EYE_OFF }, if seen { nz.ui.kit.WARN } else { nz.ui.kit.MUTED }, "${if seen { "Not sure" } else { "Not seen" }} at ${span(at)}", "Check", nz.ui.object.me(.Start { clip_id: id.clone(), at_us: .Some(at.0) }), "Go there and mark the object")
+    }
+    if all.len() > SHOWN { nz.ui.inspector.note(mut u, "and ${all.len() - SHOWN} more") }
+}
+
+/// Whether the clip lies on the main track with nothing chosen for its background.
+fn is_bare(p: nz.model.Project, c: nz.model.Clip) -> bool {
+    let .Media(m) = c.content else { return false }
+    if !(m.background is .None) || nz.ui.screen_key.is_keyed(c) { return false }
+    for main in nz.ui.project.main_clips(p) { if main.id == c.id { return true } }
+    false
+}
+
+fn brush(e: nz.ui.Editor, id: str, has: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let marking = e.screens.object.marking is .Some(m) && m.clip_id == id
+    let ready = e.screens.object.marking is .Some(m) && !m.busy && nz.ui.object.why_not_done(e) is .None
+    u.row("object-brush", w: .Fill, gap: 8.0) { mut u =>
+        if marking {
+            let off: Option<str> = if ready { .None } else { .Some("Paint over the object in the preview first") }
+            u.button("mark-object", "Done", nz.ui.object.me(.Finish), w: .Fill, off: off)
+        } else {
+            u.button("mark-object", if has { "Correct in this frame" } else { "Mark the object" }, nz.ui.object.me(.Start { clip_id: id.clone(), at_us: .None }), w: .Fill, icon: .Some(nz.ui.icons.BRUSH), icon_size: 14.0)
+            if has { u.button("clear-object", "Clear", nz.ui.object.me(.Clear { clip_id: id.clone() }), tip: "Show the clip as recorded") }
+        }
+    }
+}
+
+/// Follows the object of the clip shown, None while no such section is.
+pub fn follow(mut e: nz.ui.Editor, id: Option<str>) {
+    if id is .Some(_) && e.screens.object.model is .None { nz.ui.object.want_model(mut e) }
+    let cut = false
+    if id is .Some(own) { if e.project() is .Some(p) { if p.clip(own) is .Some(c) { cut = nz.ui.cutout.of(c) is .Some(_) } } }
+    nz.ui.object.watch(mut e, if cut { id.clone() } else { .None })
+}
+
+pub fn update(mut e: nz.ui.Editor, move _m: Msg) {
+    nz.ui.inspector.open(mut e, .Background)
+    e.cmds.focus("none")
+}

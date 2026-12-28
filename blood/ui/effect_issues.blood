@@ -1,0 +1,83 @@
+/// The effects and transitions of the open project that this computer draws without, or in another version than the project was
+/// made with.
+namespace nz.ui.effect_issues
+
+pub struct State {
+    pub issues: Vec<nz.engine.plugin_effects.EffectIssue> = []
+    /// The plugin the gallery adds now and how far that is, from 0 to 1. The gallery's screen keeps it.
+    pub adding: Option<(str, f64)> = .None
+    of: str = ""
+    asked: u64 = 0
+}
+
+pub enum Msg {
+    Found { asked: u64 }
+    /// Asks the gallery for the look of this issue, or stops it.
+    Get { issue: Box<nz.engine.plugin_effects.EffectIssue> }
+    Stop
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.EffectIssues(m)) }
+
+/// Why the effect `look` of a plugin is not drawn on this clip as the project was made.
+pub fn on_clip(e: nz.ui.Editor, clip_id: str, on: nz.model.Effect) -> Option<view nz.engine.plugin_effects.EffectIssue> from { e } {
+    let all: view Vec<nz.engine.plugin_effects.EffectIssue> = e.screens.effect_issues.issues
+    for i in 0..all.len() { if all[i].plugin == on.plugin && all[i].effect == on.effect && !all[i].transition && all[i].clip_ids.contains(clip_id) { return .Some(e.screens.effect_issues.issues[i]) } }
+    .None
+}
+
+/// What the buttons of an issue's row do.
+pub fn ways(e: nz.ui.Editor, i: nz.engine.plugin_effects.EffectIssue) -> nz.ui.inspector.issue.Ways {
+    let plugin = i.plugin.clone()
+    if e.screens.plugins.list is .Some(all) { for p in all { if p.id == i.plugin { if p.manifest is .Some(m) { plugin = m.name.clone() } } } }
+    nz.ui.inspector.issue.Ways {
+        fix: .Do(.AskAi { text: "Fix the effect “${i.name}” of the Nuzky plugin “$plugin” (${i.plugin}). Nuzky says: ${i.broken ?? ""}" })
+        get: me(.Get { issue: Box.new(i.clone()) })
+        stop: me(.Stop)
+        adding: e.screens.effect_issues.adding.clone()
+    }
+}
+
+/// Names every effect of the project, so what it draws without is asked again only when they change.
+fn effects_of(e: nz.ui.Editor) -> str {
+    let out = e.epoch() ?? ""
+    let .Some(p) = e.project() else { return out }
+    for t in p.tracks { for c in t.clips {
+        for x in c.effects { out.push(" ${c.id} ${x.plugin}/${x.effect} ${x.version}") }
+        if c.transition_in is .Some(own) { if own.look is .Some(x) { out.push(" ${c.id} ${x.plugin}/${x.effect} ${x.version}") } }
+    } }
+    out
+}
+
+fn load(mut e: nz.ui.Editor) {
+    e.screens.effect_issues.asked += 1
+    e.ask_for(.EffectIssues, me(.Found { asked: e.screens.effect_issues.asked }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Get { issue } => e.tell(.GetLooks { issues: [issue.take()] })
+        .Stop => e.tell(.StopLooks)
+        .Found { .. } => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Found { asked } && asked == e.screens.effect_issues.asked { if move answer is .EffectIssues(all) { e.screens.effect_issues.issues = all } }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { let asked = e.screens.effect_issues.asked; e.screens.effect_issues = State { asked, adding: e.screens.effect_issues.adding.clone() }; look(mut e) }
+        .Revised => look(mut e)
+        .Event(what) => if what is .PluginsChanged | .EffectsSkipped { .. } { load(mut e) }
+        _ => ()
+    }
+}
+
+fn look(mut e: nz.ui.Editor) {
+    let of = effects_of(e)
+    if of == e.screens.effect_issues.of { return }
+    e.screens.effect_issues.of = of
+    load(mut e)
+}

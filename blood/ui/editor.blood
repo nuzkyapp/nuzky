@@ -396,6 +396,9 @@ pub enum News {
     Imported { asset_ids: Vec<str> }
     /// Video from YouTube was asked for.
     OpenYoutube
+    /// Looks the project uses and this computer lacks are wanted from the gallery, or no longer.
+    GetLooks { issues: Vec<nz.engine.plugin_effects.EffectIssue> }
+    StopLooks
     /// Something asks for the AI panel, which opens: with a request for the person to send or change, or to translate the
     /// captions at once.
     AskAi { text: str }

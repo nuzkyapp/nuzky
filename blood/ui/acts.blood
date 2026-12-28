@@ -80,6 +80,8 @@ pub enum Act {
     ShowInFolder { path: str }
     /// The face, person and other models of a set: "background", "person", "eyes", "face".
     DownloadModels { set: str }
+    /// Takes the clips of these files off what is being made for them ("enhance", "stabilize"), then stops making it.
+    StopPreparing { kind: str, paths: Vec<str> }
     /// Opens Get set up on a step.
     GetSetUp { step: str }
     OpenHistory { of: History }
@@ -208,6 +210,7 @@ fn Editor.act(mut e: Editor, move a: Act) {
         .KeepKeys { keys } => e.set_keys(keys.take())
         .ShowInFolder { path } => e.ask_app(.ShowInFolder { path }, .Inner(.Shown))
         .DownloadModels { set } => e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some(set) }, .Inner(.Quiet))
+        .StopPreparing { kind, paths } => e.stop_preparing(kind, paths)
         .GetSetUp { step } => e.setup = .Some(step)
         .OpenHistory { of } => e.history = .Some(of)
         .Deliver { what } => if e.deliverable_blocker(what) is .None { e.deliverable = what }

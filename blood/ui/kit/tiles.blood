@@ -197,6 +197,14 @@ pub fn Ui.press_opens<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name:
     open
 }
 
+/// Names the container being drawn for `Cmds.show`, which scrolls the whole of it into view.
+pub fn Ui.shown_as<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) {
+    if u.v.is_probe { return }
+    let id = u.place().id
+    u.frame.keys.push((key.clone(), id))
+    u.held_by(id)
+}
+
 /// Names the container being drawn for `Cmds.enter`.
 pub fn Ui.called<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) { if !u.v.is_probe { u.frame.placed.push(u.place().id); u.frame.named.push((name.clone(), u.place().id)) } }
 

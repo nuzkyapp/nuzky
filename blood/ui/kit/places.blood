@@ -14,6 +14,37 @@ pub fn Ui.scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, 
     u.shut(move outer)
 }
 
+/// Rows `h` tall that stay in view at the top of the scroller while `under` scrolls beneath them: `sticky top-0`. What the
+/// keyboard goes to under them stops below them.
+@inline
+pub fn Ui.pinned<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, h: f32, over: |mut Ui<M>| -> (), under: |mut Ui<M>| -> ()) {
+    let g = u.open(.Stack, key, Lay { w: .Fill })
+    let down = u.pinned_at(h)
+    if u.goes_in() {
+        let from = u.frame.held.len()
+        u.col("under", w: .Fill, pad: Edges { top: h }) { mut u => under(mut u) }
+        u.pin(h, from)
+        u.col("over-at", w: .Fill, pad: Edges { top: down }) { mut u =>
+            u.stack("over", w: .Fill, h: .Px(h)) { mut u =>
+                let wide = u.room()
+                if down > 0.0 && wide > 0.0 { u.mark(-3.0, 0.0, wide + 6.0, h, 0.0, Ink { a: 1.0, ..u.place().ground }, u.place().ground) }
+                u.col("rows", w: .Fill) { mut u => over(mut u) }
+            }
+        }
+    }
+    u.shut(move g)
+}
+
+fn Ui.pinned_at<M: std.Storable + std.Clone>(mut u: Ui<M>, h: f32) -> f32 {
+    let (Option.Some(own), Option.Some(pane)) = (u.rect_of(u.place().id), u.rect_of(u.place().scroller)) else { return 0.0 }
+    std.num.max<f32>(0.0, std.num.min<f32>(pane.y - own.y, own.h - h))
+}
+
+fn Ui.pin<M: std.Storable + std.Clone>(mut u: Ui<M>, h: f32, from: u64) {
+    let by = u.place().scroller
+    if !by.is_none() && !u.v.is_probe { u.frame.pins.push(Pin { by, h, from, to: u.frame.held.len() }) }
+}
+
 fn Ui.open_scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, lay: Lay) -> ui.Group {
     let outside = u.place()
     let id = u.child_id("in")

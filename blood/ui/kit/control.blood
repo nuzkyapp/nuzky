@@ -461,22 +461,31 @@ fn Ui.icon_button_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name
     u.undim(off)
 }
 
-pub struct ChipSpec { pub tint: Option<Ink> = .None, pub off: Option<str> = .None, pub tip: str = "" }
+pub struct ChipSpec {
+    pub tint: Option<Ink> = .None
+    /// The colour of its words while it is on.
+    pub ink: Option<Ink> = .None
+    /// The most it takes before its words are cut.
+    pub max_w: f32 = 0.0
+    pub off: Option<str> = .None
+    pub tip: str = ""
+}
 
 /// A 26 px capsule that toggles, as the kinds of sound effects: `Chip`.
 pub fn Ui.chip<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, move msg: M, spec: ChipSpec = ChipSpec {}) {
     let how = u.under_lock(Hit<M> { off: spec.off.clone(), on: .Some(on), tip: spec.tip.clone() })
     let off = how.off is .Some(_)
     let s = u.stand(key, off)
-    let look = Type { size: 12.0, weight: .Medium, ink: if on || s.over { FG } else { MUTED } }
+    let look = Type { size: 12.0, weight: .Medium, ink: if on { spec.ink ?? FG } else if s.over { FG } else { MUTED } }
     let tint = spec.tint ?? ACCENT
-    let w = half(u.width_of(label, look) + 20.0)
+    let whole = half(u.width_of(label, look) + 20.0)
+    let w = if spec.max_w > 0.0 { std.num.min<f32>(whole, spec.max_w) } else { whole }
     how.size = .Some((w, 26.0))
     let lay = Lay { w: .Px(w), h: .Px(26.0), radius: ROUND, align: .Center, justify: .Center, fill: if on { tint.fade(0.18) } else { white(0.06) }, line: if on { tint.fade(0.5) } else { CLEAR } }
     if on && s.over { lay.fill = lay.fill.over(u.place().ground).brightness(1.25) }
     u.dimmed(off)
     let (g, row) = u.open_control(key, label, lay, s, move how, .Say { msg: move msg })
-    u.words(label, look)
+    u.words(label, Type { max_w: if w < whole { w - 20.0 } else { 0.0 }, ..look })
     u.shut_control(move g, move row)
     u.undim(off)
 }

@@ -524,10 +524,20 @@ priv fn show<M: std.Storable + std.Clone>(mut scene: ui.Scene<Act<M>>, frame: Fr
     for _ in 0..8u64 {
         let .Some(s) = up else { return }
         let v = scene.rect_of(s) ?? r
-        let dy = if y < v.y { y - v.y } else if y + r.h > v.y + v.h { y + r.h - v.y - v.h } else { 0.0 }
+        let top = v.y + pinned_over(frame, id, s)
+        let dy = if y < top { y - top } else if y + r.h > v.y + v.h { y + r.h - v.y - v.h } else { 0.0 }
         if dy != 0.0 { let _ = scroll(mut scene, frame, s, dy, now); y -= dy }
         up = holder(frame, s)
     }
+}
+
+/// How much of the top of the scroller `by` pinned rows cover for `id`, which scrolls under them.
+priv fn pinned_over<M>(frame: Frame<M>, id: ui.Id, by: ui.Id) -> f32 {
+    for p in frame.pins {
+        if p.by != by { continue }
+        for i in p.from..p.to { if frame.held[i].0 == id { return p.h } }
+    }
+    0.0
 }
 
 priv fn holder<M>(frame: Frame<M>, id: ui.Id) -> Option<ui.Id> {

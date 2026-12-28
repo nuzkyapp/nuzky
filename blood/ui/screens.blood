@@ -19,21 +19,36 @@ pub struct Screens {
     pub cut_settings: nz.ui.cut_settings.State = nz.ui.cut_settings.State {}
     pub cutting: nz.ui.cutting.State = nz.ui.cutting.State {}
     pub drop: nz.ui.drop.State = nz.ui.drop.State {}
+    pub effect_issues: nz.ui.effect_issues.State = nz.ui.effect_issues.State {}
+    pub enhance: nz.ui.enhance.State = nz.ui.enhance.State {}
     pub faces: nz.ui.faces.State = nz.ui.faces.State {}
     pub follow: nz.ui.follow.State = nz.ui.follow.State {}
     pub inspector: nz.ui.inspector.State = nz.ui.inspector.State {}
+    pub inspector_animation: nz.ui.inspector.animation.State = nz.ui.inspector.animation.State {}
     pub inspector_audio: nz.ui.inspector.audio.State = nz.ui.inspector.audio.State {}
+    pub inspector_background: nz.ui.inspector.background.State = nz.ui.inspector.background.State {}
     pub inspector_beats: nz.ui.inspector.beats.State = nz.ui.inspector.beats.State {}
     pub inspector_color: nz.ui.inspector.color.State = nz.ui.inspector.color.State {}
     pub inspector_curve: nz.ui.inspector.curve.State = nz.ui.inspector.curve.State {}
+    pub inspector_effects: nz.ui.inspector.effects.State = nz.ui.inspector.effects.State {}
+    pub inspector_enhance: nz.ui.inspector.enhance.State = nz.ui.inspector.enhance.State {}
+    pub inspector_eyes: nz.ui.inspector.eyes.State = nz.ui.inspector.eyes.State {}
+    pub inspector_graphic: nz.ui.inspector.graphic.State = nz.ui.inspector.graphic.State {}
     pub inspector_issue: nz.ui.inspector.issue.State = nz.ui.inspector.issue.State {}
+    pub inspector_key: nz.ui.inspector.key.State = nz.ui.inspector.key.State {}
     pub inspector_mask: nz.ui.inspector.mask.State = nz.ui.inspector.mask.State {}
     pub inspector_motion: nz.ui.inspector.motion.State = nz.ui.inspector.motion.State {}
+    pub inspector_multi: nz.ui.inspector.multi.State = nz.ui.inspector.multi.State {}
+    pub inspector_object: nz.ui.inspector.object.State = nz.ui.inspector.object.State {}
     pub inspector_peek: nz.ui.inspector.peek.State = nz.ui.inspector.peek.State {}
     pub inspector_project: nz.ui.inspector.project.State = nz.ui.inspector.project.State {}
+    pub inspector_shape: nz.ui.inspector.shape.State = nz.ui.inspector.shape.State {}
+    pub inspector_shape_style: nz.ui.inspector.shape_style.State = nz.ui.inspector.shape_style.State {}
     pub inspector_sound_effects: nz.ui.inspector.sound_effects.State = nz.ui.inspector.sound_effects.State {}
     pub inspector_speech: nz.ui.inspector.speech.State = nz.ui.inspector.speech.State {}
     pub inspector_speed: nz.ui.inspector.speed.State = nz.ui.inspector.speed.State {}
+    pub inspector_stabilize: nz.ui.inspector.stabilize.State = nz.ui.inspector.stabilize.State {}
+    pub inspector_text: nz.ui.inspector.text.State = nz.ui.inspector.text.State {}
     pub inspector_transform: nz.ui.inspector.transform.State = nz.ui.inspector.transform.State {}
     pub luts: nz.ui.luts.State = nz.ui.luts.State {}
     pub mask_ui: nz.ui.mask_ui.State = nz.ui.mask_ui.State {}
@@ -63,6 +78,7 @@ pub struct Screens {
     pub read_aloud: nz.ui.read_aloud.State = nz.ui.read_aloud.State {}
     pub recovery: nz.ui.recovery.State = nz.ui.recovery.State {}
     pub reframe: nz.ui.reframe.State = nz.ui.reframe.State {}
+    pub saved_layouts: nz.ui.saved_layouts.State = nz.ui.saved_layouts.State {}
     pub screen: nz.ui.screen.State = nz.ui.screen.State {}
     pub sound_effects: nz.ui.sound_effects.State = nz.ui.sound_effects.State {}
     pub sound_preview: nz.ui.sound_preview.State = nz.ui.sound_preview.State {}
@@ -97,21 +113,36 @@ pub enum Msg {
     CropUi(nz.ui.crop_ui.Msg)
     Cutting(nz.ui.cutting.Msg)
     Drop(nz.ui.drop.Msg)
+    EffectIssues(nz.ui.effect_issues.Msg)
+    Enhance(nz.ui.enhance.Msg)
     Faces(nz.ui.faces.Msg)
     Follow(nz.ui.follow.Msg)
     Inspector(nz.ui.inspector.Msg)
+    InspectorAnimation(nz.ui.inspector.animation.Msg)
     InspectorAudio(nz.ui.inspector.audio.Msg)
+    InspectorBackground(nz.ui.inspector.background.Msg)
     InspectorBeats(nz.ui.inspector.beats.Msg)
     InspectorColor(nz.ui.inspector.color.Msg)
     InspectorCurve(nz.ui.inspector.curve.Msg)
+    InspectorEffects(nz.ui.inspector.effects.Msg)
+    InspectorEnhance(nz.ui.inspector.enhance.Msg)
+    InspectorEyes(nz.ui.inspector.eyes.Msg)
+    InspectorGraphic(nz.ui.inspector.graphic.Msg)
     InspectorIssue(nz.ui.inspector.issue.Msg)
+    InspectorKey(nz.ui.inspector.key.Msg)
     InspectorMask(nz.ui.inspector.mask.Msg)
     InspectorMotion(nz.ui.inspector.motion.Msg)
+    InspectorMulti(nz.ui.inspector.multi.Msg)
+    InspectorObject(nz.ui.inspector.object.Msg)
     InspectorPeek(nz.ui.inspector.peek.Msg)
     InspectorProject(nz.ui.inspector.project.Msg)
+    InspectorShape(nz.ui.inspector.shape.Msg)
+    InspectorShapeStyle(nz.ui.inspector.shape_style.Msg)
     InspectorSoundEffects(nz.ui.inspector.sound_effects.Msg)
     InspectorSpeech(nz.ui.inspector.speech.Msg)
     InspectorSpeed(nz.ui.inspector.speed.Msg)
+    InspectorStabilize(nz.ui.inspector.stabilize.Msg)
+    InspectorText(nz.ui.inspector.text.Msg)
     InspectorTransform(nz.ui.inspector.transform.Msg)
     Luts(nz.ui.luts.Msg)
     MaskUi(nz.ui.mask_ui.Msg)
@@ -140,6 +171,7 @@ pub enum Msg {
     ReadAloud(nz.ui.read_aloud.Msg)
     Recovery(nz.ui.recovery.Msg)
     Reframe(nz.ui.reframe.Msg)
+    SavedLayouts(nz.ui.saved_layouts.Msg)
     Screen(nz.ui.screen.Msg)
     SoundEffects(nz.ui.sound_effects.Msg)
     SoundPreview(nz.ui.sound_preview.Msg)
@@ -173,21 +205,35 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .CropUi(own) => nz.ui.crop_ui.update(mut e, move own)
         .Cutting(own) => nz.ui.cutting.update(mut e, move own)
         .Drop(own) => nz.ui.drop.update(mut e, move own)
+        .EffectIssues(own) => nz.ui.effect_issues.update(mut e, move own)
+        .Enhance(own) => nz.ui.enhance.update(mut e, move own)
         .Faces(own) => nz.ui.faces.update(mut e, move own)
         .Follow(own) => nz.ui.follow.update(mut e, move own)
         .Inspector(own) => nz.ui.inspector.update(mut e, move own)
+        .InspectorAnimation(own) => nz.ui.inspector.animation.update(mut e, move own)
         .InspectorAudio(own) => nz.ui.inspector.audio.update(mut e, move own)
+        .InspectorBackground(own) => nz.ui.inspector.background.update(mut e, move own)
         .InspectorBeats(own) => nz.ui.inspector.beats.update(mut e, move own)
         .InspectorColor(own) => nz.ui.inspector.color.update(mut e, move own)
         .InspectorCurve(own) => nz.ui.inspector.curve.update(mut e, move own)
+        .InspectorEffects(own) => nz.ui.inspector.effects.update(mut e, move own)
+        .InspectorEnhance(own) => nz.ui.inspector.enhance.update(mut e, move own)
+        .InspectorGraphic(own) => nz.ui.inspector.graphic.update(mut e, move own)
         .InspectorIssue(own) => nz.ui.inspector.issue.update(mut e, move own)
+        .InspectorKey(own) => nz.ui.inspector.key.update(mut e, move own)
         .InspectorMask(own) => nz.ui.inspector.mask.update(mut e, move own)
         .InspectorMotion(own) => nz.ui.inspector.motion.update(mut e, move own)
+        .InspectorMulti(own) => nz.ui.inspector.multi.update(mut e, move own)
+        .InspectorObject(own) => nz.ui.inspector.object.update(mut e, move own)
         .InspectorPeek(own) => nz.ui.inspector.peek.update(mut e, move own)
         .InspectorProject(own) => nz.ui.inspector.project.update(mut e, move own)
+        .InspectorShape(own) => nz.ui.inspector.shape.update(mut e, move own)
+        .InspectorShapeStyle(own) => nz.ui.inspector.shape_style.update(mut e, move own)
         .InspectorSoundEffects(own) => nz.ui.inspector.sound_effects.update(mut e, move own)
         .InspectorSpeech(own) => nz.ui.inspector.speech.update(mut e, move own)
         .InspectorSpeed(own) => nz.ui.inspector.speed.update(mut e, move own)
+        .InspectorStabilize(own) => nz.ui.inspector.stabilize.update(mut e, move own)
+        .InspectorText(own) => nz.ui.inspector.text.update(mut e, move own)
         .InspectorTransform(own) => nz.ui.inspector.transform.update(mut e, move own)
         .Luts(own) => nz.ui.luts.update(mut e, move own)
         .MaskUi(own) => nz.ui.mask_ui.update(mut e, move own)
@@ -216,6 +262,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .ReadAloud(own) => nz.ui.read_aloud.update(mut e, move own)
         .Recovery(own) => nz.ui.recovery.update(mut e, move own)
         .Reframe(own) => nz.ui.reframe.update(mut e, move own)
+        .SavedLayouts(own) => nz.ui.saved_layouts.update(mut e, move own)
         .Screen(own) => nz.ui.screen.update(mut e, move own)
         .SoundEffects(own) => nz.ui.sound_effects.update(mut e, move own)
         .SoundPreview(own) => nz.ui.sound_preview.update(mut e, move own)
@@ -232,6 +279,7 @@ fn update(mut e: nz.ui.Editor, move m: Msg) {
         .VoiceQuestion(own) => nz.ui.voice_question.update(mut e, move own)
         .Voiceover(own) => nz.ui.voiceover.update(mut e, move own)
         .Zooms(own) => nz.ui.zooms.update(mut e, move own)
+        _ => ()
     }
 }
 
@@ -246,12 +294,20 @@ fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer
         .Clicks(own) => nz.ui.clicks.answered(mut e, move own, move answer)
         .Commands(own) => nz.ui.commands.answered(mut e, move own, move answer)
         .Cutting(own) => nz.ui.cutting.answered(mut e, move own, move answer)
+        .EffectIssues(own) => nz.ui.effect_issues.answered(mut e, move own, move answer)
+        .Enhance(own) => nz.ui.enhance.answered(mut e, move own, move answer)
         .Faces(own) => nz.ui.faces.answered(mut e, move own, move answer)
         .Follow(own) => nz.ui.follow.answered(mut e, move own, move answer)
         .InspectorAudio(own) => nz.ui.inspector.audio.answered(mut e, move own, move answer)
+        .InspectorBackground(own) => nz.ui.inspector.background.answered(mut e, move own, move answer)
         .InspectorBeats(own) => nz.ui.inspector.beats.answered(mut e, move own, move answer)
         .InspectorCurve(own) => nz.ui.inspector.curve.answered(mut e, move own, move answer)
+        .InspectorEnhance(own) => nz.ui.inspector.enhance.answered(mut e, move own, move answer)
+        .InspectorEyes(own) => nz.ui.inspector.eyes.answered(mut e, move own, move answer)
+        .InspectorGraphic(own) => nz.ui.inspector.graphic.answered(mut e, move own, move answer)
         .InspectorMotion(own) => nz.ui.inspector.motion.answered(mut e, move own, move answer)
+        .InspectorStabilize(own) => nz.ui.inspector.stabilize.answered(mut e, move own, move answer)
+        .InspectorText(own) => nz.ui.inspector.text.answered(mut e, move own, move answer)
         .Luts(own) => nz.ui.luts.answered(mut e, move own, move answer)
         .Models(own) => nz.ui.models.answered(mut e, move own, move answer)
         .Names(own) => nz.ui.names.answered(mut e, move own, move answer)
@@ -293,13 +349,19 @@ fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
         .Clicks(own) => nz.ui.clicks.due(e, own, epoch)
         .CropUi(own) => nz.ui.crop_ui.due(e, own, epoch)
         .Cutting(own) => nz.ui.cutting.due(e, own, epoch)
+        .InspectorAnimation(own) => nz.ui.inspector.animation.due(e, own, epoch)
         .InspectorAudio(own) => nz.ui.inspector.audio.due(e, own, epoch)
         .InspectorColor(own) => nz.ui.inspector.color.due(e, own, epoch)
         .InspectorCurve(own) => nz.ui.inspector.curve.due(e, own, epoch)
+        .InspectorEffects(own) => nz.ui.inspector.effects.due(e, own, epoch)
         .InspectorIssue(own) => nz.ui.inspector.issue.due(e, own, epoch)
         .InspectorMotion(own) => nz.ui.inspector.motion.due(e, own, epoch)
+        .InspectorMulti(own) => nz.ui.inspector.multi.due(e, own, epoch)
         .InspectorProject(own) => nz.ui.inspector.project.due(e, own, epoch)
+        .InspectorShape(own) => nz.ui.inspector.shape.due(e, own, epoch)
+        .InspectorShapeStyle(own) => nz.ui.inspector.shape_style.due(e, own, epoch)
         .InspectorSoundEffects(own) => nz.ui.inspector.sound_effects.due(e, own, epoch)
+        .InspectorText(own) => nz.ui.inspector.text.due(e, own, epoch)
         .InspectorTransform(own) => nz.ui.inspector.transform.due(e, own, epoch)
         .Luts(own) => nz.ui.luts.due(e, own, epoch)
         .MaskUi(own) => nz.ui.mask_ui.due(e, own, epoch)
@@ -308,6 +370,7 @@ fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
         .PanelText(own) => nz.ui.panel.text.due(e, own, epoch)
         .PanelTransitions(own) => nz.ui.panel.transitions.due(e, own, epoch)
         .Preview(own) => nz.ui.preview.due(e, own, epoch)
+        .SavedLayouts(own) => nz.ui.saved_layouts.due(e, own, epoch)
         .SoundEffects(own) => nz.ui.sound_effects.due(e, own, epoch)
         .Stickers(own) => nz.ui.stickers.due(e, own, epoch)
         .Timeline(own) => nz.ui.timeline.due(e, own, epoch)
@@ -318,7 +381,13 @@ fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
 
 fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
     match about {
+        .InspectorBackground(own) => nz.ui.inspector.background.colored(mut e, own, hex)
+        .InspectorEffects(own) => nz.ui.inspector.effects.colored(mut e, own, hex)
+        .InspectorKey(own) => nz.ui.inspector.key.colored(mut e, own, hex)
         .InspectorProject(own) => nz.ui.inspector.project.colored(mut e, own, hex)
+        .InspectorShape(own) => nz.ui.inspector.shape.colored(mut e, own, hex)
+        .InspectorShapeStyle(own) => nz.ui.inspector.shape_style.colored(mut e, own, hex)
+        .InspectorText(own) => nz.ui.inspector.text.colored(mut e, own, hex)
         _ => ()
     }
 }
@@ -333,13 +402,20 @@ fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     nz.ui.clicks.heard(mut e, news)
     nz.ui.color_picker.heard(mut e, news)
     nz.ui.drop.heard(mut e, news)
+    nz.ui.effect_issues.heard(mut e, news)
+    nz.ui.enhance.heard(mut e, news)
     nz.ui.faces.heard(mut e, news)
     nz.ui.follow.heard(mut e, news)
     nz.ui.inspector.heard(mut e, news)
+    nz.ui.inspector.animation.heard(mut e, news)
     nz.ui.inspector.audio.heard(mut e, news)
+    nz.ui.inspector.background.heard(mut e, news)
     nz.ui.inspector.beats.heard(mut e, news)
+    nz.ui.inspector.eyes.heard(mut e, news)
+    nz.ui.inspector.graphic.heard(mut e, news)
     nz.ui.inspector.peek.heard(mut e, news)
     nz.ui.inspector.speed.heard(mut e, news)
+    nz.ui.inspector.text.heard(mut e, news)
     nz.ui.luts.heard(mut e, news)
     nz.ui.mask_ui.heard(mut e, news)
     nz.ui.move_sweep.heard(mut e, news)
@@ -448,6 +524,7 @@ pub fn hang(place: nz.ui.Place, e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>)
             if nz.ui.cut_settings.shows(e) { nz.ui.cut_settings.draw(e, mut u) }
             if nz.ui.drop.shows(e) { nz.ui.drop.draw(e, mut u) }
             if nz.ui.inspector.peek.shows(e) { nz.ui.inspector.peek.draw(e, mut u) }
+            if nz.ui.inspector.text.shows(e) { nz.ui.inspector.text.draw(e, mut u) }
             if nz.ui.preview.menus.shows(e) { nz.ui.preview.menus.draw(e, mut u) }
             if nz.ui.color_picker.shows(e) { nz.ui.color_picker.draw(e, mut u) }
             if nz.ui.timeline_tip.shows(e) { nz.ui.timeline_tip.draw(e, mut u) }
@@ -487,7 +564,7 @@ pub fn any(place: nz.ui.Place, e: nz.ui.Editor) -> bool {
         .Inspector => nz.ui.inspector.shows(e)
         .Instead => nz.ui.voiceover.shows(e)
         .Library => true
-        .Over => nz.ui.color_picker.shows(e) || nz.ui.cut_settings.shows(e) || nz.ui.drop.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.preview.menus.shows(e) || nz.ui.timeline_tip.shows(e)
+        .Over => nz.ui.color_picker.shows(e) || nz.ui.cut_settings.shows(e) || nz.ui.drop.shows(e) || nz.ui.inspector.peek.shows(e) || nz.ui.inspector.text.shows(e) || nz.ui.preview.menus.shows(e) || nz.ui.timeline_tip.shows(e)
         .Preview => nz.ui.preview.shows(e)
         .Rail => true
         .Tab => nz.ui.panel.captions.shows(e) || nz.ui.panel.effects.shows(e) || nz.ui.panel.filters.shows(e) || nz.ui.panel.media.shows(e) || nz.ui.panel.text.shows(e) || nz.ui.panel.tools.shows(e) || nz.ui.panel.transcript.shows(e) || nz.ui.panel.transitions.shows(e)
