@@ -417,7 +417,9 @@ pub fn start_export(
         };
         match nuzky_core::export::prepare(&host, of, PathBuf::from(path), options, request.srt, request.chapters) {
             Ok(export) => exports.push(export),
-            Err(why) if why.contains("_EXIST: ") => refused.push(why),
+            Err(why) if why.starts_with("CREDITS_EXIST: ") || why.starts_with("CAPTIONS_EXIST: ") => {
+                refused.push(why);
+            }
             Err(why) => return Err(about(why)),
         }
     }

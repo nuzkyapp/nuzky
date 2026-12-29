@@ -410,7 +410,7 @@ export function ExportDialog() {
   const ext = what === "audio" ? audio.format : what === "video" ? formatOf(codec).ext : "mp4";
   /** Retry writes the same file again, over one there when that was agreed. */
   const again = own && !own.srt && own.what === what ? own : null;
-  const file = useExportFile(open && what !== "cover", what, what === "recap" ? `${named} recap` : partName(named, span), ext, again?.path, again?.replace);
+  const file = useExportFile(open && what !== "cover", what, what === "recap" ? `${named} recap` : partName(named, span), ext, again?.path, !!again?.replace && !again.files);
   /** What is there under the name of several timelines says nothing about their own files, which the export asks about. */
   const fileShown = several ? { ...file, existing: undefined } : file;
   const beside = what === "video" && !span ? options : null;
@@ -429,7 +429,7 @@ export function ExportDialog() {
     if (open && exportPreset) useEditor.setState({ exportPreset: null });
     // Reopened on an export it started, or back in its project, the dialog shows what that export writes, so Retry writes the same.
     const { exportJobId, selection, timeUs } = useEditor.getState();
-    const reopened = (exportJobId || switched) && last.current?.job === exportJobId ? last.current : null;
+    const reopened = last.current?.job === exportJobId ? last.current : null;
     const again = reopened && !openedElse(reopened.origin, snap, !!reopened.files) ? reopened : null;
     if (open && again?.options && !exportPreset) setOptions(again.options);
     if (open) setPicked(again?.files?.flatMap((f) => f.timelineId ?? []) ?? (openTimelineOf(snap)?.id ? [openTimelineOf(snap)!.id] : []));
@@ -1341,7 +1341,9 @@ export function ExportDialog() {
                   className="h-[34px] px-4"
                   onClick={() => {
                     const l = own!;
-                    if (creditsExist) void run(l.path, l.replace, true, l.replaceCaptions, l.replaceChapters);
+                    // A plugin or an agent renamed a timeline since: its file is another one, which is asked about again.
+                    if (l.files && filesFor(l.path, chosen).join("\n") !== l.files.map((f) => f.path).join("\n")) void run(l.path, false);
+                    else if (creditsExist) void run(l.path, l.replace, true, l.replaceCaptions, l.replaceChapters);
                     else if (captionsExist)
                       void (l.srt ? saveCaptions(l.path, true) : run(l.path, l.replace, l.credits, true, l.replaceChapters || namesChapters(captionsExist.names)));
                     else void run(l.path, true, l.credits, l.replaceCaptions, l.replaceChapters);
