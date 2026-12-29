@@ -213,12 +213,12 @@ priv fn paragraph(text: str, at: u64) -> (u64, u64) {
 }
 
 /// What a press selects around a place: nothing, a word or a paragraph with its break.
-priv fn around(text: str, at: u64, clicks: u32) -> ui.FieldSelection {
+priv fn around(text: str, at: u64, clicks: u32) -> ui.doc.Selection {
     let (from, to) = paragraph(text, at)
-    if clicks == 3 { return ui.FieldSelection { anchor: from, caret: std.num.min<u64>(text.len(), to + BREAK.len()) } }
-    if clicks != 2 { return ui.FieldSelection { anchor: at, caret: at } }
+    if clicks == 3 { return ui.doc.Selection { anchor: from, caret: std.num.min<u64>(text.len(), to + BREAK.len()) } }
+    if clicks != 2 { return ui.doc.Selection { anchor: at, caret: at } }
     let (a, b) = ui.edit_run(text, from, to - from, at - from)
-    ui.FieldSelection { anchor: from + a, caret: from + b }
+    ui.doc.Selection { anchor: from + a, caret: from + b }
 }
 
 /// The pointer went down on a line: a letter, a word or a paragraph is selected, by how many times it did.
@@ -226,7 +226,7 @@ fn pressed(mut f: ui.TextField, row: Row, x: f32, clicks: u32, e: ui.InputEvent)
     let s = f.selection
     let many = (std.num.max<u32>(clicks, 1) - 1) % 3 + 1
     let to = around(f.value, if many == 2 { letter_at(row, x) } else { at_x(row, x) }, many)
-    if e.mods.shift { to.anchor = if s.empty() || to.caret >= s.start() { s.start() } else { s.end() } }
+    if e.mods.shift { to.anchor = if s.is_empty() || to.caret >= s.start() { s.start() } else { s.end() } }
     f.select(to.anchor, to.caret)
     f.pointer = ui.FieldPointer { down: true, time: e.time_ns, x: e.x, clicks: many, origin: to }
 }
@@ -409,7 +409,7 @@ fn area_input(e: ui.InputEvent, mut f: ui.TextField, rows: Vec<Row>, how: Paper)
         .Down { button, clicks } => {
             if button == .Right {
                 let at = letter_at(over, x)
-                if s.empty() || at < s.start() || at >= s.end() { let word = around(f.value, at, 2); f.select(word.anchor, word.caret) }
+                if s.is_empty() || at < s.start() || at >= s.end() { let word = around(f.value, at, 2); f.select(word.anchor, word.caret) }
                 return .Menu
             }
             if button != .Left { return .Leave }
@@ -437,7 +437,7 @@ priv fn climbed(key: ui.KeyIn, m: ui.Mods, mut f: ui.TextField, rows: Vec<Row>, 
     let s = f.selection
     let down = key is .Down | .PageDown
     let by = if key is .Up | .Down { 1u64 } else { std.num.max<u64>(1, (how.page() / how.tall).to_u64()) }
-    let from = if m.shift || s.empty() { s.caret } else if down { s.end() } else { s.start() }
+    let from = if m.shift || s.is_empty() { s.caret } else if down { s.end() } else { s.start() }
     let row = row_of(rows, from)
     let x = how.along ?? x_of(rows[row], from)
     let to = if m.cmd { if down { f.value.len() } else { 0 } }
@@ -465,20 +465,20 @@ priv fn area_key(key: ui.KeyIn, m: ui.Mods, ns: u64, mut f: ui.TextField, rows: 
     let before = f.value.clone()
     match ui.edit_key(key, m) {
         .Move { unit, right, extend } => {
-            let to = if !extend && unit is .Grapheme && !s.empty() { if right { s.end() } else { s.start() } } else { step(f.value, rows, s.caret, right, unit) }
+            let to = if !extend && unit is .Grapheme && !s.is_empty() { if right { s.end() } else { s.start() } } else { step(f.value, rows, s.caret, right, unit) }
             f.select(if extend { s.anchor } else { to }, to)
             return .Seen
         }
         .Delete { unit, right } => {
-            if !s.empty() { let _ = f.cut(); return did(before, f) }
+            if !s.is_empty() { let _ = f.cut(); return did(before, f) }
             let op = if right { ui.FieldOperation.ForwardDelete } else { ui.FieldOperation.Backspace }
             let to = step(f.value, rows, s.caret, right, unit)
             if to == s.caret || unit is .Grapheme { let _ = f.apply_change(ui.FieldChange { operation: op, selection: s, time_ns: ns }) }
             else { f.select(to, s.caret); let _ = f.cut() }
         }
         .SelectAll => { f.select_all(); return .Seen }
-        .Copy => return if s.empty() { .Leave } else { .Clip(.Copy) }
-        .Cut => return if s.empty() { .Leave } else { .Clip(.Cut) }
+        .Copy => return if s.is_empty() { .Leave } else { .Clip(.Copy) }
+        .Cut => return if s.is_empty() { .Leave } else { .Clip(.Cut) }
         .Paste => return .Clip(.Paste)
         .Undo => { let _ = f.apply_change(ui.FieldChange { operation: .Undo, selection: s }) }
         .Redo => { let _ = f.apply_change(ui.FieldChange { operation: .Redo, selection: s }) }

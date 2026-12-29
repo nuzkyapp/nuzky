@@ -34,7 +34,8 @@ pub fn button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     if s.sharing is .None { u.icon_button("share", LABEL, nz.ui.icons.QR_CODE, me(.Open), round: true, quiet: true, box: 34.0); return }
     let said = who(s.pages)
     let over = u.is_over("share")
-    u.press("share", if said == "" { "Sharing" } else { said }, nz.ui.kit.Lay { h: .Px(34.0), max_w: 220.0, radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: LABEL }, me(.Open)) { mut u =>
+    let called = if said == "" { "Sharing" } else { said.clone() }
+    u.press("share", called, nz.ui.kit.Lay { h: .Px(34.0), max_w: 220.0, radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: LABEL }, me(.Open)) { mut u =>
         u.icon(nz.ui.icons.QR_CODE, size: 15.0, ink: nz.ui.kit.ACCENT)
         u.label(if said == "" { "Sharing" } else { said }, size: 12.0, weight: .Medium, max_w: 171.0)
     }

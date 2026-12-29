@@ -16,7 +16,7 @@ fn Ui.field_menu<M: std.Storable + std.Clone>(mut u: Ui<M>, f: ui.TextField, fix
     all.select_all()
     all.rev += 1
     let rests: Option<str> = if m.text { .None } else { fixed.clone() }
-    let copies = either(either(rests, kept), if f.selection.empty() { Option<str>.Some(NO_WORDS) } else { .None })
+    let copies = either(either(rests, kept), if f.selection.is_empty() { Option<str>.Some(NO_WORDS) } else { .None })
     let paste = deed<M>("Paste", nz.ui.icons.CLIPBOARD_PASTE, "Ctrl+V", fixed, .Some(.Clip { id, what: .Paste, field: f.clone() }))
     if fixed is .None && pastes is .Some(_) { paste.deed = .None; paste.msg = move pastes }
     u.menu("Text", [

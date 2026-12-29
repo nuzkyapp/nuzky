@@ -132,7 +132,8 @@ priv fn account(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, rows: Vec<str>)
     let (name, email): (Option<str>, str) = if status is .SignedIn { email, name } { (name.clone(), email.clone()) } else { (.None, "") }
     let signed = status is .SignedIn { .. }
     let says = if !signed { "Nuzky account" } else if e.screens.account.sync is .Some(s) { if s.syncing { "Syncing…" } else if s.error is .Some(_) { "Couldn't sync" } else if s.synced_ms is .Some(ms) { nz.ui.revisions.synced_label(ms.to_i64(), e.now_ms, e.zone) } else { "Not synced yet" } } else { "Syncing…" }
-    u.press("row-account", if signed { email } else { "Sign in" }, nz.ui.kit.Lay { w: .Fill, h: .Px(44.0), radius: 8.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: nz.ui.kit.white(if u.is_over("row-account") { 0.06 } else { 0.025 }) }, nz.ui.kit.Hit<nz.ui.Msg> { value: says.clone(), tip: email.clone(), keys: ups_and_downs(rows, "row-account") }, .Do(.OpenSettings { pane: .Some(.Account), target: .None })) { mut u =>
+    let called = if signed { email.clone() } else { "Sign in" }
+    u.press("row-account", called, nz.ui.kit.Lay { w: .Fill, h: .Px(44.0), radius: 8.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: nz.ui.kit.white(if u.is_over("row-account") { 0.06 } else { 0.025 }) }, nz.ui.kit.Hit<nz.ui.Msg> { value: says.clone(), tip: email.clone(), keys: ups_and_downs(rows, "row-account") }, .Do(.OpenSettings { pane: .Some(.Account), target: .None })) { mut u =>
         u.row("face", w: .Px(24.0), h: .Px(24.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if signed { nz.ui.kit.AVATAR } else { nz.ui.kit.white(0.1) }) { mut u =>
             if signed { u.label(nz.ui.account.initial(name, email), size: 11.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) } else { u.icon(nz.ui.icons.USER_ROUND, size: 14.0, ink: nz.ui.kit.MUTED) }
         }

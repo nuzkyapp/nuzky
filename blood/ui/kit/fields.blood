@@ -165,7 +165,7 @@ fn Ui.field_hands<M: std.Storable + std.Clone>(mut u: Ui<M>, hit: ui.Id, f: ui.T
                 if button == .Right {
                     let s = next.selection
                     let at = letter_at(rows[0], to)
-                    if s.empty() || at < s.start() || at >= s.end() { let word = around(next.value, at, 2); next.select(word.anchor, word.caret) }
+                    if s.is_empty() || at < s.start() || at >= s.end() { let word = around(next.value, at, 2); next.select(word.anchor, word.caret) }
                     return ui.Reply<Act<M>>.Send(.Own { own: .TextMenu { menu: menu_at(hit, e), field: move next } })
                 }
                 if button != .Left || clicks % 3 == 1 { return .Pass }

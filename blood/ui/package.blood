@@ -10,6 +10,8 @@ Package {
         Dep { name: "nz.account", allow_ffi: true }
         Dep { name: "nz.agent", allow_ffi: true }
         Dep { name: "nz.app", allow_ffi: true }
+        Dep { name: "nz.engine", allow_ffi: true }
+        Dep { name: "nz.interchange", caps: [] }
         Dep { name: "nz.mcp", allow_ffi: true }
         Dep { name: "nz.model", caps: [] }
         Dep { name: "nz.preview", allow_ffi: true }
@@ -20,5 +22,6 @@ Package {
         Dep { name: "nz.unicode", caps: [] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.doc", source: .Blood }
     ]
 }

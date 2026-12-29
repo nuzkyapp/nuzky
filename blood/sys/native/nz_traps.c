@@ -39,7 +39,7 @@ static size_t copied(const char *text, uint8_t *out, size_t cap) {
   return n;
 }
 
-/* The runtime (0.0.25) clears a caught trap of a thread by its first byte before this runs. */
+/* The runtime (0.0.25 and 0.0.26) clears a caught trap of a thread by its first byte before this runs. */
 static void thread_ends(void *thread) {
   static const char rest[] = "rap: ";
   const char *text = trap_text();

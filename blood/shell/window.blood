@@ -40,13 +40,13 @@ priv fn told(what: nz.ui.FromWindow) -> nz.ui.kit.Act<nz.ui.Msg> { nz.ui.kit.fro
 priv fn declare(s: Shown, mut sh: ui.app.Shell<nz.ui.Win, nz.ui.kit.Act<nz.ui.Msg>>) {
     let motion = if s.still { ui.MotionPref.Instant } else { ui.MotionPref.Full }
     sh.window_with(nz.ui.Win.Main, s.title, ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.app.Size { w: s.size.0, h: s.size.1 }, min: .Some(ui.app.Size { w: 1024.0, h: 640.0 }) }, motion, capacity: 4096,
+        kind: .Standard { initial_size: ui.Size { w: s.size.0, h: s.size.1 }, min: .Some(ui.Size { w: 1024.0, h: 640.0 }) }, motion, capacity: 4096,
     })
     sh.on_close(told(.CloseAsked(.Main)))
     sh.on_change({ info => told(.Changed { win: .Main, focused: info.focused, scale: info.scale }) })
     if s.preview is .Some(size) {
         sh.window_with(nz.ui.Win.Preview, TITLE_PREVIEW, ui.app.WindowSpec {
-            kind: .Standard { initial_size: ui.app.Size { w: size.0, h: size.1 }, min: .Some(ui.app.Size { w: 320.0, h: 240.0 }) }, motion, capacity: 1024,
+            kind: .Standard { initial_size: ui.Size { w: size.0, h: size.1 }, min: .Some(ui.Size { w: 320.0, h: 240.0 }) }, motion, capacity: 1024,
         })
         sh.on_close(told(.CloseAsked(.Preview)))
     }

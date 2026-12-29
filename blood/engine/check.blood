@@ -98,7 +98,7 @@ pub fn review(project: nz.model.Project, measured: Measured, cancelled: () -> bo
                 // A transition or animation split at a cut is still one.
                 let goes_on = last is .Some(before) && before.0 == piece.kind && before.1 == reason && before.2 == piece.start
                 if !goes_on {
-                    let before = if intended.get(reason) is .Some(n) { n.to_owned() } else { 0u64 }
+                    let before = if intended.get(reason) is .Some(n) { n } else { 0u64 }
                     intended.insert(reason.clone(), before + 1)
                 }
                 last = .Some((piece.kind, reason.clone(), piece.end))

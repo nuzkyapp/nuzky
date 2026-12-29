@@ -51,7 +51,7 @@ pub fn Driver.close<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<
 
 /// One turn of the window loop.
 pub fn Driver.turn<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>) needs { ui.WindowHost } {
-    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: d.w, h: d.h } }, motion: if d.motion { ui.MotionPref.Full } else { ui.MotionPref.Instant }, capacity: 4096 }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: d.w, h: d.h } }, motion: if d.motion { ui.MotionPref.Full } else { ui.MotionPref.Instant }, capacity: 4096 }
     let draw = d.draw
     let update = d.update
     d.stage.still = !d.motion

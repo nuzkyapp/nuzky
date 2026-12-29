@@ -8,7 +8,7 @@ priv fn frames(project: nz.model.Project) -> Vec<Candidate> needs { Host } fails
 
 priv fn summary(candidates: Vec<Candidate>) -> str { std.text.join(["${c.time_us} ${c.score} ${std.json.encode(c.parts)}" for c in candidates], "\n") }
 
-priv fn part(c: Candidate, name: str) -> f32 { if c.parts.get(name) is .Some(v) { v.to_owned() } else { std.f32.NAN } }
+priv fn part(c: Candidate, name: str) -> f32 { if c.parts.get(name) is .Some(v) { v } else { std.f32.NAN } }
 
 @tag("models") @timeout(ms: 240000)
 test "open_eyes_win_over_a_blink_and_a_blur" {

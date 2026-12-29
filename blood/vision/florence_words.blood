@@ -82,7 +82,7 @@ fn Tokenizer.encode(t: Tokenizer, text: str) -> Vec<i64> {
             word.push(one)
         }
         while t.next_merge(word) is .Some(at) { word = merged(word, word[at], word[at + 1]) }
-        for token in word { if t.vocabulary.get_view_str(token) is .Some(id) { ids.push(id.to_owned()) } }
+        for token in word { if t.vocabulary.get_view_str(token) is .Some(id) { ids.push(id) } }
     }
     ids.push(EOS)
     ids
@@ -93,7 +93,7 @@ priv fn Tokenizer.next_merge(t: Tokenizer, word: [str]) -> Option<u64> {
     let best: Option<(u64, u64)> = .None
     for i in 1..std.num.max(word.len(), 1) {
         let .Some(found) = t.merges.get_view_str("${word[i - 1]} ${word[i]}") else { continue }
-        let rank: u64 = found.to_owned()
+        let rank: u64 = found
         let better = match best { .None => true, .Some(b) => rank < b.0 }
         if better { best = .Some((rank, i - 1)) }
     }
