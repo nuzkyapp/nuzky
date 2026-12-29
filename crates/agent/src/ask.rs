@@ -13,7 +13,7 @@ use crate::chatgpt::{ChatGptRequest, Tools};
 use crate::discover::{AgentId, find, finish};
 use crate::event::AgentEvent;
 use crate::turn::{Step, Turn, drop_parent_session};
-use crate::{ClaudeRequest, antigravity, claude, codex, opencode};
+use crate::{ClaudeRequest, Service, antigravity, claude, codex, opencode};
 
 /// The AI that answers, with the model chosen for it.
 #[derive(Clone)]
@@ -30,6 +30,7 @@ pub enum Asked {
         token: Arc<dyn Fn(bool) -> Result<String> + Send + Sync>,
     },
     ClaudeApi {
+        service: Service,
         api: String,
         key: String,
         model: String,
@@ -41,7 +42,7 @@ impl Asked {
         match self {
             Self::Installed { agent, .. } => agent.name(),
             Self::ChatGpt { .. } => AgentId::ChatGpt.name(),
-            Self::ClaudeApi { .. } => "Claude",
+            Self::ClaudeApi { service, .. } => service.name(),
         }
     }
 }
@@ -56,11 +57,15 @@ pub fn ask(who: &Asked, system: &str, text: &str, timeout: Duration) -> Result<S
             let (tools, history, run) = (Value::Null, Arc::default(), Arc::new(NoTools));
             Turn::chatgpt(ChatGptRequest { api, model, effort: None, guide, tools, prompt, history, token, run }, emit)
         })?,
-        Asked::ClaudeApi { api, key, model } => in_nuzky(timeout, |emit| {
-            let (api, key, model) = (api.clone(), key.clone(), model.clone());
+        Asked::ClaudeApi { service, api, key, model } => in_nuzky(timeout, |emit| {
+            let (service, api, key, model) = (*service, api.clone(), key.clone(), model.clone());
             let (guide, prompt) = (system.to_owned(), text.into());
             let (tools, history, run) = (Value::Null, Arc::default(), Arc::new(NoTools));
-            Turn::claude_api(ClaudeRequest { api, key, model, effort: None, guide, tools, prompt, history, run }, emit)
+            let effort = None;
+            Turn::claude_api(
+                ClaudeRequest { service, api, key, model, effort, guide, tools, prompt, history, run },
+                emit,
+            )
         })?,
     };
     if answer.trim().is_empty() {
@@ -116,7 +121,7 @@ fn installed(
             let (command, input) = (antigravity::question(&exe, model), antigravity::message(text));
             (Box::new(move |line| parser.line(line)), command, input, Some(workspace))
         }
-        AgentId::ChatGpt => bail!("ChatGPT runs in Nuzky, not as a process"),
+        AgentId::ChatGpt | AgentId::OpenRouter => bail!("{} runs in Nuzky, not as a process", agent.name()),
     };
     command.current_dir(workspace.as_deref().unwrap_or(cwd));
     drop_parent_session(&mut command);

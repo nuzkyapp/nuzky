@@ -2,7 +2,7 @@
   "expo": {
     "name": "Nuzky",
     "slug": "nuzky",
-    "version": "0.1.22",
+    "version": "1.0.0",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#060607",
@@ -13,6 +13,8 @@
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Nuzky shows your videos and photos so you can pick the ones to edit.",
         "NSPhotoLibraryAddUsageDescription": "Nuzky saves the videos you export to Photos.",
+        "NSCameraUsageDescription": "Nuzky reads the code your computer shows to sign you in. No picture is kept.",
+        "NSLocalNetworkUsageDescription": "Nuzky looks for your computer, so your projects copy straight between them.",
         "NSMicrophoneUsageDescription": "Nuzky records your voice when you make a voiceover. The recording stays on this phone.",
         "PHPhotoLibraryPreventAutomaticLimitedAccessAlert": true,
         "ITSAppUsesNonExemptEncryption": false,
@@ -55,6 +57,22 @@
           }
         ],
         "NSPrivacyCollectedDataTypes": [
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeName",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
+          {
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeDeviceID",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": [
+              "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+            ]
+          },
           {
             "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeEmailAddress",
             "NSPrivacyCollectedDataTypeLinked": true,
@@ -158,8 +176,16 @@
         "expo-image-picker",
         {
           "photosPermission": "Nuzky shows your videos and photos so you can pick the ones to edit.",
-          "cameraPermission": false,
+          "cameraPermission": "Nuzky reads the code your computer shows to sign you in. No picture is kept.",
           "microphonePermission": "Nuzky records your voice when you make a voiceover. The recording stays on this phone."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Nuzky reads the code your computer shows to sign you in. No picture is kept.",
+          "microphonePermission": "Nuzky records your voice when you make a voiceover. The recording stays on this phone.",
+          "recordAudioAndroid": false
         }
       ],
       "expo-image",
@@ -176,7 +202,6 @@
         "monochromeImage": "./assets/monochrome-icon.png"
       },
       "blockedPermissions": [
-        "android.permission.CAMERA",
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.ACCESS_MEDIA_LOCATION"
       ]

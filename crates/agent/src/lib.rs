@@ -4,7 +4,8 @@
 //! as its only tools, and Gemini as Antigravity CLI's `agy` in print mode, as a custom agent with Nuzky's tools
 //! and Google's web search as its only tools; one process serves one message and the next continues the
 //! conversation with the agent's own resume. ChatGPT runs in Nuzky on the user's ChatGPT sign-in, with Nuzky's tools
-//! and OpenAI's web search as its only tools, and so does Claude on the user's Anthropic API key (on the phone). Every search shows as a step.
+//! and OpenAI's web search as its only tools, and so do, on the phone, Claude on the user's Anthropic API key and the
+//! models of OpenRouter on the user's key. Every search shows as a step.
 //! See docs/AI-ARCHITECTURE.md, "AI panel".
 
 mod anthropic;
@@ -22,7 +23,7 @@ mod sound;
 mod turn;
 mod user_env;
 
-pub use anthropic::{API as ANTHROPIC_API, ClaudeRequest, check_key as check_claude_key, forget_thinking};
+pub use anthropic::{ClaudeRequest, Service, check_key, forget_thinking};
 pub use antigravity::{ANSWER_BYTES as ANTIGRAVITY_ANSWER_BYTES, models as antigravity_models};
 pub use ask::{Asked, ask};
 pub use chatgpt::{ChatGptRequest, Tools};

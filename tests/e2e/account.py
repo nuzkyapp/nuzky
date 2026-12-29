@@ -9,7 +9,7 @@ from e2e.harness import ROOT, Session, close_window, flow, leave_editor, wait
 from e2e.home import TYPE, resize
 
 SERVER = ROOT / 'account/.next/standalone/server.js'
-EMAIL, PASSWORD = 'creator@example.test', 'cutting-reels-42'
+EMAIL = 'creator@example.test'
 GOOGLE = 'friend@example.test'
 PANE = '[role=dialog][data-settings] [data-setting=account]'
 VIEW = """const d = document.querySelector(arguments[0]);
@@ -31,7 +31,7 @@ def setup(r, token_seconds=60):
     data = r.work / 'account-server'
     log = (r.work / 'account-server.log').open('w')
     r.server = subprocess.Popen(['node', str(ROOT / 'account/scripts/e2e-server.mjs'), '--data', str(data),
-                                 '--access-token-seconds', str(token_seconds)],
+                                 '--access-token-seconds', str(token_seconds), '--refresh-reuse-seconds', '2'],
                                 stdout=subprocess.PIPE, stderr=log, text=True)
     r.endpoints = json.loads(r.server.stdout.readline())
     r.env.update(NUZKY_ACCOUNT_ISSUER=r.endpoints['url'],
@@ -41,9 +41,9 @@ def setup(r, token_seconds=60):
                  NUZKY_FAKE_BROWSER_PAGE=str(r.work / 'browser.html'))
 
 
-def browse(r, mode, email=EMAIL, password=PASSWORD):
+def browse(r, mode, email=EMAIL):
     """What the next sign-in does in the browser."""
-    plan = {'mode': mode, 'email': email, 'password': password, 'server': r.endpoints['url'], 'mail': r.endpoints['mail']}
+    plan = {'mode': mode, 'email': email, 'server': r.endpoints['url'], 'mail': r.endpoints['mail']}
     (r.work / 'browser-plan.json').write_text(json.dumps(plan))
     (r.work / 'browser.html').unlink(missing_ok=True)
     (r.work / 'browser-visits.jsonl').unlink(missing_ok=True)
@@ -140,8 +140,8 @@ def account(r):
         open_account(r)
         r.check('the account sits at the top of the panes as Sign in, Nuzky account',
                 (view(r).get('tab') or '').split('\n') == ['Sign in', 'Nuzky account'], view(r))
-        r.check('signed out, the pane offers Continue with Google and Continue with email',
-                all(w in view(r)['text'] for w in ('Sign in to Nuzky', 'Continue with Google', 'Continue with email', 'Both open your browser.'))
+        r.check('signed out, the pane offers Continue with Apple, Google and email',
+                wait(lambda: all(w in view(r)['text'] for w in ('Sign in to Nuzky', 'Continue with Apple', 'Continue with Google', 'Continue with email', 'Each opens your browser.')), 10)
                 and not stored(r), view(r))
         shot(r, 'signed-out')
         close_settings(r)
@@ -153,8 +153,8 @@ def account(r):
         r.check('the palette finds the Nuzky account by "sign in"',
                 wait(lambda: (r.s.run(found) or [''])[0].startswith('Nuzky account'), 5), r.s.run(found))
         r.s.run("document.querySelector('#launcher-list [role=group][aria-label=Settings] [role=option]').click()")
-        r.check('choosing it shows Settings › Account with Continue with Google on the keyboard',
-                wait(lambda: view(r).get('focused') == 'Continue with Google', 5), view(r))
+        r.check('choosing it shows Settings › Account with the first way to sign in on the keyboard',
+                wait(lambda: view(r).get('focused') == 'Continue with Apple', 5), view(r))
         time.sleep(2.6)  # The light on the row search found fades before the next picture.
 
         browse(r, 'ignore')
@@ -166,7 +166,7 @@ def account(r):
         r.check('Cancel goes back to the two buttons without an error or tokens',
                 wait(lambda: 'Continue with email' in view(r).get('text', ''), 5) and not view(r)['alert'] and not stored(r), view(r))
 
-        browse(r, 'signup')
+        browse(r, 'email')
         click(r, 'Continue with email')
         r.check('signing up with the mailed code signs Nuzky in as that email',
                 wait(lambda: EMAIL in view(r).get('text', '') and 'Sign out' in view(r)['text'], 20), view(r))
@@ -226,6 +226,8 @@ def account(r):
         r.check('Sign out remembers the email and offers both ways to sign in again',
                 wait(lambda: f'Last signed in as {EMAIL}.' in view(r).get('text', '') and 'Continue with Google' in view(r)['text'], 10)
                 and not stored(r), view(r))
+        # Signing out may renew it first, and the server takes the one before for two seconds more.
+        time.sleep(3)
         r.check('the server no longer renews the signed-out refresh token', refresh_refused(r, spent))
 
         browse(r, 'google', email=GOOGLE)
@@ -247,7 +249,7 @@ def account(r):
                 and f'Last signed in as {GOOGLE}.' in view(r)['text'] and not stored(r), view(r))
         shot(r, 'ended')
 
-        browse(r, 'signin')
+        browse(r, 'email')
         click(r, 'Use another account')
         r.check('Use another account signs in again by email',
                 wait(lambda: EMAIL in view(r).get('text', '') and 'Sign out' in view(r)['text'], 20), view(r))

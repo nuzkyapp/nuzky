@@ -1,28 +1,63 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, ArrowUpRight, Check, HardDrive, Loader2, Mail, RefreshCw, Scissors, UserRound } from "lucide-react";
-import { cancelSignIn, check, initial, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
+import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Laptop, Loader2, Mail, QrCode, RefreshCw, Scissors, Smartphone, UserRound } from "lucide-react";
+import { cancelSignIn, check, initial, loadOptions, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
 import { syncedLabel } from "../../lib/revisions";
 import type { AccountStatus } from "../../lib/types";
+import { useNearby } from "../../lib/nearby";
+import { openPhone } from "../../lib/remote";
+import { when } from "../../lib/time";
+import { AppleLogo } from "../AppleLogo";
 import { GoogleLogo } from "../GoogleLogo";
 import { Button } from "../ui";
 import { Group, Item } from "./parts";
 
 const CARD = "rounded-[10px] border border-white/[.05] bg-white/[.024]";
-const THIS_COMPUTER = navigator.userAgent.includes("Mac") ? "this Mac" : "this computer";
+const THIS_COMPUTER = navigator.userAgent.includes("Mac") ? "This Mac" : "This computer";
 
 /** Google's own Sign in with Google button in its dark format, as Google's branding guidelines ask. */
-export function GoogleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: string }) {
+export function GoogleButton({ first, size = "h-10 w-[236px] text-[14px]" }: { first?: boolean; size?: string }) {
   return (
     <button
       type="button"
-      data-autofocus
+      data-autofocus={first || undefined}
       onClick={() => void signIn("google")}
       className={`inline-flex ${size} max-w-full shrink-0 items-center justify-center gap-2.5 rounded-full bg-[#131314] pr-4 pl-3 font-medium text-[#e3e3e3] shadow-[inset_0_0_0_1px_#8e918f] transition-colors duration-[120ms] ease-out hover:bg-[#1f1f20] active:brightness-90`}
     >
       <GoogleLogo />
       Continue with Google
     </button>
+  );
+}
+
+/** Apple's own button in white, for dark backgrounds. */
+function AppleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: string }) {
+  return (
+    <button
+      type="button"
+      data-autofocus
+      onClick={() => void signIn("apple")}
+      className={`inline-flex ${size} max-w-full shrink-0 items-center justify-center gap-2 rounded-full bg-white pr-4 pl-3 font-medium text-black transition-[filter] duration-[120ms] ease-out hover:brightness-95 active:brightness-90`}
+    >
+      <AppleLogo />
+      Continue with Apple
+    </button>
+  );
+}
+
+/** Apple once the account server offers it, Google and email. */
+export function SignInButtons({ size = "h-10 w-[236px] text-[14px]", row = false }: { size?: string; row?: boolean }) {
+  const apple = useAccount((s) => !!s.options?.apple);
+  useEffect(() => void loadOptions(), []);
+  return (
+    <div className={row ? "flex flex-wrap gap-2" : "flex flex-col items-start gap-2.5"}>
+      {apple && <AppleButton size={size} />}
+      <GoogleButton first={!apple} size={size} />
+      <Button pill onClick={() => void signIn("email")} className={`${size} max-w-full`}>
+        <Mail size={15} />
+        Continue with email
+      </Button>
+    </div>
   );
 }
 
@@ -57,19 +92,15 @@ function SignedOut({ email }: { email: string | null }) {
         <div>
           <h3 className="text-[13px] font-semibold text-fg">Sign in to Nuzky</h3>
           <p className="mt-1 text-[12px] leading-[18px] text-muted">
-            Keep Your style and your caption styles the same on every computer. Everything in Nuzky works without an account.
+            Your projects copy between your phone and this computer by themselves, straight over your Wi-Fi, and Your style comes along to every device. Everything in Nuzky works without an account.
           </p>
         </div>
         {waiting ? (
           <Waiting onCancel={cancelSignIn} />
         ) : (
           <>
-            <GoogleButton />
-            <Button pill onClick={() => void signIn("email")} className="h-10 w-[236px] max-w-full text-[14px]">
-              <Mail size={15} />
-              Continue with email
-            </Button>
-            <p className="text-[12px] text-muted">Both open your browser.</p>
+            <SignInButtons />
+            <p className="text-[12px] text-muted">Each opens your browser. Use the same one on your phone.</p>
           </>
         )}
       </section>
@@ -109,7 +140,7 @@ function SyncRow() {
     ) : (
       <span role="status" className="flex items-center gap-1.5">
         {!syncing && synced && <Check size={12} strokeWidth={2.5} className="shrink-0 text-ok" />}
-        {syncing ? "Syncing…" : (synced ?? "The same on every computer you sign in on")}
+        {syncing ? "Syncing…" : (synced ?? "The same on every device you sign in on")}
       </span>
     );
   return (
@@ -122,6 +153,41 @@ function SyncRow() {
         Sync now
       </Button>
     </Item>
+  );
+}
+
+/** The phone and what goes between it and this computer, and the person's other devices. */
+function Devices() {
+  const status = useNearby((s) => s.status);
+  const last = (ms: number | null) => (ms ? `Last connected ${when(ms)}` : "Not connected yet");
+  const devices = status?.devices ?? [];
+  return (
+    <Group title="Your devices" note="Projects and videos go straight between your phone and this computer over your Wi-Fi, never through Nuzky's server.">
+      <Item icon={<Laptop size={15} />} title={THIS_COMPUTER} detail="All your projects" />
+      {devices.map((device) => (
+        <Item
+          key={device.id}
+          icon={device.kind === "phone" ? <Smartphone size={15} /> : <Laptop size={15} />}
+          title={device.name}
+          detail={
+            device.here ? (
+              <span className="flex items-center gap-1.5">
+                <Check size={12} strokeWidth={2.5} className="shrink-0 text-ok" /> Connected
+              </span>
+            ) : device.kind === "phone" ? (
+              last(device.lastMs)
+            ) : (
+              "Your style syncs with it"
+            )
+          }
+        />
+      ))}
+      <Item icon={<QrCode size={15} />} title={devices.some((d) => d.kind === "phone") ? "Add another phone" : "Add your phone"} detail="It signs in with a code, without a password">
+        <Button pill onClick={openPhone}>
+          Show the code
+        </Button>
+      </Item>
+    </Group>
   );
 }
 
@@ -153,12 +219,12 @@ function SignedIn({ status }: { status: Extract<AccountStatus, { state: "signedI
           {action === "signingOut" ? "Signing out…" : "Sign out"}
         </Button>
       </div>
+      <Devices />
       <Group title="Synced to your account">
         <SyncRow />
-        <Item icon={<HardDrive size={15} />} title="Projects and footage" detail={`Stay on ${THIS_COMPUTER}. Only your style syncs.`} />
       </Group>
       <Group title="Account">
-        <Item icon={<UserRound size={15} />} title="Manage account" detail="Set or change your password, or delete your account">
+        <Item icon={<UserRound size={15} />} title="Manage account" detail="Change how you sign in, or delete your account">
           <Button pill data-autofocus onClick={() => void manage()} className="gap-1.5">
             Open in browser <ArrowUpRight size={12} />
           </Button>

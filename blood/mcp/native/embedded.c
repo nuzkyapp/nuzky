@@ -23,11 +23,17 @@ static const uint8_t punch_in_file[] = {
 static const uint8_t choosing_transitions_file[] = {
 #embed "../../../skills/nuzky-edit/choosing-transitions.md"
 };
+static const uint8_t cuts_between_shots_file[] = {
+#embed "../../../skills/nuzky-edit/cuts-between-shots.md"
+};
 static const uint8_t color_match_file[] = {
 #embed "../../../skills/nuzky-edit/color-match.md"
 };
 static const uint8_t frame_screen_file[] = {
 #embed "../../../skills/nuzky-edit/frame-screen.md"
+};
+static const uint8_t sound_design_file[] = {
+#embed "../../../skills/nuzky-edit/sound-design.md"
 };
 static const uint8_t sponsor_segue_file[] = {
 #embed "../../../skills/nuzky-edit/sponsor-segue.md"
@@ -81,8 +87,10 @@ static const struct {
     {"cold-open", cold_open_file, sizeof cold_open_file},
     {"punch-in", punch_in_file, sizeof punch_in_file},
     {"choosing-transitions", choosing_transitions_file, sizeof choosing_transitions_file},
+    {"cuts-between-shots", cuts_between_shots_file, sizeof cuts_between_shots_file},
     {"color-match", color_match_file, sizeof color_match_file},
     {"frame-screen", frame_screen_file, sizeof frame_screen_file},
+    {"sound-design", sound_design_file, sizeof sound_design_file},
     {"sponsor-segue", sponsor_segue_file, sizeof sponsor_segue_file},
     {"motion-graphics", motion_graphics_file, sizeof motion_graphics_file},
     {"graphics-3d", graphics_3d_file, sizeof graphics_3d_file},

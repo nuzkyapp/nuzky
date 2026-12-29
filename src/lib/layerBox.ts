@@ -31,6 +31,38 @@ export function rotateAbout(p: Pt, c: Pt, deg: number): Pt {
   return [c[0] + dx * Math.cos(r) - dy * Math.sin(r), c[1] + dx * Math.sin(r) + dy * Math.cos(r)];
 }
 
+const apart = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const between = (a: Pt, b: Pt): Pt => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+
+/** The round handle that turns a box: the end of its stem on the box's edge, and its middle. */
+export interface TurnHandle {
+  from: Pt;
+  at: Pt;
+}
+
+/**
+ * Where the round handle of the box `q` goes, `gap` from the middle of an edge: above the top edge; with no room there,
+ * under it inside the box; and in a box too small for that, which it would cover, beside another edge. `pin` brings a
+ * point into the visible area, where the box's other handles are kept too. The handle stays `clear` of those and of
+ * `pivot`, around which the box turns: a drag from there has no direction.
+ */
+export function turnHandle(q: Pt[], pivot: Pt | null, pin: (p: Pt) => Pt, gap: number, clear: number): TurnHandle {
+  const c = centreOf(q);
+  const edges = EDGE_CORNERS.map(({ from, to }) => {
+    const mid = between(q[from], q[to]);
+    const len = apart(mid, c) || 1;
+    return { from: pin(mid), out: [(mid[0] - c[0]) / len, (mid[1] - c[1]) / len] as Pt };
+  });
+  const [top, right, bottom, left] = edges;
+  const beside = ({ from, out }: (typeof edges)[number], by: number): TurnHandle => ({ from, at: [from[0] + out[0] * by, from[1] + out[1] * by] });
+  const inside = beside(top, -gap);
+  const deep = apart(q[0], q[3]) >= 3 * gap;
+  const taken = [...q.map(pin), ...edges.map((e) => e.from), ...(pivot ? [pivot] : [])];
+  const free = ({ at }: TurnHandle) => apart(pin(at), at) < 0.01 && taken.every((p) => apart(p, at) >= clear);
+  const places = [beside(top, gap), ...(deep ? [inside] : []), beside(bottom, gap), beside(right, gap), beside(left, gap)];
+  return places.find(free) ?? { from: top.from, at: pin(inside.at) };
+}
+
 /** A point of the box along one axis and how far it moves per unit of the gesture. */
 type Feature = { at: number; rate: number };
 

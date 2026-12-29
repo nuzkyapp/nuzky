@@ -490,7 +490,13 @@ impl AgentPanel {
             project: path.to_owned(),
         });
         if in_app && chat.model.as_deref() != model {
-            chat.history.lock().unwrap().retain(|item| item["type"] != "reasoning");
+            let mut history = chat.history.lock().unwrap();
+            history.retain(|item| item["type"] != "reasoning");
+            // Models of different companies cannot read each other's.
+            if agent == AgentId::OpenRouter {
+                forget_thinking(&mut history);
+            }
+            drop(history);
             chat.model = model.map(str::to_owned);
         }
         Conversation { owner, session: chat.session.clone(), resumable: chat.resumable, history: chat.history.clone() }

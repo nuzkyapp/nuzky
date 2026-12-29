@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { ArrowLeft, ArrowRight, ChevronDown, Copy, Download, List, Pencil, Plus, Ratio, SquarePlus, Trash2 } from "lucide-react";
 import { followPointer } from "../../lib/drag";
 import { FORMATS, formatLabel, sameRatio } from "../../lib/presets";
-import { AI_EDITING, READ_ONLY, useAiLocked, useEditor } from "../../lib/store";
+import { readOnlyWhy, useLockWhy, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { addTimeline, deleteTimeline, duplicateTimeline, exportTimeline, moveTimeline, openTimeline, renameTimeline, switchBlocked, useTimelines } from "../../lib/timelines";
 import type { TimelineInfo } from "../../lib/types";
@@ -45,11 +45,11 @@ const newItems = (open: TimelineInfo): MenuEntry[] => {
 
 /** Why timelines cannot change now, and why they cannot be switched. */
 function useWhy() {
-  const locked = useAiLocked();
-  const readOnly = useEditor((s) => !!s.snap?.readOnly);
+  const lockWhy = useLockWhy();
+  const readOnly = useEditor((s) => (s.snap?.readOnly ? readOnlyWhy(s.snap) : null));
   const recording = useVoiceover((s) => switchBlocked(s.phase));
-  const busy = recording ?? (locked && !readOnly ? AI_EDITING : null);
-  return { change: readOnly ? READ_ONLY : busy, open: busy };
+  const busy = recording ?? (readOnly ? null : lockWhy);
+  return { change: readOnly ?? busy, open: recording ?? lockWhy };
 }
 
 /** The first way to a second timeline, beside the timeline's other tools; the tabs take over once there are two. */

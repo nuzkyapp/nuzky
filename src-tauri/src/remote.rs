@@ -200,14 +200,18 @@ pub fn remote_export_path(remote: State<'_, Remote>, name: String) -> CmdResult<
 
 fn sharing(share: &Share) -> CmdResult<Sharing> {
     let url = format!("http://{}/?k={}", share.host, share.token);
-    let qr = qrcode::QrCode::new(url.as_bytes()).map_err(err)?;
-    let qr = qr
+    Ok(Sharing { qr: qr(&url)?, url })
+}
+
+/// `text` as a QR code, an SVG document.
+pub(crate) fn qr(text: &str) -> CmdResult<String> {
+    let qr = qrcode::QrCode::new(text.as_bytes()).map_err(err)?;
+    Ok(qr
         .render::<qrcode::render::svg::Color>()
         .min_dimensions(232, 232)
         .dark_color(qrcode::render::svg::Color("#000000"))
         .light_color(qrcode::render::svg::Color("#ffffff"))
-        .build();
-    Ok(Sharing { url, qr })
+        .build())
 }
 
 /// This computer's address in the network its default route goes through, only when that network is private: on a

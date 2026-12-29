@@ -53,6 +53,12 @@ export function useFontFamilies(): FontList {
 
 const weights = new Map<string, Promise<number[]>>();
 
+/** Asks for the fonts again, as a project from the phone may bring its own. */
+export function forgetFonts() {
+  request = null;
+  weights.clear();
+}
+
 /** The weights `family` can pick, fetched once per family; null while they load, every weight when they could not. */
 export function useFontWeights(family: string | null | undefined): number[] | null {
   const key = family || DEFAULT_FONT;

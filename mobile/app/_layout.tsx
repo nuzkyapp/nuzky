@@ -84,6 +84,9 @@ export default function Root() {
         <Stack.Screen name="cover" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="sign-in" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="scan" options={{ presentation: 'fullScreenModal' }} />
+        <Stack.Screen name="link" options={fitted} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
         <Stack.Screen name="versions" options={sheet(0.72)} />
@@ -92,7 +95,7 @@ export default function Root() {
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="ai-agents" options={fitted} />
-        <Stack.Screen name="claude-key" options={fitted} />
+        <Stack.Screen name="ai-key" options={fitted} />
         <Stack.Screen name="ai-consent" options={fitted} />
         <Stack.Screen name="style-rule" options={fitted} />
       </Stack>

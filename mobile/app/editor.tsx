@@ -18,6 +18,7 @@ import { AccessibilityInfo, Alert, PixelRatio, Pressable, ScrollView, StyleSheet
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
+import { ElsewhereNotice } from '../src/components/Nearby';
 import { Notice } from '../src/components/Notice';
 import { ExportDone } from '../src/editor/ExportDone';
 import { format } from '../src/editor/ExportSheet';
@@ -187,6 +188,7 @@ export default function Editor() {
     await closeVoiceover();
     if (snapshot && nothingIn(snapshot)) await closeProject(true).catch(() => {});
     else call('pause').catch(() => {});
+    call('nearbyClosed').catch(() => {});
     router.back();
   }
 
@@ -212,11 +214,12 @@ export default function Editor() {
   const meta = `${metaText} · ${saveState}`;
   const renaming = {
     accessibilityRole: 'button' as const,
-    accessibilityLabel: `${project.name}, ${lock ? 'AI is editing' : meta}`,
+    accessibilityLabel: `${project.name}, ${lock ?? meta}`,
     accessibilityHint: lock ?? (openName ? 'Opens another timeline or renames the project' : 'Renames the project'),
     accessibilityState: { disabled: !!lock },
     onPress: () => (lock ? sayWhy(lock) : openName ? pickTimeline() : renameOpen(project.name)),
   };
+  const lockedBy = snapshot.openRunLabel ? 'AI is editing' : `On ${snapshot.elsewhere}`;
   const metaState = (
     <View style={styles.meta} accessible accessibilityLabel={meta}>
       <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
@@ -234,10 +237,10 @@ export default function Editor() {
         {undone}
       </Text>
     ) : lock ? (
-      <View style={styles.meta} accessible accessibilityLabel="AI is editing">
+      <View style={styles.meta} accessible accessibilityLabel={lockedBy}>
         <View style={styles.liveDot} />
         <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaLive}>
-          AI is editing
+          {lockedBy}
         </Text>
       </View>
     ) : saveFailed ? (
@@ -605,7 +608,8 @@ export default function Editor() {
           onKeepEditing={closeMade}
         />
       )}
-      {missing && lostNotice && (
+      <ElsewhereNotice onLeave={leave} />
+      {missing && lostNotice && !snapshot.elsewhere && (
         <Notice
           Icon={FileX}
           title={`A ${lostKind(missing)} is missing`}

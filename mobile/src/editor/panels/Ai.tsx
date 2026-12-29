@@ -36,18 +36,18 @@ import {
   aiReady,
   askForCover,
   followProject,
-  isClaude,
   loadModels,
   loadStatus,
   longChat,
   newChat,
   providerName,
+  providerOf,
   reopenLast,
   useAi,
   type AiAbout,
   type ChatItem,
 } from '../../ai';
-import { ChatGptMark, ClaudeMark } from '../../components/AiMarks';
+import { AI_TINTS, AiMark } from '../../components/AiMarks';
 import { ReportAnswer } from '../../components/ReportAnswer';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
@@ -123,7 +123,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const online = useOnline().online || demo;
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch ?? null);
   const status = useAi((s) => s.status);
-  const claude = useAi((s) => s.claude);
+  const keys = useAi((s) => s.keys);
   const empty = useAi(quiet);
   const working = useAi((s) => !!s.turn);
   const models = useAi((s) => s.models);
@@ -163,7 +163,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
       onPanResponderTerminate: () => Animated.spring(pull, { toValue: 0, useNativeDriver: true }).start(),
     }),
   ).current;
-  const ready = aiReady({ status, claude });
+  const ready = aiReady({ status, keys });
   const hasModels = models !== null;
 
   useEffect(() => {
@@ -227,12 +227,12 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               <View style={styles.signIn}>
                 <Text style={styles.text}>
                   {status.state === 'signedIn' && !status.plan
-                    ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with Claude."
+                    ? "ChatGPT hasn't allowed Nuzky to use your plan yet. Sign in again and allow it, or edit with your own API key."
                     : status.state === 'signedOut' && status.notice === 'ended'
-                      ? 'Your ChatGPT sign-in ended. Sign in again, or edit with Claude.'
+                      ? 'Your ChatGPT sign-in ended. Sign in again, or edit with your own API key.'
                       : about === 'style'
                         ? 'Talk your style through with AI. It changes how it edits every video.'
-                        : 'Tell AI what to change in your own words. It edits this video with Claude or ChatGPT.'}
+                        : 'Tell AI what to change in your own words.'}
                 </Text>
                 <Button Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
               </View>
@@ -319,8 +319,8 @@ function Head({ about, listing, onList, narrow }: { about: AiAbout; listing: boo
         hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
         onPress={() => router.push('/ai-picker')}
         style={[styles.picker, !online && styles.dim]}>
-        <View style={[styles.agentMark, { backgroundColor: isClaude(model) ? '#d97757' : '#10a37f' }]}>
-          {isClaude(model) ? <ClaudeMark size={14} /> : <ChatGptMark size={15} />}
+        <View style={[styles.agentMark, { backgroundColor: AI_TINTS[providerOf(model)] }]}>
+          <AiMark provider={providerOf(model)} size={14} />
         </View>
         <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.title}>
           {providerName(model)}

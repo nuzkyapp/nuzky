@@ -21,6 +21,7 @@ mod home;
 mod jobs;
 mod look;
 mod media;
+mod nearby;
 mod open;
 mod picture;
 mod platform;
@@ -53,6 +54,7 @@ const AREAS: &[Area] = &[
     text::AREA,
     assistant::AREA,
     account::AREA,
+    nearby::AREA,
     style::AREA,
     reels::AREA,
     cover::AREA,
@@ -169,12 +171,12 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         "chatgptSignIn" => return ai::sign_in(given.flag("anotherAccount")),
         "chatgptSignOut" => return account::job(ai::sign_out),
-        "claudeStatus" => return ai::claude_status(),
-        "claudeSetKey" => {
-            let key = text("key")?;
-            return account::job(move || ai::claude_set_key(&key));
+        "aiKeys" => return ai::keys(),
+        "aiSetKey" => {
+            let (service, key) = (ai::service(given.read("provider")?)?, text("key")?);
+            return account::job(move || ai::set_key(service, &key));
         }
-        "claudeForget" => return ai::claude_forget(),
+        "aiForgetKey" => return ai::forget_key(ai::service(given.read("provider")?)?),
         "probe" => return Ok(media::probe(given.read("paths")?)),
         "stopSound" => {
             media::stop_preview();
@@ -196,6 +198,13 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             open::close_for(app, &path)?;
         }
         open::wait_released(&path);
+        let opened = {
+            let _still = nuzky_core::nearby::still();
+            let mut app = APP.lock().unwrap();
+            open::open(app.as_mut().context("Call setup first")?, &path)?
+        };
+        nearby::opened();
+        return Ok(opened);
     }
     let mut guard = APP.lock().unwrap();
     let app = guard.as_mut().context("Call setup first")?;
@@ -216,7 +225,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             work::frame(project, int("tUs")?, (int("width")? as u32, int("height")? as u32), &cache)
         }
         "projectMoment" => work::best_moment(PathBuf::from(text("path")?), cache),
-        "open" => open::open(app, &PathBuf::from(text("path")?)),
         "close" => {
             let path = app.open.as_ref().map(|open| open.path.clone());
             open::close(app);
@@ -324,7 +332,6 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     std::fs::create_dir_all(&data)?;
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
-    nuzky_engine::text::set_added_fonts(data.join("fonts"));
     nuzky_session::show_set_aside();
     nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
     account::init(phone);
@@ -337,8 +344,9 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     if app.is_none() {
         let library = std::sync::Arc::new(work::library(cache.clone()));
         home::start(&library, &cache);
-        *app = Some(App { cache, open: None, library });
+        *app = Some(App { cache, open: None, library: library.clone() });
         account::start();
+        nearby::start(library);
     }
     home::started();
     Ok(json!({ "dataDir": data, "version": env!("CARGO_PKG_VERSION"), "limits": *nuzky_engine::edit::LIMITS }))

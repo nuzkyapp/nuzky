@@ -30,7 +30,7 @@ pub fn account_cancel_sign_in() {
 
 #[tauri::command]
 pub async fn account_sign_out() -> CmdResult<Status> {
-    tauri::async_runtime::spawn_blocking(|| account::account().sign_out().map_err(err)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(|| account::sign_out().map_err(err)).await.map_err(err)?
 }
 
 /// Opens the account's page in the browser, where the user changes their name or password or deletes the account.

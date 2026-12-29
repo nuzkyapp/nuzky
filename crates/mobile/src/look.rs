@@ -75,8 +75,12 @@ pub fn forget_renderer() {
     }
 }
 
+/// Fonts were added, which the next text finds.
 fn fonts() -> Value {
-    json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).font_families())
+    let mut text = TEXT.lock().unwrap();
+    let text = text.get_or_insert_with(TextRenderer::new);
+    text.refresh();
+    json!(text.font_families())
 }
 
 /// Keeps a font file the user chose beside Nuzky's data, where every renderer made from now on finds it, and gives
@@ -100,7 +104,7 @@ fn add_font(path: &Path, name: Option<&str>) -> Result<Value> {
         .find(|p| std::fs::read(p).map_or(true, |kept| kept == data))
         .context("No free name for the font")?;
     std::fs::write(target, data)?;
-    *TEXT.lock().unwrap() = None;
+    nuzky_engine::text::fonts_changed();
     Ok(json!(families))
 }
 

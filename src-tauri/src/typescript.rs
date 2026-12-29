@@ -153,6 +153,10 @@ fn generate() -> String {
     types.visit::<nuzky_core::vision::ExportModels>();
     types.visit::<crate::store::ProjectSummary>();
     types.visit::<nuzky_core::library::Listing>();
+    types.visit::<nuzky_core::nearby::Status>();
+    types.visit::<nuzky_account::CodeState>();
+    types.visit::<nuzky_account::Options>();
+    types.visit::<crate::nearby::PhoneCode>();
     types.visit::<nuzky_core::library::DeletedCollection>();
     types.visit::<nuzky_core::library::Said>();
     types.visit::<nuzky_core::library::ProjectPoster>();

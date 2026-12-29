@@ -15,6 +15,7 @@ import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, offerBetterMode
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
+import { listed } from "./lib/beatText";
 import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, undoAction, useEditor } from "./lib/store";
 import { formatDuration } from "./lib/time";
 import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
@@ -28,6 +29,7 @@ import { Toasts } from "./components/Toasts";
 import { Tour } from "./components/Tour";
 import { listenAgentEvents, panelRunEnded, takeRunSummary, useAgent } from "./lib/agent";
 import { agentUsed, useAgentCursor } from "./lib/agentCursor";
+import { listenNearby, useNearby } from "./lib/nearby";
 import { listenRemote, useRemote } from "./lib/remote";
 import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
 import { togglePanel, useDock, useDockLayout, useWindowSize } from "./lib/dock";
@@ -78,6 +80,8 @@ function isTyping(el: HTMLElement | null) {
 /** Controls whose own Space action (toggle, pick a menu item) wins over play and pause. */
 function usesSpace(el: HTMLElement | null) {
   if (!(el instanceof Element)) return false;
+  const clipSelectedByEnter = el.hasAttribute("data-clip-id");
+  if (clipSelectedByEnter) return false;
   if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) return true;
   return /^(checkbox|radio|switch|menuitem|menuitemradio|menuitemcheckbox|option)$/.test(el.getAttribute("role") ?? "");
 }
@@ -314,17 +318,27 @@ function onJob(job: JobEvent) {
   if (job.kind === "export" || job.id.startsWith("cover-export:")) endExport(job);
   // The dialog closes once an export starts, so a toast reports the result; a failure the open dialog shows itself.
   if (job.kind === "export" && job.id === exportJobId) {
-    if (job.status === "done") toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
+    if (job.status === "done") toast({ kind: "success", text: finishedText(job.files), action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
     if (job.status === "done" || job.status === "cancelled") useEditor.setState({ exportJobId: null });
     if (job.status === "failed" && !exportOpen) toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
   }
 }
 
+function finishedText(files: string[]) {
+  if (files.length < 2) return "Export finished";
+  const names = files.map((f) => f.split(/[\\/]/).pop() || f);
+  return `Export finished. Saved ${listed(names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more files`] : names)}.`;
+}
+
 function endExport(job: JobEvent) {
   if (job.status === "running") return;
-  const { exportStarted, jobs } = useEditor.getState();
+  const { exportStarted, jobs, toast } = useEditor.getState();
   if (job.status !== "done" && !runningExports(jobs).length) useEditor.setState({ exportPopover: false });
   const started = exportStarted[job.id];
+  if (job.status === "cancelled") {
+    const name = started?.name ?? job.label.replace(/^Exporting /, "");
+    toast({ kind: "info", text: `Export of ${name} cancelled. ${started?.files ? "Files already finished stay." : "No file was written."}` });
+  }
   if (job.status !== "failed" && started) {
     const { [job.id]: _, ...rest } = exportStarted;
     useEditor.setState({ exportStarted: rest });
@@ -592,7 +606,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, nearby: useNearby, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked },
   });
 
 async function startEditor() {
@@ -746,6 +760,7 @@ export default function App() {
   useUiContext();
   useEffect(listenAgentEvents, []);
   useEffect(listenRemote, []);
+  useEffect(listenNearby, []);
   useEffect(listenPreviewWindow, []);
   const drawn = useDrawn(!!snap);
 

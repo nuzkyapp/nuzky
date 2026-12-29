@@ -11,7 +11,7 @@ export function withQuery(path: string, query: string | null): string {
   return query ? `${path}?${query}` : path;
 }
 
-/** The phone app opened the page, which then leaves Google out: an app that offers it owes the App Store a sign-in that can hide the email address too (guideline 4.8). */
+/** The phone app opened the page. */
 export function fromPhone(search: URLSearchParams): boolean {
   return search.get("app") === "phone";
 }

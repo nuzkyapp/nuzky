@@ -90,7 +90,7 @@ import { usePreview } from "./preview";
 import { openReelsToFind, useReels } from "./reels";
 import { chooseDeliverable, deliverableBlocker } from "./deliverable";
 import { TOOLS, withPeriod, type ToolId } from "./tools";
-import { openSharing } from "./remote";
+import { openPhone } from "./remote";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
 import { useSetup } from "./setup";
@@ -101,7 +101,8 @@ import { useStickers } from "./stickers";
 import { openStyle } from "./style";
 import {
   AI_EDITING,
-  READ_ONLY,
+  lockWhy,
+  readOnlyWhy,
   addTransition,
   findClip,
   flipBlocker,
@@ -131,8 +132,7 @@ import { openSaveTemplate, showTemplates } from "./templates";
 import { openYoutube } from "./youtube";
 
 /** Where a command lives, as the palette groups them: the one home each feature has, then Nuzky itself. */
-export const SECTIONS = ["Tools", "Selected clip", "Timeline", "Add", "Preview", "Deliver", "App"] as const;
-export type Section = (typeof SECTIONS)[number];
+export type Section = "Tools" | "Selected clip" | "Timeline" | "Add" | "Preview" | "Deliver" | "App";
 
 /** Something the palette finds by name: it runs, or the keyboard goes to the control that does it. */
 export type Command = {
@@ -142,8 +142,12 @@ export type Command = {
   /** A few words after the name: where it lives or what it does. */
   detail: string;
   icon: LucideIcon;
-  /** More words it is found by, in English and Czech. */
+  /** More words it is found by, in English and Czech. Words that mean it only together are joined by hyphens. */
   terms: string;
+  /** What it is called on screen, its label when left out; none for one of many kinds, whose name alone more often means another action. */
+  names?: string[];
+  /** `run` alone changes the video or starts to, unlike one that shows, plays or opens something. */
+  edits?: boolean;
   /** The editor's key action, whose keys the row shows. */
   key?: ActionId;
   /** It also works over the home screen; the others need the editor. */
@@ -154,7 +158,7 @@ export type Command = {
 };
 
 const TOOL_TERMS: Record<ToolId, string> = {
-  cleanup: "retakes pauses filler silence remove cut speech vyčistit řeč pauzy přeřeky vata",
+  cleanup: "retakes pauses filler silence remove-pauses cut speech vyčistit řeč pauzy přeřeky vata",
   captions: "subtitles generate titulky vygenerovat",
   zooms: "zoom punch in přiblížit zoomy",
   beat: "music rhythm beats song hudba rytmus beat",
@@ -162,7 +166,7 @@ const TOOL_TERMS: Record<ToolId, string> = {
   recap: "summary changes shrnutí rekapitulace",
 };
 
-/** The one-click edits of the whole video in the rail's Tools, first in the palette under Tools. */
+/** The one-click edits of the whole video in the rail's Tools. */
 export const TOOL_COMMANDS: Command[] = TOOLS.map((t) => ({
   id: `tool-${t.id}`,
   label: t.label,
@@ -170,6 +174,7 @@ export const TOOL_COMMANDS: Command[] = TOOLS.map((t) => ({
   detail: `Tools · ${t.detail[0].toLowerCase()}${t.detail.slice(1).replace(/\.$/, "")}`,
   icon: t.icon,
   terms: TOOL_TERMS[t.id],
+  edits: true,
   why: () => {
     const why = t.why();
     return why && withPeriod(why);
@@ -181,6 +186,7 @@ const FULL = "Leave the full screen preview first.";
 const sentence = (text: string) => `${text[0].toUpperCase()}${text.slice(1)}.`;
 /** Changes the project, so the AI's lock holds it back. */
 const EDITS = new Set<ActionId>(["split", "deleteLeft", "deleteRight", "freeze", "crop", "addTransition", "delete", "duplicate", "cut", "paste", "pasteAttributes", "undo", "redo", "import"]);
+const opensDialog = (action: ActionId) => action === "import";
 
 /** Why a key's action does nothing here and now, as what to do next; null when it would act. */
 function whyNot(action: ActionId): string | null {
@@ -190,7 +196,7 @@ function whyNot(action: ActionId): string | null {
   if (useCover.getState().open && RESTS_IN_COVER.has(action)) return "Close the cover editor first.";
   if (useReels.getState().open && !WORKS_IN_REELS.has(action)) return "Leave reels first.";
   if (usePreview.getState().full && RESTS_IN_FULL.has(action)) return FULL;
-  if (EDITS.has(action) && s.snap.readOnly) return READ_ONLY;
+  if (EDITS.has(action) && s.snap.readOnly) return readOnlyWhy(s.snap);
   if (EDITS.has(action) && s.aiRun && s.lockShown) return AI_EDITING;
   const t = Math.round(s.timeUs);
   switch (action) {
@@ -232,7 +238,7 @@ function whyNot(action: ActionId): string | null {
   return null;
 }
 
-type Keyed = { section: Section; detail: string; icon: LucideIcon; terms: string; label?: string };
+type Keyed = { section: Section; detail: string; icon: LucideIcon; terms: string; label?: string; names?: string[] };
 
 /** Each key's action with its section, where its button lives, its icon, the words it is found by, and a name of its own where the key's is too short to tell. */
 const KEYED: Partial<Record<ActionId, Keyed>> = {
@@ -246,14 +252,14 @@ const KEYED: Partial<Record<ActionId, Keyed>> = {
   goStart: { section: "Preview", detail: "Playhead", icon: ArrowLeftToLine, terms: "beginning playhead na začátek" },
   goEnd: { section: "Preview", detail: "Playhead", icon: ArrowRightToLine, terms: "playhead na konec" },
   mute: { section: "Preview", detail: "Preview", icon: VolumeX, terms: "sound volume unmute ztlumit zvuk hlasitost" },
-  loop: { section: "Preview", detail: "Preview", icon: Repeat, terms: "repeat again cycle opakovat smyčka dokola znovu" },
+  loop: { section: "Preview", detail: "Preview", icon: Repeat, terms: "repeat again cycle opakovat-přehrávání smyčka dokola přehrát-znovu" },
   slower: { section: "Preview", detail: "Preview", icon: Turtle, terms: "speed playback zpomalit pomaleji rychlost přehrávání" },
   faster: { section: "Preview", detail: "Preview", icon: Rabbit, terms: "speed playback zrychlit rychleji rychlost přehrávání" },
   fullScreen: { section: "Preview", detail: "Preview", icon: Maximize2, terms: "fullscreen celá obrazovka přes celou obrazovku" },
   previewWindow: { section: "Preview", detail: "Preview", icon: ScreenShare, terms: "second screen monitor display external pop out detach separate druhý monitor obrazovka samostatné vlastní okno náhled" },
-  split: { section: "Timeline", detail: "Timeline", icon: Scissors, terms: "cut razor blade rozdělit rozstřihnout střih nůžky" },
-  deleteLeft: { section: "Timeline", detail: "Timeline", icon: PanelLeftClose, terms: "trim start delete left smazat vlevo oříznout začátek ustřihnout" },
-  deleteRight: { section: "Timeline", detail: "Timeline", icon: PanelRightClose, terms: "trim end delete right smazat vpravo oříznout konec ustřihnout" },
+  split: { section: "Timeline", detail: "Timeline", icon: Scissors, terms: "cut razor blade rozdělit rozstřihnout střih nůžky", names: ["Split"] },
+  deleteLeft: { section: "Timeline", detail: "Timeline", icon: PanelLeftClose, terms: "trim start delete-left smazat-vlevo oříznout-začátek ustřihnout" },
+  deleteRight: { section: "Timeline", detail: "Timeline", icon: PanelRightClose, terms: "trim end delete-right smazat-vpravo oříznout-konec ustřihnout" },
   freeze: { section: "Timeline", detail: "Timeline", icon: Snowflake, terms: "still hold zmrazit snímek zastavit obraz" },
   crop: { section: "Selected clip", detail: "Preview", icon: Crop, terms: "aspect ratio cut picture vertical square oříznout ořez poměr stran výřez" },
   addTransition: { section: "Timeline", detail: "Timeline", icon: Blend, terms: "dissolve fade cut přechod prolínačka střih" },
@@ -302,6 +308,7 @@ function tab(id: string, label: string, panelTab: PanelTab, icon: LucideIcon, te
     detail: name === label ? "Library" : name,
     icon,
     terms,
+    names: [label, name],
     why: libraryWhy,
     run: () => {
       openLibrary(panelTab);
@@ -311,10 +318,7 @@ function tab(id: string, label: string, panelTab: PanelTab, icon: LucideIcon, te
   };
 }
 
-const locked = () => {
-  const s = useEditor.getState();
-  return s.aiRun && s.lockShown ? AI_EDITING : null;
-};
+const locked = () => lockWhy(useEditor.getState());
 
 /** Why the control `selector` names cannot be pressed: what it says itself while disabled, as a sentence. */
 function controlWhy(selector: string): string | null {
@@ -327,14 +331,14 @@ function controlWhy(selector: string): string | null {
   // The full screen preview covers everything but its own controls.
   if (usePreview.getState().full && !el.closest("section[aria-label=Preview]")) return FULL;
   if (!el.disabled && el.getAttribute("aria-disabled") !== "true") return null;
-  if (locked()) return AI_EDITING;
+  if (locked()) return locked();
   // "Rotate: select a clip first" names the button the row already names.
   const said = (el.title || el.getAttribute("aria-label") || "").replace(/^[^:]+:\s*/, "").replace(/\.$/, "");
   return said ? sentence(said) : null;
 }
 
 /** A button on screen, pressed as a click would, with the keyboard left on it. */
-function button(id: string, label: string, section: Section, detail: string, icon: LucideIcon, terms: string, selector: string): Command {
+function button(id: string, label: string, section: Section, detail: string, icon: LucideIcon, terms: string, selector: string, edits = false): Command {
   return {
     id,
     label,
@@ -342,6 +346,7 @@ function button(id: string, label: string, section: Section, detail: string, ico
     detail,
     icon,
     terms,
+    edits,
     why: () => controlWhy(selector),
     run: () => {
       const el = document.querySelector<HTMLElement>(selector);
@@ -352,10 +357,13 @@ function button(id: string, label: string, section: Section, detail: string, ico
 }
 
 
-/** Every action the palette offers, the most used first, as ties keep this order. */
+/** The editor's actions, the most used first, as ties keep this order. */
 const COMMANDS: Command[] = [
   ...ACTIONS.filter((a) => KEYED[a.id]).map(
-    (a): Command => ({ id: a.id, label: a.label, ...KEYED[a.id]!, key: a.id, why: () => whyNot(a.id), run: () => runAction(a.id) }),
+    (a): Command => {
+      const { label = a.label, names = [], ...keyed } = KEYED[a.id]!;
+      return { id: a.id, label, ...keyed, names: [label, a.label, ...names], edits: EDITS.has(a.id) && !opensDialog(a.id), key: a.id, why: () => whyNot(a.id), run: () => runAction(a.id) };
+    },
   ),
   tab("captions", "Add captions", "captions", Captions, "generate subtitles auto přidat titulky vygenerovat automatické", "[data-generate-captions]"),
   tab("transcribe", "Transcribe speech", "transcript", ScrollText, "transcript text přepis přepsat řeč text mluvené slovo", "[data-transcribe]"),
@@ -367,7 +375,7 @@ const COMMANDS: Command[] = [
   tab("videoEffects", "Effects", "effects", Aperture, "vhs glitch glow blur shake flash fisheye look efekty vzhled záblesk rozmazání třes", undefined),
   tab("filters", "Filters and LUTs", "filters", Palette, "color colour log lut grade filtr barvy barevné korekce", undefined),
   tab("adjustment", "Add adjustment layer", "filters", SlidersHorizontal, "adjustment layer grade colour over all clips vrstva úprav barevná korekce přes všechny klipy", "[data-add-adjustment]"),
-  button("newTimeline", "New timeline", "Timeline", "Timeline", Rows3, "sequence second video vertical version duplicate nová časová osa druhé video na výšku kopie", "[data-new-timeline], [data-add-timeline]"),
+  button("newTimeline", "New timeline", "Timeline", "Timeline", Rows3, "sequence second video vertical version duplicate nová časová osa druhé video na výšku kopie", "[data-new-timeline], [data-add-timeline]", true),
   {
     id: "splitScreen",
     label: "Split screen",
@@ -385,7 +393,7 @@ const COMMANDS: Command[] = [
   },
   tab("plugins", "Plugins", "plugins", Puzzle, "plugin rozšíření doplňky", undefined),
   tab("media", "Media", "media", Film, "library files média knihovna soubory", undefined),
-  button("detach", "Detach audio", "Selected clip", "Timeline", Unlink, "separate sound oddělit zvuk odpojit", "[data-detach-audio]"),
+  button("detach", "Detach audio", "Selected clip", "Timeline", Unlink, "separate sound oddělit zvuk odpojit", "[data-detach-audio]", true),
   {
     id: "splitSound",
     label: "Split voice and background",
@@ -393,9 +401,10 @@ const COMMANDS: Command[] = [
     detail: "Inspector",
     icon: AudioWaveform,
     terms: "separate isolate vocals music stems noise remove music oddělit hlas od hudby pozadí odstranit hudbu zpěv ruch",
+    edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       if (useSplitSound.getState().job) return `${SPLITTING}.`;
       const clips = snap ? selection.map((id) => findClip(snap.project, id)?.clip).filter((c) => !!c) : [];
       if (!snap || clips.length === 0) return "Select a clip with sound first.";
@@ -411,9 +420,10 @@ const COMMANDS: Command[] = [
     detail: "Inspector",
     icon: ScanSearch,
     terms: "upscale sharpen enlarge restore old small blurry vylepšit zvětšit doostřit rozmazané staré video kvalita",
+    edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       const clips = snap ? selection.map((id) => findClip(snap.project, id)) : [];
       const pictures = clips.filter((f) => f?.clip.content.type === "media" && f.track.kind === "video");
       if (pictures.length === 0) return "Select a video or image clip first.";
@@ -428,9 +438,10 @@ const COMMANDS: Command[] = [
     detail: "Inspector",
     icon: Brush,
     terms: "mask rotoscope brush remove background object vyříznout objekt štětec odstranit pozadí maska auto pes",
+    edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       const found = snap && selection.length === 1 ? findClip(snap.project, selection[0]) : undefined;
       return found?.clip.content.type === "media" && found.track.kind === "video" ? null : "Select one video or image clip first.";
     },
@@ -448,14 +459,15 @@ const COMMANDS: Command[] = [
     detail: "Clip menu",
     icon: RotateCwSquare,
     terms: "turn otočit natočit",
+    edits: true,
     why: () => {
       const s = useEditor.getState();
       if (!s.snap) return "Open a project first.";
       if (useCover.getState().open) return "Close the cover editor first.";
       if (useReels.getState().open) return "Leave reels first.";
       if (usePreview.getState().full) return FULL;
-      if (s.snap.readOnly) return READ_ONLY;
-      if (locked()) return AI_EDITING;
+      if (s.snap.readOnly) return readOnlyWhy(s.snap);
+      if (locked()) return locked();
       const blocker = rotateBlocker(s.snap.project, s.selection);
       return blocker && sentence(blocker);
     },
@@ -474,14 +486,15 @@ const COMMANDS: Command[] = [
       detail: "Inspector",
       icon,
       terms,
+      edits: true,
       why: () => {
         const s = useEditor.getState();
         if (!s.snap) return "Open a project first.";
         if (useCover.getState().open) return "Close the cover editor first.";
         if (useReels.getState().open) return "Leave reels first.";
         if (usePreview.getState().full) return FULL;
-        if (s.snap.readOnly) return READ_ONLY;
-        if (locked()) return AI_EDITING;
+        if (s.snap.readOnly) return readOnlyWhy(s.snap);
+        if (locked()) return locked();
         const blocker = flipBlocker(s.snap.project, s.selection);
         return blocker && sentence(blocker);
       },
@@ -500,7 +513,7 @@ const COMMANDS: Command[] = [
     run: () => void setVoiceoverMode("read"),
   },
   button("compare", "Compare before and after", "Preview", "Preview", SquareSplitHorizontal, "original colour porovnat před po originál barvy", "[data-compare]"),
-  button("safeZone", "Safe zones for Reels and TikTok", "Preview", "Preview", SquareDashed, "safe area vertical bezpečná zóna reels tiktok", "[data-safe-zone]"),
+  button("safeZone", "Safe zones for Reels and TikTok", "Preview", "Preview", SquareDashed, "safe area vertical-video bezpečná zóna reels tiktok", "[data-safe-zone]"),
   button("ratio", "Ratio", "Preview", "Preview", RectangleHorizontal, "format aspect vertical 9:16 16:9 formát poměr stran na výšku na šířku", "[data-ratio]"),
   button("quality", "Resolution and frame rate", "Deliver", "Top bar", SlidersHorizontal, "quality fps 1080p 4k kvalita rozlišení snímková frekvence", "[data-quality]"),
   button("versions", "Versions", "App", "Top bar", History, "history restore verze historie obnovit", "[data-versions]"),
@@ -554,7 +567,7 @@ const COMMANDS: Command[] = [
     section: "App",
     detail: "AI panel",
     icon: Clapperboard,
-    terms: "template reel like similar copy style šablona jako podobně styl vzor",
+    terms: "template reel like similar copy-style šablona jako podobně podobný-styl vzor",
     why: () => (useEditor.getState().snap ? null : "Open a project first."),
     run: openTemplate,
   },
@@ -564,7 +577,7 @@ const COMMANDS: Command[] = [
     section: "App",
     detail: "Templates",
     icon: LayoutTemplate,
-    terms: "template preset reuse format slots šablona uložit formát znovu použít",
+    terms: "template preset reuse format slots šablona uložit formát znovu-použít",
     why: () => {
       const { snap } = useEditor.getState();
       return snap && projectDuration(snap.project) > 0 ? null : "Add a video or picture first.";
@@ -577,14 +590,14 @@ const COMMANDS: Command[] = [
   { id: "templates", label: "New video from a template…", section: "App", detail: "Templates", home: true, icon: LayoutTemplate, terms: "template start preset šablona nové video začít", why: () => null, run: showTemplates },
   {
     id: "share",
-    label: "Edit from your phone",
+    label: "Your phone",
     section: "App",
-    detail: "Or another computer",
+    detail: "Sign it in, or edit in its browser",
     icon: QrCode,
-    terms: "qr code remote mobile share telefon mobil sdílet",
+    terms: "qr code remote mobile share edit sync copy iphone android telefon mobil sdílet",
     home: true,
-    why: () => (useEditor.getState().snap ? null : "Open a project first."),
-    run: () => void openSharing(),
+    why: () => null,
+    run: openPhone,
   },
   { id: "settings", label: "Settings", section: "App", detail: "Settings", icon: Settings, terms: "preferences options nastavení předvolby", home: true, why: () => null, run: () => openSettings() },
   { id: "keys", label: "Keyboard shortcuts", section: "App", detail: "Settings", icon: Keyboard, terms: "keys hotkeys klávesové zkratky klávesy", home: true, why: () => null, run: () => openSettings("keyboard") },
@@ -606,7 +619,7 @@ const COMMANDS: Command[] = [
     detail: "Settings",
     home: true,
     icon: Undo2,
-    terms: "downgrade rollback previous version older release vrátit starší předchozí verze",
+    terms: "downgrade rollback previous-version older release vrátit-starší předchozí-verze",
     why: () => {
       const { install } = useUpdates.getState();
       return earlierVersions().length === 0 ? "There is no earlier version." : install ? "Another version is on its way." : null;
@@ -648,7 +661,7 @@ function animationWhy(kind: AnimationKind, textOnly: boolean): string | null {
   if (!s.snap) return "Open a project first.";
   if (useCover.getState().open) return "Close the cover editor first.";
   if (useReels.getState().open) return "Leave reels first.";
-  if (s.snap.readOnly) return READ_ONLY;
+  if (s.snap.readOnly) return readOnlyWhy(s.snap);
   if (s.aiRun && s.lockShown) return AI_EDITING;
   const project = s.snap.project;
   const clips = s.selection.map((id) => findClip(project, id)?.clip).filter((c): c is Clip => !!c);
@@ -666,6 +679,8 @@ const ANIMATION_COMMANDS: Command[] = ANIMATIONS.map((a) => ({
   detail: `Animation · ${ANIMATION_DETAIL[a.kind]}`,
   icon: Sparkles,
   terms: "animation animate in entry intro animace nájezd",
+  names: [],
+  edits: true,
   why: () => animationWhy(a.kind, !!a.textOnly),
   run: () => {
     const s = useEditor.getState();
@@ -688,6 +703,8 @@ const TRANSITION_COMMANDS: Command[] = TRANSITIONS.map((t) => ({
   detail: "Transitions",
   icon: Blend,
   terms: "transition cut přechod střih",
+  names: [],
+  edits: true,
   why: () => whyNot("addTransition"),
   run: () => {
     const s = useEditor.getState();
@@ -740,9 +757,9 @@ function homeCommands(): Command[] {
   ];
 }
 
-/** What the palette offers over the editor, or only what works over the home screen, the Tools first. */
+/** What the palette offers over the editor, or only what works over the home screen, the more used first. */
 export function paletteCommands(home: boolean): Command[] {
-  const all = [...TOOL_COMMANDS, ...COMMANDS, ...ANIMATION_COMMANDS, ...TRANSITION_COMMANDS, ...homeCommands()];
+  const all = [...COMMANDS, ...TOOL_COMMANDS, ...ANIMATION_COMMANDS, ...TRANSITION_COMMANDS, ...homeCommands()];
   return home ? all.filter((c) => c.home) : all;
 }
 
@@ -759,12 +776,24 @@ export function distance(a: string, b: string): number {
   return d[a.length][b.length];
 }
 
+type SearchWord = { word: string; /** What it scores typed whole. */ whole: 3 | 4 | 5 };
+const searchWords = (c: Command): SearchWord[] => {
+  const strong = c.terms.split(" ").filter((term) => !term.includes("-"));
+  const joined = c.terms.split(" ").filter((term) => term.includes("-"));
+  return [
+    ...wordsOf([c.label, ...strong].join(" ")).map((word) => ({ word, whole: 5 as const })),
+    ...wordsOf(joined.join(" ")).map((word) => ({ word, whole: 4 as const })),
+    ...wordsOf(c.detail).map((word) => ({ word, whole: 3 as const })),
+  ];
+};
+
 /**
- * How well a typed word matches a word of the command: 4 the word, 3 its start, 2 inside it, 1 its start with a
- * typo (one from four letters, two from eight), 0 not at all.
+ * How well a typed word matches a word of the command: 5 the word, 4 when it means the command only with others, 3 when
+ * it only says where the command lives or what it does, 3 its start, 2 inside it, 1 its start with a typo (one from four
+ * letters, two from eight), 0 not at all.
  */
-function wordScore(typed: string, word: string): number {
-  if (word === typed) return 4;
+function wordScore(typed: string, { word, whole }: SearchWord): number {
+  if (word === typed) return whole;
   if (word.startsWith(typed)) return 3;
   if (typed.length >= 3 && word.includes(typed)) return 2;
   if (typed.length < 4) return 0;
@@ -776,8 +805,9 @@ function wordScore(typed: string, word: string): number {
 export type Found = { command: Command; score: number; /** Every typed word matched without a typo. */ exact: boolean };
 
 /**
- * The commands every typed word matches, best first: by name, detail or the words they are found by, ignoring case
- * and accents, a part of a word or a word with a typo.
+ * The commands every typed word matches, the one Enter should run first: by name, detail or the words they are found
+ * by, ignoring case and accents, a part of a word or a word with a typo. The best match goes first, matches with a typo
+ * last. Of equal matches one that can run now goes first, then one that leaves the video as it is, then the more used.
  */
 export function findCommands(query: string, commands: Command[]): Found[] {
   const typed = wordsOf(query);
@@ -785,11 +815,12 @@ export function findCommands(query: string, commands: Command[]): Found[] {
   const whole = fold(query.trim());
   return commands
     .flatMap((command) => {
-      const words = wordsOf(`${command.label} ${command.detail} ${command.terms}`);
+      const words = searchWords(command);
       const scores = typed.map((t) => Math.max(0, ...words.map((w) => wordScore(t, w))));
       if (scores.some((s) => s === 0)) return [];
-      const named = fold(command.label).startsWith(whole) ? 3 : 0;
-      return [{ command, score: scores.reduce((a, b) => a + b, 0) + named, exact: scores.every((s) => s >= 2) }];
+      const names = (command.names ?? [command.label]).map(fold);
+      const named = names.includes(whole) ? 6 : names.some((name) => name.startsWith(whole)) ? 3 : 0;
+      return [{ command, score: scores.reduce((a, b) => a + b, 0) + named, exact: scores.every((s) => s >= 2), off: command.why() !== null }];
     })
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || Number(a.off) - Number(b.off) || Number(!!a.command.edits) - Number(!!b.command.edits));
 }

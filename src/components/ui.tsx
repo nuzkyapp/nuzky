@@ -6,7 +6,7 @@ import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
 import { parseNumber } from "../lib/numbers";
 import { weightOf } from "../lib/presets";
-import { AI_EDITING, COMPARING, useAiLocked, useEditor } from "../lib/store";
+import { AI_EDITING, useLockWhy } from "../lib/store";
 import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
 import type { AnimationKind, TextShadow, TextStyle } from "../lib/types";
 
@@ -137,7 +137,7 @@ export function DisabledHint() {
     setHint({ text, x: Math.max(half, Math.min(window.innerWidth - half, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
   };
   // A run that starts or ends locks or unlocks the focused control, so its hint follows.
-  const locked = useAiLocked();
+  const locked = useLockWhy();
   useEffect(() => {
     if (document.activeElement instanceof HTMLElement) show(document.activeElement);
   }, [locked]);
@@ -382,7 +382,7 @@ export function Tooltip() {
           <path d="M0 7L7 0L14 7Z" />
         </svg>
       )}
-      <span className="min-w-0">{tip.text}</span>
+      <span className="min-w-0 break-words">{tip.text}</span>
       {tip.key && <kbd className="tabular shrink-0 rounded-[4px] bg-white/[.08] px-[5px] font-sans text-[11px] leading-4 font-medium text-muted shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)]">{tip.key}</kbd>}
     </div>,
     document.body,
@@ -390,13 +390,11 @@ export function Tooltip() {
 }
 
 /**
- * Locks the editing controls inside while an agent's run is open. Buttons stay focusable and give
+ * Locks the editing controls inside while an agent's run is open or another device edits the project. Buttons stay focusable and give
  * the reason; fields are disabled with the reason as their tooltip.
  */
 export function AiLock({ children }: { children: ReactNode }) {
-  const locked = useAiLocked();
-  const comparing = useEditor((s) => s.comparing !== null);
-  return <LockReason.Provider value={comparing ? COMPARING : locked ? AI_EDITING : null}>{children}</LockReason.Provider>;
+  return <LockReason.Provider value={useLockWhy()}>{children}</LockReason.Provider>;
 }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {

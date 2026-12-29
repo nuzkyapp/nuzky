@@ -43,7 +43,7 @@ function Version({ notes, fresh }: { notes: Notes; fresh: boolean }) {
     <View style={styles.version}>
       <View style={styles.head}>
         <Text accessibilityRole="header" style={styles.number}>
-          Nuzky {notes.version.split('-')[0]}
+          Nuzky {notes.version}
         </Text>
         {fresh && <Text style={styles.fresh}>New</Text>}
         {notes.date && <Text style={styles.date}>{longDate(notes.date)}</Text>}

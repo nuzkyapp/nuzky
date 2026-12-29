@@ -1,23 +1,26 @@
 "use client";
 
 import { useState, type FormEvent, type ReactNode } from "react";
-import { continueTo, explain, post, type Failure } from "@/lib/client";
-import { accountPage, nextPage, withQuery, type Flow } from "@/lib/oauth-query";
-import { codeField, emailField, Field, GoogleButton, newPasswordField, Note, Or, PrimaryButton, Problem, TextLink } from "./ui";
+import { continueTo, explain, post, type Failure, type Result } from "@/lib/client";
+import { accountPage, nextPage, type Flow } from "@/lib/oauth-query";
+import type { Provider } from "@/lib/providers";
+import {
+  AppleButton,
+  codeField,
+  emailField,
+  Field,
+  GoogleButton,
+  newPasswordField,
+  Note,
+  Or,
+  PrimaryButton,
+  Problem,
+  TextButton,
+  TextLink,
+} from "./ui";
 
 function oauth({ oauthQuery }: Flow) {
   return oauthQuery ? { oauth_query: oauthQuery } : {};
-}
-
-function WithGoogle({ flow, children }: { flow: Flow; children: ReactNode }) {
-  if (flow.phone) return children;
-  return (
-    <>
-      <GoogleButton href={withQuery("/sign-in/google", flow.oauthQuery)} />
-      <Or />
-      {children}
-    </>
-  );
 }
 
 function Form({ onSubmit, children }: { onSubmit: () => Promise<void>; children: ReactNode }) {
@@ -41,117 +44,137 @@ function Form({ onSubmit, children }: { onSubmit: () => Promise<void>; children:
   );
 }
 
-export function SignInForm({ flow, problem: initialProblem }: { flow: Flow; problem?: string }) {
+type Step = "email" | "password" | "code" | "confirm";
+
+export function SignInForm({ flow, options, problem: initialProblem }: { flow: Flow; options: Record<Provider, boolean>; problem?: string }) {
+  const [step, setStep] = useState<Step>("email");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [problem, setProblem] = useState(initialProblem ?? "");
-  const [needsCode, setNeedsCode] = useState(false);
 
-  if (needsCode) return <CodeStep email={email} password={password} flow={flow} />;
+  const sendCode = () => post("/api/auth/email-otp/send-verification-otp", { email, type: "sign-in" });
+  const signInWithPassword = () => post("/api/auth/sign-in/email", { email, password, ...oauth(flow) });
 
+  function show(next: Step) {
+    setProblem("");
+    setStep(next);
+  }
+
+  if (step === "code" || step === "confirm")
+    return (
+      <CodeStep
+        email={email}
+        flow={flow}
+        verify={(otp) => post(step === "code" ? "/api/auth/sign-in/email-otp" : "/api/auth/email-otp/verify-email", { email, otp, ...oauth(flow) })}
+        sendAgain={step === "code" ? sendCode : signInWithPassword}
+        back={() => show("email")}
+      />
+    );
+
+  const withPassword = step === "password";
   return (
-    <WithGoogle flow={flow}>
+    <>
+      {options.apple || options.google ? (
+        <>
+          <div className="mt-1.5 flex flex-col gap-2.5">
+            {options.apple ? <AppleButton href={nextPage("/sign-in/apple", flow)} /> : null}
+            {options.google ? <GoogleButton href={nextPage("/sign-in/google", flow)} /> : null}
+          </div>
+          <Or />
+        </>
+      ) : null}
       <Form
         onSubmit={async () => {
           setProblem("");
-          const result = await post("/api/auth/sign-in/email", { email, password, ...oauth(flow) });
-          if (result.ok) return continueTo(result.data, accountPage(flow.phone));
-          if (result.code === "EMAIL_NOT_VERIFIED") return setNeedsCode(true);
+          const result = await (withPassword ? signInWithPassword() : sendCode());
+          if (result.ok) return withPassword ? continueTo(result.data, accountPage(flow.phone)) : setStep("code");
+          if (result.code === "EMAIL_NOT_VERIFIED") return setStep("confirm");
           setProblem(explain(result));
         }}
       >
-        <Field {...emailField} value={email} onChange={(e) => setEmail(e.target.value)} />
-        <Field
-          label="Password"
-          type="password"
-          name="password"
-          autoComplete="current-password"
-          required
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
+        <Field key={step} {...emailField} autoFocus={!withPassword || !email} value={email} onChange={(e) => setEmail(e.target.value)} />
+        {withPassword ? (
+          <Field
+            label="Password"
+            type="password"
+            name="password"
+            autoComplete="current-password"
+            required
+            autoFocus={email !== ""}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        ) : null}
         {problem ? <Problem>{problem}</Problem> : null}
-        <PrimaryButton type="submit">Sign in</PrimaryButton>
-        <div className="flex justify-between text-xs">
-          <TextLink href={nextPage("/forgot-password", flow)}>Forgot password?</TextLink>
-          <span className="text-muted">
-            New here? <TextLink href={nextPage("/sign-up", flow)}>Create an account</TextLink>
-          </span>
-        </div>
-        {flow.phone ? <Note>Made your account with Google? Choose Forgot password to set a password for its email address.</Note> : null}
+        <PrimaryButton type="submit">{withPassword ? "Sign in" : "Email me a code"}</PrimaryButton>
+        {withPassword ? (
+          <div className="flex justify-between text-xs">
+            <TextLink href={nextPage("/forgot-password", flow)}>Forgot password?</TextLink>
+            <TextButton onClick={() => show("email")}>Email me a code instead</TextButton>
+          </div>
+        ) : (
+          <>
+            <Note>New here? The code creates your account.</Note>
+            <div className="flex justify-between text-xs">
+              <TextButton onClick={() => show("password")}>Use a password instead</TextButton>
+              <TextLink href={nextPage("/forgot-password", flow)}>Forgot password?</TextLink>
+            </div>
+          </>
+        )}
       </Form>
-    </WithGoogle>
+    </>
   );
 }
 
-export function SignUpForm({ flow }: { flow: Flow }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [problem, setProblem] = useState("");
-  const [needsCode, setNeedsCode] = useState(false);
-
-  if (needsCode) return <CodeStep email={email} password={password} flow={flow} />;
-
-  return (
-    <WithGoogle flow={flow}>
-      <Form
-        onSubmit={async () => {
-          setProblem("");
-          const result = await post("/api/auth/sign-up/email", { email, password, name: "" });
-          if (result.ok) return setNeedsCode(true);
-          setProblem(explain(result));
-        }}
-      >
-        <Field {...emailField} value={email} onChange={(e) => setEmail(e.target.value)} />
-        <Field label="Password" name="password" {...newPasswordField} value={password} onChange={(e) => setPassword(e.target.value)} />
-        {problem ? <Problem>{problem}</Problem> : null}
-        <PrimaryButton type="submit">Create account</PrimaryButton>
-        <p className="text-center text-xs text-muted">
-          Have an account? <TextLink href={nextPage("/sign-in", flow)}>Sign in</TextLink>
-        </p>
-      </Form>
-    </WithGoogle>
-  );
-}
-
-function CodeStep({ email, password, flow }: { flow: Flow; email: string; password: string }) {
+function CodeStep({
+  email,
+  flow,
+  verify,
+  sendAgain,
+  back,
+}: {
+  email: string;
+  flow: Flow;
+  verify: (code: string) => Promise<Result>;
+  sendAgain: () => Promise<Result>;
+  back: () => void;
+}) {
   const [code, setCode] = useState("");
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
-
-  async function sendAgain() {
-    setProblem("");
-    setNote("");
-    const result = await post("/api/auth/sign-in/email", { email, password, ...oauth(flow) });
-    if (result.ok) return continueTo(result.data, accountPage(flow.phone));
-    if (result.status === 429) return setProblem(explain(result));
-    setNote(`We sent a new code to ${email}.`);
-  }
 
   return (
     <Form
       onSubmit={async () => {
         setProblem("");
         setNote("");
-        const result = await post("/api/auth/email-otp/verify-email", { email, otp: code.trim(), ...oauth(flow) });
+        const result = await verify(code);
         if (result.ok) return continueTo(result.data, accountPage(flow.phone));
         setProblem(explain(result));
       }}
     >
       <Note>
-        We sent a 6-digit code to <span className="text-fg">{email}</span>. Enter it to finish.
+        We sent a 6-digit code to <span className="break-words text-fg">{email}</span>. Enter it to finish.
       </Note>
       <Field {...codeField} value={code} onChange={(e) => setCode(e.target.value.replace(/\s/g, ""))} />
       {problem ? <Problem>{problem}</Problem> : null}
       {note ? <Note>{note}</Note> : null}
       <PrimaryButton type="submit">Continue</PrimaryButton>
-      <button
-        type="button"
-        onClick={sendAgain}
-        className="self-center pointer-coarse:px-3 pointer-coarse:py-3.5 text-xs text-accent hover:underline focus-visible:underline focus-visible:outline-none"
-      >
-        Send a new code
-      </button>
+      <div className="flex justify-between text-xs">
+        <TextButton
+          onClick={async () => {
+            setProblem("");
+            setNote("");
+            const result = await sendAgain();
+            if (!result.ok && result.code !== "EMAIL_NOT_VERIFIED") return setProblem(explain(result));
+            setCode("");
+            setNote(`We sent a new code to ${email}.`);
+          }}
+        >
+          Send a new code
+        </TextButton>
+        <TextButton onClick={back}>Use another email</TextButton>
+      </div>
     </Form>
   );
 }

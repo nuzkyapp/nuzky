@@ -63,7 +63,11 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
         "trashProjects" => put_in_trash(args, app),
         "restoreProjects" => args.read::<Vec<String>>("ids").and_then(|ids| {
             let library = library.clone();
-            job(move || trash::restore(&library, &ids).map(|()| Value::Null))
+            job(move || {
+                trash::restore(&library, &ids)?;
+                crate::nearby::restored(&ids);
+                Ok(Value::Null)
+            })
         }),
         "deleteTrashed" => args.read::<Option<Vec<String>>>("ids").and_then(|ids| {
             let open = app.open.as_ref().map(|open| open.host.clone());
@@ -205,6 +209,7 @@ fn put_in_trash(args: &Args, app: &App) -> Result<Value> {
         for path in &paths {
             wait_released(Path::new(path));
         }
+        crate::nearby::trashed(&paths);
         let (ids, failed) = trash::put(&library, paths, &current)?;
         Ok(json!({ "ids": ids, "failed": failed }))
     })

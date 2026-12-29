@@ -66,7 +66,7 @@ class Computer(Person):
         self.click("settings-tab-account")
         self.gone("Checking your sign-in", key="settings-window")
 
-    def signs_in(self, how="email", mode="signup", email=EMAIL):
+    def signs_in(self, how="email", mode="email", email=EMAIL):
         """Presses the button `how`; the browser then does what `mode` says. Answers the addresses it opened."""
         from e2e.account import browse, visits
         browse(self.browser, mode, email)
@@ -112,7 +112,7 @@ def account():
         first = app.tokens()
         assert set(first) == {"access_token", "refresh_token", "expires_at"} and read(app.data / "account.json")["email"] == EMAIL
         nowhere(app, first["access_token"], first["refresh_token"])
-        browse(app.browser, "signin")
+        browse(app.browser, "email")
         app.click("account-main")
         assert soon("the account's page", lambda: opened(app.browser))[0] == {"method": "GET", "url": server.endpoints["url"] + "/account", "status": 200}
 
@@ -145,7 +145,7 @@ def account():
         app.sees("Your sign-in ended. Sign in again to keep using your account.", "Last signed in as", GOOGLE, key="settings-window")
         assert not app.tokens()
 
-        query = asked(app.signs_in("last-time-other", "signin"))
+        query = asked(app.signs_in("last-time-other", "email"))
         assert query["prompt"] == "login" and "provider" not in query
         kept = settled(view)
         server.server.terminate()
@@ -275,7 +275,7 @@ def two_computers():
         laptop.signs_in()
         laptop.sees("Synced just now", key="sync")
         studio.account()
-        studio.signs_in(mode="signin")
+        studio.signs_in(mode="email")
         studio.sees("Synced just now", key="sync")
         laptop.syncs()
         alike("sharing what each had", lambda app: app.style() == MINE and app.looks() == ["Mine", "Team yellow"])
@@ -302,7 +302,7 @@ def two_computers():
         alike("the newer change", lambda app: app.style() == NEWER_HERE)
         assert any(v["label"] == "From another device" for v in laptop.req("StyleView")["versions"])
 
-        old = OtherComputer(server.endpoints["url"])
+        old = OtherComputer(server.endpoints["url"], server.endpoints["mail"])
         old.write("style", {"text": OLD.read_text(), "accepted": {"Pauses": {"summary": "Shorten pauses longer than 200 ms", "choices": []}}, "frozen": {}, "atMs": int(time.time() * 1000)})
         for app in both:
             app.syncs()

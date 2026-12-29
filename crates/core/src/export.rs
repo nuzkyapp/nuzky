@@ -127,6 +127,22 @@ fn check_captions(files: &[(PathBuf, String)]) -> Result<(), String> {
     }
 }
 
+/// The one question for the refusals of several files of an export: every credits file that is there, or else every
+/// captions and chapters file, so nobody agrees to replace a file that was not named. `prepare` refuses the credits first.
+pub fn ask_together(refused: &[String]) -> Option<String> {
+    ["CREDITS_EXIST", "CAPTIONS_EXIST"].into_iter().find_map(|kind| {
+        let names: Vec<&str> = refused
+            .iter()
+            .filter_map(|why| why.strip_prefix(kind)?.strip_prefix(": ")?.split(" already exist").next())
+            .collect();
+        match names.as_slice() {
+            [] => None,
+            [_] => refused.iter().find(|why| why.starts_with(kind)).cloned(),
+            _ => Some(format!("{kind}: {} already exist", names.join(", "))),
+        }
+    })
+}
+
 /// Saves only the captions of `project`, as `.srt` files beside `base` (`reel.srt`, or `reel.cs.srt` and
 /// `reel.en.srt`), and returns where. An existing file is replaced only with `replace_existing`.
 pub fn save_captions(
@@ -195,6 +211,11 @@ pub struct Exported {
     /// The options it was written with: its encoder, and H.264 where a hardware encoder failed and nothing else wrote its
     /// format, as on a phone.
     pub options: ExportOptions,
+}
+
+/// The credits file that CC BY sounds and footage of `project` bring beside `out`, if they do.
+pub fn credits_file(project: &Project, out: &Path) -> Option<PathBuf> {
+    nuzky_engine::credits::credits(project).map(|_| nuzky_engine::credits::credits_path(out))
 }
 
 /// Fails when the credits file that CC BY sounds and footage of `project` bring beside `out` is already there.
@@ -281,6 +302,12 @@ pub fn prepare(
 }
 
 impl Export {
+    /// The files that go beside the video once it is saved: captions, chapters and credits.
+    pub fn files_beside(&self) -> Vec<PathBuf> {
+        let (captions, chapters) = (self.options.captions.iter(), self.options.chapters.iter());
+        captions.chain(chapters).map(|(path, _)| path.clone()).chain(credits_file(&self.project, &self.out)).collect()
+    }
+
     /// Renders the export: clips with a background need the person found in every frame they show first, and the
     /// model that finds them (`mattes` runs after that, also when it stopped partway). A hardware encoder that fails
     /// partway does not end it (`export_again`), and the note says so. Once it is out and not stopped, the style learns

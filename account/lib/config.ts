@@ -1,6 +1,8 @@
+import { createPrivateKey, type KeyObject } from "node:crypto";
 import path from "node:path";
 
 export const GOOGLE_DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-configuration";
+export const APPLE_DISCOVERY_URL = "https://appleid.apple.com/.well-known/openid-configuration";
 export const PWNED_PASSWORDS_URL = "https://api.pwnedpasswords.com";
 
 export type Config = {
@@ -12,6 +14,7 @@ export type Config = {
   telemetryRetentionSeconds: number;
   adminEmails: string[];
   google: { clientId: string; clientSecret: string; discoveryUrl: string };
+  apple: { clientId: string; teamId: string; keyId: string; privateKey: string; discoveryUrl: string } | null;
   mail: { transport: "smtp"; url: string; from: string } | { transport: "file"; dir: string; from: string };
   pwnedPasswordsUrl: string;
   accessTokenSeconds: number;
@@ -24,6 +27,28 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
   if (!value) throw new Error(`${name} is not set.`);
   return value;
+}
+
+/** Sign in with Apple is on with all four of its settings and off without any. */
+function readApple(env: NodeJS.ProcessEnv): Config["apple"] {
+  const names = ["APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY"];
+  const missing = names.filter((name) => !env[name]?.trim());
+  if (missing.length === names.length) return null;
+  if (missing.length) throw new Error(`${missing.join(", ")} not set. Sign in with Apple needs all of ${names.join(", ")}, or none.`);
+  const [clientId, teamId, keyId, key] = names.map((name) => required(env, name));
+  const privateKey = key.replaceAll("\\n", "\n");
+  if (!isP256(privateKey)) throw new Error("APPLE_PRIVATE_KEY is not the text of the .p8 file from Apple.");
+  return { clientId, teamId, keyId, privateKey, discoveryUrl: env.APPLE_DISCOVERY_URL?.trim() || APPLE_DISCOVERY_URL };
+}
+
+function isP256(pem: string): boolean {
+  let key: KeyObject;
+  try {
+    key = createPrivateKey(pem);
+  } catch {
+    return false;
+  }
+  return key.asymmetricKeyDetails?.namedCurve === "prime256v1";
 }
 
 function seconds(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -67,6 +92,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
       clientSecret: required(env, "GOOGLE_CLIENT_SECRET"),
       discoveryUrl: env.GOOGLE_DISCOVERY_URL?.trim() || GOOGLE_DISCOVERY_URL,
     },
+    apple: readApple(env),
     mail,
     pwnedPasswordsUrl: PWNED_PASSWORDS_URL,
     accessTokenSeconds: 60 * 60,
@@ -89,6 +115,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!baseURL.startsWith("https://")) problems.push("BASE_URL must start with https://");
   if (secret.length < 32) problems.push("AUTH_SECRET must be at least 32 characters");
   if (config.google.discoveryUrl !== GOOGLE_DISCOVERY_URL) problems.push(`GOOGLE_DISCOVERY_URL must be ${GOOGLE_DISCOVERY_URL}`);
+  if (config.apple && config.apple.discoveryUrl !== APPLE_DISCOVERY_URL) problems.push(`APPLE_DISCOVERY_URL must be ${APPLE_DISCOVERY_URL}`);
   if (mail.transport !== "smtp") problems.push("MAIL_TRANSPORT must be smtp");
   for (const name of [
     "PWNED_PASSWORDS_URL",

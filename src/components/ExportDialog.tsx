@@ -49,7 +49,8 @@ import { exportPicture } from "../lib/exportPicture";
 import { exportOrigin, openedElse, type ExportOrigin } from "../lib/exportOrigin";
 import { currentEpoch, isCaptionTrack, openLibrary, projectDuration, runningExports, stopAiRun, useEditor, type ExportStarted } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
-import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, LINE, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, LINE, REPLACE_FIRST, TakenNotice, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { ExportMessages, LongText } from "./ExportMessages";
 import { ExportPicture } from "./ExportPicture";
 import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
@@ -94,11 +95,8 @@ function showEmptyShot() {
   select([first.clip.id]);
 }
 
-/** Whether the files a question named ("reel.srt and reel.chapters.txt") end with the chapters file of `video`. */
-const namesChapters = (names: string, video: string) => {
-  const chapters = `${fileName(video).replace(/\.[^.]*$/, "")}.chapters.txt`;
-  return names === chapters || names.endsWith(` and ${chapters}`);
-};
+/** Whether a question about the files beside the videos named a chapters file ("reel.srt and reel.chapters.txt"). */
+const namesChapters = (names: string) => /\.chapters\.txt(, |$)/.test(names);
 
 /** "off" when the recap ends without its nuzky.app card. */
 const RECAP_END_CARD_KEY = "nuzky.recap.endCard";
@@ -356,7 +354,7 @@ export function ExportDialog() {
   const [timelineFacts, setTimelineFacts] = useState("");
   const [error, setError] = useState<string | null>(null);
   /** The credits file the video's CC BY sounds and footage bring is already there; Replace writes over it. */
-  const [creditsExist, setCreditsExist] = useState<string | null>(null);
+  const [creditsExist, setCreditsExist] = useState<{ names: string; many: boolean } | null>(null);
   /** The .srt files are already there ("reel.cs.srt and reel.en.srt"); Replace writes over them. */
   const [captionsExist, setCaptionsExist] = useState<{ names: string; many: boolean } | null>(null);
   /** The .srt files the captions would be saved as beside a video named after the project; none without captions. */
@@ -367,9 +365,10 @@ export function ExportDialog() {
   /**
    * `what` the export `job` writes, once it started, of `origin`. `srt`: Export .srt only, which saves the captions alone. `captions`: the
    * .srt files going beside the video, `chapters` the chapters file. `options`: what it was asked to write, which a reel's export has of its
-   * own. `recapRun`: the AI run a recap shows. `files`: what each of several timelines writes.
+   * own. `recapRun`: the AI run a recap shows. `files`: what each of several timelines writes. `writes`: what the form said
+   * to write, as `writes` below has it.
    */
-  const last = useRef<{ what: "video" | "audio" | "recap"; job: string | null; origin: ExportOrigin; recapRun: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean; part: TimeRange | null; options?: ExportRequest; files?: ExportFile[] | null } | null>(null);
+  const last = useRef<{ what: "video" | "audio" | "recap"; job: string | null; origin: ExportOrigin; recapRun: string | null; srt: boolean; path: string; replace: boolean; credits: boolean; captions: string[]; chapters: boolean; replaceCaptions: boolean; replaceChapters: boolean; part: TimeRange | null; options?: ExportRequest; files?: ExportFile[] | null; writes: string } | null>(null);
   /** The files that several timelines would replace, by name. */
   const [existing, setExisting] = useState<string | null>(null);
   /** The export the dialog shows, when it started here; the phone starts some too. */
@@ -411,9 +410,12 @@ export function ExportDialog() {
   const ext = what === "audio" ? audio.format : what === "video" ? formatOf(codec).ext : "mp4";
   /** Retry writes the same file again, over one there when that was agreed. */
   const again = own && !own.srt && own.what === what ? own : null;
-  const file = useExportFile(open && what !== "cover", what, what === "recap" ? `${named} recap` : partName(named, span), ext, again?.path, again?.replace);
+  const file = useExportFile(open && what !== "cover", what, what === "recap" ? `${named} recap` : partName(named, span), ext, again?.path, !!again?.replace && !again.files);
   /** What is there under the name of several timelines says nothing about their own files, which the export asks about. */
   const fileShown = several ? { ...file, existing: undefined } : file;
+  const beside = what === "video" && !span ? options : null;
+  /** What the form says to write, and where. A question about replacing files, and what was agreed to, hold only while it says the same. */
+  const writes = JSON.stringify([what, file.path, several && chosen.map((t) => t.id), !!beside?.srt, !!beside?.chapters]);
 
   // Options start from the project each time the dialog opens, or another project under it; preset, resolution, quality, format, .srt and HDR are remembered.
   useEffect(() => {
@@ -427,10 +429,10 @@ export function ExportDialog() {
     if (open && exportPreset) useEditor.setState({ exportPreset: null });
     // Reopened on an export it started, or back in its project, the dialog shows what that export writes, so Retry writes the same.
     const { exportJobId, selection, timeUs } = useEditor.getState();
-    const reopened = (exportJobId || switched) && last.current?.job === exportJobId ? last.current : null;
+    const reopened = last.current?.job === exportJobId ? last.current : null;
     const again = reopened && !openedElse(reopened.origin, snap, !!reopened.files) ? reopened : null;
     if (open && again?.options && !exportPreset) setOptions(again.options);
-    if (open) setPicked(openTimelineOf(snap)?.id ? [openTimelineOf(snap)!.id] : []);
+    if (open) setPicked(again?.files?.flatMap((f) => f.timelineId ?? []) ?? (openTimelineOf(snap)?.id ? [openTimelineOf(snap)!.id] : []));
     if (open && !switched) setWhat(useCover.getState().open ? "cover" : (reopened?.what ?? "video"));
     // Each export starts from the whole video; a part starts on the selected clips or at the playhead.
     if (open && snap) {
@@ -550,13 +552,18 @@ export function ExportDialog() {
   }); // re-bound each render so `close` sees the current state
 
   const jobFailed = job?.status === "failed" ? job.message : null;
-  const asking = own && (creditsExist ?? captionsExist?.names ?? existing);
-  const askingMany = !creditsExist && (!!captionsExist?.many || !!existing?.includes(", "));
-  // The question replaces the buttons that were focused, so focus moves to its safe answer.
+  const question = creditsExist ?? captionsExist ?? existing;
+  const asking = own?.writes === writes ? ((creditsExist ?? captionsExist)?.names ?? existing) : null;
+  const askingMany = (creditsExist ?? captionsExist)?.many ?? !!existing?.includes(", ");
+  // The question replaces the buttons that were focused, so focus moves to its safe answer; typing the name it asked about again keeps the focus.
   const waiting = !!before;
+  const focused = useRef<typeof question>(null);
   useEffect(() => {
-    if (asking || waiting) dialog.current?.querySelector<HTMLElement>("[data-ask]")?.focus();
-  }, [asking, waiting]);
+    if (!question) focused.current = null;
+    if (!waiting && (!asking || focused.current === question)) return;
+    focused.current = question;
+    dialog.current?.querySelector<HTMLElement>("[data-ask]")?.focus();
+  }, [asking, question, waiting]);
 
   if (!open || !project || !options) return null;
   const length = span ? span.endUs - span.startUs : duration;
@@ -619,13 +626,14 @@ export function ExportDialog() {
   ];
   const failedWith = (e: unknown, path: string) => {
     const text = errorText(e);
+    const credits = /^CREDITS_EXIST: (.+) already exist(s?)/.exec(text);
     const captions = /^CAPTIONS_EXIST: (.+) already exist(s?)/.exec(text);
     if (text.startsWith("DESTINATION_EXISTS")) {
       const names = last.current?.files ? /^DESTINATION_EXISTS: (.+) already exist/.exec(text)?.[1] : null;
       if (names) setExisting(names);
       else file.recheck(path);
     }
-    else if (text.startsWith("CREDITS_EXIST")) setCreditsExist(/^CREDITS_EXIST: (.+) already exists/.exec(text)?.[1] ?? "The credits file");
+    else if (credits) setCreditsExist({ names: credits[1], many: credits[2] === "" });
     else if (captions) setCaptionsExist({ names: captions[1], many: captions[2] === "" });
     else setError(text);
   };
@@ -664,24 +672,23 @@ export function ExportDialog() {
   /**
    * `epoch`: the project the export was asked for, taken at the click. `replace`: overwriting the file was allowed;
    * `credits`, `replaceCaptions` and `replaceChapters`: overwriting the credits, .srt or chapters files beside it was,
-   * which is asked on its own. `kind`: what goes into `path`; Replace and Retry write what was asked about, whichever
-   * side is picked meanwhile, and the dialog turns to it. Once the export starts the dialog closes, and the export
-   * capsule in the top bar follows it.
+   * which is asked on its own. Once the export starts the dialog closes, and the export capsule in the top bar follows it.
    */
-  const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false, epoch = currentEpoch(), kind = what, files: ExportFile[] | null = own?.files ?? null) => {
+  const run = async (path: string, replace: boolean, credits = false, replaceCaptions = false, replaceChapters = false) => {
     reset();
-    if (kind === "cover" || kind === "timeline") return;
-    setWhat(kind);
-    const srt = kind === "video" && !span && options.srt && captionNames.length > 0;
-    const chapters = kind === "video" && !span && options.chapters && !noChapters;
-    const started = { what: kind, origin: exportOrigin(snap), recapRun, srt: false, path, replace, credits, captions: [] as string[], chapters: chapters && !files, replaceCaptions, replaceChapters, part: kind === "recap" || files ? null : span, options: kind === "video" ? made : options, job: null as string | null, files };
+    if (what === "cover" || what === "timeline") return;
+    const epoch = currentEpoch();
+    const files = several ? requests(path) : null;
+    const srt = !!beside?.srt && captionNames.length > 0;
+    const chapters = !!beside?.chapters && !noChapters;
+    const started = { what, origin: exportOrigin(snap), recapRun, srt: false, path, replace, credits, captions: [] as string[], chapters: chapters && !files, replaceCaptions, replaceChapters, part: what === "recap" || files ? null : span, options: what === "video" ? made : options, job: null as string | null, files, writes };
     last.current = started;
     starting.current = true;
     const alone = files?.length === 1 ? files[0].path : path;
     const picture =
-      kind === "recap"
+      what === "recap"
         ? { w: 1080, h: 1920, fps: 30, durationUs: recap.info?.durationUs ?? 0 }
-        : kind === "audio" || files
+        : what === "audio" || files
           ? { w: 0, h: 0, fps: 0, durationUs: total }
           : { ...size, fps: options.fps, durationUs: length };
     const many = files && files.length > 1 ? { name: `${files.length} timelines of ${project.name}`, files: files.length } : { name: fileOf(alone) };
@@ -691,11 +698,11 @@ export function ExportDialog() {
         useEditor.setState({ exportJobId: null });
         if (!(await runBeforeExport(files.flatMap((f) => f.timelineId ?? [])))) return;
         useEditor.setState({ exportJobId: await api.startExports(files, epoch, replace, credits, replaceCaptions, replaceChapters) });
-      } else if (kind === "recap") {
+      } else if (what === "recap") {
         useEditor.setState({ exportJobId: await api.startRecap(path, recapRun, endCard, epoch, replace, credits) });
       } else {
         if (srt) started.captions = (await api.captionFiles(path)).map(fileName);
-        const request = kind === "audio" ? soundOnly : { ...made, srt, chapters, range: span };
+        const request = what === "audio" ? soundOnly : { ...made, srt, chapters, range: span };
         if (!(await exportVideo(path, request, epoch, replace, credits, replaceCaptions, replaceChapters))) return;
       }
       const id = useEditor.getState().exportJobId;
@@ -723,7 +730,7 @@ export function ExportDialog() {
   const saveCaptions = async (path: string, replace: boolean, epoch = currentEpoch()) => {
     reset();
     useEditor.setState({ exportJobId: null });
-    last.current = { what: "video", job: null, origin: exportOrigin(snap), recapRun, srt: true, path, replace, credits: false, captions: [], chapters: false, replaceCaptions: replace, replaceChapters: false, part: null };
+    last.current = { what: "video", job: null, origin: exportOrigin(snap), recapRun, srt: true, path, replace, credits: false, captions: [], chapters: false, replaceCaptions: replace, replaceChapters: false, part: null, writes };
     try {
       setSavedCaptions(await api.exportCaptions(path, replace, epoch));
     } catch (e) {
@@ -743,6 +750,7 @@ export function ExportDialog() {
 
   const failed = asking || before ? null : (error ?? jobFailed);
   const settingsLocked = !!before || !!savedCaptions;
+  const footerBusy = settingsLocked || !!asking;
   const hasCaptions = several ? chosen.some((t) => t.captions) : captionNames.length > 0;
   const noChapters = several ? (chosen.some((t) => t.chapters) ? null : NO_CHAPTERS) : !chapterList.list?.chapters.length ? NO_CHAPTERS : (chapterList.list.problem ?? null);
   /** Which of several timelines have it, when not all do. */
@@ -777,9 +785,8 @@ export function ExportDialog() {
   const exportBlocked = nothingToWrite ?? (otherRunning ? EXPORT_RUNNING : null) ?? file.problem ?? (!several && file.existing && !file.replace ? REPLACE_FIRST : null);
   const start = () => {
     if (exportBlocked || !file.path) return;
-    const again = failed && own && !own.srt && own.path === file.path ? own : null;
-    const files = several ? requests(file.path) : null;
-    void run(file.path, several ? false : file.replace, again?.credits ?? false, again?.replaceCaptions ?? false, again?.replaceChapters ?? false, currentEpoch(), again?.what ?? what, files);
+    const again = failed && own && !own.srt && own.writes === writes ? own : null;
+    void run(file.path, several ? false : file.replace, again?.credits ?? false, again?.replaceCaptions ?? false, again?.replaceChapters ?? false);
   };
   const runLabel = (r: { label: string; atMs: number }) =>
     `${r.label} · ${new Date(r.atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
@@ -913,12 +920,6 @@ export function ExportDialog() {
                 <Segmented label="Format" value={audio.format} onChange={(format) => chooseSound({ format })} options={AUDIO_FORMATS.map(({ id, label }) => ({ id, label }))} />
                 <span className={label}>Loudness</span>
                 <Segmented label="Loudness" value={audio.loudness} onChange={(loudness) => chooseSound({ loudness })} options={LOUDNESS} />
-                {nothingToWrite && !settingsLocked && (
-                  <p className="col-start-2 flex items-start gap-1.5 text-[12px] text-fg" role="alert">
-                    <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-                    {nothingToWrite}
-                  </p>
-                )}
               </div>
             </fieldset>
           ) : what === "recap" ? (
@@ -1122,7 +1123,7 @@ export function ExportDialog() {
                 <Checkbox
                   label="Also save as .srt"
                   checked={options.srt && hasCaptions && !span}
-                  disabled={!hasCaptions || !!span || !!asking}
+                  disabled={!hasCaptions || !!span}
                   title={span ? WHOLE_ONLY : hasCaptions ? undefined : NO_CAPTIONS}
                   onChange={(srt) => setOption({ srt })}
                 />
@@ -1139,7 +1140,7 @@ export function ExportDialog() {
               <Checkbox
                 label="Also save as .chapters.txt"
                 checked={options.chapters && !noChapters && !span}
-                disabled={!!noChapters || !!span || !!asking}
+                disabled={!!noChapters || !!span}
                 title={span ? WHOLE_ONLY : (noChapters ?? undefined)}
                 onChange={(chapters) => setOption({ chapters })}
               />
@@ -1194,8 +1195,17 @@ export function ExportDialog() {
           </fieldset>
           )}
 
-          {download && !settingsLocked && !asking && <p className="text-[12px] text-muted">{downloadNote(download)}</p>}
-          {report && (what === "video" || what === "audio") && <PassNotes report={report} />}
+        </div>
+
+        <ExportMessages
+          more={
+            <>
+              {!footerBusy && <TakenNotice file={fileShown} />}
+              {!footerBusy && download && <p className="text-[12px] text-muted">{downloadNote(download)}</p>}
+              {report && (what === "video" || what === "audio") && <PassNotes report={report} />}
+            </>
+          }
+        >
           {before && (
             <div className="flex flex-col gap-2" role="status">
               <div className="flex justify-between gap-3 text-[12px]">
@@ -1213,21 +1223,27 @@ export function ExportDialog() {
               <p className="text-[12px] text-muted">The export starts when it's done.</p>
             </div>
           )}
-          {report?.cancelled && !before && !job && (what === "video" || what === "audio") && <p className="text-[12px] text-muted">Export cancelled. No file was written.</p>}
+          {report?.cancelled && !footerBusy && !failed && !job && (what === "video" || what === "audio") && (
+            <p className="text-[12px] text-muted" role="status">
+              Export cancelled. No file was written.
+            </p>
+          )}
           {savedCaptions && (
             <div className="flex items-start gap-2 rounded-[10px] border border-ok/25 bg-ok/10 p-3 text-[12px] font-medium text-fg" role="status">
               <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
-              {savedCaptions.length === 1 ? (
-                <span className="break-all">{savedTo(savedCaptions[0])}</span>
-              ) : (
-                <span className="flex min-w-0 flex-col gap-0.5">
-                  <span className="break-all">Saved to {savedCaptions[0].replace(/[\\/][^\\/]*$/, "")}</span>
-                  <span className="break-words text-muted">{savedCaptions.map(fileName).join(" · ")}</span>
-                </span>
-              )}
+              <LongText>
+                {savedCaptions.length === 1 ? (
+                  <span className="break-all">{savedTo(savedCaptions[0])}</span>
+                ) : (
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="break-all">Saved to {savedCaptions[0].replace(/[\\/][^\\/]*$/, "")}</span>
+                    <span className="break-words text-muted">{savedCaptions.map(fileName).join(" · ")}</span>
+                  </span>
+                )}
+              </LongText>
             </div>
           )}
-          {unfilled && !several && what !== "audio" && !before && (
+          {unfilled && !several && what !== "audio" && !footerBusy && (
             <Notice kind="warn">
               <span>{unfilled}</span>
               <Button className="h-7 self-start px-2.5 text-[12px]" onClick={showEmptyShot}>
@@ -1235,22 +1251,25 @@ export function ExportDialog() {
               </Button>
             </Notice>
           )}
+          {what === "audio" && nothingToWrite && !footerBusy && <Notice kind="warn">{nothingToWrite}</Notice>}
           {asking && (
             <Notice kind="warn" className={captionsExist ? "break-words" : "break-all"}>
-              {asking} {askingMany ? "already exist. Replace them?" : "already exists. Replace it?"}
+              <LongText showsEnd>
+                {asking} {askingMany ? "already exist. Replace them?" : "already exists. Replace it?"}
+              </LongText>
             </Notice>
           )}
           {failed && (
             <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
               <AlertCircle size={16} className="mt-px shrink-0" />
               <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
-                <span>Export failed: {plainError(failed)}</span>
+                <LongText>Export failed: {plainError(failed)}</LongText>
                 {elsewhere && <span>{elsewhere}</span>}
                 <LogsButton />
               </div>
             </div>
           )}
-        </div>
+        </ExportMessages>
 
         <div data-tips-end className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[.07] px-5 py-3.5">
           {what === "recap" ? (
@@ -1322,10 +1341,12 @@ export function ExportDialog() {
                   className="h-[34px] px-4"
                   onClick={() => {
                     const l = own!;
-                    if (creditsExist) void run(l.path, l.replace, true, l.replaceCaptions, l.replaceChapters, undefined, l.what);
+                    // A plugin or an agent renamed a timeline since: its file is another one, which is asked about again.
+                    if (l.files && filesFor(l.path, chosen).join("\n") !== l.files.map((f) => f.path).join("\n")) void run(l.path, false);
+                    else if (creditsExist) void run(l.path, l.replace, true, l.replaceCaptions, l.replaceChapters);
                     else if (captionsExist)
-                      void (l.srt ? saveCaptions(l.path, true) : run(l.path, l.replace, l.credits, true, l.replaceChapters || namesChapters(captionsExist.names, l.path), undefined, l.what));
-                    else void run(l.path, true, l.credits, l.replaceCaptions, l.replaceChapters, undefined, l.what);
+                      void (l.srt ? saveCaptions(l.path, true) : run(l.path, l.replace, l.credits, true, l.replaceChapters || namesChapters(captionsExist.names)));
+                    else void run(l.path, true, l.credits, l.replaceCaptions, l.replaceChapters);
                   }}
                 >
                   Replace

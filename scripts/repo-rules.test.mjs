@@ -23,11 +23,14 @@ const NETWORK = /\b(ureq|reqwest|tungstenite)::|\b(TcpStream|TcpListener|UdpSock
 
 // Each file that may reach the network, and what it may reach. A new one is the maintainer's decision.
 const REACHES_NETWORK = {
-  'crates/account/src/lib.rs': 'account.nuzky.app, from the computer and the phone: sign-in, token renewal, sync of EDIT.md and caption styles, their history',
-  'crates/agent/src/anthropic.rs': "api.anthropic.com: the phone's AI panel on the user's own API key, the key check and Claude's answers",
+  'crates/account/src/lib.rs': "account.nuzky.app, from the computer and the phone: sign-in, token renewal, sync of EDIT.md and caption styles, their history, and the devices signed in: each one's name, kind and key fingerprint and a computer's addresses in private networks",
+  'crates/account/src/link.rs': 'account.nuzky.app: the ways to sign in, and the one-time code a computer shows to sign a phone in',
+  'crates/agent/src/anthropic.rs': "api.anthropic.com and openrouter.ai: the phone's AI panel on the user's own API key for one of them, the key check and the AI's answers",
   'crates/agent/src/chatgpt.rs': 'api.openai.com: the AI panel ChatGPT model list and answers',
   'crates/chatgpt/src/lib.rs': 'auth.openai.com: Sign in with ChatGPT and token renewal',
   'crates/chatgpt/src/oauth.rs': 'auth.openai.com tokens, revocation and signing keys',
+  'crates/core/src/nearby/computer.rs': "a listener for the phones of the same account, which prove a key the account names",
+  'crates/core/src/nearby/wire.rs': "the person's own computer or phone on their network, over TLS with both keys pinned: projects and their media",
   'crates/core/src/telemetry.rs': 'account.nuzky.app, from the computer and the phone: only what the user ticked in Help improve Nuzky, a crash report they send and, on the phone, an AI answer they report',
   'crates/mcp/src/model_download.rs': 'models from pinned addresses, checked by SHA-256',
   'crates/mcp/src/plugin_gallery.rs': 'raw.githubusercontent.com/nuzkyapp/nuzky-plugins, once the user opens the Gallery, asks for its looks in a tab, for an effect a project lacks, through an agent or with nuzky gallery, or installs one',
@@ -90,11 +93,12 @@ test('every MCP tool is in the agent guide and in a test of the real binary', ()
   assert.deepEqual(untested, [], `no test in crates/cli/tests calls ${untested.join(', ')} through the real nuzky binary`);
 });
 
-test("the phone app has the workspace's version", () => {
-  const workspace = read('Cargo.toml').match(/^version = "([^"]+)"/m)[1];
-  const phone = JSON.parse(read('mobile/app.json')).expo.version;
+test('the phone app and its engine have the same version', () => {
+  const app = JSON.parse(read('mobile/app.json')).expo.version;
+  const engine = read('crates/mobile/Cargo.toml').match(/^version = "([^"]+)"/m)?.[1];
   // The stores take only numbers and dots.
-  assert.equal(phone, workspace.split('-')[0], `mobile/app.json says ${phone} and Cargo.toml ${workspace}: Settings and bug reports on the phone show the version of the engine`);
+  assert.match(app, /^\d+\.\d+\.\d+$/, `mobile/app.json says ${app}: the stores take only three numbers`);
+  assert.equal(engine, app, `mobile/app.json says ${app} and crates/mobile/Cargo.toml ${engine}: the stores show the first, Settings and bug reports on the phone the second`);
 });
 
 // Programs that are not started for the user: Nuzky itself and the system's own tools on macOS and Windows.

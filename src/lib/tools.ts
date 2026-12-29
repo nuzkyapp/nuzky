@@ -8,7 +8,7 @@ import { FORMATS, canvasSize, canvasUnit, formatLabel } from "./presets";
 import { useReframe, reframe, whyNotReframe } from "./reframe";
 import { captionLook, cleanupSummary, knownTranscriptView, startSpeech } from "./speech";
 import { speechBlocker } from "./transcript";
-import { AI_EDITING, openLibrary, openRecap, undoAction, useEditor, type PanelTab } from "./store";
+import { lockWhy, openLibrary, openRecap, undoAction, useEditor, type PanelTab } from "./store";
 import type { BeatPlans, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
 import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
 
@@ -268,10 +268,7 @@ function inputsNow(): ToolInputs | null {
   };
 }
 
-const lockReason = () => {
-  const s = useEditor.getState();
-  return s.aiRun && s.lockShown ? AI_EDITING : null;
-};
+const lockReason = () => lockWhy(useEditor.getState());
 
 function now(id: ToolId) {
   const inputs = inputsNow();

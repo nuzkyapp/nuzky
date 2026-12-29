@@ -55,6 +55,18 @@ pub fn relocate(project: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `relocate` for every project.
+pub fn relocate_all() {
+    for entry in std::fs::read_dir(store::projects_dir()).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == store::EXTENSION)
+            && let Err(error) = relocate(&path)
+        {
+            log::warn!("moving {}: {error:#}", path.display());
+        }
+    }
+}
+
 /// The library of the phone, whose posters are kept in `cache`.
 pub fn library(cache: PathBuf) -> Library {
     Library::new(Shell {
@@ -70,15 +82,7 @@ pub fn library(cache: PathBuf) -> Library {
 /// picture once one is made: its cover, or a frame just after the start. `missing` says whether any of its media files
 /// are gone.
 pub fn projects(library: &Arc<Library>, open: Option<&Path>) -> Result<Value> {
-    let dir = store::projects_dir();
-    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|x| x == store::EXTENSION)
-            && let Err(error) = relocate(&path)
-        {
-            log::warn!("moving {}: {error:#}", path.display());
-        }
-    }
+    relocate_all();
     let mut undrawn = Vec::new();
     let mut list = Vec::new();
     let listing = library.list(&open.map(key).unwrap_or_default());

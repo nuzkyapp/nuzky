@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { DeleteAccount, PasswordForm, SignOutButton } from "@/components/account-actions";
 import { Logo, Panel } from "@/components/ui";
 import { fromPhone, nextPage, readSearch, type SearchParams } from "@/lib/oauth-query";
+import { isProvider, PROVIDERS } from "@/lib/providers";
 import { getAuth } from "@/lib/server";
 
 export default async function AccountPage({ searchParams }: { searchParams: SearchParams }) {
@@ -13,9 +14,9 @@ export default async function AccountPage({ searchParams }: { searchParams: Sear
   if (!session) redirect(nextPage("/sign-in", { oauthQuery: null, phone }));
   const accounts = await auth.api.listUserAccounts({ headers: requestHeaders });
   const hasPassword = accounts.some((account) => account.providerId === "credential");
-  const hasGoogle = accounts.some((account) => account.providerId === "google");
   const { user } = session;
-  const methods = [hasGoogle ? "Google" : null, hasPassword ? "email and password" : null].filter(Boolean).join(" or ");
+  const linked = accounts.map((account) => account.providerId).filter(isProvider).map((provider) => PROVIDERS[provider]);
+  const methods = new Intl.ListFormat("en", { type: "disjunction" }).format([...linked, "an emailed code", ...(hasPassword ? ["a password"] : [])]);
 
   return (
     <main className="flex min-h-dvh justify-center px-5 pt-[10vh] pb-10">
@@ -28,9 +29,8 @@ export default async function AccountPage({ searchParams }: { searchParams: Sear
           </div>
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="truncate text-[13px] font-medium">{user.name || user.email}</span>
-            <span className="truncate text-xs text-muted">
-              {user.name ? `${user.email} · ` : ""}Signs in with {methods}
-            </span>
+            {user.name ? <span className="truncate text-xs text-muted">{user.email}</span> : null}
+            <span className="text-xs text-muted">Signs in with {methods}</span>
           </div>
         </div>
         <Panel title={hasPassword ? "Change password" : "Password"}>

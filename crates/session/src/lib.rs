@@ -12,6 +12,7 @@ pub use snapshot::{Snapshot, snapshot_project};
 pub mod transcripts;
 
 mod changes;
+mod elsewhere;
 mod history;
 mod recovery;
 mod relink;
@@ -100,6 +101,8 @@ struct Inner {
     only_opened: (u64, u64),
     /// The timeline opened to look at in a read-only project, whose file says another.
     looking_at: Option<String>,
+    /// The person's other device that edits the project now; edits here are refused meanwhile.
+    elsewhere: Option<String>,
     timeout: Duration,
     events: Option<Sender<SessionEvent>>,
     awake: Option<KeepAwake>,
@@ -212,6 +215,7 @@ impl ProjectSession {
             shown: None,
             only_opened: (0, 0),
             looking_at: None,
+            elsewhere: None,
             timeout,
             events,
             awake: None,
@@ -239,6 +243,7 @@ impl ProjectSession {
             shown: inner.shown.as_ref().filter(|(at, _)| *at == inner.editor.revision).map(|(_, shown)| shown.clone()),
             undo_run_id: inner.newest_run().map(str::to_owned),
             read_only: inner.mode == Mode::ReadOnly,
+            elsewhere: inner.elsewhere.clone(),
         })
     }
 
@@ -514,8 +519,16 @@ impl Inner {
     fn user_editable(&mut self) -> Result<()> {
         self.expire()?;
         self.writable()?;
+        self.here()?;
         ensure!(self.run.is_none(), "RUN_ACTIVE: stop the open run before editing");
         self.recovered()
+    }
+
+    fn here(&self) -> Result<()> {
+        match &self.elsewhere {
+            Some(device) => bail!("EDITED_ELSEWHERE: {device} edits this project now"),
+            None => Ok(()),
+        }
     }
 
     fn check_expect(&self, expect: &Expect) -> Result<()> {

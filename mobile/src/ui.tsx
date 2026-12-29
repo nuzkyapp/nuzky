@@ -130,15 +130,7 @@ export function FitSheet({ title, children }: { title: string; children: ReactNo
   );
 }
 
-export function Group({
-  title,
-  children,
-  style,
-}: {
-  title?: string;
-  children: ReactNode;
-  style?: StyleProp<ViewStyle>;
-}) {
+export function Group({ title, children, style }: { title?: string; children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const rows = Children.toArray(children).filter(Boolean);
   return (
     <View style={[styles.group, style]}>
@@ -161,6 +153,8 @@ type RowProps = {
   detail?: string;
   value?: string;
   onPress?: () => void;
+  /** Pressing it does something here instead of opening another screen. */
+  acts?: boolean;
   disabled?: boolean;
   toggle?: { value: boolean; onChange: (value: boolean) => void };
   right?: ReactNode;
@@ -168,7 +162,7 @@ type RowProps = {
 };
 
 /** A setting with its value beside it, or under it where the system's text is too large for both on a line. */
-export function Row({ Icon, label, detail, value, onPress, disabled, toggle, right, style }: RowProps) {
+export function Row({ Icon, label, detail, value, onPress, acts, disabled, toggle, right, style }: RowProps) {
   const stacked = useWindowDimensions().fontScale >= LARGE_TEXT;
   const plain = !onPress && !toggle && !right;
   const end = (
@@ -191,7 +185,7 @@ export function Row({ Icon, label, detail, value, onPress, disabled, toggle, rig
       </View>
       {!stacked && end}
       {toggle && <Toggle value={toggle.value} onChange={toggle.onChange} disabled={disabled} label={label} />}
-      {onPress && !toggle && <ChevronRight size={14} color={color.subtle} />}
+      {onPress && !toggle && !acts && <ChevronRight size={14} color={color.subtle} />}
     </View>
   );
   if (!onPress || toggle) return body;

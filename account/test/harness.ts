@@ -4,7 +4,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { hash } from "@node-rs/argon2";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmp = path.resolve(root, "..", "tmp-test");
@@ -12,7 +14,7 @@ const tmp = path.resolve(root, "..", "tmp-test");
 export const CLIENT_ID = "nuzky-desktop";
 export const SCOPE = "openid email profile offline_access nuzky";
 
-export type Stack = { url: string; google: string; mail: string; stop: () => Promise<void> };
+export type Stack = { url: string; google: string; apple: string | null; mail: string; stop: () => Promise<void> };
 
 export async function startStack(...flags: string[]): Promise<Stack> {
   mkdirSync(tmp, { recursive: true });
@@ -25,10 +27,11 @@ export async function startStack(...flags: string[]): Promise<Stack> {
     createInterface({ input: child.stdout! }).once("line", resolve);
     child.once("exit", (code) => reject(new Error(`e2e-server exited with ${code}:\n${log.join("")}`)));
   });
-  const { url, google, mail } = JSON.parse(line);
+  const { url, google, apple, mail } = JSON.parse(line);
   return {
     url,
     google,
+    apple,
     mail,
     stop: async () => {
       const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -100,6 +103,21 @@ export class Browser {
     this.base = base;
   }
 
+  /** Submits the form of another site's page to this server as a browser does: from that site, so without the cookies. */
+  private async submit(page: URL, html: string): Promise<URL | null> {
+    const unescape = (text: string) => text.replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+    const action = /<form method="post" action="([^"]*)"/.exec(html)?.[1];
+    if (!action) return null;
+    const fields = [...html.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)"/g)].map(([, name, value]) => [name, unescape(value)]);
+    const target = new URL(unescape(action));
+    const headers = { "x-forwarded-for": this.ip, "content-type": "application/x-www-form-urlencoded", accept: "text/html", origin: page.origin };
+    const response = await rawRequest(target, "POST", headers, new URLSearchParams(fields).toString());
+    this.store(response);
+    const location = response.headers.get("location");
+    if (!location) throw new Error(`The posted form answered ${response.status}`);
+    return new URL(location, target);
+  }
+
   private store(response: Response) {
     for (const cookie of response.headers.getSetCookie()) {
       const [pair, ...attributes] = cookie.split(";");
@@ -130,8 +148,10 @@ export class Browser {
       if (stopAt(next)) return { final: next };
       const response = await this.get(next.toString());
       const location = response.headers.get("location");
-      if (!location) throw new Error(`${next} answered ${response.status} without a redirect: ${(await response.text()).slice(0, 300)}`);
-      next = new URL(location, next);
+      const html = location ? "" : await response.text();
+      const posted = location ? new URL(location, next) : await this.submit(next, html);
+      if (!posted) throw new Error(`${next} answered ${response.status} without a redirect: ${html.slice(0, 300)}`);
+      next = posted;
     }
     throw new Error("Too many redirects");
   }
@@ -167,14 +187,15 @@ export function authorizeUrl(base: string, redirectUri: string, extra: Record<st
   return { url: `${base}/api/auth/oauth2/authorize?${params}`, verifier, state };
 }
 
-export function loopback(port = 49152 + Math.floor(Math.random() * 10000)) {
+/** The app's address, on a port below the ones the system gives the servers of the tests. */
+export function loopback(port = 20000 + Math.floor(Math.random() * 10000)) {
   return `http://127.0.0.1:${port}/auth/callback`;
 }
 
 export async function form(base: string, endpoint: string, fields: Record<string, string>) {
   const response = await fetch(`${base}/api/auth/${endpoint}`, {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", "x-forwarded-for": uniqueIp() },
     body: new URLSearchParams(fields),
   });
   const text = await response.text();
@@ -197,4 +218,53 @@ export async function exchange(base: string, code: string, redirectUri: string, 
 
 export async function refresh(base: string, refreshToken: string) {
   return form(base, "oauth2/token", { grant_type: "refresh_token", refresh_token: refreshToken, client_id: CLIENT_ID });
+}
+
+export async function json(response: Response) {
+  return (await response.json()) as Record<string, any>;
+}
+
+/** Has a code mailed to the address and signs in with it, which makes the account when there is none. */
+export async function signInByCode(browser: Browser, stack: Stack, email: string, oauthQuery?: string): Promise<Response> {
+  const before = mailFor(stack.mail, email).length;
+  const sent = await browser.post("/api/auth/email-otp/send-verification-otp", { email, type: "sign-in" });
+  if (!sent.ok) throw new Error(`No code was sent: ${sent.status}`);
+  const { code } = (await waitForMail(stack.mail, email, before)).at(-1)!;
+  return browser.post("/api/auth/sign-in/email-otp", { email, otp: code, ...(oauthQuery ? { oauth_query: oauthQuery } : {}) });
+}
+
+/** The app's authorization waiting on the sign-in page. */
+export async function pendingSignIn(browser: Browser, extra: Record<string, string> = {}) {
+  const redirectUri = loopback();
+  const { url, verifier, state } = authorizeUrl(browser.base, redirectUri, extra);
+  const oauthQuery = new URL((await browser.get(url)).headers.get("location")!, browser.base).search.slice(1);
+  return { redirectUri, verifier, state, oauthQuery };
+}
+
+/** Signs the app in by email as the README describes and returns the browser and the app's tokens. */
+export async function signedInApp(stack: Stack, email = uniqueEmail("app"), scope = SCOPE) {
+  const browser = new Browser(stack.url);
+  const { redirectUri, verifier, oauthQuery } = await pendingSignIn(browser, { scope });
+  const { url } = await json(await signInByCode(browser, stack, email, oauthQuery));
+  const tokens = await exchange(stack.url, new URL(url).searchParams.get("code")!, redirectUri, verifier);
+  if (tokens.status !== 200) throw new Error(JSON.stringify(tokens.body));
+  return { browser, email, accessToken: String(tokens.body.access_token), refreshToken: String(tokens.body.refresh_token) };
+}
+
+export function openDatabase(stack: Stack): DatabaseSync {
+  const database = new DatabaseSync(path.join(path.dirname(stack.mail), "account.db"));
+  database.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+  return database;
+}
+
+/** An account as signing up with a password left it while that was possible, its address not confirmed. */
+export async function unconfirmedAccount(stack: Stack, email: string, password: string) {
+  const database = openDatabase(stack);
+  const [id, now] = [randomBytes(16).toString("hex"), new Date().toISOString()];
+  const stored = await hash(password, { algorithm: 2, memoryCost: 19456, timeCost: 2, parallelism: 1 });
+  database.prepare(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?, '', ?, 0, ?, ?)`).run(id, email, now, now);
+  database
+    .prepare("INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt) VALUES (?, ?, 'credential', ?, ?, ?, ?)")
+    .run(`${id}-password`, id, id, stored, now, now);
+  database.close();
 }

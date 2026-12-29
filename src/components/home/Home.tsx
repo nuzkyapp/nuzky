@@ -71,7 +71,7 @@ import { trySample } from "../../lib/tour";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import { quotedAfter } from "../../lib/transcript";
-import type { Collection, LibraryProject, Said } from "../../lib/types";
+import type { NearbyProject, Collection, LibraryProject, Said } from "../../lib/types";
 import { JobIndicator } from "../TopBar";
 import { AiRunCapsule } from "../AiRunCapsule";
 import { ExportCapsule } from "../ExportCapsule";
@@ -88,6 +88,8 @@ import { openSettings } from "../../lib/settings";
 import { openPalette } from "../../lib/palette";
 import { actionOf, chordsOf, keysOf, systemKey, useKeys } from "../../lib/keys";
 import { initial, useAccount } from "../../lib/account";
+import { phonesHere, refreshNearby, useNearby } from "../../lib/nearby";
+import { ArrivingCard, CopyingLine } from "./Nearby";
 import { keyLabel } from "../settings/KeysPane";
 import { useSyncedLabel } from "../settings/AccountPane";
 import { TRASH } from "../../lib/system";
@@ -427,6 +429,8 @@ export function Home() {
   }, [found, searching, sort]);
 
   const buttonsInBar = useWindowButtons((s) => s.inBar);
+  useEffect(refreshNearby, []);
+  const arriving = useNearby((s) => s.status?.there) ?? NONE;
   return (
     <div className="flex h-full flex-col bg-bg" aria-label="Projects">
       <header data-tauri-drag-region="deep" className={`flex h-[60px] shrink-0 items-center gap-2 pr-2 ${buttonsInBar ? "pl-[92px]" : "pl-2"}`}>
@@ -463,7 +467,7 @@ export function Home() {
             detail={
               page === "drafts"
                 ? draftCount > 0 && (draftCount === 1 ? "1 draft on this computer" : `${draftCount} drafts on this computer`)
-                : projects && !firstRun && !searching && (inView.length === 1 ? "1 project" : `${inView.length} projects`)
+                : projects && !searching && <CopyingLine>{!firstRun && (inView.length === 1 ? "1 project" : `${inView.length} projects`)}</CopyingLine>
             }
             beside={
               searching &&
@@ -546,6 +550,13 @@ export function Home() {
               )
             ) : (
               <>
+                {arriving.length > 0 && !searching && filter === "all" && (
+                  <section aria-label="On their way from your phone" className={`mb-7 ${CARD_GRID}`}>
+                    {arriving.map((p) => (
+                      <ArrivingCard key={p.id} p={p} />
+                    ))}
+                  </section>
+                )}
                 {found.length > 0 && (
                   <div ref={grid} role="listbox" aria-label="Projects" aria-multiselectable onKeyDown={onGridKey} className="flex flex-col gap-7">
                     {sections.map((section) => (
@@ -556,6 +567,7 @@ export function Home() {
                             <ProjectCard
                               key={p.path}
                               p={p}
+                              collection={filter === "all" ? collectionOf(p.collection)?.name : undefined}
                               focusable={p.path === tabStop}
                               selected={selection.includes(p.path)}
                               menuOpen={menu?.target === p.path}
@@ -642,7 +654,7 @@ function DraftsPage() {
  * What the search through speech could not cover: nothing transcribed yet, or which projects were
  * searched by name only. `inScope` limits the projects named to those shown.
  */
-export function SpeechNote({ query, said, hits, projects, inScope }: { query: string; said: SaidState; hits: number; projects: LibraryProject[]; inScope: (p: LibraryProject) => boolean }) {
+export function SpeechNote({ query, said, hits, projects, inScope, collection }: { query: string; said: SaidState; hits: number; projects: LibraryProject[]; inScope: (p: LibraryProject) => boolean; collection?: string }) {
   const result = said.result && said.query === query ? said.result : null;
   if (!result || said.searching) return null;
   const untranscribed = result.untranscribed.map((path) => projects.find((p) => p.path === path)).filter((p): p is LibraryProject => !!p && inScope(p));
@@ -652,10 +664,10 @@ export function SpeechNote({ query, said, hits, projects, inScope }: { query: st
       {text}
     </p>
   );
-  if (result.transcribed === 0) return note("None of your projects is transcribed yet, so only names were searched. Transcribe a project in its Transcript tab.");
+  if (result.transcribed === 0) return note(`${collection ? `No project in ${collection}` : "None of your projects"} is transcribed yet, so only names were searched. Transcribe a project in its Transcript tab.`);
   return (
     <>
-      {hits === 0 && <p className="py-1 text-[13px] text-muted">Nobody says “{query.trim()}” in your transcribed videos.</p>}
+      {hits === 0 && <p className="py-1 text-[13px] text-muted">Nobody says “{query.trim()}” in {collection ? `the transcribed videos of ${collection}` : "your transcribed videos"}.</p>}
       {untranscribed.length > 0 &&
         note(
           untranscribed.length <= 2
@@ -666,11 +678,14 @@ export function SpeechNote({ query, said, hits, projects, inScope }: { query: st
   );
 }
 
+const NONE: NearbyProject[] = [];
+
 type SaidState = { query: string; result: Said | null; searching: boolean };
 
 /** Quotes of where the words were said, each opening its project at that moment. */
 function SaidResults({ query, said, hits, projects, first }: { query: string; said: SaidState; hits: Said["hits"]; projects: LibraryProject[]; /** No project names above it. */ first: boolean }) {
   const filter = useLibrary((s) => s.filter);
+  const collection = useLibrary((s) => s.collections.find((c) => c.id === s.filter)?.name);
   if (fold(query).replace(/\s+/g, "").length < 2) return null;
   return (
     <section aria-label="Said in your videos" className={first ? "pt-1" : "mt-8"}>
@@ -704,7 +719,7 @@ function SaidResults({ query, said, hits, projects, first }: { query: string; sa
           );
         })}
       </div>
-      <SpeechNote query={query} said={said} hits={hits.length} projects={projects} inScope={(p) => filter === "all" || p.collection === filter} />
+      <SpeechNote query={query} said={said} hits={hits.length} projects={projects} inScope={(p) => filter === "all" || p.collection === filter} collection={collection} />
     </section>
   );
 }
@@ -858,7 +873,10 @@ function Sidebar({
   const left = useSetup((s) => stepsLeft(s.states));
   const done = useSetup((s) => SETUP_STEPS.filter((step) => s.states[step] === "done").length);
   const drafts = useCapCut((s) => s.drafts?.length ?? 0);
-  const pick = (id: string) => useLibrary.setState({ filter: id, page: "projects", selection: [] });
+  const pick = (id: string) => {
+    const narrowsSearch = id !== "all" && id !== filter;
+    useLibrary.setState({ filter: id, page: "projects", selection: [], ...(!narrowsSearch && { handoffQuery: "" }) });
+  };
   useEffect(() => void findDrafts(), []);
 
   const rowKeys = (e: KeyboardEvent<HTMLElement>) => {
@@ -1016,9 +1034,10 @@ function AccountRow({ onKeyDown }: { onKeyDown: (e: KeyboardEvent<HTMLButtonElem
   const status = useAccount((s) => s.status);
   const sync = useAccount((s) => s.sync);
   const synced = useSyncedLabel(sync?.syncedMs ?? null);
+  const phone = phonesHere(useNearby((s) => s.status))[0];
   if (!status) return null;
   const signedIn = status.state === "signedIn" ? status : null;
-  const line = !signedIn ? "Nuzky account" : !sync || sync.syncing ? "Syncing…" : sync.error ? "Couldn't sync" : (synced ?? "Not synced yet");
+  const line = !signedIn ? "Nuzky account" : phone ? `${phone.name} connected` : !sync || sync.syncing ? "Syncing…" : sync.error ? "Couldn't sync" : (synced ?? "Not synced yet");
   return (
     <button
       type="button"

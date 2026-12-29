@@ -19,7 +19,7 @@ export default function Privacy() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const status = useAi((s) => s.status);
-  const claude = useAi((s) => s.claude);
+  const keys = useAi((s) => s.keys);
   const account = useAccount((s) => s.status);
   useFocusEffect(
     useCallback(() => {
@@ -39,7 +39,13 @@ export default function Privacy() {
           <Row
             label="Claude"
             detail="Anthropic gets your messages, the pictures you attach, your style, the transcript and the frames Claude checks, with your API key."
-            value={claude?.key ? 'On' : 'Off'}
+            value={keys?.claude.key ? 'On' : 'Off'}
+            onPress={ai}
+          />
+          <Row
+            label="OpenRouter"
+            detail="OpenRouter and the company that runs your model get the same, with your API key."
+            value={keys?.openrouter.key ? 'On' : 'Off'}
             onPress={ai}
           />
           <Row
@@ -50,7 +56,7 @@ export default function Privacy() {
           />
           <Row
             label="Nuzky account"
-            detail="account.nuzky.app gets your email, Your style and your caption styles, while you are signed in."
+            detail="account.nuzky.app gets your email, the names and network addresses of your devices, Your style and your caption styles, while you are signed in. Projects go straight between your own devices."
             value={signedIn ? 'On' : 'Off'}
             onPress={() => router.push('/account')}
           />

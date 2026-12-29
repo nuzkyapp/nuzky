@@ -4,9 +4,9 @@
 export type AccountNotice = "ended" | "notRevoked";
 
 /**
- * How the browser signs in: Google goes straight to Google's account chooser, Email to Nuzky's page.
+ * How the browser signs in: Apple and Google go straight to that company's page, Email to Nuzky's.
  */
-export type AccountProvider = "google" | "email";
+export type AccountProvider = "apple" | "google" | "email";
 
 /**
  * What Settings › Account shows. It never carries a token.
@@ -1801,6 +1801,10 @@ export type JobEvent = {
   phase: string | null,
   message: string | null,
   output: string | null,
+  /**
+   * Every file a finished export wrote: the videos, then the captions, chapters and credits beside them.
+   */
+  files: Array<string>,
 };
 
 export type KeyLine = {
@@ -1956,6 +1960,18 @@ export type Limits = {
 };
 
 /**
+ * What became of a code.
+ */
+export type LinkState = {
+  "state": "waiting"
+} | {
+  "state": "used",
+  device: string | null,
+} | {
+  "state": "expired"
+};
+
+/**
  * The log profile a camera recorded in. Its picture looks grey and flat until it is turned into normal colour
  * (`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.
  */
@@ -2102,6 +2118,109 @@ export type Mono = "off" | "both" | "left" | "right";
 export type MotionKind = "pushIn" | "pullOut" | "kenBurns";
 
 /**
+ * A project changed on both devices before they met.
+ */
+export type NearbyClash = {
+  id: string,
+  path: string,
+  name: string,
+  device: string,
+  mine: NearbyVersion,
+  theirs: NearbyVersion,
+};
+
+export type NearbyCopying = {
+  id: string,
+  name: string,
+  device: string,
+  /**
+   * From this device; otherwise to it.
+   */
+  sending: boolean,
+  done: number,
+  total: number,
+  secondsLeft: number | null,
+};
+
+export type NearbyDevice = {
+  id: string,
+  name: string,
+  kind: "computer" | "phone",
+  /**
+   * Connected to this device now.
+   */
+  here: boolean,
+  /**
+   * When it was last, in milliseconds since 1970.
+   */
+  lastMs: number | null,
+};
+
+/**
+ * A project another device has and this one does not.
+ */
+export type NearbyProject = {
+  id: string,
+  name: string,
+  device: string,
+  durationUs: number,
+  modifiedMs: number,
+  width: number,
+  height: number,
+  bytes: number,
+  /**
+   * Changes with the picture `poster` gives.
+   */
+  hash: string,
+  /**
+   * It is on its way, or waits for its turn.
+   */
+  coming: boolean,
+  /**
+   * Only a newer Nuzky opens it.
+   */
+  newer: boolean,
+};
+
+export type NearbyStatus = {
+  signedIn: boolean,
+  /**
+   * The other devices of the account.
+   */
+  devices: Array<NearbyDevice>,
+  copying: NearbyCopying | null,
+  /**
+   * The person stopped copying until they start it again or Nuzky does.
+   */
+  paused: boolean,
+  /**
+   * Why something does not copy, in plain words.
+   */
+  problem: string | null,
+  there: Array<NearbyProject>,
+  clashes: Array<NearbyClash>,
+  /**
+   * The device each project was last changed on, by path, when it was another one.
+   */
+  changedOn: {
+    [key in string]: string
+  },
+  /**
+   * How much the phone takes by itself, in gigabytes; none for everything.
+   */
+  limitGb: number | null,
+  /**
+   * The account was made moments ago and has no other device: perhaps not the one the person uses elsewhere.
+   */
+  newAccount: boolean,
+};
+
+export type NearbyVersion = {
+  modifiedMs: number,
+  durationUs: number,
+};
+
+/**
  * Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
  */
 export type NoVoice = {
@@ -2175,6 +2294,18 @@ export type PastEnd = {
   titles: number,
   captions: number,
   overlays: number,
+};
+
+/**
+ * The code a phone signs in with.
+ */
+export type PhoneCode = {
+  id: string,
+  /**
+   * What the code holds, as a QR code: an SVG document.
+   */
+  qr: string,
+  expiresIn: number,
 };
 
 /**
@@ -2715,6 +2846,14 @@ export type Shown = {
 
 export type SignIn = "signedIn" | "signedOut" | "unknown";
 
+/**
+ * How the account can be signed in to besides email.
+ */
+export type SignInOptions = {
+  apple: boolean,
+  google: boolean,
+};
+
 export type Snapshot = {
   project: Project,
   /**
@@ -2756,6 +2895,10 @@ export type Snapshot = {
    * Opened to look at only, because a newer Nuzky saved it with what this one does not know.
    */
   readOnly: boolean,
+  /**
+   * The person's other device that edits the project now; `read_only` too meanwhile.
+   */
+  elsewhere: string | null,
   /**
    * The media whose file is gone, by id, for the user to relink.
    */

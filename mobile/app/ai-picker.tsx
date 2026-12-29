@@ -4,22 +4,25 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { showActionSheet } from '../src/ActionSheet';
-import { ChatGptMark, ClaudeMark } from '../src/components/AiMarks';
+import { AI_TINTS, AiMark } from '../src/components/AiMarks';
 import {
   WAIT,
+  aiReady,
   askConsent,
   chooseEffort,
   chooseModel,
   editWith,
   effortOf,
-  isClaude,
   loadModels,
   loadStatus,
   modelName,
   planReady,
+  providerOf,
+  providerReady,
   signIn,
   signOut,
   useAi,
+  type KeyProvider,
 } from '../src/ai';
 import { message, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
@@ -28,12 +31,16 @@ import { color, font } from '../src/theme';
 import { FitSheet, Segmented } from '../src/ui';
 import { EFFORTS, effortLabel } from '../../src/lib/efforts';
 
+const KEY_OPTIONS: { provider: KeyProvider; title: string; company: string }[] = [
+  { provider: 'claude', title: 'Claude', company: 'Anthropic' },
+  { provider: 'openrouter', title: 'OpenRouter', company: 'OpenRouter' },
+];
 const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 
 export default function AiPicker() {
   const router = useRouter();
   const status = useAi((s) => s.status);
-  const claude = useAi((s) => s.claude);
+  const keys = useAi((s) => s.keys);
   const models = useAi((s) => s.models);
   const model = useSettings((s) => s.aiModel);
   const chosenEfforts = useSettings((s) => s.aiChoices);
@@ -41,10 +48,11 @@ export default function AiPicker() {
   const { online } = useOnline();
   const [signingIn, setSigningIn] = useState(false);
   const chatGptReady = planReady(status);
-  const ready = chatGptReady || !!claude?.key;
+  const ready = aiReady({ status, keys });
   const hasModels = models !== null;
-  const onClaude = isClaude(model) && !!claude?.key;
-  const choices = models?.filter((m) => isClaude(m.slug) === onClaude) ?? [];
+  const provider = providerOf(model);
+  const chosen = providerReady(provider, { status, keys }) ? provider : null;
+  const choices = models?.filter((m) => providerOf(m.slug) === (chosen ?? 'chatgpt')) ?? [];
   const { effort, efforts } = effortOf(models, model, chosenEfforts);
 
   useEffect(() => {
@@ -54,11 +62,13 @@ export default function AiPicker() {
     if (ready && online && !hasModels) loadModels();
   }, [ready, online, hasModels]);
 
-  const pickClaude = async () => {
+  const openKey = (provider: KeyProvider) => router.push({ pathname: '/ai-key', params: { provider } });
+
+  const pickKey = async (provider: KeyProvider) => {
     if (working) return say(WAIT);
-    if (!(await askConsent('claude'))) return;
-    if (claude?.key) editWith('claude');
-    else router.push('/claude-key');
+    if (!(await askConsent(provider))) return;
+    if (keys?.[provider].key) editWith(provider);
+    else openKey(provider);
   };
 
   const startSignIn = async (anotherAccount: boolean) => {
@@ -106,31 +116,33 @@ export default function AiPicker() {
         : status?.notice === 'ended'
           ? 'Your sign-in ended. Sign in again.'
           : online
-            ? 'Sign in with your ChatGPT account'
+            ? 'Your ChatGPT plan'
             : 'Sign in when you are online';
 
   return (
     <FitSheet title="Who edits for you">
       <View style={styles.content}>
-        <Text style={styles.body}>
-          What you ask, the pictures you attach, the transcript and the frames the AI checks go to Anthropic for Claude or to OpenAI for
-          ChatGPT. Your videos stay on this phone.
-        </Text>
-        <Option
-          title="Claude"
-          mark={<ClaudeMark />}
-          detail={claude?.key ? `Your Anthropic API key ${claude.hint ?? ''}` : 'Add your Anthropic API key'}
-          tint="#d97757"
-          chosen={onClaude}
-          onPress={pickClaude}
-          more={claude?.key ? { label: 'Key', onPress: () => router.push('/claude-key') } : undefined}
-        />
+        {KEY_OPTIONS.map(({ provider, title, company }) => {
+          const kept = keys?.[provider];
+          return (
+            <Option
+              key={provider}
+              title={title}
+              mark={<AiMark provider={provider} />}
+              detail={kept?.key ? `API key ${kept.hint ?? ''}` : `Your ${company} API key`}
+              tint={AI_TINTS[provider]}
+              chosen={chosen === provider}
+              onPress={() => pickKey(provider)}
+              more={kept?.key ? { label: 'Key', onPress: () => openKey(provider) } : undefined}
+            />
+          );
+        })}
         <Option
           title="ChatGPT"
-          mark={<ChatGptMark />}
+          mark={<AiMark provider="chatgpt" size={19} />}
           detail={chatGptDetail}
-          tint="#10a37f"
-          chosen={!onClaude && chatGptReady}
+          tint={AI_TINTS.chatgpt}
+          chosen={chosen === 'chatgpt'}
           disabled={signingIn || (!chatGptReady && !online)}
           onPress={pickChatGpt}
           more={
@@ -223,7 +235,6 @@ function Option({
 
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, gap: 12 },
-  body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingBottom: 4 },
   option: {
     flexDirection: 'row',
     alignItems: 'center',

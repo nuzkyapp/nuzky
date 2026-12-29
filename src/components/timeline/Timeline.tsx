@@ -26,6 +26,7 @@ import {
   freezeAtPlayhead,
   freezeBlocker,
   AI_EDITING,
+  useLockWhy,
   useEditor,
 } from "../../lib/store";
 import { useDockLayout } from "../../lib/dock";
@@ -468,8 +469,10 @@ export function Timeline({ height }: { height: number }) {
       return asset ? { kind: asset.kind, hasAudio: asset.hasAudio, durationUs: asset.durationUs } : s.fileDrag?.kind ? { kind: s.fileDrag.kind, several: s.fileDrag.several } : null;
     }),
   );
+  const elsewhere = useEditor((s) => s.snap?.elsewhere ?? null);
   const running = useEditor((s) => !!s.aiRun && s.lockShown);
-  const locked = running || !!agentHeld;
+  const locked = running || !!agentHeld || !!elsewhere;
+  const lockWhy = useLockWhy() ?? AI_EDITING;
   const recent = useAgentCursor((s) => s.recent);
   // In the cover editor the timeline chooses the cover's frame: clicks and drags move the playhead, which is the frame.
   const cover = useCover((s) => s.open);
@@ -897,7 +900,7 @@ export function Timeline({ height }: { height: number }) {
             }`}
           >
             <span className="sticky px-3" style={{ left: HEADER_W }}>
-              {locked ? AI_EDITING : overLane ? "Drop to put it over the video" : "Drag a video or picture here to put it over the video"}
+              {locked ? lockWhy : overLane ? "Drop to put it over the video" : "Drag a video or picture here to put it over the video"}
             </span>
           </div>
         )}
@@ -1003,7 +1006,7 @@ export function Timeline({ height }: { height: number }) {
   const replaceBlocked = replaceBlocker(project, selection);
   const deleteLabel = cut ? withKey("Delete transition", "delete") : selection.length ? withKey("Delete selection", "delete") : "Delete: select a clip first";
   // While the AI edits, the editing buttons say so instead of what they would need.
-  const lockedLabel = (action: string) => `${action}: the AI is editing`;
+  const lockedLabel = (action: string) => (elsewhere ? `${action}: you're editing on ${elsewhere}` : `${action}: the AI is editing`);
   const linked = !project.unlinked;
 
   return (
@@ -1021,7 +1024,7 @@ export function Timeline({ height }: { height: number }) {
               {coverFromImage ? "Moving the playhead keeps the image; Use frame takes this frame." : "Click or drag on the timeline to choose the cover's frame."}
             </p>
           ) : (
-            <LockReason.Provider value={locked ? AI_EDITING : null}>
+            <LockReason.Provider value={locked ? lockWhy : null}>
               <div
                 data-timeline-tools
                 data-locked={locked || undefined}

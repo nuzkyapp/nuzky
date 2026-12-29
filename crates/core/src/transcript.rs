@@ -616,14 +616,16 @@ mod tests {
     }
 
     /// An "uh" recognition did not write fills the second pause, starts the third, where a song begins, and ends the
-    /// fourth. The room is never silent, and an end card follows the talk.
+    /// fourth. Two words it left out, a moment apart, run into the word after the sixth. The room is never silent, and an
+    /// end card follows the talk.
     #[test]
     fn remove_pauses_leaves_a_voice_in_a_pause_whole_and_a_pause_the_user_picks_goes() {
         let (dir, host) = fixture();
         let talk = host.session.state().unwrap().project.assets[0].clone();
         let mut samples = vec![0.002f32; 10 * 48_000 * nuzky_engine::model::CHANNELS];
         let words = (0..8).map(|i| (500 + i * 1_000, 900 + i * 1_000));
-        for (from, to) in words.chain([(1_900, 2_500), (2_900, 3_150), (4_250, 4_500)]) {
+        for (from, to) in words.chain([(1_900, 2_500), (2_900, 3_150), (4_250, 4_500), (6_150, 6_300), (6_330, 6_500)])
+        {
             samples[from * 48 * nuzky_engine::model::CHANNELS..to * 48 * nuzky_engine::model::CHANNELS].fill(0.1);
         }
         let pcm = nuzky_engine::audio::pcm_path(&host.cache_dir, &talk);
@@ -647,7 +649,7 @@ mod tests {
             shown.pauses.iter().map(|p| p.start_us).collect::<Vec<_>>()[1..4],
             [1_050_000, 2_050_000, 3_050_000]
         );
-        assert_eq!((removes[1], removes[2]), (300_000, 0));
+        assert_eq!((removes[1], removes[2], removes[6]), (300_000, 0, 0));
         assert!(removes[3..5].iter().all(|us| (150_000..200_000).contains(us)), "{removes:?}");
         assert_eq!(shown.rough_cut_us, removes.iter().sum::<i64>());
 
@@ -657,6 +659,7 @@ mod tests {
         host.session.undo().unwrap();
         let (_, _, removed_us) = cut(&host, &shown.key, pauses(Some(vec![2])), PAUSES, None).unwrap();
         assert_eq!(removed_us, 300_000);
+        drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
