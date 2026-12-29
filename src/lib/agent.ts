@@ -404,6 +404,11 @@ function contextLine(c: PromptContext): string | null {
   return parts.length ? parts.join("  ·  ") : null;
 }
 
+export function contextParts(context: string) {
+  const [, lead = "", name = "", time = "", team = ""] = context.match(/^(Make a thumbnail  ·  )?(.*?)((?:  ·  (?:Playhead|Frame) [\d:.]+)?(?: · (?=\d+ agents · [^·]+$))?)(\d+ agents · [^·]+)?$/s) ?? [];
+  return { lead, name, time, team };
+}
+
 /** Why the panel can't run an agent that has no path. */
 export const missingAgent = (id: AgentId) => (useSandbox.getState().allowPrograms ? `Flatpak keeps Nuzky from starting ${agentName(id)}` : `${agentName(id)} is not installed`);
 

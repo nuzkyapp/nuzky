@@ -382,7 +382,7 @@ export function Tooltip() {
           <path d="M0 7L7 0L14 7Z" />
         </svg>
       )}
-      <span className="min-w-0">{tip.text}</span>
+      <span className="min-w-0 break-words">{tip.text}</span>
       {tip.key && <kbd className="tabular shrink-0 rounded-[4px] bg-white/[.08] px-[5px] font-sans text-[11px] leading-4 font-medium text-muted shadow-[inset_0_0_0_1px_rgb(255_255_255/.1)]">{tip.key}</kbd>}
     </div>,
     document.body,
