@@ -126,6 +126,12 @@ test "text-style" {
         assert shadow(t, one).distance == 24.0
         t.key("Ctrl+Z")
         assert shadow(t, one).distance == 5.0 && shadow(t, one).blur == 23.0
+        t.click("text-arrive")?
+        assert style(t, one).arrive_from == .Some("#e8152e")
+        paint(mut t, "text-arriveFrom", "#2050ff")?
+        assert style(t, one).arrive_from == .Some("#2050ff")
+        t.click("text-arrive")?
+        assert style(t, one).arrive_from is .None && !t.d.shows("text-arriveFrom")
 
         nz.ui.inspector_tests.run(mut t, .Some("Restyle captions"))
         for key in ["text-case/As typed", "text-shadow", "text-letterSpacing", "text-lineSpacing", "text-shadowOpacity", "text-shadowBlur", "text-shadowDistance", "text-shadowAngle"] { assert t.d.on(key)?.off == .Some(nz.ui.kit.AI_EDITING) }
@@ -210,6 +216,14 @@ test "karaoke" {
         assert t.d.on("word-0")?.on == .Some(true) && t.d.shows("text-keywordColor")
         t.click("key-words/First")?
         assert style(t, "w2").keywords is .Some(k) && k.pick == .Some(.First)
+        assert !t.d.shows("text-keyLineSize-value")
+        t.click("text-keyLine")?
+        nz.ui.inspector_tests.number(mut t, "text-keyLineSize-value", "250")?
+        paint(mut t, "text-keywordColor", "#e8152e")?
+        t.click("key-words/Manual")?
+        assert style(t, "w2").keywords is .Some(kept) && kept == nz.model.Keywords { color: "#e8152e", pick: .None, line: .Some(nz.model.KeyLine { size: 2.5, weight: .Some(900), upper: true }) }
+        t.click("text-keyLine")?
+        assert style(t, "w1").keywords is .Some(plain) && plain.line is .None && plain.color == "#e8152e"
     }
 }
 
@@ -233,7 +247,13 @@ test "background" {
         t.key("Tab")
         assert t.d.focused() == "blur"
         t.key("Enter")
-        assert background_of(t, "a") is .Blur { strength } && strength == 0.5
+        assert background_of(t, "a") is .Blur { strength, dim, .. } && strength == 0.5 && dim == 0.0 && !t.d.shows("clip-light")
+        nz.ui.inspector_tests.number(mut t, "clip-dim-value", "60")?
+        paint(mut t, "clip-light", "#ff8800")?
+        nz.ui.inspector_tests.number(mut t, "clip-blur-value", "80")?
+        assert background_of(t, "a") == .Blur { strength: 0.8, dim: 0.6, tint: .Some("#ff8800") }
+        for _ in 0..3u64 { t.key("Ctrl+Z") }
+        assert background_of(t, "a") == .Blur { strength: 0.5, dim: 0.0, tint: .None }
         t.backend.job("matte:/media/talk.mp4", "running", progress: 0.42)
         t.settle()
         assert t.d.text("clip-background").contains("Finding the person · 42%")

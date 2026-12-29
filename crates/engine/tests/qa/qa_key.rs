@@ -133,7 +133,7 @@ fn a_key_works_with_everything_else_on_the_clip() {
     assert!(matte::missing(&dir.join("cache"), &project).is_empty());
     let shown = draw(&mut renderer, &project);
     assert!(off(patch(&shown, 0, 3), [0x20, 0x40, 0xc0]) <= 2 && off(patch(&shown, 1, 3), skin) <= 3);
-    background(&mut project, Background::Blur { strength: 0.5 });
+    background(&mut project, Background::Blur { strength: 0.5, dim: 0.0, tint: None });
     let shown = draw(&mut renderer, &project);
     assert!(off(patch(&shown, 0, 3), BELOW) <= 3 && off(patch(&shown, 1, 3), skin) <= 3);
     background(&mut project, Background::None);

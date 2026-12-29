@@ -111,6 +111,16 @@ priv fn text_at(
     }
     let pick: Option<nz.model.KeywordPick> = if style.keywords is .Some(keywords) { keywords.pick } else { .None }
     let keys = [nz.text.Range { start: word.from, end: word.to } for word in nz.model.key_words(t.text, t.words, pick)]
+    let in_clip = t_us - visible.clip.start_us
+    let ages: Option<Vec<f32>> = if style.arrive_from is .Some(_) { nz.text.letter_ages(t.text, t.words, in_clip) } else { .None }
+    // A typewriter shows more and more of the text as it is laid out whole: key words on a line of their own would change
+    // places as the words around them come.
+    if end < t.text.len() && (style.arrive_from is .Some(_) || style.key_line() is .Some(_)) {
+        let known = std.mem.take(mut ages) ?? Vec.filled<f32>(t.text.len(), std.f32.MAX)
+        for i in end..known.len() { known[i] = -1.0 }
+        ages = .Some(known)
+    }
+    if ages is .Some(now) { return texts.render_arriving(t.text, style, scale, wrap * scale, spoken, keys, now) }
     texts.render_spoken(t.text[0..end], style, scale, wrap * scale, spoken, keys)
 }
 

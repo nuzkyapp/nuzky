@@ -6,12 +6,12 @@ use nuzky_engine::{
     Project,
     model::{
         Adjust, Asset, AssetKind, Background, CURVE_REACH, ChromaKey, Clip, ClipContent, Ease, EffectValue,
-        LETTER_SPACING, LINE_SPACING, LOOP_ROUND_US, Lut, MASK_POINTS, MAX_BORDER_WIDTH, MAX_CANVAS_SIDE,
-        MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS, MAX_CORRECTION_CHARS, MAX_FONT_HEIGHT_RATIO,
-        MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_MASKS, MAX_REEL_HOOK_CHARS,
-        MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE, MAX_SHAPE_STROKE,
-        MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ReelCandidate, ReelStatus, Stabilize, TextStyle, Thumbnail,
-        TrackKind, Transform, language_name, max_stroke_width, unit_of,
+        KEY_LINE_SIZE, LETTER_SPACING, LINE_SPACING, LOOP_ROUND_US, Lut, MASK_POINTS, MAX_BORDER_WIDTH,
+        MAX_CANVAS_SIDE, MAX_CHAPTER_TITLE_CHARS, MAX_CHAPTERS, MAX_CLIP_EFFECTS, MAX_CORRECTION_CHARS,
+        MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_MASKS,
+        MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
+        MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ReelCandidate, ReelStatus, Stabilize,
+        TextStyle, Thumbnail, TrackKind, Transform, language_name, max_stroke_width, unit_of,
     },
     timelines::{Closed, MAX_TIMELINE_NAME_CHARS, MAX_TIMELINES},
 };
@@ -383,6 +383,19 @@ pub fn text_style(style: &TextStyle, (width, height): (u32, u32)) -> Result<()> 
     }
     if let Some(keywords) = &style.keywords {
         color(&keywords.color, "key word color")?;
+        if let Some(line) = &keywords.line {
+            ensure!(
+                KEY_LINE_SIZE.contains(&line.size)
+                    && line.weight.is_none_or(|weight| (100..=900).contains(&weight) && weight % 100 == 0),
+                "INVALID_PROJECT: a key word's own line is {} to {} times the font size, its weight from 100 to 900 in \
+                 steps of 100",
+                KEY_LINE_SIZE.start(),
+                KEY_LINE_SIZE.end()
+            );
+        }
+    }
+    if let Some(from) = &style.arrive_from {
+        color(from, "color the letters come from")?;
     }
     ensure!(
         LETTER_SPACING.contains(&style.letter_spacing) && LINE_SPACING.contains(&style.line_spacing),
@@ -553,11 +566,21 @@ fn background_of(
     );
     match background {
         Background::None => {}
-        Background::Blur { strength } => ensure!(
-            strength.is_finite() && *strength > 0.0 && *strength <= 1.0,
-            "INVALID_PROJECT: the background blur of {} needs a strength above 0 and at most 1",
-            clip.id
-        ),
+        Background::Blur { strength, dim, tint } => {
+            ensure!(
+                strength.is_finite() && *strength > 0.0 && *strength <= 1.0,
+                "INVALID_PROJECT: the background blur of {} needs a strength above 0 and at most 1",
+                clip.id
+            );
+            ensure!(
+                (0.0..=1.0).contains(dim),
+                "INVALID_PROJECT: the room behind the person of {} is dimmed from 0 to 1",
+                clip.id
+            );
+            if let Some(tint) = tint {
+                color(tint, "background light color")?;
+            }
+        }
         Background::Color { color: value } => color(value, "background color")?,
         Background::Image { asset_id } => ensure!(
             project.asset(asset_id).is_some_and(|a| a.kind == AssetKind::Image),
@@ -1152,8 +1175,11 @@ mod tests {
                     3 => style.background = Some(value.into()),
                     4 => style.highlight = Some(value.into()),
                     _ => {
-                        style.keywords =
-                            Some(nuzky_engine::model::Keywords { color: value.into(), pick: Default::default() })
+                        style.keywords = Some(nuzky_engine::model::Keywords {
+                            color: value.into(),
+                            pick: Default::default(),
+                            line: None,
+                        })
                     }
                 }
                 let result = validate(&candidate);

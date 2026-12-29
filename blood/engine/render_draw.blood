@@ -69,6 +69,7 @@ priv fn Renderer.gather(mut r: Renderer, project: nz.model.Project, at: Moment, 
                 let crop = nz.model.Crop.visible(shown_at(first.clip, at.t_us).crop)
                 s.draws.push(.Layer(r.background(layer, crop, project.canvas.background_blur, mut s)))
             }
+            if track.id == nz.model.edit.MAIN_TRACK && project.canvas.background_blur <= 0.0 && r.room_around(layer, s.w, s.h) is .Some(room) { s.draws.push(.Layer(room)) }
             let held = nz.model.scene.holds_person(first.clip)
             let person: Option<nz.engine.gpu.Layer> = .None
             if (layer.three is .Some(_) || layer.fields is .Some(_)) && (held || nz.model.scene.behind_person(first.clip)) {
@@ -156,6 +157,12 @@ priv fn Renderer.transition(mut r: Renderer, project: nz.model.Project, track: n
             below.push(if filled && pair[i] is .Some(layer) { r.background(layer, crops[i], blur, mut s) } else { solid(.None, s.w, s.h) })
         }
         s.draws.push(.Transition { from_: below[0].clone(), to: below[1].clone() })
+    } else if track.id == nz.model.edit.MAIN_TRACK {
+        let rooms: Vec<Option<nz.engine.gpu.Layer>> = [if side is .Some(layer) { r.room_around(layer, s.w, s.h) } else { Option<nz.engine.gpu.Layer>.None } for side in pair]
+        if rooms.any({ room => room is .Some(_) }) {
+            let below = [if room is .Some(layer) { layer.clone() } else { solid(.None, s.w, s.h) } for room in rooms]
+            s.draws.push(.Transition { from_: below[0].clone(), to: below[1].clone() })
+        }
     }
     if given.kind is .FadeBlack | .FadeWhite {
         let colour = solid(.Some(if given.kind is .FadeWhite { r.solids[2] } else { r.solids[1] }), s.w, s.h)
@@ -250,7 +257,7 @@ priv fn Renderer.sweep(mut r: Renderer, s: Sheet) {
     let behind: Set<(u64, u64)> = std.Set.new<(u64, u64)>()
     layers_of(s.draws, { l => note_pictures(l, mut used, mut behind) })
     r.blurred.retain({ key, _ => s.blurred.contains(key) })
-    r.behind.retain({ key, _ => behind.contains((key.0, key.1)) })
+    r.behind.retain({ key, _ => behind.contains((key.frame, key.matte)) })
     r.eye_fixed.retain({ _, fixed => used.contains(fixed.id) })
     r.lettered.retain({ _, text => used.contains(text.id) })
     r.keep_made(used)

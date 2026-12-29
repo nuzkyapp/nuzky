@@ -6,7 +6,7 @@ test "the built-in looks are those of the assets" {
             assert nz.serde.parse(std.sys.Fs.read("assets/presets/${asset.0}.json")?)? == nz.serde.parse(asset.1)?
         }
     }
-    assert caption_presets().len() == 29 && text_presets().len() == 30
+    assert caption_presets().len() == 30 && text_presets().len() == 30
     assert caption_preset(" green_BOX ") is .Some(preset) && preset.name == "Green box"
     assert caption_preset("nothing") is .None
 }

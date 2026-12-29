@@ -288,7 +288,8 @@ priv fn in_words(p: nz.model.edit.CaptionPreset) -> str {
     }
     if style.background is .Some(background) { words.push(", ${if style.box_radius >= 0.5 { "pill" } else { "box" }} $background") }
     if style.highlight is .Some(highlight) { words.push(", spoken word $highlight") }
-    if style.keywords is .Some(keywords) { words.push(", key words ${keywords.color}") }
+    if style.keywords is .Some(keywords) { words.push(", key words ${keywords.color}${if keywords.line is .Some(_) { " large on a line of their own" } else { "" }}") }
+    if style.arrive_from is .Some(from) { words.push(", letters sharpen out of $from as they are said") }
     if p.anim_in is .Some(a) { words.push(", in ${kind_of(a)}") }
     if p.anim_out is .Some(a) { words.push(", out ${kind_of(a)}") }
     words

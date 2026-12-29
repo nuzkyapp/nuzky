@@ -100,8 +100,8 @@ fn Renderer.is_unkeyed(r: Renderer, clip_id: str) -> bool { r.unkeyed is .Some(w
 /// The pixels of a drawn text, copied the first time a frame shows it.
 fn Renderer.lettering(mut r: Renderer, text: nz.text.Drawn) -> Option<nz.engine.pictures.Shown> {
     if r.lettered.lookup(text.id) is .Some(shown) { return .Some(shown) }
-    let image = r.texts.picture(text)?
-    let shown = r.pictures.keep(nz.engine.pictures.Held.new(nz.gpu.Image { width: image.width, height: image.height, data: image.data.clone() }, .Sdr))
+    let data = r.texts.take(text)?
+    let shown = r.pictures.keep(nz.engine.pictures.Held.new(nz.gpu.Image { width: text.width, height: text.height, data }, .Sdr))
     r.lettered.insert(text.id, shown)
     .Some(shown)
 }
@@ -200,6 +200,7 @@ fn Renderer.person_in_front(mut r: Renderer, project: nz.model.Project, held: bo
     if shown.len() != 1 { return .None }
     let clip = shown[0].to_owned()
     let .Media(m) = shown[0].content else { return .None }
+    let fall = falloff(m.background)
     let keyed = nz.engine.key.Key.of(m.chroma_key) is .Some(_)
     if !keyed { clip.edit_media { mut own => own.background = .Color { color: "#00000000" } } }
     r.in_front = m.cutout is .Object { remove, .. } && remove && !keyed
@@ -208,7 +209,10 @@ fn Renderer.person_in_front(mut r: Renderer, project: nz.model.Project, held: bo
     r.holding = false
     r.in_front = false
     let .Some(layer) = found? else { return .None }
-    if layer.matte is .None && layer.key is .None { .None } else { .Some(layer) }
+    if layer.key is .Some(_) { return .Some(layer) }
+    let .Some(matte) = layer.matte.take() else { return .None }
+    layer.matte = .Some(nz.engine.gpu.Matte { falloff: fall, ..matte })
+    .Some(layer)
 }
 
 /// How a file is read for a clip at a moment.
@@ -253,7 +257,7 @@ priv fn Renderer.footage(mut r: Renderer, project: nz.model.Project, visible: Vi
             // The person comes back in front of a graphic without the object taken out of the clip.
             let .Some(kept) = r.kept_of(asset, m.cutout, source_t, frame)? else { return .None }
             let alpha: Option<nz.engine.pictures.Shown> = if person.alpha is .Some(own) { r.both(own, kept) } else { .None }
-            matte = .Some(nz.engine.gpu.Matte { alpha, fill: person.fill })
+            matte = .Some(nz.engine.gpu.Matte { alpha, ..person })
         }
     }
     let glitch: Option<nz.model.Effect> = if visible.transition is .Some(role) { transition_glitch(role) } else { .None }
@@ -384,16 +388,17 @@ priv fn Renderer.matte_for(mut r: Renderer, project: nz.model.Project, asset: nz
     }
     let alpha = r.pictures.keep(move person)
     let .Some(fill) = r.fill_behind(project, asset, frame, alpha, background, size)? else { return .None }
-    .Some(nz.engine.gpu.Matte { alpha: .Some(alpha), fill })
+    .Some(nz.engine.gpu.Matte { alpha: .Some(alpha), fill, falloff: falloff(background) })
 }
 
 /// What shows of `background` around the part of `frame` that `alpha` keeps.
 priv fn Renderer.fill_behind(mut r: Renderer, project: nz.model.Project, asset: nz.model.Asset, frame: Footage, alpha: nz.engine.pictures.Shown, background: nz.model.Background, size: (f32, f32)) -> Option<nz.engine.gpu.Fill> needs { Rendering } fails { nz.engine.Error } {
-    let .Blur { strength } = background else { return r.fill_for(project, asset, background, size)? }
+    let .Blur { strength, tint, .. } = background else { return r.fill_for(project, asset, background, size)? }
     let radius = std.f32.round(1.0 + nz.engine.clamped(strength, 0.0, 1.0) * (BEHIND_MAX_RADIUS - 1.0)).to_u64()
-    let key = (frame.shown.id, alpha.id, radius)
+    let (dim, light) = (background.dim(), nz.model.parse_color(tint ?? ROOM_LIGHT))
+    let key = RoomKey { frame: frame.shown.id, matte: alpha.id, radius, dim: dim.to_bits(), light: [light[0].to_bits(), light[1].to_bits(), light[2].to_bits()] }
     if r.behind.lookup(key) is .Some(made) { return .Some(.Footage(made)) }
-    let blurred = r.pictures.with(frame.shown, { image => r.pictures.with(alpha, { matte => person_left_out(image, matte, radius) }) })
+    let blurred = r.pictures.with(frame.shown, { image => r.pictures.with(alpha, { matte => dimmed(person_left_out(image, matte, radius), dim, light) }) })
     let .Some(.Some(room)) = blurred else { return .None }
     let made = r.pictures.keep(nz.engine.pictures.Held.new(room, frame.shown.transfer))
     r.behind.insert(key, made)
@@ -417,7 +422,7 @@ priv fn Renderer.kept_of(mut r: Renderer, asset: nz.model.Asset, cutout: nz.mode
 priv fn Renderer.object_for(mut r: Renderer, project: nz.model.Project, asset: nz.model.Asset, source_t: i64, frame: Footage, cutout: nz.model.Cutout, background: nz.model.Background, size: (f32, f32)) -> Option<nz.engine.gpu.Matte> needs { Rendering } fails { nz.engine.Error } {
     let .Some(alpha) = r.kept_of(asset, cutout, source_t, frame)? else { return .None }
     let fill = r.fill_behind(project, asset, frame, alpha, background, size)?
-    .Some(nz.engine.gpu.Matte { alpha: .Some(alpha), fill: fill ?? nz.engine.gpu.Fill.Color([0.0; 4]) })
+    .Some(nz.engine.gpu.Matte { alpha: .Some(alpha), fill: fill ?? nz.engine.gpu.Fill.Color([0.0; 4]), falloff: falloff(background) })
 }
 
 /// The outline `a` where `b` lets it through.

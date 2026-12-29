@@ -12,7 +12,7 @@ pub struct Migration {
 }
 
 /// Formats that only add what files of the format before leave out.
-priv fn adds_only(version: u32) -> bool { version >= 2 && version <= 17 }
+priv fn adds_only(version: u32) -> bool { version >= 2 && version <= 18 }
 
 priv fn steps(version: u32) -> Vec<u32> {
     [from for from in version..std.num.max(version, nz.model.PROJECT_VERSION) if !adds_only(from + 1)]

@@ -528,5 +528,40 @@
       "kind": "fade",
       "durationUs": 200000
     }
+  },
+  {
+    "name": "Noir",
+    "style": {
+      "fontFamily": "Inter",
+      "fontSize": 78,
+      "color": "#ffffff",
+      "bold": false,
+      "fontWeight": 300,
+      "strokeWidth": 0,
+      "strokeColor": "#000000",
+      "background": null,
+      "letterSpacing": -0.045,
+      "shadow": {
+        "color": "#ffffff",
+        "opacity": 0.4,
+        "blur": 60,
+        "distance": 0,
+        "angle": -90
+      },
+      "keywords": {
+        "color": "#ffffff",
+        "pick": "longest",
+        "line": {
+          "size": 2,
+          "weight": 900,
+          "upper": true
+        }
+      },
+      "arriveFrom": "#e8152e"
+    },
+    "animOut": {
+      "kind": "blur",
+      "durationUs": 120000
+    }
   }
 ]

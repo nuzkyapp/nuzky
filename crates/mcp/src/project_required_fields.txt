@@ -27,6 +27,7 @@ Equalizer:
 GraphicValue:
 Imported: editor leftOut path
 Keyframe: tUs transform
+KeyLine: size
 KeywordPick:
 Keywords: color
 LetterCase:

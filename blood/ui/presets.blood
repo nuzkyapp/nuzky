@@ -102,6 +102,13 @@ priv fn same_shadow(a: Option<nz.model.TextShadow>, b: Option<nz.model.TextShado
     b is .None
 }
 
+priv fn line_of(s: nz.model.TextStyle) -> Option<nz.model.KeyLine> { if s.keywords is .Some(k) { k.line } else { .None } }
+
+priv fn same_line(a: Option<nz.model.KeyLine>, b: Option<nz.model.KeyLine>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return near(x.size, y.size) && x.weight == y.weight && x.upper == y.upper }; return false }
+    b is .None
+}
+
 priv fn picked(k: Option<nz.model.Keywords>) -> (Option<str>, Option<nz.model.KeywordPick>) { if k is .Some(x) { (.Some(x.color.clone()), x.pick) } else { (.None, .None) } }
 
 /// Whether `b` has the look of preset `a`, whatever font it has and, when `a` sets none, its case; a karaoke highlight and
@@ -117,6 +124,8 @@ pub fn same_style(a: nz.model.TextStyle, b: nz.model.TextStyle, unit: f64 = 1.0)
         && same_text(a.highlight, b.highlight)
         && same_text(ka.0, kb.0)
         && ka.1 == kb.1
+        && same_line(line_of(a), line_of(b))
+        && same_text(a.arrive_from, b.arrive_from)
         && (a.letter_case is .None || a.letter_case == b.letter_case)
         && a.align == b.align
         && near(a.box_radius, b.box_radius)

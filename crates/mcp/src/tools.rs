@@ -5576,6 +5576,7 @@ mod transcript_tests {
         agent.disconnect().unwrap();
         host.session.undo().unwrap();
         assert_eq!(name(), "Fourth");
+        drop(agent);
 
         // A job that has yet to write into the run keeps it open, whatever the agent does meanwhile.
         let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();
@@ -5603,6 +5604,7 @@ mod transcript_tests {
         agent.disconnect().unwrap();
         host.session.undo().unwrap();
         assert_eq!(name(), "Eighth");
+        drop(agent);
 
         // Stop between two runs, as during an export, ends the conversation.
         let agent = Backend::shared(host.clone(), &dir.join("project.nuzky"), client()).unwrap().answering_jobs();

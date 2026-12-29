@@ -37,6 +37,9 @@ pub const MIN_LETTER_SPACING: f32 = -0.5
 pub const MAX_LETTER_SPACING: f32 = 2.0
 pub const MIN_LINE_SPACING: f32 = -0.6
 pub const MAX_LINE_SPACING: f32 = 3.0
+/// How much larger than the text a key word's own line may be.
+pub const MIN_KEY_LINE_SIZE: f32 = 1.0
+pub const MAX_KEY_LINE_SIZE: f32 = 4.0
 
 priv const VERTICAL_MIN_RATIO: f32 = 1.7
 priv const ARROW_HEAD: f32 = 4.0
@@ -279,6 +282,27 @@ pub fn wrap_degrees(degrees: f32) -> f32 { (degrees + 180.0).rem_euclid(360.0) -
 /// Outlines may be as wide as the text is tall, and up to the inspector's 20 px of a 1080p picture on any size;
 /// `unit` is the picture's `unit_of`, never below 1 so a smaller picture keeps the 20 px.
 pub fn max_stroke_width(font_size: f32, unit: f32) -> f32 { std.f32.max(font_size, 20.0 * std.f32.max(unit, 1.0)) }
+
+fn TextStyle.needs_format_18(s: TextStyle) -> bool {
+    s.arrive_from is .Some(_) || (s.keywords is .Some(k) && k.line is .Some(_))
+}
+
+/// The style of a key word on a line of its own.
+pub fn TextStyle.key_line(s: TextStyle) -> Option<TextStyle> {
+    let .Some(keywords) = s.keywords else { return .None }
+    let .Some(line) = keywords.line else { return .None }
+    let size = finite(line.size, 1.0).clamp(MIN_KEY_LINE_SIZE, MAX_KEY_LINE_SIZE)
+    .Some(TextStyle {
+        font_size: s.font_size * size, font_weight: if line.weight is .Some(_) { line.weight } else { s.font_weight }, max_lines: .Some(1),
+        letter_case: if line.upper { .Upper } else { s.letter_case },
+        ..s.clone()
+    })
+}
+
+/// How far the room's light is turned down.
+pub fn Background.dim(b: Background) -> f32 {
+    if b is .Blur { dim, .. } { finite(dim, 0.0).clamp(0.0, 1.0) } else { 0.0 }
+}
 
 pub fn TextStyle.weight(s: TextStyle) -> u16 { s.font_weight ?? if s.bold { 700 } else { 400 } }
 

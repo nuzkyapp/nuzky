@@ -25,6 +25,8 @@ pub struct Matte {
     /// see-through.
     pub alpha: Option<nz.engine.pictures.Shown>
     pub fill: Fill
+    /// How far the light on the person is turned down, most towards the bottom of their picture, 0 to 1.
+    pub falloff: f32 = 0.0
 }
 
 @derive(Copy, Eq, Show)

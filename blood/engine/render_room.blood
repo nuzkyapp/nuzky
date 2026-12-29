@@ -1,0 +1,103 @@
+/// The dimmed room behind a person, and what of it shows around their picture.
+namespace nz.engine.render
+
+/// The light left in a dimmed room without a colour of its own.
+const ROOM_LIGHT: str = "#99b8eb"
+/// How far a room is carried on past an edge of its picture at most, in shares of the picture.
+priv const MAX_ROOM: f32 = 2.5
+
+/// A frame, its matte, how far it is blurred, how far it is dimmed and the light left in it.
+@derive(Copy, Eq, Hash) struct RoomKey { frame: u64, matte: u64, radius: u64, dim: u32, light: [u32; 3] }
+
+/// How far the light on the person falls off in a room dimmed as `background` says.
+fn falloff(background: nz.model.Background) -> f32 { background.dim() * 0.85 }
+
+/// The room of `image` with its light turned down by `dim`: darker, the shadows most, and nearly without colours of its own
+/// under the light `tint`.
+fn dimmed(move image: nz.gpu.Image, dim: f32, tint: [f32; 4]) -> nz.gpu.Image {
+    if dim <= 0.0 { return image }
+    let gamma = 1.0 + 1.1 * dim
+    let curve: [f32; 256] = [0.0; 256]
+    for v in 0..256u64 { curve[v] = std.f32.pow(v.to_f32() / 255.0, gamma) * (1.0 - 0.55 * dim) }
+    let muting = std.f32.sqrt(dim)
+    for i in 0..image.data.len() / 4 {
+        let rgb: [f32; 3] = [curve[image.data[i * 4].to_u64()], curve[image.data[i * 4 + 1].to_u64()], curve[image.data[i * 4 + 2].to_u64()]]
+        let grey = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+        for c in 0..3u64 {
+            let muted = rgb[c] + (grey - rgb[c]) * 0.95 * muting
+            image.data[i * 4 + c] = std.f32.round(muted * (1.0 + (tint[c] - 1.0) * dim) * 255.0).to_u8()
+        }
+    }
+    image
+}
+
+/// Whether `point` lies in `quad` or within half a pixel of it.
+fn holds(quad: [[f32; 2]; 4], point: [f32; 2]) -> bool {
+    let (low, high) = (std.f32.MAX, std.f32.MIN)
+    for i in 0..4u64 {
+        let (a, b) = (quad[i], quad[(i + 1) % 4])
+        let along: [f32; 2] = [b[0] - a[0], b[1] - a[1]]
+        let long = std.f32.max(std.f32.hypot(along[0], along[1]), 1e-3)
+        let side = (along[0] * (point[1] - a[1]) - along[1] * (point[0] - a[0])) / long
+        low = std.f32.min(low, side)
+        high = std.f32.max(high, side)
+    }
+    low >= -0.5 || high <= 0.5
+}
+
+/// How far past the ends of the picture's side from `origin` to `to` the frame reaches, in shares of that side.
+priv fn past(frame: [[f32; 2]; 4], origin: [f32; 2], to: [f32; 2]) -> f32 {
+    let side: [f32; 2] = [to[0] - origin[0], to[1] - origin[1]]
+    let long = std.f32.max(side[0] * side[0] + side[1] * side[1], 1.0)
+    let reach: f32 = 0.0
+    for p in frame {
+        let share = ((p[0] - origin[0]) * side[0] + (p[1] - origin[1]) * side[1]) / long
+        reach = std.f32.max(reach, std.f32.max(-share, share - 1.0))
+    }
+    std.f32.min(reach + 0.02, MAX_ROOM)
+}
+
+/// The dimmed room of `layer` carried on past the edges of its picture, mirrored there, where the picture leaves some of the
+/// `w` by `h` frame empty: the person may stand lower or smaller without a bare edge around their room.
+fn Renderer.room_around(mut r: Renderer, layer: nz.engine.gpu.Layer, w: u32, h: u32) -> Option<nz.engine.gpu.Layer> {
+    let .Some(matte) = layer.matte else { return .None }
+    if !(matte.falloff > 0.0) { return .None }
+    let .Footage(room) = matte.fill else { return .None }
+    let shown = nz.model.render.sub_quad(layer.corners, if layer.mask is .Some(mask) { mask.rect } else { WHOLE })
+    let (fw, fh) = (w.to_f32(), h.to_f32())
+    let frame: [[f32; 2]; 4] = [[0.0, 0.0], [fw, 0.0], [fw, fh], [0.0, fh]]
+    if holds(shown, frame[0]) && holds(shown, frame[1]) && holds(shown, frame[2]) && holds(shown, frame[3]) { return .None }
+    let (dx, dy) = (past(frame, layer.corners[0], layer.corners[1]), past(frame, layer.corners[0], layer.corners[3]))
+    let sideways = layer.uv_rotation % 180 == 90
+    if sideways { std.mem.swap(mut dx, mut dy) }
+    let (rw, rh) = (room.width.to_f32(), room.height.to_f32())
+    let (left, top) = (std.f32.ceil(dx * rw).to_u64(), std.f32.ceil(dy * rh).to_u64())
+    let image = r.pictures.with(room, { small => carried_on(small, left, top) })?
+    let wider = r.pictures.keep(nz.engine.pictures.Held.new(image, room.transfer))
+    dx = left.to_f32() / rw
+    dy = top.to_f32() / rh
+    if sideways { std.mem.swap(mut dx, mut dy) }
+    .Some(nz.engine.gpu.Layer {
+        image: .Some(wider), corners: nz.model.render.sub_quad(layer.corners, [-dx, -dy, 1.0 + dx, 1.0 + dy]), mask: .None,
+        shape_masks: nz.model.Masks { list: [] }, matte: .None, warp: .None, effects: [], ..layer.clone()
+    })
+}
+
+/// `image` with `left` more columns on both sides and `top` more rows above and below, mirrored at its edges.
+fn carried_on(image: nz.gpu.Image, left: u64, top: u64) -> nz.gpu.Image {
+    let (w, h) = (image.width.to_u64(), image.height.to_u64())
+    let (wide, high) = (w + 2 * left, h + 2 * top)
+    let columns = [mirrored(x, left, w) * 4 for x in 0..wide]
+    let data = std.Vec.zeroed_u8(wide * high * 4)
+    for y in 0..high {
+        let (from, to) = (mirrored(y, top, h) * w * 4, y * wide * 4)
+        for x in 0..wide { std.bytes.store_u32_le(mut data.items, to + x * 4, std.bytes.load_u32_le(image.data, from + columns[x])) }
+    }
+    nz.gpu.Image { width: wide.to_u32(), height: high.to_u32(), data }
+}
+
+priv fn mirrored(at: u64, before: u64, side: u64) -> u64 {
+    let round = 2 * side
+    let place = (at + (before / round + 1) * round - before) % round
+    if place < side { place } else { 2 * side - 1 - place }
+}

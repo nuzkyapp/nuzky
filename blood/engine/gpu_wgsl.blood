@@ -377,7 +377,14 @@ fn sample_straight(t: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
 
 // How much of the person covers `uv`: the matte's alpha, at about the frame's own size, filtered between its pixels.
 fn person(uv: vec2<f32>) -> f32 {
-    return sample_straight(matte_tex, uv).a;
+    let a = sample_straight(matte_tex, uv).a;
+    // The outline's soft rim holds the light of the room as recorded, which glows around them once the room is dark.
+    return mix(a, smoothstep(0.55, 1.0, a), min(layer.color.w * 1.5, 1.0));
+}
+
+// The share of its light the person's picture keeps at a height, 0 at its top.
+fn lit(y: f32) -> f32 {
+    return (1.0 - 0.28 * layer.color.w) * (1.0 - layer.color.w * smoothstep(0.3, 0.85, y));
 }
 
 // The fill behind the person at a point, premultiplied.
@@ -437,6 +444,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
                     let a = person(in.recorded + offset);
                     let fill = fill_at(in.recorded + offset, in.layer_uv + offset) * (1.0 - a);
                     tap *= a;
+                    tap = vec4<f32>(tap.rgb * lit(in.layer_uv.y), tap.a);
                     if picked {
                         picked_fill += fill / 25.0;
                     } else {
@@ -448,6 +456,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         }
     } else if matte && layer.matte.w == 0.0 {
         person_a = person(in.recorded);
+        c = vec4<f32>(c.rgb * lit(in.layer_uv.y), c.a);
         if layer.matte.x < 1.5 {
             // The blurred footage is the clip's own picture: tone mapped and adjusted with the person.
             c = c * person_a + fill_at(in.recorded, in.layer_uv) * (1.0 - person_a);

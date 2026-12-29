@@ -147,7 +147,7 @@ test "graphics older Nuzky leaves out save in format 5" {
     }
 }
 
-test "locked tracks save in format 17 and a file without the lock opens unlocked" {
+test "locked tracks save in format 17 and letters that sharpen in 18 and neither as before" {
     let project = opened_from(OLD)?.project.clone()
     for t in project.tracks { assert !t.locked }
     let _ = project.changed(nz.model.edit.lock("t", true))?
@@ -155,6 +155,10 @@ test "locked tracks save in format 17 and a file without the lock opens unlocked
     assert opened.version == 17 && opened.project.tracks[1].locked
     let _ = project.changed(nz.model.edit.lock("t", false))?
     assert nz.serde.parse(write(project))? == today()?
+    // Nuzky before format 18 would save such a text without its look.
+    let _ = project.changed(std.json.decode<nz.model.edit.EditCmd>(r##"{"type":"restyleTrack","trackId":"t","style":{"arriveFrom":"#e8152e"}}"##)?)?
+    let newest = reopened(project)?
+    assert newest.version == 18 && newest.project.format() == 18 && !newest.migrated() && !newest.newer()
 }
 
 test "what a newer Nuzky added is found wherever it is" {
@@ -173,10 +177,10 @@ test "what a newer Nuzky added is found wherever it is" {
     assert refusal.starts_with("“Trip” was saved by Nuzky 0.3.0 with things this Nuzky")
 
     let file = today()?
-    put(mut file, "version", "18")?
+    put(mut file, "version", "19")?
     put(mut file, "savedBy", "null")?
     let newer = opened_from(std.json.encode(file))?
-    assert newer.newer() && newer.unknown.is_empty() && newer.version == 18 && newer.project.version == 1
+    assert newer.newer() && newer.unknown.is_empty() && newer.version == 19 && newer.project.version == 1
     assert (newer.refusal() ?? "").contains("a newer Nuzky")
 
     put(mut file, "tracks[1].clips[0].content.type", "\"hologram\"")?

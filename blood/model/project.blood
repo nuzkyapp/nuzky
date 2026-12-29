@@ -1,7 +1,7 @@
 namespace nz.model
 
 /// The newest project format this Nuzky reads and writes.
-pub const PROJECT_VERSION: u32 = 17
+pub const PROJECT_VERSION: u32 = 18
 pub const MAX_TEMPLATE_CHARS: u64 = 20_000
 pub const MAX_TEMPLATE_NAME_CHARS: u64 = 255
 pub const MAX_TEMPLATE_SUMMARIES: u64 = 16
@@ -70,9 +70,19 @@ priv fn clip_format(c: Clip) -> u32 {
     need
 }
 
-/// The oldest format that holds the project: 17 while a track is locked or a clip's picture is flipped on any
-/// timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot draw, else
-/// 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
+/// Whether it uses what only format 18 keeps.
+priv fn needs_18(c: Clip) -> bool {
+    match c.content {
+        .Media(m) => m.background is .Blur { dim, tint, .. } && (dim != 0.0 || tint is .Some(_))
+        .Text(t) => t.style.needs_format_18()
+        _ => false
+    }
+}
+
+/// The oldest format that holds the project: 18 while a room behind a person is dimmed, key words stand on a line of
+/// their own or letters sharpen out of a colour on any timeline, else 17 while a track is locked or a clip's picture is
+/// flipped on any timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot
+/// draw, else 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
 /// while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
 /// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
 /// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
@@ -80,8 +90,15 @@ priv fn clip_format(c: Clip) -> u32 {
 /// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked,
 /// else 1.
 pub fn Project.format(p: Project) -> u32 {
-    for t in p.all_tracks() { if t.locked { return 17 } }
     let clips = nz.model.timelines.every_clip(p.tracks, p.speech_cuts)
+    for c in clips { if needs_18(c) { return 18 } }
+    if p.caption_look is .Some(look) && look.style.needs_format_18() { return 18 }
+    for timeline in p.closed() {
+        let .Some(closed) = timeline.content else { continue }
+        for c in closed.content.clips() { if needs_18(c) { return 18 } }
+        if closed.content.caption_look is .Some(look) && look.style.needs_format_18() { return 18 }
+    }
+    for t in p.all_tracks() { if t.locked { return 17 } }
     for c in clips { if c.is_flipped() { return 17 } }
     for timeline in p.closed() {
         let .Some(closed) = timeline.content else { continue }

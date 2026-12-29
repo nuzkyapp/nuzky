@@ -1,6 +1,6 @@
 # Porting Nuzky to Blood
 
-Nuzky's desktop app, engine, CLI and MCP server move from Rust and React to [Blood](https://github.com/anomalyco/blood). The Rust app stays in the tree as the reference until the Blood app passes everything below. The phone app (`mobile/`, `crates/mobile`) keeps using the Rust engine: Blood 0.0.25 cannot build a static library for Android.
+Nuzky's desktop app, engine, CLI and MCP server move from Rust and React to [Blood](https://github.com/anomalyco/blood). The Rust app stays in the tree as the reference until the Blood app passes everything below. The phone app (`mobile/`, `crates/mobile`) keeps using the Rust engine: moving it is work of its own that nobody has tried yet.
 
 The port changes the language, not the product. Project files, sidecars, caches, settings, the MCP tools and their answers, the CLI and its output, and what a frame or an export looks and sounds like all stay as they are. A user must be able to open today's projects in the Blood app and go back.
 

@@ -348,7 +348,17 @@ pub fn text_style(style: nz.model.TextStyle, size: (u32, u32)) fails { nz.model.
     color(style.stroke_color, "outline color")?
     if style.background is .Some(background) { color(background, "text background")? }
     if style.highlight is .Some(highlight) { color(highlight, "highlight color")? }
-    if style.keywords is .Some(keywords) { color(keywords.color, "key word color")? }
+    if style.keywords is .Some(keywords) {
+        color(keywords.color, "key word color")?
+        if keywords.line is .Some(line) {
+            let (least, most) = (nz.model.MIN_KEY_LINE_SIZE, nz.model.MAX_KEY_LINE_SIZE)
+            let heavy = line.weight is .Some(weight) && (weight < 100 || weight > 900 || weight % 100 != 0)
+            if !within(line.size, least, most) || heavy {
+                fail wrong("a key word's own line is ${nz.model.display_f32(least)} to ${nz.model.display_f32(most)} times the font size, its weight from 100 to 900 in steps of 100")
+            }
+        }
+    }
+    if style.arrive_from is .Some(from) { color(from, "color the letters come from")? }
     let (narrow, wide) = (nz.model.MIN_LETTER_SPACING, nz.model.MAX_LETTER_SPACING)
     let (tight, loose) = (nz.model.MIN_LINE_SPACING, nz.model.MAX_LINE_SPACING)
     if !within(style.letter_spacing, narrow, wide) || !within(style.line_spacing, tight, loose) {
@@ -445,10 +455,12 @@ priv fn background_of(project: nz.model.Project, clip: nz.model.Clip, picture: b
     if !picture { fail wrong("only video and image clips have a background, not ${clip.id}") }
     match background {
         .None => ()
-        .Blur { strength } => {
+        .Blur { strength, dim, tint } => {
             if !(strength > 0.0 && strength <= 1.0) {
                 fail wrong("the background blur of ${clip.id} needs a strength above 0 and at most 1")
             }
+            if !share(dim) { fail wrong("the room behind the person of ${clip.id} is dimmed from 0 to 1") }
+            if tint is .Some(light) { color(light, "background light color")? }
         }
         .Color { color: value } => color(value, "background color")?
         .Image { asset_id } => {

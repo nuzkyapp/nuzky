@@ -987,6 +987,10 @@ pub struct TextStylePatch {
     #[cfg_attr(feature = "ts", ts(skip))]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub even_lines: Option<bool>,
+    #[serde(default, with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Option<String>>"))]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Option<String>>"))]
+    pub arrive_from: Option<Option<String>>,
 }
 
 /// The `Transform` fields to change.
@@ -1057,6 +1061,7 @@ impl TextStylePatch {
         set(&mut style.box_radius, &self.box_radius);
         set(&mut style.max_lines, &self.max_lines);
         set(&mut style.even_lines, &self.even_lines);
+        set(&mut style.arrive_from, &self.arrive_from);
     }
 }
 
@@ -5673,6 +5678,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         let seg = |start_us, end_us, text: &str| CaptionSegment {
             start_us,
@@ -6848,6 +6854,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         let seg =
             |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
@@ -7028,6 +7035,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         let seg =
             |s, e, t: &str| CaptionSegment { start_us: s, end_us: e, text: t.into(), words: Vec::new(), reading: None };
@@ -7071,6 +7079,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         p.apply(EditCmd::AddText {
             start_us: 2_000_000,
@@ -7134,6 +7143,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         let seg = CaptionSegment {
             start_us: 1_000_000,
@@ -7196,6 +7206,7 @@ mod tests {
                 box_radius: BOX_RADIUS,
                 max_lines: None,
                 even_lines: false,
+                arrive_from: None,
             };
             p.apply(EditCmd::AddCaptions {
                 segments: vec![CaptionSegment {
@@ -7512,6 +7523,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            arrive_from: None,
         };
         p.apply(EditCmd::AddText {
             start_us: 500_000,

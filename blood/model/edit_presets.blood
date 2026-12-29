@@ -156,6 +156,7 @@ pub fn TextStylePatch.apply(p: TextStylePatch, mut style: nz.model.TextStyle) {
     if p.box_radius is .Some(x) { style.box_radius = x }
     if p.max_lines is .Some(x) { style.max_lines = x }
     if p.even_lines is .Some(x) { style.even_lines = x }
+    if p.arrive_from is .Some(x) { style.arrive_from = x.clone() }
 }
 
 fn TransformPatch.apply(p: TransformPatch, mut transform: nz.model.Transform) {

@@ -313,7 +313,11 @@ fn in_words(style: &TextStyle, anim_in: Option<Animation>, anim_out: Option<Anim
         words.push(format!("spoken word {highlight}"));
     }
     if let Some(keywords) = &style.keywords {
-        words.push(format!("key words {}", keywords.color));
+        let line = if keywords.line.is_some() { " large on a line of their own" } else { "" };
+        words.push(format!("key words {}{line}", keywords.color));
+    }
+    if let Some(from) = &style.arrive_from {
+        words.push(format!("letters sharpen out of {from} as they are said"));
     }
     for (slot, animation) in [("in", anim_in), ("out", anim_out)] {
         if let Some(animation) = animation {
