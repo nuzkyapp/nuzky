@@ -105,7 +105,10 @@ fn main() {
         std::process::exit(2);
     };
     nz_listen(heard);
-    println!("{}", call("setup", &json!({ "dataDir": data, "cacheDir": cache })));
+    println!(
+        "{}",
+        call("setup", &json!({ "dataDir": data, "cacheDir": cache, "phone": std::env::var("NUZKY_TEST_PHONE").ok() }))
+    );
     let mut job = String::new();
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let line = line.trim();

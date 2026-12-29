@@ -215,7 +215,7 @@ def telemetry(r):
     r.s.run("window.__nuzky.store.setState({view: 'home'})")
     r.s.run("document.querySelector('nav[aria-label=Collections] button[data-row]:nth-of-type(3)').click()")
     card = lambda: r.s.run("return document.querySelector('main[aria-label=\"Your style\"] [data-style-sign-in]')?.innerText ?? null")
-    r.check('Your style offers to keep the style on every computer with both ways to sign in',
+    r.check('Your style offers to keep the style on every device with the ways to sign in',
             wait(lambda: card() and 'Continue with Google' in card() and 'Continue with email' in card(), 10), card())
     time.sleep(0.5)  # The screenshot can trail a change made just before it.
     r.shot('style-sign-in')

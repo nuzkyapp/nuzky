@@ -5,7 +5,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -134,6 +134,18 @@ export const api = {
   accountSignOut: () => invoke<AccountStatus>("account_sign_out"),
   /** Opens the account's page in the browser. */
   accountManage: () => invoke<void>("account_manage"),
+  /** The other ways to sign in the server offers. */
+  accountOptions: () => invoke<SignInOptions>("account_options"),
+  /** The person's phone and what is copied with it; `nearby-changed` tells each change. */
+  nearbyStatus: () => invoke<NearbyStatus>("nearby_status"),
+  /** The picture of a project on its way here, as a data URL. */
+  nearbyPoster: (id: string) => invoke<string | null>("nearby_poster", { id }),
+  nearbyCopy: (on: boolean) => invoke<void>("nearby_copy", { on }),
+  /** Takes the open project back from the phone that edits it. */
+  nearbyEditHere: () => invoke<void>("nearby_edit_here"),
+  /** A code for a phone to sign in with; null when signed out. */
+  phoneCode: () => invoke<PhoneCode | null>("phone_code"),
+  phoneCodeState: (id: string) => invoke<LinkState>("phone_code_state", { id }),
   /** How syncing Your style and caption styles with the account goes; `sync-changed` tells each change. */
   syncStatus: () => invoke<SyncStatus>("sync_status"),
   /** Syncs in a few seconds. */

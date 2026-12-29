@@ -75,6 +75,11 @@ pub fn forget_renderer() {
     }
 }
 
+/// Fonts were added, which the next text finds.
+pub fn forget_fonts() {
+    *TEXT.lock().unwrap() = None;
+}
+
 fn fonts() -> Value {
     json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).font_families())
 }

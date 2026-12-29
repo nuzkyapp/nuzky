@@ -43,6 +43,9 @@ pub fn in_front(on: bool) {
     nuzky_core::rest::rest(!on);
     if on {
         sync::came_to_front();
+        if let Some(nearby) = nuzky_core::nearby::nearby() {
+            nearby.back();
+        }
     } else {
         telemetry::quit();
     }
@@ -66,9 +69,17 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
             let renew = args.flag("renew");
             job(move || Ok(json!(nuzky_core::account::status(renew)?)))
         }
-        "accountSignIn" => sign_in(args.flag("anotherAccount")),
+        "accountSignIn" => args.read("provider").and_then(|provider| sign_in(provider, args.flag("anotherAccount"))),
+        "accountOptions" => job(|| Ok(json!(account().options()?))),
+        "accountReadCode" => args.text("code").and_then(|code| job(move || Ok(json!(account().read_code(&code)?)))),
+        "accountSignInWithCode" => args.text("code").and_then(|code| {
+            job(move || {
+                let status = nuzky_core::account::sign_in_with_code(&code)?;
+                Ok(json!(status))
+            })
+        }),
         "accountPage" => page(args.maybe_text("part").unwrap_or_default().to_owned()),
-        "accountSignOut" => job(|| Ok(json!(account().sign_out()?))),
+        "accountSignOut" => job(|| Ok(json!(nuzky_core::account::sign_out()?))),
         "syncStatus" => Ok(json!(sync::status())),
         "syncNow" => {
             sync::nudge();
@@ -125,11 +136,11 @@ fn with_revision(args: &Args, work: fn(String, u64, String) -> Result<Value>) ->
 }
 
 /// Signs in as a job on the page the shell shows for `signIn` and closes on `signInDone`, as ChatGPT's does.
-fn sign_in(another_account: bool) -> Result<Value> {
+fn sign_in(provider: Provider, another_account: bool) -> Result<Value> {
     jobs::spawn("signIn", move |cancel, _| {
-        let status = shown("Nuzky account", |show| account().sign_in(Provider::Email, another_account, cancel, show))?;
+        let status = shown("Nuzky account", |show| account().sign_in(provider, another_account, cancel, show))?;
         if matches!(status, Status::SignedIn { .. }) {
-            sync::nudge();
+            nuzky_core::account::signed_in();
         }
         Ok(json!(status))
     })

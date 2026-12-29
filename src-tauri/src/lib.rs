@@ -28,6 +28,7 @@ mod jobs;
 mod library;
 mod luts;
 mod model_question;
+mod nearby;
 #[cfg(windows)]
 mod one_window;
 mod own_voice;
@@ -1134,6 +1135,7 @@ fn new_project(
     project.canvas.height = height & !1;
     let path = store::new_project_path();
     store::create(&path, &project).map_err(err)?;
+    let _still = nuzky_core::nearby::still();
     state.replace_project(&mut state.session.lock().unwrap(), path, false)
 }
 
@@ -1154,6 +1156,7 @@ fn open_created(app: &AppHandle, path: PathBuf, project: &Project) -> CmdResult<
     // The panel's agent works on the open project only; never stopped while holding the session.
     app.state::<agent_panel::AgentPanel>().stop();
     let state = app.state::<AppState>();
+    let _still = nuzky_core::nearby::still();
     state.replace_project(&mut state.session.lock().unwrap(), path, false)
 }
 
@@ -1212,14 +1215,19 @@ fn open_project(
         // The panel's agent works on the open project only; never stopped while holding the session.
         panel.stop();
     }
+    let still = nuzky_core::nearby::still();
     let mut current = state.session.lock().unwrap();
     if current.path == path {
         return current.snapshot(Vec::new());
     }
-    let snapshot = state.replace_project(&mut current, path.clone(), read_only.unwrap_or(false))?;
+    state.replace_project(&mut current, path.clone(), read_only.unwrap_or(false))?;
     drop(current);
+    drop(still);
     state.library.remember(&path);
-    Ok(snapshot)
+    if let Some(nearby) = nuzky_core::nearby::nearby() {
+        nearby.opened();
+    }
+    state.session.lock().unwrap().snapshot(Vec::new())
 }
 
 /// Exports one or several timelines as one job, each to its own file. `replace_*` answer for all the files; without
@@ -1722,6 +1730,7 @@ pub fn run() {
             jobs::prepare_media(&app.state::<AppState>(), &project);
             style::watch(app.handle().clone());
             sync::start(app.handle().clone(), nuzky_core::account::account);
+            nearby::start(app.handle().clone());
             plugins::watch(app.handle().clone());
             telemetry::start();
             #[cfg(windows)]
@@ -2054,6 +2063,13 @@ pub fn run() {
             account::account_cancel_sign_in,
             account::account_sign_out,
             account::account_manage,
+            nearby::account_options,
+            nearby::nearby_copy,
+            nearby::nearby_edit_here,
+            nearby::nearby_poster,
+            nearby::nearby_status,
+            nearby::phone_code,
+            nearby::phone_code_state,
             sync::sync_status,
             sync::sync_now,
             sync::sync_history,

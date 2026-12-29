@@ -409,6 +409,9 @@ export const COMPARING = "Use a version or keep the project as it is, then edit.
 /** Why a project a newer Nuzky saved, open to look at, takes no edits. */
 export const READ_ONLY = "This project is open to look at only. Edit a copy to change it.";
 
+/** Why the open project takes no edits while it is read-only: another device edits it, or a newer Nuzky saved it. */
+export const readOnlyWhy = (snap: Snapshot | null) => (snap?.elsewhere ? `You're editing this project on ${snap.elsewhere}. Choose Edit here to go on with it on this computer.` : READ_ONLY);
+
 /**
  * Says that the AI is editing, with a way to take over. It stays until the run ends; dismissed,
  * it comes back with the next refused edit, so an edit never goes unanswered.
@@ -422,7 +425,8 @@ function noticeAiRun() {
 export function aiLocked(): boolean {
   const { aiRun, toasts, toast, snap } = useEditor.getState();
   if (snap?.readOnly) {
-    if (!toasts.some((t) => t.text === READ_ONLY)) toast({ kind: "info", text: READ_ONLY });
+    const text = readOnlyWhy(snap);
+    if (!toasts.some((t) => t.text === text)) toast({ kind: "info", text });
     return true;
   }
   if (useEditor.getState().comparing !== null) {
@@ -787,7 +791,7 @@ export const useEditor = create<EditorState>((set, get) => ({
 
 // When the run ends its notice goes, and so does the read-only one when a project that saves opens.
 useEditor.subscribe((s, prev) => {
-  const gone = [prev.aiRun && !s.aiRun && AI_EDITING, prev.snap?.readOnly && !s.snap?.readOnly && READ_ONLY].filter(Boolean);
+  const gone = [prev.aiRun && !s.aiRun && AI_EDITING, prev.snap?.readOnly && !s.snap?.readOnly && readOnlyWhy(prev.snap)].filter(Boolean);
   if (gone.length && s.toasts.some((t) => gone.includes(t.text))) useEditor.setState({ toasts: s.toasts.filter((t) => !gone.includes(t.text)) });
 });
 

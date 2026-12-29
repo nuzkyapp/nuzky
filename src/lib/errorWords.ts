@@ -11,6 +11,7 @@ export const SHARED_WORDS: ErrorWords = {
   ...asItIs("AGENT_BUSY", "SPLIT_UNAVAILABLE", "HDR_UNAVAILABLE", "FORMAT_UNAVAILABLE", "MODEL_IN_USE", "NETWORK_MEDIA", "NEWER_FORMAT", "NEWER_PROJECT", "RATE_LIMITED", "SOURCE_REFUSED", "STORAGE_BUSY", "UNREADABLE"),
   RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
   RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
+  EDITED_ELSEWHERE: (detail) => `${detail.replace(/ edits this project now$/, "")} edits this project now. Choose Edit here to go on with it on this device.`,
   RUN_BUSY: "An AI edit is still open. Stop it first.",
   EPOCH_CHANGED: "Another project was opened meanwhile, so this did not happen.",
   NEWER_NUZKY: "A newer Nuzky saved that version. Update Nuzky to see or restore it.",

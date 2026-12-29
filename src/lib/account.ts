@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { paneShown } from "./settings";
 import { useEditor } from "./store";
-import type { AccountProvider, AccountStatus, SyncStatus } from "./types";
+import type { AccountProvider, AccountStatus, SignInOptions, SyncStatus } from "./types";
 
 /**
  * The optional Nuzky account as Settings › Account shows it. The backend keeps the tokens; this knows
@@ -18,6 +18,8 @@ type Account = {
   error: string | null;
   /** How syncing Your style and caption styles goes; null until the backend answers. */
   sync: SyncStatus | null;
+  /** The other ways to sign in the server offers; null until it answers. */
+  options: SignInOptions | null;
 };
 
 export const useAccount = create<Account>(() => ({
@@ -26,17 +28,33 @@ export const useAccount = create<Account>(() => ({
   action: null,
   error: null,
   sync: null,
+  options: null,
 }));
 
 /** The account's words for what the shared sign-in code reports; the rest reads as anywhere else. */
 const WORDS: Record<string, string> = {
-  SIGN_IN_DENIED: "Signing in was cancelled in the browser. Choose Continue with Google or Continue with email to try again.",
+  SIGN_IN_DENIED: "Signing in was cancelled in the browser. Choose how to sign in to try again.",
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Sign in again when you're ready.",
   KEYCHAIN_UNAVAILABLE:
     "Nuzky keeps your sign-in in the system keychain and couldn't use it. Allow Nuzky when the system asks. On Linux, start GNOME Keyring or KWallet, then restart Nuzky.",
 };
 
 const accountError = (text: string) => WORDS[/\b([A-Z][A-Z_]{3,}):/.exec(text)?.[1] ?? ""] ?? plainError(text);
+
+let asking = false;
+
+/** Asks once which other ways to sign in there are; without an answer Apple is left out. */
+export async function loadOptions() {
+  if (asking || useAccount.getState().options) return;
+  asking = true;
+  try {
+    useAccount.setState({ options: await api.accountOptions() });
+  } catch {
+    // The next time the buttons show asks again.
+  } finally {
+    asking = false;
+  }
+}
 
 /** Each sign-in's number; a later one, or Cancel, makes an earlier one's answer stale. */
 let attempt = 0;

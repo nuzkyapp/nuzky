@@ -36,6 +36,10 @@ uuid = { version = "1", features = ["v4"] }
 ureq = "3.4.2"
 url = "2.5.8"
 rtrb = "0.4"
+# Copying projects straight between the devices of one account (src/nearby).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+ring = "0.17.14"
+if-addrs = "0.16.0"
 
 # Free disk space, where a crash happened and the Windows version (src/crash/recording.rs, src/feedback.rs).
 [target.'cfg(windows)'.dependencies]

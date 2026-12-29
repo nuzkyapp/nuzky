@@ -4,6 +4,7 @@ import { blocked, renameProject, unreadable, unreadableLabel, useLibrary } from 
 import { whenLabel } from "../../lib/time";
 import { formatLabel } from "../../lib/presets";
 import { api } from "../../lib/api";
+import { useNearby } from "../../lib/nearby";
 import { exportEta, runningExports, useEditor } from "../../lib/store";
 import type { LibraryProject } from "../../lib/types";
 import { Poster } from "./Poster";
@@ -33,7 +34,7 @@ function editedWhen(ms: number, now = Date.now()) {
 }
 
 /** The line under the name: when it was edited, `short` on a narrow card, and its shape; or what keeps it from opening. */
-function meta(p: LibraryProject, open: boolean, exportStartedMs?: number): { when: string; short: string; ratio: string | null } {
+function meta(p: LibraryProject, open: boolean, device: string | undefined, exportStartedMs?: number): { when: string; short: string; ratio: string | null } {
   const same = (when: string, ratio: string | null = null) => ({ when, short: when, ratio });
   if (p.state === "busy") return same("In use elsewhere");
   if (unreadable(p)) return same(unreadableLabel(p));
@@ -42,7 +43,7 @@ function meta(p: LibraryProject, open: boolean, exportStartedMs?: number): { whe
   if (open) return same("Open now", ratio);
   const when = editedWhen(p.modifiedMs);
   const short = when.replace(/, .*$/, "");
-  return { when: `Edited ${when}`, short: short.charAt(0).toUpperCase() + short.slice(1), ratio };
+  return { when: device ? `Edited on ${device} ${when}` : `Edited ${when}`, short: short.charAt(0).toUpperCase() + short.slice(1), ratio };
 }
 
 export function ProjectCard({
@@ -76,7 +77,8 @@ export function ProjectCard({
   const renaming = useLibrary((s) => s.renaming === p.path);
   const reason = blocked(p);
   const exporting = useCardExport(p.path);
-  const detail = meta(p, open, exporting?.started.startedAtMs);
+  const device = useNearby((s) => s.status?.changedOn[p.path]);
+  const detail = meta(p, open, device, exporting?.started.startedAtMs);
   const line = [detail.when, detail.ratio, collection].filter(Boolean).join(" · ");
 
   const onClick = (e: MouseEvent) => {

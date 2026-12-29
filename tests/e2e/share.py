@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from e2e.harness import FIXTURES, LINUX, MACOS, WEBKIT_DRIVER, ffprobe, flow, start, started, stop, wait
 from e2e.ai_panel import FAKE
 
-BUTTON = 'button[aria-label="Edit from your phone or another computer"], button[title="Edit from your phone or another computer"]'
+BUTTON = 'button[aria-label="Your phone"], button[title="Your phone"]'
 
 
 def setup(r):
@@ -144,12 +144,13 @@ def page_state(page, check, timeout=60):
     return wait(lambda: (s := page.state()) and check(s) and s, timeout, step=0.5)
 
 
-@flow('share', 'Edit from your phone: the code opens the page and nothing opens it without the code, phone videos land at the '
+@flow('share', "Edit in the phone's browser: the code opens the page and nothing opens it without the code, phone videos land at the "
       'end of the timeline in the order sent, a message from the page reaches the AI panel and its run shows there, '
       'a choice and Stop work from the page, it seeks and shows the preview, exports and downloads that export, and '
       'Stop sharing closes it', before=setup, needs=needs_browser)
 def share(r):
     r.s.run(f"document.querySelector('{BUTTON}').click()")
+    wait(lambda: r.s.run("const b = document.querySelector('[data-show-link]'); b?.click(); return !!b"), 5)
     sharing = wait(lambda: r.s.run('return window.__nuzky.remote.getState().sharing'), 10)
     r.check('the dialog shows a QR code of a link with a secret', sharing and sharing['qr'].startswith('<?xml') and '/?k=' in sharing['url'], sharing and sharing['url'])
     # The dialog fades in.

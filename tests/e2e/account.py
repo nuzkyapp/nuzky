@@ -140,8 +140,8 @@ def account(r):
         open_account(r)
         r.check('the account sits at the top of the panes as Sign in, Nuzky account',
                 (view(r).get('tab') or '').split('\n') == ['Sign in', 'Nuzky account'], view(r))
-        r.check('signed out, the pane offers Continue with Google and Continue with email',
-                all(w in view(r)['text'] for w in ('Sign in to Nuzky', 'Continue with Google', 'Continue with email', 'Both open your browser.'))
+        r.check('signed out, the pane offers Continue with Apple, Google and email',
+                wait(lambda: all(w in view(r)['text'] for w in ('Sign in to Nuzky', 'Continue with Apple', 'Continue with Google', 'Continue with email', 'Each opens your browser.')), 10)
                 and not stored(r), view(r))
         shot(r, 'signed-out')
         close_settings(r)

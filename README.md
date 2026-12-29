@@ -64,7 +64,7 @@ Editing, transcription and export run on your computer. Nuzky goes online for mo
 - Nuzky requires macOS 15 or newer on Apple silicon. It doesn't support Intel Macs or ARM versions of Linux and Windows.
 - Video exports as MP4 (H.264, HEVC, AV1) or MOV (ProRes). Hardware encoding uses Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync or AMD AMF; AMD graphics on Linux encode in software.
 - A timeline for another editor carries only video, photo and sound clips. Titles, effects, colour, masks, framing and most transitions stay in Nuzky.
-- There is no online template library or standalone phone app. You can control the desktop editor from a browser on the same network with Edit from your phone.
+- There is no online template library or standalone phone app. You can control the desktop editor from a browser on the same network with Edit in the phone's browser.
 
 ## Install
 

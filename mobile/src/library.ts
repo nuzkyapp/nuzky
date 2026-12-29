@@ -3,8 +3,9 @@ import { create } from 'zustand';
 
 import { promptText, showActionSheet } from './ActionSheet';
 import { AI_EDITING, chatsSaved, useAi } from './ai';
-import { call, closeProject, edit, fail, loadProjects, message, openProject, result, useEngine } from './engine';
+import { call, closeProject, edit, fail, loadProjects, message, openProject, result, sameProject, useEngine } from './engine';
 import { say, sayWhy } from './Messages';
+import { computerOf, isElsewhere, useNearby } from './nearby';
 import { useReels } from './reels';
 import type { Collection, DeletedCollection, HomeProject, Snapshot } from './types';
 import { projectWork } from './work';
@@ -80,9 +81,43 @@ export async function duplicateProject(p: HomeProject) {
   refresh();
 }
 
-/** Moves projects to the Trash, where they rest 30 days, with Undo in the message. */
+/** Deletes projects. Those the computer has too can go from the phone alone, which is asked first. */
 export async function trashProjects(projects: HomeProject[]) {
   if (projects.length === 0) return;
+  const paths = projects.map((p) => p.path);
+  const computer = computerOf(useNearby.getState().status)?.name;
+  const both = !!computer && (await Promise.all(paths.map(isElsewhere))).every(Boolean);
+  if (!both) return moveToTrash(projects);
+  showActionSheet(
+    {
+      title: `Delete ${named(projects)}?`,
+      message: `Removed from this phone, ${projects.length === 1 ? 'it stays' : 'they stay'} on ${computer}. Deleted everywhere, ${projects.length === 1 ? 'it goes' : 'they go'} to the Trash on both.`,
+      options: ['Remove from this phone', 'Delete everywhere', 'Cancel'],
+      cancelButtonIndex: 2,
+      destructiveButtonIndex: 1,
+      userInterfaceStyle: 'dark',
+    },
+    (i) => {
+      if (i === 0) removeFromPhone(projects);
+      if (i === 1) moveToTrash(projects);
+    },
+  );
+}
+
+async function removeFromPhone(projects: HomeProject[]) {
+  try {
+    if (projects.some((p) => sameProject(p.path, useEngine.getState().snapshot?.path))) await closeProject(true);
+    await result('removeFromPhone', { paths: projects.map((p) => p.path) });
+    useLibrary.setState({ selection: null });
+    say(`Removed ${named(projects)} from this phone.`);
+  } catch (e) {
+    fail(e);
+  }
+  refresh();
+}
+
+/** Moves projects to the Trash, where they rest 30 days, with Undo in the message. */
+async function moveToTrash(projects: HomeProject[]) {
   const paths = projects.map((p) => p.path);
   // Talking the style through and Reels keep a project open without showing it.
   const open = useEngine.getState().snapshot;

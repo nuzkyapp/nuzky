@@ -37,6 +37,11 @@ function isAuthorizationCode(value: string): boolean {
   }
 }
 
+/** An account without the ID token, which nothing reads after the sign-in and better-auth would keep as plain text. */
+function withoutIdToken<T extends { idToken?: string | null }>(account: T): T {
+  return "idToken" in account ? { ...account, idToken: null } : account;
+}
+
 export function createAuth(config: Config, database: DatabaseSync, mail: Mailer) {
   const waitForCode = requestCounter(CODES_PER_HOUR, 60 * 60 * 1000);
   return betterAuth({
@@ -108,11 +113,14 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
             if (account.providerId === "credential" || !ctx) return;
             const internal = ctx.context.internalAdapter;
             const user = await internal.findUserById(account.userId);
-            if (!user || user.emailVerified) return;
-            for (const unproven of await internal.findAccounts(user.id)) await internal.deleteAccount(unproven.id);
-            await internal.deleteUserSessions(user.id);
+            if (user && !user.emailVerified) {
+              for (const unproven of await internal.findAccounts(user.id)) await internal.deleteAccount(unproven.id);
+              await internal.deleteUserSessions(user.id);
+            }
+            return { data: withoutIdToken(account) };
           },
         },
+        update: { before: async (account) => ({ data: withoutIdToken(account) }) },
       },
     },
     plugins: [

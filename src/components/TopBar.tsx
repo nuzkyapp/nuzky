@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertCircle, ArrowUpFromLine, Clapperboard, Eye, GalleryVerticalEnd, History, ImageIcon, LayoutGrid, Loader2, Redo2, Settings, Sparkles, Undo2 } from "lucide-react";
+import { AlertCircle, ArrowUpFromLine, Clapperboard, Eye, GalleryVerticalEnd, History, ImageIcon, LayoutGrid, Loader2, Redo2, Settings, Smartphone, Sparkles, Undo2 } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
 import { togglePanel, useDock, useWindowSize } from "../lib/dock";
@@ -10,10 +10,11 @@ import { useStyle } from "../lib/style";
 import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
 import { editCopy } from "../lib/library";
+import { editHere } from "../lib/nearby";
 import { OWN_DOWNLOAD } from "../lib/ownVoice";
 import { voiceShown } from "../lib/readAloud";
 import { useVoiceover } from "../lib/voiceover";
-import { AI_EDITING, READ_ONLY, openExport, openLibrary, projectDuration, restoreVersion, stopEnhancing, stopStabilizing, useAiLocked, useEditor, whenIdle } from "../lib/store";
+import { AI_EDITING, READ_ONLY, readOnlyWhy, openExport, openLibrary, projectDuration, restoreVersion, stopEnhancing, stopStabilizing, useAiLocked, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, Segmented } from "./ui";
 import { ExportCapsule, useExportCapsuleShown } from "./ExportCapsule";
@@ -52,6 +53,15 @@ function SaveStatus() {
 function ReadOnlyStatus() {
   const snap = useEditor((s) => s.snap);
   if (!snap) return null;
+  if (snap.elsewhere)
+    return (
+      <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[12px] text-muted" role="status" title={readOnlyWhy(snap)}>
+        <Smartphone size={13} className="text-accent" /> Editing on {snap.elsewhere}
+        <Button pill className="h-6 px-2.5 text-[12px]" onClick={editHere}>
+          Edit here
+        </Button>
+      </span>
+    );
   return (
     <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-[12px] text-muted" role="status" title={READ_ONLY}>
       <Eye size={13} /> Read-only
@@ -65,15 +75,15 @@ function ReadOnlyStatus() {
 function ProjectName() {
   const name = useEditor((s) => s.snap?.project.name ?? "");
   const edit = useEditor((s) => s.edit);
-  const readOnly = useEditor((s) => !!s.snap?.readOnly);
-  const locked = useAiLocked() || readOnly;
+  const readOnly = useEditor((s) => (s.snap?.readOnly ? readOnlyWhy(s.snap) : null));
+  const locked = useAiLocked() || !!readOnly;
   const [draft, setDraft] = useState<string | null>(null);
 
   if (draft === null)
     return (
       <button
         type="button"
-        title={readOnly ? READ_ONLY : locked ? AI_EDITING : "Rename project"}
+        title={readOnly ? readOnly : locked ? AI_EDITING : "Rename project"}
         aria-disabled={locked || undefined}
         onClick={locked ? undefined : () => setDraft(name)}
         className="max-w-[260px] truncate rounded-md px-1.5 py-0.5 text-[13px] font-semibold text-fg hover:bg-white/[.08] aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent"

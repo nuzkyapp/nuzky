@@ -1,14 +1,16 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { ChevronLeft, History, KeyRound, LogOut, RefreshCw, TriangleAlert } from 'lucide-react-native';
+import { ChevronLeft, Download, History, KeyRound, Laptop, LogOut, QrCode, RefreshCw, TriangleAlert } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { syncedLabel } from '../../src/lib/revisions';
 import type { AccountStatus } from '../../src/lib/types';
+import { showActionSheet } from '../src/ActionSheet';
 import { checkAccount, openAccountPage, signOut, syncNow, useAccount } from '../src/account';
-import { SignInButton } from '../src/components/SignIn';
+import { SignInButtons } from '../src/components/SignIn';
 import { message, useEngine } from '../src/engine';
+import { computers, setLimit, useNearbyStatus } from '../src/nearby';
 import { useOnline } from '../src/settings';
 import { color, font } from '../src/theme';
 import { Button, GlassButton, Group, NavBar, Row } from '../src/ui';
@@ -45,10 +47,10 @@ export default function Account() {
           <>
             {status.notice && <Warning text={NOTICE[status.notice]} />}
             <Text style={styles.text}>
-              Keep Your style and your caption styles the same on your phone and your computer. Everything in Nuzky works without an
-              account.
+              Your projects copy between your phone and your computer over Wi-Fi, and Your style comes along. Use the same account on
+              both. Everything in Nuzky works without one.
             </Text>
-            <SignInButton email={status.email} />
+            <SignInButtons email={status.email} />
           </>
         )}
       </ScrollView>
@@ -88,7 +90,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
   const askDelete = () =>
     Alert.alert(
       'Delete your Nuzky account?',
-      "You delete it on Nuzky's account page, which opens now. Your email, your synced style and caption styles and their history go for good. Everything on this phone stays.",
+      "You delete it on Nuzky's account page, which opens now. Your email, your devices, your synced style and caption styles and their history go for good. Everything on this phone stays.",
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Continue', style: 'destructive', onPress: () => openAccountPage('#delete') },
@@ -112,6 +114,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
           )}
         </View>
       </View>
+      <Devices />
       <Group title="Your style and caption styles">
         <Row
           Icon={RefreshCw}
@@ -124,7 +127,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
       </Group>
       {!syncing && sync.error && <Warning text={sync.error} />}
       <Group title="Account">
-        <Row Icon={KeyRound} label="Change password" value={offline} disabled={busy || !online} onPress={() => openAccountPage()} />
+        <Row Icon={KeyRound} label="How you sign in" value={offline} disabled={busy || !online} onPress={() => openAccountPage()} />
         <Row
           Icon={LogOut}
           label="Sign out"
@@ -142,6 +145,36 @@ function SignedInAccount({ status }: { status: SignedIn }) {
         onPress={askDelete}
       />
     </>
+  );
+}
+
+const LIMITS = [5, 20, 50, null];
+const limitLabel = (gigabytes: number | null) => (gigabytes === null ? 'All of them' : `Newest ${gigabytes} GB`);
+
+/** The person's computers and how many of their projects this phone takes by itself. */
+function Devices() {
+  const router = useRouter();
+  const status = useNearbyStatus();
+  const all = computers(status);
+  const chooseLimit = () =>
+    showActionSheet(
+      {
+        title: 'Projects from your computer',
+        message: 'The rest stay listed, and come here when you tap them.',
+        options: [...LIMITS.map(limitLabel), 'Cancel'],
+        cancelButtonIndex: LIMITS.length,
+        userInterfaceStyle: 'dark',
+      },
+      (i) => i < LIMITS.length && setLimit(LIMITS[i]),
+    );
+  return (
+    <Group title="Your computer">
+      {all.map((device) => (
+        <Row key={device.id} Icon={Laptop} label={device.name} value={device.here ? 'Connected' : 'Not here'} />
+      ))}
+      {all.length === 0 && <Row Icon={QrCode} label="Scan the code on my computer" onPress={() => router.push('/scan')} />}
+      {all.length > 0 && <Row Icon={Download} label="Projects taken" value={limitLabel(status?.limitGb ?? null)} onPress={chooseLimit} />}
+    </Group>
   );
 }
 

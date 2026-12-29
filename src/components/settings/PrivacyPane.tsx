@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, ChevronRight } from "lucide-react";
 import { useAccount } from "../../lib/account";
+import { phonesHere, useNearby } from "../../lib/nearby";
 import { api } from "../../lib/api";
 import { useChatGpt } from "../../lib/chatgpt";
 import { usePlugins } from "../../lib/plugins";
@@ -105,6 +106,7 @@ export function PrivacyPane() {
   const chatgpt = useChatGpt((s) => s.status);
   const account = useAccount((s) => s.status);
   const sharing = useRemote((s) => !!s.sharing);
+  const phones = phonesHere(useNearby((s) => s.status)).length;
   const full = usePlugins((s) => s.list?.filter((p) => p.fullAccess && p.allowed).length ?? 0);
   const [access, setAccess] = useState<AgentAccess | null>(null);
   useEffect(() => void api.agentAccess().then(setAccess, () => setAccess(null)), []);
@@ -127,7 +129,7 @@ export function PrivacyPane() {
     },
     {
       title: "Nuzky account",
-      detail: "account.nuzky.app, while you sign in or out, when the sign-in is renewed and to sync Your style and your caption styles.",
+      detail: "account.nuzky.app, while you sign in or out, when the sign-in is renewed, to sync Your style and your caption styles, and to tell your phone where this computer is on your network.",
       state: account?.state === "signedIn" ? "Signed in" : "Signed out",
       on: account?.state === "signedIn",
       pane: "account" as const,
@@ -135,7 +137,8 @@ export function PrivacyPane() {
     },
     { title: "Claude Code, Codex, OpenCode and Gemini", detail: "In the AI panel they send the conversation to their own provider, as they do in a terminal. After an update that changes how your style is written, the one you edit with rewrites it once.", state: "When you send" },
     { title: "Plugin gallery", detail: "GitHub, only while the Gallery in the Plugins tab is open or once you or your AI agent look for effects, transitions or colours in it.", state: "When open" },
-    { title: "Edit from your phone", detail: "Only your local network, while sharing is on. Turn it on or off with the QR code button in the top bar.", state: sharing ? "On" : "Off", on: sharing },
+    { title: "Your phone", detail: "Only your own network: projects go straight to the phone signed in to your account.", state: phones > 0 ? "Connected" : account?.state === "signedIn" ? "When it is here" : "Off", on: phones > 0, pane: "account" as const, target: "account" },
+    { title: "Edit in the phone's browser", detail: "Only your local network, while sharing is on. Turn it on or off with the QR code button in the top bar.", state: sharing ? "On" : "Off", on: sharing },
   ];
   const local: Row[] = [
     {

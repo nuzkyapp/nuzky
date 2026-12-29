@@ -129,6 +129,7 @@ impl ProjectSession {
         let mut inner = self.inner.lock().unwrap();
         inner.expire()?;
         inner.writable()?;
+        inner.here()?;
         ensure!(inner.run.is_none(), "RUN_BUSY: a run is already open");
         inner.recovered()?;
         let run_id = new_id();

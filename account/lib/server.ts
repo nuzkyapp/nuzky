@@ -42,6 +42,7 @@ async function start(): Promise<Server> {
   const auth = createAuth(config, database, createMailer(config.mail));
   const { runMigrations } = await getMigrations(auth.options);
   await runMigrations();
+  database.exec("UPDATE account SET idToken = NULL WHERE idToken IS NOT NULL");
   createSyncTable(database);
   createDeviceTable(database);
   createLinkTable(database);

@@ -101,7 +101,8 @@ export const selectCut = (clipId: string) => useEditor.setState({ cut: clipId, s
 export const AI_EDITING = 'AI is editing. Stop it to edit yourself.';
 
 /** Why editing is off, or null: an AI run holds the project. */
-export const useLock = () => useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : null));
+export const useLock = () =>
+  useEngine((s) => (s.snapshot?.openRunLabel ? AI_EDITING : s.snapshot?.elsewhere ? `You're editing this on ${s.snapshot.elsewhere}.` : null));
 
 export function clipKind(track: Track): ClipKind {
   if (track.kind === 'audio') return 'audio';

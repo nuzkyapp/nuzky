@@ -204,6 +204,8 @@ describe("Apple", () => {
 
     const { issued } = await revocations();
     const database = openDatabase(stack);
+    const { plain } = database.prepare("SELECT count(idToken) AS plain FROM account").get() as { plain: number };
+    assert.equal(plain, 0, "no ID token is kept as plain text");
     const kept = database.prepare("SELECT refreshToken FROM account WHERE providerId = 'apple' ORDER BY updatedAt DESC LIMIT 1").get() as { refreshToken: string };
     database.close();
     assert.ok(kept.refreshToken && !kept.refreshToken.includes(issued.at(-1)!), "Apple's token is kept encrypted");

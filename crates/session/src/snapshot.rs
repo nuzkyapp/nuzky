@@ -35,6 +35,8 @@ pub struct Snapshot {
     pub agent_bridge_error: Option<String>,
     /// Opened to look at only, because a newer Nuzky saved it with what this one does not know.
     read_only: bool,
+    /// The person's other device that edits the project now; `read_only` too meanwhile.
+    elsewhere: Option<String>,
     /// The media whose file is gone, by id, for the user to relink.
     missing: Vec<String>,
 }
@@ -67,7 +69,8 @@ impl ProjectSession {
             path: self.path().to_string_lossy().into_owned(),
             select,
             agent_bridge_error,
-            read_only: state.read_only,
+            read_only: state.read_only || state.elsewhere.is_some(),
+            elsewhere: state.elsewhere,
             missing: crate::missing(&state.project),
             timelines: state.project.list_timelines(),
             shown: state.shown,

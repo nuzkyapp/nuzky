@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../../src/ActionSheet';
 import { LastProject, useTallest } from '../../src/components/LastProject';
+import { ClashNotice, ComputerRow, NewAccountNotice, ThereCard } from '../../src/components/Nearby';
 import { useWorking } from '../../src/components/WorkLine';
 import { sameProject, useEngine } from '../../src/engine';
 import { CrashNotice, useGreeting } from '../../src/greet';
@@ -23,6 +24,7 @@ import {
   unreadableLabel,
   useLibrary,
 } from '../../src/library';
+import { useNearby } from '../../src/nearby';
 import { setSettings, useSettings } from '../../src/settings';
 import { startTour } from '../../src/tour';
 import type { Collection, HomeProject } from '../../src/types';
@@ -75,10 +77,14 @@ export default function Home() {
   const listError = useEngine((s) => s.listError);
   const { collection, selection } = useLibrary();
   const setUp = useSettings((s) => s.setUp);
+  const signInOffered = useSettings((s) => s.signInOffered);
+  const nearby = useNearby((s) => s.status);
+  const changedOn = (p: HomeProject) => Object.entries(nearby?.changedOn ?? {}).find(([path]) => sameProject(path, p.path))?.[1];
   const sort = useSettings((s) => s.projectSort);
   const selecting = selection !== null;
   const whole = !selecting && collection === null;
   const working = useWorking();
+  const there = whole ? (nearby?.there ?? []) : [];
   const openPath = useEngine((s) => s.snapshot?.path);
   const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !unreadable(p));
   const led = whole && (projects === null ? !listError : !!last);
@@ -129,7 +135,7 @@ export default function Home() {
     });
   };
 
-  if (!setUp) return <Redirect href="/setup" />;
+  if (!setUp) return <Redirect href={signInOffered ? '/setup' : '/sign-in'} />;
 
   return (
     <View style={styles.screen}>
@@ -142,7 +148,7 @@ export default function Home() {
           <LastProject
             key={last.path}
             project={last}
-            edited={when(last.modifiedMs).replace('Yesterday', 'yesterday')}
+            edited={`${changedOn(last) ? `on ${changedOn(last)}` : 'edited'} ${when(last.modifiedMs).replace('Yesterday', 'yesterday')}`}
             working={working}
             scrollY={scrollY}
             onNameTop={setNameTop}
@@ -161,6 +167,7 @@ export default function Home() {
             )}
           </View>
         )}
+        {whole && <ComputerRow />}
         {collections.length > 0 && <Collections collections={collections} current={collection} />}
         {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
         {projects?.length === 0 && (
@@ -182,6 +189,18 @@ export default function Home() {
           <View style={styles.empty}>
             <Text style={styles.emptyText}>No projects here yet. Touch and hold a project to move it here, or start a new one.</Text>
             <Button kind="raised" label="Show all projects" onPress={() => useLibrary.setState({ collection: null })} />
+          </View>
+        )}
+        {there.length > 0 && (
+          <View style={styles.section}>
+            <Text accessibilityRole="header" style={styles.recent}>
+              On your computer
+            </Text>
+            <View style={styles.grid}>
+              {there.map((project) => (
+                <ThereCard key={project.id} project={project} width={tile} />
+              ))}
+            </View>
           </View>
         )}
         {sections.map((section, i) => (
@@ -222,6 +241,8 @@ export default function Home() {
         />
       )}
       <CrashNotice bottom={tabTop + 12} />
+      <ClashNotice bottom={tabTop + 12} />
+      <NewAccountNotice bottom={tabTop + 12} />
     </View>
   );
 }

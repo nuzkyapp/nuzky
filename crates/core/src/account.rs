@@ -77,9 +77,45 @@ pub fn sign_in(
         *waiting = None;
     }
     if matches!(result, Ok(Status::SignedIn { .. })) {
-        crate::sync::nudge();
+        signed_in();
     }
     result
+}
+
+/// Somebody signed in: their style, and their projects on other devices, come along.
+pub fn signed_in() {
+    crate::sync::nudge();
+    if let Some(nearby) = crate::nearby::nearby() {
+        nearby.signed_in();
+    }
+}
+
+/// Signs this phone in with the code a computer shows.
+pub fn sign_in_with_code(code: &str) -> Result<Status> {
+    if matches!(account().status(false)?, Status::SignedIn { .. }) {
+        leave();
+    }
+    let status = account().sign_in_with_code(code, crate::sync::computer());
+    signed_in();
+    status
+}
+
+/// A code for a phone to sign in to this computer's account with; none when signed out.
+pub fn phone_code() -> Result<Option<nuzky_account::Code>> {
+    account().new_code(crate::sync::computer())
+}
+
+/// Ends the sign-in here and on the server.
+pub fn sign_out() -> Result<Status> {
+    leave();
+    account().sign_out().inspect_err(|_| signed_in())
+}
+
+/// Takes this device off the account's list and ends its connections.
+fn leave() {
+    if let Some(nearby) = crate::nearby::nearby() {
+        nearby.sign_out();
+    }
 }
 
 pub fn cancel_sign_in() {
