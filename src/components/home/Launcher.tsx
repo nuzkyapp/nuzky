@@ -28,7 +28,7 @@ import { FormatShape, Quote, SpeechNote } from "./Home";
 import { Poster } from "./Poster";
 import { SwitchChoice } from "./SwitchConfirm";
 import { actionOf, chordsOf, keysOf, useKeys } from "../../lib/keys";
-import { SECTIONS, findCommands, paletteCommands, type Command, type Section } from "../../lib/commands";
+import { findCommands, paletteCommands, type Command, type Section } from "../../lib/commands";
 import { withPeriod } from "../../lib/tools";
 import { PANE_ICONS, findSettings, type SettingFound } from "../../lib/settingsIndex";
 import { PANE_TITLES, openSettings } from "../../lib/settings";
@@ -278,7 +278,8 @@ export function Launcher() {
             node: (on: boolean) => <Row active={on} icon={<PluginMark plugin={p} size={28} />} title={p.name} sub={p.error ? `Can’t load: ${plainDetail(p.error)}` : p.description} end="Plugin" />,
           }))
       : [];
-  const commands = searching ? findCommands(query, paletteCommands(home || !snap)).slice(0, ACTIONS_SHOWN) : [];
+  const overHome = home || !snap;
+  const commands = useMemo(() => findCommands(query, paletteCommands(overHome)).slice(0, ACTIONS_SHOWN), [query, overHome]);
   const commandOption = (command: Command): Option => {
     const why = command.why();
     const key = command.key && keysOf(command.key, keys)[0];
@@ -312,12 +313,11 @@ export function Launcher() {
   const selected = snap && selection.length > 0 ? (selection.length === 1 ? clipName(snap.project, selection[0]) : `${selection.length} clips`) : null;
   const sectionTitle = (section: Section) => (section === "Selected clip" && selected ? `${selection.length === 1 ? "Selected clip" : "Selected"} · ${selected}` : section);
   const sections: Section[] = [...new Set(commands.map((c) => c.command.section))];
-  const place = (section: Section) => (section === "Selected clip" && !selected ? SECTIONS.length : SECTIONS.indexOf(section));
-  const exact = (section: Section) => commands.some((c) => c.command.section === section && c.exact);
-  const best = (section: Section) => commands.findIndex((c) => c.command.section === section);
-  const actionGroups: Group[] = sections
-    .sort((a, b) => Number(exact(b)) - Number(exact(a)) || (exact(a) ? 0 : best(a) - best(b)) || place(a) - place(b))
-    .map((section) => ({ title: sectionTitle(section), label: section, options: commands.filter((c) => c.command.section === section).map((c) => commandOption(c.command)) }));
+  const actionGroups: Group[] = sections.map((section) => ({
+    title: sectionTitle(section),
+    label: section,
+    options: commands.filter((c) => c.command.section === section).map((c) => commandOption(c.command)),
+  }));
 
   const settingOption = (r: SettingFound): Option => {
     const Icon = PANE_ICONS[r.pane];
