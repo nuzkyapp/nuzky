@@ -3,7 +3,7 @@
 namespace nz.agent
 
 priv const SCRIPT: str = r#"
-import http.server, json, os, sys, threading, time
+import http.server, json, os, socket, sys, threading, time
 
 replies = json.loads(sys.stdin.readline())
 seen = []
@@ -44,6 +44,9 @@ class Answers(http.server.BaseHTTPRequestHandler):
             self.wfile.write(piece.encode())
             self.wfile.flush()
             time.sleep(reply.get("between", 0))
+
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True

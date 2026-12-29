@@ -127,7 +127,7 @@ test "several agents take their copies once the first one planned" {
 
 /// Plays OpenAI: the sign-in in a browser, the models and the answers, the first of which calls a tool.
 priv const OPENAI: str = r##"
-import base64, http.server, json, os, subprocess, sys, threading, time
+import base64, http.server, json, os, socket, subprocess, sys, threading, time
 from urllib.parse import parse_qsl, urlencode, urlsplit
 key, log = sys.argv[1], sys.argv[1] + ".log"
 state = {"nonce": "", "answers": 0}
@@ -173,6 +173,9 @@ class Answers(http.server.BaseHTTPRequestHandler):
             return self.answer(200, sse({"type": "response.output_text.delta", "delta": "It is called Talk"}, {"type": "response.output_item.done", "item": words}, done))
         self.answer(200, {})
     do_GET = do_POST = any
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
+
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     def handle_error(self, *_): pass

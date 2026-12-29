@@ -11,6 +11,7 @@ import io
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import threading
@@ -28,6 +29,8 @@ SPEECH = ("ggml-small.bin", "ggml-silero-v5.1.2.bin", "wav2vec2-base-960h.gguf")
 FACES = ("yunet-2026may.onnx",)
 SECOND = 1_000_000
 JOURNEYS = {}
+# Naming this computer takes half a minute in some networks, and http.server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
 
 
 def journey(proves, limit=120, needs=(), alone=False):

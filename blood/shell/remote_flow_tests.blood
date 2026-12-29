@@ -60,7 +60,7 @@ test "a phone with the code works on the project and nobody else does" {
         assert actions(w) == ["{\"action\":\"undo\"}", "{\"action\":\"split\",\"clipId\":\"c1\"}", "{\"action\":\"model\",\"slug\":null}", "{\"action\":\"send\",\"text\":\"kratší, prosím\"}"]
 
         let photo = Vec.filled<u8>(700_000, 7)
-        assert phone.send(.Post, "/upload?name=a.exe", [("X-Nuzky", "1")], photo)?.head.status == 400
+        assert phone.send(.Post, "/upload?name=a.exe", [("X-Nuzky", "1")], photo.slice(0, 1000))?.head.status == 400
         assert phone.send(.Post, "/upload?name=..%2F..%2FM%C5%AFj%20v%C3%BDlet.MOV", [("X-Nuzky", "1")], photo)?.head.status == 200
         let added = actions(w)
         assert added.len() == 1

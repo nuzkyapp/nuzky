@@ -3,7 +3,7 @@ namespace nz.app.sync
 /// Plays Nuzky's account server: it signs in whoever asks and keeps every revision of a document. It ends when its input does, so
 /// also with a test that failed.
 priv const SERVER: str = r##"
-import http.server, json, os, sys, threading, urllib.request
+import http.server, json, os, socket, sys, threading, urllib.request
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 kept, race, lock = {}, [], threading.RLock()
@@ -73,6 +73,9 @@ class Answers(http.server.BaseHTTPRequestHandler):
             at = int(parts[2]) - 1
             return self.answer(200, kept[kind][at]) if at < len(kept.get(kind, [])) else self.answer(404, {})
     do_GET = do_POST = do_PUT = any
+
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True

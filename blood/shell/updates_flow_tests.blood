@@ -3,12 +3,15 @@ namespace nz.shell
 
 /// Serves what lies in the folder it is given.
 priv const RELEASES: str = r##"
-import functools, http.server, os, sys, threading
+import functools, http.server, os, socket, sys, threading
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_): pass
     def do_GET(self):
         with open(os.path.join(sys.argv[1], "asked.txt"), "a") as f: print(self.path, self.headers.get("User-Agent"), self.headers.get("Accept"), file=f)
         super().do_GET()
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
+
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     def handle_error(self, *_): pass

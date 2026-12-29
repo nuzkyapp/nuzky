@@ -6,7 +6,7 @@ namespace nz.account.oauth
 bundle Around = { nz.sys.Live, std.Log.Null }
 
 priv const SCRIPT: str = r#"
-import base64, hashlib, http.server, json, os, subprocess, sys, threading, time, urllib.request
+import base64, hashlib, http.server, json, os, socket, subprocess, sys, threading, time, urllib.request
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 key = sys.argv[1]
@@ -129,6 +129,9 @@ def browse(url):
     except Exception as error:
         page = f"{error}"
     state["pages"].append(page)
+
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True

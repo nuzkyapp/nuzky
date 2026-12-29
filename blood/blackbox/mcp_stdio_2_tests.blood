@@ -946,7 +946,7 @@ test "stopping an export while it is checked keeps the video" {
 }
 
 /// Serves the folder of a gallery as GitHub does: its files under `/main/` and under the commit, whatever is asked.
-priv const GALLERY_SERVER: str = r#"import http.server, os, sys
+priv const GALLERY_SERVER: str = r#"import http.server, os, socket, sys
 root, commit = sys.argv[1:]
 class Files(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -962,6 +962,8 @@ class Files(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
 print(server.server_port)
 server.serve_forever()"#

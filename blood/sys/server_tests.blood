@@ -3,7 +3,7 @@
 namespace nz.sys
 
 priv const SCRIPT: str = r#"
-import gzip, http.server, json, os, ssl, subprocess, sys, tempfile, threading, time
+import gzip, http.server, json, os, socket, ssl, subprocess, sys, tempfile, threading, time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 seen = []
@@ -81,6 +81,8 @@ class Server(http.server.ThreadingHTTPServer):
     def handle_error(self, *_):
         pass
 
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
 server = Server(("127.0.0.1", 0), Answers)
 if sys.argv[1:] == ["tls"]:
     with tempfile.TemporaryDirectory() as folder:

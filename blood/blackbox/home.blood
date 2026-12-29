@@ -213,8 +213,10 @@ pub fn Home.serve(h: Home, folder: str) -> (Running, str) needs { Machine, std.t
     (move server, "http://127.0.0.1:$port")
 }
 
-priv const SERVER: str = r#"import functools, http.server, sys
+priv const SERVER: str = r#"import functools, http.server, socket, sys
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
 print(server.server_port)
 server.serve_forever()"#
