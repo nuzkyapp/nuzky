@@ -6,12 +6,19 @@
 # `nuzky` command and the libraries it links or opens, signed only ad hoc. It is neither installed nor opened, so the system does not know it:
 #   scripts/blood-app.sh nz.nuzky ~/Desktop/Nuzky.app --release
 #
+# Only --release, which is for users, optimises the whole program at once when it is linked. That takes most of a build
+# after a small change, so every other build leaves it out. `--release --lto off` is a release without it, to try one sooner.
+#
 # NUZKY_APART=nuzky-blood makes a copy to try beside the installed Nuzky: called as its folder is, with its data and cache in
 # folders of that name, without updates, and without taking over Nuzky's files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 package=$1 out=$2
 shift 2
+case " $* " in
+  *" --release "* | *" --dev "* | *" --lto"*) ;;
+  *) set -- --lto off "$@" ;;
+esac
 if [[ $out != *.app ]]; then
   mkdir -p "$out"
   programs=$out libraries=$out rpath=@loader_path
